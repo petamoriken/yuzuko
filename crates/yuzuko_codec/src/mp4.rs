@@ -741,6 +741,12 @@ fn capped(count: u32) -> Result<u32, Error> {
   }
 }
 
+/// A count field can name the cap while the bytes after it are shorter.
+/// Reserving that field allocates the cap, then the read fails.
+fn fit_capacity(count: u32, available: usize, stride: usize) -> usize {
+  (count as usize).min(available / stride)
+}
+
 fn parse_tables(
   stbl: &[([u8; 4], &[u8])],
   moof: bool,
@@ -797,7 +803,8 @@ fn parse_stsz(payload: &[u8]) -> Result<Sizes, Error> {
       count,
     });
   }
-  let mut sizes = Vec::with_capacity(count as usize);
+  let mut sizes =
+    Vec::with_capacity(fit_capacity(count, cursor.remaining().len(), 4));
   for _ in 0..count {
     sizes.push(cursor.u32()?);
   }
@@ -816,7 +823,13 @@ fn parse_stz2(payload: &[u8]) -> Result<Sizes, Error> {
   cursor.skip(3)?;
   let field = cursor.take(1)?[0];
   let count = capped(cursor.u32()?)?;
-  let mut sizes = Vec::with_capacity(count as usize);
+  let stride = match field {
+    4 | 8 => 1,
+    16 => 2,
+    _ => return Err(INVALID),
+  };
+  let mut sizes =
+    Vec::with_capacity(fit_capacity(count, cursor.remaining().len(), stride));
   match field {
     4 => {
       let bytes = cursor.take((count as usize).div_ceil(2))?;
@@ -855,7 +868,11 @@ fn parse_offsets(payload: &[u8], wide: bool) -> Result<Vec<u64>, Error> {
   }
   let mut cursor = Cursor::new(body);
   let count = capped(cursor.u32()?)?;
-  let mut offsets = Vec::with_capacity(count as usize);
+  let mut offsets = Vec::with_capacity(fit_capacity(
+    count,
+    cursor.remaining().len(),
+    if wide { 8 } else { 4 },
+  ));
   for _ in 0..count {
     let offset = if wide {
       cursor.u64()?
@@ -881,7 +898,8 @@ fn parse_runs(payload: &[u8], composition: bool) -> Result<Vec<Run>, Error> {
   }
   let mut cursor = Cursor::new(body);
   let count = capped(cursor.u32()?)?;
-  let mut runs = Vec::with_capacity(count as usize);
+  let mut runs =
+    Vec::with_capacity(fit_capacity(count, cursor.remaining().len(), 8));
   let signed = composition && version == 1;
   for _ in 0..count {
     let samples = cursor.u32()?;
@@ -908,7 +926,8 @@ fn parse_stsc(payload: &[u8]) -> Result<Vec<Stsc>, Error> {
   }
   let mut cursor = Cursor::new(body);
   let count = capped(cursor.u32()?)?;
-  let mut rows = Vec::with_capacity(count as usize);
+  let mut rows =
+    Vec::with_capacity(fit_capacity(count, cursor.remaining().len(), 12));
   for _ in 0..count {
     rows.push(Stsc {
       first: cursor.u32()?,
@@ -929,7 +948,8 @@ fn parse_sync(payload: &[u8]) -> Result<Vec<u32>, Error> {
   }
   let mut cursor = Cursor::new(body);
   let count = capped(cursor.u32()?)?;
-  let mut numbers = Vec::with_capacity(count as usize);
+  let mut numbers =
+    Vec::with_capacity(fit_capacity(count, cursor.remaining().len(), 4));
   for _ in 0..count {
     numbers.push(cursor.u32()?);
   }
@@ -1044,7 +1064,7 @@ fn materialize(
   };
   let plan = chunk_plan(&stsc, &offsets, desc, count)?;
   let audio = matches!(entry, Entry::Audio(_));
-  let mut samples = Vec::with_capacity(count as usize);
+  let mut samples = Vec::with_capacity(fit_capacity(count, file.len(), 1));
   let mut left = count;
   let mut dts = 0i128;
   let mut times = Runs::new(stts);
@@ -2303,6 +2323,31 @@ mod tests {
       parse_offsets(&offsets, false).unwrap_err().message(),
       TOO_MANY
     );
+    offsets[4..8].copy_from_slice(&2_000_000u32.to_be_bytes());
+    assert_eq!(
+      parse_offsets(&offsets, false).unwrap_err().message(),
+      INVALID
+    );
+    assert_eq!(super::fit_capacity(2_000_000, 48, 1), 48);
+    assert_eq!(super::fit_capacity(4, 100, 4), 4);
+    assert_eq!(super::fit_capacity(2_000_000, 3, 4), 0);
+
+    let declared = movie_of(
+      b"vide",
+      1000,
+      &[1],
+      concat([
+        stsd(&[avc_entry()]),
+        stts(&[(2_000_000, 1)]),
+        stsc(&[(1, 2_000_000, 1)]),
+        stsz_constant(1, 2_000_000),
+        stco(&[4_000_000_000]),
+      ]),
+      None,
+      &[],
+    );
+    assert!(declared.len() < 4096);
+    assert_eq!(msg(&declared), OUTSIDE);
 
     let mut body = vec![0xFFu8; 16];
     body.extend_from_slice(&48_000u32.to_be_bytes());
