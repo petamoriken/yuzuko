@@ -18,7 +18,7 @@ pub(super) fn present(
       alert.set_default_response(gtk::ResponseType::Ok);
       alert.show_all();
       alert.run();
-      alert.hide();
+      dismiss(&alert);
       Ok(super::Answer::Ok)
     }
     super::Dialog::Confirm => {
@@ -34,7 +34,7 @@ pub(super) fn present(
       alert.set_default_response(gtk::ResponseType::Ok);
       alert.show_all();
       let response = alert.run();
-      alert.hide();
+      dismiss(&alert);
       if response == gtk::ResponseType::Ok {
         Ok(super::Answer::Ok)
       } else {
@@ -63,7 +63,7 @@ pub(super) fn present(
       alert.show_all();
       let response = alert.run();
       let text = entry.text().to_string();
-      alert.hide();
+      dismiss(&alert);
       if response == gtk::ResponseType::Ok {
         Ok(super::Answer::Text(text))
       } else {
@@ -166,8 +166,14 @@ fn choose(
   } else {
     None
   };
-  dialog.hide();
+  dismiss(&dialog);
   Ok(paths)
+}
+
+/// GTK keeps a hidden toplevel alive. `close` would emit another delete response.
+fn dismiss(widget: &impl gtk::prelude::WidgetExtManual) {
+  // SAFETY: callers copy the answer first and do not use the widget again.
+  unsafe { widget.destroy() }
 }
 
 fn add_filters(dialog: &gtk::FileChooserDialog, filters: &[super::FileFilter]) {
