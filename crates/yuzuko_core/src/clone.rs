@@ -479,6 +479,47 @@ pub fn add_clone_finisher(finisher: CloneFinisher) {
   FINISHERS.lock().expect("clone finishers").push(finisher);
 }
 
+/// Opens one frame of stream pipes for `serialize_parcel`.
+///
+/// A same-realm clone uses the session frame instead. The parcel frame is
+/// only the pipes started by that serialize.
+pub type PipeCommit =
+  fn(&mut v8::PinScope) -> Result<(), Option<v8::Global<v8::Value>>>;
+
+static PIPE_BEGINS: Mutex<Vec<fn()>> = Mutex::new(Vec::new());
+static PIPE_COMMITS: Mutex<Vec<PipeCommit>> = Mutex::new(Vec::new());
+static PIPE_ABORTS: Mutex<Vec<fn()>> = Mutex::new(Vec::new());
+
+/// `begin` runs when a cross-agent serialize starts. `commit` starts the
+/// pipes after that serialize succeeds. `abort` drops them when it fails,
+/// without calling into JavaScript.
+pub fn add_pipe_frame_hooks(begin: fn(), commit: PipeCommit, abort: fn()) {
+  PIPE_BEGINS.lock().expect("pipe begins").push(begin);
+  PIPE_COMMITS.lock().expect("pipe commits").push(commit);
+  PIPE_ABORTS.lock().expect("pipe aborts").push(abort);
+}
+
+pub(crate) fn begin_pipe_frame() {
+  for begin in PIPE_BEGINS.lock().expect("pipe begins").clone() {
+    begin();
+  }
+}
+
+pub(crate) fn commit_pipe_frame(
+  scope: &mut v8::PinScope,
+) -> Result<(), Option<v8::Global<v8::Value>>> {
+  for commit in PIPE_COMMITS.lock().expect("pipe commits").clone() {
+    commit(scope)?;
+  }
+  Ok(())
+}
+
+pub(crate) fn abort_pipe_frame() {
+  for abort in PIPE_ABORTS.lock().expect("pipe aborts").clone() {
+    abort();
+  }
+}
+
 fn enter_hooks() -> Vec<CloneEnterFn> {
   ENTERS.lock().expect("clone enters").clone()
 }

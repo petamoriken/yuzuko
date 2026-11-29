@@ -893,6 +893,70 @@ Yuzuko.test("a stream transfer list rejects copies, duplicates, and locks", asyn
     throw new Error("locked reader");
   }
   controller!.close();
+
+  const source = chunkStream("kept");
+  const readFailure = cloneFailure(() => {
+    structuredClone([source, () => {}], { transfer: [source] });
+  });
+  if (readFailure.name !== "DataCloneError" || source.locked) {
+    throw new Error(
+      "visited readable " + readFailure.name + " " + source.locked,
+    );
+  }
+  if ((await source.getReader().read()).value !== "kept") {
+    throw new Error("visited readable chunk");
+  }
+
+  let written = "";
+  const sink = new WritableStream<string>({
+    write(chunk) {
+      written += chunk;
+    },
+  });
+  const writeFailure = cloneFailure(() => {
+    structuredClone([sink, () => {}], { transfer: [sink] });
+  });
+  if (writeFailure.name !== "DataCloneError" || sink.locked) {
+    throw new Error(
+      "visited writable " + writeFailure.name + " " + sink.locked,
+    );
+  }
+  const writer = sink.getWriter();
+  await writer.write("ok");
+  await writer.close();
+  if (written !== "ok") {
+    throw new Error("visited writable chunk " + written);
+  }
+
+  const transform = new TransformStream<string, string>();
+  const transformFailure = cloneFailure(() => {
+    structuredClone([transform, () => {}], { transfer: [transform] });
+  });
+  if (
+    transformFailure.name !== "DataCloneError"
+    || transform.readable.locked
+    || transform.writable.locked
+  ) {
+    throw new Error(
+      "visited transform "
+        + transformFailure.name
+        + " "
+        + transform.readable.locked
+        + " "
+        + transform.writable.locked,
+    );
+  }
+
+  const posted = chunkStream("posted");
+  const postFailure = cloneFailure(() => {
+    postMessage([posted, () => {}], "/", [posted]);
+  });
+  if (postFailure.name !== "DataCloneError" || posted.locked) {
+    throw new Error("visited post " + postFailure.name + " " + posted.locked);
+  }
+  if ((await posted.getReader().read()).value !== "posted") {
+    throw new Error("visited post chunk");
+  }
 });
 
 Yuzuko.test("transferred readables keep the base prototype and the source state", async () => {

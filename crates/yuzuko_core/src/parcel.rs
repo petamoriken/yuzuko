@@ -92,6 +92,35 @@ impl Drop for ResourceGuard {
   }
 }
 
+/// Stream pipes for one `serialize_parcel`. A failure drops them. Success
+/// starts them after the bytes exist and before the parcel is returned.
+struct PipeFrame {
+  armed: bool,
+}
+
+impl PipeFrame {
+  fn open() -> Self {
+    clone::begin_pipe_frame();
+    Self { armed: true }
+  }
+
+  fn commit(
+    mut self,
+    scope: &mut v8::PinScope,
+  ) -> Result<(), Option<v8::Global<v8::Value>>> {
+    self.armed = false;
+    clone::commit_pipe_frame(scope)
+  }
+}
+
+impl Drop for PipeFrame {
+  fn drop(&mut self) {
+    if self.armed {
+      clone::abort_pipe_frame();
+    }
+  }
+}
+
 struct CrossHost {
   shared: Rc<RefCell<Vec<SharedStore>>>,
   /// Wire bytes kept until `serialize_parcel` moves them onto the parcel.
@@ -233,6 +262,7 @@ pub fn serialize_parcel(
   };
   clone::set_cross_agent(true, target_agent);
   clone::set_structured_transfer(objects.to_vec());
+  let pipes = PipeFrame::open();
   let resources = ResourceGuard::open();
   let shared = Rc::new(RefCell::new(Vec::new()));
   let wasm = Rc::new(RefCell::new(Vec::new()));
@@ -270,6 +300,7 @@ pub fn serialize_parcel(
     let bytes = serializer.release();
     (bytes, moved)
   };
+  pipes.commit(scope)?;
   let releases = resources.commit();
   clone::detach_structured_transfers(scope);
   for buffer in buffers {

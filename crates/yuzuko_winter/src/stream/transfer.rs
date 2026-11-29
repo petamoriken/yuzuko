@@ -2,13 +2,13 @@
 //!
 //! The helper is compiled once for the realm that installs streams. A call
 //! from another context on the same thread, such as an `AudioWorklet`, fails
-//! instead of recompiling. Export runs JavaScript while serializing. Import
-//! only builds a shell: `ReadHostObject` cannot call JavaScript. The
-//! outermost clone finisher then binds the port and arms `start`. `started`
-//! stays false until that promise reaction, and the isolate drains
-//! microtasks only at an explicit checkpoint. A user source that is already
-//! started can pull during `pipeTo` before export returns. That pull does
-//! not post.
+//! instead of recompiling. Export records the port while serializing and does
+//! not pipe yet, so a later failure leaves the source unlocked. Import only
+//! builds a shell: `ReadHostObject` cannot call JavaScript. The outermost
+//! clone finisher then binds the port, arms `start`, and pipes. A cross-agent
+//! serialize pipes when its own write succeeds. `started` stays false until
+//! that promise reaction, and the isolate drains microtasks only at an
+//! explicit checkpoint.
 
 use std::cell::RefCell;
 
@@ -62,9 +62,21 @@ enum Pending {
   },
 }
 
+enum HeldKind {
+  Readable,
+  Writable,
+}
+
+struct HeldPipe {
+  kind: HeldKind,
+  stream: v8::Global<v8::Object>,
+  peer: v8::Global<v8::Object>,
+}
+
 thread_local! {
   static HELPER: RefCell<Option<Helper>> = const { RefCell::new(None) };
   static FRAMES: RefCell<Vec<Vec<Pending>>> = const { RefCell::new(Vec::new()) };
+  static HELD: RefCell<Vec<Vec<HeldPipe>>> = const { RefCell::new(Vec::new()) };
 }
 
 enum Call {
@@ -122,11 +134,13 @@ pub(super) fn register_hooks() {
   yuzuko_core::add_clone_enter(push_frame);
   yuzuko_core::add_clone_discard(pop_frame);
   yuzuko_core::add_clone_finisher(finish_pending);
+  yuzuko_core::add_pipe_frame_hooks(push_held, commit_held, pop_held);
 }
 
 pub(super) fn clear() {
   HELPER.with(|slot| *slot.borrow_mut() = None);
   FRAMES.with(|slot| slot.borrow_mut().clear());
+  HELD.with(|slot| slot.borrow_mut().clear());
 }
 
 fn unit_size_callback(
@@ -139,12 +153,31 @@ fn unit_size_callback(
 
 fn push_frame() {
   FRAMES.with(|slot| slot.borrow_mut().push(Vec::new()));
+  push_held();
 }
 
 fn pop_frame() {
   FRAMES.with(|slot| {
     slot.borrow_mut().pop();
   });
+  pop_held();
+}
+
+fn push_held() {
+  HELD.with(|slot| slot.borrow_mut().push(Vec::new()));
+}
+
+fn pop_held() {
+  HELD.with(|slot| {
+    slot.borrow_mut().pop();
+  });
+}
+
+fn commit_held(
+  scope: &mut v8::PinScope,
+) -> Result<(), Option<v8::Global<v8::Value>>> {
+  let held = HELD.with(|slot| slot.borrow_mut().pop().unwrap_or_default());
+  start_pipes(scope, held)
 }
 
 fn finish_pending(
@@ -153,6 +186,7 @@ fn finish_pending(
   outermost: bool,
 ) -> Result<(), Option<v8::Global<v8::Value>>> {
   let mine = FRAMES.with(|slot| slot.borrow_mut().pop().unwrap_or_default());
+  let held = HELD.with(|slot| slot.borrow_mut().pop().unwrap_or_default());
   if !success {
     return Ok(());
   }
@@ -162,10 +196,34 @@ fn finish_pending(
         parent.extend(mine);
       }
     });
+    HELD.with(|slot| {
+      if let Some(parent) = slot.borrow_mut().last_mut() {
+        parent.extend(held);
+      }
+    });
     return Ok(());
   }
   for item in mine {
     if let Err(error) = wire(scope, item) {
+      return Err(clone_failure(scope, error));
+    }
+  }
+  start_pipes(scope, held)
+}
+
+fn start_pipes(
+  scope: &mut v8::PinScope,
+  held: Vec<HeldPipe>,
+) -> Result<(), Option<v8::Global<v8::Value>>> {
+  for item in held {
+    let name = match item.kind {
+      HeldKind::Readable => "pipeReadable",
+      HeldKind::Writable => "pipeWritable",
+    };
+    let stream = v8::Local::new(scope, &item.stream);
+    let peer = v8::Local::new(scope, &item.peer);
+    if let Err(error) = call_helper(scope, name, &[stream.into(), peer.into()])
+    {
       return Err(clone_failure(scope, error));
     }
   }
@@ -229,8 +287,8 @@ pub fn transfer_status(
   }
 }
 
-/// Pipes `stream` into a cross-realm writable and returns the port the
-/// destination reads.
+/// Records `stream` for a later pipe and returns the port the destination
+/// reads. The pipe starts only after the clone succeeds.
 pub fn export_readable(
   scope: &mut v8::PinScope,
   stream: v8::Local<v8::Object>,
@@ -241,11 +299,14 @@ pub fn export_readable(
   if is_locked(id) {
     return Err(TransferError::Failed);
   }
-  call_helper(scope, "exportReadable", &[stream.into()])
+  let held = call_helper(scope, "exportReadable", &[stream.into()])?;
+  let (port, peer) = held_ends(scope, &held)?;
+  remember(scope, HeldKind::Readable, stream, peer)?;
+  Ok(port)
 }
 
-/// Pipes a cross-realm readable into `stream` and returns the port the
-/// destination writes.
+/// Records `stream` for a later pipe and returns the port the destination
+/// writes. The pipe starts only after the clone succeeds.
 pub fn export_writable(
   scope: &mut v8::PinScope,
   stream: v8::Local<v8::Object>,
@@ -256,7 +317,10 @@ pub fn export_writable(
   if writable_locked(id) {
     return Err(TransferError::Failed);
   }
-  call_helper(scope, "exportWritable", &[stream.into()])
+  let held = call_helper(scope, "exportWritable", &[stream.into()])?;
+  let (port, peer) = held_ends(scope, &held)?;
+  remember(scope, HeldKind::Writable, stream, peer)?;
+  Ok(port)
 }
 
 /// Transfers both sides. Both locks are checked before either side is piped.
@@ -386,6 +450,67 @@ pub fn shell_transform(
     )
   };
   v8::Global::new(scope, object)
+}
+
+fn remember(
+  scope: &mut v8::PinScope,
+  kind: HeldKind,
+  stream: v8::Local<v8::Object>,
+  peer: v8::Global<v8::Object>,
+) -> Result<(), TransferError> {
+  let recorded = HELD.with(|slot| {
+    let mut frames = slot.borrow_mut();
+    let Some(frame) = frames.last_mut() else {
+      return false;
+    };
+    frame.push(HeldPipe {
+      kind,
+      stream: v8::Global::new(scope, stream),
+      peer,
+    });
+    true
+  });
+  if recorded {
+    Ok(())
+  } else {
+    Err(TransferError::Failed)
+  }
+}
+
+fn held_ends(
+  scope: &mut v8::PinScope,
+  held: &v8::Global<v8::Object>,
+) -> Result<(v8::Global<v8::Object>, v8::Global<v8::Object>), TransferError> {
+  let port = object_field(scope, held, "port")?;
+  let peer = object_field(scope, held, "peer")?;
+  Ok((port, peer))
+}
+
+fn object_field(
+  scope: &mut v8::PinScope,
+  object: &v8::Global<v8::Object>,
+  name: &str,
+) -> Result<v8::Global<v8::Object>, TransferError> {
+  let result = {
+    v8::tc_scope!(let tc, scope);
+    let object = v8::Local::new(tc, object);
+    let key = v8::String::new(tc, name);
+    let value = key
+      .and_then(|key| object.get(tc, key.into()))
+      .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok());
+    match value {
+      Some(value) => Call::Value(v8::Global::new(tc, value)),
+      None => match tc.exception() {
+        Some(thrown) => Call::Thrown(v8::Global::new(tc, thrown)),
+        None => Call::Failed,
+      },
+    }
+  };
+  match result {
+    Call::Value(value) => Ok(value),
+    Call::Thrown(thrown) => Err(TransferError::Thrown(thrown)),
+    Call::Failed => Err(TransferError::Failed),
+  }
 }
 
 fn readable_id(
@@ -1099,23 +1224,40 @@ const HELPER_SOURCE: &str = r#"(function () {
     reflectApply(promiseThen, promise, [noop, noop]);
   }
 
-  function exportReadable(stream) {
-    const channel = new MessageChannelCtor();
-    const writable = crossWritable(channel.port1);
-    handled(reflectApply(pipeTo, stream, [writable]));
-    return channel.port2;
+  function hold(port, peer) {
+    const held = objectCreate(null);
+    held.port = port;
+    held.peer = peer;
+    return held;
   }
 
-  function exportWritable(stream) {
+  function exportReadable() {
     const channel = new MessageChannelCtor();
-    const readable = crossReadable(channel.port1);
+    return hold(channel.port2, channel.port1);
+  }
+
+  function exportWritable() {
+    const channel = new MessageChannelCtor();
+    return hold(channel.port2, channel.port1);
+  }
+
+  function pipeReadable(stream, peer) {
+    const writable = crossWritable(peer);
+    handled(reflectApply(pipeTo, stream, [writable]));
+    return hold(stream, peer);
+  }
+
+  function pipeWritable(stream, peer) {
+    const readable = crossReadable(peer);
     handled(reflectApply(pipeTo, readable, [stream]));
-    return channel.port2;
+    return hold(stream, peer);
   }
 
   return {
     exportReadable: exportReadable,
     exportWritable: exportWritable,
+    pipeReadable: pipeReadable,
+    pipeWritable: pipeWritable,
     bindReadable: bindReadable,
     bindWritable: bindWritable
   };
