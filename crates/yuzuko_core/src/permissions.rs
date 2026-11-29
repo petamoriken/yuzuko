@@ -653,7 +653,11 @@ fn store(
         if allow {
           gate.allow_paths.push(path);
         } else {
-          gate.deny_paths.push(path);
+          for form in sticky_deny_paths(&path) {
+            if !gate.deny_paths.iter().any(|item| paths_equal(item, &form)) {
+              gate.deny_paths.push(form);
+            }
+          }
         }
       }
       Kind::Net => {
@@ -677,7 +681,11 @@ fn store(
         if allow {
           gate.allow_names.push(name);
         } else {
-          gate.deny_names.push(name);
+          for form in sticky_deny_run(&name) {
+            if !gate.deny_names.iter().any(|item| item == &form) {
+              gate.deny_names.push(form);
+            }
+          }
         }
       }
     }
@@ -1923,6 +1931,35 @@ fn same_entry_spellings(path: &Path) -> Vec<PathBuf> {
   forms
 }
 
+/// Spellings a sticky deny stores. The path as written stays, and so does
+/// the file the operating system would open, including a final symlink.
+/// An allow is not expanded: a grant of `/tmp` does not cover `/private/tmp`.
+fn sticky_deny_paths(path: &Path) -> Vec<PathBuf> {
+  let mut forms = vec![normalize(&strip_verbatim(path.to_path_buf()))];
+  if let Some(real) = flexible_canonical(path) {
+    let real = normalize(&strip_verbatim(real));
+    if !forms.iter().any(|item| paths_equal(item, &real)) {
+      forms.push(real);
+    }
+  }
+  forms
+}
+
+/// A path deny also names the file `exec` would run. A bare name is stored
+/// as written. An allow of a symlink still does not allow the other file.
+fn sticky_deny_run(name: &str) -> Vec<String> {
+  let mut forms = vec![name.to_string()];
+  if is_command_path(name)
+    && let Some(executed) = executed_path(Path::new(name))
+  {
+    let text = executed.display().to_string();
+    if !forms.iter().any(|item| item == &text) {
+      forms.push(text);
+    }
+  }
+  forms
+}
+
 fn flexible_canonical(path: &Path) -> Option<PathBuf> {
   if let Ok(real) = std::fs::canonicalize(path) {
     return Some(real);
@@ -3090,6 +3127,124 @@ mod tests {
       .unwrap();
     assert_eq!(secret, State::Denied);
     assert_eq!(other, State::Granted);
+  }
+
+  /// `--deny-read=/etc` must also deny `/private/etc`, the file that path opens.
+  #[cfg(unix)]
+  #[test]
+  fn a_sticky_deny_covers_the_canonical_path() {
+    let root = std::env::temp_dir().join(format!(
+      "yuzuko-perm-deny-canon-{}-{}",
+      std::process::id(),
+      std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let real = root.join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    let secret = real.join("secret");
+    std::fs::write(&secret, b"secret\n").unwrap();
+    let link = root.join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let real = std::fs::canonicalize(&real).unwrap();
+    let secret = real.join("secret");
+    let mut spec = PermissionSpec::default();
+    spec.allow("read", None).unwrap();
+    spec
+      .deny("read", Some(vec![link.display().to_string()]))
+      .unwrap();
+    let sandbox = Sandbox::compile(&spec, &root).unwrap();
+    assert_eq!(
+      sandbox
+        .classify(Kind::Read, &Detail::Path(secret.clone()))
+        .unwrap(),
+      State::Denied
+    );
+    assert_eq!(
+      sandbox
+        .classify(Kind::Read, &Detail::Path(link.join("secret")))
+        .unwrap(),
+      State::Denied
+    );
+    assert_eq!(
+      sandbox
+        .classify(Kind::Read, &Detail::Path(root.join("other")))
+        .unwrap(),
+      State::Granted
+    );
+    // An allow of the link does not grant the other spelling.
+    let mut allow = PermissionSpec::default();
+    allow
+      .allow("read", Some(vec![link.display().to_string()]))
+      .unwrap();
+    let allow = Sandbox::compile(&allow, &root).unwrap();
+    assert_eq!(
+      allow.classify(Kind::Read, &Detail::Path(secret)).unwrap(),
+      State::Prompt
+    );
+    let _ = std::fs::remove_dir_all(&root);
+  }
+
+  /// `--deny-run` of a symlink denies the file that path would execute.
+  #[cfg(unix)]
+  #[test]
+  fn a_sticky_run_deny_covers_the_symlink_target() {
+    let root = std::env::temp_dir().join(format!(
+      "yuzuko-perm-deny-run-{}-{}",
+      std::process::id(),
+      std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let tool = root.join("tool");
+    let other = root.join("other");
+    std::fs::write(&tool, b"#!/bin/sh\n").unwrap();
+    std::fs::write(&other, b"#!/bin/sh\n").unwrap();
+    let link = root.join("tool-link");
+    std::os::unix::fs::symlink(&tool, &link).unwrap();
+    let tool = std::fs::canonicalize(&tool).unwrap();
+    let other = std::fs::canonicalize(&other).unwrap();
+    let mut spec = PermissionSpec::default();
+    spec.allow("run", None).unwrap();
+    spec
+      .deny("run", Some(vec![link.display().to_string()]))
+      .unwrap();
+    let sandbox = Sandbox::compile(&spec, &root).unwrap();
+    assert_eq!(
+      sandbox
+        .classify(Kind::Run, &Detail::Name(tool.display().to_string()))
+        .unwrap(),
+      State::Denied
+    );
+    assert_eq!(
+      sandbox
+        .classify(Kind::Run, &Detail::Name(link.display().to_string()))
+        .unwrap(),
+      State::Denied
+    );
+    assert_eq!(
+      sandbox
+        .classify(Kind::Run, &Detail::Name(other.display().to_string()))
+        .unwrap(),
+      State::Granted
+    );
+    let mut allow = PermissionSpec::default();
+    allow
+      .allow("run", Some(vec![link.display().to_string()]))
+      .unwrap();
+    let allow = Sandbox::compile(&allow, &root).unwrap();
+    assert_ne!(
+      allow
+        .classify(Kind::Run, &Detail::Name(tool.display().to_string()))
+        .unwrap(),
+      State::Granted
+    );
+    let _ = std::fs::remove_dir_all(&root);
   }
 
   #[test]
