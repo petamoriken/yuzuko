@@ -5083,9 +5083,11 @@ declare namespace Yuzuko {
    *
    * Installed on the main global. Absent in a dedicated worker. When this
    * process is not packaged, the promise resolves and no host is contacted.
-   * A packaged app reads `{url}/feed.json` from the `url` option. A strictly
-   * newer payload is downloaded and staged in the same call. The running
-   * process is not replaced. The next launch applies the stage.
+   * A packaged app reads `{url}/feed.json` from the `url` option. A payload
+   * is downloaded and staged when its version is strictly greater than the
+   * installed version and any readable staged version, and its identifier
+   * is this application's. The running process is not replaced. The next
+   * launch applies the stage.
    *
    * The promise is the first check. `interval` repeats later checks. A later
    * call cancels the previous interval. Only the latest call's
@@ -5114,7 +5116,9 @@ declare namespace Yuzuko {
    * `The packaged version cannot be compared.`, and
    * `The update feed is not valid.`
    * `The update signature is not valid.` when the signature does not verify.
-   * `The update payload is not valid.` when the payload framing does not match.
+   * `The update payload is not valid.` when the payload framing does not
+   * match, its identifier is not this application's, or the packaged
+   * identifier is missing or not well formed.
    * @throws {@link DOMException} `NetworkError` when the status is not 200,
    * the connection fails, the body is chunked, a limit is exceeded, or the
    * response times out. The message is `The update could not be downloaded.`

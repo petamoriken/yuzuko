@@ -43,10 +43,13 @@ fn signing() -> SigningKey {
   SigningKey::from_bytes(&[42u8; 32])
 }
 
+/// Derived from the fixture name `"Update Game"`.
+const APP_ID: &str = "com.yuzuko.update-game";
+
 fn encode_payload(version: &str, entry: &str, body: &str) -> Vec<u8> {
   let bytes = body.as_bytes();
   let mut out = Vec::new();
-  for line in ["YUZUKO1", version, entry, "1"] {
+  for line in ["YUZUKO2", version, APP_ID, entry, "1"] {
     out.extend_from_slice(line.as_bytes());
     out.push(b'\n');
   }

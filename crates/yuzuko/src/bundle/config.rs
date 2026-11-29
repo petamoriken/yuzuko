@@ -401,6 +401,10 @@ pub fn reject_package_extension(path: &str) -> Result<(), ConfigError> {
   Ok(())
 }
 
+pub(crate) fn identifier_well_formed(identifier: &str) -> bool {
+  check_identifier(identifier).is_ok()
+}
+
 fn check_identifier(identifier: &str) -> Result<(), ConfigError> {
   let labels: Vec<&str> = identifier.split('.').collect();
   if labels.len() < 2 {

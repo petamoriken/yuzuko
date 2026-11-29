@@ -21,6 +21,7 @@ use ed25519_dalek::Signature;
 use ed25519_dalek::VerifyingKey;
 use serde::Deserialize;
 
+const PAYLOAD_MAGIC: &str = "YUZUKO2";
 const FEED_LIMIT: usize = 1024 * 1024;
 const PAYLOAD_LIMIT: usize = 512 * 1024 * 1024;
 const FILE_LIMIT: usize = 100_000;
@@ -118,6 +119,7 @@ struct PayloadFile {
 
 struct Payload {
   version: String,
+  identifier: String,
   entry: String,
   files: Vec<PayloadFile>,
 }
@@ -506,11 +508,15 @@ fn stage_update(
   if version_parts(&manifest.version).is_err() {
     return Err(BAD_PACKAGED);
   }
+  let identifier = installed_identifier(&manifest)?;
+  // A readable newer stage raises the floor before the download, so an
+  // older feed does not replace those files. The same check runs again
+  // under the publication lock.
+  let floor = version_floor(&manifest.version, resources);
   let url = feed_url(base)?;
   let body = http_get(&url, FEED_LIMIT)?;
   let feed = parse_feed(&body)?;
-  let order =
-    version_cmp(&feed.version, &manifest.version).map_err(|()| INVALID_FEED)?;
+  let order = version_cmp(&feed.version, &floor).map_err(|()| INVALID_FEED)?;
   if order != Ordering::Greater {
     return Ok(None);
   }
@@ -523,16 +529,75 @@ fn stage_update(
     return Err(BAD_SIGNATURE);
   }
   let parsed = parse_payload(&payload)?;
-  if parsed.version != feed.version {
+  if parsed.version != feed.version || parsed.identifier != identifier {
     return Err(INVALID_PAYLOAD);
   }
-  let order = version_cmp(&parsed.version, &manifest.version)
-    .map_err(|()| INVALID_PAYLOAD)?;
+  let order =
+    version_cmp(&parsed.version, &floor).map_err(|()| INVALID_PAYLOAD)?;
   if order != Ordering::Greater {
     return Err(INVALID_PAYLOAD);
   }
-  publish_stage(resources, &payload, &feed.signature, &key)?;
+  publish_stage(
+    resources,
+    &payload,
+    &feed.signature,
+    &key,
+    &manifest.version,
+    &parsed.version,
+  )?;
   Ok(Some(feed.version))
+}
+
+fn installed_identifier(manifest: &BundleMeta) -> Result<&str, Failure> {
+  match manifest.identifier.as_deref() {
+    Some(identifier) if super::config::identifier_well_formed(identifier) => {
+      Ok(identifier)
+    }
+    _ => Err(INVALID_PAYLOAD),
+  }
+}
+
+/// The version a feed must beat.
+///
+/// A staged header newer than the installed manifest raises the floor.
+/// A missing, truncated, or older header leaves the floor at the
+/// installed version, so a broken stage does not block a real update.
+fn version_floor(installed: &str, resources: &Path) -> String {
+  match staged_version(resources) {
+    Some(staged)
+      if version_cmp(&staged, installed) == Ok(Ordering::Greater) =>
+    {
+      staged
+    }
+    _ => installed.to_string(),
+  }
+}
+
+fn staged_version(resources: &Path) -> Option<String> {
+  let bytes = read_prefix(&resources.join("Updates").join("payload"), 4096)?;
+  let mut cursor = 0;
+  if read_line(&bytes, &mut cursor).ok()?.as_str() != PAYLOAD_MAGIC {
+    return None;
+  }
+  let version = read_line(&bytes, &mut cursor).ok()?;
+  version_parts(&version).ok()?;
+  Some(version)
+}
+
+fn read_prefix(path: &Path, limit: usize) -> Option<Vec<u8>> {
+  let mut file = File::open(path).ok()?;
+  let mut buf = vec![0u8; limit];
+  let mut filled = 0;
+  while filled < buf.len() {
+    match file.read(&mut buf[filled..]) {
+      Ok(0) => break,
+      Ok(count) => filled += count,
+      Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+      Err(_) => return None,
+    }
+  }
+  buf.truncate(filled);
+  Some(buf)
 }
 
 fn already_staged(
@@ -718,11 +783,15 @@ fn parse_feed(bytes: &[u8]) -> Result<ParsedFeed, Failure> {
 
 fn parse_payload(bytes: &[u8]) -> Result<Payload, Failure> {
   let mut cursor = 0;
-  if read_line(bytes, &mut cursor)? != "YUZUKO1" {
+  if read_line(bytes, &mut cursor)? != PAYLOAD_MAGIC {
     return Err(INVALID_PAYLOAD);
   }
   let version = read_line(bytes, &mut cursor)?;
   if version_parts(&version).is_err() {
+    return Err(INVALID_PAYLOAD);
+  }
+  let identifier = read_line(bytes, &mut cursor)?;
+  if !super::config::identifier_well_formed(&identifier) {
     return Err(INVALID_PAYLOAD);
   }
   let entry = read_line(bytes, &mut cursor)?;
@@ -754,6 +823,7 @@ fn parse_payload(bytes: &[u8]) -> Result<Payload, Failure> {
   }
   Ok(Payload {
     version,
+    identifier,
     entry,
     files,
   })
@@ -907,6 +977,10 @@ fn try_apply(resources: &Path) -> Result<(), ()> {
   if version_parts(&manifest.version).is_err() {
     return Err(());
   }
+  let identifier = installed_identifier(&manifest).map_err(|_| ())?;
+  if parsed.identifier != identifier {
+    return Err(());
+  }
   if version_cmp(&parsed.version, &manifest.version)? != Ordering::Greater {
     return Err(());
   }
@@ -925,9 +999,19 @@ fn publish_stage(
   payload: &[u8],
   signature: &[u8; 64],
   key: &[u8; 32],
+  installed_version: &str,
+  payload_version: &str,
 ) -> Result<(), Failure> {
   let _guard = lock_stage(resources).map_err(|_| INVALID_PAYLOAD)?;
   recover_stage(resources).map_err(|_| INVALID_PAYLOAD)?;
+  // The feed was compared before this lock. Read the staged header again
+  // so a payload published in between is not replaced by an older one.
+  let floor = version_floor(installed_version, resources);
+  if version_cmp(payload_version, &floor).map_err(|()| INVALID_PAYLOAD)?
+    != Ordering::Greater
+  {
+    return Err(INVALID_PAYLOAD);
+  }
   let pending = resources.join(".updates.pending");
   fs::create_dir(&pending).map_err(|_| INVALID_PAYLOAD)?;
   let result = (|| {
@@ -1445,6 +1529,8 @@ mod tests {
     dir
   }
 
+  const ID: &str = "com.example.game";
+
   fn signing() -> SigningKey {
     SigningKey::from_bytes(&[7u8; 32])
   }
@@ -1454,8 +1540,23 @@ mod tests {
     entry: &str,
     files: &[(&str, &[u8])],
   ) -> Vec<u8> {
+    encode_identified(ID, version, entry, files)
+  }
+
+  fn encode_identified(
+    identifier: &str,
+    version: &str,
+    entry: &str,
+    files: &[(&str, &[u8])],
+  ) -> Vec<u8> {
     let mut out = Vec::new();
-    for line in ["YUZUKO1", version, entry, &files.len().to_string()] {
+    for line in [
+      PAYLOAD_MAGIC,
+      version,
+      identifier,
+      entry,
+      &files.len().to_string(),
+    ] {
       out.extend_from_slice(line.as_bytes());
       out.push(b'\n');
     }
@@ -1597,7 +1698,20 @@ mod tests {
       encode_payload("1.1.0", "src/main.ts", &[("src/main.ts", b"hi")]);
     let parsed = parse_payload(&good).unwrap();
     assert_eq!(parsed.version, "1.1.0");
+    assert_eq!(parsed.identifier, ID);
     assert_eq!(parsed.files.len(), 1);
+    let mut legacy = b"YUZUKO1\n".to_vec();
+    legacy.extend_from_slice(&good["YUZUKO2\n".len()..]);
+    assert!(parse_payload(&legacy).is_err());
+    assert!(
+      parse_payload(&encode_identified(
+        "com",
+        "1.1.0",
+        "src/main.ts",
+        &[("src/main.ts", b"hi")],
+      ))
+      .is_err()
+    );
     let escaped = encode_payload(
       "1.1.0",
       "../yuzuko.update-key",
@@ -1634,6 +1748,16 @@ mod tests {
     assert!(!verify_bytes(&public, &payload, &bad));
   }
 
+  fn write_bundle(dir: &Path, version: &str) {
+    fs::write(
+      dir.join("yuzuko.bundle.json"),
+      format!(
+        r#"{{"name":"Game","identifier":"{ID}","version":"{version}","entry":"src/main.ts"}}"#
+      ),
+    )
+    .unwrap();
+  }
+
   fn stage_files(
     dir: &Path,
     payload: &[u8],
@@ -1658,11 +1782,7 @@ mod tests {
     let key = signing().verifying_key().to_bytes();
     // A leftover package file is not the trust anchor.
     fs::write(dir.join("yuzuko.update-key"), key).unwrap();
-    fs::write(
-      dir.join("yuzuko.bundle.json"),
-      r#"{"name":"Game","version":"1.0.0","entry":"src/main.ts"}"#,
-    )
-    .unwrap();
+    write_bundle(&dir, "1.0.0");
     fs::create_dir_all(dir.join("app/src")).unwrap();
     fs::write(dir.join("app/src/main.ts"), "token-old\n").unwrap();
     let payload = encode_payload(
@@ -1719,6 +1839,7 @@ mod tests {
     assert!(!dir.join("app/src/old.js").exists());
     let manifest = fs::read_to_string(dir.join("yuzuko.bundle.json")).unwrap();
     assert!(manifest.contains("1.1.0"), "{manifest}");
+    assert!(manifest.contains(ID), "{manifest}");
     assert!(manifest.contains("src/main.ts"), "{manifest}");
     assert!(!dir.join("Updates/payload").exists());
     assert!(!dir.join("Updates/public-key").exists());
@@ -2048,11 +2169,7 @@ mod tests {
     fs::create_dir_all(dir.join("app/src")).unwrap();
     fs::write(dir.join("app/src/main.ts"), "token-old\n").unwrap();
     let base = format!("http://127.0.0.1:{}/game", server.port);
-    fs::write(
-      dir.join("yuzuko.bundle.json"),
-      r#"{"name":"Game","version":"1.0.0","entry":"src/main.ts"}"#,
-    )
-    .unwrap();
+    write_bundle(&dir, "1.0.0");
 
     assert_eq!(stage_update(&dir, Some(public), Some(&base)).unwrap(), None);
     assert!(!dir.join("Updates/payload").exists());
@@ -2157,11 +2274,7 @@ mod tests {
     fs::write(dir.join("app/src/main.ts"), "old\n").unwrap();
     fs::write(dir.join("yuzuko.update-key"), first_public).unwrap();
     let base = format!("http://127.0.0.1:{}/game", server.port);
-    fs::write(
-      dir.join("yuzuko.bundle.json"),
-      r#"{"name":"Game","version":"1.0.0","entry":"src/main.ts"}"#,
-    )
-    .unwrap();
+    write_bundle(&dir, "1.0.0");
 
     assert_eq!(
       stage_update(&dir, None, Some(&base)).unwrap_err(),
@@ -2178,9 +2291,10 @@ mod tests {
       fs::read(dir.join("Updates/public-key")).unwrap(),
       first_public
     );
+    // The staged 1.1.0 is the floor, so this equal feed is not downloaded.
     assert_eq!(
-      stage_update(&dir, Some(second_public), Some(&base)).unwrap_err(),
-      BAD_SIGNATURE
+      stage_update(&dir, Some(second_public), Some(&base)).unwrap(),
+      None
     );
     assert_eq!(
       fs::read(dir.join("Updates/public-key")).unwrap(),
@@ -2213,6 +2327,165 @@ mod tests {
       fs::read(dir.join("yuzuko.update-key")).unwrap(),
       first_public
     );
+    let _ = server;
+  }
+
+  #[test]
+  fn version_floor_uses_a_newer_staged_header() {
+    let dir = temp_dir("floor");
+    assert_eq!(version_floor("1.0.0", &dir), "1.0.0");
+    let staged =
+      encode_payload("1.5.0", "src/main.ts", &[("src/main.ts", b"staged\n")]);
+    fs::create_dir_all(dir.join("Updates")).unwrap();
+    fs::write(dir.join("Updates/payload"), &staged).unwrap();
+    assert_eq!(version_floor("1.0.0", &dir), "1.5.0");
+    fs::write(
+      dir.join("Updates/payload"),
+      encode_payload("0.9.0", "src/main.ts", &[("src/main.ts", b"old\n")]),
+    )
+    .unwrap();
+    assert_eq!(version_floor("1.0.0", &dir), "1.0.0");
+    fs::write(dir.join("Updates/payload"), b"YUZUKO1\n9.0.0\n").unwrap();
+    assert_eq!(version_floor("1.0.0", &dir), "1.0.0");
+    fs::write(dir.join("Updates/payload"), b"YUZUKO2\n").unwrap();
+    assert_eq!(version_floor("1.0.0", &dir), "1.0.0");
+    fs::remove_dir_all(dir).unwrap();
+  }
+
+  #[test]
+  fn an_older_feed_does_not_replace_a_newer_stage() {
+    let key = signing();
+    let public = key.verifying_key().to_bytes();
+    let between =
+      encode_payload("1.1.0", "src/main.ts", &[("src/main.ts", b"between\n")]);
+    let ahead =
+      encode_payload("1.6.0", "src/main.ts", &[("src/main.ts", b"ahead\n")]);
+    let staged =
+      encode_payload("1.5.0", "src/main.ts", &[("src/main.ts", b"staged\n")]);
+    let between_sig = Signer::try_sign(&key, &between).unwrap().to_bytes();
+    let ahead_sig = Signer::try_sign(&key, &ahead).unwrap().to_bytes();
+    let between_b64 = BASE64_STANDARD.encode(between_sig);
+    let ahead_b64 = BASE64_STANDARD.encode(ahead_sig);
+    let mode = Arc::new(Mutex::new("between"));
+    let mode_thread = Arc::clone(&mode);
+    let between_body = between.clone();
+    let ahead_body = ahead.clone();
+    let server = serve(move |stream, path| {
+      let current = mode_thread.lock().unwrap().to_string();
+      let (version, signature, body): (&str, &str, &[u8]) =
+        if current == "ahead" {
+          ("1.6.0", &ahead_b64, &ahead_body)
+        } else {
+          ("1.1.0", &between_b64, &between_body)
+        };
+      if path.ends_with("/feed.json") {
+        let feed = format!(
+          r#"{{"version":"{version}","payload":"builds/app.yuzuko","signature":"{signature}"}}"#
+        );
+        let _ = stream.write_all(&ok_response(feed.as_bytes()));
+      } else {
+        let _ = stream.write_all(&ok_response(body));
+      }
+    });
+    let dir = temp_dir("floor-stage");
+    write_bundle(&dir, "1.0.0");
+    fs::create_dir_all(dir.join("app/src")).unwrap();
+    fs::write(dir.join("app/src/main.ts"), b"old\n").unwrap();
+    stage_files(&dir, &staged, &[3u8; 64], Some(&public));
+    let base = format!("http://127.0.0.1:{}/game", server.port);
+
+    assert_eq!(stage_update(&dir, Some(public), Some(&base)).unwrap(), None);
+    assert_eq!(fs::read(dir.join("Updates/payload")).unwrap(), staged);
+
+    *mode.lock().unwrap() = "ahead";
+    assert_eq!(
+      stage_update(&dir, Some(public), Some(&base))
+        .unwrap()
+        .as_deref(),
+      Some("1.6.0")
+    );
+    assert_eq!(fs::read(dir.join("Updates/payload")).unwrap(), ahead);
+
+    fs::write(dir.join("Updates/payload"), b"not-a-payload").unwrap();
+    *mode.lock().unwrap() = "between";
+    assert_eq!(
+      stage_update(&dir, Some(public), Some(&base))
+        .unwrap()
+        .as_deref(),
+      Some("1.1.0")
+    );
+    assert_eq!(fs::read(dir.join("Updates/payload")).unwrap(), between);
+    let _ = server;
+  }
+
+  #[test]
+  fn a_payload_for_another_application_is_refused() {
+    let key = signing();
+    let public = key.verifying_key().to_bytes();
+    let foreign = encode_identified(
+      "com.example.other",
+      "1.6.0",
+      "src/main.ts",
+      &[("src/main.ts", b"foreign\n")],
+    );
+    assert_eq!(
+      parse_payload(&foreign).unwrap().identifier,
+      "com.example.other"
+    );
+    let signature = Signer::try_sign(&key, &foreign).unwrap().to_bytes();
+    let signature_b64 = BASE64_STANDARD.encode(signature);
+    let hits = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&hits);
+    let body = foreign.clone();
+    let server = serve(move |stream, path| {
+      seen.fetch_add(1, AtomicOrdering::SeqCst);
+      let response = if path.ends_with("/feed.json") {
+        format!(
+          r#"{{"version":"1.6.0","payload":"builds/app.yuzuko","signature":"{signature_b64}"}}"#
+        )
+        .into_bytes()
+      } else {
+        body.clone()
+      };
+      let _ = stream.write_all(&ok_response(&response));
+    });
+    let base = format!("http://127.0.0.1:{}/game", server.port);
+
+    let missing = temp_dir("missing-id");
+    fs::write(
+      missing.join("yuzuko.bundle.json"),
+      r#"{"name":"Game","version":"1.0.0","entry":"src/main.ts"}"#,
+    )
+    .unwrap();
+    assert_eq!(
+      stage_update(&missing, Some(public), Some(&base)).unwrap_err(),
+      INVALID_PAYLOAD
+    );
+    assert_eq!(hits.load(AtomicOrdering::SeqCst), 0);
+
+    let dir = temp_dir("foreign-id");
+    write_bundle(&dir, "1.0.0");
+    fs::create_dir_all(dir.join("app/src")).unwrap();
+    fs::write(dir.join("app/src/main.ts"), b"token-old\n").unwrap();
+    let kept =
+      encode_payload("1.5.0", "src/main.ts", &[("src/main.ts", b"kept\n")]);
+    stage_files(&dir, &kept, &[4u8; 64], Some(&public));
+    assert_eq!(
+      stage_update(&dir, Some(public), Some(&base)).unwrap_err(),
+      INVALID_PAYLOAD
+    );
+    assert_eq!(fs::read(dir.join("Updates/payload")).unwrap(), kept);
+
+    stage_files(&dir, &foreign, &signature, Some(&public));
+    apply_pending(&dir);
+    assert_eq!(
+      fs::read(dir.join("app/src/main.ts")).unwrap(),
+      b"token-old\n"
+    );
+    assert!(!dir.join("Updates/payload").exists());
+    let manifest = fs::read_to_string(dir.join("yuzuko.bundle.json")).unwrap();
+    assert!(manifest.contains("\"version\":\"1.0.0\""), "{manifest}");
+    assert!(manifest.contains(ID), "{manifest}");
     let _ = server;
   }
 }
