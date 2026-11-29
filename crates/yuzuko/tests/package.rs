@@ -1402,3 +1402,114 @@ fn open_app(app: &Path) -> (i32, String) {
     std::thread::sleep(Duration::from_millis(50));
   }
 }
+
+#[test]
+fn package_rejects_an_entry_the_bundle_cannot_launch() {
+  let dir = scratch("hash-entry");
+  write(&dir.join("yuzuko.json"), "{ \"name\": \"Hash\" }\n");
+  write(&dir.join("C#/main.ts"), "console.log(1)\n");
+  let dest = dir.join(if cfg!(target_os = "macos") {
+    "Hash.app"
+  } else {
+    "Hash"
+  });
+  let output = run(
+    &dir,
+    &["package", "C#/main.ts", "--output", dest.to_str().unwrap()],
+  );
+  let stderr = text(&output.stderr);
+  assert_ne!(output.status.code(), Some(0), "{stderr}");
+  assert!(
+    stderr.contains("bundle path is not allowed: C#/main.ts"),
+    "{stderr}"
+  );
+  assert!(!dest.exists());
+}
+
+#[test]
+fn a_broken_bundle_does_not_become_the_cli() {
+  let dir = scratch("broken-bundle");
+  let (resources, exe) = copied_bundle(&dir);
+  fs::write(resources.join("yuzuko.bundle.json"), "{").unwrap();
+  let (status, stdout, stderr) = launch_soon(&exe, &dir, &["repl"]);
+  assert_eq!(status, 1, "{stdout}\n{stderr}");
+  assert!(
+    stderr.contains("The packaged application manifest is not valid."),
+    "{stderr}"
+  );
+  assert!(!stdout.contains("became-cli"), "{stdout}");
+
+  fs::write(
+    resources.join("yuzuko.bundle.json"),
+    r#"{"name":"Game","version":"1.0.0","entry":"C#/main.ts"}"#,
+  )
+  .unwrap();
+  let marker = dir.join("evil.js");
+  fs::write(&marker, "console.log(\"became-cli\")\n").unwrap();
+  let (status, stdout, stderr) =
+    launch_soon(&exe, &dir, &["run", marker.to_str().unwrap()]);
+  assert_eq!(status, 1, "{stdout}\n{stderr}");
+  assert!(
+    stderr.contains("The packaged application entry is not valid."),
+    "{stderr}"
+  );
+  assert!(!stdout.contains("became-cli"), "{stdout}");
+  let _ = fs::remove_dir_all(&dir);
+}
+
+fn copied_bundle(dir: &Path) -> (PathBuf, PathBuf) {
+  let (resources, exe) = if cfg!(target_os = "macos") {
+    (
+      dir.join("Fake.app/Contents/Resources"),
+      dir.join("Fake.app/Contents/MacOS/yuzuko"),
+    )
+  } else if cfg!(windows) {
+    (dir.join("bundle"), dir.join("bundle/yuzuko.exe"))
+  } else {
+    (dir.join("bundle"), dir.join("bundle/yuzuko"))
+  };
+  fs::create_dir_all(&resources).unwrap();
+  fs::create_dir_all(exe.parent().unwrap()).unwrap();
+  fs::copy(bin(), &exe).unwrap();
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::PermissionsExt;
+    let mut permissions = fs::metadata(&exe).unwrap().permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&exe, permissions).unwrap();
+  }
+  (resources, exe)
+}
+
+fn launch_soon(exe: &Path, cwd: &Path, args: &[&str]) -> (i32, String, String) {
+  let mut child = Command::new(exe)
+    .current_dir(cwd)
+    .args(args)
+    .env("YUZUKO_HEADLESS", "1")
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .expect("spawn bundle");
+  let start = Instant::now();
+  loop {
+    if let Some(status) = child.try_wait().unwrap() {
+      let output = child.wait_with_output().unwrap();
+      return (
+        status.code().unwrap_or(1),
+        text(&output.stdout),
+        text(&output.stderr),
+      );
+    }
+    if start.elapsed() > Duration::from_secs(5) {
+      let _ = child.kill();
+      let output = child.wait_with_output().unwrap();
+      panic!(
+        "bundle did not exit\n{}{}",
+        text(&output.stdout),
+        text(&output.stderr)
+      );
+    }
+    std::thread::sleep(Duration::from_millis(20));
+  }
+}

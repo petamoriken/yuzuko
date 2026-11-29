@@ -32,55 +32,62 @@ fn main() -> ExitCode {
   let args = std::env::args().skip(1).collect::<Vec<_>>();
   // A packaged executable always runs its entry. It does not dispatch
   // `run`, `test`, `package`, or `repl`. macOS Launch Services may insert
-  // `-psn_` tokens in any position. Those are not script arguments.
-  if let Some(bundle) = bundled_launch() {
-    configure_window(false, false);
-    #[cfg(feature = "window")]
-    yuzuko_window::set_default_title(&bundle.name);
-    #[cfg(feature = "window")]
-    if let Some(identifier) = &bundle.identifier {
-      yuzuko_window::set_app_identity(identifier, &bundle.resources);
-    }
-    #[cfg(feature = "fs")]
-    yuzuko_core::set_process_bundle_root(&application_bundle_root(&bundle));
-    set_build_standalone(true);
-    yuzuko::enable_updater(bundle.resources);
-    if let Some(value) = &bundle.permissions {
-      let mut spec = PermissionSpec {
-        prompt: false,
-        ..PermissionSpec::default()
-      };
-      if let Err(error) = apply_permission_config(&mut spec, value, true)
-        .and_then(|_| install_permissions(&spec, &bundle.sandbox))
-      {
-        eprintln!("{error}");
-        return ExitCode::from(1);
-      }
-    }
-    set_args(
-      args
-        .into_iter()
-        .filter(|arg| !arg.starts_with("-psn_"))
-        .collect(),
-    );
-    let code =
-      match status_of(run_file_sandboxed(&bundle.entry, Some(&bundle.sandbox)))
-      {
-        Ok(code) => code,
+  // `-psn_` tokens in any position. Those are not script arguments. A
+  // manifest that is present but invalid is not a command shell.
+  let bundle = match bundled_launch() {
+    Ok(Some(bundle)) => bundle,
+    Ok(None) => {
+      return match dispatch(args) {
+        Ok(code) => ExitCode::from(code),
         Err(error) => {
           eprintln!("{error}");
-          1
+          ExitCode::from(1)
         }
       };
-    return ExitCode::from(code);
-  }
-  match dispatch(args) {
-    Ok(code) => ExitCode::from(code),
+    }
     Err(error) => {
       eprintln!("{error}");
-      ExitCode::from(1)
+      return ExitCode::from(1);
+    }
+  };
+  configure_window(false, false);
+  #[cfg(feature = "window")]
+  yuzuko_window::set_default_title(&bundle.name);
+  #[cfg(feature = "window")]
+  if let Some(identifier) = &bundle.identifier {
+    yuzuko_window::set_app_identity(identifier, &bundle.resources);
+  }
+  #[cfg(feature = "fs")]
+  yuzuko_core::set_process_bundle_root(&application_bundle_root(&bundle));
+  set_build_standalone(true);
+  yuzuko::enable_updater(bundle.resources);
+  if let Some(value) = &bundle.permissions {
+    let mut spec = PermissionSpec {
+      prompt: false,
+      ..PermissionSpec::default()
+    };
+    if let Err(error) = apply_permission_config(&mut spec, value, true)
+      .and_then(|_| install_permissions(&spec, &bundle.sandbox))
+    {
+      eprintln!("{error}");
+      return ExitCode::from(1);
     }
   }
+  set_args(
+    args
+      .into_iter()
+      .filter(|arg| !arg.starts_with("-psn_"))
+      .collect(),
+  );
+  let code =
+    match status_of(run_file_sandboxed(&bundle.entry, Some(&bundle.sandbox))) {
+      Ok(code) => code,
+      Err(error) => {
+        eprintln!("{error}");
+        1
+      }
+    };
+  ExitCode::from(code)
 }
 
 fn dispatch(args: Vec<String>) -> Result<u8, yuzuko_core::RuntimeError> {

@@ -686,6 +686,10 @@ fn decode_standard(text: &str) -> Result<Vec<u8>, ()> {
   BASE64_STANDARD.decode(text).map_err(|_| ())
 }
 
+pub(crate) fn bundle_path_allowed(path: &str) -> bool {
+  relative_path_ok(path)
+}
+
 fn relative_path_ok(path: &str) -> bool {
   if path.is_empty() || path.len() > PATH_LIMIT || path.starts_with('/') {
     return false;

@@ -38,20 +38,29 @@ pub struct BundleLaunch {
 /// When this executable is inside a package, return its entry.
 ///
 /// A previous launch's staged update is applied first, so this launch runs
-/// the new `app/` tree. The executable itself is not replaced.
-pub fn bundled_launch() -> Option<BundleLaunch> {
-  let resources = locate_resources()?;
-  crate::bundle::update::apply_pending(&resources);
-  let manifest = crate::bundle::update::read_bundle(&resources).ok()?;
+/// the new `app/` tree. The executable itself is not replaced. `Ok(None)`
+/// is an ordinary command. A manifest that is present but cannot be
+/// launched is an error, so the process does not become a command shell.
+pub fn bundled_launch() -> Result<Option<BundleLaunch>, &'static str> {
+  let Some(resources) = locate_resources() else {
+    return Ok(None);
+  };
+  bundle_at(&resources).map(Some)
+}
+
+fn bundle_at(resources: &Path) -> Result<BundleLaunch, &'static str> {
+  crate::bundle::update::apply_pending(resources);
+  let manifest = crate::bundle::update::read_bundle(resources)
+    .map_err(|()| "The packaged application manifest is not valid.")?;
   let sandbox = resources.join("app");
-  let entry =
-    crate::bundle::update::push_relative(&sandbox, &manifest.entry).ok()?;
-  Some(BundleLaunch {
+  let entry = crate::bundle::update::push_relative(&sandbox, &manifest.entry)
+    .map_err(|()| "The packaged application entry is not valid.")?;
+  Ok(BundleLaunch {
     entry,
     sandbox,
     name: manifest.name,
     identifier: manifest.identifier,
-    resources,
+    resources: resources.to_path_buf(),
     permissions: manifest.permissions,
   })
 }
@@ -584,13 +593,19 @@ fn relative_path(root: &Path, path: &Path) -> Result<String, ConfigError> {
       path.display()
     ))
   })?;
-  Ok(
-    relative
-      .components()
-      .map(|component| component.as_os_str().to_string_lossy().into_owned())
-      .collect::<Vec<_>>()
-      .join("/"),
-  )
+  let text = relative
+    .components()
+    .map(|component| component.as_os_str().to_string_lossy().into_owned())
+    .collect::<Vec<_>>()
+    .join("/");
+  // The launcher refuses this spelling. Packaging must fail first, and a
+  // manifest edited afterward still must not fall through to the CLI.
+  if !crate::bundle::update::bundle_path_allowed(&text) {
+    return Err(ConfigError::new(format!(
+      "bundle path is not allowed: {text}"
+    )));
+  }
+  Ok(text)
 }
 
 fn write_manifest(
@@ -736,7 +751,91 @@ impl From<std::io::Error> for ConfigError {
 
 #[cfg(test)]
 mod tests {
+  use std::fs;
+  use std::path::PathBuf;
+
   use super::{gui_subsystem, pe_offsets};
+
+  fn launch_error(dir: &std::path::Path) -> &'static str {
+    match super::bundle_at(dir) {
+      Err(error) => error,
+      Ok(_) => panic!("a bundle launch was accepted"),
+    }
+  }
+
+  fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+      "yuzuko-bundle-{name}-{}-{}",
+      std::process::id(),
+      std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+  }
+
+  #[test]
+  fn a_present_manifest_that_cannot_launch_is_an_error() {
+    let dir = temp_dir("bad-manifest");
+    assert_eq!(
+      launch_error(&dir),
+      "The packaged application manifest is not valid."
+    );
+    fs::write(dir.join("yuzuko.bundle.json"), "{").unwrap();
+    assert_eq!(
+      launch_error(&dir),
+      "The packaged application manifest is not valid."
+    );
+    fs::write(
+      dir.join("yuzuko.bundle.json"),
+      r#"{"name":"Game","version":"1.0.0","entry":"C#/main.ts"}"#,
+    )
+    .unwrap();
+    assert_eq!(
+      launch_error(&dir),
+      "The packaged application entry is not valid."
+    );
+    fs::write(
+      dir.join("yuzuko.bundle.json"),
+      r#"{"name":"Game","version":"1.0.0","entry":"src/main.ts","identifier":"com.example.game"}"#,
+    )
+    .unwrap();
+    let launch = super::bundle_at(&dir).unwrap();
+    assert_eq!(launch.entry, dir.join("app/src/main.ts"));
+    assert_eq!(launch.name, "Game");
+    fs::remove_dir_all(dir).unwrap();
+  }
+
+  #[test]
+  fn package_rejects_a_path_the_launcher_refuses() {
+    let dir = temp_dir("hash-entry");
+    fs::create_dir_all(dir.join("C#")).unwrap();
+    fs::write(dir.join("C#/main.ts"), "console.log(1)\n").unwrap();
+    fs::write(dir.join("yuzuko.json"), "{\"name\":\"Hash\"}\n").unwrap();
+    fs::write(dir.join("runtime"), b"not-a-binary").unwrap();
+    let config =
+      crate::bundle::config::load_package(&dir.join("C#/main.ts"), None)
+        .unwrap();
+    let output = dir.join("out");
+    let error = super::package(
+      &config,
+      super::Target::Linux,
+      &dir.join("runtime"),
+      &output,
+    )
+    .unwrap_err();
+    assert!(
+      error
+        .to_string()
+        .contains("bundle path is not allowed: C#/main.ts"),
+      "{error}"
+    );
+    assert!(!output.exists());
+    fs::remove_dir_all(dir).unwrap();
+  }
 
   #[test]
   fn linux_rejects_an_executable_named_app_or_icons() {
