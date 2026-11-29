@@ -15,13 +15,61 @@ use std::io::Write;
 use flate2::write::GzDecoder;
 use flate2::write::ZlibDecoder;
 
+/// Output buffer that stops once `room` bytes have been stored.
+///
+/// Brotli writes this buffer from inside one `write` call, in 4 KiB pieces,
+/// and can turn a few input bytes into an unbounded run. The cap fails that
+/// write before the buffer passes the caller's budget.
+struct OutputCap {
+  buf: Vec<u8>,
+  room: usize,
+}
+
+impl OutputCap {
+  fn new(room: usize) -> Self {
+    Self {
+      buf: Vec::new(),
+      room,
+    }
+  }
+}
+
+impl Write for OutputCap {
+  fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+    if data.is_empty() {
+      return Ok(0);
+    }
+    let take = data.len().min(self.room);
+    if take == 0 {
+      return Err(std::io::Error::new(
+        std::io::ErrorKind::QuotaExceeded,
+        TOO_LARGE,
+      ));
+    }
+    self.buf.extend_from_slice(&data[..take]);
+    self.room -= take;
+    if take < data.len() {
+      return Err(std::io::Error::new(
+        std::io::ErrorKind::QuotaExceeded,
+        TOO_LARGE,
+      ));
+    }
+    Ok(take)
+  }
+
+  fn flush(&mut self) -> std::io::Result<()> {
+    Ok(())
+  }
+}
+
 const ZSTD_MAX_WINDOW: u64 = 8 * 1024 * 1024;
 
 /// The most bytes one push may decode in one coding.
 const STEP_LIMIT: usize = 128 * 1024 * 1024;
 
-/// Compressed input is written in slices this long, so `STEP_LIMIT` is
-/// checked before a slice can expand much past it.
+/// Compressed input is written in slices this long. Deflate grows by a
+/// bounded ratio, so the limit is checked between slices. Brotli's output
+/// buffer enforces the same limit from inside one slice.
 const SLICE: usize = 16 * 1024;
 
 /// The most codings one response may stack. Each one holds a decoder's
@@ -35,7 +83,7 @@ const TOO_LARGE: &str = "The decoded body is too large";
 enum Stage {
   Gzip(GzDecoder<Vec<u8>>),
   Zlib(ZlibDecoder<Vec<u8>>),
-  Brotli(Option<Box<brotli::DecompressorWriter<Vec<u8>>>>),
+  Brotli(Option<Box<brotli::DecompressorWriter<OutputCap>>>),
   Zstd { compressed: Vec<u8> },
 }
 
@@ -81,7 +129,7 @@ impl ContentDecoder {
       .map(|coding| match coding.as_str() {
         "deflate" => Stage::Zlib(ZlibDecoder::new(Vec::new())),
         "br" => Stage::Brotli(Some(Box::new(brotli::DecompressorWriter::new(
-          Vec::new(),
+          OutputCap::new(STEP_LIMIT),
           4096,
         )))),
         "zstd" => Stage::Zstd {
@@ -188,7 +236,7 @@ impl FlateBuf for ZlibDecoder<Vec<u8>> {
 }
 
 fn feed_brotli(
-  slot: &mut Option<Box<brotli::DecompressorWriter<Vec<u8>>>>,
+  slot: &mut Option<Box<brotli::DecompressorWriter<OutputCap>>>,
   input: &[u8],
   finish: bool,
 ) -> Result<Vec<u8>, String> {
@@ -200,19 +248,37 @@ fn feed_brotli(
     return Err(INVALID.to_string());
   };
   for slice in input.chunks(SLICE) {
-    decoder.write_all(slice).map_err(|_| INVALID.to_string())?;
-    collect(decoder.get_mut(), &mut output)?;
+    let cap = decoder.get_mut();
+    cap.room = STEP_LIMIT.saturating_sub(output.len() + cap.buf.len());
+    decoder.write_all(slice).map_err(brotli_error)?;
+    collect(&mut decoder.get_mut().buf, &mut output)?;
   }
   if finish {
-    decoder.flush().map_err(|_| INVALID.to_string())?;
-    collect(decoder.get_mut(), &mut output)?;
+    let cap = decoder.get_mut();
+    cap.room = STEP_LIMIT.saturating_sub(output.len() + cap.buf.len());
+    decoder.flush().map_err(brotli_error)?;
+    collect(&mut decoder.get_mut().buf, &mut output)?;
     let Some(decoder) = slot.take() else {
       return Err(INVALID.to_string());
     };
-    let mut rest = decoder.into_inner().map_err(|_| INVALID.to_string())?;
-    collect(&mut rest, &mut output)?;
+    let mut rest = decoder.into_inner().map_err(|cap| {
+      if cap.room == 0 {
+        TOO_LARGE.to_string()
+      } else {
+        INVALID.to_string()
+      }
+    })?;
+    collect(&mut rest.buf, &mut output)?;
   }
   Ok(output)
+}
+
+fn brotli_error(error: std::io::Error) -> String {
+  if error.kind() == std::io::ErrorKind::QuotaExceeded {
+    TOO_LARGE.to_string()
+  } else {
+    INVALID.to_string()
+  }
 }
 
 fn decode_zstd(compressed: &[u8]) -> Result<Vec<u8>, String> {
@@ -339,6 +405,16 @@ mod tests {
     let outer = gzip(&inner);
     assert!(outer.len() < STEP_LIMIT / 1024);
     let error = decoder("gzip, gzip").push(&outer, true).unwrap_err();
+    assert_eq!(error, TOO_LARGE);
+  }
+
+  #[test]
+  fn brotli_one_push_stops_inside_the_slice() {
+    let mut encoder = brotli::CompressorWriter::new(Vec::new(), 4096, 5, 22);
+    encoder.write_all(&vec![0u8; STEP_LIMIT + 1]).unwrap();
+    let compressed = encoder.into_inner();
+    assert!(compressed.len() < super::SLICE);
+    let error = decoder("br").push(&compressed, true).unwrap_err();
     assert_eq!(error, TOO_LARGE);
   }
 }

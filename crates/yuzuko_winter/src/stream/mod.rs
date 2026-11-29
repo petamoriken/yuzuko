@@ -121,8 +121,56 @@ enum Codec {
   ZlibDec(ZlibDecoder<Vec<u8>>),
   RawDec(DeflateDecoder<Vec<u8>>),
   BrotliEnc(Box<brotli::CompressorWriter<Vec<u8>>>),
-  BrotliDec(Box<brotli::DecompressorWriter<Vec<u8>>>),
+  BrotliDec(Box<brotli::DecompressorWriter<BrotliCap>>),
   BrotliFinished(Vec<u8>),
+}
+
+/// One Brotli `write` fills this buffer in 4 KiB pieces, so the cap has to
+/// live in `Write`. The content-encoding decoder uses the same shape.
+struct BrotliCap {
+  buf: Vec<u8>,
+  room: usize,
+}
+
+impl BrotliCap {
+  fn new() -> Self {
+    Self {
+      buf: Vec::new(),
+      room: BROTLI_STEP_LIMIT,
+    }
+  }
+}
+
+impl std::io::Write for BrotliCap {
+  fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+    if data.is_empty() {
+      return Ok(0);
+    }
+    let take = data.len().min(self.room);
+    if take == 0 {
+      return Err(std::io::Error::new(
+        std::io::ErrorKind::QuotaExceeded,
+        "brotli output exceeded the step limit",
+      ));
+    }
+    self.buf.extend_from_slice(&data[..take]);
+    self.room -= take;
+    if take < data.len() {
+      return Err(std::io::Error::new(
+        std::io::ErrorKind::QuotaExceeded,
+        "brotli output exceeded the step limit",
+      ));
+    }
+    Ok(take)
+  }
+
+  fn flush(&mut self) -> std::io::Result<()> {
+    Ok(())
+  }
+}
+
+fn brotli_decoder() -> Box<brotli::DecompressorWriter<BrotliCap>> {
+  Box::new(brotli::DecompressorWriter::new(BrotliCap::new(), 4096))
 }
 
 struct WriteState {
@@ -1977,9 +2025,7 @@ fn compression_sink(format: &str, compress: bool) -> Result<Sink, OpError> {
     ("brotli", true) => Codec::BrotliEnc(Box::new(
       brotli::CompressorWriter::new(Vec::new(), 4096, 5, 22),
     )),
-    ("brotli", false) => Codec::BrotliDec(Box::new(
-      brotli::DecompressorWriter::new(Vec::new(), 4096),
-    )),
+    ("brotli", false) => Codec::BrotliDec(brotli_decoder()),
     _ => {
       return Err(OpError::type_("The compression format is not supported"));
     }
@@ -5581,6 +5627,9 @@ fn codec_sink<'s>(
 /// Input bytes a codec consumes before its output is drained. A deflate
 /// stream expands at most about 1032 to 1, so one step holds about 1 MiB.
 const CODEC_INPUT_STEP: usize = 1024;
+/// Brotli can expand a few input bytes without a fixed ratio. One write
+/// stops after this many output bytes and the stream fails.
+const BROTLI_STEP_LIMIT: usize = 128 * 1024 * 1024;
 /// Output is enqueued in chunks of at most this many bytes.
 const CODEC_CHUNK: usize = 64 * 1024;
 
@@ -5635,6 +5684,10 @@ fn codec_write(codec: &mut Codec, input: &[u8], finish: bool) -> Produced {
   let mut output = Chunker::default();
   let mut failed = false;
   for piece in input.chunks(CODEC_INPUT_STEP) {
+    if let Codec::BrotliDec(decoder) = codec {
+      let cap = decoder.get_mut();
+      cap.room = BROTLI_STEP_LIMIT.saturating_sub(cap.buf.len());
+    }
     failed = codec_step(codec, piece);
     drain_into(codec, &mut output);
     if failed {
@@ -5683,10 +5736,11 @@ fn codec_finish(codec: &mut Codec, mut failed: bool) -> bool {
       let rest = match taken {
         Codec::BrotliEnc(encoder) => encoder.into_inner(),
         Codec::BrotliDec(decoder) => {
-          decoder.into_inner().unwrap_or_else(|buf| {
+          let cap = decoder.into_inner().unwrap_or_else(|cap| {
             failed = true;
-            buf
-          })
+            cap
+          });
+          cap.buf
         }
         _ => Vec::new(),
       };
@@ -5709,7 +5763,7 @@ fn codec_output(codec: &mut Codec) -> &mut Vec<u8> {
     Codec::ZlibDec(decoder) => decoder.get_mut(),
     Codec::RawDec(decoder) => decoder.get_mut(),
     Codec::BrotliEnc(encoder) => encoder.get_mut(),
-    Codec::BrotliDec(decoder) => decoder.get_mut(),
+    Codec::BrotliDec(decoder) => &mut decoder.get_mut().buf,
     Codec::BrotliFinished(bytes) => bytes,
   }
 }
@@ -5769,9 +5823,7 @@ mod brotli_tests {
     let chunk = [
       17, 25, 20, 0, 2, 72, 101, 108, 108, 111, 32, 87, 111, 114, 108, 100, 3,
     ];
-    let mut codec = Codec::BrotliDec(Box::new(
-      brotli::DecompressorWriter::new(Vec::new(), 4096),
-    ));
+    let mut codec = Codec::BrotliDec(super::brotli_decoder());
     let first = codec_write(&mut codec, &chunk, false);
     let second = codec_write(&mut codec, &[], true);
     assert!(!first.failed);
@@ -5853,9 +5905,7 @@ mod brotli_tests {
         }
         "gzip" => Codec::GzipDec(flate2::write::GzDecoder::new(Vec::new())),
         "raw" => Codec::RawDec(flate2::write::DeflateDecoder::new(Vec::new())),
-        "brotli" => Codec::BrotliDec(Box::new(
-          brotli::DecompressorWriter::new(Vec::new(), 4096),
-        )),
+        "brotli" => Codec::BrotliDec(Box::new(*super::brotli_decoder())),
         _ => unreachable!(),
       };
       let produced = codec_write(&mut codec, chunk, false);
@@ -5906,9 +5956,7 @@ mod brotli_tests {
         }
         "gzip" => Codec::GzipDec(flate2::write::GzDecoder::new(Vec::new())),
         "raw" => Codec::RawDec(flate2::write::DeflateDecoder::new(Vec::new())),
-        "brotli" => Codec::BrotliDec(Box::new(
-          brotli::DecompressorWriter::new(Vec::new(), 4096),
-        )),
+        "brotli" => Codec::BrotliDec(Box::new(*super::brotli_decoder())),
         _ => unreachable!(),
       };
       let produced = codec_write(&mut codec, &input, false);
