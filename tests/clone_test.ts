@@ -947,6 +947,31 @@ Yuzuko.test("a stream transfer list rejects copies, duplicates, and locks", asyn
     );
   }
 
+  for (const sideFirst of [false, true]) {
+    for (const writable of [false, true]) {
+      const stream = new TransformStream<string, string>();
+      const side = writable ? stream.writable : stream.readable;
+      const list = sideFirst ? [side, stream] : [stream, side];
+      const sideFailure = cloneFailure(() => {
+        structuredClone(list, { transfer: list });
+      });
+      if (
+        sideFailure.name !== "DataCloneError"
+        || stream.readable.locked
+        || stream.writable.locked
+      ) {
+        throw new Error(
+          "transform side "
+            + sideFailure.name
+            + " "
+            + stream.readable.locked
+            + " "
+            + stream.writable.locked,
+        );
+      }
+    }
+  }
+
   const posted = chunkStream("posted");
   const postFailure = cloneFailure(() => {
     postMessage([posted, () => {}], "/", [posted]);

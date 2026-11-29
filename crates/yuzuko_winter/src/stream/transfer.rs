@@ -3,7 +3,8 @@
 //! The helper is compiled once for the realm that installs streams. A call
 //! from another context on the same thread, such as an `AudioWorklet`, fails
 //! instead of recompiling. Export records the port while serializing and does
-//! not pipe yet, so a later failure leaves the source unlocked. Import only
+//! not pipe yet, so a later failure leaves the source unlocked. The record
+//! still rejects a second transfer of that stream in the same clone. Import only
 //! builds a shell: `ReadHostObject` cannot call JavaScript. The outermost
 //! clone finisher then binds the port, arms `start`, and pipes. A cross-agent
 //! serialize pipes when its own write succeeds. `started` stays false until
@@ -11,6 +12,7 @@
 //! explicit checkpoint.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 
 use yuzuko_core::op::host_ref;
 
@@ -69,6 +71,7 @@ enum HeldKind {
 
 struct HeldPipe {
   kind: HeldKind,
+  id: u64,
   stream: v8::Global<v8::Object>,
   peer: v8::Global<v8::Object>,
 }
@@ -77,6 +80,9 @@ thread_local! {
   static HELPER: RefCell<Option<Helper>> = const { RefCell::new(None) };
   static FRAMES: RefCell<Vec<Vec<Pending>>> = const { RefCell::new(Vec::new()) };
   static HELD: RefCell<Vec<Vec<HeldPipe>>> = const { RefCell::new(Vec::new()) };
+  /// Streams recorded for the in-flight clone. This is not a reader or writer
+  /// lock: a failed clone drops it, and `pipeTo` is what locks on success.
+  static CLAIMED: RefCell<HashSet<u64>> = RefCell::new(HashSet::new());
 }
 
 enum Call {
@@ -141,6 +147,7 @@ pub(super) fn clear() {
   HELPER.with(|slot| *slot.borrow_mut() = None);
   FRAMES.with(|slot| slot.borrow_mut().clear());
   HELD.with(|slot| slot.borrow_mut().clear());
+  CLAIMED.with(|slot| slot.borrow_mut().clear());
 }
 
 fn unit_size_callback(
@@ -168,9 +175,8 @@ fn push_held() {
 }
 
 fn pop_held() {
-  HELD.with(|slot| {
-    slot.borrow_mut().pop();
-  });
+  let held = HELD.with(|slot| slot.borrow_mut().pop().unwrap_or_default());
+  release_claims(&held);
 }
 
 fn commit_held(
@@ -188,6 +194,7 @@ fn finish_pending(
   let mine = FRAMES.with(|slot| slot.borrow_mut().pop().unwrap_or_default());
   let held = HELD.with(|slot| slot.borrow_mut().pop().unwrap_or_default());
   if !success {
+    release_claims(&held);
     return Ok(());
   }
   if !outermost {
@@ -205,6 +212,7 @@ fn finish_pending(
   }
   for item in mine {
     if let Err(error) = wire(scope, item) {
+      release_claims(&held);
       return Err(clone_failure(scope, error));
     }
   }
@@ -215,6 +223,8 @@ fn start_pipes(
   scope: &mut v8::PinScope,
   held: Vec<HeldPipe>,
 ) -> Result<(), Option<v8::Global<v8::Value>>> {
+  // `pipeTo` takes the real lock. Drop the claim first so that lock can be acquired.
+  release_claims(&held);
   for item in held {
     let name = match item.kind {
       HeldKind::Readable => "pipeReadable",
@@ -296,12 +306,12 @@ pub fn export_readable(
   let Some(id) = readable_id(scope, stream) else {
     return Err(TransferError::Failed);
   };
-  if is_locked(id) {
+  if is_locked(id) || claimed(id) {
     return Err(TransferError::Failed);
   }
   let held = call_helper(scope, "exportReadable", &[stream.into()])?;
   let (port, peer) = held_ends(scope, &held)?;
-  remember(scope, HeldKind::Readable, stream, peer)?;
+  remember(scope, HeldKind::Readable, id, stream, peer)?;
   Ok(port)
 }
 
@@ -314,12 +324,12 @@ pub fn export_writable(
   let Some(id) = writable_stream_id(scope, stream) else {
     return Err(TransferError::Failed);
   };
-  if writable_locked(id) {
+  if writable_locked(id) || claimed(id) {
     return Err(TransferError::Failed);
   }
   let held = call_helper(scope, "exportWritable", &[stream.into()])?;
   let (port, peer) = held_ends(scope, &held)?;
-  remember(scope, HeldKind::Writable, stream, peer)?;
+  remember(scope, HeldKind::Writable, id, stream, peer)?;
   Ok(port)
 }
 
@@ -455,9 +465,13 @@ pub fn shell_transform(
 fn remember(
   scope: &mut v8::PinScope,
   kind: HeldKind,
+  id: u64,
   stream: v8::Local<v8::Object>,
   peer: v8::Global<v8::Object>,
 ) -> Result<(), TransferError> {
+  if !claim(id) {
+    return Err(TransferError::Failed);
+  }
   let recorded = HELD.with(|slot| {
     let mut frames = slot.borrow_mut();
     let Some(frame) = frames.last_mut() else {
@@ -465,6 +479,7 @@ fn remember(
     };
     frame.push(HeldPipe {
       kind,
+      id,
       stream: v8::Global::new(scope, stream),
       peer,
     });
@@ -473,8 +488,32 @@ fn remember(
   if recorded {
     Ok(())
   } else {
+    unclaim(id);
     Err(TransferError::Failed)
   }
+}
+
+fn claimed(id: u64) -> bool {
+  CLAIMED.with(|slot| slot.borrow().contains(&id))
+}
+
+fn claim(id: u64) -> bool {
+  CLAIMED.with(|slot| slot.borrow_mut().insert(id))
+}
+
+fn unclaim(id: u64) {
+  CLAIMED.with(|slot| {
+    slot.borrow_mut().remove(&id);
+  });
+}
+
+fn release_claims(held: &[HeldPipe]) {
+  CLAIMED.with(|slot| {
+    let mut claimed = slot.borrow_mut();
+    for item in held {
+      claimed.remove(&item.id);
+    }
+  });
 }
 
 fn held_ends(
@@ -550,12 +589,12 @@ fn side_locked(
   let object = v8::Local::new(scope, object);
   if readable {
     match readable_id(scope, object) {
-      Some(id) => is_locked(id),
+      Some(id) => is_locked(id) || claimed(id),
       None => true,
     }
   } else {
     match writable_stream_id(scope, object) {
-      Some(id) => writable_locked(id),
+      Some(id) => writable_locked(id) || claimed(id),
       None => true,
     }
   }
