@@ -413,6 +413,96 @@ Yuzuko.test("a transfer list rejects values that cannot move", async () => {
   if (view[0] !== 4) {
     throw new Error("view stayed");
   }
+
+  const posted = new Uint8Array([7, 8, 9]);
+  const postedFailure = cloneFailure(() => {
+    // @ts-expect-error A view is not transferable.
+    postMessage(posted.buffer, "*", [posted]);
+  });
+  if (
+    postedFailure.name !== "DataCloneError"
+    || postedFailure.message !== "The value cannot be transferred"
+    || posted.buffer.detached
+    || posted[0] !== 7
+    || posted.buffer.byteLength !== 3
+  ) {
+    throw new Error(
+      "postMessage view " + postedFailure.name + " " + postedFailure.message,
+    );
+  }
+
+  const offset = new Uint8Array([1, 2, 3, 4]).subarray(1, 3);
+  const offsetFailure = cloneFailure(() => {
+    // @ts-expect-error A view is not transferable.
+    postMessage(offset, "*", [offset]);
+  });
+  if (
+    offsetFailure.name !== "DataCloneError"
+    || offsetFailure.message !== "The value cannot be transferred"
+    || offset.buffer.detached
+    || offset[0] !== 2
+    || offset.buffer.byteLength !== 4
+  ) {
+    throw new Error("postMessage offset view");
+  }
+
+  const data = new DataView(new ArrayBuffer(2));
+  data.setUint8(0, 4);
+  const dataFailure = cloneFailure(() => {
+    // @ts-expect-error A DataView is not transferable.
+    postMessage(data.buffer, { transfer: [data] });
+  });
+  if (
+    dataFailure.name !== "DataCloneError"
+    || dataFailure.message !== "The value cannot be transferred"
+    || data.buffer.detached
+    || data.getUint8(0) !== 4
+  ) {
+    throw new Error("postMessage data view");
+  }
+
+  const portBytes = new Uint8Array([1, 2]);
+  const channel = new MessageChannel();
+  const portFailure = cloneFailure(() => {
+    // @ts-expect-error A view is not transferable.
+    channel.port1.postMessage(portBytes.buffer, [portBytes]);
+  });
+  if (
+    portFailure.name !== "DataCloneError"
+    || portFailure.message !== "The value cannot be transferred"
+    || portBytes.buffer.detached
+    || portBytes[0] !== 1
+  ) {
+    throw new Error("port view");
+  }
+
+  const paired = new Uint8Array([9]);
+  const pairedFailure = cloneFailure(() => {
+    // @ts-expect-error A view is not transferable.
+    postMessage(paired, "*", [paired.buffer, paired]);
+  });
+  if (
+    pairedFailure.name !== "DataCloneError"
+    || pairedFailure.message !== "The value cannot be transferred"
+    || paired.buffer.detached
+    || paired[0] !== 9
+  ) {
+    throw new Error("buffer then view");
+  }
+
+  const sharedView = new Uint8Array(new SharedArrayBuffer(2));
+  const sharedFailure = cloneFailure(() => {
+    // @ts-expect-error A view is not transferable.
+    postMessage(sharedView, "*", [sharedView]);
+  });
+  if (
+    sharedFailure.name !== "DataCloneError"
+    || sharedFailure.message !== "The value cannot be transferred"
+    || sharedView[0] !== 0
+  ) {
+    throw new Error("shared view " + sharedFailure.message);
+  }
+
   const buffer = new Uint8Array([7, 8]).buffer;
   const bufferCopy = structuredClone(buffer, { transfer: [buffer] });
   if (buffer.byteLength !== 0 || bufferCopy.byteLength !== 2) {
@@ -608,19 +698,6 @@ Yuzuko.test("postMessage and an owning stream move an ArrayBuffer", async () => 
     || posted.buffer.byteLength !== 3
   ) {
     throw new Error("self message");
-  }
-
-  const listed = new Uint8Array([7, 8, 9]);
-  const listedPending = nextSelfMessage();
-  // @ts-expect-error A view in a postMessage transfer list moves its buffer.
-  postMessage(listed.buffer, "*", [listed]);
-  const listedEvent = await listedPending;
-  if (
-    listed.buffer.detached !== true
-    || !(listedEvent.data instanceof ArrayBuffer)
-    || new Uint8Array(listedEvent.data).join(",") !== "7,8,9"
-  ) {
-    throw new Error("view in the transfer list");
   }
 
   const owned = new Uint8Array([8, 7, 6, 5]).buffer;

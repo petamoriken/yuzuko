@@ -221,13 +221,17 @@ Yuzuko.test("postMessage transfers buffers, ports, and canvases", async () => {
   assert(new Uint8Array(sentBack).join() === "1,2,3,4", "returned bytes");
 
   const viaView = new Uint8Array([7, 8, 9]);
-  const viaReply = nextMessage(worker);
-  // @ts-expect-error A view in a postMessage transfer list moves its buffer.
-  worker.postMessage(viaView.buffer, [viaView]);
-  // @ts-expect-error The worker replies with the copied bytes.
-  const viaBytes: number[] = await viaReply;
-  assert(viaView.buffer.detached === true, "view list detaches");
-  assert(viaBytes.join() === "7,8,9", viaBytes.join());
+  const viaFailure = thrown(() => {
+    // @ts-expect-error A view is not transferable.
+    worker.postMessage(viaView.buffer, [viaView]);
+  });
+  assert(viaFailure.name === "DataCloneError", viaFailure.name);
+  assert(
+    viaFailure.message === "The value cannot be transferred",
+    viaFailure.message,
+  );
+  assert(viaView.buffer.detached === false, "view list stays");
+  assert(viaView[0] === 7 && viaView.buffer.byteLength === 3, "view bytes");
 
   const stay = new Uint8Array([4, 5, 6]);
   const failure = thrown(() => {

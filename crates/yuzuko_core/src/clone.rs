@@ -48,14 +48,17 @@ pub enum TransferStatus {
   Detached,
 }
 
-/// How a transfer list treats an `ArrayBuffer` view.
+/// Which API is collecting the transfer list.
+///
+/// Every kind rejects an `ArrayBuffer` view. The kind selects the
+/// `DataCloneError` message for a `SharedArrayBuffer` and for a duplicate.
 #[derive(Clone, Copy)]
 pub enum TransferKind {
-  /// `postMessage` moves the view's underlying buffer.
+  /// `postMessage`, including a worker and a `MessagePort`.
   Message,
-  /// `structuredClone` accepts transferable platform objects only.
+  /// `structuredClone`.
   StructuredClone,
-  /// An owning stream uses the stream duplicate message.
+  /// An owning stream `enqueue`.
   Owning,
 }
 
@@ -710,28 +713,9 @@ pub fn collect_transfers(
       push_buffer(scope, &mut buffers, buffer, kind)?;
       continue;
     }
-    if let Ok(view) = v8::Local::<v8::ArrayBufferView>::try_from(item) {
-      match kind {
-        TransferKind::Message => {
-          let Some(buffer) = view.buffer(scope) else {
-            return Err(TransferReject::DataClone(
-              "The ArrayBuffer cannot be transferred",
-            ));
-          };
-          if buffer.is_shared_array_buffer() {
-            return Err(TransferReject::DataClone(
-              "A SharedArrayBuffer cannot be transferred",
-            ));
-          }
-          push_buffer(scope, &mut buffers, buffer, kind)?;
-          continue;
-        }
-        TransferKind::StructuredClone | TransferKind::Owning => {
-          return Err(TransferReject::DataClone(
-            "The value cannot be transferred",
-          ));
-        }
-      }
+    // HTML transferable objects include an ArrayBuffer, not a view of one.
+    if v8::Local::<v8::ArrayBufferView>::try_from(item).is_ok() {
+      return Err(TransferReject::DataClone("The value cannot be transferred"));
     }
     let Ok(object) = v8::Local::<v8::Object>::try_from(item) else {
       return Err(TransferReject::DataClone("The value cannot be transferred"));
