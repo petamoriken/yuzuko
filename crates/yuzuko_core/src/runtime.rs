@@ -2,7 +2,7 @@
 
 use std::any::TypeId;
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -3205,12 +3205,13 @@ fn on_dynamic_import_phase<'s>(
 
 fn collect_tests(paths: &[PathBuf]) -> Vec<PathBuf> {
   let mut files = Vec::new();
+  let mut seen = HashSet::new();
   if paths.is_empty() {
-    collect_dir(Path::new("."), &mut files);
+    collect_dir(Path::new("."), &mut files, &mut seen);
   } else {
     for path in paths {
       if path.is_dir() {
-        collect_dir(path, &mut files);
+        collect_dir(path, &mut files, &mut seen);
       } else {
         files.push(path.clone());
       }
@@ -3220,7 +3221,28 @@ fn collect_tests(paths: &[PathBuf]) -> Vec<PathBuf> {
   files
 }
 
-fn collect_dir(dir: &Path, files: &mut Vec<PathBuf>) {
+fn collect_dir(
+  dir: &Path,
+  files: &mut Vec<PathBuf>,
+  seen: &mut HashSet<PathBuf>,
+) {
+  // `canonicalize` names the directory a symlink points at. A cycle is that
+  // directory again, so the walk stops. A path that does not resolve is still
+  // listed, and a symlink to a directory is not followed.
+  let follow = match std::fs::canonicalize(dir) {
+    Ok(canonical) => {
+      if !seen.insert(canonical) {
+        return;
+      }
+      true
+    }
+    Err(_) => {
+      if !seen.insert(dir.to_path_buf()) {
+        return;
+      }
+      false
+    }
+  };
   let entries = match std::fs::read_dir(dir) {
     Ok(entries) => entries,
     Err(_) => return,
@@ -3229,11 +3251,24 @@ fn collect_dir(dir: &Path, files: &mut Vec<PathBuf>) {
     let path = entry.path();
     let name = entry.file_name();
     let name = name.to_string_lossy();
-    if path.is_dir() {
+    let kind = entry.file_type().ok();
+    let symlink = kind.as_ref().is_some_and(|kind| kind.is_symlink());
+    let directory = if symlink {
+      path.is_dir()
+    } else {
+      match &kind {
+        Some(kind) => kind.is_dir(),
+        None => path.is_dir(),
+      }
+    };
+    if directory {
+      if symlink && !follow {
+        continue;
+      }
       if matches!(name.as_ref(), "target" | ".git" | "node_modules") {
         continue;
       }
-      collect_dir(&path, files);
+      collect_dir(&path, files, seen);
       continue;
     }
     if is_test_file(&name) {
@@ -3247,4 +3282,68 @@ fn is_test_file(name: &str) -> bool {
     || name.ends_with(".test.js")
     || name.ends_with("_test.ts")
     || name.ends_with(".test.ts")
+}
+
+#[cfg(test)]
+mod discover_tests {
+  use std::fs;
+  use std::path::{Path, PathBuf};
+  use std::sync::atomic::{AtomicU64, Ordering};
+
+  use super::collect_tests;
+
+  struct TempDir(PathBuf);
+
+  impl Drop for TempDir {
+    fn drop(&mut self) {
+      let _ = fs::remove_file(self.0.join("other").join("up"));
+      let _ = fs::remove_file(self.0.join("link"));
+      let _ = fs::remove_file(self.0.join("alias_test.ts"));
+      let _ = fs::remove_dir_all(&self.0);
+    }
+  }
+
+  fn scratch() -> TempDir {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let path = std::env::temp_dir()
+      .join(format!("yuzuko-discover-{}-{id}", std::process::id()));
+    fs::create_dir_all(&path).unwrap();
+    TempDir(path)
+  }
+
+  fn link_dir(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_dir(target, link).unwrap();
+  }
+
+  fn link_file(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_file(target, link).unwrap();
+  }
+
+  #[test]
+  fn discovery_stops_on_a_symlink_cycle() {
+    let root = scratch();
+    fs::write(root.0.join("real_test.ts"), "").unwrap();
+    let other = root.0.join("other");
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join("inside_test.ts"), "").unwrap();
+    link_dir(&other, &root.0.join("link"));
+    link_dir(&root.0, &other.join("up"));
+    link_file(&root.0.join("real_test.ts"), &root.0.join("alias_test.ts"));
+    fs::write(root.0.join("note.txt"), "").unwrap();
+
+    let found = collect_tests(std::slice::from_ref(&root.0));
+    let mut names: Vec<_> = found
+      .iter()
+      .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+      .collect();
+    names.sort();
+    assert_eq!(names, ["alias_test.ts", "inside_test.ts", "real_test.ts"]);
+  }
 }
