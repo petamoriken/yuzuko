@@ -600,9 +600,9 @@ pub(super) fn tee(
   let tee = super::alloc();
   let resolver = v8::PromiseResolver::new(scope).unwrap();
   let promise = resolver.get_promise(scope);
-  let cancel_a = tee_cancel_function(scope, tee, 0);
+  let cancel_a = tee_cancel_function(scope, tee, 0)?;
   let branch_a = empty_branch(scope, tee, 0, cancel_a)?;
-  let cancel_b = tee_cancel_function(scope, tee, 1);
+  let cancel_b = tee_cancel_function(scope, tee, 1)?;
   let branch_b = empty_branch(scope, tee, 1, cancel_b)?;
   let id_a = super::readable_object_id(scope, &branch_a)?;
   let id_b = super::readable_object_id(scope, &branch_b)?;
@@ -684,23 +684,14 @@ fn tee_cancel_function<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   tee: u64,
   branch: u8,
-) -> v8::Local<'s, v8::Function> {
+) -> Result<v8::Local<'s, v8::Function>, OpError> {
   let function = v8::Function::new(scope, tee_cancel_callback).unwrap();
-  let function = yuzuko_core::op::root(scope, function);
-  let bind_key = v8::String::new(scope, "bind").unwrap();
-  let bind = function.get(scope, bind_key.into()).unwrap();
-  let bind = v8::Local::<v8::Function>::try_from(bind).unwrap();
-  let bind = yuzuko_core::op::root(scope, bind);
   let this_arg = v8::undefined(scope).into();
   let tee_value: v8::Local<v8::Value> =
     v8::Number::new(scope, tee as f64).into();
   let branch_value: v8::Local<v8::Value> =
     v8::Number::new(scope, branch as f64).into();
-  let bound = bind
-    .call(scope, function.into(), &[this_arg, tee_value, branch_value])
-    .unwrap();
-  let bound = v8::Local::<v8::Function>::try_from(bound).unwrap();
-  yuzuko_core::op::root(scope, bound)
+  super::bind_function(scope, function, &[this_arg, tee_value, branch_value])
 }
 
 fn tee_cancel_callback(

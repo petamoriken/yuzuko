@@ -1689,20 +1689,13 @@ fn watch_abort(
     );
   });
   let callback = v8::Function::new(scope, on_fetch_abort).unwrap();
-  let bind = callback
-    .get(scope, v8::String::new(scope, "bind").unwrap().into())
-    .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
-    .unwrap();
-  let id_value = v8::Number::new(scope, id as f64);
-  let id_value: v8::Local<v8::Value> = id_value.into();
-  let bound = bind
-    .call(
-      scope,
-      callback.into(),
-      &[v8::undefined(scope).into(), id_value],
-    )
-    .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
-    .unwrap();
+  let id_value: v8::Local<v8::Value> = v8::Number::new(scope, id as f64).into();
+  let bound = crate::stream::bind_function(
+    scope,
+    callback,
+    &[v8::undefined(scope).into(), id_value],
+  )
+  .map_err(op_to_reject)?;
   let name = v8::String::new(scope, "abort").unwrap();
   let _ = add.call(scope, object.into(), &[name.into(), bound.into()]);
   Ok(())

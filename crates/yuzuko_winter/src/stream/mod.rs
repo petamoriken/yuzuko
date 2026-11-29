@@ -975,9 +975,9 @@ pub(crate) fn tee_pair(
   let tee = alloc();
   let cancel_resolver = v8::PromiseResolver::new(scope).unwrap();
   let cancel_promise = cancel_resolver.get_promise(scope);
-  let cancel_a = tee_cancel_function(scope, tee, 0);
+  let cancel_a = tee_cancel_function(scope, tee, 0)?;
   let branch_a = empty_readable(scope, Some(cancel_a))?;
-  let cancel_b = tee_cancel_function(scope, tee, 1);
+  let cancel_b = tee_cancel_function(scope, tee, 1)?;
   let branch_b = empty_readable(scope, Some(cancel_b))?;
   let id_a = readable_object_id(scope, &branch_a)?;
   let id_b = readable_object_id(scope, &branch_b)?;
@@ -6324,6 +6324,16 @@ fn bind_receiver<'s>(
   function: v8::Local<'_, v8::Function>,
   receiver: v8::Local<'_, v8::Object>,
 ) -> Result<v8::Local<'s, v8::Function>, OpError> {
+  let receiver: v8::Local<v8::Value> = receiver.into();
+  bind_function(scope, function, &[receiver])
+}
+
+// Captured before user code. Looking `bind` up again lets a replacement abort.
+pub(crate) fn bind_function<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  function: v8::Local<'_, v8::Function>,
+  args: &[v8::Local<'_, v8::Value>],
+) -> Result<v8::Local<'s, v8::Function>, OpError> {
   let function = yuzuko_core::op::root(scope, function);
   let bind = FUNCTION_BIND.with(|slot| {
     slot
@@ -6334,9 +6344,8 @@ fn bind_receiver<'s>(
   let Some(bind) = bind else {
     return Err(OpError::type_("Function.prototype.bind is missing"));
   };
-  let receiver: v8::Local<v8::Value> = receiver.into();
   let bound = bind
-    .call(scope, function.into(), &[receiver])
+    .call(scope, function.into(), args)
     .ok_or_else(|| OpError::type_("Function.prototype.bind failed"))?;
   let bound = v8::Local::<v8::Function>::try_from(bound)
     .map_err(|_| OpError::type_("Function.prototype.bind failed"))?;
@@ -6460,13 +6469,15 @@ fn bind_settle<'s>(
   // `terminate()` can make the next V8 call throw. Shutdown must not abort.
   let function = v8::Function::new(scope, callback)?;
   let function = yuzuko_core::op::root(scope, function);
-  let bind_key = v8::String::new(scope, "bind")?;
-  let bind = function.get(scope, bind_key.into())?;
-  let bind = v8::Local::<v8::Function>::try_from(bind).ok()?;
+  let bind = FUNCTION_BIND.with(|slot| {
+    slot
+      .borrow()
+      .as_ref()
+      .map(|bind| v8::Local::new(scope, bind))
+  })?;
   let bind = yuzuko_core::op::root(scope, bind);
   let this_arg = v8::undefined(scope).into();
-  let id_value = v8::Number::new(scope, id as f64);
-  let id_value: v8::Local<v8::Value> = id_value.into();
+  let id_value: v8::Local<v8::Value> = v8::Number::new(scope, id as f64).into();
   let bound = {
     v8::tc_scope!(let tc, scope);
     let bound = bind.call(tc, function.into(), &[this_arg, id_value])?;
@@ -7000,23 +7011,14 @@ fn tee_cancel_function<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   tee: u64,
   branch: u8,
-) -> v8::Local<'s, v8::Function> {
+) -> Result<v8::Local<'s, v8::Function>, OpError> {
   let function = v8::Function::new(scope, tee_cancel_callback).unwrap();
-  let function = yuzuko_core::op::root(scope, function);
-  let bind_key = v8::String::new(scope, "bind").unwrap();
-  let bind = function.get(scope, bind_key.into()).unwrap();
-  let bind = v8::Local::<v8::Function>::try_from(bind).unwrap();
-  let bind = yuzuko_core::op::root(scope, bind);
   let this_arg = v8::undefined(scope).into();
   let tee_value: v8::Local<v8::Value> =
     v8::Number::new(scope, tee as f64).into();
   let branch_value: v8::Local<v8::Value> =
     v8::Number::new(scope, branch as f64).into();
-  let bound = bind
-    .call(scope, function.into(), &[this_arg, tee_value, branch_value])
-    .unwrap();
-  let bound = v8::Local::<v8::Function>::try_from(bound).unwrap();
-  yuzuko_core::op::root(scope, bound)
+  bind_function(scope, function, &[this_arg, tee_value, branch_value])
 }
 
 fn tee_cancel_callback(
@@ -8384,14 +8386,14 @@ unsafe impl v8::cppgc::GarbageCollected for ReadableStreamAsyncIterator {
 
 #[op]
 impl ReadableStreamAsyncIterator {
-  fn next(&self, scope: &mut v8::PinScope) -> Js {
+  fn next(&self, scope: &mut v8::PinScope) -> Result<Js, OpError> {
     ITERS.with(|slot| {
       if let Some(gate) = slot.borrow_mut().get_mut(&self.reader) {
         gate.reading = true;
       }
     });
-    let worker = iter_bind_reader(scope, iter_next_worker, self.reader);
-    iter_chain(scope, self.reader, worker)
+    let worker = iter_bind_reader(scope, iter_next_worker, self.reader)?;
+    Ok(iter_chain(scope, self.reader, worker))
   }
 
   #[rename("return")]
@@ -8399,7 +8401,7 @@ impl ReadableStreamAsyncIterator {
     &self,
     scope: &mut v8::PinScope,
     reason: Option<v8::Local<v8::Value>>,
-  ) -> Js {
+  ) -> Result<Js, OpError> {
     let reason = reason.unwrap_or_else(|| v8::undefined(scope).into());
     let reason = yuzuko_core::op::root(scope, reason);
     let reading = ITERS.with(|slot| {
@@ -8410,8 +8412,8 @@ impl ReadableStreamAsyncIterator {
     });
     if reading || iter_finished(self.reader) {
       let worker =
-        iter_bind_reason(scope, iter_return_worker, self.reader, reason);
-      return iter_chain(scope, self.reader, worker);
+        iter_bind_reason(scope, iter_return_worker, self.reader, reason)?;
+      return Ok(iter_chain(scope, self.reader, worker));
     }
     iter_return_now(scope, self.reader, self.prevent_cancel, reason)
   }
@@ -8476,18 +8478,11 @@ fn iter_bind_reader<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   callback: impl v8::MapFnTo<v8::FunctionCallback>,
   reader: u64,
-) -> v8::Local<'s, v8::Function> {
+) -> Result<v8::Local<'s, v8::Function>, OpError> {
   let function = v8::Function::new(scope, callback).unwrap();
-  let function = yuzuko_core::op::root(scope, function);
-  let bind_key = v8::String::new(scope, "bind").unwrap();
-  let bind = function.get(scope, bind_key.into()).unwrap();
-  let bind = v8::Local::<v8::Function>::try_from(bind).unwrap();
-  let bind = yuzuko_core::op::root(scope, bind);
   let this_arg = v8::undefined(scope).into();
   let id: v8::Local<v8::Value> = v8::Number::new(scope, reader as f64).into();
-  let bound = bind.call(scope, function.into(), &[this_arg, id]).unwrap();
-  let bound = v8::Local::<v8::Function>::try_from(bound).unwrap();
-  yuzuko_core::op::root(scope, bound)
+  bind_function(scope, function, &[this_arg, id])
 }
 
 fn iter_bind_reason<'s>(
@@ -8495,21 +8490,12 @@ fn iter_bind_reason<'s>(
   callback: impl v8::MapFnTo<v8::FunctionCallback>,
   reader: u64,
   reason: v8::Local<v8::Value>,
-) -> v8::Local<'s, v8::Function> {
+) -> Result<v8::Local<'s, v8::Function>, OpError> {
   let function = v8::Function::new(scope, callback).unwrap();
-  let function = yuzuko_core::op::root(scope, function);
-  let bind_key = v8::String::new(scope, "bind").unwrap();
-  let bind = function.get(scope, bind_key.into()).unwrap();
-  let bind = v8::Local::<v8::Function>::try_from(bind).unwrap();
-  let bind = yuzuko_core::op::root(scope, bind);
   let this_arg = v8::undefined(scope).into();
   let id: v8::Local<v8::Value> = v8::Number::new(scope, reader as f64).into();
   let reason = yuzuko_core::op::root(scope, reason);
-  let bound = bind
-    .call(scope, function.into(), &[this_arg, id, reason])
-    .unwrap();
-  let bound = v8::Local::<v8::Function>::try_from(bound).unwrap();
-  yuzuko_core::op::root(scope, bound)
+  bind_function(scope, function, &[this_arg, id, reason])
 }
 
 fn iter_next_worker(
@@ -8531,18 +8517,24 @@ fn iter_next_worker(
     return;
   }
   let read = reader_read(scope, reader);
-  let followed = iter_follow_read(scope, reader, read);
-  ret.set(js_value(scope, followed));
+  match iter_follow_read(scope, reader, read) {
+    Ok(followed) => ret.set(js_value(scope, followed)),
+    Err(error) => yuzuko_core::op::OpException::throw(error, scope),
+  }
 }
 
-fn iter_follow_read(scope: &mut v8::PinScope, reader: u64, read: Js) -> Js {
+fn iter_follow_read(
+  scope: &mut v8::PinScope,
+  reader: u64,
+  read: Js,
+) -> Result<Js, OpError> {
   let value = js_value(scope, read);
   let promise = promise_from(scope, value);
-  let fulfill = iter_bind_reader(scope, iter_read_ok, reader);
-  let reject = iter_bind_reader(scope, iter_read_err, reader);
+  let fulfill = iter_bind_reader(scope, iter_read_ok, reader)?;
+  let reject = iter_bind_reader(scope, iter_read_err, reader)?;
   let next = promise.then2(scope, fulfill, reject).unwrap();
   let value: v8::Local<v8::Value> = next.into();
-  Js(v8::Global::new(scope, value))
+  Ok(Js(v8::Global::new(scope, value)))
 }
 
 fn iter_read_ok(
@@ -8611,8 +8603,10 @@ fn iter_return_worker(
     ret.set(read_result(scope, Some(reason), true));
     return;
   }
-  let value = iter_return_now(scope, reader, iter_prevent(reader), reason);
-  ret.set(js_value(scope, value));
+  match iter_return_now(scope, reader, iter_prevent(reader), reason) {
+    Ok(value) => ret.set(js_value(scope, value)),
+    Err(error) => yuzuko_core::op::OpException::throw(error, scope),
+  }
 }
 
 fn iter_prevent(reader: u64) -> bool {
@@ -8629,7 +8623,7 @@ fn iter_return_now(
   reader: u64,
   prevent_cancel: bool,
   reason: v8::Local<v8::Value>,
-) -> Js {
+) -> Result<Js, OpError> {
   let reason = yuzuko_core::op::root(scope, reason);
   let stream =
     READERS.with(|slot| slot.borrow().get(&reader).map(|state| state.stream));
@@ -8649,7 +8643,7 @@ fn iter_return_now(
     let thrown = error
       .map(|error| v8::Local::new(scope, &error))
       .unwrap_or_else(|| type_error(scope, "The stream is errored"));
-    return rejected(scope, thrown);
+    return Ok(rejected(scope, thrown));
   }
   let result = read_result(scope, Some(reason), true);
   let cancel = if !prevent_cancel && phase == Some(Phase::Readable) {
@@ -8659,11 +8653,11 @@ fn iter_return_now(
   };
   iter_mark_finished(scope, reader);
   let Some(cancel) = cancel else {
-    let worker = iter_bind_reason(scope, iter_done_worker, reader, reason);
-    return iter_chain(scope, reader, worker);
+    let worker = iter_bind_reason(scope, iter_done_worker, reader, reason)?;
+    return Ok(iter_chain(scope, reader, worker));
   };
   let cancel = js_value(scope, cancel);
-  let user = promise_map(scope, cancel, result);
+  let user = promise_map(scope, cancel, result)?;
   let value = {
     let Js(global) = &user;
     v8::Local::new(scope, global)
@@ -8679,7 +8673,7 @@ fn iter_return_now(
       });
     }
   }
-  user
+  Ok(user)
 }
 
 fn iter_done_worker(
@@ -8766,26 +8760,17 @@ fn promise_map(
   scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
   mapped: v8::Local<v8::Value>,
-) -> Js {
+) -> Result<Js, OpError> {
   let promise = promise_from(scope, value);
   let fulfill = v8::Function::new(scope, iter_map_fulfill).unwrap();
-  let fulfill = yuzuko_core::op::root(scope, fulfill);
-  let bind_key = v8::String::new(scope, "bind").unwrap();
-  let bind = fulfill.get(scope, bind_key.into()).unwrap();
-  let bind = v8::Local::<v8::Function>::try_from(bind).unwrap();
-  let bind = yuzuko_core::op::root(scope, bind);
   let this_arg = v8::undefined(scope).into();
   let mapped = yuzuko_core::op::root(scope, mapped);
-  let bound = bind
-    .call(scope, fulfill.into(), &[this_arg, mapped])
-    .unwrap();
-  let fulfill = v8::Local::<v8::Function>::try_from(bound).unwrap();
-  let fulfill = yuzuko_core::op::root(scope, fulfill);
+  let fulfill = bind_function(scope, fulfill, &[this_arg, mapped])?;
   let reject = v8::Function::new(scope, cancel_reject).unwrap();
   let reject = yuzuko_core::op::root(scope, reject);
   let next = promise.then2(scope, fulfill, reject).unwrap();
   let value: v8::Local<v8::Value> = next.into();
-  Js(v8::Global::new(scope, value))
+  Ok(Js(v8::Global::new(scope, value)))
 }
 
 fn iter_map_fulfill(

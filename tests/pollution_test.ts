@@ -131,6 +131,107 @@ Yuzuko.test("ReadableStream.from ignores polluted promise methods", () => {
   }]);
 });
 
+Yuzuko.test("streams and fetch abort ignore a replaced Function.prototype.bind", async () => {
+  const bind = Function.prototype.bind;
+  Object.defineProperty(Function.prototype, "bind", {
+    value: 1,
+    writable: true,
+    configurable: true,
+  });
+  try {
+    const [left, right] = new ReadableStream({
+      start(controller) {
+        controller.enqueue("ok");
+        controller.close();
+      },
+    }).tee();
+    const leftRead = await left.getReader().read();
+    const rightRead = await right.getReader().read();
+    if (
+      leftRead.done
+      || rightRead.done
+      || leftRead.value !== "ok"
+      || rightRead.value !== "ok"
+    ) {
+      throw new Error("tee");
+    }
+
+    let reason: unknown = "unset";
+    const canceled = new ReadableStream({
+      cancel(value) {
+        reason = value;
+      },
+    });
+    const [cancelLeft, cancelRight] = canceled.tee();
+    const leftCancel = cancelLeft.cancel("left");
+    const rightCancel = cancelRight.cancel("right");
+    await leftCancel;
+    await rightCancel;
+    if (
+      !Array.isArray(reason)
+      || reason.length !== 2
+      || reason[0] !== "left"
+      || reason[1] !== "right"
+    ) {
+      throw new Error("tee cancel");
+    }
+
+    const [byteBranch] = new ReadableStream({
+      type: "bytes",
+      start(controller) {
+        controller.enqueue(new Uint8Array([7]));
+        controller.close();
+      },
+    }).tee();
+    const byteRead = await byteBranch.getReader().read();
+    if (!(byteRead.value instanceof Uint8Array) || byteRead.value[0] !== 7) {
+      throw new Error("byte tee");
+    }
+
+    let returned: unknown = "unset";
+    const source = new ReadableStream({
+      start(controller) {
+        controller.enqueue("a");
+      },
+      cancel(value) {
+        returned = value;
+      },
+    });
+    const iterator = source[Symbol.asyncIterator]();
+    const pending = iterator.next();
+    const finish = iterator.return;
+    if (finish === undefined) {
+      throw new Error("missing return");
+    }
+    const done = await finish.call(iterator, "bye");
+    const step = await pending;
+    if (step.done || step.value !== "a" || !done.done || returned !== "bye") {
+      throw new Error("iterator");
+    }
+
+    const controller = new AbortController();
+    const pendingFetch = fetch("http://127.0.0.1:1/", {
+      signal: controller.signal,
+    });
+    controller.abort();
+    let name = "";
+    try {
+      await pendingFetch;
+    } catch (error) {
+      name = error instanceof DOMException ? error.name : String(error);
+    }
+    if (name !== "AbortError") {
+      throw new Error(name);
+    }
+  } finally {
+    Object.defineProperty(Function.prototype, "bind", {
+      value: bind,
+      writable: true,
+      configurable: true,
+    });
+  }
+});
+
 Yuzuko.test("base64 ops", () => {
   if (btoa("hi") !== "aGk=") {
     throw new Error("btoa");
