@@ -13,3 +13,4 @@ pub(crate) mod replay;
 pub(crate) mod sample;
 pub(crate) mod shade;
 pub(crate) mod stroke;
+pub(crate) mod svg;

@@ -15,6 +15,7 @@ use yuzuko_image::ImageBitmap;
 use yuzuko_image::ImageData;
 use yuzuko_image::Raster;
 use yuzuko_image::SampleFormat;
+use yuzuko_image::VectorPicture;
 use yuzuko_image::{ColorSpace, convert, convert_format};
 use yuzuko_image::{FramePixels, frame_pixels};
 use yuzuko_macros::op;
@@ -382,11 +383,17 @@ fn set_style(
   Ok(parse_color(&text).map(Style::Color))
 }
 
+enum External {
+  Raster(Raster),
+  Picture(Arc<VectorPicture>),
+  SelfCanvas,
+}
+
 fn external_source(
   scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
   self_id: u64,
-) -> Result<Option<Raster>, OpError> {
+) -> Result<External, OpError> {
   if let Ok(object) = v8::Local::<v8::Object>::try_from(value)
     && let Some(host) =
       unsafe { yuzuko_core::op::host_ref::<ImageBitmap>(scope, object) }
@@ -394,9 +401,16 @@ fn external_source(
     if host.get().is_detached() {
       return Err(OpError::dom("InvalidStateError", "The image is detached"));
     }
-    return host.get().copy_raster().map(Some).ok_or_else(|| {
-      OpError::dom("InvalidStateError", "The image is detached")
-    });
+    if let Some(picture) = host.get().picture() {
+      return Ok(External::Picture(picture));
+    }
+    return host
+      .get()
+      .copy_raster()
+      .map(External::Raster)
+      .ok_or_else(|| {
+        OpError::dom("InvalidStateError", "The image is detached")
+      });
   }
   if let Some((id, width, height)) =
     yuzuko_window::offscreen_canvas(scope, value)
@@ -415,10 +429,10 @@ fn external_source(
       ));
     }
     if id == self_id {
-      return Ok(None);
+      return Ok(External::SelfCanvas);
     }
     if let Some(snapshot) = yuzuko_window::snapshot_canvas(id) {
-      return snapshot_raster(snapshot).map(Some);
+      return snapshot_raster(snapshot).map(External::Raster);
     }
     return Raster::new(
       width as u32,
@@ -426,13 +440,13 @@ fn external_source(
       ColorSpace::Srgb,
       SampleFormat::Unorm8,
     )
-    .map(Some)
+    .map(External::Raster)
     .map_err(|_| {
       OpError::dom("InvalidStateError", "The canvas has no pixels")
     });
   }
   match frame_pixels(scope, value) {
-    FramePixels::Ready(raster) => return Ok(Some(raster)),
+    FramePixels::Ready(raster) => return Ok(External::Raster(raster)),
     FramePixels::Closed => {
       return Err(OpError::dom("InvalidStateError", "The frame is closed"));
     }
@@ -586,6 +600,256 @@ fn plain_wide_blit(
     return false;
   }
   replay::unit_translation(transform).is_some()
+}
+
+struct ImageRect {
+  sx: f64,
+  sy: f64,
+  sw: f64,
+  sh: f64,
+  dx: f64,
+  dy: f64,
+  dw: f64,
+  dh: f64,
+}
+
+fn image_rect(
+  numbers: &[f64],
+  width: f64,
+  height: f64,
+) -> Result<ImageRect, OpError> {
+  let rect = match numbers.len() {
+    2 => ImageRect {
+      sx: 0.0,
+      sy: 0.0,
+      sw: width,
+      sh: height,
+      dx: numbers[0],
+      dy: numbers[1],
+      dw: width,
+      dh: height,
+    },
+    4 => ImageRect {
+      sx: 0.0,
+      sy: 0.0,
+      sw: width,
+      sh: height,
+      dx: numbers[0],
+      dy: numbers[1],
+      dw: numbers[2],
+      dh: numbers[3],
+    },
+    8 => ImageRect {
+      sx: numbers[0],
+      sy: numbers[1],
+      sw: numbers[2],
+      sh: numbers[3],
+      dx: numbers[4],
+      dy: numbers[5],
+      dw: numbers[6],
+      dh: numbers[7],
+    },
+    _ => {
+      return Err(OpError::type_("drawImage argument count is invalid"));
+    }
+  };
+  let (sx, sw) = normalize_span(rect.sx, rect.sw);
+  let (sy, sh) = normalize_span(rect.sy, rect.sh);
+  let (dx, dw) = normalize_span(rect.dx, rect.dw);
+  let (dy, dh) = normalize_span(rect.dy, rect.dh);
+  Ok(ImageRect {
+    sx,
+    sy,
+    sw,
+    sh,
+    dx,
+    dy,
+    dw,
+    dh,
+  })
+}
+
+fn push_raster(drawing: &mut Drawing, raster: Raster, placed: Affine) {
+  if plain_wide_blit(&raster, drawing, placed) {
+    drawing.push_command(Command::Image {
+      image: Arc::new(native_image(raster)),
+      transform: placed,
+      alpha: drawing.state.alpha,
+      quality: drawing.state.sample_quality(),
+      shade: drawing.state.shade(),
+      filter: drawing.state.paint_filter(drawing.width, drawing.height),
+      clips: drawing.state.clips(),
+    });
+    return;
+  }
+  let image = premul_image(raster);
+  let (image, transform, quality) = crate::paint::sample::prepare_draw(
+    image,
+    placed,
+    drawing.state.sample_quality(),
+  );
+  drawing.push_command(Command::Image {
+    image: Arc::new(image),
+    transform,
+    alpha: drawing.state.alpha,
+    quality,
+    shade: drawing.state.shade(),
+    filter: drawing.state.paint_filter(drawing.width, drawing.height),
+    clips: drawing.state.clips(),
+  });
+}
+
+fn draw_raster(
+  drawing: &mut Drawing,
+  source: Raster,
+  numbers: &[f64],
+) -> Result<(), OpError> {
+  let ImageRect {
+    sx,
+    sy,
+    sw,
+    sh,
+    dx,
+    dy,
+    dw,
+    dh,
+  } = image_rect(numbers, f64::from(source.width), f64::from(source.height))?;
+  if sw == 0.0 || sh == 0.0 || dw == 0.0 || dh == 0.0 {
+    return Ok(());
+  }
+  let cropped = crop_image(&source, sx, sy, sw, sh)?;
+  let placement =
+    Affine::translate((dx, dy)) * Affine::scale_non_uniform(dw / sw, dh / sh);
+  push_raster(drawing, cropped, drawing.state.transform * placement);
+  Ok(())
+}
+
+fn dest_clip(
+  x: f64,
+  y: f64,
+  w: f64,
+  h: f64,
+  transform: Affine,
+) -> record::Clip {
+  let mut path = kurbo::BezPath::new();
+  path.move_to((x, y));
+  path.line_to((x + w, y));
+  path.line_to((x + w, y + h));
+  path.line_to((x, y + h));
+  path.close_path();
+  record::Clip {
+    path,
+    fill: Fill::NonZero,
+    transform,
+  }
+}
+
+/// Device length of one destination edge. `None` when it is not a safe raster.
+fn device_span(a: f64, b: f64, span: f64) -> Option<u32> {
+  let length = (a * span).hypot(b * span);
+  if !length.is_finite() {
+    return None;
+  }
+  let rounded = length.round().max(1.0);
+  if rounded > f64::from(u32::MAX) {
+    return None;
+  }
+  Some(rounded as u32)
+}
+
+fn draw_picture(
+  drawing: &mut Drawing,
+  picture: &VectorPicture,
+  numbers: &[f64],
+) -> Result<(), OpError> {
+  if drawing.width == 0 || drawing.height == 0 {
+    return Ok(());
+  }
+  let shade = drawing.state.shade();
+  if drawing.state.alpha <= 0.0 && !shade.paints_when_clear() {
+    return Ok(());
+  }
+  let ImageRect {
+    sx,
+    sy,
+    sw,
+    sh,
+    dx,
+    dy,
+    dw,
+    dh,
+  } = image_rect(numbers, f64::from(picture.width), f64::from(picture.height))?;
+  if sw == 0.0 || sh == 0.0 || dw == 0.0 || dh == 0.0 {
+    return Ok(());
+  }
+  if picture.geometry_width <= 0.0 || picture.geometry_height <= 0.0 {
+    return Ok(());
+  }
+  let filter = drawing.state.paint_filter(drawing.width, drawing.height);
+  if !filter.is_empty() || !shade.is_plain() {
+    return draw_picture_isolated(
+      drawing, picture, sx, sy, sw, sh, dx, dy, dw, dh,
+    );
+  }
+  let fit = Affine::scale_non_uniform(
+    f64::from(picture.width) / picture.geometry_width,
+    f64::from(picture.height) / picture.geometry_height,
+  );
+  let placement = Affine::translate((dx, dy))
+    * Affine::scale_non_uniform(dw / sw, dh / sh)
+    * Affine::translate((-sx, -sy))
+    * fit;
+  let transform = drawing.state.transform;
+  let commands = crate::paint::svg::record(
+    picture,
+    crate::paint::svg::RecordOpts {
+      draw: transform * placement,
+      canvas_clips: &drawing.state.clips,
+      dest_clip: Some(dest_clip(dx, dy, dw, dh, transform)),
+      alpha: drawing.state.alpha,
+      shade,
+      filter,
+    },
+  );
+  for command in commands {
+    drawing.push_command(command);
+  }
+  Ok(())
+}
+
+fn draw_picture_isolated(
+  drawing: &mut Drawing,
+  picture: &VectorPicture,
+  sx: f64,
+  sy: f64,
+  sw: f64,
+  sh: f64,
+  dx: f64,
+  dy: f64,
+  dw: f64,
+  dh: f64,
+) -> Result<(), OpError> {
+  let coeffs = drawing.state.transform.as_coeffs();
+  let device = device_span(coeffs[0], coeffs[1], dw)
+    .zip(device_span(coeffs[2], coeffs[3], dh))
+    .filter(|(width, height)| yuzuko_image::within_limits(*width, *height));
+  if let Some((width, height)) = device
+    && let Some(raster) = crate::paint::svg::rasterize_region(
+      picture, sx, sy, sw, sh, width, height,
+    )
+  {
+    let placed = drawing.state.transform
+      * Affine::translate((dx, dy))
+      * Affine::scale_non_uniform(
+        dw / f64::from(width),
+        dh / f64::from(height),
+      );
+    push_raster(drawing, raster, placed);
+    return Ok(());
+  }
+  let raster = crate::paint::svg::rasterize(picture)
+    .ok_or_else(|| OpError::range("The image is too large"))?;
+  draw_raster(drawing, raster, &[sx, sy, sw, sh, dx, dy, dw, dh])
 }
 
 #[op(name = "OffscreenCanvasRenderingContext2D")]
@@ -1003,8 +1267,10 @@ impl Context2D {
     };
     let external = external_source(scope, image, self.id)?;
     let raster = match external {
-      Some(raster) => raster,
-      None => self.update(|drawing| {
+      External::Raster(raster) => raster,
+      External::Picture(picture) => crate::paint::svg::rasterize(&picture)
+        .ok_or_else(|| OpError::range("The image is too large"))?,
+      External::SelfCanvas => self.update(|drawing| {
         replay::rasterize(drawing).ok_or_else(|| {
           OpError::dom("InvalidStateError", "The canvas has no pixels")
         })
@@ -1514,82 +1780,15 @@ impl Context2D {
     if !finite(&numbers) {
       return Ok(());
     }
-    self.update(|drawing| {
-      let source = match external {
-        Some(raster) => raster,
-        None => replay::rasterize(drawing).ok_or_else(|| {
+    self.update(|drawing| match external {
+      External::Picture(picture) => draw_picture(drawing, &picture, &numbers),
+      External::Raster(raster) => draw_raster(drawing, raster, &numbers),
+      External::SelfCanvas => {
+        let raster = replay::rasterize(drawing).ok_or_else(|| {
           OpError::dom("InvalidStateError", "The canvas has no pixels")
-        })?,
-      };
-      let (sx, sy, sw, sh, dx, dy, dw, dh) = match numbers.len() {
-        2 => (
-          0.0,
-          0.0,
-          f64::from(source.width),
-          f64::from(source.height),
-          numbers[0],
-          numbers[1],
-          f64::from(source.width),
-          f64::from(source.height),
-        ),
-        4 => (
-          0.0,
-          0.0,
-          f64::from(source.width),
-          f64::from(source.height),
-          numbers[0],
-          numbers[1],
-          numbers[2],
-          numbers[3],
-        ),
-        8 => (
-          numbers[0], numbers[1], numbers[2], numbers[3], numbers[4],
-          numbers[5], numbers[6], numbers[7],
-        ),
-        _ => {
-          return Err(OpError::type_("drawImage argument count is invalid"));
-        }
-      };
-      let (sx, sw) = normalize_span(sx, sw);
-      let (sy, sh) = normalize_span(sy, sh);
-      let (dx, dw) = normalize_span(dx, dw);
-      let (dy, dh) = normalize_span(dy, dh);
-      if sw == 0.0 || sh == 0.0 || dw == 0.0 || dh == 0.0 {
-        return Ok(());
+        })?;
+        draw_raster(drawing, raster, &numbers)
       }
-      let cropped = crop_image(&source, sx, sy, sw, sh)?;
-      let placement = Affine::translate((dx, dy))
-        * Affine::scale_non_uniform(dw / sw, dh / sh);
-      let placed = drawing.state.transform * placement;
-      if plain_wide_blit(&cropped, drawing, placed) {
-        drawing.push_command(Command::Image {
-          image: Arc::new(native_image(cropped)),
-          transform: placed,
-          alpha: drawing.state.alpha,
-          quality: drawing.state.sample_quality(),
-          shade: drawing.state.shade(),
-          filter: drawing.state.paint_filter(drawing.width, drawing.height),
-          clips: drawing.state.clips(),
-        });
-        return Ok(());
-      }
-      let image = premul_image(cropped);
-      let (image, transform, quality) = crate::paint::sample::prepare_draw(
-        image,
-        placed,
-        drawing.state.sample_quality(),
-      );
-      let shade = drawing.state.shade();
-      drawing.push_command(Command::Image {
-        image: Arc::new(image),
-        transform,
-        alpha: drawing.state.alpha,
-        quality,
-        shade,
-        filter: drawing.state.paint_filter(drawing.width, drawing.height),
-        clips: drawing.state.clips(),
-      });
-      Ok(())
     })
   }
 

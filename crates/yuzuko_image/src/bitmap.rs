@@ -7,10 +7,17 @@ use std::sync::Arc;
 use yuzuko_macros::op;
 
 use crate::raster::Raster;
+use crate::vector::VectorPicture;
+use crate::vector::rasterize_picture;
+
+enum Store {
+  Raster(Arc<Raster>),
+  Vector(Arc<VectorPicture>),
+}
 
 pub struct ImageBitmap {
   detached: Cell<bool>,
-  raster: RefCell<Option<Arc<Raster>>>,
+  store: RefCell<Option<Store>>,
 }
 
 unsafe impl v8::cppgc::GarbageCollected for ImageBitmap {
@@ -29,7 +36,18 @@ impl ImageBitmap {
   pub(crate) fn from_shared(raster: Arc<Raster>) -> Self {
     Self {
       detached: Cell::new(false),
-      raster: RefCell::new(Some(raster)),
+      store: RefCell::new(Some(Store::Raster(raster))),
+    }
+  }
+
+  pub(crate) fn from_picture(picture: VectorPicture) -> Self {
+    Self::from_shared_picture(Arc::new(picture))
+  }
+
+  pub(crate) fn from_shared_picture(picture: Arc<VectorPicture>) -> Self {
+    Self {
+      detached: Cell::new(false),
+      store: RefCell::new(Some(Store::Vector(picture))),
     }
   }
 
@@ -38,35 +56,76 @@ impl ImageBitmap {
   }
 
   pub fn copy_raster(&self) -> Option<Raster> {
-    self
-      .raster
-      .borrow()
-      .as_ref()
-      .map(|raster| Raster::clone(raster.as_ref()))
+    match self.store.borrow().as_ref()? {
+      Store::Raster(raster) => Some(Raster::clone(raster)),
+      Store::Vector(picture) => rasterize_picture(picture),
+    }
   }
 
   /// Another handle to the pixel allocation. A transfer parks this.
+  ///
+  /// A vector picture has no pixel allocation. Its transfer parks the picture.
   pub(crate) fn share_raster(&self) -> Option<Arc<Raster>> {
-    self.raster.borrow().clone()
+    match self.store.borrow().as_ref()? {
+      Store::Raster(raster) => Some(Arc::clone(raster)),
+      Store::Vector(_) => None,
+    }
+  }
+
+  pub fn picture(&self) -> Option<Arc<VectorPicture>> {
+    match self.store.borrow().as_ref()? {
+      Store::Vector(picture) => Some(Arc::clone(picture)),
+      Store::Raster(_) => None,
+    }
   }
 
   /// Detaches the bitmap and returns its pixels.
   ///
-  /// A shared allocation is copied so the other handle keeps its bytes.
+  /// A shared allocation is copied so the other handle keeps its bytes. A
+  /// vector picture is rasterized first. A failed rasterize leaves it open.
   pub fn take_raster(&self) -> Option<Raster> {
     if self.detached.get() {
       return None;
     }
-    self.detached.set(true);
-    let raster = self.raster.borrow_mut().take()?;
-    Some(
-      Arc::try_unwrap(raster).unwrap_or_else(|raster| Raster::clone(&raster)),
-    )
+    let store = self.store.borrow_mut().take()?;
+    match store {
+      Store::Raster(raster) => {
+        self.detached.set(true);
+        Some(
+          Arc::try_unwrap(raster)
+            .unwrap_or_else(|raster| Raster::clone(&raster)),
+        )
+      }
+      Store::Vector(picture) => match rasterize_picture(&picture) {
+        Some(raster) => {
+          self.detached.set(true);
+          Some(raster)
+        }
+        None => {
+          *self.store.borrow_mut() = Some(Store::Vector(picture));
+          None
+        }
+      },
+    }
   }
 
   pub(crate) fn neuter(&self) {
     self.detached.set(true);
-    *self.raster.borrow_mut() = None;
+    *self.store.borrow_mut() = None;
+  }
+}
+
+fn store_width(store: &Store) -> f64 {
+  match store {
+    Store::Raster(raster) => f64::from(raster.width),
+    Store::Vector(picture) => f64::from(picture.width),
+  }
+}
+
+fn store_height(store: &Store) -> f64 {
+  match store {
+    Store::Raster(raster) => f64::from(raster.height),
+    Store::Vector(picture) => f64::from(picture.height),
   }
 }
 
@@ -77,12 +136,7 @@ impl ImageBitmap {
     if self.detached.get() {
       return 0.0;
     }
-    self
-      .raster
-      .borrow()
-      .as_ref()
-      .map(|raster| f64::from(raster.width))
-      .unwrap_or(0.0)
+    self.store.borrow().as_ref().map(store_width).unwrap_or(0.0)
   }
 
   #[getter]
@@ -91,10 +145,10 @@ impl ImageBitmap {
       return 0.0;
     }
     self
-      .raster
+      .store
       .borrow()
       .as_ref()
-      .map(|raster| f64::from(raster.height))
+      .map(store_height)
       .unwrap_or(0.0)
   }
 

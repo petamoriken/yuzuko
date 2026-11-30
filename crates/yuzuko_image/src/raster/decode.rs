@@ -85,6 +85,10 @@ enum Kind {
   Bmp,
 }
 
+pub(crate) fn has_raster_signature(bytes: &[u8]) -> bool {
+  sniff(bytes).is_some()
+}
+
 fn sniff(bytes: &[u8]) -> Option<Kind> {
   if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
     Some(Kind::Png)

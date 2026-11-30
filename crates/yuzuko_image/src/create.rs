@@ -1,5 +1,7 @@
 //! `createImageBitmap`.
 
+use std::sync::Arc;
+
 use yuzuko_core::op::OpError;
 use yuzuko_core::op::host_ref;
 use yuzuko_core::op::wrap_instance;
@@ -22,6 +24,8 @@ use crate::raster::orient;
 use crate::raster::premultiply;
 use crate::raster::unpremultiply;
 use crate::raster::within_limits;
+use crate::vector::SvgDecodeError;
+use crate::vector::VectorPicture;
 
 #[derive(Clone)]
 struct Options {
@@ -96,9 +100,14 @@ fn start<'s>(
       );
     }
   }
-  if let Some(raster) = bitmap_source(scope, source) {
-    return match raster {
-      Ok(raster) => enqueue_raster(scope, raster, parsed, false),
+  if let Some(body) = bitmap_source(scope, source) {
+    return match body {
+      Ok(BitmapBody::Raster(raster)) => {
+        enqueue_raster(scope, raster, parsed, false)
+      }
+      Ok(BitmapBody::Picture(picture)) => {
+        enqueue_picture(scope, picture, parsed)
+      }
       Err(message) => reject_dom(scope, "InvalidStateError", &message),
     };
   }
@@ -280,6 +289,11 @@ fn spawn_blob<'s>(
   bytes: Vec<u8>,
   parsed: Parsed,
 ) -> v8::Local<'s, v8::Value> {
+  if !decode::has_raster_signature(&bytes)
+    && crate::vector::looks_like_svg(&bytes)
+  {
+    return spawn_svg(scope, bytes, parsed);
+  }
   let resolver = v8::PromiseResolver::new(scope).unwrap();
   let promise = resolver.get_promise(scope);
   let resolver = v8::Global::new(scope, resolver);
@@ -313,6 +327,95 @@ fn spawn_blob<'s>(
     },
   );
   promise.into()
+}
+
+fn spawn_svg<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  bytes: Vec<u8>,
+  parsed: Parsed,
+) -> v8::Local<'s, v8::Value> {
+  let fonts = if svg_loaded_fonts(scope) {
+    crate::vector::loaded_svg_fonts()
+  } else {
+    Vec::new()
+  };
+  let resolver = v8::PromiseResolver::new(scope).unwrap();
+  let promise = resolver.get_promise(scope);
+  let resolver = v8::Global::new(scope, resolver);
+  let options = parsed.options;
+  let crop = parsed.crop;
+  yuzuko_core::spawn(
+    move || decode_svg_blob(bytes, fonts, crop, &options),
+    move |scope, result| {
+      let resolver = v8::Local::new(scope, resolver);
+      match result {
+        Ok(Ok(picture)) => {
+          let bitmap =
+            unsafe { wrap_instance(scope, ImageBitmap::from_picture(picture)) };
+          resolver.resolve(scope, bitmap.into());
+        }
+        Ok(Err(message)) => reject_local(
+          scope,
+          resolver,
+          Reject::Dom("InvalidStateError".to_string(), message),
+        ),
+        Err(()) => reject_local(
+          scope,
+          resolver,
+          Reject::Dom(
+            "InvalidStateError".to_string(),
+            "The source image could not be decoded".to_string(),
+          ),
+        ),
+      }
+    },
+  );
+  promise.into()
+}
+
+fn svg_loaded_fonts(scope: &mut v8::PinScope) -> bool {
+  let yuzuko = yuzuko_core::namespace(scope, "Yuzuko");
+  let Some(key) = v8::String::new(scope, "svgLoadedFonts") else {
+    return false;
+  };
+  yuzuko
+    .get(scope, key.into())
+    .is_some_and(|value| value.boolean_value(scope))
+}
+
+fn decode_svg_blob(
+  bytes: Vec<u8>,
+  fonts: Vec<(String, Vec<u8>)>,
+  crop: Option<Crop>,
+  options: &Options,
+) -> Result<VectorPicture, String> {
+  let picture =
+    crate::vector::decode_svg(&bytes, &fonts).map_err(svg_message)?;
+  picture
+    .prepare(
+      !options.from_image,
+      crop,
+      options.resize_width,
+      options.resize_height,
+    )
+    .map_err(pixel_message)
+}
+
+fn svg_message(error: SvgDecodeError) -> String {
+  match error {
+    SvgDecodeError::External => "The SVG image references an external resource",
+    SvgDecodeError::TooLarge => "The image is too large",
+    SvgDecodeError::Corrupt => "The source image could not be decoded",
+  }
+  .to_string()
+}
+
+fn pixel_message(error: PixelError) -> String {
+  match error {
+    PixelError::TooLarge => "The image is too large",
+    PixelError::Empty => "The source image could not be decoded",
+  }
+  .to_string()
 }
 
 fn decode_blob(
@@ -356,6 +459,33 @@ fn enqueue_raster<'s>(
       Ok(raster) => {
         let bitmap =
           unsafe { wrap_instance(scope, ImageBitmap::from_raster(raster)) };
+        resolver.resolve(scope, bitmap.into());
+      }
+      Err(error) => reject_local(scope, resolver, pixel_reject(error)),
+    }
+  });
+  promise.into()
+}
+
+fn enqueue_picture<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  picture: Arc<VectorPicture>,
+  parsed: Parsed,
+) -> v8::Local<'s, v8::Value> {
+  let resolver = v8::PromiseResolver::new(scope).unwrap();
+  let promise = resolver.get_promise(scope);
+  let resolver = v8::Global::new(scope, resolver);
+  yuzuko_core::enqueue(move |scope| {
+    let resolver = v8::Local::new(scope, resolver);
+    match picture.prepare(
+      !parsed.options.from_image,
+      parsed.crop,
+      parsed.options.resize_width,
+      parsed.options.resize_height,
+    ) {
+      Ok(picture) => {
+        let bitmap =
+          unsafe { wrap_instance(scope, ImageBitmap::from_picture(picture)) };
         resolver.resolve(scope, bitmap.into());
       }
       Err(error) => reject_local(scope, resolver, pixel_reject(error)),
@@ -470,14 +600,25 @@ fn raster_from_snapshot(
   Ok(raster)
 }
 
+enum BitmapBody {
+  Raster(Raster),
+  Picture(Arc<VectorPicture>),
+}
+
 fn bitmap_source(
   scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
-) -> Option<Result<Raster, String>> {
+) -> Option<Result<BitmapBody, String>> {
   let object = v8::Local::<v8::Object>::try_from(value).ok()?;
   let host = unsafe { host_ref::<ImageBitmap>(scope, object) }?;
   if host.get().is_detached() {
     return Some(Err("The image is closed".to_string()));
+  }
+  if let Some(picture) = host.get().picture() {
+    if !within_limits(picture.width, picture.height) {
+      return Some(Err("The image is too large".to_string()));
+    }
+    return Some(Ok(BitmapBody::Picture(picture)));
   }
   let Some(raster) = host.get().copy_raster() else {
     return Some(Err("The image is closed".to_string()));
@@ -485,7 +626,7 @@ fn bitmap_source(
   if !within_limits(raster.width, raster.height) {
     return Some(Err("The image is too large".to_string()));
   }
-  Some(Ok(raster))
+  Some(Ok(BitmapBody::Raster(raster)))
 }
 
 fn image_data_detached(

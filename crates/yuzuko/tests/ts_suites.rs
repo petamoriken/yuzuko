@@ -112,6 +112,12 @@ fn image() {
 }
 
 #[test]
+#[cfg(all(feature = "image", feature = "canvas", feature = "fetch"))]
+fn svg() {
+  simple("svg_test.ts", 12);
+}
+
+#[test]
 fn idle() {
   simple("idle_test.ts", 1);
 }

@@ -17,6 +17,7 @@ use crate::raster::ColorSpace;
 use crate::raster::Raster;
 use crate::raster::SampleFormat;
 use crate::raster::within_limits;
+use crate::vector::VectorPicture;
 
 const TAG_BITMAP: u32 = 14;
 const TAG_IMAGE_DATA: u32 = 15;
@@ -35,6 +36,8 @@ pub(crate) fn register() {
 /// the bitmap. The reader clones that `Arc`. The id stays until the clone
 /// frame or the cross-agent parcel drops it.
 static BITMAP_MOVES: LazyLock<Mutex<HashMap<u64, Arc<Raster>>>> =
+  LazyLock::new(|| Mutex::new(HashMap::new()));
+static PICTURE_MOVES: LazyLock<Mutex<HashMap<u64, Arc<VectorPicture>>>> =
   LazyLock::new(|| Mutex::new(HashMap::new()));
 static NEXT_BITMAP: AtomicU64 = AtomicU64::new(1);
 
@@ -74,6 +77,34 @@ fn park_bitmap(key: usize, raster: Arc<Raster>) -> u64 {
 
 fn recall_bitmap(id: u64) -> Option<Arc<Raster>> {
   BITMAP_MOVES.lock().expect("bitmap move").get(&id).cloned()
+}
+
+fn park_picture(key: usize, picture: Arc<VectorPicture>) -> u64 {
+  if let Some(id) = seen_id(key) {
+    return id;
+  }
+  let id = NEXT_BITMAP.fetch_add(1, Ordering::Relaxed);
+  PICTURE_MOVES
+    .lock()
+    .expect("picture move")
+    .insert(id, Arc::clone(&picture));
+  let release_id = id;
+  yuzuko_core::note_resource_release(Box::new(move || {
+    PICTURE_MOVES
+      .lock()
+      .expect("picture move")
+      .remove(&release_id);
+  }));
+  remember(key, id);
+  id
+}
+
+fn recall_picture(id: u64) -> Option<Arc<VectorPicture>> {
+  PICTURE_MOVES
+    .lock()
+    .expect("picture move")
+    .get(&id)
+    .cloned()
 }
 
 fn seen_id(key: usize) -> Option<u64> {
@@ -155,14 +186,26 @@ fn write_bitmap(
     return yuzuko_core::WriteResult::Failed;
   }
   helper.write_uint32(TAG_BITMAP);
+  let key = std::ptr::from_ref(bitmap) as usize;
   if yuzuko_core::is_structured_transfer(scope, object) {
+    if let Some(picture) = bitmap.picture() {
+      let id = park_picture(key, picture);
+      helper.write_uint32(3);
+      helper.write_uint64(id);
+      return yuzuko_core::WriteResult::Wrote;
+    }
     let Some(raster) = bitmap.share_raster() else {
       yuzuko_core::reject_clone(scope);
       return yuzuko_core::WriteResult::Failed;
     };
-    let id = park_bitmap(std::ptr::from_ref(bitmap) as usize, raster);
+    let id = park_bitmap(key, raster);
     helper.write_uint32(1);
     helper.write_uint64(id);
+    return yuzuko_core::WriteResult::Wrote;
+  }
+  if let Some(picture) = bitmap.picture() {
+    helper.write_uint32(2);
+    crate::vector::write_picture(helper, &picture);
     return yuzuko_core::WriteResult::Wrote;
   }
   let Some(raster) = bitmap.copy_raster() else {
@@ -204,6 +247,23 @@ fn read_bitmap(
       return yuzuko_core::ReadResult::Failed;
     };
     ImageBitmap::from_raster(raster)
+  } else if mode == 2 {
+    let Some(picture) = crate::vector::read_picture(helper) else {
+      yuzuko_core::reject_clone(scope);
+      return yuzuko_core::ReadResult::Failed;
+    };
+    ImageBitmap::from_picture(picture)
+  } else if mode == 3 {
+    let mut id = 0u64;
+    if !helper.read_uint64(&mut id) {
+      yuzuko_core::reject_clone(scope);
+      return yuzuko_core::ReadResult::Failed;
+    }
+    let Some(picture) = recall_picture(id) else {
+      yuzuko_core::reject_clone(scope);
+      return yuzuko_core::ReadResult::Failed;
+    };
+    ImageBitmap::from_shared_picture(picture)
   } else {
     yuzuko_core::reject_clone(scope);
     return yuzuko_core::ReadResult::Failed;

@@ -30,3 +30,6 @@ yuzuko_image.workspace = true
 yuzuko_macros.workspace = true
 yuzuko_window.workspace = true
 yuzuko_winter.workspace = true
+usvg = "0.50.0"
+svgtypes = "0.16.2"
+data-url.workspace = true

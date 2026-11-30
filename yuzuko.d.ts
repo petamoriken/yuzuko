@@ -2758,6 +2758,18 @@ declare namespace Yuzuko {
   const canvasRenderer: "gpu" | "cpu";
 
   /**
+   * Whether an SVG `createImageBitmap` also uses faces that finished `load()`
+   * in this realm's `FontFaceSet`.
+   *
+   * The default is `false`. System fonts and an in-file `data:` `@font-face`
+   * are used either way. `true` also uses faces from `Yuzuko.fonts` on the main
+   * global and from `self.fonts` in a dedicated worker, under the CSS family
+   * passed to `FontFace`. The value is read when `createImageBitmap` starts. A
+   * font URL that is not `data:` still rejects the image.
+   */
+  let svgLoadedFonts: boolean;
+
+  /**
    * Arguments recorded for this process.
    *
    * The array is frozen. `push` and other mutations throw `TypeError`.
@@ -11943,7 +11955,10 @@ interface OffscreenCanvasRenderingContext2D {
   /**
    * Sources are {@link ImageBitmap}, {@link OffscreenCanvas}, and
    * {@link VideoFrame}. An {@link OffscreenCanvas} with an open layer throws
-   * `InvalidStateError`.
+   * `InvalidStateError`. An SVG bitmap drawn with `source-over`, no filter, and
+   * no shadow stays a picture, so a larger destination stays sharp.
+   * `imageSmoothingEnabled` does not apply to that draw. A filter, a shadow, or
+   * another composite operator rasterizes that one draw.
    *
    * @throws {@link DOMException} `InvalidStateError` when the source canvas has an open layer.
    *
@@ -12464,8 +12479,9 @@ declare var ImageData: {
  *
  * Animated images contribute the first frame. The longer edge is at most 16384
  * pixels and the bitmap is at most 100 million pixels. Listing it in a transfer
- * list moves the pixel allocation and detaches it. A clone that does not
- * transfer copies the pixels.
+ * list moves the pixels, or the SVG picture, and detaches it. A clone that does
+ * not transfer copies them. `close()` drops the bitmap and sets `width` and
+ * `height` to 0.
  *
  * @throws {@link TypeError} Illegal constructor. Use {@link createImageBitmap}.
  * @throws {@link DOMException} `DataCloneError` when a detached bitmap is cloned.
@@ -12502,9 +12518,13 @@ interface ImageBitmapOptions {
 }
 
 /**
- * A `Blob` is identified by its signature: JPEG, PNG, WebP, JPEG XL, or AVIF. An
- * AVIF blob is one still frame at profiles 0–2 and 8, 10, or 12 bits. A decoder
- * panic rejects `InvalidStateError`.
+ * A `Blob` is identified by its signature: JPEG, PNG, WebP, JPEG XL, AVIF, GIF,
+ * BMP, or SVG. An AVIF blob is one still frame at profiles 0–2 and 8, 10, or 12
+ * bits. An SVG blob is decoded when the runtime is built with `canvas`. A
+ * `<text>` element with `inline-size` wraps in horizontal writing mode. Other
+ * SVG text, including a `<textPath>`, keeps the SVG 1.1 layout. A
+ * reference other than an empty URL, a fragment, or a `data:` URL rejects
+ * `InvalidStateError`. A decoder panic rejects `InvalidStateError`.
  *
  * @throws {@link DOMException} `InvalidStateError` when the input cannot be
  * decoded, a size limit is exceeded, or the source canvas has an open layer.

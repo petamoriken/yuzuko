@@ -7,6 +7,7 @@ mod create;
 mod data;
 mod frame;
 mod raster;
+mod vector;
 
 use std::sync::Once;
 
@@ -23,6 +24,11 @@ pub use raster::{
   ColorSpace, PixelError, Raster, ResizeQuality, SampleFormat, convert_format,
   crop_resize, orient, orient_display, premultiply, unpremultiply,
   within_limits,
+};
+pub use vector::{
+  SvgDecodeError, VectorBrush, VectorClip, VectorExtend, VectorItem,
+  VectorPicture, VectorRule, VectorStop, VectorStroke, install_svg_hooks,
+  looks_like_svg,
 };
 
 pub fn register() {

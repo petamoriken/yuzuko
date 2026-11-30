@@ -11,6 +11,7 @@ use kurbo::Cap;
 use kurbo::Join;
 use kurbo::Rect;
 use kurbo::Stroke;
+use vello_cpu::peniko::Extend;
 use vello_cpu::peniko::Fill;
 use yuzuko_image::ColorSpace;
 use yuzuko_image::SampleFormat;
@@ -72,11 +73,13 @@ pub enum Brush {
   Linear {
     start: (f32, f32),
     end: (f32, f32),
+    extend: Extend,
     stops: Arc<[(f32, CssColor)]>,
   },
   Radial {
     start: (f32, f32, f32),
     end: (f32, f32, f32),
+    extend: Extend,
     stops: Arc<[(f32, CssColor)]>,
   },
   /// One full turn, clockwise in canvas space, starting at `start` radians
@@ -747,6 +750,17 @@ impl Drawing {
     drawing
   }
 
+  /// A command list with no canvas id. Replay reads it and does not present.
+  pub(crate) fn scratch(
+    width: u32,
+    height: u32,
+    commands: Vec<Command>,
+  ) -> Self {
+    let mut drawing = Self::fresh(0, width, height, Attrs::default());
+    drawing.commands = commands;
+    drawing
+  }
+
   fn fresh(id: u64, width: u32, height: u32, attrs: Attrs) -> Self {
     Self {
       id,
@@ -1093,9 +1107,19 @@ pub fn resolve_style(style: &Style, quality: SampleQuality) -> Option<Brush> {
     Style::Gradient(id) => with_gradient(*id, |gradient| {
       let stops: Arc<[(f32, CssColor)]> = Arc::from(gradient.stops.as_slice());
       if let Some((start, end)) = gradient.linear {
-        Brush::Linear { start, end, stops }
+        Brush::Linear {
+          start,
+          end,
+          extend: Extend::Pad,
+          stops,
+        }
       } else if let Some((start, end)) = gradient.radial {
-        Brush::Radial { start, end, stops }
+        Brush::Radial {
+          start,
+          end,
+          extend: Extend::Pad,
+          stops,
+        }
       } else if let Some(conic) = gradient.conic {
         Brush::Conic {
           start: conic.start,

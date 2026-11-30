@@ -49,6 +49,7 @@ pub fn register() {
     yuzuko_core::on_reload(reload_fonts);
     geom::geometry::register_clone();
     geom::matrix::register_clone();
+    paint::svg::register();
   });
 }
 
@@ -80,6 +81,12 @@ fn install(scope: &mut v8::PinScope) {
   let key = v8::String::new(scope, "canvasRenderer").unwrap();
   let value = v8::String::new(scope, replay::renderer_name()).unwrap();
   yuzuko.set(scope, key.into(), value.into());
+  let fonts_key = v8::String::new(scope, "svgLoadedFonts").unwrap();
+  yuzuko.set(
+    scope,
+    fonts_key.into(),
+    v8::Boolean::new(scope, false).into(),
+  );
   fonts::install(scope);
   if yuzuko_core::is_dedicated_worker() {
     hide_worker_matrix(scope);

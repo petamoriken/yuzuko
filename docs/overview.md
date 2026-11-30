@@ -72,7 +72,7 @@ On the main global, `navigator.getGamepads()` reports connected gamepads. `playE
 
 Feature: `image`. It enables `window`.
 
-`createImageBitmap`, `ImageBitmap`, and `ImageData` decode and store pixels. A `Blob` is recognized by its signature: JPEG, PNG, WebP, JPEG XL, or AVIF. AVIF is one still frame at profiles 0–2 and 8, 10, and 12 bits, stored as unorm8 sRGB. The stored color space is `"srgb"` or `"display-p3"`. Samples are unorm8 or float16. Decoding runs off the event loop. `createImageBitmap` uses the first frame of an animation.
+`createImageBitmap`, `ImageBitmap`, and `ImageData` decode and store pixels. A `Blob` is recognized by its signature: JPEG, PNG, WebP, JPEG XL, AVIF, GIF, or BMP. AVIF is one still frame at profiles 0–2 and 8, 10, and 12 bits, stored as unorm8 sRGB. The stored color space is `"srgb"` or `"display-p3"`. Samples are unorm8 or float16. Decoding runs off the event loop. `createImageBitmap` uses the first frame of an animation. With `canvas`, an SVG signature becomes a resolution-independent picture. A `<text inline-size>` wraps in horizontal writing mode. Other SVG text uses the SVG 1.1 layout. A reference that is not a `data:` URL or a fragment rejects that image.
 
 ## Canvas 2D and fonts
 
@@ -82,7 +82,7 @@ The GPU rasterizer is vello_gpu and the CPU rasterizer is vello_cpu. `Yuzuko.can
 
 The context draws paths, text, gradients, patterns, images, layers, filters, and shadows, and it stores the compositing operators in the spec. `lang` selects localized glyphs. `convertToBlob` encodes PNG, JPEG, and WebP. A `display-p3` or `float16` backing store keeps matching `putImageData` and `drawImage` samples. Path, text, and gradient paints are rasterized in sRGB unorm8.
 
-`FontFace` is on `globalThis`. On the main global the set is `Yuzuko.fonts`, and `globalThis.fonts` is absent. A dedicated worker exposes its own set as `self.fonts` and `globalThis.fonts`. A source is font bytes, one URL, or a CSS `src` list of `url()` and `local()`. A URL is loaded with `fetch`. The formats are TTF, OTF, WOFF, and WOFF2. `queryLocalFonts` and `FontData` list installed faces. `sans-serif`, `serif`, and `monospace` draw through the operating-system UI fonts.
+`FontFace` is on `globalThis`. On the main global the set is `Yuzuko.fonts`, and `globalThis.fonts` is absent. A dedicated worker exposes its own set as `self.fonts` and `globalThis.fonts`. A source is font bytes, one URL, or a CSS `src` list of `url()` and `local()`. A URL is loaded with `fetch`. The formats are TTF, OTF, WOFF, and WOFF2. `queryLocalFonts` and `FontData` list installed faces. `sans-serif`, `serif`, and `monospace` draw through the operating-system UI fonts. SVG text uses those system fonts and an in-file `data:` `@font-face`. `Yuzuko.svgLoadedFonts`, default `false`, also uses faces that have finished `load()` in that realm's set.
 
 ## WebGPU
 

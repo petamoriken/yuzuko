@@ -53,6 +53,9 @@ struct TextEnv {
   /// Families currently in `Yuzuko.fonts` with a finished `load()`.
   ready: Vec<String>,
   registered: Vec<Registered>,
+  /// CSS family and font bytes of each loaded face. SVG reads this when
+  /// `Yuzuko.svgLoadedFonts` is true.
+  loaded: Vec<(String, Vec<u8>)>,
 }
 
 std::thread_local! {
@@ -64,6 +67,7 @@ std::thread_local! {
       names: Vec::new(),
       ready: Vec::new(),
       registered: Vec::new(),
+      loaded: Vec::new(),
     })
   };
   /// Whether `TEXT` exists on this thread. Creating it scans the system
@@ -88,6 +92,7 @@ pub fn set_loaded_faces(faces: &[(String, Vec<u8>)]) {
       );
     }
     env.ready.clear();
+    env.loaded.clear();
     for (family, bytes) in faces {
       if family.is_empty() {
         continue;
@@ -95,9 +100,20 @@ pub fn set_loaded_faces(faces: &[(String, Vec<u8>)]) {
       if !env.ready.iter().any(|name| name == family) {
         env.ready.push(family.clone());
       }
+      env.loaded.push((family.clone(), bytes.clone()));
       register_one(&mut env, family, bytes);
     }
   });
+}
+
+/// Faces that have finished `load()` in this realm, with their CSS families.
+///
+/// An unused realm has not scanned system fonts. This returns nothing then.
+pub fn loaded_face_bytes() -> Vec<(String, Vec<u8>)> {
+  if !STARTED.with(std::cell::Cell::get) {
+    return Vec::new();
+  }
+  TEXT.with(|slot| slot.borrow().loaded.clone())
 }
 
 /// Whether `bytes` are a font fontique can register under `family`.

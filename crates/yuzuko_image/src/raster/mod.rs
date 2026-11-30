@@ -385,7 +385,9 @@ pub fn crop_resize(
   Ok(output)
 }
 
-fn normalize_crop(crop: Crop) -> Result<(i64, i64, u32, u32), PixelError> {
+pub(crate) fn normalize_crop(
+  crop: Crop,
+) -> Result<(i64, i64, u32, u32), PixelError> {
   let mut x = i64::from(crop.sx);
   let mut y = i64::from(crop.sy);
   let mut w = i64::from(crop.sw);
@@ -410,7 +412,7 @@ fn normalize_crop(crop: Crop) -> Result<(i64, i64, u32, u32), PixelError> {
   Ok((x, y, width, height))
 }
 
-fn output_size(
+pub(crate) fn output_size(
   crop_w: u32,
   crop_h: u32,
   resize_width: Option<u32>,

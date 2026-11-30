@@ -1219,7 +1219,12 @@ fn source_over() -> BlendMode {
 fn brush_of(brush: &Paint, _cpu: bool) -> Option<Brush> {
   match brush {
     Paint::Solid(color) => Some(Brush::Solid(color.to_srgb_peniko())),
-    Paint::Linear { start, end, stops } => {
+    Paint::Linear {
+      start,
+      end,
+      extend,
+      stops,
+    } => {
       if stops.is_empty() {
         return None;
       }
@@ -1229,13 +1234,19 @@ fn brush_of(brush: &Paint, _cpu: bool) -> Option<Brush> {
         return None;
       }
       let stops = peniko_stops(stops);
-      let mut gradient =
-        Gradient::new_linear(*start, *end).with_stops(&stops[..]);
+      let mut gradient = Gradient::new_linear(*start, *end)
+        .with_stops(&stops[..])
+        .with_extend(*extend);
       gradient.interpolation_alpha_space =
         InterpolationAlphaSpace::Unpremultiplied;
       Some(Brush::Gradient(gradient))
     }
-    Paint::Radial { start, end, stops } => {
+    Paint::Radial {
+      start,
+      end,
+      extend,
+      stops,
+    } => {
       if stops.is_empty() {
         return None;
       }
@@ -1252,7 +1263,8 @@ fn brush_of(brush: &Paint, _cpu: bool) -> Option<Brush> {
         (end.0, end.1),
         end.2,
       )
-      .with_stops(&stops[..]);
+      .with_stops(&stops[..])
+      .with_extend(*extend);
       gradient.interpolation_alpha_space =
         InterpolationAlphaSpace::Unpremultiplied;
       Some(Brush::Gradient(gradient))
