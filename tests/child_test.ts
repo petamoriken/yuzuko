@@ -507,6 +507,276 @@ Yuzuko.test("spawn rejects bad streams, env, and cwd", () => {
   assert(text(throws(() => stdinGetter?.call({}))) === INVOCATION, "stdin receiver");
 });
 
+Yuzuko.test("stream getters keep the captured Child", () => {
+  const launched = exitCommand();
+  const saved = globalThis.Yuzuko;
+  const child = saved.spawn(launched.command, {
+    args: launched.args,
+    stdin: "piped",
+    stdout: "piped",
+    stderr: "null",
+  });
+  const savedChild = saved.Child;
+  const prototype = savedChild.prototype;
+  const stdinGet = Object.getOwnPropertyDescriptor(prototype, "stdin")?.get;
+  const stdoutGet = Object.getOwnPropertyDescriptor(prototype, "stdout")?.get;
+  const stderrGet = Object.getOwnPropertyDescriptor(prototype, "stderr")?.get;
+  assert(typeof stdinGet === "function", "stdin getter");
+  assert(typeof stdoutGet === "function", "stdout getter");
+  assert(typeof stderrGet === "function", "stderr getter");
+  try {
+    // @ts-expect-error The getter must ignore a replacement constructor.
+    saved.Child = function Child() {};
+    const replaced = stdinGet.call(child);
+    assert(replaced instanceof WritableStream, "stdin after replace");
+    // @ts-expect-error The getter must ignore deletion of the global.
+    delete globalThis.Yuzuko;
+    assert(stdinGet.call(child) === replaced, "stdin after delete");
+    const stdout = stdoutGet.call(child);
+    assert(stdout instanceof ReadableStream, "stdout after delete");
+    assert(stdoutGet.call(child) === stdout, "same stdout");
+    assert(stderrGet.call(child) === null, "stderr after delete");
+    assert(text(throws(() => stdinGet.call({}))) === INVOCATION, "stdin brand");
+    assert(text(throws(() => stdoutGet.call({}))) === INVOCATION, "stdout brand");
+    assert(text(throws(() => stderrGet.call({}))) === INVOCATION, "stderr brand");
+  } finally {
+    saved.Child = savedChild;
+    globalThis.Yuzuko = saved;
+    child.kill();
+  }
+});
+
+Yuzuko.test("stream conversion ignores replaced intrinsics", async () => {
+  const input = stdinCommand();
+  const output = shell(
+    Yuzuko.build.os === "windows" ? "echo out" : "printf %s out",
+  );
+  const saved = globalThis.Yuzuko;
+  const writerChild = saved.spawn(input.command, {
+    args: input.args,
+    stdin: "piped",
+  });
+  const readerChild = saved.spawn(output.command, {
+    args: output.args,
+    stdout: "piped",
+    stderr: "null",
+  });
+  const bad = saved.spawn(input.command, {
+    args: input.args,
+    stdin: "piped",
+  });
+  const savedChild = saved.Child;
+  const prototype = savedChild.prototype;
+  const stdinGet = Object.getOwnPropertyDescriptor(prototype, "stdin")?.get;
+  const stdoutGet = Object.getOwnPropertyDescriptor(prototype, "stdout")?.get;
+  assert(typeof stdinGet === "function", "stdin getter");
+  assert(typeof stdoutGet === "function", "stdout getter");
+  const savedUint8 = Uint8Array;
+  const savedTypeError = TypeError;
+  const savedReadable = ReadableStream;
+  const savedWritable = WritableStream;
+  const savedArrayBuffer = ArrayBuffer;
+  const savedShared = SharedArrayBuffer;
+  const savedIsView = ArrayBuffer.isView;
+  const savedWriteStdin = prototype.writeStdin;
+  const savedReadStdout = prototype.readStdout;
+  const savedCloseStdin = prototype.closeStdin;
+  const stdinMode = Object.getOwnPropertyDescriptor(prototype, "stdinMode");
+  const stdoutMode = Object.getOwnPropertyDescriptor(prototype, "stdoutMode");
+  const uint8Descriptor = Object.getOwnPropertyDescriptor(
+    globalThis,
+    "Uint8Array",
+  );
+  const typeDescriptor = Object.getOwnPropertyDescriptor(globalThis, "TypeError");
+  const readableDescriptor = Object.getOwnPropertyDescriptor(
+    globalThis,
+    "ReadableStream",
+  );
+  const writableDescriptor = Object.getOwnPropertyDescriptor(
+    globalThis,
+    "WritableStream",
+  );
+  const bufferDescriptor = Object.getOwnPropertyDescriptor(
+    globalThis,
+    "ArrayBuffer",
+  );
+  const sharedDescriptor = Object.getOwnPropertyDescriptor(
+    globalThis,
+    "SharedArrayBuffer",
+  );
+  const bytes = new savedUint8([65, 66]);
+  const view = new DataView(new savedArrayBuffer(1));
+  view.setUint8(0, 67);
+  const raw = new savedArrayBuffer(1);
+  new savedUint8(raw)[0] = 68;
+  const wideBuffer = new savedArrayBuffer(2);
+  new savedUint8(wideBuffer).set([69, 70]);
+  const wide = new Uint16Array(wideBuffer);
+  const shared = new savedShared(1);
+  new savedUint8(shared)[0] = 71;
+  const newline = new savedUint8([10]);
+  const children = [writerChild, readerChild, bad];
+  try {
+    // @ts-expect-error The getter must ignore a replacement constructor.
+    saved.Child = function Child() {};
+    const prototypeOf = Object.prototype.isPrototypeOf;
+    const misses = (prototype: object) => (candidate: unknown) =>
+      Reflect.apply(prototypeOf, prototype, [candidate]) !== true;
+    Object.defineProperty(savedChild, Symbol.hasInstance, {
+      configurable: true,
+      value: misses(savedChild.prototype),
+    });
+    Object.defineProperty(savedUint8, Symbol.hasInstance, {
+      configurable: true,
+      value: misses(savedUint8.prototype),
+    });
+    Object.defineProperty(savedArrayBuffer, Symbol.hasInstance, {
+      configurable: true,
+      value: misses(savedArrayBuffer.prototype),
+    });
+    Object.defineProperty(savedShared, Symbol.hasInstance, {
+      configurable: true,
+      value: misses(savedShared.prototype),
+    });
+    // @ts-expect-error The conversion must ignore a replacement Uint8Array.
+    globalThis.Uint8Array = function Uint8Array() {
+      throw new savedTypeError("poison uint8");
+    };
+    // @ts-expect-error The conversion must ignore a replacement TypeError.
+    globalThis.TypeError = function TypeError() {
+      throw new savedTypeError("poison type");
+    };
+    // @ts-expect-error The stream must ignore a replacement ReadableStream.
+    globalThis.ReadableStream = function ReadableStream() {
+      throw new savedTypeError("poison readable");
+    };
+    // @ts-expect-error The stream must ignore a replacement WritableStream.
+    globalThis.WritableStream = function WritableStream() {
+      throw new savedTypeError("poison writable");
+    };
+    // @ts-expect-error The conversion must ignore a replacement ArrayBuffer.
+    globalThis.ArrayBuffer = function ArrayBuffer() {
+      throw new savedTypeError("poison buffer");
+    };
+    // @ts-expect-error The conversion must ignore a replacement SharedArrayBuffer.
+    globalThis.SharedArrayBuffer = function SharedArrayBuffer() {
+      throw new savedTypeError("poison shared");
+    };
+    // @ts-expect-error The conversion must ignore a replacement ArrayBuffer.isView.
+    ArrayBuffer.isView = function isView(): boolean {
+      throw new savedTypeError("poison view");
+    };
+    prototype.writeStdin = function writeStdin() {
+      throw new savedTypeError("poison write");
+    };
+    prototype.readStdout = function readStdout() {
+      throw new savedTypeError("poison read");
+    };
+    prototype.closeStdin = function closeStdin() {
+      throw new savedTypeError("poison close");
+    };
+    Object.defineProperty(prototype, "stdinMode", {
+      configurable: true,
+      get() {
+        throw new savedTypeError("poison mode");
+      },
+    });
+    Object.defineProperty(prototype, "stdoutMode", {
+      configurable: true,
+      get() {
+        throw new savedTypeError("poison mode");
+      },
+    });
+    // @ts-expect-error The getter must ignore deletion of the global.
+    delete globalThis.Yuzuko;
+
+    const stdinUnknown: unknown = stdinGet.call(writerChild);
+    assert(stdinUnknown instanceof savedWritable, "stdin stream");
+    const writer = stdinUnknown.getWriter();
+    await writer.write(bytes);
+    await writer.write(view);
+    await writer.write(raw);
+    await writer.write(wide);
+    await writer.write(shared);
+    await writer.write(newline);
+    await writer.close();
+    const collected = await writerChild.output();
+    const written = decode(collected.stdout);
+    if (saved.build.os === "windows") {
+      assert(written.includes("ABCDEFG-ok"), `stdin ${JSON.stringify(written)}`);
+    } else {
+      assert(written === "ABCDEFG-ok", `stdin ${JSON.stringify(written)}`);
+    }
+
+    const stdoutUnknown: unknown = stdoutGet.call(readerChild);
+    assert(stdoutUnknown instanceof savedReadable, "stdout stream");
+    const reader = stdoutUnknown.getReader();
+    const step = await reader.read();
+    if (step.done || step.value === undefined) {
+      throw new Error("stdout chunk");
+    }
+    assert(
+      step.value[0] === 111 &&
+        step.value[1] === 117 &&
+        step.value[2] === 116,
+      "stdout bytes",
+    );
+
+    const brand = throws(() => stdinGet.call({}));
+    assert(brand instanceof savedTypeError, "brand type");
+    assert(text(brand) === INVOCATION, text(brand));
+
+    const badStdin: unknown = stdinGet.call(bad);
+    assert(badStdin instanceof savedWritable, "bad stdin");
+    const badWriter = badStdin.getWriter();
+    const error = await rejects(badWriter.write({}));
+    assert(error instanceof savedTypeError, "buffer type");
+    assert(text(error) === DATA, text(error));
+  } finally {
+    if (uint8Descriptor !== undefined) {
+      Object.defineProperty(globalThis, "Uint8Array", uint8Descriptor);
+    }
+    if (typeDescriptor !== undefined) {
+      Object.defineProperty(globalThis, "TypeError", typeDescriptor);
+    }
+    if (readableDescriptor !== undefined) {
+      Object.defineProperty(globalThis, "ReadableStream", readableDescriptor);
+    }
+    if (writableDescriptor !== undefined) {
+      Object.defineProperty(globalThis, "WritableStream", writableDescriptor);
+    }
+    if (bufferDescriptor !== undefined) {
+      Object.defineProperty(globalThis, "ArrayBuffer", bufferDescriptor);
+    }
+    if (sharedDescriptor !== undefined) {
+      Object.defineProperty(globalThis, "SharedArrayBuffer", sharedDescriptor);
+    }
+    ArrayBuffer.isView = savedIsView;
+    prototype.writeStdin = savedWriteStdin;
+    prototype.readStdout = savedReadStdout;
+    prototype.closeStdin = savedCloseStdin;
+    if (stdinMode !== undefined) {
+      Object.defineProperty(prototype, "stdinMode", stdinMode);
+    }
+    if (stdoutMode !== undefined) {
+      Object.defineProperty(prototype, "stdoutMode", stdoutMode);
+    }
+    Reflect.deleteProperty(savedChild, Symbol.hasInstance);
+    Reflect.deleteProperty(savedUint8, Symbol.hasInstance);
+    Reflect.deleteProperty(savedArrayBuffer, Symbol.hasInstance);
+    Reflect.deleteProperty(savedShared, Symbol.hasInstance);
+    saved.Child = savedChild;
+    globalThis.Yuzuko = saved;
+    for (const child of children) {
+      try {
+        child.kill();
+      } catch {
+        // The child may already have exited.
+      }
+    }
+  }
+});
+
 Yuzuko.test("cwd and env are applied to the child", async () => {
   Yuzuko.env.set("YUZUKO_CHILD_KEEP", "kept");
   Yuzuko.env.set("YUZUKO_CHILD_DROP", "gone");
