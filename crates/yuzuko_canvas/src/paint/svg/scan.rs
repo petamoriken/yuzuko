@@ -71,7 +71,9 @@ fn sizing(
 fn specified(value: Option<&str>) -> bool {
   value.is_some_and(|value| {
     let value = value.trim();
-    !value.is_empty() && !value.ends_with('%')
+    // `calc(50% - 10px)` is a percentage length even though it does not end
+    // with `%`. Without a viewBox the root has no viewport to resolve it.
+    !value.is_empty() && !value.contains('%')
   })
 }
 

@@ -1,5 +1,6 @@
 //! Canvas 2D and `bitmaprenderer`.
 
+mod css;
 mod geom;
 mod paint;
 mod text;

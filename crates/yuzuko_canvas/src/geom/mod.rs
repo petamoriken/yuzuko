@@ -1,6 +1,5 @@
-//! Canvas geometry, DOM matrices, and CSS transforms.
+//! Canvas geometry and DOM matrices.
 
-pub(crate) mod css_transform;
 pub(crate) mod geometry;
 pub(crate) mod mat4;
 pub(crate) mod matrix;

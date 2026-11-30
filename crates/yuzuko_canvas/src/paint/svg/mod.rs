@@ -52,7 +52,10 @@ pub(crate) fn decode(
     return Err(SvgDecodeError::TooLarge);
   }
   let text = std::str::from_utf8(bytes).map_err(|_| SvgDecodeError::Corrupt)?;
-  let scanned = scan::scan(text)?;
+  // usvg does not parse CSS math. Resolve geometry lengths first so `scan`
+  // and the tree see the same user-unit values.
+  let rewritten = css_text::substitute_geometry(text);
+  let scanned = scan::scan(&rewritten)?;
   let mut database = system_fonts();
   for (family, bytes) in &scanned.fonts {
     install_face(&mut database, family, bytes.clone());
@@ -72,7 +75,7 @@ pub(crate) fn decode(
   if let Some(size) = scanned.default_size {
     options.default_size = size;
   }
-  let tree = usvg::Tree::from_data(bytes, &options)
+  let tree = usvg::Tree::from_data(rewritten.as_bytes(), &options)
     .map_err(|_| SvgDecodeError::Corrupt)?;
   let size = tree.size();
   let width = reported_edge(size.width())?;
@@ -84,7 +87,7 @@ pub(crate) fn decode(
   // Filters, masks, and non-normal blend modes are dropped. Group opacity
   // multiplies each shape instead of isolating the group.
   let mut css = css_text::collect(
-    text,
+    &rewritten,
     f64::from(size.width()),
     f64::from(size.height()),
     &scanned.fonts,
@@ -739,6 +742,138 @@ mod tests {
     let error =
       decode(br#"<svg width="50%" height="10"></svg>"#, &[]).unwrap_err();
     assert_eq!(error, SvgDecodeError::Corrupt);
+  }
+
+  #[test]
+  fn a_percentage_calc_without_a_view_box_is_rejected() {
+    let error =
+      decode(br#"<svg width="calc(50% - 10px)" height="10"></svg>"#, &[])
+        .unwrap_err();
+    assert_eq!(error, SvgDecodeError::Corrupt);
+  }
+
+  #[test]
+  fn a_root_calc_sets_the_bitmap_size() {
+    let picture = decode(
+      br#"<svg width="calc(80px + 20px)" height="calc(30px + 10px)"></svg>"#,
+      &[],
+    )
+    .unwrap();
+    assert_eq!((picture.width, picture.height), (100, 40));
+  }
+
+  #[test]
+  fn a_presentation_calc_offsets_the_rect() {
+    let raster = svg_raster(
+      r#"<svg width="100" height="40" xmlns="http://www.w3.org/2000/svg">
+        <rect x="calc(50% - 25px)" y="0" width="10" height="20" fill="red"/>
+      </svg>"#,
+    );
+    assert_eq!(pixel(&raster, 30, 10), [255, 0, 0, 255]);
+    assert_eq!(pixel(&raster, 10, 10), [0, 0, 0, 0]);
+  }
+
+  #[test]
+  fn a_style_calc_offsets_the_rect() {
+    let raster = svg_raster(
+      r#"<svg width="100" height="40" xmlns="http://www.w3.org/2000/svg">
+        <rect y="0" width="10" height="20" fill="red" style="x: calc(10px + 5px)"/>
+      </svg>"#,
+    );
+    assert_eq!(pixel(&raster, 20, 10), [255, 0, 0, 255]);
+    assert_eq!(pixel(&raster, 5, 10), [0, 0, 0, 0]);
+  }
+
+  #[test]
+  fn a_stylesheet_calc_offsets_the_rect() {
+    let raster = svg_raster(
+      r#"<svg width="100" height="40" xmlns="http://www.w3.org/2000/svg">
+        <style>rect { x: calc(50% - 25px); }</style>
+        <rect y="0" width="10" height="20" fill="red"/>
+      </svg>"#,
+    );
+    assert_eq!(pixel(&raster, 30, 10), [255, 0, 0, 255]);
+    assert_eq!(pixel(&raster, 10, 10), [0, 0, 0, 0]);
+  }
+
+  #[test]
+  fn a_unitless_presentation_length_stays() {
+    let raster = svg_raster(
+      r#"<svg width="100" height="40" xmlns="http://www.w3.org/2000/svg">
+        <rect x="25" y="0" width="calc(10px)" height="20" fill="red"/>
+      </svg>"#,
+    );
+    assert_eq!(pixel(&raster, 30, 10), [255, 0, 0, 255]);
+    assert_eq!(pixel(&raster, 10, 10), [0, 0, 0, 0]);
+  }
+
+  #[test]
+  fn a_unitless_style_length_does_not_move_the_rect() {
+    let raster = svg_raster(
+      r#"<svg width="100" height="40" xmlns="http://www.w3.org/2000/svg">
+        <rect y="0" width="10" height="calc(20px)" fill="red" style="x: 25"/>
+      </svg>"#,
+    );
+    assert_eq!(pixel(&raster, 5, 10), [255, 0, 0, 255]);
+    assert_eq!(pixel(&raster, 30, 10), [0, 0, 0, 0]);
+  }
+
+  #[test]
+  fn min_picks_the_smaller_length() {
+    let raster = svg_raster(
+      r#"<svg width="100" height="40" xmlns="http://www.w3.org/2000/svg">
+        <rect x="min(80px, 40px)" y="0" width="10" height="20" fill="red"/>
+      </svg>"#,
+    );
+    assert_eq!(pixel(&raster, 45, 10), [255, 0, 0, 255]);
+    assert_eq!(pixel(&raster, 10, 10), [0, 0, 0, 0]);
+  }
+
+  #[test]
+  fn a_viewport_unit_uses_the_user_space() {
+    let raster = svg_raster(
+      r#"<svg width="100" height="40" xmlns="http://www.w3.org/2000/svg">
+        <rect x="calc(10vw + 5px)" y="0" width="10" height="20" fill="red"/>
+      </svg>"#,
+    );
+    assert_eq!(pixel(&raster, 20, 10), [255, 0, 0, 255]);
+    assert_eq!(pixel(&raster, 5, 10), [0, 0, 0, 0]);
+  }
+
+  #[test]
+  fn calc_em_uses_the_css_font_size() {
+    let raster = svg_raster(
+      r#"<svg width="100" height="40" font-size="20" xmlns="http://www.w3.org/2000/svg">
+        <rect x="calc(1em)" y="0" width="10" height="20" fill="red"/>
+      </svg>"#,
+    );
+    assert_eq!(pixel(&raster, 25, 10), [255, 0, 0, 255]);
+    assert_eq!(pixel(&raster, 5, 10), [0, 0, 0, 0]);
+  }
+
+  #[test]
+  fn an_important_presentation_length_is_invalid() {
+    let raster = svg_raster(
+      r#"<svg width="100" height="40" xmlns="http://www.w3.org/2000/svg">
+        <rect x="calc(40px) !important" y="0" width="10" height="20" fill="red" style="x: calc(10px)"/>
+      </svg>"#,
+    );
+    assert_eq!(pixel(&raster, 15, 10), [255, 0, 0, 255]);
+    assert_eq!(pixel(&raster, 45, 10), [0, 0, 0, 0]);
+  }
+
+  #[test]
+  fn a_stylesheet_does_not_override_a_nested_svg_width() {
+    let raster = svg_raster(
+      r#"<svg width="40" height="20" xmlns="http://www.w3.org/2000/svg">
+        <style>svg.inner { width: calc(10px); height: calc(10px); }</style>
+        <svg class="inner" x="0" y="0" width="40" height="20">
+          <rect width="40" height="20" fill="red"/>
+        </svg>
+      </svg>"#,
+    );
+    assert_eq!(pixel(&raster, 30, 10), [255, 0, 0, 255]);
+    assert_eq!(pixel(&raster, 5, 5), [255, 0, 0, 255]);
   }
 
   #[test]

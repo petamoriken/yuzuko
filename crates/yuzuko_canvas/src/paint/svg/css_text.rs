@@ -2915,50 +2915,67 @@ fn css_length(
   percent_of: Option<f32>,
 ) -> Option<f32> {
   let value = value.trim();
-  let (number, unit) = split_number(value)?;
-  let number = number.parse::<f32>().ok()?;
-  if !number.is_finite() {
+  if value.is_empty() || has_box_unit(value) {
     return None;
   }
-  let scaled = match unit {
-    "" | "px" => number,
-    "pt" => number * 96.0 / 72.0,
-    "pc" => number * 16.0,
-    "in" => number * 96.0,
-    "cm" => number * 96.0 / 2.54,
-    "mm" => number * 96.0 / 25.4,
-    "em" => number * em,
-    "rem" => number * rem,
-    "ex" | "ch" => number * em * 0.5,
-    "%" => number / 100.0 * percent_of?,
-    _ => return None,
+  // A unitless number is a length here, including on text properties. A math
+  // function that resolves to a bare number, such as `calc(1.2)`, is not.
+  let resolution = crate::css::numeric::LengthResolution {
+    font: crate::css::numeric::FontMetrics::fallback(f64::from(em)),
+    root: crate::css::numeric::FontMetrics::fallback(f64::from(rem)),
+    percentage_basis: percent_of.map(f64::from),
+    viewport: crate::css::numeric::BoxSize::default(),
   };
-  scaled.is_finite().then_some(scaled)
+  let px = crate::css::numeric::resolve_px(
+    value,
+    &resolution,
+    !value.contains('('),
+  )?;
+  let px = px as f32;
+  px.is_finite().then_some(px)
 }
 
-fn split_number(value: &str) -> Option<(&str, &str)> {
-  let bytes = value.as_bytes();
-  let mut end = usize::from(
-    bytes
-      .first()
-      .is_some_and(|byte| *byte == b'+' || *byte == b'-'),
-  );
-  let mut dot = false;
-  let start_digits = end;
-  while end < bytes.len() {
-    if bytes[end].is_ascii_digit() {
-      end += 1;
-    } else if bytes[end] == b'.' && !dot {
-      dot = true;
-      end += 1;
-    } else {
-      break;
+/// Viewport and container units. This helper has no box, so `10vw` must stay
+/// unresolved instead of becoming 0.
+fn has_box_unit(value: &str) -> bool {
+  const UNITS: &[&str] = &[
+    "svmin", "svmax", "lvmin", "lvmax", "dvmin", "dvmax", "cqmin", "cqmax",
+    "vmin", "vmax", "svw", "svh", "svi", "svb", "lvw", "lvh", "lvi", "lvb",
+    "dvw", "dvh", "dvi", "dvb", "cqw", "cqh", "cqi", "cqb", "vw", "vh", "vi",
+    "vb",
+  ];
+  let lower = value.to_ascii_lowercase();
+  let bytes = lower.as_bytes();
+  let mut index = 0;
+  while index < bytes.len() {
+    let start = index;
+    if bytes[index] == b'+' || bytes[index] == b'-' {
+      index += 1;
+    }
+    let digits = index;
+    while index < bytes.len()
+      && (bytes[index].is_ascii_digit() || bytes[index] == b'.')
+    {
+      index += 1;
+    }
+    if index == digits {
+      index = start + 1;
+      continue;
+    }
+    let rest = &lower[index..];
+    if UNITS.iter().any(|unit| {
+      let Some(tail) = rest.strip_prefix(unit) else {
+        return false;
+      };
+      !tail
+        .bytes()
+        .next()
+        .is_some_and(|next| next.is_ascii_alphanumeric())
+    }) {
+      return true;
     }
   }
-  if end == start_digits {
-    return None;
-  }
-  Some((&value[..end], value[end..].trim()))
+  false
 }
 
 fn list_length(
@@ -3665,4 +3682,676 @@ fn specificity_of(selector: &Selector) -> u32 {
         + u32::from(compound.element.is_some())
     })
     .sum()
+}
+
+/// Rewrites geometry lengths usvg cannot parse into user-unit pixel lengths.
+///
+/// A presentation attribute is the CSS value at author origin and specificity
+/// 0. `!important` in that attribute invalidates it. `width` and `height` on a
+/// nested `svg`, `use`, or `symbol` are attributes, not CSS properties.
+/// https://www.w3.org/TR/SVG2/geometry.html
+/// https://www.w3.org/TR/SVG2/styling.html#PresentationAttributes
+/// https://www.w3.org/TR/SVG2/types.html#presentation-attribute-css-value
+pub(super) fn substitute_geometry(text: &str) -> String {
+  if !mentions_math(text) {
+    return text.to_string();
+  }
+  let options = usvg::roxmltree::ParsingOptions {
+    allow_dtd: true,
+    ..Default::default()
+  };
+  let Ok(document) =
+    usvg::roxmltree::Document::parse_with_options(text, options)
+  else {
+    return text.to_string();
+  };
+  let sheet = stylesheets(&document);
+  let mut edits = Vec::new();
+  let root = document.root_element();
+  let root_viewport = view_box_size(root)
+    .map(|(width, height)| (f64::from(width), f64::from(height)));
+  let pass = GeoPass {
+    sheet: &sheet,
+    parent_em: 16.0,
+    rem: 16.0,
+    viewport: root_viewport,
+    len: text.len(),
+  };
+  walk_geometry(root, &pass, true, &mut edits);
+  if edits.is_empty() {
+    return text.to_string();
+  }
+  apply_edits(text, edits)
+}
+
+fn mentions_math(text: &str) -> bool {
+  const FNS: &[&str] = &[
+    "calc(", "min(", "max(", "clamp(", "round(", "mod(", "rem(", "sin(",
+    "cos(", "tan(", "asin(", "acos(", "atan2(", "atan(", "pow(", "sqrt(",
+    "hypot(", "log(", "exp(", "abs(", "sign(",
+  ];
+  let lower = text.to_ascii_lowercase();
+  FNS.iter().any(|name| lower.contains(name))
+}
+
+#[derive(Clone, Copy)]
+enum Axis {
+  Width,
+  Height,
+  Diagonal,
+}
+
+#[derive(Clone, Copy)]
+enum Negative {
+  Keep,
+  Zero,
+  /// A negative radius is `auto`: drop the attribute so the other radius applies.
+  Auto,
+}
+
+struct GeomProp {
+  name: &'static str,
+  axis: Axis,
+  /// Stylesheets and the style attribute apply. The attribute always does.
+  css: bool,
+  negative: Negative,
+}
+
+fn geometry_props(tag: &str, outermost: bool) -> &'static [GeomProp] {
+  const RECT: &[GeomProp] = &[
+    GeomProp {
+      name: "x",
+      axis: Axis::Width,
+      css: true,
+      negative: Negative::Keep,
+    },
+    GeomProp {
+      name: "y",
+      axis: Axis::Height,
+      css: true,
+      negative: Negative::Keep,
+    },
+    GeomProp {
+      name: "width",
+      axis: Axis::Width,
+      css: true,
+      negative: Negative::Zero,
+    },
+    GeomProp {
+      name: "height",
+      axis: Axis::Height,
+      css: true,
+      negative: Negative::Zero,
+    },
+    GeomProp {
+      name: "rx",
+      axis: Axis::Width,
+      css: true,
+      negative: Negative::Auto,
+    },
+    GeomProp {
+      name: "ry",
+      axis: Axis::Height,
+      css: true,
+      negative: Negative::Auto,
+    },
+  ];
+  const CIRCLE: &[GeomProp] = &[
+    GeomProp {
+      name: "cx",
+      axis: Axis::Width,
+      css: true,
+      negative: Negative::Keep,
+    },
+    GeomProp {
+      name: "cy",
+      axis: Axis::Height,
+      css: true,
+      negative: Negative::Keep,
+    },
+    GeomProp {
+      name: "r",
+      axis: Axis::Diagonal,
+      css: true,
+      negative: Negative::Zero,
+    },
+  ];
+  const ELLIPSE: &[GeomProp] = &[
+    GeomProp {
+      name: "cx",
+      axis: Axis::Width,
+      css: true,
+      negative: Negative::Keep,
+    },
+    GeomProp {
+      name: "cy",
+      axis: Axis::Height,
+      css: true,
+      negative: Negative::Keep,
+    },
+    GeomProp {
+      name: "rx",
+      axis: Axis::Width,
+      css: true,
+      negative: Negative::Auto,
+    },
+    GeomProp {
+      name: "ry",
+      axis: Axis::Height,
+      css: true,
+      negative: Negative::Auto,
+    },
+  ];
+  const BOX: &[GeomProp] = &[
+    GeomProp {
+      name: "x",
+      axis: Axis::Width,
+      css: true,
+      negative: Negative::Keep,
+    },
+    GeomProp {
+      name: "y",
+      axis: Axis::Height,
+      css: true,
+      negative: Negative::Keep,
+    },
+    GeomProp {
+      name: "width",
+      axis: Axis::Width,
+      css: true,
+      negative: Negative::Zero,
+    },
+    GeomProp {
+      name: "height",
+      axis: Axis::Height,
+      css: true,
+      negative: Negative::Zero,
+    },
+  ];
+  const SVG_OUTER: &[GeomProp] = &[
+    GeomProp {
+      name: "x",
+      axis: Axis::Width,
+      css: true,
+      negative: Negative::Keep,
+    },
+    GeomProp {
+      name: "y",
+      axis: Axis::Height,
+      css: true,
+      negative: Negative::Keep,
+    },
+    GeomProp {
+      name: "width",
+      axis: Axis::Width,
+      css: true,
+      negative: Negative::Keep,
+    },
+    GeomProp {
+      name: "height",
+      axis: Axis::Height,
+      css: true,
+      negative: Negative::Keep,
+    },
+  ];
+  const SVG_INNER: &[GeomProp] = &[
+    GeomProp {
+      name: "x",
+      axis: Axis::Width,
+      css: true,
+      negative: Negative::Keep,
+    },
+    GeomProp {
+      name: "y",
+      axis: Axis::Height,
+      css: true,
+      negative: Negative::Keep,
+    },
+    GeomProp {
+      name: "width",
+      axis: Axis::Width,
+      css: false,
+      negative: Negative::Keep,
+    },
+    GeomProp {
+      name: "height",
+      axis: Axis::Height,
+      css: false,
+      negative: Negative::Keep,
+    },
+  ];
+  const LINE: &[GeomProp] = &[
+    GeomProp {
+      name: "x1",
+      axis: Axis::Width,
+      css: false,
+      negative: Negative::Keep,
+    },
+    GeomProp {
+      name: "y1",
+      axis: Axis::Height,
+      css: false,
+      negative: Negative::Keep,
+    },
+    GeomProp {
+      name: "x2",
+      axis: Axis::Width,
+      css: false,
+      negative: Negative::Keep,
+    },
+    GeomProp {
+      name: "y2",
+      axis: Axis::Height,
+      css: false,
+      negative: Negative::Keep,
+    },
+  ];
+  const USE: &[GeomProp] = &[
+    GeomProp {
+      name: "x",
+      axis: Axis::Width,
+      css: false,
+      negative: Negative::Keep,
+    },
+    GeomProp {
+      name: "y",
+      axis: Axis::Height,
+      css: false,
+      negative: Negative::Keep,
+    },
+    GeomProp {
+      name: "width",
+      axis: Axis::Width,
+      css: false,
+      negative: Negative::Keep,
+    },
+    GeomProp {
+      name: "height",
+      axis: Axis::Height,
+      css: false,
+      negative: Negative::Keep,
+    },
+  ];
+  match tag {
+    "rect" => RECT,
+    "circle" => CIRCLE,
+    "ellipse" => ELLIPSE,
+    "image" | "foreignObject" => BOX,
+    "line" => LINE,
+    "use" | "symbol" => USE,
+    "svg" if outermost => SVG_OUTER,
+    "svg" => SVG_INNER,
+    _ => &[],
+  }
+}
+
+struct GeoWin {
+  value: String,
+  from_attribute: bool,
+}
+
+struct GeoPass<'a> {
+  sheet: &'a [Rule],
+  /// CSS font size of the parent. `em` on this element starts here.
+  parent_em: f32,
+  /// `rem`. On the root this is the initial `medium` until properties resolve.
+  rem: f32,
+  viewport: Option<(f64, f64)>,
+  len: usize,
+}
+
+struct SourceEdit {
+  start: usize,
+  end: usize,
+  text: String,
+}
+
+fn walk_geometry(
+  node: usvg::roxmltree::Node<'_, '_>,
+  pass: &GeoPass<'_>,
+  outermost: bool,
+  edits: &mut Vec<SourceEdit>,
+) {
+  let cascade = Cascade {
+    sheet: pass.sheet,
+    viewport_w: 0.0,
+    viewport_h: 0.0,
+    rem: pass.rem,
+  };
+  let css_em =
+    winning_font_size(&ordered_decls(node, &cascade), pass.parent_em, pass.rem);
+  let usvg_em = usvg_font_size(node, &cascade);
+  // Properties on the root use its computed font size as `rem`. Descendants
+  // keep that same root size.
+  let rem = if outermost { css_em } else { pass.rem };
+  let here = GeoPass {
+    sheet: pass.sheet,
+    parent_em: css_em,
+    rem,
+    viewport: pass.viewport,
+    len: pass.len,
+  };
+  let mut edge_w = None;
+  let mut edge_h = None;
+  for prop in geometry_props(node.tag_name().name(), outermost) {
+    let px = assign_geometry(node, prop, &here, usvg_em, edits);
+    if node.tag_name().name() == "svg" {
+      if prop.name == "width" {
+        edge_w = px;
+      } else if prop.name == "height" {
+        edge_h = px;
+      }
+    }
+  }
+  let child_viewport = if node.tag_name().name() == "svg" {
+    view_box_size(node)
+      .map(|(width, height)| (f64::from(width), f64::from(height)))
+      .or(match (edge_w, edge_h) {
+        (Some(width), Some(height)) if width > 0.0 && height > 0.0 => {
+          Some((width, height))
+        }
+        _ if !outermost => pass.viewport,
+        _ => None,
+      })
+  } else {
+    pass.viewport
+  };
+  let child = GeoPass {
+    parent_em: css_em,
+    viewport: child_viewport,
+    ..here
+  };
+  for element in node.children() {
+    if element.is_element() {
+      walk_geometry(element, &child, false, edits);
+    }
+  }
+}
+
+fn assign_geometry(
+  node: usvg::roxmltree::Node<'_, '_>,
+  prop: &GeomProp,
+  pass: &GeoPass<'_>,
+  usvg_em: f32,
+  edits: &mut Vec<SourceEdit>,
+) -> Option<f64> {
+  let basis = axis_basis(prop.axis, pass.viewport);
+  let resolution =
+    geometry_resolution(pass.parent_em, pass.rem, basis, pass.viewport);
+  let winner = winning_geometry(node, prop, pass.sheet, &resolution)?;
+  if winner.from_attribute && plain_length(&winner.value) {
+    return usvg_plain_px(&winner.value, basis, usvg_em);
+  }
+  let mut px = resolve_px(&winner.value, &resolution, winner.from_attribute)?;
+  if px < 0.0 {
+    match prop.negative {
+      Negative::Keep => {}
+      Negative::Zero => px = 0.0,
+      Negative::Auto => {
+        remove_attribute(node, prop.name, pass.len, edits);
+        return None;
+      }
+    }
+  }
+  write_attribute(node, prop.name, &format_px(px), pass.len, edits);
+  Some(px)
+}
+
+fn axis_basis(axis: Axis, viewport: Option<(f64, f64)>) -> Option<f64> {
+  let (width, height) = viewport.filter(|(width, height)| {
+    width.is_finite() && height.is_finite() && *width > 0.0 && *height > 0.0
+  })?;
+  Some(match axis {
+    Axis::Width => width,
+    Axis::Height => height,
+    Axis::Diagonal => ((width * width + height * height) / 2.0).sqrt(),
+  })
+}
+
+fn geometry_resolution(
+  em: f32,
+  rem: f32,
+  basis: Option<f64>,
+  viewport: Option<(f64, f64)>,
+) -> crate::css::numeric::LengthResolution {
+  let (width, height) = viewport.unwrap_or((0.0, 0.0));
+  crate::css::numeric::LengthResolution {
+    font: crate::css::numeric::FontMetrics::fallback(f64::from(em)),
+    root: crate::css::numeric::FontMetrics::fallback(f64::from(rem)),
+    percentage_basis: basis,
+    viewport: crate::css::numeric::BoxSize { width, height },
+  }
+}
+
+fn winning_geometry(
+  node: usvg::roxmltree::Node<'_, '_>,
+  prop: &GeomProp,
+  sheet: &[Rule],
+  resolution: &crate::css::numeric::LengthResolution,
+) -> Option<GeoWin> {
+  let mut candidates = Vec::new();
+  if let Some(attr) = geometry_attribute(node, prop.name)
+    && let Some(value) = presentation_length(attr.value())
+    && geometry_valid(&value, true, resolution)
+  {
+    candidates.push((false, 0u8, 0u32, 0u32, value, true));
+  }
+  if prop.css {
+    let ancestors = ancestors_of(node);
+    for (index, rule) in sheet.iter().enumerate() {
+      let Some(rank) = matching_specificity(rule, node, &ancestors) else {
+        continue;
+      };
+      for decl in &rule.decls {
+        if decl.name != prop.name
+          || !geometry_valid(&decl.value, false, resolution)
+        {
+          continue;
+        }
+        candidates.push((
+          decl.important,
+          1,
+          rank,
+          index as u32,
+          decl.value.clone(),
+          false,
+        ));
+      }
+    }
+    if let Some(style) = node.attribute("style") {
+      for (index, decl) in declarations(style).into_iter().enumerate() {
+        if decl.name != prop.name
+          || !geometry_valid(&decl.value, false, resolution)
+        {
+          continue;
+        }
+        candidates.push((
+          decl.important,
+          2,
+          0,
+          index as u32,
+          decl.value,
+          false,
+        ));
+      }
+    }
+  }
+  candidates.sort_by_key(|item| (item.0, item.1, item.2, item.3));
+  candidates.pop().map(|item| GeoWin {
+    value: item.4,
+    from_attribute: item.5,
+  })
+}
+
+fn geometry_attribute<'a, 'input>(
+  node: usvg::roxmltree::Node<'a, 'input>,
+  name: &str,
+) -> Option<usvg::roxmltree::Attribute<'a, 'input>> {
+  node.attributes().find(|attr| {
+    attr.name() == name
+      && matches!(attr.namespace(), None | Some("http://www.w3.org/2000/svg"))
+  })
+}
+
+/// `!important` in a presentation attribute invalidates the whole value.
+fn presentation_length(raw: &str) -> Option<String> {
+  let (value, important) = split_important(raw);
+  if important || value.is_empty() {
+    None
+  } else {
+    Some(value.to_string())
+  }
+}
+
+fn geometry_valid(
+  value: &str,
+  allow_number: bool,
+  resolution: &crate::css::numeric::LengthResolution,
+) -> bool {
+  if has_box_unit(value) && resolution.viewport.width <= 0.0 {
+    return false;
+  }
+  resolve_px(value, resolution, allow_number).is_some()
+    || (allow_number && plain_length(value))
+}
+
+fn plain_length(value: &str) -> bool {
+  svgtypes::Length::from_str(value.trim()).is_ok()
+}
+
+fn resolve_px(
+  value: &str,
+  resolution: &crate::css::numeric::LengthResolution,
+  allow_number: bool,
+) -> Option<f64> {
+  if has_box_unit(value)
+    && (resolution.viewport.width <= 0.0 || resolution.viewport.height <= 0.0)
+  {
+    return None;
+  }
+  crate::css::numeric::resolve_px(value, resolution, allow_number)
+}
+
+fn usvg_plain_px(value: &str, basis: Option<f64>, em: f32) -> Option<f64> {
+  let length = svgtypes::Length::from_str(value.trim()).ok()?;
+  if length.unit == svgtypes::LengthUnit::Percent && basis.is_none() {
+    return None;
+  }
+  usvg_user_px(value.trim(), basis.unwrap_or(0.0) as f32, em).map(f64::from)
+}
+
+fn write_attribute(
+  node: usvg::roxmltree::Node<'_, '_>,
+  name: &str,
+  px: &str,
+  len: usize,
+  edits: &mut Vec<SourceEdit>,
+) {
+  if let Some(attr) = geometry_attribute(node, name) {
+    let range = attr.range_value();
+    push_edit(edits, range.start, range.end, px.to_string(), len);
+    return;
+  }
+  let Some(at) = start_tag_insert(node) else {
+    return;
+  };
+  push_edit(edits, at, at, format!(" {name}=\"{px}\""), len);
+}
+
+fn remove_attribute(
+  node: usvg::roxmltree::Node<'_, '_>,
+  name: &str,
+  len: usize,
+  edits: &mut Vec<SourceEdit>,
+) {
+  let Some(attr) = geometry_attribute(node, name) else {
+    return;
+  };
+  let range = attr.range();
+  push_edit(edits, range.start, range.end, String::new(), len);
+}
+
+fn push_edit(
+  edits: &mut Vec<SourceEdit>,
+  start: usize,
+  end: usize,
+  text: String,
+  len: usize,
+) {
+  if start <= end && end <= len {
+    edits.push(SourceEdit { start, end, text });
+  }
+}
+
+fn start_tag_insert(node: usvg::roxmltree::Node<'_, '_>) -> Option<usize> {
+  let text = node.document().input_text();
+  let bytes = text.as_bytes();
+  let mut index = node.range().start;
+  let mut quote = 0u8;
+  while index < bytes.len() {
+    let byte = bytes[index];
+    if quote != 0 {
+      if byte == quote {
+        quote = 0;
+      }
+      index += 1;
+      continue;
+    }
+    if byte == b'"' || byte == b'\'' {
+      quote = byte;
+      index += 1;
+      continue;
+    }
+    if byte == b'>' {
+      if index > 0 && bytes[index - 1] == b'/' {
+        return Some(index - 1);
+      }
+      return Some(index);
+    }
+    index += 1;
+  }
+  None
+}
+
+fn format_px(value: f64) -> String {
+  let rounded = value.round();
+  if (value - rounded).abs() < 1e-6 && rounded.abs() < 1e15 {
+    return format!("{rounded:.0}px");
+  }
+  let mut body = format!("{value:.6}");
+  if body.contains('.') {
+    while body.ends_with('0') {
+      body.pop();
+    }
+    if body.ends_with('.') {
+      body.pop();
+    }
+  }
+  body.push_str("px");
+  body
+}
+
+fn apply_edits(text: &str, mut edits: Vec<SourceEdit>) -> String {
+  edits.sort_by(|left, right| {
+    left.start.cmp(&right.start).then(left.end.cmp(&right.end))
+  });
+  let mut merged: Vec<SourceEdit> = Vec::new();
+  for edit in edits {
+    if let Some(last) = merged.last_mut()
+      && last.start == edit.start
+      && last.end == edit.end
+      && last.start == last.end
+    {
+      last.text.push_str(&edit.text);
+      continue;
+    }
+    merged.push(edit);
+  }
+  let mut out = text.to_string();
+  for edit in merged.into_iter().rev() {
+    if edit.start <= edit.end && edit.end <= out.len() {
+      out.replace_range(edit.start..edit.end, &edit.text);
+    }
+  }
+  out
 }

@@ -1,13 +1,12 @@
 #![allow(dead_code)]
 #![allow(clippy::wrong_self_convention)]
 
-//! CSS `<transform-list>` parsing for `DOMMatrix`.
+//! CSS math functions and the numeric types they resolve.
 //!
-//! Math functions include `calc`, `min`, `max`, `clamp`, `round`,
-//! `mod`, `rem`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`,
-//! `pow`, `sqrt`, `hypot`, `log`, `exp`, `abs`, and `sign`. Relative
-//! lengths are recognized, and rejected here because a matrix string has
-//! no font or viewport to resolve them against.
+//! The functions are `calc`, `min`, `max`, `clamp`, `round`, `mod`, `rem`,
+//! `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `pow`, `sqrt`,
+//! `hypot`, `log`, `exp`, `abs`, and `sign`. A percentage mixed with a
+//! length resolves when the context has a percentage basis.
 
 use std::fmt;
 use std::ops;
@@ -89,9 +88,9 @@ impl fmt::Display for CssError {
   }
 }
 
-type ParseError = cssparser::ParseError<CssError>;
+pub(crate) type ParseError = cssparser::ParseError<CssError>;
 
-fn parse_failure(error: ParseError) -> String {
+pub(crate) fn parse_failure(error: ParseError) -> String {
   match error.kind {
     ParseErrorKind::Basic(BasicParseErrorKind::UnexpectedToken) => {
       "unexpected token".to_string()
@@ -2789,343 +2788,61 @@ fn collect_nodes(operands: Vec<MathValue>) -> Box<[CalcNode]> {
     .into_boxed_slice()
 }
 
-// Currently, combined units such as <length-percentage> are not supported
-// https://www.w3.org/TR/css-transforms-1/#transform-functions
-// https://drafts.csswg.org/css-transforms-2/#transform-functions
-#[derive(Debug)]
-#[cfg_attr(test, derive(PartialEq))]
-pub(crate) enum Transform {
-  Translate(Length, Option<Length>),
-  TranslateX(Length),
-  TranslateY(Length),
-  TranslateZ(Length),
-  Translate3d(Length, Length, Length),
-  Scale(f64, Option<f64>),
-  ScaleX(f64),
-  ScaleY(f64),
-  ScaleZ(f64),
-  Scale3d(f64, f64, f64),
-  Rotate(Angle),
-  RotateX(Angle),
-  RotateY(Angle),
-  RotateZ(Angle),
-  Rotate3d(f64, f64, f64, Angle),
-  Skew(Angle, Option<Angle>),
-  SkewX(Angle),
-  SkewY(Angle),
-  Perspective(Option<Length>),
-  Matrix([f64; 6]),
-  Matrix3d([f64; 16]),
+/// Resolves one `<length-percentage>` to pixels.
+///
+/// A unitless number is accepted only when `allow_number` is set, which is the
+/// SVG presentation-attribute extension. Literal `0` is a `<length>` either way.
+/// https://www.w3.org/TR/SVG2/types.html#presentation-attribute-css-value
+/// https://www.w3.org/TR/css-values-4/#mixed-percentages
+pub(crate) fn resolve_px(
+  value: &str,
+  resolution: &LengthResolution,
+  allow_number: bool,
+) -> Option<f64> {
+  let mut input = Parser::new(value.trim());
+  let parsed = NumericValue::parse(
+    &mut input,
+    ParseOptions {
+      length_resolution: Some(*resolution),
+      channel_keywords: None,
+    },
+  )
+  .ok()?;
+  input.expect_exhausted().ok()?;
+  let px = match parsed {
+    NumericValue::Zero => 0.0,
+    NumericValue::Number(number) if allow_number => number,
+    NumericValue::Length(length) => length.resolve_to_pixels(resolution),
+    _ => return None,
+  };
+  px.is_finite().then_some(px)
 }
 
-impl Transform {
-  fn parse<'i>(input: &mut Parser<'i>) -> Result<Self, ParseError> {
-    let name = input.expect_function()?;
-    match_ignore_ascii_case! { &name,
-      "translate" => {
-        input.parse_nested_block(|arguments| {
-          let x = NumericValue::parse(arguments, ParseOptions::default())?;
-          let x = try_extract!(x, expect_length(true), arguments);
-          let y = if !arguments.is_exhausted() {
-            arguments.expect_comma()?;
-            let value = NumericValue::parse(arguments, ParseOptions::default())?;
-            let value = try_extract!(value, expect_length(true), arguments);
-            arguments.expect_exhausted()?;
-            Some(value)
-          } else { None };
-          Ok(Transform::Translate(x, y))
-        })
-      },
-      "translatex" => {
-        input.parse_nested_block(|arguments| {
-          let value = NumericValue::parse(arguments, ParseOptions::default())?;
-          let value = try_extract!(value, expect_length(true), arguments);
-          arguments.expect_exhausted()?;
-          Ok(Transform::TranslateX(value))
-        })
-      },
-      "translatey" => {
-        input.parse_nested_block(|arguments| {
-          let value = NumericValue::parse(arguments, ParseOptions::default())?;
-          let value = try_extract!(value, expect_length(true), arguments);
-          arguments.expect_exhausted()?;
-          Ok(Transform::TranslateY(value))
-        })
-      },
-      "translatez" => {
-        input.parse_nested_block(|arguments| {
-          let value = NumericValue::parse(arguments, ParseOptions::default())?;
-          let value = try_extract!(value, expect_length(true), arguments);
-          arguments.expect_exhausted()?;
-          Ok(Transform::TranslateZ(value))
-        })
-      },
-      "translate3d" => {
-        input.parse_nested_block(|arguments| {
-          let x = NumericValue::parse(arguments, ParseOptions::default())?;
-          let x = try_extract!(x, expect_length(true), arguments);
-          arguments.expect_comma()?;
-          let y = NumericValue::parse(arguments, ParseOptions::default())?;
-          let y = try_extract!(y, expect_length(true), arguments);
-          arguments.expect_comma()?;
-          let z = NumericValue::parse(arguments, ParseOptions::default())?;
-          let z = try_extract!(z, expect_length(true), arguments);
-          arguments.expect_exhausted()?;
-          Ok(Transform::Translate3d(x, y, z))
-        })
-      },
-      "scale" => {
-        input.parse_nested_block(|arguments| {
-          let x = NumericValue::parse(arguments, ParseOptions::default())?;
-          let x = try_extract!(x, expect_number_or_percent(), arguments);
-          let y = if !arguments.is_exhausted() {
-            arguments.expect_comma()?;
-            let value = NumericValue::parse(arguments, ParseOptions::default())?;
-            let value = try_extract!(value, expect_number_or_percent(), arguments);
-            arguments.expect_exhausted()?;
-            Some(value)
-          } else { None };
-          Ok(Transform::Scale(x, y))
-        })
-      },
-      "scalex" => {
-        input.parse_nested_block(|arguments| {
-          let value = NumericValue::parse(arguments, ParseOptions::default())?;
-          let value = try_extract!(value, expect_number_or_percent(), arguments);
-          arguments.expect_exhausted()?;
-          Ok(Transform::ScaleX(value))
-        })
-      },
-      "scaley" => {
-        input.parse_nested_block(|arguments| {
-          let value = NumericValue::parse(arguments, ParseOptions::default())?;
-          let value = try_extract!(value, expect_number_or_percent(), arguments);
-          arguments.expect_exhausted()?;
-          Ok(Transform::ScaleY(value))
-        })
-      },
-      "scalez" => {
-        input.parse_nested_block(|arguments| {
-          let value = NumericValue::parse(arguments, ParseOptions::default())?;
-          let value = try_extract!(value, expect_number_or_percent(), arguments);
-          arguments.expect_exhausted()?;
-          Ok(Transform::ScaleZ(value))
-        })
-      },
-      "scale3d" => {
-        input.parse_nested_block(|arguments| {
-          let x = NumericValue::parse(arguments, ParseOptions::default())?;
-          let x = try_extract!(x, expect_number_or_percent(), arguments);
-          arguments.expect_comma()?;
-          let y = NumericValue::parse(arguments, ParseOptions::default())?;
-          let y = try_extract!(y, expect_number_or_percent(), arguments);
-          arguments.expect_comma()?;
-          let z = NumericValue::parse(arguments, ParseOptions::default())?;
-          let z = try_extract!(z, expect_number_or_percent(), arguments);
-          arguments.expect_exhausted()?;
-          Ok(Transform::Scale3d(x, y, z))
-        })
-      },
-      "rotate" => {
-        input.parse_nested_block(|arguments| {
-          let value = NumericValue::parse(arguments, ParseOptions::default())?;
-          let value = try_extract!(value, expect_angle(true), arguments);
-          arguments.expect_exhausted()?;
-          Ok(Transform::Rotate(value))
-        })
-      },
-      "rotatex" => {
-        input.parse_nested_block(|arguments| {
-          let value = NumericValue::parse(arguments, ParseOptions::default())?;
-          let value = try_extract!(value, expect_angle(true), arguments);
-          arguments.expect_exhausted()?;
-          Ok(Transform::RotateX(value))
-        })
-      },
-      "rotatey" => {
-        input.parse_nested_block(|arguments| {
-          let value = NumericValue::parse(arguments, ParseOptions::default())?;
-          let value = try_extract!(value, expect_angle(true), arguments);
-          arguments.expect_exhausted()?;
-          Ok(Transform::RotateY(value))
-        })
-      },
-      "rotatez" => {
-        input.parse_nested_block(|arguments| {
-          let value = NumericValue::parse(arguments, ParseOptions::default())?;
-          let value = try_extract!(value, expect_angle(true), arguments);
-          arguments.expect_exhausted()?;
-          Ok(Transform::RotateZ(value))
-        })
-      },
-      "rotate3d" => {
-        input.parse_nested_block(|arguments| {
-          let x = NumericValue::parse(arguments, ParseOptions::default())?;
-          let x = try_extract!(x, expect_number(), arguments);
-          arguments.expect_comma()?;
-          let y = NumericValue::parse(arguments, ParseOptions::default())?;
-          let y = try_extract!(y, expect_number(), arguments);
-          arguments.expect_comma()?;
-          let z = NumericValue::parse(arguments, ParseOptions::default())?;
-          let z = try_extract!(z, expect_number(), arguments);
-          arguments.expect_comma()?;
-          let a = NumericValue::parse(arguments, ParseOptions::default())?;
-          let a = try_extract!(a, expect_angle(true), arguments);
-          arguments.expect_exhausted()?;
-          Ok(Transform::Rotate3d(x, y, z, a))
-        })
-      },
-      "skew" => {
-        input.parse_nested_block(|arguments| {
-          let x = NumericValue::parse(arguments, ParseOptions::default())?;
-          let x = try_extract!(x, expect_angle(true), arguments);
-          let y = if !arguments.is_exhausted() {
-            arguments.expect_comma()?;
-            let value = NumericValue::parse(arguments, ParseOptions::default())?;
-            let value = try_extract!(value, expect_angle(true), arguments);
-            arguments.expect_exhausted()?;
-            Some(value)
-          } else { None };
-          Ok(Transform::Skew(x, y))
-        })
-      },
-      "skewx" => {
-        input.parse_nested_block(|arguments| {
-          let value = NumericValue::parse(arguments, ParseOptions::default())?;
-          let value = try_extract!(value, expect_angle(true), arguments);
-          arguments.expect_exhausted()?;
-          Ok(Transform::SkewX(value))
-        })
-      },
-      "skewy" => {
-        input.parse_nested_block(|arguments| {
-          let value = NumericValue::parse(arguments, ParseOptions::default())?;
-          let value = try_extract!(value, expect_angle(true), arguments);
-          arguments.expect_exhausted()?;
-          Ok(Transform::SkewY(value))
-        })
-      },
-      "perspective" => {
-        input.parse_nested_block(|arguments| {
-          let value = {
-            let start = arguments.state();
-            if arguments.expect_ident_matching("none").is_ok() {
-              None
-            } else {
-              arguments.reset(&start);
-              let value = NumericValue::parse(arguments, ParseOptions::default())?;
-              let value = try_extract!(value, expect_length(true), arguments);
-              Some(value)
-            }
-          };
-          arguments.expect_exhausted()?;
-          Ok(Transform::Perspective(value))
-        })
-      },
-      "matrix" => {
-        input.parse_nested_block(|arguments| {
-          let mut result = [0.0; 6];
-          for (i, slot) in result.iter_mut().enumerate() {
-            if i != 0 {
-              arguments.expect_comma()?;
-            }
-            let value = NumericValue::parse(arguments, ParseOptions::default())?;
-            let number = try_extract!(value, expect_number(), arguments);
-            *slot = number;
-          }
-          arguments.expect_exhausted()?;
-          Ok(Transform::Matrix(result))
-        })
-      },
-      "matrix3d" => {
-        input.parse_nested_block(|arguments| {
-          let mut result = [0.0; 16];
-          for (i, slot) in result.iter_mut().enumerate() {
-            if i != 0 {
-              arguments.expect_comma()?;
-            }
-            let value = NumericValue::parse(arguments, ParseOptions::default())?;
-            let number = try_extract!(value, expect_number(), arguments);
-            *slot = number;
-          }
-          arguments.expect_exhausted()?;
-          Ok(Transform::Matrix3d(result))
-        })
-      },
-      _ => {
-        let name = name.to_string();
-        Err(ParseError::custom(CssError::InvalidFunction(name)))
+#[cfg(test)]
+mod tests {
+  use super::BoxSize;
+  use super::FontMetrics;
+  use super::LengthResolution;
+  use super::resolve_px;
+
+  fn resolution(basis: Option<f64>) -> LengthResolution {
+    LengthResolution {
+      font: FontMetrics::fallback(16.0),
+      root: FontMetrics::fallback(16.0),
+      percentage_basis: basis,
+      viewport: BoxSize {
+        width: 100.0,
+        height: 40.0,
       },
     }
   }
-}
 
-struct TransformListParser<'i> {
-  parser: Parser<'i>,
-  has_function: bool,
-  finished: bool,
-}
-
-impl<'i> TransformListParser<'i> {
-  fn new(input: &'i str) -> Self {
-    Self {
-      parser: Parser::new(input),
-      has_function: false,
-      finished: false,
-    }
+  #[test]
+  fn calc_mixes_a_percentage_and_a_length() {
+    let px = resolve_px("calc(50% - 25px)", &resolution(Some(100.0)), false);
+    assert_eq!(px, Some(25.0));
+    assert_eq!(resolve_px("25", &resolution(Some(100.0)), false), None);
+    assert_eq!(resolve_px("25", &resolution(Some(100.0)), true), Some(25.0));
+    assert_eq!(resolve_px("0", &resolution(None), false), Some(0.0));
   }
-}
-
-impl<'i> Iterator for TransformListParser<'i> {
-  type Item = Result<Transform, ParseError>;
-
-  fn next(&mut self) -> Option<Self::Item> {
-    if self.finished {
-      return None;
-    }
-
-    let input = &mut self.parser;
-    if input.is_exhausted() {
-      self.finished = true;
-      if self.has_function {
-        return None;
-      } else {
-        return Some(match input.next_including_whitespace_and_comments() {
-          Ok(_) => Err(ParseError::unexpected_token()),
-          Err(error) => Err(error.into()),
-        });
-      }
-    }
-
-    if !self.has_function {
-      let start = input.state();
-      if input.expect_ident_matching("none").is_ok() {
-        self.finished = true;
-        match input.expect_exhausted() {
-          Ok(_) => return None,
-          Err(error) => return Some(Err(error.into())),
-        }
-      } else {
-        input.reset(&start);
-      }
-    }
-
-    let result = Transform::parse(input);
-    if result.is_ok() {
-      self.has_function = true;
-    } else {
-      self.finished = true;
-    }
-    Some(result)
-  }
-}
-
-pub(crate) fn parse_transform_list(
-  source: &str,
-) -> Result<Vec<Transform>, String> {
-  let mut transforms = Vec::new();
-  for item in TransformListParser::new(source) {
-    transforms.push(item.map_err(parse_failure)?);
-  }
-  Ok(transforms)
 }
