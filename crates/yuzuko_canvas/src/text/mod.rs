@@ -5,6 +5,11 @@
 
 mod font;
 pub(crate) mod fonts;
+mod platform;
+
+pub(crate) use platform::PlatformFace;
+pub(crate) use platform::generic_faces;
+pub(crate) use platform::system_context;
 
 pub use font::font_css;
 pub use font::parse_font;
@@ -62,7 +67,7 @@ std::thread_local! {
   static TEXT: RefCell<TextEnv> = {
     STARTED.with(|started| started.set(true));
     RefCell::new(TextEnv {
-      fonts: FontContext::new(),
+      fonts: platform::system_context(),
       layout: LayoutContext::new(),
       names: Vec::new(),
       ready: Vec::new(),
@@ -975,6 +980,23 @@ mod tests {
   use super::TextShape;
   use super::parse_spacing;
   use crate::paint::record::FontDesc;
+
+  #[test]
+  fn canvas_sans_matches_the_shared_scan() {
+    let faces = super::generic_faces();
+    let shared = faces[0].1.clone().expect("platform sans-serif");
+    super::TEXT.with(|slot| {
+      let mut env = slot.borrow_mut();
+      let id = env
+        .fonts
+        .collection
+        .generic_families(parley::GenericFamily::SansSerif)
+        .next()
+        .expect("canvas sans-serif");
+      let family = env.fonts.collection.family(id).expect("family");
+      assert_eq!(family.name(), shared.name);
+    });
+  }
 
   fn shape(
     text: &str,
