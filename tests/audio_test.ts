@@ -1516,3 +1516,36 @@ Yuzuko.test("automation events insert in sorted order without a rescan", () => {
   const elapsed = performance.now() - started;
   assert(elapsed < 10_000, `took ${elapsed} ms`);
 });
+
+Yuzuko.test("an AudioWorklet constructor ignores replaced intrinsics", async () => {
+  const context = new AudioContext();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<string>((_resolve, reject) => {
+    timer = setTimeout(
+      () => reject(new Error("the worklet did not report its port")),
+      5000,
+    );
+  });
+  try {
+    const script = new URL(
+      "./fixtures/audio/intrinsic-processor.js",
+      import.meta.url,
+    );
+    await context.audioWorklet.addModule(script.href);
+    const reported = new Promise<string>((resolve, reject) => {
+      const node = new AudioWorkletNode(context, "intrinsic");
+      node.onprocessorerror = () => {
+        reject(new Error("processorerror"));
+      };
+      node.port.onmessage = (event: MessageEvent) => {
+        resolve(String(event.data));
+      };
+    });
+    assert((await Promise.race([reported, timeout])) === "port", "port");
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+    await context.close();
+  }
+});

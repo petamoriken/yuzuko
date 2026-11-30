@@ -3797,20 +3797,34 @@ fn queue_ended() {
 // The rest of this module is the worklet scope, ports, and process().
 
 // No default `process`. A missing or non-callable `process` is reported as
-// `processorerror` by the rendering loop.
+// `processorerror` by the rendering loop. The constructor and
+// `registerProcessor` close over the intrinsics they use, so a processor
+// script can replace those globals before either runs.
 const WORKLET_BOOTSTRAP: &str = r#"
+const reflectApply = Reflect.apply;
+const defineProperty = Object.defineProperty;
+const ObjectCtor = Object;
+const objectCreate = Object.create;
+const TypeErrorCtor = TypeError;
+const takePort = globalThis.__yuzukoTakePort;
+const registerHost = globalThis.__yuzukoRegister;
+
+function define(target, key, descriptor) {
+  return reflectApply(defineProperty, ObjectCtor, [target, key, descriptor]);
+}
+
 class AudioWorkletProcessor {
   constructor() {
-    const port = globalThis.__yuzukoTakePort();
+    const port = reflectApply(takePort, globalThis, []);
     if (port === null || port === undefined) {
-      throw new TypeError("Illegal constructor");
+      throw new TypeErrorCtor("Illegal constructor");
     }
-    Object.defineProperty(this, "port", {
-      value: port,
-      writable: true,
-      configurable: true,
-      enumerable: true
-    });
+    const descriptor = objectCreate(null);
+    descriptor.value = port;
+    descriptor.writable = true;
+    descriptor.configurable = true;
+    descriptor.enumerable = true;
+    define(this, "port", descriptor);
   }
 }
 globalThis.AudioWorkletProcessor = AudioWorkletProcessor;
@@ -3819,7 +3833,7 @@ globalThis.registerProcessor = function registerProcessor(name, processorCtor) {
   if (processorCtor != null && "parameterDescriptors" in processorCtor) {
     descriptors = processorCtor.parameterDescriptors;
   }
-  globalThis.__yuzukoRegister(name, processorCtor, descriptors);
+  reflectApply(registerHost, globalThis, [name, processorCtor, descriptors]);
 };
 "#;
 
