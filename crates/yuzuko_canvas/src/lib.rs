@@ -82,7 +82,7 @@ fn install(scope: &mut v8::PinScope) {
   let key = v8::String::new(scope, "canvasRenderer").unwrap();
   let value = v8::String::new(scope, replay::renderer_name()).unwrap();
   yuzuko.set(scope, key.into(), value.into());
-  let fonts_key = v8::String::new(scope, "svgLoadedFonts").unwrap();
+  let fonts_key = v8::String::new(scope, "svgUseLoadedFonts").unwrap();
   yuzuko.set(
     scope,
     fonts_key.into(),

@@ -334,7 +334,7 @@ fn spawn_svg<'s>(
   bytes: Vec<u8>,
   parsed: Parsed,
 ) -> v8::Local<'s, v8::Value> {
-  let fonts = if svg_loaded_fonts(scope) {
+  let fonts = if svg_use_loaded_fonts(scope) {
     crate::vector::loaded_svg_fonts()
   } else {
     Vec::new()
@@ -373,9 +373,9 @@ fn spawn_svg<'s>(
   promise.into()
 }
 
-fn svg_loaded_fonts(scope: &mut v8::PinScope) -> bool {
+fn svg_use_loaded_fonts(scope: &mut v8::PinScope) -> bool {
   let yuzuko = yuzuko_core::namespace(scope, "Yuzuko");
-  let Some(key) = v8::String::new(scope, "svgLoadedFonts") else {
+  let Some(key) = v8::String::new(scope, "svgUseLoadedFonts") else {
     return false;
   };
   yuzuko

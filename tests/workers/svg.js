@@ -1,9 +1,9 @@
 onmessage = async (event) => {
   const { svg, font, enabled } = event.data;
-  const before = Yuzuko.svgLoadedFonts;
+  const before = Yuzuko.svgUseLoadedFonts;
   try {
     if (enabled) {
-      Yuzuko.svgLoadedFonts = true;
+      Yuzuko.svgUseLoadedFonts = true;
       const face = new FontFace("YuzukoSvg", font);
       self.fonts.add(await face.load());
     }
@@ -20,7 +20,7 @@ onmessage = async (event) => {
     }
     postMessage({
       before,
-      flag: Yuzuko.svgLoadedFonts,
+      flag: Yuzuko.svgUseLoadedFonts,
       fontsOnYuzuko: Object.hasOwn(Yuzuko, "fonts"),
       fontsOnSelf: self.fonts instanceof FontFaceSet,
       ink,

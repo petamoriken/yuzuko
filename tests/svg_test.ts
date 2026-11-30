@@ -75,8 +75,8 @@ const RED = `<svg width="8" height="8" xmlns="http://www.w3.org/2000/svg">
   <rect width="8" height="8" fill="red"/>
 </svg>`;
 
-Yuzuko.test("svgLoadedFonts defaults to false", () => {
-  assert(Yuzuko.svgLoadedFonts === false, "default");
+Yuzuko.test("svgUseLoadedFonts defaults to false", () => {
+  assert(Yuzuko.svgUseLoadedFonts === false, "default");
 });
 
 Yuzuko.test("a rectangle and a gradient paint", async () => {
@@ -225,8 +225,8 @@ const LETTER = `<svg width="64" height="32" xmlns="http://www.w3.org/2000/svg">
   <text x="1" y="26" font-size="28" font-family="YuzukoSvg">A</text>
 </svg>`;
 
-Yuzuko.test("a custom font is ignored unless svgLoadedFonts is set", async () => {
-  Yuzuko.svgLoadedFonts = false;
+Yuzuko.test("a custom font is ignored unless svgUseLoadedFonts is set", async () => {
+  Yuzuko.svgUseLoadedFonts = false;
   try {
     const fallback = await pixels(await bitmapOf(LETTER));
     const bytes = new Uint8Array(
@@ -251,11 +251,11 @@ Yuzuko.test("a custom font is ignored unless svgLoadedFonts is set", async () =>
     Yuzuko.fonts.add(await face.load());
     const ignored = await pixels(await bitmapOf(LETTER));
     assert(same(ignored, fallback), "flag false ignores the set");
-    Yuzuko.svgLoadedFonts = true;
+    Yuzuko.svgUseLoadedFonts = true;
     const used = await pixels(await bitmapOf(LETTER));
     assert(!same(used, fallback), "flag true uses the set");
   } finally {
-    Yuzuko.svgLoadedFonts = false;
+    Yuzuko.svgUseLoadedFonts = false;
   }
 });
 

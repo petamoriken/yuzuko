@@ -59,7 +59,7 @@ struct TextEnv {
   ready: Vec<String>,
   registered: Vec<Registered>,
   /// CSS family and font bytes of each loaded face. SVG reads this when
-  /// `Yuzuko.svgLoadedFonts` is true.
+  /// `Yuzuko.svgUseLoadedFonts` is true.
   loaded: Vec<(String, Vec<u8>)>,
 }
 

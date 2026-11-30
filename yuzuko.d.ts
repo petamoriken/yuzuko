@@ -2767,7 +2767,7 @@ declare namespace Yuzuko {
    * passed to `FontFace`. The value is read when `createImageBitmap` starts. A
    * font URL that is not `data:` still rejects the image.
    */
-  let svgLoadedFonts: boolean;
+  let svgUseLoadedFonts: boolean;
 
   /**
    * Arguments recorded for this process.
