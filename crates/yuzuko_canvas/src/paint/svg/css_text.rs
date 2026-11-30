@@ -9,6 +9,7 @@
 use std::borrow::Cow;
 use std::str::FromStr;
 use std::sync::Arc;
+use std::sync::OnceLock;
 
 use cssparser::AtRuleParser;
 use cssparser::BasicParseErrorKind;
@@ -29,10 +30,12 @@ use parley::AlignmentOptions;
 use parley::BaseDirection;
 use parley::FontContext;
 use parley::FontFamily;
+use parley::FontFamilyName;
 use parley::FontFeatures;
 use parley::FontStyle;
 use parley::FontWeight;
 use parley::FontWidth;
+use parley::GenericFamily;
 use parley::LayoutContext;
 use parley::LineBreak;
 use parley::LineHeight;
@@ -111,6 +114,7 @@ pub(super) fn collect(
   viewport_h: f64,
   embedded: &[(String, Vec<u8>)],
   loaded: &[(String, Vec<u8>)],
+  database: &usvg::fontdb::Database,
 ) -> CssText {
   if !mentions_inline_size(xml) {
     return CssText::default();
@@ -124,7 +128,8 @@ pub(super) fn collect(
   else {
     return CssText::default();
   };
-  let mut fonts = FontContext::new();
+  let faces = generic_names(database);
+  let mut fonts = layout_fonts(database);
   for (family, bytes) in embedded.iter().chain(loaded) {
     register_face(&mut fonts, family, bytes);
   }
@@ -144,6 +149,7 @@ pub(super) fn collect(
       viewport_w: user_w,
       viewport_h: user_h,
       rem: 16.0,
+      faces: &faces,
     },
   };
   let mut walk = Walk {
@@ -189,6 +195,7 @@ struct Cascade<'a> {
   viewport_w: f32,
   viewport_h: f32,
   rem: f32,
+  faces: &'a GenericNames,
 }
 
 fn walk_rendered(
@@ -459,6 +466,7 @@ fn style_of(
     viewport_w: walk.root_w,
     viewport_h: walk.root_h,
     rem: 16.0,
+    faces: env.cascade.faces,
   };
   for (index, element) in chain.iter().enumerate() {
     apply_element(&mut style, *element, &cascade);
@@ -1180,7 +1188,7 @@ fn layout_text(
     return None;
   }
   let (anchor_x, anchor_y) = anchor(node, style, &env.cascade);
-  let root = parley_style(style);
+  let root = parley_style(style, env.cascade.faces);
   let cascade = env.cascade;
   let mut builder = env.layout.tree_builder(env.fonts, 1.0, false, &root);
   builder.set_base_direction(style.direction);
@@ -1414,14 +1422,14 @@ fn push_children(
     }
     if name == "tref" {
       if text_parent_paints(child, env) {
-        let props = parley_properties(&nested);
+        let props = parley_properties(&nested, env.faces);
         builder.push_style_modification_span(props.iter());
         builder.push_text(&tref_chars(child));
         builder.pop_style_span();
       }
       continue;
     }
-    let props = parley_properties(&nested);
+    let props = parley_properties(&nested, env.faces);
     builder.push_style_modification_span(props.iter());
     push_children(builder, child, &nested, env);
     builder.pop_style_span();
@@ -1911,10 +1919,170 @@ impl Resolved {
   }
 }
 
-fn parley_style(style: &Resolved) -> TextStyle<'static, 'static, Ink> {
+struct GenericNames {
+  sans: Option<String>,
+  serif: Option<String>,
+  mono: Option<String>,
+  cursive: Option<String>,
+  fantasy: Option<String>,
+}
+
+fn bare_faces() -> &'static GenericNames {
+  static FACES: GenericNames = GenericNames {
+    sans: None,
+    serif: None,
+    mono: None,
+    cursive: None,
+    fantasy: None,
+  };
+  &FACES
+}
+
+fn generic_names(database: &usvg::fontdb::Database) -> GenericNames {
+  GenericNames {
+    sans: resolved_family(database, usvg::fontdb::Family::SansSerif),
+    serif: resolved_family(database, usvg::fontdb::Family::Serif),
+    mono: resolved_family(database, usvg::fontdb::Family::Monospace),
+    cursive: resolved_family(database, usvg::fontdb::Family::Cursive),
+    fantasy: resolved_family(database, usvg::fontdb::Family::Fantasy),
+  }
+}
+
+fn resolved_family(
+  database: &usvg::fontdb::Database,
+  family: usvg::fontdb::Family<'_>,
+) -> Option<String> {
+  let id = database.query(&usvg::fontdb::Query {
+    families: &[family],
+    weight: usvg::fontdb::Weight::NORMAL,
+    stretch: usvg::fontdb::Stretch::Normal,
+    style: usvg::fontdb::Style::Normal,
+  })?;
+  database
+    .face(id)?
+    .families
+    .first()
+    .map(|(name, _)| name.clone())
+}
+
+fn concrete_family(
+  faces: &GenericNames,
+  generic: GenericFamily,
+) -> Option<&str> {
+  match generic {
+    GenericFamily::SansSerif => faces.sans.as_deref(),
+    GenericFamily::Serif => faces.serif.as_deref(),
+    GenericFamily::Monospace => faces.mono.as_deref(),
+    GenericFamily::Cursive => faces.cursive.as_deref(),
+    GenericFamily::Fantasy => faces.fantasy.as_deref(),
+    _ => None,
+  }
+}
+
+// `FontFamily::Source("sans-serif")` is the generic, but a platform map can
+// be empty on a later collection in the same process. The concrete face
+// fontdb resolved, such as DejaVu Sans, is the next family in the list.
+fn parley_family(value: &str, faces: &GenericNames) -> FontFamily<'static> {
+  let mut names = Vec::new();
+  for item in FontFamilyName::parse_css_list(value) {
+    let Ok(name) = item else {
+      break;
+    };
+    let concrete = match &name {
+      FontFamilyName::Generic(generic) => {
+        concrete_family(faces, *generic).map(str::to_string)
+      }
+      FontFamilyName::Named(_) => None,
+    };
+    names.push(name.into_owned());
+    let Some(concrete) = concrete else {
+      continue;
+    };
+    let already = names.iter().any(|item| {
+      let FontFamilyName::Named(existing) = item else {
+        return false;
+      };
+      existing.eq_ignore_ascii_case(&concrete)
+    });
+    if !already {
+      names.push(FontFamilyName::Named(Cow::Owned(concrete)));
+    }
+  }
+  if names.is_empty() {
+    return GenericFamily::SansSerif.into();
+  }
+  if names.len() == 1 {
+    return FontFamily::Single(names.remove(0));
+  }
+  FontFamily::List(Cow::Owned(names))
+}
+
+fn layout_fonts(database: &usvg::fontdb::Database) -> FontContext {
+  static BASE: OnceLock<FontContext> = OnceLock::new();
+  BASE
+    .get_or_init(|| {
+      let mut fonts = FontContext::new();
+      // The first platform scan can succeed and a later `FontContext` still
+      // report no generic families. Register the face fontdb already
+      // resolved so wrapped text has outlines either way.
+      seed_missing_generics(&mut fonts, database);
+      fonts
+    })
+    .clone()
+}
+
+fn seed_missing_generics(
+  fonts: &mut FontContext,
+  database: &usvg::fontdb::Database,
+) {
+  for (generic, family) in [
+    (GenericFamily::SansSerif, usvg::fontdb::Family::SansSerif),
+    (GenericFamily::Serif, usvg::fontdb::Family::Serif),
+    (GenericFamily::Monospace, usvg::fontdb::Family::Monospace),
+    (GenericFamily::Cursive, usvg::fontdb::Family::Cursive),
+    (GenericFamily::Fantasy, usvg::fontdb::Family::Fantasy),
+  ] {
+    if fonts.collection.generic_families(generic).next().is_some() {
+      continue;
+    }
+    let Some(id) = database.query(&usvg::fontdb::Query {
+      families: &[family],
+      weight: usvg::fontdb::Weight::NORMAL,
+      stretch: usvg::fontdb::Stretch::Normal,
+      style: usvg::fontdb::Style::Normal,
+    }) else {
+      continue;
+    };
+    let Some(name) = database
+      .face(id)
+      .and_then(|face| face.families.first().map(|(name, _)| name.clone()))
+    else {
+      continue;
+    };
+    if fonts.collection.family_by_name(&name).is_none() {
+      let Some(bytes) = database.with_face_data(id, |data, _| data.to_vec())
+      else {
+        continue;
+      };
+      register_face(fonts, &name, &bytes);
+    }
+    let Some(info) = fonts.collection.family_by_name(&name) else {
+      continue;
+    };
+    let family_id = info.id();
+    fonts
+      .collection
+      .append_generic_families(generic, std::iter::once(family_id));
+  }
+}
+
+fn parley_style(
+  style: &Resolved,
+  faces: &GenericNames,
+) -> TextStyle<'static, 'static, Ink> {
   let (collapse, wrap) = computed_white(style);
   TextStyle {
-    font_family: FontFamily::Source(Cow::Owned(style.family.clone())),
+    font_family: parley_family(&style.family, faces),
     font_size: style.font_size,
     font_width: style.stretch,
     font_style: style.font_style,
@@ -1933,12 +2101,13 @@ fn parley_style(style: &Resolved) -> TextStyle<'static, 'static, Ink> {
   }
 }
 
-fn parley_properties(style: &Resolved) -> Vec<StyleProperty<'static, Ink>> {
+fn parley_properties(
+  style: &Resolved,
+  faces: &GenericNames,
+) -> Vec<StyleProperty<'static, Ink>> {
   let (collapse, wrap) = computed_white(style);
   vec![
-    StyleProperty::FontFamily(FontFamily::Source(Cow::Owned(
-      style.family.clone(),
-    ))),
+    StyleProperty::FontFamily(parley_family(&style.family, faces)),
     StyleProperty::FontSize(style.font_size),
     StyleProperty::FontWidth(style.stretch),
     StyleProperty::FontStyle(style.font_style),
@@ -2926,11 +3095,8 @@ fn css_length(
     percentage_basis: percent_of.map(f64::from),
     viewport: crate::css::numeric::BoxSize::default(),
   };
-  let px = crate::css::numeric::resolve_px(
-    value,
-    &resolution,
-    !value.contains('('),
-  )?;
+  let px =
+    crate::css::numeric::resolve_px(value, &resolution, !value.contains('('))?;
   let px = px as f32;
   px.is_finite().then_some(px)
 }
@@ -4017,6 +4183,7 @@ fn walk_geometry(
     viewport_w: 0.0,
     viewport_h: 0.0,
     rem: pass.rem,
+    faces: bare_faces(),
   };
   let css_em =
     winning_font_size(&ordered_decls(node, &cascade), pass.parent_em, pass.rem);
@@ -4354,4 +4521,115 @@ fn apply_edits(text: &str, mut edits: Vec<SourceEdit>) -> String {
     }
   }
   out
+}
+
+#[cfg(test)]
+mod tests {
+  use super::FontFamily;
+  use super::FontFamilyName;
+  use super::GenericFamily;
+  use super::GenericNames;
+  use super::parley_family;
+
+  #[test]
+  fn a_generic_family_keeps_the_keyword_and_the_installed_face() {
+    let faces = GenericNames {
+      sans: Some("DejaVu Sans".to_string()),
+      serif: None,
+      mono: None,
+      cursive: None,
+      fantasy: None,
+    };
+    let FontFamily::List(list) = parley_family("sans-serif", &faces) else {
+      panic!("expected a family list");
+    };
+    assert!(matches!(
+      &list[0],
+      FontFamilyName::Generic(GenericFamily::SansSerif)
+    ));
+    assert!(matches!(
+      &list[1],
+      FontFamilyName::Named(name) if name == "DejaVu Sans"
+    ));
+  }
+
+  #[test]
+  fn a_quoted_generic_stays_a_named_family() {
+    let family = parley_family(
+      "\"sans-serif\"",
+      &GenericNames {
+        sans: Some("DejaVu Sans".to_string()),
+        serif: None,
+        mono: None,
+        cursive: None,
+        fantasy: None,
+      },
+    );
+    let FontFamily::Single(FontFamilyName::Named(name)) = family else {
+      panic!("expected one named family");
+    };
+    assert_eq!(name, "sans-serif");
+  }
+
+  const YUZUKO_TTF: &[u8] =
+    include_bytes!("../../../../../tests/fonts/YuzukoTest.ttf");
+
+  fn yuzuko_database() -> usvg::fontdb::Database {
+    let mut database = usvg::fontdb::Database::new();
+    database.load_font_data(YUZUKO_TTF.to_vec());
+    database.set_sans_serif_family("YuzukoTest");
+    database
+  }
+
+  fn empty_fonts() -> super::FontContext {
+    super::FontContext {
+      collection: parley::fontique::Collection::new(
+        parley::fontique::CollectionOptions {
+          shared: false,
+          system_fonts: false,
+        },
+      ),
+      source_cache: parley::fontique::SourceCache::default(),
+    }
+  }
+
+  #[test]
+  fn an_empty_generic_map_uses_the_resolved_face() {
+    let database = yuzuko_database();
+    let mut fonts = empty_fonts();
+    assert!(
+      fonts
+        .collection
+        .generic_families(GenericFamily::SansSerif)
+        .next()
+        .is_none()
+    );
+    super::seed_missing_generics(&mut fonts, &database);
+    let id = fonts
+      .collection
+      .generic_families(GenericFamily::SansSerif)
+      .next()
+      .expect("sans-serif");
+    assert_eq!(fonts.collection.family_name(id), Some("YuzukoTest"));
+  }
+
+  #[test]
+  fn a_present_generic_map_is_left_alone() {
+    let mut fonts = super::FontContext::new();
+    let before: Vec<_> = fonts
+      .collection
+      .generic_families(GenericFamily::SansSerif)
+      .collect();
+    // A later platform scan can report no generic families. That case is
+    // `an_empty_generic_map_uses_the_resolved_face`.
+    if before.is_empty() {
+      return;
+    }
+    super::seed_missing_generics(&mut fonts, &yuzuko_database());
+    let after: Vec<_> = fonts
+      .collection
+      .generic_families(GenericFamily::SansSerif)
+      .collect();
+    assert_eq!(before, after);
+  }
 }

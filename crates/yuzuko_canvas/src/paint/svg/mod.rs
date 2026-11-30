@@ -5,6 +5,7 @@ mod css_text;
 mod emit;
 mod scan;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::OnceLock;
 
@@ -92,6 +93,7 @@ pub(crate) fn decode(
     f64::from(size.height()),
     &scanned.fonts,
     fonts,
+    options.fontdb.as_ref(),
   );
   walk(
     tree.root(),
@@ -139,9 +141,137 @@ fn system_fonts() -> usvg::fontdb::Database {
     .get_or_init(|| {
       let mut database = usvg::fontdb::Database::new();
       database.load_system_fonts();
+      // The defaults are Arial, Times New Roman, Comic Sans MS, Impact or
+      // Papyrus, and Courier New. Those strings are not fontconfig aliases,
+      // so a machine with only DejaVu never matches `sans-serif`.
+      bind_generic_families(&mut database);
       database
     })
     .clone()
+}
+
+#[derive(Clone, Copy)]
+enum GenericSlot {
+  Sans,
+  Serif,
+  Cursive,
+  Fantasy,
+  Mono,
+}
+
+fn slot_family(slot: GenericSlot) -> usvg::fontdb::Family<'static> {
+  match slot {
+    GenericSlot::Sans => usvg::fontdb::Family::SansSerif,
+    GenericSlot::Serif => usvg::fontdb::Family::Serif,
+    GenericSlot::Cursive => usvg::fontdb::Family::Cursive,
+    GenericSlot::Fantasy => usvg::fontdb::Family::Fantasy,
+    GenericSlot::Mono => usvg::fontdb::Family::Monospace,
+  }
+}
+
+fn set_slot(
+  database: &mut usvg::fontdb::Database,
+  slot: GenericSlot,
+  name: String,
+) {
+  match slot {
+    GenericSlot::Sans => database.set_sans_serif_family(name),
+    GenericSlot::Serif => database.set_serif_family(name),
+    GenericSlot::Cursive => database.set_cursive_family(name),
+    GenericSlot::Fantasy => database.set_fantasy_family(name),
+    GenericSlot::Mono => database.set_monospace_family(name),
+  }
+}
+
+fn loaded_family_names(
+  database: &usvg::fontdb::Database,
+) -> HashMap<String, String> {
+  let mut names = HashMap::new();
+  for face in database.faces() {
+    for (family, _) in &face.families {
+      names
+        .entry(family.to_ascii_lowercase())
+        .or_insert_with(|| family.clone());
+    }
+  }
+  names
+}
+
+fn assign_missing_generic(
+  database: &mut usvg::fontdb::Database,
+  present: &HashMap<String, String>,
+  slot: GenericSlot,
+  preferences: &[&str],
+) {
+  let family = slot_family(slot);
+  let current = database.family_name(&family);
+  if present.contains_key(&current.to_ascii_lowercase()) {
+    return;
+  }
+  let Some(name) = preferences.iter().find_map(|preference| {
+    present.get(&preference.to_ascii_lowercase()).cloned()
+  }) else {
+    return;
+  };
+  set_slot(database, slot, name);
+}
+
+fn bind_generic_families(database: &mut usvg::fontdb::Database) {
+  let present = loaded_family_names(database);
+  assign_missing_generic(
+    database,
+    &present,
+    GenericSlot::Sans,
+    &[
+      "DejaVu Sans",
+      "Liberation Sans",
+      "Nimbus Sans",
+      "Nimbus Sans L",
+      "FreeSans",
+      "Noto Sans",
+      "Helvetica",
+    ],
+  );
+  assign_missing_generic(
+    database,
+    &present,
+    GenericSlot::Serif,
+    &[
+      "DejaVu Serif",
+      "Liberation Serif",
+      "Nimbus Roman",
+      "Nimbus Roman No9 L",
+      "FreeSerif",
+      "Noto Serif",
+      "Times",
+    ],
+  );
+  assign_missing_generic(
+    database,
+    &present,
+    GenericSlot::Mono,
+    &[
+      "DejaVu Sans Mono",
+      "Liberation Mono",
+      "Nimbus Mono PS",
+      "Nimbus Mono L",
+      "FreeMono",
+      "Noto Sans Mono",
+      "Courier",
+    ],
+  );
+  assign_missing_generic(
+    database,
+    &present,
+    GenericSlot::Cursive,
+    &["DejaVu Sans", "Liberation Sans", "Nimbus Sans", "FreeSans"],
+  );
+  assign_missing_generic(
+    database,
+    &present,
+    GenericSlot::Fantasy,
+    &["DejaVu Sans", "Liberation Sans", "Nimbus Sans", "FreeSans"],
+  );
 }
 
 fn install_face(
@@ -2196,5 +2326,58 @@ mod tests {
         <text x="0" y="24" font-size="20" font-family="sans-serif" inline-size="30" word-break="break-all">AAAAAAAA</text>
       </svg>"#,
     );
+  }
+
+  const YUZUKO_TTF: &[u8] =
+    include_bytes!("../../../../../tests/fonts/YuzukoTest.ttf");
+
+  fn sans_id(database: &usvg::fontdb::Database) -> Option<usvg::fontdb::ID> {
+    database.query(&usvg::fontdb::Query {
+      families: &[usvg::fontdb::Family::SansSerif],
+      weight: usvg::fontdb::Weight::NORMAL,
+      stretch: usvg::fontdb::Stretch::Normal,
+      style: usvg::fontdb::Style::Normal,
+    })
+  }
+
+  #[test]
+  fn a_missing_generic_uses_the_installed_face() {
+    let mut database = usvg::fontdb::Database::new();
+    database.load_font_data(YUZUKO_TTF.to_vec());
+    assert!(sans_id(&database).is_none());
+    let present = super::loaded_family_names(&database);
+    super::assign_missing_generic(
+      &mut database,
+      &present,
+      super::GenericSlot::Sans,
+      &["YuzukoTest"],
+    );
+    let id = sans_id(&database).expect("sans");
+    let face = database.face(id).expect("face");
+    assert!(face.families.iter().any(|(name, _)| name == "YuzukoTest"));
+  }
+
+  #[test]
+  fn a_loaded_generic_keeps_its_family() {
+    let mut database = usvg::fontdb::Database::new();
+    database.load_font_data(YUZUKO_TTF.to_vec());
+    database.set_sans_serif_family("YuzukoTest");
+    super::bind_generic_families(&mut database);
+    assert_eq!(
+      database.family_name(&usvg::fontdb::Family::SansSerif),
+      "YuzukoTest"
+    );
+  }
+
+  #[test]
+  fn an_unknown_face_does_not_become_sans_serif() {
+    let mut database = usvg::fontdb::Database::new();
+    database.load_font_data(YUZUKO_TTF.to_vec());
+    super::bind_generic_families(&mut database);
+    assert_eq!(
+      database.family_name(&usvg::fontdb::Family::SansSerif),
+      "Arial"
+    );
+    assert!(sans_id(&database).is_none());
   }
 }
