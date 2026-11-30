@@ -93,6 +93,26 @@ function stdinCommand(): { command: string; args: string[] } {
   };
 }
 
+// `set /p` returns after the first pipe read, so chunks written separately
+// never form one line. Read until the pipe closes, then append the marker.
+function stdinUntilEndCommand(): { command: string; args: string[] } {
+  if (Yuzuko.build.os === "windows") {
+    return {
+      command: "powershell.exe",
+      args: [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "$utf8 = New-Object System.Text.UTF8Encoding $false; $reader = New-Object System.IO.StreamReader ([Console]::OpenStandardInput(), $utf8); $line = $reader.ReadToEnd().TrimEnd([char]10, [char]13); $out = $utf8.GetBytes($line + '-ok'); [Console]::OpenStandardOutput().Write($out, 0, $out.Length)",
+      ],
+    };
+  }
+  return {
+    command: "/bin/sh",
+    args: ["-c", 'read line; printf %s "$line-ok"'],
+  };
+}
+
 function join(dir: string, name: string): string {
   const sep = Yuzuko.build.os === "windows" ? "\\" : "/";
   const base = dir.endsWith(sep) ? dir.slice(0, -1) : dir;
@@ -547,7 +567,7 @@ Yuzuko.test("stream getters keep the captured Child", () => {
 });
 
 Yuzuko.test("stream conversion ignores replaced intrinsics", async () => {
-  const input = stdinCommand();
+  const input = stdinUntilEndCommand();
   const output = shell(
     Yuzuko.build.os === "windows" ? "echo out" : "printf %s out",
   );
@@ -702,11 +722,7 @@ Yuzuko.test("stream conversion ignores replaced intrinsics", async () => {
     await writer.close();
     const collected = await writerChild.output();
     const written = decode(collected.stdout);
-    if (saved.build.os === "windows") {
-      assert(written.includes("ABCDEFG-ok"), `stdin ${JSON.stringify(written)}`);
-    } else {
-      assert(written === "ABCDEFG-ok", `stdin ${JSON.stringify(written)}`);
-    }
+    assert(written === "ABCDEFG-ok", `stdin ${JSON.stringify(written)}`);
 
     const stdoutUnknown: unknown = stdoutGet.call(readerChild);
     assert(stdoutUnknown instanceof savedReadable, "stdout stream");
