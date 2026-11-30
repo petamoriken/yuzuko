@@ -332,37 +332,101 @@ fn global_symbol<'s>(
 }
 
 /// `readable` and `writable` stay in JavaScript so this crate does not depend
-/// on the stream implementation. A pull reads at most 16384 bytes.
+/// on the stream implementation. The script closes over `FsFile` and the
+/// intrinsics those getters call later. The brand check uses the captured
+/// `Object.prototype.isPrototypeOf`, so replacing those globals or
+/// `Symbol.hasInstance` does not change it. A pull reads at most 16384 bytes.
 const STREAMS: &str = r#"(function () {
   "use strict";
-  const proto = globalThis.Yuzuko.FsFile.prototype;
+  const reflectApply = Reflect.apply;
+  const isPrototypeOf = Object.prototype.isPrototypeOf;
+  const objectCreate = Object.create;
+  const TypeErrorCtor = TypeError;
+  const Uint8ArrayCtor = Uint8Array;
+  const uint8Prototype = Uint8ArrayCtor.prototype;
+  const typedArrayPrototype = Object.getPrototypeOf(uint8Prototype);
+  const typedBuffer = Object.getOwnPropertyDescriptor(typedArrayPrototype, "buffer").get;
+  const typedByteOffset = Object.getOwnPropertyDescriptor(typedArrayPrototype, "byteOffset").get;
+  const typedByteLength = Object.getOwnPropertyDescriptor(typedArrayPrototype, "byteLength").get;
+  const dataViewPrototype = DataView.prototype;
+  const dataViewBuffer = Object.getOwnPropertyDescriptor(dataViewPrototype, "buffer").get;
+  const dataViewByteOffset = Object.getOwnPropertyDescriptor(dataViewPrototype, "byteOffset").get;
+  const dataViewByteLength = Object.getOwnPropertyDescriptor(dataViewPrototype, "byteLength").get;
+  const isView = ArrayBuffer.isView;
+  const arrayBufferPrototype = ArrayBuffer.prototype;
+  const SharedArrayBufferCtor = typeof SharedArrayBuffer === "function" ? SharedArrayBuffer : null;
+  const sharedPrototype = SharedArrayBufferCtor === null ? null : SharedArrayBufferCtor.prototype;
+  const ReadableStreamCtor = globalThis.ReadableStream;
+  const WritableStreamCtor = globalThis.WritableStream;
+  const hasController = typeof ReadableStreamDefaultController === "function";
+  const enqueue = hasController ? ReadableStreamDefaultController.prototype.enqueue : null;
+  const closeController = hasController ? ReadableStreamDefaultController.prototype.close : null;
+  const weakGet = WeakMap.prototype.get;
+  const weakSet = WeakMap.prototype.set;
+
+  const FsFile = globalThis.Yuzuko.FsFile;
+  const proto = FsFile.prototype;
+  const readFile = proto.read;
+  const writeFile = proto.write;
   const readableStreams = new WeakMap();
   const writableStreams = new WeakMap();
 
+  function isInstance(prototype, value) {
+    return reflectApply(isPrototypeOf, prototype, [value]);
+  }
+
   function requireFile(value) {
-    if (!(value instanceof globalThis.Yuzuko.FsFile)) {
-      throw new TypeError("illegal invocation");
+    if (!isInstance(proto, value)) {
+      throw new TypeErrorCtor("illegal invocation");
     }
     return value;
   }
 
+  function viewBytes(chunk, bufferGet, offsetGet, lengthGet) {
+    return new Uint8ArrayCtor(
+      reflectApply(bufferGet, chunk, []),
+      reflectApply(offsetGet, chunk, []),
+      reflectApply(lengthGet, chunk, []),
+    );
+  }
+
   function bytesOf(chunk) {
-    if (chunk instanceof Uint8Array) {
+    if (isInstance(uint8Prototype, chunk)) {
       return chunk;
     }
-    if (ArrayBuffer.isView(chunk)) {
-      return new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+    if (isView(chunk)) {
+      if (isInstance(dataViewPrototype, chunk)) {
+        return viewBytes(chunk, dataViewBuffer, dataViewByteOffset, dataViewByteLength);
+      }
+      return viewBytes(chunk, typedBuffer, typedByteOffset, typedByteLength);
     }
-    if (chunk instanceof ArrayBuffer) {
-      return new Uint8Array(chunk);
+    if (isInstance(arrayBufferPrototype, chunk)) {
+      return new Uint8ArrayCtor(chunk);
     }
-    if (
-      typeof SharedArrayBuffer === "function" &&
-      chunk instanceof SharedArrayBuffer
-    ) {
-      return new Uint8Array(chunk);
+    if (sharedPrototype !== null && isInstance(sharedPrototype, chunk)) {
+      return new Uint8ArrayCtor(chunk);
     }
-    throw new TypeError("Data must be a BufferSource.");
+    throw new TypeErrorCtor("Data must be a BufferSource.");
+  }
+
+  function bytesAt(view, start, end) {
+    const buffer = reflectApply(typedBuffer, view, []);
+    const offset = reflectApply(typedByteOffset, view, []);
+    const length = reflectApply(typedByteLength, view, []);
+    const to = end === undefined ? length : end;
+    return new Uint8ArrayCtor(buffer, offset + start, to - start);
+  }
+
+  function readableSource(pull) {
+    const source = objectCreate(null);
+    source.pull = pull;
+    return source;
+  }
+
+  function writableSource(write) {
+    const source = objectCreate(null);
+    source.write = write;
+    return source;
   }
 
   Object.defineProperty(proto, "readable", {
@@ -370,25 +434,23 @@ const STREAMS: &str = r#"(function () {
     configurable: true,
     get: function readable() {
       const self = requireFile(this);
-      const existing = readableStreams.get(self);
+      const existing = reflectApply(weakGet, readableStreams, [self]);
       if (existing) {
         return existing;
       }
-      const stream = new globalThis.ReadableStream({
-        async pull(controller) {
-          const buffer = new Uint8Array(16384);
-          const n = await self.read(buffer);
-          if (n === null) {
-            controller.close();
-            return;
-          }
-          if (n === 0) {
-            return;
-          }
-          controller.enqueue(buffer.subarray(0, n));
-        },
-      });
-      readableStreams.set(self, stream);
+      const stream = new ReadableStreamCtor(readableSource(async function pull(controller) {
+        const buffer = new Uint8ArrayCtor(16384);
+        const n = await reflectApply(readFile, self, [buffer]);
+        if (n === null) {
+          reflectApply(closeController, controller, []);
+          return;
+        }
+        if (n === 0) {
+          return;
+        }
+        reflectApply(enqueue, controller, [bytesAt(buffer, 0, n)]);
+      }));
+      reflectApply(weakSet, readableStreams, [self, stream]);
       return stream;
     },
   });
@@ -398,25 +460,24 @@ const STREAMS: &str = r#"(function () {
     configurable: true,
     get: function writable() {
       const self = requireFile(this);
-      const existing = writableStreams.get(self);
+      const existing = reflectApply(weakGet, writableStreams, [self]);
       if (existing) {
         return existing;
       }
-      const stream = new globalThis.WritableStream({
-        async write(chunk) {
-          const view = bytesOf(chunk);
-          let offset = 0;
-          while (offset < view.byteLength) {
-            const slice = offset === 0 ? view : view.subarray(offset);
-            const wrote = await self.write(slice);
-            if (wrote === 0) {
-              throw new TypeError("The write wrote no bytes.");
-            }
-            offset += wrote;
+      const stream = new WritableStreamCtor(writableSource(async function write(chunk) {
+        const view = bytesOf(chunk);
+        let offset = 0;
+        const length = reflectApply(typedByteLength, view, []);
+        while (offset < length) {
+          const slice = offset === 0 ? view : bytesAt(view, offset);
+          const wrote = await reflectApply(writeFile, self, [slice]);
+          if (wrote === 0) {
+            throw new TypeErrorCtor("The write wrote no bytes.");
           }
-        },
-      });
-      writableStreams.set(self, stream);
+          offset += wrote;
+        }
+      }));
+      reflectApply(weakSet, writableStreams, [self, stream]);
       return stream;
     },
   });

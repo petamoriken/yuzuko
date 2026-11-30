@@ -390,6 +390,143 @@ try {
 }
 check(readableThis, "readable this");
 
+Yuzuko.writeTextFileSync("brand.txt", "brand");
+const brandFile = Yuzuko.openSync("brand.txt", { read: true, write: true });
+const savedNamespace = globalThis.Yuzuko;
+const savedFile = savedNamespace.FsFile;
+const readableGet = Object.getOwnPropertyDescriptor(
+  savedFile.prototype,
+  "readable",
+).get;
+const writableGet = Object.getOwnPropertyDescriptor(
+  savedFile.prototype,
+  "writable",
+).get;
+const savedUint8 = Uint8Array;
+const savedTypeError = TypeError;
+const savedReadable = ReadableStream;
+const savedWritable = WritableStream;
+const savedArrayBuffer = ArrayBuffer;
+const savedShared = SharedArrayBuffer;
+const savedIsView = ArrayBuffer.isView;
+const savedRead = savedFile.prototype.read;
+const savedWrite = savedFile.prototype.write;
+const controllerProto = ReadableStreamDefaultController.prototype;
+const savedEnqueue = controllerProto.enqueue;
+const savedClose = controllerProto.close;
+const uint8Descriptor = Object.getOwnPropertyDescriptor(globalThis, "Uint8Array");
+const typeDescriptor = Object.getOwnPropertyDescriptor(globalThis, "TypeError");
+const readableDescriptor = Object.getOwnPropertyDescriptor(globalThis, "ReadableStream");
+const writableDescriptor = Object.getOwnPropertyDescriptor(globalThis, "WritableStream");
+const bufferDescriptor = Object.getOwnPropertyDescriptor(globalThis, "ArrayBuffer");
+const sharedDescriptor = Object.getOwnPropertyDescriptor(globalThis, "SharedArrayBuffer");
+const poisonBytes = new savedUint8([65, 66]);
+const poisonView = new DataView(new savedArrayBuffer(1));
+poisonView.setUint8(0, 67);
+const poisonRaw = new savedArrayBuffer(1);
+new savedUint8(poisonRaw)[0] = 68;
+const wideBuffer = new savedArrayBuffer(2);
+new savedUint8(wideBuffer).set([69, 70]);
+const wide = new Uint16Array(wideBuffer);
+const shared = new savedShared(1);
+new savedUint8(shared)[0] = 71;
+try {
+  savedNamespace.FsFile = function FsFile() {};
+  Object.defineProperty(savedFile, Symbol.hasInstance, {
+    configurable: true,
+    value: (candidate) => !savedFile.prototype.isPrototypeOf(candidate),
+  });
+  Object.defineProperty(savedUint8, Symbol.hasInstance, {
+    configurable: true,
+    value: (candidate) => !savedUint8.prototype.isPrototypeOf(candidate),
+  });
+  Object.defineProperty(savedArrayBuffer, Symbol.hasInstance, {
+    configurable: true,
+    value: (candidate) => !savedArrayBuffer.prototype.isPrototypeOf(candidate),
+  });
+  Object.defineProperty(savedShared, Symbol.hasInstance, {
+    configurable: true,
+    value: (candidate) => !savedShared.prototype.isPrototypeOf(candidate),
+  });
+  globalThis.Uint8Array = function Uint8Array() { throw new savedTypeError("poison uint8"); };
+  globalThis.TypeError = function TypeError() { throw new savedTypeError("poison type"); };
+  globalThis.ReadableStream = function ReadableStream() { throw new savedTypeError("poison readable"); };
+  globalThis.WritableStream = function WritableStream() { throw new savedTypeError("poison writable"); };
+  globalThis.ArrayBuffer = function ArrayBuffer() { throw new savedTypeError("poison buffer"); };
+  globalThis.SharedArrayBuffer = function SharedArrayBuffer() { throw new savedTypeError("poison shared"); };
+  ArrayBuffer.isView = function isView() { throw new savedTypeError("poison view"); };
+  savedFile.prototype.read = function read() { throw new savedTypeError("poison read"); };
+  savedFile.prototype.write = function write() { throw new savedTypeError("poison write"); };
+  controllerProto.enqueue = function enqueue() { throw new savedTypeError("poison enqueue"); };
+  controllerProto.close = function close() { throw new savedTypeError("poison close"); };
+  delete globalThis.Yuzuko;
+  const replacedWritable = writableGet.call(brandFile);
+  check(savedWritable.prototype.isPrototypeOf(replacedWritable), "writable after poison");
+  check(writableGet.call(brandFile) === replacedWritable, "same writable");
+  let branded = false;
+  try {
+    writableGet.call({});
+  } catch (error) {
+    branded = error instanceof savedTypeError
+      && error.message === "illegal invocation";
+  }
+  check(branded, "writable brand");
+  const writer = replacedWritable.getWriter();
+  await writer.write(poisonBytes);
+  await writer.write(poisonView);
+  await writer.write(poisonRaw);
+  await writer.write(wide);
+  await writer.write(shared);
+  brandFile.seekSync(0, 0);
+  const replacedReadable = readableGet.call(brandFile);
+  check(savedReadable.prototype.isPrototypeOf(replacedReadable), "readable after poison");
+  check(readableGet.call(brandFile) === replacedReadable, "same readable");
+  const reader = replacedReadable.getReader();
+  const chunk = await reader.read();
+  const streamBytes = chunk.value;
+  check(
+    chunk.done === false
+      && streamBytes
+      && streamBytes.length === 7
+      && streamBytes[0] === 65
+      && streamBytes[1] === 66
+      && streamBytes[2] === 67
+      && streamBytes[3] === 68
+      && streamBytes[4] === 69
+      && streamBytes[5] === 70
+      && streamBytes[6] === 71,
+    "poison bytes",
+  );
+  await reader.cancel();
+  let source = false;
+  try {
+    await writer.write({});
+  } catch (error) {
+    source = error instanceof savedTypeError
+      && error.message === "Data must be a BufferSource.";
+  }
+  check(source, "buffer source");
+} finally {
+  if (uint8Descriptor) Object.defineProperty(globalThis, "Uint8Array", uint8Descriptor);
+  if (typeDescriptor) Object.defineProperty(globalThis, "TypeError", typeDescriptor);
+  if (readableDescriptor) Object.defineProperty(globalThis, "ReadableStream", readableDescriptor);
+  if (writableDescriptor) Object.defineProperty(globalThis, "WritableStream", writableDescriptor);
+  if (bufferDescriptor) Object.defineProperty(globalThis, "ArrayBuffer", bufferDescriptor);
+  if (sharedDescriptor) Object.defineProperty(globalThis, "SharedArrayBuffer", sharedDescriptor);
+  ArrayBuffer.isView = savedIsView;
+  savedFile.prototype.read = savedRead;
+  savedFile.prototype.write = savedWrite;
+  controllerProto.enqueue = savedEnqueue;
+  controllerProto.close = savedClose;
+  Reflect.deleteProperty(savedFile, Symbol.hasInstance);
+  Reflect.deleteProperty(savedUint8, Symbol.hasInstance);
+  Reflect.deleteProperty(savedArrayBuffer, Symbol.hasInstance);
+  Reflect.deleteProperty(savedShared, Symbol.hasInstance);
+  savedNamespace.FsFile = savedFile;
+  globalThis.Yuzuko = savedNamespace;
+  brandFile.close();
+}
+
 check(locked.writable === locked.writable, "writable");
 const writer = locked.writable.getWriter();
 await writer.write(new Uint8Array([33]));
