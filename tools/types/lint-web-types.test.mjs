@@ -4,7 +4,10 @@ import { allowFromJson, compareTexts } from "./compare.mjs";
 
 const allow = allowFromJson({
   skipTypes: ["Window"],
-  skipOverloads: [{ member: "GPUCommandEncoder.copyBufferToBuffer", params: 3 }],
+  skipOverloads: [{
+    member: "GPUCommandEncoder.copyBufferToBuffer",
+    params: 3,
+  }],
   groups: [
     {
       members: ["DataTransfer.items", "GPURenderBundleEncoder.pushDebugGroup"],
@@ -13,21 +16,30 @@ const allow = allowFromJson({
 });
 
 function paths(yuzuko, web) {
-  return compareTexts(yuzuko, web, allow).findings.map((finding) => `${finding.kind} ${finding.path}`);
+  return compareTexts(yuzuko, web, allow).findings.map((finding) =>
+    `${finding.kind} ${finding.path}`
+  );
 }
 
 test("reports a member that @types/web adds", () => {
-  const found = paths("interface GPUBuffer { label: string; }", "interface GPUBuffer { label: string; mapState: string; }");
+  const found = paths(
+    "interface GPUBuffer { label: string; }",
+    "interface GPUBuffer { label: string; mapState: string; }",
+  );
   assert.deepEqual(found, ["missing GPUBuffer.mapState"]);
 });
 
 test("ignores a member only yuzuko declares", () => {
-  const found = paths("interface GPUBuffer { label: string; flip: boolean; }", "interface GPUBuffer { label: string; }");
+  const found = paths(
+    "interface GPUBuffer { label: string; flip: boolean; }",
+    "interface GPUBuffer { label: string; }",
+  );
   assert.deepEqual(found, []);
 });
 
 test("follows AllowSharedBufferSource and keeps the wider yuzuko spelling", () => {
-  const buffers = "type BufferSource = ArrayBufferView<ArrayBuffer> | ArrayBuffer; type AllowSharedBufferSource = ArrayBufferLike | ArrayBufferView<ArrayBufferLike>;";
+  const buffers =
+    "type BufferSource = ArrayBufferView<ArrayBuffer> | ArrayBuffer; type AllowSharedBufferSource = ArrayBufferLike | ArrayBufferView<ArrayBufferLike>;";
   const behind = paths(
     `${buffers} interface TextDecoder { decode(input?: BufferSource): string; }`,
     `${buffers} interface TextDecoder { decode(input?: AllowSharedBufferSource): string; }`,
@@ -71,13 +83,16 @@ test("follows an Exclude constraint", () => {
 
 test("keeps a string literal and an extra union member", () => {
   assert.deepEqual(
-    paths('interface TextEncoder { readonly encoding: "utf-8"; }', "interface TextEncoder { readonly encoding: string; }"),
+    paths(
+      "interface TextEncoder { readonly encoding: \"utf-8\"; }",
+      "interface TextEncoder { readonly encoding: string; }",
+    ),
     [],
   );
   assert.deepEqual(
     paths(
-      'type GPUStorageTextureAccess = "read-only" | "write-only" | "atomic";',
-      'type GPUStorageTextureAccess = "read-only" | "write-only";',
+      "type GPUStorageTextureAccess = \"read-only\" | \"write-only\" | \"atomic\";",
+      "type GPUStorageTextureAccess = \"read-only\" | \"write-only\";",
     ),
     [],
   );
@@ -85,11 +100,18 @@ test("keeps a string literal and an extra union member", () => {
 
 test("reports a string-literal member @types/web adds", () => {
   const found = paths(
-    'type GPUFeatureName = "subgroups";',
-    'type GPUFeatureName = "subgroups" | "texture-component-swizzle";',
+    "type GPUFeatureName = \"subgroups\";",
+    "type GPUFeatureName = \"subgroups\" | \"texture-component-swizzle\";",
   );
   assert.deepEqual(found, ["type GPUFeatureName"]);
-  assert.match(compareTexts('type GPUFeatureName = "subgroups";', 'type GPUFeatureName = "subgroups" | "texture-component-swizzle";', allow).findings[0].note, /texture-component-swizzle/);
+  assert.match(
+    compareTexts(
+      "type GPUFeatureName = \"subgroups\";",
+      "type GPUFeatureName = \"subgroups\" | \"texture-component-swizzle\";",
+      allow,
+    ).findings[0].note,
+    /texture-component-swizzle/,
+  );
 });
 
 test("matches number aliases, readonly arrays, iterables, promise void, and hex", () => {
@@ -123,7 +145,10 @@ test("matches ReadonlyArray and union order", () => {
     [],
   );
   assert.deepEqual(
-    paths('type EndingType = "transparent" | "opaque";', 'type EndingType = "opaque" | "transparent";'),
+    paths(
+      "type EndingType = \"transparent\" | \"opaque\";",
+      "type EndingType = \"opaque\" | \"transparent\";",
+    ),
     [],
   );
 });
@@ -170,7 +195,13 @@ test("matches a class to an interface and a var", () => {
 });
 
 test("does not report a DOM-only interface", () => {
-  assert.deepEqual(paths("interface GPU { requestAdapter(): void; }", "interface GPU { requestAdapter(): void; } interface HTMLElement {}"), []);
+  assert.deepEqual(
+    paths(
+      "interface GPU { requestAdapter(): void; }",
+      "interface GPU { requestAdapter(): void; } interface HTMLElement {}",
+    ),
+    [],
+  );
 });
 
 test("ignores an extra forEach thisArg", () => {
@@ -253,7 +284,8 @@ test("matches an alias to an interface with the same fields", () => {
 });
 
 test("ignores an event-map listener and still reports a new parameter", () => {
-  const event = "interface Event {} interface EventListener {} interface EventListenerOptions {}";
+  const event =
+    "interface Event {} interface EventListener {} interface EventListenerOptions {}";
   assert.deepEqual(
     paths(
       `${event} interface AbortSignal { removeEventListener(type: string, callback: EventListener | null, options?: EventListenerOptions | boolean): void; }`,
@@ -280,14 +312,21 @@ test("flattens an extended interface", () => {
 
 test("reads a type parameter default", () => {
   assert.deepEqual(
-    paths("interface Box<T = string> { value: T; }", "interface Box<T = number> { value: T; }"),
+    paths(
+      "interface Box<T = string> { value: T; }",
+      "interface Box<T = number> { value: T; }",
+    ),
     ["type Box type parameter 1"],
   );
 });
 
 test("rejects a file that does not parse", () => {
   assert.throws(
-    () => compareTexts("interface Broken { foo: }", "interface Broken { foo: string; }"),
+    () =>
+      compareTexts(
+        "interface Broken { foo: }",
+        "interface Broken { foo: string; }",
+      ),
     /yuzuko\.d\.ts:\d+: Type expected\./,
   );
 });
@@ -300,7 +339,8 @@ test("treats optional undefined and split export overloads as covered", () => {
     ),
     [],
   );
-  const keys = 'type KeyFormat = "jwk" | "raw" | "pkcs8"; interface CryptoKey {} interface JsonWebKey {}';
+  const keys =
+    "type KeyFormat = \"jwk\" | \"raw\" | \"pkcs8\"; interface CryptoKey {} interface JsonWebKey {}";
   assert.deepEqual(
     paths(
       `${keys} interface SubtleCrypto { exportKey(format: "jwk", key: CryptoKey): Promise<JsonWebKey>; exportKey(format: Exclude<KeyFormat, "jwk">, key: CryptoKey): Promise<ArrayBuffer>; }`,
@@ -310,8 +350,8 @@ test("treats optional undefined and split export overloads as covered", () => {
   );
   assert.deepEqual(
     paths(
-      'interface Algorithm { name: string; } type AlgorithmIdentifier = Algorithm | string; interface SubtleCrypto { generateKey(algorithm: AlgorithmIdentifier): Promise<CryptoKey | CryptoKeyPair>; }',
-      'interface Algorithm { name: string; } type AlgorithmIdentifier = Algorithm | string; interface SubtleCrypto { generateKey(algorithm: "Ed25519" | { name: "Ed25519" }): Promise<CryptoKeyPair>; }',
+      "interface Algorithm { name: string; } type AlgorithmIdentifier = Algorithm | string; interface SubtleCrypto { generateKey(algorithm: AlgorithmIdentifier): Promise<CryptoKey | CryptoKeyPair>; }",
+      "interface Algorithm { name: string; } type AlgorithmIdentifier = Algorithm | string; interface SubtleCrypto { generateKey(algorithm: \"Ed25519\" | { name: \"Ed25519\" }): Promise<CryptoKeyPair>; }",
     ),
     [],
   );
@@ -351,7 +391,7 @@ test("matches a descriptor interface to a type alias of its base", () => {
 test("matches a reference name that only yuzuko defines", () => {
   assert.deepEqual(
     paths(
-      'type PredefinedColorSpace = "display-p3" | "srgb"; interface Config { colorSpace?: PredefinedColorSpace; }',
+      "type PredefinedColorSpace = \"display-p3\" | \"srgb\"; interface Config { colorSpace?: PredefinedColorSpace; }",
       "interface Config { colorSpace?: PredefinedColorSpace; }",
     ),
     [],
@@ -359,16 +399,23 @@ test("matches a reference name that only yuzuko defines", () => {
 });
 
 test("matches GPUAllowSharedBufferSource to AllowSharedBufferSource", () => {
-  const yuzuko = "type AllowSharedBufferSource = ArrayBufferLike | ArrayBufferView<ArrayBufferLike>; interface GPUQueue { writeBuffer(data: AllowSharedBufferSource): void; }";
-  const web = "type GPUAllowSharedBufferSource = BufferSource | SharedArrayBuffer; interface GPUQueue { writeBuffer(data: GPUAllowSharedBufferSource): void; }";
+  const yuzuko =
+    "type AllowSharedBufferSource = ArrayBufferLike | ArrayBufferView<ArrayBufferLike>; interface GPUQueue { writeBuffer(data: AllowSharedBufferSource): void; }";
+  const web =
+    "type GPUAllowSharedBufferSource = BufferSource | SharedArrayBuffer; interface GPUQueue { writeBuffer(data: GPUAllowSharedBufferSource): void; }";
   assert.deepEqual(paths(yuzuko, web), []);
 });
 
 test("skips nominal brands and never constructors for the WebGPU pass", () => {
-  const yuzuko = "interface GPUBuffer { label: string; } declare var GPUBuffer: { new(): GPUBuffer };";
-  const web = 'interface GPUBuffer { label: string; readonly __brand: "GPUBuffer"; } declare var GPUBuffer: { new(): never };';
-  const open = compareTexts(yuzuko, web, allowFromJson({})).findings.map((finding) => finding.path);
+  const yuzuko =
+    "interface GPUBuffer { label: string; } declare var GPUBuffer: { new(): GPUBuffer };";
+  const web =
+    "interface GPUBuffer { label: string; readonly __brand: \"GPUBuffer\"; } declare var GPUBuffer: { new(): never };";
+  const open = compareTexts(yuzuko, web, allowFromJson({})).findings.map((
+    finding,
+  ) => finding.path);
   assert.deepEqual(open, ["GPUBuffer.__brand", "GPUBuffer.new"]);
-  const closed = compareTexts(yuzuko, web, allowFromJson({}, { webgpu: true })).findings;
+  const closed =
+    compareTexts(yuzuko, web, allowFromJson({}, { webgpu: true })).findings;
   assert.deepEqual(closed, []);
 });

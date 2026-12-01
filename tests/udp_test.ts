@@ -4,7 +4,7 @@ function assert(condition: unknown, message: string): asserts condition {
   }
 }
 
-const HOSTNAME = 'The hostname must be an IP address or "localhost".';
+const HOSTNAME = "The hostname must be an IP address or \"localhost\".";
 const PORT_BIND = "The port must be an integer from 0 through 65535.";
 const PORT_DEST = "The port must be an integer from 1 through 65535.";
 const CLOSED = "The socket is closed.";
@@ -59,13 +59,25 @@ Yuzuko.test("local datagrams exchange bytes and the source address", async () =>
     const right = Yuzuko.listenDatagram({ hostname: "localhost", port: 0 });
     open.push(left, right);
     assert(left instanceof Yuzuko.Datagram, "instanceof");
-    assert(left.addr.hostname === "127.0.0.1", `left host ${left.addr.hostname}`);
-    assert(right.addr.hostname === "127.0.0.1", `right host ${right.addr.hostname}`);
-    assert(left.addr.port! > 0 && left.addr.port! <= 65535, `left port ${left.addr.port}`);
+    assert(
+      left.addr.hostname === "127.0.0.1",
+      `left host ${left.addr.hostname}`,
+    );
+    assert(
+      right.addr.hostname === "127.0.0.1",
+      `right host ${right.addr.hostname}`,
+    );
+    assert(
+      left.addr.port! > 0 && left.addr.port! <= 65535,
+      `left port ${left.addr.port}`,
+    );
     assert(right.addr.port! > 0 && right.addr.port !== left.addr.port, "ports");
     const again = left.addr;
     assert(again !== left.addr, "addr is a new object");
-    assert(again.hostname === "127.0.0.1" && again.port === left.addr.port, "stable addr");
+    assert(
+      again.hostname === "127.0.0.1" && again.port === left.addr.port,
+      "stable addr",
+    );
 
     const payload = new Uint8Array(1000);
     for (let index = 0; index < payload.length; index += 1) {
@@ -91,7 +103,10 @@ Yuzuko.test("local datagrams exchange bytes and the source address", async () =>
     const viewSent = await left.send(view, right.addr);
     assert(viewSent === 3, `view sent ${viewSent}`);
     const viewed = await back;
-    assert(sameBytes(viewed.data, [9, 8, 7]), `view ${Array.from(viewed.data)}`);
+    assert(
+      sameBytes(viewed.data, [9, 8, 7]),
+      `view ${Array.from(viewed.data)}`,
+    );
     assert(viewed.port === left.addr.port, `view source ${viewed.port}`);
 
     const emptyWait = left.receive();
@@ -113,14 +128,22 @@ Yuzuko.test("local datagrams exchange bytes and the source address", async () =>
     // @ts-expect-error An explicit undefined port uses the default.
     const explicit = Yuzuko.listenDatagram({ port: undefined });
     open.push(omitted, absent, explicit);
-    assert(omitted.addr.hostname === "127.0.0.1" && omitted.addr.port! > 0, "omitted");
-    assert(absent.addr.hostname === "127.0.0.1" && absent.addr.port! > 0, "null options");
+    assert(
+      omitted.addr.hostname === "127.0.0.1" && omitted.addr.port! > 0,
+      "omitted",
+    );
+    assert(
+      absent.addr.hostname === "127.0.0.1" && absent.addr.port! > 0,
+      "null options",
+    );
     assert(explicit.addr.port! > 0, "undefined port");
 
     worker = new Worker(new URL("./workers/udp.js", import.meta.url), {
       type: "module",
     });
-    const inbox: Array<{ port?: number; hostname?: string; bytes?: number[]; error?: string }> = [];
+    const inbox: Array<
+      { port?: number; hostname?: string; bytes?: number[]; error?: string }
+    > = [];
     let waitingMessage: ((value: (typeof inbox)[number]) => void) | undefined;
     let failMessage: ((error: Error) => void) | undefined;
     worker.onmessage = (event) => {
@@ -164,7 +187,10 @@ Yuzuko.test("local datagrams exchange bytes and the source address", async () =>
     };
     const ready = await nextMessage();
     assert(ready.error === undefined, `worker bind ${ready.error}`);
-    assert(typeof ready.port === "number" && ready.port > 0, `worker port ${ready.port}`);
+    assert(
+      typeof ready.port === "number" && ready.port > 0,
+      `worker port ${ready.port}`,
+    );
     const local = Yuzuko.listenDatagram({ hostname: "127.0.0.1", port: 0 });
     open.push(local);
     const workerPayload = new Uint8Array([9, 8, 7]);
@@ -175,8 +201,14 @@ Yuzuko.test("local datagrams exchange bytes and the source address", async () =>
     assert(workerSent === 3, `worker sent ${workerSent}`);
     const fromWorker = await nextMessage();
     assert(fromWorker.error === undefined, `worker ${fromWorker.error}`);
-    assert(fromWorker.hostname === "127.0.0.1", `worker host ${fromWorker.hostname}`);
-    assert(fromWorker.port === local.addr.port, `worker source ${fromWorker.port}`);
+    assert(
+      fromWorker.hostname === "127.0.0.1",
+      `worker host ${fromWorker.hostname}`,
+    );
+    assert(
+      fromWorker.port === local.addr.port,
+      `worker source ${fromWorker.port}`,
+    );
     assert(
       Array.isArray(fromWorker.bytes) && fromWorker.bytes.join(",") === "9,8,7",
       `worker bytes ${fromWorker.bytes}`,
@@ -185,7 +217,9 @@ Yuzuko.test("local datagrams exchange bytes and the source address", async () =>
     for (const socket of open) {
       closeQuiet(socket);
     }
-    await Promise.all(inflight.map((promise) => promise.then(() => undefined, () => undefined)));
+    await Promise.all(
+      inflight.map((promise) => promise.then(() => undefined, () => undefined)),
+    );
     worker?.terminate();
   }
 });
@@ -231,7 +265,11 @@ Yuzuko.test("datagram arguments and close use the socket", async () => {
     let boom = "";
     try {
       // @ts-expect-error Hostname is read with ToString.
-      let hostname: string = { toString() { throw new Error("boom"); } };
+      let hostname: string = {
+        toString() {
+          throw new Error("boom");
+        },
+      };
       Yuzuko.listenDatagram({ hostname });
     } catch (error) {
       boom = error instanceof Error ? error.message : "other";
@@ -249,7 +287,10 @@ Yuzuko.test("datagram arguments and close use the socket", async () => {
     let port: number = { valueOf: () => 0 };
     const converted = Yuzuko.listenDatagram({ hostname, port });
     open.push(converted);
-    assert(converted.addr.hostname === "127.0.0.1" && converted.addr.port! > 0, "converted");
+    assert(
+      converted.addr.hostname === "127.0.0.1" && converted.addr.port! > 0,
+      "converted",
+    );
 
     for (const port of [-1, 1.5, 65536, Number.NaN, Number.POSITIVE_INFINITY]) {
       let message = "";
@@ -265,7 +306,9 @@ Yuzuko.test("datagram arguments and close use the socket", async () => {
     try {
       Yuzuko.listenDatagram({ hostname: "192.0.2.1", port: 0 });
     } catch (error) {
-      refused = error instanceof Yuzuko.errors.AddrNotAvailable ? error.message : "type";
+      refused = error instanceof Yuzuko.errors.AddrNotAvailable
+        ? error.message
+        : "type";
     }
     assert(refused === UNAVAILABLE, refused);
 
@@ -296,9 +339,14 @@ Yuzuko.test("datagram arguments and close use the socket", async () => {
     try {
       returned = socket.send(new Uint8Array([1]));
     } catch (error) {
-      unconnected = error instanceof Yuzuko.errors.NotConnected ? error.message : "other";
+      unconnected = error instanceof Yuzuko.errors.NotConnected
+        ? error.message
+        : "other";
     }
-    assert(!(returned instanceof Promise), "unconnected send returned a promise");
+    assert(
+      !(returned instanceof Promise),
+      "unconnected send returned a promise",
+    );
     assert(unconnected === "The socket is not connected.", unconnected);
 
     returned = "unset";
@@ -364,7 +412,10 @@ Yuzuko.test("datagram arguments and close use the socket", async () => {
     assert(busy === BUSY, busy);
     const peer = Yuzuko.listenDatagram({ hostname: "127.0.0.1", port: 0 });
     open.push(peer);
-    assert(await peer.send(new Uint8Array([1]), socket.addr) === 1, "release busy");
+    assert(
+      await peer.send(new Uint8Array([1]), socket.addr) === 1,
+      "release busy",
+    );
     const got = await pending;
     assert(sameBytes(got.data, [1]), "busy payload");
 
@@ -375,7 +426,9 @@ Yuzuko.test("datagram arguments and close use the socket", async () => {
     try {
       await blocked;
     } catch (error) {
-      closed = error instanceof Yuzuko.errors.BadResource ? error.message : "other";
+      closed = error instanceof Yuzuko.errors.BadResource
+        ? error.message
+        : "other";
     }
     assert(closed === CLOSED, closed);
 
@@ -383,7 +436,9 @@ Yuzuko.test("datagram arguments and close use the socket", async () => {
     try {
       socket.close();
     } catch (error) {
-      second = error instanceof Yuzuko.errors.BadResource ? error.message : "type";
+      second = error instanceof Yuzuko.errors.BadResource
+        ? error.message
+        : "type";
     }
     assert(second === CLOSED, second);
 
@@ -391,7 +446,9 @@ Yuzuko.test("datagram arguments and close use the socket", async () => {
     try {
       await socket.send(new Uint8Array([1]), peer.addr);
     } catch (error) {
-      sendClosed = error instanceof Yuzuko.errors.BadResource ? error.message : "other";
+      sendClosed = error instanceof Yuzuko.errors.BadResource
+        ? error.message
+        : "other";
     }
     assert(sendClosed === CLOSED, sendClosed);
 
@@ -399,13 +456,17 @@ Yuzuko.test("datagram arguments and close use the socket", async () => {
     try {
       await socket.receive();
     } catch (error) {
-      receiveClosed = error instanceof Yuzuko.errors.BadResource ? error.message : "other";
+      receiveClosed = error instanceof Yuzuko.errors.BadResource
+        ? error.message
+        : "other";
     }
     assert(receiveClosed === CLOSED, receiveClosed);
   } finally {
     for (const socket of open) {
       closeQuiet(socket);
     }
-    await Promise.all(inflight.map((promise) => promise.then(() => undefined, () => undefined)));
+    await Promise.all(
+      inflight.map((promise) => promise.then(() => undefined, () => undefined)),
+    );
   }
 });

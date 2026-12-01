@@ -73,8 +73,8 @@ Yuzuko.test("tray and dock use methods and their own menuclick", () => {
     }
     const bounds = tray.bounds;
     assert(
-      bounds === null ||
-        (typeof bounds.x === "number" && typeof bounds.width === "number"),
+      bounds === null
+        || (typeof bounds.x === "number" && typeof bounds.width === "number"),
       "bounds",
     );
     tray.setMenu(

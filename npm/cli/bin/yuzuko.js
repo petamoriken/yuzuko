@@ -32,17 +32,18 @@ export function resolveBinary(platform, arch, resolve) {
     return { path: resolve(`${name}/${binarySubpath(platform)}`) };
   } catch {
     return {
-      error:
-        `The optional package ${name} is not installed. ` +
-        `@yuzuko/cli loads its binary through optionalDependencies. ` +
-        `Install without --omit=optional.`,
+      error: `The optional package ${name} is not installed. `
+        + `@yuzuko/cli loads its binary through optionalDependencies. `
+        + `Install without --omit=optional.`,
     };
   }
 }
 
 function main() {
-  const found = resolveBinary(process.platform, process.arch, (specifier) =>
-    fileURLToPath(import.meta.resolve(specifier)),
+  const found = resolveBinary(
+    process.platform,
+    process.arch,
+    (specifier) => fileURLToPath(import.meta.resolve(specifier)),
   );
   if (found.error) {
     console.error(found.error);
@@ -58,6 +59,8 @@ function main() {
   });
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (
+  process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href
+) {
   main();
 }

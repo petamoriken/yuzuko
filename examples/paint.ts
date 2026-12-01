@@ -39,10 +39,10 @@ function colorAt(x: number, y: number): string | null {
     const left = swatchX(i) - 4;
     const top = swatchY() - 4;
     if (
-      x >= left &&
-      x < left + SWATCH + 8 &&
-      y >= top &&
-      y < top + SWATCH + 8
+      x >= left
+      && x < left + SWATCH + 8
+      && y >= top
+      && y < top + SWATCH + 8
     ) {
       return colors[i] ?? null;
     }

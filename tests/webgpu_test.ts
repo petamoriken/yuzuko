@@ -95,8 +95,8 @@ Yuzuko.test("webgpu constructors keep their intrinsic errors", () => {
         error = caught;
       }
       assert(
-        error instanceof TypeErrorCtor &&
-          error.message === "Illegal constructor",
+        error instanceof TypeErrorCtor
+          && error.message === "Illegal constructor",
         constructor.name,
       );
     }
@@ -108,8 +108,8 @@ Yuzuko.test("webgpu constructors keep their intrinsic errors", () => {
       missing = caught;
     }
     assert(
-      missing instanceof TypeErrorCtor &&
-        missing.message === "GPUPipelineError options are required",
+      missing instanceof TypeErrorCtor
+        && missing.message === "GPUPipelineError options are required",
       "GPUPipelineError",
     );
     let invalid: unknown = null;
@@ -122,8 +122,8 @@ Yuzuko.test("webgpu constructors keep their intrinsic errors", () => {
       invalid = caught;
     }
     assert(
-      invalid instanceof TypeErrorCtor &&
-        invalid.message === "The pipeline error reason is invalid",
+      invalid instanceof TypeErrorCtor
+        && invalid.message === "The pipeline error reason is invalid",
       "pipeline reason",
     );
     const error = new GPUPipelineError("false", { reason: "internal" });
@@ -220,7 +220,8 @@ Yuzuko.test("requestDevice accepts every advertised feature and limit", async ()
     const norm = device.createTexture({
       size: [1, 1, 1],
       format: "r16unorm",
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT,
+      usage: GPUTextureUsage.TEXTURE_BINDING
+        | GPUTextureUsage.RENDER_ATTACHMENT,
     });
     assert(await device.popErrorScope() === null, "r16unorm");
     norm.destroy();
@@ -246,8 +247,8 @@ Yuzuko.test("requestDevice accepts every advertised feature and limit", async ()
       size: [1, 1, 1],
       format: "r16unorm",
       sampleCount: 4,
-      usage:
-        GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.STORAGE_BINDING,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT
+        | GPUTextureUsage.STORAGE_BINDING,
     });
     assert(
       (await device.popErrorScope()) instanceof GPUValidationError,
@@ -333,7 +334,10 @@ Yuzuko.test("too many bind group layouts is a validation error", async () => {
   const nested = device.createPipelineLayout({ bindGroupLayouts });
   assert(nested instanceof GPUPipelineLayout, "nested layout");
   const nestedError = await device.popErrorScope();
-  assert(nestedError instanceof GPUValidationError, "scope under another device");
+  assert(
+    nestedError instanceof GPUValidationError,
+    "scope under another device",
+  );
   assert(await other.popErrorScope() === null, "displaced scope");
 
   const foreignLayout = other.createBindGroupLayout({ entries: [] });
@@ -371,10 +375,9 @@ Yuzuko.test("too many bind group layouts is a validation error", async () => {
   device.pushErrorScope("validation");
   const invalidBuffer = device.createBuffer({
     size: 16,
-    usage:
-      GPUBufferUsage.COPY_SRC |
-      GPUBufferUsage.COPY_DST |
-      GPUBufferUsage.MAP_READ,
+    usage: GPUBufferUsage.COPY_SRC
+      | GPUBufferUsage.COPY_DST
+      | GPUBufferUsage.MAP_READ,
   });
   assert(
     (await device.popErrorScope()) instanceof GPUValidationError,
@@ -602,7 +605,11 @@ Yuzuko.test("writeBuffer round-trips through mapAsync", async () => {
   device.destroy();
 });
 
-function clear(device: GPUDevice, texture: GPUTexture, color: GPUColorDict): void {
+function clear(
+  device: GPUDevice,
+  texture: GPUTexture,
+  color: GPUColorDict,
+): void {
   const encoder = device.createCommandEncoder();
   const pass = encoder.beginRenderPass({
     colorAttachments: [{
@@ -675,10 +682,9 @@ Yuzuko.test("a compute shader increments a storage buffer", async () => {
   });
   const storage = device.createBuffer({
     size: 4,
-    usage:
-      GPUBufferUsage.STORAGE |
-      GPUBufferUsage.COPY_SRC |
-      GPUBufferUsage.COPY_DST,
+    usage: GPUBufferUsage.STORAGE
+      | GPUBufferUsage.COPY_SRC
+      | GPUBufferUsage.COPY_DST,
   });
   device.queue.writeBuffer(storage, 0, new Uint32Array([7]));
   const group = device.createBindGroup({
@@ -931,10 +937,10 @@ fn bump() {
 
 function uintPixel(pixel: ArrayLike<number | undefined>): number {
   return (
-    pixel[0]! +
-    pixel[1]! * 256 +
-    pixel[2]! * 65536 +
-    pixel[3]! * 16777216
+    pixel[0]!
+    + pixel[1]! * 256
+    + pixel[2]! * 65536
+    + pixel[3]! * 16777216
   );
 }
 
@@ -1697,7 +1703,8 @@ Yuzuko.test("debug markers on the command encoder and on passes", async () => {
     "bundle markers",
   );
   assert(
-    throwName(() => bundle.setViewport(0, 0, 1, 1, 0, 1)) === "NotSupportedError",
+    throwName(() => bundle.setViewport(0, 0, 1, 1, 0, 1))
+      === "NotSupportedError",
     "bundle viewport",
   );
   bundle.finish();
@@ -1750,7 +1757,22 @@ Yuzuko.test("mapAsync writes back and detaches the range", async () => {
   await buffer.mapAsync(GPUMapMode.WRITE);
   const mapped = buffer.getMappedRange();
   new Uint8Array(mapped).set([
-    9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 1, 2, 3, 4, 5, 6,
+    9,
+    8,
+    7,
+    6,
+    5,
+    4,
+    3,
+    2,
+    1,
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
   ]);
   buffer.unmap();
   assert(mapped.byteLength === 0, "detached");
@@ -1903,9 +1925,11 @@ Yuzuko.test("an uncaptured validation error is an event", async () => {
   });
   let uncaptured = 0;
   device.onuncapturederror = (event) => {
-    if (event instanceof GPUUncapturedErrorEvent
+    if (
+      event instanceof GPUUncapturedErrorEvent
       && event.error instanceof GPUValidationError
-      && event.isTrusted === true) {
+      && event.isTrusted === true
+    ) {
       uncaptured += 1;
     }
   };
@@ -1926,7 +1950,9 @@ Yuzuko.test("an uncaptured validation error is an event", async () => {
   device.queue.submit([encoder.finish()]);
   const event = await Promise.race([
     seen,
-    new Promise<Event | null>((resolve) => setTimeout(() => resolve(null), 1000)),
+    new Promise<Event | null>((resolve) =>
+      setTimeout(() => resolve(null), 1000)
+    ),
   ]);
   assert(event instanceof GPUUncapturedErrorEvent, "event type");
   if (!(event instanceof GPUUncapturedErrorEvent)) {
@@ -1962,9 +1988,14 @@ Yuzuko.test("published WebGPU members match the created objects", async () => {
     return;
   }
   const device = await adapter.requestDevice();
-  const infoNames = ["vendor", "device", "architecture", "description"] as const;
+  const infoNames = [
+    "vendor",
+    "device",
+    "architecture",
+    "description",
+  ] as const;
   const previousInfo = infoNames.map((name) =>
-    Object.getOwnPropertyDescriptor(Object.prototype, name),
+    Object.getOwnPropertyDescriptor(Object.prototype, name)
   );
   for (const name of infoNames) {
     Object.defineProperty(Object.prototype, name, {
@@ -1999,19 +2030,23 @@ Yuzuko.test("published WebGPU members match the created objects", async () => {
   }
   const limits = adapter.limits;
   assert(
-    limits.maxStorageBuffersInVertexStage === limits.maxStorageBuffersPerShaderStage,
+    limits.maxStorageBuffersInVertexStage
+      === limits.maxStorageBuffersPerShaderStage,
     "vertex buffers",
   );
   assert(
-    limits.maxStorageBuffersInFragmentStage === limits.maxStorageBuffersPerShaderStage,
+    limits.maxStorageBuffersInFragmentStage
+      === limits.maxStorageBuffersPerShaderStage,
     "fragment buffers",
   );
   assert(
-    limits.maxStorageTexturesInVertexStage === limits.maxStorageTexturesPerShaderStage,
+    limits.maxStorageTexturesInVertexStage
+      === limits.maxStorageTexturesPerShaderStage,
     "vertex textures",
   );
   assert(
-    limits.maxStorageTexturesInFragmentStage === limits.maxStorageTexturesPerShaderStage,
+    limits.maxStorageTexturesInFragmentStage
+      === limits.maxStorageTexturesPerShaderStage,
     "fragment textures",
   );
   assert(
@@ -2097,7 +2132,10 @@ Yuzuko.test("published WebGPU members match the created objects", async () => {
     "limit assign",
   );
   assert(throwName(() => new GPUError()) === "TypeError", "GPUError");
-  assert(new GPUValidationError("broken").message === "broken", "validation message");
+  assert(
+    new GPUValidationError("broken").message === "broken",
+    "validation message",
+  );
   assert(new GPUValidationError("x") instanceof GPUError, "validation parent");
   assert(new GPUOutOfMemoryError("x") instanceof GPUError, "oom parent");
   assert(new GPUInternalError("x") instanceof GPUError, "internal parent");
@@ -2125,7 +2163,8 @@ Yuzuko.test("published WebGPU members match the created objects", async () => {
   buffer.unmap();
   assert(buffer.mapState === "unmapped", "unmapped after unmap");
 
-  const textureUsage = GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING;
+  const textureUsage = GPUTextureUsage.COPY_DST
+    | GPUTextureUsage.TEXTURE_BINDING;
   const texture = device.createTexture({
     size: [4, 4],
     format: "rgba8unorm",
@@ -2139,7 +2178,8 @@ Yuzuko.test("published WebGPU members match the created objects", async () => {
   texture.createView();
   texture.createView({ swizzle: "rgba" });
   assert(
-    throwName(() => texture.createView({ swizzle: "bgra" })) === "NotSupportedError",
+    throwName(() => texture.createView({ swizzle: "bgra" }))
+      === "NotSupportedError",
     "swizzle",
   );
   device.pushErrorScope("validation");
@@ -2209,12 +2249,14 @@ Yuzuko.test("published WebGPU members match the created objects", async () => {
   const encoder = device.createCommandEncoder();
   encoder.clearBuffer(buffer);
   assert(
-    throwName(() => encoder.copyBufferToTexture(
-      // @ts-expect-error the copy source requires a buffer.
-      {},
-      {},
-      [1, 1],
-    )) === "TypeError",
+    throwName(() =>
+      encoder.copyBufferToTexture(
+        // @ts-expect-error the copy source requires a buffer.
+        {},
+        {},
+        [1, 1],
+      )
+    ) === "TypeError",
     "copyBufferToTexture",
   );
   const pixels = new Uint8Array([9, 8, 7, 6]);
@@ -2240,12 +2282,14 @@ Yuzuko.test("published WebGPU members match the created objects", async () => {
   const pixel = await readPixel(device, copied, 0, 0);
   assert(pixel.join() === "9,8,7,6", `copied ${pixel}`);
   assert(
-    throwName(() => encoder.copyTextureToTexture(
-      // @ts-expect-error the copy source requires a texture.
-      {},
-      {},
-      [1, 1],
-    )) === "TypeError",
+    throwName(() =>
+      encoder.copyTextureToTexture(
+        // @ts-expect-error the copy source requires a texture.
+        {},
+        {},
+        [1, 1],
+      )
+    ) === "TypeError",
     "copyTextureToTexture",
   );
   const copiedAgain = device.createTexture({
@@ -2310,7 +2354,10 @@ Yuzuko.test("published WebGPU members match the created objects", async () => {
   }
   assert(pipelineError instanceof DOMException, "pipeline exception");
   assert(pipelineError.reason === "validation", "pipeline reason");
-  assert(GPUPipelineError.prototype instanceof DOMException, "pipeline prototype");
+  assert(
+    GPUPipelineError.prototype instanceof DOMException,
+    "pipeline prototype",
+  );
   const constructed = new GPUPipelineError("nope", { reason: "validation" });
   assert(constructed.message === "nope", "pipeline message");
   assert(constructed.reason === "validation", "constructed reason");
@@ -2408,7 +2455,7 @@ Yuzuko.test("published WebGPU members match the created objects", async () => {
     "mode",
   ] as const;
   const previousConfig = configNames.map((name) =>
-    Object.getOwnPropertyDescriptor(Object.prototype, name),
+    Object.getOwnPropertyDescriptor(Object.prototype, name)
   );
   for (const name of configNames) {
     Object.defineProperty(Object.prototype, name, {
@@ -2501,7 +2548,10 @@ Yuzuko.test("ImageData copies into a texture", async () => {
     [1, 1],
   );
   const pixel = channels(await readPixel(device, texture, 0, 0), "rgba8unorm");
-  assert(pixel.g === 255 && pixel.r === 0 && pixel.b === 0 && pixel.a === 255, "green");
+  assert(
+    pixel.g === 255 && pixel.r === 0 && pixel.b === 0 && pixel.a === 255,
+    "green",
+  );
 
   const bytes = new Uint8ClampedArray([0, 255, 0, 255]);
   const detached = new ImageData(bytes, 1, 1);
@@ -2542,7 +2592,10 @@ Yuzuko.test("WebGPU adapter, queue, and pipeline options", async () => {
   if (!adapter) {
     return;
   }
-  assert(await navigator.gpu.requestAdapter({ featureLevel: "core" }) !== null, "core");
+  assert(
+    await navigator.gpu.requestAdapter({ featureLevel: "core" }) !== null,
+    "core",
+  );
   const coreProbe = await adapter.requestDevice();
   const coreTexture = coreProbe.createTexture({
     size: [1, 1],
@@ -2550,9 +2603,15 @@ Yuzuko.test("WebGPU adapter, queue, and pipeline options", async () => {
     usage: GPUTextureUsage.TEXTURE_BINDING,
   });
   if (coreProbe.features.has("core-features-and-limits")) {
-    assert(coreTexture.textureBindingViewDimension === undefined, "core binding");
+    assert(
+      coreTexture.textureBindingViewDimension === undefined,
+      "core binding",
+    );
   } else {
-    assert(coreTexture.textureBindingViewDimension === "2d", "downlevel binding");
+    assert(
+      coreTexture.textureBindingViewDimension === "2d",
+      "downlevel binding",
+    );
   }
   assert(
     throwName(() => {
@@ -2569,7 +2628,9 @@ Yuzuko.test("WebGPU adapter, queue, and pipeline options", async () => {
   coreProbe.destroy();
 
   const meetsCompat = meetsCompatibilityLimits(adapter.limits);
-  const compat = await navigator.gpu.requestAdapter({ featureLevel: "compatibility" });
+  const compat = await navigator.gpu.requestAdapter({
+    featureLevel: "compatibility",
+  });
   assert((compat !== null) === meetsCompat, "compatibility");
   if (compat) {
     assert(
@@ -2578,8 +2639,14 @@ Yuzuko.test("WebGPU adapter, queue, and pipeline options", async () => {
       "compat adapter feature",
     );
     const compatDevice = await compat.requestDevice();
-    assert(!compatDevice.features.has("core-features-and-limits"), "compat device core feature");
-    assert(!compatDevice.features.has("timestamp-query"), "compat device timestamp");
+    assert(
+      !compatDevice.features.has("core-features-and-limits"),
+      "compat device core feature",
+    );
+    assert(
+      !compatDevice.features.has("timestamp-query"),
+      "compat device timestamp",
+    );
     if (compat.features.has("texture-formats-tier1")) {
       const tier1 = await compat.requestDevice({
         requiredFeatures: ["texture-formats-tier1"],
@@ -2589,12 +2656,16 @@ Yuzuko.test("WebGPU adapter, queue, and pipeline options", async () => {
         tier1.features.has("rg11b10ufloat-renderable"),
         "tier1 enables rg11b10ufloat-renderable",
       );
-      assert(!tier1.features.has("timestamp-query"), "tier1 does not add timestamp");
+      assert(
+        !tier1.features.has("timestamp-query"),
+        "tier1 does not add timestamp",
+      );
       tier1.destroy();
     }
     const capped = (name: keyof GPUSupportedLimits, compatDefault: number) => {
       assert(
-        compatDevice.limits[name] === Math.min(compatDefault, adapter.limits[name]),
+        compatDevice.limits[name]
+          === Math.min(compatDefault, adapter.limits[name]),
         String(name),
       );
     };
@@ -2606,9 +2677,18 @@ Yuzuko.test("WebGPU adapter, queue, and pipeline options", async () => {
     capped("maxComputeInvocationsPerWorkgroup", 128);
     capped("maxComputeWorkgroupSizeX", 128);
     capped("maxComputeWorkgroupSizeY", 128);
-    assert(compatDevice.limits.maxStorageBuffersInVertexStage === 0, "vertex storage buffers");
-    assert(compatDevice.limits.maxStorageTexturesInVertexStage === 0, "vertex storage textures");
-    assert(compatDevice.limits.maxStorageBuffersInFragmentStage === 4, "fragment storage buffers");
+    assert(
+      compatDevice.limits.maxStorageBuffersInVertexStage === 0,
+      "vertex storage buffers",
+    );
+    assert(
+      compatDevice.limits.maxStorageTexturesInVertexStage === 0,
+      "vertex storage textures",
+    );
+    assert(
+      compatDevice.limits.maxStorageBuffersInFragmentStage === 4,
+      "fragment storage buffers",
+    );
     const one = compatDevice.createTexture({
       size: [1, 1],
       format: "rgba8unorm",
@@ -2628,7 +2708,10 @@ Yuzuko.test("WebGPU adapter, queue, and pipeline options", async () => {
       format: "bgra8unorm-srgb",
       usage: GPUTextureUsage.TEXTURE_BINDING,
     });
-    assert((await compatDevice.popErrorScope()) instanceof GPUValidationError, "bgra8unorm-srgb");
+    assert(
+      (await compatDevice.popErrorScope()) instanceof GPUValidationError,
+      "bgra8unorm-srgb",
+    );
     compatDevice.pushErrorScope("validation");
     compatDevice.createTexture({
       size: [1, 1],
@@ -2636,7 +2719,10 @@ Yuzuko.test("WebGPU adapter, queue, and pipeline options", async () => {
       usage: GPUTextureUsage.TEXTURE_BINDING,
       viewFormats: ["rgba8unorm-srgb"],
     });
-    assert((await compatDevice.popErrorScope()) instanceof GPUValidationError, "srgb view");
+    assert(
+      (await compatDevice.popErrorScope()) instanceof GPUValidationError,
+      "srgb view",
+    );
     compatDevice.pushErrorScope("validation");
     compatDevice.createTexture({
       size: [1, 1],
@@ -2650,7 +2736,10 @@ Yuzuko.test("WebGPU adapter, queue, and pipeline options", async () => {
       format: "rg32float",
       usage: GPUTextureUsage.STORAGE_BINDING,
     });
-    assert((await compatDevice.popErrorScope()) instanceof GPUValidationError, "rg32float storage");
+    assert(
+      (await compatDevice.popErrorScope()) instanceof GPUValidationError,
+      "rg32float storage",
+    );
     compatDevice.pushErrorScope("validation");
     compatDevice.createTexture({
       size: [4096, 1],
@@ -2664,7 +2753,10 @@ Yuzuko.test("WebGPU adapter, queue, and pipeline options", async () => {
       format: "rgba8unorm",
       usage: GPUTextureUsage.TEXTURE_BINDING,
     });
-    assert((await compatDevice.popErrorScope()) instanceof GPUValidationError, "size 4097");
+    assert(
+      (await compatDevice.popErrorScope()) instanceof GPUValidationError,
+      "size 4097",
+    );
     compatDevice.pushErrorScope("validation");
     const cubeView = layers.createView({ dimension: "cube" });
     assert(cubeView instanceof GPUTextureView, "cube view");
@@ -2681,12 +2773,20 @@ Yuzuko.test("WebGPU adapter, queue, and pipeline options", async () => {
       layout: cubeLayout,
       entries: [{ binding: 0, resource: cubeView }],
     });
-    assert((await compatDevice.popErrorScope()) instanceof GPUValidationError, "bind mismatch");
+    assert(
+      (await compatDevice.popErrorScope()) instanceof GPUValidationError,
+      "bind mismatch",
+    );
     compatDevice.pushErrorScope("validation");
     const arrayView = layers.createView({ dimension: "cube-array" });
     assert(arrayView instanceof GPUTextureView, "cube array view");
-    assert((await compatDevice.popErrorScope()) instanceof GPUValidationError, "cube array");
-    const compatModule = compatDevice.createShaderModule({ code: triangleShader });
+    assert(
+      (await compatDevice.popErrorScope()) instanceof GPUValidationError,
+      "cube array",
+    );
+    const compatModule = compatDevice.createShaderModule({
+      code: triangleShader,
+    });
     compatDevice.pushErrorScope("validation");
     const zeroBias = compatDevice.createRenderPipeline({
       layout: "auto",
@@ -2712,20 +2812,32 @@ Yuzuko.test("WebGPU adapter, queue, and pipeline options", async () => {
       },
     });
     assert(biased instanceof GPURenderPipeline, "compat bias pipeline");
-    assert((await compatDevice.popErrorScope()) instanceof GPUValidationError, "compat depth bias");
+    assert(
+      (await compatDevice.popErrorScope()) instanceof GPUValidationError,
+      "compat depth bias",
+    );
     if (adapter.features.has("core-features-and-limits")) {
       const upgraded = await compat.requestDevice({
         requiredFeatures: ["core-features-and-limits"],
       });
-      assert(upgraded.features.has("core-features-and-limits"), "requested core");
+      assert(
+        upgraded.features.has("core-features-and-limits"),
+        "requested core",
+      );
       assert(!upgraded.features.has("timestamp-query"), "no auto timestamp");
-      assert(!upgraded.features.has("depth-clip-control"), "no auto depth clip");
+      assert(
+        !upgraded.features.has("depth-clip-control"),
+        "no auto depth clip",
+      );
       assert(
         upgraded.limits.maxStorageBuffersInVertexStage
           === upgraded.limits.maxStorageBuffersPerShaderStage,
         "vertex storage buffers raised",
       );
-      assert(upgraded.limits.maxStorageBuffersInVertexStage > 0, "vertex storage raised");
+      assert(
+        upgraded.limits.maxStorageBuffersInVertexStage > 0,
+        "vertex storage raised",
+      );
       assert(
         upgraded.limits.maxStorageBuffersInFragmentStage
           === upgraded.limits.maxStorageBuffersPerShaderStage,
@@ -2746,15 +2858,26 @@ Yuzuko.test("WebGPU adapter, queue, and pipeline options", async () => {
         format: "rgba8unorm",
         usage: GPUTextureUsage.TEXTURE_BINDING,
       });
-      assert(upgradedTexture.textureBindingViewDimension === undefined, "upgraded binding");
+      assert(
+        upgradedTexture.textureBindingViewDimension === undefined,
+        "upgraded binding",
+      );
       upgraded.destroy();
     }
     compatDevice.destroy();
   }
-  assert(await navigator.gpu.requestAdapter({ xrCompatible: true }) === null, "xr");
-  assert(await navigator.gpu.requestAdapter({ xrCompatible: false }) !== null, "xr false");
   assert(
-    await rejectionName(navigator.gpu.requestAdapter({ featureLevel: "extended" })) === "TypeError",
+    await navigator.gpu.requestAdapter({ xrCompatible: true }) === null,
+    "xr",
+  );
+  assert(
+    await navigator.gpu.requestAdapter({ xrCompatible: false }) !== null,
+    "xr false",
+  );
+  assert(
+    await rejectionName(
+      navigator.gpu.requestAdapter({ featureLevel: "extended" }),
+    ) === "TypeError",
     "feature level",
   );
   const level = {
@@ -2780,14 +2903,17 @@ Yuzuko.test("WebGPU adapter, queue, and pipeline options", async () => {
     })) === "TypeError",
     "null queue",
   );
-  const device = await adapter.requestDevice({ defaultQueue: { label: "frames" } });
+  const device = await adapter.requestDevice({
+    defaultQueue: { label: "frames" },
+  });
   assert(device.queue.label === "frames", "queue label");
 
   device.pushErrorScope("validation");
   device.createTexture({
     size: [1, 1],
     format: "rgba8unorm",
-    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TRANSIENT_ATTACHMENT,
+    usage: GPUTextureUsage.RENDER_ATTACHMENT
+      | GPUTextureUsage.TRANSIENT_ATTACHMENT,
   });
   assert(await device.popErrorScope() === null, "transient texture");
   device.pushErrorScope("validation");
@@ -2796,7 +2922,10 @@ Yuzuko.test("WebGPU adapter, queue, and pipeline options", async () => {
     format: "rgba8unorm",
     usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TRANSIENT_ATTACHMENT,
   });
-  assert((await device.popErrorScope()) instanceof GPUValidationError, "bad transient");
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "bad transient",
+  );
   device.pushErrorScope("validation");
   const counted = device.createTexture({
     size: [4, 4],
@@ -2805,7 +2934,10 @@ Yuzuko.test("WebGPU adapter, queue, and pipeline options", async () => {
     usage: GPUTextureUsage.TEXTURE_BINDING,
   });
   assert(counted.sampleCount === 2, "requested samples");
-  assert((await device.popErrorScope()) instanceof GPUValidationError, "sample count");
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "sample count",
+  );
   device.pushErrorScope("validation");
   device.createTexture({
     size: [4, 1, 1],
@@ -2821,7 +2953,10 @@ Yuzuko.test("WebGPU adapter, queue, and pipeline options", async () => {
     format: "rgba8unorm",
     usage: GPUTextureUsage.RENDER_ATTACHMENT,
   });
-  assert((await device.popErrorScope()) instanceof GPUValidationError, "1d render");
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "1d render",
+  );
   device.pushErrorScope("validation");
   device.createTexture({
     size: [4, 4, 4],
@@ -2835,9 +2970,13 @@ Yuzuko.test("WebGPU adapter, queue, and pipeline options", async () => {
     size: [4, 4, 1],
     dimension: "3d",
     format: "rgba8unorm",
-    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TRANSIENT_ATTACHMENT,
+    usage: GPUTextureUsage.RENDER_ATTACHMENT
+      | GPUTextureUsage.TRANSIENT_ATTACHMENT,
   });
-  assert((await device.popErrorScope()) instanceof GPUValidationError, "3d transient");
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "3d transient",
+  );
   const cube = device.createTexture({
     size: [4, 4, 6],
     format: "rgba8unorm",
@@ -2853,7 +2992,10 @@ Yuzuko.test("WebGPU adapter, queue, and pipeline options", async () => {
   });
   device.pushErrorScope("validation");
   wide.createView({ dimension: "cube" });
-  assert((await device.popErrorScope()) instanceof GPUValidationError, "nonsquare cube");
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "nonsquare cube",
+  );
   const mips = device.createTexture({
     size: [8, 8],
     mipLevelCount: 3,
@@ -2865,22 +3007,33 @@ Yuzuko.test("WebGPU adapter, queue, and pipeline options", async () => {
   assert(await device.popErrorScope() === null, "mip range");
   device.pushErrorScope("validation");
   mips.createView({ baseMipLevel: 2, mipLevelCount: 2 });
-  assert((await device.popErrorScope()) instanceof GPUValidationError, "mip overflow");
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "mip overflow",
+  );
   device.pushErrorScope("validation");
   device.createTexture({
     size: [4, 4],
     mipLevelCount: 2,
     format: "rgba8unorm",
-    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TRANSIENT_ATTACHMENT,
+    usage: GPUTextureUsage.RENDER_ATTACHMENT
+      | GPUTextureUsage.TRANSIENT_ATTACHMENT,
   });
-  assert((await device.popErrorScope()) instanceof GPUValidationError, "transient mips");
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "transient mips",
+  );
   device.pushErrorScope("validation");
   device.createTexture({
     size: [4, 4, 2],
     format: "rgba8unorm",
-    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TRANSIENT_ATTACHMENT,
+    usage: GPUTextureUsage.RENDER_ATTACHMENT
+      | GPUTextureUsage.TRANSIENT_ATTACHMENT,
   });
-  assert((await device.popErrorScope()) instanceof GPUValidationError, "transient layers");
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "transient layers",
+  );
   device.pushErrorScope("validation");
   const queries = device.createQuerySet({ type: "occlusion", count: 0 });
   assert(queries.count === 0, "query count");
@@ -2895,7 +3048,10 @@ Yuzuko.test("WebGPU adapter, queue, and pipeline options", async () => {
     format: "rgba8unorm",
     usage: GPUTextureUsage.TEXTURE_BINDING,
   });
-  assert((await device.popErrorScope()) instanceof GPUValidationError, "invalid texture");
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "invalid texture",
+  );
   const side = device.limits.maxTextureDimension2D;
   const layers = device.limits.maxTextureArrayLayers;
   if (side * side * layers * 16 > 2 * 1024 * 1024 * 1024) {
@@ -2920,7 +3076,10 @@ Yuzuko.test("WebGPU adapter, queue, and pipeline options", async () => {
   }
   device.pushErrorScope("validation");
   invalidTexture.createView();
-  assert((await device.popErrorScope()) instanceof GPUValidationError, "invalid texture view");
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "invalid texture view",
+  );
   const destroyedTexture = device.createTexture({
     size: [1, 1],
     format: "rgba8unorm",
@@ -3033,7 +3192,10 @@ Yuzuko.test("WebGPU adapter, queue, and pipeline options", async () => {
   drawPass.draw(3);
   drawPass.end();
   device.queue.submit([drawing.finish()]);
-  const paintedPixel = channels(await readPixel(device, painted, 0, 0), "rgba8unorm");
+  const paintedPixel = channels(
+    await readPixel(device, painted, 0, 0),
+    "rgba8unorm",
+  );
   assert(paintedPixel.g === 255 && paintedPixel.r === 0, "override green");
   assert(
     throwName(() => {
@@ -3069,7 +3231,11 @@ Yuzuko.test("WebGPU adapter, queue, and pipeline options", async () => {
   });
   const compute = device.createComputePipeline({
     layout: "auto",
-    compute: { module: computeModule, entryPoint: "main", constants: { factor: 0.5 } },
+    compute: {
+      module: computeModule,
+      entryPoint: "main",
+      constants: { factor: 0.5 },
+    },
   });
   const storage = device.createBuffer({
     size: 4,
@@ -3103,7 +3269,10 @@ Yuzuko.test("WebGPU adapter, queue, and pipeline options", async () => {
   });
   const passPipeline = device.createRenderPipeline({
     layout: "auto",
-    vertex: { module: device.createShaderModule({ code: triangleShader }), entryPoint: "vs" },
+    vertex: {
+      module: device.createShaderModule({ code: triangleShader }),
+      entryPoint: "vs",
+    },
     fragment: {
       module: device.createShaderModule({ code: triangleShader }),
       entryPoint: "fs",
@@ -3137,26 +3306,58 @@ Yuzuko.test("WebGPU adapter, queue, and pipeline options", async () => {
   const bundleEncoder = device.createRenderBundleEncoder({
     colorFormats: ["rgba8unorm"],
   });
-  assert(throwName(() => bundleEncoder.pushDebugGroup("group")) === "NotSupportedError", "push");
-  assert(throwName(() => bundleEncoder.popDebugGroup()) === "NotSupportedError", "pop");
-  assert(throwName(() => bundleEncoder.insertDebugMarker("mark")) === "NotSupportedError", "marker");
   assert(
-    throwName(() => bundleEncoder.setViewport(0, 0, 1, 1, 0, 1)) === "NotSupportedError",
+    throwName(() => bundleEncoder.pushDebugGroup("group"))
+      === "NotSupportedError",
+    "push",
+  );
+  assert(
+    throwName(() => bundleEncoder.popDebugGroup()) === "NotSupportedError",
+    "pop",
+  );
+  assert(
+    throwName(() => bundleEncoder.insertDebugMarker("mark"))
+      === "NotSupportedError",
+    "marker",
+  );
+  assert(
+    throwName(() => bundleEncoder.setViewport(0, 0, 1, 1, 0, 1))
+      === "NotSupportedError",
     "viewport",
   );
-  assert(throwName(() => bundleEncoder.setScissorRect(0, 0, 1, 1)) === "NotSupportedError", "scissor");
-  assert(throwName(() => bundleEncoder.setViewport(NaN, 0, 1, 1, 0, 1)) === "TypeError", "viewport nan");
+  assert(
+    throwName(() => bundleEncoder.setScissorRect(0, 0, 1, 1))
+      === "NotSupportedError",
+    "scissor",
+  );
+  assert(
+    throwName(() => bundleEncoder.setViewport(NaN, 0, 1, 1, 0, 1))
+      === "TypeError",
+    "viewport nan",
+  );
   bundleEncoder.setPipeline(passPipeline);
   bundleEncoder.draw(3);
   const bundle = bundleEncoder.finish();
-  assert(throwName(() => bundleEncoder.pushDebugGroup("group")) === "InvalidStateError", "finished");
-  assert(throwName(() => bundleEncoder.setViewport(NaN, 0, 1, 1, 0, 1)) === "TypeError", "finished nan");
   assert(
-    throwName(() => bundleEncoder.setViewport(0, 0, 1, 1, 0, 1)) === "InvalidStateError",
+    throwName(() => bundleEncoder.pushDebugGroup("group"))
+      === "InvalidStateError",
+    "finished",
+  );
+  assert(
+    throwName(() => bundleEncoder.setViewport(NaN, 0, 1, 1, 0, 1))
+      === "TypeError",
+    "finished nan",
+  );
+  assert(
+    throwName(() => bundleEncoder.setViewport(0, 0, 1, 1, 0, 1))
+      === "InvalidStateError",
     "finished viewport",
   );
   assert(await drawCount(0, [bundle]) === null, "one bundle");
-  assert((await drawCount(0, [bundle, bundle])) instanceof GPUValidationError, "two bundles");
+  assert(
+    (await drawCount(0, [bundle, bundle])) instanceof GPUValidationError,
+    "two bundles",
+  );
   device.destroy();
 });
 
@@ -3369,10 +3570,10 @@ Yuzuko.test("device-timeline validation follows the WebGPU spec", async () => {
   const written = new Uint8Array(element.getMappedRange());
   const expected = new Uint8Array(words.buffer, 4, 4);
   assert(
-    written[0] === expected[0] &&
-      written[1] === expected[1] &&
-      written[2] === expected[2] &&
-      written[3] === expected[3],
+    written[0] === expected[0]
+      && written[1] === expected[1]
+      && written[2] === expected[2]
+      && written[3] === expected[3],
     "typed array element",
   );
   element.unmap();
@@ -3416,7 +3617,8 @@ Yuzuko.test("device-timeline validation follows the WebGPU spec", async () => {
   const viewport = colorPass(device);
   assert(throwName(() => viewport.pass.draw(-1)) === "TypeError", "draw range");
   assert(
-    throwName(() => viewport.pass.drawIndexed(1, 1, 0, 2 ** 31)) === "TypeError",
+    throwName(() => viewport.pass.drawIndexed(1, 1, 0, 2 ** 31))
+      === "TypeError",
     "base vertex",
   );
   viewport.pass.setViewport(0, 0, -1, 1, 0, 1);
@@ -3549,15 +3751,19 @@ Yuzuko.test("device-timeline validation follows the WebGPU spec", async () => {
     "address before compare",
   );
   assert(
-    throwName(() => device.createSampler({ lodMinClamp: Number.NaN })) === "TypeError",
+    throwName(() => device.createSampler({ lodMinClamp: Number.NaN }))
+      === "TypeError",
     "lod nan",
   );
   assert(
-    throwName(() => device.createSampler({ lodMinClamp: 1e40 })) === "TypeError",
+    throwName(() => device.createSampler({ lodMinClamp: 1e40 }))
+      === "TypeError",
     "lod range",
   );
   assert(
-    throwName(() => device.createSampler({ maxAnisotropy: Number.POSITIVE_INFINITY }))
+    throwName(() =>
+      device.createSampler({ maxAnisotropy: Number.POSITIVE_INFINITY })
+    )
       === "TypeError",
     "anisotropy infinite",
   );
@@ -3579,12 +3785,18 @@ Yuzuko.test("device-timeline validation follows the WebGPU spec", async () => {
     await readPixel(device, sampleAddress(device, "repeat"), 0, 0),
     "rgba8unorm",
   );
-  assert(repeated.r === 255 && repeated.g === 0, `repeat ${repeated.r},${repeated.g}`);
+  assert(
+    repeated.r === 255 && repeated.g === 0,
+    `repeat ${repeated.r},${repeated.g}`,
+  );
   const clamped = channels(
     await readPixel(device, sampleAddress(device, "clamp-to-edge"), 0, 0),
     "rgba8unorm",
   );
-  assert(clamped.r === 0 && clamped.g === 255, `clamp ${clamped.r},${clamped.g}`);
+  assert(
+    clamped.r === 0 && clamped.g === 255,
+    `clamp ${clamped.r},${clamped.g}`,
+  );
 
   const attributes = colorModule(device);
   device.pushErrorScope("validation");
@@ -3840,7 +4052,8 @@ Yuzuko.test("queue texture writes, clears, and compilation info", async () => {
   await read.mapAsync(GPUMapMode.READ);
   const written = new Uint8Array(read.getMappedRange());
   assert(
-    written[0] === 9 && written[1] === 8 && written[2] === 7 && written[3] === 6,
+    written[0] === 9 && written[1] === 8 && written[2] === 7
+      && written[3] === 6,
     `writeTexture ${written}`,
   );
   read.unmap();
@@ -3890,7 +4103,8 @@ Yuzuko.test("queue texture writes, clears, and compilation info", async () => {
   device.queue.submit([clear.finish()]);
   const cleared = await readBytes(device, buffer, 16);
   assert(
-    cleared[3] === 7 && cleared[4] === 0 && cleared[11] === 0 && cleared[12] === 7,
+    cleared[3] === 7 && cleared[4] === 0 && cleared[11] === 0
+      && cleared[12] === 7,
     `clear ${cleared}`,
   );
 
@@ -4049,7 +4263,10 @@ Yuzuko.test("a draw range past 2^32 is a validation error", async () => {
     format: "rgba8unorm",
     usage: GPUTextureUsage.RENDER_ATTACHMENT,
   });
-  const draws: [string, (pass: GPURenderPassEncoder | GPURenderBundleEncoder) => void][] = [
+  const draws: [
+    string,
+    (pass: GPURenderPassEncoder | GPURenderBundleEncoder) => void,
+  ][] = [
     ["vertex", (pass) => pass.draw(2, 1, 0xffffffff)],
     ["instance", (pass) => pass.draw(1, 2, 0, 0xffffffff)],
     ["index", (pass) => pass.drawIndexed(2, 1, 0xffffffff)],
@@ -4059,18 +4276,30 @@ Yuzuko.test("a draw range past 2^32 is a validation error", async () => {
     device.pushErrorScope("validation");
     const encoder = device.createCommandEncoder();
     const pass = encoder.beginRenderPass({
-      colorAttachments: [{ view: texture.createView(), loadOp: "clear", storeOp: "store" }],
+      colorAttachments: [{
+        view: texture.createView(),
+        loadOp: "clear",
+        storeOp: "store",
+      }],
     });
     draw(pass);
     pass.end();
     encoder.finish();
-    assert(await device.popErrorScope() instanceof GPUValidationError, `pass ${label}`);
+    assert(
+      await device.popErrorScope() instanceof GPUValidationError,
+      `pass ${label}`,
+    );
 
     device.pushErrorScope("validation");
-    const bundle = device.createRenderBundleEncoder({ colorFormats: ["rgba8unorm"] });
+    const bundle = device.createRenderBundleEncoder({
+      colorFormats: ["rgba8unorm"],
+    });
     draw(bundle);
     bundle.finish();
-    assert(await device.popErrorScope() instanceof GPUValidationError, `bundle ${label}`);
+    assert(
+      await device.popErrorScope() instanceof GPUValidationError,
+      `bundle ${label}`,
+    );
   }
   device.destroy();
 });

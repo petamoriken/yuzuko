@@ -7,7 +7,9 @@ function assert(condition: unknown, message: string): asserts condition {
 function read<T>(value: T): T;
 function read(target: object, name: string): unknown;
 function read(target: unknown, name?: string): unknown {
-  if (typeof name !== "string" || typeof target !== "object" || target === null) {
+  if (
+    typeof name !== "string" || typeof target !== "object" || target === null
+  ) {
     return target;
   }
   // @ts-expect-error Handler names are looked up as strings.
@@ -144,8 +146,8 @@ Yuzuko.test("event handler attributes follow the listener rules", () => {
   try {
     for (const name of ["onfiledrop", "onfilehover", "onfilehovercancel"]) {
       assert(
-        Object.getOwnPropertyDescriptor(Yuzuko.Window.prototype, name) ===
-          undefined,
+        Object.getOwnPropertyDescriptor(Yuzuko.Window.prototype, name)
+          === undefined,
         name,
       );
     }
@@ -178,8 +180,8 @@ Yuzuko.test("event handler attributes follow the listener rules", () => {
       assert(read(window.surface, `on${event}`) === null, `surface ${event}`);
     }
     assert(
-      Object.getOwnPropertyDescriptor(EventTarget.prototype, "onclick") ===
-        undefined,
+      Object.getOwnPropertyDescriptor(EventTarget.prototype, "onclick")
+        === undefined,
       "EventTarget",
     );
     assert(read(new EventTarget(), "onclick") === undefined, "plain target");
@@ -368,7 +370,7 @@ Yuzuko.test("event handler attributes follow the listener rules", () => {
     window.onblur = null;
 
     let seen = "";
-    Yuzuko.onmenuclick = function (event) {
+    Yuzuko.onmenuclick = function(event) {
       assert(identical(event.currentTarget, Yuzuko), "menu current");
       seen = event.type;
     };
@@ -379,7 +381,7 @@ Yuzuko.test("event handler attributes follow the listener rules", () => {
     assert(Yuzuko.onmenuclick === null, "menu cleared");
 
     let reopened = false;
-    Yuzuko.dock.onreopen = function (event) {
+    Yuzuko.dock.onreopen = function(event) {
       assert(this === Yuzuko.dock, "dock this");
       reopened = event.type === "reopen";
     };
@@ -411,7 +413,7 @@ Yuzuko.test("host events call the handler attribute", () => {
   const tray = new Yuzuko.Tray();
   try {
     let key = "";
-    window.onkeydown = function (event) {
+    window.onkeydown = function(event) {
       assert(this === window, "key this");
       key = event.key;
     };
@@ -421,7 +423,7 @@ Yuzuko.test("host events call the handler attribute", () => {
     assert(key === "a", key);
 
     let focused = false;
-    window.onfocus = function (event) {
+    window.onfocus = function(event) {
       assert(this === window, "focus this");
       assert(event instanceof FocusEvent, "focus class");
       focused = true;
@@ -430,7 +432,7 @@ Yuzuko.test("host events call the handler attribute", () => {
     assert(focused, "focus");
 
     let hovered = "";
-    window.surface.ondragenter = function (event) {
+    window.surface.ondragenter = function(event) {
       assert(this === window.surface, "drag this");
       assert(event.target === window.surface, "drag target");
       assert(event.eventPhase === Event.AT_TARGET, "drag phase");
@@ -444,7 +446,7 @@ Yuzuko.test("host events call the handler attribute", () => {
     assert(hovered === "text/plain", hovered);
 
     let state = "";
-    window.surface.onvisibilitychange = function () {
+    window.surface.onvisibilitychange = function() {
       assert(this === window.surface, "visibility this");
       state = window.surface.visibilityState;
     };
@@ -452,13 +454,13 @@ Yuzuko.test("host events call the handler attribute", () => {
     assert(state === "hidden", state);
 
     const touchOrder: string[] = [];
-    window.surface.ontouchstart = function (event) {
+    window.surface.ontouchstart = function(event) {
       assert(this === window.surface, "touch surface");
       assert(event.eventPhase === Event.AT_TARGET, "touch target phase");
       assert(event instanceof TouchEvent, "touch class");
       touchOrder.push("surface");
     };
-    window.ontouchstart = function (event) {
+    window.ontouchstart = function(event) {
       assert(this === window, "touch window");
       assert(event.eventPhase === Event.BUBBLING_PHASE, "touch bubble phase");
       touchOrder.push("window");
@@ -520,7 +522,7 @@ Yuzuko.test("host events call the handler attribute", () => {
     assert(rawOrder.join(",") === "surface,window", rawOrder.join(","));
 
     let clicks = 0;
-    tray.onclick = function (event) {
+    tray.onclick = function(event) {
       assert(this === tray, "tray this");
       assert(event.type === "click", event.type);
       clicks += 1;
@@ -529,7 +531,7 @@ Yuzuko.test("host events call the handler attribute", () => {
     assert(clicks === 1, `tray ${clicks}`);
 
     let menus = 0;
-    tray.onmenuclick = function () {
+    tray.onmenuclick = function() {
       assert(this === tray, "tray menu this");
       menus += 1;
     };

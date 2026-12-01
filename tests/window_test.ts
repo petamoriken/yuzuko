@@ -58,7 +58,10 @@ Yuzuko.test("OffscreenCanvas is a buffer and Window has a surface", () => {
       "no window context",
     );
     assert(window.surface instanceof Yuzuko.WindowSurface, "surface class");
-    assert(!(window.surface instanceof OffscreenCanvas), "surface is not OffscreenCanvas");
+    assert(
+      !(window.surface instanceof OffscreenCanvas),
+      "surface is not OffscreenCanvas",
+    );
     assert(window.resizable === false, "resizable default");
     assert(window.surface.objectFit === "scale-down", "objectFit default");
     assert(window.surface.imageRendering === "auto", "imageRendering default");
@@ -71,10 +74,16 @@ Yuzuko.test("OffscreenCanvas is a buffer and Window has a surface", () => {
     assert(window.surface.imageRendering === "crisp-edges", "crisp-edges");
     // @ts-expect-error An unknown imageRendering value is ignored.
     window.surface.imageRendering = "high-quality";
-    assert(window.surface.imageRendering === "crisp-edges", "imageRendering ignored");
+    assert(
+      window.surface.imageRendering === "crisp-edges",
+      "imageRendering ignored",
+    );
     // @ts-expect-error imageRendering matching is case-insensitive.
     window.surface.imageRendering = "Pixelated";
-    assert(window.surface.imageRendering === "pixelated", "imageRendering case");
+    assert(
+      window.surface.imageRendering === "pixelated",
+      "imageRendering case",
+    );
     window.surface.objectFit = "contain";
     assert(window.surface.objectFit === "contain", "objectFit contain");
     // @ts-expect-error An unknown objectFit value is ignored.
@@ -91,8 +100,10 @@ Yuzuko.test("OffscreenCanvas is a buffer and Window has a surface", () => {
     );
     assert(window.clientWidth === 200 && window.clientHeight === 100, "client");
     assert(
-      window.surface.width === Math.round(window.clientWidth * window.devicePixelRatio)
-        && window.surface.height === Math.round(window.clientHeight * window.devicePixelRatio),
+      window.surface.width
+          === Math.round(window.clientWidth * window.devicePixelRatio)
+        && window.surface.height
+          === Math.round(window.clientHeight * window.devicePixelRatio),
       "physical bitmap",
     );
     const ctx = window.surface.getContext("2d");
@@ -106,7 +117,10 @@ Yuzuko.test("OffscreenCanvas is a buffer and Window has a surface", () => {
     window.cursor = "Crosshair";
     assert(window.cursor === "crosshair", "cursor case");
     window.resizeTo(180, 90);
-    assert(window.clientWidth === 180 && window.clientHeight === 90, "resizeTo");
+    assert(
+      window.clientWidth === 180 && window.clientHeight === 90,
+      "resizeTo",
+    );
     assert(
       window.surface.width === 200 && window.surface.height === 100,
       "surface ignores resize",
@@ -151,32 +165,35 @@ Yuzuko.test("two surfaces keep independent pointer, key, and IME sequences", () 
       { kind: "ime", action: "commit", data: "か" },
     ]);
     assert(rightEvents.length === 0, "right stayed quiet");
-    assert(describe(leftEvents) === [
-      "pointerrawupdate:1:mouse:4,6:-1:0,0:0",
-      "pointerrawupdate:1:mouse:8,9:-1:4,3:0",
-      "pointermove:1:mouse:8,9:-1:4,3:0",
-      "mousemove:1:mouse:8,9:0:4,3:0",
-      "pointerdown:1:mouse:8,9:0:0,0:0.5",
-      "mousedown:1:mouse:8,9:0:0,0:0.5",
-      "pointerup:1:mouse:8,9:0:0,0:0",
-      "mouseup:1:mouse:8,9:0:0,0:0",
-      "click:1:mouse:8,9:0:0,0:0",
-      "pointerdown:1:mouse:8,9:0:0,0:0.5",
-      "mousedown:1:mouse:8,9:0:0,0:0.5",
-      "pointerup:1:mouse:8,9:0:0,0:0",
-      "mouseup:1:mouse:8,9:0:0,0:0",
-      "click:1:mouse:8,9:0:0,0:0",
-      "dblclick:1:mouse:8,9:0:0,0:0",
-      "keydown:a:KeyA:false",
-      "beforeinput:insertText:a:false",
-      "keyup:a:KeyA:false",
-      "compositionstart:",
-      "compositionupdate:ka",
-      "beforeinput:insertCompositionText:ka:true",
-      "keydown:a:KeyA:true",
-      "compositionend:か",
-      "beforeinput:insertText:か:false",
-    ].join("\n"), describe(leftEvents));
+    assert(
+      describe(leftEvents) === [
+        "pointerrawupdate:1:mouse:4,6:-1:0,0:0",
+        "pointerrawupdate:1:mouse:8,9:-1:4,3:0",
+        "pointermove:1:mouse:8,9:-1:4,3:0",
+        "mousemove:1:mouse:8,9:0:4,3:0",
+        "pointerdown:1:mouse:8,9:0:0,0:0.5",
+        "mousedown:1:mouse:8,9:0:0,0:0.5",
+        "pointerup:1:mouse:8,9:0:0,0:0",
+        "mouseup:1:mouse:8,9:0:0,0:0",
+        "click:1:mouse:8,9:0:0,0:0",
+        "pointerdown:1:mouse:8,9:0:0,0:0.5",
+        "mousedown:1:mouse:8,9:0:0,0:0.5",
+        "pointerup:1:mouse:8,9:0:0,0:0",
+        "mouseup:1:mouse:8,9:0:0,0:0",
+        "click:1:mouse:8,9:0:0,0:0",
+        "dblclick:1:mouse:8,9:0:0,0:0",
+        "keydown:a:KeyA:false",
+        "beforeinput:insertText:a:false",
+        "keyup:a:KeyA:false",
+        "compositionstart:",
+        "compositionupdate:ka",
+        "beforeinput:insertCompositionText:ka:true",
+        "keydown:a:KeyA:true",
+        "compositionend:か",
+        "beforeinput:insertText:か:false",
+      ].join("\n"),
+      describe(leftEvents),
+    );
     // @ts-expect-error The recorded move is a PointerEvent.
     const move: PointerEvent = leftEvents[2];
     assert(move.type === "pointermove", "coalesced host");
@@ -201,23 +218,32 @@ Yuzuko.test("two surfaces keep independent pointer, key, and IME sequences", () 
     left.close();
     let closed = false;
     try {
-      Yuzuko.__test.inject(left, [{ kind: "pointer", type: "pointermove", x: 1, y: 1 }]);
+      Yuzuko.__test.inject(left, [{
+        kind: "pointer",
+        type: "pointermove",
+        x: 1,
+        y: 1,
+      }]);
     } catch (error) {
-      closed = error instanceof DOMException && error.name === "InvalidStateError";
+      closed = error instanceof DOMException
+        && error.name === "InvalidStateError";
     }
     assert(closed, "closed inject");
     Yuzuko.__test.inject(right, [
       { kind: "pointer", type: "pointerdown", x: 3, y: 4, button: 2 },
       { kind: "pointer", type: "pointerup", x: 3, y: 4, button: 2 },
     ]);
-    assert(describe(rightEvents) === [
-      "pointerdown:1:mouse:3,4:2:0,0:0.5",
-      "mousedown:1:mouse:3,4:2:0,0:0.5",
-      "pointerup:1:mouse:3,4:2:0,0:0",
-      "mouseup:1:mouse:3,4:2:0,0:0",
-      "auxclick:1:mouse:3,4:2:0,0:0",
-      "contextmenu:1:mouse:3,4:2:0,0:0",
-    ].join("\n"), describe(rightEvents));
+    assert(
+      describe(rightEvents) === [
+        "pointerdown:1:mouse:3,4:2:0,0:0.5",
+        "mousedown:1:mouse:3,4:2:0,0:0.5",
+        "pointerup:1:mouse:3,4:2:0,0:0",
+        "mouseup:1:mouse:3,4:2:0,0:0",
+        "auxclick:1:mouse:3,4:2:0,0:0",
+        "contextmenu:1:mouse:3,4:2:0,0:0",
+      ].join("\n"),
+      describe(rightEvents),
+    );
     assert(leftEvents.length === 24, "left did not grow");
   } finally {
     left.close();
@@ -274,7 +300,10 @@ Yuzuko.test("pointerrawupdate fires for each move, including while locked", asyn
     );
     assert(raw.length === 2, "two raw updates");
     assert(raw[0]!.clientX === 4 && raw[0]!.clientY === 6, "first point");
-    assert(raw[0]!.movementX === 0 && raw[0]!.movementY === 0, "first movement");
+    assert(
+      raw[0]!.movementX === 0 && raw[0]!.movementY === 0,
+      "first movement",
+    );
     assert(raw[0]!.pointerId === 3, "pointer id");
     const first = raw[0]!.getCoalescedEvents();
     assert(first.length === 1, "one coalesced raw");
@@ -283,15 +312,30 @@ Yuzuko.test("pointerrawupdate fires for each move, including while locked", asyn
     assert(first[0]!.bubbles === false, "coalesced bubbles");
     assert(first[0]!.cancelable === false, "coalesced cancelable");
     assert(first[0]!.composed === false, "coalesced composed");
-    assert(first[0]!.clientX === 4 && first[0]!.clientY === 6, "coalesced point");
+    assert(
+      first[0]!.clientX === 4 && first[0]!.clientY === 6,
+      "coalesced point",
+    );
     assert(first[0]!.pointerId === 3, "coalesced id");
     assert(raw[1]!.clientX === 11 && raw[1]!.clientY === 8, "second point");
-    assert(raw[1]!.movementX === 7 && raw[1]!.movementY === 2, "second movement");
+    assert(
+      raw[1]!.movementX === 7 && raw[1]!.movementY === 2,
+      "second movement",
+    );
     assert(moves.length === 1, "one coalesced move");
-    assert(moves[0]!.movementX === 7 && moves[0]!.movementY === 2, "summed movement");
+    assert(
+      moves[0]!.movementX === 7 && moves[0]!.movementY === 2,
+      "summed movement",
+    );
     assert(moves[0]!.getCoalescedEvents().length === 2, "move coalesced");
-    assert(moves[0]!.getCoalescedEvents()[0]!.clientX === 4, "move matches first raw");
-    assert(moves[0]!.getCoalescedEvents()[0]!.type === "pointermove", "move child type");
+    assert(
+      moves[0]!.getCoalescedEvents()[0]!.clientX === 4,
+      "move matches first raw",
+    );
+    assert(
+      moves[0]!.getCoalescedEvents()[0]!.type === "pointermove",
+      "move child type",
+    );
 
     await window.requestPointerLock();
     order.length = 0;
@@ -311,17 +355,26 @@ Yuzuko.test("pointerrawupdate fires for each move, including while locked", asyn
     assert(order.join(",") === "capture,surface,bubble", order.join(","));
     assert(raw.length === 1, "locked raw");
     assert(raw[0]!.target === window.surface, "locked target");
-    assert(raw[0]!.movementX === 2 && raw[0]!.movementY === -5, "locked movement");
+    assert(
+      raw[0]!.movementX === 2 && raw[0]!.movementY === -5,
+      "locked movement",
+    );
     assert(raw[0]!.clientX === 11 && raw[0]!.clientY === 8, "locked position");
     const lockedChild = raw[0]!.getCoalescedEvents();
     assert(lockedChild.length === 1, "locked coalesced");
-    assert(lockedChild[0]!.type === "pointerrawupdate", "locked coalesced type");
+    assert(
+      lockedChild[0]!.type === "pointerrawupdate",
+      "locked coalesced type",
+    );
     assert(
       lockedChild[0]!.movementX === 2 && lockedChild[0]!.movementY === -5,
       "locked child movement",
     );
     assert(moves.length === 1, "locked move");
-    assert(moves[0]!.movementX === 2 && moves[0]!.movementY === -5, "locked move movement");
+    assert(
+      moves[0]!.movementX === 2 && moves[0]!.movementY === -5,
+      "locked move movement",
+    );
   } finally {
     await window.exitPointerLock();
     window.close();
@@ -485,7 +538,8 @@ Yuzuko.test("a closed window requestAnimationFrame returns 0", async () => {
     try {
       window.resizeTo(10, 10);
     } catch (error) {
-      rejected = error instanceof DOMException && error.name === "InvalidStateError";
+      rejected = error instanceof DOMException
+        && error.name === "InvalidStateError";
     }
     assert(rejected, "resize still throws");
 
@@ -495,9 +549,12 @@ Yuzuko.test("a closed window requestAnimationFrame returns 0", async () => {
       ran += 1;
     });
     orphan.close();
-    assert(orphan.requestAnimationFrame(() => {
-      ran += 1;
-    }) === 0, "closed from outside");
+    assert(
+      orphan.requestAnimationFrame(() => {
+        ran += 1;
+      }) === 0,
+      "closed from outside",
+    );
     await nextFrames(clock, 2);
     assert(dropped === 0, "destroyed queue");
     assert(ran === 0, "cleared before its frame");
@@ -522,7 +579,8 @@ Yuzuko.test("matchMedia tracks size, pixel ratio, and preferences", () => {
     assert(window.matchMedia("(orientation: landscape)").matches, "landscape");
     assert(!window.matchMedia("(orientation: portrait)").matches, "portrait");
     assert(
-      window.matchMedia("(min-width: 100px) and (orientation: landscape)").matches,
+      window.matchMedia("(min-width: 100px) and (orientation: landscape)")
+        .matches,
       "and",
     );
     assert(
@@ -545,16 +603,21 @@ Yuzuko.test("matchMedia tracks size, pixel ratio, and preferences", () => {
     const p3 = window.matchMedia("(color-gamut: p3)").matches;
     const rec2020 = window.matchMedia("(color-gamut: rec2020)").matches;
     assert(!rec2020 || p3, "rec2020 implies p3");
-    assert(!p3 || window.matchMedia("(color-gamut: srgb)").matches, "p3 implies srgb");
+    assert(
+      !p3 || window.matchMedia("(color-gamut: srgb)").matches,
+      "p3 implies srgb",
+    );
     const light = window.matchMedia("(prefers-color-scheme: light)").matches;
     const dark = window.matchMedia("(prefers-color-scheme: dark)").matches;
     assert(light !== dark, "one scheme");
-    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const motion = window.matchMedia("(prefers-reduced-motion: no-preference)").matches;
+    const reduce =
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const motion =
+      window.matchMedia("(prefers-reduced-motion: no-preference)").matches;
     assert(reduce !== motion, "one motion");
-    const contrasts = ["no-preference", "less", "more", "custom"].filter((value) =>
-      window.matchMedia(`(prefers-contrast: ${value})`).matches
-    );
+    const contrasts = ["no-preference", "less", "more", "custom"].filter((
+      value,
+    ) => window.matchMedia(`(prefers-contrast: ${value})`).matches);
     assert(contrasts.length === 1, contrasts.join(","));
     assert(!window.matchMedia("((((").matches, "invalid");
     assert(wide instanceof MediaQueryList, "list type");
@@ -597,7 +660,10 @@ Yuzuko.test("matchMedia tracks size, pixel ratio, and preferences", () => {
     assert(changes === 1, "change fired");
     assert(legacy === 1, "addListener");
     assert(attribute === 1, "onchange");
-    assert(window.matchMedia("(orientation: portrait)").matches, "now portrait");
+    assert(
+      window.matchMedia("(orientation: portrait)").matches,
+      "now portrait",
+    );
   } finally {
     window.close();
   }
@@ -631,7 +697,10 @@ Yuzuko.test("visibilityState tracks occlusion, not focus", () => {
     assert(states.join(",") === "hidden,visible", states.join(","));
     let rejected = false;
     try {
-      Yuzuko.__test.inject(window, [{ kind: "visibility", state: "prerender" }]);
+      Yuzuko.__test.inject(window, [{
+        kind: "visibility",
+        state: "prerender",
+      }]);
     } catch (error) {
       rejected = error instanceof TypeError;
     }
@@ -758,7 +827,11 @@ Yuzuko.test("pointer events propagate from the window to its surface", () => {
     };
     const alsoSurface = () => fromSurface.push("surface-next");
     const after = () => fromSurface.push("bubble");
-    window.addEventListener("pointerdown", () => fromSurface.push("capture"), true);
+    window.addEventListener(
+      "pointerdown",
+      () => fromSurface.push("capture"),
+      true,
+    );
     window.surface.addEventListener("pointerdown", stopAtSurface);
     window.surface.addEventListener("pointerdown", alsoSurface);
     window.addEventListener("pointerdown", after);
@@ -806,7 +879,10 @@ Yuzuko.test("window geometry follows the frame and the client", () => {
       plain.screenLeft === plain.screenX && plain.screenTop === plain.screenY,
       "aliases",
     );
-    assert(plain.innerX === plain.screenX && plain.innerY === plain.screenY, "inner");
+    assert(
+      plain.innerX === plain.screenX && plain.innerY === plain.screenY,
+      "inner",
+    );
     assert(plain.visible === true, "visible");
     assert(plain.alwaysOnTop === false, "alwaysOnTop default");
     assert(plain.decorations === true, "decorations default");
@@ -825,7 +901,10 @@ Yuzuko.test("window geometry follows the frame and the client", () => {
     assert(plain.active === true, "active default");
     assert(plain.maximized === false, "maximized default");
     assert(plain.transparent === false, "opaque default");
-    assert(plain.minWidth === undefined && plain.maxHeight === undefined, "no limits");
+    assert(
+      plain.minWidth === undefined && plain.maxHeight === undefined,
+      "no limits",
+    );
     assert(
       // @ts-expect-error reload is absent on Window.
       typeof plain.reload === "undefined",
@@ -858,8 +937,14 @@ Yuzuko.test("window geometry follows the frame and the client", () => {
     window.moveBy(5, -4);
     assert(window.outerX === 15 && window.outerY === 16, "moveBy");
     window.resizeBy(8, -10);
-    assert(window.clientWidth === 208 && window.clientHeight === 90, "resizeBy");
-    assert(window.surface.width === 200 && window.surface.height === 100, "bitmap stays");
+    assert(
+      window.clientWidth === 208 && window.clientHeight === 90,
+      "resizeBy",
+    );
+    assert(
+      window.surface.width === 200 && window.surface.height === 100,
+      "bitmap stays",
+    );
     window.surface.title = "renamed";
     assert(window.surface.title === "renamed", "surface title");
     window.hide();
@@ -902,14 +987,26 @@ Yuzuko.test("window geometry follows the frame and the client", () => {
     try {
       assert(limited.visible === false, "starts hidden");
       assert(limited.maximized === true, "maximized");
-      assert(limited.clientWidth === 80 && limited.clientHeight === 40, "opened inside min");
+      assert(
+        limited.clientWidth === 80 && limited.clientHeight === 40,
+        "opened inside min",
+      );
       assert(limited.minWidth === 80 && limited.minHeight === 40, "min");
       assert(limited.maxWidth === 400 && limited.maxHeight === 300, "max");
-      assert(limited.minHeight !== undefined && limited.maxWidth !== undefined, "limits set");
+      assert(
+        limited.minHeight !== undefined && limited.maxWidth !== undefined,
+        "limits set",
+      );
       limited.resizeTo(10, 500);
-      assert(limited.clientWidth === 80 && limited.clientHeight === 300, "clamped");
+      assert(
+        limited.clientWidth === 80 && limited.clientHeight === 300,
+        "clamped",
+      );
       limited.resizeBy(1000, -1000);
-      assert(limited.clientWidth === 400 && limited.clientHeight === 40, "clamped by");
+      assert(
+        limited.clientWidth === 400 && limited.clientHeight === 40,
+        "clamped by",
+      );
       limited.show();
       assert(limited.visible === true, "shown");
     } finally {
@@ -917,9 +1014,15 @@ Yuzuko.test("window geometry follows the frame and the client", () => {
     }
     const wide = new Yuzuko.Window({ width: 100, height: 80, minWidth: 60 });
     try {
-      assert(wide.minWidth === 60 && wide.minHeight === undefined, "one minimum");
+      assert(
+        wide.minWidth === 60 && wide.minHeight === undefined,
+        "one minimum",
+      );
       wide.resizeTo(10, 10);
-      assert(wide.clientWidth === 60 && wide.clientHeight === 10, "width floor");
+      assert(
+        wide.clientWidth === 60 && wide.clientHeight === 10,
+        "width floor",
+      );
     } finally {
       wide.close();
     }
@@ -938,7 +1041,8 @@ Yuzuko.test("window geometry follows the frame and the client", () => {
   try {
     window.moveTo(1, 1);
   } catch (error) {
-    closed = error instanceof DOMException && error.name === "InvalidStateError";
+    closed = error instanceof DOMException
+      && error.name === "InvalidStateError";
   }
   assert(closed, "closed move");
   assert(window.screenX === 0 && window.outerY === 0, "closed origin");
@@ -999,9 +1103,11 @@ function record(window: Yuzuko.Window, into: Event[]): void {
 function describe(events: readonly Event[]): string {
   const lines: string[] = [];
   for (const event of events) {
-    if (event.type.startsWith("pointer") || event.type.startsWith("mouse") ||
-      event.type === "click" || event.type === "dblclick" ||
-      event.type === "auxclick" || event.type === "contextmenu") {
+    if (
+      event.type.startsWith("pointer") || event.type.startsWith("mouse")
+      || event.type === "click" || event.type === "dblclick"
+      || event.type === "auxclick" || event.type === "contextmenu"
+    ) {
       // @ts-expect-error Pointer and mouse events are PointerEvents.
       const point: PointerEvent = event;
       lines.push([
@@ -1024,7 +1130,9 @@ function describe(events: readonly Event[]): string {
     } else if (event.type === "beforeinput") {
       // @ts-expect-error beforeinput is an InputEvent.
       const input: InputEvent = event;
-      lines.push([input.type, input.inputType, input.data, input.isComposing].join(":"));
+      lines.push(
+        [input.type, input.inputType, input.data, input.isComposing].join(":"),
+      );
     } else {
       lines.push(event.type);
     }
@@ -1058,5 +1166,8 @@ Yuzuko.test("closing a window releases its media query registrations", () => {
   const list = window.matchMedia("screen");
   list.addEventListener("change", () => {});
   window.close();
-  assert(Yuzuko.__test.mediaListCount(window) === 0, "closed window retained a list");
+  assert(
+    Yuzuko.__test.mediaListCount(window) === 0,
+    "closed window retained a list",
+  );
 });

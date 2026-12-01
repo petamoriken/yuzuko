@@ -32,7 +32,10 @@ type SignalMessage = { ready?: boolean; hit?: boolean; error?: string };
 
 Yuzuko.test("SIGINT and SIGTERM listeners run and the process stays alive", async () => {
   assert(typeof addSignalListener === "undefined", "global addSignalListener");
-  assert(typeof removeSignalListener === "undefined", "global removeSignalListener");
+  assert(
+    typeof removeSignalListener === "undefined",
+    "global removeSignalListener",
+  );
   assert(typeof raiseSignal === "undefined", "global raiseSignal");
   assert(Yuzuko.addSignalListener.length === 2, "add length");
   assert(Yuzuko.removeSignalListener.length === 2, "remove length");
@@ -153,9 +156,11 @@ Yuzuko.test("SIGINT and SIGTERM listeners run and the process stays alive", asyn
 
 Yuzuko.test("a bad signal does not terminate the process", () => {
   // @ts-expect-error Callers pass the wrong arity and argument types.
-  const add: (signal?: unknown, listener?: unknown) => void = Yuzuko.addSignalListener;
+  const add: (signal?: unknown, listener?: unknown) => void =
+    Yuzuko.addSignalListener;
   // @ts-expect-error Callers pass the wrong arity and argument types.
-  const remove: (signal?: unknown, listener?: unknown) => void = Yuzuko.removeSignalListener;
+  const remove: (signal?: unknown, listener?: unknown) => void =
+    Yuzuko.removeSignalListener;
   // @ts-expect-error Callers pass the wrong arity and argument types.
   const raise: (signal?: unknown) => void = Yuzuko.raiseSignal;
 

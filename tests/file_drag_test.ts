@@ -63,7 +63,10 @@ type DragRecord = {
   phase: number;
 };
 
-function watchDrag(window: Yuzuko.Window, names: readonly DragName[]): DragRecord[] {
+function watchDrag(
+  window: Yuzuko.Window,
+  names: readonly DragName[],
+): DragRecord[] {
   const seen: DragRecord[] = [];
   const surface = window.surface;
   const take = (where: "surface" | "window") => (event: DragEvent) => {
@@ -81,7 +84,11 @@ function watchDrag(window: Yuzuko.Window, names: readonly DragName[]): DragRecor
   return seen;
 }
 
-function expectHostDrag(event: DragEvent, surface: Yuzuko.WindowSurface, cancelable: boolean) {
+function expectHostDrag(
+  event: DragEvent,
+  surface: Yuzuko.WindowSurface,
+  cancelable: boolean,
+) {
   assert(event.target === surface, `${event.type} target`);
   assert(event.bubbles === true, `${event.type} bubbles`);
   assert(event.cancelable === cancelable, `${event.type} cancelable`);
@@ -95,15 +102,24 @@ function expectHostDrag(event: DragEvent, surface: Yuzuko.WindowSurface, cancela
   assert(event.view === null, `${event.type} view`);
   assert(event.relatedTarget === null, `${event.type} related`);
   assert(event.detail === 0, `${event.type} detail`);
-  assert(event.ctrlKey === false && event.altKey === false, `${event.type} modifiers`);
-  assert(event.shiftKey === false && event.metaKey === false, `${event.type} more modifiers`);
+  assert(
+    event.ctrlKey === false && event.altKey === false,
+    `${event.type} modifiers`,
+  );
+  assert(
+    event.shiftKey === false && event.metaKey === false,
+    `${event.type} more modifiers`,
+  );
 }
 
 function expectProtected(transfer: DataTransfer, count: number) {
   assert(transfer.effectAllowed === "all", transfer.effectAllowed);
   assert(transfer.dropEffect === "none", transfer.dropEffect);
   assert(Object.isFrozen(transfer.types), "frozen types");
-  assert(transfer.types.join(",") === (count === 0 ? "" : "Files"), transfer.types.join(","));
+  assert(
+    transfer.types.join(",") === (count === 0 ? "" : "Files"),
+    transfer.types.join(","),
+  );
   assert(transfer.items.length === count, `items ${transfer.items.length}`);
   assert(transfer.files.length === 0, "protected files");
   const files = transfer.files;
@@ -114,12 +130,18 @@ function expectProtected(transfer: DataTransfer, count: number) {
   assert([...transfer.items].length === count, "item iterator");
   transfer.setData("text/plain", "nope");
   assert(transfer.getData("text/plain") === "", "protected setData");
-  assert(transfer.types.join(",") === (count === 0 ? "" : "Files"), "types unchanged");
+  assert(
+    transfer.types.join(",") === (count === 0 ? "" : "Files"),
+    "types unchanged",
+  );
   const added = transfer.items.add(new File(["z"], "z.txt"));
   assert(added === null, "protected add");
   // @ts-expect-error add requires data.
   const missing = thrown(() => transfer.items.add());
-  assert(errorMessage(missing) === "DataTransferItemList.add requires data", errorMessage(missing));
+  assert(
+    errorMessage(missing) === "DataTransferItemList.add requires data",
+    errorMessage(missing),
+  );
   transfer.effectAllowed = "copy";
   assert(
     read<DataTransfer["effectAllowed"]>(transfer.effectAllowed) === "all",
@@ -145,8 +167,14 @@ Yuzuko.test("a file cancel with no hover has an empty dragleave", () => {
     const surface = seen[0];
     const bubbled = seen[1];
     assert(surface !== undefined && bubbled !== undefined, "records");
-    assert(surface.where === "surface" && surface.type === "dragleave", surface.type);
-    assert(bubbled.where === "window" && bubbled.event === surface.event, "same event");
+    assert(
+      surface.where === "surface" && surface.type === "dragleave",
+      surface.type,
+    );
+    assert(
+      bubbled.where === "window" && bubbled.event === surface.event,
+      "same event",
+    );
     expectHostDrag(surface.event, window.surface, false);
     const transfer = surface.event.dataTransfer;
     assert(transfer instanceof DataTransfer, "dataTransfer");
@@ -163,7 +191,12 @@ Yuzuko.test("a file hover dispatches protected drag events on the surface", asyn
   const absolute = Yuzuko.build.os === "windows"
     ? "C:\\yuzuko-drag\\a.txt"
     : "/yuzuko-drag/a.txt";
-  const seen = watchDrag(window, ["dragenter", "dragover", "dragleave", "drop"]);
+  const seen = watchDrag(window, [
+    "dragenter",
+    "dragover",
+    "dragleave",
+    "drop",
+  ]);
   let custom = 0;
   const onCustom = () => {
     custom += 1;
@@ -193,17 +226,36 @@ Yuzuko.test("a file hover dispatches protected drag events on the surface", asyn
         && overWindow !== undefined,
       "records",
     );
-    assert(enterSurface.where === "surface" && enterSurface.type === "dragenter", "enter surface");
-    assert(enterWindow.where === "window" && enterWindow.event === enterSurface.event, "enter window");
-    assert(enterSurface.phase === 2, `enter target phase ${enterSurface.phase}`);
+    assert(
+      enterSurface.where === "surface" && enterSurface.type === "dragenter",
+      "enter surface",
+    );
+    assert(
+      enterWindow.where === "window"
+        && enterWindow.event === enterSurface.event,
+      "enter window",
+    );
+    assert(
+      enterSurface.phase === 2,
+      `enter target phase ${enterSurface.phase}`,
+    );
     assert(enterWindow.phase === 3, `enter bubble phase ${enterWindow.phase}`);
-    assert(overSurface.where === "surface" && overSurface.type === "dragover", "over surface");
-    assert(overWindow.where === "window" && overWindow.event === overSurface.event, "over window");
+    assert(
+      overSurface.where === "surface" && overSurface.type === "dragover",
+      "over surface",
+    );
+    assert(
+      overWindow.where === "window" && overWindow.event === overSurface.event,
+      "over window",
+    );
     expectHostDrag(enterSurface.event, surface, true);
     expectHostDrag(overSurface.event, surface, true);
     const enter = enterSurface.event.dataTransfer;
     const over = overSurface.event.dataTransfer;
-    assert(enter instanceof DataTransfer && over instanceof DataTransfer, "transfers");
+    assert(
+      enter instanceof DataTransfer && over instanceof DataTransfer,
+      "transfers",
+    );
     assert(enter !== over, "separate stores");
     expectProtected(enter, 2);
     expectProtected(over, 2);
@@ -211,7 +263,10 @@ Yuzuko.test("a file hover dispatches protected drag events on the surface", asyn
     const second = enter.items[1];
     assert(first !== undefined && second !== undefined, "two items");
     assert(first.kind === "file" && second.kind === "file", first.kind);
-    assert(first.type === "text/plain" && second.type === "text/plain", first.type);
+    assert(
+      first.type === "text/plain" && second.type === "text/plain",
+      first.type,
+    );
     assert(first.getAsFile() === null, "protected file");
     let called = false;
     first.getAsString(() => {
@@ -249,7 +304,10 @@ Yuzuko.test("leaving a file hover dispatches dragleave", () => {
     const leaveSurface = seen[4];
     const leaveWindow = seen[5];
     assert(leaveSurface !== undefined && leaveWindow !== undefined, "leave");
-    assert(leaveSurface.where === "surface" && leaveSurface.type === "dragleave", leaveSurface.type);
+    assert(
+      leaveSurface.where === "surface" && leaveSurface.type === "dragleave",
+      leaveSurface.type,
+    );
     assert(leaveWindow.event === leaveSurface.event, "same leave");
     expectHostDrag(leaveSurface.event, window.surface, false);
     const transfer = leaveSurface.event.dataTransfer;
@@ -288,8 +346,15 @@ Yuzuko.test("a file drop exposes the files without a read grant", async () => {
       assert(seen.length === 2, `drop count ${seen.length}`);
       const surfaceDrop = seen[0];
       const windowDrop = seen[1];
-      assert(surfaceDrop !== undefined && windowDrop !== undefined, "drop records");
-      assert(surfaceDrop.where === "surface" && windowDrop.event === surfaceDrop.event, "drop path");
+      assert(
+        surfaceDrop !== undefined && windowDrop !== undefined,
+        "drop records",
+      );
+      assert(
+        surfaceDrop.where === "surface"
+          && windowDrop.event === surfaceDrop.event,
+        "drop path",
+      );
       assert(surfaceDrop.event.defaultPrevented === true, "preventDefault");
       expectHostDrag(surfaceDrop.event, window.surface, true);
       const transfer = surfaceDrop.event.dataTransfer;
@@ -306,7 +371,10 @@ Yuzuko.test("a file drop exposes the files without a read grant", async () => {
       const kept = transfer.types;
       transfer.setData("text/plain", "nope");
       assert(transfer.types === kept, "read-only setData");
-      assert(transfer.items.add(new File(["z"], "z.txt")) === null, "read-only add");
+      assert(
+        transfer.items.add(new File(["z"], "z.txt")) === null,
+        "read-only add",
+      );
       const file = transfer.files[0];
       const item = transfer.items[0];
       assert(file !== undefined && item !== undefined, "first file");
@@ -332,7 +400,10 @@ Yuzuko.test("a file drop exposes the files without a read grant", async () => {
       const hostRead = thrown(() => {
         Yuzuko.readTextFileSync(note);
       });
-      assert(hostRead instanceof Error && !(hostRead instanceof DOMException), "host read");
+      assert(
+        hostRead instanceof Error && !(hostRead instanceof DOMException),
+        "host read",
+      );
       assert(errorName(hostRead) === "NotCapable", errorName(hostRead));
       Yuzuko.permissions.revokeSync({ name: "read", path: note });
       assert(await file.text() === "hello", "revoke leaves the file readable");
@@ -359,23 +430,39 @@ Yuzuko.test("DataTransfer items and files follow the drag data store", async () 
   assert(transfer.items !== other.items, "distinct items");
   assert(transfer.files !== transfer.files, "fresh files");
   assert(DataTransferItemList.prototype.add.length === 1, "add length");
-  assert(DataTransferItem.prototype.getAsString.length === 1, "getAsString length");
+  assert(
+    DataTransferItem.prototype.getAsString.length === 1,
+    "getAsString length",
+  );
 
   const illegal = thrown(() => {
     new FileList();
   });
   assert(illegal instanceof TypeError, "FileList");
-  assert(errorMessage(illegal) === "Illegal constructor", errorMessage(illegal));
-  assert(throwsTypeError(() => {
-    new DataTransferItem();
-  }), "DataTransferItem");
-  assert(throwsTypeError(() => {
-    new DataTransferItemList();
-  }), "DataTransferItemList");
-  assert(!("setDragImage" in transfer), "setDragImage");
-  assert(!("webkitGetAsEntry" in DataTransferItem.prototype), "webkitGetAsEntry");
   assert(
-    transfer.items[Symbol.iterator] === DataTransferItemList.prototype[Symbol.iterator],
+    errorMessage(illegal) === "Illegal constructor",
+    errorMessage(illegal),
+  );
+  assert(
+    throwsTypeError(() => {
+      new DataTransferItem();
+    }),
+    "DataTransferItem",
+  );
+  assert(
+    throwsTypeError(() => {
+      new DataTransferItemList();
+    }),
+    "DataTransferItemList",
+  );
+  assert(!("setDragImage" in transfer), "setDragImage");
+  assert(
+    !("webkitGetAsEntry" in DataTransferItem.prototype),
+    "webkitGetAsEntry",
+  );
+  assert(
+    transfer.items[Symbol.iterator]
+      === DataTransferItemList.prototype[Symbol.iterator],
     "iterator",
   );
   const iteratorDescriptor = Object.getOwnPropertyDescriptor(
@@ -390,7 +477,10 @@ Yuzuko.test("DataTransfer items and files follow the drag data store", async () 
   const illegalItems = thrown(() => {
     DataTransferItemList.prototype[Symbol.iterator].call({});
   });
-  assert(errorMessage(illegalItems) === "illegal invocation", errorMessage(illegalItems));
+  assert(
+    errorMessage(illegalItems) === "illegal invocation",
+    errorMessage(illegalItems),
+  );
 
   const file = new File(["abc"], "test.txt", { type: "text/plain" });
   const added = transfer.items.add(file);
@@ -398,7 +488,10 @@ Yuzuko.test("DataTransfer items and files follow the drag data store", async () 
   assert(added.type === "text/plain", added.type);
   assert(transfer.types.join(",") === "Files", transfer.types.join(","));
   transfer.setData("text/plain", "hi");
-  assert(transfer.types.join(",") === "text/plain,Files", transfer.types.join(","));
+  assert(
+    transfer.types.join(",") === "text/plain,Files",
+    transfer.types.join(","),
+  );
   assert(transfer.files[0] === file, "stored file");
   const beforeRemove = transfer.types;
   transfer.items.remove(0);
@@ -410,7 +503,10 @@ Yuzuko.test("DataTransfer items and files follow the drag data store", async () 
   const duplicateFile = transfer.items.add(file);
   assert(duplicateFile !== null, "duplicate file");
   assert(read<number>(transfer.files.length) === 2, "two files");
-  assert(transfer.files[0] === file && transfer.files[1] === file, "same object");
+  assert(
+    transfer.files[0] === file && transfer.files[1] === file,
+    "same object",
+  );
   const spread = [...transfer.files];
   assert(spread.length === 2 && spread[0] === file, "file iterator");
   const itemSpread = [...transfer.items];
@@ -435,7 +531,10 @@ Yuzuko.test("DataTransfer items and files follow the drag data store", async () 
   transfer.clearData("text/plain");
   assert(transfer.types === stable, "clear of nothing");
   const addedString = transfer.items.add("again", "text/plain");
-  assert(addedString !== null && addedString.kind === "string", addedString?.kind ?? "");
+  assert(
+    addedString !== null && addedString.kind === "string",
+    addedString?.kind ?? "",
+  );
   assert(transfer.types !== stable, "string add allocates");
   const kept = transfer.types;
   const duplicate = thrown(() => {
@@ -443,29 +542,44 @@ Yuzuko.test("DataTransfer items and files follow the drag data store", async () 
   });
   assert(duplicate instanceof DOMException, "duplicate class");
   assert(errorName(duplicate) === "NotSupportedError", errorName(duplicate));
-  assert(errorMessage(duplicate) === "The type is already present", errorMessage(duplicate));
+  assert(
+    errorMessage(duplicate) === "The type is already present",
+    errorMessage(duplicate),
+  );
   assert(transfer.types === kept, "failed add keeps types");
   const emptyType = thrown(() => {
     transfer.items.add("", "");
   });
   assert(emptyType instanceof DOMException, "empty class");
   assert(errorName(emptyType) === "SyntaxError", errorName(emptyType));
-  assert(errorMessage(emptyType) === "The type is empty", errorMessage(emptyType));
+  assert(
+    errorMessage(emptyType) === "The type is empty",
+    errorMessage(emptyType),
+  );
   assert(transfer.types === kept, "empty type keeps types");
   const noData = thrown(() => {
     // @ts-expect-error add requires data.
     transfer.items.add();
   });
   assert(noData instanceof TypeError, "missing data");
-  assert(errorMessage(noData) === "DataTransferItemList.add requires data", errorMessage(noData));
+  assert(
+    errorMessage(noData) === "DataTransferItemList.add requires data",
+    errorMessage(noData),
+  );
   const noType = thrown(() => {
     // @ts-expect-error a string requires a type.
     transfer.items.add("x");
   });
-  assert(errorMessage(noType) === "DataTransferItemList.add requires a type", errorMessage(noType));
+  assert(
+    errorMessage(noType) === "DataTransferItemList.add requires a type",
+    errorMessage(noType),
+  );
 
   const stringItem = transfer.items[transfer.items.length - 1];
-  assert(stringItem !== undefined && stringItem.kind === "string", stringItem?.kind ?? "");
+  assert(
+    stringItem !== undefined && stringItem.kind === "string",
+    stringItem?.kind ?? "",
+  );
   assert(stringItem.type === "text/plain", stringItem.type);
   let called = false;
   stringItem.getAsString(null);
@@ -478,11 +592,15 @@ Yuzuko.test("DataTransfer items and files follow the drag data store", async () 
   });
   assert(badCallback instanceof TypeError, "callback type");
   assert(
-    errorMessage(badCallback) === "DataTransferItem.getAsString requires a function",
+    errorMessage(badCallback)
+      === "DataTransferItem.getAsString requires a function",
     errorMessage(badCallback),
   );
   const text = await new Promise<string>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("getAsString timed out")), 1000);
+    const timer = setTimeout(
+      () => reject(new Error("getAsString timed out")),
+      1000,
+    );
     stringItem.getAsString((data) => {
       clearTimeout(timer);
       resolve(data);
@@ -521,13 +639,19 @@ Yuzuko.test("DataTransfer items and files follow the drag data store", async () 
   });
   assert(removedCalled === false, "removed callback");
 
-  assert(throwsTypeError(() => {
-    // @ts-expect-error An index cannot be assigned.
-    transfer.items[0] = null;
-  }), "assign");
-  assert(throwsTypeError(() => {
-    delete transfer.items[0];
-  }), "delete");
+  assert(
+    throwsTypeError(() => {
+      // @ts-expect-error An index cannot be assigned.
+      transfer.items[0] = null;
+    }),
+    "assign",
+  );
+  assert(
+    throwsTypeError(() => {
+      delete transfer.items[0];
+    }),
+    "delete",
+  );
   assert(transfer.items[5] === undefined, "item past the end");
   assert(transfer.files.item(5) === null, "file item past the end");
   assert(transfer.files[5] === undefined, "file index past the end");
@@ -545,7 +669,7 @@ Yuzuko.test("DataTransfer lists iterate with the built-in array iterator", () =>
   transfer.items.add(new File(["a"], "a.txt"));
   const proto = Array.prototype as unknown as Record<symbol, unknown>;
   const original = proto[Symbol.iterator];
-  proto[Symbol.iterator] = function* () {};
+  proto[Symbol.iterator] = function*() {};
   let items = 0;
   let files = 0;
   try {

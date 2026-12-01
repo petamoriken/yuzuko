@@ -38,8 +38,8 @@ Yuzuko.test("gamepads connect, update, and disconnect on globalThis", () => {
   assert(typeof navigator.getGamepads === "function", "getGamepads");
   assert(navigator instanceof Navigator, "instanceof Navigator");
   assert(
-    typeof navigator.userAgent === "string" &&
-      navigator.userAgent.startsWith("Yuzuko/"),
+    typeof navigator.userAgent === "string"
+      && navigator.userAgent.startsWith("Yuzuko/"),
     "userAgent",
   );
   disconnectAll();
@@ -64,7 +64,9 @@ Yuzuko.test("gamepads connect, update, and disconnect on globalThis", () => {
     const disconnect: GamepadEvent = event;
     const gamepad = disconnect.gamepad;
     disconnected.push(
-      `${gamepad.index}:${gamepad.connected}:${navigator.getGamepads()[gamepad.index] === gamepad}`,
+      `${gamepad.index}:${gamepad.connected}:${
+        navigator.getGamepads()[gamepad.index] === gamepad
+      }`,
     );
   };
   self.addEventListener("gamepaddisconnected", onDisconnect);
@@ -180,7 +182,7 @@ Yuzuko.test("dual-rumble completes, preempts, and resets", async () => {
 
     assert(
       (await rejectionName(() =>
-        actuator.playEffect("dual-rumble", { strongMagnitude: 2 }),
+        actuator.playEffect("dual-rumble", { strongMagnitude: 2 })
       )) === "TypeError",
       "magnitude",
     );
@@ -193,13 +195,13 @@ Yuzuko.test("dual-rumble completes, preempts, and resets", async () => {
     );
     assert(
       (await rejectionName(() =>
-        actuator.playEffect("trigger-rumble", { leftTrigger: 2 }),
+        actuator.playEffect("trigger-rumble", { leftTrigger: 2 })
       )) === "TypeError",
       "trigger magnitude",
     );
     assert(
-      (await rejectionName(() => actuator.playEffect("trigger-rumble"))) ===
-        "NotSupportedError",
+      (await rejectionName(() => actuator.playEffect("trigger-rumble")))
+        === "NotSupportedError",
       "trigger",
     );
     assert(!("pulse" in actuator), "pulse");
@@ -211,7 +213,7 @@ Yuzuko.test("dual-rumble completes, preempts, and resets", async () => {
     });
     assert(
       (await rejectionName(() =>
-        actuator.playEffect("dual-rumble", { weakMagnitude: 1.2 }),
+        actuator.playEffect("dual-rumble", { weakMagnitude: 1.2 })
       )) === "TypeError",
       "invalid parameters do not preempt",
     );
@@ -267,8 +269,8 @@ Yuzuko.test("dual-rumble completes, preempts, and resets", async () => {
     Yuzuko.__test.gamepad({ type: "disconnect", index: pad.index });
     assert((await hanging) === "preempted", "disconnect preempts");
     assert(
-      (await rejectionName(() => actuator.playEffect("dual-rumble"))) ===
-        "InvalidStateError",
+      (await rejectionName(() => actuator.playEffect("dual-rumble")))
+        === "InvalidStateError",
       "disconnected",
     );
   } finally {

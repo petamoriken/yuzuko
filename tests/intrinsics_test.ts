@@ -25,22 +25,27 @@ function replacing<T>(name: string, value: unknown, body: () => T): T {
 Yuzuko.test("Response.json uses the built-in JSON.stringify", async () => {
   const response = replacing(
     "JSON",
-    { stringify: () => '"forged"' },
+    { stringify: () => "\"forged\"" },
     () => Response.json({ a: 1 }),
   );
-  assert((await response.text()) === '{"a":1}', "body");
+  assert((await response.text()) === "{\"a\":1}", "body");
 });
 
 Yuzuko.test("Request and pipeTo use the built-in AbortSignal", async () => {
   const controller = new AbortController();
-  const request = replacing("AbortSignal", undefined, () =>
-    new Request("https://example.test/", { signal: controller.signal }),
+  const request = replacing(
+    "AbortSignal",
+    undefined,
+    () => new Request("https://example.test/", { signal: controller.signal }),
   );
   assert(request.signal instanceof AbortSignal, "request signal");
-  const piped = replacing("AbortSignal", undefined, () =>
-    new ReadableStream().pipeTo(new WritableStream(), {
-      signal: controller.signal,
-    }),
+  const piped = replacing(
+    "AbortSignal",
+    undefined,
+    () =>
+      new ReadableStream().pipeTo(new WritableStream(), {
+        signal: controller.signal,
+      }),
   );
   controller.abort();
   let name = "";
@@ -61,8 +66,7 @@ Yuzuko.test("a WritableStream controller gets a real AbortSignal", async () => {
       start(controller) {
         signal = controller.signal;
       },
-    }),
-  );
+    }));
   assert(signal instanceof AbortSignal, "controller.signal");
 });
 

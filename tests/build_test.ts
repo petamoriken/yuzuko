@@ -57,8 +57,8 @@ Yuzuko.test("build reports the host triple", () => {
 
 Yuzuko.test("build is the same triple in a dedicated worker", async () => {
   const worker = new Worker(
-    "data:text/javascript," +
-      encodeURIComponent(
+    "data:text/javascript,"
+      + encodeURIComponent(
         [
           "const os = Yuzuko.build.os;",
           "Yuzuko.build.os = 'freebsd';",

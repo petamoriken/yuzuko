@@ -214,13 +214,13 @@ Yuzuko.test(
   async (t) => {
     assert(!("__setHostNavigator" in Yuzuko), "no host setter");
     assert(
-      typeof (Yuzuko as { setHostNavigator?: unknown }).setHostNavigator ===
-        "undefined",
+      typeof (Yuzuko as { setHostNavigator?: unknown }).setHostNavigator
+        === "undefined",
       "setter stays off Yuzuko",
     );
     assert(
-      typeof (Yuzuko as { stageHostNavigator?: unknown }).stageHostNavigator ===
-        "undefined",
+      typeof (Yuzuko as { stageHostNavigator?: unknown }).stageHostNavigator
+        === "undefined",
       "stage stays off Yuzuko",
     );
     const worker = new Worker(
@@ -232,18 +232,17 @@ Yuzuko.test(
       assert(ready.kind === "ready", "ready");
       assert(ready.language === navigator.language, "worker language");
       assert(
-        JSON.stringify(ready.languages) ===
-          JSON.stringify(navigator.languages),
+        JSON.stringify(ready.languages)
+          === JSON.stringify(navigator.languages),
         "worker languages",
       );
       assert(ready.onLine === navigator.onLine, "worker onLine");
       assert(ready.postMessageLength === 1, "worker postMessage length");
       assert(ready.setter === "undefined", "worker has no setter");
 
-      const next =
-        navigator.languages[0] === "zu-ZZ"
-          ? ["en-US"]
-          : ["zu-ZZ", "en-US"];
+      const next = navigator.languages[0] === "zu-ZZ"
+        ? ["en-US"]
+        : ["zu-ZZ", "en-US"];
       const pending = once("languagechange");
       const workerPending = inbox.take();
       setHostNavigator(t, { languages: next });
@@ -335,8 +334,8 @@ Yuzuko.test(
   "a parked realm samples a staged navigator change",
   async (t) => {
     assert(
-      typeof (Yuzuko as { stageHostNavigator?: unknown }).stageHostNavigator ===
-        "undefined",
+      typeof (Yuzuko as { stageHostNavigator?: unknown }).stageHostNavigator
+        === "undefined",
       "stage stays off Yuzuko",
     );
     const worker = new Worker(
@@ -346,8 +345,9 @@ Yuzuko.test(
     try {
       const ready = await withTimeout(inbox.take(), "worker ready timed out");
       assert(ready.kind === "ready", "ready");
-      const next =
-        navigator.languages[0] === "zu-ZZ" ? ["en-US"] : ["zu-ZZ", "en-US"];
+      const next = navigator.languages[0] === "zu-ZZ"
+        ? ["en-US"]
+        : ["zu-ZZ", "en-US"];
       let saw = false;
       const mark = () => {
         saw = true;

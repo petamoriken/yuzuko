@@ -40,14 +40,13 @@ win.requestAnimationFrame(function frame() {
   const cy = height / 2 - 24;
   const radius = Math.min(width, height) * 0.34;
   const date = new Date();
-  const second =
-    (date.getSeconds() / 60) * Math.PI * 2 - Math.PI / 2;
+  const second = (date.getSeconds() / 60) * Math.PI * 2 - Math.PI / 2;
   const minute =
-    ((date.getMinutes() + date.getSeconds() / 60) / 60) * Math.PI * 2 -
-    Math.PI / 2;
+    ((date.getMinutes() + date.getSeconds() / 60) / 60) * Math.PI * 2
+    - Math.PI / 2;
   const hour =
-    (((date.getHours() % 12) + date.getMinutes() / 60) / 12) * Math.PI * 2 -
-    Math.PI / 2;
+    (((date.getHours() % 12) + date.getMinutes() / 60) / 12) * Math.PI * 2
+    - Math.PI / 2;
 
   ctx.reset();
   ctx.setTransform(win.devicePixelRatio, 0, 0, win.devicePixelRatio, 0, 0);

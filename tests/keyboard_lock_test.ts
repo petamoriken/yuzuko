@@ -94,13 +94,17 @@ Yuzuko.test("keyboard.lock reserves codes for the focused window", async () => {
       (await navigator.keyboard.lock(new Set(["KeyA"]))) === undefined,
       "set",
     );
-    const described = [{ toString() { return "Escape"; } }];
+    const described = [{
+      toString() {
+        return "Escape";
+      },
+    }];
     // @ts-expect-error The host reads each code with ToString.
     const describedLock = await navigator.keyboard.lock(described);
     assert(describedLock === undefined, "toString");
 
     const invalid = await rejection(() =>
-      navigator.keyboard.lock(["KeyW", "Nope"]),
+      navigator.keyboard.lock(["KeyW", "Nope"])
     );
     assert(invalid.name === "InvalidAccessError", invalid.name);
     assert(invalid.message === BAD_CODE, invalid.message);
@@ -125,9 +129,7 @@ Yuzuko.test("keyboard.lock reserves codes for the focused window", async () => {
     assert(endless.name === "TypeError", endless.name);
     assert(endless.message === TOO_LONG, endless.message);
 
-    const letters = await rejection(() =>
-      navigator.keyboard.lock("KeyW"),
-    );
+    const letters = await rejection(() => navigator.keyboard.lock("KeyW"));
     assert(letters.name === "InvalidAccessError", letters.name);
     assert(letters.message === BAD_CODE, letters.message);
 

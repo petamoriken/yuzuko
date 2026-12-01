@@ -19,7 +19,10 @@ function rowBytes(data: Uint8ClampedArray, index: number): Uint8ClampedArray {
   return data.subarray(index * stride, (index + 1) * stride);
 }
 
-function samePixels(actual: Uint8ClampedArray, expected: Uint8ClampedArray): boolean {
+function samePixels(
+  actual: Uint8ClampedArray,
+  expected: Uint8ClampedArray,
+): boolean {
   if (actual.length !== expected.length) {
     return false;
   }
@@ -42,16 +45,20 @@ function assertSame(
   );
   for (let index = 0; index < actual.length; index += 4) {
     if (
-      actual[index] !== expected[index] ||
-      actual[index + 1] !== expected[index + 1] ||
-      actual[index + 2] !== expected[index + 2] ||
-      actual[index + 3] !== expected[index + 3]
+      actual[index] !== expected[index]
+      || actual[index + 1] !== expected[index + 1]
+      || actual[index + 2] !== expected[index + 2]
+      || actual[index + 3] !== expected[index + 3]
     ) {
       const pixel = index / 4;
       const x = pixel % WIDTH;
       const y = Math.floor(pixel / WIDTH);
       throw new Error(
-        `${label} at ${x},${y}: ${actual[index]},${actual[index + 1]},${actual[index + 2]},${actual[index + 3]} vs ${expected[index]},${expected[index + 1]},${expected[index + 2]},${expected[index + 3]}`,
+        `${label} at ${x},${y}: ${actual[index]},${actual[index + 1]},${
+          actual[index + 2]
+        },${actual[index + 3]} vs ${expected[index]},${expected[index + 1]},${
+          expected[index + 2]
+        },${expected[index + 3]}`,
       );
     }
   }
@@ -60,10 +67,10 @@ function assertSame(
 function assertInk(data: Uint8ClampedArray, label: string): void {
   for (let index = 0; index < data.length; index += 4) {
     if (
-      data[index] !== 255 ||
-      data[index + 1] !== 255 ||
-      data[index + 2] !== 255 ||
-      data[index + 3] !== 255
+      data[index] !== 255
+      || data[index + 1] !== 255
+      || data[index + 2] !== 255
+      || data[index + 3] !== 255
     ) {
       return;
     }
@@ -73,7 +80,9 @@ function assertInk(data: Uint8ClampedArray, label: string): void {
 
 async function loadSubset(): Promise<void> {
   const bytes = await (
-    await fetch(new URL("./fonts/NotoSansCJKsc-Regular-subset.otf", import.meta.url))
+    await fetch(
+      new URL("./fonts/NotoSansCJKsc-Regular-subset.otf", import.meta.url),
+    )
   ).arrayBuffer();
   const face = new FontFace("NotoSansCJKsc", bytes);
   const loaded = await face.load();
@@ -106,7 +115,10 @@ async function goldenPixels(): Promise<Uint8ClampedArray> {
     await fetch(new URL("./fixtures/canvas/noto-cjk-lang.png", import.meta.url))
   ).blob();
   const bitmap = await createImageBitmap(blob);
-  assert(bitmap.width === WIDTH && bitmap.height === ROW * LANGS.length, "golden size");
+  assert(
+    bitmap.width === WIDTH && bitmap.height === ROW * LANGS.length,
+    "golden size",
+  );
   const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
   const context = canvas.getContext("2d");
   assert(context, "golden 2d");
@@ -130,8 +142,17 @@ Yuzuko.test("OffscreenCanvas lang selects Noto Sans CJK locl glyphs", async () =
   }
   assertSame(rowBytes(drawn, 0), rowBytes(drawn, 1), "zh and zh-Hans");
   assertSame(rowBytes(drawn, 2), rowBytes(drawn, 3), "zh-Hant and zh-TW");
-  assert(!samePixels(rowBytes(drawn, 0), rowBytes(drawn, 2)), "zh matches zh-Hant");
-  assert(!samePixels(rowBytes(drawn, 0), rowBytes(drawn, 4)), "zh matches zh-HK");
-  assert(!samePixels(rowBytes(drawn, 2), rowBytes(drawn, 4)), "zh-Hant matches zh-HK");
+  assert(
+    !samePixels(rowBytes(drawn, 0), rowBytes(drawn, 2)),
+    "zh matches zh-Hant",
+  );
+  assert(
+    !samePixels(rowBytes(drawn, 0), rowBytes(drawn, 4)),
+    "zh matches zh-HK",
+  );
+  assert(
+    !samePixels(rowBytes(drawn, 2), rowBytes(drawn, 4)),
+    "zh-Hant matches zh-HK",
+  );
   assertSame(drawn, await goldenPixels(), "noto-cjk-lang.png");
 });

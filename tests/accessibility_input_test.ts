@@ -126,7 +126,7 @@ Yuzuko.test("assistive actions bubble through the authored tree", () => {
     assert(os === false, "no window focus or blur");
 
     const handlerOrder: string[] = [];
-    child.onaccessibleclick = function (event) {
+    child.onaccessibleclick = function(event) {
       assert(this === child, "handler this");
       handlerOrder.push("child");
       event.stopPropagation();
@@ -156,7 +156,7 @@ Yuzuko.test("assistive actions bubble through the authored tree", () => {
     root.onaccessibleclick = null;
 
     let handlerDetail: unknown = "unset";
-    child.onaccessiblesetvalue = function (event) {
+    child.onaccessiblesetvalue = function(event) {
       assert(this === child, "setvalue this");
       handlerDetail = event.detail;
     };

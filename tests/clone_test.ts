@@ -163,7 +163,9 @@ Yuzuko.test("structuredClone copies ImageData and transfers its buffer", () => {
   if (copy.width !== 2 || copy.height !== 1 || copy.colorSpace !== "srgb") {
     throw new Error("image meta");
   }
-  if (copy.pixelFormat !== "rgba-unorm8" || copy.data.buffer === image.data.buffer) {
+  if (
+    copy.pixelFormat !== "rgba-unorm8" || copy.data.buffer === image.data.buffer
+  ) {
     throw new Error("image buffer");
   }
   if (copy.data[0] !== 1 || copy.data[7] !== 8 || image.data[0] !== 1) {
@@ -178,10 +180,12 @@ Yuzuko.test("structuredClone copies ImageData and transfers its buffer", () => {
     throw new Error("shared pixel");
   }
 
-  if (cloneError(() => {
-    // @ts-expect-error ImageData is not transferable.
-    structuredClone(image, { transfer: [image] });
-  }) !== "DataCloneError") {
+  if (
+    cloneError(() => {
+      // @ts-expect-error ImageData is not transferable.
+      structuredClone(image, { transfer: [image] });
+    }) !== "DataCloneError"
+  ) {
     throw new Error("image transfer");
   }
   if (image.data[0] !== 1 || image.data.buffer.byteLength === 0) {
@@ -195,7 +199,10 @@ Yuzuko.test("structuredClone copies ImageData and transfers its buffer", () => {
     pixelFormat: "rgba-float16",
   });
   const wideCopy = structuredClone(wide);
-  if (wideCopy.colorSpace !== "display-p3" || wideCopy.pixelFormat !== "rgba-float16") {
+  if (
+    wideCopy.colorSpace !== "display-p3"
+    || wideCopy.pixelFormat !== "rgba-float16"
+  ) {
     throw new Error("wide meta");
   }
   if (wideCopy.data.buffer === wide.data.buffer) {
@@ -218,7 +225,10 @@ Yuzuko.test("structuredClone copies ImageData and transfers its buffer", () => {
   if (moved.image.data.buffer !== moved.buffer) {
     throw new Error("shared transferred buffer");
   }
-  if (moved.image.width !== 2 || moved.image.data[0] !== 1 || moved.image.data[7] !== 8) {
+  if (
+    moved.image.width !== 2 || moved.image.data[0] !== 1
+    || moved.image.data[7] !== 8
+  ) {
     throw new Error("transferred pixels");
   }
 });
@@ -290,10 +300,12 @@ Yuzuko.test("structuredClone copies and transfers ImageBitmap", async () => {
     new ImageData(new Uint8ClampedArray([1, 2, 3, 4]), 1, 1),
   );
   if (
-    cloneError(() => structuredClone(
-      { bitmap: kept, bad: globalThis },
-      { transfer: [kept] },
-    )) !== "DataCloneError"
+    cloneError(() =>
+      structuredClone(
+        { bitmap: kept, bad: globalThis },
+        { transfer: [kept] },
+      )
+    ) !== "DataCloneError"
     || kept.width !== 1
   ) {
     throw new Error("failed bitmap transfer");
@@ -340,10 +352,12 @@ Yuzuko.test("structuredClone copies encoded chunks and rejects a transfer", () =
   ) {
     throw new Error("video chunk");
   }
-  if (cloneError(() => {
-    // @ts-expect-error An encoded video chunk is not transferable.
-    structuredClone(video, { transfer: [video] });
-  }) !== "DataCloneError") {
+  if (
+    cloneError(() => {
+      // @ts-expect-error An encoded video chunk is not transferable.
+      structuredClone(video, { transfer: [video] });
+    }) !== "DataCloneError"
+  ) {
     throw new Error("video chunk transfer");
   }
 });
@@ -359,8 +373,10 @@ Yuzuko.test("structuredClone transfers a port and a canvas", async () => {
     throw new Error("port message");
   }
   if (
-    cloneError(() => structuredClone(channel.port2, { transfer: [channel.port2] }))
-      !== "DataCloneError"
+    cloneError(() =>
+      structuredClone(channel.port2, { transfer: [channel.port2] })
+    )
+    !== "DataCloneError"
   ) {
     throw new Error("second port");
   }
@@ -376,7 +392,10 @@ Yuzuko.test("structuredClone transfers a port and a canvas", async () => {
   }
 
   const plain = new OffscreenCanvas(3, 3);
-  if (cloneError(() => structuredClone(plain)) !== "DataCloneError" || plain.width !== 3) {
+  if (
+    cloneError(() => structuredClone(plain)) !== "DataCloneError"
+    || plain.width !== 3
+  ) {
     throw new Error("canvas copy");
   }
   const canvas = new OffscreenCanvas(10, 10);
@@ -393,10 +412,12 @@ Yuzuko.test("structuredClone transfers a port and a canvas", async () => {
 
 Yuzuko.test("a transfer list rejects values that cannot move", async () => {
   const blob = new Blob(["ab"]);
-  if (cloneError(() => {
-    // @ts-expect-error A blob is not transferable.
-    structuredClone(blob, { transfer: [blob] });
-  }) !== "DataCloneError") {
+  if (
+    cloneError(() => {
+      // @ts-expect-error A blob is not transferable.
+      structuredClone(blob, { transfer: [blob] });
+    }) !== "DataCloneError"
+  ) {
     throw new Error("blob transfer");
   }
   if (await blob.text() !== "ab") {
@@ -404,10 +425,12 @@ Yuzuko.test("a transfer list rejects values that cannot move", async () => {
   }
 
   const view = new Uint8Array([4, 5]);
-  if (cloneError(() => {
-    // @ts-expect-error A view is not transferable.
-    structuredClone(view, { transfer: [view] });
-  }) !== "DataCloneError") {
+  if (
+    cloneError(() => {
+      // @ts-expect-error A view is not transferable.
+      structuredClone(view, { transfer: [view] });
+    }) !== "DataCloneError"
+  ) {
     throw new Error("view transfer");
   }
   if (view[0] !== 4) {
@@ -528,28 +551,32 @@ Yuzuko.test("a transfer list rejects values that cannot move", async () => {
   }
 
   const bytes = new Uint8Array([1, 2, 3]);
-  if (cloneError(() => {
-    new ReadableStream({
-      start(controller) {
-        // @ts-expect-error An owning controller rejects a view in the transfer list.
-        controller.enqueue(bytes, { transfer: [bytes] });
-      },
-      type: "owning",
-    });
-  }) !== "DataCloneError" || bytes[0] !== 1) {
+  if (
+    cloneError(() => {
+      new ReadableStream({
+        start(controller) {
+          // @ts-expect-error An owning controller rejects a view in the transfer list.
+          controller.enqueue(bytes, { transfer: [bytes] });
+        },
+        type: "owning",
+      });
+    }) !== "DataCloneError" || bytes[0] !== 1
+  ) {
     throw new Error("owning view");
   }
 
   const payload = new Blob(["x"]);
-  if (cloneError(() => {
-    new ReadableStream({
-      start(controller) {
-        // @ts-expect-error An owning controller rejects a blob in the transfer list.
-        controller.enqueue(payload, { transfer: [payload] });
-      },
-      type: "owning",
-    });
-  }) !== "DataCloneError" || await payload.text() !== "x") {
+  if (
+    cloneError(() => {
+      new ReadableStream({
+        start(controller) {
+          // @ts-expect-error An owning controller rejects a blob in the transfer list.
+          controller.enqueue(payload, { transfer: [payload] });
+        },
+        type: "owning",
+      });
+    }) !== "DataCloneError" || await payload.text() !== "x"
+  ) {
     throw new Error("owning blob");
   }
 });
@@ -558,7 +585,9 @@ Yuzuko.test("structuredClone moves an ArrayBuffer", () => {
   const bytes = new Uint8Array([1, 2, 3]);
   const copied = structuredClone(bytes);
   copied[0] = 0;
-  if (bytes[0] !== 1 || bytes.buffer.detached || copied.buffer === bytes.buffer) {
+  if (
+    bytes[0] !== 1 || bytes.buffer.detached || copied.buffer === bytes.buffer
+  ) {
     throw new Error("plain copy");
   }
 
@@ -619,7 +648,10 @@ Yuzuko.test("structuredClone moves an ArrayBuffer", () => {
 
   const empty = new ArrayBuffer(0);
   const movedEmpty = structuredClone(empty, { transfer: [empty] });
-  if (empty.detached !== true || movedEmpty === empty || movedEmpty.byteLength !== 0) {
+  if (
+    empty.detached !== true || movedEmpty === empty
+    || movedEmpty.byteLength !== 0
+  ) {
     throw new Error("empty");
   }
 
@@ -641,7 +673,9 @@ Yuzuko.test("structuredClone moves an ArrayBuffer", () => {
   }
 
   const extra = new Uint8Array([9]).buffer;
-  if (structuredClone(1, { transfer: [extra] }) !== 1 || extra.detached !== true) {
+  if (
+    structuredClone(1, { transfer: [extra] }) !== 1 || extra.detached !== true
+  ) {
     throw new Error("unreferenced buffer");
   }
 
@@ -878,7 +912,7 @@ Yuzuko.test("structuredClone transfers a readable stream", async () => {
   }
   if (
     cloneError(() => structuredClone(readable, { transfer: [readable] }))
-      !== "DataCloneError"
+    !== "DataCloneError"
   ) {
     throw new Error("second transfer");
   }
@@ -914,7 +948,6 @@ Yuzuko.test("structuredClone transfers a readable stream", async () => {
   if (sharedChunk.value !== "shared") {
     throw new Error("shared chunk");
   }
-
 });
 
 Yuzuko.test("a stream transfer list rejects copies, duplicates, and locks", async () => {
@@ -1113,13 +1146,17 @@ Yuzuko.test("transferred readables keep the base prototype and the source state"
     },
   });
   exceptionController!.error(reason);
-  const movedException = structuredClone(exceptional, { transfer: [exceptional] });
+  const movedException = structuredClone(exceptional, {
+    transfer: [exceptional],
+  });
   const exceptionRead = await rejection(movedException.getReader().read());
   if (
     exceptionRead.name !== "NotFoundError"
     || exceptionRead.message !== "nope"
   ) {
-    throw new Error("exception " + exceptionRead.name + " " + exceptionRead.message);
+    throw new Error(
+      "exception " + exceptionRead.name + " " + exceptionRead.message,
+    );
   }
 
   const disturbed = new ReadableStream({
@@ -1166,7 +1203,9 @@ Yuzuko.test("a non-cloneable chunk errors both sides of a transferred readable",
 
 Yuzuko.test("chunk getters run when a transferred readable posts the chunk", async () => {
   let flag = false;
-  let controller: ReadableStreamDefaultController<{ getter: string }> | undefined;
+  let controller:
+    | ReadableStreamDefaultController<{ getter: string }>
+    | undefined;
   const readable = new ReadableStream<{ getter: string }>({
     start(control) {
       controller = control;
@@ -1192,11 +1231,14 @@ Yuzuko.test("chunk getters run when a transferred readable posts the chunk", asy
 
 Yuzuko.test("transferring a readable counts one extra chunk of backpressure", async () => {
   const idle: string[] = [];
-  const quiet = new ReadableStream({
-    pull() {
-      idle.push("pull");
+  const quiet = new ReadableStream(
+    {
+      pull() {
+        idle.push("pull");
+      },
     },
-  }, { highWaterMark: 0 });
+    { highWaterMark: 0 },
+  );
   await delay();
   const earlyPulls = idle.length;
   if (earlyPulls !== 0) {
@@ -1209,12 +1251,15 @@ Yuzuko.test("transferring a readable counts one extra chunk of backpressure", as
   }
 
   let pulls = 0;
-  const filling = new ReadableStream({
-    pull(controller) {
-      pulls += 1;
-      controller.enqueue(pulls);
+  const filling = new ReadableStream(
+    {
+      pull(controller) {
+        pulls += 1;
+        controller.enqueue(pulls);
+      },
     },
-  }, { highWaterMark: 2 });
+    { highWaterMark: 2 },
+  );
   structuredClone(filling, { transfer: [filling] });
   await delay();
   if (pulls !== 3) {
@@ -1225,18 +1270,21 @@ Yuzuko.test("transferring a readable counts one extra chunk of backpressure", as
 Yuzuko.test("a transferred byte stream arrives as a default stream", async () => {
   let pulls = 0;
   let controller: ReadableByteStreamController | undefined;
-  const readable = new ReadableStream({
-    type: "bytes",
-    start(control) {
-      controller = control;
-      control.enqueue(new Uint8Array(1024));
-      control.enqueue(new Uint8Array(1024));
+  const readable = new ReadableStream(
+    {
+      type: "bytes",
+      start(control) {
+        controller = control;
+        control.enqueue(new Uint8Array(1024));
+        control.enqueue(new Uint8Array(1024));
+      },
+      pull() {
+        pulls += 1;
+        controller!.enqueue(new Uint8Array(1024));
+      },
     },
-    pull() {
-      pulls += 1;
-      controller!.enqueue(new Uint8Array(1024));
-    },
-  }, { highWaterMark: 512 });
+    { highWaterMark: 512 },
+  );
   await delay();
   const setupPulls = pulls;
   if (setupPulls !== 0) {
@@ -1265,7 +1313,9 @@ Yuzuko.test("a transferred byte stream arrives as a default stream", async () =>
     || !(chunk.value instanceof Uint8Array)
     || chunk.value.byteLength !== 1024
   ) {
-    throw new Error("byte chunk " + pulls + " " + (chunk.value && chunk.value.byteLength));
+    throw new Error(
+      "byte chunk " + pulls + " " + (chunk.value && chunk.value.byteLength),
+    );
   }
 });
 
@@ -1362,7 +1412,10 @@ Yuzuko.test("abort and a failed write cross a transferred writable", async () =>
   }
   await until(() => reasons.length > 0, "original abort missing");
   const abortReason = reasons[0];
-  if (!(abortReason instanceof DOMException) || abortReason.name !== "DataCloneError") {
+  if (
+    !(abortReason instanceof DOMException)
+    || abortReason.name !== "DataCloneError"
+  ) {
     throw new Error("original abort");
   }
 });
@@ -1423,7 +1476,9 @@ Yuzuko.test("structuredClone transfers a transform stream", async () => {
   const readableFailure = cloneFailure(() => {
     structuredClone(readableLocked, { transfer: [readableLocked] });
   });
-  if (readableFailure.name !== "DataCloneError" || readableLocked.writable.locked) {
+  if (
+    readableFailure.name !== "DataCloneError" || readableLocked.writable.locked
+  ) {
     throw new Error("locked readable");
   }
 
@@ -1432,7 +1487,9 @@ Yuzuko.test("structuredClone transfers a transform stream", async () => {
   const writableFailure = cloneFailure(() => {
     structuredClone(writableLocked, { transfer: [writableLocked] });
   });
-  if (writableFailure.name !== "DataCloneError" || writableLocked.readable.locked) {
+  if (
+    writableFailure.name !== "DataCloneError" || writableLocked.readable.locked
+  ) {
     throw new Error("locked writable");
   }
 });
@@ -1498,7 +1555,9 @@ Yuzuko.test("a worker reads a transferred readable", async () => {
     }
     const reply = await withTimeout(queue.take(), "worker read timed out");
     assertReply(reply, "read");
-    if (reply.value !== "main" || reply.restDone !== true || reply.stream !== true) {
+    if (
+      reply.value !== "main" || reply.restDone !== true || reply.stream !== true
+    ) {
       throw new Error("worker read " + JSON.stringify(reply));
     }
   } finally {
@@ -1682,9 +1741,9 @@ Yuzuko.test("postMessage delivers / and serializes a foreign origin", async () =
   const syntax = cloneFailure(() => postMessage(bad, "not a url", [bad]));
   const early = cloneFailure(() => postMessage(() => {}, "not a url"));
   if (
-    syntax.name !== "SyntaxError" ||
-    early.name !== "SyntaxError" ||
-    bad.locked
+    syntax.name !== "SyntaxError"
+    || early.name !== "SyntaxError"
+    || bad.locked
   ) {
     throw new Error(
       "syntax " + syntax.name + " " + early.name + " " + bad.locked,
@@ -1713,7 +1772,7 @@ Yuzuko.test("postMessage delivers / and serializes a foreign origin", async () =
   console.log("postMessage foreign origin neutered no message");
 
   const clone = cloneFailure(() =>
-    postMessage(() => {}, "https://example.test"),
+    postMessage(() => {}, "https://example.test")
   );
   if (clone.name !== "DataCloneError") {
     throw new Error("clone " + clone.name + " " + clone.message);
@@ -1722,7 +1781,9 @@ Yuzuko.test("postMessage delivers / and serializes a foreign origin", async () =
 });
 
 Yuzuko.test("a transfer detached during serialization throws DataCloneError", async () => {
-  const transfersDuring = (post: (value: unknown, buffer: ArrayBuffer) => void) => {
+  const transfersDuring = (
+    post: (value: unknown, buffer: ArrayBuffer) => void,
+  ) => {
     const buffer = new ArrayBuffer(8);
     new Uint8Array(buffer)[0] = 7;
     let stolen: ArrayBuffer | undefined;
@@ -1848,7 +1909,9 @@ Yuzuko.test("a received SharedArrayBuffer keeps the intrinsic prototype", async 
 
 Yuzuko.test("readAsText reads charset from the parsed MIME type", async () => {
   const bytes = new Uint8Array([0x68, 0x00, 0x69, 0x00]);
-  const quoted = new Blob([bytes], { type: 'text/plain;x="y;charset=utf-16le"' });
+  const quoted = new Blob([bytes], {
+    type: "text/plain;x=\"y;charset=utf-16le\"",
+  });
   // The charset text sits inside a quoted value, so the type has no charset.
   const read = await new Promise<string>((resolve) => {
     const reader = new FileReader();

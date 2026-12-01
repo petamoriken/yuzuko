@@ -28,7 +28,9 @@ import rawJson from "./text_bytes/data.json" with { type: "text" };
 import parsedJson from "./text_bytes/data.json" with { type: "json" };
 import jsonBytes from "./text_bytes/data.json" with { type: "bytes" };
 import defer * as deferredBom from "./text_bytes/bom.txt" with { type: "text" };
-import defer * as deferredEmpty from "./text_bytes/empty" with { type: "bytes" };
+import defer * as deferredEmpty from "./text_bytes/empty" with {
+  type: "bytes",
+};
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) {
@@ -80,7 +82,10 @@ function checkImmutable(view: Uint8Array, label: string): void {
   const resize = throws(() => buffer.resize(0));
   assert(resize instanceof TypeError, label + " resize " + String(resize));
   const transfer = throws(() => buffer.transfer());
-  assert(transfer instanceof TypeError, label + " transfer " + String(transfer));
+  assert(
+    transfer instanceof TypeError,
+    label + " transfer " + String(transfer),
+  );
   const again = throws(() => buffer.transferToImmutable());
   assert(
     again instanceof TypeError,
@@ -154,7 +159,8 @@ Yuzuko.test("deferred text and bytes evaluate on observation", () => {
   // @ts-expect-error A deferred namespace does not declare toStringTag.
   const deferredText: { readonly [Symbol.toStringTag]: string } = deferredBom;
   // @ts-expect-error A deferred namespace does not declare toStringTag.
-  const deferredBytes: { readonly [Symbol.toStringTag]: string } = deferredEmpty;
+  const deferredBytes: { readonly [Symbol.toStringTag]: string } =
+    deferredEmpty;
   assert(deferredText[Symbol.toStringTag] === "Deferred Module", "text tag");
   assert(deferredBytes[Symbol.toStringTag] === "Deferred Module", "bytes tag");
   assert(deferredBom.default === "\uFEFFhi", "deferred text");
@@ -167,8 +173,10 @@ Yuzuko.test("deferred text and bytes evaluate on observation", () => {
 Yuzuko.test("the module map keeps each type", async () => {
   const lateFail = await rejects(import("./text_bytes/late.txt"));
   assert(lateFail instanceof TypeError, String(lateFail));
-  assert(String(lateFail).includes('type: "text"'), String(lateFail));
-  const late = await import("./text_bytes/late.txt", { with: { type: "text" } });
+  assert(String(lateFail).includes("type: \"text\""), String(lateFail));
+  const late = await import("./text_bytes/late.txt", {
+    with: { type: "text" },
+  });
   assert(late.default === "late\n", JSON.stringify(late.default));
   const lateFailAgain = await rejects(import("./text_bytes/late.txt"));
   assert(lateFailAgain instanceof Error, String(lateFailAgain));
@@ -182,12 +190,14 @@ Yuzuko.test("the module map keeps each type", async () => {
   });
   assert(lateBytesAgain.default === lateBytes.default, "dynamic bytes cache");
 
-  const bomBytes = await import("./text_bytes/bom.txt", { with: { type: "bytes" } });
+  const bomBytes = await import("./text_bytes/bom.txt", {
+    with: { type: "bytes" },
+  });
   assert(bomBytes.default instanceof Uint8Array, "bom bytes");
   bytesEqual(bomBytes.default, [0xef, 0xbb, 0xbf, 0x68, 0x69], "bom");
   const bomPlain = await rejects(import("./text_bytes/bom.txt"));
   assert(bomPlain instanceof TypeError, String(bomPlain));
-  assert(String(bomPlain).includes('type: "text"'), String(bomPlain));
+  assert(String(bomPlain).includes("type: \"text\""), String(bomPlain));
   assert(deferredBom.default === bomText, "bom text module");
 
   const dynamicNote = await import("./text_bytes/note.txt", {
@@ -201,13 +211,14 @@ Yuzuko.test("the module map keeps each type", async () => {
 
   const jsonFail = await rejects(import("./text_bytes/data.json"));
   assert(jsonFail instanceof TypeError, String(jsonFail));
-  assert(String(jsonFail).includes('type: "json"'), String(jsonFail));
+  assert(String(jsonFail).includes("type: \"json\""), String(jsonFail));
 
   const deferredNul = await import.defer("./text_bytes/null-byte.txt", {
     with: { type: "text" },
   });
   // @ts-expect-error A deferred namespace does not declare toStringTag.
-  const deferredNulView: { readonly [Symbol.toStringTag]: string } = deferredNul;
+  const deferredNulView: { readonly [Symbol.toStringTag]: string } =
+    deferredNul;
   assert(deferredNulView[Symbol.toStringTag] === "Deferred Module", "nul tag");
   assert(deferredNul.default === "a\0b", "deferred nul");
 });

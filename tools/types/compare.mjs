@@ -55,7 +55,12 @@ const EMPTY_ALLOW = {
 };
 
 // compareTexts is synchronous, so this context stays stable for one comparison.
-let active = { yuzukoNames: new Set(), web: null, yuzuko: null, label: "@types/web" };
+let active = {
+  yuzukoNames: new Set(),
+  web: null,
+  yuzuko: null,
+  label: "@types/web",
+};
 
 /**
  * @param {string} text
@@ -93,7 +98,12 @@ export function allowFromJson(json, options = {}) {
  * @param {ReturnType<typeof allowFromJson>} [allow]
  * @param {string} [label] Reference name used in finding notes.
  */
-export function compareTexts(yuzukoText, webText, allow = EMPTY_ALLOW, label = "@types/web") {
+export function compareTexts(
+  yuzukoText,
+  webText,
+  allow = EMPTY_ALLOW,
+  label = "@types/web",
+) {
   const yuzuko = parse(yuzukoText, "yuzuko.d.ts");
   let web;
   try {
@@ -117,8 +127,12 @@ function parse(text, fileName) {
   try {
     const program = snapshot.operation.createdPrograms?.[0];
     const source = program?.getSourceFile(virtualName);
-    if (!source) throw new Error(`${fileName}: TypeScript did not return a source file`);
-    const first = program.getSyntacticDiagnostics(virtualName).find((diagnostic) => diagnostic.category === DiagnosticCategory.Error);
+    if (!source) {
+      throw new Error(`${fileName}: TypeScript did not return a source file`);
+    }
+    const first = program.getSyntacticDiagnostics(virtualName).find((
+      diagnostic,
+    ) => diagnostic.category === DiagnosticCategory.Error);
     if (first) {
       const where = source.getLineAndCharacterOfPosition(first.pos ?? 0);
       throw new Error(`${fileName}:${where.line + 1}: ${first.text}`);
@@ -148,27 +162,50 @@ function collect(statement, source, types, values, functions) {
   if (ts.isInterfaceDeclaration(statement) && statement.name) {
     const decl = objectDecl(statement.name.text, types);
     decl.heritage.push(...heritage(statement));
-    if (decl.typeParams.length === 0) decl.typeParams.push(...typeParamNodes(statement));
+    if (decl.typeParams.length === 0) {
+      decl.typeParams.push(...typeParamNodes(statement));
+    }
     decl.ownMembers.push(...membersOf(statement.members, source, false));
   } else if (ts.isClassDeclaration(statement) && statement.name) {
     const name = statement.name.text;
     const decl = objectDecl(name, types);
     decl.heritage.push(...heritage(statement));
-    if (decl.typeParams.length === 0) decl.typeParams.push(...typeParamNodes(statement));
+    if (decl.typeParams.length === 0) {
+      decl.typeParams.push(...typeParamNodes(statement));
+    }
     const instance = [];
     const statics = [];
     for (const member of statement.members) {
       if (ts.isSemicolonClassElement(member)) continue;
       if (ts.isConstructorDeclaration(member)) {
-        statics.push(signatureMember("new", "constructor", [member], source, name, decl.typeParams));
+        statics.push(
+          signatureMember(
+            "new",
+            "constructor",
+            [member],
+            source,
+            name,
+            decl.typeParams,
+          ),
+        );
         continue;
       }
       const parsed = membersOf([member], source, true);
-      if (hasModifier(member, ts.SyntaxKind.StaticKeyword)) statics.push(...parsed);
-      else instance.push(...parsed);
+      if (hasModifier(member, ts.SyntaxKind.StaticKeyword)) {
+        statics.push(...parsed);
+      } else instance.push(...parsed);
     }
     if (!statics.some((member) => member.name === "new")) {
-      statics.push(signatureMember("new", "constructor", [], source, name, decl.typeParams));
+      statics.push(
+        signatureMember(
+          "new",
+          "constructor",
+          [],
+          source,
+          name,
+          decl.typeParams,
+        ),
+      );
     }
     decl.ownMembers.push(...instance);
     const value = valueDecl(name, values);
@@ -192,13 +229,17 @@ function collect(statement, source, types, values, functions) {
       value.members.push(...membersFromType(declarator.type, source));
       value.type = declarator.type;
     }
-  } else if (ts.isModuleDeclaration(statement) && ts.isIdentifier(statement.name) && statement.body && ts.isModuleBlock(statement.body)) {
+  } else if (
+    ts.isModuleDeclaration(statement) && ts.isIdentifier(statement.name)
+    && statement.body && ts.isModuleBlock(statement.body)
+  ) {
     const value = valueDecl(statement.name.text, values);
     for (const inner of statement.body.statements) {
       if (!ts.isVariableStatement(inner)) continue;
       for (const declarator of inner.declarationList.declarations) {
         if (!ts.isIdentifier(declarator.name)) continue;
-        const readonly = hasModifier(inner, ts.SyntaxKind.ConstKeyword) || (inner.declarationList.flags & ts.NodeFlags.Const) !== 0;
+        const readonly = hasModifier(inner, ts.SyntaxKind.ConstKeyword)
+          || (inner.declarationList.flags & ts.NodeFlags.Const) !== 0;
         value.members.push({
           name: declarator.name.text,
           kind: "property",
@@ -214,8 +255,12 @@ function collect(statement, source, types, values, functions) {
   } else if (ts.isEnumDeclaration(statement)) {
     const value = valueDecl(statement.name.text, values);
     for (const member of statement.members) {
-      if (!ts.isIdentifier(member.name) && !ts.isStringLiteral(member.name)) continue;
-      const name = ts.isIdentifier(member.name) ? member.name.text : member.name.text;
+      if (!ts.isIdentifier(member.name) && !ts.isStringLiteral(member.name)) {
+        continue;
+      }
+      const name = ts.isIdentifier(member.name)
+        ? member.name.text
+        : member.name.text;
       value.members.push({
         name,
         kind: "property",
@@ -234,7 +279,13 @@ function collect(statement, source, types, values, functions) {
 function objectDecl(name, types) {
   const existing = types.get(name);
   if (existing?.kind === "object") return existing;
-  const decl = { kind: "object", name, heritage: [], typeParams: [], ownMembers: [] };
+  const decl = {
+    kind: "object",
+    name,
+    heritage: [],
+    typeParams: [],
+    ownMembers: [],
+  };
   types.set(name, decl);
   return decl;
 }
@@ -263,8 +314,12 @@ function heritage(node) {
 
 function entityName(node) {
   if (ts.isIdentifier(node)) return node.text;
-  if (ts.isQualifiedName(node)) return `${entityName(node.left)}.${entityName(node.right)}`;
-  if (ts.isPropertyAccessExpression(node)) return textOf(node, node.getSourceFile());
+  if (ts.isQualifiedName(node)) {
+    return `${entityName(node.left)}.${entityName(node.right)}`;
+  }
+  if (ts.isPropertyAccessExpression(node)) {
+    return textOf(node, node.getSourceFile());
+  }
   return textOf(node, node.getSourceFile());
 }
 
@@ -279,7 +334,10 @@ function typeParamNodes(node) {
 function membersOf(nodes, source, fromClass) {
   const out = [];
   for (const node of nodes) {
-    if (ts.isPropertySignatureDeclaration(node) || (fromClass && ts.isPropertyDeclaration(node))) {
+    if (
+      ts.isPropertySignatureDeclaration(node)
+      || (fromClass && ts.isPropertyDeclaration(node))
+    ) {
       if (!node.name) continue;
       out.push({
         name: propertyName(node.name, source),
@@ -290,7 +348,10 @@ function membersOf(nodes, source, fromClass) {
         signatures: [],
         text: textOf(node, source),
       });
-    } else if (ts.isMethodSignatureDeclaration(node) || (fromClass && ts.isMethodDeclaration(node))) {
+    } else if (
+      ts.isMethodSignatureDeclaration(node)
+      || (fromClass && ts.isMethodDeclaration(node))
+    ) {
       if (!node.name) continue;
       out.push({
         name: propertyName(node.name, source),
@@ -342,8 +403,22 @@ function membersOf(nodes, source, fromClass) {
   return out;
 }
 
-function signatureMember(name, kind, nodes, source, className, classTypeParams) {
-  const signatures = nodes.map((node) => readSignature(node, source, kind === "constructor" ? className : undefined, classTypeParams));
+function signatureMember(
+  name,
+  kind,
+  nodes,
+  source,
+  className,
+  classTypeParams,
+) {
+  const signatures = nodes.map((node) =>
+    readSignature(
+      node,
+      source,
+      kind === "constructor" ? className : undefined,
+      classTypeParams,
+    )
+  );
   if (signatures.length === 0 && className) {
     signatures.push({
       typeParams: [],
@@ -353,7 +428,10 @@ function signatureMember(name, kind, nodes, source, className, classTypeParams) 
       synthesizedReturn: {
         k: "ref",
         v: className,
-        a: (classTypeParams ?? []).map((_, index) => ({ k: "tparam", i: index })),
+        a: (classTypeParams ?? []).map((_, index) => ({
+          k: "tparam",
+          i: index,
+        })),
       },
       text: `new(): ${className}`,
     });
@@ -409,8 +487,13 @@ function readSignature(node, source, className, classTypeParams) {
 }
 
 function propertyName(node, source) {
-  if (ts.isIdentifier(node) || ts.isStringLiteral(node) || ts.isNumericLiteral(node)) return node.text;
-  if (ts.isComputedPropertyName(node)) return textOf(node.expression, source).replace(/\s+/g, "");
+  if (
+    ts.isIdentifier(node) || ts.isStringLiteral(node)
+    || ts.isNumericLiteral(node)
+  ) return node.text;
+  if (ts.isComputedPropertyName(node)) {
+    return textOf(node.expression, source).replace(/\s+/g, "");
+  }
   return textOf(node, source);
 }
 
@@ -433,7 +516,9 @@ function finalize(surface) {
     decl.ownMembers = combineAccessors(mergeMembers(decl.ownMembers));
   }
   for (const value of surface.values.values()) {
-    value.members = combineAccessors(mergeMembers(value.members)).filter((member) => member.name !== "prototype");
+    value.members = combineAccessors(mergeMembers(value.members)).filter((
+      member,
+    ) => member.name !== "prototype");
     if (value.type && ts.isTypeLiteralNode(value.type)) value.type = null;
   }
   const aliasNames = new Map();
@@ -445,22 +530,41 @@ function finalize(surface) {
     if (decl.kind === "object") {
       const env = envFor(surface, decl.typeParams, new Set());
       decl.members = decl.ownMembers.map((member) => canonMember(member, env));
-      decl.params = decl.typeParams.map((param, index) => canonParam(param, envFor(surface, decl.typeParams.slice(0, index), new Set())));
+      decl.params = decl.typeParams.map((param, index) =>
+        canonParam(
+          param,
+          envFor(surface, decl.typeParams.slice(0, index), new Set()),
+        )
+      );
     } else {
       const env = envFor(surface, decl.typeParams, new Set([decl.name]));
       decl.canon = canonType(decl.body, env);
-      decl.params = decl.typeParams.map((param, index) => canonParam(param, envFor(surface, decl.typeParams.slice(0, index), new Set([decl.name]))));
+      decl.params = decl.typeParams.map((param, index) =>
+        canonParam(
+          param,
+          envFor(
+            surface,
+            decl.typeParams.slice(0, index),
+            new Set([decl.name]),
+          ),
+        )
+      );
       decl.text = textOf(decl.body, surface.source);
     }
   }
   for (const value of surface.values.values()) {
     const env = envFor(surface, [], new Set());
-    value.canonMembers = value.members.map((member) => canonMember(member, env));
+    value.canonMembers = value.members.map((member) =>
+      canonMember(member, env)
+    );
     value.canonType = value.type ? canonType(value.type, env) : null;
   }
   for (const [name, signatures] of surface.functions) {
     const env = envFor(surface, [], new Set());
-    surface.functions.set(name, signatures.map((signature) => canonSignature(signature, env)));
+    surface.functions.set(
+      name,
+      signatures.map((signature) => canonSignature(signature, env)),
+    );
   }
   for (const decl of surface.types.values()) {
     if (decl.kind !== "object") continue;
@@ -470,7 +574,9 @@ function finalize(surface) {
 
 function envFor(surface, typeParams, stack) {
   const params = new Map();
-  typeParams.forEach((param, index) => params.set(param.name, { k: "tparam", i: index }));
+  typeParams.forEach((param, index) =>
+    params.set(param.name, { k: "tparam", i: index })
+  );
   return { surface, params, stack };
 }
 
@@ -484,13 +590,18 @@ function canonParam(param, env) {
 function mergeMembers(members) {
   const merged = [];
   for (const member of members) {
-    const index = merged.findIndex((item) => item.name === member.name && item.kind === member.kind);
+    const index = merged.findIndex((item) =>
+      item.name === member.name && item.kind === member.kind
+    );
     if (index < 0) {
       merged.push({ ...member, signatures: [...(member.signatures ?? [])] });
       continue;
     }
     const current = merged[index];
-    if (member.kind === "method" || member.kind === "constructor" || member.kind === "call") {
+    if (
+      member.kind === "method" || member.kind === "constructor"
+      || member.kind === "call"
+    ) {
       current.signatures.push(...member.signatures);
       current.text = `${current.text} / ${member.text}`;
       current.optional = current.optional && member.optional;
@@ -532,8 +643,14 @@ function canonMember(member, env) {
     optional: member.optional,
     readonly: member.readonly,
     text: member.text,
-    type: member.typeNode ? canonType(member.typeNode, env) : member.literal ? canonType(literalish(member.literal), env) : null,
-    signatures: (member.signatures ?? []).map((signature) => canonSignature(signature, env)),
+    type: member.typeNode
+      ? canonType(member.typeNode, env)
+      : member.literal
+      ? canonType(literalish(member.literal), env)
+      : null,
+    signatures: (member.signatures ?? []).map((signature) =>
+      canonSignature(signature, env)
+    ),
   };
 }
 
@@ -552,15 +669,27 @@ function canonSignature(signature, env) {
   const localEnv = { ...env, params };
   return {
     text: signature.text,
-    typeParams: local.map((param, index) => canonParam(param, { ...localEnv, params: scopedParams(env.params, local, index) })),
-    thisType: signature.thisType ? canonType(signature.thisType, localEnv) : null,
+    typeParams: local.map((param, index) =>
+      canonParam(param, {
+        ...localEnv,
+        params: scopedParams(env.params, local, index),
+      })
+    ),
+    thisType: signature.thisType
+      ? canonType(signature.thisType, localEnv)
+      : null,
     params: signature.params.map((param) => ({
       name: param.name,
       optional: param.optional,
       rest: param.rest,
-      type: param.typeNode ? canonType(param.typeNode, localEnv) : { k: "kw", v: "any" },
+      type: param.typeNode
+        ? canonType(param.typeNode, localEnv)
+        : { k: "kw", v: "any" },
     })),
-    returnType: signature.synthesizedReturn ?? (signature.returnNode ? canonType(signature.returnNode, localEnv) : { k: "kw", v: "void" }),
+    returnType: signature.synthesizedReturn
+      ?? (signature.returnNode
+        ? canonType(signature.returnNode, localEnv)
+        : { k: "kw", v: "void" }),
   };
 }
 
@@ -579,19 +708,33 @@ function canonType(node, env) {
   if (keyword) return { k: "kw", v: keyword };
   if (ts.isLiteralTypeNode(node)) return canonLiteral(node.literal);
   if (ts.isParenthesizedTypeNode(node)) return canonType(node.type, env);
-  if (ts.isUnionTypeNode(node)) return unionOf(node.types.map((part) => canonType(part, env)));
-  if (ts.isIntersectionTypeNode(node)) return intersectionOf(node.types.map((part) => canonType(part, env)));
-  if (ts.isArrayTypeNode(node)) return { k: "arr", ro: false, e: canonType(node.elementType, env) };
+  if (ts.isUnionTypeNode(node)) {
+    return unionOf(node.types.map((part) => canonType(part, env)));
+  }
+  if (ts.isIntersectionTypeNode(node)) {
+    return intersectionOf(node.types.map((part) => canonType(part, env)));
+  }
+  if (ts.isArrayTypeNode(node)) {
+    return { k: "arr", ro: false, e: canonType(node.elementType, env) };
+  }
   if (ts.isTupleTypeNode(node)) {
     return {
       k: "tuple",
       ro: false,
       e: node.elements.map((element) => {
         if (ts.isNamedTupleMember(element)) {
-          return { e: canonType(element.type, env), opt: Boolean(element.questionToken), rest: Boolean(element.dotDotDotToken) };
+          return {
+            e: canonType(element.type, env),
+            opt: Boolean(element.questionToken),
+            rest: Boolean(element.dotDotDotToken),
+          };
         }
-        if (ts.isOptionalTypeNode(element)) return { e: canonType(element.type, env), opt: true, rest: false };
-        if (ts.isRestTypeNode(element)) return { e: canonType(element.type, env), opt: false, rest: true };
+        if (ts.isOptionalTypeNode(element)) {
+          return { e: canonType(element.type, env), opt: true, rest: false };
+        }
+        if (ts.isRestTypeNode(element)) {
+          return { e: canonType(element.type, env), opt: false, rest: true };
+        }
         return { e: canonType(element, env), opt: false, rest: false };
       }),
     };
@@ -599,23 +742,50 @@ function canonType(node, env) {
   if (ts.isTypeOperatorNode(node)) {
     const inner = canonType(node.type, env);
     if (node.operator === ts.SyntaxKind.ReadonlyKeyword) {
-      if (inner.k === "arr" || inner.k === "tuple") return { ...inner, ro: true };
+      if (inner.k === "arr" || inner.k === "tuple") {
+        return { ...inner, ro: true };
+      }
       return { k: "readonly", t: inner };
     }
-    if (node.operator === ts.SyntaxKind.KeyOfKeyword) return { k: "keyof", t: inner };
-    if (node.operator === ts.SyntaxKind.UniqueKeyword) return { k: "unique", t: inner };
+    if (node.operator === ts.SyntaxKind.KeyOfKeyword) {
+      return { k: "keyof", t: inner };
+    }
+    if (node.operator === ts.SyntaxKind.UniqueKeyword) {
+      return { k: "unique", t: inner };
+    }
   }
   if (ts.isTypeReferenceNode(node)) return canonReference(node, env);
   if (ts.isFunctionTypeNode(node) || ts.isConstructorTypeNode(node)) {
-    return { k: "fn", ctor: ts.isConstructorTypeNode(node), ...canonSignature(readSignature(node, node.getSourceFile()), env) };
+    return {
+      k: "fn",
+      ctor: ts.isConstructorTypeNode(node),
+      ...canonSignature(readSignature(node, node.getSourceFile()), env),
+    };
   }
   if (ts.isTypeLiteralNode(node)) {
-    const members = combineAccessors(mergeMembers(membersOf(node.members, node.getSourceFile(), false))).map((member) => canonMember(member, env));
-    return { k: "obj", m: members.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) };
+    const members = combineAccessors(
+      mergeMembers(membersOf(node.members, node.getSourceFile(), false)),
+    ).map((member) => canonMember(member, env));
+    return {
+      k: "obj",
+      m: members.sort((
+        a,
+        b,
+      ) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)),
+    };
   }
-  if (ts.isTypeQueryNode(node)) return { k: "typeof", v: textOf(node.exprName, node.getSourceFile()).replace(/\s+/g, "") };
+  if (ts.isTypeQueryNode(node)) {
+    return {
+      k: "typeof",
+      v: textOf(node.exprName, node.getSourceFile()).replace(/\s+/g, ""),
+    };
+  }
   if (ts.isIndexedAccessTypeNode(node)) {
-    return { k: "indexed", o: canonType(node.objectType, env), i: canonType(node.indexType, env) };
+    return {
+      k: "indexed",
+      o: canonType(node.objectType, env),
+      i: canonType(node.indexType, env),
+    };
   }
   if (ts.isConditionalTypeNode(node)) {
     return {
@@ -626,17 +796,26 @@ function canonType(node, env) {
       n: canonType(node.falseType, env),
     };
   }
-  if (ts.isInferTypeNode(node)) return { k: "infer", v: node.typeParameter.name.text };
+  if (ts.isInferTypeNode(node)) {
+    return { k: "infer", v: node.typeParameter.name.text };
+  }
   if (ts.isTemplateLiteralTypeNode(node)) {
     return {
       k: "tpl",
       h: node.head.text,
-      s: node.templateSpans.map((span) => ({ t: canonType(span.type, env), l: span.literal.text })),
+      s: node.templateSpans.map((span) => ({
+        t: canonType(span.type, env),
+        l: span.literal.text,
+      })),
     };
   }
   if (ts.isThisTypeNode(node)) return { k: "this" };
   if (ts.isTypePredicateNode(node)) {
-    return { k: "pred", asserts: Boolean(node.assertsModifier), t: node.type ? canonType(node.type, env) : null };
+    return {
+      k: "pred",
+      asserts: Boolean(node.assertsModifier),
+      t: node.type ? canonType(node.type, env) : null,
+    };
   }
   if (ts.isImportTypeNode(node) || ts.isMappedTypeNode(node)) {
     return { k: "raw", v: normalizeRaw(textOf(node, node.getSourceFile())) };
@@ -659,22 +838,44 @@ const KEYWORDS = {
 };
 
 function canonLiteral(literal) {
-  if (ts.isStringLiteral(literal)) return { k: "lit", t: "string", v: literal.text };
-  if (ts.isNumericLiteral(literal)) return { k: "lit", t: "number", v: numberValue(literal.text) };
-  if (literal.kind === ts.SyntaxKind.TrueKeyword) return { k: "lit", t: "boolean", v: true };
-  if (literal.kind === ts.SyntaxKind.FalseKeyword) return { k: "lit", t: "boolean", v: false };
-  if (literal.kind === ts.SyntaxKind.NullKeyword) return { k: "lit", t: "null", v: null };
-  if (ts.isPrefixUnaryExpression(literal) && literal.operator === ts.SyntaxKind.MinusToken && ts.isNumericLiteral(literal.operand)) {
-    const value = numberValue(literal.operand.text);
-    return { k: "lit", t: "number", v: typeof value === "number" ? -value : `-${value}` };
+  if (ts.isStringLiteral(literal)) {
+    return { k: "lit", t: "string", v: literal.text };
   }
-  if (ts.isBigIntLiteral(literal)) return { k: "lit", t: "bigint", v: literal.text };
+  if (ts.isNumericLiteral(literal)) {
+    return { k: "lit", t: "number", v: numberValue(literal.text) };
+  }
+  if (literal.kind === ts.SyntaxKind.TrueKeyword) {
+    return { k: "lit", t: "boolean", v: true };
+  }
+  if (literal.kind === ts.SyntaxKind.FalseKeyword) {
+    return { k: "lit", t: "boolean", v: false };
+  }
+  if (literal.kind === ts.SyntaxKind.NullKeyword) {
+    return { k: "lit", t: "null", v: null };
+  }
+  if (
+    ts.isPrefixUnaryExpression(literal)
+    && literal.operator === ts.SyntaxKind.MinusToken
+    && ts.isNumericLiteral(literal.operand)
+  ) {
+    const value = numberValue(literal.operand.text);
+    return {
+      k: "lit",
+      t: "number",
+      v: typeof value === "number" ? -value : `-${value}`,
+    };
+  }
+  if (ts.isBigIntLiteral(literal)) {
+    return { k: "lit", t: "bigint", v: literal.text };
+  }
   return { k: "raw", v: normalizeRaw(literal.getText()) };
 }
 
 function numberValue(text) {
   const value = Number(text);
-  if (!Number.isFinite(value) || Math.abs(value) > Number.MAX_SAFE_INTEGER) return text;
+  if (!Number.isFinite(value) || Math.abs(value) > Number.MAX_SAFE_INTEGER) {
+    return text;
+  }
   return value;
 }
 
@@ -682,19 +883,37 @@ function canonReference(node, env) {
   const name = entityName(node.typeName);
   const args = (node.typeArguments ?? []).map((arg) => canonType(arg, env));
   if (env.params.has(name) && args.length === 0) return env.params.get(name);
-  if (name === "ReadonlyArray" && args.length === 1) return { k: "arr", ro: true, e: args[0] };
-  if (name === "Array" && args.length === 1) return { k: "arr", ro: false, e: args[0] };
+  if (name === "ReadonlyArray" && args.length === 1) {
+    return { k: "arr", ro: true, e: args[0] };
+  }
+  if (name === "Array" && args.length === 1) {
+    return { k: "arr", ro: false, e: args[0] };
+  }
   const callback = callbackFunction(env, name, args);
   if (callback) return callback;
   const alias = env.surface.aliases.get(name);
   if (!alias || env.stack.has(name)) return { k: "ref", v: name, a: args };
-  const interfaceTarget = localInterfaceAlias(env.surface, alias, new Set(env.stack));
-  if (interfaceTarget && args.length === 0) return { k: "ref", v: name, a: [], aliasOf: interfaceTarget };
+  const interfaceTarget = localInterfaceAlias(
+    env.surface,
+    alias,
+    new Set(env.stack),
+  );
+  if (interfaceTarget && args.length === 0) {
+    return { k: "ref", v: name, a: [], aliasOf: interfaceTarget };
+  }
   const params = new Map(env.params);
   alias.typeParams.forEach((param, index) => {
     if (args[index]) params.set(param.name, args[index]);
-    else if (param.defaultType) params.set(param.name, canonType(param.defaultType, { ...env, params, stack: new Set(env.stack).add(name) }));
-    else params.set(param.name, { k: "tparam", i: index });
+    else if (param.defaultType) {
+      params.set(
+        param.name,
+        canonType(param.defaultType, {
+          ...env,
+          params,
+          stack: new Set(env.stack).add(name),
+        }),
+      );
+    } else params.set(param.name, { k: "tparam", i: index });
   });
   const stack = new Set(env.stack);
   stack.add(name);
@@ -704,16 +923,32 @@ function canonReference(node, env) {
 function callbackFunction(env, name, args) {
   if (env.stack.has(name)) return null;
   const decl = env.surface.types.get(name);
-  if (!decl || decl.kind !== "object" || decl.ownMembers.length === 0) return null;
-  if (!decl.ownMembers.every((member) => member.kind === "call" || member.kind === "constructor")) return null;
+  if (!decl || decl.kind !== "object" || decl.ownMembers.length === 0) {
+    return null;
+  }
+  if (
+    !decl.ownMembers.every((member) =>
+      member.kind === "call" || member.kind === "constructor"
+    )
+  ) return null;
   const params = new Map(env.params);
   decl.typeParams.forEach((param, index) => {
     params.set(param.name, args[index] ?? { k: "tparam", i: index });
   });
-  const local = { surface: env.surface, params, stack: new Set(env.stack).add(name) };
-  const signatures = decl.ownMembers.flatMap((member) => member.signatures.map((signature) => canonSignature(signature, local)));
+  const local = {
+    surface: env.surface,
+    params,
+    stack: new Set(env.stack).add(name),
+  };
+  const signatures = decl.ownMembers.flatMap((member) =>
+    member.signatures.map((signature) => canonSignature(signature, local))
+  );
   if (signatures.length !== 1) return null;
-  return { k: "fn", ctor: decl.ownMembers[0].kind === "constructor", ...signatures[0] };
+  return {
+    k: "fn",
+    ctor: decl.ownMembers[0].kind === "constructor",
+    ...signatures[0],
+  };
 }
 
 function unionOf(parts) {
@@ -755,13 +990,20 @@ function intersectionOf(parts) {
 }
 
 function sortKey(type) {
-  return JSON.stringify(type, (key, value) => (key === "aliasOf" ? undefined : value));
+  return JSON.stringify(
+    type,
+    (key, value) => (key === "aliasOf" ? undefined : value),
+  );
 }
 
 function localInterfaceAlias(surface, alias, stack) {
-  if (!alias || stack.has(alias.name) || alias.typeParams.length > 0) return null;
+  if (!alias || stack.has(alias.name) || alias.typeParams.length > 0) {
+    return null;
+  }
   const body = alias.body;
-  if (!ts.isTypeReferenceNode(body) || (body.typeArguments?.length ?? 0) > 0) return null;
+  if (!ts.isTypeReferenceNode(body) || (body.typeArguments?.length ?? 0) > 0) {
+    return null;
+  }
   stack.add(alias.name);
   const target = entityName(body.typeName);
   const decl = surface.types.get(target);
@@ -778,7 +1020,9 @@ function flatten(surface, name, stack) {
   for (const base of decl.heritage) {
     const baseDecl = surface.types.get(base.name);
     const inherited = flatten(surface, base.name, stack);
-    const args = base.args.map((arg) => canonType(arg, envFor(surface, decl.typeParams, new Set())));
+    const args = base.args.map((arg) =>
+      canonType(arg, envFor(surface, decl.typeParams, new Set()))
+    );
     for (const member of inherited) {
       map.set(member.name, substituteMember(member, args));
     }
@@ -799,11 +1043,20 @@ function substituteMember(member, args) {
     signatures: member.signatures.map((signature) => ({
       ...signature,
       typeParams: signature.typeParams.map((param) => ({
-        constraint: param.constraint ? substitute(param.constraint, args) : null,
-        defaultType: param.defaultType ? substitute(param.defaultType, args) : null,
+        constraint: param.constraint
+          ? substitute(param.constraint, args)
+          : null,
+        defaultType: param.defaultType
+          ? substitute(param.defaultType, args)
+          : null,
       })),
-      thisType: signature.thisType ? substitute(signature.thisType, args) : null,
-      params: signature.params.map((param) => ({ ...param, type: substitute(param.type, args) })),
+      thisType: signature.thisType
+        ? substitute(signature.thisType, args)
+        : null,
+      params: signature.params.map((param) => ({
+        ...param,
+        type: substitute(param.type, args),
+      })),
       returnType: substitute(signature.returnType, args),
     })),
   };
@@ -815,7 +1068,10 @@ function substitute(type, args) {
   if (Array.isArray(type)) return type.map((item) => substitute(item, args));
   const next = {};
   for (const [key, value] of Object.entries(type)) {
-    next[key] = key === "k" || key === "v" || key === "t" || typeof value !== "object" ? value : substitute(value, args);
+    next[key] =
+      key === "k" || key === "v" || key === "t" || typeof value !== "object"
+        ? value
+        : substitute(value, args);
   }
   return next;
 }
@@ -832,7 +1088,9 @@ function diff(yuzuko, web, allow, label) {
 
 function diffSurfaces(yuzuko, web, allow) {
   const findings = [];
-  const sharedTypes = [...web.types.keys()].filter((name) => yuzuko.types.has(name)).sort();
+  const sharedTypes = [...web.types.keys()].filter((name) =>
+    yuzuko.types.has(name)
+  ).sort();
   for (const name of sharedTypes) {
     if (allow.skipTypes.has(name)) continue;
     const webDecl = web.types.get(name);
@@ -843,15 +1101,32 @@ function diffSurfaces(yuzuko, web, allow) {
     }
     if (webDecl.kind === "object" && yuzukoDecl.kind === "object") {
       compareParams(name, webDecl.params, yuzukoDecl.params, findings);
-      compareMemberLists(name, webDecl.flat, yuzukoDecl.flat, web, yuzuko, webDecl, yuzukoDecl, allow, findings);
+      compareMemberLists(
+        name,
+        webDecl.flat,
+        yuzukoDecl.flat,
+        web,
+        yuzuko,
+        webDecl,
+        yuzukoDecl,
+        allow,
+        findings,
+      );
       continue;
     }
     const webShape = shapeOf(webDecl);
     const yuzukoShape = shapeOf(yuzukoDecl);
-    if (webShape && yuzukoShape && (relateObject(webShape, yuzukoShape, 0) === "equal" || relateObject(webShape, yuzukoShape, 0) === "yuzuko")) {
+    if (
+      webShape && yuzukoShape
+      && (relateObject(webShape, yuzukoShape, 0) === "equal"
+        || relateObject(webShape, yuzukoShape, 0) === "yuzuko")
+    ) {
       continue;
     }
-    if (webDecl.kind === "alias" && yuzukoDecl.kind === "object" && interfaceExtendsType(yuzuko, yuzukoDecl, webDecl.canon)) {
+    if (
+      webDecl.kind === "alias" && yuzukoDecl.kind === "object"
+      && interfaceExtendsType(yuzuko, yuzukoDecl, webDecl.canon)
+    ) {
       continue;
     }
     if (allow.skipMismatches.has(name)) continue;
@@ -859,33 +1134,75 @@ function diffSurfaces(yuzuko, web, allow) {
       path: name,
       kind: "type",
       web: webDecl.kind === "alias" ? webDecl.text : `interface ${name}`,
-      yuzuko: yuzukoDecl.kind === "alias" ? yuzukoDecl.text : `interface ${name}`,
-      note: "One side declares a type alias and the other declares an interface.",
+      yuzuko: yuzukoDecl.kind === "alias"
+        ? yuzukoDecl.text
+        : `interface ${name}`,
+      note:
+        "One side declares a type alias and the other declares an interface.",
     });
   }
-  const sharedValues = [...web.values.keys()].filter((name) => yuzuko.values.has(name)).sort();
+  const sharedValues = [...web.values.keys()].filter((name) =>
+    yuzuko.values.has(name)
+  ).sort();
   for (const name of sharedValues) {
     if (allow.skipTypes.has(name)) continue;
     const webValue = web.values.get(name);
     const yuzukoValue = yuzuko.values.get(name);
-    if (webValue.canonType && yuzukoValue.canonType && webValue.canonMembers.length === 0 && yuzukoValue.canonMembers.length === 0) {
+    if (
+      webValue.canonType && yuzukoValue.canonType
+      && webValue.canonMembers.length === 0
+      && yuzukoValue.canonMembers.length === 0
+    ) {
       const relation = relate(webValue.canonType, yuzukoValue.canonType);
       if (relation === "dom" || relation === "mix") {
         if (allow.skipMismatches.has(name)) continue;
-        findings.push(typeFinding(name, webValue.canonType, yuzukoValue.canonType, textOf(webValue.type, web.source), textOf(yuzukoValue.type, yuzuko.source)));
+        findings.push(
+          typeFinding(
+            name,
+            webValue.canonType,
+            yuzukoValue.canonType,
+            textOf(webValue.type, web.source),
+            textOf(yuzukoValue.type, yuzuko.source),
+          ),
+        );
       }
       continue;
     }
-    compareMemberLists(name, webValue.canonMembers, yuzukoValue.canonMembers, web, yuzuko, null, null, allow, findings);
+    compareMemberLists(
+      name,
+      webValue.canonMembers,
+      yuzukoValue.canonMembers,
+      web,
+      yuzuko,
+      null,
+      null,
+      allow,
+      findings,
+    );
   }
-  const sharedFunctions = [...web.functions.keys()].filter((name) => yuzuko.functions.has(name)).sort();
+  const sharedFunctions = [...web.functions.keys()].filter((name) =>
+    yuzuko.functions.has(name)
+  ).sort();
   for (const name of sharedFunctions) {
-    compareOverloads(name, web.functions.get(name), yuzuko.functions.get(name), allow, findings);
+    compareOverloads(
+      name,
+      web.functions.get(name),
+      yuzuko.functions.get(name),
+      allow,
+      findings,
+    );
   }
-  findings.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : a.kind < b.kind ? -1 : 1));
+  findings.sort((
+    a,
+    b,
+  ) => (a.path < b.path ? -1 : a.path > b.path ? 1 : a.kind < b.kind ? -1 : 1));
   return {
     findings,
-    stats: { types: sharedTypes.length, values: sharedValues.length, functions: sharedFunctions.length },
+    stats: {
+      types: sharedTypes.length,
+      values: sharedValues.length,
+      functions: sharedFunctions.length,
+    },
   };
 }
 
@@ -893,7 +1210,15 @@ function compareAlias(name, webDecl, yuzukoDecl, findings) {
   compareParams(name, webDecl.params, yuzukoDecl.params, findings);
   const relation = relate(webDecl.canon, yuzukoDecl.canon);
   if (relation === "dom" || relation === "mix") {
-    findings.push(typeFinding(name, webDecl.canon, yuzukoDecl.canon, webDecl.text, yuzukoDecl.text));
+    findings.push(
+      typeFinding(
+        name,
+        webDecl.canon,
+        yuzukoDecl.canon,
+        webDecl.text,
+        yuzukoDecl.text,
+      ),
+    );
   }
 }
 
@@ -929,7 +1254,9 @@ function compareParams(path, webParams, yuzukoParams, findings) {
 }
 
 function describeParam(param) {
-  const constraint = param.constraint ? ` extends ${display(param.constraint)}` : "";
+  const constraint = param.constraint
+    ? ` extends ${display(param.constraint)}`
+    : "";
   const fallback = param.defaultType ? ` = ${display(param.defaultType)}` : "";
   return `T${constraint}${fallback}`;
 }
@@ -941,15 +1268,36 @@ function relateOptional(web, yuzuko) {
   return relate(web, yuzuko);
 }
 
-function compareMemberLists(owner, webMembers, yuzukoMembers, web, yuzuko, webDecl, yuzukoDecl, allow, findings) {
-  const yuzukoByName = new Map(yuzukoMembers.map((member) => [member.name, member]));
+function compareMemberLists(
+  owner,
+  webMembers,
+  yuzukoMembers,
+  web,
+  yuzuko,
+  webDecl,
+  yuzukoDecl,
+  allow,
+  findings,
+) {
+  const yuzukoByName = new Map(
+    yuzukoMembers.map((member) => [member.name, member]),
+  );
   for (const webMember of webMembers) {
     if (allow.skipBrand && webMember.name === "__brand") continue;
     const path = `${owner}.${webMember.name}`;
     const yuzukoMember = yuzukoByName.get(webMember.name);
     if (!yuzukoMember) {
       if (allow.skipMembers.has(path)) continue;
-      if (webDecl && yuzukoDecl && reportedOnBase(web, yuzuko, webDecl.name, yuzukoDecl.name, webMember.name)) continue;
+      if (
+        webDecl && yuzukoDecl
+        && reportedOnBase(
+          web,
+          yuzuko,
+          webDecl.name,
+          yuzukoDecl.name,
+          webMember.name,
+        )
+      ) continue;
       findings.push({
         path,
         kind: "missing",
@@ -963,10 +1311,21 @@ function compareMemberLists(owner, webMembers, yuzukoMembers, web, yuzuko, webDe
     const yuzukoSignatures = signaturesOf(yuzukoMember);
     if (webSignatures.length > 0 || yuzukoSignatures.length > 0) {
       if (webSignatures.length === 0 || yuzukoSignatures.length === 0) {
-        findings.push(typeFinding(path, webMember.type, yuzukoMember.type, webMember.text, yuzukoMember.text));
+        findings.push(
+          typeFinding(
+            path,
+            webMember.type,
+            yuzukoMember.type,
+            webMember.text,
+            yuzukoMember.text,
+          ),
+        );
         continue;
       }
-      const optional = optionalRelation(webMember.optional, yuzukoMember.optional);
+      const optional = optionalRelation(
+        webMember.optional,
+        yuzukoMember.optional,
+      );
       if (optional === "dom" && !allow.skipMismatches.has(path)) {
         findings.push({
           path,
@@ -980,12 +1339,26 @@ function compareMemberLists(owner, webMembers, yuzukoMembers, web, yuzuko, webDe
       continue;
     }
     const relation = combine(
-      relate(webMember.type ?? { k: "kw", v: "any" }, yuzukoMember.type ?? { k: "kw", v: "any" }),
+      relate(
+        webMember.type ?? { k: "kw", v: "any" },
+        yuzukoMember.type ?? { k: "kw", v: "any" },
+      ),
       readonlyRelation(webMember.readonly, yuzukoMember.readonly),
       optionalRelation(webMember.optional, yuzukoMember.optional),
     );
-    if ((relation === "dom" || relation === "mix") && !allow.skipMismatches.has(path)) {
-      findings.push(typeFinding(path, webMember.type, yuzukoMember.type, webMember.text, yuzukoMember.text));
+    if (
+      (relation === "dom" || relation === "mix")
+      && !allow.skipMismatches.has(path)
+    ) {
+      findings.push(
+        typeFinding(
+          path,
+          webMember.type,
+          yuzukoMember.type,
+          webMember.text,
+          yuzukoMember.text,
+        ),
+      );
     }
   }
 }
@@ -1021,30 +1394,48 @@ function heritageIncludes(surface, name, target, stack) {
   const decl = surface.types.get(name);
   if (!decl || decl.kind !== "object") return false;
   stack.add(name);
-  return decl.heritage.some((base) => heritageIncludes(surface, base.name, target, stack));
+  return decl.heritage.some((base) =>
+    heritageIncludes(surface, base.name, target, stack)
+  );
 }
 
 function shapeOf(decl) {
   if (decl.kind === "object") return { k: "obj", m: decl.flat ?? decl.members };
   if (decl.kind === "alias" && decl.canon?.k === "obj") return decl.canon;
   if (decl.kind === "alias" && decl.canon?.k === "ref") {
-    const target = active.yuzuko?.types.get(decl.canon.v) ?? active.web?.types.get(decl.canon.v);
-    if (target?.kind === "object") return { k: "obj", m: target.flat ?? target.members };
+    const target = active.yuzuko?.types.get(decl.canon.v)
+      ?? active.web?.types.get(decl.canon.v);
+    if (target?.kind === "object") {
+      return { k: "obj", m: target.flat ?? target.members };
+    }
   }
   return null;
 }
 
-function compareOverloads(path, webSignatures, yuzukoSignatures, allow, findings) {
-  const yuzukoNorm = yuzukoSignatures.map((signature) => normalizeListener(path, signature));
+function compareOverloads(
+  path,
+  webSignatures,
+  yuzukoSignatures,
+  allow,
+  findings,
+) {
+  const yuzukoNorm = yuzukoSignatures.map((signature) =>
+    normalizeListener(path, signature)
+  );
   for (const signature of webSignatures) {
     if (isEventMapOverload(path, signature)) continue;
-    if (allow.skipNeverNew && path.endsWith(".new") && signature.returnType?.k === "kw" && signature.returnType.v === "never") continue;
+    if (
+      allow.skipNeverNew && path.endsWith(".new")
+      && signature.returnType?.k === "kw" && signature.returnType.v === "never"
+    ) continue;
     if (covers(normalizeListener(path, signature), yuzukoNorm)) continue;
     if (overloadSkipped(allow, path, signature)) continue;
     if (allow.skipMismatches.has(path)) continue;
     findings.push({
       path,
-      kind: webSignatures.length > 1 || yuzukoSignatures.length > 0 ? "overload" : "type",
+      kind: webSignatures.length > 1 || yuzukoSignatures.length > 0
+        ? "overload"
+        : "type",
       web: signature.text,
       yuzuko: yuzukoSignatures.map((item) => item.text).join(" / ") || null,
       note: noteForSignature(signature, yuzukoSignatures[0]),
@@ -1053,17 +1444,27 @@ function compareOverloads(path, webSignatures, yuzukoSignatures, allow, findings
 }
 
 function covers(web, signatures, depth = 0) {
-  if (signatures.some((candidate) => coveredBy(web, candidate, false))) return true;
+  if (signatures.some((candidate) => coveredBy(web, candidate, false))) {
+    return true;
+  }
   if (depth > 2) return false;
-  const index = web.params.findIndex((param) => param.type?.k === "union" && param.type.a.length > 1 && param.type.a.every(isLiteral));
+  const index = web.params.findIndex((param) =>
+    param.type?.k === "union" && param.type.a.length > 1
+    && param.type.a.every(isLiteral)
+  );
   if (index < 0) return false;
-  return web.params[index].type.a.every((part) => signatures.some((candidate) => {
-    const split = {
-      ...web,
-      params: web.params.map((param, paramIndex) => (paramIndex === index ? { ...param, type: part } : param)),
-    };
-    return coveredBy(split, candidate, true);
-  }));
+  return web.params[index].type.a.every((part) =>
+    signatures.some((candidate) => {
+      const split = {
+        ...web,
+        params: web.params.map((
+          param,
+          paramIndex,
+        ) => (paramIndex === index ? { ...param, type: part } : param)),
+      };
+      return coveredBy(split, candidate, true);
+    })
+  );
 }
 
 function coveredBy(web, candidate, allowNarrowerReturn) {
@@ -1071,7 +1472,10 @@ function coveredBy(web, candidate, allowNarrowerReturn) {
   const relation = relateSignature(web, expanded);
   if (relation === "equal" || relation === "yuzuko") return true;
   if (!allowNarrowerReturn) return false;
-  const params = relateSignature({ ...web, returnType: expanded.returnType }, expanded);
+  const params = relateSignature(
+    { ...web, returnType: expanded.returnType },
+    expanded,
+  );
   if (params !== "equal" && params !== "yuzuko") return false;
   const back = relate(expanded.returnType, web.returnType);
   return back === "equal" || back === "yuzuko";
@@ -1080,12 +1484,17 @@ function coveredBy(web, candidate, allowNarrowerReturn) {
 function expandParamExcludes(signature) {
   return {
     ...signature,
-    params: signature.params.map((param) => ({ ...param, type: expandExclude(param.type) })),
+    params: signature.params.map((param) => ({
+      ...param,
+      type: expandExclude(param.type),
+    })),
   };
 }
 
 function expandExclude(type) {
-  if (type?.k !== "ref" || type.v !== "Exclude" || type.a.length < 2) return type;
+  if (type?.k !== "ref" || type.v !== "Exclude" || type.a.length < 2) {
+    return type;
+  }
   const source = asParts(type.a[0]);
   const removedParts = asParts(type.a[1]);
   if (!source.every(isLiteral) || !removedParts.every(isLiteral)) return type;
@@ -1097,23 +1506,32 @@ function expandExclude(type) {
 
 function overloadSkipped(allow, path, signature) {
   return allow.skipOverloads.some((entry) => {
-    if (entry.member !== path || entry.params !== signature.params.length) return false;
+    if (entry.member !== path || entry.params !== signature.params.length) {
+      return false;
+    }
     return !entry.contains || signature.text.includes(entry.contains);
   });
 }
 
 function normalizeListener(path, signature) {
   const name = path.split(".").pop();
-  if (name !== "addEventListener" && name !== "removeEventListener") return signature;
+  if (name !== "addEventListener" && name !== "removeEventListener") {
+    return signature;
+  }
   return {
     ...signature,
-    params: signature.params.map((param, index) => (index === 1 ? { ...param, type: { k: "kw", v: "any" } } : param)),
+    params: signature.params.map((
+      param,
+      index,
+    ) => (index === 1 ? { ...param, type: { k: "kw", v: "any" } } : param)),
   };
 }
 
 function isEventMapOverload(path, signature) {
   const name = path.split(".").pop();
-  if (name !== "addEventListener" && name !== "removeEventListener") return false;
+  if (name !== "addEventListener" && name !== "removeEventListener") {
+    return false;
+  }
   return signature.typeParams.some((param) => param.constraint?.k === "keyof");
 }
 
@@ -1121,11 +1539,28 @@ function relateSignature(web, yuzuko) {
   let relation = "equal";
   const count = Math.max(web.typeParams.length, yuzuko.typeParams.length);
   for (let index = 0; index < count; index += 1) {
-    relation = combine(relation, relateOptional(web.typeParams[index]?.constraint, yuzuko.typeParams[index]?.constraint));
-    relation = combine(relation, relateOptional(web.typeParams[index]?.defaultType, yuzuko.typeParams[index]?.defaultType));
-    if (!web.typeParams[index] || !yuzuko.typeParams[index]) relation = combine(relation, web.typeParams[index] ? "dom" : "yuzuko");
+    relation = combine(
+      relation,
+      relateOptional(
+        web.typeParams[index]?.constraint,
+        yuzuko.typeParams[index]?.constraint,
+      ),
+    );
+    relation = combine(
+      relation,
+      relateOptional(
+        web.typeParams[index]?.defaultType,
+        yuzuko.typeParams[index]?.defaultType,
+      ),
+    );
+    if (!web.typeParams[index] || !yuzuko.typeParams[index]) {
+      relation = combine(relation, web.typeParams[index] ? "dom" : "yuzuko");
+    }
   }
-  if (web.thisType && yuzuko.thisType && !isUnknown(web.thisType, active.yuzukoNames)) {
+  if (
+    web.thisType && yuzuko.thisType
+    && !isUnknown(web.thisType, active.yuzukoNames)
+  ) {
     relation = combine(relation, relate(web.thisType, yuzuko.thisType));
   }
   const params = Math.max(web.params.length, yuzuko.params.length);
@@ -1133,20 +1568,31 @@ function relateSignature(web, yuzuko) {
     const webParam = web.params[index];
     const yuzukoParam = yuzuko.params[index];
     if (!yuzukoParam) {
-      if (webParam.optional && webParam.name === "thisArg" && webParam.type.k === "kw" && webParam.type.v === "any") continue;
+      if (
+        webParam.optional && webParam.name === "thisArg"
+        && webParam.type.k === "kw" && webParam.type.v === "any"
+      ) continue;
       return "dom";
     }
     if (!webParam) {
-      relation = combine(relation, yuzukoParam.optional || yuzukoParam.rest ? "yuzuko" : "yuzuko");
+      relation = combine(
+        relation,
+        yuzukoParam.optional || yuzukoParam.rest ? "yuzuko" : "yuzuko",
+      );
       continue;
     }
     if (webParam.rest !== yuzukoParam.rest) return "mix";
     let webType = expandExclude(webParam.type);
     let yuzukoType = expandExclude(yuzukoParam.type);
     if (webParam.optional !== yuzukoParam.optional) {
-      if (!webParam.optional && yuzukoParam.optional && hasVoid(webType)) webType = stripVoid(webType);
-      else if (webParam.optional && !yuzukoParam.optional && hasVoid(yuzukoType)) yuzukoType = stripVoid(yuzukoType);
-      else relation = combine(relation, yuzukoParam.optional ? "dom" : "yuzuko");
+      if (!webParam.optional && yuzukoParam.optional && hasVoid(webType)) {
+        webType = stripVoid(webType);
+      } else if (
+        webParam.optional && !yuzukoParam.optional && hasVoid(yuzukoType)
+      ) yuzukoType = stripVoid(yuzukoType);
+      else {
+        relation = combine(relation, yuzukoParam.optional ? "dom" : "yuzuko");
+      }
     }
     relation = combine(relation, relate(webType, yuzukoType));
   }
@@ -1161,7 +1607,10 @@ function noteForSignature(web, yuzuko) {
     if (note) return note;
   }
   for (let index = 0; index < web.typeParams.length; index += 1) {
-    const note = noteFor(web.typeParams[index]?.constraint, yuzuko.typeParams[index]?.constraint);
+    const note = noteFor(
+      web.typeParams[index]?.constraint,
+      yuzuko.typeParams[index]?.constraint,
+    );
     if (note) return note;
   }
   return noteFor(web.returnType, yuzuko.returnType);
@@ -1179,7 +1628,9 @@ function optionalRelation(webOptional, yuzukoOptional) {
 
 function typeFinding(path, web, yuzuko, webText, yuzukoText) {
   const literals = missingLiterals(web, yuzuko);
-  const note = literals.length > 0 ? `Missing ${literals.map((item) => display(item)).join(", ")}.` : noteFor(web, yuzuko);
+  const note = literals.length > 0
+    ? `Missing ${literals.map((item) => display(item)).join(", ")}.`
+    : noteFor(web, yuzuko);
   return { path, kind: "type", web: webText, yuzuko: yuzukoText, note };
 }
 
@@ -1210,7 +1661,10 @@ function noteFor(web, yuzuko) {
   if (webBuffer === "allow" && yuzukoBuffer === "buffer") {
     return "AllowSharedBufferSource accepts a SharedArrayBuffer. BufferSource does not.";
   }
-  if (web.k === "ref" && yuzuko.k === "ref" && web.v === yuzuko.v && web.a.length > 0 && yuzuko.a.length === 0) {
+  if (
+    web.k === "ref" && yuzuko.k === "ref" && web.v === yuzuko.v
+    && web.a.length > 0 && yuzuko.a.length === 0
+  ) {
     return `The ${active.label} type argument is the TypeScript 7 spelling.`;
   }
   const webArg = bufferArgKind(web);
@@ -1218,7 +1672,10 @@ function noteFor(web, yuzuko) {
   if (webArg === "ab" && yuzukoArg === "like") {
     return `The ${active.label} type argument is ArrayBuffer, which excludes a SharedArrayBuffer.`;
   }
-  if (constraintText(web).includes("Exclude<BufferSource, ArrayBuffer>") && !constraintText(yuzuko).includes("Exclude<BufferSource, ArrayBuffer>")) {
+  if (
+    constraintText(web).includes("Exclude<BufferSource, ArrayBuffer>")
+    && !constraintText(yuzuko).includes("Exclude<BufferSource, ArrayBuffer>")
+  ) {
     return `The ${active.label} constraint uses Exclude<BufferSource, ArrayBuffer>.`;
   }
   return null;
@@ -1239,7 +1696,9 @@ function display(type) {
       if (type.t === "null") return "null";
       return String(type.v);
     case "ref":
-      return type.a.length > 0 ? `${type.v}<${type.a.map(display).join(", ")}>` : type.v;
+      return type.a.length > 0
+        ? `${type.v}<${type.a.map(display).join(", ")}>`
+        : type.v;
     case "arr":
       return `${type.ro ? "readonly " : ""}${display(type.e)}[]`;
     case "union":
@@ -1276,8 +1735,14 @@ function relate(web, yuzuko, depth = 0) {
   if (args) return args;
   const arrays = arrayRelation(web, yuzuko, depth);
   if (arrays) return arrays;
-  if (web.k === "kw" && web.v === "any" && !(yuzuko.k === "kw" && yuzuko.v === "any")) return "yuzuko";
-  if (yuzuko.k === "kw" && yuzuko.v === "any" && !(web.k === "kw" && web.v === "any")) return "dom";
+  if (
+    web.k === "kw" && web.v === "any"
+    && !(yuzuko.k === "kw" && yuzuko.v === "any")
+  ) return "yuzuko";
+  if (
+    yuzuko.k === "kw" && yuzuko.v === "any"
+    && !(web.k === "kw" && web.v === "any")
+  ) return "dom";
   if (web.k === "kw" && isLiteralFamily(yuzuko, web.v)) return "yuzuko";
   if (yuzuko.k === "kw" && isLiteralFamily(web, yuzuko.v)) return "dom";
   if (isAlgorithm(web) && isAlgorithmDetail(yuzuko)) return "yuzuko";
@@ -1294,28 +1759,52 @@ function relate(web, yuzuko, depth = 0) {
     const unresolved = unresolvedRelation(web, yuzuko);
     if (unresolved) return unresolved;
   }
-  if ((web.k === "ref" && yuzuko.k === "obj") || (web.k === "obj" && yuzuko.k === "ref")) {
+  if (
+    (web.k === "ref" && yuzuko.k === "obj")
+    || (web.k === "obj" && yuzuko.k === "ref")
+  ) {
     const webShape = web.k === "obj" ? web : interfaceShape(web, active.web);
-    const yuzukoShape = yuzuko.k === "obj" ? yuzuko : interfaceShape(yuzuko, active.yuzuko);
-    if (webShape && yuzukoShape) return relateObject(webShape, yuzukoShape, depth + 1);
+    const yuzukoShape = yuzuko.k === "obj"
+      ? yuzuko
+      : interfaceShape(yuzuko, active.yuzuko);
+    if (webShape && yuzukoShape) {
+      return relateObject(webShape, yuzukoShape, depth + 1);
+    }
   }
-  if (web.k === "union" || yuzuko.k === "union") return relateUnion(asParts(web), asParts(yuzuko), depth);
-  if (web.k === "inter" || yuzuko.k === "inter") return relateIntersection(asInter(web), asInter(yuzuko), depth);
+  if (web.k === "union" || yuzuko.k === "union") {
+    return relateUnion(asParts(web), asParts(yuzuko), depth);
+  }
+  if (web.k === "inter" || yuzuko.k === "inter") {
+    return relateIntersection(asInter(web), asInter(yuzuko), depth);
+  }
   if (web.k === "ref" && yuzuko.k === "ref" && web.v === yuzuko.v) {
     if (web.a.length === yuzuko.a.length) {
-      return combine(...web.a.map((arg, index) => relate(arg, yuzuko.a[index], depth + 1)));
+      return combine(
+        ...web.a.map((arg, index) => relate(arg, yuzuko.a[index], depth + 1)),
+      );
     }
     if (web.a.length > 0 && yuzuko.a.length === 0) return "dom";
     if (yuzuko.a.length > 0 && web.a.length === 0) return "yuzuko";
     return "mix";
   }
   if (web.k === "fn" && yuzuko.k === "fn") return relateSignature(web, yuzuko);
-  if (web.k === "obj" && yuzuko.k === "obj") return relateObject(web, yuzuko, depth);
-  if (web.k === "tuple" && yuzuko.k === "tuple") return relateTuple(web, yuzuko, depth);
-  if (web.k === "readonly" && yuzuko.k === "readonly") return relate(web.t, yuzuko.t, depth + 1);
-  if (web.k === "keyof" && yuzuko.k === "keyof") return relate(web.t, yuzuko.t, depth + 1);
+  if (web.k === "obj" && yuzuko.k === "obj") {
+    return relateObject(web, yuzuko, depth);
+  }
+  if (web.k === "tuple" && yuzuko.k === "tuple") {
+    return relateTuple(web, yuzuko, depth);
+  }
+  if (web.k === "readonly" && yuzuko.k === "readonly") {
+    return relate(web.t, yuzuko.t, depth + 1);
+  }
+  if (web.k === "keyof" && yuzuko.k === "keyof") {
+    return relate(web.t, yuzuko.t, depth + 1);
+  }
   if (web.k === "indexed" && yuzuko.k === "indexed") {
-    return combine(relate(web.o, yuzuko.o, depth + 1), relate(web.i, yuzuko.i, depth + 1));
+    return combine(
+      relate(web.o, yuzuko.o, depth + 1),
+      relate(web.i, yuzuko.i, depth + 1),
+    );
   }
   return "mix";
 }
@@ -1346,12 +1835,20 @@ function bufferRelation(web, yuzuko) {
 }
 
 function bufferKind(type) {
-  if (type?.k === "ref" && (type.v === "AllowSharedBufferSource" || type.v === "GPUAllowSharedBufferSource")) return "allow";
+  if (
+    type?.k === "ref"
+    && (type.v === "AllowSharedBufferSource"
+      || type.v === "GPUAllowSharedBufferSource")
+  ) return "allow";
   if (type?.k === "ref" && type.v === "BufferSource") return "buffer";
   const parts = asParts(type);
-  const shared = parts.filter((part) => part.k === "ref" && part.v === "SharedArrayBuffer");
+  const shared = parts.filter((part) =>
+    part.k === "ref" && part.v === "SharedArrayBuffer"
+  );
   if (shared.length > 0) {
-    const rest = parts.filter((part) => !(part.k === "ref" && part.v === "SharedArrayBuffer"));
+    const rest = parts.filter((part) =>
+      !(part.k === "ref" && part.v === "SharedArrayBuffer")
+    );
     const restType = rest.length === 1 ? rest[0] : { k: "union", a: rest };
     const restKind = bufferKind(restType);
     if (restKind === "buffer" || restKind === "allow") return "allow";
@@ -1365,10 +1862,19 @@ function bufferKind(type) {
 }
 
 function partKind(type) {
-  if (type.k === "ref" && type.v === "ArrayBuffer" && type.a.length === 0) return "ab";
-  if (type.k === "ref" && type.v === "SharedArrayBuffer" && type.a.length === 0) return "sab";
-  if (type.k === "ref" && type.v === "ArrayBufferLike" && type.a.length === 0) return "like";
-  if (type.k === "ref" && (type.v === "ArrayBufferView" || TYPED_ARRAYS.has(type.v))) {
+  if (type.k === "ref" && type.v === "ArrayBuffer" && type.a.length === 0) {
+    return "ab";
+  }
+  if (
+    type.k === "ref" && type.v === "SharedArrayBuffer" && type.a.length === 0
+  ) return "sab";
+  if (type.k === "ref" && type.v === "ArrayBufferLike" && type.a.length === 0) {
+    return "like";
+  }
+  if (
+    type.k === "ref"
+    && (type.v === "ArrayBufferView" || TYPED_ARRAYS.has(type.v))
+  ) {
     if (type.a.length === 0) return "view-bare";
     const arg = bufferArgKind(type.a[0]);
     if (arg === "ab") return "view-ab";
@@ -1396,12 +1902,21 @@ const TYPED_ARRAYS = new Set([
 
 function bufferArgKind(type) {
   if (!type) return null;
-  if (type.k === "ref" && type.a.length === 0 && type.v === "ArrayBuffer") return "ab";
-  if (type.k === "ref" && type.a.length === 0 && type.v === "ArrayBufferLike") return "like";
-  if (type.k === "ref" && type.a.length === 0 && type.v === "SharedArrayBuffer") return "sab";
+  if (type.k === "ref" && type.a.length === 0 && type.v === "ArrayBuffer") {
+    return "ab";
+  }
+  if (type.k === "ref" && type.a.length === 0 && type.v === "ArrayBufferLike") {
+    return "like";
+  }
+  if (
+    type.k === "ref" && type.a.length === 0 && type.v === "SharedArrayBuffer"
+  ) return "sab";
   if (type.k === "union") {
     const names = type.a.map((part) => (part.k === "ref" ? part.v : ""));
-    if (new Set(names).size === 2 && names.includes("ArrayBuffer") && names.includes("SharedArrayBuffer")) return "like";
+    if (
+      new Set(names).size === 2 && names.includes("ArrayBuffer")
+      && names.includes("SharedArrayBuffer")
+    ) return "like";
   }
   return null;
 }
@@ -1409,7 +1924,9 @@ function bufferArgKind(type) {
 function bufferArgRelation(web, yuzuko) {
   const webKind = bufferArgKind(web);
   const yuzukoKind = bufferArgKind(yuzuko);
-  if (!webKind || !yuzukoKind || webKind === "sab" || yuzukoKind === "sab") return null;
+  if (!webKind || !yuzukoKind || webKind === "sab" || yuzukoKind === "sab") {
+    return null;
+  }
   if (webKind === yuzukoKind) return "equal";
   if (webKind === "ab" && yuzukoKind === "like") return "dom";
   if (webKind === "like" && yuzukoKind === "ab") return "yuzuko";
@@ -1502,20 +2019,28 @@ function isUnknown(type, names) {
   if (!type) return false;
   if (type.k === "ref") return !names.has(type.v) && !LIB_NAMES.has(type.v);
   if (type.k === "arr") return isUnknown(type.e, names);
-  if (type.k === "union" || type.k === "inter") return type.a.every((part) => isUnknown(part, names));
+  if (type.k === "union" || type.k === "inter") {
+    return type.a.every((part) => isUnknown(part, names));
+  }
   return false;
 }
 
 function interfaceShape(type, surface) {
   const decl = surface?.types.get(type.v);
   if (!decl || decl.kind !== "object") return null;
-  const members = (decl.flat ?? decl.members).map((member) => substituteMember(member, type.a));
+  const members = (decl.flat ?? decl.members).map((member) =>
+    substituteMember(member, type.a)
+  );
   return { k: "obj", m: members };
 }
 
 function coefficientRelation(web, yuzuko) {
-  if (isSpecificTypedArray(yuzuko) && isLooserCoefficient(web, yuzuko.v)) return "yuzuko";
-  if (isSpecificTypedArray(web) && isLooserCoefficient(yuzuko, web.v)) return "dom";
+  if (isSpecificTypedArray(yuzuko) && isLooserCoefficient(web, yuzuko.v)) {
+    return "yuzuko";
+  }
+  if (isSpecificTypedArray(web) && isLooserCoefficient(yuzuko, web.v)) {
+    return "dom";
+  }
   return null;
 }
 
@@ -1525,7 +2050,10 @@ function isSpecificTypedArray(type) {
 
 function isLooserCoefficient(type, name) {
   return asParts(type).every((part) => {
-    if (part.k === "arr" && part.e.k === "kw" && (part.e.v === "number" || part.e.v === "bigint")) return true;
+    if (
+      part.k === "arr" && part.e.k === "kw"
+      && (part.e.v === "number" || part.e.v === "bigint")
+    ) return true;
     return part.k === "ref" && part.v === name && part.a.length === 0;
   });
 }
@@ -1534,36 +2062,62 @@ function iteratorRelation(web, yuzuko, depth) {
   if (web.k !== "ref" || yuzuko.k !== "ref") return null;
   if (!ITERATOR_NAMES.has(web.v) || !ITERATOR_NAMES.has(yuzuko.v)) return null;
   if (web.a.length !== yuzuko.a.length) return null;
-  return combine(...web.a.map((arg, index) => relate(arg, yuzuko.a[index], depth + 1)));
+  return combine(
+    ...web.a.map((arg, index) => relate(arg, yuzuko.a[index], depth + 1)),
+  );
 }
 
 function refRelation(web, yuzuko) {
   if (web.k !== "ref" || yuzuko.k !== "ref") return null;
-  if (web.aliasOf && web.aliasOf === yuzuko.v && yuzuko.a.length === 0) return "equal";
-  if (yuzuko.aliasOf && yuzuko.aliasOf === web.v && web.a.length === 0) return "yuzuko";
-  if (web.aliasOf && yuzuko.aliasOf && web.aliasOf === yuzuko.aliasOf && web.a.length === yuzuko.a.length) return "equal";
-  if (interfaceExtendsType(active.yuzuko, active.yuzuko?.types.get(yuzuko.v), web)) return "yuzuko";
-  if (interfaceExtendsType(active.web, active.web?.types.get(web.v), yuzuko)) return "dom";
+  if (web.aliasOf && web.aliasOf === yuzuko.v && yuzuko.a.length === 0) {
+    return "equal";
+  }
+  if (yuzuko.aliasOf && yuzuko.aliasOf === web.v && web.a.length === 0) {
+    return "yuzuko";
+  }
+  if (
+    web.aliasOf && yuzuko.aliasOf && web.aliasOf === yuzuko.aliasOf
+    && web.a.length === yuzuko.a.length
+  ) return "equal";
+  if (
+    interfaceExtendsType(active.yuzuko, active.yuzuko?.types.get(yuzuko.v), web)
+  ) return "yuzuko";
+  if (interfaceExtendsType(active.web, active.web?.types.get(web.v), yuzuko)) {
+    return "dom";
+  }
   return null;
 }
 
 function interfaceExtendsType(surface, decl, type) {
-  if (!surface || !decl || decl.kind !== "object" || type?.k !== "ref") return false;
-  return decl.heritage.some((base) => sortKey(heritageCanon(surface, decl, base)) === sortKey(type));
+  if (!surface || !decl || decl.kind !== "object" || type?.k !== "ref") {
+    return false;
+  }
+  return decl.heritage.some((base) =>
+    sortKey(heritageCanon(surface, decl, base)) === sortKey(type)
+  );
 }
 
 function heritageCanon(surface, decl, base) {
-  const args = base.args.map((arg) => canonType(arg, envFor(surface, decl.typeParams, new Set())));
+  const args = base.args.map((arg) =>
+    canonType(arg, envFor(surface, decl.typeParams, new Set()))
+  );
   return { k: "ref", v: base.name, a: args };
 }
 
 function unresolvedRelation(web, yuzuko) {
   const surface = active.web;
-  if (!surface || surface.types.has(web.v) || surface.aliases.has(web.v) || LIB_NAMES.has(web.v)) return null;
+  if (
+    !surface || surface.types.has(web.v) || surface.aliases.has(web.v)
+    || LIB_NAMES.has(web.v)
+  ) return null;
   const decl = active.yuzuko?.types.get(web.v);
   if (!decl) return null;
-  if (yuzuko.v === web.v && sortKey(yuzuko.a) === sortKey(web.a)) return "equal";
-  if (decl.kind === "alias" && sortKey(decl.canon) === sortKey(yuzuko)) return "yuzuko";
+  if (yuzuko.v === web.v && sortKey(yuzuko.a) === sortKey(web.a)) {
+    return "equal";
+  }
+  if (decl.kind === "alias" && sortKey(decl.canon) === sortKey(yuzuko)) {
+    return "yuzuko";
+  }
   return null;
 }
 
@@ -1575,7 +2129,9 @@ function relateUnion(webParts, yuzukoParts, depth) {
   }
   if (!(webParts.every(isLiteral) && yuzukoParts.every(isLiteral))) {
     webParts = webParts.filter((part) => !isUnknown(part, active.yuzukoNames));
-    if (webParts.length === 0) return yuzukoParts.length === 0 ? "equal" : "yuzuko";
+    if (webParts.length === 0) {
+      return yuzukoParts.length === 0 ? "equal" : "yuzuko";
+    }
   }
   if (webParts.every(isLiteral) && yuzukoParts.every(isLiteral)) {
     const webKeys = new Set(webParts.map(sortKey));
@@ -1601,7 +2157,9 @@ function relateUnion(webParts, yuzukoParts, depth) {
         if (candidate === "equal") break;
       }
     }
-    if (match < 0) return webParts.length === yuzukoParts.length ? "mix" : "dom";
+    if (match < 0) {
+      return webParts.length === yuzukoParts.length ? "mix" : "dom";
+    }
     used.add(match);
     relation = combine(relation, matchRelation);
   }
@@ -1631,21 +2189,34 @@ function relateIntersection(webParts, yuzukoParts, depth) {
 }
 
 function relateObject(web, yuzuko, depth) {
-  const yuzukoMembers = new Map(yuzuko.m.map((member) => [member.name, member]));
+  const yuzukoMembers = new Map(
+    yuzuko.m.map((member) => [member.name, member]),
+  );
   let relation = "equal";
   for (const member of web.m) {
     const other = yuzukoMembers.get(member.name);
     if (!other) return "dom";
     if (member.signatures.length > 0 || other.signatures.length > 0) {
-      relation = combine(relation, member.signatures.every((signature) => other.signatures.some((candidate) => {
-        const result = relateSignature(signature, candidate);
-        return result === "equal" || result === "yuzuko";
-      })) ? "equal" : "dom");
+      relation = combine(
+        relation,
+        member.signatures.every((signature) =>
+            other.signatures.some((candidate) => {
+              const result = relateSignature(signature, candidate);
+              return result === "equal" || result === "yuzuko";
+            })
+          )
+          ? "equal"
+          : "dom",
+      );
       continue;
     }
     relation = combine(
       relation,
-      relate(member.type ?? { k: "kw", v: "any" }, other.type ?? { k: "kw", v: "any" }, depth + 1),
+      relate(
+        member.type ?? { k: "kw", v: "any" },
+        other.type ?? { k: "kw", v: "any" },
+        depth + 1,
+      ),
       readonlyRelation(member.readonly, other.readonly),
       optionalRelation(member.optional, other.optional),
     );
@@ -1658,8 +2229,13 @@ function relateTuple(web, yuzuko, depth) {
   if (web.e.length !== yuzuko.e.length) return "mix";
   let relation = web.ro === yuzuko.ro ? "equal" : web.ro ? "dom" : "yuzuko";
   for (let index = 0; index < web.e.length; index += 1) {
-    relation = combine(relation, relate(web.e[index].e, yuzuko.e[index].e, depth + 1));
-    if (web.e[index].opt !== yuzuko.e[index].opt) relation = combine(relation, yuzuko.e[index].opt ? "dom" : "yuzuko");
+    relation = combine(
+      relation,
+      relate(web.e[index].e, yuzuko.e[index].e, depth + 1),
+    );
+    if (web.e[index].opt !== yuzuko.e[index].opt) {
+      relation = combine(relation, yuzuko.e[index].opt ? "dom" : "yuzuko");
+    }
     if (web.e[index].rest !== yuzuko.e[index].rest) return "mix";
   }
   return relation;
@@ -1667,13 +2243,19 @@ function relateTuple(web, yuzuko, depth) {
 
 function isLiteralFamily(type, family) {
   const parts = type.k === "union" ? type.a : [type];
-  return parts.length > 0 && parts.every((part) => part.k === "lit" && (family === "boolean" ? part.t === "boolean" : part.t === family));
+  return parts.length > 0
+    && parts.every((part) =>
+      part.k === "lit"
+      && (family === "boolean" ? part.t === "boolean" : part.t === family)
+    );
 }
 
 function isAlgorithm(type) {
   const parts = asParts(type);
   if (parts.length !== 2) return false;
-  const names = parts.map((part) => (part.k === "kw" ? part.v : part.k === "ref" ? part.v : ""));
+  const names = parts.map((
+    part,
+  ) => (part.k === "kw" ? part.v : part.k === "ref" ? part.v : ""));
   return names.includes("string") && names.includes("Algorithm");
 }
 
@@ -1731,11 +2313,17 @@ function isNumericIterable(type) {
 
 function isBareNumericSource(type) {
   return asParts(type).every((part) => {
-    if (part.k === "arr" && part.e?.k === "kw" && part.e.v === "number") return true;
-    return part.k === "ref" && NUMERIC_TYPED_ARRAYS.has(part.v) && part.a.length === 0;
+    if (part.k === "arr" && part.e?.k === "kw" && part.e.v === "number") {
+      return true;
+    }
+    return part.k === "ref" && NUMERIC_TYPED_ARRAYS.has(part.v)
+      && part.a.length === 0;
   });
 }
 
 function normalizeRaw(text) {
-  return text.replace(/\s+/g, " ").replace(/\s*([|&])\s*/g, " $1 ").replace(/\s*([,<>()[\]?:])\s*/g, "$1").trim();
+  return text.replace(/\s+/g, " ").replace(/\s*([|&])\s*/g, " $1 ").replace(
+    /\s*([,<>()[\]?:])\s*/g,
+    "$1",
+  ).trim();
 }

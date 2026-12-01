@@ -17,8 +17,14 @@ Yuzuko.test("PointerEvent stores altitude, azimuth, and event lists", () => {
   assert(event.azimuthAngle === 1.2, "azimuth");
   const coalescedList = event.getCoalescedEvents();
   const predictedList = event.getPredictedEvents();
-  assert(coalescedList.length === 1 && coalescedList[0] === coalesced, "coalesced");
-  assert(predictedList.length === 1 && predictedList[0] === predicted, "predicted");
+  assert(
+    coalescedList.length === 1 && coalescedList[0] === coalesced,
+    "coalesced",
+  );
+  assert(
+    predictedList.length === 1 && predictedList[0] === predicted,
+    "predicted",
+  );
   const empty = new PointerEvent("pointerdown");
   assert(empty.getCoalescedEvents().length === 0, "empty coalesced");
   assert(empty.getPredictedEvents().length === 0, "empty predicted");

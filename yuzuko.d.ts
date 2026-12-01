@@ -7,14 +7,29 @@
  */
 
 type AlgorithmIdentifier = Algorithm | string;
-type AllowSharedBufferSource = ArrayBufferLike | ArrayBufferView<ArrayBufferLike>;
+type AllowSharedBufferSource =
+  | ArrayBufferLike
+  | ArrayBufferView<ArrayBufferLike>;
 type AudioContextLatencyCategory = "balanced" | "interactive" | "playback";
 type AudioContextState = "closed" | "interrupted" | "running" | "suspended";
-type AudioSampleFormat = "f32" | "f32-planar" | "s16" | "s16-planar" | "s32" | "s32-planar" | "u8" | "u8-planar";
+type AudioSampleFormat =
+  | "f32"
+  | "f32-planar"
+  | "s16"
+  | "s16-planar"
+  | "s32"
+  | "s32-planar"
+  | "u8"
+  | "u8-planar";
 type AutomationRate = "a-rate" | "k-rate";
 type BinaryType = "arraybuffer" | "blob";
 type BodyInit = ReadableStream | XMLHttpRequestBodyInit;
-type XMLHttpRequestBodyInit = Blob | BufferSource | FormData | URLSearchParams | string;
+type XMLHttpRequestBodyInit =
+  | Blob
+  | BufferSource
+  | FormData
+  | URLSearchParams
+  | string;
 type BufferSource = ArrayBufferView<ArrayBuffer> | ArrayBuffer;
 type CanvasDirection = "inherit" | "ltr" | "rtl";
 type CanvasFillRule = "evenodd" | "nonzero";
@@ -22,12 +37,46 @@ type CanvasImageSource = ImageBitmap | OffscreenCanvas | VideoFrame;
 type CanvasLineCap = "butt" | "round" | "square";
 type CanvasLineJoin = "bevel" | "miter" | "round";
 type CanvasFontKerning = "auto" | "none" | "normal";
-type CanvasFontStretch = "condensed" | "expanded" | "extra-condensed" | "extra-expanded" | "normal" | "semi-condensed" | "semi-expanded" | "ultra-condensed" | "ultra-expanded";
-type CanvasFontVariantCaps = "all-petite-caps" | "all-small-caps" | "normal" | "petite-caps" | "small-caps" | "titling-caps" | "unicase";
+type CanvasFontStretch =
+  | "condensed"
+  | "expanded"
+  | "extra-condensed"
+  | "extra-expanded"
+  | "normal"
+  | "semi-condensed"
+  | "semi-expanded"
+  | "ultra-condensed"
+  | "ultra-expanded";
+type CanvasFontVariantCaps =
+  | "all-petite-caps"
+  | "all-small-caps"
+  | "normal"
+  | "petite-caps"
+  | "small-caps"
+  | "titling-caps"
+  | "unicase";
 type CanvasTextAlign = "center" | "end" | "left" | "right" | "start";
-type CanvasTextBaseline = "alphabetic" | "bottom" | "hanging" | "ideographic" | "middle" | "top";
-type CanvasTextRendering = "auto" | "geometricPrecision" | "optimizeLegibility" | "optimizeSpeed";
-type BiquadFilterType = "allpass" | "bandpass" | "highpass" | "highshelf" | "lowpass" | "lowshelf" | "notch" | "peaking";
+type CanvasTextBaseline =
+  | "alphabetic"
+  | "bottom"
+  | "hanging"
+  | "ideographic"
+  | "middle"
+  | "top";
+type CanvasTextRendering =
+  | "auto"
+  | "geometricPrecision"
+  | "optimizeLegibility"
+  | "optimizeSpeed";
+type BiquadFilterType =
+  | "allpass"
+  | "bandpass"
+  | "highpass"
+  | "highshelf"
+  | "lowpass"
+  | "lowshelf"
+  | "notch"
+  | "peaking";
 type ChannelCountMode = "clamped-max" | "explicit" | "max";
 type ChannelInterpretation = "discrete" | "speakers";
 type DistanceModelType = "exponential" | "inverse" | "linear";
@@ -53,9 +102,37 @@ interface FrameRequestCallback {
   (time: DOMHighResTimeStamp): void;
 }
 type GPUAddressMode = "clamp-to-edge" | "mirror-repeat" | "repeat";
-type GPUBindingResource = GPUSampler | GPUTexture | GPUTextureView | GPUBuffer | GPUBufferBinding | GPUExternalTexture;
-type GPUBlendFactor = "constant" | "dst" | "dst-alpha" | "one" | "one-minus-constant" | "one-minus-dst" | "one-minus-dst-alpha" | "one-minus-src" | "one-minus-src-alpha" | "one-minus-src1" | "one-minus-src1-alpha" | "src" | "src-alpha" | "src-alpha-saturated" | "src1" | "src1-alpha" | "zero";
-type GPUBlendOperation = "add" | "max" | "min" | "reverse-subtract" | "subtract";
+type GPUBindingResource =
+  | GPUSampler
+  | GPUTexture
+  | GPUTextureView
+  | GPUBuffer
+  | GPUBufferBinding
+  | GPUExternalTexture;
+type GPUBlendFactor =
+  | "constant"
+  | "dst"
+  | "dst-alpha"
+  | "one"
+  | "one-minus-constant"
+  | "one-minus-dst"
+  | "one-minus-dst-alpha"
+  | "one-minus-src"
+  | "one-minus-src-alpha"
+  | "one-minus-src1"
+  | "one-minus-src1-alpha"
+  | "src"
+  | "src-alpha"
+  | "src-alpha-saturated"
+  | "src1"
+  | "src1-alpha"
+  | "zero";
+type GPUBlendOperation =
+  | "add"
+  | "max"
+  | "min"
+  | "reverse-subtract"
+  | "subtract";
 type GPUBufferBindingType = "read-only-storage" | "storage" | "uniform";
 type GPUBufferUsageFlags = number;
 type GPUCanvasAlphaMode = "opaque" | "premultiplied";
@@ -68,8 +145,15 @@ interface GPUColorDict {
 }
 type GPUColorWriteFlags = number;
 interface GPUComputePassEncoder extends GPUBindingCommandsMixin, GPUObjectBase {
-  dispatchWorkgroups(workgroupCountX: GPUSize32, workgroupCountY?: GPUSize32, workgroupCountZ?: GPUSize32): void;
-  dispatchWorkgroupsIndirect(indirectBuffer: GPUBuffer, indirectOffset: GPUSize64): void;
+  dispatchWorkgroups(
+    workgroupCountX: GPUSize32,
+    workgroupCountY?: GPUSize32,
+    workgroupCountZ?: GPUSize32,
+  ): void;
+  dispatchWorkgroupsIndirect(
+    indirectBuffer: GPUBuffer,
+    indirectOffset: GPUSize64,
+  ): void;
   end(): void;
   /**
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUComputePassEncoder/pushDebugGroup)
@@ -101,28 +185,45 @@ interface GPUComputePassEncoder extends GPUBindingCommandsMixin, GPUObjectBase {
 }
 
 interface GPUBindingCommandsMixin {
-  setBindGroup(index: GPUIndex32, bindGroup: GPUBindGroup | null, dynamicOffsets?: GPUBufferDynamicOffset[]): void;
-  setBindGroup(index: GPUIndex32, bindGroup: GPUBindGroup | null, dynamicOffsetsData: Uint32Array<ArrayBufferLike>, dynamicOffsetsDataStart: GPUSize64, dynamicOffsetsDataLength: GPUSize32): void;
+  setBindGroup(
+    index: GPUIndex32,
+    bindGroup: GPUBindGroup | null,
+    dynamicOffsets?: GPUBufferDynamicOffset[],
+  ): void;
+  setBindGroup(
+    index: GPUIndex32,
+    bindGroup: GPUBindGroup | null,
+    dynamicOffsetsData: Uint32Array<ArrayBufferLike>,
+    dynamicOffsetsDataStart: GPUSize64,
+    dynamicOffsetsDataLength: GPUSize32,
+  ): void;
 }
 type GPUIndex32 = number;
 type GPUBufferDynamicOffset = number;
 type GPUSize64 = number;
 type GPUSize32 = number;
 interface GPUBindingCommandsMixin {
-  setBindGroup(index: GPUIndex32, bindGroup: GPUBindGroup | null, dynamicOffsets?: Iterable<GPUBufferDynamicOffset>): void;
+  setBindGroup(
+    index: GPUIndex32,
+    bindGroup: GPUBindGroup | null,
+    dynamicOffsets?: Iterable<GPUBufferDynamicOffset>,
+  ): void;
 }
 interface GPUObjectBase {
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUObjectBase/label) */
   label: string;
 }
 interface GPUComputePipeline extends GPUObjectBase, GPUPipelineBase {
-
 }
 
 interface GPUPipelineBase {
   getBindGroupLayout(index: number): GPUBindGroupLayout;
 }
-type GPUCopyExternalImageSource = ImageBitmap | ImageData | OffscreenCanvas | VideoFrame;
+type GPUCopyExternalImageSource =
+  | ImageBitmap
+  | ImageData
+  | OffscreenCanvas
+  | VideoFrame;
 type GPUCullMode = "back" | "front" | "none";
 type GPUDeviceLostReason = "destroyed" | "unknown";
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUError) */
@@ -144,7 +245,32 @@ interface GPUExtent3DDict {
   height?: GPUIntegerCoordinate;
   width: GPUIntegerCoordinate;
 }
-type GPUFeatureName = "atomic-vec2u-min-max" | "bgra8unorm-storage" | "clip-distances" | "core-features-and-limits" | "depth-clip-control" | "depth32float-stencil8" | "dual-source-blending" | "float32-blendable" | "float32-filterable" | "indirect-first-instance" | "primitive-index" | "rg11b10ufloat-renderable" | "shader-f16" | "subgroup-size-control" | "subgroups" | "texture-component-swizzle" | "texture-compression-astc" | "texture-compression-astc-sliced-3d" | "texture-compression-bc" | "texture-compression-bc-sliced-3d" | "texture-compression-etc2" | "texture-compression-unaligned" | "texture-formats-tier1" | "texture-formats-tier2" | "timestamp-query";
+type GPUFeatureName =
+  | "atomic-vec2u-min-max"
+  | "bgra8unorm-storage"
+  | "clip-distances"
+  | "core-features-and-limits"
+  | "depth-clip-control"
+  | "depth32float-stencil8"
+  | "dual-source-blending"
+  | "float32-blendable"
+  | "float32-filterable"
+  | "indirect-first-instance"
+  | "primitive-index"
+  | "rg11b10ufloat-renderable"
+  | "shader-f16"
+  | "subgroup-size-control"
+  | "subgroups"
+  | "texture-component-swizzle"
+  | "texture-compression-astc"
+  | "texture-compression-astc-sliced-3d"
+  | "texture-compression-bc"
+  | "texture-compression-bc-sliced-3d"
+  | "texture-compression-etc2"
+  | "texture-compression-unaligned"
+  | "texture-formats-tier1"
+  | "texture-formats-tier2"
+  | "timestamp-query";
 type GPUFilterMode = "linear" | "nearest";
 type GPUFrontFace = "ccw" | "cw";
 type GPUIndexFormat = "uint16" | "uint32";
@@ -164,7 +290,12 @@ interface GPUOrigin3DDict {
   z?: GPUIntegerCoordinate;
 }
 type GPUPowerPreference = "high-performance" | "low-power";
-type GPUPrimitiveTopology = "line-list" | "line-strip" | "point-list" | "triangle-list" | "triangle-strip";
+type GPUPrimitiveTopology =
+  | "line-list"
+  | "line-strip"
+  | "point-list"
+  | "triangle-list"
+  | "triangle-strip";
 interface GPUQuerySet extends GPUObjectBase {
   readonly count: GPUSize32Out;
   readonly type: GPUQueryType;
@@ -192,7 +323,9 @@ type GPUQueryType = "occlusion" | "timestamp";
  *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPURenderBundleEncoder)
  */
-interface GPURenderBundleEncoder extends GPUBindingCommandsMixin, GPUObjectBase, GPURenderCommandsMixin {
+interface GPURenderBundleEncoder
+  extends GPUBindingCommandsMixin, GPUObjectBase, GPURenderCommandsMixin
+{
   finish(descriptor?: GPURenderBundleDescriptor): GPURenderBundle;
 
   /**
@@ -250,13 +383,37 @@ interface GPURenderBundleEncoder extends GPUBindingCommandsMixin, GPUObjectBase,
 }
 
 interface GPURenderCommandsMixin {
-  draw(vertexCount: GPUSize32, instanceCount?: GPUSize32, firstVertex?: GPUSize32, firstInstance?: GPUSize32): void;
-  drawIndexed(indexCount: GPUSize32, instanceCount?: GPUSize32, firstIndex?: GPUSize32, baseVertex?: GPUSignedOffset32, firstInstance?: GPUSize32): void;
-  drawIndexedIndirect(indirectBuffer: GPUBuffer, indirectOffset: GPUSize64): void;
+  draw(
+    vertexCount: GPUSize32,
+    instanceCount?: GPUSize32,
+    firstVertex?: GPUSize32,
+    firstInstance?: GPUSize32,
+  ): void;
+  drawIndexed(
+    indexCount: GPUSize32,
+    instanceCount?: GPUSize32,
+    firstIndex?: GPUSize32,
+    baseVertex?: GPUSignedOffset32,
+    firstInstance?: GPUSize32,
+  ): void;
+  drawIndexedIndirect(
+    indirectBuffer: GPUBuffer,
+    indirectOffset: GPUSize64,
+  ): void;
   drawIndirect(indirectBuffer: GPUBuffer, indirectOffset: GPUSize64): void;
-  setIndexBuffer(buffer: GPUBuffer, indexFormat: GPUIndexFormat, offset?: GPUSize64, size?: GPUSize64): void;
+  setIndexBuffer(
+    buffer: GPUBuffer,
+    indexFormat: GPUIndexFormat,
+    offset?: GPUSize64,
+    size?: GPUSize64,
+  ): void;
   setPipeline(pipeline: GPURenderPipeline): void;
-  setVertexBuffer(slot: GPUIndex32, buffer: GPUBuffer | null, offset?: GPUSize64, size?: GPUSize64): void;
+  setVertexBuffer(
+    slot: GPUIndex32,
+    buffer: GPUBuffer | null,
+    offset?: GPUSize64,
+    size?: GPUSize64,
+  ): void;
 }
 type GPUSignedOffset32 = number;
 interface GPURenderBundleDescriptor {
@@ -284,11 +441,17 @@ type GPUSamplerBindingType = "comparison" | "filtering" | "non-filtering";
 type GPUShaderStageFlags = number;
 type GPUStoreOp = "discard" | "store";
 interface GPUSupportedFeatures {
-  forEach(callbackfn: (value: string, key: string, parent: GPUSupportedFeatures) => void, thisArg?: any): void;
+  forEach(
+    callbackfn: (
+      value: string,
+      key: string,
+      parent: GPUSupportedFeatures,
+    ) => void,
+    thisArg?: any,
+  ): void;
 }
 
 interface GPUSupportedFeatures extends ReadonlySet<string> {
-
 }
 interface GPUSupportedLimits {
   readonly maxBindGroups: number;
@@ -333,17 +496,200 @@ declare var GPUSupportedLimits: {
 };
 type GPUTextureAspect = "all" | "depth-only" | "stencil-only";
 type GPUTextureDimension = "1d" | "2d" | "3d";
-type GPUTextureFormat = "astc-10x10-unorm" | "astc-10x10-unorm-srgb" | "astc-10x5-unorm" | "astc-10x5-unorm-srgb" | "astc-10x6-unorm" | "astc-10x6-unorm-srgb" | "astc-10x8-unorm" | "astc-10x8-unorm-srgb" | "astc-12x10-unorm" | "astc-12x10-unorm-srgb" | "astc-12x12-unorm" | "astc-12x12-unorm-srgb" | "astc-4x4-unorm" | "astc-4x4-unorm-srgb" | "astc-5x4-unorm" | "astc-5x4-unorm-srgb" | "astc-5x5-unorm" | "astc-5x5-unorm-srgb" | "astc-6x5-unorm" | "astc-6x5-unorm-srgb" | "astc-6x6-unorm" | "astc-6x6-unorm-srgb" | "astc-8x5-unorm" | "astc-8x5-unorm-srgb" | "astc-8x6-unorm" | "astc-8x6-unorm-srgb" | "astc-8x8-unorm" | "astc-8x8-unorm-srgb" | "bc1-rgba-unorm" | "bc1-rgba-unorm-srgb" | "bc2-rgba-unorm" | "bc2-rgba-unorm-srgb" | "bc3-rgba-unorm" | "bc3-rgba-unorm-srgb" | "bc4-r-snorm" | "bc4-r-unorm" | "bc5-rg-snorm" | "bc5-rg-unorm" | "bc6h-rgb-float" | "bc6h-rgb-ufloat" | "bc7-rgba-unorm" | "bc7-rgba-unorm-srgb" | "bgra8unorm" | "bgra8unorm-srgb" | "depth16unorm" | "depth24plus" | "depth24plus-stencil8" | "depth32float" | "depth32float-stencil8" | "eac-r11snorm" | "eac-r11unorm" | "eac-rg11snorm" | "eac-rg11unorm" | "etc2-rgb8a1unorm" | "etc2-rgb8a1unorm-srgb" | "etc2-rgb8unorm" | "etc2-rgb8unorm-srgb" | "etc2-rgba8unorm" | "etc2-rgba8unorm-srgb" | "r16float" | "r16sint" | "r16snorm" | "r16uint" | "r16unorm" | "r32float" | "r32sint" | "r32uint" | "r8sint" | "r8snorm" | "r8uint" | "r8unorm" | "rg11b10ufloat" | "rg16float" | "rg16sint" | "rg16snorm" | "rg16uint" | "rg16unorm" | "rg32float" | "rg32sint" | "rg32uint" | "rg8sint" | "rg8snorm" | "rg8uint" | "rg8unorm" | "rgb10a2uint" | "rgb10a2unorm" | "rgb9e5ufloat" | "rgba16float" | "rgba16sint" | "rgba16snorm" | "rgba16uint" | "rgba16unorm" | "rgba32float" | "rgba32sint" | "rgba32uint" | "rgba8sint" | "rgba8snorm" | "rgba8uint" | "rgba8unorm" | "rgba8unorm-srgb" | "stencil8";
-type GPUTextureSampleType = "depth" | "float" | "sint" | "uint" | "unfilterable-float";
+type GPUTextureFormat =
+  | "astc-10x10-unorm"
+  | "astc-10x10-unorm-srgb"
+  | "astc-10x5-unorm"
+  | "astc-10x5-unorm-srgb"
+  | "astc-10x6-unorm"
+  | "astc-10x6-unorm-srgb"
+  | "astc-10x8-unorm"
+  | "astc-10x8-unorm-srgb"
+  | "astc-12x10-unorm"
+  | "astc-12x10-unorm-srgb"
+  | "astc-12x12-unorm"
+  | "astc-12x12-unorm-srgb"
+  | "astc-4x4-unorm"
+  | "astc-4x4-unorm-srgb"
+  | "astc-5x4-unorm"
+  | "astc-5x4-unorm-srgb"
+  | "astc-5x5-unorm"
+  | "astc-5x5-unorm-srgb"
+  | "astc-6x5-unorm"
+  | "astc-6x5-unorm-srgb"
+  | "astc-6x6-unorm"
+  | "astc-6x6-unorm-srgb"
+  | "astc-8x5-unorm"
+  | "astc-8x5-unorm-srgb"
+  | "astc-8x6-unorm"
+  | "astc-8x6-unorm-srgb"
+  | "astc-8x8-unorm"
+  | "astc-8x8-unorm-srgb"
+  | "bc1-rgba-unorm"
+  | "bc1-rgba-unorm-srgb"
+  | "bc2-rgba-unorm"
+  | "bc2-rgba-unorm-srgb"
+  | "bc3-rgba-unorm"
+  | "bc3-rgba-unorm-srgb"
+  | "bc4-r-snorm"
+  | "bc4-r-unorm"
+  | "bc5-rg-snorm"
+  | "bc5-rg-unorm"
+  | "bc6h-rgb-float"
+  | "bc6h-rgb-ufloat"
+  | "bc7-rgba-unorm"
+  | "bc7-rgba-unorm-srgb"
+  | "bgra8unorm"
+  | "bgra8unorm-srgb"
+  | "depth16unorm"
+  | "depth24plus"
+  | "depth24plus-stencil8"
+  | "depth32float"
+  | "depth32float-stencil8"
+  | "eac-r11snorm"
+  | "eac-r11unorm"
+  | "eac-rg11snorm"
+  | "eac-rg11unorm"
+  | "etc2-rgb8a1unorm"
+  | "etc2-rgb8a1unorm-srgb"
+  | "etc2-rgb8unorm"
+  | "etc2-rgb8unorm-srgb"
+  | "etc2-rgba8unorm"
+  | "etc2-rgba8unorm-srgb"
+  | "r16float"
+  | "r16sint"
+  | "r16snorm"
+  | "r16uint"
+  | "r16unorm"
+  | "r32float"
+  | "r32sint"
+  | "r32uint"
+  | "r8sint"
+  | "r8snorm"
+  | "r8uint"
+  | "r8unorm"
+  | "rg11b10ufloat"
+  | "rg16float"
+  | "rg16sint"
+  | "rg16snorm"
+  | "rg16uint"
+  | "rg16unorm"
+  | "rg32float"
+  | "rg32sint"
+  | "rg32uint"
+  | "rg8sint"
+  | "rg8snorm"
+  | "rg8uint"
+  | "rg8unorm"
+  | "rgb10a2uint"
+  | "rgb10a2unorm"
+  | "rgb9e5ufloat"
+  | "rgba16float"
+  | "rgba16sint"
+  | "rgba16snorm"
+  | "rgba16uint"
+  | "rgba16unorm"
+  | "rgba32float"
+  | "rgba32sint"
+  | "rgba32uint"
+  | "rgba8sint"
+  | "rgba8snorm"
+  | "rgba8uint"
+  | "rgba8unorm"
+  | "rgba8unorm-srgb"
+  | "stencil8";
+type GPUTextureSampleType =
+  | "depth"
+  | "float"
+  | "sint"
+  | "uint"
+  | "unfilterable-float";
 type GPUTextureUsageFlags = number;
-type GPUTextureViewDimension = "1d" | "2d" | "2d-array" | "3d" | "cube" | "cube-array";
-type GPUVertexFormat = "float16" | "float16x2" | "float16x4" | "float32" | "float32x2" | "float32x3" | "float32x4" | "sint16" | "sint16x2" | "sint16x4" | "sint32" | "sint32x2" | "sint32x3" | "sint32x4" | "sint8" | "sint8x2" | "sint8x4" | "snorm10-10-10-2" | "snorm16" | "snorm16x2" | "snorm16x4" | "snorm8" | "snorm8x2" | "snorm8x4" | "uint16" | "uint16x2" | "uint16x4" | "uint32" | "uint32x2" | "uint32x3" | "uint32x4" | "uint8" | "uint8x2" | "uint8x4" | "unorm10-10-10-2" | "unorm16" | "unorm16x2" | "unorm16x4" | "unorm8" | "unorm8x2" | "unorm8x4" | "unorm8x4-bgra";
+type GPUTextureViewDimension =
+  | "1d"
+  | "2d"
+  | "2d-array"
+  | "3d"
+  | "cube"
+  | "cube-array";
+type GPUVertexFormat =
+  | "float16"
+  | "float16x2"
+  | "float16x4"
+  | "float32"
+  | "float32x2"
+  | "float32x3"
+  | "float32x4"
+  | "sint16"
+  | "sint16x2"
+  | "sint16x4"
+  | "sint32"
+  | "sint32x2"
+  | "sint32x3"
+  | "sint32x4"
+  | "sint8"
+  | "sint8x2"
+  | "sint8x4"
+  | "snorm10-10-10-2"
+  | "snorm16"
+  | "snorm16x2"
+  | "snorm16x4"
+  | "snorm8"
+  | "snorm8x2"
+  | "snorm8x4"
+  | "uint16"
+  | "uint16x2"
+  | "uint16x4"
+  | "uint32"
+  | "uint32x2"
+  | "uint32x3"
+  | "uint32x4"
+  | "uint8"
+  | "uint8x2"
+  | "uint8x4"
+  | "unorm10-10-10-2"
+  | "unorm16"
+  | "unorm16x2"
+  | "unorm16x4"
+  | "unorm8"
+  | "unorm8x2"
+  | "unorm8x4"
+  | "unorm8x4-bgra";
 type GPUVertexStepMode = "instance" | "vertex";
 type GamepadHapticEffectType = "dual-rumble" | "trigger-rumble";
 type GamepadHapticsResult = "complete" | "preempted";
 type GamepadMappingType = "" | "standard" | "xr-standard";
-type GlobalCompositeOperation = "color" | "color-burn" | "color-dodge" | "copy" | "darken" | "destination-atop" | "destination-in" | "destination-out" | "destination-over" | "difference" | "exclusion" | "hard-light" | "hue" | "lighten" | "lighter" | "luminosity" | "multiply" | "overlay" | "saturation" | "screen" | "soft-light" | "source-atop" | "source-in" | "source-out" | "source-over" | "xor";
-type HardwareAcceleration = "no-preference" | "prefer-hardware" | "prefer-software";
+type GlobalCompositeOperation =
+  | "color"
+  | "color-burn"
+  | "color-dodge"
+  | "copy"
+  | "darken"
+  | "destination-atop"
+  | "destination-in"
+  | "destination-out"
+  | "destination-over"
+  | "difference"
+  | "exclusion"
+  | "hard-light"
+  | "hue"
+  | "lighten"
+  | "lighter"
+  | "luminosity"
+  | "multiply"
+  | "overlay"
+  | "saturation"
+  | "screen"
+  | "soft-light"
+  | "source-atop"
+  | "source-in"
+  | "source-out"
+  | "source-over"
+  | "xor";
+type HardwareAcceleration =
+  | "no-preference"
+  | "prefer-hardware"
+  | "prefer-software";
 type HeadersInit = [string, string][] | Record<string, string> | Headers;
 interface IdleRequestCallback {
   (deadline: IdleDeadline): void;
@@ -352,11 +698,37 @@ type ImageBitmapSource = CanvasImageSource | Blob | ImageData;
 type ImageBufferSource = AllowSharedBufferSource | ReadableStream;
 type ImageDataArray = Uint8ClampedArray<ArrayBuffer>;
 type ImageSmoothingQuality = "high" | "low" | "medium";
-type KeyFormat = "jwk" | "pkcs8" | "raw" | "raw-private" | "raw-public" | "raw-secret" | "raw-seed" | "spki";
-type KeyUsage = "decapsulateBits" | "decapsulateKey" | "decrypt" | "deriveBits" | "deriveKey" | "encapsulateBits" | "encapsulateKey" | "encrypt" | "sign" | "unwrapKey" | "verify" | "wrapKey";
+type KeyFormat =
+  | "jwk"
+  | "pkcs8"
+  | "raw"
+  | "raw-private"
+  | "raw-public"
+  | "raw-secret"
+  | "raw-seed"
+  | "spki";
+type KeyUsage =
+  | "decapsulateBits"
+  | "decapsulateKey"
+  | "decrypt"
+  | "deriveBits"
+  | "deriveKey"
+  | "encapsulateBits"
+  | "encapsulateKey"
+  | "encrypt"
+  | "sign"
+  | "unwrapKey"
+  | "verify"
+  | "wrapKey";
 type OnErrorEventHandler = OnErrorEventHandlerNonNull | null;
 interface OnErrorEventHandlerNonNull {
-  (event: Event | string, source?: string, lineno?: number, colno?: number, error?: Error): any;
+  (
+    event: Event | string,
+    source?: string,
+    lineno?: number,
+    colno?: number,
+    error?: Error,
+  ): any;
 }
 type OscillatorType = "custom" | "sawtooth" | "sine" | "square" | "triangle";
 /**
@@ -368,7 +740,6 @@ type OscillatorType = "custom" | "sawtooth" | "sine" | "square" | "triangle";
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PeriodicWave)
  */
 interface PeriodicWave {
-
 }
 declare var PeriodicWave: {
   prototype: PeriodicWave;
@@ -381,7 +752,9 @@ type PresentationStyle = "attachment" | "inline" | "unspecified";
 interface QueuingStrategySize<T = any> {
   (chunk: T): number;
 }
-type ReadableStreamReadResult<T> = ReadableStreamReadValueResult<T> | ReadableStreamReadDoneResult<T>;
+type ReadableStreamReadResult<T> =
+  | ReadableStreamReadValueResult<T>
+  | ReadableStreamReadDoneResult<T>;
 interface ReadableStreamReadValueResult<T> {
   done: false;
   value: T;
@@ -391,16 +764,40 @@ interface ReadableStreamReadDoneResult<T> {
   value: T | undefined;
 }
 type ReadableStreamType = "bytes" | "owning";
-type RenderingContext = OffscreenCanvasRenderingContext2D | ImageBitmapRenderingContext | GPUCanvasContext;
-type RequestCache = "default" | "force-cache" | "no-cache" | "no-store" | "only-if-cached" | "reload";
+type RenderingContext =
+  | OffscreenCanvasRenderingContext2D
+  | ImageBitmapRenderingContext
+  | GPUCanvasContext;
+type RequestCache =
+  | "default"
+  | "force-cache"
+  | "no-cache"
+  | "no-store"
+  | "only-if-cached"
+  | "reload";
 type RequestCredentials = "include" | "omit" | "same-origin";
 type RequestInfo = Request | string;
 type RequestPriority = "auto" | "high" | "low";
 type RequestRedirect = "error" | "follow" | "manual";
-type ResponseType = "basic" | "cors" | "default" | "error" | "opaque" | "opaqueredirect";
+type ResponseType =
+  | "basic"
+  | "cors"
+  | "default"
+  | "error"
+  | "opaque"
+  | "opaqueredirect";
 type TimerHandler = string | Function;
 type TouchType = "direct" | "stylus";
-type Transferable = OffscreenCanvas | ImageBitmap | MessagePort | ReadableStream | WritableStream | TransformStream | AudioData | VideoFrame | ArrayBuffer;
+type Transferable =
+  | OffscreenCanvas
+  | ImageBitmap
+  | MessagePort
+  | ReadableStream
+  | WritableStream
+  | TransformStream
+  | AudioData
+  | VideoFrame
+  | ArrayBuffer;
 interface TransformerStartCallback<O> {
   (controller: TransformStreamDefaultController<O>): any;
 }
@@ -413,20 +810,53 @@ interface UnderlyingSourceCancelCallback {
 interface UnderlyingSourcePullCallback<R> {
   (controller: ReadableStreamController<R>): void | PromiseLike<void>;
 }
-type ReadableStreamController<T> = ReadableStreamDefaultController<T> | ReadableByteStreamController;
+type ReadableStreamController<T> =
+  | ReadableStreamDefaultController<T>
+  | ReadableByteStreamController;
 interface UnderlyingSourceStartCallback<R> {
   (controller: ReadableStreamController<R>): any;
 }
-type VideoPixelFormat = "BGRA" | "BGRX" | "I420" | "I420A" | "I422" | "I444" | "NV12" | "RGBA" | "RGBX";
-type VideoColorPrimaries = "bt2020" | "bt470bg" | "bt709" | "smpte170m" | "smpte432";
-type VideoMatrixCoefficients = "bt2020-ncl" | "bt470bg" | "bt709" | "rgb" | "smpte170m";
-type VideoTransferCharacteristics = "bt709" | "hlg" | "iec61966-2-1" | "linear" | "pq" | "smpte170m";
+type VideoPixelFormat =
+  | "BGRA"
+  | "BGRX"
+  | "I420"
+  | "I420A"
+  | "I422"
+  | "I444"
+  | "NV12"
+  | "RGBA"
+  | "RGBX";
+type VideoColorPrimaries =
+  | "bt2020"
+  | "bt470bg"
+  | "bt709"
+  | "smpte170m"
+  | "smpte432";
+type VideoMatrixCoefficients =
+  | "bt2020-ncl"
+  | "bt470bg"
+  | "bt709"
+  | "rgb"
+  | "smpte170m";
+type VideoTransferCharacteristics =
+  | "bt709"
+  | "hlg"
+  | "iec61966-2-1"
+  | "linear"
+  | "pq"
+  | "smpte170m";
 type AlphaOption = "discard" | "keep";
 interface WGSLLanguageFeatures {
-  forEach(callbackfn: (value: string, key: string, parent: WGSLLanguageFeatures) => void, thisArg?: any): void;
+  forEach(
+    callbackfn: (
+      value: string,
+      key: string,
+      parent: WGSLLanguageFeatures,
+    ) => void,
+    thisArg?: any,
+  ): void;
 }
 interface WGSLLanguageFeatures extends ReadonlySet<string> {
-
 }
 interface Window extends EventTarget {
   /**
@@ -478,7 +908,9 @@ type URLPatternInput = string | URLPatternInit;
 type BlobPart = BufferSource | Blob | string;
 interface UnderlyingDefaultSource<R = any> {
   cancel?: UnderlyingSourceCancelCallback;
-  pull?: (controller: ReadableStreamDefaultController<R>) => void | PromiseLike<void>;
+  pull?: (
+    controller: ReadableStreamDefaultController<R>,
+  ) => void | PromiseLike<void>;
   start?: (controller: ReadableStreamDefaultController<R>) => any;
   type?: undefined;
 }
@@ -1147,7 +1579,9 @@ declare namespace Yuzuko {
     /** Listener for `accessibleincrement`. */
     onaccessibleincrement: ((this: AccessibleNode, ev: Event) => any) | null;
     /** Listener for `accessiblescrollintoview`. */
-    onaccessiblescrollintoview: ((this: AccessibleNode, ev: Event) => any) | null;
+    onaccessiblescrollintoview:
+      | ((this: AccessibleNode, ev: Event) => any)
+      | null;
     /** Listener for `accessiblesetvalue`. */
     onaccessiblesetvalue:
       | ((this: AccessibleNode, ev: AccessibleSetValueEvent) => any)
@@ -2318,9 +2752,13 @@ declare namespace Yuzuko {
     /** Listener for `pointerleave`. */
     onpointerleave: ((this: WindowSurface, ev: PointerEvent) => any) | null;
     /** Listener for `gotpointercapture`. */
-    ongotpointercapture: ((this: WindowSurface, ev: PointerEvent) => any) | null;
+    ongotpointercapture:
+      | ((this: WindowSurface, ev: PointerEvent) => any)
+      | null;
     /** Listener for `lostpointercapture`. */
-    onlostpointercapture: ((this: WindowSurface, ev: PointerEvent) => any) | null;
+    onlostpointercapture:
+      | ((this: WindowSurface, ev: PointerEvent) => any)
+      | null;
     /** Listener for `touchstart`. */
     ontouchstart: ((this: WindowSurface, ev: TouchEvent) => any) | null;
     /** Listener for `touchmove`. */
@@ -5554,7 +5992,14 @@ declare namespace Yuzuko {
    * `flag` is present only for a rescan.
    */
   interface FsEvent {
-    kind: "access" | "create" | "modify" | "remove" | "rename" | "any" | "other";
+    kind:
+      | "access"
+      | "create"
+      | "modify"
+      | "remove"
+      | "rename"
+      | "any"
+      | "other";
     /** Absolute paths. A directory watch on macOS names the directory. */
     paths: string[];
     flag?: "rescan";
@@ -6758,7 +7203,6 @@ interface IdleRequestOptions {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/IdleDeadline)
  */
 interface IdleDeadline {
-
   /**
    * The **`timeRemaining()`** method on the IdleDeadline interface returns the
    * estimated number of milliseconds remaining in the current idle period. The
@@ -6787,7 +7231,6 @@ declare var IdleDeadline: {
   prototype: IdleDeadline;
   new(): IdleDeadline;
 };
-
 
 /**
  * The **`console`** object provides access to the debugging console (e.g., the
@@ -6887,7 +7330,6 @@ type PerformanceEntryList = PerformanceEntry[];
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Performance)
  */
 interface Performance extends EventTarget {
-
   /**
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Performance/now)
    */
@@ -6954,13 +7396,16 @@ interface Performance extends EventTarget {
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Performance/measure)
    */
-  measure(measureName: string, startOrMeasureOptions?: string | PerformanceMeasureOptions, endMark?: string): PerformanceMeasure;
+  measure(
+    measureName: string,
+    startOrMeasureOptions?: string | PerformanceMeasureOptions,
+    endMark?: string,
+  ): PerformanceMeasure;
 }
 declare var Performance: {
   prototype: Performance;
   new(): Performance;
 };
-
 
 /**
  * The realm's performance object.
@@ -7216,7 +7661,6 @@ declare var PerformanceObserver: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Navigator)
  */
 interface Navigator {
-
   /**
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Navigator/userAgent)
    */
@@ -7354,7 +7798,6 @@ declare var Navigator: {
   prototype: Navigator;
   new(): Navigator;
 };
-
 
 /**
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Window/navigator)
@@ -7494,7 +7937,6 @@ declare var WakeLockSentinel: {
 declare class EventTarget {
   constructor();
 
-
   /**
    * `options` may be a capture boolean or a dictionary with `capture`, `once`,
    * `passive`, and `signal`. A null `signal` throws. `null` or `undefined` as
@@ -7553,7 +7995,6 @@ interface EventInit {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Event)
  */
 interface Event {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Event/type) */
   readonly type: string;
 
@@ -7658,7 +8099,6 @@ declare var Event: {
   readonly BUBBLING_PHASE: 3;
 };
 
-
 /**
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/CustomEvent/CustomEvent)
  */
@@ -7673,7 +8113,6 @@ interface CustomEventInit<T = any> extends EventInit {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/CustomEvent)
  */
 interface CustomEvent<T = any> extends Event {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/CustomEvent/detail) */
   readonly detail: T;
 
@@ -7697,7 +8136,6 @@ declare var CustomEvent: {
   new<T>(type: string, eventInitDict?: CustomEventInit<T>): CustomEvent<T>;
 };
 
-
 /**
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ErrorEvent/ErrorEvent)
  */
@@ -7715,7 +8153,6 @@ interface ErrorEventInit extends EventInit {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ErrorEvent)
  */
 interface ErrorEvent extends Event {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ErrorEvent/message) */
   readonly message: string;
 
@@ -7736,7 +8173,6 @@ declare var ErrorEvent: {
   new(type: string, eventInitDict?: ErrorEventInit): ErrorEvent;
 };
 
-
 /**
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PromiseRejectionEvent/PromiseRejectionEvent)
  */
@@ -7751,7 +8187,6 @@ interface PromiseRejectionEventInit extends EventInit {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PromiseRejectionEvent)
  */
 interface PromiseRejectionEvent extends Event {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/PromiseRejectionEvent/promise) */
   readonly promise: Promise<any>;
 
@@ -7760,9 +8195,11 @@ interface PromiseRejectionEvent extends Event {
 }
 declare var PromiseRejectionEvent: {
   prototype: PromiseRejectionEvent;
-  new(type: string, eventInitDict: PromiseRejectionEventInit): PromiseRejectionEvent;
+  new(
+    type: string,
+    eventInitDict: PromiseRejectionEventInit,
+  ): PromiseRejectionEvent;
 };
-
 
 /**
  * A DOM exception. `name` selects the legacy `code`. Unknown names use code 0.
@@ -7798,7 +8235,6 @@ declare class DOMException extends Error {
   static readonly TIMEOUT_ERR: 23;
   static readonly INVALID_NODE_TYPE_ERR: 24;
   static readonly DATA_CLONE_ERR: 25;
-
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMException/name) */
   readonly name: string;
@@ -7872,7 +8308,6 @@ interface UIEventInit extends EventInit {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/UIEvent)
  */
 interface UIEvent extends Event {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/UIEvent/view) */
   readonly view: Window | null;
 
@@ -7913,7 +8348,6 @@ declare var UIEvent: {
   new(type: string, eventInitDict?: UIEventInit): UIEvent;
 };
 
-
 /**
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FocusEvent/FocusEvent)
  */
@@ -7928,7 +8362,6 @@ interface FocusEventInit extends UIEventInit {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FocusEvent)
  */
 interface FocusEvent extends UIEvent {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/FocusEvent/relatedTarget) */
   readonly relatedTarget: EventTarget | null;
 }
@@ -7936,7 +8369,6 @@ declare var FocusEvent: {
   prototype: FocusEvent;
   new(type: string, eventInitDict?: FocusEventInit): FocusEvent;
 };
-
 
 /**
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MouseEvent/MouseEvent)
@@ -7979,7 +8411,6 @@ interface MouseEventInit extends UIEventInit {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MouseEvent)
  */
 interface MouseEvent extends UIEvent {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/MouseEvent/screenX) */
   readonly screenX: number;
 
@@ -8116,7 +8547,6 @@ declare var MouseEvent: {
   new(type: string, eventInitDict?: MouseEventInit): MouseEvent;
 };
 
-
 /**
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DragEvent/DragEvent)
  */
@@ -8144,7 +8574,6 @@ interface DragEventInit extends MouseEventInit {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DragEvent)
  */
 interface DragEvent extends MouseEvent {
-
   /**
    * The store passed to the constructor, or null.
    *
@@ -8156,7 +8585,6 @@ declare var DragEvent: {
   prototype: DragEvent;
   new(type: string, eventInitDict?: DragEventInit): DragEvent;
 };
-
 
 /**
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WheelEvent/WheelEvent)
@@ -8179,7 +8607,6 @@ interface WheelEventInit extends MouseEventInit {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WheelEvent)
  */
 interface WheelEvent extends MouseEvent {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WheelEvent/deltaX) */
   readonly deltaX: number;
 
@@ -8211,7 +8638,6 @@ declare var WheelEvent: {
   readonly DOM_DELTA_LINE: 0x01;
   readonly DOM_DELTA_PAGE: 0x02;
 };
-
 
 /**
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Touch/Touch)
@@ -8255,7 +8681,6 @@ interface TouchInit {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Touch)
  */
 interface Touch {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Touch/identifier) */
   readonly identifier: number;
 
@@ -8306,7 +8731,6 @@ declare var Touch: {
   new(touchInitDict: TouchInit): Touch;
 };
 
-
 /**
  * List of {@link Touch} objects created for a {@link TouchEvent}. An index is
  * that `Touch`. `item` returns `null` when the index is past the end. An index
@@ -8317,7 +8741,6 @@ declare var Touch: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TouchList)
  */
 interface TouchList {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/TouchList/length) */
   readonly length: number;
 
@@ -8331,7 +8754,6 @@ declare var TouchList: {
   prototype: TouchList;
   new(): TouchList;
 };
-
 
 /**
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TouchEvent/TouchEvent)
@@ -8375,7 +8797,6 @@ interface TouchEventInit extends UIEventInit {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TouchEvent)
  */
 interface TouchEvent extends UIEvent {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/TouchEvent/touches) */
   readonly touches: TouchList;
 
@@ -8401,7 +8822,6 @@ declare var TouchEvent: {
   prototype: TouchEvent;
   new(type: string, eventInitDict?: TouchEventInit): TouchEvent;
 };
-
 
 /**
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/KeyboardEvent/KeyboardEvent)
@@ -8446,7 +8866,6 @@ interface KeyboardEventInit extends UIEventInit {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/KeyboardEvent)
  */
 interface KeyboardEvent extends UIEvent {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/KeyboardEvent/key) */
   readonly key: string;
 
@@ -8526,7 +8945,6 @@ declare var KeyboardEvent: {
   readonly DOM_KEY_LOCATION_NUMPAD: 0x03;
 };
 
-
 /**
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/CompositionEvent/CompositionEvent)
  */
@@ -8546,7 +8964,6 @@ interface CompositionEventInit extends UIEventInit {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/CompositionEvent)
  */
 interface CompositionEvent extends UIEvent {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/CompositionEvent/data) */
   readonly data: string;
 
@@ -8573,7 +8990,6 @@ declare var CompositionEvent: {
   new(type: string, eventInitDict?: CompositionEventInit): CompositionEvent;
 };
 
-
 /**
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/InputEvent/InputEvent)
  */
@@ -8591,7 +9007,6 @@ interface InputEventInit extends UIEventInit {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/InputEvent)
  */
 interface InputEvent extends UIEvent {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/InputEvent/data) */
   readonly data: string | null;
 
@@ -8605,7 +9020,6 @@ declare var InputEvent: {
   prototype: InputEvent;
   new(type: string, eventInitDict?: InputEventInit): InputEvent;
 };
-
 
 /**
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PointerEvent/PointerEvent)
@@ -8640,7 +9054,6 @@ interface PointerEventInit extends MouseEventInit {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PointerEvent)
  */
 interface PointerEvent extends MouseEvent {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/PointerEvent/pointerId) */
   readonly pointerId: number;
 
@@ -8700,7 +9113,6 @@ declare var PointerEvent: {
   new(type: string, eventInitDict?: PointerEventInit): PointerEvent;
 };
 
-
 /**
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AbortSignal/AbortSignal)
  */
@@ -8719,7 +9131,6 @@ interface AbortSignalEventMap {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AbortSignal)
  */
 interface AbortSignal extends EventTarget {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AbortSignal/aborted) */
   readonly aborted: boolean;
 
@@ -8755,7 +9166,6 @@ declare var AbortSignal: {
   timeout(milliseconds: number): AbortSignal;
 };
 
-
 /**
  * The **`AbortController`** interface represents a controller object that allows
  * you to abort one or more Web requests as and when desired.
@@ -8763,7 +9173,6 @@ declare var AbortSignal: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AbortController)
  */
 interface AbortController {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AbortController/signal) */
   readonly signal: AbortSignal;
 
@@ -8783,7 +9192,6 @@ declare var AbortController: {
   new(): AbortController;
 };
 
-
 /**
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MessageEvent/MessageEvent)
  */
@@ -8801,7 +9209,6 @@ interface MessageEventInit<T = any> extends EventInit {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MessageEvent)
  */
 interface MessageEvent<T = any> extends Event {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/MessageEvent/data) */
   readonly data: T;
 
@@ -8866,7 +9273,6 @@ declare var MessageEvent: {
   new<T>(type: string, eventInitDict?: MessageEventInit<T>): MessageEvent<T>;
 };
 
-
 /**
  * One end of a message channel. `postMessage` carries the values
  * {@link structuredClone} can carry, including a `WebAssembly.Module`.
@@ -8877,7 +9283,6 @@ declare var MessageEvent: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MessagePort)
  */
 interface MessagePort extends EventTarget {
-
   /**
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MessagePort/postMessage)
    */
@@ -8912,7 +9317,6 @@ declare var MessagePort: {
   new(): MessagePort;
 };
 
-
 /**
  * The **`MessageChannel`** interface of the Channel Messaging API allows us to
  * create a new message channel and send data through it via its two MessagePort
@@ -8921,7 +9325,6 @@ declare var MessagePort: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MessageChannel)
  */
 interface MessageChannel {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/MessageChannel/port1) */
   readonly port1: MessagePort;
 
@@ -8932,7 +9335,6 @@ declare var MessageChannel: {
   prototype: MessageChannel;
   new(): MessageChannel;
 };
-
 
 /**
  * A URL. `createObjectURL` accepts a {@link Blob}. `file:` URLs used by `fetch`
@@ -8965,7 +9367,6 @@ declare var URL: {
   revokeObjectURL(url: string): void;
 };
 
-
 /**
  * The **`URLSearchParams`** interface defines utility methods to work with the
  * query string of a URL.
@@ -8973,7 +9374,6 @@ declare var URL: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLSearchParams)
  */
 interface URLSearchParams {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLSearchParams/size) */
   readonly size: number;
 
@@ -9019,9 +9419,10 @@ interface URLSearchParams {
 }
 declare var URLSearchParams: {
   prototype: URLSearchParams;
-  new(init?: string[][] | Record<string, string> | string | URLSearchParams): URLSearchParams;
+  new(
+    init?: string[][] | Record<string, string> | string | URLSearchParams,
+  ): URLSearchParams;
 };
-
 
 /**
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLPattern/URLPattern)
@@ -9076,7 +9477,6 @@ interface URLPatternComponentResult {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLPattern)
  */
 interface URLPattern {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLPattern/protocol) */
   readonly protocol: string;
 
@@ -9121,14 +9521,16 @@ interface URLPattern {
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLPattern/generate)
    */
   generate(init?: URLPatternInit): string;
-
 }
 declare var URLPattern: {
   prototype: URLPattern;
-  new(input: URLPatternInput, baseURL: string | URL, options?: URLPatternOptions): URLPattern;
+  new(
+    input: URLPatternInput,
+    baseURL: string | URL,
+    options?: URLPatternOptions,
+  ): URLPattern;
   new(input?: URLPatternInput, options?: URLPatternOptions): URLPattern;
 };
-
 
 /**
  * The **`TextEncoder`** interface enables you to encode a JavaScript string
@@ -9137,7 +9539,6 @@ declare var URLPattern: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextEncoder)
  */
 interface TextEncoder {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextEncoder/encoding) */
   readonly encoding: "utf-8";
 
@@ -9158,7 +9559,6 @@ declare var TextEncoder: {
   prototype: TextEncoder;
   new(): TextEncoder;
 };
-
 
 /**
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextEncoder/encodeInto)
@@ -9192,7 +9592,6 @@ interface TextDecodeOptions {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextDecoder)
  */
 interface TextDecoder {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextDecoder/encoding) */
   readonly encoding: string;
 
@@ -9211,7 +9610,6 @@ declare var TextDecoder: {
   prototype: TextDecoder;
   new(label?: string, options?: TextDecoderOptions): TextDecoder;
 };
-
 
 /**
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Blob/Blob)
@@ -9233,7 +9631,6 @@ interface BlobPropertyBag {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Blob)
  */
 interface Blob {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Blob/size) */
   readonly size: number;
 
@@ -9269,7 +9666,6 @@ declare var Blob: {
   new(blobParts?: BlobPart[], options?: BlobPropertyBag): Blob;
 };
 
-
 /**
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/File/File)
  */
@@ -9284,7 +9680,6 @@ interface FilePropertyBag extends BlobPropertyBag {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/File)
  */
 interface File extends Blob {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/File/name) */
   readonly name: string;
 
@@ -9338,7 +9733,6 @@ declare var FileList: {
   new(): FileList;
 };
 
-
 /**
  * The **`ProgressEvent`** interface represents events that measure the progress
  * of an underlying process, like an HTTP request (e.g., an XMLHttpRequest, or
@@ -9348,7 +9742,6 @@ declare var FileList: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ProgressEvent)
  */
 interface ProgressEvent<T extends EventTarget = EventTarget> extends Event {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ProgressEvent/lengthComputable) */
   readonly lengthComputable: boolean;
 
@@ -9381,7 +9774,6 @@ declare var ProgressEvent: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FileReader)
  */
 interface FileReader extends EventTarget {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/FileReader/readyState) */
   readonly readyState: 0 | 2 | 1;
 
@@ -9392,7 +9784,9 @@ interface FileReader extends EventTarget {
   readonly error: DOMException | null;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/FileReader/loadstart_event) */
-  onloadstart: ((this: FileReader, ev: ProgressEvent<FileReader>) => any) | null;
+  onloadstart:
+    | ((this: FileReader, ev: ProgressEvent<FileReader>) => any)
+    | null;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/FileReader/progress_event) */
   onprogress: ((this: FileReader, ev: ProgressEvent<FileReader>) => any) | null;
@@ -9483,14 +9877,12 @@ declare var FileReaderSync: {
   new(): FileReaderSync;
 };
 
-
 /**
  * A header list. Forbidden request and response headers are not enforced.
  *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Headers)
  */
 interface Headers {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Headers/get) */
   get(name: string): string | null;
 
@@ -9510,7 +9902,9 @@ interface Headers {
   getSetCookie(): string[];
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Headers/forEach) */
-  forEach(callback: (value: string, key: string, parent: Headers) => void): void;
+  forEach(
+    callback: (value: string, key: string, parent: Headers) => void,
+  ): void;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Headers/entries) */
   entries(): IterableIterator<[string, string]>;
@@ -9527,7 +9921,6 @@ declare var Headers: {
   prototype: Headers;
   new(init?: HeadersInit): Headers;
 };
-
 
 /**
  * Fields read by the {@link Request} constructor. `mode`, `credentials`,
@@ -9567,7 +9960,6 @@ interface RequestInit {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Request)
  */
 interface Request {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Request/method) */
   readonly method: string;
 
@@ -9634,7 +10026,6 @@ declare var Request: {
   new(input: RequestInfo | URL, init?: RequestInit): Request;
 };
 
-
 /**
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Response/Response)
  */
@@ -9655,7 +10046,6 @@ interface ResponseInit {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Response)
  */
 interface Response {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Response/status) */
   readonly status: number;
 
@@ -9714,7 +10104,6 @@ interface Response {
    * @throws {@link TypeError} When the body has already been used.
    */
   textStream(): ReadableStream<string>;
-
 }
 declare var Response: {
   prototype: Response;
@@ -9723,7 +10112,6 @@ declare var Response: {
   json(data: any, init?: ResponseInit): Response;
   redirect(url: string | URL, status?: number): Response;
 };
-
 
 /**
  * Present with the `fetch` feature. Schemes are `file:`, `blob:`, `data:`,
@@ -9750,7 +10138,6 @@ declare function fetch(
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FormData)
  */
 interface FormData {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/FormData/append) */
   append(name: string, value: string | Blob, fileName?: string): void;
 
@@ -9788,7 +10175,6 @@ declare var FormData: {
   new(): FormData;
 };
 
-
 interface CacheQueryOptions {
   ignoreMethod?: boolean;
   ignoreSearch?: boolean;
@@ -9810,7 +10196,6 @@ interface MultiCacheQueryOptions extends CacheQueryOptions {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Cache)
  */
 interface Cache {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Cache/add) */
   add(request: RequestInfo | URL): Promise<void>;
 
@@ -9818,16 +10203,28 @@ interface Cache {
   addAll(requests: RequestInfo[]): Promise<void>;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Cache/delete) */
-  delete(request: RequestInfo | URL, options?: CacheQueryOptions): Promise<boolean>;
+  delete(
+    request: RequestInfo | URL,
+    options?: CacheQueryOptions,
+  ): Promise<boolean>;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Cache/keys) */
-  keys(request?: RequestInfo | URL, options?: CacheQueryOptions): Promise<ReadonlyArray<Request>>;
+  keys(
+    request?: RequestInfo | URL,
+    options?: CacheQueryOptions,
+  ): Promise<ReadonlyArray<Request>>;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Cache/match) */
-  match(request: RequestInfo | URL, options?: CacheQueryOptions): Promise<Response | undefined>;
+  match(
+    request: RequestInfo | URL,
+    options?: CacheQueryOptions,
+  ): Promise<Response | undefined>;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Cache/matchAll) */
-  matchAll(request?: RequestInfo | URL, options?: CacheQueryOptions): Promise<ReadonlyArray<Response>>;
+  matchAll(
+    request?: RequestInfo | URL,
+    options?: CacheQueryOptions,
+  ): Promise<ReadonlyArray<Response>>;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Cache/put) */
   put(request: RequestInfo | URL, response: Response): Promise<void>;
@@ -9836,7 +10233,6 @@ declare var Cache: {
   prototype: Cache;
   new(): Cache;
 };
-
 
 /**
  * In-memory cache storage for this realm. Names keep insertion order. The
@@ -9847,7 +10243,6 @@ declare var Cache: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/CacheStorage)
  */
 interface CacheStorage {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/CacheStorage/open) */
   open(cacheName: string): Promise<Cache>;
 
@@ -9855,7 +10250,10 @@ interface CacheStorage {
   has(cacheName: string): Promise<boolean>;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/CacheStorage/match) */
-  match(request: RequestInfo | URL, options?: MultiCacheQueryOptions): Promise<Response | undefined>;
+  match(
+    request: RequestInfo | URL,
+    options?: MultiCacheQueryOptions,
+  ): Promise<Response | undefined>;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/CacheStorage/keys) */
   keys(): Promise<string[]>;
@@ -9867,7 +10265,6 @@ declare var CacheStorage: {
   prototype: CacheStorage;
   new(): CacheStorage;
 };
-
 
 /**
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Window/caches)
@@ -9893,7 +10290,6 @@ declare var caches: CacheStorage;
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/XMLHttpRequest)
  */
 interface XMLHttpRequest extends EventTarget {
-
   /**
    * The XMLHttpRequest method **`open()`** initializes a newly-created request,
    * or re-initializes an existing one.
@@ -9912,7 +10308,13 @@ interface XMLHttpRequest extends EventTarget {
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/XMLHttpRequest/open)
    */
   open(method: string, url: string | URL): void;
-  open(method: string, url: string | URL, async: boolean, username?: string | null, password?: string | null): void;
+  open(
+    method: string,
+    url: string | URL,
+    async: boolean,
+    username?: string | null,
+    password?: string | null,
+  ): void;
 
   /**
    * @throws {@link DOMException} `InvalidStateError` when `open` has not been
@@ -10045,7 +10447,6 @@ declare var XMLHttpRequest: {
   readonly DONE: 4;
 };
 
-
 /**
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableStream/ReadableStream)
  */
@@ -10104,7 +10505,6 @@ interface ReadableStreamBYOBReaderReadOptions {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableStream)
  */
 interface ReadableStream<R = any> {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableStream/locked) */
   readonly locked: boolean;
 
@@ -10133,7 +10533,10 @@ interface ReadableStream<R = any> {
   /**
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableStream/pipeTo)
    */
-  pipeTo(destination: WritableStream<R>, options?: StreamPipeOptions): Promise<void>;
+  pipeTo(
+    destination: WritableStream<R>,
+    options?: StreamPipeOptions,
+  ): Promise<void>;
 
   /**
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableStream/tee)
@@ -10148,13 +10551,21 @@ interface ReadableStream<R = any> {
   [Symbol.asyncIterator](options?: {
     preventCancel?: boolean;
   }): AsyncIterableIterator<R>;
-
 }
 declare var ReadableStream: {
   prototype: ReadableStream;
-  new(underlyingSource: UnderlyingByteSource, strategy?: { highWaterMark?: number }): ReadableStream<Uint8Array<ArrayBuffer>>;
-  new<R = any>(underlyingSource: UnderlyingDefaultSource<R>, strategy?: QueuingStrategy<R>): ReadableStream<R>;
-  new<R = any>(underlyingSource?: UnderlyingSource<R>, strategy?: QueuingStrategy<R>): ReadableStream<R>;
+  new(
+    underlyingSource: UnderlyingByteSource,
+    strategy?: { highWaterMark?: number },
+  ): ReadableStream<Uint8Array<ArrayBuffer>>;
+  new<R = any>(
+    underlyingSource: UnderlyingDefaultSource<R>,
+    strategy?: QueuingStrategy<R>,
+  ): ReadableStream<R>;
+  new<R = any>(
+    underlyingSource?: UnderlyingSource<R>,
+    strategy?: QueuingStrategy<R>,
+  ): ReadableStream<R>;
   /**
    * The **`ReadableStream.from()`** static method returns a ReadableStream from a provided iterable or async iterable object.
    *
@@ -10162,7 +10573,6 @@ declare var ReadableStream: {
    */
   from(asyncIterable: AsyncIterable<any> | Iterable<any>): ReadableStream;
 };
-
 
 /**
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableStream/pipeTo)
@@ -10178,7 +10588,6 @@ interface StreamPipeOptions {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableStreamDefaultReader)
  */
 interface ReadableStreamDefaultReader<R = any> {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableStreamDefaultReader/closed) */
   readonly closed: Promise<void>;
 
@@ -10195,7 +10604,6 @@ declare var ReadableStreamDefaultReader: {
   prototype: ReadableStreamDefaultReader;
   new<R = any>(stream: ReadableStream<R>): ReadableStreamDefaultReader<R>;
 };
-
 
 /**
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableStreamDefaultController)
@@ -10229,12 +10637,10 @@ declare var ReadableStreamDefaultController: {
   new(): ReadableStreamDefaultController;
 };
 
-
 /**
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableStreamBYOBReader)
  */
 interface ReadableStreamBYOBReader {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableStreamBYOBReader/closed) */
   readonly closed: Promise<void>;
 
@@ -10254,9 +10660,10 @@ interface ReadableStreamBYOBReader {
 }
 declare var ReadableStreamBYOBReader: {
   prototype: ReadableStreamBYOBReader;
-  new(stream: ReadableStream<Uint8Array<ArrayBuffer>>): ReadableStreamBYOBReader;
+  new(
+    stream: ReadableStream<Uint8Array<ArrayBuffer>>,
+  ): ReadableStreamBYOBReader;
 };
-
 
 /**
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableByteStreamController)
@@ -10282,7 +10689,6 @@ declare var ReadableByteStreamController: {
   new(): ReadableByteStreamController;
 };
 
-
 /**
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableStreamBYOBRequest)
  */
@@ -10300,7 +10706,6 @@ declare var ReadableStreamBYOBRequest: {
   prototype: ReadableStreamBYOBRequest;
   new(): ReadableStreamBYOBRequest;
 };
-
 
 /**
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WritableStream/WritableStream)
@@ -10324,7 +10729,6 @@ interface UnderlyingSink<W = any> {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WritableStream)
  */
 interface WritableStream<W = any> {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WritableStream/locked) */
   readonly locked: boolean;
 
@@ -10339,15 +10743,16 @@ interface WritableStream<W = any> {
 }
 declare var WritableStream: {
   prototype: WritableStream;
-  new<W = any>(underlyingSink?: UnderlyingSink<W>, strategy?: QueuingStrategy<W>): WritableStream<W>;
+  new<W = any>(
+    underlyingSink?: UnderlyingSink<W>,
+    strategy?: QueuingStrategy<W>,
+  ): WritableStream<W>;
 };
-
 
 /**
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WritableStreamDefaultWriter)
  */
 interface WritableStreamDefaultWriter<W = any> {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WritableStreamDefaultWriter/closed) */
   readonly closed: Promise<void>;
 
@@ -10375,7 +10780,6 @@ declare var WritableStreamDefaultWriter: {
   new<W = any>(stream: WritableStream<W>): WritableStreamDefaultWriter<W>;
 };
 
-
 /**
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WritableStreamDefaultController)
  */
@@ -10391,7 +10795,6 @@ declare var WritableStreamDefaultController: {
   new(): WritableStreamDefaultController;
 };
 
-
 /**
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TransformStream/TransformStream)
  */
@@ -10403,7 +10806,9 @@ interface Transformer<I = any, O = any> {
     controller: TransformStreamDefaultController<O>,
   ) => void | PromiseLike<void>;
   writableType?: undefined;
-  flush?: (controller: TransformStreamDefaultController<O>) => void | PromiseLike<void>;
+  flush?: (
+    controller: TransformStreamDefaultController<O>,
+  ) => void | PromiseLike<void>;
 }
 
 /**
@@ -10414,7 +10819,6 @@ interface Transformer<I = any, O = any> {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TransformStream)
  */
 interface TransformStream<I = any, O = any> {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/TransformStream/readable) */
   readonly readable: ReadableStream<O>;
 
@@ -10423,9 +10827,12 @@ interface TransformStream<I = any, O = any> {
 }
 declare var TransformStream: {
   prototype: TransformStream;
-  new<I = any, O = any>(transformer?: Transformer<I, O>, writableStrategy?: QueuingStrategy<I>, readableStrategy?: QueuingStrategy<O>): TransformStream<I, O>;
+  new<I = any, O = any>(
+    transformer?: Transformer<I, O>,
+    writableStrategy?: QueuingStrategy<I>,
+    readableStrategy?: QueuingStrategy<O>,
+  ): TransformStream<I, O>;
 };
-
 
 /**
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TransformStreamDefaultController)
@@ -10449,7 +10856,6 @@ declare var TransformStreamDefaultController: {
   new(): TransformStreamDefaultController;
 };
 
-
 /**
  * The **`CountQueuingStrategy`** interface of the Streams API provides a
  * built-in chunk counting queuing strategy that can be used when constructing
@@ -10458,7 +10864,6 @@ declare var TransformStreamDefaultController: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/CountQueuingStrategy)
  */
 interface CountQueuingStrategy {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/CountQueuingStrategy/highWaterMark) */
   readonly highWaterMark: number;
 
@@ -10470,7 +10875,6 @@ declare var CountQueuingStrategy: {
   new(init: QueuingStrategyInit): CountQueuingStrategy;
 };
 
-
 /**
  * The **`ByteLengthQueuingStrategy`** interface of the Streams API provides a
  * built-in byte length queuing strategy that can be used when constructing
@@ -10479,7 +10883,6 @@ declare var CountQueuingStrategy: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ByteLengthQueuingStrategy)
  */
 interface ByteLengthQueuingStrategy {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ByteLengthQueuingStrategy/highWaterMark) */
   readonly highWaterMark: number;
 
@@ -10491,12 +10894,10 @@ declare var ByteLengthQueuingStrategy: {
   new(init: QueuingStrategyInit): ByteLengthQueuingStrategy;
 };
 
-
 /**
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextEncoderStream)
  */
 interface TextEncoderStream {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextEncoderStream/encoding) */
   readonly encoding: "utf-8";
 
@@ -10511,12 +10912,10 @@ declare var TextEncoderStream: {
   new(): TextEncoderStream;
 };
 
-
 /**
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextDecoderStream)
  */
 interface TextDecoderStream {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextDecoderStream/encoding) */
   readonly encoding: string;
 
@@ -10537,7 +10936,6 @@ declare var TextDecoderStream: {
   new(label?: string, options?: TextDecoderOptions): TextDecoderStream;
 };
 
-
 /**
  * The **`CompressionStream`** interface of the Compression Streams API
  * compresses a stream of data. It implements the same shape as a
@@ -10549,7 +10947,6 @@ declare var TextDecoderStream: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/CompressionStream)
  */
 interface CompressionStream {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/CompressionStream/readable) */
   readonly readable: ReadableStream<Uint8Array<ArrayBuffer>>;
 
@@ -10560,7 +10957,6 @@ declare var CompressionStream: {
   prototype: CompressionStream;
   new(format: CompressionFormat): CompressionStream;
 };
-
 
 /**
  * The **`DecompressionStream`** interface of the Compression Streams API
@@ -10573,7 +10969,6 @@ declare var CompressionStream: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DecompressionStream)
  */
 interface DecompressionStream {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DecompressionStream/readable) */
   readonly readable: ReadableStream<Uint8Array<ArrayBuffer>>;
 
@@ -10585,7 +10980,6 @@ declare var DecompressionStream: {
   new(format: CompressionFormat): DecompressionStream;
 };
 
-
 /**
  * The **`CryptoKey`** interface of the Web Crypto API represents a cryptographic
  * key obtained from one of the SubtleCrypto methods generateKey(), deriveKey(),
@@ -10596,7 +10990,6 @@ declare var DecompressionStream: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/CryptoKey)
  */
 interface CryptoKey {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/CryptoKey/type) */
   readonly type: "public" | "private" | "secret";
 
@@ -10613,7 +11006,6 @@ declare var CryptoKey: {
   prototype: CryptoKey;
   new(): CryptoKey;
 };
-
 
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/CryptoKey/algorithm) */
 interface KeyAlgorithm {
@@ -10654,7 +11046,6 @@ interface EncapsulatedKey {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/SubtleCrypto)
  */
 interface SubtleCrypto {
-
   /**
    * @throws {@link DOMException} `NotSupportedError` when the digest is not
    * SHA-1, SHA-256, SHA-384, SHA-512, SHA3-256, SHA3-384, SHA3-512, SHAKE128,
@@ -10663,7 +11054,10 @@ interface SubtleCrypto {
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/SubtleCrypto/digest)
    */
-  digest(algorithm: AlgorithmIdentifier, data: BufferSource): Promise<ArrayBuffer>;
+  digest(
+    algorithm: AlgorithmIdentifier,
+    data: BufferSource,
+  ): Promise<ArrayBuffer>;
 
   /**
    * @throws {@link DOMException} `NotSupportedError` when the algorithm cannot
@@ -10698,7 +11092,10 @@ interface SubtleCrypto {
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/SubtleCrypto/exportKey)
    */
   exportKey(format: "jwk", key: CryptoKey): Promise<JsonWebKey>;
-  exportKey(format: Exclude<KeyFormat, "jwk">, key: CryptoKey): Promise<ArrayBuffer>;
+  exportKey(
+    format: Exclude<KeyFormat, "jwk">,
+    key: CryptoKey,
+  ): Promise<ArrayBuffer>;
 
   /**
    * @throws {@link DOMException} `NotSupportedError` when the wrapping
@@ -10853,8 +11250,10 @@ interface SubtleCrypto {
    * @throws {@link DOMException} `NotSupportedError` when the key is secret or
    * its algorithm has no public key.
    */
-  getPublicKey(key: CryptoKey, keyUsages: Iterable<KeyUsage>): Promise<CryptoKey>;
-
+  getPublicKey(
+    key: CryptoKey,
+    keyUsages: Iterable<KeyUsage>,
+  ): Promise<CryptoKey>;
 }
 declare var SubtleCrypto: {
   prototype: SubtleCrypto;
@@ -10873,7 +11272,6 @@ declare var SubtleCrypto: {
   ): boolean;
 };
 
-
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/CryptoKeyPair) */
 interface CryptoKeyPair {
   publicKey: CryptoKey;
@@ -10888,7 +11286,6 @@ interface CryptoKeyPair {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Crypto)
  */
 interface Crypto {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Crypto/subtle) */
   readonly subtle: SubtleCrypto;
 
@@ -10906,7 +11303,6 @@ declare var Crypto: {
   prototype: Crypto;
   new(): Crypto;
 };
-
 
 /**
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Window/crypto)
@@ -10959,7 +11355,6 @@ interface DOMMatrixInit extends DOMMatrix2DInit {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly)
  */
 interface DOMMatrixReadOnly {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/a) */
   readonly a: number;
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/b) */
@@ -11012,16 +11407,33 @@ interface DOMMatrixReadOnly {
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/translate) */
   translate(tx?: number, ty?: number, tz?: number): DOMMatrix;
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/scale) */
-  scale(scaleX?: number, scaleY?: number, scaleZ?: number, originX?: number, originY?: number, originZ?: number): DOMMatrix;
+  scale(
+    scaleX?: number,
+    scaleY?: number,
+    scaleZ?: number,
+    originX?: number,
+    originY?: number,
+    originZ?: number,
+  ): DOMMatrix;
   scaleNonUniform(scaleX?: number, scaleY?: number): DOMMatrix;
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/scale3d) */
-  scale3d(scale?: number, originX?: number, originY?: number, originZ?: number): DOMMatrix;
+  scale3d(
+    scale?: number,
+    originX?: number,
+    originY?: number,
+    originZ?: number,
+  ): DOMMatrix;
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/rotate) */
   rotate(rotX?: number, rotY?: number, rotZ?: number): DOMMatrix;
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/rotateFromVector) */
   rotateFromVector(x?: number, y?: number): DOMMatrix;
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/rotateAxisAngle) */
-  rotateAxisAngle(x?: number, y?: number, z?: number, angle?: number): DOMMatrix;
+  rotateAxisAngle(
+    x?: number,
+    y?: number,
+    z?: number,
+    angle?: number,
+  ): DOMMatrix;
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/skewX) */
   skewX(sx?: number): DOMMatrix;
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/skewY) */
@@ -11057,7 +11469,6 @@ declare var DOMMatrixReadOnly: {
   fromMatrix(other?: DOMMatrixInit): DOMMatrixReadOnly;
 };
 
-
 /**
  * A mutable matrix. `setMatrixValue` is absent in a dedicated worker.
  *
@@ -11066,7 +11477,6 @@ declare var DOMMatrixReadOnly: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrix)
  */
 interface DOMMatrix extends DOMMatrixReadOnly {
-
   a: number;
   b: number;
   c: number;
@@ -11097,15 +11507,32 @@ interface DOMMatrix extends DOMMatrixReadOnly {
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrix/translateSelf) */
   translateSelf(tx?: number, ty?: number, tz?: number): DOMMatrix;
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrix/scaleSelf) */
-  scaleSelf(scaleX?: number, scaleY?: number, scaleZ?: number, originX?: number, originY?: number, originZ?: number): DOMMatrix;
+  scaleSelf(
+    scaleX?: number,
+    scaleY?: number,
+    scaleZ?: number,
+    originX?: number,
+    originY?: number,
+    originZ?: number,
+  ): DOMMatrix;
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrix/scale3dSelf) */
-  scale3dSelf(scale?: number, originX?: number, originY?: number, originZ?: number): DOMMatrix;
+  scale3dSelf(
+    scale?: number,
+    originX?: number,
+    originY?: number,
+    originZ?: number,
+  ): DOMMatrix;
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrix/rotateSelf) */
   rotateSelf(rotX?: number, rotY?: number, rotZ?: number): DOMMatrix;
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrix/rotateFromVectorSelf) */
   rotateFromVectorSelf(x?: number, y?: number): DOMMatrix;
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrix/rotateAxisAngleSelf) */
-  rotateAxisAngleSelf(x?: number, y?: number, z?: number, angle?: number): DOMMatrix;
+  rotateAxisAngleSelf(
+    x?: number,
+    y?: number,
+    z?: number,
+    angle?: number,
+  ): DOMMatrix;
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrix/skewXSelf) */
   skewXSelf(sx?: number): DOMMatrix;
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrix/skewYSelf) */
@@ -11130,7 +11557,6 @@ declare var DOMMatrix: {
   fromMatrix(other?: DOMMatrixInit): DOMMatrix;
 };
 
-
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMPoint/DOMPoint) */
 interface DOMPointInit {
   x?: number;
@@ -11143,7 +11569,6 @@ interface DOMPointInit {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMPointReadOnly)
  */
 interface DOMPointReadOnly {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMPointReadOnly/x) */
   readonly x: number;
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMPointReadOnly/y) */
@@ -11163,12 +11588,10 @@ declare var DOMPointReadOnly: {
   fromPoint(other?: DOMPointInit): DOMPointReadOnly;
 };
 
-
 /**
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMPoint)
  */
 interface DOMPoint extends DOMPointReadOnly {
-
   x: number;
   y: number;
   z: number;
@@ -11179,7 +11602,6 @@ declare var DOMPoint: {
   new(x?: number, y?: number, z?: number, w?: number): DOMPoint;
   fromPoint(other?: DOMPointInit): DOMPoint;
 };
-
 
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMRect/DOMRect) */
 interface DOMRectInit {
@@ -11193,7 +11615,6 @@ interface DOMRectInit {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMRectReadOnly)
  */
 interface DOMRectReadOnly {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMRectReadOnly/x) */
   readonly x: number;
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMRectReadOnly/y) */
@@ -11219,12 +11640,10 @@ declare var DOMRectReadOnly: {
   fromRect(other?: DOMRectInit): DOMRectReadOnly;
 };
 
-
 /**
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMRect)
  */
 interface DOMRect extends DOMRectReadOnly {
-
   x: number;
   y: number;
   width: number;
@@ -11236,12 +11655,10 @@ declare var DOMRect: {
   fromRect(other?: DOMRectInit): DOMRect;
 };
 
-
 /**
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMQuad)
  */
 interface DOMQuad {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMQuad/p1) */
   readonly p1: DOMPoint;
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMQuad/p2) */
@@ -11257,11 +11674,15 @@ interface DOMQuad {
 }
 declare var DOMQuad: {
   prototype: DOMQuad;
-  new(p1?: DOMPointInit, p2?: DOMPointInit, p3?: DOMPointInit, p4?: DOMPointInit): DOMQuad;
+  new(
+    p1?: DOMPointInit,
+    p2?: DOMPointInit,
+    p3?: DOMPointInit,
+    p4?: DOMPointInit,
+  ): DOMQuad;
   fromQuad(other?: DOMQuadInit): DOMQuad;
   fromRect(other?: DOMRectInit): DOMQuad;
 };
-
 
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMQuad/DOMQuad) */
 interface DOMQuadInit {
@@ -11285,7 +11706,6 @@ interface DOMQuadInit {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMRectList)
  */
 interface DOMRectList {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMRectList/length) */
   readonly length: number;
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMRectList/item) */
@@ -11298,7 +11718,6 @@ declare var DOMRectList: {
   prototype: DOMRectList;
   new(): DOMRectList;
 };
-
 
 /**
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FontFace/FontFace)
@@ -11330,7 +11749,6 @@ interface FontFaceDescriptors {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FontFace)
  */
 interface FontFace {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/FontFace/family) */
   family: string;
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/FontFace/style) */
@@ -11386,9 +11804,12 @@ interface FontFace {
 }
 declare var FontFace: {
   prototype: FontFace;
-  new(family: string, source: string | BufferSource, descriptors?: FontFaceDescriptors): FontFace;
+  new(
+    family: string,
+    source: string | BufferSource,
+    descriptors?: FontFaceDescriptors,
+  ): FontFace;
 };
-
 
 /**
  * The **`FontFaceSet`** interface of the CSS Font Loading API manages the
@@ -11403,7 +11824,6 @@ declare var FontFace: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FontFaceSet)
  */
 interface FontFaceSet extends EventTarget {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/FontFaceSet/add) */
   add(font: FontFace): this;
 
@@ -11417,7 +11837,10 @@ interface FontFaceSet extends EventTarget {
   clear(): void;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/FontFaceSet/forEach) */
-  forEach(callbackfn: (value: FontFace, key: FontFace, parent: FontFaceSet) => void, thisArg?: any): void;
+  forEach(
+    callbackfn: (value: FontFace, key: FontFace, parent: FontFaceSet) => void,
+    thisArg?: any,
+  ): void;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/FontFaceSet/entries) */
   entries(): SetIterator<[FontFace, FontFace]>;
@@ -11478,20 +11901,20 @@ declare var FontFaceSet: {
   new(): FontFaceSet;
 };
 
-
 /**
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FontFaceSetLoadEvent)
  */
 interface FontFaceSetLoadEvent extends Event {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/FontFaceSetLoadEvent/fontfaces) */
   readonly fontfaces: readonly FontFace[];
 }
 declare var FontFaceSetLoadEvent: {
   prototype: FontFaceSetLoadEvent;
-  new(type: string, eventInitDict?: FontFaceSetLoadEventInit): FontFaceSetLoadEvent;
+  new(
+    type: string,
+    eventInitDict?: FontFaceSetLoadEventInit,
+  ): FontFaceSetLoadEvent;
 };
-
 
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/FontFaceSetLoadEvent/FontFaceSetLoadEvent) */
 interface FontFaceSetLoadEventInit extends EventInit {
@@ -11507,7 +11930,6 @@ interface FontFaceSetLoadEventInit extends EventInit {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FontData)
  */
 interface FontData {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/FontData/postscriptName) */
   readonly postscriptName: string;
 
@@ -11616,7 +12038,6 @@ interface CanvasRenderingContext2DSettings {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/OffscreenCanvas)
  */
 interface OffscreenCanvas extends EventTarget {
-
   /**
    * `[EnforceRange] unsigned long long`. Truncated toward zero.
    *
@@ -11692,7 +12113,6 @@ declare var OffscreenCanvas: {
   new(width: number, height: number): OffscreenCanvas;
 };
 
-
 /**
  * The **`OffscreenCanvasRenderingContext2D`** interface is a
  * CanvasRenderingContext2D rendering context for drawing to the bitmap of an
@@ -11708,7 +12128,6 @@ declare var OffscreenCanvas: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/OffscreenCanvasRenderingContext2D)
  */
 interface OffscreenCanvasRenderingContext2D {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/CanvasRenderingContext2D/canvas) */
   readonly canvas: OffscreenCanvas | Yuzuko.WindowSurface;
 
@@ -11776,10 +12195,24 @@ interface OffscreenCanvasRenderingContext2D {
   translate(x: number, y: number): void;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/CanvasRenderingContext2D/transform) */
-  transform(a: number, b: number, c: number, d: number, e: number, f: number): void;
+  transform(
+    a: number,
+    b: number,
+    c: number,
+    d: number,
+    e: number,
+    f: number,
+  ): void;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/CanvasRenderingContext2D/setTransform) */
-  setTransform(a: number, b: number, c: number, d: number, e: number, f: number): void;
+  setTransform(
+    a: number,
+    b: number,
+    c: number,
+    d: number,
+    e: number,
+    f: number,
+  ): void;
   setTransform(transform?: DOMMatrix2DInit): void;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/CanvasRenderingContext2D/getTransform) */
@@ -11804,7 +12237,12 @@ interface OffscreenCanvasRenderingContext2D {
   strokeStyle: string | CanvasGradient | CanvasPattern;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/CanvasRenderingContext2D/createLinearGradient) */
-  createLinearGradient(x0: number, y0: number, x1: number, y1: number): CanvasGradient;
+  createLinearGradient(
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+  ): CanvasGradient;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/CanvasRenderingContext2D/createRadialGradient) */
   createRadialGradient(
@@ -11946,7 +12384,12 @@ interface OffscreenCanvasRenderingContext2D {
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/CanvasRenderingContext2D/isPointInPath) */
   isPointInPath(x: number, y: number, fillRule?: CanvasFillRule): boolean;
-  isPointInPath(path: Path2D, x: number, y: number, fillRule?: CanvasFillRule): boolean;
+  isPointInPath(
+    path: Path2D,
+    x: number,
+    y: number,
+    fillRule?: CanvasFillRule,
+  ): boolean;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/CanvasRenderingContext2D/isPointInStroke) */
   isPointInStroke(x: number, y: number): boolean;
@@ -12006,7 +12449,11 @@ interface OffscreenCanvasRenderingContext2D {
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/CanvasRenderingContext2D/createImageData)
    */
-  createImageData(sw: number, sh: number, settings?: ImageDataSettings): ImageData;
+  createImageData(
+    sw: number,
+    sh: number,
+    settings?: ImageDataSettings,
+  ): ImageData;
   createImageData(imageData: ImageData): ImageData;
 
   /**
@@ -12192,7 +12639,6 @@ declare var OffscreenCanvasRenderingContext2D: {
   new(): OffscreenCanvasRenderingContext2D;
 };
 
-
 /**
  * The **`TextMetrics`** interface represents the dimensions of a piece of text
  * in the canvas; a TextMetrics instance can be retrieved using the
@@ -12207,7 +12653,6 @@ declare var OffscreenCanvasRenderingContext2D: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextMetrics)
  */
 interface TextMetrics {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextMetrics/width) */
   readonly width: number;
 
@@ -12267,7 +12712,6 @@ declare var TextMetrics: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/CanvasGradient)
  */
 interface CanvasGradient {
-
   /**
    * A non-finite `offset` throws `TypeError`. An `offset` outside 0 through 1
    * throws `IndexSizeError`. A color that does not parse throws `SyntaxError`.
@@ -12285,7 +12729,6 @@ declare var CanvasGradient: {
   new(): CanvasGradient;
 };
 
-
 /**
  * A canvas pattern. Repeat modes are `repeat`, `repeat-x`, `repeat-y`, and
  * `no-repeat`.
@@ -12295,7 +12738,6 @@ declare var CanvasGradient: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/CanvasPattern)
  */
 interface CanvasPattern {
-
   /**
    * Throws `TypeError` when a component and its alias disagree. `null` and
    * `undefined` are the identity and do not throw. The pattern is painted with the
@@ -12312,14 +12754,12 @@ declare var CanvasPattern: {
   new(): CanvasPattern;
 };
 
-
 /**
  * A path.
  *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Path2D)
  */
 interface Path2D {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Path2D/addPath) */
   addPath(path: Path2D, transform?: DOMMatrix2DInit): void;
 
@@ -12387,7 +12827,6 @@ declare var Path2D: {
   new(path?: Path2D | string): Path2D;
 };
 
-
 /**
  * Bitmap renderer context. The constructor is installed as
  * `ImageBitmapRenderingContext`. `getContext("bitmaprenderer")` returns this
@@ -12446,7 +12885,6 @@ interface ImageDataSettings {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageData)
  */
 interface ImageData {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageData/width) */
   readonly width: number;
 
@@ -12465,9 +12903,13 @@ interface ImageData {
 declare var ImageData: {
   prototype: ImageData;
   new(sw: number, sh: number, settings?: ImageDataSettings): ImageData;
-  new(data: ImageDataArray, sw: number, sh?: number, settings?: ImageDataSettings): ImageData;
+  new(
+    data: ImageDataArray,
+    sw: number,
+    sh?: number,
+    settings?: ImageDataSettings,
+  ): ImageData;
 };
-
 
 /**
  * The **`ImageBitmap`** interface represents a bitmap image which can be drawn
@@ -12489,7 +12931,6 @@ declare var ImageData: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageBitmap)
  */
 interface ImageBitmap {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageBitmap/width) */
   readonly width: number;
 
@@ -12503,7 +12944,6 @@ declare var ImageBitmap: {
   prototype: ImageBitmap;
   new(): ImageBitmap;
 };
-
 
 /**
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Window/createImageBitmap)
@@ -12560,13 +13000,14 @@ declare function createImageBitmap(
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPU)
  */
 interface GPU {
-
   /**
    * Resolves `null` when no adapter exists.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPU/requestAdapter)
    */
-  requestAdapter(options?: GPURequestAdapterOptions): Promise<GPUAdapter | null>;
+  requestAdapter(
+    options?: GPURequestAdapterOptions,
+  ): Promise<GPUAdapter | null>;
 
   /**
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPU/getPreferredCanvasFormat)
@@ -12585,7 +13026,6 @@ declare var GPU: {
   prototype: GPU;
   new(): GPU;
 };
-
 
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPU/requestAdapter) */
 interface GPURequestAdapterOptions {
@@ -12627,7 +13067,6 @@ interface GPUAdapterInfo {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUAdapter)
  */
 interface GPUAdapter {
-
   /**
    * Includes `core-features-and-limits` when the shared device meets the
    * WebGPU core defaults.
@@ -12681,7 +13120,6 @@ declare var GPUAdapter: {
   new(): GPUAdapter;
 };
 
-
 interface GPUQueueDescriptor {
   label?: string;
 }
@@ -12708,7 +13146,6 @@ interface GPUDeviceDescriptor {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice)
  */
 interface GPUDevice extends EventTarget {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/label) */
   label: string;
 
@@ -12838,10 +13275,14 @@ interface GPUDevice extends EventTarget {
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/createBindGroupLayout)
    */
-  createBindGroupLayout(descriptor: GPUBindGroupLayoutDescriptor): GPUBindGroupLayout;
+  createBindGroupLayout(
+    descriptor: GPUBindGroupLayoutDescriptor,
+  ): GPUBindGroupLayout;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/createPipelineLayout) */
-  createPipelineLayout(descriptor: GPUPipelineLayoutDescriptor): GPUPipelineLayout;
+  createPipelineLayout(
+    descriptor: GPUPipelineLayoutDescriptor,
+  ): GPUPipelineLayout;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/createBindGroup) */
   createBindGroup(descriptor: GPUBindGroupDescriptor): GPUBindGroup;
@@ -12860,7 +13301,9 @@ interface GPUDevice extends EventTarget {
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/createRenderPipeline)
    */
-  createRenderPipeline(descriptor: GPURenderPipelineDescriptor): GPURenderPipeline;
+  createRenderPipeline(
+    descriptor: GPURenderPipelineDescriptor,
+  ): GPURenderPipeline;
 
   /**
    * The **`createRenderPipelineAsync()`** method of the GPUDevice interface
@@ -12875,10 +13318,14 @@ interface GPUDevice extends EventTarget {
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/createRenderPipelineAsync)
    */
-  createRenderPipelineAsync(descriptor: GPURenderPipelineDescriptor): Promise<GPURenderPipeline>;
+  createRenderPipelineAsync(
+    descriptor: GPURenderPipelineDescriptor,
+  ): Promise<GPURenderPipeline>;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/createCommandEncoder) */
-  createCommandEncoder(descriptor?: GPUCommandEncoderDescriptor): GPUCommandEncoder;
+  createCommandEncoder(
+    descriptor?: GPUCommandEncoderDescriptor,
+  ): GPUCommandEncoder;
 
   /**
    * `sampleCount` is 1 or 4. Viewport and scissor stay absent on the encoder.
@@ -12890,10 +13337,14 @@ interface GPUDevice extends EventTarget {
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/createRenderBundleEncoder)
    */
-  createRenderBundleEncoder(descriptor: GPURenderBundleEncoderDescriptor): GPURenderBundleEncoder;
+  createRenderBundleEncoder(
+    descriptor: GPURenderBundleEncoderDescriptor,
+  ): GPURenderBundleEncoder;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/createComputePipeline) */
-  createComputePipeline(descriptor: GPUComputePipelineDescriptor): GPUComputePipeline;
+  createComputePipeline(
+    descriptor: GPUComputePipelineDescriptor,
+  ): GPUComputePipeline;
 
   /**
    * The **`createComputePipelineAsync()`** method of the GPUDevice interface
@@ -12907,7 +13358,9 @@ interface GPUDevice extends EventTarget {
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/createComputePipelineAsync)
    */
-  createComputePipelineAsync(descriptor: GPUComputePipelineDescriptor): Promise<GPUComputePipeline>;
+  createComputePipelineAsync(
+    descriptor: GPUComputePipelineDescriptor,
+  ): Promise<GPUComputePipeline>;
 
   /**
    * A `"timestamp"` query set throws `NotSupportedError` when `timestamp-query` is
@@ -12936,7 +13389,9 @@ interface GPUDevice extends EventTarget {
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/importExternalTexture)
    */
-  importExternalTexture(descriptor: GPUExternalTextureDescriptor): GPUExternalTexture;
+  importExternalTexture(
+    descriptor: GPUExternalTextureDescriptor,
+  ): GPUExternalTexture;
 
   /**
    * `filter` is `"validation"`, `"out-of-memory"`, or `"internal"`.
@@ -12961,13 +13416,11 @@ declare var GPUDevice: {
   new(): GPUDevice;
 };
 
-
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/lost) */
 interface GPUDeviceLostInfo {
   readonly reason: GPUDeviceLostReason;
   readonly message: string;
 }
-
 
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/createRenderBundleEncoder) */
 interface GPURenderBundleEncoderDescriptor {
@@ -13006,7 +13459,6 @@ interface GPUQuerySetDescriptor {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUValidationError)
  */
 interface GPUValidationError extends GPUError {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUValidationError/message) */
   readonly message: string;
 }
@@ -13015,12 +13467,10 @@ declare var GPUValidationError: {
   new(message: string): GPUValidationError;
 };
 
-
 /**
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUOutOfMemoryError)
  */
 interface GPUOutOfMemoryError extends GPUError {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUOutOfMemoryError/message) */
   readonly message: string;
 }
@@ -13029,12 +13479,10 @@ declare var GPUOutOfMemoryError: {
   new(message: string): GPUOutOfMemoryError;
 };
 
-
 /**
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUInternalError)
  */
 interface GPUInternalError extends GPUError {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUInternalError/message) */
   readonly message: string;
 }
@@ -13069,7 +13517,6 @@ declare var GPUPipelineError: {
   new(message: string, options: GPUPipelineErrorInit): GPUPipelineError;
 };
 
-
 /**
  * A trusted host event. A script-constructed event is not trusted.
  *
@@ -13085,7 +13532,10 @@ interface GPUUncapturedErrorEvent extends Event {
 }
 declare var GPUUncapturedErrorEvent: {
   prototype: GPUUncapturedErrorEvent;
-  new(type: string, eventInitDict: GPUUncapturedErrorEventInit): GPUUncapturedErrorEvent;
+  new(
+    type: string,
+    eventInitDict: GPUUncapturedErrorEventInit,
+  ): GPUUncapturedErrorEvent;
 };
 
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUUncapturedErrorEvent/GPUUncapturedErrorEvent) */
@@ -13177,7 +13627,6 @@ declare var GPUQueue: {
   new(): GPUQueue;
 };
 
-
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUQueue/copyExternalImageToTexture) */
 interface GPUCopyExternalImageSourceInfo {
   source: GPUCopyExternalImageSource;
@@ -13243,7 +13692,11 @@ interface GPUBuffer {
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUBuffer/mapAsync)
    */
-  mapAsync(mode: GPUMapModeFlags, offset?: number, size?: number): Promise<void>;
+  mapAsync(
+    mode: GPUMapModeFlags,
+    offset?: number,
+    size?: number,
+  ): Promise<void>;
   /**
    * Copies bytes from the mapping. `offset` is measured from the start of the
    * buffer and must fall inside the mapping. An omitted `size` is the rest of
@@ -13270,7 +13723,6 @@ declare var GPUBuffer: {
   prototype: GPUBuffer;
   new(): GPUBuffer;
 };
-
 
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/createBuffer) */
 interface GPUBufferDescriptor {
@@ -13368,7 +13820,6 @@ declare var GPUTexture: {
   new(): GPUTexture;
 };
 
-
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/createTexture) */
 interface GPUTextureDescriptor {
   label?: string;
@@ -13388,7 +13839,6 @@ declare var GPUTextureView: {
   prototype: GPUTextureView;
   new(): GPUTextureView;
 };
-
 
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUTexture/createView) */
 interface GPUTextureViewDescriptor {
@@ -13410,7 +13860,6 @@ declare var GPUSampler: {
   prototype: GPUSampler;
   new(): GPUSampler;
 };
-
 
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/createSampler) */
 interface GPUSamplerDescriptor {
@@ -13436,7 +13885,6 @@ declare var GPUShaderModule: {
   prototype: GPUShaderModule;
   new(): GPUShaderModule;
 };
-
 
 type GPUAutoLayoutMode = "auto";
 
@@ -13496,7 +13944,6 @@ declare var GPUBindGroupLayout: {
   new(): GPUBindGroupLayout;
 };
 
-
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/createBindGroupLayout) */
 interface GPUBindGroupLayoutDescriptor {
   label?: string;
@@ -13546,7 +13993,11 @@ interface GPUStorageTextureBindingLayout {
   viewDimension?: GPUTextureViewDimension;
 }
 
-type GPUStorageTextureAccess = "atomic" | "read-only" | "read-write" | "write-only";
+type GPUStorageTextureAccess =
+  | "atomic"
+  | "read-only"
+  | "read-write"
+  | "write-only";
 
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/createBindGroupLayout) */
 interface GPUBufferBindingLayout {
@@ -13573,7 +14024,6 @@ declare var GPUBindGroup: {
   prototype: GPUBindGroup;
   new(): GPUBindGroup;
 };
-
 
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/createBindGroup) */
 interface GPUBindGroupDescriptor {
@@ -13602,7 +14052,6 @@ declare var GPUPipelineLayout: {
   new(): GPUPipelineLayout;
 };
 
-
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/createPipelineLayout) */
 interface GPUPipelineLayoutDescriptor {
   label?: string;
@@ -13622,7 +14071,6 @@ declare var GPURenderPipeline: {
   prototype: GPURenderPipeline;
   new(): GPURenderPipeline;
 };
-
 
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/createRenderPipeline) */
 interface GPURenderPipelineDescriptor {
@@ -13649,7 +14097,15 @@ interface GPUDepthStencilState {
   depthBiasClamp?: number;
 }
 
-type GPUCompareFunction = "always" | "equal" | "greater" | "greater-equal" | "less" | "less-equal" | "never" | "not-equal";
+type GPUCompareFunction =
+  | "always"
+  | "equal"
+  | "greater"
+  | "greater-equal"
+  | "less"
+  | "less-equal"
+  | "never"
+  | "not-equal";
 
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUStencilFaceState) */
 interface GPUStencilFaceState {
@@ -13659,7 +14115,15 @@ interface GPUStencilFaceState {
   passOp?: GPUStencilOperation;
 }
 
-type GPUStencilOperation = "decrement-clamp" | "decrement-wrap" | "increment-clamp" | "increment-wrap" | "invert" | "keep" | "replace" | "zero";
+type GPUStencilOperation =
+  | "decrement-clamp"
+  | "decrement-wrap"
+  | "increment-clamp"
+  | "increment-wrap"
+  | "invert"
+  | "keep"
+  | "replace"
+  | "zero";
 
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/createRenderPipeline) */
 interface GPUVertexState {
@@ -13761,12 +14225,18 @@ interface GPUCommandEncoder {
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCommandEncoder/beginComputePass)
    */
-  beginComputePass(descriptor?: GPUComputePassDescriptor): GPUComputePassEncoder;
+  beginComputePass(
+    descriptor?: GPUComputePassDescriptor,
+  ): GPUComputePassEncoder;
 
   /**
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCommandEncoder/copyBufferToBuffer)
    */
-  copyBufferToBuffer(source: GPUBuffer, destination: GPUBuffer, size?: GPUSize64): void;
+  copyBufferToBuffer(
+    source: GPUBuffer,
+    destination: GPUBuffer,
+    size?: GPUSize64,
+  ): void;
   copyBufferToBuffer(
     source: GPUBuffer,
     sourceOffset: GPUSize64,
@@ -13888,7 +14358,6 @@ declare var GPUCommandEncoder: {
   new(): GPUCommandEncoder;
 };
 
-
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCommandEncoder) */
 interface GPUCommandEncoderDescriptor {
   label?: string;
@@ -13933,7 +14402,6 @@ declare var GPUCommandBuffer: {
   prototype: GPUCommandBuffer;
   new(): GPUCommandBuffer;
 };
-
 
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCommandEncoder/finish) */
 interface GPUCommandBufferDescriptor {
@@ -14100,7 +14568,6 @@ declare var GPURenderPassEncoder: {
   new(): GPURenderPassEncoder;
 };
 
-
 /**
  * The **`GPUCanvasContext`** interface of the WebGPU API represents the WebGPU
  * rendering context of a <canvas> element, returned via an
@@ -14117,7 +14584,6 @@ declare var GPURenderPassEncoder: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCanvasContext)
  */
 interface GPUCanvasContext {
-
   /**
    * Always `""`.
    */
@@ -14157,7 +14623,6 @@ declare var GPUCanvasContext: {
   prototype: GPUCanvasContext;
   new(): GPUCanvasContext;
 };
-
 
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCanvasContext/configure) */
 interface GPUCanvasConfiguration {
@@ -14303,7 +14768,6 @@ interface OfflineAudioContextOptions {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/BaseAudioContext)
  */
 interface BaseAudioContext extends EventTarget {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/BaseAudioContext/destination) */
   readonly destination: AudioDestinationNode;
 
@@ -14448,7 +14912,6 @@ declare var BaseAudioContext: {
   new(): BaseAudioContext;
 };
 
-
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/BaseAudioContext/createPeriodicWave) */
 interface PeriodicWaveConstraints {
   disableNormalization?: boolean;
@@ -14478,7 +14941,6 @@ interface AudioTimestamp {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioContext)
  */
 interface AudioContext extends BaseAudioContext {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioContext/baseLatency) */
   readonly baseLatency: number;
 
@@ -14532,7 +14994,6 @@ declare var AudioContext: {
   new(contextOptions?: AudioContextOptions): AudioContext;
 };
 
-
 /**
  * Fired when an {@link OfflineAudioContext} finishes rendering. `renderedBuffer`
  * is the same `AudioBuffer` the `startRendering` promise receives. A zero-delay
@@ -14541,13 +15002,15 @@ declare var AudioContext: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/OfflineAudioCompletionEvent)
  */
 interface OfflineAudioCompletionEvent extends Event {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/OfflineAudioCompletionEvent/renderedBuffer) */
   readonly renderedBuffer: AudioBuffer;
 }
 declare var OfflineAudioCompletionEvent: {
   prototype: OfflineAudioCompletionEvent;
-  new(type: string, eventInitDict: OfflineAudioCompletionEventInit): OfflineAudioCompletionEvent;
+  new(
+    type: string,
+    eventInitDict: OfflineAudioCompletionEventInit,
+  ): OfflineAudioCompletionEvent;
 };
 
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/OfflineAudioCompletionEvent/OfflineAudioCompletionEvent) */
@@ -14565,12 +15028,13 @@ interface OfflineAudioCompletionEventInit extends EventInit {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/OfflineAudioContext)
  */
 interface OfflineAudioContext extends BaseAudioContext {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/OfflineAudioContext/length) */
   readonly length: number;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/OfflineAudioContext/oncomplete) */
-  oncomplete: ((this: OfflineAudioContext, ev: OfflineAudioCompletionEvent) => any) | null;
+  oncomplete:
+    | ((this: OfflineAudioContext, ev: OfflineAudioCompletionEvent) => any)
+    | null;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/OfflineAudioContext/startRendering) */
   startRendering(): Promise<AudioBuffer>;
@@ -14588,9 +15052,12 @@ interface OfflineAudioContext extends BaseAudioContext {
 declare var OfflineAudioContext: {
   prototype: OfflineAudioContext;
   new(contextOptions: OfflineAudioContextOptions): OfflineAudioContext;
-  new(numberOfChannels: number, length: number, sampleRate: number): OfflineAudioContext;
+  new(
+    numberOfChannels: number,
+    length: number,
+    sampleRate: number,
+  ): OfflineAudioContext;
 };
-
 
 /**
  * PCM samples.
@@ -14602,7 +15069,6 @@ declare var OfflineAudioContext: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioBuffer)
  */
 interface AudioBuffer {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioBuffer/sampleRate) */
   readonly sampleRate: number;
 
@@ -14619,16 +15085,23 @@ interface AudioBuffer {
   getChannelData(channel: number): Float32Array<ArrayBuffer>;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioBuffer/copyFromChannel) */
-  copyFromChannel(destination: Float32Array<ArrayBuffer>, channelNumber: number, bufferOffset?: number): void;
+  copyFromChannel(
+    destination: Float32Array<ArrayBuffer>,
+    channelNumber: number,
+    bufferOffset?: number,
+  ): void;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioBuffer/copyToChannel) */
-  copyToChannel(source: Float32Array<ArrayBuffer>, channelNumber: number, bufferOffset?: number): void;
+  copyToChannel(
+    source: Float32Array<ArrayBuffer>,
+    channelNumber: number,
+    bufferOffset?: number,
+  ): void;
 }
 declare var AudioBuffer: {
   prototype: AudioBuffer;
   new(options: AudioBufferOptions): AudioBuffer;
 };
-
 
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioBuffer/AudioBuffer) */
 interface AudioBufferOptions {
@@ -14650,7 +15123,6 @@ interface AudioBufferOptions {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioParam)
  */
 interface AudioParam {
-
   /**
    * The computed value at `currentTime`. Audio-rate inputs are not included.
    *
@@ -14701,7 +15173,11 @@ interface AudioParam {
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioParam/setTargetAtTime)
    */
-  setTargetAtTime(target: number, startTime: number, timeConstant: number): AudioParam;
+  setTargetAtTime(
+    target: number,
+    startTime: number,
+    timeConstant: number,
+  ): AudioParam;
 
   /**
    * Throws `InvalidStateError` when `values` has fewer than two samples or the
@@ -14709,7 +15185,11 @@ interface AudioParam {
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioParam/setValueCurveAtTime)
    */
-  setValueCurveAtTime(values: Iterable<number>, startTime: number, duration: number): AudioParam;
+  setValueCurveAtTime(
+    values: Iterable<number>,
+    startTime: number,
+    duration: number,
+  ): AudioParam;
 
   /**
    * Removes events at or after `cancelTime`. An in-progress curve stays.
@@ -14730,7 +15210,6 @@ declare var AudioParam: {
   new(): AudioParam;
 };
 
-
 /**
  * Named parameters on an {@link AudioWorkletNode}. `forEach` walks descriptor
  * order. A throw from the callback propagates.
@@ -14740,7 +15219,6 @@ declare var AudioParam: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioParamMap)
  */
 interface AudioParamMap {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioParamMap/size) */
   readonly size: number;
 
@@ -14751,7 +15229,10 @@ interface AudioParamMap {
   has(name: string): boolean;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioParamMap/forEach) */
-  forEach(callbackfn: (value: AudioParam, key: string, parent: AudioParamMap) => void, thisArg?: any): void;
+  forEach(
+    callbackfn: (value: AudioParam, key: string, parent: AudioParamMap) => void,
+    thisArg?: any,
+  ): void;
 
   /**
    * Yields `[name, param]` pairs in descriptor order.
@@ -14764,7 +15245,6 @@ declare var AudioParamMap: {
   prototype: AudioParamMap;
   new(): AudioParamMap;
 };
-
 
 /**
  * The **`AudioNode`** interface is a generic interface for representing an audio
@@ -14780,7 +15260,6 @@ declare var AudioParamMap: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioNode)
  */
 interface AudioNode extends EventTarget {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioNode/context) */
   readonly context: BaseAudioContext;
 
@@ -14817,7 +15296,11 @@ interface AudioNode extends EventTarget {
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioNode/connect)
    */
-  connect(destinationNode: AudioNode, output?: number, input?: number): AudioNode;
+  connect(
+    destinationNode: AudioNode,
+    output?: number,
+    input?: number,
+  ): AudioNode;
   connect(destinationParam: AudioParam, output?: number): void;
 
   /**
@@ -14844,7 +15327,6 @@ declare var AudioNode: {
   new(): AudioNode;
 };
 
-
 /**
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioDestinationNode)
  */
@@ -14856,7 +15338,6 @@ declare var AudioDestinationNode: {
   prototype: AudioDestinationNode;
   new(): AudioDestinationNode;
 };
-
 
 /**
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioScheduledSourceNode)
@@ -14881,12 +15362,10 @@ declare var AudioScheduledSourceNode: {
   new(): AudioScheduledSourceNode;
 };
 
-
 /**
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GainNode)
  */
 interface GainNode extends AudioNode {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GainNode/gain) */
   readonly gain: AudioParam;
 }
@@ -14894,7 +15373,6 @@ declare var GainNode: {
   prototype: GainNode;
   new(context: BaseAudioContext, options?: GainOptions): GainNode;
 };
-
 
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GainNode/GainNode) */
 interface GainOptions extends AudioNodeOptions {
@@ -14912,15 +15390,16 @@ interface AudioNodeOptions {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ConstantSourceNode)
  */
 interface ConstantSourceNode extends AudioScheduledSourceNode {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ConstantSourceNode/offset) */
   readonly offset: AudioParam;
 }
 declare var ConstantSourceNode: {
   prototype: ConstantSourceNode;
-  new(context: BaseAudioContext, options?: ConstantSourceOptions): ConstantSourceNode;
+  new(
+    context: BaseAudioContext,
+    options?: ConstantSourceOptions,
+  ): ConstantSourceNode;
 };
-
 
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ConstantSourceNode/ConstantSourceNode) */
 interface ConstantSourceOptions {
@@ -14931,7 +15410,6 @@ interface ConstantSourceOptions {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/OscillatorNode)
  */
 interface OscillatorNode extends AudioScheduledSourceNode {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/OscillatorNode/type) */
   type: OscillatorType;
 
@@ -14949,7 +15427,6 @@ declare var OscillatorNode: {
   new(context: BaseAudioContext, options?: OscillatorOptions): OscillatorNode;
 };
 
-
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/OscillatorNode/OscillatorNode) */
 interface OscillatorOptions extends AudioNodeOptions {
   type?: OscillatorType;
@@ -14962,7 +15439,6 @@ interface OscillatorOptions extends AudioNodeOptions {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioBufferSourceNode)
  */
 interface AudioBufferSourceNode extends AudioScheduledSourceNode {
-
   /**
    * The **`buffer`** property of the AudioBufferSourceNode interface provides the
    * ability to play back audio using an AudioBuffer as the source of the sound
@@ -15016,9 +15492,11 @@ interface AudioBufferSourceNode extends AudioScheduledSourceNode {
 }
 declare var AudioBufferSourceNode: {
   prototype: AudioBufferSourceNode;
-  new(context: BaseAudioContext, options?: AudioBufferSourceOptions): AudioBufferSourceNode;
+  new(
+    context: BaseAudioContext,
+    options?: AudioBufferSourceOptions,
+  ): AudioBufferSourceNode;
 };
-
 
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioBufferSourceNode/AudioBufferSourceNode) */
 interface AudioBufferSourceOptions {
@@ -15066,7 +15544,6 @@ declare var AudioWorklet: {
   new(): AudioWorklet;
 };
 
-
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Worklet/addModule) */
 interface WorkletOptions {
   credentials?: RequestCredentials;
@@ -15095,7 +15572,6 @@ interface WorkletOptions {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioWorkletNode)
  */
 interface AudioWorkletNode extends AudioNode {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioWorkletNode/port) */
   readonly port: MessagePort;
 
@@ -15109,9 +15585,12 @@ interface AudioWorkletNode extends AudioNode {
 }
 declare var AudioWorkletNode: {
   prototype: AudioWorkletNode;
-  new(context: BaseAudioContext, name: string, options?: AudioWorkletNodeOptions): AudioWorkletNode;
+  new(
+    context: BaseAudioContext,
+    name: string,
+    options?: AudioWorkletNodeOptions,
+  ): AudioWorkletNode;
 };
-
 
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioWorkletNode/AudioWorkletNode) */
 interface AudioWorkletNodeOptions extends AudioNodeOptions {
@@ -15169,13 +15648,19 @@ interface AudioListener {
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioListener/setOrientation)
    */
-  setOrientation(x: number, y: number, z: number, xUp: number, yUp: number, zUp: number): void;
+  setOrientation(
+    x: number,
+    y: number,
+    z: number,
+    xUp: number,
+    yUp: number,
+    zUp: number,
+  ): void;
 }
 declare var AudioListener: {
   prototype: AudioListener;
   new(): AudioListener;
 };
-
 
 /**
  * Delays the input by `delayTime` seconds.
@@ -15193,7 +15678,6 @@ declare var DelayNode: {
   prototype: DelayNode;
   new(context: BaseAudioContext, options?: DelayOptions): DelayNode;
 };
-
 
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DelayNode/DelayNode) */
 interface DelayOptions extends AudioNodeOptions {
@@ -15234,13 +15718,19 @@ interface BiquadFilterNode extends AudioNode {
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/BiquadFilterNode/getFrequencyResponse)
    */
-  getFrequencyResponse(frequencyHz: Float32Array<ArrayBuffer>, magResponse: Float32Array<ArrayBuffer>, phaseResponse: Float32Array<ArrayBuffer>): void;
+  getFrequencyResponse(
+    frequencyHz: Float32Array<ArrayBuffer>,
+    magResponse: Float32Array<ArrayBuffer>,
+    phaseResponse: Float32Array<ArrayBuffer>,
+  ): void;
 }
 declare var BiquadFilterNode: {
   prototype: BiquadFilterNode;
-  new(context: BaseAudioContext, options?: BiquadFilterOptions): BiquadFilterNode;
+  new(
+    context: BaseAudioContext,
+    options?: BiquadFilterOptions,
+  ): BiquadFilterNode;
 };
-
 
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/BiquadFilterNode/BiquadFilterNode) */
 interface BiquadFilterOptions extends AudioNodeOptions {
@@ -15269,13 +15759,16 @@ interface IIRFilterNode extends AudioNode {
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/IIRFilterNode/getFrequencyResponse)
    */
-  getFrequencyResponse(frequencyHz: Float32Array<ArrayBuffer>, magResponse: Float32Array<ArrayBuffer>, phaseResponse: Float32Array<ArrayBuffer>): void;
+  getFrequencyResponse(
+    frequencyHz: Float32Array<ArrayBuffer>,
+    magResponse: Float32Array<ArrayBuffer>,
+    phaseResponse: Float32Array<ArrayBuffer>,
+  ): void;
 }
 declare var IIRFilterNode: {
   prototype: IIRFilterNode;
   new(context: BaseAudioContext, options: IIRFilterOptions): IIRFilterNode;
 };
-
 
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/IIRFilterNode/IIRFilterNode) */
 interface IIRFilterOptions extends AudioNodeOptions {
@@ -15309,7 +15802,6 @@ declare var WaveShaperNode: {
   new(context: BaseAudioContext, options?: WaveShaperOptions): WaveShaperNode;
 };
 
-
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WaveShaperNode/WaveShaperNode) */
 interface WaveShaperOptions extends AudioNodeOptions {
   curve?: number[] | Float32Array<ArrayBufferLike>;
@@ -15330,9 +15822,11 @@ interface StereoPannerNode extends AudioNode {
 }
 declare var StereoPannerNode: {
   prototype: StereoPannerNode;
-  new(context: BaseAudioContext, options?: StereoPannerOptions): StereoPannerNode;
+  new(
+    context: BaseAudioContext,
+    options?: StereoPannerOptions,
+  ): StereoPannerNode;
 };
-
 
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/StereoPannerNode/StereoPannerNode) */
 interface StereoPannerOptions extends AudioNodeOptions {
@@ -15427,7 +15921,6 @@ declare var PannerNode: {
   new(context: BaseAudioContext, options?: PannerOptions): PannerNode;
 };
 
-
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/PannerNode/PannerNode) */
 interface PannerOptions extends AudioNodeOptions {
   panningModel?: PanningModelType;
@@ -15477,7 +15970,6 @@ declare var ConvolverNode: {
   new(context: BaseAudioContext, options?: ConvolverOptions): ConvolverNode;
 };
 
-
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ConvolverNode/ConvolverNode) */
 interface ConvolverOptions extends AudioNodeOptions {
   buffer?: AudioBuffer | null;
@@ -15524,9 +16016,11 @@ interface DynamicsCompressorNode extends AudioNode {
 }
 declare var DynamicsCompressorNode: {
   prototype: DynamicsCompressorNode;
-  new(context: BaseAudioContext, options?: DynamicsCompressorOptions): DynamicsCompressorNode;
+  new(
+    context: BaseAudioContext,
+    options?: DynamicsCompressorOptions,
+  ): DynamicsCompressorNode;
 };
-
 
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DynamicsCompressorNode/DynamicsCompressorNode) */
 interface DynamicsCompressorOptions extends AudioNodeOptions {
@@ -15581,7 +16075,6 @@ declare var AnalyserNode: {
   new(context: BaseAudioContext, options?: AnalyserOptions): AnalyserNode;
 };
 
-
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AnalyserNode/AnalyserNode) */
 interface AnalyserOptions extends AudioNodeOptions {
   fftSize?: number;
@@ -15604,9 +16097,11 @@ interface AnalyserOptions extends AudioNodeOptions {
 interface ChannelMergerNode extends AudioNode {}
 declare var ChannelMergerNode: {
   prototype: ChannelMergerNode;
-  new(context: BaseAudioContext, options?: ChannelMergerOptions): ChannelMergerNode;
+  new(
+    context: BaseAudioContext,
+    options?: ChannelMergerOptions,
+  ): ChannelMergerNode;
 };
-
 
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ChannelMergerNode/ChannelMergerNode) */
 interface ChannelMergerOptions extends AudioNodeOptions {
@@ -15628,9 +16123,11 @@ interface ChannelMergerOptions extends AudioNodeOptions {
 interface ChannelSplitterNode extends AudioNode {}
 declare var ChannelSplitterNode: {
   prototype: ChannelSplitterNode;
-  new(context: BaseAudioContext, options?: ChannelSplitterOptions): ChannelSplitterNode;
+  new(
+    context: BaseAudioContext,
+    options?: ChannelSplitterOptions,
+  ): ChannelSplitterNode;
 };
-
 
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ChannelSplitterNode/ChannelSplitterNode) */
 interface ChannelSplitterOptions extends AudioNodeOptions {
@@ -15643,7 +16140,6 @@ interface ChannelSplitterOptions extends AudioNodeOptions {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoColorSpace)
  */
 interface VideoColorSpace {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoColorSpace/fullRange) */
   readonly fullRange: boolean | null;
 
@@ -15782,7 +16278,6 @@ interface VideoFrameMetadata {}
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoFrame)
  */
 interface VideoFrame {
-
   /**
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoFrame/format)
    */
@@ -15850,7 +16345,10 @@ interface VideoFrame {
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoFrame/copyTo)
    */
-  copyTo(destination: AllowSharedBufferSource, options?: VideoFrameCopyToOptions): Promise<PlaneLayout[]>;
+  copyTo(
+    destination: AllowSharedBufferSource,
+    options?: VideoFrameCopyToOptions,
+  ): Promise<PlaneLayout[]>;
 
   /**
    * @throws {@link DOMException} `InvalidStateError` when the frame is closed.
@@ -15868,7 +16366,6 @@ declare var VideoFrame: {
   new(data: AllowSharedBufferSource, init: VideoFrameBufferInit): VideoFrame;
 };
 
-
 /**
  * An encoded video chunk. `structuredClone` and `postMessage` copy `type`,
  * `timestamp`, `duration`, and the bytes. The chunk is not transferable.
@@ -15879,7 +16376,6 @@ declare var VideoFrame: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/EncodedVideoChunk)
  */
 interface EncodedVideoChunk {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/EncodedVideoChunk/type) */
   readonly type: EncodedVideoChunkType;
 
@@ -15912,7 +16408,6 @@ declare var EncodedVideoChunk: {
   new(init: EncodedVideoChunkInit): EncodedVideoChunk;
 };
 
-
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/EncodedVideoChunk/EncodedVideoChunk) */
 interface EncodedVideoChunkInit {
   type: EncodedVideoChunkType;
@@ -15939,7 +16434,6 @@ interface EncodedVideoChunkInit {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoDecoder)
  */
 interface VideoDecoder extends EventTarget {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoDecoder/state) */
   readonly state: CodecState;
 
@@ -16026,7 +16520,6 @@ declare var VideoDecoder: {
   isConfigSupported(config: VideoDecoderConfig): Promise<VideoDecoderSupport>;
 };
 
-
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoDecoder/VideoDecoder) */
 interface VideoDecoderInit {
   output: (frame: VideoFrame) => void;
@@ -16078,7 +16571,6 @@ interface VideoDecoderConfig {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioData)
  */
 interface AudioData {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioData/format) */
   readonly format: AudioSampleFormat | null;
 
@@ -16117,7 +16609,10 @@ interface AudioData {
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioData/copyTo)
    */
-  copyTo(destination: AllowSharedBufferSource, options: AudioDataCopyToOptions): void;
+  copyTo(
+    destination: AllowSharedBufferSource,
+    options: AudioDataCopyToOptions,
+  ): void;
 
   /**
    * @throws {@link DOMException} `InvalidStateError` when the audio data is closed.
@@ -16133,7 +16628,6 @@ declare var AudioData: {
   prototype: AudioData;
   new(init: AudioDataInit): AudioData;
 };
-
 
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioData/AudioData) */
 interface AudioDataInit {
@@ -16178,7 +16672,6 @@ interface AudioDataCopyToOptions {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/EncodedAudioChunk)
  */
 interface EncodedAudioChunk {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/EncodedAudioChunk/type) */
   readonly type: EncodedAudioChunkType;
 
@@ -16211,7 +16704,6 @@ declare var EncodedAudioChunk: {
   new(init: EncodedAudioChunkInit): EncodedAudioChunk;
 };
 
-
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/EncodedAudioChunk/EncodedAudioChunk) */
 interface EncodedAudioChunkInit {
   type: EncodedAudioChunkType;
@@ -16237,7 +16729,6 @@ interface EncodedAudioChunkInit {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioDecoder)
  */
 interface AudioDecoder extends EventTarget {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioDecoder/state) */
   readonly state: CodecState;
 
@@ -16319,7 +16810,6 @@ declare var AudioDecoder: {
   isConfigSupported(config: AudioDecoderConfig): Promise<AudioDecoderSupport>;
 };
 
-
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioDecoder/AudioDecoder) */
 interface AudioDecoderInit {
   output: (data: AudioData) => void;
@@ -16346,7 +16836,6 @@ interface AudioDecoderConfig {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageDecoder)
  */
 interface ImageDecoder {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageDecoder/type) */
   readonly type: string;
 
@@ -16382,14 +16871,12 @@ interface ImageDecoder {
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageDecoder/close) */
   close(): void;
-
 }
 declare var ImageDecoder: {
   prototype: ImageDecoder;
   new(init: ImageDecoderInit): ImageDecoder;
   isTypeSupported(type: string): Promise<boolean>;
 };
-
 
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageDecoder/ImageDecoder) */
 interface ImageDecoderInit {
@@ -16445,7 +16932,6 @@ declare var ImageTrackList: {
   new(): ImageTrackList;
 };
 
-
 /**
  * The **`ImageTrack`** interface of the WebCodecs API represents an individual
  * image track. Available only in secure contexts.
@@ -16488,7 +16974,6 @@ declare var ImageTrack: {
   new(): ImageTrack;
 };
 
-
 /**
  * The **`EventSource`** interface is web content's interface to server-sent
  * events.
@@ -16501,7 +16986,6 @@ declare var ImageTrack: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/EventSource)
  */
 interface EventSource extends EventTarget {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/EventSource/url) */
   readonly url: string;
 
@@ -16535,7 +17019,6 @@ declare var EventSource: {
   readonly CLOSED: 2;
 };
 
-
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/EventSource/EventSource) */
 interface EventSourceInit {
   withCredentials?: boolean;
@@ -16567,7 +17050,6 @@ interface WebSocketInit {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebSocket)
  */
 interface WebSocket extends EventTarget {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebSocket/url) */
   readonly url: string;
 
@@ -16628,12 +17110,10 @@ declare var WebSocket: {
   readonly CLOSED: 3;
 };
 
-
 /**
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/CloseEvent)
  */
 interface CloseEvent extends Event {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/CloseEvent/wasClean) */
   readonly wasClean: boolean;
 
@@ -16647,7 +17127,6 @@ declare var CloseEvent: {
   prototype: CloseEvent;
   new(type: string, eventInitDict?: CloseEventInit): CloseEvent;
 };
-
 
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/CloseEvent/CloseEvent) */
 interface CloseEventInit extends EventInit {
@@ -16863,14 +17342,18 @@ declare class WebTransport {
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebTransport/incomingBidirectionalStreams)
    */
-  readonly incomingBidirectionalStreams: ReadableStream<WebTransportBidirectionalStream>;
+  readonly incomingBidirectionalStreams: ReadableStream<
+    WebTransportBidirectionalStream
+  >;
 
   /**
    * Each value is a readable byte stream.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebTransport/incomingUnidirectionalStreams)
    */
-  readonly incomingUnidirectionalStreams: ReadableStream<ReadableStream<Uint8Array<ArrayBuffer>>>;
+  readonly incomingUnidirectionalStreams: ReadableStream<
+    ReadableStream<Uint8Array<ArrayBuffer>>
+  >;
 
   /**
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebTransport/congestionControl)
@@ -16963,7 +17446,6 @@ declare class WebTransportError extends DOMException {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Worker)
  */
 interface Worker extends EventTarget {
-
   /**
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Worker/postMessage)
    */
@@ -16986,7 +17468,6 @@ declare var Worker: {
   prototype: Worker;
   new(scriptURL: string | URL, options?: WorkerOptions): Worker;
 };
-
 
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Worker/Worker) */
 interface WorkerOptions {
@@ -17096,10 +17577,14 @@ declare class DedicatedWorkerGlobalScope extends WorkerGlobalScope {
   readonly fonts: FontFaceSet;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DedicatedWorkerGlobalScope/message_event) */
-  onmessage: ((this: DedicatedWorkerGlobalScope, ev: MessageEvent) => any) | null;
+  onmessage:
+    | ((this: DedicatedWorkerGlobalScope, ev: MessageEvent) => any)
+    | null;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DedicatedWorkerGlobalScope/messageerror_event) */
-  onmessageerror: ((this: DedicatedWorkerGlobalScope, ev: MessageEvent) => any) | null;
+  onmessageerror:
+    | ((this: DedicatedWorkerGlobalScope, ev: MessageEvent) => any)
+    | null;
 }
 
 /**
@@ -17239,7 +17724,6 @@ declare class WorkerNavigator {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MediaQueryList)
  */
 interface MediaQueryList extends EventTarget {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/MediaQueryList/matches) */
   readonly matches: boolean;
 
@@ -17252,18 +17736,21 @@ interface MediaQueryList extends EventTarget {
   /**
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MediaQueryList/addListener)
    */
-  addListener(callback: ((this: MediaQueryList, ev: MediaQueryListEvent) => void) | null): void;
+  addListener(
+    callback: ((this: MediaQueryList, ev: MediaQueryListEvent) => void) | null,
+  ): void;
 
   /**
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MediaQueryList/removeListener)
    */
-  removeListener(callback: ((this: MediaQueryList, ev: MediaQueryListEvent) => void) | null): void;
+  removeListener(
+    callback: ((this: MediaQueryList, ev: MediaQueryListEvent) => void) | null,
+  ): void;
 }
 declare var MediaQueryList: {
   prototype: MediaQueryList;
   new(): MediaQueryList;
 };
-
 
 /**
  * The **`MediaQueryListEvent`** object stores information on the changes that
@@ -17275,7 +17762,6 @@ declare var MediaQueryList: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MediaQueryListEvent)
  */
 interface MediaQueryListEvent extends Event {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/MediaQueryListEvent/matches) */
   readonly matches: boolean;
 
@@ -17284,9 +17770,11 @@ interface MediaQueryListEvent extends Event {
 }
 declare var MediaQueryListEvent: {
   prototype: MediaQueryListEvent;
-  new(type: string, eventInitDict?: MediaQueryListEventInit): MediaQueryListEvent;
+  new(
+    type: string,
+    eventInitDict?: MediaQueryListEventInit,
+  ): MediaQueryListEvent;
 };
-
 
 /**
  * The **`ClipboardItem`** interface of the Clipboard API represents a single
@@ -17304,7 +17792,6 @@ declare var MediaQueryListEvent: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ClipboardItem)
  */
 interface ClipboardItem {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ClipboardItem/presentationStyle) */
   readonly presentationStyle: PresentationStyle;
 
@@ -17318,14 +17805,15 @@ interface ClipboardItem {
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ClipboardItem/getType)
    */
   getType(type: string): Promise<Blob>;
-
 }
 declare var ClipboardItem: {
   prototype: ClipboardItem;
-  new(items: Record<string, string | Blob | PromiseLike<string | Blob>>, options?: ClipboardItemOptions): ClipboardItem;
+  new(
+    items: Record<string, string | Blob | PromiseLike<string | Blob>>,
+    options?: ClipboardItemOptions,
+  ): ClipboardItem;
   supports(type: string): boolean;
 };
-
 
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ClipboardItem/ClipboardItem) */
 interface ClipboardItemOptions {
@@ -17346,7 +17834,6 @@ interface ClipboardItemOptions {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Clipboard)
  */
 interface Clipboard extends EventTarget {
-
   /**
    * @throws {@link DOMException} `NotAllowedError` without a recent pointer or
    * key press on the focused window, or when the window is not focused.
@@ -17392,7 +17879,6 @@ declare var Clipboard: {
   prototype: Clipboard;
   new(): Clipboard;
 };
-
 
 /**
  * The **`DataTransfer`** object is used to hold any data transferred between
@@ -17633,7 +18119,6 @@ declare var DataTransferItemList: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ClipboardEvent)
  */
 interface ClipboardEvent extends Event {
-
   /**
    * The store for this event, or null when the constructor omitted it.
    *
@@ -17645,7 +18130,6 @@ declare var ClipboardEvent: {
   prototype: ClipboardEvent;
   new(type: string, eventInitDict?: ClipboardEventInit): ClipboardEvent;
 };
-
 
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ClipboardEvent/ClipboardEvent) */
 interface ClipboardEventInit extends EventInit {
@@ -17680,7 +18164,10 @@ interface ClipboardChangeEvent extends Event {
 }
 declare var ClipboardChangeEvent: {
   prototype: ClipboardChangeEvent;
-  new(type: string, eventInitDict?: ClipboardChangeEventInit): ClipboardChangeEvent;
+  new(
+    type: string,
+    eventInitDict?: ClipboardChangeEventInit,
+  ): ClipboardChangeEvent;
 };
 
 /**
@@ -17700,7 +18187,6 @@ interface ClipboardChangeEventInit extends EventInit {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Gamepad)
  */
 interface Gamepad {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Gamepad/id) */
   readonly id: string;
 
@@ -17754,7 +18240,6 @@ declare var Gamepad: {
   new(): Gamepad;
 };
 
-
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Gamepad/hand) */
 type GamepadHand = "" | "left" | "right";
 
@@ -17762,7 +18247,6 @@ type GamepadHand = "" | "left" | "right";
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GamepadButton)
  */
 interface GamepadButton {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GamepadButton/pressed) */
   readonly pressed: boolean;
 
@@ -17777,7 +18261,6 @@ declare var GamepadButton: {
   new(): GamepadButton;
 };
 
-
 /**
  * Haptic actuator for one gamepad. `effects` contains `"dual-rumble"` when the
  * device can play that effect.
@@ -17787,7 +18270,6 @@ declare var GamepadButton: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GamepadHapticActuator)
  */
 interface GamepadHapticActuator {
-
   /**
    * `"dual-rumble"` when the device can play it. Otherwise empty. The same frozen
    * array is returned for the life of the actuator.
@@ -17808,7 +18290,10 @@ interface GamepadHapticActuator {
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GamepadHapticActuator/playEffect)
    */
-  playEffect(type: GamepadHapticEffectType, params?: GamepadEffectParameters): Promise<GamepadHapticsResult>;
+  playEffect(
+    type: GamepadHapticEffectType,
+    params?: GamepadEffectParameters,
+  ): Promise<GamepadHapticsResult>;
 
   /**
    * Resolves `"complete"` while the gamepad is connected. A playing effect
@@ -17824,7 +18309,6 @@ declare var GamepadHapticActuator: {
   prototype: GamepadHapticActuator;
   new(): GamepadHapticActuator;
 };
-
 
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GamepadHapticActuator/playEffect) */
 interface GamepadEffectParameters {
@@ -17889,7 +18373,6 @@ interface GamepadTouch {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GamepadEvent)
  */
 interface GamepadEvent extends Event {
-
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GamepadEvent/gamepad) */
   readonly gamepad: Gamepad;
 }
@@ -17897,7 +18380,6 @@ declare var GamepadEvent: {
   prototype: GamepadEvent;
   new(type: string, eventInitDict?: GamepadEventInit): GamepadEvent;
 };
-
 
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GamepadEvent/GamepadEvent) */
 interface GamepadEventInit extends EventInit {
@@ -17974,7 +18456,11 @@ declare namespace WebAssembly {
 
   var Exception: {
     prototype: Exception;
-    new(exceptionTag: Tag, payload: any[], options?: ExceptionOptions): Exception;
+    new(
+      exceptionTag: Tag,
+      payload: any[],
+      options?: ExceptionOptions,
+    ): Exception;
   };
 
   /**
@@ -17995,7 +18481,10 @@ declare namespace WebAssembly {
 
   var Global: {
     prototype: Global;
-    new<T extends ValueType = ValueType>(descriptor: GlobalDescriptor<T>, v?: ValueTypeMap[T]): Global<T>;
+    new<T extends ValueType = ValueType>(
+      descriptor: GlobalDescriptor<T>,
+      v?: ValueTypeMap[T],
+    ): Global<T>;
   };
 
   /**
@@ -18064,7 +18553,10 @@ declare namespace WebAssembly {
 
   var Module: {
     prototype: Module;
-    new(bytes: AllowSharedBufferSource, options?: WebAssemblyCompileOptions): Module;
+    new(
+      bytes: AllowSharedBufferSource,
+      options?: WebAssemblyCompileOptions,
+    ): Module;
     /**
      * The WebAssembly.**`Module.customSections()`** static method returns a copy of the contents of all custom sections in the given module with the given string name.
      *
@@ -18253,24 +18745,44 @@ declare namespace WebAssembly {
   function promising(fn: Function): (...args: any[]) => Promise<any>;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/WebAssembly/Reference/JavaScript_interface/compile_static) */
-  function compile(bytes: AllowSharedBufferSource, options?: WebAssemblyCompileOptions): Promise<Module>;
+  function compile(
+    bytes: AllowSharedBufferSource,
+    options?: WebAssemblyCompileOptions,
+  ): Promise<Module>;
   /**
    * A compile-options argument is ignored.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/WebAssembly/Reference/JavaScript_interface/compileStreaming_static)
    */
-  function compileStreaming(source: Response | PromiseLike<Response>, options?: WebAssemblyCompileOptions): Promise<Module>;
+  function compileStreaming(
+    source: Response | PromiseLike<Response>,
+    options?: WebAssemblyCompileOptions,
+  ): Promise<Module>;
   /** [MDN Reference](https://developer.mozilla.org/docs/WebAssembly/Reference/JavaScript_interface/instantiate_static) */
-  function instantiate(bytes: AllowSharedBufferSource, importObject?: Imports, options?: WebAssemblyCompileOptions): Promise<WebAssemblyInstantiatedSource>;
-  function instantiate(moduleObject: Module, importObject?: Imports): Promise<Instance>;
+  function instantiate(
+    bytes: AllowSharedBufferSource,
+    importObject?: Imports,
+    options?: WebAssemblyCompileOptions,
+  ): Promise<WebAssemblyInstantiatedSource>;
+  function instantiate(
+    moduleObject: Module,
+    importObject?: Imports,
+  ): Promise<Instance>;
   /**
    * A compile-options argument is ignored.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/WebAssembly/Reference/JavaScript_interface/instantiateStreaming_static)
    */
-  function instantiateStreaming(source: Response | PromiseLike<Response>, importObject?: Imports, options?: WebAssemblyCompileOptions): Promise<WebAssemblyInstantiatedSource>;
+  function instantiateStreaming(
+    source: Response | PromiseLike<Response>,
+    importObject?: Imports,
+    options?: WebAssemblyCompileOptions,
+  ): Promise<WebAssemblyInstantiatedSource>;
   /** [MDN Reference](https://developer.mozilla.org/docs/WebAssembly/Reference/JavaScript_interface/validate_static) */
-  function validate(bytes: AllowSharedBufferSource, options?: WebAssemblyCompileOptions): boolean;
+  function validate(
+    bytes: AllowSharedBufferSource,
+    options?: WebAssemblyCompileOptions,
+  ): boolean;
   /**
    * Returns the instance behind a WebAssembly module namespace.
    *

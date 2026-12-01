@@ -36,7 +36,9 @@ for (const relative of packageRelativePaths(root)) {
       process.exit(1);
     }
     if (json.bin) {
-      console.error(`${relative} must not set bin; that name belongs to @yuzuko/cli`);
+      console.error(
+        `${relative} must not set bin; that name belongs to @yuzuko/cli`,
+      );
       process.exit(1);
     }
     if (json.preferUnplugged !== true) {

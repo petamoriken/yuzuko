@@ -47,7 +47,11 @@ Yuzuko.test("host arrays define elements past an Array.prototype setter", () => 
 
   const entries = withPoisonedIndex(() => Yuzuko.readDirSync("."));
   assert(entries.leaked.length === 0, "readDir leaked");
-  assert(typeof (ownFirst(entries.result, "readDir") as { name: string }).name === "string", "readDir value");
+  assert(
+    typeof (ownFirst(entries.result, "readDir") as { name: string }).name
+      === "string",
+    "readDir value",
+  );
 
   const channel = new MessageChannel();
   const ports = withPoisonedIndex(() =>

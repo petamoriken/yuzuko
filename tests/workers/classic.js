@@ -71,12 +71,15 @@ self.onmessage = (event) => {
     try {
       self.postMessage();
     } catch (error) {
-      thrown = error instanceof TypeError && error.message === "Not enough arguments";
+      thrown = error instanceof TypeError
+        && error.message === "Not enough arguments";
     }
     self.postMessage({ kind: "no-args", thrown });
     return;
   }
-  if (typeof OffscreenCanvas !== "undefined" && data instanceof OffscreenCanvas) {
+  if (
+    typeof OffscreenCanvas !== "undefined" && data instanceof OffscreenCanvas
+  ) {
     const context = data.getContext("2d");
     const pixel = context.getImageData(0, 0, 1, 1).data;
     self.postMessage({
@@ -91,7 +94,8 @@ self.onmessage = (event) => {
     selfIsGlobal: self === globalThis,
     dedicated: self instanceof DedicatedWorkerGlobalScope,
     workerScope: self instanceof WorkerGlobalScope,
-    hasWindow: typeof Yuzuko !== "undefined" && typeof Yuzuko.Window === "function",
+    hasWindow: typeof Yuzuko !== "undefined"
+      && typeof Yuzuko.Window === "function",
     hasGlobalWindow: typeof window !== "undefined",
     hasDocument: typeof document !== "undefined",
     hasSharedWorker: typeof SharedWorker !== "undefined",
@@ -108,6 +112,7 @@ self.onmessage = (event) => {
     webkit: typeof WebKitCSSMatrix !== "undefined",
     imported: self.workerLib,
     encoded: btoa("hi"),
-    performanceNow: typeof performance.now === "function" && performance.now() >= 0,
+    performanceNow: typeof performance.now === "function"
+      && performance.now() >= 0,
   });
 };

@@ -125,7 +125,7 @@ Yuzuko.test("clipboardchange reports a focused write", async () => {
     seen.push(change);
   };
   navigator.clipboard.addEventListener("clipboardchange", onChange);
-  navigator.clipboard.onclipboardchange = function (this: Clipboard) {
+  navigator.clipboard.onclipboardchange = function(this: Clipboard) {
     attribute += 1;
     attributeThis = this;
   };
@@ -354,8 +354,7 @@ Yuzuko.test("DataTransfer stores strings and keeps a stable types array", () => 
   assert(transfer.types !== types, "same value still allocates");
   assert(transfer.getData("text/plain") === "replaced", "replaced");
 
-  const uri =
-    "# comment\r\n\r\nhttps://a.example/1\r\nhttps://b.example/2\n";
+  const uri = "# comment\r\n\r\nhttps://a.example/1\r\nhttps://b.example/2\n";
   transfer.setData("URL", uri);
   assert(transfer.getData("url") === "https://a.example/1", "first url");
   assert(transfer.getData("text/uri-list") === uri, "raw uri list");
@@ -495,7 +494,10 @@ Yuzuko.test("host copy, cut, and paste use clipboardData", async () => {
     ]);
     window.removeEventListener("copy", onPlain);
     gesture(window);
-    assert((await navigator.clipboard.readText()) === "from copy", "uncancelled");
+    assert(
+      (await navigator.clipboard.readText()) === "from copy",
+      "uncancelled",
+    );
     assert(changes.length === afterWrite + 1, "no change without cancel");
 
     const onHtml = (event: Event) => {
@@ -510,7 +512,10 @@ Yuzuko.test("host copy, cut, and paste use clipboardData", async () => {
     ]);
     window.removeEventListener("copy", onHtml);
     gesture(window);
-    assert((await navigator.clipboard.readText()) === "from copy", "html stays");
+    assert(
+      (await navigator.clipboard.readText()) === "from copy",
+      "html stays",
+    );
 
     const onCut = (event: Event) => {
       // @ts-expect-error The cut listener receives a ClipboardEvent.
@@ -622,7 +627,10 @@ Yuzuko.test("ClipboardItem keeps custom types", async () => {
     item.types.join(",") === "text/plain,application/abc,web application/abc",
     item.types.join(","),
   );
-  assert((await (await item.getType("text/plain")).text()) === "hello", "plain");
+  assert(
+    (await (await item.getType("text/plain")).text()) === "hello",
+    "plain",
+  );
   const webOut = await item.getType("web application/abc");
   assert(webOut.type.includes("web application/abc"), webOut.type);
   assert(
@@ -650,7 +658,10 @@ Yuzuko.test("ClipboardItem keeps custom types", async () => {
   assert(parameterBlob.type.includes("application/abc"), parameterBlob.type);
   const webParameter = new ClipboardItem({ "web text/plain;foo=1": custom });
   const webParameterBlob = await webParameter.getType("web text/plain;foo=1");
-  assert(webParameterBlob.type.includes("application/abc"), webParameterBlob.type);
+  assert(
+    webParameterBlob.type.includes("application/abc"),
+    webParameterBlob.type,
+  );
 
   let invalid = "";
   try {

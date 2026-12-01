@@ -52,10 +52,9 @@ if (mode === "code") {
 } else if (mode === "worker" || mode === "worker-module") {
   setInterval(() => {}, 1000);
   const url = new URL("./process_exit_worker.js", import.meta.url);
-  const worker =
-    mode === "worker-module"
-      ? new Worker(url, { type: "module" })
-      : new Worker(url);
+  const worker = mode === "worker-module"
+    ? new Worker(url, { type: "module" })
+    : new Worker(url);
   worker.onerror = () => {
     console.log("worker-error");
   };

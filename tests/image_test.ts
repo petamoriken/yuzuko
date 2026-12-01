@@ -135,7 +135,7 @@ Yuzuko.test("fetch reads file, blob, and data URLs", async () => {
     used = error instanceof TypeError;
   }
   assert(used, "body used");
-  const json = await fetch('data:application/json,{"n":1}');
+  const json = await fetch("data:application/json,{\"n\":1}");
   const parsed = await json.json();
   assert(parsed.n === 1, "json");
 });
@@ -146,7 +146,10 @@ Yuzuko.test("resize options take the integer part", async () => {
     resizeWidth: 2.7,
     resizeHeight: 3.5,
   });
-  assert(bitmap.width === 2 && bitmap.height === 3, `${bitmap.width}x${bitmap.height}`);
+  assert(
+    bitmap.width === 2 && bitmap.height === 3,
+    `${bitmap.width}x${bitmap.height}`,
+  );
   let zero = "";
   try {
     await createImageBitmap(source, { resizeWidth: 0.9 });

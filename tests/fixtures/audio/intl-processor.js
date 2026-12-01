@@ -7,7 +7,11 @@ class IntlProcessor extends AudioWorkletProcessor {
         style: "currency",
         currency: "JPY",
       }).format(1234),
-      words: [...new Intl.Segmenter("ja", { granularity: "word" }).segment("東京都庁")].map(
+      words: [
+        ...new Intl.Segmenter("ja", { granularity: "word" }).segment(
+          "東京都庁",
+        ),
+      ].map(
         (part) => part.segment,
       ),
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,

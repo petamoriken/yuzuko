@@ -4,7 +4,9 @@ function assert(condition: unknown, message: string): void {
   }
 }
 
-async function readAll(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> {
+async function readAll(
+  stream: ReadableStream<Uint8Array>,
+): Promise<Uint8Array> {
   const reader = stream.getReader();
   const chunks = [];
   for (;;) {
@@ -32,14 +34,18 @@ Yuzuko.test("brotli compression round-trips", async () => {
       controller.close();
     },
   });
-  const compressed = await readAll(source.pipeThrough(new CompressionStream("brotli")));
+  const compressed = await readAll(
+    source.pipeThrough(new CompressionStream("brotli")),
+  );
   const again = new ReadableStream({
     start(controller) {
       controller.enqueue(compressed);
       controller.close();
     },
   });
-  const output = await readAll(again.pipeThrough(new DecompressionStream("brotli")));
+  const output = await readAll(
+    again.pipeThrough(new DecompressionStream("brotli")),
+  );
   assert(output.length === input.length, `length ${output.length}`);
   for (let index = 0; index < input.length; index += 1) {
     assert(output[index] === input[index], `byte ${index}`);

@@ -14,7 +14,8 @@ function detail(event) {
 function moduleFacts(value) {
   let instantiated = false;
   if (value instanceof WebAssembly.Module) {
-    instantiated = new WebAssembly.Instance(value) instanceof WebAssembly.Instance;
+    instantiated = new WebAssembly.Instance(value)
+      instanceof WebAssembly.Instance;
   }
   return {
     module: value instanceof WebAssembly.Module,
@@ -42,13 +43,13 @@ self.onmessage = async (event) => {
   if (data && data.kind === "same-ref") {
     self.postMessage({
       kind: "same-ref",
-      modules:
-        data.a instanceof WebAssembly.Module &&
-        data.b instanceof WebAssembly.Module &&
-        data.c instanceof WebAssembly.Module,
+      modules: data.a instanceof WebAssembly.Module
+        && data.b instanceof WebAssembly.Module
+        && data.c instanceof WebAssembly.Module,
       ab: data.a === data.b,
       ac: data.a !== data.c,
-      instantiated: new WebAssembly.Instance(data.a) instanceof WebAssembly.Instance,
+      instantiated: new WebAssembly.Instance(data.a)
+        instanceof WebAssembly.Instance,
     });
     return;
   }

@@ -244,7 +244,10 @@ Yuzuko.test("initMouseEvent writes the legacy argument order", () => {
 Yuzuko.test("wheel momentum follows the dictionary", () => {
   assert(new WheelEvent("wheel").momentum === false, "default");
   assert(new WheelEvent("wheel", { momentum: true }).momentum === true, "set");
-  assert(new WheelEvent("wheel", { momentum: false }).momentum === false, "clear");
+  assert(
+    new WheelEvent("wheel", { momentum: false }).momentum === false,
+    "clear",
+  );
 });
 
 Yuzuko.test("navigator reports touch points", () => {
@@ -262,7 +265,10 @@ Yuzuko.test("drag events floor and store a data transfer", () => {
   assert(event.clientX === 2 && event.screenX === 1, "floor");
   assert(event.layerX === 2, "layer");
   assert(event.dataTransfer === null, "null");
-  assert(new DragEvent("drop", { dataTransfer: null }).dataTransfer === null, "explicit");
+  assert(
+    new DragEvent("drop", { dataTransfer: null }).dataTransfer === null,
+    "explicit",
+  );
   const store = new DataTransfer();
   const withStore = new DragEvent("drop", { dataTransfer: store });
   assert(withStore.dataTransfer === store, "same");

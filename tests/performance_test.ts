@@ -8,12 +8,11 @@ function throws(run: () => unknown, name: string): void {
   try {
     run();
   } catch (error) {
-    const actual =
-      error instanceof DOMException
-        ? error.name
-        : error instanceof TypeError
-          ? "TypeError"
-          : String(error);
+    const actual = error instanceof DOMException
+      ? error.name
+      : error instanceof TypeError
+      ? "TypeError"
+      : String(error);
     assert(actual === name, `${name} was ${actual}`);
     return;
   }

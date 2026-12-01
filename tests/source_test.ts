@@ -73,7 +73,8 @@ Yuzuko.test("a module worker can import source", async () => {
   const pending = nextMessage(worker);
   worker.postMessage(null);
   // @ts-expect-error The worker message is unknown.
-  const reply: { tag: string; abstract: boolean; global: string } = await pending;
+  const reply: { tag: string; abstract: boolean; global: string } =
+    await pending;
   assert(reply.tag === "[object ModuleSource]", reply.tag);
   assert(reply.abstract, "abstract");
   assert(reply.global === "undefined", reply.global);

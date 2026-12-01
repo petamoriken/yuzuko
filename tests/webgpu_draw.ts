@@ -143,7 +143,10 @@ export function drawBitmap(
       targets: [{ format }],
     },
   });
-  const sampler = device.createSampler({ magFilter: "nearest", minFilter: "nearest" });
+  const sampler = device.createSampler({
+    magFilter: "nearest",
+    minFilter: "nearest",
+  });
   const group = device.createBindGroup({
     layout: pipeline.getBindGroupLayout(0),
     entries: [

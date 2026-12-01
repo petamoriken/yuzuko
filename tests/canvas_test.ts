@@ -95,24 +95,37 @@ Yuzuko.test("getImageData settings getters can draw on the same context", () => 
 
 Yuzuko.test("toneMapping is stored and does not change a fill", () => {
   const plain = new OffscreenCanvas(1, 1).getContext("2d")!;
-  assert(plain.getContextAttributes().toneMapping.mode === "standard", "default");
-  const empty = new OffscreenCanvas(1, 1).getContext("2d", { toneMapping: {} })!;
+  assert(
+    plain.getContextAttributes().toneMapping.mode === "standard",
+    "default",
+  );
+  const empty = new OffscreenCanvas(1, 1).getContext("2d", {
+    toneMapping: {},
+  })!;
   assert(empty.getContextAttributes().toneMapping.mode === "standard", "empty");
   const standard = new OffscreenCanvas(1, 1).getContext("2d", {
     toneMapping: { mode: "standard" },
   })!;
-  assert(standard.getContextAttributes().toneMapping.mode === "standard", "standard");
+  assert(
+    standard.getContextAttributes().toneMapping.mode === "standard",
+    "standard",
+  );
   const extended = new OffscreenCanvas(1, 1).getContext("2d", {
     toneMapping: { mode: "extended" },
     colorType: "float16",
   })!;
-  assert(extended.getContextAttributes().toneMapping.mode === "extended", "extended");
+  assert(
+    extended.getContextAttributes().toneMapping.mode === "extended",
+    "extended",
+  );
   extended.fillStyle = "#00ff00";
   extended.fillRect(0, 0, 1, 1);
   assert(pixel(extended, 0, 0).join() === "0,255,0,255", "paint unchanged");
   let bad = false;
   try {
-    new OffscreenCanvas(1, 1).getContext("2d", { toneMapping: { mode: "hdr" } });
+    new OffscreenCanvas(1, 1).getContext("2d", {
+      toneMapping: { mode: "hdr" },
+    });
   } catch (error) {
     bad = error instanceof Error && error.name === "TypeError";
   }
@@ -257,17 +270,21 @@ Yuzuko.test("convertToBlob encodes png, jpeg, and webp", async () => {
   const ctx = canvas.getContext("2d")!;
   ctx.fillStyle = "#112233";
   ctx.fillRect(0, 0, 2, 2);
-  const png = new Uint8Array(await (await canvas.convertToBlob()).arrayBuffer());
+  const png = new Uint8Array(
+    await (await canvas.convertToBlob()).arrayBuffer(),
+  );
   assert(png[0] === 0x89 && png[1] === 0x50, "png");
   const jpeg = new Uint8Array(
-    await (await canvas.convertToBlob({ type: "image/jpeg", quality: 0.8 })).arrayBuffer(),
+    await (await canvas.convertToBlob({ type: "image/jpeg", quality: 0.8 }))
+      .arrayBuffer(),
   );
   assert(jpeg[0] === 0xff && jpeg[1] === 0xd8, "jpeg");
   const webp = new Uint8Array(
     await (await canvas.convertToBlob({ type: "image/webp" })).arrayBuffer(),
   );
   assert(
-    webp[0] === 0x52 && webp[1] === 0x49 && webp[2] === 0x46 && webp[3] === 0x46,
+    webp[0] === 0x52 && webp[1] === 0x49 && webp[2] === 0x46
+      && webp[3] === 0x46,
     "webp",
   );
 });
@@ -326,7 +343,10 @@ Yuzuko.test("CSS filters change composited pixels", () => {
 
   ctx.filter = "invert(1)";
   ctx.fillRect(0, 0, 4, 2);
-  assert(pixel(ctx, 1, 0).join() === "0,255,255,255", `invert ${pixel(ctx, 1, 0).join()}`);
+  assert(
+    pixel(ctx, 1, 0).join() === "0,255,255,255",
+    `invert ${pixel(ctx, 1, 0).join()}`,
+  );
 
   ctx.filter = "none";
   ctx.fillStyle = "#ff0000";
@@ -334,7 +354,10 @@ Yuzuko.test("CSS filters change composited pixels", () => {
   ctx.filter = "opacity(0)";
   ctx.fillStyle = "#00ff00";
   ctx.fillRect(0, 0, 1, 1);
-  assert(pixel(ctx, 0, 0).join() === "255,0,0,255", "opacity leaves destination");
+  assert(
+    pixel(ctx, 0, 0).join() === "255,0,0,255",
+    "opacity leaves destination",
+  );
 
   ctx.filter = "grayscale(1)";
   ctx.fillStyle = "#ff0000";
@@ -376,12 +399,14 @@ Yuzuko.test("CSS filters change composited pixels", () => {
 });
 
 Yuzuko.test("a canvas past the bitmap limit has no pixels", async () => {
-  for (const [width, height, colorType] of [
-    [65535, 1, "unorm8"],
-    [20000, 1, "unorm8"],
-    [20000, 1, "float16"],
-    [12000, 12000, "unorm8"],
-  ] as const) {
+  for (
+    const [width, height, colorType] of [
+      [65535, 1, "unorm8"],
+      [20000, 1, "unorm8"],
+      [20000, 1, "float16"],
+      [12000, 12000, "unorm8"],
+    ] as const
+  ) {
     const canvas = new OffscreenCanvas(width, height);
     const ctx = canvas.getContext("2d", { colorType });
     assert(ctx !== null, "context");
@@ -405,7 +430,10 @@ Yuzuko.test("a canvas past the bitmap limit has no pixels", async () => {
   const small = new OffscreenCanvas(2, 2).getContext("2d");
   assert(small !== null, "small context");
   small.fillRect(0, 0, 2, 2);
-  assert(pixel(small, 1, 1).join() === "0,0,0,255", "a small canvas still paints");
+  assert(
+    pixel(small, 1, 1).join() === "0,0,0,255",
+    "a small canvas still paints",
+  );
 });
 
 Yuzuko.test("a throwing element getter propagates from DOMMatrix and setLineDash", () => {

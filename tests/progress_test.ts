@@ -81,22 +81,22 @@ Yuzuko.test("FileReader and XHR progress events", async () => {
 
   const text = await readText(new Blob(["ab"]));
   assert(
-    text.events.map((event) => event.type).join() ===
-      "loadstart,progress,load,loadend",
+    text.events.map((event) => event.type).join()
+      === "loadstart,progress,load,loadend",
     text.events.map((event) => event.type).join(),
   );
   const loadstart = text.events[0]!;
   assert(
-    loadstart.loaded === 0 &&
-      loadstart.total === 2 &&
-      loadstart.lengthComputable === true,
+    loadstart.loaded === 0
+      && loadstart.total === 2
+      && loadstart.lengthComputable === true,
     "loadstart counts",
   );
   for (const event of text.events.slice(1)) {
     assert(
-      event.loaded === 2 &&
-        event.total === 2 &&
-        event.lengthComputable === true,
+      event.loaded === 2
+        && event.total === 2
+        && event.lengthComputable === true,
       event.type,
     );
   }
@@ -109,7 +109,8 @@ Yuzuko.test("FileReader and XHR progress events", async () => {
     };
   });
   assert(
-    early.events.map((event) => event.type).join() === "loadstart,abort,loadend",
+    early.events.map((event) => event.type).join()
+      === "loadstart,abort,loadend",
     early.events.map((event) => event.type).join(),
   );
   for (const event of early.events) {
@@ -128,12 +129,15 @@ Yuzuko.test("FileReader and XHR progress events", async () => {
     };
   });
   assert(
-    mid.events.map((event) => event.type).join() ===
-      "loadstart,progress,abort,loadend",
+    mid.events.map((event) => event.type).join()
+      === "loadstart,progress,abort,loadend",
     mid.events.map((event) => event.type).join(),
   );
   assert(mid.events[1]!.loaded === 2, "progress loaded");
-  assert(mid.events[2]!.loaded === 2 && mid.events[3]!.loaded === 2, "abort loaded");
+  assert(
+    mid.events[2]!.loaded === 2 && mid.events[3]!.loaded === 2,
+    "abort loaded",
+  );
 
   const scripted = new ProgressEvent("load", {
     lengthComputable: true,
@@ -141,7 +145,10 @@ Yuzuko.test("FileReader and XHR progress events", async () => {
     total: 4,
   });
   assert(scripted.isTrusted === false, "scripted trust");
-  assert(scripted.bubbles === false && scripted.cancelable === false, "scripted flags");
+  assert(
+    scripted.bubbles === false && scripted.cancelable === false,
+    "scripted flags",
+  );
   assert(scripted.lengthComputable === true, "scripted computable");
   assert(scripted.loaded === 1 && scripted.total === 4, "scripted counts");
 
@@ -247,7 +254,10 @@ Yuzuko.test("XMLHttpRequest is an EventTarget", async () => {
     assert(event.target === xhr, "listener target");
     assert(event.eventPhase === 2, "listener phase");
     assert(event.isTrusted === true, "listener trust");
-    assert(event.bubbles === false && event.cancelable === false, "listener flags");
+    assert(
+      event.bubbles === false && event.cancelable === false,
+      "listener flags",
+    );
   });
   xhr.onload = (event) => {
     order.push("attr");
@@ -277,7 +287,10 @@ Yuzuko.test("XMLHttpRequest is an EventTarget", async () => {
     failed.addEventListener("error", resolve);
     failed.send();
   });
-  assert(error instanceof ProgressEvent && error.type === "error", "error listener");
+  assert(
+    error instanceof ProgressEvent && error.type === "error",
+    "error listener",
+  );
   assert(
     error.lengthComputable === false && error.loaded === 0 && error.total === 0,
     "error listener counts",
@@ -301,11 +314,22 @@ Yuzuko.test("XMLHttpRequest dispatches loadstart, progress, and loadend", async 
     return events;
   }
 
-  function counts(event: ProgressEvent, loaded: number, total: number, computable: boolean) {
+  function counts(
+    event: ProgressEvent,
+    loaded: number,
+    total: number,
+    computable: boolean,
+  ) {
     assert(event instanceof ProgressEvent, event.type);
     assert(event.isTrusted === true, `${event.type} trust`);
-    assert(event.bubbles === false && event.cancelable === false, `${event.type} flags`);
-    assert(event.loaded === loaded && event.total === total, `${event.type} counts`);
+    assert(
+      event.bubbles === false && event.cancelable === false,
+      `${event.type} flags`,
+    );
+    assert(
+      event.loaded === loaded && event.total === total,
+      `${event.type} counts`,
+    );
     assert(event.lengthComputable === computable, `${event.type} computable`);
   }
 
@@ -357,11 +381,17 @@ Yuzuko.test("XMLHttpRequest dispatches readystatechange, abort, and timeout", as
   const fresh = new XMLHttpRequest();
   assert(fresh.readyState === 0, "unsent");
   assert(fresh.timeout === 0, "timeout starts at 0");
-  assert(fresh.onabort === null && fresh.ontimeout === null, "handlers start null");
+  assert(
+    fresh.onabort === null && fresh.ontimeout === null,
+    "handlers start null",
+  );
   assert(fresh.onreadystatechange === null, "readystatechange starts null");
   assert(XMLHttpRequest.UNSENT === 0 && fresh.UNSENT === 0, "UNSENT");
   assert(XMLHttpRequest.OPENED === 1 && fresh.OPENED === 1, "OPENED");
-  assert(XMLHttpRequest.HEADERS_RECEIVED === 2 && fresh.HEADERS_RECEIVED === 2, "HEADERS_RECEIVED");
+  assert(
+    XMLHttpRequest.HEADERS_RECEIVED === 2 && fresh.HEADERS_RECEIVED === 2,
+    "HEADERS_RECEIVED",
+  );
   assert(XMLHttpRequest.LOADING === 3 && fresh.LOADING === 3, "LOADING");
   assert(XMLHttpRequest.DONE === 4 && fresh.DONE === 4, "DONE");
   fresh.onabort = () => {};
@@ -387,14 +417,28 @@ Yuzuko.test("XMLHttpRequest dispatches readystatechange, abort, and timeout", as
   request.addEventListener("readystatechange", () => {
     aborted.push(`ready:${request.readyState}`);
   });
-  request.onabort = function (event) {
+  request.onabort = function(event) {
     aborted.push("onabort");
     assert(this === request, "onabort this");
-    assert(event instanceof ProgressEvent && event.type === "abort", "abort event");
-    assert(event.isTrusted === true && event.bubbles === false && event.cancelable === false, "abort flags");
-    assert(event.loaded === 0 && event.total === 0 && event.lengthComputable === false, "abort counts");
+    assert(
+      event instanceof ProgressEvent && event.type === "abort",
+      "abort event",
+    );
+    assert(
+      event.isTrusted === true && event.bubbles === false
+        && event.cancelable === false,
+      "abort flags",
+    );
+    assert(
+      event.loaded === 0 && event.total === 0
+        && event.lengthComputable === false,
+      "abort counts",
+    );
     during = request.readyState;
-    assert(request.responseText === "" && request.status === 0, "abort response");
+    assert(
+      request.responseText === "" && request.status === 0,
+      "abort response",
+    );
   };
   request.addEventListener("loadstart", () => aborted.push("loadstart"));
   request.addEventListener("progress", () => aborted.push("progress"));
@@ -404,7 +448,10 @@ Yuzuko.test("XMLHttpRequest dispatches readystatechange, abort, and timeout", as
   request.addEventListener("loadend", () => aborted.push("loadend"));
   request.open("GET", "data:text/plain,hi");
   request.send();
-  assert(request.readyState === 1 && request.responseText === "", "hidden until done");
+  assert(
+    request.readyState === 1 && request.responseText === "",
+    "hidden until done",
+  );
   request.abort();
   assert(during === 4, "readyState during abort");
   assert(
@@ -414,7 +461,10 @@ Yuzuko.test("XMLHttpRequest dispatches readystatechange, abort, and timeout", as
   let abortedState: number = request.readyState;
   assert(abortedState === 0, "unsent after abort");
   await new Promise((resolve) => setTimeout(resolve, 0));
-  assert(aborted.join() === "ready:1,ready:4,onabort,loadend", "aborted task dropped");
+  assert(
+    aborted.join() === "ready:1,ready:4,onabort,loadend",
+    "aborted task dropped",
+  );
 
   const loaded: string[] = [];
   const kept = new XMLHttpRequest();
@@ -423,7 +473,10 @@ Yuzuko.test("XMLHttpRequest dispatches readystatechange, abort, and timeout", as
     loaded.push(`ready:${kept.readyState}:${kept.responseText}`);
   };
   kept.open("GET", "data:text/plain,hi");
-  kept.addEventListener("loadstart", () => loaded.push(`loadstart:${kept.responseText}`));
+  kept.addEventListener(
+    "loadstart",
+    () => loaded.push(`loadstart:${kept.responseText}`),
+  );
   kept.addEventListener("load", () => loaded.push("load"));
   kept.addEventListener("timeout", () => loaded.push("timeout"));
   kept.send();
@@ -438,12 +491,23 @@ Yuzuko.test("XMLHttpRequest dispatches readystatechange, abort, and timeout", as
   const slow = new XMLHttpRequest();
   slow.onreadystatechange = () => timed.push(`ready:${slow.readyState}`);
   slow.open("GET", "data:text/plain,hi");
-  slow.ontimeout = function (event) {
+  slow.ontimeout = function(event) {
     timed.push("ontimeout");
     assert(this === slow, "ontimeout this");
-    assert(event instanceof ProgressEvent && event.type === "timeout", "timeout event");
-    assert(event.isTrusted === true && event.bubbles === false && event.cancelable === false, "timeout flags");
-    assert(event.loaded === 0 && event.total === 0 && event.lengthComputable === false, "timeout counts");
+    assert(
+      event instanceof ProgressEvent && event.type === "timeout",
+      "timeout event",
+    );
+    assert(
+      event.isTrusted === true && event.bubbles === false
+        && event.cancelable === false,
+      "timeout flags",
+    );
+    assert(
+      event.loaded === 0 && event.total === 0
+        && event.lengthComputable === false,
+      "timeout counts",
+    );
     assert(slow.readyState === 4 && slow.responseText === "", "timeout state");
   };
   slow.addEventListener("loadstart", () => timed.push("loadstart"));
@@ -460,11 +524,17 @@ Yuzuko.test("XMLHttpRequest dispatches readystatechange, abort, and timeout", as
     timed.join(),
   );
   await new Promise((resolve) => setTimeout(resolve, 0));
-  assert(timed.join() === "ready:1,ready:4,ontimeout,loadend", "timeout task dropped");
+  assert(
+    timed.join() === "ready:1,ready:4,ontimeout,loadend",
+    "timeout task dropped",
+  );
   slow.abort();
   let doneState: number = slow.readyState;
   assert(doneState === 0, "abort after done");
-  assert(timed.join() === "ready:1,ready:4,ontimeout,loadend", "no event from done");
+  assert(
+    timed.join() === "ready:1,ready:4,ontimeout,loadend",
+    "no event from done",
+  );
 
   const replaced: string[] = [];
   const again = new XMLHttpRequest();
@@ -518,7 +588,11 @@ Yuzuko.test("XMLHttpRequest open and send", async () => {
 
   const fresh = new XMLHttpRequest();
   for (const method of ["TRACE", "trace", "CONNECT", "TRACK", "CoNnEcT"]) {
-    assert(thrown(() => fresh.open(method, "data:text/plain,no")) === "SecurityError", method);
+    assert(
+      thrown(() => fresh.open(method, "data:text/plain,no"))
+        === "SecurityError",
+      method,
+    );
     assert(fresh.readyState === 0, method);
   }
 
@@ -529,13 +603,23 @@ Yuzuko.test("XMLHttpRequest open and send", async () => {
   kept.open("GET", "data:text/plain,hi");
   kept.onreadystatechange = null;
   for (const method of ["TRACE", "connect"]) {
-    assert(thrown(() => kept.open(method, "data:text/plain,no")) === "SecurityError", method);
+    assert(
+      thrown(() => kept.open(method, "data:text/plain,no")) === "SecurityError",
+      method,
+    );
     assert(kept.readyState === 1, method);
   }
-  assert(thrown(() => kept.open("", "data:text/plain,no")) === "SyntaxError", "empty method");
-  assert(thrown(() => kept.open("GET", "http://[")) === "SyntaxError", "bad url");
   assert(
-    thrown(() => kept.open("GET\u0100", "data:,")) === "TypeError:The method is invalid",
+    thrown(() => kept.open("", "data:text/plain,no")) === "SyntaxError",
+    "empty method",
+  );
+  assert(
+    thrown(() => kept.open("GET", "http://[")) === "SyntaxError",
+    "bad url",
+  );
+  assert(
+    thrown(() => kept.open("GET\u0100", "data:,"))
+      === "TypeError:The method is invalid",
     "byte string",
   );
   assert(
@@ -548,7 +632,11 @@ Yuzuko.test("XMLHttpRequest open and send", async () => {
   assert(
     thrown(() => {
       // @ts-expect-error Username is read with ToString.
-      let username: string = { toString() { throw new Error("user"); } };
+      let username: string = {
+        toString() {
+          throw new Error("user");
+        },
+      };
       kept.open("POST", "data:text/plain,yo", true, username);
     }) === "Error:user",
     "username hook",
@@ -570,7 +658,8 @@ Yuzuko.test("XMLHttpRequest open and send", async () => {
 
   const rejected = new XMLHttpRequest();
   rejected.open("POST", "data:text/plain,hi");
-  const bodyError = "TypeError:The provided value is not of type 'XMLHttpRequestBodyInit'.";
+  const bodyError =
+    "TypeError:The provided value is not of type 'XMLHttpRequestBodyInit'.";
   assert(
     thrown(() => {
       // @ts-expect-error A stream is not a request body.
@@ -598,8 +687,15 @@ Yuzuko.test("XMLHttpRequest open and send", async () => {
   const detached = new ArrayBuffer(4);
   const view = new Uint8Array(detached);
   structuredClone(detached, { transfer: [detached] });
-  assert(thrown(() => rejected.send(detached)) === "TypeError:The buffer is detached.", "detached");
-  assert(thrown(() => rejected.send(view)) === "TypeError:The buffer is detached.", "detached view");
+  assert(
+    thrown(() => rejected.send(detached))
+      === "TypeError:The buffer is detached.",
+    "detached",
+  );
+  assert(
+    thrown(() => rejected.send(view)) === "TypeError:The buffer is detached.",
+    "detached view",
+  );
   assert(rejected.readyState === 1, "rejected stays opened");
   rejected.send("later");
   await load(rejected);
@@ -621,13 +717,21 @@ Yuzuko.test("XMLHttpRequest open and send", async () => {
   assert(
     thrown(() => {
       // @ts-expect-error The body is read with ToString.
-      hook.send({ toString() { throw new Error("hook"); } });
+      hook.send({
+        toString() {
+          throw new Error("hook");
+        },
+      });
     }) === "Error:hook",
     "body hook",
   );
   assert(hook.readyState === 1, "hook stays opened");
   // @ts-expect-error The body is read with ToString.
-  hook.send({ toString() { return "body"; } });
+  hook.send({
+    toString() {
+      return "body";
+    },
+  });
   await load(hook);
   assert(hook.responseText === "hi", "hook payload");
 
@@ -706,17 +810,31 @@ Yuzuko.test("XMLHttpRequest open and send", async () => {
   sync.open("GET", "data:text/plain,hi", false);
   sync.send();
   assert(sync.readyState === 4 && sync.responseText === "hi", "sync result");
-  assert(syncEvents.join() === "ready:1:,ready:4:hi,load,loadend", syncEvents.join());
+  assert(
+    syncEvents.join() === "ready:1:,ready:4:hi,load,loadend",
+    syncEvents.join(),
+  );
 
   const viaUndefined = new XMLHttpRequest();
   const undefinedEvents: string[] = [];
   viaUndefined.addEventListener("readystatechange", () => {
-    undefinedEvents.push(`ready:${viaUndefined.readyState}:${viaUndefined.responseText}`);
+    undefinedEvents.push(
+      `ready:${viaUndefined.readyState}:${viaUndefined.responseText}`,
+    );
   });
-  viaUndefined.addEventListener("loadstart", () => undefinedEvents.push("loadstart"));
-  viaUndefined.addEventListener("progress", () => undefinedEvents.push("progress"));
+  viaUndefined.addEventListener(
+    "loadstart",
+    () => undefinedEvents.push("loadstart"),
+  );
+  viaUndefined.addEventListener(
+    "progress",
+    () => undefinedEvents.push("progress"),
+  );
   viaUndefined.addEventListener("load", () => undefinedEvents.push("load"));
-  viaUndefined.addEventListener("loadend", () => undefinedEvents.push("loadend"));
+  viaUndefined.addEventListener(
+    "loadend",
+    () => undefinedEvents.push("loadend"),
+  );
   // @ts-expect-error An explicit undefined third argument is synchronous.
   viaUndefined.open("GET", "data:text/plain,hi", undefined);
   viaUndefined.send();
@@ -724,12 +842,18 @@ Yuzuko.test("XMLHttpRequest open and send", async () => {
     undefinedEvents.join() === "ready:1:,ready:4:hi,load,loadend",
     undefinedEvents.join(),
   );
-  assert(viaUndefined.readyState === 4 && viaUndefined.responseText === "hi", "undefined is sync");
+  assert(
+    viaUndefined.readyState === 4 && viaUndefined.responseText === "hi",
+    "undefined is sync",
+  );
 
   const asyncRequest = new XMLHttpRequest();
   asyncRequest.open("GET", "data:text/plain,hi", true);
   asyncRequest.send();
-  assert(asyncRequest.readyState === 1 && asyncRequest.responseText === "", "async returns opened");
+  assert(
+    asyncRequest.readyState === 1 && asyncRequest.responseText === "",
+    "async returns opened",
+  );
   await load(asyncRequest);
   let asyncText: string = asyncRequest.responseText;
   assert(asyncText === "hi", "async text");
@@ -738,7 +862,10 @@ Yuzuko.test("XMLHttpRequest open and send", async () => {
   timed.timeout = 1000;
   timed.open("GET", "data:text/plain,hi", false);
   timed.send();
-  assert(timed.readyState === 4 && timed.responseText === "hi", "sync timeout is allowed");
+  assert(
+    timed.readyState === 4 && timed.responseText === "hi",
+    "sync timeout is allowed",
+  );
 
   const nested = new XMLHttpRequest();
   const nestedEvents: string[] = [];
@@ -753,7 +880,10 @@ Yuzuko.test("XMLHttpRequest open and send", async () => {
   nested.open("GET", "data:text/plain,hi", false);
   nested.send();
   assert(nested.readyState === 1, "reopened");
-  assert(nestedEvents.join() === "ready:1,ready:4,ready:1", nestedEvents.join());
+  assert(
+    nestedEvents.join() === "ready:1,ready:4,ready:1",
+    nestedEvents.join(),
+  );
 
   const aborted = new XMLHttpRequest();
   const abortedEvents: string[] = [];
@@ -764,8 +894,14 @@ Yuzuko.test("XMLHttpRequest open and send", async () => {
     }
   };
   aborted.addEventListener("abort", () => abortedEvents.push("abort"));
-  aborted.addEventListener("load", () => abortedEvents.push(`load:${aborted.readyState}`));
-  aborted.addEventListener("loadend", () => abortedEvents.push(`loadend:${aborted.readyState}`));
+  aborted.addEventListener(
+    "load",
+    () => abortedEvents.push(`load:${aborted.readyState}`),
+  );
+  aborted.addEventListener(
+    "loadend",
+    () => abortedEvents.push(`loadend:${aborted.readyState}`),
+  );
   aborted.open("GET", "data:text/plain,hi", false);
   aborted.send();
   assert(aborted.readyState === 0, "abort during sync");
@@ -781,6 +917,9 @@ Yuzuko.test("XMLHttpRequest open and send", async () => {
   failed.addEventListener("loadend", () => failedEvents.push("loadend"));
   failed.open("GET", "data:text/plain", false);
   assert(thrown(() => failed.send()) === "NetworkError", "sync network");
-  assert(failed.readyState === 4 && failed.responseText === "", "sync network state");
+  assert(
+    failed.readyState === 4 && failed.responseText === "",
+    "sync network state",
+  );
   assert(failedEvents.join() === "ready", failedEvents.join());
 });

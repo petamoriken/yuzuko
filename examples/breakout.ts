@@ -157,11 +157,11 @@ function step(dt: number): void {
   }
   const left = paddleX - PADDLE_W / 2;
   if (
-    ball.vy > 0 &&
-    ball.y + BALL_R >= PADDLE_Y &&
-    ball.y - BALL_R <= PADDLE_Y + PADDLE_H &&
-    ball.x >= left &&
-    ball.x <= left + PADDLE_W
+    ball.vy > 0
+    && ball.y + BALL_R >= PADDLE_Y
+    && ball.y - BALL_R <= PADDLE_Y + PADDLE_H
+    && ball.x >= left
+    && ball.x <= left + PADDLE_W
   ) {
     const hit = (ball.x - paddleX) / (PADDLE_W / 2);
     const speed = Math.hypot(ball.vx, ball.vy) || BALL_SPEED;

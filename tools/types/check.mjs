@@ -21,7 +21,9 @@ export const SKIPPED = ["tests/defer/invalid.json", "tests/source/bad.ts"];
  */
 export function isSkipped(fileName) {
   const normalized = fileName.replaceAll("\\", "/");
-  return SKIPPED.some((suffix) => normalized === suffix || normalized.endsWith(`/${suffix}`));
+  return SKIPPED.some((suffix) =>
+    normalized === suffix || normalized.endsWith(`/${suffix}`)
+  );
 }
 
 /**
@@ -36,7 +38,9 @@ export function rootFilesForCheck(fileNames) {
  */
 export function errorDiagnostics(diagnostics) {
   return diagnostics.filter(
-    (diagnostic) => diagnostic.category === DiagnosticCategory.Error && !isSkipped(diagnostic.fileName ?? ""),
+    (diagnostic) =>
+      diagnostic.category === DiagnosticCategory.Error
+      && !isSkipped(diagnostic.fileName ?? ""),
   );
 }
 
@@ -87,8 +91,12 @@ function formatOne(diagnostic, root) {
   const position = diagnostic.startPosition;
   let location = "";
   if (fileName) {
-    const relative = root === undefined ? fileName : path.relative(root, fileName);
-    const shown = relative.startsWith("..") || path.isAbsolute(relative) ? fileName : relative;
+    const relative = root === undefined
+      ? fileName
+      : path.relative(root, fileName);
+    const shown = relative.startsWith("..") || path.isAbsolute(relative)
+      ? fileName
+      : relative;
     const line = (position?.line ?? 0) + 1;
     const character = (position?.character ?? 0) + 1;
     location = `${shown}(${line},${character}): `;

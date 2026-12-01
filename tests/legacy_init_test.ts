@@ -15,11 +15,17 @@ function throwsTypeError(run: () => void): boolean {
 
 Yuzuko.test("inherited initMouseEvent leaves subclass fields", () => {
   assert(
-    Object.prototype.hasOwnProperty.call(MouseEvent.prototype, "initMouseEvent"),
+    Object.prototype.hasOwnProperty.call(
+      MouseEvent.prototype,
+      "initMouseEvent",
+    ),
     "mouse own",
   );
   assert(
-    !Object.prototype.hasOwnProperty.call(DragEvent.prototype, "initMouseEvent"),
+    !Object.prototype.hasOwnProperty.call(
+      DragEvent.prototype,
+      "initMouseEvent",
+    ),
     "drag own",
   );
   assert(
@@ -30,7 +36,10 @@ Yuzuko.test("inherited initMouseEvent leaves subclass fields", () => {
     "pointer own",
   );
   assert(
-    !Object.prototype.hasOwnProperty.call(WheelEvent.prototype, "initMouseEvent"),
+    !Object.prototype.hasOwnProperty.call(
+      WheelEvent.prototype,
+      "initMouseEvent",
+    ),
     "wheel own",
   );
 
@@ -120,10 +129,13 @@ Yuzuko.test("inherited initMouseEvent leaves subclass fields", () => {
 Yuzuko.test("initUIEvent writes the UI fields only", () => {
   assert(UIEvent.prototype.initUIEvent.length === 1, "length");
   const fresh = new UIEvent("a", { detail: 5, which: 8, composed: true });
-  assert(throwsTypeError(() => {
-    // @ts-expect-error initUIEvent requires a type.
-    fresh.initUIEvent();
-  }), "arity");
+  assert(
+    throwsTypeError(() => {
+      // @ts-expect-error initUIEvent requires a type.
+      fresh.initUIEvent();
+    }),
+    "arity",
+  );
   assert(fresh.type === "a", "arity type");
   assert(
     throwsTypeError(() => {
@@ -273,7 +285,10 @@ Yuzuko.test("initKeyboardEvent writes the key and the four modifiers", () => {
 });
 
 Yuzuko.test("initCompositionEvent writes data and leaves detail", () => {
-  assert(CompositionEvent.prototype.initCompositionEvent.length === 1, "length");
+  assert(
+    CompositionEvent.prototype.initCompositionEvent.length === 1,
+    "length",
+  );
   const event = new CompositionEvent("compositionupdate", {
     data: "ab",
     detail: 4,
@@ -316,10 +331,13 @@ Yuzuko.test("initCustomEvent stores detail by identity", () => {
   assert(CustomEvent.prototype.initCustomEvent.length === 1, "length");
   const original = { n: 1 };
   const event = new CustomEvent("a", { detail: original });
-  assert(throwsTypeError(() => {
-    // @ts-expect-error initCustomEvent requires a type.
-    event.initCustomEvent();
-  }), "arity");
+  assert(
+    throwsTypeError(() => {
+      // @ts-expect-error initCustomEvent requires a type.
+      event.initCustomEvent();
+    }),
+    "arity",
+  );
   assert(event.detail === original, "arity detail");
   event.initCustomEvent("b");
   assert(event.type === "b", "type");
@@ -417,7 +435,7 @@ Yuzuko.test("initMessageEvent stores a port and a frozen port list", async () =>
         "",
         // @ts-expect-error A proxy of the global is not a message source.
         new Proxy(globalThis, {}),
-      ),
+      )
     ),
     "proxy source",
   );
@@ -432,7 +450,7 @@ Yuzuko.test("initMessageEvent stores a port and a frozen port list", async () =>
         "",
         "",
         Object.create(globalThis),
-      ),
+      )
     ),
     "prototype source",
   );
@@ -440,14 +458,14 @@ Yuzuko.test("initMessageEvent stores a port and a frozen port list", async () =>
   assert(
     throwsTypeError(() =>
       // @ts-expect-error A plain object is not a message source.
-      constructed.initMessageEvent("x", false, false, 1, "", "", {}),
+      constructed.initMessageEvent("x", false, false, 1, "", "", {})
     ),
     "object source",
   );
   assert(
     throwsTypeError(() =>
       // @ts-expect-error A number is not a message source.
-      constructed.initMessageEvent("x", false, false, 1, "", "", 1),
+      constructed.initMessageEvent("x", false, false, 1, "", "", 1)
     ),
     "primitive source",
   );
@@ -494,15 +512,18 @@ Yuzuko.test("initMessageEvent stores a port and a frozen port list", async () =>
         null,
         // @ts-expect-error ports must be a sequence of MessagePorts.
         null,
-      ),
+      )
     ),
     "null ports",
   );
   assert(constructed.ports[0] === channel.port2, "null ports kept");
   assert(
     throwsTypeError(() =>
-      // @ts-expect-error A port list cannot contain a plain object.
-      constructed.initMessageEvent("m", false, false, null, "", "", null, [channel.port1, {}]),
+      constructed.initMessageEvent("m", false, false, null, "", "", null, [
+        channel.port1,
+        // @ts-expect-error A port list cannot contain a plain object.
+        {},
+      ])
     ),
     "bad element",
   );
@@ -514,7 +535,7 @@ Yuzuko.test("initMessageEvent stores a port and a frozen port list", async () =>
     assert(
       throwsTypeError(() =>
         // @ts-expect-error A plain object is not a message source.
-        held.initMessageEvent("n", true, true, "x", "p", "q", {}),
+        held.initMessageEvent("n", true, true, "x", "p", "q", {})
       ),
       "dispatch source",
     );

@@ -53,7 +53,9 @@ console.log(
 );
 
 console.log("MARK close");
-console.log(new CloseEvent("close", { wasClean: true, code: 1000, reason: "bye" }));
+console.log(
+  new CloseEvent("close", { wasClean: true, code: 1000, reason: "bye" }),
+);
 
 console.log("MARK progress");
 console.log(
@@ -61,7 +63,9 @@ console.log(
 );
 
 console.log("MARK pointer");
-console.log(new PointerEvent("move", { clientX: 4, pointerId: 7, bubbles: true }));
+console.log(
+  new PointerEvent("move", { clientX: 4, pointerId: 7, bubbles: true }),
+);
 
 console.log("MARK blob");
 console.log(new Blob(["hi"], { type: "text/plain" }));

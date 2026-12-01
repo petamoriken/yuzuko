@@ -19,7 +19,9 @@ try {
   });
 } catch (error) {
   postMessage({
-    error: error instanceof Error ? `${error.name}:${error.message}` : String(error),
+    error: error instanceof Error
+      ? `${error.name}:${error.message}`
+      : String(error),
   });
 } finally {
   try {

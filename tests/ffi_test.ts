@@ -172,7 +172,12 @@ Yuzuko.test("a loaded function returns the sum", async () => {
     let calls = 0;
     const box = (value: number) => {
       // @ts-expect-error i32 arguments are read with valueOf.
-      let boxed: number = { valueOf() { calls += 1; return value; } };
+      let boxed: number = {
+        valueOf() {
+          calls += 1;
+          return value;
+        },
+      };
       return boxed;
     };
     assert(add(box(20), box(22)) === 42, "valueOf sum");
@@ -354,7 +359,7 @@ Yuzuko.test("a bad library does not stay open", () => {
       throws(() =>
         open(MISSING, {
           nope: { parameters: ["i32", "f64"], result: "i32" },
-        }),
+        })
       ),
     ) === UNSUPPORTED,
     "mixed",
@@ -362,24 +367,24 @@ Yuzuko.test("a bad library does not stay open", () => {
   const three = throws(() =>
     open(MISSING, {
       nope: { parameters: ["i32", "i32", "i32"], result: "i32" },
-    }),
+    })
   );
   assert(isError(three), `three type ${text(three)}`);
   assert(text(three) === OPEN_FAIL, text(three));
   const four = throws(() =>
     open(MISSING, {
       nope: { parameters: ["i32", "i32", "i32", "i32"], result: "i32" },
-    }),
+    })
   );
   assert(isError(four), `four type ${text(four)}`);
   assert(text(four) === OPEN_FAIL, text(four));
   const pointerResult = throws(() =>
-    open(MISSING, { nope: { result: "pointer" } }),
+    open(MISSING, { nope: { result: "pointer" } })
   );
   assert(isError(pointerResult), `pointer result ${text(pointerResult)}`);
   assert(text(pointerResult) === OPEN_FAIL, text(pointerResult));
   const cstringResult = throws(() =>
-    open(MISSING, { nope: { result: "cstring" } }),
+    open(MISSING, { nope: { result: "cstring" } })
   );
   assert(isError(cstringResult), `cstring result ${text(cstringResult)}`);
   assert(text(cstringResult) === OPEN_FAIL, text(cstringResult));
@@ -396,7 +401,9 @@ Yuzuko.test("a bad library does not stay open", () => {
   });
   assert(
     text(
-      throws(() => open(MISSING, { nope: { parameters: wide, result: "i32" } })),
+      throws(() =>
+        open(MISSING, { nope: { parameters: wide, result: "i32" } })
+      ),
     ) === UNSUPPORTED,
     "five",
   );
@@ -409,8 +416,10 @@ Yuzuko.test("a bad library does not stay open", () => {
     },
   });
   assert(
-    throws(() => open(MISSING, { nope: { parameters: counted, result: "i32" } })) ===
-      paramBoom,
+    throws(() =>
+      open(MISSING, { nope: { parameters: counted, result: "i32" } })
+    )
+      === paramBoom,
     "four reads an element",
   );
   assert(
@@ -418,7 +427,7 @@ Yuzuko.test("a bad library does not stay open", () => {
       throws(() =>
         open(MISSING, {
           nope: { parameters: ["pointer", "f64"], result: "void" },
-        }),
+        })
       ),
     ) === UNSUPPORTED,
     "pointer float",
@@ -426,14 +435,14 @@ Yuzuko.test("a bad library does not stay open", () => {
   assert(
     text(
       throws(() =>
-        open(MISSING, { nope: { parameters: ["f64"], result: "pointer" } }),
+        open(MISSING, { nope: { parameters: ["f64"], result: "pointer" } })
       ),
     ) === UNSUPPORTED,
     "float pointer",
   );
   assert(
-    text(throws(() => open(MISSING, { nope: { result: "buffer" } }))) ===
-      UNSUPPORTED,
+    text(throws(() => open(MISSING, { nope: { result: "buffer" } })))
+      === UNSUPPORTED,
     "buffer result",
   );
   const mixedInteger = throws(() =>
@@ -442,13 +451,13 @@ Yuzuko.test("a bad library does not stay open", () => {
         parameters: ["i32", "pointer", "buffer", "cstring"],
         result: "void",
       },
-    }),
+    })
   );
   assert(isError(mixedInteger), `mixed integer ${text(mixedInteger)}`);
   assert(text(mixedInteger) === OPEN_FAIL, text(mixedInteger));
   assert(
-    text(throws(() => open(MISSING, { nope: { result: "u32" } }))) ===
-      UNSUPPORTED,
+    text(throws(() => open(MISSING, { nope: { result: "u32" } })))
+      === UNSUPPORTED,
     "u32",
   );
   let resultHook = false;
@@ -462,7 +471,7 @@ Yuzuko.test("a bad library does not stay open", () => {
           },
         },
       },
-    }),
+    })
   );
   assert(result instanceof TypeError, "result type");
   assert(text(result) === UNSUPPORTED, text(result));
@@ -472,8 +481,8 @@ Yuzuko.test("a bad library does not stay open", () => {
     "empty name",
   );
   assert(
-    text(throws(() => open(MISSING, { "a\0b": { result: "i32" } }))) ===
-      NAME_NUL,
+    text(throws(() => open(MISSING, { "a\0b": { result: "i32" } })))
+      === NAME_NUL,
     "nul name",
   );
 
@@ -490,7 +499,7 @@ Yuzuko.test("a bad library does not stay open", () => {
   assert(text(absent) === OPEN_FAIL, text(absent));
 
   const missing = throws(() =>
-    open(MISSING, { yuzuko_add: { parameters: ["i32"], result: "i32" } }),
+    open(MISSING, { yuzuko_add: { parameters: ["i32"], result: "i32" } })
   );
   assert(isError(missing), `missing file ${text(missing)}`);
   assert(text(missing) === OPEN_FAIL, text(missing));
@@ -637,10 +646,10 @@ Yuzuko.test("pointers, buffers, and C strings cross the call", async () => {
     assert(fill(buffer, 4) === 4, "fill buffer");
     const bufferBytes = new Uint8Array(buffer);
     assert(
-      bufferBytes[0] === 1 &&
-        bufferBytes[1] === 2 &&
-        bufferBytes[2] === 3 &&
-        bufferBytes[3] === 4,
+      bufferBytes[0] === 1
+        && bufferBytes[1] === 2
+        && bufferBytes[2] === 3
+        && bufferBytes[3] === 4,
       "fill buffer bytes",
     );
     const shared = new SharedArrayBuffer(4);
@@ -701,8 +710,14 @@ Yuzuko.test("pointers, buffers, and C strings cross the call", async () => {
       ) === ARGUMENT,
       "undefined",
     );
-    assert(text(throws(() => identity(Object(1n)))) === ARGUMENT, "boxed bigint");
-    assert(text(throws(() => identity(Object(1)))) === ARGUMENT, "boxed number");
+    assert(
+      text(throws(() => identity(Object(1n)))) === ARGUMENT,
+      "boxed bigint",
+    );
+    assert(
+      text(throws(() => identity(Object(1)))) === ARGUMENT,
+      "boxed number",
+    );
     assert(text(throws(() => identity(-1))) === ARGUMENT, "negative");
     assert(text(throws(() => identity(1.5))) === ARGUMENT, "fraction");
     assert(text(throws(() => identity(2n ** 64n))) === ARGUMENT, "too big");

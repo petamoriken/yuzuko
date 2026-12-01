@@ -151,8 +151,8 @@ Yuzuko.test("renderSizeHint sets the quantum and baseLatency", async () => {
     assert(large.baseLatency > plain.baseLatency, "baseLatency grows");
     const hardwareMax = Math.floor(6 * hardware.sampleRate);
     assert(
-      hardware.renderQuantumSize >= 1 &&
-        hardware.renderQuantumSize <= hardwareMax,
+      hardware.renderQuantumSize >= 1
+        && hardware.renderQuantumSize <= hardwareMax,
       `hardware quantum ${hardware.renderQuantumSize}`,
     );
     assert(exact.renderQuantumSize === 13, "non power of two");
@@ -183,7 +183,10 @@ Yuzuko.test("renderSizeHint sets the quantum and baseLatency", async () => {
 Yuzuko.test("AudioWorklet process uses the render quantum", async () => {
   const context = new AudioContext({ renderSizeHint: 256 });
   try {
-    const script = new URL("./fixtures/audio/probe-processor.js", import.meta.url);
+    const script = new URL(
+      "./fixtures/audio/probe-processor.js",
+      import.meta.url,
+    );
     await context.audioWorklet.addModule(script.href);
     let node!: AudioWorkletNode;
     const ctor = await new Promise<Record<string, number>>((resolve) => {
@@ -229,7 +232,10 @@ Yuzuko.test("AudioWorklet process uses the render quantum", async () => {
     });
     assert(processed.length === 256, `process length ${processed.length}`);
     // A constant a-rate parameter is one sample, not the render quantum.
-    assert(processed.gainLength === 1, `parameter block ${processed.gainLength}`);
+    assert(
+      processed.gainLength === 1,
+      `parameter block ${processed.gainLength}`,
+    );
     assertClose(processed.gain0, 0.25, "parameter sample");
   } finally {
     await context.close();
@@ -439,7 +445,7 @@ Yuzuko.test(
     ];
     for (const name of names) {
       // @ts-expect-error the name is a runtime global, not a typed binding.
-      const ctor: (new () => unknown) & (() => unknown) = globalThis[name];
+      const ctor: (new() => unknown) & (() => unknown) = globalThis[name];
       assert(typeof ctor === "function", name);
       for (const run of [() => new ctor(), () => ctor()]) {
         try {
@@ -483,7 +489,9 @@ function assertName(run: () => unknown, name: string): void {
   throw new Error(`${name} was not thrown`);
 }
 
-async function renderGain(schedule: (gain: AudioParam) => void): Promise<Float32Array> {
+async function renderGain(
+  schedule: (gain: AudioParam) => void,
+): Promise<Float32Array> {
   const context = new OfflineAudioContext(1, 128, 48000);
   const source = new ConstantSourceNode(context, { offset: 1 });
   const gain = context.createGain();
@@ -745,7 +753,10 @@ Yuzuko.test("setSinkId selects the default device or no device", async () => {
   );
 });
 
-function constant(context: BaseAudioContext, offset: number): ConstantSourceNode {
+function constant(
+  context: BaseAudioContext,
+  offset: number,
+): ConstantSourceNode {
   return new ConstantSourceNode(context, { offset });
 }
 
@@ -867,7 +878,9 @@ Yuzuko.test("waveshaper maps the curve", async () => {
   samples[2] = 1;
   const source = context.createBufferSource();
   source.buffer = buffer;
-  const shaper = new WaveShaperNode(context, { curve: new Float32Array([0, 1]) });
+  const shaper = new WaveShaperNode(context, {
+    curve: new Float32Array([0, 1]),
+  });
   source.connect(shaper).connect(context.destination);
   source.start();
   const rendered = await context.startRendering();
@@ -959,8 +972,7 @@ Yuzuko.test("IIR halves a constant and rejects coefficients", async () => {
     "NotSupportedError",
   );
   await assertThrows(
-    () =>
-      context.createIIRFilter(new Array(21).fill(1), [1]),
+    () => context.createIIRFilter(new Array(21).fill(1), [1]),
     "NotSupportedError",
   );
   await assertThrows(
@@ -1262,7 +1274,10 @@ async function takeFrame(): Promise<VideoFrame> {
 Yuzuko.test("an AudioWorklet port transfers AudioData and VideoFrame", async () => {
   const context = new AudioContext();
   try {
-    const script = new URL("./fixtures/audio/clone-processor.js", import.meta.url);
+    const script = new URL(
+      "./fixtures/audio/clone-processor.js",
+      import.meta.url,
+    );
     await context.audioWorklet.addModule(script.href);
     const pending: unknown[] = [];
     let wake = () => {};
@@ -1311,7 +1326,8 @@ Yuzuko.test("an AudioWorklet port transfers AudioData and VideoFrame", async () 
 
     node.port.postMessage({ kind: "audio", value: audio }, [audio]);
     // @ts-expect-error the worklet posts a transferred audio record.
-    const moved: { kind: string; sample: number; message?: string } = await next();
+    const moved: { kind: string; sample: number; message?: string } =
+      await next();
     assert(moved.kind === "audio", moved.message || moved.kind);
     assert(moved.sample === local[0], "transferred sample");
     assert(audio.format === null, "closed format");

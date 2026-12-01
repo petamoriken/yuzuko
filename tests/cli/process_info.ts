@@ -52,8 +52,8 @@ if (mode === "chdir") {
     "missing:" + String(Yuzuko.env.get("YUZUKO_PROCESS_ABSENT_NAME")),
   );
   console.log(
-    "lengths:" +
-      [
+    "lengths:"
+      + [
         Yuzuko.env.get.length,
         Yuzuko.env.set.length,
         Yuzuko.env.delete.length,
@@ -68,8 +68,11 @@ if (mode === "chdir") {
   console.log("has:" + Yuzuko.env.has("YuzukoEnvRoundTrip"));
   console.log("get:" + Yuzuko.env.get("YuzukoEnvRoundTrip"));
   const iterator = Yuzuko.env[Symbol.iterator]();
-  if (iterator === Yuzuko.env[Symbol.iterator]() || iterator[Symbol.iterator]() !== iterator ||
-      iterator.constructor.name !== "EnvIterator" || "toObject" in Yuzuko.env) {
+  if (
+    iterator === Yuzuko.env[Symbol.iterator]()
+    || iterator[Symbol.iterator]() !== iterator
+    || iterator.constructor.name !== "EnvIterator" || "toObject" in Yuzuko.env
+  ) {
     throw new Error("Invalid environment iterator");
   }
   Yuzuko.env.delete("YuzukoEnvRoundTrip");

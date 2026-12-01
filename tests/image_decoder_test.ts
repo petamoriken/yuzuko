@@ -36,7 +36,10 @@ Yuzuko.test("isTypeSupported knows the still-image decoders", async () => {
     "gif parameters",
   );
   assert(await ImageDecoder.isTypeSupported("image/bmp"), "bmp");
-  assert(await ImageDecoder.isTypeSupported(" Image/PNG "), "trimmed, any case");
+  assert(
+    await ImageDecoder.isTypeSupported(" Image/PNG "),
+    "trimmed, any case",
+  );
   // The type is a parsed MIME type, so text after the subtype is not ignored.
   assert(!(await ImageDecoder.isTypeSupported("image/png x")), "png x");
   assert(!(await ImageDecoder.isTypeSupported("image/png,")), "png,");
@@ -125,7 +128,8 @@ Yuzuko.test("decode a PNG buffer into a VideoFrame", async () => {
   try {
     await decoder.decode();
   } catch (error) {
-    closed = error instanceof DOMException && error.name === "InvalidStateError";
+    closed = error instanceof DOMException
+      && error.name === "InvalidStateError";
   }
   assert(closed, "closed decode");
 });
@@ -236,10 +240,10 @@ Yuzuko.test("a 24-bit bottom-up BMP is red at the origin", async () => {
   assert(result.image.displayHeight === 2, "height");
   const pixels = await bitmapPixels(result.image);
   assert(
-    pixels[0] === 255 &&
-      pixels[1] === 0 &&
-      pixels[2] === 0 &&
-      pixels[3] === 255,
+    pixels[0] === 255
+      && pixels[1] === 0
+      && pixels[2] === 0
+      && pixels[3] === 255,
     `origin ${pixels.slice(0, 4)}`,
   );
   result.image.close();
@@ -268,10 +272,10 @@ Yuzuko.test("AVIF decodes as one still frame", async () => {
   const decoded = await bitmapPixels(result.image);
   const index = (8 * 16 + 8) * 4;
   assert(
-    decoded[index]! > 180 &&
-      decoded[index + 1]! < 80 &&
-      decoded[index + 2]! < 80 &&
-      decoded[index + 3]! === 255,
+    decoded[index]! > 180
+      && decoded[index + 1]! < 80
+      && decoded[index + 2]! < 80
+      && decoded[index + 3]! === 255,
     `pixel ${decoded[index]},${decoded[index + 1]},${decoded[index + 2]}`,
   );
   assert(decoded.join() === bitmap.join(), "matches createImageBitmap");
@@ -287,12 +291,20 @@ function samePixels(
   assert(actual.length === expected.length, `${message} length`);
   for (let index = 0; index < actual.length; index += 1) {
     if (actual[index] !== expected[index]) {
-      assert(false, `${message} at ${index}: ${actual[index]} vs ${expected[index]}`);
+      assert(
+        false,
+        `${message} at ${index}: ${actual[index]} vs ${expected[index]}`,
+      );
     }
   }
 }
 
-function corner(pixels: number[], x: number, y: number, width: number): number[] {
+function corner(
+  pixels: number[],
+  x: number,
+  y: number,
+  width: number,
+): number[] {
   const index = (y * width + x) * 4;
   return pixels.slice(index, index + 4);
 }
@@ -322,7 +334,9 @@ async function drawnPixels(
   const context = canvas.getContext("2d")!;
   assert(context, "context");
   context.drawImage(bitmap, 0, 0);
-  const pixels = [...context.getImageData(0, 0, bitmap.width, bitmap.height).data];
+  const pixels = [
+    ...context.getImageData(0, 0, bitmap.width, bitmap.height).data,
+  ];
   return { bitmap, pixels };
 }
 
@@ -456,17 +470,20 @@ Yuzuko.test("bad type, bad index, and a truncated buffer fail", async () => {
   try {
     await junk.decode();
   } catch (error) {
-    unsupported = error instanceof DOMException && error.name === "NotSupportedError";
+    unsupported = error instanceof DOMException
+      && error.name === "NotSupportedError";
   }
   assert(unsupported, "junk decode");
   const readyError = await junkReady;
   const completedError = await junkCompleted;
   assert(
-    readyError instanceof DOMException && readyError.name === "NotSupportedError",
+    readyError instanceof DOMException
+      && readyError.name === "NotSupportedError",
     "junk tracks",
   );
   assert(
-    completedError instanceof DOMException && completedError.name === "NotSupportedError",
+    completedError instanceof DOMException
+      && completedError.name === "NotSupportedError",
     "junk completed",
   );
   junk.close();
@@ -518,14 +535,17 @@ Yuzuko.test("bad type, bad index, and a truncated buffer fail", async () => {
   const partialTracks = await partialReady;
   assert(encoding, "truncated");
   assert(
-    partialTracks instanceof DOMException && partialTracks.name === "EncodingError",
+    partialTracks instanceof DOMException
+      && partialTracks.name === "EncodingError",
     "truncated tracks",
   );
   partial.close();
 });
 
 Yuzuko.test("ImageDecoder returns every JPEG XL animation frame", async () => {
-  async function open(name: string): Promise<{ decoder: ImageDecoder; encoded: Uint8Array<ArrayBuffer> }> {
+  async function open(
+    name: string,
+  ): Promise<{ decoder: ImageDecoder; encoded: Uint8Array<ArrayBuffer> }> {
     const url = new URL(
       `./wpt/suite/jpegxl/resources/${name}`,
       import.meta.url,
@@ -609,7 +629,8 @@ Yuzuko.test("transfer detaches listed ArrayBuffers", async () => {
       transfer: [twice, twice],
     });
   } catch (error) {
-    duplicate = error instanceof DOMException && error.name === "DataCloneError";
+    duplicate = error instanceof DOMException
+      && error.name === "DataCloneError";
   }
   assert(duplicate, "duplicate");
   assert(twice.byteLength > 0, "duplicate stays attached");
@@ -625,7 +646,8 @@ Yuzuko.test("transfer detaches listed ArrayBuffers", async () => {
       transfer: [kept, detached],
     });
   } catch (error) {
-    detachedError = error instanceof DOMException && error.name === "DataCloneError";
+    detachedError = error instanceof DOMException
+      && error.name === "DataCloneError";
   }
   assert(detachedError, "already detached");
   assert(kept.byteLength === 8, "earlier buffer stays attached");
@@ -710,10 +732,76 @@ Yuzuko.test("ImageDecoder desired size scales every frame", async () => {
 
   // 2×1 PNG. desiredWidth 3 rounds the other edge up from 1.5 to 2.
   const strip = new Uint8Array([
-    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 2,
-    0, 0, 0, 1, 8, 2, 0, 0, 0, 123, 64, 232, 221, 0, 0, 0, 13, 73, 68, 65, 84,
-    120, 156, 99, 248, 207, 0, 4, 255, 1, 7, 0, 1, 255, 226, 35, 158, 89, 0, 0,
-    0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    137,
+    80,
+    78,
+    71,
+    13,
+    10,
+    26,
+    10,
+    0,
+    0,
+    0,
+    13,
+    73,
+    72,
+    68,
+    82,
+    0,
+    0,
+    0,
+    2,
+    0,
+    0,
+    0,
+    1,
+    8,
+    2,
+    0,
+    0,
+    0,
+    123,
+    64,
+    232,
+    221,
+    0,
+    0,
+    0,
+    13,
+    73,
+    68,
+    65,
+    84,
+    120,
+    156,
+    99,
+    248,
+    207,
+    0,
+    4,
+    255,
+    1,
+    7,
+    0,
+    1,
+    255,
+    226,
+    35,
+    158,
+    89,
+    0,
+    0,
+    0,
+    0,
+    73,
+    69,
+    78,
+    68,
+    174,
+    66,
+    96,
+    130,
   ]);
   const aspect = new ImageDecoder({
     type: "image/png",
@@ -724,7 +812,10 @@ Yuzuko.test("ImageDecoder desired size scales every frame", async () => {
   assert(aspectFrame.image.displayWidth === 3, "aspect width");
   assert(aspectFrame.image.displayHeight === 2, "aspect height");
   const aspectBitmap = await createImageBitmap(aspectFrame.image);
-  assert(aspectBitmap.width === 3 && aspectBitmap.height === 2, "aspect bitmap");
+  assert(
+    aspectBitmap.width === 3 && aspectBitmap.height === 2,
+    "aspect bitmap",
+  );
   aspectBitmap.close();
   aspectFrame.image.close();
   aspect.close();

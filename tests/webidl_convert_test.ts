@@ -178,7 +178,10 @@ Yuzuko.test("VideoFrameInit uses modulo and buffer init uses EnforceRange", () =
     duration: null,
   });
   assert(bufferFrame.codedWidth === 1, `codedWidth ${bufferFrame.codedWidth}`);
-  assert(bufferFrame.timestamp === 0, `buffer timestamp ${bufferFrame.timestamp}`);
+  assert(
+    bufferFrame.timestamp === 0,
+    `buffer timestamp ${bufferFrame.timestamp}`,
+  );
   assert(bufferFrame.duration === 0, `buffer duration ${bufferFrame.duration}`);
   bufferFrame.close();
 

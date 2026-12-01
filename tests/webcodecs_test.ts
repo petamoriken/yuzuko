@@ -276,13 +276,19 @@ async function decodeAudio(
     assert(played.length === copy.length, `rendered ${played.length}`);
     for (let index = 0; index < copy.length; index += 1) {
       const delta = Math.abs(played[index]! - copy[index]!);
-      assert(delta < 1e-5, `played ${index} ${played[index]} vs ${copy[index]}`);
+      assert(
+        delta < 1e-5,
+        `played ${index} ${played[index]} vs ${copy[index]}`,
+      );
     }
     for (const sample of copy) {
       plane.push(sample);
     }
     data.close();
-    await assertThrows(() => data.copyTo(copy, { planeIndex: 0 }), "InvalidStateError");
+    await assertThrows(
+      () => data.copyTo(copy, { planeIndex: 0 }),
+      "InvalidStateError",
+    );
   }
   return Float32Array.from(plane);
 }
@@ -446,7 +452,10 @@ Yuzuko.test("an unconfigured decoder rejects decode and flush", async () => {
   }
   assert(foreignName === "TypeError", foreignName);
   const foreignAudio = AudioDecoder.prototype.flush.call({});
-  assert(foreignAudio instanceof Promise, "foreign audio flush returns a promise");
+  assert(
+    foreignAudio instanceof Promise,
+    "foreign audio flush returns a promise",
+  );
   foreignName = "";
   try {
     await foreignAudio;
@@ -465,7 +474,10 @@ Yuzuko.test("an unconfigured decoder rejects decode and flush", async () => {
   audio.close();
   await assertThrows(() => audio.flush(), "InvalidStateError");
   decoder.close();
-  await assertThrows(() => decoder.configure({ codec: "avc1" }), "InvalidStateError");
+  await assertThrows(
+    () => decoder.configure({ codec: "avc1" }),
+    "InvalidStateError",
+  );
 });
 
 Yuzuko.test("unsupported codecs do not decode", async () => {
@@ -654,7 +666,10 @@ Yuzuko.test({
     context.drawImage(bitmap, 0, 0);
     comparePicture(context.getImageData(0, 0, 64, 64), expected, 16);
     frame.close();
-    await assertThrows(() => context.drawImage(frame, 0, 0), "InvalidStateError");
+    await assertThrows(
+      () => context.drawImage(frame, 0, 0),
+      "InvalidStateError",
+    );
     await assertThrows(() => createImageBitmap(frame), "InvalidStateError");
   },
 });
@@ -775,19 +790,27 @@ Yuzuko.test("VideoFrame and AudioData clone and transfer", async () => {
   worker.postMessage(frame);
   const copiedSummary = await copied;
   assert(copiedSummary.kind === "frame", copiedSummary.kind);
-  assert(copiedSummary.width === 2 && copiedSummary.height === 2, "posted frame");
-  assert(copiedSummary.pixel.join() === String([
-    drawn.data[0],
-    drawn.data[1],
-    drawn.data[2],
-    drawn.data[3],
-  ]), copiedSummary.pixel.join());
+  assert(
+    copiedSummary.width === 2 && copiedSummary.height === 2,
+    "posted frame",
+  );
+  assert(
+    copiedSummary.pixel.join() === String([
+      drawn.data[0],
+      drawn.data[1],
+      drawn.data[2],
+      drawn.data[3],
+    ]),
+    copiedSummary.pixel.join(),
+  );
   assert(frame.displayWidth === 2, "post leaves the frame open");
 
-  const transferred = new Promise<{ kind: string; width: number }>((resolve, reject) => {
-    worker.onmessage = (event: MessageEvent) => resolve(event.data);
-    worker.onerror = () => reject(new Error("worker error"));
-  });
+  const transferred = new Promise<{ kind: string; width: number }>(
+    (resolve, reject) => {
+      worker.onmessage = (event: MessageEvent) => resolve(event.data);
+      worker.onerror = () => reject(new Error("worker error"));
+    },
+  );
   worker.postMessage(frame, [frame]);
   const transferredSummary = await transferred;
   assert(transferredSummary.kind === "frame", transferredSummary.kind);
@@ -907,11 +930,20 @@ Yuzuko.test("VideoFrame metadata is empty and copyTo checks its receiver", async
   assert(VideoFrame.prototype.metadata.length === 0, "metadata length");
   assert(VideoFrame.prototype.metadata.name === "metadata", "metadata name");
   const meta = frame.metadata();
-  assert(meta !== null && typeof meta === "object" && !Array.isArray(meta), "object");
+  assert(
+    meta !== null && typeof meta === "object" && !Array.isArray(meta),
+    "object",
+  );
   assert(Object.keys(meta).length === 0, "empty");
   assert(frame.metadata() !== meta, "fresh object");
-  assertTypeError(() => VideoFrame.prototype.metadata.call({}), "foreign metadata");
-  assertTypeError(() => VideoFrame.prototype.metadata.call(null), "null metadata");
+  assertTypeError(
+    () => VideoFrame.prototype.metadata.call({}),
+    "foreign metadata",
+  );
+  assertTypeError(
+    () => VideoFrame.prototype.metadata.call(null),
+    "null metadata",
+  );
   assert(VideoFrame.prototype.copyTo.length === 1, "copyTo length");
   const foreign = VideoFrame.prototype.copyTo.call({}, new Uint8Array(4));
   assert(foreign instanceof Promise, "foreign copyTo returns a promise");
@@ -940,10 +972,22 @@ Yuzuko.test("VideoFrame metadata is empty and copyTo checks its receiver", async
 
 Yuzuko.test("VideoFrame constructs from an image, a canvas, and a buffer", async () => {
   const bitmap = solidBitmap([
-    10, 20, 30, 255,
-    40, 50, 60, 255,
-    70, 80, 90, 255,
-    100, 110, 120, 255,
+    10,
+    20,
+    30,
+    255,
+    40,
+    50,
+    60,
+    255,
+    70,
+    80,
+    90,
+    255,
+    100,
+    110,
+    120,
+    255,
   ]);
   assertTypeError(
     () => new VideoFrame(bitmap),
@@ -955,15 +999,28 @@ Yuzuko.test("VideoFrame constructs from an image, a canvas, and a buffer", async
   assert(frame.duration === 15, "duration");
   assert(frame.codedWidth === 2 && frame.codedHeight === 2, "coded");
   assert(frame.displayWidth === 2 && frame.displayHeight === 2, "display");
-  assert(frame.visibleRect !== null && frame.visibleRect.width === 2, "visible");
-  assert(frame.codedRect !== null && frame.codedRect.height === 2, "coded rect");
+  assert(
+    frame.visibleRect !== null && frame.visibleRect.width === 2,
+    "visible",
+  );
+  assert(
+    frame.codedRect !== null && frame.codedRect.height === 2,
+    "coded rect",
+  );
   assert(frame.colorSpace.primaries === "bt709", "primaries");
   assert(frame.colorSpace.fullRange === true, "range");
   assert(frame.allocationSize() === 16, "allocation");
   const pixels = new Uint8Array(16);
   const layout = await frame.copyTo(pixels);
-  assert(layout.length === 1 && layout[0]!.offset === 0 && layout[0]!.stride === 8, "layout");
-  assert(pixels[0] === 10 && pixels[1] === 20 && pixels[2] === 30 && pixels[3] === 255, "pixel");
+  assert(
+    layout.length === 1 && layout[0]!.offset === 0 && layout[0]!.stride === 8,
+    "layout",
+  );
+  assert(
+    pixels[0] === 10 && pixels[1] === 20 && pixels[2] === 30
+      && pixels[3] === 255,
+    "pixel",
+  );
   const cloned = frame.clone();
   const clonedPixels = new Uint8Array(16);
   await cloned.copyTo(clonedPixels);
@@ -977,11 +1034,17 @@ Yuzuko.test("VideoFrame constructs from an image, a canvas, and a buffer", async
   assert(codedWidth === 0 && displayWidth === 0, "closed size");
   assert(frame.visibleRect === null && frame.codedRect === null, "closed rect");
   assert(frame.colorSpace.primaries === null, "closed primaries");
-  assert(frame.colorSpace.matrix === null && frame.colorSpace.fullRange === null, "closed color");
+  assert(
+    frame.colorSpace.matrix === null && frame.colorSpace.fullRange === null,
+    "closed color",
+  );
   assert(frame.timestamp === 10 && frame.duration === 15, "closed time");
   await assertThrows(() => frame.clone(), "InvalidStateError");
   await assertThrows(() => frame.allocationSize(), "InvalidStateError");
-  await assertThrows(() => frame.copyTo(new Uint8Array(16)), "InvalidStateError");
+  await assertThrows(
+    () => frame.copyTo(new Uint8Array(16)),
+    "InvalidStateError",
+  );
   cloned.close();
   bitmap.close();
   await assertThrows(
@@ -991,12 +1054,32 @@ Yuzuko.test("VideoFrame constructs from an image, a canvas, and a buffer", async
 
   const canvas = new OffscreenCanvas(2, 2);
   const context = canvas.getContext("2d")!;
-  context.putImageData(new ImageData(new Uint8ClampedArray([
-    1, 2, 3, 255,
-    5, 6, 7, 255,
-    9, 10, 11, 255,
-    13, 14, 15, 255,
-  ]), 2, 2), 0, 0);
+  context.putImageData(
+    new ImageData(
+      new Uint8ClampedArray([
+        1,
+        2,
+        3,
+        255,
+        5,
+        6,
+        7,
+        255,
+        9,
+        10,
+        11,
+        255,
+        13,
+        14,
+        15,
+        255,
+      ]),
+      2,
+      2,
+    ),
+    0,
+    0,
+  );
   const opaque = new VideoFrame(canvas, {
     timestamp: 5,
     alpha: "discard",
@@ -1006,11 +1089,20 @@ Yuzuko.test("VideoFrame constructs from an image, a canvas, and a buffer", async
   });
   assert(opaque.format === "RGBX", opaque.format ?? "null");
   assert(opaque.codedWidth === 2 && opaque.codedHeight === 2, "canvas coded");
-  assert(opaque.visibleRect !== null && opaque.visibleRect.height === 1, "canvas visible");
-  assert(opaque.displayWidth === 4 && opaque.displayHeight === 2, "canvas display");
+  assert(
+    opaque.visibleRect !== null && opaque.visibleRect.height === 1,
+    "canvas visible",
+  );
+  assert(
+    opaque.displayWidth === 4 && opaque.displayHeight === 2,
+    "canvas display",
+  );
   const row = new Uint8Array(8);
   await opaque.copyTo(row);
-  assert(row[0] === 1 && row[1] === 2 && row[2] === 3 && row[3] === 255, "discard x");
+  assert(
+    row[0] === 1 && row[1] === 2 && row[2] === 3 && row[3] === 255,
+    "discard x",
+  );
   assert(row[4] === 5 && row[7] === 255, "discard x2");
   opaque.close();
 
@@ -1027,7 +1119,10 @@ Yuzuko.test("VideoFrame constructs from an image, a canvas, and a buffer", async
   assert(bufferFrame.colorSpace.fullRange === true, "rgb range");
   const round = new Uint8Array(8);
   await bufferFrame.copyTo(round);
-  assert(round[0] === 1 && round[3] === 4 && round[4] === 5 && round[7] === 255, "rgba round");
+  assert(
+    round[0] === 1 && round[3] === 4 && round[4] === 5 && round[7] === 255,
+    "rgba round",
+  );
   const managed = new VideoFrame(new Uint8Array([50, 100, 150, 255]), {
     format: "RGBA",
     codedWidth: 1,
@@ -1036,15 +1131,24 @@ Yuzuko.test("VideoFrame constructs from an image, a canvas, and a buffer", async
   });
   const p3 = new Uint8Array(4);
   await managed.copyTo(p3, { format: "RGBA", colorSpace: "display-p3" });
-  assert(p3[0] === 62 && p3[1] === 99 && p3[2] === 146 && p3[3] === 255, "display-p3");
+  assert(
+    p3[0] === 62 && p3[1] === 99 && p3[2] === 146 && p3[3] === 255,
+    "display-p3",
+  );
   const srgb = new Uint8Array(4);
   await managed.copyTo(srgb, { format: "RGBA", colorSpace: "srgb" });
-  assert(srgb[0] === 50 && srgb[1] === 100 && srgb[2] === 150 && srgb[3] === 255, "srgb");
+  assert(
+    srgb[0] === 50 && srgb[1] === 100 && srgb[2] === 150 && srgb[3] === 255,
+    "srgb",
+  );
   managed.close();
   const drawn = new OffscreenCanvas(2, 1).getContext("2d")!;
   drawn.drawImage(bufferFrame, 0, 0);
   const sample = drawn.getImageData(1, 0, 1, 1).data;
-  assert(sample[0] === 5 && sample[1] === 6 && sample[2] === 7 && sample[3] === 255, "draw");
+  assert(
+    sample[0] === 5 && sample[1] === 6 && sample[2] === 7 && sample[3] === 255,
+    "draw",
+  );
   const child = new VideoFrame(bufferFrame);
   assert(child.timestamp === 7 && child.format === "RGBA", "child");
   child.close();
@@ -1064,7 +1168,22 @@ Yuzuko.test("VideoFrame constructs from an image, a canvas, and a buffer", async
   dot.close();
 
   const wide = new Uint8Array([
-    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
   ]);
   const cropped = new VideoFrame(wide, {
     format: "RGBA",
@@ -1073,7 +1192,11 @@ Yuzuko.test("VideoFrame constructs from an image, a canvas, and a buffer", async
     timestamp: 1,
     visibleRect: { x: 2, y: 0, width: 2, height: 1 },
   });
-  assert(cropped.codedWidth === 2 && cropped.visibleRect !== null && cropped.visibleRect.x === 0, "crop");
+  assert(
+    cropped.codedWidth === 2 && cropped.visibleRect !== null
+      && cropped.visibleRect.x === 0,
+    "crop",
+  );
   const cropBytes = new Uint8Array(8);
   await cropped.copyTo(cropBytes);
   assert(cropBytes[0] === 9 && cropBytes[4] === 13, "crop bytes");
@@ -1081,9 +1204,18 @@ Yuzuko.test("VideoFrame constructs from an image, a canvas, and a buffer", async
   bufferFrame.close();
 
   const i420 = new Uint8Array([
-    1, 2, 3, 4, 5, 6, 7, 8,
-    9, 10,
-    11, 12,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
   ]);
   const yuv = new VideoFrame(i420, {
     format: "I420",
@@ -1092,7 +1224,10 @@ Yuzuko.test("VideoFrame constructs from an image, a canvas, and a buffer", async
     timestamp: 3,
   });
   assert(yuv.allocationSize() === 12, "i420 size");
-  assert(yuv.colorSpace.matrix === "bt709" && yuv.colorSpace.fullRange === false, "i420 color");
+  assert(
+    yuv.colorSpace.matrix === "bt709" && yuv.colorSpace.fullRange === false,
+    "i420 color",
+  );
   const yuvOut = new Uint8Array(12);
   const planes = await yuv.copyTo(yuvOut);
   assert(planes.length === 3, "i420 planes");
@@ -1114,25 +1249,58 @@ Yuzuko.test("VideoFrame constructs from an image, a canvas, and a buffer", async
   );
   yuv.close();
 
-  const rgbx = new VideoFrame(new Uint8Array([
-    255, 0, 0, 0,
-    0, 255, 0, 0x40,
-  ]), {
-    format: "RGBX",
-    codedWidth: 2,
-    codedHeight: 1,
-    timestamp: 1,
-  });
+  const rgbx = new VideoFrame(
+    new Uint8Array([
+      255,
+      0,
+      0,
+      0,
+      0,
+      255,
+      0,
+      0x40,
+    ]),
+    {
+      format: "RGBX",
+      codedWidth: 2,
+      codedHeight: 1,
+      timestamp: 1,
+    },
+  );
   const rgbxOut = new Uint8Array(8);
   await rgbx.copyTo(rgbxOut);
   assert(rgbxOut[0] === 255 && rgbxOut[3] === 255, "rgbx opaque");
-  assert(rgbxOut[4] === 0 && rgbxOut[5] === 255 && rgbxOut[7] === 255, "rgbx second");
+  assert(
+    rgbxOut[4] === 0 && rgbxOut[5] === 255 && rgbxOut[7] === 255,
+    "rgbx second",
+  );
   rgbx.close();
 
   const p10 = new Uint8Array([
-    1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6, 0, 7, 0, 8, 0,
-    9, 0, 10, 0,
-    11, 0, 12, 0,
+    1,
+    0,
+    2,
+    0,
+    3,
+    0,
+    4,
+    0,
+    5,
+    0,
+    6,
+    0,
+    7,
+    0,
+    8,
+    0,
+    9,
+    0,
+    10,
+    0,
+    11,
+    0,
+    12,
+    0,
   ]);
   const tenBit = new VideoFrame(p10, {
     // @ts-expect-error I420P10 is stored but not in VideoPixelFormat.
@@ -1156,7 +1324,22 @@ Yuzuko.test("VideoFrame constructs from an image, a canvas, and a buffer", async
     codedHeight: 2,
   }), "NotSupportedError");
   const again = solidBitmap([
-    1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255, 10, 11, 12, 255,
+    1,
+    2,
+    3,
+    255,
+    4,
+    5,
+    6,
+    255,
+    7,
+    8,
+    9,
+    255,
+    10,
+    11,
+    12,
+    255,
   ]);
   assertTypeError(
     () => new VideoFrame(again, { timestamp: 1, displayWidth: 4 }),
@@ -1190,8 +1373,14 @@ Yuzuko.test("VideoFrame constructs from an image, a canvas, and a buffer", async
 
 Yuzuko.test("AudioData constructs, copies, and closes", async () => {
   const planar = new Float32Array([
-    0.25, 0.5, 0.75, 1,
-    -0.25, -0.5, -0.75, -1,
+    0.25,
+    0.5,
+    0.75,
+    1,
+    -0.25,
+    -0.5,
+    -0.75,
+    -1,
   ]);
   const data = new AudioData({
     format: "f32-planar",
@@ -1207,7 +1396,10 @@ Yuzuko.test("AudioData constructs, copies, and closes", async () => {
   assert(data.numberOfChannels === 2, "channels");
   assert(data.timestamp === -10, "timestamp");
   assert(data.duration === 500, "duration");
-  assert(data.allocationSize({ planeIndex: 0, frameOffset: 1, frameCount: 2 }) === 8, "size");
+  assert(
+    data.allocationSize({ planeIndex: 0, frameOffset: 1, frameCount: 2 }) === 8,
+    "size",
+  );
   const window = new Float32Array([9, 9, 9, 9]);
   data.copyTo(window.subarray(1, 3), {
     planeIndex: 0,
@@ -1234,10 +1426,14 @@ Yuzuko.test("AudioData constructs, copies, and closes", async () => {
   outside.close();
 
   const interleaved = new Int16Array([
-    -1000, 1000,
-    2000, 3000,
-    -2000, 4000,
-    500, -500,
+    -1000,
+    1000,
+    2000,
+    3000,
+    -2000,
+    4000,
+    500,
+    -500,
   ]);
   const pcm = new AudioData({
     format: "s16",
@@ -1584,7 +1780,9 @@ Yuzuko.test("isConfigSupported and encoded chunks", async () => {
     numberOfChannels: 2,
   });
   assert(aacFuture.supported === false, "mp4a.FF.9");
-  const futureAvc = await VideoDecoder.isConfigSupported({ codec: "avc1.FF000b" });
+  const futureAvc = await VideoDecoder.isConfigSupported({
+    codec: "avc1.FF000b",
+  });
   assert(futureAvc.supported === false, "avc1.FF000b");
   const futureLevel = await VideoDecoder.isConfigSupported({
     codec: "avc1.4D401D",
@@ -1735,7 +1933,9 @@ Yuzuko.test("AV1 decodes an 8-bit 4:2:0 MP4", async () => {
 });
 
 Yuzuko.test("AV1 software output matches Chrome pixel formats", async () => {
-  const cases: Array<[string, VideoPixelFormat | "I420P10" | "I420P12" | "I422P10" | "I444P10"]> = [
+  const cases: Array<
+    [string, VideoPixelFormat | "I420P10" | "I420P12" | "I422P10" | "I444P10"]
+  > = [
     ["av1-420p10.mp4", "I420P10"],
     ["av1-420p12.mp4", "I420P12"],
     ["av1-422.mp4", "I422"],
@@ -1804,7 +2004,11 @@ Yuzuko.test("AV1 prefers the hardware decoder when it accepts the frame", async 
   const movie = Yuzuko.demuxMp4(file);
   const track = movie.video[0]!;
   assert(track.codedWidth === 256 && track.codedHeight === 256, "size");
-  const hints: readonly ["prefer-hardware", "prefer-software", "no-preference"] = [
+  const hints: readonly [
+    "prefer-hardware",
+    "prefer-software",
+    "no-preference",
+  ] = [
     "prefer-hardware",
     "prefer-software",
     "no-preference",
@@ -1854,8 +2058,38 @@ Yuzuko.test("VideoFrame rotation and flip orient the draw", async () => {
   // y y r r
   // b b g g
   const bytes = new Uint8Array([
-    255, 255, 0, 255, 255, 255, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255,
-    0, 0, 255, 255, 0, 0, 255, 255, 0, 255, 0, 255, 0, 255, 0, 255,
+    255,
+    255,
+    0,
+    255,
+    255,
+    255,
+    0,
+    255,
+    255,
+    0,
+    0,
+    255,
+    255,
+    0,
+    0,
+    255,
+    0,
+    0,
+    255,
+    255,
+    0,
+    0,
+    255,
+    255,
+    0,
+    255,
+    0,
+    255,
+    0,
+    255,
+    0,
+    255,
   ]);
   const frame = new VideoFrame(bytes, {
     format: "RGBX",
@@ -1868,12 +2102,18 @@ Yuzuko.test("VideoFrame rotation and flip orient the draw", async () => {
   assert(frame.rotation === 90, "rotation");
   let openedFlip: boolean = frame.flip;
   assert(openedFlip === true, "flip");
-  assert(frame.visibleRect?.width === 4 && frame.visibleRect.height === 2, "visible");
+  assert(
+    frame.visibleRect?.width === 4 && frame.visibleRect.height === 2,
+    "visible",
+  );
   assert(frame.codedWidth === 4 && frame.codedHeight === 2, "coded");
   assert(frame.displayWidth === 2 && frame.displayHeight === 4, "display");
   const coded = new Uint8Array(frame.allocationSize());
   await frame.copyTo(coded);
-  assert(coded[4] === 255 && coded[5] === 255 && coded[6] === 0, "coded samples");
+  assert(
+    coded[4] === 255 && coded[5] === 255 && coded[6] === 0,
+    "coded samples",
+  );
   const cloned = structuredClone(frame);
   assert(cloned.rotation === 90 && cloned.flip === true, "clone");
   cloned.close();
@@ -1892,7 +2132,10 @@ Yuzuko.test("VideoFrame rotation and flip orient the draw", async () => {
     const index = 4 * (canvas.width * y + x);
     for (let channel = 0; channel < 3; channel += 1) {
       const actual = data[index + channel] ?? 0;
-      assert(Math.abs(actual - expected[channel]!) <= 2, `${message} ${actual}`);
+      assert(
+        Math.abs(actual - expected[channel]!) <= 2,
+        `${message} ${actual}`,
+      );
     }
   }
   near(0, 0, [255, 255, 0], "yellow");
@@ -1902,7 +2145,10 @@ Yuzuko.test("VideoFrame rotation and flip orient the draw", async () => {
 
   const wrapped = new VideoFrame(frame, { rotation: 90, flip: true });
   assert(wrapped.rotation === 0 && wrapped.flip === false, "composed");
-  assert(wrapped.displayWidth === 4 && wrapped.displayHeight === 2, "composed display");
+  assert(
+    wrapped.displayWidth === 4 && wrapped.displayHeight === 2,
+    "composed display",
+  );
   wrapped.close();
 
   const upright = new VideoFrame(bytes, {
@@ -1921,7 +2167,10 @@ Yuzuko.test("VideoFrame rotation and flip orient the draw", async () => {
     cropped.visibleRect?.width === 2 && cropped.visibleRect.height === 2,
     "cropped visible",
   );
-  assert(cropped.displayWidth === 2 && cropped.displayHeight === 2, "cropped display");
+  assert(
+    cropped.displayWidth === 2 && cropped.displayHeight === 2,
+    "cropped display",
+  );
   cropped.close();
   upright.close();
 
@@ -1968,7 +2217,10 @@ Yuzuko.test("VideoFrame rotation and flip orient the draw", async () => {
     displayWidth: 4,
     displayHeight: 2,
   });
-  assert(shown.displayWidth === 4 && shown.displayHeight === 2, "explicit display");
+  assert(
+    shown.displayWidth === 4 && shown.displayHeight === 2,
+    "explicit display",
+  );
   const bitmap = await createImageBitmap(shown);
   assert(bitmap.width === 2 && bitmap.height === 4, "oriented bitmap");
   bitmap.close();
@@ -2012,7 +2264,10 @@ Yuzuko.test("VideoDecoder copies rotation and flip onto output frames", async ()
     flip: true,
   });
   assert(support.supported === true, "supported");
-  assert(support.config!.rotation === 90, `rotation ${support.config!.rotation}`);
+  assert(
+    support.config!.rotation === 90,
+    `rotation ${support.config!.rotation}`,
+  );
   assert(support.config!.flip === true, "flip");
   let rejected = false;
   try {
@@ -2056,7 +2311,8 @@ Yuzuko.test("VideoDecoder copies rotation and flip onto output frames", async ()
   const flat = frames[frames.length - 1]!;
   assert(flat.rotation === 180 && flat.flip === false, "reconfigured");
   assert(
-    flat.displayWidth === flat.codedWidth && flat.displayHeight === flat.codedHeight,
+    flat.displayWidth === flat.codedWidth
+      && flat.displayHeight === flat.codedHeight,
     "display stays",
   );
   for (const frame of frames) {
@@ -2162,10 +2418,22 @@ Yuzuko.test("Opus pre-skip moves only a negative timestamp", async () => {
   assert(early.length === 2, `frames ${early.length}`);
   assert(early[0]!.sampleRate === 48000, `rate ${early[0]!.sampleRate}`);
   assert(early[0]!.numberOfChannels === 1, "channels");
-  assert(early[0]!.numberOfFrames === 960 - 312, `frames ${early[0]!.numberOfFrames}`);
-  assert(early[0]!.timestamp === -42 + 6500, `timestamp ${early[0]!.timestamp}`);
-  assert(early[1]!.numberOfFrames === 960, `second ${early[1]!.numberOfFrames}`);
-  assert(early[1]!.timestamp === 20_000 - 42, `second time ${early[1]!.timestamp}`);
+  assert(
+    early[0]!.numberOfFrames === 960 - 312,
+    `frames ${early[0]!.numberOfFrames}`,
+  );
+  assert(
+    early[0]!.timestamp === -42 + 6500,
+    `timestamp ${early[0]!.timestamp}`,
+  );
+  assert(
+    early[1]!.numberOfFrames === 960,
+    `second ${early[1]!.numberOfFrames}`,
+  );
+  assert(
+    early[1]!.timestamp === 20_000 - 42,
+    `second time ${early[1]!.timestamp}`,
+  );
   for (const frame of early) {
     frame.close();
   }
@@ -2174,7 +2442,10 @@ Yuzuko.test("Opus pre-skip moves only a negative timestamp", async () => {
   assert(kept.length === 2, `kept ${kept.length}`);
   assert(kept[0]!.timestamp === 42, `kept time ${kept[0]!.timestamp}`);
   assert(kept[0]!.sampleRate === 48000, "kept rate");
-  assert(kept[0]!.numberOfFrames === 960 - 312, `kept frames ${kept[0]!.numberOfFrames}`);
+  assert(
+    kept[0]!.numberOfFrames === 960 - 312,
+    `kept frames ${kept[0]!.numberOfFrames}`,
+  );
   for (const frame of kept) {
     frame.close();
   }

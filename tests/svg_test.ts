@@ -83,7 +83,8 @@ Yuzuko.test("a rectangle and a gradient paint", async () => {
   const red = await pixels(await bitmapOf(RED));
   assert(at(red, 8, 4, 4).join() === "255,0,0,255", "red");
 
-  const gradient = await bitmapOf(`<svg width="20" height="4" xmlns="http://www.w3.org/2000/svg">
+  const gradient = await bitmapOf(
+    `<svg width="20" height="4" xmlns="http://www.w3.org/2000/svg">
     <defs>
       <linearGradient id="g" x1="0" y1="0" x2="20" y2="0">
         <stop offset="0" stop-color="black"/>
@@ -91,13 +92,16 @@ Yuzuko.test("a rectangle and a gradient paint", async () => {
       </linearGradient>
     </defs>
     <rect width="20" height="4" fill="url(#g)"/>
-  </svg>`);
+  </svg>`,
+  );
   const row = await pixels(gradient);
   assert(at(row, 20, 1, 2)[0] < at(row, 20, 18, 2)[0], "gradient");
 });
 
 Yuzuko.test("a viewBox sets the size and close clears it", async () => {
-  const bitmap = await bitmapOf(`<svg viewBox="0 0 32 24" xmlns="http://www.w3.org/2000/svg"></svg>`);
+  const bitmap = await bitmapOf(
+    `<svg viewBox="0 0 32 24" xmlns="http://www.w3.org/2000/svg"></svg>`,
+  );
   assert(bitmap.width === 32 && bitmap.height === 24, "viewBox");
   bitmap.close();
   let width: number = read<number>(bitmap.width);
@@ -106,69 +110,103 @@ Yuzuko.test("a viewBox sets the size and close clears it", async () => {
 });
 
 Yuzuko.test("clips follow the shape and a translated group", async () => {
-  const clipped = await pixels(await bitmapOf(`<svg width="20" height="20" xmlns="http://www.w3.org/2000/svg">
+  const clipped = await pixels(
+    await bitmapOf(
+      `<svg width="20" height="20" xmlns="http://www.w3.org/2000/svg">
     <clipPath id="c"><rect width="10" height="10"/></clipPath>
     <rect width="20" height="20" fill="red" clip-path="url(#c)"/>
-  </svg>`));
+  </svg>`,
+    ),
+  );
   assert(at(clipped, 20, 5, 5).join() === "255,0,0,255", "inside");
   assert(at(clipped, 20, 15, 15).join() === "0,0,0,0", "outside");
 
-  const moved = await pixels(await bitmapOf(`<svg width="40" height="40" xmlns="http://www.w3.org/2000/svg">
+  const moved = await pixels(
+    await bitmapOf(
+      `<svg width="40" height="40" xmlns="http://www.w3.org/2000/svg">
     <clipPath id="c"><rect width="10" height="10"/></clipPath>
     <g transform="translate(10,10)">
       <rect width="20" height="20" fill="red" clip-path="url(#c)"/>
     </g>
-  </svg>`));
+  </svg>`,
+    ),
+  );
   assert(at(moved, 40, 15, 15).join() === "255,0,0,255", "translated");
   assert(at(moved, 40, 5, 5).join() === "0,0,0,0", "before");
   assert(at(moved, 40, 25, 25).join() === "0,0,0,0", "after");
 });
 
 Yuzuko.test("a dropped filter still draws the shape", async () => {
-  const painted = await pixels(await bitmapOf(`<svg width="8" height="8" xmlns="http://www.w3.org/2000/svg">
+  const painted = await pixels(
+    await bitmapOf(
+      `<svg width="8" height="8" xmlns="http://www.w3.org/2000/svg">
     <filter id="f"><feGaussianBlur stdDeviation="2"/></filter>
     <rect width="8" height="8" fill="red" filter="url(#f)"/>
-  </svg>`));
+  </svg>`,
+    ),
+  );
   assert(at(painted, 8, 4, 4).join() === "255,0,0,255", "unfiltered");
 });
 
 Yuzuko.test("bad markup and external resources reject", async () => {
   const malformed = await rejected(() => bitmapOf("<svg"));
   assert(malformed.name === "InvalidStateError", malformed.name);
-  assert(malformed.message === "The source image could not be decoded", malformed.message);
+  assert(
+    malformed.message === "The source image could not be decoded",
+    malformed.message,
+  );
 
   const missing = await rejected(() => bitmapOf("<svg></svg>"));
-  assert(missing.message === "The source image could not be decoded", missing.message);
+  assert(
+    missing.message === "The source image could not be decoded",
+    missing.message,
+  );
 
-  const percent = await rejected(() => bitmapOf(`<svg width="50%" height="10"></svg>`));
-  assert(percent.message === "The source image could not be decoded", percent.message);
+  const percent = await rejected(() =>
+    bitmapOf(`<svg width="50%" height="10"></svg>`)
+  );
+  assert(
+    percent.message === "The source image could not be decoded",
+    percent.message,
+  );
 
   const external = await rejected(() =>
     bitmapOf(`<svg width="10" height="10" xmlns="http://www.w3.org/2000/svg">
       <image href="https://example.com/a.png" width="10" height="10"/>
-    </svg>`),
+    </svg>`)
   );
-  assert(external.message === "The SVG image references an external resource", external.message);
+  assert(
+    external.message === "The SVG image references an external resource",
+    external.message,
+  );
 
   const script = await rejected(() =>
     bitmapOf(`<svg width="10" height="10" xmlns="http://www.w3.org/2000/svg">
       <image href="javascript:alert(1)" width="10" height="10"/>
-    </svg>`),
+    </svg>`)
   );
-  assert(script.message === "The SVG image references an external resource", script.message);
+  assert(
+    script.message === "The SVG image references an external resource",
+    script.message,
+  );
 
   const css = await rejected(() =>
     bitmapOf(`<svg width="10" height="10" xmlns="http://www.w3.org/2000/svg">
       <rect width="10" height="10" style="fill:url(https://example.com/a.png)"/>
-    </svg>`),
+    </svg>`)
   );
-  assert(css.message === "The SVG image references an external resource", css.message);
+  assert(
+    css.message === "The SVG image references an external resource",
+    css.message,
+  );
 });
 
 Yuzuko.test("an anchor link is not a resource", async () => {
-  const bitmap = await bitmapOf(`<svg width="8" height="8" xmlns="http://www.w3.org/2000/svg">
+  const bitmap = await bitmapOf(
+    `<svg width="8" height="8" xmlns="http://www.w3.org/2000/svg">
     <a href="https://example.com"><rect width="8" height="8" fill="red"/></a>
-  </svg>`);
+  </svg>`,
+  );
   const painted = await pixels(bitmap);
   assert(at(painted, 8, 4, 4).join() === "255,0,0,255", "anchor");
 });
@@ -179,22 +217,30 @@ Yuzuko.test("a data png is drawn", async () => {
   assert(context, "2d");
   context.fillStyle = "blue";
   context.fillRect(0, 0, 1, 1);
-  const bytes = new Uint8Array(await (await source.convertToBlob()).arrayBuffer());
+  const bytes = new Uint8Array(
+    await (await source.convertToBlob()).arrayBuffer(),
+  );
   let binary = "";
   for (const byte of bytes) {
     binary += String.fromCharCode(byte);
   }
   const href = `data:image/png;base64,${btoa(binary)}`;
-  const painted = await pixels(await bitmapOf(`<svg width="4" height="4" xmlns="http://www.w3.org/2000/svg">
+  const painted = await pixels(
+    await bitmapOf(
+      `<svg width="4" height="4" xmlns="http://www.w3.org/2000/svg">
     <image href="${href}" width="4" height="4"/>
-  </svg>`));
+  </svg>`,
+    ),
+  );
   assert(at(painted, 4, 1, 1).join() === "0,0,255,255", "blue");
 });
 
 Yuzuko.test("an upscaled edge stays sharp", async () => {
-  const bitmap = await bitmapOf(`<svg width="2" height="2" xmlns="http://www.w3.org/2000/svg">
+  const bitmap = await bitmapOf(
+    `<svg width="2" height="2" xmlns="http://www.w3.org/2000/svg">
     <rect width="1" height="2" fill="red"/>
-  </svg>`);
+  </svg>`,
+  );
   const canvas = new OffscreenCanvas(20, 20);
   const context = canvas.getContext("2d");
   assert(context, "2d");
@@ -208,9 +254,11 @@ Yuzuko.test("an upscaled edge stays sharp", async () => {
 });
 
 Yuzuko.test("createImageBitmap of an SVG bitmap stays sharp", async () => {
-  const bitmap = await bitmapOf(`<svg width="2" height="2" xmlns="http://www.w3.org/2000/svg">
+  const bitmap = await bitmapOf(
+    `<svg width="2" height="2" xmlns="http://www.w3.org/2000/svg">
     <rect width="1" height="2" fill="red"/>
-  </svg>`);
+  </svg>`,
+  );
   const again = await createImageBitmap(bitmap);
   const canvas = new OffscreenCanvas(20, 20);
   const context = canvas.getContext("2d");
@@ -230,19 +278,24 @@ Yuzuko.test("a custom font is ignored unless svgUseLoadedFonts is set", async ()
   try {
     const fallback = await pixels(await bitmapOf(LETTER));
     const bytes = new Uint8Array(
-      await (await fetch(new URL("./fonts/YuzukoTest.ttf", import.meta.url))).arrayBuffer(),
+      await (await fetch(new URL("./fonts/YuzukoTest.ttf", import.meta.url)))
+        .arrayBuffer(),
     );
     let binary = "";
     for (const byte of bytes) {
       binary += String.fromCharCode(byte);
     }
     const embedded = await pixels(
-      await bitmapOf(`<svg width="64" height="32" xmlns="http://www.w3.org/2000/svg">
+      await bitmapOf(
+        `<svg width="64" height="32" xmlns="http://www.w3.org/2000/svg">
         <style>
-          @font-face { font-family: Embed; src: url("data:font/ttf;base64,${btoa(binary)}"); }
+          @font-face { font-family: Embed; src: url("data:font/ttf;base64,${
+            btoa(binary)
+          }"); }
         </style>
         <text x="1" y="26" font-size="28" font-family="Embed">A</text>
-      </svg>`),
+      </svg>`,
+      ),
     );
     assert(ink(embedded) > 0, "embedded ink");
     assert(!same(embedded, fallback), "embedded differs");
@@ -260,9 +313,13 @@ Yuzuko.test("a custom font is ignored unless svgUseLoadedFonts is set", async ()
 });
 
 Yuzuko.test("a worker reads the flag and self.fonts", async () => {
-  const font = await (await fetch(new URL("./fonts/YuzukoTest.ttf", import.meta.url))).arrayBuffer();
+  const font =
+    await (await fetch(new URL("./fonts/YuzukoTest.ttf", import.meta.url)))
+      .arrayBuffer();
   const probe = async (enabled: boolean) => {
-    const worker = new Worker(new URL("./workers/svg.js", import.meta.url).href);
+    const worker = new Worker(
+      new URL("./workers/svg.js", import.meta.url).href,
+    );
     const result = new Promise<{
       before: boolean;
       flag: boolean;

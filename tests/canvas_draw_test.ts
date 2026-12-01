@@ -16,7 +16,11 @@ function pixel(
   return [data[0]!, data[1]!, data[2]!, data[3]!];
 }
 
-function pixels(ctx: OffscreenCanvasRenderingContext2D, w: number, h: number): string {
+function pixels(
+  ctx: OffscreenCanvasRenderingContext2D,
+  w: number,
+  h: number,
+): string {
   return Array.from(ctx.getImageData(0, 0, w, h).data).join(",");
 }
 
@@ -127,8 +131,8 @@ Yuzuko.test("measureText reports glyph ink", () => {
   assert(space.actualBoundingBoxDescent === 0, "a space has no ink descent");
   assert(letter.actualBoundingBoxAscent > 0, "a letter has ink");
   assert(
-    letter.actualBoundingBoxLeft !== 0 ||
-      Math.abs(letter.actualBoundingBoxRight - letter.width) > 0.5,
+    letter.actualBoundingBoxLeft !== 0
+      || Math.abs(letter.actualBoundingBoxRight - letter.width) > 0.5,
     "ink is not the advance",
   );
   assert(
@@ -138,13 +142,16 @@ Yuzuko.test("measureText reports glyph ink", () => {
   assert(letter.alphabeticBaseline === 0, "alphabetic baseline");
   assert(letter.hangingBaseline > 0, "hanging is above alphabetic");
   assert(letter.ideographicBaseline < 0, "ideographic is below alphabetic");
-  assert(letter.fontBoundingBoxAscent > letter.actualBoundingBoxAscent, "font box");
+  assert(
+    letter.fontBoundingBoxAscent > letter.actualBoundingBoxAscent,
+    "font box",
+  );
 
   ctx.textAlign = "center";
   const centered = ctx.measureText("A");
   assert(
-    centered.actualBoundingBoxLeft >
-      letter.actualBoundingBoxLeft + letter.width * 0.3,
+    centered.actualBoundingBoxLeft
+      > letter.actualBoundingBoxLeft + letter.width * 0.3,
     "center shifts the ink left of the anchor",
   );
 

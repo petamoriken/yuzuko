@@ -63,7 +63,10 @@ Yuzuko.test("loaded FontFace families shape differently from sans-serif", async 
     "YuzukoWoff2Glyf",
   ]) {
     const width = widthOf(family);
-    assert(Math.abs(width - generic) > 1, `${family} width ${width} vs ${generic}`);
+    assert(
+      Math.abs(width - generic) > 1,
+      `${family} width ${width} vs ${generic}`,
+    );
   }
 
   const context = new OffscreenCanvas(40, 20).getContext("2d");
@@ -90,7 +93,8 @@ Yuzuko.test("FontFaceSet iterators follow insertion order", async () => {
   }
   assert(illegal, "illegal constructor");
 
-  const bytes = await (await fetch(new URL("YuzukoTest.ttf", fonts))).arrayBuffer();
+  const bytes = await (await fetch(new URL("YuzukoTest.ttf", fonts)))
+    .arrayBuffer();
   async function face(family: string): Promise<FontFace> {
     const loaded = await new FontFace(family, bytes.slice(0)).load();
     assert(Yuzuko.fonts.add(loaded) === Yuzuko.fonts, "add returns the set");
@@ -121,7 +125,7 @@ Yuzuko.test("FontFaceSet iterators follow insertion order", async () => {
 
   const receiver = { tag: "set" };
   let seen = 0;
-  Yuzuko.fonts.forEach(function (this: { tag: string }, value, key, parent) {
+  Yuzuko.fonts.forEach(function(this: { tag: string }, value, key, parent) {
     if (value === first) {
       seen += 1;
       assert(this === receiver, "thisArg");
@@ -160,10 +164,10 @@ Yuzuko.test("FontFaceSet iterators follow insertion order", async () => {
     }
   }
   assert(
-    visited.length === 3 &&
-      visited[0] === first &&
-      visited[1] === third &&
-      visited[2] === extra,
+    visited.length === 3
+      && visited[0] === first
+      && visited[1] === third
+      && visited[2] === extra,
     visited.map((item) => item.family).join(),
   );
   assert(Yuzuko.fonts.has(second) === false, "deleted");
@@ -202,7 +206,9 @@ Yuzuko.test("FontFaceSet check, load, ready, and loading events", async () => {
   }
   assert(rejected, "load syntax");
 
-  const bytes = await (await fetch(new URL("YuzukoTest.ttf", new URL("./fonts/", import.meta.url)))).arrayBuffer();
+  const bytes = await (await fetch(
+    new URL("YuzukoTest.ttf", new URL("./fonts/", import.meta.url)),
+  )).arrayBuffer();
   const face = new FontFace("YuzukoLoad", bytes.slice(0));
   fonts.add(face);
   assert(fonts.check("16px YuzukoLoad") === false, "unloaded");
@@ -236,7 +242,9 @@ Yuzuko.test("FontFaceSet check, load, ready, and loading events", async () => {
   assert(order[0] === "loading" && order[1] === "done:1", order.join(" "));
   assert(attribute === 1, `onloading ${attribute}`);
 
-  const ranged = new FontFace("YuzukoRange", bytes.slice(0), { unicodeRange: "U+0041" });
+  const ranged = new FontFace("YuzukoRange", bytes.slice(0), {
+    unicodeRange: "U+0041",
+  });
   fonts.add(ranged);
   assert(fonts.check("16px YuzukoRange", "A") === false, "range pending");
   assert(fonts.check("16px YuzukoRange", "B") === true, "range miss");
@@ -297,7 +305,10 @@ async function expectReject(face: FontFace, name: string): Promise<void> {
 async function expectLoad(family: string, source: string): Promise<void> {
   const face = new FontFace(family, source);
   const loaded = await face.load();
-  assert(loaded === face && face.status === "loaded", `${family} ${face.status}`);
+  assert(
+    loaded === face && face.status === "loaded",
+    `${family} ${face.status}`,
+  );
 }
 
 Yuzuko.test("FontFace format() skips an unsupported source and continues", async () => {
@@ -308,7 +319,9 @@ Yuzuko.test("FontFace format() skips an unsupported source and continues", async
   );
   await expectLoad(
     "YuzukoFmtNext",
-    `url(${JSON.stringify("data:application/octet-stream;base64,bm9wZQ==")}) format("woff2"), ${woff2} format("woff2")`,
+    `url(${
+      JSON.stringify("data:application/octet-stream;base64,bm9wZQ==")
+    }) format("woff2"), ${woff2} format("woff2")`,
   );
   await expectReject(
     new FontFace(
@@ -368,7 +381,9 @@ Yuzuko.test("queryLocalFonts returns sorted FontData", async () => {
   for (let index = 1; index < list.length; index += 1) {
     assert(
       list[index - 1]!.postscriptName <= list[index]!.postscriptName,
-      `${list[index - 1]!.postscriptName} before ${list[index]!.postscriptName}`,
+      `${list[index - 1]!.postscriptName} before ${
+        list[index]!.postscriptName
+      }`,
     );
   }
   let illegal = false;
@@ -388,8 +403,10 @@ Yuzuko.test("queryLocalFonts returns sorted FontData", async () => {
     postscriptNames: [sample.postscriptName],
   });
   assert(
-    selected.length >= 1 &&
-      selected.every((font) => font.postscriptName === sample.postscriptName),
+    selected.length >= 1
+      && selected.every((font) =>
+        font.postscriptName === sample.postscriptName
+      ),
     `filter ${selected.length}`,
   );
   const empty = await queryLocalFonts({ postscriptNames: [] });
@@ -446,8 +463,14 @@ Yuzuko.test("queryLocalFonts returns sorted FontData", async () => {
   const bytes = await blob.arrayBuffer();
   assert(bytes.byteLength > 0, "blob bytes");
 
-  await expectLoad("YuzukoLocalPs", `local(${JSON.stringify(sample.postscriptName)})`);
-  await expectLoad("YuzukoLocalFamily", `local(${JSON.stringify(sample.family)})`);
+  await expectLoad(
+    "YuzukoLocalPs",
+    `local(${JSON.stringify(sample.postscriptName)})`,
+  );
+  await expectLoad(
+    "YuzukoLocalFamily",
+    `local(${JSON.stringify(sample.family)})`,
+  );
   await expectLoad(
     "YuzukoLocalUpper",
     `local(${JSON.stringify(sample.postscriptName.toUpperCase())})`,

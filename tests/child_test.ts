@@ -14,9 +14,9 @@ const ILLEGAL = "Illegal constructor";
 const INVOCATION = "illegal invocation";
 const NOT_COLLECTED = "The child output is not collected.";
 const STDIN_MODE =
-  'The standard input must be "null", "inherit", or "piped".';
+  "The standard input must be \"null\", \"inherit\", or \"piped\".";
 const STREAM_MODE =
-  'The standard stream must be "null", "inherit", "piped", or "collect".';
+  "The standard stream must be \"null\", \"inherit\", \"piped\", or \"collect\".";
 const STDIN_NOT_PIPED = "The standard input is not piped.";
 const STDERR_NOT_PIPED = "The standard error is not piped.";
 const STDIN_CLOSED = "The standard input is closed.";
@@ -89,7 +89,7 @@ function stdinCommand(): { command: string; args: string[] } {
   }
   return {
     command: "/bin/sh",
-    args: ["-c", 'read line; printf %s "$line-ok"'],
+    args: ["-c", "read line; printf %s \"$line-ok\""],
   };
 }
 
@@ -109,7 +109,7 @@ function stdinUntilEndCommand(): { command: string; args: string[] } {
   }
   return {
     command: "/bin/sh",
-    args: ["-c", 'read line; printf %s "$line-ok"'],
+    args: ["-c", "read line; printf %s \"$line-ok\""],
   };
 }
 
@@ -379,13 +379,17 @@ Yuzuko.test("spawn rejects bad streams, env, and cwd", () => {
     text(throws(() => spawn("sh", { stdin: "collect" }))) === STDIN_MODE,
     "stdin collect",
   );
-  assert(text(throws(() => spawn("sh", { stdin: 1 }))) === STDIN_MODE, "stdin number");
+  assert(
+    text(throws(() => spawn("sh", { stdin: 1 }))) === STDIN_MODE,
+    "stdin number",
+  );
   assert(
     text(throws(() => spawn("sh", { stdout: "pipe" }))) === STREAM_MODE,
     "stdout pipe",
   );
   assert(
-    text(throws(() => spawn("sh", { stdout: Object("piped") }))) === STREAM_MODE,
+    text(throws(() => spawn("sh", { stdout: Object("piped") })))
+      === STREAM_MODE,
     "stdout boxed",
   );
   assert(
@@ -404,7 +408,7 @@ Yuzuko.test("spawn rejects bad streams, env, and cwd", () => {
     },
   });
   const ignoredError = throws(() =>
-    spawn("/no/such/yuzuko-child-binary", ignored),
+    spawn("/no/such/yuzuko-child-binary", ignored)
   );
   assert(
     ignoredError instanceof Yuzuko.errors.NotFound,
@@ -424,7 +428,10 @@ Yuzuko.test("spawn rejects bad streams, env, and cwd", () => {
   });
   assert(throws(() => spawn("sh", envOptions)) === envBoom, "env getter");
 
-  assert(text(throws(() => spawn("sh", { env: [] }))) === ENV_TYPE, "env array");
+  assert(
+    text(throws(() => spawn("sh", { env: [] }))) === ENV_TYPE,
+    "env array",
+  );
   assert(
     text(throws(() => spawn("sh", { env: { "": "x" } }))) === NAME_EMPTY,
     "env empty",
@@ -453,31 +460,38 @@ Yuzuko.test("spawn rejects bad streams, env, and cwd", () => {
     "env nul value",
   );
 
-  assert(text(throws(() => spawn("sh", { cwd: 1 }))) === PATH_TYPE, "cwd number");
+  assert(
+    text(throws(() => spawn("sh", { cwd: 1 }))) === PATH_TYPE,
+    "cwd number",
+  );
   assert(
     text(throws(() => spawn("sh", { cwd: "a\0b" }))) === PATH_NUL,
     "cwd nul",
   );
   const scheme = throws(() =>
-    spawn("sh", { cwd: new URL("https://example.invalid/dir") }),
+    spawn("sh", { cwd: new URL("https://example.invalid/dir") })
   );
   assert(scheme instanceof TypeError, "cwd scheme type");
   assert(text(scheme) === PATH_SCHEME, text(scheme));
   const looked = throws(() =>
-    spawn("sh", { cwd: "https://example.invalid/dir" }),
+    spawn("sh", { cwd: "https://example.invalid/dir" })
   );
   // On Windows `https:` is not a file name the OS can resolve, and a path the
   // OS cannot name is denied by the permission check.
-  const expected =
-    Yuzuko.build.os === "windows"
-      ? Yuzuko.errors.NotCapable
-      : Yuzuko.errors.NotFound;
+  const expected = Yuzuko.build.os === "windows"
+    ? Yuzuko.errors.NotCapable
+    : Yuzuko.errors.NotFound;
   assert(looked instanceof expected, `cwd string url ${text(looked)}`);
   if (Yuzuko.build.os !== "windows") {
     assert(text(looked) === DIR_MISSING, text(looked));
   }
-  const absent = throws(() => spawn("sh", { cwd: "/no/such/yuzuko-child-dir" }));
-  assert(absent instanceof Yuzuko.errors.NotFound, `cwd missing ${text(absent)}`);
+  const absent = throws(() =>
+    spawn("sh", { cwd: "/no/such/yuzuko-child-dir" })
+  );
+  assert(
+    absent instanceof Yuzuko.errors.NotFound,
+    `cwd missing ${text(absent)}`,
+  );
   assert(absent.code === "ENOENT", "cwd code");
   assert(text(absent) === DIR_MISSING, text(absent));
   const file = Yuzuko.makeTempFileSync({ prefix: "yuzuko-child-" });
@@ -493,7 +507,7 @@ Yuzuko.test("spawn rejects bad streams, env, and cwd", () => {
   assert(
     text(
       throws(() =>
-        Yuzuko.Child.prototype.readStdout.call({}, new Uint8Array(1)),
+        Yuzuko.Child.prototype.readStdout.call({}, new Uint8Array(1))
       ),
     ) === INVOCATION,
     "read receiver",
@@ -501,14 +515,14 @@ Yuzuko.test("spawn rejects bad streams, env, and cwd", () => {
   assert(
     text(
       throws(() =>
-        Yuzuko.Child.prototype.writeStdin.call({}, new Uint8Array(1)),
+        Yuzuko.Child.prototype.writeStdin.call({}, new Uint8Array(1))
       ),
     ) === INVOCATION,
     "write receiver",
   );
   assert(
-    text(throws(() => Yuzuko.Child.prototype.closeStdin.call({}))) ===
-      INVOCATION,
+    text(throws(() => Yuzuko.Child.prototype.closeStdin.call({})))
+      === INVOCATION,
     "close receiver",
   );
   assert(
@@ -524,7 +538,10 @@ Yuzuko.test("spawn rejects bad streams, env, and cwd", () => {
     "stdin",
   )?.get;
   assert(typeof stdinGetter === "function", "stdin getter");
-  assert(text(throws(() => stdinGetter?.call({}))) === INVOCATION, "stdin receiver");
+  assert(
+    text(throws(() => stdinGetter?.call({}))) === INVOCATION,
+    "stdin receiver",
+  );
 });
 
 Yuzuko.test("stream getters keep the captured Child", () => {
@@ -557,8 +574,14 @@ Yuzuko.test("stream getters keep the captured Child", () => {
     assert(stdoutGet.call(child) === stdout, "same stdout");
     assert(stderrGet.call(child) === null, "stderr after delete");
     assert(text(throws(() => stdinGet.call({}))) === INVOCATION, "stdin brand");
-    assert(text(throws(() => stdoutGet.call({}))) === INVOCATION, "stdout brand");
-    assert(text(throws(() => stderrGet.call({}))) === INVOCATION, "stderr brand");
+    assert(
+      text(throws(() => stdoutGet.call({}))) === INVOCATION,
+      "stdout brand",
+    );
+    assert(
+      text(throws(() => stderrGet.call({}))) === INVOCATION,
+      "stderr brand",
+    );
   } finally {
     saved.Child = savedChild;
     globalThis.Yuzuko = saved;
@@ -607,7 +630,10 @@ Yuzuko.test("stream conversion ignores replaced intrinsics", async () => {
     globalThis,
     "Uint8Array",
   );
-  const typeDescriptor = Object.getOwnPropertyDescriptor(globalThis, "TypeError");
+  const typeDescriptor = Object.getOwnPropertyDescriptor(
+    globalThis,
+    "TypeError",
+  );
   const readableDescriptor = Object.getOwnPropertyDescriptor(
     globalThis,
     "ReadableStream",
@@ -732,9 +758,9 @@ Yuzuko.test("stream conversion ignores replaced intrinsics", async () => {
       throw new Error("stdout chunk");
     }
     assert(
-      step.value[0] === 111 &&
-        step.value[1] === 117 &&
-        step.value[2] === 116,
+      step.value[0] === 111
+        && step.value[1] === 117
+        && step.value[2] === 116,
       "stdout bytes",
     );
 
@@ -799,10 +825,9 @@ Yuzuko.test("cwd and env are applied to the child", async () => {
   const saved = Yuzuko.cwd();
   const root = Yuzuko.makeTempDirSync({ prefix: "yuzuko-child-cwd-" });
   try {
-    const overlayScript =
-      Yuzuko.build.os === "windows"
-        ? "echo %YUZUKO_CHILD_KEEP%-%YUZUKO_CHILD_EXTRA%& if defined YUZUKO_CHILD_HIDDEN (echo bad-hidden) else (echo clear-hidden)& if defined YUZUKO_CHILD_PROTO (echo bad-proto) else (echo clear-proto)"
-        : 'printf %s "$YUZUKO_CHILD_KEEP-$YUZUKO_CHILD_EXTRA-[$YUZUKO_CHILD_HIDDEN]-[$YUZUKO_CHILD_PROTO]"';
+    const overlayScript = Yuzuko.build.os === "windows"
+      ? "echo %YUZUKO_CHILD_KEEP%-%YUZUKO_CHILD_EXTRA%& if defined YUZUKO_CHILD_HIDDEN (echo bad-hidden) else (echo clear-hidden)& if defined YUZUKO_CHILD_PROTO (echo bad-proto) else (echo clear-proto)"
+      : "printf %s \"$YUZUKO_CHILD_KEEP-$YUZUKO_CHILD_EXTRA-[$YUZUKO_CHILD_HIDDEN]-[$YUZUKO_CHILD_PROTO]\"";
     const overlay = shell(overlayScript);
     const env = Object.create({ YUZUKO_CHILD_PROTO: "proto" });
     env.YUZUKO_CHILD_EXTRA = "extra";
@@ -820,7 +845,10 @@ Yuzuko.test("cwd and env are applied to the child", async () => {
     const overText = decode(over.stdout);
     assert(over.code === 0, `overlay code ${over.code} ${overText}`);
     if (Yuzuko.build.os === "windows") {
-      assert(overText.includes("kept-extra"), `overlay ${JSON.stringify(overText)}`);
+      assert(
+        overText.includes("kept-extra"),
+        `overlay ${JSON.stringify(overText)}`,
+      );
       assert(overText.includes("clear-hidden"), `hidden ${overText}`);
       assert(overText.includes("clear-proto"), `proto ${overText}`);
     } else {
@@ -831,10 +859,9 @@ Yuzuko.test("cwd and env are applied to the child", async () => {
     }
     assert(Yuzuko.env.get("YUZUKO_CHILD_EXTRA") === undefined, "parent extra");
 
-    const dropScript =
-      Yuzuko.build.os === "windows"
-        ? "if defined YUZUKO_CHILD_DROP (echo set) else (echo unset)"
-        : 'if [ -n "${YUZUKO_CHILD_DROP+x}" ]; then printf set; else printf unset; fi';
+    const dropScript = Yuzuko.build.os === "windows"
+      ? "if defined YUZUKO_CHILD_DROP (echo set) else (echo unset)"
+      : "if [ -n \"${YUZUKO_CHILD_DROP+x}\" ]; then printf set; else printf unset; fi";
     const drop = shell(dropScript);
     const dropChild = Yuzuko.spawn(drop.command, {
       args: drop.args,
@@ -923,7 +950,10 @@ Yuzuko.test("null and inherit streams are empty", async () => {
       assert(child.stdin === null, `${mode} stdin stream`);
       assert(child.stdout === null, `${mode} stdout stream`);
       assert(child.stderr === null, `${mode} stderr stream`);
-      assert(child.stdinMode === (mode === "inherit" ? "inherit" : "null"), mode);
+      assert(
+        child.stdinMode === (mode === "inherit" ? "inherit" : "null"),
+        mode,
+      );
       assert(child.stdoutMode === mode, `${mode} stdout mode`);
       assert(child.stderrMode === mode, `${mode} stderr mode`);
     } finally {
@@ -947,7 +977,10 @@ Yuzuko.test("a piped standard input is collected with output()", async () => {
     const output = child.output();
     assert(output === child.output(), "same output");
     assert(await child.writeStdin(new Uint8Array(0)) === 0, "empty write");
-    assert(await child.writeStdin(new SharedArrayBuffer(0)) === 0, "empty shared");
+    assert(
+      await child.writeStdin(new SharedArrayBuffer(0)) === 0,
+      "empty shared",
+    );
     assert(await child.writeStdin(new ArrayBuffer(0)) === 0, "empty buffer");
     const writer = child.stdin.getWriter();
     const line = new TextEncoder().encode("pipe\n");
@@ -1078,8 +1111,8 @@ Yuzuko.test("piped output is a stream and stderr can be read", async () => {
     assert(child.stderr === null, "stderr stream");
     assert(child.stderrMode === "collect", `stderr mode ${child.stderrMode}`);
     assert(
-      text(throws(() => child.readStderr(new Uint8Array(1)))) ===
-        STDERR_NOT_PIPED,
+      text(throws(() => child.readStderr(new Uint8Array(1))))
+        === STDERR_NOT_PIPED,
       "stderr not piped",
     );
     const stdout = await readAll(child.stdout);
@@ -1154,7 +1187,8 @@ Yuzuko.test("reads honor offsets, detachment, and the end of the pipe", async ()
       "write arity",
     );
     assert(
-      text(throws(() => child.writeStdin(new Uint8Array(1)))) === STDIN_NOT_PIPED,
+      text(throws(() => child.writeStdin(new Uint8Array(1))))
+        === STDIN_NOT_PIPED,
       "stdin not piped",
     );
     assert(
@@ -1162,8 +1196,8 @@ Yuzuko.test("reads honor offsets, detachment, and the end of the pipe", async ()
       "close not piped",
     );
     assert(
-      text(throws(() => child.readStderr(new Uint8Array(1)))) ===
-        STDERR_NOT_PIPED,
+      text(throws(() => child.readStderr(new Uint8Array(1))))
+        === STDERR_NOT_PIPED,
       "stderr not piped",
     );
     assert(

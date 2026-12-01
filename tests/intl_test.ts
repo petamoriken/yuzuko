@@ -14,12 +14,22 @@ type IntlProbe = {
   locale: string;
 };
 
-function assertProbe(probe: IntlProbe, label: string, host: { timeZone: string; locale: string }) {
+function assertProbe(
+  probe: IntlProbe,
+  label: string,
+  host: { timeZone: string; locale: string },
+) {
   assert(probe.breakIterator === false, `${label} v8BreakIterator`);
   assert(probe.yen === "￥1,234", `${label} yen ${probe.yen}`);
   assert(probe.words.length === 2, `${label} words ${probe.words.join("/")}`);
-  assert(probe.words[0] === "東京" && probe.words[1] === "都庁", `${label} segmentation`);
-  assert(probe.timeZone === host.timeZone, `${label} time zone ${probe.timeZone}`);
+  assert(
+    probe.words[0] === "東京" && probe.words[1] === "都庁",
+    `${label} segmentation`,
+  );
+  assert(
+    probe.timeZone === host.timeZone,
+    `${label} time zone ${probe.timeZone}`,
+  );
   assert(probe.locale === host.locale, `${label} locale ${probe.locale}`);
 }
 
@@ -32,7 +42,10 @@ Yuzuko.test("full ICU Intl", async () => {
     "th",
     "hi",
   ]);
-  assert(supported.join(",") === "ja,zh-Hans,ar,th,hi", `locales ${supported.join(",")}`);
+  assert(
+    supported.join(",") === "ja,zh-Hans,ar,th,hi",
+    `locales ${supported.join(",")}`,
+  );
   const yen = new Intl.NumberFormat("ja-JP", {
     style: "currency",
     currency: "JPY",
@@ -42,7 +55,9 @@ Yuzuko.test("full ICU Intl", async () => {
   assert(plurals.select(0) === "zero", plurals.select(0));
   assert(plurals.select(2) === "two", plurals.select(2));
   assert(plurals.select(3) === "few", plurals.select(3));
-  const words = [...new Intl.Segmenter("ja", { granularity: "word" }).segment("東京都庁")].map(
+  const words = [
+    ...new Intl.Segmenter("ja", { granularity: "word" }).segment("東京都庁"),
+  ].map(
     (part) => part.segment,
   );
   assert(words.join("/") === "東京/都庁", words.join("/"));
@@ -50,7 +65,9 @@ Yuzuko.test("full ICU Intl", async () => {
   const calendars = Intl.supportedValuesOf("calendar");
   assert(calendars.includes("japanese"), "japanese calendar");
   assert(calendars.includes("islamic"), "islamic calendar");
-  const region = new Intl.DisplayNames(["zh-Hans"], { type: "region" }).of("JP");
+  const region = new Intl.DisplayNames(["zh-Hans"], { type: "region" }).of(
+    "JP",
+  );
   assert(region === "日本", region ?? "");
 
   const host = Intl.DateTimeFormat().resolvedOptions();
@@ -71,7 +88,10 @@ Yuzuko.test("full ICU Intl", async () => {
 
   const context = new AudioContext();
   try {
-    const script = new URL("./fixtures/audio/intl-processor.js", import.meta.url);
+    const script = new URL(
+      "./fixtures/audio/intl-processor.js",
+      import.meta.url,
+    );
     await context.audioWorklet.addModule(script.href);
     const workletProbe = await new Promise<IntlProbe>((resolve) => {
       const node = new AudioWorkletNode(context, "intl");

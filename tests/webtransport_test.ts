@@ -25,13 +25,11 @@ Yuzuko.test("datagram bytes mode accepts a BYOB reader", () => {
     const defaults = transport.datagrams.readable.getReader();
     defaults.releaseLock();
     assertThrows(
-      () =>
-        transport.incomingUnidirectionalStreams.getReader({ mode: "byob" }),
+      () => transport.incomingUnidirectionalStreams.getReader({ mode: "byob" }),
       "TypeError",
     );
     assertThrows(
-      () =>
-        transport.incomingBidirectionalStreams.getReader({ mode: "byob" }),
+      () => transport.incomingBidirectionalStreams.getReader({ mode: "byob" }),
       "TypeError",
     );
   } finally {

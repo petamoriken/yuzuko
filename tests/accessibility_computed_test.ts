@@ -375,10 +375,17 @@ Yuzuko.test("the computed tree is the published snapshot", async () => {
       (await window.getComputedAccessibleNode(image))?.role === "image",
       "img",
     );
-    assert((await window.getComputedAccessibleNode(blank))?.role === "generic", "empty role");
-    assert((await window.getComputedAccessibleNode(none))?.role === "generic", "none");
     assert(
-      (await window.getComputedAccessibleNode(presentation))?.role === "generic",
+      (await window.getComputedAccessibleNode(blank))?.role === "generic",
+      "empty role",
+    );
+    assert(
+      (await window.getComputedAccessibleNode(none))?.role === "generic",
+      "none",
+    );
+    assert(
+      (await window.getComputedAccessibleNode(presentation))?.role
+        === "generic",
       "presentation",
     );
     assert(
@@ -386,14 +393,23 @@ Yuzuko.test("the computed tree is the published snapshot", async () => {
       "generic",
     );
     const textNode = await window.getComputedAccessibleNode(text);
-    assert(textNode?.role === "textbox" && textNode.multiline === true, "multiline");
-    assert((await window.getComputedAccessibleNode(plain))?.multiline === null, "multiline false");
+    assert(
+      textNode?.role === "textbox" && textNode.multiline === true,
+      "multiline",
+    );
+    assert(
+      (await window.getComputedAccessibleNode(plain))?.multiline === null,
+      "multiline false",
+    );
     assert(
       (await window.getComputedAccessibleNode(cleared))?.multiline === null,
       "multiline cleared",
     );
     const boxNode = await window.getComputedAccessibleNode(box);
-    assert(boxNode?.checked === "mixed" && boxNode.pressed === null, "checkbox");
+    assert(
+      boxNode?.checked === "mixed" && boxNode.pressed === null,
+      "checkbox",
+    );
     const buttonNode = await window.getComputedAccessibleNode(button);
     assert(
       buttonNode?.pressed === "true" && buttonNode.checked === null,
@@ -406,9 +422,15 @@ Yuzuko.test("the computed tree is the published snapshot", async () => {
     assert(rowNode?.posInSet === 3, "posInSet 4");
     assert(rowNode?.rowCount === null, "negative rowCount");
     const zeroNode = await window.getComputedAccessibleNode(rowZero);
-    assert(zeroNode?.rowIndex === 0 && zeroNode.colCount === 0, "zero index and count");
+    assert(
+      zeroNode?.rowIndex === 0 && zeroNode.colCount === 0,
+      "zero index and count",
+    );
     const negNode = await window.getComputedAccessibleNode(rowNeg);
-    assert(negNode?.rowIndex === null && negNode.colCount === null, "negative index");
+    assert(
+      negNode?.rowIndex === null && negNode.colCount === null,
+      "negative index",
+    );
     const countNode = await window.getComputedAccessibleNode(counted);
     assert(countNode?.colSpan === 0, "colSpan zero");
     assert(countNode?.rowSpan === 2, "rowSpan");
@@ -429,7 +451,10 @@ Yuzuko.test("the computed tree is the published snapshot", async () => {
     assert(flagNode?.valueNow === 1.5, "valueNow");
     assert(flagNode?.valueMin === 0, "valueMin");
     assert(flagNode?.valueMax === 4, "valueMax");
-    assert(flagNode?.checked === "false" && flagNode.pressed === null, "group checked");
+    assert(
+      flagNode?.checked === "false" && flagNode.pressed === null,
+      "group checked",
+    );
     assert(directoryNode.focusable === false, "focusable default");
     const placedNode = await window.getComputedAccessibleNode(placed);
     assert(placedNode === last, "last identity");

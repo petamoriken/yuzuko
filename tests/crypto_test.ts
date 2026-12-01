@@ -47,34 +47,34 @@ Yuzuko.test("SHA-3 and SHAKE match the published empty digests", async () => {
   const empty = new Uint8Array();
   const sha3 = await subtle.digest("SHA3-256", empty);
   assert(
-    hex(sha3) ===
-      "a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a",
+    hex(sha3)
+      === "a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a",
     hex(sha3),
   );
   const sha384 = await subtle.digest("SHA3-384", empty);
   assert(
-    hex(sha384) ===
-      "0c63a75b845e4f7d01107d852e4c2485c51a50aaaa94fc61995e71bbee983a2ac3713831264adb47fb6bd1e058d5f004",
+    hex(sha384)
+      === "0c63a75b845e4f7d01107d852e4c2485c51a50aaaa94fc61995e71bbee983a2ac3713831264adb47fb6bd1e058d5f004",
     hex(sha384),
   );
   const sha512 = await subtle.digest("SHA3-512", empty);
   assert(
-    hex(sha512) ===
-      "a69f73cca23a9ac5c8b567dc185a756e97c982164fe25859e0d1dcc1475c80a615b2123af1f5f94c11e3e9402c3ac558f500199d95b6d3e301758586281dcd26",
+    hex(sha512)
+      === "a69f73cca23a9ac5c8b567dc185a756e97c982164fe25859e0d1dcc1475c80a615b2123af1f5f94c11e3e9402c3ac558f500199d95b6d3e301758586281dcd26",
     hex(sha512),
   );
   const shake128Params = { name: "SHAKE128", outputLength: 256 };
   const shake128 = await subtle.digest(shake128Params, empty);
   assert(
-    hex(shake128) ===
-      "7f9c2ba4e88f827d616045507605853ed73b8093f6efbc88eb1a6eacfa66ef26",
+    hex(shake128)
+      === "7f9c2ba4e88f827d616045507605853ed73b8093f6efbc88eb1a6eacfa66ef26",
     hex(shake128),
   );
   const shake256Params = { name: "SHAKE256", outputLength: 256 };
   const shake256 = await subtle.digest(shake256Params, empty);
   assert(
-    hex(shake256) ===
-      "46b9dd2b0ba88d13233b3feb743eeb243fcd52ea62b81b82b50c27646ed5762f",
+    hex(shake256)
+      === "46b9dd2b0ba88d13233b3feb743eeb243fcd52ea62b81b82b50c27646ed5762f",
     hex(shake256),
   );
   await assertDom(
@@ -94,7 +94,10 @@ Yuzuko.test("SHA-3 and SHAKE match the published empty digests", async () => {
 Yuzuko.test("AES-OCB and ChaCha20-Poly1305 round-trip and reject a bad tag", async () => {
   const ocbParams = { name: "AES-OCB", length: 256 };
   // @ts-expect-error generateKey may return a CryptoKeyPair.
-  const ocb: CryptoKey = await subtle.generateKey(ocbParams, false, ["encrypt", "decrypt"]);
+  const ocb: CryptoKey = await subtle.generateKey(ocbParams, false, [
+    "encrypt",
+    "decrypt",
+  ]);
   const iv = new Uint8Array(15).fill(0x22);
   const aad = new Uint8Array([1, 2, 3, 4]);
   const plain = new TextEncoder().encode("ocb-plaintext");
@@ -116,9 +119,38 @@ Yuzuko.test("AES-OCB and ChaCha20-Poly1305 round-trip and reject a bad tag", asy
   }, "OperationError");
 
   const chachaKey = new Uint8Array([
-    0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8a, 0x8b,
-    0x8c, 0x8d, 0x8e, 0x8f, 0x90, 0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97,
-    0x98, 0x99, 0x9a, 0x9b, 0x9c, 0x9d, 0x9e, 0x9f,
+    0x80,
+    0x81,
+    0x82,
+    0x83,
+    0x84,
+    0x85,
+    0x86,
+    0x87,
+    0x88,
+    0x89,
+    0x8a,
+    0x8b,
+    0x8c,
+    0x8d,
+    0x8e,
+    0x8f,
+    0x90,
+    0x91,
+    0x92,
+    0x93,
+    0x94,
+    0x95,
+    0x96,
+    0x97,
+    0x98,
+    0x99,
+    0x9a,
+    0x9b,
+    0x9c,
+    0x9d,
+    0x9e,
+    0x9f,
   ]);
   const chacha = await subtle.importKey(
     "raw-secret",
@@ -128,19 +160,56 @@ Yuzuko.test("AES-OCB and ChaCha20-Poly1305 round-trip and reject a bad tag", asy
     ["encrypt", "decrypt"],
   );
   const nonce = new Uint8Array([
-    0x07, 0x00, 0x00, 0x00, 0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47,
+    0x07,
+    0x00,
+    0x00,
+    0x00,
+    0x40,
+    0x41,
+    0x42,
+    0x43,
+    0x44,
+    0x45,
+    0x46,
+    0x47,
   ]);
   const chachaAad = new Uint8Array([
-    0x50, 0x51, 0x52, 0x53, 0xc0, 0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7,
+    0x50,
+    0x51,
+    0x52,
+    0x53,
+    0xc0,
+    0xc1,
+    0xc2,
+    0xc3,
+    0xc4,
+    0xc5,
+    0xc6,
+    0xc7,
   ]);
   const message = new TextEncoder().encode(
     "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.",
   );
-  const chachaSeal = { name: "ChaCha20-Poly1305", iv: nonce, additionalData: chachaAad };
-  const ciphertext = new Uint8Array(await subtle.encrypt(chachaSeal, chacha, message));
-  assert(hex(ciphertext.slice(0, 4)) === "d31a8d34", hex(ciphertext.slice(0, 4)));
-  const chachaOpen = { name: "ChaCha20-Poly1305", iv: nonce, additionalData: chachaAad };
-  const recovered = new Uint8Array(await subtle.decrypt(chachaOpen, chacha, ciphertext));
+  const chachaSeal = {
+    name: "ChaCha20-Poly1305",
+    iv: nonce,
+    additionalData: chachaAad,
+  };
+  const ciphertext = new Uint8Array(
+    await subtle.encrypt(chachaSeal, chacha, message),
+  );
+  assert(
+    hex(ciphertext.slice(0, 4)) === "d31a8d34",
+    hex(ciphertext.slice(0, 4)),
+  );
+  const chachaOpen = {
+    name: "ChaCha20-Poly1305",
+    iv: nonce,
+    additionalData: chachaAad,
+  };
+  const recovered = new Uint8Array(
+    await subtle.decrypt(chachaOpen, chacha, ciphertext),
+  );
   assert(equalBytes(recovered, message), "ChaCha20-Poly1305 plaintext");
   const badChacha = new Uint8Array(ciphertext);
   badChacha[0] = badChacha[0]! ^ 1;
@@ -170,18 +239,22 @@ Yuzuko.test("KMAC128 matches the NIST sample and verifies", async () => {
   const kmac256 = { name: "KMAC128", outputLength: 256 };
   const mac = await subtle.sign(kmac256, key, data);
   assert(
-    hex(mac) ===
-      "e5780b0d3ea6f7d3a429c5706aa43a00fadbd7d49628839e3187243f456ee14e",
+    hex(mac)
+      === "e5780b0d3ea6f7d3a429c5706aa43a00fadbd7d49628839e3187243f456ee14e",
     hex(mac),
   );
   const kmacVerify = { name: "KMAC128", outputLength: 256 };
   assert(await subtle.verify(kmacVerify, key, mac, data), "KMAC verify");
   const custom = new TextEncoder().encode("My Tagged Application");
-  const taggedParams = { name: "KMAC128", outputLength: 256, customization: custom };
+  const taggedParams = {
+    name: "KMAC128",
+    outputLength: 256,
+    customization: custom,
+  };
   const tagged = await subtle.sign(taggedParams, key, data);
   assert(
-    hex(tagged) ===
-      "3b1fba963cd8b0b59e8c1a6d71888b7143651af8ba0a7070c0979e2811324aa5",
+    hex(tagged)
+      === "3b1fba963cd8b0b59e8c1a6d71888b7143651af8ba0a7070c0979e2811324aa5",
     hex(tagged),
   );
   const kmac512 = { name: "KMAC128", outputLength: 512 };
@@ -212,7 +285,10 @@ Yuzuko.test("Argon2id derives a stable secret and an HMAC key", async () => {
     return subtle.deriveBits(shortNonce, password, 256);
   }, "OperationError");
   const hmac = { name: "HMAC", hash: "SHA-256", length: 256 };
-  const derived = await subtle.deriveKey(params, password, hmac, false, ["sign", "verify"]);
+  const derived = await subtle.deriveKey(params, password, hmac, false, [
+    "sign",
+    "verify",
+  ]);
   const message = new Uint8Array([9]);
   const mac = await subtle.sign("HMAC", derived, message);
   assert(await subtle.verify("HMAC", derived, mac, message), "derived HMAC");
@@ -220,8 +296,16 @@ Yuzuko.test("Argon2id derives a stable secret and an HMAC key", async () => {
 
 Yuzuko.test("ML-KEM and a hybrid KEM round-trip and getPublicKey", async () => {
   // @ts-expect-error generateKey may return a CryptoKey.
-  const kem: CryptoKeyPair = await subtle.generateKey("ML-KEM-768", true, ["encapsulateBits", "encapsulateKey", "decapsulateBits", "decapsulateKey"]);
-  const encapsulated = await subtle.encapsulateBits("ML-KEM-768", kem.publicKey);
+  const kem: CryptoKeyPair = await subtle.generateKey("ML-KEM-768", true, [
+    "encapsulateBits",
+    "encapsulateKey",
+    "decapsulateBits",
+    "decapsulateKey",
+  ]);
+  const encapsulated = await subtle.encapsulateBits(
+    "ML-KEM-768",
+    kem.publicKey,
+  );
   assert(encapsulated.ciphertext.byteLength === 1088, "ML-KEM ciphertext");
   assert(encapsulated.sharedKey.byteLength === 32, "ML-KEM secret");
   const shared = await subtle.decapsulateBits(
@@ -260,7 +344,11 @@ Yuzuko.test("ML-KEM and a hybrid KEM round-trip and getPublicKey", async () => {
   assert(equalBytes(clear, probe), "ML-KEM shared AES-GCM");
 
   // @ts-expect-error generateKey may return a CryptoKey.
-  const hybrid: CryptoKeyPair = await subtle.generateKey("MLKEM768-X25519", true, ["encapsulateBits", "decapsulateBits"]);
+  const hybrid: CryptoKeyPair = await subtle.generateKey(
+    "MLKEM768-X25519",
+    true,
+    ["encapsulateBits", "decapsulateBits"],
+  );
   const hybridBits = await subtle.encapsulateBits(
     "MLKEM768-X25519",
     hybrid.publicKey,
@@ -276,7 +364,10 @@ Yuzuko.test("ML-KEM and a hybrid KEM round-trip and getPublicKey", async () => {
 
 Yuzuko.test("ML-DSA and SLH-DSA-SHA2-128f sign, verify, and getPublicKey", async () => {
   // @ts-expect-error generateKey may return a CryptoKey.
-  const mldsa: CryptoKeyPair = await subtle.generateKey("ML-DSA-44", true, ["sign", "verify"]);
+  const mldsa: CryptoKeyPair = await subtle.generateKey("ML-DSA-44", true, [
+    "sign",
+    "verify",
+  ]);
   const message = new TextEncoder().encode("ml-dsa");
   const signature = await subtle.sign("ML-DSA-44", mldsa.privateKey, message);
   assert(
@@ -299,14 +390,21 @@ Yuzuko.test("ML-DSA and SLH-DSA-SHA2-128f sign, verify, and getPublicKey", async
   );
 
   // @ts-expect-error generateKey may return a CryptoKey.
-  const slh: CryptoKeyPair = await subtle.generateKey("SLH-DSA-SHA2-128f", true, ["sign", "verify"]);
+  const slh: CryptoKeyPair = await subtle.generateKey(
+    "SLH-DSA-SHA2-128f",
+    true,
+    ["sign", "verify"],
+  );
   const note = new TextEncoder().encode("slh-dsa");
   const slhSignature = await subtle.sign(
     "SLH-DSA-SHA2-128f",
     slh.privateKey,
     note,
   );
-  assert(slhSignature.byteLength === 17088, `SLH signature ${slhSignature.byteLength}`);
+  assert(
+    slhSignature.byteLength === 17088,
+    `SLH signature ${slhSignature.byteLength}`,
+  );
   assert(
     await subtle.verify("SLH-DSA-SHA2-128f", slh.publicKey, slhSignature, note),
     "SLH-DSA verify",
@@ -339,7 +437,10 @@ Yuzuko.test("SubtleCrypto.supports accepts implemented suites and rejects the re
     SubtleCrypto.supports("deriveBits", "Argon2id", 256) === true,
     "Argon2",
   );
-  assert(SubtleCrypto.supports("deriveBits", "Argon2id") === false, "Argon2 length");
+  assert(
+    SubtleCrypto.supports("deriveBits", "Argon2id") === false,
+    "Argon2 length",
+  );
   assert(SubtleCrypto.supports("generateKey", "ML-KEM-768") === true, "ML-KEM");
   assert(SubtleCrypto.supports("getPublicKey", "ML-DSA-44") === true, "ML-DSA");
   assert(
@@ -388,7 +489,11 @@ Yuzuko.test("PBKDF2 and HKDF require every parameter", async () => {
   const cases: [string, CryptoKey, object][] = [
     ["PBKDF2 iterations", pbkdf2, { name: "PBKDF2", hash: "SHA-256", salt }],
     ["PBKDF2 hash", pbkdf2, { name: "PBKDF2", iterations: 1000, salt }],
-    ["PBKDF2 salt", pbkdf2, { name: "PBKDF2", hash: "SHA-256", iterations: 1000 }],
+    ["PBKDF2 salt", pbkdf2, {
+      name: "PBKDF2",
+      hash: "SHA-256",
+      iterations: 1000,
+    }],
     ["HKDF hash", hkdf, { name: "HKDF", salt, info: salt }],
     ["HKDF salt", hkdf, { name: "HKDF", hash: "SHA-256", info: salt }],
     ["HKDF info", hkdf, { name: "HKDF", hash: "SHA-256", salt }],

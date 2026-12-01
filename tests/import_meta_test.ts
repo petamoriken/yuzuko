@@ -51,10 +51,10 @@ Yuzuko.test("import.meta resolve, filename, and dirname", () => {
   for (const key of keys) {
     const descriptor = Object.getOwnPropertyDescriptor(import.meta, key);
     assert(
-      descriptor !== undefined &&
-        descriptor.writable === true &&
-        descriptor.enumerable === true &&
-        descriptor.configurable === true,
+      descriptor !== undefined
+        && descriptor.writable === true
+        && descriptor.enumerable === true
+        && descriptor.configurable === true,
       key,
     );
   }
@@ -155,7 +155,7 @@ Yuzuko.test("import.meta resolve, filename, and dirname", () => {
   });
   assert(relative.name === "TypeError", relative.name);
   assert(
-    relative.message.includes('failed to resolve "./missing-import-meta.ts"'),
+    relative.message.includes("failed to resolve \"./missing-import-meta.ts\""),
     relative.message,
   );
 
@@ -176,7 +176,7 @@ Yuzuko.test("import.meta resolve, filename, and dirname", () => {
     import.meta.resolve("https://example.com/");
   });
   assert(
-    remote.message.includes('failed to resolve "https://example.com/"'),
+    remote.message.includes("failed to resolve \"https://example.com/\""),
     remote.message,
   );
 

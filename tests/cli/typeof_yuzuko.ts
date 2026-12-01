@@ -23,8 +23,8 @@ try {
 console.log(build.os);
 
 const worker = new Worker(
-  "data:text/javascript," +
-    encodeURIComponent(
+  "data:text/javascript,"
+    + encodeURIComponent(
       "postMessage(Yuzuko.build.target + ' ' + Yuzuko.build.os + ' ' + Yuzuko.build.standalone)",
     ),
 );

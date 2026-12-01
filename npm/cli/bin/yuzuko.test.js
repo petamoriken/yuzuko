@@ -10,7 +10,10 @@ import {
 } from "../../versions.mjs";
 import { binarySubpath, packageName, resolveBinary } from "./yuzuko.js";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
+const root = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "../../..",
+);
 
 test("maps each published target", () => {
   assert.equal(packageName("darwin", "arm64"), "@yuzuko/cli-darwin-arm64");

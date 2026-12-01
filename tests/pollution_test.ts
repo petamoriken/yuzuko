@@ -33,7 +33,14 @@ Yuzuko.test("abort timeout uses the original setTimeout", async () => {
 
 Yuzuko.test("wasm compile ignores polluted promise and function methods", () => {
   const bytes = new Uint8Array([
-    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+    0x00,
+    0x61,
+    0x73,
+    0x6d,
+    0x01,
+    0x00,
+    0x00,
+    0x00,
   ]);
   const reflectApply = Reflect.apply;
   const then = Promise.prototype.then;
@@ -321,7 +328,7 @@ Yuzuko.test("host dictionaries ignore Object.prototype accessors", () => {
     "timeOrigin",
   ];
   const previous = names.map((name) =>
-    Object.getOwnPropertyDescriptor(Object.prototype, name),
+    Object.getOwnPropertyDescriptor(Object.prototype, name)
   );
   for (const name of names) {
     // A null prototype keeps `value` from being read off `Object.prototype`
@@ -345,7 +352,9 @@ Yuzuko.test("host dictionaries ignore Object.prototype accessors", () => {
       throw new Error("encodeInto");
     }
     const entry = new URLSearchParams("a=b").entries().next();
-    if (entry.done !== false || entry.value[0] !== "a" || entry.value[1] !== "b") {
+    if (
+      entry.done !== false || entry.value[0] !== "a" || entry.value[1] !== "b"
+    ) {
       throw new Error("iterator");
     }
     const origin = performance.toJSON().timeOrigin;

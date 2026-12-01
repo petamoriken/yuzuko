@@ -2,7 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { API } from "typescript/sync";
 import { createFileSystem } from "typescript/fs";
-import { errorDiagnostics, errorsFromProgram, formatDiagnostic, isSkipped, rootFilesForCheck } from "./check.mjs";
+import {
+  errorDiagnostics,
+  errorsFromProgram,
+  formatDiagnostic,
+  isSkipped,
+  rootFilesForCheck,
+} from "./check.mjs";
 
 const api = new API();
 process.once("exit", () => {
@@ -24,7 +30,10 @@ test("skips the syntax fixtures and keeps every other root", () => {
   assert.equal(isSkipped(roots[1]), true);
   assert.equal(isSkipped(roots[2]), false);
   assert.equal(isSkipped(roots[3]), false);
-  assert.deepEqual(rootFilesForCheck(roots), ["/repo/tests/window_test.ts", "/repo/bad.ts"]);
+  assert.deepEqual(rootFilesForCheck(roots), [
+    "/repo/tests/window_test.ts",
+    "/repo/bad.ts",
+  ]);
 });
 
 test("formats a diagnostic with a 1-based position", () => {
@@ -56,9 +65,24 @@ test("formats a diagnostic with a 1-based position", () => {
 
 test("drops fixture diagnostics and keeps a type error in another file", () => {
   const diagnostics = errorDiagnostics([
-    { category: 1, fileName: "/repo/tests/defer/invalid.json", code: 1005, text: "'}' expected." },
-    { category: 1, fileName: "/repo/tests/typed.ts", code: 2322, text: "Type 'string' is not assignable to type 'number'." },
-    { category: 0, fileName: "/repo/tests/typed.ts", code: 6133, text: "unused" },
+    {
+      category: 1,
+      fileName: "/repo/tests/defer/invalid.json",
+      code: 1005,
+      text: "'}' expected.",
+    },
+    {
+      category: 1,
+      fileName: "/repo/tests/typed.ts",
+      code: 2322,
+      text: "Type 'string' is not assignable to type 'number'.",
+    },
+    {
+      category: 0,
+      fileName: "/repo/tests/typed.ts",
+      code: 6133,
+      text: "unused",
+    },
   ]);
   assert.deepEqual(
     diagnostics.map((diagnostic) => diagnostic.code),
@@ -93,7 +117,9 @@ test("reports a type error after the fixtures leave the root list", () => {
     assert.ok(program);
     const errors = errorsFromProgram(program);
     assert.equal(
-      errors.some((diagnostic) => diagnostic.code === 2322 && diagnostic.fileName?.endsWith("/bad.ts")),
+      errors.some((diagnostic) =>
+        diagnostic.code === 2322 && diagnostic.fileName?.endsWith("/bad.ts")
+      ),
       true,
     );
     assert.equal(
@@ -143,12 +169,16 @@ test("reports a type error in a file that uses import source", () => {
     const errors = errorsFromProgram(program);
     assert.equal(
       errors.some(
-        (diagnostic) => diagnostic.code === 2322 && diagnostic.fileName?.endsWith("/phase.ts"),
+        (diagnostic) =>
+          diagnostic.code === 2322
+          && diagnostic.fileName?.endsWith("/phase.ts"),
       ),
       true,
     );
     assert.equal(
-      errors.some((diagnostic) => diagnostic.fileName?.endsWith("/phase.ts") && diagnostic.code === 1005),
+      errors.some((diagnostic) =>
+        diagnostic.fileName?.endsWith("/phase.ts") && diagnostic.code === 1005
+      ),
       false,
     );
   } finally {

@@ -108,7 +108,10 @@ Yuzuko.test("layers group alpha and restore state", () => {
   assert(restoredLayerFilter === "opacity(100%)", "filter restored");
   const [r, g, b, a] = pixel(ctx, 1, 1);
   assert(a === 255, "opaque canvas");
-  assert(g > 240 && r > 100 && r < 160 && b > 100 && b < 160, `grouped ${r},${g},${b}`);
+  assert(
+    g > 240 && r > 100 && r < 160 && b > 100 && b < 160,
+    `grouped ${r},${g},${b}`,
+  );
   assert(pixel(ctx, 0, 0).join() === [r, g, b, a].join(), "edge matches");
 
   ctx.globalAlpha = 0.5;

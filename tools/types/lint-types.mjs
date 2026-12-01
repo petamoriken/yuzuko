@@ -15,7 +15,9 @@ import { checkProject, formatDiagnostic } from "./check.mjs";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "../..");
 const options = parseArgs(process.argv.slice(2));
-const tsconfig = path.resolve(options.tsconfig ?? path.join(repo, "tsconfig.json"));
+const tsconfig = path.resolve(
+  options.tsconfig ?? path.join(repo, "tsconfig.json"),
+);
 
 const api = new API();
 try {

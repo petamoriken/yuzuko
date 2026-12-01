@@ -32,7 +32,10 @@ function nextMessage(worker: Worker): Promise<unknown> {
 }
 
 Yuzuko.test("dedicated workers stay off the window global", async () => {
-  assert(String(new DOMMatrix()) === "matrix(1, 0, 0, 1, 0, 0)", "window matrix");
+  assert(
+    String(new DOMMatrix()) === "matrix(1, 0, 0, 1, 0, 0)",
+    "window matrix",
+  );
   assert(
     // @ts-expect-error fonts is absent on the main global.
     globalThis.fonts === undefined,
@@ -145,7 +148,8 @@ Yuzuko.test("postMessage transfers buffers, ports, and canvases", async () => {
 
   const channel = new MessageChannel();
   const portReply = new Promise<string>((resolve) => {
-    channel.port2.onmessage = (event: MessageEvent) => resolve(String(event.data));
+    channel.port2.onmessage = (event: MessageEvent) =>
+      resolve(String(event.data));
   });
   worker.postMessage(channel.port1, [channel.port1]);
   assert(await portReply === "port-ok", "port");
@@ -174,7 +178,9 @@ Yuzuko.test("postMessage transfers buffers, ports, and canvases", async () => {
   new Uint8Array(growable).set([1, 2, 3, 4]);
   const slice = new Uint8Array(growable, 1, 2);
   const described = nextMessage(worker);
-  worker.postMessage({ kind: "buffer", buffer: growable, view: slice }, [growable]);
+  worker.postMessage({ kind: "buffer", buffer: growable, view: slice }, [
+    growable,
+  ]);
   // @ts-expect-error The worker replies with the moved buffer.
   const info: {
     kind: string;
@@ -206,17 +212,26 @@ Yuzuko.test("postMessage transfers buffers, ports, and canvases", async () => {
     [empty],
   );
   // @ts-expect-error The worker replies with the empty buffer.
-  const emptyInfo: { byteLength: number; detached: boolean; resizable: boolean } =
-    await emptyReply;
+  const emptyInfo: {
+    byteLength: number;
+    detached: boolean;
+    resizable: boolean;
+  } = await emptyReply;
   assert(empty.detached === true, "empty sender");
-  assert(emptyInfo.byteLength === 0 && emptyInfo.detached === false, "empty receiver");
+  assert(
+    emptyInfo.byteLength === 0 && emptyInfo.detached === false,
+    "empty receiver",
+  );
   assert(emptyInfo.resizable === false, "empty fixed");
 
   const returned = nextMessage(worker);
   worker.postMessage({ kind: "return-buffer" });
   const sentBack: unknown = await returned;
   assert(sentBack instanceof ArrayBuffer, "returned type");
-  assert(sentBack.resizable === true && sentBack.maxByteLength === 16, "returned size");
+  assert(
+    sentBack.resizable === true && sentBack.maxByteLength === 16,
+    "returned size",
+  );
   assert(sentBack.byteLength === 4, "returned length");
   assert(new Uint8Array(sentBack).join() === "1,2,3,4", "returned bytes");
 
@@ -297,7 +312,10 @@ Yuzuko.test("fonts, windows, and WebGPU stay on their thread", async () => {
   } = await fontPending;
   assert(font.same, "fonts");
   assert(font.status === "loaded", font.status);
-  assert(Math.abs(font.width - font.generic) > 1, `${font.width} vs ${font.generic}`);
+  assert(
+    Math.abs(font.width - font.generic) > 1,
+    `${font.width} vs ${font.generic}`,
+  );
   const main = new OffscreenCanvas(40, 20).getContext("2d");
   assert(main, "main 2d");
   main.font = "20px WorkerOnly";
@@ -353,7 +371,10 @@ Yuzuko.test("fonts, windows, and WebGPU stay on their thread", async () => {
 Yuzuko.test("WindowSurface transfers control, not itself, to a worker", async () => {
   assert(typeof requestAnimationFrame === "undefined", "no global rAF");
   const direct = new Yuzuko.Window({ width: 8, height: 8, title: "direct" });
-  assert(!(direct.surface instanceof OffscreenCanvas), "not an OffscreenCanvas");
+  assert(
+    !(direct.surface instanceof OffscreenCanvas),
+    "not an OffscreenCanvas",
+  );
   assert(direct.surface instanceof Yuzuko.WindowSurface, "surface");
   const context = direct.surface.getContext("2d");
   assert(context, "direct 2d");
@@ -385,7 +406,10 @@ Yuzuko.test("WindowSurface transfers control, not itself, to a worker", async ()
   const window = new Yuzuko.Window({ width: 8, height: 8, title: "transfer" });
   const offscreen = window.surface.transferControlToOffscreen();
   assert(offscreen instanceof OffscreenCanvas, "offscreen");
-  assert(!(offscreen instanceof Yuzuko.WindowSurface), "offscreen is not the surface");
+  assert(
+    !(offscreen instanceof Yuzuko.WindowSurface),
+    "offscreen is not the surface",
+  );
   let again = "";
   try {
     window.surface.getContext("2d");
@@ -446,7 +470,10 @@ Yuzuko.test("postMessage clones ImageData and transfers ImageBitmap", async () =
     height: number;
   } = await bitmapReply;
   assert(bitmapSummary.kind === "bitmap", bitmapSummary.kind);
-  assert(bitmapSummary.width === 1 && bitmapSummary.height === 1, "bitmap size");
+  assert(
+    bitmapSummary.width === 1 && bitmapSummary.height === 1,
+    "bitmap size",
+  );
 
   const kept = await createImageBitmap(
     new ImageData(new Uint8ClampedArray([1, 2, 3, 4]), 1, 1),
@@ -460,7 +487,9 @@ Yuzuko.test("postMessage clones ImageData and transfers ImageBitmap", async () =
   worker.terminate();
 });
 
-function workerMessages(worker: Worker): { next(): Promise<Record<string, unknown>> } {
+function workerMessages(
+  worker: Worker,
+): { next(): Promise<Record<string, unknown>> } {
   const queue: Record<string, unknown>[] = [];
   let wait: ((value: Record<string, unknown>) => void) | null = null;
   worker.addEventListener("message", (event: Event) => {
@@ -500,7 +529,10 @@ function assertMessage(event: Record<string, unknown>, label: string) {
   assert(event["instantiated"] === true, `${label} instance`);
   assert(event["type"] === "message", `${label} type`);
   assert(event["trusted"] === true, `${label} trust`);
-  assert(event["bubbles"] === false && event["cancelable"] === false, `${label} flags`);
+  assert(
+    event["bubbles"] === false && event["cancelable"] === false,
+    `${label} flags`,
+  );
   assert(event["messageEvent"] === true, `${label} event`);
 }
 
@@ -508,7 +540,9 @@ function transferName(run: () => void): string {
   try {
     run();
   } catch (error) {
-    return error instanceof DOMException ? `${error.name}: ${error.message}` : "";
+    return error instanceof DOMException
+      ? `${error.name}: ${error.message}`
+      : "";
   }
   return "";
 }
@@ -518,7 +552,10 @@ Yuzuko.test("a module posted across agents is delivered", async () => {
   const copied = structuredClone(module);
   assert(copied instanceof WebAssembly.Module, "structuredClone");
   assert(copied !== module, "structuredClone identity");
-  assert(new WebAssembly.Instance(copied) instanceof WebAssembly.Instance, "copy instance");
+  assert(
+    new WebAssembly.Instance(copied) instanceof WebAssembly.Instance,
+    "copy instance",
+  );
 
   const local = new MessageChannel();
   const localResult = new Promise<unknown>((resolve) => {
@@ -547,7 +584,10 @@ Yuzuko.test("a module posted across agents is delivered", async () => {
     }) === "DataCloneError: The value cannot be transferred",
     "clone transfer",
   );
-  assert(new WebAssembly.Instance(module) instanceof WebAssembly.Instance, "source remains");
+  assert(
+    new WebAssembly.Instance(module) instanceof WebAssembly.Instance,
+    "source remains",
+  );
 
   const worker = new Worker(script("message_error.js"));
   const incoming = workerMessages(worker);
@@ -564,7 +604,10 @@ Yuzuko.test("a module posted across agents is delivered", async () => {
   };
   worker.postMessage(module);
   const globalMessage = await incoming.next();
-  assert(globalMessage["kind"] === "global-module", String(globalMessage["kind"]));
+  assert(
+    globalMessage["kind"] === "global-module",
+    String(globalMessage["kind"]),
+  );
   assert(globalMessage["data"] instanceof WebAssembly.Module, "worker data");
   assert(globalMessage["data"] !== module, "worker identity");
   assertMessage(globalMessage, "worker global");
@@ -588,7 +631,10 @@ Yuzuko.test("a module posted across agents is delivered", async () => {
   worker.postMessage({ kind: "echo-module" });
   const echoedModule = await echoed;
   assert(echoedModule !== module, "owner identity");
-  assert(new WebAssembly.Instance(echoedModule) instanceof WebAssembly.Instance, "owner instance");
+  assert(
+    new WebAssembly.Instance(echoedModule) instanceof WebAssembly.Instance,
+    "owner instance",
+  );
   assert(parentError === false, "owner error");
 
   worker.onmessageerror = () => {};
@@ -600,13 +646,21 @@ Yuzuko.test("a module posted across agents is delivered", async () => {
   worker.postMessage({ kind: "same-ref", a: module, b: module, c: again });
   const same = await incoming.next();
   assert(same["kind"] === "same-ref", String(same["kind"]));
-  assert(same["modules"] === true && same["ab"] === true && same["ac"] === true, "same ref");
+  assert(
+    same["modules"] === true && same["ab"] === true && same["ac"] === true,
+    "same ref",
+  );
   assert(same["instantiated"] === true, "same ref instance");
 
   const channel = new MessageChannel();
-  worker.postMessage({ kind: "hold-port", port: channel.port1 }, [channel.port1]);
+  worker.postMessage({ kind: "hold-port", port: channel.port1 }, [
+    channel.port1,
+  ]);
   const holding = await incoming.next();
-  assert(holding["kind"] === "holding" && holding["handler"] === true, "holding");
+  assert(
+    holding["kind"] === "holding" && holding["handler"] === true,
+    "holding",
+  );
   channel.port2.postMessage(module);
   worker.postMessage({ kind: "release-port" });
   const before = await incoming.next();
@@ -623,11 +677,15 @@ Yuzuko.test("a module posted across agents is delivered", async () => {
   worker.postMessage(queued.port1, [queued.port1]);
   const queuedBefore = await incoming.next();
   assert(
-    queuedBefore["kind"] === "queued-before-start" && queuedBefore["seen"] === false,
+    queuedBefore["kind"] === "queued-before-start"
+      && queuedBefore["seen"] === false,
     "queued quiet",
   );
   const queuedMessage = await incoming.next();
-  assert(queuedMessage["kind"] === "queued-message", String(queuedMessage["kind"]));
+  assert(
+    queuedMessage["kind"] === "queued-message",
+    String(queuedMessage["kind"]),
+  );
   assertMessage(queuedMessage, "queued");
 
   worker.postMessage({ kind: "stream-module" });
@@ -637,7 +695,10 @@ Yuzuko.test("a module posted across agents is delivered", async () => {
   assert(stream instanceof ReadableStream, "stream");
   const reader = stream.getReader();
   const first = await reader.read();
-  assert(first.done === false && first.value instanceof WebAssembly.Module, "stream module");
+  assert(
+    first.done === false && first.value instanceof WebAssembly.Module,
+    "stream module",
+  );
   assert((await reader.read()).done === true, "stream end");
 
   const outbound = new ReadableStream({
@@ -649,7 +710,10 @@ Yuzuko.test("a module posted across agents is delivered", async () => {
   worker.postMessage({ kind: "read-stream", stream: outbound }, [outbound]);
   const read = await incoming.next();
   assert(read["kind"] === "read-stream", String(read["kind"]));
-  assert(read["module"] === true && read["done"] === true, String(read["value"]));
+  assert(
+    read["module"] === true && read["done"] === true,
+    String(read["value"]),
+  );
 
   parentMessageError = false;
   worker.onmessageerror = () => {
@@ -698,7 +762,7 @@ Yuzuko.test("worker URLs, decoding, and parse errors", async () => {
   assert(emptyKind === "Event", emptyKind);
   empty.terminate();
 
-  const decoded = new Worker('data:text/javascript,postMessage("%FF")');
+  const decoded = new Worker("data:text/javascript,postMessage(\"%FF\")");
   const character = await nextMessage(decoded);
   assert(character === "\uFFFD", JSON.stringify(character));
   decoded.terminate();
@@ -760,8 +824,9 @@ Yuzuko.test("worker URLs, decoding, and parse errors", async () => {
   );
   const nestedFile = await new Promise<string>((resolve, reject) => {
     nested.onerror = (event: Event) => {
-      const filename =
-        "filename" in event ? String((event as ErrorEvent).filename) : "";
+      const filename = "filename" in event
+        ? String((event as ErrorEvent).filename)
+        : "";
       resolve(filename);
     };
     setTimeout(() => reject(new Error("nested import timed out")), 5000);
@@ -774,8 +839,9 @@ Yuzuko.test("worker URLs, decoding, and parse errors", async () => {
   );
   const lateMessage = await new Promise<string>((resolve, reject) => {
     late.onerror = (event: Event) => {
-      const message =
-        "message" in event ? String((event as ErrorEvent).message) : "";
+      const message = "message" in event
+        ? String((event as ErrorEvent).message)
+        : "";
       resolve(message);
     };
     setTimeout(() => reject(new Error("timeout error timed out")), 5000);
@@ -784,18 +850,23 @@ Yuzuko.test("worker URLs, decoding, and parse errors", async () => {
   late.terminate();
 
   const inner = "data:text/javascript,function(";
-  const middle = `data:text/javascript,${encodeURIComponent(
-    `importScripts(${JSON.stringify(inner)})`,
-  )}`;
+  const middle = `data:text/javascript,${
+    encodeURIComponent(
+      `importScripts(${JSON.stringify(inner)})`,
+    )
+  }`;
   const chain = new Worker(
-    `data:text/javascript,${encodeURIComponent(
-      `importScripts(${JSON.stringify(middle)})`,
-    )}`,
+    `data:text/javascript,${
+      encodeURIComponent(
+        `importScripts(${JSON.stringify(middle)})`,
+      )
+    }`,
   );
   const chainFile = await new Promise<string>((resolve, reject) => {
     chain.onerror = (event: Event) => {
-      const filename =
-        "filename" in event ? String((event as ErrorEvent).filename) : "";
+      const filename = "filename" in event
+        ? String((event as ErrorEvent).filename)
+        : "";
       resolve(filename);
     };
     setTimeout(() => reject(new Error("nested chain timed out")), 5000);

@@ -45,7 +45,10 @@ Yuzuko.test("deferred modules stay unevaluated until observation", () => {
   assert(events.includes("default"), "default import evaluated at load");
   assert(defer === 5, "default binding");
   assert(count("default") === 1, "default once");
-  assert(events.includes("tla"), "top-level await dependency evaluated at load");
+  assert(
+    events.includes("tla"),
+    "top-level await dependency evaluated at load",
+  );
   assert(!events.includes("value"), "value deferred");
   assert(!events.includes("then"), "then export deferred");
   assert(!events.includes("marker"), "marker deferred");
@@ -64,7 +67,10 @@ Yuzuko.test("deferred modules stay unevaluated until observation", () => {
 
   assert(valueNs.value === 1, "value");
   assert(count("value") === 1, "value once");
-  assert(valueView[Symbol.toStringTag] === "Deferred Module", "tag after evaluation");
+  assert(
+    valueView[Symbol.toStringTag] === "Deferred Module",
+    "tag after evaluation",
+  );
   assert(
     Object.prototype.toString.call(valueNs) === "[object Deferred Module]",
     "toString after evaluation",

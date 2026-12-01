@@ -22,7 +22,7 @@ function decode(bytes: Uint8Array): string {
 }
 
 const RECORD_TYPE =
-  'The record type must be "A", "AAAA", "CNAME", "NS", "PTR", "MX", "TXT", "SRV", "SOA", "CAA", or "NAPTR".';
+  "The record type must be \"A\", \"AAAA\", \"CNAME\", \"NS\", \"PTR\", \"MX\", \"TXT\", \"SRV\", \"SOA\", \"CAA\", or \"NAPTR\".";
 
 function sleepCommand(): { command: string; args: string[] } {
   if (Yuzuko.build.os === "windows") {
@@ -104,7 +104,8 @@ Yuzuko.test("SIGHUP is caught on Unix and rejected on Windows", async () => {
 
 Yuzuko.test("SIGKILL and an unknown name cannot be caught", () => {
   // @ts-expect-error The listener only accepts a catchable signal name.
-  const add: (signal: string, listener: () => void) => void = Yuzuko.addSignalListener;
+  const add: (signal: string, listener: () => void) => void =
+    Yuzuko.addSignalListener;
   const kill = throws(() => add("SIGKILL", () => {}));
   assert(kill instanceof TypeError, `kill type ${text(kill)}`);
   assert(text(kill) === "The signal cannot be caught.", text(kill));
@@ -134,7 +135,10 @@ Yuzuko.test("clearEnv starts from an empty environment", async () => {
     for (const line of lines) {
       const split = line.indexOf("=");
       assert(split > 0, `env ${JSON.stringify(stdout)}`);
-      assert(allowed.has(line.slice(0, split)), `env ${JSON.stringify(stdout)}`);
+      assert(
+        allowed.has(line.slice(0, split)),
+        `env ${JSON.stringify(stdout)}`,
+      );
     }
     return;
   }
@@ -143,9 +147,10 @@ Yuzuko.test("clearEnv starts from an empty environment", async () => {
 
 Yuzuko.test("clearEnv, ids, and an aborted signal are rejected before spawn", () => {
   // @ts-expect-error Callers pass rejected spawn options.
-  const spawn: (command: string, options?: unknown) => Yuzuko.Child = Yuzuko.spawn;
+  const spawn: (command: string, options?: unknown) => Yuzuko.Child =
+    Yuzuko.spawn;
   const clear = throws(() =>
-    spawn("yuzuko-not-a-program", { clearEnv: "yes" }),
+    spawn("yuzuko-not-a-program", { clearEnv: "yes" })
   );
   assert(clear instanceof TypeError, `clearEnv type ${text(clear)}`);
   assert(text(clear) === "clearEnv must be a boolean.", text(clear));
@@ -157,14 +162,14 @@ Yuzuko.test("clearEnv, ids, and an aborted signal are rejected before spawn", ()
   );
   const fraction = throws(() => spawn("yuzuko-not-a-program", { uid: 1.5 }));
   assert(
-    text(fraction) ===
-      "The user id must be an integer from 0 through 4294967295.",
+    text(fraction)
+      === "The user id must be an integer from 0 through 4294967295.",
     text(fraction),
   );
   const gid = throws(() => spawn("yuzuko-not-a-program", { gid: -1 }));
   assert(
-    text(gid) ===
-      "The group id must be an integer from 0 through 4294967295.",
+    text(gid)
+      === "The group id must be an integer from 0 through 4294967295.",
     text(gid),
   );
 
@@ -183,7 +188,7 @@ Yuzuko.test("clearEnv, ids, and an aborted signal are rejected before spawn", ()
   const controller = new AbortController();
   controller.abort();
   const aborted = throws(() =>
-    spawn("yuzuko-not-a-program", { signal: controller.signal }),
+    spawn("yuzuko-not-a-program", { signal: controller.signal })
   );
   assert(aborted instanceof DOMException, `abort type ${text(aborted)}`);
   assert(aborted.name === "AbortError", `abort name ${aborted.name}`);
@@ -263,7 +268,7 @@ Yuzuko.test("respond sends caller headers and rejects content-length", async () 
     assert(await client.write(requestBytes) === requestBytes.length, "write");
     const request = await pending;
     const rejected = throws(() =>
-      request.respond("no", 200, { "content-length": "1" }),
+      request.respond("no", 200, { "content-length": "1" })
     );
     assert(rejected instanceof TypeError, `header type ${text(rejected)}`);
     assert(text(rejected) === "The header cannot be set.", text(rejected));
@@ -348,7 +353,7 @@ Yuzuko.test("reusePort shares a UDP port on Unix", () => {
         hostname: "127.0.0.1",
         port: 0,
         reusePort: true,
-      }),
+      })
     );
     assert(
       denied instanceof Yuzuko.errors.NotSupported,

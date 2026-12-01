@@ -276,7 +276,9 @@ Yuzuko.test("accessible properties and offsets round-trip", () => {
     assert(node.name === null, "name cleared");
 
     node.checked = true;
-    let checked: string | boolean | null = read<string | boolean | null>(node.checked);
+    let checked: string | boolean | null = read<string | boolean | null>(
+      node.checked,
+    );
     assert(checked === "true", "checked true");
     node.checked = false;
     checked = read<string | boolean | null>(node.checked);
@@ -347,7 +349,9 @@ Yuzuko.test("accessible properties and offsets round-trip", () => {
     assert(node.focusable === true, "focusable");
 
     node.offsetLeft = 30;
-    let offsetLeft: string | number | null = read<string | number | null>(node.offsetLeft);
+    let offsetLeft: string | number | null = read<string | number | null>(
+      node.offsetLeft,
+    );
     assert(offsetLeft === "30px", "numeric offset");
     node.offsetLeft = "30px";
     assert(node.offsetLeft === "30px", "px offset");
@@ -462,7 +466,9 @@ Yuzuko.test("closing a window keeps the root until it is collected", () => {
 
 function abandonAccessibleWindow(): void {
   const window = new Yuzuko.Window({ width: 40, height: 30, title: "drop" });
-  window.surface.attachAccessibleRoot().appendChild(new Yuzuko.AccessibleNode());
+  window.surface.attachAccessibleRoot().appendChild(
+    new Yuzuko.AccessibleNode(),
+  );
   window.close();
 }
 

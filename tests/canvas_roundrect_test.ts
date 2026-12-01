@@ -4,7 +4,11 @@ function assert(condition: unknown, message: string): asserts condition {
   }
 }
 
-function alpha(ctx: OffscreenCanvasRenderingContext2D, x: number, y: number): number {
+function alpha(
+  ctx: OffscreenCanvasRenderingContext2D,
+  x: number,
+  y: number,
+): number {
   return ctx.getImageData(x, y, 1, 1).data[3]!;
 }
 
@@ -28,7 +32,10 @@ function clear(
   assert(value <= 20, `${label} at ${x},${y} alpha ${value}`);
 }
 
-function paint(radii: unknown, omitted: boolean): OffscreenCanvasRenderingContext2D {
+function paint(
+  radii: unknown,
+  omitted: boolean,
+): OffscreenCanvasRenderingContext2D {
   const ctx = new OffscreenCanvas(40, 40).getContext("2d")!;
   ctx.beginPath();
   if (omitted) {
@@ -45,7 +52,11 @@ function bytes(radii: unknown): Uint8ClampedArray {
   return paint(radii, false).getImageData(0, 0, 40, 40).data;
 }
 
-function same(left: ArrayLike<number>, right: ArrayLike<number>, label: string): void {
+function same(
+  left: ArrayLike<number>,
+  right: ArrayLike<number>,
+  label: string,
+): void {
   for (let i = 0; i < left.length; i++) {
     if (left[i] !== right[i]) {
       throw new Error(`${label} differs at ${i}: ${left[i]} vs ${right[i]}`);
@@ -53,7 +64,11 @@ function same(left: ArrayLike<number>, right: ArrayLike<number>, label: string):
   }
 }
 
-function differs(left: ArrayLike<number>, right: ArrayLike<number>, label: string): void {
+function differs(
+  left: ArrayLike<number>,
+  right: ArrayLike<number>,
+  label: string,
+): void {
   for (let i = 0; i < left.length; i++) {
     if (left[i] !== right[i]) {
       return;
@@ -86,7 +101,7 @@ function corners(
 
 function throws(
   fn: () => void,
-  type: new (...args: never[]) => Error,
+  type: new(...args: never[]) => Error,
   message?: string,
 ): void {
   try {
