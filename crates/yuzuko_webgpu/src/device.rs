@@ -1592,6 +1592,9 @@ fn accepted_features(
   }
   let mut names = Vec::new();
   for name in feature_sequence(scope, value)? {
+    if names.iter().any(|existing| existing == &name) {
+      continue;
+    }
     // wgpu has no bit for this name. It is present when the shared device
     // meets the WebGPU core defaults.
     if name == "core-features-and-limits" {
@@ -1603,12 +1606,34 @@ fn accepted_features(
       names.push(name);
       continue;
     }
+    // wgpu names the formats `texture-format-16-bit-norm`. The WebGPU name
+    // also enables `rg11b10ufloat-renderable`.
+    if name == "texture-formats-tier1" {
+      if !enabled.contains(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM)
+        || !enabled.contains(wgpu::Features::RG11B10UFLOAT_RENDERABLE)
+      {
+        return Err(OpError::type_(
+          "Required features are not enabled on the shared device",
+        ));
+      }
+      names.push(name);
+      if !names
+        .iter()
+        .any(|existing| existing == "rg11b10ufloat-renderable")
+      {
+        names.push("rg11b10ufloat-renderable".to_string());
+      }
+      continue;
+    }
     let feature = name
       .parse::<wgpu::Features>()
       .map_err(|_| OpError::type_("The feature name is invalid"))?;
     // `external-texture` parses as a native wgpu feature. It is not a
-    // WebGPU feature name, so a script cannot require it.
-    if !wgpu::Features::all_webgpu_mask().contains(feature) {
+    // WebGPU feature name, so a script cannot require it. `immediates` is a
+    // WebGPU name that this runtime does not enable.
+    if !wgpu::Features::all_webgpu_mask().contains(feature)
+      || feature == wgpu::Features::IMMEDIATES
+    {
       return Err(OpError::type_("The feature name is invalid"));
     }
     if !enabled.contains(feature) {
@@ -2089,7 +2114,9 @@ fn features_object<'s>(
   core_limits: bool,
 ) -> v8::Local<'s, v8::Object> {
   let set = v8::Set::new(scope);
-  let web = features & wgpu::Features::all_webgpu_mask();
+  let mut web = features & wgpu::Features::all_webgpu_mask();
+  // Non-zero `immediateSize` is rejected, so the feature is not listed.
+  web.remove(wgpu::Features::IMMEDIATES);
   for feature in web.iter() {
     let Some(name) = feature.as_str() else {
       continue;
@@ -2097,6 +2124,12 @@ fn features_object<'s>(
     let Some(text) = v8::String::new(scope, name) else {
       continue;
     };
+    set.add(scope, text.into());
+  }
+  if features.contains(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM)
+    && features.contains(wgpu::Features::RG11B10UFLOAT_RENDERABLE)
+    && let Some(text) = v8::String::new(scope, "texture-formats-tier1")
+  {
     set.add(scope, text.into());
   }
   if core_limits

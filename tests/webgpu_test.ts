@@ -211,6 +211,106 @@ Yuzuko.test("requestDevice accepts every advertised feature and limit", async ()
   for (const feature of requiredFeatures) {
     assert(device.features.has(feature), feature);
   }
+  if (device.features.has("texture-formats-tier1")) {
+    assert(
+      device.features.has("rg11b10ufloat-renderable"),
+      "tier1 enables rg11b10ufloat-renderable",
+    );
+    device.pushErrorScope("validation");
+    const norm = device.createTexture({
+      size: [1, 1, 1],
+      format: "r16unorm",
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+    assert(await device.popErrorScope() === null, "r16unorm");
+    norm.destroy();
+    device.pushErrorScope("validation");
+    const stored = device.createTexture({
+      size: [1, 1, 1],
+      format: "r8uint",
+      usage: GPUTextureUsage.STORAGE_BINDING,
+    });
+    assert(await device.popErrorScope() === null, "r8uint storage");
+    stored.destroy();
+    device.pushErrorScope("validation");
+    const multisampled = device.createTexture({
+      size: [1, 1, 1],
+      format: "r8snorm",
+      sampleCount: 4,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+    assert(await device.popErrorScope() === null, "r8snorm multisample");
+    multisampled.destroy();
+    device.pushErrorScope("validation");
+    device.createTexture({
+      size: [1, 1, 1],
+      format: "r16unorm",
+      sampleCount: 4,
+      usage:
+        GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.STORAGE_BINDING,
+    });
+    assert(
+      (await device.popErrorScope()) instanceof GPUValidationError,
+      "multisample storage",
+    );
+    device.pushErrorScope("validation");
+    device.createBindGroupLayout({
+      entries: [
+        {
+          binding: 0,
+          visibility: GPUShaderStage.COMPUTE,
+          storageTexture: { format: "r8uint", access: "write-only" },
+        },
+      ],
+    });
+    assert(await device.popErrorScope() === null, "r8uint write-only layout");
+    device.pushErrorScope("validation");
+    device.createBindGroupLayout({
+      entries: [
+        {
+          binding: 0,
+          visibility: GPUShaderStage.COMPUTE,
+          storageTexture: { format: "r8uint", access: "read-write" },
+        },
+      ],
+    });
+    assert(
+      (await device.popErrorScope()) instanceof GPUValidationError,
+      "r8uint read-write layout",
+    );
+    device.pushErrorScope("validation");
+    const module = device.createShaderModule({
+      code: `
+        @group(0) @binding(0) var tex: texture_storage_2d<r8uint, write>;
+        @compute @workgroup_size(1) fn main() { _ = tex; }
+      `,
+    });
+    device.createComputePipeline({ layout: "auto", compute: { module } });
+    assert(await device.popErrorScope() === null, "r8uint write pipeline");
+  }
+  if (device.features.has("texture-compression-bc")) {
+    device.pushErrorScope("validation");
+    const compressed = device.createTexture({
+      size: [4, 4, 1],
+      format: "bc1-rgba-unorm",
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    });
+    assert(await device.popErrorScope() === null, "bc1-rgba-unorm");
+    compressed.destroy();
+  }
+  if (!device.features.has("texture-compression-etc2")) {
+    device.pushErrorScope("validation");
+    const etc = device.createTexture({
+      size: [4, 4, 1],
+      format: "etc2-rgb8unorm",
+      usage: GPUTextureUsage.TEXTURE_BINDING,
+    });
+    assert(
+      (await device.popErrorScope()) instanceof GPUValidationError,
+      "etc2 without the feature",
+    );
+    etc.destroy();
+  }
   device.destroy();
 });
 
@@ -1027,7 +1127,7 @@ Yuzuko.test(
       unsupported = errorName(error) === "NotSupportedError";
     }
     assert(
-      !device.features.has("dual-source-blending") && unsupported,
+      device.features.has("dual-source-blending") !== unsupported,
       "dual source blending",
     );
     let invalidAccess = false;
@@ -2287,7 +2387,11 @@ Yuzuko.test("published WebGPU members match the created objects", async () => {
     usage: GPUTextureUsage.TEXTURE_BINDING,
   });
   const compressedError = await device.popErrorScope();
-  assert(compressedError instanceof GPUValidationError, "bc");
+  if (device.features.has("texture-compression-bc")) {
+    assert(compressedError === null, "bc");
+  } else {
+    assert(compressedError instanceof GPUValidationError, "bc");
+  }
   assert(compressed.format === "bc1-rgba-unorm", "bc format");
 
   const canvas = new OffscreenCanvas(4, 4);
@@ -2476,6 +2580,18 @@ Yuzuko.test("WebGPU adapter, queue, and pipeline options", async () => {
     const compatDevice = await compat.requestDevice();
     assert(!compatDevice.features.has("core-features-and-limits"), "compat device core feature");
     assert(!compatDevice.features.has("timestamp-query"), "compat device timestamp");
+    if (compat.features.has("texture-formats-tier1")) {
+      const tier1 = await compat.requestDevice({
+        requiredFeatures: ["texture-formats-tier1"],
+      });
+      assert(tier1.features.has("texture-formats-tier1"), "requested tier1");
+      assert(
+        tier1.features.has("rg11b10ufloat-renderable"),
+        "tier1 enables rg11b10ufloat-renderable",
+      );
+      assert(!tier1.features.has("timestamp-query"), "tier1 does not add timestamp");
+      tier1.destroy();
+    }
     const capped = (name: keyof GPUSupportedLimits, compatDefault: number) => {
       assert(
         compatDevice.limits[name] === Math.min(compatDefault, adapter.limits[name]),

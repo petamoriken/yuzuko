@@ -127,7 +127,8 @@ pub(crate) fn device_limits(adapter: &wgpu::Adapter) -> wgpu::Limits {
 /// `timestamp-query`, plus writes inside encoders and passes, when the
 /// adapter has each capability. The inside-encoder and inside-pass bits are
 /// wgpu features. They are not WebGPU feature names. A failed device request
-/// retries with this set, so a rejected optional feature cannot drop them.
+/// keeps this set and adds the other optional features one at a time, so a
+/// rejected feature cannot drop timestamps.
 fn timestamp_feature(adapter: &wgpu::Adapter) -> wgpu::Features {
   const WANTED: [wgpu::Features; 3] = [
     wgpu::Features::TIMESTAMP_QUERY,
@@ -145,22 +146,37 @@ fn timestamp_feature(adapter: &wgpu::Adapter) -> wgpu::Features {
 }
 
 /// Optional features the process device requests when the adapter has them.
-/// A failed request retries with the timestamp set alone, then with none,
-/// so a rejected feature cannot drop timestamps.
+///
+/// Every WebGPU feature bit the adapter exposes is included, except
+/// `immediates`: non-zero `immediateSize` is rejected and the feature is not
+/// advertised. `texture-formats-tier1` is wgpu's 16-bit normalized formats.
+/// That WebGPU feature also enables `rg11b10ufloat-renderable`, so the 16-bit
+/// formats are requested only when both are available.
 fn optional_features(adapter: &wgpu::Adapter) -> wgpu::Features {
-  const REST: [wgpu::Features; 3] = [
-    wgpu::Features::DEPTH_CLIP_CONTROL,
-    wgpu::Features::DEPTH32FLOAT_STENCIL8,
-    wgpu::Features::EXTERNAL_TEXTURE,
-  ];
   let available = adapter.features();
   let mut features = timestamp_feature(adapter);
-  for feature in REST {
-    if available.contains(feature) {
-      features |= feature;
-    }
+  features |= available & wgpu::Features::all_webgpu_mask();
+  features.remove(wgpu::Features::IMMEDIATES);
+  if available.contains(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM)
+    && features.contains(wgpu::Features::RG11B10UFLOAT_RENDERABLE)
+  {
+    features |= wgpu::Features::TEXTURE_FORMAT_16BIT_NORM;
   }
   features
+}
+
+/// Sliced 3D compression depends on the matching base feature. 16-bit
+/// normalized formats are requested after `rg11b10ufloat-renderable`.
+fn feature_rank(feature: wgpu::Features) -> u8 {
+  if feature == wgpu::Features::TEXTURE_COMPRESSION_BC_SLICED_3D
+    || feature == wgpu::Features::TEXTURE_COMPRESSION_ASTC_SLICED_3D
+  {
+    2
+  } else if feature == wgpu::Features::TEXTURE_FORMAT_16BIT_NORM {
+    1
+  } else {
+    0
+  }
 }
 
 fn request_with(
@@ -182,21 +198,40 @@ pub(crate) fn request_device(
   adapter: &wgpu::Adapter,
 ) -> Result<(wgpu::Device, wgpu::Queue), String> {
   let wanted = optional_features(adapter);
+  if let Ok(parts) = request_with(adapter, wanted) {
+    return Ok(parts);
+  }
   let timestamp = timestamp_feature(adapter);
-  let attempts = [wanted, timestamp, wgpu::Features::empty()];
   let mut last = String::from("The GPU device could not be created");
+  let mut enabled = None;
   let mut previous = None;
-  for features in attempts {
-    if previous == Some(features) {
+  for seed in [timestamp, wgpu::Features::empty()] {
+    if previous == Some(seed) {
       continue;
     }
-    previous = Some(features);
-    match request_with(adapter, features) {
-      Ok(parts) => return Ok(parts),
+    previous = Some(seed);
+    match request_with(adapter, seed) {
+      Ok(parts) => {
+        drop(parts);
+        enabled = Some(seed);
+        break;
+      }
       Err(error) => last = error,
     }
   }
-  Err(last)
+  let Some(mut enabled) = enabled else {
+    return Err(last);
+  };
+  let mut extras: Vec<wgpu::Features> = (wanted - enabled).iter().collect();
+  extras.sort_by_key(|feature| feature_rank(*feature));
+  for feature in extras {
+    let trial = enabled | feature;
+    if let Ok(parts) = request_with(adapter, trial) {
+      drop(parts);
+      enabled = trial;
+    }
+  }
+  request_with(adapter, enabled)
 }
 
 /// What the canvas stores, before the surface capabilities are consulted.

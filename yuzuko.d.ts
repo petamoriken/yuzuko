@@ -12551,8 +12551,9 @@ declare function createImageBitmap(
  * contexts.
  *
  * One process device is shared with Canvas 2D. `requestAdapter` resolves `null`
- * when `YUZUKO_SKIP_GPU=1`. `timestamp-query`, `depth-clip-control`, and
- * `depth32float-stencil8` are enabled when the adapter supports them.
+ * when `YUZUKO_SKIP_GPU=1`. Every WebGPU feature the adapter supports is
+ * enabled, except `immediates`. 16-bit normalized formats are advertised as
+ * `texture-formats-tier1` when `rg11b10ufloat-renderable` is also enabled.
  *
  * @throws {@link TypeError} Illegal constructor. Use {@link Navigator.gpu}.
  *
@@ -12791,8 +12792,19 @@ interface GPUDevice extends EventTarget {
    * format that cannot be multisampled, a 1D usage that includes
    * `RENDER_ATTACHMENT`, a non-2D usage that includes `TRANSIENT_ATTACHMENT`,
    * a dimension the format cannot use, or a format whose feature is not
-   * enabled records a validation error. A texture whose estimated size is
-   * above 2 GiB records an out-of-memory error and returns that stand-in.
+   * enabled records a validation error. With `texture-formats-tier1`,
+   * the 16-bit normalized formats, `r8snorm`, `rg8snorm`, `rgba8snorm`, and
+   * `rg11b10ufloat` accept `RENDER_ATTACHMENT`, `TRANSIENT_ATTACHMENT`,
+   * multisampling, and blending. `r8unorm`, `r8snorm`, `r8uint`, `r8sint`,
+   * `rg8unorm`, `rg8snorm`, `rg8uint`, `rg8sint`, `r16uint`, `r16sint`,
+   * `r16float`, `rg16uint`, `rg16sint`, `rg16float`, `rgb10a2uint`,
+   * `rgb10a2unorm`, and `rg11b10ufloat` accept read-only and write-only
+   * storage. The allocation keeps only the usages and sample count wgpu's
+   * WebGPU table allows, so a render pass that attaches a stripped usage
+   * records a validation error. A bind group layout or pipeline whose
+   * read-only or write-only storage format is outside that table is recorded
+   * as `r32uint`. A texture whose estimated size is above 2 GiB records an
+   * out-of-memory error and returns that stand-in.
    * `depth32float-stencil8` throws
    * `NotSupportedError` when that feature is not enabled.
    *
