@@ -136,9 +136,11 @@ cargo run -p yuzuko -- run examples/hello.ts
 cargo run -p yuzuko -- test tests/pass_test.ts
 cargo test -p yuzuko --test wpt
 cargo test -p yuzuko --test cts
+npm run fmt
+npm run fmt:check
 ```
 
-`cargo build -p yuzuko` is the full runtime. `cargo build -p yuzuko --no-default-features` is the JavaScript runtime alone. `yuzuko package` copies the executable that invoked it and does not rebuild it. Cargo features are listed under Build features in [docs/spec.md](docs/spec.md#build-features).
+`npm run fmt` formats TypeScript, JavaScript, and declaration files with dprint. `npm run fmt:check` is the check CI runs. `cargo build -p yuzuko` is the full runtime. `cargo build -p yuzuko --no-default-features` is the JavaScript runtime alone. `yuzuko package` copies the executable that invoked it and does not rebuild it. Cargo features are listed under Build features in [docs/spec.md](docs/spec.md#build-features).
 
 The test suite runs on macOS arm64, Windows 11 x86_64, and Ubuntu 20.04 x86_64 under WSL2. Windows builds link the C runtime statically, which `.cargo/config.toml` sets for `x86_64-pc-windows-msvc`. A Linux build needs the GTK 3, xdo, udev, AppIndicator, and ALSA development packages:
 

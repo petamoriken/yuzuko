@@ -1,0 +1,33 @@
+{
+  "$schema": "https://dprint.dev/schemas/v0.json",
+  "lineWidth": 80,
+  "indentWidth": 2,
+  "useTabs": false,
+  "newLineKind": "lf",
+  "typescript": {
+    "semicolons": "prefer",
+    "quoteStyle": "alwaysDouble",
+    "trailingCommas": "onlyMultiLine",
+    "useBraces": "whenNotSingleLine",
+    "arrowFunction.useParentheses": "force",
+    // Import order is observable: deferred imports, side effects, and the
+    // module map depend on source order.
+    "module.sortImportDeclarations": "maintain",
+    "module.sortExportDeclarations": "maintain",
+    "importDeclaration.sortNamedImports": "maintain",
+    "exportDeclaration.sortNamedExports": "maintain"
+  },
+  "excludes": [
+    "**/node_modules",
+    "**/target",
+    "tests/wpt/suite",
+    "tests/webgpu/suite",
+    // Intentionally unparsable. The runtime tests expect a syntax error.
+    "tests/source/bad.ts",
+    "tests/defer/syntax_default.ts",
+    "tests/defer/syntax_named.ts"
+  ],
+  "plugins": [
+    "./node_modules/@dprint/typescript/plugin.wasm"
+  ]
+}

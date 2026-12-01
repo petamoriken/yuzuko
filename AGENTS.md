@@ -102,3 +102,4 @@ A behavior change includes its test in the same change.
 - Do not copy WPT cases into the repository.
 - Pixel comparisons for Canvas 2D use the vello CPU renderer. GPU present is a smoke test. Canvas 2D must fall back to the CPU when the GPU fails.
 - Pin a new divergence with a test and add it to `docs/deviations.md`.
+- `npm run fmt` formats TypeScript, JavaScript, and declaration files with dprint. The Format job runs `npm run fmt:check`. Do not sort imports. `tests/wpt/suite`, `tests/webgpu/suite`, and the syntax-error fixtures stay excluded.

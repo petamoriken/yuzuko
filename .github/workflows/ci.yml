@@ -384,9 +384,24 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Install Node
+        if: matrix.task == 'fmt'
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          package-manager-cache: false
+
+      - name: Install npm packages
+        if: matrix.task == 'fmt'
+        run: npm ci
+
       - name: Format
         if: matrix.task == 'fmt'
         run: cargo fmt --all -- --check
+
+      - name: Format TypeScript
+        if: matrix.task == 'fmt'
+        run: npm run fmt:check
 
       - name: CLI package
         if: matrix.task == 'fmt'
