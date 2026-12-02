@@ -28,7 +28,16 @@ fn main() -> ExitCode {
   yuzuko_webgpu::register();
   #[cfg(feature = "audio")]
   yuzuko_audio::register();
+  #[cfg(feature = "otel")]
+  yuzuko_otel::register();
   yuzuko::install_auto_update();
+  #[cfg(feature = "otel")]
+  if let Err(error) = yuzuko_otel::start() {
+    eprintln!("{error}");
+    return ExitCode::from(1);
+  }
+  #[cfg(feature = "otel")]
+  let _telemetry_shutdown = yuzuko_otel::shutdown_guard();
   let args = std::env::args().skip(1).collect::<Vec<_>>();
   // A packaged executable always runs its entry. It does not dispatch
   // `run`, `test`, `package`, or `repl`. macOS Launch Services may insert

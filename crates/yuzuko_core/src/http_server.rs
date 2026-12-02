@@ -11,7 +11,7 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener as StdListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use yuzuko_macros::op;
 
@@ -76,6 +76,8 @@ struct RequestShared {
   closed: AtomicBool,
   sent: AtomicBool,
   responding: AtomicBool,
+  /// Server span token. Taken once by `respond` or by `Drop`.
+  ticket: Mutex<Option<u64>>,
 }
 
 #[derive(Debug)]
@@ -84,12 +86,20 @@ struct RequestParts {
   method: String,
   url: String,
   body: Vec<u8>,
+  version: String,
+  traceparent: Option<String>,
+  tracestate: Option<String>,
+  received: Instant,
+  server: SocketAddr,
 }
 
 struct Head {
   method: String,
   url: String,
   content_length: usize,
+  version: String,
+  traceparent: Option<String>,
+  tracestate: Option<String>,
 }
 
 impl ServerShared {
@@ -309,13 +319,18 @@ fn accept_request_within(
     }
   };
   configure(&stream).map_err(|error| io_fail(error, Fail::Accept))?;
-  let deadline = std::time::Instant::now() + wait;
+  let deadline = Instant::now() + wait;
   let parsed = read_request(&mut stream, &shared.closed, deadline)?;
   Ok(RequestParts {
     stream,
     method: parsed.method,
     url: parsed.url,
     body: parsed.body,
+    version: parsed.version,
+    traceparent: parsed.traceparent,
+    tracestate: parsed.tracestate,
+    received: Instant::now(),
+    server: shared.bound,
   })
 }
 
@@ -323,12 +338,15 @@ struct Incoming {
   method: String,
   url: String,
   body: Vec<u8>,
+  version: String,
+  traceparent: Option<String>,
+  tracestate: Option<String>,
 }
 
 fn read_request(
   stream: &mut TcpStream,
   closed: &AtomicBool,
-  deadline: std::time::Instant,
+  deadline: Instant,
 ) -> Result<Incoming, Fail> {
   let mut buf = Vec::new();
   let mut head: Option<(Head, usize)> = None;
@@ -347,6 +365,9 @@ fn read_request(
           method: owned.method,
           url: owned.url,
           body: buf[start..start + length].to_vec(),
+          version: owned.version,
+          traceparent: owned.traceparent,
+          tracestate: owned.tracestate,
         });
       }
     }
@@ -368,7 +389,7 @@ fn read_some(
   stream: &mut TcpStream,
   buf: &mut Vec<u8>,
   closed: &AtomicBool,
-  deadline: std::time::Instant,
+  deadline: Instant,
 ) -> Result<usize, Fail> {
   let mut tmp = [0u8; 8192];
   loop {
@@ -386,7 +407,7 @@ fn read_some(
         if closed.load(Ordering::Acquire) {
           return Err(Fail::Closed);
         }
-        if std::time::Instant::now() >= deadline {
+        if Instant::now() >= deadline {
           return Err(Fail::Request);
         }
         if error.kind() == ErrorKind::WouldBlock {
@@ -426,7 +447,14 @@ fn parse_head(buf: &[u8]) -> Result<Option<(Head, usize)>, Fail> {
   {
     return Err(Fail::Request);
   }
+  let version = match request.version {
+    Some(0) => "1.0",
+    Some(1) => "1.1",
+    _ => return Err(Fail::Request),
+  };
   let mut content_length: Option<usize> = None;
+  let mut traceparent = None;
+  let mut tracestate = None;
   for header in request.headers.iter() {
     let value = std::str::from_utf8(header.value)
       .map_err(|_| Fail::Request)?
@@ -441,12 +469,23 @@ fn parse_head(buf: &[u8]) -> Result<Option<(Head, usize)>, Fail> {
       && !is_identity(value)
     {
       return Err(Fail::Request);
+    } else if traceparent.is_none()
+      && header.name.eq_ignore_ascii_case("traceparent")
+    {
+      traceparent = Some(value.to_string());
+    } else if tracestate.is_none()
+      && header.name.eq_ignore_ascii_case("tracestate")
+    {
+      tracestate = Some(value.to_string());
     }
   }
   let head = Head {
     method: method.to_string(),
     url: target.to_string(),
     content_length: content_length.unwrap_or(0),
+    version: version.to_string(),
+    traceparent,
+    tracestate,
   };
   Ok(Some((head, start)))
 }
@@ -824,6 +863,14 @@ unsafe impl v8::cppgc::GarbageCollected for Request {
 
 impl Drop for Request {
   fn drop(&mut self) {
+    if let Some(token) = take_ticket(&self.shared) {
+      crate::telemetry::end_server(crate::telemetry::ServerEnd {
+        token: crate::telemetry::SpanToken(token),
+        status: None,
+        response_len: 0,
+        error: Some(String::from("dropped")),
+      });
+    }
     let _ = self.shared.mark_closed();
   }
 }
@@ -926,14 +973,26 @@ impl Request {
     {
       return rejected(scope, BUSY_RESPOND);
     }
+    let response_len = bytes.len();
     let shared = Arc::clone(&self.shared);
     let settled =
       settle_respond(scope, shared, status, content_type, extra, bytes);
     if settled.is_err() {
       self.shared.responding.store(false, Ordering::Release);
+    } else if let Some(token) = take_ticket(&self.shared) {
+      crate::telemetry::end_server(crate::telemetry::ServerEnd {
+        token: crate::telemetry::SpanToken(token),
+        status: Some(status),
+        response_len,
+        error: None,
+      });
     }
     settled
   }
+}
+
+fn take_ticket(shared: &RequestShared) -> Option<u64> {
+  lock(&shared.ticket).take()
 }
 
 enum Finish {
@@ -1074,6 +1133,21 @@ fn request_value<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   parts: RequestParts,
 ) -> Result<v8::Local<'s, v8::Value>, Fail> {
+  let parent = crate::telemetry::read_context(scope);
+  let span = crate::telemetry::begin_server(crate::telemetry::ServerCall {
+    method: parts.method.clone(),
+    target: parts.url.clone(),
+    version: parts.version,
+    body_len: parts.body.len(),
+    received: parts.received,
+    server: parts.server,
+    traceparent: parts.traceparent,
+    tracestate: parts.tracestate,
+    parent,
+  });
+  if let Some(span) = &span {
+    crate::telemetry::publish_context(scope, &span.context);
+  }
   let shared = Arc::new(RequestShared {
     stream: Mutex::new(Some(parts.stream)),
     method: parts.method,
@@ -1082,6 +1156,7 @@ fn request_value<'s>(
     closed: AtomicBool::new(false),
     sent: AtomicBool::new(false),
     responding: AtomicBool::new(false),
+    ticket: Mutex::new(span.map(|span| span.token.0)),
   });
   track(Live::Request(Arc::downgrade(&shared)));
   // Safety: `Request::install` cached this realm's `HttpRequest` template.
@@ -1208,6 +1283,18 @@ mod tests {
         .unwrap();
     assert_eq!((head.method.as_str(), head.url.as_str()), ("POST", "/a?b"));
     assert_eq!((head.content_length, start), (2, 41));
+    assert_eq!(head.version, "1.1");
+    let (legacy, _) = parse_head(
+      b"GET / HTTP/1.0\r\ntraceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01\r\ntracestate: congo=t61rcWkgMzE\r\n\r\n",
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(legacy.version, "1.0");
+    assert_eq!(
+      legacy.traceparent.as_deref(),
+      Some("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
+    );
+    assert_eq!(legacy.tracestate.as_deref(), Some("congo=t61rcWkgMzE"));
     assert!(parse_head(b"GET / HTTP/1.1\r\nHost: a").unwrap().is_none());
     for bad in [
       &b"GET / HTTP/2.0\r\n\r\n"[..],
@@ -1274,6 +1361,7 @@ mod tests {
       closed: AtomicBool::new(false),
       sent: AtomicBool::new(false),
       responding: AtomicBool::new(false),
+      ticket: std::sync::Mutex::new(None),
     });
     super::track(super::Live::Request(std::sync::Arc::downgrade(&shared)));
     shared

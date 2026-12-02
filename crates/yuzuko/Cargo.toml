@@ -28,6 +28,7 @@ default = [
   "webgpu",
   "audio",
   "codec",
+  "otel",
 ]
 fetch = ["yuzuko_dom/fetch", "yuzuko_winter/fetch"]
 fs = ["yuzuko_core/fs"]
@@ -45,6 +46,7 @@ canvas = ["dep:yuzuko_canvas", "image"]
 webgpu = ["dep:yuzuko_webgpu", "image"]
 audio = ["dep:yuzuko_audio"]
 codec = ["dep:yuzuko_codec", "image"]
+otel = ["dep:yuzuko_otel"]
 
 [dependencies]
 base64 = "0.23"
@@ -62,6 +64,7 @@ yuzuko_codec = { workspace = true, optional = true }
 yuzuko_core.workspace = true
 yuzuko_dom.workspace = true
 yuzuko_image = { workspace = true, optional = true }
+yuzuko_otel = { workspace = true, optional = true }
 yuzuko_webgpu = { workspace = true, optional = true }
 yuzuko_window = { workspace = true, optional = true }
 yuzuko_winter.workspace = true
@@ -181,6 +184,10 @@ required-features = ["window"]
 [[test]]
 name = "menu"
 required-features = ["window"]
+
+[[test]]
+name = "otel"
+required-features = ["otel", "fetch", "http"]
 
 [[test]]
 name = "navigator"

@@ -144,12 +144,27 @@ fn report_error(
   args: v8::FunctionCallbackArguments,
   mut _ret: v8::ReturnValue,
 ) {
+  let value = if args.length() == 0 {
+    v8::undefined(scope).into()
+  } else {
+    args.get(0)
+  };
   let text = if args.length() == 0 {
     "undefined".to_string()
   } else {
-    rust_string(scope, args.get(0))
+    rust_string(scope, value)
   };
-  eprintln!("reported error: {text}");
+  let line = format!("reported error: {text}");
+  let fields = crate::telemetry::exception_fields(scope, value);
+  let context = crate::telemetry::read_context(scope);
+  crate::telemetry::emit_log(
+    crate::telemetry::LogSeverity::Error,
+    &line,
+    context.as_ref(),
+    &fields,
+    crate::telemetry::LogSource::Runtime,
+  );
+  eprintln!("{line}");
 }
 
 fn install_performance(

@@ -1496,6 +1496,60 @@ fn resolve_url(input: &str) -> Result<url::Url, Reject> {
     .map_err(|_| Reject::Type("The URL is invalid".to_string()))
 }
 
+fn traced_http<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  mut request: HttpInit,
+) -> v8::Local<'s, v8::Value> {
+  let parent = yuzuko_core::telemetry::read_context(scope);
+  let span =
+    yuzuko_core::telemetry::begin_client(yuzuko_core::telemetry::ClientCall {
+      method: request.method.clone(),
+      url: request.url.clone(),
+      parent,
+    });
+  if let Some(span) = &span
+    && !span.traceparent.is_empty()
+  {
+    let drop_state = !span.tracestate.is_empty();
+    request.headers.retain(|(name, _)| {
+      let lower = name.to_ascii_lowercase();
+      lower != "traceparent" && !(drop_state && lower == "tracestate")
+    });
+    request
+      .headers
+      .push(("traceparent".to_string(), span.traceparent.clone()));
+    if drop_state {
+      request
+        .headers
+        .push(("tracestate".to_string(), span.tracestate.clone()));
+    }
+  }
+  let token = span.as_ref().map(|span| span.token);
+  let cancel = Arc::clone(&request.cancel);
+  let abort_id = request.abort_id;
+  promise_http(scope, abort_id, Arc::clone(&cancel), move || {
+    let result = crate::http::perform(
+      request.method,
+      request.url,
+      request.headers,
+      request.body,
+      request.redirect,
+      cancel,
+    );
+    if let Some(token) = token {
+      match &result {
+        Ok(response) => yuzuko_core::telemetry::end_client(
+          token,
+          Some(response.status),
+          response.status >= 400,
+        ),
+        Err(_) => yuzuko_core::telemetry::end_client(token, None, true),
+      }
+    }
+    result
+  })
+}
+
 fn spawn_http<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   url: url::Url,
@@ -1521,18 +1575,7 @@ fn spawn_http<'s>(
       }),
     );
   }
-  let cancel = Arc::clone(&request.cancel);
-  let abort_id = request.abort_id;
-  promise_http(scope, abort_id, Arc::clone(&cancel), move || {
-    crate::http::perform(
-      request.method,
-      request.url,
-      request.headers,
-      request.body,
-      request.redirect,
-      cancel,
-    )
-  })
+  traced_http(scope, request)
 }
 
 struct HttpInit {
@@ -2356,18 +2399,7 @@ fn spawn_prepared_http<'s>(
   if request.cancel.load(Ordering::Relaxed) {
     return rejected(scope, request.abort_reason.unwrap_or_else(default_abort));
   }
-  let cancel = Arc::clone(&request.cancel);
-  let abort_id = request.abort_id;
-  promise_http(scope, abort_id, Arc::clone(&cancel), move || {
-    crate::http::perform(
-      request.method,
-      request.url,
-      request.headers,
-      request.body,
-      request.redirect,
-      cancel,
-    )
-  })
+  traced_http(scope, request)
 }
 
 fn rejected<'s>(

@@ -228,6 +228,17 @@ jobs:
             throw 'web-platform.test is missing from the hosts file'
           }
 
+      - name: Install Node
+        if: matrix.suite == 'test'
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          package-manager-cache: false
+
+      - name: Install npm packages
+        if: matrix.suite == 'test'
+        run: npm ci
+
       - name: Test
         if: matrix.suite == 'test'
         shell: bash

@@ -9099,6 +9099,7 @@ dependencies = [
  "yuzuko_core",
  "yuzuko_dom",
  "yuzuko_image",
+ "yuzuko_otel",
  "yuzuko_webgpu",
  "yuzuko_window",
  "yuzuko_winter",
@@ -9241,6 +9242,19 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "yuzuko_otel"
+version = "0.3.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "rustls",
+ "serde_json",
+ "url",
+ "v8",
+ "webpki-roots",
+ "yuzuko_core",
 ]
 
 [[package]]

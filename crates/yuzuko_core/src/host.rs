@@ -82,6 +82,12 @@ pub struct Timer {
   ///
   /// Host timers stay `None`, so a hot reload does not drop them.
   pub owner: Option<String>,
+  /// Continuation captured when a user timer or animation frame was scheduled.
+  ///
+  /// `None` for host timers, which must not change the continuation. `Some`
+  /// is stored even when the value is `undefined`, so a timer scheduled
+  /// outside a span does not observe a span that is active when it fires.
+  pub continuation: Option<v8::Global<v8::Value>>,
 }
 
 /// Which global this isolate is hosting.

@@ -22,6 +22,7 @@ These names follow the Cargo feature:
 - `EventSource` is present with `fetch`, including in a dedicated worker.
 - `WebSocket` and `WebSocketStream` are present with `socket`, including in a dedicated worker. `WebSocket` accepts `targetAddressSpace` of `loopback`, `local`, or `public`.
 - `VideoDecoder`, `EncodedVideoChunk`, `VideoFrame`, `AudioDecoder`, `EncodedAudioChunk`, and `AudioData` are present with `codec`.
+- With `otel`, while `OTEL_YUZUKO` enables export, the realm registers the OpenTelemetry JavaScript globals. Without that variable they are not set. There is no `Yuzuko.telemetry`. An `AudioWorklet` processor realm does not receive the globals. The exporter does not check the net permission.
 
 The full matrix is Build features in `docs/spec.md`. A name from a feature that was not enabled is absent on the main realm and in a dedicated worker.
 
@@ -63,6 +64,7 @@ crates/yuzuko_canvas/
 crates/yuzuko_webgpu/
 crates/yuzuko_audio/
 crates/yuzuko_codec/
+crates/yuzuko_otel/       OpenTelemetry pipeline and OTLP export
 crates/yuzuko_macros/     #[op] host bindings
 examples/
 package.json              npm workspace for tools/types
@@ -74,7 +76,7 @@ tests/webgpu/expectations/
 tests/fixtures/images/
 ```
 
-Feature crates depend on `yuzuko_core`. `yuzuko_core` does not depend on winit or wgpu. The binary calls each crate's `install`. The runtime crates are `yuzuko`, `yuzuko_core`, `yuzuko_dom`, `yuzuko_winter`, `yuzuko_window`, `yuzuko_image`, `yuzuko_canvas`, `yuzuko_webgpu`, `yuzuko_audio`, and `yuzuko_codec`. `yuzuko_macros` is the binding macro and is not a runtime crate.
+Feature crates depend on `yuzuko_core`. `yuzuko_core` does not depend on winit or wgpu. The binary calls each crate's `install`. The runtime crates are `yuzuko`, `yuzuko_core`, `yuzuko_dom`, `yuzuko_winter`, `yuzuko_window`, `yuzuko_image`, `yuzuko_canvas`, `yuzuko_webgpu`, `yuzuko_audio`, `yuzuko_codec`, and `yuzuko_otel`. `yuzuko_macros` is the binding macro and is not a runtime crate.
 
 Identifiers, comments, commit messages, JavaScript exception messages, and docs are English.
 

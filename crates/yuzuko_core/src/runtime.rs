@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard, Once, OnceLock};
 use crate::host::{self, RealmKind, RegisteredTest};
 use crate::loader::modules::{self, dynamic_import, instantiate_and_evaluate};
 use crate::platform::{HostPlatform, TaskQueue};
+use crate::telemetry::LogSeverity;
 
 static V8_INIT: Once = Once::new();
 static QUEUE: OnceLock<Arc<TaskQueue>> = OnceLock::new();
@@ -1018,7 +1019,11 @@ pub(crate) fn run_worker_isolate(
     v8::scope!(let scope, &mut isolate);
     let context = v8::Context::new(scope, Default::default());
     let scope = &mut v8::ContextScope::new(scope, context);
+    let _lease = crate::telemetry::ScopeLease::enter(scope);
     install_realm(scope, false);
+    if let Some(parent) = &script.parent {
+      crate::telemetry::publish_context(scope, parent);
+    }
     let result: Result<(), RuntimeError> = (|| {
       if exiting() || !crate::worker::agent_alive(id) {
         return Ok(());
@@ -1112,6 +1117,7 @@ pub(crate) fn run_worker_isolate(
     // `close()` leaves the agent alive through the script so the owner can
     // receive its last `postMessage`. Mark it dead once that script returns.
     crate::worker::mark_dead(id);
+    crate::telemetry::flush_scope(scope);
     teardown_realm();
   }
   crate::platform::unbind_isolate(token);
@@ -1449,6 +1455,15 @@ fn rejected(
   let text = modules::exception_stack(scope, reason).unwrap_or_else(|| {
     crate::js::rust_string_or(scope, reason, "promise rejected")
   });
+  let fields = crate::telemetry::exception_fields(scope, reason);
+  let context = crate::telemetry::read_context(scope);
+  crate::telemetry::emit_log(
+    LogSeverity::Error,
+    &text,
+    context.as_ref(),
+    &fields,
+    crate::telemetry::LogSource::Runtime,
+  );
   Err(RuntimeError::message(text))
 }
 
@@ -1982,10 +1997,17 @@ fn report_unhandled() -> Result<(), RuntimeError> {
   if reasons.is_empty() {
     return Ok(());
   }
-  Err(RuntimeError::message(format!(
-    "unhandled rejection: {}",
-    reasons.join("\n")
-  )))
+  let message = format!("unhandled rejection: {}", reasons.join("\n"));
+  let context =
+    crate::telemetry::with_scope(crate::telemetry::read_context).flatten();
+  crate::telemetry::emit_log(
+    LogSeverity::Error,
+    &message,
+    context.as_ref(),
+    &[],
+    crate::telemetry::LogSource::Runtime,
+  );
+  Err(RuntimeError::message(message))
 }
 
 #[cfg(feature = "signal")]
@@ -2031,9 +2053,11 @@ pub(crate) fn with_runtime<T>(
     v8::scope!(let scope, &mut isolate);
     let context = v8::Context::new(scope, Default::default());
     let scope = &mut v8::ContextScope::new(scope, context);
+    let _lease = crate::telemetry::ScopeLease::enter(scope);
     install_realm(scope, test_mode);
     prepare(scope);
     let result = body(scope);
+    crate::telemetry::flush_scope(scope);
     teardown_realm();
     result
   };
@@ -2475,9 +2499,9 @@ fn install_console(scope: &mut v8::PinScope<'_, '_>) {
   let _ = console.set_prototype(scope, prototype.into());
   crate::js::set_function(scope, console, "log", console_log);
   crate::js::set_function(scope, console, "info", console_log);
-  crate::js::set_function(scope, console, "debug", console_log);
+  crate::js::set_function(scope, console, "debug", console_debug);
   crate::js::set_function(scope, console, "warn", console_warn);
-  crate::js::set_function(scope, console, "error", console_warn);
+  crate::js::set_function(scope, console, "error", console_error);
   crate::js::set_function(scope, console, "trace", console_trace);
   crate::js::set_function(scope, console, "assert", console_assert);
   crate::js::set_function(scope, console, "time", console_time);
@@ -2524,7 +2548,15 @@ fn console_log(
   args: v8::FunctionCallbackArguments,
   mut _return: v8::ReturnValue,
 ) {
-  let _ = console_emit(scope, &args, 0, false);
+  let _ = console_emit(scope, &args, 0, false, LogSeverity::Info);
+}
+
+fn console_debug(
+  scope: &mut v8::PinScope,
+  args: v8::FunctionCallbackArguments,
+  mut _return: v8::ReturnValue,
+) {
+  let _ = console_emit(scope, &args, 0, false, LogSeverity::Debug);
 }
 
 fn console_warn(
@@ -2532,7 +2564,15 @@ fn console_warn(
   args: v8::FunctionCallbackArguments,
   mut _return: v8::ReturnValue,
 ) {
-  let _ = console_emit(scope, &args, 0, true);
+  let _ = console_emit(scope, &args, 0, true, LogSeverity::Warn);
+}
+
+fn console_error(
+  scope: &mut v8::PinScope,
+  args: v8::FunctionCallbackArguments,
+  mut _return: v8::ReturnValue,
+) {
+  let _ = console_emit(scope, &args, 0, true, LogSeverity::Error);
 }
 
 fn console_trace(
@@ -2569,7 +2609,7 @@ fn console_trace(
       ));
     }
   }
-  emit(&line, true);
+  emit(scope, &line, true, LogSeverity::Error);
 }
 
 fn console_assert(
@@ -2593,7 +2633,7 @@ fn console_assert(
   } else {
     format!("Assertion failed: {detail}")
   };
-  emit(&line, true);
+  emit(scope, &line, true, LogSeverity::Error);
 }
 
 fn console_label(
@@ -2636,13 +2676,23 @@ fn console_time_stamp(
 ) {
   let now = crate::performance_now_ms();
   if args.length() == 0 || args.get(0).is_undefined() {
-    emit(&format!("timeStamp @ {now:.3} ms"), false);
+    emit(
+      scope,
+      &format!("timeStamp @ {now:.3} ms"),
+      false,
+      LogSeverity::Info,
+    );
     return;
   }
   let Ok(label) = stringify_thrown(scope, args.get(0)) else {
     return;
   };
-  emit(&format!("timeStamp: {label} @ {now:.3} ms"), false);
+  emit(
+    scope,
+    &format!("timeStamp: {label} @ {now:.3} ms"),
+    false,
+    LogSeverity::Info,
+  );
 }
 
 fn console_time(
@@ -2664,7 +2714,12 @@ fn console_time(
     false
   });
   if duplicate {
-    emit(&format!("Timer '{label}' already exists"), true);
+    emit(
+      scope,
+      &format!("Timer '{label}' already exists"),
+      true,
+      LogSeverity::Warn,
+    );
   }
 }
 
@@ -2678,7 +2733,12 @@ fn console_time_log(
   };
   let started = CONSOLE.with(|slot| slot.borrow().times.get(&label).copied());
   let Some(started) = started else {
-    emit(&format!("Timer '{label}' does not exist"), true);
+    emit(
+      scope,
+      &format!("Timer '{label}' does not exist"),
+      true,
+      LogSeverity::Warn,
+    );
     return;
   };
   let elapsed = crate::performance_now_ms() - started;
@@ -2690,7 +2750,7 @@ fn console_time_log(
     line.push(' ');
     line.push_str(&extra);
   }
-  emit(&line, false);
+  emit(scope, &line, false, LogSeverity::Info);
 }
 
 fn console_time_end(
@@ -2703,11 +2763,21 @@ fn console_time_end(
   };
   let started = CONSOLE.with(|slot| slot.borrow_mut().times.remove(&label));
   let Some(started) = started else {
-    emit(&format!("Timer '{label}' does not exist"), true);
+    emit(
+      scope,
+      &format!("Timer '{label}' does not exist"),
+      true,
+      LogSeverity::Warn,
+    );
     return;
   };
   let elapsed = crate::performance_now_ms() - started;
-  emit(&format!("{label}: {elapsed:.3} ms"), false);
+  emit(
+    scope,
+    &format!("{label}: {elapsed:.3} ms"),
+    false,
+    LogSeverity::Info,
+  );
 }
 
 fn console_count(
@@ -2724,7 +2794,12 @@ fn console_count(
     *count += 1;
     *count
   });
-  emit(&format!("{label}: {count}"), false);
+  emit(
+    scope,
+    &format!("{label}: {count}"),
+    false,
+    LogSeverity::Info,
+  );
 }
 
 fn console_count_reset(
@@ -2746,7 +2821,12 @@ fn console_count_reset(
     }
   });
   if missing {
-    emit(&format!("Count for '{label}' does not exist"), true);
+    emit(
+      scope,
+      &format!("Count for '{label}' does not exist"),
+      true,
+      LogSeverity::Warn,
+    );
   }
 }
 
@@ -2763,7 +2843,7 @@ fn console_group(
     };
     label
   };
-  emit(&label, false);
+  emit(scope, &label, false, LogSeverity::Info);
   CONSOLE.with(|slot| {
     let mut state = slot.borrow_mut();
     state.depth = state.depth.saturating_add(1);
@@ -2781,7 +2861,22 @@ fn console_group_end(
   });
 }
 
-fn emit(line: &str, stderr: bool) {
+fn emit(
+  scope: &mut v8::PinScope,
+  line: &str,
+  stderr: bool,
+  severity: LogSeverity,
+) {
+  emit_with(scope, line, stderr, severity, &[]);
+}
+
+fn emit_with(
+  scope: &mut v8::PinScope,
+  line: &str,
+  stderr: bool,
+  severity: LogSeverity,
+  fields: &[crate::telemetry::LogField],
+) {
   let depth = CONSOLE.with(|slot| slot.borrow().depth);
   let line = if depth == 0 {
     line.to_string()
@@ -2793,6 +2888,17 @@ fn emit(line: &str, stderr: bool) {
       .collect::<Vec<_>>()
       .join("\n")
   };
+  let context = crate::telemetry::read_context(scope);
+  crate::telemetry::emit_log(
+    severity,
+    &line,
+    context.as_ref(),
+    fields,
+    crate::telemetry::LogSource::Console,
+  );
+  if crate::telemetry::suppress_stdio() {
+    return;
+  }
   let capture = host::with(|state| state.capture_log);
   if capture && !stderr {
     host::with_mut(|state| state.logs.push(line.to_string()));
@@ -2816,9 +2922,15 @@ fn console_emit(
   args: &v8::FunctionCallbackArguments,
   start: i32,
   stderr: bool,
+  severity: LogSeverity,
 ) -> Result<(), ()> {
+  let fields = if start == 0 && args.length() == 1 {
+    crate::telemetry::exception_fields(scope, args.get(0))
+  } else {
+    Vec::new()
+  };
   let line = console_format(scope, args, start)?;
-  emit(&line, stderr);
+  emit_with(scope, &line, stderr, severity, &fields);
   Ok(())
 }
 

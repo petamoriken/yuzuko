@@ -180,6 +180,12 @@ Feature: `accessibility`. It enables `window`. The names are installed on the ma
 
 The programs in [`examples/`](../examples/) open a window and draw on its surface.
 
+## OpenTelemetry
+
+Feature: `otel`. It does not enable a window, `fetch`, or `http`.
+
+There is no `Yuzuko.telemetry`. Export starts when `OTEL_YUZUKO` is `true`, `1`, or `yes`. The default export is OTLP HTTP protobuf to `http://localhost:4318`. `OTEL_EXPORTER_OTLP_PROTOCOL=console` prints spans, logs, and metrics on stderr. `http:` and `https:` `fetch` calls and `Yuzuko.listenHttp` requests are traced when those features are also enabled. `console` lines are exported with the active span. While export is on, the realm registers the globals that an installed `@opentelemetry/api` and `@opentelemetry/api-logs` delegate to. While the metrics exporter is not `none`, the same flush records V8 heap, garbage-collection, and referenced-timer metrics. The exporter does not check the net permission. `YUZUKO_AUDIT_PERMISSIONS` records each permission check as a log or as a JSONL file. A rejected evaluation and an unhandled rejection that fails the process are exported as logs. There is no gRPC exporter and no cron instrumentation. A dedicated worker copies the parent's trace context at `new Worker()`.
+
 ## Out of scope
 
 A WebView, CEF, an HTML parser, CSS, a DOM tree, `document`, and `HTMLCanvasElement`. WebGL, WebGL2, WebRTC, and WebXR. Node compatibility, an npm client, `node:` builtins, CommonJS evaluation, and JSX. Permission prompts. `HTMLVideoElement`, a media presentation clock, and video or audio encoders. Shared workers, service workers, and worklets other than `AudioWorklet`. CSS `@font-face`.

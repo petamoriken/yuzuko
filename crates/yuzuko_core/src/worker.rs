@@ -31,6 +31,8 @@ pub struct WorkerScript {
   pub kind: ScriptKind,
   pub name: String,
   pub sandbox: Option<PathBuf>,
+  /// Trace context active at `new Worker()`. Published before the script runs.
+  pub parent: Option<crate::telemetry::TraceLink>,
 }
 
 pub enum Inbound {

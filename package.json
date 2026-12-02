@@ -11,6 +11,8 @@
   },
   "devDependencies": {
     "@dprint/typescript": "^0.101.0",
+    "@opentelemetry/api": "1.10.0",
+    "@opentelemetry/api-logs": "0.223.0",
     "dprint": "^0.65.0"
   }
 }

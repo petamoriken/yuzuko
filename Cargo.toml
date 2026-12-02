@@ -11,6 +11,7 @@ members = [
   "crates/yuzuko_webgpu",
   "crates/yuzuko_audio",
   "crates/yuzuko_codec",
+  "crates/yuzuko_otel",
 ]
 resolver = "3"
 
@@ -79,6 +80,7 @@ yuzuko_core = { path = "crates/yuzuko_core", default-features = false }
 yuzuko_dom = { path = "crates/yuzuko_dom", default-features = false }
 yuzuko_image = { path = "crates/yuzuko_image" }
 yuzuko_macros = { path = "crates/yuzuko_macros" }
+yuzuko_otel = { path = "crates/yuzuko_otel" }
 yuzuko_webgpu = { path = "crates/yuzuko_webgpu" }
 yuzuko_window = { path = "crates/yuzuko_window" }
 yuzuko_winter = { path = "crates/yuzuko_winter", default-features = false }
@@ -151,6 +153,8 @@ opt-level = 3
 [profile.release.package.yuzuko_audio]
 opt-level = 3
 [profile.release.package.yuzuko_codec]
+opt-level = 3
+[profile.release.package.yuzuko_otel]
 opt-level = 3
 [profile.release.package.v8]
 opt-level = 3

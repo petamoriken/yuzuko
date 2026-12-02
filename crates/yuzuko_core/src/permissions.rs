@@ -1276,7 +1276,10 @@ fn grant(kind: Kind, path: &Path) {
 }
 
 fn require(kind: Kind, detail: &Detail) -> Result<(), OpError> {
-  match interact(kind, detail, true)? {
+  let state = interact(kind, detail, true)?;
+  let value = display(detail).unwrap_or_default();
+  crate::audit::record(kind.name(), &value, state == State::Granted);
+  match state {
     State::Granted => Ok(()),
     State::Denied | State::Prompt => Err(denied(kind, detail)?),
   }

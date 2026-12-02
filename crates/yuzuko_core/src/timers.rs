@@ -22,19 +22,33 @@ pub fn count() -> usize {
   host::with(|state| state.timers.len())
 }
 
+/// Referenced `setTimeout` and `setInterval` timers. Host timers use a
+/// negative id and do not count, and neither does a timer passed to
+/// `unrefTimer`.
+pub fn referenced_timeouts() -> usize {
+  host::with(|state| {
+    state
+      .timers
+      .iter()
+      .filter(|timer| timer.id > 0 && !state.timer_unref.contains(&timer.id))
+      .count()
+  })
+}
+
 pub fn has_pending() -> bool {
   host::with(|state| {
     state
       .timers
       .iter()
-      .any(|timer| timer.id <= 0 || !state.timer_unref.contains(&timer.id))
+      .any(|timer| !state.timer_unref.contains(&timer.id))
   })
 }
 
 /// Marks a user timer referenced or unreferenced.
 ///
 /// A non-positive id, a missing id, and a value that does not convert with
-/// ToInt32 do nothing. Host timers use negative ids and stay referenced.
+/// ToInt32 do nothing. Host timers use negative ids and stay referenced
+/// unless [`unref_host_timer`] marks one.
 pub fn set_referenced(
   scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
@@ -113,6 +127,13 @@ fn take_due(allow: impl Fn(i32) -> bool) -> Option<Timer> {
 }
 
 pub fn fire(scope: &mut v8::PinScope, mut timer: Timer) {
+  let restore = timer.continuation.as_ref().map(|captured| {
+    let previous =
+      v8::Global::new(scope, scope.get_continuation_preserved_embedder_data());
+    let value = v8::Local::new(scope, captured);
+    scope.set_continuation_preserved_embedder_data(value);
+    previous
+  });
   host::with_mut(|state| {
     state.timer_nesting += 1;
     state.firing_timers.insert(timer.id);
@@ -177,6 +198,10 @@ pub fn fire(scope: &mut v8::PinScope, mut timer: Timer) {
         crate::realm::report_uncaught(tc, thrown);
       }
     }
+  }
+  if let Some(previous) = restore {
+    let value = v8::Local::new(scope, previous);
+    scope.set_continuation_preserved_embedder_data(value);
   }
   let nesting = host::with(|state| state.timer_nesting);
   host::with_mut(|state| {
@@ -271,6 +296,7 @@ fn next_number(current: i32, live: impl Fn(i32) -> bool) -> (i32, i32) {
 ///
 /// The returned id is negative. `clearTimeout` only cancels ids JavaScript
 /// received, which are positive. [`cancel_host`] drops this callback.
+/// [`unref_host_timer`] lets the timer leave [`has_pending`].
 pub fn schedule_host(
   delay: Duration,
   finish: impl FnOnce(&mut v8::PinScope) + 'static,
@@ -285,9 +311,20 @@ pub fn schedule_host(
       callback: TimerCallback::Host(Box::new(finish)),
       args: Vec::new(),
       owner: None,
+      continuation: None,
     });
     id
   })
+}
+
+/// Lets a host timer drop out of [`has_pending`].
+///
+/// The timer still runs while another timer, a worker, or a window keeps the
+/// process alive. [`set_referenced`] ignores a negative id.
+pub fn unref_host_timer(id: i32) {
+  host::with_mut(|state| {
+    state.timer_unref.insert(id);
+  });
 }
 
 /// Drops a callback scheduled with [`schedule_host`].
@@ -367,6 +404,7 @@ pub fn schedule_rejection_flush() {
       callback: TimerCallback::FlushRejections,
       args: Vec::new(),
       owner: None,
+      continuation: None,
     });
   });
 }
@@ -405,6 +443,15 @@ pub fn schedule_animation_callback(
   enqueue_function(scope, function, delay_ms, &[]);
 }
 
+fn capture_continuation(
+  scope: &mut v8::PinScope,
+) -> Option<v8::Global<v8::Value>> {
+  Some(v8::Global::new(
+    scope,
+    scope.get_continuation_preserved_embedder_data(),
+  ))
+}
+
 fn enqueue_function(
   scope: &mut v8::PinScope,
   function: v8::Local<v8::Function>,
@@ -417,6 +464,7 @@ fn enqueue_function(
     .map(|value| v8::Global::new(scope, value))
     .collect();
   let owner = crate::js::caller_module_url(scope);
+  let continuation = capture_continuation(scope);
   host::with_mut(|state| {
     let id = allocate_id(state, 1);
     let generation = state.timer_generation.get(&id).copied().unwrap_or(0);
@@ -428,6 +476,7 @@ fn enqueue_function(
       callback: TimerCallback::Function(v8::Global::new(scope, function)),
       args,
       owner,
+      continuation,
     });
   });
 }
@@ -453,6 +502,7 @@ fn schedule(
     .map(|index| v8::Global::new(scope, args.get(index)))
     .collect();
   let owner = crate::js::caller_module_url(scope);
+  let continuation = capture_continuation(scope);
   let id = host::with_mut(|state| {
     let id = allocate_id(state, 1);
     let generation = state.timer_generation.get(&id).copied().unwrap_or(0);
@@ -464,6 +514,7 @@ fn schedule(
       callback,
       args: extra,
       owner,
+      continuation,
     });
     id
   });

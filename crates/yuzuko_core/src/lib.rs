@@ -2,6 +2,7 @@
 
 extern crate self as yuzuko_core;
 
+mod audit;
 pub mod base64;
 #[cfg(feature = "child")]
 mod child;
@@ -52,6 +53,7 @@ mod socket_endpoint;
 mod socket_error;
 #[cfg(feature = "tcp")]
 mod tcp;
+pub mod telemetry;
 mod timers;
 #[cfg(feature = "tcp")]
 mod tls;
@@ -126,7 +128,8 @@ pub use runtime::{
   set_retain_host_loop, set_task_waker, status_of, wait_for_tasks,
 };
 pub use timers::{
-  cancel_host, schedule_animation_callback, schedule_callback, schedule_host,
+  cancel_host, referenced_timeouts, schedule_animation_callback,
+  schedule_callback, schedule_host, unref_host_timer,
 };
 pub use worker::{
   ImportScriptError, Inbound, LocationParts, ScriptKind, ScriptSite,

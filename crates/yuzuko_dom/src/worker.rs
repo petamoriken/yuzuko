@@ -773,6 +773,7 @@ impl Worker {
       v8::undefined(scope).into()
     };
     let (kind, name) = read_options(scope, options)?;
+    let parent = yuzuko_core::telemetry::read_context(scope);
     let first = args.get(0);
     let script = if let Some(url) = module_source_url(scope, first) {
       if kind == WorkerKind::Classic {
@@ -785,6 +786,7 @@ impl Worker {
         kind: ScriptKind::Module,
         name,
         sandbox: yuzuko_core::entry_dir(),
+        parent: parent.clone(),
       }
     } else if first.is_wasm_module_object() {
       return Err(OpError::type_(
@@ -802,6 +804,7 @@ impl Worker {
         },
         name,
         sandbox: yuzuko_core::entry_dir(),
+        parent,
       }
     };
     let id = spawn_worker(agent_id(), script).map_err(OpError::type_)?;
