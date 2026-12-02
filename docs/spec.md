@@ -1134,7 +1134,7 @@ The string or `Uint8Array` is created when the module evaluates. `import defer` 
 
 A string key other than `"then"` observes the namespace through `[[Get]]`, `[[GetOwnProperty]]`, `[[HasProperty]]`, `[[DefineOwnProperty]]`, and `[[Delete]]`. `[[OwnPropertyKeys]]` observes it for every key, so `Object.keys`, `Object.getOwnPropertySymbols`, `Object.isFrozen`, and `Object.isSealed` evaluate the module. Reading `"then"` or a symbol, including `Symbol.toStringTag`, leaves the module unevaluated. `ns[Symbol.toStringTag]` is `"Deferred Module"` before and after evaluation. `Object.prototype.toString` reports `[object Deferred Module]`.
 
-When the module does not export `then`, `ns.then` is `undefined`. When it does export `then`, that binding stays on the deferred namespace. Reading it before evaluation throws `ReferenceError` and leaves the module unevaluated. `"then" in ns` is true and leaves the module unevaluated. After another observation evaluates the module, the read returns the export.
+`ns.then` is `undefined`, including when the module exports `then`. The deferred namespace omits that name, so `"then" in ns` is false before and after evaluation, and reading it leaves the module unevaluated. After another observation evaluates the module, `ns.then` stays `undefined`.
 
 A deferred namespace and the ordinary namespace of the same module are different objects. Repeated `import defer` of one module share one deferred namespace. An ordinary import evaluates the module once, and the deferred namespace then reads that same module state.
 

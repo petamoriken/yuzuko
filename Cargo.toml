@@ -38,7 +38,7 @@ percent-encoding = "2.3"
 data-url = "0.3"
 wuff = { version = "0.2.10", default-features = false, features = ["brotli", "z"] }
 httparse = "1.10"
-v8 = "152"
+v8 = "158"
 libc = "0.2"
 png = "0.18"
 # vello_gpu 0.4.0 and vello_cpu 0.4.0 require wgpu 30. Bump these together.

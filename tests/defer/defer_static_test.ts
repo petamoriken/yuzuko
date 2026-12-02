@@ -77,15 +77,15 @@ Yuzuko.test("deferred modules stay unevaluated until observation", () => {
   );
 });
 
-Yuzuko.test("an exported then stays unevaluated until another key", () => {
-  const early = throws(() => hidden.then);
-  assert(early instanceof ReferenceError, String(early));
+Yuzuko.test("an exported then is omitted from the deferred namespace", () => {
+  assert(hidden.then === undefined, "omitted then");
   assert(!events.includes("then"), "get then did not evaluate");
-  assert("then" in hidden, "then is a binding");
+  assert(!("then" in hidden), "then is not a binding");
   assert(!events.includes("then"), "has then did not evaluate");
   assert(hidden.other === 2, "other");
   assert(count("then") === 1, "other evaluated once");
-  assert(hidden.then === 4, "then export");
+  assert(hidden.then === undefined, "then stays omitted");
+  assert(!("then" in hidden), "then stays absent");
   assert(count("then") === 1, "then read did not evaluate again");
 });
 
