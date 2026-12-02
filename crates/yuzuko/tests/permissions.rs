@@ -854,7 +854,17 @@ retry: 50\n\
 data: hi\n\
 \n",
           );
-          let _ = stream.shutdown(Shutdown::Both);
+          // Shut down the write side, then read until the client finishes.
+          // Shutdown::Both before that read discards the response on
+          // Windows, so EventSource never opens.
+          let _ = stream.shutdown(Shutdown::Write);
+          let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+          loop {
+            match stream.read(&mut buf) {
+              Ok(0) | Err(_) => break,
+              Ok(_) => {}
+            }
+          }
         }
         Err(error)
           if error.kind() == ErrorKind::WouldBlock
