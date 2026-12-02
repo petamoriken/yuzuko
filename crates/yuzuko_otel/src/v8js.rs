@@ -12,6 +12,11 @@ use crate::pipeline::DURATION_BOUNDS;
 
 const SAMPLE_LIMIT: usize = 256;
 const GC_BITS: [u32; 5] = [1, 2, 4, 8, 16];
+
+/// Bindgen stores `GCType` as `c_int` on Windows and `c_uint` elsewhere.
+fn gc_bits(kind: v8::GCType) -> u32 {
+  kind.0 as u32
+}
 const GC_NAMES: [&str; 5] = [
   "minor",
   "minor_mark_sweep",
@@ -201,12 +206,12 @@ unsafe extern "C" fn gc_prologue(
   _flags: v8::GCCallbackFlags,
   _data: *mut std::ffi::c_void,
 ) {
-  let bits = kind.0;
+  let bits = gc_bits(kind);
   GC_STARTS.with(|slot| {
     let mut starts = slot.get();
     let now = Instant::now();
     for (index, bit) in GC_BITS.iter().enumerate() {
-      if bits & bit != 0 {
+      if (bits & bit) != 0 {
         starts[index] = Some(now);
       }
     }
@@ -220,14 +225,14 @@ unsafe extern "C" fn gc_epilogue(
   _flags: v8::GCCallbackFlags,
   _data: *mut std::ffi::c_void,
 ) {
-  let bits = kind.0;
+  let bits = gc_bits(kind);
   let now = Instant::now();
   GC_STARTS.with(|slot| {
     let mut starts = slot.get();
     GC_SAMPLES.with(|samples| {
       let mut samples = samples.borrow_mut();
       for (index, bit) in GC_BITS.iter().enumerate() {
-        if bits & bit == 0 {
+        if (bits & bit) == 0 {
           continue;
         }
         let Some(started) = starts[index].take() else {
