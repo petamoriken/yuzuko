@@ -32,7 +32,7 @@ function hiding(constructor: Function, body: () => void): void {
   try {
     body();
   } finally {
-    delete constructor[Symbol.hasInstance];
+    Reflect.deleteProperty(constructor, Symbol.hasInstance);
   }
 }
 
@@ -46,7 +46,7 @@ function claiming(constructor: Function, body: () => void): void {
   try {
     body();
   } finally {
-    delete constructor[Symbol.hasInstance];
+    Reflect.deleteProperty(constructor, Symbol.hasInstance);
   }
 }
 
@@ -87,8 +87,10 @@ Yuzuko.test("a file URL is the host brand", () => {
     Object.defineProperty(copied, symbol, { value: true });
   }
   assert(
-    throws(() => Yuzuko.statSync(copied))
-      === "The path must be a string or a file URL.",
+    throws(() =>
+      // @ts-expect-error A symbol map is not a path.
+      Yuzuko.statSync(copied)
+    ) === "The path must be a string or a file URL.",
     "copied symbols",
   );
   const descriptor = Object.getOwnPropertyDescriptor(URL.prototype, "href");
@@ -105,8 +107,10 @@ Yuzuko.test("a file URL is the host brand", () => {
   }
   claiming(URL, () => {
     assert(
-      throws(() => Yuzuko.statSync({ href: import.meta.url }))
-        === "The path must be a string or a file URL.",
+      throws(() =>
+        // @ts-expect-error An own href is not a URL.
+        Yuzuko.statSync({ href: import.meta.url })
+      ) === "The path must be a string or a file URL.",
       "impostor",
     );
   });
@@ -134,8 +138,12 @@ Yuzuko.test("spawn accepts only a host AbortSignal", () => {
   );
   claiming(AbortSignal, () => {
     assert(
-      throws(() => Yuzuko.spawn("true", { signal: { aborted: true } }))
-        === "The signal must be an AbortSignal.",
+      throws(() =>
+        Yuzuko.spawn("true", {
+          // @ts-expect-error An own aborted flag is not an AbortSignal.
+          signal: { aborted: true },
+        })
+      ) === "The signal must be an AbortSignal.",
       "hasInstance",
     );
   });
@@ -187,7 +195,7 @@ function hidingAsync(
     },
   });
   return body().finally(() => {
-    delete constructor[Symbol.hasInstance];
+    Reflect.deleteProperty(constructor, Symbol.hasInstance);
   });
 }
 
@@ -203,8 +211,13 @@ Yuzuko.test("ImageDecoder accepts only a host ReadableStream", async () => {
   );
   claiming(ReadableStream, () => {
     assert(
-      throws(() => new ImageDecoder({ type: "image/png", data: {} }))
-        === "data is not a BufferSource or ReadableStream",
+      throws(() =>
+        new ImageDecoder({
+          type: "image/png",
+          // @ts-expect-error An empty object is not image data.
+          data: {},
+        })
+      ) === "data is not a BufferSource or ReadableStream",
       "hasInstance",
     );
   });
@@ -309,7 +322,10 @@ Yuzuko.test("autoUpdate accepts a host URL", async () => {
   claiming(URL, () => {
     assert(
       throws(() =>
-        Yuzuko.autoUpdate({ url: { href: "https://example.test/feed" } })
+        Yuzuko.autoUpdate({
+          // @ts-expect-error An own href is not a URL.
+          url: { href: "https://example.test/feed" },
+        })
       ) === "url must be an absolute http or https URL.",
       "impostor",
     );
