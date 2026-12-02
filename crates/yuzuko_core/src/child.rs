@@ -1987,7 +1987,42 @@ use crate::js::relocate_constructor as move_constructor;
 fn install_streams(scope: &mut v8::PinScope) {
   let source = v8::String::new(scope, STREAMS).expect("child streams");
   let script = v8::Script::compile(scope, source, None).expect("child streams");
-  script.run(scope).expect("child streams");
+  let value = script.run(scope).expect("child streams");
+  let function =
+    v8::Local::<v8::Function>::try_from(value).expect("child streams");
+  let require = stream_callback(scope, require_child);
+  let receiver = v8::undefined(scope);
+  if function
+    .call(scope, receiver.into(), &[require.into()])
+    .is_none()
+  {
+    panic!("child streams");
+  }
+}
+
+fn stream_callback<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  callback: impl v8::MapFnTo<v8::FunctionCallback>,
+) -> v8::Local<'s, v8::Function> {
+  v8::Function::builder(callback)
+    .length(1)
+    .constructor_behavior(v8::ConstructorBehavior::Throw)
+    .build(scope)
+    .expect("child streams")
+}
+
+/// The private stamped when `Child` is wrapped. A null prototype still matches.
+fn require_child(
+  scope: &mut v8::PinScope,
+  args: v8::FunctionCallbackArguments,
+  mut ret: v8::ReturnValue,
+) {
+  let value = args.get(0);
+  if !crate::brand::of::<Child>(scope, value) {
+    OpException::throw(OpError::type_("illegal invocation"), scope);
+    return;
+  }
+  ret.set(value);
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -1995,19 +2030,20 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// `stdin`, `stdout`, and `stderr` stay in JavaScript so this crate does not
-/// depend on the stream implementation. The script closes over `Child` and the
-/// intrinsics those getters call later. The brand check uses the captured
-/// `Object.prototype.isPrototypeOf`, so replacing those globals or
-/// `Symbol.hasInstance` does not change it. A pull reads at most 16384 bytes.
-const STREAMS: &str = r#"(function () {
+/// depend on the stream implementation. The script closes over the stream
+/// constructors, the controller methods, `ArrayBuffer.isView`, and the
+/// `Symbol.toStringTag` getter on the prototype of `Uint8Array.prototype`.
+/// `requireChild` checks the host private. A `DataView` is a view whose typed
+/// array name is absent. A buffer is recognized by its captured `byteLength`
+/// getter. A pull reads at most 16384 bytes.
+const STREAMS: &str = r#"(function (requireChild) {
   "use strict";
   const reflectApply = Reflect.apply;
-  const isPrototypeOf = Object.prototype.isPrototypeOf;
   const objectCreate = Object.create;
   const TypeErrorCtor = TypeError;
   const Uint8ArrayCtor = Uint8Array;
-  const uint8Prototype = Uint8ArrayCtor.prototype;
-  const typedArrayPrototype = Object.getPrototypeOf(uint8Prototype);
+  const typedArrayPrototype = Object.getPrototypeOf(Uint8ArrayCtor.prototype);
+  const typedArrayTag = Object.getOwnPropertyDescriptor(typedArrayPrototype, Symbol.toStringTag).get;
   const typedBuffer = Object.getOwnPropertyDescriptor(typedArrayPrototype, "buffer").get;
   const typedByteOffset = Object.getOwnPropertyDescriptor(typedArrayPrototype, "byteOffset").get;
   const typedByteLength = Object.getOwnPropertyDescriptor(typedArrayPrototype, "byteLength").get;
@@ -2016,9 +2052,8 @@ const STREAMS: &str = r#"(function () {
   const dataViewByteOffset = Object.getOwnPropertyDescriptor(dataViewPrototype, "byteOffset").get;
   const dataViewByteLength = Object.getOwnPropertyDescriptor(dataViewPrototype, "byteLength").get;
   const isView = ArrayBuffer.isView;
-  const arrayBufferPrototype = ArrayBuffer.prototype;
-  const SharedArrayBufferCtor = typeof SharedArrayBuffer === "function" ? SharedArrayBuffer : null;
-  const sharedPrototype = SharedArrayBufferCtor === null ? null : SharedArrayBufferCtor.prototype;
+  const arrayBufferByteLength = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "byteLength").get;
+  const sharedByteLength = Object.getOwnPropertyDescriptor(SharedArrayBuffer.prototype, "byteLength").get;
   const ReadableStreamCtor = globalThis.ReadableStream;
   const WritableStreamCtor = globalThis.WritableStream;
   const hasController = typeof ReadableStreamDefaultController === "function";
@@ -2040,17 +2075,6 @@ const STREAMS: &str = r#"(function () {
   const stdoutStreams = new WeakMap();
   const stderrStreams = new WeakMap();
 
-  function isInstance(prototype, value) {
-    return reflectApply(isPrototypeOf, prototype, [value]);
-  }
-
-  function requireChild(value) {
-    if (!isInstance(proto, value)) {
-      throw new TypeErrorCtor("illegal invocation");
-    }
-    return value;
-  }
-
   function viewBytes(chunk, bufferGet, offsetGet, lengthGet) {
     return new Uint8ArrayCtor(
       reflectApply(bufferGet, chunk, []),
@@ -2059,20 +2083,39 @@ const STREAMS: &str = r#"(function () {
     );
   }
 
+  // A throw means this getter does not accept the receiver.
+  function readsLength(getter, chunk) {
+    try {
+      reflectApply(getter, chunk, []);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  // The name reads `[[TypedArrayName]]`. `undefined` or a throw is not a
+  // typed array. `isView` is then a DataView. A buffer is the captured
+  // `byteLength` getter.
   function bytesOf(chunk) {
-    if (isInstance(uint8Prototype, chunk)) {
+    let name;
+    try {
+      name = reflectApply(typedArrayTag, chunk, []);
+    } catch {
+      name = undefined;
+    }
+    if (name === "Uint8Array") {
       return chunk;
     }
-    if (isView(chunk)) {
-      if (isInstance(dataViewPrototype, chunk)) {
-        return viewBytes(chunk, dataViewBuffer, dataViewByteOffset, dataViewByteLength);
-      }
+    if (typeof name === "string") {
       return viewBytes(chunk, typedBuffer, typedByteOffset, typedByteLength);
     }
-    if (isInstance(arrayBufferPrototype, chunk)) {
-      return new Uint8ArrayCtor(chunk);
+    if (reflectApply(isView, undefined, [chunk]) === true) {
+      return viewBytes(chunk, dataViewBuffer, dataViewByteOffset, dataViewByteLength);
     }
-    if (sharedPrototype !== null && isInstance(sharedPrototype, chunk)) {
+    if (
+      readsLength(arrayBufferByteLength, chunk)
+      || readsLength(sharedByteLength, chunk)
+    ) {
       return new Uint8ArrayCtor(chunk);
     }
     throw new TypeErrorCtor("The data must be a BufferSource.");
@@ -2166,7 +2209,7 @@ const STREAMS: &str = r#"(function () {
       return stream;
     },
   });
-})()"#;
+})"#;
 
 #[cfg(test)]
 mod tests {

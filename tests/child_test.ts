@@ -582,6 +582,14 @@ Yuzuko.test("stream getters keep the captured Child", () => {
       text(throws(() => stderrGet.call({}))) === INVOCATION,
       "stderr brand",
     );
+    Object.setPrototypeOf(child, null);
+    assert(stdinGet.call(child) === replaced, "stdin after null prototype");
+    assert(
+      text(throws(() => stdinGet.call(Object.create(prototype))))
+        === INVOCATION,
+      "prototype impostor",
+    );
+    Object.setPrototypeOf(child, prototype);
   } finally {
     saved.Child = savedChild;
     globalThis.Yuzuko = saved;
@@ -605,6 +613,14 @@ Yuzuko.test("stream conversion ignores replaced intrinsics", async () => {
     stderr: "null",
   });
   const bad = saved.spawn(input.command, {
+    args: input.args,
+    stdin: "piped",
+  });
+  const forgedChild = saved.spawn(input.command, {
+    args: input.args,
+    stdin: "piped",
+  });
+  const tagChild = saved.spawn(input.command, {
     args: input.args,
     stdin: "piped",
   });
@@ -661,7 +677,15 @@ Yuzuko.test("stream conversion ignores replaced intrinsics", async () => {
   const shared = new savedShared(1);
   new savedUint8(shared)[0] = 71;
   const newline = new savedUint8([10]);
-  const children = [writerChild, readerChild, bad];
+  const plain = new savedUint8([72]);
+  const typedPrototype = Object.getPrototypeOf(savedUint8.prototype);
+  const tagKey = Symbol.toStringTag;
+  const tagDescriptor = Object.getOwnPropertyDescriptor(
+    typedPrototype,
+    tagKey,
+  );
+  assert(tagDescriptor !== undefined, "toStringTag");
+  const children = [writerChild, readerChild, bad, forgedChild, tagChild];
   try {
     // @ts-expect-error The getter must ignore a replacement constructor.
     saved.Child = function Child() {};
@@ -735,6 +759,19 @@ Yuzuko.test("stream conversion ignores replaced intrinsics", async () => {
     });
     // @ts-expect-error The getter must ignore deletion of the global.
     delete globalThis.Yuzuko;
+    Object.setPrototypeOf(writerChild, null);
+    Object.setPrototypeOf(bytes, null);
+    Object.setPrototypeOf(view, null);
+    Object.setPrototypeOf(raw, null);
+    Object.setPrototypeOf(wide, null);
+    Object.setPrototypeOf(shared, null);
+    Object.defineProperty(typedPrototype, tagKey, {
+      configurable: true,
+      get() {
+        return undefined;
+      },
+    });
+    Object.defineProperty(bytes, tagKey, { value: "nope" });
 
     const stdinUnknown: unknown = stdinGet.call(writerChild);
     assert(stdinUnknown instanceof savedWritable, "stdin stream");
@@ -744,11 +781,13 @@ Yuzuko.test("stream conversion ignores replaced intrinsics", async () => {
     await writer.write(raw);
     await writer.write(wide);
     await writer.write(shared);
+    await writer.write(plain);
     await writer.write(newline);
     await writer.close();
+    Object.setPrototypeOf(writerChild, prototype);
     const collected = await writerChild.output();
     const written = decode(collected.stdout);
-    assert(written === "ABCDEFG-ok", `stdin ${JSON.stringify(written)}`);
+    assert(written === "ABCDEFGH-ok", `stdin ${JSON.stringify(written)}`);
 
     const stdoutUnknown: unknown = stdoutGet.call(readerChild);
     assert(stdoutUnknown instanceof savedReadable, "stdout stream");
@@ -774,6 +813,35 @@ Yuzuko.test("stream conversion ignores replaced intrinsics", async () => {
     const error = await rejects(badWriter.write({}));
     assert(error instanceof savedTypeError, "buffer type");
     assert(text(error) === DATA, text(error));
+
+    const forgedStdin: unknown = stdinGet.call(forgedChild);
+    assert(forgedStdin instanceof savedWritable, "forged stdin");
+    const forgedWriter = forgedStdin.getWriter();
+    const forged = Object.create(savedUint8.prototype);
+    const forgedError = await rejects(forgedWriter.write(forged));
+    assert(forgedError instanceof savedTypeError, "forged type");
+    assert(text(forgedError) === DATA, text(forgedError));
+    const forgedBuffer = Object.create(savedArrayBuffer.prototype);
+    const bufferChild = saved.spawn(input.command, {
+      args: input.args,
+      stdin: "piped",
+    });
+    children.push(bufferChild);
+    const bufferStdin: unknown = stdinGet.call(bufferChild);
+    assert(bufferStdin instanceof savedWritable, "forged buffer stdin");
+    const bufferWriter = bufferStdin.getWriter();
+    const bufferError = await rejects(bufferWriter.write(forgedBuffer));
+    assert(bufferError instanceof savedTypeError, "forged buffer type");
+    assert(text(bufferError) === DATA, text(bufferError));
+
+    const tagStdin: unknown = stdinGet.call(tagChild);
+    assert(tagStdin instanceof savedWritable, "tag stdin");
+    const tagWriter = tagStdin.getWriter();
+    const tagged = {};
+    Object.defineProperty(tagged, tagKey, { value: "Uint8Array" });
+    const tagError = await rejects(tagWriter.write(tagged));
+    assert(tagError instanceof savedTypeError, "tag type");
+    assert(text(tagError) === DATA, text(tagError));
   } finally {
     if (uint8Descriptor !== undefined) {
       Object.defineProperty(globalThis, "Uint8Array", uint8Descriptor);
@@ -807,6 +875,10 @@ Yuzuko.test("stream conversion ignores replaced intrinsics", async () => {
     Reflect.deleteProperty(savedUint8, Symbol.hasInstance);
     Reflect.deleteProperty(savedArrayBuffer, Symbol.hasInstance);
     Reflect.deleteProperty(savedShared, Symbol.hasInstance);
+    if (tagDescriptor !== undefined) {
+      Object.defineProperty(typedPrototype, tagKey, tagDescriptor);
+    }
+    Object.setPrototypeOf(writerChild, prototype);
     saved.Child = savedChild;
     globalThis.Yuzuko = saved;
     for (const child of children) {
