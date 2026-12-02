@@ -15,7 +15,14 @@ const GC_BITS: [u32; 5] = [1, 2, 4, 8, 16];
 
 /// Bindgen stores `GCType` as `c_int` on Windows and `c_uint` elsewhere.
 fn gc_bits(kind: v8::GCType) -> u32 {
-  kind.0 as u32
+  #[cfg(windows)]
+  {
+    kind.0 as u32
+  }
+  #[cfg(not(windows))]
+  {
+    kind.0
+  }
 }
 const GC_NAMES: [&str; 5] = [
   "minor",
