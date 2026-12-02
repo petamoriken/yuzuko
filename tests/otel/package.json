@@ -1,0 +1,9 @@
+{
+  "name": "otel",
+  "private": true,
+  "description": "Programs the OpenTelemetry integration test runs.",
+  "dependencies": {
+    "@opentelemetry/api": "1.10.0",
+    "@opentelemetry/api-logs": "0.223.2"
+  }
+}

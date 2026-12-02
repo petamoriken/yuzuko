@@ -230,7 +230,7 @@ fn header_value(headers: &str, name: &str) -> Option<String> {
 
 #[test]
 fn telemetry_is_inert_until_the_process_starts_enabled() {
-  let output = run("tests/cli/otel_disabled.ts", &[]);
+  let output = run("tests/otel/otel_disabled.ts", &[]);
   assert_ok(&output);
   assert_eq!(
     text(&output.stdout),
@@ -241,7 +241,7 @@ fn telemetry_is_inert_until_the_process_starts_enabled() {
 
 #[test]
 fn a_bad_switch_is_a_startup_error() {
-  let output = run("tests/cli/otel_disabled.ts", &[("OTEL_YUZUKO", "maybe")]);
+  let output = run("tests/otel/otel_disabled.ts", &[("OTEL_YUZUKO", "maybe")]);
   assert_eq!(output.status.code(), Some(1));
   assert!(
     text(&output.stderr)
@@ -252,7 +252,7 @@ fn a_bad_switch_is_a_startup_error() {
 #[test]
 fn grpc_is_rejected() {
   let output = run(
-    "tests/cli/otel_disabled.ts",
+    "tests/otel/otel_disabled.ts",
     &[
       ("OTEL_YUZUKO", "true"),
       ("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc"),
@@ -274,7 +274,7 @@ fn console_modes_capture_replace_or_ignore_stdio() {
   ] {
     let mut env = console().to_vec();
     env.push(("OTEL_YUZUKO_CONSOLE", mode));
-    let output = run("tests/cli/otel_log.ts", &env);
+    let output = run("tests/otel/otel_log.ts", &env);
     assert_ok(&output);
     let stdout = text(&output.stdout);
     let stderr = text(&output.stderr);
@@ -303,7 +303,7 @@ fn console_modes_capture_replace_or_ignore_stdio() {
 
 #[test]
 fn a_user_span_and_console_log_share_a_trace() {
-  let output = run("tests/cli/otel_span.ts", &console());
+  let output = run("tests/otel/otel_span.ts", &console());
   assert_ok(&output);
   let stdout = text(&output.stdout);
   let stderr = text(&output.stderr);
@@ -318,7 +318,7 @@ fn a_user_span_and_console_log_share_a_trace() {
 
 #[test]
 fn a_timer_keeps_the_span_that_scheduled_it() {
-  let output = run("tests/cli/otel_timer.ts", &console());
+  let output = run("tests/otel/otel_timer.ts", &console());
   assert_ok(&output);
   let stdout = text(&output.stdout);
   let stderr = text(&output.stderr);
@@ -369,7 +369,7 @@ fn fetch_exports_one_client_span_and_injects_traceparent() {
     }
   });
   let url = format!("http://127.0.0.1:{port}/item?q=1");
-  let pipes = spawn("tests/cli/otel_fetch.ts", &[&url], &console());
+  let pipes = spawn("tests/otel/otel_fetch.ts", &[&url], &console());
   let output = finish(pipes, Duration::from_secs(20));
   server.join().unwrap();
   assert_ok(&output);
@@ -386,7 +386,7 @@ fn fetch_exports_one_client_span_and_injects_traceparent() {
 
 #[test]
 fn listen_http_parents_the_server_span_on_traceparent() {
-  let pipes = spawn("tests/cli/otel_http.ts", &[], &console());
+  let pipes = spawn("tests/otel/otel_http.ts", &[], &console());
   let stderr = Arc::clone(&pipes.stderr);
   let port = wait_for_port(&stderr, Duration::from_secs(15));
   let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
@@ -464,7 +464,7 @@ fn wait_for_port(stderr: &Mutex<String>, limit: Duration) -> u16 {
 fn always_off_exports_nothing_and_is_not_recording() {
   let mut env = console().to_vec();
   env.push(("OTEL_TRACES_SAMPLER", "always_off"));
-  let output = run("tests/cli/otel_sampler.ts", &env);
+  let output = run("tests/otel/otel_sampler.ts", &env);
   assert_ok(&output);
   assert_eq!(text(&output.stdout), "QUIET\n");
   assert_eq!(span_count(&text(&output.stderr)), 0);
@@ -472,7 +472,7 @@ fn always_off_exports_nothing_and_is_not_recording() {
 
 #[test]
 fn prototype_pollution_still_reaches_the_package_provider() {
-  let output = run("tests/cli/otel_pollution.ts", &console());
+  let output = run("tests/otel/otel_pollution.ts", &console());
   assert_ok(&output);
   let stdout = text(&output.stdout);
   let stderr = text(&output.stderr);
@@ -488,7 +488,7 @@ fn prototype_pollution_still_reaches_the_package_provider() {
 
 #[test]
 fn v8js_metrics_include_heap_space_and_timeout() {
-  let output = run("tests/cli/otel_span.ts", &console());
+  let output = run("tests/otel/otel_span.ts", &console());
   assert_ok(&output);
   let stderr = text(&output.stderr);
   assert!(stderr.contains("v8js.memory.heap.space.size"), "{stderr}");
@@ -499,7 +499,7 @@ fn v8js_metrics_include_heap_space_and_timeout() {
 
 #[test]
 fn a_counter_is_exported_on_shutdown() {
-  let output = run("tests/cli/otel_metric.ts", &console());
+  let output = run("tests/otel/otel_metric.ts", &console());
   assert_ok(&output);
   let stderr = text(&output.stderr);
   assert!(
@@ -532,7 +532,7 @@ fn otlp_json_posts_traces_and_metrics() {
   });
   let endpoint = format!("http://127.0.0.1:{port}");
   let pipes = spawn(
-    "tests/cli/otel_otlp.ts",
+    "tests/otel/otel_otlp.ts",
     &[],
     &[
       ("OTEL_YUZUKO", "true"),
@@ -628,7 +628,7 @@ fn permission_audit_exports_allow_and_deny_and_ignores_console_mode() {
   env.push(("OTEL_YUZUKO_CONSOLE", "ignore"));
   let output = run_at(
     &["-A"],
-    "tests/cli/otel_audit.ts",
+    "tests/otel/otel_audit.ts",
     &["otel-audit-target-7f3a"],
     &env,
   );
@@ -654,7 +654,7 @@ fn permission_audit_exports_allow_and_deny_and_ignores_console_mode() {
 
   let denied = run_at(
     &["--no-prompt", "--allow-read=."],
-    "tests/cli/otel_audit.ts",
+    "tests/otel/otel_audit.ts",
     &["/yuzuko-audit-denied-7f3a"],
     &env,
   );
@@ -674,7 +674,7 @@ fn permission_audit_jsonl_works_while_export_is_off() {
   let _remove = RemoveFile(path.clone());
   let output = run_at(
     &["-A"],
-    "tests/cli/otel_audit.ts",
+    "tests/otel/otel_audit.ts",
     &["otel-audit-target-7f3a"],
     &[
       ("YUZUKO_AUDIT_PERMISSIONS", path.to_str().unwrap()),
@@ -710,7 +710,7 @@ fn permission_audit_jsonl_works_while_export_is_off() {
   let _remove_denied = RemoveFile(denied_path.clone());
   let denied = run_at(
     &["--no-prompt", "--allow-read=."],
-    "tests/cli/otel_audit.ts",
+    "tests/otel/otel_audit.ts",
     &["/yuzuko-audit-denied-7f3a"],
     &[("YUZUKO_AUDIT_PERMISSIONS", denied_path.to_str().unwrap())],
   );
@@ -734,7 +734,7 @@ fn permission_audit_jsonl_works_while_export_is_off() {
 fn otel_permission_audit_is_quiet_when_export_is_off() {
   let output = run_at(
     &["-A"],
-    "tests/cli/otel_audit.ts",
+    "tests/otel/otel_audit.ts",
     &["otel-audit-target-7f3a"],
     &[("YUZUKO_AUDIT_PERMISSIONS", "otel")],
   );
@@ -755,7 +755,7 @@ impl Drop for RemoveFile {
 
 #[test]
 fn a_native_error_log_sets_exception_attributes() {
-  let output = run("tests/cli/otel_exception.ts", &console());
+  let output = run("tests/otel/otel_exception.ts", &console());
   assert_ok(&output);
   let stderr = text(&output.stderr);
   let records = export_records(&stderr);
@@ -780,7 +780,7 @@ fn a_rejected_evaluation_is_exported_when_console_is_ignored() {
     if let Some(mode) = mode {
       env.push(("OTEL_YUZUKO_CONSOLE", mode));
     }
-    let output = run("tests/cli/otel_fatal.ts", &env);
+    let output = run("tests/otel/otel_fatal.ts", &env);
     assert!(
       !output.status.success(),
       "{mode:?}\n{}",
@@ -800,7 +800,7 @@ fn an_unhandled_rejection_is_exported_as_a_runtime_log() {
   let mut env = console().to_vec();
   env.push(("OTEL_YUZUKO_CONSOLE", "ignore"));
   let output = finish(
-    spawn("tests/cli/otel_unhandled.ts", &[], &env),
+    spawn("tests/otel/otel_unhandled.ts", &[], &env),
     Duration::from_secs(20),
   );
   let stderr = text(&output.stderr);
@@ -815,7 +815,7 @@ fn an_unhandled_rejection_is_exported_as_a_runtime_log() {
 #[test]
 fn a_worker_copies_the_parent_trace_at_construction() {
   let output = finish(
-    spawn("tests/cli/otel_worker.ts", &[], &console()),
+    spawn("tests/otel/otel_worker.ts", &[], &console()),
     Duration::from_secs(20),
   );
   assert_ok(&output);
@@ -833,7 +833,7 @@ fn a_worker_copies_the_parent_trace_at_construction() {
 #[test]
 fn an_unknown_propagator_is_a_startup_error() {
   let output = run(
-    "tests/cli/otel_disabled.ts",
+    "tests/otel/otel_disabled.ts",
     &[("OTEL_YUZUKO", "true"), ("OTEL_PROPAGATORS", "b3")],
   );
   assert_eq!(output.status.code(), Some(1));
@@ -868,7 +868,7 @@ fn propagators_none_skips_traceparent_and_still_exports_the_client_span() {
   let mut env = console().to_vec();
   env.push(("OTEL_PROPAGATORS", "none"));
   let output = finish(
-    spawn("tests/cli/otel_fetch.ts", &[&url], &env),
+    spawn("tests/otel/otel_fetch.ts", &[&url], &env),
     Duration::from_secs(20),
   );
   server.join().unwrap();
