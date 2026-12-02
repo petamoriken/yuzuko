@@ -23,7 +23,7 @@ fn text(bytes: &[u8]) -> String {
 fn headless_env_exits_when_the_last_window_closes() {
   let output = Command::new(env!("CARGO_BIN_EXE_yuzuko"))
     .current_dir(workspace())
-    .args(["run", "tests/fixtures/close_last_surface.ts"])
+    .args(["run", "tests/window/close_last_surface.ts"])
     .env("YUZUKO_HEADLESS", "1")
     .output()
     .expect("spawn yuzuko");
@@ -35,7 +35,7 @@ fn headless_env_exits_when_the_last_window_closes() {
 fn omitted_constructor_size_is_1280_by_720() {
   let output = Command::new(env!("CARGO_BIN_EXE_yuzuko"))
     .current_dir(workspace())
-    .args(["run", "tests/fixtures/print_size.ts"])
+    .args(["run", "tests/window/print_size.ts"])
     .env("YUZUKO_HEADLESS", "1")
     .output()
     .expect("spawn yuzuko");
@@ -46,7 +46,7 @@ fn omitted_constructor_size_is_1280_by_720() {
 #[test]
 fn run_rejects_removed_window_flags() {
   let headless =
-    yuzuko(&["run", "--headless", "tests/fixtures/close_last_surface.ts"]);
+    yuzuko(&["run", "--headless", "tests/window/close_last_surface.ts"]);
   assert_eq!(headless.status.code(), Some(2));
   assert!(
     text(&headless.stderr).contains("unknown flag --headless"),
@@ -54,7 +54,7 @@ fn run_rejects_removed_window_flags() {
     text(&headless.stderr)
   );
   let size =
-    yuzuko(&["run", "--size", "400x250", "tests/fixtures/print_size.ts"]);
+    yuzuko(&["run", "--size", "400x250", "tests/window/print_size.ts"]);
   assert_eq!(size.status.code(), Some(2));
   assert!(
     text(&size.stderr).contains("unknown flag --size"),
@@ -67,7 +67,7 @@ fn run_rejects_removed_window_flags() {
 fn input_sequences_pass_under_yuzuko_test() {
   let output = Command::new(env!("CARGO_BIN_EXE_yuzuko"))
     .current_dir(workspace())
-    .args(["test", "-A", "tests/window_test.ts"])
+    .args(["test", "-A", "tests/window/window_test.ts"])
     .env_remove("YUZUKO_HEADLESS")
     .env("YUZUKO_TEST_INPUT", "1")
     .output()
@@ -85,7 +85,7 @@ fn input_sequences_pass_under_yuzuko_test() {
 fn trusted_touch_events_are_dispatched() {
   let output = Command::new(env!("CARGO_BIN_EXE_yuzuko"))
     .current_dir(workspace())
-    .args(["test", "-A", "tests/touch_dispatch_test.ts"])
+    .args(["test", "-A", "tests/window/touch_dispatch_test.ts"])
     .env_remove("YUZUKO_HEADLESS")
     .env("YUZUKO_TEST_INPUT", "1")
     .output()
@@ -103,7 +103,7 @@ fn trusted_touch_events_are_dispatched() {
 fn event_handler_attributes_pass_under_yuzuko_test() {
   let output = Command::new(env!("CARGO_BIN_EXE_yuzuko"))
     .current_dir(workspace())
-    .args(["test", "-A", "tests/event_handler_test.ts"])
+    .args(["test", "-A", "tests/window/event_handler_test.ts"])
     .env_remove("YUZUKO_HEADLESS")
     .env("YUZUKO_TEST_INPUT", "1")
     .output()
@@ -121,7 +121,7 @@ fn event_handler_attributes_pass_under_yuzuko_test() {
 fn touch_events_follow_the_constructor() {
   let output = Command::new(env!("CARGO_BIN_EXE_yuzuko"))
     .current_dir(workspace())
-    .args(["test", "-A", "tests/touch_event_test.ts"])
+    .args(["test", "-A", "tests/window/touch_event_test.ts"])
     .env_remove("YUZUKO_HEADLESS")
     .output()
     .expect("spawn yuzuko");
@@ -138,7 +138,7 @@ fn touch_events_follow_the_constructor() {
 fn pointer_event_idl_matches() {
   let output = Command::new(env!("CARGO_BIN_EXE_yuzuko"))
     .current_dir(workspace())
-    .args(["test", "-A", "tests/pointer_idl_test.ts"])
+    .args(["test", "-A", "tests/window/pointer_idl_test.ts"])
     .env_remove("YUZUKO_HEADLESS")
     .output()
     .expect("spawn yuzuko");
@@ -155,7 +155,7 @@ fn pointer_event_idl_matches() {
 fn legacy_event_initializers_match() {
   let output = Command::new(env!("CARGO_BIN_EXE_yuzuko"))
     .current_dir(workspace())
-    .args(["test", "-A", "tests/legacy_init_test.ts"])
+    .args(["test", "-A", "tests/window/legacy_init_test.ts"])
     .env_remove("YUZUKO_HEADLESS")
     .output()
     .expect("spawn yuzuko");
@@ -172,7 +172,7 @@ fn legacy_event_initializers_match() {
 fn pointer_and_touch_init_match() {
   let output = Command::new(env!("CARGO_BIN_EXE_yuzuko"))
     .current_dir(workspace())
-    .args(["test", "-A", "tests/pointer_touch_init_test.ts"])
+    .args(["test", "-A", "tests/window/pointer_touch_init_test.ts"])
     .env_remove("YUZUKO_HEADLESS")
     .output()
     .expect("spawn yuzuko");
@@ -189,7 +189,7 @@ fn pointer_and_touch_init_match() {
 fn opens_an_os_window() {
   let mut child = Command::new(env!("CARGO_BIN_EXE_yuzuko"))
     .current_dir(workspace())
-    .args(["run", "tests/fixtures/show_window.ts"])
+    .args(["run", "tests/window/show_window.ts"])
     .env_remove("YUZUKO_HEADLESS")
     .stdout(Stdio::piped())
     .stderr(Stdio::piped())
@@ -377,7 +377,7 @@ fn a_lost_wayland_connection_closes_windows_without_spinning() {
   let relay = cut_wayland_after(listener, upstream, Duration::from_secs(4));
   let mut child = Command::new(env!("CARGO_BIN_EXE_yuzuko"))
     .current_dir(workspace())
-    .args(["run", "tests/fixtures/connection_lost.ts"])
+    .args(["run", "tests/window/connection_lost.ts"])
     .env_remove("YUZUKO_HEADLESS")
     .env_remove("DISPLAY")
     .env("WAYLAND_DISPLAY", &socket)

@@ -9,7 +9,7 @@ fn workspace() -> PathBuf {
 fn round_rect_radii_and_stroke_overloads() {
   let output = Command::new(env!("CARGO_BIN_EXE_yuzuko"))
     .current_dir(workspace())
-    .args(["test", "-A", "tests/canvas_roundrect_test.ts"])
+    .args(["test", "-A", "tests/canvas/canvas_roundrect_test.ts"])
     .env("YUZUKO_CANVAS", "cpu")
     .env_remove("YUZUKO_HEADLESS")
     .output()

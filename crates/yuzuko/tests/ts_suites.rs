@@ -1,5 +1,6 @@
-//! Runs the `tests/*_test.ts` files that no other harness runs. Each test
-//! names the features its file uses, so a smaller build skips it.
+//! Runs the first-party `*_test.ts` files that no other harness runs. Each test
+//! names the features its file uses, so a smaller build skips it. The path is
+//! relative to `tests/`.
 
 #![allow(dead_code)]
 
@@ -50,40 +51,40 @@ fn simple(file: &str, passed: usize) {
 
 #[test]
 fn build() {
-  simple("build_test.ts", 2);
+  simple("runtime/build_test.ts", 2);
 }
 
 #[test]
 #[cfg(feature = "canvas")]
 fn canvas_metrics() {
-  simple("canvas_metrics_test.ts", 4);
+  simple("canvas/canvas_metrics_test.ts", 4);
 }
 
 #[test]
 #[cfg(all(feature = "child", feature = "fs"))]
 fn child() {
-  simple("child_test.ts", 12);
+  simple("child/child_test.ts", 12);
 }
 
 #[test]
 fn compression() {
-  simple("compression_test.ts", 1);
+  simple("compression/compression_test.ts", 1);
 }
 
 #[test]
 fn defer_eager() {
-  simple("defer_eager_test.ts", 1);
+  simple("defer/defer_eager_test.ts", 1);
 }
 
 #[test]
 fn defer_static() {
-  simple("defer_static_test.ts", 9);
+  simple("defer/defer_static_test.ts", 9);
 }
 
 #[test]
 #[cfg(all(feature = "ffi", feature = "child", feature = "fs"))]
 fn ffi() {
-  simple("ffi_test.ts", 3);
+  simple("ffi/ffi_test.ts", 3);
 }
 
 #[test]
@@ -92,7 +93,7 @@ fn file_drag() {
   // No read grant, so the test can see that a dropped file stays unreadable
   // through the file system API.
   run(Suite {
-    file: "file_drag_test.ts",
+    file: "window/file_drag_test.ts",
     flags: &["--allow-write"],
     env: &[("YUZUKO_TEST_INPUT", "1")],
     passed: 6,
@@ -102,7 +103,7 @@ fn file_drag() {
 #[test]
 #[cfg(all(feature = "http", feature = "tcp"))]
 fn http() {
-  simple("http_test.ts", 3);
+  simple("net/http_test.ts", 3);
 }
 
 #[test]
@@ -119,13 +120,13 @@ fn svg() {
 
 #[test]
 fn idle() {
-  simple("idle_test.ts", 1);
+  simple("idle/idle_test.ts", 1);
 }
 
 #[test]
 #[cfg(feature = "fetch")]
 fn intrinsics() {
-  simple("intrinsics_test.ts", 5);
+  simple("host/intrinsics_test.ts", 5);
 }
 
 #[test]
@@ -136,7 +137,7 @@ fn intl() {
 #[test]
 #[cfg(feature = "fetch")]
 fn progress() {
-  simple("progress_test.ts", 5);
+  simple("net/progress_test.ts", 5);
 }
 
 #[test]
@@ -150,30 +151,30 @@ fn proto() {
 #[test]
 #[cfg(all(feature = "signal", unix))]
 fn signal() {
-  simple("signal_test.ts", 2);
+  simple("signal/signal_test.ts", 2);
 }
 
 #[test]
 #[cfg(feature = "tcp")]
 fn tcp() {
-  simple("tcp_test.ts", 2);
+  simple("net/tcp_test.ts", 2);
 }
 
 #[test]
 fn text_bytes() {
-  simple("text_bytes_test.ts", 5);
+  simple("text_bytes/text_bytes_test.ts", 5);
 }
 
 #[test]
 #[cfg(feature = "udp")]
 fn udp() {
-  simple("udp_test.ts", 2);
+  simple("net/udp_test.ts", 2);
 }
 
 #[test]
 #[cfg(feature = "window")]
 fn wake_lock() {
-  simple("wake_lock_test.ts", 2);
+  simple("window/wake_lock_test.ts", 2);
 }
 
 #[test]
@@ -185,11 +186,11 @@ fn wake_lock() {
   feature = "fetch"
 ))]
 fn webidl_convert() {
-  simple("webidl_convert_test.ts", 6);
+  simple("host/webidl_convert_test.ts", 6);
 }
 
 #[test]
 #[cfg(feature = "socket")]
 fn webtransport() {
-  simple("webtransport_test.ts", 3);
+  simple("net/webtransport_test.ts", 3);
 }

@@ -144,8 +144,8 @@ fn runtime_features_select_the_surface() {
     .current_dir(workspace())
     .args([
       "run",
-      "--allow-read=tests/cli/runtime_worker.ts",
-      "tests/cli/runtime_build.ts",
+      "--allow-read=tests/runtime/runtime_worker.ts",
+      "tests/runtime/runtime_build.ts",
     ])
     .stdin(Stdio::null())
     .output()
@@ -166,7 +166,11 @@ fn accessible_inject_is_rejected_without_the_feature() {
   }
   let output = Command::new(env!("CARGO_BIN_EXE_yuzuko"))
     .current_dir(workspace())
-    .args(["test", "-A", "tests/accessibility_off_test.ts"])
+    .args([
+      "test",
+      "-A",
+      "tests/accessibility/accessibility_off_test.ts",
+    ])
     .env_remove("YUZUKO_HEADLESS")
     .env("YUZUKO_TEST_INPUT", "1")
     .output()

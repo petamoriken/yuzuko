@@ -12,9 +12,9 @@ fn virtual_nodes_pass_under_yuzuko_test() {
     .args([
       "test",
       "-A",
-      "tests/accessibility_test.ts",
-      "tests/accessibility_input_test.ts",
-      "tests/accessibility_computed_test.ts",
+      "tests/accessibility/accessibility_test.ts",
+      "tests/accessibility/accessibility_input_test.ts",
+      "tests/accessibility/accessibility_computed_test.ts",
     ])
     .env_remove("YUZUKO_HEADLESS")
     .env("YUZUKO_TEST_INPUT", "1")

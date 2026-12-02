@@ -8,7 +8,7 @@ fn workspace() -> PathBuf {
 fn types() -> String {
   let output = Command::new(env!("CARGO_BIN_EXE_yuzuko"))
     .current_dir(workspace())
-    .args(["run", "tests/cli/fetch_build.ts"])
+    .args(["run", "tests/net/fetch_build.ts"])
     .output()
     .expect("spawn yuzuko");
   assert_eq!(

@@ -23,7 +23,7 @@ test("skips the syntax fixtures and keeps every other root", () => {
   const roots = [
     "/repo/tests/defer/invalid.json",
     "/repo/tests/source/bad.ts",
-    "/repo/tests/window_test.ts",
+    "/repo/tests/window/window_test.ts",
     "/repo/bad.ts",
   ];
   assert.equal(isSkipped(roots[0]), true);
@@ -31,7 +31,7 @@ test("skips the syntax fixtures and keeps every other root", () => {
   assert.equal(isSkipped(roots[2]), false);
   assert.equal(isSkipped(roots[3]), false);
   assert.deepEqual(rootFilesForCheck(roots), [
-    "/repo/tests/window_test.ts",
+    "/repo/tests/window/window_test.ts",
     "/repo/bad.ts",
   ]);
 });

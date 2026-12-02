@@ -13,7 +13,7 @@ fn workspace() -> PathBuf {
 fn headless_dialogs_throw_not_supported() {
   let output = Command::new(env!("CARGO_BIN_EXE_yuzuko"))
     .current_dir(workspace())
-    .args(["test", "-A", "tests/dialog_test.ts"])
+    .args(["test", "-A", "tests/dialog/dialog_test.ts"])
     .env_remove("YUZUKO_HEADLESS")
     .output()
     .expect("spawn yuzuko");
@@ -38,7 +38,7 @@ fn dialogs_accept_the_default_button() {
   let _guard = native_dialog_lock();
   let mut child = Command::new(env!("CARGO_BIN_EXE_yuzuko"))
     .current_dir(workspace())
-    .args(["run", "tests/fixtures/dialog_alert.ts"])
+    .args(["run", "tests/dialog/dialog_alert.ts"])
     .env_remove("YUZUKO_HEADLESS")
     .env_remove("YUZUKO_SKIP_GPU")
     .stdout(Stdio::piped())
@@ -76,7 +76,7 @@ fn file_picker_cancel_returns_null() {
   let _guard = native_dialog_lock();
   let mut child = Command::new(env!("CARGO_BIN_EXE_yuzuko"))
     .current_dir(workspace())
-    .args(["run", "tests/fixtures/file_picker.ts"])
+    .args(["run", "tests/dialog/file_picker.ts"])
     .env_remove("YUZUKO_HEADLESS")
     .env_remove("YUZUKO_SKIP_GPU")
     .stdout(Stdio::piped())

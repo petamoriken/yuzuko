@@ -9,7 +9,7 @@ fn workspace() -> PathBuf {
 fn host_services_cover_signals_child_http_and_datagrams() {
   let output = Command::new(env!("CARGO_BIN_EXE_yuzuko"))
     .current_dir(workspace())
-    .args(["test", "-A", "tests/host_services_test.ts"])
+    .args(["test", "-A", "tests/host_services/host_services_test.ts"])
     .output()
     .expect("spawn yuzuko");
   let stdout = String::from_utf8_lossy(&output.stdout);

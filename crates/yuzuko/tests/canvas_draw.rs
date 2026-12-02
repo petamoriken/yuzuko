@@ -9,7 +9,7 @@ fn workspace() -> PathBuf {
 fn canvas_draw_covers_color_sampling_and_metrics() {
   let output = Command::new(env!("CARGO_BIN_EXE_yuzuko"))
     .current_dir(workspace())
-    .args(["test", "-A", "tests/canvas_draw_test.ts"])
+    .args(["test", "-A", "tests/canvas/canvas_draw_test.ts"])
     .env("YUZUKO_CANVAS", "cpu")
     .env_remove("YUZUKO_HEADLESS")
     .output()

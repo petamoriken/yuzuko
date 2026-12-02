@@ -112,7 +112,9 @@ function draw(): OffscreenCanvasRenderingContext2D {
 
 async function goldenPixels(): Promise<Uint8ClampedArray> {
   const blob = await (
-    await fetch(new URL("./fixtures/canvas/noto-cjk-lang.png", import.meta.url))
+    await fetch(
+      new URL("./fixtures/canvas/noto-cjk-lang.png", import.meta.url),
+    )
   ).blob();
   const bitmap = await createImageBitmap(blob);
   assert(

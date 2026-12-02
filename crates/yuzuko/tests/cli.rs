@@ -43,14 +43,14 @@ fn without_lavapipe_banner(text: &str) -> String {
 
 #[test]
 fn hello_prints_the_imported_greeting() {
-  let output = yuzuko(&["run", "tests/cli/hello.ts"]);
+  let output = yuzuko(&["run", "tests/run/hello.ts"]);
   assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
   assert_eq!(text(&output.stdout), "hello from greeting\n");
 }
 
 #[test]
 fn javascript_specifier_prefers_the_typescript_sibling() {
-  let output = yuzuko(&["run", "tests/cli/via_js.ts"]);
+  let output = yuzuko(&["run", "tests/run/via_js.ts"]);
   assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
   assert_eq!(text(&output.stdout), "hello from greeting\n");
 }
@@ -127,7 +127,7 @@ fn host_build() -> (
 
 #[test]
 fn run_does_not_install_yuzuko_test() {
-  let output = yuzuko(&["run", "tests/cli/typeof_yuzuko.ts"]);
+  let output = yuzuko(&["run", "tests/run/typeof_yuzuko.ts"]);
   assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
   let (target, arch, os, vendor, env) = host_build();
   let expected = format!(
@@ -140,7 +140,7 @@ fn run_does_not_install_yuzuko_test() {
 fn test_installs_inject_only_when_enabled() {
   let hidden = Command::new(env!("CARGO_BIN_EXE_yuzuko"))
     .current_dir(workspace())
-    .args(["test", "-A", "tests/inject_absent_test.ts"])
+    .args(["test", "-A", "tests/harness/inject_absent_test.ts"])
     .env_remove("YUZUKO_TEST_INPUT")
     .output()
     .expect("spawn yuzuko");
@@ -153,7 +153,7 @@ fn test_installs_inject_only_when_enabled() {
 
   let missing = Command::new(env!("CARGO_BIN_EXE_yuzuko"))
     .current_dir(workspace())
-    .args(["test", "-A", "tests/inject_present_test.ts"])
+    .args(["test", "-A", "tests/harness/inject_present_test.ts"])
     .env_remove("YUZUKO_TEST_INPUT")
     .output()
     .expect("spawn yuzuko");
@@ -161,7 +161,7 @@ fn test_installs_inject_only_when_enabled() {
 
   let shown = Command::new(env!("CARGO_BIN_EXE_yuzuko"))
     .current_dir(workspace())
-    .args(["test", "-A", "tests/inject_present_test.ts"])
+    .args(["test", "-A", "tests/harness/inject_present_test.ts"])
     .env("YUZUKO_TEST_INPUT", "1")
     .output()
     .expect("spawn yuzuko");
@@ -174,7 +174,7 @@ fn test_installs_inject_only_when_enabled() {
 
   let unexpected = Command::new(env!("CARGO_BIN_EXE_yuzuko"))
     .current_dir(workspace())
-    .args(["test", "-A", "tests/inject_absent_test.ts"])
+    .args(["test", "-A", "tests/harness/inject_absent_test.ts"])
     .env("YUZUKO_TEST_INPUT", "1")
     .output()
     .expect("spawn yuzuko");
@@ -188,7 +188,7 @@ fn test_installs_inject_only_when_enabled() {
 
 #[test]
 fn thrown_stack_names_the_typescript_file() {
-  let output = yuzuko(&["run", "tests/cli/throw.ts"]);
+  let output = yuzuko(&["run", "tests/run/throw.ts"]);
   assert_eq!(output.status.code(), Some(1));
   let stderr = text(&output.stderr);
   assert!(stderr.contains("throw.ts"), "{stderr}");
@@ -197,7 +197,7 @@ fn thrown_stack_names_the_typescript_file() {
 
 #[test]
 fn unhandled_rejection_exits_1() {
-  let output = yuzuko(&["run", "tests/cli/reject.ts"]);
+  let output = yuzuko(&["run", "tests/run/reject.ts"]);
   assert_eq!(output.status.code(), Some(1));
   assert!(
     text(&output.stderr).contains("nope"),
@@ -268,7 +268,7 @@ fn lavapipe_banner_is_not_example_output() {
 
 #[test]
 fn passing_tests_exit_0() {
-  let output = yuzuko(&["test", "-A", "tests/pass_test.ts"]);
+  let output = yuzuko(&["test", "-A", "tests/harness/pass_test.ts"]);
   assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
   let stdout = text(&output.stdout);
   assert!(stdout.contains("ok | addition\n"), "{stdout}");
@@ -281,7 +281,7 @@ fn passing_tests_exit_0() {
 
 #[test]
 fn failing_tests_exit_1_and_print_the_summary() {
-  let output = yuzuko(&["test", "-A", "tests/fail_test.ts"]);
+  let output = yuzuko(&["test", "-A", "tests/harness/fail_test.ts"]);
   assert_eq!(output.status.code(), Some(1));
   let stdout = text(&output.stdout);
   assert!(stdout.contains("failed | fails\n"), "{stdout}");
@@ -294,7 +294,7 @@ fn failing_tests_exit_1_and_print_the_summary() {
 
 #[test]
 fn ignored_tests_do_not_fail() {
-  let output = yuzuko(&["test", "-A", "tests/ignore_test.ts"]);
+  let output = yuzuko(&["test", "-A", "tests/harness/ignore_test.ts"]);
   assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
   let stdout = text(&output.stdout);
   assert!(stdout.contains("ignored | later\n"), "{stdout}");
@@ -307,7 +307,7 @@ fn ignored_tests_do_not_fail() {
 
 #[test]
 fn only_exits_1_after_a_passing_run() {
-  let output = yuzuko(&["test", "-A", "tests/only_test.ts"]);
+  let output = yuzuko(&["test", "-A", "tests/harness/only_test.ts"]);
   assert_eq!(output.status.code(), Some(1));
   let stdout = text(&output.stdout);
   assert!(stdout.contains("ignored | skipped\n"), "{stdout}");
@@ -322,15 +322,20 @@ fn only_exits_1_after_a_passing_run() {
 
 #[test]
 fn nested_test_throws_type_error() {
-  let output = yuzuko(&["test", "-A", "tests/nested_test.ts"]);
+  let output = yuzuko(&["test", "-A", "tests/harness/nested_test.ts"]);
   assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
   assert!(text(&output.stdout).contains("ok | nested\n"));
 }
 
 #[test]
 fn filter_keeps_matching_names() {
-  let output =
-    yuzuko(&["test", "-A", "tests/pass_test.ts", "--filter", "addition"]);
+  let output = yuzuko(&[
+    "test",
+    "-A",
+    "tests/harness/pass_test.ts",
+    "--filter",
+    "addition",
+  ]);
   assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
   let stdout = text(&output.stdout);
   assert!(stdout.contains("ok | addition\n"), "{stdout}");
@@ -343,7 +348,7 @@ fn filter_keeps_matching_names() {
 
 #[test]
 fn pollution_tests_pass() {
-  let output = yuzuko(&["test", "-A", "tests/pollution_test.ts"]);
+  let output = yuzuko(&["test", "-A", "tests/host/pollution_test.ts"]);
   assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
   let stdout = text(&output.stdout);
   assert!(
@@ -354,7 +359,7 @@ fn pollution_tests_pass() {
 
 #[test]
 fn text_encoder_is_a_cppgc_class() {
-  let output = yuzuko(&["test", "-A", "tests/encoding_test.ts"]);
+  let output = yuzuko(&["test", "-A", "tests/encoding/encoding_test.ts"]);
   assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
   let stdout = text(&output.stdout);
   assert!(
@@ -365,7 +370,7 @@ fn text_encoder_is_a_cppgc_class() {
 
 #[test]
 fn abort_signal_any_keeps_source_and_dependent_weak() {
-  let output = yuzuko(&["test", "-A", "tests/abort_test.ts"]);
+  let output = yuzuko(&["test", "-A", "tests/abort/abort_test.ts"]);
   assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
   let stdout = text(&output.stdout);
   assert!(
@@ -376,7 +381,7 @@ fn abort_signal_any_keeps_source_and_dependent_weak() {
 
 #[test]
 fn structured_clone_copies_blob_file_and_dom_exception() {
-  let output = yuzuko(&["test", "-A", "tests/clone_test.ts"]);
+  let output = yuzuko(&["test", "-A", "tests/clone/clone_test.ts"]);
   assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
   let stdout = text(&output.stdout);
   assert!(
@@ -388,7 +393,7 @@ fn structured_clone_copies_blob_file_and_dom_exception() {
 
 #[test]
 fn host_arrays_define_their_elements() {
-  let output = yuzuko(&["test", "-A", "tests/array_element_test.ts"]);
+  let output = yuzuko(&["test", "-A", "tests/host/array_element_test.ts"]);
   assert_eq!(output.status.code(), Some(0), "{}", text(&output.stdout));
   let stdout = text(&output.stdout);
   assert!(stdout.contains("ok | 1 passed | 0 failed"), "{stdout}");
@@ -396,7 +401,7 @@ fn host_arrays_define_their_elements() {
 
 #[test]
 fn web_crypto_passes_under_yuzuko_test() {
-  let output = yuzuko(&["test", "-A", "tests/crypto_test.ts"]);
+  let output = yuzuko(&["test", "-A", "tests/crypto/crypto_test.ts"]);
   assert_eq!(output.status.code(), Some(0), "{}", text(&output.stdout));
   let stdout = text(&output.stdout);
   assert!(stdout.contains("ok | 11 passed | 0 failed"), "{stdout}");
@@ -405,7 +410,7 @@ fn web_crypto_passes_under_yuzuko_test() {
 #[cfg(feature = "fetch")]
 #[test]
 fn form_data_encodes_and_parses_multipart() {
-  let output = yuzuko(&["test", "-A", "tests/form_data_test.ts"]);
+  let output = yuzuko(&["test", "-A", "tests/form_data/form_data_test.ts"]);
   assert_eq!(output.status.code(), Some(0), "{}", text(&output.stdout));
   let stdout = text(&output.stdout);
   assert!(stdout.contains("ok | 5 passed | 0 failed"), "{stdout}");
@@ -414,7 +419,7 @@ fn form_data_encodes_and_parses_multipart() {
 #[cfg(all(feature = "fetch", feature = "http"))]
 #[test]
 fn event_source_reconnects() {
-  let output = yuzuko(&["test", "-A", "tests/event_source_test.ts"]);
+  let output = yuzuko(&["test", "-A", "tests/net/event_source_test.ts"]);
   assert_eq!(output.status.code(), Some(0), "{}", text(&output.stdout));
   let stdout = text(&output.stdout);
   assert!(stdout.contains("ok | 2 passed | 0 failed"), "{stdout}");
@@ -422,7 +427,7 @@ fn event_source_reconnects() {
 
 #[test]
 fn microtask_runs_before_a_timer() {
-  let output = yuzuko(&["test", "-A", "tests/order_test.ts"]);
+  let output = yuzuko(&["test", "-A", "tests/runtime/order_test.ts"]);
   assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
   let stdout = text(&output.stdout);
   assert!(
@@ -449,7 +454,7 @@ fn usage_errors_exit_2() {
 fn delayed_v8_housekeeping_does_not_keep_the_process_alive() {
   let mut child = Command::new(env!("CARGO_BIN_EXE_yuzuko"))
     .current_dir(workspace())
-    .args(["run", "tests/fixtures/allocate_exit.ts"])
+    .args(["run", "tests/process/allocate_exit.ts"])
     .stdout(Stdio::piped())
     .stderr(Stdio::piped())
     .spawn()
@@ -535,7 +540,7 @@ fn same_directory(printed: &str, expected: &Path) {
 
 #[test]
 fn run_records_script_arguments() {
-  let script = "tests/cli/print_args.ts";
+  let script = "tests/run/print_args.ts";
   let cases = [
     (
       &["run", script, "--", "--fullscreen", "a"][..],
@@ -596,7 +601,7 @@ fn run_records_script_arguments() {
 
 #[test]
 fn exit_returns_the_requested_status() {
-  let script = "tests/cli/process_exit.ts";
+  let script = "tests/process/process_exit.ts";
   let limit = Duration::from_secs(20);
   let root = workspace();
   let run = |args: &[&str]| run_deadline(args, &root, &[], limit);
@@ -664,7 +669,7 @@ fn exit_returns_the_requested_status() {
   for mode in ["worker", "worker-module"] {
     let output = run(&[
       "run",
-      "--allow-read=tests/cli/process_exit_worker.js",
+      "--allow-read=tests/process/process_exit_worker.js",
       script,
       mode,
     ]);
@@ -684,7 +689,7 @@ fn exit_returns_the_requested_status() {
 
 #[test]
 fn process_info_reads_env_and_changes_directory() {
-  let script = workspace().join("tests/cli/process_info.ts");
+  let script = workspace().join("tests/process/process_info.ts");
   let script = script.to_str().unwrap();
   let info = run_deadline(
     &["run", "-A", script, "info"],
@@ -781,7 +786,7 @@ fn process_info_reads_env_and_changes_directory() {
 
 #[test]
 fn test_records_empty_args_and_exit_skips_the_summary() {
-  let listed = yuzuko(&["test", "-A", "tests/process_args_test.ts"]);
+  let listed = yuzuko(&["test", "-A", "tests/harness/process_args_test.ts"]);
   assert_eq!(listed.status.code(), Some(0), "{}", text(&listed.stderr));
   let stdout = text(&listed.stdout);
   assert!(
@@ -790,7 +795,7 @@ fn test_records_empty_args_and_exit_skips_the_summary() {
   );
 
   let stopped = run_deadline(
-    &["test", "-A", "tests/cli/exit_from_runner.ts"],
+    &["test", "-A", "tests/harness/exit_from_runner.ts"],
     &workspace(),
     &[],
     Duration::from_secs(20),
@@ -809,7 +814,7 @@ fn test_records_empty_args_and_exit_skips_the_summary() {
 
 #[test]
 fn console_inspects_url_headers_and_search_params() {
-  let output = yuzuko(&["run", "tests/cli/console_inspect.js"]);
+  let output = yuzuko(&["run", "tests/console/console_inspect.js"]);
   assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
   let stdout = text(&output.stdout);
   assert!(
@@ -894,7 +899,7 @@ fn section<'a>(text: &'a str, name: &str) -> &'a str {
 
 #[test]
 fn console_inspects_host_instances() {
-  let output = yuzuko(&["run", "tests/cli/console_instances.js"]);
+  let output = yuzuko(&["run", "tests/console/console_instances.js"]);
   assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
   let stdout = text(&output.stdout);
   let controller = section(&stdout, "controller");
@@ -1385,7 +1390,7 @@ fn recover_after_compile_error(
 
 #[test]
 fn watch_flags_exit_2() {
-  let both = yuzuko(&["run", "--watch", "--watch-hmr", "tests/cli/hello.ts"]);
+  let both = yuzuko(&["run", "--watch", "--watch-hmr", "tests/run/hello.ts"]);
   assert_eq!(both.status.code(), Some(2));
   assert!(
     text(&both.stderr).contains("--watch and --watch-hmr cannot be combined"),
@@ -1393,7 +1398,7 @@ fn watch_flags_exit_2() {
     text(&both.stderr)
   );
 
-  let clear = yuzuko(&["run", "--no-clear-screen", "tests/cli/hello.ts"]);
+  let clear = yuzuko(&["run", "--no-clear-screen", "tests/run/hello.ts"]);
   assert_eq!(clear.status.code(), Some(2));
   assert!(
     text(&clear.stderr)
@@ -1402,7 +1407,7 @@ fn watch_flags_exit_2() {
     text(&clear.stderr)
   );
 
-  let missing = yuzuko(&["run", "--watch", "tests/cli/missing-entry.ts"]);
+  let missing = yuzuko(&["run", "--watch", "tests/run/missing-entry.ts"]);
   assert_eq!(missing.status.code(), Some(2));
   assert!(
     text(&missing.stderr).contains("cannot open entry"),
@@ -1440,7 +1445,7 @@ fn watch_exit_ends_the_session() {
 #[test]
 fn watch_after_the_entry_is_a_script_argument() {
   let output = run_deadline(
-    &["run", "tests/cli/print_args.ts", "--watch"],
+    &["run", "tests/run/print_args.ts", "--watch"],
     &workspace(),
     &[],
     Duration::from_secs(30),

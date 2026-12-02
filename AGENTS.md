@@ -67,13 +67,17 @@ crates/yuzuko_codec/
 crates/yuzuko_otel/       OpenTelemetry pipeline and OTLP export
 crates/yuzuko_macros/     #[op] host bindings
 examples/
-package.json              npm workspace for tools/types
+package.json              npm workspaces for tools/types and tests/otel
 tools/types/              yuzuko.d.ts follow-up and test typecheck
+tests/                    first-party programs, grouped by area
+tests/fixtures/           images, media, audio, webcodecs, and canvas bytes
+tests/fonts/              fonts the canvas tests load
+tests/workers/            dedicated-worker scripts shared by those programs
+tests/otel/               OpenTelemetry programs and their npm workspace
 tests/wpt/suite/          web-platform-tests submodule
 tests/wpt/expectations/
 tests/webgpu/suite/       gpuweb/cts submodule
 tests/webgpu/expectations/
-tests/fixtures/images/
 ```
 
 Feature crates depend on `yuzuko_core`. `yuzuko_core` does not depend on winit or wgpu. The binary calls each crate's `install`. The runtime crates are `yuzuko`, `yuzuko_core`, `yuzuko_dom`, `yuzuko_winter`, `yuzuko_window`, `yuzuko_image`, `yuzuko_canvas`, `yuzuko_webgpu`, `yuzuko_audio`, `yuzuko_codec`, and `yuzuko_otel`. `yuzuko_macros` is the binding macro and is not a runtime crate.
@@ -103,7 +107,7 @@ A behavior change includes its test in the same change.
 
 - Web-platform behavior is an upstream WPT file under `tests/wpt/suite`, run with `cargo test -p yuzuko --test wpt`. There is no `yuzuko wpt` subcommand. Update `tests/wpt/expectations` in the same change when results change, including newly passing subtests.
 - WebGPU conformance is the upstream gpuweb/cts pin at `tests/webgpu/suite`, run with `cargo test -p yuzuko --test cts`. There is no `yuzuko cts` subcommand. Build `out/` with `npm ci --ignore-scripts` and `npx grunt standalone` in that directory before the cargo test. Update `tests/webgpu/expectations` in the same change when results change, including newly passing cases. Do not copy CTS cases into the repository.
-- Behavior WPT does not cover is a `Yuzuko.test` in a `*_test.js`, `*.test.js`, `*_test.ts`, or `*.test.ts` file, run with `yuzuko test`. `Yuzuko.test` exists only in that command.
+- Behavior WPT does not cover is a `Yuzuko.test` in a `*_test.js`, `*.test.js`, `*_test.ts`, or `*.test.ts` file, run with `yuzuko test`. `Yuzuko.test` exists only in that command. Those programs live in a directory named for the area they cover. A program that loads bytes with `file:` fetch from `tests/fixtures`, `tests/fonts`, or `tests/wpt` is an entry directly in `tests/`, so that URL stays under the entry module's directory. `FontFace` sources that are URLs and `AudioWorklet.addModule` use that fetch. `tests/worker_test.ts` is also an entry in `tests/`: its worker fetches `tests/fonts`, and `new Worker(undefined)` loads the sibling file `tests/undefined`. `tests/workers`, `tests/fixtures`, and `tests/fonts` are shared. Module fixtures stay in `tests/defer`, `tests/source`, `tests/text_bytes`, and `tests/wasm`. Do not put a first-party test under `tests/wpt` or `tests/webgpu`.
 - Resolve imports with `oxc_resolver` and erase TypeScript with `oxc_transformer`. Do not shell out to `tsc`, and do not typecheck during `run` or `test`. Type errors in the root `tsconfig.json` program are `node tools/types/lint-types.mjs`. `node tools/types/lint-web-types.mjs` compares `yuzuko.d.ts` with the pinned `@types/web` and `@webgpu/types`.
 - Do not copy WPT cases into the repository.
 - Pixel comparisons for Canvas 2D use the vello CPU renderer. GPU present is a smoke test. Canvas 2D must fall back to the CPU when the GPU fails.

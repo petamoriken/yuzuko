@@ -40,18 +40,18 @@ fn foreground_task_wakes_the_event_loop() {
 
 #[test]
 fn hello_runs_a_relative_typescript_import() {
-  run_file(&workspace().join("tests/cli/hello.ts")).expect("hello.ts");
+  run_file(&workspace().join("tests/run/hello.ts")).expect("hello.ts");
 }
 
 #[test]
 fn javascript_extension_resolves_to_typescript() {
-  run_file(&workspace().join("tests/cli/via_js.ts")).expect("via_js.ts");
+  run_file(&workspace().join("tests/run/via_js.ts")).expect("via_js.ts");
 }
 
 #[test]
 fn thrown_error_names_the_typescript_file_and_line() {
   let error =
-    run_file(&workspace().join("tests/cli/throw.ts")).expect_err("throw.ts");
+    run_file(&workspace().join("tests/run/throw.ts")).expect_err("throw.ts");
   assert!(
     error.message.contains("throw.ts"),
     "stack should name the file: {}",
@@ -147,15 +147,17 @@ fn js_source_import_reports_a_syntax_error() {
   );
 }
 
-// `tests/defer_static_test.ts` passes under `yuzuko test` in its own
+// `tests/defer/defer_static_test.ts` passes under `yuzuko test` in its own
 // process. `run_tests` here SIGSEGVs on Linux, SIGBUSes on macOS, and
 // access-violates on Windows after other isolates in the same process.
 
 #[test]
 fn import_defer_eager_waits_for_namespace_observation() {
-  let code =
-    crate::run_tests(&[workspace().join("tests/defer_eager_test.ts")], None)
-      .expect("defer eager");
+  let code = crate::run_tests(
+    &[workspace().join("tests/defer/defer_eager_test.ts")],
+    None,
+  )
+  .expect("defer eager");
   assert_eq!(code, 0);
 }
 
@@ -199,9 +201,11 @@ fn import_defer_reports_a_missing_module() {
 
 #[test]
 fn text_and_bytes_modules() {
-  let code =
-    crate::run_tests(&[workspace().join("tests/text_bytes_test.ts")], None)
-      .expect("text and bytes");
+  let code = crate::run_tests(
+    &[workspace().join("tests/text_bytes/text_bytes_test.ts")],
+    None,
+  )
+  .expect("text and bytes");
   assert_eq!(code, 0);
 }
 
@@ -276,7 +280,7 @@ fn realm_globals_cover_phase_one_basics() {
 #[test]
 fn unhandled_rejection_fails() {
   let error =
-    run_file(&workspace().join("tests/cli/reject.ts")).expect_err("reject.ts");
+    run_file(&workspace().join("tests/run/reject.ts")).expect_err("reject.ts");
   assert!(
     error.message.contains("nope"),
     "rejection should include the reason: {}",

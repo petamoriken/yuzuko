@@ -74,7 +74,9 @@ Yuzuko.test("full ICU Intl", async () => {
   assert(host.timeZone.length > 0, "time zone");
   assert(host.locale.length > 0, "locale");
 
-  const worker = new Worker(new URL("./workers/intl.js", import.meta.url).href);
+  const worker = new Worker(
+    new URL("./workers/intl.js", import.meta.url).href,
+  );
   const workerProbe = await new Promise<IntlProbe>((resolve, reject) => {
     worker.onmessage = (event: MessageEvent) => resolve(event.data);
     worker.onerror = (event: ErrorEvent) => {

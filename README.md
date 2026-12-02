@@ -133,7 +133,7 @@ A Linux machine that runs a published binary needs the GTK 3, libxdo, libudev, l
 
 ```sh
 cargo run -p yuzuko -- run examples/hello.ts
-cargo run -p yuzuko -- test tests/pass_test.ts
+cargo run -p yuzuko -- test tests/harness/pass_test.ts
 cargo test -p yuzuko --test wpt
 cargo test -p yuzuko --test cts
 npm run fmt
