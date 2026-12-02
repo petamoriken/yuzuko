@@ -63,3 +63,21 @@ console.log("my-params");
 console.log(new MyParams("a=1"));
 console.log("calls");
 console.log(calls);
+
+console.log("brand-url");
+Object.defineProperty(URL, Symbol.hasInstance, {
+  configurable: true,
+  value() {
+    return false;
+  },
+});
+console.log(new URL("https://example.com/a"));
+delete URL[Symbol.hasInstance];
+
+console.log("brand-null");
+const bareUrl = new URL("https://example.com/a");
+Object.setPrototypeOf(bareUrl, null);
+console.log(bareUrl);
+
+console.log("brand-impostor");
+console.log(Object.create(URL.prototype));

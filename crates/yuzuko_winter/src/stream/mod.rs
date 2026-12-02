@@ -7512,39 +7512,23 @@ fn abort_signal<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   value: v8::Local<v8::Value>,
 ) -> Result<v8::Local<'s, v8::Object>, OpError> {
+  if !yuzuko_core::brand::has(scope, value, "AbortSignal") {
+    return Err(OpError::type_("The signal is not an AbortSignal"));
+  }
   let Ok(object) = v8::Local::<v8::Object>::try_from(value) else {
     return Err(OpError::type_("The signal is not an AbortSignal"));
   };
-  // A prototype impersonator is `instanceof AbortSignal` and has no host brand.
-  if !object.is_api_wrapper() {
-    return Err(OpError::type_("The signal is not an AbortSignal"));
-  }
-  let Some(ctor) =
-    yuzuko_core::intrinsics::intrinsic_function(scope, "AbortSignal")
-  else {
-    return Err(OpError::type_("The signal is not an AbortSignal"));
-  };
-  let ctor: v8::Local<v8::Object> = ctor.into();
-  let object = yuzuko_core::op::root(scope, object);
-  let ctor = yuzuko_core::op::root(scope, ctor);
-  let probe: v8::Local<v8::Value> = object.into();
-  if probe.instance_of(scope, ctor) != Some(true) {
-    return Err(OpError::type_("The signal is not an AbortSignal"));
-  }
-  v8::Local::<v8::Object>::try_from(probe)
-    .map_err(|_| OpError::type_("The signal is not an AbortSignal"))
+  Ok(yuzuko_core::op::root(scope, object))
 }
 
 fn aborted_reason(
   scope: &mut v8::PinScope,
   signal: v8::Local<v8::Object>,
 ) -> Result<Option<v8::Global<v8::Value>>, OpError> {
-  let aborted = property(scope, signal, "aborted")?
-    .is_some_and(|value| value.boolean_value(scope));
-  if !aborted {
+  if !yuzuko_core::brand::signal_aborted(scope, signal) {
     return Ok(None);
   }
-  let reason = property(scope, signal, "reason")?
+  let reason = yuzuko_core::brand::signal_reason(scope, signal)
     .unwrap_or_else(|| v8::undefined(scope).into());
   Ok(Some(v8::Global::new(scope, reason)))
 }
@@ -9006,6 +8990,7 @@ fn reconfigure_iterator_method(
 
 pub fn install(scope: &mut v8::PinScope) {
   ReadableStream::install(scope);
+  yuzuko_core::brand::register::<ReadableStream>("ReadableStream");
   install_stream_extras(scope);
   ReadableStreamDefaultReader::install(scope);
   ReadableStreamDefaultController::install(scope);

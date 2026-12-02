@@ -98,6 +98,10 @@ pub(crate) fn install(scope: &mut v8::PinScope) {
     define_legacy_codes(scope, &prototype);
   }
   install_quota_exceeded(scope);
+  yuzuko_core::brand::register_error::<DOMException>("DOMException");
+  yuzuko_core::brand::register_error::<QuotaExceededError>(
+    "QuotaExceededError",
+  );
 }
 
 pub struct QuotaExceededError {

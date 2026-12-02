@@ -63,14 +63,14 @@ struct SpanInfo {
   external: bool,
 }
 
+type TemporalSlot = RefCell<Option<v8::Global<v8::Function>>>;
+
 thread_local! {
   static ENABLED: Cell<bool> = const { Cell::new(true) };
   static ROOT: RefCell<Option<v8::Global<v8::Object>>> =
     const { RefCell::new(None) };
-  static TEMPORAL_INSTANT: RefCell<Option<v8::Global<v8::Object>>> =
-    const { RefCell::new(None) };
-  static TEMPORAL_ZONED: RefCell<Option<v8::Global<v8::Object>>> =
-    const { RefCell::new(None) };
+  static TEMPORAL_INSTANT: TemporalSlot = const { RefCell::new(None) };
+  static TEMPORAL_ZONED: TemporalSlot = const { RefCell::new(None) };
   static OBSERVABLES: RefCell<Vec<Observable>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -186,29 +186,38 @@ fn capture_temporal(scope: &mut v8::PinScope) {
   let Ok(temporal) = v8::Local::<v8::Object>::try_from(temporal) else {
     return;
   };
-  capture_ctor(scope, temporal, "Instant", &TEMPORAL_INSTANT);
-  capture_ctor(scope, temporal, "ZonedDateTime", &TEMPORAL_ZONED);
+  store_clock(scope, temporal, "Instant", &TEMPORAL_INSTANT);
+  store_clock(scope, temporal, "ZonedDateTime", &TEMPORAL_ZONED);
 }
 
-fn capture_ctor(
+fn store_clock(
+  scope: &v8::PinScope,
+  temporal: v8::Local<v8::Object>,
+  name: &str,
+  slot: &'static std::thread::LocalKey<TemporalSlot>,
+) {
+  let Some(clock) = capture_clock(scope, temporal, name) else {
+    return;
+  };
+  slot.with(|slot| *slot.borrow_mut() = Some(clock));
+}
+
+fn capture_clock(
   scope: &v8::PinScope,
   object: v8::Local<v8::Object>,
   name: &str,
-  slot: &'static std::thread::LocalKey<RefCell<Option<v8::Global<v8::Object>>>>,
-) {
-  let Some(key) = v8::String::new(scope, name) else {
-    return;
-  };
-  let Some(value) = object.get(scope, key.into()) else {
-    return;
-  };
+) -> Option<v8::Global<v8::Function>> {
+  let key = v8::String::new(scope, name)?;
+  let value = object.get_real_named_property(scope, key.into())?;
   if !value.is_function() {
-    return;
+    return None;
   }
   let Ok(ctor) = v8::Local::<v8::Object>::try_from(value) else {
-    return;
+    return None;
   };
-  slot.with(|slot| *slot.borrow_mut() = Some(v8::Global::new(scope, ctor)));
+  let nanos =
+    yuzuko_core::brand::prototype_getter(scope, ctor, "epochNanoseconds")?;
+  Some(v8::Global::new(scope, nanos))
 }
 
 fn span_kind<'s>(scope: &v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Object> {
@@ -378,7 +387,8 @@ fn open_span<'s>(
   let name = span_name(scope, name)?;
   let root = option_flag(scope, options, "root")?;
   let kind = proto_kind(scope, options)?;
-  let start = time_to_nanos(scope, option_value(scope, options, "startTime")?)?;
+  let start_time = option_value(scope, options, "startTime")?;
+  let start = time_to_nanos(scope, start_time)?;
   let parent_link = parent_of(scope, options, parent)?;
   let attributes =
     encode_attrs(scope, option_value(scope, options, "attributes")?)?;
@@ -730,7 +740,7 @@ fn copy_exception(
 }
 
 fn push_event(
-  scope: &v8::PinScope,
+  scope: &mut v8::PinScope,
   span: v8::Local<v8::Object>,
   name: v8::Local<v8::Value>,
   second: v8::Local<v8::Value>,
@@ -2145,7 +2155,7 @@ fn attr_row(name: &str, encoded: &Value) -> Value {
 }
 
 fn is_time(
-  scope: &v8::PinScope,
+  scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
 ) -> Result<bool, Pending> {
   if value.is_number() || value.is_date() || value.is_array() {
@@ -2155,7 +2165,7 @@ fn is_time(
 }
 
 fn time_to_nanos(
-  scope: &v8::PinScope,
+  scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
 ) -> Result<Option<String>, Pending> {
   if value.is_null_or_undefined() {
@@ -2191,44 +2201,47 @@ fn hr_time(
 }
 
 fn temporal_nanos(
-  scope: &v8::PinScope,
+  scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
 ) -> Result<Option<String>, Pending> {
   if !value.is_object() {
     return Ok(None);
   }
-  let instant = TEMPORAL_INSTANT.with(|slot| slot.borrow().clone());
-  let zoned = TEMPORAL_ZONED.with(|slot| slot.borrow().clone());
-  let is_instant = match instant {
-    Some(ctor) => {
-      let ctor = v8::Local::new(scope, ctor);
-      value.instance_of(scope, ctor).ok_or(Pending)?
-    }
-    None => false,
-  };
-  let is_zoned = if is_instant {
-    false
-  } else {
-    match zoned {
-      Some(ctor) => {
-        let ctor = v8::Local::new(scope, ctor);
-        value.instance_of(scope, ctor).ok_or(Pending)?
-      }
-      None => false,
-    }
-  };
-  if !is_instant && !is_zoned {
-    return Ok(None);
-  }
   let Some(object) = as_object(value) else {
     return Ok(None);
   };
-  let nanos = prop(scope, object, "epochNanoseconds")?;
-  if !nanos.is_big_int() {
-    return Ok(None);
+  if let Some(text) = clock_nanos(scope, object, &TEMPORAL_INSTANT)? {
+    return Ok(Some(text));
   }
-  let bigint = nanos.to_big_int(scope).ok_or(Pending)?;
-  Ok(Some(bigint_decimal(&bigint)))
+  clock_nanos(scope, object, &TEMPORAL_ZONED)
+}
+
+fn clock_nanos(
+  scope: &mut v8::PinScope,
+  object: v8::Local<v8::Object>,
+  slot: &'static std::thread::LocalKey<TemporalSlot>,
+) -> Result<Option<String>, Pending> {
+  let getter = slot.with(|slot| slot.borrow().clone());
+  let Some(getter) = getter else {
+    return Ok(None);
+  };
+  let getter = v8::Local::new(scope, getter);
+  let receiver: v8::Local<v8::Value> = object.into();
+  // The captured getter rejects a receiver without the internal slot.
+  let text = {
+    v8::tc_scope!(let scope, scope);
+    let Some(nanos) = getter.call(scope, receiver, &[]) else {
+      return Ok(None);
+    };
+    if !nanos.is_big_int() {
+      return Ok(None);
+    }
+    let Some(bigint) = nanos.to_big_int(scope) else {
+      return Ok(None);
+    };
+    bigint_decimal(&bigint)
+  };
+  Ok(Some(text))
 }
 
 fn millis_to_nanos(millis: f64) -> Option<String> {

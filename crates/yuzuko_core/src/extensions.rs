@@ -53,6 +53,8 @@ pub fn install(scope: &mut v8::PinScope) {
   for extension in extensions {
     extension(scope);
   }
+  crate::inspect::capture_brands(scope);
+  crate::brand::capture_accessors(scope);
   crate::intrinsics::capture(scope);
 }
 

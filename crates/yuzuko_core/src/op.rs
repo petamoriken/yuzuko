@@ -571,6 +571,10 @@ where
   unsafe {
     v8::Object::wrap::<HOST_TAG, HostObject<T>>(scope, object, &member);
   }
+  // The private is the brand. JavaScript cannot read or copy it. A subclass
+  // receiver is this same object, and each base is stamped so a base check
+  // matches.
+  stamp_brand::<T>(scope, object);
   object
 }
 
@@ -598,6 +602,20 @@ pub fn register_subclass<Derived: 'static, Base: 'static>(offset: usize) {
     if !seen {
       bases.push(entry);
     }
+  }
+  drop(bases);
+  let base_key = std::any::type_name::<Base>();
+  let grand: Vec<&'static str> = {
+    let brands = brand_bases();
+    brands
+      .iter()
+      .filter(|(found, _)| *found == base)
+      .map(|(_, key)| *key)
+      .collect()
+  };
+  remember_brand_base(derived, base_key);
+  for key in grand {
+    remember_brand_base(derived, key);
   }
 }
 
@@ -662,6 +680,67 @@ where
   unsafe { v8::Object::unwrap::<HOST_TAG, HostObject<T>>(scope, object) }
 }
 
+/// Whether `object` carries the private symbol named `key`.
+///
+/// `key` is `std::any::type_name` of the Rust type. The symbol comes from
+/// `Private::for_api`, so JavaScript cannot forge it.
+pub(crate) fn has_brand(
+  scope: &mut v8::PinScope,
+  object: v8::Local<v8::Object>,
+  key: &'static str,
+) -> bool {
+  let Some(name) = v8::String::new(scope, key) else {
+    return false;
+  };
+  let unit: &v8::PinScope<'_, '_, ()> = scope;
+  let private = v8::Private::for_api(unit, Some(name));
+  object.has_private(scope, private) == Some(true)
+}
+
+fn stamp_brand<T: 'static>(
+  scope: &mut v8::PinScope,
+  object: v8::Local<v8::Object>,
+) {
+  let id = std::any::TypeId::of::<T>();
+  let mut keys = vec![std::any::type_name::<T>()];
+  {
+    let bases = brand_bases();
+    for (derived, key) in bases.iter() {
+      if *derived == id {
+        keys.push(*key);
+      }
+    }
+  }
+  for key in keys {
+    let Some(name) = v8::String::new(scope, key) else {
+      continue;
+    };
+    let unit: &v8::PinScope<'_, '_, ()> = scope;
+    let private = v8::Private::for_api(unit, Some(name));
+    let value: v8::Local<v8::Value> = v8::undefined(scope).into();
+    let _ = object.set_private(scope, private, value);
+  }
+}
+
+fn remember_brand_base(derived: std::any::TypeId, base_key: &'static str) {
+  let mut bases = brand_bases();
+  if bases
+    .iter()
+    .any(|(found, key)| *found == derived && *key == base_key)
+  {
+    return;
+  }
+  bases.push((derived, base_key));
+}
+
+fn brand_bases()
+-> std::sync::MutexGuard<'static, Vec<(std::any::TypeId, &'static str)>> {
+  use std::sync::Mutex;
+  static BRANDS: Mutex<Vec<(std::any::TypeId, &'static str)>> =
+    Mutex::new(Vec::new());
+  BRANDS.lock().expect("brand bases")
+}
+
 /// # Safety
 ///
 /// `object` must be a live handle. The returned borrow lasts until `object`
@@ -677,8 +756,6 @@ pub unsafe fn host_ref<T: 'static>(
   let member = unsafe {
     v8::Object::unwrap::<HOST_TAG, HostObject<Marker>>(scope, object)
   }?;
-  // Every host object shares this prefix. The concrete value is not read
-  // through `Marker`.
   let raw =
     unsafe { member.as_ref() } as *const HostObject<Marker> as *const u8;
   let id = unsafe { raw.cast::<std::any::TypeId>().read() };

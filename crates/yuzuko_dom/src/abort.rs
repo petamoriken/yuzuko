@@ -248,6 +248,7 @@ impl AbortController {
 
 pub(crate) fn install(scope: &mut v8::PinScope) {
   AbortSignal::install(scope);
+  yuzuko_core::brand::register::<AbortSignal>("AbortSignal");
   AbortController::install(scope);
   let constructor = AbortSignal::template(scope)
     .get_function(scope)

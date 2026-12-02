@@ -862,6 +862,28 @@ fn console_inspects_url_headers_and_search_params() {
   );
   assert!(!stdout.contains("Symbol("), "{stdout}");
   assert!(!stdout.contains("hook"), "{stdout}");
+  let brand_url = stdout
+    .split("brand-url\n")
+    .nth(1)
+    .unwrap_or("")
+    .split("brand-null\n")
+    .next()
+    .unwrap_or("");
+  assert!(
+    brand_url.contains("href: \"https://example.com/a\""),
+    "{brand_url}"
+  );
+  let brand_null = stdout
+    .split("brand-null\n")
+    .nth(1)
+    .unwrap_or("")
+    .split("brand-impostor\n")
+    .next()
+    .unwrap_or("");
+  assert!(brand_null.contains("URL {"), "{brand_null}");
+  assert!(brand_null.contains("href:"), "{brand_null}");
+  let impostor = stdout.split("brand-impostor\n").nth(1).unwrap_or("");
+  assert!(!impostor.contains("https://example.com"), "{impostor}");
 }
 
 fn section<'a>(text: &'a str, name: &str) -> &'a str {
@@ -945,6 +967,16 @@ fn console_inspects_host_instances() {
     section(&stdout, "blob").trim(),
     "Blob { size: 2, type: \"text/plain\" }"
   );
+  let dom_exception = section(&stdout, "dom-exception");
+  assert!(
+    dom_exception.contains("NotFoundError: boom"),
+    "{dom_exception}"
+  );
+  let dom_null = section(&stdout, "dom-null");
+  assert!(dom_null.contains("NotFoundError: boom"), "{dom_null}");
+  let error_impostor = section(&stdout, "error-impostor");
+  assert!(error_impostor.starts_with("Error {"), "{error_impostor}");
+  assert!(!error_impostor.contains(" at "), "{error_impostor}");
   let file = section(&stdout, "file");
   assert!(file.contains("name: \"a.txt\""), "{file}");
   assert!(file.contains("lastModified:"), "{file}");

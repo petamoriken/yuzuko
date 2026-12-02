@@ -287,11 +287,7 @@ fn object_is_url(
   scope: &mut v8::PinScope,
   object: v8::Local<v8::Object>,
 ) -> bool {
-  let symbol = v8::Symbol::get_to_string_tag(scope);
-  object
-    .get(scope, symbol.into())
-    .and_then(|value| value.to_string(scope))
-    .is_some_and(|text| text.to_rust_string_lossy(scope) == "URL")
+  yuzuko_core::brand::has(scope, object.into(), "URL")
 }
 
 fn optional_field(

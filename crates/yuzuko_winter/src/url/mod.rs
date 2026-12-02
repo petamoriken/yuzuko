@@ -495,6 +495,8 @@ impl UrlSearchParams {
 pub fn install(scope: &mut v8::PinScope) {
   Url::install(scope);
   UrlSearchParams::install(scope);
+  yuzuko_core::brand::register::<Url>("URL");
+  yuzuko_core::brand::register::<UrlSearchParams>("URLSearchParams");
   let iterator = SearchIter::template(scope);
   crate::util::adopt_iterator_prototype(scope, iterator);
   let constructor = UrlSearchParams::template(scope)

@@ -298,6 +298,7 @@ impl WebSocketError {
 
 pub(crate) fn install(scope: &mut v8::PinScope) {
   WebSocketError::install(scope);
+  yuzuko_core::brand::register_error::<WebSocketError>("WebSocketError");
   link_exception(scope);
   WebSocketStream::install(scope);
 }

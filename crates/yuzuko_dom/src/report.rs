@@ -254,14 +254,7 @@ fn error_message(
 }
 
 fn is_error(scope: &mut v8::PinScope, value: v8::Local<v8::Value>) -> bool {
-  let global = scope.get_current_context().global(scope);
-  let Some(constructor) = global
-    .get(scope, key(scope, "Error").into())
-    .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-  else {
-    return false;
-  };
-  value.instance_of(scope, constructor).unwrap_or(false)
+  yuzuko_core::brand::is_error(scope, value)
 }
 
 fn install_onerror(scope: &mut v8::PinScope, global: v8::Local<v8::Object>) {

@@ -4,6 +4,7 @@ extern crate self as yuzuko_core;
 
 mod audit;
 pub mod base64;
+pub mod brand;
 #[cfg(feature = "child")]
 mod child;
 mod clone;

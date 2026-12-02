@@ -62,6 +62,7 @@ pub fn install(scope: &mut v8::PinScope) {
   ClipboardItem::install(scope);
   super::drag::prepare(scope);
   DataTransfer::install(scope);
+  yuzuko_core::brand::register::<DataTransfer>("DataTransfer");
   super::drag::install(scope);
   ClipboardEvent::install(scope);
   ClipboardChangeEvent::install(scope);
@@ -1050,8 +1051,7 @@ fn read_clipboard_data(
   let Ok(data) = v8::Local::<v8::Object>::try_from(value) else {
     return Err(OpError::type_("clipboardData is not a DataTransfer"));
   };
-  if unsafe { yuzuko_core::op::host_ref::<DataTransfer>(scope, data) }.is_none()
-  {
+  if !yuzuko_core::brand::has(scope, data.into(), "DataTransfer") {
     return Err(OpError::type_("clipboardData is not a DataTransfer"));
   }
   Ok(Some(traced(scope, data)))

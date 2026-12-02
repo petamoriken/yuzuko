@@ -2407,13 +2407,7 @@ fn event_target<'s>(
       "The provided value is not of type 'EventTarget'.",
     ));
   };
-  let global = scope.get_current_context().global(scope);
-  let is_target = global
-    .get(scope, key(scope, "EventTarget").into())
-    .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
-    .and_then(|constructor| object.instance_of(scope, constructor.into()))
-    .unwrap_or(false);
-  if !is_target {
+  if !yuzuko_core::brand::of::<target::EventTarget>(scope, object.into()) {
     return Err(OpError::type_(
       "The provided value is not of type 'EventTarget'.",
     ));
@@ -2786,12 +2780,8 @@ fn read_data_transfer(
       "The provided value is not of type 'DataTransfer'.",
     ));
   };
-  let global = scope.get_current_context().global(scope);
-  let is_transfer = global
-    .get(scope, key(scope, "DataTransfer").into())
-    .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
-    .and_then(|constructor| object.instance_of(scope, constructor.into()))
-    .unwrap_or(false);
+  let is_transfer =
+    yuzuko_core::brand::has(scope, object.into(), "DataTransfer");
   if !is_transfer {
     return Err(OpError::type_(
       "The provided value is not of type 'DataTransfer'.",

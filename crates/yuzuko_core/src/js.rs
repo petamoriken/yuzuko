@@ -877,41 +877,24 @@ pub(crate) fn array_element<'s>(
   }
 }
 
-/// Whether `value` is an instance of the realm's current `globalThis.URL`.
+/// Whether `value` is a host `URL`.
+///
+/// `Symbol.hasInstance` and the instance's prototype are not consulted.
 pub(crate) fn is_url(
   scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
 ) -> bool {
-  let global = scope.get_current_context().global(scope);
-  let Some(key) = v8::String::new(scope, "URL") else {
-    return false;
-  };
-  let Some(ctor) = global.get(scope, key.into()) else {
-    return false;
-  };
-  let Ok(ctor) = v8::Local::<v8::Object>::try_from(ctor) else {
-    return false;
-  };
-  value.instance_of(scope, ctor) == Some(true)
+  crate::brand::has(scope, value, "URL")
 }
 
-/// `ToString(object.href)`. A throw or a failed read is `None`; the
-/// exception is not rethrown.
+/// The captured `URL.prototype.href` getter.
+///
+/// A throw or a non-string result is `None`. The exception is not rethrown.
 pub(crate) fn url_href(
   scope: &mut v8::PinScope,
   object: v8::Local<v8::Object>,
 ) -> Option<String> {
-  let key = v8::String::new(scope, "href")?;
-  v8::tc_scope!(let tc, scope);
-  match object.get(tc, key.into()) {
-    Some(value) if tc.exception().is_none() => match value.to_string(tc) {
-      Some(text) if tc.exception().is_none() => {
-        Some(text.to_rust_string_lossy(tc))
-      }
-      _ => None,
-    },
-    _ => None,
-  }
+  crate::brand::url_href(scope, object)
 }
 
 /// `Error` whose message is `message`, or `TypeError` when the text cannot

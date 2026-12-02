@@ -152,6 +152,17 @@ pub struct HostState {
   pub dom_exception: Option<v8::Global<v8::Function>>,
   /// Built-ins captured before user code runs. See [`crate::intrinsics`].
   pub intrinsics: HashMap<&'static str, v8::Global<v8::Value>>,
+  /// One `toString` per Temporal class, captured before user code.
+  /// Calling it checks that class's internal slot.
+  pub temporal_to_string: [Option<v8::Global<v8::Function>>; 8],
+  /// `Function.prototype[Symbol.hasInstance]`, captured before user code.
+  pub ordinary_has_instance: Option<v8::Global<v8::Function>>,
+  /// `URL.prototype.href` getter, captured before user code.
+  pub url_href: Option<v8::Global<v8::Function>>,
+  /// `AbortSignal.prototype.aborted` getter, captured before user code.
+  pub abort_aborted: Option<v8::Global<v8::Function>>,
+  /// `AbortSignal.prototype.reason` getter, captured before user code.
+  pub abort_reason: Option<v8::Global<v8::Function>>,
   /// Directory of the entry module. `file:` fetch may not leave it.
   pub entry_dir: Option<PathBuf>,
   /// Absolute `file:` URL of the entry module. Relative fetch resolves here.
@@ -208,6 +219,11 @@ impl HostState {
       rejection_hook: None,
       dom_exception: None,
       intrinsics: HashMap::new(),
+      temporal_to_string: std::array::from_fn(|_| None),
+      ordinary_has_instance: None,
+      url_href: None,
+      abort_aborted: None,
+      abort_reason: None,
       entry_dir: None,
       entry_url: None,
       module_generation: 0,

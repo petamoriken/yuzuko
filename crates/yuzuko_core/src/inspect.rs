@@ -547,39 +547,88 @@ fn prototype_call<'s>(
   try_call(scope, function, receiver, &[])
 }
 
-fn global_function(
-  scope: &mut v8::PinScope,
-  name: &str,
-) -> Option<v8::Global<v8::Function>> {
-  let global = crate::js::global(scope);
-  let key = v8_str(scope, name);
-
-  {
-    v8::tc_scope!(let tc, scope);
-    match global.get(tc, key.into()) {
-      Some(value) => v8::Local::<v8::Function>::try_from(value)
-        .ok()
-        .map(|function| v8::Global::new(tc, function)),
-      None => None,
+/// Captures Temporal `toString` and `Function.prototype[@@hasInstance]`.
+///
+/// Those functions see internal slots and `[[Prototype]]`. A later
+/// replacement of `Symbol.hasInstance` or of the method is not observed.
+/// A failure leaves the slot empty and that printing falls through.
+pub(crate) fn capture_brands(scope: &mut v8::PinScope) {
+  let mut temporal_to_string = std::array::from_fn(|_| None);
+  if let Some(temporal) = named_global(scope, "Temporal") {
+    let temporal = v8::Local::new(scope, temporal);
+    for (index, name) in TEMPORAL_TYPES.iter().enumerate() {
+      temporal_to_string[index] =
+        constructor_method(scope, temporal, name, "toString");
     }
   }
+  let ordinary_has_instance = function_has_instance(scope);
+  crate::host::with_mut(|state| {
+    state.temporal_to_string = temporal_to_string;
+    state.ordinary_has_instance = ordinary_has_instance;
+  });
 }
 
-fn instance_of_name(
+fn named_global(
   scope: &mut v8::PinScope,
-  value: v8::Local<v8::Value>,
   name: &str,
-) -> bool {
-  let Some(ctor) = global_function(scope, name) else {
-    return false;
-  };
-  let ctor = v8::Local::new(scope, ctor);
-  let result = {
-    v8::tc_scope!(let tc, scope);
-    let object: v8::Local<v8::Object> = ctor.into();
-    value.instance_of(tc, object)
-  };
-  matches!(result, Some(true))
+) -> Option<v8::Global<v8::Object>> {
+  let global = crate::js::global(scope);
+  let key = v8_str(scope, name);
+  v8::tc_scope!(let tc, scope);
+  let value = global.get(tc, key.into())?;
+  if tc.exception().is_some() {
+    return None;
+  }
+  let object = v8::Local::<v8::Object>::try_from(value).ok()?;
+  Some(v8::Global::new(tc, object))
+}
+
+fn constructor_method(
+  scope: &mut v8::PinScope,
+  namespace: v8::Local<v8::Object>,
+  name: &str,
+  method: &str,
+) -> Option<v8::Global<v8::Function>> {
+  let key = v8_str(scope, name);
+  let ctor = namespace.get_real_named_property(scope, key.into())?;
+  let ctor = v8::Local::<v8::Object>::try_from(ctor).ok()?;
+  let proto_key = v8_str(scope, "prototype");
+  let prototype = ctor.get_real_named_property(scope, proto_key.into())?;
+  let prototype = v8::Local::<v8::Object>::try_from(prototype).ok()?;
+  let method_key = v8_str(scope, method);
+  let function = prototype.get_real_named_property(scope, method_key.into())?;
+  let function = v8::Local::<v8::Function>::try_from(function).ok()?;
+  Some(v8::Global::new(scope, function))
+}
+
+fn function_has_instance(
+  scope: &mut v8::PinScope,
+) -> Option<v8::Global<v8::Function>> {
+  let function = named_global(scope, "Function")?;
+  let function = v8::Local::new(scope, function);
+  let key = v8_str(scope, "prototype");
+  let prototype = function.get_real_named_property(scope, key.into())?;
+  let prototype = v8::Local::<v8::Object>::try_from(prototype).ok()?;
+  let symbol = v8::Symbol::get_has_instance(scope);
+  let value = prototype.get_real_named_property(scope, symbol.into())?;
+  let value = v8::Local::<v8::Function>::try_from(value).ok()?;
+  Some(v8::Global::new(scope, value))
+}
+
+/// The captured `toString` returns a string only when the receiver has that
+/// Temporal slot. A throw is a missing slot and is ignored.
+fn call_brand_string(
+  scope: &mut v8::PinScope,
+  function: &v8::Global<v8::Function>,
+  receiver: v8::Local<v8::Value>,
+) -> Option<String> {
+  let function = v8::Local::new(scope, function);
+  v8::tc_scope!(let tc, scope);
+  let result = function.call(tc, receiver, &[])?;
+  if tc.exception().is_some() || !result.is_string() {
+    return None;
+  }
+  Some(result.to_rust_string_lossy(tc))
 }
 
 fn number_from(
@@ -738,9 +787,8 @@ fn format_with(
     return format_primitive(scope, ctx, value, ctx.colors);
   }
   let value = unwrap_proxy(scope, value)?;
-  // A prototype fails `instanceof`, so it keeps the ordinary object layout.
-  if is_temporal(scope, value)? {
-    let text = try_to_string(scope, value)?;
+  // A prototype has no Temporal slot, so it keeps the ordinary object layout.
+  if let Some(text) = temporal_text(scope, value)? {
     return Ok(color::paint(Ink::Temporal, &text, ctx.colors));
   }
   if is_web_record(scope, value) {
@@ -830,43 +878,64 @@ fn apply_ref(
   }
 }
 
-fn is_temporal(
+fn temporal_text(
   scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
-) -> Result<bool, Thrown> {
-  let global = crate::js::global(scope);
-  let key = v8_str(scope, "Temporal");
-  let temporal = try_get(scope, global, key.into())?;
-  let Ok(temporal) = v8::Local::<v8::Object>::try_from(temporal) else {
-    return Ok(false);
+) -> Result<Option<String>, Thrown> {
+  let Ok(object) = v8::Local::<v8::Object>::try_from(value) else {
+    return Ok(None);
   };
-  for name in TEMPORAL_TYPES {
-    let key = v8_str(scope, name);
-    let ctor = try_get(scope, temporal, key.into())?;
-    let Ok(ctor) = v8::Local::<v8::Object>::try_from(ctor) else {
-      continue;
-    };
-    let hit = {
-      v8::tc_scope!(let tc, scope);
-      match value.instance_of(tc, ctor) {
-        Some(hit) => Ok(hit),
-        None => Err(stash_exception!(tc)),
-      }
-    }?;
-    if hit {
-      return Ok(true);
+  let captured = crate::host::with(|state| state.temporal_to_string.clone());
+  let mut brand = None;
+  for function in captured.into_iter().flatten() {
+    if let Some(text) = call_brand_string(scope, &function, value) {
+      brand = Some(text);
+      break;
     }
   }
-  Ok(false)
+  let Some(brand) = brand else {
+    return Ok(None);
+  };
+  // A null prototype has no `toString` to call. The captured text is the
+  // intrinsic conversion. An own `toString` still runs and can throw.
+  if has_object_prototype(scope, object) || has_own_to_string(scope, object)? {
+    return Ok(Some(try_to_string(scope, value)?));
+  }
+  Ok(Some(brand))
+}
+
+fn has_object_prototype(
+  scope: &mut v8::PinScope,
+  object: v8::Local<v8::Object>,
+) -> bool {
+  object
+    .get_prototype(scope)
+    .is_some_and(|prototype| prototype.is_object())
+}
+
+fn has_own_to_string(
+  scope: &mut v8::PinScope,
+  object: v8::Local<v8::Object>,
+) -> Result<bool, Thrown> {
+  let key = v8_str(scope, "toString");
+  let found = {
+    v8::tc_scope!(let tc, scope);
+    match object.get_own_property_descriptor(tc, key.into()) {
+      Some(value) => Ok(value.is_object()),
+      None if tc.exception().is_some() => Err(stash_exception!(tc)),
+      None => Ok(false),
+    }
+  }?;
+  Ok(found)
 }
 
 fn is_web_record(
   scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
 ) -> bool {
-  instance_of_name(scope, value, "URL")
-    || instance_of_name(scope, value, "Headers")
-    || instance_of_name(scope, value, "URLSearchParams")
+  crate::brand::has(scope, value, "URL")
+    || crate::brand::has(scope, value, "Headers")
+    || crate::brand::has(scope, value, "URLSearchParams")
 }
 
 fn format_web(
@@ -876,9 +945,9 @@ fn format_web(
 ) -> Result<String, Thrown> {
   ctx.seen.push(v8::Global::new(scope, value));
   let indent = ctx.indent;
-  let formatted = if instance_of_name(scope, value, "URL") {
+  let formatted = if crate::brand::has(scope, value, "URL") {
     format_url(scope, ctx, value)
-  } else if instance_of_name(scope, value, "Headers") {
+  } else if crate::brand::has(scope, value, "Headers") {
     format_headers(scope, ctx, value)
   } else {
     format_search_params(scope, ctx, value)
@@ -1530,8 +1599,7 @@ fn format_raw(
       if keys.is_empty() {
         return Ok(color::paint(Ink::Date, &base, ctx.colors));
       }
-    } else if value.is_native_error() || instance_of_name(scope, value, "Error")
-    {
+    } else if crate::brand::is_error(scope, value) {
       base = format_error(scope, ctx, object, &mut keys)?;
       if keys.is_empty() {
         return Ok(base);
@@ -1760,6 +1828,26 @@ fn constructor_name(
   ))
 }
 
+/// Captured `Function.prototype[@@hasInstance]` with `constructor` as `this`.
+///
+/// That is OrdinaryHasInstance: it reads the current `prototype` and ignores
+/// a replaced `Symbol.hasInstance`. A throw is not an instance.
+fn ordinary_instance(
+  scope: &mut v8::PinScope,
+  constructor: v8::Local<v8::Function>,
+  value: v8::Local<v8::Value>,
+) -> Option<bool> {
+  let function =
+    crate::host::with(|state| state.ordinary_has_instance.clone())?;
+  let function = v8::Local::new(scope, function);
+  v8::tc_scope!(let tc, scope);
+  let result = function.call(tc, constructor.into(), &[value])?;
+  if tc.exception().is_some() {
+    return None;
+  }
+  Some(result.is_true())
+}
+
 fn own_constructor(
   scope: &mut v8::PinScope,
   object: v8::Local<v8::Object>,
@@ -1797,11 +1885,7 @@ fn own_constructor(
     return Ok(None);
   }
   let receiver = v8::Local::new(scope, original);
-  let is_instance = {
-    v8::tc_scope!(let tc, scope);
-    let function: v8::Local<v8::Object> = function.into();
-    receiver.instance_of(tc, function)
-  };
+  let is_instance = ordinary_instance(scope, function, receiver);
   if matches!(is_instance, Some(true)) {
     Ok(Some(name))
   } else {
@@ -1841,7 +1925,7 @@ fn own_keys(
       keys.push(Key::Symbol(symbol));
     }
   }
-  if value.is_native_error() || instance_of_name(scope, value, "Error") {
+  if crate::brand::is_error(scope, value) {
     keys.retain(|key| !matches!(key, Key::Name(name) if name == "cause"));
   }
   Ok(keys)

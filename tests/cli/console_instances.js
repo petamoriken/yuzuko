@@ -150,3 +150,23 @@ console.log({ a: { b: { c: { d: { e: new AbortController() } } } } });
 
 console.log("MARK deeper");
 console.log({ a: { b: { c: { d: { e: { f: new AbortController() } } } } } });
+
+console.log("MARK dom-exception");
+Object.defineProperty(DOMException, Symbol.hasInstance, {
+  configurable: true,
+  value() {
+    return false;
+  },
+});
+console.log(new DOMException("boom", "NotFoundError"));
+delete DOMException[Symbol.hasInstance];
+
+console.log("MARK dom-null");
+const bareException = new DOMException("boom", "NotFoundError");
+Object.setPrototypeOf(bareException, null);
+console.log(bareException);
+
+console.log("MARK error-impostor");
+const errorImpostor = Object.create(Error.prototype);
+errorImpostor.message = "hidden";
+console.log(errorImpostor);

@@ -1619,41 +1619,23 @@ fn read_abort(
   if field.is_null_or_undefined() {
     return Ok(None);
   }
-  let ctor = abort_constructor(scope)?;
-  if field.instance_of(scope, ctor) != Some(true) {
+  if !crate::brand::has(scope, field, "AbortSignal") {
     return Err(OpError::type_(SIGNAL_ABORT));
   }
   let Ok(signal) = v8::Local::<v8::Object>::try_from(field) else {
     return Err(OpError::type_(SIGNAL_ABORT));
   };
-  if aborted_flag(scope, signal)? {
+  if aborted_flag(scope, signal) {
     return Err(OpError::dom("AbortError", ALREADY_ABORTED));
   }
   Ok(Some(v8::Global::new(scope, signal)))
 }
 
-fn abort_constructor<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-) -> Result<v8::Local<'s, v8::Object>, OpError> {
-  let global = crate::js::global(scope);
-  let Some(key) = v8::String::new(scope, "AbortSignal") else {
-    return Err(OpError::type_(SIGNAL_ABORT));
-  };
-  let Some(value) = global.get(scope, key.into()) else {
-    return Err(OpError::type_(SIGNAL_ABORT));
-  };
-  v8::Local::<v8::Object>::try_from(value)
-    .map_err(|_| OpError::type_(SIGNAL_ABORT))
-}
-
 fn aborted_flag(
   scope: &mut v8::PinScope,
   object: v8::Local<v8::Object>,
-) -> Result<bool, OpError> {
-  let Some(value) = read_field(scope, object, "aborted")? else {
-    return Ok(false);
-  };
-  Ok(value.is_boolean() && value.is_true())
+) -> bool {
+  crate::brand::signal_aborted(scope, object)
 }
 
 fn read_args_field(

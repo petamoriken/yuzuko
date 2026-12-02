@@ -1052,7 +1052,7 @@ fn console_prints_temporal_like_to_string() {
       "2020-01-02",
       "2020-01-02",
       "{\n  a: {\n    b: { c: { d: { e: 2020-01-02 } } }\n  }\n}",
-      "[PlainDate: null prototype] {}",
+      "2020-01-02",
       "boom",
       "TypeError",
       "TypeError: Cannot convert a Symbol value to a string",
@@ -1089,6 +1089,52 @@ fn console_prints_temporal_like_to_string() {
     logs[1]
   );
   assert!(!logs[1].contains("nope"), "{}", logs[1]);
+}
+
+#[test]
+fn console_brand_ignores_has_instance() {
+  let logs = logs_of(
+    r#"
+    const date = Temporal.PlainDate.from("2020-01-02");
+    Object.defineProperty(Temporal.PlainDate, Symbol.hasInstance, {
+      configurable: true,
+      value() { return false; },
+    });
+    console.log(date);
+    const nulled = Temporal.PlainDate.from("2020-01-02");
+    Object.setPrototypeOf(nulled, null);
+    nulled.toString = () => "custom-null";
+    console.log(nulled);
+    console.log(Object.create(Temporal.PlainDate.prototype));
+    class Box {}
+    Object.defineProperty(Box, Symbol.hasInstance, {
+      configurable: true,
+      value() { return false; },
+    });
+    console.log(new Box());
+    function Fake() {}
+    Object.defineProperty(Fake, Symbol.hasInstance, {
+      configurable: true,
+      value() { return true; },
+    });
+    const plain = {};
+    plain.constructor = Fake;
+    console.log(plain);
+    const impostor = Object.create(Error.prototype);
+    impostor.message = "hidden";
+    console.log(impostor);
+    "#,
+  );
+  assert_eq!(logs[0], "2020-01-02");
+  assert_eq!(logs[1], "custom-null");
+  assert!(logs[2].contains('{'), "{}", logs[2]);
+  assert_ne!(logs[2], "2020-01-02");
+  assert_eq!(logs[3], "Box {}");
+  assert!(logs[4].starts_with('{'), "{}", logs[4]);
+  assert!(!logs[4].contains("Fake {"), "{}", logs[4]);
+  assert!(logs[5].starts_with("Error {"), "{}", logs[5]);
+  assert!(logs[5].contains("hidden"), "{}", logs[5]);
+  assert!(!logs[5].contains(" at "), "{}", logs[5]);
 }
 
 #[test]

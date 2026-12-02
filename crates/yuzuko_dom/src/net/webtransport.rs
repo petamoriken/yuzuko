@@ -370,6 +370,7 @@ impl WebTransportError {
 
 pub(crate) fn install(scope: &mut v8::PinScope) {
   WebTransportError::install(scope);
+  yuzuko_core::brand::register_error::<WebTransportError>("WebTransportError");
   link_exception(scope);
   WebTransport::install(scope);
 }

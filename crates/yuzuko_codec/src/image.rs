@@ -1369,20 +1369,7 @@ fn is_readable_stream(
   scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
 ) -> bool {
-  let Ok(object) = v8::Local::<v8::Object>::try_from(value) else {
-    return false;
-  };
-  let global = scope.get_current_context().global(scope);
-  let Some(key) = v8::String::new(scope, "ReadableStream") else {
-    return false;
-  };
-  let Some(ctor) = global.get(scope, key.into()) else {
-    return false;
-  };
-  let Ok(ctor) = v8::Local::<v8::Object>::try_from(ctor) else {
-    return false;
-  };
-  object.instance_of(scope, ctor).unwrap_or(false)
+  yuzuko_core::brand::has(scope, value, "ReadableStream")
 }
 
 fn detached_source(

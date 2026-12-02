@@ -416,12 +416,10 @@ fn read_feed_url(
   } else if url_instance(scope, value) {
     let object = v8::Local::<v8::Object>::try_from(value)
       .map_err(|_| OptionsError::Type(BAD_URL))?;
-    let href = property(scope, object, "href")?;
-    let href = v8::Local::new(scope, href);
-    let Ok(href) = v8::Local::<v8::String>::try_from(href) else {
+    let Some(href) = yuzuko_core::brand::url_href(scope, object) else {
       return Err(OptionsError::Type(BAD_URL));
     };
-    href.to_rust_string_lossy(scope)
+    href
   } else {
     return Err(OptionsError::Type(BAD_URL));
   };
@@ -433,11 +431,7 @@ fn read_feed_url(
 }
 
 fn url_instance(scope: &mut v8::PinScope, value: v8::Local<v8::Value>) -> bool {
-  let Some(ctor) = yuzuko_core::intrinsics::intrinsic_function(scope, "URL")
-  else {
-    return false;
-  };
-  value.instance_of(scope, ctor.into()) == Some(true)
+  yuzuko_core::brand::has(scope, value, "URL")
 }
 
 fn absolute_http(text: &str) -> bool {

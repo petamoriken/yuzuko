@@ -1352,6 +1352,7 @@ fn follow_body(
 
 pub fn install(scope: &mut v8::PinScope) {
   Headers::install(scope);
+  yuzuko_core::brand::register::<Headers>("Headers");
   install_headers_iterator(scope);
   Response::install(scope);
   crate::http::request::install(scope);
@@ -1696,11 +1697,20 @@ fn watch_abort(
   let Ok(object) = v8::Local::<v8::Object>::try_from(signal) else {
     return Ok(());
   };
-  let aborted = http_property(scope, object, "aborted")?
-    .is_some_and(|value| value.boolean_value(scope));
+  let branded = yuzuko_core::brand::has(scope, object.into(), "AbortSignal");
+  let aborted = if branded {
+    yuzuko_core::brand::signal_aborted(scope, object)
+  } else {
+    http_property(scope, object, "aborted")?
+      .is_some_and(|value| value.boolean_value(scope))
+  };
   if aborted {
     request.cancel.store(true, Ordering::Relaxed);
-    let reason = http_property(scope, object, "reason")?;
+    let reason = if branded {
+      yuzuko_core::brand::signal_reason(scope, object)
+    } else {
+      http_property(scope, object, "reason")?
+    };
     request.abort_reason = Some(match reason {
       Some(reason) if !reason.is_null_or_undefined() => {
         Reject::Thrown(v8::Global::new(scope, reason))
