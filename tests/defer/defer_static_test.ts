@@ -41,6 +41,10 @@ function throws(fn: () => unknown): unknown {
   return undefined;
 }
 
+function has(object: object, key: string): boolean {
+  return key in object;
+}
+
 Yuzuko.test("deferred modules stay unevaluated until observation", () => {
   assert(events.includes("default"), "default import evaluated at load");
   assert(defer === 5, "default binding");
@@ -80,12 +84,12 @@ Yuzuko.test("deferred modules stay unevaluated until observation", () => {
 Yuzuko.test("an exported then is omitted from the deferred namespace", () => {
   assert(hidden.then === undefined, "omitted then");
   assert(!events.includes("then"), "get then did not evaluate");
-  assert(!("then" in hidden), "then is not a binding");
+  assert(!has(hidden, "then"), "then is not a binding");
   assert(!events.includes("then"), "has then did not evaluate");
   assert(hidden.other === 2, "other");
   assert(count("then") === 1, "other evaluated once");
   assert(hidden.then === undefined, "then stays omitted");
-  assert(!("then" in hidden), "then stays absent");
+  assert(!has(hidden, "then"), "then stays absent");
   assert(count("then") === 1, "then read did not evaluate again");
 });
 
