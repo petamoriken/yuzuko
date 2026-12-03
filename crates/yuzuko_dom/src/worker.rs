@@ -13,7 +13,7 @@ use yuzuko_core::{
 };
 use yuzuko_macros::op;
 
-use crate::animation;
+use crate::animation_frame;
 use crate::event::target::{self, EventTarget};
 use crate::event::{ErrorEvent, define_is_trusted};
 use crate::message::{
@@ -55,7 +55,7 @@ pub(crate) fn install(scope: &mut v8::PinScope) {
     yuzuko_core::set_function(scope, proto, "close", close_worker);
   }
   install_location(scope, global);
-  animation::install(scope);
+  animation_frame::install(scope);
   if let Some(proto) = prototype(scope, "WorkerNavigator")
     && let Some(navigator) =
       global.get(scope, v8::String::new(scope, "navigator").unwrap().into())

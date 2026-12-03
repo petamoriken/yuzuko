@@ -5,12 +5,12 @@ pub(crate) mod proto;
 
 use std::sync::Mutex;
 
+use crate::attr::{KeyValue, format_number};
 use crate::config::{ExporterKind, Protocol, SignalExport};
 use crate::export::proto::{
   LogOut, MetricKind, MetricOut, SpanOut, encode_logs, encode_metrics,
   encode_traces, json_logs, json_metrics, json_traces,
 };
-use crate::model::{KeyValue, format_number};
 
 static OUTPUT: Mutex<()> = Mutex::new(());
 

@@ -1,4 +1,5 @@
-//! Small helpers for installing host functions.
+//! V8 value helpers: installing host functions, WebIDL numeric conversions,
+//! buffer copies, field and element reads, and exception values.
 //!
 //! `set_value` and `set_function` perform `[[Set]]`. An ordinary object
 //! created after user code can run uses `v8::Object::create_data_property`.

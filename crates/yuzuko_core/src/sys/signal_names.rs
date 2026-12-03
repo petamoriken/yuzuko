@@ -6,7 +6,7 @@
 
 #[cfg(feature = "signal")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Listen {
+pub(crate) enum SignalSlot {
   Index(usize),
   /// `SIGKILL` or `SIGSTOP`.
   Uncatchable,
@@ -36,40 +36,40 @@ pub(crate) const LISTEN_COUNT: usize = 20;
 pub(crate) const LISTEN_COUNT: usize = 0;
 
 #[cfg(feature = "signal")]
-pub(crate) fn listen(name: &str) -> Listen {
+pub(crate) fn signal_slot(name: &str) -> SignalSlot {
   if matches!(name, "SIGKILL" | "SIGSTOP") {
-    return Listen::Uncatchable;
+    return SignalSlot::Uncatchable;
   }
   #[cfg(windows)]
   {
-    windows_listen(name)
+    windows_signal_slot(name)
   }
   #[cfg(unix)]
   {
     match catch_index(name) {
-      Some(index) => Listen::Index(index),
-      None => Listen::Unknown,
+      Some(index) => SignalSlot::Index(index),
+      None => SignalSlot::Unknown,
     }
   }
   #[cfg(not(any(unix, windows)))]
   {
     let _ = name;
-    Listen::Unknown
+    SignalSlot::Unknown
   }
 }
 
 #[cfg(all(feature = "signal", windows))]
-fn windows_listen(name: &str) -> Listen {
+fn windows_signal_slot(name: &str) -> SignalSlot {
   match name {
-    "SIGINT" => Listen::Index(0),
-    "SIGTERM" => Listen::Index(1),
+    "SIGINT" => SignalSlot::Index(0),
+    "SIGTERM" => SignalSlot::Index(1),
     "SIGHUP" | "SIGQUIT" | "SIGPIPE" | "SIGALRM" | "SIGUSR1" | "SIGUSR2"
     | "SIGCHLD" | "SIGCONT" | "SIGTSTP" | "SIGTTIN" | "SIGTTOU" | "SIGURG"
     | "SIGXCPU" | "SIGXFSZ" | "SIGVTALRM" | "SIGPROF" | "SIGWINCH"
     | "SIGIO" | "SIGPWR" | "SIGSTKFLT" | "SIGINFO" | "SIGEMT" => {
-      Listen::Platform
+      SignalSlot::Platform
     }
-    _ => Listen::Unknown,
+    _ => SignalSlot::Unknown,
   }
 }
 
@@ -110,7 +110,7 @@ fn catch_index(name: &str) -> Option<usize> {
 }
 
 #[cfg(all(unix, any(feature = "signal", feature = "child")))]
-pub(crate) fn raw_number(index: usize) -> libc::c_int {
+pub(crate) fn signal_number(index: usize) -> libc::c_int {
   match index {
     0 => libc::SIGHUP,
     1 => libc::SIGINT,
@@ -146,9 +146,9 @@ pub(crate) fn raw_number(index: usize) -> libc::c_int {
 
 /// A signal `Child.kill` may send. Fatal faults stay out.
 #[cfg(all(unix, feature = "child"))]
-pub(crate) fn unix_send(name: &str) -> Option<libc::c_int> {
+pub(crate) fn sendable_signal(name: &str) -> Option<libc::c_int> {
   if let Some(index) = catch_index(name) {
-    let number = raw_number(index);
+    let number = signal_number(index);
     return (number != 0).then_some(number);
   }
   Some(match name {

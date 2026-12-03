@@ -1193,7 +1193,7 @@ fn input_data(
   if value.is_null() || value.is_undefined() {
     return None;
   }
-  Some(util::string_value(scope, value))
+  Some(util::string_or_empty(scope, value))
 }
 
 #[op(inherit = UIEvent)]

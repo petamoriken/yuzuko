@@ -21,13 +21,13 @@ use sha3::Sha3_512;
 use yuzuko_core::op::OpError;
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum Fail {
+pub(crate) enum ModernError {
   Operation(&'static str),
   Data(&'static str),
   Unsupported(&'static str),
 }
 
-impl Fail {
+impl ModernError {
   pub(crate) fn into_op(self) -> OpError {
     let (name, message) = match self {
       Self::Operation(message) => ("OperationError", message),
@@ -42,10 +42,11 @@ fn owned(bytes: impl AsRef<[u8]>) -> Vec<u8> {
   bytes.as_ref().to_vec()
 }
 
-fn random(len: usize) -> Result<Vec<u8>, Fail> {
+fn random(len: usize) -> Result<Vec<u8>, ModernError> {
   let mut bytes = vec![0u8; len];
-  getrandom::fill(&mut bytes)
-    .map_err(|_| Fail::Operation("The random number generator failed"))?;
+  getrandom::fill(&mut bytes).map_err(|_| {
+    ModernError::Operation("The random number generator failed")
+  })?;
   Ok(bytes)
 }
 
@@ -98,13 +99,15 @@ fn sponge(rate: usize, delim: u8, input: &[u8], out_len: usize) -> Vec<u8> {
   out
 }
 
-pub(crate) fn sha3(name: &str, data: &[u8]) -> Result<Vec<u8>, Fail> {
+pub(crate) fn sha3(name: &str, data: &[u8]) -> Result<Vec<u8>, ModernError> {
   Ok(match name {
     "SHA3-256" => Sha3_256::digest(data).to_vec(),
     "SHA3-384" => Sha3_384::digest(data).to_vec(),
     "SHA3-512" => Sha3_512::digest(data).to_vec(),
     _ => {
-      return Err(Fail::Unsupported("The digest algorithm is not supported"));
+      return Err(ModernError::Unsupported(
+        "The digest algorithm is not supported",
+      ));
     }
   })
 }
@@ -113,15 +116,17 @@ pub(crate) fn shake(
   name: &str,
   data: &[u8],
   out_len: usize,
-) -> Result<Vec<u8>, Fail> {
+) -> Result<Vec<u8>, ModernError> {
   if out_len == 0 {
-    return Err(Fail::Operation("The output length is zero"));
+    return Err(ModernError::Operation("The output length is zero"));
   }
   let rate = match name {
     "SHAKE128" => 168,
     "SHAKE256" => 136,
     _ => {
-      return Err(Fail::Unsupported("The digest algorithm is not supported"));
+      return Err(ModernError::Unsupported(
+        "The digest algorithm is not supported",
+      ));
     }
   };
   Ok(sponge(rate, 0x1f, data, out_len))
@@ -177,15 +182,15 @@ pub(crate) fn kmac(
   data: &[u8],
   out_len: usize,
   custom: &[u8],
-) -> Result<Vec<u8>, Fail> {
+) -> Result<Vec<u8>, ModernError> {
   if out_len == 0 {
-    return Err(Fail::Operation("The output length is zero"));
+    return Err(ModernError::Operation("The output length is zero"));
   }
   let rate = match name {
     "KMAC128" => 168,
     "KMAC256" => 136,
     _ => {
-      return Err(Fail::Unsupported(
+      return Err(ModernError::Unsupported(
         "The signature algorithm is not supported",
       ));
     }
@@ -206,9 +211,9 @@ macro_rules! ocb_go {
       <ocb3::Ocb3<$cipher, $nonce, $tag> as ocb3::KeyInit>::new_from_slice(
         $key,
       )
-      .map_err(|_| Fail::Operation("The AES-OCB key is invalid"))?;
+      .map_err(|_| ModernError::Operation("The AES-OCB key is invalid"))?;
     let nonce = ocb3::Nonce::<$nonce>::try_from($iv)
-      .map_err(|_| Fail::Operation("The AES-OCB nonce is invalid"))?;
+      .map_err(|_| ModernError::Operation("The AES-OCB nonce is invalid"))?;
     let payload = ocb3::aead::Payload {
       msg: $input,
       aad: $aad,
@@ -218,7 +223,7 @@ macro_rules! ocb_go {
     } else {
       ocb3::aead::Aead::encrypt(&cipher, &nonce, payload)
     };
-    result.map_err(|_| Fail::Operation("AES-OCB authentication failed"))
+    result.map_err(|_| ModernError::Operation("AES-OCB authentication failed"))
   }};
 }
 
@@ -235,7 +240,9 @@ macro_rules! ocb_nonce {
       13 => ocb_go!($cipher, U13, $tag, $key, $iv, $aad, $input, $decrypt),
       14 => ocb_go!($cipher, U14, $tag, $key, $iv, $aad, $input, $decrypt),
       15 => ocb_go!($cipher, U15, $tag, $key, $iv, $aad, $input, $decrypt),
-      _ => Err(Fail::Operation("The AES-OCB nonce must be 6 to 15 bytes")),
+      _ => Err(ModernError::Operation(
+        "The AES-OCB nonce must be 6 to 15 bytes",
+      )),
     }
   };
 }
@@ -247,9 +254,11 @@ pub(crate) fn ocb_crypt(
   input: &[u8],
   tag_bytes: usize,
   decrypt: bool,
-) -> Result<Vec<u8>, Fail> {
+) -> Result<Vec<u8>, ModernError> {
   if !(6..=15).contains(&nonce.len()) {
-    return Err(Fail::Operation("The AES-OCB nonce must be 6 to 15 bytes"));
+    return Err(ModernError::Operation(
+      "The AES-OCB nonce must be 6 to 15 bytes",
+    ));
   }
   match (key.len(), tag_bytes) {
     (16, 8) => {
@@ -280,9 +289,9 @@ pub(crate) fn ocb_crypt(
       ocb_nonce!(aes::Aes256, U16, key, nonce, aad, input, decrypt)
     }
     (16 | 24 | 32, _) => {
-      Err(Fail::Operation("The AES-OCB tag length is invalid"))
+      Err(ModernError::Operation("The AES-OCB tag length is invalid"))
     }
-    _ => Err(Fail::Data("The AES key length is invalid")),
+    _ => Err(ModernError::Data("The AES key length is invalid")),
   }
 }
 
@@ -292,19 +301,21 @@ pub(crate) fn chacha_crypt(
   aad: &[u8],
   input: &[u8],
   decrypt: bool,
-) -> Result<Vec<u8>, Fail> {
+) -> Result<Vec<u8>, ModernError> {
   if key.len() != 32 {
-    return Err(Fail::Data("The ChaCha20-Poly1305 key must be 32 bytes"));
+    return Err(ModernError::Data(
+      "The ChaCha20-Poly1305 key must be 32 bytes",
+    ));
   }
   if nonce.len() != 12 {
-    return Err(Fail::Operation(
+    return Err(ModernError::Operation(
       "The ChaCha20-Poly1305 nonce must be 12 bytes",
     ));
   }
   let cipher = <chacha20poly1305::ChaCha20Poly1305 as chacha20poly1305::KeyInit>::new_from_slice(key)
-    .map_err(|_| Fail::Data("The ChaCha20-Poly1305 key is invalid"))?;
+    .map_err(|_| ModernError::Data("The ChaCha20-Poly1305 key is invalid"))?;
   let nonce = chacha20poly1305::Nonce::try_from(nonce).map_err(|_| {
-    Fail::Operation("The ChaCha20-Poly1305 nonce must be 12 bytes")
+    ModernError::Operation("The ChaCha20-Poly1305 nonce must be 12 bytes")
   })?;
   let payload = chacha20poly1305::aead::Payload { msg: input, aad };
   let result = if decrypt {
@@ -312,7 +323,9 @@ pub(crate) fn chacha_crypt(
   } else {
     chacha20poly1305::aead::Aead::encrypt(&cipher, &nonce, payload)
   };
-  result.map_err(|_| Fail::Operation("ChaCha20-Poly1305 authentication failed"))
+  result.map_err(|_| {
+    ModernError::Operation("ChaCha20-Poly1305 authentication failed")
+  })
 }
 
 pub(crate) struct ArgonInput<'a> {
@@ -327,13 +340,13 @@ pub(crate) struct ArgonInput<'a> {
   pub output_len: usize,
 }
 
-pub(crate) fn argon2(input: &ArgonInput<'_>) -> Result<Vec<u8>, Fail> {
+pub(crate) fn argon2(input: &ArgonInput<'_>) -> Result<Vec<u8>, ModernError> {
   let algorithm = match input.algorithm {
     "Argon2d" => argon2::Algorithm::Argon2d,
     "Argon2i" => argon2::Algorithm::Argon2i,
     "Argon2id" => argon2::Algorithm::Argon2id,
     _ => {
-      return Err(Fail::Unsupported(
+      return Err(ModernError::Unsupported(
         "The derivation algorithm is not supported",
       ));
     }
@@ -346,13 +359,15 @@ pub(crate) fn argon2(input: &ArgonInput<'_>) -> Result<Vec<u8>, Fail> {
     .output_len(input.output_len);
   if !input.associated.is_empty() {
     let data = argon2::AssociatedData::new(input.associated).map_err(|_| {
-      Fail::Operation("The Argon2 associated data is longer than 32 bytes")
+      ModernError::Operation(
+        "The Argon2 associated data is longer than 32 bytes",
+      )
     })?;
     builder.data(data);
   }
   let params = builder
     .build()
-    .map_err(|_| Fail::Operation("The Argon2 parameters are invalid"))?;
+    .map_err(|_| ModernError::Operation("The Argon2 parameters are invalid"))?;
   let mut out = vec![0u8; input.output_len];
   let hashed = if input.secret.is_empty() {
     Argon2::new(algorithm, argon2::Version::V0x13, params).hash_password_into(
@@ -367,10 +382,10 @@ pub(crate) fn argon2(input: &ArgonInput<'_>) -> Result<Vec<u8>, Fail> {
       argon2::Version::V0x13,
       params,
     )
-    .map_err(|_| Fail::Operation("The Argon2 secret is invalid"))?
+    .map_err(|_| ModernError::Operation("The Argon2 secret is invalid"))?
     .hash_password_into(input.password, input.salt, &mut out)
   };
-  hashed.map_err(|_| Fail::Operation("Argon2 failed"))?;
+  hashed.map_err(|_| ModernError::Operation("Argon2 failed"))?;
   Ok(out)
 }
 
@@ -463,12 +478,16 @@ fn der_tlv(tag: u8, content: &[u8]) -> Vec<u8> {
   out
 }
 
-pub(crate) fn pkcs8_encode(name: &str, seed: &[u8]) -> Result<Vec<u8>, Fail> {
-  let oid =
-    oid(name).ok_or(Fail::Unsupported("The key algorithm is not supported"))?;
+pub(crate) fn pkcs8_encode(
+  name: &str,
+  seed: &[u8],
+) -> Result<Vec<u8>, ModernError> {
+  let oid = oid(name).ok_or(ModernError::Unsupported(
+    "The key algorithm is not supported",
+  ))?;
   let expected = seed_len(name).unwrap_or(0);
   if seed.len() != expected || seed.len() >= 128 {
-    return Err(Fail::Data("The seed length is invalid"));
+    return Err(ModernError::Data("The seed length is invalid"));
   }
   let mut wrapped = Vec::with_capacity(2 + seed.len());
   wrapped.push(0x80);
@@ -483,40 +502,44 @@ pub(crate) fn pkcs8_encode(name: &str, seed: &[u8]) -> Result<Vec<u8>, Fail> {
 /// The algorithm named by an AlgorithmIdentifier with no parameters.
 fn algorithm_name(
   algorithm: &p256::pkcs8::AlgorithmIdentifierRef<'_>,
-) -> Result<&'static str, Fail> {
+) -> Result<&'static str, ModernError> {
   if algorithm.parameters.is_some() {
-    return Err(Fail::Data("The key algorithm is invalid"));
+    return Err(ModernError::Data("The key algorithm is invalid"));
   }
   let mut encoded = vec![0x06, algorithm.oid.as_bytes().len() as u8];
   encoded.extend_from_slice(algorithm.oid.as_bytes());
-  oid_name(&encoded).ok_or(Fail::Data("The key algorithm is invalid"))
+  oid_name(&encoded).ok_or(ModernError::Data("The key algorithm is invalid"))
 }
 
 pub(crate) fn pkcs8_decode(
   bytes: &[u8],
-) -> Result<(&'static str, Vec<u8>), Fail> {
+) -> Result<(&'static str, Vec<u8>), ModernError> {
   let info = p256::pkcs8::PrivateKeyInfoRef::try_from(bytes)
-    .map_err(|_| Fail::Data("The PKCS#8 encoding is invalid"))?;
+    .map_err(|_| ModernError::Data("The PKCS#8 encoding is invalid"))?;
   // A version 2 structure carries a public key, which these keys do not use.
   if info.public_key.is_some() {
-    return Err(Fail::Data("The PKCS#8 version is invalid"));
+    return Err(ModernError::Data("The PKCS#8 version is invalid"));
   }
   let name = algorithm_name(&info.algorithm)?;
   // The private key is the `seed` choice: [0] IMPLICIT OCTET STRING.
   let octet = info.private_key.as_bytes();
   if octet.len() < 2 || octet[0] != 0x80 {
-    return Err(Fail::Data("The PKCS#8 seed is invalid"));
+    return Err(ModernError::Data("The PKCS#8 seed is invalid"));
   }
   let len = usize::from(octet[1]);
   if len != seed_len(name).unwrap_or(0) || octet.len() != 2 + len {
-    return Err(Fail::Data("The PKCS#8 seed length is invalid"));
+    return Err(ModernError::Data("The PKCS#8 seed length is invalid"));
   }
   Ok((name, octet[2..].to_vec()))
 }
 
-pub(crate) fn spki_encode(name: &str, public: &[u8]) -> Result<Vec<u8>, Fail> {
-  let oid =
-    oid(name).ok_or(Fail::Unsupported("The key algorithm is not supported"))?;
+pub(crate) fn spki_encode(
+  name: &str,
+  public: &[u8],
+) -> Result<Vec<u8>, ModernError> {
+  let oid = oid(name).ok_or(ModernError::Unsupported(
+    "The key algorithm is not supported",
+  ))?;
   let mut bits = Vec::with_capacity(1 + public.len());
   bits.push(0);
   bits.extend_from_slice(public);
@@ -527,15 +550,15 @@ pub(crate) fn spki_encode(name: &str, public: &[u8]) -> Result<Vec<u8>, Fail> {
 
 pub(crate) fn spki_decode(
   bytes: &[u8],
-) -> Result<(&'static str, Vec<u8>), Fail> {
+) -> Result<(&'static str, Vec<u8>), ModernError> {
   let info = p256::pkcs8::SubjectPublicKeyInfoRef::try_from(bytes)
-    .map_err(|_| Fail::Data("The SPKI encoding is invalid"))?;
+    .map_err(|_| ModernError::Data("The SPKI encoding is invalid"))?;
   let name = algorithm_name(&info.algorithm)?;
   let public = info
     .subject_public_key
     .as_bytes()
     .filter(|public| !public.is_empty())
-    .ok_or(Fail::Data("The SPKI public key is invalid"))?
+    .ok_or(ModernError::Data("The SPKI public key is invalid"))?
     .to_vec();
   if is_mlkem(name) {
     mlkem_validate_public(name, &public)?;
@@ -548,7 +571,7 @@ pub(crate) fn spki_decode(
 macro_rules! mlkem_public {
   ($set:ty, $seed:expr) => {{
     let seed = ml_kem::Seed::try_from($seed)
-      .map_err(|_| Fail::Data("The ML-KEM seed must be 64 bytes"))?;
+      .map_err(|_| ModernError::Data("The ML-KEM seed must be 64 bytes"))?;
     let key = ml_kem::DecapsulationKey::<$set>::from_seed(seed);
     Ok(owned(ml_kem::KeyExport::to_bytes(key.encapsulation_key())))
   }};
@@ -557,9 +580,11 @@ macro_rules! mlkem_public {
 macro_rules! mlkem_check {
   ($set:ty, $public:expr) => {{
     let key = ml_kem::Key::<ml_kem::EncapsulationKey<$set>>::try_from($public)
-      .map_err(|_| Fail::Data("The ML-KEM public key length is invalid"))?;
+      .map_err(|_| {
+        ModernError::Data("The ML-KEM public key length is invalid")
+      })?;
     ml_kem::EncapsulationKey::<$set>::new(&key)
-      .map_err(|_| Fail::Data("The ML-KEM public key is invalid"))?;
+      .map_err(|_| ModernError::Data("The ML-KEM public key is invalid"))?;
     Ok(())
   }};
 }
@@ -568,10 +593,11 @@ macro_rules! mlkem_encap {
   ($set:ty, $public:expr) => {{
     let key = ml_kem::Key::<ml_kem::EncapsulationKey<$set>>::try_from($public)
       .map_err(|_| {
-        Fail::Operation("The ML-KEM public key length is invalid")
+        ModernError::Operation("The ML-KEM public key length is invalid")
       })?;
-    let key = ml_kem::EncapsulationKey::<$set>::new(&key)
-      .map_err(|_| Fail::Operation("The ML-KEM public key is invalid"))?;
+    let key = ml_kem::EncapsulationKey::<$set>::new(&key).map_err(|_| {
+      ModernError::Operation("The ML-KEM public key is invalid")
+    })?;
     let (ciphertext, shared) = ml_kem::Encapsulate::encapsulate(&key);
     Ok((owned(ciphertext), owned(shared)))
   }};
@@ -580,11 +606,11 @@ macro_rules! mlkem_encap {
 macro_rules! mlkem_decap {
   ($set:ty, $seed:expr, $ciphertext:expr) => {{
     let seed = ml_kem::Seed::try_from($seed)
-      .map_err(|_| Fail::Data("The ML-KEM seed must be 64 bytes"))?;
+      .map_err(|_| ModernError::Data("The ML-KEM seed must be 64 bytes"))?;
     let key = ml_kem::DecapsulationKey::<$set>::from_seed(seed);
     let shared = ml_kem::Decapsulate::decapsulate_slice(&key, $ciphertext)
       .map_err(|_| {
-        Fail::Operation("The ML-KEM ciphertext length is invalid")
+        ModernError::Operation("The ML-KEM ciphertext length is invalid")
       })?;
     Ok(owned(shared))
   }};
@@ -593,36 +619,42 @@ macro_rules! mlkem_decap {
 pub(crate) fn mlkem_public_from_seed(
   name: &str,
   seed: &[u8],
-) -> Result<Vec<u8>, Fail> {
+) -> Result<Vec<u8>, ModernError> {
   match name {
     "ML-KEM-512" => mlkem_public!(ml_kem::MlKem512, seed),
     "ML-KEM-768" => mlkem_public!(ml_kem::MlKem768, seed),
     "ML-KEM-1024" => mlkem_public!(ml_kem::MlKem1024, seed),
-    _ => Err(Fail::Unsupported("The KEM algorithm is not supported")),
+    _ => Err(ModernError::Unsupported(
+      "The KEM algorithm is not supported",
+    )),
   }
 }
 
 pub(crate) fn mlkem_validate_public(
   name: &str,
   public: &[u8],
-) -> Result<(), Fail> {
+) -> Result<(), ModernError> {
   match name {
     "ML-KEM-512" => mlkem_check!(ml_kem::MlKem512, public),
     "ML-KEM-768" => mlkem_check!(ml_kem::MlKem768, public),
     "ML-KEM-1024" => mlkem_check!(ml_kem::MlKem1024, public),
-    _ => Err(Fail::Unsupported("The KEM algorithm is not supported")),
+    _ => Err(ModernError::Unsupported(
+      "The KEM algorithm is not supported",
+    )),
   }
 }
 
 pub(crate) fn mlkem_encapsulate(
   name: &str,
   public: &[u8],
-) -> Result<(Vec<u8>, Vec<u8>), Fail> {
+) -> Result<(Vec<u8>, Vec<u8>), ModernError> {
   match name {
     "ML-KEM-512" => mlkem_encap!(ml_kem::MlKem512, public),
     "ML-KEM-768" => mlkem_encap!(ml_kem::MlKem768, public),
     "ML-KEM-1024" => mlkem_encap!(ml_kem::MlKem1024, public),
-    _ => Err(Fail::Unsupported("The KEM algorithm is not supported")),
+    _ => Err(ModernError::Unsupported(
+      "The KEM algorithm is not supported",
+    )),
   }
 }
 
@@ -630,19 +662,21 @@ pub(crate) fn mlkem_decapsulate(
   name: &str,
   seed: &[u8],
   ciphertext: &[u8],
-) -> Result<Vec<u8>, Fail> {
+) -> Result<Vec<u8>, ModernError> {
   match name {
     "ML-KEM-512" => mlkem_decap!(ml_kem::MlKem512, seed, ciphertext),
     "ML-KEM-768" => mlkem_decap!(ml_kem::MlKem768, seed, ciphertext),
     "ML-KEM-1024" => mlkem_decap!(ml_kem::MlKem1024, seed, ciphertext),
-    _ => Err(Fail::Unsupported("The KEM algorithm is not supported")),
+    _ => Err(ModernError::Unsupported(
+      "The KEM algorithm is not supported",
+    )),
   }
 }
 
 macro_rules! mldsa_public {
   ($set:ty, $seed:expr) => {{
     let seed = ml_dsa::Seed::try_from($seed)
-      .map_err(|_| Fail::Data("The ML-DSA seed must be 32 bytes"))?;
+      .map_err(|_| ModernError::Data("The ML-DSA seed must be 32 bytes"))?;
     let key = ml_dsa::SigningKey::<$set>::from_seed(&seed);
     let verifying: &ml_dsa::VerifyingKey<$set> = key.as_ref();
     Ok(owned(verifying.encode()))
@@ -652,7 +686,9 @@ macro_rules! mldsa_public {
 macro_rules! mldsa_check {
   ($set:ty, $public:expr) => {{
     let encoded = ml_dsa::EncodedVerifyingKey::<$set>::try_from($public)
-      .map_err(|_| Fail::Data("The ML-DSA public key length is invalid"))?;
+      .map_err(|_| {
+        ModernError::Data("The ML-DSA public key length is invalid")
+      })?;
     let _ = ml_dsa::VerifyingKey::<$set>::decode(&encoded);
     Ok(())
   }};
@@ -661,15 +697,18 @@ macro_rules! mldsa_check {
 macro_rules! mldsa_sign {
   ($set:ty, $seed:expr, $message:expr, $context:expr) => {{
     if $context.len() > 255 {
-      return Err(Fail::Operation("The context is longer than 255 bytes"));
+      return Err(ModernError::Operation(
+        "The context is longer than 255 bytes",
+      ));
     }
     let seed = ml_dsa::Seed::try_from($seed)
-      .map_err(|_| Fail::Data("The ML-DSA seed must be 32 bytes"))?;
+      .map_err(|_| ModernError::Data("The ML-DSA seed must be 32 bytes"))?;
     let key = ml_dsa::SigningKey::<$set>::from_seed(&seed);
-    let signature = key
-      .expanded_key()
-      .sign_deterministic($message, $context)
-      .map_err(|_| Fail::Operation("ML-DSA signing failed"))?;
+    let signature =
+      key
+        .expanded_key()
+        .sign_deterministic($message, $context)
+        .map_err(|_| ModernError::Operation("ML-DSA signing failed"))?;
     Ok(owned(signature.encode()))
   }};
 }
@@ -677,10 +716,14 @@ macro_rules! mldsa_sign {
 macro_rules! mldsa_verify {
   ($set:ty, $public:expr, $message:expr, $signature:expr, $context:expr) => {{
     if $context.len() > 255 {
-      return Err(Fail::Operation("The context is longer than 255 bytes"));
+      return Err(ModernError::Operation(
+        "The context is longer than 255 bytes",
+      ));
     }
     let encoded = ml_dsa::EncodedVerifyingKey::<$set>::try_from($public)
-      .map_err(|_| Fail::Data("The ML-DSA public key length is invalid"))?;
+      .map_err(|_| {
+        ModernError::Data("The ML-DSA public key length is invalid")
+      })?;
     let key = ml_dsa::VerifyingKey::<$set>::decode(&encoded);
     let Ok(signature) = ml_dsa::Signature::<$set>::try_from($signature) else {
       return Ok(false);
@@ -692,12 +735,12 @@ macro_rules! mldsa_verify {
 pub(crate) fn mldsa_public_from_seed(
   name: &str,
   seed: &[u8],
-) -> Result<Vec<u8>, Fail> {
+) -> Result<Vec<u8>, ModernError> {
   match name {
     "ML-DSA-44" => mldsa_public!(ml_dsa::MlDsa44, seed),
     "ML-DSA-65" => mldsa_public!(ml_dsa::MlDsa65, seed),
     "ML-DSA-87" => mldsa_public!(ml_dsa::MlDsa87, seed),
-    _ => Err(Fail::Unsupported(
+    _ => Err(ModernError::Unsupported(
       "The signature algorithm is not supported",
     )),
   }
@@ -706,12 +749,12 @@ pub(crate) fn mldsa_public_from_seed(
 pub(crate) fn mldsa_validate_public(
   name: &str,
   public: &[u8],
-) -> Result<(), Fail> {
+) -> Result<(), ModernError> {
   match name {
     "ML-DSA-44" => mldsa_check!(ml_dsa::MlDsa44, public),
     "ML-DSA-65" => mldsa_check!(ml_dsa::MlDsa65, public),
     "ML-DSA-87" => mldsa_check!(ml_dsa::MlDsa87, public),
-    _ => Err(Fail::Unsupported(
+    _ => Err(ModernError::Unsupported(
       "The signature algorithm is not supported",
     )),
   }
@@ -722,12 +765,12 @@ pub(crate) fn mldsa_sign(
   seed: &[u8],
   message: &[u8],
   context: &[u8],
-) -> Result<Vec<u8>, Fail> {
+) -> Result<Vec<u8>, ModernError> {
   match name {
     "ML-DSA-44" => mldsa_sign!(ml_dsa::MlDsa44, seed, message, context),
     "ML-DSA-65" => mldsa_sign!(ml_dsa::MlDsa65, seed, message, context),
     "ML-DSA-87" => mldsa_sign!(ml_dsa::MlDsa87, seed, message, context),
-    _ => Err(Fail::Unsupported(
+    _ => Err(ModernError::Unsupported(
       "The signature algorithm is not supported",
     )),
   }
@@ -739,7 +782,7 @@ pub(crate) fn mldsa_verify(
   message: &[u8],
   signature: &[u8],
   context: &[u8],
-) -> Result<bool, Fail> {
+) -> Result<bool, ModernError> {
   match name {
     "ML-DSA-44" => {
       mldsa_verify!(ml_dsa::MlDsa44, public, message, signature, context)
@@ -750,7 +793,7 @@ pub(crate) fn mldsa_verify(
     "ML-DSA-87" => {
       mldsa_verify!(ml_dsa::MlDsa87, public, message, signature, context)
     }
-    _ => Err(Fail::Unsupported(
+    _ => Err(ModernError::Unsupported(
       "The signature algorithm is not supported",
     )),
   }
@@ -758,7 +801,7 @@ pub(crate) fn mldsa_verify(
 
 const SLH_N: usize = 16;
 
-pub(crate) fn slh_generate() -> Result<(Vec<u8>, Vec<u8>), Fail> {
+pub(crate) fn slh_generate() -> Result<(Vec<u8>, Vec<u8>), ModernError> {
   let sk_seed = random(SLH_N)?;
   let sk_prf = random(SLH_N)?;
   let pk_seed = random(SLH_N)?;
@@ -770,31 +813,35 @@ pub(crate) fn slh_generate() -> Result<(Vec<u8>, Vec<u8>), Fail> {
   Ok((private, public))
 }
 
-pub(crate) fn slh_public_from_private(private: &[u8]) -> Result<Vec<u8>, Fail> {
+pub(crate) fn slh_public_from_private(
+  private: &[u8],
+) -> Result<Vec<u8>, ModernError> {
   let key = slh_dsa::SigningKey::<slh_dsa::Sha2_128f>::try_from(private)
-    .map_err(|_| Fail::Data("The SLH-DSA private key is invalid"))?;
+    .map_err(|_| ModernError::Data("The SLH-DSA private key is invalid"))?;
   Ok(key.to_vec()[SLH_N * 2..].to_vec())
 }
 
-pub(crate) fn slh_validate_public(public: &[u8]) -> Result<(), Fail> {
+pub(crate) fn slh_validate_public(public: &[u8]) -> Result<(), ModernError> {
   slh_dsa::VerifyingKey::<slh_dsa::Sha2_128f>::try_from(public)
     .map(|_| ())
-    .map_err(|_| Fail::Data("The SLH-DSA public key is invalid"))
+    .map_err(|_| ModernError::Data("The SLH-DSA public key is invalid"))
 }
 
 pub(crate) fn slh_sign(
   private: &[u8],
   message: &[u8],
   context: &[u8],
-) -> Result<Vec<u8>, Fail> {
+) -> Result<Vec<u8>, ModernError> {
   if context.len() > 255 {
-    return Err(Fail::Operation("The context is longer than 255 bytes"));
+    return Err(ModernError::Operation(
+      "The context is longer than 255 bytes",
+    ));
   }
   let key = slh_dsa::SigningKey::<slh_dsa::Sha2_128f>::try_from(private)
-    .map_err(|_| Fail::Data("The SLH-DSA private key is invalid"))?;
+    .map_err(|_| ModernError::Data("The SLH-DSA private key is invalid"))?;
   let signature = key
     .try_sign_with_context(message, context, None)
-    .map_err(|_| Fail::Operation("SLH-DSA signing failed"))?;
+    .map_err(|_| ModernError::Operation("SLH-DSA signing failed"))?;
   Ok(signature.to_vec())
 }
 
@@ -803,12 +850,14 @@ pub(crate) fn slh_verify(
   message: &[u8],
   signature: &[u8],
   context: &[u8],
-) -> Result<bool, Fail> {
+) -> Result<bool, ModernError> {
   if context.len() > 255 {
-    return Err(Fail::Operation("The context is longer than 255 bytes"));
+    return Err(ModernError::Operation(
+      "The context is longer than 255 bytes",
+    ));
   }
   let key = slh_dsa::VerifyingKey::<slh_dsa::Sha2_128f>::try_from(public)
-    .map_err(|_| Fail::Data("The SLH-DSA public key is invalid"))?;
+    .map_err(|_| ModernError::Data("The SLH-DSA public key is invalid"))?;
   let Ok(signature) =
     slh_dsa::Signature::<slh_dsa::Sha2_128f>::try_from(signature)
   else {
@@ -831,7 +880,7 @@ struct HybridSpec {
   label: &'static [u8],
 }
 
-fn hybrid_spec(name: &str) -> Result<HybridSpec, Fail> {
+fn hybrid_spec(name: &str) -> Result<HybridSpec, ModernError> {
   Ok(match name {
     "MLKEM768-P256" => HybridSpec {
       name: "MLKEM768-P256",
@@ -861,7 +910,9 @@ fn hybrid_spec(name: &str) -> Result<HybridSpec, Fail> {
       label: b"MLKEM1024-P384",
     },
     _ => {
-      return Err(Fail::Unsupported("The KEM algorithm is not supported"));
+      return Err(ModernError::Unsupported(
+        "The KEM algorithm is not supported",
+      ));
     }
   })
 }
@@ -896,7 +947,7 @@ fn field_scalar_p384(bytes: &[u8]) -> Option<p384::Scalar> {
   p384::Scalar::from_repr(repr).into_option()
 }
 
-fn random_scalar_p256(seed: &[u8]) -> Result<p256::Scalar, Fail> {
+fn random_scalar_p256(seed: &[u8]) -> Result<p256::Scalar, ModernError> {
   let mut start = 0;
   while start + 32 <= seed.len() {
     if let Some(scalar) = field_scalar_p256(&seed[start..start + 32])
@@ -906,10 +957,10 @@ fn random_scalar_p256(seed: &[u8]) -> Result<p256::Scalar, Fail> {
     }
     start += 32;
   }
-  Err(Fail::Operation("The P-256 scalar seed was rejected"))
+  Err(ModernError::Operation("The P-256 scalar seed was rejected"))
 }
 
-fn random_scalar_p384(seed: &[u8]) -> Result<p384::Scalar, Fail> {
+fn random_scalar_p384(seed: &[u8]) -> Result<p384::Scalar, ModernError> {
   let mut start = 0;
   while start + 48 <= seed.len() {
     if let Some(scalar) = field_scalar_p384(&seed[start..start + 48])
@@ -919,7 +970,7 @@ fn random_scalar_p384(seed: &[u8]) -> Result<p384::Scalar, Fail> {
     }
     start += 48;
   }
-  Err(Fail::Operation("The P-384 scalar seed was rejected"))
+  Err(ModernError::Operation("The P-384 scalar seed was rejected"))
 }
 
 fn exp_p256(scalar: &p256::Scalar) -> Vec<u8> {
@@ -937,11 +988,14 @@ fn x25519_public(scalar: &[u8; 32]) -> Vec<u8> {
   x25519_dalek::PublicKey::from(&secret).to_bytes().to_vec()
 }
 
-fn parse_p256(bytes: &[u8], imported: bool) -> Result<p256::AffinePoint, Fail> {
+fn parse_p256(
+  bytes: &[u8],
+  imported: bool,
+) -> Result<p256::AffinePoint, ModernError> {
   let invalid = if imported {
-    Fail::Data("The P-256 element is invalid")
+    ModernError::Data("The P-256 element is invalid")
   } else {
-    Fail::Operation("The P-256 element is invalid")
+    ModernError::Operation("The P-256 element is invalid")
   };
   if bytes.len() != 65 || bytes.first() != Some(&0x04) {
     return Err(invalid);
@@ -955,11 +1009,14 @@ fn parse_p256(bytes: &[u8], imported: bool) -> Result<p256::AffinePoint, Fail> {
     .ok_or(invalid)
 }
 
-fn parse_p384(bytes: &[u8], imported: bool) -> Result<p384::AffinePoint, Fail> {
+fn parse_p384(
+  bytes: &[u8],
+  imported: bool,
+) -> Result<p384::AffinePoint, ModernError> {
   let invalid = if imported {
-    Fail::Data("The P-384 element is invalid")
+    ModernError::Data("The P-384 element is invalid")
   } else {
-    Fail::Operation("The P-384 element is invalid")
+    ModernError::Operation("The P-384 element is invalid")
   };
   if bytes.len() != 97 || bytes.first() != Some(&0x04) {
     return Err(invalid);
@@ -973,35 +1030,50 @@ fn parse_p384(bytes: &[u8], imported: bool) -> Result<p384::AffinePoint, Fail> {
     .ok_or(invalid)
 }
 
-fn nist_x_p256(scalar: &p256::Scalar, point: &[u8]) -> Result<Vec<u8>, Fail> {
+fn nist_x_p256(
+  scalar: &p256::Scalar,
+  point: &[u8],
+) -> Result<Vec<u8>, ModernError> {
   let affine = parse_p256(point, false)?;
   let shared = (p256::ProjectivePoint::from(affine) * scalar).to_affine();
   let encoded = shared.to_sec1_point(false);
   if encoded.is_identity() {
-    return Err(Fail::Operation("The P-256 shared point is the identity"));
+    return Err(ModernError::Operation(
+      "The P-256 shared point is the identity",
+    ));
   }
-  let x = encoded
-    .x()
-    .ok_or(Fail::Operation("The P-256 shared point is the identity"))?;
+  let x = encoded.x().ok_or(ModernError::Operation(
+    "The P-256 shared point is the identity",
+  ))?;
   Ok(owned(x))
 }
 
-fn nist_x_p384(scalar: &p384::Scalar, point: &[u8]) -> Result<Vec<u8>, Fail> {
+fn nist_x_p384(
+  scalar: &p384::Scalar,
+  point: &[u8],
+) -> Result<Vec<u8>, ModernError> {
   let affine = parse_p384(point, false)?;
   let shared = (p384::ProjectivePoint::from(affine) * scalar).to_affine();
   let encoded = shared.to_sec1_point(false);
   if encoded.is_identity() {
-    return Err(Fail::Operation("The P-384 shared point is the identity"));
+    return Err(ModernError::Operation(
+      "The P-384 shared point is the identity",
+    ));
   }
-  let x = encoded
-    .x()
-    .ok_or(Fail::Operation("The P-384 shared point is the identity"))?;
+  let x = encoded.x().ok_or(ModernError::Operation(
+    "The P-384 shared point is the identity",
+  ))?;
   Ok(owned(x))
 }
 
-fn x25519_shared(scalar: &[u8; 32], point: &[u8]) -> Result<Vec<u8>, Fail> {
+fn x25519_shared(
+  scalar: &[u8; 32],
+  point: &[u8],
+) -> Result<Vec<u8>, ModernError> {
   if point.len() != 32 {
-    return Err(Fail::Operation("The X25519 element must be 32 bytes"));
+    return Err(ModernError::Operation(
+      "The X25519 element must be 32 bytes",
+    ));
   }
   let mut peer = [0u8; 32];
   peer.copy_from_slice(point);
@@ -1009,7 +1081,7 @@ fn x25519_shared(scalar: &[u8; 32], point: &[u8]) -> Result<Vec<u8>, Fail> {
   let shared = secret.diffie_hellman(&x25519_dalek::PublicKey::from(peer));
   let bytes = shared.to_bytes();
   if bytes == [0u8; 32] {
-    return Err(Fail::Operation("The X25519 shared secret is zero"));
+    return Err(ModernError::Operation("The X25519 shared secret is zero"));
   }
   Ok(bytes.to_vec())
 }
@@ -1017,7 +1089,7 @@ fn x25519_shared(scalar: &[u8; 32], point: &[u8]) -> Result<Vec<u8>, Fail> {
 fn traditional(
   spec: &HybridSpec,
   seed: &[u8],
-) -> Result<(Trad, Vec<u8>), Fail> {
+) -> Result<(Trad, Vec<u8>), ModernError> {
   match spec.name {
     "MLKEM768-P256" => {
       let scalar = random_scalar_p256(seed)?;
@@ -1031,20 +1103,22 @@ fn traditional(
     }
     "MLKEM768-X25519" => {
       if seed.len() != 32 {
-        return Err(Fail::Operation("The X25519 seed must be 32 bytes"));
+        return Err(ModernError::Operation("The X25519 seed must be 32 bytes"));
       }
       let mut raw = [0u8; 32];
       raw.copy_from_slice(seed);
       let public = x25519_public(&raw);
       Ok((Trad::X25519(raw), public))
     }
-    _ => Err(Fail::Unsupported("The KEM algorithm is not supported")),
+    _ => Err(ModernError::Unsupported(
+      "The KEM algorithm is not supported",
+    )),
   }
 }
 
-fn expand(spec: &HybridSpec, seed: &[u8]) -> Result<Expanded, Fail> {
+fn expand(spec: &HybridSpec, seed: &[u8]) -> Result<Expanded, ModernError> {
   if seed.len() != 32 {
-    return Err(Fail::Data("The hybrid seed must be 32 bytes"));
+    return Err(ModernError::Data("The hybrid seed must be 32 bytes"));
   }
   let full = sponge(136, 0x1f, seed, 64 + spec.nseed_t);
   let mut pq = [0u8; 64];
@@ -1053,7 +1127,7 @@ fn expand(spec: &HybridSpec, seed: &[u8]) -> Result<Expanded, Fail> {
   Ok(Expanded { pq, trad, ek_t })
 }
 
-fn element_shared(trad: &Trad, point: &[u8]) -> Result<Vec<u8>, Fail> {
+fn element_shared(trad: &Trad, point: &[u8]) -> Result<Vec<u8>, ModernError> {
   match trad {
     Trad::P256(scalar) => nist_x_p256(scalar, point),
     Trad::P384(scalar) => nist_x_p384(scalar, point),
@@ -1069,13 +1143,20 @@ fn element_public(trad: &Trad) -> Vec<u8> {
   }
 }
 
-fn validate_element(spec: &HybridSpec, point: &[u8]) -> Result<(), Fail> {
+fn validate_element(
+  spec: &HybridSpec,
+  point: &[u8],
+) -> Result<(), ModernError> {
   match spec.name {
     "MLKEM768-P256" => parse_p256(point, true).map(|_| ()),
     "MLKEM1024-P384" => parse_p384(point, true).map(|_| ()),
     "MLKEM768-X25519" if point.len() == 32 => Ok(()),
-    "MLKEM768-X25519" => Err(Fail::Data("The X25519 element must be 32 bytes")),
-    _ => Err(Fail::Unsupported("The KEM algorithm is not supported")),
+    "MLKEM768-X25519" => {
+      Err(ModernError::Data("The X25519 element must be 32 bytes"))
+    }
+    _ => Err(ModernError::Unsupported(
+      "The KEM algorithm is not supported",
+    )),
   }
 }
 
@@ -1104,7 +1185,7 @@ fn combine(
 pub(crate) fn hybrid_public_from_seed(
   name: &str,
   seed: &[u8],
-) -> Result<Vec<u8>, Fail> {
+) -> Result<Vec<u8>, ModernError> {
   let spec = hybrid_spec(name)?;
   let expanded = expand(&spec, seed)?;
   let mut public = mlkem_public_from_seed(spec.pq, &expanded.pq)?;
@@ -1115,10 +1196,10 @@ pub(crate) fn hybrid_public_from_seed(
 pub(crate) fn hybrid_validate_public(
   name: &str,
   public: &[u8],
-) -> Result<(), Fail> {
+) -> Result<(), ModernError> {
   let spec = hybrid_spec(name)?;
   if public.len() != spec.ek_pq + spec.nelem {
-    return Err(Fail::Data("The hybrid public key length is invalid"));
+    return Err(ModernError::Data("The hybrid public key length is invalid"));
   }
   let (pq, traditional) = public.split_at(spec.ek_pq);
   mlkem_validate_public(spec.pq, pq)?;
@@ -1128,14 +1209,17 @@ pub(crate) fn hybrid_validate_public(
 pub(crate) fn hybrid_encapsulate(
   name: &str,
   public: &[u8],
-) -> Result<(Vec<u8>, Vec<u8>), Fail> {
+) -> Result<(Vec<u8>, Vec<u8>), ModernError> {
   let spec = hybrid_spec(name)?;
   if public.len() != spec.ek_pq + spec.nelem {
-    return Err(Fail::Operation("The hybrid public key length is invalid"));
+    return Err(ModernError::Operation(
+      "The hybrid public key length is invalid",
+    ));
   }
   let (pq, ek_t) = public.split_at(spec.ek_pq);
-  validate_element(&spec, ek_t)
-    .map_err(|_| Fail::Operation("The traditional public key is invalid"))?;
+  validate_element(&spec, ek_t).map_err(|_| {
+    ModernError::Operation("The traditional public key is invalid")
+  })?;
   let (ciphertext_pq, shared_pq) = mlkem_encapsulate(spec.pq, pq)?;
   let ephemeral = random(spec.nseed_t)?;
   let (trad, _) = traditional(&spec, &ephemeral)?;
@@ -1151,10 +1235,10 @@ pub(crate) fn hybrid_decapsulate(
   name: &str,
   seed: &[u8],
   ciphertext: &[u8],
-) -> Result<Vec<u8>, Fail> {
+) -> Result<Vec<u8>, ModernError> {
   let spec = hybrid_spec(name)?;
   if ciphertext.len() != spec.ct_pq + spec.nelem {
-    return Err(Fail::Operation("The ciphertext length is invalid"));
+    return Err(ModernError::Operation("The ciphertext length is invalid"));
   }
   let expanded = expand(&spec, seed)?;
   let (ciphertext_pq, ciphertext_t) = ciphertext.split_at(spec.ct_pq);

@@ -37,7 +37,7 @@ pub(crate) enum FormatClass {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct RectD {
+pub(crate) struct RectF64 {
   pub x: f64,
   pub y: f64,
   pub width: f64,
@@ -351,8 +351,8 @@ pub(crate) fn classify(name: &str) -> FormatClass {
   }
 }
 
-pub(crate) fn full_rect(width: u32, height: u32) -> RectD {
-  RectD {
+pub(crate) fn full_rect(width: u32, height: u32) -> RectF64 {
+  RectF64 {
     x: 0.0,
     y: 0.0,
     width: f64::from(width),
@@ -363,12 +363,12 @@ pub(crate) fn full_rect(width: u32, height: u32) -> RectD {
 /// `default` is used when `override_rect` is absent. `x` and `y` must lie on
 /// a sample boundary. Width and height may end on a partial sample.
 pub(crate) fn parse_visible(
-  default_rect: RectD,
-  override_rect: Option<RectD>,
+  default_rect: RectF64,
+  override_rect: Option<RectF64>,
   coded_width: u32,
   coded_height: u32,
   format: PixelFormat,
-) -> Result<RectD, LayoutError> {
+) -> Result<RectF64, LayoutError> {
   let rect = override_rect.unwrap_or(default_rect);
   if !rect.x.is_finite()
     || !rect.y.is_finite()
@@ -419,18 +419,18 @@ pub(crate) fn display_size(
 }
 
 pub(crate) fn frame_from_av1(
-  picture: yuzuko_image::av1::Av1Picture,
+  picture: yuzuko_image::rav1d::Av1Picture,
 ) -> FrameData {
   let format = match picture.format {
-    yuzuko_image::av1::Av1PixelFormat::I420 => PixelFormat::I420,
-    yuzuko_image::av1::Av1PixelFormat::I420P10 => PixelFormat::I420P10,
-    yuzuko_image::av1::Av1PixelFormat::I420P12 => PixelFormat::I420P12,
-    yuzuko_image::av1::Av1PixelFormat::I422 => PixelFormat::I422,
-    yuzuko_image::av1::Av1PixelFormat::I422P10 => PixelFormat::I422P10,
-    yuzuko_image::av1::Av1PixelFormat::I422P12 => PixelFormat::I422P12,
-    yuzuko_image::av1::Av1PixelFormat::I444 => PixelFormat::I444,
-    yuzuko_image::av1::Av1PixelFormat::I444P10 => PixelFormat::I444P10,
-    yuzuko_image::av1::Av1PixelFormat::I444P12 => PixelFormat::I444P12,
+    yuzuko_image::rav1d::Av1PixelFormat::I420 => PixelFormat::I420,
+    yuzuko_image::rav1d::Av1PixelFormat::I420P10 => PixelFormat::I420P10,
+    yuzuko_image::rav1d::Av1PixelFormat::I420P12 => PixelFormat::I420P12,
+    yuzuko_image::rav1d::Av1PixelFormat::I422 => PixelFormat::I422,
+    yuzuko_image::rav1d::Av1PixelFormat::I422P10 => PixelFormat::I422P10,
+    yuzuko_image::rav1d::Av1PixelFormat::I422P12 => PixelFormat::I422P12,
+    yuzuko_image::rav1d::Av1PixelFormat::I444 => PixelFormat::I444,
+    yuzuko_image::rav1d::Av1PixelFormat::I444P10 => PixelFormat::I444P10,
+    yuzuko_image::rav1d::Av1PixelFormat::I444P12 => PixelFormat::I444P12,
   };
   FrameData {
     format,
@@ -522,7 +522,7 @@ pub(crate) fn read_buffer(
   format: PixelFormat,
   coded_width: u32,
   coded_height: u32,
-  visible: RectD,
+  visible: RectF64,
   layout: Option<&[PlaneLayoutIn]>,
 ) -> Result<BufferPixels, LayoutError> {
   let full = full_rect(coded_width, coded_height);
@@ -573,7 +573,7 @@ pub(crate) fn visible_raster(
   planes: &[Vec<u8>],
   coded_width: u32,
   coded_height: u32,
-  visible: RectD,
+  visible: RectF64,
   color: ColorSpace,
   limited: bool,
 ) -> Result<Raster, LayoutError> {
@@ -601,7 +601,7 @@ pub(crate) fn visible_raster(
 
 pub(crate) fn allocation(
   format: PixelFormat,
-  rect: RectD,
+  rect: RectF64,
   layout: Option<&[PlaneLayoutIn]>,
 ) -> Result<(u64, Vec<PlaneLayoutOut>), LayoutError> {
   let combined = compute_layout(rect, format, layout)?;
@@ -622,7 +622,7 @@ pub(crate) fn allocation(
 /// samples unchanged, which is the same-format copy that ignores `colorSpace`.
 pub(crate) fn write_copy(
   frame: &FrameData,
-  rect: RectD,
+  rect: RectF64,
   dest_format: PixelFormat,
   layout: Option<&[PlaneLayoutIn]>,
   limited: bool,
@@ -711,7 +711,7 @@ fn plane_bytes(plane: &ComputedPlane) -> Result<usize, LayoutError> {
 }
 
 fn compute_layout(
-  rect: RectD,
+  rect: RectF64,
   format: PixelFormat,
   layout: Option<&[PlaneLayoutIn]>,
 ) -> Result<CombinedLayout, LayoutError> {
@@ -815,7 +815,7 @@ fn copy_window(
 
 fn write_same(
   frame: &FrameData,
-  rect: RectD,
+  rect: RectF64,
   layouts: &[PlaneLayoutOut],
   dest_color: Option<ColorSpace>,
   dest: &mut [u8],
@@ -872,7 +872,7 @@ fn write_same(
 
 fn write_rgb(
   frame: &FrameData,
-  rect: RectD,
+  rect: RectF64,
   dest_format: PixelFormat,
   layouts: &[PlaneLayoutOut],
   limited: bool,
@@ -1151,7 +1151,7 @@ mod tests {
   #[test]
   fn i420_left_crop_matches_wpt() {
     let frame = i420();
-    let rect = RectD {
+    let rect = RectF64 {
       x: 2.0,
       y: 0.0,
       width: 2.0,
@@ -1241,7 +1241,7 @@ mod tests {
   fn visible_rect_crops_buffer_to_origin() {
     let mut data = vec![0u8; 8 * 16 + 2 * (4 * 8)];
     data[2 * 8 + 2] = 76;
-    let visible = RectD {
+    let visible = RectF64 {
       x: 2.0,
       y: 2.0,
       width: 4.0,
@@ -1258,7 +1258,7 @@ mod tests {
   fn misaligned_origin_fails() {
     let error = parse_visible(
       full_rect(4, 2),
-      Some(RectD {
+      Some(RectF64 {
         x: 1.0,
         y: 0.0,
         width: 2.0,

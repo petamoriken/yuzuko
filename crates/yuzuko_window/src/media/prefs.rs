@@ -264,12 +264,12 @@ mod apple {
   }
 
   unsafe fn ns_string(text: &str) -> Option<*mut c_void> {
-    let c = CString::new(text).ok()?;
+    let utf8 = CString::new(text).ok()?;
     unsafe {
       msg1(
         class("NSString")?,
         sel("stringWithUTF8String:")?,
-        c.as_ptr() as *mut c_void,
+        utf8.as_ptr() as *mut c_void,
       )
     }
   }

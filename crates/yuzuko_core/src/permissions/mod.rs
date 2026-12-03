@@ -798,7 +798,8 @@ pub fn open_fetch_file(
     options.custom_flags(libc::O_NONBLOCK);
   }
   let file = options.open(path).map_err(|_| unreadable())?;
-  let real = crate::sys::fd_path::fd_path(&file).map_err(|_| unreadable())?;
+  let real =
+    crate::sys::opened_path::opened_path(&file).map_err(|_| unreadable())?;
   if !root_spelling(real.clone()).starts_with(root_spelling(root.to_path_buf()))
   {
     return Err(OpError::type_(
@@ -2616,7 +2617,7 @@ fn define(
   crate::js::define_function(scope, object, name, 1, callback);
 }
 
-struct Desc {
+struct PermissionDescriptor {
   kind: Kind,
   detail: Detail,
 }
@@ -2717,7 +2718,7 @@ fn revoke_sync(
 fn descriptor(
   scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
-) -> Result<Desc, OpError> {
+) -> Result<PermissionDescriptor, OpError> {
   if value.is_null_or_undefined() || !value.is_object() || value.is_array() {
     return Err(OpError::type_(
       "The permission descriptor must be an object.",
@@ -2751,7 +2752,7 @@ fn descriptor(
     }
     Some(text) => parse_detail(kind, &text)?,
   };
-  Ok(Desc { kind, detail })
+  Ok(PermissionDescriptor { kind, detail })
 }
 
 fn parse_detail(kind: Kind, text: &str) -> Result<Detail, OpError> {

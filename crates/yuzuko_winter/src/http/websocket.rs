@@ -257,7 +257,7 @@ pub fn connect(
   Connection { notes, commands }
 }
 
-pub fn environment_origin() -> String {
+pub fn entry_origin() -> String {
   let Some(entry) = yuzuko_core::entry_url() else {
     return "null".to_string();
   };
@@ -1309,10 +1309,10 @@ mod tests {
         .set_read_timeout(Some(Duration::from_secs(2)))
         .expect("timeout");
       let mut buf = Vec::new();
-      let mut tmp = [0u8; 1024];
+      let mut read_buf = [0u8; 1024];
       loop {
-        let read = socket.read(&mut tmp).expect("read");
-        buf.extend(&tmp[..read]);
+        let read = socket.read(&mut read_buf).expect("read");
+        buf.extend(&read_buf[..read]);
         if buf.windows(4).any(|window| window == b"\r\n\r\n") {
           break;
         }
@@ -1469,10 +1469,10 @@ mod tests {
         .set_read_timeout(Some(Duration::from_secs(2)))
         .expect("timeout");
       let mut buf = Vec::new();
-      let mut tmp = [0u8; 1024];
+      let mut read_buf = [0u8; 1024];
       loop {
-        let read = socket.read(&mut tmp).expect("read");
-        buf.extend(&tmp[..read]);
+        let read = socket.read(&mut read_buf).expect("read");
+        buf.extend(&read_buf[..read]);
         if buf.windows(4).any(|window| window == b"\r\n\r\n") {
           break;
         }

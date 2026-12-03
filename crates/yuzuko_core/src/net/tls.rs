@@ -293,7 +293,7 @@ fn start_op(
   let port = {
     // Safety: `conn_object` is a live handle. The borrow ends with this block.
     let handle = unsafe {
-      crate::op::host_ref::<crate::net::tcp::Conn>(scope, conn_object)
+      crate::op::host_ref::<crate::net::tcp::TcpConn>(scope, conn_object)
     }
     .ok_or_else(|| OpError::type_(CONN))?;
     handle.get().remote_port()
@@ -328,7 +328,7 @@ fn start_op(
   let taken = {
     // Safety: the handle is still live. `take_stream` returns an owned socket.
     let handle = unsafe {
-      crate::op::host_ref::<crate::net::tcp::Conn>(scope, conn_object)
+      crate::op::host_ref::<crate::net::tcp::TcpConn>(scope, conn_object)
     }
     .ok_or_else(|| OpError::type_(CONN))?;
     handle.get().take_stream()
@@ -492,11 +492,11 @@ fn handshake_fail(error: io::Error) -> crate::net::tcp::Fail {
   if error.kind() == ErrorKind::InvalidData {
     return crate::net::tcp::Fail::Handshake;
   }
-  match crate::net::socket_error::map_io(&error) {
-    crate::net::socket_error::Mapped::Class { class, code } => {
+  match crate::net::error::map_io(&error) {
+    crate::net::error::Mapped::Class { class, code } => {
       crate::net::tcp::Fail::Class { class, code }
     }
-    crate::net::socket_error::Mapped::Generic { .. } => {
+    crate::net::error::Mapped::Generic { .. } => {
       crate::net::tcp::Fail::Handshake
     }
   }
@@ -582,7 +582,7 @@ fn write_tls(
       }
       Ok(Some(0)) => {
         return Err(crate::net::tcp::Fail::Class {
-          class: crate::net::socket_error::Class::WriteZero,
+          class: crate::net::error::Class::WriteZero,
           code: None,
         });
       }

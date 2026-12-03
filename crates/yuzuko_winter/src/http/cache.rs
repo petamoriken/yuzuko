@@ -638,7 +638,7 @@ fn put_body_ok(
   if !same_storage(job.storage_generation) {
     return;
   }
-  let bytes = match crate::bytes::buffer_source(scope, args.get(0)) {
+  let bytes = match crate::js_buffers::buffer_source(scope, args.get(0)) {
     Ok(bytes) => bytes.unwrap_or_default(),
     Err(error) => {
       reject_resolver(scope, job.resolver, error);
@@ -914,7 +914,7 @@ fn add_body_ok(
   let Some(pending) = job.waiting.take() else {
     return;
   };
-  let bytes = match crate::bytes::buffer_source(scope, args.get(0)) {
+  let bytes = match crate::js_buffers::buffer_source(scope, args.get(0)) {
     Ok(bytes) => bytes.unwrap_or_default(),
     Err(error) => {
       reject_resolver(scope, job.resolver, error);

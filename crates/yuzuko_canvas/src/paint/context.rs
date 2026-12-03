@@ -16,7 +16,7 @@ use yuzuko_image::ImageData;
 use yuzuko_image::Raster;
 use yuzuko_image::SampleFormat;
 use yuzuko_image::VectorPicture;
-use yuzuko_image::{ColorSpace, convert, convert_format};
+use yuzuko_image::{ColorSpace, convert_color_space, convert_format};
 use yuzuko_image::{FramePixels, frame_pixels};
 use yuzuko_macros::op;
 
@@ -485,7 +485,7 @@ fn snapshot_raster(
 }
 
 fn premul_image(mut raster: Raster) -> ImageBuf {
-  convert(&mut raster, ColorSpace::Srgb);
+  convert_color_space(&mut raster, ColorSpace::Srgb);
   if raster.format != SampleFormat::Unorm8 {
     let mut bytes = Vec::new();
     for y in 0..raster.height {
@@ -683,7 +683,7 @@ fn push_raster(drawing: &mut Drawing, raster: Raster, placed: Affine) {
     return;
   }
   let image = premul_image(raster);
-  let (image, transform, quality) = crate::paint::sample::prepare_draw(
+  let (image, transform, quality) = crate::paint::smoothing::prepare_draw(
     image,
     placed,
     drawing.state.sample_quality(),
@@ -2637,7 +2637,7 @@ fn crop_straight(
       );
     }
   }
-  convert(&mut output, space);
+  convert_color_space(&mut output, space);
   if output.format != format {
     output = reformat(output, format);
   }

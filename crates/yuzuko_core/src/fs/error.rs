@@ -129,7 +129,7 @@ impl FsError {
   }
 
   pub(super) fn io(error: io::Error) -> Self {
-    let code = crate::errors::codes::get_error_code(&error);
+    let code = crate::errors::codes::error_code(&error);
     let class = Class::from_io(&error);
     Self::Os {
       class,
@@ -194,7 +194,7 @@ impl FsError {
     }
   }
 
-  pub(super) fn fail(self, scope: &mut v8::PinScope) -> OpError {
+  pub(super) fn into_op_error(self, scope: &mut v8::PinScope) -> OpError {
     match self {
       Self::Host { name, message } => OpError::dom(name, message),
       other => {
@@ -257,5 +257,5 @@ fn construct<'s>(
 }
 
 pub(super) fn throw(scope: &mut v8::PinScope, error: FsError) {
-  OpException::throw(error.fail(scope), scope);
+  OpException::throw(error.into_op_error(scope), scope);
 }

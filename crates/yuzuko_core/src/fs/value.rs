@@ -281,7 +281,7 @@ pub(super) fn link_kind(
     return Ok(io::LinkKind::File);
   }
   let object = object_of(value)?;
-  let value = get_field(scope, object, "type")?;
+  let value = option_field(scope, object, "type")?;
   if value.is_null_or_undefined() {
     return Ok(io::LinkKind::File);
   }
@@ -317,7 +317,7 @@ pub(super) fn watch_paths(
   }
   let mut paths = Vec::with_capacity(length as usize);
   for index in 0..length {
-    let element = array_element(scope, array, index)?;
+    let element = path_element(scope, array, index)?;
     paths.push(parse_path(scope, element)?);
   }
   Ok(paths)
@@ -523,7 +523,7 @@ fn object_of(
     .map_err(|_| FsError::type_("Options must be an object."))
 }
 
-fn get_field<'s>(
+fn option_field<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   object: v8::Local<v8::Object>,
   name: &str,
@@ -548,7 +548,7 @@ fn bool_field(
   name: &str,
   default: bool,
 ) -> Result<bool, FsError> {
-  let value = get_field(scope, object, name)?;
+  let value = option_field(scope, object, name)?;
   if value.is_undefined() {
     return Ok(default);
   }
@@ -568,7 +568,7 @@ fn mode_field(
   scope: &mut v8::PinScope,
   object: v8::Local<v8::Object>,
 ) -> Result<Option<u32>, FsError> {
-  let value = get_field(scope, object, "mode")?;
+  let value = option_field(scope, object, "mode")?;
   if value.is_null_or_undefined() {
     return Ok(None);
   }
@@ -588,7 +588,7 @@ fn mode_number(
   Ok(number as u32)
 }
 
-fn array_element<'s>(
+fn path_element<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   array: v8::Local<v8::Array>,
   index: u32,
@@ -613,7 +613,7 @@ fn optional_path(
   object: v8::Local<v8::Object>,
   name: &str,
 ) -> Result<Option<PathBuf>, FsError> {
-  let value = get_field(scope, object, name)?;
+  let value = option_field(scope, object, name)?;
   if value.is_null_or_undefined() {
     Ok(None)
   } else {
@@ -628,7 +628,7 @@ fn name_piece(
   type_message: &str,
   separator_message: &str,
 ) -> Result<String, FsError> {
-  let value = get_field(scope, object, name)?;
+  let value = option_field(scope, object, name)?;
   if value.is_undefined() {
     return Ok(String::new());
   }

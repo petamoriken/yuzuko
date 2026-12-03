@@ -1,4 +1,4 @@
-//! Dictionary, promise, and PCM view helpers.
+//! Dictionary member, string, number, exception, and PCM view helpers.
 
 use yuzuko_core::op::OpError;
 

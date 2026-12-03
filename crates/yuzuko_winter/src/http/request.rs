@@ -12,11 +12,11 @@ use yuzuko_core::op::traced_local;
 use yuzuko_macros::op;
 
 use crate::blob::Blob;
-use crate::bytes;
 use crate::http::fetch::Extracted;
 use crate::http::fetch::Headers;
 use crate::http::fetch::extract_body;
 use crate::http::fetch::read_header_init;
+use crate::js_buffers;
 use crate::util::{reject, resolve, string_value};
 
 pub struct Prepared {
@@ -216,7 +216,7 @@ impl Request {
   fn array_buffer(&self, scope: &mut v8::PinScope) -> Js {
     match self.take_body(scope) {
       Ok(bytes) => {
-        let buffer = bytes::array_buffer(scope, bytes);
+        let buffer = js_buffers::array_buffer(scope, bytes);
         let value: v8::Local<v8::Value> = buffer.into();
         resolve(scope, value)
       }
@@ -228,7 +228,7 @@ impl Request {
   fn bytes(&self, scope: &mut v8::PinScope) -> Js {
     match self.take_body(scope) {
       Ok(bytes) => {
-        let view = bytes::uint8_array(scope, bytes);
+        let view = js_buffers::uint8_array(scope, bytes);
         let value: v8::Local<v8::Value> = view.into();
         resolve(scope, value)
       }

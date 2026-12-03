@@ -21,7 +21,7 @@ use yuzuko_core::op::traced_local;
 use yuzuko_macros::op;
 
 use crate::blob::Blob;
-use crate::bytes;
+use crate::js_buffers;
 use crate::lease_blob_url;
 use crate::stream::StreamBody;
 use crate::util::iterator_result;
@@ -980,7 +980,7 @@ impl Response {
   #[promise]
   fn array_buffer(&self, scope: &mut v8::PinScope) -> ResponsePromise {
     self.consume_as(scope, |scope, bytes, resolver| {
-      let buffer = bytes::array_buffer(scope, bytes);
+      let buffer = js_buffers::array_buffer(scope, bytes);
       resolver.resolve(scope, buffer.into());
     })
   }
@@ -988,7 +988,7 @@ impl Response {
   #[promise]
   fn bytes(&self, scope: &mut v8::PinScope) -> ResponsePromise {
     self.consume_as(scope, |scope, bytes, resolver| {
-      let view = bytes::uint8_array(scope, bytes);
+      let view = js_buffers::uint8_array(scope, bytes);
       resolver.resolve(scope, view.into());
     })
   }
@@ -1265,7 +1265,7 @@ pub(crate) fn response_from_cache<'s>(
     url: cached.url,
     mime,
     redirected: cached.redirected,
-    kind: kind_static(&cached.kind),
+    kind: static_response_type(&cached.kind),
     body: RefCell::new(body.map(crate::blob::BlobSource::from_vec)),
     stream: RefCell::new(None),
     stream_id: Cell::new(0),
@@ -1275,7 +1275,7 @@ pub(crate) fn response_from_cache<'s>(
   Ok(unsafe { yuzuko_core::op::wrap_instance(scope, response) })
 }
 
-fn kind_static(kind: &str) -> &'static str {
+fn static_response_type(kind: &str) -> &'static str {
   match kind {
     "basic" => "basic",
     "cors" => "cors",
@@ -1397,7 +1397,7 @@ fn start_fetch<'s>(
       };
     return dispatch_prepared(scope, request);
   }
-  let input = match to_string(scope, args.get(0)) {
+  let input = match url_string(scope, args.get(0)) {
     Ok(input) => input,
     Err(error) => return rejected(scope, error),
   };
@@ -2479,7 +2479,7 @@ fn reject_syntax(
   resolver.reject(scope, v8::Exception::syntax_error(scope, message));
 }
 
-fn to_string(
+fn url_string(
   scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
 ) -> Result<String, Reject> {
@@ -2558,7 +2558,7 @@ pub(crate) fn extract_body(
     let mime = (!mime.is_empty()).then_some(mime);
     return Ok(Some(Extracted::Bytes(bytes, mime)));
   }
-  if let Some(bytes) = crate::bytes::buffer_source(scope, body)? {
+  if let Some(bytes) = crate::js_buffers::buffer_source(scope, body)? {
     return Ok(Some(Extracted::Bytes(bytes, None)));
   }
   if let Ok(object) = v8::Local::<v8::Object>::try_from(body) {

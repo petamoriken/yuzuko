@@ -9,7 +9,7 @@ pub(crate) fn key<'s>(
   v8::String::new(scope, text).unwrap()
 }
 
-pub(crate) fn string_value(
+pub(crate) fn string_or_empty(
   scope: &v8::PinScope,
   value: v8::Local<v8::Value>,
 ) -> String {
@@ -93,7 +93,7 @@ pub(crate) fn dict_string(
   if value.is_null() || value.is_undefined() {
     return String::new();
   }
-  string_value(scope, value)
+  string_or_empty(scope, value)
 }
 
 pub(crate) fn has_own(

@@ -4,7 +4,7 @@ pub(super) fn parent(
   id: u64,
 ) -> Result<windows_sys::Win32::Foundation::HWND, String> {
   use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-  crate::os::with_window(id, |window| {
+  crate::native::with_window(id, |window| {
     let handle = window.window_handle().ok()?;
     match handle.as_raw() {
       RawWindowHandle::Win32(win) => Some(win.hwnd.get() as _),

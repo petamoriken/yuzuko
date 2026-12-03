@@ -1,3 +1,6 @@
+//! JavaScript buffer values: `ArrayBuffer` and `Uint8Array` construction and
+//! `BufferSource` reads.
+
 #[inline]
 pub fn array_buffer<'s>(
   scope: &mut v8::PinScope<'s, '_>,
@@ -80,7 +83,7 @@ fn shared_bytes(buffer: &v8::SharedArrayBuffer) -> Vec<u8> {
 }
 
 #[inline]
-pub fn string_value(
+pub fn string_or_empty(
   scope: &v8::PinScope,
   value: v8::Local<v8::Value>,
 ) -> String {

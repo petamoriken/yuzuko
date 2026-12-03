@@ -9,7 +9,7 @@ use yuzuko_winter::blob_parts;
 
 use crate::bitmap::ImageBitmap;
 use crate::data::ImageData;
-use crate::frame::{FramePixels, frame_pixels};
+use crate::frame_lookup::{FramePixels, frame_pixels};
 use crate::raster::ColorSpace;
 use crate::raster::Crop;
 use crate::raster::PixelError;
@@ -56,11 +56,11 @@ fn create_image_bitmap(
   args: v8::FunctionCallbackArguments,
   mut ret: v8::ReturnValue,
 ) {
-  let promise = start(scope, &args);
+  let promise = create_bitmap_promise(scope, &args);
   ret.set(promise);
 }
 
-fn start<'s>(
+fn create_bitmap_promise<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   args: &v8::FunctionCallbackArguments,
 ) -> v8::Local<'s, v8::Value> {
@@ -433,15 +433,20 @@ fn decode_blob(
     }
     .to_string()
   })?;
-  compose(decoded.raster, decoded.orientation, true, crop, &options).map_err(
-    |error| {
-      match error {
-        PixelError::TooLarge => "The image is too large",
-        PixelError::Empty => "The source image could not be decoded",
-      }
-      .to_string()
-    },
+  apply_bitmap_options(
+    decoded.raster,
+    decoded.orientation,
+    true,
+    crop,
+    &options,
   )
+  .map_err(|error| {
+    match error {
+      PixelError::TooLarge => "The image is too large",
+      PixelError::Empty => "The source image could not be decoded",
+    }
+    .to_string()
+  })
 }
 
 fn enqueue_raster<'s>(
@@ -455,7 +460,13 @@ fn enqueue_raster<'s>(
   let resolver = v8::Global::new(scope, resolver);
   yuzuko_core::enqueue(move |scope| {
     let resolver = v8::Local::new(scope, resolver);
-    match compose(raster, 1, from_blob, parsed.crop, &parsed.options) {
+    match apply_bitmap_options(
+      raster,
+      1,
+      from_blob,
+      parsed.crop,
+      &parsed.options,
+    ) {
       Ok(raster) => {
         let bitmap =
           unsafe { wrap_instance(scope, ImageBitmap::from_raster(raster)) };
@@ -512,7 +523,7 @@ fn enqueue_data<'s>(
         return;
       }
     };
-    match compose(raster, 1, false, parsed.crop, &parsed.options) {
+    match apply_bitmap_options(raster, 1, false, parsed.crop, &parsed.options) {
       Ok(raster) => {
         let bitmap =
           unsafe { wrap_instance(scope, ImageBitmap::from_raster(raster)) };
@@ -524,7 +535,7 @@ fn enqueue_data<'s>(
   promise.into()
 }
 
-fn compose(
+fn apply_bitmap_options(
   mut raster: Raster,
   orientation: u8,
   from_blob: bool,

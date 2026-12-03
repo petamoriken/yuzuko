@@ -142,7 +142,7 @@ impl GpuBuffer {
 
   pub(crate) fn alive(&self) -> Result<wgpu::Buffer, OpError> {
     if self.lost.load(Ordering::SeqCst) {
-      return Err(state_lost());
+      return Err(crate::state::device_lost_error());
     }
     self.buffer.borrow().clone().ok_or_else(|| {
       OpError::dom("InvalidStateError", "The buffer is destroyed")
@@ -691,7 +691,7 @@ impl GpuTexture {
     descriptor: Option<v8::Local<v8::Value>>,
   ) -> Result<New<GpuTextureView>, OpError> {
     if self.lost.load(Ordering::SeqCst) {
-      return Err(state_lost());
+      return Err(crate::state::device_lost_error());
     }
     let parts = match descriptor {
       Some(value) if !value.is_null_or_undefined() => {
@@ -907,7 +907,7 @@ impl GpuShaderModule {
   fn get_compilation_info(&self, scope: &mut v8::PinScope) -> Js {
     let info = shader_compilation_info(&self.module);
     let object = compilation_info_object(scope, &self.source, &info);
-    js::promise(scope, object.into())
+    js::resolved_promise(scope, object.into())
   }
 }
 
@@ -2694,8 +2694,8 @@ fn depth_stencil_state(
     },
     bias: wgpu::DepthBiasState {
       constant: field_i32(scope, object, "depthBias")?,
-      slope_scale: field_f32(scope, object, "depthBiasSlopeScale")?,
-      clamp: field_f32(scope, object, "depthBiasClamp")?,
+      slope_scale: field_f32_or_zero(scope, object, "depthBiasSlopeScale")?,
+      clamp: field_f32_or_zero(scope, object, "depthBiasClamp")?,
     },
   }))
 }
@@ -2841,7 +2841,7 @@ fn field_i32(
 }
 
 /// WebIDL `float`. Absent is `0`.
-fn field_f32(
+fn field_f32_or_zero(
   scope: &mut v8::PinScope,
   object: v8::Local<v8::Object>,
   name: &str,
@@ -4528,7 +4528,7 @@ fn check_compilation_hints(
       OpError::type_("A compilation hint entryPoint is required")
     })?;
     let entry = v8::Local::new(scope, entry);
-    let _entry = js::try_string(scope, entry)?;
+    let _entry = js::string(scope, entry)?;
     let Some(layout) = js::try_get(scope, hint, "layout")? else {
       continue;
     };
@@ -4537,7 +4537,7 @@ fn check_compilation_hints(
       return Err(OpError::type_("A compilation hint layout is invalid"));
     }
     if layout.is_string() {
-      if js::try_string(scope, layout)? != "auto" {
+      if js::string(scope, layout)? != "auto" {
         return Err(OpError::type_("A compilation hint layout is invalid"));
       }
     } else if host_pipeline_layout(scope, layout).is_err() {
@@ -4581,7 +4581,7 @@ fn pipeline_constants(
   let mut constants = Vec::new();
   for index in 0..names.length() {
     let key = js::read_index(scope, names, index)?;
-    let name = js::try_string(scope, key)?;
+    let name = js::string(scope, key)?;
     let number = {
       v8::tc_scope!(let tc, scope);
       let value = match record.get(tc, key) {
@@ -4842,14 +4842,14 @@ pub fn index_format(name: &str) -> Result<wgpu::IndexFormat, OpError> {
 
 fn device_of(lost: &AtomicBool) -> Result<Handle, OpError> {
   if lost.load(Ordering::SeqCst) {
-    return Err(state_lost());
+    return Err(crate::state::device_lost_error());
   }
   yuzuko_window::with_gpu(|_adapter, device, queue| Handle {
     device: device.clone(),
     queue: queue.clone(),
     lost: Arc::new(AtomicBool::new(false)),
   })
-  .ok_or_else(state_lost)
+  .ok_or_else(crate::state::device_lost_error)
 }
 
 fn poll_device(device: &wgpu::Device) {
@@ -4857,10 +4857,6 @@ fn poll_device(device: &wgpu::Device) {
     submission_index: None,
     timeout: Some(std::time::Duration::from_secs(5)),
   });
-}
-
-fn state_lost() -> OpError {
-  OpError::dom("InvalidStateError", "The GPU device is lost")
 }
 
 #[cfg(test)]

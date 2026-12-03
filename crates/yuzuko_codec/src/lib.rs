@@ -2,11 +2,10 @@
 //! AV1 uses that hardware decoder when it accepts the configuration.
 
 mod audio;
-mod backend;
 mod classes;
 mod clone;
 mod error;
-mod image;
+mod image_decoder;
 mod mp4;
 mod platform;
 mod store;
@@ -39,8 +38,8 @@ fn install(scope: &mut v8::PinScope) {
     .get_function(scope)
     .expect("AudioDecoder");
   yuzuko_dom::define_prototype_event_handlers(scope, audio, &["dequeue"]);
-  image::ImageDecoder::install(scope);
-  image::install_image_track_list(scope);
-  image::ImageTrack::install(scope);
+  image_decoder::ImageDecoder::install(scope);
+  image_decoder::install_image_track_list(scope);
+  image_decoder::ImageTrack::install(scope);
   mp4::demux::install(scope);
 }

@@ -118,7 +118,7 @@ enum Fail {
   Send,
   Receive,
   Class {
-    class: crate::net::socket_error::Class,
+    class: crate::net::error::Class,
     code: Option<&'static str>,
   },
   /// An operating-system failure with no socket class. `InvalidInput` is a
@@ -154,17 +154,15 @@ impl Fail {
 }
 
 fn io_fail(error: io::Error, generic: Fail) -> Fail {
-  match crate::net::socket_error::map_io(&error) {
-    crate::net::socket_error::Mapped::Class { class, code } => {
+  match crate::net::error::map_io(&error) {
+    crate::net::error::Mapped::Class { class, code } => {
       Fail::Class { class, code }
     }
-    crate::net::socket_error::Mapped::Generic { code, type_error } => {
-      Fail::Io {
-        message: generic.message(),
-        code,
-        type_error,
-      }
-    }
+    crate::net::error::Mapped::Generic { code, type_error } => Fail::Io {
+      message: generic.message(),
+      code,
+      type_error,
+    },
   }
 }
 
@@ -531,7 +529,7 @@ fn listen_op(
   let addr = if options.is_null_or_undefined() {
     crate::net::endpoint::loopback_bind()?
   } else {
-    crate::net::endpoint::endpoint(
+    crate::net::endpoint::read_endpoint(
       scope,
       options,
       0,

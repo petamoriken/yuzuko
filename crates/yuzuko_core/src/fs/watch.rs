@@ -195,7 +195,7 @@ impl FsWatcher {
     if shutdown(&self.shared, true) {
       Ok(())
     } else {
-      Err(FsError::watcher_closed().fail(scope))
+      Err(FsError::watcher_closed().into_op_error(scope))
     }
   }
 
@@ -332,7 +332,7 @@ fn queue_waiter(
   shared: &Arc<WatchShared>,
 ) -> Result<crate::op::Js, crate::op::OpError> {
   let Some(resolver) = v8::PromiseResolver::new(scope) else {
-    return Err(FsError::failed().fail(scope));
+    return Err(FsError::failed().into_op_error(scope));
   };
   let promise: v8::Local<v8::Value> = resolver.get_promise(scope).into();
   WAITERS.with(|waiters| {
@@ -351,7 +351,7 @@ fn resolve_now(
   event: Option<FsEvent>,
 ) -> Result<crate::op::Js, crate::op::OpError> {
   let Some(resolver) = v8::PromiseResolver::new(scope) else {
-    return Err(FsError::failed().fail(scope));
+    return Err(FsError::failed().into_op_error(scope));
   };
   let promise: v8::Local<v8::Value> = resolver.get_promise(scope).into();
   settle_local(scope, resolver, event);
@@ -1031,7 +1031,8 @@ impl LinuxBackend {
       Err(error) => return Err(FsError::io(error)),
     };
     let meta = file.metadata().map_err(FsError::io)?;
-    let real = crate::sys::fd_path::fd_path(&file).map_err(FsError::io)?;
+    let real =
+      crate::sys::opened_path::opened_path(&file).map_err(FsError::io)?;
     if !readable(&real) {
       return Ok(None);
     }
@@ -1529,7 +1530,7 @@ impl WinDir {
 #[cfg(windows)]
 impl WinDir {
   fn current(&self) -> bool {
-    let Ok(real) = crate::sys::fd_path::fd_path(&self.handle) else {
+    let Ok(real) = crate::sys::opened_path::opened_path(&self.handle) else {
       return false;
     };
     let path = match &self.filter {

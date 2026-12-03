@@ -240,7 +240,6 @@ fn begin(
   let started = std::thread::Builder::new().spawn(move || {
     run_stream(url, last_id, done, generation, queued);
   });
-  // Without a thread the connection cannot be established. Fail it.
   if started.is_err() {
     notes.push(Tagged {
       generation,

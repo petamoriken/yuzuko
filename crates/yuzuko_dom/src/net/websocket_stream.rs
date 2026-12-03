@@ -13,14 +13,16 @@ use yuzuko_core::call_method;
 use yuzuko_core::op::{Js, OpError, host_ref, traced, traced_local};
 use yuzuko_macros::op;
 use yuzuko_winter::{
-  AddressSpace, Command, Connection, Note, NoteQueue, PullGate, buffer_source,
-  connect, environment_origin, is_bad_port,
+  AddressSpace, PullGate, WebSocketCommand as Command,
+  WebSocketConnection as Connection, WebSocketNote as Note,
+  WebSocketNoteQueue as NoteQueue, buffer_source,
+  connect_web_socket as connect, entry_origin, is_bad_port,
 };
 
 use super::common::{
-  self, clamp_unsigned_short, defined, invalid_state, mark_handled,
+  self, clamp_unsigned_short, dictionary_member, invalid_state, mark_handled,
   promise_slot, reject_slot, resolve_slot, resolved_promise, resolver_pair,
-  set, trace_slot, uint8_array, unacceptable_buffer,
+  set_data_property, trace_slot, uint8_array, unacceptable_buffer,
 };
 use crate::abort::{self, AbortSignal};
 use crate::net::websocket::{parse_url, protocol_list};
@@ -116,7 +118,7 @@ impl WebSocketStream {
       let connection = connect(
         url.clone(),
         options.protocols,
-        environment_origin(),
+        entry_origin(),
         None::<AddressSpace>,
         Some(Arc::clone(&pull)),
       );
@@ -211,7 +213,7 @@ impl WebSocketStream {
       CLOSING | SETTLED => {}
       CONNECTING => {
         let error: v8::Local<v8::Value> =
-          fabricate(scope, Some(1006), "").into();
+          new_web_socket_error(scope, Some(1006), "").into();
         let error = yuzuko_core::op::root(scope, error);
         reject_slot(scope, &self.close_resolver, error);
         reject_both(scope, self, error);
@@ -545,15 +547,15 @@ fn open_streams(
   };
   stream.get().phase.set(OPEN);
   let info = v8::Object::new(scope);
-  set(scope, info, "readable", readable.into());
-  set(scope, info, "writable", writable.into());
-  set(
+  set_data_property(scope, info, "readable", readable.into());
+  set_data_property(scope, info, "writable", writable.into());
+  set_data_property(
     scope,
     info,
     "protocol",
     v8::String::new(scope, protocol).unwrap().into(),
   );
-  set(
+  set_data_property(
     scope,
     info,
     "extensions",
@@ -624,7 +626,7 @@ fn fail_connection(
   }
   let connecting = stream.get().phase.get() == CONNECTING;
   let error: v8::Local<v8::Value> =
-    fabricate(scope, Some(code), &reason).into();
+    new_web_socket_error(scope, Some(code), &reason).into();
   let error = yuzuko_core::op::root(scope, error);
   if connecting {
     reject_both(scope, stream.get(), error);
@@ -649,7 +651,7 @@ fn finish_connection(
   }
   if stream.get().phase.get() == CONNECTING || !clean {
     let error: v8::Local<v8::Value> =
-      fabricate(scope, Some(code), &reason).into();
+      new_web_socket_error(scope, Some(code), &reason).into();
     let error = yuzuko_core::op::root(scope, error);
     if stream.get().phase.get() == CONNECTING {
       reject_both(scope, stream.get(), error);
@@ -661,8 +663,8 @@ fn finish_connection(
   stream.get().phase.set(SETTLED);
   let info = v8::Object::new(scope);
   let number = v8::Integer::new_from_unsigned(scope, u32::from(code));
-  set(scope, info, "closeCode", number.into());
-  set(
+  set_data_property(scope, info, "closeCode", number.into());
+  set_data_property(
     scope,
     info,
     "reason",
@@ -991,7 +993,7 @@ fn set_function(
   let function = v8::Function::builder(callback)
     .data(data.into())
     .build(scope)?;
-  set(scope, object, name, function.into());
+  set_data_property(scope, object, name, function.into());
   Some(())
 }
 
@@ -1016,7 +1018,7 @@ fn abort_error<'s>(
   .unwrap_or_else(|| v8::Object::new(scope))
 }
 
-fn fabricate<'s>(
+fn new_web_socket_error<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   code: Option<u16>,
   reason: &str,
@@ -1072,10 +1074,11 @@ fn close_info(
   let object = init
     .to_object(scope)
     .ok_or_else(|| OpError::type_("WebSocketCloseInfo must be an object"))?;
-  let code = defined(scope, object, "closeCode")?
+  let code = dictionary_member(scope, object, "closeCode")?
     .map(|value| checked_code(clamp_unsigned_short(scope, value)))
     .transpose()?;
-  let reason = if let Some(value) = defined(scope, object, "reason")? {
+  let reason = if let Some(value) = dictionary_member(scope, object, "reason")?
+  {
     checked_reason(yuzuko_core::rust_string(scope, value))?
   } else {
     String::new()

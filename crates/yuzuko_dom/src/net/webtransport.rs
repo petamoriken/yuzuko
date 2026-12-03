@@ -17,16 +17,17 @@ use yuzuko_macros::op;
 use yuzuko_winter::{
   ByteWait, WebTransportCommand as Command,
   WebTransportCongestion as Congestion, WebTransportConnection as Connection,
-  WebTransportNote as Note, WebTransportNotes as NoteQueue,
+  WebTransportNote as Note, WebTransportNoteQueue as NoteQueue,
   WebTransportOptions as Options, abort_web_transports, buffer_source,
   byte_controller_enqueue, byte_controller_respond, byte_controller_wait,
   connect_web_transport, next_web_transport_stream_id,
 };
 
 use super::common::{
-  self, defined, invalid_state, mark_handled, promise_slot, reject_moved,
-  reject_slot, resolve_moved, resolve_slot, resolved_promise, resolver_pair,
-  set, trace_slot, uint8_array, unacceptable_buffer,
+  self, dictionary_member, invalid_state, mark_handled, promise_slot,
+  reject_moved, reject_slot, resolve_moved, resolve_slot, resolved_promise,
+  resolver_pair, set_data_property, trace_slot, uint8_array,
+  unacceptable_buffer,
 };
 use crate::util::key;
 
@@ -513,8 +514,8 @@ fn on_closed(
   }
   let info = v8::Object::new(scope);
   let number = v8::Integer::new_from_unsigned(scope, code);
-  set(scope, info, "closeCode", number.into());
-  set(
+  set_data_property(scope, info, "closeCode", number.into());
+  set_data_property(
     scope,
     info,
     "reason",
@@ -629,8 +630,8 @@ fn on_outgoing(
       return;
     };
     let info = v8::Object::new(scope);
-    set(scope, info, "readable", readable.into());
-    set(scope, info, "writable", writable.into());
+    set_data_property(scope, info, "readable", readable.into());
+    set_data_property(scope, info, "writable", writable.into());
     info.into()
   } else {
     let Some(writable) = make_stream_writable(scope, session, id) else {
@@ -667,8 +668,8 @@ fn on_incoming(
       return;
     };
     let info = v8::Object::new(scope);
-    set(scope, info, "readable", readable.into());
-    set(scope, info, "writable", writable.into());
+    set_data_property(scope, info, "readable", readable.into());
+    set_data_property(scope, info, "writable", writable.into());
     let controller = {
       let Some(transport) = live_host(scope, session) else {
         return;
@@ -941,8 +942,8 @@ fn make_datagrams<'s>(
     on_datagram_abort,
   )?;
   let object = v8::Object::new(scope);
-  set(scope, object, "readable", readable.into());
-  set(scope, object, "writable", writable.into());
+  set_data_property(scope, object, "readable", readable.into());
+  set_data_property(scope, object, "writable", writable.into());
   Some(object)
 }
 
@@ -1035,7 +1036,7 @@ fn make_source<'s>(
   let source = v8::Object::new(scope);
   if init.bytes {
     let kind = v8::String::new(scope, "bytes").unwrap();
-    set(scope, source, "type", kind.into());
+    set_data_property(scope, source, "type", kind.into());
   }
   set_callback(scope, source, "start", start, session, stream)?;
   set_callback(scope, source, "pull", pull, session, stream)?;
@@ -1043,7 +1044,7 @@ fn make_source<'s>(
   let strategy = init.high_water.map(|high_water| {
     let strategy = v8::Object::new(scope);
     let number = v8::Number::new(scope, high_water);
-    set(scope, strategy, "highWaterMark", number.into());
+    set_data_property(scope, strategy, "highWaterMark", number.into());
     strategy
   });
   construct(scope, "ReadableStream", source, strategy)
@@ -1701,9 +1702,9 @@ fn certificate_hashes(
       .ok_or_else(|| OpError::type_("A certificate hash must be an object"))?;
     let object = v8::Local::<v8::Object>::try_from(element)
       .map_err(|_| OpError::type_("A certificate hash must be an object"))?;
-    let algorithm = defined(scope, object, "algorithm")?
+    let algorithm = dictionary_member(scope, object, "algorithm")?
       .ok_or_else(|| OpError::type_("A certificate hash needs an algorithm"))?;
-    let hash_value = defined(scope, object, "value")?
+    let hash_value = dictionary_member(scope, object, "value")?
       .ok_or_else(|| OpError::type_("A certificate hash needs a value"))?;
     let algorithm = yuzuko_core::rust_string(scope, algorithm);
     if algorithm != "sha-256" {
@@ -1822,7 +1823,7 @@ fn reject_send_group(
   let object = value.to_object(scope).ok_or_else(|| {
     OpError::type_("WebTransport stream options must be an object")
   })?;
-  if let Some(group) = defined(scope, object, "sendGroup")?
+  if let Some(group) = dictionary_member(scope, object, "sendGroup")?
     && !group.is_null()
   {
     return Err(OpError::dom(
@@ -1843,7 +1844,8 @@ fn error_options(
   let object = value.to_object(scope).ok_or_else(|| {
     OpError::type_("WebTransportErrorOptions must be an object")
   })?;
-  let source = if let Some(value) = defined(scope, object, "source")? {
+  let source = if let Some(value) = dictionary_member(scope, object, "source")?
+  {
     let text = yuzuko_core::rust_string(scope, value);
     if text != "stream" && text != "session" {
       return Err(OpError::type_("The error source is invalid"));
@@ -1852,7 +1854,7 @@ fn error_options(
   } else {
     "stream".to_string()
   };
-  let code = match defined(scope, object, "streamErrorCode")? {
+  let code = match dictionary_member(scope, object, "streamErrorCode")? {
     None => None,
     Some(value) if value.is_null() => None,
     Some(value) => Some(clamp_unsigned_long(scope, value)),
@@ -1874,12 +1876,14 @@ fn close_arguments(
   let object = value
     .to_object(scope)
     .ok_or_else(|| OpError::type_("WebTransportCloseInfo must be an object"))?;
-  let code = if let Some(value) = defined(scope, object, "closeCode")? {
+  let code = if let Some(value) = dictionary_member(scope, object, "closeCode")?
+  {
     value.uint32_value(scope).unwrap_or(0)
   } else {
     0
   };
-  let reason = if let Some(value) = defined(scope, object, "reason")? {
+  let reason = if let Some(value) = dictionary_member(scope, object, "reason")?
+  {
     yuzuko_core::rust_string(scope, value)
   } else {
     String::new()
@@ -1947,7 +1951,7 @@ fn set_callback(
   let function = v8::Function::builder(callback)
     .data(data.into())
     .build(scope)?;
-  set(scope, object, name, function.into());
+  set_data_property(scope, object, name, function.into());
   Some(())
 }
 
@@ -2084,7 +2088,7 @@ fn session_error<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   message: &str,
 ) -> v8::Local<'s, v8::Value> {
-  fabricate(scope, message, "session", None).into()
+  new_web_transport_error(scope, message, "session", None).into()
 }
 
 fn stream_error<'s>(
@@ -2092,10 +2096,10 @@ fn stream_error<'s>(
   message: &str,
   code: Option<u32>,
 ) -> v8::Local<'s, v8::Value> {
-  fabricate(scope, message, "stream", code).into()
+  new_web_transport_error(scope, message, "stream", code).into()
 }
 
-fn fabricate<'s>(
+fn new_web_transport_error<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   message: &str,
   source: &str,

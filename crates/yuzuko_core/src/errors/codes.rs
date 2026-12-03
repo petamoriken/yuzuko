@@ -71,18 +71,18 @@ fn filesystem_loop(error: &std::io::Error) -> bool {
   )),
   allow(dead_code)
 )]
-pub(crate) fn get_error_code(error: &std::io::Error) -> Option<&'static str> {
+pub(crate) fn error_code(error: &std::io::Error) -> Option<&'static str> {
   let code = match error.raw_os_error() {
     #[cfg(any(unix, windows))]
-    Some(code) => get_os_error_code(code),
+    Some(code) => errno_code(code),
     #[cfg(not(any(unix, windows)))]
     Some(_) => return None,
-    None => get_io_error_code(error),
+    None => kind_error_code(error),
   };
   if code.is_empty() { None } else { Some(code) }
 }
 
-fn get_io_error_code(error: &std::io::Error) -> &'static str {
+fn kind_error_code(error: &std::io::Error) -> &'static str {
   match error.kind() {
     ErrorKind::AddrInUse => "EADDRINUSE",
     ErrorKind::AddrNotAvailable => "EADDRNOTAVAIL",
@@ -107,7 +107,7 @@ fn get_io_error_code(error: &std::io::Error) -> &'static str {
 }
 
 #[cfg(unix)]
-fn get_os_error_code(errno: i32) -> &'static str {
+fn errno_code(errno: i32) -> &'static str {
   match errno {
     libc::E2BIG => "E2BIG",
     libc::EACCES => "EACCES",
@@ -155,7 +155,7 @@ fn get_os_error_code(errno: i32) -> &'static str {
 }
 
 #[cfg(windows)]
-fn get_os_error_code(errno: i32) -> &'static str {
+fn errno_code(errno: i32) -> &'static str {
   match errno {
     998 => "EACCES",
     10013 => "EACCES",
@@ -261,29 +261,29 @@ fn get_os_error_code(errno: i32) -> &'static str {
 mod tests {
   use std::io::{Error, ErrorKind};
 
-  use super::{get_error_code, io_class_name};
+  use super::{error_code, io_class_name};
 
   #[test]
   fn kind_fallback_matches_deno() {
     let missing = Error::new(ErrorKind::NotFound, "missing");
     assert_eq!(io_class_name(&missing), "NotFound");
-    assert_eq!(get_error_code(&missing), Some("ENOENT"));
+    assert_eq!(error_code(&missing), Some("ENOENT"));
 
     let invalid = Error::new(ErrorKind::InvalidInput, "bad");
     assert_eq!(io_class_name(&invalid), "TypeError");
-    assert_eq!(get_error_code(&invalid), Some("EINVAL"));
+    assert_eq!(error_code(&invalid), Some("EINVAL"));
 
     let unsupported = Error::new(ErrorKind::Unsupported, "no");
     assert_eq!(io_class_name(&unsupported), "Error");
-    assert_eq!(get_error_code(&unsupported), Some("ENOSYS"));
+    assert_eq!(error_code(&unsupported), Some("ENOSYS"));
 
     let readonly = Error::new(ErrorKind::ReadOnlyFilesystem, "ro");
     assert_eq!(io_class_name(&readonly), "Error");
-    assert_eq!(get_error_code(&readonly), None);
+    assert_eq!(error_code(&readonly), None);
 
     let busy = Error::new(ErrorKind::ResourceBusy, "busy");
     assert_eq!(io_class_name(&busy), "Error");
-    assert_eq!(get_error_code(&busy), None);
+    assert_eq!(error_code(&busy), None);
   }
 
   #[cfg(unix)]
@@ -291,33 +291,33 @@ mod tests {
   fn unix_raw_codes_prefer_the_errno() {
     let missing = Error::from_raw_os_error(libc::ENOENT);
     assert_eq!(io_class_name(&missing), "NotFound");
-    assert_eq!(get_error_code(&missing), Some("ENOENT"));
+    assert_eq!(error_code(&missing), Some("ENOENT"));
 
     let looped = Error::from_raw_os_error(libc::ELOOP);
     assert_eq!(io_class_name(&looped), "FilesystemLoop");
-    assert_eq!(get_error_code(&looped), Some("ELOOP"));
+    assert_eq!(error_code(&looped), Some("ELOOP"));
 
     let readonly = Error::from_raw_os_error(libc::EROFS);
     assert_eq!(io_class_name(&readonly), "Error");
-    assert_eq!(get_error_code(&readonly), Some("EROFS"));
+    assert_eq!(error_code(&readonly), Some("EROFS"));
 
     let busy = Error::from_raw_os_error(libc::EBUSY);
     assert_eq!(io_class_name(&busy), "Error");
-    assert_eq!(get_error_code(&busy), Some("EBUSY"));
+    assert_eq!(error_code(&busy), Some("EBUSY"));
 
     let denied = Error::from_raw_os_error(libc::EPERM);
-    assert_eq!(get_error_code(&denied), Some("EPERM"));
+    assert_eq!(error_code(&denied), Some("EPERM"));
   }
 
   #[cfg(windows)]
   #[test]
   fn windows_raw_codes_use_deno_names() {
     let missing = Error::from_raw_os_error(2);
-    assert_eq!(get_error_code(&missing), Some("ENOENT"));
+    assert_eq!(error_code(&missing), Some("ENOENT"));
     let looped = Error::from_raw_os_error(1921);
     assert_eq!(io_class_name(&looped), "FilesystemLoop");
-    assert_eq!(get_error_code(&looped), Some("ELOOP"));
+    assert_eq!(error_code(&looped), Some("ELOOP"));
     let readonly = Error::from_raw_os_error(19);
-    assert_eq!(get_error_code(&readonly), Some("EROFS"));
+    assert_eq!(error_code(&readonly), Some("EROFS"));
   }
 }

@@ -77,7 +77,7 @@ pub fn parse_color(input: &str) -> Option<CssColor> {
   let (color, legacy) = if needs_modern_parser(text) {
     let lower = text.to_ascii_lowercase();
     Parser::new(&lower)
-      .parse_entirely(crate::paint::modern::parse_tree)
+      .parse_entirely(crate::paint::color_syntax::parse_tree)
       .ok()?
   } else {
     crate_color(text)?

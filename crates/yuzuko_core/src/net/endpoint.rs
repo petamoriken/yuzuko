@@ -16,7 +16,7 @@ pub(crate) fn loopback_bind() -> Result<SocketAddr, OpError> {
   Ok(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
 }
 
-pub(crate) fn endpoint(
+pub(crate) fn read_endpoint(
   scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
   min_port: u16,

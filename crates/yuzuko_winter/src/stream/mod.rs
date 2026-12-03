@@ -18,7 +18,7 @@ use flate2::write::ZlibEncoder;
 use yuzuko_core::op::{Js, OpError};
 use yuzuko_macros::op;
 
-use crate::bytes;
+use crate::js_buffers;
 
 mod byte_stream;
 mod transfer;
@@ -49,7 +49,7 @@ struct Chunk {
   size: f64,
 }
 
-struct ReadState {
+struct ReadableState {
   queue: VecDeque<Chunk>,
   queued: f64,
   high_water: f64,
@@ -173,7 +173,7 @@ fn brotli_decoder() -> Box<brotli::DecompressorWriter<BrotliCap>> {
   Box::new(brotli::DecompressorWriter::new(BrotliCap::new(), 4096))
 }
 
-struct WriteState {
+struct WritableState {
   high_water: f64,
   queued: f64,
   phase: Phase,
@@ -358,11 +358,11 @@ enum Token {
 }
 
 thread_local! {
-  static READS: RefCell<HashMap<u64, ReadState>> =
+  static READS: RefCell<HashMap<u64, ReadableState>> =
     RefCell::new(HashMap::new());
   static READERS: RefCell<HashMap<u64, ReaderState>> =
     RefCell::new(HashMap::new());
-  static WRITES: RefCell<HashMap<u64, WriteState>> =
+  static WRITES: RefCell<HashMap<u64, WritableState>> =
     RefCell::new(HashMap::new());
   static WRITERS: RefCell<HashMap<u64, WriterState>> =
     RefCell::new(HashMap::new());
@@ -401,7 +401,7 @@ thread_local! {
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
-fn alloc() -> u64 {
+fn next_id() -> u64 {
   NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
@@ -674,14 +674,14 @@ impl ReadableStream {
       return byte_stream::construct(scope, source, strategy);
     }
     let (start, pull, cancel) = source_methods(scope, source)?;
-    let id = alloc();
+    let id = next_id();
     if kind == SourceKind::Owning {
       OWNING.with(|slot| slot.borrow_mut().insert(id));
     }
     READS.with(|slot| {
       slot.borrow_mut().insert(
         id,
-        ReadState {
+        ReadableState {
           queue: VecDeque::new(),
           queued: 0.0,
           high_water,
@@ -796,12 +796,12 @@ fn empty_readable(
   scope: &mut v8::PinScope,
   cancel: Option<v8::Local<v8::Function>>,
 ) -> Result<v8::Global<v8::Object>, OpError> {
-  let id = alloc();
+  let id = next_id();
   let cancel_fn = cancel.map(|function| v8::Global::new(scope, function));
   READS.with(|slot| {
     slot.borrow_mut().insert(
       id,
-      ReadState {
+      ReadableState {
         queue: VecDeque::new(),
         queued: 0.0,
         high_water: DEFAULT_HWM,
@@ -843,7 +843,7 @@ pub fn stream_from_source(
       }
       Ok(None) => break,
       Err(error) => {
-        let id = byte_stream::create_push();
+        let id = byte_stream::new_push_stream();
         let error = crate::blob::exception_for_read(
           scope,
           error,
@@ -861,7 +861,7 @@ pub fn stream_from_source(
 pub(crate) fn open_byte_stream(
   scope: &mut v8::PinScope,
 ) -> v8::Global<v8::Object> {
-  wrap_stream(scope, byte_stream::create_push())
+  wrap_stream(scope, byte_stream::new_push_stream())
 }
 
 #[cfg_attr(not(feature = "fetch"), allow(dead_code))]
@@ -893,7 +893,7 @@ pub(crate) fn push_byte_chunk(
   if byte_stream::is_byte(id) {
     return byte_stream::push_bytes(scope, id, bytes);
   }
-  let view = bytes::uint8_array(scope, bytes);
+  let view = js_buffers::uint8_array(scope, bytes);
   enqueue_chunk(scope, id, view.into(), Some(1.0)).is_ok()
 }
 
@@ -972,7 +972,7 @@ pub(crate) fn tee_pair(
     return byte_stream::tee(scope, id);
   }
   let reader = acquire_reader(scope, id)?;
-  let tee = alloc();
+  let tee = next_id();
   let cancel_resolver = v8::PromiseResolver::new(scope).unwrap();
   let cancel_promise = cancel_resolver.get_promise(scope);
   let cancel_a = tee_cancel_function(scope, tee, 0)?;
@@ -1067,11 +1067,11 @@ pub(crate) fn stream_from_text(
 fn open_value_stream(
   scope: &mut v8::PinScope,
 ) -> (u64, v8::Global<v8::Object>) {
-  let id = alloc();
+  let id = next_id();
   READS.with(|slot| {
     slot.borrow_mut().insert(
       id,
-      ReadState {
+      ReadableState {
         queue: VecDeque::new(),
         queued: 0.0,
         high_water: DEFAULT_HWM,
@@ -1100,7 +1100,7 @@ pub fn stream_from_bytes(
   scope: &mut v8::PinScope,
   bytes: Vec<u8>,
 ) -> v8::Global<v8::Object> {
-  let id = byte_stream::create_push();
+  let id = byte_stream::new_push_stream();
   if !bytes.is_empty() {
     let _ = byte_stream::push_bytes(scope, id, bytes);
   }
@@ -1196,7 +1196,7 @@ fn start_body_read(
   let reader = acquire_reader(scope, id)?;
   let resolver = v8::PromiseResolver::new(scope).unwrap();
   let promise = resolver.get_promise(scope);
-  let job = alloc();
+  let job = next_id();
   BODY_READS.with(|slot| {
     slot.borrow_mut().insert(
       job,
@@ -1249,7 +1249,7 @@ fn body_on_read(
     finish_body(scope, job, Err(error));
     return;
   }
-  match bytes::buffer_source(scope, chunk) {
+  match js_buffers::buffer_source(scope, chunk) {
     Ok(Some(bytes)) => {
       BODY_READS.with(|slot| {
         if let Some(state) = slot.borrow_mut().get_mut(&job) {
@@ -1285,7 +1285,7 @@ fn finish_body(
   let resolver = yuzuko_core::op::root(scope, resolver);
   match result {
     Ok(()) => {
-      let view = bytes::uint8_array(scope, output);
+      let view = js_buffers::uint8_array(scope, output);
       let value: v8::Local<v8::Value> = view.into();
       resolver.resolve(scope, value);
     }
@@ -1303,7 +1303,7 @@ pub fn when_stream_bytes(
   finish: impl FnOnce(&mut v8::PinScope, Result<Vec<u8>, v8::Global<v8::Value>>)
   + 'static,
 ) {
-  let id = alloc();
+  let id = next_id();
   BODY_WAITS.with(|slot| slot.borrow_mut().insert(id, Box::new(finish)));
   let local = v8::Local::new(scope, &promise);
   let _ = watch_promise(scope, local.into(), Token::BodyWait(id));
@@ -1319,7 +1319,7 @@ fn body_on_wait(
     return;
   };
   match result {
-    Ok(value) => match bytes::buffer_source(scope, value) {
+    Ok(value) => match js_buffers::buffer_source(scope, value) {
       Ok(bytes) => finish(scope, Ok(bytes.unwrap_or_default())),
       Err(error) => {
         let thrown = error_value(scope, &error);
@@ -1371,7 +1371,7 @@ pub fn consume_buffered(
     if v8::Local::<v8::Uint8Array>::try_from(value).is_err() {
       return Err(OpError::type_("The chunk is not a Uint8Array"));
     }
-    if let Some(bytes) = bytes::buffer_source(scope, value)? {
+    if let Some(bytes) = js_buffers::buffer_source(scope, value)? {
       output.extend(bytes);
     }
   }
@@ -1540,11 +1540,11 @@ impl WritableStream {
       return Err(OpError::range("The stream type is invalid"));
     }
     let (start, write, close, abort) = sink_methods(scope, sink)?;
-    let id = alloc();
+    let id = next_id();
     WRITES.with(|slot| {
       slot.borrow_mut().insert(
         id,
-        WriteState {
+        WritableState {
           high_water,
           queued: 0.0,
           phase: Phase::Readable,
@@ -2046,11 +2046,11 @@ fn linked_pair(
   ),
   OpError,
 > {
-  let readable_id = alloc();
+  let readable_id = next_id();
   READS.with(|slot| {
     slot.borrow_mut().insert(
       readable_id,
-      ReadState {
+      ReadableState {
         queue: VecDeque::new(),
         queued: 0.0,
         high_water: DEFAULT_HWM,
@@ -2071,11 +2071,11 @@ fn linked_pair(
     );
   });
   set_sink_readable(&mut sink, readable_id);
-  let writable_id = alloc();
+  let writable_id = next_id();
   WRITES.with(|slot| {
     slot.borrow_mut().insert(
       writable_id,
-      WriteState {
+      WritableState {
         high_water: DEFAULT_HWM,
         queued: 0.0,
         phase: Phase::Readable,
@@ -2142,7 +2142,7 @@ fn reader_mode(
   if mode.is_undefined() {
     return Ok(ReaderMode::Default);
   }
-  let text = js_string(scope, mode)?;
+  let text = try_string(scope, mode)?;
   if text == "byob" {
     return Ok(ReaderMode::Byob);
   }
@@ -2164,7 +2164,7 @@ fn acquire_reader(
   }
   let resolver = v8::PromiseResolver::new(scope).unwrap();
   let promise = resolver.get_promise(scope);
-  let id = alloc();
+  let id = next_id();
   let closed_state =
     READS.with(|slot| slot.borrow().get(&stream).map(|state| state.phase));
   READERS.with(|slot| {
@@ -2202,10 +2202,14 @@ fn acquire_reader(
 }
 
 fn reader_read(scope: &mut v8::PinScope, reader: u64) -> Js {
-  reader_read_at(scope, reader, true)
+  reader_read_with_pull(scope, reader, true)
 }
 
-fn reader_read_at(scope: &mut v8::PinScope, reader: u64, pull: bool) -> Js {
+fn reader_read_with_pull(
+  scope: &mut v8::PinScope,
+  reader: u64,
+  pull: bool,
+) -> Js {
   let state = READERS.with(|slot| {
     slot
       .borrow()
@@ -2818,7 +2822,7 @@ fn pull_native(scope: &mut v8::PinScope, id: u64) {
       let _ = error_stream(scope, id, error);
     }
     NativeStep::Chunk(chunk, done) => {
-      let view = bytes::uint8_array(scope, chunk.to_vec());
+      let view = js_buffers::uint8_array(scope, chunk.to_vec());
       if enqueue_chunk(scope, id, view.into(), None).is_err() {
         return;
       }
@@ -2923,7 +2927,7 @@ fn acquire_writer(
     ready_resolver.resolve(scope, value);
     ready_pending = false;
   }
-  let id = alloc();
+  let id = next_id();
   WRITERS.with(|slot| {
     slot.borrow_mut().insert(
       id,
@@ -3172,7 +3176,7 @@ fn start_inflight(
   size: f64,
   count_size: bool,
 ) {
-  let write_id = alloc();
+  let write_id = next_id();
   INFLIGHT.with(|slot| {
     slot.borrow_mut().insert(
       write_id,
@@ -3559,7 +3563,7 @@ fn settle_abort_now(
       v8::PromiseState::Pending => {}
     }
   }
-  let id = alloc();
+  let id = next_id();
   ABORTS.with(|slot| {
     slot.borrow_mut().insert(
       id,
@@ -3793,7 +3797,7 @@ fn call_deferred_abort(
   };
   let Some(function) = abort_fn else {
     let value = v8::undefined(scope).into();
-    let id = alloc();
+    let id = next_id();
     ABORTS.with(|slot| {
       slot.borrow_mut().insert(
         id,
@@ -3856,7 +3860,7 @@ fn become_errored(
   resolvers.extend(inflight);
   let thrown = v8::Local::new(scope, &stored);
   let thrown = yuzuko_core::op::root(scope, thrown);
-  // ready, then queued writes, then closed.
+  // Reject in specification order: ready, then queued writes, then closed.
   if let Some(writer) = writer {
     reject_ready(scope, writer, thrown);
   }
@@ -4505,7 +4509,7 @@ fn transform_write<'s>(
     let waiting = transform_change_promise(scope, writable);
     let resolver = v8::PromiseResolver::new(scope).unwrap();
     let promise = resolver.get_promise(scope);
-    let id = alloc();
+    let id = next_id();
     TRANSFORM_WAITS.with(|slot| {
       slot.borrow_mut().insert(
         id,
@@ -4561,7 +4565,7 @@ fn guard_transform<'s>(
 ) -> v8::Local<'s, v8::Value> {
   let resolver = v8::PromiseResolver::new(scope).unwrap();
   let promise = resolver.get_promise(scope);
-  let id = alloc();
+  let id = next_id();
   TRANSFORM_FORWARDS.with(|slot| {
     slot.borrow_mut().insert(
       id,
@@ -4581,7 +4585,7 @@ fn forward_to_resolver(
   resolver: v8::Global<v8::PromiseResolver>,
   value: v8::Local<v8::Value>,
 ) {
-  let id = alloc();
+  let id = next_id();
   TRANSFORM_FORWARDS.with(|slot| {
     slot.borrow_mut().insert(
       id,
@@ -5239,7 +5243,7 @@ fn park_text<'s>(
   let waiting = text_change_promise(scope, writable);
   let resolver = v8::PromiseResolver::new(scope).unwrap();
   let promise = resolver.get_promise(scope);
-  let id = alloc();
+  let id = next_id();
   TRANSFORM_WAITS.with(|slot| {
     slot.borrow_mut().insert(
       id,
@@ -5280,7 +5284,7 @@ fn utf8_encode_now<'s>(
     let (output, pending) = encode_utf8(pending, &units);
     store_encode_pending(stream, pending);
     if !output.is_empty() {
-      let view = bytes::uint8_array(scope, output);
+      let view = js_buffers::uint8_array(scope, output);
       enqueue_chunk(scope, readable, view.into(), None)?;
       sync_text_backpressure(scope, stream);
     }
@@ -5288,7 +5292,7 @@ fn utf8_encode_now<'s>(
     let pending = take_encode_pending(stream);
     store_encode_pending(stream, None);
     if pending.is_some() {
-      let view = bytes::uint8_array(scope, vec![0xef, 0xbf, 0xbd]);
+      let view = js_buffers::uint8_array(scope, vec![0xef, 0xbf, 0xbd]);
       enqueue_chunk(scope, readable, view.into(), None)?;
       sync_text_backpressure(scope, stream);
     }
@@ -5490,7 +5494,7 @@ fn utf8_decode_now<'s>(
     Vec::new()
   } else {
     // Text decode accepts a shared buffer. Compression does not.
-    bytes::buffer_source(scope, chunk)?
+    js_buffers::buffer_source(scope, chunk)?
       .ok_or_else(|| OpError::type_("The chunk is not a BufferSource"))?
   };
   let decoded = WRITES.with(|slot| {
@@ -5610,7 +5614,7 @@ fn codec_sink<'s>(
     return Err(OpError::type_("The stream is closed"));
   };
   for chunk in output.chunks {
-    let view = bytes::uint8_array(scope, chunk);
+    let view = js_buffers::uint8_array(scope, chunk);
     enqueue_chunk(scope, readable, view.into(), None)?;
   }
   if output.failed {
@@ -6024,7 +6028,7 @@ fn buffer_bytes(
   {
     return Err(OpError::type_("The buffer is shared"));
   }
-  bytes::buffer_source(scope, value)?
+  js_buffers::buffer_source(scope, value)?
     .ok_or_else(|| OpError::type_("A compression chunk must be a BufferSource"))
 }
 
@@ -6119,7 +6123,7 @@ fn source_kind(
   let Some(value) = property(scope, object, "type")? else {
     return Ok(SourceKind::Default);
   };
-  let text = js_string(scope, value)?;
+  let text = try_string(scope, value)?;
   match text.as_str() {
     "bytes" => Ok(SourceKind::Bytes),
     "owning" => Ok(SourceKind::Owning),
@@ -6217,7 +6221,7 @@ fn clone_for_owning<'s>(
   Ok(cloned)
 }
 
-fn js_string(
+fn try_string(
   scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
 ) -> Result<String, OpError> {
@@ -6290,7 +6294,7 @@ fn method(
 }
 
 fn capture_function_bind(scope: &mut v8::PinScope) {
-  let Some(function) = v8::Function::new(scope, unused_function) else {
+  let Some(function) = v8::Function::new(scope, noop_function) else {
     return;
   };
   let Some(proto) = function.get_prototype(scope) else {
@@ -6312,7 +6316,7 @@ fn capture_function_bind(scope: &mut v8::PinScope) {
   FUNCTION_BIND.with(|slot| *slot.borrow_mut() = Some(bind));
 }
 
-fn unused_function(
+fn noop_function(
   _scope: &mut v8::PinScope,
   _args: v8::FunctionCallbackArguments,
   _ret: v8::ReturnValue,
@@ -6430,7 +6434,7 @@ fn watch_promise(
   token: Token,
 ) -> Js {
   let promise = promise_from(scope, value);
-  let id = alloc();
+  let id = next_id();
   REACTIONS.with(|slot| {
     slot.borrow_mut().insert(id, token);
   });
@@ -6719,16 +6723,16 @@ fn promise_undefined(
   value: v8::Local<v8::Value>,
 ) -> Js {
   let promise = promise_from(scope, value);
-  let fulfill = v8::Function::new(scope, cancel_fulfill).unwrap();
+  let fulfill = v8::Function::new(scope, fulfill_undefined).unwrap();
   let fulfill = yuzuko_core::op::root(scope, fulfill);
-  let reject = v8::Function::new(scope, cancel_reject).unwrap();
+  let reject = v8::Function::new(scope, rethrow_reason).unwrap();
   let reject = yuzuko_core::op::root(scope, reject);
   let next = promise.then2(scope, fulfill, reject).unwrap();
   let value: v8::Local<v8::Value> = next.into();
   Js(v8::Global::new(scope, value))
 }
 
-fn cancel_fulfill(
+fn fulfill_undefined(
   scope: &mut v8::PinScope,
   _args: v8::FunctionCallbackArguments,
   mut ret: v8::ReturnValue,
@@ -6736,7 +6740,7 @@ fn cancel_fulfill(
   ret.set(v8::undefined(scope).into());
 }
 
-fn cancel_reject(
+fn rethrow_reason(
   scope: &mut v8::PinScope,
   args: v8::FunctionCallbackArguments,
   mut _ret: v8::ReturnValue,
@@ -7129,7 +7133,7 @@ fn tee_pull(scope: &mut v8::PinScope, tee: u64, branch: u8) {
   };
   // Queue the chunk reaction before `pull`, so a pull that errors the source
   // cannot overtake a chunk this read already dequeued.
-  let read = reader_read_at(scope, reader, false);
+  let read = reader_read_with_pull(scope, reader, false);
   let value = js_value(scope, read);
   let _ = watch_promise(scope, value, Token::TeeRead(tee));
   let source = READERS.with(|slot| {
@@ -7334,7 +7338,7 @@ fn pipe_with_flags<'s>(
   };
   let resolver = v8::PromiseResolver::new(scope).unwrap();
   let promise = resolver.get_promise(scope);
-  let id = alloc();
+  let id = next_id();
   PIPES.with(|slot| {
     slot.borrow_mut().insert(
       id,
@@ -8587,13 +8591,13 @@ fn iter_return_worker(
     ret.set(read_result(scope, Some(reason), true));
     return;
   }
-  match iter_return_now(scope, reader, iter_prevent(reader), reason) {
+  match iter_return_now(scope, reader, stored_prevent_cancel(reader), reason) {
     Ok(value) => ret.set(js_value(scope, value)),
     Err(error) => yuzuko_core::op::OpException::throw(error, scope),
   }
 }
 
-fn iter_prevent(reader: u64) -> bool {
+fn stored_prevent_cancel(reader: u64) -> bool {
   ITERS.with(|slot| {
     slot
       .borrow()
@@ -8684,7 +8688,7 @@ fn stream_async_iterator(
     );
     return;
   };
-  let prevent_cancel = match iter_prevent_cancel(scope, args.get(0)) {
+  let prevent_cancel = match read_prevent_cancel_option(scope, args.get(0)) {
     Ok(value) => value,
     Err(error) => {
       yuzuko_core::op::OpException::throw(error, scope);
@@ -8723,7 +8727,7 @@ fn stream_async_iterator(
   ret.set(object.into());
 }
 
-fn iter_prevent_cancel(
+fn read_prevent_cancel_option(
   scope: &mut v8::PinScope,
   options: v8::Local<v8::Value>,
 ) -> Result<bool, OpError> {
@@ -8750,7 +8754,7 @@ fn promise_map(
   let this_arg = v8::undefined(scope).into();
   let mapped = yuzuko_core::op::root(scope, mapped);
   let fulfill = bind_function(scope, fulfill, &[this_arg, mapped])?;
-  let reject = v8::Function::new(scope, cancel_reject).unwrap();
+  let reject = v8::Function::new(scope, rethrow_reason).unwrap();
   let reject = yuzuko_core::op::root(scope, reject);
   let next = promise.then2(scope, fulfill, reject).unwrap();
   let value: v8::Local<v8::Value> = next.into();

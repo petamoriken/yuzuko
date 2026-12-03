@@ -82,7 +82,7 @@ fn ready<T>(
   scope: &mut v8::PinScope,
   result: Result<T, Error>,
 ) -> Result<T, crate::op::OpError> {
-  result.map_err(|error| error.fail(scope))
+  result.map_err(|error| error.into_op_error(scope))
 }
 
 fn complete<'scope, T>(
@@ -112,7 +112,7 @@ fn complete<'scope, T>(
 macro_rules! settle {
   ($scope:expr, $work:expr, $finish:expr) => {{
     match ::v8::PromiseResolver::new($scope) {
-      None => Err(crate::fs::error::FsError::failed().fail($scope)),
+      None => Err(crate::fs::error::FsError::failed().into_op_error($scope)),
       Some(__resolver) => {
         let __promise = __resolver.get_promise($scope);
         let __promise_value: ::v8::Local<::v8::Value> = __promise.into();

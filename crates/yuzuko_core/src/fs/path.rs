@@ -96,8 +96,8 @@ pub(super) fn reject_opened_bundle(file: &File) -> Result<(), FsError> {
   let Some(root) = super::bundle_root() else {
     return Ok(());
   };
-  let real =
-    crate::sys::fd_path::fd_path(file).map_err(|_| FsError::bundle())?;
+  let real = crate::sys::opened_path::opened_path(file)
+    .map_err(|_| FsError::bundle())?;
   if inside(&root, &real) {
     return Err(FsError::bundle());
   }

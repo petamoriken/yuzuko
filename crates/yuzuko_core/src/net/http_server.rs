@@ -162,7 +162,7 @@ enum Fail {
   /// stays the HTTP sentence rather than the socket sentence.
   Zero,
   Class {
-    class: crate::net::socket_error::Class,
+    class: crate::net::error::Class,
     code: Option<&'static str>,
   },
   /// An operating-system failure with no socket class. `InvalidInput` is a
@@ -189,20 +189,18 @@ impl Fail {
 }
 
 fn io_fail(error: io::Error, generic: Fail) -> Fail {
-  match crate::net::socket_error::map_io(&error) {
-    crate::net::socket_error::Mapped::Class { class, code } => {
+  match crate::net::error::map_io(&error) {
+    crate::net::error::Mapped::Class { class, code } => {
       Fail::Class { class, code }
     }
-    crate::net::socket_error::Mapped::Generic {
+    crate::net::error::Mapped::Generic {
       type_error: false, ..
     } if matches!(generic, Fail::Request) => Fail::Request,
-    crate::net::socket_error::Mapped::Generic { code, type_error } => {
-      Fail::Io {
-        message: generic.message(),
-        code,
-        type_error,
-      }
-    }
+    crate::net::error::Mapped::Generic { code, type_error } => Fail::Io {
+      message: generic.message(),
+      code,
+      type_error,
+    },
   }
 }
 
@@ -393,16 +391,16 @@ fn read_some(
   closed: &AtomicBool,
   deadline: Instant,
 ) -> Result<usize, Fail> {
-  let mut tmp = [0u8; 8192];
+  let mut chunk = [0u8; 8192];
   loop {
     if closed.load(Ordering::Acquire) {
       return Err(Fail::Closed);
     }
-    match stream.read(&mut tmp) {
+    match stream.read(&mut chunk) {
       Ok(0) if closed.load(Ordering::Acquire) => return Err(Fail::Closed),
       Ok(0) => return Ok(0),
       Ok(count) => {
-        buf.extend_from_slice(&tmp[..count]);
+        buf.extend_from_slice(&chunk[..count]);
         return Ok(count);
       }
       Err(error) if crate::net::endpoint::is_io_retry(error.kind()) => {
@@ -1033,7 +1031,7 @@ fn listen_op(
   let addr = if options.is_null_or_undefined() {
     crate::net::endpoint::loopback_bind()?
   } else {
-    crate::net::endpoint::endpoint(
+    crate::net::endpoint::read_endpoint(
       scope,
       options,
       0,
@@ -1330,11 +1328,11 @@ mod tests {
       .unwrap();
     stream.write_all(request).unwrap();
     let mut buf = Vec::new();
-    let mut tmp = [0u8; 1024];
+    let mut chunk = [0u8; 1024];
     loop {
-      match stream.read(&mut tmp) {
+      match stream.read(&mut chunk) {
         Ok(0) => break,
-        Ok(count) => buf.extend_from_slice(&tmp[..count]),
+        Ok(count) => buf.extend_from_slice(&chunk[..count]),
         Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {
           panic!("response timed out: {buf:?}");
         }
@@ -1446,7 +1444,7 @@ mod tests {
     assert!(started.elapsed() < Duration::from_millis(1000));
     slow.join().unwrap();
 
-    // The next client is served.
+    // A slow client does not block the next accept.
     let client = std::thread::spawn(move || {
       exchange(port, b"GET /next HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
     });

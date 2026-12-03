@@ -17,7 +17,7 @@ use yuzuko_window::OffscreenCanvas;
 use yuzuko_window::PresentRequest;
 use yuzuko_window::PresentTarget;
 
-use crate::paint::bitmap::BitmapContext;
+use crate::paint::bitmap_context::BitmapContext;
 use crate::paint::context::Context2D;
 use crate::paint::encode;
 use crate::paint::objects;
@@ -29,7 +29,7 @@ pub fn register() {
   static ONCE: Once = Once::new();
   ONCE.call_once(|| {
     replay::select_renderer();
-    yuzuko_window::install_hooks(yuzuko_window::CanvasHooks {
+    yuzuko_window::install_canvas_hooks(yuzuko_window::CanvasHooks {
       get_context,
       convert_to_blob,
       transfer_to_image_bitmap,
@@ -39,11 +39,11 @@ pub fn register() {
       present_request,
       stage,
       present,
-      discard_present: discard_staged,
+      discard_staged,
       dispose: record::dispose,
       take_slot: record::take_slot,
       put_slot: record::put_slot,
-      install_presented,
+      install_presented_bitmap,
     });
     yuzuko_core::add_extension(&install);
     yuzuko_core::on_realm_drop(fonts::clear);
@@ -339,7 +339,7 @@ fn transfer_to_image_bitmap(
   Ok(Js(v8::Global::new(scope, value)))
 }
 
-fn install_presented(id: u64, snapshot: CanvasSnapshot) {
+fn install_presented_bitmap(id: u64, snapshot: CanvasSnapshot) {
   record::present_bitmap(id, snapshot.width, snapshot.height, snapshot.bytes);
 }
 
@@ -587,7 +587,7 @@ fn encode_present(
     PresentTarget::ExtendedSrgb => (ColorSpace::Srgb, true),
     PresentTarget::ExtendedDisplayP3 => (ColorSpace::DisplayP3, true),
   };
-  yuzuko_image::convert(&mut raster, space);
+  yuzuko_image::convert_color_space(&mut raster, space);
   let format = if float16 {
     SampleFormat::Float16
   } else {

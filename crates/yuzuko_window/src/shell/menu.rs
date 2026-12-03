@@ -454,7 +454,7 @@ fn show_context_mac(
   use objc2::rc::Retained;
   use objc2_app_kit::NSView;
   use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-  let view = crate::os::with_window(id, |window| {
+  let view = crate::native::with_window(id, |window| {
     let handle = window.window_handle().ok()?;
     match handle.as_raw() {
       RawWindowHandle::AppKit(appkit) => {
@@ -492,7 +492,7 @@ fn show_context_windows(
 ) -> Result<(), String> {
   use muda::ContextMenu;
   use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-  let hwnd = crate::os::with_window(id, |window| {
+  let hwnd = crate::native::with_window(id, |window| {
     let handle = window.window_handle().ok()?;
     match handle.as_raw() {
       RawWindowHandle::Win32(win) => Some(win.hwnd.get()),
@@ -526,7 +526,7 @@ fn present(menu: &muda::Menu) -> Result<(), String> {
 
 #[cfg(target_os = "windows")]
 fn present_windows(menu: &muda::Menu) -> Result<(), String> {
-  let Some(hwnd) = crate::os::focused_hwnd() else {
+  let Some(hwnd) = crate::native::focused_hwnd() else {
     return Ok(());
   };
   unsafe { menu.init_for_hwnd(hwnd) }.map_err(|error| error.to_string())

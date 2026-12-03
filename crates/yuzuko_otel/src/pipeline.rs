@@ -17,15 +17,15 @@ use yuzuko_core::telemetry::{
   ServerCall, ServerEnd, ServerSpan, SpanToken, TraceLink,
 };
 
+use crate::attr::{Attr, KeyValue, push_attr};
 use crate::config::{Config, ConsoleMode, ExporterKind, VERSION};
 use crate::export::proto::{
   EventOut, LinkOut, LogOut, MetricKind, MetricOut, PointOut, SpanOut,
 };
 use crate::export::{self, format_log, format_span};
 use crate::id::{
-  self, decide, format_traceparent, parse_traceparent, random_id,
+  self, format_traceparent, parse_traceparent, random_id, should_sample,
 };
-use crate::model::{Attr, KeyValue, push_attr};
 
 const RUNTIME_SCOPE: &str = "yuzuko";
 pub(crate) const DURATION_BOUNDS: [f64; 14] = [
@@ -56,7 +56,7 @@ struct Shared {
 struct Pipeline {
   config: Config,
   next_id: u64,
-  spans: HashMap<u64, Live>,
+  spans: HashMap<u64, LiveSpan>,
   traces: VecDeque<SpanOut>,
   logs: VecDeque<LogOut>,
   instruments: Vec<Instrument>,
@@ -67,7 +67,7 @@ struct Pipeline {
   metric_due: Instant,
 }
 
-struct Live {
+struct LiveSpan {
   span: SpanOut,
   recording: bool,
   server: Option<ServerMeta>,
@@ -85,7 +85,7 @@ struct ServerMeta {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Wire {
+enum InstrumentKind {
   Counter,
   UpDown,
   Histogram,
@@ -99,7 +99,7 @@ struct Instrument {
   name: String,
   description: String,
   unit: String,
-  kind: Wire,
+  kind: InstrumentKind,
   scope_name: String,
   scope_version: String,
   bounds: Vec<f64>,
@@ -127,13 +127,13 @@ struct Started {
   tracestate: String,
 }
 
-struct Exit {
+struct AfterUnlock {
   span: Option<SpanOut>,
   log: Option<LogOut>,
   wake: bool,
 }
 
-impl Exit {
+impl AfterUnlock {
   fn none() -> Self {
     Self {
       span: None,
@@ -143,11 +143,11 @@ impl Exit {
   }
 }
 
-struct Record {
+struct Measurement {
   name: String,
   description: String,
   unit: String,
-  kind: Wire,
+  kind: InstrumentKind,
   scope_name: String,
   scope_version: String,
   bounds: Vec<f64>,
@@ -279,14 +279,14 @@ pub fn begin_client(call: ClientCall) -> Option<ClientSpan> {
         server: None,
       },
     );
-    (client_span(started), Exit::none())
+    (client_span(started), AfterUnlock::none())
   })
 }
 
 pub fn end_client(token: SpanToken, status: Option<u16>, failed: bool) {
   let _ = with_state(|state| {
     let Some(mut live) = state.spans.remove(&token.0) else {
-      return ((), Exit::none());
+      return ((), AfterUnlock::none());
     };
     if let Some(status) = status {
       push_span(
@@ -386,7 +386,7 @@ pub fn begin_server(call: ServerCall) -> Option<ServerSpan> {
           tracestate: started.tracestate,
         },
       },
-      Exit::none(),
+      AfterUnlock::none(),
     )
   })
 }
@@ -394,7 +394,7 @@ pub fn begin_server(call: ServerCall) -> Option<ServerSpan> {
 pub fn end_server(end: ServerEnd) {
   let _ = with_state(|state| {
     let Some(mut live) = state.spans.remove(&end.token.0) else {
-      return ((), Exit::none());
+      return ((), AfterUnlock::none());
     };
     if let Some(meta) = live.server.take() {
       record(state, gauge_delta(&meta.active, -1.0));
@@ -492,12 +492,12 @@ pub fn emit_log(
   };
   let _ = with_state(|state| {
     if state.config.logs.kind == ExporterKind::None {
-      return ((), Exit::none());
+      return ((), AfterUnlock::none());
     }
     if source == LogSource::Console
       && state.config.console_mode == ConsoleMode::Ignore
     {
-      return ((), Exit::none());
+      return ((), AfterUnlock::none());
     }
     let mut attributes = Vec::new();
     let mut dropped = 0;
@@ -536,7 +536,7 @@ pub fn span_start_json(text: &str) -> String {
     return started_json(&inert());
   };
   let Some(started) =
-    with_state(|state| (start_from_json(state, &value), Exit::none()))
+    with_state(|state| (start_from_json(state, &value), AfterUnlock::none()))
   else {
     return started_json(&inert());
   };
@@ -557,7 +557,7 @@ pub fn span_end_json(text: &str) {
   let _ = with_state(|state| {
     let id = value.get("id").and_then(Value::as_u64).unwrap_or(0);
     let Some(live) = state.spans.remove(&id) else {
-      return ((), Exit::none());
+      return ((), AfterUnlock::none());
     };
     let end = value
       .get("end")
@@ -574,7 +574,7 @@ pub fn metric_json(text: &str) {
   };
   let _ = with_state(|state| {
     apply_metric(state, &value);
-    ((), Exit::none())
+    ((), AfterUnlock::none())
   });
 }
 
@@ -592,13 +592,15 @@ fn needs_thread(config: &Config) -> bool {
     || config.metrics.kind == ExporterKind::Console
 }
 
-fn with_state<T>(f: impl FnOnce(&mut Pipeline) -> (T, Exit)) -> Option<T> {
+fn with_state<T>(
+  f: impl FnOnce(&mut Pipeline) -> (T, AfterUnlock),
+) -> Option<T> {
   let shared = STATE.get()?;
-  let (value, exit) = {
+  let (value, after) = {
     let mut state = lock(shared);
     f(&mut state)
   };
-  publish(shared, exit);
+  publish(shared, after);
   Some(value)
 }
 
@@ -609,14 +611,14 @@ fn lock(shared: &Shared) -> std::sync::MutexGuard<'_, Pipeline> {
     .unwrap_or_else(|error| error.into_inner())
 }
 
-fn publish(shared: &Shared, exit: Exit) {
-  if let Some(span) = exit.span {
+fn publish(shared: &Shared, after: AfterUnlock) {
+  if let Some(span) = after.span {
     export::write_console(format_span(&span));
   }
-  if let Some(log) = exit.log {
+  if let Some(log) = after.log {
     export::write_console(format_log(&log));
   }
-  if exit.wake {
+  if after.wake {
     shared.wake.notify_one();
   }
 }
@@ -639,7 +641,7 @@ struct SpanRequest {
 fn open_span(state: &mut Pipeline, request: &SpanRequest) -> Started {
   let trace_id = request.parent_trace.unwrap_or_else(random_id);
   let span_id = random_id::<8>();
-  let mut sampled = decide(
+  let mut sampled = should_sample(
     state.config.sampler,
     state.config.ratio,
     &trace_id,
@@ -685,7 +687,7 @@ fn open_span(state: &mut Pipeline, request: &SpanRequest) -> Started {
     state.next_id = state.next_id.wrapping_add(1).max(1);
     state.spans.insert(
       id,
-      Live {
+      LiveSpan {
         span,
         recording,
         server: request.server.clone(),
@@ -705,17 +707,17 @@ fn open_span(state: &mut Pipeline, request: &SpanRequest) -> Started {
   }
 }
 
-fn finish(state: &mut Pipeline, mut live: Live, end: u64) -> Exit {
+fn finish(state: &mut Pipeline, mut live: LiveSpan, end: u64) -> AfterUnlock {
   if !live.recording {
-    return Exit::none();
+    return AfterUnlock::none();
   }
   live.span.end_unix_nano = end;
   queue_span(state, live.span)
 }
 
-fn queue_span(state: &mut Pipeline, span: SpanOut) -> Exit {
+fn queue_span(state: &mut Pipeline, span: SpanOut) -> AfterUnlock {
   match state.config.traces.kind {
-    ExporterKind::Console => Exit {
+    ExporterKind::Console => AfterUnlock {
       span: Some(span),
       log: None,
       wake: false,
@@ -728,19 +730,19 @@ fn queue_span(state: &mut Pipeline, span: SpanOut) -> Exit {
         state.config.bsp_queue,
         span,
       );
-      Exit {
+      AfterUnlock {
         span: None,
         log: None,
         wake,
       }
     }
-    ExporterKind::None => Exit::none(),
+    ExporterKind::None => AfterUnlock::none(),
   }
 }
 
-fn queue_log(state: &mut Pipeline, log: LogOut) -> Exit {
+fn queue_log(state: &mut Pipeline, log: LogOut) -> AfterUnlock {
   match state.config.logs.kind {
-    ExporterKind::Console => Exit {
+    ExporterKind::Console => AfterUnlock {
       span: None,
       log: Some(log),
       wake: false,
@@ -753,13 +755,13 @@ fn queue_log(state: &mut Pipeline, log: LogOut) -> Exit {
         state.config.blrp_queue,
         log,
       );
-      Exit {
+      AfterUnlock {
         span: None,
         log: None,
         wake,
       }
     }
-    ExporterKind::None => Exit::none(),
+    ExporterKind::None => AfterUnlock::none(),
   }
 }
 
@@ -917,12 +919,12 @@ fn url_parts(url: &str) -> (String, String, Option<String>) {
   )
 }
 
-fn gauge_delta(attributes: &[KeyValue], delta: f64) -> Record {
-  Record {
+fn gauge_delta(attributes: &[KeyValue], delta: f64) -> Measurement {
+  Measurement {
     name: String::from("http.server.active_requests"),
     description: String::new(),
     unit: String::from("{request}"),
-    kind: Wire::Gauge,
+    kind: InstrumentKind::Gauge,
     scope_name: RUNTIME_SCOPE.to_string(),
     scope_version: VERSION.to_string(),
     bounds: Vec::new(),
@@ -939,12 +941,12 @@ fn histogram(
   bounds: &[f64],
   attributes: Vec<KeyValue>,
   value: f64,
-) -> Record {
-  Record {
+) -> Measurement {
+  Measurement {
     name: name.to_string(),
     description: String::new(),
     unit: unit.to_string(),
-    kind: Wire::Histogram,
+    kind: InstrumentKind::Histogram,
     scope_name: RUNTIME_SCOPE.to_string(),
     scope_version: VERSION.to_string(),
     bounds: bounds.to_vec(),
@@ -955,67 +957,75 @@ fn histogram(
   }
 }
 
-fn record(state: &mut Pipeline, rec: Record) {
-  if !rec.value.is_finite() {
+fn record(state: &mut Pipeline, measurement: Measurement) {
+  if !measurement.value.is_finite() {
     return;
   }
-  let monotonic = matches!(rec.kind, Wire::Counter | Wire::ObsCounter);
-  if monotonic && rec.value < 0.0 {
+  let monotonic = matches!(
+    measurement.kind,
+    InstrumentKind::Counter | InstrumentKind::ObsCounter
+  );
+  if monotonic && measurement.value < 0.0 {
     return;
   }
-  let index = upsert_instrument(state, &rec);
-  if rec.kind == Wire::Histogram {
-    let bucket = bucket_index(&state.instruments[index].bounds, rec.value);
-    let point = upsert_point(&mut state.instruments[index], rec.attributes);
+  let index = upsert_instrument(state, &measurement);
+  if measurement.kind == InstrumentKind::Histogram {
+    let bucket =
+      bucket_index(&state.instruments[index].bounds, measurement.value);
+    let point =
+      upsert_point(&mut state.instruments[index], measurement.attributes);
     point.count = point.count.saturating_add(1);
-    point.sum += rec.value;
+    point.sum += measurement.value;
     if let Some(slot) = point.buckets.get_mut(bucket) {
       *slot = slot.saturating_add(1);
     }
     if point.has_extrema {
-      point.min = point.min.min(rec.value);
-      point.max = point.max.max(rec.value);
+      point.min = point.min.min(measurement.value);
+      point.max = point.max.max(measurement.value);
     } else {
-      point.min = rec.value;
-      point.max = rec.value;
+      point.min = measurement.value;
+      point.max = measurement.value;
       point.has_extrema = true;
     }
     return;
   }
-  let point = upsert_point(&mut state.instruments[index], rec.attributes);
-  if rec.kind == Wire::Gauge || rec.kind == Wire::ObsGauge {
-    if rec.force_add {
-      point.value += rec.value;
+  let point =
+    upsert_point(&mut state.instruments[index], measurement.attributes);
+  if measurement.kind == InstrumentKind::Gauge
+    || measurement.kind == InstrumentKind::ObsGauge
+  {
+    if measurement.force_add {
+      point.value += measurement.value;
     } else {
-      point.value = rec.value;
+      point.value = measurement.value;
     }
     return;
   }
-  if rec.absolute {
-    point.value = rec.value;
+  if measurement.absolute {
+    point.value = measurement.value;
   } else {
-    point.value += rec.value;
+    point.value += measurement.value;
   }
 }
 
-fn upsert_instrument(state: &mut Pipeline, rec: &Record) -> usize {
+fn upsert_instrument(state: &mut Pipeline, measurement: &Measurement) -> usize {
   if let Some(index) = state.instruments.iter().position(|inst| {
-    inst.name == rec.name
-      && inst.scope_name == rec.scope_name
-      && inst.scope_version == rec.scope_version
-      && inst.kind == rec.kind
+    inst.name == measurement.name
+      && inst.scope_name == measurement.scope_name
+      && inst.scope_version == measurement.scope_version
+      && inst.kind == measurement.kind
   }) {
     return index;
   }
   state.instruments.push(Instrument {
-    name: rec.name.clone(),
-    description: rec.description.clone(),
-    unit: rec.unit.clone(),
-    kind: rec.kind,
-    scope_name: rec.scope_name.clone(),
-    scope_version: rec.scope_version.clone(),
-    bounds: if rec.kind == Wire::Histogram {
-      rec.bounds.clone()
+    name: measurement.name.clone(),
+    description: measurement.description.clone(),
+    unit: measurement.unit.clone(),
+    kind: measurement.kind,
+    scope_name: measurement.scope_name.clone(),
+    scope_version: measurement.scope_version.clone(),
+    bounds: if measurement.kind == InstrumentKind::Histogram {
+      measurement.bounds.clone()
     } else {
       Vec::new()
     },
@@ -1066,10 +1076,12 @@ fn snapshot(state: &Pipeline, now: u64) -> Vec<MetricOut> {
       continue;
     }
     let kind = match inst.kind {
-      Wire::Counter | Wire::ObsCounter => MetricKind::Counter,
-      Wire::UpDown | Wire::ObsUpDown => MetricKind::UpDown,
-      Wire::Gauge | Wire::ObsGauge => MetricKind::Gauge,
-      Wire::Histogram => MetricKind::Histogram,
+      InstrumentKind::Counter | InstrumentKind::ObsCounter => {
+        MetricKind::Counter
+      }
+      InstrumentKind::UpDown | InstrumentKind::ObsUpDown => MetricKind::UpDown,
+      InstrumentKind::Gauge | InstrumentKind::ObsGauge => MetricKind::Gauge,
+      InstrumentKind::Histogram => MetricKind::Histogram,
     };
     let points = inst
       .points
@@ -1159,14 +1171,14 @@ fn start_from_json(state: &mut Pipeline, value: &Value) -> Started {
   )
 }
 
-fn apply_update(state: &mut Pipeline, value: &Value) -> Exit {
+fn apply_update(state: &mut Pipeline, value: &Value) -> AfterUnlock {
   let id = value.get("id").and_then(Value::as_u64).unwrap_or(0);
   let Some(mut live) = state.spans.remove(&id) else {
-    return Exit::none();
+    return AfterUnlock::none();
   };
   if !live.recording {
     state.spans.insert(id, live);
-    return Exit::none();
+    return AfterUnlock::none();
   }
   if let Some(name) = value.get("name").and_then(Value::as_str) {
     live.span.name = name.to_string();
@@ -1218,12 +1230,12 @@ fn apply_update(state: &mut Pipeline, value: &Value) -> Exit {
     push_link(state, &mut live.span, link);
   }
   state.spans.insert(id, live);
-  Exit::none()
+  AfterUnlock::none()
 }
 
-fn apply_log(state: &mut Pipeline, value: &Value) -> Exit {
+fn apply_log(state: &mut Pipeline, value: &Value) -> AfterUnlock {
   if state.config.logs.kind == ExporterKind::None {
-    return Exit::none();
+    return AfterUnlock::none();
   }
   let severity = value
     .get("severity")
@@ -1268,13 +1280,13 @@ fn apply_metric(state: &mut Pipeline, value: &Value) {
     return;
   };
   let kind = match kind {
-    "counter" => Wire::Counter,
-    "updown" => Wire::UpDown,
-    "histogram" => Wire::Histogram,
-    "gauge" => Wire::Gauge,
-    "observable_counter" => Wire::ObsCounter,
-    "observable_updown" => Wire::ObsUpDown,
-    "observable_gauge" => Wire::ObsGauge,
+    "counter" => InstrumentKind::Counter,
+    "updown" => InstrumentKind::UpDown,
+    "histogram" => InstrumentKind::Histogram,
+    "gauge" => InstrumentKind::Gauge,
+    "observable_counter" => InstrumentKind::ObsCounter,
+    "observable_updown" => InstrumentKind::ObsUpDown,
+    "observable_gauge" => InstrumentKind::ObsGauge,
     _ => return,
   };
   let Some(number) = value.get("value").and_then(Value::as_f64) else {
@@ -1287,7 +1299,7 @@ fn apply_metric(state: &mut Pipeline, value: &Value) {
   );
   record(
     state,
-    Record {
+    Measurement {
       name: text_field(value.get("name")),
       description: text_field(value.get("description")),
       unit: text_field(value.get("unit")),

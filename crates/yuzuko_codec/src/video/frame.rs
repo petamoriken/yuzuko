@@ -12,7 +12,7 @@ use crate::classes::{
 };
 use crate::video::layout::{
   FormatClass, FrameColor, FrameData, LayoutError, PixelFormat, PlaneLayoutIn,
-  PlaneLayoutOut, RectD, allocation, classify, discard_alpha, display_size,
+  PlaneLayoutOut, RectF64, allocation, classify, discard_alpha, display_size,
   full_rect, limited_range, parse_visible, raster_color, read_buffer,
   rgba_plane, visible_raster, write_copy,
 };
@@ -26,14 +26,14 @@ struct ImageInit {
   /// `duration` was present in `init`, including an explicit null.
   duration_set: bool,
   discard: bool,
-  visible: Option<RectD>,
+  visible: Option<RectF64>,
   display: Option<(u32, u32)>,
   rotation: u16,
   flip: bool,
 }
 
 struct CopyOptions {
-  rect: Option<RectD>,
+  rect: Option<RectF64>,
   layout: Option<Vec<PlaneLayoutIn>>,
   format: Option<PixelFormat>,
   /// Present only when `options.colorSpace` was set.
@@ -263,7 +263,7 @@ fn construct_from_frame(
     )
     .map_err(|error| layout_error(error, true))?
   } else {
-    RectD {
+    RectF64 {
       x: data.visible_x,
       y: data.visible_y,
       width: data.visible_width,
@@ -366,7 +366,7 @@ fn assemble(
   format: PixelFormat,
   coded_width: u32,
   coded_height: u32,
-  visible: RectD,
+  visible: RectF64,
   display: (u32, u32),
   rotation: u16,
   flip: bool,
@@ -410,9 +410,9 @@ fn assemble(
 fn copy_target<'a>(
   data: &FrameData,
   options: &'a CopyOptions,
-) -> Result<(RectD, PixelFormat, Option<&'a [PlaneLayoutIn]>), OpError> {
+) -> Result<(RectF64, PixelFormat, Option<&'a [PlaneLayoutIn]>), OpError> {
   let rect = parse_visible(
-    RectD {
+    RectF64 {
       x: data.visible_x,
       y: data.visible_y,
       width: data.visible_width,
@@ -549,13 +549,13 @@ fn optional_rect(
   scope: &mut v8::PinScope,
   object: v8::Local<v8::Object>,
   name: &str,
-) -> Result<Option<RectD>, OpError> {
+) -> Result<Option<RectF64>, OpError> {
   let Some(value) = member(scope, object, name)? else {
     return Ok(None);
   };
   // `null` converts to an empty dictionary, whose defaults are all `0`.
   if value.is_null() {
-    return Ok(Some(RectD {
+    return Ok(Some(RectF64 {
       x: 0.0,
       y: 0.0,
       width: 0.0,
@@ -563,7 +563,7 @@ fn optional_rect(
     }));
   }
   let rect = dictionary(scope, value, name)?;
-  Ok(Some(RectD {
+  Ok(Some(RectF64 {
     x: finite_member(scope, rect, "x")?,
     y: finite_member(scope, rect, "y")?,
     width: finite_member(scope, rect, "width")?,

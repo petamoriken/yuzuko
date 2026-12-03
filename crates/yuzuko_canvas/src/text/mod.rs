@@ -3,7 +3,7 @@
 //! A family in `Yuzuko.fonts` that has finished `load()` is registered here
 //! and can be named from the Canvas 2D `font` property.
 
-mod font;
+mod font_shorthand;
 pub(crate) mod fonts;
 mod platform;
 
@@ -11,8 +11,8 @@ pub(crate) use platform::PlatformFace;
 pub(crate) use platform::generic_faces;
 pub(crate) use platform::system_context;
 
-pub use font::font_css;
-pub use font::parse_font;
+pub use font_shorthand::font_css;
+pub use font_shorthand::parse_font;
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -517,7 +517,6 @@ fn layout(
       if let (Some(ascent), Some(descent)) =
         (typographic_ascent, typographic_descent)
       {
-        // Quantize rounds the line's typographic ascent and descent.
         shaped.ascent = ascent.round();
         shaped.descent = descent.round();
       }

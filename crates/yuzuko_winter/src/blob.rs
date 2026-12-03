@@ -16,7 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use yuzuko_core::op::{Js, New, OpError, host_ref};
 use yuzuko_macros::op;
 
-use crate::bytes;
+use crate::js_buffers;
 
 struct ReadJob {
   resolver: v8::Global<v8::PromiseResolver>,
@@ -347,7 +347,7 @@ enum FileSource {
 }
 
 enum SourceInner {
-  Chunks(Vec<::bytes::Bytes>),
+  Chunks(Vec<bytes::Bytes>),
   File {
     source: FileSource,
     offset: u64,
@@ -362,7 +362,7 @@ impl BlobSource {
     let chunks = if bytes.is_empty() {
       Vec::new()
     } else {
-      vec![::bytes::Bytes::from(bytes)]
+      vec![bytes::Bytes::from(bytes)]
     };
     Self {
       inner: Arc::new(SourceInner::Chunks(chunks)),
@@ -421,7 +421,7 @@ impl BlobSource {
     &self,
     cursor: u64,
     max: usize,
-  ) -> std::io::Result<Option<::bytes::Bytes>> {
+  ) -> std::io::Result<Option<bytes::Bytes>> {
     if max == 0 || cursor >= self.size {
       return Ok(None);
     }
@@ -505,10 +505,10 @@ impl BlobSource {
 }
 
 fn slice_chunks(
-  chunks: &[::bytes::Bytes],
+  chunks: &[bytes::Bytes],
   cursor: u64,
   max: usize,
-) -> Option<::bytes::Bytes> {
+) -> Option<bytes::Bytes> {
   let mut pos = 0u64;
   for chunk in chunks {
     let end = pos + chunk.len() as u64;
@@ -523,10 +523,10 @@ fn slice_chunks(
 }
 
 fn slice_chunk_list(
-  chunks: &[::bytes::Bytes],
+  chunks: &[bytes::Bytes],
   start: u64,
   end: u64,
-) -> Vec<::bytes::Bytes> {
+) -> Vec<bytes::Bytes> {
   let mut out = Vec::new();
   let mut pos = 0u64;
   for chunk in chunks {
@@ -579,11 +579,11 @@ fn read_file(
   file: &mut std::fs::File,
   offset: u64,
   len: usize,
-) -> std::io::Result<::bytes::Bytes> {
+) -> std::io::Result<bytes::Bytes> {
   file.seek(std::io::SeekFrom::Start(offset))?;
   let mut buf = vec![0u8; len];
   file.read_exact(&mut buf)?;
-  Ok(::bytes::Bytes::from(buf))
+  Ok(bytes::Bytes::from(buf))
 }
 
 pub struct Blob {
@@ -1106,7 +1106,7 @@ fn endings_option(
   if value.is_undefined() {
     return Ok(Endings::Transparent);
   }
-  let text = bytes::string_value(scope, value);
+  let text = js_buffers::string_or_empty(scope, value);
   match text.as_str() {
     "transparent" => Ok(Endings::Transparent),
     "native" => Ok(Endings::Native),
@@ -1149,7 +1149,7 @@ fn read_piece(
   {
     return Ok(Piece::Source(blob.get().source.clone()));
   }
-  if let Some(bytes) = bytes::buffer_source(scope, value)? {
+  if let Some(bytes) = js_buffers::buffer_source(scope, value)? {
     return Ok(Piece::Source(BlobSource::from_vec(bytes)));
   }
   Ok(Piece::Text(try_text(scope, value)?))
@@ -1369,8 +1369,8 @@ fn finish_read(
         }
       }
     }
-    ReadKind::Buffer => bytes::array_buffer(scope, job.bytes).into(),
-    ReadKind::Bytes => bytes::uint8_array(scope, job.bytes).into(),
+    ReadKind::Buffer => js_buffers::array_buffer(scope, job.bytes).into(),
+    ReadKind::Bytes => js_buffers::uint8_array(scope, job.bytes).into(),
   };
   resolver.resolve(scope, value);
 }

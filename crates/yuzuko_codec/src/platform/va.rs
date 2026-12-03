@@ -348,7 +348,7 @@ impl Av1Session {
       .sequence()
       .cloned()
       .ok_or(DecodeError::Rejected)?;
-    let mut packed = super::av1_param::prepare(
+    let mut packed = super::va_av1_param::prepare(
       &sequence,
       frame,
       self.coded_width,

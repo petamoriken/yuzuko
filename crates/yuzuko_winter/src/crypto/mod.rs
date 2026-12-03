@@ -38,7 +38,7 @@ use yuzuko_core::op::traced;
 use yuzuko_core::op::traced_local;
 use yuzuko_macros::op;
 
-use crate::bytes;
+use crate::js_buffers;
 use crate::text::base64;
 use crate::util::{reject, resolve, string_value};
 
@@ -139,7 +139,8 @@ impl CryptoKey {
         modulus_key.into(),
         v8::Number::new(scope, f64::from(self.modulus_length)).into(),
       );
-      let exponent = bytes::uint8_array(scope, self.public_exponent.clone());
+      let exponent =
+        js_buffers::uint8_array(scope, self.public_exponent.clone());
       let exponent_key = v8::String::new(scope, "publicExponent").unwrap();
       let _ = object.create_data_property(
         scope,
@@ -604,7 +605,7 @@ impl SubtleCrypto {
     let _ = self;
     match modern_api::encapsulate(scope, algorithm, key, "encapsulateBits") {
       Ok((ciphertext, shared)) => {
-        let shared = bytes::array_buffer(scope, shared);
+        let shared = js_buffers::array_buffer(scope, shared);
         resolve_kem(scope, ciphertext, shared.into())
       }
       Err(error) => reject(scope, error),
@@ -1437,7 +1438,7 @@ fn wrap_key(
   if wrap_name == "RSA-OAEP" {
     let (wrapping, label) =
       rsa_oaep_key(scope, algorithm, wrapping_key, "wrapKey")?;
-    return oaep_run(&wrapping, &label, &plaintext, true);
+    return oaep_crypt(&wrapping, &label, &plaintext, true);
   }
   let wrapping = wrapping_bytes(scope, wrapping_key, &wrap_name, "wrapKey")?;
   cipher_bytes(scope, algorithm, &wrapping, &plaintext, true)
@@ -1459,7 +1460,7 @@ fn unwrap_key(
   let plaintext = if wrap_name == "RSA-OAEP" {
     let (unwrapping, label) =
       rsa_oaep_key(scope, unwrap_algorithm, unwrapping_key, "unwrapKey")?;
-    oaep_run(&unwrapping, &label, &wrapped, false)?
+    oaep_crypt(&unwrapping, &label, &wrapped, false)?
   } else {
     let unwrapping =
       wrapping_bytes(scope, unwrapping_key, &wrap_name, "unwrapKey")?;
@@ -1473,7 +1474,7 @@ fn unwrap_key(
     v8::json::parse(scope, source)
       .ok_or_else(|| OpError::dom("DataError", "The wrapped JWK is invalid"))?
   } else {
-    bytes::uint8_array(scope, plaintext).into()
+    js_buffers::uint8_array(scope, plaintext).into()
   };
   import_key(
     scope,
@@ -1691,7 +1692,7 @@ where
 {
   let cipher = C::new_from_slice(key)
     .map_err(|_| OpError::dom("OperationError", "The AES key is invalid"))?;
-  Ok(decrypt_block_owned(&cipher, block))
+  Ok(decrypt_block_with(&cipher, block))
 }
 
 fn jwk_value<'s>(
@@ -1747,7 +1748,7 @@ fn sign_bytes(
     return modern_api::sign(scope, &name, algorithm, key, data);
   }
   if name == "HMAC" {
-    return mac_or_error(scope, algorithm, key, data, true);
+    return hmac_for_key(scope, algorithm, key, data, true);
   }
   if is_rsa_signature(&name) {
     return rsa_sign(scope, &name, algorithm, key, data);
@@ -1814,7 +1815,7 @@ fn crypt_bytes(
     let usage = if encrypting { "encrypt" } else { "decrypt" };
     let (key, label) = rsa_oaep_key(scope, algorithm, key, usage)?;
     let data = buffer(scope, data)?;
-    return oaep_run(&key, &label, &data, encrypting);
+    return oaep_crypt(&key, &label, &data, encrypting);
   }
   Err(OpError::dom(
     "NotSupportedError",
@@ -1822,7 +1823,7 @@ fn crypt_bytes(
   ))
 }
 
-fn mac_or_error(
+fn hmac_for_key(
   scope: &mut v8::PinScope,
   algorithm: v8::Local<v8::Value>,
   key: v8::Local<v8::Value>,
@@ -1856,7 +1857,7 @@ fn verify_mac(
   signature: v8::Local<v8::Value>,
   data: v8::Local<v8::Value>,
 ) -> Result<bool, OpError> {
-  let expected = mac_or_error(scope, algorithm, key, data, false)?;
+  let expected = hmac_for_key(scope, algorithm, key, data, false)?;
   let signature = buffer(scope, signature)?;
   Ok(
     expected.len() == signature.len()
@@ -2179,7 +2180,7 @@ fn cbc_encrypt<C: BlockCipherEncrypt + BlockSizeUser<BlockSize = U16>>(
     for index in 0..16 {
       block[index] = chunk[index] ^ previous[index];
     }
-    let encrypted = encrypt_block_owned(cipher, &block);
+    let encrypted = encrypt_block_with(cipher, &block);
     previous = encrypted;
     out.extend_from_slice(&encrypted);
   }
@@ -2200,7 +2201,7 @@ fn cbc_decrypt<C: BlockCipherDecrypt + BlockSizeUser<BlockSize = U16>>(
   for chunk in data.as_chunks::<16>().0 {
     let mut chunk_bytes = [0u8; 16];
     chunk_bytes.copy_from_slice(chunk);
-    let decrypted = decrypt_block_owned(cipher, &chunk_bytes);
+    let decrypted = decrypt_block_with(cipher, &chunk_bytes);
     let mut plain = [0u8; 16];
     for index in 0..16 {
       plain[index] = decrypted[index] ^ previous[index];
@@ -2274,10 +2275,10 @@ where
 {
   let cipher = C::new_from_slice(key)
     .map_err(|_| OpError::dom("OperationError", "The AES key is invalid"))?;
-  Ok(encrypt_block_owned(&cipher, block))
+  Ok(encrypt_block_with(&cipher, block))
 }
 
-fn encrypt_block_owned<C>(cipher: &C, block: &[u8; 16]) -> [u8; 16]
+fn encrypt_block_with<C>(cipher: &C, block: &[u8; 16]) -> [u8; 16]
 where
   C: BlockCipherEncrypt + BlockSizeUser<BlockSize = U16>,
 {
@@ -2288,7 +2289,7 @@ where
   bytes
 }
 
-fn decrypt_block_owned<C>(cipher: &C, block: &[u8; 16]) -> [u8; 16]
+fn decrypt_block_with<C>(cipher: &C, block: &[u8; 16]) -> [u8; 16]
 where
   C: BlockCipherDecrypt + BlockSizeUser<BlockSize = U16>,
 {
@@ -3095,12 +3096,12 @@ fn buffer(
   {
     return Err(OpError::type_("The buffer is shared"));
   }
-  bytes::buffer_source(scope, value)?
+  js_buffers::buffer_source(scope, value)?
     .ok_or_else(|| OpError::type_("The value is not a BufferSource"))
 }
 
 fn resolve_bytes(scope: &mut v8::PinScope, bytes: Vec<u8>) -> Js {
-  let buffer = bytes::array_buffer(scope, bytes);
+  let buffer = js_buffers::array_buffer(scope, bytes);
   let value: v8::Local<v8::Value> = buffer.into();
   resolve(scope, value)
 }
@@ -3118,7 +3119,7 @@ fn resolve_kem(
   shared: v8::Local<v8::Value>,
 ) -> Js {
   let object = v8::Object::new(scope);
-  let buffer = bytes::array_buffer(scope, ciphertext);
+  let buffer = js_buffers::array_buffer(scope, ciphertext);
   let name = v8::String::new(scope, "ciphertext").unwrap();
   let _ = object.create_data_property(scope, name.into(), buffer.into());
   let name = v8::String::new(scope, "sharedKey").unwrap();
@@ -4175,7 +4176,7 @@ fn rsa_oaep_key(
   Ok((key, label))
 }
 
-fn oaep_run(
+fn oaep_crypt(
   key: &KeyView,
   label: &[u8],
   data: &[u8],

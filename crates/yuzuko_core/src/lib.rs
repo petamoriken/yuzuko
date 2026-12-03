@@ -10,6 +10,7 @@ mod event_loop;
 mod extensions;
 #[cfg(feature = "fs")]
 mod fs;
+mod globals;
 mod host;
 mod inspect;
 pub mod intrinsics;
@@ -20,7 +21,6 @@ mod net;
 pub mod op;
 pub mod percent;
 mod permissions;
-mod realm;
 mod repl;
 mod runtime;
 mod sys;
@@ -60,11 +60,16 @@ pub use extensions::{
 };
 #[cfg(feature = "fs")]
 pub use fs::set_process_bundle_root;
+pub use globals::{
+  ClonePhase, clone_into_context, clone_value, clone_value_with_buffers,
+  delete_intl_v8_break_iterator, delete_object_prototype_proto,
+  performance_now_ms, time_origin_ms,
+};
 pub use host::{
   agent_id, entry_dir, entry_url, is_dedicated_worker, module_generation,
-  module_reloaded, note_test_error, on_dedicated_worker, reload_keeps_module,
+  module_reloaded, note_test_error, reload_keeps_module,
   reload_targets_modules, set_dom_exception, set_file_root, set_rejection_hook,
-  try_agent_id, try_entry_url,
+  try_agent_id, try_entry_url, try_is_dedicated_worker,
 };
 pub use inspect::{InspectFields, register_inspect};
 pub use js::{
@@ -87,11 +92,6 @@ pub use permissions::{
   check_ffi, check_net, check_net_host, check_read, check_run, check_write,
   check_write_all, grant_read, grant_write, install_permissions,
   open_fetch_file, retain_resolved_addresses, validate_permissions,
-};
-pub use realm::{
-  ClonePhase, clone_into_context, clone_value, clone_value_with_buffers,
-  delete_intl_v8_break_iterator, delete_object_prototype_proto,
-  performance_now_ms, time_origin_ms,
 };
 pub use repl::run_repl;
 pub use runtime::{

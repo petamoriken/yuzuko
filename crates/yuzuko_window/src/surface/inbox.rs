@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 /// 60 Hz. Headless windows and an unknown monitor rate use this period.
 pub const FRAME: Duration = Duration::from_nanos(16_666_667);
 
-const MIN_REFRESH_MHZ: u32 = 10_000;
-const MAX_REFRESH_MHZ: u32 = 1_000_000;
+const MIN_REFRESH_MILLIHERTZ: u32 = 10_000;
+const MAX_REFRESH_MILLIHERTZ: u32 = 1_000_000;
 
 /// One frame at `rate` millihertz. Unknown and out-of-range rates are 60 Hz.
 pub(crate) fn interval_from_millihertz(rate: Option<u32>) -> Duration {
@@ -20,10 +20,9 @@ pub(crate) fn interval_from_millihertz(rate: Option<u32>) -> Duration {
   if rate == 60_000 {
     return FRAME;
   }
-  if !(MIN_REFRESH_MHZ..=MAX_REFRESH_MHZ).contains(&rate) {
+  if !(MIN_REFRESH_MILLIHERTZ..=MAX_REFRESH_MILLIHERTZ).contains(&rate) {
     return FRAME;
   }
-  // nanoseconds = 1e12 / millihertz.
   Duration::from_nanos(1_000_000_000_000 / u64::from(rate))
 }
 

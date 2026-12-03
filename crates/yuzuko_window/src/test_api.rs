@@ -1,4 +1,5 @@
-//! `Yuzuko.__test` input injection. Installed for `yuzuko test` when
+//! `Yuzuko.__test`: input injection, garbage collection, and media-list and
+//! accessibility counters. Installed for `yuzuko test` when
 //! `YUZUKO_TEST_INPUT=1`.
 
 use yuzuko_core::op::{OpError, OpException, host_ref};

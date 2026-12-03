@@ -13,7 +13,7 @@ use std::io;
 use std::path::PathBuf;
 
 #[cfg(target_os = "macos")]
-pub(crate) fn fd_path(file: &File) -> io::Result<PathBuf> {
+pub(crate) fn opened_path(file: &File) -> io::Result<PathBuf> {
   use std::os::fd::AsRawFd;
   let mut buf = [0u8; 1024];
   let rc = unsafe {
@@ -32,13 +32,13 @@ pub(crate) fn fd_path(file: &File) -> io::Result<PathBuf> {
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn fd_path(file: &File) -> io::Result<PathBuf> {
+pub(crate) fn opened_path(file: &File) -> io::Result<PathBuf> {
   use std::os::fd::AsRawFd;
   fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))
 }
 
 #[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
-pub(crate) fn fd_path(_file: &File) -> io::Result<PathBuf> {
+pub(crate) fn opened_path(_file: &File) -> io::Result<PathBuf> {
   Err(io::Error::new(
     io::ErrorKind::Unsupported,
     "The file path is unavailable.",
@@ -46,7 +46,7 @@ pub(crate) fn fd_path(_file: &File) -> io::Result<PathBuf> {
 }
 
 #[cfg(windows)]
-pub(crate) fn fd_path(file: &File) -> io::Result<PathBuf> {
+pub(crate) fn opened_path(file: &File) -> io::Result<PathBuf> {
   use std::os::windows::io::AsRawHandle;
   use windows_sys::Win32::Storage::FileSystem::{
     GetFinalPathNameByHandleW, VOLUME_NAME_DOS,

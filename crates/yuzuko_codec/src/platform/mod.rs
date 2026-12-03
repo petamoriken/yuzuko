@@ -1,11 +1,11 @@
-//! Hardware H.264 decoders. Each target has its own module.
+//! Hardware H.264 and AV1 decoders. Each target has its own module.
 
-#[cfg(any(test, target_os = "linux"))]
-mod av1_param;
 #[cfg(target_os = "windows")]
 mod mf;
 #[cfg(target_os = "linux")]
 mod va;
+#[cfg(any(test, target_os = "linux"))]
+mod va_av1_param;
 #[cfg(any(test, target_os = "linux"))]
 mod va_types;
 #[cfg(target_os = "macos")]

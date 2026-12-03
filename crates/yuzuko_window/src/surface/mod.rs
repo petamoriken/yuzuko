@@ -19,7 +19,7 @@ use yuzuko_macros::op;
 use crate::activation;
 use crate::canvas::OffscreenCanvas;
 use crate::input::{self, PointerState};
-use crate::os::{self, OpenRequest};
+use crate::native::{self, OpenRequest};
 use crate::session;
 use fit::{ImageRendering, ObjectFit, PresentStyle};
 use inbox::{Raw, Size};
@@ -112,7 +112,7 @@ fn unbind_window(window_id: u64) {
 /// A dedicated worker draws into its own slots. The copy onto the owning
 /// window is what marks that canvas, from the main thread.
 pub fn note_canvas_draw(canvas_id: u64) {
-  if yuzuko_core::on_dedicated_worker() {
+  if yuzuko_core::try_is_dedicated_worker() {
     return;
   }
   let _ = DIRTY.try_with(|dirty| {
@@ -167,10 +167,10 @@ fn canvases_to_present(open: impl Fn(u64) -> bool) -> Vec<(u64, u64)> {
 /// drawable.
 pub(crate) fn present_pending() -> bool {
   settle(inbox::contains, session::headless(), |window| {
-    if os::presented_this_turn(window) {
+    if native::presented_this_turn(window) {
       false
     } else {
-      os::present(window)
+      native::present(window)
     }
   })
 }
@@ -300,7 +300,7 @@ pub fn apply_remote_presentation() {
   let rebinds = std::mem::take(&mut *REBINDS.lock().expect("rebinds"));
   for link in rebinds {
     bind_window_canvas(link.window_id, link.surface_id);
-    crate::os::request_redraw(link.window_id);
+    crate::native::request_redraw(link.window_id);
   }
   let commits = std::mem::take(&mut *COMMITS.lock().expect("commits"));
   for (id, snapshot) in commits {
@@ -461,10 +461,10 @@ impl Window {
         }
       }
       if disarm {
-        os::unlock_pointer(id);
+        native::unlock_pointer(id);
         inbox::clear_queue(id);
         inbox::clear_frame(id);
-        os::sync_frame_link(id);
+        native::sync_frame_link(id);
         continue;
       }
       let empty = inbox::object(scope, id).is_some_and(|object| {
@@ -473,7 +473,7 @@ impl Window {
       });
       if empty {
         inbox::clear_frame(id);
-        os::sync_frame_link(id);
+        native::sync_frame_link(id);
       }
     }
   }
@@ -573,7 +573,7 @@ impl Window {
     inbox::forget(id);
     crate::activation::closed(id);
     crate::shell::menu::clear_context(id);
-    os::close(id);
+    native::close(id);
     #[cfg(feature = "accessibility")]
     crate::a11y::release_window(id);
   }
@@ -653,8 +653,8 @@ impl Window {
     if inbox::contains(id) {
       // The callback may have armed the next frame, or it may have been the
       // last one. The display link tracks that before this frame is presented.
-      os::sync_frame_link(id);
-      os::present(id);
+      native::sync_frame_link(id);
+      native::present(id);
       crate::canvas::webgpu_after_frame(id);
     }
   }
@@ -665,7 +665,7 @@ impl Window {
     self.scale.set(size.scale);
   }
 
-  fn live(&self) -> Option<Size> {
+  fn inbox_size(&self) -> Option<Size> {
     inbox::size(self.id)
   }
 
@@ -688,7 +688,7 @@ impl Window {
 
   fn client_css(&self) -> (f64, f64) {
     self
-      .live()
+      .inbox_size()
       .map(|size| (size.css_width, size.css_height))
       .unwrap_or_else(|| (self.css_width.get(), self.css_height.get()))
   }
@@ -714,7 +714,7 @@ impl Window {
     let size = Size::from_css(width, height, scale);
     inbox::set_size(self.id, size);
     self.apply_size(size);
-    os::resize(self.id, width, height);
+    native::resize(self.id, width, height);
     #[cfg(feature = "accessibility")]
     {
       crate::a11y::note_size(
@@ -723,7 +723,7 @@ impl Window {
         size.css_height,
         size.scale,
       );
-      os::publish_accessible(self.id);
+      native::publish_accessible(self.id);
     }
     if let Some(object) = inbox::object(scope, self.id) {
       dispatch_simple(scope, object, "resize", false, false);
@@ -734,18 +734,18 @@ impl Window {
 
   fn css_scale(&self) -> f64 {
     self
-      .live()
+      .inbox_size()
       .map(|size| size.scale)
       .unwrap_or_else(|| self.scale.get())
   }
 
   fn assign_title(&self, title: String) -> Result<(), OpError> {
     self.require_open()?;
-    os::set_title(self.id, &title);
+    native::set_title(self.id, &title);
     #[cfg(feature = "accessibility")]
     {
       crate::a11y::note_title(self.id, title.clone());
-      os::publish_accessible(self.id);
+      native::publish_accessible(self.id);
     }
     *self.title.borrow_mut() = title;
     Ok(())
@@ -768,7 +768,7 @@ impl Window {
   }
 
   fn refresh_origin(&self) {
-    let Some(origin) = os::frame_origin(self.id) else {
+    let Some(origin) = native::frame_origin(self.id) else {
       return;
     };
     self.outer_x.set(origin.outer_x);
@@ -784,7 +784,7 @@ impl Window {
     self.outer_y.set(y);
     self.inner_x.set(x + inset_x);
     self.inner_y.set(y + inset_y);
-    if os::move_outer(self.id, x, y) {
+    if native::move_outer(self.id, x, y) {
       self.refresh_origin();
     }
   }
@@ -1146,7 +1146,7 @@ impl Window {
       .positioned
       .get()
       .then_some((self.outer_x.get(), self.outer_y.get()));
-    if let Err(message) = os::open(
+    if let Err(message) = native::open(
       self.id,
       OpenRequest {
         title,
@@ -1171,7 +1171,7 @@ impl Window {
     self.refresh_origin();
     // The surface is device pixels at creation. A later resize does not
     // change it. On a 2x display this is twice the CSS size on each edge.
-    if let Some(size) = os::current_size(self.id) {
+    if let Some(size) = native::current_size(self.id) {
       let _ = inbox::set_size(self.id, size);
     }
     if let Some(size) = inbox::size(self.id) {
@@ -1216,14 +1216,14 @@ impl Window {
   fn resizable(&self, enabled: bool) -> Result<(), OpError> {
     self.require_open()?;
     self.resizable.set(enabled);
-    os::set_resizable(self.id, enabled);
+    native::set_resizable(self.id, enabled);
     Ok(())
   }
 
   #[getter]
   fn client_width(&self) -> f64 {
     self
-      .live()
+      .inbox_size()
       .map(|size| size.css_width)
       .unwrap_or_else(|| self.css_width.get())
   }
@@ -1231,7 +1231,7 @@ impl Window {
   #[getter]
   fn client_height(&self) -> f64 {
     self
-      .live()
+      .inbox_size()
       .map(|size| size.css_height)
       .unwrap_or_else(|| self.css_height.get())
   }
@@ -1295,7 +1295,7 @@ impl Window {
   fn always_on_top(&self, enabled: bool) -> Result<(), OpError> {
     self.require_open()?;
     self.always_on_top.set(enabled);
-    os::set_always_on_top(self.id, enabled);
+    native::set_always_on_top(self.id, enabled);
     Ok(())
   }
 
@@ -1316,7 +1316,7 @@ impl Window {
 
   #[getter]
   fn maximized(&self) -> bool {
-    os::is_maximized(self.id).unwrap_or(self.maximized.get())
+    native::is_maximized(self.id).unwrap_or(self.maximized.get())
   }
 
   #[getter]
@@ -1373,14 +1373,14 @@ impl Window {
   fn show(&self) -> Result<(), OpError> {
     self.require_open()?;
     self.visible.set(true);
-    os::set_visible(self.id, true);
+    native::set_visible(self.id, true);
     Ok(())
   }
 
   fn hide(&self) -> Result<(), OpError> {
     self.require_open()?;
     self.visible.set(false);
-    os::set_visible(self.id, false);
+    native::set_visible(self.id, false);
     Ok(())
   }
 
@@ -1390,7 +1390,7 @@ impl Window {
       self.focus_headless(scope);
       return Ok(());
     }
-    os::focus(self.id);
+    native::focus(self.id);
     for id in inbox::ids() {
       if inbox::has_input(id) {
         input::flush(scope, id);
@@ -1408,10 +1408,10 @@ impl Window {
   fn cursor(&self, cursor: String) -> Result<(), OpError> {
     self.require_open()?;
     // An unrecognized name is ignored, as a CSS `cursor` keyword would be.
-    let Some(cursor) = os::canonical_cursor(&cursor) else {
+    let Some(cursor) = native::canonical_cursor(&cursor) else {
       return Ok(());
     };
-    os::set_cursor(self.id, &cursor);
+    native::set_cursor(self.id, &cursor);
     *self.cursor.borrow_mut() = cursor;
     Ok(())
   }
@@ -1435,7 +1435,7 @@ impl Window {
       owner,
     });
     inbox::arm_frame(self.id);
-    os::sync_frame_link(self.id);
+    native::sync_frame_link(self.id);
     Ok(id)
   }
 
@@ -1444,7 +1444,7 @@ impl Window {
     if self.frames.borrow().is_empty() {
       inbox::clear_frame(self.id);
     }
-    os::sync_frame_link(self.id);
+    native::sync_frame_link(self.id);
   }
 
   fn resize_to(
@@ -1654,7 +1654,7 @@ impl Window {
     }
     self.ime.set(allowed);
     inbox::set_ime(self.id, allowed);
-    os::set_ime(self.id, allowed);
+    native::set_ime(self.id, allowed);
     Ok(())
   }
 
@@ -1666,7 +1666,7 @@ impl Window {
     height: f64,
   ) -> Result<(), OpError> {
     self.require_open()?;
-    os::set_caret(self.id, x, y, width, height);
+    native::set_caret(self.id, x, y, width, height);
     Ok(())
   }
 
@@ -1677,7 +1677,7 @@ impl Window {
     if self.locked.get() {
       return promise(scope, Ok(()));
     }
-    match os::lock_pointer(self.id) {
+    match native::lock_pointer(self.id) {
       Ok(()) => {
         self.locked.set(true);
         dispatch_simple(scope, object, "pointerlockchange", false, false);
@@ -1695,7 +1695,7 @@ impl Window {
       return closed_promise(scope);
     };
     if self.locked.get() {
-      os::unlock_pointer(self.id);
+      native::unlock_pointer(self.id);
       self.locked.set(false);
       dispatch_simple(scope, object, "pointerlockchange", false, false);
     }
@@ -1709,7 +1709,7 @@ impl Window {
     if self.fullscreen.get() {
       return promise(scope, Ok(()));
     }
-    match os::set_fullscreen(self.id, true) {
+    match native::set_fullscreen(self.id, true) {
       Ok(()) => {
         self.fullscreen.set(true);
         promise(scope, Ok(()))
@@ -1725,7 +1725,7 @@ impl Window {
       return closed_promise(scope);
     }
     if self.fullscreen.get() {
-      let _ = os::set_fullscreen(self.id, false);
+      let _ = native::set_fullscreen(self.id, false);
       self.fullscreen.set(false);
     }
     promise(scope, Ok(()))
@@ -2068,12 +2068,12 @@ impl WindowSurface {
 
   #[getter]
   fn object_fit(&self) -> String {
-    fit::name(self.fit.get()).to_string()
+    fit::fit_name(self.fit.get()).to_string()
   }
 
   #[setter]
   fn object_fit(&self, value: String) -> Result<(), OpError> {
-    let Some(next) = fit::parse(&value) else {
+    let Some(next) = fit::parse_fit(&value) else {
       return Ok(());
     };
     self.fit.set(next);
@@ -2231,7 +2231,7 @@ mod tests {
         super::clear_canvas_present(CANVAS);
         super::clear_canvas_present(LOOSE);
         super::unbind_window(WINDOW);
-        crate::os::begin_present_turn();
+        crate::native::begin_present_turn();
       }
     }
 
@@ -2269,15 +2269,15 @@ mod tests {
     assert!(!missed);
     assert!(super::canvas_needs_present(CANVAS));
 
-    crate::os::begin_present_turn();
-    crate::os::note_presented(WINDOW);
+    crate::native::begin_present_turn();
+    crate::native::note_presented(WINDOW);
     let mut calls = 0;
     let showed = super::settle(
       |_| true,
       false,
       |window| {
         calls += 1;
-        if crate::os::presented_this_turn(window) {
+        if crate::native::presented_this_turn(window) {
           return false;
         }
         super::clear_canvas_present(CANVAS);

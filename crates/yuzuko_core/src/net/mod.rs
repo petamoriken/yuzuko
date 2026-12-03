@@ -8,9 +8,9 @@ pub(crate) mod dns;
 pub(crate) mod dns_query;
 #[cfg(any(feature = "tcp", feature = "udp", feature = "http"))]
 pub(crate) mod endpoint;
+pub(crate) mod error;
 #[cfg(feature = "http")]
 pub(crate) mod http_server;
-pub(crate) mod socket_error;
 #[cfg(feature = "tcp")]
 pub(crate) mod tcp;
 #[cfg(feature = "tcp")]

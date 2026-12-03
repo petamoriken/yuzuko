@@ -363,11 +363,11 @@ pub fn prepare_cross_readable(
   if !frame_open() {
     return Err(TransferError::Failed);
   }
-  let id = super::alloc();
+  let id = super::next_id();
   super::READS.with(|slot| {
     slot.borrow_mut().insert(
       id,
-      super::ReadState {
+      super::ReadableState {
         queue: std::collections::VecDeque::new(),
         queued: 0.0,
         high_water: 0.0,
@@ -405,11 +405,11 @@ pub fn prepare_cross_writable(
   if !frame_open() {
     return Err(TransferError::Failed);
   }
-  let id = super::alloc();
+  let id = super::next_id();
   super::WRITES.with(|slot| {
     slot.borrow_mut().insert(
       id,
-      super::WriteState {
+      super::WritableState {
         high_water: 1.0,
         queued: 0.0,
         phase: super::Phase::Readable,

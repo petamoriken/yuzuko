@@ -130,7 +130,7 @@ pub(crate) enum Fail {
   Write,
   Detached,
   Class {
-    class: crate::net::socket_error::Class,
+    class: crate::net::error::Class,
     code: Option<&'static str>,
   },
   /// An operating-system failure with no socket class. `InvalidInput` is a
@@ -167,17 +167,15 @@ impl Fail {
 }
 
 pub(crate) fn io_fail(error: io::Error, generic: Fail) -> Fail {
-  match crate::net::socket_error::map_io(&error) {
-    crate::net::socket_error::Mapped::Class { class, code } => {
+  match crate::net::error::map_io(&error) {
+    crate::net::error::Mapped::Class { class, code } => {
       Fail::Class { class, code }
     }
-    crate::net::socket_error::Mapped::Generic { code, type_error } => {
-      Fail::Io {
-        message: generic.message(),
-        code,
-        type_error,
-      }
-    }
+    crate::net::error::Mapped::Generic { code, type_error } => Fail::Io {
+      message: generic.message(),
+      code,
+      type_error,
+    },
   }
 }
 
@@ -420,7 +418,7 @@ fn write_conn(shared: &ConnShared, bytes: &[u8]) -> Result<usize, Fail> {
       Ok(0) if shared.is_closed() => return Err(Fail::Closed),
       Ok(0) => {
         return Err(Fail::Class {
-          class: crate::net::socket_error::Class::WriteZero,
+          class: crate::net::error::Class::WriteZero,
           code: None,
         });
       }
@@ -462,11 +460,11 @@ impl Drop for Listener {
   }
 }
 
-pub struct Conn {
+pub struct TcpConn {
   shared: Arc<ConnShared>,
 }
 
-unsafe impl v8::cppgc::GarbageCollected for Conn {
+unsafe impl v8::cppgc::GarbageCollected for TcpConn {
   fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
 
   fn get_name(&self) -> &'static std::ffi::CStr {
@@ -474,7 +472,7 @@ unsafe impl v8::cppgc::GarbageCollected for Conn {
   }
 }
 
-impl Drop for Conn {
+impl Drop for TcpConn {
   fn drop(&mut self) {
     let _ = self.shared.mark_closed();
   }
@@ -486,7 +484,7 @@ pub(crate) enum TakeError {
   BusyWrite,
 }
 
-impl Conn {
+impl TcpConn {
   pub(crate) fn remote_port(&self) -> u16 {
     self.shared.remote.port()
   }
@@ -565,7 +563,7 @@ impl Listener {
 }
 
 #[op(name = "TcpConn")]
-impl Conn {
+impl TcpConn {
   #[getter]
   fn local_addr(&self, scope: &mut v8::PinScope) -> Result<Js, OpError> {
     address_value(scope, self.shared.local)
@@ -659,7 +657,7 @@ impl Conn {
 
 pub(crate) fn install(scope: &mut v8::PinScope) {
   Listener::install(scope);
-  Conn::install(scope);
+  TcpConn::install(scope);
   move_constructor(scope, "TcpListener");
   move_constructor(scope, "TcpConn");
   let yuzuko = crate::namespace(scope, "Yuzuko");
@@ -701,7 +699,7 @@ fn listen_op(
   let addr = if options.is_null_or_undefined() {
     crate::net::endpoint::loopback_bind()?
   } else {
-    crate::net::endpoint::endpoint(
+    crate::net::endpoint::read_endpoint(
       scope,
       options,
       0,
@@ -925,8 +923,8 @@ fn conn_value<'s>(
     writing: AtomicBool::new(false),
   });
   track_conn(&shared);
-  // Safety: `Conn::install` cached this realm's `TcpConn` template.
-  let object = unsafe { wrap_instance(scope, Conn { shared }) };
+  // Safety: `TcpConn::install` cached this realm's `TcpConn` template.
+  let object = unsafe { wrap_instance(scope, TcpConn { shared }) };
   Ok(object.into())
 }
 

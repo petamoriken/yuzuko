@@ -1,9 +1,9 @@
 //! SVG `createImageBitmap`. `usvg` resolves the file. Painting stays on the
 //! canvas command list, so the picture can be replayed by either renderer.
 
-mod css_text;
 mod emit;
 mod scan;
+mod wrapped_text;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -56,7 +56,7 @@ pub(crate) fn decode(
   let text = std::str::from_utf8(bytes).map_err(|_| SvgDecodeError::Corrupt)?;
   // usvg does not parse CSS math. Resolve geometry lengths first so `scan`
   // and the tree see the same user-unit values.
-  let rewritten = css_text::substitute_geometry(text);
+  let rewritten = wrapped_text::substitute_geometry(text);
   let scanned = scan::scan(&rewritten)?;
   let mut database = system_fonts();
   for (family, bytes) in &scanned.fonts {
@@ -88,7 +88,7 @@ pub(crate) fn decode(
   let mut built = Built::default();
   // Filters, masks, and non-normal blend modes are dropped. Group opacity
   // multiplies each shape instead of isolating the group.
-  let mut css = css_text::collect(
+  let mut css = wrapped_text::collect(
     &rewritten,
     f64::from(size.width()),
     f64::from(size.height()),
@@ -263,7 +263,7 @@ fn walk(
   parent_alpha: f32,
   inherited: &[VectorClip],
   built: &mut Built,
-  css: &mut css_text::CssText,
+  css: &mut wrapped_text::WrappedText,
 ) -> Result<(), SvgDecodeError> {
   let alpha = parent_alpha * group.opacity().get();
   if alpha <= 0.0 {
@@ -444,7 +444,7 @@ fn emit_stroke(
 }
 
 fn emit_css(
-  shape: css_text::CssShape,
+  shape: wrapped_text::WrappedShape,
   text: &usvg::Text,
   prefix: Affine,
   alpha: f32,
@@ -491,7 +491,7 @@ fn emit_css_fill(
 }
 
 fn emit_css_stroke(
-  stroke: Option<css_text::CssStroke>,
+  stroke: Option<wrapped_text::WrappedStroke>,
   path: &Arc<BezPath>,
   transform: [f64; 6],
   alpha: f32,
@@ -544,7 +544,7 @@ fn emit_image(
   match image.kind() {
     usvg::ImageKind::SVG(tree) => {
       // A nested image keeps usvg's unwrapped outlines.
-      let mut nested = css_text::CssText::default();
+      let mut nested = wrapped_text::WrappedText::default();
       walk(tree.root(), placed, alpha, clips, built, &mut nested)
     }
     usvg::ImageKind::JPEG(bytes)

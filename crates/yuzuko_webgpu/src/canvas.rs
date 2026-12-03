@@ -10,7 +10,7 @@ use yuzuko_core::op::{Js, OpError};
 use yuzuko_image::ColorSpace;
 use yuzuko_image::Raster;
 use yuzuko_image::SampleFormat;
-use yuzuko_image::convert;
+use yuzuko_image::convert_color_space;
 use yuzuko_image::premultiply;
 use yuzuko_image::unpremultiply;
 use yuzuko_image::{FramePixels, frame_pixels};
@@ -471,7 +471,7 @@ pub(crate) fn prepare_presented_rgba(
       raster.premultiplied = true;
       unpremultiply(&mut raster);
     }
-    convert(&mut raster, ColorSpace::Srgb);
+    convert_color_space(&mut raster, ColorSpace::Srgb);
     if !alpha_opaque {
       premultiply(&mut raster);
     }
@@ -825,7 +825,7 @@ pub fn copy_external_image(
     "display-p3" => ColorSpace::DisplayP3,
     _ => return Err(OpError::type_("The destination color space is invalid")),
   };
-  convert(&mut raster, color_space);
+  convert_color_space(&mut raster, color_space);
   let premultiply = js::get(scope, destination, "premultipliedAlpha")?
     .is_some_and(|value| value.boolean_value(scope));
   if premultiply {
@@ -921,7 +921,7 @@ pub fn import_external_texture(
       ));
     }
   };
-  convert(&mut raster, color_space);
+  convert_color_space(&mut raster, color_space);
   if raster.width == 0 || raster.height == 0 {
     return Err(OpError::dom("InvalidStateError", "The frame has no pixels"));
   }
@@ -1205,7 +1205,7 @@ mod tests {
   use super::prepare_presented_rgba;
   use yuzuko_image::ColorSpace;
   use yuzuko_image::Raster;
-  use yuzuko_image::convert;
+  use yuzuko_image::convert_color_space;
   use yuzuko_window::PresentTarget;
 
   #[test]
@@ -1268,7 +1268,7 @@ mod tests {
     let mut straight =
       Raster::from_rgba8(1, 1, ColorSpace::DisplayP3, &[100, 0, 0, 200])
         .unwrap();
-    convert(&mut straight, ColorSpace::Srgb);
+    convert_color_space(&mut straight, ColorSpace::Srgb);
     assert_ne!(&premul[..3], &straight.bytes[..3]);
   }
 }

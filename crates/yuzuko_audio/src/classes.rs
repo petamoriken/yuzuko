@@ -299,10 +299,7 @@ pub(crate) fn param_js(scope: &mut v8::PinScope, id: u64) -> Js {
     .unwrap_or_else(|| Js::null(scope))
 }
 
-fn global_object(
-  scope: &mut v8::PinScope,
-  object: v8::Global<v8::Object>,
-) -> Js {
+fn object_js(scope: &mut v8::PinScope, object: v8::Global<v8::Object>) -> Js {
   let local: v8::Local<v8::Value> = v8::Local::new(scope, object).into();
   Js(v8::Global::new(scope, local))
 }
@@ -816,7 +813,7 @@ impl AudioNode {
   fn context(&self, scope: &mut v8::PinScope) -> Js {
     engine::node_info(self.id)
       .and_then(|info| engine::context_object(info.context))
-      .map(|object| global_object(scope, object))
+      .map(|object| object_js(scope, object))
       .unwrap_or_else(|| Js::null(scope))
   }
 
@@ -1046,10 +1043,10 @@ fn optional_time(
   args: &v8::FunctionCallbackArguments,
 ) -> Result<f64, OpError> {
   if args.length() == 0 || args.get(0).is_undefined() {
-    let ctx = engine::node_info(node)
+    let context_id = engine::node_info(node)
       .map(|info| info.context)
       .unwrap_or(0);
-    return Ok(engine::context_time(ctx).unwrap_or(0.0));
+    return Ok(engine::context_time(context_id).unwrap_or(0.0));
   }
   util::finite_number(scope, args.get(0))
 }
@@ -1517,7 +1514,7 @@ impl AudioBufferSourceNode {
       Some(Some(id)) => {
         let object =
           unsafe { yuzuko_core::op::wrap_instance(scope, AudioBuffer { id }) };
-        global_object(scope, v8::Global::new(scope, object))
+        object_js(scope, v8::Global::new(scope, object))
       }
       _ => Js::null(scope),
     }
@@ -1740,7 +1737,7 @@ impl BaseAudioContext {
   #[getter]
   fn destination(&self, scope: &mut v8::PinScope) -> Js {
     engine::destination_object(self.id)
-      .map(|object| global_object(scope, object))
+      .map(|object| object_js(scope, object))
       .unwrap_or_else(|| Js::null(scope))
   }
 
@@ -1769,14 +1766,14 @@ impl BaseAudioContext {
   #[getter]
   fn listener(&self, scope: &mut v8::PinScope) -> Js {
     engine::listener_object(self.id)
-      .map(|object| global_object(scope, object))
+      .map(|object| object_js(scope, object))
       .unwrap_or_else(|| Js::null(scope))
   }
 
   #[getter]
   fn audio_worklet(&self, scope: &mut v8::PinScope) -> Result<Js, OpError> {
     if let Some(object) = worklet_object(self.id) {
-      return Ok(global_object(scope, object));
+      return Ok(object_js(scope, object));
     }
     engine::ensure_worklet(scope, self.id).map_err(op_fault)?;
     let object = unsafe {
@@ -1790,7 +1787,7 @@ impl BaseAudioContext {
     };
     let global = v8::Global::new(scope, object);
     store_worklet(self.id, global.clone());
-    Ok(global_object(scope, global))
+    Ok(object_js(scope, global))
   }
 
   #[promise]
@@ -2021,7 +2018,9 @@ impl BaseAudioContext {
     } else {
       v8::undefined(scope).into()
     };
-    Ok(New(crate::nodes::build_dynamics(scope, self.id, options)?))
+    Ok(New(crate::nodes::build_dynamics_compressor(
+      scope, self.id, options,
+    )?))
   }
 
   #[length(2)]
@@ -2664,7 +2663,7 @@ impl AudioWorklet {
   #[getter]
   fn port(&self, scope: &mut v8::PinScope) -> Js {
     engine::worklet_port(self.id)
-      .map(|port| global_object(scope, port))
+      .map(|port| object_js(scope, port))
       .unwrap_or_else(|| Js::null(scope))
   }
 
@@ -2992,14 +2991,14 @@ impl AudioWorkletNode {
   #[getter]
   fn port(&self, scope: &mut v8::PinScope) -> Js {
     engine::node_port(self.base.id)
-      .map(|port| global_object(scope, port))
+      .map(|port| object_js(scope, port))
       .unwrap_or_else(|| Js::null(scope))
   }
 
   #[getter]
   fn parameters(&self, scope: &mut v8::PinScope) -> Js {
     engine::parameters(self.base.id)
-      .map(|map| global_object(scope, map))
+      .map(|map| object_js(scope, map))
       .unwrap_or_else(|| Js::null(scope))
   }
 }

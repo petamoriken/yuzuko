@@ -127,11 +127,11 @@ pub(crate) struct AvifDecoded {
   pub picture: Av1Picture,
 }
 
-pub struct Av1Session {
+pub struct Rav1dSession {
   ctx: Option<Dav1dContext>,
 }
 
-impl Av1Session {
+impl Rav1dSession {
   pub fn open() -> Result<Self, Av1Error> {
     unsafe {
       let mut settings = MaybeUninit::<Dav1dSettings>::uninit();
@@ -238,7 +238,7 @@ impl Av1Session {
   }
 }
 
-impl Drop for Av1Session {
+impl Drop for Rav1dSession {
   fn drop(&mut self) {
     unsafe { dav1d_close(Some(NonNull::from(&mut self.ctx))) };
   }
@@ -283,7 +283,7 @@ pub(crate) fn decode_avif(bytes: &[u8]) -> Result<AvifDecoded, Av1Error> {
   if !within_limits(meta.max_frame_width.get(), meta.max_frame_height.get()) {
     return Err(Av1Error::TooLarge);
   }
-  let mut session = Av1Session::open()?;
+  let mut session = Rav1dSession::open()?;
   let mut frames = session.push(&parsed.primary_item, Mode::Video)?;
   let Some(Frame::Video(mut picture)) = frames.pop() else {
     return Err(Av1Error::Corrupt);
@@ -302,7 +302,7 @@ pub(crate) fn decode_avif(bytes: &[u8]) -> Result<AvifDecoded, Av1Error> {
   {
     return Err(Av1Error::Unsupported);
   }
-  let mut alpha_session = Av1Session::open()?;
+  let mut alpha_session = Rav1dSession::open()?;
   let mut alpha_frames = alpha_session.push(alpha_item, Mode::Alpha)?;
   let Frame::Alpha {
     width,

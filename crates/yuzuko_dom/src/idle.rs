@@ -286,7 +286,10 @@ fn invoke(
 
 /// Window operations reject a `this` value that is not the realm global.
 /// V8 presents `null` and `undefined` as that global.
-fn realm_global(scope: &mut v8::PinScope, this: v8::Local<v8::Object>) -> bool {
+fn require_realm_global(
+  scope: &mut v8::PinScope,
+  this: v8::Local<v8::Object>,
+) -> bool {
   let global = yuzuko_core::global(scope);
   if this.strict_equals(global.into()) {
     return true;
@@ -310,7 +313,7 @@ fn request_idle_callback(
   args: v8::FunctionCallbackArguments,
   mut ret: v8::ReturnValue,
 ) {
-  if !realm_global(scope, args.this()) {
+  if !require_realm_global(scope, args.this()) {
     return;
   }
   if args.length() < 1 {
@@ -351,7 +354,7 @@ fn cancel_idle_callback(
   args: v8::FunctionCallbackArguments,
   mut _ret: v8::ReturnValue,
 ) {
-  if !realm_global(scope, args.this()) {
+  if !require_realm_global(scope, args.this()) {
     return;
   }
   if args.length() < 1 {

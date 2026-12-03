@@ -20,10 +20,11 @@ pub enum ContextKind {
   WebGpu,
 }
 
-/// Unpremultiplied canvas pixels. Absent when the canvas has no context.
+/// An `OffscreenCanvas` detached for transfer to another realm.
 pub struct CanvasTicket {
   pub width: f64,
   pub height: f64,
+  /// Unpremultiplied canvas pixels. Absent when the canvas has no context.
   pub slot: Option<Box<dyn Any + Send>>,
   /// Window whose bitmap this canvas presents, when control was transferred.
   pub placeholder: Option<crate::surface::Placeholder>,
@@ -82,14 +83,14 @@ pub struct CanvasHooks {
     u32,
     wgpu::TextureFormat,
   ) -> bool,
-  pub discard_present: fn(),
+  pub discard_staged: fn(),
   pub dispose: fn(u64),
   pub take_slot: fn(u64) -> Option<Box<dyn Any + Send>>,
   pub put_slot: fn(u64, Box<dyn Any + Send>),
-  pub install_presented: fn(u64, CanvasSnapshot),
+  pub install_presented_bitmap: fn(u64, CanvasSnapshot),
 }
 
-fn hooks() -> Option<&'static CanvasHooks> {
+fn canvas_hooks() -> Option<&'static CanvasHooks> {
   HOOKS.get()
 }
 
@@ -115,14 +116,14 @@ pub struct WebGpuHooks {
     u32,
     wgpu::TextureFormat,
   ) -> bool,
-  pub discard_present: fn(),
+  pub discard_staged: fn(),
   pub expire: fn(u64),
   pub resized: fn(u64),
   pub dispose: fn(u64),
 }
 
 fn webgpu_hooks() -> Option<&'static WebGpuHooks> {
-  WEBGPU
+  WEBGPU_HOOKS
     .try_with(|slot| slot.get().map(|hooks| unsafe { &*hooks }))
     .ok()
     .flatten()
@@ -131,16 +132,16 @@ fn webgpu_hooks() -> Option<&'static WebGpuHooks> {
 static HOOKS: std::sync::OnceLock<CanvasHooks> = std::sync::OnceLock::new();
 
 std::thread_local! {
-  static WEBGPU: Cell<Option<*const WebGpuHooks>> = const { Cell::new(None) };
+  static WEBGPU_HOOKS: Cell<Option<*const WebGpuHooks>> = const { Cell::new(None) };
 }
 
-pub fn install_hooks(hooks: CanvasHooks) {
+pub fn install_canvas_hooks(hooks: CanvasHooks) {
   let _ = HOOKS.set(hooks);
 }
 
 pub fn install_webgpu_hooks(hooks: WebGpuHooks) {
   let leaked = Box::leak(Box::new(hooks)) as *const WebGpuHooks;
-  WEBGPU.with(|slot| slot.set(Some(leaked)));
+  WEBGPU_HOOKS.with(|slot| slot.set(Some(leaked)));
 }
 
 pub fn present_webgpu(
@@ -167,17 +168,17 @@ pub(crate) fn webgpu_after_frame(id: u64) {
 }
 
 pub fn snapshot_canvas(id: u64) -> Option<CanvasSnapshot> {
-  hooks().and_then(|hooks| (hooks.snapshot)(id))
+  canvas_hooks().and_then(|hooks| (hooks.snapshot)(id))
 }
 
 /// True when this canvas's 2D context has an unmatched `beginLayer`.
 pub fn canvas_layers_open(id: u64) -> bool {
-  hooks().is_some_and(|hooks| (hooks.layers_open)(id))
+  canvas_hooks().is_some_and(|hooks| (hooks.layers_open)(id))
 }
 
 pub fn install_presented_bitmap(id: u64, snapshot: CanvasSnapshot) {
-  if let Some(hooks) = hooks() {
-    (hooks.install_presented)(id, snapshot);
+  if let Some(hooks) = canvas_hooks() {
+    (hooks.install_presented_bitmap)(id, snapshot);
   }
 }
 
@@ -201,7 +202,7 @@ pub fn reset_canvas_bitmap(
 }
 
 pub fn canvas_present_request(id: u64) -> Option<crate::gpu::PresentRequest> {
-  hooks().and_then(|hooks| (hooks.present_request)(id))
+  canvas_hooks().and_then(|hooks| (hooks.present_request)(id))
 }
 
 pub fn webgpu_present_request(id: u64) -> Option<crate::gpu::PresentRequest> {
@@ -216,7 +217,7 @@ pub fn stage_canvas(
   height: u32,
   target: crate::gpu::PresentTarget,
 ) -> bool {
-  hooks().is_some_and(|hooks| {
+  canvas_hooks().is_some_and(|hooks| {
     (hooks.stage)(device, queue, id, width, height, target)
   })
 }
@@ -235,11 +236,11 @@ pub fn stage_webgpu(
 }
 
 pub fn discard_staged() {
-  if let Some(hooks) = hooks() {
-    (hooks.discard_present)();
+  if let Some(hooks) = canvas_hooks() {
+    (hooks.discard_staged)();
   }
   if let Some(hooks) = webgpu_hooks() {
-    (hooks.discard_present)();
+    (hooks.discard_staged)();
   }
 }
 
@@ -252,7 +253,7 @@ pub fn present_canvas(
   height: u32,
   format: wgpu::TextureFormat,
 ) -> bool {
-  hooks().is_some_and(|hooks| {
+  canvas_hooks().is_some_and(|hooks| {
     (hooks.present)(device, queue, view, id, width, height, format)
   })
 }
@@ -288,7 +289,7 @@ impl Drop for OffscreenCanvas {
     if let Some(link) = crate::surface::take_placeholder(self.id) {
       crate::surface::queue_rebind(link);
     }
-    if let Some(hooks) = hooks() {
+    if let Some(hooks) = canvas_hooks() {
       (hooks.dispose)(self.id);
     }
     if let Some(hooks) = webgpu_hooks() {
@@ -328,7 +329,7 @@ impl OffscreenCanvas {
   pub fn detach_for_transfer(&self) -> CanvasTicket {
     let width = self.width.get();
     let height = self.height.get();
-    let slot = hooks().and_then(|hooks| (hooks.take_slot)(self.id));
+    let slot = canvas_hooks().and_then(|hooks| (hooks.take_slot)(self.id));
     let placeholder = crate::surface::take_placeholder(self.id);
     self.detached.set(true);
     self.width.set(0.0);
@@ -370,7 +371,7 @@ impl OffscreenCanvas {
     self.width.set(width);
     self.height.set(height);
     if always || changed {
-      if let Some(hooks) = hooks() {
+      if let Some(hooks) = canvas_hooks() {
         (hooks.resized)(self.id, width, height);
       }
       if let Some(hooks) = webgpu_hooks() {
@@ -428,7 +429,7 @@ impl OffscreenCanvas {
       };
       return (hooks.get_context)(scope, self, this_global, type_, options);
     }
-    let Some(hooks) = hooks() else {
+    let Some(hooks) = canvas_hooks() else {
       return Ok(Js::null(scope));
     };
     (hooks.get_context)(scope, self, this_global, type_, options)
@@ -439,7 +440,7 @@ impl OffscreenCanvas {
     scope: &mut v8::PinScope,
   ) -> Result<Js, OpError> {
     self.ensure_attached()?;
-    let Some(hooks) = hooks() else {
+    let Some(hooks) = canvas_hooks() else {
       return Err(OpError::dom(
         "NotSupportedError",
         "transferToImageBitmap is not supported",
@@ -454,7 +455,7 @@ impl OffscreenCanvas {
     options: Option<v8::Local<v8::Value>>,
   ) -> Result<Js, OpError> {
     self.ensure_attached()?;
-    let Some(hooks) = hooks() else {
+    let Some(hooks) = canvas_hooks() else {
       return Err(OpError::dom(
         "NotSupportedError",
         "convertToBlob is not supported",
@@ -686,7 +687,7 @@ fn read_canvas(
   let canvas = OffscreenCanvas::create(ticket.width, ticket.height);
   let canvas_id = canvas.id();
   if let Some(slot) = ticket.slot
-    && let Some(hooks) = hooks()
+    && let Some(hooks) = canvas_hooks()
   {
     (hooks.put_slot)(canvas_id, slot);
   }

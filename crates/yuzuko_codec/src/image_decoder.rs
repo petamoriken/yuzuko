@@ -8,7 +8,7 @@ use std::cell::{Cell, RefCell};
 
 use yuzuko_core::op::{Js, OpError, OpException, host_ref, traced};
 use yuzuko_core::rust_string;
-use yuzuko_image::av1::Av1Picture;
+use yuzuko_image::rav1d::Av1Picture;
 use yuzuko_image::{
   ImageDecodeError, PixelError, Raster, decode_frames, orient,
 };

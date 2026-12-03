@@ -1,9 +1,11 @@
-//! H.264 and AV1 bitstreams, `VideoFrame` storage, and pixel conversion.
+//! H.264 and AV1 bitstreams, the decoder backend, `VideoFrame` storage, and
+//! pixel conversion.
 
 pub(crate) mod av1;
 // The OBU parser is only referenced by the Linux VA-API decoder and its tests.
 #[cfg(any(test, target_os = "linux"))]
 pub(crate) mod av1_obu;
+pub(crate) mod backend;
 pub(crate) mod color;
 pub(crate) mod frame;
 pub(crate) mod h264;

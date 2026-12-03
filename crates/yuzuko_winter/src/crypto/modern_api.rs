@@ -42,7 +42,7 @@ use super::rsa_error;
 use super::secret_key;
 use crate::util::string_value;
 
-fn op(error: modern::Fail) -> OpError {
+fn modern_error(error: modern::ModernError) -> OpError {
   error.into_op()
 }
 
@@ -139,11 +139,11 @@ fn public_material(name: &str, private: &[u8]) -> Result<Vec<u8>, OpError> {
   } else if modern::is_slh(name) {
     modern::slh_public_from_private(private)
   } else {
-    Err(modern::Fail::Unsupported(
+    Err(modern::ModernError::Unsupported(
       "The key algorithm is not supported",
     ))
   };
-  public.map_err(op)
+  public.map_err(modern_error)
 }
 
 fn validate_public(name: &str, public: &[u8]) -> Result<(), OpError> {
@@ -156,11 +156,11 @@ fn validate_public(name: &str, public: &[u8]) -> Result<(), OpError> {
   } else if modern::is_slh(name) {
     modern::slh_validate_public(public)
   } else {
-    Err(modern::Fail::Unsupported(
+    Err(modern::ModernError::Unsupported(
       "The key algorithm is not supported",
     ))
   };
-  result.map_err(op)
+  result.map_err(modern_error)
 }
 
 pub(crate) fn digest(
@@ -172,10 +172,10 @@ pub(crate) fn digest(
   if is_shake(name) {
     let length = shake_length(scope, algorithm)?;
     let bytes = buffer(scope, data)?;
-    return modern::shake(name, &bytes, length).map_err(op);
+    return modern::shake(name, &bytes, length).map_err(modern_error);
   }
   let bytes = buffer(scope, data)?;
-  modern::sha3(name, &bytes).map_err(op)
+  modern::sha3(name, &bytes).map_err(modern_error)
 }
 
 fn shake_length(
@@ -304,7 +304,7 @@ fn generate_pair(
   }
   let public_usages = filter_usages(usages, public_allowed);
   let (private_bytes, public_bytes) = if modern::is_slh(name) {
-    modern::slh_generate().map_err(op)?
+    modern::slh_generate().map_err(modern_error)?
   } else {
     let seed_len = modern::seed_len(name).ok_or_else(|| {
       OpError::dom("NotSupportedError", "The key algorithm is not supported")
@@ -467,7 +467,8 @@ pub(crate) fn import_asym(
   check_asym_usages(name, &usages, private)?;
   let material = match format.as_str() {
     "pkcs8" => {
-      let (decoded, seed) = modern::pkcs8_decode(&bytes).map_err(op)?;
+      let (decoded, seed) =
+        modern::pkcs8_decode(&bytes).map_err(modern_error)?;
       if decoded != name {
         return Err(OpError::dom(
           "DataError",
@@ -477,7 +478,8 @@ pub(crate) fn import_asym(
       seed
     }
     "spki" => {
-      let (decoded, public) = modern::spki_decode(&bytes).map_err(op)?;
+      let (decoded, public) =
+        modern::spki_decode(&bytes).map_err(modern_error)?;
       if decoded != name {
         return Err(OpError::dom(
           "DataError",
@@ -628,11 +630,11 @@ pub(crate) fn accept_jwk_alg(
 }
 
 pub(super) fn pkcs8_of(key: &KeyView) -> Result<Vec<u8>, OpError> {
-  modern::pkcs8_encode(&key.algorithm, &key.bytes).map_err(op)
+  modern::pkcs8_encode(&key.algorithm, &key.bytes).map_err(modern_error)
 }
 
 pub(super) fn spki_of(key: &KeyView) -> Result<Vec<u8>, OpError> {
-  modern::spki_encode(&key.algorithm, &key.bytes).map_err(op)
+  modern::spki_encode(&key.algorithm, &key.bytes).map_err(modern_error)
 }
 
 pub(crate) fn der_private(name: &str) -> bool {
@@ -731,7 +733,8 @@ pub(crate) fn sign(
     let custom = optional_algorithm_bytes(scope, algorithm, "customization")?;
     let key = mac_key(scope, name, key, "sign")?;
     let data = buffer(scope, data)?;
-    return modern::kmac(name, &key.bytes, &data, length, &custom).map_err(op);
+    return modern::kmac(name, &key.bytes, &data, length, &custom)
+      .map_err(modern_error);
   }
   let context = optional_algorithm_bytes(scope, algorithm, "context")?;
   let key = load_key(scope, key)?;
@@ -746,9 +749,9 @@ pub(crate) fn sign(
   }
   let data = buffer(scope, data)?;
   if modern::is_mldsa(name) {
-    modern::mldsa_sign(name, &key.bytes, &data, &context).map_err(op)
+    modern::mldsa_sign(name, &key.bytes, &data, &context).map_err(modern_error)
   } else if modern::is_slh(name) {
-    modern::slh_sign(&key.bytes, &data, &context).map_err(op)
+    modern::slh_sign(&key.bytes, &data, &context).map_err(modern_error)
   } else {
     Err(OpError::dom(
       "NotSupportedError",
@@ -771,8 +774,8 @@ pub(crate) fn verify(
     let key = mac_key(scope, name, key, "verify")?;
     let signature = buffer(scope, signature)?;
     let data = buffer(scope, data)?;
-    let expected =
-      modern::kmac(name, &key.bytes, &data, length, &custom).map_err(op)?;
+    let expected = modern::kmac(name, &key.bytes, &data, length, &custom)
+      .map_err(modern_error)?;
     return Ok(constant_time_eq(&expected, &signature));
   }
   let context = optional_algorithm_bytes(scope, algorithm, "context")?;
@@ -790,9 +793,10 @@ pub(crate) fn verify(
   let data = buffer(scope, data)?;
   if modern::is_mldsa(name) {
     modern::mldsa_verify(name, &key.bytes, &data, &signature, &context)
-      .map_err(op)
+      .map_err(modern_error)
   } else if modern::is_slh(name) {
-    modern::slh_verify(&key.bytes, &data, &signature, &context).map_err(op)
+    modern::slh_verify(&key.bytes, &data, &signature, &context)
+      .map_err(modern_error)
   } else {
     Err(OpError::dom(
       "NotSupportedError",
@@ -910,14 +914,13 @@ fn aead_with(
   data: &[u8],
   encrypting: bool,
 ) -> Result<Vec<u8>, OpError> {
-  // `encrypting` is true for encrypt. The AEAD helpers take a decrypt flag.
   let decrypt = !encrypting;
   if is_chacha(name) {
     modern::chacha_crypt(key, &params.iv, &params.aad, data, decrypt)
-      .map_err(op)
+      .map_err(modern_error)
   } else {
     modern::ocb_crypt(key, &params.iv, &params.aad, data, params.tag, decrypt)
-      .map_err(op)
+      .map_err(modern_error)
   }
 }
 
@@ -966,7 +969,7 @@ pub(crate) fn argon_bits(
     parallelism,
     output_len: (bits / 8) as usize,
   })
-  .map_err(op)
+  .map_err(modern_error)
 }
 
 fn required_number(
@@ -1008,7 +1011,7 @@ pub(crate) fn encapsulate(
   } else {
     modern::mlkem_encapsulate(&name, &key.bytes)
   };
-  encapsulated.map_err(op)
+  encapsulated.map_err(modern_error)
 }
 
 pub(crate) fn decapsulate(
@@ -1041,7 +1044,7 @@ pub(crate) fn decapsulate(
   } else {
     modern::mlkem_decapsulate(&name, &key.bytes, &ciphertext)
   };
-  shared.map_err(op)
+  shared.map_err(modern_error)
 }
 
 pub(crate) fn shared_secret_key(

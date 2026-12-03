@@ -26,7 +26,7 @@ use vello_cpu::peniko::Mix;
 use yuzuko_image::ColorSpace;
 use yuzuko_image::Raster;
 use yuzuko_image::SampleFormat;
-use yuzuko_image::convert;
+use yuzuko_image::convert_color_space;
 use yuzuko_image::convert_encoded;
 use yuzuko_image::premultiply;
 use yuzuko_image::unpremultiply;
@@ -276,10 +276,10 @@ fn paint_batch(image: &mut Raster, batch: &[Command], drawing: &Drawing) {
     // Scale 0..255 into encoded 0..1 before the blend. Color conversion then
     // runs in float16 so an in-gamut result is not quantized twice.
     let mut layer = convert_format(layer, SampleFormat::Float16);
-    convert(&mut layer, image.color_space);
+    convert_color_space(&mut layer, image.color_space);
     composite_straight(image, &layer);
   } else {
-    convert(&mut layer, image.color_space);
+    convert_color_space(&mut layer, image.color_space);
     premultiply(&mut layer);
     let mut dest_premul = image.clone();
     premultiply(&mut dest_premul);
@@ -387,7 +387,7 @@ fn converted_image(source: &ImageBuf, dest: &Raster) -> Raster {
   if raster.format != dest.format && dest.format == SampleFormat::Float16 {
     raster = convert_format(raster, SampleFormat::Float16);
   }
-  convert(&mut raster, dest.color_space);
+  convert_color_space(&mut raster, dest.color_space);
   if raster.format != dest.format {
     raster = convert_format(raster, dest.format);
   }
@@ -849,7 +849,7 @@ fn raster_to_premul_srgb8(image: &Raster) -> Vec<u8> {
   if raster.premultiplied {
     unpremultiply(&mut raster);
   }
-  convert(&mut raster, ColorSpace::Srgb);
+  convert_color_space(&mut raster, ColorSpace::Srgb);
   if raster.format != SampleFormat::Unorm8 {
     raster = convert_format(raster, SampleFormat::Unorm8);
   }
@@ -868,7 +868,7 @@ fn premul_srgb8_to_raster(
     .expect("canvas size was checked");
   raster.premultiplied = true;
   unpremultiply(&mut raster);
-  convert(&mut raster, space);
+  convert_color_space(&mut raster, space);
   if raster.format != format {
     raster = convert_format(raster, format);
   }
@@ -1334,7 +1334,7 @@ fn peniko_stops(
 
 fn premul_rgba8(image: &ImageBuf) -> Vec<u8> {
   let mut raster = image_to_raster(image);
-  convert(&mut raster, ColorSpace::Srgb);
+  convert_color_space(&mut raster, ColorSpace::Srgb);
   if raster.format != SampleFormat::Unorm8 {
     raster = convert_format(raster, SampleFormat::Unorm8);
   }

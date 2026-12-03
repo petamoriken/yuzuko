@@ -1059,7 +1059,7 @@ async fn next_http1_head(
   cancel: &Arc<AtomicBool>,
 ) -> Result<(RawHttp, Vec<u8>), HttpFailure> {
   use tokio::io::AsyncReadExt;
-  let mut tmp = [0u8; 8192];
+  let mut read_buf = [0u8; 8192];
   loop {
     if let Some((split, separator)) = find_header_end(&pending) {
       let header_bytes = pending[..split].to_vec();
@@ -1076,7 +1076,7 @@ async fn next_http1_head(
       return Err(HttpFailure::Abort);
     }
     let read = stream
-      .read(&mut tmp)
+      .read(&mut read_buf)
       .await
       .map_err(|error| HttpFailure::Network(error.to_string()))?;
     if read == 0 {
@@ -1084,7 +1084,7 @@ async fn next_http1_head(
         "The connection closed before the headers arrived".to_string(),
       ));
     }
-    pending.extend_from_slice(&tmp[..read]);
+    pending.extend_from_slice(&read_buf[..read]);
   }
 }
 
@@ -1094,13 +1094,13 @@ async fn read_raw_head(
 ) -> Result<(RawHttp, Vec<u8>), HttpFailure> {
   use tokio::io::AsyncReadExt;
   let mut buffered = Vec::new();
-  let mut tmp = [0u8; 8192];
+  let mut read_buf = [0u8; 8192];
   let (split, separator) = loop {
     if cancel.load(Ordering::Relaxed) {
       return Err(HttpFailure::Abort);
     }
     let read = stream
-      .read(&mut tmp)
+      .read(&mut read_buf)
       .await
       .map_err(|error| HttpFailure::Network(error.to_string()))?;
     if read == 0 {
@@ -1112,7 +1112,7 @@ async fn read_raw_head(
       let parsed = parse_raw_headers(&buffered)?;
       return Ok((parsed, Vec::new()));
     }
-    buffered.extend_from_slice(&tmp[..read]);
+    buffered.extend_from_slice(&read_buf[..read]);
     if let Some(found) = find_header_end(&buffered) {
       break found;
     }
@@ -1223,7 +1223,7 @@ async fn forward_raw_body(
         return Ok(());
       }
     }
-    let mut tmp = [0u8; 8192];
+    let mut read_buf = [0u8; 8192];
     while received < length {
       if cancel.load(Ordering::Relaxed) {
         return Err(HttpFailure::Abort);
@@ -1232,7 +1232,7 @@ async fn forward_raw_body(
         return Err(HttpFailure::Abort);
       }
       let read = stream
-        .read(&mut tmp)
+        .read(&mut read_buf)
         .await
         .map_err(|error| HttpFailure::Network(error.to_string()))?;
       if read == 0 {
@@ -1245,7 +1245,7 @@ async fn forward_raw_body(
       if !emit_decoded(
         &body,
         decoder.as_mut(),
-        &tmp[..take],
+        &read_buf[..take],
         received == length,
       ) {
         return Ok(());
@@ -1258,7 +1258,7 @@ async fn forward_raw_body(
   {
     return Ok(());
   }
-  let mut tmp = [0u8; 8192];
+  let mut read_buf = [0u8; 8192];
   loop {
     if cancel.load(Ordering::Relaxed) {
       return Err(HttpFailure::Abort);
@@ -1267,14 +1267,14 @@ async fn forward_raw_body(
       return Err(HttpFailure::Abort);
     }
     let read = stream
-      .read(&mut tmp)
+      .read(&mut read_buf)
       .await
       .map_err(|error| HttpFailure::Network(error.to_string()))?;
     if read == 0 {
       let _ = emit_decoded(&body, decoder.as_mut(), &[], true);
       return Ok(());
     }
-    if !emit_decoded(&body, decoder.as_mut(), &tmp[..read], false) {
+    if !emit_decoded(&body, decoder.as_mut(), &read_buf[..read], false) {
       return Ok(());
     }
   }
@@ -1520,13 +1520,13 @@ async fn raw_http1_exchange(
     .await
     .map_err(|error| HttpFailure::Network(error.to_string()))?;
   let mut buffered = Vec::new();
-  let mut tmp = [0u8; 8192];
+  let mut read_buf = [0u8; 8192];
   let split = loop {
     if cancel.load(Ordering::Relaxed) {
       return Err(HttpFailure::Abort);
     }
     let read = stream
-      .read(&mut tmp)
+      .read(&mut read_buf)
       .await
       .map_err(|error| HttpFailure::Network(error.to_string()))?;
     if read == 0 {
@@ -1540,7 +1540,7 @@ async fn raw_http1_exchange(
       parsed.body = Vec::new();
       return Ok(parsed);
     }
-    buffered.extend_from_slice(&tmp[..read]);
+    buffered.extend_from_slice(&read_buf[..read]);
     if let Some(found) = find_header_end(&buffered) {
       break found;
     }
@@ -1703,13 +1703,13 @@ async fn read_limited(
   if length > BUFFERED_BODY_LIMIT {
     return Err(body_too_large());
   }
-  let mut tmp = [0u8; 8192];
+  let mut read_buf = [0u8; 8192];
   while body.len() < length {
     if cancel.load(Ordering::Relaxed) {
       return Err(HttpFailure::Abort);
     }
     let read = stream
-      .read(&mut tmp)
+      .read(&mut read_buf)
       .await
       .map_err(|error| HttpFailure::Network(error.to_string()))?;
     if read == 0 {
@@ -1718,7 +1718,7 @@ async fn read_limited(
       ));
     }
     let need = length - body.len();
-    body.extend_from_slice(&tmp[..read.min(need)]);
+    body.extend_from_slice(&read_buf[..read.min(need)]);
   }
   Ok(body)
 }
@@ -1739,19 +1739,19 @@ async fn read_until_end(
   cancel: &Arc<AtomicBool>,
 ) -> Result<Vec<u8>, HttpFailure> {
   use tokio::io::AsyncReadExt;
-  let mut tmp = [0u8; 8192];
+  let mut read_buf = [0u8; 8192];
   loop {
     if cancel.load(Ordering::Relaxed) {
       return Err(HttpFailure::Abort);
     }
     let read = stream
-      .read(&mut tmp)
+      .read(&mut read_buf)
       .await
       .map_err(|error| HttpFailure::Network(error.to_string()))?;
     if read == 0 {
       return Ok(body);
     }
-    body.extend_from_slice(&tmp[..read]);
+    body.extend_from_slice(&read_buf[..read]);
     if body.len() > BUFFERED_BODY_LIMIT {
       return Err(body_too_large());
     }
@@ -1828,9 +1828,9 @@ async fn read_line(
     if cancel.load(Ordering::Relaxed) {
       return Err(HttpFailure::Abort);
     }
-    let mut tmp = [0u8; 8192];
+    let mut read_buf = [0u8; 8192];
     let read = stream
-      .read(&mut tmp)
+      .read(&mut read_buf)
       .await
       .map_err(|error| HttpFailure::Network(error.to_string()))?;
     if read == 0 {
@@ -1838,7 +1838,7 @@ async fn read_line(
         "The connection closed before the body ended".to_string(),
       ));
     }
-    pending.extend_from_slice(&tmp[..read]);
+    pending.extend_from_slice(&read_buf[..read]);
   }
 }
 
@@ -1861,9 +1861,9 @@ async fn take_bytes(
     if cancel.load(Ordering::Relaxed) {
       return Err(HttpFailure::Abort);
     }
-    let mut tmp = [0u8; 8192];
+    let mut read_buf = [0u8; 8192];
     let read = stream
-      .read(&mut tmp)
+      .read(&mut read_buf)
       .await
       .map_err(|error| HttpFailure::Network(error.to_string()))?;
     if read == 0 {
@@ -1871,7 +1871,7 @@ async fn take_bytes(
         "The connection closed before the body ended".to_string(),
       ));
     }
-    pending.extend_from_slice(&tmp[..read]);
+    pending.extend_from_slice(&read_buf[..read]);
   }
   Ok(out)
 }

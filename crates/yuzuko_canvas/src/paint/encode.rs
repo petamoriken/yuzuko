@@ -5,7 +5,7 @@ use std::io::Write;
 use yuzuko_image::ColorSpace;
 use yuzuko_image::Raster;
 use yuzuko_image::SampleFormat;
-use yuzuko_image::convert;
+use yuzuko_image::convert_color_space;
 
 pub fn encode(
   raster: &Raster,
@@ -16,7 +16,7 @@ pub fn encode(
   if raster.premultiplied {
     yuzuko_image::unpremultiply(&mut raster);
   }
-  convert(&mut raster, ColorSpace::Srgb);
+  convert_color_space(&mut raster, ColorSpace::Srgb);
   if raster.format != SampleFormat::Unorm8 {
     raster = quantize(raster);
   }

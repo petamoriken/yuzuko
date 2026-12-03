@@ -11,7 +11,7 @@ use yuzuko_core::op::{Js, New, OpError, OpException};
 use yuzuko_dom::{Event, EventTarget, define_is_trusted, dispatch};
 use yuzuko_macros::op;
 
-use crate::encode::{self, GpuCommandEncoder};
+use crate::encoder::{self, GpuCommandEncoder};
 use crate::js;
 use crate::label::ObjectLabel;
 use crate::resource::{self, GpuBuffer, GpuTexture};
@@ -61,9 +61,9 @@ impl Gpu {
           yuzuko_core::op::wrap_instance(scope, GpuAdapter::new(level))
         };
         let value: v8::Local<v8::Value> = adapter.into();
-        js::promise(scope, value)
+        js::resolved_promise(scope, value)
       }
-      Ok(None) => js::promise_null(scope),
+      Ok(None) => js::resolved_null(scope),
       Err(error) => js::promise_rejected(scope, error),
     }
   }
@@ -170,7 +170,7 @@ impl GpuAdapter {
         let object = unsafe { yuzuko_core::op::wrap_instance(scope, device) };
         state::register_wrapper(scope, id, object);
         let value: v8::Local<v8::Value> = object.into();
-        js::promise(scope, value)
+        js::resolved_promise(scope, value)
       }
       Err(error) => js::promise_rejected(scope, error),
     }
@@ -382,8 +382,8 @@ impl GpuDevice {
     &self,
     scope: &mut v8::PinScope,
     descriptor: v8::Local<v8::Value>,
-  ) -> Result<New<encode::GpuRenderBundleEncoder>, OpError> {
-    encode::create_bundle_encoder(scope, self.id, &self.require()?, descriptor)
+  ) -> Result<New<encoder::GpuRenderBundleEncoder>, OpError> {
+    encoder::create_bundle_encoder(scope, self.id, &self.require()?, descriptor)
   }
 
   fn create_compute_pipeline(
@@ -443,13 +443,13 @@ impl GpuDevice {
       _ => return Err(OpError::type_("The error filter is invalid")),
     };
     let handle = self.require()?;
-    let guard = handle.device.push_error_scope(kind.wgpu());
+    let guard = handle.device.push_error_scope(kind.error_filter());
     state::push_scope(self.id, guard, kind)
   }
 
   fn pop_error_scope(&self, scope: &mut v8::PinScope) -> Js {
     match pop_scope(scope, self.id) {
-      Ok(value) => js::promise(scope, value),
+      Ok(value) => js::resolved_promise(scope, value),
       Err(error) => js::promise_rejected(scope, error),
     }
   }
@@ -519,7 +519,7 @@ impl GpuQueue {
     scope: &mut v8::PinScope,
     buffers: v8::Local<v8::Value>,
   ) -> Result<(), OpError> {
-    let commands = encode::command_buffers(scope, buffers)?;
+    let commands = encoder::command_buffers(scope, buffers)?;
     let handle = state::handle(self.device_id)?;
     let mut rejected = false;
     let mut buffers = Vec::new();
@@ -582,7 +582,7 @@ impl GpuQueue {
     let bytes_per_row = js::field_u32(scope, layout, "bytesPerRow")?;
     let rows_per_image = js::field_u32(scope, layout, "rowsPerImage")?;
     let mip_level = js::field_u32(scope, destination, "mipLevel")?.unwrap_or(0);
-    let origin = encode::copy_origin(scope, destination)?;
+    let origin = encoder::copy_origin(scope, destination)?;
     let aspect = match js::get(scope, destination, "aspect")?
       .map(|value| js::string(scope, value))
       .transpose()?
@@ -591,7 +591,7 @@ impl GpuQueue {
       None => wgpu::TextureAspect::All,
       Some(name) => resource::texture_aspect(name)?,
     };
-    let extent = encode::copy_extent(scope, size)?;
+    let extent = encoder::copy_extent(scope, size)?;
     if texture.is_lost() || state::device_is_lost(self.device_id) {
       return Ok(());
     }
@@ -629,7 +629,7 @@ impl GpuQueue {
     // After the device is lost, queue operations that report back appear to
     // succeed. Rejecting here skips the caller's `popErrorScope`.
     if state::device_is_lost(self.device_id) {
-      return js::promise(scope, v8::undefined(scope).into());
+      return js::resolved_promise(scope, v8::undefined(scope).into());
     }
     let handle = match state::handle(self.device_id) {
       Ok(handle) => handle,
@@ -643,7 +643,7 @@ impl GpuQueue {
       submission_index: None,
       timeout: Some(std::time::Duration::from_secs(5)),
     });
-    js::promise(scope, v8::undefined(scope).into())
+    js::resolved_promise(scope, v8::undefined(scope).into())
   }
 }
 
@@ -808,11 +808,11 @@ pub fn install(scope: &mut v8::PinScope) {
   resource::GpuQuerySet::install(scope);
   resource::GpuExternalTexture::install(scope);
   GpuCommandEncoder::install(scope);
-  encode::GpuCommandBuffer::install(scope);
-  encode::GpuRenderPass::install(scope);
-  encode::GpuComputePass::install(scope);
-  encode::GpuRenderBundleEncoder::install(scope);
-  encode::GpuRenderBundle::install(scope);
+  encoder::GpuCommandBuffer::install(scope);
+  encoder::GpuRenderPass::install(scope);
+  encoder::GpuComputePass::install(scope);
+  encoder::GpuRenderBundleEncoder::install(scope);
+  encoder::GpuRenderBundle::install(scope);
   crate::canvas::GpuCanvasContext::install(scope);
   install_flags(scope);
   install_navigator(scope);
@@ -1079,7 +1079,7 @@ fn open_device(
   } else {
     limits.clone()
   };
-  let id = state::alloc_id();
+  let id = state::next_device_id();
   let lost = Arc::new(AtomicBool::new(false));
   let resolver = v8::PromiseResolver::new(scope).unwrap();
   let promise = resolver.get_promise(scope);
@@ -1315,7 +1315,7 @@ fn async_pipeline(
         let message = failure.message().to_string();
         reject_pipeline(scope, &message, failure.reason())
       }
-      None => js::promise(scope, value),
+      None => js::resolved_promise(scope, value),
     },
   }
 }
@@ -1516,7 +1516,7 @@ fn adapter_choice(
   let mut level = FeatureLevel::Core;
   if let Some(value) = js::try_get(scope, object, "featureLevel")? {
     let value = v8::Local::new(scope, value);
-    match js::try_string(scope, value)?.as_str() {
+    match js::string(scope, value)?.as_str() {
       "core" => {}
       "compatibility" => level = FeatureLevel::Compatibility,
       _ => return Err(OpError::type_("The feature level is invalid")),
@@ -1563,7 +1563,7 @@ fn queue_label_of(
     return Ok(None);
   };
   let label = v8::Local::new(scope, label);
-  Ok(Some(js::try_string(scope, label)?))
+  Ok(Some(js::string(scope, label)?))
 }
 
 fn dictionary<'a>(

@@ -110,7 +110,7 @@ fn resolve(host: &str, port: u16) -> Result<SocketAddr, String> {
 
 fn read_status(stream: &mut impl Read) -> Result<(), String> {
   let mut buf = Vec::new();
-  let mut tmp = [0; 1024];
+  let mut chunk = [0; 1024];
   loop {
     if let Some(status) = status_of(&buf) {
       return if (200..300).contains(&status) {
@@ -119,14 +119,14 @@ fn read_status(stream: &mut impl Read) -> Result<(), String> {
         Err(format!("HTTP {status}"))
       };
     }
-    match stream.read(&mut tmp) {
+    match stream.read(&mut chunk) {
       Ok(0) => {
         return status_of(&buf)
           .filter(|status| (200..300).contains(status))
           .map(|_| ())
           .ok_or_else(|| "the export connection closed".to_string());
       }
-      Ok(count) => buf.extend_from_slice(&tmp[..count]),
+      Ok(count) => buf.extend_from_slice(&chunk[..count]),
       Err(error) => {
         if let Some(status) = status_of(&buf)
           && (200..300).contains(&status)

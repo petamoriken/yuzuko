@@ -258,7 +258,7 @@ enum Tail {
   Hrtf(process::HrtfState),
 }
 
-struct ListenerRec {
+struct ListenerRecord {
   position: [u64; 3],
   forward: [u64; 3],
   up: [u64; 3],
@@ -303,7 +303,7 @@ struct AutomationEvent {
   kind: EventKind,
 }
 
-struct NodeRec {
+struct NodeRecord {
   context: u64,
   inputs: u32,
   outputs: u32,
@@ -321,7 +321,7 @@ struct NodeRec {
   pending_ended: bool,
 }
 
-pub struct ParamRec {
+pub struct ParamRecord {
   value: f64,
   default: f64,
   min: f64,
@@ -339,7 +339,7 @@ struct ChannelData {
   view: Option<v8::Global<v8::Float32Array>>,
 }
 
-struct BufferRec {
+struct BufferRecord {
   rate: f64,
   channels: Vec<ChannelData>,
 }
@@ -358,15 +358,15 @@ pub struct ParamTemplate {
   pub a_rate: bool,
 }
 
-struct ProcessorRec {
+struct ProcessorRecord {
   ctor: v8::Global<v8::Function>,
   params: Vec<ParamTemplate>,
   url: String,
 }
 
-struct WorkletRec {
+struct WorkletRecord {
   context: v8::Global<v8::Context>,
-  processors: HashMap<String, ProcessorRec>,
+  processors: HashMap<String, ProcessorRecord>,
   pending_port: Option<v8::Global<v8::Object>>,
   port: v8::Global<v8::Object>,
   /// URLs `addModule` has already evaluated. A second load resolves without
@@ -374,7 +374,7 @@ struct WorkletRec {
   loaded: HashSet<String>,
 }
 
-struct ContextRec {
+struct ContextRecord {
   sample_rate: f64,
   quantum: u32,
   realtime: bool,
@@ -391,7 +391,7 @@ struct ContextRec {
   rendering: Option<v8::Global<v8::PromiseResolver>>,
   render_called: bool,
   object: Option<v8::Global<v8::Object>>,
-  worklet: Option<WorkletRec>,
+  worklet: Option<WorkletRecord>,
   // Realtime `currentTime` stays 0 until a source starts or a worklet node
   // is created.
   clock_started: bool,
@@ -421,7 +421,7 @@ impl AudioSink {
   }
 }
 
-struct WaveRec {
+struct WaveRecord {
   context: u64,
   real: Vec<f32>,
   imag: Vec<f32>,
@@ -430,16 +430,16 @@ struct WaveRec {
 thread_local! {
   static NEXT: Cell<u64> = const { Cell::new(1) };
   static DRIVING: Cell<u64> = const { Cell::new(0) };
-  static CONTEXTS: RefCell<HashMap<u64, ContextRec>> =
+  static CONTEXTS: RefCell<HashMap<u64, ContextRecord>> =
     RefCell::new(HashMap::new());
-  static NODES: RefCell<HashMap<u64, NodeRec>> = RefCell::new(HashMap::new());
-  static PARAMS: RefCell<HashMap<u64, ParamRec>> = RefCell::new(HashMap::new());
-  static BUFFERS: RefCell<HashMap<u64, BufferRec>> =
+  static NODES: RefCell<HashMap<u64, NodeRecord>> = RefCell::new(HashMap::new());
+  static PARAMS: RefCell<HashMap<u64, ParamRecord>> = RefCell::new(HashMap::new());
+  static BUFFERS: RefCell<HashMap<u64, BufferRecord>> =
     RefCell::new(HashMap::new());
-  static WAVES: RefCell<HashMap<u64, WaveRec>> = RefCell::new(HashMap::new());
+  static WAVES: RefCell<HashMap<u64, WaveRecord>> = RefCell::new(HashMap::new());
   static TAILS: RefCell<HashMap<u64, Tail>> = RefCell::new(HashMap::new());
   static CURVES: RefCell<HashMap<u64, Vec<f32>>> = RefCell::new(HashMap::new());
-  static LISTENERS: RefCell<HashMap<u64, ListenerRec>> =
+  static LISTENERS: RefCell<HashMap<u64, ListenerRecord>> =
     RefCell::new(HashMap::new());
   static CONVOLVER_BUFFERS: RefCell<HashMap<u64, v8::Global<v8::Object>>> =
     RefCell::new(HashMap::new());
@@ -577,7 +577,7 @@ pub fn insert_node(id: u64, shell: NodeShell, kind: Kind) {
   NODES.with(|nodes| {
     nodes.borrow_mut().insert(
       id,
-      NodeRec {
+      NodeRecord {
         context: shell.context,
         inputs: shell.inputs,
         outputs: shell.outputs,
@@ -661,7 +661,7 @@ pub fn insert_param(
   PARAMS.with(|params| {
     params.borrow_mut().insert(
       id,
-      ParamRec {
+      ParamRecord {
         value,
         default,
         min,
@@ -991,7 +991,7 @@ fn param_context(id: u64) -> Result<u64, Fault> {
 
 fn with_param(
   id: u64,
-  body: impl FnOnce(&mut ParamRec) -> Result<(), Fault>,
+  body: impl FnOnce(&mut ParamRecord) -> Result<(), Fault>,
 ) -> Result<(), Fault> {
   PARAMS.with(|params| {
     let mut params = params.borrow_mut();
@@ -1276,7 +1276,7 @@ pub fn insert_buffer(id: u64, rate: f64, channels: Vec<Vec<f32>>) {
   BUFFERS.with(|buffers| {
     buffers.borrow_mut().insert(
       id,
-      BufferRec {
+      BufferRecord {
         rate,
         channels: channels
           .into_iter()
@@ -1489,7 +1489,7 @@ pub fn register_wave(id: u64, context: u64, real: Vec<f32>, imag: Vec<f32>) {
   WAVES.with(|waves| {
     waves.borrow_mut().insert(
       id,
-      WaveRec {
+      WaveRecord {
         context,
         real,
         imag,
@@ -1520,7 +1520,7 @@ pub fn register_context(
   CONTEXTS.with(|contexts| {
     contexts.borrow_mut().insert(
       id,
-      ContextRec {
+      ContextRecord {
         sample_rate,
         quantum,
         realtime,
@@ -2038,10 +2038,11 @@ pub fn source_start(
   {
     return Err(Fault::range("The duration is negative"));
   }
-  let ctx = context_of(id).ok_or_else(|| Fault::type_("Invalid AudioNode"))?;
+  let context_id =
+    context_of(id).ok_or_else(|| Fault::type_("Invalid AudioNode"))?;
   let (rate, frame, realtime, running) = CONTEXTS.with(|contexts| {
     let contexts = contexts.borrow();
-    let Some(context) = contexts.get(&ctx) else {
+    let Some(context) = contexts.get(&context_id) else {
       return Err(Fault::type_("Invalid AudioContext"));
     };
     Ok((
@@ -2134,12 +2135,12 @@ pub fn source_start(
   }
   if realtime {
     CONTEXTS.with(|contexts| {
-      if let Some(context) = contexts.borrow_mut().get_mut(&ctx) {
+      if let Some(context) = contexts.borrow_mut().get_mut(&context_id) {
         context.clock_started = true;
       }
     });
     if running {
-      kick(scope, ctx);
+      schedule_pump(scope, context_id);
     }
   }
   Ok(())
@@ -2161,10 +2162,11 @@ pub fn source_stop(id: u64, when: f64) -> Result<(), Fault> {
   if when.is_sign_negative() {
     return Err(Fault::range("The time is negative"));
   }
-  let ctx = context_of(id).ok_or_else(|| Fault::type_("Invalid AudioNode"))?;
-  let rate =
-    context_rate(ctx).ok_or_else(|| Fault::type_("Invalid AudioContext"))?;
-  let frame = context_frame(ctx);
+  let context_id =
+    context_of(id).ok_or_else(|| Fault::type_("Invalid AudioNode"))?;
+  let rate = context_rate(context_id)
+    .ok_or_else(|| Fault::type_("Invalid AudioContext"))?;
+  let frame = context_frame(context_id);
   NODES.with(|nodes| {
     let mut nodes = nodes.borrow_mut();
     let Some(node) = nodes.get_mut(&id) else {
@@ -2434,7 +2436,7 @@ pub fn resume_realtime(scope: &mut v8::PinScope, id: u64) -> Result<(), Fault> {
     playback::resume(id);
     Ok(true)
   })?;
-  kick(scope, id);
+  schedule_pump(scope, id);
   Ok(())
 }
 
@@ -2457,7 +2459,7 @@ pub fn close_context(scope: &mut v8::PinScope, id: u64) -> Result<(), Fault> {
 fn transition(
   scope: &mut v8::PinScope,
   id: u64,
-  apply: impl FnOnce(&mut ContextRec) -> Result<bool, Fault>,
+  apply: impl FnOnce(&mut ContextRecord) -> Result<bool, Fault>,
 ) -> Result<(), Fault> {
   let changed = CONTEXTS.with(|contexts| {
     let mut contexts = contexts.borrow_mut();
@@ -2781,7 +2783,7 @@ pub fn resume_after_reload(scope: &mut v8::PinScope) {
   }
 }
 
-fn kick(scope: &mut v8::PinScope, id: u64) {
+fn schedule_pump(scope: &mut v8::PinScope, id: u64) {
   let generation = CONTEXTS.with(|contexts| {
     let mut contexts = contexts.borrow_mut();
     let context = contexts.get_mut(&id)?;
@@ -2911,7 +2913,7 @@ fn pump_quantum(
   }
 }
 
-fn playback_matches(context: &ContextRec, generation: u64) -> bool {
+fn playback_matches(context: &ContextRecord, generation: u64) -> bool {
   context.generation == generation
     && context.clock_started
     && context.realtime
@@ -2926,14 +2928,14 @@ type RenderCache = HashMap<u64, Vec<Block>>;
 
 fn render_destination(
   scope: &mut v8::PinScope,
-  ctx: u64,
+  context_id: u64,
   origin: u64,
   quantum: usize,
 ) -> Vec<Vec<f32>> {
   let destination = CONTEXTS.with(|contexts| {
     contexts
       .borrow()
-      .get(&ctx)
+      .get(&context_id)
       .map(|context| context.destination)
   });
   let Some(destination) = destination else {
@@ -2957,7 +2959,7 @@ fn render_destination(
       .borrow()
       .iter()
       .filter_map(|(id, node)| {
-        if node.context == ctx && !cache.contains_key(id) {
+        if node.context == context_id && !cache.contains_key(id) {
           Some(*id)
         } else {
           None
@@ -3394,7 +3396,8 @@ fn mix_inputs(
   let computed = computed_channels(mode, count, &blocks);
   let mut mixed = vec![vec![0.0; quantum]; computed];
   for block in blocks {
-    let fitted = fit(&block, computed, interpretation, quantum);
+    let fitted =
+      mix_to_channel_count(&block, computed, interpretation, quantum);
     for (dest, source) in mixed.iter_mut().zip(fitted) {
       for (sample, value) in dest.iter_mut().zip(source) {
         *sample += value;
@@ -3422,7 +3425,7 @@ fn computed_channels(
   }
 }
 
-fn fit(
+fn mix_to_channel_count(
   input: &[Vec<f32>],
   count: usize,
   interpretation: Interpretation,
@@ -3868,7 +3871,7 @@ pub fn ensure_worklet(scope: &mut v8::PinScope, id: u64) -> Result<(), Fault> {
   }
   CONTEXTS.with(|contexts| {
     if let Some(record) = contexts.borrow_mut().get_mut(&id) {
-      record.worklet = Some(WorkletRec {
+      record.worklet = Some(WorkletRecord {
         context: v8::Global::new(scope, context),
         processors: HashMap::new(),
         pending_port: None,
@@ -4005,7 +4008,7 @@ fn register_from_js(
   scope: &mut v8::PinScope,
   args: &v8::FunctionCallbackArguments,
 ) -> Result<(), Fault> {
-  let ctx = args.data().number_value(scope).unwrap_or(0.0) as u64;
+  let context_id = args.data().number_value(scope).unwrap_or(0.0) as u64;
   if args.length() < 2 {
     return Err(Fault::type_(
       "registerProcessor requires a name and a constructor",
@@ -4026,7 +4029,7 @@ fn register_from_js(
   let templates = parse_descriptors(scope, args.get(2))?;
   let url = MODULE_URL.with(|slot| slot.borrow().clone());
   let duplicate = CONTEXTS.with(|contexts| {
-    contexts.borrow().get(&ctx).is_some_and(|context| {
+    contexts.borrow().get(&context_id).is_some_and(|context| {
       context
         .worklet
         .as_ref()
@@ -4041,13 +4044,13 @@ fn register_from_js(
   }
   CONTEXTS.with(|contexts| {
     let mut contexts = contexts.borrow_mut();
-    let Some(context) = contexts.get_mut(&ctx) else {
+    let Some(context) = contexts.get_mut(&context_id) else {
       return;
     };
     if let Some(worklet) = context.worklet.as_mut() {
       worklet.processors.insert(
         name,
-        ProcessorRec {
+        ProcessorRecord {
           ctor: v8::Global::new(scope, ctor),
           params: templates,
           url,
@@ -4182,11 +4185,11 @@ fn host_take_port(
   args: v8::FunctionCallbackArguments,
   mut ret: v8::ReturnValue,
 ) {
-  let ctx = args.data().number_value(scope).unwrap_or(0.0) as u64;
+  let context_id = args.data().number_value(scope).unwrap_or(0.0) as u64;
   let port = CONTEXTS.with(|contexts| {
     let mut contexts = contexts.borrow_mut();
     contexts
-      .get_mut(&ctx)
+      .get_mut(&context_id)
       .and_then(|context| context.worklet.as_mut())
       .and_then(|worklet| worklet.pending_port.take())
   });
@@ -4358,11 +4361,11 @@ pub enum ConstructError {
   Thrown(v8::Global<v8::Value>),
 }
 
-pub fn processor_script(ctx: u64, name: &str) -> String {
+pub fn processor_script(context_id: u64, name: &str) -> String {
   CONTEXTS.with(|contexts| {
     contexts
       .borrow()
-      .get(&ctx)
+      .get(&context_id)
       .and_then(|context| context.worklet.as_ref())
       .and_then(|worklet| worklet.processors.get(name))
       .map(|processor| processor.url.clone())
@@ -4372,7 +4375,7 @@ pub fn processor_script(ctx: u64, name: &str) -> String {
 
 pub fn construct_processor(
   scope: &mut v8::PinScope,
-  ctx: u64,
+  context_id: u64,
   name: &str,
   port: v8::Global<v8::Object>,
   config: ProcessorConfig,
@@ -4380,7 +4383,7 @@ pub fn construct_processor(
   let (context, ctor, script) = CONTEXTS
     .with(|contexts| {
       let contexts = contexts.borrow();
-      let record = contexts.get(&ctx)?;
+      let record = contexts.get(&context_id)?;
       let worklet = record.worklet.as_ref()?;
       let processor = worklet.processors.get(name)?;
       Some((
@@ -4416,7 +4419,7 @@ pub fn construct_processor(
     Supplied::Value(value) => Some(value),
     Supplied::Failed(fault) => return Ok(Constructed::Failed(fault)),
   };
-  publish_worklet_time(scope, ctx);
+  publish_worklet_time(scope, context_id);
   let context = v8::Local::new(scope, context);
   let scope = &mut v8::ContextScope::new(scope, context);
   let options = processor_options_object(
@@ -4427,18 +4430,18 @@ pub fn construct_processor(
     parameter_data.as_ref(),
     processor_options.as_ref(),
   );
-  set_pending_port(ctx, port);
+  set_pending_port(context_id, port);
   v8::tc_scope!(let scope, scope);
   let ctor = v8::Local::new(scope, ctor);
   match ctor.new_instance(scope, &[options.into()]) {
     Some(instance) => {
       // A constructor that returns another object can leave the port
       // untaken. Drop it so the next node does not receive it.
-      clear_pending_port(ctx);
+      clear_pending_port(context_id);
       Ok(Constructed::Ready(v8::Global::new(scope, instance)))
     }
     None => {
-      clear_pending_port(ctx);
+      clear_pending_port(context_id);
       Ok(Constructed::Failed(fault_from_trycatch(scope, &script)))
     }
   }
@@ -4512,7 +4515,7 @@ pub fn arm_worklet_clock(scope: &mut v8::PinScope, id: u64) {
     true
   });
   if realtime {
-    kick(scope, id);
+    schedule_pump(scope, id);
   }
 }
 
@@ -4549,9 +4552,9 @@ fn render_worklet(
   stack: &mut Vec<u64>,
   ended: &mut Vec<u64>,
 ) -> Vec<Block> {
-  let ctx = context_of(id).unwrap_or(0);
+  let context_id = context_of(id).unwrap_or(0);
   let context = CONTEXTS.with(|contexts| {
-    contexts.borrow().get(&ctx).and_then(|context| {
+    contexts.borrow().get(&context_id).and_then(|context| {
       context
         .worklet
         .as_ref()
@@ -4597,7 +4600,7 @@ fn render_worklet(
       scope, param.id, origin, quantum, cache, stack, ended,
     ));
   }
-  publish_worklet_time(scope, ctx);
+  publish_worklet_time(scope, context_id);
   let rendered = {
     let context = v8::Local::new(scope, context);
     let scope = &mut v8::ContextScope::new(scope, context);
@@ -5034,9 +5037,9 @@ fn set_number_prop(
   let _ = object.create_data_property(scope, key.into(), number.into());
 }
 
-fn set_pending_port(ctx: u64, port: v8::Global<v8::Object>) {
+fn set_pending_port(context_id: u64, port: v8::Global<v8::Object>) {
   CONTEXTS.with(|contexts| {
-    if let Some(record) = contexts.borrow_mut().get_mut(&ctx)
+    if let Some(record) = contexts.borrow_mut().get_mut(&context_id)
       && let Some(worklet) = record.worklet.as_mut()
     {
       worklet.pending_port = Some(port);
@@ -5044,9 +5047,9 @@ fn set_pending_port(ctx: u64, port: v8::Global<v8::Object>) {
   });
 }
 
-fn clear_pending_port(ctx: u64) {
+fn clear_pending_port(context_id: u64) {
   CONTEXTS.with(|contexts| {
-    if let Some(record) = contexts.borrow_mut().get_mut(&ctx)
+    if let Some(record) = contexts.borrow_mut().get_mut(&context_id)
       && let Some(worklet) = record.worklet.as_mut()
     {
       worklet.pending_port = None;
@@ -5701,7 +5704,7 @@ pub fn store_listener(
   LISTENERS.with(|listeners| {
     listeners.borrow_mut().insert(
       context,
-      ListenerRec {
+      ListenerRecord {
         position,
         forward,
         up,

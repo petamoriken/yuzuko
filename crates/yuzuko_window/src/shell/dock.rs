@@ -252,7 +252,7 @@ fn apply_bounce(
   }
   #[cfg(not(target_os = "macos"))]
   {
-    if crate::os::request_attention(critical) {
+    if crate::native::request_attention(critical) {
       Ok(())
     } else {
       Err(unsupported(
@@ -267,7 +267,7 @@ fn install_hooks() -> Result<(), OpError> {
   use objc2::runtime::{AnyClass, AnyObject, Imp};
   use objc2::{MainThreadMarker, sel};
   use objc2_app_kit::NSApplication;
-  crate::os::ensure_running().map_err(unsupported)?;
+  crate::native::ensure_running().map_err(unsupported)?;
   if HOOKS.swap(true, Ordering::SeqCst) {
     return Ok(());
   }

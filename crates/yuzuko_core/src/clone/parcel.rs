@@ -121,13 +121,13 @@ impl Drop for PipeFrame {
   }
 }
 
-struct CrossHost {
+struct CrossWrite {
   shared: Rc<RefCell<Vec<SharedStore>>>,
   /// Wire bytes kept until `serialize_parcel` moves them onto the parcel.
   wasm: Rc<RefCell<Vec<Vec<u8>>>>,
 }
 
-impl v8::ValueSerializerImpl for CrossHost {
+impl v8::ValueSerializerImpl for CrossWrite {
   fn throw_data_clone_error<'s>(
     &self,
     scope: &mut v8::PinScope<'s, '_>,
@@ -270,7 +270,7 @@ pub fn serialize_parcel(
     v8::tc_scope!(let tc, scope);
     let serializer = v8::ValueSerializer::new(
       tc,
-      Box::new(CrossHost {
+      Box::new(CrossWrite {
         shared: Rc::clone(&shared),
         wasm: Rc::clone(&wasm),
       }),
@@ -294,7 +294,7 @@ pub fn serialize_parcel(
     if serializer.write_value(context, value).is_none() {
       return Err(tc.exception().map(|thrown| v8::Global::new(tc, thrown)));
     }
-    if !crate::realm::transfers_still_attached(tc, buffers) {
+    if !crate::globals::transfers_still_attached(tc, buffers) {
       return Err(tc.exception().map(|thrown| v8::Global::new(tc, thrown)));
     }
     let bytes = serializer.release();

@@ -27,7 +27,7 @@ pub struct PresentStyle {
   pub rendering: ImageRendering,
 }
 
-pub fn parse(value: &str) -> Option<ObjectFit> {
+pub fn parse_fit(value: &str) -> Option<ObjectFit> {
   let value = value.trim();
   if value.eq_ignore_ascii_case("none") {
     Some(ObjectFit::None)
@@ -44,7 +44,7 @@ pub fn parse(value: &str) -> Option<ObjectFit> {
   }
 }
 
-pub fn name(fit: ObjectFit) -> &'static str {
+pub fn fit_name(fit: ObjectFit) -> &'static str {
   match fit {
     ObjectFit::None => "none",
     ObjectFit::Contain => "contain",

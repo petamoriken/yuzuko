@@ -8,7 +8,7 @@ use crate::error::DecodeError;
 
 pub enum Picture {
   Raster(Raster),
-  Av1(yuzuko_image::av1::Av1Picture),
+  Rav1d(yuzuko_image::rav1d::Av1Picture),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,7 +52,7 @@ enum VideoInner {
   Hardware(crate::platform::Session),
   /// Annex B, waiting for an access unit that contains SPS and PPS.
   Deferred,
-  Av1(yuzuko_image::av1::Av1Session),
+  Rav1d(yuzuko_image::rav1d::Rav1dSession),
   #[cfg(not(any(
     target_os = "macos",
     target_os = "windows",
@@ -82,11 +82,11 @@ impl VideoBackend {
         height,
       });
     }
-    if !hardware_avc() {
+    if !supports_hardware_avc() {
       return Err(DecodeError::Unsupported);
     }
     Ok(Self {
-      inner: hardware_session(&config.description, width, height)?,
+      inner: hardware_avc_session(&config.description, width, height)?,
       annex_b: false,
       width,
       height,
@@ -103,7 +103,7 @@ impl VideoBackend {
       && matches!(self.inner, VideoInner::Deferred)
     {
       let avcc = unit.avcc.as_deref().ok_or(DecodeError::Rejected)?;
-      self.inner = hardware_session(avcc, self.width, self.height)?;
+      self.inner = hardware_avc_session(avcc, self.width, self.height)?;
     }
     let sample = match &converted {
       Some(unit) => unit.sample.as_slice(),
@@ -118,9 +118,9 @@ impl VideoBackend {
       VideoInner::Hardware(session) => session
         .decode(sample)
         .map(|frames| frames.into_iter().map(Picture::Raster).collect()),
-      VideoInner::Av1(session) => session
+      VideoInner::Rav1d(session) => session
         .send(sample)
-        .map(|frames| frames.into_iter().map(Picture::Av1).collect())
+        .map(|frames| frames.into_iter().map(Picture::Rav1d).collect())
         .map_err(map_av1),
       VideoInner::Deferred => Err(DecodeError::Rejected),
       #[cfg(not(any(
@@ -142,9 +142,9 @@ impl VideoBackend {
       VideoInner::Hardware(session) => session
         .flush()
         .map(|frames| frames.into_iter().map(Picture::Raster).collect()),
-      VideoInner::Av1(session) => session
+      VideoInner::Rav1d(session) => session
         .flush()
-        .map(|frames| frames.into_iter().map(Picture::Av1).collect())
+        .map(|frames| frames.into_iter().map(Picture::Rav1d).collect())
         .map_err(map_av1),
       VideoInner::Deferred => Ok(Vec::new()),
       #[cfg(not(any(
@@ -173,14 +173,15 @@ fn open_av1(config: VideoConfig) -> Result<VideoBackend, DecodeError> {
       height: config.height,
     });
   }
-  let mut session = yuzuko_image::av1::Av1Session::open().map_err(map_av1)?;
+  let mut session =
+    yuzuko_image::rav1d::Rav1dSession::open().map_err(map_av1)?;
   if let Some(obus) = crate::video::av1::config_obus(&config.description)
     && !obus.is_empty()
   {
     session.send(obus).map_err(map_av1)?;
   }
   Ok(VideoBackend {
-    inner: VideoInner::Av1(session),
+    inner: VideoInner::Rav1d(session),
     annex_b: false,
     width: config.width,
     height: config.height,
@@ -216,21 +217,21 @@ fn hardware_av1(_config: &VideoConfig) -> Option<VideoInner> {
   None
 }
 
-fn map_av1(error: yuzuko_image::av1::Av1Error) -> DecodeError {
+fn map_av1(error: yuzuko_image::rav1d::Av1Error) -> DecodeError {
   match error {
-    yuzuko_image::av1::Av1Error::Unsupported
-    | yuzuko_image::av1::Av1Error::TooLarge => DecodeError::Unsupported,
-    yuzuko_image::av1::Av1Error::Corrupt => DecodeError::Rejected,
+    yuzuko_image::rav1d::Av1Error::Unsupported
+    | yuzuko_image::rav1d::Av1Error::TooLarge => DecodeError::Unsupported,
+    yuzuko_image::rav1d::Av1Error::Corrupt => DecodeError::Rejected,
   }
 }
 
 #[cfg(target_os = "macos")]
-fn hardware_avc() -> bool {
+fn supports_hardware_avc() -> bool {
   crate::platform::supports_avc()
 }
 
 #[cfg(target_os = "macos")]
-fn hardware_session(
+fn hardware_avc_session(
   description: &[u8],
   width: u32,
   height: u32,
@@ -242,12 +243,12 @@ fn hardware_session(
 }
 
 #[cfg(target_os = "windows")]
-fn hardware_avc() -> bool {
+fn supports_hardware_avc() -> bool {
   crate::platform::supports_avc()
 }
 
 #[cfg(target_os = "windows")]
-fn hardware_session(
+fn hardware_avc_session(
   description: &[u8],
   width: u32,
   height: u32,
@@ -260,12 +261,12 @@ fn hardware_session(
 }
 
 #[cfg(target_os = "linux")]
-fn hardware_avc() -> bool {
+fn supports_hardware_avc() -> bool {
   crate::platform::supports_avc()
 }
 
 #[cfg(target_os = "linux")]
-fn hardware_session(
+fn hardware_avc_session(
   description: &[u8],
   width: u32,
   height: u32,
@@ -282,7 +283,7 @@ fn hardware_session(
   target_os = "windows",
   target_os = "linux"
 )))]
-fn hardware_avc() -> bool {
+fn supports_hardware_avc() -> bool {
   false
 }
 
@@ -291,7 +292,7 @@ fn hardware_avc() -> bool {
   target_os = "windows",
   target_os = "linux"
 )))]
-fn hardware_session(
+fn hardware_avc_session(
   _description: &[u8],
   _width: u32,
   _height: u32,
@@ -359,7 +360,7 @@ mod tests {
   fn displayed(picture: &Picture) -> &Raster {
     match picture {
       Picture::Raster(raster) => raster,
-      Picture::Av1(picture) => &picture.display,
+      Picture::Rav1d(picture) => &picture.display,
     }
   }
 
@@ -374,7 +375,7 @@ mod tests {
     if hardware {
       assert!(matches!(backend.inner, VideoInner::Hardware(_)));
     } else {
-      assert!(matches!(backend.inner, VideoInner::Av1(_)));
+      assert!(matches!(backend.inner, VideoInner::Rav1d(_)));
     }
   }
 
@@ -382,7 +383,7 @@ mod tests {
   fn av1_uses_hardware_when_the_session_opens() {
     let (mut software, samples, _) =
       open_track("red-av1-256.mp4", Acceleration::PreferSoftware);
-    assert!(matches!(software.inner, VideoInner::Av1(_)));
+    assert!(matches!(software.inner, VideoInner::Rav1d(_)));
     assert_red(&mut software, &samples);
 
     let (mut hardware, samples, opened) =
@@ -417,14 +418,14 @@ mod tests {
     ] {
       let (mut backend, samples, _) =
         open_track(file, Acceleration::PreferSoftware);
-      assert!(matches!(backend.inner, VideoInner::Av1(_)));
+      assert!(matches!(backend.inner, VideoInner::Rav1d(_)));
       let mut frames = Vec::new();
       for sample in &samples {
         frames.extend(backend.decode(&sample.data).expect(file));
       }
       frames.extend(backend.flush().expect(file));
       let picture = frames.first().unwrap_or_else(|| panic!("{file} frame"));
-      let Picture::Av1(picture) = picture else {
+      let Picture::Rav1d(picture) = picture else {
         panic!("{file} used hardware");
       };
       assert_eq!(picture.format.name(), format, "{file}");

@@ -1,11 +1,11 @@
 //! OpenTelemetry traces, metrics, and logs for the runtime.
 
 mod api;
+mod attr;
 mod config;
 mod export;
 mod id;
 mod install;
-mod model;
 mod pipeline;
 mod propagators;
 mod v8js;
@@ -18,7 +18,7 @@ pub fn register() {
   static ONCE: Once = Once::new();
   ONCE.call_once(|| {
     yuzuko_core::add_extension(&install::install);
-    yuzuko_core::on_realm_drop(install::drop_flusher);
+    yuzuko_core::on_realm_drop(install::drop_realm_state);
     yuzuko_core::telemetry::set_flush(&install::flush_realm);
   });
 }

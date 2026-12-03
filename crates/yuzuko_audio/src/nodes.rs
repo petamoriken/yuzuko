@@ -28,7 +28,7 @@ fn nominal_range() -> (f64, f64) {
   (-(f32::MAX as f64), f32::MAX as f64)
 }
 
-fn dictionary<'s>(
+fn option_member<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   options: v8::Local<'_, v8::Value>,
   name: &str,
@@ -49,7 +49,7 @@ fn member_u32(
   options: v8::Local<v8::Value>,
   name: &str,
 ) -> Result<Option<u32>, OpError> {
-  let Some(raw) = dictionary(scope, options, name)? else {
+  let Some(raw) = option_member(scope, options, name)? else {
     return Ok(None);
   };
   Ok(Some(as_u32(scope, raw)?))
@@ -62,7 +62,7 @@ fn member_choice(
   invalid: &str,
   parse: fn(&str) -> Option<&'static str>,
 ) -> Result<Option<&'static str>, OpError> {
-  let Some(raw) = dictionary(scope, options, name)? else {
+  let Some(raw) = option_member(scope, options, name)? else {
     return Ok(None);
   };
   parse(util::rust_string(scope, raw)?.as_str())
@@ -134,7 +134,7 @@ fn enforce_locked(
   Ok(())
 }
 
-fn stereo_shell(
+fn stereo_options(
   scope: &mut v8::PinScope,
   options: v8::Local<v8::Value>,
 ) -> Result<NodeOpts, OpError> {
@@ -498,7 +498,7 @@ pub(crate) fn build_biquad(
   options: v8::Local<v8::Value>,
 ) -> Result<BiquadFilterNode, OpError> {
   let opts = node_options(scope, options, 2, "max", "speakers")?;
-  let kind = match dictionary(scope, options, "type")? {
+  let kind = match option_member(scope, options, "type")? {
     Some(value) => biquad_kind(&util::rust_string(scope, value)?)?,
     None => BiquadKind::Lowpass,
   };
@@ -674,10 +674,10 @@ fn iir_from_options(
   if !options.is_object() || options.is_null() {
     return Err(OpError::type_("IIRFilter options are not an object"));
   }
-  let Some(feedforward) = dictionary(scope, options, "feedforward")? else {
+  let Some(feedforward) = option_member(scope, options, "feedforward")? else {
     return Err(OpError::type_("The coefficient list is required"));
   };
-  let Some(feedback) = dictionary(scope, options, "feedback")? else {
+  let Some(feedback) = option_member(scope, options, "feedback")? else {
     return Err(OpError::type_("The coefficient list is required"));
   };
   let feedforward = coefficient_list(scope, feedforward)?;
@@ -774,7 +774,7 @@ fn optional_curve(
   scope: &mut v8::PinScope,
   options: v8::Local<v8::Value>,
 ) -> Result<Option<Vec<f32>>, OpError> {
-  let Some(raw) = dictionary(scope, options, "curve")? else {
+  let Some(raw) = option_member(scope, options, "curve")? else {
     return Ok(None);
   };
   if raw.is_null() {
@@ -811,7 +811,7 @@ pub(crate) fn build_wave_shaper(
   options: v8::Local<v8::Value>,
 ) -> Result<WaveShaperNode, OpError> {
   let opts = node_options(scope, options, 2, "max", "speakers")?;
-  let oversample = match dictionary(scope, options, "oversample")? {
+  let oversample = match option_member(scope, options, "oversample")? {
     Some(value) => oversample_factor(&util::rust_string(scope, value)?)?,
     None => 1,
   };
@@ -907,7 +907,7 @@ pub(crate) fn build_stereo_panner(
   context: u64,
   options: v8::Local<v8::Value>,
 ) -> Result<StereoPannerNode, OpError> {
-  let opts = stereo_shell(scope, options)?;
+  let opts = stereo_options(scope, options)?;
   let pan = option_number(scope, options, "pan")?.unwrap_or(0.0);
   let pan = make_param(scope, context, pan, 0.0, -1.0, 1.0, true);
   let id = engine::alloc();
@@ -950,7 +950,7 @@ impl StereoPannerNode {
   }
 }
 
-fn check_panning(model: &str) -> Result<PanningModel, OpError> {
+fn parse_panning_model(model: &str) -> Result<PanningModel, OpError> {
   match model {
     "equalpower" => Ok(PanningModel::EqualPower),
     "HRTF" => Ok(PanningModel::Hrtf),
@@ -996,11 +996,11 @@ pub(crate) fn build_panner(
   context: u64,
   options: v8::Local<v8::Value>,
 ) -> Result<PannerNode, OpError> {
-  let model = match dictionary(scope, options, "panningModel")? {
-    Some(value) => check_panning(&util::rust_string(scope, value)?)?,
+  let model = match option_member(scope, options, "panningModel")? {
+    Some(value) => parse_panning_model(&util::rust_string(scope, value)?)?,
     None => PanningModel::EqualPower,
   };
-  let distance = match dictionary(scope, options, "distanceModel")? {
+  let distance = match option_member(scope, options, "distanceModel")? {
     Some(value) => distance_model(&util::rust_string(scope, value)?)?,
     None => DistanceModel::Inverse,
   };
@@ -1028,7 +1028,7 @@ pub(crate) fn build_panner(
       "The cone outer gain is out of range",
     ));
   }
-  let opts = stereo_shell(scope, options)?;
+  let opts = stereo_options(scope, options)?;
   let position_x = option_number(scope, options, "positionX")?.unwrap_or(0.0);
   let position_y = option_number(scope, options, "positionY")?.unwrap_or(0.0);
   let position_z = option_number(scope, options, "positionZ")?.unwrap_or(0.0);
@@ -1217,7 +1217,7 @@ fn convolver_buffer(
   scope: &mut v8::PinScope,
   options: v8::Local<v8::Value>,
 ) -> Result<Option<(u64, v8::Global<v8::Object>)>, OpError> {
-  let Some(raw) = dictionary(scope, options, "buffer")? else {
+  let Some(raw) = option_member(scope, options, "buffer")? else {
     return Ok(None);
   };
   if raw.is_null() {
@@ -1264,7 +1264,7 @@ pub(crate) fn build_convolver(
   context: u64,
   options: v8::Local<v8::Value>,
 ) -> Result<ConvolverNode, OpError> {
-  let opts = stereo_shell(scope, options)?;
+  let opts = stereo_options(scope, options)?;
   let normalize = !option_bool(scope, options, "disableNormalization")?;
   let buffer = convolver_buffer(scope, options)?;
   if let Some((buffer, _)) = &buffer {
@@ -1356,7 +1356,7 @@ fn makeup_option(
   scope: &mut v8::PinScope,
   options: v8::Local<v8::Value>,
 ) -> Result<Makeup, OpError> {
-  let Some(raw) = dictionary(scope, options, "makeupGain")? else {
+  let Some(raw) = option_member(scope, options, "makeupGain")? else {
     return Ok(Makeup::Automatic);
   };
   if raw.is_string() {
@@ -1371,7 +1371,7 @@ fn makeup_option(
   Err(OpError::type_("The makeup gain is invalid"))
 }
 
-fn ranged(
+fn clamped_option(
   scope: &mut v8::PinScope,
   options: v8::Local<v8::Value>,
   name: &str,
@@ -1386,7 +1386,7 @@ fn ranged(
   )
 }
 
-fn k_param(
+fn k_rate_param(
   scope: &mut v8::PinScope,
   context: u64,
   value: f64,
@@ -1420,17 +1420,18 @@ unsafe impl v8::cppgc::GarbageCollected for DynamicsCompressorNode {
   }
 }
 
-pub(crate) fn build_dynamics(
+pub(crate) fn build_dynamics_compressor(
   scope: &mut v8::PinScope,
   context: u64,
   options: v8::Local<v8::Value>,
 ) -> Result<DynamicsCompressorNode, OpError> {
-  let opts = stereo_shell(scope, options)?;
-  let threshold = ranged(scope, options, "threshold", -24.0, -100.0, 0.0)?;
-  let knee = ranged(scope, options, "knee", 30.0, 0.0, 40.0)?;
-  let ratio = ranged(scope, options, "ratio", 12.0, 1.0, 20.0)?;
-  let attack = ranged(scope, options, "attack", 0.003, 0.0, 1.0)?;
-  let release = ranged(scope, options, "release", 0.25, 0.0, 1.0)?;
+  let opts = stereo_options(scope, options)?;
+  let threshold =
+    clamped_option(scope, options, "threshold", -24.0, -100.0, 0.0)?;
+  let knee = clamped_option(scope, options, "knee", 30.0, 0.0, 40.0)?;
+  let ratio = clamped_option(scope, options, "ratio", 12.0, 1.0, 20.0)?;
+  let attack = clamped_option(scope, options, "attack", 0.003, 0.0, 1.0)?;
+  let release = clamped_option(scope, options, "release", 0.25, 0.0, 1.0)?;
   let makeup = makeup_option(scope, options)?;
   let makeup_max = process::makeup_max_db();
   let makeup_min = 20.0 * (f32::MIN_POSITIVE as f64).log10();
@@ -1440,13 +1441,13 @@ pub(crate) fn build_dynamics(
     }
     Makeup::Explicit(value) => (value, false),
   };
-  let threshold = k_param(scope, context, threshold, -24.0, -100.0, 0.0);
-  let knee = k_param(scope, context, knee, 30.0, 0.0, 40.0);
-  let ratio = k_param(scope, context, ratio, 12.0, 1.0, 20.0);
-  let attack = k_param(scope, context, attack, 0.003, 0.0, 1.0);
-  let release = k_param(scope, context, release, 0.25, 0.0, 1.0);
+  let threshold = k_rate_param(scope, context, threshold, -24.0, -100.0, 0.0);
+  let knee = k_rate_param(scope, context, knee, 30.0, 0.0, 40.0);
+  let ratio = k_rate_param(scope, context, ratio, 12.0, 1.0, 20.0);
+  let attack = k_rate_param(scope, context, attack, 0.003, 0.0, 1.0);
+  let release = k_rate_param(scope, context, release, 0.25, 0.0, 1.0);
   let makeup =
-    k_param(scope, context, makeup_value, 0.0, makeup_min, makeup_max);
+    k_rate_param(scope, context, makeup_value, 0.0, makeup_min, makeup_max);
   if automatic {
     engine::lock_param(makeup);
   }
@@ -1489,7 +1490,7 @@ impl DynamicsCompressorNode {
     } else {
       v8::undefined(scope).into()
     };
-    build_dynamics(scope, context, options)
+    build_dynamics_compressor(scope, context, options)
   }
 
   #[construct_hook]

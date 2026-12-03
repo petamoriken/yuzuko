@@ -128,7 +128,7 @@ pub(crate) fn clear() {
         .is_none_or(|live| !std::sync::Arc::ptr_eq(&live, &slot))
     });
   }
-  if !crate::host::on_dedicated_worker() {
+  if !crate::host::try_is_dedicated_worker() {
     let mut host = lock(&HOST);
     host.languages = None;
     host.online = None;

@@ -474,7 +474,7 @@ fn read_frame_body(
   }
   let mut planes = Vec::with_capacity(plane_count as usize);
   for _ in 0..plane_count {
-    planes.push(read_capped(helper, MAX_PLANE_BYTES)?);
+    planes.push(read_limited(helper, MAX_PLANE_BYTES)?);
   }
   let raster = yuzuko_image::read_raster(helper)?;
   Some((
@@ -549,24 +549,6 @@ fn range_value(code: u32) -> Option<Option<bool>> {
     2 => Some(Some(true)),
     _ => None,
   }
-}
-
-fn read_capped(
-  helper: &dyn v8::ValueDeserializerHelper,
-  max: usize,
-) -> Option<Vec<u8>> {
-  let mut len = 0u64;
-  if !helper.read_uint64(&mut len) {
-    return None;
-  }
-  let len = usize::try_from(len).ok()?;
-  if len > max {
-    return None;
-  }
-  if len == 0 {
-    return Some(Vec::new());
-  }
-  Some(helper.read_raw_bytes(len)?.to_vec())
 }
 
 fn probe_frame(

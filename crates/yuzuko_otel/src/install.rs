@@ -18,7 +18,7 @@ pub fn flush_realm(scope: &mut v8::PinScope) {
   crate::v8js::sample(scope);
 }
 
-pub fn drop_flusher() {
+pub fn drop_realm_state() {
   crate::api::drop_state();
 }
 

@@ -1,4 +1,5 @@
-//! Trace ids, the W3C `traceparent` header, and samplers.
+//! Trace and span ids, the W3C `traceparent` header, samplers, and the
+//! timestamps the exporters write.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -70,7 +71,7 @@ pub fn format_traceparent(
   )
 }
 
-pub fn decide(
+pub fn should_sample(
   sampler: Sampler,
   ratio: f64,
   trace_id: &[u8; 16],

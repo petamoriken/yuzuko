@@ -14,13 +14,13 @@ fn demux_mp4(
   args: v8::FunctionCallbackArguments,
   mut ret: v8::ReturnValue,
 ) {
-  match movie_value(scope, args.get(0)) {
+  match demux_bytes(scope, args.get(0)) {
     Ok(value) => ret.set(value.into()),
     Err(error) => OpException::throw(error, scope),
   }
 }
 
-fn movie_value<'s>(
+fn demux_bytes<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   value: v8::Local<'_, v8::Value>,
 ) -> Result<v8::Local<'s, v8::Object>, OpError> {
@@ -37,12 +37,12 @@ fn movie_value<'s>(
     })?;
   let movie =
     parsed.map_err(|error| OpError::dom("EncodingError", error.message()))?;
-  to_movie(scope, movie).map_err(|_| {
+  movie_object(scope, movie).map_err(|_| {
     OpError::dom("EncodingError", "The MP4 samples could not be returned")
   })
 }
 
-fn to_movie<'s>(
+fn movie_object<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   movie: crate::mp4::Movie,
 ) -> Result<v8::Local<'s, v8::Object>, ()> {
@@ -75,7 +75,7 @@ fn to_movie<'s>(
 fn array_of<'s, T>(
   scope: &mut v8::PinScope<'s, '_>,
   items: Vec<T>,
-  mut one: impl FnMut(
+  mut make_item: impl FnMut(
     &mut v8::PinScope<'s, '_>,
     T,
   ) -> Result<v8::Local<'s, v8::Object>, ()>,
@@ -83,7 +83,7 @@ fn array_of<'s, T>(
   let length = i32::try_from(items.len()).map_err(|_| ())?;
   let array = v8::Array::new(scope, length);
   for (index, item) in items.into_iter().enumerate() {
-    let value = one(scope, item)?;
+    let value = make_item(scope, item)?;
     let index = u32::try_from(index).map_err(|_| ())?;
     if yuzuko_core::define_element(scope, array.into(), index, value.into())
       != Some(true)

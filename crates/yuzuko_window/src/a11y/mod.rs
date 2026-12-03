@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use yuzuko_core::op::{Js, OpError, OpException, host_ref};
 
-use crate::os;
+use crate::native;
 use crate::surface::inbox;
 
 pub(crate) use forest::ActionKind;
@@ -138,7 +138,7 @@ pub(crate) fn drain(scope: &mut v8::PinScope) -> bool {
     }
   }
   for window in windows {
-    os::publish_accessible(window);
+    native::publish_accessible(window);
   }
   true
 }
@@ -176,13 +176,13 @@ pub(super) fn sync_and_publish(scope: &mut v8::PinScope, ids: &[u64]) {
     }
   }
   for window in windows {
-    os::publish_accessible(window);
+    native::publish_accessible(window);
   }
 }
 
 pub(super) fn republish(window: Option<u64>) {
   if let Some(window) = window {
-    os::publish_accessible(window);
+    native::publish_accessible(window);
   }
 }
 
@@ -341,7 +341,7 @@ fn attach_root(
     host.get().store_accessible_root(scope, wrapped);
   }
   sync(scope, &[node_id]);
-  os::publish_accessible(id);
+  native::publish_accessible(id);
   ret.set(wrapped.into());
   Ok(())
 }

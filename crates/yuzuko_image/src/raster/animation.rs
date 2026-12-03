@@ -12,7 +12,7 @@ use super::{DecodeError, Decoded, Kind};
 pub struct ImageFrame {
   pub raster: Raster,
   /// AVIF color planes. The display image is `raster`.
-  pub yuv: Option<crate::av1::Av1Picture>,
+  pub yuv: Option<crate::rav1d::Av1Picture>,
   pub orientation: u8,
   /// Display time in microseconds. Absent for a still image.
   pub duration_us: Option<f64>,

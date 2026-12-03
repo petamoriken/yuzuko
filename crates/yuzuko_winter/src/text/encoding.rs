@@ -8,7 +8,7 @@ use yuzuko_core::op::OpError;
 use yuzuko_core::op::Wtf16;
 use yuzuko_macros::op;
 
-use crate::bytes;
+use crate::js_buffers;
 
 pub fn install(scope: &mut v8::PinScope) {
   TextEncoder::install(scope);
@@ -180,7 +180,9 @@ impl TextDecoder {
     // getter can detach the input, and a detached buffer copies as empty.
     let stream = options.is_some_and(|options| stream_option(scope, options));
     let bytes = match input {
-      Some(value) => bytes::buffer_source(scope, value)?.unwrap_or_default(),
+      Some(value) => {
+        js_buffers::buffer_source(scope, value)?.unwrap_or_default()
+      }
       None => Vec::new(),
     };
     // Reset when the previous call flushed. `stream` on this call is stored

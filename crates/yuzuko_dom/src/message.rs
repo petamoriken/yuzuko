@@ -104,7 +104,7 @@ fn note_captured(scope: &mut v8::PinScope, wrapper: v8::Local<v8::Object>) {
     .with(|slot| slot.borrow_mut().push(v8::Global::new(scope, wrapper)));
 }
 
-fn alloc() -> u64 {
+fn next_port_id() -> u64 {
   NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
@@ -444,7 +444,7 @@ fn moved_port(scope: &mut v8::PinScope, old_id: u64) -> Result<u64, ()> {
     state.failures = 0;
     Ok((peer, queue, failures))
   })?;
-  let new_id = alloc();
+  let new_id = next_port_id();
   PORTS.with(|slot| {
     let mut ports = slot.borrow_mut();
     if let Some(peer_state) = ports.get_mut(&peer)
@@ -1057,8 +1057,8 @@ fn entangled<'s>(
   scope: &mut v8::PinScope<'s, '_>,
 ) -> (v8::Local<'s, v8::Object>, v8::Local<'s, v8::Object>) {
   let _ = MessagePort::template(scope);
-  let first_id = alloc();
-  let second_id = alloc();
+  let first_id = next_port_id();
+  let second_id = next_port_id();
   PORTS.with(|slot| {
     let mut ports = slot.borrow_mut();
     ports.insert(

@@ -594,8 +594,8 @@ fn blend_pixel(dst: [f32; 4], src: [f32; 4], mode: BlendMode) -> [f32; 4] {
       (src[3] + dst[3]).min(1.0),
     ];
   }
-  let straight_src = separate(src);
-  let straight_dst = separate(dst);
+  let straight_src = unpremultiply_rgb(src);
+  let straight_dst = unpremultiply_rgb(dst);
   let mixed = blend_mix(straight_dst, straight_src, mode.mix);
   let straight_src = mix3(straight_src, mixed, dst[3]);
   if mode.compose == Compose::SrcOver {
@@ -607,10 +607,10 @@ fn blend_pixel(dst: [f32; 4], src: [f32; 4], mode: BlendMode) -> [f32; 4] {
       src[3] + dst[3] * (1.0 - src[3]),
     ];
   }
-  porter(straight_dst, straight_src, dst[3], src[3], mode.compose)
+  porter_duff(straight_dst, straight_src, dst[3], src[3], mode.compose)
 }
 
-fn separate(color: [f32; 4]) -> [f32; 3] {
+fn unpremultiply_rgb(color: [f32; 4]) -> [f32; 3] {
   let inv = 1.0 / color[3].max(1.0e-15);
   [color[0] * inv, color[1] * inv, color[2] * inv]
 }
@@ -623,7 +623,7 @@ fn mix3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
   ]
 }
 
-fn porter(
+fn porter_duff(
   dst: [f32; 3],
   src: [f32; 3],
   dst_a: f32,

@@ -29,7 +29,7 @@ pub struct Decoded {
   /// EXIF orientation 1 through 8. JPEG XL is already oriented, so this is 1.
   pub orientation: u8,
   /// AVIF color planes. Absent for every other format.
-  pub yuv: Option<crate::av1::Av1Picture>,
+  pub yuv: Option<crate::rav1d::Av1Picture>,
 }
 
 pub use animation::{ImageFrame, ImageFrames};
@@ -131,18 +131,18 @@ fn is_avif(bytes: &[u8]) -> bool {
 }
 
 fn decode_avif(bytes: &[u8], to_srgb: bool) -> Result<Decoded, DecodeError> {
-  let mut image = crate::av1::decode_avif(bytes).map_err(av1_error)?;
+  let mut image = crate::rav1d::decode_avif(bytes).map_err(av1_error)?;
   let mut decoded = finish(&mut image.picture.display, None, None, to_srgb, 1)?;
   image.picture.display = decoded.raster.clone();
   decoded.yuv = Some(image.picture);
   Ok(decoded)
 }
 
-fn av1_error(error: crate::av1::Av1Error) -> DecodeError {
+fn av1_error(error: crate::rav1d::Av1Error) -> DecodeError {
   match error {
-    crate::av1::Av1Error::Unsupported => DecodeError::Unsupported,
-    crate::av1::Av1Error::TooLarge => DecodeError::TooLarge,
-    crate::av1::Av1Error::Corrupt => DecodeError::Corrupt,
+    crate::rav1d::Av1Error::Unsupported => DecodeError::Unsupported,
+    crate::rav1d::Av1Error::TooLarge => DecodeError::TooLarge,
+    crate::rav1d::Av1Error::Corrupt => DecodeError::Corrupt,
   }
 }
 

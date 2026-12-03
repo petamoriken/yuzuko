@@ -1483,7 +1483,7 @@ fn format_raw(
       let length = array.length();
       let prefix = if constructor.as_deref() != Some("Array") || !tag.is_empty()
       {
-        get_prefix(
+        header_prefix(
           constructor.as_deref(),
           &tag,
           "Array",
@@ -1502,8 +1502,12 @@ fn format_raw(
     } else if value.is_set() {
       let set = v8::Local::<v8::Set>::try_from(value).unwrap();
       let size = set.size();
-      let prefix =
-        get_prefix(constructor.as_deref(), &tag, "Set", &format!("({size})"));
+      let prefix = header_prefix(
+        constructor.as_deref(),
+        &tag,
+        "Set",
+        &format!("({size})"),
+      );
       keys = own_keys(scope, value)?;
       if size == 0 && keys.is_empty() {
         return Ok(format!("{prefix}{{}}"));
@@ -1513,8 +1517,12 @@ fn format_raw(
     } else if value.is_map() {
       let map = v8::Local::<v8::Map>::try_from(value).unwrap();
       let size = map.size();
-      let prefix =
-        get_prefix(constructor.as_deref(), &tag, "Map", &format!("({size})"));
+      let prefix = header_prefix(
+        constructor.as_deref(),
+        &tag,
+        "Map",
+        &format!("({size})"),
+      );
       keys = own_keys(scope, value)?;
       if size == 0 && keys.is_empty() {
         return Ok(format!("{prefix}{{}}"));
@@ -1525,7 +1533,7 @@ fn format_raw(
       let typed = v8::Local::<v8::TypedArray>::try_from(value).unwrap();
       let size = typed.length();
       let prefix =
-        get_prefix(constructor.as_deref(), &tag, "", &format!("({size})"));
+        header_prefix(constructor.as_deref(), &tag, "", &format!("({size})"));
       keys = non_index_keys(scope, object)?;
       braces = (format!("{prefix}["), "]".to_string());
       if size == 0 && keys.is_empty() {
@@ -1563,8 +1571,10 @@ fn format_raw(
         if value.is_arguments_object() {
           braces.0 = "[Arguments] {".to_string();
         } else if !tag.is_empty() {
-          braces.0 =
-            format!("{}{{", get_prefix(constructor_name, &tag, "Object", ""));
+          braces.0 = format!(
+            "{}{{",
+            header_prefix(constructor_name, &tag, "Object", "")
+          );
         }
         if keys.is_empty() {
           return Ok(format!("{}}}", braces.0));
@@ -1577,7 +1587,7 @@ fn format_raw(
       }
     } else if value.is_reg_exp() {
       base = regexp_text(scope, value)?;
-      let prefix = get_prefix(constructor_name, &tag, "RegExp", "");
+      let prefix = header_prefix(constructor_name, &tag, "RegExp", "");
       if prefix != "RegExp " {
         base = format!("{prefix}{base}");
       }
@@ -1592,7 +1602,7 @@ fn format_raw(
       } else {
         date_to_iso_string(time)
       };
-      let prefix = get_prefix(constructor_name, &tag, "Date", "");
+      let prefix = header_prefix(constructor_name, &tag, "Date", "");
       if prefix != "Date " {
         base = format!("{prefix}{base}");
       }
@@ -1610,15 +1620,17 @@ fn format_raw(
       } else {
         "SharedArrayBuffer"
       };
-      let prefix = get_prefix(constructor_name, &tag, array_type, "");
+      let prefix = header_prefix(constructor_name, &tag, array_type, "");
       braces.0 = format!("{prefix}{{");
       let mut prefixed = vec![Key::Name("byteLength".to_string())];
       prefixed.append(&mut keys);
       keys = prefixed;
       kind = Kind::ArrayBuffer;
     } else if value.is_data_view() {
-      braces.0 =
-        format!("{}{{", get_prefix(constructor_name, &tag, "DataView", ""));
+      braces.0 = format!(
+        "{}{{",
+        header_prefix(constructor_name, &tag, "DataView", "")
+      );
       let mut prefixed = vec![
         Key::Name("byteLength".to_string()),
         Key::Name("byteOffset".to_string()),
@@ -1628,19 +1640,19 @@ fn format_raw(
       keys = prefixed;
     } else if value.is_promise() {
       braces.0 =
-        format!("{}{{", get_prefix(constructor_name, &tag, "Promise", ""));
+        format!("{}{{", header_prefix(constructor_name, &tag, "Promise", ""));
       kind = Kind::Promise;
     } else if value.is_weak_set() {
       braces.0 =
-        format!("{}{{", get_prefix(constructor_name, &tag, "WeakSet", ""));
+        format!("{}{{", header_prefix(constructor_name, &tag, "WeakSet", ""));
       kind = Kind::Weak;
     } else if value.is_weak_map() {
       braces.0 =
-        format!("{}{{", get_prefix(constructor_name, &tag, "WeakMap", ""));
+        format!("{}{{", header_prefix(constructor_name, &tag, "WeakMap", ""));
       kind = Kind::Weak;
     } else if value.is_module_namespace_object() {
       braces.0 =
-        format!("{}{{", get_prefix(constructor_name, &tag, "Module", ""));
+        format!("{}{{", header_prefix(constructor_name, &tag, "Module", ""));
       kind = Kind::Namespace;
     } else if is_boxed(value) {
       base = boxed_base(scope, ctx, value, &mut keys, constructor_name, &tag)?;
@@ -1735,7 +1747,7 @@ fn collapsed(
   color::paint(Ink::Special, &text, colors)
 }
 
-fn get_prefix(
+fn header_prefix(
   constructor: Option<&str>,
   tag: &str,
   fallback: &str,
@@ -1774,7 +1786,7 @@ fn ctx_style(
       fallback = "Object".to_string();
     }
   }
-  get_prefix(constructor, tag, &fallback, "")
+  header_prefix(constructor, tag, &fallback, "")
 }
 
 fn to_string_tag(

@@ -926,7 +926,7 @@ fn signal_abort_remove(
   };
   let type_name = data
     .get(scope, key(scope, "type").into())
-    .map(|value| util::string_value(scope, value))
+    .map(|value| util::string_or_empty(scope, value))
     .unwrap_or_default();
   let Some(callback) = data.get(scope, key(scope, "callback").into()) else {
     return;

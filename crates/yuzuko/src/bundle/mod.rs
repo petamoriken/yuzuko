@@ -10,4 +10,4 @@ pub use config::{
   reject_package_extension,
 };
 pub use package::{BundleLaunch, Target, bundled_launch, package};
-pub use update::{enable_updater, install_auto_update};
+pub use update::{enable_auto_update, install_auto_update};

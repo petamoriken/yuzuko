@@ -707,23 +707,21 @@ fn factor(
   let start = parser.position();
   let token = parser.next()?.clone();
   match token {
-    Token::Number { value, .. } => Ok(Term::Number(number_literal(
-      parser,
-      start,
-      f64::from(value),
-    ))),
+    Token::Number { value, .. } => {
+      Ok(Term::Number(source_number(parser, start, f64::from(value))))
+    }
     Token::Percentage { unit_value, .. } => {
       let Some(percent) = axis.percent else {
         return Err(ParseError::unexpected_token());
       };
-      let number = number_literal(parser, start, f64::from(unit_value) * 100.0);
+      let number = source_number(parser, start, f64::from(unit_value) * 100.0);
       Ok(Term::Number(number / 100.0 * percent))
     }
     Token::Dimension { value, unit, .. } => {
       if axis.percent.is_some() {
         return Err(ParseError::unexpected_token());
       }
-      let number = number_literal(parser, start, f64::from(value));
+      let number = source_number(parser, start, f64::from(value));
       angle_degrees(number, &unit)
         .map(Term::Number)
         .ok_or(ParseError::unexpected_token())
@@ -753,15 +751,15 @@ fn factor(
 
 /// cssparser stores a numeric token as `f32`. The source literal keeps the
 /// `f64` digits the hue tests compare.
-fn number_literal(
+fn source_number(
   parser: &Parser<'_>,
   start: cssparser::SourcePosition,
   fallback: f64,
 ) -> f64 {
-  literal_number(parser.slice_from(start).trim_start()).unwrap_or(fallback)
+  parse_number_prefix(parser.slice_from(start).trim_start()).unwrap_or(fallback)
 }
 
-fn literal_number(text: &str) -> Option<f64> {
+fn parse_number_prefix(text: &str) -> Option<f64> {
   let bytes = text.as_bytes();
   let mut end = 0;
   if matches!(bytes.first(), Some(b'+' | b'-')) {

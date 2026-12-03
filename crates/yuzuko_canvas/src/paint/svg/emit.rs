@@ -17,7 +17,7 @@ use yuzuko_image::VectorItem;
 use yuzuko_image::VectorPicture;
 use yuzuko_image::VectorRule;
 use yuzuko_image::VectorStop;
-use yuzuko_image::convert;
+use yuzuko_image::convert_color_space;
 use yuzuko_image::premultiply;
 use yuzuko_image::within_limits;
 
@@ -325,7 +325,7 @@ fn stroke_of(stroke: &yuzuko_image::VectorStroke) -> Stroke {
 
 fn image_buf(raster: &Raster) -> ImageBuf {
   let mut raster = raster.clone();
-  convert(&mut raster, ColorSpace::Srgb);
+  convert_color_space(&mut raster, ColorSpace::Srgb);
   if raster.format != SampleFormat::Unorm8 {
     let mut bytes = Vec::new();
     for y in 0..raster.height {

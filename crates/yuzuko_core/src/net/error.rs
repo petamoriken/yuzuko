@@ -111,7 +111,7 @@ pub(crate) enum Mapped {
   allow(dead_code)
 )]
 pub(crate) fn map_io(error: &std::io::Error) -> Mapped {
-  let code = crate::errors::codes::get_error_code(error);
+  let code = crate::errors::codes::error_code(error);
   if error.kind() == ErrorKind::InvalidInput {
     return Mapped::Generic {
       code,

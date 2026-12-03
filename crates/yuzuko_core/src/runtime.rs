@@ -2142,7 +2142,7 @@ fn install_realm(scope: &mut v8::PinScope<'_, '_>, test_mode: bool) {
   crate::loader::module_source::install(scope);
   install_namespace_instance(scope);
   crate::event_loop::timers::install(scope);
-  crate::realm::install(scope);
+  crate::globals::install(scope);
   install_yuzuko_namespace(scope);
   crate::extensions::install(scope);
   #[cfg(feature = "fs")]
@@ -3035,7 +3035,7 @@ fn parse_registration(
     let value = args.get(0);
     if let Ok(function) = v8::Local::<v8::Function>::try_from(value) {
       let name = function_name(scope, function)?;
-      return Ok(make_test(scope, name, function, ignore, only));
+      return Ok(registered_test(scope, name, function, ignore, only));
     }
     if let Ok(object) = v8::Local::<v8::Object>::try_from(value) {
       return registration_from_object(scope, object, ignore, only);
@@ -3045,7 +3045,7 @@ fn parse_registration(
     let name = args.get(0).to_rust_string_lossy(scope);
     let function = v8::Local::<v8::Function>::try_from(args.get(1))
       .map_err(|_| "Yuzuko.test expected a function".to_string())?;
-    return Ok(make_test(scope, name, function, ignore, only));
+    return Ok(registered_test(scope, name, function, ignore, only));
   }
   if args.length() == 3 {
     let name = args.get(0).to_rust_string_lossy(scope);
@@ -3054,7 +3054,7 @@ fn parse_registration(
     let function = v8::Local::<v8::Function>::try_from(args.get(2))
       .map_err(|_| "Yuzuko.test expected a function".to_string())?;
     let (ignore, only) = flags_from_object(scope, options, ignore, only);
-    return Ok(make_test(scope, name, function, ignore, only));
+    return Ok(registered_test(scope, name, function, ignore, only));
   }
   Err(
     "Yuzuko.test expected a name and function, or an options object"
@@ -3080,7 +3080,7 @@ fn registration_from_object(
   let function = v8::Local::<v8::Function>::try_from(function)
     .map_err(|_| "Yuzuko.test fn must be a function".to_string())?;
   let (ignore, only) = flags_from_object(scope, object, ignore, only);
-  Ok(make_test(scope, name, function, ignore, only))
+  Ok(registered_test(scope, name, function, ignore, only))
 }
 
 fn flags_from_object(
@@ -3117,7 +3117,7 @@ fn function_name(
   }
 }
 
-fn make_test(
+fn registered_test(
   scope: &mut v8::PinScope,
   name: String,
   function: v8::Local<v8::Function>,

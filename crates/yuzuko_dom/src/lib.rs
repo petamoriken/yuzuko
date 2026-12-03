@@ -1,19 +1,21 @@
-//! `EventTarget`, events, `DOMException`, and `AbortController`.
+//! `EventTarget`, events, `DOMException`, `AbortController`, `MessageChannel`,
+//! worker globals, `performance`, `FileReader`, idle and animation-frame
+//! callbacks, and the WebSocket, `EventSource`, XHR, and WebTransport classes.
 
 mod abort;
-mod animation;
+mod animation_frame;
 mod event;
 mod exception;
+mod file_reader;
 mod idle;
 mod message;
 mod net;
 mod performance;
-mod reader;
 mod stream_transfer;
 mod util;
 mod worker;
 
-pub use animation::set_interval_hook as set_worker_frame_interval_hook;
+pub use animation_frame::set_frame_interval_hook as set_worker_frame_interval_hook;
 pub use event::report::report_error;
 pub use event::target::EventTarget;
 pub use event::target::Listening;
@@ -90,7 +92,7 @@ fn install(scope: &mut v8::PinScope) {
   performance::install(scope);
   abort::install(scope);
   message::install(scope);
-  reader::install(scope);
+  file_reader::install(scope);
   event::report::install(scope);
   worker::install(scope);
   idle::install(scope);

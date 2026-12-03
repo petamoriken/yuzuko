@@ -69,7 +69,7 @@ fn main() -> ExitCode {
   #[cfg(feature = "fs")]
   yuzuko_core::set_process_bundle_root(&application_bundle_root(&bundle));
   set_build_standalone(true);
-  yuzuko::enable_updater(bundle.resources);
+  yuzuko::enable_auto_update(bundle.resources);
   if let Some(value) = &bundle.permissions {
     let mut spec = PermissionSpec {
       prompt: false,

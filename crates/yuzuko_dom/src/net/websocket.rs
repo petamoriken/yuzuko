@@ -10,9 +10,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use yuzuko_core::op::{OpError, host_ref};
 use yuzuko_macros::op;
 use yuzuko_winter::{
-  AddressSpace, Blob, Command, Connection, Note, NoteQueue, abort_all,
-  array_buffer, buffer_source, connect, environment_origin, is_bad_port,
-  new_blob, snapshot_blob, valid_protocol,
+  AddressSpace, Blob, WebSocketCommand as Command,
+  WebSocketConnection as Connection, WebSocketNote as Note,
+  WebSocketNoteQueue as NoteQueue, abort_web_sockets as abort_all,
+  array_buffer, buffer_source, connect_web_socket as connect, entry_origin,
+  is_bad_port, new_blob, snapshot_blob, valid_protocol,
 };
 
 use super::common::{
@@ -94,7 +96,7 @@ impl WebSocket {
       socket_init(scope, args.get(1))?
     };
     let bad_port = url.port_or_known_default().is_some_and(is_bad_port);
-    let origin = environment_origin();
+    let origin = entry_origin();
     let connection = if bad_port {
       Connection::failed()
     } else {

@@ -2,7 +2,10 @@
 
 use yuzuko_core::op::{Js, OpError};
 
-pub fn promise(scope: &mut v8::PinScope, value: v8::Local<v8::Value>) -> Js {
+pub fn resolved_promise(
+  scope: &mut v8::PinScope,
+  value: v8::Local<v8::Value>,
+) -> Js {
   let resolver = v8::PromiseResolver::new(scope).unwrap();
   resolver.resolve(scope, value);
   let promise = resolver.get_promise(scope);
@@ -10,9 +13,9 @@ pub fn promise(scope: &mut v8::PinScope, value: v8::Local<v8::Value>) -> Js {
   Js(v8::Global::new(scope, promise))
 }
 
-pub fn promise_null(scope: &mut v8::PinScope) -> Js {
+pub fn resolved_null(scope: &mut v8::PinScope) -> Js {
   let value: v8::Local<v8::Value> = v8::null(scope).into();
-  promise(scope, value)
+  resolved_promise(scope, value)
 }
 
 pub fn object<'a>(
@@ -37,16 +40,9 @@ pub fn get<'a>(
   })
 }
 
-/// WebIDL `DOMString`. `null` converts to `"null"`. A throwing `toString` is returned.
+/// WebIDL `DOMString`. `null` converts to `"null"`. A throw from `toString`
+/// is returned as the error.
 pub fn string(
-  scope: &mut v8::PinScope,
-  value: v8::Local<v8::Value>,
-) -> Result<String, OpError> {
-  try_string(scope, value)
-}
-
-/// `ToString`, keeping a throw from `toString` as the rejection.
-pub fn try_string(
   scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
 ) -> Result<String, OpError> {

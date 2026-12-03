@@ -44,14 +44,14 @@ impl Sig {
 struct RealmSlot {
   pending: Mutex<VecDeque<Sig>>,
   generation: AtomicU64,
-  counts: [AtomicUsize; crate::sys::posix_signal::LISTEN_COUNT],
+  counts: [AtomicUsize; crate::sys::signal_names::LISTEN_COUNT],
   queue: Arc<TaskQueue>,
 }
 
 struct LocalRealm {
   slot: Arc<RealmSlot>,
   listeners:
-    [Vec<v8::Global<v8::Function>>; crate::sys::posix_signal::LISTEN_COUNT],
+    [Vec<v8::Global<v8::Function>>; crate::sys::signal_names::LISTEN_COUNT],
 }
 
 impl RealmSlot {
@@ -256,7 +256,7 @@ fn call_listener(
     });
   } else if let Some(thrown) = thrown {
     let thrown = v8::Local::new(tc, thrown);
-    crate::realm::report_uncaught(tc, thrown);
+    crate::globals::report_uncaught(tc, thrown);
   }
 }
 
@@ -401,22 +401,24 @@ fn read_signal(
     crate::js::throw_type(scope, SIGNAL_TYPE);
     return None;
   };
-  match crate::sys::posix_signal::listen(
+  match crate::sys::signal_names::signal_slot(
     text.to_rust_string_lossy(scope).as_str(),
   ) {
-    crate::sys::posix_signal::Listen::Index(index) => Some(Sig(index as u8)),
-    crate::sys::posix_signal::Listen::Uncatchable => {
+    crate::sys::signal_names::SignalSlot::Index(index) => {
+      Some(Sig(index as u8))
+    }
+    crate::sys::signal_names::SignalSlot::Uncatchable => {
       crate::js::throw_type(scope, CANNOT_CATCH);
       None
     }
     #[cfg(windows)]
-    crate::sys::posix_signal::Listen::Platform => {
+    crate::sys::signal_names::SignalSlot::Platform => {
       let error =
         crate::errors::construct(scope, "NotSupported", WINDOWS_SIGNAL);
       scope.throw_exception(error);
       None
     }
-    crate::sys::posix_signal::Listen::Unknown => {
+    crate::sys::signal_names::SignalSlot::Unknown => {
       crate::js::throw_type(scope, NOT_SUPPORTED);
       None
     }
@@ -459,14 +461,14 @@ mod os {
   use super::{Sig, lock};
 
   struct Hooks {
-    counts: [usize; crate::sys::posix_signal::LISTEN_COUNT],
-    saved: [Option<libc::sigaction>; crate::sys::posix_signal::LISTEN_COUNT],
+    counts: [usize; crate::sys::signal_names::LISTEN_COUNT],
+    saved: [Option<libc::sigaction>; crate::sys::signal_names::LISTEN_COUNT],
     started: bool,
   }
 
   static HOOKS: Mutex<Hooks> = Mutex::new(Hooks {
-    counts: [0; crate::sys::posix_signal::LISTEN_COUNT],
-    saved: [None; crate::sys::posix_signal::LISTEN_COUNT],
+    counts: [0; crate::sys::signal_names::LISTEN_COUNT],
+    saved: [None; crate::sys::signal_names::LISTEN_COUNT],
     started: false,
   });
   static WRITE_FD: AtomicI32 = AtomicI32::new(-1);
@@ -516,7 +518,7 @@ mod os {
   }
 
   fn raw(sig: Sig) -> libc::c_int {
-    crate::sys::posix_signal::raw_number(sig.index())
+    crate::sys::signal_names::signal_number(sig.index())
   }
 
   /// Records one byte and returns. `write` is async-signal-safe; V8 and
@@ -589,8 +591,8 @@ mod os {
 
   fn from_byte(byte: u8) -> Option<Sig> {
     let number = libc::c_int::from(byte);
-    (0..crate::sys::posix_signal::LISTEN_COUNT)
-      .find(|&index| crate::sys::posix_signal::raw_number(index) == number)
+    (0..crate::sys::signal_names::LISTEN_COUNT)
+      .find(|&index| crate::sys::signal_names::signal_number(index) == number)
       .map(|index| Sig(index as u8))
   }
 
@@ -665,7 +667,7 @@ mod os {
             count.store(0, Ordering::Release);
           }
         }
-        for index in 0..crate::sys::posix_signal::LISTEN_COUNT {
+        for index in 0..crate::sys::signal_names::LISTEN_COUNT {
           release(Sig(index as u8), usize::MAX);
         }
         unregister_slot(&self.first);
@@ -768,12 +770,12 @@ mod os {
   };
 
   struct Hooks {
-    counts: [usize; crate::sys::posix_signal::LISTEN_COUNT],
+    counts: [usize; crate::sys::signal_names::LISTEN_COUNT],
     installed: bool,
   }
 
   static HOOKS: Mutex<Hooks> = Mutex::new(Hooks {
-    counts: [0; crate::sys::posix_signal::LISTEN_COUNT],
+    counts: [0; crate::sys::signal_names::LISTEN_COUNT],
     installed: false,
   });
 

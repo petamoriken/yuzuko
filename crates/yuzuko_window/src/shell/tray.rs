@@ -49,7 +49,7 @@ unsafe impl GarbageCollected for Tray {
 impl Tray {
   #[constructor]
   fn new() -> Result<Self, OpError> {
-    crate::os::ensure_running().map_err(unsupported)?;
+    crate::native::ensure_running().map_err(unsupported)?;
     // tray-icon builds a GTK AppIndicator on Linux.
     #[cfg(target_os = "linux")]
     crate::shell::gtk_loop::ready().map_err(unsupported)?;

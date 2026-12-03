@@ -361,7 +361,7 @@ fn read_module(
   };
   let mut file = fs::File::open(path).map_err(read_error)?;
   let open = crate::permissions::permissions_are_open();
-  let real = crate::sys::fd_path::fd_path(&file);
+  let real = crate::sys::opened_path::opened_path(&file);
   let denied = || op_error(crate::permissions::path_not_allowed(false, gate));
   if let Some(kind) = check.kind {
     match &real {

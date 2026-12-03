@@ -116,7 +116,7 @@ fn owner_message(
   error: v8::Local<v8::Value>,
 ) -> String {
   let Ok(object) = v8::Local::<v8::Object>::try_from(error) else {
-    return util::string_value(scope, error);
+    return util::string_or_empty(scope, error);
   };
   let name = string_property(scope, object, "name");
   let message = string_property(scope, object, "message");
@@ -128,7 +128,7 @@ fn owner_message(
     }
     (_, Some(message)) if !message.is_empty() => message,
     (Some(name), _) if !name.is_empty() && name != "Error" => name,
-    _ => util::string_value(scope, error),
+    _ => util::string_or_empty(scope, error),
   }
 }
 
@@ -141,7 +141,7 @@ fn string_property(
   if !value.is_string() {
     return None;
   }
-  Some(util::string_value(scope, value))
+  Some(util::string_or_empty(scope, value))
 }
 
 fn owner_site(
@@ -196,7 +196,7 @@ fn rejection_callback(
   args: v8::FunctionCallbackArguments,
   mut ret: v8::ReturnValue,
 ) {
-  let type_name = util::string_value(scope, args.get(0));
+  let type_name = util::string_or_empty(scope, args.get(0));
   let promise = args.get(1);
   let reason = args.get(2);
   let event =
@@ -248,9 +248,9 @@ fn error_message(
     && is_error(scope, error)
     && let Some(message) = object.get(scope, key(scope, "message").into())
   {
-    return util::string_value(scope, message);
+    return util::string_or_empty(scope, message);
   }
-  util::string_value(scope, error)
+  util::string_or_empty(scope, error)
 }
 
 fn is_error(scope: &mut v8::PinScope, value: v8::Local<v8::Value>) -> bool {

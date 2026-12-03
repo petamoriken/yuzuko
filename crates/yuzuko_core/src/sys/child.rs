@@ -1388,7 +1388,7 @@ fn kill_child(
   #[cfg(unix)]
   let number = match requested.as_deref() {
     None => libc::SIGKILL,
-    Some(name) => crate::sys::posix_signal::unix_send(name)
+    Some(name) => crate::sys::signal_names::sendable_signal(name)
       .ok_or_else(|| OpError::type_(KILL_UNKNOWN))?,
   };
   #[cfg(windows)]

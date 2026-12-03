@@ -201,7 +201,7 @@ pub(super) fn trace_slot<T>(
 }
 
 #[cfg(feature = "socket")]
-pub(super) fn set(
+pub(super) fn set_data_property(
   scope: &mut v8::PinScope,
   object: v8::Local<v8::Object>,
   name: &str,
@@ -219,7 +219,7 @@ pub(super) fn uint8_array<'s>(
 }
 
 #[cfg(feature = "socket")]
-pub(super) fn defined<'s>(
+pub(super) fn dictionary_member<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   object: v8::Local<v8::Object>,
   name: &str,

@@ -34,7 +34,7 @@ pub(crate) mod webtransport;
 pub(crate) mod xhr;
 
 #[cfg(all(test, feature = "fetch"))]
-mod protocol;
+mod protocol_tests;
 
 #[cfg(feature = "fetch")]
 pub use client::{

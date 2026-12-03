@@ -1,9 +1,11 @@
-//! URL, encoding, base64, `Blob`, and `File`.
+//! WinterTC APIs: URL, encoding, base64, `Blob`, `File`, `FormData`, streams,
+//! Web Crypto, `fetch`, Cache Storage, and the WebSocket and WebTransport wire
+//! clients.
 
 mod blob;
-mod bytes;
 mod crypto;
 mod http;
+mod js_buffers;
 mod stream;
 mod text;
 mod url;
@@ -16,7 +18,7 @@ pub use blob::{
   decode_blob_text, file_from_path, lease_blob_url, new_blob, new_script_blob,
   path_media_type, snapshot_blob,
 };
-pub use bytes::{array_buffer, buffer_source};
+pub use js_buffers::{array_buffer, buffer_source};
 
 /// Whether `value` is a `Headers` object, by its host brand.
 pub fn is_headers(
@@ -41,14 +43,16 @@ pub fn is_headers(
 pub use http::sse::{SseError, SseItem, SseParser};
 #[cfg(feature = "socket")]
 pub use http::websocket::{
-  AddressSpace, Command, Connection, Note, NoteQueue, PullGate, abort_all,
-  connect, environment_origin, is_bad_port, valid_protocol,
+  AddressSpace, Command as WebSocketCommand, Connection as WebSocketConnection,
+  Note as WebSocketNote, NoteQueue as WebSocketNoteQueue, PullGate,
+  abort_all as abort_web_sockets, connect as connect_web_socket, entry_origin,
+  is_bad_port, valid_protocol,
 };
 #[cfg(feature = "socket")]
 pub use http::webtransport::{
   Command as WebTransportCommand, Congestion as WebTransportCongestion,
   Connection as WebTransportConnection, Note as WebTransportNote,
-  NoteQueue as WebTransportNotes, Options as WebTransportOptions,
+  NoteQueue as WebTransportNoteQueue, Options as WebTransportOptions,
   abort_all as abort_web_transports, connect as connect_web_transport,
   next_stream_id as next_web_transport_stream_id,
 };

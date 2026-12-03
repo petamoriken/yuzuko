@@ -195,7 +195,7 @@ pub fn fire(scope: &mut v8::PinScope, mut timer: Timer) {
         });
       } else if let Some(thrown) = thrown {
         let thrown = v8::Local::new(tc, thrown);
-        crate::realm::report_uncaught(tc, thrown);
+        crate::globals::report_uncaught(tc, thrown);
       }
     }
   }

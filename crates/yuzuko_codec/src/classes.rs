@@ -15,9 +15,11 @@ use yuzuko_macros::op;
 use yuzuko_winter::{array_buffer, buffer_source};
 
 use crate::audio::{AudioBackend, AudioCodec};
-use crate::backend::{Acceleration, Codec, Picture, VideoBackend, VideoConfig};
 use crate::error::DecodeError;
 use crate::store::ByteStore;
+use crate::video::backend::{
+  Acceleration, Codec, Picture, VideoBackend, VideoConfig,
+};
 use crate::video::layout::{
   FrameColor, FrameData, frame_from_av1, frame_from_raster,
 };
@@ -561,14 +563,14 @@ impl EncodedVideoChunk {
   }
 }
 
-struct QueuedChunk {
+struct QueuedVideoChunk {
   bytes: ByteStore,
   timestamp: f64,
   duration: Option<f64>,
 }
 
-enum Control {
-  Decode(QueuedChunk),
+enum VideoControl {
+  Decode(QueuedVideoChunk),
   Flush(u64),
 }
 
@@ -597,7 +599,7 @@ pub struct VideoDecoder {
   /// out yet. A hardware decoder may hold a frame until `flush`, and it
   /// outputs frames in presentation order, so each frame takes the earliest.
   pending: RefCell<Vec<(f64, Option<f64>)>>,
-  queue: RefCell<VecDeque<Control>>,
+  queue: RefCell<VecDeque<VideoControl>>,
   queue_size: Cell<u32>,
   /// True until a key chunk has been queued for this configuration.
   key_required: Cell<bool>,
@@ -753,7 +755,7 @@ impl VideoDecoder {
     self
       .queue
       .borrow_mut()
-      .push_back(Control::Decode(QueuedChunk {
+      .push_back(VideoControl::Decode(QueuedVideoChunk {
         bytes,
         timestamp,
         duration,
@@ -785,7 +787,7 @@ impl VideoDecoder {
       id,
       resolver: traced(scope, resolver),
     });
-    self.queue.borrow_mut().push_back(Control::Flush(id));
+    self.queue.borrow_mut().push_back(VideoControl::Flush(id));
     self.schedule(scope, this);
     let promise: v8::Local<v8::Value> = promise.into();
     Ok(Js(v8::Global::new(scope, promise)))
@@ -943,7 +945,7 @@ impl VideoDecoder {
       };
       let generation = self.generation.get();
       match message {
-        Control::Decode(chunk) => {
+        VideoControl::Decode(chunk) => {
           self.shrink_queue(scope, this);
           if self.generation.get() != generation
             || self.state.get() != State::Configured
@@ -954,7 +956,7 @@ impl VideoDecoder {
             return;
           }
         }
-        Control::Flush(id) => {
+        VideoControl::Flush(id) => {
           if !self.finish_flush(scope, this, id) {
             return;
           }
@@ -968,7 +970,7 @@ impl VideoDecoder {
     &self,
     scope: &mut v8::PinScope,
     this: v8::Local<v8::Object>,
-    chunk: QueuedChunk,
+    chunk: QueuedVideoChunk,
   ) -> bool {
     match self.pull_decode(&chunk.bytes) {
       Ok(frames) => {
@@ -1084,7 +1086,7 @@ impl VideoDecoder {
     let _ = VideoFrame::template(scope);
     let mut data = match picture {
       Picture::Raster(raster) => frame_from_raster(&raster),
-      Picture::Av1(picture) => frame_from_av1(picture),
+      Picture::Rav1d(picture) => frame_from_av1(picture),
     };
     apply_orientation(&mut data, self.rotation.get(), self.flip.get());
     let frame = unsafe {
@@ -1474,13 +1476,13 @@ impl EncodedAudioChunk {
   }
 }
 
-struct AudioQueued {
+struct QueuedAudioChunk {
   bytes: ByteStore,
   timestamp: f64,
 }
 
 enum AudioControl {
-  Decode(AudioQueued),
+  Decode(QueuedAudioChunk),
   Flush(u64),
 }
 
@@ -1629,7 +1631,7 @@ impl AudioDecoder {
     self
       .queue
       .borrow_mut()
-      .push_back(AudioControl::Decode(AudioQueued { bytes, timestamp }));
+      .push_back(AudioControl::Decode(QueuedAudioChunk { bytes, timestamp }));
     self.queue_size.set(self.queue_size.get().saturating_add(1));
     self.schedule(scope, this);
     Ok(())
@@ -1824,7 +1826,7 @@ impl AudioDecoder {
     &self,
     scope: &mut v8::PinScope,
     this: v8::Local<v8::Object>,
-    chunk: AudioQueued,
+    chunk: QueuedAudioChunk,
   ) -> bool {
     match self.pull_decode(&chunk.bytes, chunk.timestamp) {
       Ok(Some(pcm)) => self.emit_now(scope, this, pcm),

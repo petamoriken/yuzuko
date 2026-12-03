@@ -7,7 +7,7 @@ use std::time::Duration;
 use yuzuko_core::{performance_now_ms, schedule_animation_callback};
 
 /// 60 Hz, matching `yuzuko_window`'s period when no monitor rate is known.
-const DEFAULT_NS: u64 = 16_666_667;
+const DEFAULT_FRAME_NS: u64 = 16_666_667;
 
 static HOOK: OnceLock<fn() -> Duration> = OnceLock::new();
 
@@ -17,7 +17,7 @@ static HOOK: OnceLock<fn() -> Duration> = OnceLock::new();
 /// worker holds. Until the hook is installed, and when a worker holds no
 /// transferred window canvas, the period is 60 Hz. An armed callback keeps
 /// its deadline. The hook runs the next time a frame is scheduled.
-pub fn set_interval_hook(hook: fn() -> Duration) {
+pub fn set_frame_interval_hook(hook: fn() -> Duration) {
   let _ = HOOK.set(hook);
 }
 
@@ -26,7 +26,7 @@ fn frame_interval() -> Duration {
     .get()
     .copied()
     .map(|hook| hook())
-    .unwrap_or(Duration::from_nanos(DEFAULT_NS))
+    .unwrap_or(Duration::from_nanos(DEFAULT_FRAME_NS))
 }
 
 struct Frame {

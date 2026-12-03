@@ -23,7 +23,7 @@ pub enum ScopeKind {
 }
 
 impl ScopeKind {
-  pub fn wgpu(self) -> wgpu::ErrorFilter {
+  pub fn error_filter(self) -> wgpu::ErrorFilter {
     match self {
       Self::Validation => wgpu::ErrorFilter::Validation,
       Self::OutOfMemory => wgpu::ErrorFilter::OutOfMemory,
@@ -152,7 +152,7 @@ thread_local! {
 
 static NEXT_DEVICE: AtomicU64 = AtomicU64::new(1);
 
-pub fn alloc_id() -> u64 {
+pub fn next_device_id() -> u64 {
   NEXT_DEVICE.fetch_add(1, Ordering::Relaxed)
 }
 
@@ -165,7 +165,7 @@ pub fn insert(id: u64, live: LiveDevice) {
 pub fn reported_limit(id: u64, index: usize) -> Result<f64, OpError> {
   DEVICES.with(|devices| {
     let devices = devices.borrow();
-    let live = devices.get(&id).ok_or_else(lost_error)?;
+    let live = devices.get(&id).ok_or_else(device_lost_error)?;
     live
       .reported_limits
       .get(index)
@@ -177,7 +177,7 @@ pub fn reported_limit(id: u64, index: usize) -> Result<f64, OpError> {
 pub fn max_buffer_size(id: u64) -> Result<f64, OpError> {
   DEVICES.with(|devices| {
     let devices = devices.borrow();
-    let live = devices.get(&id).ok_or_else(lost_error)?;
+    let live = devices.get(&id).ok_or_else(device_lost_error)?;
     Ok(live.max_buffer_size)
   })
 }
@@ -204,7 +204,7 @@ pub fn enforce_compat(id: u64) -> bool {
 pub fn feature_names(id: u64) -> Result<Option<Vec<String>>, OpError> {
   DEVICES.with(|devices| {
     let devices = devices.borrow();
-    let live = devices.get(&id).ok_or_else(lost_error)?;
+    let live = devices.get(&id).ok_or_else(device_lost_error)?;
     Ok(live.feature_names.clone())
   })
 }
@@ -212,7 +212,7 @@ pub fn feature_names(id: u64) -> Result<Option<Vec<String>>, OpError> {
 pub fn validation_limits(id: u64) -> Result<wgpu::Limits, OpError> {
   DEVICES.with(|devices| {
     let devices = devices.borrow();
-    let live = devices.get(&id).ok_or_else(lost_error)?;
+    let live = devices.get(&id).ok_or_else(device_lost_error)?;
     Ok(live.validation_limits.clone())
   })
 }
@@ -220,9 +220,9 @@ pub fn validation_limits(id: u64) -> Result<wgpu::Limits, OpError> {
 pub fn handle(id: u64) -> Result<Handle, OpError> {
   let handle = DEVICES.with(|devices| {
     let devices = devices.borrow();
-    let live = devices.get(&id).ok_or_else(lost_error)?;
+    let live = devices.get(&id).ok_or_else(device_lost_error)?;
     if live.lost.load(Ordering::SeqCst) {
-      return Err(lost_error());
+      return Err(device_lost_error());
     }
     Ok(Handle {
       device: live.device.clone(),
@@ -240,9 +240,9 @@ pub fn with_mut<T>(
 ) -> Result<T, OpError> {
   DEVICES.with(|devices| {
     let mut devices = devices.borrow_mut();
-    let live = devices.get_mut(&id).ok_or_else(lost_error)?;
+    let live = devices.get_mut(&id).ok_or_else(device_lost_error)?;
     if live.lost.load(Ordering::SeqCst) {
-      return Err(lost_error());
+      return Err(device_lost_error());
     }
     body(live)
   })
@@ -296,7 +296,7 @@ pub fn push_scope(
 /// Pushes a wgpu scope for a JavaScript scope that is already on the stack.
 pub fn repush_scope(id: u64, kind: ScopeKind) -> Result<(), OpError> {
   let device = wgpu_device(id)?;
-  let guard = device.push_error_scope(kind.wgpu());
+  let guard = device.push_error_scope(kind.error_filter());
   SCOPES.with(|scopes| {
     scopes.borrow_mut().guards.push((id, guard));
   });
@@ -330,7 +330,7 @@ pub fn wgpu_device(id: u64) -> Result<wgpu::Device, OpError> {
       .borrow()
       .get(&id)
       .map(|live| live.device.clone())
-      .ok_or_else(lost_error)
+      .ok_or_else(device_lost_error)
   })
 }
 
@@ -348,7 +348,7 @@ pub fn pop_scope(id: u64) -> Result<PoppedScope, OpError> {
     || OpError::dom("OperationError", "There is no error scope on the stack");
   let has_scope = DEVICES.with(|devices| {
     let devices = devices.borrow();
-    let live = devices.get(&id).ok_or_else(lost_error)?;
+    let live = devices.get(&id).ok_or_else(device_lost_error)?;
     Ok(!live.scopes.is_empty())
   })?;
   if !has_scope {
@@ -454,7 +454,7 @@ fn report_synthetic(id: u64, kind: ScopeKind, message: &str) {
 pub fn queue_object(id: u64) -> Result<v8::Global<v8::Object>, OpError> {
   DEVICES.with(|devices| {
     let devices = devices.borrow();
-    let live = devices.get(&id).ok_or_else(lost_error)?;
+    let live = devices.get(&id).ok_or_else(device_lost_error)?;
     live
       .queue_object
       .clone()
@@ -468,9 +468,9 @@ pub fn cached_object(
 ) -> Result<Option<v8::Global<v8::Object>>, OpError> {
   DEVICES.with(|devices| {
     let devices = devices.borrow();
-    let live = devices.get(&id).ok_or_else(lost_error)?;
+    let live = devices.get(&id).ok_or_else(device_lost_error)?;
     if live.lost.load(Ordering::SeqCst) {
-      return Err(lost_error());
+      return Err(device_lost_error());
     }
     let slot = match kind {
       CachedObject::Features => &live.features_object,
@@ -489,9 +489,9 @@ pub fn store_cached(
 ) -> Result<v8::Global<v8::Object>, OpError> {
   DEVICES.with(|devices| {
     let mut devices = devices.borrow_mut();
-    let live = devices.get_mut(&id).ok_or_else(lost_error)?;
+    let live = devices.get_mut(&id).ok_or_else(device_lost_error)?;
     if live.lost.load(Ordering::SeqCst) {
-      return Err(lost_error());
+      return Err(device_lost_error());
     }
     let slot = match kind {
       CachedObject::Features => &mut live.features_object,
@@ -501,7 +501,7 @@ pub fn store_cached(
     if slot.is_none() {
       *slot = Some(object);
     }
-    slot.clone().ok_or_else(lost_error)
+    slot.clone().ok_or_else(device_lost_error)
   })
 }
 
@@ -548,7 +548,7 @@ fn lost_info<'s>(
   object.into()
 }
 
-fn lost_error() -> OpError {
+pub(crate) fn device_lost_error() -> OpError {
   OpError::dom("InvalidStateError", "The GPU device is lost")
 }
 

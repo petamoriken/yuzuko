@@ -89,21 +89,21 @@ macro_rules! callback {
   };
 }
 
-fn path_only(
+fn read_path(
   scope: &mut v8::PinScope,
   args: &v8::FunctionCallbackArguments,
 ) -> Result<std::path::PathBuf, OpError> {
-  path_read(scope, args, false)
+  checked_read_path(scope, args, false)
 }
 
-fn path_entry(
+fn read_entry_path(
   scope: &mut v8::PinScope,
   args: &v8::FunctionCallbackArguments,
 ) -> Result<std::path::PathBuf, OpError> {
-  path_read(scope, args, true)
+  checked_read_path(scope, args, true)
 }
 
-fn path_read(
+fn checked_read_path(
   scope: &mut v8::PinScope,
   args: &v8::FunctionCallbackArguments,
   entry: bool,
@@ -124,7 +124,7 @@ fn path_read(
   Ok(path)
 }
 
-fn one_path(
+fn anchored_path(
   scope: &mut v8::PinScope,
   args: &v8::FunctionCallbackArguments,
 ) -> Result<std::path::PathBuf, OpError> {
@@ -133,7 +133,7 @@ fn one_path(
   crate::permissions::anchor_path(&path)
 }
 
-fn two_paths(
+fn path_pair(
   scope: &mut v8::PinScope,
   args: &v8::FunctionCallbackArguments,
 ) -> Result<(std::path::PathBuf, std::path::PathBuf), OpError> {
@@ -144,11 +144,11 @@ fn two_paths(
   Ok((from, to))
 }
 
-fn two_anchored(
+fn anchored_pair(
   scope: &mut v8::PinScope,
   args: &v8::FunctionCallbackArguments,
 ) -> Result<(std::path::PathBuf, std::path::PathBuf), OpError> {
-  let (from, to) = two_paths(scope, args)?;
+  let (from, to) = path_pair(scope, args)?;
   Ok((
     crate::permissions::anchor_path(&from)?,
     crate::permissions::anchor_path(&to)?,
@@ -248,7 +248,7 @@ fn open_args(
   scope: &mut v8::PinScope,
   args: &v8::FunctionCallbackArguments,
 ) -> Result<(std::path::PathBuf, OpenFlags), OpError> {
-  let path = one_path(scope, args)?;
+  let path = anchored_path(scope, args)?;
   let flags = ready_open_flags(scope, args.get(1))?;
   permit_open(&path, flags)?;
   Ok((path, flags))
@@ -283,11 +283,11 @@ fn open_sync_op(
   Ok(New(FsFile::from_std(file)))
 }
 
-fn create_path(
+fn create_args(
   scope: &mut v8::PinScope,
   args: &v8::FunctionCallbackArguments,
 ) -> Result<std::path::PathBuf, OpError> {
-  let path = one_path(scope, args)?;
+  let path = anchored_path(scope, args)?;
   crate::permissions::check_write(&path)?;
   Ok(path)
 }
@@ -297,7 +297,7 @@ fn create_op(
   scope: &mut v8::PinScope,
   args: &v8::FunctionCallbackArguments,
 ) -> Result<Js, OpError> {
-  let path = create_path(scope, args)?;
+  let path = create_args(scope, args)?;
   let flags = OpenFlags::create_file();
   settle!(
     scope,
@@ -317,7 +317,7 @@ fn create_sync_op(
   scope: &mut v8::PinScope,
   args: &v8::FunctionCallbackArguments,
 ) -> Result<New<FsFile>, OpError> {
-  let path = create_path(scope, args)?;
+  let path = create_args(scope, args)?;
   let file = ready(scope, io::open_file(&path, OpenFlags::create_file()))?;
   Ok(New(FsFile::from_std(file)))
 }
@@ -327,7 +327,7 @@ fn read_file_op(
   scope: &mut v8::PinScope,
   args: &v8::FunctionCallbackArguments,
 ) -> Result<Js, OpError> {
-  let path = path_only(scope, args)?;
+  let path = read_path(scope, args)?;
   settle!(
     scope,
     move || io::read_bytes(&path),
@@ -342,7 +342,7 @@ fn read_file_sync_op(
   scope: &mut v8::PinScope,
   args: &v8::FunctionCallbackArguments,
 ) -> Result<Bytes, OpError> {
-  let path = path_only(scope, args)?;
+  let path = read_path(scope, args)?;
   ready(scope, io::read_bytes(&path).map(Bytes))
 }
 
@@ -351,7 +351,7 @@ fn read_text_file_op(
   scope: &mut v8::PinScope,
   args: &v8::FunctionCallbackArguments,
 ) -> Result<Js, OpError> {
-  let path = path_only(scope, args)?;
+  let path = read_path(scope, args)?;
   settle!(
     scope,
     move || io::read_text(&path),
@@ -368,7 +368,7 @@ fn read_text_file_sync_op(
   scope: &mut v8::PinScope,
   args: &v8::FunctionCallbackArguments,
 ) -> Result<String, OpError> {
-  let path = path_only(scope, args)?;
+  let path = read_path(scope, args)?;
   ready(scope, io::read_text(&path))
 }
 
@@ -376,7 +376,7 @@ fn write_file_args(
   scope: &mut v8::PinScope,
   args: &v8::FunctionCallbackArguments,
 ) -> Result<(std::path::PathBuf, Vec<u8>, io::WriteFlags), OpError> {
-  let path = one_path(scope, args)?;
+  let path = anchored_path(scope, args)?;
   let bytes = ready_copy(scope, args.get(1))?;
   let flags = ready_write_flags(scope, args.get(2))?;
   crate::permissions::check_write(&path)?;
@@ -411,7 +411,7 @@ fn write_text_args(
   scope: &mut v8::PinScope,
   args: &v8::FunctionCallbackArguments,
 ) -> Result<(std::path::PathBuf, String, io::WriteFlags), OpError> {
-  let path = one_path(scope, args)?;
+  let path = anchored_path(scope, args)?;
   let text = ready_text(scope, args.get(1))?;
   let flags = ready_write_flags(scope, args.get(2))?;
   crate::permissions::check_write(&path)?;
@@ -446,7 +446,7 @@ fn mkdir_args(
   scope: &mut v8::PinScope,
   args: &v8::FunctionCallbackArguments,
 ) -> Result<(std::path::PathBuf, io::MkdirFlags), OpError> {
-  let path = one_path(scope, args)?;
+  let path = anchored_path(scope, args)?;
   let flags = ready_mkdir_flags(scope, args.get(1))?;
   crate::permissions::check_write(&path)?;
   Ok((path, flags))
@@ -480,7 +480,7 @@ fn remove_args(
   scope: &mut v8::PinScope,
   args: &v8::FunctionCallbackArguments,
 ) -> Result<(std::path::PathBuf, io::RemoveFlags), OpError> {
-  let path = one_path(scope, args)?;
+  let path = anchored_path(scope, args)?;
   let flags = ready_remove_flags(scope, args.get(1))?;
   permit_remove(&path, flags.recursive)?;
   Ok((path, flags))
@@ -527,7 +527,7 @@ fn rename_args(
   scope: &mut v8::PinScope,
   args: &v8::FunctionCallbackArguments,
 ) -> Result<(std::path::PathBuf, std::path::PathBuf), OpError> {
-  let (from, to) = two_anchored(scope, args)?;
+  let (from, to) = anchored_pair(scope, args)?;
   crate::permissions::check_read(&from)?;
   crate::permissions::check_write(&from)?;
   crate::permissions::check_read(&to)?;
@@ -586,7 +586,7 @@ fn stat_kind(
   args: &v8::FunctionCallbackArguments,
   follow: bool,
 ) -> Result<Js, OpError> {
-  let path = path_entry(scope, args)?;
+  let path = read_entry_path(scope, args)?;
   settle!(
     scope,
     move || io::stat_path(&path, follow),
@@ -619,7 +619,7 @@ fn stat_sync_kind(
   args: &v8::FunctionCallbackArguments,
   follow: bool,
 ) -> Result<Js, OpError> {
-  let path = path_entry(scope, args)?;
+  let path = read_entry_path(scope, args)?;
   let info = io::stat_path(&path, follow);
   let info = ready(scope, info)?;
   let value = value::info_value(scope, &info);
@@ -632,7 +632,7 @@ fn read_dir_op(
   scope: &mut v8::PinScope,
   args: &v8::FunctionCallbackArguments,
 ) -> Result<Js, OpError> {
-  let path = path_only(scope, args)?;
+  let path = read_path(scope, args)?;
   settle!(
     scope,
     move || io::read_directory(&path),
@@ -649,7 +649,7 @@ fn read_dir_sync_op(
   scope: &mut v8::PinScope,
   args: &v8::FunctionCallbackArguments,
 ) -> Result<Js, OpError> {
-  let path = path_only(scope, args)?;
+  let path = read_path(scope, args)?;
   let entries = io::read_directory(&path);
   let entries = ready(scope, entries)?;
   let value = value::entries_value(scope, &entries);
@@ -661,7 +661,7 @@ fn copy_args(
   scope: &mut v8::PinScope,
   args: &v8::FunctionCallbackArguments,
 ) -> Result<(std::path::PathBuf, std::path::PathBuf), OpError> {
-  let (from, to) = two_anchored(scope, args)?;
+  let (from, to) = anchored_pair(scope, args)?;
   crate::permissions::check_read(&from)?;
   crate::permissions::check_write(&to)?;
   Ok((from, to))
@@ -696,7 +696,7 @@ fn real_path_op(
   scope: &mut v8::PinScope,
   args: &v8::FunctionCallbackArguments,
 ) -> Result<Js, OpError> {
-  let path = path_only(scope, args)?;
+  let path = read_path(scope, args)?;
   settle!(
     scope,
     move || io::real_path(&path),
@@ -713,7 +713,7 @@ fn real_path_sync_op(
   scope: &mut v8::PinScope,
   args: &v8::FunctionCallbackArguments,
 ) -> Result<String, OpError> {
-  let path = path_only(scope, args)?;
+  let path = read_path(scope, args)?;
   ready(scope, io::real_path(&path))
 }
 
@@ -721,7 +721,7 @@ fn truncate_args(
   scope: &mut v8::PinScope,
   args: &v8::FunctionCallbackArguments,
 ) -> Result<(std::path::PathBuf, u64), OpError> {
-  let path = one_path(scope, args)?;
+  let path = anchored_path(scope, args)?;
   let len = ready_length(scope, args.get(1))?;
   crate::permissions::check_write(&path)?;
   Ok((path, len))
@@ -823,7 +823,7 @@ fn chown_args(
   scope: &mut v8::PinScope,
   args: &v8::FunctionCallbackArguments,
 ) -> Result<(std::path::PathBuf, Option<u32>, Option<u32>), OpError> {
-  let path = one_path(scope, args)?;
+  let path = anchored_path(scope, args)?;
   let uid = value::id_arg(
     scope,
     args.get(1),
@@ -844,7 +844,7 @@ fn symlink_args(
   scope: &mut v8::PinScope,
   args: &v8::FunctionCallbackArguments,
 ) -> Result<(std::path::PathBuf, std::path::PathBuf, io::LinkKind), OpError> {
-  let (old, new) = two_paths(scope, args)?;
+  let (old, new) = path_pair(scope, args)?;
   let kind = value::link_kind(scope, args.get(2));
   let kind = ready(scope, kind)?;
   // The stored target stays the caller's string. The new path is absolute
@@ -869,7 +869,7 @@ fn utime_args(
   scope: &mut v8::PinScope,
   args: &v8::FunctionCallbackArguments,
 ) -> Result<(std::path::PathBuf, io::FileTime, io::FileTime), OpError> {
-  let path = one_path(scope, args)?;
+  let path = anchored_path(scope, args)?;
   let atime = value::time_arg(scope, args.get(1));
   let atime = ready(scope, atime)?;
   let mtime = value::time_arg(scope, args.get(2));
@@ -884,7 +884,7 @@ fn chmod_args(
   scope: &mut v8::PinScope,
   args: &v8::FunctionCallbackArguments,
 ) -> Result<(std::path::PathBuf, u32), OpError> {
-  let path = one_path(scope, args)?;
+  let path = anchored_path(scope, args)?;
   let mode = ready_mode(scope, args.get(1))?;
   crate::permissions::check_write(&path)?;
   Ok((path, mode))
@@ -957,7 +957,7 @@ fn link_args(
   scope: &mut v8::PinScope,
   args: &v8::FunctionCallbackArguments,
 ) -> Result<(std::path::PathBuf, std::path::PathBuf), OpError> {
-  let (old, new) = two_anchored(scope, args)?;
+  let (old, new) = anchored_pair(scope, args)?;
   crate::permissions::check_read(&old)?;
   // The new name is the same inode. Writing it changes the old file.
   crate::permissions::check_write(&old)?;
@@ -1017,7 +1017,7 @@ fn read_link_args(
   scope: &mut v8::PinScope,
   args: &v8::FunctionCallbackArguments,
 ) -> Result<std::path::PathBuf, OpError> {
-  let path = one_path(scope, args)?;
+  let path = anchored_path(scope, args)?;
   crate::permissions::check_read(&path)?;
   Ok(path)
 }

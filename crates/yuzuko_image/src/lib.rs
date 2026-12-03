@@ -1,12 +1,12 @@
 //! Image decoders, `ImageData`, `ImageBitmap`, and `createImageBitmap`.
 
-pub mod av1;
 mod bitmap;
 mod clone;
-mod create;
+mod create_image_bitmap;
 mod data;
-mod frame;
+mod frame_lookup;
 mod raster;
+pub mod rav1d;
 mod vector;
 
 use std::sync::Once;
@@ -14,8 +14,8 @@ use std::sync::Once;
 pub use bitmap::ImageBitmap;
 pub use clone::{read_raster, write_raster};
 pub use data::ImageData;
-pub use frame::{FramePixels, frame_pixels, install_frame_lookup};
-pub use raster::color::{convert, convert_encoded};
+pub use frame_lookup::{FramePixels, frame_pixels, install_frame_lookup};
+pub use raster::color::{convert_color_space, convert_encoded};
 pub use raster::decode::{
   DecodeError as ImageDecodeError, ImageFrame, ImageFrames,
   decode as decode_image, decode_frames,
@@ -42,5 +42,5 @@ pub fn register() {
 fn install(scope: &mut v8::PinScope) {
   data::ImageData::install(scope);
   bitmap::ImageBitmap::install(scope);
-  create::install(scope);
+  create_image_bitmap::install(scope);
 }

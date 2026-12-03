@@ -1,4 +1,6 @@
-//! winit windows and an opaque wgpu clear. Headless sessions never call this.
+//! Native windows through winit: the event loop, canvas and WebGPU
+//! presentation, display refresh, IME, cursor, and fullscreen. Headless
+//! sessions never call this.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -29,12 +31,12 @@ use crate::surface::inbox::{
 struct Wake;
 
 #[cfg(feature = "accessibility")]
-struct Activation {
+struct InitialTree {
   id: u64,
 }
 
 #[cfg(feature = "accessibility")]
-impl accesskit::ActivationHandler for Activation {
+impl accesskit::ActivationHandler for InitialTree {
   fn request_initial_tree(&mut self) -> Option<accesskit::TreeUpdate> {
     Some(crate::a11y::full_tree(self.id))
   }
@@ -54,10 +56,10 @@ impl accesskit::ActionHandler for ActionBridge {
 }
 
 #[cfg(feature = "accessibility")]
-struct Deactivate;
+struct IgnoreDeactivation;
 
 #[cfg(feature = "accessibility")]
-impl accesskit::DeactivationHandler for Deactivate {
+impl accesskit::DeactivationHandler for IgnoreDeactivation {
   fn deactivate_accessibility(&mut self) {}
 }
 
@@ -1061,11 +1063,11 @@ impl App {
       accesskit_winit::Adapter::with_direct_handlers(
         event_loop,
         &window,
-        Activation { id },
+        InitialTree { id },
         ActionBridge {
           proxy: self.proxy.clone(),
         },
-        Deactivate,
+        IgnoreDeactivation,
       )
     };
     #[cfg(not(feature = "accessibility"))]

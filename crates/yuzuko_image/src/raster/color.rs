@@ -137,7 +137,7 @@ pub fn apply_source(
     KnownSpace::DisplayP3 => {
       raster.color_space = ColorSpace::DisplayP3;
       if to_srgb {
-        convert(raster, ColorSpace::Srgb);
+        convert_color_space(raster, ColorSpace::Srgb);
       }
       Ok(())
     }
@@ -153,7 +153,7 @@ pub fn apply_source(
   }
 }
 
-pub fn convert(raster: &mut Raster, destination: ColorSpace) {
+pub fn convert_color_space(raster: &mut Raster, destination: ColorSpace) {
   if raster.color_space == destination {
     return;
   }

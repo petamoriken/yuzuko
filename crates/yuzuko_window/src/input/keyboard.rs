@@ -650,7 +650,7 @@ mod platform {
     {
       return None;
     }
-    let hwnd = crate::os::focused_hwnd()?;
+    let hwnd = crate::native::focused_hwnd()?;
     {
       let mut target = lock_target();
       target.hwnd = hwnd;
@@ -862,7 +862,7 @@ mod platform {
   }
 
   fn x11_window(id: u64) -> Option<(*mut c_void, c_ulong)> {
-    crate::os::with_window(id, |window| {
+    crate::native::with_window(id, |window| {
       let display = window.display_handle().ok()?;
       let handle = window.window_handle().ok()?;
       match (display.as_raw(), handle.as_raw()) {

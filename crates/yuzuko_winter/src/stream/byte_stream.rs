@@ -33,7 +33,7 @@ use super::watch_promise;
 pub(super) type Resume = Box<dyn FnOnce()>;
 
 thread_local! {
-  static BYTES: RefCell<HashMap<u64, ByteCtrl>> = RefCell::new(HashMap::new());
+  static BYTES: RefCell<HashMap<u64, ByteController>> = RefCell::new(HashMap::new());
   static TEES: RefCell<HashMap<u64, ByteTee>> = RefCell::new(HashMap::new());
   static RESUMES: RefCell<HashMap<u64, Resume>> = RefCell::new(HashMap::new());
 }
@@ -80,7 +80,7 @@ struct PullInto {
   reader: PullReader,
 }
 
-struct ByteCtrl {
+struct ByteController {
   queue: VecDeque<QueueChunk>,
   queue_total: usize,
   pending: VecDeque<PullInto>,
@@ -137,12 +137,12 @@ pub(super) fn is_byte(id: u64) -> bool {
   BYTES.with(|slot| slot.borrow().contains_key(&id))
 }
 
-pub(super) fn create_push() -> u64 {
-  let id = super::alloc();
+pub(super) fn new_push_stream() -> u64 {
+  let id = super::next_id();
   READS.with(|slot| {
     slot.borrow_mut().insert(
       id,
-      super::ReadState {
+      super::ReadableState {
         queue: VecDeque::new(),
         queued: 0.0,
         high_water: 0.0,
@@ -165,7 +165,7 @@ pub(super) fn create_push() -> u64 {
   BYTES.with(|slot| {
     slot.borrow_mut().insert(
       id,
-      ByteCtrl {
+      ByteController {
         queue: VecDeque::new(),
         queue_total: 0,
         pending: VecDeque::new(),
@@ -188,7 +188,7 @@ pub(super) fn push_bytes(
   if bytes.is_empty() {
     return phase_of(id) == Some(Phase::Readable);
   }
-  let view = crate::bytes::uint8_array(scope, bytes);
+  let view = crate::js_buffers::uint8_array(scope, bytes);
   enqueue_view(scope, id, view.into(), false).is_ok()
 }
 
@@ -238,11 +238,11 @@ pub(super) fn construct(
   let (high_water, _) = read_strategy(scope, strategy, 0.0)?;
   let auto = auto_allocate(scope, source)?;
   let (start, pull, cancel) = source_methods(scope, source)?;
-  let id = super::alloc();
+  let id = super::next_id();
   READS.with(|slot| {
     slot.borrow_mut().insert(
       id,
-      super::ReadState {
+      super::ReadableState {
         queue: VecDeque::new(),
         queued: 0.0,
         high_water,
@@ -265,7 +265,7 @@ pub(super) fn construct(
   BYTES.with(|slot| {
     slot.borrow_mut().insert(
       id,
-      ByteCtrl {
+      ByteController {
         queue: VecDeque::new(),
         queue_total: 0,
         pending: VecDeque::new(),
@@ -460,7 +460,7 @@ pub(super) fn acquire_byob(
   }
   let resolver = v8::PromiseResolver::new(scope).unwrap();
   let promise = resolver.get_promise(scope);
-  let id = super::alloc();
+  let id = super::next_id();
   let phase = phase_of(stream);
   READERS.with(|slot| {
     slot.borrow_mut().insert(
@@ -597,7 +597,7 @@ pub(super) fn tee(
     return Err(OpError::type_("The stream is locked"));
   }
   let reader = super::acquire_reader(scope, id)?;
-  let tee = super::alloc();
+  let tee = super::next_id();
   let resolver = v8::PromiseResolver::new(scope).unwrap();
   let promise = resolver.get_promise(scope);
   let cancel_a = tee_cancel_function(scope, tee, 0)?;
@@ -633,11 +633,11 @@ fn empty_branch(
   branch: u8,
   cancel: v8::Local<v8::Function>,
 ) -> Result<v8::Global<v8::Object>, OpError> {
-  let id = super::alloc();
+  let id = super::next_id();
   READS.with(|slot| {
     slot.borrow_mut().insert(
       id,
-      super::ReadState {
+      super::ReadableState {
         queue: VecDeque::new(),
         queued: 0.0,
         high_water: 0.0,
@@ -660,7 +660,7 @@ fn empty_branch(
   BYTES.with(|slot| {
     slot.borrow_mut().insert(
       id,
-      ByteCtrl {
+      ByteController {
         queue: VecDeque::new(),
         queue_total: 0,
         pending: VecDeque::new(),
@@ -838,7 +838,7 @@ fn alloc_buffer<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   length: usize,
 ) -> Result<v8::Local<'s, v8::ArrayBuffer>, OpError> {
-  Ok(crate::bytes::array_buffer(scope, vec![0u8; length]))
+  Ok(crate::js_buffers::array_buffer(scope, vec![0u8; length]))
 }
 
 fn push_pull(scope: &mut v8::PinScope, stream: u64, pull: PullInto) {
@@ -1196,7 +1196,7 @@ fn enqueue_clone(
 ) -> Result<(), OpError> {
   let buffer = v8::Local::new(scope, buffer);
   let bytes = copy_out(buffer, offset, length)?;
-  let cloned = crate::bytes::array_buffer(scope, bytes);
+  let cloned = crate::js_buffers::array_buffer(scope, bytes);
   enqueue_chunk(scope, stream, cloned, 0, length);
   Ok(())
 }
@@ -1975,7 +1975,7 @@ fn transfer_buffer<'s>(
   }
   let length = buffer.byte_length();
   let bytes = copy_out(buffer, 0, length)?;
-  let next = crate::bytes::array_buffer(scope, bytes);
+  let next = crate::js_buffers::array_buffer(scope, bytes);
   let _ = buffer.detach(None);
   Ok(next)
 }
@@ -2293,7 +2293,7 @@ fn clone_uint8<'s>(
     .ok_or_else(|| OpError::type_("The chunk buffer is missing"))?;
   let length = view.byte_length();
   let bytes = copy_out(buffer, view.byte_offset(), length)?;
-  let cloned = crate::bytes::array_buffer(scope, bytes);
+  let cloned = crate::js_buffers::array_buffer(scope, bytes);
   uint8_view(scope, cloned, 0, length)
 }
 

@@ -6,7 +6,7 @@ pub(super) fn parent(
   use objc2::rc::Retained;
   use objc2_app_kit::NSView;
   use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-  let view = crate::os::with_window(id, |window| {
+  let view = crate::native::with_window(id, |window| {
     let handle = window.window_handle().ok()?;
     match handle.as_raw() {
       RawWindowHandle::AppKit(appkit) => {

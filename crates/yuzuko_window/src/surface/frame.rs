@@ -6,7 +6,7 @@ use yuzuko_core::LoopInterest;
 
 use crate::input;
 use crate::input::gamepad;
-use crate::os;
+use crate::native;
 use crate::surface;
 use crate::surface::inbox;
 
@@ -25,7 +25,7 @@ pub fn drive(scope: &mut v8::PinScope) -> bool {
     return true;
   }
   let started = Instant::now();
-  os::pump(Some(Duration::ZERO));
+  native::pump(Some(Duration::ZERO));
   let now = Instant::now();
   // The refresh often lands a fraction of a millisecond before the frame
   // deadline. Treat that wake as the frame, or the next pump waits again.
@@ -62,12 +62,12 @@ pub fn wait(timeout: Option<Duration>) {
   if live && long {
     // Cap the OS wait while a worker is alive. A poke during `pump` does not
     // make that pump return, so the caller polls and reads the inbox.
-    if !os::pump(Some(Duration::from_millis(5))) {
+    if !native::pump(Some(Duration::from_millis(5))) {
       yuzuko_core::wait_for_tasks(timeout);
     }
     return;
   }
-  if !os::pump(timeout) {
+  if !native::pump(timeout) {
     yuzuko_core::wait_for_tasks(timeout);
   }
 }
@@ -81,7 +81,7 @@ fn run_ready(scope: &mut v8::PinScope, deadline: Instant) -> bool {
   crate::shell::clipboard::poll(scope);
   crate::shell::tray::poll(scope);
   crate::shell::dock::poll(scope);
-  os::begin_present_turn();
+  native::begin_present_turn();
   let mut did = false;
   let mut ran_frame = Vec::new();
   #[cfg(feature = "accessibility")]

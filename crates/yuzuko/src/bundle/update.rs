@@ -139,10 +139,14 @@ static FETCH: Mutex<()> = Mutex::new(());
 
 /// Installs `Yuzuko.appVersion` and `Yuzuko.autoUpdate` on the main realm.
 pub fn install_auto_update() {
-  INSTALL.call_once(|| yuzuko_core::add_extension(&install_updater));
+  INSTALL
+    .call_once(|| yuzuko_core::add_extension(&install_auto_update_globals));
 }
 
-pub fn enable_updater(resources: PathBuf) {
+/// Marks the process as a packaged app whose bundle lives at `resources`,
+/// then installs the same globals. `appVersion` and the update feed are read
+/// from that bundle.
+pub fn enable_auto_update(resources: PathBuf) {
   *lock(&RESOURCES) = Some(resources);
   install_auto_update();
 }
@@ -151,7 +155,7 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
   mutex.lock().unwrap_or_else(|error| error.into_inner())
 }
 
-fn install_updater(scope: &mut v8::PinScope) {
+fn install_auto_update_globals(scope: &mut v8::PinScope) {
   if yuzuko_core::is_dedicated_worker() {
     return;
   }
@@ -871,11 +875,11 @@ fn verify_bytes(key: &[u8; 32], payload: &[u8], signature: &[u8; 64]) -> bool {
 fn staged_key(updates: &Path) -> Result<[u8; 32], ()> {
   let bytes = read_limited(&updates.join("public-key"), 32)?;
   let bytes: [u8; 32] = bytes.try_into().map_err(|_| ())?;
-  decode_public_key_bytes(&bytes)?;
+  check_public_key(&bytes)?;
   Ok(bytes)
 }
 
-fn decode_public_key_bytes(bytes: &[u8; 32]) -> Result<(), ()> {
+fn check_public_key(bytes: &[u8; 32]) -> Result<(), ()> {
   let key = VerifyingKey::from_bytes(bytes).map_err(|_| ())?;
   if key.is_weak() { Err(()) } else { Ok(()) }
 }
@@ -1396,7 +1400,7 @@ fn read_response(
   max: usize,
 ) -> Result<Vec<u8>, Failure> {
   let mut raw = Vec::new();
-  let mut tmp = [0u8; 8192];
+  let mut chunk = [0u8; 8192];
   let (start, code, content_length) = loop {
     let mut headers = [httparse::EMPTY_HEADER; 64];
     let mut response = httparse::Response::new(&mut headers);
@@ -1410,11 +1414,11 @@ fn read_response(
       }
       httparse::Status::Partial => {}
     }
-    let count = read_some(stream, &mut tmp).map_err(|()| DOWNLOAD_FAILED)?;
+    let count = read_some(stream, &mut chunk).map_err(|()| DOWNLOAD_FAILED)?;
     if count == 0 {
       return Err(DOWNLOAD_FAILED);
     }
-    raw.extend_from_slice(&tmp[..count]);
+    raw.extend_from_slice(&chunk[..count]);
   };
   if start > HEADER_LIMIT || code != Some(200) {
     return Err(DOWNLOAD_FAILED);
@@ -1426,12 +1430,13 @@ fn read_response(
       return Err(DOWNLOAD_FAILED);
     }
     while body.len() < len {
-      let count = read_some(stream, &mut tmp).map_err(|()| DOWNLOAD_FAILED)?;
+      let count =
+        read_some(stream, &mut chunk).map_err(|()| DOWNLOAD_FAILED)?;
       if count == 0 {
         return Err(TRUNCATED);
       }
       let need = len - body.len();
-      body.extend_from_slice(&tmp[..count.min(need)]);
+      body.extend_from_slice(&chunk[..count.min(need)]);
     }
     body.truncate(len);
     return Ok(body);
@@ -1440,11 +1445,11 @@ fn read_response(
     if body.len() > max {
       return Err(DOWNLOAD_FAILED);
     }
-    let count = read_some(stream, &mut tmp).map_err(|()| DOWNLOAD_FAILED)?;
+    let count = read_some(stream, &mut chunk).map_err(|()| DOWNLOAD_FAILED)?;
     if count == 0 {
       break;
     }
-    body.extend_from_slice(&tmp[..count]);
+    body.extend_from_slice(&chunk[..count]);
   }
   if body.len() > max {
     return Err(DOWNLOAD_FAILED);
@@ -1986,12 +1991,12 @@ mod tests {
         }
         let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
         let mut buf = Vec::new();
-        let mut tmp = [0u8; 1024];
+        let mut chunk = [0u8; 1024];
         loop {
-          match stream.read(&mut tmp) {
+          match stream.read(&mut chunk) {
             Ok(0) => break,
             Ok(count) => {
-              buf.extend_from_slice(&tmp[..count]);
+              buf.extend_from_slice(&chunk[..count]);
               if buf.windows(4).any(|window| window == b"\r\n\r\n") {
                 break;
               }

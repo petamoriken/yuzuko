@@ -8,8 +8,8 @@ mod gpu;
 mod identity;
 mod input;
 mod media;
+mod native;
 mod navigator;
-mod os;
 mod png_rgba;
 mod session;
 mod shell;
@@ -60,7 +60,7 @@ fn test_inject_enabled() -> bool {
 
 pub use canvas::{
   CanvasHooks, CanvasSnapshot, ContextKind, OffscreenCanvas, WebGpuHooks,
-  canvas_layers_open, install_hooks, install_presented_bitmap,
+  canvas_layers_open, install_canvas_hooks, install_presented_bitmap,
   install_webgpu_hooks, offscreen_bitmap, offscreen_canvas, present_canvas,
   present_webgpu, reset_canvas_bitmap, snapshot_canvas,
 };
@@ -69,7 +69,7 @@ pub use gpu::{
   foreign as gpu_foreign, with_device, with_gpu,
 };
 pub use identity::set_app_identity;
-pub use os::{canvas_is_transparent, request_redraw};
+pub use native::{canvas_is_transparent, request_redraw};
 pub use session::headless;
 pub use surface::fit::{
   ImageRendering, ObjectFit, PresentStyle, composite, composite_pad,
@@ -107,7 +107,7 @@ fn shutdown() {
   shell::dock::release();
   shell::menu::clear();
   input::keyboard::clear();
-  os::shutdown();
+  native::shutdown();
   #[cfg(feature = "accessibility")]
   a11y::clear();
   surface::inbox::clear();

@@ -56,20 +56,20 @@ use skrifa::outline::OutlinePen;
 
 /// Outlines for one wrapped `<text>`, in that element's user space.
 #[derive(Clone, Default)]
-pub(super) struct CssShape {
-  pub(super) paths: Vec<CssPath>,
+pub(super) struct WrappedShape {
+  pub(super) paths: Vec<WrappedPath>,
 }
 
 #[derive(Clone)]
-pub(super) struct CssPath {
+pub(super) struct WrappedPath {
   pub(super) path: BezPath,
   pub(super) fill: Option<[f32; 4]>,
-  pub(super) stroke: Option<CssStroke>,
+  pub(super) stroke: Option<WrappedStroke>,
   pub(super) stroke_first: bool,
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct CssStroke {
+pub(super) struct WrappedStroke {
   pub(super) color: [f32; 4],
   pub(super) width: f32,
   pub(super) cap: u8,
@@ -78,22 +78,22 @@ pub(super) struct CssStroke {
 }
 
 #[derive(Clone)]
-struct Anon {
+struct AnonymousText {
   sample: String,
-  shape: Option<CssShape>,
+  shape: Option<WrappedShape>,
   used: bool,
 }
 
 #[derive(Default)]
-pub(super) struct CssText {
-  by_id: std::collections::HashMap<String, Option<CssShape>>,
-  anonymous: Vec<Anon>,
+pub(super) struct WrappedText {
+  by_id: std::collections::HashMap<String, Option<WrappedShape>>,
+  anonymous: Vec<AnonymousText>,
 }
 
-impl CssText {
+impl WrappedText {
   /// The wrapped shape for this usvg text, when the element opted into CSS
   /// layout. `None` means the caller should draw `flattened()`.
-  pub(super) fn take(&mut self, text: &usvg::Text) -> Option<CssShape> {
+  pub(super) fn take(&mut self, text: &usvg::Text) -> Option<WrappedShape> {
     if !text.id().is_empty() {
       return self.by_id.get(text.id()).cloned().flatten();
     }
@@ -113,9 +113,9 @@ pub(super) fn collect(
   viewport_h: f64,
   embedded: &[(String, Vec<u8>)],
   loaded: &[(String, Vec<u8>)],
-) -> CssText {
+) -> WrappedText {
   if !mentions_inline_size(xml) {
-    return CssText::default();
+    return WrappedText::default();
   }
   let options = usvg::roxmltree::ParsingOptions {
     allow_dtd: true,
@@ -124,7 +124,7 @@ pub(super) fn collect(
   let Ok(document) =
     usvg::roxmltree::Document::parse_with_options(xml, options)
   else {
-    return CssText::default();
+    return WrappedText::default();
   };
   let mut fonts = layout_fonts();
   for (family, bytes) in embedded.iter().chain(loaded) {
@@ -137,7 +137,7 @@ pub(super) fn collect(
   // otherwise it is the resolved viewport passed in by the decoder.
   let (user_w, user_h) =
     element_viewport(root, viewport_w as f32, viewport_h as f32, None);
-  let mut built = CssText::default();
+  let mut built = WrappedText::default();
   let mut env = Env {
     fonts: &mut fonts,
     layout: &mut layout,
@@ -198,7 +198,7 @@ fn walk_rendered(
   parent: &Resolved,
   is_root: bool,
   env: &mut Env<'_>,
-  built: &mut CssText,
+  built: &mut WrappedText,
   walk: &mut Walk<'_, '_>,
 ) {
   // usvg drops an unknown name or a foreign namespace, and does not walk
@@ -284,7 +284,7 @@ fn expand_use(
   node: usvg::roxmltree::Node<'_, '_>,
   style: &Resolved,
   env: &mut Env<'_>,
-  built: &mut CssText,
+  built: &mut WrappedText,
   walk: &mut Walk<'_, '_>,
 ) {
   let Some(id) = fragment_id(node) else {
@@ -338,7 +338,7 @@ fn expand_markers(
   node: usvg::roxmltree::Node<'_, '_>,
   style: &Resolved,
   env: &mut Env<'_>,
-  built: &mut CssText,
+  built: &mut WrappedText,
   walk: &mut Walk<'_, '_>,
 ) {
   if style.visibility_hidden || style.visibility_collapse {
@@ -384,7 +384,7 @@ fn emit_marker_kind(
   count: usize,
   style: &Resolved,
   env: &mut Env<'_>,
-  built: &mut CssText,
+  built: &mut WrappedText,
   walk: &mut Walk<'_, '_>,
 ) {
   if count == 0 {
@@ -421,7 +421,7 @@ fn emit_marker_kind(
   walk.inside_use = true;
   walk.depth += 1;
   walk.stack.push(marker.id());
-  let mut local = CssText::default();
+  let mut local = WrappedText::default();
   // Percentages inside the marker use the referencing shape's viewport.
   // Presentation style comes from the marker's own ancestors.
   let mut nested = Env {
@@ -787,7 +787,7 @@ fn record_text(
   node: usvg::roxmltree::Node<'_, '_>,
   style: &Resolved,
   env: &mut Env<'_>,
-  built: &mut CssText,
+  built: &mut WrappedText,
   force_flat: bool,
   inside_use: bool,
 ) {
@@ -811,7 +811,7 @@ fn record_text(
   if sample.is_empty() {
     return;
   }
-  built.anonymous.push(Anon {
+  built.anonymous.push(AnonymousText {
     sample,
     shape,
     used: false,
@@ -1171,7 +1171,7 @@ fn layout_text(
   node: usvg::roxmltree::Node<'_, '_>,
   style: &Resolved,
   env: &mut Env<'_>,
-) -> Option<CssShape> {
+) -> Option<WrappedShape> {
   let inline = style.inline_size?;
   if !inline.is_finite() || inline <= 0.0 || !style.horizontal {
     return None;
@@ -1541,14 +1541,14 @@ fn outline_layout(
   anchor_x: f32,
   anchor_y: f32,
   inline: f32,
-) -> CssShape {
+) -> WrappedShape {
   let Some(first) = layout.first_baseline() else {
-    return CssShape::default();
+    return WrappedShape::default();
   };
   // `positioned_glyphs` already includes alignment. This is only the box.
   let origin_x = box_origin(style.anchor, style.direction, anchor_x, inline);
   let shift_y = anchor_y - first;
-  let mut shape = CssShape::default();
+  let mut shape = WrappedShape::default();
   for line in layout.lines() {
     for item in line.items() {
       let parley::PositionedLayoutItem::GlyphRun(run) = item else {
@@ -1604,7 +1604,7 @@ fn box_origin(
   }
 }
 
-fn push_ink(shape: &mut CssShape, path: BezPath, ink: &Ink) {
+fn push_ink(shape: &mut WrappedShape, path: BezPath, ink: &Ink) {
   if path.is_empty() {
     return;
   }
@@ -1614,7 +1614,7 @@ fn push_ink(shape: &mut CssShape, path: BezPath, ink: &Ink) {
   };
   let stroke = match ink.stroke {
     Paint::Solid(color) if color[3] > 0.0 && ink.stroke_width > 0.0 => {
-      Some(CssStroke {
+      Some(WrappedStroke {
         color,
         width: ink.stroke_width,
         cap: ink.cap,
@@ -1627,7 +1627,7 @@ fn push_ink(shape: &mut CssShape, path: BezPath, ink: &Ink) {
   if fill.is_none() && stroke.is_none() {
     return;
   }
-  shape.paths.push(CssPath {
+  shape.paths.push(WrappedPath {
     path,
     fill,
     stroke,
@@ -1636,7 +1636,7 @@ fn push_ink(shape: &mut CssShape, path: BezPath, ink: &Ink) {
 }
 
 fn paint_decorations(
-  shape: &mut CssShape,
+  shape: &mut WrappedShape,
   run: &parley::GlyphRun<'_, Ink>,
   origin_x: f32,
   shift_y: f32,
@@ -1695,7 +1695,7 @@ fn paint_decorations(
 }
 
 fn push_rule(
-  shape: &mut CssShape,
+  shape: &mut WrappedShape,
   x0: f64,
   x1: f64,
   top: f32,
@@ -1710,7 +1710,7 @@ fn push_rule(
   path.line_to((x1, y1));
   path.line_to((x0, y1));
   path.close_path();
-  shape.paths.push(CssPath {
+  shape.paths.push(WrappedPath {
     path,
     fill: Some(color),
     stroke: None,

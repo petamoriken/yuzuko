@@ -6,7 +6,7 @@
 
 mod canvas;
 mod device;
-mod encode;
+mod encoder;
 mod js;
 mod label;
 mod resource;
@@ -22,7 +22,7 @@ pub fn register() {
       present_request: canvas::present_request,
       stage: canvas::stage,
       present: canvas::present,
-      discard_present: canvas::discard_staged,
+      discard_staged: canvas::discard_staged,
       expire: canvas::expire,
       resized: canvas::resized,
       dispose: canvas::dispose,

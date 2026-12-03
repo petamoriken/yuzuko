@@ -2,7 +2,7 @@
 
 use serde_json::{Map, Value, json};
 
-use crate::model::{Attr, KeyValue};
+use crate::attr::{Attr, KeyValue};
 
 pub fn encode_traces(resource: &[KeyValue], spans: &[SpanOut]) -> Vec<u8> {
   let mut scope_spans = Vec::new();

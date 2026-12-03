@@ -398,7 +398,7 @@ pub fn is_dedicated_worker() -> bool {
 /// A thread that has not entered a realm is not one. Callers that record a
 /// canvas draw use this so a unit test can mark the canvas without a realm.
 #[inline]
-pub fn on_dedicated_worker() -> bool {
+pub fn try_is_dedicated_worker() -> bool {
   STATE.with(|slot| {
     slot
       .borrow()

@@ -877,7 +877,8 @@ fn read_granted_script(path: &Path) -> Result<String, WorkerLoadError> {
   if !crate::permissions::permissions_are_open() {
     let denied =
       || worker_permission(crate::permissions::path_not_allowed(false, path));
-    let real = crate::sys::fd_path::fd_path(&file).map_err(|_| denied())?;
+    let real =
+      crate::sys::opened_path::opened_path(&file).map_err(|_| denied())?;
     match crate::permissions::path_is_granted(false, &real) {
       Ok(true) => {}
       Ok(false) => return Err(denied()),

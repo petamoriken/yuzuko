@@ -11,7 +11,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 #[cfg(any(feature = "tcp", feature = "udp", feature = "http"))]
-use crate::net::socket_error::Class;
+use crate::net::error::Class;
 use crate::op::{Js, OpError};
 
 thread_local! {
@@ -64,7 +64,7 @@ pub(crate) fn install(scope: &mut v8::PinScope) {
   let mut built = Vec::with_capacity(CLASSES.len());
   let object = v8::Object::new(scope);
   for name in CLASSES {
-    let ctor = make_class(scope, factory, name);
+    let ctor = error_class(scope, factory, name);
     let key = v8::String::new(scope, name).expect("error class");
     object.set(scope, key.into(), ctor.into());
     built.push((*name, v8::Global::new(scope, ctor)));
@@ -184,11 +184,11 @@ pub(crate) fn io_exception(
   error: &std::io::Error,
   generic: &str,
 ) -> OpError {
-  let value = match crate::net::socket_error::map_io(error) {
-    crate::net::socket_error::Mapped::Class { class, code } => {
+  let value = match crate::net::error::map_io(error) {
+    crate::net::error::Mapped::Class { class, code } => {
       class_value(scope, class, code)
     }
-    crate::net::socket_error::Mapped::Generic { code, type_error } => {
+    crate::net::error::Mapped::Generic { code, type_error } => {
       coded_message(scope, generic, code, type_error)
     }
   };
@@ -204,7 +204,7 @@ pub(crate) fn io_exception_message(
   message: &str,
 ) -> OpError {
   let class = crate::errors::codes::io_class_name(error);
-  let code = crate::errors::codes::get_error_code(error);
+  let code = crate::errors::codes::error_code(error);
   let value = if class == "TypeError" {
     coded_message(scope, message, code, true)
   } else if class == "Error" {
@@ -288,7 +288,7 @@ fn factory<'s>(
   v8::Local::<v8::Function>::try_from(value).expect("error class")
 }
 
-fn make_class<'s>(
+fn error_class<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   factory: v8::Local<v8::Function>,
   name: &str,
