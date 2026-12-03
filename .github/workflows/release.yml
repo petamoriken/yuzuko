@@ -260,10 +260,40 @@ jobs:
             "" \
             "The binaries are the default Cargo features, built with the release profile." \
             "yuzuko.d.ts is the TypeScript surface for this tag.")
-          if gh release view "$TAG" >/dev/null 2>&1; then
+          # The repository enables release immutability. Publication locks the
+          # assets and the tag, so every asset is attached to a draft first.
+          # A published release cannot gain or replace an asset. A later run
+          # checks the digests already on that release.
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --draft --title "$TAG" --notes "$notes"
+          fi
+          if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = "true" ]; then
             gh release upload "$TAG" "${assets[@]}" --clobber
-          else
-            gh release create "$TAG" "${assets[@]}" --title "$TAG" --notes "$notes"
+          fi
+          meta=$(mktemp)
+          gh release view "$TAG" --json assets,isDraft,databaseId > "$meta"
+          for asset in "${assets[@]}"; do
+            name=$(basename "$asset")
+            want=$(sha256sum "$asset" | awk '{print tolower($1)}')
+            got=$(jq -r --arg name "$name" \
+              '.assets[] | select(.name == $name) | .digest // ""' "$meta")
+            got=${got#sha256:}
+            got=$(printf '%s' "$got" | tr '[:upper:]' '[:lower:]')
+            if [ "$got" != "$want" ]; then
+              echo "release $TAG asset $name is ${got:-missing}, built file is $want"
+              exit 1
+            fi
+          done
+          if [ "$(jq -r .isDraft "$meta")" = "true" ]; then
+            # Send only draft. A target commit would try to move the tag.
+            printf '%s\n' '{"draft":false}' | gh api --method PATCH \
+              "repos/${GITHUB_REPOSITORY}/releases/$(jq -r .databaseId "$meta")" \
+              --input -
+          fi
+          rm -f "$meta"
+          if [ "$(gh release view "$TAG" --json isImmutable --jq .isImmutable)" != "true" ]; then
+            echo "release $TAG is not immutable"
+            exit 1
           fi
 
       - name: Install Node
