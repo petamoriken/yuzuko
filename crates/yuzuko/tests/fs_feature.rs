@@ -602,7 +602,9 @@ try {
 }
 
 if (Yuzuko.build.os === "linux" || Yuzuko.build.os === "windows") {
-  Yuzuko.mkdirSync("watched/sub");
+  // `sub` holds a directory, so the rename below fails on Windows when the
+  // watcher keeps a handle open inside the tree.
+  Yuzuko.mkdirSync("watched/sub/inner", { recursive: true });
   const tree = Yuzuko.watchFs("watched");
   try {
     Yuzuko.renameSync("watched/sub", "moved");

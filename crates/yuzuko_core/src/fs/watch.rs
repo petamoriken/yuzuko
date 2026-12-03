@@ -17,6 +17,7 @@ use yuzuko_macros::op;
 
 use super::error::{self, FsError};
 
+#[cfg(unix)]
 const WATCH_CAP: usize = 4096;
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -520,7 +521,7 @@ fn signal_stop(stop: &mut StopHandle) {
 #[cfg(not(any(unix, windows)))]
 fn signal_stop(_stop: &mut StopHandle) {}
 
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn child_dirs(path: &Path, later: bool) -> Result<Vec<PathBuf>, FsError> {
   let entries = match std::fs::read_dir(path) {
     Ok(entries) => entries,
@@ -550,10 +551,6 @@ fn child_dirs(path: &Path, later: bool) -> Result<Vec<PathBuf>, FsError> {
     }
     // A read-denied directory is not watched, so its entries are not seen.
     if !readable(&entry.path()) {
-      continue;
-    }
-    #[cfg(windows)]
-    if !watchable_directory(&entry.path()) {
       continue;
     }
     children.push(entry.path());
@@ -1342,7 +1339,7 @@ fn inotify_name(bytes: &[u8]) -> String {
 
 #[cfg(windows)]
 fn prepare(
-  shared: &Arc<WatchShared>,
+  _shared: &Arc<WatchShared>,
   paths: &[PathBuf],
   recursive: bool,
 ) -> Result<Prepared<WinBackend>, FsError> {
@@ -1356,12 +1353,11 @@ fn prepare(
     dirs: HashMap::new(),
     by_path: HashMap::new(),
     next_key: 1,
-    cap_announced: false,
   };
   for path in paths {
     let report = absolute_path(path);
     let meta = std::fs::metadata(&report).map_err(FsError::io)?;
-    backend.add_tree(shared, report, meta.is_dir(), recursive, false)?;
+    backend.add(report, meta.is_dir(), recursive)?;
   }
   Ok(Prepared {
     backend,
@@ -1369,104 +1365,74 @@ fn prepare(
   })
 }
 
+/// One handle per watched path. A recursive directory watch is one
+/// `ReadDirectoryChangesW` subtree watch, so no handle is open inside the
+/// tree: NTFS refuses to rename a directory while a handle is open below it.
+/// `push_event` drops the paths that may not be read.
 #[cfg(windows)]
 struct WinBackend {
   port: Arc<std::os::windows::io::OwnedHandle>,
   dirs: HashMap<usize, WinDir>,
   by_path: HashMap<PathBuf, usize>,
   next_key: usize,
-  cap_announced: bool,
 }
 
 #[cfg(windows)]
 impl WinBackend {
-  fn add_tree(
+  fn add(
     &mut self,
-    shared: &WatchShared,
-    root: PathBuf,
+    report: PathBuf,
     is_dir: bool,
     recursive: bool,
-    later: bool,
   ) -> Result<(), FsError> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::System::IO::CreateIoCompletionPort;
-    let mut pending = vec![(root, is_dir)];
-    while let Some((report, is_dir)) = pending.pop() {
-      if self.cap_announced
-        || self.by_path.contains_key(&report)
-        || !readable(&report)
-      {
-        continue;
-      }
-      if self.dirs.len() >= WATCH_CAP {
-        self.cap_announced = true;
-        push_event(shared, FsEvent::rescan());
-        break;
-      }
-      let (directory, filter) = if is_dir {
-        (report.clone(), None)
-      } else {
-        let parent = report.parent().ok_or_else(|| {
-          FsError::not_supported("The path has no parent directory.")
-        })?;
-        let name = report.file_name().ok_or_else(|| {
-          FsError::not_supported("The path has no parent directory.")
-        })?;
-        (
-          parent.to_path_buf(),
-          Some(name.to_string_lossy().into_owned()),
-        )
-      };
-      let mut dir = match WinDir::open(
-        report.clone(),
-        directory,
-        filter,
-        recursive && is_dir,
-      ) {
-        Ok(dir) => dir,
-        Err(_) if later => continue,
-        Err(error) => return Err(error),
-      };
-      if !dir.current() {
-        continue;
-      }
-      let key = self.next_key;
-      self.next_key += 1;
-      if unsafe {
-        CreateIoCompletionPort(
-          dir.handle.as_raw_handle() as _,
-          self.port.as_raw_handle() as _,
-          key,
-          1,
-        )
-      }
-      .is_null()
-      {
-        return Err(FsError::io(std::io::Error::last_os_error()));
-      }
-      issue_read(&mut dir)?;
-      self.by_path.insert(report.clone(), key);
-      self.dirs.insert(key, dir);
-      if recursive && is_dir {
-        pending.extend(
-          child_dirs(&report, later)?
-            .into_iter()
-            .map(|child| (child, true)),
-        );
-      }
+    if self.by_path.contains_key(&report) || !readable(&report) {
+      return Ok(());
     }
+    let (directory, filter) = if is_dir {
+      (report.clone(), None)
+    } else {
+      let parent = report.parent().ok_or_else(|| {
+        FsError::not_supported("The path has no parent directory.")
+      })?;
+      let name = report.file_name().ok_or_else(|| {
+        FsError::not_supported("The path has no parent directory.")
+      })?;
+      (
+        parent.to_path_buf(),
+        Some(name.to_string_lossy().into_owned()),
+      )
+    };
+    let mut dir =
+      WinDir::open(report.clone(), directory, filter, recursive && is_dir)?;
+    if !dir.current() {
+      return Ok(());
+    }
+    let key = self.next_key;
+    self.next_key += 1;
+    if unsafe {
+      CreateIoCompletionPort(
+        dir.handle.as_raw_handle() as _,
+        self.port.as_raw_handle() as _,
+        key,
+        1,
+      )
+    }
+    .is_null()
+    {
+      return Err(FsError::io(std::io::Error::last_os_error()));
+    }
+    issue_read(&mut dir)?;
+    self.by_path.insert(report, key);
+    self.dirs.insert(key, dir);
     Ok(())
   }
 
-  fn remove_tree(&mut self, path: &Path) {
-    self.by_path.retain(|report, key| {
-      if report.starts_with(path) {
-        self.dirs.remove(key);
-        false
-      } else {
-        true
-      }
-    });
+  fn remove(&mut self, path: &Path) {
+    if let Some(key) = self.by_path.remove(path) {
+      self.dirs.remove(&key);
+    }
   }
 }
 
@@ -1597,60 +1563,25 @@ impl Backend for WinBackend {
       dir.pending = false;
       let report = dir.report.clone();
       if !dir.current() {
-        self.remove_tree(&report);
+        self.remove(&report);
         continue;
       }
-      let mut changes = Vec::new();
       let mut events = Vec::new();
       if ok == 0 || transferred == 0 {
         push_event(&shared, FsEvent::rescan());
-        if dir.recursive {
-          changes.extend(
-            child_dirs(&report, true)
-              .unwrap_or_default()
-              .into_iter()
-              .map(|path| (true, path)),
-          );
-        }
       } else {
-        parse_notifications(dir, transferred, &mut changes, &mut events);
+        parse_notifications(dir, transferred, &mut events);
       }
       if issue_read(dir).is_err() {
-        self.remove_tree(&report);
+        self.remove(&report);
         push_event(&shared, FsEvent::rescan());
         continue;
-      }
-      for (added, path) in changes {
-        if !added {
-          if self
-            .by_path
-            .get(&path)
-            .and_then(|key| self.dirs.get(key))
-            .is_none_or(|dir| dir.filter.is_none())
-          {
-            self.remove_tree(&path);
-          }
-        } else if readable(&path)
-          && watchable_directory(&path)
-          && self.add_tree(&shared, path, true, true, true).is_err()
-        {
-          push_event(&shared, FsEvent::rescan());
-        }
       }
       for event in events {
         push_event(&shared, event);
       }
     }
   }
-}
-
-#[cfg(windows)]
-fn watchable_directory(path: &Path) -> bool {
-  use std::os::windows::fs::MetadataExt;
-  use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
-  std::fs::symlink_metadata(path).is_ok_and(|meta| {
-    meta.is_dir() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
-  })
 }
 
 #[cfg(windows)]
@@ -1676,7 +1607,7 @@ fn issue_read(dir: &mut WinDir) -> Result<(), FsError> {
       handle,
       buffer,
       length,
-      0,
+      i32::from(dir.recursive),
       FILE_NOTIFY_CHANGE_FILE_NAME
         | FILE_NOTIFY_CHANGE_DIR_NAME
         | FILE_NOTIFY_CHANGE_ATTRIBUTES
@@ -1700,7 +1631,6 @@ fn issue_read(dir: &mut WinDir) -> Result<(), FsError> {
 fn parse_notifications(
   dir: &WinDir,
   transferred: u32,
-  changes: &mut Vec<(bool, PathBuf)>,
   events: &mut Vec<FsEvent>,
 ) {
   use windows_sys::Win32::Storage::FileSystem::{
@@ -1743,17 +1673,6 @@ fn parse_notifications(
     } else {
       display_path(&dir.directory.join(&relative))
     };
-    if dir.recursive {
-      match action {
-        FILE_ACTION_ADDED | FILE_ACTION_RENAMED_NEW_NAME => {
-          changes.push((true, dir.directory.join(&relative)))
-        }
-        FILE_ACTION_REMOVED | FILE_ACTION_RENAMED_OLD_NAME => {
-          changes.push((false, dir.directory.join(&relative)))
-        }
-        _ => {}
-      }
-    }
     if action == FILE_ACTION_RENAMED_OLD_NAME {
       if let Some(previous) = old_name.take() {
         events.push(FsEvent::kind("rename", vec![previous]));
