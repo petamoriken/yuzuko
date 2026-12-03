@@ -298,13 +298,22 @@ mod platform {
       .find(|path| std::path::Path::new(path).is_file())
   }
 
-  /// `systemd-inhibit` holding the lock around `sleep infinity`. Both are
-  /// absolute paths, and the child gets an empty environment, so neither
-  /// `PATH` nor a loader variable set by script reaches it.
+  /// `systemd-inhibit` holding the lock around `cat`, which reads a pipe from
+  /// this process. Both are absolute paths, and the child gets an empty
+  /// environment, so neither `PATH` nor a loader variable set by script
+  /// reaches it.
   pub(super) fn inhibit_command() -> Option<Command> {
     let inhibit =
       system_program(&["/usr/bin/systemd-inhibit", "/bin/systemd-inhibit"])?;
-    let sleep = system_program(&["/usr/bin/sleep", "/bin/sleep"])?;
+    let cat = system_program(&["/usr/bin/cat", "/bin/cat"])?;
+    Some(holder_command(inhibit, cat))
+  }
+
+  /// When this process ends without dropping the hold, including on a crash
+  /// or `SIGKILL`, the pipe closes, `cat` reads end of file and exits, and
+  /// `systemd-inhibit` releases the lock as its command ends. A command that
+  /// never exits on its own would keep the lock after the process is gone.
+  fn holder_command(inhibit: &str, cat: &str) -> Command {
     let mut command = Command::new(inhibit);
     command
       .env_clear()
@@ -314,13 +323,12 @@ mod platform {
         "--who=Yuzuko",
         "--why=screen wake lock",
         "--mode=block",
-        sleep,
-        "infinity",
+        cat,
       ])
-      .stdin(Stdio::null())
+      .stdin(Stdio::piped())
       .stdout(Stdio::null())
       .stderr(Stdio::null());
-    Some(command)
+    command
   }
 
   impl Hold {
@@ -332,6 +340,7 @@ mod platform {
 
   impl Drop for Hold {
     fn drop(&mut self) {
+      drop(self.child.stdin.take());
       let _ = self.child.kill();
       let _ = self.child.wait();
     }
@@ -345,8 +354,9 @@ mod platform {
         return;
       };
       assert!(std::path::Path::new(command.get_program()).is_absolute());
-      let sleep = command.get_args().nth(4).unwrap();
-      assert!(std::path::Path::new(sleep).is_absolute(), "{sleep:?}");
+      let cat = command.get_args().nth(4).unwrap();
+      assert!(std::path::Path::new(cat).is_absolute(), "{cat:?}");
+      assert_eq!(command.get_args().count(), 5);
       let envs: Vec<_> = command.get_envs().collect();
       assert_eq!(
         envs,
@@ -355,6 +365,52 @@ mod platform {
           Some(std::ffi::OsStr::new("/usr/bin:/bin"))
         )]
       );
+    }
+
+    /// A stand-in for `systemd-inhibit` skips the options and runs the
+    /// command, as the real program does once it holds the lock. Closing the
+    /// pipe, which is what happens when this process dies, ends the holder.
+    #[test]
+    fn the_holder_exits_when_the_pipe_closes() {
+      use std::os::unix::fs::PermissionsExt;
+      let Some(cat) = super::system_program(&["/usr/bin/cat", "/bin/cat"])
+      else {
+        return;
+      };
+      let dir = std::env::temp_dir()
+        .join(format!("yuzuko-wake-{}", std::process::id()));
+      std::fs::create_dir_all(&dir).unwrap();
+      let inhibit = dir.join("inhibit");
+      std::fs::write(
+        &inhibit,
+        "#!/bin/sh\nwhile [ \"${1#--}\" != \"$1\" ]; do shift; done\nexec \"$@\"\n",
+      )
+      .unwrap();
+      std::fs::set_permissions(
+        &inhibit,
+        std::fs::Permissions::from_mode(0o755),
+      )
+      .unwrap();
+      let mut child = super::holder_command(inhibit.to_str().unwrap(), cat)
+        .spawn()
+        .unwrap();
+      std::thread::sleep(std::time::Duration::from_millis(200));
+      assert!(child.try_wait().unwrap().is_none(), "the holder is running");
+      drop(child.stdin.take());
+      let deadline =
+        std::time::Instant::now() + std::time::Duration::from_secs(10);
+      let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+          break status;
+        }
+        assert!(
+          std::time::Instant::now() < deadline,
+          "the holder kept running"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+      };
+      assert!(status.success(), "{status:?}");
+      let _ = std::fs::remove_dir_all(&dir);
     }
   }
 }
