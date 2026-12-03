@@ -627,6 +627,18 @@ if (Yuzuko.build.os === "linux" || Yuzuko.build.os === "windows") {
     await untilNamed("recreated");
     Yuzuko.writeTextFileSync("watched/sub/replacement-entry", "");
     await untilNamed("replacement-entry");
+    // Removing a tree reports its files, although their directories are
+    // gone by the time the watcher reads those events.
+    Yuzuko.mkdirSync("watched/gone/inner", { recursive: true });
+    Yuzuko.writeTextFileSync("watched/gone-ready", "");
+    await untilNamed("gone-ready");
+    Yuzuko.writeTextFileSync("watched/gone/inner/file", "");
+    await untilNamed("file");
+    Yuzuko.removeSync("watched/gone", { recursive: true });
+    for (;;) {
+      const { value } = await nextEvent(tree);
+      if (value.kind === "remove" && value.paths.some(path => path.endsWith("file"))) break;
+    }
   } finally {
     tree.close();
   }

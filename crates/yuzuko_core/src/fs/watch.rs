@@ -1215,12 +1215,15 @@ impl LinuxBackend {
         }
         continue;
       };
-      // inotify follows the inode across renames. Only attribute child
-      // names to this path while it still identifies the watched inode.
+      // inotify follows the inode across renames. Stop attributing child
+      // names to this path once another inode lives there. A path that no
+      // longer exists keeps its events: inotify queues them in order, so they
+      // happened before the removal, and a move out of the tree already
+      // dropped this watch at the parent's `IN_MOVED_FROM`.
       if mask & libc::IN_MOVE_SELF != 0
         || (mask & (libc::IN_DELETE_SELF | libc::IN_IGNORED) == 0
-          && !std::fs::metadata(&watch.path).is_ok_and(|meta| {
-            meta.dev() == watch.device && meta.ino() == watch.inode
+          && std::fs::metadata(&watch.path).is_ok_and(|meta| {
+            meta.dev() != watch.device || meta.ino() != watch.inode
           }))
       {
         self.remove_tree(&watch.path.clone());
