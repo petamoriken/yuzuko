@@ -1195,7 +1195,7 @@ fn host_frame(
   {
     picture.display = raster;
     return VideoFrame::from_data(
-      crate::layout::frame_from_av1(picture),
+      crate::video::layout::frame_from_av1(picture),
       timestamp,
       duration,
     );

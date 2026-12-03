@@ -2,67 +2,35 @@
 
 extern crate self as yuzuko_core;
 
-mod audit;
 pub mod base64;
 pub mod brand;
-#[cfg(feature = "child")]
-mod child;
 mod clone;
-mod color;
-#[cfg(any(feature = "tcp", feature = "udp"))]
-mod dns;
-#[cfg(any(feature = "tcp", feature = "udp"))]
-mod dns_query;
-mod error_codes;
 mod errors;
+mod event_loop;
 mod extensions;
-mod fd_path;
-#[cfg(feature = "ffi")]
-mod ffi;
 #[cfg(feature = "fs")]
 mod fs;
 mod host;
-#[cfg(feature = "http")]
-mod http_server;
-mod idle;
 mod inspect;
 pub mod intrinsics;
-mod jobs;
 mod js;
-mod line;
 mod loader;
-mod locale;
-mod navigator_host;
+mod navigator;
+mod net;
 pub mod op;
-mod parcel;
 pub mod percent;
 mod permissions;
-mod platform;
-#[cfg(any(feature = "signal", feature = "child"))]
-mod posix_signal;
-mod process;
-mod reach;
 mod realm;
 mod repl;
 mod runtime;
-#[cfg(feature = "signal")]
-mod signal;
-#[cfg(any(feature = "tcp", feature = "udp", feature = "http"))]
-mod socket_bind;
-#[cfg(any(feature = "tcp", feature = "udp", feature = "http"))]
-mod socket_endpoint;
-mod socket_error;
-#[cfg(feature = "tcp")]
-mod tcp;
+mod sys;
 pub mod telemetry;
-mod timers;
-#[cfg(feature = "tcp")]
-mod tls;
-#[cfg(feature = "udp")]
-mod udp;
 mod watch;
 mod worker;
 
+pub use clone::parcel::{
+  Parcel, SharedStore, deserialize_parcel, serialize_parcel,
+};
 pub use clone::{
   AllowSharedArrayBufferClone, CloneDiscardFn, CloneEnterFn, CloneFinisher,
   ReadResult, StructuredTransferGuard, TransferKind, TransferList,
@@ -75,6 +43,18 @@ pub use clone::{
   mark_blob_realm, note_resource_release, read_bytes, read_text, reject_clone,
   set_cross_agent, set_structured_transfer, write_bytes, write_text,
 };
+pub use event_loop::idle::{
+  IdleHooks, idle_frame_delay, idle_has_pending, idle_next_wait,
+  next_host_delay, poll_idle_period, poll_idle_timeout, set_idle_frame_delay,
+  set_idle_hooks,
+};
+pub use event_loop::jobs::{
+  Listen, enqueue, listen, pending as jobs_pending, spawn,
+};
+pub use event_loop::timers::{
+  cancel_host, referenced_timeouts, schedule_animation_callback,
+  schedule_callback, schedule_host, unref_host_timer,
+};
 pub use extensions::{
   add_extension, on_realm_drop, on_reload, on_reload_scope, on_reload_settled,
 };
@@ -86,13 +66,7 @@ pub use host::{
   reload_targets_modules, set_dom_exception, set_file_root, set_rejection_hook,
   try_agent_id, try_entry_url,
 };
-pub use idle::{
-  IdleHooks, idle_frame_delay, idle_has_pending, idle_next_wait,
-  next_host_delay, poll_idle_period, poll_idle_timeout, set_idle_frame_delay,
-  set_idle_hooks,
-};
 pub use inspect::{InspectFields, register_inspect};
-pub use jobs::{Listen, enqueue, listen, pending as jobs_pending, spawn};
 pub use js::{
   DomFallback, StringFailure, array_buffer, call_method, caller_module_url,
   define_element, define_function, define_function_key, dictionary_member,
@@ -104,17 +78,16 @@ pub use js::{
 };
 pub use loader::module_source::url_of as module_source_url;
 pub use loader::modules::{canonicalize, file_url, module_graph};
-pub use locale::{languages_array, preferred_languages, primary_language};
-pub use navigator_host::{HostNotice, on_line, set_notice_handler};
-pub use parcel::{Parcel, SharedStore, deserialize_parcel, serialize_parcel};
+pub use navigator::locale::{
+  languages_array, preferred_languages, primary_language,
+};
+pub use navigator::{HostNotice, on_line, set_notice_handler};
 pub use permissions::{
   PermissionRules, PermissionSpec, authorize_url, check_env, check_env_all,
   check_ffi, check_net, check_net_host, check_read, check_run, check_write,
   check_write_all, grant_read, grant_write, install_permissions,
   open_fetch_file, retain_resolved_addresses, validate_permissions,
 };
-pub use process::{set_args, with_env};
-pub use reach::walk_objects;
 pub use realm::{
   ClonePhase, clone_into_context, clone_value, clone_value_with_buffers,
   delete_intl_v8_break_iterator, delete_object_prototype_proto,
@@ -128,10 +101,8 @@ pub use runtime::{
   run_file_watch, run_scripts, run_tests, set_build_standalone, set_loop_hooks,
   set_retain_host_loop, set_task_waker, status_of, wait_for_tasks,
 };
-pub use timers::{
-  cancel_host, referenced_timeouts, schedule_animation_callback,
-  schedule_callback, schedule_host, unref_host_timer,
-};
+pub use sys::process::{set_args, with_env};
+pub use watch::reach::walk_objects;
 pub use worker::{
   ImportScriptError, Inbound, LocationParts, ScriptKind, ScriptSite,
   WorkerLoadError, WorkerScript, WorkerUrlError, agent_alive,

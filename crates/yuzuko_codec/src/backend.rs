@@ -95,7 +95,7 @@ impl VideoBackend {
 
   pub fn decode(&mut self, bytes: &[u8]) -> Result<Vec<Picture>, DecodeError> {
     let converted = if self.annex_b {
-      Some(crate::h264::annex_b_access_unit(bytes)?)
+      Some(crate::video::h264::annex_b_access_unit(bytes)?)
     } else {
       None
     };
@@ -158,7 +158,7 @@ impl VideoBackend {
 }
 
 fn open_av1(config: VideoConfig) -> Result<VideoBackend, DecodeError> {
-  if !crate::av1::description_supported(
+  if !crate::video::av1::description_supported(
     (!config.description.is_empty()).then_some(config.description.as_slice()),
   ) {
     return Err(DecodeError::Unsupported);
@@ -174,7 +174,7 @@ fn open_av1(config: VideoConfig) -> Result<VideoBackend, DecodeError> {
     });
   }
   let mut session = yuzuko_image::av1::Av1Session::open().map_err(map_av1)?;
-  if let Some(obus) = crate::av1::config_obus(&config.description)
+  if let Some(obus) = crate::video::av1::config_obus(&config.description)
     && !obus.is_empty()
   {
     session.send(obus).map_err(map_av1)?;
@@ -194,11 +194,11 @@ fn hardware_av1(config: &VideoConfig) -> Option<VideoInner> {
   if !crate::platform::supports_av1()
     || config.width == 0
     || config.height == 0
-    || !crate::av1::hardware_description(&config.description)
+    || !crate::video::av1::hardware_description(&config.description)
   {
     return None;
   }
-  let obus = crate::av1::config_obus(&config.description)?;
+  let obus = crate::video::av1::config_obus(&config.description)?;
   if obus.is_empty() {
     return None;
   }

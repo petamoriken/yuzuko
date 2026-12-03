@@ -4,24 +4,18 @@
 mod a11y;
 mod activation;
 mod canvas;
-mod fit;
-mod frame;
 mod gpu;
-mod handlers;
 mod identity;
-mod inbox;
 mod input;
 mod media;
 mod navigator;
 mod os;
 mod png_rgba;
-mod prefs;
 mod session;
 mod shell;
 mod surface;
 mod test_api;
 mod util;
-mod wake;
 
 use std::sync::Once;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -36,10 +30,14 @@ pub fn register() {
     yuzuko_core::on_reload(reload_session);
     yuzuko_core::on_reload_scope(&disarm_windows);
     yuzuko_core::on_reload_settled(&retain_windows);
-    yuzuko_core::set_loop_hooks(frame::drive, frame::interest, frame::wait);
+    yuzuko_core::set_loop_hooks(
+      surface::frame::drive,
+      surface::frame::interest,
+      surface::frame::wait,
+    );
     yuzuko_core::set_worker_frame_hook(surface::commit_worker_frames);
     yuzuko_dom::set_worker_frame_interval_hook(surface::worker_frame_interval);
-    yuzuko_core::set_idle_frame_delay(inbox::next_frame_wait);
+    yuzuko_core::set_idle_frame_delay(surface::inbox::next_frame_wait);
     canvas::register_transfer();
   });
 }
@@ -66,10 +64,6 @@ pub use canvas::{
   install_webgpu_hooks, offscreen_bitmap, offscreen_canvas, present_canvas,
   present_webgpu, reset_canvas_bitmap, snapshot_canvas,
 };
-pub use fit::{
-  ImageRendering, ObjectFit, PresentStyle, composite, composite_pad,
-  rendering_is_smooth,
-};
 pub use gpu::{
   PresentRequest, PresentTarget, ensure as ensure_gpu, failed as gpu_failed,
   foreign as gpu_foreign, with_device, with_gpu,
@@ -77,6 +71,10 @@ pub use gpu::{
 pub use identity::set_app_identity;
 pub use os::{canvas_is_transparent, request_redraw};
 pub use session::headless;
+pub use surface::fit::{
+  ImageRendering, ObjectFit, PresentStyle, composite, composite_pad,
+  rendering_is_smooth,
+};
 pub use surface::{
   canvas_needs_present, canvas_style, clear_canvas_present, default_title,
   note_canvas_draw, set_default_title,
@@ -95,7 +93,7 @@ fn install(scope: &mut v8::PinScope) {
   #[cfg(feature = "accessibility")]
   a11y::install(scope);
   shell::clipboard::install(scope);
-  wake::install(scope);
+  navigator::wake::install(scope);
   input::gamepad::install(scope);
   navigator::install(scope);
   if TEST_INPUT.load(Ordering::SeqCst) && test_inject_enabled() {
@@ -112,9 +110,9 @@ fn shutdown() {
   os::shutdown();
   #[cfg(feature = "accessibility")]
   a11y::clear();
-  inbox::clear();
+  surface::inbox::clear();
   input::gamepad::clear();
-  wake::clear();
+  navigator::wake::clear();
   media::clear();
 }
 
@@ -126,8 +124,8 @@ fn shutdown() {
 /// is cleared so `attachAccessibleRoot` can run again.
 fn reload_session() {
   if yuzuko_core::reload_targets_modules()
-    && inbox::ids().into_iter().any(|id| {
-      inbox::owner(id)
+    && surface::inbox::ids().into_iter().any(|id| {
+      surface::inbox::owner(id)
         .is_some_and(|owner| !yuzuko_core::module_reloaded(&owner))
     })
   {
@@ -142,7 +140,7 @@ fn reload_session() {
   #[cfg(feature = "accessibility")]
   a11y::clear();
   input::gamepad::clear();
-  wake::clear();
+  navigator::wake::clear();
 }
 
 fn disarm_windows(scope: &mut v8::PinScope) {

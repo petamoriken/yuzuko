@@ -18,9 +18,9 @@ use yuzuko_winter::{
 use super::common::{
   self, clamp_unsigned_short, define_constant, dispatch_simple,
 };
+use crate::event::target::{self, EventTarget};
 use crate::event::{Event, define_is_trusted};
 use crate::message::trusted_message;
-use crate::target::{self, EventTarget};
 use crate::util::{self, key};
 
 const CONNECTING: i32 = 0;
@@ -323,7 +323,7 @@ pub(crate) fn install(scope: &mut v8::PinScope) {
   let constructor = WebSocket::template(scope)
     .get_function(scope)
     .expect("WebSocket");
-  crate::target::define_prototype_event_handlers(
+  crate::event::target::define_prototype_event_handlers(
     scope,
     constructor,
     &["open", "message", "error", "close"],

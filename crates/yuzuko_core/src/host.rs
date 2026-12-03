@@ -11,7 +11,7 @@ use std::time::{Instant, SystemTime};
 
 use oxc_resolver::Resolver;
 
-use crate::platform::TaskQueue;
+use crate::event_loop::platform::TaskQueue;
 
 /// Which module record a URL occupies.
 ///

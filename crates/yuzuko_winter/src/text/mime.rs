@@ -23,6 +23,7 @@ impl Mime {
   }
 
   /// Replaces the first parameter named `name`. A missing name is left absent.
+  #[cfg(feature = "fetch")]
   pub(crate) fn set_parameter(&mut self, name: &str, value: &str) {
     if let Some((_, slot)) =
       self.parameters.iter_mut().find(|(key, _)| key == name)

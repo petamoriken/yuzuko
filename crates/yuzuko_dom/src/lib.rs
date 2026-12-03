@@ -9,32 +9,29 @@ mod message;
 mod net;
 mod performance;
 mod reader;
-mod report;
 mod stream_transfer;
-mod target;
-mod ui;
 mod util;
 mod worker;
 
 pub use animation::set_interval_hook as set_worker_frame_interval_hook;
-pub use event::{
-  Event, define_is_trusted, dispatch_custom_on_path, dispatch_on_path,
-};
-pub use message::entangled_ports;
-pub use report::report_error;
-pub use target::EventTarget;
-pub use target::Listening;
-pub use target::define_event_handlers;
-pub use target::define_prototype_event_handlers;
-pub use target::dispatch;
-pub use target::dispatch_path;
-pub use target::drop_reloaded_listeners;
-pub use ui::{
+pub use event::report::report_error;
+pub use event::target::EventTarget;
+pub use event::target::Listening;
+pub use event::target::define_event_handlers;
+pub use event::target::define_prototype_event_handlers;
+pub use event::target::dispatch;
+pub use event::target::dispatch_path;
+pub use event::target::drop_reloaded_listeners;
+pub use event::ui::{
   FiredComposition, FiredInput, FiredKey, FiredPointer, FiredTouch, FiredWheel,
   TouchPoint, dispatch_composition, dispatch_focus, dispatch_input,
   dispatch_key, dispatch_pointer, dispatch_pointer_through, dispatch_simple,
   dispatch_touch, dispatch_touch_through, dispatch_wheel, host_drag_event,
 };
+pub use event::{
+  Event, define_is_trusted, dispatch_custom_on_path, dispatch_on_path,
+};
+pub use message::entangled_ports;
 
 use std::sync::Once;
 
@@ -64,7 +61,7 @@ fn drop_reachable_listeners(scope: &mut v8::PinScope) {
     return;
   }
   let _finished = yuzuko_core::walk_objects(scope, |scope, object| {
-    target::drop_reloaded_listeners(scope, object);
+    event::target::drop_reloaded_listeners(scope, object);
   });
 }
 
@@ -81,20 +78,20 @@ fn dispatch_host_notice(
   let event = event::Event::new(type_name, false, false, false, true);
   let object = unsafe { yuzuko_core::op::wrap_instance(scope, event) };
   event::define_is_trusted(scope, object);
-  let _ = target::dispatch(scope, global, object);
+  let _ = event::target::dispatch(scope, global, object);
 }
 
 fn install(scope: &mut v8::PinScope) {
   exception::install(scope);
   event::install(scope);
   #[cfg(feature = "window")]
-  ui::install(scope);
-  target::install(scope);
+  event::ui::install(scope);
+  event::target::install(scope);
   performance::install(scope);
   abort::install(scope);
   message::install(scope);
   reader::install(scope);
-  report::install(scope);
+  event::report::install(scope);
   worker::install(scope);
   idle::install(scope);
   #[cfg(feature = "fetch")]
@@ -129,7 +126,7 @@ pub fn dispatch_error_event(
   );
   let object = unsafe { yuzuko_core::op::wrap_instance(scope, event) };
   event::define_is_trusted(scope, object);
-  let _ = target::dispatch(scope, target, object);
+  let _ = event::target::dispatch(scope, target, object);
 }
 
 /// Dispatch a trusted, non-bubbling `Event` at `target`.
@@ -141,14 +138,14 @@ pub fn dispatch_trusted_event(
   let event = event::Event::new(type_name, false, false, false, true);
   let object = unsafe { yuzuko_core::op::wrap_instance(scope, event) };
   event::define_is_trusted(scope, object);
-  let _ = target::dispatch(scope, target, object);
+  let _ = event::target::dispatch(scope, target, object);
 }
 
 fn clear() {
-  target::clear();
+  event::target::clear();
   message::clear();
   performance::clear();
-  report::clear();
+  event::report::clear();
   event::clear_is_trusted();
   worker::clear();
   idle::clear();

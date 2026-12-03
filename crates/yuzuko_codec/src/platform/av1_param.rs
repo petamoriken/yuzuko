@@ -10,8 +10,8 @@ use super::va_types::{
   VaDecPictureParameterBufferAV1, VaFilmGrainStructAV1,
   VaSegmentationStructAV1, VaSliceParameterBufferAV1, VaWarpedMotionParamsAV1,
 };
-use crate::av1_obu::{Frame, Grain, Sequence};
 use crate::error::DecodeError;
+use crate::video::av1_obu::{Frame, Grain, Sequence};
 
 const INVALID_SURFACE: u32 = u32::MAX;
 
@@ -339,12 +339,15 @@ fn slice_params(
 #[cfg(test)]
 mod tests {
   use super::prepare;
-  use crate::av1_obu::{Picture, Stream};
   use crate::mp4::parse;
+  use crate::video::av1_obu::{Picture, Stream};
 
   fn shown_keyframe(
     name: &str,
-  ) -> (crate::av1_obu::Sequence, crate::av1_obu::Frame) {
+  ) -> (
+    crate::video::av1_obu::Sequence,
+    crate::video::av1_obu::Frame,
+  ) {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
       .join("../../tests/fixtures/media")
       .join(name);
@@ -355,7 +358,8 @@ mod tests {
       parse(&bytes).unwrap_or_else(|error| panic!("{name}: {error:?}"));
     let track = movie.video.into_iter().next().expect("video");
     let mut stream = Stream::new();
-    let obus = crate::av1::config_obus(&track.description).expect("av1C");
+    let obus =
+      crate::video::av1::config_obus(&track.description).expect("av1C");
     assert!(stream.push(obus).expect("config").is_empty());
     let mut shown = None;
     for sample in &track.samples {

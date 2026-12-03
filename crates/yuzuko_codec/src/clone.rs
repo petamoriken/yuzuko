@@ -17,18 +17,18 @@ use yuzuko_core::op::wrap_instance;
 use yuzuko_core::reject_clone;
 use yuzuko_core::write_bytes;
 
+use crate::audio::samples::AudioSamples;
+use crate::audio::samples::MAX_BYTES;
+use crate::audio::samples::SharedAudio;
+use crate::audio::samples::kind_from_code;
 use crate::classes::AudioData;
 use crate::classes::EncodedAudioChunk;
 use crate::classes::EncodedVideoChunk;
 use crate::classes::VideoFrame;
-use crate::layout::FrameColor;
-use crate::layout::FrameData;
-use crate::layout::PixelFormat;
-use crate::samples::AudioSamples;
-use crate::samples::MAX_BYTES;
-use crate::samples::SharedAudio;
-use crate::samples::kind_from_code;
 use crate::store::ByteStore;
+use crate::video::layout::FrameColor;
+use crate::video::layout::FrameData;
+use crate::video::layout::PixelFormat;
 
 const TAG_AUDIO: u32 = 16;
 const TAG_FRAME: u32 = 17;
@@ -156,8 +156,8 @@ fn write_audio(
       reject_clone(scope);
       return WriteResult::Failed;
     };
-    if payload.channels > crate::samples::MAX_CHANNELS
-      || payload.frames > crate::samples::MAX_FRAMES
+    if payload.channels > crate::audio::samples::MAX_CHANNELS
+      || payload.frames > crate::audio::samples::MAX_FRAMES
     {
       reject_clone(scope);
       return WriteResult::Failed;
@@ -172,8 +172,8 @@ fn write_audio(
     reject_clone(scope);
     return WriteResult::Failed;
   };
-  if samples.channels > crate::samples::MAX_CHANNELS
-    || samples.frames > crate::samples::MAX_FRAMES
+  if samples.channels > crate::audio::samples::MAX_CHANNELS
+    || samples.frames > crate::audio::samples::MAX_FRAMES
   {
     reject_clone(scope);
     return WriteResult::Failed;
@@ -724,7 +724,7 @@ fn read_chunk(
 
 fn read_audio_parts(
   helper: &dyn v8::ValueDeserializerHelper,
-) -> Option<(crate::samples::AudioSamples, f64)> {
+) -> Option<(crate::audio::samples::AudioSamples, f64)> {
   let mut rate = 0.0;
   let mut timestamp = 0.0;
   let mut channels = 0u32;
@@ -740,7 +740,7 @@ fn read_audio_parts(
   }
   let (kind, planar) = kind_from_code(code)?;
   let bytes = read_limited(helper, MAX_BYTES)?;
-  let samples = crate::samples::AudioSamples::from_parts(
+  let samples = crate::audio::samples::AudioSamples::from_parts(
     kind, planar, channels, frames, rate, bytes,
   )?;
   Some((samples, timestamp))
@@ -772,12 +772,12 @@ mod tests {
   use super::park_frame;
   use super::recall_audio;
   use super::recall_frame;
+  use crate::audio::samples::AudioSamples;
+  use crate::audio::samples::SampleKind;
   use crate::classes::AudioData;
   use crate::classes::VideoFrame;
-  use crate::layout::frame_from_raster;
-  use crate::samples::AudioSamples;
-  use crate::samples::SampleKind;
   use crate::store::ByteShare;
+  use crate::video::layout::frame_from_raster;
   use std::sync::Arc;
   use yuzuko_image::ColorSpace;
   use yuzuko_image::Raster;

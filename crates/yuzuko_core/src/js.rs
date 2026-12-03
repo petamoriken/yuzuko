@@ -515,6 +515,7 @@ pub(crate) enum ShortCopy {
   /// Reject with the detached message.
   Error,
   /// Keep the bytes that were present.
+  #[cfg(feature = "fs")]
   Truncate,
 }
 

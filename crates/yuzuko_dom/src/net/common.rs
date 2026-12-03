@@ -8,8 +8,8 @@ use std::cell::RefCell;
 #[cfg(feature = "socket")]
 use yuzuko_core::op::{Js, OpError, traced_local};
 
+use crate::event::target;
 use crate::event::{Event, define_is_trusted};
-use crate::target;
 use crate::util::key;
 
 /// A one-shot wake for a background note queue. The first call schedules

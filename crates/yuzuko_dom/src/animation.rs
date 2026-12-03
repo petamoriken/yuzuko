@@ -105,7 +105,7 @@ fn fire(
       .is_none()
       && let Some(error) = scope.exception()
     {
-      crate::report::report_error(scope, error);
+      crate::event::report::report_error(scope, error);
     }
   }
   yuzuko_core::run_worker_frame_hook(scope);

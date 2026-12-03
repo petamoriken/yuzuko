@@ -2,7 +2,7 @@
 //!
 //! The `fs` feature installs these names on the main realm and on a dedicated
 //! worker. A synchronous call blocks that realm's thread. An asynchronous
-//! call uses [`crate::jobs`] and settles on the realm event loop.
+//! call uses [`crate::event_loop::jobs`] and settles on the realm event loop.
 //!
 //! A packaged launch records the bundle root. JavaScript may read that tree
 //! and cannot modify it. `yuzuko run` records no root.
@@ -118,7 +118,7 @@ macro_rules! settle {
         let __promise_value: ::v8::Local<::v8::Value> = __promise.into();
         let __promise_global = ::v8::Global::new($scope, __promise_value);
         let __resolver_global = ::v8::Global::new($scope, __resolver);
-        crate::jobs::spawn($work, move |scope, result| {
+        crate::event_loop::jobs::spawn($work, move |scope, result| {
           let resolver = ::v8::Local::new(scope, &__resolver_global);
           let outcome = match result {
             Ok(value) => value,

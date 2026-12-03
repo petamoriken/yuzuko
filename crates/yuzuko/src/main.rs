@@ -298,8 +298,8 @@ fn application_bundle_root(bundle: &yuzuko::BundleLaunch) -> PathBuf {
 
 fn install_run(entry: &Path, flags: &[PermissionFlag]) -> Result<(), String> {
   let config = load_for_run(entry).map_err(|error| error.to_string())?;
+  #[cfg(feature = "window")]
   if let Some(config) = &config {
-    #[cfg(feature = "window")]
     yuzuko_window::set_default_title(&config.name);
   }
   let mut spec = PermissionSpec::default();

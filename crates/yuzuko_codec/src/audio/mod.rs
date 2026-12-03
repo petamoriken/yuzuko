@@ -2,6 +2,8 @@
 
 mod aac;
 mod opus;
+pub(crate) mod pcm;
+pub(crate) mod samples;
 mod vorbis;
 
 use crate::error::DecodeError;

@@ -2,25 +2,15 @@
 //! AV1 uses that hardware decoder when it accepts the configuration.
 
 mod audio;
-mod av1;
-// The OBU parser is only referenced by the Linux VA-API decoder and its tests.
-#[cfg(any(test, target_os = "linux"))]
-mod av1_obu;
 mod backend;
 mod classes;
 mod clone;
-mod color;
-mod demux;
 mod error;
-mod frame;
-mod h264;
 mod image;
-mod layout;
 mod mp4;
-mod pcm;
 mod platform;
-mod samples;
 mod store;
+mod video;
 
 use std::sync::Once;
 
@@ -52,5 +42,5 @@ fn install(scope: &mut v8::PinScope) {
   image::ImageDecoder::install(scope);
   image::install_image_track_list(scope);
   image::ImageTrack::install(scope);
-  demux::install(scope);
+  mp4::demux::install(scope);
 }

@@ -20,11 +20,11 @@ use winit::window::{
   CursorGrabMode, CursorIcon, Fullscreen, Window, WindowId, WindowLevel,
 };
 
-use crate::inbox::{
-  self, FilePhase, PointerKind, Raw, RawIme, RawKey, RawPointer, RawWheel, Size,
-};
 use crate::input::keys;
 use crate::session;
+use crate::surface::inbox::{
+  self, FilePhase, PointerKind, Raw, RawIme, RawKey, RawPointer, RawWheel, Size,
+};
 
 struct Wake;
 
@@ -216,7 +216,7 @@ impl Drop for PumpGuard {
   }
 }
 
-pub fn current_size(id: u64) -> Option<crate::inbox::Size> {
+pub fn current_size(id: u64) -> Option<crate::surface::inbox::Size> {
   if session::headless() {
     return None;
   }
@@ -229,7 +229,7 @@ pub fn current_size(id: u64) -> Option<crate::inbox::Size> {
   })
 }
 
-fn size_of(window: &Window) -> crate::inbox::Size {
+fn size_of(window: &Window) -> crate::surface::inbox::Size {
   let scale = window.scale_factor();
   let physical = window.inner_size();
   let scale = if scale.is_finite() && scale > 0.0 {
@@ -237,7 +237,7 @@ fn size_of(window: &Window) -> crate::inbox::Size {
   } else {
     1.0
   };
-  crate::inbox::Size {
+  crate::surface::inbox::Size {
     css_width: physical.width as f64 / scale,
     css_height: physical.height as f64 / scale,
     scale,
@@ -555,7 +555,7 @@ mod frame_link {
   use winit::window::Window;
 
   use super::monitor_interval;
-  use crate::inbox;
+  use crate::surface::inbox;
 
   define_class!(
     #[unsafe(super(NSObject))]
@@ -1071,7 +1071,7 @@ impl App {
     #[cfg(not(feature = "accessibility"))]
     let _ = (event_loop, visible, &title);
     if let Some(theme) = window.theme() {
-      crate::prefs::note_scheme(theme == winit::window::Theme::Dark);
+      crate::media::prefs::note_scheme(theme == winit::window::Theme::Dark);
     }
     let window_id = window.id();
     let surface = self.make_surface(&window);
@@ -1508,8 +1508,8 @@ impl App {
         self.note_refresh(window_id);
       }
       WindowEvent::ThemeChanged(theme) => {
-        crate::prefs::note_scheme(theme == winit::window::Theme::Dark);
-        inbox::push(id, crate::inbox::Raw::Media);
+        crate::media::prefs::note_scheme(theme == winit::window::Theme::Dark);
+        inbox::push(id, crate::surface::inbox::Raw::Media);
       }
       WindowEvent::RedrawRequested => {
         let _ = self.present_window(window_id);

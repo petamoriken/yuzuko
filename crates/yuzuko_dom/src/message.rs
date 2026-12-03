@@ -16,7 +16,7 @@ use yuzuko_macros::op;
 
 use crate::event::Event;
 use crate::event::define_is_trusted;
-use crate::target::{self, EventTarget};
+use crate::event::target::{self, EventTarget};
 
 /// A message waiting on a port, with the `MessagePort`s its sender listed
 /// in the transfer list. They become `MessageEvent.ports`.
@@ -1597,7 +1597,7 @@ pub(crate) fn install(scope: &mut v8::PinScope) {
   let constructor = MessagePort::template(scope)
     .get_function(scope)
     .expect("MessagePort");
-  crate::target::define_prototype_event_handlers(
+  crate::event::target::define_prototype_event_handlers(
     scope,
     constructor,
     &["message", "messageerror"],

@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use yuzuko_core::op::{Js, OpError, host_ref, traced, traced_local};
 use yuzuko_macros::op;
 
-use crate::target::EventTarget;
+use crate::event::target::EventTarget;
 
 const EMPTY: i32 = 0;
 const LOADING: i32 = 1;
@@ -283,7 +283,7 @@ pub(crate) fn install(scope: &mut v8::PinScope) {
   let constructor = FileReader::template(scope)
     .get_function(scope)
     .expect("FileReader");
-  crate::target::define_prototype_event_handlers(
+  crate::event::target::define_prototype_event_handlers(
     scope,
     constructor,
     &["loadstart", "progress", "load", "abort", "error", "loadend"],

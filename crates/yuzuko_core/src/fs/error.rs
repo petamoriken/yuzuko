@@ -68,7 +68,7 @@ impl Class {
   }
 
   fn from_io(error: &io::Error) -> Self {
-    match crate::error_codes::io_class_name(error) {
+    match crate::errors::codes::io_class_name(error) {
       "NotFound" => Self::NotFound,
       "AlreadyExists" => Self::AlreadyExists,
       "PermissionDenied" => Self::PermissionDenied,
@@ -129,7 +129,7 @@ impl FsError {
   }
 
   pub(super) fn io(error: io::Error) -> Self {
-    let code = crate::error_codes::get_error_code(&error);
+    let code = crate::errors::codes::get_error_code(&error);
     let class = Class::from_io(&error);
     Self::Os {
       class,

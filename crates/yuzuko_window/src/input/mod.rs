@@ -17,11 +17,11 @@ use yuzuko_dom::{
 };
 
 use crate::activation;
-use crate::inbox::{
-  self, FilePhase, PointerKind, Raw, RawIme, RawKey, RawPointer, RawWheel,
-};
 use crate::shell::clipboard;
 use crate::surface::Window;
+use crate::surface::inbox::{
+  self, FilePhase, PointerKind, Raw, RawIme, RawKey, RawPointer, RawWheel,
+};
 
 const CLICK_MS: u128 = 500;
 const CLICK_SLOP: f64 = 4.0;

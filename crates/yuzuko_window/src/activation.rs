@@ -7,9 +7,9 @@ use std::cell::Cell;
 use std::time::Duration;
 use std::time::Instant;
 
-use crate::inbox::PointerKind;
-use crate::inbox::Raw;
-use crate::inbox::RawKey;
+use crate::surface::inbox::PointerKind;
+use crate::surface::inbox::Raw;
+use crate::surface::inbox::RawKey;
 
 const GESTURE: Duration = Duration::from_secs(5);
 

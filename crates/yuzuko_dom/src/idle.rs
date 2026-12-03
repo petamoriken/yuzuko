@@ -15,7 +15,7 @@ use yuzuko_core::{
 };
 use yuzuko_macros::op;
 
-use crate::report;
+use crate::event::report;
 
 const MAX_IDLE_MS: f64 = 50.0;
 const MIN_IDLE_MS: f64 = 5.0;

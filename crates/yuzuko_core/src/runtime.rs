@@ -8,9 +8,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Once, OnceLock};
 
+use crate::event_loop::platform::{HostPlatform, TaskQueue};
 use crate::host::{self, RealmKind, RegisteredTest};
 use crate::loader::modules::{self, dynamic_import, instantiate_and_evaluate};
-use crate::platform::{HostPlatform, TaskQueue};
 use crate::telemetry::LogSeverity;
 
 static V8_INIT: Once = Once::new();
@@ -196,11 +196,11 @@ pub fn status_of(result: Result<(), RuntimeError>) -> Result<u8, RuntimeError> {
 }
 
 fn exiting() -> bool {
-  crate::process::exit_code().is_some()
+  crate::sys::process::exit_code().is_some()
 }
 
 fn bail_if_exit() -> Result<(), RuntimeError> {
-  match crate::process::exit_code() {
+  match crate::sys::process::exit_code() {
     Some(code) => Err(RuntimeError::exit(code)),
     None => Ok(()),
   }
@@ -525,30 +525,30 @@ fn clear_watch_screen(enabled: bool) {
 fn quiesce_for_reload(scope: &mut v8::PinScope) {
   if host::reload_targets_modules() {
     crate::worker::terminate_reloaded_workers();
-    crate::timers::clear_reloaded();
+    crate::event_loop::timers::clear_reloaded();
     crate::extensions::reload();
     crate::extensions::reload_scope(scope);
     return;
   }
   crate::worker::terminate_child_workers();
-  crate::timers::clear_all();
+  crate::event_loop::timers::clear_all();
   #[cfg(feature = "fs")]
   crate::fs::clear();
   #[cfg(feature = "udp")]
-  crate::udp::clear();
+  crate::net::udp::clear();
   #[cfg(feature = "tcp")]
-  crate::tcp::clear();
+  crate::net::tcp::clear();
   #[cfg(feature = "tcp")]
-  crate::tls::clear();
+  crate::net::tls::clear();
   #[cfg(feature = "http")]
-  crate::http_server::clear();
+  crate::net::http_server::clear();
   #[cfg(feature = "signal")]
-  crate::signal::release_listeners();
+  crate::sys::signal::release_listeners();
   #[cfg(feature = "child")]
-  crate::child::clear();
+  crate::sys::child::clear();
   #[cfg(feature = "ffi")]
-  crate::ffi::clear();
-  crate::jobs::clear();
+  crate::sys::ffi::clear();
+  crate::event_loop::jobs::clear();
   host::with_mut(|state| {
     state.unhandled.clear();
     state.deferred_rejections.clear();
@@ -635,7 +635,7 @@ const SHARED_ORIGIN: &str = "yuzuko:wpt";
 impl ClassicSession {
   pub fn new() -> Self {
     let lock = RUNTIME.lock().expect("runtime lock");
-    crate::process::clear_exit();
+    crate::sys::process::clear_exit();
     WASM_IN_FLIGHT.with(|count| count.set(0));
     init_v8();
     let queue = QUEUE.get().expect("task queue").clone();
@@ -738,7 +738,7 @@ impl ClassicSession {
   }
 
   fn enter_realm(&mut self) {
-    crate::process::clear_exit();
+    crate::sys::process::clear_exit();
     WASM_IN_FLIGHT.with(|count| count.set(0));
     self.queue.discard_v8_tasks();
     let mut state =
@@ -1010,8 +1010,8 @@ pub(crate) fn run_worker_isolate(
   state.entry_url = Some(script.url.clone());
   host::enter(state);
   let mut isolate = v8::Isolate::new(isolate_params());
-  let token = crate::platform::isolate_token(&isolate);
-  crate::platform::bind_isolate(token, Arc::clone(&queue));
+  let token = crate::event_loop::platform::isolate_token(&isolate);
+  crate::event_loop::platform::bind_isolate(token, Arc::clone(&queue));
   let handle = isolate.thread_safe_handle();
   crate::worker::set_isolate_handle(id, handle);
   configure_isolate(&mut isolate);
@@ -1072,7 +1072,7 @@ pub(crate) fn run_worker_isolate(
           }
           Err(crate::worker::ImportScriptError::Exit) => {
             return Err(RuntimeError::exit(
-              crate::process::exit_code().unwrap_or(0),
+              crate::sys::process::exit_code().unwrap_or(0),
             ));
           }
           Err(crate::worker::ImportScriptError::Terminated) => {
@@ -1110,7 +1110,7 @@ pub(crate) fn run_worker_isolate(
           // This loop is still alive for messages. An unreferenced timer does
           // not show up in `has_pending`, so include its deadline here.
           // Cap that sleep so a host language or connectivity change is sampled.
-          queue.wait(cap_sample_wait(crate::timers::next_wait()));
+          queue.wait(cap_sample_wait(crate::event_loop::timers::next_wait()));
         }
       }
     }
@@ -1120,7 +1120,7 @@ pub(crate) fn run_worker_isolate(
     crate::telemetry::flush_scope(scope);
     teardown_realm();
   }
-  crate::platform::unbind_isolate(token);
+  crate::event_loop::platform::unbind_isolate(token);
   host::exit();
 }
 
@@ -1353,7 +1353,7 @@ fn execute_test(
     state.unhandled.clear();
   });
   let delayed_before = host::queue().pending_delayed();
-  let timers_before = crate::timers::count();
+  let timers_before = crate::event_loop::timers::count();
   let function = v8::Local::new(scope, &test.function);
   let receiver = scope.get_current_context().global(scope);
   let test_context = v8::Object::new(scope);
@@ -1361,7 +1361,7 @@ fn execute_test(
   let step_name = v8::String::new(scope, "step").unwrap();
   let _ =
     test_context.create_data_property(scope, step_name.into(), step.into());
-  crate::navigator_host::bind_test_context(scope, test_context);
+  crate::navigator::bind_test_context(scope, test_context);
   let result = {
     v8::tc_scope!(let tc, scope);
     match function.call(tc, receiver.into(), &[test_context.into()]) {
@@ -1378,7 +1378,7 @@ fn execute_test(
     settle(scope, result)?;
     pump(scope)?;
     if host::queue().pending_delayed() > delayed_before
-      || crate::timers::count() > timers_before
+      || crate::event_loop::timers::count() > timers_before
     {
       return Err(RuntimeError::message(format!(
         "{} left a timer running",
@@ -1589,11 +1589,11 @@ fn pump_until(
     if global_string(scope, done_key).is_some() {
       return bail_if_exit();
     }
-    if crate::idle::poll_idle_timeout(scope) {
+    if crate::event_loop::idle::poll_idle_timeout(scope) {
       continue;
     }
-    if let Some(timer) = crate::timers::poll_due() {
-      crate::timers::fire(scope, timer);
+    if let Some(timer) = crate::event_loop::timers::poll_due() {
+      crate::event_loop::timers::fire(scope, timer);
       continue;
     }
     let queue = host::queue();
@@ -1601,7 +1601,7 @@ fn pump_until(
       task.run();
       continue;
     }
-    if crate::jobs::poll(scope) {
+    if crate::event_loop::jobs::poll(scope) {
       continue;
     }
     if poll_signals(scope) {
@@ -1637,19 +1637,19 @@ fn pump_until(
     if !host::is_dedicated_worker() && drive_loop(scope) {
       continue;
     }
-    if crate::idle::poll_idle_period(scope) {
+    if crate::event_loop::idle::poll_idle_period(scope) {
       continue;
     }
     let interest = loop_interest();
     let workers = crate::worker::keeps_alive(host::agent_id());
-    if !crate::timers::has_pending()
+    if !crate::event_loop::timers::has_pending()
       && queue.is_idle()
-      && !crate::jobs::pending()
+      && !crate::event_loop::jobs::pending()
       && !signals_pending()
-      && !crate::navigator_host::pending()
+      && !crate::navigator::pending()
       && !interest.keep_alive
       && !workers
-      && !crate::idle::idle_has_pending()
+      && !crate::event_loop::idle::idle_has_pending()
     {
       // The worker pushes this inbox before it stores `alive = false`.
       // `keeps_alive` already observed that store, so the push is visible.
@@ -1667,8 +1667,11 @@ fn pump_until(
       continue;
     }
     let Some(wait) = earliest_wait(
-      earliest_wait(queue.next_wait(), crate::timers::next_wait()),
-      earliest_wait(interest.next_wait, crate::idle::idle_next_wait()),
+      earliest_wait(queue.next_wait(), crate::event_loop::timers::next_wait()),
+      earliest_wait(
+        interest.next_wait,
+        crate::event_loop::idle::idle_next_wait(),
+      ),
     ) else {
       let remaining =
         deadline.saturating_duration_since(std::time::Instant::now());
@@ -1725,9 +1728,9 @@ pub(crate) fn poll_repl(
     return Some(std::time::Duration::ZERO);
   }
   let _ = crate::worker::drain_inbound(scope);
-  let _ = crate::idle::poll_idle_timeout(scope);
-  if let Some(timer) = crate::timers::poll_due() {
-    crate::timers::fire(scope, timer);
+  let _ = crate::event_loop::idle::poll_idle_timeout(scope);
+  if let Some(timer) = crate::event_loop::timers::poll_due() {
+    crate::event_loop::timers::fire(scope, timer);
   }
   if exiting() {
     return Some(std::time::Duration::ZERO);
@@ -1738,7 +1741,7 @@ pub(crate) fn poll_repl(
   if exiting() {
     return Some(std::time::Duration::ZERO);
   }
-  let _ = crate::jobs::poll(scope);
+  let _ = crate::event_loop::jobs::poll(scope);
   if exiting() {
     return Some(std::time::Duration::ZERO);
   }
@@ -1757,7 +1760,7 @@ pub(crate) fn poll_repl(
   if exiting() {
     return Some(std::time::Duration::ZERO);
   }
-  let _ = crate::idle::poll_idle_period(scope);
+  let _ = crate::event_loop::idle::poll_idle_period(scope);
   scope.perform_microtask_checkpoint();
   if exiting() {
     return Some(std::time::Duration::ZERO);
@@ -1782,18 +1785,21 @@ fn repl_wait() -> Option<std::time::Duration> {
     loop_interest()
   };
   let hint = earliest_wait(
-    earliest_wait(queue.next_wait(), crate::timers::next_wait()),
-    earliest_wait(interest.next_wait, crate::idle::idle_next_wait()),
+    earliest_wait(queue.next_wait(), crate::event_loop::timers::next_wait()),
+    earliest_wait(
+      interest.next_wait,
+      crate::event_loop::idle::idle_next_wait(),
+    ),
   );
   let live = interest.keep_alive
     || !queue.is_idle()
-    || crate::jobs::pending()
+    || crate::event_loop::jobs::pending()
     || signals_pending()
-    || crate::navigator_host::pending()
+    || crate::navigator::pending()
     || crate::worker::keeps_alive(host::agent_id())
-    || crate::idle::idle_has_pending()
+    || crate::event_loop::idle::idle_has_pending()
     || wasm_in_flight() > 0;
-  let sample = crate::navigator_host::next_sample_wait();
+  let sample = crate::navigator::next_sample_wait();
   if live {
     Some(
       hint
@@ -1822,18 +1828,18 @@ fn worker_loop_alive() -> bool {
 /// Referenced timers always run. An unreferenced timer runs only when
 /// something besides that timer is keeping the realm alive.
 fn due_timers_should_run(keep_alive: bool, workers: bool) -> bool {
-  if crate::timers::has_pending() || worker_loop_alive() {
+  if crate::event_loop::timers::has_pending() || worker_loop_alive() {
     return true;
   }
   let queue = host::queue();
   !queue.is_idle()
-    || crate::jobs::pending()
+    || crate::event_loop::jobs::pending()
     || signals_pending()
-    || crate::navigator_host::pending()
+    || crate::navigator::pending()
     || wasm_in_flight() > 0
     || keep_alive
     || workers
-    || crate::idle::idle_has_pending()
+    || crate::event_loop::idle::idle_has_pending()
     || crate::worker::inbound_ready()
 }
 
@@ -1857,7 +1863,7 @@ pub(crate) fn pump_once(scope: &mut v8::PinScope<'_, '_>) -> bool {
   if exiting() {
     return false;
   }
-  if crate::idle::poll_idle_timeout(scope) {
+  if crate::event_loop::idle::poll_idle_timeout(scope) {
     return true;
   }
   // `poll_due` is before the idle check. A delay of 0 is already due, so an
@@ -1874,9 +1880,9 @@ pub(crate) fn pump_once(scope: &mut v8::PinScope<'_, '_>) -> bool {
   if due_timers_should_run(
     firing.keep_alive,
     crate::worker::keeps_alive(host::agent_id()),
-  ) && let Some(timer) = crate::timers::poll_due()
+  ) && let Some(timer) = crate::event_loop::timers::poll_due()
   {
-    crate::timers::fire(scope, timer);
+    crate::event_loop::timers::fire(scope, timer);
     return true;
   }
   let queue = host::queue();
@@ -1884,7 +1890,7 @@ pub(crate) fn pump_once(scope: &mut v8::PinScope<'_, '_>) -> bool {
     task.run();
     return true;
   }
-  if crate::jobs::poll(scope) {
+  if crate::event_loop::jobs::poll(scope) {
     return true;
   }
   scope.perform_microtask_checkpoint();
@@ -1894,7 +1900,7 @@ pub(crate) fn pump_once(scope: &mut v8::PinScope<'_, '_>) -> bool {
   if !host::is_dedicated_worker() && drive_loop(scope) {
     return true;
   }
-  if crate::idle::poll_idle_period(scope) {
+  if crate::event_loop::idle::poll_idle_period(scope) {
     return true;
   }
   if exiting() {
@@ -1909,21 +1915,27 @@ pub(crate) fn pump_once(scope: &mut v8::PinScope<'_, '_>) -> bool {
     loop_interest()
   };
   let workers = crate::worker::keeps_alive(host::agent_id());
-  if crate::timers::has_pending()
+  if crate::event_loop::timers::has_pending()
     || !queue.is_idle()
-    || crate::jobs::pending()
+    || crate::event_loop::jobs::pending()
     || signals_pending()
-    || crate::navigator_host::pending()
+    || crate::navigator::pending()
     || wasm_in_flight() > 0
     || interest.keep_alive
     || workers
-    || crate::idle::idle_has_pending()
+    || crate::event_loop::idle::idle_has_pending()
     || worker_loop_alive()
   {
     realm_wait(earliest_wait(
       earliest_wait(
-        earliest_wait(queue.next_wait(), crate::timers::next_wait()),
-        earliest_wait(interest.next_wait, crate::idle::idle_next_wait()),
+        earliest_wait(
+          queue.next_wait(),
+          crate::event_loop::timers::next_wait(),
+        ),
+        earliest_wait(
+          interest.next_wait,
+          crate::event_loop::idle::idle_next_wait(),
+        ),
       ),
       crate::watch::poll_wait(),
     ));
@@ -1935,12 +1947,12 @@ pub(crate) fn pump_once(scope: &mut v8::PinScope<'_, '_>) -> bool {
 }
 
 fn poll_navigator(scope: &mut v8::PinScope) -> bool {
-  crate::navigator_host::poll(scope)
+  crate::navigator::poll(scope)
 }
 
 #[cfg(feature = "signal")]
 fn poll_signals(scope: &mut v8::PinScope) -> bool {
-  crate::signal::poll(scope)
+  crate::sys::signal::poll(scope)
 }
 
 #[cfg(not(feature = "signal"))]
@@ -1950,7 +1962,7 @@ fn poll_signals(_scope: &mut v8::PinScope) -> bool {
 
 #[cfg(feature = "signal")]
 fn signals_pending() -> bool {
-  crate::signal::pending()
+  crate::sys::signal::pending()
 }
 
 #[cfg(not(feature = "signal"))]
@@ -1972,7 +1984,7 @@ fn realm_wait(timeout: Option<std::time::Duration>) {
 fn cap_sample_wait(
   timeout: Option<std::time::Duration>,
 ) -> Option<std::time::Duration> {
-  let sample = crate::navigator_host::next_sample_wait();
+  let sample = crate::navigator::next_sample_wait();
   Some(match timeout {
     Some(timeout) => timeout.min(sample),
     None => sample,
@@ -2016,7 +2028,7 @@ struct SignalTestGuard;
 #[cfg(feature = "signal")]
 impl Drop for SignalTestGuard {
   fn drop(&mut self) {
-    crate::signal::set_test_process(false);
+    crate::sys::signal::set_test_process(false);
   }
 }
 
@@ -2028,10 +2040,10 @@ pub(crate) fn with_runtime<T>(
 ) -> Result<T, RuntimeError> {
   let _guard = RUNTIME.lock().expect("runtime lock");
   #[cfg(feature = "signal")]
-  crate::signal::set_test_process(test_mode);
+  crate::sys::signal::set_test_process(test_mode);
   #[cfg(feature = "signal")]
   let _signal_test = SignalTestGuard;
-  crate::process::clear_exit();
+  crate::sys::process::clear_exit();
   WASM_IN_FLIGHT.with(|count| count.set(0));
   init_v8();
   let queue = QUEUE.get().expect("task queue").clone();
@@ -2124,29 +2136,29 @@ fn init_v8() {
 }
 
 fn install_realm(scope: &mut v8::PinScope<'_, '_>, test_mode: bool) {
-  crate::navigator_host::install();
+  crate::navigator::install();
   install_console(scope);
   install_wasm_async(scope);
   crate::loader::module_source::install(scope);
   install_namespace_instance(scope);
-  crate::timers::install(scope);
+  crate::event_loop::timers::install(scope);
   crate::realm::install(scope);
   install_yuzuko_namespace(scope);
   crate::extensions::install(scope);
   #[cfg(feature = "fs")]
   crate::fs::install(scope);
   #[cfg(feature = "udp")]
-  crate::udp::install(scope);
+  crate::net::udp::install(scope);
   #[cfg(feature = "tcp")]
-  crate::tcp::install(scope);
+  crate::net::tcp::install(scope);
   #[cfg(feature = "http")]
-  crate::http_server::install(scope);
+  crate::net::http_server::install(scope);
   #[cfg(feature = "signal")]
-  crate::signal::install(scope);
+  crate::sys::signal::install(scope);
   #[cfg(feature = "child")]
-  crate::child::install(scope);
+  crate::sys::child::install(scope);
   #[cfg(feature = "ffi")]
-  crate::ffi::install(scope);
+  crate::sys::ffi::install(scope);
   // The window extension replaces `Yuzuko` with an EventTarget. Process
   // members are installed after that replacement. A worker keeps the
   // original object.
@@ -2158,25 +2170,25 @@ fn install_realm(scope: &mut v8::PinScope<'_, '_>, test_mode: bool) {
 }
 
 fn teardown_realm() {
-  crate::navigator_host::clear();
+  crate::navigator::clear();
   crate::errors::clear();
   #[cfg(feature = "fs")]
   crate::fs::clear();
   #[cfg(feature = "tcp")]
-  crate::tls::clear();
+  crate::net::tls::clear();
   #[cfg(feature = "udp")]
-  crate::udp::clear();
+  crate::net::udp::clear();
   #[cfg(feature = "tcp")]
-  crate::tcp::clear();
+  crate::net::tcp::clear();
   #[cfg(feature = "http")]
-  crate::http_server::clear();
+  crate::net::http_server::clear();
   #[cfg(feature = "signal")]
-  crate::signal::clear();
+  crate::sys::signal::clear();
   #[cfg(feature = "child")]
-  crate::child::clear();
+  crate::sys::child::clear();
   #[cfg(feature = "ffi")]
-  crate::ffi::clear();
-  crate::jobs::clear();
+  crate::sys::ffi::clear();
+  crate::event_loop::jobs::clear();
   crate::extensions::cleanup();
 }
 
@@ -2412,16 +2424,16 @@ fn install_yuzuko_namespace(scope: &mut v8::PinScope<'_, '_>) {
 
 fn install_process(scope: &mut v8::PinScope<'_, '_>) {
   let yuzuko = crate::js::namespace(scope, "Yuzuko");
-  crate::process::install(scope, yuzuko);
+  crate::sys::process::install(scope, yuzuko);
   install_build(scope, yuzuko);
   crate::permissions::install(scope, yuzuko);
   // Creates `Yuzuko.errors`. The captured constructors stay across an HMR
   // module reload. `teardown_realm` drops them.
   crate::errors::install(scope);
   #[cfg(any(feature = "tcp", feature = "udp"))]
-  crate::dns::install(scope);
+  crate::net::dns::install(scope);
   #[cfg(feature = "tcp")]
-  crate::tls::install(scope);
+  crate::net::tls::install(scope);
 }
 
 /// Records whether later realms report `Yuzuko.build.standalone` as true.
@@ -3183,7 +3195,7 @@ unsafe extern "C" fn on_promise_reject(message: v8::PromiseRejectMessage) {
       });
       // HTML queues the notification as a task so a handler attached in the
       // same turn still prevents `unhandledrejection`.
-      crate::timers::schedule_rejection_flush();
+      crate::event_loop::timers::schedule_rejection_flush();
     }
     v8::PromiseRejectEvent::PromiseHandlerAddedAfterReject => {
       let still_deferred = host::with_mut(|state| {

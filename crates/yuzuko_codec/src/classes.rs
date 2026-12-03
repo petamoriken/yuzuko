@@ -17,8 +17,10 @@ use yuzuko_winter::{array_buffer, buffer_source};
 use crate::audio::{AudioBackend, AudioCodec};
 use crate::backend::{Acceleration, Codec, Picture, VideoBackend, VideoConfig};
 use crate::error::DecodeError;
-use crate::layout::{FrameColor, FrameData, frame_from_av1, frame_from_raster};
 use crate::store::ByteStore;
+use crate::video::layout::{
+  FrameColor, FrameData, frame_from_av1, frame_from_raster,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum State {
@@ -163,7 +165,7 @@ impl VideoFrame {
     scope: &mut v8::PinScope,
     args: &v8::FunctionCallbackArguments,
   ) -> Result<Self, OpError> {
-    crate::frame::construct(scope, args)
+    crate::video::frame::construct(scope, args)
   }
 
   #[getter]
@@ -227,12 +229,12 @@ impl VideoFrame {
 
   #[getter]
   fn visible_rect(&self, scope: &mut v8::PinScope) -> Js {
-    crate::frame::visible_rect(scope, self)
+    crate::video::frame::visible_rect(scope, self)
   }
 
   #[getter]
   fn coded_rect(&self, scope: &mut v8::PinScope) -> Js {
-    crate::frame::coded_rect(scope, self)
+    crate::video::frame::coded_rect(scope, self)
   }
 
   fn close(&self) {
@@ -254,7 +256,7 @@ impl VideoFrame {
     scope: &mut v8::PinScope,
     args: &v8::FunctionCallbackArguments,
   ) -> Result<f64, OpError> {
-    crate::frame::allocation_size(scope, self, args)
+    crate::video::frame::allocation_size(scope, self, args)
   }
 
   /// The VideoFrame Metadata Registry has no members this runtime records.
@@ -270,7 +272,7 @@ impl VideoFrame {
     scope: &mut v8::PinScope,
     args: &v8::FunctionCallbackArguments,
   ) -> Result<Js, OpError> {
-    crate::frame::copy_to(scope, self, args)
+    crate::video::frame::copy_to(scope, self, args)
   }
 }
 
@@ -530,7 +532,7 @@ impl EncodedVideoChunk {
     scope: &mut v8::PinScope,
     args: &v8::FunctionCallbackArguments,
   ) -> Result<(), OpError> {
-    crate::frame::write_bytes(scope, args.get(0), &self.data)
+    crate::video::frame::write_bytes(scope, args.get(0), &self.data)
   }
 }
 
@@ -1197,7 +1199,7 @@ fn pump_video(
 }
 
 pub struct AudioData {
-  body: RefCell<Option<crate::samples::AudioSamples>>,
+  body: RefCell<Option<crate::audio::samples::AudioSamples>>,
   timestamp: Cell<f64>,
 }
 
@@ -1216,13 +1218,13 @@ impl AudioData {
     timestamp: f64,
   ) -> Self {
     Self::from_samples(
-      crate::samples::AudioSamples::from_planar_f32(channels, rate),
+      crate::audio::samples::AudioSamples::from_planar_f32(channels, rate),
       timestamp,
     )
   }
 
   pub(crate) fn from_samples(
-    samples: crate::samples::AudioSamples,
+    samples: crate::audio::samples::AudioSamples,
     timestamp: f64,
   ) -> Self {
     Self {
@@ -1231,19 +1233,21 @@ impl AudioData {
     }
   }
 
-  pub(crate) fn samples(&self) -> Option<crate::samples::AudioSamples> {
+  pub(crate) fn samples(&self) -> Option<crate::audio::samples::AudioSamples> {
     self
       .body
       .borrow()
       .as_ref()
-      .map(crate::samples::AudioSamples::independent_copy)
+      .map(crate::audio::samples::AudioSamples::independent_copy)
   }
 
   /// Metadata and a shared handle to the sample bytes.
-  pub(crate) fn share_payload(&self) -> Option<crate::samples::SharedAudio> {
+  pub(crate) fn share_payload(
+    &self,
+  ) -> Option<crate::audio::samples::SharedAudio> {
     let body = self.body.borrow();
     let samples = body.as_ref()?;
-    Some(crate::samples::SharedAudio {
+    Some(crate::audio::samples::SharedAudio {
       kind: samples.kind,
       planar: samples.planar,
       channels: samples.channels,
@@ -1268,7 +1272,7 @@ impl AudioData {
 
   fn metric(
     &self,
-    read: impl FnOnce(&crate::samples::AudioSamples) -> u32,
+    read: impl FnOnce(&crate::audio::samples::AudioSamples) -> u32,
   ) -> u32 {
     self.body.borrow().as_ref().map(read).unwrap_or(0)
   }
@@ -1282,7 +1286,7 @@ impl AudioData {
     scope: &mut v8::PinScope,
     args: &v8::FunctionCallbackArguments,
   ) -> Result<Self, OpError> {
-    let built = crate::pcm::construct(scope, args)?;
+    let built = crate::audio::pcm::construct(scope, args)?;
     Ok(Self::from_samples(built.samples, built.timestamp))
   }
 
@@ -1349,12 +1353,12 @@ impl AudioData {
     if self.is_closed() {
       return Err(closed_data());
     }
-    let request = crate::pcm::copy_request(scope, args, 0)?;
+    let request = crate::audio::pcm::copy_request(scope, args, 0)?;
     let body = self.body.borrow();
     let samples = body.as_ref().ok_or_else(closed_data)?;
     samples
       .allocation_size(&request)
-      .map_err(crate::pcm::copy_error)
+      .map_err(crate::audio::pcm::copy_error)
   }
 
   #[length(2)]
@@ -1366,13 +1370,15 @@ impl AudioData {
     if self.is_closed() {
       return Err(closed_data());
     }
-    let request = crate::pcm::copy_request(scope, args, 1)?;
+    let request = crate::audio::pcm::copy_request(scope, args, 1)?;
     let bytes = {
       let body = self.body.borrow();
       let samples = body.as_ref().ok_or_else(closed_data)?;
-      samples.copy_to(&request).map_err(crate::pcm::copy_error)?
+      samples
+        .copy_to(&request)
+        .map_err(crate::audio::pcm::copy_error)?
     };
-    crate::pcm::write_destination(scope, args.get(0), &bytes)
+    crate::audio::pcm::write_destination(scope, args.get(0), &bytes)
   }
 }
 
@@ -1439,7 +1445,7 @@ impl EncodedAudioChunk {
     scope: &mut v8::PinScope,
     args: &v8::FunctionCallbackArguments,
   ) -> Result<(), OpError> {
-    crate::frame::write_bytes(scope, args.get(0), &self.data)
+    crate::video::frame::write_bytes(scope, args.get(0), &self.data)
   }
 }
 
@@ -2061,9 +2067,9 @@ fn check_video(
     .is_some_and(|value| value.boolean_value(scope));
   let kind = video_codec(&codec);
   let supported = match kind {
-    Some(Codec::Avc) => crate::h264::codec_string_supported(&codec),
+    Some(Codec::Avc) => crate::video::h264::codec_string_supported(&codec),
     Some(Codec::Av1) => {
-      crate::av1::description_supported(description.as_deref())
+      crate::video::av1::description_supported(description.as_deref())
     }
     None => false,
   };
@@ -2156,7 +2162,7 @@ fn check_audio(
 fn video_codec(codec: &str) -> Option<Codec> {
   if codec.starts_with("avc1") || codec.starts_with("avc3") {
     Some(Codec::Avc)
-  } else if crate::av1::string_supported(codec) {
+  } else if crate::video::av1::string_supported(codec) {
     Some(Codec::Av1)
   } else {
     None

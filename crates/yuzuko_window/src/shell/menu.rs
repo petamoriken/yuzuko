@@ -18,7 +18,7 @@ use yuzuko_dom::{Event, EventTarget, define_is_trusted, dispatch};
 use yuzuko_macros::op;
 
 use crate::activation;
-use crate::inbox;
+use crate::surface::inbox;
 
 struct Item {
   label: String,
@@ -566,7 +566,7 @@ pub(crate) fn yuzuko_object<'s>(
   let object =
     unsafe { yuzuko_core::op::wrap_instance(scope, EventTarget::new()) };
   global.set(scope, key.into(), object.into());
-  crate::handlers::define(scope, object, &["menuclick"]);
+  crate::surface::handlers::define(scope, object, &["menuclick"]);
   object
 }
 

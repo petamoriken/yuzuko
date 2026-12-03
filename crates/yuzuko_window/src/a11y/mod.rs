@@ -9,8 +9,8 @@ use std::collections::HashMap;
 
 use yuzuko_core::op::{Js, OpError, OpException, host_ref};
 
-use crate::inbox;
 use crate::os;
+use crate::surface::inbox;
 
 pub(crate) use forest::ActionKind;
 
@@ -24,7 +24,7 @@ pub(crate) fn install(scope: &mut v8::PinScope) {
   hoist(scope, "AccessibleNode");
   // Phase 2 event-handler attributes. `accessiblesetvalue` is in that event
   // table; Blink's IDL omits its attribute.
-  crate::handlers::define_class(
+  crate::surface::handlers::define_class(
     scope,
     "AccessibleNode",
     &[

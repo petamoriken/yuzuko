@@ -14,13 +14,13 @@ use yuzuko_core::{
 use yuzuko_macros::op;
 
 use crate::animation;
+use crate::event::target::{self, EventTarget};
 use crate::event::{ErrorEvent, define_is_trusted};
 use crate::message::{
   capture_ports, fail_port_message, message_error_event, message_event_for,
   receive_port_message, receive_transferred_port, received_message,
   take_captured_ports,
 };
-use crate::target::{self, EventTarget};
 
 thread_local! {
   static OWNED: RefCell<HashMap<u64, v8::Global<v8::Object>>> =

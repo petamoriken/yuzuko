@@ -27,7 +27,7 @@ use yuzuko_dom::define_is_trusted;
 use yuzuko_macros::op;
 
 use crate::TEST_INPUT;
-use crate::inbox;
+use crate::surface::inbox;
 use crate::util::{js_object, reject};
 
 const STANDARD_BUTTONS: [Button; 17] = [

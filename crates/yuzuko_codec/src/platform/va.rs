@@ -21,9 +21,9 @@ use super::va_types::{
   VaPictureH264, VaPictureParameterBufferH264, VaSliceParameterBufferAV1,
   VaSliceParameterBufferH264,
 };
-use crate::color::{self, I420};
 use crate::error::DecodeError;
-use crate::h264::{self, Picture, Pps, Slice, Sps};
+use crate::video::color::{self, I420};
+use crate::video::h264::{self, Picture, Pps, Slice, Sps};
 
 const H264_PROFILES: &[i32] = &[5, 6, 7, 13];
 const AV1_PROFILE0: i32 = 32;
@@ -186,12 +186,12 @@ pub fn open_av1(
   if width == 0 || height == 0 {
     return Err(DecodeError::Unsupported);
   }
-  let obus =
-    crate::av1::config_obus(description).ok_or(DecodeError::Unsupported)?;
+  let obus = crate::video::av1::config_obus(description)
+    .ok_or(DecodeError::Unsupported)?;
   if obus.is_empty() {
     return Err(DecodeError::Unsupported);
   }
-  let mut stream = crate::av1_obu::Stream::new();
+  let mut stream = crate::video::av1_obu::Stream::new();
   if !stream.push(obus)?.is_empty() {
     return Err(DecodeError::Unsupported);
   }
@@ -292,7 +292,7 @@ struct Av1Session {
   context: u32,
   surfaces: Vec<u32>,
   fd: i32,
-  stream: crate::av1_obu::Stream,
+  stream: crate::video::av1_obu::Stream,
   coded_width: u32,
   coded_height: u32,
   refs: [Option<u32>; 8],
@@ -312,7 +312,7 @@ impl Av1Session {
     let mut rasters = Vec::new();
     for picture in pictures {
       match picture {
-        crate::av1_obu::Picture::ShowExisting { slot } => {
+        crate::video::av1_obu::Picture::ShowExisting { slot } => {
           let surface = self
             .refs
             .get(slot)
@@ -321,7 +321,7 @@ impl Av1Session {
             .ok_or(DecodeError::Rejected)?;
           rasters.push(self.read(api, surface)?);
         }
-        crate::av1_obu::Picture::Frame(frame) => {
+        crate::video::av1_obu::Picture::Frame(frame) => {
           let (recon, output) = self.submit(api, &frame)?;
           self.note(&frame, recon);
           if let Some(surface) = output {
@@ -340,7 +340,7 @@ impl Av1Session {
   fn submit(
     &self,
     api: &Api,
-    frame: &crate::av1_obu::Frame,
+    frame: &crate::video::av1_obu::Frame,
   ) -> Result<(u32, Option<u32>), DecodeError> {
     let (recon, display) = self.alloc(frame.apply_grain)?;
     let sequence = self
@@ -392,7 +392,7 @@ impl Av1Session {
       .ok_or(DecodeError::Rejected)
   }
 
-  fn note(&mut self, frame: &crate::av1_obu::Frame, recon: u32) {
+  fn note(&mut self, frame: &crate::video::av1_obu::Frame, recon: u32) {
     for (index, slot) in self.refs.iter_mut().enumerate() {
       if frame.refresh_flags & (1 << index) != 0 {
         *slot = Some(recon);
@@ -406,7 +406,7 @@ impl Av1Session {
     recon: u32,
     picture: &mut VaDecPictureParameterBufferAV1,
     slices: &mut [VaSliceParameterBufferAV1],
-    frame: &crate::av1_obu::Frame,
+    frame: &crate::video::av1_obu::Frame,
   ) -> Result<(), DecodeError> {
     if slices.len() != frame.tiles.len() {
       return Err(DecodeError::Rejected);

@@ -126,7 +126,7 @@ pub fn instantiate_and_evaluate<'a>(
   match run_module(scope, module)? {
     ModuleRun::Value(value) => Ok(v8::Local::new(scope, value)),
     ModuleRun::Thrown(thrown) => {
-      if let Some(code) = crate::process::exit_code() {
+      if let Some(code) = crate::sys::process::exit_code() {
         return Err(RuntimeError::exit(code));
       }
       let thrown = v8::Local::new(scope, thrown);
@@ -151,7 +151,7 @@ fn run_module(
       .instantiate_module2(tc, resolve_callback, source_callback)
       .is_none()
     {
-      if let Some(code) = crate::process::exit_code() {
+      if let Some(code) = crate::sys::process::exit_code() {
         return Err(RuntimeError::exit(code));
       }
       if tc.has_terminated() {
@@ -166,7 +166,7 @@ fn run_module(
     match module.evaluate(tc) {
       Some(value) => ModuleRun::Value(v8::Global::new(tc, value)),
       None => {
-        if let Some(code) = crate::process::exit_code() {
+        if let Some(code) = crate::sys::process::exit_code() {
           return Err(RuntimeError::exit(code));
         }
         if tc.has_terminated() {
@@ -361,7 +361,7 @@ fn read_module(
   };
   let mut file = fs::File::open(path).map_err(read_error)?;
   let open = crate::permissions::permissions_are_open();
-  let real = crate::fd_path::fd_path(&file);
+  let real = crate::sys::fd_path::fd_path(&file);
   let denied = || op_error(crate::permissions::path_not_allowed(false, gate));
   if let Some(kind) = check.kind {
     match &real {
@@ -1419,7 +1419,7 @@ pub(crate) fn link_graph(
   {
     return Ok(());
   }
-  if let Some(code) = crate::process::exit_code() {
+  if let Some(code) = crate::sys::process::exit_code() {
     return Err(RuntimeError::exit(code));
   }
   if let Some(exception) = tc.exception() {
@@ -1448,7 +1448,7 @@ pub(crate) fn evaluate_graph<'a>(
     match module.evaluate(tc) {
       Some(value) => v8::Global::new(tc, value),
       None => {
-        if let Some(code) = crate::process::exit_code() {
+        if let Some(code) = crate::sys::process::exit_code() {
           return Err(RuntimeError::exit(code));
         }
         if let Some(exception) = tc.exception() {

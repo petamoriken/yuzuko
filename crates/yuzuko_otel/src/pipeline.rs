@@ -18,14 +18,14 @@ use yuzuko_core::telemetry::{
 };
 
 use crate::config::{Config, ConsoleMode, ExporterKind, VERSION};
+use crate::export::proto::{
+  EventOut, LinkOut, LogOut, MetricKind, MetricOut, PointOut, SpanOut,
+};
 use crate::export::{self, format_log, format_span};
 use crate::id::{
   self, decide, format_traceparent, parse_traceparent, random_id,
 };
 use crate::model::{Attr, KeyValue, push_attr};
-use crate::proto::{
-  EventOut, LinkOut, LogOut, MetricKind, MetricOut, PointOut, SpanOut,
-};
 
 const RUNTIME_SCOPE: &str = "yuzuko";
 pub(crate) const DURATION_BOUNDS: [f64; 14] = [

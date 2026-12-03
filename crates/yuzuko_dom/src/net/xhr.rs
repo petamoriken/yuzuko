@@ -11,7 +11,7 @@ use yuzuko_winter::{XhrSend, XhrState, extract_xhr_body};
 
 use super::common::define_constant;
 use crate::event::dispatch_progress;
-use crate::target::EventTarget;
+use crate::event::target::EventTarget;
 
 #[repr(C)]
 pub struct XMLHttpRequest {
@@ -204,7 +204,7 @@ pub(crate) fn install(scope: &mut v8::PinScope) {
   let constructor = XMLHttpRequest::template(scope)
     .get_function(scope)
     .expect("XMLHttpRequest");
-  crate::target::define_prototype_event_handlers(
+  crate::event::target::define_prototype_event_handlers(
     scope,
     constructor,
     &[

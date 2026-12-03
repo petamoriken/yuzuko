@@ -10,8 +10,8 @@ use yuzuko_macros::op;
 use yuzuko_winter::{BodyNote, SseItem, SseParser, perform};
 
 use super::common::{self, define_constant, dispatch_simple};
+use crate::event::target::{self, EventTarget};
 use crate::message::trusted_message;
-use crate::target::{self, EventTarget};
 use crate::util::{self, key};
 
 const CONNECTING: i32 = 0;
@@ -192,7 +192,7 @@ pub(crate) fn install(scope: &mut v8::PinScope) {
   let constructor = EventSource::template(scope)
     .get_function(scope)
     .expect("EventSource");
-  crate::target::define_prototype_event_handlers(
+  crate::event::target::define_prototype_event_handlers(
     scope,
     constructor,
     &["open", "message", "error"],

@@ -11,7 +11,7 @@ use std::sync::Mutex;
 
 use unicode_width::UnicodeWidthStr;
 
-use crate::color::{self, Ink};
+use crate::repl::color::{self, Ink};
 
 const DEPTH: i32 = 4;
 const COMPACT: i32 = 3;

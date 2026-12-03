@@ -52,9 +52,9 @@ use windows::Win32::System::Com::{
 use windows::core::{GUID, Interface};
 use yuzuko_image::{ColorSpace, Raster};
 
-use crate::color;
 use crate::error::DecodeError;
-use crate::h264;
+use crate::video::color;
+use crate::video::h264;
 
 pub struct Session {
   transform: IMFTransform,
@@ -231,7 +231,7 @@ pub fn open_av1(
   if width == 0 || height == 0 {
     return Err(DecodeError::Rejected);
   }
-  let Some(obus) = crate::av1::config_obus(description) else {
+  let Some(obus) = crate::video::av1::config_obus(description) else {
     return Err(DecodeError::Rejected);
   };
   if obus.is_empty() || !hardware_count(&MFVideoFormat_AV1) {
@@ -734,7 +734,7 @@ fn pixels_from_pointer(
   let bytes = abs_pitch
     .checked_mul(plane_rows)
     .ok_or(DecodeError::Rejected)?;
-  let offset = crate::layout::plane_offset(
+  let offset = crate::video::layout::plane_offset(
     data as usize,
     pitch,
     plane_rows,

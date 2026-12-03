@@ -10,8 +10,8 @@ use std::ptr::{null, null_mut};
 
 use yuzuko_image::{ColorSpace, Raster};
 
-use crate::color::packed_to_rgba;
 use crate::error::DecodeError;
+use crate::video::color::packed_to_rgba;
 
 const BGRA: u32 = fourcc(b"BGRA");
 const RGBA: u32 = fourcc(b"RGBA");
@@ -252,7 +252,7 @@ pub fn open_avc(description: &[u8]) -> Result<Session, DecodeError> {
   if !supports_avc() {
     return Err(DecodeError::Unsupported);
   }
-  let sets = crate::h264::avcc_nals(description)?;
+  let sets = crate::video::h264::avcc_nals(description)?;
   let pointers: Vec<*const u8> = sets.iter().map(|set| set.as_ptr()).collect();
   let sizes: Vec<usize> = sets.iter().map(Vec::len).collect();
   let mut format = null_mut();

@@ -3,12 +3,12 @@
 
 use yuzuko_core::op::{OpError, OpException, host_ref};
 
-use crate::inbox::{
-  self, FilePhase, PointerKind, Raw, RawIme, RawKey, RawPointer, RawWheel,
-};
 use crate::input;
 use crate::input::gamepad;
 use crate::surface::Window;
+use crate::surface::inbox::{
+  self, FilePhase, PointerKind, Raw, RawIme, RawKey, RawPointer, RawWheel,
+};
 
 pub fn install(scope: &mut v8::PinScope) {
   let yuzuko = yuzuko_core::namespace(scope, "Yuzuko");

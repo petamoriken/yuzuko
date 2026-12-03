@@ -11,8 +11,8 @@ use std::time::Duration;
 use yuzuko_core::op::{Js, OpError, host_ref, traced, traced_local};
 use yuzuko_macros::op;
 
-use crate::report::report_error;
-use crate::target::EventTarget;
+use crate::event::report::report_error;
+use crate::event::target::EventTarget;
 use crate::util::{self, key};
 
 macro_rules! pending_exception {

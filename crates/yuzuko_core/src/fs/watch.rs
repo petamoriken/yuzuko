@@ -2,7 +2,7 @@
 //!
 //! The watcher is created on the calling thread, before its wait thread
 //! starts, so the kernel can queue events immediately. The wait thread only
-//! calls [`crate::jobs::Listen::notify`]. Promise resolvers stay in a
+//! calls [`crate::event_loop::jobs::Listen::notify`]. Promise resolvers stay in a
 //! thread-local map and are never stored on the cppgc object.
 
 #[cfg(target_os = "macos")]
@@ -37,8 +37,8 @@ struct WatchShared {
 struct WatchState {
   closed: bool,
   events: VecDeque<FsEvent>,
-  waiter: Option<crate::jobs::Listen>,
-  keepalive: Option<crate::jobs::Listen>,
+  waiter: Option<crate::event_loop::jobs::Listen>,
+  keepalive: Option<crate::event_loop::jobs::Listen>,
   thread: Option<JoinHandle<()>>,
   stop: Option<StopHandle>,
 }
@@ -247,7 +247,7 @@ fn shutdown(shared: &WatchShared, touch_live: bool) -> bool {
   true
 }
 
-/// Stores one wake [`crate::jobs::Listen`] for an idle queue.
+/// Stores one wake [`crate::event_loop::jobs::Listen`] for an idle queue.
 ///
 /// Dropping a `Listen` also notifies, so this never drops a listen while
 /// another is stored and the queue is empty. `flush` is safe to run twice.
@@ -266,7 +266,8 @@ fn arm(shared: &Arc<WatchShared>) {
     }
   }
   let listen_shared = Arc::clone(shared);
-  let listen = crate::jobs::listen(move |scope| flush(scope, listen_shared));
+  let listen =
+    crate::event_loop::jobs::listen(move |scope| flush(scope, listen_shared));
   let mut state = lock(shared);
   if state.waiter.is_some() || !state.events.is_empty() || state.closed {
     drop(state);
@@ -601,7 +602,7 @@ fn launch(paths: Vec<PathBuf>, recursive: bool) -> Result<FsWatcher, FsError> {
     state.thread = Some(handle);
     state.stop = Some(prepared.stop);
   }
-  let keepalive = crate::jobs::listen(|_| {});
+  let keepalive = crate::event_loop::jobs::listen(|_| {});
   {
     let mut state = lock(&shared);
     state.keepalive = Some(keepalive);
@@ -1030,7 +1031,7 @@ impl LinuxBackend {
       Err(error) => return Err(FsError::io(error)),
     };
     let meta = file.metadata().map_err(FsError::io)?;
-    let real = crate::fd_path::fd_path(&file).map_err(FsError::io)?;
+    let real = crate::sys::fd_path::fd_path(&file).map_err(FsError::io)?;
     if !readable(&real) {
       return Ok(None);
     }
@@ -1528,7 +1529,7 @@ impl WinDir {
 #[cfg(windows)]
 impl WinDir {
   fn current(&self) -> bool {
-    let Ok(real) = crate::fd_path::fd_path(&self.handle) else {
+    let Ok(real) = crate::sys::fd_path::fd_path(&self.handle) else {
       return false;
     };
     let path = match &self.filter {

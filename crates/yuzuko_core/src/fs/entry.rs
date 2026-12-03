@@ -94,8 +94,8 @@ pub(super) fn open_parent(
     parent
   };
   let dir = open_dir(parent)?;
-  let real =
-    crate::fd_path::fd_path(&dir).map_err(|_| host_denial(true, requested))?;
+  let real = crate::sys::fd_path::fd_path(&dir)
+    .map_err(|_| host_denial(true, requested))?;
   permit_entry(requested, &real.join(name), need)?;
   Ok(Parent {
     dir,
@@ -368,8 +368,8 @@ pub(super) fn mkdir_recursive(
   }
   pending.reverse();
   let mut dir = open_dir(&base)?;
-  let real =
-    crate::fd_path::fd_path(&dir).map_err(|_| host_denial(true, requested))?;
+  let real = crate::sys::fd_path::fd_path(&dir)
+    .map_err(|_| host_denial(true, requested))?;
   let target = pending
     .iter()
     .fold(real.clone(), |path, name| path.join(name));

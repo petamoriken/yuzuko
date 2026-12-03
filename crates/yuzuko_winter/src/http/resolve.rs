@@ -11,7 +11,12 @@ use yuzuko_core::op::OpError;
 pub(super) enum ResolveFailure {
   Type(String),
   Network(String),
-  Denied { name: String, message: String },
+  Denied {
+    /// Read only by `fetch`. WebTransport reports the message alone.
+    #[cfg_attr(not(feature = "fetch"), allow(dead_code))]
+    name: String,
+    message: String,
+  },
 }
 
 pub(super) async fn checked_addrs(

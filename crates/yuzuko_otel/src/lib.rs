@@ -3,13 +3,11 @@
 mod api;
 mod config;
 mod export;
-mod http;
 mod id;
 mod install;
 mod model;
 mod pipeline;
 mod propagators;
-mod proto;
 mod v8js;
 
 use std::sync::Once;

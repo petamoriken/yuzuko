@@ -226,7 +226,7 @@ fn permit_opened(
   if crate::permissions::permissions_are_open() {
     return Ok(());
   }
-  let real = match crate::fd_path::fd_path(file) {
+  let real = match crate::sys::fd_path::fd_path(file) {
     Ok(real) => real,
     Err(_) => return Err(host_denial(write, path)),
   };
@@ -618,7 +618,7 @@ fn read_directory_checked(path: &Path) -> Result<Vec<Entry>, FsError> {
     .open(path)
     .map_err(FsError::io)?;
   permit_opened(path, &dir, true, false)?;
-  let real = crate::fd_path::fd_path(&dir).map_err(FsError::io)?;
+  let real = crate::sys::fd_path::fd_path(&dir).map_err(FsError::io)?;
   read_directory_path(&real)
 }
 
@@ -1029,7 +1029,7 @@ fn metadata_target(path: &Path) -> Result<Target, FsError> {
     .open(parent)
     .map_err(|_| FsError::io(denied))?;
   let opened_dir =
-    crate::fd_path::fd_path(&dir).map_err(|_| host_denial(true, path))?;
+    crate::sys::fd_path::fd_path(&dir).map_err(|_| host_denial(true, path))?;
   permit_real(path, &opened_dir.join(name), false, true)?;
   let name = std::ffi::CString::new(name.as_bytes())
     .map_err(|_| FsError::io(io::Error::from(io::ErrorKind::InvalidInput)))?;

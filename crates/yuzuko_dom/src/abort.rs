@@ -9,8 +9,8 @@ use yuzuko_core::op::{
 };
 use yuzuko_macros::op;
 
+use crate::event::target::{self, EventTarget};
 use crate::event::{Event, define_is_trusted};
-use crate::target::{self, EventTarget};
 use crate::util::key;
 
 pub struct AbortSignal {
@@ -253,7 +253,7 @@ pub(crate) fn install(scope: &mut v8::PinScope) {
   let constructor = AbortSignal::template(scope)
     .get_function(scope)
     .expect("AbortSignal");
-  crate::target::define_prototype_event_handlers(
+  crate::event::target::define_prototype_event_handlers(
     scope,
     constructor,
     &["abort"],
