@@ -10,6 +10,7 @@ function read<T>(value: T): T {
 }
 
 const INVALID_TYPE = "The wake lock type is invalid";
+const REFUSED = "The platform refused the screen wake lock";
 
 Yuzuko.test("screen wake lock requests a sentinel and release ends it", async () => {
   const window = new Yuzuko.Window({ width: 64, height: 64, title: "wake" });
@@ -34,6 +35,32 @@ Yuzuko.test("screen wake lock requests a sentinel and release ends it", async ()
       illegal = error instanceof TypeError ? error.message : "";
     }
     assert(illegal === "Illegal constructor", `sentinel: ${illegal}`);
+
+    // The harness sets this on Linux without logind, such as a container or
+    // WSL without systemd, where systemd-inhibit cannot take the lock.
+    if (Yuzuko.env.get("YUZUKO_TEST_WAKE_LOCK") === "refused") {
+      for (const type of [undefined, "screen"] as const) {
+        let name = "";
+        let text = "";
+        try {
+          held.push(await navigator.wakeLock.request(type));
+        } catch (error) {
+          name = error instanceof DOMException ? error.name : "";
+          text = error instanceof Error ? error.message : "";
+        }
+        assert(name === "NotAllowedError", `refused ${String(type)}: ${name}`);
+        assert(text === REFUSED, text);
+      }
+      let typeError = "";
+      try {
+        // @ts-expect-error Invalid wake lock types are rejected at runtime.
+        await navigator.wakeLock.request("invalid");
+      } catch (error) {
+        typeError = error instanceof TypeError ? error.message : "";
+      }
+      assert(typeError === INVALID_TYPE, `type before platform: ${typeError}`);
+      return;
+    }
 
     const omitted = await navigator.wakeLock.request();
     held.push(omitted);

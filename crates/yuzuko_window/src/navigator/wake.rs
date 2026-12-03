@@ -281,9 +281,12 @@ mod platform {
 
 #[cfg(target_os = "linux")]
 mod platform {
+  use std::io::{Read, Write};
   use std::process::Child;
   use std::process::Command;
   use std::process::Stdio;
+  use std::sync::mpsc;
+  use std::time::Duration;
 
   pub struct Hold {
     child: Child,
@@ -326,15 +329,53 @@ mod platform {
         cat,
       ])
       .stdin(Stdio::piped())
-      .stdout(Stdio::null())
+      .stdout(Stdio::piped())
       .stderr(Stdio::null());
     command
   }
 
+  /// How long `request()` waits for logind to answer.
+  const START_TIMEOUT: Duration = Duration::from_secs(5);
+
   impl Hold {
     pub fn acquire() -> Result<Self, ()> {
-      let child = inhibit_command().ok_or(())?.spawn().map_err(|_| ())?;
-      Ok(Self { child })
+      Self::start(inhibit_command().ok_or(())?, START_TIMEOUT)
+    }
+
+    /// `systemd-inhibit` runs its command only after logind grants the lock.
+    /// `cat` echoes a byte written to its pipe, so reading that byte back
+    /// shows the lock is held. When `systemd-inhibit` exits first, for
+    /// example because no logind is reachable, the read reaches end of file.
+    fn start(mut command: Command, timeout: Duration) -> Result<Self, ()> {
+      let mut child = command.spawn().map_err(|_| ())?;
+      match Self::handshake(&mut child, timeout) {
+        Some(()) => Ok(Self { child }),
+        None => {
+          drop(child.stdin.take());
+          let _ = child.kill();
+          let _ = child.wait();
+          Err(())
+        }
+      }
+    }
+
+    fn handshake(child: &mut Child, timeout: Duration) -> Option<()> {
+      let mut stdout = child.stdout.take()?;
+      child.stdin.as_mut()?.write_all(b"\n").ok()?;
+      let (send, receive) = mpsc::channel();
+      std::thread::Builder::new()
+        .name("yuzuko-wake-lock".to_string())
+        .spawn(move || {
+          let mut byte = [0u8; 1];
+          let echoed = matches!(stdout.read(&mut byte), Ok(1));
+          let _ = send.send((echoed, stdout));
+        })
+        .ok()?;
+      let (echoed, stdout) = receive.recv_timeout(timeout).ok()?;
+      // `cat` writes nothing more. Keeping the read end open means it never
+      // meets a closed pipe.
+      child.stdout = Some(stdout);
+      echoed.then_some(())
     }
   }
 
@@ -367,40 +408,45 @@ mod platform {
       );
     }
 
-    /// A stand-in for `systemd-inhibit` skips the options and runs the
-    /// command, as the real program does once it holds the lock. Closing the
-    /// pipe, which is what happens when this process dies, ends the holder.
-    #[test]
-    fn the_holder_exits_when_the_pipe_closes() {
+    /// Writes a stand-in for `systemd-inhibit` that runs `body` and returns
+    /// the holder command for it, or `None` without `cat`.
+    fn stand_in(name: &str, body: &str) -> Option<std::process::Command> {
       use std::os::unix::fs::PermissionsExt;
-      let Some(cat) = super::system_program(&["/usr/bin/cat", "/bin/cat"])
-      else {
-        return;
-      };
+      let cat = super::system_program(&["/usr/bin/cat", "/bin/cat"])?;
       let dir = std::env::temp_dir()
-        .join(format!("yuzuko-wake-{}", std::process::id()));
+        .join(format!("yuzuko-wake-{}-{name}", std::process::id()));
       std::fs::create_dir_all(&dir).unwrap();
       let inhibit = dir.join("inhibit");
-      std::fs::write(
-        &inhibit,
-        "#!/bin/sh\nwhile [ \"${1#--}\" != \"$1\" ]; do shift; done\nexec \"$@\"\n",
-      )
-      .unwrap();
+      std::fs::write(&inhibit, format!("#!/bin/sh\n{body}\n")).unwrap();
       std::fs::set_permissions(
         &inhibit,
         std::fs::Permissions::from_mode(0o755),
       )
       .unwrap();
-      let mut child = super::holder_command(inhibit.to_str().unwrap(), cat)
-        .spawn()
-        .unwrap();
-      std::thread::sleep(std::time::Duration::from_millis(200));
-      assert!(child.try_wait().unwrap().is_none(), "the holder is running");
-      drop(child.stdin.take());
+      Some(super::holder_command(inhibit.to_str().unwrap(), cat))
+    }
+
+    /// Skips the options and runs the command, as `systemd-inhibit` does
+    /// once logind grants the lock.
+    const GRANTS: &str =
+      "while [ \"${1#--}\" != \"$1\" ]; do shift; done\nexec \"$@\"";
+
+    /// Closing the pipe, which is what happens when this process dies, ends
+    /// the holder.
+    #[test]
+    fn the_holder_exits_when_the_pipe_closes() {
+      let Some(command) = stand_in("pipe", GRANTS) else {
+        return;
+      };
+      let mut hold =
+        super::Hold::start(command, std::time::Duration::from_secs(10))
+          .expect("the stand-in grants the lock");
+      assert!(hold.child.try_wait().unwrap().is_none(), "the holder runs");
+      drop(hold.child.stdin.take());
       let deadline =
         std::time::Instant::now() + std::time::Duration::from_secs(10);
       let status = loop {
-        if let Some(status) = child.try_wait().unwrap() {
+        if let Some(status) = hold.child.try_wait().unwrap() {
           break status;
         }
         assert!(
@@ -410,7 +456,34 @@ mod platform {
         std::thread::sleep(std::time::Duration::from_millis(20));
       };
       assert!(status.success(), "{status:?}");
-      let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `systemd-inhibit` exits 1 without running the command when logind
+    /// refuses or cannot be reached, as in a container without systemd.
+    #[test]
+    fn a_refused_lock_is_an_error() {
+      let Some(command) = stand_in("refused", "exit 1") else {
+        return;
+      };
+      let started = std::time::Instant::now();
+      let result =
+        super::Hold::start(command, std::time::Duration::from_secs(10));
+      assert!(result.is_err());
+      assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    /// A logind that does not answer is a refusal after the timeout, and the
+    /// waiting `systemd-inhibit` is killed.
+    #[test]
+    fn an_unanswered_lock_times_out() {
+      let Some(command) = stand_in("silent", "exec sleep 30") else {
+        return;
+      };
+      let started = std::time::Instant::now();
+      let result =
+        super::Hold::start(command, std::time::Duration::from_millis(300));
+      assert!(result.is_err());
+      assert!(started.elapsed() < std::time::Duration::from_secs(5));
     }
   }
 }

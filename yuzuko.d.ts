@@ -7869,7 +7869,9 @@ interface WakeLock {
    * not `"screen"`.
    * @throws {@link DOMException} `NotAllowedError` with
    * `The platform refused the screen wake lock` when the operating system
-   * refuses the request. On Linux this includes a missing `systemd-inhibit`.
+   * refuses the request. On Linux this includes a missing `systemd-inhibit`
+   * and a host where logind is not running, such as a container or WSL
+   * without systemd.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WakeLock/request)
    */

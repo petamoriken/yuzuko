@@ -174,7 +174,38 @@ fn udp() {
 #[test]
 #[cfg(feature = "window")]
 fn wake_lock() {
-  simple("window/wake_lock_test.ts", 2);
+  run(Suite {
+    file: "window/wake_lock_test.ts",
+    flags: ALL,
+    env: &[("YUZUKO_TEST_WAKE_LOCK", wake_lock_state())],
+    passed: 2,
+  });
+}
+
+/// Whether this host grants a screen wake lock. Linux takes it through
+/// logind, which a container or WSL without systemd does not run, and then
+/// `request()` rejects.
+#[cfg(feature = "window")]
+fn wake_lock_state() -> &'static str {
+  if !cfg!(target_os = "linux") {
+    return "granted";
+  }
+  let granted = ["/usr/bin/systemd-inhibit", "/bin/systemd-inhibit"]
+    .into_iter()
+    .find(|path| std::path::Path::new(path).is_file())
+    .is_some_and(|inhibit| {
+      Command::new(inhibit)
+        .args([
+          "--what=idle:sleep",
+          "--who=Yuzuko test",
+          "--why=probe",
+          "--mode=block",
+          "true",
+        ])
+        .status()
+        .is_ok_and(|status| status.success())
+    });
+  if granted { "granted" } else { "refused" }
 }
 
 #[test]
