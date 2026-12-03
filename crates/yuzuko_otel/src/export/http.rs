@@ -27,9 +27,8 @@ pub fn post(
   let port = url
     .port_or_known_default()
     .ok_or_else(|| format!("bad endpoint {endpoint}"))?;
-  let addr = resolve(&host, port)?;
-  let mut stream = TcpStream::connect_timeout(&addr, timeout)
-    .map_err(|error| error.to_string())?;
+  let addrs = resolve(&host, port)?;
+  let mut stream = connect(&addrs, timeout)?;
   stream
     .set_read_timeout(Some(timeout))
     .map_err(|error| error.to_string())?;
@@ -101,11 +100,32 @@ fn host_header(url: &Url) -> String {
   }
 }
 
-fn resolve(host: &str, port: u16) -> Result<SocketAddr, String> {
-  let mut addrs = (host, port)
+fn resolve(host: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
+  let addrs: Vec<SocketAddr> = (host, port)
     .to_socket_addrs()
-    .map_err(|error| error.to_string())?;
-  addrs.next().ok_or_else(|| format!("no address for {host}"))
+    .map_err(|error| error.to_string())?
+    .collect();
+  if addrs.is_empty() {
+    return Err(format!("no address for {host}"));
+  }
+  Ok(addrs)
+}
+
+/// Connects to the first address that accepts, in resolver order. Windows
+/// resolves `localhost` to `::1` before `127.0.0.1`, and a collector often
+/// listens on IPv4 only, so the first address alone is not enough.
+fn connect(
+  addrs: &[SocketAddr],
+  timeout: Duration,
+) -> Result<TcpStream, String> {
+  let mut last = None;
+  for addr in addrs {
+    match TcpStream::connect_timeout(addr, timeout) {
+      Ok(stream) => return Ok(stream),
+      Err(error) => last = Some(error),
+    }
+  }
+  Err(last.map_or_else(|| "no address".to_string(), |error| error.to_string()))
 }
 
 fn read_status(stream: &mut impl Read) -> Result<(), String> {
@@ -162,4 +182,24 @@ fn tls_config() -> Result<Arc<ClientConfig>, String> {
   let config = Arc::new(config);
   let _ = CONFIG.set(Arc::clone(&config));
   Ok(config)
+}
+
+#[cfg(test)]
+mod tests {
+  use std::net::{SocketAddr, TcpListener};
+  use std::time::Duration;
+
+  #[test]
+  fn connect_tries_the_next_address_after_a_refusal() {
+    let refused = {
+      let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+      listener.local_addr().unwrap()
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let open: SocketAddr = listener.local_addr().unwrap();
+    let stream = super::connect(&[refused, open], Duration::from_secs(5))
+      .expect("the second address accepts");
+    assert_eq!(stream.peer_addr().unwrap(), open);
+    assert!(super::connect(&[refused], Duration::from_secs(5)).is_err());
+  }
 }
