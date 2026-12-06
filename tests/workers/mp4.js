@@ -1,3 +1,5 @@
 self.postMessage({
-  demuxMp4: typeof Yuzuko.demuxMp4 === "function",
+  demux: typeof Yuzuko.demux === "function",
+  Demuxer: typeof Yuzuko.Demuxer === "function",
+  globalDemuxer: globalThis.Demuxer === undefined,
 });

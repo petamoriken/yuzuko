@@ -1,10 +1,8 @@
-//! MP4 samples for `Yuzuko.demuxMp4`.
+//! MP4 samples for `Yuzuko.demux`.
 //!
 //! `moov` sample tables and `moof` runs locate `avc1`, `avc3`, `av01`, and
 //! `mp4a` samples. A sample keeps its file offset. One edit-list entry with
 //! a media rate of 1 shifts timestamps.
-
-pub(crate) mod demux;
 
 const MAX_SAMPLES: u32 = 2_000_000;
 

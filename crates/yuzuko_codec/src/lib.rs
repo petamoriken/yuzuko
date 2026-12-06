@@ -4,12 +4,15 @@
 mod audio;
 mod classes;
 mod clone;
+mod demuxer;
 mod error;
 mod image_decoder;
+mod media;
 mod mp4;
 mod platform;
 mod store;
 mod video;
+mod webm;
 
 use std::sync::Once;
 
@@ -41,5 +44,5 @@ fn install(scope: &mut v8::PinScope) {
   image_decoder::ImageDecoder::install(scope);
   image_decoder::install_image_track_list(scope);
   image_decoder::ImageTrack::install(scope);
-  mp4::demux::install(scope);
+  demuxer::install(scope);
 }

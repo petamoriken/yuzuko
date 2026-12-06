@@ -15,6 +15,8 @@ const NAMES: &[&str] = &[
   "JSON.stringify",
   "QuotaExceededError",
   "ReadableStream",
+  "ReadableStreamDefaultController.prototype.close",
+  "ReadableStreamDefaultController.prototype.enqueue",
   "Request",
   "URL",
   "WritableStream",

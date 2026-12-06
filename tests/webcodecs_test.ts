@@ -1848,14 +1848,45 @@ Yuzuko.test("isConfigSupported and encoded chunks", async () => {
   assert(bareView[2] === 7, "shared buffer");
 });
 
+async function readChunks<T>(stream: ReadableStream<T>): Promise<T[]> {
+  const reader = stream.getReader();
+  const chunks: T[] = [];
+  for (;;) {
+    const step = await reader.read();
+    if (step.done) {
+      return chunks;
+    }
+    chunks.push(step.value);
+  }
+}
+
+async function demuxedVideo(file: Uint8Array): Promise<{
+  codec: string;
+  description: AllowSharedBufferSource;
+  codedWidth: number;
+  codedHeight: number;
+  chunks: EncodedVideoChunk[];
+}> {
+  const demuxer = Yuzuko.demux(file);
+  const config = demuxer.getDecoderConfig("video");
+  assert(config.description !== undefined, "description");
+  assert(config.codedWidth !== undefined, "codedWidth");
+  assert(config.codedHeight !== undefined, "codedHeight");
+  return {
+    codec: config.codec,
+    description: config.description,
+    codedWidth: config.codedWidth,
+    codedHeight: config.codedHeight,
+    chunks: await readChunks(demuxer.read("video")),
+  };
+}
+
 Yuzuko.test("AV1 decodes an 8-bit 4:2:0 MP4", async () => {
   const response = await fetch(
     new URL("./fixtures/media/red-av1.mp4", import.meta.url),
   );
   const file = new Uint8Array(await response.arrayBuffer());
-  const movie = Yuzuko.demuxMp4(file);
-  assert(movie.video.length === 1, "one video track");
-  const track = movie.video[0]!;
+  const track = await demuxedVideo(file);
   assert(track.codec.startsWith("av01.0."), track.codec);
   assert(track.codec.endsWith("M.08"), track.codec);
   assert(track.codedWidth === 16, "width");
@@ -1949,7 +1980,7 @@ Yuzuko.test("AV1 software output matches Chrome pixel formats", async () => {
       new URL(`./fixtures/media/${name}`, import.meta.url),
     );
     const file = new Uint8Array(await response.arrayBuffer());
-    const track = Yuzuko.demuxMp4(file).video[0]!;
+    const track = await demuxedVideo(file);
     const supported = await VideoDecoder.isConfigSupported({
       codec: track.codec,
       description: track.description,
@@ -2001,8 +2032,7 @@ Yuzuko.test("AV1 prefers the hardware decoder when it accepts the frame", async 
     new URL("./fixtures/media/red-av1-256.mp4", import.meta.url),
   );
   const file = new Uint8Array(await response.arrayBuffer());
-  const movie = Yuzuko.demuxMp4(file);
-  const track = movie.video[0]!;
+  const track = await demuxedVideo(file);
   assert(track.codedWidth === 256 && track.codedHeight === 256, "size");
   const hints: readonly [
     "prefer-hardware",
@@ -2244,7 +2274,7 @@ Yuzuko.test("VideoDecoder copies rotation and flip onto output frames", async ()
     new URL("./fixtures/media/av1-mono.mp4", import.meta.url),
   );
   const file = new Uint8Array(await response.arrayBuffer());
-  const track = Yuzuko.demuxMp4(file).video[0]!;
+  const track = await demuxedVideo(file);
   const base: {
     codec: string;
     description: AllowSharedBufferSource;

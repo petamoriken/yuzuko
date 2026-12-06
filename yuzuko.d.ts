@@ -5367,132 +5367,173 @@ declare namespace Yuzuko {
   ): Library;
 
   /**
-   * H.264 or AV1 track from {@link demuxMp4}.
+   * Reads the first supported video track and the first supported audio
+   * track from one media file.
    *
-   * `chunks` is in decode order. `description` is the `avcC` or `av1C`
-   * record. `timestamp` on each chunk is the presentation time in
-   * microseconds.
+   * {@link demux} returns this object. There is no public constructor. An
+   * MP4 file contributes its first `avc1`, `avc3`, or `av01` track and its
+   * first `mp4a` track. A WebM or Matroska file contributes its first
+   * `V_AV1` track and its first `A_OPUS` or `A_VORBIS` track. A later track
+   * of the same type is omitted. `getDecoderConfig` does not copy a sample.
+   * `seek` copies one sample. `read` returns a stream that copies one
+   * sample when the consumer reads it. Chunk timestamps are microseconds.
+   * The times passed to `seek` and `read` are seconds.
+   *
+   * @throws {@link TypeError} `Illegal constructor`.
    */
-  interface Mp4VideoTrack {
-    /**
-     * `avc1` or `avc3` plus the profile bytes, such as `avc1.42E01E`, or the
-     * short AV1 form from `av1C`, such as `av01.0.00M.08`.
-     */
-    codec: string;
-
-    /** `avcC` or `av1C` bytes for `VideoDecoderConfig.description`. */
-    description: Uint8Array<ArrayBuffer>;
-
-    /** Coded width from the sample entry, in pixels. */
-    codedWidth: number;
-
-    /** Coded height from the sample entry, in pixels. */
-    codedHeight: number;
+  class Demuxer {
+    private constructor();
 
     /**
-     * Samples in decode order. H.264 samples stay length-prefixed. AV1
-     * samples stay OBU sequences.
+     * A new decoder configuration for the first track of `type`.
      *
-     * `Array.isArray` is true and `length` is the sample count. Reading an
-     * index creates that chunk, and a later read returns the same object.
-     * The indices are not own properties. The first read copies the sample.
-     * Changing the file after
-     * {@link demuxMp4} does not change it. A failed copy throws
-     * {@link DOMException} `EncodingError`
-     * `The MP4 samples could not be returned`.
-     */
-    chunks: EncodedVideoChunk[];
-  }
-
-  /**
-   * AAC track from {@link demuxMp4}.
-   *
-   * `description` is the `AudioSpecificConfig`. Every chunk has type `"key"`.
-   */
-  interface Mp4AudioTrack {
-    /**
-     * `mp4a`, the object type, and the audio object type, such as
-     * `mp4a.40.2`.
-     */
-    codec: string;
-
-    /** `AudioSpecificConfig` bytes for `AudioDecoderConfig.description`. */
-    description: Uint8Array<ArrayBuffer>;
-
-    /** Hertz from the `AudioSpecificConfig`, or from the sample entry. */
-    sampleRate: number;
-
-    /**
-     * Channel count from the `AudioSpecificConfig`, or from the sample entry.
-     * A program-config element leaves the sample-entry count, which may be 0.
-     */
-    numberOfChannels: number;
-
-    /**
-     * Raw AAC frames in decode order.
+     * `description` is a new `Uint8Array` each call. Changing it does not
+     * change the file or a later call. A video configuration has `codec`,
+     * `description`, `codedWidth`, and `codedHeight`. An audio
+     * configuration has `codec`, `description`, `sampleRate`, and
+     * `numberOfChannels`. An empty track still returns this configuration.
      *
-     * The list works the same way as {@link Mp4VideoTrack.chunks}.
+     * @param type - `"video"` or `"audio"`.
+     * @throws {@link TypeError} `Not enough arguments` when `type` is
+     * missing. `The media type is not video or audio` when `type` is
+     * another string. A thrown `toString` propagates. `illegal invocation`
+     * when the receiver is not a demuxer.
+     * @throws {@link DOMException} `EncodingError`
+     * `The file has no video track` or `The file has no audio track` when
+     * that track is absent. `The media samples could not be returned` when
+     * the configuration cannot be built.
      */
-    chunks: EncodedAudioChunk[];
+    getDecoderConfig(type: "video"): VideoDecoderConfig;
+    getDecoderConfig(type: "audio"): AudioDecoderConfig;
+
+    /**
+     * Copies the sample at `time` into a new chunk.
+     *
+     * `time` is seconds. It is rounded to microseconds. A video sample is
+     * the key sample at or before that time. An audio sample is the sample
+     * at or before that time. A time before the first sample uses the first
+     * sample. A time past the last sample uses the last sample, and a video
+     * time then walks back to a key sample. Each call returns a new chunk.
+     *
+     * @param type - `"video"` or `"audio"`.
+     * @param time - Seconds on the media timeline.
+     * @throws {@link TypeError} `Not enough arguments` when an argument is
+     * missing. `The media type is not video or audio` when `type` is
+     * another string. `The time is not a finite number` when `time` is not
+     * finite. A thrown `toString` or `valueOf` propagates.
+     * `illegal invocation` when the receiver is not a demuxer.
+     * @throws {@link RangeError} `The time is negative` when `time` is
+     * negative. `The time is out of range` when the microsecond value does
+     * not fit in a 64-bit integer.
+     * @throws {@link DOMException} `EncodingError`
+     * `The file has no video track` or `The file has no audio track` when
+     * that track is absent. `The track has no samples` when the track is
+     * empty. `The media samples could not be returned` when the sample
+     * cannot be copied.
+     */
+    seek(type: "video", time: number): EncodedVideoChunk;
+    seek(type: "audio", time: number): EncodedAudioChunk;
+
+    /**
+     * A stream of samples from `start` until `end`, in decode order.
+     *
+     * `start` and `end` are seconds. An omitted `start`, or `undefined`,
+     * is 0. An omitted `end`, `undefined`, or a value that rounds to 0
+     * microseconds, including `null`, reads through the last sample. A
+     * sample whose timestamp is greater than or equal to `end` is excluded.
+     * A video stream starts at the key sample at or before `start`. An
+     * audio stream starts at the sample at or before `start`. The stream
+     * is constructed with `highWaterMark` 0. It copies one sample when the
+     * consumer reads it, and it does not pull while it is constructed.
+     * Each read returns a new chunk. An empty track closes on the first
+     * read.
+     *
+     * @param type - `"video"` or `"audio"`.
+     * @param start - First time, in seconds. The default is 0.
+     * @param end - Exclusive end, in seconds. The default reads through
+     * the last sample.
+     * @throws {@link TypeError} `Not enough arguments` when `type` is
+     * missing. `The media type is not video or audio` when `type` is
+     * another string. `The time is not a finite number` when `start` or
+     * `end` is present and not finite. A thrown `toString` or `valueOf`
+     * propagates. `illegal invocation` when the receiver is not a demuxer.
+     * @throws {@link RangeError} `The time is negative` when `start` or
+     * `end` is negative. `The time is out of range` when the microsecond
+     * value does not fit in a 64-bit integer.
+     * @throws {@link DOMException} `EncodingError`
+     * `The file has no video track` or `The file has no audio track` when
+     * that track is absent. `The media samples could not be returned` when
+     * the stream cannot be opened. A failed copy while the consumer reads
+     * errors the stream with that same `EncodingError`.
+     */
+    read(
+      type: "video",
+      start?: number,
+      end?: number,
+    ): ReadableStream<EncodedVideoChunk>;
+    read(
+      type: "audio",
+      start?: number,
+      end?: number,
+    ): ReadableStream<EncodedAudioChunk>;
   }
 
   /**
-   * Tracks returned by {@link demuxMp4}.
-   *
-   * Unsupported tracks are omitted. A track with no samples has `chunks`
-   * with `length` 0.
-   */
-  interface Mp4Movie {
-    video: Mp4VideoTrack[];
-    audio: Mp4AudioTrack[];
-  }
-
-  /**
-   * Reads a progressive or fragmented MP4 file into H.264, AV1, and AAC
-   * chunks.
+   * Reads an MP4, WebM, or Matroska file into a {@link Demuxer}.
    *
    * Installed on the main realm and on a dedicated worker when the runtime
    * is built with the `codec` feature. Absent from an `AudioWorklet`
    * processor realm. A build without `codec` leaves this function absent.
    * The call is synchronous and does not decode a frame or start a clock.
-   * `video` lists `avc1`, `avc3`, and `av01` tracks. `audio` lists `mp4a`
-   * tracks. A 10-bit or 4:4:4 `av01` track is returned, and `configure`
-   * accepts that `av1C`.
-   * Sample bytes stay as stored. Timestamps are microseconds on the media
-   * timeline. One edit-list entry with media rate 1 shifts them. Each
-   * `moof` appends its runs, in file order, to the track with the same
-   * `tkhd` id, including a `moof` placed before `moov`. Another track id is
-   * skipped. The run base is the `tfhd` base-data offset when that field is
-   * present, otherwise the first byte of the `moof` when
-   * default-base-is-moof is set, and otherwise the byte after the previous
-   * run in that `moof`. A `trun` data offset is a signed 32-bit value, or
-   * zero when it is absent. `tfdt` sets the decode time of the following
-   * samples. A video sample is a key unless its flags mark it non-sync or
-   * depending on another sample. An audio sample is always a key.
+   * A leading EBML header selects WebM or Matroska. Any other bytes are
+   * read as MP4. A failed WebM parse is not read again as MP4. The call
+   * keeps its own copy of the file.
    *
-   * @param data - The MP4 file. A view contributes its own bytes. The call
+   * An MP4 file returns the first `avc1`, `avc3`, or `av01` track and the
+   * first `mp4a` track. Opus and Vorbis in MP4 are omitted. Sample bytes
+   * stay as stored. Timestamps are microseconds on the media timeline. One
+   * edit-list entry with media rate 1 shifts them. Each `moof` appends its
+   * runs, in file order, to the track with the same `tkhd` id, including a
+   * `moof` placed before `moov`.
+   *
+   * A WebM or Matroska file, `DocType` `webm` or `matroska`, returns the
+   * first `V_AV1` track and the first `A_OPUS` or `A_VORBIS` track. VP8,
+   * VP9, and H.264 in Matroska are omitted. `V_AV1` `CodecPrivate` is an
+   * `av1C`. Opus without a sampling frequency uses 48000 Hz. Another audio
+   * track without one uses 8000 Hz. A block without a duration uses the
+   * gap to the next sample. Laced blocks are rejected.
+   *
+   * @param data - The file. A view contributes its own bytes. The call
    * keeps a copy, so a later change to `data` does not change a chunk.
-   * @throws {@link TypeError} `The MP4 data is not a BufferSource` when
-   * `data` is missing or not a buffer source. `The MP4 data is detached`
+   * @throws {@link TypeError} `The media data is not a BufferSource` when
+   * `data` is missing or not a buffer source. `The media data is detached`
    * when the buffer is detached.
-   * @throws {@link DOMException} `EncodingError` `The MP4 data is empty`
+   * @throws {@link DOMException} `EncodingError` `The media data is empty`
    * when `data` has no bytes. `The MP4 file has no movie` when `moov` is
-   * absent. `The MP4 file has no H.264, AV1, or AAC track` when no supported
-   * track is present. `The MP4 sample is outside the file` when a sample
-   * extends past the buffer. `The MP4 samples are larger than the file` when
-   * the samples of every track together add up to more bytes than the
-   * buffer. `The MP4 track changes sample entries` when one track uses more
-   * than one sample entry. `Encrypted MP4 is not supported` when a sample
-   * entry is encrypted. `The H.264 track has no avcC` when that box is
-   * missing. `The AV1 track has no av1C` when that box is missing.
-   * `The AAC track has no AudioSpecificConfig` when `esds` has none.
-   * `The MP4 track has too many samples` when one track declares more than
-   * 2,000,000 samples. `The MP4 samples could not be returned` when the
-   * track list cannot be built or a sample cannot be copied into its chunk.
-   * `The MP4 file is not a valid container` for any other malformed file.
-   * `InvalidStateError` `The MP4 parser panicked` when the parser panics.
+   * absent. `The MP4 file has no H.264, AV1, or AAC track` when no
+   * supported MP4 track is present. `The MP4 sample is outside the file`
+   * when a sample extends past the buffer. `The MP4 samples are larger
+   * than the file` when the samples of every track together add up to more
+   * bytes than the buffer. `The MP4 track changes sample entries` when one
+   * track uses more than one sample entry. `Encrypted MP4 is not supported`
+   * when a sample entry is encrypted. `The H.264 track has no avcC` when
+   * that box is missing. `The AV1 track has no av1C` when that box is
+   * missing. `The AAC track has no AudioSpecificConfig` when `esds` has
+   * none. `The MP4 track has too many samples` when one track declares more
+   * than 2,000,000 samples. `The MP4 file is not a valid container` for any
+   * other malformed MP4 file. `The WebM file has no AV1, Opus, or Vorbis
+   * track` when no supported WebM track is present. `The WebM AV1 track has
+   * no av1C` when that record is missing. `The WebM Opus track has no
+   * CodecPrivate` when that element is missing. `The WebM Vorbis track has
+   * no CodecPrivate` when that element is missing. `Laced WebM blocks are
+   * not supported` when a block is laced. `The WebM track has too many
+   * samples` when one track has more than 2,000,000 samples.
+   * `The WebM file is not a valid container` for any other malformed WebM
+   * file. `The media samples could not be returned` when the demuxer cannot
+   * be built. `InvalidStateError` `The MP4 parser panicked` or
+   * `The WebM parser panicked` when that parser panics.
    */
-  function demuxMp4(data: AllowSharedBufferSource): Mp4Movie;
+  function demux(data: AllowSharedBufferSource): Demuxer;
 
   /**
    * Packaged application version.
