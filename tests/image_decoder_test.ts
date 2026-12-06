@@ -333,7 +333,8 @@ Yuzuko.test("animated AVIF exposes a still track and a sequence", async () => {
   await animated.tracks.ready;
   assert(animated.tracks.selectedIndex === 0, "false prefers still");
   animated.tracks[1]!.selected = true;
-  assert(animated.tracks.selectedIndex === 1, "switched");
+  const tracks = animated.tracks;
+  assert(tracks.selectedIndex === 1, "switched");
   assert(animated.tracks.selectedTrack!.animated === true, "animated");
   const track = animated.tracks[1]!;
   assert(track.frameCount === 7, "seven frames");
