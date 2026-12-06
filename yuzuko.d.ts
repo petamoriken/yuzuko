@@ -13240,9 +13240,9 @@ interface GPUDevice extends EventTarget {
    * `rg16float`, `rgb10a2uint`, `rgb10a2unorm`, and `rg11b10ufloat` accept
    * read-only and write-only storage. The allocation keeps only the usages
    * and sample count wgpu's WebGPU table allows, so a render pass that
-   * attaches a stripped usage records a validation error. A bind group layout or pipeline whose
-   * read-only or write-only storage format is outside that table is recorded
-   * as `r32uint`. A texture
+   * attaches a stripped usage records a validation error. A bind group layout
+   * or pipeline whose read-only or write-only storage format is outside that
+   * table records a validation error. The format is not rewritten. A texture
    * whose estimated size is above 2 GiB records an out-of-memory error and
    * returns that stand-in.
    * `depth32float-stencil8` throws

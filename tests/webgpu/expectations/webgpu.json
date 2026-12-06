@@ -3391,22 +3391,8 @@
       ]
     }
   },
-  "webgpu:api,validation,compute_pipeline:storage_texture,format:format=\"r16float\"": {
-    "ignore": {
-      "reason": "A usable storage texture format fails on some macOS GPUs.",
-      "os": [
-        "macos"
-      ]
-    }
-  },
-  "webgpu:api,validation,compute_pipeline:storage_texture,format:format=\"r16sint\"": {
-    "ignore": {
-      "reason": "A usable storage texture format fails on some macOS GPUs.",
-      "os": [
-        "macos"
-      ]
-    }
-  },
+  "webgpu:api,validation,compute_pipeline:storage_texture,format:format=\"r16float\"": false,
+  "webgpu:api,validation,compute_pipeline:storage_texture,format:format=\"r16sint\"": false,
   "webgpu:api,validation,compute_pipeline:storage_texture,format:format=\"r16snorm\"": {
     "ignore": {
       "reason": "A usable storage texture format fails on some macOS GPUs.",
@@ -3415,14 +3401,7 @@
       ]
     }
   },
-  "webgpu:api,validation,compute_pipeline:storage_texture,format:format=\"r16uint\"": {
-    "ignore": {
-      "reason": "A usable storage texture format fails on some macOS GPUs.",
-      "os": [
-        "macos"
-      ]
-    }
-  },
+  "webgpu:api,validation,compute_pipeline:storage_texture,format:format=\"r16uint\"": false,
   "webgpu:api,validation,compute_pipeline:storage_texture,format:format=\"r16unorm\"": {
     "ignore": {
       "reason": "A usable storage texture format fails on some macOS GPUs.",
@@ -3455,62 +3434,13 @@
       ]
     }
   },
-  "webgpu:api,validation,compute_pipeline:storage_texture,format:format=\"r8sint\"": {
-    "ignore": {
-      "reason": "A usable storage texture format fails on some macOS GPUs.",
-      "os": [
-        "macos"
-      ]
-    }
-  },
-  "webgpu:api,validation,compute_pipeline:storage_texture,format:format=\"r8snorm\"": {
-    "ignore": {
-      "reason": "A usable storage texture format fails on some macOS GPUs.",
-      "os": [
-        "macos"
-      ]
-    }
-  },
-  "webgpu:api,validation,compute_pipeline:storage_texture,format:format=\"r8uint\"": {
-    "ignore": {
-      "reason": "A usable storage texture format fails on some macOS GPUs.",
-      "os": [
-        "macos"
-      ]
-    }
-  },
-  "webgpu:api,validation,compute_pipeline:storage_texture,format:format=\"r8unorm\"": {
-    "ignore": {
-      "reason": "A usable storage texture format fails on some macOS GPUs.",
-      "os": [
-        "macos"
-      ]
-    }
-  },
-  "webgpu:api,validation,compute_pipeline:storage_texture,format:format=\"rg11b10ufloat\"": {
-    "ignore": {
-      "reason": "A usable storage texture format fails on some macOS GPUs.",
-      "os": [
-        "macos"
-      ]
-    }
-  },
-  "webgpu:api,validation,compute_pipeline:storage_texture,format:format=\"rg16float\"": {
-    "ignore": {
-      "reason": "A usable storage texture format fails on some macOS GPUs.",
-      "os": [
-        "macos"
-      ]
-    }
-  },
-  "webgpu:api,validation,compute_pipeline:storage_texture,format:format=\"rg16sint\"": {
-    "ignore": {
-      "reason": "A usable storage texture format fails on some macOS GPUs.",
-      "os": [
-        "macos"
-      ]
-    }
-  },
+  "webgpu:api,validation,compute_pipeline:storage_texture,format:format=\"r8sint\"": false,
+  "webgpu:api,validation,compute_pipeline:storage_texture,format:format=\"r8snorm\"": false,
+  "webgpu:api,validation,compute_pipeline:storage_texture,format:format=\"r8uint\"": false,
+  "webgpu:api,validation,compute_pipeline:storage_texture,format:format=\"r8unorm\"": false,
+  "webgpu:api,validation,compute_pipeline:storage_texture,format:format=\"rg11b10ufloat\"": false,
+  "webgpu:api,validation,compute_pipeline:storage_texture,format:format=\"rg16float\"": false,
+  "webgpu:api,validation,compute_pipeline:storage_texture,format:format=\"rg16sint\"": false,
   "webgpu:api,validation,compute_pipeline:storage_texture,format:format=\"rg16snorm\"": {
     "ignore": {
       "reason": "A usable storage texture format fails on some macOS GPUs.",
@@ -3519,14 +3449,7 @@
       ]
     }
   },
-  "webgpu:api,validation,compute_pipeline:storage_texture,format:format=\"rg16uint\"": {
-    "ignore": {
-      "reason": "A usable storage texture format fails on some macOS GPUs.",
-      "os": [
-        "macos"
-      ]
-    }
-  },
+  "webgpu:api,validation,compute_pipeline:storage_texture,format:format=\"rg16uint\"": false,
   "webgpu:api,validation,compute_pipeline:storage_texture,format:format=\"rg16unorm\"": {
     "ignore": {
       "reason": "A usable storage texture format fails on some macOS GPUs.",
@@ -3559,54 +3482,12 @@
       ]
     }
   },
-  "webgpu:api,validation,compute_pipeline:storage_texture,format:format=\"rg8sint\"": {
-    "ignore": {
-      "reason": "A usable storage texture format fails on some macOS GPUs.",
-      "os": [
-        "macos"
-      ]
-    }
-  },
-  "webgpu:api,validation,compute_pipeline:storage_texture,format:format=\"rg8snorm\"": {
-    "ignore": {
-      "reason": "A usable storage texture format fails on some macOS GPUs.",
-      "os": [
-        "macos"
-      ]
-    }
-  },
-  "webgpu:api,validation,compute_pipeline:storage_texture,format:format=\"rg8uint\"": {
-    "ignore": {
-      "reason": "A usable storage texture format fails on some macOS GPUs.",
-      "os": [
-        "macos"
-      ]
-    }
-  },
-  "webgpu:api,validation,compute_pipeline:storage_texture,format:format=\"rg8unorm\"": {
-    "ignore": {
-      "reason": "A usable storage texture format fails on some macOS GPUs.",
-      "os": [
-        "macos"
-      ]
-    }
-  },
-  "webgpu:api,validation,compute_pipeline:storage_texture,format:format=\"rgb10a2uint\"": {
-    "ignore": {
-      "reason": "A usable storage texture format fails on some macOS GPUs.",
-      "os": [
-        "macos"
-      ]
-    }
-  },
-  "webgpu:api,validation,compute_pipeline:storage_texture,format:format=\"rgb10a2unorm\"": {
-    "ignore": {
-      "reason": "A usable storage texture format fails on some macOS GPUs.",
-      "os": [
-        "macos"
-      ]
-    }
-  },
+  "webgpu:api,validation,compute_pipeline:storage_texture,format:format=\"rg8sint\"": false,
+  "webgpu:api,validation,compute_pipeline:storage_texture,format:format=\"rg8snorm\"": false,
+  "webgpu:api,validation,compute_pipeline:storage_texture,format:format=\"rg8uint\"": false,
+  "webgpu:api,validation,compute_pipeline:storage_texture,format:format=\"rg8unorm\"": false,
+  "webgpu:api,validation,compute_pipeline:storage_texture,format:format=\"rgb10a2uint\"": false,
+  "webgpu:api,validation,compute_pipeline:storage_texture,format:format=\"rgb10a2unorm\"": false,
   "webgpu:api,validation,compute_pipeline:storage_texture,format:format=\"rgba16float\"": {
     "ignore": {
       "reason": "A usable storage texture format fails on some macOS GPUs.",
@@ -4671,18 +4552,18 @@
   "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"etc2-rgba8unorm-srgb\";access=\"write-only\"": {
     "ignore": "texture format 'etc2-rgba8unorm-srgb' requires feature: 'texture-compression-etc2'"
   },
-  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"r16float\";access=\"read-only\"": true,
+  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"r16float\";access=\"read-only\"": false,
   "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"r16float\";access=\"read-write\"": true,
-  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"r16float\";access=\"write-only\"": true,
-  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"r16sint\";access=\"read-only\"": true,
+  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"r16float\";access=\"write-only\"": false,
+  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"r16sint\";access=\"read-only\"": false,
   "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"r16sint\";access=\"read-write\"": true,
-  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"r16sint\";access=\"write-only\"": true,
+  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"r16sint\";access=\"write-only\"": false,
   "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"r16snorm\";access=\"read-only\"": true,
   "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"r16snorm\";access=\"read-write\"": true,
   "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"r16snorm\";access=\"write-only\"": true,
-  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"r16uint\";access=\"read-only\"": true,
+  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"r16uint\";access=\"read-only\"": false,
   "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"r16uint\";access=\"read-write\"": true,
-  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"r16uint\";access=\"write-only\"": true,
+  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"r16uint\";access=\"write-only\"": false,
   "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"r16unorm\";access=\"read-only\"": true,
   "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"r16unorm\";access=\"read-write\"": true,
   "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"r16unorm\";access=\"write-only\"": true,
@@ -4695,33 +4576,33 @@
   "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"r32uint\";access=\"read-only\"": true,
   "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"r32uint\";access=\"read-write\"": true,
   "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"r32uint\";access=\"write-only\"": true,
-  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"r8sint\";access=\"read-only\"": true,
+  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"r8sint\";access=\"read-only\"": false,
   "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"r8sint\";access=\"read-write\"": true,
-  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"r8sint\";access=\"write-only\"": true,
-  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"r8snorm\";access=\"read-only\"": true,
+  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"r8sint\";access=\"write-only\"": false,
+  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"r8snorm\";access=\"read-only\"": false,
   "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"r8snorm\";access=\"read-write\"": true,
-  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"r8snorm\";access=\"write-only\"": true,
-  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"r8uint\";access=\"read-only\"": true,
+  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"r8snorm\";access=\"write-only\"": false,
+  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"r8uint\";access=\"read-only\"": false,
   "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"r8uint\";access=\"read-write\"": true,
-  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"r8uint\";access=\"write-only\"": true,
-  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"r8unorm\";access=\"read-only\"": true,
+  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"r8uint\";access=\"write-only\"": false,
+  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"r8unorm\";access=\"read-only\"": false,
   "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"r8unorm\";access=\"read-write\"": true,
-  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"r8unorm\";access=\"write-only\"": true,
-  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rg11b10ufloat\";access=\"read-only\"": true,
+  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"r8unorm\";access=\"write-only\"": false,
+  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rg11b10ufloat\";access=\"read-only\"": false,
   "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rg11b10ufloat\";access=\"read-write\"": true,
-  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rg11b10ufloat\";access=\"write-only\"": true,
-  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rg16float\";access=\"read-only\"": true,
+  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rg11b10ufloat\";access=\"write-only\"": false,
+  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rg16float\";access=\"read-only\"": false,
   "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rg16float\";access=\"read-write\"": true,
-  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rg16float\";access=\"write-only\"": true,
-  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rg16sint\";access=\"read-only\"": true,
+  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rg16float\";access=\"write-only\"": false,
+  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rg16sint\";access=\"read-only\"": false,
   "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rg16sint\";access=\"read-write\"": true,
-  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rg16sint\";access=\"write-only\"": true,
+  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rg16sint\";access=\"write-only\"": false,
   "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rg16snorm\";access=\"read-only\"": true,
   "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rg16snorm\";access=\"read-write\"": true,
   "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rg16snorm\";access=\"write-only\"": true,
-  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rg16uint\";access=\"read-only\"": true,
+  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rg16uint\";access=\"read-only\"": false,
   "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rg16uint\";access=\"read-write\"": true,
-  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rg16uint\";access=\"write-only\"": true,
+  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rg16uint\";access=\"write-only\"": false,
   "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rg16unorm\";access=\"read-only\"": true,
   "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rg16unorm\";access=\"read-write\"": true,
   "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rg16unorm\";access=\"write-only\"": true,
@@ -4734,24 +4615,24 @@
   "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rg32uint\";access=\"read-only\"": true,
   "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rg32uint\";access=\"read-write\"": true,
   "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rg32uint\";access=\"write-only\"": true,
-  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rg8sint\";access=\"read-only\"": true,
+  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rg8sint\";access=\"read-only\"": false,
   "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rg8sint\";access=\"read-write\"": true,
-  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rg8sint\";access=\"write-only\"": true,
-  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rg8snorm\";access=\"read-only\"": true,
+  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rg8sint\";access=\"write-only\"": false,
+  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rg8snorm\";access=\"read-only\"": false,
   "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rg8snorm\";access=\"read-write\"": true,
-  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rg8snorm\";access=\"write-only\"": true,
-  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rg8uint\";access=\"read-only\"": true,
+  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rg8snorm\";access=\"write-only\"": false,
+  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rg8uint\";access=\"read-only\"": false,
   "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rg8uint\";access=\"read-write\"": true,
-  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rg8uint\";access=\"write-only\"": true,
-  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rg8unorm\";access=\"read-only\"": true,
+  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rg8uint\";access=\"write-only\"": false,
+  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rg8unorm\";access=\"read-only\"": false,
   "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rg8unorm\";access=\"read-write\"": true,
-  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rg8unorm\";access=\"write-only\"": true,
-  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rgb10a2uint\";access=\"read-only\"": true,
+  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rg8unorm\";access=\"write-only\"": false,
+  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rgb10a2uint\";access=\"read-only\"": false,
   "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rgb10a2uint\";access=\"read-write\"": true,
-  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rgb10a2uint\";access=\"write-only\"": true,
-  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rgb10a2unorm\";access=\"read-only\"": true,
+  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rgb10a2uint\";access=\"write-only\"": false,
+  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rgb10a2unorm\";access=\"read-only\"": false,
   "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rgb10a2unorm\";access=\"read-write\"": true,
-  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rgb10a2unorm\";access=\"write-only\"": true,
+  "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rgb10a2unorm\";access=\"write-only\"": false,
   "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rgb9e5ufloat\";access=\"read-only\"": true,
   "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rgb9e5ufloat\";access=\"read-write\"": true,
   "webgpu:api,validation,createBindGroupLayout:storage_texture,formats:format=\"rgb9e5ufloat\";access=\"write-only\"": true,

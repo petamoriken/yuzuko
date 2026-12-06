@@ -1829,12 +1829,7 @@ pub fn create_bind_group_layout(
     OpError::type_("createBindGroupLayout requires a descriptor")
   })?;
   let features = handle.device.features();
-  let (mut entries, invalid) = binding_layout_entries(
-    scope,
-    object,
-    features,
-    tier1_enabled(device_id, features),
-  )?;
+  let (mut entries, invalid) = binding_layout_entries(scope, object, features)?;
   // An invalid entry is not passed to wgpu. The returned layout is empty.
   if invalid {
     entries.clear();
@@ -2011,17 +2006,10 @@ pub fn create_render_pipeline(
       })
     })
     .collect::<Vec<_>>();
-  let vertex_module =
-    module_for_pipeline(handle, device_id, module.module(), &module.source);
-  let fragment_module;
-  let fragment_entry;
   let fragment_state = if let Some(stage) = &fragment {
-    fragment_module =
-      module_for_pipeline(handle, device_id, &stage.module, &stage.source);
-    fragment_entry = stage.entry.clone();
     Some(wgpu::FragmentState {
-      module: &fragment_module,
-      entry_point: fragment_entry.as_deref(),
+      module: &stage.module,
+      entry_point: stage.entry.as_deref(),
       compilation_options: wgpu::PipelineCompilationOptions {
         constants: &fragment_pairs,
         ..Default::default()
@@ -2066,7 +2054,7 @@ pub fn create_render_pipeline(
         label: label.as_deref(),
         layout: explicit.as_ref().map(GpuPipelineLayout::layout),
         vertex: wgpu::VertexState {
-          module: &vertex_module,
+          module: module.module(),
           entry_point: entry.as_deref(),
           compilation_options: wgpu::PipelineCompilationOptions {
             constants: &vertex_pairs,
@@ -2124,15 +2112,13 @@ pub fn create_compute_pipeline(
       "The pipeline object belongs to another device",
     );
   }
-  let pipeline_module =
-    module_for_pipeline(handle, device_id, module.module(), &module.source);
   let pipeline = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
     handle
       .device
       .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
         label: label.as_deref(),
         layout: explicit.as_ref().map(GpuPipelineLayout::layout),
-        module: &pipeline_module,
+        module: module.module(),
         entry_point: entry.as_deref(),
         compilation_options: wgpu::PipelineCompilationOptions {
           constants: &pairs,
@@ -2239,7 +2225,6 @@ fn color_targets_differ(targets: &[Option<ColorTargetOwned>]) -> bool {
 #[derive(Clone)]
 struct FragmentOwned {
   module: wgpu::ShaderModule,
-  source: Arc<str>,
   entry: Option<String>,
   targets: Vec<Option<ColorTargetOwned>>,
   constants: Vec<(String, f64)>,
@@ -2281,7 +2266,6 @@ fn binding_layout_entries(
   scope: &mut v8::PinScope,
   object: v8::Local<v8::Object>,
   features: wgpu::Features,
-  tier1: bool,
 ) -> Result<(Vec<wgpu::BindGroupLayoutEntry>, bool), OpError> {
   let list = array_of(scope, object, "entries")?;
   let mut entries = Vec::new();
@@ -2292,7 +2276,7 @@ fn binding_layout_entries(
     })?;
     let binding = js::required_u32(scope, entry, "binding")?;
     let visibility = js::required_u32(scope, entry, "visibility")?;
-    let Some(ty) = layout_binding_type(scope, entry, features, tier1)? else {
+    let Some(ty) = layout_binding_type(scope, entry, features)? else {
       invalid = true;
       continue;
     };
@@ -2310,7 +2294,6 @@ fn layout_binding_type(
   scope: &mut v8::PinScope,
   entry: v8::Local<v8::Object>,
   features: wgpu::Features,
-  tier1: bool,
 ) -> Result<Option<wgpu::BindingType>, OpError> {
   let buffer = present_object(scope, entry, "buffer")?;
   let sampler = present_object(scope, entry, "sampler")?;
@@ -2350,12 +2333,7 @@ fn layout_binding_type(
   if let Some(texture) = texture {
     return Ok(Some(texture_binding(scope, texture)?));
   }
-  Ok(Some(storage_binding(
-    scope,
-    storage.unwrap(),
-    features,
-    tier1,
-  )?))
+  Ok(Some(storage_binding(scope, storage.unwrap(), features)?))
 }
 
 fn bind_entries(
@@ -2602,7 +2580,6 @@ fn fragment_state(
   }
   Ok(Some(FragmentOwned {
     module: module.module().clone(),
-    source: Arc::clone(&module.source),
     entry,
     targets,
     constants,
@@ -2984,7 +2961,6 @@ fn storage_binding(
   scope: &mut v8::PinScope,
   object: v8::Local<v8::Object>,
   features: wgpu::Features,
-  tier1: bool,
 ) -> Result<wgpu::BindingType, OpError> {
   let access = js::get(scope, object, "access")?
     .map(|value| js::string(scope, value))
@@ -3000,10 +2976,6 @@ fn storage_binding(
   };
   let format = texture_format(&required_string(scope, object, "format")?)?;
   let format = require_texture_format(features, format)?;
-  // wgpu's WebGPU table rejects read-only and write-only storage for the
-  // tier-1 formats. Record `r32uint`, which that table allows, so the layout
-  // validates. `read-write` stays on the requested format and wgpu rejects it.
-  let format = storage_layout_format(format, access, features, tier1);
   Ok(wgpu::BindingType::StorageTexture {
     access,
     format,
@@ -3536,262 +3508,6 @@ fn webgpu_format_features(
       | wgpu::TextureFormatFeatureFlags::STORAGE_WRITE_ONLY;
   }
   caps
-}
-
-fn storage_access_flag(
-  access: wgpu::StorageTextureAccess,
-) -> wgpu::TextureFormatFeatureFlags {
-  match access {
-    wgpu::StorageTextureAccess::ReadOnly => {
-      wgpu::TextureFormatFeatureFlags::STORAGE_READ_ONLY
-    }
-    wgpu::StorageTextureAccess::WriteOnly => {
-      wgpu::TextureFormatFeatureFlags::STORAGE_WRITE_ONLY
-    }
-    wgpu::StorageTextureAccess::ReadWrite => {
-      wgpu::TextureFormatFeatureFlags::STORAGE_READ_WRITE
-    }
-    wgpu::StorageTextureAccess::Atomic => {
-      wgpu::TextureFormatFeatureFlags::STORAGE_ATOMIC
-    }
-  }
-}
-
-/// `r32uint` when WebGPU allows this access and wgpu's table does not.
-/// An access the specification rejects stays on `format`, so wgpu rejects it.
-fn storage_layout_format(
-  format: wgpu::TextureFormat,
-  access: wgpu::StorageTextureAccess,
-  features: wgpu::Features,
-  tier1: bool,
-) -> wgpu::TextureFormat {
-  let flag = storage_access_flag(access);
-  let spec = webgpu_format_features(format, features, tier1);
-  let native = format.guaranteed_format_features(features);
-  if spec.flags.contains(flag) && !native.flags.contains(flag) {
-    wgpu::TextureFormat::R32Uint
-  } else {
-    format
-  }
-}
-
-/// The pipeline compiles a copy of the shader when a tier-1 storage format
-/// would be rejected by wgpu. The stored module is unchanged. `read_write`
-/// is left alone so wgpu still rejects it.
-fn module_for_pipeline(
-  handle: &Handle,
-  device_id: u64,
-  module: &wgpu::ShaderModule,
-  source: &str,
-) -> wgpu::ShaderModule {
-  let features = handle.device.features();
-  let Some(rewritten) =
-    tier1_storage_shader(source, features, tier1_enabled(device_id, features))
-  else {
-    return module.clone();
-  };
-  let created = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-    handle
-      .device
-      .create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: None,
-        source: wgpu::ShaderSource::Wgsl(rewritten.into()),
-      })
-  }));
-  match created {
-    Ok(created) => created,
-    Err(_) => module.clone(),
-  }
-}
-
-/// Replace `texture_storage_*<format, read|write>` with `r32uint` when WebGPU
-/// allows that access and wgpu's table does not. Returns `None` when the
-/// source does not need a copy.
-fn tier1_storage_shader(
-  source: &str,
-  features: wgpu::Features,
-  tier1: bool,
-) -> Option<String> {
-  if !tier1 || !source.contains("texture_storage_") {
-    return None;
-  }
-  let bytes = source.as_bytes();
-  let mut out = String::with_capacity(source.len());
-  let mut changed = false;
-  let mut index = 0;
-  while index < bytes.len() {
-    if bytes[index] == b'/'
-      && index + 1 < bytes.len()
-      && bytes[index + 1] == b'/'
-    {
-      let end = bytes[index..]
-        .iter()
-        .position(|byte| *byte == b'\n')
-        .map(|position| index + position + 1)
-        .unwrap_or(bytes.len());
-      out.push_str(&source[index..end]);
-      index = end;
-      continue;
-    }
-    if bytes[index] == b'/'
-      && index + 1 < bytes.len()
-      && bytes[index + 1] == b'*'
-    {
-      let end = source[index + 2..]
-        .find("*/")
-        .map(|position| index + 2 + position + 2)
-        .unwrap_or(bytes.len());
-      out.push_str(&source[index..end]);
-      index = end;
-      continue;
-    }
-    if bytes[index] == b'"' {
-      let end = end_of_wgsl_string(bytes, index);
-      out.push_str(&source[index..end]);
-      index = end;
-      continue;
-    }
-    if storage_template_at(bytes, index)
-      && let Some(template) = parse_storage_template(source, index)
-    {
-      let name = &source[template.format_start..template.format_end];
-      if let Some(replacement) =
-        substitute_storage_format(name, &template.access, features, tier1)
-      {
-        out.push_str(&source[index..template.format_start]);
-        out.push_str(replacement);
-        out.push_str(&source[template.format_end..template.end]);
-        changed = true;
-      } else {
-        out.push_str(&source[index..template.end]);
-      }
-      index = template.end;
-      continue;
-    }
-    let ch = source[index..].chars().next().unwrap();
-    out.push(ch);
-    index += ch.len_utf8();
-  }
-  changed.then_some(out)
-}
-
-fn substitute_storage_format(
-  name: &str,
-  access: &str,
-  features: wgpu::Features,
-  tier1: bool,
-) -> Option<&'static str> {
-  let format = texture_format(name).ok()?;
-  let access = match access {
-    "read" => wgpu::StorageTextureAccess::ReadOnly,
-    "write" => wgpu::StorageTextureAccess::WriteOnly,
-    "read_write" => wgpu::StorageTextureAccess::ReadWrite,
-    _ => return None,
-  };
-  let replaced = storage_layout_format(format, access, features, tier1);
-  (replaced != format).then_some("r32uint")
-}
-
-fn storage_template_at(bytes: &[u8], index: usize) -> bool {
-  const PREFIX: &[u8] = b"texture_storage_";
-  if index > 0 && is_ident_continue(bytes[index - 1]) {
-    return false;
-  }
-  bytes[index..].starts_with(PREFIX)
-}
-
-struct StorageTemplate {
-  end: usize,
-  format_start: usize,
-  format_end: usize,
-  access: String,
-}
-
-fn parse_storage_template(
-  source: &str,
-  start: usize,
-) -> Option<StorageTemplate> {
-  const PREFIX: &str = "texture_storage_";
-  let bytes = source.as_bytes();
-  let mut index = start + PREFIX.len();
-  if source[index..].starts_with("2d_array") {
-    index += "2d_array".len();
-  } else if source[index..].starts_with("2d")
-    || source[index..].starts_with("1d")
-    || source[index..].starts_with("3d")
-  {
-    index += 2;
-  } else {
-    return None;
-  }
-  if index < bytes.len() && is_ident_continue(bytes[index]) {
-    return None;
-  }
-  index = skip_wgsl_space(bytes, index);
-  if index >= bytes.len() || bytes[index] != b'<' {
-    return None;
-  }
-  index = skip_wgsl_space(bytes, index + 1);
-  let format_start = index;
-  let (after_format, _) = parse_wgsl_ident(bytes, index)?;
-  let format_end = after_format;
-  index = skip_wgsl_space(bytes, after_format);
-  if index >= bytes.len() || bytes[index] != b',' {
-    return None;
-  }
-  index = skip_wgsl_space(bytes, index + 1);
-  let (after_access, access) = parse_wgsl_ident(bytes, index)?;
-  index = skip_wgsl_space(bytes, after_access);
-  if index >= bytes.len() || bytes[index] != b'>' {
-    return None;
-  }
-  Some(StorageTemplate {
-    end: index + 1,
-    format_start,
-    format_end,
-    access: access.to_string(),
-  })
-}
-
-fn skip_wgsl_space(bytes: &[u8], mut index: usize) -> usize {
-  while index < bytes.len()
-    && matches!(bytes[index], b' ' | b'\t' | b'\n' | b'\r')
-  {
-    index += 1;
-  }
-  index
-}
-
-fn parse_wgsl_ident(bytes: &[u8], index: usize) -> Option<(usize, &str)> {
-  if index >= bytes.len() || !is_ident_start(bytes[index]) {
-    return None;
-  }
-  let start = index;
-  let mut index = index + 1;
-  while index < bytes.len() && is_ident_continue(bytes[index]) {
-    index += 1;
-  }
-  Some((index, std::str::from_utf8(&bytes[start..index]).ok()?))
-}
-
-fn is_ident_start(byte: u8) -> bool {
-  byte.is_ascii_alphabetic() || byte == b'_'
-}
-
-fn is_ident_continue(byte: u8) -> bool {
-  byte.is_ascii_alphanumeric() || byte == b'_'
-}
-
-fn end_of_wgsl_string(bytes: &[u8], start: usize) -> usize {
-  let mut index = start + 1;
-  while index < bytes.len() {
-    match bytes[index] {
-      b'\\' => index += 2,
-      b'"' => return index + 1,
-      _ => index += 1,
-    }
-  }
-  bytes.len()
 }
 
 fn estimated_texture_bytes(
@@ -4906,54 +4622,6 @@ fn poll_device(device: &wgpu::Device) {
     submission_index: None,
     timeout: Some(std::time::Duration::from_secs(5)),
   });
-}
-
-#[cfg(test)]
-mod tier1_shader {
-  use super::tier1_storage_shader;
-
-  fn tier1() -> wgpu::Features {
-    wgpu::Features::TEXTURE_FORMAT_16BIT_NORM
-      | wgpu::Features::RG11B10UFLOAT_RENDERABLE
-  }
-
-  #[test]
-  fn rewrites_tier1_read_and_write_only() {
-    let source =
-      "@group(0) @binding(0) var tex: texture_storage_2d<r8uint, write>;\n";
-    let rewritten = tier1_storage_shader(source, tier1(), true).unwrap();
-    assert!(rewritten.contains("texture_storage_2d<r32uint, write>"));
-    let read = "var tex: texture_storage_3d< rg8unorm , read >;\n";
-    let rewritten = tier1_storage_shader(read, tier1(), true).unwrap();
-    assert!(rewritten.contains("texture_storage_3d< r32uint , read >"));
-    let array = "var tex: texture_storage_2d_array<r16float,write>;\n";
-    let rewritten = tier1_storage_shader(array, tier1(), true).unwrap();
-    assert!(rewritten.contains("texture_storage_2d_array<r32uint,write>"));
-  }
-
-  #[test]
-  fn leaves_read_write_and_native_formats() {
-    let source = "var a: texture_storage_2d<r8uint, read_write>;\nvar b: texture_storage_2d<rgba8unorm, write>;\n";
-    assert!(tier1_storage_shader(source, tier1(), true).is_none());
-    assert!(
-      tier1_storage_shader(
-        "var tex: texture_storage_2d<r8uint, write>;\n",
-        tier1(),
-        false
-      )
-      .is_none()
-    );
-  }
-
-  #[test]
-  fn skips_comments_and_strings() {
-    let source = "// texture_storage_2d<r8uint, write>\nvar tex: texture_storage_1d<r8sint, read>;\n";
-    let rewritten = tier1_storage_shader(source, tier1(), true).unwrap();
-    assert!(rewritten.starts_with("// texture_storage_2d<r8uint, write>"));
-    assert!(rewritten.contains("texture_storage_1d<r32uint, read>"));
-    let quoted = "const s = \"texture_storage_2d<r8uint, write>\";\n";
-    assert!(tier1_storage_shader(quoted, tier1(), true).is_none());
-  }
 }
 
 #[cfg(test)]

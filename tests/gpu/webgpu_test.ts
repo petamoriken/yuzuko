@@ -264,7 +264,10 @@ Yuzuko.test("requestDevice accepts every advertised feature and limit", async ()
         },
       ],
     });
-    assert(await device.popErrorScope() === null, "r8uint write-only layout");
+    assert(
+      (await device.popErrorScope()) instanceof GPUValidationError,
+      "r8uint write-only layout",
+    );
     device.pushErrorScope("validation");
     device.createBindGroupLayout({
       entries: [
@@ -287,7 +290,10 @@ Yuzuko.test("requestDevice accepts every advertised feature and limit", async ()
       `,
     });
     device.createComputePipeline({ layout: "auto", compute: { module } });
-    assert(await device.popErrorScope() === null, "r8uint write pipeline");
+    assert(
+      (await device.popErrorScope()) instanceof GPUValidationError,
+      "r8uint write pipeline",
+    );
   }
   if (device.features.has("texture-compression-bc")) {
     device.pushErrorScope("validation");
