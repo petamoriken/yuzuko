@@ -754,6 +754,66 @@ Yuzuko.test("postMessage and an owning stream move an ArrayBuffer", async () => 
   }
 });
 
+Yuzuko.test("a byte stream enqueue moves a resizable ArrayBuffer", async () => {
+  const source = new ArrayBuffer(4, { maxByteLength: 32 });
+  new Uint8Array(source).set([1, 2, 3, 4]);
+  let controller: ReadableByteStreamController | undefined;
+  const stream = new ReadableStream({
+    type: "bytes",
+    start(control) {
+      controller = control;
+    },
+  });
+  const reader = stream.getReader();
+  const pending = reader.read();
+  controller?.enqueue(new Uint8Array(source));
+  if (source.detached !== true) {
+    throw new Error("enqueue detached");
+  }
+  const chunk = await pending;
+  const view = chunk.value;
+  if (
+    !(view instanceof Uint8Array)
+    || view.buffer === source
+    || view.buffer.resizable !== true
+    || view.buffer.maxByteLength !== 32
+    || view.buffer.byteLength !== 4
+    || view.join(",") !== "1,2,3,4"
+  ) {
+    throw new Error("enqueue bytes");
+  }
+
+  const request = new ArrayBuffer(4, { maxByteLength: 16 });
+  const queued = new ArrayBuffer(4, { maxByteLength: 32 });
+  new Uint8Array(queued).set([5, 6, 7, 8]);
+  let byteController: ReadableByteStreamController | undefined;
+  const bytes = new ReadableStream({
+    type: "bytes",
+    start(control) {
+      byteController = control;
+    },
+  });
+  const byob = bytes.getReader({ mode: "byob" });
+  const filling = byob.read(new Uint8Array(request));
+  if (request.detached !== true) {
+    throw new Error("byob detached");
+  }
+  byteController?.enqueue(new Uint8Array(queued));
+  const filled = await filling;
+  const into = filled.value;
+  if (
+    queued.detached !== true
+    || !(into instanceof Uint8Array)
+    || into.buffer === request
+    || into.buffer.resizable !== true
+    || into.buffer.maxByteLength !== 16
+    || into.byteLength !== 4
+    || into.join(",") !== "5,6,7,8"
+  ) {
+    throw new Error("byob bytes");
+  }
+});
+
 function delay(): Promise<void> {
   return new Promise((resolve) => {
     setTimeout(resolve, 0);

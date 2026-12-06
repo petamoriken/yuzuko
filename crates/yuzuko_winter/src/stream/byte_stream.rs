@@ -1973,11 +1973,12 @@ fn transfer_buffer<'s>(
   if buffer.was_detached() || !buffer.is_detachable() {
     return Err(OpError::type_("The buffer cannot be transferred"));
   }
-  let length = buffer.byte_length();
-  let bytes = copy_out(buffer, 0, length)?;
-  let next = crate::js_buffers::array_buffer(scope, bytes);
+  // Hold the store across detach. Detach drops the JavaScript view and does
+  // not free a store that still has a reference, so the new buffer keeps the
+  // bytes, `resizable`, and `maxByteLength`.
+  let store = buffer.get_backing_store();
   let _ = buffer.detach(None);
-  Ok(next)
+  Ok(v8::ArrayBuffer::with_backing_store(scope, &store))
 }
 
 fn copy_out(
