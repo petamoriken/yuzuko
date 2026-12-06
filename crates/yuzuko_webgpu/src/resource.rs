@@ -519,10 +519,14 @@ pub struct GpuTexture {
   sample_count: u32,
   /// Usage bits of the texture that was created, kept after `destroy`.
   usage: u32,
-  /// Requested shape. Getters report the 2D stand-in. `createView` uses this.
+  /// Shape from the descriptor. Getters report this even when `allocated`
+  /// is false and the wgpu texture is the 1×1 stand-in.
   requested_dimension: wgpu::TextureDimension,
   requested_depth: u32,
   requested_mips: u32,
+  /// The wgpu texture matches the requested dimension, mip count, and depth.
+  /// False for a validation error, out of memory, or a `create_texture` panic.
+  allocated: bool,
   /// `None` when the device has `core-features-and-limits`.
   /// Otherwise the content-timeline binding dimension.
   binding_view: Option<wgpu::TextureViewDimension>,
@@ -552,6 +556,7 @@ impl GpuTexture {
     sample_count: u32,
     usage: u32,
     valid: bool,
+    allocated: bool,
     requested_dimension: wgpu::TextureDimension,
     requested_depth: u32,
     requested_mips: u32,
@@ -570,6 +575,7 @@ impl GpuTexture {
       requested_dimension,
       requested_depth,
       requested_mips,
+      allocated,
       binding_view,
       valid,
       label: ObjectLabel::new(label),
@@ -647,17 +653,17 @@ impl GpuTexture {
 
   #[getter]
   fn depth_or_array_layers(&self) -> u32 {
-    1
+    self.requested_depth
   }
 
   #[getter]
   fn dimension(&self) -> String {
-    "2d".to_string()
+    texture_dimension_name(self.requested_dimension).to_string()
   }
 
   #[getter]
   fn mip_level_count(&self) -> u32 {
-    1
+    self.requested_mips
   }
 
   #[getter]
@@ -747,18 +753,18 @@ impl GpuTexture {
     // The stand-in is 2D with one mip and one layer. A descriptor it would
     // reject must not reach wgpu: that would be a second error, or an error
     // for a request that is valid against the descriptor the caller passed.
-    let descriptor = if destroyed
-      || usage_invalid
-      || resolved.invalid
-      || !view_fits_stand_in(&resolved)
-    {
-      wgpu::TextureViewDescriptor {
-        label: parts.label.as_deref(),
-        ..Default::default()
-      }
+    // An allocated texture uses the resolved view, including dimension, mips,
+    // and layers. A tier-1 usage can be legal on the JavaScript texture and
+    // absent from the wgpu texture. Omit it so the view does not fail.
+    let fits = if self.allocated {
+      !destroyed && !usage_invalid && !resolved.invalid
     } else {
-      // A tier-1 usage can be legal on the JavaScript texture and absent
-      // from the wgpu texture. Omit it here so the view does not fail.
+      !destroyed
+        && !usage_invalid
+        && !resolved.invalid
+        && view_fits_stand_in(&resolved)
+    };
+    let descriptor = if fits {
       let usage = parts.usage.map(wgpu::TextureUsages::from_bits_truncate);
       let usage = usage.filter(|bits| {
         format
@@ -769,16 +775,36 @@ impl GpuTexture {
       wgpu::TextureViewDescriptor {
         label: parts.label.as_deref(),
         format: parts.format.map(|_| format),
-        dimension: parts.dimension,
+        dimension: Some(resolved.dimension),
         usage,
         aspect: parts.aspect,
-        base_mip_level: parts.base_mip_level,
-        mip_level_count: parts.mip_level_count,
-        base_array_layer: parts.base_array_layer,
-        array_layer_count: parts.array_layer_count,
+        base_mip_level: resolved.base_mip,
+        mip_level_count: Some(resolved.mip_count),
+        base_array_layer: resolved.base_layer,
+        array_layer_count: Some(resolved.layer_count),
+      }
+    } else {
+      wgpu::TextureViewDescriptor {
+        label: parts.label.as_deref(),
+        ..Default::default()
       }
     };
-    let view = texture.create_view(&descriptor);
+    let view = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+      texture.create_view(&descriptor)
+    }));
+    let view = match view {
+      Ok(view) => view,
+      Err(_) => {
+        crate::state::report_validation(
+          self.device_id,
+          "The texture view descriptor is invalid",
+        );
+        texture.create_view(&wgpu::TextureViewDescriptor {
+          label: parts.label.as_deref(),
+          ..Default::default()
+        })
+      }
+    };
     Ok(New(GpuTextureView {
       view: RefCell::new(Some(view)),
       format,
@@ -1568,15 +1594,13 @@ pub fn create_texture(
       "The texture allocation is too large",
     );
   }
-  // The JavaScript texture stays 2D, one mip, and one layer. A spec-valid
-  // request for another shape still succeeds. An invalid descriptor records
-  // a validation error and returns a 1×1 stand-in.
-  // `texture-formats-tier1` accepts render, transient, and storage usages
-  // that wgpu's WebGPU table omits. Those bits stay on the JavaScript
-  // texture. The allocation keeps only usages that table allows, and drops
-  // a sample count the table cannot sample, so wgpu does not record a
-  // second validation error.
-  let max_2d = limits.max_texture_dimension_2d.max(1);
+  // An invalid descriptor or an allocation above 2 GiB records an error and
+  // returns a 1×1 stand-in. A valid allocation uses the requested dimension,
+  // mip count, and depth. `texture-formats-tier1` accepts render, transient,
+  // and storage usages that wgpu's WebGPU table omits. Those bits stay on
+  // the JavaScript texture. The allocation keeps only usages that table
+  // allows, and drops a sample count the table cannot sample, so wgpu does
+  // not record a second validation error.
   let stand_in = wgpu::TextureUsages::COPY_SRC
     | wgpu::TextureUsages::COPY_DST
     | wgpu::TextureUsages::TEXTURE_BINDING
@@ -1603,19 +1627,34 @@ pub fn create_texture(
   let (
     create_width,
     create_height,
+    create_depth,
+    create_mips,
+    create_dimension,
     create_format,
     create_usage,
     create_samples,
   ) = if allocate {
     (
-      extent.width.min(max_2d).max(1),
-      extent.height.min(max_2d).max(1),
+      extent.width.max(1),
+      extent.height.max(1),
+      extent.depth_or_array_layers.max(1),
+      mip_level_count.max(1),
+      dimension,
       format,
       kept,
       kept_samples,
     )
   } else {
-    (1, 1, wgpu::TextureFormat::Rgba8Unorm, stand_in, 1)
+    (
+      1,
+      1,
+      1,
+      1,
+      wgpu::TextureDimension::D2,
+      wgpu::TextureFormat::Rgba8Unorm,
+      stand_in,
+      1,
+    )
   };
   let empty_views = Vec::new();
   let create_views = if allocate {
@@ -1628,11 +1667,11 @@ pub fn create_texture(
     size: wgpu::Extent3d {
       width: create_width,
       height: create_height,
-      depth_or_array_layers: 1,
+      depth_or_array_layers: create_depth,
     },
-    mip_level_count: 1,
+    mip_level_count: create_mips,
     sample_count: create_samples,
-    dimension: wgpu::TextureDimension::D2,
+    dimension: create_dimension,
     format: create_format,
     usage: create_usage,
     view_formats: create_views,
@@ -1640,9 +1679,11 @@ pub fn create_texture(
   let texture = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
     handle.device.create_texture(&descriptor)
   }));
+  let mut allocated = allocate;
   let texture = match texture {
     Ok(texture) => texture,
     Err(_) => {
+      allocated = false;
       crate::state::report_validation(
         device_id,
         "The texture descriptor is invalid",
@@ -1682,6 +1723,7 @@ pub fn create_texture(
     sample_count,
     usage_bits,
     invalid.is_none() && !oom,
+    allocated,
     dimension,
     extent.depth_or_array_layers,
     mip_level_count,
@@ -3188,8 +3230,7 @@ struct ResolvedView {
   invalid: bool,
 }
 
-/// Ranges follow the requested descriptor. The getters still report the
-/// 2D stand-in, which has one mip and one layer.
+/// Ranges follow the requested descriptor, including dimension, mips, and layers.
 fn resolve_view(
   texture_dimension: wgpu::TextureDimension,
   width: u32,
@@ -3367,6 +3408,14 @@ fn texture_extent(
     depth_or_array_layers: js::field_u32(scope, object, "depthOrArrayLayers")?
       .unwrap_or(1),
   })
+}
+
+fn texture_dimension_name(dimension: wgpu::TextureDimension) -> &'static str {
+  match dimension {
+    wgpu::TextureDimension::D1 => "1d",
+    wgpu::TextureDimension::D2 => "2d",
+    wgpu::TextureDimension::D3 => "3d",
+  }
 }
 
 fn texture_dimension(

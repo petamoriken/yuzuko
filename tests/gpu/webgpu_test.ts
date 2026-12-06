@@ -2939,12 +2939,16 @@ Yuzuko.test("WebGPU adapter, queue, and pipeline options", async () => {
     "sample count",
   );
   device.pushErrorScope("validation");
-  device.createTexture({
+  const oneD = device.createTexture({
     size: [4, 1, 1],
     dimension: "1d",
     format: "rgba8unorm",
     usage: GPUTextureUsage.TEXTURE_BINDING,
   });
+  assert(oneD.dimension === "1d", oneD.dimension);
+  assert(oneD.width === 4, "1d width");
+  assert(oneD.depthOrArrayLayers === 1, "1d depth");
+  assert(oneD.mipLevelCount === 1, "1d mips");
   assert(await device.popErrorScope() === null, "1d texture");
   device.pushErrorScope("validation");
   device.createTexture({
@@ -2958,13 +2962,30 @@ Yuzuko.test("WebGPU adapter, queue, and pipeline options", async () => {
     "1d render",
   );
   device.pushErrorScope("validation");
-  device.createTexture({
+  const volume = device.createTexture({
     size: [4, 4, 4],
     dimension: "3d",
     format: "rgba8unorm",
     usage: GPUTextureUsage.RENDER_ATTACHMENT,
   });
+  assert(volume.dimension === "3d", volume.dimension);
+  assert(volume.depthOrArrayLayers === 4, "3d depth");
+  assert(volume.mipLevelCount === 1, "3d mips");
   assert(await device.popErrorScope() === null, "3d render");
+  const copied = device.createTexture({
+    size: [4, 4, 4],
+    dimension: "3d",
+    format: "rgba8unorm",
+    usage: GPUTextureUsage.COPY_DST,
+  });
+  device.pushErrorScope("validation");
+  device.queue.writeTexture(
+    { texture: copied },
+    new Uint8Array(256 * 4 * 4),
+    { bytesPerRow: 256, rowsPerImage: 4 },
+    [4, 4, 4],
+  );
+  assert(await device.popErrorScope() === null, "3d write");
   device.pushErrorScope("validation");
   device.createTexture({
     size: [4, 4, 1],
@@ -2982,6 +3003,9 @@ Yuzuko.test("WebGPU adapter, queue, and pipeline options", async () => {
     format: "rgba8unorm",
     usage: GPUTextureUsage.TEXTURE_BINDING,
   });
+  assert(cube.dimension === "2d", cube.dimension);
+  assert(cube.depthOrArrayLayers === 6, "cube layers");
+  assert(cube.width === 4 && cube.height === 4, "cube size");
   device.pushErrorScope("validation");
   cube.createView({ dimension: "cube" });
   assert(await device.popErrorScope() === null, "cube view");
@@ -3002,6 +3026,9 @@ Yuzuko.test("WebGPU adapter, queue, and pipeline options", async () => {
     format: "rgba8unorm",
     usage: GPUTextureUsage.TEXTURE_BINDING,
   });
+  assert(mips.mipLevelCount === 3, "mip count");
+  assert(mips.dimension === "2d", "mip dimension");
+  assert(mips.width === 8 && mips.height === 8, "mip size");
   device.pushErrorScope("validation");
   mips.createView({ baseMipLevel: 1, mipLevelCount: 2 });
   assert(await device.popErrorScope() === null, "mip range");
@@ -3052,6 +3079,11 @@ Yuzuko.test("WebGPU adapter, queue, and pipeline options", async () => {
     (await device.popErrorScope()) instanceof GPUValidationError,
     "invalid texture",
   );
+  assert(invalidTexture.width === 0, "invalid width");
+  assert(invalidTexture.height === 0, "invalid height");
+  assert(invalidTexture.depthOrArrayLayers === 0, "invalid depth");
+  assert(invalidTexture.dimension === "2d", "invalid dimension");
+  assert(invalidTexture.mipLevelCount === 1, "invalid mips");
   const side = device.limits.maxTextureDimension2D;
   const layers = device.limits.maxTextureArrayLayers;
   if (side * side * layers * 16 > 2 * 1024 * 1024 * 1024) {

@@ -335,6 +335,7 @@ impl GpuCanvasContext {
       1,
       usage.bits(),
       true,
+      true,
       wgpu::TextureDimension::D2,
       1,
       1,

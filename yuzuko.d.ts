@@ -13223,27 +13223,28 @@ interface GPUDevice extends EventTarget {
    * GPUTexture in which to store 1D, 2D, or 3D arrays of data, such as images,
    * to use in GPU rendering operations.
    *
-   * The texture is 2D, with one mip level and one array layer. A valid request
-   * for another dimension, mip count, or layer count still returns that
-   * texture. A zero size, a zero `mipLevelCount`, a zero usage, a usage the
-   * format does not allow, a size past the device limit, a mip count the size
-   * cannot hold, a `sampleCount` other than 1 or 4, `sampleCount` 4 on a
-   * format that cannot be multisampled, a 1D usage that includes
-   * `RENDER_ATTACHMENT`, a non-2D usage that includes `TRANSIENT_ATTACHMENT`,
-   * a dimension the format cannot use, or a format whose feature is not
-   * enabled records a validation error. With `texture-formats-tier1`,
-   * the 16-bit normalized formats, `r8snorm`, `rg8snorm`, `rgba8snorm`, and
-   * `rg11b10ufloat` accept `RENDER_ATTACHMENT`, `TRANSIENT_ATTACHMENT`,
-   * multisampling, and blending. `r8unorm`, `r8snorm`, `r8uint`, `r8sint`,
-   * `rg8unorm`, `rg8snorm`, `rg8uint`, `rg8sint`, `r16uint`, `r16sint`,
-   * `r16float`, `rg16uint`, `rg16sint`, `rg16float`, `rgb10a2uint`,
-   * `rgb10a2unorm`, and `rg11b10ufloat` accept read-only and write-only
-   * storage. The allocation keeps only the usages and sample count wgpu's
-   * WebGPU table allows, so a render pass that attaches a stripped usage
-   * records a validation error. A bind group layout or pipeline whose
+   * A valid texture uses the requested dimension, mip count, and array layers.
+   * A zero size, a zero `mipLevelCount`, a zero usage, a usage the format
+   * does not allow, a size past the device limit, a mip count the size cannot
+   * hold, a `sampleCount` other than 1 or 4, `sampleCount` 4 on a format that
+   * cannot be multisampled, a 1D usage that includes `RENDER_ATTACHMENT`, a
+   * non-2D usage that includes `TRANSIENT_ATTACHMENT`, a dimension the format
+   * cannot use, or a format whose feature is not enabled records a validation
+   * error. The GPU resource is then a 1×1 `rgba8unorm` stand-in, and the
+   * getters still report the requested descriptor. With
+   * `texture-formats-tier1`, the 16-bit normalized formats, `r8snorm`,
+   * `rg8snorm`, `rgba8snorm`, and `rg11b10ufloat` accept `RENDER_ATTACHMENT`,
+   * `TRANSIENT_ATTACHMENT`, multisampling, and blending. `r8unorm`,
+   * `r8snorm`, `r8uint`, `r8sint`, `rg8unorm`, `rg8snorm`, `rg8uint`,
+   * `rg8sint`, `r16uint`, `r16sint`, `r16float`, `rg16uint`, `rg16sint`,
+   * `rg16float`, `rgb10a2uint`, `rgb10a2unorm`, and `rg11b10ufloat` accept
+   * read-only and write-only storage. The allocation keeps only the usages
+   * and sample count wgpu's WebGPU table allows, so a render pass that
+   * attaches a stripped usage records a validation error. A bind group layout or pipeline whose
    * read-only or write-only storage format is outside that table is recorded
-   * as `r32uint`. A texture whose estimated size is above 2 GiB records an
-   * out-of-memory error and returns that stand-in.
+   * as `r32uint`. A texture
+   * whose estimated size is above 2 GiB records an out-of-memory error and
+   * returns that stand-in.
    * `depth32float-stencil8` throws
    * `NotSupportedError` when that feature is not enabled.
    *
@@ -13747,21 +13748,21 @@ interface GPUTexture {
   readonly height: number;
 
   /**
-   * `createTexture` creates one array layer.
+   * The requested array-layer or depth count, including 0.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUTexture/depthOrArrayLayers)
    */
   readonly depthOrArrayLayers: number;
 
   /**
-   * `createTexture` creates a 2D texture.
+   * The requested dimension: `"1d"`, `"2d"`, or `"3d"`.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUTexture/dimension)
    */
   readonly dimension: GPUTextureDimension;
 
   /**
-   * `createTexture` creates one mip level.
+   * The requested mip level count, including 0.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUTexture/mipLevelCount)
    */
@@ -13787,8 +13788,7 @@ interface GPUTexture {
   /**
    * Undefined when the device has `core-features-and-limits`. Otherwise the
    * `textureBindingViewDimension` from `createTexture`, or `"1d"`, `"3d"`,
-   * `"2d"` for one array layer, or `"2d-array"`. `dimension` still reports
-   * the 2D stand-in.
+   * `"2d"` for one array layer, or `"2d-array"`.
    */
   readonly textureBindingViewDimension?: GPUTextureViewDimension | undefined;
 
@@ -13798,8 +13798,10 @@ interface GPUTexture {
    *
    * An omitted `usage`, or a `usage` of 0, inherits the texture's usage.
    * Dimension, mip levels, and array layers are checked against the requested
-   * descriptor, including a cube or cube array that is not square. The view
-   * is still a view of the 2D stand-in. A usage the view format does not
+   * descriptor, including a cube or cube array that is not square. An
+   * allocated texture's view uses the requested dimension, mip range, and
+   * layer range. A view of the stand-in that does not fit that 1×1 texture
+   * is a default 2D view. A usage the view format does not
    * allow, a usage that is not a subset of the texture usage, or a non-zero
    * usage other than the texture usage when the texture includes
    * `TRANSIENT_ATTACHMENT`, records a validation error. The view is still
