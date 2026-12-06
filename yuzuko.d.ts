@@ -17786,7 +17786,11 @@ declare var MediaQueryListEvent: {
  *
  * `ClipboardItem.supports` accepts `text/plain`, `text/html`, `image/png`,
  * `text/uri-list`, `image/svg+xml`, and a `web ` custom format.
- * `Clipboard.write` still publishes only `text/plain` and `image/png`.
+ * `Clipboard.write` stores every representation `supports` accepts.
+ * macOS publishes them in one pasteboard update. Windows and Linux publish
+ * `text/html` with optional `text/plain` when there is no decodable
+ * `image/png`, and otherwise `text/plain` and then `image/png`. Other
+ * representations stay in the process cache on those systems.
  *
  * @throws {@link TypeError} When a key does not parse, the record is empty,
  * or the same MIME type and custom flag is repeated.
@@ -17863,8 +17867,8 @@ interface Clipboard extends EventTarget {
   /**
    * @throws {@link DOMException} `NotAllowedError` without a recent pointer or
    * key press on the focused window.
-   * @throws {@link DOMException} `NotSupportedError` when the item has neither
-   * `text/plain` nor `image/png`. Other types are not written.
+   * @throws {@link DOMException} `NotSupportedError` when the item has no
+   * representation {@link ClipboardItem.supports} accepts.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Clipboard/write)
    */

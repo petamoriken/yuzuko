@@ -2,12 +2,15 @@
 //! `ClipboardChangeEvent`, and the `DataTransfer` those events carry.
 //!
 //! Reads and writes require a recent user gesture on the focused window.
-//! Text is published to the OS pasteboard. `image/png` bytes are kept so a
-//! later `getType` returns the same PNG. A successful write fires
-//! `clipboardchange` before its promise resolves. A cancelled host `copy` or
-//! `cut` publishes `text/plain` the same way. `paste` is read-only. File
-//! drag events use the same store. `setDragImage` is absent. A file added
-//! during `copy` or `cut` is not written to the operating system.
+//! `write` stores every representation `ClipboardItem.supports` accepts.
+//! macOS publishes them in one pasteboard update. Windows and Linux publish
+//! `text/html` with optional `text/plain` when there is no decodable image,
+//! and otherwise `text/plain` and then `image/png`. Other types stay in this
+//! process on those systems. A successful write fires `clipboardchange`
+//! before its promise resolves. A cancelled host `copy` or `cut` publishes
+//! `text/plain` the same way. `paste` is read-only and exposes `text/plain`
+//! only. File drag events use the same store. `setDragImage` is absent. A
+//! file added during `copy` or `cut` is not written to the operating system.
 
 use std::cell::{Cell, RefCell};
 
@@ -28,17 +31,13 @@ const PNG: &str = "image/png";
 const SVG: &str = "image/svg+xml";
 
 struct Contents {
-  text: Option<String>,
-  png: Option<Vec<u8>>,
+  parts: Vec<Representation>,
 }
 
 std::thread_local! {
-  static CONTENTS: RefCell<Contents> = const {
-    RefCell::new(Contents {
-      text: None,
-      png: None,
-    })
-  };
+  static CONTENTS: RefCell<Contents> =
+    const { RefCell::new(Contents { parts: Vec::new() }) };
+  #[cfg(not(target_os = "macos"))]
   static BOARD: RefCell<Option<arboard::Clipboard>> =
     const { RefCell::new(None) };
   static CLIPBOARD: RefCell<Option<v8::Global<v8::Object>>> =
@@ -149,35 +148,63 @@ fn require_gesture(scope: &mut v8::PinScope) -> Result<(), Js> {
 }
 
 fn store_text(text: String) -> Result<(), String> {
-  publish_text(&text)?;
+  let part = plain_part(TEXT, Part::Text(text));
+  publish_parts(std::slice::from_ref(&part))?;
   CONTENTS.with(|slot| {
-    let mut contents = slot.borrow_mut();
-    contents.text = Some(text);
-    contents.png = None;
+    slot.borrow_mut().parts = vec![part];
   });
   Ok(())
 }
 
-fn store_parts(
-  text: Option<String>,
-  png: Option<Vec<u8>>,
-) -> Result<(), String> {
-  if let Some(text) = &text {
-    publish_text(text)?;
-  }
-  if let Some(png) = &png {
-    publish_png(png)?;
-  }
+fn store_parts(parts: Vec<Representation>) -> Result<(), String> {
+  publish_parts(&parts)?;
   CONTENTS.with(|slot| {
-    *slot.borrow_mut() = Contents { text, png };
+    slot.borrow_mut().parts = parts;
   });
   Ok(())
 }
 
+fn publish_parts(parts: &[Representation]) -> Result<(), String> {
+  #[cfg(target_os = "macos")]
+  {
+    publish_macos(parts)
+  }
+  #[cfg(not(target_os = "macos"))]
+  {
+    publish_arboard(parts)
+  }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn publish_arboard(parts: &[Representation]) -> Result<(), String> {
+  let text = parts.iter().find(|part| part.label == TEXT).map(part_text);
+  let html = parts.iter().find(|part| part.label == HTML).map(part_text);
+  let png = parts.iter().find(|part| part.label == PNG).map(part_bytes);
+  let png_ok = png
+    .as_ref()
+    .is_some_and(|bytes| crate::png_rgba::decode(bytes).is_some());
+  if let Some(html) = html.filter(|_| !png_ok) {
+    return with_board(|board| {
+      board
+        .set_html(html, text)
+        .map_err(|error| error.to_string())
+    });
+  }
+  if let Some(text) = text {
+    publish_text(&text)?;
+  }
+  if png_ok && let Some(bytes) = png {
+    publish_png(&bytes)?;
+  }
+  Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
 fn publish_text(text: &str) -> Result<(), String> {
   with_board(|board| board.set_text(text).map_err(|error| error.to_string()))
 }
 
+#[cfg(not(target_os = "macos"))]
 fn publish_png(bytes: &[u8]) -> Result<(), String> {
   let Some((rgba, width, height)) = crate::png_rgba::decode(bytes) else {
     return Ok(());
@@ -193,6 +220,7 @@ fn publish_png(bytes: &[u8]) -> Result<(), String> {
   })
 }
 
+#[cfg(not(target_os = "macos"))]
 fn with_board(
   body: impl FnOnce(&mut arboard::Clipboard) -> Result<(), String>,
 ) -> Result<(), String> {
@@ -206,24 +234,34 @@ fn with_board(
   })
 }
 
+fn part_text(part: &Representation) -> String {
+  match &part.part {
+    Part::Text(text) => text.clone(),
+    Part::Bytes { bytes, .. } => String::from_utf8_lossy(bytes).into_owned(),
+  }
+}
+
+fn part_bytes(part: &Representation) -> Vec<u8> {
+  match &part.part {
+    Part::Text(text) => text.as_bytes().to_vec(),
+    Part::Bytes { bytes, .. } => bytes.clone(),
+  }
+}
+
+fn cached_plain() -> Option<String> {
+  CONTENTS.with(|slot| {
+    slot.borrow().parts.iter().find_map(|part| {
+      if part.label == TEXT {
+        Some(part_text(part))
+      } else {
+        None
+      }
+    })
+  })
+}
+
 fn current_item() -> ClipboardItem {
-  let (text, png) = CONTENTS.with(|slot| {
-    let contents = slot.borrow();
-    (contents.text.clone(), contents.png.clone())
-  });
-  let mut parts = Vec::new();
-  if let Some(text) = text {
-    parts.push(plain_part(TEXT, Part::Text(text)));
-  }
-  if let Some(png) = png {
-    parts.push(plain_part(
-      PNG,
-      Part::Bytes {
-        bytes: png,
-        type_: PNG.to_string(),
-      },
-    ));
-  }
+  let parts = CONTENTS.with(|slot| slot.borrow().parts.clone());
   ClipboardItem {
     parts: RefCell::new(parts),
     style: "unspecified".to_string(),
@@ -239,12 +277,14 @@ fn plain_part(name: &str, part: Part) -> Representation {
   }
 }
 
+#[derive(Clone)]
 enum Part {
   Text(String),
   Bytes { bytes: Vec<u8>, type_: String },
 }
 
 /// One constructor entry. `label` is the `types` string, including `web `.
+#[derive(Clone)]
 struct Representation {
   custom: bool,
   serialized: String,
@@ -374,8 +414,7 @@ impl Clipboard {
     if let Err(error) = require_gesture(scope) {
       return error;
     }
-    let text =
-      CONTENTS.with(|slot| slot.borrow().text.clone().unwrap_or_default());
+    let text = cached_plain().unwrap_or_default();
     let text = v8::String::new(scope, &text).unwrap();
     resolve(scope, text.into())
   }
@@ -437,27 +476,22 @@ impl Clipboard {
         "Clipboard.write requires a ClipboardItem",
       );
     };
-    let mut text = None;
-    let mut png = None;
-    for part in item.get().parts.borrow().iter() {
-      match (part.label.as_str(), &part.part) {
-        (TEXT, Part::Text(value)) => text = Some(value.clone()),
-        (TEXT, Part::Bytes { bytes, .. }) => {
-          text = Some(String::from_utf8_lossy(bytes).into_owned());
-        }
-        (PNG, Part::Bytes { bytes, .. }) => png = Some(bytes.clone()),
-        (PNG, Part::Text(value)) => png = Some(value.as_bytes().to_vec()),
-        _ => {}
-      }
-    }
-    if text.is_none() && png.is_none() {
+    let kept = item
+      .get()
+      .parts
+      .borrow()
+      .iter()
+      .filter(|part| supports_clipboard_type(&part.label))
+      .cloned()
+      .collect::<Vec<_>>();
+    if kept.is_empty() {
       return reject(
         scope,
         "NotSupportedError",
         "The clipboard type is not supported",
       );
     }
-    if let Err(message) = store_parts(text, png) {
+    if let Err(message) = store_parts(kept) {
       return reject(scope, "NotAllowedError", &message);
     }
     announce(scope);
@@ -537,7 +571,7 @@ impl DataTransfer {
   /// Read-only store seeded from the same text cache as `readText`.
   fn from_paste() -> Self {
     let transfer = Self::fresh(StoreMode::ReadOnly);
-    if let Some(text) = CONTENTS.with(|slot| slot.borrow().text.clone()) {
+    if let Some(text) = cached_plain() {
       transfer.push_item(TEXT.to_string(), ItemBody::Text(text));
     }
     transfer
@@ -1321,11 +1355,10 @@ fn content_types() -> Vec<String> {
   CONTENTS.with(|slot| {
     let contents = slot.borrow();
     let mut types = Vec::new();
-    if contents.text.is_some() {
-      types.push(TEXT.to_string());
-    }
-    if contents.png.is_some() {
-      types.push(PNG.to_string());
+    for name in [TEXT, HTML, PNG] {
+      if contents.parts.iter().any(|part| part.label == name) {
+        types.push(name.to_string());
+      }
     }
     types
   })
@@ -1554,6 +1587,125 @@ fn macos_pasteboard() -> Option<objc2::rc::Retained<objc2_app_kit::NSPasteboard>
 fn macos_change_count() -> Option<u64> {
   let board = macos_pasteboard()?;
   Some(u64::try_from(board.changeCount()).unwrap_or(0))
+}
+
+#[cfg(target_os = "macos")]
+enum MacBody {
+  Text(String),
+  Bytes(Vec<u8>),
+}
+
+#[cfg(target_os = "macos")]
+struct MacStep {
+  type_name: String,
+  body: MacBody,
+}
+
+/// One pasteboard transaction. An undecodable PNG stays in the cache and is
+/// not published. `text/uri-list` also sets the first URI as a URL.
+#[cfg(target_os = "macos")]
+fn publish_macos(parts: &[Representation]) -> Result<(), String> {
+  use objc2_foundation::NSString;
+
+  let steps = macos_steps(parts);
+  if steps.is_empty() {
+    return Ok(());
+  }
+  let Some(board) = macos_pasteboard() else {
+    return Err("The pasteboard is not available".to_string());
+  };
+  let _ = board.clearContents();
+  for step in &steps {
+    let kind = NSString::from_str(&step.type_name);
+    let ok = match &step.body {
+      MacBody::Text(text) => {
+        board.setString_forType(&NSString::from_str(text), &kind)
+      }
+      MacBody::Bytes(bytes) => {
+        let data = ns_data(bytes);
+        board.setData_forType(Some(&data), &kind)
+      }
+    };
+    if !ok {
+      return Err("The clipboard could not be updated".to_string());
+    }
+  }
+  Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn macos_steps(parts: &[Representation]) -> Vec<MacStep> {
+  use objc2_app_kit::{
+    NSPasteboardTypeHTML, NSPasteboardTypePNG, NSPasteboardTypeString,
+    NSPasteboardTypeURL,
+  };
+
+  let plain = unsafe { NSPasteboardTypeString }.to_string();
+  let html = unsafe { NSPasteboardTypeHTML }.to_string();
+  let png = unsafe { NSPasteboardTypePNG }.to_string();
+  let url = unsafe { NSPasteboardTypeURL }.to_string();
+  let mut steps = Vec::new();
+  for part in parts {
+    match part.label.as_str() {
+      TEXT => steps.push(MacStep {
+        type_name: plain.clone(),
+        body: MacBody::Text(part_text(part)),
+      }),
+      HTML => steps.push(MacStep {
+        type_name: html.clone(),
+        body: MacBody::Text(part_text(part)),
+      }),
+      PNG => {
+        let bytes = part_bytes(part);
+        if crate::png_rgba::decode(&bytes).is_some() {
+          steps.push(MacStep {
+            type_name: png.clone(),
+            body: MacBody::Bytes(bytes),
+          });
+        }
+      }
+      URI_LIST => {
+        let text = part_text(part);
+        let uri = first_uri(&text);
+        if !uri.is_empty() {
+          steps.push(MacStep {
+            type_name: url.clone(),
+            body: MacBody::Text(uri),
+          });
+        }
+        steps.push(MacStep {
+          type_name: URI_LIST.to_string(),
+          body: MacBody::Text(text),
+        });
+      }
+      SVG => {
+        let text = part_text(part);
+        steps.push(MacStep {
+          type_name: "public.svg-image".to_string(),
+          body: MacBody::Text(text.clone()),
+        });
+        steps.push(MacStep {
+          type_name: SVG.to_string(),
+          body: MacBody::Text(text),
+        });
+      }
+      _ => steps.push(MacStep {
+        type_name: part.label.clone(),
+        body: MacBody::Bytes(part_bytes(part)),
+      }),
+    }
+  }
+  steps
+}
+
+#[cfg(target_os = "macos")]
+fn ns_data(bytes: &[u8]) -> objc2::rc::Retained<objc2_foundation::NSData> {
+  let ptr = if bytes.is_empty() {
+    std::ptr::null()
+  } else {
+    bytes.as_ptr().cast()
+  };
+  unsafe { objc2_foundation::NSData::dataWithBytes_length(ptr, bytes.len()) }
 }
 
 #[cfg(target_os = "macos")]

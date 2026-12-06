@@ -62,7 +62,7 @@ The window can move, resize, show, hide, and stay above other windows. `alert`, 
 
 `Yuzuko.Menu` and `Yuzuko.setMenu` install one application menu. A selection dispatches `menuclick`. On Linux, winit exposes no GTK window, so `setMenu` throws `NotSupportedError`. `setContextMenu` stores the menu a context click shows. `showContextMenu` opens a menu at a client point.
 
-On the main global, `navigator.getGamepads()` reports connected gamepads. `playEffect("dual-rumble")` runs when that device can play force feedback. `navigator.clipboard` reads and writes `text/plain` and `image/png` after a recent pointer or key press on the focused window. `navigator.wakeLock.request("screen")` asks the operating system to keep the display awake.
+On the main global, `navigator.getGamepads()` reports connected gamepads. `playEffect("dual-rumble")` runs when that device can play force feedback. `navigator.clipboard` reads and writes the clipboard types `ClipboardItem.supports` accepts, after a recent pointer or key press on the focused window. `navigator.wakeLock.request("screen")` asks the operating system to keep the display awake.
 
 `Yuzuko.Tray` is a status item. `Yuzuko.dock` sets the badge, Dock visibility, Dock menu, and attention request. Tooltip, template icons, and several Dock calls throw `NotSupportedError` on the platforms named in the spec.
 

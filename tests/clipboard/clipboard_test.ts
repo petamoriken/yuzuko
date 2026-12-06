@@ -714,6 +714,92 @@ Yuzuko.test("ClipboardItem keeps custom types", async () => {
   }
 });
 
+Yuzuko.test("clipboard write keeps the supported representations", async () => {
+  const window = new Yuzuko.Window({
+    width: 80,
+    height: 60,
+    title: "formats",
+  });
+  const seen: ClipboardChangeEvent[] = [];
+  const onChange = (event: Event) => {
+    if (event instanceof ClipboardChangeEvent) {
+      seen.push(event);
+    }
+  };
+  navigator.clipboard.addEventListener("clipboardchange", onChange);
+  try {
+    gesture(window);
+    await navigator.clipboard.write([
+      new ClipboardItem({
+        "text/html": "<b>hi</b>",
+        "text/uri-list": "# note\nhttps://example.test/a\n",
+        "image/svg+xml": "<svg xmlns=\"http://www.w3.org/2000/svg\"/>",
+        "web application/abc": "custom-bytes",
+        "text/plain": "hi",
+        "application/abc": "skipped",
+      }),
+    ]);
+    assert((await navigator.clipboard.readText()) === "hi", "plain");
+    const items = await navigator.clipboard.read();
+    const item = items[0];
+    if (item === undefined) {
+      throw new Error("item");
+    }
+    assert(
+      item.types.join(",")
+        === "text/html,text/uri-list,image/svg+xml,web application/abc,text/plain",
+      item.types.join(","),
+    );
+    assert(
+      (await (await item.getType("text/html")).text()) === "<b>hi</b>",
+      "html",
+    );
+    assert(
+      (await (await item.getType("text/uri-list")).text())
+        === "# note\nhttps://example.test/a\n",
+      "uri",
+    );
+    assert(
+      (await (await item.getType("image/svg+xml")).text())
+        === "<svg xmlns=\"http://www.w3.org/2000/svg\"/>",
+      "svg",
+    );
+    const custom = await item.getType("web application/abc");
+    assert(custom.type === "web application/abc", custom.type);
+    assert((await custom.text()) === "custom-bytes", "custom");
+    let missing = "";
+    try {
+      await item.getType("application/abc");
+    } catch (error) {
+      missing = error instanceof DOMException ? error.name : "";
+    }
+    assert(missing === "NotFoundError", missing);
+    assert(seen.length === 1, `changes ${seen.length}`);
+    assert(
+      seen[0]?.types.join(",") === "text/plain,text/html",
+      seen[0]?.types.join(",") ?? "",
+    );
+
+    gesture(window);
+    await navigator.clipboard.write([
+      new ClipboardItem({ "text/html": "<i>only</i>" }),
+    ]);
+    assert((await navigator.clipboard.readText()) === "", "html only text");
+    const htmlOnly = (await navigator.clipboard.read())[0];
+    assert(
+      (await (await htmlOnly?.getType("text/html"))?.text()) === "<i>only</i>",
+      "html only",
+    );
+    assert(
+      seen[1]?.types.join(",") === "text/html",
+      seen[1]?.types.join(",") ?? "",
+    );
+  } finally {
+    navigator.clipboard.removeEventListener("clipboardchange", onChange);
+    window.close();
+  }
+});
+
 Yuzuko.test("a dedicated worker has no DataTransfer", async () => {
   const worker = new Worker(
     new URL("../workers/clipboard.js", import.meta.url).href,
