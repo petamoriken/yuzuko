@@ -10,9 +10,19 @@ mod core_audio;
 #[cfg(target_os = "macos")]
 use self::core_audio as platform;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+mod wasapi;
+#[cfg(windows)]
+use self::wasapi as platform;
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+use self::linux as platform;
+
+#[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
 mod fallback;
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
 use self::fallback as platform;
 
 #[cfg(test)]
@@ -25,8 +35,8 @@ mod tests {
     if cfg!(target_os = "macos") {
       let frames = frames.expect("Core Audio default output buffer");
       assert!(frames >= 1, "{frames}");
-    } else {
-      assert!(frames.is_none());
+    } else if let Some(frames) = frames {
+      assert!(frames >= 1, "{frames}");
     }
   }
 }
