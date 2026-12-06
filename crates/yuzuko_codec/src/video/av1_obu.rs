@@ -2165,7 +2165,8 @@ mod tests {
       let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/fixtures/media")
         .join(name);
-      let movie = parse(&std::fs::read(&path).unwrap()).unwrap();
+      let bytes = std::fs::read(&path).unwrap();
+      let movie = parse(&bytes).unwrap();
       let track = movie.video.into_iter().next().unwrap();
       assert_eq!((track.coded_width, track.coded_height), (width, height));
       let mut stream = Stream::new();
@@ -2176,7 +2177,7 @@ mod tests {
       assert_eq!((sequence.max_width, sequence.max_height), (width, height));
       assert_eq!(track.samples.len(), 2);
       for sample in &track.samples {
-        let pictures = stream.push(&sample.data).unwrap();
+        let pictures = stream.push(sample.bytes(&bytes)).unwrap();
         assert_eq!(pictures.len(), 1);
         let Picture::Frame(frame) = &pictures[0] else {
           panic!("show existing");

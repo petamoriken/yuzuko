@@ -5392,6 +5392,14 @@ declare namespace Yuzuko {
     /**
      * Samples in decode order. H.264 samples stay length-prefixed. AV1
      * samples stay OBU sequences.
+     *
+     * `Array.isArray` is true and `length` is the sample count. Reading an
+     * index creates that chunk, and a later read returns the same object.
+     * The indices are not own properties. The first read copies the sample.
+     * Changing the file after
+     * {@link demuxMp4} does not change it. A failed copy throws
+     * {@link DOMException} `EncodingError`
+     * `The MP4 samples could not be returned`.
      */
     chunks: EncodedVideoChunk[];
   }
@@ -5420,15 +5428,19 @@ declare namespace Yuzuko {
      */
     numberOfChannels: number;
 
-    /** Raw AAC frames in decode order. */
+    /**
+     * Raw AAC frames in decode order.
+     *
+     * The list works the same way as {@link Mp4VideoTrack.chunks}.
+     */
     chunks: EncodedAudioChunk[];
   }
 
   /**
    * Tracks returned by {@link demuxMp4}.
    *
-   * Unsupported tracks are omitted. A track with no samples has an empty
-   * `chunks` array.
+   * Unsupported tracks are omitted. A track with no samples has `chunks`
+   * with `length` 0.
    */
   interface Mp4Movie {
     video: Mp4VideoTrack[];
@@ -5436,7 +5448,8 @@ declare namespace Yuzuko {
   }
 
   /**
-   * Reads a progressive MP4 file into H.264, AV1, and AAC chunks.
+   * Reads a progressive or fragmented MP4 file into H.264, AV1, and AAC
+   * chunks.
    *
    * Installed on the main realm and on a dedicated worker when the runtime
    * is built with the `codec` feature. Absent from an `AudioWorklet`
@@ -5446,30 +5459,38 @@ declare namespace Yuzuko {
    * tracks. A 10-bit or 4:4:4 `av01` track is returned, and `configure`
    * accepts that `av1C`.
    * Sample bytes stay as stored. Timestamps are microseconds on the media
-   * timeline. One edit-list entry with media rate 1 shifts them. Fragmented
-   * MP4 is rejected.
+   * timeline. One edit-list entry with media rate 1 shifts them. Each
+   * `moof` appends its runs, in file order, to the track with the same
+   * `tkhd` id, including a `moof` placed before `moov`. Another track id is
+   * skipped. The run base is the `tfhd` base-data offset when that field is
+   * present, otherwise the first byte of the `moof` when
+   * default-base-is-moof is set, and otherwise the byte after the previous
+   * run in that `moof`. A `trun` data offset is a signed 32-bit value, or
+   * zero when it is absent. `tfdt` sets the decode time of the following
+   * samples. A video sample is a key unless its flags mark it non-sync or
+   * depending on another sample. An audio sample is always a key.
    *
-   * @param data - The MP4 file. A view contributes its own bytes.
+   * @param data - The MP4 file. A view contributes its own bytes. The call
+   * keeps a copy, so a later change to `data` does not change a chunk.
    * @throws {@link TypeError} `The MP4 data is not a BufferSource` when
    * `data` is missing or not a buffer source. `The MP4 data is detached`
    * when the buffer is detached.
    * @throws {@link DOMException} `EncodingError` `The MP4 data is empty`
    * when `data` has no bytes. `The MP4 file has no movie` when `moov` is
    * absent. `The MP4 file has no H.264, AV1, or AAC track` when no supported
-   * track is present. `Fragmented MP4 is not supported` when `moof` carries
-   * the samples. `The MP4 sample is outside the file` when a sample extends
-   * past the buffer. `The MP4 samples are larger than the file` when the
-   * samples of every track together add up to more bytes than the buffer.
-   * `The MP4 track changes sample entries` when one track
-   * uses more than one sample entry. `Encrypted MP4 is not supported` when a
-   * sample entry is encrypted. `The H.264 track has no avcC` when that box
-   * is missing. `The AV1 track has no av1C` when that box is missing.
-   * `The AAC track has no AudioSpecificConfig` when `esds` has
-   * none. `The MP4 track has too many samples` when one track declares more
-   * than 2,000,000 samples. `The MP4 samples could not be returned` when the
-   * chunks cannot be copied into JavaScript. `The MP4 file is not a valid
-   * container` for any other malformed file. `InvalidStateError`
-   * `The MP4 parser panicked` when the parser panics.
+   * track is present. `The MP4 sample is outside the file` when a sample
+   * extends past the buffer. `The MP4 samples are larger than the file` when
+   * the samples of every track together add up to more bytes than the
+   * buffer. `The MP4 track changes sample entries` when one track uses more
+   * than one sample entry. `Encrypted MP4 is not supported` when a sample
+   * entry is encrypted. `The H.264 track has no avcC` when that box is
+   * missing. `The AV1 track has no av1C` when that box is missing.
+   * `The AAC track has no AudioSpecificConfig` when `esds` has none.
+   * `The MP4 track has too many samples` when one track declares more than
+   * 2,000,000 samples. `The MP4 samples could not be returned` when the
+   * track list cannot be built or a sample cannot be copied into its chunk.
+   * `The MP4 file is not a valid container` for any other malformed file.
+   * `InvalidStateError` `The MP4 parser panicked` when the parser panics.
    */
   function demuxMp4(data: AllowSharedBufferSource): Mp4Movie;
 

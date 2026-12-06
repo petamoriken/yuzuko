@@ -351,11 +351,11 @@ mod tests {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
       .join("../../tests/fixtures/media")
       .join(name);
-    let bytes = std::fs::read(&path).unwrap_or_else(|error| {
+    let file = std::fs::read(&path).unwrap_or_else(|error| {
       panic!("{}: {error}", path.display());
     });
     let movie =
-      parse(&bytes).unwrap_or_else(|error| panic!("{name}: {error:?}"));
+      parse(&file).unwrap_or_else(|error| panic!("{name}: {error:?}"));
     let track = movie.video.into_iter().next().expect("video");
     let mut stream = Stream::new();
     let obus =
@@ -363,7 +363,7 @@ mod tests {
     assert!(stream.push(obus).expect("config").is_empty());
     let mut shown = None;
     for sample in &track.samples {
-      for picture in stream.push(&sample.data).expect("sample") {
+      for picture in stream.push(sample.bytes(&file)).expect("sample") {
         if let Picture::Frame(frame) = picture
           && frame.show
         {

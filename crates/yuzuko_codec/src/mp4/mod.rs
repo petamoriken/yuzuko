@@ -1,8 +1,8 @@
-//! Progressive MP4 samples for `Yuzuko.demuxMp4`.
+//! MP4 samples for `Yuzuko.demuxMp4`.
 //!
-//! `moov` sample tables locate `avc1`, `avc3`, `av01`, and `mp4a` samples. The
-//! sample bytes are copied as stored. Fragmented movies are rejected. One
-//! edit-list entry with a media rate of 1 shifts timestamps.
+//! `moov` sample tables and `moof` runs locate `avc1`, `avc3`, `av01`, and
+//! `mp4a` samples. A sample keeps its file offset. One edit-list entry with
+//! a media rate of 1 shifts timestamps.
 
 pub(crate) mod demux;
 
@@ -19,9 +19,6 @@ const NO_MOVIE: Error = Error {
 };
 const NO_TRACK: Error = Error {
   message: "The MP4 file has no H.264, AV1, or AAC track",
-};
-const FRAGMENTED: Error = Error {
-  message: "Fragmented MP4 is not supported",
 };
 const OUTSIDE: Error = Error {
   message: "The MP4 sample is outside the file",
@@ -93,7 +90,16 @@ pub(crate) struct Sample {
   pub(crate) key: bool,
   pub(crate) timestamp: i64,
   pub(crate) duration: i64,
-  pub(crate) data: Vec<u8>,
+  pub(crate) offset: usize,
+  pub(crate) size: usize,
+}
+
+impl Sample {
+  /// The sample bytes in `file`. The parser only records a range it checked.
+  #[cfg_attr(not(test), allow(dead_code))]
+  pub(crate) fn bytes<'a>(&self, file: &'a [u8]) -> &'a [u8] {
+    &file[self.offset..self.offset + self.size]
+  }
 }
 
 pub(crate) fn parse(bytes: &[u8]) -> Result<Movie, Error> {
@@ -101,7 +107,7 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Movie, Error> {
     return Err(EMPTY);
   }
   let mut moov = None;
-  let mut moof = false;
+  let mut moofs = Vec::new();
   let mut offset = 0;
   while offset < bytes.len() {
     let raw = read_box(bytes, offset)?;
@@ -112,27 +118,18 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Movie, Error> {
         }
         moov = Some(raw.payload);
       }
-      b"moof" => moof = true,
+      b"moof" => moofs.push(MoofAt {
+        start: offset,
+        payload: raw.payload,
+      }),
       _ => {}
     }
     offset = raw.next;
   }
   let Some(moov) = moov else {
-    if moof {
-      return Err(FRAGMENTED);
-    }
     return Err(NO_MOVIE);
   };
-  let movie = parse_moov(bytes, moov, moof)?;
-  let has_samples = movie.video.iter().any(|track| !track.samples.is_empty())
-    || movie.audio.iter().any(|track| !track.samples.is_empty());
-  if !has_samples && moof {
-    return Err(FRAGMENTED);
-  }
-  if movie.video.is_empty() && movie.audio.is_empty() {
-    return Err(NO_TRACK);
-  }
-  Ok(movie)
+  parse_moov(bytes, moov, &moofs)
 }
 
 struct RawBox<'a> {
@@ -271,23 +268,42 @@ impl<'a> Cursor<'a> {
   }
 }
 
-fn parse_moov(file: &[u8], moov: &[u8], moof: bool) -> Result<Movie, Error> {
+fn parse_moov(
+  file: &[u8],
+  moov: &[u8],
+  moofs: &[MoofAt<'_>],
+) -> Result<Movie, Error> {
   let boxes = children(moov)?;
+  let trex = parse_mvex(&boxes)?;
   // Samples of a well-formed file do not overlap, so together they fit in
-  // the file. Each sample is copied, and repeated chunk offsets would
-  // otherwise copy the same bytes without bound.
+  // the file. Repeated offsets still count toward that budget.
   let mut budget = file.len();
-  let mut video = Vec::new();
-  let mut audio = Vec::new();
-  for (kind, payload) in boxes {
-    if kind != *b"trak" {
+  let mut tracks: Vec<Prepared> = Vec::new();
+  for (kind, payload) in &boxes {
+    if kind != b"trak" {
       continue;
     }
-    match parse_trak(file, payload, moof, &mut budget)? {
-      Some(Track::Video(track)) => video.push(track),
-      Some(Track::Audio(track)) => audio.push(track),
-      None => {}
+    let Some(track) = parse_trak(file, payload, &trex, &mut budget)? else {
+      continue;
+    };
+    if track.id != 0 && tracks.iter().any(|other| other.id == track.id) {
+      return Err(INVALID);
     }
+    tracks.push(track);
+  }
+  for moof in moofs {
+    apply_moof(file, *moof, &trex, &mut tracks, &mut budget)?;
+  }
+  let mut video = Vec::new();
+  let mut audio = Vec::new();
+  for track in tracks {
+    match track_with(track.entry, track.samples) {
+      Track::Video(track) => video.push(track),
+      Track::Audio(track) => audio.push(track),
+    }
+  }
+  if video.is_empty() && audio.is_empty() {
+    return Err(NO_TRACK);
   }
   Ok(Movie { video, audio })
 }
@@ -300,10 +316,14 @@ enum Track {
 fn parse_trak(
   file: &[u8],
   trak: &[u8],
-  moof: bool,
+  defaults: &[(u32, Defaults)],
   budget: &mut usize,
-) -> Result<Option<Track>, Error> {
+) -> Result<Option<Prepared>, Error> {
   let boxes = children(trak)?;
+  let id = match only(&boxes, b"tkhd")? {
+    Some(tkhd) => track_id_of(tkhd)?,
+    None => 0,
+  };
   let edit = match only(&boxes, b"edts")? {
     Some(edts) => parse_edit(edts)?,
     None => 0,
@@ -337,8 +357,39 @@ fn parse_trak(
   let Some((desc, entry)) = parse_stsd(stsd, handler)? else {
     return Ok(None);
   };
-  let tables = parse_tables(&stbl, moof)?;
-  materialize(file, desc, entry, timescale, edit, tables, budget)
+  let tables = parse_tables(&stbl)?;
+  let audio = matches!(entry, Entry::Audio(_));
+  let (samples, next_dts) =
+    materialize(file, desc, audio, timescale, edit, tables, budget)?;
+  let row = defaults
+    .iter()
+    .find(|(key, _)| *key == id && id != 0)
+    .map(|(_, row)| *row)
+    .unwrap_or_default();
+  Ok(Some(Prepared {
+    id,
+    timescale,
+    edit,
+    desc,
+    audio,
+    entry,
+    samples,
+    next_dts,
+    defaults: row,
+  }))
+}
+
+fn track_id_of(payload: &[u8]) -> Result<u32, Error> {
+  let (version, body) = full_box(payload)?;
+  let mut cursor = Cursor::new(body);
+  if version == 0 {
+    cursor.skip(8)?;
+  } else if version == 1 {
+    cursor.skip(16)?;
+  } else {
+    return Err(INVALID);
+  }
+  cursor.u32()
 }
 
 fn handler_of(payload: &[u8]) -> Result<[u8; 4], Error> {
@@ -698,7 +749,6 @@ struct Tables {
   stsc: Option<Vec<Stsc>>,
   stss: Option<Vec<u32>>,
   ctts: Option<Vec<Run>>,
-  moof: bool,
 }
 
 #[derive(Debug)]
@@ -749,10 +799,7 @@ fn fit_capacity(count: u32, available: usize, stride: usize) -> usize {
   (count as usize).min(available / stride)
 }
 
-fn parse_tables(
-  stbl: &[([u8; 4], &[u8])],
-  moof: bool,
-) -> Result<Tables, Error> {
+fn parse_tables(stbl: &[([u8; 4], &[u8])]) -> Result<Tables, Error> {
   let stsz = only(stbl, b"stsz")?;
   let stz2 = only(stbl, b"stz2")?;
   let sizes = match (stsz, stz2) {
@@ -784,7 +831,6 @@ fn parse_tables(
     stsc,
     stss,
     ctts,
-    moof,
   })
 }
 
@@ -1010,12 +1056,12 @@ impl Runs {
 fn materialize(
   file: &[u8],
   desc: u32,
-  entry: Entry,
+  audio: bool,
   timescale: u32,
   edit: i64,
   tables: Tables,
   budget: &mut usize,
-) -> Result<Option<Track>, Error> {
+) -> Result<(Vec<Sample>, i128), Error> {
   let count = match &tables.sizes {
     Some(sizes) => sizes.count()?,
     None => 0,
@@ -1038,7 +1084,7 @@ fn materialize(
     return Err(INVALID);
   }
   if count == 0 {
-    return Ok(Some(track_with(entry, Vec::new())));
+    return Ok((Vec::new(), 0));
   }
   let Tables {
     sizes,
@@ -1047,12 +1093,8 @@ fn materialize(
     stsc,
     stss,
     ctts,
-    moof,
   } = tables;
   let Some(offsets) = offsets.filter(|offsets| !offsets.is_empty()) else {
-    if moof {
-      return Err(FRAGMENTED);
-    }
     return Err(INVALID);
   };
   let Some(stsc) = stsc else {
@@ -1065,7 +1107,6 @@ fn materialize(
     return Err(INVALID);
   };
   let plan = chunk_plan(&stsc, &offsets, desc, count)?;
-  let audio = matches!(entry, Entry::Audio(_));
   let mut samples = Vec::with_capacity(fit_capacity(count, file.len(), 1));
   let mut left = count;
   let mut dts = 0i128;
@@ -1111,7 +1152,8 @@ fn materialize(
         key,
         timestamp,
         duration,
-        data: file[start..end].to_vec(),
+        offset: start,
+        size: end - start,
       });
       dts = dts.checked_add(i128::from(delta)).ok_or(INVALID)?;
       cursor = next;
@@ -1122,7 +1164,7 @@ fn materialize(
   if left != 0 {
     return Err(INVALID);
   }
-  Ok(Some(track_with(entry, samples)))
+  Ok((samples, dts))
 }
 
 fn chunk_plan(
@@ -1172,6 +1214,421 @@ fn chunk_plan(
   Ok(plan)
 }
 
+#[derive(Clone, Copy)]
+struct MoofAt<'a> {
+  start: usize,
+  payload: &'a [u8],
+}
+
+#[derive(Clone, Copy)]
+struct Defaults {
+  desc: u32,
+  duration: u32,
+  size: u32,
+  flags: u32,
+}
+
+impl Default for Defaults {
+  fn default() -> Self {
+    Self {
+      desc: 1,
+      duration: 0,
+      size: 0,
+      flags: 0,
+    }
+  }
+}
+
+struct Prepared {
+  id: u32,
+  timescale: u32,
+  edit: i64,
+  desc: u32,
+  audio: bool,
+  entry: Entry,
+  samples: Vec<Sample>,
+  next_dts: i128,
+  defaults: Defaults,
+}
+
+#[derive(Clone, Copy)]
+struct FragHead {
+  base: u64,
+  desc: u32,
+  duration: u32,
+  size: u32,
+  flags: u32,
+}
+
+const TFHD_BASE_DATA_OFFSET: u32 = 0x000001;
+const TFHD_SAMPLE_DESCRIPTION: u32 = 0x000002;
+const TFHD_DEFAULT_DURATION: u32 = 0x000008;
+const TFHD_DEFAULT_SIZE: u32 = 0x000010;
+const TFHD_DEFAULT_FLAGS: u32 = 0x000020;
+const TFHD_DURATION_IS_EMPTY: u32 = 0x010000;
+const TFHD_DEFAULT_BASE_IS_MOOF: u32 = 0x020000;
+const TRUN_DATA_OFFSET: u32 = 0x000001;
+const TRUN_FIRST_FLAGS: u32 = 0x000004;
+const TRUN_DURATION: u32 = 0x000100;
+const TRUN_SIZE: u32 = 0x000200;
+const TRUN_FLAGS: u32 = 0x000400;
+const TRUN_COMPOSITION: u32 = 0x000800;
+const SAMPLE_NON_SYNC: u32 = 0x00010000;
+const SAMPLE_DEPENDS_YES: u32 = 0x01000000;
+
+fn box_flags(payload: &[u8]) -> Result<(u8, u32, &[u8]), Error> {
+  if payload.len() < 4 {
+    return Err(INVALID);
+  }
+  let version = payload[0];
+  let flags = u32::from_be_bytes([0, payload[1], payload[2], payload[3]]);
+  Ok((version, flags, &payload[4..]))
+}
+
+fn parse_mvex(
+  boxes: &[([u8; 4], &[u8])],
+) -> Result<Vec<(u32, Defaults)>, Error> {
+  let Some(mvex) = only(boxes, b"mvex")? else {
+    return Ok(Vec::new());
+  };
+  let mut rows = Vec::new();
+  for (kind, payload) in children(mvex)? {
+    if kind != *b"trex" {
+      continue;
+    }
+    let row = parse_trex(payload)?;
+    if rows.iter().any(|(id, _)| *id == row.0) {
+      return Err(INVALID);
+    }
+    rows.push(row);
+  }
+  Ok(rows)
+}
+
+fn parse_trex(payload: &[u8]) -> Result<(u32, Defaults), Error> {
+  let (version, body) = full_box(payload)?;
+  if version != 0 {
+    return Err(INVALID);
+  }
+  let mut cursor = Cursor::new(body);
+  let id = cursor.u32()?;
+  let desc = cursor.u32()?;
+  if id == 0 || desc == 0 {
+    return Err(INVALID);
+  }
+  let duration = cursor.u32()?;
+  let size = cursor.u32()?;
+  let flags = cursor.u32()?;
+  if !cursor.remaining().is_empty() {
+    return Err(INVALID);
+  }
+  Ok((
+    id,
+    Defaults {
+      desc,
+      duration,
+      size,
+      flags,
+    },
+  ))
+}
+
+fn defaults_of(rows: &[(u32, Defaults)], id: u32) -> Defaults {
+  rows
+    .iter()
+    .find(|(key, _)| *key == id)
+    .map(|(_, row)| *row)
+    .unwrap_or_default()
+}
+
+fn apply_moof(
+  file: &[u8],
+  moof: MoofAt<'_>,
+  trex: &[(u32, Defaults)],
+  tracks: &mut [Prepared],
+  budget: &mut usize,
+) -> Result<(), Error> {
+  let mut implicit = moof.start as u64;
+  for (kind, payload) in children(moof.payload)? {
+    if kind != *b"traf" {
+      continue;
+    }
+    implicit = apply_traf(
+      file,
+      moof.start as u64,
+      implicit,
+      payload,
+      trex,
+      tracks,
+      budget,
+    )?;
+  }
+  Ok(())
+}
+
+fn apply_traf(
+  file: &[u8],
+  moof_start: u64,
+  mut implicit: u64,
+  traf: &[u8],
+  trex: &[(u32, Defaults)],
+  tracks: &mut [Prepared],
+  budget: &mut usize,
+) -> Result<u64, Error> {
+  let mut head = None;
+  let mut slot = None;
+  let mut saw_tfdt = false;
+  for (kind, payload) in children(traf)? {
+    match &kind {
+      b"tfhd" => {
+        if head.is_some() {
+          return Err(INVALID);
+        }
+        let (parsed, index) =
+          parse_tfhd(payload, moof_start, implicit, trex, tracks)?;
+        head = Some(parsed);
+        slot = index;
+      }
+      b"tfdt" => {
+        if head.is_none() || saw_tfdt {
+          return Err(INVALID);
+        }
+        saw_tfdt = true;
+        let base = parse_tfdt(payload)?;
+        if let Some(index) = slot {
+          tracks[index].next_dts = i128::from(base);
+        }
+      }
+      b"trun" => {
+        let head = head.ok_or(INVALID)?;
+        implicit = apply_trun(file, head, payload, slot, tracks, budget)?;
+      }
+      _ => {}
+    }
+  }
+  Ok(implicit)
+}
+
+fn parse_tfhd(
+  payload: &[u8],
+  moof_start: u64,
+  implicit: u64,
+  trex: &[(u32, Defaults)],
+  tracks: &[Prepared],
+) -> Result<(FragHead, Option<usize>), Error> {
+  let (version, flags, body) = box_flags(payload)?;
+  if version != 0 {
+    return Err(INVALID);
+  }
+  let mut cursor = Cursor::new(body);
+  let track_id = cursor.u32()?;
+  if track_id == 0 {
+    return Err(INVALID);
+  }
+  // ISO/IEC 14496-12, matching FFmpeg: the base is `base-data-offset` when
+  // that flag is set, the first byte of this `moof` when
+  // `default-base-is-moof` is set, and otherwise the implicit cursor. The
+  // cursor starts at this `moof` and moves to the byte after each run. A
+  // `trun` `data_offset` (0 when absent, signed) is added to that base.
+  let base = if flags & TFHD_BASE_DATA_OFFSET != 0 {
+    cursor.u64()?
+  } else if flags & TFHD_DEFAULT_BASE_IS_MOOF != 0 {
+    moof_start
+  } else {
+    implicit
+  };
+  let index = tracks.iter().position(|track| track.id == track_id);
+  let defaults = match index {
+    Some(index) => tracks[index].defaults,
+    None => defaults_of(trex, track_id),
+  };
+  let mut desc = defaults.desc;
+  if flags & TFHD_SAMPLE_DESCRIPTION != 0 {
+    let value = cursor.u32()?;
+    if value != 0 {
+      desc = value;
+    }
+  }
+  let mut duration = if flags & TFHD_DEFAULT_DURATION != 0 {
+    cursor.u32()?
+  } else {
+    defaults.duration
+  };
+  if flags & TFHD_DURATION_IS_EMPTY != 0 {
+    duration = 0;
+  }
+  let size = if flags & TFHD_DEFAULT_SIZE != 0 {
+    cursor.u32()?
+  } else {
+    defaults.size
+  };
+  let sample_flags = if flags & TFHD_DEFAULT_FLAGS != 0 {
+    cursor.u32()?
+  } else {
+    defaults.flags
+  };
+  if !cursor.remaining().is_empty() {
+    return Err(INVALID);
+  }
+  Ok((
+    FragHead {
+      base,
+      desc,
+      duration,
+      size,
+      flags: sample_flags,
+    },
+    index,
+  ))
+}
+
+fn parse_tfdt(payload: &[u8]) -> Result<u64, Error> {
+  let (version, body) = full_box(payload)?;
+  let mut cursor = Cursor::new(body);
+  let value = if version == 0 {
+    u64::from(cursor.u32()?)
+  } else if version == 1 {
+    cursor.u64()?
+  } else {
+    return Err(INVALID);
+  };
+  if !cursor.remaining().is_empty() {
+    return Err(INVALID);
+  }
+  Ok(value)
+}
+
+fn apply_trun(
+  file: &[u8],
+  head: FragHead,
+  payload: &[u8],
+  slot: Option<usize>,
+  tracks: &mut [Prepared],
+  budget: &mut usize,
+) -> Result<u64, Error> {
+  let (version, flags, body) = box_flags(payload)?;
+  if version > 1 {
+    return Err(INVALID);
+  }
+  let mut cursor = Cursor::new(body);
+  let count = cursor.u32()?;
+  if count > MAX_SAMPLES {
+    return Err(TOO_MANY);
+  }
+  if let Some(index) = slot {
+    let track = &tracks[index];
+    if track.samples.len() as u64 + u64::from(count) > u64::from(MAX_SAMPLES) {
+      return Err(TOO_MANY);
+    }
+    if head.desc != track.desc {
+      return Err(CHANGES);
+    }
+  }
+  let data_offset = if flags & TRUN_DATA_OFFSET != 0 {
+    cursor.i32()?
+  } else {
+    0
+  };
+  let first_flags = if flags & TRUN_FIRST_FLAGS != 0 {
+    cursor.u32()?
+  } else {
+    head.flags
+  };
+  let position = i128::from(head.base)
+    .checked_add(i128::from(data_offset))
+    .ok_or(OUTSIDE)?;
+  if position < 0 {
+    return Err(OUTSIDE);
+  }
+  let mut at = u64::try_from(position).map_err(|_| OUTSIDE)?;
+  for index in 0..count {
+    let duration = if flags & TRUN_DURATION != 0 {
+      cursor.u32()?
+    } else {
+      head.duration
+    };
+    let size = if flags & TRUN_SIZE != 0 {
+      cursor.u32()?
+    } else {
+      head.size
+    };
+    let sample_flags = if flags & TRUN_FLAGS != 0 {
+      cursor.u32()?
+    } else if index == 0 {
+      first_flags
+    } else {
+      head.flags
+    };
+    let composition = if flags & TRUN_COMPOSITION != 0 {
+      if version == 0 {
+        i64::from(cursor.u32()?)
+      } else {
+        i64::from(cursor.i32()?)
+      }
+    } else {
+      0
+    };
+    let next = at.checked_add(u64::from(size)).ok_or(OUTSIDE)?;
+    located(file.len(), at, size)?;
+    if let Some(slot) = slot {
+      push_sample(
+        &mut tracks[slot],
+        budget,
+        at,
+        size,
+        duration,
+        sample_flags,
+        composition,
+      )?;
+    }
+    at = next;
+  }
+  if !cursor.remaining().is_empty() {
+    return Err(INVALID);
+  }
+  Ok(at)
+}
+
+fn located(file_len: usize, offset: u64, size: u32) -> Result<(), Error> {
+  let start = usize::try_from(offset).map_err(|_| OUTSIDE)?;
+  let end = start.checked_add(size as usize).ok_or(OUTSIDE)?;
+  if end > file_len { Err(OUTSIDE) } else { Ok(()) }
+}
+
+fn push_sample(
+  track: &mut Prepared,
+  budget: &mut usize,
+  offset: u64,
+  size: u32,
+  duration: u32,
+  flags: u32,
+  composition: i64,
+) -> Result<(), Error> {
+  let start = usize::try_from(offset).map_err(|_| OUTSIDE)?;
+  let end = start + size as usize;
+  *budget = budget.checked_sub(end - start).ok_or(OVERLAP)?;
+  let pts = track
+    .next_dts
+    .checked_add(i128::from(composition))
+    .and_then(|sum| sum.checked_sub(i128::from(track.edit)))
+    .ok_or(INVALID)?;
+  let timestamp = ticks_to_us(pts, track.timescale)?;
+  let duration_us = ticks_to_us(i128::from(duration), track.timescale)?;
+  let key = track.audio || flags & (SAMPLE_NON_SYNC | SAMPLE_DEPENDS_YES) == 0;
+  track.samples.push(Sample {
+    key,
+    timestamp,
+    duration: duration_us,
+    offset: start,
+    size: end - start,
+  });
+  track.next_dts = track
+    .next_dts
+    .checked_add(i128::from(duration))
+    .ok_or(INVALID)?;
+  Ok(())
+}
+
 fn track_with(entry: Entry, samples: Vec<Sample>) -> Track {
   match entry {
     Entry::Video(entry) => Track::Video(VideoTrack {
@@ -1216,7 +1673,6 @@ mod tests {
   const INVALID: &str = "The MP4 file is not a valid container";
   const NO_MOVIE: &str = "The MP4 file has no movie";
   const NO_TRACK: &str = "The MP4 file has no H.264, AV1, or AAC track";
-  const FRAGMENTED: &str = "Fragmented MP4 is not supported";
   const OUTSIDE: &str = "The MP4 sample is outside the file";
   const OVERLAP: &str = "The MP4 samples are larger than the file";
   const CHANGES: &str = "The MP4 track changes sample entries";
@@ -1597,7 +2053,8 @@ mod tests {
   #[test]
   fn progressive_samples_keep_bytes_and_truncated_timestamps() {
     assert_eq!(ftyp().len(), 20);
-    let movie = ok(&progressive());
+    let file = progressive();
+    let movie = ok(&file);
     assert_eq!(movie.video.len(), 1);
     assert_eq!(movie.audio.len(), 1);
     let video = &movie.video[0];
@@ -1612,8 +2069,8 @@ mod tests {
     assert_eq!(video.samples[1].timestamp, 40_000);
     assert_eq!(video.samples[0].duration, 40_000);
     assert_eq!(video.samples[1].duration, 40_000);
-    assert_eq!(video.samples[0].data, [0, 0, 0, 1, 0x65]);
-    assert_eq!(video.samples[1].data, [0, 0, 0, 1, 0x41]);
+    assert_eq!(video.samples[0].bytes(&file), &[0, 0, 0, 1, 0x65]);
+    assert_eq!(video.samples[1].bytes(&file), &[0, 0, 0, 1, 0x41]);
     let audio = &movie.audio[0];
     assert_eq!(audio.codec, "mp4a.40.2");
     assert_eq!(audio.description, [0x12, 0x10]);
@@ -1627,9 +2084,9 @@ mod tests {
     assert_eq!(audio.samples[0].duration, 23_219);
     assert_eq!(audio.samples[1].duration, 23_219);
     assert_eq!(audio.samples[2].duration, 23_219);
-    assert_eq!(audio.samples[0].data, [0x11, 0x22]);
-    assert_eq!(audio.samples[1].data, [0x33, 0x44, 0x55]);
-    assert_eq!(audio.samples[2].data, [0x66]);
+    assert_eq!(audio.samples[0].bytes(&file), &[0x11, 0x22]);
+    assert_eq!(audio.samples[1].bytes(&file), &[0x33, 0x44, 0x55]);
+    assert_eq!(audio.samples[2].bytes(&file), &[0x66]);
   }
 
   #[test]
@@ -1644,20 +2101,21 @@ mod tests {
 
   #[test]
   fn composition_offsets_and_one_edit_shift_timestamps() {
-    let shifted = ok(&scaled_video(
+    let shifted_file = scaled_video(
       &[&[0x65], &[0x41]],
       100,
       1000,
       None,
       &[ctts(0, &[(1, 100), (1, 0)])],
-    ));
+    );
+    let shifted = ok(&shifted_file);
     let video = &shifted.video[0];
     assert_eq!(video.samples[0].timestamp, 100_000);
     assert_eq!(video.samples[1].timestamp, 100_000);
     assert_eq!(video.samples[0].duration, 100_000);
     assert_eq!(video.samples[1].duration, 100_000);
-    assert_eq!(video.samples[0].data, [0x65]);
-    assert_eq!(video.samples[1].data, [0x41]);
+    assert_eq!(video.samples[0].bytes(&shifted_file), &[0x65]);
+    assert_eq!(video.samples[1].bytes(&shifted_file), &[0x41]);
 
     let negative = ok(&scaled_video(
       &[&[0x65]],
@@ -1749,7 +2207,7 @@ mod tests {
 
   #[test]
   fn compact_sizes_and_wide_offsets() {
-    let constant = ok(&movie_of(
+    let constant_file = movie_of(
       b"vide",
       1000,
       &[9, 8, 7, 6],
@@ -1762,11 +2220,15 @@ mod tests {
       ]),
       None,
       &[],
-    ));
-    assert_eq!(constant.video[0].samples[0].data, [9, 8, 7, 6]);
+    );
+    let constant = ok(&constant_file);
+    assert_eq!(
+      constant.video[0].samples[0].bytes(&constant_file),
+      [9, 8, 7, 6]
+    );
     assert_eq!(constant.video[0].samples[0].duration, 10_000);
 
-    let nibbles = ok(&movie_of(
+    let nibble_file = movie_of(
       b"vide",
       1000,
       &[1, 2, 3, 4, 5],
@@ -1779,11 +2241,12 @@ mod tests {
       ]),
       None,
       &[],
-    ));
-    assert_eq!(nibbles.video[0].samples[0].data, [1, 2]);
-    assert_eq!(nibbles.video[0].samples[1].data, [3, 4, 5]);
+    );
+    let nibbles = ok(&nibble_file);
+    assert_eq!(nibbles.video[0].samples[0].bytes(&nibble_file), &[1, 2]);
+    assert_eq!(nibbles.video[0].samples[1].bytes(&nibble_file), &[3, 4, 5]);
 
-    let wide = ok(&movie_of(
+    let wide_file = movie_of(
       b"vide",
       1000,
       &[0xAB],
@@ -1796,13 +2259,14 @@ mod tests {
       ]),
       None,
       &[],
-    ));
-    assert_eq!(wide.video[0].samples[0].data, [0xAB]);
+    );
+    let wide = ok(&wide_file);
+    assert_eq!(wide.video[0].samples[0].bytes(&wide_file), &[0xAB]);
     assert_eq!(wide.video[0].samples[0].timestamp, 0);
     assert_eq!(wide.video[0].samples[0].duration, 1_000_000);
     assert!(wide.video[0].samples[0].key);
 
-    let wide16 = ok(&movie_of(
+    let wide16_file = movie_of(
       b"vide",
       1000,
       &[1, 2, 3, 4, 5],
@@ -1815,8 +2279,12 @@ mod tests {
       ]),
       None,
       &[],
-    ));
-    assert_eq!(wide16.video[0].samples[0].data, [1, 2, 3, 4, 5]);
+    );
+    let wide16 = ok(&wide16_file);
+    assert_eq!(
+      wide16.video[0].samples[0].bytes(&wide16_file),
+      &[1, 2, 3, 4, 5]
+    );
   }
 
   #[test]
@@ -1958,10 +2426,87 @@ mod tests {
     );
   }
 
+  fn full_flags(
+    kind: &[u8; 4],
+    version: u8,
+    flags: u32,
+    body: &[u8],
+  ) -> Vec<u8> {
+    let mut payload = vec![
+      version,
+      (flags >> 16) as u8,
+      (flags >> 8) as u8,
+      flags as u8,
+    ];
+    payload.extend_from_slice(body);
+    box4(kind, &payload)
+  }
+
+  fn words(values: &[u32]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(values.len() * 4);
+    for value in values {
+      out.extend_from_slice(&value.to_be_bytes());
+    }
+    out
+  }
+
+  fn tkhd(id: u32) -> Vec<u8> {
+    let mut body = vec![0u8; 8];
+    body.extend_from_slice(&id.to_be_bytes());
+    full(b"tkhd", 0, &body)
+  }
+
+  fn trak_id(
+    id: u32,
+    handler: &[u8; 4],
+    timescale: u32,
+    tables: &[u8],
+    edit: Option<Vec<u8>>,
+  ) -> Vec<u8> {
+    let mut body = tkhd(id);
+    if let Some(edts) = edit {
+      body.extend(edts);
+    }
+    let mdia = concat([
+      mdhd(timescale),
+      hdlr(handler),
+      box4(b"minf", &box4(b"stbl", tables)),
+    ]);
+    body.extend(box4(b"mdia", &mdia));
+    box4(b"trak", &body)
+  }
+
+  fn trex_box(
+    id: u32,
+    desc: u32,
+    duration: u32,
+    size: u32,
+    flags: u32,
+  ) -> Vec<u8> {
+    full(b"trex", 0, &words(&[id, desc, duration, size, flags]))
+  }
+
+  fn empty_identified(id: u32, edit: Option<Vec<u8>>) -> Vec<u8> {
+    trak_id(
+      id,
+      b"vide",
+      1000,
+      &concat([stsd(&[avc_entry()]), stsz(&[])]),
+      edit,
+    )
+  }
+
+  fn tfhd_at(id: u32, base: u64, flags: u32) -> Vec<u8> {
+    let mut body = id.to_be_bytes().to_vec();
+    body.extend_from_slice(&base.to_be_bytes());
+    full_flags(b"tfhd", 0, 0x000001 | flags, &body)
+  }
+
   #[test]
-  fn fragmented_movies_are_rejected() {
-    assert_eq!(msg(&box4(b"moof", &[])), FRAGMENTED);
-    assert_eq!(msg(&empty_video(&box4(b"moof", &[]))), FRAGMENTED);
+  fn fragmented_runs_locate_samples() {
+    assert_eq!(msg(&box4(b"moof", &[])), NO_MOVIE);
+    let bare = ok(&empty_video(&box4(b"moof", &[])));
+    assert!(bare.video[0].samples.is_empty());
     let declared = movie_of(
       b"vide",
       1000,
@@ -1975,28 +2520,384 @@ mod tests {
       None,
       &box4(b"moof", &[]),
     );
-    assert_eq!(msg(&declared), FRAGMENTED);
-    assert_eq!(
-      msg(&movie_of(
-        b"vide",
-        1000,
-        &[0, 0, 0, 1, 0x65],
-        concat([
-          stsd(&[avc_entry()]),
-          stts(&[(1, 40)]),
-          stsc(&[(1, 1, 1)]),
-          stsz(&[5]),
-        ]),
-        None,
-        &[],
-      )),
-      INVALID
-    );
+    assert_eq!(msg(&declared), INVALID);
     let mut kept = progressive();
     kept.extend(box4(b"moof", &[]));
     let movie = ok(&kept);
     assert_eq!(movie.video[0].samples.len(), 2);
     assert_eq!(movie.audio[0].samples.len(), 3);
+
+    let key = [0u8, 0, 0, 1, 0x65];
+    let delta = [0u8, 0, 0, 1, 0x41];
+    let mut media = key.to_vec();
+    media.extend_from_slice(&delta);
+    let tfhd = full_flags(b"tfhd", 0, 0x020000, &1u32.to_be_bytes());
+    let trun_flags = 0x000001 | 0x000004 | 0x000200 | 0x000400;
+    let trun_body = |data_offset: i32| {
+      let mut body = words(&[2, 0, 0, 5, 0, 5, 0x00010000]);
+      body[4..8].copy_from_slice(&data_offset.to_be_bytes());
+      body
+    };
+    let trun_len = full_flags(b"trun", 0, trun_flags, &trun_body(0)).len();
+    let moof_len = 16 + tfhd.len() + trun_len;
+    let trun = full_flags(
+      b"trun",
+      0,
+      trun_flags,
+      &trun_body(i32::try_from(moof_len + 8).unwrap()),
+    );
+    let moov = box4(
+      b"moov",
+      &concat([
+        empty_identified(1, None),
+        box4(b"mvex", &trex_box(1, 1, 40, 0, 0)),
+      ]),
+    );
+    let moof = box4(b"moof", &box4(b"traf", &concat([tfhd, trun])));
+    assert_eq!(moof.len(), moof_len);
+    let file = concat([moov, moof, box4(b"mdat", &media)]);
+    let movie = ok(&file);
+    let samples = &movie.video[0].samples;
+    assert_eq!(samples.len(), 2);
+    assert!(samples[0].key);
+    assert!(!samples[1].key);
+    assert_eq!(samples[0].timestamp, 0);
+    assert_eq!(samples[1].timestamp, 40_000);
+    assert_eq!(samples[0].duration, 40_000);
+    assert_eq!(samples[1].duration, 40_000);
+    assert_eq!(samples[0].bytes(&file), &key);
+    assert_eq!(samples[1].bytes(&file), &delta);
+
+    let early_moof = box4(
+      b"moof",
+      &box4(
+        b"traf",
+        &concat([
+          full_flags(b"tfhd", 0, 0x020000, &1u32.to_be_bytes()),
+          full_flags(
+            b"trun",
+            0,
+            trun_flags,
+            &trun_body(i32::try_from(moof_len + 8).unwrap()),
+          ),
+        ]),
+      ),
+    );
+    let early = concat([
+      early_moof,
+      box4(b"mdat", &media),
+      box4(
+        b"moov",
+        &concat([
+          empty_identified(1, None),
+          box4(b"mvex", &trex_box(1, 1, 40, 0, 0)),
+        ]),
+      ),
+    ]);
+    let movie = ok(&early);
+    assert_eq!(movie.video[0].samples[0].bytes(&early), &key);
+    assert_eq!(movie.video[0].samples[1].bytes(&early), &delta);
+
+    let absolute = {
+      let mdat = box4(b"mdat", &key);
+      let tfhd = tfhd_at(1, 8, 0);
+      let trun = full_flags(b"trun", 0, 0x000200, &words(&[1, 5]));
+      let moov = box4(
+        b"moov",
+        &concat([
+          empty_identified(1, None),
+          box4(b"mvex", &trex_box(1, 1, 40, 0, 0)),
+        ]),
+      );
+      concat([
+        mdat,
+        moov,
+        box4(b"moof", &box4(b"traf", &concat([tfhd, trun]))),
+      ])
+    };
+    let movie = ok(&absolute);
+    assert_eq!(movie.video[0].samples[0].bytes(&absolute), &key);
+    assert!(movie.video[0].samples[0].key);
+
+    let continued = {
+      let second_traf = box4(
+        b"traf",
+        &concat([
+          full_flags(b"tfhd", 0, 0, &1u32.to_be_bytes()),
+          full_flags(
+            b"trun",
+            0,
+            0x000200 | 0x000400,
+            &words(&[1, 5, 0x01000000]),
+          ),
+        ]),
+      );
+      let first_len = box4(
+        b"traf",
+        &concat([
+          full_flags(b"tfhd", 0, 0x020000, &1u32.to_be_bytes()),
+          full_flags(b"trun", 0, 0x000001 | 0x000200, &words(&[1, 0, 5])),
+        ]),
+      )
+      .len();
+      let moof_len = 8 + first_len + second_traf.len();
+      let mut body = words(&[1, 0, 5]);
+      body[4..8]
+        .copy_from_slice(&i32::try_from(moof_len + 8).unwrap().to_be_bytes());
+      let first_traf = box4(
+        b"traf",
+        &concat([
+          full_flags(b"tfhd", 0, 0x020000, &1u32.to_be_bytes()),
+          full_flags(b"trun", 0, 0x000001 | 0x000200, &body),
+        ]),
+      );
+      assert_eq!(first_traf.len(), first_len);
+      let moov = box4(
+        b"moov",
+        &concat([
+          empty_identified(1, None),
+          box4(b"mvex", &trex_box(1, 1, 40, 0, 0)),
+        ]),
+      );
+      concat([
+        moov,
+        box4(b"moof", &concat([first_traf, second_traf])),
+        box4(b"mdat", &media),
+      ])
+    };
+    let movie = ok(&continued);
+    assert_eq!(movie.video[0].samples.len(), 2);
+    assert!(movie.video[0].samples[0].key);
+    assert!(!movie.video[0].samples[1].key);
+    assert_eq!(movie.video[0].samples[0].bytes(&continued), &key);
+    assert_eq!(movie.video[0].samples[1].bytes(&continued), &delta);
+
+    let shifted = {
+      let tfhd = tfhd_at(1, 8, 0);
+      let trun = full_flags(b"trun", 0, 0x000200, &words(&[1, 5]));
+      let mdat = box4(b"mdat", &key);
+      let moov = box4(
+        b"moov",
+        &concat([
+          empty_identified(1, Some(edts_v0(&[(0, 10, 1, 0)]))),
+          box4(b"mvex", &trex_box(1, 1, 40, 0, 0)),
+        ]),
+      );
+      concat([
+        mdat,
+        moov,
+        box4(b"moof", &box4(b"traf", &concat([tfhd, trun]))),
+      ])
+    };
+    assert_eq!(ok(&shifted).video[0].samples[0].timestamp, -10_000);
+
+    let timed = {
+      let tfhd = tfhd_at(1, 8, 0);
+      let tfdt = full(b"tfdt", 1, &500u64.to_be_bytes());
+      let trun = full_flags(b"trun", 0, 0x000200, &words(&[1, 5]));
+      let mdat = box4(b"mdat", &key);
+      let moov = box4(
+        b"moov",
+        &concat([
+          empty_identified(1, None),
+          box4(b"mvex", &trex_box(1, 1, 40, 0, 0)),
+        ]),
+      );
+      concat([
+        mdat,
+        moov,
+        box4(b"moof", &box4(b"traf", &concat([tfhd, tfdt, trun]))),
+      ])
+    };
+    let sample = &ok(&timed).video[0].samples[0];
+    assert_eq!(sample.timestamp, 500_000);
+    assert_eq!(sample.duration, 40_000);
+
+    {
+      let entry = audio_entry(0, 2, 44_100, &box4(b"esds", ESDS));
+      let trak = trak_id(
+        2,
+        b"soun",
+        44_100,
+        &concat([stsd(&[entry]), stsz(&[])]),
+        None,
+      );
+      let frame = [0x11u8, 0x22];
+      let mdat = box4(b"mdat", &frame);
+      let tfhd = tfhd_at(2, 8, 0);
+      let trun = full_flags(
+        b"trun",
+        0,
+        0x000100 | 0x000200 | 0x000400,
+        &words(&[1, 1024, 2, 0x00010000]),
+      );
+      let moov = box4(
+        b"moov",
+        &concat([trak, box4(b"mvex", &trex_box(2, 1, 0, 0, 0))]),
+      );
+      let file = concat([
+        mdat,
+        moov,
+        box4(b"moof", &box4(b"traf", &concat([tfhd, trun]))),
+      ]);
+      let movie = ok(&file);
+      assert!(movie.video.is_empty());
+      assert!(movie.audio[0].samples[0].key);
+      assert_eq!(movie.audio[0].samples[0].duration, 23_219);
+      assert_eq!(movie.audio[0].samples[0].bytes(&file), &frame);
+    };
+
+    assert_eq!(
+      msg(&{
+        let tfhd = full_flags(b"tfhd", 0, 0x000002, &words(&[1, 2]));
+        let trun = full_flags(b"trun", 0, 0, &words(&[0]));
+        let moov = box4(
+          b"moov",
+          &concat([
+            empty_identified(1, None),
+            box4(b"mvex", &trex_box(1, 1, 0, 0, 0)),
+          ]),
+        );
+        concat([moov, box4(b"moof", &box4(b"traf", &concat([tfhd, trun])))])
+      }),
+      CHANGES
+    );
+    assert_eq!(
+      msg(&box4(
+        b"moov",
+        &concat([
+          empty_identified(1, None),
+          box4(
+            b"mvex",
+            &concat([trex_box(1, 1, 0, 0, 0), trex_box(1, 1, 0, 0, 0)]),
+          ),
+        ]),
+      )),
+      INVALID
+    );
+    assert_eq!(
+      msg(&{
+        let trun = full_flags(b"trun", 0, 0, &words(&[0]));
+        let moov = box4(
+          b"moov",
+          &concat([
+            empty_identified(1, None),
+            box4(b"mvex", &trex_box(1, 1, 0, 0, 0)),
+          ]),
+        );
+        concat([moov, box4(b"moof", &box4(b"traf", &trun))])
+      }),
+      INVALID
+    );
+
+    let skipped = {
+      let mdat = box4(b"mdat", &key);
+      let unknown = box4(
+        b"traf",
+        &concat([
+          tfhd_at(9, 8, 0),
+          full_flags(b"trun", 0, 0x000200, &words(&[1, 5])),
+        ]),
+      );
+      let known = box4(
+        b"traf",
+        &concat([
+          tfhd_at(1, 8, 0),
+          full_flags(b"trun", 0, 0x000200, &words(&[1, 5])),
+        ]),
+      );
+      let moov = box4(
+        b"moov",
+        &concat([
+          empty_identified(1, None),
+          box4(b"mvex", &trex_box(1, 1, 40, 0, 0)),
+        ]),
+      );
+      concat([mdat, moov, box4(b"moof", &concat([unknown, known]))])
+    };
+    let movie = ok(&skipped);
+    assert_eq!(movie.video[0].samples.len(), 1);
+    assert_eq!(movie.video[0].samples[0].bytes(&skipped), &key);
+
+    let outside = {
+      let tfhd = tfhd_at(1, 1_000_000, 0);
+      let trun = full_flags(b"trun", 0, 0x000200, &words(&[1, 5]));
+      let moov = box4(
+        b"moov",
+        &concat([
+          empty_identified(1, None),
+          box4(b"mvex", &trex_box(1, 1, 0, 0, 0)),
+        ]),
+      );
+      concat([moov, box4(b"moof", &box4(b"traf", &concat([tfhd, trun])))])
+    };
+    assert_eq!(msg(&outside), OUTSIDE);
+
+    let negative = {
+      let mdat = box4(b"mdat", &key);
+      let tfhd = tfhd_at(1, 13, 0);
+      let trun = full_flags(b"trun", 0, 0x000001 | 0x000200, &{
+        let mut body = words(&[1, 0, 5]);
+        body[4..8].copy_from_slice(&(-5i32).to_be_bytes());
+        body
+      });
+      let moov = box4(
+        b"moov",
+        &concat([
+          empty_identified(1, None),
+          box4(b"mvex", &trex_box(1, 1, 40, 0, 0)),
+        ]),
+      );
+      concat([
+        mdat,
+        moov,
+        box4(b"moof", &box4(b"traf", &concat([tfhd, trun]))),
+      ])
+    };
+    assert_eq!(ok(&negative).video[0].samples[0].bytes(&negative), &key);
+
+    let empty_duration = {
+      let mdat = box4(b"mdat", &key);
+      let tfhd = tfhd_at(1, 8, 0x010000);
+      let trun = full_flags(b"trun", 0, 0x000200, &words(&[1, 5]));
+      let moov = box4(
+        b"moov",
+        &concat([
+          empty_identified(1, None),
+          box4(b"mvex", &trex_box(1, 1, 40, 0, 0)),
+        ]),
+      );
+      concat([
+        mdat,
+        moov,
+        box4(b"moof", &box4(b"traf", &concat([tfhd, trun]))),
+      ])
+    };
+    assert_eq!(ok(&empty_duration).video[0].samples[0].duration, 0);
+
+    let composed = {
+      let mdat = box4(b"mdat", &key);
+      let tfhd = tfhd_at(1, 8, 0);
+      let mut body = 1u32.to_be_bytes().to_vec();
+      body.extend_from_slice(&(-10i32).to_be_bytes());
+      let trun = full_flags(b"trun", 1, 0x000800, &body);
+      let moov = box4(
+        b"moov",
+        &concat([
+          empty_identified(1, None),
+          box4(b"mvex", &trex_box(1, 1, 40, 5, 0)),
+        ]),
+      );
+      concat([
+        mdat,
+        moov,
+        box4(b"moof", &box4(b"traf", &concat([tfhd, trun]))),
+      ])
+    };
+    let sample = &ok(&composed).video[0].samples[0];
+    assert_eq!(sample.timestamp, -10_000);
+    assert_eq!(sample.duration, 40_000);
+    assert_eq!(sample.bytes(&composed), &key);
   }
 
   #[test]
@@ -2034,9 +2935,13 @@ mod tests {
       );
       (sample.to_vec(), trak)
     };
-    let movie = ok(&container(&media, vec![skipped, kept], &[]));
+    let kept_file = container(&media, vec![skipped, kept], &[]);
+    let movie = ok(&kept_file);
     assert_eq!(movie.video.len(), 1);
-    assert_eq!(movie.video[0].samples[0].data, media);
+    assert_eq!(
+      movie.video[0].samples[0].bytes(&kept_file),
+      media.as_slice()
+    );
 
     assert_eq!(
       msg(&movie_of(
@@ -2275,15 +3180,19 @@ mod tests {
       ])),
       CHANGES
     );
-    let chosen = ok(&tables(vec![
+    let chosen_file = tables(vec![
       stsd(&[box4(b"mp4v", &[0u8; 8]), avc_entry()]),
       stts(&[(1, 40)]),
       stsc(&[(1, 1, 2)]),
       stsz(&[5]),
       stco(&[8]),
-    ]));
+    ]);
+    let chosen = ok(&chosen_file);
     assert_eq!(chosen.video[0].codec, "avc1.42E01E");
-    assert_eq!(chosen.video[0].samples[0].data, [0, 0, 0, 1, 0x65]);
+    assert_eq!(
+      chosen.video[0].samples[0].bytes(&chosen_file),
+      &[0, 0, 0, 1, 0x65]
+    );
     assert_eq!(
       msg(&scaled_video(&[&[1]], 40, 1000, None, &[stts(&[(1, 40)])])),
       INVALID
@@ -2365,7 +3274,7 @@ mod tests {
     const TEN: &[u8] = &[0x81, 0x00, 0x4C, 0x00];
     const NO_AV1C: &str = "The AV1 track has no av1C";
     let sample = [0x0A_u8, 0x0B, 0x0C];
-    let movie = ok(&movie_of(
+    let av1_file = movie_of(
       b"vide",
       1000,
       &sample,
@@ -2378,12 +3287,13 @@ mod tests {
       ]),
       None,
       &[],
-    ));
+    );
+    let movie = ok(&av1_file);
     assert_eq!(movie.video[0].codec, "av01.0.00M.08");
     assert_eq!(movie.video[0].description, AV1C);
     assert_eq!(movie.video[0].coded_width, 16);
     assert_eq!(movie.video[0].coded_height, 16);
-    assert_eq!(movie.video[0].samples[0].data, sample);
+    assert_eq!(movie.video[0].samples[0].bytes(&av1_file), &sample);
     assert!(movie.video[0].samples[0].key);
 
     let ten = ok(&movie_of(

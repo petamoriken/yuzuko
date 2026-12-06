@@ -311,7 +311,7 @@ mod tests {
   fn open_track(
     name: &str,
     acceleration: Acceleration,
-  ) -> (VideoBackend, Vec<Sample>, bool) {
+  ) -> (VideoBackend, Vec<u8>, Vec<Sample>, bool) {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
       .join("../../tests/fixtures/media")
       .join(name);
@@ -337,13 +337,13 @@ mod tests {
       acceleration,
     })
     .expect("configure");
-    (backend, track.samples, opened)
+    (backend, bytes, track.samples, opened)
   }
 
-  fn assert_red(backend: &mut VideoBackend, samples: &[Sample]) {
+  fn assert_red(backend: &mut VideoBackend, file: &[u8], samples: &[Sample]) {
     let mut frames = Vec::new();
     for sample in samples {
-      frames.extend(backend.decode(&sample.data).expect("decode"));
+      frames.extend(backend.decode(sample.bytes(file)).expect("decode"));
     }
     frames.extend(backend.flush().expect("flush"));
     let frame = frames.first().expect("frame");
@@ -381,28 +381,28 @@ mod tests {
 
   #[test]
   fn av1_uses_hardware_when_the_session_opens() {
-    let (mut software, samples, _) =
+    let (mut software, file, samples, _) =
       open_track("red-av1-256.mp4", Acceleration::PreferSoftware);
     assert!(matches!(software.inner, VideoInner::Rav1d(_)));
-    assert_red(&mut software, &samples);
+    assert_red(&mut software, &file, &samples);
 
-    let (mut hardware, samples, opened) =
+    let (mut hardware, file, samples, opened) =
       open_track("red-av1-256.mp4", Acceleration::PreferHardware);
-    let (omitted, _, omitted_opened) =
+    let (omitted, _, _, omitted_opened) =
       open_track("red-av1-256.mp4", Acceleration::NoPreference);
     assert_eq!(opened, omitted_opened);
     assert_selected(&hardware, opened);
     assert_selected(&omitted, opened);
-    assert_red(&mut hardware, &samples);
+    assert_red(&mut hardware, &file, &samples);
 
     // VideoToolbox rejects this 16×16 session on an M3. macOS 15 can
     // report an `av01` hardware decoder and still reject the 256×256
     // session. A VA-API driver may accept 16×16. The opened session is
     // the hardware path; a rejected one stays on rav1d.
-    let (mut small, samples, opened) =
+    let (mut small, file, samples, opened) =
       open_track("red-av1.mp4", Acceleration::PreferHardware);
     assert_selected(&small, opened);
-    assert_red(&mut small, &samples);
+    assert_red(&mut small, &file, &samples);
   }
 
   #[test]
@@ -416,12 +416,12 @@ mod tests {
       ("av1-444p10.mp4", "I444P10"),
       ("av1-mono.mp4", "I420"),
     ] {
-      let (mut backend, samples, _) =
+      let (mut backend, bytes, samples, _) =
         open_track(file, Acceleration::PreferSoftware);
       assert!(matches!(backend.inner, VideoInner::Rav1d(_)));
       let mut frames = Vec::new();
       for sample in &samples {
-        frames.extend(backend.decode(&sample.data).expect(file));
+        frames.extend(backend.decode(sample.bytes(&bytes)).expect(file));
       }
       frames.extend(backend.flush().expect(file));
       let picture = frames.first().unwrap_or_else(|| panic!("{file} frame"));
