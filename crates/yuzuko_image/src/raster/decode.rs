@@ -16,6 +16,8 @@ use crate::raster::within_limits;
 
 #[path = "animation.rs"]
 mod animation;
+#[path = "avif_sequence.rs"]
+mod avif_sequence;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum DecodeError {
@@ -43,9 +45,10 @@ pub fn decode(bytes: &[u8], to_srgb: bool) -> Result<Decoded, DecodeError> {
   }
 }
 
-/// Every frame of a PNG, GIF, WebP, or JPEG XL animation.
+/// Every frame of a PNG, GIF, WebP, JPEG XL, or animated AVIF.
 ///
-/// AVIF and BMP are one still frame. An animated AVIF is not a frame sequence.
+/// A major brand of `avif` is one still frame. A major brand of `avis` may
+/// add the sequence as [`ImageFrames::sequence`]. BMP is one still frame.
 ///
 /// A still image is one frame with `animated` false, `repetition_count` 0,
 /// and `duration_us` none. `createImageBitmap` keeps using [`decode`].
@@ -131,6 +134,9 @@ fn is_avif(bytes: &[u8]) -> bool {
 }
 
 fn decode_avif(bytes: &[u8], to_srgb: bool) -> Result<Decoded, DecodeError> {
+  if avif_sequence::is_avis(bytes) {
+    return avif_sequence::decode_primary(bytes, to_srgb);
+  }
   let mut image = crate::rav1d::decode_avif(bytes).map_err(av1_error)?;
   let mut decoded = finish(&mut image.picture.display, None, None, to_srgb, 1)?;
   image.picture.display = decoded.raster.clone();

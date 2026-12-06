@@ -1,7 +1,8 @@
 //! Frame sequences for `ImageDecoder`.
 //!
 //! Still images stay on the single-frame decoders. An animated PNG or GIF is
-//! composited here. WebP and JPEG XL render each frame themselves.
+//! composited here. WebP and JPEG XL render each frame themselves. An
+//! animated AVIF keeps the still primary and the sequence as two tracks.
 
 use std::io::Cursor;
 
@@ -23,6 +24,8 @@ pub struct ImageFrames {
   pub animated: bool,
   /// Extra plays after the first. `Infinity` loops forever.
   pub repetition_count: f64,
+  /// The animated sequence when an AVIF also has a still primary in `frames`.
+  pub sequence: Option<Box<ImageFrames>>,
 }
 
 /// The most pixels every frame of one animation may hold together. Each
@@ -31,15 +34,19 @@ pub struct ImageFrames {
 pub const MAX_ANIMATION_PIXELS: u64 = 1 << 28;
 
 /// Pixels decoded so far for one animation.
-struct FrameBudget(u64);
+pub(super) struct FrameBudget(u64);
 
 impl FrameBudget {
-  fn new() -> Self {
+  pub(super) fn new() -> Self {
     Self(0)
   }
 
   /// Counts one `width` by `height` frame before it is composited.
-  fn charge(&mut self, width: u32, height: u32) -> Result<(), DecodeError> {
+  pub(super) fn charge(
+    &mut self,
+    width: u32,
+    height: u32,
+  ) -> Result<(), DecodeError> {
     let next = self
       .0
       .checked_add(u64::from(width) * u64::from(height))
@@ -59,7 +66,13 @@ pub(super) fn decode_all(
     Some(Kind::Jpeg) => still(super::decode_jpeg(bytes, to_srgb)),
     Some(Kind::Webp) => decode_webp_frames(bytes, to_srgb),
     Some(Kind::Jxl) => decode_jxl_frames(bytes, to_srgb),
-    Some(Kind::Avif) => still(super::decode_avif(bytes, to_srgb)),
+    Some(Kind::Avif) => {
+      if super::avif_sequence::is_avis(bytes) {
+        super::avif_sequence::decode_avis(bytes, to_srgb)
+      } else {
+        still(super::decode_avif(bytes, to_srgb))
+      }
+    }
     Some(Kind::Gif) => decode_gif_frames(bytes, to_srgb),
     Some(Kind::Bmp) => still(super::decode_bmp(bytes, to_srgb)),
     None => Err(DecodeError::Unsupported),
@@ -79,6 +92,7 @@ fn still(
     }],
     animated: false,
     repetition_count: 0.0,
+    sequence: None,
   })
 }
 
@@ -204,6 +218,7 @@ fn decode_png_frames(
     frames,
     animated: true,
     repetition_count: extra_plays(plays),
+    sequence: None,
   })
 }
 
@@ -585,6 +600,7 @@ fn decode_webp_frames(
     frames,
     animated: true,
     repetition_count: repetition,
+    sequence: None,
   })
 }
 
@@ -627,6 +643,7 @@ fn decode_jxl_frames(
     frames,
     animated: true,
     repetition_count: repetition,
+    sequence: None,
   })
 }
 
@@ -687,12 +704,14 @@ fn decode_gif_frames(
       frames,
       animated: false,
       repetition_count: 0.0,
+      sequence: None,
     });
   }
   Ok(ImageFrames {
     frames: loaded.frames,
     animated: true,
     repetition_count: gif_repetition(loaded.repeat),
+    sequence: None,
   })
 }
 

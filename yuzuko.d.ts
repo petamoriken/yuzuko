@@ -12982,8 +12982,10 @@ interface ImageBitmapOptions {
 
 /**
  * A `Blob` is identified by its signature: JPEG, PNG, WebP, JPEG XL, AVIF, GIF,
- * BMP, or SVG. An AVIF blob is one still frame at profiles 0–2 and 8, 10, or 12
- * bits. An SVG blob is decoded when the runtime is built with `canvas`. A
+ * BMP, or SVG. An AVIF blob is the still primary item at profiles 0–2 and 8,
+ * 10, or 12 bits. An animated file uses that item, or the first sequence sample
+ * when the item is absent. An SVG blob is decoded when the runtime is built
+ * with `canvas`. A
  * `<text>` element with `inline-size` wraps in horizontal writing mode. Other
  * SVG text, including a `<textPath>`, keeps the SVG 1.1 layout. A
  * reference other than an empty URL, a fragment, or a `data:` URL rejects
@@ -16853,8 +16855,10 @@ interface AudioDecoderConfig {
  * The **`ImageDecoder`** interface of the WebCodecs API provides a way to unpack
  * and decode encoded image data. Available only in secure contexts.
  *
- * Decodes PNG, JPEG, WebP, JPEG XL, GIF, BMP, and one still AVIF frame (profiles
- * 0–2 at 8, 10, or 12 bits). An animated AVIF (`avis`) is rejected. GIF delays
+ * Decodes PNG, JPEG, WebP, JPEG XL, GIF, BMP, and AVIF (profiles 0–2 at 8, 10,
+ * or 12 bits). A major brand of `avis` with a still primary and an `av01`
+ * sequence has two tracks. `preferAnimation` true selects the sequence. Frame
+ * duration is the media sample delta over the media timescale. GIF delays
  * below 2 centiseconds become 100 ms. This decoder does not advance frames by
  * itself. An empty `data` buffer throws `TypeError` and detaches nothing.
  *
@@ -16883,8 +16887,9 @@ interface ImageDecoder {
    * `completeFramesOnly` is accepted and does not change the decoded frames.
    * @throws {@link DOMException} `NotSupportedError` when the type is not
    * supported. The rejection is from this promise.
-   * @throws {@link DOMException} `InvalidStateError` when the track is
-   * deselected, or when `close()` rejects a pending decode.
+   * @throws {@link DOMException} `InvalidStateError` when no track is selected,
+   * when the selected track changes, or when `close()` rejects a pending
+   * decode.
    * @throws {@link DOMException} `AbortError` when `reset()` rejects a pending decode.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageDecoder/decode)

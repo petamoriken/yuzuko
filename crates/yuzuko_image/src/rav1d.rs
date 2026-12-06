@@ -270,6 +270,35 @@ fn video_pictures(frames: Vec<Frame>) -> Result<Vec<Av1Picture>, Av1Error> {
     .collect()
 }
 
+/// One sequence, in sample order, on one session.
+///
+/// `max_frame_delay` is 1, so the last picture may arrive from [`Rav1dSession::flush`].
+/// An `nclx` property on the primary item replaces the sequence header color.
+/// A missing property leaves that header color in place.
+pub(crate) fn decode_sample_sequence(
+  chunks: &[&[u8]],
+  container: &[u8],
+) -> Result<Vec<Av1Picture>, Av1Error> {
+  if chunks.is_empty() {
+    return Err(Av1Error::Corrupt);
+  }
+  let mut session = Rav1dSession::open()?;
+  let mut pictures = Vec::new();
+  for chunk in chunks {
+    pictures.extend(session.send(chunk)?);
+  }
+  pictures.extend(session.flush()?);
+  if pictures.is_empty() {
+    return Err(Av1Error::Corrupt);
+  }
+  if let Some(color) = container_nclx(container) {
+    for picture in &mut pictures {
+      apply_container_color(picture, color)?;
+    }
+  }
+  Ok(pictures)
+}
+
 /// One still AVIF: the primary item, plus its alpha item when present.
 pub(crate) fn decode_avif(bytes: &[u8]) -> Result<AvifDecoded, Av1Error> {
   let parsed = avif_parse::read_avif(&mut Cursor::new(bytes))

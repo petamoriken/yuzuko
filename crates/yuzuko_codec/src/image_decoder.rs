@@ -1,8 +1,10 @@
 //! `ImageDecoder`, `ImageTrackList`, and `ImageTrack`.
 //!
 //! Still images use the same pure-Rust decoders as `createImageBitmap`.
-//! An animated PNG, WebP, or JPEG XL keeps every frame. `createImageBitmap`
-//! still uses the first frame.
+//! An animated PNG, WebP, JPEG XL, or GIF keeps every frame. An animated
+//! AVIF may expose a still track and a sequence. `createImageBitmap` still
+//! uses the still primary, or the first sequence sample when that item is
+//! absent.
 
 use std::cell::{Cell, RefCell};
 
@@ -31,13 +33,15 @@ pub struct ImageDecoder {
   settled: Cell<bool>,
   generation: Cell<u64>,
   bytes: RefCell<Vec<u8>>,
-  sequence: RefCell<Option<Sequence>>,
+  album: RefCell<Option<Album>>,
+  /// `-1` when no track is selected.
+  selected_index: Cell<i32>,
   error_name: RefCell<Option<&'static str>>,
   error_message: RefCell<Option<String>>,
   completed: RefCell<Option<v8::TracedReference<v8::Promise>>>,
   tracks_ready: RefCell<Option<v8::TracedReference<v8::Promise>>>,
   tracks: RefCell<Option<v8::TracedReference<v8::Object>>>,
-  track: RefCell<Option<v8::TracedReference<v8::Object>>>,
+  track_objects: RefCell<Vec<v8::TracedReference<v8::Object>>>,
   completed_resolver: RefCell<Option<v8::Global<v8::PromiseResolver>>>,
   tracks_resolver: RefCell<Option<v8::Global<v8::PromiseResolver>>>,
   waiters: RefCell<Vec<Waiter>>,
@@ -67,7 +71,11 @@ unsafe impl v8::cppgc::GarbageCollected for ImageDecoder {
     trace_promise(&self.completed, visitor);
     trace_promise(&self.tracks_ready, visitor);
     trace_object(&self.tracks, visitor);
-    trace_object(&self.track, visitor);
+    if let Ok(tracks) = self.track_objects.try_borrow() {
+      for track in tracks.iter() {
+        visitor.trace(track);
+      }
+    }
     trace_object(&self.self_object, visitor);
   }
 
@@ -92,6 +100,7 @@ unsafe impl v8::cppgc::GarbageCollected for ImageTrackList {
 
 pub struct ImageTrack {
   decoder: v8::TracedReference<v8::Object>,
+  index: u32,
 }
 
 unsafe impl v8::cppgc::GarbageCollected for ImageTrack {
@@ -161,7 +170,8 @@ impl ImageDecoder {
       settled: Cell::new(false),
       generation: Cell::new(0),
       bytes: RefCell::new(bytes.unwrap_or_default()),
-      sequence: RefCell::new(None),
+      album: RefCell::new(None),
+      selected_index: Cell::new(0),
       error_name: RefCell::new(if supported {
         None
       } else {
@@ -175,7 +185,7 @@ impl ImageDecoder {
       completed: RefCell::new(None),
       tracks_ready: RefCell::new(None),
       tracks: RefCell::new(None),
-      track: RefCell::new(None),
+      track_objects: RefCell::new(Vec::new()),
       completed_resolver: RefCell::new(None),
       tracks_resolver: RefCell::new(None),
       waiters: RefCell::new(Vec::new()),
@@ -201,10 +211,7 @@ impl ImageDecoder {
 
     let list_host = ImageTrackList::new(scope, object);
     let list = unsafe { yuzuko_core::op::wrap_instance(scope, list_host) };
-    let track_host = ImageTrack::new(scope, object);
-    let track = unsafe { yuzuko_core::op::wrap_instance(scope, track_host) };
     *self.tracks.borrow_mut() = Some(traced(scope, list));
-    *self.track.borrow_mut() = Some(traced(scope, track));
     *self.self_object.borrow_mut() = Some(traced(scope, object));
 
     if self.error_name.borrow().is_some() {
@@ -297,7 +304,7 @@ impl ImageDecoder {
     self.generation.set(self.generation.get().wrapping_add(1));
     self.reject_waiters(scope, abort_error());
     if self.data_complete.get()
-      && self.sequence.borrow().is_none()
+      && self.album.borrow().is_none()
       && self.error_name.borrow().is_none()
       && let Some(object) = self
         .self_object
@@ -317,7 +324,7 @@ impl ImageDecoder {
     self.closed.set(true);
     self.generation.set(self.generation.get().wrapping_add(1));
     self.bytes.borrow_mut().clear();
-    *self.sequence.borrow_mut() = None;
+    *self.album.borrow_mut() = None;
     self.reject_waiters(scope, closed_error());
     if !self.settled.get() {
       self.fail("InvalidStateError", "The decoder is closed");
@@ -337,7 +344,7 @@ impl ImageDecoder {
     let generation = self.generation.get();
     let handle = v8::Global::new(scope, object);
     yuzuko_core::spawn(
-      move || decode_sequence(bytes, to_srgb),
+      move || decode_album(bytes, to_srgb),
       move |scope, result| {
         let object = v8::Local::new(scope, handle);
         let Some(host) = (unsafe { host_ref::<ImageDecoder>(scope, object) })
@@ -354,34 +361,46 @@ impl ImageDecoder {
     scope: &mut v8::PinScope,
     object: v8::Local<v8::Object>,
     generation: u64,
-    result: Result<Result<Sequence, String>, ()>,
+    result: Result<Result<Album, String>, ()>,
   ) {
     if self.closed.get() || generation != self.generation.get() {
       return;
     }
     match result {
-      Ok(Ok(mut sequence)) => {
-        if let Err(message) =
-          scale_sequence(&mut sequence, self.desired_width, self.desired_height)
-        {
-          self.fail("EncodingError", &message);
-          self.settle_metadata(scope);
-          return;
+      Ok(Ok(mut album)) => {
+        for track in &mut album.tracks {
+          if let Err(message) =
+            scale_sequence(track, self.desired_width, self.desired_height)
+          {
+            self.fail("EncodingError", &message);
+            self.settle_metadata(scope);
+            return;
+          }
         }
-        // A file has one track, so the hint cannot select another.
-        let _ = (self.prefer_animation, sequence.animated);
-        *self.sequence.borrow_mut() = Some(sequence);
+        let preferred = preferred_track(self.prefer_animation, &album.tracks);
+        if self.selected.get() {
+          self.selected_index.set(preferred);
+        } else {
+          self.selected_index.set(-1);
+        }
+        let count = u32::try_from(album.tracks.len()).unwrap_or(u32::MAX);
+        *self.album.borrow_mut() = Some(album);
         self.ready.set(true);
-        if let Some(track) =
-          self.track.borrow().as_ref().and_then(|reference| {
+        if let Some(list) =
+          self.tracks.borrow().as_ref().and_then(|reference| {
             yuzuko_core::op::traced_local(scope, reference)
           })
-          && let Some(list) =
-            self.tracks.borrow().as_ref().and_then(|reference| {
-              yuzuko_core::op::traced_local(scope, reference)
-            })
         {
-          let _ = yuzuko_core::define_element(scope, list, 0, track.into());
+          let mut objects = Vec::new();
+          for index in 0..count {
+            let host = ImageTrack::new(scope, object, index);
+            // The track class was installed with this realm.
+            let track = unsafe { yuzuko_core::op::wrap_instance(scope, host) };
+            let _ =
+              yuzuko_core::define_element(scope, list, index, track.into());
+            objects.push(traced(scope, track));
+          }
+          *self.track_objects.borrow_mut() = objects;
         }
         self.settle_metadata(scope);
         self.flush_waiters(scope);
@@ -419,8 +438,18 @@ impl ImageDecoder {
     &self,
     index: u32,
   ) -> Result<(Raster, Option<Av1Picture>, f64, Option<f64>), OpError> {
-    let borrowed = self.sequence.borrow();
-    let Some(sequence) = borrowed.as_ref() else {
+    let borrowed = self.album.borrow();
+    let Some(album) = borrowed.as_ref() else {
+      return Err(OpError::dom(
+        "EncodingError",
+        "The source image could not be decoded",
+      ));
+    };
+    let track_index = self.selected_index.get();
+    if track_index < 0 {
+      return Err(OpError::dom("InvalidStateError", "No track is selected"));
+    }
+    let Some(sequence) = album.tracks.get(track_index as usize) else {
       return Err(OpError::dom(
         "EncodingError",
         "The source image could not be decoded",
@@ -556,12 +585,7 @@ impl ImageTrackList {
 
   #[getter]
   fn length(&self, scope: &mut v8::PinScope) -> u32 {
-    let Some(decoder) = open_decoder(scope, &self.decoder) else {
-      return 0;
-    };
-    u32::from(
-      decoder.get().ready.get() && decoder.get().error_name.borrow().is_none(),
-    )
+    track_count(scope, &self.decoder)
   }
 
   #[getter]
@@ -574,7 +598,7 @@ impl ImageTrackList {
       && decoder.selected.get()
       && decoder.error_name.borrow().is_none()
     {
-      0
+      decoder.selected_index.get()
     } else {
       -1
     }
@@ -590,18 +614,24 @@ impl ImageTrackList {
       || !decoder.selected.get()
       || decoder.error_name.borrow().is_some()
     {
-      Js::null(scope)
-    } else {
-      stored_object(scope, &decoder.track)
+      return Js::null(scope);
+    }
+    let index = decoder.selected_index.get();
+    if index < 0 {
+      return Js::null(scope);
+    }
+    match track_at(scope, &self.decoder, index as u32) {
+      Some(track) => {
+        let value: v8::Local<v8::Value> = track.into();
+        Js(v8::Global::new(scope, value))
+      }
+      None => Js::null(scope),
     }
   }
 
-  /// The single track when the decoder is ready, including a deselected track.
+  /// The track at `index` when decoding succeeded, including a deselected one.
   fn item(&self, scope: &mut v8::PinScope, index: u32) -> Js {
-    if index != 0 {
-      return Js::null(scope);
-    }
-    match ready_track(scope, &self.decoder) {
+    match track_at(scope, &self.decoder, index) {
       Some(track) => {
         let value: v8::Local<v8::Value> = track.into();
         Js(v8::Global::new(scope, value))
@@ -680,10 +710,12 @@ fn image_track_list_iterator(
     OpException::throw(OpError::type_("illegal invocation"), scope);
     return;
   };
-  let track = ready_track(scope, &host.get().decoder);
-  let array = v8::Array::new(scope, i32::from(track.is_some()));
-  if let Some(track) = track {
-    yuzuko_core::define_element(scope, array.into(), 0, track.into());
+  let count = track_count(scope, &host.get().decoder);
+  let array = v8::Array::new(scope, i32::try_from(count).unwrap_or(i32::MAX));
+  for index in 0..count {
+    if let Some(track) = track_at(scope, &host.get().decoder, index) {
+      yuzuko_core::define_element(scope, array.into(), index, track.into());
+    }
   }
   let symbol = v8::Symbol::get_iterator(scope);
   if let Some(next) = array.get(scope, symbol.into())
@@ -694,19 +726,32 @@ fn image_track_list_iterator(
   }
 }
 
-/// The track when decoding succeeded. A deselected track still counts.
-fn ready_track<'s>(
+fn track_count(
+  scope: &mut v8::PinScope,
+  decoder: &v8::TracedReference<v8::Object>,
+) -> u32 {
+  let Some(decoder) = open_decoder(scope, decoder) else {
+    return 0;
+  };
+  let decoder = decoder.get();
+  if !decoder.ready.get() || decoder.error_name.borrow().is_some() {
+    return 0;
+  }
+  u32::try_from(decoder.track_objects.borrow().len()).unwrap_or(u32::MAX)
+}
+
+fn track_at<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   decoder: &v8::TracedReference<v8::Object>,
+  index: u32,
 ) -> Option<v8::Local<'s, v8::Object>> {
   let decoder = open_decoder(scope, decoder)?;
   let decoder = decoder.get();
-  let failed = decoder.error_name.borrow().is_some();
-  if !decoder.ready.get() || failed {
+  if !decoder.ready.get() || decoder.error_name.borrow().is_some() {
     return None;
   }
-  let slot = decoder.track.borrow();
-  let reference = slot.as_ref()?;
+  let objects = decoder.track_objects.borrow();
+  let reference = objects.get(index as usize)?;
   yuzuko_core::op::traced_local(scope, reference)
 }
 
@@ -715,8 +760,7 @@ fn image_track_list_count(
   object: v8::Local<v8::Object>,
 ) -> u32 {
   unsafe { host_ref::<ImageTrackList>(scope, object) }
-    .and_then(|host| ready_track(scope, &host.get().decoder))
-    .map(|_| 1)
+    .map(|host| track_count(scope, &host.get().decoder))
     .unwrap_or(0)
 }
 
@@ -726,15 +770,12 @@ fn image_track_list_get_index(
   args: v8::PropertyCallbackArguments,
   mut ret: v8::ReturnValue<v8::Value>,
 ) -> v8::Intercepted {
-  if index != 0 {
-    return v8::Intercepted::kNo;
-  }
   let Some(host) =
     (unsafe { host_ref::<ImageTrackList>(scope, args.holder()) })
   else {
     return v8::Intercepted::kNo;
   };
-  let Some(track) = ready_track(scope, &host.get().decoder) else {
+  let Some(track) = track_at(scope, &host.get().decoder, index) else {
     return v8::Intercepted::kNo;
   };
   ret.set(track.into());
@@ -803,27 +844,31 @@ fn image_track_list_enumerate(
 impl ImageTrack {
   #[getter]
   fn animated(&self, scope: &mut v8::PinScope) -> bool {
-    track_info(scope, &self.decoder).is_some_and(|info| info.animated)
+    track_info(scope, &self.decoder, self.index)
+      .is_some_and(|info| info.animated)
   }
 
   #[getter]
   fn frame_count(&self, scope: &mut v8::PinScope) -> u32 {
-    track_info(scope, &self.decoder)
+    track_info(scope, &self.decoder, self.index)
       .map(|info| info.frame_count)
       .unwrap_or(1)
   }
 
   #[getter]
   fn repetition_count(&self, scope: &mut v8::PinScope) -> f64 {
-    track_info(scope, &self.decoder)
+    track_info(scope, &self.decoder, self.index)
       .map(|info| info.repetition)
       .unwrap_or(0.0)
   }
 
   #[getter]
   fn selected(&self, scope: &mut v8::PinScope) -> bool {
-    open_decoder(scope, &self.decoder)
-      .is_some_and(|decoder| decoder.get().selected.get())
+    open_decoder(scope, &self.decoder).is_some_and(|decoder| {
+      let decoder = decoder.get();
+      decoder.selected.get()
+        && decoder.selected_index.get() == self.index as i32
+    })
   }
 
   #[setter]
@@ -844,15 +889,45 @@ impl ImageTrack {
     if decoder.closed.get() {
       return Err(closed_error());
     }
-    decoder.selected.set(value);
+    let index = i32::try_from(self.index).unwrap_or(i32::MAX);
+    let current = decoder.selected_index.get();
+    let active = decoder.selected.get() && current == index;
+    if value {
+      if active {
+        return Ok(());
+      }
+      let switched = decoder.selected.get() && current >= 0;
+      decoder.selected.set(true);
+      decoder.selected_index.set(index);
+      if switched {
+        decoder.reject_waiters(
+          scope,
+          OpError::dom("InvalidStateError", "The selected track changed"),
+        );
+      }
+      return Ok(());
+    }
+    if active {
+      decoder.selected.set(false);
+      decoder.selected_index.set(-1);
+      decoder.reject_waiters(
+        scope,
+        OpError::dom("InvalidStateError", "No track is selected"),
+      );
+    }
     Ok(())
   }
 }
 
 impl ImageTrack {
-  fn new(scope: &mut v8::PinScope, decoder: v8::Local<v8::Object>) -> Self {
+  fn new(
+    scope: &mut v8::PinScope,
+    decoder: v8::Local<v8::Object>,
+    index: u32,
+  ) -> Self {
     Self {
       decoder: traced(scope, decoder),
+      index,
     }
   }
 }
@@ -863,8 +938,24 @@ impl ImageDecoder {
   }
 }
 
-fn decode_sequence(bytes: Vec<u8>, to_srgb: bool) -> Result<Sequence, String> {
-  let decoded = decode_frames(&bytes, to_srgb).map_err(decode_message)?;
+struct Album {
+  tracks: Vec<Sequence>,
+}
+
+fn decode_album(bytes: Vec<u8>, to_srgb: bool) -> Result<Album, String> {
+  let mut decoded = decode_frames(&bytes, to_srgb).map_err(decode_message)?;
+  let sequence = decoded.sequence.take();
+  let mut tracks = Vec::new();
+  tracks.push(track_from_frames(decoded)?);
+  if let Some(sequence) = sequence {
+    tracks.push(track_from_frames(*sequence)?);
+  }
+  Ok(Album { tracks })
+}
+
+fn track_from_frames(
+  decoded: yuzuko_image::ImageFrames,
+) -> Result<Sequence, String> {
   if decoded.frames.is_empty() {
     return Err("The source image could not be decoded".to_string());
   }
@@ -890,6 +981,14 @@ fn decode_sequence(bytes: Vec<u8>, to_srgb: bool) -> Result<Sequence, String> {
   })
 }
 
+fn preferred_track(prefer: Option<bool>, tracks: &[Sequence]) -> i32 {
+  let animated = prefer == Some(true);
+  tracks
+    .iter()
+    .position(|track| track.animated == animated)
+    .unwrap_or(0) as i32
+}
+
 struct TrackInfo {
   animated: bool,
   frame_count: u32,
@@ -899,10 +998,11 @@ struct TrackInfo {
 fn track_info(
   scope: &mut v8::PinScope,
   reference: &v8::TracedReference<v8::Object>,
+  index: u32,
 ) -> Option<TrackInfo> {
   let decoder = open_decoder(scope, reference)?;
-  let sequence = decoder.get().sequence.borrow();
-  let sequence = sequence.as_ref()?;
+  let album = decoder.get().album.borrow();
+  let sequence = album.as_ref()?.tracks.get(index as usize)?;
   Some(TrackInfo {
     animated: sequence.animated,
     frame_count: u32::try_from(sequence.frames.len()).unwrap_or(u32::MAX),

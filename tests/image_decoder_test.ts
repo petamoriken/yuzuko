@@ -283,6 +283,89 @@ Yuzuko.test("AVIF decodes as one still frame", async () => {
   decoder.close();
 });
 
+Yuzuko.test("animated AVIF exposes a still track and a sequence", async () => {
+  const encoded = new Uint8Array(
+    await (
+      await fetch(
+        new URL(
+          "./wpt/suite/webcodecs/four-colors-flip.avif",
+          import.meta.url,
+        ),
+      )
+    ).arrayBuffer(),
+  );
+  const bitmap = await bitmapPixels(
+    new Blob([encoded], { type: "image/avif" }),
+  );
+
+  const still = new ImageDecoder({ type: "image/avif", data: encoded });
+  await still.tracks.ready;
+  assert(still.tracks.length === 2, "two tracks");
+  assert(still.tracks.selectedIndex === 0, "still selected");
+  assert(still.tracks[0]!.animated === false, "still track");
+  assert(still.tracks[0]!.frameCount === 1, "still frames");
+  assert(still.tracks[0]!.repetitionCount === 0, "still loop");
+  const stillFrame = await still.decode();
+  assert(stillFrame.image.displayWidth === 320, "still width");
+  assert(stillFrame.image.displayHeight === 240, "still height");
+  assert(stillFrame.image.format === "I444", stillFrame.image.format);
+  assert(stillFrame.image.timestamp === 0, "still timestamp");
+  assert(stillFrame.image.duration === null, "still duration");
+  const stillPixels = await bitmapPixels(stillFrame.image);
+  assert(stillPixels.join() === bitmap.join(), "matches createImageBitmap");
+  assertCorner(corner(stillPixels, 0, 0, 320), "yellow", "still");
+  assertCorner(corner(stillPixels, 319, 0, 320), "red", "still");
+  assertCorner(corner(stillPixels, 0, 239, 320), "blue", "still");
+  assertCorner(corner(stillPixels, 319, 239, 320), "green", "still");
+  stillFrame.image.close();
+  still.close();
+
+  const omitted = new ImageDecoder({ type: "image/avif", data: encoded });
+  await omitted.tracks.ready;
+  assert(omitted.tracks.selectedIndex === 0, "omitted prefers still");
+  omitted.close();
+
+  const animated = new ImageDecoder({
+    type: "image/avif",
+    data: encoded,
+    preferAnimation: false,
+  });
+  await animated.tracks.ready;
+  assert(animated.tracks.selectedIndex === 0, "false prefers still");
+  animated.tracks[1]!.selected = true;
+  assert(animated.tracks.selectedIndex === 1, "switched");
+  assert(animated.tracks.selectedTrack!.animated === true, "animated");
+  const track = animated.tracks[1]!;
+  assert(track.frameCount === 7, "seven frames");
+  assert(track.repetitionCount === Infinity, "repeats");
+  assert(animated.tracks[0]!.frameCount === 1, "still stays");
+  const first = await animated.decode({ frameIndex: 0 });
+  assert(first.image.duration === 10000, "frame duration");
+  assert(first.image.timestamp === 0, "frame 0");
+  assert(first.image.format === "I444", first.image.format);
+  const firstPixels = await bitmapPixels(first.image);
+  assertCorner(corner(firstPixels, 0, 0, 320), "yellow", "frame 0");
+  assertCorner(corner(firstPixels, 319, 0, 320), "red", "frame 0");
+  assertCorner(corner(firstPixels, 0, 239, 320), "blue", "frame 0");
+  assertCorner(corner(firstPixels, 319, 239, 320), "green", "frame 0");
+  first.image.close();
+  const second = await animated.decode({ frameIndex: 1 });
+  assert(second.image.timestamp === 10000, "frame 1");
+  assert(second.image.duration === 10000, "frame 1 duration");
+  second.image.close();
+  animated.close();
+
+  const preferred = new ImageDecoder({
+    type: "image/avif",
+    data: encoded,
+    preferAnimation: true,
+  });
+  await preferred.tracks.ready;
+  assert(preferred.tracks.selectedIndex === 1, "sequence selected");
+  assert(preferred.tracks.selectedTrack!.animated === true, "prefers sequence");
+  preferred.close();
+});
+
 function samePixels(
   actual: ArrayLike<number>,
   expected: ArrayLike<number>,
