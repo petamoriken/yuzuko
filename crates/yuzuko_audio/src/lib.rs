@@ -72,6 +72,7 @@ fn output_devices_value<'s>(
       ));
     }
   }
+  yuzuko_core::freeze(scope, array.into());
   Ok(array)
 }
 

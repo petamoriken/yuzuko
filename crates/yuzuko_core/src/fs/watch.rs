@@ -416,11 +416,13 @@ fn event_object<'s>(
       return Err(FsError::failed());
     }
   }
+  crate::js::freeze(scope, paths.into());
   set_value(scope, object, "paths", paths.into())?;
   if event.rescan {
     let flag = v8_string(scope, "rescan")?;
     set_value(scope, object, "flag", flag.into())?;
   }
+  crate::js::freeze(scope, object);
   Ok(object.into())
 }
 

@@ -409,6 +409,8 @@ fn op_subclass_reuses_the_base_methods() {
       if (child.value !== 3) throw new Error("value");
       if (child.bump(1) !== 4) throw new Error("bump");
       if (child.extra !== 7) throw new Error("extra");
+      const extra = Object.getOwnPropertyDescriptor(Child.prototype, "extra");
+      if (extra.set !== undefined) throw new Error("extra setter");
       if (!(child instanceof Child)) throw new Error("child");
       if (!(child instanceof Counter)) throw new Error("base");
       console.log("ok");

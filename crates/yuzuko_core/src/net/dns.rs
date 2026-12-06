@@ -216,6 +216,7 @@ fn found_value<'s>(
         let inner = string_array(scope, row)?;
         crate::js::define_element(scope, array.into(), index as u32, inner)?;
       }
+      crate::js::freeze(scope, array.into());
       Some(array.into())
     }
     Found::Typed(crate::net::dns_query::Typed::Srv(rows)) => {
@@ -273,8 +274,12 @@ fn object_rows<'s, T>(
   let array = v8::Array::new(scope, rows.len() as i32);
   for (index, row) in rows.iter().enumerate() {
     let value = fill(scope, row)?;
+    if let Ok(object) = v8::Local::<v8::Object>::try_from(value) {
+      crate::js::freeze(scope, object);
+    }
     crate::js::define_element(scope, array.into(), index as u32, value)?;
   }
+  crate::js::freeze(scope, array.into());
   Some(array.into())
 }
 
@@ -323,6 +328,7 @@ fn string_array<'s>(
     let text = v8::String::new(scope, addr)?;
     crate::js::define_element(scope, array.into(), index as u32, text.into())?;
   }
+  crate::js::freeze(scope, array.into());
   Some(array.into())
 }
 

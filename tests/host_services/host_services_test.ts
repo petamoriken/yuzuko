@@ -392,6 +392,10 @@ Yuzuko.test("resolveDns returns typed records or a resolver error", async () => 
   try {
     const rows = await pending;
     assert(Array.isArray(rows), `rows ${JSON.stringify(rows)}`);
+    assert(Object.isFrozen(rows), "mx frozen");
+    for (const row of rows) {
+      assert(Object.isFrozen(row), "mx row");
+    }
   } catch (error) {
     assert(error instanceof Error, text(error));
     assert(!(error instanceof TypeError), text(error));

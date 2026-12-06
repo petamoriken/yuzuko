@@ -249,7 +249,7 @@ pub(crate) fn attach_code(
   let Some(text) = v8::String::new(scope, code) else {
     return;
   };
-  let _ = object.create_data_property(scope, key.into(), text.into());
+  crate::js::define_readonly(scope, object, "code", text.into());
 }
 
 #[cfg_attr(

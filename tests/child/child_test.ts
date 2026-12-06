@@ -243,6 +243,43 @@ Yuzuko.test("a child reports its exit code and stdout", async () => {
     status.signal === output.signal,
     `status signal ${String(status.signal)}`,
   );
+  assert(Object.isFrozen(output), "output frozen");
+  assert(Object.isFrozen(status), "status frozen");
+  assert(!Object.isFrozen(output.stdout), "stdout view");
+  assert(!Object.isFrozen(child), "child");
+  if (output.stdout.length > 0) {
+    const byte = output.stdout[0] ?? 0;
+    output.stdout[0] = byte === 0 ? 1 : 0;
+    assert(output.stdout[0] !== byte, "stdout bytes");
+    output.stdout[0] = byte;
+  }
+  const code = output.code;
+  const assignedCode = throws(() => {
+    // @ts-expect-error code is readonly.
+    output.code = 9;
+  });
+  assert(assignedCode instanceof TypeError, text(assignedCode));
+  assert(output.code === code, "code unchanged");
+  const pid = child.pid;
+  const pidProperty = Object.getOwnPropertyDescriptor(
+    Yuzuko.Child.prototype,
+    "pid",
+  );
+  if (typeof pidProperty?.get !== "function") {
+    throw new Error("pid accessor");
+  }
+  assert(pidProperty.set === undefined, "no pid setter");
+  const assignedPid = throws(() => {
+    // @ts-expect-error pid is readonly.
+    child.pid = 1;
+  });
+  assert(assignedPid instanceof TypeError, text(assignedPid));
+  assert(child.pid === pid, "pid unchanged");
+  const classicPid = new Function(
+    "child",
+    "child.pid = 1; return child.pid;",
+  ) as (child: Yuzuko.Child) => number;
+  assert(classicPid(child) === pid, "classic pid");
 
   const worker = new Worker(new URL("../workers/spawn.js", import.meta.url), {
     type: "module",
@@ -581,6 +618,10 @@ Yuzuko.test("stream getters keep the captured Child", () => {
     assert(
       text(throws(() => stderrGet.call({}))) === INVOCATION,
       "stderr brand",
+    );
+    assert(
+      Object.getOwnPropertyDescriptor(prototype, "stdout")?.set === undefined,
+      "no stdout setter",
     );
     Object.setPrototypeOf(child, null);
     assert(stdinGet.call(child) === replaced, "stdin after null prototype");

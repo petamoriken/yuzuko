@@ -881,6 +881,7 @@ fn output_value<'s>(
   set_value(scope, object, "signal", signal)?;
   set_value(scope, object, "stdout", stdout)?;
   set_value(scope, object, "stderr", stderr)?;
+  crate::js::freeze(scope, object);
   Some(object.into())
 }
 
@@ -893,6 +894,7 @@ fn status_value<'s>(
   let signal = nullable_i32(scope, parts.signal);
   set_value(scope, object, "code", code)?;
   set_value(scope, object, "signal", signal)?;
+  crate::js::freeze(scope, object);
   Some(object.into())
 }
 

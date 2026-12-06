@@ -399,6 +399,7 @@ fn memory_usage(
   set_bytes(scope, usage, "heapTotal", stats.total_heap_size() as u64);
   set_bytes(scope, usage, "heapUsed", stats.used_heap_size() as u64);
   set_bytes(scope, usage, "external", stats.external_memory() as u64);
+  crate::js::freeze(scope, usage);
   ret.set(usage.into());
 }
 

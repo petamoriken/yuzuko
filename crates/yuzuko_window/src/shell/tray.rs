@@ -231,6 +231,7 @@ impl Tray {
     set_number(scope, object, "y", rect.position.y / scale);
     set_number(scope, object, "width", f64::from(rect.size.width) / scale);
     set_number(scope, object, "height", f64::from(rect.size.height) / scale);
+    yuzuko_core::freeze(scope, object);
     let value: v8::Local<v8::Value> = object.into();
     Js(v8::Global::new(scope, value))
   }

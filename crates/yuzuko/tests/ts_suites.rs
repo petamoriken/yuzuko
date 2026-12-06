@@ -55,6 +55,12 @@ fn build() {
 }
 
 #[test]
+#[cfg(feature = "fs")]
+fn frozen_records() {
+  simple("runtime/frozen_records_test.ts", 5);
+}
+
+#[test]
 #[cfg(feature = "canvas")]
 fn canvas_metrics() {
   simple("canvas/canvas_metrics_test.ts", 4);

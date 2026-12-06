@@ -2827,6 +2827,7 @@ fn state_object<'s>(
   let text = v8::String::new(scope, state.as_str()).unwrap();
   let key = v8::String::new(scope, "state").unwrap();
   let _ = object.create_data_property(scope, key.into(), text.into());
+  crate::js::freeze(scope, object);
   object
 }
 

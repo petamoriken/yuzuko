@@ -585,6 +585,7 @@ fn packet_value<'s>(
   {
     return Err(Fail::Receive);
   }
+  crate::js::freeze(scope, object);
   Ok(object.into())
 }
 

@@ -87,6 +87,56 @@ pub fn throw_type(scope: &mut v8::PinScope, message: &str) {
   scope.throw_exception(error);
 }
 
+/// Freezes a host-made snapshot. Nested arrays and records are frozen first.
+///
+/// This is shallow. A `Date` or a `Uint8Array` stored on the object is left
+/// alone: freezing a non-empty typed array throws and does not freeze it.
+#[inline]
+pub fn freeze(scope: &mut v8::PinScope, object: v8::Local<v8::Object>) {
+  let _ = object.set_integrity_level(scope, v8::IntegrityLevel::Frozen);
+}
+
+/// Installs one own accessor. The getter returns `value`. There is no setter.
+///
+/// The property is enumerable and not configurable. Strict assignment throws
+/// `TypeError` and leaves the value unchanged. A classic script continues
+/// with the value unchanged. `Reflect.set` returns false.
+pub fn define_readonly(
+  scope: &mut v8::PinScope,
+  object: v8::Local<v8::Object>,
+  name: &str,
+  value: v8::Local<v8::Value>,
+) {
+  let Some(key) = v8::String::new(scope, name) else {
+    return;
+  };
+  let Some(getter) = v8::Function::builder(readonly_get)
+    .length(0)
+    .data(value)
+    .constructor_behavior(v8::ConstructorBehavior::Throw)
+    .build(scope)
+  else {
+    return;
+  };
+  if let Some(getter_name) = v8::String::new(scope, &format!("get {name}")) {
+    getter.set_name(getter_name);
+  }
+  let get: v8::Local<v8::Value> = getter.into();
+  let set: v8::Local<v8::Value> = v8::undefined(scope).into();
+  let mut descriptor = v8::PropertyDescriptor::new_from_get_set(get, set);
+  descriptor.set_enumerable(true);
+  descriptor.set_configurable(false);
+  let _ = object.define_property(scope, key.into(), &descriptor);
+}
+
+fn readonly_get(
+  _scope: &mut v8::PinScope,
+  args: v8::FunctionCallbackArguments,
+  mut ret: v8::ReturnValue,
+) {
+  ret.set(args.data());
+}
+
 /// Canonical script URL at the top of the JavaScript stack.
 ///
 /// A host callback with an empty stack returns `None`.

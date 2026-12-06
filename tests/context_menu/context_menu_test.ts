@@ -39,7 +39,9 @@ Yuzuko.test("a context menu clicks its window", () => {
   let action = "";
   let trusted = false;
   let targetIsWindow = false;
+  let click: Event | undefined;
   const onClick = (event: Event) => {
+    click = event;
     // @ts-expect-error The host event carries action.
     let chosen: string | undefined = event.action;
     action = chosen ?? "";
@@ -58,6 +60,33 @@ Yuzuko.test("a context menu clicks its window", () => {
     assert(trusted, "menuclick is trusted");
     assert(targetIsWindow, "menuclick targets the window");
     assert(!yuzukoSaw, "menuclick stays off Yuzuko");
+    assert(click instanceof Event, "event");
+    assert(!Object.isFrozen(click), "event not frozen");
+    const menuEvent = click as Yuzuko.MenuClickEvent;
+    const actionError = thrown(() => {
+      // @ts-expect-error action is readonly.
+      menuEvent.action = "nope";
+    });
+    assert(errorName(actionError) === "TypeError", errorName(actionError));
+    assert(menuEvent.action === "ctx.save", "action unchanged");
+    const classicAction = new Function(
+      "event",
+      "event.action = 'nope'; return event.action;",
+    ) as (event: Yuzuko.MenuClickEvent) => string;
+    assert(classicAction(menuEvent) === "ctx.save", "classic action");
+    const width = window.clientWidth;
+    const widthError = thrown(() => {
+      // @ts-expect-error clientWidth is readonly.
+      window.clientWidth = width + 1;
+    });
+    assert(errorName(widthError) === "TypeError", errorName(widthError));
+    assert(window.clientWidth === width, "width unchanged");
+    assert(!Object.isFrozen(window), "window not frozen");
+    const classicWidth = new Function(
+      "window",
+      "window.clientWidth = 1; return window.clientWidth;",
+    ) as (window: Yuzuko.Window) => number;
+    assert(classicWidth(window) === width, "classic width");
 
     let error = thrown(() => {
       Yuzuko.__test.inject(window, [{ kind: "menu", action: "missing" }]);

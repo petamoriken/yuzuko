@@ -497,6 +497,7 @@ pub(super) fn info_value<'s>(
   set_bool(scope, object, "isCharDevice", info.unix.is_char_device);
   set_bool(scope, object, "isFifo", info.unix.is_fifo);
   set_bool(scope, object, "isSocket", info.unix.is_socket);
+  crate::js::freeze(scope, object);
   Ok(object.into())
 }
 
@@ -511,8 +512,10 @@ pub(super) fn entries_value<'s>(
     set_bool(scope, object, "isFile", entry.is_file);
     set_bool(scope, object, "isDirectory", entry.is_directory);
     set_bool(scope, object, "isSymlink", entry.is_symlink);
+    crate::js::freeze(scope, object);
     crate::js::define_element(scope, array.into(), index as u32, object.into());
   }
+  crate::js::freeze(scope, array.into());
   Ok(array.into())
 }
 

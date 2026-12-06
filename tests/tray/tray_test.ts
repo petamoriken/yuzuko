@@ -14,6 +14,17 @@ function notSupported(body: () => void, label: string) {
   assert(name === "NotSupportedError", `${label}: ${name}`);
 }
 
+function sameBounds(
+  left: Yuzuko.TrayBounds | null,
+  right: Yuzuko.TrayBounds | null,
+): boolean {
+  if (left === null || right === null) {
+    return left === right;
+  }
+  return left.x === right.x && left.y === right.y && left.width === right.width
+    && left.height === right.height;
+}
+
 const PNG = Uint8Array.from(
   atob(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
@@ -77,6 +88,31 @@ Yuzuko.test("tray and dock use methods and their own menuclick", () => {
         || (typeof bounds.x === "number" && typeof bounds.width === "number"),
       "bounds",
     );
+    const boundsDescriptor = Object.getOwnPropertyDescriptor(
+      Yuzuko.Tray.prototype,
+      "bounds",
+    );
+    assert(typeof boundsDescriptor?.get === "function", "bounds getter");
+    assert(boundsDescriptor?.set === undefined, "no bounds setter");
+    let boundsAssigned: unknown;
+    try {
+      // @ts-expect-error bounds is readonly.
+      tray.bounds = null;
+    } catch (error) {
+      boundsAssigned = error;
+    }
+    assert(boundsAssigned instanceof TypeError, "bounds assign");
+    const after = tray.bounds;
+    assert(sameBounds(after, bounds), "bounds unchanged");
+    const classicBounds = new Function(
+      "tray",
+      "tray.bounds = null; return tray.bounds;",
+    ) as (tray: Yuzuko.Tray) => Yuzuko.TrayBounds | null;
+    assert(sameBounds(classicBounds(tray), bounds), "classic bounds");
+    if (bounds !== null) {
+      assert(Object.isFrozen(bounds), "bounds frozen");
+    }
+    assert(!Object.isFrozen(tray), "tray not frozen");
     tray.setMenu(
       new Yuzuko.Menu([{ label: "Open", action: "tray.open" }]),
     );

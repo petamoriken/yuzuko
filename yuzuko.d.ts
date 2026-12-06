@@ -2935,7 +2935,9 @@ declare namespace Yuzuko {
    * {@link Window}.
    *
    * There is no `MenuClickEvent` constructor. The event is an {@link Event}
-   * with an own `action` property.
+   * with an own `action` getter and no setter. The event is not frozen. In
+   * strict mode, assigning `action` throws {@link TypeError} and leaves the
+   * value unchanged. A classic script continues with the value unchanged.
    */
   interface MenuClickEvent extends Event {
     /** The `action` of the selected item. */
@@ -2944,12 +2946,17 @@ declare namespace Yuzuko {
 
   /**
    * Rectangle of a tray icon, in CSS pixels.
+   *
+   * The object is frozen. Assigning a field leaves the value unchanged. In
+   * strict mode that assignment throws {@link TypeError}. A classic script
+   * continues with the field unchanged. `null` from {@link Tray.bounds} is
+   * not an object.
    */
   interface TrayBounds {
-    x: number;
-    y: number;
-    width: number;
-    height: number;
+    readonly x: number;
+    readonly y: number;
+    readonly width: number;
+    readonly height: number;
   }
 
   /**
@@ -3068,7 +3075,10 @@ declare namespace Yuzuko {
    * `reopen` dispatched on {@link Dock}.
    *
    * There is no constructor. The event is an {@link Event} with an own
-   * `hasVisibleWindows` property. It is delivered only on macOS.
+   * `hasVisibleWindows` getter and no setter. It is delivered only on macOS.
+   * The event is not frozen. In strict mode, assigning `hasVisibleWindows`
+   * throws {@link TypeError} and leaves the value unchanged. A classic
+   * script continues with the value unchanged.
    */
   interface DockReopenEvent extends Event {
     /** Whether the app had a visible window when the Dock icon was clicked. */
@@ -3269,26 +3279,32 @@ declare namespace Yuzuko {
    *
    * `rss` is the process resident set. `heapTotal`, `heapUsed`, and
    * `external` are the V8 heap of the isolate running the call. A dedicated
-   * worker reports that worker's heap and the same process `rss`.
+   * worker reports that worker's heap and the same process `rss`. The object
+   * is frozen. Assigning a field leaves the value unchanged. In strict mode
+   * that assignment throws {@link TypeError}. A classic script continues
+   * with the field unchanged.
    */
   interface MemoryUsage {
     /** Resident set size, in bytes. `0` when the operating system cannot report it. */
-    rss: number;
+    readonly rss: number;
     /** V8 total heap size, in bytes. */
-    heapTotal: number;
+    readonly heapTotal: number;
     /** V8 used heap size, in bytes. */
-    heapUsed: number;
+    readonly heapUsed: number;
     /** V8 external memory, in bytes. */
-    external: number;
+    readonly external: number;
   }
 
   /**
    * Current resident set and V8 heap sizes, in bytes.
    *
-   * Each call returns a new object. The own enumerable names are `rss`,
-   * `heapTotal`, `heapUsed`, and `external`, in that order. Each value is a
-   * finite number and is at least 0. `memoryUsage` has length 0. A dedicated
-   * worker reports that worker's heap. The call does not require a permission.
+   * Each call returns a new frozen object. The own enumerable names are
+   * `rss`, `heapTotal`, `heapUsed`, and `external`, in that order. Each
+   * value is a finite number and is at least 0. Assigning a field leaves
+   * the value unchanged. In strict mode that assignment throws
+   * {@link TypeError}. A classic script continues with the field unchanged.
+   * `memoryUsage` has length 0. A dedicated worker reports that worker's
+   * heap. The call does not require a permission.
    */
   function memoryUsage(): MemoryUsage;
 
@@ -3602,12 +3618,14 @@ declare namespace Yuzuko {
   /**
    * The result of {@link Permissions.query} or {@link Permissions.request}.
    *
-   * This is a plain object. `state` is `"granted"`, `"denied"`, or
-   * `"prompt"`.
+   * This is a frozen plain object. `state` is `"granted"`, `"denied"`, or
+   * `"prompt"`. Assigning `state` leaves the value unchanged. In strict mode
+   * that assignment throws {@link TypeError}. A classic script continues
+   * with the field unchanged.
    */
   interface PermissionStatus {
     /** Whether the descriptor is granted, denied, or still promptable. */
-    state: PermissionState;
+    readonly state: PermissionState;
   }
 
   /**
@@ -3746,16 +3764,20 @@ declare namespace Yuzuko {
    * One received datagram.
    *
    * `hostname` and `port` are the source. `data` is a copy of the payload.
+   * The object is frozen, so those fields cannot be replaced. `data` stays
+   * a writable view. Assigning a field leaves the value unchanged. In strict
+   * mode that assignment throws {@link TypeError}. A classic script
+   * continues with the field unchanged.
    */
   interface DatagramMessage {
     /** Payload bytes. Empty when the datagram was empty. */
-    data: Uint8Array<ArrayBuffer>;
+    readonly data: Uint8Array<ArrayBuffer>;
 
     /** Source IP address, without brackets. */
-    hostname: string;
+    readonly hostname: string;
 
     /** Source port, from 1 through 65535. */
-    port: number;
+    readonly port: number;
   }
 
   /**
@@ -4222,51 +4244,67 @@ declare namespace Yuzuko {
    */
   function connectTcp(addr: TcpAddr): Promise<TcpConn>;
 
-  /** One MX record from {@link resolveDns}. */
+  /**
+   * One MX record from {@link resolveDns}.
+   *
+   * The record and the array that contains it are frozen.
+   */
   interface DnsMxRecord {
-    preference: number;
-    exchange: string;
+    readonly preference: number;
+    readonly exchange: string;
   }
 
-  /** One SRV record from {@link resolveDns}. */
+  /**
+   * One SRV record from {@link resolveDns}.
+   *
+   * The record and the array that contains it are frozen.
+   */
   interface DnsSrvRecord {
-    priority: number;
-    weight: number;
-    port: number;
-    target: string;
+    readonly priority: number;
+    readonly weight: number;
+    readonly port: number;
+    readonly target: string;
   }
 
-  /** One SOA record from {@link resolveDns}. */
+  /**
+   * One SOA record from {@link resolveDns}.
+   *
+   * The record and the array that contains it are frozen.
+   */
   interface DnsSoaRecord {
-    mname: string;
-    rname: string;
-    serial: number;
-    refresh: number;
-    retry: number;
-    expire: number;
-    minimum: number;
+    readonly mname: string;
+    readonly rname: string;
+    readonly serial: number;
+    readonly refresh: number;
+    readonly retry: number;
+    readonly expire: number;
+    readonly minimum: number;
   }
 
   /**
    * One CAA record from {@link resolveDns}.
    *
    * `critical` is the RFC 8659 Issuer Critical flag, the `0x80` bit of the
-   * flags octet.
+   * flags octet. The record and the array that contains it are frozen.
    */
   interface DnsCaaRecord {
-    critical: boolean;
-    tag: string;
-    value: string;
+    readonly critical: boolean;
+    readonly tag: string;
+    readonly value: string;
   }
 
-  /** One NAPTR record from {@link resolveDns}. */
+  /**
+   * One NAPTR record from {@link resolveDns}.
+   *
+   * The record and the array that contains it are frozen.
+   */
   interface DnsNaptrRecord {
-    order: number;
-    preference: number;
-    flags: string;
-    services: string;
-    regexp: string;
-    replacement: string;
+    readonly order: number;
+    readonly preference: number;
+    readonly flags: string;
+    readonly services: string;
+    readonly regexp: string;
+    readonly replacement: string;
   }
 
   /**
@@ -4888,12 +4926,16 @@ declare namespace Yuzuko {
    * `code` is `null` when a signal terminated the process. `signal` is
    * `null` when the process exited, and it is always `null` on Windows.
    * A stream that was `"null"` or `"inherit"` is an empty `Uint8Array`.
+   * The object is frozen. `stdout` and `stderr` stay writable views.
+   * Assigning a field leaves the value unchanged. In strict mode that
+   * assignment throws {@link TypeError}. A classic script continues with
+   * the field unchanged.
    */
   interface ChildOutput {
-    code: number | null;
-    signal: number | null;
-    stdout: Uint8Array<ArrayBuffer>;
-    stderr: Uint8Array<ArrayBuffer>;
+    readonly code: number | null;
+    readonly signal: number | null;
+    readonly stdout: Uint8Array<ArrayBuffer>;
+    readonly stderr: Uint8Array<ArrayBuffer>;
   }
 
   /**
@@ -4901,10 +4943,13 @@ declare namespace Yuzuko {
    *
    * `code` is `null` when a signal terminated the process. `signal` is
    * `null` when the process exited, and it is always `null` on Windows.
+   * The object is frozen. Assigning a field leaves the value unchanged.
+   * In strict mode that assignment throws {@link TypeError}. A classic
+   * script continues with the field unchanged.
    */
   interface ChildStatus {
-    code: number | null;
-    signal: number | null;
+    readonly code: number | null;
+    readonly signal: number | null;
   }
 
   /**
@@ -6051,10 +6096,13 @@ declare namespace Yuzuko {
   /**
    * One record from {@link FsWatcher.next}.
    *
-   * `flag` is present only for a rescan.
+   * `flag` is present only for a rescan. The event and `paths` are frozen.
+   * The iterator result `{ value, done }` is not. Assigning a field leaves
+   * the value unchanged. In strict mode that assignment throws
+   * {@link TypeError}. A classic script continues with the field unchanged.
    */
   interface FsEvent {
-    kind:
+    readonly kind:
       | "access"
       | "create"
       | "modify"
@@ -6063,8 +6111,8 @@ declare namespace Yuzuko {
       | "any"
       | "other";
     /** Absolute paths. A directory watch on macOS names the directory. */
-    paths: string[];
-    flag?: "rescan";
+    readonly paths: readonly string[];
+    readonly flag?: "rescan";
   }
 
   /**
@@ -6148,9 +6196,12 @@ declare namespace Yuzuko {
    * constructor takes a message and the optional options object `Error`
    * uses for `cause`. An omitted or `undefined` message is `""`. An
    * operating-system failure may set `code` to the errno name Deno uses,
-   * such as `ENOENT`. `new` does not set `code`. The thrown object is an
-   * instance of the constructor installed at startup. Replacing a property
-   * later does not change it.
+   * such as `ENOENT`. `new` does not set `code`. `code` is a getter with no
+   * setter. In strict mode, assigning it throws {@link TypeError} and leaves
+   * the value unchanged. A classic script continues with the value unchanged.
+   * The error object is not frozen. The thrown object is an instance of the
+   * constructor installed at startup. Replacing a property later does not
+   * change it.
    */
   namespace errors {
     /** The path was not found. The message is operating-system text. */
@@ -6330,55 +6381,66 @@ declare namespace Yuzuko {
     }
   }
 
-  /** Result of {@link stat} and {@link FsFile.stat}. */
+  /**
+   * Result of {@link stat} and {@link FsFile.stat}.
+   *
+   * The object is frozen. A {@link Date} stored here can still be changed
+   * with {@link Date} methods. Assigning a field leaves the value unchanged.
+   * In strict mode that assignment throws {@link TypeError}. A classic
+   * script continues with the field unchanged.
+   */
   interface FileInfo {
-    isFile: boolean;
-    isDirectory: boolean;
-    isSymlink: boolean;
+    readonly isFile: boolean;
+    readonly isDirectory: boolean;
+    readonly isSymlink: boolean;
     /** Length in bytes. */
-    size: number;
+    readonly size: number;
     /** Modification time, or `null` when it is missing or before the Unix epoch. */
-    mtime: Date | null;
+    readonly mtime: Date | null;
     /** Access time, or `null` when it is missing or before the Unix epoch. */
-    atime: Date | null;
+    readonly atime: Date | null;
     /** Creation time, or `null` when it is missing or before the Unix epoch. */
-    birthtime: Date | null;
+    readonly birthtime: Date | null;
     /**
      * Unix mode bits.
      *
      * On Windows this is `0`.
      */
-    mode: number;
+    readonly mode: number;
     /** On Windows this is `0`. */
-    dev: number;
+    readonly dev: number;
     /** On Windows this is `0`. */
-    ino: number;
+    readonly ino: number;
     /** On Windows this is `0`. */
-    nlink: number;
+    readonly nlink: number;
     /** On Windows this is `0`. */
-    uid: number;
+    readonly uid: number;
     /** On Windows this is `0`. */
-    gid: number;
+    readonly gid: number;
     /** On Windows this is `0`. */
-    blksize: number;
+    readonly blksize: number;
     /** On Windows this is `0`. */
-    blocks: number;
+    readonly blocks: number;
     /** On Windows this is `false`. */
-    isBlockDevice: boolean;
+    readonly isBlockDevice: boolean;
     /** On Windows this is `false`. */
-    isCharDevice: boolean;
+    readonly isCharDevice: boolean;
     /** On Windows this is `false`. */
-    isFifo: boolean;
+    readonly isFifo: boolean;
     /** On Windows this is `false`. */
-    isSocket: boolean;
+    readonly isSocket: boolean;
   }
 
-  /** One {@link readDir} result. */
+  /**
+   * One {@link readDir} result.
+   *
+   * The entry and the array that contains it are frozen.
+   */
   interface DirEntry {
-    name: string;
-    isFile: boolean;
-    isDirectory: boolean;
-    isSymlink: boolean;
+    readonly name: string;
+    readonly isFile: boolean;
+    readonly isDirectory: boolean;
+    readonly isSymlink: boolean;
   }
 
   /**

@@ -632,6 +632,12 @@ Yuzuko.test("audioOutputDevices lists sink names", async () => {
   assert(Yuzuko.audioOutputDevices.length === 0, "length");
   const names = Yuzuko.audioOutputDevices();
   assert(Array.isArray(names), "array");
+  assert(Object.isFrozen(names), "frozen");
+  const listed = names.length;
+  assertTypeError(() => {
+    names.push("extra");
+  }, "push");
+  assert(names.length === listed, "length");
   const seen = new Set<string>();
   for (const name of names) {
     assert(typeof name === "string" && name.length > 0, `name ${name}`);
