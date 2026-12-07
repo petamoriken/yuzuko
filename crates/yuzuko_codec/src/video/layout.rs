@@ -489,6 +489,49 @@ fn cicp_matrix(value: u8) -> Option<&'static str> {
   }
 }
 
+pub(crate) fn frame_from_vp9(
+  picture: crate::video::vp9::Vp9Picture,
+) -> FrameData {
+  let format = match (
+    picture.bit_depth,
+    picture.subsampling_x,
+    picture.subsampling_y,
+  ) {
+    (8, 1, 1) => PixelFormat::I420,
+    (10, 1, 1) => PixelFormat::I420P10,
+    (12, 1, 1) => PixelFormat::I420P12,
+    (8, 1, 0) => PixelFormat::I422,
+    (10, 1, 0) => PixelFormat::I422P10,
+    (12, 1, 0) => PixelFormat::I422P12,
+    (8, 0, 0) => PixelFormat::I444,
+    (10, 0, 0) => PixelFormat::I444P10,
+    (12, 0, 0) => PixelFormat::I444P12,
+    // `Vp9Session` rejects every other combination before this runs.
+    _ => PixelFormat::I420,
+  };
+  FrameData {
+    format,
+    coded_width: picture.width,
+    coded_height: picture.height,
+    visible_x: 0.0,
+    visible_y: 0.0,
+    visible_width: f64::from(picture.width),
+    visible_height: f64::from(picture.height),
+    display_width: picture.width,
+    display_height: picture.height,
+    rotation: 0,
+    flip: false,
+    color: FrameColor {
+      primaries: picture.primaries.map(str::to_string),
+      transfer: picture.transfer.map(str::to_string),
+      matrix: picture.matrix.map(str::to_string),
+      full_range: Some(picture.full_range),
+    },
+    planes: picture.planes,
+    raster: picture.raster,
+  }
+}
+
 pub(crate) fn frame_from_raster(raster: &Raster) -> FrameData {
   FrameData {
     format: PixelFormat::Rgba,

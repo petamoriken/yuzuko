@@ -8,6 +8,7 @@ publish.workspace = true
 [dependencies]
 symphonia = { workspace = true, features = ["aac"] }
 ruopus.workspace = true
+rusty_vp9.workspace = true
 lewton = "0.10"
 v8.workspace = true
 yuzuko_core.workspace = true

@@ -16560,10 +16560,11 @@ interface EncodedVideoChunkInit {
  * The **`VideoDecoder`** interface of the WebCodecs API decodes chunks of video.
  * Available only in secure contexts.
  *
- * Decodes H.264 (`avc1`, `avc3`) on the platform hardware decoder and AV1
+ * Decodes H.264 (`avc1`, `avc3`) on the platform hardware decoder, AV1
  * (`av01`, profiles 0–2 at 8, 10, and 12 bits) with that hardware decoder or
- * rav1d. There is no software H.264 decoder. `vp8`, `vp09`, and `VideoEncoder`
- * are absent.
+ * rav1d, and VP9 (`vp09`, profiles 0–3 at 8, 10, and 12 bits when the chroma
+ * subsampling matches the profile) with rusty_vp9. There is no software H.264
+ * decoder and no hardware VP9 decoder. `vp8` and `VideoEncoder` are absent.
  *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoDecoder)
  */
@@ -16594,7 +16595,9 @@ interface VideoDecoder extends EventTarget {
    * message to configure the video decoder for decoding chunks.
    *
    * An omitted H.264 `description` is Annex B and an omitted AV1 `description` is
-   * a raw OBU sequence. An unsupported codec closes the decoder and reports
+   * a raw OBU sequence. An omitted VP9 `description` is a raw frame. A present
+   * VP9 `description` is a `vpcC` and is not prepended to a chunk. An unsupported
+   * codec closes the decoder and reports
    * `NotSupportedError` to `error`. `configure` does not throw for that case.
    *
    * @throws {@link TypeError} when `config` is missing a required member,
@@ -16645,9 +16648,10 @@ declare var VideoDecoder: {
   prototype: VideoDecoder;
   new(init: VideoDecoderInit): VideoDecoder;
   /**
-   * `supported` is true for a bare or known-profile `avc1` or `avc3`, and for
-   * `av01` at profile 0–2 and 8, 10, or 12 bits. It is false for every other codec
-   * string.
+   * `supported` is true for a bare or known-profile `avc1` or `avc3`, for
+   * `av01` at profile 0–2 and 8, 10, or 12 bits, and for `vp09` at profile 0–3
+   * when the bit depth and chroma match that profile. It is false for every
+   * other codec string, including `vp9` and `vp09.99.99.08`.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoDecoder/isConfigSupported)
    */

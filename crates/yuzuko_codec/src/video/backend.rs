@@ -1,6 +1,7 @@
 //! H.264 stays on the platform hardware decoder. There is no software
 //! fallback. AV1 uses that hardware decoder when the session opens, and
-//! rav1d when it does not. `prefer-software` keeps AV1 on rav1d.
+//! rav1d when it does not. `prefer-software` keeps AV1 on rav1d. VP9 uses
+//! rusty_vp9.
 
 use yuzuko_image::Raster;
 
@@ -9,12 +10,14 @@ use crate::error::DecodeError;
 pub enum Picture {
   Raster(Raster),
   Rav1d(yuzuko_image::rav1d::Av1Picture),
+  Vp9(crate::video::vp9::Vp9Picture),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Codec {
   Avc,
   Av1,
+  Vp9,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,6 +56,7 @@ enum VideoInner {
   /// Annex B, waiting for an access unit that contains SPS and PPS.
   Deferred,
   Rav1d(yuzuko_image::rav1d::Rav1dSession),
+  Vp9(crate::video::vp9::Vp9Session),
   #[cfg(not(any(
     target_os = "macos",
     target_os = "windows",
@@ -65,6 +69,9 @@ impl VideoBackend {
   pub fn open(config: VideoConfig) -> Result<Self, DecodeError> {
     if config.codec == Codec::Av1 {
       return open_av1(config);
+    }
+    if config.codec == Codec::Vp9 {
+      return open_vp9(config);
     }
     if config.codec != Codec::Avc {
       return Err(DecodeError::Unsupported);
@@ -122,6 +129,9 @@ impl VideoBackend {
         .send(sample)
         .map(|frames| frames.into_iter().map(Picture::Rav1d).collect())
         .map_err(map_av1),
+      VideoInner::Vp9(session) => session
+        .send(sample)
+        .map(|frames| frames.into_iter().map(Picture::Vp9).collect()),
       VideoInner::Deferred => Err(DecodeError::Rejected),
       #[cfg(not(any(
         target_os = "macos",
@@ -146,6 +156,9 @@ impl VideoBackend {
         .flush()
         .map(|frames| frames.into_iter().map(Picture::Rav1d).collect())
         .map_err(map_av1),
+      VideoInner::Vp9(session) => session
+        .flush()
+        .map(|frames| frames.into_iter().map(Picture::Vp9).collect()),
       VideoInner::Deferred => Ok(Vec::new()),
       #[cfg(not(any(
         target_os = "macos",
@@ -215,6 +228,20 @@ fn hardware_av1(config: &VideoConfig) -> Option<VideoInner> {
 )))]
 fn hardware_av1(_config: &VideoConfig) -> Option<VideoInner> {
   None
+}
+
+fn open_vp9(config: VideoConfig) -> Result<VideoBackend, DecodeError> {
+  if !config.description.is_empty()
+    && !crate::video::vp9::record_supported(&config.description)
+  {
+    return Err(DecodeError::Unsupported);
+  }
+  Ok(VideoBackend {
+    inner: VideoInner::Vp9(crate::video::vp9::Vp9Session::open()),
+    annex_b: false,
+    width: config.width,
+    height: config.height,
+  })
 }
 
 fn map_av1(error: yuzuko_image::rav1d::Av1Error) -> DecodeError {
@@ -361,6 +388,7 @@ mod tests {
     match picture {
       Picture::Raster(raster) => raster,
       Picture::Rav1d(picture) => &picture.display,
+      Picture::Vp9(picture) => &picture.raster,
     }
   }
 
@@ -437,5 +465,51 @@ mod tests {
         );
       }
     }
+  }
+}
+
+#[cfg(test)]
+mod vp9_route {
+  use super::{
+    Acceleration, Codec, Picture, VideoBackend, VideoConfig, VideoInner,
+  };
+
+  #[test]
+  fn every_acceleration_uses_rusty_vp9() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+      .join("../../tests/fixtures/webcodecs/vp9.frame");
+    let bytes = std::fs::read(&path).unwrap_or_else(|error| {
+      panic!("{}: {error}", path.display());
+    });
+    for acceleration in [
+      Acceleration::NoPreference,
+      Acceleration::PreferHardware,
+      Acceleration::PreferSoftware,
+    ] {
+      let mut backend = VideoBackend::open(VideoConfig {
+        codec: Codec::Vp9,
+        description: Vec::new(),
+        width: 0,
+        height: 0,
+        acceleration,
+      })
+      .expect("configure");
+      assert!(matches!(backend.inner, VideoInner::Vp9(_)));
+      let mut frames = backend.decode(&bytes).expect("decode");
+      frames.extend(backend.flush().expect("flush"));
+      assert_eq!(frames.len(), 1);
+      let Picture::Vp9(picture) = &frames[0] else {
+        panic!("vp9 picture");
+      };
+      assert_eq!((picture.width, picture.height), (64, 64));
+    }
+    let rejected = VideoBackend::open(VideoConfig {
+      codec: Codec::Vp9,
+      description: vec![1, 2, 3, 4],
+      width: 64,
+      height: 64,
+      acceleration: Acceleration::PreferSoftware,
+    });
+    assert!(rejected.is_err());
   }
 }

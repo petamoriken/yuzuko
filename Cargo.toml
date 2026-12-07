@@ -62,6 +62,8 @@ symphonia = { version = "0.6", default-features = false }
 ruopus = "0.1.2"
 # Software AV1. Assembly needs nasm on x86 and stays off.
 rav1d = { version = "1.1.0", default-features = false }
+# Software VP9. Pure Rust, runtime AVX2 and NEON, no C toolchain.
+rusty_vp9 = "0.3.0"
 avif-parse = "2.1.0"
 brotli = "9.0.0"
 bytes = "1.12.1"
@@ -130,6 +132,9 @@ opt-level = 3
 
 # rav1d without assembly is too slow at opt-level 0 for a decoded frame.
 [profile.dev.package.rav1d]
+opt-level = 3
+# The 320×240 WebCodecs VP9 clip does not finish at opt-level 0.
+[profile.dev.package.rusty_vp9]
 opt-level = 3
 
 # Speed for the runtime and the libraries on its hot path. Everything else
@@ -211,4 +216,6 @@ opt-level = 3
 [profile.release.package.parley_engine]
 opt-level = 3
 [profile.release.package.rav1d]
+opt-level = 3
+[profile.release.package.rusty_vp9]
 opt-level = 3

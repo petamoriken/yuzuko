@@ -21,7 +21,7 @@ use crate::video::backend::{
   Acceleration, Codec, Picture, VideoBackend, VideoConfig,
 };
 use crate::video::layout::{
-  FrameColor, FrameData, frame_from_av1, frame_from_raster,
+  FrameColor, FrameData, frame_from_av1, frame_from_raster, frame_from_vp9,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1087,6 +1087,7 @@ impl VideoDecoder {
     let mut data = match picture {
       Picture::Raster(raster) => frame_from_raster(&raster),
       Picture::Rav1d(picture) => frame_from_av1(picture),
+      Picture::Vp9(picture) => frame_from_vp9(picture),
     };
     apply_orientation(&mut data, self.rotation.get(), self.flip.get());
     let frame = unsafe {
@@ -2073,6 +2074,9 @@ fn check_video(
     Some(Codec::Av1) => {
       crate::video::av1::description_supported(description.as_deref())
     }
+    Some(Codec::Vp9) => {
+      crate::video::vp9::description_supported(&codec, description.as_deref())
+    }
     None => false,
   };
   Ok(VideoChecked {
@@ -2166,6 +2170,8 @@ fn video_codec(codec: &str) -> Option<Codec> {
     Some(Codec::Avc)
   } else if crate::video::av1::string_supported(codec) {
     Some(Codec::Av1)
+  } else if crate::video::vp9::string_supported(codec) {
+    Some(Codec::Vp9)
   } else {
     None
   }

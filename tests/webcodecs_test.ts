@@ -539,6 +539,63 @@ Yuzuko.test("unsupported codecs do not decode", async () => {
   opus.close();
 });
 
+Yuzuko.test("vp9 software decode", async () => {
+  const data = await bytes("vp9.frame");
+  const plain = await decodeVp9(data);
+  assert(plain.length === 1, `frames ${plain.length}`);
+  const frame = plain[0]!;
+  assert(frame.format === "I420", String(frame.format));
+  assert(frame.codedWidth === 64 && frame.codedHeight === 64, "size");
+  assert(frame.colorSpace.primaries === null, "primaries");
+  assert(frame.colorSpace.transfer === null, "transfer");
+  assert(frame.colorSpace.matrix === null, "matrix");
+  assert(frame.colorSpace.fullRange === false, "range");
+  const image = await drawFrame(frame);
+  assert(image.width === 64 && image.height === 64, "draw");
+  frame.close();
+
+  const described = await decodeVp9(
+    data,
+    new Uint8Array([0, 10, 0x80, 1, 1, 1, 0, 0]),
+  );
+  assert(described.length === 1, "vpcC frames");
+  assert(described[0]!.format === "I420", "vpcC format");
+  described[0]!.close();
+});
+
+async function decodeVp9(
+  data: Uint8Array,
+  description?: Uint8Array,
+): Promise<VideoFrame[]> {
+  const frames: VideoFrame[] = [];
+  let failed = "";
+  const decoder = new VideoDecoder({
+    output: (frame) => {
+      frames.push(frame);
+    },
+    error: (error) => {
+      failed = error instanceof DOMException ? error.name : String(error);
+    },
+  });
+  decoder.configure({
+    codec: "vp09.00.10.08",
+    hardwareAcceleration: "prefer-software",
+    ...(description === undefined ? {} : { description }),
+  });
+  assert(decoder.state === "configured", failed || decoder.state);
+  decoder.decode(
+    new EncodedVideoChunk({ type: "key", timestamp: 0, data }),
+  );
+  try {
+    await decoder.flush();
+  } catch (error) {
+    failed = failed || String(error);
+  }
+  assert(failed === "", failed);
+  decoder.close();
+  return frames;
+}
+
 Yuzuko.test("a rejected avc1 config yields no VideoFrame", async () => {
   const frames: VideoFrame[] = [];
   let seen = "";
@@ -1659,6 +1716,37 @@ Yuzuko.test("isConfigSupported and encoded chunks", async () => {
   const vp8 = await VideoDecoder.isConfigSupported({ codec: "vp8" });
   assert(vp8.supported === false, "vp8");
   assert(vp8.config?.codec === "vp8", "vp8 codec");
+
+  const vp9 = await VideoDecoder.isConfigSupported({
+    codec: "vp09.00.10.08",
+  });
+  assert(vp9.supported === true, "vp09");
+  const vp9Ten = await VideoDecoder.isConfigSupported({
+    codec: "vp09.02.10.10",
+  });
+  assert(vp9Ten.supported === true, "vp09 10-bit");
+  const vp9Bare = await VideoDecoder.isConfigSupported({ codec: "vp9" });
+  assert(vp9Bare.supported === false, "vp9");
+  const vp9Future = await VideoDecoder.isConfigSupported({
+    codec: "vp09.99.99.08",
+  });
+  assert(vp9Future.supported === false, "vp09 future");
+  const vp9Chroma = await VideoDecoder.isConfigSupported({
+    codec: "vp09.00.10.08.02",
+  });
+  assert(vp9Chroma.supported === false, "vp09 profile 0 4:2:2");
+  const vp9Short = await VideoDecoder.isConfigSupported({ codec: "vp09.00" });
+  assert(vp9Short.supported === false, "vp09 short");
+  const vp9Bad = await VideoDecoder.isConfigSupported({
+    codec: "vp09.00.10.08",
+    description: new Uint8Array([1, 2, 3, 4]),
+  });
+  assert(vp9Bad.supported === false, "bad vpcC");
+  const vp9Record = await VideoDecoder.isConfigSupported({
+    codec: "vp09.00.10.08",
+    description: new Uint8Array([0, 10, 0x80, 1, 1, 1, 0, 0]),
+  });
+  assert(vp9Record.supported === true, "vpcC");
 
   const av1 = await VideoDecoder.isConfigSupported({
     codec: "av01.0.04M.08",
