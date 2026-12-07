@@ -565,59 +565,15 @@
   "webcodecs/videoFrame-orientation-drawImage.any.js": true,
   "webcodecs/videoFrame-orientation-imageBitmap.any.js": true,
   "webcodecs/videoFrame-orientation-webgl-i420.window.js": {
-    "expectedFailures": [
-      "texImage2D() of a 0 degrees rotated I420 VideoFrame",
-      "texImage2D() of a 0 degrees rotated and flipped I420 VideoFrame",
-      "texImage2D() of a 180 degrees rotated I420 VideoFrame",
-      "texImage2D() of a 180 degrees rotated and flipped I420 VideoFrame",
-      "texImage2D() of a 270 degrees rotated I420 VideoFrame",
-      "texImage2D() of a 270 degrees rotated and flipped I420 VideoFrame",
-      "texImage2D() of a 90 degrees rotated I420 VideoFrame",
-      "texImage2D() of a 90 degrees rotated and flipped I420 VideoFrame"
-    ]
+    "ignore": "WebGL is not available."
   },
   "webcodecs/videoFrame-orientation-webgl.window.js": {
-    "expectedFailures": [
-      "texImage2D() of a 0 degrees rotated VideoFrame",
-      "texImage2D() of a 0 degrees rotated and flipped VideoFrame",
-      "texImage2D() of a 180 degrees rotated VideoFrame",
-      "texImage2D() of a 180 degrees rotated and flipped VideoFrame",
-      "texImage2D() of a 270 degrees rotated VideoFrame",
-      "texImage2D() of a 270 degrees rotated and flipped VideoFrame",
-      "texImage2D() of a 90 degrees rotated VideoFrame",
-      "texImage2D() of a 90 degrees rotated and flipped VideoFrame"
-    ]
+    "ignore": "WebGL is not available."
   },
   "webcodecs/videoFrame-orientation.any.js": true,
   "webcodecs/videoFrame-rgbx-imageBitmap.any.js": true,
   "webcodecs/videoFrame-rgbx-webgl.window.js": {
-    "expectedFailures": [
-      "texImage2D() (premultiplyAlpha=false) of a BGRX VideoFrame with padding byte 0 is opaque with correct RGB",
-      "texImage2D() (premultiplyAlpha=false) of a BGRX VideoFrame with padding byte 127 is opaque with correct RGB",
-      "texImage2D() (premultiplyAlpha=false) of a BGRX VideoFrame with padding byte 255 is opaque with correct RGB",
-      "texImage2D() (premultiplyAlpha=false) of a RGBX VideoFrame with padding byte 0 is opaque with correct RGB",
-      "texImage2D() (premultiplyAlpha=false) of a RGBX VideoFrame with padding byte 127 is opaque with correct RGB",
-      "texImage2D() (premultiplyAlpha=false) of a RGBX VideoFrame with padding byte 255 is opaque with correct RGB",
-      "texImage2D() (premultiplyAlpha=true) of a BGRX VideoFrame with padding byte 0 is opaque with correct RGB",
-      "texImage2D() (premultiplyAlpha=true) of a BGRX VideoFrame with padding byte 127 is opaque with correct RGB",
-      "texImage2D() (premultiplyAlpha=true) of a BGRX VideoFrame with padding byte 255 is opaque with correct RGB",
-      "texImage2D() (premultiplyAlpha=true) of a RGBX VideoFrame with padding byte 0 is opaque with correct RGB",
-      "texImage2D() (premultiplyAlpha=true) of a RGBX VideoFrame with padding byte 127 is opaque with correct RGB",
-      "texImage2D() (premultiplyAlpha=true) of a RGBX VideoFrame with padding byte 255 is opaque with correct RGB",
-      "texImage2D() as RGB (premultiplyAlpha=false) of a BGRX VideoFrame with padding byte 0 is opaque with correct RGB",
-      "texImage2D() as RGB (premultiplyAlpha=false) of a BGRX VideoFrame with padding byte 127 is opaque with correct RGB",
-      "texImage2D() as RGB (premultiplyAlpha=false) of a BGRX VideoFrame with padding byte 255 is opaque with correct RGB",
-      "texImage2D() as RGB (premultiplyAlpha=false) of a RGBX VideoFrame with padding byte 0 is opaque with correct RGB",
-      "texImage2D() as RGB (premultiplyAlpha=false) of a RGBX VideoFrame with padding byte 127 is opaque with correct RGB",
-      "texImage2D() as RGB (premultiplyAlpha=false) of a RGBX VideoFrame with padding byte 255 is opaque with correct RGB",
-      "texImage2D() as RGB (premultiplyAlpha=true) of a BGRX VideoFrame with padding byte 0 is opaque with correct RGB",
-      "texImage2D() as RGB (premultiplyAlpha=true) of a BGRX VideoFrame with padding byte 127 is opaque with correct RGB",
-      "texImage2D() as RGB (premultiplyAlpha=true) of a BGRX VideoFrame with padding byte 255 is opaque with correct RGB",
-      "texImage2D() as RGB (premultiplyAlpha=true) of a RGBX VideoFrame with padding byte 0 is opaque with correct RGB",
-      "texImage2D() as RGB (premultiplyAlpha=true) of a RGBX VideoFrame with padding byte 127 is opaque with correct RGB",
-      "texImage2D() as RGB (premultiplyAlpha=true) of a RGBX VideoFrame with padding byte 255 is opaque with correct RGB",
-      "texImage2D() of a cloned RGBX VideoFrame is opaque"
-    ]
+    "ignore": "WebGL is not available."
   },
   "webcodecs/videoFrame-rotation.any.js": true,
   "webcodecs/videoFrame-serialization.crossAgentCluster.helper.html": {
@@ -630,14 +586,7 @@
     "ignore": "The file needs a document."
   },
   "webcodecs/videoFrame-texImage.any.js": {
-    "expectedFailures": [
-      "texImage2D with 480x360 srgb VideoFrame.",
-      "texImage2D with 48x36 srgb VideoFrame.",
-      "texImage2D with a closed VideoFrame.",
-      "texSubImage2D with 480x360 srgb VideoFrame.",
-      "texSubImage2D with 48x36 srgb VideoFrame.",
-      "texSubImage2D with a closed VideoFrame."
-    ]
+    "ignore": "WebGL is not available."
   },
   "webcodecs/vp9-codec-string-profile-constraints.https.any.js": {
     "expectedFailures": [
