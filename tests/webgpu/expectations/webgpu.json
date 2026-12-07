@@ -169,6 +169,7 @@
   "webgpu:api,operation,command_buffer,copyBufferToBuffer:single:newSig=false": true,
   "webgpu:api,operation,command_buffer,copyBufferToBuffer:single:newSig=true": true,
   "webgpu:api,operation,command_buffer,copyBufferToBuffer:state_transitions:": true,
+  "webgpu:api,operation,compute,basic:memcpy:": true,
   "webgpu:api,operation,device,all_limits_and_features:everything:": true,
   "webgpu:api,operation,device,lost:lost_on_destroy:": true,
   "webgpu:api,operation,device,lost:not_lost_on_gc:": true,
@@ -224,6 +225,8 @@
   "webgpu:api,operation,queue,writeBuffer:array_types:arrayType=\"Uint8Array\";useArrayBuffer=false": true,
   "webgpu:api,operation,queue,writeBuffer:array_types:arrayType=\"Uint8Array\";useArrayBuffer=true": true,
   "webgpu:api,operation,queue,writeBuffer:multiple_writes_at_different_offsets_and_sizes:": true,
+  "webgpu:api,operation,rendering,basic:clear:": true,
+  "webgpu:api,operation,rendering,basic:fullscreen_quad:": true,
   "webgpu:api,operation,sampling,anisotropy:anisotropic_filter_checkerboard:": {
     "ignore": {
       "reason": "Anisotropic filtering warns on Linux.",
@@ -17998,5 +18001,168 @@
   "webgpu:idl,javascript:setlike,set:type=\"wgslLanguageFeatures\"": true,
   "webgpu:idl,javascript:setlike,spread:type=\"adapterFeatures\"": true,
   "webgpu:idl,javascript:setlike,spread:type=\"deviceFeatures\"": true,
-  "webgpu:idl,javascript:setlike,spread:type=\"wgslLanguageFeatures\"": true
+  "webgpu:idl,javascript:setlike,spread:type=\"wgslLanguageFeatures\"": true,
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:drawTo2DCanvas:format=\"bgra8unorm\";alphaMode=\"opaque\";colorSpace=\"display-p3\";webgpuCanvasType=\"offscreen\";canvas2DType=\"offscreen\"": true,
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:drawTo2DCanvas:format=\"bgra8unorm\";alphaMode=\"opaque\";colorSpace=\"display-p3\";webgpuCanvasType=\"offscreen\";canvas2DType=\"onscreen\"": {
+    "ignore": "Cannot create HTMLCanvasElement"
+  },
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:drawTo2DCanvas:format=\"bgra8unorm\";alphaMode=\"opaque\";colorSpace=\"display-p3\";webgpuCanvasType=\"onscreen\";canvas2DType=\"offscreen\"": {
+    "ignore": "Cannot create HTMLCanvasElement"
+  },
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:drawTo2DCanvas:format=\"bgra8unorm\";alphaMode=\"opaque\";colorSpace=\"display-p3\";webgpuCanvasType=\"onscreen\";canvas2DType=\"onscreen\"": {
+    "ignore": "Cannot create HTMLCanvasElement"
+  },
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:drawTo2DCanvas:format=\"bgra8unorm\";alphaMode=\"opaque\";colorSpace=\"srgb\";webgpuCanvasType=\"offscreen\";canvas2DType=\"offscreen\"": true,
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:drawTo2DCanvas:format=\"bgra8unorm\";alphaMode=\"opaque\";colorSpace=\"srgb\";webgpuCanvasType=\"offscreen\";canvas2DType=\"onscreen\"": {
+    "ignore": "Cannot create HTMLCanvasElement"
+  },
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:drawTo2DCanvas:format=\"bgra8unorm\";alphaMode=\"opaque\";colorSpace=\"srgb\";webgpuCanvasType=\"onscreen\";canvas2DType=\"offscreen\"": {
+    "ignore": "Cannot create HTMLCanvasElement"
+  },
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:drawTo2DCanvas:format=\"bgra8unorm\";alphaMode=\"opaque\";colorSpace=\"srgb\";webgpuCanvasType=\"onscreen\";canvas2DType=\"onscreen\"": {
+    "ignore": "Cannot create HTMLCanvasElement"
+  },
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:drawTo2DCanvas:format=\"bgra8unorm\";alphaMode=\"premultiplied\";colorSpace=\"display-p3\";webgpuCanvasType=\"offscreen\";canvas2DType=\"offscreen\"": true,
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:drawTo2DCanvas:format=\"bgra8unorm\";alphaMode=\"premultiplied\";colorSpace=\"display-p3\";webgpuCanvasType=\"offscreen\";canvas2DType=\"onscreen\"": {
+    "ignore": "Cannot create HTMLCanvasElement"
+  },
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:drawTo2DCanvas:format=\"bgra8unorm\";alphaMode=\"premultiplied\";colorSpace=\"display-p3\";webgpuCanvasType=\"onscreen\";canvas2DType=\"offscreen\"": {
+    "ignore": "Cannot create HTMLCanvasElement"
+  },
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:drawTo2DCanvas:format=\"bgra8unorm\";alphaMode=\"premultiplied\";colorSpace=\"display-p3\";webgpuCanvasType=\"onscreen\";canvas2DType=\"onscreen\"": {
+    "ignore": "Cannot create HTMLCanvasElement"
+  },
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:drawTo2DCanvas:format=\"bgra8unorm\";alphaMode=\"premultiplied\";colorSpace=\"srgb\";webgpuCanvasType=\"offscreen\";canvas2DType=\"offscreen\"": true,
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:drawTo2DCanvas:format=\"bgra8unorm\";alphaMode=\"premultiplied\";colorSpace=\"srgb\";webgpuCanvasType=\"offscreen\";canvas2DType=\"onscreen\"": {
+    "ignore": "Cannot create HTMLCanvasElement"
+  },
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:drawTo2DCanvas:format=\"bgra8unorm\";alphaMode=\"premultiplied\";colorSpace=\"srgb\";webgpuCanvasType=\"onscreen\";canvas2DType=\"offscreen\"": {
+    "ignore": "Cannot create HTMLCanvasElement"
+  },
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:drawTo2DCanvas:format=\"bgra8unorm\";alphaMode=\"premultiplied\";colorSpace=\"srgb\";webgpuCanvasType=\"onscreen\";canvas2DType=\"onscreen\"": {
+    "ignore": "Cannot create HTMLCanvasElement"
+  },
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:drawTo2DCanvas:format=\"rgba16float\";alphaMode=\"opaque\";colorSpace=\"display-p3\";webgpuCanvasType=\"offscreen\";canvas2DType=\"offscreen\"": true,
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:drawTo2DCanvas:format=\"rgba16float\";alphaMode=\"opaque\";colorSpace=\"display-p3\";webgpuCanvasType=\"offscreen\";canvas2DType=\"onscreen\"": {
+    "ignore": "Cannot create HTMLCanvasElement"
+  },
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:drawTo2DCanvas:format=\"rgba16float\";alphaMode=\"opaque\";colorSpace=\"display-p3\";webgpuCanvasType=\"onscreen\";canvas2DType=\"offscreen\"": {
+    "ignore": "Cannot create HTMLCanvasElement"
+  },
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:drawTo2DCanvas:format=\"rgba16float\";alphaMode=\"opaque\";colorSpace=\"display-p3\";webgpuCanvasType=\"onscreen\";canvas2DType=\"onscreen\"": {
+    "ignore": "Cannot create HTMLCanvasElement"
+  },
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:drawTo2DCanvas:format=\"rgba16float\";alphaMode=\"opaque\";colorSpace=\"srgb\";webgpuCanvasType=\"offscreen\";canvas2DType=\"offscreen\"": true,
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:drawTo2DCanvas:format=\"rgba16float\";alphaMode=\"opaque\";colorSpace=\"srgb\";webgpuCanvasType=\"offscreen\";canvas2DType=\"onscreen\"": {
+    "ignore": "Cannot create HTMLCanvasElement"
+  },
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:drawTo2DCanvas:format=\"rgba16float\";alphaMode=\"opaque\";colorSpace=\"srgb\";webgpuCanvasType=\"onscreen\";canvas2DType=\"offscreen\"": {
+    "ignore": "Cannot create HTMLCanvasElement"
+  },
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:drawTo2DCanvas:format=\"rgba16float\";alphaMode=\"opaque\";colorSpace=\"srgb\";webgpuCanvasType=\"onscreen\";canvas2DType=\"onscreen\"": {
+    "ignore": "Cannot create HTMLCanvasElement"
+  },
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:drawTo2DCanvas:format=\"rgba16float\";alphaMode=\"premultiplied\";colorSpace=\"display-p3\";webgpuCanvasType=\"offscreen\";canvas2DType=\"offscreen\"": true,
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:drawTo2DCanvas:format=\"rgba16float\";alphaMode=\"premultiplied\";colorSpace=\"display-p3\";webgpuCanvasType=\"offscreen\";canvas2DType=\"onscreen\"": {
+    "ignore": "Cannot create HTMLCanvasElement"
+  },
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:drawTo2DCanvas:format=\"rgba16float\";alphaMode=\"premultiplied\";colorSpace=\"display-p3\";webgpuCanvasType=\"onscreen\";canvas2DType=\"offscreen\"": {
+    "ignore": "Cannot create HTMLCanvasElement"
+  },
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:drawTo2DCanvas:format=\"rgba16float\";alphaMode=\"premultiplied\";colorSpace=\"display-p3\";webgpuCanvasType=\"onscreen\";canvas2DType=\"onscreen\"": {
+    "ignore": "Cannot create HTMLCanvasElement"
+  },
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:drawTo2DCanvas:format=\"rgba16float\";alphaMode=\"premultiplied\";colorSpace=\"srgb\";webgpuCanvasType=\"offscreen\";canvas2DType=\"offscreen\"": true,
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:drawTo2DCanvas:format=\"rgba16float\";alphaMode=\"premultiplied\";colorSpace=\"srgb\";webgpuCanvasType=\"offscreen\";canvas2DType=\"onscreen\"": {
+    "ignore": "Cannot create HTMLCanvasElement"
+  },
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:drawTo2DCanvas:format=\"rgba16float\";alphaMode=\"premultiplied\";colorSpace=\"srgb\";webgpuCanvasType=\"onscreen\";canvas2DType=\"offscreen\"": {
+    "ignore": "Cannot create HTMLCanvasElement"
+  },
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:drawTo2DCanvas:format=\"rgba16float\";alphaMode=\"premultiplied\";colorSpace=\"srgb\";webgpuCanvasType=\"onscreen\";canvas2DType=\"onscreen\"": {
+    "ignore": "Cannot create HTMLCanvasElement"
+  },
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:drawTo2DCanvas:format=\"rgba8unorm\";alphaMode=\"opaque\";colorSpace=\"display-p3\";webgpuCanvasType=\"offscreen\";canvas2DType=\"offscreen\"": true,
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:drawTo2DCanvas:format=\"rgba8unorm\";alphaMode=\"opaque\";colorSpace=\"display-p3\";webgpuCanvasType=\"offscreen\";canvas2DType=\"onscreen\"": {
+    "ignore": "Cannot create HTMLCanvasElement"
+  },
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:drawTo2DCanvas:format=\"rgba8unorm\";alphaMode=\"opaque\";colorSpace=\"display-p3\";webgpuCanvasType=\"onscreen\";canvas2DType=\"offscreen\"": {
+    "ignore": "Cannot create HTMLCanvasElement"
+  },
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:drawTo2DCanvas:format=\"rgba8unorm\";alphaMode=\"opaque\";colorSpace=\"display-p3\";webgpuCanvasType=\"onscreen\";canvas2DType=\"onscreen\"": {
+    "ignore": "Cannot create HTMLCanvasElement"
+  },
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:drawTo2DCanvas:format=\"rgba8unorm\";alphaMode=\"opaque\";colorSpace=\"srgb\";webgpuCanvasType=\"offscreen\";canvas2DType=\"offscreen\"": true,
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:drawTo2DCanvas:format=\"rgba8unorm\";alphaMode=\"opaque\";colorSpace=\"srgb\";webgpuCanvasType=\"offscreen\";canvas2DType=\"onscreen\"": {
+    "ignore": "Cannot create HTMLCanvasElement"
+  },
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:drawTo2DCanvas:format=\"rgba8unorm\";alphaMode=\"opaque\";colorSpace=\"srgb\";webgpuCanvasType=\"onscreen\";canvas2DType=\"offscreen\"": {
+    "ignore": "Cannot create HTMLCanvasElement"
+  },
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:drawTo2DCanvas:format=\"rgba8unorm\";alphaMode=\"opaque\";colorSpace=\"srgb\";webgpuCanvasType=\"onscreen\";canvas2DType=\"onscreen\"": {
+    "ignore": "Cannot create HTMLCanvasElement"
+  },
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:drawTo2DCanvas:format=\"rgba8unorm\";alphaMode=\"premultiplied\";colorSpace=\"display-p3\";webgpuCanvasType=\"offscreen\";canvas2DType=\"offscreen\"": true,
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:drawTo2DCanvas:format=\"rgba8unorm\";alphaMode=\"premultiplied\";colorSpace=\"display-p3\";webgpuCanvasType=\"offscreen\";canvas2DType=\"onscreen\"": {
+    "ignore": "Cannot create HTMLCanvasElement"
+  },
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:drawTo2DCanvas:format=\"rgba8unorm\";alphaMode=\"premultiplied\";colorSpace=\"display-p3\";webgpuCanvasType=\"onscreen\";canvas2DType=\"offscreen\"": {
+    "ignore": "Cannot create HTMLCanvasElement"
+  },
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:drawTo2DCanvas:format=\"rgba8unorm\";alphaMode=\"premultiplied\";colorSpace=\"display-p3\";webgpuCanvasType=\"onscreen\";canvas2DType=\"onscreen\"": {
+    "ignore": "Cannot create HTMLCanvasElement"
+  },
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:drawTo2DCanvas:format=\"rgba8unorm\";alphaMode=\"premultiplied\";colorSpace=\"srgb\";webgpuCanvasType=\"offscreen\";canvas2DType=\"offscreen\"": true,
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:drawTo2DCanvas:format=\"rgba8unorm\";alphaMode=\"premultiplied\";colorSpace=\"srgb\";webgpuCanvasType=\"offscreen\";canvas2DType=\"onscreen\"": {
+    "ignore": "Cannot create HTMLCanvasElement"
+  },
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:drawTo2DCanvas:format=\"rgba8unorm\";alphaMode=\"premultiplied\";colorSpace=\"srgb\";webgpuCanvasType=\"onscreen\";canvas2DType=\"offscreen\"": {
+    "ignore": "Cannot create HTMLCanvasElement"
+  },
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:drawTo2DCanvas:format=\"rgba8unorm\";alphaMode=\"premultiplied\";colorSpace=\"srgb\";webgpuCanvasType=\"onscreen\";canvas2DType=\"onscreen\"": {
+    "ignore": "Cannot create HTMLCanvasElement"
+  },
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:offscreenCanvas,snapshot:format=\"bgra8unorm\";alphaMode=\"opaque\";colorSpace=\"display-p3\";snapshotType=\"convertToBlob\"": true,
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:offscreenCanvas,snapshot:format=\"bgra8unorm\";alphaMode=\"opaque\";colorSpace=\"display-p3\";snapshotType=\"imageBitmap\"": true,
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:offscreenCanvas,snapshot:format=\"bgra8unorm\";alphaMode=\"opaque\";colorSpace=\"display-p3\";snapshotType=\"transferToImageBitmap\"": true,
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:offscreenCanvas,snapshot:format=\"bgra8unorm\";alphaMode=\"opaque\";colorSpace=\"srgb\";snapshotType=\"convertToBlob\"": true,
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:offscreenCanvas,snapshot:format=\"bgra8unorm\";alphaMode=\"opaque\";colorSpace=\"srgb\";snapshotType=\"imageBitmap\"": true,
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:offscreenCanvas,snapshot:format=\"bgra8unorm\";alphaMode=\"opaque\";colorSpace=\"srgb\";snapshotType=\"transferToImageBitmap\"": true,
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:offscreenCanvas,snapshot:format=\"bgra8unorm\";alphaMode=\"premultiplied\";colorSpace=\"display-p3\";snapshotType=\"convertToBlob\"": true,
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:offscreenCanvas,snapshot:format=\"bgra8unorm\";alphaMode=\"premultiplied\";colorSpace=\"display-p3\";snapshotType=\"imageBitmap\"": true,
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:offscreenCanvas,snapshot:format=\"bgra8unorm\";alphaMode=\"premultiplied\";colorSpace=\"display-p3\";snapshotType=\"transferToImageBitmap\"": true,
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:offscreenCanvas,snapshot:format=\"bgra8unorm\";alphaMode=\"premultiplied\";colorSpace=\"srgb\";snapshotType=\"convertToBlob\"": true,
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:offscreenCanvas,snapshot:format=\"bgra8unorm\";alphaMode=\"premultiplied\";colorSpace=\"srgb\";snapshotType=\"imageBitmap\"": true,
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:offscreenCanvas,snapshot:format=\"bgra8unorm\";alphaMode=\"premultiplied\";colorSpace=\"srgb\";snapshotType=\"transferToImageBitmap\"": true,
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:offscreenCanvas,snapshot:format=\"rgba16float\";alphaMode=\"opaque\";colorSpace=\"display-p3\";snapshotType=\"convertToBlob\"": true,
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:offscreenCanvas,snapshot:format=\"rgba16float\";alphaMode=\"opaque\";colorSpace=\"display-p3\";snapshotType=\"imageBitmap\"": true,
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:offscreenCanvas,snapshot:format=\"rgba16float\";alphaMode=\"opaque\";colorSpace=\"display-p3\";snapshotType=\"transferToImageBitmap\"": true,
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:offscreenCanvas,snapshot:format=\"rgba16float\";alphaMode=\"opaque\";colorSpace=\"srgb\";snapshotType=\"convertToBlob\"": true,
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:offscreenCanvas,snapshot:format=\"rgba16float\";alphaMode=\"opaque\";colorSpace=\"srgb\";snapshotType=\"imageBitmap\"": true,
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:offscreenCanvas,snapshot:format=\"rgba16float\";alphaMode=\"opaque\";colorSpace=\"srgb\";snapshotType=\"transferToImageBitmap\"": true,
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:offscreenCanvas,snapshot:format=\"rgba16float\";alphaMode=\"premultiplied\";colorSpace=\"display-p3\";snapshotType=\"convertToBlob\"": true,
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:offscreenCanvas,snapshot:format=\"rgba16float\";alphaMode=\"premultiplied\";colorSpace=\"display-p3\";snapshotType=\"imageBitmap\"": true,
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:offscreenCanvas,snapshot:format=\"rgba16float\";alphaMode=\"premultiplied\";colorSpace=\"display-p3\";snapshotType=\"transferToImageBitmap\"": true,
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:offscreenCanvas,snapshot:format=\"rgba16float\";alphaMode=\"premultiplied\";colorSpace=\"srgb\";snapshotType=\"convertToBlob\"": true,
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:offscreenCanvas,snapshot:format=\"rgba16float\";alphaMode=\"premultiplied\";colorSpace=\"srgb\";snapshotType=\"imageBitmap\"": true,
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:offscreenCanvas,snapshot:format=\"rgba16float\";alphaMode=\"premultiplied\";colorSpace=\"srgb\";snapshotType=\"transferToImageBitmap\"": true,
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:offscreenCanvas,snapshot:format=\"rgba8unorm\";alphaMode=\"opaque\";colorSpace=\"display-p3\";snapshotType=\"convertToBlob\"": true,
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:offscreenCanvas,snapshot:format=\"rgba8unorm\";alphaMode=\"opaque\";colorSpace=\"display-p3\";snapshotType=\"imageBitmap\"": true,
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:offscreenCanvas,snapshot:format=\"rgba8unorm\";alphaMode=\"opaque\";colorSpace=\"display-p3\";snapshotType=\"transferToImageBitmap\"": true,
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:offscreenCanvas,snapshot:format=\"rgba8unorm\";alphaMode=\"opaque\";colorSpace=\"srgb\";snapshotType=\"convertToBlob\"": true,
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:offscreenCanvas,snapshot:format=\"rgba8unorm\";alphaMode=\"opaque\";colorSpace=\"srgb\";snapshotType=\"imageBitmap\"": true,
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:offscreenCanvas,snapshot:format=\"rgba8unorm\";alphaMode=\"opaque\";colorSpace=\"srgb\";snapshotType=\"transferToImageBitmap\"": true,
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:offscreenCanvas,snapshot:format=\"rgba8unorm\";alphaMode=\"premultiplied\";colorSpace=\"display-p3\";snapshotType=\"convertToBlob\"": true,
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:offscreenCanvas,snapshot:format=\"rgba8unorm\";alphaMode=\"premultiplied\";colorSpace=\"display-p3\";snapshotType=\"imageBitmap\"": true,
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:offscreenCanvas,snapshot:format=\"rgba8unorm\";alphaMode=\"premultiplied\";colorSpace=\"display-p3\";snapshotType=\"transferToImageBitmap\"": true,
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:offscreenCanvas,snapshot:format=\"rgba8unorm\";alphaMode=\"premultiplied\";colorSpace=\"srgb\";snapshotType=\"convertToBlob\"": true,
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:offscreenCanvas,snapshot:format=\"rgba8unorm\";alphaMode=\"premultiplied\";colorSpace=\"srgb\";snapshotType=\"imageBitmap\"": true,
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:offscreenCanvas,snapshot:format=\"rgba8unorm\";alphaMode=\"premultiplied\";colorSpace=\"srgb\";snapshotType=\"transferToImageBitmap\"": true,
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:transferToImageBitmap_huge_size:": true,
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:transferToImageBitmap_unconfigured_nonzero_size:readbackCanvasType=\"offscreen\"": true,
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:transferToImageBitmap_unconfigured_nonzero_size:readbackCanvasType=\"onscreen\"": {
+    "ignore": "Cannot create HTMLCanvasElement"
+  },
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:transferToImageBitmap_zero_size:configure=false": true,
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:transferToImageBitmap_zero_size:configure=true": true
 }

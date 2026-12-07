@@ -40,8 +40,11 @@ const MARKER: &str = "YUZUKO_CTS_JSON ";
 /// sampling, vertex formats, device loss, labels, and the IDL surface.
 /// The `webgpu:compat` queries are host checks for texture creation,
 /// cube-array views, depth bias clamp, and fragment color state.
-/// Shader execution, shader-language compatibility tests, capability-limit
-/// sweeps, and the HTML canvas reftests stay out.
+/// Shader execution stays out except the memcpy, clear, and fullscreen-quad
+/// queries below. `large_dispatch` and `large_draw` stay out. Shader-language
+/// compatibility tests, capability-limit sweeps, and the HTML canvas reftests
+/// stay out. OffscreenCanvas readback is the five `readbackFromWebGPUCanvas`
+/// queries below. `onscreenCanvas,snapshot` and `uploadToWebGL` stay out.
 const ENROLLED: &[&str] = &[
   "unittests:*",
   "webgpu:api,validation,createSampler:*",
@@ -87,6 +90,14 @@ const ENROLLED: &[&str] = &[
   "webgpu:compat,api,validation,texture,cubeArray:*",
   "webgpu:compat,api,validation,render_pipeline,depth_stencil_state:*",
   "webgpu:compat,api,validation,render_pipeline,fragment_state:*",
+  "webgpu:api,operation,compute,basic:memcpy:*",
+  "webgpu:api,operation,rendering,basic:clear:*",
+  "webgpu:api,operation,rendering,basic:fullscreen_quad:*",
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:offscreenCanvas,snapshot:*",
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:drawTo2DCanvas:*",
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:transferToImageBitmap_unconfigured_nonzero_size:*",
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:transferToImageBitmap_zero_size:*",
+  "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:transferToImageBitmap_huge_size:*",
 ];
 
 const PLATFORMS: [Platform; 3] =
