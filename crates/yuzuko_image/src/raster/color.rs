@@ -121,8 +121,9 @@ fn profile_text(profile: &ColorProfile) -> String {
   format!("{profile:?}").to_ascii_lowercase()
 }
 
-/// Tags `raster` from the source profile. `"default"` stores sRGB.
-/// A profile that is neither sRGB nor Display P3 is converted to sRGB.
+/// Tags `raster` from the source profile. sRGB and Display P3 samples stay
+/// in that space for both `"default"` and `"none"`. Drawing converts into
+/// the destination. A profile that is neither is converted to sRGB.
 pub fn apply_source(
   raster: &mut Raster,
   icc: Option<&[u8]>,
@@ -135,10 +136,9 @@ pub fn apply_source(
       Ok(())
     }
     KnownSpace::DisplayP3 => {
+      // Baking sRGB here would make a later same-space draw lossy.
+      let _ = to_srgb;
       raster.color_space = ColorSpace::DisplayP3;
-      if to_srgb {
-        convert_color_space(raster, ColorSpace::Srgb);
-      }
       Ok(())
     }
     KnownSpace::Other => {

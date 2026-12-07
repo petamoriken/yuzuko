@@ -223,8 +223,7 @@ fn rasterize_backing(drawing: &Drawing) -> Option<Raster> {
         paint_opaque_solid_rect(&mut image, other);
       }
       Command::Image { image: source, .. }
-        if image.format == SampleFormat::Float16
-          && (source.float16 || source.display_p3) =>
+        if native_wide_blit(&image, source) =>
       {
         if let Some((dx, dy)) = wide_blit_offset(command) {
           paint_batch(&mut image, &batch, drawing);
@@ -350,14 +349,20 @@ fn put_direct(dest: &mut Raster, source: &ImageBuf, dx: i32, dy: i32) {
 
 /// Source-over of one wide bitmap. Opaque samples replace the destination.
 /// A negative channel survives when conversion runs after the samples are
-/// float16, the same order as `putImageData`.
+/// float16, the same order as `putImageData`. Unorm8 copies the stored bytes
+/// when the source is opaque or the destination is transparent.
 fn draw_native(dest: &mut Raster, source: &ImageBuf, dx: i32, dy: i32) {
   let raster = converted_image(source, dest);
+  let unorm8 = raster.format == SampleFormat::Unorm8;
   for y in 0..raster.height as i32 {
     for x in 0..raster.width as i32 {
       let src = raster.sample(i64::from(x), i64::from(y));
       let px = i64::from(dx) + i64::from(x);
       let py = i64::from(dy) + i64::from(y);
+      if unorm8 {
+        write_unorm8_over(dest, px, py, src);
+        continue;
+      }
       let src_a = src[3];
       if src_a >= 1.0 - 1.0e-4 {
         dest.write_sample(px, py, src);
@@ -378,6 +383,45 @@ fn draw_native(dest: &mut Raster, source: &ImageBuf, dx: i32, dy: i32) {
       dest.write_sample(px, py, [channel(0), channel(1), channel(2), out_a]);
     }
   }
+}
+
+/// A 1:1 blit that must not round-trip through the sRGB unorm8 rasterizer.
+/// Float16 destinations convert after the samples are float16. A Display P3
+/// unorm8 destination keeps a Display P3 source's encoded samples.
+fn native_wide_blit(dest: &Raster, source: &ImageBuf) -> bool {
+  if dest.format == SampleFormat::Float16
+    && (source.float16 || source.display_p3)
+  {
+    return true;
+  }
+  dest.color_space == ColorSpace::DisplayP3 && source.display_p3
+}
+
+fn write_unorm8_over(dest: &mut Raster, x: i64, y: i64, src: [f64; 4]) {
+  let src_a = src[3].round().clamp(0.0, 255.0);
+  if src_a <= 0.0 {
+    return;
+  }
+  if src_a >= 255.0 {
+    dest.write_sample(x, y, src);
+    return;
+  }
+  let dst = dest.sample(x, y);
+  let dst_a = dst[3].round().clamp(0.0, 255.0);
+  if dst_a <= 0.0 {
+    dest.write_sample(x, y, src);
+    return;
+  }
+  let src_unit = src_a / 255.0;
+  let dst_unit = dst_a / 255.0;
+  let out_a = src_unit + dst_unit * (1.0 - src_unit);
+  let channel = |index: usize| {
+    (src[index] / 255.0 * src_unit
+      + dst[index] / 255.0 * dst_unit * (1.0 - src_unit))
+      / out_a
+      * 255.0
+  };
+  dest.write_sample(x, y, [channel(0), channel(1), channel(2), out_a * 255.0]);
 }
 
 fn converted_image(source: &ImageBuf, dest: &Raster) -> Raster {
@@ -2556,6 +2600,83 @@ mod tests {
     assert!((stored[1] - 2.0).abs() < 0.01, "{stored:?}");
     assert!((stored[2] + 1.0).abs() < 0.01, "{stored:?}");
     assert!((stored[3] - 1.0).abs() < 0.01, "{stored:?}");
+  }
+
+  fn unorm8_canvas(
+    space: yuzuko_image::ColorSpace,
+    commands: Vec<Command>,
+  ) -> yuzuko_image::Raster {
+    use crate::paint::record::Attrs;
+    use crate::paint::record::Drawing;
+    use yuzuko_image::SampleFormat;
+    let drawing = Drawing::from_commands(
+      1,
+      1,
+      Attrs {
+        color_space: space,
+        format: SampleFormat::Unorm8,
+        ..Attrs::default()
+      },
+      commands,
+    );
+    super::rasterize(&drawing).unwrap()
+  }
+
+  #[test]
+  fn display_p3_unorm8_draw_keeps_samples() {
+    use yuzuko_image::ColorSpace;
+    let opaque = unorm8_canvas(
+      ColorSpace::DisplayP3,
+      vec![drawn_image(crate::paint::record::ImageBuf {
+        width: 1,
+        height: 1,
+        display_p3: true,
+        float16: false,
+        premultiplied: false,
+        bytes: vec![102, 0, 0, 255],
+      })],
+    );
+    assert_eq!(opaque.pixel_u8(0, 0), [102, 0, 0, 255]);
+
+    let partial = unorm8_canvas(
+      ColorSpace::DisplayP3,
+      vec![drawn_image(crate::paint::record::ImageBuf {
+        width: 1,
+        height: 1,
+        display_p3: true,
+        float16: false,
+        premultiplied: false,
+        bytes: vec![255, 0, 0, 102],
+      })],
+    );
+    assert_eq!(partial.pixel_u8(0, 0), [255, 0, 0, 102]);
+
+    let blended = unorm8_canvas(
+      ColorSpace::DisplayP3,
+      vec![
+        Command::Put {
+          image: Arc::new(crate::paint::record::ImageBuf {
+            width: 1,
+            height: 1,
+            display_p3: true,
+            float16: false,
+            premultiplied: false,
+            bytes: vec![0, 0, 255, 255],
+          }),
+          dx: 0,
+          dy: 0,
+        },
+        drawn_image(crate::paint::record::ImageBuf {
+          width: 1,
+          height: 1,
+          display_p3: true,
+          float16: false,
+          premultiplied: false,
+          bytes: vec![255, 0, 0, 128],
+        }),
+      ],
+    );
+    assert_eq!(blended.pixel_u8(0, 0), [128, 0, 127, 255]);
   }
 
   #[test]

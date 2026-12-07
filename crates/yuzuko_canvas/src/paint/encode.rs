@@ -16,7 +16,12 @@ pub fn encode(
   if raster.premultiplied {
     yuzuko_image::unpremultiply(&mut raster);
   }
-  convert_color_space(&mut raster, ColorSpace::Srgb);
+  // PNG can carry Display P3. JPEG and WebP stay sRGB.
+  let keep_p3 = !matches!(mime, "image/jpeg" | "image/webp")
+    && raster.color_space == ColorSpace::DisplayP3;
+  if !keep_p3 {
+    convert_color_space(&mut raster, ColorSpace::Srgb);
+  }
   if raster.format != SampleFormat::Unorm8 {
     raster = quantize(raster);
   }
@@ -31,7 +36,7 @@ fn quantize(raster: Raster) -> Raster {
   let mut output = Raster::new(
     raster.width,
     raster.height,
-    ColorSpace::Srgb,
+    raster.color_space,
     SampleFormat::Unorm8,
   )
   .expect("quantize");
@@ -54,6 +59,12 @@ fn encode_png(raster: &Raster) -> Result<Vec<u8>, String> {
   encoder.set_color(png::ColorType::Rgba);
   encoder.set_depth(png::BitDepth::Eight);
   let mut writer = encoder.write_header().map_err(|error| error.to_string())?;
+  if raster.color_space == ColorSpace::DisplayP3 {
+    // Primaries 12 and transfer 13 are Display P3, full range.
+    writer
+      .write_chunk(png::chunk::cICP, &[12, 13, 0, 1])
+      .map_err(|error| error.to_string())?;
+  }
   writer
     .write_image_data(&raster.bytes)
     .map_err(|error| error.to_string())?;
@@ -99,4 +110,25 @@ fn encode_webp(raster: &Raster) -> Result<Vec<u8>, String> {
     .map_err(|error| error.to_string())?;
   let _ = Write::flush(&mut bytes);
   Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+  use super::encode;
+  use yuzuko_image::ColorSpace;
+  use yuzuko_image::Raster;
+  use yuzuko_image::SampleFormat;
+  use yuzuko_image::decode_image;
+
+  #[test]
+  fn display_p3_png_round_trips_samples() {
+    let raster =
+      Raster::from_rgba8(1, 1, ColorSpace::DisplayP3, &[102, 0, 0, 255])
+        .unwrap();
+    let bytes = encode(&raster, "image/png", 1.0).unwrap();
+    let decoded = decode_image(&bytes, true).unwrap().raster;
+    assert_eq!(decoded.color_space, ColorSpace::DisplayP3);
+    assert_eq!(decoded.format, SampleFormat::Unorm8);
+    assert_eq!(decoded.pixel_u8(0, 0), [102, 0, 0, 255]);
+  }
 }

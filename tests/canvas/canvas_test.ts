@@ -79,6 +79,24 @@ Yuzuko.test("putImageData round-trips float16 Display P3", () => {
   }
 });
 
+Yuzuko.test("getImageData without settings uses the canvas color space", () => {
+  const canvas = new OffscreenCanvas(1, 1);
+  const ctx = canvas.getContext("2d", { colorSpace: "display-p3" })!;
+  const data = new ImageData(new Uint8ClampedArray([10, 20, 30, 255]), 1, 1, {
+    colorSpace: "display-p3",
+  });
+  ctx.putImageData(data, 0, 0);
+  const out = ctx.getImageData(0, 0, 1, 1);
+  assert(out.colorSpace === "display-p3", "space");
+  assert(
+    out.data[0] === 10
+      && out.data[1] === 20
+      && out.data[2] === 30
+      && out.data[3] === 255,
+    "bytes",
+  );
+});
+
 Yuzuko.test("getImageData settings getters can draw on the same context", () => {
   const ctx = new OffscreenCanvas(2, 1).getContext("2d")!;
   const settings = {

@@ -12583,7 +12583,8 @@ interface OffscreenCanvasRenderingContext2D {
   createImageData(imageData: ImageData): ImageData;
 
   /**
-   * Omitted `colorSpace` is `"srgb"`. Omitted `pixelFormat` is `"rgba-unorm8"`.
+   * An omitted `colorSpace` returns the canvas color space. An omitted
+   * `pixelFormat` is `"rgba-unorm8"`.
    * May stall on a GPU readback. An open layer throws `InvalidStateError`. A
    * rectangle that exceeds the bitmap limit throws `TypeError`.
    *

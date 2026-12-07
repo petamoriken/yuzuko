@@ -573,19 +573,25 @@ fn native_image(raster: Raster) -> ImageBuf {
   }
 }
 
-/// A float16 canvas can keep wide samples for a 1:1 source-over blit.
-/// A layer list is replayed as sRGB unorm8, so that draw stays premul.
+/// A 1:1 source-over blit that keeps samples outside the sRGB unorm8 rasterizer.
+/// A float16 canvas converts after the samples are float16. A Display P3
+/// unorm8 canvas keeps a Display P3 source. A layer list is replayed as sRGB
+/// unorm8, so that draw stays premul.
 fn plain_wide_blit(
   raster: &Raster,
   drawing: &Drawing,
   transform: Affine,
 ) -> bool {
-  if drawing.attrs.format != SampleFormat::Float16 || drawing.in_layer() {
+  if drawing.in_layer() {
     return false;
   }
-  if raster.format != SampleFormat::Float16
-    && raster.color_space != ColorSpace::DisplayP3
-  {
+  let wide_dest = drawing.attrs.format == SampleFormat::Float16
+    && (raster.format == SampleFormat::Float16
+      || raster.color_space == ColorSpace::DisplayP3);
+  let p3_dest = drawing.attrs.format == SampleFormat::Unorm8
+    && drawing.attrs.color_space == ColorSpace::DisplayP3
+    && raster.color_space == ColorSpace::DisplayP3;
+  if !wide_dest && !p3_dest {
     return false;
   }
   if drawing.state.alpha < 1.0 - 1.0e-6 || !drawing.state.shade().is_plain() {
@@ -1836,6 +1842,7 @@ impl Context2D {
         None
       };
       let (space, format) = image_settings(scope, settings, raster.format)?;
+      let space = space.unwrap_or(ColorSpace::Srgb);
       let blank = Raster::new(raster.width, raster.height, space, format)
         .map_err(|_| OpError::range("ImageData is too large"))?;
       return Ok(New(ImageData::from_raster(scope, blank)?));
@@ -1852,6 +1859,7 @@ impl Context2D {
     };
     let (space, format) =
       image_settings(scope, settings, SampleFormat::Unorm8)?;
+    let space = space.unwrap_or(ColorSpace::Srgb);
     let raster = Raster::new(width, height, space, format)
       .map_err(|_| OpError::range("ImageData is too large"))?;
     Ok(New(ImageData::from_raster(scope, raster)?))
@@ -1880,7 +1888,8 @@ impl Context2D {
     // WebIDL converts the settings dictionary before the method steps. Its
     // getters can call back into this context, so read them before
     // `update` borrows the drawing.
-    // HTML: an omitted pixelFormat is rgba-unorm8, not the canvas color type.
+    // HTML: an omitted colorSpace is the canvas color space. An omitted
+    // pixelFormat is rgba-unorm8, not the canvas color type.
     let (space, format) =
       image_settings(scope, settings, SampleFormat::Unorm8)?;
     if sw.trunc() == 0.0 || sh.trunc() == 0.0 {
@@ -1905,6 +1914,7 @@ impl Context2D {
       let source = replay::rasterize(drawing).ok_or_else(|| {
         OpError::dom("InvalidStateError", "The canvas has no pixels")
       })?;
+      let space = space.unwrap_or(drawing.attrs.color_space);
       let image = match crop_straight(&source, sx, sy, sw, sh, space, format) {
         Ok(image) => image,
         // The rectangle can ask for more pixels than a bitmap can hold.
@@ -2543,18 +2553,19 @@ fn image_settings(
   scope: &mut v8::PinScope,
   settings: Option<v8::Local<v8::Value>>,
   default_format: SampleFormat,
-) -> Result<(ColorSpace, SampleFormat), OpError> {
+) -> Result<(Option<ColorSpace>, SampleFormat), OpError> {
   let Some(settings) = settings.filter(|value| !value.is_null_or_undefined())
   else {
-    return Ok((ColorSpace::Srgb, default_format));
+    return Ok((None, default_format));
   };
   let object = v8::Local::<v8::Object>::try_from(settings)
     .map_err(|_| OpError::type_("ImageData settings must be an object"))?;
   let color = dictionary_string(scope, object, "colorSpace")?;
   let format = dictionary_string(scope, object, "pixelFormat")?;
   let color = match color.as_deref() {
-    None | Some("srgb") => ColorSpace::Srgb,
-    Some("display-p3") => ColorSpace::DisplayP3,
+    None => None,
+    Some("srgb") => Some(ColorSpace::Srgb),
+    Some("display-p3") => Some(ColorSpace::DisplayP3),
     Some(_) => {
       return Err(OpError::type_(
         "The provided value is not a valid enum value of type PredefinedColorSpace",
@@ -2646,4 +2657,40 @@ fn crop_straight(
 
 fn reformat(raster: Raster, format: SampleFormat) -> Raster {
   convert_format(raster, format).expect("canvas size was checked")
+}
+
+#[cfg(test)]
+mod tests {
+  use super::draw_raster;
+  use crate::paint::record::Attrs;
+  use crate::paint::record::Drawing;
+  use crate::paint::replay;
+  use yuzuko_image::ColorSpace;
+  use yuzuko_image::Raster;
+  use yuzuko_image::SampleFormat;
+
+  #[test]
+  fn display_p3_draw_image_keeps_unorm8_samples() {
+    let painted = paint_p3(&[102, 0, 0, 255]);
+    assert_eq!(painted.pixel_u8(0, 0), [102, 0, 0, 255]);
+    let partial = paint_p3(&[255, 0, 0, 102]);
+    assert_eq!(partial.pixel_u8(0, 0), [255, 0, 0, 102]);
+  }
+
+  fn paint_p3(bytes: &[u8; 4]) -> Raster {
+    let mut drawing = Drawing::from_commands(
+      1,
+      1,
+      Attrs {
+        color_space: ColorSpace::DisplayP3,
+        format: SampleFormat::Unorm8,
+        ..Attrs::default()
+      },
+      Vec::new(),
+    );
+    let source =
+      Raster::from_rgba8(1, 1, ColorSpace::DisplayP3, bytes).unwrap();
+    draw_raster(&mut drawing, source, &[0.0, 0.0]).unwrap();
+    replay::rasterize(&drawing).unwrap()
+  }
 }

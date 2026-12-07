@@ -833,7 +833,7 @@ mod tests {
   }
 
   #[test]
-  fn display_p3_cicp_stays_when_conversion_is_none() {
+  fn display_p3_cicp_keeps_samples() {
     let mut bytes = Vec::new();
     {
       let mut encoder = png::Encoder::new(&mut bytes, 1, 1);
@@ -849,7 +849,8 @@ mod tests {
     assert_eq!(kept.color_space, Stored::DisplayP3);
     assert_eq!(kept.pixel_u8(0, 0), [255, 0, 0, 255]);
     let converted = decode(&bytes, true).unwrap().raster;
-    assert_eq!(converted.color_space, Stored::Srgb);
+    assert_eq!(converted.color_space, Stored::DisplayP3);
+    assert_eq!(converted.pixel_u8(0, 0), [255, 0, 0, 255]);
   }
 
   #[test]
