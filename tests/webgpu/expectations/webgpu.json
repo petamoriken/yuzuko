@@ -386,9 +386,30 @@
   },
   "webgpu:api,operation,sampling,filter_mode:minFilter,nearest:format=\"rgba8unorm\"": true,
   "webgpu:api,operation,sampling,filter_mode:minFilter,nearest:format=\"rgba8unorm-srgb\"": true,
-  "webgpu:api,operation,sampling,filter_mode:mipmapFilter:format=\"bgra8unorm\"": false,
-  "webgpu:api,operation,sampling,filter_mode:mipmapFilter:format=\"bgra8unorm-srgb\"": false,
-  "webgpu:api,operation,sampling,filter_mode:mipmapFilter:format=\"r16float\"": false,
+  "webgpu:api,operation,sampling,filter_mode:mipmapFilter:format=\"bgra8unorm\"": {
+    "ignore": {
+      "reason": "Mipmap filtering does not pass on Linux.",
+      "os": [
+        "linux"
+      ]
+    }
+  },
+  "webgpu:api,operation,sampling,filter_mode:mipmapFilter:format=\"bgra8unorm-srgb\"": {
+    "ignore": {
+      "reason": "Mipmap filtering does not pass on Linux.",
+      "os": [
+        "linux"
+      ]
+    }
+  },
+  "webgpu:api,operation,sampling,filter_mode:mipmapFilter:format=\"r16float\"": {
+    "ignore": {
+      "reason": "Mipmap filtering does not pass on Linux.",
+      "os": [
+        "linux"
+      ]
+    }
+  },
   "webgpu:api,operation,sampling,filter_mode:mipmapFilter:format=\"r16snorm\"": {
     "ignore": "texture format 'r16snorm' requires feature: 'texture-formats-tier1'"
   },
@@ -398,9 +419,30 @@
   "webgpu:api,operation,sampling,filter_mode:mipmapFilter:format=\"r32float\"": {
     "ignore": "r32float is not filterable"
   },
-  "webgpu:api,operation,sampling,filter_mode:mipmapFilter:format=\"r8unorm\"": false,
-  "webgpu:api,operation,sampling,filter_mode:mipmapFilter:format=\"rg11b10ufloat\"": false,
-  "webgpu:api,operation,sampling,filter_mode:mipmapFilter:format=\"rg16float\"": false,
+  "webgpu:api,operation,sampling,filter_mode:mipmapFilter:format=\"r8unorm\"": {
+    "ignore": {
+      "reason": "Mipmap filtering does not pass on Linux.",
+      "os": [
+        "linux"
+      ]
+    }
+  },
+  "webgpu:api,operation,sampling,filter_mode:mipmapFilter:format=\"rg11b10ufloat\"": {
+    "ignore": {
+      "reason": "Mipmap filtering does not pass on Linux.",
+      "os": [
+        "linux"
+      ]
+    }
+  },
+  "webgpu:api,operation,sampling,filter_mode:mipmapFilter:format=\"rg16float\"": {
+    "ignore": {
+      "reason": "Mipmap filtering does not pass on Linux.",
+      "os": [
+        "linux"
+      ]
+    }
+  },
   "webgpu:api,operation,sampling,filter_mode:mipmapFilter:format=\"rg16snorm\"": {
     "ignore": "texture format 'rg16snorm' requires feature: 'texture-formats-tier1'"
   },
@@ -410,9 +452,30 @@
   "webgpu:api,operation,sampling,filter_mode:mipmapFilter:format=\"rg32float\"": {
     "ignore": "rg32float is not filterable"
   },
-  "webgpu:api,operation,sampling,filter_mode:mipmapFilter:format=\"rg8unorm\"": false,
-  "webgpu:api,operation,sampling,filter_mode:mipmapFilter:format=\"rgb10a2unorm\"": false,
-  "webgpu:api,operation,sampling,filter_mode:mipmapFilter:format=\"rgba16float\"": false,
+  "webgpu:api,operation,sampling,filter_mode:mipmapFilter:format=\"rg8unorm\"": {
+    "ignore": {
+      "reason": "Mipmap filtering does not pass on Linux.",
+      "os": [
+        "linux"
+      ]
+    }
+  },
+  "webgpu:api,operation,sampling,filter_mode:mipmapFilter:format=\"rgb10a2unorm\"": {
+    "ignore": {
+      "reason": "Mipmap filtering does not pass on Linux.",
+      "os": [
+        "linux"
+      ]
+    }
+  },
+  "webgpu:api,operation,sampling,filter_mode:mipmapFilter:format=\"rgba16float\"": {
+    "ignore": {
+      "reason": "Mipmap filtering does not pass on Linux.",
+      "os": [
+        "linux"
+      ]
+    }
+  },
   "webgpu:api,operation,sampling,filter_mode:mipmapFilter:format=\"rgba16snorm\"": {
     "ignore": "texture format 'rgba16snorm' requires feature: 'texture-formats-tier1'"
   },
@@ -422,8 +485,22 @@
   "webgpu:api,operation,sampling,filter_mode:mipmapFilter:format=\"rgba32float\"": {
     "ignore": "rgba32float is not filterable"
   },
-  "webgpu:api,operation,sampling,filter_mode:mipmapFilter:format=\"rgba8unorm\"": false,
-  "webgpu:api,operation,sampling,filter_mode:mipmapFilter:format=\"rgba8unorm-srgb\"": false,
+  "webgpu:api,operation,sampling,filter_mode:mipmapFilter:format=\"rgba8unorm\"": {
+    "ignore": {
+      "reason": "Mipmap filtering does not pass on Linux.",
+      "os": [
+        "linux"
+      ]
+    }
+  },
+  "webgpu:api,operation,sampling,filter_mode:mipmapFilter:format=\"rgba8unorm-srgb\"": {
+    "ignore": {
+      "reason": "Mipmap filtering does not pass on Linux.",
+      "os": [
+        "linux"
+      ]
+    }
+  },
   "webgpu:api,operation,sampling,sampler_texture:sample_texture_combos:": {
     "ignore": {
       "reason": "lavapipe does not finish the maximum sampler and texture combination.",
