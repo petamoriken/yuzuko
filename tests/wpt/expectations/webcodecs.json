@@ -540,9 +540,7 @@
   "webcodecs/videoFrame-drawImage-rgbx.any.js": true,
   "webcodecs/videoFrame-drawImage.any.js": {
     "expectedFailures": [
-      "drawImage with display size != visible size",
-      "drawImage(VideoFrame) with canvas(480x360 display-p3 uint8).",
-      "drawImage(VideoFrame) with canvas(48x36 display-p3 uint8)."
+      "drawImage with display size != visible size"
     ]
   },
   "webcodecs/videoFrame-encode-preserves-input.crossOrigin.helper.html": {
