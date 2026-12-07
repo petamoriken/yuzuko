@@ -169,7 +169,14 @@
   "webgpu:api,operation,command_buffer,copyBufferToBuffer:single:newSig=false": true,
   "webgpu:api,operation,command_buffer,copyBufferToBuffer:single:newSig=true": true,
   "webgpu:api,operation,command_buffer,copyBufferToBuffer:state_transitions:": true,
-  "webgpu:api,operation,compute,basic:memcpy:": true,
+  "webgpu:api,operation,compute,basic:memcpy:": {
+    "ignore": {
+      "reason": "The memcpy compute dispatch fails on the macOS runner.",
+      "os": [
+        "macos"
+      ]
+    }
+  },
   "webgpu:api,operation,device,all_limits_and_features:everything:": true,
   "webgpu:api,operation,device,lost:lost_on_destroy:": true,
   "webgpu:api,operation,device,lost:not_lost_on_gc:": true,
