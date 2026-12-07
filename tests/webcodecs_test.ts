@@ -563,6 +563,47 @@ Yuzuko.test("vp9 software decode", async () => {
   described[0]!.close();
 });
 
+Yuzuko.test("vp9 hardware preference decodes profile 0", async () => {
+  const data = await bytes("vp9.frame");
+  const frames: VideoFrame[] = [];
+  let failed = "";
+  const decoder = new VideoDecoder({
+    output: (frame) => {
+      frames.push(frame);
+    },
+    error: (error) => {
+      failed = error instanceof DOMException ? error.name : String(error);
+    },
+  });
+  decoder.configure({
+    codec: "vp09.00.10.08",
+    codedWidth: 64,
+    codedHeight: 64,
+    hardwareAcceleration: "prefer-hardware",
+  });
+  assert(decoder.state === "configured", failed || decoder.state);
+  decoder.decode(
+    new EncodedVideoChunk({ type: "key", timestamp: 0, data }),
+  );
+  try {
+    await decoder.flush();
+  } catch (error) {
+    failed = failed || String(error);
+  }
+  assert(failed === "", failed);
+  assert(frames.length === 1, `frames ${frames.length}`);
+  const frame = frames[0]!;
+  assert(
+    frame.format === "I420" || frame.format === "RGBA",
+    String(frame.format),
+  );
+  assert(frame.codedWidth === 64 && frame.codedHeight === 64, "size");
+  const image = await drawFrame(frame);
+  assert(image.width === 64 && image.height === 64, "draw");
+  frame.close();
+  decoder.close();
+});
+
 async function decodeVp9(
   data: Uint8Array,
   description?: Uint8Array,

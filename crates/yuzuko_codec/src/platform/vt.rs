@@ -3,7 +3,10 @@
 //! H.264 has no software fallback in this module. AV1 is opened only when
 //! VideoToolbox reports a hardware `av01` decoder and accepts the `av1C`
 //! format description. A rejected session is returned to the caller, which
-//! uses rav1d for that configuration.
+//! uses rav1d for that configuration. VP9 is registered with
+//! `VTRegisterSupplementalVideoDecoderIfAvailable` and then opened the same
+//! way for a `vpcC` record and codec type `vp09`. That symbol is absent
+//! before macOS 11. A rejected session uses rusty_vp9.
 
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
@@ -17,6 +20,7 @@ const BGRA: u32 = fourcc(b"BGRA");
 const RGBA: u32 = fourcc(b"RGBA");
 const AVC1: u32 = fourcc(b"avc1");
 const AV01: u32 = fourcc(b"av01");
+const VP09: u32 = fourcc(b"vp09");
 /// `kCFStringEncodingUTF8`.
 const UTF8: u32 = 0x0800_0100;
 
@@ -30,6 +34,29 @@ pub fn supports_avc() -> bool {
 
 pub fn supports_av1() -> bool {
   supports(AV01)
+}
+
+pub fn supports_vp9() -> bool {
+  register_vp9();
+  supports(VP09)
+}
+
+/// Opt in to the VP9 decoder. VideoToolbox leaves it unregistered until
+/// this call, so `VTIsHardwareDecodeSupported` is false before it.
+fn register_vp9() {
+  static REGISTER: std::sync::Once = std::sync::Once::new();
+  REGISTER.call_once(|| unsafe {
+    // `RTLD_DEFAULT`. The symbol exists from macOS 11 and is absent before.
+    let symbol = c"VTRegisterSupplementalVideoDecoderIfAvailable";
+    let function = dlsym((-2isize) as *mut c_void, symbol.as_ptr());
+    if function.is_null() {
+      return;
+    }
+    type Register = unsafe extern "C" fn(u32);
+    // `dlsym` returns an untyped code pointer.
+    let register = std::mem::transmute::<*mut c_void, Register>(function);
+    register(VP09);
+  });
 }
 
 fn supports(codec: u32) -> bool {
@@ -281,11 +308,30 @@ pub fn open_av1(
   if !supports_av1() {
     return Err(DecodeError::Unsupported);
   }
-  let format = av1_format(description, width, height)?;
+  let format = extension_format(AV01, c"av1C", description, width, height)?;
   open_format(format, null_mut(), true)
 }
 
-fn av1_format(
+pub fn open_vp9(
+  description: &[u8],
+  width: u32,
+  height: u32,
+) -> Result<Session, DecodeError> {
+  if !supports_vp9() {
+    return Err(DecodeError::Unsupported);
+  }
+  // VideoToolbox wants the `vpcC` FullBox, version 1 and flags 0, not the
+  // bare VPCodecConfigurationRecord that WebCodecs passes as `description`.
+  let mut boxed = Vec::with_capacity(description.len().saturating_add(4));
+  boxed.extend_from_slice(&[1, 0, 0, 0]);
+  boxed.extend_from_slice(description);
+  let format = extension_format(VP09, c"vpcC", &boxed, width, height)?;
+  open_format(format, null_mut(), true)
+}
+
+fn extension_format(
+  codec: u32,
+  atom: &std::ffi::CStr,
   description: &[u8],
   width: u32,
   height: u32,
@@ -299,7 +345,7 @@ fn av1_format(
   if width == 0 || height == 0 || description.is_empty() {
     return Err(DecodeError::Rejected);
   }
-  let name = cf_string(c"av1C")?;
+  let name = cf_string(atom)?;
   let Ok(length) = isize::try_from(description.len()) else {
     release(name);
     return Err(DecodeError::Rejected);
@@ -348,7 +394,7 @@ fn av1_format(
   let status = unsafe {
     CMVideoFormatDescriptionCreate(
       null(),
-      AV01,
+      codec,
       width,
       height,
       extensions,
@@ -693,6 +739,8 @@ unsafe extern "C" {
     session: *mut c_void,
   ) -> i32;
   fn VTIsHardwareDecodeSupported(codec: u32) -> u8;
+  fn dlsym(handle: *mut c_void, symbol: *const std::ffi::c_char)
+  -> *mut c_void;
 
   fn CVPixelBufferLockBaseAddress(buffer: *mut c_void, flags: u32) -> i32;
   fn CVPixelBufferUnlockBaseAddress(buffer: *mut c_void, flags: u32) -> i32;

@@ -1,7 +1,9 @@
 //! VP9 codec strings, `vpcC` records, and the rusty_vp9 decoder.
 //!
 //! `configure` accepts profiles 0–3 when the bit depth and chroma
-//! subsampling match the profile. Hardware decode is not selected here.
+//! subsampling match the profile. Profile 0 at 8-bit 4:2:0 can also
+//! open the platform hardware decoder. That choice is made by the
+//! backend, which asks [`hardware_vpc`] for the record.
 
 use rusty_vp9::{
   BitReader, DecodedFrame, Vp9Decoder, parse_uncompressed_header,
@@ -14,6 +16,7 @@ const CS_RGB: u32 = 7;
 
 struct CodecString {
   profile: u8,
+  level: u8,
   bit_depth: u8,
   chroma: Option<u8>,
 }
@@ -202,9 +205,65 @@ fn parse_string(codec: &str) -> Option<CodecString> {
   }
   Some(CodecString {
     profile,
+    level,
     bit_depth,
     chroma,
   })
+}
+
+/// Profile 0, 8-bit, 4:2:0 record for a hardware decoder.
+///
+/// An empty `description` becomes a `vpcC` built from the codec string:
+/// the string's profile and level, 8-bit 4:2:0, BT.709, limited range,
+/// and no initialization data. A present record is returned unchanged
+/// when it is that same subset. Any other accepted profile is `None`,
+/// and the caller stays on rusty_vp9.
+pub(crate) fn hardware_vpc(codec: &str, description: &[u8]) -> Option<Vec<u8>> {
+  let parsed = parse_string(codec)?;
+  if parsed.profile != 0 || parsed.bit_depth != 8 {
+    return None;
+  }
+  if parsed.chroma.is_some_and(|chroma| chroma > 1) {
+    return None;
+  }
+  if description.is_empty() {
+    return Some(synthesized_vpc(&parsed));
+  }
+  let record = parse_vpcc(description)?;
+  if !agrees(&parsed, &record)
+    || record.profile != 0
+    || record.bit_depth != 8
+    || record.chroma > 1
+  {
+    return None;
+  }
+  Some(description.to_vec())
+}
+
+fn synthesized_vpc(parsed: &CodecString) -> Vec<u8> {
+  let chroma = parsed.chroma.unwrap_or(0);
+  let packed = (parsed.bit_depth << 4) | ((chroma & 0x7) << 1);
+  vec![parsed.profile, parsed.level, packed, 1, 1, 1, 0, 0]
+}
+
+/// Full range of a key or intra frame. An inter frame is `None`, so the
+/// caller keeps the previous value. Profile 0 intra-only is limited:
+/// that header has no `color_config`. The Linux VA-API session is the
+/// caller.
+#[cfg(any(test, target_os = "linux"))]
+pub(crate) fn signaled_full_range(
+  bytes: &[u8],
+  profile: u32,
+  key: bool,
+  intra: bool,
+) -> Option<bool> {
+  if !(key || intra) {
+    return None;
+  }
+  if intra && profile == 0 {
+    return Some(false);
+  }
+  Some(color_range(bytes).unwrap_or(false))
 }
 
 fn known_level(level: u8) -> bool {
@@ -597,7 +656,9 @@ fn clamp(value: i32) -> u8 {
 
 #[cfg(test)]
 mod tests {
-  use super::{Vp9Session, description_supported, string_supported};
+  use super::{
+    Vp9Session, description_supported, hardware_vpc, string_supported,
+  };
 
   #[test]
   fn accepts_profile_strings() {
@@ -680,6 +741,19 @@ mod tests {
     assert!(!description_supported("vp09.00.10.08", Some(&bad_chroma)));
     let profile = [1, 10, 0x80, 1, 1, 1, 0, 0];
     assert!(!description_supported("vp09.00.10.08", Some(&profile)));
+  }
+
+  #[test]
+  fn hardware_vpc_is_profile0_8bit_420() {
+    let raw = hardware_vpc("vp09.00.10.08", &[]).expect("profile 0");
+    assert_eq!(raw, vec![0, 10, 0x80, 1, 1, 1, 0, 0]);
+    let colocated = hardware_vpc("vp09.00.10.08.01", &[]).expect("4:2:0");
+    assert_eq!(colocated[2], 0x82);
+    let given = [0, 10, 0x80, 1, 1, 1, 0, 0];
+    assert_eq!(hardware_vpc("vp09.00.10.08", &given).unwrap(), given);
+    assert!(hardware_vpc("vp09.02.10.10", &[]).is_none());
+    assert!(hardware_vpc("vp09.01.10.08.03", &[]).is_none());
+    assert!(hardware_vpc("vp09.00.10.08.02", &[]).is_none());
   }
 
   #[test]

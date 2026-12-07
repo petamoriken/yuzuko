@@ -1,0 +1,534 @@
+//! VP9 picture and slice parameters for VA-API.
+//!
+//! libva has no entry that accepts a raw VP9 frame. The driver wants
+//! `VADecPictureParameterBufferVP9` and `VASliceParameterBufferVP9` filled
+//! from the uncompressed header, then the whole frame as slice data.
+//! Segmentation features and loop-filter deltas carry across frames the
+//! same way the decoder does. A key frame refreshes every reference slot.
+
+use rusty_vp9::{BitReader, FrameHeader, parse_uncompressed_header};
+
+use super::va_types::{
+  VaDecPictureParameterBufferVP9, VaSegmentParameterVP9,
+  VaSliceParameterBufferVP9,
+};
+use crate::error::DecodeError;
+
+const INVALID_SURFACE: u32 = u32::MAX;
+const SEG_ALT_Q: usize = 0;
+const SEG_ALT_LF: usize = 1;
+const SEG_REF: usize = 2;
+const SEG_SKIP: usize = 3;
+
+/// Reference surfaces and the coded size stored in each slot.
+pub struct Refs {
+  pub surfaces: [u32; 8],
+  pub dims: [(u32, u32); 8],
+}
+
+/// Values that survive from one frame to the next.
+#[derive(Clone, Copy)]
+pub struct Sequence {
+  pub carry: Carry,
+  pub full_range: bool,
+  pub bit_depth: u32,
+  pub subsampling_x: u32,
+  pub subsampling_y: u32,
+}
+
+impl Default for Sequence {
+  fn default() -> Self {
+    Self {
+      carry: Carry::default(),
+      full_range: false,
+      bit_depth: 8,
+      subsampling_x: 1,
+      subsampling_y: 1,
+    }
+  }
+}
+
+#[derive(Clone, Copy)]
+pub struct Carry {
+  seg_feature_enabled: [[bool; 4]; 8],
+  seg_feature_data: [[i32; 4]; 8],
+  seg_abs_delta: bool,
+  lf_ref_deltas: [i32; 4],
+  lf_mode_deltas: [i32; 2],
+}
+
+impl Default for Carry {
+  fn default() -> Self {
+    Self {
+      seg_feature_enabled: [[false; 4]; 8],
+      seg_feature_data: [[0; 4]; 8],
+      seg_abs_delta: false,
+      lf_ref_deltas: [1, 0, -1, -1],
+      lf_mode_deltas: [0, 0],
+    }
+  }
+}
+
+pub struct Submitted {
+  pub picture: VaDecPictureParameterBufferVP9,
+  pub slice: VaSliceParameterBufferVP9,
+  pub show: bool,
+  pub refresh: u32,
+  pub width: u32,
+  pub height: u32,
+  pub full_range: bool,
+  pub next: Sequence,
+}
+
+#[allow(clippy::large_enum_variant)]
+pub enum Action {
+  /// Redisplay reference slot `slot`. The reference map does not change.
+  Show {
+    // Read by the Linux session. That module is not built on Darwin.
+    #[allow(dead_code)]
+    slot: usize,
+  },
+  Submit(Submitted),
+}
+
+/// Split a superframe. A buffer that is not one is a single frame.
+pub fn split(bytes: &[u8]) -> Result<Vec<&[u8]>, DecodeError> {
+  if bytes.is_empty() {
+    return Err(DecodeError::Rejected);
+  }
+  let Some(sizes) = superframe_sizes(bytes) else {
+    return Ok(vec![bytes]);
+  };
+  let mut frames = Vec::with_capacity(sizes.len());
+  let mut offset = 0usize;
+  for size in sizes {
+    let end = offset.checked_add(size).ok_or(DecodeError::Rejected)?;
+    if end > bytes.len() {
+      return Err(DecodeError::Rejected);
+    }
+    frames.push(&bytes[offset..end]);
+    offset = end;
+  }
+  Ok(frames)
+}
+
+pub fn action(
+  frame: &[u8],
+  refs: &Refs,
+  sequence: &Sequence,
+) -> Result<Action, DecodeError> {
+  let mut reader = BitReader::new(frame);
+  let mut header = parse_uncompressed_header(&mut reader, &refs.dims)
+    .map_err(|_| DecodeError::Rejected)?;
+  if header.show_existing_frame {
+    let slot = header.frame_to_show as usize;
+    if slot >= 8 || refs.surfaces[slot] == INVALID_SURFACE {
+      return Err(DecodeError::Rejected);
+    }
+    return Ok(Action::Show { slot });
+  }
+  if !header.sized || header.width == 0 || header.height == 0 {
+    return Err(DecodeError::Rejected);
+  }
+  let mut next = *sequence;
+  if header.key_frame || header.intra_only {
+    next.bit_depth = header.bit_depth;
+    next.subsampling_x = header.subsampling_x;
+    next.subsampling_y = header.subsampling_y;
+    if let Some(full) = crate::video::vp9::signaled_full_range(
+      frame,
+      header.profile,
+      header.key_frame,
+      header.intra_only,
+    ) {
+      next.full_range = full;
+    }
+  } else {
+    header.bit_depth = sequence.bit_depth;
+    header.subsampling_x = sequence.subsampling_x;
+    header.subsampling_y = sequence.subsampling_y;
+  }
+  if header.profile != 0
+    || header.bit_depth != 8
+    || header.subsampling_x != 1
+    || header.subsampling_y != 1
+  {
+    return Err(DecodeError::Rejected);
+  }
+  next.carry = resolve(&mut header, &sequence.carry);
+  let frame_width =
+    u16::try_from(header.width).map_err(|_| DecodeError::Rejected)?;
+  let frame_height =
+    u16::try_from(header.height).map_err(|_| DecodeError::Rejected)?;
+  let header_bytes = u8::try_from(header.uncompressed_bytes)
+    .map_err(|_| DecodeError::Rejected)?;
+  let partition =
+    u16::try_from(header.header_size).map_err(|_| DecodeError::Rejected)?;
+  let covered = header
+    .uncompressed_bytes
+    .saturating_add(header.header_size as usize);
+  if covered > frame.len() {
+    return Err(DecodeError::Rejected);
+  }
+  Ok(Action::Submit(Submitted {
+    picture: picture(
+      &header,
+      refs,
+      frame_width,
+      frame_height,
+      header_bytes,
+      partition,
+    ),
+    slice: slice(frame, &header),
+    show: header.show_frame,
+    refresh: if header.key_frame {
+      0xFF
+    } else {
+      header.refresh_frame_flags
+    },
+    width: header.width,
+    height: header.height,
+    full_range: next.full_range,
+    next,
+  }))
+}
+
+fn resolve(header: &mut FrameHeader, carry: &Carry) -> Carry {
+  let mut next = *carry;
+  if header.key_frame || header.intra_only {
+    next.seg_feature_enabled = [[false; 4]; 8];
+    next.seg_feature_data = [[0; 4]; 8];
+    next.seg_abs_delta = false;
+  }
+  if header.seg_update_data {
+    next.seg_feature_enabled = header.seg_feature_enabled;
+    next.seg_feature_data = header.seg_feature_data;
+    next.seg_abs_delta = header.seg_abs_delta;
+  }
+  header.seg_feature_enabled = next.seg_feature_enabled;
+  header.seg_feature_data = next.seg_feature_data;
+  header.seg_abs_delta = next.seg_abs_delta;
+
+  if header.key_frame || header.intra_only || header.error_resilient {
+    next.lf_ref_deltas = [1, 0, -1, -1];
+    next.lf_mode_deltas = [0, 0];
+  }
+  for index in 0..4 {
+    if header.lf_ref_delta_updated[index] {
+      next.lf_ref_deltas[index] = header.lf_ref_deltas[index];
+    }
+  }
+  for index in 0..2 {
+    if header.lf_mode_delta_updated[index] {
+      next.lf_mode_deltas[index] = header.lf_mode_deltas[index];
+    }
+  }
+  header.lf_ref_deltas = next.lf_ref_deltas;
+  header.lf_mode_deltas = next.lf_mode_deltas;
+  next
+}
+
+fn picture(
+  header: &FrameHeader,
+  refs: &Refs,
+  frame_width: u16,
+  frame_height: u16,
+  header_bytes: u8,
+  partition: u16,
+) -> VaDecPictureParameterBufferVP9 {
+  VaDecPictureParameterBufferVP9 {
+    frame_width,
+    frame_height,
+    reference_frames: refs.surfaces,
+    pic_fields: pic_fields(header),
+    filter_level: header.loop_filter_level as u8,
+    sharpness_level: header.loop_filter_sharpness as u8,
+    log2_tile_rows: header.tile_rows_log2 as u8,
+    log2_tile_columns: header.tile_cols_log2 as u8,
+    frame_header_length_in_bytes: header_bytes,
+    first_partition_size: partition,
+    mb_segment_tree_probs: header.seg_tree_probs,
+    segment_pred_probs: header.seg_pred_probs,
+    profile: header.profile as u8,
+    bit_depth: header.bit_depth as u8,
+    va_reserved: [0; 8],
+  }
+}
+
+fn pic_fields(header: &FrameHeader) -> u32 {
+  let mut value = 0u32;
+  value |= header.subsampling_x & 1;
+  value |= (header.subsampling_y & 1) << 1;
+  if !header.key_frame {
+    value |= 1 << 2;
+  }
+  if header.show_frame {
+    value |= 1 << 3;
+  }
+  if header.error_resilient {
+    value |= 1 << 4;
+  }
+  if header.intra_only {
+    value |= 1 << 5;
+  }
+  if header.allow_high_precision_mv {
+    value |= 1 << 6;
+  }
+  value |= (header.interp_filter & 0x7) << 7;
+  if header.frame_parallel_decoding_mode {
+    value |= 1 << 10;
+  }
+  value |= (header.reset_frame_context & 0x3) << 11;
+  if header.refresh_frame_context {
+    value |= 1 << 13;
+  }
+  value |= (header.frame_context_idx & 0x3) << 14;
+  if header.seg_enabled {
+    value |= 1 << 16;
+  }
+  if header.seg_temporal_update {
+    value |= 1 << 17;
+  }
+  if header.seg_update_map {
+    value |= 1 << 18;
+  }
+  value |= ((header.ref_frame_idx[0] as u32) & 0x7) << 19;
+  if header.ref_sign_bias[0] {
+    value |= 1 << 22;
+  }
+  value |= ((header.ref_frame_idx[1] as u32) & 0x7) << 23;
+  if header.ref_sign_bias[1] {
+    value |= 1 << 26;
+  }
+  value |= ((header.ref_frame_idx[2] as u32) & 0x7) << 27;
+  if header.ref_sign_bias[2] {
+    value |= 1 << 30;
+  }
+  if header.lossless {
+    value |= 1 << 31;
+  }
+  value
+}
+
+fn slice(frame: &[u8], header: &FrameHeader) -> VaSliceParameterBufferVP9 {
+  let mut seg_param = [zero_segment(); 8];
+  let count = if header.seg_enabled { 8 } else { 1 };
+  for (index, param) in seg_param.iter_mut().enumerate().take(count) {
+    *param = segment(header, index);
+  }
+  VaSliceParameterBufferVP9 {
+    slice_data_size: frame.len() as u32,
+    slice_data_offset: 0,
+    slice_data_flag: 0,
+    seg_param,
+    va_reserved: [0; 4],
+  }
+}
+
+fn segment(header: &FrameHeader, index: usize) -> VaSegmentParameterVP9 {
+  let mut flags = 0u16;
+  if header.seg_enabled && header.seg_feature_enabled[index][SEG_REF] {
+    flags |= 1;
+    flags |= ((header.seg_feature_data[index][SEG_REF] as u16) & 0x3) << 1;
+  }
+  if header.seg_enabled && header.seg_feature_enabled[index][SEG_SKIP] {
+    flags |= 1 << 3;
+  }
+  let quant = quant_scales(header, index);
+  VaSegmentParameterVP9 {
+    segment_flags: flags,
+    filter_level: filter_levels(header, index),
+    luma_ac_quant_scale: quant[1],
+    luma_dc_quant_scale: quant[0],
+    chroma_ac_quant_scale: quant[3],
+    chroma_dc_quant_scale: quant[2],
+    va_reserved: [0; 4],
+  }
+}
+
+fn filter_levels(header: &FrameHeader, index: usize) -> [[u8; 2]; 4] {
+  let base = header.loop_filter_level as i32;
+  let mut level = base;
+  if header.seg_enabled && header.seg_feature_enabled[index][SEG_ALT_LF] {
+    let data = header.seg_feature_data[index][SEG_ALT_LF];
+    level = if header.seg_abs_delta {
+      data
+    } else {
+      base + data
+    };
+    level = level.clamp(0, 63);
+  }
+  let mut rows = [[0u8; 2]; 4];
+  if !header.lf_delta_enabled {
+    let value = level as u8;
+    for row in &mut rows {
+      row[0] = value;
+      row[1] = value;
+    }
+    return rows;
+  }
+  let scale = 1 << (base >> 5);
+  rows[0][0] = (level + header.lf_ref_deltas[0] * scale).clamp(0, 63) as u8;
+  for reference in 1..4 {
+    for mode in 0..2 {
+      let inter = level
+        + header.lf_ref_deltas[reference] * scale
+        + header.lf_mode_deltas[mode] * scale;
+      rows[reference][mode] = inter.clamp(0, 63) as u8;
+    }
+  }
+  rows
+}
+
+/// VP9 8-bit `dc_qlookup` and `ac_qlookup`. Hardware decode is 8-bit.
+const DC_QLOOKUP: [i16; 256] = [
+  4, 8, 8, 9, 10, 11, 12, 12, 13, 14, 15, 16, 17, 18, 19, 19, 20, 21, 22, 23,
+  24, 25, 26, 26, 27, 28, 29, 30, 31, 32, 32, 33, 34, 35, 36, 37, 38, 38, 39,
+  40, 41, 42, 43, 43, 44, 45, 46, 47, 48, 48, 49, 50, 51, 52, 53, 53, 54, 55,
+  56, 57, 57, 58, 59, 60, 61, 62, 62, 63, 64, 65, 66, 66, 67, 68, 69, 70, 70,
+  71, 72, 73, 74, 74, 75, 76, 77, 78, 78, 79, 80, 81, 81, 82, 83, 84, 85, 85,
+  87, 88, 90, 92, 93, 95, 96, 98, 99, 101, 102, 104, 105, 107, 108, 110, 111,
+  113, 114, 116, 117, 118, 120, 121, 123, 125, 127, 129, 131, 134, 136, 138,
+  140, 142, 144, 146, 148, 150, 152, 154, 156, 158, 161, 164, 166, 169, 172,
+  174, 177, 180, 182, 185, 187, 190, 192, 195, 199, 202, 205, 208, 211, 214,
+  217, 220, 223, 226, 230, 233, 237, 240, 243, 247, 250, 253, 257, 261, 265,
+  269, 272, 276, 280, 284, 288, 292, 296, 300, 304, 309, 313, 317, 322, 326,
+  330, 335, 340, 344, 349, 354, 359, 364, 369, 374, 379, 384, 389, 395, 400,
+  406, 411, 417, 423, 429, 435, 441, 447, 454, 461, 467, 475, 482, 489, 497,
+  505, 513, 522, 530, 539, 549, 559, 569, 579, 590, 602, 614, 626, 640, 654,
+  668, 684, 700, 717, 736, 755, 775, 796, 819, 843, 869, 896, 925, 955, 988,
+  1022, 1058, 1098, 1139, 1184, 1232, 1282, 1336,
+];
+
+const AC_QLOOKUP: [i16; 256] = [
+  4, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
+  27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45,
+  46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64,
+  65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83,
+  84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101,
+  102, 104, 106, 108, 110, 112, 114, 116, 118, 120, 122, 124, 126, 128, 130,
+  132, 134, 136, 138, 140, 142, 144, 146, 148, 150, 152, 155, 158, 161, 164,
+  167, 170, 173, 176, 179, 182, 185, 188, 191, 194, 197, 200, 203, 207, 211,
+  215, 219, 223, 227, 231, 235, 239, 243, 247, 251, 255, 260, 265, 270, 275,
+  280, 285, 290, 295, 300, 305, 311, 317, 323, 329, 335, 341, 347, 353, 359,
+  366, 373, 380, 387, 394, 401, 408, 416, 424, 432, 440, 448, 456, 465, 474,
+  483, 492, 501, 510, 520, 530, 540, 550, 560, 571, 582, 593, 604, 615, 627,
+  639, 651, 663, 676, 689, 702, 715, 729, 743, 757, 771, 786, 801, 816, 832,
+  848, 864, 881, 898, 915, 933, 951, 969, 988, 1007, 1026, 1046, 1066, 1087,
+  1108, 1129, 1151, 1173, 1196, 1219, 1243, 1267, 1292, 1317, 1343, 1369, 1396,
+  1423, 1451, 1479, 1508, 1537, 1567, 1597, 1628, 1660, 1692, 1725, 1759, 1793,
+  1828,
+];
+
+fn quant_scales(header: &FrameHeader, index: usize) -> [i16; 4] {
+  let mut qindex = header.base_q_idx as i32;
+  if header.seg_enabled && header.seg_feature_enabled[index][SEG_ALT_Q] {
+    let data = header.seg_feature_data[index][SEG_ALT_Q];
+    qindex = if header.seg_abs_delta {
+      data
+    } else {
+      qindex + data
+    };
+  }
+  let qindex = qindex.clamp(0, 255) as usize;
+  [
+    lookup(&DC_QLOOKUP, qindex as i32 + header.delta_q_y_dc),
+    AC_QLOOKUP[qindex],
+    lookup(&DC_QLOOKUP, qindex as i32 + header.delta_q_uv_dc),
+    lookup(&AC_QLOOKUP, qindex as i32 + header.delta_q_uv_ac),
+  ]
+}
+
+fn lookup(table: &[i16; 256], qindex: i32) -> i16 {
+  table[qindex.clamp(0, 255) as usize]
+}
+
+fn zero_segment() -> VaSegmentParameterVP9 {
+  VaSegmentParameterVP9 {
+    segment_flags: 0,
+    filter_level: [[0; 2]; 4],
+    luma_ac_quant_scale: 0,
+    luma_dc_quant_scale: 0,
+    chroma_ac_quant_scale: 0,
+    chroma_dc_quant_scale: 0,
+    va_reserved: [0; 4],
+  }
+}
+
+fn superframe_sizes(bytes: &[u8]) -> Option<Vec<usize>> {
+  let marker = *bytes.last()?;
+  if marker & 0xe0 != 0xc0 {
+    return None;
+  }
+  let frames = (marker & 0x7) as usize + 1;
+  let magnitude = ((marker >> 3) & 0x3) as usize + 1;
+  let index_size = 2 + magnitude * frames;
+  if bytes.len() < index_size {
+    return None;
+  }
+  let start = bytes.len() - index_size;
+  if bytes[start] != marker {
+    return None;
+  }
+  let mut sizes = Vec::with_capacity(frames);
+  let mut total = 0usize;
+  for index in 0..frames {
+    let mut size = 0usize;
+    for byte in 0..magnitude {
+      size |=
+        (bytes[start + 1 + index * magnitude + byte] as usize) << (8 * byte);
+    }
+    if size == 0 {
+      return None;
+    }
+    total = total.checked_add(size)?;
+    sizes.push(size);
+  }
+  if total != start { None } else { Some(sizes) }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::{Action, INVALID_SURFACE, Refs, Sequence, action, split};
+
+  #[test]
+  fn profile0_keyframe_fills_the_picture() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+      .join("../../tests/fixtures/webcodecs/vp9.frame");
+    let bytes = std::fs::read(&path).expect("fixture");
+    let refs = Refs {
+      surfaces: [INVALID_SURFACE; 8],
+      dims: [(0, 0); 8],
+    };
+    let Action::Submit(step) =
+      action(&bytes, &refs, &Sequence::default()).expect("header")
+    else {
+      panic!("show existing");
+    };
+    assert_eq!((step.width, step.height), (64, 64));
+    assert_eq!(step.picture.profile, 0);
+    assert_eq!(step.picture.bit_depth, 8);
+    assert!(step.picture.frame_header_length_in_bytes > 0);
+    assert_eq!(step.slice.slice_data_size, bytes.len() as u32);
+    assert_eq!(step.slice.slice_data_offset, 0);
+    assert_eq!(step.slice.slice_data_flag, 0);
+    assert!(step.show);
+    assert!(!step.full_range);
+    assert!(!step.next.full_range);
+    assert_eq!(step.next.bit_depth, 8);
+    assert_eq!((step.next.subsampling_x, step.next.subsampling_y), (1, 1));
+    assert_eq!(step.refresh, 0xFF);
+    assert_eq!(step.picture.pic_fields & 0b1011, 0b1011);
+    assert_ne!(step.slice.seg_param[0].luma_ac_quant_scale, 0);
+    assert_eq!(step.slice.seg_param[1].luma_ac_quant_scale, 0);
+  }
+
+  #[test]
+  fn a_matching_index_is_a_superframe() {
+    let marker = 0xc1u8;
+    let bytes = [b'a', b'a', b'a', b'a', b'b', b'b', marker, 4, 2, marker];
+    let frames = split(&bytes).expect("split");
+    assert_eq!(frames, vec![&bytes[..4], &bytes[4..6]]);
+    assert_eq!(split(b"abcd").unwrap(), vec![&b"abcd"[..]]);
+  }
+}

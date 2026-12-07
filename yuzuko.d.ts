@@ -16563,8 +16563,9 @@ interface EncodedVideoChunkInit {
  * Decodes H.264 (`avc1`, `avc3`) on the platform hardware decoder, AV1
  * (`av01`, profiles 0–2 at 8, 10, and 12 bits) with that hardware decoder or
  * rav1d, and VP9 (`vp09`, profiles 0–3 at 8, 10, and 12 bits when the chroma
- * subsampling matches the profile) with rusty_vp9. There is no software H.264
- * decoder and no hardware VP9 decoder. `vp8` and `VideoEncoder` are absent.
+ * subsampling matches the profile) with that hardware decoder for profile 0
+ * at 8-bit 4:2:0, or rusty_vp9. There is no software H.264 decoder. `vp8` and
+ * `VideoEncoder` are absent.
  *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoDecoder)
  */
@@ -16596,8 +16597,10 @@ interface VideoDecoder extends EventTarget {
    *
    * An omitted H.264 `description` is Annex B and an omitted AV1 `description` is
    * a raw OBU sequence. An omitted VP9 `description` is a raw frame. A present
-   * VP9 `description` is a `vpcC` and is not prepended to a chunk. An unsupported
-   * codec closes the decoder and reports
+   * VP9 `description` is a `vpcC` and is not prepended to a chunk. Profile 0
+   * at 8-bit 4:2:0 with a coded size uses the platform hardware decoder when
+   * that session opens. `prefer-software`, and every other accepted profile,
+   * use rusty_vp9. An unsupported codec closes the decoder and reports
    * `NotSupportedError` to `error`. `configure` does not throw for that case.
    *
    * @throws {@link TypeError} when `config` is missing a required member,

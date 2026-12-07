@@ -20,6 +20,11 @@
 //! Samples stay OBU temporal units. The sequence header is the `av1C` config
 //! OBUs. A missing profile or transform fails this open so the caller can
 //! use rav1d. A sample that is not a DXGI surface fails the decode.
+//!
+//! VP9 uses the same rule when the device offers `VP9_VLD_PROFILE0`. The
+//! sequence header is the `vpcC` record and each sample is one raw frame.
+//! A missing profile or transform fails this open so the caller can use
+//! rusty_vp9.
 
 use std::mem::ManuallyDrop;
 use std::ptr::{from_mut, from_ref, null_mut};
@@ -28,8 +33,9 @@ use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
 use windows::Win32::Graphics::Direct3D11::{
   D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_DECODER_PROFILE_AV1_VLD_PROFILE0,
-  D3D11_DECODER_PROFILE_H264_VLD_NOFGT, D3D11_SDK_VERSION, D3D11CreateDevice,
-  ID3D11Device, ID3D11Multithread, ID3D11VideoDevice,
+  D3D11_DECODER_PROFILE_H264_VLD_NOFGT, D3D11_DECODER_PROFILE_VP9_VLD_PROFILE0,
+  D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device, ID3D11Multithread,
+  ID3D11VideoDevice,
 };
 use windows::Win32::Media::MediaFoundation::{
   IMF2DBuffer2, IMFActivate, IMFDXGIBuffer, IMFDXGIDeviceManager,
@@ -45,6 +51,7 @@ use windows::Win32::Media::MediaFoundation::{
   MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
   MFT_REGISTER_TYPE_INFO, MFTEnumEx, MFVideoFormat_ARGB32, MFVideoFormat_AV1,
   MFVideoFormat_H264, MFVideoFormat_NV12, MFVideoFormat_RGB32,
+  MFVideoFormat_VP90,
 };
 use windows::Win32::System::Com::{
   COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree,
@@ -75,6 +82,8 @@ enum Elementary {
   Avc(Vec<u8>),
   /// One temporal unit of OBUs. Nothing is prepended.
   Av1,
+  /// One VP9 frame. Nothing is prepended.
+  Vp9,
 }
 
 pub fn supports_avc() -> bool {
@@ -85,6 +94,11 @@ pub fn supports_avc() -> bool {
 pub fn supports_av1() -> bool {
   hardware_count(&MFVideoFormat_AV1)
     && gpu_device(D3D11_DECODER_PROFILE_AV1_VLD_PROFILE0).is_ok()
+}
+
+pub fn supports_vp9() -> bool {
+  hardware_count(&MFVideoFormat_VP90)
+    && gpu_device(D3D11_DECODER_PROFILE_VP9_VLD_PROFILE0).is_ok()
 }
 
 /// A Direct3D 11 device whose video decoder offers `profile`.
@@ -291,6 +305,71 @@ pub fn open_av1(
   Ok(session)
 }
 
+pub fn open_vp9(
+  description: &[u8],
+  width: u32,
+  height: u32,
+) -> Result<Session, DecodeError> {
+  if width == 0 || height == 0 || description.is_empty() {
+    return Err(DecodeError::Rejected);
+  }
+  if !hardware_count(&MFVideoFormat_VP90) {
+    return Err(DecodeError::Unsupported);
+  }
+  let device = gpu_device(D3D11_DECODER_PROFILE_VP9_VLD_PROFILE0)?;
+  let manager = device_manager(&device)?;
+  let transform = activate_aware(&MFVideoFormat_VP90)?;
+  unsafe {
+    let attributes = transform
+      .GetAttributes()
+      .map_err(|_| DecodeError::Unsupported)?;
+    let _ = attributes.SetUINT32(&MF_LOW_LATENCY, 1);
+    transform
+      .ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, manager.as_raw() as usize)
+      .map_err(|_| DecodeError::Unsupported)?;
+    let input: IMFMediaType =
+      MFCreateMediaType().map_err(|_| DecodeError::Rejected)?;
+    input
+      .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
+      .map_err(|_| DecodeError::Rejected)?;
+    input
+      .SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_VP90)
+      .map_err(|_| DecodeError::Rejected)?;
+    input
+      .SetUINT64(&MF_MT_FRAME_SIZE, pack_size(width, height))
+      .map_err(|_| DecodeError::Rejected)?;
+    input
+      .SetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, description)
+      .map_err(|_| DecodeError::Rejected)?;
+    transform
+      .SetInputType(0, &input, 0)
+      .map_err(|_| DecodeError::Unsupported)?;
+  }
+  let mut session = Session {
+    transform,
+    _device: device,
+    _manager: manager,
+    origin_x: 0,
+    origin_y: 0,
+    visible_width: width,
+    visible_height: height,
+    coded_width: width,
+    coded_height: height,
+    elementary: Elementary::Vp9,
+  };
+  session.bind_output()?;
+  unsafe {
+    session
+      .transform
+      .ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)
+      .map_err(|_| DecodeError::Rejected)?;
+    let _ = session
+      .transform
+      .ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
+  }
+  Ok(session)
+}
+
 impl Session {
   pub fn decode(&mut self, bytes: &[u8]) -> Result<Vec<Raster>, DecodeError> {
     if bytes.is_empty() {
@@ -307,7 +386,7 @@ impl Session {
         stream.extend(h264::annex_b_sample(bytes)?);
         stream
       }
-      Elementary::Av1 => bytes.to_vec(),
+      Elementary::Av1 | Elementary::Vp9 => bytes.to_vec(),
     };
     unsafe {
       let sample = sample_with_bytes(&stream)?;

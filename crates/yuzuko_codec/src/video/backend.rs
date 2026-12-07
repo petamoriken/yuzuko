@@ -1,6 +1,8 @@
 //! H.264 stays on the platform hardware decoder. There is no software
 //! fallback. AV1 uses that hardware decoder when the session opens, and
 //! rav1d when it does not. `prefer-software` keeps AV1 on rav1d. VP9 uses
+//! that hardware decoder for profile 0 at 8-bit 4:2:0 when the session
+//! opens, and rusty_vp9 otherwise. `prefer-software` keeps VP9 on
 //! rusty_vp9.
 
 use yuzuko_image::Raster;
@@ -33,6 +35,9 @@ pub struct VideoConfig {
   pub width: u32,
   pub height: u32,
   pub acceleration: Acceleration,
+  /// Codec string. Hardware VP9 reads it to build a `vpcC` when
+  /// `description` is empty. H.264 and AV1 leave it empty.
+  pub codec_string: String,
 }
 
 pub struct VideoBackend {
@@ -236,12 +241,48 @@ fn open_vp9(config: VideoConfig) -> Result<VideoBackend, DecodeError> {
   {
     return Err(DecodeError::Unsupported);
   }
+  if config.acceleration != Acceleration::PreferSoftware
+    && let Some(inner) = hardware_vp9(&config)
+  {
+    return Ok(VideoBackend {
+      inner,
+      annex_b: false,
+      width: config.width,
+      height: config.height,
+    });
+  }
   Ok(VideoBackend {
     inner: VideoInner::Vp9(crate::video::vp9::Vp9Session::open()),
     annex_b: false,
     width: config.width,
     height: config.height,
   })
+}
+
+/// A hardware session, or nothing when this target cannot decode the
+/// configuration. A missing decoder selects rusty_vp9.
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+fn hardware_vp9(config: &VideoConfig) -> Option<VideoInner> {
+  if config.width == 0 || config.height == 0 {
+    return None;
+  }
+  let record =
+    crate::video::vp9::hardware_vpc(&config.codec_string, &config.description)?;
+  if !crate::platform::supports_vp9() {
+    return None;
+  }
+  crate::platform::open_vp9(&record, config.width, config.height)
+    .ok()
+    .map(VideoInner::Hardware)
+}
+
+#[cfg(not(any(
+  target_os = "macos",
+  target_os = "windows",
+  target_os = "linux"
+)))]
+fn hardware_vp9(_config: &VideoConfig) -> Option<VideoInner> {
+  None
 }
 
 fn map_av1(error: yuzuko_image::rav1d::Av1Error) -> DecodeError {
@@ -362,6 +403,7 @@ mod tests {
       width,
       height,
       acceleration,
+      codec_string: String::new(),
     })
     .expect("configure");
     (backend, bytes, track.samples, opened)
@@ -474,42 +516,169 @@ mod vp9_route {
     Acceleration, Codec, Picture, VideoBackend, VideoConfig, VideoInner,
   };
 
+  fn config(
+    acceleration: Acceleration,
+    codec: &str,
+    description: Vec<u8>,
+    width: u32,
+    height: u32,
+  ) -> VideoConfig {
+    VideoConfig {
+      codec: Codec::Vp9,
+      description,
+      width,
+      height,
+      acceleration,
+      codec_string: codec.to_string(),
+    }
+  }
+
   #[test]
-  fn every_acceleration_uses_rusty_vp9() {
+  fn profile0_uses_hardware_when_the_session_opens() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
       .join("../../tests/fixtures/webcodecs/vp9.frame");
     let bytes = std::fs::read(&path).unwrap_or_else(|error| {
       panic!("{}: {error}", path.display());
     });
+    let record =
+      crate::video::vp9::hardware_vpc("vp09.00.10.08", &[]).expect("vpcC");
+    let opened = probe_hardware(&record, 64, 64);
     for acceleration in [
       Acceleration::NoPreference,
       Acceleration::PreferHardware,
       Acceleration::PreferSoftware,
     ] {
-      let mut backend = VideoBackend::open(VideoConfig {
-        codec: Codec::Vp9,
-        description: Vec::new(),
-        width: 0,
-        height: 0,
+      let mut backend = VideoBackend::open(config(
         acceleration,
-      })
+        "vp09.00.10.08",
+        Vec::new(),
+        64,
+        64,
+      ))
       .expect("configure");
-      assert!(matches!(backend.inner, VideoInner::Vp9(_)));
+      let hardware = opened && acceleration != Acceleration::PreferSoftware;
+      if hardware {
+        assert!(matches!(backend.inner, VideoInner::Hardware(_)));
+      } else {
+        assert!(matches!(backend.inner, VideoInner::Vp9(_)));
+      }
       let mut frames = backend.decode(&bytes).expect("decode");
       frames.extend(backend.flush().expect("flush"));
       assert_eq!(frames.len(), 1);
-      let Picture::Vp9(picture) = &frames[0] else {
-        panic!("vp9 picture");
-      };
-      assert_eq!((picture.width, picture.height), (64, 64));
+      match &frames[0] {
+        Picture::Vp9(picture) => {
+          assert!(!hardware);
+          assert_eq!((picture.width, picture.height), (64, 64));
+        }
+        Picture::Raster(raster) => {
+          assert!(hardware);
+          assert_eq!((raster.width, raster.height), (64, 64));
+        }
+        Picture::Rav1d(_) => panic!("vp9 used rav1d"),
+      }
     }
-    let rejected = VideoBackend::open(VideoConfig {
-      codec: Codec::Vp9,
-      description: vec![1, 2, 3, 4],
-      width: 64,
-      height: 64,
-      acceleration: Acceleration::PreferSoftware,
-    });
+    let software = VideoBackend::open(config(
+      Acceleration::PreferSoftware,
+      "vp09.02.10.10",
+      Vec::new(),
+      64,
+      64,
+    ))
+    .expect("profile 2");
+    assert!(matches!(software.inner, VideoInner::Vp9(_)));
+    let high = VideoBackend::open(config(
+      Acceleration::PreferHardware,
+      "vp09.02.10.10",
+      Vec::new(),
+      64,
+      64,
+    ))
+    .expect("profile 2 hardware preference");
+    assert!(matches!(high.inner, VideoInner::Vp9(_)));
+    let rejected = VideoBackend::open(config(
+      Acceleration::PreferSoftware,
+      "vp09.00.10.08",
+      vec![1, 2, 3, 4],
+      64,
+      64,
+    ));
     assert!(rejected.is_err());
+  }
+
+  #[test]
+  fn wpt_clip_decodes_with_no_preference() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+      .join("../../tests/wpt/suite/webcodecs/vp9.mp4");
+    let bytes = std::fs::read(&path).unwrap_or_else(|error| {
+      panic!("{}: {error}", path.display());
+    });
+    const CHUNKS: &[(usize, usize)] = &[
+      (44, 3315),
+      (3359, 203),
+      (3562, 245),
+      (3807, 172),
+      (3979, 312),
+      (4291, 170),
+      (4461, 195),
+      (4656, 181),
+      (4837, 356),
+      (5193, 159),
+    ];
+    let record =
+      crate::video::vp9::hardware_vpc("vp09.00.10.08", &[]).expect("vpcC");
+    let hardware = probe_hardware(&record, 320, 240);
+    let mut backend = VideoBackend::open(config(
+      Acceleration::NoPreference,
+      "vp09.00.10.08",
+      Vec::new(),
+      320,
+      240,
+    ))
+    .expect("configure");
+    if hardware {
+      assert!(matches!(backend.inner, VideoInner::Hardware(_)));
+    } else {
+      assert!(matches!(backend.inner, VideoInner::Vp9(_)));
+    }
+    let mut frames = Vec::new();
+    for (offset, size) in CHUNKS {
+      let sample = &bytes[*offset..*offset + *size];
+      let decoded = backend.decode(sample).unwrap_or_else(|error| {
+        panic!("decode {error:?} hardware={hardware}");
+      });
+      frames.extend(decoded);
+    }
+    frames.extend(backend.flush().unwrap_or_else(|error| {
+      panic!("flush {error:?} hardware={hardware}");
+    }));
+    assert_eq!(frames.len(), 10, "hardware={hardware}");
+    for frame in &frames {
+      match frame {
+        Picture::Vp9(picture) => {
+          assert!(!hardware);
+          assert_eq!((picture.width, picture.height), (320, 240));
+        }
+        Picture::Raster(raster) => {
+          assert!(hardware);
+          assert_eq!((raster.width, raster.height), (320, 240));
+        }
+        Picture::Rav1d(_) => panic!("vp9 used rav1d"),
+      }
+    }
+  }
+
+  #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+  fn probe_hardware(record: &[u8], width: u32, height: u32) -> bool {
+    crate::platform::supports_vp9()
+      && crate::platform::open_vp9(record, width, height).is_ok()
+  }
+
+  #[cfg(not(any(
+    target_os = "macos",
+    target_os = "windows",
+    target_os = "linux"
+  )))]
+  fn probe_hardware(_record: &[u8], _width: u32, _height: u32) -> bool {
+    false
   }
 }

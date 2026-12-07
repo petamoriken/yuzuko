@@ -2041,6 +2041,7 @@ fn video_open_config(checked: &VideoChecked) -> Option<VideoConfig> {
     description: checked.description.clone().unwrap_or_default(),
     width: checked.width.unwrap_or(0),
     height: checked.height.unwrap_or(0),
+    codec_string: checked.codec.clone(),
     acceleration: match checked.acceleration.as_deref() {
       Some("prefer-hardware") => Acceleration::PreferHardware,
       Some("prefer-software") => Acceleration::PreferSoftware,
