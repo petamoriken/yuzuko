@@ -2006,19 +2006,15 @@ pub fn create_render_pipeline(
       })
     })
     .collect::<Vec<_>>();
-  let fragment_state = if let Some(stage) = &fragment {
-    Some(wgpu::FragmentState {
-      module: &stage.module,
-      entry_point: stage.entry.as_deref(),
-      compilation_options: wgpu::PipelineCompilationOptions {
-        constants: &fragment_pairs,
-        ..Default::default()
-      },
-      targets: &target_refs,
-    })
-  } else {
-    None
-  };
+  let fragment_state = fragment.as_ref().map(|stage| wgpu::FragmentState {
+    module: &stage.module,
+    entry_point: stage.entry.as_deref(),
+    compilation_options: wgpu::PipelineCompilationOptions {
+      constants: &fragment_pairs,
+      ..Default::default()
+    },
+    targets: &target_refs,
+  });
   let primitive = primitive_state(scope, object, features)?;
   let depth_stencil = depth_stencil_state(scope, object, features)?;
   let multisample = multisample_state(scope, object)?;
