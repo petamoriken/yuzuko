@@ -343,6 +343,29 @@ fn install_presented_bitmap(id: u64, snapshot: CanvasSnapshot) {
   record::present_bitmap(id, snapshot.width, snapshot.height, snapshot.bytes);
 }
 
+fn raster_from_snapshot(
+  snapshot: CanvasSnapshot,
+) -> Option<yuzuko_image::Raster> {
+  let space = if snapshot.display_p3 {
+    ColorSpace::DisplayP3
+  } else {
+    ColorSpace::Srgb
+  };
+  let format = if snapshot.float16 {
+    SampleFormat::Float16
+  } else {
+    SampleFormat::Unorm8
+  };
+  let mut raster =
+    yuzuko_image::Raster::new(snapshot.width, snapshot.height, space, format)
+      .ok()?;
+  if raster.bytes.len() != snapshot.bytes.len() {
+    return None;
+  }
+  raster.bytes = snapshot.bytes;
+  Some(raster)
+}
+
 fn snapshot(id: u64) -> Option<CanvasSnapshot> {
   snapshot_raster(id).map(|raster| CanvasSnapshot {
     width: raster.width,
@@ -354,6 +377,13 @@ fn snapshot(id: u64) -> Option<CanvasSnapshot> {
 }
 
 fn snapshot_raster(id: u64) -> Option<yuzuko_image::Raster> {
+  match yuzuko_window::webgpu_canvas_image(id) {
+    yuzuko_window::GpuCanvasImage::Absent => {}
+    yuzuko_window::GpuCanvasImage::Unavailable => return None,
+    yuzuko_window::GpuCanvasImage::Ready(snapshot) => {
+      return raster_from_snapshot(snapshot);
+    }
+  }
   if let Some(raster) =
     record::with_drawing(id, |drawing| replay::rasterize(drawing))
   {

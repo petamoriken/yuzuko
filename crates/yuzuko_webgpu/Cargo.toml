@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+half.workspace = true
 pollster.workspace = true
 v8.workspace = true
 wgpu.workspace = true

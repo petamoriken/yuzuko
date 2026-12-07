@@ -2685,13 +2685,23 @@ fn blend_color(
     return Err(OpError::type_("The blend constant is invalid"));
   };
   if let Ok(array) = v8::Local::<v8::Array>::try_from(value) {
-    return sequence_color(scope, object, array.length());
+    return sequence_color(
+      scope,
+      object,
+      array.length(),
+      "The blend constant is invalid",
+    );
   }
   if value.is_typed_array()
     && let Ok(typed) = v8::Local::<v8::TypedArray>::try_from(value)
   {
     let length = u32::try_from(typed.length()).unwrap_or(u32::MAX);
-    return sequence_color(scope, object, length);
+    return sequence_color(
+      scope,
+      object,
+      length,
+      "The blend constant is invalid",
+    );
   }
   Ok(wgpu::Color {
     r: required_channel(scope, object, "r")?,
@@ -2705,16 +2715,17 @@ fn sequence_color(
   scope: &mut v8::PinScope,
   object: v8::Local<v8::Object>,
   length: u32,
+  invalid: &'static str,
 ) -> Result<wgpu::Color, OpError> {
   if length != 3 && length != 4 {
-    return Err(OpError::type_("The blend constant is invalid"));
+    return Err(OpError::type_(invalid));
   }
   Ok(wgpu::Color {
-    r: indexed_channel(scope, object, 0)?,
-    g: indexed_channel(scope, object, 1)?,
-    b: indexed_channel(scope, object, 2)?,
+    r: indexed_channel(scope, object, 0, invalid)?,
+    g: indexed_channel(scope, object, 1, invalid)?,
+    b: indexed_channel(scope, object, 2, invalid)?,
     a: if length == 4 {
-      indexed_channel(scope, object, 3)?
+      indexed_channel(scope, object, 3, invalid)?
     } else {
       1.0
     },
@@ -2725,10 +2736,11 @@ fn indexed_channel(
   scope: &mut v8::PinScope,
   object: v8::Local<v8::Object>,
   index: u32,
+  invalid: &str,
 ) -> Result<f64, OpError> {
   let value = object
     .get_index(scope, index)
-    .ok_or_else(|| OpError::type_("The blend constant is invalid"))?;
+    .ok_or_else(|| OpError::type_(invalid))?;
   js::finite_number(scope, value)
 }
 
@@ -2761,6 +2773,27 @@ fn clear_color(
   let Some(value) = value else {
     return Ok(wgpu::Color::TRANSPARENT);
   };
+  // An array is an object in V8. The sequence form is checked first.
+  if let Ok(array) = v8::Local::<v8::Array>::try_from(value) {
+    let Some(object) = js::object(scope, value) else {
+      return Err(OpError::type_("The clear value is invalid"));
+    };
+    return sequence_color(
+      scope,
+      object,
+      array.length(),
+      "The clear value is invalid",
+    );
+  }
+  if value.is_typed_array()
+    && let Ok(typed) = v8::Local::<v8::TypedArray>::try_from(value)
+  {
+    let Some(object) = js::object(scope, value) else {
+      return Err(OpError::type_("The clear value is invalid"));
+    };
+    let length = u32::try_from(typed.length()).unwrap_or(u32::MAX);
+    return sequence_color(scope, object, length, "The clear value is invalid");
+  }
   if let Some(object) = js::object(scope, value) {
     return Ok(wgpu::Color {
       r: color_channel(scope, object, "r", 0.0)?,

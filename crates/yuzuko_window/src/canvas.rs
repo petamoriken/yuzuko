@@ -38,6 +38,14 @@ pub struct CanvasSnapshot {
   pub bytes: Vec<u8>,
 }
 
+/// A copy of a WebGPU canvas for `drawImage`, `createImageBitmap`, and
+/// `transferToImageBitmap`. `Absent` means this id is not a WebGPU context.
+pub enum GpuCanvasImage {
+  Absent,
+  Ready(CanvasSnapshot),
+  Unavailable,
+}
+
 pub type GetContextFn = fn(
   &mut v8::PinScope,
   &OffscreenCanvas,
@@ -118,8 +126,11 @@ pub struct WebGpuHooks {
   ) -> bool,
   pub discard_staged: fn(),
   pub expire: fn(u64),
-  pub resized: fn(u64),
+  pub resized: fn(u64, f64, f64),
   pub dispose: fn(u64),
+  /// The current drawing buffer, straight alpha, in the canvas color space.
+  /// `Unavailable` when the bitmap cannot be copied.
+  pub image: fn(u64) -> GpuCanvasImage,
 }
 
 fn webgpu_hooks() -> Option<&'static WebGpuHooks> {
@@ -169,6 +180,13 @@ pub(crate) fn webgpu_after_frame(id: u64) {
 
 pub fn snapshot_canvas(id: u64) -> Option<CanvasSnapshot> {
   canvas_hooks().and_then(|hooks| (hooks.snapshot)(id))
+}
+
+/// The WebGPU drawing buffer for this canvas, when its context is WebGPU.
+pub fn webgpu_canvas_image(id: u64) -> GpuCanvasImage {
+  webgpu_hooks()
+    .map(|hooks| (hooks.image)(id))
+    .unwrap_or(GpuCanvasImage::Absent)
 }
 
 /// True when this canvas's 2D context has an unmatched `beginLayer`.
@@ -375,7 +393,7 @@ impl OffscreenCanvas {
         (hooks.resized)(self.id, width, height);
       }
       if let Some(hooks) = webgpu_hooks() {
-        (hooks.resized)(self.id);
+        (hooks.resized)(self.id, width, height);
       }
     }
   }

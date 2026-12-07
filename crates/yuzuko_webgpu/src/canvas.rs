@@ -15,7 +15,9 @@ use yuzuko_image::premultiply;
 use yuzuko_image::unpremultiply;
 use yuzuko_image::{FramePixels, frame_pixels};
 use yuzuko_macros::op;
+use yuzuko_window::CanvasSnapshot;
 use yuzuko_window::ContextKind;
+use yuzuko_window::GpuCanvasImage;
 use yuzuko_window::OffscreenCanvas;
 use yuzuko_window::PresentRequest;
 use yuzuko_window::PresentTarget;
@@ -45,6 +47,8 @@ struct Current {
 struct Slot {
   config: Option<Config>,
   current: Option<Current>,
+  width: u32,
+  height: u32,
 }
 
 std::thread_local! {
@@ -73,12 +77,19 @@ impl GpuCanvasContext {
     scope: &mut v8::PinScope,
     id: u64,
     canvas: v8::Local<v8::Object>,
+    width: f64,
+    height: f64,
   ) -> Self {
     CANVASES.with(|canvases| {
-      canvases.borrow_mut().entry(id).or_insert_with(|| Slot {
+      let mut canvases = canvases.borrow_mut();
+      let slot = canvases.entry(id).or_insert_with(|| Slot {
         config: None,
         current: None,
+        width: 0,
+        height: 0,
       });
+      slot.width = stored_dimension(width);
+      slot.height = stored_dimension(height);
     });
     Self {
       id,
@@ -157,6 +168,12 @@ impl GpuCanvasContext {
       }
     };
     require_tone_mapping(scope, object)?;
+    let (width, height) = self.canvas_extent(scope)?;
+    if width == 0 || height == 0 {
+      state::report_validation(device_id, "The canvas width or height is zero");
+      remember_size(self.id, width, height);
+      return Ok(());
+    }
     let mut view_formats = Vec::new();
     if let Some(list) = js::get(scope, object, "viewFormats")? {
       let array = v8::Local::<v8::Array>::try_from(list)
@@ -174,7 +191,11 @@ impl GpuCanvasContext {
       let slot = canvases.entry(self.id).or_insert_with(|| Slot {
         config: None,
         current: None,
+        width: 0,
+        height: 0,
       });
+      slot.width = width;
+      slot.height = height;
       slot.config = Some(Config {
         device_id,
         device: device_global,
@@ -384,10 +405,10 @@ fn require_tone_mapping(
 }
 
 impl GpuCanvasContext {
-  fn bitmap_size(
+  fn canvas_bitmap(
     &self,
     scope: &mut v8::PinScope,
-  ) -> Result<(u32, u32), OpError> {
+  ) -> Result<(u64, f64, f64), OpError> {
     let object = {
       let canvas = self.canvas.borrow();
       yuzuko_core::op::traced_local(scope, &canvas)
@@ -396,10 +417,26 @@ impl GpuCanvasContext {
       OpError::dom("InvalidStateError", "The canvas has no pixels")
     })?;
     let value: v8::Local<v8::Value> = object.into();
-    let (_id, width, height) = yuzuko_window::offscreen_canvas(scope, value)
-      .ok_or_else(|| {
-        OpError::dom("InvalidStateError", "The canvas has no pixels")
-      })?;
+    yuzuko_window::offscreen_canvas(scope, value).ok_or_else(|| {
+      OpError::dom("InvalidStateError", "The canvas has no pixels")
+    })
+  }
+
+  /// Canvas size in pixels, including a zero edge. `configure` of a zero
+  /// edge records a validation error and leaves the configuration in place.
+  fn canvas_extent(
+    &self,
+    scope: &mut v8::PinScope,
+  ) -> Result<(u32, u32), OpError> {
+    let (_id, width, height) = self.canvas_bitmap(scope)?;
+    Ok((stored_dimension(width), stored_dimension(height)))
+  }
+
+  fn bitmap_size(
+    &self,
+    scope: &mut v8::PinScope,
+  ) -> Result<(u32, u32), OpError> {
+    let (_id, width, height) = self.canvas_bitmap(scope)?;
     let width = bitmap_dimension(width)?;
     let height = bitmap_dimension(height)?;
     if width == 0 || height == 0 {
@@ -432,7 +469,9 @@ pub fn get_context(
     return Ok(Js::null(scope));
   }
   let this = v8::Local::new(scope, &this);
-  let context = GpuCanvasContext::create(scope, canvas.id(), this);
+  let (width, height) = canvas.bitmap();
+  let context =
+    GpuCanvasContext::create(scope, canvas.id(), this, width, height);
   let object = unsafe { yuzuko_core::op::wrap_instance(scope, context) };
   canvas.store_context(scope, ContextKind::WebGpu, object);
   let value: v8::Local<v8::Value> = object.into();
@@ -762,7 +801,8 @@ pub fn expire(id: u64) {
   expire_current(id);
 }
 
-pub fn resized(id: u64) {
+pub fn resized(id: u64, width: f64, height: f64) {
+  remember_size(id, stored_dimension(width), stored_dimension(height));
   expire_current(id);
 }
 
@@ -785,6 +825,311 @@ fn expire_current(id: u64) {
       *current.texture.borrow_mut() = None;
     }
   });
+}
+
+fn remember_size(id: u64, width: u32, height: u32) {
+  CANVASES.with(|canvases| {
+    if let Some(slot) = canvases.borrow_mut().get_mut(&id) {
+      slot.width = width;
+      slot.height = height;
+    }
+  });
+}
+
+/// `OffscreenCanvas` already truncated the value. A non-finite or out-of-range
+/// number has no pixels.
+fn stored_dimension(value: f64) -> u32 {
+  if value.is_finite() && value >= 0.0 && value <= f64::from(u32::MAX) {
+    value as u32
+  } else {
+    0
+  }
+}
+
+enum ImagePlan {
+  Absent,
+  Unavailable,
+  Blank {
+    width: u32,
+    height: u32,
+    display_p3: bool,
+  },
+  Copy {
+    device_id: u64,
+    alpha_opaque: bool,
+    display_p3: bool,
+    texture: wgpu::Texture,
+  },
+}
+
+/// Straight unorm8 pixels in the canvas color space. `Absent` is not a WebGPU
+/// context. `Unavailable` is a bitmap this runtime will not allocate.
+pub fn image(id: u64) -> GpuCanvasImage {
+  let plan = CANVASES.with(|canvases| {
+    let canvases = canvases.borrow();
+    let Some(slot) = canvases.get(&id) else {
+      return ImagePlan::Absent;
+    };
+    let width = slot.width;
+    let height = slot.height;
+    if !yuzuko_image::within_limits(width, height) {
+      return ImagePlan::Unavailable;
+    }
+    let Some(config) = slot.config.as_ref() else {
+      return ImagePlan::Blank {
+        width,
+        height,
+        display_p3: false,
+      };
+    };
+    let display_p3 = config.color_space == ColorSpace::DisplayP3;
+    let texture = slot.current.as_ref().and_then(|current| {
+      if current.destroyed.load(Ordering::SeqCst) {
+        return None;
+      }
+      current.texture.borrow().clone()
+    });
+    match texture {
+      Some(texture) => ImagePlan::Copy {
+        device_id: config.device_id,
+        alpha_opaque: config.alpha_opaque,
+        display_p3,
+        texture,
+      },
+      None => ImagePlan::Blank {
+        width,
+        height,
+        display_p3,
+      },
+    }
+  });
+  match plan {
+    ImagePlan::Absent => GpuCanvasImage::Absent,
+    ImagePlan::Unavailable => GpuCanvasImage::Unavailable,
+    ImagePlan::Blank {
+      width,
+      height,
+      display_p3,
+    } => blank_image(width, height, display_p3),
+    ImagePlan::Copy {
+      device_id,
+      alpha_opaque,
+      display_p3,
+      texture,
+    } => copy_image(device_id, &texture, alpha_opaque, display_p3),
+  }
+}
+
+fn blank_image(width: u32, height: u32, display_p3: bool) -> GpuCanvasImage {
+  let space = if display_p3 {
+    ColorSpace::DisplayP3
+  } else {
+    ColorSpace::Srgb
+  };
+  let Ok(raster) = Raster::new(width, height, space, SampleFormat::Unorm8)
+  else {
+    return GpuCanvasImage::Unavailable;
+  };
+  GpuCanvasImage::Ready(CanvasSnapshot {
+    width,
+    height,
+    display_p3,
+    float16: false,
+    bytes: raster.bytes,
+  })
+}
+
+fn copy_image(
+  device_id: u64,
+  texture: &wgpu::Texture,
+  alpha_opaque: bool,
+  display_p3: bool,
+) -> GpuCanvasImage {
+  let Ok(handle) = state::handle(device_id) else {
+    return GpuCanvasImage::Unavailable;
+  };
+  let width = texture.size().width;
+  let height = texture.size().height;
+  if !yuzuko_image::within_limits(width, height) {
+    return GpuCanvasImage::Unavailable;
+  }
+  let Some(texels) = read_texels(&handle.device, &handle.queue, texture) else {
+    return GpuCanvasImage::Unavailable;
+  };
+  let Some(bytes) =
+    straight_unorm8(&texels, texture.format(), width, height, alpha_opaque)
+  else {
+    return GpuCanvasImage::Unavailable;
+  };
+  GpuCanvasImage::Ready(CanvasSnapshot {
+    width,
+    height,
+    display_p3,
+    float16: false,
+    bytes,
+  })
+}
+
+fn read_texels(
+  device: &wgpu::Device,
+  queue: &wgpu::Queue,
+  texture: &wgpu::Texture,
+) -> Option<Vec<u8>> {
+  let width = texture.size().width;
+  let height = texture.size().height;
+  let pixel = texel_size(texture.format())?;
+  let tight = width as usize * pixel;
+  let stride = tight.div_ceil(256) * 256;
+  let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+    label: Some("yuzuko-canvas-read"),
+    size: (stride * height as usize) as u64,
+    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+    mapped_at_creation: false,
+  });
+  let mut encoder =
+    device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+      label: Some("yuzuko-canvas-read"),
+    });
+  encoder.copy_texture_to_buffer(
+    texture.as_image_copy(),
+    wgpu::TexelCopyBufferInfo {
+      buffer: &buffer,
+      layout: wgpu::TexelCopyBufferLayout {
+        offset: 0,
+        bytes_per_row: Some(stride as u32),
+        rows_per_image: Some(height),
+      },
+    },
+    texture.size(),
+  );
+  queue.submit([encoder.finish()]);
+  let slice = buffer.slice(..);
+  let (sender, receiver) = std::sync::mpsc::channel();
+  slice.map_async(wgpu::MapMode::Read, move |result| {
+    let _ = sender.send(result);
+  });
+  let _ = device.poll(wgpu::PollType::Wait {
+    submission_index: None,
+    timeout: None,
+  });
+  receiver.recv().ok()?.ok()?;
+  let view = slice.get_mapped_range().ok()?;
+  let mut pixels = vec![0u8; tight * height as usize];
+  for row in 0..height as usize {
+    let from = row * stride;
+    let to = row * tight;
+    pixels[to..to + tight].copy_from_slice(&view[from..from + tight]);
+  }
+  drop(view);
+  buffer.unmap();
+  Some(pixels)
+}
+
+fn texel_size(format: wgpu::TextureFormat) -> Option<usize> {
+  match format {
+    wgpu::TextureFormat::Rgba8Unorm
+    | wgpu::TextureFormat::Rgba8UnormSrgb
+    | wgpu::TextureFormat::Bgra8Unorm
+    | wgpu::TextureFormat::Bgra8UnormSrgb => Some(4),
+    wgpu::TextureFormat::Rgba16Float => Some(8),
+    _ => None,
+  }
+}
+
+/// Unorm8 RGBA, straight alpha. `"opaque"` forces alpha to 255 and keeps the
+/// stored color. `"premultiplied"` unpremultiplies. `rgba16float` is quantized
+/// after that.
+fn straight_unorm8(
+  texels: &[u8],
+  format: wgpu::TextureFormat,
+  width: u32,
+  height: u32,
+  alpha_opaque: bool,
+) -> Option<Vec<u8>> {
+  let count = width as usize * height as usize;
+  match format {
+    wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb => {
+      unorm8_alpha(texels, count, width, height, alpha_opaque, false)
+    }
+    wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb => {
+      unorm8_alpha(texels, count, width, height, alpha_opaque, true)
+    }
+    wgpu::TextureFormat::Rgba16Float => {
+      straight_unorm8_f16(texels, count, alpha_opaque)
+    }
+    _ => None,
+  }
+}
+
+fn unorm8_alpha(
+  texels: &[u8],
+  count: usize,
+  width: u32,
+  height: u32,
+  alpha_opaque: bool,
+  swap: bool,
+) -> Option<Vec<u8>> {
+  if texels.len() < count * 4 {
+    return None;
+  }
+  let mut bytes = texels[..count * 4].to_vec();
+  if swap {
+    for pixel in bytes.as_chunks_mut::<4>().0 {
+      pixel.swap(0, 2);
+    }
+  }
+  if alpha_opaque {
+    for pixel in bytes.as_chunks_mut::<4>().0 {
+      pixel[3] = 255;
+    }
+    return Some(bytes);
+  }
+  let mut raster =
+    Raster::from_rgba8(width, height, ColorSpace::Srgb, &bytes).ok()?;
+  raster.premultiplied = true;
+  unpremultiply(&mut raster);
+  Some(raster.bytes)
+}
+
+fn straight_unorm8_f16(
+  texels: &[u8],
+  count: usize,
+  alpha_opaque: bool,
+) -> Option<Vec<u8>> {
+  if texels.len() < count * 8 {
+    return None;
+  }
+  let mut bytes = vec![0u8; count * 4];
+  for index in 0..count {
+    let sample = &texels[index * 8..index * 8 + 8];
+    let mut rgba = [0.0f32; 4];
+    for channel in 0..4 {
+      let bits =
+        u16::from_le_bytes([sample[channel * 2], sample[channel * 2 + 1]]);
+      rgba[channel] = half::f16::from_bits(bits).to_f32();
+    }
+    if !alpha_opaque {
+      if rgba[3] == 0.0 {
+        rgba[0] = 0.0;
+        rgba[1] = 0.0;
+        rgba[2] = 0.0;
+      } else {
+        rgba[0] /= rgba[3];
+        rgba[1] /= rgba[3];
+        rgba[2] /= rgba[3];
+      }
+    } else {
+      rgba[3] = 1.0;
+    }
+    for channel in 0..4 {
+      bytes[index * 4 + channel] = quantize_unorm8(rgba[channel]);
+    }
+  }
+  Some(bytes)
+}
+
+fn quantize_unorm8(value: f32) -> u8 {
+  (value.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
 fn bitmap_dimension(value: f64) -> Result<u32, OpError> {
@@ -1204,10 +1549,44 @@ fn origin_of(
 #[cfg(test)]
 mod tests {
   use super::prepare_presented_rgba;
+  use super::straight_unorm8;
   use yuzuko_image::ColorSpace;
   use yuzuko_image::Raster;
   use yuzuko_image::convert_color_space;
   use yuzuko_window::PresentTarget;
+
+  #[test]
+  fn canvas_copy_unpremultiplies_and_quantizes() {
+    let premul = straight_unorm8(
+      &[0x66, 0, 0, 0x66],
+      wgpu::TextureFormat::Rgba8Unorm,
+      1,
+      1,
+      false,
+    )
+    .unwrap();
+    assert_eq!(premul, vec![0xff, 0, 0, 0x66]);
+
+    let opaque = straight_unorm8(
+      &[0, 0, 0x66, 0x66],
+      wgpu::TextureFormat::Bgra8Unorm,
+      1,
+      1,
+      true,
+    )
+    .unwrap();
+    assert_eq!(opaque, vec![0x66, 0, 0, 0xff]);
+
+    let sample = half::f16::from_f32(0.4);
+    let le = sample.to_le_bytes();
+    let mut texels = [0u8; 8];
+    texels[0..2].copy_from_slice(&le);
+    texels[6..8].copy_from_slice(&le);
+    let wide =
+      straight_unorm8(&texels, wgpu::TextureFormat::Rgba16Float, 1, 1, false)
+        .unwrap();
+    assert_eq!(wide, vec![0xff, 0, 0, 0x66]);
+  }
 
   #[test]
   fn opaque_present_forces_alpha_and_srgb_fallback_converts() {

@@ -26,6 +26,7 @@ pub fn register() {
       expire: canvas::expire,
       resized: canvas::resized,
       dispose: canvas::dispose,
+      image: canvas::image,
     });
     yuzuko_core::add_extension(&device::install);
     yuzuko_core::on_realm_drop(shutdown);
