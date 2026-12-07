@@ -172,6 +172,11 @@ pub struct HostState {
   pub module_generation: u64,
   /// Specifiers this hot reload compiles again. `None` outside that reload.
   pub(crate) reload_fresh: Option<HashSet<(String, ModuleRecordKind)>>,
+  /// Identity hash to URL for a module that is not in [`Self::modules`].
+  ///
+  /// An `AudioWorklet` module is compiled in the worklet context. `import.meta`
+  /// reads this URL. Hot reload does not walk the map.
+  pub script_urls: HashMap<i32, String>,
 }
 
 thread_local! {
@@ -228,6 +233,7 @@ impl HostState {
       entry_url: None,
       module_generation: 0,
       reload_fresh: None,
+      script_urls: HashMap::new(),
     }
   }
 }
@@ -261,7 +267,20 @@ pub fn module_path(hash: i32) -> Option<PathBuf> {
 }
 
 pub fn module_url(hash: i32) -> Option<String> {
-  with(|state| state.modules.get(&hash).map(|entry| entry.url.clone()))
+  with(|state| {
+    state
+      .modules
+      .get(&hash)
+      .map(|entry| entry.url.clone())
+      .or_else(|| state.script_urls.get(&hash).cloned())
+  })
+}
+
+/// Records `url` for a module that stays out of the application module map.
+pub fn note_script_url(hash: i32, url: &str) {
+  with_mut(|state| {
+    state.script_urls.insert(hash, url.to_string());
+  });
 }
 
 pub fn module_generation() -> u64 {

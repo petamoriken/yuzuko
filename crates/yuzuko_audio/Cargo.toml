@@ -12,6 +12,7 @@ hound = "3.5"
 lewton = "0.10"
 ruopus.workspace = true
 symphonia = { workspace = true, features = ["mp3", "all-meta"] }
+url.workspace = true
 v8.workspace = true
 yuzuko_core.workspace = true
 yuzuko_dom.workspace = true

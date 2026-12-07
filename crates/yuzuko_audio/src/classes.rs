@@ -11,7 +11,8 @@ use yuzuko_macros::op;
 use crate::decode::{self, DecodeFailure};
 use crate::engine::{
   self, AudioSink, ConstructError, Constructed, DriveResult, EvalError, Fault,
-  Kind, NodeShell, Play, ProcessorConfig, RenderHint, Wave, WorkletParam,
+  Kind, ModuleStep, NodeShell, Play, ProcessorConfig, RenderHint, Wave,
+  WorkletParam,
 };
 use crate::util;
 
@@ -2632,9 +2633,10 @@ unsafe impl v8::cppgc::GarbageCollected for AudioWorklet {
 }
 
 struct Job {
-  resolver: v8::Global<v8::PromiseResolver>,
+  resolvers: Vec<v8::Global<v8::PromiseResolver>>,
   context: u64,
-  url: String,
+  root: String,
+  fetching: String,
 }
 
 thread_local! {
@@ -2690,32 +2692,26 @@ impl AudioWorklet {
     };
     let context = self.id;
     promise_of(scope, move |scope, resolver| {
+      if engine::module_settled(scope, context, &url) {
+        resolve_undefined(scope, resolver);
+        return;
+      }
+      if attach_waiter(scope, context, &url, resolver) {
+        return;
+      }
       let id = engine::alloc();
       JOBS.with(|jobs| {
         jobs.borrow_mut().insert(
           id,
           Job {
-            resolver: v8::Global::new(scope, resolver),
+            resolvers: vec![v8::Global::new(scope, resolver)],
             context,
-            url: url.clone(),
+            root: url.clone(),
+            fetching: url.clone(),
           },
         );
       });
-      match call_fetch(scope, &url) {
-        Ok(fetch) => {
-          let data = v8::Number::new(scope, id as f64);
-          let ok = v8::Function::builder(module_fetched)
-            .data(data.into())
-            .build(scope)
-            .unwrap();
-          let err = v8::Function::builder(module_failed)
-            .data(data.into())
-            .build(scope)
-            .unwrap();
-          let _ = fetch.then2(scope, ok, err);
-        }
-        Err(()) => fail_job(scope, id),
-      }
+      start_fetch(scope, id, &url);
     })
   }
 }
@@ -2799,25 +2795,33 @@ fn module_text(
   let source = match util::rust_string(scope, args.get(0)) {
     Ok(source) => source,
     Err(error) => {
-      let resolver = v8::Local::new(scope, &job.resolver);
+      engine::abandon_load(scope, job.context, &job.root);
       let thrown = yuzuko_core::exception_value(
         scope,
         error,
         yuzuko_core::DomFallback::Error,
         yuzuko_core::StringFailure::Unwrap,
       );
-      resolver.reject(scope, thrown);
+      reject_resolvers(scope, job.resolvers, thrown);
       return;
     }
   };
-  let resolver = v8::Local::new(scope, &job.resolver);
-  match engine::eval_module(scope, job.context, &source, &job.url) {
-    Ok(()) => resolve_undefined(scope, resolver),
+  let context = job.context;
+  let root = job.root.clone();
+  let fetching = job.fetching.clone();
+  match engine::advance_module(scope, context, &root, &fetching, &source) {
+    Ok(ModuleStep::Ready) => resolve_resolvers(scope, job.resolvers),
+    Ok(ModuleStep::Fetch(next)) => {
+      let mut job = job;
+      job.fetching = next.clone();
+      restore_job(id, job);
+      start_fetch(scope, id, &next);
+    }
     Err(EvalError::Thrown(value)) => {
       let value = v8::Local::new(scope, value);
-      resolver.reject(scope, value);
+      reject_resolvers(scope, job.resolvers, value);
     }
-    Err(EvalError::Fault(fault)) => fault.reject(scope, resolver),
+    Err(EvalError::Fault(fault)) => reject_fault(scope, job.resolvers, fault),
   }
 }
 
@@ -2838,9 +2842,94 @@ fn fail_job(scope: &mut v8::PinScope, id: u64) {
   let Some(job) = take_job(id) else {
     return;
   };
-  let resolver = v8::Local::new(scope, job.resolver);
-  Fault::dom("AbortError", "The worklet script could not be loaded")
-    .reject(scope, resolver);
+  engine::abandon_load(scope, job.context, &job.root);
+  reject_fault(
+    scope,
+    job.resolvers,
+    Fault::dom("AbortError", "The worklet script could not be loaded"),
+  );
+}
+
+fn start_fetch(scope: &mut v8::PinScope, id: u64, url: &str) {
+  match call_fetch(scope, url) {
+    Ok(fetch) => {
+      let data = v8::Number::new(scope, id as f64);
+      let Some(ok) = v8::Function::builder(module_fetched)
+        .data(data.into())
+        .build(scope)
+      else {
+        fail_job(scope, id);
+        return;
+      };
+      let Some(err) = v8::Function::builder(module_failed)
+        .data(data.into())
+        .build(scope)
+      else {
+        fail_job(scope, id);
+        return;
+      };
+      let _ = fetch.then2(scope, ok, err);
+    }
+    Err(()) => fail_job(scope, id),
+  }
+}
+
+fn attach_waiter(
+  scope: &mut v8::PinScope,
+  context: u64,
+  url: &str,
+  resolver: v8::Local<v8::PromiseResolver>,
+) -> bool {
+  JOBS.with(|jobs| {
+    for job in jobs.borrow_mut().values_mut() {
+      if job.context == context && job.root == url {
+        job.resolvers.push(v8::Global::new(scope, resolver));
+        return true;
+      }
+    }
+    false
+  })
+}
+
+fn restore_job(id: u64, job: Job) {
+  JOBS.with(|jobs| {
+    jobs.borrow_mut().insert(id, job);
+  });
+}
+
+fn resolve_resolvers(
+  scope: &mut v8::PinScope,
+  resolvers: Vec<v8::Global<v8::PromiseResolver>>,
+) {
+  for resolver in resolvers {
+    let resolver = v8::Local::new(scope, resolver);
+    resolve_undefined(scope, resolver);
+  }
+}
+
+fn reject_resolvers(
+  scope: &mut v8::PinScope,
+  resolvers: Vec<v8::Global<v8::PromiseResolver>>,
+  reason: v8::Local<v8::Value>,
+) {
+  for resolver in resolvers {
+    let resolver = v8::Local::new(scope, resolver);
+    resolver.reject(scope, reason);
+  }
+}
+
+fn reject_fault(
+  scope: &mut v8::PinScope,
+  resolvers: Vec<v8::Global<v8::PromiseResolver>>,
+  fault: Fault,
+) {
+  let reason = yuzuko_core::exception_value(
+    scope,
+    fault.op(),
+    yuzuko_core::DomFallback::Error,
+    yuzuko_core::StringFailure::Unwrap,
+  );
+  reject_resolvers(scope, resolvers, reason);
 }
 
 #[repr(C)]

@@ -67,9 +67,10 @@ pub use globals::{
 };
 pub use host::{
   agent_id, entry_dir, entry_url, is_dedicated_worker, module_generation,
-  module_reloaded, note_test_error, reload_keeps_module,
-  reload_targets_modules, set_dom_exception, set_file_root, set_rejection_hook,
-  try_agent_id, try_entry_url, try_is_dedicated_worker,
+  module_reloaded, module_url, note_script_url, note_test_error,
+  reload_keeps_module, reload_targets_modules, set_dom_exception,
+  set_file_root, set_rejection_hook, try_agent_id, try_entry_url,
+  try_is_dedicated_worker,
 };
 pub use inspect::{InspectFields, register_inspect};
 pub use js::{
@@ -96,10 +97,11 @@ pub use permissions::{
 pub use repl::run_repl;
 pub use runtime::{
   ClassicPart, ClassicRun, ClassicSession, InternedScript, LoopInterest,
-  RuntimeError, WatchMode, poll_task_poke, retain_host_loop,
-  run_classic_scripts, run_classic_scripts_at, run_file, run_file_sandboxed,
-  run_file_watch, run_scripts, run_tests, set_build_standalone, set_loop_hooks,
-  set_retain_host_loop, set_task_waker, status_of, wait_for_tasks,
+  RuntimeError, WatchMode, mark_worklet_realm, poll_task_poke,
+  retain_host_loop, run_classic_scripts, run_classic_scripts_at, run_file,
+  run_file_sandboxed, run_file_watch, run_scripts, run_tests,
+  set_build_standalone, set_loop_hooks, set_retain_host_loop, set_task_waker,
+  status_of, wait_for_tasks,
 };
 pub use sys::process::{set_args, with_env};
 pub use watch::reach::walk_objects;

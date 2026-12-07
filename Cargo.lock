@@ -9224,6 +9224,7 @@ dependencies = [
  "lewton",
  "ruopus",
  "symphonia",
+ "url",
  "v8",
  "windows 0.101.0",
  "yuzuko_core",

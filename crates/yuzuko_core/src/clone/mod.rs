@@ -156,9 +156,9 @@ thread_local! {
 
 /// Aligned embedder slot for "this context installed `Blob` and `File`".
 ///
-/// The public index sits past V8's internal slots. No other embedder data
-/// uses it. `delete globalThis.Blob` leaves the mark in place. A worklet
-/// context never sets it, so a `Blob` there fails the read.
+/// The public index sits past V8's internal slots. Slot 1 marks an
+/// AudioWorklet realm. `delete globalThis.Blob` leaves this mark in place.
+/// A worklet context never sets it, so a `Blob` there fails the read.
 const BLOB_REALM_SLOT: i32 = 0;
 static BLOB_REALM_MARK: usize = 0;
 

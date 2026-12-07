@@ -3290,6 +3290,36 @@ unsafe extern "C" fn on_import_meta(
   modules::install_import_meta(scope, meta, &url);
 }
 
+/// Aligned embedder slot for an AudioWorklet realm.
+///
+/// Slot 0 marks a context that installed `Blob` and `File`. HTML rejects
+/// dynamic `import()` in a worklet, and `import.defer()` and `import.source()`
+/// use the same host callback.
+const WORKLET_REALM_SLOT: i32 = 1;
+static WORKLET_REALM_MARK: usize = 0;
+
+/// Records that the current context is an AudioWorklet realm.
+pub fn mark_worklet_realm(scope: &mut v8::PinScope) {
+  let context = scope.get_current_context();
+  unsafe {
+    context.set_aligned_pointer_in_embedder_data(
+      WORKLET_REALM_SLOT,
+      std::ptr::from_ref(&WORKLET_REALM_MARK)
+        .cast::<std::ffi::c_void>()
+        .cast_mut(),
+    );
+  }
+}
+
+fn worklet_realm(scope: &mut v8::PinScope) -> bool {
+  let context = scope.get_current_context();
+  let mark = context.get_aligned_pointer_from_embedder_data(WORKLET_REALM_SLOT);
+  mark
+    == std::ptr::from_ref(&WORKLET_REALM_MARK)
+      .cast::<std::ffi::c_void>()
+      .cast_mut()
+}
+
 fn on_dynamic_import<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   _host_defined_options: v8::Local<'s, v8::Data>,
@@ -3297,6 +3327,9 @@ fn on_dynamic_import<'s>(
   specifier: v8::Local<'s, v8::String>,
   import_attributes: v8::Local<'s, v8::FixedArray>,
 ) -> Option<v8::Local<'s, v8::Promise>> {
+  if worklet_realm(scope) {
+    return reject_worklet_import(scope);
+  }
   dynamic_import(scope, resource_name, specifier, import_attributes)
 }
 
@@ -3308,6 +3341,9 @@ fn on_dynamic_import_phase<'s>(
   phase: v8::ModuleImportPhase,
   import_attributes: v8::Local<'s, v8::FixedArray>,
 ) -> Option<v8::Local<'s, v8::Promise>> {
+  if worklet_realm(scope) {
+    return reject_worklet_import(scope);
+  }
   if phase == v8::ModuleImportPhase::kSource {
     modules::dynamic_import_source(
       scope,
@@ -3325,6 +3361,22 @@ fn on_dynamic_import_phase<'s>(
   } else {
     dynamic_import(scope, resource_name, specifier, import_attributes)
   }
+}
+
+/// Rejects `import()`, `import.defer()`, and `import.source()` in a worklet.
+///
+/// The promise is the one userland `import()` observes. Nothing is fetched
+/// and the application module map is left unchanged.
+fn reject_worklet_import<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+) -> Option<v8::Local<'s, v8::Promise>> {
+  let resolver = v8::PromiseResolver::new(scope)?;
+  let promise = resolver.get_promise(scope);
+  let message =
+    v8::String::new(scope, "Dynamic import is not allowed in an AudioWorklet")?;
+  let error = v8::Exception::type_error(scope, message);
+  resolver.reject(scope, error);
+  Some(promise)
 }
 
 fn collect_tests(paths: &[PathBuf]) -> Vec<PathBuf> {

@@ -32,6 +32,27 @@ async function assertThrows(
   throw new Error(`${name} was not thrown`);
 }
 
+// A worklet module creates its exception in the worklet realm.
+function exceptionName(error: unknown): string {
+  if (typeof error !== "object" || error === null) {
+    return "";
+  }
+  const name = (error as { name?: unknown }).name;
+  return typeof name === "string" ? name : "";
+}
+
+async function rejectedModule(
+  context: AudioContext,
+  url: string,
+): Promise<unknown> {
+  try {
+    await context.audioWorklet.addModule(url);
+  } catch (error) {
+    return error;
+  }
+  return undefined;
+}
+
 const tones = new URL("./fixtures/audio/", import.meta.url);
 
 async function decodeTone(
@@ -1568,6 +1589,117 @@ Yuzuko.test("an AudioWorklet constructor ignores replaced intrinsics", async () 
     if (timer !== undefined) {
       clearTimeout(timer);
     }
+    await context.close();
+  }
+});
+
+Yuzuko.test("AudioWorklet addModule evaluates a module", async () => {
+  const context = new AudioContext();
+  try {
+    const script = new URL(
+      "./fixtures/audio/module-processor.js",
+      import.meta.url,
+    );
+    await Promise.all([
+      context.audioWorklet.addModule(script.href),
+      context.audioWorklet.addModule(script.href),
+    ]);
+    await context.audioWorklet.addModule(script.href);
+    const reported = await new Promise<{
+      url: string;
+      filename: string;
+      label: string;
+      leaked: boolean;
+      topThis: boolean;
+    }>((resolve) => {
+      const node = new AudioWorkletNode(context, "module-probe");
+      node.port.onmessage = (event: MessageEvent) => {
+        resolve(event.data);
+      };
+    });
+    assert(reported.url === script.href, reported.url);
+    assert(
+      reported.filename.endsWith("module-processor.js"),
+      reported.filename,
+    );
+    assert(reported.label === "imported", reported.label);
+    assert(reported.leaked, "module scope");
+    assert(reported.topThis, "top-level this");
+
+    const broken = "data:text/javascript,"
+      + encodeURIComponent("export const { =");
+    let syntax: unknown;
+    try {
+      await context.audioWorklet.addModule(broken);
+    } catch (error) {
+      syntax = error;
+    }
+    assert(exceptionName(syntax) === "SyntaxError", String(syntax));
+    assert(String(syntax).includes("Unexpected token"), String(syntax));
+
+    const bare = new URL(
+      "./fixtures/audio/bare-processor.js",
+      import.meta.url,
+    );
+    let bareError: unknown;
+    try {
+      await context.audioWorklet.addModule(bare.href);
+    } catch (error) {
+      bareError = error;
+    }
+    assert(exceptionName(bareError) === "TypeError", String(bareError));
+    assert(
+      String(bareError).includes("bare module specifier"),
+      String(bareError),
+    );
+
+    const tla = new URL("./fixtures/audio/tla-processor.js", import.meta.url);
+    const tlaError = await rejectedModule(context, tla.href);
+    assert(exceptionName(tlaError) === "SyntaxError", String(tlaError));
+    assert(String(tlaError).includes("Top-level await"), String(tlaError));
+    const tlaAgain = await rejectedModule(context, tla.href);
+    assert(exceptionName(tlaAgain) === "SyntaxError", String(tlaAgain));
+    await assertThrows(
+      () => new AudioWorkletNode(context, "tla-probe"),
+      "InvalidStateError",
+    );
+
+    const importer = new URL(
+      "./fixtures/audio/tla-importer.js",
+      import.meta.url,
+    );
+    const depError = await rejectedModule(context, importer.href);
+    assert(exceptionName(depError) === "SyntaxError", String(depError));
+    assert(String(depError).includes("Top-level await"), String(depError));
+    await assertThrows(
+      () => new AudioWorkletNode(context, "tla-dep-probe"),
+      "InvalidStateError",
+    );
+
+    const dynamic = new URL(
+      "./fixtures/audio/dynamic-processor.js",
+      import.meta.url,
+    );
+    await context.audioWorklet.addModule(dynamic.href);
+    const imported = await new Promise<{
+      dynamicName: string;
+      deferName: string;
+      dynamicMessage: string;
+      dynamicLoaded: boolean;
+    }>((resolve) => {
+      const node = new AudioWorkletNode(context, "dynamic-probe");
+      node.port.onmessage = (event: MessageEvent) => {
+        resolve(event.data);
+      };
+    });
+    assert(imported.dynamicName === "TypeError", imported.dynamicName);
+    assert(
+      imported.dynamicMessage.includes("Dynamic import"),
+      imported.dynamicMessage,
+    );
+    assert(imported.deferName === "TypeError", imported.deferName);
+    assert(imported.dynamicLoaded === false, "dynamic import loaded");
+  } finally {
     await context.close();
   }
 });

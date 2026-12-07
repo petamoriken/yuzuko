@@ -3,7 +3,7 @@
 //! repeats quanta until that ring is full.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
 use yuzuko_core::op::{Js, OpError, OpException};
@@ -370,8 +370,19 @@ struct WorkletRecord {
   pending_port: Option<v8::Global<v8::Object>>,
   port: v8::Global<v8::Object>,
   /// URLs `addModule` has already evaluated. A second load resolves without
-  /// running the script again, so a class declaration is not repeated.
+  /// running the module again.
   loaded: HashSet<String>,
+  /// Modules compiled in this worklet, keyed by absolute URL.
+  modules: HashMap<String, v8::Global<v8::Module>>,
+  /// Graphs whose static imports are still being fetched.
+  loads: HashMap<String, ModuleLoad>,
+}
+
+#[derive(Default)]
+struct ModuleLoad {
+  queue: VecDeque<String>,
+  /// URLs this load compiled. A failed load drops the ones not evaluated.
+  fresh: HashSet<String>,
 }
 
 struct ContextRecord {
@@ -446,8 +457,13 @@ thread_local! {
   /// Nodes on a cycle that has no `DelayNode`. Their output for this quantum
   /// is silence, including the forward path, not only the back edge.
   static MUTED: RefCell<HashSet<u64>> = RefCell::new(HashSet::new());
-  /// `addModule` URL of the worklet script currently running.
+  /// `addModule` URL of the worklet module currently evaluating.
+  ///
+  /// `registerProcessor` prefers the calling frame's script name. This is the
+  /// fallback when that frame has no name.
   static MODULE_URL: RefCell<String> = const { RefCell::new(String::new()) };
+  /// Audio context whose module graph `resolve_worklet` is linking.
+  static LINKING: Cell<u64> = const { Cell::new(0) };
 }
 
 pub fn clear() {
@@ -463,6 +479,7 @@ pub fn clear() {
   CONVOLVER_BUFFERS.with(|slot| slot.borrow_mut().clear());
   MUTED.with(|slot| slot.borrow_mut().clear());
   MODULE_URL.with(|slot| slot.borrow_mut().clear());
+  LINKING.with(|slot| slot.set(0));
   DRIVING.with(|slot| slot.set(0));
 }
 
@@ -3858,6 +3875,7 @@ pub fn ensure_worklet(scope: &mut v8::PinScope, id: u64) -> Result<(), Fault> {
   let main_port = v8::Global::new(scope, main_port);
   {
     let scope = &mut v8::ContextScope::new(scope, context);
+    yuzuko_core::mark_worklet_realm(scope);
     yuzuko_core::delete_object_prototype_proto(scope);
     yuzuko_core::delete_intl_v8_break_iterator(scope);
     install_worklet_host(scope, id);
@@ -3877,6 +3895,8 @@ pub fn ensure_worklet(scope: &mut v8::PinScope, id: u64) -> Result<(), Fault> {
         pending_port: None,
         port: main_port,
         loaded: HashSet::new(),
+        modules: HashMap::new(),
+        loads: HashMap::new(),
       });
     }
   });
@@ -4027,7 +4047,8 @@ fn register_from_js(
     return Err(Fault::type_("The processor is not a constructor"));
   }
   let templates = parse_descriptors(scope, args.get(2))?;
-  let url = MODULE_URL.with(|slot| slot.borrow().clone());
+  let url = calling_script_url(scope)
+    .unwrap_or_else(|| MODULE_URL.with(|slot| slot.borrow().clone()));
   let duplicate = CONTEXTS.with(|contexts| {
     contexts.borrow().get(&context_id).is_some_and(|context| {
       context
@@ -4205,36 +4226,222 @@ pub enum EvalError {
   Thrown(v8::Global<v8::Value>),
 }
 
-pub fn eval_module(
+pub enum ModuleStep {
+  /// The module graph has been evaluated.
+  Ready,
+  /// `url` must be fetched before the graph can be linked.
+  Fetch(String),
+}
+
+/// Compiles `source` as an ES module and continues the graph rooted at `root`.
+///
+/// `url` is `root` on the first call and an imported URL after that. The
+/// module runs in the worklet context. A static import is returned as
+/// [`ModuleStep::Fetch`] until every request has been compiled.
+pub fn advance_module(
   scope: &mut v8::PinScope,
   id: u64,
-  source: &str,
+  root: &str,
   url: &str,
-) -> Result<(), EvalError> {
+  source: &str,
+) -> Result<ModuleStep, EvalError> {
   ensure_worklet(scope, id).map_err(EvalError::Fault)?;
-  if module_loaded(id, url) {
-    return Ok(());
+  if url == root && module_loaded(id, url) {
+    return Ok(ModuleStep::Ready);
   }
-  let context = CONTEXTS
-    .with(|contexts| {
-      contexts.borrow().get(&id).and_then(|context| {
-        context
-          .worklet
-          .as_ref()
-          .map(|worklet| worklet.context.clone())
-      })
-    })
-    .ok_or_else(|| {
-      EvalError::Fault(Fault::type_("The worklet is unavailable"))
-    })?;
+  let context = worklet_context(id).ok_or_else(|| {
+    EvalError::Fault(Fault::type_("The worklet is unavailable"))
+  })?;
   publish_worklet_time(scope, id);
   let context = v8::Local::new(scope, context);
   let scope = &mut v8::ContextScope::new(scope, context);
+  ensure_load(id, root);
+  if let Err(error) = compile_into_graph(scope, id, root, url, source) {
+    abandon_load(scope, id, root);
+    return Err(error);
+  }
+  if let Err(error) = enqueue_imports(scope, id, root, url) {
+    abandon_load(scope, id, root);
+    return Err(error);
+  }
+  if let Some(next) = pop_import(id, root) {
+    return Ok(ModuleStep::Fetch(next));
+  }
+  link_and_eval(scope, id, root)
+}
+
+/// `true` when `url` has already been evaluated in this worklet.
+pub fn module_settled(scope: &mut v8::PinScope, id: u64, url: &str) -> bool {
+  let found = CONTEXTS.with(|contexts| {
+    let contexts = contexts.borrow();
+    let Some(worklet) = contexts
+      .get(&id)
+      .and_then(|context| context.worklet.as_ref())
+    else {
+      return SettledLookup::Missing;
+    };
+    if worklet.loaded.contains(url) {
+      return SettledLookup::Loaded;
+    }
+    match worklet.modules.get(url) {
+      Some(module) => SettledLookup::Module(module.clone()),
+      None => SettledLookup::Missing,
+    }
+  });
+  match found {
+    SettledLookup::Missing => false,
+    SettledLookup::Loaded => true,
+    SettledLookup::Module(module) => {
+      v8::Local::new(scope, module).get_status() == v8::ModuleStatus::Evaluated
+    }
+  }
+}
+
+/// Marks `root` evaluated and drops its fetch queue.
+pub fn note_module_evaluated(id: u64, root: &str) {
+  mark_module_loaded(id, root);
+  CONTEXTS.with(|contexts| {
+    if let Some(context) = contexts.borrow_mut().get_mut(&id)
+      && let Some(worklet) = context.worklet.as_mut()
+    {
+      worklet.loads.remove(root);
+    }
+  });
+}
+
+/// Drops modules this load compiled that did not finish evaluating.
+pub fn abandon_load(scope: &mut v8::PinScope, id: u64, root: &str) {
+  let fresh = CONTEXTS.with(|contexts| {
+    let mut contexts = contexts.borrow_mut();
+    let Some(worklet) = contexts
+      .get_mut(&id)
+      .and_then(|context| context.worklet.as_mut())
+    else {
+      return Vec::new();
+    };
+    worklet
+      .loads
+      .remove(root)
+      .map(|load| load.fresh.into_iter().collect())
+      .unwrap_or_default()
+  });
+  let mut drop_urls = Vec::new();
+  for url in fresh {
+    let Some(global) = compiled_module(id, &url) else {
+      continue;
+    };
+    let module = v8::Local::new(scope, global);
+    if module.get_status() != v8::ModuleStatus::Evaluated {
+      drop_urls.push(url);
+    }
+  }
+  if drop_urls.is_empty() {
+    return;
+  }
+  CONTEXTS.with(|contexts| {
+    let mut contexts = contexts.borrow_mut();
+    let Some(worklet) = contexts
+      .get_mut(&id)
+      .and_then(|context| context.worklet.as_mut())
+    else {
+      return;
+    };
+    for url in drop_urls {
+      worklet.modules.remove(&url);
+    }
+  });
+}
+
+enum SettledLookup {
+  Missing,
+  Loaded,
+  Module(v8::Global<v8::Module>),
+}
+
+fn worklet_context(id: u64) -> Option<v8::Global<v8::Context>> {
+  CONTEXTS.with(|contexts| {
+    contexts.borrow().get(&id).and_then(|context| {
+      context
+        .worklet
+        .as_ref()
+        .map(|worklet| worklet.context.clone())
+    })
+  })
+}
+
+fn ensure_load(id: u64, root: &str) {
+  CONTEXTS.with(|contexts| {
+    let mut contexts = contexts.borrow_mut();
+    let Some(worklet) = contexts
+      .get_mut(&id)
+      .and_then(|context| context.worklet.as_mut())
+    else {
+      return;
+    };
+    worklet.loads.entry(root.to_string()).or_default();
+  });
+}
+
+fn compiled_module(id: u64, url: &str) -> Option<v8::Global<v8::Module>> {
+  CONTEXTS.with(|contexts| {
+    contexts.borrow().get(&id).and_then(|context| {
+      context
+        .worklet
+        .as_ref()
+        .and_then(|worklet| worklet.modules.get(url).cloned())
+    })
+  })
+}
+
+fn compile_into_graph(
+  scope: &mut v8::PinScope,
+  id: u64,
+  root: &str,
+  url: &str,
+  source: &str,
+) -> Result<(), EvalError> {
+  if let Some(existing) = compiled_module(id, url) {
+    let module = v8::Local::new(scope, existing);
+    if module.get_status() != v8::ModuleStatus::Errored {
+      return Ok(());
+    }
+    CONTEXTS.with(|contexts| {
+      if let Some(context) = contexts.borrow_mut().get_mut(&id)
+        && let Some(worklet) = context.worklet.as_mut()
+      {
+        worklet.modules.remove(url);
+      }
+    });
+  }
+  let module = compile_worklet_module(scope, url, source)?;
+  CONTEXTS.with(|contexts| {
+    let mut contexts = contexts.borrow_mut();
+    let Some(worklet) = contexts
+      .get_mut(&id)
+      .and_then(|context| context.worklet.as_mut())
+    else {
+      return;
+    };
+    worklet.modules.insert(url.to_string(), module);
+    if let Some(load) = worklet.loads.get_mut(root) {
+      load.fresh.insert(url.to_string());
+    }
+  });
+  Ok(())
+}
+
+fn compile_worklet_module(
+  scope: &mut v8::PinScope,
+  url: &str,
+  source: &str,
+) -> Result<v8::Global<v8::Module>, EvalError> {
   v8::tc_scope!(let scope, scope);
   let Some(code) = v8::String::new(scope, source) else {
     return Err(EvalError::Fault(Fault::type_("The script is too large")));
   };
-  let name = v8::String::new(scope, url).unwrap();
+  let Some(name) = v8::String::new(scope, url) else {
+    return Err(EvalError::Fault(Fault::type_("The script is too large")));
+  };
   let origin = v8::ScriptOrigin::new(
     scope,
     name.into(),
@@ -4245,26 +4452,301 @@ pub fn eval_module(
     None,
     false,
     false,
-    false,
+    true,
     None,
   );
-  let Some(script) = v8::Script::compile(scope, code, Some(&origin)) else {
-    let exception = scope
-      .exception()
-      .unwrap_or_else(|| v8::undefined(scope).into());
-    return Err(EvalError::Thrown(v8::Global::new(scope, exception)));
-  };
-  MODULE_URL.with(|slot| slot.borrow_mut().clone_from(&url.to_string()));
-  let ran = script.run(scope);
-  MODULE_URL.with(|slot| slot.borrow_mut().clear());
-  if ran.is_none() {
-    let exception = scope
-      .exception()
-      .unwrap_or_else(|| v8::undefined(scope).into());
-    return Err(EvalError::Thrown(v8::Global::new(scope, exception)));
+  let mut script = v8::script_compiler::Source::new(code, Some(&origin));
+  match v8::script_compiler::compile_module(scope, &mut script) {
+    Some(module) => {
+      // HTML evaluates top-level await and resolves `addModule` without
+      // waiting. This runtime rejects the module before it runs.
+      if module.has_top_level_await() {
+        let exception = syntax_error(scope, TLA_MESSAGE);
+        return Err(EvalError::Thrown(v8::Global::new(scope, exception)));
+      }
+      let hash = module.get_identity_hash().get();
+      yuzuko_core::note_script_url(hash, url);
+      Ok(v8::Global::new(scope, module))
+    }
+    None => {
+      let exception = scope
+        .exception()
+        .unwrap_or_else(|| v8::undefined(scope).into());
+      Err(EvalError::Thrown(v8::Global::new(scope, exception)))
+    }
   }
-  mark_module_loaded(id, url);
+}
+
+fn enqueue_imports(
+  scope: &mut v8::PinScope,
+  id: u64,
+  root: &str,
+  url: &str,
+) -> Result<(), EvalError> {
+  let Some(global) = compiled_module(id, url) else {
+    return Err(EvalError::Fault(Fault::type_(
+      "The worklet module is unavailable",
+    )));
+  };
+  let module = v8::Local::new(scope, global);
+  let requests = module.get_module_requests();
+  for index in 0..requests.length() {
+    let Some(data) = requests.get(scope, index) else {
+      continue;
+    };
+    if !data.is_module_request() {
+      continue;
+    }
+    let Ok(request) = v8::Local::<v8::ModuleRequest>::try_from(data) else {
+      continue;
+    };
+    let specifier = request.get_specifier().to_rust_string_lossy(scope);
+    let imported = resolve_specifier(url, &specifier)
+      .map_err(|message| EvalError::Fault(Fault::type_(&message)))?;
+    enqueue_import(id, root, &imported);
+  }
   Ok(())
+}
+
+fn enqueue_import(id: u64, root: &str, url: &str) {
+  CONTEXTS.with(|contexts| {
+    let mut contexts = contexts.borrow_mut();
+    let Some(worklet) = contexts
+      .get_mut(&id)
+      .and_then(|context| context.worklet.as_mut())
+    else {
+      return;
+    };
+    if worklet.modules.contains_key(url) {
+      return;
+    }
+    let Some(load) = worklet.loads.get_mut(root) else {
+      return;
+    };
+    if load.queue.iter().any(|queued| queued == url) {
+      return;
+    }
+    load.queue.push_back(url.to_string());
+  });
+}
+
+fn pop_import(id: u64, root: &str) -> Option<String> {
+  CONTEXTS.with(|contexts| {
+    let mut contexts = contexts.borrow_mut();
+    contexts
+      .get_mut(&id)
+      .and_then(|context| context.worklet.as_mut())
+      .and_then(|worklet| worklet.loads.get_mut(root))
+      .and_then(|load| load.queue.pop_front())
+  })
+}
+
+fn link_and_eval(
+  scope: &mut v8::PinScope,
+  id: u64,
+  root: &str,
+) -> Result<ModuleStep, EvalError> {
+  let global = compiled_module(id, root).ok_or_else(|| {
+    EvalError::Fault(Fault::type_("The worklet module is unavailable"))
+  })?;
+  let module = v8::Local::new(scope, global);
+  LINKING.with(|cell| cell.set(id));
+  let _linking = ClearLinking;
+  let instantiated = {
+    v8::tc_scope!(let scope, scope);
+    if module
+      .instantiate_module2(scope, resolve_worklet, reject_source)
+      .is_none()
+    {
+      let exception = scope
+        .exception()
+        .unwrap_or_else(|| v8::undefined(scope).into());
+      Err(EvalError::Thrown(v8::Global::new(scope, exception)))
+    } else {
+      Ok(())
+    }
+  };
+  if let Err(error) = instantiated {
+    abandon_load(scope, id, root);
+    return Err(error);
+  }
+  MODULE_URL.with(|slot| slot.borrow_mut().clone_from(&root.to_string()));
+  let _url = ClearModuleUrl;
+  let evaluated = {
+    v8::tc_scope!(let scope, scope);
+    match module.evaluate(scope) {
+      Some(value) => Ok(v8::Global::new(scope, value)),
+      None => {
+        let exception = scope
+          .exception()
+          .unwrap_or_else(|| v8::undefined(scope).into());
+        Err(EvalError::Thrown(v8::Global::new(scope, exception)))
+      }
+    }
+  };
+  let value = match evaluated {
+    Ok(value) => value,
+    Err(error) => {
+      abandon_load(scope, id, root);
+      return Err(error);
+    }
+  };
+  let value = v8::Local::new(scope, value);
+  settle_evaluation(scope, id, root, value)
+}
+
+fn settle_evaluation(
+  scope: &mut v8::PinScope,
+  id: u64,
+  root: &str,
+  value: v8::Local<v8::Value>,
+) -> Result<ModuleStep, EvalError> {
+  let Ok(promise) = v8::Local::<v8::Promise>::try_from(value) else {
+    note_module_evaluated(id, root);
+    return Ok(ModuleStep::Ready);
+  };
+  match promise.state() {
+    v8::PromiseState::Fulfilled => {
+      note_module_evaluated(id, root);
+      Ok(ModuleStep::Ready)
+    }
+    v8::PromiseState::Rejected => {
+      promise.mark_as_handled();
+      let reason = promise.result(scope);
+      abandon_load(scope, id, root);
+      Err(EvalError::Thrown(v8::Global::new(scope, reason)))
+    }
+    v8::PromiseState::Pending => {
+      promise.mark_as_handled();
+      abandon_load(scope, id, root);
+      let exception = syntax_error(scope, TLA_MESSAGE);
+      Err(EvalError::Thrown(v8::Global::new(scope, exception)))
+    }
+  }
+}
+
+const TLA_MESSAGE: &str =
+  "Top-level await is not allowed in an AudioWorklet module";
+
+fn syntax_error<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  message: &str,
+) -> v8::Local<'s, v8::Value> {
+  let message = v8::String::new(scope, message).unwrap();
+  v8::Exception::syntax_error(scope, message)
+}
+
+struct ClearLinking;
+
+impl Drop for ClearLinking {
+  fn drop(&mut self) {
+    LINKING.with(|cell| cell.set(0));
+  }
+}
+
+struct ClearModuleUrl;
+
+impl Drop for ClearModuleUrl {
+  fn drop(&mut self) {
+    MODULE_URL.with(|slot| slot.borrow_mut().clear());
+  }
+}
+
+fn resolve_worklet<'s>(
+  context: v8::Local<'s, v8::Context>,
+  specifier: v8::Local<'s, v8::String>,
+  _attributes: v8::Local<'s, v8::FixedArray>,
+  referrer: v8::Local<'s, v8::Module>,
+) -> Option<v8::Local<'s, v8::Module>> {
+  v8::callback_scope!(unsafe scope, context);
+  let scope = &mut v8::ContextScope::new(scope, context);
+  let specifier = specifier.to_rust_string_lossy(scope);
+  let hash = referrer.get_identity_hash().get();
+  let Some(parent) = yuzuko_core::module_url(hash) else {
+    throw_type(scope, "The importing module has no URL");
+    return None;
+  };
+  let url = match resolve_specifier(&parent, &specifier) {
+    Ok(url) => url,
+    Err(message) => {
+      throw_type(scope, &message);
+      return None;
+    }
+  };
+  let id = LINKING.with(|cell| cell.get());
+  let Some(global) = compiled_module(id, &url) else {
+    throw_type(scope, "The imported module was not loaded");
+    return None;
+  };
+  let module = v8::Local::new(scope, global);
+  // The module handle is allocated in this callback's scope, which stays on
+  // the stack until V8 copies the returned local.
+  Some(unsafe {
+    std::mem::transmute::<v8::Local<v8::Module>, v8::Local<'s, v8::Module>>(
+      module,
+    )
+  })
+}
+
+fn reject_source<'s>(
+  context: v8::Local<'s, v8::Context>,
+  _specifier: v8::Local<'s, v8::String>,
+  _attributes: v8::Local<'s, v8::FixedArray>,
+  _referrer: v8::Local<'s, v8::Module>,
+) -> Option<v8::Local<'s, v8::Object>> {
+  v8::callback_scope!(unsafe scope, context);
+  let scope = &mut v8::ContextScope::new(scope, context);
+  throw_type(
+    scope,
+    "import source is not supported in an AudioWorklet module",
+  );
+  None
+}
+
+fn resolve_specifier(base: &str, specifier: &str) -> Result<String, String> {
+  if specifier.is_empty() {
+    return Err("The module specifier is empty".to_string());
+  }
+  if let Ok(url) = url::Url::parse(specifier) {
+    return Ok(url.to_string());
+  }
+  if !specifier.starts_with("./")
+    && !specifier.starts_with("../")
+    && !specifier.starts_with('/')
+  {
+    return Err("A bare module specifier does not resolve".to_string());
+  }
+  let base = url::Url::parse(base)
+    .map_err(|_| "The importing module URL is invalid".to_string())?;
+  base
+    .join(specifier)
+    .map(|url| url.to_string())
+    .map_err(|_| "The module specifier is invalid".to_string())
+}
+
+fn throw_type(scope: &mut v8::PinScope, message: &str) {
+  let Some(message) = v8::String::new(scope, message) else {
+    return;
+  };
+  let error = v8::Exception::type_error(scope, message);
+  scope.throw_exception(error);
+}
+
+fn calling_script_url(scope: &mut v8::PinScope) -> Option<String> {
+  let trace = v8::StackTrace::current_stack_trace(scope, 8)?;
+  for index in 0..trace.get_frame_count() {
+    let Some(frame) = trace.get_frame(scope, index) else {
+      continue;
+    };
+    let Some(name) = frame.get_script_name(scope) else {
+      continue;
+    };
+    let text = name.to_rust_string_lossy(scope);
+    if !text.is_empty() {
+      return Some(text);
+    }
+  }
+  None
 }
 
 fn module_loaded(id: u64, url: &str) -> bool {

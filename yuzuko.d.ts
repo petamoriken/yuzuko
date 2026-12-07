@@ -15662,8 +15662,11 @@ interface AudioWorklet extends EventTarget {
   readonly port: MessagePort;
 
   /**
-   * A URL already evaluated in this context resolves without running the script
-   * again.
+   * Evaluates the fetched source as a module script. `import.meta.url` is
+   * that URL. A static import is fetched the same way. A URL already
+   * evaluated in this context resolves without running the module again.
+   * Dynamic `import()`, `import.defer()`, and `import.source()` reject.
+   * Top-level await rejects this promise. `options` are ignored.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioWorklet/addModule)
    */
