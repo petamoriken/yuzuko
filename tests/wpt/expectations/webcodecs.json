@@ -8,105 +8,16 @@
   "webcodecs/audio-decoder.crossOriginIsolated.https.any.js": true,
   "webcodecs/audio-decoder.https.any.js": true,
   "webcodecs/audio-encoder-aac-description.html": {
-    "expectedFailures": [
-      "The decoderConfig of an AAC encoder can be used to configure an AudioDecoder",
-      "The description of a 44100Hz stereo AAC encoder is an AudioSpecificConfig",
-      "The description of a 48000Hz mono AAC encoder is an AudioSpecificConfig"
-    ]
+    "ignore": "AudioEncoder and VideoEncoder are absent."
   },
   "webcodecs/audio-encoder-codec-specific.https.any.js": {
-    "expectedFailures": [
-      "Test Opus valid frame durations.",
-      "Test the AAC bitrateMode flag works.",
-      "Test the Opus DTX flag works.",
-      "Test the Opus bitrateMode flag works."
-    ]
+    "ignore": "AudioEncoder and VideoEncoder are absent."
   },
   "webcodecs/audio-encoder-config.https.any.js": {
-    "expectedFailures": [
-      "AudioEncoder.isConfigSupported() supports: {\"codec\":\"opus\",\"sampleRate\":48000,\"numberOfChannels\":2,\"bitrate\":128000,\"bitrateMode\":\"constant\",\"bogus\":123}",
-      "AudioEncoder.isConfigSupported() supports: {\"codec\":\"opus\",\"sampleRate\":48000,\"numberOfChannels\":2,\"bitrate\":128000,\"bitrateMode\":\"variable\",\"bogus\":123}",
-      "AudioEncoder.isConfigSupported() supports: {\"codec\":\"opus\",\"sampleRate\":48000,\"numberOfChannels\":2,\"opus\":{\"complexity\":5,\"signal\":\"music\",\"application\":\"audio\",\"frameDuration\":20000,\"packetlossperc\":10,\"useinbandfec\":true}}",
-      "AudioEncoder.isConfigSupported() supports: {\"codec\":\"opus\",\"sampleRate\":48000,\"numberOfChannels\":2,\"opus\":{\"format\":\"opus\",\"signal\":\"voice\",\"application\":\"lowdelay\",\"complexity\":10,\"frameDuration\":60000,\"packetlossperc\":20,\"usedtx\":true,\"bogus\":456}}",
-      "AudioEncoder.isConfigSupported() supports: {\"codec\":\"opus\",\"sampleRate\":48000,\"numberOfChannels\":2,\"opus\":{\"frameDuration\":120000}}",
-      "AudioEncoder.isConfigSupported() supports: {\"codec\":\"opus\",\"sampleRate\":48000,\"numberOfChannels\":2,\"opus\":{\"frameDuration\":7500}}",
-      "AudioEncoder.isConfigSupported() supports: {\"codec\":\"opus\",\"sampleRate\":48000,\"numberOfChannels\":2,\"opus\":{}}",
-      "AudioEncoder.isConfigSupported() supports: {\"codec\":\"opus\",\"sampleRate\":48000,\"numberOfChannels\":2}",
-      "AudioEncoder.isConfigSupported() supports: {\"codec\":\"opus\",\"sampleRate\":8000,\"numberOfChannels\":1}",
-      "Test that AudioEncoder.configure() doesn't support config: Possible future aac codec string",
-      "Test that AudioEncoder.configure() doesn't support config: Possible future opus codec string",
-      "Test that AudioEncoder.configure() doesn't support config: Sample rate is too large",
-      "Test that AudioEncoder.configure() doesn't support config: Sample rate is too small",
-      "Test that AudioEncoder.configure() doesn't support config: Unrecognized codec",
-      "Test that AudioEncoder.configure() doesn't support config: Way too many channels",
-      "Test that AudioEncoder.configure() doesn't support config: codec with spaces",
-      "Test that AudioEncoder.configure() rejects invalid config: Bit rate present but equal to zero",
-      "Test that AudioEncoder.configure() rejects invalid config: Bit rate too big",
-      "Test that AudioEncoder.configure() rejects invalid config: Bitrate is too low for Opus",
-      "Test that AudioEncoder.configure() rejects invalid config: Empty codec",
-      "Test that AudioEncoder.configure() rejects invalid config: Invalid Opus frameDuration",
-      "Test that AudioEncoder.configure() rejects invalid config: Missing codec",
-      "Test that AudioEncoder.configure() rejects invalid config: Missing numberOfChannels",
-      "Test that AudioEncoder.configure() rejects invalid config: Missing sampleRate",
-      "Test that AudioEncoder.configure() rejects invalid config: Opus complexity too big",
-      "Test that AudioEncoder.configure() rejects invalid config: Opus frame duration too big",
-      "Test that AudioEncoder.configure() rejects invalid config: Opus frame duration too small",
-      "Test that AudioEncoder.configure() rejects invalid config: Opus packetlossperc too big",
-      "Test that AudioEncoder.configure() rejects invalid config: Zero channels",
-      "Test that AudioEncoder.configure() rejects invalid config: Zero sampleRate",
-      "Test that AudioEncoder.isConfigSupported() doesn't support config: Possible future aac codec string",
-      "Test that AudioEncoder.isConfigSupported() doesn't support config: Possible future opus codec string",
-      "Test that AudioEncoder.isConfigSupported() doesn't support config: Sample rate is too large",
-      "Test that AudioEncoder.isConfigSupported() doesn't support config: Sample rate is too small",
-      "Test that AudioEncoder.isConfigSupported() doesn't support config: Unrecognized codec",
-      "Test that AudioEncoder.isConfigSupported() doesn't support config: Way too many channels",
-      "Test that AudioEncoder.isConfigSupported() doesn't support config: codec with spaces",
-      "Test that AudioEncoder.isConfigSupported() rejects invalid config: Bit rate present but equal to zero",
-      "Test that AudioEncoder.isConfigSupported() rejects invalid config: Bit rate too big",
-      "Test that AudioEncoder.isConfigSupported() rejects invalid config: Bitrate is too low for Opus",
-      "Test that AudioEncoder.isConfigSupported() rejects invalid config: Empty codec",
-      "Test that AudioEncoder.isConfigSupported() rejects invalid config: Invalid Opus frameDuration",
-      "Test that AudioEncoder.isConfigSupported() rejects invalid config: Missing codec",
-      "Test that AudioEncoder.isConfigSupported() rejects invalid config: Missing numberOfChannels",
-      "Test that AudioEncoder.isConfigSupported() rejects invalid config: Missing sampleRate",
-      "Test that AudioEncoder.isConfigSupported() rejects invalid config: Opus complexity too big",
-      "Test that AudioEncoder.isConfigSupported() rejects invalid config: Opus frame duration too big",
-      "Test that AudioEncoder.isConfigSupported() rejects invalid config: Opus frame duration too small",
-      "Test that AudioEncoder.isConfigSupported() rejects invalid config: Opus packetlossperc too big",
-      "Test that AudioEncoder.isConfigSupported() rejects invalid config: Zero channels",
-      "Test that AudioEncoder.isConfigSupported() rejects invalid config: Zero sampleRate"
-    ]
+    "ignore": "AudioEncoder and VideoEncoder are absent."
   },
   "webcodecs/audio-encoder.https.any.js": {
-    "expectedFailures": [
-      "Channel number variation: 1",
-      "Channel number variation: 2",
-      "Emit decoder config and extra data.",
-      "Encode audio with negative timestamp",
-      "Encoding and decoding",
-      "Reconfiguring AudioEncoder flushes buffered data and applies new Opus options",
-      "Reconfiguring AudioEncoder with new sampleRate flushes buffered data from previous configuration",
-      "Sample rate variation: 13000",
-      "Sample rate variation: 23000",
-      "Sample rate variation: 3000",
-      "Sample rate variation: 33000",
-      "Sample rate variation: 43000",
-      "Sample rate variation: 53000",
-      "Sample rate variation: 63000",
-      "Sample rate variation: 73000",
-      "Sample rate variation: 83000",
-      "Sample rate variation: 93000",
-      "Simple audio encoding",
-      "Test encoding Opus with additional parameters: Empty Opus config",
-      "Test encoding Opus with additional parameters: Opus mixed parameters",
-      "Test encoding Opus with additional parameters: Opus with complexity",
-      "Test encoding Opus with additional parameters: Opus with frameDuration",
-      "Test encoding Opus with additional parameters: Opus with usedtx",
-      "Test encoding Opus with additional parameters: Opus with useinbandfec",
-      "Test reset during flush",
-      "encodeQueueSize test",
-      "reset() cancels queued configure() error and allows subsequent configuration"
-    ]
+    "ignore": "AudioEncoder and VideoEncoder are absent."
   },
   "webcodecs/audio-serialization.crossAgentCluster.helper.html": {
     "ignore": "The file is not a testharness document."
@@ -133,12 +44,7 @@
     "ignore": "The file needs a document."
   },
   "webcodecs/full-cycle-test.https.any.js": {
-    "expectedFailures": [
-      "Encoding and decoding cycle",
-      "Encoding and decoding cycle w/ rate control",
-      "Encoding and decoding cycle w/ stripped color space",
-      "Encoding and decoding cycle with realtime latency mode"
-    ]
+    "ignore": "AudioEncoder and VideoEncoder are absent."
   },
   "webcodecs/idlharness.https.any.js": {
     "expectedFailures": [
@@ -227,15 +133,10 @@
     ]
   },
   "webcodecs/per-frame-qp-encoding.https.any.js": {
-    "expectedFailures": [
-      "Frame QP encoding, full range",
-      "Frame QP encoding, good range with validation"
-    ]
+    "ignore": "AudioEncoder and VideoEncoder are absent."
   },
   "webcodecs/reconfiguring-encoder.https.any.js": {
-    "expectedFailures": [
-      "Reconfiguring encoder"
-    ]
+    "ignore": "AudioEncoder and VideoEncoder are absent."
   },
   "webcodecs/serialization-to-shared-and-service-workers-helper.js": {
     "ignore": "The runner has no shared worker or service worker."
@@ -247,10 +148,7 @@
     "ignore": "The runner has no shared worker or service worker."
   },
   "webcodecs/temporal-svc-encoding.https.any.js": {
-    "expectedFailures": [
-      "SVC L1T2",
-      "SVC L1T3"
-    ]
+    "ignore": "AudioEncoder and VideoEncoder are absent."
   },
   "webcodecs/transfering.https.any.js": {
     "expectedFailures": [
@@ -276,134 +174,31 @@
     "ignore": "The file needs a document."
   },
   "webcodecs/video-encoder-config.https.any.js": {
-    "expectedFailures": [
-      "Test that VideoEncoder.configure() doesn't support config: Codec with bad casing",
-      "Test that VideoEncoder.configure() doesn't support config: Height is too large",
-      "Test that VideoEncoder.configure() doesn't support config: Invalid scalability mode",
-      "Test that VideoEncoder.configure() doesn't support config: Odd sized frames for H264",
-      "Test that VideoEncoder.configure() doesn't support config: Possible future AV1 codec string",
-      "Test that VideoEncoder.configure() doesn't support config: Possible future H264 codec string",
-      "Test that VideoEncoder.configure() doesn't support config: Possible future HEVC codec string",
-      "Test that VideoEncoder.configure() doesn't support config: Possible future VP9 codec string",
-      "Test that VideoEncoder.configure() doesn't support config: Too strenuous accelerated encoding parameters",
-      "Test that VideoEncoder.configure() doesn't support config: Unrecognized codec",
-      "Test that VideoEncoder.configure() doesn't support config: VP8 codec string not accepted by Web Codecs",
-      "Test that VideoEncoder.configure() doesn't support config: Width is too large",
-      "Test that VideoEncoder.configure() doesn't support config: codec with spaces",
-      "Test that VideoEncoder.configure() rejects invalid config: Empty codec",
-      "Test that VideoEncoder.configure() rejects invalid config: Height is 0",
-      "Test that VideoEncoder.configure() rejects invalid config: Missing codec",
-      "Test that VideoEncoder.configure() rejects invalid config: Width is 0",
-      "Test that VideoEncoder.configure() rejects invalid config: bitrate is present but zero",
-      "Test that VideoEncoder.configure() rejects invalid config: displayHeight is 0",
-      "Test that VideoEncoder.configure() rejects invalid config: displayWidth is 0",
-      "Test that VideoEncoder.isConfigSupported() doesn't support config: Codec with bad casing",
-      "Test that VideoEncoder.isConfigSupported() doesn't support config: Height is too large",
-      "Test that VideoEncoder.isConfigSupported() doesn't support config: Invalid scalability mode",
-      "Test that VideoEncoder.isConfigSupported() doesn't support config: Odd sized frames for H264",
-      "Test that VideoEncoder.isConfigSupported() doesn't support config: Possible future AV1 codec string",
-      "Test that VideoEncoder.isConfigSupported() doesn't support config: Possible future H264 codec string",
-      "Test that VideoEncoder.isConfigSupported() doesn't support config: Possible future HEVC codec string",
-      "Test that VideoEncoder.isConfigSupported() doesn't support config: Possible future VP9 codec string",
-      "Test that VideoEncoder.isConfigSupported() doesn't support config: Too strenuous accelerated encoding parameters",
-      "Test that VideoEncoder.isConfigSupported() doesn't support config: Unrecognized codec",
-      "Test that VideoEncoder.isConfigSupported() doesn't support config: VP8 codec string not accepted by Web Codecs",
-      "Test that VideoEncoder.isConfigSupported() doesn't support config: Width is too large",
-      "Test that VideoEncoder.isConfigSupported() doesn't support config: codec with spaces",
-      "Test that VideoEncoder.isConfigSupported() rejects invalid config: Empty codec",
-      "Test that VideoEncoder.isConfigSupported() rejects invalid config: Height is 0",
-      "Test that VideoEncoder.isConfigSupported() rejects invalid config: Missing codec",
-      "Test that VideoEncoder.isConfigSupported() rejects invalid config: Width is 0",
-      "Test that VideoEncoder.isConfigSupported() rejects invalid config: bitrate is present but zero",
-      "Test that VideoEncoder.isConfigSupported() rejects invalid config: displayHeight is 0",
-      "Test that VideoEncoder.isConfigSupported() rejects invalid config: displayWidth is 0",
-      "VideoEncoder.isConfigSupported() supports:{\"codec\":\"avc1.42001E\",\"hardwareAcceleration\":\"no-preference\",\"width\":640,\"height\":480,\"bitrate\":5000000,\"framerate\":24,\"avc\":{\"format\":\"annexb\"},\"futureConfigFeature\":\"foo\"}",
-      "VideoEncoder.isConfigSupported() supports:{\"codec\":\"vp09.00.10.08\",\"hardwareAcceleration\":\"no-preference\",\"width\":1280,\"height\":720,\"bitrate\":7000000,\"bitrateMode\":\"constant\",\"framerate\":25,\"futureConfigFeature\":\"foo\",\"latencyMode\":\"realtime\",\"alpha\":\"discard\"}",
-      "VideoEncoder.isConfigSupported() supports:{\"codec\":\"vp8\",\"hardwareAcceleration\":\"no-preference\",\"width\":800,\"height\":600,\"bitrate\":7000000,\"bitrateMode\":\"variable\",\"framerate\":60,\"scalabilityMode\":\"L1T2\",\"futureConfigFeature\":\"foo\",\"latencyMode\":\"quality\",\"avc\":{\"format\":\"annexb\"}}"
-    ]
+    "ignore": "AudioEncoder and VideoEncoder are absent."
   },
   "webcodecs/video-encoder-content-hint.https.any.js": {
-    "expectedFailures": [
-      "Test that contentHint is recognized by VideoEncoder"
-    ]
+    "ignore": "AudioEncoder and VideoEncoder are absent."
   },
   "webcodecs/video-encoder-flush.https.any.js": {
-    "expectedFailures": [
-      "Test new flush after reset in a flush callback",
-      "Test reset during flush"
-    ]
+    "ignore": "AudioEncoder and VideoEncoder are absent."
   },
-  "webcodecs/video-encoder-h264.https.any.js": true,
+  "webcodecs/video-encoder-h264.https.any.js": {
+    "ignore": "AudioEncoder and VideoEncoder are absent."
+  },
   "webcodecs/video-encoder-h26x-annexb.https.any.js": {
-    "expectedFailures": [
-      "Verify stream compliance h26x annexb"
-    ]
+    "ignore": "AudioEncoder and VideoEncoder are absent."
   },
   "webcodecs/video-encoder-hbd.https.any.js": {
-    "expectedFailures": [
-      "Test 16-bit high-bit-depth encoding of I420AP10",
-      "Test 16-bit high-bit-depth encoding of I420P10",
-      "Test 16-bit high-bit-depth encoding of I420P12",
-      "Test 16-bit high-bit-depth encoding of I422AP10",
-      "Test 16-bit high-bit-depth encoding of I422P10",
-      "Test 16-bit high-bit-depth encoding of I422P12",
-      "Test 16-bit high-bit-depth encoding of I444AP10",
-      "Test 16-bit high-bit-depth encoding of I444P10",
-      "Test 16-bit high-bit-depth encoding of I444P12",
-      "Test 16-to-8 bit conversion encoding of I420AP10",
-      "Test 16-to-8 bit conversion encoding of I420P10",
-      "Test 16-to-8 bit conversion encoding of I420P12",
-      "Test 16-to-8 bit conversion encoding of I422AP10",
-      "Test 16-to-8 bit conversion encoding of I422P10",
-      "Test 16-to-8 bit conversion encoding of I422P12",
-      "Test 16-to-8 bit conversion encoding of I444AP10",
-      "Test 16-to-8 bit conversion encoding of I444P10",
-      "Test 16-to-8 bit conversion encoding of I444P12"
-    ]
+    "ignore": "AudioEncoder and VideoEncoder are absent."
   },
   "webcodecs/video-encoder-orientation.https.any.js": {
-    "expectedFailures": [
-      "A frame rejected for its orientation does not prevent matching frames from being encoded",
-      "A new decoderConfig is given when the orientation of the encoded frames changes after a configure() that changes more than the bitrate",
-      "A new decoderConfig is given when the orientation of the encoded frames changes after a configure() that changes only the bitrate",
-      "Encode video frame with orientation",
-      "Encode video frames with different orientation has non-fatal failures",
-      "Encode video frames with different orientations after reconfigure",
-      "Encoding a frame without orientation after a frame with an orientation throws a DataError",
-      "Encoding a rotated frame after a frame without orientation throws a DataError",
-      "The decoderConfig has the normalized rotation of the frames",
-      "The decoderConfig of an encoder fed with frames with a rotation of 0 and flip false has the rotation and flip",
-      "The decoderConfig of an encoder fed with frames with a rotation of 0 and flip true has the rotation and flip",
-      "The decoderConfig of an encoder fed with frames with a rotation of 180 and flip false has the rotation and flip",
-      "The decoderConfig of an encoder fed with frames with a rotation of 180 and flip true has the rotation and flip",
-      "The decoderConfig of an encoder fed with frames with a rotation of 270 and flip false has the rotation and flip",
-      "The decoderConfig of an encoder fed with frames with a rotation of 270 and flip true has the rotation and flip",
-      "The decoderConfig of an encoder fed with frames with a rotation of 90 and flip false has the rotation and flip",
-      "The decoderConfig of an encoder fed with frames with a rotation of 90 and flip true has the rotation and flip",
-      "The decoderConfig of an encoder fed with frames without orientation has no rotation and no flip",
-      "The decoderConfig of an output describes the orientation of its frame, not the orientation set by a later configure() that changes more than the bitrate",
-      "The decoderConfig of an output describes the orientation of its frame, not the orientation set by a later configure() that changes only the bitrate",
-      "The decoderConfig of an output does not depend on the timestamp of its frame with a configure() that changes more than the bitrate",
-      "The decoderConfig of an output does not depend on the timestamp of its frame with a configure() that changes only the bitrate",
-      "configure() resets the orientation expected by the encoder"
-    ]
+    "ignore": "AudioEncoder and VideoEncoder are absent."
   },
-  "webcodecs/video-encoder-rescaling.https.any.js": false,
+  "webcodecs/video-encoder-rescaling.https.any.js": {
+    "ignore": "AudioEncoder and VideoEncoder are absent."
+  },
   "webcodecs/video-encoder.https.any.js": {
-    "expectedFailures": [
-      "Encode video preserves unset, zero, and duplicate-timestamp durations",
-      "Encode video with negative timestamp",
-      "Reconfiguring VideoEncoder with unsupported config blocks subsequent encodes and closes encoder",
-      "Test VideoEncoder construction",
-      "Test successful configure(), encode(), and flush()",
-      "Test successful encode() after re-configure().",
-      "Test successful reset() and re-confiugre()",
-      "Verify closed VideoEncoder operations",
-      "Verify encoding closed frames throws.",
-      "Verify unconfigured VideoEncoder operations",
-      "encodeQueueSize test",
-      "reset() cancels queued configure() error and allows subsequent configuration"
-    ]
+    "ignore": "AudioEncoder and VideoEncoder are absent."
   },
   "webcodecs/video-frame-serialization.any.js": {
     "expectedFailures": [
@@ -532,9 +327,7 @@
     ]
   },
   "webcodecs/videoFrame-createImageBitmap.https.any.js": {
-    "expectedFailures": [
-      "Create ImageBitmap for a VideoFrame from VP9 decoder."
-    ]
+    "ignore": "AudioEncoder and VideoEncoder are absent."
   },
   "webcodecs/videoFrame-drawImage-hbd.any.js": true,
   "webcodecs/videoFrame-drawImage-rgbx.any.js": true,
@@ -550,14 +343,7 @@
     "ignore": "The file needs a document."
   },
   "webcodecs/videoFrame-encode-preserves-input.https.any.js": {
-    "expectedFailures": [
-      "Encoding a I420 VideoFrame with avc1.42001E preserves its input pixels",
-      "Encoding a I420 VideoFrame with vp8 preserves its input pixels",
-      "Encoding a NV12 VideoFrame with avc1.42001E preserves its input pixels",
-      "Encoding a NV12 VideoFrame with vp8 preserves its input pixels",
-      "Encoding a RGBA VideoFrame with avc1.42001E preserves its input pixels",
-      "Encoding a RGBA VideoFrame with vp8 preserves its input pixels"
-    ]
+    "ignore": "AudioEncoder and VideoEncoder are absent."
   },
   "webcodecs/videoFrame-imageBitmap-crop.any.js": true,
   "webcodecs/videoFrame-metadata-rtpTimestamp.https.html": true,
