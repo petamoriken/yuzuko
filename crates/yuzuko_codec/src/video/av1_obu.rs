@@ -2,8 +2,8 @@
 //!
 //! VA-API does not accept an OBU sequence. This parser reads the
 //! uncompressed header and splits out each tile. The driver decodes the
-//! tile bytes. A session opens for profile 0, 8-bit, 4:2:0. Superres and a
-//! non-zero scalability layer are rejected.
+//! tile bytes. A session opens for profile 0 at 8-bit or 10-bit 4:2:0.
+//! Superres and a non-zero scalability layer are rejected.
 
 use crate::error::DecodeError;
 
@@ -73,7 +73,7 @@ pub(crate) struct Sequence {
 impl Sequence {
   pub(crate) fn hardware_profile(&self) -> bool {
     self.profile == 0
-      && self.bit_depth == 8
+      && matches!(self.bit_depth, 8 | 10)
       && !self.monochrome
       && self.subsampling_x
       && self.subsampling_y
@@ -2190,5 +2190,28 @@ mod tests {
         assert!(!frame.tiles[0].bytes.is_empty());
       }
     }
+  }
+
+  #[test]
+  fn ten_bit_profile0_sequence_matches_the_av1c() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+      .join("../../tests/fixtures/media/green-av1-10.mp4");
+    let bytes = std::fs::read(&path).expect("fixture");
+    let movie = parse(&bytes).expect("mp4");
+    let track = movie.video.into_iter().next().expect("video");
+    assert_eq!(
+      crate::video::av1::hardware_bit_depth(&track.description),
+      Some(10)
+    );
+    let obus = config_obus(&track.description).expect("av1C");
+    assert!(!obus.is_empty());
+    let mut stream = Stream::new();
+    assert!(stream.push(obus).expect("config").is_empty());
+    let sequence = stream.sequence().expect("sequence");
+    assert!(sequence.hardware_profile());
+    assert_eq!(sequence.bit_depth, 10);
+    assert_eq!((sequence.max_width, sequence.max_height), (64, 64));
+    let sample = track.samples[0].bytes(&bytes);
+    stream.push(sample).expect("sample agrees on bit depth");
   }
 }

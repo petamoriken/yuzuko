@@ -2,9 +2,11 @@
 //!
 //! The entrypoints are loaded from libva at runtime. A missing library or a
 //! missing profile makes `supports_*` false. H.264 has no software path. AV1
-//! falls back to rav1d when this session cannot be opened. VP9 falls back to
-//! rusty_vp9. A picture the driver or the header parser rejects fails that
-//! decode.
+//! falls back to rav1d when this session cannot be opened. Profile 0 covers
+//! 8-bit and 10-bit 4:2:0. A 10-bit stream uses `VA_RT_FORMAT_YUV420_10` and
+//! is read back as P010. VP9 falls back to rusty_vp9. Profile 0 is 8-bit
+//! 4:2:0 and profile 2 is 10-bit 4:2:0. A picture the driver or the header
+//! parser rejects fails that decode.
 
 use std::ffi::c_void;
 use std::fs::OpenOptions;
@@ -31,9 +33,13 @@ const AV1_PROFILE0: i32 = 32;
 const AV1_SURFACES: u32 = 10;
 /// `VAProfileVP9Profile0`.
 const VP9_PROFILE0: i32 = 19;
+/// `VAProfileVP9Profile2`. 10-bit 4:2:0.
+const VP9_PROFILE2: i32 = 21;
 const VP9_SURFACES: u32 = 9;
 const ENTRY_VLD: i32 = 1;
 const YUV420: u32 = 1;
+/// `VA_RT_FORMAT_YUV420_10BPP`.
+const YUV420_10: u32 = 0x100;
 const INVALID_ID: u32 = u32::MAX;
 const SHORT_TERM: u32 = 0x08;
 const LONG_TERM: u32 = 0x10;
@@ -43,6 +49,8 @@ const IQ_MATRIX: i32 = 1;
 const SLICE_PARAM: i32 = 4;
 const SLICE_DATA: i32 = 5;
 const NV12: u32 = 0x3231_564E;
+/// `VA_FOURCC_P010`.
+const P010: u32 = 0x3031_3050;
 const NV21: u32 = 0x3132_564E;
 const I420: u32 = 0x3032_3449;
 const YV12: u32 = 0x3231_5659;
@@ -186,7 +194,7 @@ pub fn supports_av1() -> bool {
 }
 
 pub fn supports_vp9() -> bool {
-  supports(&[VP9_PROFILE0])
+  supports(&[VP9_PROFILE0, VP9_PROFILE2])
 }
 
 pub fn open_av1(
@@ -202,12 +210,15 @@ pub fn open_av1(
   if obus.is_empty() {
     return Err(DecodeError::Unsupported);
   }
+  let depth = crate::video::av1::hardware_bit_depth(description)
+    .ok_or(DecodeError::Unsupported)?;
   let mut stream = crate::video::av1_obu::Stream::new();
   if !stream.push(obus)?.is_empty() {
     return Err(DecodeError::Unsupported);
   }
   let acceptable = stream.sequence().is_some_and(|sequence| {
     sequence.hardware_profile()
+      && sequence.bit_depth == depth
       && sequence.max_width == width
       && sequence.max_height == height
   });
@@ -248,10 +259,11 @@ pub fn open_av1(
   }
   setup.config = config;
   let mut surfaces = vec![0u32; AV1_SURFACES as usize];
+  let rt_format = if depth == 10 { YUV420_10 } else { YUV420 };
   let status = unsafe {
     (api.create_surfaces)(
       display,
-      YUV420,
+      rt_format,
       width,
       height,
       surfaces.as_mut_ptr(),
@@ -293,6 +305,7 @@ pub fn open_av1(
       coded_width: width,
       coded_height: height,
       refs: [None; 8],
+      ten_bit: depth == 10,
     }),
   })
 }
@@ -307,6 +320,7 @@ struct Av1Session {
   coded_width: u32,
   coded_height: u32,
   refs: [Option<u32>; 8],
+  ten_bit: bool,
 }
 
 unsafe impl Send for Av1Session {}
@@ -483,7 +497,10 @@ impl Av1Session {
       self.coded_width,
       self.coded_height,
       (0, 0, self.coded_width, self.coded_height),
-      limited,
+      SurfaceRead {
+        limited,
+        ten_bit: self.ten_bit,
+      },
     )
   }
 }
@@ -514,6 +531,16 @@ pub fn open_vp9(
   if description.is_empty() || width == 0 || height == 0 {
     return Err(DecodeError::Unsupported);
   }
+  let Some((vp9_profile, bit_depth)) =
+    crate::video::vp9::hardware_record(description)
+  else {
+    return Err(DecodeError::Unsupported);
+  };
+  let (profile_id, ten_bit, rt_format) = match (vp9_profile, bit_depth) {
+    (0, 8) => (VP9_PROFILE0, false, YUV420),
+    (2, 10) => (VP9_PROFILE2, true, YUV420_10),
+    _ => return Err(DecodeError::Unsupported),
+  };
   let Some(api) = api() else {
     return Err(DecodeError::Unsupported);
   };
@@ -529,7 +556,7 @@ pub fn open_vp9(
     context: INVALID_ID,
     release: true,
   };
-  let Some(profile) = select_profile(api, display, &[VP9_PROFILE0]) else {
+  let Some(profile) = select_profile(api, display, &[profile_id]) else {
     return Err(DecodeError::Unsupported);
   };
   let mut config = INVALID_ID;
@@ -551,7 +578,7 @@ pub fn open_vp9(
   let status = unsafe {
     (api.create_surfaces)(
       display,
-      YUV420,
+      rt_format,
       width,
       height,
       surfaces.as_mut_ptr(),
@@ -592,7 +619,12 @@ pub fn open_vp9(
       coded_width: width,
       coded_height: height,
       refs: std::array::from_fn(|_| None),
-      sequence: super::va_vp9::Sequence::default(),
+      sequence: super::va_vp9::Sequence {
+        profile: u32::from(vp9_profile),
+        bit_depth: u32::from(bit_depth),
+        ..super::va_vp9::Sequence::default()
+      },
+      ten_bit,
     }),
   })
 }
@@ -613,6 +645,7 @@ struct Vp9Session {
   coded_height: u32,
   refs: [Option<Vp9Ref>; 8],
   sequence: super::va_vp9::Sequence,
+  ten_bit: bool,
 }
 
 unsafe impl Send for Vp9Session {}
@@ -781,7 +814,10 @@ impl Vp9Session {
       self.coded_width,
       self.coded_height,
       (0, 0, width, height),
-      !full_range,
+      SurfaceRead {
+        limited: !full_range,
+        ten_bit: self.ten_bit,
+      },
     )
   }
 }
@@ -1062,7 +1098,10 @@ impl AvcSession {
       self.coded_width,
       self.coded_height,
       self.visible_rect(),
-      true,
+      SurfaceRead {
+        limited: true,
+        ten_bit: false,
+      },
     )
   }
 
@@ -1532,6 +1571,11 @@ fn create_buffer(
   }
 }
 
+struct SurfaceRead {
+  limited: bool,
+  ten_bit: bool,
+}
+
 fn copy_surface(
   api: &Api,
   display: *mut c_void,
@@ -1539,7 +1583,7 @@ fn copy_surface(
   coded_width: u32,
   coded_height: u32,
   visible: (u32, u32, u32, u32),
-  limited: bool,
+  read: SurfaceRead,
 ) -> Result<Raster, DecodeError> {
   let status = unsafe { (api.sync_surface)(display, surface) };
   if status != 0 {
@@ -1548,20 +1592,34 @@ fn copy_surface(
   let mut image = zero_image();
   let derived = unsafe { (api.derive_image)(display, surface, &mut image) };
   if derived == 0 {
-    let raster = map_image(api, display, &image, visible, limited);
+    let raster = map_image(api, display, &image, visible, read);
     unsafe { (api.destroy_image)(display, image.image_id) };
     return raster;
   }
-  let mut format = VaImageFormat {
-    fourcc: NV12,
-    byte_order: 1,
-    bits_per_pixel: 12,
-    depth: 0,
-    red_mask: 0,
-    green_mask: 0,
-    blue_mask: 0,
-    alpha_mask: 0,
-    reserved: [0; 4],
+  let mut format = if read.ten_bit {
+    VaImageFormat {
+      fourcc: P010,
+      byte_order: 1,
+      bits_per_pixel: 24,
+      depth: 0,
+      red_mask: 0,
+      green_mask: 0,
+      blue_mask: 0,
+      alpha_mask: 0,
+      reserved: [0; 4],
+    }
+  } else {
+    VaImageFormat {
+      fourcc: NV12,
+      byte_order: 1,
+      bits_per_pixel: 12,
+      depth: 0,
+      red_mask: 0,
+      green_mask: 0,
+      blue_mask: 0,
+      alpha_mask: 0,
+      reserved: [0; 4],
+    }
   };
   let status = unsafe {
     (api.create_image)(
@@ -1587,7 +1645,7 @@ fn copy_surface(
     )
   };
   let raster = if copied == 0 {
-    map_image(api, display, &image, visible, limited)
+    map_image(api, display, &image, visible, read)
   } else {
     Err(DecodeError::Rejected)
   };
@@ -1600,7 +1658,7 @@ fn map_image(
   display: *mut c_void,
   image: &VaImage,
   visible: (u32, u32, u32, u32),
-  limited: bool,
+  read: SurfaceRead,
 ) -> Result<Raster, DecodeError> {
   if image.data_size == 0 {
     return Err(DecodeError::Rejected);
@@ -1613,7 +1671,7 @@ fn map_image(
   let bytes = unsafe {
     std::slice::from_raw_parts(pointer.cast::<u8>(), image.data_size as usize)
   };
-  let raster = image_rgba(image, bytes, visible, limited);
+  let raster = image_rgba(image, bytes, visible, read);
   unsafe { (api.unmap_buffer)(display, image.buf) };
   let rgba = raster.ok_or(DecodeError::Rejected)?;
   Raster::from_rgba8(visible.2, visible.3, ColorSpace::Srgb, &rgba)
@@ -1624,7 +1682,7 @@ fn image_rgba(
   image: &VaImage,
   bytes: &[u8],
   visible: (u32, u32, u32, u32),
-  limited: bool,
+  read: SurfaceRead,
 ) -> Option<Vec<u8>> {
   let width = usize::from(image.width);
   let height = usize::from(image.height);
@@ -1632,10 +1690,13 @@ fn image_rgba(
     return None;
   }
   let full = match image.format.fourcc {
-    NV12 => nv_plane(bytes, image, width, height, false, limited),
-    NV21 => nv_plane(bytes, image, width, height, true, limited),
-    I420 => yuv_planes(bytes, image, width, height, false, limited),
-    YV12 => yuv_planes(bytes, image, width, height, true, limited),
+    NV12 => nv_plane(bytes, image, width, height, false, read.limited),
+    NV21 => nv_plane(bytes, image, width, height, true, read.limited),
+    I420 => yuv_planes(bytes, image, width, height, false, read.limited),
+    YV12 => yuv_planes(bytes, image, width, height, true, read.limited),
+    P010 if read.ten_bit => {
+      p010_plane(bytes, image, width, height, read.limited)
+    }
     _ => None,
   }?;
   crop_rect(
@@ -1676,6 +1737,27 @@ fn nv_plane(
   } else {
     color::nv12_to_rgba(y, uv, y_stride, uv_stride, width, height, limited)
   }
+}
+
+fn p010_plane(
+  bytes: &[u8],
+  image: &VaImage,
+  width: usize,
+  height: usize,
+  limited: bool,
+) -> Option<Vec<u8>> {
+  let y_stride = image.pitches[0] as usize;
+  let y = bytes.get(image.offsets[0] as usize..)?;
+  let (uv, uv_stride) = if image.num_planes >= 2 {
+    (
+      bytes.get(image.offsets[1] as usize..)?,
+      image.pitches[1] as usize,
+    )
+  } else {
+    let offset = y_stride.checked_mul(height)?;
+    (bytes.get(offset..)?, y_stride)
+  };
+  color::p010_to_rgba(y, uv, y_stride, uv_stride, width, height, limited)
 }
 
 fn swap_chroma(uv: &[u8]) -> Vec<u8> {

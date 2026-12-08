@@ -16561,11 +16561,12 @@ interface EncodedVideoChunkInit {
  * Available only in secure contexts.
  *
  * Decodes H.264 (`avc1`, `avc3`) on the platform hardware decoder, AV1
- * (`av01`, profiles 0–2 at 8, 10, and 12 bits) with that hardware decoder or
- * rav1d, and VP9 (`vp09`, profiles 0–3 at 8, 10, and 12 bits when the chroma
- * subsampling matches the profile) with that hardware decoder for profile 0
- * at 8-bit 4:2:0, or rusty_vp9. There is no software H.264 decoder. `vp8` and
- * `VideoEncoder` are absent.
+ * (`av01`, profiles 0–2 at 8, 10, and 12 bits) with that hardware decoder
+ * for profile 0 at 8-bit or 10-bit 4:2:0, or rav1d, and VP9 (`vp09`,
+ * profiles 0–3 at 8, 10, and 12 bits when the chroma subsampling matches
+ * the profile) with that hardware decoder for profile 0 at 8-bit 4:2:0 or
+ * profile 2 at 10-bit 4:2:0, or rusty_vp9. There is no software H.264
+ * decoder. `vp8` and `VideoEncoder` are absent.
  *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoDecoder)
  */
@@ -16598,9 +16599,13 @@ interface VideoDecoder extends EventTarget {
    * An omitted H.264 `description` is Annex B and an omitted AV1 `description` is
    * a raw OBU sequence. An omitted VP9 `description` is a raw frame. A present
    * VP9 `description` is a `vpcC` and is not prepended to a chunk. Profile 0
-   * at 8-bit 4:2:0 with a coded size uses the platform hardware decoder when
-   * that session opens. `prefer-software`, and every other accepted profile,
-   * use rusty_vp9. An unsupported codec closes the decoder and reports
+   * at 8-bit 4:2:0 and profile 2 at 10-bit 4:2:0, with a coded size, use the
+   * platform hardware decoder when that session opens. `prefer-software`,
+   * 12-bit, and 4:2:2 or 4:4:4 use rusty_vp9. AV1 profile 0 at 8-bit or
+   * 10-bit 4:2:0, with a coded size and a config OBU, uses the platform
+   * hardware decoder when that session opens. `prefer-software` and every
+   * other accepted AV1 configuration use rav1d. A 10-bit hardware picture
+   * stays unorm8 sRGB. An unsupported codec closes the decoder and reports
    * `NotSupportedError` to `error`. `configure` does not throw for that case.
    *
    * @throws {@link TypeError} when `config` is missing a required member,

@@ -1,9 +1,10 @@
 //! VP9 codec strings, `vpcC` records, and the rusty_vp9 decoder.
 //!
 //! `configure` accepts profiles 0–3 when the bit depth and chroma
-//! subsampling match the profile. Profile 0 at 8-bit 4:2:0 can also
-//! open the platform hardware decoder. That choice is made by the
-//! backend, which asks [`hardware_vpc`] for the record.
+//! subsampling match the profile. Profile 0 at 8-bit 4:2:0 and profile 2
+//! at 10-bit 4:2:0 can also open the platform hardware decoder. That
+//! choice is made by the backend, which asks [`hardware_vpc`] for the
+//! record.
 
 use rusty_vp9::{
   BitReader, DecodedFrame, Vp9Decoder, parse_uncompressed_header,
@@ -211,19 +212,16 @@ fn parse_string(codec: &str) -> Option<CodecString> {
   })
 }
 
-/// Profile 0, 8-bit, 4:2:0 record for a hardware decoder.
+/// Profile 0 at 8-bit 4:2:0, or profile 2 at 10-bit 4:2:0.
 ///
 /// An empty `description` becomes a `vpcC` built from the codec string:
-/// the string's profile and level, 8-bit 4:2:0, BT.709, limited range,
-/// and no initialization data. A present record is returned unchanged
-/// when it is that same subset. Any other accepted profile is `None`,
-/// and the caller stays on rusty_vp9.
+/// its profile, level, bit depth, and chroma, with BT.709, limited range,
+/// and no initialization data. Chroma omitted from the string is 4:2:0.
+/// A present record is returned unchanged when it is that same subset.
+/// 12-bit, 4:2:2, and 4:4:4 are `None`, and the caller stays on rusty_vp9.
 pub(crate) fn hardware_vpc(codec: &str, description: &[u8]) -> Option<Vec<u8>> {
   let parsed = parse_string(codec)?;
-  if parsed.profile != 0 || parsed.bit_depth != 8 {
-    return None;
-  }
-  if parsed.chroma.is_some_and(|chroma| chroma > 1) {
+  if !hardware_subset(parsed.profile, parsed.bit_depth, parsed.chroma) {
     return None;
   }
   if description.is_empty() {
@@ -231,13 +229,33 @@ pub(crate) fn hardware_vpc(codec: &str, description: &[u8]) -> Option<Vec<u8>> {
   }
   let record = parse_vpcc(description)?;
   if !agrees(&parsed, &record)
-    || record.profile != 0
-    || record.bit_depth != 8
-    || record.chroma > 1
+    || !hardware_subset(record.profile, record.bit_depth, Some(record.chroma))
   {
     return None;
   }
   Some(description.to_vec())
+}
+
+/// Profile and bit depth of a `vpcC` the platform decoder can open.
+/// `(0, 8)` is 4:2:0 profile 0. `(2, 10)` is 4:2:0 profile 2.
+/// Darwin does not consult this: VideoToolbox takes the record as one atom.
+#[cfg_attr(
+  not(any(target_os = "linux", target_os = "windows")),
+  allow(dead_code)
+)]
+pub(crate) fn hardware_record(bytes: &[u8]) -> Option<(u8, u8)> {
+  let record = parse_vpcc(bytes)?;
+  if !hardware_subset(record.profile, record.bit_depth, Some(record.chroma)) {
+    return None;
+  }
+  Some((record.profile, record.bit_depth))
+}
+
+fn hardware_subset(profile: u8, bit_depth: u8, chroma: Option<u8>) -> bool {
+  if chroma.is_some_and(|value| value > 1) {
+    return false;
+  }
+  matches!((profile, bit_depth), (0, 8) | (2, 10))
 }
 
 fn synthesized_vpc(parsed: &CodecString) -> Vec<u8> {
@@ -657,7 +675,8 @@ fn clamp(value: i32) -> u8 {
 #[cfg(test)]
 mod tests {
   use super::{
-    Vp9Session, description_supported, hardware_vpc, string_supported,
+    Vp9Session, description_supported, hardware_record, hardware_vpc,
+    string_supported,
   };
 
   #[test]
@@ -744,16 +763,23 @@ mod tests {
   }
 
   #[test]
-  fn hardware_vpc_is_profile0_8bit_420() {
+  fn hardware_vpc_is_the_420_subset() {
     let raw = hardware_vpc("vp09.00.10.08", &[]).expect("profile 0");
     assert_eq!(raw, vec![0, 10, 0x80, 1, 1, 1, 0, 0]);
     let colocated = hardware_vpc("vp09.00.10.08.01", &[]).expect("4:2:0");
     assert_eq!(colocated[2], 0x82);
     let given = [0, 10, 0x80, 1, 1, 1, 0, 0];
     assert_eq!(hardware_vpc("vp09.00.10.08", &given).unwrap(), given);
-    assert!(hardware_vpc("vp09.02.10.10", &[]).is_none());
+    let ten = hardware_vpc("vp09.02.10.10", &[]).expect("profile 2");
+    assert_eq!(ten, vec![2, 10, 0xA0, 1, 1, 1, 0, 0]);
+    let ten_chroma = hardware_vpc("vp09.02.10.10.01", &[]).expect("colocated");
+    assert_eq!(ten_chroma[2], 0xA2);
+    assert_eq!(hardware_record(&ten), Some((2, 10)));
+    assert!(hardware_vpc("vp09.02.10.12", &[]).is_none());
     assert!(hardware_vpc("vp09.01.10.08.03", &[]).is_none());
     assert!(hardware_vpc("vp09.00.10.08.02", &[]).is_none());
+    assert!(hardware_record(&[2, 10, 0xC0, 1, 1, 1, 0, 0]).is_none());
+    assert!(hardware_record(&[1, 10, 0x86, 1, 1, 1, 0, 0]).is_none());
   }
 
   #[test]

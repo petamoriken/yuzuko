@@ -604,9 +604,69 @@ Yuzuko.test("vp9 hardware preference decodes profile 0", async () => {
   decoder.close();
 });
 
+Yuzuko.test("vp9 profile 2 10-bit decodes", async () => {
+  const data = await bytes("vp9-profile2.frame");
+  const software = await decodeVp9(data, undefined, "vp09.02.10.10");
+  assert(software.length === 1, `software frames ${software.length}`);
+  let softwareFormat: string | null = software[0]!.format;
+  assert(softwareFormat === "I420P10", String(softwareFormat));
+  const softwareImage = await drawFrame(software[0]!);
+  assertReddish(softwareImage);
+  software[0]!.close();
+
+  const frames: VideoFrame[] = [];
+  let failed = "";
+  const decoder = new VideoDecoder({
+    output: (frame) => {
+      frames.push(frame);
+    },
+    error: (error) => {
+      failed = error instanceof DOMException ? error.name : String(error);
+    },
+  });
+  decoder.configure({
+    codec: "vp09.02.10.10",
+    codedWidth: 64,
+    codedHeight: 64,
+    hardwareAcceleration: "prefer-hardware",
+  });
+  assert(decoder.state === "configured", failed || decoder.state);
+  decoder.decode(
+    new EncodedVideoChunk({ type: "key", timestamp: 0, data }),
+  );
+  try {
+    await decoder.flush();
+  } catch (error) {
+    failed = failed || String(error);
+  }
+  assert(failed === "", failed);
+  assert(frames.length === 1, `frames ${frames.length}`);
+  const frame = frames[0]!;
+  let format: string | null = frame.format;
+  assert(format === "I420P10" || format === "RGBA", String(format));
+  const image = await drawFrame(frame);
+  assertReddish(image);
+  frame.close();
+  decoder.close();
+});
+
+function assertReddish(image: ImageData): void {
+  const x = image.width >> 1;
+  const y = image.height >> 1;
+  const index = (y * image.width + x) * 4;
+  const red = image.data[index]!;
+  const green = image.data[index + 1]!;
+  const blue = image.data[index + 2]!;
+  assert(
+    red > 150 && red > green && red > blue,
+    `pixel ${red},${green},${blue}`,
+  );
+}
+
 async function decodeVp9(
   data: Uint8Array,
   description?: Uint8Array,
+  codec = "vp09.00.10.08",
 ): Promise<VideoFrame[]> {
   const frames: VideoFrame[] = [];
   let failed = "";
@@ -619,7 +679,9 @@ async function decodeVp9(
     },
   });
   decoder.configure({
-    codec: "vp09.00.10.08",
+    codec,
+    codedWidth: 64,
+    codedHeight: 64,
     hardwareAcceleration: "prefer-software",
     ...(description === undefined ? {} : { description }),
   });
@@ -2090,6 +2152,61 @@ Yuzuko.test("AV1 decodes an 8-bit 4:2:0 MP4", async () => {
   empty.configure({ codec: "av01.0.04M.08", codedWidth: 16, codedHeight: 16 });
   assert(empty.state === "configured", empty.state);
   empty.close();
+});
+
+Yuzuko.test("AV1 decodes a 10-bit 4:2:0 MP4", async () => {
+  const response = await fetch(
+    new URL("./fixtures/media/green-av1-10.mp4", import.meta.url),
+  );
+  const file = new Uint8Array(await response.arrayBuffer());
+  const track = await demuxedVideo(file);
+  assert(track.codec.startsWith("av01.0."), track.codec);
+  assert(track.codec.includes(".10"), track.codec);
+  assert(track.codedWidth === 64, "width");
+  assert(track.codedHeight === 64, "height");
+  assert(track.chunks.length >= 1, "chunks");
+
+  const frames: VideoFrame[] = [];
+  let failed = "";
+  const decoder = new VideoDecoder({
+    output: (frame) => {
+      frames.push(frame);
+    },
+    error: (error) => {
+      failed = `${error.name}: ${error.message}`;
+    },
+  });
+  decoder.configure({
+    codec: track.codec,
+    description: track.description,
+    codedWidth: track.codedWidth,
+    codedHeight: track.codedHeight,
+    hardwareAcceleration: "prefer-hardware",
+  });
+  for (const chunk of track.chunks) {
+    decoder.decode(chunk);
+  }
+  await decoder.flush();
+  assert(failed === "", failed);
+  assert(frames.length >= 1, "frames");
+  const frame = frames[0]!;
+  let format: string | null = frame.format;
+  assert(format === "I420P10" || format === "RGBA", String(format));
+  const image = await drawFrame(frame);
+  const x = image.width >> 1;
+  const y = image.height >> 1;
+  const index = (y * image.width + x) * 4;
+  const red = image.data[index]!;
+  const green = image.data[index + 1]!;
+  const blue = image.data[index + 2]!;
+  assert(
+    green > 150 && green > red && green > blue,
+    `pixel ${red},${green},${blue}`,
+  );
+  for (const decoded of frames) {
+    decoded.close();
+  }
+  decoder.close();
 });
 
 Yuzuko.test("AV1 software output matches Chrome pixel formats", async () => {

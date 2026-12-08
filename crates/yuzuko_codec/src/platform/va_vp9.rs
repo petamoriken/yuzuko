@@ -31,6 +31,7 @@ pub struct Refs {
 pub struct Sequence {
   pub carry: Carry,
   pub full_range: bool,
+  pub profile: u32,
   pub bit_depth: u32,
   pub subsampling_x: u32,
   pub subsampling_y: u32,
@@ -41,6 +42,7 @@ impl Default for Sequence {
     Self {
       carry: Carry::default(),
       full_range: false,
+      profile: 0,
       bit_depth: 8,
       subsampling_x: 1,
       subsampling_y: 1,
@@ -148,8 +150,10 @@ pub fn action(
     header.subsampling_x = sequence.subsampling_x;
     header.subsampling_y = sequence.subsampling_y;
   }
-  if header.profile != 0
-    || header.bit_depth != 8
+  // The surface was created for the opened profile. A different profile
+  // or bit depth cannot be decoded into it.
+  if header.profile != sequence.profile
+    || header.bit_depth != sequence.bit_depth
     || header.subsampling_x != 1
     || header.subsampling_y != 1
   {
@@ -420,6 +424,49 @@ const AC_QLOOKUP: [i16; 256] = [
   1828,
 ];
 
+/// 10-bit quantizer values from the VP9 specification.
+const DC_QLOOKUP_10: [i16; 256] = [
+  4, 9, 10, 13, 15, 17, 20, 22, 25, 28, 31, 34, 37, 40, 43, 47, 50, 53, 57, 60,
+  64, 68, 71, 75, 78, 82, 86, 90, 93, 97, 101, 105, 109, 113, 116, 120, 124,
+  128, 132, 136, 140, 143, 147, 151, 155, 159, 163, 166, 170, 174, 178, 182,
+  185, 189, 193, 197, 200, 204, 208, 212, 215, 219, 223, 226, 230, 233, 237,
+  241, 244, 248, 251, 255, 259, 262, 266, 269, 273, 276, 280, 283, 287, 290,
+  293, 297, 300, 304, 307, 310, 314, 317, 321, 324, 327, 331, 334, 337, 343,
+  350, 356, 362, 369, 375, 381, 387, 394, 400, 406, 412, 418, 424, 430, 436,
+  442, 448, 454, 460, 466, 472, 478, 484, 490, 499, 507, 516, 525, 533, 542,
+  550, 559, 567, 576, 584, 592, 601, 609, 617, 625, 634, 644, 655, 666, 676,
+  687, 698, 708, 718, 729, 739, 749, 759, 770, 782, 795, 807, 819, 831, 844,
+  856, 868, 880, 891, 906, 920, 933, 947, 961, 975, 988, 1001, 1015, 1030,
+  1045, 1061, 1076, 1090, 1105, 1120, 1137, 1153, 1170, 1186, 1202, 1218, 1236,
+  1253, 1271, 1288, 1306, 1323, 1342, 1361, 1379, 1398, 1416, 1436, 1456, 1476,
+  1496, 1516, 1537, 1559, 1580, 1601, 1624, 1647, 1670, 1692, 1717, 1741, 1766,
+  1791, 1817, 1844, 1871, 1900, 1929, 1958, 1990, 2021, 2054, 2088, 2123, 2159,
+  2197, 2236, 2276, 2319, 2363, 2410, 2458, 2508, 2561, 2616, 2675, 2737, 2802,
+  2871, 2944, 3020, 3102, 3188, 3280, 3375, 3478, 3586, 3702, 3823, 3953, 4089,
+  4236, 4394, 4559, 4737, 4929, 5130, 5347,
+];
+
+const AC_QLOOKUP_10: [i16; 256] = [
+  4, 9, 11, 13, 16, 18, 21, 24, 27, 30, 33, 37, 40, 44, 48, 51, 55, 59, 63, 67,
+  71, 75, 79, 83, 88, 92, 96, 100, 105, 109, 114, 118, 122, 127, 131, 136, 140,
+  145, 149, 154, 158, 163, 168, 172, 177, 181, 186, 190, 195, 199, 204, 208,
+  213, 217, 222, 226, 231, 235, 240, 244, 249, 253, 258, 262, 267, 271, 275,
+  280, 284, 289, 293, 297, 302, 306, 311, 315, 319, 324, 328, 332, 337, 341,
+  345, 349, 354, 358, 362, 367, 371, 375, 379, 384, 388, 392, 396, 401, 409,
+  417, 425, 433, 441, 449, 458, 466, 474, 482, 490, 498, 506, 514, 523, 531,
+  539, 547, 555, 563, 571, 579, 588, 596, 604, 616, 628, 640, 652, 664, 676,
+  688, 700, 713, 725, 737, 749, 761, 773, 785, 797, 809, 825, 841, 857, 873,
+  889, 905, 922, 938, 954, 970, 986, 1002, 1018, 1038, 1058, 1078, 1098, 1118,
+  1138, 1158, 1178, 1198, 1218, 1242, 1266, 1290, 1314, 1338, 1362, 1386, 1411,
+  1435, 1463, 1491, 1519, 1547, 1575, 1603, 1631, 1663, 1695, 1727, 1759, 1791,
+  1823, 1859, 1895, 1931, 1967, 2003, 2039, 2079, 2119, 2159, 2199, 2239, 2283,
+  2327, 2371, 2415, 2459, 2507, 2555, 2603, 2651, 2703, 2755, 2807, 2859, 2915,
+  2971, 3027, 3083, 3143, 3203, 3263, 3327, 3391, 3455, 3523, 3591, 3659, 3731,
+  3803, 3876, 3952, 4028, 4104, 4184, 4264, 4348, 4432, 4516, 4604, 4692, 4784,
+  4876, 4972, 5068, 5168, 5268, 5372, 5476, 5584, 5692, 5804, 5916, 6032, 6148,
+  6268, 6388, 6512, 6640, 6768, 6900, 7036, 7172, 7312,
+];
+
 fn quant_scales(header: &FrameHeader, index: usize) -> [i16; 4] {
   let mut qindex = header.base_q_idx as i32;
   if header.seg_enabled && header.seg_feature_enabled[index][SEG_ALT_Q] {
@@ -431,11 +478,16 @@ fn quant_scales(header: &FrameHeader, index: usize) -> [i16; 4] {
     };
   }
   let qindex = qindex.clamp(0, 255) as usize;
+  let (dc, ac) = if header.bit_depth == 10 {
+    (&DC_QLOOKUP_10, &AC_QLOOKUP_10)
+  } else {
+    (&DC_QLOOKUP, &AC_QLOOKUP)
+  };
   [
-    lookup(&DC_QLOOKUP, qindex as i32 + header.delta_q_y_dc),
-    AC_QLOOKUP[qindex],
-    lookup(&DC_QLOOKUP, qindex as i32 + header.delta_q_uv_dc),
-    lookup(&AC_QLOOKUP, qindex as i32 + header.delta_q_uv_ac),
+    lookup(dc, qindex as i32 + header.delta_q_y_dc),
+    ac[qindex],
+    lookup(dc, qindex as i32 + header.delta_q_uv_dc),
+    lookup(ac, qindex as i32 + header.delta_q_uv_ac),
   ]
 }
 
@@ -489,7 +541,10 @@ fn superframe_sizes(bytes: &[u8]) -> Option<Vec<usize>> {
 
 #[cfg(test)]
 mod tests {
-  use super::{Action, INVALID_SURFACE, Refs, Sequence, action, split};
+  use super::{
+    AC_QLOOKUP, AC_QLOOKUP_10, Action, DC_QLOOKUP_10, INVALID_SURFACE, Refs,
+    Sequence, action, split,
+  };
 
   #[test]
   fn profile0_keyframe_fills_the_picture() {
@@ -521,6 +576,37 @@ mod tests {
     assert_eq!(step.picture.pic_fields & 0b1011, 0b1011);
     assert_ne!(step.slice.seg_param[0].luma_ac_quant_scale, 0);
     assert_eq!(step.slice.seg_param[1].luma_ac_quant_scale, 0);
+  }
+
+  #[test]
+  fn profile2_ten_bit_keyframe_uses_the_ten_bit_quantizer() {
+    assert_eq!(DC_QLOOKUP_10.len(), 256);
+    assert_eq!(AC_QLOOKUP_10.len(), 256);
+    assert!(AC_QLOOKUP_10[255] > AC_QLOOKUP[255]);
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+      .join("../../tests/fixtures/webcodecs/vp9-profile2.frame");
+    let bytes = std::fs::read(&path).expect("fixture");
+    let refs = Refs {
+      surfaces: [INVALID_SURFACE; 8],
+      dims: [(0, 0); 8],
+    };
+    assert!(action(&bytes, &refs, &Sequence::default()).is_err());
+    let sequence = Sequence {
+      profile: 2,
+      bit_depth: 10,
+      ..Sequence::default()
+    };
+    let Action::Submit(step) =
+      action(&bytes, &refs, &sequence).expect("header")
+    else {
+      panic!("show existing");
+    };
+    assert_eq!((step.width, step.height), (64, 64));
+    assert_eq!(step.picture.profile, 2);
+    assert_eq!(step.picture.bit_depth, 10);
+    assert_eq!(step.next.profile, 2);
+    assert_eq!(step.next.bit_depth, 10);
+    assert_ne!(step.slice.seg_param[0].luma_ac_quant_scale, 0);
   }
 
   #[test]

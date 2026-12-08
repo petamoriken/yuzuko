@@ -228,8 +228,9 @@ pub struct VaSliceParameterBufferAV1 {
   pub va_reserved: [u32; 4],
 }
 
-/// `VADecPictureParameterBufferVP9`. 8-bit 4:2:0 only. `reference_frames`
-/// uses `VA_INVALID_SURFACE` (`u32::MAX`) for an empty slot.
+/// `VADecPictureParameterBufferVP9`. Profile 0 at 8-bit 4:2:0 and profile 2
+/// at 10-bit 4:2:0. `reference_frames` uses `VA_INVALID_SURFACE`
+/// (`u32::MAX`) for an empty slot.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VaDecPictureParameterBufferVP9 {

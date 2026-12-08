@@ -1,9 +1,10 @@
 //! H.264 stays on the platform hardware decoder. There is no software
-//! fallback. AV1 uses that hardware decoder when the session opens, and
-//! rav1d when it does not. `prefer-software` keeps AV1 on rav1d. VP9 uses
-//! that hardware decoder for profile 0 at 8-bit 4:2:0 when the session
-//! opens, and rusty_vp9 otherwise. `prefer-software` keeps VP9 on
-//! rusty_vp9.
+//! fallback. AV1 uses that hardware decoder for profile 0 at 8-bit or
+//! 10-bit 4:2:0 when the session opens, and rav1d otherwise.
+//! `prefer-software` keeps AV1 on rav1d. VP9 uses that hardware decoder
+//! for profile 0 at 8-bit 4:2:0 or profile 2 at 10-bit 4:2:0 when the
+//! session opens, and rusty_vp9 otherwise. `prefer-software` keeps VP9
+//! on rusty_vp9.
 
 use yuzuko_image::Raster;
 
@@ -577,24 +578,6 @@ mod vp9_route {
         Picture::Rav1d(_) => panic!("vp9 used rav1d"),
       }
     }
-    let software = VideoBackend::open(config(
-      Acceleration::PreferSoftware,
-      "vp09.02.10.10",
-      Vec::new(),
-      64,
-      64,
-    ))
-    .expect("profile 2");
-    assert!(matches!(software.inner, VideoInner::Vp9(_)));
-    let high = VideoBackend::open(config(
-      Acceleration::PreferHardware,
-      "vp09.02.10.10",
-      Vec::new(),
-      64,
-      64,
-    ))
-    .expect("profile 2 hardware preference");
-    assert!(matches!(high.inner, VideoInner::Vp9(_)));
     let rejected = VideoBackend::open(config(
       Acceleration::PreferSoftware,
       "vp09.00.10.08",
@@ -667,6 +650,73 @@ mod vp9_route {
     }
   }
 
+  #[test]
+  fn profile2_ten_bit_decodes() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+      .join("../../tests/fixtures/webcodecs/vp9-profile2.frame");
+    let bytes = std::fs::read(&path).unwrap_or_else(|error| {
+      panic!("{}: {error}", path.display());
+    });
+    let record =
+      crate::video::vp9::hardware_vpc("vp09.02.10.10", &[]).expect("vpcC");
+    assert_eq!(record, vec![2, 10, 0xA0, 1, 1, 1, 0, 0]);
+    let opened = probe_hardware(&record, 64, 64);
+    let mut software = VideoBackend::open(config(
+      Acceleration::PreferSoftware,
+      "vp09.02.10.10",
+      Vec::new(),
+      64,
+      64,
+    ))
+    .expect("software");
+    assert!(matches!(software.inner, VideoInner::Vp9(_)));
+    let mut frames = software.decode(&bytes).expect("software decode");
+    frames.extend(software.flush().expect("software flush"));
+    assert_eq!(frames.len(), 1);
+    let Picture::Vp9(picture) = &frames[0] else {
+      panic!("prefer-software left rusty_vp9");
+    };
+    assert_eq!(picture.bit_depth, 10);
+    assert_reddish(&picture.raster);
+
+    let mut hardware = VideoBackend::open(config(
+      Acceleration::PreferHardware,
+      "vp09.02.10.10",
+      Vec::new(),
+      64,
+      64,
+    ))
+    .expect("hardware preference");
+    if opened {
+      assert!(matches!(hardware.inner, VideoInner::Hardware(_)));
+    } else {
+      assert!(matches!(hardware.inner, VideoInner::Vp9(_)));
+    }
+    let mut frames = hardware.decode(&bytes).expect("decode");
+    frames.extend(hardware.flush().expect("flush"));
+    assert_eq!(frames.len(), 1);
+    match &frames[0] {
+      Picture::Vp9(picture) => {
+        assert!(!opened);
+        assert_eq!(picture.bit_depth, 10);
+        assert_reddish(&picture.raster);
+      }
+      Picture::Raster(raster) => {
+        assert!(opened);
+        assert_reddish(raster);
+      }
+      Picture::Rav1d(_) => panic!("vp9 used rav1d"),
+    }
+  }
+
+  fn assert_reddish(raster: &yuzuko_image::Raster) {
+    let pixel = raster.pixel_u8(raster.width / 2, raster.height / 2);
+    assert!(
+      pixel[0] > 150 && pixel[0] > pixel[1] && pixel[0] > pixel[2],
+      "{pixel:?}"
+    );
+  }
+
   #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
   fn probe_hardware(record: &[u8], width: u32, height: u32) -> bool {
     crate::platform::supports_vp9()
@@ -680,5 +730,115 @@ mod vp9_route {
   )))]
   fn probe_hardware(_record: &[u8], _width: u32, _height: u32) -> bool {
     false
+  }
+}
+
+#[cfg(test)]
+mod av1_ten_bit {
+  use super::{
+    Acceleration, Codec, Picture, VideoBackend, VideoConfig, VideoInner,
+  };
+  use crate::mp4::{Sample, parse};
+
+  fn open(
+    acceleration: Acceleration,
+  ) -> (VideoBackend, Vec<u8>, Vec<Sample>, bool) {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+      .join("../../tests/fixtures/media/green-av1-10.mp4");
+    let bytes = std::fs::read(&path).unwrap_or_else(|error| {
+      panic!("{}: {error}", path.display());
+    });
+    let movie = parse(&bytes).expect("mp4");
+    let track = movie.video.into_iter().next().expect("video");
+    let description = track.description.clone();
+    let width = track.coded_width;
+    let height = track.coded_height;
+    let opened = acceleration != Acceleration::PreferSoftware
+      && probe(&description, width, height);
+    let backend = VideoBackend::open(VideoConfig {
+      codec: Codec::Av1,
+      description,
+      width,
+      height,
+      acceleration,
+      codec_string: String::new(),
+    })
+    .expect("configure");
+    (backend, bytes, track.samples, opened)
+  }
+
+  #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+  fn probe(description: &[u8], width: u32, height: u32) -> bool {
+    crate::platform::supports_av1()
+      && crate::video::av1::hardware_description(description)
+      && crate::video::av1::config_obus(description)
+        .is_some_and(|obus| !obus.is_empty())
+      && crate::platform::open_av1(description, width, height).is_ok()
+  }
+
+  #[cfg(not(any(
+    target_os = "macos",
+    target_os = "windows",
+    target_os = "linux"
+  )))]
+  fn probe(_description: &[u8], _width: u32, _height: u32) -> bool {
+    false
+  }
+
+  fn assert_green(picture: &Picture) {
+    let raster = match picture {
+      Picture::Raster(raster) => raster,
+      Picture::Rav1d(picture) => &picture.display,
+      Picture::Vp9(_) => panic!("av1 used vp9"),
+    };
+    let pixel = raster.pixel_u8(raster.width / 2, raster.height / 2);
+    assert!(
+      pixel[1] > 150 && pixel[1] > pixel[0] && pixel[1] > pixel[2],
+      "{pixel:?} {}x{}",
+      raster.width,
+      raster.height
+    );
+  }
+
+  #[test]
+  fn profile0_ten_bit_decodes() {
+    let (mut software, file, samples, _) = open(Acceleration::PreferSoftware);
+    assert!(matches!(software.inner, VideoInner::Rav1d(_)));
+    let mut frames = Vec::new();
+    for sample in &samples {
+      frames.extend(software.decode(sample.bytes(&file)).expect("decode"));
+    }
+    frames.extend(software.flush().expect("flush"));
+    let Picture::Rav1d(picture) = &frames[0] else {
+      panic!("prefer-software left rav1d");
+    };
+    assert_eq!(picture.format.name(), "I420P10");
+    assert_eq!((picture.width, picture.height), (64, 64));
+    assert_green(&frames[0]);
+
+    let (mut chosen, file, samples, opened) =
+      open(Acceleration::PreferHardware);
+    let (neutral, _, _, neutral_opened) = open(Acceleration::NoPreference);
+    assert_eq!(opened, neutral_opened);
+    if opened {
+      assert!(matches!(chosen.inner, VideoInner::Hardware(_)));
+      assert!(matches!(neutral.inner, VideoInner::Hardware(_)));
+    } else {
+      assert!(matches!(chosen.inner, VideoInner::Rav1d(_)));
+      assert!(matches!(neutral.inner, VideoInner::Rav1d(_)));
+    }
+    let mut frames = Vec::new();
+    for sample in &samples {
+      frames.extend(chosen.decode(sample.bytes(&file)).expect("decode"));
+    }
+    frames.extend(chosen.flush().expect("flush"));
+    assert_eq!(frames.len(), 1);
+    if !opened {
+      let Picture::Rav1d(picture) = &frames[0] else {
+        panic!("software format");
+      };
+      assert_eq!(picture.format.name(), "I420P10");
+    }
+    assert_green(&frames[0]);
   }
 }

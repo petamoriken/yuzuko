@@ -17,14 +17,16 @@
 //!
 //! AV1 uses the same Direct3D 11 rule when the device offers
 //! `AV1_VLD_PROFILE0` and a synchronous D3D11-aware transform is registered.
-//! Samples stay OBU temporal units. The sequence header is the `av1C` config
-//! OBUs. A missing profile or transform fails this open so the caller can
-//! use rav1d. A sample that is not a DXGI surface fails the decode.
+//! That profile covers 8-bit and 10-bit 4:2:0. Samples stay OBU temporal
+//! units. The sequence header is the `av1C` config OBUs. A 10-bit output may
+//! be P010, and otherwise NV12. The picture stays unorm8 sRGB. A missing
+//! profile or transform fails this open so the caller can use rav1d. A
+//! sample that is not a DXGI surface fails the decode.
 //!
-//! VP9 uses the same rule when the device offers `VP9_VLD_PROFILE0`. The
-//! sequence header is the `vpcC` record and each sample is one raw frame.
-//! A missing profile or transform fails this open so the caller can use
-//! rusty_vp9.
+//! VP9 uses the same rule when the device offers `VP9_VLD_PROFILE0` or
+//! `VP9_VLD_10BIT_PROFILE2`. The sequence header is the `vpcC` record and
+//! each sample is one raw frame. A 10-bit output may be P010. A missing
+//! profile or transform fails this open so the caller can use rusty_vp9.
 
 use std::mem::ManuallyDrop;
 use std::ptr::{from_mut, from_ref, null_mut};
@@ -33,9 +35,10 @@ use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
 use windows::Win32::Graphics::Direct3D11::{
   D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_DECODER_PROFILE_AV1_VLD_PROFILE0,
-  D3D11_DECODER_PROFILE_H264_VLD_NOFGT, D3D11_DECODER_PROFILE_VP9_VLD_PROFILE0,
-  D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device, ID3D11Multithread,
-  ID3D11VideoDevice,
+  D3D11_DECODER_PROFILE_H264_VLD_NOFGT,
+  D3D11_DECODER_PROFILE_VP9_VLD_10BIT_PROFILE2,
+  D3D11_DECODER_PROFILE_VP9_VLD_PROFILE0, D3D11_SDK_VERSION, D3D11CreateDevice,
+  ID3D11Device, ID3D11Multithread, ID3D11VideoDevice,
 };
 use windows::Win32::Media::MediaFoundation::{
   IMF2DBuffer2, IMFActivate, IMFDXGIBuffer, IMFDXGIDeviceManager,
@@ -50,8 +53,8 @@ use windows::Win32::Media::MediaFoundation::{
   MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_MESSAGE_SET_D3D_MANAGER,
   MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
   MFT_REGISTER_TYPE_INFO, MFTEnumEx, MFVideoFormat_ARGB32, MFVideoFormat_AV1,
-  MFVideoFormat_H264, MFVideoFormat_NV12, MFVideoFormat_RGB32,
-  MFVideoFormat_VP90,
+  MFVideoFormat_H264, MFVideoFormat_NV12, MFVideoFormat_P010,
+  MFVideoFormat_RGB32, MFVideoFormat_VP90,
 };
 use windows::Win32::System::Com::{
   COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree,
@@ -75,6 +78,8 @@ pub struct Session {
   coded_width: u32,
   coded_height: u32,
   elementary: Elementary,
+  /// Prefer P010 when the bitstream is 10-bit. The picture is still unorm8.
+  ten_bit: bool,
 }
 
 enum Elementary {
@@ -98,7 +103,8 @@ pub fn supports_av1() -> bool {
 
 pub fn supports_vp9() -> bool {
   hardware_count(&MFVideoFormat_VP90)
-    && gpu_device(D3D11_DECODER_PROFILE_VP9_VLD_PROFILE0).is_ok()
+    && (gpu_device(D3D11_DECODER_PROFILE_VP9_VLD_PROFILE0).is_ok()
+      || gpu_device(D3D11_DECODER_PROFILE_VP9_VLD_10BIT_PROFILE2).is_ok())
 }
 
 /// A Direct3D 11 device whose video decoder offers `profile`.
@@ -223,6 +229,7 @@ pub fn open_avc(
     coded_width,
     coded_height,
     elementary: Elementary::Avc(header),
+    ten_bit: false,
   };
   session.bind_output()?;
   unsafe {
@@ -251,6 +258,11 @@ pub fn open_av1(
   if obus.is_empty() || !hardware_count(&MFVideoFormat_AV1) {
     return Err(DecodeError::Unsupported);
   }
+  let ten_bit = match crate::video::av1::hardware_bit_depth(description) {
+    Some(10) => true,
+    Some(8) => false,
+    _ => return Err(DecodeError::Unsupported),
+  };
   let device = gpu_device(D3D11_DECODER_PROFILE_AV1_VLD_PROFILE0)?;
   let manager = device_manager(&device)?;
   let transform = activate_aware(&MFVideoFormat_AV1)?;
@@ -291,6 +303,7 @@ pub fn open_av1(
     coded_width: width,
     coded_height: height,
     elementary: Elementary::Av1,
+    ten_bit,
   };
   session.bind_output()?;
   unsafe {
@@ -316,7 +329,8 @@ pub fn open_vp9(
   if !hardware_count(&MFVideoFormat_VP90) {
     return Err(DecodeError::Unsupported);
   }
-  let device = gpu_device(D3D11_DECODER_PROFILE_VP9_VLD_PROFILE0)?;
+  let (profile, ten_bit) = vp9_decoder(description)?;
+  let device = gpu_device(profile)?;
   let manager = device_manager(&device)?;
   let transform = activate_aware(&MFVideoFormat_VP90)?;
   unsafe {
@@ -356,6 +370,7 @@ pub fn open_vp9(
     coded_width: width,
     coded_height: height,
     elementary: Elementary::Vp9,
+    ten_bit,
   };
   session.bind_output()?;
   unsafe {
@@ -456,7 +471,7 @@ impl Session {
   }
 
   fn bind_output(&mut self) -> Result<(), DecodeError> {
-    let chosen = choose_output(&self.transform)?;
+    let chosen = choose_output(&self.transform, self.ten_bit)?;
     unsafe {
       chosen
         .SetUINT64(
@@ -624,7 +639,10 @@ unsafe fn release_activates(list: *mut Option<IMFActivate>, count: u32) {
 
 fn choose_output(
   transform: &IMFTransform,
+  ten_bit: bool,
 ) -> Result<IMFMediaType, DecodeError> {
+  let mut nv12 = None;
+  let mut p010 = None;
   let mut fallback = None;
   for index in 0..16 {
     let Ok(kind) = (unsafe { transform.GetOutputAvailableType(0, index) })
@@ -634,16 +652,36 @@ fn choose_output(
     let Ok(subtype) = (unsafe { kind.GetGUID(&MF_MT_SUBTYPE) }) else {
       continue;
     };
-    if subtype == MFVideoFormat_NV12 {
-      return Ok(kind);
-    }
-    if fallback.is_none()
+    if subtype == MFVideoFormat_P010 {
+      p010 = Some(kind);
+    } else if subtype == MFVideoFormat_NV12 {
+      nv12 = Some(kind);
+    } else if fallback.is_none()
       && (subtype == MFVideoFormat_RGB32 || subtype == MFVideoFormat_ARGB32)
     {
       fallback = Some(kind);
     }
   }
+  if ten_bit && let Some(kind) = p010 {
+    return Ok(kind);
+  }
+  if let Some(kind) = nv12 {
+    return Ok(kind);
+  }
   fallback.ok_or(DecodeError::Rejected)
+}
+
+/// `VP9_VLD_PROFILE0` for 8-bit 4:2:0, or `VP9_VLD_10BIT_PROFILE2` for
+/// 10-bit 4:2:0. The bool is true when the output should prefer P010.
+fn vp9_decoder(description: &[u8]) -> Result<(GUID, bool), DecodeError> {
+  let (profile, bit_depth) = crate::video::vp9::hardware_record(description)
+    .ok_or(DecodeError::Unsupported)?;
+  let guid = match (profile, bit_depth) {
+    (0, 8) => D3D11_DECODER_PROFILE_VP9_VLD_PROFILE0,
+    (2, 10) => D3D11_DECODER_PROFILE_VP9_VLD_10BIT_PROFILE2,
+    _ => return Err(DecodeError::Unsupported),
+  };
+  Ok((guid, bit_depth == 10))
 }
 
 fn output_sample(size: u32) -> Result<IMFSample, DecodeError> {
@@ -751,6 +789,8 @@ fn rgba_linear(
       stride
     } else if *subtype == MFVideoFormat_NV12 {
       i32::try_from(width).unwrap_or(0)
+    } else if *subtype == MFVideoFormat_P010 {
+      i32::try_from(width.saturating_mul(2)).unwrap_or(0)
     } else {
       i32::try_from(width.saturating_mul(4)).unwrap_or(0)
     };
@@ -781,7 +821,7 @@ struct Locked {
 
 fn plane_rows(subtype: &GUID, height: u32) -> usize {
   let rows = height as usize;
-  if *subtype == MFVideoFormat_NV12 {
+  if *subtype == MFVideoFormat_NV12 || *subtype == MFVideoFormat_P010 {
     rows + rows.div_ceil(2)
   } else {
     rows
@@ -809,6 +849,7 @@ fn pixels_from_pointer(
   let abs_pitch = pitch.unsigned_abs() as usize;
   let rows = height as usize;
   let nv12 = *subtype == MFVideoFormat_NV12;
+  let p010 = *subtype == MFVideoFormat_P010;
   let plane_rows = plane_rows(subtype, height);
   let bytes = abs_pitch
     .checked_mul(plane_rows)
@@ -823,21 +864,33 @@ fn pixels_from_pointer(
   .ok_or(DecodeError::Rejected)?;
   let start = locked.buffer_start.wrapping_add(offset);
   let copied = unsafe { std::slice::from_raw_parts(start, bytes) }.to_vec();
-  if nv12 {
+  if nv12 || p010 {
     let y = &copied[..abs_pitch * rows];
     let uv = copied
       .get(abs_pitch * rows..)
       .ok_or(DecodeError::Rejected)?;
-    return color::nv12_to_rgba(
-      y,
-      uv,
-      abs_pitch,
-      abs_pitch,
-      width as usize,
-      height as usize,
-      true,
-    )
-    .ok_or(DecodeError::Rejected);
+    let rgba = if p010 {
+      color::p010_to_rgba(
+        y,
+        uv,
+        abs_pitch,
+        abs_pitch,
+        width as usize,
+        height as usize,
+        true,
+      )
+    } else {
+      color::nv12_to_rgba(
+        y,
+        uv,
+        abs_pitch,
+        abs_pitch,
+        width as usize,
+        height as usize,
+        true,
+      )
+    };
+    return rgba.ok_or(DecodeError::Rejected);
   }
   if *subtype == MFVideoFormat_RGB32 || *subtype == MFVideoFormat_ARGB32 {
     return color::packed_to_rgba(

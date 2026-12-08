@@ -1,7 +1,7 @@
 //! AV1 codec strings and `av1C` records.
 //!
 //! `configure` accepts profiles 0–2 at 8, 10, and 12 bits. Hardware decode
-//! stays profile 0, 8-bit, 4:2:0.
+//! is profile 0 at 8-bit or 10-bit 4:2:0, and not monochrome.
 
 #[derive(Clone, Copy)]
 struct Av1c {
@@ -47,15 +47,24 @@ pub(crate) fn description_supported(description: Option<&[u8]>) -> bool {
   }
 }
 
-/// Profile 0, 8-bit, 4:2:0. Hardware sessions stay inside this subset.
+/// Profile 0, 8-bit or 10-bit, 4:2:0, and not monochrome.
 pub(crate) fn hardware_description(bytes: &[u8]) -> bool {
-  parse_av1c(bytes).is_some_and(|record| {
-    record.profile == 0
-      && record.bit_depth == 8
-      && !record.monochrome
-      && record.subsampling_x
-      && record.subsampling_y
-  })
+  hardware_bit_depth(bytes).is_some()
+}
+
+/// `8` or `10` when [`hardware_description`] is true.
+pub(crate) fn hardware_bit_depth(bytes: &[u8]) -> Option<u8> {
+  let record = parse_av1c(bytes)?;
+  if record.profile == 0
+    && matches!(record.bit_depth, 8 | 10)
+    && !record.monochrome
+    && record.subsampling_x
+    && record.subsampling_y
+  {
+    Some(record.bit_depth)
+  } else {
+    None
+  }
 }
 
 pub(crate) fn codec_string(record: &[u8]) -> Option<String> {
@@ -199,6 +208,7 @@ fn two_digits(text: &str) -> Option<u8> {
 mod tests {
   use super::codec_string;
   use super::description_supported;
+  use super::hardware_bit_depth;
   use super::hardware_description;
   use super::string_supported;
 
@@ -248,11 +258,16 @@ mod tests {
     let ten = [0x81, 0x00, 0x4c, 0x00];
     assert_eq!(codec_string(&ten).as_deref(), Some("av01.0.00M.10"));
     assert!(description_supported(Some(&ten)));
-    assert!(!hardware_description(&ten));
+    assert!(hardware_description(&ten));
+    assert_eq!(hardware_bit_depth(&eight), Some(8));
+    assert_eq!(hardware_bit_depth(&ten), Some(10));
+    let mono = [0x81, 0x00, 0x5c, 0x00];
+    assert!(!hardware_description(&mono));
     let twelve = [0x81, 0x40, 0x6c, 0x00];
     assert_eq!(codec_string(&twelve).as_deref(), Some("av01.2.00M.12"));
     assert!(description_supported(Some(&twelve)));
     assert!(!hardware_description(&twelve));
+    assert!(hardware_bit_depth(&twelve).is_none());
     assert!(codec_string(&[0x01, 0x00, 0x0c, 0x00]).is_none());
     assert!(!description_supported(Some(&[1, 2, 3, 4])));
   }

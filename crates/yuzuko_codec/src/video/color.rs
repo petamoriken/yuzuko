@@ -139,6 +139,60 @@ pub fn nv12_to_rgba(
   Some(rgba)
 }
 
+/// P010 is NV12 stored as little-endian `u16` samples. The 10-bit value
+/// sits in the high bits, so shifting right by 8 yields the 8-bit sample
+/// `yuv_to_rgb` already understands. `limited` selects studio swing.
+#[cfg_attr(
+  not(any(target_os = "linux", target_os = "windows")),
+  allow(dead_code)
+)]
+pub fn p010_to_rgba(
+  y: &[u8],
+  uv: &[u8],
+  y_stride: usize,
+  uv_stride: usize,
+  width: usize,
+  height: usize,
+  limited: bool,
+) -> Option<Vec<u8>> {
+  let uv_width = width.div_ceil(2) * 2;
+  if width == 0
+    || height == 0
+    || y_stride < width * 2
+    || uv_stride < uv_width * 2
+  {
+    return None;
+  }
+  let chroma_h = height.div_ceil(2);
+  if y.len() < height * y_stride || uv.len() < chroma_h * uv_stride {
+    return None;
+  }
+  let mut rgba = vec![0u8; width * height * 4];
+  for row in 0..height {
+    let y_row = &y[row * y_stride..];
+    let uv_row = &uv[(row / 2) * uv_stride..];
+    for col in 0..width {
+      let y_at = col * 2;
+      let uv_at = (col / 2) * 4;
+      let luma = u16::from_le_bytes([y_row[y_at], y_row[y_at + 1]]);
+      let chroma_u = u16::from_le_bytes([uv_row[uv_at], uv_row[uv_at + 1]]);
+      let chroma_v = u16::from_le_bytes([uv_row[uv_at + 2], uv_row[uv_at + 3]]);
+      let (red, green, blue) = yuv_to_rgb(
+        i32::from(luma >> 8),
+        i32::from(chroma_u >> 8),
+        i32::from(chroma_v >> 8),
+        limited,
+      );
+      let offset = (row * width + col) * 4;
+      rgba[offset] = red;
+      rgba[offset + 1] = green;
+      rgba[offset + 2] = blue;
+      rgba[offset + 3] = 255;
+    }
+  }
+  Some(rgba)
+}
+
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub fn packed_to_rgba(
   src: &[u8],
@@ -178,6 +232,7 @@ pub fn packed_to_rgba(
 #[cfg(test)]
 mod nv12_tests {
   use super::nv12_to_rgba;
+  use super::p010_to_rgba;
 
   #[test]
   fn an_odd_width_needs_a_whole_last_chroma_pair() {
@@ -189,5 +244,22 @@ mod nv12_tests {
     assert!(
       nv12_to_rgba(&[128u8; 4], &[128u8; 4], 4, 4, 4, 1, false).is_some()
     );
+  }
+
+  #[test]
+  fn p010_matches_limited_nv12_black() {
+    let y_sample = (64u16 << 6).to_le_bytes();
+    let mut y = Vec::new();
+    for _ in 0..4 {
+      y.extend_from_slice(&y_sample);
+    }
+    let chroma = (512u16 << 6).to_le_bytes();
+    let mut uv = Vec::new();
+    uv.extend_from_slice(&chroma);
+    uv.extend_from_slice(&chroma);
+    let p010 = p010_to_rgba(&y, &uv, 4, 4, 2, 2, true).expect("p010");
+    let nv12 = nv12_to_rgba(&[16, 16, 16, 16], &[128, 128], 2, 2, 2, 2, true)
+      .expect("nv12");
+    assert_eq!(p010, nv12);
   }
 }

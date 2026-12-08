@@ -1,12 +1,13 @@
 //! VideoToolbox hardware decode.
 //!
 //! H.264 has no software fallback in this module. AV1 is opened only when
-//! VideoToolbox reports a hardware `av01` decoder and accepts the `av1C`
-//! format description. A rejected session is returned to the caller, which
-//! uses rav1d for that configuration. VP9 is registered with
+//! VideoToolbox reports a hardware `av01` decoder and accepts the `av1C`.
+//! The session is profile 0 at 8-bit or 10-bit 4:2:0. A rejected session is
+//! returned to the caller, which uses rav1d. VP9 is registered with
 //! `VTRegisterSupplementalVideoDecoderIfAvailable` and then opened the same
-//! way for a `vpcC` record and codec type `vp09`. That symbol is absent
-//! before macOS 11. A rejected session uses rusty_vp9.
+//! way for a `vpcC` record and codec type `vp09`. The record is profile 0
+//! at 8-bit 4:2:0 or profile 2 at 10-bit 4:2:0. The picture is 8-bit BGRA.
+//! That symbol is absent before macOS 11. A rejected session uses rusty_vp9.
 
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
