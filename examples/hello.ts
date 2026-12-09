@@ -1,21 +1,21 @@
-const win = new Yuzuko.Window({
+const window = new Yuzuko.Window({
   title: "Hello, Yuzuko!",
   width: 720,
   height: 420,
 });
 
-const ctx = win.surface.getContext("2d")!;
+const ctx = window.surface.getContext("2d")!;
 
-win.addEventListener("keydown", (event) => {
+window.addEventListener("keydown", (event) => {
   if (event.code === "Escape") {
-    win.close();
+    window.close();
   }
 });
 
 const text = "Hello, Yuzuko!";
-const width = win.clientWidth;
-const height = win.clientHeight;
-ctx.setTransform(win.devicePixelRatio, 0, 0, win.devicePixelRatio, 0, 0);
+const width = window.clientWidth;
+const height = window.clientHeight;
+ctx.setTransform(window.devicePixelRatio, 0, 0, window.devicePixelRatio, 0, 0);
 ctx.fillStyle = "#141820";
 ctx.fillRect(0, 0, width, height);
 ctx.fillStyle = "#f4f0e6";

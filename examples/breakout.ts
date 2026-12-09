@@ -1,13 +1,13 @@
-const win = new Yuzuko.Window({
+const window = new Yuzuko.Window({
   title: "Breakout",
   width: 640,
   height: 480,
 });
 
-const ctx = win.surface.getContext("2d")!;
+const ctx = window.surface.getContext("2d")!;
 
-const width = win.clientWidth;
-const height = win.clientHeight;
+const width = window.clientWidth;
+const height = window.clientHeight;
 const PADDLE_W = 96;
 const PADDLE_H = 12;
 const PADDLE_Y = height - 40;
@@ -185,9 +185,9 @@ function step(dt: number): void {
   }
 }
 
-win.addEventListener("keydown", (event) => {
+window.addEventListener("keydown", (event) => {
   if (event.code === "Escape") {
-    win.close();
+    window.close();
     return;
   }
   held.add(event.code);
@@ -195,16 +195,16 @@ win.addEventListener("keydown", (event) => {
     primary();
   }
 });
-win.addEventListener("keyup", (event) => {
+window.addEventListener("keyup", (event) => {
   held.delete(event.code);
 });
-win.addEventListener("blur", () => {
+window.addEventListener("blur", () => {
   held.clear();
 });
-win.addEventListener("pointermove", (event) => {
+window.addEventListener("pointermove", (event) => {
   paddleX = clampPaddle(event.offsetX);
 });
-win.addEventListener("pointerdown", (event) => {
+window.addEventListener("pointerdown", (event) => {
   if (event.button === 0) {
     primary();
   }
@@ -213,8 +213,8 @@ win.addEventListener("pointerdown", (event) => {
 stick();
 
 let last = 0;
-win.requestAnimationFrame(function frame(now: number) {
-  win.requestAnimationFrame(frame);
+window.requestAnimationFrame(function frame(now: number) {
+  window.requestAnimationFrame(frame);
   const dt = last === 0 ? 0 : Math.min(0.032, (now - last) / 1000);
   last = now;
   movePaddle(dt);
@@ -230,7 +230,14 @@ win.requestAnimationFrame(function frame(now: number) {
   }
 
   ctx.reset();
-  ctx.setTransform(win.devicePixelRatio, 0, 0, win.devicePixelRatio, 0, 0);
+  ctx.setTransform(
+    window.devicePixelRatio,
+    0,
+    0,
+    window.devicePixelRatio,
+    0,
+    0,
+  );
   ctx.fillStyle = "#12151c";
   ctx.fillRect(0, 0, width, height);
   for (const brick of bricks) {

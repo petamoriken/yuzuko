@@ -1,14 +1,14 @@
-const win = new Yuzuko.Window({
+const window = new Yuzuko.Window({
   title: "Clock",
   width: 420,
   height: 480,
 });
 
-const ctx = win.surface.getContext("2d")!;
+const ctx = window.surface.getContext("2d")!;
 
-win.addEventListener("keydown", (event) => {
+window.addEventListener("keydown", (event) => {
   if (event.code === "Escape") {
-    win.close();
+    window.close();
   }
 });
 
@@ -32,10 +32,10 @@ function hand(
   ctx.stroke();
 }
 
-win.requestAnimationFrame(function frame() {
-  win.requestAnimationFrame(frame);
-  const width = win.clientWidth;
-  const height = win.clientHeight;
+window.requestAnimationFrame(function frame() {
+  window.requestAnimationFrame(frame);
+  const width = window.clientWidth;
+  const height = window.clientHeight;
   const cx = width / 2;
   const cy = height / 2 - 24;
   const radius = Math.min(width, height) * 0.34;
@@ -49,7 +49,14 @@ win.requestAnimationFrame(function frame() {
     - Math.PI / 2;
 
   ctx.reset();
-  ctx.setTransform(win.devicePixelRatio, 0, 0, win.devicePixelRatio, 0, 0);
+  ctx.setTransform(
+    window.devicePixelRatio,
+    0,
+    0,
+    window.devicePixelRatio,
+    0,
+    0,
+  );
   ctx.fillStyle = "#141820";
   ctx.fillRect(0, 0, width, height);
   ctx.beginPath();

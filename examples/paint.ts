@@ -1,10 +1,10 @@
-const win = new Yuzuko.Window({
+const window = new Yuzuko.Window({
   title: "Paint",
   width: 800,
   height: 520,
 });
 
-const ctx = win.surface.getContext("2d")!;
+const ctx = window.surface.getContext("2d")!;
 
 const colors = [
   "#1c1917",
@@ -50,9 +50,9 @@ function colorAt(x: number, y: number): string | null {
   return null;
 }
 
-win.addEventListener("keydown", (event) => {
+window.addEventListener("keydown", (event) => {
   if (event.code === "Escape") {
-    win.close();
+    window.close();
     return;
   }
   if (event.code === "KeyC") {
@@ -68,7 +68,7 @@ win.addEventListener("keydown", (event) => {
     }
   }
 });
-win.addEventListener("pointerdown", (event) => {
+window.addEventListener("pointerdown", (event) => {
   if (event.button !== 0) {
     return;
   }
@@ -86,7 +86,7 @@ win.addEventListener("pointerdown", (event) => {
     points: [{ x: event.offsetX, y: event.offsetY }],
   });
 });
-win.addEventListener("pointermove", (event) => {
+window.addEventListener("pointermove", (event) => {
   if (!drawing || (event.buttons & 1) === 0) {
     drawing = false;
     return;
@@ -103,21 +103,28 @@ win.addEventListener("pointermove", (event) => {
   }
   stroke.points.push({ x: event.offsetX, y: event.offsetY });
 });
-win.addEventListener("pointerup", (event) => {
+window.addEventListener("pointerup", (event) => {
   if (event.button === 0) {
     drawing = false;
   }
 });
-win.addEventListener("pointercancel", () => {
+window.addEventListener("pointercancel", () => {
   drawing = false;
 });
 
-win.requestAnimationFrame(function frame() {
-  win.requestAnimationFrame(frame);
-  const width = win.clientWidth;
-  const height = win.clientHeight;
+window.requestAnimationFrame(function frame() {
+  window.requestAnimationFrame(frame);
+  const width = window.clientWidth;
+  const height = window.clientHeight;
   ctx.reset();
-  ctx.setTransform(win.devicePixelRatio, 0, 0, win.devicePixelRatio, 0, 0);
+  ctx.setTransform(
+    window.devicePixelRatio,
+    0,
+    0,
+    window.devicePixelRatio,
+    0,
+    0,
+  );
   ctx.fillStyle = "#f6f1e7";
   ctx.fillRect(0, 0, width, height);
   ctx.lineCap = "round";
