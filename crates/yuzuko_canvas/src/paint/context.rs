@@ -723,11 +723,24 @@ fn draw_raster(
   if sw == 0.0 || sh == 0.0 || dw == 0.0 || dh == 0.0 {
     return Ok(());
   }
-  let cropped = crop_image(&source, sx, sy, sw, sh)?;
   let placement =
     Affine::translate((dx, dy)) * Affine::scale_non_uniform(dw / sw, dh / sh);
-  push_raster(drawing, cropped, drawing.state.transform * placement);
+  // A video frame is drawn whole, many times a second. Sampling every pixel
+  // through `f64` costs more than the frame's own duration.
+  let image = if covers_source(&source, sx, sy, sw, sh) {
+    source
+  } else {
+    crop_image(&source, sx, sy, sw, sh)?
+  };
+  push_raster(drawing, image, drawing.state.transform * placement);
   Ok(())
+}
+
+fn covers_source(source: &Raster, sx: f64, sy: f64, sw: f64, sh: f64) -> bool {
+  sx == 0.0
+    && sy == 0.0
+    && sw == f64::from(source.width)
+    && sh == f64::from(source.height)
 }
 
 fn dest_clip(

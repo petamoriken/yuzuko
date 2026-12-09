@@ -519,21 +519,21 @@ pub fn unpremultiply(raster: &mut Raster) {
 }
 
 fn map_alpha(raster: &mut Raster, multiply: bool) {
+  if raster.format == SampleFormat::Unorm8 {
+    let pixels = raster.width as usize * raster.height as usize;
+    let len = pixels.saturating_mul(4);
+    if raster.bytes.len() >= len {
+      map_unorm8(&mut raster.bytes[..len], multiply);
+    }
+    return;
+  }
   let count = raster.width as usize * raster.height as usize;
   for pixel in 0..count {
     let index = pixel * 4;
     let alpha = raster.channel(index + 3);
     for channel in 0..3 {
       let color = raster.channel(index + channel);
-      let next = if raster.format == SampleFormat::Unorm8 {
-        let alpha_u = alpha as u8;
-        let color_u = color as u8;
-        f64::from(if multiply {
-          premul_u8(color_u, alpha_u)
-        } else {
-          unpremul_u8(color_u, alpha_u)
-        })
-      } else if multiply {
+      let next = if multiply {
         color * alpha
       } else if alpha == 0.0 {
         0.0
@@ -542,6 +542,27 @@ fn map_alpha(raster: &mut Raster, multiply: bool) {
       };
       raster.put_channel(index + channel, next);
     }
+  }
+}
+
+/// Straight and premultiplied unorm8 match when alpha is 255, so those
+/// pixels stay put. A video frame is opaque and is drawn on every refresh.
+fn map_unorm8(bytes: &mut [u8], multiply: bool) {
+  let mut index = 0;
+  while index + 3 < bytes.len() {
+    let alpha = bytes[index + 3];
+    if alpha != 255 {
+      if multiply {
+        bytes[index] = premul_u8(bytes[index], alpha);
+        bytes[index + 1] = premul_u8(bytes[index + 1], alpha);
+        bytes[index + 2] = premul_u8(bytes[index + 2], alpha);
+      } else {
+        bytes[index] = unpremul_u8(bytes[index], alpha);
+        bytes[index + 1] = unpremul_u8(bytes[index + 1], alpha);
+        bytes[index + 2] = unpremul_u8(bytes[index + 2], alpha);
+      }
+    }
+    index += 4;
   }
 }
 
@@ -563,6 +584,35 @@ fn unpremul_u8(color: u8, alpha: u8) -> u8 {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn opaque_unorm8_premultiply_keeps_every_byte() {
+    let pixels = [10u8, 20, 30, 255, 1, 2, 3, 255];
+    let mut raster =
+      Raster::from_rgba8(2, 1, ColorSpace::Srgb, &pixels).unwrap();
+    premultiply(&mut raster);
+    assert!(raster.premultiplied);
+    assert_eq!(raster.bytes, pixels);
+    unpremultiply(&mut raster);
+    assert!(!raster.premultiplied);
+    assert_eq!(raster.bytes, pixels);
+  }
+
+  #[test]
+  fn partial_alpha_premultiply_rounds_like_the_byte_formula() {
+    let mut raster =
+      Raster::from_rgba8(1, 1, ColorSpace::Srgb, &[255, 128, 0, 128]).unwrap();
+    premultiply(&mut raster);
+    assert_eq!(raster.bytes[0], premul_u8(255, 128));
+    assert_eq!(raster.bytes[1], premul_u8(128, 128));
+    assert_eq!(raster.bytes[2], 0);
+    assert_eq!(raster.bytes[3], 128);
+    unpremultiply(&mut raster);
+    assert_eq!(raster.bytes[0], 255);
+    assert_eq!(raster.bytes[1], 128);
+    assert_eq!(raster.bytes[2], 0);
+    assert_eq!(raster.bytes[3], 128);
+  }
 
   #[test]
   fn exif_orientation_6_rotates_clockwise() {
