@@ -286,6 +286,42 @@ Yuzuko.test("realtime currentTime advances until close", async () => {
   }
 });
 
+Yuzuko.test(
+  "realtime currentTime does not step by the playback buffer",
+  async () => {
+    const context = new AudioContext();
+    try {
+      const source = new ConstantSourceNode(context, { offset: 0 });
+      source.connect(context.destination);
+      source.start();
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      let previous = context.currentTime;
+      let wall = performance.now();
+      let samples = 0;
+      const started = wall;
+      while (performance.now() - started < 240) {
+        await new Promise((resolve) => setTimeout(resolve, 16));
+        const now = performance.now();
+        const step = (now - wall) / 1000;
+        const gap = context.currentTime - previous;
+        if (step >= 0.008) {
+          const ratio = gap / step;
+          assert(
+            ratio > 0.5 && ratio < 2,
+            `clock ${gap} wall ${step} ratio ${ratio}`,
+          );
+          samples += 1;
+        }
+        previous = context.currentTime;
+        wall = now;
+      }
+      assert(samples >= 3, `samples ${samples}`);
+    } finally {
+      await context.close();
+    }
+  },
+);
+
 Yuzuko.test("suspend freezes the realtime clock until resume", async () => {
   const context = new AudioContext();
   try {

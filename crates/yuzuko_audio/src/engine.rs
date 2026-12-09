@@ -4,7 +4,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use yuzuko_core::op::{Js, OpError, OpException};
 
@@ -20,6 +20,42 @@ pub enum RunState {
   Suspended,
   Running,
   Closed,
+}
+
+/// Realtime `currentTime`. It follows elapsed time while the context is
+/// running, so a playback buffer does not make the clock step.
+struct MediaClock {
+  elapsed: f64,
+  since: Option<Instant>,
+}
+
+impl MediaClock {
+  fn new() -> Self {
+    Self {
+      elapsed: 0.0,
+      since: None,
+    }
+  }
+
+  fn seconds(&self) -> f64 {
+    let extra = self
+      .since
+      .map(|since| since.elapsed().as_secs_f64())
+      .unwrap_or(0.0);
+    self.elapsed + extra
+  }
+
+  fn start(&mut self) {
+    if self.since.is_none() {
+      self.since = Some(Instant::now());
+    }
+  }
+
+  fn pause(&mut self) {
+    if let Some(since) = self.since.take() {
+      self.elapsed += since.elapsed().as_secs_f64();
+    }
+  }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -404,8 +440,9 @@ struct ContextRecord {
   object: Option<v8::Global<v8::Object>>,
   worklet: Option<WorkletRecord>,
   // Realtime `currentTime` stays 0 until a source starts or a worklet node
-  // is created.
+  // is created. While running it increases with elapsed time.
   clock_started: bool,
+  clock: MediaClock,
   // Bumped on suspend and close so a listen dropped with the device cannot
   // schedule another quantum.
   generation: u64,
@@ -1559,6 +1596,7 @@ pub fn register_context(
         object: None,
         worklet: None,
         clock_started: false,
+        clock: MediaClock::new(),
         generation: 0,
         pump_queued: false,
         sink,
@@ -1628,10 +1666,13 @@ pub fn context_state(id: u64) -> Option<&'static str> {
 
 pub fn context_time(id: u64) -> Option<f64> {
   CONTEXTS.with(|contexts| {
-    contexts
-      .borrow()
-      .get(&id)
-      .map(|context| context.frame as f64 / context.sample_rate)
+    let contexts = contexts.borrow();
+    let context = contexts.get(&id)?;
+    if context.realtime {
+      Some(context.clock.seconds())
+    } else {
+      Some(context.frame as f64 / context.sample_rate)
+    }
   })
 }
 
@@ -2154,6 +2195,9 @@ pub fn source_start(
     CONTEXTS.with(|contexts| {
       if let Some(context) = contexts.borrow_mut().get_mut(&context_id) {
         context.clock_started = true;
+        if context.state == RunState::Running {
+          context.clock.start();
+        }
       }
     });
     if running {
@@ -2431,6 +2475,7 @@ pub fn suspend_realtime(
       return Err(Fault::dom("InvalidStateError", "The context is closed"));
     }
     context.state = RunState::Suspended;
+    context.clock.pause();
     context.generation = context.generation.wrapping_add(1);
     context.pump_queued = false;
     playback::pause(id);
@@ -2450,6 +2495,9 @@ pub fn resume_realtime(scope: &mut v8::PinScope, id: u64) -> Result<(), Fault> {
       return Err(Fault::dom("InvalidStateError", "The context is closed"));
     }
     context.state = RunState::Running;
+    if context.clock_started {
+      context.clock.start();
+    }
     playback::resume(id);
     Ok(true)
   })?;
@@ -2466,6 +2514,7 @@ pub fn close_context(scope: &mut v8::PinScope, id: u64) -> Result<(), Fault> {
       return Err(Fault::dom("InvalidStateError", "The context is closed"));
     }
     context.state = RunState::Closed;
+    context.clock.pause();
     context.generation = context.generation.wrapping_add(1);
     context.pump_queued = false;
     playback::stop(id);
@@ -4994,6 +5043,9 @@ pub fn arm_worklet_clock(scope: &mut v8::PinScope, id: u64) {
       return false;
     }
     context.clock_started = true;
+    if context.state == RunState::Running {
+      context.clock.start();
+    }
     true
   });
   if realtime {

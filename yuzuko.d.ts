@@ -15057,9 +15057,12 @@ interface AudioTimestamp {
  * The **`AudioContext`** interface represents an audio-processing graph built
  * from audio modules linked together, each represented by an AudioNode.
  *
- * `currentTime` stays 0 until a source starts. Playback opens the device named
- * by `sinkId`. `{ type: "none" }` does not open a device. When no device is
- * open, a timer advances the clock.
+ * `currentTime` stays 0 until a source starts. While the context is running
+ * it increases with elapsed time, including between playback turns, and it
+ * does not step by the playback buffer. `suspend` freezes it and `resume`
+ * continues from that value. Playback opens the device named by `sinkId`.
+ * `{ type: "none" }` does not open a device. When no device is open, a timer
+ * renders one quantum at a time.
  *
  * @throws {@link DOMException} `NotSupportedError` when `sampleRate` is outside
  * 3000 through 768000, or when `renderSizeHint` is an integer outside 1 through
