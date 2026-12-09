@@ -2330,6 +2330,52 @@ Yuzuko.test("AV1 prefers the hardware decoder when it accepts the frame", async 
   }
 });
 
+Yuzuko.test("VideoDecoder yields while frames are still queued", async () => {
+  const response = await fetch(
+    new URL("./fixtures/media/red-av1-256.mp4", import.meta.url),
+  );
+  const file = new Uint8Array(await response.arrayBuffer());
+  const track = await demuxedVideo(file);
+  const key = track.chunks.find((chunk) => chunk.type === "key");
+  assert(key !== undefined, "key");
+  const copies = 8;
+  const frames: VideoFrame[] = [];
+  let failed = "";
+  const decoder = new VideoDecoder({
+    output: (frame) => {
+      frames.push(frame);
+    },
+    error: (error) => {
+      failed = error.message;
+    },
+  });
+  decoder.configure({
+    codec: track.codec,
+    description: track.description,
+    codedWidth: track.codedWidth,
+    codedHeight: track.codedHeight,
+    hardwareAcceleration: "prefer-software",
+  });
+  for (let index = 0; index < copies; index += 1) {
+    decoder.decode(key!);
+  }
+  let early = -1;
+  await new Promise((resolve) => {
+    queueMicrotask(() => {
+      early = frames.length;
+      resolve(undefined);
+    });
+  });
+  await decoder.flush();
+  assert(failed === "", failed);
+  assert(frames.length === copies, `frames ${frames.length}`);
+  assert(early > 0 && early < copies, `first turn ${early}`);
+  for (const frame of frames) {
+    frame.close();
+  }
+  decoder.close();
+});
+
 Yuzuko.test("VideoFrame rotation and flip orient the draw", async () => {
   // y y r r
   // b b g g

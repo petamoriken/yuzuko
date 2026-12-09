@@ -4,6 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use yuzuko_core::op::{
   Js, New, OpError, host_ref, new_dom_exception, traced, traced_local,
@@ -588,6 +589,35 @@ struct StoredError {
   message: String,
 }
 
+/// One decoder turn. A hardware frame is already most of this. The rest of
+/// the queue waits so an animation frame and the audio pump can run.
+const PUMP_BUDGET: Duration = Duration::from_millis(4);
+
+/// Gap before the rest of the queue. Zero would already be due on the next
+/// event-loop turn, and that turn fires timers before animation frames.
+const PUMP_GAP: Duration = Duration::from_millis(1);
+
+enum PumpStep {
+  Run,
+  Yield,
+  Done,
+}
+
+struct ScheduledPump {
+  object: v8::Global<v8::Object>,
+  generation: u64,
+}
+
+fn pump_step(started: Instant, pending: bool) -> PumpStep {
+  if !pending {
+    PumpStep::Done
+  } else if started.elapsed() >= PUMP_BUDGET {
+    PumpStep::Yield
+  } else {
+    PumpStep::Run
+  }
+}
+
 #[repr(C)]
 pub struct VideoDecoder {
   base: EventTarget,
@@ -608,7 +638,10 @@ pub struct VideoDecoder {
   /// Bumps when `reset`, `close`, `configure`, or a decode error drops work
   /// that a running pump must not finish.
   generation: Cell<u64>,
+  /// A microtask or a host timer is already going to drain the queue.
   scheduled: Cell<bool>,
+  /// Host timer that continues a queue the last turn did not finish.
+  continuation: Cell<Option<i32>>,
   close_error: RefCell<Option<StoredError>>,
   /// `VideoDecoderConfig.rotation`, applied to each output frame.
   rotation: Cell<u16>,
@@ -634,7 +667,7 @@ unsafe impl v8::cppgc::GarbageCollected for VideoDecoder {
 }
 
 thread_local! {
-  static VIDEO_PUMPS: RefCell<VecDeque<v8::Global<v8::Object>>> =
+  static VIDEO_PUMPS: RefCell<VecDeque<ScheduledPump>> =
     const { RefCell::new(VecDeque::new()) };
 }
 
@@ -661,6 +694,7 @@ impl VideoDecoder {
       flush_ids: Cell::new(0),
       generation: Cell::new(0),
       scheduled: Cell::new(false),
+      continuation: Cell::new(None),
       close_error: RefCell::new(None),
       rotation: Cell::new(0),
       flip: Cell::new(false),
@@ -891,13 +925,42 @@ impl VideoDecoder {
     };
     self.scheduled.set(true);
     VIDEO_PUMPS.with(|pumps| {
-      pumps.borrow_mut().push_back(v8::Global::new(scope, this));
+      pumps.borrow_mut().push_back(ScheduledPump {
+        object: v8::Global::new(scope, this),
+        generation: self.generation.get(),
+      });
     });
     scope.enqueue_microtask(function);
   }
 
+  fn stop_pump(&self) {
+    if let Some(id) = self.continuation.take() {
+      yuzuko_core::cancel_host(id);
+    }
+    self.scheduled.set(false);
+  }
+
+  /// Keep `scheduled` set so `decode` from `output` does not start a second
+  /// pump. The timer is not due on the next turn, so that turn can paint.
+  fn arm_continuation(
+    &self,
+    scope: &mut v8::PinScope,
+    this: v8::Local<v8::Object>,
+    generation: u64,
+  ) {
+    if let Some(id) = self.continuation.take() {
+      yuzuko_core::cancel_host(id);
+    }
+    let object = v8::Global::new(scope, this);
+    let id = yuzuko_core::schedule_host(PUMP_GAP, move |scope| {
+      resume_video(scope, object, generation);
+    });
+    self.continuation.set(Some(id));
+  }
+
   /// Drop queued chunks and reject every in-flight `flush` with `AbortError`.
   fn abort_work(&self, scope: &mut v8::PinScope, this: v8::Local<v8::Object>) {
+    self.stop_pump();
     let waits = std::mem::take(&mut *self.flushes.borrow_mut());
     self.queue.borrow_mut().clear();
     let queued = self.queue_size.get();
@@ -935,15 +998,33 @@ impl VideoDecoder {
   }
 
   fn process(&self, scope: &mut v8::PinScope, this: v8::Local<v8::Object>) {
+    let generation = self.generation.get();
+    let started = Instant::now();
     loop {
-      if self.state.get() == State::Closed {
+      if self.generation.get() != generation {
         return;
+      }
+      if self.state.get() == State::Closed {
+        self.stop_pump();
+        return;
+      }
+      let step = pump_step(started, !self.queue.borrow().is_empty());
+      match step {
+        PumpStep::Done => {
+          self.scheduled.set(false);
+          return;
+        }
+        PumpStep::Yield => {
+          self.arm_continuation(scope, this, generation);
+          return;
+        }
+        PumpStep::Run => {}
       }
       let message = self.queue.borrow_mut().pop_front();
       let Some(message) = message else {
+        self.scheduled.set(false);
         return;
       };
-      let generation = self.generation.get();
       match message {
         VideoControl::Decode(chunk) => {
           self.shrink_queue(scope, this);
@@ -1133,6 +1214,7 @@ impl VideoDecoder {
       ),
     };
     let Ok(value) = dom_value(scope, name, &message) else {
+      self.stop_pump();
       self.shutdown();
       return;
     };
@@ -1146,6 +1228,7 @@ impl VideoDecoder {
     this: Option<v8::Local<v8::Object>>,
   ) {
     self.generation.set(self.generation.get().wrapping_add(1));
+    self.stop_pump();
     let waits = std::mem::take(&mut *self.flushes.borrow_mut());
     self.queue.borrow_mut().clear();
     let queued = self.queue_size.get();
@@ -1182,7 +1265,7 @@ fn pump_video(
   _args: v8::FunctionCallbackArguments,
   mut _return: v8::ReturnValue,
 ) {
-  let Some(global) = VIDEO_PUMPS.with(|pumps| {
+  let Some(pump) = VIDEO_PUMPS.with(|pumps| {
     let mut pumps = pumps.borrow_mut();
     if pumps.is_empty() {
       None
@@ -1192,12 +1275,32 @@ fn pump_video(
   }) else {
     return;
   };
-  let object = v8::Local::new(scope, &global);
+  let object = v8::Local::new(scope, &pump.object);
   let Some(host) = (unsafe { host_ref::<VideoDecoder>(scope, object) }) else {
     return;
   };
   let decoder = host.get();
-  decoder.scheduled.set(false);
+  if decoder.generation.get() != pump.generation {
+    return;
+  }
+  decoder.process(scope, object);
+}
+
+fn resume_video(
+  scope: &mut v8::PinScope,
+  object: v8::Global<v8::Object>,
+  generation: u64,
+) {
+  let object = v8::Local::new(scope, &object);
+  let Some(host) = (unsafe { host_ref::<VideoDecoder>(scope, object) }) else {
+    return;
+  };
+  let decoder = host.get();
+  // The timer has already fired. Drop the id before another one is armed.
+  decoder.continuation.set(None);
+  if decoder.generation.get() != generation {
+    return;
+  }
   decoder.process(scope, object);
 }
 
@@ -1499,7 +1602,10 @@ pub struct AudioDecoder {
   flushes: RefCell<VecDeque<FlushWait>>,
   flush_ids: Cell<u64>,
   generation: Cell<u64>,
+  /// A microtask or a host timer is already going to drain the queue.
   scheduled: Cell<bool>,
+  /// Host timer that continues a queue the last turn did not finish.
+  continuation: Cell<Option<i32>>,
   close_error: RefCell<Option<StoredError>>,
 }
 
@@ -1521,7 +1627,7 @@ unsafe impl v8::cppgc::GarbageCollected for AudioDecoder {
 }
 
 thread_local! {
-  static AUDIO_PUMPS: RefCell<VecDeque<v8::Global<v8::Object>>> =
+  static AUDIO_PUMPS: RefCell<VecDeque<ScheduledPump>> =
     const { RefCell::new(VecDeque::new()) };
 }
 
@@ -1546,6 +1652,7 @@ impl AudioDecoder {
       flush_ids: Cell::new(0),
       generation: Cell::new(0),
       scheduled: Cell::new(false),
+      continuation: Cell::new(None),
       close_error: RefCell::new(None),
     })
   }
@@ -1745,12 +1852,39 @@ impl AudioDecoder {
     };
     self.scheduled.set(true);
     AUDIO_PUMPS.with(|pumps| {
-      pumps.borrow_mut().push_back(v8::Global::new(scope, this));
+      pumps.borrow_mut().push_back(ScheduledPump {
+        object: v8::Global::new(scope, this),
+        generation: self.generation.get(),
+      });
     });
     scope.enqueue_microtask(function);
   }
 
+  fn stop_pump(&self) {
+    if let Some(id) = self.continuation.take() {
+      yuzuko_core::cancel_host(id);
+    }
+    self.scheduled.set(false);
+  }
+
+  fn arm_continuation(
+    &self,
+    scope: &mut v8::PinScope,
+    this: v8::Local<v8::Object>,
+    generation: u64,
+  ) {
+    if let Some(id) = self.continuation.take() {
+      yuzuko_core::cancel_host(id);
+    }
+    let object = v8::Global::new(scope, this);
+    let id = yuzuko_core::schedule_host(PUMP_GAP, move |scope| {
+      resume_audio(scope, object, generation);
+    });
+    self.continuation.set(Some(id));
+  }
+
   fn abort_work(&self, scope: &mut v8::PinScope, this: v8::Local<v8::Object>) {
+    self.stop_pump();
     let waits = std::mem::take(&mut *self.flushes.borrow_mut());
     self.queue.borrow_mut().clear();
     let queued = self.queue_size.get();
@@ -1787,15 +1921,33 @@ impl AudioDecoder {
   }
 
   fn process(&self, scope: &mut v8::PinScope, this: v8::Local<v8::Object>) {
+    let generation = self.generation.get();
+    let started = Instant::now();
     loop {
-      if self.state.get() == State::Closed {
+      if self.generation.get() != generation {
         return;
+      }
+      if self.state.get() == State::Closed {
+        self.stop_pump();
+        return;
+      }
+      let step = pump_step(started, !self.queue.borrow().is_empty());
+      match step {
+        PumpStep::Done => {
+          self.scheduled.set(false);
+          return;
+        }
+        PumpStep::Yield => {
+          self.arm_continuation(scope, this, generation);
+          return;
+        }
+        PumpStep::Run => {}
       }
       let message = self.queue.borrow_mut().pop_front();
       let Some(message) = message else {
+        self.scheduled.set(false);
         return;
       };
-      let generation = self.generation.get();
       match message {
         AudioControl::Decode(chunk) => {
           self.shrink_queue(scope, this);
@@ -1936,6 +2088,7 @@ impl AudioDecoder {
       ),
     };
     let Ok(value) = dom_value(scope, name, &message) else {
+      self.stop_pump();
       self.shutdown();
       return;
     };
@@ -1949,6 +2102,7 @@ impl AudioDecoder {
     this: Option<v8::Local<v8::Object>>,
   ) {
     self.generation.set(self.generation.get().wrapping_add(1));
+    self.stop_pump();
     let waits = std::mem::take(&mut *self.flushes.borrow_mut());
     self.queue.borrow_mut().clear();
     let queued = self.queue_size.get();
@@ -1985,7 +2139,7 @@ fn pump_audio(
   _args: v8::FunctionCallbackArguments,
   mut _return: v8::ReturnValue,
 ) {
-  let Some(global) = AUDIO_PUMPS.with(|pumps| {
+  let Some(pump) = AUDIO_PUMPS.with(|pumps| {
     let mut pumps = pumps.borrow_mut();
     if pumps.is_empty() {
       None
@@ -1995,12 +2149,31 @@ fn pump_audio(
   }) else {
     return;
   };
-  let object = v8::Local::new(scope, &global);
+  let object = v8::Local::new(scope, &pump.object);
   let Some(host) = (unsafe { host_ref::<AudioDecoder>(scope, object) }) else {
     return;
   };
   let decoder = host.get();
-  decoder.scheduled.set(false);
+  if decoder.generation.get() != pump.generation {
+    return;
+  }
+  decoder.process(scope, object);
+}
+
+fn resume_audio(
+  scope: &mut v8::PinScope,
+  object: v8::Global<v8::Object>,
+  generation: u64,
+) {
+  let object = v8::Local::new(scope, &object);
+  let Some(host) = (unsafe { host_ref::<AudioDecoder>(scope, object) }) else {
+    return;
+  };
+  let decoder = host.get();
+  decoder.continuation.set(None);
+  if decoder.generation.get() != generation {
+    return;
+  }
   decoder.process(scope, object);
 }
 
