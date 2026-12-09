@@ -208,11 +208,22 @@ fn unhandled_rejection_exits_1() {
 
 #[test]
 fn window_examples_stay_open() {
-  for name in ["hello.ts", "breakout.ts", "paint.ts", "clock.ts"] {
+  for (name, read) in [
+    ("hello.ts", false),
+    ("breakout.ts", false),
+    ("paint.ts", false),
+    ("clock.ts", false),
+    ("player.ts", true),
+  ] {
     let path = format!("examples/{name}");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_yuzuko"))
-      .current_dir(workspace())
-      .args(["run", path.as_str()])
+    let mut command = Command::new(env!("CARGO_BIN_EXE_yuzuko"));
+    command.current_dir(workspace()).arg("run");
+    if read {
+      // file: fetch does not prompt, so the grant names the sample.
+      command.arg("--allow-read=examples/assets/bipbop-av1.mp4");
+    }
+    let mut child = command
+      .arg(&path)
       .env("YUZUKO_HEADLESS", "1")
       .stdout(Stdio::piped())
       .stderr(Stdio::piped())

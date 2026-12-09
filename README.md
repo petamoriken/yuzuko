@@ -66,9 +66,10 @@ yuzuko run examples/hello.ts
 yuzuko run examples/breakout.ts
 yuzuko run examples/paint.ts
 yuzuko run examples/clock.ts
+yuzuko run --allow-read=examples/assets/bipbop-av1.mp4 examples/player.ts
 ```
 
-`hello.ts` draws a title. `breakout.ts` is a paddle game: the pointer or the arrow keys move the paddle, and a click or Space serves. `paint.ts` draws with the pointer. `clock.ts` draws the time.
+`hello.ts` draws a title. `breakout.ts` is a paddle game: the pointer or the arrow keys move the paddle, and a click or Space serves. `paint.ts` draws with the pointer. `clock.ts` draws the time. `player.ts` plays an AV1 picture and AAC audio from the 960×540 sample in [video_av1_samples](https://github.com/SPBTV/video_av1_samples). The read grant names that file. An `AudioContext` is the clock, and `VideoDecoder` presents the frame at that time.
 
 ## Permissions
 
