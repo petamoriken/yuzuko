@@ -137,6 +137,11 @@ opt-level = 3
 [profile.dev.package.rusty_vp9]
 opt-level = 3
 
+# Hardware frames are copied on the isolate. At opt-level 0 that copy runs
+# past the monitor period and the next presentation waits another refresh.
+[profile.dev.package.yuzuko_codec]
+opt-level = 3
+
 # Speed for the runtime and the libraries on its hot path. Everything else
 # stays at opt-level "z". `bench` and `release-lite` inherit these overrides.
 [profile.release.package.yuzuko]
