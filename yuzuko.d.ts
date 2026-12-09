@@ -15059,8 +15059,9 @@ interface AudioTimestamp {
  *
  * `currentTime` stays 0 until a source starts. While the context is running
  * it increases with elapsed time, including between playback turns, and it
- * does not step by the playback buffer. `suspend` freezes it and `resume`
- * continues from that value. Playback opens the device named by `sinkId`.
+ * does not step by the playback buffer. `suspend` and `close` park it on
+ * the rendered sample position. `resume` continues from that position.
+ * Playback opens the device named by `sinkId`.
  * `{ type: "none" }` does not open a device. When no device is open, a timer
  * renders one quantum at a time.
  *

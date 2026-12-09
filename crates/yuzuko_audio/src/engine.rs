@@ -23,7 +23,8 @@ pub enum RunState {
 }
 
 /// Realtime `currentTime`. It follows elapsed time while the context is
-/// running, so a playback buffer does not make the clock step.
+/// running, so a playback buffer does not make the clock step. `suspend`
+/// and `close` park it on the rendered sample position.
 struct MediaClock {
   elapsed: f64,
   since: Option<Instant>,
@@ -51,10 +52,9 @@ impl MediaClock {
     }
   }
 
-  fn pause(&mut self) {
-    if let Some(since) = self.since.take() {
-      self.elapsed += since.elapsed().as_secs_f64();
-    }
+  fn park(&mut self, rendered: f64) {
+    self.since = None;
+    self.elapsed = rendered;
   }
 }
 
@@ -440,7 +440,8 @@ struct ContextRecord {
   object: Option<v8::Global<v8::Object>>,
   worklet: Option<WorkletRecord>,
   // Realtime `currentTime` stays 0 until a source starts or a worklet node
-  // is created. While running it increases with elapsed time.
+  // is created. While running it increases with elapsed time. `suspend`
+  // and `close` park it on `frame / sample_rate`.
   clock_started: bool,
   clock: MediaClock,
   // Bumped on suspend and close so a listen dropped with the device cannot
@@ -2460,6 +2461,10 @@ pub fn set_periodic_wave(node: u64, wave: u64) -> Result<(), Fault> {
   })
 }
 
+fn rendered_seconds(context: &ContextRecord) -> f64 {
+  context.frame as f64 / context.sample_rate
+}
+
 pub fn suspend_realtime(
   scope: &mut v8::PinScope,
   id: u64,
@@ -2475,7 +2480,8 @@ pub fn suspend_realtime(
       return Err(Fault::dom("InvalidStateError", "The context is closed"));
     }
     context.state = RunState::Suspended;
-    context.clock.pause();
+    let rendered = rendered_seconds(context);
+    context.clock.park(rendered);
     context.generation = context.generation.wrapping_add(1);
     context.pump_queued = false;
     playback::pause(id);
@@ -2514,7 +2520,8 @@ pub fn close_context(scope: &mut v8::PinScope, id: u64) -> Result<(), Fault> {
       return Err(Fault::dom("InvalidStateError", "The context is closed"));
     }
     context.state = RunState::Closed;
-    context.clock.pause();
+    let rendered = rendered_seconds(context);
+    context.clock.park(rendered);
     context.generation = context.generation.wrapping_add(1);
     context.pump_queued = false;
     playback::stop(id);

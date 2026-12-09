@@ -351,6 +351,28 @@ Yuzuko.test("suspend freezes the realtime clock until resume", async () => {
   }
 });
 
+Yuzuko.test("suspend parks currentTime on a rendered quantum", async () => {
+  const context = new AudioContext();
+  try {
+    const source = new ConstantSourceNode(context, { offset: 0 });
+    source.connect(context.destination);
+    source.start();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await context.suspend();
+    const parked = context.currentTime;
+    const samples = Math.round(parked * context.sampleRate);
+    assert(parked > 0, `parked ${parked}`);
+    assert(
+      samples % context.renderQuantumSize === 0,
+      `rendered samples ${samples}`,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    assert(context.currentTime === parked, `stays ${context.currentTime}`);
+  } finally {
+    await context.close();
+  }
+});
+
 Yuzuko.test("offline suspend stops on a quantum boundary", async () => {
   const renderSize = 441;
   const sampleRate = 48000;
