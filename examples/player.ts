@@ -4,15 +4,23 @@
 //
 // Encoded packets stay packed. Each animation frame decodes a short stretch
 // of audio and video ahead of the clock. One AudioData plays as its own
-// AudioBufferSourceNode. The picture is the frame at that time.
-// decodeAudioData does not accept the AAC packets in this file.
+// AudioBufferSourceNode. A changed picture is transferred to the
+// bitmaprenderer. decodeAudioData does not accept the AAC packets in this
+// file.
 
 const window = new Yuzuko.Window({
   title: "Player",
   width: 960,
   height: 540,
 });
-const ctx = window.surface.getContext("2d")!;
+const ctx = window.surface.getContext("bitmaprenderer")!;
+// The video bitmap is smaller than the window backing store. "contain"
+// resamples that gap on the CPU for every present, which keeps the first
+// frame from reaching the screen. "fill" stretches in the GPU blit. The
+// window and this sample share one aspect ratio.
+window.surface.objectFit = "fill";
+// A transparent bitmap the size of the window presents as no window.
+ctx.transferFromImageBitmap(opaqueBitmap());
 const sampleUrl = new URL("./assets/bipbop-av1.mp4", import.meta.url);
 const LOOKAHEAD = 0.5;
 // Hardware pictures and buffer sources both run on the window thread.
@@ -31,6 +39,9 @@ let audioDone = false;
 let videoDecoder: VideoDecoder | null = null;
 let audioDecoder: AudioDecoder | null = null;
 let shown: VideoFrame | null = null;
+let posted: VideoFrame | null = null;
+let presentGeneration = 0;
+let shownTitle = "Player";
 let waiting: VideoFrame[] = [];
 let clock: AudioContext | null = null;
 let origin = 0;
@@ -124,6 +135,14 @@ async function main(): Promise<void> {
     return;
   }
   note = "";
+}
+
+function opaqueBitmap(): ImageBitmap {
+  const canvas = new OffscreenCanvas(1, 1);
+  const pixels = canvas.getContext("2d")!;
+  pixels.fillStyle = "#141820";
+  pixels.fillRect(0, 0, 1, 1);
+  return canvas.transferToImageBitmap();
 }
 
 function message(error: unknown): string {
@@ -291,38 +310,34 @@ function take(): void {
 }
 
 function paint(): void {
-  const width = window.clientWidth;
-  const height = window.clientHeight;
-  ctx.reset();
-  ctx.setTransform(
-    window.devicePixelRatio,
-    0,
-    0,
-    window.devicePixelRatio,
-    0,
-    0,
-  );
-  ctx.fillStyle = "#141820";
-  ctx.fillRect(0, 0, width, height);
+  const nextTitle = note === "" ? "Player" : note;
+  if (nextTitle !== shownTitle) {
+    shownTitle = nextTitle;
+    window.surface.title = nextTitle;
+  }
   const frame = shown;
-  if (frame) {
-    const scale = Math.min(
-      width / frame.displayWidth,
-      height / frame.displayHeight,
-    );
-    const dw = frame.displayWidth * scale;
-    const dh = frame.displayHeight * scale;
-    ctx.drawImage(frame, (width - dw) / 2, (height - dh) / 2, dw, dh);
+  if (!frame || frame === posted) {
     return;
   }
-  if (note === "") {
-    return;
-  }
-  ctx.fillStyle = "#f4f0e6";
-  ctx.font = "20px sans-serif";
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText(note, width / 2, height / 2);
+  posted = frame;
+  const generation = ++presentGeneration;
+  // Pixels are copied before this promise settles, so a later close of
+  // `frame` does not blank the bitmap.
+  void createImageBitmap(frame).then(
+    (bitmap) => {
+      if (closed || generation !== presentGeneration) {
+        bitmap.close();
+        return;
+      }
+      ctx.transferFromImageBitmap(bitmap);
+    },
+    (error: unknown) => {
+      if (closed || generation !== presentGeneration) {
+        return;
+      }
+      note = message(error);
+    },
+  );
 }
 
 function shutdown(): void {
