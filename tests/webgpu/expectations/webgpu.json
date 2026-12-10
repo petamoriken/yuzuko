@@ -17904,7 +17904,7 @@
   "webgpu:idl,javascript:device,EventTarget:test=\"canPassCustomEventThroughDevice\"": true,
   "webgpu:idl,javascript:device,EventTarget:test=\"canPassEventThroughDevice\"": true,
   "webgpu:idl,javascript:device,EventTarget:test=\"passingGPUUncapturedErrorEventWorksThoughEventTarget\"": true,
-  "webgpu:idl,javascript:device,EventTarget:test=\"patchingEventTargetAffectsDevice\"": false,
+  "webgpu:idl,javascript:device,EventTarget:test=\"patchingEventTargetAffectsDevice\"": true,
   "webgpu:idl,javascript:device,addEventListener:test=\"EventHandler\"": true,
   "webgpu:idl,javascript:device,addEventListener:test=\"EventListener\"": true,
   "webgpu:idl,javascript:getter_replacement:type=\"adapter\"": true,
