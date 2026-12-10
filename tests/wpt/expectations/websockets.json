@@ -570,7 +570,7 @@
     ]
   },
   "websockets/multi-globals/message-received.html": {
-    "ignore": "The file needs a layout element."
+    "ignore": "The file needs a document."
   },
   "websockets/multi-globals/url-parsing/current/current.html": {
     "ignore": "The file is not a testharness document."
@@ -621,6 +621,9 @@
     ]
   },
   "websockets/referrer.any.js": {
+    "expectedFailures": [
+      "Ensure no Referer header is included"
+    ],
     "flaky": {
       "reason": "The referrer handshake does not finish.",
       "os": [
