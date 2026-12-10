@@ -2359,11 +2359,13 @@ pub fn set_source_buffer(
     let Some(node) = nodes.get_mut(&id) else {
       return Err(Fault::type_("Invalid AudioNode"));
     };
-    // `start()` on a null buffer marks the source ended. The buffer assigned
-    // after that is the one that plays, so the ended mark must not stick.
+    // `start()` on a null buffer fires `ended` immediately and sets
+    // `pending_ended`, which skips rendering. The buffer assigned after that
+    // is the one that plays, so clear the skip. Leave `ended` set: the event
+    // already ran at `start()`, and dispatching it again is after the
+    // scheduled time.
     if buffer.is_some() && started {
       node.pending_ended = false;
-      node.ended = false;
     }
     if let Kind::Buffer {
       buffer: slot,
@@ -3085,10 +3087,11 @@ fn render_destination(
       .borrow()
       .iter()
       .filter_map(|(id, node)| {
-        // A source that already ended stays in the graph until script drops
+        // A source that has finished stays in the graph until script drops
         // it. Pulling it again samples its params and walks every connection.
+        // `ended` alone is not that: a null-buffer `start()` has already
+        // dispatched the event, and the buffer assigned afterwards still plays.
         if node.context == context_id
-          && !node.ended
           && !node.pending_ended
           && !cache.contains_key(id)
         {
@@ -3223,11 +3226,14 @@ fn pull_output(
         || origin.saturating_add(quantum as u64) <= play.start_frame;
       let stop_now = duration_done(&play)
         || play.stop_frame.is_some_and(|stop| origin >= stop);
+      // `pending_ended` skips the source. `ended` means the event was already
+      // dispatched: a null-buffer `start()` sets both, and assigning the
+      // buffer clears only the skip so that buffer still plays once.
       let finished = NODES.with(|nodes| {
         nodes
           .borrow()
           .get(&id)
-          .is_some_and(|node| node.ended || node.pending_ended)
+          .is_some_and(|node| node.pending_ended)
       });
       if finished || starts_later || stop_now {
         if stop_now && !finished {

@@ -478,13 +478,22 @@ Yuzuko.test("start acquires the buffer and detaches the previous view", async ()
   before.fill(1);
   const scheduled = later.createBufferSource();
   scheduled.buffer = null;
+  let endedCount = 0;
+  let endedAt = -1;
+  scheduled.onended = () => {
+    endedCount += 1;
+    endedAt = later.currentTime;
+  };
   scheduled.start();
+  assert(endedCount === 1, "null start fires ended");
+  assert(endedAt === 0, "ended before rendering");
   scheduled.buffer = held;
   assert(before.buffer.byteLength === 0, "setter detaches the previous view");
   const readback = held.getChannelData(0);
   assertClose(readback[0]!, 1, "setter keeps the acquired sample");
   scheduled.connect(later.destination);
   const second = await later.startRendering();
+  assert(endedCount === 1, "a later buffer does not fire ended again");
   assertClose(second.getChannelData(0)[0]!, 1, "setter playback");
 });
 
