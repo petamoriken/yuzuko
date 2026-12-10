@@ -593,10 +593,6 @@ struct StoredError {
 /// the queue waits so an animation frame and the audio pump can run.
 const PUMP_BUDGET: Duration = Duration::from_millis(4);
 
-/// Gap before the rest of the queue. Zero would already be due on the next
-/// event-loop turn, and that turn fires timers before animation frames.
-const PUMP_GAP: Duration = Duration::from_millis(1);
-
 enum PumpStep {
   Run,
   Yield,
@@ -638,10 +634,11 @@ pub struct VideoDecoder {
   /// Bumps when `reset`, `close`, `configure`, or a decode error drops work
   /// that a running pump must not finish.
   generation: Cell<u64>,
-  /// A microtask or a host timer is already going to drain the queue.
+  /// A microtask or a job is already going to drain the queue.
   scheduled: Cell<bool>,
-  /// Host timer that continues a queue the last turn did not finish.
-  continuation: Cell<Option<i32>>,
+  /// Token of the job that continues a queue the last turn did not finish.
+  /// Zero means that job was dropped or has started.
+  continuation: Cell<u64>,
   close_error: RefCell<Option<StoredError>>,
   /// `VideoDecoderConfig.rotation`, applied to each output frame.
   rotation: Cell<u16>,
@@ -694,7 +691,7 @@ impl VideoDecoder {
       flush_ids: Cell::new(0),
       generation: Cell::new(0),
       scheduled: Cell::new(false),
-      continuation: Cell::new(None),
+      continuation: Cell::new(0),
       close_error: RefCell::new(None),
       rotation: Cell::new(0),
       flip: Cell::new(false),
@@ -934,28 +931,27 @@ impl VideoDecoder {
   }
 
   fn stop_pump(&self) {
-    if let Some(id) = self.continuation.take() {
-      yuzuko_core::cancel_host(id);
-    }
+    // The queued job cannot be cancelled. Clearing the token makes it return
+    // without draining, and a later `decode` may schedule a new pump.
+    self.continuation.set(0);
     self.scheduled.set(false);
   }
 
   /// Keep `scheduled` set so `decode` from `output` does not start a second
-  /// pump. The timer is not due on the next turn, so that turn can paint.
+  /// pump. The continuation is a job, so a due animation frame runs before
+  /// it. A host timer would run before that frame and before the audio refill.
   fn arm_continuation(
     &self,
     scope: &mut v8::PinScope,
     this: v8::Local<v8::Object>,
     generation: u64,
   ) {
-    if let Some(id) = self.continuation.take() {
-      yuzuko_core::cancel_host(id);
-    }
+    let token = self.continuation.get().wrapping_add(1).max(1);
+    self.continuation.set(token);
     let object = v8::Global::new(scope, this);
-    let id = yuzuko_core::schedule_host(PUMP_GAP, move |scope| {
-      resume_video(scope, object, generation);
+    yuzuko_core::enqueue(move |scope| {
+      resume_video(scope, object, generation, token);
     });
-    self.continuation.set(Some(id));
   }
 
   /// Drop queued chunks and reject every in-flight `flush` with `AbortError`.
@@ -1290,14 +1286,18 @@ fn resume_video(
   scope: &mut v8::PinScope,
   object: v8::Global<v8::Object>,
   generation: u64,
+  token: u64,
 ) {
   let object = v8::Local::new(scope, &object);
   let Some(host) = (unsafe { host_ref::<VideoDecoder>(scope, object) }) else {
     return;
   };
   let decoder = host.get();
-  // The timer has already fired. Drop the id before another one is armed.
-  decoder.continuation.set(None);
+  // `reset` or `close` dropped this continuation. Do not drain the new queue.
+  if decoder.continuation.get() != token {
+    return;
+  }
+  decoder.continuation.set(0);
   if decoder.generation.get() != generation {
     return;
   }
@@ -1602,10 +1602,11 @@ pub struct AudioDecoder {
   flushes: RefCell<VecDeque<FlushWait>>,
   flush_ids: Cell<u64>,
   generation: Cell<u64>,
-  /// A microtask or a host timer is already going to drain the queue.
+  /// A microtask or a job is already going to drain the queue.
   scheduled: Cell<bool>,
-  /// Host timer that continues a queue the last turn did not finish.
-  continuation: Cell<Option<i32>>,
+  /// Token of the job that continues a queue the last turn did not finish.
+  /// Zero means that job was dropped or has started.
+  continuation: Cell<u64>,
   close_error: RefCell<Option<StoredError>>,
 }
 
@@ -1652,7 +1653,7 @@ impl AudioDecoder {
       flush_ids: Cell::new(0),
       generation: Cell::new(0),
       scheduled: Cell::new(false),
-      continuation: Cell::new(None),
+      continuation: Cell::new(0),
       close_error: RefCell::new(None),
     })
   }
@@ -1861,26 +1862,27 @@ impl AudioDecoder {
   }
 
   fn stop_pump(&self) {
-    if let Some(id) = self.continuation.take() {
-      yuzuko_core::cancel_host(id);
-    }
+    // The queued job cannot be cancelled. Clearing the token makes it return
+    // without draining, and a later `decode` may schedule a new pump.
+    self.continuation.set(0);
     self.scheduled.set(false);
   }
 
+  /// Keep `scheduled` set so `decode` from `output` does not start a second
+  /// pump. The continuation is a job, so a due animation frame runs before
+  /// it. A host timer would run before that frame and before the audio refill.
   fn arm_continuation(
     &self,
     scope: &mut v8::PinScope,
     this: v8::Local<v8::Object>,
     generation: u64,
   ) {
-    if let Some(id) = self.continuation.take() {
-      yuzuko_core::cancel_host(id);
-    }
+    let token = self.continuation.get().wrapping_add(1).max(1);
+    self.continuation.set(token);
     let object = v8::Global::new(scope, this);
-    let id = yuzuko_core::schedule_host(PUMP_GAP, move |scope| {
-      resume_audio(scope, object, generation);
+    yuzuko_core::enqueue(move |scope| {
+      resume_audio(scope, object, generation, token);
     });
-    self.continuation.set(Some(id));
   }
 
   fn abort_work(&self, scope: &mut v8::PinScope, this: v8::Local<v8::Object>) {
@@ -2164,13 +2166,17 @@ fn resume_audio(
   scope: &mut v8::PinScope,
   object: v8::Global<v8::Object>,
   generation: u64,
+  token: u64,
 ) {
   let object = v8::Local::new(scope, &object);
   let Some(host) = (unsafe { host_ref::<AudioDecoder>(scope, object) }) else {
     return;
   };
   let decoder = host.get();
-  decoder.continuation.set(None);
+  if decoder.continuation.get() != token {
+    return;
+  }
+  decoder.continuation.set(0);
   if decoder.generation.get() != generation {
     return;
   }
