@@ -130,9 +130,13 @@ opt-level = 3
 [profile.dev.package.jxl-grid]
 opt-level = 3
 
-# rav1d without assembly is too slow at opt-level 0 for a decoded frame.
+# rav1d without assembly is too slow at opt-level 0 for a decoded frame. Its
+# debug assertions and overflow checks still cost about 35 ms on a 960x540
+# frame at opt-level 3, which drops examples/player.ts below its frame rate.
 [profile.dev.package.rav1d]
 opt-level = 3
+debug-assertions = false
+overflow-checks = false
 # The 320×240 WebCodecs VP9 clip does not finish at opt-level 0.
 [profile.dev.package.rusty_vp9]
 opt-level = 3
@@ -140,6 +144,11 @@ opt-level = 3
 # Hardware frames are copied on the isolate. At opt-level 0 that copy runs
 # past the monitor period and the next presentation waits another refresh.
 [profile.dev.package.yuzuko_codec]
+opt-level = 3
+
+# The AV1 picture is converted to RGBA in yuzuko_image. At opt-level 0 that
+# takes about 65 ms on a 960x540 frame.
+[profile.dev.package.yuzuko_image]
 opt-level = 3
 
 # Speed for the runtime and the libraries on its hot path. Everything else

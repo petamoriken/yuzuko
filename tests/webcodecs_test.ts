@@ -2338,7 +2338,9 @@ Yuzuko.test("VideoDecoder yields while frames are still queued", async () => {
   const track = await demuxedVideo(file);
   const key = track.chunks.find((chunk) => chunk.type === "key");
   assert(key !== undefined, "key");
-  const copies = 8;
+  // A dev build decodes this frame in well under the 4 ms pump budget, so
+  // eight copies finish on the first turn.
+  const copies = 64;
   const frames: VideoFrame[] = [];
   let failed = "";
   const decoder = new VideoDecoder({
