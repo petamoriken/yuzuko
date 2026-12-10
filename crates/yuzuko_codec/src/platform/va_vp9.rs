@@ -13,6 +13,7 @@ use super::va_types::{
   VaSliceParameterBufferVP9,
 };
 use crate::error::DecodeError;
+use crate::video::color::Yuv;
 
 const INVALID_SURFACE: u32 = u32::MAX;
 const SEG_ALT_Q: usize = 0;
@@ -30,7 +31,8 @@ pub struct Refs {
 #[derive(Clone, Copy)]
 pub struct Sequence {
   pub carry: Carry,
-  pub full_range: bool,
+  /// The conversion the latest key or intra-only frame signals.
+  pub yuv: Yuv,
   pub profile: u32,
   pub bit_depth: u32,
   pub subsampling_x: u32,
@@ -41,7 +43,7 @@ impl Default for Sequence {
   fn default() -> Self {
     Self {
       carry: Carry::default(),
-      full_range: false,
+      yuv: Yuv::BT709_LIMITED,
       profile: 0,
       bit_depth: 8,
       subsampling_x: 1,
@@ -78,7 +80,7 @@ pub struct Submitted {
   pub refresh: u32,
   pub width: u32,
   pub height: u32,
-  pub full_range: bool,
+  pub yuv: Yuv,
   pub next: Sequence,
 }
 
@@ -137,13 +139,8 @@ pub fn action(
     next.bit_depth = header.bit_depth;
     next.subsampling_x = header.subsampling_x;
     next.subsampling_y = header.subsampling_y;
-    if let Some(full) = crate::video::vp9::signaled_full_range(
-      frame,
-      header.profile,
-      header.key_frame,
-      header.intra_only,
-    ) {
-      next.full_range = full;
+    if let Some(yuv) = crate::video::vp9::signaled_color(frame) {
+      next.yuv = yuv;
     }
   } else {
     header.bit_depth = sequence.bit_depth;
@@ -192,7 +189,7 @@ pub fn action(
     },
     width: header.width,
     height: header.height,
-    full_range: next.full_range,
+    yuv: next.yuv,
     next,
   }))
 }
@@ -545,6 +542,7 @@ mod tests {
     AC_QLOOKUP, AC_QLOOKUP_10, Action, DC_QLOOKUP_10, INVALID_SURFACE, Refs,
     Sequence, action, split,
   };
+  use crate::video::color::Yuv;
 
   #[test]
   fn profile0_keyframe_fills_the_picture() {
@@ -568,8 +566,8 @@ mod tests {
     assert_eq!(step.slice.slice_data_offset, 0);
     assert_eq!(step.slice.slice_data_flag, 0);
     assert!(step.show);
-    assert!(!step.full_range);
-    assert!(!step.next.full_range);
+    assert_eq!(step.yuv, Yuv::BT709_LIMITED);
+    assert_eq!(step.next.yuv, Yuv::BT709_LIMITED);
     assert_eq!(step.next.bit_depth, 8);
     assert_eq!((step.next.subsampling_x, step.next.subsampling_y), (1, 1));
     assert_eq!(step.refresh, 0xFF);

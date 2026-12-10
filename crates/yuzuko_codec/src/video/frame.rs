@@ -13,8 +13,8 @@ use crate::classes::{
 use crate::video::layout::{
   FormatClass, FrameColor, FrameData, LayoutError, PixelFormat, PlaneLayoutIn,
   PlaneLayoutOut, RectF64, allocation, classify, discard_alpha, display_size,
-  full_rect, limited_range, parse_visible, raster_color, read_buffer,
-  rgba_plane, visible_raster, write_copy,
+  full_rect, parse_visible, raster_color, read_buffer, rgba_plane,
+  visible_raster, write_copy, yuv_conversion,
 };
 
 const MAX_EDGE: u32 = 16_384;
@@ -99,12 +99,12 @@ pub(crate) fn copy_to(
     let (rect, format, layout) = copy_target(&data, &options)?;
     let (size, layouts) = allocation(format, rect, layout)
       .map_err(|error| layout_error(error, false))?;
-    let limited = limited_range(data.format, &data.color);
+    let yuv = yuv_conversion(&data.color);
     let dest_color = rgb_destination_color(options.format, options.color_space);
     // Write sample bytes only, so stride padding already in the destination
     // stays as the caller left it.
     with_destination(scope, args.get(0), size, |dest| {
-      write_copy(&data, rect, format, layout, limited, dest_color, dest)
+      write_copy(&data, rect, format, layout, yuv, dest_color, dest)
         .map(|_| ())
         .map_err(|error| layout_error(error, false))
     })?;
@@ -382,7 +382,7 @@ fn assemble(
     coded_height,
     visible,
     raster_color(&color),
-    limited_range(format, &color),
+    yuv_conversion(&color),
   )
   .map_err(|error| layout_error(error, true))?;
   Ok(VideoFrame::from_data(

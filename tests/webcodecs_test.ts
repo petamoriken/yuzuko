@@ -602,6 +602,102 @@ Yuzuko.test("vp9 hardware preference decodes profile 0", async () => {
   assert(image.width === 64 && image.height === 64, "draw");
   frame.close();
   decoder.close();
+
+  // VideoToolbox converts the picture itself. Windows and Linux hardware
+  // use the matrix and range the bitstream signals, as rusty_vp9 does.
+  if (Yuzuko.build.os !== "darwin") {
+    const software = await decodeVp9(data);
+    const expected = await drawFrame(software[0]!);
+    software[0]!.close();
+    assertSamePixels(image, expected, "hardware and software VP9");
+  }
+});
+
+function assertSamePixels(
+  actual: ImageData,
+  expected: ImageData,
+  label: string,
+): void {
+  assert(actual.data.length === expected.data.length, `${label} size`);
+  for (let index = 0; index < actual.data.length; index += 1) {
+    const difference = Math.abs(actual.data[index]! - expected.data[index]!);
+    assert(
+      difference <= 1,
+      `${label} byte ${index}: ${actual.data[index]} ${expected.data[index]}`,
+    );
+  }
+}
+
+Yuzuko.test("copyTo RGBA converts with the frame's matrix", async () => {
+  // Studio-swing red under BT.709 is Y 63, U 102, V 240. Under BT.601 it is
+  // Y 81, U 90, V 240. Each frame returns red only through its own matrix.
+  for (
+    const [matrix, y, u] of [
+      ["bt709", 63, 102],
+      ["smpte170m", 81, 90],
+    ] as const
+  ) {
+    const data = new Uint8Array(16 + 4 + 4);
+    data.fill(y, 0, 16);
+    data.fill(u, 16, 20);
+    data.fill(240, 20);
+    const frame = new VideoFrame(data, {
+      format: "I420",
+      codedWidth: 4,
+      codedHeight: 4,
+      timestamp: 0,
+      colorSpace: { matrix, fullRange: false },
+    });
+    const copied = new Uint8Array(4 * 4 * 4);
+    await frame.copyTo(copied, { format: "RGBA" });
+    const drawn = await drawFrame(frame);
+    frame.close();
+    assert(copied[0]! === 255, `${matrix} red ${copied[0]}`);
+    assert(copied[1]! <= 1 && copied[2]! <= 1, `${matrix} ${copied}`);
+    assertSamePixels(
+      new ImageData(new Uint8ClampedArray(copied), 4, 4),
+      drawn,
+      `${matrix} copyTo and drawImage`,
+    );
+  }
+
+  // A decoded AV1 picture copies the pixels it draws.
+  const response = await fetch(
+    new URL("./fixtures/media/green-av1-10.mp4", import.meta.url),
+  );
+  const track = await demuxedVideo(
+    new Uint8Array(await response.arrayBuffer()),
+  );
+  const frames: VideoFrame[] = [];
+  const decoder = new VideoDecoder({
+    output: (frame) => {
+      frames.push(frame);
+    },
+    error: () => {},
+  });
+  decoder.configure({
+    codec: track.codec,
+    description: track.description,
+    codedWidth: track.codedWidth,
+    codedHeight: track.codedHeight,
+    hardwareAcceleration: "prefer-software",
+  });
+  decoder.decode(track.chunks[0]!);
+  await decoder.flush();
+  decoder.close();
+  const frame = frames[0]!;
+  assert(frame.colorSpace.matrix === "bt709", String(frame.colorSpace.matrix));
+  const copied = new Uint8Array(frame.displayWidth * frame.displayHeight * 4);
+  await frame.copyTo(copied, { format: "RGBA" });
+  const drawn = await drawFrame(frame);
+  const width = frame.displayWidth;
+  const height = frame.displayHeight;
+  frame.close();
+  assertSamePixels(
+    new ImageData(new Uint8ClampedArray(copied), width, height),
+    drawn,
+    "AV1 copyTo and drawImage",
+  );
 });
 
 Yuzuko.test("vp9 profile 2 10-bit decodes", async () => {

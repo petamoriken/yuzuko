@@ -8,7 +8,7 @@ use yuzuko_image::{
   ColorSpace, Raster, SampleFormat, convert_encoded, unpremultiply,
 };
 
-use crate::video::color::yuv_to_rgb;
+use crate::video::color::{Yuv, yuv_to_rgb};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PixelFormat {
@@ -618,7 +618,7 @@ pub(crate) fn visible_raster(
   coded_height: u32,
   visible: RectF64,
   color: ColorSpace,
-  limited: bool,
+  yuv: Yuv,
 ) -> Result<Raster, LayoutError> {
   let width = trunc_unsigned(visible.width)?;
   let height = trunc_unsigned(visible.height)?;
@@ -634,7 +634,7 @@ pub(crate) fn visible_raster(
         coded_height,
         origin_x + x,
         origin_y + y,
-        limited,
+        yuv,
       )?;
       rgba.extend_from_slice(&pixel);
     }
@@ -668,7 +668,7 @@ pub(crate) fn write_copy(
   rect: RectF64,
   dest_format: PixelFormat,
   layout: Option<&[PlaneLayoutIn]>,
-  limited: bool,
+  yuv: Yuv,
   dest_color: Option<ColorSpace>,
   dest: &mut [u8],
 ) -> Result<Vec<PlaneLayoutOut>, LayoutError> {
@@ -679,15 +679,7 @@ pub(crate) fn write_copy(
   if dest_format == frame.format {
     write_same(frame, rect, &layouts, dest_color, dest)?;
   } else if dest_format.is_rgb() {
-    write_rgb(
-      frame,
-      rect,
-      dest_format,
-      &layouts,
-      limited,
-      dest_color,
-      dest,
-    )?;
+    write_rgb(frame, rect, dest_format, &layouts, yuv, dest_color, dest)?;
   } else {
     return Err(LayoutError::Format);
   }
@@ -702,9 +694,11 @@ pub(crate) fn raster_color(color: &FrameColor) -> ColorSpace {
   }
 }
 
-/// YUV with a missing or limited `fullRange` uses studio swing. RGB does not.
-pub(crate) fn limited_range(format: PixelFormat, color: &FrameColor) -> bool {
-  !format.is_rgb() && color.full_range != Some(true)
+/// The conversion a YUV frame draws and copies to RGB with: its
+/// `colorSpace` matrix, and studio swing unless `fullRange` is true. An RGB
+/// frame does not convert.
+pub(crate) fn yuv_conversion(color: &FrameColor) -> Yuv {
+  Yuv::from_frame(color.matrix.as_deref(), color.full_range == Some(true))
 }
 
 fn is_multiple(value: f64, sample: u32) -> bool {
@@ -918,7 +912,7 @@ fn write_rgb(
   rect: RectF64,
   dest_format: PixelFormat,
   layouts: &[PlaneLayoutOut],
-  limited: bool,
+  yuv: Yuv,
   dest_color: Option<ColorSpace>,
   dest: &mut [u8],
 ) -> Result<(), LayoutError> {
@@ -938,7 +932,7 @@ fn write_rgb(
         frame.coded_height,
         origin_x + column,
         origin_y + row,
-        limited,
+        yuv,
       )?;
       let pixel = match dest_color {
         Some(dest_color) => {
@@ -981,7 +975,7 @@ fn rgba_at(
   coded_height: u32,
   x: u32,
   y: u32,
-  limited: bool,
+  yuv: Yuv,
 ) -> Result<[u8; 4], LayoutError> {
   if x >= coded_width || y >= coded_height {
     return Err(LayoutError::Rect);
@@ -1005,7 +999,7 @@ fn rgba_at(
     )
   };
   let (red, green, blue) =
-    yuv_to_rgb(i32::from(y_value), i32::from(u), i32::from(v), limited);
+    yuv_to_rgb(i32::from(y_value), i32::from(u), i32::from(v), yuv);
   let alpha = if format == PixelFormat::I420A {
     sample(planes, format, 3, coded_width, x, y, 0)?
   } else {
@@ -1115,6 +1109,12 @@ pub(crate) fn rgba_plane(raster: &Raster) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::video::color::Matrix;
+
+  const FULL_601: Yuv = Yuv {
+    matrix: Matrix::Bt601,
+    limited: false,
+  };
 
   fn i420() -> FrameData {
     let data = [
@@ -1133,7 +1133,7 @@ mod tests {
       pixels.coded_height,
       full_rect(pixels.coded_width, pixels.coded_height),
       ColorSpace::Srgb,
-      true,
+      Yuv::BT601_LIMITED,
     )
     .unwrap();
     FrameData {
@@ -1183,7 +1183,7 @@ mod tests {
       full_rect(4, 2),
       frame.format,
       None,
-      true,
+      Yuv::BT601_LIMITED,
       None,
       &mut dest,
     )
@@ -1224,8 +1224,16 @@ mod tests {
       }
     );
     let mut dest = vec![0u8; size as usize];
-    write_copy(&frame, rect, frame.format, None, true, None, &mut dest)
-      .unwrap();
+    write_copy(
+      &frame,
+      rect,
+      frame.format,
+      None,
+      Yuv::BT601_LIMITED,
+      None,
+      &mut dest,
+    )
+    .unwrap();
     assert_eq!(dest, [3, 4, 7, 8, 10, 12]);
   }
 
@@ -1255,7 +1263,7 @@ mod tests {
       full_rect(4, 2),
       frame.format,
       Some(&layout),
-      true,
+      Yuv::BT601_LIMITED,
       None,
       &mut dest,
     )
@@ -1345,7 +1353,7 @@ mod tests {
       pixels.coded_height,
       full_rect(pixels.coded_width, pixels.coded_height),
       ColorSpace::Srgb,
-      false,
+      FULL_601,
     )
     .unwrap();
     FrameData {
@@ -1376,7 +1384,7 @@ mod tests {
       full_rect(2, 1),
       PixelFormat::Rgbx,
       None,
-      false,
+      FULL_601,
       None,
       &mut dest,
     )
@@ -1393,7 +1401,7 @@ mod tests {
       full_rect(1, 1),
       PixelFormat::Rgba,
       None,
-      false,
+      FULL_601,
       Some(ColorSpace::Srgb),
       &mut same,
     )
@@ -1405,7 +1413,7 @@ mod tests {
       full_rect(1, 1),
       PixelFormat::Rgba,
       None,
-      false,
+      FULL_601,
       Some(ColorSpace::DisplayP3),
       &mut p3,
     )

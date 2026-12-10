@@ -486,10 +486,12 @@ impl Av1Session {
   }
 
   fn read(&self, api: &Api, surface: u32) -> Result<Raster, DecodeError> {
-    let limited = !self
+    let yuv = self
       .stream
       .sequence()
-      .is_some_and(|sequence| sequence.full_range);
+      .map_or(color::Yuv::BT709_LIMITED, |sequence| {
+        color::Yuv::from_cicp(sequence.matrix, sequence.full_range)
+      });
     copy_surface(
       api,
       self.display,
@@ -498,7 +500,7 @@ impl Av1Session {
       self.coded_height,
       (0, 0, self.coded_width, self.coded_height),
       SurfaceRead {
-        limited,
+        yuv,
         ten_bit: self.ten_bit,
       },
     )
@@ -694,7 +696,7 @@ impl Vp9Session {
           reference.surface,
           reference.width,
           reference.height,
-          self.sequence.full_range,
+          self.sequence.yuv,
         )?])
       }
       super::va_vp9::Action::Submit(mut step) => {
@@ -719,13 +721,7 @@ impl Vp9Session {
         if !step.show {
           return Ok(Vec::new());
         }
-        Ok(vec![self.read(
-          api,
-          surface,
-          width,
-          height,
-          step.full_range,
-        )?])
+        Ok(vec![self.read(api, surface, width, height, step.yuv)?])
       }
     }
   }
@@ -805,7 +801,7 @@ impl Vp9Session {
     surface: u32,
     width: u32,
     height: u32,
-    full_range: bool,
+    yuv: color::Yuv,
   ) -> Result<Raster, DecodeError> {
     copy_surface(
       api,
@@ -815,7 +811,7 @@ impl Vp9Session {
       self.coded_height,
       (0, 0, width, height),
       SurfaceRead {
-        limited: !full_range,
+        yuv,
         ten_bit: self.ten_bit,
       },
     )
@@ -1099,7 +1095,7 @@ impl AvcSession {
       self.coded_height,
       self.visible_rect(),
       SurfaceRead {
-        limited: true,
+        yuv: color::Yuv::BT601_LIMITED,
         ten_bit: false,
       },
     )
@@ -1572,7 +1568,7 @@ fn create_buffer(
 }
 
 struct SurfaceRead {
-  limited: bool,
+  yuv: color::Yuv,
   ten_bit: bool,
 }
 
@@ -1690,13 +1686,11 @@ fn image_rgba(
     return None;
   }
   let full = match image.format.fourcc {
-    NV12 => nv_plane(bytes, image, width, height, false, read.limited),
-    NV21 => nv_plane(bytes, image, width, height, true, read.limited),
-    I420 => yuv_planes(bytes, image, width, height, false, read.limited),
-    YV12 => yuv_planes(bytes, image, width, height, true, read.limited),
-    P010 if read.ten_bit => {
-      p010_plane(bytes, image, width, height, read.limited)
-    }
+    NV12 => nv_plane(bytes, image, width, height, false, read.yuv),
+    NV21 => nv_plane(bytes, image, width, height, true, read.yuv),
+    I420 => yuv_planes(bytes, image, width, height, false, read.yuv),
+    YV12 => yuv_planes(bytes, image, width, height, true, read.yuv),
+    P010 if read.ten_bit => p010_plane(bytes, image, width, height, read.yuv),
     _ => None,
   }?;
   crop_rect(
@@ -1716,7 +1710,7 @@ fn nv_plane(
   width: usize,
   height: usize,
   swap: bool,
-  limited: bool,
+  yuv: color::Yuv,
 ) -> Option<Vec<u8>> {
   let y_stride = image.pitches[0] as usize;
   let y = bytes.get(image.offsets[0] as usize..)?;
@@ -1731,11 +1725,9 @@ fn nv_plane(
   };
   if swap {
     let swapped = swap_chroma(uv);
-    color::nv12_to_rgba(
-      y, &swapped, y_stride, uv_stride, width, height, limited,
-    )
+    color::nv12_to_rgba(y, &swapped, y_stride, uv_stride, width, height, yuv)
   } else {
-    color::nv12_to_rgba(y, uv, y_stride, uv_stride, width, height, limited)
+    color::nv12_to_rgba(y, uv, y_stride, uv_stride, width, height, yuv)
   }
 }
 
@@ -1744,7 +1736,7 @@ fn p010_plane(
   image: &VaImage,
   width: usize,
   height: usize,
-  limited: bool,
+  yuv: color::Yuv,
 ) -> Option<Vec<u8>> {
   let y_stride = image.pitches[0] as usize;
   let y = bytes.get(image.offsets[0] as usize..)?;
@@ -1757,7 +1749,7 @@ fn p010_plane(
     let offset = y_stride.checked_mul(height)?;
     (bytes.get(offset..)?, y_stride)
   };
-  color::p010_to_rgba(y, uv, y_stride, uv_stride, width, height, limited)
+  color::p010_to_rgba(y, uv, y_stride, uv_stride, width, height, yuv)
 }
 
 fn swap_chroma(uv: &[u8]) -> Vec<u8> {
@@ -1774,7 +1766,7 @@ fn yuv_planes(
   width: usize,
   height: usize,
   swap: bool,
-  limited: bool,
+  yuv: color::Yuv,
 ) -> Option<Vec<u8>> {
   let y = bytes.get(image.offsets[0] as usize..)?;
   let u = bytes.get(image.offsets[1] as usize..)?;
@@ -1791,7 +1783,7 @@ fn yuv_planes(
     },
     width,
     height,
-    limited,
+    yuv,
   )
 }
 

@@ -80,6 +80,8 @@ pub struct Session {
   elementary: Elementary,
   /// Prefer P010 when the bitstream is 10-bit. The picture is still unorm8.
   ten_bit: bool,
+  /// The matrix and range the latest signaled color selects.
+  yuv: color::Yuv,
 }
 
 enum Elementary {
@@ -230,6 +232,7 @@ pub fn open_avc(
     coded_height,
     elementary: Elementary::Avc(header),
     ten_bit: false,
+    yuv: color::Yuv::BT601_LIMITED,
   };
   session.bind_output()?;
   unsafe {
@@ -304,6 +307,8 @@ pub fn open_av1(
     coded_height: height,
     elementary: Elementary::Av1,
     ten_bit,
+    yuv: crate::video::av1_obu::sequence_color(obus)
+      .unwrap_or(color::Yuv::BT709_LIMITED),
   };
   session.bind_output()?;
   unsafe {
@@ -371,6 +376,8 @@ pub fn open_vp9(
     coded_height: height,
     elementary: Elementary::Vp9,
     ten_bit,
+    // A key frame signals the colour. Until then it is studio BT.709.
+    yuv: color::Yuv::BT709_LIMITED,
   };
   session.bind_output()?;
   unsafe {
@@ -401,7 +408,18 @@ impl Session {
         stream.extend(h264::annex_b_sample(bytes)?);
         stream
       }
-      Elementary::Av1 | Elementary::Vp9 => bytes.to_vec(),
+      Elementary::Av1 => {
+        if let Some(yuv) = crate::video::av1_obu::sequence_color(bytes) {
+          self.yuv = yuv;
+        }
+        bytes.to_vec()
+      }
+      Elementary::Vp9 => {
+        if let Some(yuv) = crate::video::vp9::signaled_color(bytes) {
+          self.yuv = yuv;
+        }
+        bytes.to_vec()
+      }
     };
     unsafe {
       let sample = sample_with_bytes(&stream)?;
@@ -508,9 +526,9 @@ impl Session {
     let buffer = unsafe { sample.ConvertToContiguousBuffer() }
       .map_err(|_| DecodeError::Rejected)?;
     let rgba = if let Ok(image) = buffer.cast::<IMF2DBuffer2>() {
-      rgba_2d(&image, &subtype, width, height)?
+      rgba_2d(&image, &subtype, width, height, self.yuv)?
     } else {
-      rgba_linear(&buffer, &subtype, width, height, stride)?
+      rgba_linear(&buffer, &subtype, width, height, stride, self.yuv)?
     };
     let (origin_x, origin_y, visible_width, visible_height) =
       window_in_buffer(width, height, self);
@@ -742,6 +760,7 @@ fn rgba_2d(
   subtype: &GUID,
   width: u32,
   height: u32,
+  yuv: color::Yuv,
 ) -> Result<Vec<u8>, DecodeError> {
   unsafe {
     let mut scan = null_mut();
@@ -761,7 +780,8 @@ fn rgba_2d(
       buffer_start,
       buffer_length: buffer_length as usize,
     };
-    let rgba = pixels_from_pointer(scan, pitch, subtype, width, height, locked);
+    let rgba =
+      pixels_from_pointer(scan, pitch, subtype, width, height, locked, yuv);
     let _ = image.Unlock2D();
     rgba
   }
@@ -773,6 +793,7 @@ fn rgba_linear(
   width: u32,
   height: u32,
   stride: i32,
+  yuv: color::Yuv,
 ) -> Result<Vec<u8>, DecodeError> {
   unsafe {
     let mut data = null_mut();
@@ -807,7 +828,8 @@ fn rgba_linear(
     } else {
       data
     };
-    let rgba = pixels_from_pointer(scan, pitch, subtype, width, height, locked);
+    let rgba =
+      pixels_from_pointer(scan, pitch, subtype, width, height, locked, yuv);
     let _ = buffer.Unlock();
     rgba
   }
@@ -837,6 +859,7 @@ fn pixels_from_pointer(
   width: u32,
   height: u32,
   locked: Locked,
+  yuv: color::Yuv,
 ) -> Result<Vec<u8>, DecodeError> {
   if data.is_null()
     || locked.buffer_start.is_null()
@@ -877,7 +900,7 @@ fn pixels_from_pointer(
         abs_pitch,
         width as usize,
         height as usize,
-        true,
+        yuv,
       )
     } else {
       color::nv12_to_rgba(
@@ -887,7 +910,7 @@ fn pixels_from_pointer(
         abs_pitch,
         width as usize,
         height as usize,
-        true,
+        yuv,
       )
     };
     return rgba.ok_or(DecodeError::Rejected);

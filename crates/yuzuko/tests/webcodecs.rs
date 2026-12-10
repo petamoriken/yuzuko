@@ -21,11 +21,11 @@ fn webcodecs_passes_under_yuzuko_test() {
   // The VP9 tests and the AV1 tests run on every host. macOS always has a
   // VideoToolbox H.264 decoder.
   let summary = if cfg!(target_os = "macos") {
-    vec!["ok | 30 passed | 0 failed | 0 ignored"]
+    vec!["ok | 31 passed | 0 failed | 0 ignored"]
   } else {
     vec![
-      "ok | 30 passed | 0 failed | 0 ignored",
-      "ok | 25 passed | 0 failed | 5 ignored",
+      "ok | 31 passed | 0 failed | 0 ignored",
+      "ok | 26 passed | 0 failed | 5 ignored",
     ]
   };
   assert!(

@@ -2,8 +2,8 @@
 //! storage, and pixel conversion.
 
 pub(crate) mod av1;
-// The OBU parser is only referenced by the Linux VA-API decoder and its tests.
-#[cfg(any(test, target_os = "linux"))]
+// The Linux VA-API decoder parses whole OBUs. Windows reads sequence color.
+#[cfg(any(test, target_os = "linux", target_os = "windows"))]
 pub(crate) mod av1_obu;
 pub(crate) mod backend;
 pub(crate) mod color;

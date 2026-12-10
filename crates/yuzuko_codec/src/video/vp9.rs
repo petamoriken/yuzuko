@@ -12,6 +12,7 @@ use rusty_vp9::{
 use yuzuko_image::{ColorSpace, Raster, within_limits};
 
 use crate::error::DecodeError;
+use crate::video::color::{Yuv, yuv_to_rgb};
 
 const CS_RGB: u32 = 7;
 
@@ -123,27 +124,42 @@ impl Vp9Session {
   }
 
   fn note_color(&mut self, bytes: &[u8]) {
-    let mut reader = BitReader::new(bytes);
-    let Ok(header) = parse_uncompressed_header(&mut reader, &[(0, 0); 8])
-    else {
-      return;
-    };
-    if header.show_existing_frame || !(header.key_frame || header.intra_only) {
-      return;
+    if let Some((color_space, full_range)) = signaled_space(bytes) {
+      self.color_space = color_space;
+      self.full_range = full_range;
     }
-    self.color_space = header.color_space;
-    if header.color_space == CS_RGB {
-      self.full_range = true;
-      return;
-    }
-    // Profile 0 intra-only frames do not carry `color_config`. The
-    // implied space is BT.601, limited range.
-    if header.intra_only && header.profile == 0 {
-      self.full_range = false;
-      return;
-    }
-    self.full_range = color_range(bytes).unwrap_or(false);
   }
+}
+
+/// `color_space` and full range of a key or intra-only frame. An inter frame,
+/// a shown existing frame, and bytes that do not parse are `None`, so the
+/// caller keeps the previous colour.
+fn signaled_space(bytes: &[u8]) -> Option<(u32, bool)> {
+  let mut reader = BitReader::new(bytes);
+  let header = parse_uncompressed_header(&mut reader, &[(0, 0); 8]).ok()?;
+  if header.show_existing_frame || !(header.key_frame || header.intra_only) {
+    return None;
+  }
+  if header.color_space == CS_RGB {
+    return Some((CS_RGB, true));
+  }
+  // Profile 0 intra-only frames do not carry `color_config`. The
+  // implied space is BT.601, limited range.
+  if header.intra_only && header.profile == 0 {
+    return Some((header.color_space, false));
+  }
+  Some((header.color_space, color_range(bytes).unwrap_or(false)))
+}
+
+/// The conversion a key or intra-only frame signals, the same one a
+/// rusty_vp9 picture draws with. A hardware session keeps the previous
+/// conversion on `None`.
+#[cfg_attr(
+  not(any(test, target_os = "linux", target_os = "windows")),
+  allow(dead_code)
+)]
+pub(crate) fn signaled_color(bytes: &[u8]) -> Option<Yuv> {
+  signaled_space(bytes).map(|(space, full)| Yuv::from_vp9(space, full))
 }
 
 fn agrees(string: &CodecString, record: &Vpcc) -> bool {
@@ -262,26 +278,6 @@ fn synthesized_vpc(parsed: &CodecString) -> Vec<u8> {
   let chroma = parsed.chroma.unwrap_or(0);
   let packed = (parsed.bit_depth << 4) | ((chroma & 0x7) << 1);
   vec![parsed.profile, parsed.level, packed, 1, 1, 1, 0, 0]
-}
-
-/// Full range of a key or intra frame. An inter frame is `None`, so the
-/// caller keeps the previous value. Profile 0 intra-only is limited:
-/// that header has no `color_config`. The Linux VA-API session is the
-/// caller.
-#[cfg(any(test, target_os = "linux"))]
-pub(crate) fn signaled_full_range(
-  bytes: &[u8],
-  profile: u32,
-  key: bool,
-  intra: bool,
-) -> Option<bool> {
-  if !(key || intra) {
-    return None;
-  }
-  if intra && profile == 0 {
-    return Some(false);
-  }
-  Some(color_range(bytes).unwrap_or(false))
 }
 
 fn known_level(level: u8) -> bool {
@@ -453,8 +449,7 @@ fn picture(
     y: &y,
     u: &u,
     v: &v,
-    matrix: matrix_of(color_space),
-    full: range,
+    yuv: Yuv::from_vp9(color_space, range),
   })?;
   Ok(Vp9Picture {
     width: frame.width,
@@ -503,21 +498,6 @@ fn color_meta(
   }
 }
 
-#[derive(Clone, Copy)]
-enum Matrix {
-  Bt709,
-  Bt601,
-  Identity,
-}
-
-fn matrix_of(color_space: u32) -> Matrix {
-  match color_space {
-    1 | 3 => Matrix::Bt601,
-    7 => Matrix::Identity,
-    _ => Matrix::Bt709,
-  }
-}
-
 fn tight_plane(
   samples: &[u8],
   stride: usize,
@@ -558,8 +538,7 @@ struct Displayed<'a> {
   y: &'a [u8],
   u: &'a [u8],
   v: &'a [u8],
-  matrix: Matrix,
-  full: bool,
+  yuv: Yuv,
 }
 
 fn display_raster(source: &Displayed<'_>) -> Result<Raster, DecodeError> {
@@ -572,8 +551,7 @@ fn display_raster(source: &Displayed<'_>) -> Result<Raster, DecodeError> {
     y: y_plane,
     u: u_plane,
     v: v_plane,
-    matrix,
-    full,
+    yuv,
   } = *source;
   if !within_limits(width, height) {
     return Err(DecodeError::Rejected);
@@ -592,7 +570,7 @@ fn display_raster(source: &Displayed<'_>) -> Result<Raster, DecodeError> {
       let u = sample(u_plane, cx, cy, chroma_w, bit_depth);
       let v = sample(v_plane, cx, cy, chroma_w, bit_depth);
       let (red, green, blue) =
-        rgb(i32::from(luma), i32::from(u), i32::from(v), matrix, full);
+        yuv_to_rgb(i32::from(luma), i32::from(u), i32::from(v), yuv);
       let index = ((y as usize) * (width as usize) + (x as usize)) * 4;
       rgba[index] = red;
       rgba[index + 1] = green;
@@ -612,64 +590,6 @@ fn sample(plane: &[u8], x: u32, y: u32, row: u32, bit_depth: u8) -> u8 {
   let byte = index * 2;
   let value = u16::from_le_bytes([plane[byte], plane[byte + 1]]);
   (value >> (bit_depth - 8)) as u8
-}
-
-/// The same unorm8 matrices an AV1 picture uses at draw time. High bit
-/// depth is shifted to 8-bit before the matrix.
-fn rgb(y: i32, u: i32, v: i32, matrix: Matrix, full: bool) -> (u8, u8, u8) {
-  let d = u - 128;
-  let e = v - 128;
-  let (red, green, blue) = match (matrix, full) {
-    (Matrix::Bt709, false) => {
-      let c = y - 16;
-      (
-        (298 * c + 459 * e + 128) >> 8,
-        (298 * c - 55 * d - 136 * e + 128) >> 8,
-        (298 * c + 541 * d + 128) >> 8,
-      )
-    }
-    (Matrix::Bt709, true) => (
-      y + ((403 * e) >> 8),
-      y - ((48 * d + 120 * e) >> 8),
-      y + ((475 * d) >> 8),
-    ),
-    (Matrix::Bt601, false) => {
-      let c = y - 16;
-      (
-        (298 * c + 409 * e + 128) >> 8,
-        (298 * c - 100 * d - 208 * e + 128) >> 8,
-        (298 * c + 516 * d + 128) >> 8,
-      )
-    }
-    (Matrix::Bt601, true) => (
-      y + ((359 * e) >> 8),
-      y - ((88 * d + 183 * e) >> 8),
-      y + ((454 * d) >> 8),
-    ),
-    (Matrix::Identity, false) => (
-      i32::from(expand_chroma(v as u8)),
-      i32::from(expand_luma(y as u8)),
-      i32::from(expand_chroma(u as u8)),
-    ),
-    (Matrix::Identity, true) => (v, y, u),
-  };
-  (clamp(red), clamp(green), clamp(blue))
-}
-
-fn expand_luma(sample: u8) -> u8 {
-  let centered = i32::from(sample) - 16;
-  let scaled = centered.clamp(0, 219) * 255 + 109;
-  (scaled / 219) as u8
-}
-
-fn expand_chroma(sample: u8) -> u8 {
-  let centered = i32::from(sample) - 16;
-  let scaled = centered.clamp(0, 224) * 255 + 112;
-  (scaled / 224) as u8
-}
-
-fn clamp(value: i32) -> u8 {
-  value.clamp(0, 255) as u8
 }
 
 #[cfg(test)]

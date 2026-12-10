@@ -4,8 +4,13 @@
 //! uncompressed header and splits out each tile. The driver decodes the
 //! tile bytes. A session opens for profile 0 at 8-bit or 10-bit 4:2:0.
 //! Superres and a non-zero scalability layer are rejected.
+//!
+//! Windows reads only the color of a sequence header from it.
+
+#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
 use crate::error::DecodeError;
+use crate::video::color::Yuv;
 
 const PRIMARY_NONE: u8 = 7;
 const MAX_TILE_COLS: u32 = 64;
@@ -503,6 +508,41 @@ impl Frame {
   fn tile_count(&self) -> usize {
     self.tile_cols as usize * self.tile_rows as usize
   }
+}
+
+/// The conversion the last sequence header in `bytes` signals. `bytes` is a
+/// run of OBUs, such as the `av1C` config OBUs or one temporal unit. `None`
+/// when no sequence header parses. The Windows decoder is the caller.
+#[cfg_attr(not(any(test, target_os = "windows")), allow(dead_code))]
+pub(crate) fn sequence_color(bytes: &[u8]) -> Option<Yuv> {
+  let mut color = None;
+  let mut pos = 0usize;
+  while pos < bytes.len() {
+    let header = bytes[pos];
+    if header & 0x80 != 0 {
+      return color;
+    }
+    let kind = (header >> 3) & 0x0f;
+    let extension = header & 0x04 != 0;
+    let has_size = header & 0x02 != 0;
+    let payload_at = pos + 1 + usize::from(extension);
+    let (start, end) = if has_size {
+      let (len, after) = leb128(bytes, payload_at).ok()?;
+      (after, after.checked_add(len)?)
+    } else {
+      (payload_at, bytes.len())
+    };
+    if start > bytes.len() || end > bytes.len() {
+      return color;
+    }
+    if kind == 1
+      && let Ok(sequence) = parse_sequence(&bytes[start..end])
+    {
+      color = Some(Yuv::from_cicp(sequence.matrix, sequence.full_range));
+    }
+    pos = end;
+  }
+  color
 }
 
 fn parse_sequence(payload: &[u8]) -> Result<Sequence, DecodeError> {
@@ -2125,6 +2165,7 @@ mod tests {
   use super::{Picture, Stream};
   use crate::mp4::parse;
   use crate::video::av1::config_obus;
+  use crate::video::color::Yuv;
 
   fn hex(text: &str) -> Vec<u8> {
     (0..text.len())
@@ -2155,6 +2196,9 @@ mod tests {
     let sequence = stream.sequence().expect("sequence");
     assert!(sequence.hardware_profile());
     assert!(!sequence.full_range);
+    // The header describes no color, so the conversion is studio BT.709.
+    assert_eq!(super::sequence_color(&bytes), Some(Yuv::BT709_LIMITED));
+    assert_eq!(super::sequence_color(&bytes[..3]), None);
   }
 
   #[test]
