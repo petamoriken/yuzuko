@@ -2,8 +2,10 @@
 // sound is AAC, from https://github.com/SPBTV/video_av1_samples
 // (spbtv_sample_bipbop_av1_960x540_25fps.mp4).
 //
-// The audio context's currentTime is the clock. The decoder follows it,
-// and the sound starts when the first frame is on screen.
+// Encoded packets stay packed. Each animation frame decodes a short stretch
+// of audio and video ahead of the clock. One AudioData plays as its own
+// AudioBufferSourceNode. The picture is the frame at that time.
+// decodeAudioData does not accept the AAC packets in this file.
 
 const window = new Yuzuko.Window({
   title: "Player",
@@ -12,17 +14,25 @@ const window = new Yuzuko.Window({
 });
 const ctx = window.surface.getContext("2d")!;
 const sampleUrl = new URL("./assets/bipbop-av1.mp4", import.meta.url);
+const LOOKAHEAD = 0.5;
+// Hardware pictures and buffer sources both run on the window thread.
+// One frame must not hand either decoder a burst it finishes in this turn.
+const AUDIO_BURST = 4;
+const VIDEO_BURST = 1;
 
 let note = "Loading";
 let closed = false;
-let chunks: EncodedVideoChunk[] = [];
-let nextChunk = 0;
-let flushed = false;
-let decoder: VideoDecoder | null = null;
+let videoPackets: EncodedVideoChunk[] = [];
+let audioPackets: EncodedAudioChunk[] = [];
+let nextVideo = 0;
+let nextAudio = 0;
+let videoDone = false;
+let audioDone = false;
+let videoDecoder: VideoDecoder | null = null;
+let audioDecoder: AudioDecoder | null = null;
 let shown: VideoFrame | null = null;
 let waiting: VideoFrame[] = [];
 let clock: AudioContext | null = null;
-let buffer: AudioBuffer | null = null;
 let origin = 0;
 let started = false;
 
@@ -41,7 +51,8 @@ window.requestAnimationFrame(function frame() {
     return;
   }
   window.requestAnimationFrame(frame);
-  pump();
+  pumpAudio();
+  pumpVideo();
   take();
   paint();
 });
@@ -61,27 +72,31 @@ async function main(): Promise<void> {
     return;
   }
   const demuxer = Yuzuko.demux(bytes);
-  const config = demuxer.getDecoderConfig("video");
+  const videoConfig = demuxer.getDecoderConfig("video");
+  const audioConfig = demuxer.getDecoderConfig("audio");
   for await (const chunk of demuxer.read("video")) {
-    chunks.push(chunk);
+    videoPackets.push(chunk);
+  }
+  for await (const packet of demuxer.read("audio")) {
+    audioPackets.push(packet);
   }
   if (closed) {
     return;
   }
-  if (chunks.length === 0) {
+  if (videoPackets.length === 0) {
     note = "The file has no video samples.";
     return;
   }
-  buffer = await decodeAudio(demuxer);
-  if (closed) {
+  if (audioPackets.length === 0) {
+    note = "The file has no audio samples.";
     return;
   }
-  clock = new AudioContext({ sampleRate: buffer.sampleRate });
+  clock = new AudioContext({ sampleRate: audioConfig.sampleRate });
   if (closed) {
     void clock.close().catch(() => {});
     return;
   }
-  decoder = new VideoDecoder({
+  videoDecoder = new VideoDecoder({
     output: (frame) => {
       if (closed) {
         frame.close();
@@ -93,9 +108,19 @@ async function main(): Promise<void> {
       note = error.message;
     },
   });
-  decoder.configure(config);
-  if (decoder.state !== "configured") {
-    note = "The video decoder rejected the configuration.";
+  videoDecoder.configure(videoConfig);
+  audioDecoder = new AudioDecoder({
+    output: schedule,
+    error: (error) => {
+      note = error.message;
+    },
+  });
+  audioDecoder.configure(audioConfig);
+  if (
+    videoDecoder.state !== "configured"
+    || audioDecoder.state !== "configured"
+  ) {
+    note = "A decoder rejected the configuration.";
     return;
   }
   note = "";
@@ -111,65 +136,6 @@ function message(error: unknown): string {
   return "The sample could not be read.";
 }
 
-// decodeAudioData does not accept the AAC packets in this file.
-async function decodeAudio(demuxer: Yuzuko.Demuxer): Promise<AudioBuffer> {
-  const config = demuxer.getDecoderConfig("audio");
-  const packets: EncodedAudioChunk[] = [];
-  for await (const packet of demuxer.read("audio")) {
-    packets.push(packet);
-  }
-  const parts: AudioData[] = [];
-  let failed = "";
-  const audio = new AudioDecoder({
-    output: (data) => {
-      parts.push(data);
-    },
-    error: (error) => {
-      failed = error.message;
-    },
-  });
-  try {
-    audio.configure(config);
-    for (const packet of packets) {
-      audio.decode(packet);
-    }
-    await audio.flush();
-  } finally {
-    if (audio.state !== "closed") {
-      audio.close();
-    }
-  }
-  if (failed !== "" || parts.length === 0) {
-    for (const data of parts) {
-      data.close();
-    }
-    throw new Error(failed !== "" ? failed : "The file has no audio samples.");
-  }
-  const rate = config.sampleRate;
-  const channels = Math.max(1, config.numberOfChannels);
-  let length = 1;
-  for (const data of parts) {
-    const at = Math.round(seconds(data.timestamp) * rate);
-    length = Math.max(length, Math.max(at, 0) + data.numberOfFrames);
-  }
-  const decoded = new AudioBuffer({
-    length,
-    numberOfChannels: channels,
-    sampleRate: rate,
-  });
-  for (const data of parts) {
-    const at = Math.max(0, Math.round(seconds(data.timestamp) * rate));
-    const count = Math.min(data.numberOfChannels, channels);
-    for (let channel = 0; channel < count; channel++) {
-      const samples = new Float32Array(data.numberOfFrames);
-      data.copyTo(samples, { planeIndex: channel });
-      decoded.copyToChannel(samples, channel, at);
-    }
-    data.close();
-  }
-  return decoded;
-}
-
 function seconds(timestamp: number): number {
   return timestamp / 1_000_000;
 }
@@ -181,37 +147,126 @@ function mediaTime(): number {
   return Math.max(0, clock.currentTime - origin);
 }
 
-function pump(): void {
-  if (!decoder || decoder.state !== "configured" || flushed) {
+function schedule(data: AudioData): void {
+  const context = clock;
+  try {
+    if (!context || closed || data.sampleRate === 0) {
+      return;
+    }
+    const at = Math.max(0, seconds(data.timestamp));
+    const duration = data.numberOfFrames / data.sampleRate;
+    if (!started) {
+      started = true;
+      origin = context.currentTime - at;
+    }
+    const when = origin + at;
+    const now = context.currentTime;
+    // A slice that has already ended must not start at "now". Every late
+    // slice would overlap, and that graph stops the window.
+    if (when + duration <= now) {
+      return;
+    }
+    const buffer = new AudioBuffer({
+      length: data.numberOfFrames,
+      numberOfChannels: data.numberOfChannels,
+      sampleRate: data.sampleRate,
+    });
+    for (let channel = 0; channel < data.numberOfChannels; channel++) {
+      const samples = new Float32Array(data.numberOfFrames);
+      data.copyTo(samples, { planeIndex: channel });
+      buffer.copyToChannel(samples, channel);
+    }
+    let startAt = when;
+    let offset = 0;
+    if (when < now) {
+      offset = now - when;
+      startAt = now;
+    }
+    const source = new AudioBufferSourceNode(context, { buffer });
+    source.connect(context.destination);
+    source.onended = () => {
+      source.disconnect();
+    };
+    source.start(startAt, offset);
+  } finally {
+    data.close();
+  }
+}
+
+function pumpAudio(): void {
+  const decoder = audioDecoder;
+  if (!decoder || decoder.state !== "configured" || audioDone) {
     return;
   }
-  // A few frames ahead of the clock. Decoding the whole file here would
-  // stall the picture.
-  const horizon = mediaTime() + 0.5;
-  while (decoder.decodeQueueSize < 8 && nextChunk < chunks.length) {
-    const chunk = chunks[nextChunk];
-    if (!chunk || seconds(chunk.timestamp) > horizon) {
+  const now = mediaTime();
+  const horizon = now + LOOKAHEAD;
+  while (
+    decoder.decodeQueueSize < AUDIO_BURST && nextAudio < audioPackets.length
+  ) {
+    const packet = audioPackets[nextAudio];
+    if (!packet) {
+      break;
+    }
+    const start = seconds(packet.timestamp);
+    const duration = packet.duration;
+    if (duration != null && start + seconds(duration) <= now) {
+      nextAudio += 1;
+      continue;
+    }
+    if (start > horizon) {
       break;
     }
     try {
-      decoder.decode(chunk);
+      decoder.decode(packet);
     } catch (error) {
       note = message(error);
-      flushed = true;
+      audioDone = true;
       return;
     }
-    nextChunk += 1;
+    nextAudio += 1;
   }
-  if (nextChunk < chunks.length) {
+  if (nextAudio < audioPackets.length) {
     return;
   }
-  flushed = true;
-  // flush() needs the next chunk to be a keyframe, so this is the only call.
+  audioDone = true;
   void decoder.flush().catch((error: unknown) => {
-    if (closed) {
+    if (!closed) {
+      note = message(error);
+    }
+  });
+}
+
+function pumpVideo(): void {
+  const decoder = videoDecoder;
+  if (!decoder || decoder.state !== "configured" || videoDone) {
+    return;
+  }
+  const horizon = mediaTime() + LOOKAHEAD;
+  while (
+    decoder.decodeQueueSize < VIDEO_BURST && nextVideo < videoPackets.length
+  ) {
+    const packet = videoPackets[nextVideo];
+    if (!packet || seconds(packet.timestamp) > horizon) {
+      break;
+    }
+    try {
+      decoder.decode(packet);
+    } catch (error) {
+      note = message(error);
+      videoDone = true;
       return;
     }
-    note = message(error);
+    nextVideo += 1;
+  }
+  if (nextVideo < videoPackets.length) {
+    return;
+  }
+  videoDone = true;
+  // flush() needs the next chunk to be a keyframe, so this is the only call.
+  void decoder.flush().catch((error: unknown) => {
+    if (!closed) {
+      note = message(error);
+    }
   });
 }
 
@@ -233,18 +288,6 @@ function take(): void {
   }
   shown?.close();
   shown = chosen;
-  play();
-}
-
-function play(): void {
-  if (started || !clock || !buffer) {
-    return;
-  }
-  started = true;
-  origin = clock.currentTime;
-  const source = new AudioBufferSourceNode(clock, { buffer });
-  source.connect(clock.destination);
-  source.start();
 }
 
 function paint(): void {
@@ -290,8 +333,11 @@ function shutdown(): void {
   if (clock && clock.state !== "closed") {
     void clock.close().catch(() => {});
   }
-  if (decoder && decoder.state !== "closed") {
-    decoder.close();
+  if (videoDecoder && videoDecoder.state !== "closed") {
+    videoDecoder.close();
+  }
+  if (audioDecoder && audioDecoder.state !== "closed") {
+    audioDecoder.close();
   }
   shown?.close();
   shown = null;
