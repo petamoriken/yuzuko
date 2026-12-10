@@ -4,6 +4,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use yuzuko_core::op::{Js, OpError, OpException};
@@ -206,7 +207,8 @@ pub enum Kind {
     /// True after the first non-null assignment, including the constructor.
     /// `null` does not clear it. A later non-null value is `InvalidStateError`.
     buffer_assigned: bool,
-    acquired: Option<Vec<Vec<f32>>>,
+    /// Shared across render quanta. Cloning the node must not copy the samples.
+    acquired: Option<Arc<Vec<Vec<f32>>>>,
     rate: u64,
     detune: u64,
     play: Play,
@@ -2157,7 +2159,7 @@ pub fn source_start(
         }
         arm_play(play, start_frame, duration, rate);
         if buffer_id.is_none() {
-          *slot = Some(Vec::new());
+          *slot = Some(Arc::new(Vec::new()));
           node.pending_ended = true;
           node.ended = false;
           return Ok(true);
@@ -2166,7 +2168,7 @@ pub fn source_start(
           play.position = offset * buffer_rate;
         }
         if let Some(acquired) = acquired {
-          *slot = Some(acquired);
+          *slot = Some(Arc::new(acquired));
         }
       }
       Kind::Constant { play, .. } | Kind::Oscillator { play, .. } => {
@@ -2309,10 +2311,10 @@ pub fn set_source_buffer(
   // Playback acquires at `start()`. The first non-null assignment after
   // that, which is how a grain can be armed, replaces those samples.
   let acquired = if started {
-    Some(match buffer {
+    Some(Arc::new(match buffer {
       Some(buffer) => acquire_contents(scope, buffer).unwrap_or_default(),
       None => Vec::new(),
-    })
+    }))
   } else {
     None
   };
@@ -2321,6 +2323,12 @@ pub fn set_source_buffer(
     let Some(node) = nodes.get_mut(&id) else {
       return Err(Fault::type_("Invalid AudioNode"));
     };
+    // `start()` on a null buffer marks the source ended. The buffer assigned
+    // after that is the one that plays, so the ended mark must not stick.
+    if buffer.is_some() && started {
+      node.pending_ended = false;
+      node.ended = false;
+    }
     if let Kind::Buffer {
       buffer: slot,
       buffer_assigned,
@@ -3041,7 +3049,13 @@ fn render_destination(
       .borrow()
       .iter()
       .filter_map(|(id, node)| {
-        if node.context == context_id && !cache.contains_key(id) {
+        // A source that already ended stays in the graph until script drops
+        // it. Pulling it again samples its params and walks every connection.
+        if node.context == context_id
+          && !node.ended
+          && !node.pending_ended
+          && !cache.contains_key(id)
+        {
           Some(*id)
         } else {
           None
@@ -3164,39 +3178,68 @@ fn pull_output(
       loop_end,
       ..
     } => {
-      let context_rate =
-        context_of(id).and_then(context_rate).unwrap_or(48000.0);
-      let rate = param_block(scope, rate, origin, quantum, cache, stack, ended);
-      let detune =
-        param_block(scope, detune, origin, quantum, cache, stack, ended);
-      let pcm = match &acquired {
-        Some(channels) if channels.is_empty() => None,
-        Some(channels) => {
-          let buffer_rate = buffer
-            .and_then(|buffer| buffer_view(buffer).map(|view| view.rate))
-            .unwrap_or(0.0);
-          Some((buffer_rate, channels.clone()))
+      // `playbackRate` and `detune` are sampled per frame, and finding the
+      // nodes connected to those params walks the whole graph. A source that
+      // is waiting or has already ended still sits in the graph. Paying that
+      // cost for every slice that ever started makes the graph slower than
+      // the device, so later slices never end.
+      let starts_later = !play.started
+        || origin.saturating_add(quantum as u64) <= play.start_frame;
+      let stop_now = duration_done(&play)
+        || play.stop_frame.is_some_and(|stop| origin >= stop);
+      let finished = NODES.with(|nodes| {
+        nodes
+          .borrow()
+          .get(&id)
+          .is_some_and(|node| node.ended || node.pending_ended)
+      });
+      if finished || starts_later || stop_now {
+        if stop_now && !finished {
+          mark_pending(id);
+          ended.push(id);
         }
-        None => buffer.and_then(|buffer| read_buffer(scope, buffer)),
-      };
-      let (block, play, stop) = render_buffer_source(
-        play,
-        pcm.as_ref(),
-        &rate,
-        &detune,
-        context_rate,
-        looped,
-        loop_start,
-        loop_end,
-        origin,
-        quantum,
-      );
-      write_play(id, play);
-      if stop {
-        mark_pending(id);
-        ended.push(id);
+        one(silent_block(quantum))
+      } else {
+        let context_rate =
+          context_of(id).and_then(context_rate).unwrap_or(48000.0);
+        let rate =
+          param_block(scope, rate, origin, quantum, cache, stack, ended);
+        let detune =
+          param_block(scope, detune, origin, quantum, cache, stack, ended);
+        let owned = match &acquired {
+          None => buffer.and_then(|buffer| read_buffer(scope, buffer)),
+          Some(_) => None,
+        };
+        let pcm = match &acquired {
+          Some(channels) if !channels.is_empty() => {
+            let buffer_rate = buffer
+              .and_then(|buffer| buffer_view(buffer).map(|view| view.rate))
+              .unwrap_or(0.0);
+            Some((buffer_rate, channels.as_slice()))
+          }
+          _ => owned
+            .as_ref()
+            .map(|(rate, channels)| (*rate, channels.as_slice())),
+        };
+        let (block, play, stop) = render_buffer_source(
+          play,
+          pcm,
+          &rate,
+          &detune,
+          context_rate,
+          looped,
+          loop_start,
+          loop_end,
+          origin,
+          quantum,
+        );
+        write_play(id, play);
+        if stop {
+          mark_pending(id);
+          ended.push(id);
+        }
+        one(block)
       }
-      one(block)
     }
     Kind::Worklet {
       instance,
@@ -3651,7 +3694,7 @@ fn wave_sample(wave: &Wave, frequency: f64, rate: f64, frame: u64) -> f32 {
 #[allow(clippy::too_many_arguments)]
 fn render_buffer_source(
   mut play: Play,
-  pcm: Option<&(f64, Vec<Vec<f32>>)>,
+  pcm: Option<(f64, &[Vec<f32>])>,
   rate_curve: &[f64],
   detune_curve: &[f64],
   context_rate: f64,
@@ -3661,6 +3704,17 @@ fn render_buffer_source(
   origin: u64,
   quantum: usize,
 ) -> (Vec<Vec<f32>>, Play, bool) {
+  // A source that is waiting or already finished still sits in the graph.
+  // The sample loop is a pow per frame, so skip a quantum that cannot play.
+  let starts_later =
+    !play.started || origin.saturating_add(quantum as u64) <= play.start_frame;
+  if starts_later {
+    return (vec![vec![0.0; quantum]], play, false);
+  }
+  if duration_done(&play) || play.stop_frame.is_some_and(|stop| origin >= stop)
+  {
+    return (vec![vec![0.0; quantum]], play, true);
+  }
   let Some((buffer_rate, channels)) = pcm else {
     return (vec![vec![0.0; quantum]], play, false);
   };
