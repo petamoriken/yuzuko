@@ -15478,10 +15478,22 @@ declare var AudioDestinationNode: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioScheduledSourceNode)
  */
 interface AudioScheduledSourceNode extends AudioNode {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioScheduledSourceNode/start) */
+  /**
+   * On a realtime context, `when` follows `currentTime`. A `when` later than
+   * `currentTime` stays on that clock, so slices scheduled while the render
+   * head is paused still meet. While rendering lags and `when` is at or
+   * before `currentTime`, the time is measured from the rendered sample
+   * position, so a start at `currentTime` plays on the sample being rendered.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioScheduledSourceNode/start)
+   */
   start(when?: number): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioScheduledSourceNode/stop) */
+  /**
+   * `when` uses the same clock as `start`.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioScheduledSourceNode/stop)
+   */
   stop(when?: number): void;
 
   /**
@@ -15608,7 +15620,12 @@ interface AudioBufferSourceNode extends AudioScheduledSourceNode {
    *
    * `offset` and `duration` are seconds. An omitted `offset` is 0. An omitted
    * `duration` plays through. A negative `when`, `offset`, or `duration` throws
-   * `RangeError`.
+   * `RangeError`. On a realtime context, `when` follows `currentTime`. A
+   * `when` later than `currentTime` stays on that clock, so slices scheduled
+   * while the render head is paused still meet. While rendering lags and
+   * `when` is at or before `currentTime`, the time is measured from the
+   * rendered sample position, so a start at `currentTime` plays on the sample
+   * being rendered.
    *
    * @throws {@link RangeError} When `when`, `offset`, or `duration` is negative.
    *

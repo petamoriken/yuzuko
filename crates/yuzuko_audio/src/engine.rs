@@ -2101,19 +2101,18 @@ pub fn source_start(
   }
   let context_id =
     context_of(id).ok_or_else(|| Fault::type_("Invalid AudioNode"))?;
-  let (rate, frame, realtime, running) = CONTEXTS.with(|contexts| {
+  let (rate, start_frame, realtime, running) = CONTEXTS.with(|contexts| {
     let contexts = contexts.borrow();
     let Some(context) = contexts.get(&context_id) else {
       return Err(Fault::type_("Invalid AudioContext"));
     };
     Ok((
       context.sample_rate,
-      context.frame,
+      scheduled_frame(context, when),
       context.realtime,
       context.state == RunState::Running,
     ))
   })?;
-  let start_frame = frame_at(when, rate).max(frame);
   let (buffer_id, buffer_rate) = NODES.with(|nodes| {
     let nodes = nodes.borrow();
     let Some(node) = nodes.get(&id) else {
@@ -2228,9 +2227,13 @@ pub fn source_stop(id: u64, when: f64) -> Result<(), Fault> {
   }
   let context_id =
     context_of(id).ok_or_else(|| Fault::type_("Invalid AudioNode"))?;
-  let rate = context_rate(context_id)
-    .ok_or_else(|| Fault::type_("Invalid AudioContext"))?;
-  let frame = context_frame(context_id);
+  let stop_frame = CONTEXTS.with(|contexts| {
+    let contexts = contexts.borrow();
+    let context = contexts
+      .get(&context_id)
+      .ok_or_else(|| Fault::type_("Invalid AudioContext"))?;
+    Ok::<u64, Fault>(scheduled_frame(context, when))
+  })?;
   NODES.with(|nodes| {
     let mut nodes = nodes.borrow_mut();
     let Some(node) = nodes.get_mut(&id) else {
@@ -2245,18 +2248,8 @@ pub fn source_stop(id: u64, when: f64) -> Result<(), Fault> {
         "The source has not been started",
       ));
     }
-    play.stop_frame = Some(frame_at(when, rate).max(frame));
+    play.stop_frame = Some(stop_frame);
     Ok(())
-  })
-}
-
-fn context_frame(id: u64) -> u64 {
-  CONTEXTS.with(|contexts| {
-    contexts
-      .borrow()
-      .get(&id)
-      .map(|context| context.frame)
-      .unwrap_or(0)
   })
 }
 
@@ -2281,6 +2274,49 @@ fn play_mut(kind: &mut Kind) -> Option<&mut Play> {
 fn frame_at(time: f64, rate: f64) -> u64 {
   let frame = (time * rate).round();
   if frame <= 0.0 { 0 } else { frame as u64 }
+}
+
+/// A `currentTime` on the sample clock.
+///
+/// Realtime `currentTime` is elapsed wall time. The render head pauses while
+/// the output ring is full, and that clock keeps moving. A `when` later than
+/// `currentTime` stays on that clock, so slices scheduled across the pause
+/// still meet. While the head is behind and `when` is at or before
+/// `currentTime`, the time is measured from the rendered sample, so
+/// `start(currentTime)` plays on the sample being rendered. Offline time is
+/// already that position.
+fn scheduled_frame(context: &ContextRecord, when: f64) -> u64 {
+  let rendered = if context.sample_rate == 0.0 {
+    0.0
+  } else {
+    context.frame as f64 / context.sample_rate
+  };
+  let mapped = map_scheduled_when(
+    context.realtime,
+    when,
+    context.clock.seconds(),
+    rendered,
+  );
+  frame_at(mapped, context.sample_rate).max(context.frame)
+}
+
+/// Maps `when` onto the render clock.
+///
+/// A later time keeps its `currentTime` value, so slices scheduled while the
+/// head is paused keep the gap between them. A time at or before
+/// `currentTime`, while the head is behind that clock, shifts by the same
+/// lag so `start(currentTime)` lands on the sample being rendered.
+fn map_scheduled_when(
+  realtime: bool,
+  when: f64,
+  now: f64,
+  rendered: f64,
+) -> f64 {
+  if realtime && rendered < now && when <= now {
+    when - now + rendered
+  } else {
+    when
+  }
 }
 
 pub fn set_source_buffer(
@@ -7113,5 +7149,24 @@ mod tests {
     set_param_value(8, 0.25).unwrap();
     cancel_scheduled_values(8, 0.0).unwrap();
     near(sample(8, 0.0), 0.25);
+  }
+
+  #[test]
+  fn future_starts_stay_on_the_wall_clock_while_the_head_is_paused() {
+    // The head has rendered 0.10s and then paused. The wall clock is at
+    // 0.18s. Two slices 32ms apart must keep that gap.
+    let first = super::map_scheduled_when(true, 0.256, 0.180, 0.100);
+    let second = super::map_scheduled_when(true, 0.288, 0.213, 0.100);
+    near(first, 0.256);
+    near(second, 0.288);
+    near(second - first, 0.032);
+
+    // `start(currentTime)` while the head is behind plays on that head.
+    near(super::map_scheduled_when(true, 0.200, 0.200, 0.050), 0.050);
+    // The same call while the head is ahead keeps the wall time. The
+    // caller clamps it onto the sample being rendered.
+    near(super::map_scheduled_when(true, 0.200, 0.200, 0.300), 0.200);
+    // Offline time is already the render clock.
+    near(super::map_scheduled_when(false, 0.256, 0.180, 0.100), 0.256);
   }
 }

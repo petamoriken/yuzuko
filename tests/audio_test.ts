@@ -1810,3 +1810,48 @@ Yuzuko.test(
     }
   },
 );
+
+Yuzuko.test(
+  "a source started at currentTime ends while rendering lags",
+  async () => {
+    const context = new AudioContext();
+    try {
+      const length = 8192;
+      const buffer = new AudioBuffer({
+        length,
+        numberOfChannels: 1,
+        sampleRate: context.sampleRate,
+      });
+      buffer.copyToChannel(new Float32Array(length), 0);
+      for (let index = 0; index < 160; index += 1) {
+        const source = new AudioBufferSourceNode(context, { buffer });
+        source.connect(context.destination);
+        source.start(0);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      const when = context.currentTime;
+      const blip = new AudioBuffer({
+        length: context.renderQuantumSize,
+        numberOfChannels: 1,
+        sampleRate: context.sampleRate,
+      });
+      blip.copyToChannel(
+        new Float32Array(context.renderQuantumSize).fill(0.25),
+        0,
+      );
+      const played = new AudioBufferSourceNode(context, { buffer: blip });
+      played.connect(context.destination);
+      const ended = new Promise<number>((resolve) => {
+        played.onended = () => resolve(context.currentTime);
+        const timer = setTimeout(() => resolve(-1), 1000);
+        played.addEventListener("ended", () => clearTimeout(timer));
+      });
+      played.start(when);
+      const at = await ended;
+      assert(at >= when, `ended ${at}`);
+      assert(at - when < 0.5, `lag ${at - when}`);
+    } finally {
+      await context.close();
+    }
+  },
+);
