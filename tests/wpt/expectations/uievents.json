@@ -1,4 +1,6 @@
 {
   "uievents/constructors/event-getmodifierstate.html": true,
-  "uievents/constructors/inputevent-constructor.html": true
+  "uievents/constructors/inputevent-constructor.html": {
+    "ignore": "The file needs a document."
+  }
 }

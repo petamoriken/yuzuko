@@ -98,6 +98,18 @@
   "css/css-font-loading/fontfaceset-loading-worker-crash.html": {
     "ignore": "The file is not a testharness document."
   },
+  "css/css-font-loading/fontfaceset-loadingdone-css-connected.html": {
+    "ignore": "The file needs a document."
+  },
+  "css/css-font-loading/fontfaceset-loadingdone-event.html": {
+    "ignore": "The file needs a document."
+  },
+  "css/css-font-loading/fontfaceset-loadingerror-css-connected.html": {
+    "ignore": "The file needs a document."
+  },
+  "css/css-font-loading/fontfaceset-loadingerror-event.html": {
+    "ignore": "The file needs a document."
+  },
   "css/css-font-loading/fontfaceset-no-root-element.html": {
     "ignore": "The file is not a testharness document."
   },

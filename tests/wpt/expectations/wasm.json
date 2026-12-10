@@ -170,6 +170,7 @@
     ]
   },
   "wasm/jsapi/tag/constructor.tentative.any.js": true,
+  "wasm/jsapi/tag/identity.tentative.any.js": true,
   "wasm/jsapi/tag/toString.tentative.any.js": true,
   "wasm/jsapi/tag/type.tentative.any.js": {
     "expectedFailures": [
@@ -184,6 +185,11 @@
   "wasm/webapi/empty-body.any.js": true,
   "wasm/webapi/esm-integration/execute-start.tentative.html": false,
   "wasm/webapi/esm-integration/exported-names.tentative.html": false,
+  "wasm/webapi/esm-integration/importscripts-wasm-mime.tentative.any.js": {
+    "expectedFailures": [
+      "importScripts() rejects application/wasm"
+    ]
+  },
   "wasm/webapi/esm-integration/invalid-bytecode.tentative.html": false,
   "wasm/webapi/esm-integration/js-wasm-cycle-errors.tentative.html": false,
   "wasm/webapi/esm-integration/js-wasm-cycle.tentative.html": false,
@@ -224,6 +230,7 @@
   },
   "wasm/webapi/idlharness.any.js": true,
   "wasm/webapi/instantiateStreaming-bad-imports.any.js": true,
+  "wasm/webapi/instantiateStreaming-omitted-imports.any.js": true,
   "wasm/webapi/instantiateStreaming.any.js": true,
   "wasm/webapi/invalid-args.any.js": true,
   "wasm/webapi/invalid-code.any.js": true,

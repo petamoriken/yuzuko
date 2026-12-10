@@ -298,8 +298,19 @@
       "Create a dedicated worker in a data url frame"
     ]
   },
+  "workers/dedicated-worker-in-shared-worker-tree-teardown.https.window.js": {
+    "ignore": "The runner has no shared worker or service worker."
+  },
+  "workers/dedicated-worker-in-shared-worker.window.js": {
+    "ignore": "The runner has no shared worker or service worker."
+  },
   "workers/dedicated-worker-parse-error-failure.html": true,
   "workers/dedicated-worker-runtime-error-is-not-parse-error.html": true,
+  "workers/detach-iframe-during-postmessage-serialization.window.js": {
+    "expectedFailures": [
+      "A getter can detach the worker's iframe during postMessage()"
+    ]
+  },
   "workers/examples/fetch_tests_from_worker.html": false,
   "workers/examples/general.any.js": {
     "expectedFailures": [
@@ -361,6 +372,7 @@
   "workers/interfaces/DedicatedWorkerGlobalScope/postMessage/imagedata-cloned-canvas-in-array.html": {
     "ignore": "The file needs a document."
   },
+  "workers/interfaces/DedicatedWorkerGlobalScope/postMessage/message-event-in-worker.html": true,
   "workers/interfaces/DedicatedWorkerGlobalScope/postMessage/message-event.html": true,
   "workers/interfaces/DedicatedWorkerGlobalScope/postMessage/return-value.worker.js": true,
   "workers/interfaces/DedicatedWorkerGlobalScope/postMessage/second-argument-dictionary.html": true,

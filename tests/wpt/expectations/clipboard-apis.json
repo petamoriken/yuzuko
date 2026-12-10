@@ -1,8 +1,8 @@
 {
-  "clipboard-apis/async-clipboard-cached-getType-permission-revocation.tentative.https.html": false,
-  "clipboard-apis/async-clipboard-cached-getType-reject.tentative.https.html": false,
+  "clipboard-apis/async-clipboard-cached-getType-permission-revocation.https.html": false,
+  "clipboard-apis/async-clipboard-cached-getType-reject.https.html": false,
   "clipboard-apis/async-clipboard-read-unsanitized-null.https.html": false,
-  "clipboard-apis/async-clipboard-stale-getType-reject.tentative.https.html": false,
+  "clipboard-apis/async-clipboard-stale-getType-reject.https.html": false,
   "clipboard-apis/async-custom-formats-write-fail.tentative.https.html": false,
   "clipboard-apis/async-custom-formats-write-read-web-prefix.tentative.https.html": false,
   "clipboard-apis/async-custom-formats-write-read-without-web-prefix.tentative.https.html": false,

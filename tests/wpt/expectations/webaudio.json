@@ -78,6 +78,9 @@
   "webaudio/the-audio-api/the-audiobuffersourcenode-interface/audiobuffersource-ended.html": true,
   "webaudio/the-audio-api/the-audiobuffersourcenode-interface/audiobuffersource-grain.html": true,
   "webaudio/the-audio-api/the-audiobuffersourcenode-interface/audiobuffersource-loop-continuous.html": true,
+  "webaudio/the-audio-api/the-audiobuffersourcenode-interface/audiobuffersource-loop-out-of-bounds-crash.html": {
+    "ignore": "The file is not a testharness document."
+  },
   "webaudio/the-audio-api/the-audiobuffersourcenode-interface/audiobuffersource-loop-short-duration.html": true,
   "webaudio/the-audio-api/the-audiobuffersourcenode-interface/audiobuffersource-multi-channels.html": true,
   "webaudio/the-audio-api/the-audiobuffersourcenode-interface/audiobuffersource-null.html": true,
@@ -145,6 +148,9 @@
       "X output1[44] is not equal to 0. Got 1."
     ]
   },
+  "webaudio/the-audio-api/the-audiocontext-interface/audiocontext-closed-on-unload.html": {
+    "ignore": "The file needs a document."
+  },
   "webaudio/the-audio-api/the-audiocontext-interface/audiocontext-detached-execution-context.html": {
     "ignore": "The file needs a document."
   },
@@ -182,6 +188,9 @@
   "webaudio/the-audio-api/the-audiocontext-interface/constructor-allowed-to-start.html": false,
   "webaudio/the-audio-api/the-audiocontext-interface/context-time-monotonic-on-setsinkid.https.html": {
     "ignore": "The runner has no setSinkId."
+  },
+  "webaudio/the-audio-api/the-audiocontext-interface/crashtests/currentTime-after-close.html": {
+    "ignore": "The file is not a testharness document."
   },
   "webaudio/the-audio-api/the-audiocontext-interface/crashtests/currentTime-after-discard.html": {
     "ignore": "The file is not a testharness document."
@@ -652,6 +661,9 @@
   "webaudio/the-audio-api/the-offlineaudiocontext-interface/current-time-block-size.html": true,
   "webaudio/the-audio-api/the-offlineaudiocontext-interface/decodeAudioData-oversized-resample.html": true,
   "webaudio/the-audio-api/the-offlineaudiocontext-interface/offlineaudiocontext-close.html": false,
+  "webaudio/the-audio-api/the-offlineaudiocontext-interface/offlineaudiocontext-closed-on-unload.html": {
+    "ignore": "The file needs a document."
+  },
   "webaudio/the-audio-api/the-offlineaudiocontext-interface/offlineaudiocontext-detached-execution-context.html": {
     "ignore": "The file needs a document."
   },
@@ -673,6 +685,7 @@
   },
   "webaudio/the-audio-api/the-oscillatornode-interface/detune-overflow.html": true,
   "webaudio/the-audio-api/the-oscillatornode-interface/osc-basic-waveform.html": true,
+  "webaudio/the-audio-api/the-oscillatornode-interface/oscillator-onended-not-connected.html": true,
   "webaudio/the-audio-api/the-oscillatornode-interface/sub-sample-start.html": true,
   "webaudio/the-audio-api/the-pannernode-interface/automation-changes.html": true,
   "webaudio/the-audio-api/the-pannernode-interface/ctor-panner.html": true,

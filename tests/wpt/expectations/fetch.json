@@ -1650,6 +1650,13 @@
     ]
   },
   "fetch/content-length/too-long.window.js": true,
+  "fetch/content-type/formdata.any.js": {
+    "expectedFailures": [
+      "formData() with Content-Type: multipart/form-data;boundary= ;boundary=b",
+      "formData() with Content-Type: multipart/form-data;boundary=\"a\\\"b\"",
+      "formData() with Content-Type: multipart/form-data;boundary=;boundary=b"
+    ]
+  },
   "fetch/content-type/multipart-malformed.any.js": true,
   "fetch/content-type/multipart.window.js": true,
   "fetch/content-type/response.window.js": {

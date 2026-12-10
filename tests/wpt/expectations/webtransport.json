@@ -382,5 +382,12 @@
     "expectedFailures": [
       "STOP_SENDING from the server leaves the receive half of a bidirectional stream readable"
     ]
+  },
+  "webtransport/webtransport-error.https.any.js": {
+    "expectedFailures": [
+      "WebTransportError is serializable",
+      "WebTransportError serialization distinguishes streamErrorCode 0 from null",
+      "WebTransportError serialization preserves a null streamErrorCode"
+    ]
   }
 }

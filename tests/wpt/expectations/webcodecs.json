@@ -6,7 +6,11 @@
   "webcodecs/audio-data.any.js": true,
   "webcodecs/audio-data.crossOriginIsolated.https.any.js": true,
   "webcodecs/audio-decoder.crossOriginIsolated.https.any.js": true,
-  "webcodecs/audio-decoder.https.any.js": true,
+  "webcodecs/audio-decoder.https.any.js": {
+    "expectedFailures": [
+      "reset() aborts in-flight failing configure() and allows reconfiguration"
+    ]
+  },
   "webcodecs/audio-encoder-aac-description.html": {
     "ignore": "AudioEncoder and VideoEncoder are absent."
   },
@@ -225,6 +229,9 @@
     }
   },
   "webcodecs/videoDecoder-codec-specific.https.any.js": {
+    "expectedFailures": [
+      "Test configure() outputs the frames of the chunks decoded before it"
+    ],
     "ignore": {
       "reason": "This hardware decoder rejects the codec-specific H.264 samples.",
       "os": [
@@ -371,6 +378,7 @@
   "webcodecs/videoFrame-serialization.https.html": {
     "ignore": "The file needs a document."
   },
+  "webcodecs/videoFrame-svg-view-fragment.html": false,
   "webcodecs/videoFrame-texImage.any.js": {
     "ignore": "WebGL is not available."
   },

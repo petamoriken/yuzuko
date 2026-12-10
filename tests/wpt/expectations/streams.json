@@ -1,4 +1,7 @@
 {
+  "streams/callback-incumbent.html": {
+    "ignore": "The file needs a document."
+  },
   "streams/idlharness.any.js": true,
   "streams/piping/abort.any.js": true,
   "streams/piping/close-propagation-backward.any.js": true,
@@ -31,6 +34,9 @@
   "streams/queuing-strategies.any.js": true,
   "streams/readable-byte-streams/bad-buffers-and-views.any.js": true,
   "streams/readable-byte-streams/construct-byob-request.any.js": true,
+  "streams/readable-byte-streams/crashtests/cross-realm-read.html": {
+    "ignore": "The file is not a testharness document."
+  },
   "streams/readable-byte-streams/crashtests/from-cross-realm-error.html": {
     "ignore": "The file is not a testharness document."
   },
