@@ -3,6 +3,8 @@ name: Dependabot Auto-merge
 # Marks a Dependabot pull request for GitHub auto-merge when it opens.
 # The main ruleset requires the CI jobs, so the pull request merges
 # after those checks pass. Squash is the action default.
+# The merge is performed by github-actions[bot]. GitHub does not start
+# workflows for that event. Branch deletion listens for CI instead.
 
 on:
   pull_request:

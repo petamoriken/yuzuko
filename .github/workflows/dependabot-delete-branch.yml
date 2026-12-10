@@ -1,16 +1,20 @@
 name: Delete Dependabot branch
 
-# Runs from the default branch after "Dependabot merged" completes.
-# The pull request cannot change this file. Auto-merge leaves the head
-# branch in place, so delete it only when the ref still points at the
-# merged Dependabot commit.
+# GitHub auto-merge runs as github-actions[bot]. An event from that
+# token does not start a workflow, so a closed pull request never
+# reaches this job. The file on the default branch runs after CI
+# succeeds on a Dependabot pull request, and every hour. It deletes a
+# head only when that ref still points at the merged commit.
 
 on:
   workflow_run:
     workflows:
-      - Dependabot merged
+      - CI
     types:
       - completed
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -21,46 +25,104 @@ jobs:
     name: Delete branch
     runs-on: ubuntu-latest
     if: >-
-      github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.event == 'pull_request' &&
-      github.event.workflow_run.head_repository.full_name == github.repository &&
-      startsWith(github.event.workflow_run.head_branch, 'dependabot/')
+      github.event_name != 'workflow_run' ||
+      (
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'pull_request' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        startsWith(github.event.workflow_run.head_branch, 'dependabot/')
+      )
     steps:
-      - name: Delete the merged head branch
+      - name: Delete merged Dependabot branches
         env:
           GH_TOKEN: ${{ github.token }}
-          BRANCH: ${{ github.event.workflow_run.head_branch }}
-          SHA: ${{ github.event.workflow_run.head_sha }}
+          EVENT_NAME: ${{ github.event_name }}
+          CI_EVENT: ${{ github.event.workflow_run.event }}
+          CI_BRANCH: ${{ github.event.workflow_run.head_branch }}
         run: |
           set -euo pipefail
-          if [[ ! "$BRANCH" =~ ^dependabot/[A-Za-z0-9._/-]+$ || "$BRANCH" == *..* ]]; then
-            echo "refusing to delete: ${BRANCH}" >&2
-            exit 1
-          fi
-          if [[ ! "$SHA" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "refusing sha: ${SHA}" >&2
-            exit 1
-          fi
-          count=$(gh api \
-            -H "Accept: application/vnd.github+json" \
-            "repos/${GITHUB_REPOSITORY}/pulls?state=closed&head=${GITHUB_REPOSITORY_OWNER}:${BRANCH}&per_page=20" \
-            --jq "[.[] | select(.merged_at != null and .user.login == \"dependabot[bot]\" and .head.sha == \"${SHA}\" and .head.repo.full_name == \"${GITHUB_REPOSITORY}\")] | length")
-          if [[ "$count" -lt 1 ]]; then
-            echo "no merged Dependabot pull request for ${BRANCH} at ${SHA}" >&2
-            exit 1
-          fi
-          err=$(mktemp)
-          if ! live=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${BRANCH}" --jq .object.sha 2>"$err"); then
-            if grep -q "Not Found" "$err"; then
-              echo "already deleted: ${BRANCH}"
-              exit 0
+
+          ref_ok() {
+            [[ "$1" =~ ^dependabot/[A-Za-z0-9._/-]+$ && "$1" != *..* ]]
+          }
+
+          read_sha() {
+            local branch="$1" err live
+            err=$(mktemp)
+            if ! live=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${branch}" --jq .object.sha 2>"$err"); then
+              if grep -q "Not Found" "$err"; then
+                rm -f "$err"
+                printf 'MISSING\n'
+                return 0
+              fi
+              cat "$err" >&2
+              rm -f "$err"
+              return 1
             fi
-            cat "$err" >&2
-            exit 1
+            rm -f "$err"
+            if [[ ! "$live" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "refusing sha: ${live}" >&2
+              return 1
+            fi
+            printf '%s\n' "$live"
+          }
+
+          if [[ "${EVENT_NAME}" == "workflow_run" && "${CI_EVENT}" == "pull_request" ]] && ref_ok "${CI_BRANCH}"; then
+            echo "waiting for ${CI_BRANCH}"
+            for _ in $(seq 1 12); do
+              open=$(gh api "repos/${GITHUB_REPOSITORY}/pulls?state=open&head=${GITHUB_REPOSITORY_OWNER}:${CI_BRANCH}&per_page=5" --jq 'length')
+              if [[ "$open" == "0" ]]; then
+                break
+              fi
+              echo "still open: ${CI_BRANCH}"
+              sleep 10
+            done
           fi
-          if [[ "$live" != "$SHA" ]]; then
-            echo "left in place: ${BRANCH} moved to ${live}"
+
+          refs=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/git/matching-refs/heads/dependabot/" --jq '.[].ref')
+          if [[ -z "${refs}" ]]; then
+            echo "no dependabot branches"
             exit 0
           fi
-          gh api --method DELETE "repos/${GITHUB_REPOSITORY}/git/refs/heads/${BRANCH}"
-          echo "deleted ${BRANCH}"
+
+          while IFS= read -r ref; do
+            [[ -z "$ref" ]] && continue
+            branch="${ref#refs/heads/}"
+            if ! ref_ok "$branch"; then
+              echo "refusing to delete: ${branch}" >&2
+              exit 1
+            fi
+            prs=$(gh api "repos/${GITHUB_REPOSITORY}/pulls?state=all&head=${GITHUB_REPOSITORY_OWNER}:${branch}&per_page=20")
+            open=$(printf '%s' "$prs" | jq '[.[] | select(.state == "open")] | length')
+            if [[ "$open" != "0" ]]; then
+              echo "left open: ${branch}"
+              continue
+            fi
+            sha=$(read_sha "$branch") || exit 1
+            if [[ "$sha" == "MISSING" ]]; then
+              echo "already deleted: ${branch}"
+              continue
+            fi
+            count=$(printf '%s' "$prs" | jq --arg sha "$sha" --arg repo "$GITHUB_REPOSITORY" '
+              [.[] | select(
+                .merged_at != null and
+                .user.login == "dependabot[bot]" and
+                .head.sha == $sha and
+                .head.repo.full_name == $repo
+              )] | length')
+            if [[ "$count" -lt 1 ]]; then
+              echo "left in place: ${branch} has no merged Dependabot pull request at ${sha}"
+              continue
+            fi
+            again=$(read_sha "$branch") || exit 1
+            if [[ "$again" == "MISSING" ]]; then
+              echo "already deleted: ${branch}"
+              continue
+            fi
+            if [[ "$again" != "$sha" ]]; then
+              echo "left in place: ${branch} moved to ${again}"
+              continue
+            fi
+            gh api --method DELETE "repos/${GITHUB_REPOSITORY}/git/refs/heads/${branch}"
+            echo "deleted ${branch}"
+          done <<< "$refs"
