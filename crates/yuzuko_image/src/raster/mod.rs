@@ -354,6 +354,17 @@ pub fn crop_resize(
   if !within_limits(width, height) {
     return Err(PixelError::TooLarge);
   }
+  // Same-size nearest and triangle both reproduce the source pixel. Walking
+  // every channel through f64 holds the thread that presents the window.
+  if origin_x == 0
+    && origin_y == 0
+    && crop_w == raster.width
+    && crop_h == raster.height
+    && width == raster.width
+    && height == raster.height
+  {
+    return Ok(raster.clone());
+  }
   let mut output =
     Raster::new(width, height, raster.color_space, raster.format)?;
   output.premultiplied = raster.premultiplied;
@@ -627,6 +638,26 @@ mod tests {
     assert_eq!((turned.width, turned.height), (1, 2));
     assert_eq!(turned.pixel_u8(0, 0), [255, 0, 0, 255]);
     assert_eq!(turned.pixel_u8(0, 1), [0, 255, 0, 255]);
+  }
+
+  #[test]
+  fn same_size_crop_resize_keeps_the_source_bytes() {
+    let pixels = [1u8, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255, 10, 11, 12, 128];
+    let mut raster =
+      Raster::from_rgba8(2, 2, ColorSpace::Srgb, &pixels).unwrap();
+    raster.premultiplied = true;
+    for quality in [ResizeQuality::Nearest, ResizeQuality::Triangle] {
+      let copied = crop_resize(&raster, None, None, None, quality).unwrap();
+      assert_eq!(copied.bytes, pixels);
+      assert!(copied.premultiplied);
+      assert_eq!((copied.width, copied.height), (2, 2));
+      assert_eq!(copied.format, SampleFormat::Unorm8);
+    }
+    let scaled =
+      crop_resize(&raster, None, Some(1), Some(1), ResizeQuality::Nearest)
+        .unwrap();
+    assert_eq!((scaled.width, scaled.height), (1, 1));
+    assert_ne!(scaled.bytes, raster.bytes);
   }
 
   #[test]
