@@ -2961,6 +2961,15 @@ fn pump_quantum(
     return false;
   }
   match pace {
+    Pace::Starved => {
+      if started.elapsed() < Duration::from_millis(8) {
+        return true;
+      }
+      // The device is about to play silence. Run the next slice before a
+      // decoder job. A due frame still runs first, in the event loop.
+      yuzuko_core::enqueue_preferred(move |scope| pump(scope, id, generation));
+      false
+    }
     Pace::Immediate => {
       if started.elapsed() < Duration::from_millis(8) {
         return true;

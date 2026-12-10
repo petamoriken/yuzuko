@@ -40,9 +40,18 @@ pub struct TaskQueue {
   /// host waker above does not interrupt. The REPL editor installs this.
   io_waker: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
   /// Results from background work, drained on the main thread.
-  jobs: Mutex<VecDeque<(u64, Box<dyn Any + Send>)>>,
+  ///
+  /// `urgent` runs before `ready`. A starved audio refill uses it so a
+  /// decoder continuation cannot empty the output ring. A due animation
+  /// frame still runs first: the event loop checks that before either queue.
+  jobs: Mutex<PendingJobs>,
   /// Background jobs that have not finished yet.
   job_count: AtomicUsize,
+}
+
+struct PendingJobs {
+  urgent: VecDeque<(u64, Box<dyn Any + Send>)>,
+  ready: VecDeque<(u64, Box<dyn Any + Send>)>,
 }
 
 impl TaskQueue {
@@ -57,7 +66,10 @@ impl TaskQueue {
       waits: AtomicUsize::new(0),
       waker: Mutex::new(None),
       io_waker: Mutex::new(None),
-      jobs: Mutex::new(VecDeque::new()),
+      jobs: Mutex::new(PendingJobs {
+        urgent: VecDeque::new(),
+        ready: VecDeque::new(),
+      }),
       job_count: AtomicUsize::new(0),
     })
   }
@@ -71,9 +83,27 @@ impl TaskQueue {
   /// The ready-queue lock is held across the notify so a waiter cannot miss
   /// the wake between its emptiness check and `wait`.
   pub fn job_finished(&self, id: u64, value: Box<dyn Any + Send>) {
+    self.finish_job(id, value, false);
+  }
+
+  /// Like [`Self::job_finished`], and the callback runs before a normal job.
+  pub(crate) fn job_finished_urgent(
+    &self,
+    id: u64,
+    value: Box<dyn Any + Send>,
+  ) {
+    self.finish_job(id, value, true);
+  }
+
+  fn finish_job(&self, id: u64, value: Box<dyn Any + Send>, urgent: bool) {
     {
       let _ready = self.ready.lock().expect("task queue");
-      self.jobs.lock().expect("job queue").push_back((id, value));
+      let mut jobs = self.jobs.lock().expect("job queue");
+      if urgent {
+        jobs.urgent.push_back((id, value));
+      } else {
+        jobs.ready.push_back((id, value));
+      }
       self.job_count.fetch_sub(1, Ordering::SeqCst);
       self.cvar.notify_one();
     }
@@ -81,12 +111,15 @@ impl TaskQueue {
   }
 
   pub fn pop_job(&self) -> Option<(u64, Box<dyn Any + Send>)> {
-    self.jobs.lock().expect("job queue").pop_front()
+    let mut jobs = self.jobs.lock().expect("job queue");
+    jobs.urgent.pop_front().or_else(|| jobs.ready.pop_front())
   }
 
   pub fn jobs_pending(&self) -> bool {
+    let jobs = self.jobs.lock().expect("job queue");
     self.job_count.load(Ordering::SeqCst) > 0
-      || !self.jobs.lock().expect("job queue").is_empty()
+      || !jobs.urgent.is_empty()
+      || !jobs.ready.is_empty()
   }
 
   pub fn set_waker(&self, waker: Option<Arc<dyn Fn() + Send + Sync>>) {
@@ -121,7 +154,8 @@ impl TaskQueue {
   /// An in-flight listen does not count: playback stays quiet until the
   /// device asks for more audio.
   pub(crate) fn job_ready(&self) -> bool {
-    !self.jobs.lock().expect("job queue").is_empty()
+    let jobs = self.jobs.lock().expect("job queue");
+    !jobs.urgent.is_empty() || !jobs.ready.is_empty()
   }
 
   pub fn push(&self, task: v8::Task) {

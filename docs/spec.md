@@ -413,6 +413,8 @@ For each window:
 4. When that frame ran, or the canvas changed as described above, update that surface. For WebGPU, follow "update the rendering of a WebGPU canvas": expire the current texture and present. For Canvas 2D, rasterize the recorded commands and present. For `bitmaprenderer`, present the transferred bitmap.
 5. If another animation frame is queued, request a redraw of that window.
 
+A timer that is already due runs before that frame. A task queued on this realm does not. An `AudioContext` that is playing refills its output on that kind of task, a few milliseconds at a time. The next refill waits while a frame is already due, so the refill cannot skip the window. When less than 20 ms of output is buffered, that refill runs before other tasks queued on the realm. A due timer and a due animation frame still run first.
+
 When only timers or idle callbacks remain, the event loop sleeps until the next timer or idle deadline.
 
 `getCurrentTexture()` returns the same `GPUTexture` until that surface's rendering update for the frame. The next call after the update returns a new texture.

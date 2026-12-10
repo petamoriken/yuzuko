@@ -1761,3 +1761,52 @@ Yuzuko.test("AudioWorklet addModule evaluates a module", async () => {
     await context.close();
   }
 });
+
+Yuzuko.test(
+  "animation frames run while buffer sources play",
+  async () => {
+    const window = new Yuzuko.Window({ width: 32, height: 32 });
+    const context = new AudioContext();
+    try {
+      // This many sources make one quantum slower than the device plays.
+      // A refill must not skip a frame that is already due.
+      const length = 2048;
+      const buffer = new AudioBuffer({
+        length,
+        numberOfChannels: 1,
+        sampleRate: context.sampleRate,
+      });
+      buffer.copyToChannel(new Float32Array(length), 0);
+      for (let index = 0; index < 160; index += 1) {
+        const source = new AudioBufferSourceNode(context, { buffer });
+        source.connect(context.destination);
+        source.start(0);
+      }
+      const frames = await new Promise<number>((resolve) => {
+        let count = 0;
+        let settled = false;
+        const finish = () => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          resolve(count);
+        };
+        const timer = setTimeout(finish, 5000);
+        window.requestAnimationFrame(function frame() {
+          count += 1;
+          if (count >= 3) {
+            clearTimeout(timer);
+            finish();
+            return;
+          }
+          window.requestAnimationFrame(frame);
+        });
+      });
+      assert(frames >= 3, `frames ${frames}`);
+    } finally {
+      window.close();
+      await context.close();
+    }
+  },
+);

@@ -18,6 +18,10 @@ const LOW_SECONDS: f64 = 0.02;
 const OUTPUT_LATENCY: f64 = HIGH_SECONDS;
 
 pub(crate) enum Pace {
+  /// The ring has less than the low watermark. The device will underrun
+  /// unless the next refill runs ahead of other jobs.
+  Starved,
+  /// The ring is at or above the low watermark and below the high one.
   Immediate,
   Wait,
   Timer,
@@ -209,7 +213,9 @@ pub(crate) fn submit(
     if device.failed.load(Ordering::SeqCst) {
       return Pace::Timer;
     }
-    if filled < device.high {
+    if filled < device.low {
+      Pace::Starved
+    } else if filled < device.high {
       Pace::Immediate
     } else {
       Pace::Wait

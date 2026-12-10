@@ -174,6 +174,20 @@ impl Drop for Listen {
 /// Queues `finish` as a task. No background thread runs.
 #[inline]
 pub fn enqueue(finish: impl FnOnce(&mut v8::PinScope) + 'static) {
+  queue_job(finish, false);
+}
+
+/// Queues `finish` ahead of jobs queued with [`enqueue`].
+///
+/// A due timer and a due animation frame still run first. The audio refill
+/// uses this while the output ring is below its low watermark, so a decoder
+/// continuation cannot keep the device in silence.
+#[inline]
+pub fn enqueue_preferred(finish: impl FnOnce(&mut v8::PinScope) + 'static) {
+  queue_job(finish, true);
+}
+
+fn queue_job(finish: impl FnOnce(&mut v8::PinScope) + 'static, urgent: bool) {
   let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
   CALLBACKS.with(|callbacks| {
     callbacks.borrow_mut().insert(
@@ -183,8 +197,13 @@ pub fn enqueue(finish: impl FnOnce(&mut v8::PinScope) + 'static) {
       }),
     );
   });
-  host::queue().job_started();
-  host::queue().job_finished(id, Box::new(()));
+  let queue = host::queue();
+  queue.job_started();
+  if urgent {
+    queue.job_finished_urgent(id, Box::new(()));
+  } else {
+    queue.job_finished(id, Box::new(()));
+  }
 }
 
 /// Drops callbacks for a realm that is going away. Late results are ignored.

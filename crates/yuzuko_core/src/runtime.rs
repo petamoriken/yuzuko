@@ -1885,6 +1885,18 @@ pub(crate) fn pump_once(scope: &mut v8::PinScope<'_, '_>) -> bool {
     crate::event_loop::timers::fire(scope, timer);
     return true;
   }
+  // A playing AudioContext refills by queueing another job as soon as the
+  // last one yields. That job is ready immediately, and taking it before a
+  // due frame skips every frame until the buffer fills. A graph slower than
+  // realtime never fills it, so the window stops painting and stops taking
+  // input. Timers already ran above. Re-read the wait: the timer may have
+  // returned on an earlier turn, and this turn is the frame's.
+  if !host::is_dedicated_worker()
+    && loop_interest().next_wait == Some(std::time::Duration::ZERO)
+    && drive_loop(scope)
+  {
+    return true;
+  }
   let queue = host::queue();
   if let Some(task) = queue.pop_ready() {
     task.run();
