@@ -1058,9 +1058,9 @@ fn recolor(
     return pixel;
   }
   let encoded = [
-    f64::from(pixel[0]) / 255.0,
-    f64::from(pixel[1]) / 255.0,
-    f64::from(pixel[2]) / 255.0,
+    f32::from(pixel[0]) / 255.0,
+    f32::from(pixel[1]) / 255.0,
+    f32::from(pixel[2]) / 255.0,
   ];
   let converted = convert_encoded(source, destination, encoded);
   [
@@ -1071,7 +1071,7 @@ fn recolor(
   ]
 }
 
-fn quantize_u8(channel: f64) -> u8 {
+fn quantize_u8(channel: f32) -> u8 {
   (channel * 255.0).round().clamp(0.0, 255.0) as u8
 }
 

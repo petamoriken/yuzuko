@@ -52,17 +52,12 @@ impl CssColor {
       convert_encoded(
         ColorSpace::DisplayP3,
         ColorSpace::Srgb,
-        [f64::from(self.r), f64::from(self.g), f64::from(self.b)],
+        [self.r, self.g, self.b],
       )
     } else {
-      [f64::from(self.r), f64::from(self.g), f64::from(self.b)]
+      [self.r, self.g, self.b]
     };
-    vello_cpu::peniko::Color::new([
-      encoded[0] as f32,
-      encoded[1] as f32,
-      encoded[2] as f32,
-      self.a,
-    ])
+    vello_cpu::peniko::Color::new([encoded[0], encoded[1], encoded[2], self.a])
   }
 }
 

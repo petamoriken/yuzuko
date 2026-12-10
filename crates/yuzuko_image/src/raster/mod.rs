@@ -112,7 +112,7 @@ impl Raster {
     width: u32,
     height: u32,
     color_space: ColorSpace,
-    samples: &[f64],
+    samples: &[f32],
   ) -> Result<Self, PixelError> {
     if samples.len() != width as usize * height as usize * 4 {
       return Err(PixelError::Empty);
@@ -134,20 +134,20 @@ impl Raster {
   }
 
   #[inline]
-  pub(crate) fn channel(&self, index: usize) -> f64 {
+  pub(crate) fn channel(&self, index: usize) -> f32 {
     let offset = index * self.stride();
     match self.format {
-      SampleFormat::Unorm8 => f64::from(self.bytes[offset]),
+      SampleFormat::Unorm8 => f32::from(self.bytes[offset]),
       SampleFormat::Float16 => {
         let bits =
           u16::from_le_bytes([self.bytes[offset], self.bytes[offset + 1]]);
-        f64::from(f16::from_bits(bits))
+        f16::from_bits(bits).to_f32()
       }
     }
   }
 
   #[inline]
-  pub(crate) fn put_channel(&mut self, index: usize, value: f64) {
+  pub(crate) fn put_channel(&mut self, index: usize, value: f32) {
     let offset = index * self.stride();
     match self.format {
       SampleFormat::Unorm8 => {
@@ -155,7 +155,7 @@ impl Raster {
         self.bytes[offset] = rounded as u8;
       }
       SampleFormat::Float16 => {
-        let bits = f16::from_f64(value).to_bits();
+        let bits = f16::from_f32(value).to_bits();
         let bytes = bits.to_le_bytes();
         self.bytes[offset] = bytes[0];
         self.bytes[offset + 1] = bytes[1];
@@ -164,7 +164,7 @@ impl Raster {
   }
 
   #[inline]
-  pub fn sample(&self, x: i64, y: i64) -> [f64; 4] {
+  pub fn sample(&self, x: i64, y: i64) -> [f32; 4] {
     if x < 0
       || y < 0
       || x >= i64::from(self.width)
@@ -182,7 +182,7 @@ impl Raster {
   }
 
   #[inline]
-  pub fn write_sample(&mut self, x: i64, y: i64, pixel: [f64; 4]) {
+  pub fn write_sample(&mut self, x: i64, y: i64, pixel: [f32; 4]) {
     if x < 0
       || y < 0
       || x >= i64::from(self.width)
@@ -194,7 +194,7 @@ impl Raster {
   }
 
   #[inline]
-  fn write_pixel(&mut self, x: u32, y: u32, pixel: [f64; 4]) {
+  fn write_pixel(&mut self, x: u32, y: u32, pixel: [f32; 4]) {
     let index = (y * self.width + x) as usize * 4;
     for (offset, channel) in pixel.into_iter().enumerate() {
       self.put_channel(index + offset, channel);
@@ -215,7 +215,7 @@ impl Raster {
 
   #[cfg_attr(not(test), allow(dead_code))]
   #[inline]
-  pub fn pixel_f64(&self, x: u32, y: u32) -> [f64; 4] {
+  pub fn pixel_f32(&self, x: u32, y: u32) -> [f32; 4] {
     self.sample(i64::from(x), i64::from(y))
   }
 }
@@ -355,7 +355,7 @@ pub fn crop_resize(
     return Err(PixelError::TooLarge);
   }
   // Same-size nearest and triangle both reproduce the source pixel. Walking
-  // every channel through f64 holds the thread that presents the window.
+  // every channel holds the thread that presents the window.
   if origin_x == 0
     && origin_y == 0
     && crop_w == raster.width
@@ -473,13 +473,13 @@ fn triangle_sample(
   window: Triangle,
   x: u32,
   y: u32,
-) -> [f64; 4] {
+) -> [f32; 4] {
   let xs = triangle_weights(x, window.dest_w, window.crop_w);
   let ys = triangle_weights(y, window.dest_h, window.crop_h);
   let mut acc = [0.0; 4];
   for (sy, wy) in &ys {
     for (sx, wx) in &xs {
-      let weight = wy * wx;
+      let weight = (wy * wx) as f32;
       let sample = raster.sample(window.origin_x + sx, window.origin_y + sy);
       for channel in 0..4 {
         acc[channel] += sample[channel] * weight;

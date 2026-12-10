@@ -448,7 +448,7 @@ fn raster_from_bytes(
         Vec::with_capacity(width as usize * height as usize * 4);
       for chunk in bytes.as_chunks::<2>().0 {
         let bits = u16::from_le_bytes(*chunk);
-        samples.push(f64::from(half::f16::from_bits(bits)));
+        samples.push(half::f16::from_bits(bits).to_f32());
       }
       Raster::from_float16(width, height, color_space, &samples)
         .map_err(|_| invalid("ImageData data has the wrong length"))

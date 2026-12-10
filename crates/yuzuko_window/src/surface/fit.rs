@@ -344,7 +344,7 @@ fn sample_bilinear(
   for channel in 0..4 {
     let top = lerp(p00[channel], p10[channel], tx);
     let bottom = lerp(p01[channel], p11[channel], tx);
-    pixel[channel] = lerp_f64(top, bottom, ty).round().clamp(0.0, 255.0) as u8;
+    pixel[channel] = lerp_f32(top, bottom, ty).round().clamp(0.0, 255.0) as u8;
   }
   pixel
 }
@@ -356,11 +356,13 @@ fn texel(source: &[u8], source_width: u32, x: u32, y: u32) -> [u8; 4] {
     .unwrap_or([0, 0, 0, 255])
 }
 
-fn lerp(left: u8, right: u8, t: f64) -> f64 {
-  f64::from(left) * (1.0 - t) + f64::from(right) * t
+fn lerp(left: u8, right: u8, t: f64) -> f32 {
+  let t = t as f32;
+  f32::from(left) * (1.0 - t) + f32::from(right) * t
 }
 
-fn lerp_f64(left: f64, right: f64, t: f64) -> f64 {
+fn lerp_f32(left: f32, right: f32, t: f64) -> f32 {
+  let t = t as f32;
   left * (1.0 - t) + right * t
 }
 

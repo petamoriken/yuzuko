@@ -1221,8 +1221,8 @@ mod tests {
     }
     let frames = decode_all(&bytes, true).unwrap();
     assert_eq!(frames.frames[0].raster.format, SampleFormat::Float16);
-    let first = frames.frames[0].raster.pixel_f64(0, 0);
-    let second = frames.frames[1].raster.pixel_f64(0, 0);
+    let first = frames.frames[0].raster.pixel_f32(0, 0);
+    let second = frames.frames[1].raster.pixel_f32(0, 0);
     assert!((first[0] - 0.5).abs() < 0.001, "{first:?}");
     assert!((second[1] - 0.5).abs() < 0.001, "{second:?}");
   }

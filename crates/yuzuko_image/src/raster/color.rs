@@ -1,5 +1,6 @@
 //! sRGB and Display P3 conversion, plus ICC profiles that are neither.
 
+use half::f16;
 use moxcms::ColorProfile;
 use moxcms::Layout;
 use moxcms::TransformOptions;
@@ -8,71 +9,76 @@ use crate::raster::ColorSpace;
 use crate::raster::Raster;
 use crate::raster::SampleFormat;
 
-const LIN_SRGB_TO_XYZ: [[f64; 3]; 3] = [
+/// Published primary matrices. The extra digits are the `f64` forms.
+#[allow(clippy::excessive_precision)]
+const LIN_SRGB_TO_XYZ: [[f32; 3]; 3] = [
   [
-    0.412_390_799_265_959_34,
-    0.357_584_339_383_878,
-    0.180_480_788_401_834_3,
+    0.412_390_799_265_959_34_f32,
+    0.357_584_339_383_878_f32,
+    0.180_480_788_401_834_3_f32,
   ],
   [
-    0.212_639_005_871_510_27,
-    0.715_168_678_767_756,
-    0.072_192_315_360_733_71,
+    0.212_639_005_871_510_27_f32,
+    0.715_168_678_767_756_f32,
+    0.072_192_315_360_733_71_f32,
   ],
   [
-    0.019_330_818_715_591_82,
-    0.119_194_779_794_625_98,
-    0.950_532_152_249_660_7,
-  ],
-];
-
-const XYZ_TO_LIN_SRGB: [[f64; 3]; 3] = [
-  [
-    3.240_969_941_904_522_6,
-    -1.537_383_177_570_094,
-    -0.498_610_760_293_003_4,
-  ],
-  [
-    -0.969_243_636_280_879_6,
-    1.875_967_501_507_720_2,
-    0.041_555_057_407_175_59,
-  ],
-  [
-    0.055_630_079_696_993_66,
-    -0.203_976_958_888_976_52,
-    1.056_971_514_242_878_6,
+    0.019_330_818_715_591_82_f32,
+    0.119_194_779_794_625_98_f32,
+    0.950_532_152_249_660_7_f32,
   ],
 ];
 
-const LIN_P3_TO_XYZ: [[f64; 3]; 3] = [
+#[allow(clippy::excessive_precision)]
+const XYZ_TO_LIN_SRGB: [[f32; 3]; 3] = [
   [
-    0.486_570_948_648_216_2,
-    0.265_667_693_169_093_06,
-    0.198_217_285_234_362_5,
+    3.240_969_941_904_522_6_f32,
+    -1.537_383_177_570_094_f32,
+    -0.498_610_760_293_003_4_f32,
   ],
   [
-    0.228_974_564_069_748_8,
-    0.691_738_521_836_506_4,
-    0.079_286_914_093_745,
+    -0.969_243_636_280_879_6_f32,
+    1.875_967_501_507_720_2_f32,
+    0.041_555_057_407_175_59_f32,
   ],
-  [0.0, 0.045_113_381_858_902_64, 1.043_944_368_900_976],
+  [
+    0.055_630_079_696_993_66_f32,
+    -0.203_976_958_888_976_52_f32,
+    1.056_971_514_242_878_6_f32,
+  ],
 ];
 
-const XYZ_TO_LIN_P3: [[f64; 3]; 3] = [
+#[allow(clippy::excessive_precision)]
+const LIN_P3_TO_XYZ: [[f32; 3]; 3] = [
   [
-    2.493_496_911_941_425,
-    -0.931_383_617_919_123_9,
-    -0.402_710_784_450_716_84,
+    0.486_570_948_648_216_2_f32,
+    0.265_667_693_169_093_06_f32,
+    0.198_217_285_234_362_5_f32,
   ],
   [
-    -0.829_488_969_561_574_7,
-    1.762_664_060_318_346_3,
-    0.023_624_685_841_943_577,
+    0.228_974_564_069_748_8_f32,
+    0.691_738_521_836_506_4_f32,
+    0.079_286_914_093_745_f32,
+  ],
+  [0.0, 0.045_113_381_858_902_64_f32, 1.043_944_368_900_976_f32],
+];
+
+#[allow(clippy::excessive_precision)]
+const XYZ_TO_LIN_P3: [[f32; 3]; 3] = [
+  [
+    2.493_496_911_941_425_f32,
+    -0.931_383_617_919_123_9_f32,
+    -0.402_710_784_450_716_84_f32,
   ],
   [
-    0.035_845_830_243_784_47,
-    -0.076_172_389_268_041_82,
-    0.956_884_524_007_687_2,
+    -0.829_488_969_561_574_7_f32,
+    1.762_664_060_318_346_3_f32,
+    0.023_624_685_841_943_577_f32,
+  ],
+  [
+    0.035_845_830_243_784_47_f32,
+    -0.076_172_389_268_041_82_f32,
+    0.956_884_524_007_687_2_f32,
   ],
 ];
 
@@ -153,6 +159,10 @@ pub fn apply_source(
   }
 }
 
+/// Converts encoded samples into `destination`.
+///
+/// The arithmetic is `f32`. Stored samples are unorm8 or binary16, and a
+/// raster already in `destination` is left untouched.
 pub fn convert_color_space(raster: &mut Raster, destination: ColorSpace) {
   if raster.color_space == destination {
     return;
@@ -161,9 +171,9 @@ pub fn convert_color_space(raster: &mut Raster, destination: ColorSpace) {
   for pixel in 0..count {
     let index = pixel * 4;
     let encoded = [
-      encoded_unit(raster, index),
-      encoded_unit(raster, index + 1),
-      encoded_unit(raster, index + 2),
+      read_encoded(raster, index),
+      read_encoded(raster, index + 1),
+      read_encoded(raster, index + 2),
     ];
     let converted = convert_encoded(raster.color_space, destination, encoded);
     write_encoded(raster, index, converted);
@@ -171,34 +181,45 @@ pub fn convert_color_space(raster: &mut Raster, destination: ColorSpace) {
   raster.color_space = destination;
 }
 
-fn encoded_unit(raster: &Raster, index: usize) -> f64 {
-  let sample = raster.channel(index);
+fn read_encoded(raster: &Raster, index: usize) -> f32 {
   match raster.format {
-    SampleFormat::Unorm8 => sample / 255.0,
-    SampleFormat::Float16 => sample,
+    SampleFormat::Unorm8 => f32::from(raster.bytes[index]) / 255.0,
+    SampleFormat::Float16 => {
+      let offset = index * 2;
+      let bits =
+        u16::from_le_bytes([raster.bytes[offset], raster.bytes[offset + 1]]);
+      f16::from_bits(bits).to_f32()
+    }
   }
 }
 
-fn write_encoded(raster: &mut Raster, index: usize, rgb: [f64; 3]) {
+fn write_encoded(raster: &mut Raster, index: usize, rgb: [f32; 3]) {
+  for (offset, channel) in rgb.into_iter().enumerate() {
+    write_encoded_channel(raster, index + offset, channel);
+  }
+}
+
+fn write_encoded_channel(raster: &mut Raster, index: usize, value: f32) {
   match raster.format {
     SampleFormat::Unorm8 => {
-      for (offset, channel) in rgb.into_iter().enumerate() {
-        raster.put_channel(index + offset, channel * 255.0);
-      }
+      let rounded = (value * 255.0).round().clamp(0.0, 255.0);
+      raster.bytes[index] = rounded as u8;
     }
     SampleFormat::Float16 => {
-      for (offset, channel) in rgb.into_iter().enumerate() {
-        raster.put_channel(index + offset, channel);
-      }
+      let offset = index * 2;
+      let bytes = f16::from_f32(value).to_bits().to_le_bytes();
+      raster.bytes[offset] = bytes[0];
+      raster.bytes[offset + 1] = bytes[1];
     }
   }
 }
 
+/// sRGB transfer and the primary matrices, in `f32`.
 pub fn convert_encoded(
   source: ColorSpace,
   destination: ColorSpace,
-  encoded: [f64; 3],
-) -> [f64; 3] {
+  encoded: [f32; 3],
+) -> [f32; 3] {
   if source == destination {
     return encoded;
   }
@@ -214,7 +235,7 @@ pub fn convert_encoded(
   linear.map(linear_to_srgb)
 }
 
-fn srgb_to_linear(channel: f64) -> f64 {
+fn srgb_to_linear(channel: f32) -> f32 {
   if channel <= 0.04045 {
     channel / 12.92
   } else {
@@ -222,7 +243,7 @@ fn srgb_to_linear(channel: f64) -> f64 {
   }
 }
 
-fn linear_to_srgb(channel: f64) -> f64 {
+fn linear_to_srgb(channel: f32) -> f32 {
   if channel <= 0.003_130_8 {
     12.92 * channel
   } else {
@@ -230,12 +251,16 @@ fn linear_to_srgb(channel: f64) -> f64 {
   }
 }
 
-fn mat_vec(matrix: [[f64; 3]; 3], value: [f64; 3]) -> [f64; 3] {
+fn mat_vec(matrix: [[f32; 3]; 3], value: [f32; 3]) -> [f32; 3] {
   [
-    matrix[0][0] * value[0] + matrix[0][1] * value[1] + matrix[0][2] * value[2],
-    matrix[1][0] * value[0] + matrix[1][1] * value[1] + matrix[1][2] * value[2],
-    matrix[2][0] * value[0] + matrix[2][1] * value[1] + matrix[2][2] * value[2],
+    row_dot(matrix[0], value),
+    row_dot(matrix[1], value),
+    row_dot(matrix[2], value),
   ]
+}
+
+fn row_dot(row: [f32; 3], value: [f32; 3]) -> f32 {
+  row[0] * value[0] + row[1] * value[1] + row[2] * value[2]
 }
 
 fn convert_icc(raster: &mut Raster, icc: &[u8]) -> Result<(), ()> {
@@ -277,12 +302,12 @@ fn convert_icc_f32(
   let count = raster.width as usize * raster.height as usize * 4;
   let mut samples = Vec::with_capacity(count);
   for index in 0..count {
-    samples.push(raster.channel(index) as f32);
+    samples.push(raster.channel(index));
   }
   let input = samples.clone();
   transform.transform(&input, &mut samples).map_err(|_| ())?;
   for (index, sample) in samples.into_iter().enumerate() {
-    raster.put_channel(index, f64::from(sample));
+    raster.put_channel(index, sample);
   }
   Ok(())
 }

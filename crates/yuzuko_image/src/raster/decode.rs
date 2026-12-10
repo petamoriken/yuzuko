@@ -241,9 +241,9 @@ fn png_raster(
   if sixteen {
     let samples = be_u16(pixels);
     let rgba = expand_u16(color, &samples)?;
-    let floats: Vec<f64> = rgba
+    let floats: Vec<f32> = rgba
       .into_iter()
-      .map(|sample| f64::from(sample) / 65535.0)
+      .map(|sample| f32::from(sample) / 65535.0)
       .collect();
     Raster::from_float16(width, height, StoredSpace::Srgb, &floats)
       .map_err(pixel_error)
@@ -453,7 +453,7 @@ fn jxl_raster(
       let mut encoded = [0.0f32; 4];
       copy_jxl_pixel(&mut encoded, pixel);
       for channel in encoded {
-        rgba.push((f64::from(channel) * 255.0).round().clamp(0.0, 255.0) as u8);
+        rgba.push((channel * 255.0).round().clamp(0.0, 255.0) as u8);
       }
     }
     Raster::from_rgba8(width, height, StoredSpace::Srgb, &rgba)
@@ -461,10 +461,10 @@ fn jxl_raster(
   }
 }
 
-fn push_jxl_pixel(out: &mut Vec<f64>, pixel: &[f32]) {
+fn push_jxl_pixel(out: &mut Vec<f32>, pixel: &[f32]) {
   let mut encoded = [0.0f32; 4];
   copy_jxl_pixel(&mut encoded, pixel);
-  out.extend(encoded.into_iter().map(f64::from));
+  out.extend(encoded);
 }
 
 fn copy_jxl_pixel(out: &mut [f32; 4], pixel: &[f32]) {
@@ -825,7 +825,7 @@ mod tests {
     let raster = decode(&bytes, true).unwrap().raster;
     assert_eq!(raster.format, SampleFormat::Float16);
     assert_eq!(raster.color_space, Stored::Srgb);
-    let pixel = raster.pixel_f64(0, 0);
+    let pixel = raster.pixel_f32(0, 0);
     assert!((pixel[0] - 0.5).abs() < 0.001, "{pixel:?}");
     assert_eq!(pixel[1], 0.0);
     assert_eq!(pixel[2], 0.0);

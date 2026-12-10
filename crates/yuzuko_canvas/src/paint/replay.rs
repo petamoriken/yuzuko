@@ -397,7 +397,7 @@ fn native_wide_blit(dest: &Raster, source: &ImageBuf) -> bool {
   dest.color_space == ColorSpace::DisplayP3 && source.display_p3
 }
 
-fn write_unorm8_over(dest: &mut Raster, x: i64, y: i64, src: [f64; 4]) {
+fn write_unorm8_over(dest: &mut Raster, x: i64, y: i64, src: [f32; 4]) {
   let src_a = src[3].round().clamp(0.0, 255.0);
   if src_a <= 0.0 {
     return;
@@ -660,18 +660,14 @@ fn solid_rect(command: &Command) -> Option<(Rect, CssColor)> {
   Some((rect, *color))
 }
 
-fn solid_encoded(color: CssColor, space: ColorSpace) -> [f64; 4] {
+fn solid_encoded(color: CssColor, space: ColorSpace) -> [f32; 4] {
   let source = if color.syntax == ColorSyntax::DisplayP3 {
     ColorSpace::DisplayP3
   } else {
     ColorSpace::Srgb
   };
-  let rgb = convert_encoded(
-    source,
-    space,
-    [f64::from(color.r), f64::from(color.g), f64::from(color.b)],
-  );
-  [rgb[0], rgb[1], rgb[2], f64::from(color.a)]
+  let rgb = convert_encoded(source, space, [color.r, color.g, color.b]);
+  [rgb[0], rgb[1], rgb[2], color.a]
 }
 
 fn axis_aligned_rect(path: &kurbo::BezPath, transform: Affine) -> Option<Rect> {
@@ -2558,7 +2554,7 @@ mod tests {
     assert!((stored[3] - 1.0).abs() < 1.0e-3);
   }
 
-  fn float16_pixel(samples: [f64; 4]) -> crate::paint::record::ImageBuf {
+  fn float16_pixel(samples: [f32; 4]) -> crate::paint::record::ImageBuf {
     let raster = yuzuko_image::Raster::from_float16(
       1,
       1,

@@ -96,13 +96,14 @@ pub fn lanczos3(
   let mut horizontal = vec![0.0f32; src_h * dest_w * 4];
   for y in 0..src_h {
     for x in 0..dest_w {
-      let mut acc = [0.0f64; 4];
-      let mut sum = 0.0f64;
+      let mut acc = [0.0f32; 4];
+      let mut sum = 0.0f32;
       for (index, weight) in kernel(x, dest_w, src_w) {
         let sx = index.clamp(0, src_w as i32 - 1) as usize;
         let offset = (y * src_w + sx) * 4;
+        let weight = weight as f32;
         for channel in 0..4 {
-          acc[channel] += f64::from(bytes[offset + channel]) * weight;
+          acc[channel] += f32::from(bytes[offset + channel]) * weight;
         }
         sum += weight;
       }
@@ -112,13 +113,14 @@ pub fn lanczos3(
   let mut output = vec![0u8; dest_w * dest_h * 4];
   for y in 0..dest_h {
     for x in 0..dest_w {
-      let mut acc = [0.0f64; 4];
-      let mut sum = 0.0f64;
+      let mut acc = [0.0f32; 4];
+      let mut sum = 0.0f32;
       for (index, weight) in kernel(y, dest_h, src_h) {
         let sy = index.clamp(0, src_h as i32 - 1) as usize;
         let offset = (sy * dest_w + x) * 4;
+        let weight = weight as f32;
         for channel in 0..4 {
-          acc[channel] += f64::from(horizontal[offset + channel]) * weight;
+          acc[channel] += horizontal[offset + channel] * weight;
         }
         sum += weight;
       }
@@ -142,12 +144,12 @@ pub fn lanczos3(
   })
 }
 
-fn write_sample(output: &mut [f32], offset: usize, acc: [f64; 4], sum: f64) {
+fn write_sample(output: &mut [f32], offset: usize, acc: [f32; 4], sum: f32) {
   if sum.abs() < 1.0e-12 {
     return;
   }
   for channel in 0..4 {
-    output[offset + channel] = (acc[channel] / sum) as f32;
+    output[offset + channel] = acc[channel] / sum;
   }
 }
 
