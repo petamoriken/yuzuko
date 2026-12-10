@@ -2,9 +2,10 @@
 // sound is AAC, from https://github.com/SPBTV/video_av1_samples
 // (spbtv_sample_bipbop_av1_960x540_25fps.mp4).
 //
-// Encoded packets stay packed. Each animation frame decodes a short stretch
-// of audio and video ahead of the clock. One AudioData plays as its own
-// AudioBufferSourceNode. A changed picture is transferred to the
+// Encoded packets stay packed. Each animation frame decodes a stretch of
+// audio and video ahead of the clock. The clock stays suspended until the
+// first picture, so that picture meets the clock. One AudioData plays as
+// its own AudioBufferSourceNode. A changed picture is transferred to the
 // bitmaprenderer. decodeAudioData does not accept the AAC packets in this
 // file.
 
@@ -22,11 +23,12 @@ window.surface.objectFit = "fill";
 // A transparent bitmap the size of the window presents as no window.
 ctx.transferFromImageBitmap(opaqueBitmap());
 const sampleUrl = new URL("./assets/bipbop-av1.mp4", import.meta.url);
-const LOOKAHEAD = 0.5;
-// Hardware pictures and buffer sources both run on the window thread.
-// One frame must not hand either decoder a burst it finishes in this turn.
-const AUDIO_BURST = 4;
-const VIDEO_BURST = 1;
+const LOOKAHEAD = 1.2;
+const AUDIO_BURST = 8;
+const VIDEO_BURST = 6;
+// An unclosed frame holds a decoder surface. Stop feeding packets before
+// that pool runs out.
+const MAX_WAITING_FRAMES = 32;
 
 let note = "Loading";
 let closed = false;
@@ -103,6 +105,7 @@ async function main(): Promise<void> {
     return;
   }
   clock = new AudioContext({ sampleRate: audioConfig.sampleRate });
+  await clock.suspend();
   if (closed) {
     void clock.close().catch(() => {});
     return;
@@ -114,9 +117,11 @@ async function main(): Promise<void> {
         return;
       }
       waiting.push(frame);
+      resumeClock();
     },
     error: (error) => {
       note = error.message;
+      resumeClock();
     },
   });
   videoDecoder.configure(videoConfig);
@@ -157,6 +162,12 @@ function message(error: unknown): string {
 
 function seconds(timestamp: number): number {
   return timestamp / 1_000_000;
+}
+
+function resumeClock(): void {
+  if (clock && clock.state === "suspended") {
+    void clock.resume();
+  }
 }
 
 function mediaTime(): number {
@@ -262,7 +273,9 @@ function pumpVideo(): void {
   }
   const horizon = mediaTime() + LOOKAHEAD;
   while (
-    decoder.decodeQueueSize < VIDEO_BURST && nextVideo < videoPackets.length
+    decoder.decodeQueueSize < VIDEO_BURST
+    && waiting.length + decoder.decodeQueueSize < MAX_WAITING_FRAMES
+    && nextVideo < videoPackets.length
   ) {
     const packet = videoPackets[nextVideo];
     if (!packet || seconds(packet.timestamp) > horizon) {
@@ -273,6 +286,7 @@ function pumpVideo(): void {
     } catch (error) {
       note = message(error);
       videoDone = true;
+      resumeClock();
       return;
     }
     nextVideo += 1;
@@ -282,11 +296,20 @@ function pumpVideo(): void {
   }
   videoDone = true;
   // flush() needs the next chunk to be a keyframe, so this is the only call.
-  void decoder.flush().catch((error: unknown) => {
-    if (!closed) {
-      note = message(error);
-    }
-  });
+  // A stream that never produces a picture must still let the clock run.
+  void decoder.flush().then(
+    () => {
+      if (!shown && waiting.length === 0) {
+        resumeClock();
+      }
+    },
+    (error: unknown) => {
+      if (!closed) {
+        note = message(error);
+      }
+      resumeClock();
+    },
+  );
 }
 
 function take(): void {
