@@ -253,45 +253,10 @@ pub fn convert_format(
 }
 
 pub fn orient(raster: Raster, orientation: u8) -> Result<Raster, PixelError> {
-  let (width, height) = match orientation {
-    5..=8 => (raster.height, raster.width),
-    _ => (raster.width, raster.height),
-  };
   if orientation <= 1 {
     return Ok(raster);
   }
-  let mut output =
-    Raster::new(width, height, raster.color_space, raster.format)?;
-  output.premultiplied = raster.premultiplied;
-  for y in 0..height {
-    for x in 0..width {
-      let (sx, sy) = source_of(orientation, x, y, raster.width, raster.height);
-      output.write_pixel(x, y, raster.sample(i64::from(sx), i64::from(sy)));
-    }
-  }
-  Ok(output)
-}
-
-/// Source pixel copied into output `(x, y)` for an EXIF orientation.
-fn source_of(
-  orientation: u8,
-  x: u32,
-  y: u32,
-  width: u32,
-  height: u32,
-) -> (u32, u32) {
-  let last_x = width.saturating_sub(1);
-  let last_y = height.saturating_sub(1);
-  match orientation {
-    2 => (last_x - x, y),
-    3 => (last_x - x, last_y - y),
-    4 => (x, last_y - y),
-    5 => (y, x),
-    6 => (y, last_y - x),
-    7 => (last_x - y, last_y - x),
-    8 => (last_x - y, x),
-    _ => (x, y),
-  }
+  remap(&raster, orientation)
 }
 
 pub fn flip_y(raster: Raster) -> Result<Raster, PixelError> {
@@ -306,33 +271,22 @@ pub fn orient_display(
   flip: bool,
 ) -> Result<Raster, PixelError> {
   let rotation = rotation % 360;
-  if rotation == 0 && !flip {
-    return Ok(raster.clone());
-  }
   if !matches!(rotation, 0 | 90 | 180 | 270) {
     return Err(PixelError::Empty);
   }
-  let (width, height) = if rotation == 90 || rotation == 270 {
-    (raster.height, raster.width)
-  } else {
-    (raster.width, raster.height)
+  // These match EXIF orientations 2–8, which copy pixel bytes.
+  let orientation = match (rotation, flip) {
+    (0, false) => return Ok(raster.clone()),
+    (0, true) => 2,
+    (90, false) => 6,
+    (90, true) => 5,
+    (180, false) => 3,
+    (180, true) => 4,
+    (270, false) => 8,
+    (270, true) => 7,
+    _ => return Err(PixelError::Empty),
   };
-  let mut output =
-    Raster::new(width, height, raster.color_space, raster.format)?;
-  output.premultiplied = raster.premultiplied;
-  for y in 0..height {
-    for x in 0..width {
-      let rx = if flip { width - 1 - x } else { x };
-      let (sx, sy) = match rotation {
-        90 => (y, raster.height - 1 - rx),
-        180 => (raster.width - 1 - rx, raster.height - 1 - y),
-        270 => (raster.width - 1 - y, rx),
-        _ => (rx, y),
-      };
-      output.write_pixel(x, y, raster.sample(i64::from(sx), i64::from(sy)));
-    }
-  }
-  Ok(output)
+  remap(raster, orientation)
 }
 
 pub fn crop_resize(
@@ -354,16 +308,21 @@ pub fn crop_resize(
   if !within_limits(width, height) {
     return Err(PixelError::TooLarge);
   }
-  // Same-size nearest and triangle both reproduce the source pixel. Walking
-  // every channel holds the thread that presents the window.
-  if origin_x == 0
-    && origin_y == 0
-    && crop_w == raster.width
-    && crop_h == raster.height
-    && width == raster.width
-    && height == raster.height
-  {
-    return Ok(raster.clone());
+  // At 1:1 both filters reproduce the source pixel. Copy the bytes,
+  // including a cropped window and its transparent margin.
+  if width == crop_w && height == crop_h {
+    if origin_x == 0
+      && origin_y == 0
+      && crop_w == raster.width
+      && crop_h == raster.height
+    {
+      return Ok(raster.clone());
+    }
+    let mut output =
+      Raster::new(width, height, raster.color_space, raster.format)?;
+    output.premultiplied = raster.premultiplied;
+    blit_window(raster, origin_x, origin_y, &mut output);
+    return Ok(output);
   }
   let mut output =
     Raster::new(width, height, raster.color_space, raster.format)?;
@@ -394,6 +353,160 @@ pub fn crop_resize(
     }
   }
   Ok(output)
+}
+
+fn bytes_per_pixel(format: SampleFormat) -> usize {
+  match format {
+    SampleFormat::Unorm8 => 4,
+    SampleFormat::Float16 => 8,
+  }
+}
+
+fn byte_range(
+  width: u32,
+  x: u32,
+  y: u32,
+  count: u32,
+  bpp: usize,
+  len: usize,
+) -> Option<std::ops::Range<usize>> {
+  let end_x = x.checked_add(count)?;
+  if count == 0 || end_x > width {
+    return None;
+  }
+  let start = (y as usize)
+    .checked_mul(width as usize)?
+    .checked_add(x as usize)?
+    .checked_mul(bpp)?;
+  let nbytes = (count as usize).checked_mul(bpp)?;
+  let end = start.checked_add(nbytes)?;
+  if end > len {
+    return None;
+  }
+  Some(start..end)
+}
+
+fn copy_span(
+  src: &Raster,
+  src_x: u32,
+  src_y: u32,
+  dst: &mut Raster,
+  dst_x: u32,
+  dst_y: u32,
+  count: u32,
+) {
+  let bpp = bytes_per_pixel(src.format);
+  let Some(from) =
+    byte_range(src.width, src_x, src_y, count, bpp, src.bytes.len())
+  else {
+    return;
+  };
+  let Some(to) =
+    byte_range(dst.width, dst_x, dst_y, count, bpp, dst.bytes.len())
+  else {
+    return;
+  };
+  dst.bytes[to].copy_from_slice(&src.bytes[from]);
+}
+
+/// Copies the crop window. `Raster::new` already zeroed the margin, and a
+/// 1:1 filter would sample that same transparent pixel.
+fn blit_window(src: &Raster, origin_x: i64, origin_y: i64, dst: &mut Raster) {
+  let dst_w = i64::from(dst.width);
+  let dst_h = i64::from(dst.height);
+  let x0 = (-origin_x).clamp(0, dst_w);
+  let x1 = (i64::from(src.width) - origin_x).clamp(0, dst_w);
+  let y0 = (-origin_y).clamp(0, dst_h);
+  let y1 = (i64::from(src.height) - origin_y).clamp(0, dst_h);
+  if x0 >= x1 || y0 >= y1 {
+    return;
+  }
+  let (Some(count), Some(src_x), Some(dst_x)) = (
+    u32::try_from(x1 - x0).ok(),
+    u32::try_from(origin_x + x0).ok(),
+    u32::try_from(x0).ok(),
+  ) else {
+    return;
+  };
+  for y in y0..y1 {
+    let (Some(src_y), Some(dst_y)) =
+      (u32::try_from(origin_y + y).ok(), u32::try_from(y).ok())
+    else {
+      return;
+    };
+    copy_span(src, src_x, src_y, dst, dst_x, dst_y, count);
+  }
+}
+
+/// Moves stored pixels for an EXIF orientation. Bytes are copied as stored,
+/// so a float16 payload is unchanged.
+fn remap(src: &Raster, orientation: u8) -> Result<Raster, PixelError> {
+  let (width, height) = match orientation {
+    5..=8 => (src.height, src.width),
+    _ => (src.width, src.height),
+  };
+  let mut dst = Raster::new(width, height, src.color_space, src.format)?;
+  dst.premultiplied = src.premultiplied;
+  match orientation {
+    2 => flip_rows(src, &mut dst, false, true),
+    3 => flip_rows(src, &mut dst, true, true),
+    4 => flip_rows(src, &mut dst, true, false),
+    5 => copy_turned(src, &mut dst, false, false),
+    6 => copy_turned(src, &mut dst, false, true),
+    7 => copy_turned(src, &mut dst, true, true),
+    8 => copy_turned(src, &mut dst, true, false),
+    _ => flip_rows(src, &mut dst, false, false),
+  }
+  Ok(dst)
+}
+
+/// `invert_y` takes the source row from the bottom. `invert_x` reverses it.
+fn flip_rows(src: &Raster, dst: &mut Raster, invert_y: bool, invert_x: bool) {
+  let height = src.height;
+  for y in 0..height {
+    let sy = if invert_y { height - 1 - y } else { y };
+    if invert_x {
+      reverse_row(src, sy, dst, y);
+    } else {
+      copy_span(src, 0, sy, dst, 0, y, src.width);
+    }
+  }
+}
+
+fn reverse_row(src: &Raster, src_y: u32, dst: &mut Raster, dst_y: u32) {
+  let bpp = bytes_per_pixel(src.format);
+  let Some(from) =
+    byte_range(src.width, 0, src_y, src.width, bpp, src.bytes.len())
+  else {
+    return;
+  };
+  let Some(to) =
+    byte_range(dst.width, 0, dst_y, dst.width, bpp, dst.bytes.len())
+  else {
+    return;
+  };
+  let src_row = &src.bytes[from];
+  let dst_row = &mut dst.bytes[to];
+  for (dst_px, src_px) in dst_row
+    .chunks_exact_mut(bpp)
+    .zip(src_row.chunks_exact(bpp).rev())
+  {
+    dst_px.copy_from_slice(src_px);
+  }
+}
+
+/// A quarter turn. `mirror_x` reads columns from the right. `upward` reads
+/// each column from the bottom. Destination size is swapped.
+fn copy_turned(src: &Raster, dst: &mut Raster, mirror_x: bool, upward: bool) {
+  let src_w = src.width;
+  let src_h = src.height;
+  for y in 0..src_w {
+    let sx = if mirror_x { src_w - 1 - y } else { y };
+    for x in 0..src_h {
+      let sy = if upward { src_h - 1 - x } else { x };
+      copy_span(src, sx, sy, dst, x, y, 1);
+    }
+  }
 }
 
 pub(crate) fn normalize_crop(
@@ -664,22 +777,174 @@ mod tests {
   fn negative_crop_normalizes_and_pads_transparent() {
     let raster =
       Raster::from_rgba8(1, 1, ColorSpace::Srgb, &[10, 20, 30, 255]).unwrap();
-    let cropped = crop_resize(
+    for quality in [ResizeQuality::Nearest, ResizeQuality::Triangle] {
+      let cropped = crop_resize(
+        &raster,
+        Some(Crop {
+          sx: 1,
+          sy: 1,
+          sw: -2,
+          sh: -2,
+        }),
+        None,
+        None,
+        quality,
+      )
+      .unwrap();
+      assert_eq!((cropped.width, cropped.height), (2, 2));
+      assert_eq!(cropped.pixel_u8(0, 0), [0, 0, 0, 0]);
+      assert_eq!(cropped.pixel_u8(1, 1), [10, 20, 30, 255]);
+    }
+  }
+
+  #[test]
+  fn one_to_one_crop_copies_the_window_bytes() {
+    let pixels = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+    let mut raster =
+      Raster::from_rgba8(2, 2, ColorSpace::DisplayP3, &pixels).unwrap();
+    raster.premultiplied = true;
+    let column = Crop {
+      sx: 1,
+      sy: 0,
+      sw: 1,
+      sh: 2,
+    };
+    for quality in [ResizeQuality::Nearest, ResizeQuality::Triangle] {
+      let cropped =
+        crop_resize(&raster, Some(column), None, None, quality).unwrap();
+      assert_eq!(cropped.bytes, [5, 6, 7, 8, 13, 14, 15, 16]);
+      assert!(cropped.premultiplied);
+      assert_eq!(cropped.color_space, ColorSpace::DisplayP3);
+    }
+    let row = crop_resize(
+      &raster,
+      Some(Crop {
+        sx: 0,
+        sy: 1,
+        sw: 2,
+        sh: 1,
+      }),
+      None,
+      None,
+      ResizeQuality::Triangle,
+    )
+    .unwrap();
+    assert_eq!(row.bytes, [9, 10, 11, 12, 13, 14, 15, 16]);
+    let padded = crop_resize(
       &raster,
       Some(Crop {
         sx: 1,
-        sy: 1,
-        sw: -2,
-        sh: -2,
+        sy: 0,
+        sw: 2,
+        sh: 1,
       }),
       None,
       None,
       ResizeQuality::Nearest,
     )
     .unwrap();
-    assert_eq!((cropped.width, cropped.height), (2, 2));
-    assert_eq!(cropped.pixel_u8(0, 0), [0, 0, 0, 0]);
-    assert_eq!(cropped.pixel_u8(1, 1), [10, 20, 30, 255]);
+    assert_eq!(padded.bytes, [5, 6, 7, 8, 0, 0, 0, 0]);
+    let outside = crop_resize(
+      &raster,
+      Some(Crop {
+        sx: 10,
+        sy: 10,
+        sw: 2,
+        sh: 2,
+      }),
+      None,
+      None,
+      ResizeQuality::Triangle,
+    )
+    .unwrap();
+    assert_eq!(outside.bytes, [0; 16]);
+    let nearest =
+      crop_resize(&raster, None, Some(1), Some(1), ResizeQuality::Nearest)
+        .unwrap();
+    let triangle =
+      crop_resize(&raster, None, Some(1), Some(1), ResizeQuality::Triangle)
+        .unwrap();
+    assert_ne!(nearest.bytes, triangle.bytes);
+  }
+
+  #[test]
+  fn quarter_turns_and_flips_permute_pixel_bytes() {
+    // 1 2
+    // 3 4
+    let pixels = [
+      1, 10, 100, 201, 2, 20, 110, 202, 3, 30, 120, 203, 4, 40, 130, 204,
+    ];
+    let mut raster =
+      Raster::from_rgba8(2, 2, ColorSpace::DisplayP3, &pixels).unwrap();
+    raster.premultiplied = true;
+    let order = [
+      (2u8, [2u8, 1, 4, 3]),
+      (3, [4, 3, 2, 1]),
+      (4, [3, 4, 1, 2]),
+      (5, [1, 3, 2, 4]),
+      (6, [3, 1, 4, 2]),
+      (7, [4, 2, 3, 1]),
+      (8, [2, 4, 1, 3]),
+    ];
+    for (orientation, ids) in order {
+      let turned = orient(raster.clone(), orientation).unwrap();
+      assert_eq!(turned.bytes, permute_pixels(&pixels, &ids), "{orientation}");
+      assert!(turned.premultiplied);
+      assert_eq!(turned.color_space, ColorSpace::DisplayP3);
+      assert_eq!((turned.width, turned.height), (2, 2));
+    }
+    let display = [
+      (0u16, true, 2u8),
+      (90, false, 6),
+      (90, true, 5),
+      (180, false, 3),
+      (180, true, 4),
+      (270, false, 8),
+      (270, true, 7),
+    ];
+    for (rotation, flip, orientation) in display {
+      let turned = orient_display(&raster, rotation, flip).unwrap();
+      let expected = orient(raster.clone(), orientation).unwrap();
+      assert_eq!(turned.bytes, expected.bytes, "{rotation} {flip}");
+      assert_eq!(
+        (turned.width, turned.height),
+        (expected.width, expected.height)
+      );
+    }
+    let same = orient_display(&raster, 360, false).unwrap();
+    assert_eq!(same.bytes, pixels);
+  }
+
+  #[test]
+  fn flip_and_quarter_turn_keep_float16_bytes() {
+    let mut raster =
+      Raster::new(1, 2, ColorSpace::DisplayP3, SampleFormat::Float16).unwrap();
+    // The first channel is a binary16 NaN payload. A float round trip would
+    // not keep these bits.
+    let pixels = [
+      0x01, 0x7c, 0x00, 0x00, 0x00, 0x3c, 0x00, 0x3c, 0x22, 0x00, 0x44, 0x00,
+      0x66, 0x00, 0x88, 0x00,
+    ];
+    raster.bytes.copy_from_slice(&pixels);
+    raster.premultiplied = true;
+    let flipped = orient(raster.clone(), 4).unwrap();
+    assert_eq!(flipped.bytes[..8], pixels[8..]);
+    assert_eq!(flipped.bytes[8..], pixels[..8]);
+    assert!(flipped.premultiplied);
+    assert_eq!(flipped.color_space, ColorSpace::DisplayP3);
+    let turned = orient(raster, 6).unwrap();
+    assert_eq!((turned.width, turned.height), (2, 1));
+    assert_eq!(turned.bytes[..8], pixels[8..]);
+    assert_eq!(turned.bytes[8..], pixels[..8]);
+  }
+
+  fn permute_pixels(pixels: &[u8], ids: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(pixels.len());
+    for id in ids {
+      let start = (usize::from(*id) - 1) * 4;
+      out.extend_from_slice(&pixels[start..start + 4]);
+    }
+    out
   }
 
   #[test]
