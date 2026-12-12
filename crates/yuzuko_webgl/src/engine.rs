@@ -192,6 +192,7 @@ impl Engine {
   ) -> Result<Self, String> {
     gpu::ensure()?;
     let gpu = gpu::with_gpu(clone_gpu).ok_or("WebGL device is unavailable")?;
+    let (width, height) = fit_drawing_size(&gpu.device, width, height);
     let clear_layout =
       gpu
         .device
@@ -275,6 +276,7 @@ impl Engine {
   }
 
   pub fn resize(&mut self, width: u32, height: u32) {
+    let (width, height) = fit_drawing_size(&self.device, width, height);
     if self.width == width && self.height == height {
       return;
     }
@@ -991,6 +993,18 @@ impl Engine {
   }
 }
 
+/// The drawing buffer stays inside the device limit and inside the 4096 this
+/// runtime advertises. A larger canvas keeps its context and reports the
+/// allocated size from `drawingBufferWidth` and `drawingBufferHeight`.
+fn fit_drawing_size(
+  device: &wgpu::Device,
+  width: u32,
+  height: u32,
+) -> (u32, u32) {
+  let limit = device.limits().max_texture_dimension_2d.clamp(1, 4096);
+  (width.min(limit), height.min(limit))
+}
+
 fn clone_gpu(gpu: &Gpu) -> ClonedGpu {
   ClonedGpu {
     device: gpu.device.clone(),
@@ -1233,6 +1247,24 @@ mod tests {
       .read_rgba(0, 0, 1, 1, RGBA, UNSIGNED_BYTE)
       .expect("read");
     assert_eq!(again, vec![0, 0, 255, 255]);
+  }
+
+  #[test]
+  fn a_wide_drawing_buffer_allocates() {
+    let mut engine = Engine::create(2, 2560, 4, Attrs::default()).expect("gpu");
+    let limit = engine.device.limits().max_texture_dimension_2d.min(4096);
+    let (width, height) = engine.drawing_size();
+    assert_eq!(width, 2560.min(limit), "allocated {width}");
+    assert_eq!(height, 4.min(limit));
+    engine.clear_color(0.0, 1.0, 0.0, 1.0);
+    engine.clear(COLOR_BUFFER_BIT);
+    let pixel = engine
+      .read_rgba(width as i32 - 1, 0, 1, 1, RGBA, UNSIGNED_BYTE)
+      .expect("read");
+    assert_eq!(pixel, vec![0, 255, 0, 255]);
+    engine.resize(8192, 4);
+    assert_eq!(engine.drawing_size().0, limit);
+    assert_eq!(engine.error(), NO_ERROR);
   }
 
   #[test]

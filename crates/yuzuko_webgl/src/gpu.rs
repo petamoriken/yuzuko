@@ -217,6 +217,13 @@ fn device_limits(adapter: &wgpu::Adapter) -> wgpu::Limits {
     supported.max_sampled_textures_per_shader_stage;
   wanted.max_samplers_per_shader_stage =
     supported.max_samplers_per_shader_stage;
+  // `downlevel_webgl2_defaults` stops a 2D texture at 2048. This runtime
+  // accepts textures and drawing buffers through 4096, so a larger canvas
+  // would abort inside `create_texture` on a device that can hold it.
+  wanted.max_texture_dimension_1d =
+    supported.max_texture_dimension_1d.min(4096);
+  wanted.max_texture_dimension_2d =
+    supported.max_texture_dimension_2d.min(4096);
   if wanted.check_limits(&supported) {
     wanted
   } else {
