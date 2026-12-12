@@ -233,10 +233,7 @@ fn build_request(
 fn quic_config(
   roots: Option<&rustls::RootCertStore>,
 ) -> Result<quinn::ClientConfig, HttpFailure> {
-  // rustls 0.23.48 deprecates the *ring* provider. It has no post-quantum
-  // key exchange, and this runtime still uses it.
-  #[allow(deprecated)]
-  let provider = Arc::new(rustls::crypto::ring::default_provider());
+  let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
   let mut crypto = rustls::ClientConfig::builder_with_provider(provider)
     .with_protocol_versions(&[&rustls::version::TLS13])
     .map_err(|error| HttpFailure::Network(error.to_string()))?

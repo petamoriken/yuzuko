@@ -473,10 +473,7 @@ fn tls_connector() -> tokio_rustls::TlsConnector {
   static CONFIG: std::sync::OnceLock<Arc<rustls::ClientConfig>> =
     std::sync::OnceLock::new();
   let config = CONFIG.get_or_init(|| {
-    // rustls 0.23.48 deprecates the *ring* provider. It has no post-quantum
-    // key exchange, and this runtime still uses it.
-    #[allow(deprecated)]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     Arc::new(

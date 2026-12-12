@@ -49,8 +49,9 @@ half = "2"
 image-webp = "0.2"
 pollster = "1.0"
 flate2 = "1"
+# ring's default provider is deprecated. It has no post-quantum key exchange.
 rustls = { version = "0.23.46", default-features = false, features = [
-  "ring",
+  "aws_lc_rs",
   "std",
   "tls12",
 ] }
@@ -71,7 +72,7 @@ rcgen = "0.14"
 sha2 = "0.11.1"
 tokio = "1.53.3"
 web-transport-quinn = { version = "0.13.2", default-features = false, features = [
-  "ring",
+  "aws-lc-rs",
 ] }
 windows = "0.101"
 windows-sys = "0.101"
