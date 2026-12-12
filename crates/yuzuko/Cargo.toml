@@ -285,3 +285,7 @@ required-features = ["fetch", "socket", "window", "image", "canvas", "webgpu", "
 name = "cts"
 required-features = ["webgpu"]
 
+[[test]]
+name = "webgl_cts"
+required-features = ["webgl"]
+

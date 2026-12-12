@@ -87,6 +87,7 @@ The default Cargo features include every surface below. Build features lists the
   - [Yuzuko.test](#yuzukotest)
   - [WPT](#wpt)
   - [WebGPU CTS](#webgpu-cts)
+  - [WebGL CTS](#webgl-cts)
 
 **Packaging**
 
@@ -1298,7 +1299,7 @@ An unclosed `(`, `{`, `[`, string, template literal, or block comment keeps the 
 
 On a terminal, the line editor uses the Node.js readline emacs bindings. Left and Right, or Ctrl-B and Ctrl-F, move one character. Up and Down, or Ctrl-P and Ctrl-N, recall chunks submitted in this session. Ctrl-A and Home move to the start of the current line. Ctrl-E and End move to the end of that line. Ctrl-Left and Escape then B move one word left. Ctrl-Right and Escape then F move one word right. Backspace deletes the character on the left. Ctrl-D and Delete delete the character on the right, and Ctrl-D on an empty buffer ends the session. Ctrl-U deletes back to the start of the line. Ctrl-K deletes through the end of the line. Ctrl-W deletes the word on the left. Escape then D deletes the word on the right. Ctrl-Y inserts the text last removed by Ctrl-U or Ctrl-K. Ctrl-L clears the screen and redraws the buffer. History ends when the process exits. Tab completes names from this realm. `Ma` offers `Math`. `Math.` offers properties including `abs`. A binding created by an earlier chunk in the same session is offered. A name that does not exist is not invented. A pipe reads complete lines and treats EOF as the end of the session. While a Unix terminal or a Windows console waits for the next key, the event loop still runs. Timers, host tasks, and open windows keep receiving turns, so `requestAnimationFrame`, input, and drawing continue, and a key still interrupts that wait. A host job that has already finished runs before the editor blocks, and a job that finishes during the wait interrupts it. The Windows console runs with virtual terminal input, so the keys above arrive as the same sequences a Unix terminal sends. The same switch colors the input line. The cursor column counts the input characters and ignores color codes. A string or template is green. A number, a bigint, `true`, `false`, and `null` are yellow. A keyword is cyan. `undefined` and a comment are grey. `Infinity` and `NaN` are yellow. An identifier before `(` is intense blue. A regular expression is red. `from` is cyan only when a string literal follows it. A Unix pipe also runs the loop while it waits for the next line. A Windows pipe blocks until the next line arrives. REPL chunks are not ES modules. See `docs/deviations.md`.
 
-Rust unit tests use `cargo test`. Script tests use `Yuzuko.test`. Web-platform behavior uses upstream WPT, also under `cargo test`. There is no `yuzuko wpt` subcommand. WPT is a test of this runtime, not a product command. WebGPU conformance uses the upstream WebGPU CTS, also under `cargo test`. There is no `yuzuko cts` subcommand.
+Rust unit tests use `cargo test`. Script tests use `Yuzuko.test`. Web-platform behavior uses upstream WPT, also under `cargo test`. There is no `yuzuko wpt` subcommand. WPT is a test of this runtime, not a product command. WebGPU conformance uses the upstream WebGPU CTS, also under `cargo test`. There is no `yuzuko cts` subcommand. WebGL conformance uses the upstream Khronos WebGL tests, also under `cargo test`. There is no `yuzuko` subcommand for that suite.
 
 ## Tests
 
@@ -1399,6 +1400,18 @@ Each file in `tests/webgpu/expectations/` is one JSON object. Each key is a CTS 
 | `{"ignore": {"reason": "text", "os": ["windows"]}}` | Skip on `windows`. `os` lists `linux`, `macos`, and `windows` in that order. One object is one reason. On the other hosts the case passes |
 
 `ignore` is one reason. A string covers every host. An object has `reason` and `os`. When `os` lists all three operating systems, write the reason string. `false` stands alone and does not keep `ignore`. An all-host `ignore` does not combine with another result. A host is an operating system: `linux`, `macos`, or `windows`. A CTS `skip` is the case calling skip. It is not `true` or `false`. The cargo test fails when a result differs from the expectation, including a case that starts passing, a new case, or an enrolled case that did not run. An `ignore` skips the case before it runs. `YUZUKO_CTS_UPDATE=1 cargo test -p yuzuko --test cts` rewrites each suite file that ran to the results just observed. It keeps an all-host reason when that case still does not run. It keeps an `ignore` for a host that did not run. A case that does not pass is written as `false`. With `YUZUKO_CTS_FILTER` set, the update keeps cases in that suite file that did not run. `YUZUKO_CTS_NO_IGNORE=1` together with update records this host and drops the `ignore` that covered this host when the case passes or does not pass. A CTS `skip` keeps an existing ignore reason. When the case has none, update records the CTS skip message as an all-host ignore. Update stops when the case skipped and the CTS recorded no message.
+
+### WebGL CTS
+
+WebGL is tested with the Khronos [WebGL](https://github.com/KhronosGroup/WebGL) `sdk/tests` tree, upstream, not with copies of those tests, and not with the frozen `conformance-suites` snapshots.
+
+`tests/webgl/suite` is a git submodule pinned to one upstream commit. Upgrading the pin is its own change, separate from a feature change. `tests/webgl/expectations/webgl.json` is one JSON object. Each key is an HTML path under `sdk/tests`. A leaf uses the same values as a WebGPU CTS expectation.
+
+`cargo test -p yuzuko --test webgl_cts` runs the enrolled files in one yuzuko process per file. There is no `yuzuko` subcommand for the suite. The runner supplies a canvas for that file only. The product realm has no `document` and no `window`.
+
+The enrolled files are `conformance/state/gl-enable-enum-test.html`, `conformance/buffers/buffer-bind-test.html`, `conformance/attribs/gl-vertexattribpointer.html`, `conformance/textures/misc/tex-image-with-invalid-data.html`, `conformance/glsl/misc/empty_main.vert.html`, `conformance/rendering/gl-clear.html`, `conformance2/vertex_arrays/vertex-array-object.html`, `conformance2/rendering/framebuffer-completeness-unaffected.html`, and `conformance2/uniforms/query-uniform-blocks-after-shader-detach.html`.
+
+`YUZUKO_WEBGL_CTS_FILTER` runs the enrolled paths that contain that string. When none contain it, that string is the path. `YUZUKO_WEBGL_CTS_UPDATE=1` rewrites `webgl.json` from the files that ran and keeps keys that did not run. `YUZUKO_WEBGL_CTS_NO_IGNORE=1` runs an ignored file.
 
 ## Packaging
 

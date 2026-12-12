@@ -22,6 +22,7 @@
     "**/target",
     "tests/wpt/suite",
     "tests/webgpu/suite",
+    "tests/webgl/suite",
     // Intentionally unparsable. The runtime tests expect a syntax error.
     "tests/source/bad.ts",
     "tests/defer/syntax_default.ts",

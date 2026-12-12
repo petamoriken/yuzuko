@@ -4,3 +4,6 @@
 [submodule "tests/webgpu/suite"]
 	path = tests/webgpu/suite
 	url = https://github.com/gpuweb/cts.git
+[submodule "tests/webgl/suite"]
+	path = tests/webgl/suite
+	url = https://github.com/KhronosGroup/WebGL.git
