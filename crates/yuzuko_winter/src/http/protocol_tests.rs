@@ -43,6 +43,9 @@ impl Drop for ClearAltSvc {
 }
 
 fn install_ring() {
+  // rustls 0.23.48 deprecates the *ring* provider. It has no post-quantum
+  // key exchange, and this runtime still uses it.
+  #[allow(deprecated)]
   let _ = rustls::crypto::ring::default_provider().install_default();
 }
 
@@ -157,6 +160,9 @@ fn tls_server(
   alpn: Vec<Vec<u8>>,
   tls12: bool,
 ) -> rustls::ServerConfig {
+  // rustls 0.23.48 deprecates the *ring* provider. It has no post-quantum
+  // key exchange, and this runtime still uses it.
+  #[allow(deprecated)]
   let provider = Arc::new(rustls::crypto::ring::default_provider());
   let versions: &[&rustls::SupportedProtocolVersion] = if tls12 {
     &[&rustls::version::TLS13, &rustls::version::TLS12]

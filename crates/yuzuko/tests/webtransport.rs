@@ -181,6 +181,9 @@ const SCRIPT: &str = r#"
 
 #[test]
 fn session_echoes_datagram_and_stream() {
+  // rustls 0.23.48 deprecates the *ring* provider. It has no post-quantum
+  // key exchange, and this runtime still uses it.
+  #[allow(deprecated)]
   let _ = rustls::crypto::ring::default_provider().install_default();
   let (port, hash) = start_server();
   let url = format!("https://127.0.0.1:{port}/");

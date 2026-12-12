@@ -906,7 +906,7 @@ fn is_svg_element(node: usvg::roxmltree::Node<'_, '_>) -> bool {
   is_known_svg_name(node.tag_name().name())
 }
 
-// Element names usvg 0.50 parses. Any other name is ignored with its subtree.
+// Element names usvg 0.51 parses. Any other name is ignored with its subtree.
 fn is_known_svg_name(name: &str) -> bool {
   matches!(
     name,
@@ -987,7 +987,7 @@ fn is_skipped_container(name: &str) -> bool {
   )
 }
 
-// Feature strings usvg 0.50 accepts, with its default language list of `en`.
+// Feature strings usvg 0.51 accepts, with its default language list of `en`.
 const SVG_FEATURES: &[&str] = &[
   "http://www.w3.org/TR/SVG11/feature#SVGDOM-static",
   "http://www.w3.org/TR/SVG11/feature#SVG-static",

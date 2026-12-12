@@ -67,17 +67,22 @@ pub(crate) fn decode(
   }
   let mut options = usvg::Options {
     resources_dir: None,
-    image_href_resolver: usvg::ImageHrefResolver {
-      resolve_data: usvg::ImageHrefResolver::default_data_resolver(),
-      resolve_string: Box::new(|_href, _options| None),
-    },
-    fontdb: Arc::new(database),
     ..Default::default()
   };
   if let Some(size) = scanned.default_size {
     options.default_size = size;
   }
-  let tree = usvg::Tree::from_data(rewritten.as_bytes(), &options)
+  // usvg 0.51 loads fonts through a resolver. The database is built above,
+  // including the faces this document and the caller installed.
+  let font_resolver = usvg::FontdbResolver::new(move || database);
+  let resolvers = usvg::Resolvers {
+    image_href: usvg::ImageHrefResolver {
+      resolve_data: usvg::ImageHrefResolver::default_data_resolver(),
+      resolve_string: Box::new(|_href, _options, _resolvers| None),
+    },
+    font: &font_resolver,
+  };
+  let tree = usvg::Tree::from_data(rewritten.as_bytes(), &options, &resolvers)
     .map_err(|_| SvgDecodeError::Corrupt)?;
   let size = tree.size();
   let width = reported_edge(size.width())?;

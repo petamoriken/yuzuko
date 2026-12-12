@@ -377,6 +377,9 @@ Yuzuko.stdout.writeSync(enc.encode(JSON.stringify(report)));
 fn install_ring() {
   static ONCE: Once = Once::new();
   ONCE.call_once(|| {
+    // rustls 0.23.48 deprecates the *ring* provider. It has no post-quantum
+    // key exchange, and this runtime still uses it.
+    #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
   });
 }
