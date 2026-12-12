@@ -97,7 +97,6 @@ window.addEventListener("pointercancel", () => {
   drawing = false;
 });
 
-
 window.addEventListener("keydown", (event) => {
   if (event.code === "Escape") {
     window.close();
