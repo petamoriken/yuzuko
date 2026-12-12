@@ -41,16 +41,17 @@ httparse = "1.10"
 v8 = "158"
 libc = "0.2"
 png = "0.18"
-# vello_gpu 0.4.0 and vello_cpu 0.4.0 require wgpu 30. Bump these together.
+# vello_gpu 0.5.0 and vello_cpu 0.5.0 require wgpu 30. Bump these together.
 wgpu = "30"
-vello_gpu = { version = "0.4.0", default-features = false, features = ["wgpu", "text"] }
-vello_cpu = { version = "0.4.0", features = ["f32_pipeline"] }
+vello_gpu = { version = "0.5.0", default-features = false, features = ["wgpu", "text"] }
+vello_cpu = { version = "0.5.0", features = ["f32_pipeline"] }
 half = "2"
 image-webp = "0.2"
 pollster = "1.0"
 flate2 = "1"
+# ring's default provider is deprecated. It has no post-quantum key exchange.
 rustls = { version = "0.23.46", default-features = false, features = [
-  "ring",
+  "aws_lc_rs",
   "std",
   "tls12",
 ] }
@@ -71,7 +72,7 @@ rcgen = "0.14"
 sha2 = "0.11.1"
 tokio = "1.53.3"
 web-transport-quinn = { version = "0.13.2", default-features = false, features = [
-  "ring",
+  "aws-lc-rs",
 ] }
 windows = "0.101"
 windows-sys = "0.101"

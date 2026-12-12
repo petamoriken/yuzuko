@@ -1154,7 +1154,7 @@ Erasure is cached in memory for the process, keyed by path, modified time, and l
 
 Parse and transform failures reject module evaluation with the source path and span. Dynamic `import()` and workers use this same loader.
 
-Image decoders are pure Rust. TLS uses rustls. HTTP/1.1 and HTTP/2 use hyper. HTTP/3 uses quinn and h3. `https:` offers ALPN `h2` and `http/1.1`. `http:` stays HTTP/1.1. A later request to an `https` origin uses HTTP/3 after an `Alt-Svc` `h3` advertisement when that alternative's host and port are granted. A denied alternative is not contacted. Versions are pinned in `Cargo.lock`. The oxc crates used for resolution and erasure stay on one version. A `v8` upgrade, and an oxc upgrade, are each their own change.
+Image decoders are pure Rust. TLS uses rustls with the aws-lc-rs provider. HTTP/1.1 and HTTP/2 use hyper. HTTP/3 uses quinn and h3. `https:` offers ALPN `h2` and `http/1.1`. `http:` stays HTTP/1.1. A later request to an `https` origin uses HTTP/3 after an `Alt-Svc` `h3` advertisement when that alternative's host and port are granted. A denied alternative is not contacted. Versions are pinned in `Cargo.lock`. The oxc crates used for resolution and erasure stay on one version. A `v8` upgrade, and an oxc upgrade, are each their own change.
 
 ## Console
 

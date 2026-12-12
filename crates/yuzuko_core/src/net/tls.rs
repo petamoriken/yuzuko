@@ -397,7 +397,7 @@ fn ca_certs(
   let Ok(array) = v8::Local::<v8::Array>::try_from(value) else {
     return Err(OpError::type_(CERTS));
   };
-  install_ring();
+  install_provider();
   let mut ders = Vec::new();
   let mut check = RootCertStore::empty();
   for index in 0..array.length() {
@@ -452,7 +452,7 @@ fn handshake(
 ) -> Result<StreamOwned<ClientConnection, TcpStream>, crate::net::tcp::Fail> {
   let _ = tcp.set_read_timeout(None);
   let _ = tcp.set_write_timeout(None);
-  install_ring();
+  install_provider();
   let mut roots = RootCertStore::empty();
   roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
   for der in ders {
@@ -502,8 +502,8 @@ fn handshake_fail(error: io::Error) -> crate::net::tcp::Fail {
   }
 }
 
-fn install_ring() {
-  let _ = rustls::crypto::ring::default_provider().install_default();
+fn install_provider() {
+  let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
 
 /// Runs one attempt on the stream while holding its lock. The socket has a

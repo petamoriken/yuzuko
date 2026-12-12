@@ -374,10 +374,10 @@ Yuzuko.stdout.writeSync(enc.encode(JSON.stringify(report)));
   );
 }
 
-fn install_ring() {
+fn install_provider() {
   static ONCE: Once = Once::new();
   ONCE.call_once(|| {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
   });
 }
 
@@ -388,7 +388,7 @@ struct Material {
 }
 
 fn material() -> Material {
-  install_ring();
+  install_provider();
   let ca_key = rcgen::KeyPair::generate().expect("ca key");
   let mut ca_params =
     rcgen::CertificateParams::new(Vec::<String>::new()).expect("ca params");

@@ -42,12 +42,12 @@ impl Drop for ClearAltSvc {
   }
 }
 
-fn install_ring() {
-  let _ = rustls::crypto::ring::default_provider().install_default();
+fn install_provider() {
+  let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
 
 fn material() -> Material {
-  install_ring();
+  install_provider();
   let ca_key = rcgen::KeyPair::generate().expect("ca key");
   let mut ca_params =
     rcgen::CertificateParams::new(Vec::<String>::new()).expect("ca params");
@@ -157,7 +157,7 @@ fn tls_server(
   alpn: Vec<Vec<u8>>,
   tls12: bool,
 ) -> rustls::ServerConfig {
-  let provider = Arc::new(rustls::crypto::ring::default_provider());
+  let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
   let versions: &[&rustls::SupportedProtocolVersion] = if tls12 {
     &[&rustls::version::TLS13, &rustls::version::TLS12]
   } else {

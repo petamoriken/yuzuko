@@ -16,6 +16,9 @@ updates:
     ignore:
       - dependency-name: "v8"
       - dependency-name: "oxc_*"
+      # vello_gpu 0.5 still requires wgpu 30. Drop this when they move together.
+      - dependency-name: "wgpu"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: npm
     directory: /

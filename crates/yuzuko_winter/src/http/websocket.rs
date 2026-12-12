@@ -473,7 +473,7 @@ fn tls_connector() -> tokio_rustls::TlsConnector {
   static CONFIG: std::sync::OnceLock<Arc<rustls::ClientConfig>> =
     std::sync::OnceLock::new();
   let config = CONFIG.get_or_init(|| {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     Arc::new(

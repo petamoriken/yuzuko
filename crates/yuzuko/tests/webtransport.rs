@@ -181,7 +181,7 @@ const SCRIPT: &str = r#"
 
 #[test]
 fn session_echoes_datagram_and_stream() {
-  let _ = rustls::crypto::ring::default_provider().install_default();
+  let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
   let (port, hash) = start_server();
   let url = format!("https://127.0.0.1:{port}/");
   let listed = hash

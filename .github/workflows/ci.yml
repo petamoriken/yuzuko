@@ -82,6 +82,7 @@ jobs:
       # which is the python3.9-venv package on this image. setup-python
       # installs the runner's Ubuntu build, which needs a newer glibc.
       # DejaVu is a face for the generic families and queryLocalFonts.
+      # cmake builds aws-lc, the rustls crypto provider.
       - name: Install Linux packages
         if: matrix.container == 'ubuntu:20.04'
         run: |
@@ -98,6 +99,7 @@ jobs:
             git \
             sudo \
             build-essential \
+            cmake \
             pkg-config \
             python3.9 \
             python3.9-venv \
@@ -364,6 +366,7 @@ jobs:
           # This image has ubuntu-keyring and no CA bundle, so the first fetch
           # skips the TLS peer check. Apt still verifies the signed InRelease.
           # ca-certificates covers the package download after that.
+          # cmake builds aws-lc, the rustls crypto provider.
           sed -i 's|http://|https://|g' /etc/apt/sources.list
           apt-get -o Acquire::https::Verify-Peer=false update
           DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::https::Verify-Peer=false \
@@ -373,6 +376,7 @@ jobs:
             git \
             sudo \
             build-essential \
+            cmake \
             pkg-config \
             python3 \
             libgtk-3-dev \
