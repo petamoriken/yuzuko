@@ -70,6 +70,8 @@ struct Member {
   signature: syn::Signature,
   block: syn::Block,
   vis: syn::Visibility,
+  /// `#[allow]` on the host method. Other attributes are not re-emitted.
+  allows: Vec<syn::Attribute>,
   /// Web IDL operation length: required arguments before the first optional.
   length: i32,
   /// Arguments required before the body runs. Defaults to `length`.
@@ -576,6 +578,11 @@ fn classify(mut method: ImplItemFn) -> syn::Result<Member> {
       kept.push(attr);
     }
   }
+  let allows: Vec<_> = kept
+    .iter()
+    .filter(|attr| attr.path().is_ident("allow"))
+    .cloned()
+    .collect();
   method.attrs = kept;
   let receiver = receiver_of(&method);
   let has_this = method.sig.inputs.iter().any(is_this_param);
@@ -642,6 +649,7 @@ fn classify(mut method: ImplItemFn) -> syn::Result<Member> {
     signature: method.sig,
     block: method.block,
     vis: method.vis,
+    allows,
     length,
     arity,
     promise,
@@ -675,7 +683,8 @@ fn plain_inner(member: &Member) -> TokenStream {
   strip_param_attrs(&mut inner_sig);
   let vis = &member.vis;
   let block = &member.block;
-  quote! { #vis #inner_sig #block }
+  let allows = &member.allows;
+  quote! { #(#allows)* #vis #inner_sig #block }
 }
 
 fn after_wrap_impl(self_ty: &Type, hook: Option<&Member>) -> TokenStream {
@@ -769,7 +778,8 @@ fn emit_member(
   strip_param_attrs(&mut inner_sig);
   let vis = &member.vis;
   let block = &member.block;
-  let inner = quote! { #vis #inner_sig #block };
+  let allows = &member.allows;
+  let inner = quote! { #(#allows)* #vis #inner_sig #block };
   let callback = &member.callback;
   let call = quote! { Self::#inner_ident(#(#call_args),*) };
   let unwrap_this = if has_self {

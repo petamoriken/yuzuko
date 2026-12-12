@@ -89,6 +89,29 @@ macro_rules! context_impl {
       }
 
       #[getter]
+      fn drawing_buffer_color_space(&self) -> String {
+        binding::drawing_buffer_color_space(self.id)
+      }
+
+      #[setter]
+      fn drawing_buffer_color_space(
+        &self,
+        value: String,
+      ) -> Result<(), OpError> {
+        binding::set_drawing_buffer_color_space(self.id, &value)
+      }
+
+      #[getter]
+      fn unpack_color_space(&self) -> String {
+        binding::unpack_color_space(self.id)
+      }
+
+      #[setter]
+      fn unpack_color_space(&self, value: String) -> Result<(), OpError> {
+        binding::set_unpack_color_space(self.id, &value)
+      }
+
+      #[getter]
       fn canvas(&self, scope: &mut v8::PinScope) -> Js {
         let value = yuzuko_core::op::traced_local(scope, &self.canvas.borrow())
           .map(v8::Local::<v8::Value>::from)
@@ -757,6 +780,89 @@ macro_rules! context_impl {
         binding::depth_mask(self.id, flag);
       }
 
+      fn stencil_func(&self, func: u32, reference: i32, mask: u32) {
+        binding::stencil_func(self.id, func, reference, mask);
+      }
+
+      fn stencil_func_separate(
+        &self,
+        face: u32,
+        func: u32,
+        reference: i32,
+        mask: u32,
+      ) {
+        binding::stencil_func_separate(self.id, face, func, reference, mask);
+      }
+
+      fn stencil_mask(&self, mask: u32) {
+        binding::stencil_mask(self.id, mask);
+      }
+
+      fn stencil_mask_separate(&self, face: u32, mask: u32) {
+        binding::stencil_mask_separate(self.id, face, mask);
+      }
+
+      fn stencil_op(&self, fail: u32, zfail: u32, zpass: u32) {
+        binding::stencil_op(self.id, fail, zfail, zpass);
+      }
+
+      fn stencil_op_separate(
+        &self,
+        face: u32,
+        fail: u32,
+        zfail: u32,
+        zpass: u32,
+      ) {
+        binding::stencil_op_separate(self.id, face, fail, zfail, zpass);
+      }
+
+      #[allow(clippy::too_many_arguments)]
+      #[rename("copyTexImage2D")]
+      fn copy_tex_image_2d(
+        &self,
+        target: u32,
+        level: i32,
+        internalformat: u32,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        border: i32,
+      ) {
+        binding::copy_tex_image_2d(
+          self.id,
+          target,
+          level,
+          internalformat,
+          [x, y],
+          [width, height],
+          border,
+        );
+      }
+
+      #[allow(clippy::too_many_arguments)]
+      #[rename("copyTexSubImage2D")]
+      fn copy_tex_sub_image_2d(
+        &self,
+        target: u32,
+        level: i32,
+        xoffset: i32,
+        yoffset: i32,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+      ) {
+        binding::copy_tex_sub_image_2d(
+          self.id,
+          target,
+          level,
+          [xoffset, yoffset],
+          [x, y],
+          [width, height],
+        );
+      }
+
       fn cull_face(&self, mode: u32) {
         binding::cull_face(self.id, mode);
       }
@@ -1247,6 +1353,30 @@ context_impl!(WebGL2RenderingContext, "WebGL2RenderingContext", true, {
     args: &v8::FunctionCallbackArguments,
   ) -> Result<(), OpError> {
     binding::tex_sub_image_3d(scope, self.id, args)
+  }
+
+  #[allow(clippy::too_many_arguments)]
+  #[rename("copyTexSubImage3D")]
+  fn copy_tex_sub_image_3d(
+    &self,
+    target: u32,
+    level: i32,
+    xoffset: i32,
+    yoffset: i32,
+    zoffset: i32,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+  ) {
+    binding::copy_tex_sub_image_3d(
+      self.id,
+      target,
+      level,
+      [xoffset, yoffset, zoffset],
+      [x, y],
+      [width, height],
+    );
   }
 
   fn read_buffer(&self, src: u32) {

@@ -5,7 +5,10 @@
 
 use yuzuko_core::op::{FromV8, Js, OpError};
 
-use crate::draw::{ActiveInfo, FixedState, MultiDraw, UniformRead};
+use crate::color::ColorSpace;
+use crate::draw::{
+  ActiveInfo, FixedState, MultiDraw, StencilFace, UniformRead,
+};
 use crate::engine::{Attrs, Engine};
 use crate::fbo::AttachmentQuery;
 use crate::host::{self, ObjectRef};
@@ -1345,6 +1348,121 @@ pub(crate) fn depth_mask(id: u64, write: bool) {
   let _ = host::with_engine(id, |engine| engine.depth_mask(write));
 }
 
+pub(crate) fn stencil_func(id: u64, func: u32, reference: i32, mask: u32) {
+  let _ = host::with_engine(id, |engine| {
+    engine.stencil_func(func, reference, mask);
+  });
+}
+
+pub(crate) fn stencil_func_separate(
+  id: u64,
+  face: u32,
+  func: u32,
+  reference: i32,
+  mask: u32,
+) {
+  let _ = host::with_engine(id, |engine| {
+    engine.stencil_func_separate(face, func, reference, mask);
+  });
+}
+
+pub(crate) fn stencil_mask(id: u64, mask: u32) {
+  let _ = host::with_engine(id, |engine| engine.stencil_mask(mask));
+}
+
+pub(crate) fn stencil_mask_separate(id: u64, face: u32, mask: u32) {
+  let _ =
+    host::with_engine(id, |engine| engine.stencil_mask_separate(face, mask));
+}
+
+pub(crate) fn stencil_op(id: u64, fail: u32, zfail: u32, zpass: u32) {
+  let _ = host::with_engine(id, |engine| engine.stencil_op(fail, zfail, zpass));
+}
+
+pub(crate) fn stencil_op_separate(
+  id: u64,
+  face: u32,
+  fail: u32,
+  zfail: u32,
+  zpass: u32,
+) {
+  let _ = host::with_engine(id, |engine| {
+    engine.stencil_op_separate(face, fail, zfail, zpass);
+  });
+}
+
+pub(crate) fn copy_tex_image_2d(
+  id: u64,
+  target: u32,
+  level: i32,
+  internal: u32,
+  origin: [i32; 2],
+  size: [i32; 2],
+  border: i32,
+) {
+  let _ = host::with_engine(id, |engine| {
+    engine.copy_tex_image_2d(target, level, internal, origin, size, border);
+  });
+}
+
+pub(crate) fn copy_tex_sub_image_2d(
+  id: u64,
+  target: u32,
+  level: i32,
+  offset: [i32; 2],
+  origin: [i32; 2],
+  size: [i32; 2],
+) {
+  let _ = host::with_engine(id, |engine| {
+    engine.copy_tex_sub_image_2d(target, level, offset, origin, size);
+  });
+}
+
+pub(crate) fn copy_tex_sub_image_3d(
+  id: u64,
+  target: u32,
+  level: i32,
+  offset: [i32; 3],
+  origin: [i32; 2],
+  size: [i32; 2],
+) {
+  let _ = host::with_engine(id, |engine| {
+    engine.copy_tex_sub_image_3d(target, level, offset, origin, size);
+  });
+}
+
+pub(crate) fn drawing_buffer_color_space(id: u64) -> String {
+  host::with_engine(id, |engine| {
+    engine.drawing_buffer_color_space.as_str().to_string()
+  })
+  .unwrap_or_else(|| "srgb".to_string())
+}
+
+pub(crate) fn set_drawing_buffer_color_space(
+  id: u64,
+  value: &str,
+) -> Result<(), OpError> {
+  let space = ColorSpace::parse(value)?;
+  let _ = host::with_engine(id, |engine| {
+    engine.set_drawing_buffer_color_space(space);
+  });
+  Ok(())
+}
+
+pub(crate) fn unpack_color_space(id: u64) -> String {
+  host::with_engine(id, |engine| engine.unpack_color_space.as_str().to_string())
+    .unwrap_or_else(|| "srgb".to_string())
+}
+
+pub(crate) fn set_unpack_color_space(
+  id: u64,
+  value: &str,
+) -> Result<(), OpError> {
+  let space = ColorSpace::parse(value)?;
+  let _ = host::with_engine(id, |engine| engine.set_unpack_color_space(space));
+  Ok(())
+}
+
 pub(crate) fn cull_face(id: u64, mode: u32) {
   let _ = host::with_engine(id, |engine| engine.cull_face(mode));
 }
@@ -2206,6 +2324,8 @@ struct Snap {
   vendor: String,
   renderer: String,
   read_buffer: u32,
+  stencil_front: StencilFace,
+  stencil_back: StencilFace,
   texture_2d: u64,
   texture_cube: u64,
   texture_3d: u64,
@@ -2259,6 +2379,8 @@ fn snapshot(id: u64) -> Option<Snap> {
     renderer: engine.renderer.clone(),
     draw_fbo: engine.draw.draw_fbo.is_some(),
     read_buffer: engine.read_source(),
+    stencil_front: engine.draw.stencil_front,
+    stencil_back: engine.draw.stencil_back,
     texture_2d: engine.texture_binding(0x0DE1),
     texture_cube: engine.texture_binding(0x8513),
     texture_3d: engine.texture_binding(0x806F),
@@ -2402,10 +2524,20 @@ fn parameter_state(
     0x2A00 => js_f64(scope, f64::from(snap.polygon_units)),
     0x80AA => js_f64(scope, f64::from(snap.coverage_value)),
     0x80AB => flag!(snap.coverage_invert),
-    0x0B92 | 0x8800 => number!(0x0207),
-    0x0B97 | 0x8CA3 => number!(0),
-    0x0B93 | 0x0B98 | 0x8CA4 | 0x8CA5 => number!(0xFFFF_FFFF),
-    0x0B94 | 0x0B95 | 0x0B96 | 0x8801 | 0x8802 | 0x8803 => number!(0x1E00),
+    0x0B92 => number!(snap.stencil_front.func),
+    0x8800 => number!(snap.stencil_back.func),
+    0x0B97 => number!(snap.stencil_front.reference as u32),
+    0x8CA3 => number!(snap.stencil_back.reference as u32),
+    0x0B93 => number!(snap.stencil_front.value_mask),
+    0x0B98 => number!(snap.stencil_front.write_mask),
+    0x8CA4 => number!(snap.stencil_back.value_mask),
+    0x8CA5 => number!(snap.stencil_back.write_mask),
+    0x0B94 => number!(snap.stencil_front.fail),
+    0x0B95 => number!(snap.stencil_front.zfail),
+    0x0B96 => number!(snap.stencil_front.zpass),
+    0x8801 => number!(snap.stencil_back.fail),
+    0x8802 => number!(snap.stencil_back.zfail),
+    0x8803 => number!(snap.stencil_back.zpass),
     0x8A28 if webgl2 => name!(KIND_BUFFER, fixed.uniform_buffer),
     0x85B5 if snap.vertex_array_cap => {
       name!(KIND_VERTEX_ARRAY, fixed.vertex_array)

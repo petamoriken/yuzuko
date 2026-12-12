@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use crate::color::ColorSpace;
 use crate::gpu::{self, Gpu};
 
 pub const COLOR_BUFFER_BIT: u32 = 0x00004000;
@@ -146,7 +147,10 @@ pub struct Engine {
   pub(crate) scissor_box: [i32; 4],
   pub(crate) scissor_test: bool,
   pub(crate) pack_alignment: u32,
+  /// `UNPACK_COLORSPACE_CONVERSION_WEBGL`. `0` is `NONE`.
   pub(crate) unpack_colorspace: u32,
+  pub(crate) unpack_color_space: ColorSpace,
+  pub(crate) drawing_buffer_color_space: ColorSpace,
   pub(crate) error: u32,
   pub(crate) draw: crate::draw::State,
   clear_layout: wgpu::BindGroupLayout,
@@ -236,6 +240,8 @@ impl Engine {
       scissor_test: false,
       pack_alignment: 4,
       unpack_colorspace: 0x9244,
+      unpack_color_space: ColorSpace::Srgb,
+      drawing_buffer_color_space: ColorSpace::Srgb,
       error: NO_ERROR,
       clear_layout,
       clear_buffer,
@@ -469,6 +475,35 @@ impl Engine {
     self.clear_stencil = stencil as u32;
   }
 
+  pub fn set_unpack_color_space(&mut self, space: ColorSpace) {
+    self.unpack_color_space = space;
+  }
+
+  /// A change clears the default color buffer to transparent black. Depth
+  /// and stencil stay. The same space is a no-op.
+  pub fn set_drawing_buffer_color_space(&mut self, space: ColorSpace) {
+    if self.drawing_buffer_color_space == space {
+      return;
+    }
+    self.drawing_buffer_color_space = space;
+    self.reset_drawing_color();
+  }
+
+  fn reset_drawing_color(&mut self) {
+    let clear_color = self.clear_color;
+    let color_mask = self.color_mask;
+    let scissor_test = self.scissor_test;
+    let draw_fbo = self.draw.draw_fbo.take();
+    self.clear_color = [0.0, 0.0, 0.0, 0.0];
+    self.color_mask = [true, true, true, true];
+    self.scissor_test = false;
+    self.clear(COLOR_BUFFER_BIT);
+    self.clear_color = clear_color;
+    self.color_mask = color_mask;
+    self.scissor_test = scissor_test;
+    self.draw.draw_fbo = draw_fbo;
+  }
+
   pub fn color_mask(
     &mut self,
     red: bool,
@@ -659,6 +694,29 @@ impl Engine {
     if width == 0 || height == 0 {
       return Ok(Vec::new());
     }
+    let pixels = self.read_color_tight(x, y, width, height)?;
+    Ok(pack_rows(
+      &pixels,
+      width as u32,
+      height as u32,
+      self.pack_alignment,
+    ))
+  }
+
+  /// Tight RGBA8 from the read framebuffer. Row 0 is the WebGL origin.
+  /// Zero width or height is not handled here: `readPixels` returns before
+  /// this, and a copy checks the framebuffer itself.
+  pub(crate) fn read_color_tight(
+    &mut self,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+  ) -> Result<Vec<u8>, ()> {
+    if self.version >= 2 && self.read_source() == 0 {
+      self.set_error(INVALID_OPERATION);
+      return Err(());
+    }
     let Some(images) = self.read_images() else {
       return Err(());
     };
@@ -767,9 +825,7 @@ impl Engine {
         pixel[3] = 255;
       }
     }
-    let packed =
-      pack_rows(&pixels, width as u32, height as u32, self.pack_alignment);
-    Ok(packed)
+    Ok(pixels)
   }
 
   fn allocate_targets(&mut self, reset: bool) {

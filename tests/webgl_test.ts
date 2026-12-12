@@ -1703,3 +1703,269 @@ Yuzuko.test("texture units reach TEXTURE31", () => {
   );
   assert(gl.getError() === gl.NO_ERROR, "link error stays in the status");
 });
+
+Yuzuko.test("copyTexImage2D copies framebuffer texels", () => {
+  const gl = new OffscreenCanvas(1, 1).getContext("webgl");
+  assert(gl, "context");
+  assert(typeof gl.copyTexImage2D === "function", "copyTexImage2D");
+  assert(!("copyTexSubImage3D" in gl), "no copy3d");
+  gl.clearColor(1, 0, 0, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  const texture = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  nearest(gl);
+  gl.copyTexImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 0, 0, 1, 1, 0);
+  assert(gl.getError() === gl.NO_ERROR, "copy");
+  const program = link(
+    gl,
+    "attribute vec2 a_pos;\nvoid main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+    "precision mediump float;\nuniform sampler2D u_tex;\nvoid main(){ gl_FragColor = texture2D(u_tex, vec2(0.5)); }\n",
+  );
+  bindTriangle(gl, program);
+  gl.clearColor(0, 0, 0, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  equal(read(gl, 1, 1), [255, 0, 0, 255], "sampled red");
+
+  gl.clearColor(0, 1, 0, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 0, 0, 1, 1);
+  assert(gl.getError() === gl.NO_ERROR, "sub");
+  gl.clearColor(0, 0, 0, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  equal(read(gl, 1, 1), [0, 255, 0, 255], "sampled green");
+
+  gl.copyTexImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 0, 0, 1, 1, 1);
+  assert(gl.getError() === gl.INVALID_VALUE, "border");
+  gl.copyTexImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 0, 0, 2, 1, 0);
+  assert(gl.getError() === gl.INVALID_OPERATION, "outside");
+  gl.copyTexImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT, 0, 0, 1, 1, 0);
+  assert(gl.getError() !== gl.NO_ERROR, "depth");
+
+  const gl2 = new OffscreenCanvas(1, 1).getContext("webgl2");
+  assert(gl2, "webgl2");
+  assert(typeof gl2.copyTexSubImage3D === "function", "copy3d");
+  gl2.clearColor(1, 0, 0, 1);
+  gl2.clear(gl2.COLOR_BUFFER_BIT);
+  const volume = gl2.createTexture();
+  gl2.bindTexture(gl2.TEXTURE_3D, volume);
+  gl2.texParameteri(gl2.TEXTURE_3D, gl2.TEXTURE_MIN_FILTER, gl2.NEAREST);
+  gl2.texParameteri(gl2.TEXTURE_3D, gl2.TEXTURE_MAG_FILTER, gl2.NEAREST);
+  gl2.texImage3D(
+    gl2.TEXTURE_3D,
+    0,
+    gl2.RGBA,
+    1,
+    1,
+    2,
+    0,
+    gl2.RGBA,
+    gl2.UNSIGNED_BYTE,
+    bytes([0, 0, 0, 255, 0, 0, 0, 255]),
+  );
+  gl2.copyTexSubImage3D(gl2.TEXTURE_3D, 0, 0, 0, 0, 0, 0, 1, 1);
+  assert(gl2.getError() === gl2.NO_ERROR, "slice copy");
+  gl2.clearColor(0, 1, 0, 1);
+  gl2.clear(gl2.COLOR_BUFFER_BIT);
+  gl2.copyTexSubImage3D(gl2.TEXTURE_3D, 0, 0, 0, 1, 0, 0, 1, 1);
+  assert(gl2.getError() === gl2.NO_ERROR, "slice copy 1");
+  const sampled = link(
+    gl2,
+    "#version 300 es\nin vec2 a_pos;\nvoid main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+    "#version 300 es\nprecision mediump float;\nuniform mediump sampler3D u_tex;\nuniform float u_z;\nout vec4 o;\nvoid main(){ o = texture(u_tex, vec3(0.5, 0.5, u_z)); }\n",
+  );
+  bindTriangle(gl2, sampled);
+  const depth = gl2.getUniformLocation(sampled, "u_z");
+  assert(depth, "u_z");
+  gl2.uniform1f(depth, 0.25);
+  gl2.drawArrays(gl2.TRIANGLES, 0, 3);
+  equal(read(gl2, 1, 1), [255, 0, 0, 255], "slice0");
+  gl2.uniform1f(depth, 0.75);
+  gl2.drawArrays(gl2.TRIANGLES, 0, 3);
+  equal(read(gl2, 1, 1), [0, 255, 0, 255], "slice1");
+});
+
+Yuzuko.test("stencil test keeps and replaces fragments", () => {
+  const gl = new OffscreenCanvas(1, 1).getContext("webgl", { stencil: true });
+  assert(gl, "context");
+  assert(gl.getParameter(gl.STENCIL_BITS) === 8, "stencil bits");
+  const program = link(
+    gl,
+    "attribute vec2 a_pos;\nvoid main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+    "precision mediump float;\nuniform vec4 u_color;\nvoid main(){ gl_FragColor = u_color; }\n",
+  );
+  bindTriangle(gl, program);
+  const color = gl.getUniformLocation(program, "u_color");
+  assert(color, "u_color");
+  gl.enable(gl.STENCIL_TEST);
+  gl.clearColor(1, 0, 0, 1);
+  gl.clearStencil(0);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+  gl.stencilFunc(gl.EQUAL, 1, 0xff);
+  gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
+  gl.uniform4f(color, 0, 1, 0, 1);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  equal(read(gl, 1, 1), [255, 0, 0, 255], "equal rejects");
+
+  gl.stencilFunc(gl.ALWAYS, 1, 0xff);
+  gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  equal(read(gl, 1, 1), [0, 255, 0, 255], "replace");
+
+  gl.stencilFunc(gl.EQUAL, 1, 0xff);
+  gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
+  gl.uniform4f(color, 0, 0, 1, 1);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  equal(read(gl, 1, 1), [0, 0, 255, 255], "equal passes");
+
+  gl.clearStencil(0);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+  gl.stencilMask(0);
+  gl.stencilFunc(gl.ALWAYS, 1, 0xff);
+  gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE);
+  gl.uniform4f(color, 0, 1, 0, 1);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  equal(read(gl, 1, 1), [0, 255, 0, 255], "masked draw");
+  gl.stencilMask(0xff);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.stencilFunc(gl.EQUAL, 1, 0xff);
+  gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  equal(read(gl, 1, 1), [255, 0, 0, 255], "mask blocked the write");
+
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+  gl.frontFace(gl.CW);
+  gl.stencilFunc(gl.ALWAYS, 0, 0xff);
+  gl.stencilFuncSeparate(gl.BACK, gl.EQUAL, 1, 0xff);
+  gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
+  gl.uniform4f(color, 0, 1, 0, 1);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  equal(read(gl, 1, 1), [255, 0, 0, 255], "back face rejects");
+
+  gl.stencilFuncSeparate(gl.FRONT, gl.NEVER, 3, 0x0f);
+  gl.stencilOpSeparate(gl.FRONT, gl.ZERO, gl.INVERT, gl.INCR_WRAP);
+  gl.stencilMaskSeparate(gl.FRONT, 0x11);
+  gl.stencilFuncSeparate(gl.BACK, gl.EQUAL, 4, 0x22);
+  gl.stencilOpSeparate(gl.BACK, gl.KEEP, gl.DECR_WRAP, gl.REPLACE);
+  gl.stencilMaskSeparate(gl.BACK, 0x33);
+  assert(gl.getParameter(gl.STENCIL_FUNC) === gl.NEVER, "front func");
+  assert(gl.getParameter(gl.STENCIL_REF) === 3, "front ref");
+  assert(gl.getParameter(gl.STENCIL_VALUE_MASK) === 0x0f, "front read");
+  assert(gl.getParameter(gl.STENCIL_WRITEMASK) === 0x11, "front write");
+  assert(gl.getParameter(gl.STENCIL_FAIL) === gl.ZERO, "front fail");
+  assert(
+    gl.getParameter(gl.STENCIL_PASS_DEPTH_FAIL) === gl.INVERT,
+    "front zfail",
+  );
+  assert(
+    gl.getParameter(gl.STENCIL_PASS_DEPTH_PASS) === gl.INCR_WRAP,
+    "front zpass",
+  );
+  assert(gl.getParameter(gl.STENCIL_BACK_FUNC) === gl.EQUAL, "back func");
+  assert(gl.getParameter(gl.STENCIL_BACK_REF) === 4, "back ref");
+  assert(gl.getParameter(gl.STENCIL_BACK_VALUE_MASK) === 0x22, "back read");
+  assert(gl.getParameter(gl.STENCIL_BACK_WRITEMASK) === 0x33, "back write");
+  assert(gl.getParameter(gl.STENCIL_BACK_FAIL) === gl.KEEP, "back fail");
+  assert(
+    gl.getParameter(gl.STENCIL_BACK_PASS_DEPTH_FAIL) === gl.DECR_WRAP,
+    "back zfail",
+  );
+  assert(
+    gl.getParameter(gl.STENCIL_BACK_PASS_DEPTH_PASS) === gl.REPLACE,
+    "back zpass",
+  );
+  gl.stencilFunc(0x9999, 9, 0xff);
+  assert(gl.getError() === gl.INVALID_ENUM, "bad func");
+  assert(gl.getParameter(gl.STENCIL_REF) === 3, "ref unchanged");
+});
+
+Yuzuko.test("color spaces convert unsigned-byte uploads", () => {
+  const gl = new OffscreenCanvas(1, 1).getContext("webgl");
+  assert(gl, "context");
+  assert(gl.drawingBufferColorSpace === "srgb", "drawing default");
+  assert(gl.unpackColorSpace === "srgb", "unpack default");
+  const texture = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  nearest(gl);
+  const pixel = bytes([128, 64, 32, 255]);
+  const upload = (): void => {
+    gl.texImage2D(
+      gl.TEXTURE_2D,
+      0,
+      gl.RGBA,
+      1,
+      1,
+      0,
+      gl.RGBA,
+      gl.UNSIGNED_BYTE,
+      pixel,
+    );
+  };
+  upload();
+  const program = link(
+    gl,
+    "attribute vec2 a_pos;\nvoid main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+    "precision mediump float;\nuniform sampler2D u_tex;\nvoid main(){ gl_FragColor = texture2D(u_tex, vec2(0.5)); }\n",
+  );
+  bindTriangle(gl, program);
+  const draw = (): number[] => {
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    return read(gl, 1, 1);
+  };
+  equal(draw(), [128, 64, 32, 255], "identity");
+
+  gl.unpackColorSpace = "display-p3";
+  upload();
+  const converted = draw();
+  const [red = 0, green = 0, blue = 0, alpha = 0] = converted;
+  assert(
+    red >= 136
+      && red <= 140
+      && green >= 57
+      && green <= 61
+      && blue >= 19
+      && blue <= 23
+      && alpha === 255,
+    converted.join(),
+  );
+
+  gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+  upload();
+  equal(draw(), [128, 64, 32, 255], "none");
+
+  gl.pixelStorei(
+    gl.UNPACK_COLORSPACE_CONVERSION_WEBGL,
+    gl.BROWSER_DEFAULT_WEBGL,
+  );
+  gl.clearColor(1, 0, 0, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.drawingBufferColorSpace = "display-p3";
+  equal(read(gl, 1, 1), [0, 0, 0, 0], "cleared");
+  assert(gl.drawingBufferColorSpace === "display-p3", "drawing p3");
+  upload();
+  equal(draw(), [128, 64, 32, 255], "same space");
+
+  gl.unpackColorSpace = "srgb";
+  upload();
+  const back = draw();
+  const [backRed = 0, backGreen = 0, backBlue = 0, backAlpha = 0] = back;
+  assert(
+    backRed >= 118
+      && backRed <= 122
+      && backGreen >= 65
+      && backGreen <= 69
+      && backBlue >= 37
+      && backBlue <= 41
+      && backAlpha === 255,
+    back.join(),
+  );
+  let name = "";
+  try {
+    gl.unpackColorSpace = "rec2020" as PredefinedColorSpace;
+  } catch (error) {
+    name = error instanceof TypeError ? error.name : "";
+  }
+  assert(name === "TypeError", name);
+  assert(gl.unpackColorSpace === "srgb", "unchanged");
+});

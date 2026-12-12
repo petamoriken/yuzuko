@@ -236,6 +236,49 @@ impl Default for Cull {
   }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StencilFace {
+  pub func: u32,
+  pub reference: i32,
+  pub value_mask: u32,
+  pub write_mask: u32,
+  pub fail: u32,
+  pub zfail: u32,
+  pub zpass: u32,
+}
+
+impl Default for StencilFace {
+  fn default() -> Self {
+    Self {
+      func: 0x0207,
+      reference: 0,
+      value_mask: 0xFFFF_FFFF,
+      write_mask: 0xFFFF_FFFF,
+      fail: 0x1E00,
+      zfail: 0x1E00,
+      zpass: 0x1E00,
+    }
+  }
+}
+
+/// Compare and operations are per face. The reference and the masks are the
+/// single values wgpu can set. `on` is false when the test is off or the
+/// pass has no stencil, and the other fields are then zero.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
+struct StencilKey {
+  on: bool,
+  front_func: u32,
+  front_fail: u32,
+  front_zfail: u32,
+  front_zpass: u32,
+  back_func: u32,
+  back_fail: u32,
+  back_zfail: u32,
+  back_zpass: u32,
+  read_mask: u32,
+  write_mask: u32,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct PipeKey {
   program: u64,
@@ -261,6 +304,7 @@ struct PipeKey {
   colors: u8,
   format: u8,
   depth_format: u8,
+  stencil: StencilKey,
 }
 
 struct Extras {
@@ -303,6 +347,8 @@ pub struct State {
   sample_alpha_to_coverage: bool,
   sample_coverage: bool,
   stencil_test: bool,
+  pub(crate) stencil_front: StencilFace,
+  pub(crate) stencil_back: StencilFace,
   line_width: f32,
   pipelines: HashMap<PipeKey, wgpu::RenderPipeline>,
   extras: Option<Extras>,
@@ -350,6 +396,8 @@ impl State {
       sample_alpha_to_coverage: false,
       sample_coverage: false,
       stencil_test: false,
+      stencil_front: StencilFace::default(),
+      stencil_back: StencilFace::default(),
       line_width: 1.0,
       pipelines: HashMap::new(),
       extras: None,
@@ -1376,6 +1424,80 @@ impl Engine {
     self.depth_mask = write;
   }
 
+  pub fn stencil_func(&mut self, func: u32, reference: i32, mask: u32) {
+    self.stencil_func_separate(0x0408, func, reference, mask);
+  }
+
+  pub fn stencil_func_separate(
+    &mut self,
+    face: u32,
+    func: u32,
+    reference: i32,
+    mask: u32,
+  ) {
+    if !is_stencil_face(face) || compare(func).is_none() {
+      self.set_error(INVALID_ENUM);
+      return;
+    }
+    let reference = reference.clamp(0, 255);
+    self.write_stencil_face(face, |stored| {
+      stored.func = func;
+      stored.reference = reference;
+      stored.value_mask = mask;
+    });
+  }
+
+  pub fn stencil_mask(&mut self, mask: u32) {
+    self.stencil_mask_separate(0x0408, mask);
+  }
+
+  pub fn stencil_mask_separate(&mut self, face: u32, mask: u32) {
+    if !is_stencil_face(face) {
+      self.set_error(INVALID_ENUM);
+      return;
+    }
+    self.write_stencil_face(face, |stored| stored.write_mask = mask);
+  }
+
+  pub fn stencil_op(&mut self, fail: u32, zfail: u32, zpass: u32) {
+    self.stencil_op_separate(0x0408, fail, zfail, zpass);
+  }
+
+  pub fn stencil_op_separate(
+    &mut self,
+    face: u32,
+    fail: u32,
+    zfail: u32,
+    zpass: u32,
+  ) {
+    if !is_stencil_face(face)
+      || stencil_operation(fail).is_none()
+      || stencil_operation(zfail).is_none()
+      || stencil_operation(zpass).is_none()
+    {
+      self.set_error(INVALID_ENUM);
+      return;
+    }
+    self.write_stencil_face(face, |stored| {
+      stored.fail = fail;
+      stored.zfail = zfail;
+      stored.zpass = zpass;
+    });
+  }
+
+  fn write_stencil_face(
+    &mut self,
+    face: u32,
+    apply: impl Fn(&mut StencilFace),
+  ) {
+    if face != 0x0405 {
+      apply(&mut self.draw.stencil_front);
+    }
+    if face != 0x0404 {
+      apply(&mut self.draw.stencil_back);
+    }
+  }
+
   pub fn create_vertex_array(&mut self) -> u64 {
     if !self.caps.vertex_array {
       self.set_error(INVALID_OPERATION);
@@ -1926,6 +2048,29 @@ impl Engine {
       self.set_error(INVALID_OPERATION);
       return;
     }
+    let side = stencil_side(
+      self.draw.cull.enabled,
+      self.draw.cull.face,
+      self.draw.cull.cw,
+      mode,
+      &fetched,
+      assembled.len(),
+    );
+    let stencil_on = self.draw.stencil_test && images.stencil;
+    let stencil = if stencil_on {
+      stencil_key(&self.draw.stencil_front, &self.draw.stencil_back, side)
+    } else {
+      StencilKey::default()
+    };
+    let stencil_reference = if stencil_on {
+      stencil_reference_value(
+        &self.draw.stencil_front,
+        &self.draw.stencil_back,
+        side,
+      )
+    } else {
+      0
+    };
     let key = PipeKey {
       program: program_key.data().as_ffi(),
       generation,
@@ -1950,6 +2095,7 @@ impl Engine {
       colors: color_targets,
       format,
       depth_format: images.depth_format,
+      stencil,
     };
     if !self.sampler_units_ok(&plan, &sampler_units) {
       self.set_error(INVALID_OPERATION);
@@ -2054,6 +2200,9 @@ impl Engine {
         1.0,
       );
       pass.set_scissor_rect(sx, sy, sw, sh);
+      if key.stencil.on {
+        pass.set_stencil_reference(stencil_reference);
+      }
       let [r, g, b, a] = self.draw.blend.color;
       pass.set_blend_constant(wgpu::Color {
         r: r as f64,
@@ -2138,13 +2287,18 @@ impl Engine {
         write_mask: color_writes(key.mask),
       }));
     }
+    let depth_compare = if key.depth_test {
+      Some(compare(key.depth_func).unwrap_or(wgpu::CompareFunction::Less))
+    } else if key.stencil.on {
+      Some(wgpu::CompareFunction::Always)
+    } else {
+      None
+    };
     let depth_stencil = key.has_depth.then(|| wgpu::DepthStencilState {
       format: crate::engine::depth_format_from_tag(key.depth_format),
-      depth_write_enabled: Some(self.draw.depth.test && self.depth_mask),
-      depth_compare: self.draw.depth.test.then(|| {
-        compare(self.draw.depth.func).unwrap_or(wgpu::CompareFunction::Less)
-      }),
-      stencil: wgpu::StencilState::default(),
+      depth_write_enabled: Some(key.depth_test && key.depth_write),
+      depth_compare,
+      stencil: stencil_pipeline(&key.stencil),
       bias: wgpu::DepthBiasState::default(),
     });
     let cull_mode = if self.draw.cull.enabled {
@@ -3595,6 +3749,186 @@ fn blend_op(op: u32, minmax: bool) -> Option<wgpu::BlendOperation> {
     0x8008 if minmax => wgpu::BlendOperation::Max,
     _ => return None,
   })
+}
+
+fn is_stencil_face(face: u32) -> bool {
+  matches!(face, 0x0404 | 0x0405 | 0x0408)
+}
+
+fn stencil_operation(op: u32) -> Option<wgpu::StencilOperation> {
+  Some(match op {
+    0x0000 => wgpu::StencilOperation::Zero,
+    0x1E00 => wgpu::StencilOperation::Keep,
+    0x1E01 => wgpu::StencilOperation::Replace,
+    0x1E02 => wgpu::StencilOperation::IncrementClamp,
+    0x1E03 => wgpu::StencilOperation::DecrementClamp,
+    0x150A => wgpu::StencilOperation::Invert,
+    0x8507 => wgpu::StencilOperation::IncrementWrap,
+    0x8508 => wgpu::StencilOperation::DecrementWrap,
+    _ => return None,
+  })
+}
+
+fn stencil_key(
+  front: &StencilFace,
+  back: &StencilFace,
+  side: StencilSide,
+) -> StencilKey {
+  let masks = match side {
+    StencilSide::Back => back,
+    StencilSide::Front => front,
+  };
+  StencilKey {
+    on: true,
+    front_func: front.func,
+    front_fail: front.fail,
+    front_zfail: front.zfail,
+    front_zpass: front.zpass,
+    back_func: back.func,
+    back_fail: back.fail,
+    back_zfail: back.zfail,
+    back_zpass: back.zpass,
+    read_mask: masks.value_mask,
+    write_mask: masks.write_mask,
+  }
+}
+
+fn stencil_reference_value(
+  front: &StencilFace,
+  back: &StencilFace,
+  side: StencilSide,
+) -> u32 {
+  let face = match side {
+    StencilSide::Back => back,
+    StencilSide::Front => front,
+  };
+  face.reference.clamp(0, 255) as u32
+}
+
+fn stencil_pipeline(key: &StencilKey) -> wgpu::StencilState {
+  if !key.on {
+    return wgpu::StencilState::default();
+  }
+  wgpu::StencilState {
+    front: stencil_face_state(
+      key.front_func,
+      key.front_fail,
+      key.front_zfail,
+      key.front_zpass,
+    ),
+    back: stencil_face_state(
+      key.back_func,
+      key.back_fail,
+      key.back_zfail,
+      key.back_zpass,
+    ),
+    read_mask: key.read_mask,
+    write_mask: key.write_mask,
+  }
+}
+
+fn stencil_face_state(
+  func: u32,
+  fail: u32,
+  zfail: u32,
+  zpass: u32,
+) -> wgpu::StencilFaceState {
+  wgpu::StencilFaceState {
+    compare: compare(func).unwrap_or(wgpu::CompareFunction::Always),
+    fail_op: stencil_operation(fail).unwrap_or(wgpu::StencilOperation::Keep),
+    depth_fail_op: stencil_operation(zfail)
+      .unwrap_or(wgpu::StencilOperation::Keep),
+    pass_op: stencil_operation(zpass).unwrap_or(wgpu::StencilOperation::Keep),
+  }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StencilSide {
+  Front,
+  Back,
+}
+
+/// wgpu stores one reference and one pair of masks. Culling selects the
+/// rasterized face. With culling off, a draw whose triangles are all back
+/// faces uses the back values. A draw that includes a front face uses the
+/// front values for both.
+fn stencil_side(
+  cull: bool,
+  cull_face: u32,
+  front_cw: bool,
+  mode: u32,
+  fetched: &[Fetched],
+  vertices: usize,
+) -> StencilSide {
+  if cull {
+    return if cull_face == 0x0404 {
+      StencilSide::Back
+    } else {
+      StencilSide::Front
+    };
+  }
+  if !matches!(mode, 0x0004..=0x0006) {
+    return StencilSide::Front;
+  }
+  let Some(crosses) = position_crosses(fetched, vertices) else {
+    return StencilSide::Front;
+  };
+  let mut saw_front = false;
+  let mut saw_back = false;
+  for cross in crosses {
+    if cross == 0.0 {
+      continue;
+    }
+    let ccw = cross > 0.0;
+    let front = if front_cw { !ccw } else { ccw };
+    if front {
+      saw_front = true;
+    } else {
+      saw_back = true;
+    }
+  }
+  if saw_back && !saw_front {
+    StencilSide::Back
+  } else {
+    StencilSide::Front
+  }
+}
+
+fn position_crosses(fetched: &[Fetched], vertices: usize) -> Option<Vec<f32>> {
+  let position = fetched
+    .iter()
+    .filter(|item| item.step == wgpu::VertexStepMode::Vertex)
+    .filter(|item| {
+      matches!(
+        item.format,
+        wgpu::VertexFormat::Float32x2
+          | wgpu::VertexFormat::Float32x3
+          | wgpu::VertexFormat::Float32x4
+      )
+    })
+    .min_by_key(|item| item.location)?;
+  let stride = format_size(position.format) as usize;
+  if stride < 8 || vertices < 3 {
+    return Some(Vec::new());
+  }
+  let mut crosses = Vec::new();
+  for triangle in 0..vertices / 3 {
+    let point = |vertex: usize| -> Option<(f32, f32)> {
+      let at = (triangle * 3 + vertex) * stride;
+      if at + 8 > position.data.len() {
+        return None;
+      }
+      let x = f32::from_le_bytes(position.data[at..at + 4].try_into().ok()?);
+      let y =
+        f32::from_le_bytes(position.data[at + 4..at + 8].try_into().ok()?);
+      Some((x, y))
+    };
+    let (ax, ay) = point(0)?;
+    let (bx, by) = point(1)?;
+    let (cx, cy) = point(2)?;
+    crosses.push((bx - ax) * (cy - ay) - (by - ay) * (cx - ax));
+  }
+  Some(crosses)
 }
 
 fn compare(func: u32) -> Option<wgpu::CompareFunction> {

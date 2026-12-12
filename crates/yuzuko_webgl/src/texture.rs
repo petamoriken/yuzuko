@@ -732,6 +732,242 @@ impl Engine {
     self.define_image(target, level, offset, size, encoding, (pixels, true));
   }
 
+  pub fn copy_tex_image_2d(
+    &mut self,
+    target: u32,
+    level: i32,
+    internal: u32,
+    origin: [i32; 2],
+    size: [i32; 2],
+    border: i32,
+  ) {
+    if border != 0 || !copy_size_ok(level, size, &[]) {
+      self.set_error(INVALID_VALUE);
+      return;
+    }
+    if !is_copy_2d_target(target) {
+      self.set_error(INVALID_ENUM);
+      return;
+    }
+    let Some((key, _)) = self.image_target(target) else {
+      return;
+    };
+    if self
+      .draw
+      .textures
+      .get(key)
+      .is_some_and(|texture| texture.immutable)
+    {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    let encoding = copy_image_encoding(internal);
+    let Some(kind) = self.copy_kind(encoding) else {
+      return;
+    };
+    self.copy_defined(
+      target,
+      level,
+      [0, 0, 0],
+      origin,
+      size,
+      encoding,
+      kind,
+      false,
+    );
+  }
+
+  pub fn copy_tex_sub_image_2d(
+    &mut self,
+    target: u32,
+    level: i32,
+    offset: [i32; 2],
+    origin: [i32; 2],
+    size: [i32; 2],
+  ) {
+    self.copy_sub_image(
+      target,
+      level,
+      [offset[0], offset[1], 0],
+      origin,
+      size,
+      false,
+    );
+  }
+
+  pub fn copy_tex_sub_image_3d(
+    &mut self,
+    target: u32,
+    level: i32,
+    offset: [i32; 3],
+    origin: [i32; 2],
+    size: [i32; 2],
+  ) {
+    if self.version < 2 {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    if !matches!(target, TEXTURE_3D | TEXTURE_2D_ARRAY) {
+      self.set_error(INVALID_ENUM);
+      return;
+    }
+    self.copy_sub_image(target, level, offset, origin, size, true);
+  }
+
+  fn copy_sub_image(
+    &mut self,
+    target: u32,
+    level: i32,
+    offset: [i32; 3],
+    origin: [i32; 2],
+    size: [i32; 2],
+    volume: bool,
+  ) {
+    if !copy_size_ok(level, size, &offset) {
+      self.set_error(INVALID_VALUE);
+      return;
+    }
+    if !volume && !is_copy_2d_target(target) {
+      self.set_error(INVALID_ENUM);
+      return;
+    }
+    let Some((key, _)) = self.image_target(target) else {
+      return;
+    };
+    let Some(encoding) = self.draw.textures.get(key).and_then(|texture| {
+      let present = texture
+        .levels
+        .get(level as usize)
+        .and_then(|level| level.as_ref())
+        .is_some();
+      if !present || texture.format == 0 {
+        return None;
+      }
+      sub_copy_encoding(texture)
+    }) else {
+      self.set_error(INVALID_OPERATION);
+      return;
+    };
+    let Some(kind) = self.copy_kind(encoding) else {
+      return;
+    };
+    self
+      .copy_defined(target, level, offset, origin, size, encoding, kind, true);
+  }
+
+  fn copy_kind(&mut self, encoding: TexEncoding) -> Option<TexelKind> {
+    match self.classify_texels(encoding) {
+      Ok(kind) if matches!(kind, TexelKind::Rgba8 | TexelKind::Rgba8Srgb) => {
+        Some(kind)
+      }
+      Ok(_) => {
+        self.set_error(INVALID_OPERATION);
+        None
+      }
+      Err(error) => {
+        self.set_error(error);
+        None
+      }
+    }
+  }
+
+  #[allow(clippy::too_many_arguments)]
+  fn copy_defined(
+    &mut self,
+    target: u32,
+    level: i32,
+    offset: [i32; 3],
+    origin: [i32; 2],
+    size: [i32; 2],
+    encoding: TexEncoding,
+    kind: TexelKind,
+    sub: bool,
+  ) {
+    let pixels = match self.copy_read(origin, size) {
+      Ok(Some(rgba)) => self.convert_copy(&rgba, kind, encoding.format),
+      Ok(None) => Vec::new(),
+      Err(()) => return,
+    };
+    self.with_raw_unpack(|engine| {
+      engine.define_image(
+        target,
+        level,
+        offset,
+        [size[0], size[1], 1],
+        encoding,
+        (&pixels, sub),
+      );
+    });
+  }
+
+  fn copy_read(
+    &mut self,
+    origin: [i32; 2],
+    size: [i32; 2],
+  ) -> Result<Option<Vec<u8>>, ()> {
+    if self.version >= 2 && self.read_source() == 0 {
+      self.set_error(INVALID_OPERATION);
+      return Err(());
+    }
+    if size[0] == 0 || size[1] == 0 {
+      if self.read_images().is_none() {
+        return Err(());
+      }
+      return Ok(None);
+    }
+    self
+      .read_color_tight(origin[0], origin[1], size[0], size[1])
+      .map(Some)
+  }
+
+  fn convert_copy(&self, rgba: &[u8], kind: TexelKind, format: u32) -> Vec<u8> {
+    let mut rgba = rgba.to_vec();
+    let destination = if matches!(kind, TexelKind::Rgba8Srgb) {
+      crate::color::ColorSpace::Srgb
+    } else {
+      self.drawing_buffer_color_space
+    };
+    crate::color::convert_rgba8(
+      &mut rgba,
+      self.drawing_buffer_color_space,
+      destination,
+    );
+    pack_copy_channels(&rgba, format)
+  }
+
+  /// `copyTex*` does not apply unpack state. Restore it even when the
+  /// upload records an error. `NONE` skips a second color conversion.
+  fn with_raw_unpack(&mut self, body: impl FnOnce(&mut Self)) {
+    let flip_y = self.draw.flip_y;
+    let premultiply = self.draw.premultiply;
+    let alignment = self.draw.unpack_alignment;
+    let row_length = self.draw.unpack_row_length;
+    let image_height = self.draw.unpack_image_height;
+    let skip_pixels = self.draw.unpack_skip_pixels;
+    let skip_rows = self.draw.unpack_skip_rows;
+    let skip_images = self.draw.unpack_skip_images;
+    let colorspace = self.unpack_colorspace;
+    self.draw.flip_y = false;
+    self.draw.premultiply = false;
+    self.draw.unpack_alignment = 1;
+    self.draw.unpack_row_length = 0;
+    self.draw.unpack_image_height = 0;
+    self.draw.unpack_skip_pixels = 0;
+    self.draw.unpack_skip_rows = 0;
+    self.draw.unpack_skip_images = 0;
+    self.unpack_colorspace = 0;
+    body(self);
+    self.draw.flip_y = flip_y;
+    self.draw.premultiply = premultiply;
+    self.draw.unpack_alignment = alignment;
+    self.draw.unpack_row_length = row_length;
+    self.draw.unpack_image_height = image_height;
+    self.draw.unpack_skip_pixels = skip_pixels;
+    self.draw.unpack_skip_rows = skip_rows;
+    self.draw.unpack_skip_images = skip_images;
+    self.unpack_colorspace = colorspace;
+  }
+
   pub fn tex_storage_2d(
     &mut self,
     target: u32,
@@ -1377,7 +1613,20 @@ fn unpack_texels(
   let [width, height, depth] = size;
   match kind {
     TexelKind::Rgba8 | TexelKind::Rgba8Srgb => {
-      unpack_rgba(engine, width, height, depth, encoding.format, pixels)
+      let destination = if matches!(kind, TexelKind::Rgba8Srgb) {
+        crate::color::ColorSpace::Srgb
+      } else {
+        engine.drawing_buffer_color_space
+      };
+      unpack_rgba(
+        engine,
+        width,
+        height,
+        depth,
+        encoding.format,
+        destination,
+        pixels,
+      )
     }
     TexelKind::Rgba16Float | TexelKind::Rgba32Float => {
       unpack_wide(engine, width, height, depth, encoding.format, kind, pixels)
@@ -1471,6 +1720,7 @@ fn unpack_rgba(
   height: u32,
   depth: u32,
   format: u32,
+  destination: crate::color::ColorSpace,
   pixels: &[u8],
 ) -> Result<Vec<u8>, u32> {
   let bpp = bytes_per_pixel(format).ok_or(INVALID_ENUM)?;
@@ -1496,8 +1746,16 @@ fn unpack_rgba(
     },
   )
   .map_err(|_| INVALID_OPERATION)?;
-  expand_rgba(&tight, format, count, engine.draw.premultiply)
-    .ok_or(INVALID_ENUM)
+  let mut rgba = expand_rgba(&tight, format, count, engine.draw.premultiply)
+    .ok_or(INVALID_ENUM)?;
+  if engine.unpack_colorspace != 0 {
+    crate::color::convert_rgba8(
+      &mut rgba,
+      engine.unpack_color_space,
+      destination,
+    );
+  }
+  Ok(rgba)
 }
 
 fn unpack_wide(
@@ -2070,6 +2328,67 @@ pub(crate) fn sampler_slot(kind: SamplerKind) -> usize {
 
 fn key<K: Key>(raw: u64) -> K {
   K::from(KeyData::from_ffi(raw))
+}
+
+fn copy_size_ok(level: i32, size: [i32; 2], offsets: &[i32]) -> bool {
+  (0..=16).contains(&level)
+    && size[0] >= 0
+    && size[1] >= 0
+    && offsets.iter().all(|value| *value >= 0)
+}
+
+fn is_copy_2d_target(target: u32) -> bool {
+  target == TEXTURE_2D || (CUBE_FACE_0..CUBE_FACE_0 + 6).contains(&target)
+}
+
+fn copy_image_encoding(internal: u32) -> TexEncoding {
+  let format = match internal {
+    RGB | RGB8 | RGB565 | SRGB_EXT | SRGB8 => RGB,
+    ALPHA => ALPHA,
+    LUMINANCE => LUMINANCE,
+    LUMINANCE_ALPHA => LUMINANCE_ALPHA,
+    _ => RGBA,
+  };
+  TexEncoding {
+    internal,
+    format,
+    type_: UNSIGNED_BYTE,
+  }
+}
+
+fn sub_copy_encoding(texture: &Texture) -> Option<TexEncoding> {
+  if texture.type_ != UNSIGNED_BYTE {
+    return None;
+  }
+  let internal = match (texture.texel, texture.format) {
+    (TexelKind::Rgba8, format) => format,
+    (TexelKind::Rgba8Srgb, RGB) => SRGB8,
+    (TexelKind::Rgba8Srgb, RGBA) => SRGB8_ALPHA8,
+    _ => return None,
+  };
+  Some(TexEncoding {
+    internal,
+    format: texture.format,
+    type_: UNSIGNED_BYTE,
+  })
+}
+
+fn pack_copy_channels(rgba: &[u8], format: u32) -> Vec<u8> {
+  let pixels = rgba.as_chunks::<4>().0;
+  match format {
+    RGBA => rgba.to_vec(),
+    RGB => pixels
+      .iter()
+      .flat_map(|pixel| [pixel[0], pixel[1], pixel[2]])
+      .collect(),
+    ALPHA => pixels.iter().map(|pixel| pixel[3]).collect(),
+    LUMINANCE => pixels.iter().map(|pixel| pixel[0]).collect(),
+    LUMINANCE_ALPHA => pixels
+      .iter()
+      .flat_map(|pixel| [pixel[0], pixel[3]])
+      .collect(),
+    _ => rgba.to_vec(),
+  }
 }
 
 fn unsized_color(format: u32) -> bool {

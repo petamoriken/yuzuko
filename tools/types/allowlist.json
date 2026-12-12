@@ -1,18 +1,8 @@
 {
   "skipTypes": [
     "Window",
-    "WebGLActiveInfo",
-    "WebGLBuffer",
-    "WebGLContextAttributes",
-    "WebGLFramebuffer",
-    "WebGLProgram",
-    "WebGLRenderbuffer",
     "WebGLRenderingContext",
-    "WebGL2RenderingContext",
-    "WebGLShader",
-    "WebGLTexture",
-    "WebGLUniformLocation",
-    "WebGLVertexArrayObject"
+    "WebGL2RenderingContext"
   ],
   "skipOverloads": [
     {
@@ -200,53 +190,9 @@
       ]
     },
     {
-      "reason": "The context exposes eight texture units, TEXTURE0 through TEXTURE7.",
-      "members": [
-        "WebGLRenderingContextBase.TEXTURE8",
-        "WebGLRenderingContextBase.TEXTURE9",
-        "WebGLRenderingContextBase.TEXTURE10",
-        "WebGLRenderingContextBase.TEXTURE11",
-        "WebGLRenderingContextBase.TEXTURE12",
-        "WebGLRenderingContextBase.TEXTURE13",
-        "WebGLRenderingContextBase.TEXTURE14",
-        "WebGLRenderingContextBase.TEXTURE15",
-        "WebGLRenderingContextBase.TEXTURE16",
-        "WebGLRenderingContextBase.TEXTURE17",
-        "WebGLRenderingContextBase.TEXTURE18",
-        "WebGLRenderingContextBase.TEXTURE19",
-        "WebGLRenderingContextBase.TEXTURE20",
-        "WebGLRenderingContextBase.TEXTURE21",
-        "WebGLRenderingContextBase.TEXTURE22",
-        "WebGLRenderingContextBase.TEXTURE23",
-        "WebGLRenderingContextBase.TEXTURE24",
-        "WebGLRenderingContextBase.TEXTURE25",
-        "WebGLRenderingContextBase.TEXTURE26",
-        "WebGLRenderingContextBase.TEXTURE27",
-        "WebGLRenderingContextBase.TEXTURE28",
-        "WebGLRenderingContextBase.TEXTURE29",
-        "WebGLRenderingContextBase.TEXTURE30",
-        "WebGLRenderingContextBase.TEXTURE31"
-      ]
-    },
-    {
       "reason": "RGBA8 is installed on WebGL2RenderingContext.",
       "members": [
         "WebGLRenderingContextBase.RGBA8"
-      ]
-    },
-    {
-      "reason": "These WebGL members are absent. An absent method does not succeed as a no-op.",
-      "members": [
-        "WebGLRenderingContextBase.copyTexImage2D",
-        "WebGLRenderingContextBase.copyTexSubImage2D",
-        "WebGLRenderingContextBase.drawingBufferColorSpace",
-        "WebGLRenderingContextBase.stencilFunc",
-        "WebGLRenderingContextBase.stencilFuncSeparate",
-        "WebGLRenderingContextBase.stencilMask",
-        "WebGLRenderingContextBase.stencilMaskSeparate",
-        "WebGLRenderingContextBase.stencilOp",
-        "WebGLRenderingContextBase.stencilOpSeparate",
-        "WebGLRenderingContextBase.unpackColorSpace"
       ]
     },
     {
