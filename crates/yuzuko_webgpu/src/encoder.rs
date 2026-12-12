@@ -509,23 +509,35 @@ impl GpuCommandEncoder {
     let buffer = buffer.alive()?;
     let offset = js::field_u64(scope, destination, "offset")?.unwrap_or(0);
     let bytes_per_row = js::field_u32(scope, destination, "bytesPerRow")?;
-    let (width, height) = copy_size(scope, size)?;
+    let rows_per_image = js::field_u32(scope, destination, "rowsPerImage")?;
+    let mip_level = js::field_u32(scope, source, "mipLevel")?.unwrap_or(0);
+    let origin = copy_origin(scope, source)?;
+    let aspect = match js::get(scope, source, "aspect")?
+      .map(|value| js::string(scope, value))
+      .transpose()?
+      .as_deref()
+    {
+      None => wgpu::TextureAspect::All,
+      Some(name) => resource::texture_aspect(name)?,
+    };
+    let extent = copy_extent(scope, size)?;
     with_idle_encoder(self.id, |encoder| {
       encoder.copy_texture_to_buffer(
-        texture.as_image_copy(),
+        wgpu::TexelCopyTextureInfo {
+          texture: &texture,
+          mip_level,
+          origin,
+          aspect,
+        },
         wgpu::TexelCopyBufferInfo {
           buffer: &buffer,
           layout: wgpu::TexelCopyBufferLayout {
             offset,
             bytes_per_row,
-            rows_per_image: None,
+            rows_per_image,
           },
         },
-        wgpu::Extent3d {
-          width,
-          height,
-          depth_or_array_layers: 1,
-        },
+        extent,
       );
       Ok(())
     })
@@ -2919,26 +2931,6 @@ pub(crate) fn copy_extent(
     depth_or_array_layers: js::field_u32(scope, object, "depthOrArrayLayers")?
       .unwrap_or(1),
   })
-}
-
-fn copy_size(
-  scope: &mut v8::PinScope,
-  value: v8::Local<v8::Value>,
-) -> Result<(u32, u32), OpError> {
-  if let Ok(array) = v8::Local::<v8::Array>::try_from(value) {
-    let width = js::index_u32(scope, array, 0)?;
-    let height = if array.length() > 1 {
-      js::index_u32(scope, array, 1)?
-    } else {
-      1
-    };
-    return Ok((width, height));
-  }
-  let object = js::object(scope, value)
-    .ok_or_else(|| OpError::type_("The copy size is invalid"))?;
-  let width = js::required_u32(scope, object, "width")?;
-  let height = js::field_u32(scope, object, "height")?.unwrap_or(1);
-  Ok((width, height))
 }
 
 fn host_gpu_buffer<'s>(

@@ -4096,6 +4096,44 @@ Yuzuko.test("queue texture writes, clears, and compilation info", async () => {
   );
   read.unmap();
 
+  const grid = device.createTexture({
+    size: [2, 2],
+    format: "rgba8unorm",
+    usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC,
+  });
+  const row = 256;
+  const gridBytes = new Uint8Array(row * 2);
+  gridBytes.set([1, 0, 0, 255, 2, 0, 0, 255], 0);
+  gridBytes.set([3, 0, 0, 255, 4, 0, 0, 255], row);
+  device.queue.writeTexture(
+    { texture: grid },
+    gridBytes,
+    { bytesPerRow: row },
+    [2, 2],
+  );
+  const originRead = device.createBuffer({
+    size: row,
+    usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+  });
+  const originCopy = device.createCommandEncoder();
+  originCopy.copyTextureToBuffer(
+    { texture: grid, origin: { x: 1, y: 1 } },
+    { buffer: originRead, bytesPerRow: row },
+    [1, 1],
+  );
+  device.queue.submit([originCopy.finish()]);
+  await originRead.mapAsync(GPUMapMode.READ);
+  const originBytes = new Uint8Array(originRead.getMappedRange());
+  assert(
+    originBytes[0] === 4 && originBytes[1] === 0 && originBytes[2] === 0
+      && originBytes[3] === 255,
+    `copy origin ${originBytes[0]},${originBytes[1]},${originBytes[2]},${
+      originBytes[3]
+    }`,
+  );
+  originRead.unmap();
+  grid.destroy();
+
   const unbound = device.createTexture({
     size: [1, 1],
     format: "rgba8unorm",
