@@ -38,11 +38,16 @@ jobs:
             container: ubuntu:20.04
             suite: wpt
             timeout: 360
-          - name: Linux CTS
+          - name: Linux WebGPU CTS
             os: ubuntu-24.04
             container: ubuntu:20.04
             suite: cts
             timeout: 360
+          - name: Linux WebGL CTS
+            os: ubuntu-24.04
+            container: ubuntu:20.04
+            suite: webgl-cts
+            timeout: 60
           - name: macOS
             os: macos-15
             suite: test
@@ -51,10 +56,14 @@ jobs:
             os: macos-15
             suite: wpt
             timeout: 360
-          - name: macOS CTS
+          - name: macOS WebGPU CTS
             os: macos-15
             suite: cts
             timeout: 360
+          - name: macOS WebGL CTS
+            os: macos-15
+            suite: webgl-cts
+            timeout: 60
           - name: Windows
             os: windows-2025
             suite: test
@@ -63,10 +72,14 @@ jobs:
             os: windows-2025
             suite: wpt
             timeout: 360
-          - name: Windows CTS
+          - name: Windows WebGPU CTS
             os: windows-2025
             suite: cts
             timeout: 360
+          - name: Windows WebGL CTS
+            os: windows-2025
+            suite: webgl-cts
+            timeout: 60
     env:
       CARGO_TERM_COLOR: always
       RUST_BACKTRACE: "1"
@@ -246,11 +259,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # Every crates/yuzuko [[test]] except wpt and cts. Those suites
-          # have their own jobs.
+          # Every crates/yuzuko [[test]] except wpt, cts, and webgl_cts.
+          # Those suites have their own jobs.
           tests=()
           while IFS= read -r name; do
-            [[ "$name" == wpt || "$name" == cts ]] && continue
+            [[ "$name" == wpt || "$name" == cts || "$name" == webgl_cts ]] && continue
             tests+=(--test "$name")
           done < <(awk '
             $0 == "[[test]]" { grab=1; next }
@@ -326,6 +339,19 @@ jobs:
               cargo test -p yuzuko --test cts -j1 --no-fail-fast -- --test-threads=1
           else
             cargo test -p yuzuko --test cts -j1 --no-fail-fast -- --test-threads=1
+          fi
+
+      - name: WebGL CTS
+        if: matrix.suite == 'webgl-cts'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test -p yuzuko --test webgl_cts --no-run
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24" -- \
+              cargo test -p yuzuko --test webgl_cts -j1 --no-fail-fast -- --test-threads=1
+          else
+            cargo test -p yuzuko --test webgl_cts -j1 --no-fail-fast -- --test-threads=1
           fi
 
   lint:
