@@ -135,16 +135,33 @@ fn get_context(
   let requested = match type_name.as_str() {
     "2d" => ContextKind::TwoD,
     "bitmaprenderer" => ContextKind::Bitmap,
-    "webgl" | "webgl2" => return Ok(Js::null(scope)),
+    "webgl" | "webgl2" => {
+      // The window hook owns these types when WebGL is installed.
+      if canvas.is_detached() {
+        return Err(transferred());
+      }
+      return Ok(Js::null(scope));
+    }
     _ => {
+      if canvas.is_detached() {
+        return Err(transferred());
+      }
       return Err(OpError::type_("The context type is not supported"));
     }
   };
-  if canvas.context_kind() == requested
-    && let Some(object) = canvas.context_object(scope)
-  {
-    let value: v8::Local<v8::Value> = object.into();
-    return Ok(Js(v8::Global::new(scope, value)));
+  // Dictionary getters run before the mode check and before the detached
+  // check. A getter may create another context or transfer the canvas.
+  let attrs = if requested == ContextKind::TwoD {
+    Some(read_attributes(scope, options)?)
+  } else {
+    read_bitmap_alpha(scope, options)?;
+    None
+  };
+  if canvas.is_detached() {
+    return Err(transferred());
+  }
+  if let Some(existing) = existing_context(scope, canvas, requested) {
+    return Ok(existing);
   }
   if canvas.context_kind() != ContextKind::None {
     return Ok(Js::null(scope));
@@ -153,7 +170,7 @@ fn get_context(
   let (width, height) = canvas.bitmap();
   let object = match requested {
     ContextKind::TwoD => {
-      let attrs = read_attributes(scope, options)?;
+      let attrs = attrs.unwrap_or_default();
       record::open_2d(canvas.id(), width, height, attrs);
       let context = Context2D::create(scope, canvas.id(), this);
       unsafe { yuzuko_core::op::wrap_instance(scope, context) }
@@ -170,9 +187,52 @@ fn get_context(
       return Ok(Js::null(scope));
     }
   };
+  // The options getter may have stored a context before this call creates one.
+  if let Some(existing) = existing_context(scope, canvas, requested) {
+    return Ok(existing);
+  }
+  if canvas.context_kind() != ContextKind::None {
+    return Ok(Js::null(scope));
+  }
   canvas.store_context(scope, requested, object);
   let value: v8::Local<v8::Value> = object.into();
   Ok(Js(v8::Global::new(scope, value)))
+}
+
+fn transferred() -> OpError {
+  OpError::dom("InvalidStateError", "The canvas has been transferred")
+}
+
+fn existing_context(
+  scope: &mut v8::PinScope,
+  canvas: &OffscreenCanvas,
+  requested: ContextKind,
+) -> Option<Js> {
+  if canvas.context_kind() != requested {
+    return None;
+  }
+  let object = canvas.context_object(scope)?;
+  let value: v8::Local<v8::Value> = object.into();
+  Some(Js(v8::Global::new(scope, value)))
+}
+
+/// `ImageBitmapRenderingContextSettings` has only `alpha`.
+fn read_bitmap_alpha(
+  scope: &mut v8::PinScope,
+  options: Option<v8::Global<v8::Value>>,
+) -> Result<(), OpError> {
+  let Some(options) = options else {
+    return Ok(());
+  };
+  let value = v8::Local::new(scope, &options);
+  if value.is_null_or_undefined() {
+    return Ok(());
+  }
+  let Ok(object) = v8::Local::<v8::Object>::try_from(value) else {
+    return Ok(());
+  };
+  let _ = dictionary(scope, object, "alpha")?;
+  Ok(())
 }
 
 fn read_attributes(

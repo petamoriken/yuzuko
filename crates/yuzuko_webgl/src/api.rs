@@ -1079,6 +1079,12 @@ pub(crate) fn get_context(
   options: Option<v8::Global<v8::Value>>,
 ) -> Result<Js, OpError> {
   let requested = read_requested(scope, options)?;
+  if canvas.is_detached() {
+    return Err(OpError::dom(
+      "InvalidStateError",
+      "The canvas has been transferred",
+    ));
+  }
   let Some((kind, version)) = kind_of(&type_name) else {
     return Ok(Js::null(scope));
   };

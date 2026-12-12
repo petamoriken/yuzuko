@@ -565,3 +565,68 @@ Yuzuko.test("a window surface and a worker canvas return WebGL", async () => {
   );
   worker.terminate();
 });
+
+Yuzuko.test(
+  "getContext converts options before the mode and the detached check",
+  () => {
+    const canvas = new OffscreenCanvas(2, 2);
+    let nested = 0;
+    const outer = canvas.getContext("2d", {
+      get willReadFrequently() {
+        nested += 1;
+        canvas.getContext("webgl");
+        return true;
+      },
+    });
+    assert(nested === 1, "nested getter");
+    assert(outer === null, "2d does not replace webgl");
+    const kept = canvas.getContext("webgl");
+    assert(kept instanceof WebGLRenderingContext, "webgl kept");
+    assert(canvas.getContext("2d") === null, "2d stays null");
+
+    let again = 0;
+    const second = canvas.getContext("2d", {
+      get alpha() {
+        again += 1;
+        return false;
+      },
+    });
+    assert(again === 1, "options while webgl exists");
+    assert(second === null, "still null");
+
+    const fresh = new OffscreenCanvas(2, 2);
+    let transferred = "";
+    try {
+      fresh.getContext("webgl", {
+        get alpha() {
+          structuredClone(fresh, { transfer: [fresh] });
+          return false;
+        },
+      });
+    } catch (error) {
+      transferred = error instanceof DOMException ? error.name : "";
+    }
+    assert(transferred === "InvalidStateError", transferred);
+    let after = "";
+    try {
+      fresh.getContext("2d");
+    } catch (error) {
+      after = error instanceof DOMException ? error.name : "";
+    }
+    assert(after === "InvalidStateError", after);
+
+    const detached = new OffscreenCanvas(1, 1);
+    structuredClone(detached, { transfer: [detached] });
+    let early = "";
+    try {
+      detached.getContext("webgl", {
+        get alpha() {
+          throw new TypeError("getter");
+        },
+      });
+    } catch (error) {
+      early = error instanceof TypeError ? "TypeError" : "";
+    }
+    assert(early === "TypeError", early);
+  },
+);

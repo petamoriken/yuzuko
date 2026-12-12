@@ -468,27 +468,32 @@ impl OffscreenCanvas {
     type_: String,
     options: Option<v8::Local<v8::Value>>,
   ) -> Result<Js, OpError> {
-    self.ensure_attached()?;
     let this_global = v8::Global::new(scope, this);
     let options = options
       .filter(|value| !value.is_null_or_undefined())
       .map(|value| v8::Global::new(scope, value));
     if type_ == "webgpu" {
       let Some(hooks) = webgpu_hooks() else {
-        return Ok(Js::null(scope));
+        return self.rejected_context(scope);
       };
       return (hooks.get_context)(scope, self, this_global, type_, options);
     }
     if type_ == "webgl" || type_ == "webgl2" {
       let Some(hooks) = webgl_hooks() else {
-        return Ok(Js::null(scope));
+        return self.rejected_context(scope);
       };
       return (hooks.get_context)(scope, self, this_global, type_, options);
     }
     let Some(hooks) = canvas_hooks() else {
-      return Ok(Js::null(scope));
+      return self.rejected_context(scope);
     };
     (hooks.get_context)(scope, self, this_global, type_, options)
+  }
+
+  /// A context type with no installed hook still rejects a transferred canvas.
+  fn rejected_context(&self, scope: &mut v8::PinScope) -> Result<Js, OpError> {
+    self.ensure_attached()?;
+    Ok(Js::null(scope))
   }
 
   pub fn to_image_bitmap(

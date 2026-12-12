@@ -456,6 +456,13 @@ pub fn get_context(
   type_name: String,
   _options: Option<v8::Global<v8::Value>>,
 ) -> Result<Js, OpError> {
+  // WebGPU context creation does not convert an options dictionary.
+  if canvas.is_detached() {
+    return Err(OpError::dom(
+      "InvalidStateError",
+      "The canvas has been transferred",
+    ));
+  }
   if type_name != "webgpu" {
     return Ok(Js::null(scope));
   }
