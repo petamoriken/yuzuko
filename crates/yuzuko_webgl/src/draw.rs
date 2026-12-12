@@ -92,6 +92,10 @@ struct Linked {
 struct Uni {
   name: String,
   kind: UniKind,
+  /// The GLSL type was `bool` or `bvec`. Storage is still a 32-bit integer.
+  boolean: bool,
+  /// Declared as an array. The active name is `name[0]`.
+  array: bool,
   offset: u32,
   count: u32,
   stride: u32,
@@ -110,6 +114,8 @@ struct Location {
   program: ProgramKey,
   generation: u32,
   index: u32,
+  /// Element of an array uniform. Zero for a scalar.
+  element: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -695,6 +701,10 @@ impl Engine {
   }
 
   pub fn bind_attrib_location(&mut self, program: u64, index: u32, name: &str) {
+    if name.starts_with("gl_") {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
     if index as usize >= MAX_ATTRIBS {
       self.set_error(INVALID_VALUE);
       return;
@@ -918,23 +928,35 @@ impl Engine {
   }
 
   pub fn uniform_location(&mut self, program: u64, name: &str) -> u64 {
+    if uniform_name_rejected(name, self.version >= 2) {
+      self.set_error(INVALID_VALUE);
+      return 0;
+    }
     let program_key = key::<ProgramKey>(program);
     let Some(record) = self.draw.programs.get(program_key) else {
-      self.set_error(INVALID_OPERATION);
+      // A deleted program is `INVALID_VALUE`. A program from another
+      // context never reaches this function.
+      self.set_error(INVALID_VALUE);
       return 0;
     };
-    if !record.link_ok {
+    if !record.link_ok || record.linked.is_none() {
+      self.set_error(INVALID_OPERATION);
       return 0;
     }
     let generation = record.generation;
     let Some(linked) = record.linked.as_ref() else {
+      self.set_error(INVALID_OPERATION);
       return 0;
     };
-    let lookup = name.strip_suffix("[0]").unwrap_or(name);
-    let Some(index) = linked.uniforms.iter().position(|uni| uni.name == lookup)
+    let (base, element, indexed) = split_uniform_name(name);
+    let Some(index) = linked.uniforms.iter().position(|uni| uni.name == base)
     else {
       return 0;
     };
+    let uni = &linked.uniforms[index];
+    if (indexed && !uni.array) || element >= uni.count.max(1) {
+      return 0;
+    }
     self
       .draw
       .locations
@@ -942,13 +964,18 @@ impl Engine {
         program: program_key,
         generation,
         index: index as u32,
+        element,
       })
       .data()
       .as_ffi()
   }
 
   pub fn uniform_f(&mut self, location: u64, components: u8, values: &[f32]) {
-    self.write_uniform(location, values, components, false);
+    self.write_uniform(location, UniformScalars::Float(values), components);
+  }
+
+  pub fn uniform_i(&mut self, location: u64, components: u8, values: &[i32]) {
+    self.write_uniform(location, UniformScalars::Int(values), components);
   }
 
   pub fn uniform_matrix(
@@ -964,8 +991,12 @@ impl Engine {
       return;
     }
     let Some(location) = self.location(location) else {
+      self.set_error(INVALID_OPERATION);
       return;
     };
+    if !self.program_is_current(location.program) {
+      return;
+    }
     let Some(program) = self.draw.programs.get_mut(location.program) else {
       self.set_error(INVALID_OPERATION);
       return;
@@ -984,6 +1015,7 @@ impl Engine {
         .get(location.index as usize)
         .map(|uni| UniCopy {
           kind: uni.kind,
+          boolean: uni.boolean,
           offset: uni.offset,
           count: uni.count.max(1),
           stride: uni.stride,
@@ -1577,20 +1609,37 @@ impl Engine {
       program: location.program,
       generation: location.generation,
       index: location.index,
+      element: location.element,
     })
+  }
+
+  fn program_is_current(&mut self, program: ProgramKey) -> bool {
+    if self.draw.program == Some(program) {
+      true
+    } else {
+      self.set_error(INVALID_OPERATION);
+      false
+    }
   }
 
   fn write_uniform(
     &mut self,
     location: u64,
-    values: &[f32],
+    values: UniformScalars<'_>,
     components: u8,
-    _int: bool,
   ) {
+    let len = values.len();
+    if components == 0 || len == 0 || !len.is_multiple_of(components as usize) {
+      self.set_error(INVALID_VALUE);
+      return;
+    }
     let Some(location) = self.location(location) else {
       self.set_error(INVALID_OPERATION);
       return;
     };
+    if !self.program_is_current(location.program) {
+      return;
+    }
     let Some(program) = self.draw.programs.get_mut(location.program) else {
       self.set_error(INVALID_OPERATION);
       return;
@@ -1611,12 +1660,21 @@ impl Engine {
       self.set_error(INVALID_OPERATION);
       return;
     };
+    let element = location.element as usize;
+    if element >= uni.count as usize {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
     if let UniKind::Sampler { index } = uni.kind {
+      let UniformScalars::Int(values) = values else {
+        self.set_error(INVALID_OPERATION);
+        return;
+      };
       if components != 1 || values.len() != 1 {
         self.set_error(INVALID_OPERATION);
         return;
       }
-      let unit = values[0] as i32;
+      let unit = values[0];
       if unit < 0 || unit as u32 >= self.max_combined_textures {
         self.set_error(INVALID_VALUE);
         return;
@@ -1626,28 +1684,32 @@ impl Engine {
       }
       return;
     }
-    let UniKind::F32 { components: got } = uni.kind else {
-      self.set_error(INVALID_OPERATION);
-      return;
+    let got = match uni.kind {
+      UniKind::F32 { components }
+      | UniKind::I32 { components }
+      | UniKind::U32 { components } => components,
+      UniKind::Mat { .. } | UniKind::Sampler { .. } => {
+        self.set_error(INVALID_OPERATION);
+        return;
+      }
     };
-    if got != components
-      || values.is_empty()
-      || !values.len().is_multiple_of(components as usize)
-    {
+    if got != components {
       self.set_error(INVALID_OPERATION);
       return;
     }
-    let sets = (values.len() / components as usize).min(uni.count as usize);
+    let sets = (len / components as usize).min(uni.count as usize - element);
     for set in 0..sets {
-      let at = uni.offset as usize + set * uni.stride.max(1) as usize;
+      let at =
+        uni.offset as usize + (element + set) * uni.stride.max(1) as usize;
       for component in 0..components as usize {
-        let value = values[set * components as usize + component];
+        let src = set * components as usize + component;
+        let bytes = uniform_bytes(&uni, &values, src);
         let start = at + component * 4;
         if start + 4 > linked.shadow.len() {
           self.set_error(INVALID_OPERATION);
           return;
         }
-        linked.shadow[start..start + 4].copy_from_slice(&value.to_le_bytes());
+        linked.shadow[start..start + 4].copy_from_slice(&bytes);
       }
     }
     linked.dirty = true;
@@ -1683,17 +1745,13 @@ impl Engine {
       let unit = linked.sampler_units.get(index).copied().unwrap_or(0);
       return UniformRead::Sampler(unit);
     }
-    let sets = if self.version < 2 {
-      1
-    } else {
-      uni.count.max(1) as usize
-    };
-    let values = read_uniform_values(&linked.shadow, &uni, sets);
-    if values.len() == 1 {
-      UniformRead::Number(values[0])
-    } else {
-      UniformRead::Floats(values)
+    let element = location.element as usize;
+    if element >= uni.count as usize {
+      self.set_error(INVALID_OPERATION);
+      return UniformRead::Invalid;
     }
+    // One location is one array element.
+    read_uniform_at(&linked.shadow, &uni, element, 1)
   }
 
   pub fn validate_program(&mut self, program: u64) {
@@ -2682,9 +2740,9 @@ fn lookup_active(
       return Err(INVALID_VALUE);
     };
     return Ok(ActiveInfo {
-      name: uni.name.clone(),
+      name: active_uniform_name(uni),
       size: uni.count.max(1) as i32,
-      type_: uniform_type(uni.kind),
+      type_: uniform_type(uni.kind, uni.boolean),
     });
   }
   let Some(input) = linked.inputs.get(index as usize) else {
@@ -2697,7 +2755,27 @@ fn lookup_active(
   })
 }
 
-fn uniform_type(kind: UniKind) -> u32 {
+fn active_uniform_name(uni: &Uni) -> String {
+  if uni.array {
+    format!("{}[0]", uni.name)
+  } else {
+    uni.name.clone()
+  }
+}
+
+fn uniform_type(kind: UniKind, boolean: bool) -> u32 {
+  if boolean {
+    let components = match kind {
+      UniKind::I32 { components } | UniKind::F32 { components } => components,
+      _ => 1,
+    };
+    return match components {
+      1 => 0x8B56,
+      2 => 0x8B57,
+      3 => 0x8B58,
+      _ => 0x8B59,
+    };
+  }
   match kind {
     UniKind::F32 { components: 1 } => 0x1406,
     UniKind::F32 { components: 2 } => 0x8B50,
@@ -2784,6 +2862,7 @@ trait CopiedKind {
 
 struct UniCopy {
   kind: UniKind,
+  boolean: bool,
   offset: u32,
   count: u32,
   stride: u32,
@@ -2793,6 +2872,7 @@ impl CopiedKind for Uni {
   fn copied_kind(&self) -> Option<UniCopy> {
     Some(UniCopy {
       kind: self.kind,
+      boolean: self.boolean,
       offset: self.offset,
       count: self.count.max(1),
       stride: self.stride,
@@ -2803,35 +2883,99 @@ impl CopiedKind for Uni {
 pub enum UniformRead {
   Invalid,
   Number(f32),
+  Bool(bool),
+  Bools(Vec<bool>),
+  Int(i32),
+  Ints(Vec<i32>),
   Sampler(i32),
   Floats(Vec<f32>),
 }
 
-fn read_uniform_values(shadow: &[u8], uni: &UniCopy, sets: usize) -> Vec<f32> {
-  let mut values = Vec::new();
-  for set in 0..sets {
-    let base = uni.offset as usize + set * uni.stride.max(1) as usize;
-    match uni.kind {
-      UniKind::Mat { columns, rows } => {
-        let columns = columns as usize;
-        let rows = rows as usize;
-        for column in 0..columns {
-          for row in 0..rows {
+enum UniformScalars<'a> {
+  Float(&'a [f32]),
+  Int(&'a [i32]),
+}
+
+impl UniformScalars<'_> {
+  fn len(&self) -> usize {
+    match self {
+      Self::Float(values) => values.len(),
+      Self::Int(values) => values.len(),
+    }
+  }
+}
+
+fn read_uniform_at(
+  shadow: &[u8],
+  uni: &UniCopy,
+  element: usize,
+  sets: usize,
+) -> UniformRead {
+  match uni.kind {
+    UniKind::Mat { columns, rows } => {
+      let mut values = Vec::new();
+      for set in 0..sets {
+        let base =
+          uni.offset as usize + (element + set) * uni.stride.max(1) as usize;
+        for column in 0..columns as usize {
+          for row in 0..rows as usize {
             values.push(read_f32_at(shadow, base + column * 16 + row * 4));
           }
         }
       }
-      UniKind::F32 { components }
-      | UniKind::I32 { components }
-      | UniKind::U32 { components } => {
+      if values.len() == 1 {
+        UniformRead::Number(values[0])
+      } else {
+        UniformRead::Floats(values)
+      }
+    }
+    UniKind::F32 { components } => {
+      let mut values = Vec::new();
+      for set in 0..sets {
+        let base =
+          uni.offset as usize + (element + set) * uni.stride.max(1) as usize;
         for component in 0..components as usize {
           values.push(read_f32_at(shadow, base + component * 4));
         }
       }
-      UniKind::Sampler { .. } => {}
+      if components == 1 && values.len() == 1 {
+        UniformRead::Number(values[0])
+      } else {
+        UniformRead::Floats(values)
+      }
     }
+    UniKind::I32 { components } | UniKind::U32 { components } => {
+      let mut values = Vec::new();
+      for set in 0..sets {
+        let base =
+          uni.offset as usize + (element + set) * uni.stride.max(1) as usize;
+        for component in 0..components as usize {
+          values.push(read_i32_at(shadow, base + component * 4));
+        }
+      }
+      if uni.boolean {
+        let flags: Vec<bool> =
+          values.into_iter().map(|value| value != 0).collect();
+        if flags.len() == 1 {
+          UniformRead::Bool(flags[0])
+        } else {
+          UniformRead::Bools(flags)
+        }
+      } else if values.len() == 1 {
+        UniformRead::Int(values[0])
+      } else {
+        UniformRead::Ints(values)
+      }
+    }
+    UniKind::Sampler { .. } => UniformRead::Invalid,
   }
-  values
+}
+
+fn read_i32_at(shadow: &[u8], at: usize) -> i32 {
+  if at + 4 > shadow.len() {
+    return 0;
+  }
+  i32::from_le_bytes(shadow[at..at + 4].try_into().unwrap())
 }
 
 fn read_f32_at(shadow: &[u8], at: usize) -> f32 {
@@ -2885,10 +3029,15 @@ fn reflect(
       else {
         continue;
       };
-      let (kind, count, stride) = describe(module, found.ty);
+      let (kind, count, stride, array) = describe(module, found.ty);
       uniforms.push(Uni {
         name: member.name.clone(),
         kind,
+        boolean: matches!(
+          member.type_name.as_str(),
+          "bool" | "bvec2" | "bvec3" | "bvec4"
+        ),
+        array: array || member.count > 1,
         offset: found.offset,
         count,
         stride,
@@ -2899,6 +3048,8 @@ fn reflect(
     uniforms.push(Uni {
       name: sampler.name.clone(),
       kind: UniKind::Sampler { index },
+      boolean: false,
+      array: false,
       offset: 0,
       count: 1,
       stride: 0,
@@ -2949,19 +3100,19 @@ fn find_block<'a>(
 fn describe(
   module: &naga::Module,
   ty: naga::Handle<naga::Type>,
-) -> (UniKind, u32, u32) {
+) -> (UniKind, u32, u32, bool) {
   match &module.types[ty].inner {
     naga::TypeInner::Array { base, size, stride } => {
       let count = match size {
         naga::ArraySize::Constant(count) => count.get(),
         _ => 1,
       };
-      let (kind, _, _) = describe(module, *base);
-      (kind, count, *stride)
+      let (kind, _, _, _) = describe(module, *base);
+      (kind, count, *stride, true)
     }
-    naga::TypeInner::Scalar(scalar) => (scalar_kind(*scalar, 1), 1, 4),
+    naga::TypeInner::Scalar(scalar) => (scalar_kind(*scalar, 1), 1, 4, false),
     naga::TypeInner::Vector { size, scalar } => {
-      (scalar_kind(*scalar, *size as u8), 1, 16)
+      (scalar_kind(*scalar, *size as u8), 1, 16, false)
     }
     naga::TypeInner::Matrix { columns, rows, .. } => (
       UniKind::Mat {
@@ -2970,9 +3121,102 @@ fn describe(
       },
       1,
       *columns as u32 * 16,
+      false,
     ),
-    _ => (UniKind::F32 { components: 4 }, 1, 16),
+    _ => (UniKind::F32 { components: 4 }, 1, 16, false),
   }
+}
+
+fn uniform_name_rejected(name: &str, webgl2: bool) -> bool {
+  let max = if webgl2 { 1024 } else { 256 };
+  if name.chars().count() > max {
+    return true;
+  }
+  name.chars().any(|ch| {
+    !ch.is_ascii_alphanumeric() && !matches!(ch, '_' | '.' | '[' | ']')
+  })
+}
+
+/// `name`, or `name[index]` when the suffix is a decimal array index.
+fn split_uniform_name(name: &str) -> (&str, u32, bool) {
+  let Some(open) = name.rfind('[') else {
+    return (name, 0, false);
+  };
+  if !name.ends_with(']') {
+    return (name, 0, false);
+  }
+  let inner = &name[open + 1..name.len() - 1];
+  if inner.is_empty() || !inner.bytes().all(|byte| byte.is_ascii_digit()) {
+    return (name, 0, false);
+  }
+  match inner.parse::<u32>() {
+    Ok(index) => (&name[..open], index, true),
+    Err(_) => (name, 0, false),
+  }
+}
+
+fn uniform_bytes(
+  uni: &UniCopy,
+  values: &UniformScalars<'_>,
+  src: usize,
+) -> [u8; 4] {
+  match uni.kind {
+    UniKind::F32 { .. } => {
+      let value = match values {
+        UniformScalars::Float(values) => values[src],
+        UniformScalars::Int(values) => values[src] as f32,
+      };
+      value.to_le_bytes()
+    }
+    UniKind::I32 { .. } => {
+      let value = if uni.boolean {
+        let nonzero = match values {
+          UniformScalars::Float(values) => values[src] != 0.0,
+          UniformScalars::Int(values) => values[src] != 0,
+        };
+        i32::from(nonzero)
+      } else {
+        match values {
+          UniformScalars::Int(values) => values[src],
+          UniformScalars::Float(values) => f32_to_i32(values[src]),
+        }
+      };
+      value.to_le_bytes()
+    }
+    UniKind::U32 { .. } => {
+      let value = match values {
+        UniformScalars::Int(values) => values[src] as u32,
+        UniformScalars::Float(values) => f32_to_u32(values[src]),
+      };
+      value.to_le_bytes()
+    }
+    UniKind::Mat { .. } | UniKind::Sampler { .. } => 0f32.to_le_bytes(),
+  }
+}
+
+fn f32_to_i32(value: f32) -> i32 {
+  if !value.is_finite() {
+    return 0;
+  }
+  let rounded = value.round();
+  if rounded >= i32::MAX as f32 {
+    return i32::MAX;
+  }
+  if rounded <= i32::MIN as f32 {
+    return i32::MIN;
+  }
+  rounded as i32
+}
+
+fn f32_to_u32(value: f32) -> u32 {
+  if !value.is_finite() || value <= 0.0 {
+    return 0;
+  }
+  let rounded = value.round();
+  if rounded >= u32::MAX as f32 {
+    return u32::MAX;
+  }
+  rounded as u32
 }
 
 fn scalar_kind(scalar: naga::Scalar, components: u8) -> UniKind {

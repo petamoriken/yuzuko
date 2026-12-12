@@ -440,7 +440,7 @@ macro_rules! context_impl {
         location: v8::Local<v8::Value>,
         x: i32,
       ) -> Result<(), OpError> {
-        binding::uniform_f(scope, self.id, location, &[x as f32])
+        binding::uniform_i(scope, self.id, location, &[x])
       }
 
       fn uniform_2i(
@@ -450,7 +450,7 @@ macro_rules! context_impl {
         x: i32,
         y: i32,
       ) -> Result<(), OpError> {
-        binding::uniform_f(scope, self.id, location, &[x as f32, y as f32])
+        binding::uniform_i(scope, self.id, location, &[x, y])
       }
 
       fn uniform_3i(
@@ -461,12 +461,7 @@ macro_rules! context_impl {
         y: i32,
         z: i32,
       ) -> Result<(), OpError> {
-        binding::uniform_f(
-          scope,
-          self.id,
-          location,
-          &[x as f32, y as f32, z as f32],
-        )
+        binding::uniform_i(scope, self.id, location, &[x, y, z])
       }
 
       fn uniform_4i(
@@ -478,12 +473,43 @@ macro_rules! context_impl {
         z: i32,
         w: i32,
       ) -> Result<(), OpError> {
-        binding::uniform_f(
-          scope,
-          self.id,
-          location,
-          &[x as f32, y as f32, z as f32, w as f32],
-        )
+        binding::uniform_i(scope, self.id, location, &[x, y, z, w])
+      }
+
+      #[length(2)]
+      fn uniform_1iv(
+        &self,
+        scope: &mut v8::PinScope,
+        args: &v8::FunctionCallbackArguments,
+      ) -> Result<(), OpError> {
+        binding::uniform_iv(scope, self.id, args, 1)
+      }
+
+      #[length(2)]
+      fn uniform_2iv(
+        &self,
+        scope: &mut v8::PinScope,
+        args: &v8::FunctionCallbackArguments,
+      ) -> Result<(), OpError> {
+        binding::uniform_iv(scope, self.id, args, 2)
+      }
+
+      #[length(2)]
+      fn uniform_3iv(
+        &self,
+        scope: &mut v8::PinScope,
+        args: &v8::FunctionCallbackArguments,
+      ) -> Result<(), OpError> {
+        binding::uniform_iv(scope, self.id, args, 3)
+      }
+
+      #[length(2)]
+      fn uniform_4iv(
+        &self,
+        scope: &mut v8::PinScope,
+        args: &v8::FunctionCallbackArguments,
+      ) -> Result<(), OpError> {
+        binding::uniform_iv(scope, self.id, args, 4)
       }
 
       #[length(2)]

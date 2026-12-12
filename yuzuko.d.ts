@@ -15721,6 +15721,34 @@ interface WebGLRenderingContextBase {
     w: number,
   ): void;
   /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform1iv)
+   */
+  uniform1iv(
+    location: WebGLUniformLocation | null,
+    data: ArrayLike<number>,
+  ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform2iv)
+   */
+  uniform2iv(
+    location: WebGLUniformLocation | null,
+    data: ArrayLike<number>,
+  ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform3iv)
+   */
+  uniform3iv(
+    location: WebGLUniformLocation | null,
+    data: ArrayLike<number>,
+  ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform4iv)
+   */
+  uniform4iv(
+    location: WebGLUniformLocation | null,
+    data: ArrayLike<number>,
+  ): void;
+  /**
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform1fv)
    */
   uniform1fv(

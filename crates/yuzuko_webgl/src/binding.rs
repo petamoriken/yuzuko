@@ -623,6 +623,40 @@ pub(crate) fn uniform_f(
   Ok(())
 }
 
+pub(crate) fn uniform_i(
+  scope: &mut v8::PinScope,
+  id: u64,
+  location: v8::Local<v8::Value>,
+  values: &[i32],
+) -> Result<(), OpError> {
+  let Some(key) = location_key(scope, id, location)? else {
+    return Ok(());
+  };
+  let components = values.len() as u8;
+  let _ =
+    host::with_engine(id, |engine| engine.uniform_i(key, components, values));
+  Ok(())
+}
+
+pub(crate) fn uniform_iv(
+  scope: &mut v8::PinScope,
+  id: u64,
+  args: &v8::FunctionCallbackArguments,
+  components: u8,
+) -> Result<(), OpError> {
+  let values = read_i32_sequence(scope, args.get(1))?;
+  let Some(key) = location_key(scope, id, args.get(0))? else {
+    return Ok(());
+  };
+  if components == 0 || values.len() % components as usize != 0 {
+    gl_error(id, INVALID_VALUE);
+    return Ok(());
+  }
+  let _ =
+    host::with_engine(id, |engine| engine.uniform_i(key, components, &values));
+  Ok(())
+}
+
 pub(crate) fn uniform_fv(
   scope: &mut v8::PinScope,
   id: u64,
@@ -2053,6 +2087,10 @@ pub(crate) fn get_uniform(
   let value = host::with_engine(id, |engine| engine.read_uniform(program, key));
   Ok(match value {
     Some(UniformRead::Number(number)) => js_f64(scope, f64::from(number)),
+    Some(UniformRead::Bool(flag)) => js_bool(scope, flag),
+    Some(UniformRead::Bools(flags)) => js_bools(scope, &flags),
+    Some(UniformRead::Int(number)) => js_i32(scope, number),
+    Some(UniformRead::Ints(values)) => js_i32s(scope, &values),
     Some(UniformRead::Sampler(unit)) => js_i32(scope, unit),
     Some(UniformRead::Floats(values)) => js_f32s(scope, &values),
     _ => Js::null(scope),
@@ -2666,6 +2704,21 @@ fn pack_rows(
     out[dst..dst + count].copy_from_slice(&tight[src..src + count]);
   }
   out
+}
+
+fn read_i32_sequence(
+  scope: &mut v8::PinScope,
+  value: v8::Local<v8::Value>,
+) -> Result<Vec<i32>, OpError> {
+  let object = v8::Local::<v8::Object>::try_from(value)
+    .map_err(|_| OpError::type_("The uniform value is not a sequence"))?;
+  let length = sequence_length(scope, object)?;
+  let mut values = Vec::with_capacity(length);
+  for index in 0..length {
+    let item = index_value(scope, object, index as u32)?;
+    values.push(i32::from_v8(scope, item)?);
+  }
+  Ok(values)
 }
 
 fn read_f32_sequence(
