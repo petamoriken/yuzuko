@@ -14826,6 +14826,57 @@ interface EXT_frag_depth {}
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/EXT_shader_texture_lod) */
 interface EXT_shader_texture_lod {}
 
+/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/EXT_sRGB) */
+interface EXT_sRGB {
+  readonly SRGB_EXT: 0x8C40;
+  readonly SRGB_ALPHA_EXT: 0x8C42;
+  readonly SRGB8_ALPHA8_EXT: 0x8C43;
+  readonly FRAMEBUFFER_ATTACHMENT_COLOR_ENCODING_EXT: 0x8210;
+}
+
+/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/EXT_color_buffer_float) */
+interface EXT_color_buffer_float {}
+
+/**
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/EXT_color_buffer_half_float)
+ */
+interface EXT_color_buffer_half_float {
+  readonly RGBA16F_EXT: 0x881A;
+  readonly RGB16F_EXT: 0x881B;
+  readonly FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE_EXT: 0x8211;
+  readonly UNSIGNED_NORMALIZED_EXT: 0x8C17;
+}
+
+/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/EXT_float_blend) */
+interface EXT_float_blend {}
+
+/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/OES_texture_float) */
+interface OES_texture_float {}
+
+/**
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/OES_texture_float_linear)
+ */
+interface OES_texture_float_linear {}
+
+/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/OES_texture_half_float) */
+interface OES_texture_half_float {
+  readonly HALF_FLOAT_OES: 0x8D61;
+}
+
+/**
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/OES_texture_half_float_linear)
+ */
+interface OES_texture_half_float_linear {}
+
+/**
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_color_buffer_float)
+ */
+interface WEBGL_color_buffer_float {
+  readonly RGBA32F_EXT: 0x8814;
+  readonly FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE_EXT: 0x8211;
+  readonly UNSIGNED_NORMALIZED_EXT: 0x8C17;
+}
+
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/OES_element_index_uint) */
 interface OES_element_index_uint {}
 
@@ -14919,6 +14970,159 @@ interface WEBGL_lose_context {
   loseContext(): void;
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_lose_context/restoreContext) */
   restoreContext(): void;
+}
+
+/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/EXT_texture_compression_bptc) */
+interface EXT_texture_compression_bptc {
+  readonly COMPRESSED_RGBA_BPTC_UNORM_EXT: 0x8E8C;
+  readonly COMPRESSED_SRGB_ALPHA_BPTC_UNORM_EXT: 0x8E8D;
+  readonly COMPRESSED_RGB_BPTC_SIGNED_FLOAT_EXT: 0x8E8E;
+  readonly COMPRESSED_RGB_BPTC_UNSIGNED_FLOAT_EXT: 0x8E8F;
+}
+
+/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/EXT_texture_compression_rgtc) */
+interface EXT_texture_compression_rgtc {
+  readonly COMPRESSED_RED_RGTC1_EXT: 0x8DBB;
+  readonly COMPRESSED_SIGNED_RED_RGTC1_EXT: 0x8DBC;
+  readonly COMPRESSED_RED_GREEN_RGTC2_EXT: 0x8DBD;
+  readonly COMPRESSED_SIGNED_RED_GREEN_RGTC2_EXT: 0x8DBE;
+}
+
+/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/EXT_texture_filter_anisotropic) */
+interface EXT_texture_filter_anisotropic {
+  readonly TEXTURE_MAX_ANISOTROPY_EXT: 0x84FE;
+  readonly MAX_TEXTURE_MAX_ANISOTROPY_EXT: 0x84FF;
+}
+
+/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/KHR_parallel_shader_compile) */
+interface KHR_parallel_shader_compile {
+  readonly COMPLETION_STATUS_KHR: 0x91B1;
+}
+
+/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_compressed_texture_astc) */
+interface WEBGL_compressed_texture_astc {
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_compressed_texture_astc/getSupportedProfiles) */
+  getSupportedProfiles(): string[];
+  readonly COMPRESSED_RGBA_ASTC_4x4_KHR: 0x93B0;
+  readonly COMPRESSED_RGBA_ASTC_5x4_KHR: 0x93B1;
+  readonly COMPRESSED_RGBA_ASTC_5x5_KHR: 0x93B2;
+  readonly COMPRESSED_RGBA_ASTC_6x5_KHR: 0x93B3;
+  readonly COMPRESSED_RGBA_ASTC_6x6_KHR: 0x93B4;
+  readonly COMPRESSED_RGBA_ASTC_8x5_KHR: 0x93B5;
+  readonly COMPRESSED_RGBA_ASTC_8x6_KHR: 0x93B6;
+  readonly COMPRESSED_RGBA_ASTC_8x8_KHR: 0x93B7;
+  readonly COMPRESSED_RGBA_ASTC_10x5_KHR: 0x93B8;
+  readonly COMPRESSED_RGBA_ASTC_10x6_KHR: 0x93B9;
+  readonly COMPRESSED_RGBA_ASTC_10x8_KHR: 0x93BA;
+  readonly COMPRESSED_RGBA_ASTC_10x10_KHR: 0x93BB;
+  readonly COMPRESSED_RGBA_ASTC_12x10_KHR: 0x93BC;
+  readonly COMPRESSED_RGBA_ASTC_12x12_KHR: 0x93BD;
+  readonly COMPRESSED_SRGB8_ALPHA8_ASTC_4x4_KHR: 0x93D0;
+  readonly COMPRESSED_SRGB8_ALPHA8_ASTC_5x4_KHR: 0x93D1;
+  readonly COMPRESSED_SRGB8_ALPHA8_ASTC_5x5_KHR: 0x93D2;
+  readonly COMPRESSED_SRGB8_ALPHA8_ASTC_6x5_KHR: 0x93D3;
+  readonly COMPRESSED_SRGB8_ALPHA8_ASTC_6x6_KHR: 0x93D4;
+  readonly COMPRESSED_SRGB8_ALPHA8_ASTC_8x5_KHR: 0x93D5;
+  readonly COMPRESSED_SRGB8_ALPHA8_ASTC_8x6_KHR: 0x93D6;
+  readonly COMPRESSED_SRGB8_ALPHA8_ASTC_8x8_KHR: 0x93D7;
+  readonly COMPRESSED_SRGB8_ALPHA8_ASTC_10x5_KHR: 0x93D8;
+  readonly COMPRESSED_SRGB8_ALPHA8_ASTC_10x6_KHR: 0x93D9;
+  readonly COMPRESSED_SRGB8_ALPHA8_ASTC_10x8_KHR: 0x93DA;
+  readonly COMPRESSED_SRGB8_ALPHA8_ASTC_10x10_KHR: 0x93DB;
+  readonly COMPRESSED_SRGB8_ALPHA8_ASTC_12x10_KHR: 0x93DC;
+  readonly COMPRESSED_SRGB8_ALPHA8_ASTC_12x12_KHR: 0x93DD;
+}
+
+/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_compressed_texture_etc) */
+interface WEBGL_compressed_texture_etc {
+  readonly COMPRESSED_R11_EAC: 0x9270;
+  readonly COMPRESSED_SIGNED_R11_EAC: 0x9271;
+  readonly COMPRESSED_RG11_EAC: 0x9272;
+  readonly COMPRESSED_SIGNED_RG11_EAC: 0x9273;
+  readonly COMPRESSED_RGB8_ETC2: 0x9274;
+  readonly COMPRESSED_SRGB8_ETC2: 0x9275;
+  readonly COMPRESSED_RGB8_PUNCHTHROUGH_ALPHA1_ETC2: 0x9276;
+  readonly COMPRESSED_SRGB8_PUNCHTHROUGH_ALPHA1_ETC2: 0x9277;
+  readonly COMPRESSED_RGBA8_ETC2_EAC: 0x9278;
+  readonly COMPRESSED_SRGB8_ALPHA8_ETC2_EAC: 0x9279;
+}
+
+/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_compressed_texture_etc1) */
+interface WEBGL_compressed_texture_etc1 {
+  readonly COMPRESSED_RGB_ETC1_WEBGL: 0x8D64;
+}
+
+/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_compressed_texture_s3tc) */
+interface WEBGL_compressed_texture_s3tc {
+  readonly COMPRESSED_RGB_S3TC_DXT1_EXT: 0x83F0;
+  readonly COMPRESSED_RGBA_S3TC_DXT1_EXT: 0x83F1;
+  readonly COMPRESSED_RGBA_S3TC_DXT3_EXT: 0x83F2;
+  readonly COMPRESSED_RGBA_S3TC_DXT5_EXT: 0x83F3;
+}
+
+/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_compressed_texture_s3tc_srgb) */
+interface WEBGL_compressed_texture_s3tc_srgb {
+  readonly COMPRESSED_SRGB_S3TC_DXT1_EXT: 0x8C4C;
+  readonly COMPRESSED_SRGB_ALPHA_S3TC_DXT1_EXT: 0x8C4D;
+  readonly COMPRESSED_SRGB_ALPHA_S3TC_DXT3_EXT: 0x8C4E;
+  readonly COMPRESSED_SRGB_ALPHA_S3TC_DXT5_EXT: 0x8C4F;
+}
+
+/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_debug_shaders) */
+interface WEBGL_debug_shaders {
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_debug_shaders/getTranslatedShaderSource) */
+  getTranslatedShaderSource(shader: WebGLShader): string;
+}
+
+/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_depth_texture) */
+interface WEBGL_depth_texture {
+  readonly UNSIGNED_INT_24_8_WEBGL: 0x84FA;
+}
+
+/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_multi_draw) */
+interface WEBGL_multi_draw {
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_multi_draw/multiDrawArraysWEBGL) */
+  multiDrawArraysWEBGL(
+    mode: number,
+    firstsList: Int32Array<ArrayBufferLike> | number[],
+    firstsOffset: number,
+    countsList: Int32Array<ArrayBufferLike> | number[],
+    countsOffset: number,
+    drawcount: number,
+  ): void;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_multi_draw/multiDrawElementsWEBGL) */
+  multiDrawElementsWEBGL(
+    mode: number,
+    countsList: Int32Array<ArrayBufferLike> | number[],
+    countsOffset: number,
+    type: number,
+    offsetsList: Int32Array<ArrayBufferLike> | number[],
+    offsetsOffset: number,
+    drawcount: number,
+  ): void;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_multi_draw/multiDrawArraysInstancedWEBGL) */
+  multiDrawArraysInstancedWEBGL(
+    mode: number,
+    firstsList: Int32Array<ArrayBufferLike> | number[],
+    firstsOffset: number,
+    countsList: Int32Array<ArrayBufferLike> | number[],
+    countsOffset: number,
+    instanceCountsList: Int32Array<ArrayBufferLike> | number[],
+    instanceCountsOffset: number,
+    drawcount: number,
+  ): void;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_multi_draw/multiDrawElementsInstancedWEBGL) */
+  multiDrawElementsInstancedWEBGL(
+    mode: number,
+    countsList: Int32Array<ArrayBufferLike> | number[],
+    countsOffset: number,
+    type: number,
+    offsetsList: Int32Array<ArrayBufferLike> | number[],
+    offsetsOffset: number,
+    instanceCountsList: Int32Array<ArrayBufferLike> | number[],
+    instanceCountsOffset: number,
+    drawcount: number,
+  ): void;
 }
 
 /**
@@ -15654,6 +15858,79 @@ interface WebGLRenderingContextBase {
     pixels: ArrayBufferView,
   ): void;
   /**
+   * A pixel-unpack buffer offset is `INVALID_OPERATION`.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/compressedTexImage2D)
+   */
+  compressedTexImage2D(
+    target: number,
+    level: number,
+    internalformat: number,
+    width: number,
+    height: number,
+    border: number,
+    data: ArrayBufferView,
+  ): void;
+  compressedTexImage2D(
+    target: number,
+    level: number,
+    internalformat: number,
+    width: number,
+    height: number,
+    border: number,
+    imageSize: number,
+    offset: number,
+  ): void;
+  compressedTexImage2D(
+    target: number,
+    level: number,
+    internalformat: number,
+    width: number,
+    height: number,
+    border: number,
+    srcData: ArrayBufferView,
+    srcOffset?: number,
+    srcLengthOverride?: number,
+  ): void;
+  /**
+   * A pixel-unpack buffer offset is `INVALID_OPERATION`.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/compressedTexSubImage2D)
+   */
+  compressedTexSubImage2D(
+    target: number,
+    level: number,
+    xoffset: number,
+    yoffset: number,
+    width: number,
+    height: number,
+    format: number,
+    data: ArrayBufferView,
+  ): void;
+  compressedTexSubImage2D(
+    target: number,
+    level: number,
+    xoffset: number,
+    yoffset: number,
+    width: number,
+    height: number,
+    format: number,
+    imageSize: number,
+    offset: number,
+  ): void;
+  compressedTexSubImage2D(
+    target: number,
+    level: number,
+    xoffset: number,
+    yoffset: number,
+    width: number,
+    height: number,
+    format: number,
+    srcData: ArrayBufferView,
+    srcOffset?: number,
+    srcLengthOverride?: number,
+  ): void;
+  /**
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/generateMipmap)
    */
   generateMipmap(target: number): void;
@@ -15888,10 +16165,18 @@ interface WebGLRenderingContextBase {
    * On WebGL 2, a name that the specification moved into core returns `null`
    * and is absent from `getSupportedExtensions`. The feature works without
    * calling `getExtension`. Those names are `ANGLE_instanced_arrays`,
-   * `EXT_blend_minmax`, `EXT_frag_depth`, `EXT_shader_texture_lod`,
-   * `OES_element_index_uint`, `OES_fbo_render_mipmap`,
-   * `OES_standard_derivatives`, `OES_vertex_array_object`, and
-   * `WEBGL_draw_buffers`.
+   * `EXT_blend_minmax`, `EXT_color_buffer_half_float`, `EXT_frag_depth`,
+   * `EXT_shader_texture_lod`, `EXT_sRGB`, `OES_element_index_uint`,
+   * `OES_fbo_render_mipmap`, `OES_standard_derivatives`, `OES_texture_float`,
+   * `OES_texture_half_float`, `OES_texture_half_float_linear`,
+   * `OES_vertex_array_object`, `WEBGL_depth_texture`, and `WEBGL_draw_buffers`.
+   * `OES_texture_float` is core only when the device can filter 32-bit float.
+   * `WEBGL_color_buffer_float` returns `null` on WebGL 2. That context uses
+   * `EXT_color_buffer_float`. `OES_texture_float_linear` and `EXT_float_blend`
+   * stay extensions, and they are absent when the device cannot filter or
+   * blend 32-bit float. Compressed-texture extensions and
+   * `EXT_texture_filter_anisotropic` are absent when the device lacks that
+   * feature.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/getExtension)
    */
@@ -15900,12 +16185,38 @@ interface WebGLRenderingContextBase {
   ): ANGLE_instanced_arrays | null;
   /** On WebGL 2 this returns `null`. The feature is core and works without this call. */
   getExtension(extensionName: "EXT_blend_minmax"): EXT_blend_minmax | null;
+  getExtension(
+    extensionName: "EXT_color_buffer_float",
+  ): EXT_color_buffer_float | null;
+  /** On WebGL 2 this returns `null`. The feature is core and works without this call. */
+  getExtension(
+    extensionName: "EXT_color_buffer_half_float",
+  ): EXT_color_buffer_half_float | null;
+  /** `null` when the device cannot blend 32-bit float. */
+  getExtension(extensionName: "EXT_float_blend"): EXT_float_blend | null;
   /** On WebGL 2 this returns `null`. The feature is core and works without this call. */
   getExtension(extensionName: "EXT_frag_depth"): EXT_frag_depth | null;
+  /** On WebGL 2 this returns `null`. The feature is core and works without this call. */
+  getExtension(extensionName: "EXT_sRGB"): EXT_sRGB | null;
   /** On WebGL 2 this returns `null`. The feature is core and works without this call. */
   getExtension(
     extensionName: "EXT_shader_texture_lod",
   ): EXT_shader_texture_lod | null;
+  /** `null` when the device has no `texture-compression-bc`. */
+  getExtension(
+    extensionName: "EXT_texture_compression_bptc",
+  ): EXT_texture_compression_bptc | null;
+  /** `null` when the device has no `texture-compression-bc`. */
+  getExtension(
+    extensionName: "EXT_texture_compression_rgtc",
+  ): EXT_texture_compression_rgtc | null;
+  /** `null` when the device has no anisotropic filtering. */
+  getExtension(
+    extensionName: "EXT_texture_filter_anisotropic",
+  ): EXT_texture_filter_anisotropic | null;
+  getExtension(
+    extensionName: "KHR_parallel_shader_compile",
+  ): KHR_parallel_shader_compile | null;
   /** On WebGL 2 this returns `null`. The feature is core and works without this call. */
   getExtension(
     extensionName: "OES_element_index_uint",
@@ -15918,40 +16229,65 @@ interface WebGLRenderingContextBase {
   getExtension(
     extensionName: "OES_standard_derivatives",
   ): OES_standard_derivatives | null;
+  /** On WebGL 2 this returns `null`. The feature is core when the device can filter 32-bit float. */
+  getExtension(extensionName: "OES_texture_float"): OES_texture_float | null;
+  /** `null` when the device cannot filter 32-bit float. */
+  getExtension(
+    extensionName: "OES_texture_float_linear",
+  ): OES_texture_float_linear | null;
+  /** On WebGL 2 this returns `null`. The feature is core and works without this call. */
+  getExtension(
+    extensionName: "OES_texture_half_float",
+  ): OES_texture_half_float | null;
+  /** On WebGL 2 this returns `null`. The feature is core and works without this call. */
+  getExtension(
+    extensionName: "OES_texture_half_float_linear",
+  ): OES_texture_half_float_linear | null;
   /** On WebGL 2 this returns `null`. The feature is core and works without this call. */
   getExtension(
     extensionName: "OES_vertex_array_object",
   ): OES_vertex_array_object | null;
+  /** On WebGL 2 this returns `null`. That context uses `EXT_color_buffer_float`. */
+  getExtension(
+    extensionName: "WEBGL_color_buffer_float",
+  ): WEBGL_color_buffer_float | null;
+  /** `null` when the device has no `texture-compression-astc`. */
+  getExtension(
+    extensionName: "WEBGL_compressed_texture_astc",
+  ): WEBGL_compressed_texture_astc | null;
+  /** `null` when the device has no `texture-compression-etc2`. */
+  getExtension(
+    extensionName: "WEBGL_compressed_texture_etc",
+  ): WEBGL_compressed_texture_etc | null;
+  /** `null` when the device has no `texture-compression-etc2`. */
+  getExtension(
+    extensionName: "WEBGL_compressed_texture_etc1",
+  ): WEBGL_compressed_texture_etc1 | null;
+  /** `null` when the device has no `texture-compression-bc`. */
+  getExtension(
+    extensionName: "WEBGL_compressed_texture_s3tc",
+  ): WEBGL_compressed_texture_s3tc | null;
+  /** `null` when the device has no `texture-compression-bc`. */
+  getExtension(
+    extensionName: "WEBGL_compressed_texture_s3tc_srgb",
+  ): WEBGL_compressed_texture_s3tc_srgb | null;
   getExtension(
     extensionName: "WEBGL_debug_renderer_info",
   ): WEBGL_debug_renderer_info | null;
+  getExtension(
+    extensionName: "WEBGL_debug_shaders",
+  ): WEBGL_debug_shaders | null;
+  /** On WebGL 2 this returns `null`. The feature is core and works without this call. */
+  getExtension(
+    extensionName: "WEBGL_depth_texture",
+  ): WEBGL_depth_texture | null;
   /** On WebGL 2 this returns `null`. The feature is core and works without this call. */
   getExtension(extensionName: "WEBGL_draw_buffers"): WEBGL_draw_buffers | null;
   getExtension(extensionName: "WEBGL_lose_context"): WEBGL_lose_context | null;
+  getExtension(extensionName: "WEBGL_multi_draw"): WEBGL_multi_draw | null;
   /** These names are not supported. The call returns `null`. */
-  getExtension(extensionName: "EXT_color_buffer_float"): null;
-  getExtension(extensionName: "EXT_color_buffer_half_float"): null;
-  getExtension(extensionName: "EXT_float_blend"): null;
-  getExtension(extensionName: "EXT_sRGB"): null;
-  getExtension(extensionName: "EXT_texture_compression_bptc"): null;
-  getExtension(extensionName: "EXT_texture_compression_rgtc"): null;
-  getExtension(extensionName: "EXT_texture_filter_anisotropic"): null;
-  getExtension(extensionName: "KHR_parallel_shader_compile"): null;
-  getExtension(extensionName: "OES_texture_float"): null;
-  getExtension(extensionName: "OES_texture_float_linear"): null;
-  getExtension(extensionName: "OES_texture_half_float"): null;
-  getExtension(extensionName: "OES_texture_half_float_linear"): null;
   getExtension(extensionName: "OVR_multiview2"): null;
-  getExtension(extensionName: "WEBGL_color_buffer_float"): null;
-  getExtension(extensionName: "WEBGL_compressed_texture_astc"): null;
-  getExtension(extensionName: "WEBGL_compressed_texture_etc"): null;
-  getExtension(extensionName: "WEBGL_compressed_texture_etc1"): null;
   getExtension(extensionName: "WEBGL_compressed_texture_pvrtc"): null;
-  getExtension(extensionName: "WEBGL_compressed_texture_s3tc"): null;
-  getExtension(extensionName: "WEBGL_compressed_texture_s3tc_srgb"): null;
-  getExtension(extensionName: "WEBGL_debug_shaders"): null;
-  getExtension(extensionName: "WEBGL_depth_texture"): null;
-  getExtension(extensionName: "WEBGL_multi_draw"): null;
   getExtension(name: string): any;
   /**
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/getParameter)

@@ -26,6 +26,7 @@ pub const FRAMEBUFFER_COMPLETE: u32 = 0x8CD5;
 const FRAMEBUFFER_INCOMPLETE_ATTACHMENT: u32 = 0x8CD6;
 const FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT: u32 = 0x8CD7;
 const FRAMEBUFFER_INCOMPLETE_DIMENSIONS: u32 = 0x8CD9;
+const FRAMEBUFFER_UNSUPPORTED: u32 = 0x8CDD;
 
 const RGBA4: u32 = 0x8056;
 const RGB5_A1: u32 = 0x8057;
@@ -35,6 +36,11 @@ const STENCIL_INDEX8: u32 = 0x8D48;
 const DEPTH_STENCIL: u32 = 0x84F9;
 const RGBA8: u32 = 0x8058;
 const DEPTH24_STENCIL8: u32 = 0x88F0;
+const SRGB8_ALPHA8: u32 = 0x8C43;
+const RGBA16F: u32 = 0x881A;
+const RGB16F: u32 = 0x881B;
+const RGBA32F: u32 = 0x8814;
+const RGB32F: u32 = 0x8815;
 
 pub enum AttachmentQuery {
   Error,
@@ -70,7 +76,9 @@ fn same_attachment(
 /// Component sizes of the texture the renderbuffer actually stores.
 fn stored_sizes(format: u32) -> (i32, i32, i32, i32, i32, i32) {
   match format {
-    RGBA4 | RGB5_A1 | RGB565 | RGBA8 => (8, 8, 8, 8, 0, 0),
+    RGBA4 | RGB5_A1 | RGB565 | RGBA8 | SRGB8_ALPHA8 => (8, 8, 8, 8, 0, 0),
+    RGBA16F | RGB16F => (16, 16, 16, 16, 0, 0),
+    RGBA32F | RGB32F => (32, 32, 32, 32, 0, 0),
     DEPTH_COMPONENT16 => (0, 0, 0, 0, 24, 0),
     STENCIL_INDEX8 | DEPTH_STENCIL | DEPTH24_STENCIL8 => (0, 0, 0, 0, 24, 8),
     _ => (0, 0, 0, 0, 0, 0),
@@ -136,12 +144,17 @@ pub(crate) struct ColorTarget {
   pub view: wgpu::TextureView,
   pub texture: wgpu::Texture,
   pub mip_level: u32,
+  pub format: wgpu::TextureFormat,
 }
 
 pub(crate) struct PassImages {
   pub colors: Vec<Option<ColorTarget>>,
   pub depth: Option<wgpu::TextureView>,
   pub stencil: bool,
+  /// `0` is `Depth24Plus`, `1` adds stencil, `2` is `Depth32Float`, `3` adds stencil.
+  pub depth_format: u8,
+  /// Set when the depth attachment is a texture whose sample image must be refreshed.
+  pub depth_texture: Option<crate::texture::TexKey>,
   pub width: u32,
   pub height: u32,
 }
@@ -319,19 +332,30 @@ impl Engine {
       self.set_error(INVALID_VALUE);
       return;
     }
-    let (depth, stencil, gpu_format) = match format {
-      RGBA4 | RGB5_A1 | RGB565 | RGBA8 => {
+    let (depth, stencil, gpu_format) =
+      if matches!(format, RGBA4 | RGB5_A1 | RGB565 | RGBA8) {
         (false, false, wgpu::TextureFormat::Rgba8Unorm)
-      }
-      DEPTH_COMPONENT16 => (true, false, wgpu::TextureFormat::Depth24Plus),
-      DEPTH_STENCIL | DEPTH24_STENCIL8 | STENCIL_INDEX8 => {
+      } else if format == SRGB8_ALPHA8 && self.caps.srgb {
+        (false, false, wgpu::TextureFormat::Rgba8UnormSrgb)
+      } else if matches!(format, RGBA16F | RGB16F)
+        && self.caps.color_buffer_half_float
+      {
+        (false, false, wgpu::TextureFormat::Rgba16Float)
+      } else if matches!(format, RGBA32F | RGB32F)
+        && self.caps.color_buffer_float
+      {
+        (false, false, wgpu::TextureFormat::Rgba32Float)
+      } else if format == DEPTH_COMPONENT16 {
+        (true, false, wgpu::TextureFormat::Depth24Plus)
+      } else if matches!(
+        format,
+        DEPTH_STENCIL | DEPTH24_STENCIL8 | STENCIL_INDEX8
+      ) {
         (true, true, wgpu::TextureFormat::Depth24PlusStencil8)
-      }
-      _ => {
+      } else {
         self.set_error(INVALID_ENUM);
         return;
-      }
-    };
+      };
     if self.version < 2 && matches!(format, RGBA8 | DEPTH24_STENCIL8) {
       self.set_error(INVALID_ENUM);
       return;
@@ -722,19 +746,27 @@ impl Engine {
       (framebuffer.colors, framebuffer.depth, framebuffer.stencil)
     };
     let mut resolved = Vec::new();
+    let mut color_format = None;
     for attachment in colors.into_iter().flatten() {
       let Some(image) = self.resolve(&attachment) else {
         return FRAMEBUFFER_INCOMPLETE_ATTACHMENT;
       };
-      if image.depth {
+      if image.depth || !self.color_renderable(image.format) {
         return FRAMEBUFFER_INCOMPLETE_ATTACHMENT;
       }
+      if color_format.is_some_and(|format| format != image.format) {
+        return FRAMEBUFFER_UNSUPPORTED;
+      }
+      color_format = Some(image.format);
       resolved.push((image.width, image.height));
     }
     for attachment in depth.iter().chain(stencil.iter()) {
       let Some(image) = self.resolve(attachment) else {
         return FRAMEBUFFER_INCOMPLETE_ATTACHMENT;
       };
+      if !image.depth {
+        return FRAMEBUFFER_INCOMPLETE_ATTACHMENT;
+      }
       resolved.push((image.width, image.height));
     }
     if resolved.is_empty() {
@@ -767,9 +799,12 @@ impl Engine {
           view,
           texture,
           mip_level: 0,
+          format: wgpu::TextureFormat::Rgba8Unorm,
         })],
         depth: self.depth_view.clone(),
         stencil: self.attrs.stencil && self.depth_view.is_some(),
+        depth_format: u8::from(self.attrs.stencil && self.depth_view.is_some()),
+        depth_texture: None,
         width: self.width,
         height: self.height,
       });
@@ -795,22 +830,35 @@ impl Engine {
       let attachment_index = (buffer - COLOR_ATTACHMENT0) as usize;
       let attachment = color_slots.get(attachment_index).copied().flatten()?;
       let image = self.resolve(&attachment)?;
-      if image.depth {
+      if image.depth || !self.color_renderable(image.format) {
         return None;
       }
       colors.push(Some(ColorTarget {
         view: image.view,
         texture: image.texture?,
         mip_level: image.mip_level,
+        format: image.format,
       }));
     }
     let depth_image =
       depth_attachment.and_then(|attachment| self.resolve(&attachment));
     let (width, height) = self.attachment_size(fbo)?;
+    let depth_format = depth_image
+      .as_ref()
+      .map(|image| crate::engine::depth_format_tag(image.format))
+      .unwrap_or(0);
+    let depth_texture = match depth_attachment {
+      Some(Attachment::Texture { texture, .. }) if depth_image.is_some() => {
+        Some(texture)
+      }
+      _ => None,
+    };
     Some(PassImages {
       colors,
       depth: depth_image.as_ref().map(|image| image.view.clone()),
       stencil: depth_image.as_ref().is_some_and(|image| image.stencil),
+      depth_format,
+      depth_texture,
       width,
       height,
     })
@@ -894,21 +942,27 @@ impl Engine {
   fn resolve(&self, attachment: &Attachment) -> Option<Resolved> {
     match attachment {
       Attachment::Texture { texture, level } => {
-        let (texture, view, width, height) =
-          self.draw.textures.get(*texture)?.attachment(*level)?;
+        let image = self.draw.textures.get(*texture)?.attachment(*level)?;
         Some(Resolved {
-          texture: Some(texture),
-          view,
-          width,
-          height,
-          depth: false,
-          stencil: false,
+          format: image.format,
+          texture: Some(image.texture),
+          view: image.view,
+          width: image.width,
+          height: image.height,
+          depth: image.depth,
+          stencil: image.stencil,
           mip_level: *level,
         })
       }
       Attachment::Renderbuffer(key) => {
         let renderbuffer = self.draw.renderbuffers.get(*key)?;
+        let format = renderbuffer
+          .texture
+          .as_ref()
+          .map(wgpu::Texture::format)
+          .unwrap_or(wgpu::TextureFormat::Rgba8Unorm);
         Some(Resolved {
+          format,
           texture: renderbuffer.texture.clone(),
           view: renderbuffer.view.clone()?,
           width: renderbuffer.width,
@@ -923,6 +977,7 @@ impl Engine {
 }
 
 struct Resolved {
+  format: wgpu::TextureFormat,
   texture: Option<wgpu::Texture>,
   view: wgpu::TextureView,
   width: u32,
@@ -930,6 +985,19 @@ struct Resolved {
   depth: bool,
   stencil: bool,
   mip_level: u32,
+}
+
+impl Engine {
+  fn color_renderable(&self, format: wgpu::TextureFormat) -> bool {
+    match format {
+      wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb => {
+        true
+      }
+      wgpu::TextureFormat::Rgba16Float => self.caps.color_buffer_half_float,
+      wgpu::TextureFormat::Rgba32Float => self.caps.color_buffer_float,
+      _ => false,
+    }
+  }
 }
 
 fn key<K: Key>(raw: u64) -> K {

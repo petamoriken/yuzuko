@@ -671,6 +671,26 @@ macro_rules! context_impl {
         binding::tex_sub_image_2d(scope, self.id, args)
       }
 
+      #[length(7)]
+      #[rename("compressedTexImage2D")]
+      fn compressed_tex_image_2d(
+        &self,
+        scope: &mut v8::PinScope,
+        args: &v8::FunctionCallbackArguments,
+      ) -> Result<(), OpError> {
+        binding::compressed_tex_image_2d(scope, self.id, args)
+      }
+
+      #[length(8)]
+      #[rename("compressedTexSubImage2D")]
+      fn compressed_tex_sub_image_2d(
+        &self,
+        scope: &mut v8::PinScope,
+        args: &v8::FunctionCallbackArguments,
+      ) -> Result<(), OpError> {
+        binding::compressed_tex_sub_image_2d(scope, self.id, args)
+      }
+
       fn generate_mipmap(&self, target: u32) {
         binding::generate_mipmap(self.id, target);
       }

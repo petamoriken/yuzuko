@@ -636,23 +636,49 @@ Yuzuko.test("getExtension enables a cap and queries report stored state", () => 
   assert(gl, "context");
   const names = gl.getSupportedExtensions();
   assert(names, "names");
-  assert(
-    names.join()
-      === [
-        "ANGLE_instanced_arrays",
-        "EXT_blend_minmax",
-        "EXT_frag_depth",
-        "EXT_shader_texture_lod",
-        "OES_element_index_uint",
-        "OES_fbo_render_mipmap",
-        "OES_standard_derivatives",
-        "OES_vertex_array_object",
-        "WEBGL_debug_renderer_info",
-        "WEBGL_draw_buffers",
-        "WEBGL_lose_context",
-      ].join(),
-    names.join(),
-  );
+  const always = [
+    "ANGLE_instanced_arrays",
+    "EXT_blend_minmax",
+    "EXT_color_buffer_float",
+    "EXT_color_buffer_half_float",
+    "EXT_frag_depth",
+    "EXT_sRGB",
+    "EXT_shader_texture_lod",
+    "KHR_parallel_shader_compile",
+    "OES_element_index_uint",
+    "OES_fbo_render_mipmap",
+    "OES_standard_derivatives",
+    "OES_texture_half_float",
+    "OES_texture_half_float_linear",
+    "OES_vertex_array_object",
+    "WEBGL_color_buffer_float",
+    "WEBGL_debug_renderer_info",
+    "WEBGL_debug_shaders",
+    "WEBGL_depth_texture",
+    "WEBGL_draw_buffers",
+    "WEBGL_lose_context",
+    "WEBGL_multi_draw",
+  ];
+  const optional = [
+    "EXT_float_blend",
+    "EXT_texture_compression_bptc",
+    "EXT_texture_compression_rgtc",
+    "EXT_texture_filter_anisotropic",
+    "OES_texture_float",
+    "OES_texture_float_linear",
+    "WEBGL_compressed_texture_astc",
+    "WEBGL_compressed_texture_etc",
+    "WEBGL_compressed_texture_etc1",
+    "WEBGL_compressed_texture_s3tc",
+    "WEBGL_compressed_texture_s3tc_srgb",
+  ];
+  for (const name of always) {
+    assert(names.includes(name), name);
+  }
+  for (const name of names) {
+    assert(always.includes(name) || optional.includes(name), name);
+  }
+  assert(names.join() === [...names].sort().join(), names.join());
   assert(gl.getExtension("no_such_extension") === null, "unknown");
   assert(gl.getExtension("ext_blend_minmax") === null, "case");
 
@@ -1034,24 +1060,53 @@ Yuzuko.test("shader and mip extensions stay off until enabled", () => {
   assert(gl2, "webgl2");
   const listed = gl2.getSupportedExtensions();
   assert(listed, "webgl2 names");
-  assert(
-    listed.join() === "WEBGL_debug_renderer_info,WEBGL_lose_context",
-    listed.join(),
-  );
   for (
     const name of [
       "ANGLE_instanced_arrays",
       "EXT_blend_minmax",
+      "EXT_color_buffer_half_float",
       "EXT_frag_depth",
       "EXT_shader_texture_lod",
+      "EXT_sRGB",
       "OES_element_index_uint",
       "OES_fbo_render_mipmap",
       "OES_standard_derivatives",
+      "OES_texture_float",
+      "OES_texture_half_float",
+      "OES_texture_half_float_linear",
       "OES_vertex_array_object",
+      "WEBGL_color_buffer_float",
+      "WEBGL_depth_texture",
       "WEBGL_draw_buffers",
     ]
   ) {
+    assert(!listed.includes(name), name);
     assert(gl2.getExtension(name) === null, name);
+  }
+  assert(listed.includes("EXT_color_buffer_float"), "color float");
+  assert(listed.includes("KHR_parallel_shader_compile"), "parallel");
+  assert(listed.includes("WEBGL_debug_shaders"), "debug shaders");
+  assert(listed.includes("WEBGL_multi_draw"), "multi draw");
+  for (const name of listed) {
+    assert(
+      name === "EXT_color_buffer_float"
+        || name === "EXT_float_blend"
+        || name === "EXT_texture_compression_bptc"
+        || name === "EXT_texture_compression_rgtc"
+        || name === "EXT_texture_filter_anisotropic"
+        || name === "KHR_parallel_shader_compile"
+        || name === "OES_texture_float_linear"
+        || name === "WEBGL_compressed_texture_astc"
+        || name === "WEBGL_compressed_texture_etc"
+        || name === "WEBGL_compressed_texture_etc1"
+        || name === "WEBGL_compressed_texture_s3tc"
+        || name === "WEBGL_compressed_texture_s3tc_srgb"
+        || name === "WEBGL_debug_renderer_info"
+        || name === "WEBGL_debug_shaders"
+        || name === "WEBGL_lose_context"
+        || name === "WEBGL_multi_draw",
+      name,
+    );
   }
   assert(gl2.getExtension("WEBGL_lose_context"), "webgl2 lose");
   assert(gl2.getExtension("WEBGL_debug_renderer_info"), "webgl2 renderer");
@@ -1111,4 +1166,436 @@ Yuzuko.test("shader and mip extensions stay off until enabled", () => {
     ),
     "webgl2 core",
   );
+});
+
+Yuzuko.test("half float and sRGB textures sample after the extension", () => {
+  const early = new OffscreenCanvas(1, 1).getContext("webgl");
+  assert(early, "early");
+  const blocked = early.createTexture();
+  early.bindTexture(early.TEXTURE_2D, blocked);
+  early.texImage2D(
+    early.TEXTURE_2D,
+    0,
+    early.RGBA,
+    1,
+    1,
+    0,
+    early.RGBA,
+    0x8d61,
+    new Uint16Array([0x3c00, 0, 0, 0x3c00]),
+  );
+  assert(early.getError() === early.INVALID_OPERATION, "half before");
+
+  const gl = new OffscreenCanvas(1, 1).getContext("webgl");
+  assert(gl, "context");
+  const half = gl.getExtension("OES_texture_half_float");
+  assert(half, "half");
+  assert(half.HALF_FLOAT_OES === 0x8d61, "half const");
+  const srgb = gl.getExtension("EXT_sRGB");
+  assert(srgb, "srgb");
+  const program = link(
+    gl,
+    "attribute vec2 a_pos;\nvoid main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+    "precision mediump float;\nuniform sampler2D u_tex;\nvoid main(){ gl_FragColor = texture2D(u_tex, vec2(0.5)); }\n",
+  );
+  bindTriangle(gl, program);
+  const image = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, image);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texImage2D(
+    gl.TEXTURE_2D,
+    0,
+    gl.RGBA,
+    1,
+    1,
+    0,
+    gl.RGBA,
+    half.HALF_FLOAT_OES,
+    new Uint16Array([0x3c00, 0, 0, 0x3c00]),
+  );
+  assert(gl.getError() === gl.NO_ERROR, "half upload");
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  equal(read(gl, 1, 1), [255, 0, 0, 255], "half");
+
+  const encoded = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, encoded);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texImage2D(
+    gl.TEXTURE_2D,
+    0,
+    srgb.SRGB_ALPHA_EXT,
+    1,
+    1,
+    0,
+    gl.RGBA,
+    gl.UNSIGNED_BYTE,
+    bytes([188, 0, 0, 255]),
+  );
+  assert(gl.getError() === gl.NO_ERROR, "srgb upload");
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  const pixel = read(gl, 1, 1);
+  const [red = -1, green = -1, blue = -1, alpha = -1] = pixel;
+  assert(red > 100 && red < 160 && red !== 188, `srgb ${pixel.join()}`);
+  assert(green === 0 && blue === 0 && alpha === 255, pixel.join());
+
+  const color = gl.getExtension("EXT_color_buffer_half_float");
+  assert(color, "color half");
+  const target = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, target);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texImage2D(
+    gl.TEXTURE_2D,
+    0,
+    gl.RGBA,
+    1,
+    1,
+    0,
+    gl.RGBA,
+    half.HALF_FLOAT_OES,
+    new Uint16Array([0, 0, 0, 0x3c00]),
+  );
+  const framebuffer = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+  gl.framebufferTexture2D(
+    gl.FRAMEBUFFER,
+    gl.COLOR_ATTACHMENT0,
+    gl.TEXTURE_2D,
+    target,
+    0,
+  );
+  assert(
+    gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE,
+    "fbo",
+  );
+  gl.clearColor(0, 1, 0, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  assert(gl.getError() === gl.NO_ERROR, "clear");
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  equal(read(gl, 1, 1), [0, 255, 0, 255], "fbo half");
+
+  const gl2 = new OffscreenCanvas(1, 1).getContext("webgl2");
+  assert(gl2, "webgl2");
+  assert(gl2.getExtension("OES_texture_half_float") === null, "core name");
+  const texture2 = gl2.createTexture();
+  gl2.bindTexture(gl2.TEXTURE_2D, texture2);
+  gl2.texParameteri(gl2.TEXTURE_2D, gl2.TEXTURE_MIN_FILTER, gl2.NEAREST);
+  gl2.texParameteri(gl2.TEXTURE_2D, gl2.TEXTURE_MAG_FILTER, gl2.NEAREST);
+  gl2.texImage2D(
+    gl2.TEXTURE_2D,
+    0,
+    gl2.RGBA16F,
+    1,
+    1,
+    0,
+    gl2.RGBA,
+    gl2.HALF_FLOAT,
+    new Uint16Array([0x3c00, 0, 0, 0x3c00]),
+  );
+  assert(gl2.getError() === gl2.NO_ERROR, "webgl2 half");
+});
+
+function nearest(gl: WebGLRenderingContext): void {
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+}
+
+Yuzuko.test("compressed and depth textures sample after the extension", () => {
+  const blocked = new OffscreenCanvas(4, 4).getContext("webgl");
+  assert(blocked, "blocked");
+  const blockedTexture = blocked.createTexture();
+  blocked.bindTexture(blocked.TEXTURE_2D, blockedTexture);
+  blocked.compressedTexImage2D(
+    blocked.TEXTURE_2D,
+    0,
+    0x83f0,
+    4,
+    4,
+    0,
+    new Uint8Array(8),
+  );
+  assert(blocked.getError() === blocked.INVALID_ENUM, "dxt before");
+  blocked.texImage2D(
+    blocked.TEXTURE_2D,
+    0,
+    blocked.DEPTH_COMPONENT,
+    1,
+    1,
+    0,
+    blocked.DEPTH_COMPONENT,
+    blocked.UNSIGNED_SHORT,
+    new Uint16Array([0xffff]),
+  );
+  assert(blocked.getError() === blocked.INVALID_ENUM, "depth before");
+
+  const gl = new OffscreenCanvas(1, 1).getContext("webgl");
+  assert(gl, "context");
+  const program = link(
+    gl,
+    "attribute vec2 a_pos;\nvoid main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+    "precision mediump float;\nuniform sampler2D u_tex;\nvoid main(){ gl_FragColor = texture2D(u_tex, vec2(0.5)); }\n",
+  );
+  bindTriangle(gl, program);
+
+  const s3tc = gl.getExtension("WEBGL_compressed_texture_s3tc");
+  if (s3tc) {
+    assert(s3tc.COMPRESSED_RGB_S3TC_DXT1_EXT === 0x83f0, "dxt1");
+    const image = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, image);
+    gl.compressedTexImage2D(
+      gl.TEXTURE_2D,
+      0,
+      s3tc.COMPRESSED_RGB_S3TC_DXT1_EXT,
+      4,
+      4,
+      0,
+      new Uint8Array(4),
+    );
+    assert(gl.getError() === gl.INVALID_VALUE, "short block");
+    // RGB565 red 0xF800, little-endian, then black, then index 0.
+    gl.compressedTexImage2D(
+      gl.TEXTURE_2D,
+      0,
+      s3tc.COMPRESSED_RGB_S3TC_DXT1_EXT,
+      4,
+      4,
+      0,
+      bytes([0x00, 0xf8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]),
+    );
+    assert(gl.getError() === gl.NO_ERROR, "dxt upload");
+    nearest(gl);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    const pixel = read(gl, 1, 1);
+    const [red = 0, green = 1, blue = 1, alpha = 0] = pixel;
+    assert(
+      red >= 250 && green === 0 && blue === 0 && alpha === 255,
+      `dxt ${pixel.join()}`,
+    );
+    gl.generateMipmap(gl.TEXTURE_2D);
+    assert(gl.getError() === gl.INVALID_OPERATION, "compressed mips");
+  }
+
+  const depth = gl.getExtension("WEBGL_depth_texture");
+  assert(depth, "depth ext");
+  assert(depth.UNSIGNED_INT_24_8_WEBGL === 0x84fa, "24_8");
+  const depthImage = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, depthImage);
+  nearest(gl);
+  gl.texImage2D(
+    gl.TEXTURE_2D,
+    0,
+    gl.DEPTH_COMPONENT,
+    1,
+    1,
+    0,
+    gl.DEPTH_COMPONENT,
+    gl.UNSIGNED_SHORT,
+    new Uint16Array([0xffff]),
+  );
+  assert(gl.getError() === gl.NO_ERROR, "depth upload");
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  equal(read(gl, 1, 1), [255, 255, 255, 255], "depth one");
+
+  const color = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, color);
+  nearest(gl);
+  gl.texImage2D(
+    gl.TEXTURE_2D,
+    0,
+    gl.RGBA,
+    1,
+    1,
+    0,
+    gl.RGBA,
+    gl.UNSIGNED_BYTE,
+    bytes([0, 0, 0, 255]),
+  );
+  const framebuffer = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+  gl.framebufferTexture2D(
+    gl.FRAMEBUFFER,
+    gl.COLOR_ATTACHMENT0,
+    gl.TEXTURE_2D,
+    color,
+    0,
+  );
+  gl.framebufferTexture2D(
+    gl.FRAMEBUFFER,
+    gl.DEPTH_ATTACHMENT,
+    gl.TEXTURE_2D,
+    depthImage,
+    0,
+  );
+  assert(
+    gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE,
+    "depth fbo",
+  );
+  gl.clearDepth(0);
+  gl.clear(gl.DEPTH_BUFFER_BIT);
+  assert(gl.getError() === gl.NO_ERROR, "clear depth");
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.bindTexture(gl.TEXTURE_2D, depthImage);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  const cleared = read(gl, 1, 1);
+  const [red = 255, green = 255, blue = 255, alpha = 0] = cleared;
+  assert(
+    red <= 2 && green <= 2 && blue <= 2 && alpha === 255,
+    `cleared depth ${cleared.join()}`,
+  );
+  gl.generateMipmap(gl.TEXTURE_2D);
+  assert(gl.getError() === gl.INVALID_OPERATION, "depth mips");
+
+  const gl2 = new OffscreenCanvas(1, 1).getContext("webgl2");
+  assert(gl2, "webgl2");
+  assert(gl2.getExtension("WEBGL_depth_texture") === null, "core depth");
+  const texture2 = gl2.createTexture();
+  gl2.bindTexture(gl2.TEXTURE_2D, texture2);
+  gl2.texParameteri(gl2.TEXTURE_2D, gl2.TEXTURE_MIN_FILTER, gl2.NEAREST);
+  gl2.texParameteri(gl2.TEXTURE_2D, gl2.TEXTURE_MAG_FILTER, gl2.NEAREST);
+  gl2.texImage2D(
+    gl2.TEXTURE_2D,
+    0,
+    gl2.DEPTH_COMPONENT16,
+    1,
+    1,
+    0,
+    gl2.DEPTH_COMPONENT,
+    gl2.UNSIGNED_SHORT,
+    new Uint16Array([0xffff]),
+  );
+  assert(gl2.getError() === gl2.NO_ERROR, "webgl2 depth");
+});
+
+Yuzuko.test("debug shaders, multi-draw, and completion status", () => {
+  const gl = new OffscreenCanvas(1, 1).getContext("webgl");
+  assert(gl, "context");
+  const shader = gl.createShader(gl.FRAGMENT_SHADER);
+  assert(shader, "shader");
+  gl.getShaderParameter(shader, 0x91b1);
+  assert(gl.getError() === gl.INVALID_ENUM, "completion before");
+  const parallel = gl.getExtension("KHR_parallel_shader_compile");
+  assert(parallel, "parallel");
+  assert(parallel.COMPLETION_STATUS_KHR === 0x91b1, "completion const");
+  assert(
+    gl.getShaderParameter(shader, parallel.COMPLETION_STATUS_KHR) === true,
+    "shader complete",
+  );
+  const empty = gl.createProgram();
+  assert(empty, "empty");
+  assert(
+    gl.getProgramParameter(empty, parallel.COMPLETION_STATUS_KHR) === true,
+    "program complete",
+  );
+
+  const debug = gl.getExtension("WEBGL_debug_shaders");
+  assert(debug, "debug");
+  assert(debug.getTranslatedShaderSource(shader) === "", "uncompiled");
+  gl.shaderSource(
+    shader,
+    "precision mediump float;\nvoid main(){ gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0); }\n",
+  );
+  gl.compileShader(shader);
+  assert(gl.getShaderParameter(shader, gl.COMPILE_STATUS) === true, "compiled");
+  const translated = debug.getTranslatedShaderSource(shader);
+  assert(translated.includes("#version 450"), translated);
+  gl.deleteShader(shader);
+  const missing = debug.getTranslatedShaderSource(shader) as unknown;
+  assert(missing === null, "deleted shader");
+  assert(gl.getError() === gl.INVALID_VALUE, "deleted error");
+
+  const program = link(
+    gl,
+    "attribute vec2 a_pos;\nvoid main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+    "precision mediump float;\nvoid main(){ gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0); }\n",
+  );
+  bindTriangle(gl, program);
+  const multi = gl.getExtension("WEBGL_multi_draw");
+  assert(multi, "multi");
+  multi.multiDrawArraysWEBGL(gl.TRIANGLES, [0], 0, [3], 0, 0);
+  assert(gl.getError() === gl.NO_ERROR, "drawcount zero");
+  multi.multiDrawArraysWEBGL(gl.TRIANGLES, [0], 0, [3], 0, 2);
+  assert(gl.getError() === gl.INVALID_OPERATION, "short list");
+  const reject = multi.multiDrawArraysWEBGL.bind(multi) as (
+    ...args: unknown[]
+  ) => void;
+  reject(gl.TRIANGLES, null, 0, [3], 0, 1);
+  assert(gl.getError() === gl.INVALID_VALUE, "null list");
+  multi.multiDrawArraysInstancedWEBGL(
+    gl.TRIANGLES,
+    [0],
+    0,
+    [3],
+    0,
+    [1],
+    0,
+    1,
+  );
+  assert(gl.getError() === gl.INVALID_OPERATION, "instanced off");
+  multi.multiDrawArraysWEBGL(
+    gl.TRIANGLES,
+    new Int32Array([0]),
+    0,
+    new Int32Array([3]),
+    0,
+    1,
+  );
+  equal(read(gl, 1, 1), [255, 0, 0, 255], "multi red");
+  assert(gl.getExtension("ANGLE_instanced_arrays"), "angle");
+  multi.multiDrawArraysInstancedWEBGL(
+    gl.TRIANGLES,
+    [0],
+    0,
+    [3],
+    0,
+    [1],
+    0,
+    1,
+  );
+  assert(gl.getError() === gl.NO_ERROR, "instanced on");
+  equal(read(gl, 1, 1), [255, 0, 0, 255], "instanced red");
+
+  const texture = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  gl.texParameteri(gl.TEXTURE_2D, 0x84fe, 4);
+  assert(gl.getError() === gl.INVALID_ENUM, "aniso before");
+  gl.getParameter(0x84ff);
+  assert(gl.getError() === gl.INVALID_ENUM, "max aniso before");
+  const aniso = gl.getExtension("EXT_texture_filter_anisotropic");
+  if (aniso) {
+    assert(aniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT === 0x84ff, "max name");
+    assert(
+      gl.getParameter(aniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT) === 16,
+      "max aniso",
+    );
+    gl.texParameterf(gl.TEXTURE_2D, aniso.TEXTURE_MAX_ANISOTROPY_EXT, 0.5);
+    assert(gl.getError() === gl.INVALID_VALUE, "aniso small");
+    gl.texParameterf(gl.TEXTURE_2D, aniso.TEXTURE_MAX_ANISOTROPY_EXT, 8.2);
+    assert(
+      gl.getTexParameter(gl.TEXTURE_2D, aniso.TEXTURE_MAX_ANISOTROPY_EXT) === 8,
+      "aniso stored",
+    );
+    gl.texParameteri(
+      gl.TEXTURE_2D,
+      gl.TEXTURE_MIN_FILTER,
+      gl.LINEAR_MIPMAP_LINEAR,
+    );
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texImage2D(
+      gl.TEXTURE_2D,
+      0,
+      gl.RGBA,
+      1,
+      1,
+      0,
+      gl.RGBA,
+      gl.UNSIGNED_BYTE,
+      bytes([255, 0, 0, 255]),
+    );
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    assert(gl.getError() === gl.NO_ERROR, "aniso draw");
+  }
 });

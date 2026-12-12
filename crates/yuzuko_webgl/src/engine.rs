@@ -56,10 +56,28 @@ pub(crate) struct Caps {
   pub standard_derivatives: bool,
   pub shader_texture_lod: bool,
   pub frag_depth: bool,
+  pub srgb: bool,
+  pub texture_float: bool,
+  pub texture_half_float: bool,
+  pub texture_float_linear: bool,
+  pub texture_half_float_linear: bool,
+  pub color_buffer_half_float: bool,
+  pub color_buffer_float: bool,
+  pub float_blend: bool,
+  pub s3tc: bool,
+  pub s3tc_srgb: bool,
+  pub rgtc: bool,
+  pub bptc: bool,
+  pub etc: bool,
+  pub etc1: bool,
+  pub astc: bool,
+  pub anisotropic: bool,
+  pub parallel_compile: bool,
+  pub depth_texture: bool,
 }
 
 impl Caps {
-  fn initial(version: u8) -> Self {
+  fn initial(version: u8, float_filterable: bool) -> Self {
     let promoted = version >= 2;
     Self {
       element_index_uint: promoted,
@@ -72,6 +90,26 @@ impl Caps {
       standard_derivatives: promoted,
       shader_texture_lod: promoted,
       frag_depth: promoted,
+      srgb: promoted,
+      texture_half_float: promoted,
+      texture_half_float_linear: promoted,
+      color_buffer_half_float: promoted,
+      // 32-bit float sampling needs the device feature. WebGL 2 makes the
+      // format core only when that sampling actually works.
+      texture_float: promoted && float_filterable,
+      texture_float_linear: false,
+      color_buffer_float: false,
+      float_blend: false,
+      s3tc: false,
+      s3tc_srgb: false,
+      rgtc: false,
+      bptc: false,
+      etc: false,
+      etc1: false,
+      astc: false,
+      anisotropic: false,
+      parallel_compile: false,
+      depth_texture: promoted,
     }
   }
 }
@@ -84,6 +122,8 @@ struct ClearKey {
   stencil_write: bool,
   has_depth: bool,
   has_stencil: bool,
+  format: u8,
+  depth_format: u8,
 }
 
 pub struct Engine {
@@ -127,6 +167,18 @@ pub struct Engine {
   pub(crate) coverage_invert: bool,
   pub(crate) vendor: String,
   pub(crate) renderer: String,
+  pub(crate) float32_filterable: bool,
+  pub(crate) float32_blendable: bool,
+  pub(crate) bc: bool,
+  pub(crate) etc2: bool,
+  pub(crate) astc: bool,
+  pub(crate) astc_hdr: bool,
+  pub(crate) anisotropic: bool,
+  pub(crate) depth_stencil: bool,
+  pub(crate) depth_upload_layout: Option<wgpu::BindGroupLayout>,
+  pub(crate) depth_upload_pipes: HashMap<u8, wgpu::RenderPipeline>,
+  pub(crate) depth_readback_layout: Option<wgpu::BindGroupLayout>,
+  pub(crate) depth_readback_pipe: Option<wgpu::RenderPipeline>,
 }
 
 impl Engine {
@@ -190,7 +242,7 @@ impl Engine {
       max_vertex_attribs: gpu.max_vertex_attribs,
       max_texture_units: gpu.max_texture_units,
       uniform_offset_alignment: gpu.uniform_offset_alignment,
-      caps: Caps::initial(version),
+      caps: Caps::initial(version, gpu.float32_filterable),
       depth_range: [0.0, 1.0],
       mipmap_hint: 0x1100,
       derivative_hint: 0x1100,
@@ -200,6 +252,18 @@ impl Engine {
       coverage_invert: false,
       vendor: gpu.vendor,
       renderer: gpu.renderer,
+      float32_filterable: gpu.float32_filterable,
+      float32_blendable: gpu.float32_blendable,
+      bc: gpu.bc,
+      etc2: gpu.etc2,
+      astc: gpu.astc,
+      astc_hdr: gpu.astc_hdr,
+      anisotropic: gpu.anisotropic,
+      depth_stencil: gpu.depth_stencil,
+      depth_upload_layout: None,
+      depth_upload_pipes: HashMap::new(),
+      depth_readback_layout: None,
+      depth_readback_pipe: None,
       draw: crate::draw::State::new(),
     };
     engine.allocate_targets(true);
@@ -242,6 +306,84 @@ impl Engine {
       "WEBGL_debug_renderer_info" => self.caps.debug_renderer = true,
       "WEBGL_draw_buffers" => self.caps.draw_buffers = true,
       "WEBGL_lose_context" => {}
+      "EXT_sRGB" => self.caps.srgb = true,
+      "OES_texture_half_float" => self.caps.texture_half_float = true,
+      "OES_texture_half_float_linear" => {
+        self.caps.texture_half_float_linear = true
+      }
+      "EXT_color_buffer_half_float" => self.caps.color_buffer_half_float = true,
+      "OES_texture_float" => {
+        if !self.float32_filterable {
+          return false;
+        }
+        self.caps.texture_float = true;
+      }
+      "OES_texture_float_linear" => {
+        if !self.float32_filterable {
+          return false;
+        }
+        self.caps.texture_float_linear = true;
+      }
+      "WEBGL_color_buffer_float" | "EXT_color_buffer_float" => {
+        self.caps.color_buffer_float = true
+      }
+      "EXT_float_blend" => {
+        if !self.float32_blendable {
+          return false;
+        }
+        self.caps.float_blend = true;
+      }
+      "EXT_texture_compression_bptc" => {
+        if !self.bc {
+          return false;
+        }
+        self.caps.bptc = true;
+      }
+      "EXT_texture_compression_rgtc" => {
+        if !self.bc {
+          return false;
+        }
+        self.caps.rgtc = true;
+      }
+      "EXT_texture_filter_anisotropic" => {
+        if !self.anisotropic {
+          return false;
+        }
+        self.caps.anisotropic = true;
+      }
+      "KHR_parallel_shader_compile" => self.caps.parallel_compile = true,
+      "WEBGL_compressed_texture_astc" => {
+        if !self.astc {
+          return false;
+        }
+        self.caps.astc = true;
+      }
+      "WEBGL_compressed_texture_etc" => {
+        if !self.etc2 {
+          return false;
+        }
+        self.caps.etc = true;
+      }
+      "WEBGL_compressed_texture_etc1" => {
+        if !self.etc2 {
+          return false;
+        }
+        self.caps.etc1 = true;
+      }
+      "WEBGL_compressed_texture_s3tc" => {
+        if !self.bc {
+          return false;
+        }
+        self.caps.s3tc = true;
+      }
+      "WEBGL_compressed_texture_s3tc_srgb" => {
+        if !self.bc {
+          return false;
+        }
+        self.caps.s3tc_srgb = true;
+      }
+      "WEBGL_debug_shaders" | "WEBGL_multi_draw" => {}
+      "WEBGL_depth_texture" => self.caps.depth_texture = true,
       _ => return false,
     }
     true
@@ -431,7 +573,10 @@ impl Engine {
       stencil_write: stencil_bit,
       has_depth: images.depth.is_some(),
       has_stencil: images.stencil,
+      format: color_format_tag(pass_color_format(&images)),
+      depth_format: images.depth_format,
     };
+    let depth_texture = images.depth_texture;
     let pipeline = self.clear_pipeline(key);
     let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
       label: Some("yuzuko-webgl-clear"),
@@ -479,6 +624,9 @@ impl Engine {
     }
     self.queue.submit([encoder.finish()]);
     gpu::poll(&self.device);
+    if key.depth_write {
+      self.note_depth_sampled_stale(depth_texture);
+    }
   }
 
   pub fn read_rgba(
@@ -513,6 +661,13 @@ impl Engine {
       self.set_error(INVALID_FRAMEBUFFER_OPERATION);
       return Err(());
     };
+    if !matches!(
+      color.format,
+      wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb
+    ) {
+      self.set_error(INVALID_OPERATION);
+      return Err(());
+    }
     let texture = &color.texture;
     let mip_level = color.mip_level;
     let fb_w = images.width as i32;
@@ -721,16 +876,12 @@ impl Engine {
           immediate_size: 0,
         });
     let targets = vec![Some(wgpu::ColorTargetState {
-      format: wgpu::TextureFormat::Rgba8Unorm,
+      format: color_format_from_tag(key.format),
       blend: None,
       write_mask: color_writes(key.mask),
     })];
     let depth_stencil = key.has_depth.then(|| wgpu::DepthStencilState {
-      format: if key.has_stencil {
-        wgpu::TextureFormat::Depth24PlusStencil8
-      } else {
-        wgpu::TextureFormat::Depth24Plus
-      },
+      format: depth_format_from_tag(key.depth_format),
       depth_write_enabled: Some(key.depth_write),
       depth_compare: Some(wgpu::CompareFunction::Always),
       // A depth-only format rejects an enabled stencil state.
@@ -846,6 +997,14 @@ fn clone_gpu(gpu: &Gpu) -> ClonedGpu {
     uniform_offset_alignment: gpu.uniform_offset_alignment,
     vendor: gpu.vendor.clone(),
     renderer: gpu.renderer.clone(),
+    float32_filterable: gpu.float32_filterable,
+    float32_blendable: gpu.float32_blendable,
+    bc: gpu.bc,
+    etc2: gpu.etc2,
+    astc: gpu.astc,
+    astc_hdr: gpu.astc_hdr,
+    anisotropic: gpu.anisotropic,
+    depth_stencil: gpu.depth_stencil,
   }
 }
 
@@ -858,6 +1017,62 @@ struct ClonedGpu {
   uniform_offset_alignment: u32,
   vendor: String,
   renderer: String,
+  float32_filterable: bool,
+  float32_blendable: bool,
+  bc: bool,
+  etc2: bool,
+  astc: bool,
+  astc_hdr: bool,
+  anisotropic: bool,
+  depth_stencil: bool,
+}
+
+pub(crate) fn pass_color_format(
+  images: &crate::fbo::PassImages,
+) -> wgpu::TextureFormat {
+  images
+    .colors
+    .iter()
+    .flatten()
+    .map(|color| color.format)
+    .next()
+    .unwrap_or(wgpu::TextureFormat::Rgba8Unorm)
+}
+
+pub(crate) fn color_format_tag(format: wgpu::TextureFormat) -> u8 {
+  match format {
+    wgpu::TextureFormat::Rgba8UnormSrgb => 1,
+    wgpu::TextureFormat::Rgba16Float => 2,
+    wgpu::TextureFormat::Rgba32Float => 3,
+    _ => 0,
+  }
+}
+
+pub(crate) fn color_format_from_tag(tag: u8) -> wgpu::TextureFormat {
+  match tag {
+    1 => wgpu::TextureFormat::Rgba8UnormSrgb,
+    2 => wgpu::TextureFormat::Rgba16Float,
+    3 => wgpu::TextureFormat::Rgba32Float,
+    _ => wgpu::TextureFormat::Rgba8Unorm,
+  }
+}
+
+pub(crate) fn depth_format_tag(format: wgpu::TextureFormat) -> u8 {
+  match format {
+    wgpu::TextureFormat::Depth24PlusStencil8 => 1,
+    wgpu::TextureFormat::Depth32Float => 2,
+    wgpu::TextureFormat::Depth32FloatStencil8 => 3,
+    _ => 0,
+  }
+}
+
+pub(crate) fn depth_format_from_tag(tag: u8) -> wgpu::TextureFormat {
+  match tag {
+    1 => wgpu::TextureFormat::Depth24PlusStencil8,
+    2 => wgpu::TextureFormat::Depth32Float,
+    3 => wgpu::TextureFormat::Depth32FloatStencil8,
+    _ => wgpu::TextureFormat::Depth24Plus,
+  }
 }
 
 fn depth_attachment(
@@ -1553,6 +1768,14 @@ mod tests {
     let mut voxels = vec![255, 0, 0, 255];
     voxels.extend_from_slice(&[0, 0, 255, 255]);
     engine.tex_image_3d(0x806F, 0, [1, 1, 2], 0x1908, &voxels);
+    engine.tex_sub_image_3d(
+      0x806F,
+      0,
+      [0, 0, 0],
+      [1, 1, 1],
+      0x1908,
+      &[255, 0, 0, 255],
+    );
     let solid = engine.create_buffer();
     engine.bind_buffer(0x8892, solid);
     engine.buffer_data(0x8892, &f32_bytes(&[-1.0, -1.0, 3.0, -1.0, -1.0, 3.0]));
@@ -1649,7 +1872,7 @@ mod tests {
     let mut webgl1 = Engine::create(1, 1, 1, Attrs::default()).expect("gpu");
     assert_eq!(webgl1.create_vertex_array(), 0);
     assert_ne!(webgl1.error(), 0);
-    webgl1.tex_storage_2d(0x0DE1, 1, [1, 1]);
+    webgl1.tex_storage_2d(0x0DE1, 1, 0x8058, [1, 1]);
     assert_ne!(webgl1.error(), 0);
     webgl1.tex_image_3d(0x806F, 0, [1, 1, 1], 0x1908, &[0; 4]);
     assert_ne!(webgl1.error(), 0);
@@ -1952,5 +2175,205 @@ mod tests {
     flat.draw_arrays(4, 0, 3);
     let pixels = flat.read_rgba(0, 0, 1, 1, RGBA, UNSIGNED_BYTE).unwrap();
     assert_eq!(pixels, vec![0, 255, 0, 255], "no depth {}", flat.error());
+  }
+
+  fn nearest(engine: &mut Engine) {
+    engine.tex_parameteri(0x0DE1, 0x2801, 0x2600);
+    engine.tex_parameteri(0x0DE1, 0x2800, 0x2600);
+  }
+
+  fn sample_bound(engine: &mut Engine, fragment: &str) -> Vec<u8> {
+    let buffer = engine.create_buffer();
+    engine.bind_buffer(0x8892, buffer);
+    let mut bytes = Vec::new();
+    for (x, y, u, v) in [
+      (-1.0, -1.0, 0.0, 0.0),
+      (1.0, -1.0, 1.0, 0.0),
+      (-1.0, 1.0, 0.0, 1.0),
+      (1.0, 1.0, 1.0, 1.0),
+    ] {
+      bytes.extend(f32_bytes(&[x, y, u, v]));
+    }
+    engine.buffer_data(0x8892, &bytes);
+    let indices = engine.create_buffer();
+    engine.bind_buffer(0x8893, indices);
+    engine.buffer_data(0x8893, &[0, 1, 2, 2, 1, 3]);
+    let program = link_pair(
+      engine,
+      "attribute vec2 a_pos;\nattribute vec2 a_uv;\nvarying vec2 v_uv;\nvoid main(){ v_uv = a_uv; gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+      fragment,
+    );
+    let pos = engine.attrib_location(program, "a_pos") as u32;
+    let uv = engine.attrib_location(program, "a_uv") as u32;
+    engine.vertex_attrib_pointer(pos, 2, 0x1406, false, 16, 0);
+    engine.vertex_attrib_pointer(uv, 2, 0x1406, false, 16, 8);
+    engine.enable_vertex_attrib(pos);
+    engine.enable_vertex_attrib(uv);
+    engine.draw_elements(4, 6, 0x1401, 0);
+    engine.read_rgba(0, 0, 1, 1, RGBA, UNSIGNED_BYTE).unwrap()
+  }
+
+  #[test]
+  fn half_float_srgb_and_float_textures() {
+    use crate::texture::TexEncoding;
+
+    let mut engine = Engine::create(1, 1, 1, Attrs::default()).expect("gpu");
+    let texture = engine.create_texture();
+    engine.bind_texture(0x0DE1, texture);
+    nearest(&mut engine);
+    let half_red = [0x00, 0x3c, 0x00, 0x00, 0x00, 0x00, 0x00, 0x3c];
+    engine.tex_image_2d_encoded(
+      0x0DE1,
+      0,
+      [1, 1],
+      TexEncoding {
+        internal: RGBA,
+        format: RGBA,
+        type_: 0x8D61,
+      },
+      &half_red,
+    );
+    assert_eq!(engine.error(), INVALID_OPERATION, "half before");
+    assert!(engine.enable_extension("OES_texture_half_float"));
+    engine.tex_image_2d_encoded(
+      0x0DE1,
+      0,
+      [1, 1],
+      TexEncoding {
+        internal: RGBA,
+        format: RGBA,
+        type_: 0x8D61,
+      },
+      &half_red,
+    );
+    assert_eq!(engine.error(), 0, "half upload");
+    let sampled = sample_bound(
+      &mut engine,
+      "precision mediump float;\nuniform sampler2D u_tex;\nvarying vec2 v_uv;\nvoid main(){ gl_FragColor = texture2D(u_tex, v_uv); }\n",
+    );
+    assert_eq!(sampled, vec![255, 0, 0, 255], "half {sampled:?}");
+
+    let srgb = engine.create_texture();
+    engine.bind_texture(0x0DE1, srgb);
+    nearest(&mut engine);
+    engine.tex_image_2d_encoded(
+      0x0DE1,
+      0,
+      [1, 1],
+      TexEncoding {
+        internal: 0x8C42,
+        format: RGBA,
+        type_: UNSIGNED_BYTE,
+      },
+      &[188, 0, 0, 255],
+    );
+    assert_eq!(engine.error(), INVALID_ENUM, "srgb before");
+    assert!(engine.enable_extension("EXT_sRGB"));
+    engine.tex_image_2d_encoded(
+      0x0DE1,
+      0,
+      [1, 1],
+      TexEncoding {
+        internal: 0x8C42,
+        format: RGBA,
+        type_: UNSIGNED_BYTE,
+      },
+      &[188, 0, 0, 255],
+    );
+    assert_eq!(engine.error(), 0, "srgb upload");
+    let encoded = sample_bound(
+      &mut engine,
+      "precision mediump float;\nuniform sampler2D u_tex;\nvarying vec2 v_uv;\nvoid main(){ gl_FragColor = texture2D(u_tex, v_uv); }\n",
+    );
+    assert!(
+      (110..=150).contains(&encoded[0]) && encoded[0] != 188,
+      "srgb {encoded:?}"
+    );
+    assert_eq!(&encoded[1..], &[0, 0, 255]);
+
+    let wide = engine.create_texture();
+    engine.bind_texture(0x0DE1, wide);
+    nearest(&mut engine);
+    let mut red_two = [0u8; 16];
+    red_two[0..4].copy_from_slice(&2.0f32.to_le_bytes());
+    red_two[12..16].copy_from_slice(&1.0f32.to_le_bytes());
+    if engine.float32_filterable {
+      assert!(engine.enable_extension("OES_texture_float"));
+      engine.tex_image_2d_encoded(
+        0x0DE1,
+        0,
+        [1, 1],
+        TexEncoding {
+          internal: RGBA,
+          format: RGBA,
+          type_: 0x1406,
+        },
+        &red_two,
+      );
+      assert_eq!(engine.error(), 0, "float upload");
+      let scaled = sample_bound(
+        &mut engine,
+        "precision mediump float;\nuniform sampler2D u_tex;\nvarying vec2 v_uv;\nvoid main(){ gl_FragColor = texture2D(u_tex, v_uv) * 0.25; }\n",
+      );
+      assert!(
+        (120..=135).contains(&scaled[0]),
+        "float stayed above 1: {scaled:?}"
+      );
+    } else {
+      assert!(!engine.enable_extension("OES_texture_float"));
+    }
+
+    let target = engine.create_texture();
+    engine.bind_texture(0x0DE1, target);
+    nearest(&mut engine);
+    engine.tex_image_2d_encoded(
+      0x0DE1,
+      0,
+      [1, 1],
+      TexEncoding {
+        internal: RGBA,
+        format: RGBA,
+        type_: 0x8D61,
+      },
+      &half_red,
+    );
+    let framebuffer = engine.create_framebuffer();
+    engine.bind_framebuffer(0x8D40, framebuffer);
+    engine.framebuffer_texture_2d(0x8D40, 0x8CE0, 0x0DE1, target, 0);
+    assert_eq!(engine.error(), 0, "attach");
+    assert_eq!(engine.check_framebuffer_status(0x8D40), 0x8CD6);
+    assert!(engine.enable_extension("EXT_color_buffer_half_float"));
+    assert_eq!(engine.check_framebuffer_status(0x8D40), 0x8CD5);
+    engine.clear_color(0.0, 1.0, 0.0, 1.0);
+    engine.clear(COLOR_BUFFER_BIT);
+    assert_eq!(engine.error(), 0, "clear half");
+    engine.bind_framebuffer(0x8D40, 0);
+    let green = sample_bound(
+      &mut engine,
+      "precision mediump float;\nuniform sampler2D u_tex;\nvarying vec2 v_uv;\nvoid main(){ gl_FragColor = texture2D(u_tex, v_uv); }\n",
+    );
+    assert_eq!(green, vec![0, 255, 0, 255], "fbo half {green:?}");
+
+    let mut webgl2 = Engine::create(2, 1, 1, Attrs::default()).expect("gpu");
+    let texture = webgl2.create_texture();
+    webgl2.bind_texture(0x0DE1, texture);
+    nearest(&mut webgl2);
+    webgl2.tex_image_2d_encoded(
+      0x0DE1,
+      0,
+      [1, 1],
+      TexEncoding {
+        internal: 0x881A,
+        format: RGBA,
+        type_: 0x140B,
+      },
+      &half_red,
+    );
+    assert_eq!(webgl2.error(), 0, "webgl2 half");
+    let core = sample_bound(
+      &mut webgl2,
+      "precision mediump float;\nuniform sampler2D u_tex;\nvarying vec2 v_uv;\nvoid main(){ gl_FragColor = texture2D(u_tex, v_uv); }\n",
+    );
+    assert_eq!(core, vec![255, 0, 0, 255], "webgl2 sample {core:?}");
   }
 }

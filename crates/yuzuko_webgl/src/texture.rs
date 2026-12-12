@@ -43,6 +43,118 @@ const RGB: u32 = 0x1907;
 const RGBA: u32 = 0x1908;
 const LUMINANCE: u32 = 0x1909;
 const LUMINANCE_ALPHA: u32 = 0x190A;
+const UNSIGNED_BYTE: u32 = 0x1401;
+const FLOAT: u32 = 0x1406;
+const HALF_FLOAT: u32 = 0x140B;
+const HALF_FLOAT_OES: u32 = 0x8D61;
+const RGB8: u32 = 0x8051;
+const RGBA4: u32 = 0x8056;
+const RGB5_A1: u32 = 0x8057;
+const RGBA8: u32 = 0x8058;
+const RGB565: u32 = 0x8D62;
+const SRGB_EXT: u32 = 0x8C40;
+const SRGB8: u32 = 0x8C41;
+const SRGB_ALPHA_EXT: u32 = 0x8C42;
+const SRGB8_ALPHA8: u32 = 0x8C43;
+const RGBA32F: u32 = 0x8814;
+const RGB32F: u32 = 0x8815;
+const RGBA16F: u32 = 0x881A;
+const RGB16F: u32 = 0x881B;
+const UNSIGNED_SHORT: u32 = 0x1403;
+const UNSIGNED_INT: u32 = 0x1405;
+const DEPTH_COMPONENT: u32 = 0x1902;
+const DEPTH_STENCIL: u32 = 0x84F9;
+const UNSIGNED_INT_24_8: u32 = 0x84FA;
+const DEPTH_COMPONENT16: u32 = 0x81A5;
+const DEPTH_COMPONENT24: u32 = 0x81A6;
+const DEPTH_COMPONENT32F: u32 = 0x8CAC;
+const DEPTH24_STENCIL8: u32 = 0x88F0;
+const DEPTH32F_STENCIL8: u32 = 0x8CAD;
+const FLOAT_32_UNSIGNED_INT_24_8_REV: u32 = 0x8DAD;
+const TEXTURE_MAX_ANISOTROPY_EXT: u32 = 0x84FE;
+
+/// GPU layout of one texture. Unorm8 stays four bytes. Half float is four
+/// binary16 channels and full float is four f32 channels.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) enum TexelKind {
+  #[default]
+  Rgba8,
+  Rgba8Srgb,
+  Rgba16Float,
+  Rgba32Float,
+  Compressed(wgpu::TextureFormat),
+  /// Sampled as RGBA16F `(d, d, d, 1)`. The attachment is a depth texture.
+  Depth {
+    stencil: bool,
+  },
+}
+
+impl TexelKind {
+  fn gpu(self) -> wgpu::TextureFormat {
+    match self {
+      Self::Rgba8 => wgpu::TextureFormat::Rgba8Unorm,
+      Self::Rgba8Srgb => wgpu::TextureFormat::Rgba8UnormSrgb,
+      Self::Rgba16Float | Self::Depth { .. } => {
+        wgpu::TextureFormat::Rgba16Float
+      }
+      Self::Rgba32Float => wgpu::TextureFormat::Rgba32Float,
+      Self::Compressed(format) => format,
+    }
+  }
+
+  fn bytes(self) -> u32 {
+    match self {
+      Self::Rgba8 | Self::Rgba8Srgb => 4,
+      Self::Rgba16Float | Self::Depth { .. } => 8,
+      Self::Rgba32Float => 16,
+      Self::Compressed(_) => 0,
+    }
+  }
+
+  fn is_depth(self) -> bool {
+    matches!(self, Self::Depth { .. })
+  }
+
+  fn is_compressed(self) -> bool {
+    matches!(self, Self::Compressed(_))
+  }
+}
+
+pub(crate) struct TextureLevel {
+  pub texture: wgpu::Texture,
+  pub view: wgpu::TextureView,
+  pub width: u32,
+  pub height: u32,
+  pub depth: bool,
+  pub stencil: bool,
+  pub format: wgpu::TextureFormat,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct TexEncoding {
+  pub internal: u32,
+  pub format: u32,
+  pub type_: u32,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct CompressedGeom {
+  pub offset: [i32; 2],
+  pub size: [i32; 2],
+  pub border: i32,
+  pub sub: bool,
+}
+
+impl TexEncoding {
+  #[cfg_attr(not(test), allow(dead_code))]
+  fn unorm(format: u32) -> Self {
+    Self {
+      internal: format,
+      format,
+      type_: UNSIGNED_BYTE,
+    }
+  }
+}
 
 const PACK_ALIGNMENT: u32 = 0x0D05;
 const UNPACK_ALIGNMENT: u32 = 0x0CF5;
@@ -84,15 +196,21 @@ pub struct Texture {
   target: u32,
   levels: Vec<Option<Level>>,
   format: u32,
+  type_: u32,
+  texel: TexelKind,
   min_filter: u32,
   mag_filter: u32,
   wrap_s: u32,
   wrap_t: u32,
   wrap_r: u32,
+  anisotropy: u32,
   immutable: bool,
   pub(crate) view: Option<wgpu::TextureView>,
   pub(crate) sampler: Option<wgpu::Sampler>,
   gpu: Option<wgpu::Texture>,
+  depth_gpu: Option<wgpu::Texture>,
+  /// The depth attachment was written after the RGBA16F sample image.
+  sample_stale: bool,
 }
 
 impl Texture {
@@ -101,31 +219,58 @@ impl Texture {
       target: 0,
       levels: Vec::new(),
       format: 0,
+      type_: 0,
+      texel: TexelKind::Rgba8,
       min_filter: NEAREST_MIPMAP_LINEAR,
       mag_filter: LINEAR,
       wrap_s: REPEAT,
       wrap_t: REPEAT,
       wrap_r: REPEAT,
+      anisotropy: 1,
       immutable: false,
       view: None,
       sampler: None,
       gpu: None,
+      depth_gpu: None,
+      sample_stale: false,
     }
   }
 
-  /// A single mip of this texture as a color render target.
-  pub(crate) fn attachment(
-    &self,
-    level: u32,
-  ) -> Option<(wgpu::Texture, wgpu::TextureView, u32, u32)> {
+  /// One mip as a framebuffer attachment. Depth textures attach the depth image.
+  pub(crate) fn attachment(&self, level: u32) -> Option<TextureLevel> {
     if self.target == TEXTURE_3D || self.target == TEXTURE_2D_ARRAY {
       return None;
     }
     let image = self.levels.get(level as usize)?.as_ref()?;
-    let gpu = self.gpu.as_ref()?;
     if image.width == 0 || image.height == 0 {
       return None;
     }
+    if let TexelKind::Depth { stencil } = self.texel {
+      if self.target != TEXTURE_2D {
+        return None;
+      }
+      let gpu = self.depth_gpu.as_ref()?;
+      let view = gpu.create_view(&wgpu::TextureViewDescriptor {
+        base_mip_level: level,
+        mip_level_count: Some(1),
+        dimension: Some(wgpu::TextureViewDimension::D2),
+        ..Default::default()
+      });
+      return Some(TextureLevel {
+        texture: gpu.clone(),
+        view,
+        width: image.width,
+        height: image.height,
+        depth: true,
+        stencil,
+        format: if stencil {
+          wgpu::TextureFormat::Depth32FloatStencil8
+        } else {
+          wgpu::TextureFormat::Depth32Float
+        },
+      });
+    }
+    let gpu = self.gpu.as_ref()?;
     let view = gpu.create_view(&wgpu::TextureViewDescriptor {
       base_mip_level: level,
       mip_level_count: Some(1),
@@ -136,10 +281,32 @@ impl Texture {
       }),
       ..Default::default()
     });
-    Some((gpu.clone(), view, image.width, image.height))
+    Some(TextureLevel {
+      texture: gpu.clone(),
+      view,
+      width: image.width,
+      height: image.height,
+      depth: false,
+      stencil: false,
+      format: self.texel.gpu(),
+    })
   }
 
-  pub(crate) fn is_complete(&self, version: u8) -> bool {
+  /// Mag linear, or a min filter that samples more than one texel.
+  fn linear_filter(&self) -> bool {
+    self.mag_filter == LINEAR
+      || matches!(
+        self.min_filter,
+        LINEAR | LINEAR_MIPMAP_NEAREST | LINEAR_MIPMAP_LINEAR
+      )
+  }
+
+  pub(crate) fn is_complete(
+    &self,
+    version: u8,
+    half_linear: bool,
+    float_linear: bool,
+  ) -> bool {
     let Some(base) = self.levels.first().and_then(|level| level.as_ref())
     else {
       return false;
@@ -162,6 +329,18 @@ impl Texture {
         || base.faces != 0b11_1111)
     {
       return false;
+    }
+    if self.linear_filter() {
+      let allowed = match self.texel {
+        TexelKind::Rgba16Float => half_linear,
+        TexelKind::Rgba32Float => float_linear,
+        // The sample image is RGBA16F, which the device can filter.
+        TexelKind::Depth { .. } | TexelKind::Compressed(_) => true,
+        TexelKind::Rgba8 | TexelKind::Rgba8Srgb => true,
+      };
+      if !allowed {
+        return false;
+      }
     }
     if !mipmapped {
       return true;
@@ -307,6 +486,26 @@ impl Engine {
     let Some(key) = self.bound_key(target) else {
       return;
     };
+    if pname == TEXTURE_MAX_ANISOTROPY_EXT {
+      if !self.caps.anisotropic {
+        self.set_error(INVALID_ENUM);
+        return;
+      }
+      if param < 1 {
+        self.set_error(INVALID_VALUE);
+        return;
+      }
+      let device = self.device.clone();
+      let Some(texture) = self.draw.textures.get_mut(key) else {
+        self.set_error(INVALID_OPERATION);
+        return;
+      };
+      texture.anisotropy = (param as u32).clamp(1, 16);
+      if texture.view.is_some() {
+        texture.sampler = Some(make_sampler(&device, texture));
+      }
+      return;
+    }
     let value = param as u32;
     let valid = match pname {
       TEXTURE_MIN_FILTER => uses_known_min(value),
@@ -349,6 +548,7 @@ impl Engine {
         texture.wrap_s,
         texture.wrap_t,
         texture.wrap_r,
+        texture.anisotropy,
       )
     };
     match pname {
@@ -357,6 +557,7 @@ impl Engine {
       TEXTURE_WRAP_S => Some(stored.2),
       TEXTURE_WRAP_T => Some(stored.3),
       TEXTURE_WRAP_R => Some(stored.4),
+      TEXTURE_MAX_ANISOTROPY_EXT if self.caps.anisotropic => Some(stored.5),
       _ => {
         self.set_error(INVALID_ENUM);
         None
@@ -364,6 +565,7 @@ impl Engine {
     }
   }
 
+  #[cfg_attr(not(test), allow(dead_code))]
   pub fn tex_image_2d(
     &mut self,
     target: u32,
@@ -372,16 +574,34 @@ impl Engine {
     format: u32,
     pixels: &[u8],
   ) {
+    self.tex_image_2d_encoded(
+      target,
+      level,
+      size,
+      TexEncoding::unorm(format),
+      pixels,
+    );
+  }
+
+  pub(crate) fn tex_image_2d_encoded(
+    &mut self,
+    target: u32,
+    level: i32,
+    size: [i32; 2],
+    encoding: TexEncoding,
+    pixels: &[u8],
+  ) {
     self.define_image(
       target,
       level,
       [0, 0, 0],
       [size[0], size[1], 1],
-      format,
+      encoding,
       (pixels, false),
     );
   }
 
+  #[cfg_attr(not(test), allow(dead_code))]
   pub fn tex_sub_image_2d(
     &mut self,
     target: u32,
@@ -391,16 +611,36 @@ impl Engine {
     format: u32,
     pixels: &[u8],
   ) {
+    self.tex_sub_image_2d_encoded(
+      target,
+      level,
+      offset,
+      size,
+      TexEncoding::unorm(format),
+      pixels,
+    );
+  }
+
+  pub(crate) fn tex_sub_image_2d_encoded(
+    &mut self,
+    target: u32,
+    level: i32,
+    offset: [i32; 2],
+    size: [i32; 2],
+    encoding: TexEncoding,
+    pixels: &[u8],
+  ) {
     self.define_image(
       target,
       level,
       [offset[0], offset[1], 0],
       [size[0], size[1], 1],
-      format,
+      encoding,
       (pixels, true),
     );
   }
 
+  #[cfg_attr(not(test), allow(dead_code))]
   pub fn tex_image_3d(
     &mut self,
     target: u32,
@@ -409,13 +649,38 @@ impl Engine {
     format: u32,
     pixels: &[u8],
   ) {
+    self.tex_image_3d_encoded(
+      target,
+      level,
+      size,
+      TexEncoding::unorm(format),
+      pixels,
+    );
+  }
+
+  pub(crate) fn tex_image_3d_encoded(
+    &mut self,
+    target: u32,
+    level: i32,
+    size: [i32; 3],
+    encoding: TexEncoding,
+    pixels: &[u8],
+  ) {
     if self.version < 2 {
       self.set_error(INVALID_OPERATION);
       return;
     }
-    self.define_image(target, level, [0, 0, 0], size, format, (pixels, false));
+    self.define_image(
+      target,
+      level,
+      [0, 0, 0],
+      size,
+      encoding,
+      (pixels, false),
+    );
   }
 
+  #[cfg_attr(not(test), allow(dead_code))]
   pub fn tex_sub_image_3d(
     &mut self,
     target: u32,
@@ -425,27 +690,58 @@ impl Engine {
     format: u32,
     pixels: &[u8],
   ) {
-    if self.version < 2 {
-      self.set_error(INVALID_OPERATION);
-      return;
-    }
-    self.define_image(target, level, offset, size, format, (pixels, true));
+    self.tex_sub_image_3d_encoded(
+      target,
+      level,
+      offset,
+      size,
+      TexEncoding::unorm(format),
+      pixels,
+    );
   }
 
-  pub fn tex_storage_2d(&mut self, target: u32, levels: i32, size: [i32; 2]) {
+  pub(crate) fn tex_sub_image_3d_encoded(
+    &mut self,
+    target: u32,
+    level: i32,
+    offset: [i32; 3],
+    size: [i32; 3],
+    encoding: TexEncoding,
+    pixels: &[u8],
+  ) {
     if self.version < 2 {
       self.set_error(INVALID_OPERATION);
       return;
     }
-    self.allocate_storage(target, levels, [size[0], size[1], 1]);
+    self.define_image(target, level, offset, size, encoding, (pixels, true));
   }
 
-  pub fn tex_storage_3d(&mut self, target: u32, levels: i32, size: [i32; 3]) {
+  pub fn tex_storage_2d(
+    &mut self,
+    target: u32,
+    levels: i32,
+    internal: u32,
+    size: [i32; 2],
+  ) {
     if self.version < 2 {
       self.set_error(INVALID_OPERATION);
       return;
     }
-    self.allocate_storage(target, levels, size);
+    self.allocate_storage(target, levels, internal, [size[0], size[1], 1]);
+  }
+
+  pub fn tex_storage_3d(
+    &mut self,
+    target: u32,
+    levels: i32,
+    internal: u32,
+    size: [i32; 3],
+  ) {
+    if self.version < 2 {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    self.allocate_storage(target, levels, internal, size);
   }
 
   pub fn generate_mipmap(&mut self, target: u32) {
@@ -481,6 +777,10 @@ impl Engine {
       self.set_error(INVALID_OPERATION);
       return;
     }
+    if texture.texel.is_compressed() || texture.texel.is_depth() {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
     let mut chain = vec![base];
     while chain.len() < 17 {
       let prev = chain.last().unwrap();
@@ -490,10 +790,150 @@ impl Engine {
       if done {
         break;
       }
-      chain.push(downsample(prev, texture.target));
+      chain.push(downsample(prev, texture.target, texture.texel));
     }
     texture.levels = chain.into_iter().map(Some).collect();
     rebuild(&device, &queue, texture);
+  }
+
+  fn classify_texels(&self, encoding: TexEncoding) -> Result<TexelKind, u32> {
+    if is_depth_token(encoding.internal) || is_depth_token(encoding.format) {
+      return self.classify_depth(encoding);
+    }
+    let TexEncoding {
+      internal,
+      format,
+      type_,
+    } = encoding;
+    match type_ {
+      UNSIGNED_BYTE => self.classify_unorm(internal, format),
+      FLOAT => self.classify_wide(internal, format, true),
+      HALF_FLOAT if self.version >= 2 => {
+        self.classify_wide(internal, format, false)
+      }
+      HALF_FLOAT_OES => self.classify_wide(internal, format, false),
+      _ => Err(INVALID_OPERATION),
+    }
+  }
+
+  /// Depth uploads stay `INVALID_ENUM` until the cap is on. A bad pairing is
+  /// `INVALID_OPERATION`. `DEPTH32F_STENCIL8` is not stored.
+  fn classify_depth(&self, encoding: TexEncoding) -> Result<TexelKind, u32> {
+    if !self.caps.depth_texture {
+      return Err(INVALID_ENUM);
+    }
+    if encoding.internal == DEPTH32F_STENCIL8
+      || encoding.format == DEPTH32F_STENCIL8
+      || encoding.type_ == FLOAT_32_UNSIGNED_INT_24_8_REV
+    {
+      return Err(INVALID_OPERATION);
+    }
+    let webgl2 = self.version >= 2;
+    let stencil = matches!(encoding.internal, DEPTH_STENCIL | DEPTH24_STENCIL8)
+      || matches!(encoding.format, DEPTH_STENCIL | DEPTH24_STENCIL8);
+    if stencil && !self.depth_stencil {
+      return Err(INVALID_OPERATION);
+    }
+    let ok = match (encoding.internal, encoding.format, encoding.type_) {
+      (DEPTH_COMPONENT, DEPTH_COMPONENT, UNSIGNED_SHORT | UNSIGNED_INT) => true,
+      (DEPTH_COMPONENT, DEPTH_COMPONENT, FLOAT) if webgl2 => true,
+      (DEPTH_STENCIL, DEPTH_STENCIL, UNSIGNED_INT_24_8) => true,
+      (DEPTH_COMPONENT16, DEPTH_COMPONENT, UNSIGNED_SHORT) if webgl2 => true,
+      (DEPTH_COMPONENT24, DEPTH_COMPONENT, UNSIGNED_INT) if webgl2 => true,
+      (DEPTH_COMPONENT32F, DEPTH_COMPONENT, FLOAT) if webgl2 => true,
+      (DEPTH24_STENCIL8, DEPTH_STENCIL, UNSIGNED_INT_24_8) if webgl2 => true,
+      _ => false,
+    };
+    if !ok {
+      let sized = matches!(
+        encoding.internal,
+        DEPTH_COMPONENT16
+          | DEPTH_COMPONENT24
+          | DEPTH_COMPONENT32F
+          | DEPTH24_STENCIL8
+      );
+      return Err(if !webgl2 && sized {
+        INVALID_ENUM
+      } else {
+        INVALID_OPERATION
+      });
+    }
+    Ok(TexelKind::Depth { stencil })
+  }
+
+  fn classify_unorm(
+    &self,
+    internal: u32,
+    format: u32,
+  ) -> Result<TexelKind, u32> {
+    if internal == format && unsized_color(format) {
+      return Ok(TexelKind::Rgba8);
+    }
+    if matches!(
+      (internal, format),
+      (RGBA4 | RGB5_A1 | RGBA8, RGBA) | (RGB8 | RGB565, RGB)
+    ) {
+      return Ok(TexelKind::Rgba8);
+    }
+    if srgb_pair(internal, format) {
+      return if self.caps.srgb {
+        Ok(TexelKind::Rgba8Srgb)
+      } else {
+        Err(INVALID_ENUM)
+      };
+    }
+    Err(if unsized_color(format) {
+      INVALID_OPERATION
+    } else {
+      INVALID_ENUM
+    })
+  }
+
+  /// `full` selects 32-bit float. Otherwise the encoding is binary16.
+  fn classify_wide(
+    &self,
+    internal: u32,
+    format: u32,
+    full: bool,
+  ) -> Result<TexelKind, u32> {
+    let allowed = if full {
+      self.caps.texture_float && self.float32_filterable
+    } else {
+      self.caps.texture_half_float
+    };
+    if !allowed {
+      return Err(INVALID_OPERATION);
+    }
+    let sized = if full {
+      matches!((internal, format), (RGBA32F, RGBA) | (RGB32F, RGB))
+    } else {
+      matches!((internal, format), (RGBA16F, RGBA) | (RGB16F, RGB))
+    };
+    let plain = internal == format && unsized_color(format);
+    if sized || plain {
+      return Ok(if full {
+        TexelKind::Rgba32Float
+      } else {
+        TexelKind::Rgba16Float
+      });
+    }
+    Err(if unsized_color(format) {
+      INVALID_OPERATION
+    } else {
+      INVALID_ENUM
+    })
+  }
+
+  fn storage_allowed(&self, kind: TexelKind) -> bool {
+    match kind {
+      TexelKind::Rgba8 => true,
+      TexelKind::Rgba8Srgb => self.caps.srgb,
+      TexelKind::Rgba16Float => self.caps.texture_half_float,
+      TexelKind::Rgba32Float => {
+        self.caps.texture_float && self.float32_filterable
+      }
+      TexelKind::Compressed(_) | TexelKind::Depth { .. } => false,
+    }
   }
 
   fn define_image(
@@ -502,10 +942,17 @@ impl Engine {
     level: i32,
     offset: [i32; 3],
     size: [i32; 3],
-    format: u32,
+    encoding: TexEncoding,
     upload: (&[u8], bool),
   ) {
     let (pixels, sub) = upload;
+    let kind = match self.classify_texels(encoding) {
+      Ok(kind) => kind,
+      Err(error) => {
+        self.set_error(error);
+        return;
+      }
+    };
     if level < 0
       || size.iter().any(|value| *value < 0)
       || offset.iter().any(|value| *value < 0)
@@ -516,6 +963,10 @@ impl Engine {
     let Some((key, face)) = self.image_target(target) else {
       return;
     };
+    if kind.is_depth() && target != TEXTURE_2D {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
     let width = size[0] as u32;
     let height = size[1] as u32;
     let depth = size[2] as u32;
@@ -526,7 +977,8 @@ impl Engine {
     let rgba = if width == 0 || height == 0 || depth == 0 {
       Vec::new()
     } else {
-      match unpack_rgba(self, width, height, depth, format, pixels) {
+      match unpack_texels(self, [width, height, depth], encoding, kind, pixels)
+      {
         Ok(rgba) => rgba,
         Err(error) => {
           self.set_error(error);
@@ -536,64 +988,97 @@ impl Engine {
     };
     let device = self.device.clone();
     let queue = self.queue.clone();
-    let Some(texture) = self.draw.textures.get_mut(key) else {
-      self.set_error(INVALID_OPERATION);
-      return;
-    };
-    if texture.immutable && !sub {
-      self.set_error(INVALID_OPERATION);
-      return;
-    }
-    if texture.format == 0 {
-      texture.format = format;
-    } else if texture.format != format {
-      self.set_error(INVALID_OPERATION);
-      return;
-    }
-    let index = level as usize;
-    if sub {
-      let Some(existing) = texture
-        .levels
-        .get_mut(index)
-        .and_then(|level| level.as_mut())
-      else {
+    let sync_depth = {
+      let Some(texture) = self.draw.textures.get_mut(key) else {
         self.set_error(INVALID_OPERATION);
         return;
       };
-      let z = face.map(|face| face as u32).unwrap_or(offset[2] as u32);
-      let layers = if face.is_some() { 1 } else { depth };
-      if offset[0] as u32 + width > existing.width
-        || offset[1] as u32 + height > existing.height
-        || z + layers > existing.depth
-      {
-        self.set_error(INVALID_VALUE);
+      if texture.immutable && !sub {
+        self.set_error(INVALID_OPERATION);
         return;
       }
-      blit(
-        existing,
-        [offset[0] as u32, offset[1] as u32, z],
-        &rgba,
-        [width, height, layers],
-      );
-    } else if let Some(face) = face {
-      ensure_cube(texture, index, width, height);
-      let existing = texture.levels[index].as_mut().unwrap();
-      blit(existing, [0, 0, face as u32], &rgba, [width, height, 1]);
-      existing.faces |= 1 << face;
-    } else {
-      grow_levels(&mut texture.levels, index);
-      texture.levels[index] = Some(Level {
-        width,
-        height,
-        depth: depth.max(1),
-        rgba,
-        faces: 1,
-      });
+      let fresh = texture.format == 0;
+      if !fresh
+        && (texture.format != encoding.format
+          || texture.type_ != encoding.type_
+          || texture.texel != kind)
+      {
+        self.set_error(INVALID_OPERATION);
+        return;
+      }
+      if fresh {
+        texture.format = encoding.format;
+        texture.type_ = encoding.type_;
+        texture.texel = kind;
+      }
+      let stored_bytes = kind.bytes() as usize;
+      let index = level as usize;
+      if sub {
+        let Some(existing) = texture
+          .levels
+          .get_mut(index)
+          .and_then(|level| level.as_mut())
+        else {
+          if fresh {
+            texture.format = 0;
+            texture.type_ = 0;
+            texture.texel = TexelKind::Rgba8;
+          }
+          self.set_error(INVALID_OPERATION);
+          return;
+        };
+        let z = face.map(|face| face as u32).unwrap_or(offset[2] as u32);
+        let layers = if face.is_some() { 1 } else { depth };
+        if offset[0] as u32 + width > existing.width
+          || offset[1] as u32 + height > existing.height
+          || z + layers > existing.depth
+        {
+          self.set_error(INVALID_VALUE);
+          return;
+        }
+        blit(
+          existing,
+          [offset[0] as u32, offset[1] as u32, z],
+          &rgba,
+          [width, height, layers],
+          stored_bytes,
+        );
+      } else if let Some(face) = face {
+        ensure_cube(texture, index, width, height);
+        let existing = texture.levels[index].as_mut().unwrap();
+        blit(
+          existing,
+          [0, 0, face as u32],
+          &rgba,
+          [width, height, 1],
+          stored_bytes,
+        );
+        existing.faces |= 1 << face;
+      } else {
+        grow_levels(&mut texture.levels, index);
+        texture.levels[index] = Some(Level {
+          width,
+          height,
+          depth: depth.max(1),
+          rgba,
+          faces: 1,
+        });
+      }
+      rebuild(&device, &queue, texture);
+      texture.texel.is_depth() && texture.depth_gpu.is_some()
+    };
+    if sync_depth {
+      self.blit_sample_to_depth(key);
     }
-    rebuild(&device, &queue, texture);
   }
 
-  fn allocate_storage(&mut self, target: u32, levels: i32, size: [i32; 3]) {
+  fn allocate_storage(
+    &mut self,
+    target: u32,
+    levels: i32,
+    internal: u32,
+    size: [i32; 3],
+  ) {
     if levels < 1 || size.iter().any(|value| *value < 1) {
       self.set_error(INVALID_VALUE);
       return;
@@ -605,6 +1090,15 @@ impl Engine {
       self.set_error(INVALID_ENUM);
       return;
     }
+    let Some((kind, format, type_)) = storage_encoding(internal) else {
+      self.set_error(INVALID_ENUM);
+      return;
+    };
+    if !self.storage_allowed(kind) {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    let bytes = kind.bytes() as usize;
     let device = self.device.clone();
     let queue = self.queue.clone();
     let Some(texture) = self.draw.textures.get_mut(key) else {
@@ -620,7 +1114,7 @@ impl Engine {
     let mut depth = size[2] as u32;
     let mut chain = Vec::new();
     for _ in 0..levels {
-      let pixels = (width * height * depth) as usize * 4;
+      let pixels = (width * height * depth) as usize * bytes;
       chain.push(Some(Level {
         width,
         height,
@@ -639,7 +1133,9 @@ impl Engine {
       }
     }
     texture.levels = chain;
-    texture.format = RGBA;
+    texture.format = format;
+    texture.type_ = type_;
+    texture.texel = kind;
     texture.immutable = true;
     rebuild(&device, &queue, texture);
   }
@@ -720,6 +1216,237 @@ impl Engine {
       }
     }
   }
+
+  pub fn compressed_tex_image_2d(
+    &mut self,
+    target: u32,
+    level: i32,
+    internal: u32,
+    geometry: CompressedGeom,
+    data: &[u8],
+  ) {
+    let cube_face = (CUBE_FACE_0..CUBE_FACE_0 + 6).contains(&target);
+    if target != TEXTURE_2D && !cube_face {
+      self.set_error(INVALID_ENUM);
+      return;
+    }
+    if geometry.border != 0
+      || level < 0
+      || geometry.size.iter().any(|value| *value < 0)
+      || geometry.offset.iter().any(|value| *value < 0)
+    {
+      self.set_error(INVALID_VALUE);
+      return;
+    }
+    let format = match self.compressed_format(internal) {
+      Ok(format) => format,
+      Err(error) => {
+        self.set_error(error);
+        return;
+      }
+    };
+    let width = geometry.size[0] as u32;
+    let height = geometry.size[1] as u32;
+    if width > 4096 || height > 4096 || level > 16 {
+      self.set_error(INVALID_VALUE);
+      return;
+    }
+    let Some(expected) = crate::compressed::image_bytes(format, width, height)
+    else {
+      self.set_error(INVALID_VALUE);
+      return;
+    };
+    if data.len() != expected {
+      self.set_error(INVALID_VALUE);
+      return;
+    }
+    let Some((key, face)) = self.image_target(target) else {
+      return;
+    };
+    let device = self.device.clone();
+    let queue = self.queue.clone();
+    let Some(texture) = self.draw.textures.get_mut(key) else {
+      self.set_error(INVALID_OPERATION);
+      return;
+    };
+    let upload = CompressedUpload {
+      level: level as usize,
+      face,
+      internal,
+      format,
+      geometry,
+      width,
+      height,
+      data,
+    };
+    if let Err(error) =
+      write_compressed_upload(texture, &device, &queue, upload)
+    {
+      self.set_error(error);
+    }
+  }
+
+  pub(crate) fn note_depth_sampled_stale(&mut self, key: Option<TexKey>) {
+    let Some(key) = key else {
+      return;
+    };
+    let Some(texture) = self.draw.textures.get_mut(key) else {
+      return;
+    };
+    if texture.texel.is_depth() {
+      texture.sample_stale = true;
+    }
+  }
+
+  pub(crate) fn refresh_depth_samples(&mut self) {
+    let stale = self
+      .draw
+      .textures
+      .iter()
+      .filter(|(_, texture)| texture.sample_stale)
+      .map(|(key, _)| key)
+      .collect::<Vec<_>>();
+    for key in stale {
+      self.blit_depth_to_sample(key);
+    }
+  }
+
+  fn blit_sample_to_depth(&mut self, key: TexKey) {
+    self.blit_depth(key, true);
+  }
+
+  fn blit_depth_to_sample(&mut self, key: TexKey) {
+    self.blit_depth(key, false);
+  }
+
+  /// `upload` copies the RGBA16F sample into the depth attachment.
+  /// Otherwise the attachment is copied back into the sample.
+  fn blit_depth(&mut self, key: TexKey, upload: bool) {
+    let Some(prepared) = self.depth_blit_views(key) else {
+      return;
+    };
+    for mip in prepared {
+      if upload {
+        self.depth_upload_pass(&mip);
+      } else {
+        self.depth_readback_pass(&mip);
+      }
+    }
+    if let Some(texture) = self.draw.textures.get_mut(key) {
+      texture.sample_stale = false;
+    }
+  }
+}
+
+fn storage_encoding(internal: u32) -> Option<(TexelKind, u32, u32)> {
+  Some(match internal {
+    RGBA8 | RGBA4 | RGB5_A1 | 0x8229 | 0x822B => {
+      (TexelKind::Rgba8, RGBA, UNSIGNED_BYTE)
+    }
+    RGB8 | RGB565 => (TexelKind::Rgba8, RGB, UNSIGNED_BYTE),
+    SRGB8_ALPHA8 => (TexelKind::Rgba8Srgb, RGBA, UNSIGNED_BYTE),
+    RGBA16F => (TexelKind::Rgba16Float, RGBA, HALF_FLOAT),
+    RGBA32F => (TexelKind::Rgba32Float, RGBA, FLOAT),
+    _ => return None,
+  })
+}
+
+fn unpack_texels(
+  engine: &Engine,
+  size: [u32; 3],
+  encoding: TexEncoding,
+  kind: TexelKind,
+  pixels: &[u8],
+) -> Result<Vec<u8>, u32> {
+  let [width, height, depth] = size;
+  match kind {
+    TexelKind::Rgba8 | TexelKind::Rgba8Srgb => {
+      unpack_rgba(engine, width, height, depth, encoding.format, pixels)
+    }
+    TexelKind::Rgba16Float | TexelKind::Rgba32Float => {
+      unpack_wide(engine, width, height, depth, encoding.format, kind, pixels)
+    }
+    TexelKind::Depth { .. } => {
+      unpack_depth(engine, width, height, depth, encoding.type_, pixels)
+    }
+    TexelKind::Compressed(_) => Err(INVALID_ENUM),
+  }
+}
+
+fn unpack_depth(
+  engine: &Engine,
+  width: u32,
+  height: u32,
+  depth: u32,
+  type_: u32,
+  pixels: &[u8],
+) -> Result<Vec<u8>, u32> {
+  let count = (width as usize) * (height as usize) * (depth as usize);
+  let stored = TexelKind::Rgba16Float.bytes() as usize;
+  let mut out = vec![0u8; count * stored];
+  for pixel in out.chunks_mut(stored) {
+    store_pixel(pixel, 0, TexelKind::Rgba16Float, [0.0, 0.0, 0.0, 1.0]);
+  }
+  if pixels.is_empty() || count == 0 {
+    return Ok(out);
+  }
+  let bpp = match type_ {
+    UNSIGNED_SHORT => 2,
+    UNSIGNED_INT | FLOAT | UNSIGNED_INT_24_8 => 4,
+    _ => return Err(INVALID_OPERATION),
+  };
+  let tight = unpack_image(
+    pixels,
+    UnpackRequest {
+      width,
+      height,
+      depth,
+      bytes_per_pixel: bpp,
+      alignment: engine.draw.unpack_alignment,
+      flip_y: engine.draw.flip_y,
+      row_length: engine.draw.unpack_row_length,
+      image_height: engine.draw.unpack_image_height,
+      skip_pixels: engine.draw.unpack_skip_pixels,
+      skip_rows: engine.draw.unpack_skip_rows,
+      skip_images: engine.draw.unpack_skip_images,
+      premultiply: false,
+    },
+  )
+  .map_err(|_| INVALID_OPERATION)?;
+  for (src, dst) in tight.chunks(bpp as usize).zip(out.chunks_mut(stored)) {
+    if src.len() < bpp as usize {
+      break;
+    }
+    let value = depth_unit(src, type_);
+    store_pixel(dst, 0, TexelKind::Rgba16Float, [value, value, value, 1.0]);
+  }
+  Ok(out)
+}
+
+fn depth_unit(bytes: &[u8], type_: u32) -> f32 {
+  let value = match type_ {
+    UNSIGNED_SHORT => {
+      let raw = u16::from_le_bytes([bytes[0], bytes[1]]);
+      f32::from(raw) / 65535.0
+    }
+    UNSIGNED_INT => {
+      let mut buf = [0u8; 4];
+      buf.copy_from_slice(&bytes[..4]);
+      (f64::from(u32::from_le_bytes(buf)) / 4294967295.0) as f32
+    }
+    FLOAT => {
+      let mut buf = [0u8; 4];
+      buf.copy_from_slice(&bytes[..4]);
+      f32::from_le_bytes(buf)
+    }
+    UNSIGNED_INT_24_8 => {
+      let mut buf = [0u8; 4];
+      buf.copy_from_slice(&bytes[..4]);
+      (f64::from(u32::from_le_bytes(buf) >> 8) / 16777215.0) as f32
+    }
+    _ => 0.0,
+  };
+  value.clamp(0.0, 1.0)
 }
 
 fn unpack_rgba(
@@ -755,6 +1482,190 @@ fn unpack_rgba(
   .map_err(|_| INVALID_OPERATION)?;
   expand_rgba(&tight, format, count, engine.draw.premultiply)
     .ok_or(INVALID_ENUM)
+}
+
+fn unpack_wide(
+  engine: &Engine,
+  width: u32,
+  height: u32,
+  depth: u32,
+  format: u32,
+  kind: TexelKind,
+  pixels: &[u8],
+) -> Result<Vec<u8>, u32> {
+  let components = bytes_per_pixel(format).ok_or(INVALID_ENUM)? as usize;
+  let component_bytes = match kind {
+    TexelKind::Rgba32Float => 4,
+    TexelKind::Rgba16Float => 2,
+    _ => return Err(INVALID_ENUM),
+  };
+  let count = (width as usize) * (height as usize) * (depth as usize);
+  let stored = kind.bytes() as usize;
+  if pixels.is_empty() {
+    return Ok(vec![0u8; count * stored]);
+  }
+  let tight = unpack_image(
+    pixels,
+    UnpackRequest {
+      width,
+      height,
+      depth,
+      bytes_per_pixel: (components * component_bytes) as u32,
+      alignment: engine.draw.unpack_alignment,
+      flip_y: engine.draw.flip_y,
+      row_length: engine.draw.unpack_row_length,
+      image_height: engine.draw.unpack_image_height,
+      skip_pixels: engine.draw.unpack_skip_pixels,
+      skip_rows: engine.draw.unpack_skip_rows,
+      skip_images: engine.draw.unpack_skip_images,
+      premultiply: false,
+    },
+  )
+  .map_err(|_| INVALID_OPERATION)?;
+  let mut out = vec![0u8; count * stored];
+  let premultiply =
+    engine.draw.premultiply && matches!(format, RGBA | LUMINANCE_ALPHA);
+  for index in 0..count {
+    let src_at = index * components * component_bytes;
+    let mut raw = [0f32; 4];
+    for (component, slot) in raw.iter_mut().enumerate().take(components) {
+      let at = src_at + component * component_bytes;
+      *slot = read_component(&tight[at..at + component_bytes], kind);
+    }
+    let mut pixel = match format {
+      RGBA => [raw[0], raw[1], raw[2], raw[3]],
+      RGB => [raw[0], raw[1], raw[2], 1.0],
+      ALPHA => [0.0, 0.0, 0.0, raw[0]],
+      LUMINANCE => [raw[0], raw[0], raw[0], 1.0],
+      LUMINANCE_ALPHA => [raw[0], raw[0], raw[0], raw[1]],
+      _ => return Err(INVALID_ENUM),
+    };
+    if premultiply {
+      let alpha = pixel[3];
+      pixel[0] *= alpha;
+      pixel[1] *= alpha;
+      pixel[2] *= alpha;
+    }
+    store_pixel(&mut out, index * stored, kind, pixel);
+  }
+  Ok(out)
+}
+
+fn read_component(bytes: &[u8], kind: TexelKind) -> f32 {
+  match kind {
+    TexelKind::Rgba32Float => {
+      let mut buf = [0u8; 4];
+      let count = bytes.len().min(4);
+      buf[..count].copy_from_slice(&bytes[..count]);
+      f32::from_le_bytes(buf)
+    }
+    TexelKind::Rgba16Float => {
+      let mut buf = [0u8; 2];
+      let count = bytes.len().min(2);
+      buf[..count].copy_from_slice(&bytes[..count]);
+      f16_to_f32(u16::from_le_bytes(buf))
+    }
+    _ => 0.0,
+  }
+}
+
+fn load_pixel(src: &[u8], at: usize, kind: TexelKind) -> [f32; 4] {
+  let step = match kind {
+    TexelKind::Rgba32Float => 4,
+    TexelKind::Rgba16Float => 2,
+    _ => return [0.0; 4],
+  };
+  let mut pixel = [0f32; 4];
+  for (channel, slot) in pixel.iter_mut().enumerate() {
+    let start = at + channel * step;
+    let end = (start + step).min(src.len());
+    if start < src.len() {
+      *slot = read_component(&src[start..end], kind);
+    }
+  }
+  pixel
+}
+
+fn store_pixel(dst: &mut [u8], at: usize, kind: TexelKind, pixel: [f32; 4]) {
+  match kind {
+    TexelKind::Rgba32Float => {
+      for (channel, value) in pixel.iter().enumerate() {
+        let start = at + channel * 4;
+        if start + 4 <= dst.len() {
+          dst[start..start + 4].copy_from_slice(&value.to_le_bytes());
+        }
+      }
+    }
+    TexelKind::Rgba16Float => {
+      for (channel, value) in pixel.iter().enumerate() {
+        let start = at + channel * 2;
+        if start + 2 <= dst.len() {
+          dst[start..start + 2]
+            .copy_from_slice(&f32_to_f16(*value).to_le_bytes());
+        }
+      }
+    }
+    _ => {}
+  }
+}
+
+fn f32_to_f16(value: f32) -> u16 {
+  let bits = value.to_bits();
+  let sign = ((bits >> 16) & 0x8000) as u16;
+  let mantissa = bits & 0x007f_ffff;
+  let exp = (bits >> 23) & 0xff;
+  if exp == 0xff {
+    let nan = if mantissa == 0 { 0 } else { 0x200 };
+    return sign | 0x7c00 | nan;
+  }
+  if exp > 142 {
+    return sign | 0x7c00;
+  }
+  if exp < 113 {
+    if exp < 103 {
+      return sign;
+    }
+    let shifted = (mantissa | 0x0080_0000) >> (113 - exp);
+    let half = (shifted + 0x1000) >> 13;
+    return sign | half as u16;
+  }
+  let mut half_exp = exp - 112;
+  let mut half_mant = mantissa >> 13;
+  let round_bit = (mantissa >> 12) & 1;
+  let sticky = mantissa & 0xfff;
+  if round_bit == 1 && (sticky != 0 || half_mant & 1 == 1) {
+    half_mant += 1;
+    if half_mant == 0x400 {
+      half_mant = 0;
+      half_exp += 1;
+    }
+  }
+  if half_exp >= 31 {
+    sign | 0x7c00
+  } else {
+    sign | ((half_exp as u16) << 10) | half_mant as u16
+  }
+}
+
+fn f16_to_f32(half: u16) -> f32 {
+  let sign = ((half as u32) & 0x8000) << 16;
+  let exp = ((half >> 10) & 0x1f) as u32;
+  let mantissa = (half & 0x03ff) as u32;
+  let bits = match exp {
+    0 if mantissa == 0 => sign,
+    0 => {
+      let mut exponent = 127 - 14;
+      let mut magnitude = mantissa;
+      while magnitude & 0x400 == 0 {
+        magnitude <<= 1;
+        exponent -= 1;
+      }
+      sign | (exponent << 23) | ((magnitude & 0x3ff) << 13)
+    }
+    31 => sign | 0x7f80_0000 | (mantissa << 13),
+    _ => sign | ((exp + 127 - 15) << 23) | (mantissa << 13),
+  };
+  f32::from_bits(bits)
 }
 
 fn expand_rgba(
@@ -832,17 +1743,24 @@ fn expand_rgba(
   Some(out)
 }
 
-fn blit(level: &mut Level, at: [u32; 3], src: &[u8], size: [u32; 3]) {
+fn blit(
+  level: &mut Level,
+  at: [u32; 3],
+  src: &[u8],
+  size: [u32; 3],
+  pixel_bytes: usize,
+) {
   let [x, y, z] = at;
   let [width, height, depth] = size;
   let slice_texels = (level.width * level.height) as usize;
   for layer in 0..depth {
     for row in 0..height {
-      let src_at = ((layer * height + row) * width) as usize * 4;
+      let src_at = ((layer * height + row) * width) as usize * pixel_bytes;
       let dst_layer = (z + layer) as usize;
-      let dst_at =
-        (dst_layer * slice_texels + ((y + row) * level.width + x) as usize) * 4;
-      let bytes = width as usize * 4;
+      let dst_at = (dst_layer * slice_texels
+        + ((y + row) * level.width + x) as usize)
+        * pixel_bytes;
+      let bytes = width as usize * pixel_bytes;
       if src_at + bytes > src.len() || dst_at + bytes > level.rgba.len() {
         return;
       }
@@ -861,11 +1779,12 @@ fn ensure_cube(texture: &mut Texture, index: usize, width: u32, height: u32) {
     return;
   }
   let texels = (width * height * 6) as usize;
+  let bytes = texture.texel.bytes() as usize;
   texture.levels[index] = Some(Level {
     width,
     height,
     depth: 6,
-    rgba: vec![0u8; texels * 4],
+    rgba: vec![0u8; texels * bytes],
     faces: 0,
   });
 }
@@ -884,15 +1803,11 @@ fn rebuild(device: &wgpu::Device, queue: &wgpu::Queue, texture: &mut Texture) {
     .count();
   let Some(base) = texture.levels.first().and_then(|level| level.as_ref())
   else {
-    texture.gpu = None;
-    texture.view = None;
-    texture.sampler = None;
+    release_gpu(texture);
     return;
   };
   if count == 0 || base.width == 0 || base.height == 0 || base.depth == 0 {
-    texture.gpu = None;
-    texture.view = None;
-    texture.sampler = None;
+    release_gpu(texture);
     return;
   }
   let layers = match texture.target {
@@ -905,6 +1820,12 @@ fn rebuild(device: &wgpu::Device, queue: &wgpu::Queue, texture: &mut Texture) {
   } else {
     wgpu::TextureDimension::D2
   };
+  let mut usage = wgpu::TextureUsages::TEXTURE_BINDING
+    | wgpu::TextureUsages::COPY_SRC
+    | wgpu::TextureUsages::COPY_DST;
+  if !texture.texel.is_compressed() {
+    usage |= wgpu::TextureUsages::RENDER_ATTACHMENT;
+  }
   let gpu = device.create_texture(&wgpu::TextureDescriptor {
     label: Some("yuzuko-webgl-texture"),
     size: wgpu::Extent3d {
@@ -915,25 +1836,29 @@ fn rebuild(device: &wgpu::Device, queue: &wgpu::Queue, texture: &mut Texture) {
     mip_level_count: count as u32,
     sample_count: 1,
     dimension,
-    format: wgpu::TextureFormat::Rgba8Unorm,
-    usage: wgpu::TextureUsages::TEXTURE_BINDING
-      | wgpu::TextureUsages::COPY_SRC
-      | wgpu::TextureUsages::COPY_DST
-      | wgpu::TextureUsages::RENDER_ATTACHMENT,
+    format: texture.texel.gpu(),
+    usage,
     view_formats: &[],
   });
-  for level in 0..count {
-    let image = texture.levels[level].as_ref().unwrap();
+  for (level, image) in texture.levels.iter().take(count).enumerate() {
+    let Some(image) = image.as_ref() else {
+      continue;
+    };
     let images = match texture.target {
       TEXTURE_CUBE_MAP | TEXTURE_3D | TEXTURE_2D_ARRAY => image.depth,
       _ => 1,
     };
+    if let TexelKind::Compressed(format) = texture.texel {
+      write_compressed(queue, &gpu, format, level as u32, image, images);
+      continue;
+    }
+    let bytes = texture.texel.bytes();
     let Some((padded, stride)) = crate::unpack::pad_rows(
       &image.rgba,
       image.width,
       image.height,
       images,
-      4,
+      bytes,
     ) else {
       continue;
     };
@@ -957,6 +1882,8 @@ fn rebuild(device: &wgpu::Device, queue: &wgpu::Queue, texture: &mut Texture) {
       },
     );
   }
+  texture.depth_gpu = depth_attachment_texture(device, texture, count as u32);
+  texture.sample_stale = false;
   let dimension = match texture.target {
     TEXTURE_CUBE_MAP => wgpu::TextureViewDimension::Cube,
     TEXTURE_3D => wgpu::TextureViewDimension::D3,
@@ -999,11 +1926,18 @@ fn make_sampler(device: &wgpu::Device, texture: &Texture) -> wgpu::Sampler {
     } else {
       wgpu::MipmapFilterMode::Nearest
     },
+    anisotropy_clamp: if texture.mag_filter == LINEAR
+      && texture.min_filter == LINEAR_MIPMAP_LINEAR
+    {
+      texture.anisotropy.clamp(1, 16) as u16
+    } else {
+      1
+    },
     ..Default::default()
   })
 }
 
-fn downsample(src: &Level, target: u32) -> Level {
+fn downsample(src: &Level, target: u32, kind: TexelKind) -> Level {
   let width = (src.width / 2).max(1);
   let height = (src.height / 2).max(1);
   let depth = if target == TEXTURE_3D {
@@ -1011,12 +1945,12 @@ fn downsample(src: &Level, target: u32) -> Level {
   } else {
     src.depth
   };
-  let mut rgba = vec![0u8; (width * height * depth * 4) as usize];
+  let pixel = kind.bytes() as usize;
+  let unorm = matches!(kind, TexelKind::Rgba8 | TexelKind::Rgba8Srgb);
+  let mut rgba = vec![0u8; (width * height * depth) as usize * pixel];
   for z in 0..depth {
     for y in 0..height {
       for x in 0..width {
-        let mut acc = [0u32; 4];
-        let mut count = 0u32;
         let x0 = if src.width == 1 { 0 } else { x * 2 };
         let y0 = if src.height == 1 { 0 } else { y * 2 };
         let z0 = if target == TEXTURE_3D && src.depth > 1 {
@@ -1039,22 +1973,45 @@ fn downsample(src: &Level, target: u32) -> Level {
         } else {
           1
         };
-        for dz in 0..z_count {
-          for dy in 0..y_count {
-            for dx in 0..x_count {
-              let at = (((z0 + dz) * src.height + (y0 + dy)) * src.width
-                + (x0 + dx)) as usize
-                * 4;
-              for channel in 0..4 {
-                acc[channel] += u32::from(src.rgba[at + channel]);
+        let dst = ((z * height + y) * width + x) as usize * pixel;
+        if unorm {
+          let mut acc = [0u32; 4];
+          let mut count = 0u32;
+          for dz in 0..z_count {
+            for dy in 0..y_count {
+              for dx in 0..x_count {
+                let at = (((z0 + dz) * src.height + (y0 + dy)) * src.width
+                  + (x0 + dx)) as usize
+                  * pixel;
+                for channel in 0..4 {
+                  acc[channel] += u32::from(src.rgba[at + channel]);
+                }
+                count += 1;
               }
-              count += 1;
             }
           }
-        }
-        let dst = ((z * height + y) * width + x) as usize * 4;
-        for channel in 0..4 {
-          rgba[dst + channel] = (acc[channel] / count.max(1)) as u8;
+          for channel in 0..4 {
+            rgba[dst + channel] = (acc[channel] / count.max(1)) as u8;
+          }
+        } else {
+          let mut acc = [0f32; 4];
+          let mut count = 0f32;
+          for dz in 0..z_count {
+            for dy in 0..y_count {
+              for dx in 0..x_count {
+                let at = (((z0 + dz) * src.height + (y0 + dy)) * src.width
+                  + (x0 + dx)) as usize
+                  * pixel;
+                let sample = load_pixel(&src.rgba, at, kind);
+                for channel in 0..4 {
+                  acc[channel] += sample[channel];
+                }
+                count += 1.0;
+              }
+            }
+          }
+          let scale = count.max(1.0);
+          store_pixel(&mut rgba, dst, kind, acc.map(|channel| channel / scale));
         }
       }
     }
@@ -1097,6 +2054,17 @@ pub(crate) fn sampler_slot(kind: SamplerKind) -> usize {
 
 fn key<K: Key>(raw: u64) -> K {
   K::from(KeyData::from_ffi(raw))
+}
+
+fn unsized_color(format: u32) -> bool {
+  matches!(format, ALPHA | RGB | RGBA | LUMINANCE | LUMINANCE_ALPHA)
+}
+
+fn srgb_pair(internal: u32, format: u32) -> bool {
+  matches!(
+    (internal, format),
+    (SRGB_EXT | SRGB8, RGB) | (SRGB_ALPHA_EXT | SRGB8_ALPHA8, RGBA)
+  )
 }
 
 fn bytes_per_pixel(format: u32) -> Option<u32> {
@@ -1155,4 +2123,680 @@ fn address(mode: u32) -> wgpu::AddressMode {
 
 fn scale(color: u8, alpha: u8) -> u8 {
   ((u32::from(color) * u32::from(alpha) + 127) / 255) as u8
+}
+
+fn is_depth_token(token: u32) -> bool {
+  matches!(
+    token,
+    DEPTH_COMPONENT
+      | DEPTH_STENCIL
+      | DEPTH_COMPONENT16
+      | DEPTH_COMPONENT24
+      | DEPTH_COMPONENT32F
+      | DEPTH24_STENCIL8
+      | DEPTH32F_STENCIL8
+  )
+}
+
+fn release_gpu(texture: &mut Texture) {
+  texture.gpu = None;
+  texture.view = None;
+  texture.sampler = None;
+  texture.depth_gpu = None;
+  texture.sample_stale = false;
+}
+
+/// wgpu rejects `write_texture` into a depth format, so the attachment is a
+/// second image filled by a fullscreen pass.
+fn depth_attachment_texture(
+  device: &wgpu::Device,
+  texture: &Texture,
+  mips: u32,
+) -> Option<wgpu::Texture> {
+  let TexelKind::Depth { stencil } = texture.texel else {
+    return None;
+  };
+  if texture.target != TEXTURE_2D || mips == 0 {
+    return None;
+  }
+  let base = texture.levels.first()?.as_ref()?;
+  if base.width == 0 || base.height == 0 {
+    return None;
+  }
+  let format = if stencil {
+    wgpu::TextureFormat::Depth32FloatStencil8
+  } else {
+    wgpu::TextureFormat::Depth32Float
+  };
+  Some(device.create_texture(&wgpu::TextureDescriptor {
+    label: Some("yuzuko-webgl-depth"),
+    size: wgpu::Extent3d {
+      width: base.width,
+      height: base.height,
+      depth_or_array_layers: 1,
+    },
+    mip_level_count: mips,
+    sample_count: 1,
+    dimension: wgpu::TextureDimension::D2,
+    format,
+    usage: wgpu::TextureUsages::TEXTURE_BINDING
+      | wgpu::TextureUsages::RENDER_ATTACHMENT,
+    view_formats: &[],
+  }))
+}
+
+fn write_compressed(
+  queue: &wgpu::Queue,
+  gpu: &wgpu::Texture,
+  format: wgpu::TextureFormat,
+  mip: u32,
+  level: &Level,
+  images: u32,
+) {
+  let Some((blocks_x, blocks_y, block)) =
+    crate::compressed::block_grid(format, level.width, level.height)
+  else {
+    return;
+  };
+  if images == 0 || blocks_x == 0 || blocks_y == 0 {
+    return;
+  }
+  let row = (blocks_x * block) as usize;
+  let need = row * blocks_y as usize * images as usize;
+  if level.rgba.len() < need {
+    return;
+  }
+  let (block_w, block_h) = format.block_dimensions();
+  queue.write_texture(
+    wgpu::TexelCopyTextureInfo {
+      texture: gpu,
+      mip_level: mip,
+      origin: wgpu::Origin3d::ZERO,
+      aspect: wgpu::TextureAspect::All,
+    },
+    &level.rgba[..need],
+    wgpu::TexelCopyBufferLayout {
+      offset: 0,
+      bytes_per_row: Some(blocks_x * block),
+      rows_per_image: Some(blocks_y),
+    },
+    wgpu::Extent3d {
+      width: blocks_x * block_w,
+      height: blocks_y * block_h,
+      depth_or_array_layers: images,
+    },
+  );
+}
+
+struct CompressedUpload<'a> {
+  level: usize,
+  face: Option<usize>,
+  internal: u32,
+  format: wgpu::TextureFormat,
+  geometry: CompressedGeom,
+  width: u32,
+  height: u32,
+  data: &'a [u8],
+}
+
+fn write_compressed_upload(
+  texture: &mut Texture,
+  device: &wgpu::Device,
+  queue: &wgpu::Queue,
+  upload: CompressedUpload<'_>,
+) -> Result<(), u32> {
+  if texture.immutable && !upload.geometry.sub {
+    return Err(INVALID_OPERATION);
+  }
+  let fresh = texture.format == 0;
+  let kind = TexelKind::Compressed(upload.format);
+  if !fresh && (texture.format != upload.internal || texture.texel != kind) {
+    return Err(INVALID_OPERATION);
+  }
+  if fresh {
+    texture.format = upload.internal;
+    texture.type_ = 0;
+    texture.texel = kind;
+  }
+  let stored = if upload.geometry.sub {
+    copy_compressed_sub(texture, &upload)
+  } else {
+    store_compressed_level(texture, &upload);
+    Ok(())
+  };
+  if let Err(error) = stored {
+    if fresh {
+      texture.format = 0;
+      texture.type_ = 0;
+      texture.texel = TexelKind::Rgba8;
+    }
+    return Err(error);
+  }
+  rebuild(device, queue, texture);
+  Ok(())
+}
+
+fn store_compressed_level(
+  texture: &mut Texture,
+  upload: &CompressedUpload<'_>,
+) {
+  let index = upload.level;
+  grow_levels(&mut texture.levels, index);
+  let face_bytes = upload.data.len();
+  let Some(face) = upload.face else {
+    texture.levels[index] = Some(Level {
+      width: upload.width,
+      height: upload.height,
+      depth: 1,
+      rgba: upload.data.to_vec(),
+      faces: 1,
+    });
+    return;
+  };
+  let matches = texture.levels[index].as_ref().is_some_and(|level| {
+    level.width == upload.width
+      && level.height == upload.height
+      && level.depth == 6
+      && level.rgba.len() == face_bytes * 6
+  });
+  if !matches {
+    texture.levels[index] = Some(Level {
+      width: upload.width,
+      height: upload.height,
+      depth: 6,
+      rgba: vec![0u8; face_bytes * 6],
+      faces: 0,
+    });
+  }
+  let existing = texture.levels[index].as_mut().unwrap();
+  let start = face * face_bytes;
+  existing.rgba[start..start + face_bytes].copy_from_slice(upload.data);
+  existing.faces |= 1 << face;
+}
+
+fn copy_compressed_sub(
+  texture: &mut Texture,
+  upload: &CompressedUpload<'_>,
+) -> Result<(), u32> {
+  let Some(level) = texture
+    .levels
+    .get_mut(upload.level)
+    .and_then(|level| level.as_mut())
+  else {
+    return Err(INVALID_OPERATION);
+  };
+  let x = upload.geometry.offset[0] as u32;
+  let y = upload.geometry.offset[1] as u32;
+  if x.saturating_add(upload.width) > level.width
+    || y.saturating_add(upload.height) > level.height
+  {
+    return Err(INVALID_VALUE);
+  }
+  let face = upload.face.unwrap_or(0);
+  if upload.face.is_some() && (face >= 6 || level.depth != 6) {
+    return Err(INVALID_OPERATION);
+  }
+  if !crate::compressed::sub_image_aligned(
+    upload.format,
+    [x, y],
+    [upload.width, upload.height],
+    [level.width, level.height],
+  ) {
+    return Err(INVALID_OPERATION);
+  }
+  let Some((src_blocks_x, src_blocks_y, block)) =
+    crate::compressed::block_grid(upload.format, upload.width, upload.height)
+  else {
+    return Err(INVALID_VALUE);
+  };
+  let Some((dst_blocks_x, dst_blocks_y, _)) =
+    crate::compressed::block_grid(upload.format, level.width, level.height)
+  else {
+    return Err(INVALID_VALUE);
+  };
+  let (block_w, block_h) = upload.format.block_dimensions();
+  if block_w == 0 || block_h == 0 {
+    return Err(INVALID_VALUE);
+  }
+  let origin_x = x / block_w;
+  let origin_y = y / block_h;
+  let row_bytes = (src_blocks_x * block) as usize;
+  let dst_row = (dst_blocks_x * block) as usize;
+  let face_bytes = dst_row * dst_blocks_y as usize;
+  let base = face * face_bytes;
+  for row in 0..src_blocks_y as usize {
+    let src_at = row * row_bytes;
+    let dst_at =
+      base + (origin_y as usize + row) * dst_row + (origin_x * block) as usize;
+    let end = dst_at + row_bytes;
+    if src_at + row_bytes > upload.data.len() || end > level.rgba.len() {
+      return Err(INVALID_OPERATION);
+    }
+    level.rgba[dst_at..end]
+      .copy_from_slice(&upload.data[src_at..src_at + row_bytes]);
+  }
+  Ok(())
+}
+
+struct DepthMip {
+  sample: wgpu::TextureView,
+  depth_attach: wgpu::TextureView,
+  depth_sample: wgpu::TextureView,
+  width: u32,
+  height: u32,
+  tag: u8,
+}
+
+impl Engine {
+  fn depth_blit_views(&self, key: TexKey) -> Option<Vec<DepthMip>> {
+    let texture = self.draw.textures.get(key)?;
+    let TexelKind::Depth { stencil } = texture.texel else {
+      return None;
+    };
+    if texture.target != TEXTURE_2D {
+      return None;
+    }
+    let sample_tex = texture.gpu.clone()?;
+    let depth_tex = texture.depth_gpu.clone()?;
+    let count = texture
+      .levels
+      .iter()
+      .take_while(|level| level.is_some())
+      .count();
+    let tag = if stencil { 3 } else { 2 };
+    let mut mips = Vec::new();
+    for (level, image) in texture.levels.iter().take(count).enumerate() {
+      let image = image.as_ref()?;
+      if image.width == 0 || image.height == 0 {
+        continue;
+      }
+      mips.push(DepthMip {
+        sample: mip_view(&sample_tex, level as u32, wgpu::TextureAspect::All),
+        depth_attach: mip_view(
+          &depth_tex,
+          level as u32,
+          wgpu::TextureAspect::All,
+        ),
+        depth_sample: mip_view(
+          &depth_tex,
+          level as u32,
+          wgpu::TextureAspect::DepthOnly,
+        ),
+        width: image.width,
+        height: image.height,
+        tag,
+      });
+    }
+    if mips.is_empty() { None } else { Some(mips) }
+  }
+
+  fn depth_upload_pass(&mut self, mip: &DepthMip) {
+    let pipeline = self.depth_upload_pipeline(mip.tag);
+    let layout = self.depth_upload_layout();
+    let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+      label: Some("yuzuko-webgl-depth-upload"),
+      layout: &layout,
+      entries: &[wgpu::BindGroupEntry {
+        binding: 0,
+        resource: wgpu::BindingResource::TextureView(&mip.sample),
+      }],
+    });
+    let mut encoder =
+      self
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+          label: Some("yuzuko-webgl-depth-upload"),
+        });
+    {
+      let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("yuzuko-webgl-depth-upload"),
+        color_attachments: &[],
+        depth_stencil_attachment: Some(
+          wgpu::RenderPassDepthStencilAttachment {
+            view: &mip.depth_attach,
+            depth_ops: Some(wgpu::Operations {
+              load: wgpu::LoadOp::Clear(1.0),
+              store: wgpu::StoreOp::Store,
+            }),
+            stencil_ops: (mip.tag == 3).then_some(wgpu::Operations {
+              load: wgpu::LoadOp::Clear(0),
+              store: wgpu::StoreOp::Store,
+            }),
+          },
+        ),
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+      });
+      pass.set_pipeline(&pipeline);
+      pass.set_bind_group(0, &bind, &[]);
+      pass.set_viewport(
+        0.0,
+        0.0,
+        mip.width as f32,
+        mip.height as f32,
+        0.0,
+        1.0,
+      );
+      pass.set_scissor_rect(0, 0, mip.width, mip.height);
+      pass.draw(0..3, 0..1);
+    }
+    self.queue.submit([encoder.finish()]);
+    crate::gpu::poll(&self.device);
+  }
+
+  fn depth_readback_pass(&mut self, mip: &DepthMip) {
+    let pipeline = self.depth_readback_pipeline();
+    let layout = self.depth_readback_layout();
+    let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+      label: Some("yuzuko-webgl-depth-readback"),
+      layout: &layout,
+      entries: &[wgpu::BindGroupEntry {
+        binding: 0,
+        resource: wgpu::BindingResource::TextureView(&mip.depth_sample),
+      }],
+    });
+    let mut encoder =
+      self
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+          label: Some("yuzuko-webgl-depth-readback"),
+        });
+    {
+      let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("yuzuko-webgl-depth-readback"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+          view: &mip.sample,
+          depth_slice: None,
+          resolve_target: None,
+          ops: wgpu::Operations {
+            load: wgpu::LoadOp::Clear(wgpu::Color {
+              r: 0.0,
+              g: 0.0,
+              b: 0.0,
+              a: 0.0,
+            }),
+            store: wgpu::StoreOp::Store,
+          },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+      });
+      pass.set_pipeline(&pipeline);
+      pass.set_bind_group(0, &bind, &[]);
+      pass.set_viewport(
+        0.0,
+        0.0,
+        mip.width as f32,
+        mip.height as f32,
+        0.0,
+        1.0,
+      );
+      pass.set_scissor_rect(0, 0, mip.width, mip.height);
+      pass.draw(0..3, 0..1);
+    }
+    self.queue.submit([encoder.finish()]);
+    crate::gpu::poll(&self.device);
+  }
+
+  fn depth_upload_layout(&mut self) -> wgpu::BindGroupLayout {
+    if let Some(layout) = &self.depth_upload_layout {
+      return layout.clone();
+    }
+    let layout =
+      self
+        .device
+        .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+          label: Some("yuzuko-webgl-depth-upload"),
+          entries: &[float_texture_entry()],
+        });
+    self.depth_upload_layout = Some(layout.clone());
+    layout
+  }
+
+  fn depth_upload_pipeline(&mut self, tag: u8) -> wgpu::RenderPipeline {
+    if let Some(pipeline) = self.depth_upload_pipes.get(&tag) {
+      return pipeline.clone();
+    }
+    let layout = self.depth_upload_layout();
+    let shader =
+      self
+        .device
+        .create_shader_module(wgpu::ShaderModuleDescriptor {
+          label: Some("yuzuko-webgl-depth-upload"),
+          source: wgpu::ShaderSource::Wgsl(DEPTH_UPLOAD_WGSL.into()),
+        });
+    let pipeline_layout =
+      self
+        .device
+        .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+          label: Some("yuzuko-webgl-depth-upload"),
+          bind_group_layouts: &[Some(&layout)],
+          immediate_size: 0,
+        });
+    let targets: &[Option<wgpu::ColorTargetState>] = &[];
+    let pipeline =
+      self
+        .device
+        .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+          label: Some("yuzuko-webgl-depth-upload"),
+          layout: Some(&pipeline_layout),
+          vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers: &[],
+          },
+          primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            ..Default::default()
+          },
+          depth_stencil: Some(wgpu::DepthStencilState {
+            format: crate::engine::depth_format_from_tag(tag),
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Always),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+          }),
+          multisample: wgpu::MultisampleState::default(),
+          fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            targets,
+          }),
+          multiview_mask: None,
+          cache: None,
+        });
+    self.depth_upload_pipes.insert(tag, pipeline.clone());
+    pipeline
+  }
+
+  fn depth_readback_layout(&mut self) -> wgpu::BindGroupLayout {
+    if let Some(layout) = &self.depth_readback_layout {
+      return layout.clone();
+    }
+    let layout =
+      self
+        .device
+        .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+          label: Some("yuzuko-webgl-depth-readback"),
+          entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+              sample_type: wgpu::TextureSampleType::Depth,
+              view_dimension: wgpu::TextureViewDimension::D2,
+              multisampled: false,
+            },
+            count: None,
+          }],
+        });
+    self.depth_readback_layout = Some(layout.clone());
+    layout
+  }
+
+  fn depth_readback_pipeline(&mut self) -> wgpu::RenderPipeline {
+    if let Some(pipeline) = &self.depth_readback_pipe {
+      return pipeline.clone();
+    }
+    let layout = self.depth_readback_layout();
+    let shader =
+      self
+        .device
+        .create_shader_module(wgpu::ShaderModuleDescriptor {
+          label: Some("yuzuko-webgl-depth-readback"),
+          source: wgpu::ShaderSource::Wgsl(DEPTH_READBACK_WGSL.into()),
+        });
+    let pipeline_layout =
+      self
+        .device
+        .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+          label: Some("yuzuko-webgl-depth-readback"),
+          bind_group_layouts: &[Some(&layout)],
+          immediate_size: 0,
+        });
+    let targets = [Some(wgpu::ColorTargetState {
+      format: wgpu::TextureFormat::Rgba16Float,
+      blend: None,
+      write_mask: wgpu::ColorWrites::ALL,
+    })];
+    let pipeline =
+      self
+        .device
+        .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+          label: Some("yuzuko-webgl-depth-readback"),
+          layout: Some(&pipeline_layout),
+          vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers: &[],
+          },
+          primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            ..Default::default()
+          },
+          depth_stencil: None,
+          multisample: wgpu::MultisampleState::default(),
+          fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            targets: &targets,
+          }),
+          multiview_mask: None,
+          cache: None,
+        });
+    self.depth_readback_pipe = Some(pipeline.clone());
+    pipeline
+  }
+}
+
+fn mip_view(
+  texture: &wgpu::Texture,
+  level: u32,
+  aspect: wgpu::TextureAspect,
+) -> wgpu::TextureView {
+  texture.create_view(&wgpu::TextureViewDescriptor {
+    base_mip_level: level,
+    mip_level_count: Some(1),
+    dimension: Some(wgpu::TextureViewDimension::D2),
+    aspect,
+    ..Default::default()
+  })
+}
+
+fn float_texture_entry() -> wgpu::BindGroupLayoutEntry {
+  wgpu::BindGroupLayoutEntry {
+    binding: 0,
+    visibility: wgpu::ShaderStages::FRAGMENT,
+    ty: wgpu::BindingType::Texture {
+      sample_type: wgpu::TextureSampleType::Float { filterable: false },
+      view_dimension: wgpu::TextureViewDimension::D2,
+      multisampled: false,
+    },
+    count: None,
+  }
+}
+
+const DEPTH_UPLOAD_WGSL: &str = r#"
+@group(0) @binding(0) var src: texture_2d<f32>;
+
+@vertex
+fn vs(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
+  var positions = array<vec2<f32>, 3>(
+    vec2<f32>(-1.0, -1.0),
+    vec2<f32>(3.0, -1.0),
+    vec2<f32>(-1.0, 3.0),
+  );
+  return vec4<f32>(positions[index], 0.0, 1.0);
+}
+
+struct FragOut {
+  @builtin(frag_depth) depth: f32,
+}
+
+@fragment
+fn fs(@builtin(position) pos: vec4<f32>) -> FragOut {
+  let d = textureLoad(src, vec2<i32>(pos.xy), 0).r;
+  return FragOut(d);
+}
+"#;
+
+const DEPTH_READBACK_WGSL: &str = r#"
+@group(0) @binding(0) var src: texture_depth_2d;
+
+@vertex
+fn vs(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
+  var positions = array<vec2<f32>, 3>(
+    vec2<f32>(-1.0, -1.0),
+    vec2<f32>(3.0, -1.0),
+    vec2<f32>(-1.0, 3.0),
+  );
+  return vec4<f32>(positions[index], 0.0, 1.0);
+}
+
+@fragment
+fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+  let d = textureLoad(src, vec2<i32>(pos.xy), 0);
+  return vec4<f32>(d, d, d, 1.0);
+}
+"#;
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn half_float_round_trip() {
+    assert_eq!(f32_to_f16(1.0), 0x3C00);
+    assert_eq!(f32_to_f16(2.0), 0x4000);
+    assert_eq!(f16_to_f32(0x3C00), 1.0);
+    assert!((f16_to_f32(f32_to_f16(0.5)) - 0.5).abs() < 0.001);
+  }
+
+  #[test]
+  fn downsample_averages_half_float() {
+    let mut rgba = Vec::new();
+    for value in [1.0f32, 3.0] {
+      rgba.extend(f32_to_f16(value).to_le_bytes());
+      rgba.extend(f32_to_f16(0.0).to_le_bytes());
+      rgba.extend(f32_to_f16(0.0).to_le_bytes());
+      rgba.extend(f32_to_f16(1.0).to_le_bytes());
+    }
+    let src = Level {
+      width: 2,
+      height: 1,
+      depth: 1,
+      rgba,
+      faces: 1,
+    };
+    let out = downsample(&src, TEXTURE_2D, TexelKind::Rgba16Float);
+    assert_eq!(out.width, 1);
+    let red = f16_to_f32(u16::from_le_bytes([out.rgba[0], out.rgba[1]]));
+    assert!((red - 2.0).abs() < 0.02, "{red}");
+  }
 }

@@ -56,6 +56,8 @@ struct Shader {
   log: String,
   /// Caps captured by the last `compileShader`. Link uses this snapshot.
   caps: glsl::ShaderCaps,
+  /// Desktop GLSL 450 produced by the last successful compile.
+  translated: String,
 }
 
 struct Program {
@@ -251,6 +253,8 @@ struct PipeKey {
   has_depth: bool,
   has_stencil: bool,
   colors: u8,
+  format: u8,
+  depth_format: u8,
 }
 
 struct Extras {
@@ -385,6 +389,16 @@ impl State {
       _ => return None,
     })
   }
+}
+
+/// One `WEBGL_multi_draw` call. `firsts` are array starts or element byte offsets.
+pub(crate) struct MultiDraw {
+  pub mode: u32,
+  pub counts: Vec<i32>,
+  pub firsts: Vec<i32>,
+  pub instances: Option<Vec<i32>>,
+  pub type_: u32,
+  pub elements: bool,
 }
 
 impl Engine {
@@ -528,6 +542,7 @@ impl Engine {
         compiled: false,
         log: String::new(),
         caps: glsl::ShaderCaps::default(),
+        translated: String::new(),
       })
       .data()
       .as_ffi()
@@ -542,6 +557,7 @@ impl Engine {
     shader.compiled = false;
     shader.log.clear();
     shader.caps = glsl::ShaderCaps::default();
+    shader.translated.clear();
   }
 
   pub fn copy_shader_source(&mut self, shader: u64) -> Option<String> {
@@ -569,13 +585,15 @@ impl Engine {
     };
     record.caps = caps;
     match compiled {
-      Ok(_) => {
+      Ok(translated) => {
         record.compiled = true;
         record.log.clear();
+        record.translated = translated;
       }
       Err(error) => {
         record.compiled = false;
         record.log = error;
+        record.translated.clear();
       }
     }
   }
@@ -1221,6 +1239,46 @@ impl Engine {
     self.draw_assembled(mode, indices, instances as u32);
   }
 
+  pub fn multi_draw(&mut self, call: MultiDraw) {
+    if call.instances.is_some() && !self.caps.instanced {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    let draws = call.counts.len();
+    if call.firsts.len() != draws
+      || call
+        .instances
+        .as_ref()
+        .is_some_and(|values| values.len() != draws)
+    {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    for index in 0..draws {
+      let instances = call
+        .instances
+        .as_ref()
+        .map(|values| values[index])
+        .unwrap_or(1);
+      if call.elements {
+        self.draw_elements_instanced(
+          call.mode,
+          call.counts[index],
+          call.type_,
+          call.firsts[index],
+          instances,
+        );
+      } else {
+        self.draw_arrays_instanced(
+          call.mode,
+          call.firsts[index],
+          call.counts[index],
+          instances,
+        );
+      }
+    }
+  }
+
   pub fn blend_func(&mut self, src: u32, dst: u32) {
     self.blend_func_separate(src, dst, src, dst);
   }
@@ -1776,6 +1834,7 @@ impl Engine {
       0x0001..=0x0003 => wgpu::PrimitiveTopology::LineList,
       _ => wgpu::PrimitiveTopology::TriangleList,
     };
+    self.refresh_depth_samples();
     let Some(images) = self.pass_images(color_targets as usize) else {
       return;
     };
@@ -1787,6 +1846,13 @@ impl Engine {
     } else {
       fs_depth
     };
+    let format = crate::engine::color_format_tag(
+      crate::engine::pass_color_format(&images),
+    );
+    if self.draw.blend.enabled && format == 3 && !self.caps.float_blend {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
     let key = PipeKey {
       program: program_key.data().as_ffi(),
       generation,
@@ -1809,7 +1875,12 @@ impl Engine {
       has_depth: images.depth.is_some(),
       has_stencil: images.stencil,
       colors: color_targets,
+      format,
+      depth_format: images.depth_format,
     };
+    let depth_texture = images.depth_texture;
+    let wrote_depth =
+      images.depth.is_some() && self.draw.depth.test && self.depth_mask;
     let pipeline = if let Some(pipeline) = self.draw.pipelines.get(&key) {
       pipeline.clone()
     } else {
@@ -1920,6 +1991,9 @@ impl Engine {
     }
     self.queue.submit([encoder.finish()]);
     crate::gpu::poll(&self.device);
+    if wrote_depth {
+      self.note_depth_sampled_stale(depth_texture);
+    }
   }
 
   fn create_pipeline(
@@ -1982,17 +2056,13 @@ impl Engine {
     let mut targets = Vec::new();
     for _ in 0..key.colors.max(1) {
       targets.push(Some(wgpu::ColorTargetState {
-        format: wgpu::TextureFormat::Rgba8Unorm,
+        format: crate::engine::color_format_from_tag(key.format),
         blend,
         write_mask: color_writes(key.mask),
       }));
     }
     let depth_stencil = key.has_depth.then(|| wgpu::DepthStencilState {
-      format: if key.has_stencil {
-        wgpu::TextureFormat::Depth24PlusStencil8
-      } else {
-        wgpu::TextureFormat::Depth24Plus
-      },
+      format: crate::engine::depth_format_from_tag(key.depth_format),
       depth_write_enabled: Some(self.draw.depth.test && self.depth_mask),
       depth_compare: self.draw.depth.test.then(|| {
         compare(self.draw.depth.func).unwrap_or(wgpu::CompareFunction::Less)
@@ -2127,7 +2197,11 @@ impl Engine {
       let key = self.draw.units.get(unit).and_then(|unit| unit.bound[slot]);
       let found = key.and_then(|key| {
         let texture = self.draw.textures.get(key)?;
-        if !texture.is_complete(self.version) {
+        if !texture.is_complete(
+          self.version,
+          self.caps.texture_half_float_linear,
+          self.caps.texture_float_linear && self.float32_filterable,
+        ) {
           return None;
         }
         Some((texture.view.clone()?, texture.sampler.clone()?))
@@ -2389,11 +2463,26 @@ impl Engine {
         glsl::Stage::Vertex => VERTEX_SHADER,
         glsl::Stage::Fragment => FRAGMENT_SHADER,
       } as i32),
+      0x91B1 => self.completion_status(),
       _ => {
         self.set_error(INVALID_ENUM);
         None
       }
     }
+  }
+
+  /// Translated GLSL 450, or an empty string when the compile has not succeeded.
+  /// `None` when `shader` is not a shader of this context.
+  pub fn translated_shader_source(&mut self, shader: u64) -> Option<String> {
+    let Some(shader) = self.draw.shaders.get(key(shader)) else {
+      self.set_error(0x0501);
+      return None;
+    };
+    Some(if shader.compiled {
+      shader.translated.clone()
+    } else {
+      String::new()
+    })
   }
 
   pub fn program_parameter(&mut self, program: u64, pname: u32) -> Option<i32> {
@@ -2438,10 +2527,20 @@ impl Engine {
           Some(blocks)
         }
       }
+      0x91B1 => self.completion_status(),
       _ => {
         self.set_error(INVALID_ENUM);
         None
       }
+    }
+  }
+
+  fn completion_status(&mut self) -> Option<i32> {
+    if self.caps.parallel_compile {
+      Some(1)
+    } else {
+      self.set_error(INVALID_ENUM);
+      None
     }
   }
 

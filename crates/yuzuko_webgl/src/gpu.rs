@@ -22,6 +22,17 @@ pub struct Gpu {
   pub uniform_offset_alignment: u32,
   pub vendor: String,
   pub renderer: String,
+  /// `rgba32float` can be sampled. Metal, DX12, and desktop Vulkan usually have this.
+  pub float32_filterable: bool,
+  /// Blending a 32-bit float target. Metal enables this; some Vulkan devices do not.
+  pub float32_blendable: bool,
+  pub bc: bool,
+  pub etc2: bool,
+  pub astc: bool,
+  pub astc_hdr: bool,
+  /// Downlevel anisotropic filtering. An enable has no effect without it.
+  pub anisotropic: bool,
+  pub depth_stencil: bool,
 }
 
 thread_local! {
@@ -59,10 +70,33 @@ fn create() -> Result<Gpu, String> {
   .map_err(|error| error.to_string())?;
   let (vendor, renderer) = adapter_strings(&adapter.get_info());
   let limits = device_limits(&adapter);
+  let available = adapter.features();
+  let mut required = wgpu::Features::empty();
+  for feature in [
+    wgpu::Features::FLOAT32_FILTERABLE,
+    wgpu::Features::FLOAT32_BLENDABLE,
+    wgpu::Features::TEXTURE_COMPRESSION_BC,
+    wgpu::Features::TEXTURE_COMPRESSION_ETC2,
+    wgpu::Features::TEXTURE_COMPRESSION_ASTC,
+    wgpu::Features::DEPTH32FLOAT_STENCIL8,
+  ] {
+    if available.contains(feature) {
+      required |= feature;
+    }
+  }
+  if available.contains(wgpu::Features::TEXTURE_COMPRESSION_ASTC)
+    && available.contains(wgpu::Features::TEXTURE_COMPRESSION_ASTC_HDR)
+  {
+    required |= wgpu::Features::TEXTURE_COMPRESSION_ASTC_HDR;
+  }
+  let anisotropic = adapter
+    .get_downlevel_capabilities()
+    .flags
+    .contains(wgpu::DownlevelFlags::ANISOTROPIC_FILTERING);
   let (device, queue) =
     pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
       label: Some("yuzuko-webgl"),
-      required_features: wgpu::Features::empty(),
+      required_features: required,
       required_limits: limits.clone(),
       experimental_features: wgpu::ExperimentalFeatures::disabled(),
       memory_hints: wgpu::MemoryHints::default(),
@@ -117,6 +151,14 @@ fn create() -> Result<Gpu, String> {
     placeholder,
     placeholder_view,
     zero_buffer,
+    float32_filterable: required.contains(wgpu::Features::FLOAT32_FILTERABLE),
+    float32_blendable: required.contains(wgpu::Features::FLOAT32_BLENDABLE),
+    bc: required.contains(wgpu::Features::TEXTURE_COMPRESSION_BC),
+    etc2: required.contains(wgpu::Features::TEXTURE_COMPRESSION_ETC2),
+    astc: required.contains(wgpu::Features::TEXTURE_COMPRESSION_ASTC),
+    astc_hdr: required.contains(wgpu::Features::TEXTURE_COMPRESSION_ASTC_HDR),
+    anisotropic,
+    depth_stencil: required.contains(wgpu::Features::DEPTH32FLOAT_STENCIL8),
   })
 }
 

@@ -5,7 +5,7 @@
 
 use yuzuko_core::op::{FromV8, Js, OpError};
 
-use crate::draw::{ActiveInfo, FixedState, UniformRead};
+use crate::draw::{ActiveInfo, FixedState, MultiDraw, UniformRead};
 use crate::engine::{Attrs, Engine};
 use crate::fbo::AttachmentQuery;
 use crate::host::{self, ObjectRef};
@@ -16,6 +16,7 @@ use crate::objects::{
   WebGLShaderPrecisionFormat, WebGLTexture, WebGLUniformLocation,
   WebGLVertexArrayObject, WebGLVertexArrayObjectOES,
 };
+use crate::texture::{CompressedGeom, TexEncoding};
 
 const INVALID_ENUM: u32 = 0x0500;
 const INVALID_VALUE: u32 = 0x0501;
@@ -288,7 +289,7 @@ pub(crate) fn shader_parameter(
   let value =
     host::with_engine(id, |engine| engine.shader_parameter(shader, pname));
   Ok(match value {
-    Some(Some(value)) if matches!(pname, 0x8B81 | 0x8B80) => {
+    Some(Some(value)) if matches!(pname, 0x8B81 | 0x8B80 | 0x91B1) => {
       js_bool(scope, value != 0)
     }
     Some(Some(value)) => js_i32(scope, value),
@@ -482,7 +483,7 @@ pub(crate) fn program_parameter(
   let value =
     host::with_engine(id, |engine| engine.program_parameter(program, pname));
   Ok(match value {
-    Some(Some(value)) if matches!(pname, 0x8B82 | 0x8B80 | 0x8B83) => {
+    Some(Some(value)) if matches!(pname, 0x8B82 | 0x8B80 | 0x8B83 | 0x91B1) => {
       js_bool(scope, value != 0)
     }
     Some(Some(value)) => js_i32(scope, value),
@@ -763,6 +764,21 @@ pub(crate) fn sample_coverage(id: u64, value: f64, invert: bool) {
 }
 
 pub(crate) fn tex_parameterf(id: u64, target: u32, pname: u32, param: f64) {
+  if pname == 0x84FE {
+    let _ = host::with_engine(id, |engine| {
+      if !engine.caps.anisotropic {
+        engine.set_error(INVALID_ENUM);
+        return;
+      }
+      if !param.is_finite() || param < 1.0 {
+        engine.set_error(INVALID_VALUE);
+        return;
+      }
+      let rounded = param.round().clamp(1.0, 16.0) as i32;
+      engine.tex_parameteri(target, pname, rounded);
+    });
+    return;
+  }
   if !param.is_finite() || param.fract() != 0.0 {
     gl_error(id, INVALID_ENUM);
     return;
@@ -927,12 +943,23 @@ pub(crate) fn tex_image_2d(
   } else {
     v8::null(scope).into()
   };
-  if !prepare_upload(id, border, type_, internal, format) {
+  if border != 0 {
+    gl_error(id, INVALID_VALUE);
     return Ok(());
   }
   let bytes = pixels_bytes(scope, pixels)?;
   let _ = host::with_engine(id, |engine| {
-    engine.tex_image_2d(target, level, [width, height], format, &bytes);
+    engine.tex_image_2d_encoded(
+      target,
+      level,
+      [width, height],
+      TexEncoding {
+        internal,
+        format,
+        type_,
+      },
+      &bytes,
+    );
   });
   Ok(())
 }
@@ -954,22 +981,22 @@ pub(crate) fn tex_sub_image_2d(
   let format = u32::from_v8(scope, args.get(6))?;
   let type_ = u32::from_v8(scope, args.get(7))?;
   let pixels = args.get(8);
-  if type_ != UNSIGNED_BYTE || !unsized_color(format) {
-    gl_error(id, INVALID_OPERATION);
-    return Ok(());
-  }
   if pixels.is_null_or_undefined() {
     gl_error(id, INVALID_VALUE);
     return Ok(());
   }
   let bytes = host::copy_source(scope, pixels)?;
   let _ = host::with_engine(id, |engine| {
-    engine.tex_sub_image_2d(
+    engine.tex_sub_image_2d_encoded(
       target,
       level,
       [x, y],
       [width, height],
-      format,
+      TexEncoding {
+        internal: format,
+        format,
+        type_,
+      },
       &bytes,
     );
   });
@@ -993,12 +1020,23 @@ pub(crate) fn tex_image_3d(
   let border = i32::from_v8(scope, args.get(6))?;
   let format = u32::from_v8(scope, args.get(7))?;
   let type_ = u32::from_v8(scope, args.get(8))?;
-  if !prepare_upload(id, border, type_, internal, format) {
+  if border != 0 {
+    gl_error(id, INVALID_VALUE);
     return Ok(());
   }
   let bytes = pixels_bytes(scope, args.get(9))?;
   let _ = host::with_engine(id, |engine| {
-    engine.tex_image_3d(target, level, [width, height, depth], format, &bytes);
+    engine.tex_image_3d_encoded(
+      target,
+      level,
+      [width, height, depth],
+      TexEncoding {
+        internal,
+        format,
+        type_,
+      },
+      &bytes,
+    );
   });
   Ok(())
 }
@@ -1021,22 +1059,22 @@ pub(crate) fn tex_sub_image_3d(
   let depth = i32::from_v8(scope, args.get(7))?;
   let format = u32::from_v8(scope, args.get(8))?;
   let type_ = u32::from_v8(scope, args.get(9))?;
-  if type_ != UNSIGNED_BYTE || !unsized_color(format) {
-    gl_error(id, INVALID_OPERATION);
-    return Ok(());
-  }
   if args.get(10).is_null_or_undefined() {
     gl_error(id, INVALID_VALUE);
     return Ok(());
   }
   let bytes = host::copy_source(scope, args.get(10))?;
   let _ = host::with_engine(id, |engine| {
-    engine.tex_sub_image_3d(
+    engine.tex_sub_image_3d_encoded(
       target,
       level,
       [x, y, z],
       [width, height, depth],
-      format,
+      TexEncoding {
+        internal: format,
+        format,
+        type_,
+      },
       &bytes,
     );
   });
@@ -1051,12 +1089,8 @@ pub(crate) fn tex_storage_2d(
   width: i32,
   height: i32,
 ) {
-  if !storage_format(internalformat) {
-    gl_error(id, INVALID_ENUM);
-    return;
-  }
   let _ = host::with_engine(id, |engine| {
-    engine.tex_storage_2d(target, levels, [width, height]);
+    engine.tex_storage_2d(target, levels, internalformat, [width, height]);
   });
 }
 
@@ -1069,17 +1103,167 @@ pub(crate) fn tex_storage_3d(
   height: i32,
   depth: i32,
 ) {
-  if !storage_format(internalformat) {
-    gl_error(id, INVALID_ENUM);
-    return;
-  }
   let _ = host::with_engine(id, |engine| {
-    engine.tex_storage_3d(target, levels, [width, height, depth]);
+    engine.tex_storage_3d(
+      target,
+      levels,
+      internalformat,
+      [width, height, depth],
+    );
   });
 }
 
 pub(crate) fn generate_mipmap(id: u64, target: u32) {
   let _ = host::with_engine(id, |engine| engine.generate_mipmap(target));
+}
+
+pub(crate) fn compressed_tex_image_2d(
+  scope: &mut v8::PinScope,
+  id: u64,
+  args: &v8::FunctionCallbackArguments,
+) -> Result<(), OpError> {
+  if args.length() < 7 {
+    gl_error(id, INVALID_VALUE);
+    return Ok(());
+  }
+  let target = u32::from_v8(scope, args.get(0))?;
+  let level = i32::from_v8(scope, args.get(1))?;
+  let internal = u32::from_v8(scope, args.get(2))?;
+  let width = i32::from_v8(scope, args.get(3))?;
+  let height = i32::from_v8(scope, args.get(4))?;
+  let border = i32::from_v8(scope, args.get(5))?;
+  let Some(bytes) = compressed_bytes(scope, id, args.get(6), 7, args)? else {
+    return Ok(());
+  };
+  let _ = host::with_engine(id, |engine| {
+    engine.compressed_tex_image_2d(
+      target,
+      level,
+      internal,
+      CompressedGeom {
+        offset: [0, 0],
+        size: [width, height],
+        border,
+        sub: false,
+      },
+      &bytes,
+    );
+  });
+  Ok(())
+}
+
+pub(crate) fn compressed_tex_sub_image_2d(
+  scope: &mut v8::PinScope,
+  id: u64,
+  args: &v8::FunctionCallbackArguments,
+) -> Result<(), OpError> {
+  if args.length() < 8 {
+    gl_error(id, INVALID_VALUE);
+    return Ok(());
+  }
+  let target = u32::from_v8(scope, args.get(0))?;
+  let level = i32::from_v8(scope, args.get(1))?;
+  let x = i32::from_v8(scope, args.get(2))?;
+  let y = i32::from_v8(scope, args.get(3))?;
+  let width = i32::from_v8(scope, args.get(4))?;
+  let height = i32::from_v8(scope, args.get(5))?;
+  let internal = u32::from_v8(scope, args.get(6))?;
+  let Some(bytes) = compressed_bytes(scope, id, args.get(7), 8, args)? else {
+    return Ok(());
+  };
+  let _ = host::with_engine(id, |engine| {
+    engine.compressed_tex_image_2d(
+      target,
+      level,
+      internal,
+      CompressedGeom {
+        offset: [x, y],
+        size: [width, height],
+        border: 0,
+        sub: true,
+      },
+      &bytes,
+    );
+  });
+  Ok(())
+}
+
+/// `None` when a GL error was already recorded. A numeric data argument is a
+/// pixel-unpack-buffer overload, which this runtime does not store.
+fn compressed_bytes(
+  scope: &mut v8::PinScope,
+  id: u64,
+  data: v8::Local<v8::Value>,
+  offset_index: i32,
+  args: &v8::FunctionCallbackArguments,
+) -> Result<Option<Vec<u8>>, OpError> {
+  if data.is_number() {
+    gl_error(id, INVALID_OPERATION);
+    return Ok(None);
+  }
+  let bytes = if data.is_null_or_undefined() {
+    Vec::new()
+  } else {
+    host::copy_source(scope, data)?
+  };
+  let src_offset = optional_i32(scope, args, offset_index)?;
+  let src_length = optional_i32(scope, args, offset_index + 1)?;
+  if src_offset.is_some_and(|value| value < 0)
+    || src_length.is_some_and(|value| value < 0)
+  {
+    gl_error(id, INVALID_VALUE);
+    return Ok(None);
+  }
+  let element = element_size(data);
+  let start = src_offset.unwrap_or(0) as usize * element;
+  if start > bytes.len() {
+    gl_error(id, INVALID_VALUE);
+    return Ok(None);
+  }
+  let end = match src_length {
+    Some(length) => {
+      let end = start + length as usize * element;
+      if end > bytes.len() {
+        gl_error(id, INVALID_VALUE);
+        return Ok(None);
+      }
+      end
+    }
+    None => bytes.len(),
+  };
+  Ok(Some(bytes[start..end].to_vec()))
+}
+
+fn optional_i32(
+  scope: &mut v8::PinScope,
+  args: &v8::FunctionCallbackArguments,
+  index: i32,
+) -> Result<Option<i32>, OpError> {
+  if args.length() <= index || args.get(index).is_undefined() {
+    return Ok(None);
+  }
+  Ok(Some(i32::from_v8(scope, args.get(index))?))
+}
+
+fn element_size(value: v8::Local<v8::Value>) -> usize {
+  if v8::Local::<v8::Uint16Array>::try_from(value).is_ok()
+    || v8::Local::<v8::Int16Array>::try_from(value).is_ok()
+  {
+    return 2;
+  }
+  if v8::Local::<v8::Uint32Array>::try_from(value).is_ok()
+    || v8::Local::<v8::Int32Array>::try_from(value).is_ok()
+    || v8::Local::<v8::Float32Array>::try_from(value).is_ok()
+  {
+    return 4;
+  }
+  if v8::Local::<v8::Float64Array>::try_from(value).is_ok()
+    || v8::Local::<v8::BigInt64Array>::try_from(value).is_ok()
+    || v8::Local::<v8::BigUint64Array>::try_from(value).is_ok()
+  {
+    return 8;
+  }
+  1
 }
 
 pub(crate) fn blend_func(id: u64, src: u32, dst: u32) {
@@ -1584,9 +1768,17 @@ pub(crate) fn draw_buffers(
 }
 
 pub(crate) fn supported_extensions(scope: &mut v8::PinScope, id: u64) -> Js {
-  let webgl2 =
-    host::with_engine(id, |engine| engine.version >= 2).unwrap_or(false);
-  let names = crate::extension::exposed(webgl2);
+  let device = host::with_engine(id, |engine| crate::extension::ListedDevice {
+    webgl2: engine.version >= 2,
+    filterable: engine.float32_filterable,
+    blendable: engine.float32_blendable,
+    bc: engine.bc,
+    etc2: engine.etc2,
+    astc: engine.astc,
+    anisotropic: engine.anisotropic,
+  })
+  .unwrap_or_default();
+  let names = crate::extension::exposed(device);
   let array = v8::Array::new(scope, names.len() as i32);
   for (index, name) in names.iter().enumerate() {
     let Some(text) = v8::String::new(scope, name) else {
@@ -1595,6 +1787,179 @@ pub(crate) fn supported_extensions(scope: &mut v8::PinScope, id: u64) -> Js {
     yuzuko_core::define_element(scope, array.into(), index as u32, text.into());
   }
   js_value(scope, array.into())
+}
+
+pub(crate) fn translated_shader_source(
+  scope: &mut v8::PinScope,
+  id: u64,
+  shader: v8::Local<v8::Value>,
+) -> Js {
+  let Some(key) = host::owned_key::<WebGLShader>(scope, id, shader) else {
+    gl_error(id, INVALID_VALUE);
+    return Js::null(scope);
+  };
+  match host::with_engine(id, |engine| engine.translated_shader_source(key)) {
+    Some(Some(text)) => js_str(scope, &text),
+    _ => Js::null(scope),
+  }
+}
+
+pub(crate) fn astc_profiles(scope: &mut v8::PinScope, id: u64) -> Js {
+  let hdr = host::with_engine(id, |engine| engine.astc_hdr).unwrap_or(false);
+  let names: &[&str] = if hdr { &["ldr", "hdr"] } else { &["ldr"] };
+  let array = v8::Array::new(scope, names.len() as i32);
+  for (index, name) in names.iter().enumerate() {
+    let Some(text) = v8::String::new(scope, name) else {
+      continue;
+    };
+    yuzuko_core::define_element(scope, array.into(), index as u32, text.into());
+  }
+  js_value(scope, array.into())
+}
+
+pub(crate) fn multi_draw_arrays(
+  scope: &mut v8::PinScope,
+  id: u64,
+  args: &v8::FunctionCallbackArguments,
+) -> Result<(), OpError> {
+  multi_draw(scope, id, args, false, false)
+}
+
+pub(crate) fn multi_draw_elements(
+  scope: &mut v8::PinScope,
+  id: u64,
+  args: &v8::FunctionCallbackArguments,
+) -> Result<(), OpError> {
+  multi_draw(scope, id, args, true, false)
+}
+
+pub(crate) fn multi_draw_arrays_instanced(
+  scope: &mut v8::PinScope,
+  id: u64,
+  args: &v8::FunctionCallbackArguments,
+) -> Result<(), OpError> {
+  multi_draw(scope, id, args, false, true)
+}
+
+pub(crate) fn multi_draw_elements_instanced(
+  scope: &mut v8::PinScope,
+  id: u64,
+  args: &v8::FunctionCallbackArguments,
+) -> Result<(), OpError> {
+  multi_draw(scope, id, args, true, true)
+}
+
+fn multi_draw(
+  scope: &mut v8::PinScope,
+  id: u64,
+  args: &v8::FunctionCallbackArguments,
+  elements: bool,
+  instanced: bool,
+) -> Result<(), OpError> {
+  let need = 6 + i32::from(elements) + i32::from(instanced) * 2;
+  if args.length() < need {
+    gl_error(id, INVALID_VALUE);
+    return Ok(());
+  }
+  let mode = u32::from_v8(scope, args.get(0))?;
+  let (counts_at, type_, firsts_at, instances_at, drawcount_at) = if elements {
+    let type_ = u32::from_v8(scope, args.get(3))?;
+    let instances_at = if instanced { Some(6) } else { None };
+    (1, type_, 4, instances_at, need - 1)
+  } else {
+    let instances_at = if instanced { Some(5) } else { None };
+    (3, 0, 1, instances_at, need - 1)
+  };
+  let Some(counts) = draw_list(scope, id, args, counts_at, drawcount_at)?
+  else {
+    return Ok(());
+  };
+  let Some(firsts) = draw_list(scope, id, args, firsts_at, drawcount_at)?
+  else {
+    return Ok(());
+  };
+  let instances = match instances_at {
+    Some(at) => {
+      let Some(values) = draw_list(scope, id, args, at, drawcount_at)? else {
+        return Ok(());
+      };
+      Some(values)
+    }
+    None => None,
+  };
+  let _ = host::with_engine(id, |engine| {
+    engine.multi_draw(MultiDraw {
+      mode,
+      counts,
+      firsts,
+      instances,
+      type_,
+      elements,
+    });
+  });
+  Ok(())
+}
+
+/// `None` after recording a GL error. `list_at` is the list; the next argument
+/// is its offset. `drawcount_at` is the draw count.
+fn draw_list(
+  scope: &mut v8::PinScope,
+  id: u64,
+  args: &v8::FunctionCallbackArguments,
+  list_at: i32,
+  drawcount_at: i32,
+) -> Result<Option<Vec<i32>>, OpError> {
+  let offset = i32::from_v8(scope, args.get(list_at + 1))?;
+  let drawcount = i32::from_v8(scope, args.get(drawcount_at))?;
+  let Ok(values) = read_i32_list(scope, args.get(list_at)) else {
+    gl_error(id, INVALID_VALUE);
+    return Ok(None);
+  };
+  match draw_window(&values, offset, drawcount) {
+    Ok(window) => Ok(Some(window)),
+    Err(error) => {
+      gl_error(id, error);
+      Ok(None)
+    }
+  }
+}
+
+fn draw_window(list: &[i32], offset: i32, count: i32) -> Result<Vec<i32>, u32> {
+  if offset < 0 || count < 0 {
+    return Err(INVALID_VALUE);
+  }
+  let start = offset as usize;
+  let end = start.saturating_add(count as usize);
+  if end > list.len() {
+    return Err(INVALID_OPERATION);
+  }
+  Ok(list[start..end].to_vec())
+}
+
+fn read_i32_list(
+  scope: &mut v8::PinScope,
+  value: v8::Local<v8::Value>,
+) -> Result<Vec<i32>, ()> {
+  if value.is_null_or_undefined() {
+    return Err(());
+  }
+  let Ok(object) = v8::Local::<v8::Object>::try_from(value) else {
+    return Err(());
+  };
+  let Ok(length) = sequence_length(scope, object) else {
+    return Err(());
+  };
+  let mut values = Vec::with_capacity(length);
+  for index in 0..length {
+    let Ok(item) = index_value(scope, object, index as u32) else {
+      return Err(());
+    };
+    let Ok(number) = i32::from_v8(scope, item) else {
+      return Err(());
+    };
+    values.push(number);
+  }
+  Ok(values)
 }
 
 pub(crate) fn get_shader_source(
@@ -1797,6 +2162,7 @@ struct Snap {
   debug_renderer: bool,
   draw_buffers: bool,
   vertex_array_cap: bool,
+  anisotropic: bool,
   vendor: String,
   renderer: String,
   read_buffer: u32,
@@ -1846,6 +2212,7 @@ fn snapshot(id: u64) -> Option<Snap> {
     debug_renderer: engine.caps.debug_renderer,
     draw_buffers: engine.caps.draw_buffers,
     vertex_array_cap: engine.caps.vertex_array,
+    anisotropic: engine.caps.anisotropic,
     vendor: engine.vendor.clone(),
     renderer: engine.renderer.clone(),
     draw_fbo: engine.draw.draw_fbo.is_some(),
@@ -1906,6 +2273,7 @@ fn parameter_limit(
     0x8B9A => number!(UNSIGNED_BYTE),
     0x8192 => number!(snap.mipmap_hint),
     0x8B8B if webgl2 || snap.derivatives => number!(snap.derivative_hint),
+    0x84FF if snap.anisotropic => number!(16),
     0x0D3A => js_i32s(scope, &[4096, 4096]),
     0x846E | 0x846D => js_f32s(scope, &[1.0, 1.0]),
     0x0B70 => js_f32s(scope, &snap.depth_range),
@@ -2252,56 +2620,6 @@ fn usage_ok(webgl2: bool, usage: u32) -> bool {
   matches!(usage, 0x88E0 | 0x88E4 | 0x88E8)
     || webgl2
       && matches!(usage, 0x88E1 | 0x88E2 | 0x88E5 | 0x88E6 | 0x88E9 | 0x88EA)
-}
-
-fn unsized_color(format: u32) -> bool {
-  matches!(format, 0x1906..=0x190A)
-}
-
-fn color_format(internal: u32, format: u32) -> bool {
-  if internal == format {
-    return unsized_color(format);
-  }
-  matches!(
-    (internal, format),
-    (0x8056..=0x8058, 0x1908) | (0x8051 | 0x8D62, 0x1907)
-  )
-}
-
-fn storage_format(internal: u32) -> bool {
-  matches!(
-    internal,
-    0x8058 | 0x8051 | 0x8056 | 0x8057 | 0x8D62 | 0x8229 | 0x822B
-  )
-}
-
-fn prepare_upload(
-  id: u64,
-  border: i32,
-  type_: u32,
-  internal: u32,
-  format: u32,
-) -> bool {
-  if border != 0 {
-    gl_error(id, INVALID_VALUE);
-    return false;
-  }
-  if type_ != UNSIGNED_BYTE {
-    gl_error(id, INVALID_OPERATION);
-    return false;
-  }
-  if !color_format(internal, format) {
-    gl_error(
-      id,
-      if unsized_color(format) {
-        INVALID_OPERATION
-      } else {
-        INVALID_ENUM
-      },
-    );
-    return false;
-  }
-  true
 }
 
 fn pixels_bytes(
