@@ -767,6 +767,8 @@ type ReadableStreamType = "bytes" | "owning";
 type RenderingContext =
   | OffscreenCanvasRenderingContext2D
   | ImageBitmapRenderingContext
+  | WebGLRenderingContext
+  | WebGL2RenderingContext
   | GPUCanvasContext;
 type RequestCache =
   | "default"
@@ -2626,9 +2628,9 @@ declare namespace Yuzuko {
 
     /**
      * Returns the drawing context, or `null` when this surface already has a
-     * different kind.
+     * different kind, or when that drawing feature is off.
      *
-     * `"webgl"` and `"webgl2"` return `null`. Any other unknown kind throws.
+     * Any other unknown kind throws.
      * After {@link WindowSurface.transferControlToOffscreen}, this throws.
      *
      * @throws {@link TypeError} When `contextType` is not a supported kind.
@@ -2649,9 +2651,13 @@ declare namespace Yuzuko {
       options?: ImageBitmapRenderingContextSettings,
     ): ImageBitmapRenderingContext | null;
     getContext(
-      contextType: "webgl" | "webgl2",
-      options?: any,
-    ): null;
+      contextType: "webgl",
+      options?: WebGLContextAttributes,
+    ): WebGLRenderingContext | null;
+    getContext(
+      contextType: "webgl2",
+      options?: WebGLContextAttributes,
+    ): WebGL2RenderingContext | null;
     getContext(contextType: string, options?: any): RenderingContext | null;
 
     /**
@@ -12197,7 +12203,8 @@ interface OffscreenCanvas extends EventTarget {
   oncontextrestored: ((this: OffscreenCanvas, ev: Event) => any) | null;
 
   /**
-   * `"webgl"` and `"webgl2"` return `null`.
+   * `"webgl"` and `"webgl2"` return `null` when the runtime is built without
+   * `webgl`. A different kind from the one already created returns `null`.
    *
    * @throws {@link TypeError} When `contextType` is not a supported kind.
    * @throws {@link DOMException} `InvalidStateError` when the canvas is detached.
@@ -12213,7 +12220,14 @@ interface OffscreenCanvas extends EventTarget {
     contextType: "bitmaprenderer",
     options?: ImageBitmapRenderingContextSettings,
   ): ImageBitmapRenderingContext | null;
-  getContext(contextType: "webgl" | "webgl2", options?: any): null;
+  getContext(
+    contextType: "webgl",
+    options?: WebGLContextAttributes,
+  ): WebGLRenderingContext | null;
+  getContext(
+    contextType: "webgl2",
+    options?: WebGLContextAttributes,
+  ): WebGL2RenderingContext | null;
   getContext(contextType: string, options?: any): RenderingContext | null;
 
   /**
@@ -14697,6 +14711,1328 @@ interface GPURenderPassEncoder {
 declare var GPURenderPassEncoder: {
   prototype: GPURenderPassEncoder;
   new(): GPURenderPassEncoder;
+};
+
+interface WebGLBuffer {}
+declare var WebGLBuffer: {
+  prototype: WebGLBuffer;
+  new(): WebGLBuffer;
+};
+
+interface WebGLTexture {}
+declare var WebGLTexture: {
+  prototype: WebGLTexture;
+  new(): WebGLTexture;
+};
+
+interface WebGLProgram {}
+declare var WebGLProgram: {
+  prototype: WebGLProgram;
+  new(): WebGLProgram;
+};
+
+interface WebGLShader {}
+declare var WebGLShader: {
+  prototype: WebGLShader;
+  new(): WebGLShader;
+};
+
+interface WebGLFramebuffer {}
+declare var WebGLFramebuffer: {
+  prototype: WebGLFramebuffer;
+  new(): WebGLFramebuffer;
+};
+
+interface WebGLRenderbuffer {}
+declare var WebGLRenderbuffer: {
+  prototype: WebGLRenderbuffer;
+  new(): WebGLRenderbuffer;
+};
+
+interface WebGLUniformLocation {}
+declare var WebGLUniformLocation: {
+  prototype: WebGLUniformLocation;
+  new(): WebGLUniformLocation;
+};
+
+interface WebGLVertexArrayObject {}
+declare var WebGLVertexArrayObject: {
+  prototype: WebGLVertexArrayObject;
+  new(): WebGLVertexArrayObject;
+};
+
+/**
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLActiveInfo)
+ */
+interface WebGLActiveInfo {
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLActiveInfo/name) */
+  readonly name: string;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLActiveInfo/size) */
+  readonly size: number;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLActiveInfo/type) */
+  readonly type: number;
+}
+declare var WebGLActiveInfo: {
+  prototype: WebGLActiveInfo;
+  new(): WebGLActiveInfo;
+};
+
+/**
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/getContextAttributes)
+ */
+interface WebGLContextAttributes {
+  alpha?: boolean;
+  depth?: boolean;
+  stencil?: boolean;
+  antialias?: boolean;
+  premultipliedAlpha?: boolean;
+  preserveDrawingBuffer?: boolean;
+  powerPreference?: "default" | "high-performance" | "low-power";
+  failIfMajorPerformanceCaveat?: boolean;
+  desynchronized?: boolean;
+  xrCompatible?: boolean;
+}
+
+/**
+ * WebGL 1 context from `getContext("webgl")`.
+ *
+ * The drawing buffer is read with `readPixels` and is not presented.
+ * `WebGL2RenderingContext` does not inherit this interface. WebGL 2-only
+ * methods are absent here.
+ *
+ * @throws {@link TypeError} Illegal constructor. Use `getContext("webgl")`.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext)
+ */
+interface WebGLRenderingContextBase {
+  readonly DEPTH_BUFFER_BIT: number;
+  readonly STENCIL_BUFFER_BIT: number;
+  readonly COLOR_BUFFER_BIT: number;
+  readonly POINTS: number;
+  readonly LINES: number;
+  readonly LINE_LOOP: number;
+  readonly LINE_STRIP: number;
+  readonly TRIANGLES: number;
+  readonly TRIANGLE_STRIP: number;
+  readonly TRIANGLE_FAN: number;
+  readonly ZERO: number;
+  readonly ONE: number;
+  readonly SRC_COLOR: number;
+  readonly ONE_MINUS_SRC_COLOR: number;
+  readonly SRC_ALPHA: number;
+  readonly ONE_MINUS_SRC_ALPHA: number;
+  readonly DST_ALPHA: number;
+  readonly ONE_MINUS_DST_ALPHA: number;
+  readonly DST_COLOR: number;
+  readonly ONE_MINUS_DST_COLOR: number;
+  readonly SRC_ALPHA_SATURATE: number;
+  readonly FUNC_ADD: number;
+  readonly BLEND_EQUATION: number;
+  readonly BLEND_EQUATION_RGB: number;
+  readonly BLEND_EQUATION_ALPHA: number;
+  readonly FUNC_SUBTRACT: number;
+  readonly FUNC_REVERSE_SUBTRACT: number;
+  readonly BLEND_DST_RGB: number;
+  readonly BLEND_SRC_RGB: number;
+  readonly BLEND_DST_ALPHA: number;
+  readonly BLEND_SRC_ALPHA: number;
+  readonly CONSTANT_COLOR: number;
+  readonly ONE_MINUS_CONSTANT_COLOR: number;
+  readonly CONSTANT_ALPHA: number;
+  readonly ONE_MINUS_CONSTANT_ALPHA: number;
+  readonly BLEND_COLOR: number;
+  readonly ARRAY_BUFFER: number;
+  readonly ELEMENT_ARRAY_BUFFER: number;
+  readonly ARRAY_BUFFER_BINDING: number;
+  readonly ELEMENT_ARRAY_BUFFER_BINDING: number;
+  readonly STREAM_DRAW: number;
+  readonly STATIC_DRAW: number;
+  readonly DYNAMIC_DRAW: number;
+  readonly BUFFER_SIZE: number;
+  readonly BUFFER_USAGE: number;
+  readonly CURRENT_VERTEX_ATTRIB: number;
+  readonly FRONT: number;
+  readonly BACK: number;
+  readonly FRONT_AND_BACK: number;
+  readonly CULL_FACE: number;
+  readonly BLEND: number;
+  readonly DITHER: number;
+  readonly STENCIL_TEST: number;
+  readonly DEPTH_TEST: number;
+  readonly SCISSOR_TEST: number;
+  readonly POLYGON_OFFSET_FILL: number;
+  readonly SAMPLE_ALPHA_TO_COVERAGE: number;
+  readonly SAMPLE_COVERAGE: number;
+  readonly NO_ERROR: number;
+  readonly INVALID_ENUM: number;
+  readonly INVALID_VALUE: number;
+  readonly INVALID_OPERATION: number;
+  readonly OUT_OF_MEMORY: number;
+  readonly CW: number;
+  readonly CCW: number;
+  readonly LINE_WIDTH: number;
+  readonly ALIASED_POINT_SIZE_RANGE: number;
+  readonly ALIASED_LINE_WIDTH_RANGE: number;
+  readonly CULL_FACE_MODE: number;
+  readonly FRONT_FACE: number;
+  readonly DEPTH_RANGE: number;
+  readonly DEPTH_WRITEMASK: number;
+  readonly DEPTH_CLEAR_VALUE: number;
+  readonly DEPTH_FUNC: number;
+  readonly STENCIL_CLEAR_VALUE: number;
+  readonly STENCIL_FUNC: number;
+  readonly STENCIL_FAIL: number;
+  readonly STENCIL_PASS_DEPTH_FAIL: number;
+  readonly STENCIL_PASS_DEPTH_PASS: number;
+  readonly STENCIL_REF: number;
+  readonly STENCIL_VALUE_MASK: number;
+  readonly STENCIL_WRITEMASK: number;
+  readonly STENCIL_BACK_FUNC: number;
+  readonly STENCIL_BACK_FAIL: number;
+  readonly STENCIL_BACK_PASS_DEPTH_FAIL: number;
+  readonly STENCIL_BACK_PASS_DEPTH_PASS: number;
+  readonly STENCIL_BACK_REF: number;
+  readonly STENCIL_BACK_VALUE_MASK: number;
+  readonly STENCIL_BACK_WRITEMASK: number;
+  readonly VIEWPORT: number;
+  readonly SCISSOR_BOX: number;
+  readonly COLOR_CLEAR_VALUE: number;
+  readonly COLOR_WRITEMASK: number;
+  readonly UNPACK_ALIGNMENT: number;
+  readonly PACK_ALIGNMENT: number;
+  readonly MAX_TEXTURE_SIZE: number;
+  readonly MAX_VIEWPORT_DIMS: number;
+  readonly SUBPIXEL_BITS: number;
+  readonly RED_BITS: number;
+  readonly GREEN_BITS: number;
+  readonly BLUE_BITS: number;
+  readonly ALPHA_BITS: number;
+  readonly DEPTH_BITS: number;
+  readonly STENCIL_BITS: number;
+  readonly POLYGON_OFFSET_UNITS: number;
+  readonly POLYGON_OFFSET_FACTOR: number;
+  readonly TEXTURE_BINDING_2D: number;
+  readonly SAMPLE_BUFFERS: number;
+  readonly SAMPLES: number;
+  readonly SAMPLE_COVERAGE_VALUE: number;
+  readonly SAMPLE_COVERAGE_INVERT: number;
+  readonly COMPRESSED_TEXTURE_FORMATS: number;
+  readonly DONT_CARE: number;
+  readonly FASTEST: number;
+  readonly NICEST: number;
+  readonly GENERATE_MIPMAP_HINT: number;
+  readonly BYTE: number;
+  readonly UNSIGNED_BYTE: number;
+  readonly SHORT: number;
+  readonly UNSIGNED_SHORT: number;
+  readonly INT: number;
+  readonly UNSIGNED_INT: number;
+  readonly FLOAT: number;
+  readonly DEPTH_COMPONENT: number;
+  readonly ALPHA: number;
+  readonly RGB: number;
+  readonly RGBA: number;
+  readonly LUMINANCE: number;
+  readonly LUMINANCE_ALPHA: number;
+  readonly UNSIGNED_SHORT_4_4_4_4: number;
+  readonly UNSIGNED_SHORT_5_5_5_1: number;
+  readonly UNSIGNED_SHORT_5_6_5: number;
+  readonly FRAGMENT_SHADER: number;
+  readonly VERTEX_SHADER: number;
+  readonly MAX_VERTEX_ATTRIBS: number;
+  readonly MAX_VERTEX_UNIFORM_VECTORS: number;
+  readonly MAX_VARYING_VECTORS: number;
+  readonly MAX_COMBINED_TEXTURE_IMAGE_UNITS: number;
+  readonly MAX_VERTEX_TEXTURE_IMAGE_UNITS: number;
+  readonly MAX_TEXTURE_IMAGE_UNITS: number;
+  readonly MAX_FRAGMENT_UNIFORM_VECTORS: number;
+  readonly SHADER_TYPE: number;
+  readonly DELETE_STATUS: number;
+  readonly LINK_STATUS: number;
+  readonly VALIDATE_STATUS: number;
+  readonly ATTACHED_SHADERS: number;
+  readonly ACTIVE_UNIFORMS: number;
+  readonly ACTIVE_ATTRIBUTES: number;
+  readonly SHADING_LANGUAGE_VERSION: number;
+  readonly CURRENT_PROGRAM: number;
+  readonly NEVER: number;
+  readonly LESS: number;
+  readonly EQUAL: number;
+  readonly LEQUAL: number;
+  readonly GREATER: number;
+  readonly NOTEQUAL: number;
+  readonly GEQUAL: number;
+  readonly ALWAYS: number;
+  readonly KEEP: number;
+  readonly REPLACE: number;
+  readonly INCR: number;
+  readonly DECR: number;
+  readonly INVERT: number;
+  readonly INCR_WRAP: number;
+  readonly DECR_WRAP: number;
+  readonly VENDOR: number;
+  readonly RENDERER: number;
+  readonly VERSION: number;
+  readonly NEAREST: number;
+  readonly LINEAR: number;
+  readonly NEAREST_MIPMAP_NEAREST: number;
+  readonly LINEAR_MIPMAP_NEAREST: number;
+  readonly NEAREST_MIPMAP_LINEAR: number;
+  readonly LINEAR_MIPMAP_LINEAR: number;
+  readonly TEXTURE_MAG_FILTER: number;
+  readonly TEXTURE_MIN_FILTER: number;
+  readonly TEXTURE_WRAP_S: number;
+  readonly TEXTURE_WRAP_T: number;
+  readonly TEXTURE_2D: number;
+  readonly TEXTURE: number;
+  readonly TEXTURE_CUBE_MAP: number;
+  readonly TEXTURE_BINDING_CUBE_MAP: number;
+  readonly TEXTURE_CUBE_MAP_POSITIVE_X: number;
+  readonly TEXTURE_CUBE_MAP_NEGATIVE_X: number;
+  readonly TEXTURE_CUBE_MAP_POSITIVE_Y: number;
+  readonly TEXTURE_CUBE_MAP_NEGATIVE_Y: number;
+  readonly TEXTURE_CUBE_MAP_POSITIVE_Z: number;
+  readonly TEXTURE_CUBE_MAP_NEGATIVE_Z: number;
+  readonly MAX_CUBE_MAP_TEXTURE_SIZE: number;
+  readonly TEXTURE0: number;
+  readonly TEXTURE1: number;
+  readonly TEXTURE2: number;
+  readonly TEXTURE3: number;
+  readonly TEXTURE4: number;
+  readonly TEXTURE5: number;
+  readonly TEXTURE6: number;
+  readonly TEXTURE7: number;
+  readonly ACTIVE_TEXTURE: number;
+  readonly REPEAT: number;
+  readonly CLAMP_TO_EDGE: number;
+  readonly MIRRORED_REPEAT: number;
+  readonly FLOAT_VEC2: number;
+  readonly FLOAT_VEC3: number;
+  readonly FLOAT_VEC4: number;
+  readonly INT_VEC2: number;
+  readonly INT_VEC3: number;
+  readonly INT_VEC4: number;
+  readonly BOOL: number;
+  readonly BOOL_VEC2: number;
+  readonly BOOL_VEC3: number;
+  readonly BOOL_VEC4: number;
+  readonly FLOAT_MAT2: number;
+  readonly FLOAT_MAT3: number;
+  readonly FLOAT_MAT4: number;
+  readonly SAMPLER_2D: number;
+  readonly SAMPLER_CUBE: number;
+  readonly VERTEX_ATTRIB_ARRAY_ENABLED: number;
+  readonly VERTEX_ATTRIB_ARRAY_SIZE: number;
+  readonly VERTEX_ATTRIB_ARRAY_STRIDE: number;
+  readonly VERTEX_ATTRIB_ARRAY_TYPE: number;
+  readonly VERTEX_ATTRIB_ARRAY_NORMALIZED: number;
+  readonly VERTEX_ATTRIB_ARRAY_POINTER: number;
+  readonly VERTEX_ATTRIB_ARRAY_BUFFER_BINDING: number;
+  readonly IMPLEMENTATION_COLOR_READ_TYPE: number;
+  readonly IMPLEMENTATION_COLOR_READ_FORMAT: number;
+  readonly COMPILE_STATUS: number;
+  readonly LOW_FLOAT: number;
+  readonly MEDIUM_FLOAT: number;
+  readonly HIGH_FLOAT: number;
+  readonly LOW_INT: number;
+  readonly MEDIUM_INT: number;
+  readonly HIGH_INT: number;
+  readonly FRAMEBUFFER: number;
+  readonly RENDERBUFFER: number;
+  readonly RGBA4: number;
+  readonly RGB5_A1: number;
+  readonly RGB565: number;
+  readonly DEPTH_COMPONENT16: number;
+  readonly STENCIL_INDEX8: number;
+  readonly DEPTH_STENCIL: number;
+  readonly RENDERBUFFER_WIDTH: number;
+  readonly RENDERBUFFER_HEIGHT: number;
+  readonly RENDERBUFFER_INTERNAL_FORMAT: number;
+  readonly RENDERBUFFER_RED_SIZE: number;
+  readonly RENDERBUFFER_GREEN_SIZE: number;
+  readonly RENDERBUFFER_BLUE_SIZE: number;
+  readonly RENDERBUFFER_ALPHA_SIZE: number;
+  readonly RENDERBUFFER_DEPTH_SIZE: number;
+  readonly RENDERBUFFER_STENCIL_SIZE: number;
+  readonly FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE: number;
+  readonly FRAMEBUFFER_ATTACHMENT_OBJECT_NAME: number;
+  readonly FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL: number;
+  readonly FRAMEBUFFER_ATTACHMENT_TEXTURE_CUBE_MAP_FACE: number;
+  readonly COLOR_ATTACHMENT0: number;
+  readonly DEPTH_ATTACHMENT: number;
+  readonly STENCIL_ATTACHMENT: number;
+  readonly DEPTH_STENCIL_ATTACHMENT: number;
+  readonly NONE: number;
+  readonly FRAMEBUFFER_COMPLETE: number;
+  readonly FRAMEBUFFER_INCOMPLETE_ATTACHMENT: number;
+  readonly FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT: number;
+  readonly FRAMEBUFFER_INCOMPLETE_DIMENSIONS: number;
+  readonly FRAMEBUFFER_UNSUPPORTED: number;
+  readonly FRAMEBUFFER_BINDING: number;
+  readonly RENDERBUFFER_BINDING: number;
+  readonly MAX_RENDERBUFFER_SIZE: number;
+  readonly INVALID_FRAMEBUFFER_OPERATION: number;
+  readonly UNPACK_FLIP_Y_WEBGL: number;
+  readonly UNPACK_PREMULTIPLY_ALPHA_WEBGL: number;
+  readonly CONTEXT_LOST_WEBGL: number;
+  readonly UNPACK_COLORSPACE_CONVERSION_WEBGL: number;
+  readonly BROWSER_DEFAULT_WEBGL: number;
+
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/number) */
+  readonly drawingBufferWidth: number;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/number) */
+  readonly drawingBufferHeight: number;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/Yuzuko.WindowSurface) */
+  readonly canvas: OffscreenCanvas | Yuzuko.WindowSurface;
+  /**
+   * `antialias`, `desynchronized`, and `xrCompatible` are false. `powerPreference` is `"default"`.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/getContextAttributes)
+   */
+  getContextAttributes(): WebGLContextAttributes | null;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/getError)
+   */
+  getError(): number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/isContextLost)
+   */
+  isContextLost(): boolean;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/isEnabled)
+   */
+  isEnabled(cap: number): boolean;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/enable)
+   */
+  enable(cap: number): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/disable)
+   */
+  disable(cap: number): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/viewport)
+   */
+  viewport(x: number, y: number, width: number, height: number): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/scissor)
+   */
+  scissor(x: number, y: number, width: number, height: number): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/clearColor)
+   */
+  clearColor(red: number, green: number, blue: number, alpha: number): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/clearDepth)
+   */
+  clearDepth(depth: number): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/clearStencil)
+   */
+  clearStencil(s: number): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/clear)
+   */
+  clear(mask: number): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/colorMask)
+   */
+  colorMask(red: boolean, green: boolean, blue: boolean, alpha: boolean): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/finish)
+   */
+  finish(): void;
+  /**
+   * Polls the device, the same as `finish`.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/flush)
+   */
+  flush(): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/createBuffer)
+   */
+  createBuffer(): WebGLBuffer | null;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/bindBuffer)
+   */
+  bindBuffer(target: number, buffer: WebGLBuffer | null): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/deleteBuffer)
+   */
+  deleteBuffer(buffer: WebGLBuffer | null): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/isBuffer)
+   */
+  isBuffer(buffer: WebGLBuffer | null): boolean;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/bufferData)
+   */
+  bufferData(target: number, size: number, usage: number): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/bufferData)
+   */
+  bufferData(
+    target: number,
+    data: ArrayBufferView | ArrayBuffer | null,
+    usage: number,
+  ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/bufferSubData)
+   */
+  bufferSubData(
+    target: number,
+    offset: number,
+    data: ArrayBufferView | ArrayBuffer,
+  ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/createShader)
+   */
+  createShader(type: number): WebGLShader | null;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/shaderSource)
+   */
+  shaderSource(shader: WebGLShader, source: string): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/compileShader)
+   */
+  compileShader(shader: WebGLShader): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/getShaderParameter)
+   */
+  getShaderParameter(shader: WebGLShader, pname: number): any;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/getShaderInfoLog)
+   */
+  getShaderInfoLog(shader: WebGLShader): string;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/deleteShader)
+   */
+  deleteShader(shader: WebGLShader | null): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/isShader)
+   */
+  isShader(shader: WebGLShader | null): boolean;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/createProgram)
+   */
+  createProgram(): WebGLProgram | null;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/attachShader)
+   */
+  attachShader(program: WebGLProgram, shader: WebGLShader): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/detachShader)
+   */
+  detachShader(program: WebGLProgram, shader: WebGLShader): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/bindAttribLocation)
+   */
+  bindAttribLocation(program: WebGLProgram, index: number, name: string): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/linkProgram)
+   */
+  linkProgram(program: WebGLProgram): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/useProgram)
+   */
+  useProgram(program: WebGLProgram | null): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/deleteProgram)
+   */
+  deleteProgram(program: WebGLProgram | null): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/isProgram)
+   */
+  isProgram(program: WebGLProgram | null): boolean;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/getProgramParameter)
+   */
+  getProgramParameter(program: WebGLProgram, pname: number): any;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/getProgramInfoLog)
+   */
+  getProgramInfoLog(program: WebGLProgram): string;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/getAttribLocation)
+   */
+  getAttribLocation(program: WebGLProgram, name: string): number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/getUniformLocation)
+   */
+  getUniformLocation(
+    program: WebGLProgram,
+    name: string,
+  ): WebGLUniformLocation | null;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/getActiveAttrib)
+   */
+  getActiveAttrib(program: WebGLProgram, index: number): WebGLActiveInfo | null;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/getActiveUniform)
+   */
+  getActiveUniform(
+    program: WebGLProgram,
+    index: number,
+  ): WebGLActiveInfo | null;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/getAttachedShaders)
+   */
+  getAttachedShaders(program: WebGLProgram): WebGLShader[] | null;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform1f)
+   */
+  uniform1f(location: WebGLUniformLocation | null, x: number): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform2f)
+   */
+  uniform2f(location: WebGLUniformLocation | null, x: number, y: number): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform3f)
+   */
+  uniform3f(
+    location: WebGLUniformLocation | null,
+    x: number,
+    y: number,
+    z: number,
+  ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform4f)
+   */
+  uniform4f(
+    location: WebGLUniformLocation | null,
+    x: number,
+    y: number,
+    z: number,
+    w: number,
+  ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform1i)
+   */
+  uniform1i(location: WebGLUniformLocation | null, x: number): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform2i)
+   */
+  uniform2i(location: WebGLUniformLocation | null, x: number, y: number): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform3i)
+   */
+  uniform3i(
+    location: WebGLUniformLocation | null,
+    x: number,
+    y: number,
+    z: number,
+  ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform4i)
+   */
+  uniform4i(
+    location: WebGLUniformLocation | null,
+    x: number,
+    y: number,
+    z: number,
+    w: number,
+  ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform1fv)
+   */
+  uniform1fv(
+    location: WebGLUniformLocation | null,
+    data: ArrayLike<number>,
+  ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform2fv)
+   */
+  uniform2fv(
+    location: WebGLUniformLocation | null,
+    data: ArrayLike<number>,
+  ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform3fv)
+   */
+  uniform3fv(
+    location: WebGLUniformLocation | null,
+    data: ArrayLike<number>,
+  ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform4fv)
+   */
+  uniform4fv(
+    location: WebGLUniformLocation | null,
+    data: ArrayLike<number>,
+  ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniformMatrix2fv)
+   */
+  uniformMatrix2fv(
+    location: WebGLUniformLocation | null,
+    transpose: boolean,
+    data: ArrayLike<number>,
+  ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniformMatrix3fv)
+   */
+  uniformMatrix3fv(
+    location: WebGLUniformLocation | null,
+    transpose: boolean,
+    data: ArrayLike<number>,
+  ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniformMatrix4fv)
+   */
+  uniformMatrix4fv(
+    location: WebGLUniformLocation | null,
+    transpose: boolean,
+    data: ArrayLike<number>,
+  ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/vertexAttribPointer)
+   */
+  vertexAttribPointer(
+    index: number,
+    size: number,
+    type: number,
+    normalized: boolean,
+    stride: number,
+    offset: number,
+  ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/getVertexAttrib)
+   */
+  getVertexAttrib(index: number, pname: number): any;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/getVertexAttribOffset)
+   */
+  getVertexAttribOffset(index: number, pname: number): number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/vertexAttrib4f)
+   */
+  vertexAttrib4f(
+    index: number,
+    x: number,
+    y: number,
+    z: number,
+    w: number,
+  ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/enableVertexAttribArray)
+   */
+  enableVertexAttribArray(index: number): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/disableVertexAttribArray)
+   */
+  disableVertexAttribArray(index: number): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/drawArrays)
+   */
+  drawArrays(mode: number, first: number, count: number): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/drawElements)
+   */
+  drawElements(mode: number, count: number, type: number, offset: number): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/createTexture)
+   */
+  createTexture(): WebGLTexture | null;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/bindTexture)
+   */
+  bindTexture(target: number, texture: WebGLTexture | null): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/deleteTexture)
+   */
+  deleteTexture(texture: WebGLTexture | null): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/isTexture)
+   */
+  isTexture(texture: WebGLTexture | null): boolean;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/activeTexture)
+   */
+  activeTexture(texture: number): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/texParameteri)
+   */
+  texParameteri(target: number, pname: number, param: number): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/pixelStorei)
+   */
+  pixelStorei(pname: number, param: number): void;
+  /**
+   * An image, canvas, or video source throws `NotSupportedError`.
+   *
+   * @throws {@link DOMException} `NotSupportedError`.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/texImage2D)
+   */
+  texImage2D(
+    target: number,
+    level: number,
+    internalformat: number,
+    width: number,
+    height: number,
+    border: number,
+    format: number,
+    type: number,
+    pixels: ArrayBufferView | null,
+  ): void;
+  /**
+   * An image, canvas, or video source throws `NotSupportedError`.
+   *
+   * @throws {@link DOMException} `NotSupportedError`.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/texSubImage2D)
+   */
+  texSubImage2D(
+    target: number,
+    level: number,
+    xoffset: number,
+    yoffset: number,
+    width: number,
+    height: number,
+    format: number,
+    type: number,
+    pixels: ArrayBufferView,
+  ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/generateMipmap)
+   */
+  generateMipmap(target: number): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/blendFunc)
+   */
+  blendFunc(sfactor: number, dfactor: number): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/blendFuncSeparate)
+   */
+  blendFuncSeparate(
+    srcRGB: number,
+    dstRGB: number,
+    srcAlpha: number,
+    dstAlpha: number,
+  ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/blendEquation)
+   */
+  blendEquation(mode: number): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/blendEquationSeparate)
+   */
+  blendEquationSeparate(modeRGB: number, modeAlpha: number): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/blendColor)
+   */
+  blendColor(red: number, green: number, blue: number, alpha: number): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/depthFunc)
+   */
+  depthFunc(func: number): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/depthMask)
+   */
+  depthMask(flag: boolean): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/cullFace)
+   */
+  cullFace(mode: number): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/frontFace)
+   */
+  frontFace(mode: number): void;
+  /**
+   * The value is stored. The raster width stays 1.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/lineWidth)
+   */
+  lineWidth(width: number): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/createFramebuffer)
+   */
+  createFramebuffer(): WebGLFramebuffer | null;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/bindFramebuffer)
+   */
+  bindFramebuffer(target: number, framebuffer: WebGLFramebuffer | null): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/deleteFramebuffer)
+   */
+  deleteFramebuffer(framebuffer: WebGLFramebuffer | null): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/isFramebuffer)
+   */
+  isFramebuffer(framebuffer: WebGLFramebuffer | null): boolean;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/framebufferTexture2D)
+   */
+  framebufferTexture2D(
+    target: number,
+    attachment: number,
+    textarget: number,
+    texture: WebGLTexture | null,
+    level: number,
+  ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/framebufferRenderbuffer)
+   */
+  framebufferRenderbuffer(
+    target: number,
+    attachment: number,
+    renderbuffertarget: number,
+    renderbuffer: WebGLRenderbuffer | null,
+  ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/checkFramebufferStatus)
+   */
+  checkFramebufferStatus(target: number): number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/createRenderbuffer)
+   */
+  createRenderbuffer(): WebGLRenderbuffer | null;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/bindRenderbuffer)
+   */
+  bindRenderbuffer(
+    target: number,
+    renderbuffer: WebGLRenderbuffer | null,
+  ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/deleteRenderbuffer)
+   */
+  deleteRenderbuffer(renderbuffer: WebGLRenderbuffer | null): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/isRenderbuffer)
+   */
+  isRenderbuffer(renderbuffer: WebGLRenderbuffer | null): boolean;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/renderbufferStorage)
+   */
+  renderbufferStorage(
+    target: number,
+    internalformat: number,
+    width: number,
+    height: number,
+  ): void;
+  /**
+   * Row 0 is the bottom of the WebGL framebuffer.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/readPixels)
+   */
+  readPixels(
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+    format: number,
+    type: number,
+    pixels: Uint8Array | Uint8ClampedArray,
+  ): void;
+  /**
+   * An empty array, or `null` when the context is lost.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/getSupportedExtensions)
+   */
+  getSupportedExtensions(): string[] | null;
+  /**
+   * Always `null`.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/getExtension)
+   */
+  getExtension(name: string): null;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/getParameter)
+   */
+  getParameter(pname: number): any;
+}
+
+interface WebGLRenderingContext extends WebGLRenderingContextBase {}
+declare var WebGLRenderingContext: {
+  prototype: WebGLRenderingContext;
+  new(): WebGLRenderingContext;
+};
+
+/**
+ * WebGL 2 context from `getContext("webgl2")`.
+ *
+ * This interface does not inherit `WebGLRenderingContext`.
+ *
+ * @throws {@link TypeError} Illegal constructor. Use `getContext("webgl2")`.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext)
+ */
+interface WebGL2RenderingContext extends WebGLRenderingContextBase {
+  readonly READ_BUFFER: number;
+  readonly UNPACK_ROW_LENGTH: number;
+  readonly UNPACK_SKIP_ROWS: number;
+  readonly UNPACK_SKIP_PIXELS: number;
+  readonly PACK_ROW_LENGTH: number;
+  readonly PACK_SKIP_ROWS: number;
+  readonly PACK_SKIP_PIXELS: number;
+  readonly COLOR: number;
+  readonly DEPTH: number;
+  readonly STENCIL: number;
+  readonly RED: number;
+  readonly RGB8: number;
+  readonly RGBA8: number;
+  readonly RGB10_A2: number;
+  readonly TEXTURE_BINDING_3D: number;
+  readonly UNPACK_SKIP_IMAGES: number;
+  readonly UNPACK_IMAGE_HEIGHT: number;
+  readonly TEXTURE_3D: number;
+  readonly TEXTURE_WRAP_R: number;
+  readonly MAX_3D_TEXTURE_SIZE: number;
+  readonly UNSIGNED_INT_2_10_10_10_REV: number;
+  readonly MAX_ELEMENTS_VERTICES: number;
+  readonly MAX_ELEMENTS_INDICES: number;
+  readonly TEXTURE_MIN_LOD: number;
+  readonly TEXTURE_MAX_LOD: number;
+  readonly TEXTURE_BASE_LEVEL: number;
+  readonly TEXTURE_MAX_LEVEL: number;
+  readonly MIN: number;
+  readonly MAX: number;
+  readonly DEPTH_COMPONENT24: number;
+  readonly MAX_TEXTURE_LOD_BIAS: number;
+  readonly TEXTURE_COMPARE_MODE: number;
+  readonly TEXTURE_COMPARE_FUNC: number;
+  readonly CURRENT_QUERY: number;
+  readonly QUERY_RESULT: number;
+  readonly QUERY_RESULT_AVAILABLE: number;
+  readonly STREAM_READ: number;
+  readonly STREAM_COPY: number;
+  readonly STATIC_READ: number;
+  readonly STATIC_COPY: number;
+  readonly DYNAMIC_READ: number;
+  readonly DYNAMIC_COPY: number;
+  readonly MAX_DRAW_BUFFERS: number;
+  readonly DRAW_BUFFER0: number;
+  readonly DRAW_BUFFER1: number;
+  readonly DRAW_BUFFER2: number;
+  readonly DRAW_BUFFER3: number;
+  readonly MAX_FRAGMENT_UNIFORM_COMPONENTS: number;
+  readonly MAX_VERTEX_UNIFORM_COMPONENTS: number;
+  readonly SAMPLER_3D: number;
+  readonly SAMPLER_2D_SHADOW: number;
+  readonly PIXEL_PACK_BUFFER: number;
+  readonly PIXEL_UNPACK_BUFFER: number;
+  readonly PIXEL_PACK_BUFFER_BINDING: number;
+  readonly PIXEL_UNPACK_BUFFER_BINDING: number;
+  readonly COMPARE_REF_TO_TEXTURE: number;
+  readonly SRGB: number;
+  readonly SRGB8: number;
+  readonly SRGB8_ALPHA8: number;
+  readonly RGBA32F: number;
+  readonly RGB32F: number;
+  readonly RGBA16F: number;
+  readonly RGB16F: number;
+  readonly VERTEX_ATTRIB_ARRAY_INTEGER: number;
+  readonly MAX_ARRAY_TEXTURE_LAYERS: number;
+  readonly MIN_PROGRAM_TEXEL_OFFSET: number;
+  readonly MAX_PROGRAM_TEXEL_OFFSET: number;
+  readonly MAX_VARYING_COMPONENTS: number;
+  readonly TEXTURE_2D_ARRAY: number;
+  readonly TEXTURE_BINDING_2D_ARRAY: number;
+  readonly R11F_G11F_B10F: number;
+  readonly UNSIGNED_INT_10F_11F_11F_REV: number;
+  readonly RGB9_E5: number;
+  readonly UNSIGNED_INT_5_9_9_9_REV: number;
+  readonly TRANSFORM_FEEDBACK_BUFFER_MODE: number;
+  readonly MAX_TRANSFORM_FEEDBACK_SEPARATE_COMPONENTS: number;
+  readonly TRANSFORM_FEEDBACK_VARYINGS: number;
+  readonly TRANSFORM_FEEDBACK_BUFFER_START: number;
+  readonly TRANSFORM_FEEDBACK_BUFFER_SIZE: number;
+  readonly TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN: number;
+  readonly RASTERIZER_DISCARD: number;
+  readonly MAX_TRANSFORM_FEEDBACK_INTERLEAVED_COMPONENTS: number;
+  readonly MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS: number;
+  readonly INTERLEAVED_ATTRIBS: number;
+  readonly SEPARATE_ATTRIBS: number;
+  readonly TRANSFORM_FEEDBACK_BUFFER: number;
+  readonly TRANSFORM_FEEDBACK_BUFFER_BINDING: number;
+  readonly RGBA32UI: number;
+  readonly RGB32UI: number;
+  readonly RGBA16UI: number;
+  readonly RGB16UI: number;
+  readonly RGBA8UI: number;
+  readonly RGB8UI: number;
+  readonly RGBA32I: number;
+  readonly RGB32I: number;
+  readonly RGBA16I: number;
+  readonly RGB16I: number;
+  readonly RGBA8I: number;
+  readonly RGB8I: number;
+  readonly RED_INTEGER: number;
+  readonly RGB_INTEGER: number;
+  readonly RGBA_INTEGER: number;
+  readonly SAMPLER_2D_ARRAY: number;
+  readonly SAMPLER_2D_ARRAY_SHADOW: number;
+  readonly SAMPLER_CUBE_SHADOW: number;
+  readonly UNSIGNED_INT_VEC2: number;
+  readonly UNSIGNED_INT_VEC3: number;
+  readonly UNSIGNED_INT_VEC4: number;
+  readonly INT_SAMPLER_2D: number;
+  readonly INT_SAMPLER_3D: number;
+  readonly INT_SAMPLER_CUBE: number;
+  readonly INT_SAMPLER_2D_ARRAY: number;
+  readonly UNSIGNED_INT_SAMPLER_2D: number;
+  readonly UNSIGNED_INT_SAMPLER_3D: number;
+  readonly UNSIGNED_INT_SAMPLER_CUBE: number;
+  readonly UNSIGNED_INT_SAMPLER_2D_ARRAY: number;
+  readonly DEPTH_COMPONENT32F: number;
+  readonly DEPTH32F_STENCIL8: number;
+  readonly FLOAT_32_UNSIGNED_INT_24_8_REV: number;
+  readonly FRAMEBUFFER_ATTACHMENT_COLOR_ENCODING: number;
+  readonly FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE: number;
+  readonly FRAMEBUFFER_ATTACHMENT_RED_SIZE: number;
+  readonly FRAMEBUFFER_ATTACHMENT_GREEN_SIZE: number;
+  readonly FRAMEBUFFER_ATTACHMENT_BLUE_SIZE: number;
+  readonly FRAMEBUFFER_ATTACHMENT_ALPHA_SIZE: number;
+  readonly FRAMEBUFFER_ATTACHMENT_DEPTH_SIZE: number;
+  readonly FRAMEBUFFER_ATTACHMENT_STENCIL_SIZE: number;
+  readonly FRAMEBUFFER_DEFAULT: number;
+  readonly UNSIGNED_INT_24_8: number;
+  readonly DEPTH24_STENCIL8: number;
+  readonly UNSIGNED_NORMALIZED: number;
+  readonly DRAW_FRAMEBUFFER_BINDING: number;
+  readonly READ_FRAMEBUFFER: number;
+  readonly DRAW_FRAMEBUFFER: number;
+  readonly READ_FRAMEBUFFER_BINDING: number;
+  readonly RENDERBUFFER_SAMPLES: number;
+  readonly FRAMEBUFFER_ATTACHMENT_TEXTURE_LAYER: number;
+  readonly MAX_COLOR_ATTACHMENTS: number;
+  readonly COLOR_ATTACHMENT1: number;
+  readonly COLOR_ATTACHMENT2: number;
+  readonly COLOR_ATTACHMENT3: number;
+  readonly FRAMEBUFFER_INCOMPLETE_MULTISAMPLE: number;
+  readonly MAX_SAMPLES: number;
+  readonly HALF_FLOAT: number;
+  readonly RG: number;
+  readonly RG_INTEGER: number;
+  readonly R8: number;
+  readonly RG8: number;
+  readonly R16F: number;
+  readonly R32F: number;
+  readonly RG16F: number;
+  readonly RG32F: number;
+  readonly R8I: number;
+  readonly R8UI: number;
+  readonly R16I: number;
+  readonly R16UI: number;
+  readonly R32I: number;
+  readonly R32UI: number;
+  readonly RG8I: number;
+  readonly RG8UI: number;
+  readonly RG16I: number;
+  readonly RG16UI: number;
+  readonly RG32I: number;
+  readonly RG32UI: number;
+  readonly VERTEX_ARRAY_BINDING: number;
+  readonly R8_SNORM: number;
+  readonly RG8_SNORM: number;
+  readonly RGB8_SNORM: number;
+  readonly RGBA8_SNORM: number;
+  readonly SIGNED_NORMALIZED: number;
+  readonly COPY_READ_BUFFER: number;
+  readonly COPY_WRITE_BUFFER: number;
+  readonly COPY_READ_BUFFER_BINDING: number;
+  readonly COPY_WRITE_BUFFER_BINDING: number;
+  readonly UNIFORM_BUFFER: number;
+  readonly UNIFORM_BUFFER_BINDING: number;
+  readonly UNIFORM_BUFFER_START: number;
+  readonly UNIFORM_BUFFER_SIZE: number;
+  readonly MAX_VERTEX_UNIFORM_BLOCKS: number;
+  readonly MAX_FRAGMENT_UNIFORM_BLOCKS: number;
+  readonly MAX_COMBINED_UNIFORM_BLOCKS: number;
+  readonly MAX_UNIFORM_BUFFER_BINDINGS: number;
+  readonly MAX_UNIFORM_BLOCK_SIZE: number;
+  readonly MAX_COMBINED_VERTEX_UNIFORM_COMPONENTS: number;
+  readonly MAX_COMBINED_FRAGMENT_UNIFORM_COMPONENTS: number;
+  readonly UNIFORM_BUFFER_OFFSET_ALIGNMENT: number;
+  readonly ACTIVE_UNIFORM_BLOCKS: number;
+  readonly UNIFORM_TYPE: number;
+  readonly UNIFORM_SIZE: number;
+  readonly UNIFORM_BLOCK_INDEX: number;
+  readonly UNIFORM_OFFSET: number;
+  readonly UNIFORM_ARRAY_STRIDE: number;
+  readonly UNIFORM_MATRIX_STRIDE: number;
+  readonly UNIFORM_IS_ROW_MAJOR: number;
+  readonly UNIFORM_BLOCK_BINDING: number;
+  readonly UNIFORM_BLOCK_DATA_SIZE: number;
+  readonly UNIFORM_BLOCK_ACTIVE_UNIFORMS: number;
+  readonly UNIFORM_BLOCK_ACTIVE_UNIFORM_INDICES: number;
+  readonly UNIFORM_BLOCK_REFERENCED_BY_VERTEX_SHADER: number;
+  readonly UNIFORM_BLOCK_REFERENCED_BY_FRAGMENT_SHADER: number;
+  readonly INVALID_INDEX: number;
+  readonly MAX_VERTEX_OUTPUT_COMPONENTS: number;
+  readonly MAX_FRAGMENT_INPUT_COMPONENTS: number;
+  readonly MAX_SERVER_WAIT_TIMEOUT: number;
+  readonly OBJECT_TYPE: number;
+  readonly SYNC_CONDITION: number;
+  readonly SYNC_STATUS: number;
+  readonly SYNC_FLAGS: number;
+  readonly SYNC_FENCE: number;
+  readonly SYNC_GPU_COMMANDS_COMPLETE: number;
+  readonly UNSIGNALED: number;
+  readonly SIGNALED: number;
+  readonly ALREADY_SIGNALED: number;
+  readonly TIMEOUT_EXPIRED: number;
+  readonly CONDITION_SATISFIED: number;
+  readonly WAIT_FAILED: number;
+  readonly SYNC_FLUSH_COMMANDS_BIT: number;
+  readonly VERTEX_ATTRIB_ARRAY_DIVISOR: number;
+  readonly ANY_SAMPLES_PASSED: number;
+  readonly ANY_SAMPLES_PASSED_CONSERVATIVE: number;
+  readonly SAMPLER_BINDING: number;
+  readonly RGB10_A2UI: number;
+  readonly INT_2_10_10_10_REV: number;
+  readonly TRANSFORM_FEEDBACK_ACTIVE: number;
+  readonly TRANSFORM_FEEDBACK_PAUSED: number;
+  readonly TEXTURE_IMMUTABLE_FORMAT: number;
+  readonly MAX_ELEMENT_INDEX: number;
+  readonly TEXTURE_IMMUTABLE_LEVELS: number;
+
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/createVertexArray)
+   */
+  createVertexArray(): WebGLVertexArrayObject | null;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/bindVertexArray)
+   */
+  bindVertexArray(array: WebGLVertexArrayObject | null): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/deleteVertexArray)
+   */
+  deleteVertexArray(array: WebGLVertexArrayObject | null): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/isVertexArray)
+   */
+  isVertexArray(array: WebGLVertexArrayObject | null): boolean;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/drawArraysInstanced)
+   */
+  drawArraysInstanced(
+    mode: number,
+    first: number,
+    count: number,
+    instanceCount: number,
+  ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/drawElementsInstanced)
+   */
+  drawElementsInstanced(
+    mode: number,
+    count: number,
+    type: number,
+    offset: number,
+    instanceCount: number,
+  ): void;
+  /**
+   * A divisor other than 0 or 1 throws `NotSupportedError`.
+   *
+   * @throws {@link DOMException} `NotSupportedError`.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/vertexAttribDivisor)
+   */
+  vertexAttribDivisor(index: number, divisor: number): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/getUniformBlockIndex)
+   */
+  getUniformBlockIndex(program: WebGLProgram, uniformBlockName: string): number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/uniformBlockBinding)
+   */
+  uniformBlockBinding(
+    program: WebGLProgram,
+    uniformBlockIndex: number,
+    uniformBlockBinding: number,
+  ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/bindBufferBase)
+   */
+  bindBufferBase(
+    target: number,
+    index: number,
+    buffer: WebGLBuffer | null,
+  ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/bindBufferRange)
+   */
+  bindBufferRange(
+    target: number,
+    index: number,
+    buffer: WebGLBuffer | null,
+    offset: number,
+    size: number,
+  ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/texStorage2D)
+   */
+  texStorage2D(
+    target: number,
+    levels: number,
+    internalformat: number,
+    width: number,
+    height: number,
+  ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/texStorage3D)
+   */
+  texStorage3D(
+    target: number,
+    levels: number,
+    internalformat: number,
+    width: number,
+    height: number,
+    depth: number,
+  ): void;
+  /**
+   * An image, canvas, or video source throws `NotSupportedError`.
+   *
+   * @throws {@link DOMException} `NotSupportedError`.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/texImage3D)
+   */
+  texImage3D(
+    target: number,
+    level: number,
+    internalformat: number,
+    width: number,
+    height: number,
+    depth: number,
+    border: number,
+    format: number,
+    type: number,
+    pixels: ArrayBufferView | null,
+  ): void;
+  /**
+   * An image, canvas, or video source throws `NotSupportedError`.
+   *
+   * @throws {@link DOMException} `NotSupportedError`.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/texSubImage3D)
+   */
+  texSubImage3D(
+    target: number,
+    level: number,
+    xoffset: number,
+    yoffset: number,
+    zoffset: number,
+    width: number,
+    height: number,
+    depth: number,
+    format: number,
+    type: number,
+    pixels: ArrayBufferView,
+  ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/drawBuffers)
+   */
+  drawBuffers(buffers: ArrayLike<number>): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/readBuffer)
+   */
+  readBuffer(src: number): void;
+}
+declare var WebGL2RenderingContext: {
+  prototype: WebGL2RenderingContext;
+  new(): WebGL2RenderingContext;
 };
 
 /**

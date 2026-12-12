@@ -127,25 +127,25 @@
       "getContext(\"2d\") converts options before checking detached context mode",
       "getContext(\"2d\") whose options getter calls getContext(\"2d\")",
       "getContext(\"2d\") whose options getter calls getContext(\"bitmaprenderer\")",
+      "getContext(\"2d\") whose options getter calls getContext(\"webgl\")",
+      "getContext(\"2d\") whose options getter calls getContext(\"webgl2\")",
       "getContext(\"2d\") whose options getter transfers the OffscreenCanvas",
       "getContext(\"bitmaprenderer\") converts options before checking detached context mode",
       "getContext(\"bitmaprenderer\") forwards converted options once when getter leaves context mode as none",
       "getContext(\"bitmaprenderer\") whose options getter calls getContext(\"2d\")",
       "getContext(\"bitmaprenderer\") whose options getter calls getContext(\"bitmaprenderer\")",
+      "getContext(\"bitmaprenderer\") whose options getter calls getContext(\"webgl\")",
+      "getContext(\"bitmaprenderer\") whose options getter calls getContext(\"webgl2\")",
       "getContext(\"bitmaprenderer\") whose options getter throws leaves the context mode as none",
       "getContext(\"bitmaprenderer\") whose options getter transfers the OffscreenCanvas",
       "getContext(\"webgl\") converts options before checking detached context mode",
-      "getContext(\"webgl\") whose options getter calls getContext(\"2d\")",
-      "getContext(\"webgl\") whose options getter calls getContext(\"bitmaprenderer\")",
-      "getContext(\"webgl\") whose options getter throws leaves the context mode as none",
       "getContext(\"webgl\") whose options getter transfers the OffscreenCanvas",
       "getContext(\"webgl2\") converts options before checking detached context mode",
-      "getContext(\"webgl2\") whose options getter calls getContext(\"2d\")",
-      "getContext(\"webgl2\") whose options getter calls getContext(\"bitmaprenderer\")",
-      "getContext(\"webgl2\") whose options getter throws leaves the context mode as none",
       "getContext(\"webgl2\") whose options getter transfers the OffscreenCanvas",
       "getContext() converts options even when context mode is already 2d",
       "getContext() converts options even when context mode is already bitmaprenderer",
+      "getContext() converts options even when context mode is already webgl",
+      "getContext() converts options even when context mode is already webgl2",
       "getContext() converts options even when contextId toString() changes context mode"
     ]
   },
@@ -2227,20 +2227,8 @@
   },
   "html/canvas/offscreen/manual/the-offscreen-canvas/offscreencanvas.constructor.html": true,
   "html/canvas/offscreen/manual/the-offscreen-canvas/offscreencanvas.constructor.worker.js": true,
-  "html/canvas/offscreen/manual/the-offscreen-canvas/offscreencanvas.getcontext.html": {
-    "expectedFailures": [
-      "Test that getContext twice with different context type returns null the second time",
-      "Test that getContext with supported string returns correct results",
-      "Test that webglcontext.canvas should return the original OffscreenCanvas"
-    ]
-  },
-  "html/canvas/offscreen/manual/the-offscreen-canvas/offscreencanvas.getcontext.worker.js": {
-    "expectedFailures": [
-      "Test that getContext twice with different context type returns null the second time",
-      "Test that getContext with supported string returns correct results",
-      "Test that webglcontext.canvas should return the original OffscreenCanvas"
-    ]
-  },
+  "html/canvas/offscreen/manual/the-offscreen-canvas/offscreencanvas.getcontext.html": true,
+  "html/canvas/offscreen/manual/the-offscreen-canvas/offscreencanvas.getcontext.worker.js": true,
   "html/canvas/offscreen/manual/the-offscreen-canvas/offscreencanvas.placeholder.size.html": {
     "ignore": "The file needs a document."
   },

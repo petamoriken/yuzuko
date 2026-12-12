@@ -4168,6 +4168,7 @@ dependencies = [
  "naga-types",
  "num-traits",
  "once_cell",
+ "pp-rs",
  "rustc-hash 1.1.0",
  "spirv",
  "thiserror 2.0.21",
@@ -5761,6 +5762,15 @@ name = "powerfmt"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4a6394b9e965e73d0a289ee54f589087e2c676aedf60885baf52c76b771e4958"
+
+[[package]]
+name = "pp-rs"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bb458bb7f6e250e6eb79d5026badc10a3ebb8f9a15d1fff0f13d17c71f4d6dee"
+dependencies = [
+ "unicode-xid",
+]
 
 [[package]]
 name = "precomputed-hash"
@@ -9192,6 +9202,7 @@ dependencies = [
  "yuzuko_dom",
  "yuzuko_image",
  "yuzuko_otel",
+ "yuzuko_webgl",
  "yuzuko_webgpu",
  "yuzuko_window",
  "yuzuko_winter",
@@ -9351,6 +9362,20 @@ dependencies = [
  "v8",
  "webpki-roots",
  "yuzuko_core",
+]
+
+[[package]]
+name = "yuzuko_webgl"
+version = "0.4.0"
+dependencies = [
+ "naga",
+ "pollster",
+ "slotmap",
+ "v8",
+ "wgpu",
+ "yuzuko_core",
+ "yuzuko_macros",
+ "yuzuko_window",
 ]
 
 [[package]]

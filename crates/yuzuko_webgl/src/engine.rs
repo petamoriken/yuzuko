@@ -1,0 +1,1626 @@
+//! WebGL state machine. GPU work is recorded from `clear` and draws.
+
+use std::collections::HashMap;
+
+use crate::gpu::{self, Gpu};
+
+pub const COLOR_BUFFER_BIT: u32 = 0x00004000;
+pub const DEPTH_BUFFER_BIT: u32 = 0x00000100;
+pub const STENCIL_BUFFER_BIT: u32 = 0x00000400;
+const NO_ERROR: u32 = 0;
+const INVALID_ENUM: u32 = 0x0500;
+const INVALID_VALUE: u32 = 0x0501;
+const INVALID_OPERATION: u32 = 0x0502;
+const INVALID_FRAMEBUFFER_OPERATION: u32 = 0x0506;
+const RGBA: u32 = 0x1908;
+const UNSIGNED_BYTE: u32 = 0x1401;
+
+/// Memory row 0 of a wgpu texture is the top of the image.
+pub(crate) const ROW0_IS_TOP: bool = true;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Attrs {
+  pub alpha: bool,
+  pub depth: bool,
+  pub stencil: bool,
+  /// Observed from the request and always reported false.
+  #[allow(dead_code)]
+  pub antialias: bool,
+  pub premultiplied_alpha: bool,
+  pub preserve_drawing_buffer: bool,
+}
+
+impl Default for Attrs {
+  fn default() -> Self {
+    Self {
+      alpha: true,
+      depth: true,
+      stencil: false,
+      antialias: true,
+      premultiplied_alpha: true,
+      preserve_drawing_buffer: false,
+    }
+  }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct ClearKey {
+  colors: u8,
+  mask: u8,
+  depth_write: bool,
+  stencil_write: bool,
+  has_depth: bool,
+  has_stencil: bool,
+}
+
+pub struct Engine {
+  pub version: u8,
+  pub width: u32,
+  pub height: u32,
+  pub(crate) attrs: Attrs,
+  pub(crate) device: wgpu::Device,
+  pub(crate) queue: wgpu::Queue,
+  pub(crate) color: Option<wgpu::Texture>,
+  pub(crate) color_view: Option<wgpu::TextureView>,
+  pub(crate) depth: Option<wgpu::Texture>,
+  pub(crate) depth_view: Option<wgpu::TextureView>,
+  pub(crate) clear_color: [f32; 4],
+  pub(crate) clear_depth: f32,
+  pub(crate) clear_stencil: u32,
+  pub(crate) color_mask: [bool; 4],
+  pub(crate) depth_mask: bool,
+  pub(crate) viewport: [i32; 4],
+  pub(crate) scissor_box: [i32; 4],
+  pub(crate) scissor_test: bool,
+  pub(crate) pack_alignment: u32,
+  pub(crate) unpack_colorspace: u32,
+  pub(crate) error: u32,
+  pub(crate) draw: crate::draw::State,
+  clear_layout: wgpu::BindGroupLayout,
+  clear_buffer: wgpu::Buffer,
+  clear_shaders: HashMap<u8, wgpu::ShaderModule>,
+  clear_pipes: HashMap<ClearKey, wgpu::RenderPipeline>,
+  pub(crate) max_color_attachments: u32,
+  pub(crate) max_vertex_attribs: u32,
+  pub(crate) max_texture_units: u32,
+  pub(crate) uniform_offset_alignment: u32,
+}
+
+impl Engine {
+  pub fn create(
+    version: u8,
+    width: u32,
+    height: u32,
+    attrs: Attrs,
+  ) -> Result<Self, String> {
+    gpu::ensure()?;
+    let gpu = gpu::with_gpu(clone_gpu).ok_or("WebGL device is unavailable")?;
+    let clear_layout =
+      gpu
+        .device
+        .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+          label: Some("yuzuko-webgl-clear"),
+          entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+              ty: wgpu::BufferBindingType::Uniform,
+              has_dynamic_offset: false,
+              min_binding_size: None,
+            },
+            count: None,
+          }],
+        });
+    let clear_buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+      label: Some("yuzuko-webgl-clear-uniform"),
+      size: 32,
+      usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+      mapped_at_creation: false,
+    });
+    let mut engine = Self {
+      version,
+      width,
+      height,
+      attrs,
+      device: gpu.device,
+      queue: gpu.queue,
+      color: None,
+      color_view: None,
+      depth: None,
+      depth_view: None,
+      clear_color: [0.0, 0.0, 0.0, 0.0],
+      clear_depth: 1.0,
+      clear_stencil: 0,
+      color_mask: [true, true, true, true],
+      depth_mask: true,
+      viewport: [0, 0, width as i32, height as i32],
+      scissor_box: [0, 0, width as i32, height as i32],
+      scissor_test: false,
+      pack_alignment: 4,
+      unpack_colorspace: 0x9244,
+      error: NO_ERROR,
+      clear_layout,
+      clear_buffer,
+      clear_shaders: HashMap::new(),
+      clear_pipes: HashMap::new(),
+      max_color_attachments: gpu.max_color_attachments,
+      max_vertex_attribs: gpu.max_vertex_attribs,
+      max_texture_units: gpu.max_texture_units,
+      uniform_offset_alignment: gpu.uniform_offset_alignment,
+      draw: crate::draw::State::new(),
+    };
+    engine.allocate_targets(true);
+    Ok(engine)
+  }
+
+  pub fn resize(&mut self, width: u32, height: u32) {
+    if self.width == width && self.height == height {
+      return;
+    }
+    self.width = width;
+    self.height = height;
+    self.viewport = [0, 0, width as i32, height as i32];
+    self.scissor_box = [0, 0, width as i32, height as i32];
+    self.allocate_targets(true);
+  }
+
+  pub fn drawing_size(&self) -> (u32, u32) {
+    (self.width, self.height)
+  }
+
+  pub fn attrs(&self) -> Attrs {
+    Attrs {
+      antialias: false,
+      ..self.attrs
+    }
+  }
+
+  pub fn clear_color(&mut self, red: f32, green: f32, blue: f32, alpha: f32) {
+    self.clear_color = [red, green, blue, alpha];
+  }
+
+  pub fn clear_depth(&mut self, depth: f32) {
+    self.clear_depth = depth.clamp(0.0, 1.0);
+  }
+
+  pub fn clear_stencil(&mut self, stencil: i32) {
+    self.clear_stencil = stencil as u32;
+  }
+
+  pub fn color_mask(
+    &mut self,
+    red: bool,
+    green: bool,
+    blue: bool,
+    alpha: bool,
+  ) {
+    self.color_mask = [red, green, blue, alpha];
+  }
+
+  pub fn scissor(&mut self, x: i32, y: i32, width: i32, height: i32) {
+    if width < 0 || height < 0 {
+      self.set_error(INVALID_VALUE);
+      return;
+    }
+    self.scissor_box = [x, y, width, height];
+  }
+
+  pub fn viewport(&mut self, x: i32, y: i32, width: i32, height: i32) {
+    if width < 0 || height < 0 {
+      self.set_error(INVALID_VALUE);
+      return;
+    }
+    if width as u32 > self.limits_max_viewport()
+      || height as u32 > self.limits_max_viewport()
+    {
+      self.set_error(INVALID_VALUE);
+      return;
+    }
+    self.viewport = [x, y, width, height];
+  }
+
+  pub fn enable(&mut self, cap: u32) {
+    self.set_cap(cap, true);
+  }
+
+  pub fn disable(&mut self, cap: u32) {
+    self.set_cap(cap, false);
+  }
+
+  pub fn is_enabled(&mut self, cap: u32) -> bool {
+    if cap == SCISSOR_TEST {
+      return self.scissor_test;
+    }
+    match self.draw.cap_enabled(cap) {
+      Some(enabled) => enabled,
+      None => {
+        self.set_error(INVALID_ENUM);
+        false
+      }
+    }
+  }
+
+  pub fn error(&mut self) -> u32 {
+    let error = self.error;
+    self.error = NO_ERROR;
+    error
+  }
+
+  pub fn clear(&mut self, mask: u32) {
+    const KNOWN: u32 = COLOR_BUFFER_BIT | DEPTH_BUFFER_BIT | STENCIL_BUFFER_BIT;
+    if mask & !KNOWN != 0 {
+      self.set_error(INVALID_VALUE);
+      return;
+    }
+    let (fb_width, fb_height) = self.draw_target_size();
+    if fb_width == 0 || fb_height == 0 {
+      if self.draw.draw_fbo.is_some() {
+        self.set_error(INVALID_FRAMEBUFFER_OPERATION);
+      }
+      return;
+    }
+    let Some((x, y, width, height)) = self.clip_rect(if self.scissor_test {
+      self.scissor_box
+    } else {
+      [0, 0, fb_width as i32, fb_height as i32]
+    }) else {
+      return;
+    };
+    let Some(images) = self.pass_images(1) else {
+      return;
+    };
+    let color_bit = mask & COLOR_BUFFER_BIT != 0;
+    let depth_bit = mask & DEPTH_BUFFER_BIT != 0 && images.depth.is_some();
+    let stencil_bit = mask & STENCIL_BUFFER_BIT != 0 && images.stencil;
+    if !color_bit && !depth_bit && !stencil_bit {
+      return;
+    }
+    let mut color = self.clear_color;
+    if !self.attrs.alpha {
+      color[3] = 1.0;
+    }
+    let mut bytes = [0u8; 32];
+    for (index, channel) in color.iter().enumerate() {
+      bytes[index * 4..index * 4 + 4].copy_from_slice(&channel.to_le_bytes());
+    }
+    bytes[16..20].copy_from_slice(&self.clear_depth.to_le_bytes());
+    self.queue.write_buffer(&self.clear_buffer, 0, &bytes);
+    let mask_bits = if color_bit {
+      mask_bits(self.color_mask, self.attrs.alpha)
+    } else {
+      0
+    };
+    let key = ClearKey {
+      colors: 1,
+      mask: mask_bits,
+      depth_write: depth_bit && self.depth_mask,
+      stencil_write: stencil_bit,
+      has_depth: images.depth.is_some(),
+      has_stencil: images.stencil,
+    };
+    let pipeline = self.clear_pipeline(key);
+    let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+      label: Some("yuzuko-webgl-clear"),
+      layout: &self.clear_layout,
+      entries: &[wgpu::BindGroupEntry {
+        binding: 0,
+        resource: self.clear_buffer.as_entire_binding(),
+      }],
+    });
+    let mut encoder =
+      self
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+          label: Some("yuzuko-webgl-clear"),
+        });
+    {
+      let color_view = images.colors.first().and_then(|color| color.as_ref());
+      let attachment =
+        color_view.map(|color| wgpu::RenderPassColorAttachment {
+          view: &color.view,
+          depth_slice: None,
+          resolve_target: None,
+          ops: wgpu::Operations {
+            load: wgpu::LoadOp::Load,
+            store: wgpu::StoreOp::Store,
+          },
+        });
+      let depth = depth_attachment(images.depth.as_ref(), true, images.stencil);
+      let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("yuzuko-webgl-clear"),
+        color_attachments: &[attachment],
+        depth_stencil_attachment: depth,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+      });
+      pass.set_pipeline(&pipeline);
+      pass.set_bind_group(0, &bind, &[]);
+      pass.set_viewport(0.0, 0.0, fb_width as f32, fb_height as f32, 0.0, 1.0);
+      pass.set_scissor_rect(x, y, width, height);
+      if stencil_bit {
+        pass.set_stencil_reference(self.clear_stencil & 0xff);
+      }
+      pass.draw(0..3, 0..1);
+    }
+    self.queue.submit([encoder.finish()]);
+    gpu::poll(&self.device);
+  }
+
+  pub fn read_rgba(
+    &mut self,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    format: u32,
+    type_: u32,
+  ) -> Result<Vec<u8>, ()> {
+    if format != RGBA || type_ != UNSIGNED_BYTE {
+      self.set_error(INVALID_OPERATION);
+      return Err(());
+    }
+    if self.version >= 2 && self.read_source() == 0 {
+      self.set_error(INVALID_OPERATION);
+      return Err(());
+    }
+    if width < 0 || height < 0 {
+      self.set_error(INVALID_VALUE);
+      return Err(());
+    }
+    if width == 0 || height == 0 {
+      return Ok(Vec::new());
+    }
+    let Some(images) = self.read_images() else {
+      return Err(());
+    };
+    let Some(texture) = images
+      .colors
+      .first()
+      .and_then(|color| color.as_ref())
+      .map(|color| &color.texture)
+    else {
+      self.set_error(INVALID_FRAMEBUFFER_OPERATION);
+      return Err(());
+    };
+    let fb_w = images.width as i32;
+    let fb_h = images.height as i32;
+    if x < 0 || y < 0 || x + width > fb_w || y + height > fb_h {
+      self.set_error(INVALID_OPERATION);
+      return Err(());
+    }
+    let tight = width as usize * 4;
+    let stride = (tight as u32).div_ceil(256) * 256;
+    let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+      label: Some("yuzuko-webgl-read"),
+      size: stride as u64 * height as u64,
+      usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+      mapped_at_creation: false,
+    });
+    let mut encoder =
+      self
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+          label: Some("yuzuko-webgl-read"),
+        });
+    let wgpu_y = if ROW0_IS_TOP {
+      images.height - (y as u32 + height as u32)
+    } else {
+      y as u32
+    };
+    encoder.copy_texture_to_buffer(
+      wgpu::TexelCopyTextureInfo {
+        texture,
+        mip_level: 0,
+        origin: wgpu::Origin3d {
+          x: x as u32,
+          y: wgpu_y,
+          z: 0,
+        },
+        aspect: wgpu::TextureAspect::All,
+      },
+      wgpu::TexelCopyBufferInfo {
+        buffer: &buffer,
+        layout: wgpu::TexelCopyBufferLayout {
+          offset: 0,
+          bytes_per_row: Some(stride),
+          rows_per_image: Some(height as u32),
+        },
+      },
+      wgpu::Extent3d {
+        width: width as u32,
+        height: height as u32,
+        depth_or_array_layers: 1,
+      },
+    );
+    self.queue.submit([encoder.finish()]);
+    let slice = buffer.slice(..);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    slice.map_async(wgpu::MapMode::Read, move |result| {
+      let _ = sender.send(result);
+    });
+    gpu::poll(&self.device);
+    if receiver
+      .recv()
+      .ok()
+      .and_then(|result| result.ok())
+      .is_none()
+    {
+      self.set_error(INVALID_OPERATION);
+      return Err(());
+    }
+    let view = match slice.get_mapped_range() {
+      Ok(view) => view,
+      Err(_) => {
+        self.set_error(INVALID_OPERATION);
+        return Err(());
+      }
+    };
+    let mut pixels = vec![0u8; tight * height as usize];
+    for row in 0..height as usize {
+      let src_row = if ROW0_IS_TOP {
+        height as usize - 1 - row
+      } else {
+        row
+      };
+      let from = src_row * stride as usize;
+      let to = row * tight;
+      pixels[to..to + tight].copy_from_slice(&view[from..from + tight]);
+    }
+    drop(view);
+    buffer.unmap();
+    if !self.attrs.alpha {
+      for pixel in pixels.as_chunks_mut::<4>().0 {
+        pixel[3] = 255;
+      }
+    }
+    let packed =
+      pack_rows(&pixels, width as u32, height as u32, self.pack_alignment);
+    Ok(packed)
+  }
+
+  fn allocate_targets(&mut self, reset: bool) {
+    self.color = None;
+    self.color_view = None;
+    self.depth = None;
+    self.depth_view = None;
+    if self.width == 0 || self.height == 0 {
+      return;
+    }
+    let color = self.device.create_texture(&wgpu::TextureDescriptor {
+      label: Some("yuzuko-webgl-color"),
+      size: wgpu::Extent3d {
+        width: self.width,
+        height: self.height,
+        depth_or_array_layers: 1,
+      },
+      mip_level_count: 1,
+      sample_count: 1,
+      dimension: wgpu::TextureDimension::D2,
+      format: wgpu::TextureFormat::Rgba8Unorm,
+      usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+        | wgpu::TextureUsages::COPY_SRC,
+      view_formats: &[],
+    });
+    let color_view = color.create_view(&wgpu::TextureViewDescriptor::default());
+    let depth_format = if self.attrs.stencil {
+      wgpu::TextureFormat::Depth24PlusStencil8
+    } else if self.attrs.depth {
+      wgpu::TextureFormat::Depth24Plus
+    } else {
+      self.color = Some(color);
+      self.color_view = Some(color_view);
+      if reset {
+        self.clear_load(false);
+      }
+      return;
+    };
+    let depth = self.device.create_texture(&wgpu::TextureDescriptor {
+      label: Some("yuzuko-webgl-depth"),
+      size: color.size(),
+      mip_level_count: 1,
+      sample_count: 1,
+      dimension: wgpu::TextureDimension::D2,
+      format: depth_format,
+      usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+      view_formats: &[],
+    });
+    let depth_view = depth.create_view(&wgpu::TextureViewDescriptor::default());
+    self.color = Some(color);
+    self.color_view = Some(color_view);
+    self.depth = Some(depth);
+    self.depth_view = Some(depth_view);
+    if reset {
+      self.clear_load(true);
+    }
+  }
+
+  fn clear_load(&mut self, depth: bool) {
+    let mut encoder =
+      self
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+          label: Some("yuzuko-webgl-init"),
+        });
+    {
+      let color_view = self.color_view.as_ref().unwrap();
+      let depth_view = self.depth_view.as_ref();
+      let alpha = if self.attrs.alpha { 0.0 } else { 1.0 };
+      let depth_att = depth.then(|| {
+        depth_attachment(depth_view, false, self.has_stencil()).unwrap()
+      });
+      let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("yuzuko-webgl-init"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+          view: color_view,
+          depth_slice: None,
+          resolve_target: None,
+          ops: wgpu::Operations {
+            load: wgpu::LoadOp::Clear(wgpu::Color {
+              r: 0.0,
+              g: 0.0,
+              b: 0.0,
+              a: alpha,
+            }),
+            store: wgpu::StoreOp::Store,
+          },
+        })],
+        depth_stencil_attachment: depth_att,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+      });
+    }
+    self.queue.submit([encoder.finish()]);
+    gpu::poll(&self.device);
+  }
+
+  fn clear_pipeline(&mut self, key: ClearKey) -> wgpu::RenderPipeline {
+    if let Some(pipeline) = self.clear_pipes.get(&key) {
+      return pipeline.clone();
+    }
+    let shader = self.clear_shader(key.colors);
+    let layout =
+      self
+        .device
+        .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+          label: Some("yuzuko-webgl-clear"),
+          bind_group_layouts: &[Some(&self.clear_layout)],
+          immediate_size: 0,
+        });
+    let targets = vec![Some(wgpu::ColorTargetState {
+      format: wgpu::TextureFormat::Rgba8Unorm,
+      blend: None,
+      write_mask: color_writes(key.mask),
+    })];
+    let depth_stencil = key.has_depth.then(|| wgpu::DepthStencilState {
+      format: if key.has_stencil {
+        wgpu::TextureFormat::Depth24PlusStencil8
+      } else {
+        wgpu::TextureFormat::Depth24Plus
+      },
+      depth_write_enabled: Some(key.depth_write),
+      depth_compare: Some(wgpu::CompareFunction::Always),
+      // A depth-only format rejects an enabled stencil state.
+      stencil: if key.has_stencil {
+        stencil_state(key.stencil_write)
+      } else {
+        wgpu::StencilState::default()
+      },
+      bias: wgpu::DepthBiasState::default(),
+    });
+    let pipeline =
+      self
+        .device
+        .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+          label: Some("yuzuko-webgl-clear"),
+          layout: Some(&layout),
+          vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers: &[],
+          },
+          primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            ..Default::default()
+          },
+          depth_stencil,
+          multisample: wgpu::MultisampleState::default(),
+          fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            targets: &targets,
+          }),
+          multiview_mask: None,
+          cache: None,
+        });
+    self.clear_pipes.insert(key, pipeline.clone());
+    pipeline
+  }
+
+  fn clear_shader(&mut self, colors: u8) -> wgpu::ShaderModule {
+    if let Some(shader) = self.clear_shaders.get(&colors) {
+      return shader.clone();
+    }
+    let shader =
+      self
+        .device
+        .create_shader_module(wgpu::ShaderModuleDescriptor {
+          label: Some("yuzuko-webgl-clear"),
+          source: wgpu::ShaderSource::Wgsl(CLEAR_WGSL.into()),
+        });
+    self.clear_shaders.insert(colors, shader.clone());
+    shader
+  }
+
+  fn has_stencil(&self) -> bool {
+    self.attrs.stencil && self.depth_view.is_some()
+  }
+
+  pub(crate) fn clip_rect(
+    &self,
+    rect: [i32; 4],
+  ) -> Option<(u32, u32, u32, u32)> {
+    let [x, y, width, height] = rect;
+    let (fb_width, fb_height) = self.draw_target_size();
+    if width <= 0 || height <= 0 || fb_width == 0 || fb_height == 0 {
+      return None;
+    }
+    let x0 = x.max(0);
+    let y0 = y.max(0);
+    let x1 = (x.saturating_add(width)).min(fb_width as i32);
+    let y1 = (y.saturating_add(height)).min(fb_height as i32);
+    if x1 <= x0 || y1 <= y0 {
+      return None;
+    }
+    let wgpu_y = if ROW0_IS_TOP {
+      fb_height as i32 - y1
+    } else {
+      y0
+    };
+    Some((x0 as u32, wgpu_y as u32, (x1 - x0) as u32, (y1 - y0) as u32))
+  }
+
+  fn set_cap(&mut self, cap: u32, enabled: bool) {
+    if cap == SCISSOR_TEST {
+      self.scissor_test = enabled;
+      return;
+    }
+    if !self.draw.set_cap(cap, enabled) {
+      self.set_error(INVALID_ENUM);
+    }
+  }
+
+  pub(crate) fn set_error(&mut self, error: u32) {
+    if self.error == NO_ERROR {
+      self.error = error;
+    }
+  }
+
+  fn limits_max_viewport(&self) -> u32 {
+    4096
+  }
+}
+
+fn clone_gpu(gpu: &Gpu) -> ClonedGpu {
+  ClonedGpu {
+    device: gpu.device.clone(),
+    queue: gpu.queue.clone(),
+    max_color_attachments: gpu.max_color_attachments,
+    max_vertex_attribs: gpu.max_vertex_attribs,
+    max_texture_units: gpu.max_texture_units,
+    uniform_offset_alignment: gpu.uniform_offset_alignment,
+  }
+}
+
+struct ClonedGpu {
+  device: wgpu::Device,
+  queue: wgpu::Queue,
+  max_color_attachments: u32,
+  max_vertex_attribs: u32,
+  max_texture_units: u32,
+  uniform_offset_alignment: u32,
+}
+
+fn depth_attachment(
+  view: Option<&wgpu::TextureView>,
+  load: bool,
+  stencil: bool,
+) -> Option<wgpu::RenderPassDepthStencilAttachment<'_>> {
+  view.map(|view| wgpu::RenderPassDepthStencilAttachment {
+    view,
+    depth_ops: Some(wgpu::Operations {
+      load: if load {
+        wgpu::LoadOp::Load
+      } else {
+        wgpu::LoadOp::Clear(1.0)
+      },
+      store: wgpu::StoreOp::Store,
+    }),
+    stencil_ops: stencil.then_some(wgpu::Operations {
+      load: if load {
+        wgpu::LoadOp::Load
+      } else {
+        wgpu::LoadOp::Clear(0)
+      },
+      store: wgpu::StoreOp::Store,
+    }),
+  })
+}
+
+fn mask_bits(mask: [bool; 4], alpha: bool) -> u8 {
+  let mut bits = 0u8;
+  if mask[0] {
+    bits |= 1;
+  }
+  if mask[1] {
+    bits |= 2;
+  }
+  if mask[2] {
+    bits |= 4;
+  }
+  if mask[3] || !alpha {
+    bits |= 8;
+  }
+  bits
+}
+
+fn color_writes(mask: u8) -> wgpu::ColorWrites {
+  let mut writes = wgpu::ColorWrites::empty();
+  if mask & 1 != 0 {
+    writes |= wgpu::ColorWrites::RED;
+  }
+  if mask & 2 != 0 {
+    writes |= wgpu::ColorWrites::GREEN;
+  }
+  if mask & 4 != 0 {
+    writes |= wgpu::ColorWrites::BLUE;
+  }
+  if mask & 8 != 0 {
+    writes |= wgpu::ColorWrites::ALPHA;
+  }
+  writes
+}
+
+fn stencil_state(write: bool) -> wgpu::StencilState {
+  let face = if write {
+    wgpu::StencilFaceState {
+      compare: wgpu::CompareFunction::Always,
+      fail_op: wgpu::StencilOperation::Replace,
+      depth_fail_op: wgpu::StencilOperation::Replace,
+      pass_op: wgpu::StencilOperation::Replace,
+    }
+  } else {
+    wgpu::StencilFaceState {
+      compare: wgpu::CompareFunction::Always,
+      fail_op: wgpu::StencilOperation::Keep,
+      depth_fail_op: wgpu::StencilOperation::Keep,
+      pass_op: wgpu::StencilOperation::Keep,
+    }
+  };
+  wgpu::StencilState {
+    front: face,
+    back: face,
+    read_mask: 0xff,
+    write_mask: if write { 0xff } else { 0 },
+  }
+}
+
+fn pack_rows(tight: &[u8], width: u32, height: u32, alignment: u32) -> Vec<u8> {
+  let row = width as usize * 4;
+  let stride = (row as u32).div_ceil(alignment.max(1)) * alignment.max(1);
+  if stride as usize == row || height == 0 {
+    return tight.to_vec();
+  }
+  let mut out = vec![0u8; stride as usize * height as usize];
+  for row_index in 0..height as usize {
+    let from = row_index * row;
+    let to = row_index * stride as usize;
+    out[to..to + row].copy_from_slice(&tight[from..from + row]);
+  }
+  out
+}
+
+const SCISSOR_TEST: u32 = 0x0C11;
+
+const CLEAR_WGSL: &str = r#"
+struct Clear {
+  color: vec4<f32>,
+  depth: f32,
+}
+@group(0) @binding(0) var<uniform> clear: Clear;
+
+@vertex
+fn vs(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
+  var positions = array<vec2<f32>, 3>(
+    vec2<f32>(-1.0, -1.0),
+    vec2<f32>(3.0, -1.0),
+    vec2<f32>(-1.0, 3.0),
+  );
+  return vec4<f32>(positions[index], clear.depth, 1.0);
+}
+
+@fragment
+fn fs() -> @location(0) vec4<f32> {
+  return clear.color;
+}
+"#;
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn clear_color_is_exact() {
+    let mut engine = Engine::create(1, 4, 4, Attrs::default()).expect("gpu");
+    engine.clear_color(1.0, 0.0, 0.0, 1.0);
+    engine.clear(COLOR_BUFFER_BIT);
+    let pixels = engine
+      .read_rgba(0, 0, 4, 4, RGBA, UNSIGNED_BYTE)
+      .expect("read");
+    assert_eq!(pixels.len(), 64);
+    assert!(
+      pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .all(|pixel| *pixel == [255, 0, 0, 255])
+    );
+    engine.clear_color(0.0, 0.0, 1.0, 1.0);
+    engine.clear(COLOR_BUFFER_BIT);
+    let again = engine
+      .read_rgba(0, 0, 1, 1, RGBA, UNSIGNED_BYTE)
+      .expect("read");
+    assert_eq!(again, vec![0, 0, 255, 255]);
+  }
+
+  #[test]
+  fn scissor_clears_the_gl_bottom_rows() {
+    let mut engine = Engine::create(1, 4, 4, Attrs::default()).expect("gpu");
+    engine.clear_color(1.0, 0.0, 0.0, 1.0);
+    engine.clear(COLOR_BUFFER_BIT);
+    engine.scissor(0, 0, 4, 2);
+    engine.enable(0x0C11);
+    engine.clear_color(0.0, 0.0, 1.0, 1.0);
+    engine.clear(COLOR_BUFFER_BIT);
+    let pixels = engine
+      .read_rgba(0, 0, 4, 4, RGBA, UNSIGNED_BYTE)
+      .expect("read");
+    let bottom = &pixels[..32];
+    let top = &pixels[32..];
+    assert!(
+      bottom
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .all(|pixel| *pixel == [0, 0, 255, 255])
+    );
+    assert!(
+      top
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .all(|pixel| *pixel == [255, 0, 0, 255])
+    );
+  }
+
+  fn f32_bytes(values: &[f32]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for value in values {
+      bytes.extend(value.to_le_bytes());
+    }
+    bytes
+  }
+
+  #[test]
+  fn draw_arrays_red_is_exact() {
+    let mut engine = Engine::create(1, 2, 2, Attrs::default()).expect("gpu");
+    let buffer = engine.create_buffer();
+    engine.bind_buffer(0x8892, buffer);
+    engine.buffer_data(0x8892, &f32_bytes(&[-1.0, -1.0, 3.0, -1.0, -1.0, 3.0]));
+    let vertex = engine.create_shader(0x8B31);
+    engine.shader_source(
+      vertex,
+      "attribute vec2 a_pos;\nvoid main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+    );
+    engine.compile_shader(vertex);
+    assert!(
+      engine.shader_compiled(vertex),
+      "{}",
+      engine.shader_log(vertex)
+    );
+    let fragment = engine.create_shader(0x8B30);
+    engine.shader_source(
+      fragment,
+      "precision mediump float;\nvoid main(){ gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0); }\n",
+    );
+    engine.compile_shader(fragment);
+    assert!(
+      engine.shader_compiled(fragment),
+      "{}",
+      engine.shader_log(fragment)
+    );
+    let program = engine.create_program();
+    engine.attach_shader(program, vertex);
+    engine.attach_shader(program, fragment);
+    engine.link_program(program);
+    assert!(
+      engine.program_linked(program),
+      "{}",
+      engine.program_log(program)
+    );
+    engine.use_program(program);
+    let location = engine.attrib_location(program, "a_pos");
+    assert_eq!(location, 0);
+    engine.vertex_attrib_pointer(location as u32, 2, 0x1406, false, 0, 0);
+    engine.enable_vertex_attrib(location as u32);
+    engine.draw_arrays(4, 0, 3);
+    assert_eq!(engine.error(), 0, "draw error");
+    let pixels = engine
+      .read_rgba(0, 0, 2, 2, RGBA, UNSIGNED_BYTE)
+      .expect("read");
+    assert!(
+      pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .all(|pixel| *pixel == [255, 0, 0, 255]),
+      "{pixels:?}"
+    );
+  }
+
+  fn link_pair(engine: &mut Engine, vertex: &str, fragment: &str) -> u64 {
+    let vs = engine.create_shader(0x8B31);
+    engine.shader_source(vs, vertex);
+    engine.compile_shader(vs);
+    assert!(engine.shader_compiled(vs), "{}", engine.shader_log(vs));
+    let fs = engine.create_shader(0x8B30);
+    engine.shader_source(fs, fragment);
+    engine.compile_shader(fs);
+    assert!(engine.shader_compiled(fs), "{}", engine.shader_log(fs));
+    let program = engine.create_program();
+    engine.attach_shader(program, vs);
+    engine.attach_shader(program, fs);
+    engine.link_program(program);
+    assert!(
+      engine.program_linked(program),
+      "{}",
+      engine.program_log(program)
+    );
+    engine.use_program(program);
+    program
+  }
+
+  #[test]
+  fn uniform_changes_the_next_draw() {
+    let mut engine = Engine::create(1, 1, 1, Attrs::default()).expect("gpu");
+    let buffer = engine.create_buffer();
+    engine.bind_buffer(0x8892, buffer);
+    engine.buffer_data(0x8892, &f32_bytes(&[-1.0, -1.0, 3.0, -1.0, -1.0, 3.0]));
+    let program = link_pair(
+      &mut engine,
+      "attribute vec2 a_pos;\nvoid main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+      "precision mediump float;\nuniform vec4 u_color;\nvoid main(){ gl_FragColor = u_color; }\n",
+    );
+    let attrib = engine.attrib_location(program, "a_pos") as u32;
+    engine.vertex_attrib_pointer(attrib, 2, 0x1406, false, 0, 0);
+    engine.enable_vertex_attrib(attrib);
+    let color = engine.uniform_location(program, "u_color");
+    assert_ne!(color, 0);
+    engine.uniform_f(color, 4, &[1.0, 0.0, 0.0, 1.0]);
+    engine.draw_arrays(4, 0, 3);
+    let red = engine.read_rgba(0, 0, 1, 1, RGBA, UNSIGNED_BYTE).unwrap();
+    assert_eq!(red, vec![255, 0, 0, 255], "err {}", engine.error());
+    engine.uniform_f(color, 4, &[0.0, 0.0, 1.0, 1.0]);
+    engine.draw_arrays(4, 0, 3);
+    let blue = engine.read_rgba(0, 0, 1, 1, RGBA, UNSIGNED_BYTE).unwrap();
+    assert_eq!(blue, vec![0, 0, 255, 255]);
+  }
+
+  #[test]
+  fn draw_elements_and_clip_z_are_kept() {
+    let mut engine = Engine::create(1, 1, 1, Attrs::default()).expect("gpu");
+    let vertices = engine.create_buffer();
+    engine.bind_buffer(0x8892, vertices);
+    engine.buffer_data(0x8892, &f32_bytes(&[-1.0, -1.0, 3.0, -1.0, -1.0, 3.0]));
+    let indices = engine.create_buffer();
+    engine.bind_buffer(0x8893, indices);
+    engine.buffer_data(0x8893, &[0, 1, 2]);
+    let program = link_pair(
+      &mut engine,
+      "attribute vec2 a_pos;\nvoid main(){ gl_Position = vec4(a_pos, -1.0, 1.0); }\n",
+      "precision mediump float;\nvoid main(){ gl_FragColor = vec4(0.0, 1.0, 0.0, 1.0); }\n",
+    );
+    let attrib = engine.attrib_location(program, "a_pos") as u32;
+    engine.vertex_attrib_pointer(attrib, 2, 0x1406, false, 0, 0);
+    engine.enable_vertex_attrib(attrib);
+    engine.draw_elements(4, 3, 0x1401, 0);
+    let pixels = engine.read_rgba(0, 0, 1, 1, RGBA, UNSIGNED_BYTE).unwrap();
+    assert_eq!(pixels, vec![0, 255, 0, 255], "near err {}", engine.error());
+    let far = link_pair(
+      &mut engine,
+      "attribute vec2 a_pos;\nvoid main(){ gl_Position = vec4(a_pos, 1.0, 1.0); }\n",
+      "precision mediump float;\nvoid main(){ gl_FragColor = vec4(0.0, 0.0, 1.0, 1.0); }\n",
+    );
+    let attrib = engine.attrib_location(far, "a_pos") as u32;
+    engine.vertex_attrib_pointer(attrib, 2, 0x1406, false, 0, 0);
+    engine.enable_vertex_attrib(attrib);
+    engine.draw_elements(4, 3, 0x1401, 0);
+    let pixels = engine.read_rgba(0, 0, 1, 1, RGBA, UNSIGNED_BYTE).unwrap();
+    assert_eq!(pixels, vec![0, 0, 255, 255], "far err {}", engine.error());
+  }
+
+  #[test]
+  fn depth_scissor_and_cull_change_later_pixels() {
+    let mut engine = Engine::create(1, 2, 2, Attrs::default()).expect("gpu");
+    let buffer = engine.create_buffer();
+    engine.bind_buffer(0x8892, buffer);
+    engine.buffer_data(0x8892, &f32_bytes(&[-1.0, -1.0, 3.0, -1.0, -1.0, 3.0]));
+    let program = link_pair(
+      &mut engine,
+      "attribute vec2 a_pos;\nuniform float u_z;\nvoid main(){ gl_Position = vec4(a_pos, u_z, 1.0); }\n",
+      "precision mediump float;\nuniform vec4 u_color;\nvoid main(){ gl_FragColor = u_color; }\n",
+    );
+    let attrib = engine.attrib_location(program, "a_pos") as u32;
+    engine.vertex_attrib_pointer(attrib, 2, 0x1406, false, 0, 0);
+    engine.enable_vertex_attrib(attrib);
+    let depth = engine.uniform_location(program, "u_z");
+    let color = engine.uniform_location(program, "u_color");
+    engine.clear_color(0.0, 0.0, 0.0, 1.0);
+    engine.clear(COLOR_BUFFER_BIT | DEPTH_BUFFER_BIT);
+    engine.enable(0x0B71);
+    engine.depth_func(0x0201);
+    engine.uniform_f(depth, 1, &[0.0]);
+    engine.uniform_f(color, 4, &[1.0, 0.0, 0.0, 1.0]);
+    engine.draw_arrays(4, 0, 3);
+    engine.uniform_f(depth, 1, &[0.9]);
+    engine.uniform_f(color, 4, &[0.0, 0.0, 1.0, 1.0]);
+    engine.draw_arrays(4, 0, 3);
+    let kept = engine.read_rgba(0, 0, 1, 1, RGBA, UNSIGNED_BYTE).unwrap();
+    assert_eq!(kept, vec![255, 0, 0, 255], "depth err {}", engine.error());
+    engine.uniform_f(depth, 1, &[-0.5]);
+    engine.uniform_f(color, 4, &[0.0, 1.0, 0.0, 1.0]);
+    engine.draw_arrays(4, 0, 3);
+    let closer = engine.read_rgba(0, 0, 1, 1, RGBA, UNSIGNED_BYTE).unwrap();
+    assert_eq!(
+      closer,
+      vec![0, 255, 0, 255],
+      "closer err {}",
+      engine.error()
+    );
+
+    engine.disable(0x0B71);
+    engine.clear_color(1.0, 0.0, 0.0, 1.0);
+    engine.clear(COLOR_BUFFER_BIT);
+    engine.scissor(0, 0, 1, 2);
+    engine.enable(0x0C11);
+    engine.uniform_f(color, 4, &[0.0, 0.0, 1.0, 1.0]);
+    engine.draw_arrays(4, 0, 3);
+    let pixels = engine.read_rgba(0, 0, 2, 2, RGBA, UNSIGNED_BYTE).unwrap();
+    assert_eq!(&pixels[0..4], &[0, 0, 255, 255], "scissor left {pixels:?}");
+    assert_eq!(&pixels[4..8], &[255, 0, 0, 255], "scissor right {pixels:?}");
+
+    engine.disable(0x0C11);
+    engine.clear_color(0.0, 0.0, 0.0, 1.0);
+    engine.clear(COLOR_BUFFER_BIT);
+    engine.enable(0x0B44);
+    engine.cull_face(0x0405);
+    engine.front_face(0x0901);
+    engine.uniform_f(color, 4, &[1.0, 1.0, 1.0, 1.0]);
+    engine.draw_arrays(4, 0, 3);
+    let front = engine.read_rgba(0, 0, 1, 1, RGBA, UNSIGNED_BYTE).unwrap();
+    assert_eq!(
+      front,
+      vec![255, 255, 255, 255],
+      "cull ccw {front:?} err {}",
+      engine.error()
+    );
+    engine.clear(COLOR_BUFFER_BIT);
+    engine.front_face(0x0900);
+    engine.draw_arrays(4, 0, 3);
+    let culled = engine.read_rgba(0, 0, 1, 1, RGBA, UNSIGNED_BYTE).unwrap();
+    assert_eq!(culled, vec![0, 0, 0, 255], "cull cw {culled:?}");
+  }
+
+  fn textured_quad(engine: &mut Engine) -> u64 {
+    let buffer = engine.create_buffer();
+    engine.bind_buffer(0x8892, buffer);
+    let mut bytes = Vec::new();
+    for (x, y, u, v) in [
+      (-1.0, -1.0, 0.0, 0.0),
+      (1.0, -1.0, 1.0, 0.0),
+      (-1.0, 1.0, 0.0, 1.0),
+      (1.0, 1.0, 1.0, 1.0),
+    ] {
+      bytes.extend(f32_bytes(&[x, y, u, v]));
+    }
+    engine.buffer_data(0x8892, &bytes);
+    let indices = engine.create_buffer();
+    engine.bind_buffer(0x8893, indices);
+    engine.buffer_data(0x8893, &[0, 1, 2, 2, 1, 3]);
+    let program = link_pair(
+      engine,
+      "attribute vec2 a_pos;\nattribute vec2 a_uv;\nvarying vec2 v_uv;\nvoid main(){ v_uv = a_uv; gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+      "precision mediump float;\nuniform sampler2D u_tex;\nvarying vec2 v_uv;\nvoid main(){ gl_FragColor = texture2D(u_tex, v_uv); }\n",
+    );
+    let pos = engine.attrib_location(program, "a_pos") as u32;
+    let uv = engine.attrib_location(program, "a_uv") as u32;
+    engine.vertex_attrib_pointer(pos, 2, 0x1406, false, 16, 0);
+    engine.vertex_attrib_pointer(uv, 2, 0x1406, false, 16, 8);
+    engine.enable_vertex_attrib(pos);
+    engine.enable_vertex_attrib(uv);
+    program
+  }
+
+  fn upload_corners(engine: &mut Engine, pixels: &[u8]) {
+    let texture = engine.create_texture();
+    engine.bind_texture(0x0DE1, texture);
+    engine.tex_parameteri(0x0DE1, 0x2801, 0x2600);
+    engine.tex_parameteri(0x0DE1, 0x2800, 0x2600);
+    engine.tex_image_2d(0x0DE1, 0, [2, 2], 0x1908, pixels);
+  }
+
+  #[test]
+  fn texture_orientation_flip_and_subimage() {
+    let source = [
+      255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255,
+    ];
+    let mut engine = Engine::create(1, 2, 2, Attrs::default()).expect("gpu");
+    engine.clear_color(0.0, 0.0, 0.0, 1.0);
+    engine.clear(COLOR_BUFFER_BIT);
+    let _program = textured_quad(&mut engine);
+    upload_corners(&mut engine, &source);
+    engine.draw_elements(4, 6, 0x1401, 0);
+    let pixels = engine.read_rgba(0, 0, 2, 2, RGBA, UNSIGNED_BYTE).unwrap();
+    assert_eq!(
+      pixels,
+      vec![
+        255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255
+      ],
+      "orientation err {}",
+      engine.error()
+    );
+    engine.pixel_storei(0x9240, 1);
+    engine.tex_image_2d(0x0DE1, 0, [2, 2], 0x1908, &source);
+    engine.draw_elements(4, 6, 0x1401, 0);
+    let flipped = engine.read_rgba(0, 0, 2, 2, RGBA, UNSIGNED_BYTE).unwrap();
+    assert_eq!(
+      flipped,
+      vec![
+        0, 0, 255, 255, 255, 255, 255, 255, 255, 0, 0, 255, 0, 255, 0, 255
+      ],
+      "flip err {}",
+      engine.error()
+    );
+    engine.pixel_storei(0x9240, 0);
+    engine.tex_sub_image_2d(
+      0x0DE1,
+      0,
+      [0, 0],
+      [1, 1],
+      0x1908,
+      &[0, 255, 0, 255],
+    );
+    engine.draw_elements(4, 6, 0x1401, 0);
+    let sub = engine.read_rgba(0, 0, 1, 1, RGBA, UNSIGNED_BYTE).unwrap();
+    assert_eq!(sub, vec![0, 255, 0, 255], "subimage err {}", engine.error());
+  }
+
+  #[test]
+  fn mipmap_makes_a_texture_complete() {
+    let source = [
+      255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255,
+    ];
+    let mut engine = Engine::create(1, 1, 1, Attrs::default()).expect("gpu");
+    let _program = textured_quad(&mut engine);
+    let texture = engine.create_texture();
+    engine.bind_texture(0x0DE1, texture);
+    engine.tex_image_2d(0x0DE1, 0, [2, 2], 0x1908, &source);
+    engine.draw_elements(4, 6, 0x1401, 0);
+    let missing = engine.read_rgba(0, 0, 1, 1, RGBA, UNSIGNED_BYTE).unwrap();
+    assert_eq!(
+      missing,
+      vec![0, 0, 0, 255],
+      "incomplete {missing:?} err {}",
+      engine.error()
+    );
+    engine.generate_mipmap(0x0DE1);
+    engine.draw_elements(4, 6, 0x1401, 0);
+    let ready = engine.read_rgba(0, 0, 1, 1, RGBA, UNSIGNED_BYTE).unwrap();
+    assert!(
+      ready[0] > 200 && ready[1] < 40,
+      "mipmap {ready:?} err {}",
+      engine.error()
+    );
+  }
+
+  #[test]
+  fn blend_changes_later_pixels() {
+    let mut engine = Engine::create(1, 1, 1, Attrs::default()).expect("gpu");
+    let buffer = engine.create_buffer();
+    engine.bind_buffer(0x8892, buffer);
+    engine.buffer_data(0x8892, &f32_bytes(&[-1.0, -1.0, 3.0, -1.0, -1.0, 3.0]));
+    let program = link_pair(
+      &mut engine,
+      "attribute vec2 a_pos;\nvoid main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+      "precision mediump float;\nvoid main(){ gl_FragColor = vec4(1.0, 0.0, 0.0, 0.5); }\n",
+    );
+    let attrib = engine.attrib_location(program, "a_pos") as u32;
+    engine.vertex_attrib_pointer(attrib, 2, 0x1406, false, 0, 0);
+    engine.enable_vertex_attrib(attrib);
+    engine.clear_color(0.0, 0.0, 0.0, 1.0);
+    engine.clear(COLOR_BUFFER_BIT);
+    engine.enable(0x0BE2);
+    engine.blend_func(0x0302, 0x0303);
+    engine.draw_arrays(4, 0, 3);
+    let pixel = engine.read_rgba(0, 0, 1, 1, RGBA, UNSIGNED_BYTE).unwrap();
+    assert!(
+      (100..=200).contains(&pixel[0]) && pixel[1] < 20 && pixel[2] < 20,
+      "blend {pixel:?} err {}",
+      engine.error()
+    );
+  }
+
+  #[test]
+  fn rejected_shader_has_a_log() {
+    let mut engine = Engine::create(1, 1, 1, Attrs::default()).expect("gpu");
+    let shader = engine.create_shader(0x8B31);
+    engine.shader_source(shader, "this is not a shader");
+    engine.compile_shader(shader);
+    assert!(!engine.shader_compiled(shader));
+    assert!(!engine.shader_log(shader).is_empty());
+  }
+
+  #[test]
+  fn framebuffer_and_renderbuffer_read_back() {
+    let mut engine = Engine::create(1, 2, 2, Attrs::default()).expect("gpu");
+    let texture = engine.create_texture();
+    engine.bind_texture(0x0DE1, texture);
+    engine.tex_image_2d(0x0DE1, 0, [2, 2], 0x1908, &[0; 16]);
+    let fbo = engine.create_framebuffer();
+    engine.bind_framebuffer(0x8D40, fbo);
+    assert_eq!(engine.check_framebuffer_status(0x8D40), 0x8CD7);
+    engine.framebuffer_texture_2d(0x8D40, 0x8CE0, 0x0DE1, texture, 0);
+    assert_eq!(
+      engine.check_framebuffer_status(0x8D40),
+      0x8CD5,
+      "err {}",
+      engine.error()
+    );
+    engine.viewport(0, 0, 2, 2);
+    engine.clear_color(0.0, 1.0, 0.0, 1.0);
+    engine.clear(COLOR_BUFFER_BIT);
+    engine.bind_framebuffer(0x8D40, 0);
+    engine.tex_parameteri(0x0DE1, 0x2801, 0x2600);
+    engine.tex_parameteri(0x0DE1, 0x2800, 0x2600);
+    let _program = textured_quad(&mut engine);
+    engine.clear_color(1.0, 0.0, 0.0, 1.0);
+    engine.clear(COLOR_BUFFER_BIT);
+    engine.draw_elements(4, 6, 0x1401, 0);
+    let pixels = engine.read_rgba(0, 0, 2, 2, RGBA, UNSIGNED_BYTE).unwrap();
+    assert!(
+      pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .all(|pixel| *pixel == [0, 255, 0, 255]),
+      "fbo {pixels:?} err {}",
+      engine.error()
+    );
+
+    let renderbuffer = engine.create_renderbuffer();
+    engine.bind_renderbuffer(0x8D41, renderbuffer);
+    engine.renderbuffer_storage(0x8D41, 0x8056, 2, 2);
+    engine.bind_framebuffer(0x8D40, fbo);
+    engine.framebuffer_texture_2d(0x8D40, 0x8CE0, 0x0DE1, 0, 0);
+    engine.framebuffer_renderbuffer(0x8D40, 0x8CE0, 0x8D41, renderbuffer);
+    assert_eq!(engine.check_framebuffer_status(0x8D40), 0x8CD5);
+    engine.clear_color(0.0, 0.0, 1.0, 1.0);
+    engine.clear(COLOR_BUFFER_BIT);
+    let direct = engine.read_rgba(0, 0, 2, 2, RGBA, UNSIGNED_BYTE).unwrap();
+    assert!(
+      direct
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .all(|pixel| *pixel == [0, 0, 255, 255]),
+      "rbo {direct:?} err {}",
+      engine.error()
+    );
+  }
+
+  #[test]
+  fn webgl2_targets_instances_and_blocks() {
+    let mut engine = Engine::create(2, 2, 1, Attrs::default()).expect("gpu");
+    let positions = engine.create_buffer();
+    engine.bind_buffer(0x8892, positions);
+    engine.buffer_data(0x8892, &f32_bytes(&[-1.0, -1.0, 0.2, -1.0, -1.0, 1.0]));
+    let offsets = engine.create_buffer();
+    engine.bind_buffer(0x8892, offsets);
+    engine.buffer_data(0x8892, &f32_bytes(&[0.0, 1.0]));
+    let vao = engine.create_vertex_array();
+    assert_ne!(vao, 0);
+    engine.bind_vertex_array(vao);
+    engine.bind_buffer(0x8892, positions);
+    let program = link_pair(
+      &mut engine,
+      "#version 300 es\nin vec2 a_pos;\nin float a_off;\nout float v_off;\nvoid main(){ v_off = a_off; gl_Position = vec4(a_pos + vec2(a_off, 0.0), 0.0, 1.0); }\n",
+      "#version 300 es\nprecision mediump float;\nin float v_off;\nout vec4 o;\nvoid main(){ o = vec4(v_off, 0.0, 1.0 - v_off, 1.0); }\n",
+    );
+    let pos = engine.attrib_location(program, "a_pos") as u32;
+    let off = engine.attrib_location(program, "a_off") as u32;
+    engine.vertex_attrib_pointer(pos, 2, 0x1406, false, 0, 0);
+    engine.enable_vertex_attrib(pos);
+    engine.bind_buffer(0x8892, offsets);
+    engine.vertex_attrib_pointer(off, 1, 0x1406, false, 0, 0);
+    engine.enable_vertex_attrib(off);
+    assert!(engine.vertex_attrib_divisor(off, 1).is_ok());
+    assert!(engine.vertex_attrib_divisor(off, 2).is_err());
+    engine.bind_vertex_array(0);
+    engine.clear_color(0.0, 0.0, 0.0, 1.0);
+    engine.clear(COLOR_BUFFER_BIT);
+    engine.draw_arrays_instanced(4, 0, 3, 2);
+    let untouched = engine.read_rgba(0, 0, 2, 1, RGBA, UNSIGNED_BYTE).unwrap();
+    assert_eq!(
+      untouched,
+      vec![0, 0, 0, 255, 0, 0, 0, 255],
+      "vao unbound {untouched:?}"
+    );
+    engine.bind_vertex_array(vao);
+    engine.draw_arrays_instanced(4, 0, 3, 2);
+    let instanced = engine.read_rgba(0, 0, 2, 1, RGBA, UNSIGNED_BYTE).unwrap();
+    assert_eq!(
+      &instanced[0..4],
+      &[0, 0, 255, 255],
+      "instance0 {instanced:?} err {}",
+      engine.error()
+    );
+    assert_eq!(
+      &instanced[4..8],
+      &[255, 0, 0, 255],
+      "instance1 {instanced:?}"
+    );
+
+    let block = link_pair(
+      &mut engine,
+      "#version 300 es\nin vec2 a_pos;\nvoid main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+      "#version 300 es\nprecision mediump float;\nlayout(std140) uniform Block { vec4 u_color; };\nout vec4 o;\nvoid main(){ o = u_color; }\n",
+    );
+    let pos = engine.attrib_location(block, "a_pos") as u32;
+    engine.bind_buffer(0x8892, positions);
+    engine.vertex_attrib_pointer(pos, 2, 0x1406, false, 0, 0);
+    engine.enable_vertex_attrib(pos);
+    assert_eq!(engine.uniform_block_index(block, "Block"), 0);
+    let mut bytes = vec![0u8; 512];
+    bytes[0..16].copy_from_slice(&f32_bytes(&[1.0, 0.0, 0.0, 1.0]));
+    bytes[256..272].copy_from_slice(&f32_bytes(&[0.0, 0.0, 1.0, 1.0]));
+    let uniform = engine.create_buffer();
+    engine.bind_buffer(0x8A11, uniform);
+    engine.buffer_data(0x8A11, &bytes);
+    engine.bind_buffer_range(0x8A11, 0, uniform, 256, 256);
+    engine.viewport(0, 0, 2, 2);
+    engine.draw_arrays(4, 0, 3);
+    let from_range = engine.read_rgba(0, 0, 1, 1, RGBA, UNSIGNED_BYTE).unwrap();
+    assert_eq!(
+      from_range,
+      vec![0, 0, 255, 255],
+      "ubo {from_range:?} err {}",
+      engine.error()
+    );
+
+    let volume = engine.create_texture();
+    engine.bind_texture(0x806F, volume);
+    engine.tex_parameteri(0x806F, 0x2801, 0x2600);
+    engine.tex_parameteri(0x806F, 0x2800, 0x2600);
+    let mut voxels = vec![255, 0, 0, 255];
+    voxels.extend_from_slice(&[0, 0, 255, 255]);
+    engine.tex_image_3d(0x806F, 0, [1, 1, 2], 0x1908, &voxels);
+    let solid = engine.create_buffer();
+    engine.bind_buffer(0x8892, solid);
+    engine.buffer_data(0x8892, &f32_bytes(&[-1.0, -1.0, 3.0, -1.0, -1.0, 3.0]));
+    let sampled = link_pair(
+      &mut engine,
+      "#version 300 es\nin vec2 a_pos;\nvoid main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+      "#version 300 es\nprecision mediump float;\nuniform mediump sampler3D u_tex;\nuniform float u_z;\nout vec4 o;\nvoid main(){ o = texture(u_tex, vec3(0.5, 0.5, u_z)); }\n",
+    );
+    let pos = engine.attrib_location(sampled, "a_pos") as u32;
+    engine.vertex_attrib_pointer(pos, 2, 0x1406, false, 0, 0);
+    engine.enable_vertex_attrib(pos);
+    let z = engine.uniform_location(sampled, "u_z");
+    engine.uniform_f(z, 1, &[0.25]);
+    engine.draw_arrays(4, 0, 3);
+    let near = engine.read_rgba(0, 0, 1, 1, RGBA, UNSIGNED_BYTE).unwrap();
+    assert_eq!(
+      near,
+      vec![255, 0, 0, 255],
+      "slice0 {near:?} err {}",
+      engine.error()
+    );
+    engine.uniform_f(z, 1, &[0.75]);
+    engine.draw_arrays(4, 0, 3);
+    let far = engine.read_rgba(0, 0, 1, 1, RGBA, UNSIGNED_BYTE).unwrap();
+    assert_eq!(
+      far,
+      vec![0, 0, 255, 255],
+      "slice1 {far:?} err {}",
+      engine.error()
+    );
+
+    let left = engine.create_texture();
+    let right = engine.create_texture();
+    engine.bind_texture(0x0DE1, left);
+    engine.tex_image_2d(0x0DE1, 0, [1, 1], 0x1908, &[0; 4]);
+    engine.bind_texture(0x0DE1, right);
+    engine.tex_image_2d(0x0DE1, 0, [1, 1], 0x1908, &[0; 4]);
+    let fbo = engine.create_framebuffer();
+    engine.bind_framebuffer(0x8D40, fbo);
+    engine.framebuffer_texture_2d(0x8D40, 0x8CE0, 0x0DE1, left, 0);
+    engine.framebuffer_texture_2d(0x8D40, 0x8CE1, 0x0DE1, right, 0);
+    engine.draw_buffers(&[0x8CE0, 0x8CE1]);
+    assert_eq!(
+      engine.check_framebuffer_status(0x8D40),
+      0x8CD5,
+      "mrt status {}",
+      engine.error()
+    );
+    engine.viewport(0, 0, 1, 1);
+    let _split = link_pair(
+      &mut engine,
+      "#version 300 es\nin vec2 a_pos;\nvoid main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+      "#version 300 es\nprecision mediump float;\nlayout(location = 0) out vec4 o0;\nlayout(location = 1) out vec4 o1;\nvoid main(){ o0 = vec4(1.0, 0.0, 0.0, 1.0); o1 = vec4(0.0, 1.0, 0.0, 1.0); }\n",
+    );
+    let pos = engine.attrib_location(_split, "a_pos") as u32;
+    engine.bind_buffer(0x8892, solid);
+    engine.vertex_attrib_pointer(pos, 2, 0x1406, false, 0, 0);
+    engine.enable_vertex_attrib(pos);
+    engine.draw_arrays(4, 0, 3);
+    assert_eq!(engine.error(), 0, "mrt draw");
+    engine.bind_framebuffer(0x8D40, 0);
+    engine.viewport(0, 0, 2, 1);
+    engine.bind_texture(0x0DE1, left);
+    engine.tex_parameteri(0x0DE1, 0x2801, 0x2600);
+    engine.tex_parameteri(0x0DE1, 0x2800, 0x2600);
+    let _sample = link_pair(
+      &mut engine,
+      "#version 300 es\nin vec2 a_pos;\nvoid main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+      "#version 300 es\nprecision mediump float;\nuniform sampler2D u_tex;\nout vec4 o;\nvoid main(){ o = texture(u_tex, vec2(0.5)); }\n",
+    );
+    let pos = engine.attrib_location(_sample, "a_pos") as u32;
+    engine.vertex_attrib_pointer(pos, 2, 0x1406, false, 0, 0);
+    engine.enable_vertex_attrib(pos);
+    engine.draw_arrays(4, 0, 3);
+    let mrt0 = engine.read_rgba(0, 0, 1, 1, RGBA, UNSIGNED_BYTE).unwrap();
+    assert_eq!(
+      mrt0,
+      vec![255, 0, 0, 255],
+      "mrt0 {mrt0:?} err {}",
+      engine.error()
+    );
+    engine.bind_texture(0x0DE1, right);
+    engine.tex_parameteri(0x0DE1, 0x2801, 0x2600);
+    engine.tex_parameteri(0x0DE1, 0x2800, 0x2600);
+    engine.draw_arrays(4, 0, 3);
+    let mrt1 = engine.read_rgba(0, 0, 1, 1, RGBA, UNSIGNED_BYTE).unwrap();
+    assert_eq!(
+      mrt1,
+      vec![0, 255, 0, 255],
+      "mrt1 {mrt1:?} err {}",
+      engine.error()
+    );
+
+    let mut webgl1 = Engine::create(1, 1, 1, Attrs::default()).expect("gpu");
+    assert_eq!(webgl1.create_vertex_array(), 0);
+    assert_ne!(webgl1.error(), 0);
+    webgl1.tex_storage_2d(0x0DE1, 1, [1, 1]);
+    assert_ne!(webgl1.error(), 0);
+    webgl1.tex_image_3d(0x806F, 0, [1, 1, 1], 0x1908, &[0; 4]);
+    assert_ne!(webgl1.error(), 0);
+    webgl1.bind_buffer_base(0x8A11, 0, 0);
+    assert_ne!(webgl1.error(), 0);
+  }
+
+  #[test]
+  fn buffer_keeps_its_first_target() {
+    let mut engine = Engine::create(1, 1, 1, Attrs::default()).expect("gpu");
+    let buffer = engine.create_buffer();
+    engine.bind_buffer(0x8892, buffer);
+    assert_eq!(engine.error(), 0);
+    engine.bind_buffer(0x8892, 0);
+    assert_eq!(engine.error(), 0);
+    engine.bind_buffer(0x8893, buffer);
+    assert_ne!(engine.error(), 0);
+    let other = engine.create_buffer();
+    engine.bind_buffer(0x8893, other);
+    assert_eq!(engine.error(), 0);
+    engine.bind_buffer(0x8892, other);
+    assert_ne!(engine.error(), 0);
+  }
+
+  #[test]
+  fn vertex_attrib_pointer_keeps_a_zero_offset_without_a_buffer() {
+    use crate::draw::AttribValue;
+
+    let mut engine = Engine::create(1, 1, 1, Attrs::default()).expect("gpu");
+    engine.vertex_attrib_pointer(0, 1, 0x1406, false, 0, 0);
+    assert_eq!(engine.error(), 0);
+    assert!(matches!(
+      engine.vertex_attrib(0, 0x8623),
+      Ok(AttribValue::Number(1))
+    ));
+    engine.vertex_attrib_pointer(0, 1, 0x1406, false, 0, 4);
+    assert_ne!(engine.error(), 0);
+    engine.vertex_attrib_pointer(0, 1, 0x1404, false, 0, 0);
+    assert_ne!(engine.error(), 0);
+    engine.vertex_attrib_pointer(0, 1, 0x1406, false, 256, 0);
+    assert_ne!(engine.error(), 0);
+
+    let mut engine = Engine::create(2, 1, 1, Attrs::default()).expect("gpu");
+    engine.vertex_attrib_4f(0, [0.0, 1.0, 2.0, 3.0]);
+    let array = engine.create_vertex_array();
+    engine.bind_vertex_array(array);
+    assert_eq!(engine.error(), 0);
+    assert!(matches!(
+      engine.vertex_attrib(0, 0x8626),
+      Ok(AttribValue::Current([0.0, 1.0, 2.0, 3.0]))
+    ));
+  }
+
+  #[test]
+  fn read_buffer_does_not_change_completeness() {
+    let mut engine = Engine::create(2, 2, 2, Attrs::default()).expect("gpu");
+    let framebuffer = engine.create_framebuffer();
+    engine.bind_framebuffer(0x8D40, framebuffer);
+    let renderbuffer = engine.create_renderbuffer();
+    engine.bind_renderbuffer(0x8D41, renderbuffer);
+    engine.renderbuffer_storage(0x8D41, 0x8058, 2, 2);
+    engine.framebuffer_renderbuffer(0x8D40, 0x8CE0, 0x8D41, renderbuffer);
+    assert_eq!(engine.check_framebuffer_status(0x8D40), 0x8CD5);
+    engine.draw_buffers(&[0, 0x8CE1]);
+    engine.read_buffer(0x8CE1);
+    assert_eq!(engine.error(), 0);
+    assert_eq!(engine.check_framebuffer_status(0x8D40), 0x8CD5);
+    assert_eq!(engine.read_source(), 0x8CE1);
+  }
+
+  #[test]
+  fn deleted_buffer_stays_on_an_unbound_vertex_array() {
+    use crate::draw::AttribValue;
+
+    let mut engine = Engine::create(2, 1, 1, Attrs::default()).expect("gpu");
+    let kept = engine.create_vertex_array();
+    assert!(!engine.has_vertex_array(kept));
+    engine.bind_vertex_array(kept);
+    assert!(engine.has_vertex_array(kept));
+    let buffer = engine.create_buffer();
+    assert!(!engine.has_buffer(buffer));
+    engine.bind_buffer(0x8892, buffer);
+    assert!(engine.has_buffer(buffer));
+    engine.buffer_data(0x8892, &[1, 2, 3, 4, 5, 6, 7, 8]);
+    engine.enable_vertex_attrib(0);
+    engine.vertex_attrib_pointer(0, 2, 0x1406, false, 0, 0);
+
+    let bound = engine.create_vertex_array();
+    engine.bind_vertex_array(bound);
+    assert!(engine.has_vertex_array(bound));
+    engine.bind_buffer(0x8892, buffer);
+    engine.enable_vertex_attrib(0);
+    engine.vertex_attrib_pointer(0, 2, 0x1406, false, 0, 0);
+    engine.delete_buffer(buffer);
+    assert!(!engine.has_buffer(buffer));
+    assert!(matches!(
+      engine.vertex_attrib(0, 0x889F),
+      Ok(AttribValue::Buffer(0))
+    ));
+    engine.delete_buffer(buffer);
+    engine.bind_vertex_array(kept);
+    assert!(matches!(
+      engine.vertex_attrib(0, 0x889F),
+      Ok(AttribValue::Buffer(id)) if id == buffer
+    ));
+    engine.delete_vertex_array(kept);
+    engine.bind_buffer(0x8892, buffer);
+    assert_ne!(engine.error(), 0);
+  }
+}

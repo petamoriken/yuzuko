@@ -214,6 +214,7 @@ fn wpt_expectations_match() {
   yuzuko_image::register();
   yuzuko_canvas::register();
   yuzuko_webgpu::register();
+  yuzuko_webgl::register();
   yuzuko_audio::register();
   yuzuko_codec::register();
   let update = env_flag("YUZUKO_WPT_UPDATE");

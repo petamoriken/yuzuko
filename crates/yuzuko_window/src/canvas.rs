@@ -18,6 +18,8 @@ pub enum ContextKind {
   TwoD,
   Bitmap,
   WebGpu,
+  WebGl,
+  WebGl2,
 }
 
 /// An `OffscreenCanvas` detached for transfer to another realm.
@@ -140,10 +142,24 @@ fn webgpu_hooks() -> Option<&'static WebGpuHooks> {
     .flatten()
 }
 
+pub struct WebGlHooks {
+  pub get_context: GetContextFn,
+  pub resized: fn(u64, f64, f64),
+  pub dispose: fn(u64),
+}
+
+fn webgl_hooks() -> Option<&'static WebGlHooks> {
+  WEBGL_HOOKS
+    .try_with(|slot| slot.get().map(|hooks| unsafe { &*hooks }))
+    .ok()
+    .flatten()
+}
+
 static HOOKS: std::sync::OnceLock<CanvasHooks> = std::sync::OnceLock::new();
 
 std::thread_local! {
   static WEBGPU_HOOKS: Cell<Option<*const WebGpuHooks>> = const { Cell::new(None) };
+  static WEBGL_HOOKS: Cell<Option<*const WebGlHooks>> = const { Cell::new(None) };
 }
 
 pub fn install_canvas_hooks(hooks: CanvasHooks) {
@@ -153,6 +169,16 @@ pub fn install_canvas_hooks(hooks: CanvasHooks) {
 pub fn install_webgpu_hooks(hooks: WebGpuHooks) {
   let leaked = Box::leak(Box::new(hooks)) as *const WebGpuHooks;
   WEBGPU_HOOKS.with(|slot| slot.set(Some(leaked)));
+}
+
+pub fn install_webgl_hooks(hooks: WebGlHooks) {
+  WEBGL_HOOKS.with(|slot| {
+    if slot.get().is_some() {
+      return;
+    }
+    let leaked = Box::leak(Box::new(hooks)) as *const WebGlHooks;
+    slot.set(Some(leaked));
+  });
 }
 
 pub fn present_webgpu(
@@ -313,6 +339,9 @@ impl Drop for OffscreenCanvas {
     if let Some(hooks) = webgpu_hooks() {
       (hooks.dispose)(self.id);
     }
+    if let Some(hooks) = webgl_hooks() {
+      (hooks.dispose)(self.id);
+    }
   }
 }
 
@@ -395,6 +424,9 @@ impl OffscreenCanvas {
       if let Some(hooks) = webgpu_hooks() {
         (hooks.resized)(self.id, width, height);
       }
+      if let Some(hooks) = webgl_hooks() {
+        (hooks.resized)(self.id, width, height);
+      }
     }
   }
 
@@ -443,6 +475,12 @@ impl OffscreenCanvas {
       .map(|value| v8::Global::new(scope, value));
     if type_ == "webgpu" {
       let Some(hooks) = webgpu_hooks() else {
+        return Ok(Js::null(scope));
+      };
+      return (hooks.get_context)(scope, self, this_global, type_, options);
+    }
+    if type_ == "webgl" || type_ == "webgl2" {
+      let Some(hooks) = webgl_hooks() else {
         return Ok(Js::null(scope));
       };
       return (hooks.get_context)(scope, self, this_global, type_, options);

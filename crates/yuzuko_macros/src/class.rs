@@ -223,12 +223,6 @@ fn expand_result(
     };
     members.push(classify(method)?);
   }
-  if members.is_empty() {
-    return Err(syn::Error::new(
-      item.impl_token.span(),
-      "#[op] impl needs a constructor, method, or accessor",
-    ));
-  }
   if members
     .iter()
     .filter(|member| matches!(member.kind, Kind::Constructor))

@@ -1,0 +1,1190 @@
+//! `WebGLRenderingContext` and `WebGL2RenderingContext`.
+//!
+//! The two classes are separate. A WebGL2 context is not a WebGL1 context.
+//! Both are created by `getContext`. `new` throws.
+
+use std::cell::{Cell, RefCell};
+
+use yuzuko_core::op::{FromV8, Js, OpError};
+use yuzuko_macros::op;
+use yuzuko_window::{ContextKind, OffscreenCanvas};
+
+use crate::binding;
+use crate::engine::{Attrs, Engine};
+use crate::host;
+
+struct Requested {
+  alpha: bool,
+  depth: bool,
+  stencil: bool,
+  premultiplied_alpha: bool,
+  preserve_drawing_buffer: bool,
+  fail_if_major: bool,
+}
+
+impl Default for Requested {
+  fn default() -> Self {
+    Self {
+      alpha: true,
+      depth: true,
+      stencil: false,
+      premultiplied_alpha: true,
+      preserve_drawing_buffer: false,
+      fail_if_major: false,
+    }
+  }
+}
+
+macro_rules! context_type {
+  ($name:ident, $cname:literal) => {
+    pub(crate) struct $name {
+      id: u64,
+      canvas: RefCell<v8::TracedReference<v8::Object>>,
+      lost_reported: Cell<bool>,
+    }
+
+    unsafe impl v8::cppgc::GarbageCollected for $name {
+      fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
+        if let Ok(canvas) = self.canvas.try_borrow() {
+          visitor.trace(&*canvas);
+        }
+      }
+
+      fn get_name(&self) -> &'static std::ffi::CStr {
+        $cname
+      }
+    }
+
+    impl $name {
+      fn create(
+        scope: &mut v8::PinScope,
+        id: u64,
+        canvas: v8::Local<v8::Object>,
+      ) -> Self {
+        Self {
+          id,
+          canvas: RefCell::new(yuzuko_core::op::traced(scope, canvas)),
+          lost_reported: Cell::new(false),
+        }
+      }
+    }
+  };
+}
+
+context_type!(WebGLRenderingContext, c"WebGLRenderingContext");
+context_type!(WebGL2RenderingContext, c"WebGL2RenderingContext");
+
+macro_rules! context_impl {
+  ($name:ident, $js:literal, $webgl2:tt, { $($extra:tt)* }) => {
+    #[op(name = $js)]
+    impl $name {
+      #[getter]
+      fn drawing_buffer_width(&self) -> u32 {
+        binding::drawing_size(self.id).0
+      }
+
+      #[getter]
+      fn drawing_buffer_height(&self) -> u32 {
+        binding::drawing_size(self.id).1
+      }
+
+      #[getter]
+      fn canvas(&self, scope: &mut v8::PinScope) -> Js {
+        let value = yuzuko_core::op::traced_local(scope, &self.canvas.borrow())
+          .map(v8::Local::<v8::Value>::from)
+          .unwrap_or_else(|| v8::null(scope).into());
+        Js(v8::Global::new(scope, value))
+      }
+
+      fn get_context_attributes(&self, scope: &mut v8::PinScope) -> Js {
+        binding::context_attributes(scope, self.id)
+      }
+
+      fn get_error(&self) -> u32 {
+        host::take_error(self.id, &self.lost_reported)
+      }
+
+      fn is_context_lost(&self) -> bool {
+        !host::alive(self.id)
+      }
+
+      fn is_enabled(&self, cap: u32) -> bool {
+        binding::is_enabled(self.id, cap)
+      }
+
+      fn enable(&self, cap: u32) {
+        binding::enable(self.id, cap);
+      }
+
+      fn disable(&self, cap: u32) {
+        binding::disable(self.id, cap);
+      }
+
+      fn viewport(&self, x: i32, y: i32, width: i32, height: i32) {
+        binding::viewport(self.id, x, y, width, height);
+      }
+
+      fn scissor(&self, x: i32, y: i32, width: i32, height: i32) {
+        binding::scissor(self.id, x, y, width, height);
+      }
+
+      fn clear_color(&self, red: f64, green: f64, blue: f64, alpha: f64) {
+        binding::clear_color(self.id, red, green, blue, alpha);
+      }
+
+      fn clear_depth(&self, depth: f64) {
+        binding::clear_depth(self.id, depth);
+      }
+
+      fn clear_stencil(&self, stencil: i32) {
+        binding::clear_stencil(self.id, stencil);
+      }
+
+      fn clear(&self, mask: u32) {
+        binding::clear(self.id, mask);
+      }
+
+      fn color_mask(&self, red: bool, green: bool, blue: bool, alpha: bool) {
+        binding::color_mask(self.id, red, green, blue, alpha);
+      }
+
+      fn finish(&self) {
+        binding::finish(self.id);
+      }
+
+      fn flush(&self) {
+        binding::flush(self.id);
+      }
+
+      fn create_buffer(&self, scope: &mut v8::PinScope) -> Js {
+        binding::create_buffer(scope, self.id)
+      }
+
+      fn bind_buffer(
+        &self,
+        scope: &mut v8::PinScope,
+        target: u32,
+        buffer: v8::Local<v8::Value>,
+      ) -> Result<(), OpError> {
+        binding::bind_buffer(scope, self.id, target, buffer)
+      }
+
+      fn delete_buffer(
+        &self,
+        scope: &mut v8::PinScope,
+        buffer: v8::Local<v8::Value>,
+      ) -> Result<(), OpError> {
+        binding::delete_buffer(scope, self.id, buffer)
+      }
+
+      fn is_buffer(
+        &self,
+        scope: &mut v8::PinScope,
+        buffer: v8::Local<v8::Value>,
+      ) -> bool {
+        binding::is_buffer(scope, self.id, buffer)
+      }
+
+      #[length(3)]
+      fn buffer_data(
+        &self,
+        scope: &mut v8::PinScope,
+        args: &v8::FunctionCallbackArguments,
+      ) -> Result<(), OpError> {
+        binding::buffer_data(scope, self.id, $webgl2, args)
+      }
+
+      #[length(3)]
+      fn buffer_sub_data(
+        &self,
+        scope: &mut v8::PinScope,
+        args: &v8::FunctionCallbackArguments,
+      ) -> Result<(), OpError> {
+        binding::buffer_sub_data(scope, self.id, args)
+      }
+
+      fn create_shader(&self, scope: &mut v8::PinScope, type_: u32) -> Js {
+        binding::create_shader(scope, self.id, type_)
+      }
+
+      fn shader_source(
+        &self,
+        scope: &mut v8::PinScope,
+        shader: v8::Local<v8::Value>,
+        source: String,
+      ) -> Result<(), OpError> {
+        binding::shader_source(scope, self.id, shader, source)
+      }
+
+      fn compile_shader(
+        &self,
+        scope: &mut v8::PinScope,
+        shader: v8::Local<v8::Value>,
+      ) -> Result<(), OpError> {
+        binding::compile_shader(scope, self.id, shader)
+      }
+
+      fn get_shader_parameter(
+        &self,
+        scope: &mut v8::PinScope,
+        shader: v8::Local<v8::Value>,
+        pname: u32,
+      ) -> Result<Js, OpError> {
+        binding::shader_parameter(scope, self.id, shader, pname)
+      }
+
+      fn get_shader_info_log(
+        &self,
+        scope: &mut v8::PinScope,
+        shader: v8::Local<v8::Value>,
+      ) -> Result<String, OpError> {
+        binding::shader_info_log(scope, self.id, shader)
+      }
+
+      fn delete_shader(
+        &self,
+        scope: &mut v8::PinScope,
+        shader: v8::Local<v8::Value>,
+      ) -> Result<(), OpError> {
+        binding::delete_shader(scope, self.id, shader)
+      }
+
+      fn is_shader(
+        &self,
+        scope: &mut v8::PinScope,
+        shader: v8::Local<v8::Value>,
+      ) -> bool {
+        binding::is_shader(scope, self.id, shader)
+      }
+
+      fn create_program(&self, scope: &mut v8::PinScope) -> Js {
+        binding::create_program(scope, self.id)
+      }
+
+      fn attach_shader(
+        &self,
+        scope: &mut v8::PinScope,
+        program: v8::Local<v8::Value>,
+        shader: v8::Local<v8::Value>,
+      ) -> Result<(), OpError> {
+        binding::attach_shader(scope, self.id, program, shader)
+      }
+
+      fn detach_shader(
+        &self,
+        scope: &mut v8::PinScope,
+        program: v8::Local<v8::Value>,
+        shader: v8::Local<v8::Value>,
+      ) -> Result<(), OpError> {
+        binding::detach_shader(scope, self.id, program, shader)
+      }
+
+      fn bind_attrib_location(
+        &self,
+        scope: &mut v8::PinScope,
+        program: v8::Local<v8::Value>,
+        index: u32,
+        name: String,
+      ) -> Result<(), OpError> {
+        binding::bind_attrib_location(scope, self.id, program, index, name)
+      }
+
+      fn link_program(
+        &self,
+        scope: &mut v8::PinScope,
+        program: v8::Local<v8::Value>,
+      ) -> Result<(), OpError> {
+        binding::link_program(scope, self.id, program)
+      }
+
+      fn use_program(
+        &self,
+        scope: &mut v8::PinScope,
+        program: v8::Local<v8::Value>,
+      ) -> Result<(), OpError> {
+        binding::use_program(scope, self.id, program)
+      }
+
+      fn delete_program(
+        &self,
+        scope: &mut v8::PinScope,
+        program: v8::Local<v8::Value>,
+      ) -> Result<(), OpError> {
+        binding::delete_program(scope, self.id, program)
+      }
+
+      fn is_program(
+        &self,
+        scope: &mut v8::PinScope,
+        program: v8::Local<v8::Value>,
+      ) -> bool {
+        binding::is_program(scope, self.id, program)
+      }
+
+      fn get_program_parameter(
+        &self,
+        scope: &mut v8::PinScope,
+        program: v8::Local<v8::Value>,
+        pname: u32,
+      ) -> Result<Js, OpError> {
+        binding::program_parameter(scope, self.id, program, pname)
+      }
+
+      fn get_program_info_log(
+        &self,
+        scope: &mut v8::PinScope,
+        program: v8::Local<v8::Value>,
+      ) -> Result<String, OpError> {
+        binding::program_info_log(scope, self.id, program)
+      }
+
+      fn get_attrib_location(
+        &self,
+        scope: &mut v8::PinScope,
+        program: v8::Local<v8::Value>,
+        name: String,
+      ) -> Result<i32, OpError> {
+        binding::attrib_location(scope, self.id, program, name)
+      }
+
+      fn get_uniform_location(
+        &self,
+        scope: &mut v8::PinScope,
+        program: v8::Local<v8::Value>,
+        name: String,
+      ) -> Result<Js, OpError> {
+        binding::uniform_location(scope, self.id, program, name)
+      }
+
+      fn get_active_attrib(
+        &self,
+        scope: &mut v8::PinScope,
+        program: v8::Local<v8::Value>,
+        index: u32,
+      ) -> Result<Js, OpError> {
+        binding::active_info(scope, self.id, program, index, false)
+      }
+
+      fn get_active_uniform(
+        &self,
+        scope: &mut v8::PinScope,
+        program: v8::Local<v8::Value>,
+        index: u32,
+      ) -> Result<Js, OpError> {
+        binding::active_info(scope, self.id, program, index, true)
+      }
+
+      fn get_attached_shaders(
+        &self,
+        scope: &mut v8::PinScope,
+        program: v8::Local<v8::Value>,
+      ) -> Result<Js, OpError> {
+        binding::attached_shaders(scope, self.id, program)
+      }
+
+      fn uniform_1f(
+        &self,
+        scope: &mut v8::PinScope,
+        location: v8::Local<v8::Value>,
+        x: f64,
+      ) -> Result<(), OpError> {
+        binding::uniform_f(scope, self.id, location, &[x as f32])
+      }
+
+      fn uniform_2f(
+        &self,
+        scope: &mut v8::PinScope,
+        location: v8::Local<v8::Value>,
+        x: f64,
+        y: f64,
+      ) -> Result<(), OpError> {
+        binding::uniform_f(scope, self.id, location, &[x as f32, y as f32])
+      }
+
+      fn uniform_3f(
+        &self,
+        scope: &mut v8::PinScope,
+        location: v8::Local<v8::Value>,
+        x: f64,
+        y: f64,
+        z: f64,
+      ) -> Result<(), OpError> {
+        binding::uniform_f(
+          scope,
+          self.id,
+          location,
+          &[x as f32, y as f32, z as f32],
+        )
+      }
+
+      fn uniform_4f(
+        &self,
+        scope: &mut v8::PinScope,
+        location: v8::Local<v8::Value>,
+        x: f64,
+        y: f64,
+        z: f64,
+        w: f64,
+      ) -> Result<(), OpError> {
+        binding::uniform_f(
+          scope,
+          self.id,
+          location,
+          &[x as f32, y as f32, z as f32, w as f32],
+        )
+      }
+
+      fn uniform_1i(
+        &self,
+        scope: &mut v8::PinScope,
+        location: v8::Local<v8::Value>,
+        x: i32,
+      ) -> Result<(), OpError> {
+        binding::uniform_f(scope, self.id, location, &[x as f32])
+      }
+
+      fn uniform_2i(
+        &self,
+        scope: &mut v8::PinScope,
+        location: v8::Local<v8::Value>,
+        x: i32,
+        y: i32,
+      ) -> Result<(), OpError> {
+        binding::uniform_f(scope, self.id, location, &[x as f32, y as f32])
+      }
+
+      fn uniform_3i(
+        &self,
+        scope: &mut v8::PinScope,
+        location: v8::Local<v8::Value>,
+        x: i32,
+        y: i32,
+        z: i32,
+      ) -> Result<(), OpError> {
+        binding::uniform_f(
+          scope,
+          self.id,
+          location,
+          &[x as f32, y as f32, z as f32],
+        )
+      }
+
+      fn uniform_4i(
+        &self,
+        scope: &mut v8::PinScope,
+        location: v8::Local<v8::Value>,
+        x: i32,
+        y: i32,
+        z: i32,
+        w: i32,
+      ) -> Result<(), OpError> {
+        binding::uniform_f(
+          scope,
+          self.id,
+          location,
+          &[x as f32, y as f32, z as f32, w as f32],
+        )
+      }
+
+      #[length(2)]
+      fn uniform_1fv(
+        &self,
+        scope: &mut v8::PinScope,
+        args: &v8::FunctionCallbackArguments,
+      ) -> Result<(), OpError> {
+        binding::uniform_fv(scope, self.id, args, 1)
+      }
+
+      #[length(2)]
+      fn uniform_2fv(
+        &self,
+        scope: &mut v8::PinScope,
+        args: &v8::FunctionCallbackArguments,
+      ) -> Result<(), OpError> {
+        binding::uniform_fv(scope, self.id, args, 2)
+      }
+
+      #[length(2)]
+      fn uniform_3fv(
+        &self,
+        scope: &mut v8::PinScope,
+        args: &v8::FunctionCallbackArguments,
+      ) -> Result<(), OpError> {
+        binding::uniform_fv(scope, self.id, args, 3)
+      }
+
+      #[length(2)]
+      fn uniform_4fv(
+        &self,
+        scope: &mut v8::PinScope,
+        args: &v8::FunctionCallbackArguments,
+      ) -> Result<(), OpError> {
+        binding::uniform_fv(scope, self.id, args, 4)
+      }
+
+      #[length(3)]
+      fn uniform_matrix_2fv(
+        &self,
+        scope: &mut v8::PinScope,
+        args: &v8::FunctionCallbackArguments,
+      ) -> Result<(), OpError> {
+        binding::uniform_matrix(scope, self.id, args, 2, 2)
+      }
+
+      #[length(3)]
+      fn uniform_matrix_3fv(
+        &self,
+        scope: &mut v8::PinScope,
+        args: &v8::FunctionCallbackArguments,
+      ) -> Result<(), OpError> {
+        binding::uniform_matrix(scope, self.id, args, 3, 3)
+      }
+
+      #[length(3)]
+      fn uniform_matrix_4fv(
+        &self,
+        scope: &mut v8::PinScope,
+        args: &v8::FunctionCallbackArguments,
+      ) -> Result<(), OpError> {
+        binding::uniform_matrix(scope, self.id, args, 4, 4)
+      }
+
+      #[length(6)]
+      fn vertex_attrib_pointer(
+        &self,
+        scope: &mut v8::PinScope,
+        args: &v8::FunctionCallbackArguments,
+      ) -> Result<(), OpError> {
+        binding::vertex_attrib_pointer(
+          self.id,
+          u32::from_v8(scope, args.get(0))?,
+          i32::from_v8(scope, args.get(1))?,
+          u32::from_v8(scope, args.get(2))?,
+          bool::from_v8(scope, args.get(3))?,
+          i32::from_v8(scope, args.get(4))?,
+          i32::from_v8(scope, args.get(5))?,
+        );
+        Ok(())
+      }
+
+      fn get_vertex_attrib(
+        &self,
+        scope: &mut v8::PinScope,
+        index: u32,
+        pname: u32,
+      ) -> Js {
+        binding::get_vertex_attrib(scope, self.id, index, pname)
+      }
+
+      fn get_vertex_attrib_offset(&self, index: u32, pname: u32) -> i32 {
+        binding::get_vertex_attrib_offset(self.id, index, pname)
+      }
+
+      fn vertex_attrib_4f(&self, index: u32, x: f64, y: f64, z: f64, w: f64) {
+        binding::vertex_attrib_4f(
+          self.id,
+          index,
+          [x as f32, y as f32, z as f32, w as f32],
+        );
+      }
+
+      fn enable_vertex_attrib_array(&self, index: u32) {
+        binding::enable_vertex_attrib(self.id, index);
+      }
+
+      fn disable_vertex_attrib_array(&self, index: u32) {
+        binding::disable_vertex_attrib(self.id, index);
+      }
+
+      fn draw_arrays(&self, mode: u32, first: i32, count: i32) {
+        binding::draw_arrays(self.id, mode, first, count);
+      }
+
+      fn draw_elements(
+        &self,
+        mode: u32,
+        count: i32,
+        type_: u32,
+        offset: i32,
+      ) {
+        binding::draw_elements(self.id, mode, count, type_, offset);
+      }
+
+      fn create_texture(&self, scope: &mut v8::PinScope) -> Js {
+        binding::create_texture(scope, self.id)
+      }
+
+      fn bind_texture(
+        &self,
+        scope: &mut v8::PinScope,
+        target: u32,
+        texture: v8::Local<v8::Value>,
+      ) -> Result<(), OpError> {
+        binding::bind_texture(scope, self.id, target, texture)
+      }
+
+      fn delete_texture(
+        &self,
+        scope: &mut v8::PinScope,
+        texture: v8::Local<v8::Value>,
+      ) -> Result<(), OpError> {
+        binding::delete_texture(scope, self.id, texture)
+      }
+
+      fn is_texture(
+        &self,
+        scope: &mut v8::PinScope,
+        texture: v8::Local<v8::Value>,
+      ) -> bool {
+        binding::is_texture(scope, self.id, texture)
+      }
+
+      fn active_texture(&self, texture: u32) {
+        binding::active_texture(self.id, texture);
+      }
+
+      fn tex_parameteri(&self, target: u32, pname: u32, param: i32) {
+        binding::tex_parameteri(self.id, target, pname, param);
+      }
+
+      fn pixel_storei(&self, pname: u32, param: i32) {
+        binding::pixel_storei(self.id, pname, param);
+      }
+
+      #[length(6)]
+      #[rename("texImage2D")]
+      fn tex_image_2d(
+        &self,
+        scope: &mut v8::PinScope,
+        args: &v8::FunctionCallbackArguments,
+      ) -> Result<(), OpError> {
+        binding::tex_image_2d(scope, self.id, $webgl2, args)
+      }
+
+      #[length(7)]
+      #[rename("texSubImage2D")]
+      fn tex_sub_image_2d(
+        &self,
+        scope: &mut v8::PinScope,
+        args: &v8::FunctionCallbackArguments,
+      ) -> Result<(), OpError> {
+        binding::tex_sub_image_2d(scope, self.id, args)
+      }
+
+      fn generate_mipmap(&self, target: u32) {
+        binding::generate_mipmap(self.id, target);
+      }
+
+      fn blend_func(&self, src: u32, dst: u32) {
+        binding::blend_func(self.id, src, dst);
+      }
+
+      fn blend_func_separate(
+        &self,
+        src_rgb: u32,
+        dst_rgb: u32,
+        src_alpha: u32,
+        dst_alpha: u32,
+      ) {
+        binding::blend_func_separate(
+          self.id, src_rgb, dst_rgb, src_alpha, dst_alpha,
+        );
+      }
+
+      fn blend_equation(&self, mode: u32) {
+        binding::blend_equation(self.id, mode);
+      }
+
+      fn blend_equation_separate(&self, mode_rgb: u32, mode_alpha: u32) {
+        binding::blend_equation_separate(self.id, mode_rgb, mode_alpha);
+      }
+
+      fn blend_color(&self, red: f64, green: f64, blue: f64, alpha: f64) {
+        binding::blend_color(self.id, red, green, blue, alpha);
+      }
+
+      fn depth_func(&self, func: u32) {
+        binding::depth_func(self.id, func);
+      }
+
+      fn depth_mask(&self, flag: bool) {
+        binding::depth_mask(self.id, flag);
+      }
+
+      fn cull_face(&self, mode: u32) {
+        binding::cull_face(self.id, mode);
+      }
+
+      fn front_face(&self, mode: u32) {
+        binding::front_face(self.id, mode);
+      }
+
+      fn line_width(&self, width: f64) {
+        binding::line_width(self.id, width);
+      }
+
+      fn create_framebuffer(&self, scope: &mut v8::PinScope) -> Js {
+        binding::create_framebuffer(scope, self.id)
+      }
+
+      fn bind_framebuffer(
+        &self,
+        scope: &mut v8::PinScope,
+        target: u32,
+        framebuffer: v8::Local<v8::Value>,
+      ) -> Result<(), OpError> {
+        binding::bind_framebuffer(scope, self.id, target, framebuffer)
+      }
+
+      fn delete_framebuffer(
+        &self,
+        scope: &mut v8::PinScope,
+        framebuffer: v8::Local<v8::Value>,
+      ) -> Result<(), OpError> {
+        binding::delete_framebuffer(scope, self.id, framebuffer)
+      }
+
+      fn is_framebuffer(
+        &self,
+        scope: &mut v8::PinScope,
+        framebuffer: v8::Local<v8::Value>,
+      ) -> bool {
+        binding::is_framebuffer(scope, self.id, framebuffer)
+      }
+
+      #[rename("framebufferTexture2D")]
+      fn framebuffer_texture_2d(
+        &self,
+        scope: &mut v8::PinScope,
+        target: u32,
+        attachment: u32,
+        textarget: u32,
+        texture: v8::Local<v8::Value>,
+        level: i32,
+      ) -> Result<(), OpError> {
+        binding::framebuffer_texture_2d(
+          scope,
+          self.id,
+          target,
+          attachment,
+          textarget,
+          texture,
+          level,
+        )
+      }
+
+      fn framebuffer_renderbuffer(
+        &self,
+        scope: &mut v8::PinScope,
+        target: u32,
+        attachment: u32,
+        renderbuffertarget: u32,
+        renderbuffer: v8::Local<v8::Value>,
+      ) -> Result<(), OpError> {
+        binding::framebuffer_renderbuffer(
+          scope,
+          self.id,
+          target,
+          attachment,
+          renderbuffertarget,
+          renderbuffer,
+        )
+      }
+
+      fn check_framebuffer_status(&self, target: u32) -> u32 {
+        binding::check_framebuffer_status(self.id, target)
+      }
+
+      fn create_renderbuffer(&self, scope: &mut v8::PinScope) -> Js {
+        binding::create_renderbuffer(scope, self.id)
+      }
+
+      fn bind_renderbuffer(
+        &self,
+        scope: &mut v8::PinScope,
+        target: u32,
+        renderbuffer: v8::Local<v8::Value>,
+      ) -> Result<(), OpError> {
+        binding::bind_renderbuffer(scope, self.id, target, renderbuffer)
+      }
+
+      fn delete_renderbuffer(
+        &self,
+        scope: &mut v8::PinScope,
+        renderbuffer: v8::Local<v8::Value>,
+      ) -> Result<(), OpError> {
+        binding::delete_renderbuffer(scope, self.id, renderbuffer)
+      }
+
+      fn is_renderbuffer(
+        &self,
+        scope: &mut v8::PinScope,
+        renderbuffer: v8::Local<v8::Value>,
+      ) -> bool {
+        binding::is_renderbuffer(scope, self.id, renderbuffer)
+      }
+
+      fn renderbuffer_storage(
+        &self,
+        target: u32,
+        internalformat: u32,
+        width: i32,
+        height: i32,
+      ) {
+        binding::renderbuffer_storage(
+          self.id,
+          target,
+          internalformat,
+          width,
+          height,
+        );
+      }
+
+      #[length(7)]
+      fn read_pixels(
+        &self,
+        scope: &mut v8::PinScope,
+        args: &v8::FunctionCallbackArguments,
+      ) -> Result<(), OpError> {
+        binding::read_pixels(scope, self.id, args)
+      }
+
+      fn get_supported_extensions(&self, scope: &mut v8::PinScope) -> Js {
+        if !host::alive(self.id) {
+          return Js::null(scope);
+        }
+        binding::supported_extensions(scope)
+      }
+
+      fn get_extension(
+        &self,
+        scope: &mut v8::PinScope,
+        _name: String,
+      ) -> Js {
+        let _ = self;
+        Js::null(scope)
+      }
+
+      fn get_parameter(&self, scope: &mut v8::PinScope, pname: u32) -> Js {
+        binding::get_parameter(scope, self.id, $webgl2, pname)
+      }
+
+      $($extra)*
+    }
+  };
+}
+
+context_impl!(WebGLRenderingContext, "WebGLRenderingContext", false, {});
+
+context_impl!(WebGL2RenderingContext, "WebGL2RenderingContext", true, {
+  fn create_vertex_array(&self, scope: &mut v8::PinScope) -> Js {
+    binding::create_vertex_array(scope, self.id)
+  }
+
+  fn bind_vertex_array(
+    &self,
+    scope: &mut v8::PinScope,
+    array: v8::Local<v8::Value>,
+  ) -> Result<(), OpError> {
+    binding::bind_vertex_array(scope, self.id, array)
+  }
+
+  fn delete_vertex_array(
+    &self,
+    scope: &mut v8::PinScope,
+    array: v8::Local<v8::Value>,
+  ) -> Result<(), OpError> {
+    binding::delete_vertex_array(scope, self.id, array)
+  }
+
+  fn is_vertex_array(
+    &self,
+    scope: &mut v8::PinScope,
+    array: v8::Local<v8::Value>,
+  ) -> bool {
+    binding::is_vertex_array(scope, self.id, array)
+  }
+
+  fn draw_arrays_instanced(
+    &self,
+    mode: u32,
+    first: i32,
+    count: i32,
+    instance_count: i32,
+  ) {
+    binding::draw_arrays_instanced(self.id, mode, first, count, instance_count);
+  }
+
+  fn draw_elements_instanced(
+    &self,
+    mode: u32,
+    count: i32,
+    type_: u32,
+    offset: i32,
+    instance_count: i32,
+  ) {
+    binding::draw_elements_instanced(
+      self.id,
+      mode,
+      count,
+      type_,
+      offset,
+      instance_count,
+    );
+  }
+
+  fn vertex_attrib_divisor(
+    &self,
+    index: u32,
+    divisor: u32,
+  ) -> Result<(), OpError> {
+    binding::vertex_attrib_divisor(self.id, index, divisor)
+  }
+
+  fn get_uniform_block_index(
+    &self,
+    scope: &mut v8::PinScope,
+    program: v8::Local<v8::Value>,
+    name: String,
+  ) -> Result<u32, OpError> {
+    binding::uniform_block_index(scope, self.id, program, name)
+  }
+
+  fn uniform_block_binding(
+    &self,
+    scope: &mut v8::PinScope,
+    program: v8::Local<v8::Value>,
+    index: u32,
+    binding_index: u32,
+  ) -> Result<(), OpError> {
+    binding::uniform_block_binding(
+      scope,
+      self.id,
+      program,
+      index,
+      binding_index,
+    )
+  }
+
+  fn bind_buffer_base(
+    &self,
+    scope: &mut v8::PinScope,
+    target: u32,
+    index: u32,
+    buffer: v8::Local<v8::Value>,
+  ) -> Result<(), OpError> {
+    binding::bind_buffer_base(scope, self.id, target, index, buffer)
+  }
+
+  fn bind_buffer_range(
+    &self,
+    scope: &mut v8::PinScope,
+    target: u32,
+    index: u32,
+    buffer: v8::Local<v8::Value>,
+    offset: i32,
+    size: i32,
+  ) -> Result<(), OpError> {
+    binding::bind_buffer_range(
+      scope, self.id, target, index, buffer, offset, size,
+    )
+  }
+
+  #[rename("texStorage2D")]
+  fn tex_storage_2d(
+    &self,
+    target: u32,
+    levels: i32,
+    internalformat: u32,
+    width: i32,
+    height: i32,
+  ) {
+    binding::tex_storage_2d(
+      self.id,
+      target,
+      levels,
+      internalformat,
+      width,
+      height,
+    );
+  }
+
+  #[rename("texStorage3D")]
+  fn tex_storage_3d(
+    &self,
+    target: u32,
+    levels: i32,
+    internalformat: u32,
+    width: i32,
+    height: i32,
+    depth: i32,
+  ) {
+    binding::tex_storage_3d(
+      self.id,
+      target,
+      levels,
+      internalformat,
+      width,
+      height,
+      depth,
+    );
+  }
+
+  #[length(10)]
+  #[rename("texImage3D")]
+  fn tex_image_3d(
+    &self,
+    scope: &mut v8::PinScope,
+    args: &v8::FunctionCallbackArguments,
+  ) -> Result<(), OpError> {
+    binding::tex_image_3d(scope, self.id, args)
+  }
+
+  #[length(10)]
+  #[rename("texSubImage3D")]
+  fn tex_sub_image_3d(
+    &self,
+    scope: &mut v8::PinScope,
+    args: &v8::FunctionCallbackArguments,
+  ) -> Result<(), OpError> {
+    binding::tex_sub_image_3d(scope, self.id, args)
+  }
+
+  fn read_buffer(&self, src: u32) {
+    binding::read_buffer(self.id, src);
+  }
+
+  #[length(1)]
+  fn draw_buffers(
+    &self,
+    scope: &mut v8::PinScope,
+    args: &v8::FunctionCallbackArguments,
+  ) -> Result<(), OpError> {
+    binding::draw_buffers(scope, self.id, args)
+  }
+});
+
+pub(crate) fn install(scope: &mut v8::PinScope) {
+  WebGLRenderingContext::install(scope);
+  WebGL2RenderingContext::install(scope);
+  crate::constants::define(scope, "WebGLRenderingContext", false);
+  crate::constants::define(scope, "WebGL2RenderingContext", true);
+}
+
+pub(crate) fn get_context(
+  scope: &mut v8::PinScope,
+  canvas: &OffscreenCanvas,
+  this: v8::Global<v8::Object>,
+  type_name: String,
+  options: Option<v8::Global<v8::Value>>,
+) -> Result<Js, OpError> {
+  let requested = read_requested(scope, options)?;
+  let Some((kind, version)) = kind_of(&type_name) else {
+    return Ok(Js::null(scope));
+  };
+  if requested.fail_if_major && canvas.context_kind() == ContextKind::None {
+    return Ok(Js::null(scope));
+  }
+  if canvas.context_kind() == kind
+    && let Some(object) = canvas.context_object(scope)
+  {
+    let value: v8::Local<v8::Value> = object.into();
+    return Ok(Js(v8::Global::new(scope, value)));
+  }
+  if canvas.context_kind() != ContextKind::None {
+    return Ok(Js::null(scope));
+  }
+  let (width, height) = canvas.bitmap();
+  let engine = match Engine::create(
+    version,
+    host::stored_dimension(width),
+    host::stored_dimension(height),
+    Attrs {
+      alpha: requested.alpha,
+      depth: requested.depth,
+      stencil: requested.stencil,
+      antialias: false,
+      premultiplied_alpha: requested.premultiplied_alpha,
+      preserve_drawing_buffer: requested.preserve_drawing_buffer,
+    },
+  ) {
+    Ok(engine) => engine,
+    Err(_) => return Ok(Js::null(scope)),
+  };
+  host::insert(canvas.id(), engine);
+  let this = v8::Local::new(scope, &this);
+  let object = wrap_context(scope, version, canvas.id(), this);
+  canvas.store_context(scope, kind, object);
+  let value: v8::Local<v8::Value> = object.into();
+  Ok(Js(v8::Global::new(scope, value)))
+}
+
+fn wrap_context<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  version: u8,
+  id: u64,
+  canvas: v8::Local<v8::Object>,
+) -> v8::Local<'s, v8::Object> {
+  if version == 1 {
+    let context = WebGLRenderingContext::create(scope, id, canvas);
+    unsafe { yuzuko_core::op::wrap_instance(scope, context) }
+  } else {
+    let context = WebGL2RenderingContext::create(scope, id, canvas);
+    unsafe { yuzuko_core::op::wrap_instance(scope, context) }
+  }
+}
+
+fn kind_of(type_name: &str) -> Option<(ContextKind, u8)> {
+  match type_name {
+    "webgl" => Some((ContextKind::WebGl, 1)),
+    "webgl2" => Some((ContextKind::WebGl2, 2)),
+    _ => None,
+  }
+}
+
+fn read_requested(
+  scope: &mut v8::PinScope,
+  options: Option<v8::Global<v8::Value>>,
+) -> Result<Requested, OpError> {
+  let mut requested = Requested::default();
+  let Some(options) = options else {
+    return Ok(requested);
+  };
+  let value = v8::Local::new(scope, &options);
+  if value.is_null_or_undefined() {
+    return Ok(requested);
+  }
+  let object = v8::Local::<v8::Object>::try_from(value).map_err(|_| {
+    OpError::type_("The provided value is not of type 'WebGLContextAttributes'")
+  })?;
+  requested.alpha = member_bool(scope, object, "alpha", true)?;
+  requested.depth = member_bool(scope, object, "depth", true)?;
+  requested.stencil = member_bool(scope, object, "stencil", false)?;
+  let _ = member_bool(scope, object, "antialias", true)?;
+  requested.premultiplied_alpha =
+    member_bool(scope, object, "premultipliedAlpha", true)?;
+  requested.preserve_drawing_buffer =
+    member_bool(scope, object, "preserveDrawingBuffer", false)?;
+  if let Some(preference) =
+    yuzuko_core::dictionary_member(scope, object, "powerPreference")?
+  {
+    let _ = String::from_v8(scope, preference)?;
+  }
+  requested.fail_if_major =
+    member_bool(scope, object, "failIfMajorPerformanceCaveat", false)?;
+  let _ = member_bool(scope, object, "desynchronized", false)?;
+  let _ = member_bool(scope, object, "xrCompatible", false)?;
+  Ok(requested)
+}
+
+fn member_bool(
+  scope: &mut v8::PinScope,
+  object: v8::Local<v8::Object>,
+  name: &str,
+  default: bool,
+) -> Result<bool, OpError> {
+  match yuzuko_core::dictionary_member(scope, object, name)? {
+    Some(value) => Ok(value.boolean_value(scope)),
+    None => Ok(default),
+  }
+}

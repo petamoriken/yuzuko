@@ -12,13 +12,13 @@ This page introduces the surfaces. Normative behavior is [spec.md](spec.md). Int
 
 `globalThis` is the execution realm. It inherits from `EventTarget`. `self` is that same object. `window` is absent. `onerror` and `onunhandledrejection` are delivered there. Pointer and key events go to the window that received them.
 
-A dedicated worker runs on its own thread, in its own isolate. It receives the JavaScript runtime and the feature surfaces that are not tied to an OS window: fetch, sockets, files, datagrams, TCP, the HTTP server, signals, child processes, foreign functions, Web Audio, WebCodecs, images, Canvas 2D on an `OffscreenCanvas`, fonts, and WebGPU. It has `requestAnimationFrame` and `cancelAnimationFrame`. It does not have `requestIdleCallback`, `Yuzuko.Window`, the application menu, tray, dock, dialog labels, clipboard, gamepad, screen Wake Lock, or the accessibility nodes.
+A dedicated worker runs on its own thread, in its own isolate. It receives the JavaScript runtime and the feature surfaces that are not tied to an OS window: fetch, sockets, files, datagrams, TCP, the HTTP server, signals, child processes, foreign functions, Web Audio, WebCodecs, images, Canvas 2D on an `OffscreenCanvas`, fonts, WebGPU, and WebGL. It has `requestAnimationFrame` and `cancelAnimationFrame`. It does not have `requestIdleCallback`, `Yuzuko.Window`, the application menu, tray, dock, dialog labels, clipboard, gamepad, screen Wake Lock, or the accessibility nodes.
 
 An `AudioWorklet` processor realm has `Intl`, `AudioWorkletProcessor`, the processor `port`, `WorkletPerformance`, and a replaceable `performance`. `Yuzuko` and the feature surfaces are not installed there.
 
 A name from a feature that was not enabled is absent. An unimplemented method throws `NotSupportedError`.
 
-`image`, `canvas`, `webgpu`, `codec`, and `accessibility` enable `window`. `fetch` and `socket` are independent of each other. The `http` server enables neither `fetch` nor `tcp`. `audio`, `fs`, `udp`, `tcp`, `http`, `signal`, `child`, and `ffi` do not enable `window`.
+`image`, `canvas`, `webgpu`, `webgl`, `codec`, and `accessibility` enable `window`. `fetch` and `socket` are independent of each other. The `http` server enables neither `fetch` nor `tcp`. `audio`, `fs`, `udp`, `tcp`, `http`, `signal`, `child`, and `ffi` do not enable `window`.
 
 ## JavaScript runtime
 
@@ -52,7 +52,7 @@ Feature: `window`.
 
 `new Yuzuko.Window()` opens one native window. Startup does not open a window on its own. The window is an `EventTarget`. Drawing happens on `window.surface`, a `Yuzuko.WindowSurface`, which has `getContext`, `convertToBlob`, and `transferToImageBitmap`. The surface is not an `OffscreenCanvas` and cannot be transferred. `transferControlToOffscreen()` returns the `OffscreenCanvas` a worker draws. That window presents the copy on a later turn of the main event loop.
 
-`getContext` returns a context for `"2d"`, `"webgpu"`, and `"bitmaprenderer"` when the matching drawing feature is enabled. `"webgl"` and `"webgl2"` return `null`.
+`getContext` returns a context for `"2d"`, `"webgl"`, `"webgl2"`, `"webgpu"`, and `"bitmaprenderer"` when the matching drawing feature is enabled.
 
 Pointer events target the surface and propagate through the window. `pointerrawupdate` reports each move from the operating system, including while the pointer is locked. Keyboard, IME composition, wheel, focus, blur, resize, and close target the window. IME stays off until `setImeAllowed(true)`. Focus and blur are `FocusEvent`s. `requestPointerLock` and `requestFullscreen` belong to the surface. `matchMedia` follows that window's CSS size, `devicePixelRatio`, and a Media Queries Level 4 subset. `navigator.keyboard.lock` on the main global reserves keys for the focused window.
 
@@ -91,6 +91,12 @@ Feature: `webgpu`. It enables `image` and `window`.
 `navigator.gpu` is a handwritten WebGPU subset on wgpu. The process has one device, which Canvas 2D shares when it renders on the GPU. Each window has its own swapchain. The subset covers adapters and devices, canvas configuration, shaders, render and compute passes, render bundles, buffers, textures, samplers, query sets, and `copyExternalImageToTexture` from an `ImageBitmap`, an `OffscreenCanvas`, or a `VideoFrame`. A method outside that subset throws `NotSupportedError`.
 
 `YUZUKO_SKIP_GPU=1` makes `requestAdapter()` resolve `null`. A WebGPU device stays on the thread that created it.
+
+## WebGL
+
+Feature: `webgl`. It enables `window`.
+
+`getContext("webgl")` and `getContext("webgl2")` return a WebGL 1 or WebGL 2 context on `OffscreenCanvas` and on `window.surface`, including an `OffscreenCanvas` in a dedicated worker. The drawing buffer is read with `readPixels` and is not presented on the window. Shaders are GLSL ES, rewritten and compiled with naga. WebGL 2 adds vertex arrays, instanced draws, uniform buffers, and 3D textures. A method outside that surface is absent. A build without `webgl` returns `null` for both strings.
 
 ## Web Audio
 
@@ -188,4 +194,4 @@ There is no `Yuzuko.telemetry`. Export starts when `OTEL_YUZUKO` is `true`, `1`,
 
 ## Out of scope
 
-A WebView, CEF, an HTML parser, CSS, a DOM tree, `document`, and `HTMLCanvasElement`. WebGL, WebGL2, WebRTC, and WebXR. Node compatibility, an npm client, `node:` builtins, CommonJS evaluation, and JSX. Permission prompts. `HTMLVideoElement`, a media presentation clock, and video or audio encoders. Shared workers, service workers, and worklets other than `AudioWorklet`. CSS `@font-face`.
+A WebView, CEF, an HTML parser, CSS, a DOM tree, `document`, and `HTMLCanvasElement`. WebRTC and WebXR. Node compatibility, an npm client, `node:` builtins, CommonJS evaluation, and JSX. Permission prompts. `HTMLVideoElement`, a media presentation clock, and video or audio encoders. Shared workers, service workers, and worklets other than `AudioWorklet`. CSS `@font-face`.

@@ -60,10 +60,10 @@ fn test_inject_enabled() -> bool {
 
 pub use canvas::{
   CanvasHooks, CanvasSnapshot, ContextKind, GpuCanvasImage, OffscreenCanvas,
-  WebGpuHooks, canvas_layers_open, install_canvas_hooks,
-  install_presented_bitmap, install_webgpu_hooks, offscreen_bitmap,
-  offscreen_canvas, present_canvas, present_webgpu, reset_canvas_bitmap,
-  snapshot_canvas, webgpu_canvas_image,
+  WebGlHooks, WebGpuHooks, canvas_layers_open, install_canvas_hooks,
+  install_presented_bitmap, install_webgl_hooks, install_webgpu_hooks,
+  offscreen_bitmap, offscreen_canvas, present_canvas, present_webgpu,
+  reset_canvas_bitmap, snapshot_canvas, webgpu_canvas_image,
 };
 pub use gpu::{
   PresentRequest, PresentTarget, ensure as ensure_gpu, failed as gpu_failed,

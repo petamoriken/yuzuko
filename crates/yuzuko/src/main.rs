@@ -26,6 +26,8 @@ fn main() -> ExitCode {
   yuzuko_canvas::register();
   #[cfg(feature = "webgpu")]
   yuzuko_webgpu::register();
+  #[cfg(feature = "webgl")]
+  yuzuko_webgl::register();
   #[cfg(feature = "audio")]
   yuzuko_audio::register();
   #[cfg(feature = "otel")]

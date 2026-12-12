@@ -1,0 +1,3009 @@
+//! Draw state. Setters stay on the CPU until `draw_arrays` or `draw_elements`.
+
+use std::collections::{HashMap, HashSet};
+
+use slotmap::{Key, KeyData, SlotMap, new_key_type};
+
+use crate::engine::Engine;
+use crate::glsl::{self, IoVar, Plan, Stage};
+
+const INVALID_ENUM: u32 = 0x0500;
+const INVALID_VALUE: u32 = 0x0501;
+const INVALID_OPERATION: u32 = 0x0502;
+
+pub const ARRAY_BUFFER: u32 = 0x8892;
+pub const ELEMENT_ARRAY_BUFFER: u32 = 0x8893;
+pub const UNIFORM_BUFFER: u32 = 0x8A11;
+pub const FLOAT: u32 = 0x1406;
+pub const VERTEX_SHADER: u32 = 0x8B31;
+pub const FRAGMENT_SHADER: u32 = 0x8B30;
+
+const MAX_ATTRIBS: usize = 8;
+const BLEND: u32 = 0x0BE2;
+const CULL_FACE: u32 = 0x0B44;
+const DEPTH_TEST: u32 = 0x0B71;
+const DITHER: u32 = 0x0BD0;
+const POLYGON_OFFSET_FILL: u32 = 0x8037;
+const SAMPLE_ALPHA_TO_COVERAGE: u32 = 0x809E;
+const SAMPLE_COVERAGE: u32 = 0x80A0;
+const STENCIL_TEST: u32 = 0x0B90;
+
+new_key_type! {
+  struct BufferKey;
+  struct ShaderKey;
+  struct ProgramKey;
+  struct LocationKey;
+  struct VaoKey;
+}
+
+struct GpuBuffer {
+  bytes: Vec<u8>,
+  /// First target this buffer was bound to. `0` means it has no target yet.
+  /// A later bind to a different target is `INVALID_OPERATION`.
+  target: u32,
+  /// `isBuffer` stays false until the first successful bind.
+  bound: bool,
+  /// `deleteBuffer` has run. Storage stays while a vertex array still names it.
+  deleted: bool,
+}
+
+struct Shader {
+  stage: Stage,
+  source: String,
+  compiled: bool,
+  log: String,
+}
+
+struct Program {
+  shaders: Vec<ShaderKey>,
+  attrib_bindings: HashMap<String, u32>,
+  link_ok: bool,
+  log: String,
+  generation: u32,
+  linked: Option<Linked>,
+}
+
+struct Linked {
+  vs: wgpu::ShaderModule,
+  fs: wgpu::ShaderModule,
+  layout: Option<wgpu::BindGroupLayout>,
+  uniform: Option<wgpu::Buffer>,
+  shadow: Vec<u8>,
+  dirty: bool,
+  uniforms: Vec<Uni>,
+  inputs: Vec<IoVar>,
+  plan: Plan,
+  sampler_units: Vec<i32>,
+  block_bindings: Vec<u32>,
+  color_targets: u8,
+}
+
+struct Uni {
+  name: String,
+  kind: UniKind,
+  offset: u32,
+  count: u32,
+  stride: u32,
+}
+
+#[derive(Clone, Copy)]
+enum UniKind {
+  F32 { components: u8 },
+  I32 { components: u8 },
+  U32 { components: u8 },
+  Mat { columns: u8, rows: u8 },
+  Sampler { index: usize },
+}
+
+struct Location {
+  program: ProgramKey,
+  generation: u32,
+  index: u32,
+}
+
+#[derive(Clone, Copy)]
+struct Attrib {
+  enabled: bool,
+  buffer: Option<BufferKey>,
+  size: i32,
+  type_: u32,
+  normalized: bool,
+  stride: i32,
+  offset: i32,
+  divisor: u32,
+}
+
+impl Default for Attrib {
+  fn default() -> Self {
+    Self {
+      enabled: false,
+      buffer: None,
+      size: 4,
+      type_: FLOAT,
+      normalized: false,
+      stride: 0,
+      offset: 0,
+      divisor: 0,
+    }
+  }
+}
+
+/// A value `getVertexAttrib` can return. The current generic value is context
+/// state, not vertex-array state.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AttribValue {
+  Flag(bool),
+  Number(i32),
+  Buffer(u64),
+  Current([f32; 4]),
+}
+
+#[derive(Clone)]
+struct Vao {
+  attribs: [Attrib; MAX_ATTRIBS],
+  element: Option<BufferKey>,
+}
+
+#[derive(Clone)]
+struct IndexedUniform {
+  buffer: BufferKey,
+  offset: u32,
+  size: Option<u32>,
+}
+
+impl Default for Vao {
+  fn default() -> Self {
+    Self {
+      attribs: [Attrib::default(); MAX_ATTRIBS],
+      element: None,
+    }
+  }
+}
+
+#[derive(Clone, Copy)]
+struct Blend {
+  enabled: bool,
+  src_rgb: u32,
+  dst_rgb: u32,
+  src_a: u32,
+  dst_a: u32,
+  eq_rgb: u32,
+  eq_a: u32,
+  color: [f32; 4],
+}
+
+impl Default for Blend {
+  fn default() -> Self {
+    Self {
+      enabled: false,
+      src_rgb: 1,
+      dst_rgb: 0,
+      src_a: 1,
+      dst_a: 0,
+      eq_rgb: 0x8006,
+      eq_a: 0x8006,
+      color: [0.0, 0.0, 0.0, 0.0],
+    }
+  }
+}
+
+#[derive(Clone, Copy)]
+struct Depth {
+  test: bool,
+  func: u32,
+}
+
+impl Default for Depth {
+  fn default() -> Self {
+    Self {
+      test: false,
+      func: 0x0201,
+    }
+  }
+}
+
+#[derive(Clone, Copy)]
+struct Cull {
+  enabled: bool,
+  face: u32,
+  cw: bool,
+}
+
+impl Default for Cull {
+  fn default() -> Self {
+    Self {
+      enabled: false,
+      face: 0x0405,
+      cw: false,
+    }
+  }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct PipeKey {
+  program: u64,
+  generation: u32,
+  topology: u32,
+  blend: bool,
+  src_rgb: u32,
+  dst_rgb: u32,
+  src_a: u32,
+  dst_a: u32,
+  eq_rgb: u32,
+  eq_a: u32,
+  depth_test: bool,
+  depth_func: u32,
+  depth_write: bool,
+  cull: bool,
+  cull_face: u32,
+  front_cw: bool,
+  mask: u8,
+  steps: [u8; MAX_ATTRIBS],
+  has_depth: bool,
+  has_stencil: bool,
+  colors: u8,
+}
+
+struct Extras {
+  cube: wgpu::TextureView,
+  d3: wgpu::TextureView,
+  array: wgpu::TextureView,
+  sampler: wgpu::Sampler,
+}
+
+pub struct State {
+  buffers: SlotMap<BufferKey, GpuBuffer>,
+  shaders: SlotMap<ShaderKey, Shader>,
+  programs: SlotMap<ProgramKey, Program>,
+  locations: SlotMap<LocationKey, Location>,
+  vao: Vao,
+  default_vao: Vao,
+  vaos: SlotMap<VaoKey, Vao>,
+  bound_vao: Option<VaoKey>,
+  /// Vertex arrays that have been bound. `isVertexArray` is false before that.
+  seen_vaos: HashSet<VaoKey>,
+  array_buffer: Option<BufferKey>,
+  uniform_buffer: Option<BufferKey>,
+  indexed_uniforms: Vec<Option<IndexedUniform>>,
+  pub(crate) framebuffers: SlotMap<crate::fbo::FbKey, crate::fbo::Framebuffer>,
+  pub(crate) renderbuffers:
+    SlotMap<crate::fbo::RboKey, crate::fbo::Renderbuffer>,
+  pub(crate) draw_fbo: Option<crate::fbo::FbKey>,
+  pub(crate) read_fbo: Option<crate::fbo::FbKey>,
+  /// `readBuffer` source for the default framebuffer. `BACK` until changed.
+  pub(crate) default_read_buffer: u32,
+  /// Generic attribute values. They stay when a vertex array is bound.
+  current: [[f32; 4]; MAX_ATTRIBS],
+  pub(crate) renderbuffer: Option<crate::fbo::RboKey>,
+  program: Option<ProgramKey>,
+  blend: Blend,
+  depth: Depth,
+  cull: Cull,
+  dither: bool,
+  polygon_offset_fill: bool,
+  sample_alpha_to_coverage: bool,
+  sample_coverage: bool,
+  stencil_test: bool,
+  line_width: f32,
+  pipelines: HashMap<PipeKey, wgpu::RenderPipeline>,
+  extras: Option<Extras>,
+  pub(crate) textures: SlotMap<crate::texture::TexKey, crate::texture::Texture>,
+  pub(crate) units: [crate::texture::Unit; 8],
+  pub(crate) active_texture: usize,
+  pub(crate) flip_y: bool,
+  pub(crate) premultiply: bool,
+  pub(crate) unpack_alignment: u32,
+  pub(crate) unpack_row_length: u32,
+  pub(crate) unpack_image_height: u32,
+  pub(crate) unpack_skip_pixels: u32,
+  pub(crate) unpack_skip_rows: u32,
+  pub(crate) unpack_skip_images: u32,
+}
+
+impl State {
+  pub fn new() -> Self {
+    Self {
+      buffers: SlotMap::with_key(),
+      shaders: SlotMap::with_key(),
+      programs: SlotMap::with_key(),
+      locations: SlotMap::with_key(),
+      vao: Vao::default(),
+      default_vao: Vao::default(),
+      vaos: SlotMap::with_key(),
+      bound_vao: None,
+      seen_vaos: HashSet::new(),
+      array_buffer: None,
+      uniform_buffer: None,
+      indexed_uniforms: vec![None; 8],
+      framebuffers: SlotMap::with_key(),
+      renderbuffers: SlotMap::with_key(),
+      draw_fbo: None,
+      read_fbo: None,
+      default_read_buffer: 0x0405,
+      current: [[0.0, 0.0, 0.0, 1.0]; MAX_ATTRIBS],
+      renderbuffer: None,
+      program: None,
+      blend: Blend::default(),
+      depth: Depth::default(),
+      cull: Cull::default(),
+      dither: true,
+      polygon_offset_fill: false,
+      sample_alpha_to_coverage: false,
+      sample_coverage: false,
+      stencil_test: false,
+      line_width: 1.0,
+      pipelines: HashMap::new(),
+      extras: None,
+      textures: SlotMap::with_key(),
+      units: [crate::texture::Unit::default(); 8],
+      active_texture: 0,
+      flip_y: false,
+      premultiply: false,
+      unpack_alignment: 4,
+      unpack_row_length: 0,
+      unpack_image_height: 0,
+      unpack_skip_pixels: 0,
+      unpack_skip_rows: 0,
+      unpack_skip_images: 0,
+    }
+  }
+
+  pub fn set_cap(&mut self, cap: u32, enabled: bool) -> bool {
+    match cap {
+      BLEND => self.blend.enabled = enabled,
+      CULL_FACE => self.cull.enabled = enabled,
+      DEPTH_TEST => self.depth.test = enabled,
+      DITHER => self.dither = enabled,
+      POLYGON_OFFSET_FILL => self.polygon_offset_fill = enabled,
+      SAMPLE_ALPHA_TO_COVERAGE => self.sample_alpha_to_coverage = enabled,
+      SAMPLE_COVERAGE => self.sample_coverage = enabled,
+      STENCIL_TEST => self.stencil_test = enabled,
+      _ => return false,
+    }
+    true
+  }
+
+  pub fn cap_enabled(&self, cap: u32) -> Option<bool> {
+    Some(match cap {
+      BLEND => self.blend.enabled,
+      CULL_FACE => self.cull.enabled,
+      DEPTH_TEST => self.depth.test,
+      DITHER => self.dither,
+      POLYGON_OFFSET_FILL => self.polygon_offset_fill,
+      SAMPLE_ALPHA_TO_COVERAGE => self.sample_alpha_to_coverage,
+      SAMPLE_COVERAGE => self.sample_coverage,
+      STENCIL_TEST => self.stencil_test,
+      _ => return None,
+    })
+  }
+}
+
+impl Engine {
+  pub fn create_buffer(&mut self) -> u64 {
+    self
+      .draw
+      .buffers
+      .insert(GpuBuffer {
+        bytes: Vec::new(),
+        target: 0,
+        bound: false,
+        deleted: false,
+      })
+      .data()
+      .as_ffi()
+  }
+
+  pub fn bind_buffer(&mut self, target: u32, buffer: u64) {
+    if !self.buffer_target_ok(target) {
+      self.set_error(INVALID_ENUM);
+      return;
+    }
+    if !self.claim_buffer_target(buffer, target) {
+      return;
+    }
+    let key = (buffer != 0).then(|| key::<BufferKey>(buffer));
+    match target {
+      ARRAY_BUFFER => self.draw.array_buffer = key,
+      ELEMENT_ARRAY_BUFFER => self.draw.vao.element = key,
+      UNIFORM_BUFFER => self.draw.uniform_buffer = key,
+      _ => self.set_error(INVALID_ENUM),
+    }
+  }
+
+  fn buffer_target_ok(&self, target: u32) -> bool {
+    match target {
+      ARRAY_BUFFER | ELEMENT_ARRAY_BUFFER => true,
+      UNIFORM_BUFFER => self.version >= 2,
+      _ => false,
+    }
+  }
+
+  /// Record `target` on a buffer that has none. A different target is
+  /// `INVALID_OPERATION` and leaves the binding unchanged. `0` unbinds.
+  fn claim_buffer_target(&mut self, buffer: u64, target: u32) -> bool {
+    if buffer == 0 {
+      return true;
+    }
+    let key = key::<BufferKey>(buffer);
+    let Some(stored) = self.draw.buffers.get_mut(key) else {
+      self.set_error(INVALID_OPERATION);
+      return false;
+    };
+    if stored.deleted {
+      self.set_error(INVALID_OPERATION);
+      return false;
+    }
+    stored.bound = true;
+    if stored.target == 0 {
+      stored.target = target;
+      return true;
+    }
+    if stored.target != target {
+      self.set_error(INVALID_OPERATION);
+      return false;
+    }
+    true
+  }
+
+  pub fn buffer_data(&mut self, target: u32, data: &[u8]) {
+    let Some(buffer) = self.buffer_mut(target) else {
+      self.set_error(INVALID_OPERATION);
+      return;
+    };
+    buffer.bytes = data.to_vec();
+  }
+
+  pub fn buffer_sub_data(&mut self, target: u32, offset: i32, data: &[u8]) {
+    if offset < 0 {
+      self.set_error(INVALID_VALUE);
+      return;
+    }
+    let Some(buffer) = self.buffer_mut(target) else {
+      self.set_error(INVALID_OPERATION);
+      return;
+    };
+    let start = offset as usize;
+    let end = start.saturating_add(data.len());
+    if end > buffer.bytes.len() {
+      self.set_error(INVALID_VALUE);
+      return;
+    }
+    buffer.bytes[start..end].copy_from_slice(data);
+  }
+
+  pub fn create_shader(&mut self, type_: u32) -> u64 {
+    let stage = match type_ {
+      VERTEX_SHADER => Stage::Vertex,
+      FRAGMENT_SHADER => Stage::Fragment,
+      _ => {
+        self.set_error(INVALID_ENUM);
+        return 0;
+      }
+    };
+    self
+      .draw
+      .shaders
+      .insert(Shader {
+        stage,
+        source: String::new(),
+        compiled: false,
+        log: String::new(),
+      })
+      .data()
+      .as_ffi()
+  }
+
+  pub fn shader_source(&mut self, shader: u64, source: &str) {
+    let Some(shader) = self.draw.shaders.get_mut(key(shader)) else {
+      self.set_error(INVALID_OPERATION);
+      return;
+    };
+    shader.source = source.to_string();
+    shader.compiled = false;
+    shader.log.clear();
+  }
+
+  pub fn compile_shader(&mut self, shader: u64) {
+    let Some(record) = self.draw.shaders.get(key(shader)) else {
+      self.set_error(INVALID_OPERATION);
+      return;
+    };
+    let source = record.source.clone();
+    let stage = record.stage;
+    let webgl2 = self.version >= 2;
+    let compiled = glsl::compile_shader(&source, stage, webgl2);
+    let Some(record) = self.draw.shaders.get_mut(key(shader)) else {
+      return;
+    };
+    match compiled {
+      Ok(_) => {
+        record.compiled = true;
+        record.log.clear();
+      }
+      Err(error) => {
+        record.compiled = false;
+        record.log = error;
+      }
+    }
+  }
+
+  #[cfg(test)]
+  pub fn shader_compiled(&self, shader: u64) -> bool {
+    self
+      .draw
+      .shaders
+      .get(key(shader))
+      .is_some_and(|shader| shader.compiled)
+  }
+
+  pub fn shader_log(&self, shader: u64) -> String {
+    self
+      .draw
+      .shaders
+      .get(key(shader))
+      .map(|shader| shader.log.clone())
+      .unwrap_or_default()
+  }
+
+  pub fn create_program(&mut self) -> u64 {
+    self
+      .draw
+      .programs
+      .insert(Program {
+        shaders: Vec::new(),
+        attrib_bindings: HashMap::new(),
+        link_ok: false,
+        log: String::new(),
+        generation: 0,
+        linked: None,
+      })
+      .data()
+      .as_ffi()
+  }
+
+  pub fn attach_shader(&mut self, program: u64, shader: u64) {
+    let shader_key = key::<ShaderKey>(shader);
+    let program_key = key::<ProgramKey>(program);
+    let Some(stage) =
+      self.draw.shaders.get(shader_key).map(|shader| shader.stage)
+    else {
+      self.set_error(INVALID_OPERATION);
+      return;
+    };
+    let Some(record) = self.draw.programs.get(program_key) else {
+      self.set_error(INVALID_OPERATION);
+      return;
+    };
+    let duplicate = record.shaders.iter().any(|attached| {
+      self
+        .draw
+        .shaders
+        .get(*attached)
+        .is_some_and(|shader| shader.stage == stage)
+    }) || record.shaders.contains(&shader_key);
+    if duplicate {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    self
+      .draw
+      .programs
+      .get_mut(program_key)
+      .unwrap()
+      .shaders
+      .push(shader_key);
+  }
+
+  pub fn detach_shader(&mut self, program: u64, shader: u64) {
+    let shader_key = key::<ShaderKey>(shader);
+    if self.draw.shaders.get(shader_key).is_none() {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    let Some(record) = self.draw.programs.get_mut(key(program)) else {
+      self.set_error(INVALID_OPERATION);
+      return;
+    };
+    let Some(index) =
+      record.shaders.iter().position(|item| *item == shader_key)
+    else {
+      self.set_error(INVALID_OPERATION);
+      return;
+    };
+    record.shaders.remove(index);
+  }
+
+  pub fn bind_attrib_location(&mut self, program: u64, index: u32, name: &str) {
+    if index as usize >= MAX_ATTRIBS {
+      self.set_error(INVALID_VALUE);
+      return;
+    }
+    let Some(program) = self.draw.programs.get_mut(key(program)) else {
+      self.set_error(INVALID_OPERATION);
+      return;
+    };
+    program.attrib_bindings.insert(name.to_string(), index);
+  }
+
+  pub fn link_program(&mut self, program: u64) {
+    let program_key = key::<ProgramKey>(program);
+    let Some(record) = self.draw.programs.get(program_key) else {
+      self.set_error(INVALID_OPERATION);
+      return;
+    };
+    let shaders = record.shaders.clone();
+    let bindings = record.attrib_bindings.clone();
+    let mut vertex = None;
+    let mut fragment = None;
+    for shader in shaders {
+      let Some(record) = self.draw.shaders.get(shader) else {
+        continue;
+      };
+      match record.stage {
+        Stage::Vertex if vertex.is_none() => {
+          vertex = Some(record.source.clone())
+        }
+        Stage::Fragment if fragment.is_none() => {
+          fragment = Some(record.source.clone())
+        }
+        _ => {
+          self.fail_link(
+            program_key,
+            "the program needs one vertex and one fragment shader",
+          );
+          return;
+        }
+      }
+    }
+    let (Some(vertex), Some(fragment)) = (vertex, fragment) else {
+      self.fail_link(
+        program_key,
+        "the program needs one vertex and one fragment shader",
+      );
+      return;
+    };
+    let webgl2 = self.version >= 2;
+    let linked = match glsl::link_sources(&vertex, &fragment, webgl2, &bindings)
+    {
+      Ok(linked) => linked,
+      Err(error) => {
+        self.fail_link(program_key, &error);
+        return;
+      }
+    };
+    let (vs_rewritten, fs_rewritten, plan) = linked;
+    let vs_ir = match glsl::parse_naga(&vs_rewritten.source, Stage::Vertex) {
+      Ok(module) => module,
+      Err(error) => {
+        self.fail_link(program_key, &error);
+        return;
+      }
+    };
+    let fs_ir = match glsl::parse_naga(&fs_rewritten.source, Stage::Fragment) {
+      Ok(module) => module,
+      Err(error) => {
+        self.fail_link(program_key, &error);
+        return;
+      }
+    };
+    let (span, uniforms) = reflect(&vs_ir, &fs_ir, &plan);
+    let device = self.device.clone();
+    let layout_entries = layout_entries(&plan);
+    let layout = if layout_entries.is_empty() {
+      None
+    } else {
+      Some(
+        device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+          label: Some("yuzuko-webgl"),
+          entries: &layout_entries,
+        }),
+      )
+    };
+    let uniform = if span == 0 {
+      None
+    } else {
+      Some(device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("yuzuko-webgl-uniform"),
+        size: span.div_ceil(16) as u64 * 16,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+      }))
+    };
+    let vs = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+      label: Some("yuzuko-webgl-vertex"),
+      source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(vs_ir)),
+    });
+    let fs = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+      label: Some("yuzuko-webgl-fragment"),
+      source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(fs_ir)),
+    });
+    let sampler_units = vec![0; plan.samplers.len()];
+    let block_bindings = plan
+      .blocks
+      .iter()
+      .map(|block| block.default_gl_binding)
+      .collect();
+    let color_targets = fs_rewritten
+      .outputs
+      .iter()
+      .map(|output| output.location + 1)
+      .max()
+      .unwrap_or(1)
+      .min(4) as u8;
+    let Some(record) = self.draw.programs.get_mut(program_key) else {
+      return;
+    };
+    record.generation = record.generation.wrapping_add(1);
+    record.link_ok = true;
+    record.log.clear();
+    record.linked = Some(Linked {
+      vs,
+      fs,
+      layout,
+      uniform,
+      shadow: vec![0; span as usize],
+      dirty: false,
+      uniforms,
+      inputs: vs_rewritten.inputs,
+      plan,
+      sampler_units,
+      block_bindings,
+      color_targets,
+    });
+  }
+
+  #[cfg(test)]
+  pub fn program_linked(&self, program: u64) -> bool {
+    self
+      .draw
+      .programs
+      .get(key(program))
+      .is_some_and(|program| program.link_ok)
+  }
+
+  pub fn program_log(&self, program: u64) -> String {
+    self
+      .draw
+      .programs
+      .get(key(program))
+      .map(|program| program.log.clone())
+      .unwrap_or_default()
+  }
+
+  pub fn use_program(&mut self, program: u64) {
+    if program == 0 {
+      self.draw.program = None;
+      return;
+    }
+    let key = key::<ProgramKey>(program);
+    if self.draw.programs.get(key).is_none() {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    self.draw.program = Some(key);
+  }
+
+  pub fn attrib_location(&mut self, program: u64, name: &str) -> i32 {
+    let Some(record) = self.draw.programs.get(key(program)) else {
+      self.set_error(INVALID_OPERATION);
+      return -1;
+    };
+    let Some(linked) = record.linked.as_ref() else {
+      return -1;
+    };
+    linked
+      .inputs
+      .iter()
+      .find(|input| input.name == name)
+      .map(|input| input.location as i32)
+      .unwrap_or(-1)
+  }
+
+  pub fn uniform_location(&mut self, program: u64, name: &str) -> u64 {
+    let program_key = key::<ProgramKey>(program);
+    let Some(record) = self.draw.programs.get(program_key) else {
+      self.set_error(INVALID_OPERATION);
+      return 0;
+    };
+    if !record.link_ok {
+      return 0;
+    }
+    let generation = record.generation;
+    let Some(linked) = record.linked.as_ref() else {
+      return 0;
+    };
+    let lookup = name.strip_suffix("[0]").unwrap_or(name);
+    let Some(index) = linked.uniforms.iter().position(|uni| uni.name == lookup)
+    else {
+      return 0;
+    };
+    self
+      .draw
+      .locations
+      .insert(Location {
+        program: program_key,
+        generation,
+        index: index as u32,
+      })
+      .data()
+      .as_ffi()
+  }
+
+  pub fn uniform_f(&mut self, location: u64, components: u8, values: &[f32]) {
+    self.write_uniform(location, values, components, false);
+  }
+
+  pub fn uniform_matrix(
+    &mut self,
+    location: u64,
+    columns: u8,
+    rows: u8,
+    transpose: bool,
+    values: &[f32],
+  ) {
+    if transpose {
+      self.set_error(INVALID_VALUE);
+      return;
+    }
+    let Some(location) = self.location(location) else {
+      return;
+    };
+    let Some(program) = self.draw.programs.get_mut(location.program) else {
+      self.set_error(INVALID_OPERATION);
+      return;
+    };
+    if program.generation != location.generation {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    let Some(linked) = program.linked.as_mut() else {
+      self.set_error(INVALID_OPERATION);
+      return;
+    };
+    let Some(uni) =
+      linked
+        .uniforms
+        .get(location.index as usize)
+        .map(|uni| UniCopy {
+          kind: uni.kind,
+          offset: uni.offset,
+          count: uni.count.max(1),
+          stride: uni.stride,
+        })
+    else {
+      self.set_error(INVALID_OPERATION);
+      return;
+    };
+    let UniKind::Mat {
+      columns: got_c,
+      rows: got_r,
+    } = uni.kind
+    else {
+      self.set_error(INVALID_OPERATION);
+      return;
+    };
+    if got_c != columns || got_r != rows {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    if !write_matrix(&mut linked.shadow, &uni, values) {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    linked.dirty = true;
+  }
+
+  pub fn vertex_attrib_pointer(
+    &mut self,
+    index: u32,
+    size: i32,
+    type_: u32,
+    normalized: bool,
+    stride: i32,
+    offset: i32,
+  ) {
+    if index as usize >= MAX_ATTRIBS
+      || !(1..=4).contains(&size)
+      || stride < 0
+      || offset < 0
+      || stride > 255
+    {
+      self.set_error(INVALID_VALUE);
+      return;
+    }
+    let component = type_size(type_);
+    // WebGL 1 rejects desktop integer types. `FIXED` has no component size.
+    if component == 0 || (self.version < 2 && matches!(type_, 0x1404 | 0x1405))
+    {
+      self.set_error(INVALID_ENUM);
+      return;
+    }
+    if offset % component as i32 != 0
+      || (stride != 0 && stride % component as i32 != 0)
+    {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    // A zero offset may describe an unbound buffer. A draw that enables it
+    // still fails. A non-zero offset needs a bound `ARRAY_BUFFER`.
+    if self.draw.array_buffer.is_none() && offset != 0 {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    let attrib = &mut self.draw.vao.attribs[index as usize];
+    attrib.buffer = self.draw.array_buffer;
+    attrib.size = size;
+    attrib.type_ = type_;
+    attrib.normalized = normalized;
+    attrib.stride = stride;
+    attrib.offset = offset;
+  }
+
+  pub fn vertex_attrib(
+    &mut self,
+    index: u32,
+    pname: u32,
+  ) -> Result<AttribValue, ()> {
+    let Some(slot) = usize::try_from(index)
+      .ok()
+      .filter(|slot| *slot < MAX_ATTRIBS)
+    else {
+      self.set_error(INVALID_VALUE);
+      return Err(());
+    };
+    let enabled = self.draw.vao.attribs[slot].enabled;
+    let size = self.draw.vao.attribs[slot].size;
+    let stride = self.draw.vao.attribs[slot].stride;
+    let type_ = self.draw.vao.attribs[slot].type_;
+    let normalized = self.draw.vao.attribs[slot].normalized;
+    let buffer = self.draw.vao.attribs[slot]
+      .buffer
+      .map(|key| key.data().as_ffi())
+      .unwrap_or(0);
+    let current = self.draw.current[slot];
+    let value = match pname {
+      0x8622 => AttribValue::Flag(enabled),
+      0x8623 => AttribValue::Number(size),
+      0x8624 => AttribValue::Number(stride),
+      0x8625 => AttribValue::Number(type_ as i32),
+      0x886A => AttribValue::Flag(normalized),
+      0x889F => AttribValue::Buffer(buffer),
+      0x8626 => AttribValue::Current(current),
+      0x8645 => {
+        self.set_error(INVALID_OPERATION);
+        return Err(());
+      }
+      _ => {
+        self.set_error(INVALID_ENUM);
+        return Err(());
+      }
+    };
+    Ok(value)
+  }
+
+  pub fn vertex_attrib_offset(&mut self, index: u32, pname: u32) -> i32 {
+    if pname != 0x8645 {
+      self.set_error(INVALID_ENUM);
+      return 0;
+    }
+    if index as usize >= MAX_ATTRIBS {
+      self.set_error(INVALID_VALUE);
+      return 0;
+    }
+    self.draw.vao.attribs[index as usize].offset
+  }
+
+  pub fn enable_vertex_attrib(&mut self, index: u32) {
+    self.set_attrib_enabled(index, true);
+  }
+
+  pub fn disable_vertex_attrib(&mut self, index: u32) {
+    self.set_attrib_enabled(index, false);
+  }
+
+  pub fn vertex_attrib_4f(&mut self, index: u32, values: [f32; 4]) {
+    if index as usize >= MAX_ATTRIBS {
+      self.set_error(INVALID_VALUE);
+      return;
+    }
+    self.draw.current[index as usize] = values;
+  }
+
+  /// `divisor` other than 0 or 1 is rejected. The binding throws
+  /// `NotSupportedError`; this is not a sticky GL error.
+  pub fn vertex_attrib_divisor(
+    &mut self,
+    index: u32,
+    divisor: u32,
+  ) -> Result<(), ()> {
+    if divisor > 1 {
+      return Err(());
+    }
+    if self.version < 2 && divisor != 0 {
+      self.set_error(INVALID_OPERATION);
+      return Ok(());
+    }
+    if index as usize >= MAX_ATTRIBS {
+      self.set_error(INVALID_VALUE);
+      return Ok(());
+    }
+    self.draw.vao.attribs[index as usize].divisor = divisor;
+    Ok(())
+  }
+
+  pub fn draw_arrays(&mut self, mode: u32, first: i32, count: i32) {
+    self.draw_arrays_instanced(mode, first, count, 1);
+  }
+
+  pub fn draw_arrays_instanced(
+    &mut self,
+    mode: u32,
+    first: i32,
+    count: i32,
+    instances: i32,
+  ) {
+    if self.version < 2 && instances != 1 {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    if first < 0 || count < 0 || instances < 0 {
+      self.set_error(INVALID_VALUE);
+      return;
+    }
+    if count == 0 || instances == 0 {
+      return;
+    }
+    let indices: Vec<u32> =
+      (first as u32..first as u32 + count as u32).collect();
+    self.draw_assembled(mode, indices, instances as u32);
+  }
+
+  pub fn draw_elements(
+    &mut self,
+    mode: u32,
+    count: i32,
+    type_: u32,
+    offset: i32,
+  ) {
+    self.draw_elements_instanced(mode, count, type_, offset, 1);
+  }
+
+  pub fn draw_elements_instanced(
+    &mut self,
+    mode: u32,
+    count: i32,
+    type_: u32,
+    offset: i32,
+    instances: i32,
+  ) {
+    if self.version < 2 && instances != 1 {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    if count < 0 || offset < 0 || instances < 0 {
+      self.set_error(INVALID_VALUE);
+      return;
+    }
+    if count == 0 || instances == 0 {
+      return;
+    }
+    let type_size = match type_ {
+      0x1401 => 1,
+      0x1403 => 2,
+      0x1405 => 4,
+      _ => {
+        self.set_error(INVALID_ENUM);
+        return;
+      }
+    };
+    let Some(buffer_key) = self.draw.vao.element else {
+      self.set_error(INVALID_OPERATION);
+      return;
+    };
+    let Some(buffer) = self.draw.buffers.get(buffer_key) else {
+      self.set_error(INVALID_OPERATION);
+      return;
+    };
+    let start = offset as usize;
+    let bytes = count as usize * type_size;
+    if start.saturating_add(bytes) > buffer.bytes.len() {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    let mut indices = Vec::with_capacity(count as usize);
+    for index in 0..count as usize {
+      let at = start + index * type_size;
+      let value = match type_size {
+        1 => buffer.bytes[at] as u32,
+        2 => u16::from_le_bytes(buffer.bytes[at..at + 2].try_into().unwrap())
+          as u32,
+        _ => u32::from_le_bytes(buffer.bytes[at..at + 4].try_into().unwrap()),
+      };
+      indices.push(value);
+    }
+    self.draw_assembled(mode, indices, instances as u32);
+  }
+
+  pub fn blend_func(&mut self, src: u32, dst: u32) {
+    self.blend_func_separate(src, dst, src, dst);
+  }
+
+  pub fn blend_func_separate(
+    &mut self,
+    src_rgb: u32,
+    dst_rgb: u32,
+    src_a: u32,
+    dst_a: u32,
+  ) {
+    if blend_factor(src_rgb).is_none()
+      || blend_factor(dst_rgb).is_none()
+      || blend_factor(src_a).is_none()
+      || blend_factor(dst_a).is_none()
+    {
+      self.set_error(INVALID_ENUM);
+      return;
+    }
+    self.draw.blend.src_rgb = src_rgb;
+    self.draw.blend.dst_rgb = dst_rgb;
+    self.draw.blend.src_a = src_a;
+    self.draw.blend.dst_a = dst_a;
+  }
+
+  pub fn blend_equation(&mut self, equation: u32) {
+    self.blend_equation_separate(equation, equation);
+  }
+
+  pub fn blend_equation_separate(&mut self, rgb: u32, alpha: u32) {
+    if blend_op(rgb).is_none() || blend_op(alpha).is_none() {
+      self.set_error(INVALID_ENUM);
+      return;
+    }
+    self.draw.blend.eq_rgb = rgb;
+    self.draw.blend.eq_a = alpha;
+  }
+
+  pub fn blend_color(&mut self, red: f32, green: f32, blue: f32, alpha: f32) {
+    self.draw.blend.color = [red, green, blue, alpha];
+  }
+
+  pub fn depth_func(&mut self, func: u32) {
+    if compare(func).is_none() {
+      self.set_error(INVALID_ENUM);
+      return;
+    }
+    self.draw.depth.func = func;
+  }
+
+  pub fn depth_mask(&mut self, write: bool) {
+    self.depth_mask = write;
+  }
+
+  pub fn create_vertex_array(&mut self) -> u64 {
+    if self.version < 2 {
+      self.set_error(INVALID_OPERATION);
+      return 0;
+    }
+    self.draw.vaos.insert(Vao::default()).data().as_ffi()
+  }
+
+  pub fn bind_vertex_array(&mut self, array: u64) {
+    if self.version < 2 {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    self.save_vao();
+    if array == 0 {
+      self.draw.bound_vao = None;
+      self.draw.vao = self.draw.default_vao.clone();
+      return;
+    }
+    let key = key::<VaoKey>(array);
+    if self.draw.vaos.get(key).is_none() {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    self.draw.seen_vaos.insert(key);
+    self.draw.bound_vao = Some(key);
+    self.draw.vao = self.draw.vaos[key].clone();
+  }
+
+  pub fn uniform_block_index(&mut self, program: u64, name: &str) -> u32 {
+    if self.version < 2 {
+      self.set_error(INVALID_OPERATION);
+      return 0xFFFF_FFFF;
+    }
+    let Some(record) = self.draw.programs.get(key(program)) else {
+      self.set_error(INVALID_OPERATION);
+      return 0xFFFF_FFFF;
+    };
+    let Some(linked) = record.linked.as_ref() else {
+      return 0xFFFF_FFFF;
+    };
+    linked
+      .plan
+      .blocks
+      .iter()
+      .position(|block| block.name == name)
+      .map(|index| index as u32)
+      .unwrap_or(0xFFFF_FFFF)
+  }
+
+  pub fn uniform_block_binding(
+    &mut self,
+    program: u64,
+    index: u32,
+    binding: u32,
+  ) {
+    if self.version < 2 {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    let Some(record) = self.draw.programs.get_mut(key(program)) else {
+      self.set_error(INVALID_OPERATION);
+      return;
+    };
+    let Some(linked) = record.linked.as_mut() else {
+      self.set_error(INVALID_OPERATION);
+      return;
+    };
+    let Some(slot) = linked.block_bindings.get_mut(index as usize) else {
+      self.set_error(INVALID_VALUE);
+      return;
+    };
+    *slot = binding;
+  }
+
+  pub fn bind_buffer_base(&mut self, target: u32, index: u32, buffer: u64) {
+    self.bind_buffer_range(target, index, buffer, 0, -1);
+  }
+
+  pub fn bind_buffer_range(
+    &mut self,
+    target: u32,
+    index: u32,
+    buffer: u64,
+    offset: i32,
+    size: i32,
+  ) {
+    if self.version < 2 {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    if target != UNIFORM_BUFFER {
+      self.set_error(INVALID_ENUM);
+      return;
+    }
+    if index >= 8 || offset < 0 || (size < 0 && size != -1) {
+      self.set_error(INVALID_VALUE);
+      return;
+    }
+    if size != -1 && (offset % 256 != 0 || size % 256 != 0) {
+      self.set_error(INVALID_VALUE);
+      return;
+    }
+    if !self.claim_buffer_target(buffer, target) {
+      return;
+    }
+    let stored = if buffer == 0 {
+      None
+    } else {
+      Some(IndexedUniform {
+        buffer: key::<BufferKey>(buffer),
+        offset: offset as u32,
+        size: (size >= 0).then_some(size as u32),
+      })
+    };
+    self.draw.indexed_uniforms[index as usize] = stored;
+  }
+
+  fn save_vao(&mut self) {
+    if let Some(key) = self.draw.bound_vao {
+      if let Some(slot) = self.draw.vaos.get_mut(key) {
+        *slot = self.draw.vao.clone();
+      }
+    } else {
+      self.draw.default_vao = self.draw.vao.clone();
+    }
+  }
+
+  fn uniform_gpu(
+    &self,
+    device: &wgpu::Device,
+    point: u32,
+  ) -> Option<wgpu::Buffer> {
+    let indexed = self.draw.indexed_uniforms.get(point as usize)?.as_ref()?;
+    let bytes = &self.draw.buffers.get(indexed.buffer)?.bytes;
+    let start = indexed.offset as usize;
+    if start > bytes.len() {
+      return None;
+    }
+    let end = indexed
+      .size
+      .map(|size| start.saturating_add(size as usize))
+      .unwrap_or(bytes.len())
+      .min(bytes.len());
+    let mut data = bytes[start..end].to_vec();
+    if data.is_empty() {
+      return None;
+    }
+    data.resize(data.len().div_ceil(16) * 16, 0);
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+      label: Some("yuzuko-webgl-ubo"),
+      size: data.len() as u64,
+      usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+      mapped_at_creation: true,
+    });
+    buffer
+      .slice(..)
+      .get_mapped_range_mut()
+      .unwrap()
+      .copy_from_slice(&data);
+    buffer.unmap();
+    Some(buffer)
+  }
+
+  pub fn cull_face(&mut self, mode: u32) {
+    if !matches!(mode, 0x0404 | 0x0405 | 0x0408) {
+      self.set_error(INVALID_ENUM);
+      return;
+    }
+    self.draw.cull.face = mode;
+  }
+
+  pub fn front_face(&mut self, mode: u32) {
+    match mode {
+      0x0900 => self.draw.cull.cw = true,
+      0x0901 => self.draw.cull.cw = false,
+      _ => self.set_error(INVALID_ENUM),
+    }
+  }
+
+  pub fn line_width(&mut self, width: f32) {
+    if width <= 0.0 {
+      self.set_error(INVALID_VALUE);
+      return;
+    }
+    self.draw.line_width = width;
+  }
+
+  fn buffer_mut(&mut self, target: u32) -> Option<&mut GpuBuffer> {
+    let key = match target {
+      ARRAY_BUFFER => self.draw.array_buffer?,
+      ELEMENT_ARRAY_BUFFER => self.draw.vao.element?,
+      UNIFORM_BUFFER => self.draw.uniform_buffer?,
+      _ => return None,
+    };
+    self.draw.buffers.get_mut(key)
+  }
+
+  fn fail_link(&mut self, program: ProgramKey, message: &str) {
+    let Some(record) = self.draw.programs.get_mut(program) else {
+      return;
+    };
+    record.link_ok = false;
+    record.log = message.to_string();
+    record.linked = None;
+    record.generation = record.generation.wrapping_add(1);
+  }
+
+  fn set_attrib_enabled(&mut self, index: u32, enabled: bool) {
+    if index as usize >= MAX_ATTRIBS {
+      self.set_error(INVALID_VALUE);
+      return;
+    }
+    self.draw.vao.attribs[index as usize].enabled = enabled;
+  }
+
+  fn location(&self, location: u64) -> Option<Location> {
+    let location = self.draw.locations.get(key(location))?;
+    Some(Location {
+      program: location.program,
+      generation: location.generation,
+      index: location.index,
+    })
+  }
+
+  fn write_uniform(
+    &mut self,
+    location: u64,
+    values: &[f32],
+    components: u8,
+    _int: bool,
+  ) {
+    let Some(location) = self.location(location) else {
+      self.set_error(INVALID_OPERATION);
+      return;
+    };
+    let Some(program) = self.draw.programs.get_mut(location.program) else {
+      self.set_error(INVALID_OPERATION);
+      return;
+    };
+    if program.generation != location.generation {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    let Some(linked) = program.linked.as_mut() else {
+      self.set_error(INVALID_OPERATION);
+      return;
+    };
+    let Some(uni) = linked
+      .uniforms
+      .get(location.index as usize)
+      .and_then(Uni::copied_kind)
+    else {
+      self.set_error(INVALID_OPERATION);
+      return;
+    };
+    if let UniKind::Sampler { index } = uni.kind {
+      if components != 1 || values.len() != 1 {
+        self.set_error(INVALID_OPERATION);
+        return;
+      }
+      if let Some(slot) = linked.sampler_units.get_mut(index) {
+        *slot = values[0] as i32;
+      }
+      return;
+    }
+    let UniKind::F32 { components: got } = uni.kind else {
+      self.set_error(INVALID_OPERATION);
+      return;
+    };
+    if got != components
+      || values.is_empty()
+      || !values.len().is_multiple_of(components as usize)
+    {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    let sets = (values.len() / components as usize).min(uni.count as usize);
+    for set in 0..sets {
+      let at = uni.offset as usize + set * uni.stride.max(1) as usize;
+      for component in 0..components as usize {
+        let value = values[set * components as usize + component];
+        let start = at + component * 4;
+        if start + 4 > linked.shadow.len() {
+          self.set_error(INVALID_OPERATION);
+          return;
+        }
+        linked.shadow[start..start + 4].copy_from_slice(&value.to_le_bytes());
+      }
+    }
+    linked.dirty = true;
+  }
+
+  fn draw_assembled(&mut self, mode: u32, indices: Vec<u32>, instances: u32) {
+    let Some(assembled) = assemble(mode, &indices) else {
+      self.set_error(INVALID_ENUM);
+      return;
+    };
+    if assembled.is_empty() {
+      return;
+    }
+    if self.draw.cull.enabled && self.draw.cull.face == 0x0408 {
+      return;
+    }
+    let Some(program_key) = self.draw.program else {
+      self.set_error(INVALID_OPERATION);
+      return;
+    };
+    let Some(program) = self.draw.programs.get(program_key) else {
+      self.set_error(INVALID_OPERATION);
+      return;
+    };
+    if !program.link_ok {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    let generation = program.generation;
+    let Some(linked) = program.linked.as_ref() else {
+      self.set_error(INVALID_OPERATION);
+      return;
+    };
+    let inputs = linked.inputs.clone();
+    let vs = linked.vs.clone();
+    let fs = linked.fs.clone();
+    let layout = linked.layout.clone();
+    let uniform = linked.uniform.clone();
+    let plan = linked.plan.clone();
+    let sampler_units = linked.sampler_units.clone();
+    let block_bindings = linked.block_bindings.clone();
+    let color_targets = linked.color_targets;
+    let dirty = linked.dirty;
+    if dirty
+      && let (Some(buffer), Some(record)) = (
+        uniform.clone(),
+        self
+          .draw
+          .programs
+          .get_mut(program_key)
+          .and_then(|program| program.linked.as_mut()),
+      )
+    {
+      self.queue.write_buffer(&buffer, 0, &record.shadow);
+      record.dirty = false;
+    }
+    let attribs = self.draw.vao.attribs;
+    let current = self.draw.current;
+    let mut steps = [255u8; MAX_ATTRIBS];
+    let mut fetched = Vec::new();
+    for input in &inputs {
+      let location = input.location as usize;
+      if location >= MAX_ATTRIBS {
+        self.set_error(INVALID_OPERATION);
+        return;
+      }
+      let attrib = attribs[location];
+      if attrib.divisor > 1 {
+        self.set_error(INVALID_OPERATION);
+        return;
+      }
+      let count = if attrib.divisor == 1 {
+        instances
+      } else {
+        assembled.len() as u32
+      };
+      let mut data = Vec::with_capacity(count as usize * 4);
+      let bytes = attrib
+        .buffer
+        .and_then(|key| self.draw.buffers.get(key))
+        .map(|buffer| buffer.bytes.as_slice());
+      if attrib.enabled && bytes.is_none() {
+        self.set_error(INVALID_OPERATION);
+        return;
+      }
+      let shader_components = components(&input.type_name);
+      for slot in 0..count {
+        let value = if !attrib.enabled {
+          current[location]
+        } else {
+          let source = if attrib.divisor == 1 {
+            slot
+          } else {
+            assembled[slot as usize]
+          };
+          fetch(
+            bytes.unwrap_or(&[]),
+            attrib.offset,
+            attrib.stride,
+            source,
+            attrib.size,
+            attrib.type_,
+            attrib.normalized,
+          )
+        };
+        for component in value.iter().take(shader_components) {
+          data.extend(component.to_le_bytes());
+        }
+      }
+      steps[location] = if attrib.divisor == 1 { 1 } else { 0 };
+      fetched.push(Fetched {
+        location: input.location,
+        format: vertex_format(&input.type_name),
+        step: if attrib.divisor == 1 {
+          wgpu::VertexStepMode::Instance
+        } else {
+          wgpu::VertexStepMode::Vertex
+        },
+        data,
+      });
+    }
+    let device = self.device.clone();
+    let mut vertex_buffers = Vec::new();
+    for item in &fetched {
+      if item.data.is_empty() {
+        continue;
+      }
+      let size = item.data.len().div_ceil(4) * 4;
+      let mut padded = item.data.clone();
+      padded.resize(size, 0);
+      let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("yuzuko-webgl-attrib"),
+        size: size as u64,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: true,
+      });
+      buffer
+        .slice(..)
+        .get_mapped_range_mut()
+        .unwrap()
+        .copy_from_slice(&padded);
+      buffer.unmap();
+      vertex_buffers.push(buffer);
+    }
+    let topology = match mode {
+      0x0000 => wgpu::PrimitiveTopology::PointList,
+      0x0001..=0x0003 => wgpu::PrimitiveTopology::LineList,
+      _ => wgpu::PrimitiveTopology::TriangleList,
+    };
+    let Some(images) = self.pass_images(color_targets as usize) else {
+      return;
+    };
+    if images.width == 0 || images.height == 0 {
+      return;
+    }
+    let key = PipeKey {
+      program: program_key.data().as_ffi(),
+      generation,
+      topology: topology as u32,
+      blend: self.draw.blend.enabled,
+      src_rgb: self.draw.blend.src_rgb,
+      dst_rgb: self.draw.blend.dst_rgb,
+      src_a: self.draw.blend.src_a,
+      dst_a: self.draw.blend.dst_a,
+      eq_rgb: self.draw.blend.eq_rgb,
+      eq_a: self.draw.blend.eq_a,
+      depth_test: self.draw.depth.test,
+      depth_func: self.draw.depth.func,
+      depth_write: self.depth_mask,
+      cull: self.draw.cull.enabled,
+      cull_face: self.draw.cull.face,
+      front_cw: self.draw.cull.cw,
+      mask: mask_bits(self.color_mask, self.attrs.alpha),
+      steps,
+      has_depth: images.depth.is_some(),
+      has_stencil: images.stencil,
+      colors: color_targets,
+    };
+    let pipeline = if let Some(pipeline) = self.draw.pipelines.get(&key) {
+      pipeline.clone()
+    } else {
+      match self.create_pipeline(
+        &device,
+        (&vs, &fs),
+        &layout,
+        &fetched,
+        key,
+        topology,
+      ) {
+        Some(pipeline) => pipeline,
+        None => return,
+      }
+    };
+    let bind = self.bind_group(
+      &device,
+      &layout,
+      &uniform,
+      &plan,
+      &sampler_units,
+      &block_bindings,
+    );
+    let (target_width, target_height) = (images.width, images.height);
+    let scissor = if self.scissor_test {
+      self.scissor_box
+    } else {
+      [0, 0, target_width as i32, target_height as i32]
+    };
+    let Some((sx, sy, sw, sh)) = self.clip_rect(scissor) else {
+      return;
+    };
+    let [vx, vy, vw, vh] = self.viewport;
+    if vw <= 0 || vh <= 0 {
+      return;
+    }
+    let wgpu_y = if crate::engine::ROW0_IS_TOP {
+      target_height as i32 - (vy + vh)
+    } else {
+      vy
+    };
+    let has_stencil = images.stencil;
+    let mut encoder =
+      device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("yuzuko-webgl-draw"),
+      });
+    {
+      let depth = images.depth.as_ref().map(|view| {
+        wgpu::RenderPassDepthStencilAttachment {
+          view,
+          depth_ops: Some(wgpu::Operations {
+            load: wgpu::LoadOp::Load,
+            store: wgpu::StoreOp::Store,
+          }),
+          stencil_ops: has_stencil.then_some(wgpu::Operations {
+            load: wgpu::LoadOp::Load,
+            store: wgpu::StoreOp::Store,
+          }),
+        }
+      });
+      let attachments: Vec<Option<wgpu::RenderPassColorAttachment>> = images
+        .colors
+        .iter()
+        .map(|color| {
+          color.as_ref().map(|color| wgpu::RenderPassColorAttachment {
+            view: &color.view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+              load: wgpu::LoadOp::Load,
+              store: wgpu::StoreOp::Store,
+            },
+          })
+        })
+        .collect();
+      let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("yuzuko-webgl-draw"),
+        color_attachments: &attachments,
+        depth_stencil_attachment: depth,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+      });
+      pass.set_pipeline(&pipeline);
+      if let Some(bind) = &bind {
+        pass.set_bind_group(0, bind, &[]);
+      }
+      pass.set_viewport(
+        vx as f32,
+        wgpu_y as f32,
+        vw as f32,
+        vh as f32,
+        0.0,
+        1.0,
+      );
+      pass.set_scissor_rect(sx, sy, sw, sh);
+      let [r, g, b, a] = self.draw.blend.color;
+      pass.set_blend_constant(wgpu::Color {
+        r: r as f64,
+        g: g as f64,
+        b: b as f64,
+        a: a as f64,
+      });
+      for (slot, buffer) in vertex_buffers.iter().enumerate() {
+        pass.set_vertex_buffer(slot as u32, buffer.slice(..));
+      }
+      pass.draw(0..assembled.len() as u32, 0..instances);
+    }
+    self.queue.submit([encoder.finish()]);
+    crate::gpu::poll(&self.device);
+  }
+
+  fn create_pipeline(
+    &mut self,
+    device: &wgpu::Device,
+    stages: (&wgpu::ShaderModule, &wgpu::ShaderModule),
+    layout: &Option<wgpu::BindGroupLayout>,
+    fetched: &[Fetched],
+    key: PipeKey,
+    topology: wgpu::PrimitiveTopology,
+  ) -> Option<wgpu::RenderPipeline> {
+    let (vs, fs) = stages;
+    let mut attributes = Vec::new();
+    let mut strides = Vec::new();
+    let mut steps = Vec::new();
+    for item in fetched {
+      attributes.push(wgpu::VertexAttribute {
+        format: item.format,
+        offset: 0,
+        shader_location: item.location,
+      });
+      strides.push(format_size(item.format));
+      steps.push(item.step);
+    }
+    let mut buffers = Vec::new();
+    for (index, attribute) in attributes.iter().enumerate() {
+      buffers.push(Some(wgpu::VertexBufferLayout {
+        array_stride: strides[index],
+        step_mode: steps[index],
+        attributes: std::slice::from_ref(attribute),
+      }));
+    }
+    let group_slot = [layout.as_ref()];
+    let groups: &[Option<&wgpu::BindGroupLayout>] =
+      if layout.is_some() { &group_slot } else { &[] };
+    let pipeline_layout =
+      device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("yuzuko-webgl"),
+        bind_group_layouts: groups,
+        immediate_size: 0,
+      });
+    let blend = self.draw.blend.enabled.then(|| wgpu::BlendState {
+      color: wgpu::BlendComponent {
+        src_factor: blend_factor(self.draw.blend.src_rgb)
+          .unwrap_or(wgpu::BlendFactor::One),
+        dst_factor: blend_factor(self.draw.blend.dst_rgb)
+          .unwrap_or(wgpu::BlendFactor::Zero),
+        operation: blend_op(self.draw.blend.eq_rgb)
+          .unwrap_or(wgpu::BlendOperation::Add),
+      },
+      alpha: wgpu::BlendComponent {
+        src_factor: blend_factor(self.draw.blend.src_a)
+          .unwrap_or(wgpu::BlendFactor::One),
+        dst_factor: blend_factor(self.draw.blend.dst_a)
+          .unwrap_or(wgpu::BlendFactor::Zero),
+        operation: blend_op(self.draw.blend.eq_a)
+          .unwrap_or(wgpu::BlendOperation::Add),
+      },
+    });
+    let mut targets = Vec::new();
+    for _ in 0..key.colors.max(1) {
+      targets.push(Some(wgpu::ColorTargetState {
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        blend,
+        write_mask: color_writes(key.mask),
+      }));
+    }
+    let depth_stencil = key.has_depth.then(|| wgpu::DepthStencilState {
+      format: if key.has_stencil {
+        wgpu::TextureFormat::Depth24PlusStencil8
+      } else {
+        wgpu::TextureFormat::Depth24Plus
+      },
+      depth_write_enabled: Some(self.draw.depth.test && self.depth_mask),
+      depth_compare: self.draw.depth.test.then(|| {
+        compare(self.draw.depth.func).unwrap_or(wgpu::CompareFunction::Less)
+      }),
+      stencil: wgpu::StencilState::default(),
+      bias: wgpu::DepthBiasState::default(),
+    });
+    let cull_mode = if self.draw.cull.enabled {
+      match self.draw.cull.face {
+        0x0404 => Some(wgpu::Face::Front),
+        0x0405 => Some(wgpu::Face::Back),
+        _ => None,
+      }
+    } else {
+      None
+    };
+    // Winding is tested in clip space, which stays y-up after the viewport
+    // flip, so GL CCW is wgpu CCW.
+    let front_face = if self.draw.cull.cw {
+      wgpu::FrontFace::Cw
+    } else {
+      wgpu::FrontFace::Ccw
+    };
+    let error_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let pipeline =
+      device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("yuzuko-webgl"),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+          module: vs,
+          entry_point: Some("main"),
+          compilation_options: wgpu::PipelineCompilationOptions::default(),
+          buffers: &buffers,
+        },
+        primitive: wgpu::PrimitiveState {
+          topology,
+          front_face,
+          cull_mode,
+          ..Default::default()
+        },
+        depth_stencil,
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+          module: fs,
+          entry_point: Some("main"),
+          compilation_options: wgpu::PipelineCompilationOptions::default(),
+          targets: &targets,
+        }),
+        multiview_mask: None,
+        cache: None,
+      });
+    let error = pollster::block_on(error_scope.pop());
+    if let Some(error) = error {
+      self.set_error(INVALID_OPERATION);
+      if let Some(program) = self.draw.programs.get_mut(key_from_pipe(key)) {
+        program.log = error.to_string();
+      }
+      return None;
+    }
+    self.draw.pipelines.insert(key, pipeline.clone());
+    Some(pipeline)
+  }
+
+  fn bind_group(
+    &mut self,
+    device: &wgpu::Device,
+    layout: &Option<wgpu::BindGroupLayout>,
+    uniform: &Option<wgpu::Buffer>,
+    plan: &Plan,
+    sampler_units: &[i32],
+    block_bindings: &[u32],
+  ) -> Option<wgpu::BindGroup> {
+    let layout = layout.as_ref()?;
+    let mut entries = Vec::new();
+    if let (Some(binding), Some(buffer)) = (plan.default_binding, uniform) {
+      entries.push(wgpu::BindGroupEntry {
+        binding,
+        resource: buffer.as_entire_binding(),
+      });
+    }
+    let zero = crate::gpu::with_gpu(|gpu| gpu.zero_buffer.clone());
+    let mut block_buffers = Vec::new();
+    for (index, _) in plan.blocks.iter().enumerate() {
+      let point = block_bindings.get(index).copied().unwrap_or(0);
+      block_buffers.push(self.uniform_gpu(device, point));
+    }
+    let sampled = self.sampled_pair(device, plan, sampler_units);
+    for (index, sampler) in plan.samplers.iter().enumerate() {
+      let Some((view, gpu_sampler)) = sampled.get(index) else {
+        continue;
+      };
+      entries.push(wgpu::BindGroupEntry {
+        binding: sampler.texture_binding,
+        resource: wgpu::BindingResource::TextureView(view),
+      });
+      entries.push(wgpu::BindGroupEntry {
+        binding: sampler.sampler_binding,
+        resource: wgpu::BindingResource::Sampler(gpu_sampler),
+      });
+    }
+    for (block, buffer) in plan.blocks.iter().zip(&block_buffers) {
+      let resource = if let Some(buffer) = buffer {
+        buffer.as_entire_binding()
+      } else if let Some(zero) = &zero {
+        zero.as_entire_binding()
+      } else {
+        continue;
+      };
+      entries.push(wgpu::BindGroupEntry {
+        binding: block.wgpu_binding,
+        resource,
+      });
+    }
+    Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+      label: Some("yuzuko-webgl"),
+      layout,
+      entries: &entries,
+    }))
+  }
+
+  fn sampled_pair(
+    &mut self,
+    device: &wgpu::Device,
+    plan: &Plan,
+    sampler_units: &[i32],
+  ) -> Vec<(wgpu::TextureView, wgpu::Sampler)> {
+    let mut resolved = Vec::with_capacity(plan.samplers.len());
+    for (index, sampler) in plan.samplers.iter().enumerate() {
+      let unit =
+        sampler_units.get(index).copied().unwrap_or(0).clamp(0, 7) as usize;
+      let slot = crate::texture::sampler_slot(sampler.kind);
+      let key = self.draw.units.get(unit).and_then(|unit| unit.bound[slot]);
+      let found = key.and_then(|key| {
+        let texture = self.draw.textures.get(key)?;
+        if !texture.is_complete(self.version) {
+          return None;
+        }
+        Some((texture.view.clone()?, texture.sampler.clone()?))
+      });
+      resolved.push((sampler.kind, found));
+    }
+    resolved
+      .into_iter()
+      .map(|(kind, found)| {
+        found.unwrap_or_else(|| self.placeholder_pair(device, kind))
+      })
+      .collect()
+  }
+
+  fn placeholder_pair(
+    &mut self,
+    device: &wgpu::Device,
+    kind: glsl::SamplerKind,
+  ) -> (wgpu::TextureView, wgpu::Sampler) {
+    let (cube, volume, array, sampler) = {
+      let extras = self.extras(device);
+      (
+        extras.cube.clone(),
+        extras.d3.clone(),
+        extras.array.clone(),
+        extras.sampler.clone(),
+      )
+    };
+    let view = match kind {
+      glsl::SamplerKind::D2 => {
+        crate::gpu::with_gpu(|gpu| gpu.placeholder_view.clone())
+          .unwrap_or(array)
+      }
+      glsl::SamplerKind::Cube => cube,
+      glsl::SamplerKind::D3 => volume,
+      glsl::SamplerKind::D2Array => array,
+    };
+    (view, sampler)
+  }
+
+  fn extras(&mut self, device: &wgpu::Device) -> &Extras {
+    if self.draw.extras.is_none() {
+      self.draw.extras = Some(Extras {
+        cube: solid_view(
+          device,
+          &self.queue,
+          wgpu::TextureDimension::D2,
+          6,
+          wgpu::TextureViewDimension::Cube,
+        ),
+        d3: solid_view(
+          device,
+          &self.queue,
+          wgpu::TextureDimension::D3,
+          1,
+          wgpu::TextureViewDimension::D3,
+        ),
+        array: solid_view(
+          device,
+          &self.queue,
+          wgpu::TextureDimension::D2,
+          1,
+          wgpu::TextureViewDimension::D2Array,
+        ),
+        sampler: device.create_sampler(&wgpu::SamplerDescriptor {
+          label: Some("yuzuko-webgl-placeholder"),
+          address_mode_u: wgpu::AddressMode::ClampToEdge,
+          address_mode_v: wgpu::AddressMode::ClampToEdge,
+          address_mode_w: wgpu::AddressMode::ClampToEdge,
+          mag_filter: wgpu::FilterMode::Nearest,
+          min_filter: wgpu::FilterMode::Nearest,
+          mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+          ..Default::default()
+        }),
+      });
+    }
+    self.draw.extras.as_ref().unwrap()
+  }
+}
+
+impl Engine {
+  pub fn fixed_state(&self) -> FixedState {
+    FixedState {
+      array_buffer: ffi(self.draw.array_buffer),
+      element_buffer: ffi(self.draw.vao.element),
+      uniform_buffer: ffi(self.draw.uniform_buffer),
+      program: ffi(self.draw.program),
+      vertex_array: ffi(self.draw.bound_vao),
+      blend: self.draw.blend.enabled,
+      src_rgb: self.draw.blend.src_rgb,
+      dst_rgb: self.draw.blend.dst_rgb,
+      src_alpha: self.draw.blend.src_a,
+      dst_alpha: self.draw.blend.dst_a,
+      equation_rgb: self.draw.blend.eq_rgb,
+      equation_alpha: self.draw.blend.eq_a,
+      blend_color: self.draw.blend.color,
+      depth_test: self.draw.depth.test,
+      depth_func: self.draw.depth.func,
+      cull: self.draw.cull.enabled,
+      cull_face: self.draw.cull.face,
+      front_face: if self.draw.cull.cw { 0x0900 } else { 0x0901 },
+      dither: self.draw.dither,
+      stencil_test: self.draw.stencil_test,
+      polygon_offset_fill: self.draw.polygon_offset_fill,
+      sample_alpha_to_coverage: self.draw.sample_alpha_to_coverage,
+      sample_coverage: self.draw.sample_coverage,
+      line_width: self.draw.line_width,
+      active_texture: 0x84C0 + self.draw.active_texture as u32,
+    }
+  }
+
+  pub fn has_buffer(&self, buffer: u64) -> bool {
+    self
+      .draw
+      .buffers
+      .get(key::<BufferKey>(buffer))
+      .is_some_and(|stored| stored.bound && !stored.deleted)
+  }
+
+  /// Detach `buffer` from the bound vertex array and from context bind
+  /// points. An unbound vertex array keeps the name, and the bytes stay
+  /// until that attachment is gone. The returned ids were removed.
+  pub fn delete_buffer(&mut self, buffer: u64) -> Vec<u64> {
+    if buffer == 0 {
+      return Vec::new();
+    }
+    let key = key::<BufferKey>(buffer);
+    let Some(stored) = self.draw.buffers.get_mut(key) else {
+      return Vec::new();
+    };
+    if stored.deleted {
+      return Vec::new();
+    }
+    stored.deleted = true;
+    if self.draw.array_buffer == Some(key) {
+      self.draw.array_buffer = None;
+    }
+    if self.draw.uniform_buffer == Some(key) {
+      self.draw.uniform_buffer = None;
+    }
+    for slot in &mut self.draw.indexed_uniforms {
+      if slot.as_ref().is_some_and(|item| item.buffer == key) {
+        *slot = None;
+      }
+    }
+    detach_buffer(&mut self.draw.vao, key);
+    if self.draw.bound_vao.is_none() {
+      self.draw.default_vao = self.draw.vao.clone();
+    }
+    self.reap_deleted_buffers()
+  }
+
+  pub fn has_shader(&self, shader: u64) -> bool {
+    shader != 0 && self.draw.shaders.contains_key(key(shader))
+  }
+
+  pub fn delete_shader(&mut self, shader: u64) {
+    if shader == 0 {
+      return;
+    }
+    let key = key::<ShaderKey>(shader);
+    if self.draw.shaders.remove(key).is_none() {
+      return;
+    }
+    for program in self.draw.programs.values_mut() {
+      program.shaders.retain(|item| *item != key);
+    }
+  }
+
+  pub fn has_program(&self, program: u64) -> bool {
+    program != 0 && self.draw.programs.contains_key(key(program))
+  }
+
+  pub fn delete_program(&mut self, program: u64) {
+    if program == 0 {
+      return;
+    }
+    let key = key::<ProgramKey>(program);
+    if self.draw.programs.remove(key).is_none() {
+      return;
+    }
+    if self.draw.program == Some(key) {
+      self.draw.program = None;
+    }
+  }
+
+  pub fn has_vertex_array(&self, array: u64) -> bool {
+    let key = key::<VaoKey>(array);
+    self.draw.seen_vaos.contains(&key) && self.draw.vaos.contains_key(key)
+  }
+
+  /// Remove the vertex array. Buffer ids returned with it were kept only by
+  /// that array after `deleteBuffer`.
+  pub fn delete_vertex_array(&mut self, array: u64) -> Vec<u64> {
+    if array == 0 {
+      return Vec::new();
+    }
+    let key = key::<VaoKey>(array);
+    if self.draw.vaos.remove(key).is_none() {
+      return Vec::new();
+    }
+    self.draw.seen_vaos.remove(&key);
+    if self.draw.bound_vao == Some(key) {
+      self.draw.vao = self.draw.default_vao.clone();
+      self.draw.bound_vao = None;
+    }
+    self.reap_deleted_buffers()
+  }
+
+  fn buffer_referenced(&self, key: BufferKey) -> bool {
+    if vao_uses(&self.draw.vao, key) {
+      return true;
+    }
+    if self.draw.bound_vao.is_some() && vao_uses(&self.draw.default_vao, key) {
+      return true;
+    }
+    self
+      .draw
+      .vaos
+      .iter()
+      .any(|(id, vao)| self.draw.bound_vao != Some(id) && vao_uses(vao, key))
+  }
+
+  fn reap_deleted_buffers(&mut self) -> Vec<u64> {
+    let deleted: Vec<BufferKey> = self
+      .draw
+      .buffers
+      .iter()
+      .filter(|(_, buffer)| buffer.deleted)
+      .map(|(key, _)| key)
+      .collect();
+    let mut removed = Vec::new();
+    for key in deleted {
+      if self.buffer_referenced(key) {
+        continue;
+      }
+      self.draw.buffers.remove(key);
+      removed.push(key.data().as_ffi());
+    }
+    removed
+  }
+
+  pub fn shader_parameter(&mut self, shader: u64, pname: u32) -> Option<i32> {
+    let (compiled, stage) = {
+      let Some(shader) = self.draw.shaders.get(key(shader)) else {
+        self.set_error(INVALID_OPERATION);
+        return None;
+      };
+      (shader.compiled, shader.stage)
+    };
+    match pname {
+      0x8B81 => Some(i32::from(compiled)),
+      0x8B80 => Some(0),
+      0x8B4F => Some(match stage {
+        glsl::Stage::Vertex => VERTEX_SHADER,
+        glsl::Stage::Fragment => FRAGMENT_SHADER,
+      } as i32),
+      _ => {
+        self.set_error(INVALID_ENUM);
+        None
+      }
+    }
+  }
+
+  pub fn program_parameter(&mut self, program: u64, pname: u32) -> Option<i32> {
+    let (linked, attached, attributes, uniforms, blocks) = {
+      let Some(program) = self.draw.programs.get(key(program)) else {
+        self.set_error(INVALID_OPERATION);
+        return None;
+      };
+      (
+        program.link_ok,
+        program.shaders.len() as i32,
+        program
+          .linked
+          .as_ref()
+          .map(|item| item.inputs.len())
+          .unwrap_or(0) as i32,
+        program
+          .linked
+          .as_ref()
+          .map(|item| item.uniforms.len())
+          .unwrap_or(0) as i32,
+        program
+          .linked
+          .as_ref()
+          .map(|item| item.plan.blocks.len())
+          .unwrap_or(0) as i32,
+      )
+    };
+    match pname {
+      0x8B82 => Some(i32::from(linked)),
+      0x8B80 | 0x8B83 => Some(0),
+      0x8B85 => Some(attached),
+      0x8B89 => Some(attributes),
+      0x8B86 => Some(uniforms),
+      0x8A36 => {
+        if self.version < 2 {
+          self.set_error(INVALID_ENUM);
+          None
+        } else {
+          Some(blocks)
+        }
+      }
+      _ => {
+        self.set_error(INVALID_ENUM);
+        None
+      }
+    }
+  }
+
+  pub fn active_info(
+    &mut self,
+    program: u64,
+    index: u32,
+    uniform: bool,
+  ) -> Option<ActiveInfo> {
+    let found = lookup_active(&self.draw, program, index, uniform);
+    match found {
+      Ok(info) => Some(info),
+      Err(error) => {
+        self.set_error(error);
+        None
+      }
+    }
+  }
+
+  pub fn attached_shaders(&mut self, program: u64) -> Option<Vec<u64>> {
+    let Some(program) = self.draw.programs.get(key(program)) else {
+      self.set_error(INVALID_OPERATION);
+      return None;
+    };
+    Some(
+      program
+        .shaders
+        .iter()
+        .map(|shader| shader.data().as_ffi())
+        .collect(),
+    )
+  }
+}
+
+pub struct FixedState {
+  pub array_buffer: u64,
+  pub element_buffer: u64,
+  pub uniform_buffer: u64,
+  pub program: u64,
+  pub vertex_array: u64,
+  pub blend: bool,
+  pub src_rgb: u32,
+  pub dst_rgb: u32,
+  pub src_alpha: u32,
+  pub dst_alpha: u32,
+  pub equation_rgb: u32,
+  pub equation_alpha: u32,
+  pub blend_color: [f32; 4],
+  pub depth_test: bool,
+  pub depth_func: u32,
+  pub cull: bool,
+  pub cull_face: u32,
+  pub front_face: u32,
+  pub dither: bool,
+  pub stencil_test: bool,
+  pub polygon_offset_fill: bool,
+  pub sample_alpha_to_coverage: bool,
+  pub sample_coverage: bool,
+  pub line_width: f32,
+  pub active_texture: u32,
+}
+
+pub struct ActiveInfo {
+  pub name: String,
+  pub size: i32,
+  pub type_: u32,
+}
+
+fn ffi<K: Key>(key: Option<K>) -> u64 {
+  key.map(|key| key.data().as_ffi()).unwrap_or(0)
+}
+
+fn detach_buffer(vao: &mut Vao, key: BufferKey) {
+  if vao.element == Some(key) {
+    vao.element = None;
+  }
+  for attrib in &mut vao.attribs {
+    if attrib.buffer == Some(key) {
+      attrib.buffer = None;
+    }
+  }
+}
+
+fn vao_uses(vao: &Vao, key: BufferKey) -> bool {
+  vao.element == Some(key)
+    || vao.attribs.iter().any(|attrib| attrib.buffer == Some(key))
+}
+
+fn lookup_active(
+  draw: &State,
+  program: u64,
+  index: u32,
+  uniform: bool,
+) -> Result<ActiveInfo, u32> {
+  let Some(program) = draw.programs.get(key(program)) else {
+    return Err(INVALID_OPERATION);
+  };
+  let Some(linked) = program.linked.as_ref() else {
+    return Err(INVALID_OPERATION);
+  };
+  if uniform {
+    let Some(uni) = linked.uniforms.get(index as usize) else {
+      return Err(INVALID_VALUE);
+    };
+    return Ok(ActiveInfo {
+      name: uni.name.clone(),
+      size: uni.count.max(1) as i32,
+      type_: uniform_type(uni.kind),
+    });
+  }
+  let Some(input) = linked.inputs.get(index as usize) else {
+    return Err(INVALID_VALUE);
+  };
+  Ok(ActiveInfo {
+    name: input.name.clone(),
+    size: 1,
+    type_: glsl::type_enum(&input.type_name).unwrap_or(FLOAT),
+  })
+}
+
+fn uniform_type(kind: UniKind) -> u32 {
+  match kind {
+    UniKind::F32 { components: 1 } => 0x1406,
+    UniKind::F32 { components: 2 } => 0x8B50,
+    UniKind::F32 { components: 3 } => 0x8B51,
+    UniKind::F32 { components } => {
+      let _ = components;
+      0x8B52
+    }
+    UniKind::I32 { components: 1 } => 0x1404,
+    UniKind::I32 { components: 2 } => 0x8B53,
+    UniKind::I32 { components: 3 } => 0x8B54,
+    UniKind::I32 { components } => {
+      let _ = components;
+      0x8B55
+    }
+    UniKind::U32 { components: 1 } => 0x1405,
+    UniKind::U32 { components: 2 } => 0x8DC6,
+    UniKind::U32 { components: 3 } => 0x8DC7,
+    UniKind::U32 { components } => {
+      let _ = components;
+      0x8DC8
+    }
+    UniKind::Mat {
+      columns: 2,
+      rows: 2,
+    } => 0x8B5A,
+    UniKind::Mat {
+      columns: 3,
+      rows: 3,
+    } => 0x8B5B,
+    UniKind::Mat {
+      columns: 4,
+      rows: 4,
+    } => 0x8B5C,
+    UniKind::Mat {
+      columns: 2,
+      rows: 3,
+    } => 0x8B65,
+    UniKind::Mat {
+      columns: 2,
+      rows: 4,
+    } => 0x8B66,
+    UniKind::Mat {
+      columns: 3,
+      rows: 2,
+    } => 0x8B67,
+    UniKind::Mat {
+      columns: 3,
+      rows: 4,
+    } => 0x8B68,
+    UniKind::Mat {
+      columns: 4,
+      rows: 2,
+    } => 0x8B69,
+    UniKind::Mat { columns, rows } => {
+      let _ = (columns, rows);
+      0x8B6A
+    }
+    UniKind::Sampler { index } => {
+      let _ = index;
+      0x8B5E
+    }
+  }
+}
+
+struct Fetched {
+  location: u32,
+  format: wgpu::VertexFormat,
+  step: wgpu::VertexStepMode,
+  data: Vec<u8>,
+}
+
+fn key<K: Key>(raw: u64) -> K {
+  K::from(KeyData::from_ffi(raw))
+}
+
+fn key_from_pipe(key: PipeKey) -> ProgramKey {
+  ProgramKey::from(KeyData::from_ffi(key.program))
+}
+
+trait CopiedKind {
+  fn copied_kind(&self) -> Option<UniCopy>;
+}
+
+struct UniCopy {
+  kind: UniKind,
+  offset: u32,
+  count: u32,
+  stride: u32,
+}
+
+impl CopiedKind for Uni {
+  fn copied_kind(&self) -> Option<UniCopy> {
+    Some(UniCopy {
+      kind: self.kind,
+      offset: self.offset,
+      count: self.count.max(1),
+      stride: self.stride,
+    })
+  }
+}
+
+fn write_matrix(shadow: &mut [u8], uni: &UniCopy, values: &[f32]) -> bool {
+  let UniKind::Mat { columns, rows } = uni.kind else {
+    return false;
+  };
+  let columns = columns as usize;
+  let rows = rows as usize;
+  let need = columns * rows * uni.count.max(1) as usize;
+  if values.len() < need {
+    return false;
+  }
+  for set in 0..uni.count.max(1) as usize {
+    let base = uni.offset as usize + set * uni.stride.max(1) as usize;
+    for column in 0..columns {
+      for row in 0..rows {
+        let value = values[set * columns * rows + column * rows + row];
+        let at = base + column * 16 + row * 4;
+        if at + 4 > shadow.len() {
+          return false;
+        }
+        shadow[at..at + 4].copy_from_slice(&value.to_le_bytes());
+      }
+    }
+  }
+  true
+}
+
+fn reflect(
+  vs: &naga::Module,
+  fs: &naga::Module,
+  plan: &Plan,
+) -> (u32, Vec<Uni>) {
+  let mut uniforms = Vec::new();
+  let mut span = 0u32;
+  if let Some((block_span, module, members)) =
+    find_block(fs, plan).or_else(|| find_block(vs, plan))
+  {
+    span = block_span.max(16);
+    for member in &plan.members {
+      let Some(found) = members
+        .iter()
+        .find(|item| item.name.as_deref() == Some(member.name.as_str()))
+      else {
+        continue;
+      };
+      let (kind, count, stride) = describe(module, found.ty);
+      uniforms.push(Uni {
+        name: member.name.clone(),
+        kind,
+        offset: found.offset,
+        count,
+        stride,
+      });
+    }
+  }
+  for (index, sampler) in plan.samplers.iter().enumerate() {
+    uniforms.push(Uni {
+      name: sampler.name.clone(),
+      kind: UniKind::Sampler { index },
+      offset: 0,
+      count: 1,
+      stride: 0,
+    });
+  }
+  if span as usize > 0
+    && uniforms.iter().any(|uni| {
+      matches!(
+        uni.kind,
+        UniKind::F32 { .. } | UniKind::I32 { .. } | UniKind::Mat { .. }
+      )
+    })
+  {
+    let end = uniforms
+      .iter()
+      .map(|uni| uni.offset + uni.stride.max(16) * uni.count.max(1))
+      .max()
+      .unwrap_or(span);
+    span = span.max(end);
+  }
+  (span, uniforms)
+}
+
+fn find_block<'a>(
+  module: &'a naga::Module,
+  plan: &Plan,
+) -> Option<(u32, &'a naga::Module, &'a [naga::StructMember])> {
+  let first = plan.members.first()?;
+  for (_, global) in module.global_variables.iter() {
+    if global.space != naga::AddressSpace::Uniform {
+      continue;
+    }
+    let naga::TypeInner::Struct { members, span } =
+      &module.types[global.ty].inner
+    else {
+      continue;
+    };
+    if members
+      .iter()
+      .any(|member| member.name.as_deref() == Some(first.name.as_str()))
+    {
+      return Some((*span, module, members));
+    }
+  }
+  None
+}
+
+fn describe(
+  module: &naga::Module,
+  ty: naga::Handle<naga::Type>,
+) -> (UniKind, u32, u32) {
+  match &module.types[ty].inner {
+    naga::TypeInner::Array { base, size, stride } => {
+      let count = match size {
+        naga::ArraySize::Constant(count) => count.get(),
+        _ => 1,
+      };
+      let (kind, _, _) = describe(module, *base);
+      (kind, count, *stride)
+    }
+    naga::TypeInner::Scalar(scalar) => (scalar_kind(*scalar, 1), 1, 4),
+    naga::TypeInner::Vector { size, scalar } => {
+      (scalar_kind(*scalar, *size as u8), 1, 16)
+    }
+    naga::TypeInner::Matrix { columns, rows, .. } => (
+      UniKind::Mat {
+        columns: *columns as u8,
+        rows: *rows as u8,
+      },
+      1,
+      *columns as u32 * 16,
+    ),
+    _ => (UniKind::F32 { components: 4 }, 1, 16),
+  }
+}
+
+fn scalar_kind(scalar: naga::Scalar, components: u8) -> UniKind {
+  match scalar.kind {
+    naga::ScalarKind::Sint | naga::ScalarKind::Bool => {
+      UniKind::I32 { components }
+    }
+    naga::ScalarKind::Uint => UniKind::U32 { components },
+    _ => UniKind::F32 { components },
+  }
+}
+
+fn layout_entries(plan: &Plan) -> Vec<wgpu::BindGroupLayoutEntry> {
+  let mut entries = Vec::new();
+  if let Some(binding) = plan.default_binding {
+    entries.push(uniform_entry(binding));
+  }
+  for sampler in &plan.samplers {
+    entries.push(wgpu::BindGroupLayoutEntry {
+      binding: sampler.texture_binding,
+      visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+      ty: wgpu::BindingType::Texture {
+        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+        view_dimension: view_dimension(sampler.kind),
+        multisampled: false,
+      },
+      count: None,
+    });
+    entries.push(wgpu::BindGroupLayoutEntry {
+      binding: sampler.sampler_binding,
+      visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+      ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+      count: None,
+    });
+  }
+  for block in &plan.blocks {
+    entries.push(uniform_entry(block.wgpu_binding));
+  }
+  entries
+}
+
+fn uniform_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+  wgpu::BindGroupLayoutEntry {
+    binding,
+    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+    ty: wgpu::BindingType::Buffer {
+      ty: wgpu::BufferBindingType::Uniform,
+      has_dynamic_offset: false,
+      min_binding_size: None,
+    },
+    count: None,
+  }
+}
+
+fn view_dimension(kind: glsl::SamplerKind) -> wgpu::TextureViewDimension {
+  match kind {
+    glsl::SamplerKind::D2 => wgpu::TextureViewDimension::D2,
+    glsl::SamplerKind::Cube => wgpu::TextureViewDimension::Cube,
+    glsl::SamplerKind::D3 => wgpu::TextureViewDimension::D3,
+    glsl::SamplerKind::D2Array => wgpu::TextureViewDimension::D2Array,
+  }
+}
+
+fn solid_view(
+  device: &wgpu::Device,
+  queue: &wgpu::Queue,
+  dimension: wgpu::TextureDimension,
+  layers: u32,
+  view_dimension: wgpu::TextureViewDimension,
+) -> wgpu::TextureView {
+  let texture = device.create_texture(&wgpu::TextureDescriptor {
+    label: Some("yuzuko-webgl-placeholder"),
+    size: wgpu::Extent3d {
+      width: 1,
+      height: 1,
+      depth_or_array_layers: layers,
+    },
+    mip_level_count: 1,
+    sample_count: 1,
+    dimension,
+    format: wgpu::TextureFormat::Rgba8Unorm,
+    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+    view_formats: &[],
+  });
+  let mut data = vec![0u8; 256 * layers as usize];
+  for layer in 0..layers as usize {
+    data[layer * 256 + 3] = 255;
+  }
+  queue.write_texture(
+    texture.as_image_copy(),
+    &data,
+    wgpu::TexelCopyBufferLayout {
+      offset: 0,
+      bytes_per_row: Some(256),
+      rows_per_image: Some(1),
+    },
+    texture.size(),
+  );
+  texture.create_view(&wgpu::TextureViewDescriptor {
+    dimension: Some(view_dimension),
+    ..Default::default()
+  })
+}
+
+fn assemble(mode: u32, indices: &[u32]) -> Option<Vec<u32>> {
+  let mut out = Vec::new();
+  match mode {
+    0x0000 => out.extend_from_slice(indices),
+    0x0001 => {
+      let pairs = indices.len() / 2;
+      out.extend_from_slice(&indices[..pairs * 2]);
+    }
+    0x0003 => {
+      if indices.len() >= 2 {
+        for pair in indices.windows(2) {
+          out.extend_from_slice(pair);
+        }
+      }
+    }
+    0x0002 => {
+      if indices.len() >= 2 {
+        for pair in indices.windows(2) {
+          out.extend_from_slice(pair);
+        }
+        out.push(indices[indices.len() - 1]);
+        out.push(indices[0]);
+      }
+    }
+    0x0004 => {
+      let triples = indices.len() / 3;
+      out.extend_from_slice(&indices[..triples * 3]);
+    }
+    0x0005 => {
+      if indices.len() >= 3 {
+        for index in 0..indices.len() - 2 {
+          let winding = if index % 2 == 0 {
+            [indices[index], indices[index + 1], indices[index + 2]]
+          } else {
+            [indices[index + 1], indices[index], indices[index + 2]]
+          };
+          out.extend_from_slice(&winding);
+        }
+      }
+    }
+    0x0006 => {
+      if indices.len() >= 3 {
+        for index in 1..indices.len() - 1 {
+          out.extend_from_slice(&[
+            indices[0],
+            indices[index],
+            indices[index + 1],
+          ]);
+        }
+      }
+    }
+    _ => return None,
+  }
+  Some(out)
+}
+
+fn components(type_name: &str) -> usize {
+  match type_name {
+    "float" | "int" | "uint" | "bool" => 1,
+    "vec2" | "ivec2" | "uvec2" | "bvec2" => 2,
+    "vec3" | "ivec3" | "uvec3" | "bvec3" => 3,
+    _ => 4,
+  }
+}
+
+fn format_size(format: wgpu::VertexFormat) -> u64 {
+  match format {
+    wgpu::VertexFormat::Float32
+    | wgpu::VertexFormat::Sint32
+    | wgpu::VertexFormat::Uint32 => 4,
+    wgpu::VertexFormat::Float32x2
+    | wgpu::VertexFormat::Sint32x2
+    | wgpu::VertexFormat::Uint32x2 => 8,
+    wgpu::VertexFormat::Float32x3
+    | wgpu::VertexFormat::Sint32x3
+    | wgpu::VertexFormat::Uint32x3 => 12,
+    _ => 16,
+  }
+}
+
+fn vertex_format(type_name: &str) -> wgpu::VertexFormat {
+  match type_name {
+    "float" => wgpu::VertexFormat::Float32,
+    "vec2" => wgpu::VertexFormat::Float32x2,
+    "vec3" => wgpu::VertexFormat::Float32x3,
+    "int" => wgpu::VertexFormat::Sint32,
+    "ivec2" => wgpu::VertexFormat::Sint32x2,
+    "ivec3" => wgpu::VertexFormat::Sint32x3,
+    "ivec4" => wgpu::VertexFormat::Sint32x4,
+    "uint" => wgpu::VertexFormat::Uint32,
+    "uvec2" => wgpu::VertexFormat::Uint32x2,
+    "uvec3" => wgpu::VertexFormat::Uint32x3,
+    "uvec4" => wgpu::VertexFormat::Uint32x4,
+    _ => wgpu::VertexFormat::Float32x4,
+  }
+}
+
+fn type_size(type_: u32) -> usize {
+  match type_ {
+    0x1400 | 0x1401 => 1,
+    0x1402 | 0x1403 => 2,
+    0x1404..=0x1406 => 4,
+    _ => 0,
+  }
+}
+
+fn fetch(
+  bytes: &[u8],
+  offset: i32,
+  stride: i32,
+  index: u32,
+  size: i32,
+  type_: u32,
+  normalized: bool,
+) -> [f32; 4] {
+  let size = size.clamp(1, 4) as usize;
+  let type_size = type_size(type_).max(1);
+  let stride = if stride == 0 {
+    size * type_size
+  } else {
+    stride as usize
+  };
+  let start = offset as usize + index as usize * stride;
+  let mut out = [0.0, 0.0, 0.0, 1.0];
+  for (component, slot) in out.iter_mut().enumerate().take(size) {
+    *slot =
+      read_component(bytes, start + component * type_size, type_, normalized);
+  }
+  out
+}
+
+fn read_component(
+  bytes: &[u8],
+  at: usize,
+  type_: u32,
+  normalized: bool,
+) -> f32 {
+  if at >= bytes.len() {
+    return 0.0;
+  }
+  match type_ {
+    0x1406 => {
+      if at + 4 > bytes.len() {
+        return 0.0;
+      }
+      f32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
+    }
+    0x1401 => {
+      let value = bytes[at];
+      if normalized {
+        value as f32 / 255.0
+      } else {
+        value as f32
+      }
+    }
+    0x1400 => {
+      let value = bytes[at] as i8;
+      if normalized {
+        (value as f32 / 127.0).max(-1.0)
+      } else {
+        value as f32
+      }
+    }
+    0x1403 => {
+      if at + 2 > bytes.len() {
+        return 0.0;
+      }
+      let value = u16::from_le_bytes(bytes[at..at + 2].try_into().unwrap());
+      if normalized {
+        value as f32 / 65535.0
+      } else {
+        value as f32
+      }
+    }
+    0x1402 => {
+      if at + 2 > bytes.len() {
+        return 0.0;
+      }
+      let value = i16::from_le_bytes(bytes[at..at + 2].try_into().unwrap());
+      if normalized {
+        (value as f32 / 32767.0).max(-1.0)
+      } else {
+        value as f32
+      }
+    }
+    0x1405 => {
+      if at + 4 > bytes.len() {
+        return 0.0;
+      }
+      u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as f32
+    }
+    0x1404 => {
+      if at + 4 > bytes.len() {
+        return 0.0;
+      }
+      i32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as f32
+    }
+    _ => 0.0,
+  }
+}
+
+fn blend_factor(factor: u32) -> Option<wgpu::BlendFactor> {
+  Some(match factor {
+    0 => wgpu::BlendFactor::Zero,
+    1 => wgpu::BlendFactor::One,
+    0x0300 => wgpu::BlendFactor::Src,
+    0x0301 => wgpu::BlendFactor::OneMinusSrc,
+    0x0302 => wgpu::BlendFactor::SrcAlpha,
+    0x0303 => wgpu::BlendFactor::OneMinusSrcAlpha,
+    0x0304 => wgpu::BlendFactor::DstAlpha,
+    0x0305 => wgpu::BlendFactor::OneMinusDstAlpha,
+    0x0306 => wgpu::BlendFactor::Dst,
+    0x0307 => wgpu::BlendFactor::OneMinusDst,
+    0x0308 => wgpu::BlendFactor::SrcAlphaSaturated,
+    0x8001 | 0x8003 => wgpu::BlendFactor::Constant,
+    0x8002 | 0x8004 => wgpu::BlendFactor::OneMinusConstant,
+    _ => return None,
+  })
+}
+
+fn blend_op(op: u32) -> Option<wgpu::BlendOperation> {
+  Some(match op {
+    0x8006 => wgpu::BlendOperation::Add,
+    0x800A => wgpu::BlendOperation::Subtract,
+    0x800B => wgpu::BlendOperation::ReverseSubtract,
+    0x8007 => wgpu::BlendOperation::Min,
+    0x8008 => wgpu::BlendOperation::Max,
+    _ => return None,
+  })
+}
+
+fn compare(func: u32) -> Option<wgpu::CompareFunction> {
+  Some(match func {
+    0x0200 => wgpu::CompareFunction::Never,
+    0x0201 => wgpu::CompareFunction::Less,
+    0x0202 => wgpu::CompareFunction::Equal,
+    0x0203 => wgpu::CompareFunction::LessEqual,
+    0x0204 => wgpu::CompareFunction::Greater,
+    0x0205 => wgpu::CompareFunction::NotEqual,
+    0x0206 => wgpu::CompareFunction::GreaterEqual,
+    0x0207 => wgpu::CompareFunction::Always,
+    _ => return None,
+  })
+}
+
+fn mask_bits(mask: [bool; 4], alpha: bool) -> u8 {
+  let mut bits = 0u8;
+  if mask[0] {
+    bits |= 1;
+  }
+  if mask[1] {
+    bits |= 2;
+  }
+  if mask[2] {
+    bits |= 4;
+  }
+  if mask[3] || !alpha {
+    bits |= 8;
+  }
+  bits
+}
+
+fn color_writes(mask: u8) -> wgpu::ColorWrites {
+  let mut writes = wgpu::ColorWrites::empty();
+  if mask & 1 != 0 {
+    writes |= wgpu::ColorWrites::RED;
+  }
+  if mask & 2 != 0 {
+    writes |= wgpu::ColorWrites::GREEN;
+  }
+  if mask & 4 != 0 {
+    writes |= wgpu::ColorWrites::BLUE;
+  }
+  if mask & 8 != 0 {
+    writes |= wgpu::ColorWrites::ALPHA;
+  }
+  writes
+}

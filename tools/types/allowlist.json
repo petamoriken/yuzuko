@@ -1,6 +1,18 @@
 {
   "skipTypes": [
-    "Window"
+    "Window",
+    "WebGLActiveInfo",
+    "WebGLBuffer",
+    "WebGLContextAttributes",
+    "WebGLFramebuffer",
+    "WebGLProgram",
+    "WebGLRenderbuffer",
+    "WebGLRenderingContext",
+    "WebGL2RenderingContext",
+    "WebGLShader",
+    "WebGLTexture",
+    "WebGLUniformLocation",
+    "WebGLVertexArrayObject"
   ],
   "skipOverloads": [
     {

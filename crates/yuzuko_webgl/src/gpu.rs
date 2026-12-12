@@ -1,0 +1,144 @@
+//! One wgpu device per thread for WebGL contexts.
+//!
+//! The device is created on the first successful `getContext`, not when the
+//! runtime registers the feature. It is not the process device used by
+//! `Yuzuko.Window` and WebGPU, so a WebGL context can be created on a
+//! dedicated-worker thread.
+
+use std::cell::RefCell;
+
+pub struct Gpu {
+  pub device: wgpu::Device,
+  pub queue: wgpu::Queue,
+  // The sampled view is `placeholder_view`. This texture keeps that view's
+  // resource alive for the process.
+  #[allow(dead_code)]
+  pub placeholder: wgpu::Texture,
+  pub placeholder_view: wgpu::TextureView,
+  pub zero_buffer: wgpu::Buffer,
+  pub max_vertex_attribs: u32,
+  pub max_texture_units: u32,
+  pub max_color_attachments: u32,
+  pub uniform_offset_alignment: u32,
+}
+
+thread_local! {
+  // Leaked for the process. Dropping wgpu during thread-local teardown
+  // panics because other locals are already gone.
+  static GPU: RefCell<Option<&'static Gpu>> = const { RefCell::new(None) };
+}
+
+pub fn with_gpu<R>(f: impl FnOnce(&Gpu) -> R) -> Option<R> {
+  GPU.with(|slot| {
+    let guard = slot.borrow();
+    guard.as_ref().copied().map(f)
+  })
+}
+
+pub fn ensure() -> Result<(), String> {
+  if GPU.with(|slot| slot.borrow().is_some()) {
+    return Ok(());
+  }
+  let gpu = Box::leak(Box::new(create()?));
+  GPU.with(|slot| *slot.borrow_mut() = Some(gpu));
+  Ok(())
+}
+
+fn create() -> Result<Gpu, String> {
+  let instance = wgpu::Instance::new(instance_descriptor());
+  let adapter = pollster::block_on(instance.request_adapter(
+    &wgpu::RequestAdapterOptions {
+      power_preference: wgpu::PowerPreference::default(),
+      force_fallback_adapter: false,
+      compatible_surface: None,
+      apply_limit_buckets: false,
+    },
+  ))
+  .map_err(|error| error.to_string())?;
+  let limits = device_limits(&adapter);
+  let (device, queue) =
+    pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+      label: Some("yuzuko-webgl"),
+      required_features: wgpu::Features::empty(),
+      required_limits: limits.clone(),
+      experimental_features: wgpu::ExperimentalFeatures::disabled(),
+      memory_hints: wgpu::MemoryHints::default(),
+      trace: wgpu::Trace::Off,
+    }))
+    .map_err(|error| error.to_string())?;
+  let placeholder = device.create_texture(&wgpu::TextureDescriptor {
+    label: Some("yuzuko-webgl-placeholder"),
+    size: wgpu::Extent3d {
+      width: 1,
+      height: 1,
+      depth_or_array_layers: 1,
+    },
+    mip_level_count: 1,
+    sample_count: 1,
+    dimension: wgpu::TextureDimension::D2,
+    format: wgpu::TextureFormat::Rgba8Unorm,
+    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+    view_formats: &[],
+  });
+  let mut pixel = [0u8; 256];
+  pixel[3] = 255;
+  queue.write_texture(
+    placeholder.as_image_copy(),
+    &pixel,
+    wgpu::TexelCopyBufferLayout {
+      offset: 0,
+      bytes_per_row: Some(256),
+      rows_per_image: Some(1),
+    },
+    placeholder.size(),
+  );
+  let placeholder_view =
+    placeholder.create_view(&wgpu::TextureViewDescriptor::default());
+  let zero_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+    label: Some("yuzuko-webgl-zero"),
+    size: 256,
+    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+    mapped_at_creation: false,
+  });
+  Ok(Gpu {
+    max_vertex_attribs: limits.max_vertex_buffers.min(8),
+    max_texture_units: limits.max_sampled_textures_per_shader_stage.min(8),
+    max_color_attachments: limits.max_color_attachments.min(4),
+    uniform_offset_alignment: limits
+      .min_uniform_buffer_offset_alignment
+      .max(256),
+    device,
+    queue,
+    placeholder,
+    placeholder_view,
+    zero_buffer,
+  })
+}
+
+/// Debug labels stay off unless `WGPU_DEBUG` asks for them. Mesa 21 lavapipe
+/// advertises `VK_EXT_debug_utils` without command-buffer label functions,
+/// and wgpu aborts when it records a label there.
+fn instance_descriptor() -> wgpu::InstanceDescriptor {
+  let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+  descriptor.flags = (wgpu::InstanceFlags::from_build_config()
+    - wgpu::InstanceFlags::DEBUG)
+    .with_env();
+  descriptor
+}
+
+fn device_limits(adapter: &wgpu::Adapter) -> wgpu::Limits {
+  let supported = adapter.limits();
+  let wanted = wgpu::Limits::downlevel_webgl2_defaults();
+  if wanted.check_limits(&supported) {
+    wanted
+  } else {
+    supported
+  }
+}
+
+pub fn poll(device: &wgpu::Device) {
+  let _ = device.poll(wgpu::PollType::Wait {
+    submission_index: None,
+    timeout: None,
+  });
+}

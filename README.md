@@ -15,13 +15,13 @@ window.requestAnimationFrame(function frame() {
 });
 ```
 
-Startup opens no window. `new Yuzuko.Window()` opens one. Drawing happens on `window.surface`. `getContext` accepts `"2d"`, `"webgpu"`, and `"bitmaprenderer"`. Animation frames are requested on that window.
+Startup opens no window. `new Yuzuko.Window()` opens one. Drawing happens on `window.surface`. `getContext` accepts `"2d"`, `"webgl"`, `"webgl2"`, `"webgpu"`, and `"bitmaprenderer"`. Animation frames are requested on that window.
 
 `yuzuko run game.ts` and `yuzuko run game.js` run the same kind of program. TypeScript is erased before it runs. The runtime does not typecheck.
 
 Web-standard and WinterTC APIs are properties of `globalThis`. APIs that belong to this runtime are properties of `Yuzuko`. [docs/overview.md](docs/overview.md) introduces each surface. Behavior is specified in [docs/spec.md](docs/spec.md). Differences from the web platform are listed in [docs/deviations.md](docs/deviations.md).
 
-A published build includes windows and input, Canvas 2D, WebGPU, images, fonts, Web Audio, H.264, AV1, AAC, Opus, and Vorbis decoding, fetch, WebSocket, WebTransport, files, datagrams, TCP, an HTTP server, signals, child processes, foreign functions, and an accessibility tree. Workers and `Intl` are in every build.
+A published build includes windows and input, Canvas 2D, WebGPU, WebGL, images, fonts, Web Audio, H.264, AV1, AAC, Opus, and Vorbis decoding, fetch, WebSocket, WebTransport, files, datagrams, TCP, an HTTP server, signals, child processes, foreign functions, and an accessibility tree. Workers and `Intl` are in every build.
 
 ## Install
 

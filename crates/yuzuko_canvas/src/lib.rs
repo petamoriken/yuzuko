@@ -163,7 +163,10 @@ fn get_context(
       let context = BitmapContext::create(scope, canvas.id(), this);
       unsafe { yuzuko_core::op::wrap_instance(scope, context) }
     }
-    ContextKind::None | ContextKind::WebGpu => {
+    ContextKind::None
+    | ContextKind::WebGpu
+    | ContextKind::WebGl
+    | ContextKind::WebGl2 => {
       return Ok(Js::null(scope));
     }
   };

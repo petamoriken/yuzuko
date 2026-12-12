@@ -6,7 +6,7 @@ Implementation contract for Yuzuko. The product spec is `docs/spec.md`. Intentio
 
 - Build the runtime on rusty_v8 (the `v8` crate). Do not depend on `deno` or `deno_core`.
 - Do not add a WebView, CEF, an HTML parser, or a DOM tree.
-- `getContext` returns a context only for `"2d"`, `"webgpu"`, and `"bitmaprenderer"`.
+- `getContext` returns a context only for `"2d"`, `"webgl"`, `"webgl2"`, `"webgpu"`, and `"bitmaprenderer"`. `"webgl"` and `"webgl2"` are present when the runtime is built with `webgl`, and return `null` otherwise.
 - An unimplemented web API must not succeed as a no-op. An unimplemented method throws `NotSupportedError`. An unimplemented global is absent.
 - Do not panic on user input or file bytes. Catch a decoder panic with `catch_unwind` and throw `InvalidStateError`.
 - Record behavior that differs from a specification in `docs/deviations.md` in the same change. Add the row to the table for that area.
@@ -62,6 +62,7 @@ crates/yuzuko_window/
 crates/yuzuko_image/
 crates/yuzuko_canvas/
 crates/yuzuko_webgpu/
+crates/yuzuko_webgl/
 crates/yuzuko_audio/
 crates/yuzuko_codec/
 crates/yuzuko_otel/       OpenTelemetry pipeline and OTLP export
@@ -80,7 +81,7 @@ tests/webgpu/suite/       gpuweb/cts submodule
 tests/webgpu/expectations/
 ```
 
-Feature crates depend on `yuzuko_core`. `yuzuko_core` does not depend on winit or wgpu. The binary calls each crate's `install`. The runtime crates are `yuzuko`, `yuzuko_core`, `yuzuko_dom`, `yuzuko_winter`, `yuzuko_window`, `yuzuko_image`, `yuzuko_canvas`, `yuzuko_webgpu`, `yuzuko_audio`, `yuzuko_codec`, and `yuzuko_otel`. `yuzuko_macros` is the binding macro and is not a runtime crate.
+Feature crates depend on `yuzuko_core`. `yuzuko_core` does not depend on winit or wgpu. The binary calls each crate's `install`. The runtime crates are `yuzuko`, `yuzuko_core`, `yuzuko_dom`, `yuzuko_winter`, `yuzuko_window`, `yuzuko_image`, `yuzuko_canvas`, `yuzuko_webgpu`, `yuzuko_webgl`, `yuzuko_audio`, `yuzuko_codec`, and `yuzuko_otel`. `yuzuko_macros` is the binding macro and is not a runtime crate.
 
 Identifiers, comments, commit messages, JavaScript exception messages, and docs are English.
 
@@ -97,7 +98,7 @@ Identifiers, comments, commit messages, JavaScript exception messages, and docs 
 - A conversion the specification defines as `ToString` or `ToNumber` still uses that conversion, so a user `toString` or `valueOf` hook runs at the web API boundary. Internal bookkeeping does not go back through `globalThis` or a prototype.
 - Host objects use cppgc. Build the prototype chain so `instanceof` matches the specification.
 - `globalThis` inherits from `EventTarget` and is the execution realm, not a window. Deliver input events to `Yuzuko.Window`. Entries are ES modules only.
-- Do not build an IDL compiler. WebGPU is a handwritten subset in `yuzuko_webgpu`. Generating every interface would publish methods that must throw `NotSupportedError`.
+- Do not build an IDL compiler. WebGPU is a handwritten subset in `yuzuko_webgpu`. WebGL is a handwritten subset in `yuzuko_webgl`. Generating every interface would publish methods that must throw `NotSupportedError`.
 - Do not `unwrap` across a callback boundary. Map failure to `TypeError`, `RangeError`, or `DOMException`.
 - Call an extension's `install` once, during isolate initialization.
 

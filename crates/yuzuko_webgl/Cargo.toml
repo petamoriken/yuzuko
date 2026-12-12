@@ -1,0 +1,16 @@
+[package]
+name = "yuzuko_webgl"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+naga = { version = "30", features = ["glsl-in"] }
+pollster.workspace = true
+slotmap = "1"
+v8.workspace = true
+wgpu = { workspace = true, features = ["naga-ir"] }
+yuzuko_core.workspace = true
+yuzuko_macros.workspace = true
+yuzuko_window.workspace = true

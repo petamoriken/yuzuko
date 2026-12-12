@@ -26,6 +26,7 @@ default = [
   "image",
   "canvas",
   "webgpu",
+  "webgl",
   "audio",
   "codec",
   "otel",
@@ -44,6 +45,7 @@ accessibility = ["window", "yuzuko_window/accessibility"]
 image = ["dep:yuzuko_image", "window"]
 canvas = ["dep:yuzuko_canvas", "image"]
 webgpu = ["dep:yuzuko_webgpu", "image"]
+webgl = ["dep:yuzuko_webgl", "window"]
 audio = ["dep:yuzuko_audio"]
 codec = ["dep:yuzuko_codec", "image"]
 otel = ["dep:yuzuko_otel"]
@@ -65,6 +67,7 @@ yuzuko_core.workspace = true
 yuzuko_dom.workspace = true
 yuzuko_image = { workspace = true, optional = true }
 yuzuko_otel = { workspace = true, optional = true }
+yuzuko_webgl = { workspace = true, optional = true }
 yuzuko_webgpu = { workspace = true, optional = true }
 yuzuko_window = { workspace = true, optional = true }
 yuzuko_winter.workspace = true
@@ -255,6 +258,10 @@ name = "webcodecs"
 required-features = ["codec"]
 
 [[test]]
+name = "webgl"
+required-features = ["webgl"]
+
+[[test]]
 name = "webgpu"
 required-features = ["webgpu"]
 
@@ -272,7 +279,7 @@ required-features = ["canvas", "webgpu"]
 
 [[test]]
 name = "wpt"
-required-features = ["fetch", "socket", "window", "image", "canvas", "webgpu", "audio", "codec"]
+required-features = ["fetch", "socket", "window", "image", "canvas", "webgpu", "webgl", "audio", "codec"]
 
 [[test]]
 name = "cts"
