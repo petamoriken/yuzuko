@@ -1,5 +1,11 @@
 {
+  "conformance2/attribs/gl-bindAttribLocation-aliasing-inactive.html": true,
+  "conformance2/buffers/uniform-buffers-second-compile.html": true,
   "conformance2/rendering/framebuffer-completeness-unaffected.html": true,
+  "conformance2/state/gl-getstring.html": true,
+  "conformance2/state/gl-object-get-calls.html": true,
   "conformance2/uniforms/query-uniform-blocks-after-shader-detach.html": true,
+  "conformance2/uniforms/uniform-blocks-with-arrays.html": true,
+  "conformance2/vertex_arrays/vertex-array-object-and-disabled-attributes.html": true,
   "conformance2/vertex_arrays/vertex-array-object.html": true
 }

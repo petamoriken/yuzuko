@@ -9,31 +9,114 @@
 //! directory before the first slash, so `conformance/` lands in
 //! `conformance.json` and `conformance2/` lands in `conformance2.json`.
 //! `YUZUKO_WEBGL_CTS_UPDATE=1` rewrites the category files that ran.
-//! `YUZUKO_WEBGL_CTS_FILTER` runs paths that contain the filter. A filtered
-//! update keeps keys that did not run. `YUZUKO_WEBGL_CTS_NO_IGNORE=1` runs
-//! ignored files.
+//! `YUZUKO_WEBGL_CTS_FILTER` runs paths that contain the filter. A filter
+//! that ends with `/` runs every HTML file under that `sdk/tests` directory.
+//! A filtered update keeps keys that did not run.
+//! `YUZUKO_WEBGL_CTS_NO_IGNORE=1` runs ignored files.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use serde_json::json;
 
 const MARKER: &str = "YUZUKO_WEBGL_CTS ";
 
-/// Paths under `sdk/tests`. One passing file from each required category.
+/// Paths under `sdk/tests` that pass on this runtime.
 const ENROLLED: &[&str] = &[
-  "conformance/state/gl-enable-enum-test.html",
-  "conformance/buffers/buffer-bind-test.html",
+  "conformance/attribs/gl-bindAttribLocation-aliasing.html",
+  "conformance/attribs/gl-bindAttribLocation-nonexistent-attribute.html",
+  "conformance/attribs/gl-bindAttribLocation-repeated.html",
+  "conformance/attribs/gl-disabled-vertex-attrib-update.html",
+  "conformance/attribs/gl-disabled-vertex-attrib.html",
+  "conformance/attribs/gl-vertex-attrib-context-switch.html",
+  "conformance/attribs/gl-vertex-attrib-render.html",
+  "conformance/attribs/gl-vertex-attrib-unconsumed-out-of-bounds.html",
+  "conformance/attribs/gl-vertex-attrib-zero-issues.html",
+  "conformance/attribs/gl-vertex-attrib.html",
+  "conformance/attribs/gl-vertexattribpointer-offsets.html",
   "conformance/attribs/gl-vertexattribpointer.html",
-  "conformance/textures/misc/tex-image-with-invalid-data.html",
+  "conformance/buffers/buffer-bind-test.html",
+  "conformance/buffers/buffer-data-array-buffer-delete.html",
+  "conformance/buffers/buffer-data-dynamic-delay.html",
+  "conformance/buffers/buffer-uninitialized.html",
+  "conformance/buffers/element-array-buffer-delete-recreate.html",
+  "conformance/buffers/index-validation-copies-indices.html",
+  "conformance/buffers/index-validation-crash-with-buffer-sub-data.html",
+  "conformance/buffers/index-validation-large-buffer.html",
+  "conformance/buffers/index-validation-verifies-too-many-indices.html",
+  "conformance/buffers/index-validation-with-resized-buffer.html",
+  "conformance/buffers/vertex-buffer-updated-after-draw.html",
+  "conformance/glsl/literals/float_literal.vert.html",
+  "conformance/glsl/literals/literal_precision.html",
+  "conformance/glsl/matrices/matrix-compound-multiply.html",
   "conformance/glsl/misc/empty_main.vert.html",
+  "conformance/glsl/preprocessor/comments.html",
+  "conformance/glsl/reserved/_webgl_field.vert.html",
+  "conformance/glsl/reserved/_webgl_function.vert.html",
+  "conformance/glsl/reserved/_webgl_struct.vert.html",
+  "conformance/glsl/reserved/_webgl_variable.vert.html",
+  "conformance/glsl/reserved/webgl_field.vert.html",
+  "conformance/glsl/reserved/webgl_function.vert.html",
+  "conformance/glsl/reserved/webgl_struct.vert.html",
+  "conformance/glsl/reserved/webgl_variable.vert.html",
+  "conformance/glsl/variables/gl-frontfacing.html",
+  "conformance/glsl/variables/gl-pointcoord.html",
+  "conformance/limits/gl-min-attribs.html",
+  "conformance/misc/boolean-argument-conversion.html",
+  "conformance/misc/delayed-drawing.html",
+  "conformance/misc/error-reporting.html",
+  "conformance/misc/expando-loss.html",
+  "conformance/misc/functions-returning-strings.html",
+  "conformance/misc/hint.html",
+  "conformance/misc/instanceof-test.html",
+  "conformance/programs/gl-bind-attrib-location-long-names-test.html",
+  "conformance/programs/gl-bind-attrib-location-test.html",
+  "conformance/programs/gl-getshadersource.html",
+  "conformance/programs/invalid-UTF-16.html",
+  "conformance/programs/program-handling.html",
+  "conformance/programs/program-infolog.html",
+  "conformance/programs/use-program-crash-with-discard-in-fragment-shader.html",
+  "conformance/reading/fbo-remains-unchanged-after-read-pixels.html",
+  "conformance/renderbuffers/framebuffer-state-restoration.html",
+  "conformance/renderbuffers/framebuffer-test.html",
+  "conformance/renderbuffers/renderbuffer-initialization.html",
   "conformance/rendering/gl-clear.html",
-  "conformance2/vertex_arrays/vertex-array-object.html",
+  "conformance/state/gl-enable-enum-test.html",
+  "conformance/state/gl-geterror.html",
+  "conformance/state/gl-getstring.html",
+  "conformance/state/gl-initial-state.html",
+  "conformance/state/gl-object-get-calls.html",
+  "conformance/state/state-uneffected-after-compositing.html",
+  "conformance/textures/misc/tex-image-with-invalid-data.html",
+  "conformance/typedarrays/array-buffer-crash.html",
+  "conformance/typedarrays/array-buffer-view-crash.html",
+  "conformance/typedarrays/array-unit-tests.html",
+  "conformance/typedarrays/data-view-crash.html",
+  "conformance/typedarrays/data-view-test.html",
+  "conformance/uniforms/gl-get-uniform-non-current-program.html",
+  "conformance/uniforms/gl-uniform-arrays.html",
+  "conformance/uniforms/gl-uniform-bool.html",
+  "conformance/uniforms/gl-unknown-uniform.html",
+  "conformance/uniforms/no-over-optimization-on-uniform-array-00.html",
+  "conformance/uniforms/no-over-optimization-on-uniform-array-01.html",
+  "conformance/uniforms/null-uniform-location.html",
+  "conformance/uniforms/out-of-bounds-uniform-array-access.html",
+  "conformance/uniforms/uniform-samplers-test.html",
+  "conformance/uniforms/uniform-values-per-program.html",
+  "conformance2/attribs/gl-bindAttribLocation-aliasing-inactive.html",
+  "conformance2/buffers/uniform-buffers-second-compile.html",
   "conformance2/rendering/framebuffer-completeness-unaffected.html",
+  "conformance2/state/gl-getstring.html",
+  "conformance2/state/gl-object-get-calls.html",
   "conformance2/uniforms/query-uniform-blocks-after-shader-detach.html",
+  "conformance2/uniforms/uniform-blocks-with-arrays.html",
+  "conformance2/vertex_arrays/vertex-array-object-and-disabled-attributes.html",
+  "conformance2/vertex_arrays/vertex-array-object.html",
 ];
 
 const PLATFORMS: [Platform; 3] =
@@ -78,12 +161,22 @@ struct DomNode {
   text: String,
 }
 
+struct ScriptEl {
+  id: String,
+  src: String,
+  type_name: String,
+  text: String,
+}
+
 struct Page {
   title: String,
   href: String,
   pathname: String,
+  /// `file:` URL of the HTML file. Relative shader loads resolve against it.
+  file_href: String,
   canvases: Vec<CanvasEl>,
   nodes: Vec<DomNode>,
+  scripts: Vec<ScriptEl>,
   source: String,
 }
 
@@ -103,7 +196,7 @@ fn webgl_cts_expectations_match() {
     suite.display()
   );
   let expectations = workspace.join("tests/webgl/expectations");
-  let selected = select(&filter);
+  let selected = select(&filter, &suite);
   let mut saved: BTreeMap<String, BTreeMap<String, Expect>> = BTreeMap::new();
   for key in &selected {
     let category = suite_name(key).to_string();
@@ -201,10 +294,13 @@ fn webgl_cts_expectations_match() {
   );
 }
 
-fn select(filter: &Option<String>) -> Vec<String> {
+fn select(filter: &Option<String>, suite: &Path) -> Vec<String> {
   let Some(needle) = filter else {
     return ENROLLED.iter().map(|path| (*path).to_string()).collect();
   };
+  if needle.ends_with('/') {
+    return html_under(suite, needle);
+  }
   let matched: Vec<String> = ENROLLED
     .iter()
     .filter(|path| path.contains(needle))
@@ -217,35 +313,135 @@ fn select(filter: &Option<String>) -> Vec<String> {
   }
 }
 
+fn html_under(suite: &Path, prefix: &str) -> Vec<String> {
+  let root = suite.join("sdk/tests").join(prefix.trim_end_matches('/'));
+  assert!(
+    root.is_dir(),
+    "{}: WebGL CTS directory is missing",
+    root.display()
+  );
+  let mut files = Vec::new();
+  let mut stack = vec![root];
+  while let Some(dir) = stack.pop() {
+    let entries = fs::read_dir(&dir)
+      .unwrap_or_else(|error| panic!("read {}: {error}", dir.display()));
+    for entry in entries {
+      let entry =
+        entry.unwrap_or_else(|error| panic!("read {}: {error}", dir.display()));
+      let path = entry.path();
+      if path.is_dir() {
+        let name = path
+          .file_name()
+          .and_then(|name| name.to_str())
+          .unwrap_or("");
+        if name == "resources" || name == "manual" {
+          continue;
+        }
+        stack.push(path);
+        continue;
+      }
+      if path.extension().is_some_and(|ext| ext == "html") {
+        let rel = path.strip_prefix(suite.join("sdk/tests")).unwrap_or(&path);
+        files.push(rel.to_string_lossy().replace('\\', "/"));
+      }
+    }
+  }
+  files.sort();
+  assert!(!files.is_empty(), "{prefix}: no HTML files");
+  files
+}
+
+static RUNNER_SEQ: AtomicU64 = AtomicU64::new(0);
+
 fn run_page(workspace: &Path, file: &Path, key: &str) -> bool {
-  let page = load_page(file, key).unwrap_or_else(|error| {
-    panic!("{}: {error}", file.display());
-  });
+  let page = match load_page(file, key) {
+    Ok(page) => page,
+    Err(error) => {
+      eprintln!("{key}: {error}");
+      return false;
+    }
+  };
   let runner = RunnerFile::create(&page);
-  let output = Command::new(env!("CARGO_BIN_EXE_yuzuko"))
+  let mut child = match Command::new(env!("CARGO_BIN_EXE_yuzuko"))
     .current_dir(workspace)
     .args(["run", "-A"])
     .arg(&runner.path)
-    .output()
-    .expect("spawn yuzuko");
-  let stdout = String::from_utf8_lossy(&output.stdout);
-  let stderr = String::from_utf8_lossy(&output.stderr);
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+  {
+    Ok(child) => child,
+    Err(error) => {
+      eprintln!("{key}: spawn yuzuko: {error}");
+      return false;
+    }
+  };
+  let mut stdout_pipe = child.stdout.take().expect("stdout");
+  let mut stderr_pipe = child.stderr.take().expect("stderr");
+  let stdout_thread = std::thread::spawn(move || {
+    let mut buf = Vec::new();
+    let _ = std::io::Read::read_to_end(&mut stdout_pipe, &mut buf);
+    buf
+  });
+  let stderr_thread = std::thread::spawn(move || {
+    let mut buf = Vec::new();
+    let _ = std::io::Read::read_to_end(&mut stderr_pipe, &mut buf);
+    buf
+  });
+  let started = Instant::now();
+  let status = loop {
+    match child.try_wait() {
+      Ok(Some(status)) => break status,
+      Ok(None) if started.elapsed() > Duration::from_secs(20) => {
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = stdout_thread.join();
+        let _ = stderr_thread.join();
+        eprintln!("{key}: timed out");
+        return false;
+      }
+      Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+      Err(error) => {
+        eprintln!("{key}: {error}");
+        return false;
+      }
+    }
+  };
+  let stdout_buf = stdout_thread.join().unwrap_or_default();
+  let stderr_buf = stderr_thread.join().unwrap_or_default();
+  let stdout = String::from_utf8_lossy(&stdout_buf);
+  let stderr = String::from_utf8_lossy(&stderr_buf);
   let Some(line) = stdout.lines().find(|line| line.starts_with(MARKER)) else {
-    panic!(
-      "{key}: no WebGL CTS marker\nstatus {:?}\n{stdout}\n{stderr}",
-      output.status.code()
+    eprintln!(
+      "{key}: no WebGL CTS marker\nstatus {:?}\n{}\n{}",
+      status.code(),
+      tail(&stdout, 40),
+      tail(&stderr, 40)
     );
+    return false;
   };
   let body = &line[MARKER.len()..];
-  let value: Value = serde_json::from_str(body)
-    .unwrap_or_else(|error| panic!("{key}: {error}\n{body}"));
+  let Ok(value) = serde_json::from_str::<Value>(body) else {
+    eprintln!("{key}: marker is not JSON\n{body}");
+    return false;
+  };
   let pass = value.get("pass").and_then(Value::as_u64).unwrap_or(0);
   let fail = value.get("fail").and_then(Value::as_u64).unwrap_or(1);
-  let ok = output.status.success() && fail == 0 && pass > 0;
+  let ok = status.success() && fail == 0 && pass > 0;
   if !ok {
-    eprintln!("{key}: pass {pass} fail {fail}\n{stdout}\n{stderr}");
+    eprintln!(
+      "{key}: pass {pass} fail {fail}\n{}\n{}",
+      tail(&stdout, 20),
+      tail(&stderr, 40)
+    );
   }
   ok
+}
+
+fn tail(text: &str, lines: usize) -> String {
+  let all: Vec<&str> = text.lines().collect();
+  let start = all.len().saturating_sub(lines);
+  all[start..].join("\n")
 }
 
 fn load_page(file: &Path, key: &str) -> Result<Page, String> {
@@ -256,6 +452,7 @@ fn load_page(file: &Path, key: &str) -> Result<Page, String> {
   let mut title = String::new();
   let mut canvases = Vec::new();
   let mut nodes = Vec::new();
+  let mut scripts = Vec::new();
   let mut sources = Vec::new();
   let mut index = 0;
   while let Some(at) = html[index..].find('<') {
@@ -273,8 +470,16 @@ fn load_page(file: &Path, key: &str) -> Result<Page, String> {
       let close = find_close(html, open_end, "script")?;
       let body = &html[open_end..close];
       let type_name = attr(&attrs, "type");
+      let language = attr(&attrs, "language");
       let id = attr(&attrs, "id");
-      if executable(&type_name) {
+      let src = attr(&attrs, "src");
+      scripts.push(ScriptEl {
+        id: id.clone(),
+        src,
+        type_name: type_name.clone(),
+        text: body.to_string(),
+      });
+      if executable(&type_name, &language) {
         if let Some(src) = attrs.get("src") {
           let path = base.join(src);
           let text = fs::read_to_string(&path)
@@ -313,17 +518,44 @@ fn load_page(file: &Path, key: &str) -> Result<Page, String> {
     title,
     href,
     pathname,
+    file_href: file_href(file),
     canvases,
     nodes,
+    scripts,
     source: sources.join("\n"),
   })
 }
 
-fn executable(type_name: &str) -> bool {
+fn file_href(path: &Path) -> String {
+  let abs = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+  let mut text = abs.to_string_lossy().replace('\\', "/");
+  if !text.starts_with('/') {
+    text.insert(0, '/');
+  }
+  format!("file://{text}")
+}
+
+fn executable(type_name: &str, language: &str) -> bool {
   let type_name = type_name.trim().to_ascii_lowercase();
-  type_name.is_empty()
+  let script = type_name.is_empty()
     || type_name == "text/javascript"
-    || type_name == "application/javascript"
+    || type_name == "application/javascript";
+  if !script {
+    return false;
+  }
+  // Khronos pages put GLSL in `<script language="x-shader/x-vertex">` with
+  // no type. A classic script whose language is not JavaScript is a data
+  // block, which is how those shaders are loaded by id.
+  if type_name.is_empty() {
+    let language = language.trim().to_ascii_lowercase();
+    if !language.is_empty()
+      && language != "javascript"
+      && !language.starts_with("javascript")
+    {
+      return false;
+    }
+  }
+  true
 }
 
 fn attr(attrs: &BTreeMap<String, String>, name: &str) -> String {
@@ -430,8 +662,9 @@ struct RunnerFile {
 
 impl RunnerFile {
   fn create(page: &Page) -> Self {
+    let n = RUNNER_SEQ.fetch_add(1, Ordering::Relaxed);
     let path = std::env::temp_dir()
-      .join(format!("yuzuko-webgl-cts-{}.js", std::process::id()));
+      .join(format!("yuzuko-webgl-cts-{}-{n}.js", std::process::id()));
     fs::write(&path, runner_source(page)).expect("write webgl cts runner");
     Self { path }
   }
@@ -448,10 +681,17 @@ fn runner_source(page: &Page) -> String {
     "title": page.title,
     "href": page.href,
     "pathname": page.pathname,
+    "fileHref": page.file_href,
     "canvases": page.canvases.iter().map(|canvas| json!({
       "id": canvas.id,
       "width": canvas.width,
       "height": canvas.height,
+    })).collect::<Vec<_>>(),
+    "scripts": page.scripts.iter().map(|script| json!({
+      "id": script.id,
+      "src": script.src,
+      "type": script.type_name,
+      "text": script.text,
     })).collect::<Vec<_>>(),
     "nodes": page.nodes.iter().map(|node| json!({
       "id": node.id,
@@ -522,8 +762,10 @@ function remember(node) {
   return node;
 }
 
+const canvases = [];
 for (const canvas of page.canvases) {
   const node = new OffscreenCanvas(canvas.width, canvas.height);
+  canvases.push(node);
   try {
     node.id = canvas.id;
   } catch {
@@ -566,7 +808,20 @@ const documentShim = {
   getElementById(id) {
     return byId.get(id) ?? null;
   },
-  getElementsByTagName() {
+  getElementsByTagName(name) {
+    const tag = String(name).toLowerCase();
+    if (tag === "script") {
+      return page.scripts.map((item) => {
+        const node = element("script");
+        node.id = item.id;
+        node.type = item.type;
+        node.src = item.src;
+        node.text = item.text;
+        node.textContent = item.text;
+        return node;
+      });
+    }
+    if (tag === "canvas") return canvases.slice();
     return [];
   },
 };
@@ -587,6 +842,95 @@ globalThis.window = globalThis;
 globalThis.location = location;
 globalThis.parent = globalThis;
 
+if (typeof requestAnimationFrame !== "function") {
+  globalThis.requestAnimationFrame = (callback) =>
+    setTimeout(() => callback(performance.now()), 0);
+  globalThis.cancelAnimationFrame = (id) => clearTimeout(id);
+}
+
+// Synchronous `readFile` loads shader text. `XMLHttpRequest` does not read
+// `file:`, so this page resolves a relative URL against the HTML file and
+// reads it with `Yuzuko.readFileSync`. Status 0 is the file-protocol success
+// the WebGL harness accepts.
+function filePath(url) {
+  const parsed = new URL(url, page.fileHref);
+  if (parsed.protocol !== "file:") return null;
+  let path = decodeURIComponent(parsed.pathname);
+  if (/^\/[A-Za-z]:\//.test(path)) path = path.slice(1);
+  return path;
+}
+function FileXHR() {
+  this.readyState = 0;
+  this.status = 0;
+  this.statusText = "";
+  this.responseText = "";
+  this.response = "";
+  this._listeners = {};
+}
+FileXHR.UNSENT = 0;
+FileXHR.OPENED = 1;
+FileXHR.HEADERS_RECEIVED = 2;
+FileXHR.LOADING = 3;
+FileXHR.DONE = 4;
+FileXHR.prototype.UNSENT = 0;
+FileXHR.prototype.OPENED = 1;
+FileXHR.prototype.HEADERS_RECEIVED = 2;
+FileXHR.prototype.LOADING = 3;
+FileXHR.prototype.DONE = 4;
+FileXHR.prototype.addEventListener = function (type, fn) {
+  (this._listeners[type] ??= []).push(fn);
+};
+FileXHR.prototype.removeEventListener = function () {};
+FileXHR.prototype.dispatchEvent = function (event) {
+  event.target = this;
+  for (const fn of this._listeners[event.type] ?? []) fn.call(this, event);
+  const handler = this["on" + event.type];
+  if (typeof handler === "function") handler.call(this, event);
+};
+FileXHR.prototype.open = function (method, url, async) {
+  this._method = method;
+  this._url = new URL(url, page.fileHref);
+  this._async = arguments.length < 3 ? true : Boolean(async);
+  this.readyState = 1;
+  this.dispatchEvent({ type: "readystatechange" });
+};
+FileXHR.prototype.overrideMimeType = function () {};
+FileXHR.prototype.setRequestHeader = function () {};
+FileXHR.prototype.getResponseHeader = function () {
+  return null;
+};
+FileXHR.prototype.getAllResponseHeaders = function () {
+  return "";
+};
+FileXHR.prototype.abort = function () {};
+FileXHR.prototype.send = function () {
+  const finish = () => {
+    let text = "";
+    let ok = false;
+    const path = this._url && filePath(this._url.href);
+    if (path && String(this._method).toUpperCase() === "GET") {
+      try {
+        text = new TextDecoder().decode(Yuzuko.readFileSync(path));
+        ok = true;
+      } catch {
+        ok = false;
+      }
+    }
+    this.readyState = 4;
+    this.status = ok ? 0 : 404;
+    this.responseText = ok ? text : "";
+    this.response = this.responseText;
+    this.dispatchEvent({ type: "readystatechange" });
+    if (this._async) this.dispatchEvent({ type: "loadstart" });
+    if (ok) this.dispatchEvent({ type: "load" });
+    else this.dispatchEvent({ type: "error" });
+    this.dispatchEvent({ type: "loadend" });
+  };
+  if (this._async) setTimeout(finish, 0);
+  else finish();
+};
+globalThis.XMLHttpRequest = FileXHR;
+
 function textOf(node) {
   if (!node) return "";
   const parts = [];
@@ -604,9 +948,13 @@ let reported = { pass: 0, fail: 1 };
 try {
   // `const RESULTS` in js-test-pre.js stays lexical to this script.
   (0, eval)(source + "\n;if (typeof RESULTS !== 'undefined') globalThis.RESULTS = RESULTS;\n");
-  await new Promise((resolve) => {
-    setTimeout(resolve, 0);
-  });
+  // One frame is a macrotask. A later frame, or a shader load, finishes
+  // inside this cap. A test that never stops still returns.
+  for (let i = 0; i < 32; i++) {
+    await new Promise((resolve) => {
+      setTimeout(resolve, 0);
+    });
+  }
   const results = globalThis.RESULTS;
   if (results && typeof results.pass === "number") {
     reported = { pass: results.pass, fail: results.fail };
@@ -931,6 +1279,27 @@ mod parse_tests {
     let pre = page.source.find("var pre").unwrap();
     let inline = page.source.find("var inline").unwrap();
     assert!(pre < inline);
+    let _ = fs::remove_dir_all(&dir);
+  }
+
+  #[test]
+  fn a_language_shader_is_not_javascript() {
+    let dir = std::env::temp_dir()
+      .join(format!("yuzuko-webgl-lang-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let html = r#"<script id="vertexShader" language="x-shader/x-vertex">
+attribute vec4 a;
+void main() { gl_Position = a; }
+</script>
+<script>var inline = 1;</script>"#;
+    let file = dir.join("case.html");
+    fs::write(&file, html).unwrap();
+    let page = load_page(&file, "conformance/programs/case.html").unwrap();
+    assert_eq!(page.nodes.len(), 1);
+    assert!(page.nodes[0].text.contains("gl_Position"));
+    assert!(!page.source.contains("gl_Position"));
+    assert!(page.source.contains("var inline"));
     let _ = fs::remove_dir_all(&dir);
   }
 
