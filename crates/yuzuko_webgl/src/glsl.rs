@@ -238,8 +238,10 @@ fn note_sampler(
 pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   let language = shader_language(input.source, input.caps, input.webgl2)?;
   let extracted = extract(input.source)?;
+  reject_webgl_reserved(&extracted.tokens)?;
+  let tokens = expand_infinite_float_literals(extracted.tokens);
   let (lowered, frag_color) =
-    lower_syntax(extracted.tokens, input.stage, language, input.plan)?;
+    lower_syntax(tokens, input.stage, language, input.plan)?;
   let lowered = relax_parameter_qualifiers(lowered);
   let (mut tokens, inputs, outputs) = insert_locations(
     &lowered,
@@ -1901,7 +1903,17 @@ fn strip(tokens: Vec<Tok>) -> Result<Vec<Tok>, String> {
         if matches!(
           name.as_str(),
           "lowp" | "mediump" | "highp" | "invariant"
-        ) => {}
+        ) =>
+      {
+        if name != "invariant"
+          && next_significant(&tokens, i + 1)
+            .is_some_and(|next| matches!(tokens[next], Tok::Num(_)))
+        {
+          return Err(
+            "a precision qualifier cannot apply to a literal".to_string(),
+          );
+        }
+      }
       _ => out.push(tokens[i].clone()),
     }
     i += 1;
@@ -2287,6 +2299,49 @@ fn prev_significant(tokens: &[Tok], index: usize) -> Option<usize> {
     }
   }
   None
+}
+
+/// `webgl_` and `_webgl_` are reserved for the implementation. A shader that
+/// uses one fails to compile.
+fn reject_webgl_reserved(tokens: &[Tok]) -> Result<(), String> {
+  for token in tokens {
+    let Tok::Ident(text) = token else {
+      continue;
+    };
+    if text.starts_with("webgl_") || text.starts_with("_webgl_") {
+      return Err(format!("reserved identifier {text}"));
+    }
+  }
+  Ok(())
+}
+
+fn infinite_float_literal(text: &str) -> bool {
+  if text.starts_with("0x") || text.starts_with("0X") {
+    return false;
+  }
+  // `1E100` fits in f64 and overflows f32. Naga stores the literal as f32.
+  let Ok(value) = text.parse::<f64>() else {
+    return false;
+  };
+  !value.is_finite() || value.abs() > f64::from(f32::MAX)
+}
+
+/// Naga rejects an infinite float literal. `1e37` is finite in f32, so an
+/// overflowing literal still compiles and does not disturb the next token.
+fn expand_infinite_float_literals(tokens: Vec<Tok>) -> Vec<Tok> {
+  let mut out = Vec::with_capacity(tokens.len());
+  for token in tokens {
+    let Tok::Num(text) = &token else {
+      out.push(token);
+      continue;
+    };
+    if infinite_float_literal(text) {
+      out.push(Tok::Num("1e37".to_string()));
+    } else {
+      out.push(token);
+    }
+  }
+  out
 }
 
 fn emit_tokens(tokens: &[Tok]) -> String {
@@ -2827,5 +2882,43 @@ mod tests {
       ShaderCaps::default(),
     )
     .expect("draw buffers directive");
+  }
+
+  #[test]
+  fn webgl_prefix_fails_to_compile() {
+    let source = "void main() { vec4 webgl_foo; gl_Position = vec4(0.0); }\n";
+    let error =
+      compile_shader(source, Stage::Vertex, false, ShaderCaps::default())
+        .expect_err("webgl_");
+    assert!(error.contains("reserved identifier"), "{error}");
+    let hidden = "void main() { vec4 _webgl_bar; gl_Position = vec4(0.0); }\n";
+    assert!(
+      compile_shader(hidden, Stage::Vertex, false, ShaderCaps::default())
+        .is_err()
+    );
+  }
+
+  #[test]
+  fn precision_on_a_literal_fails_to_compile() {
+    let source = "void main() { mediump float zero = mediump 0.0; gl_Position = vec4(zero); }\n";
+    let error =
+      compile_shader(source, Stage::Vertex, false, ShaderCaps::default())
+        .expect_err("mediump literal");
+    assert!(error.contains("precision qualifier"), "{error}");
+    let declared =
+      "void main() { mediump float zero = 0.0; gl_Position = vec4(zero); }\n";
+    compile_shader(declared, Stage::Vertex, false, ShaderCaps::default())
+      .expect("precision on a declaration");
+  }
+
+  #[test]
+  fn an_infinite_float_literal_compiles() {
+    let source =
+      "void main() { float overflow = 1E100; gl_Position = vec4(overflow); }\n";
+    let compiled =
+      compile_shader(source, Stage::Vertex, false, ShaderCaps::default())
+        .expect("1E100");
+    assert!(compiled.contains("1e37"));
+    assert!(!compiled.contains("1E100"));
   }
 }
