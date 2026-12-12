@@ -13201,6 +13201,10 @@ interface GPUAdapterInfo {
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUAdapterInfo/vendor) */
   readonly vendor: string;
 }
+declare var GPUAdapterInfo: {
+  prototype: GPUAdapterInfo;
+  new(): GPUAdapterInfo;
+};
 
 /**
  * The shared adapter.

@@ -865,6 +865,9 @@ const WEBGPU_GLOBALS: &str = r#"
   function GPUSupportedLimits() {
     throw new TypeErrorCtor("Illegal constructor");
   }
+  function GPUAdapterInfo() {
+    throw new TypeErrorCtor("Illegal constructor");
+  }
   defineProperty(globalThis, "GPUPipelineError", {
     value: GPUPipelineError,
     writable: true,
@@ -873,6 +876,12 @@ const WEBGPU_GLOBALS: &str = r#"
   });
   defineProperty(globalThis, "GPUSupportedLimits", {
     value: GPUSupportedLimits,
+    writable: true,
+    enumerable: false,
+    configurable: true,
+  });
+  defineProperty(globalThis, "GPUAdapterInfo", {
+    value: GPUAdapterInfo,
     writable: true,
     enumerable: false,
     configurable: true,
@@ -887,6 +896,7 @@ fn install_webgpu_globals(scope: &mut v8::PinScope) {
   script.run(scope).expect("webgpu globals");
   capture_pipeline_error(scope);
   install_limit_getters(scope);
+  install_adapter_info_getters(scope);
 }
 
 thread_local! {
@@ -1440,11 +1450,85 @@ fn source_element_size(value: v8::Local<v8::Value>) -> usize {
 fn adapter_info_object<'s>(
   scope: &mut v8::PinScope<'s, '_>,
 ) -> Result<v8::Local<'s, v8::Object>, OpError> {
-  let info = gpu_parts()?.0.get_info();
+  let _ = gpu_parts()?;
   let object = v8::Object::new(scope);
-  let set = |name: &str, value: v8::Local<v8::Value>| {
-    let key = v8::String::new(scope, name).unwrap();
-    let _ = object.create_data_property(scope, key.into(), value);
+  if let Some(prototype) = adapter_info_prototype(scope) {
+    let _ = object.set_prototype(scope, prototype.into());
+  }
+  Ok(object)
+}
+
+fn adapter_info_prototype<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+) -> Option<v8::Local<'s, v8::Object>> {
+  let global = scope.get_current_context().global(scope);
+  let key = v8::String::new(scope, "GPUAdapterInfo")?;
+  let constructor = global.get(scope, key.into())?;
+  let constructor = v8::Local::<v8::Object>::try_from(constructor).ok()?;
+  let prototype_key = v8::String::new(scope, "prototype")?;
+  constructor
+    .get(scope, prototype_key.into())
+    .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+}
+
+/// Attributes live on `GPUAdapterInfo.prototype`. A size of 0 is `undefined`,
+/// which is how the CTS treats a subgroup size the adapter did not report.
+fn install_adapter_info_getters(scope: &mut v8::PinScope) {
+  let Some(proto) = adapter_info_prototype(scope) else {
+    return;
+  };
+  for (index, name) in [
+    "architecture",
+    "description",
+    "device",
+    "isFallbackAdapter",
+    "subgroupMaxSize",
+    "subgroupMinSize",
+    "vendor",
+  ]
+  .into_iter()
+  .enumerate()
+  {
+    let Some(key) = v8::String::new(scope, name) else {
+      continue;
+    };
+    let index = v8::Integer::new_from_unsigned(scope, index as u32);
+    let Some(getter) = v8::Function::builder(adapter_info_getter)
+      .length(0)
+      .constructor_behavior(v8::ConstructorBehavior::Throw)
+      .data(index.into())
+      .build(scope)
+    else {
+      continue;
+    };
+    let Some(label) = v8::String::new(scope, &format!("get {name}")) else {
+      continue;
+    };
+    getter.set_name(label);
+    let get: v8::Local<v8::Value> = getter.into();
+    let set: v8::Local<v8::Value> = v8::undefined(scope).into();
+    let mut descriptor = v8::PropertyDescriptor::new_from_get_set(get, set);
+    descriptor.set_enumerable(true);
+    descriptor.set_configurable(true);
+    let _ = proto.define_property(scope, key.into(), &descriptor);
+  }
+}
+
+fn adapter_info_getter(
+  scope: &mut v8::PinScope,
+  args: v8::FunctionCallbackArguments,
+  mut ret: v8::ReturnValue,
+) {
+  let Some(index) = args.data().uint32_value(scope) else {
+    OpException::throw(OpError::type_("The adapter info is unknown"), scope);
+    return;
+  };
+  let info = match gpu_parts() {
+    Ok((adapter, _, _)) => adapter.get_info(),
+    Err(error) => {
+      OpException::throw(error, scope);
+      return;
+    }
   };
   let hex = |id: u32| {
     if id == 0 {
@@ -1458,25 +1542,27 @@ fn adapter_info_object<'s>(
   } else {
     info.name
   };
-  set("architecture", v8::String::new(scope, "").unwrap().into());
-  set(
-    "description",
-    v8::String::new(scope, &description).unwrap().into(),
-  );
-  let device = hex(info.device);
-  set("device", v8::String::new(scope, &device).unwrap().into());
-  set("isFallbackAdapter", v8::Boolean::new(scope, false).into());
-  set(
-    "subgroupMaxSize",
-    v8::Number::new(scope, f64::from(info.subgroup_max_size)).into(),
-  );
-  set(
-    "subgroupMinSize",
-    v8::Number::new(scope, f64::from(info.subgroup_min_size)).into(),
-  );
-  let vendor = hex(info.vendor);
-  set("vendor", v8::String::new(scope, &vendor).unwrap().into());
-  Ok(object)
+  let value: v8::Local<v8::Value> = match index {
+    0 => v8::String::new(scope, "").unwrap().into(),
+    1 => v8::String::new(scope, &description).unwrap().into(),
+    2 => v8::String::new(scope, &hex(info.device)).unwrap().into(),
+    3 => v8::Boolean::new(scope, false).into(),
+    4 => subgroup_size(scope, info.subgroup_max_size),
+    5 => subgroup_size(scope, info.subgroup_min_size),
+    _ => v8::String::new(scope, &hex(info.vendor)).unwrap().into(),
+  };
+  ret.set(value);
+}
+
+fn subgroup_size<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  size: u32,
+) -> v8::Local<'s, v8::Value> {
+  if size == 0 {
+    v8::undefined(scope).into()
+  } else {
+    v8::Number::new(scope, f64::from(size)).into()
+  }
 }
 
 fn gpu_parts() -> Result<(wgpu::Adapter, wgpu::Device, wgpu::Queue), OpError> {
