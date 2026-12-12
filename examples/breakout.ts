@@ -8,6 +8,7 @@ const ctx = window.surface.getContext("2d")!;
 
 const width = window.clientWidth;
 const height = window.clientHeight;
+
 const PADDLE_W = 96;
 const PADDLE_H = 12;
 const PADDLE_Y = height - 40;
@@ -195,15 +196,19 @@ window.addEventListener("keydown", (event) => {
     primary();
   }
 });
+
 window.addEventListener("keyup", (event) => {
   held.delete(event.code);
 });
+
 window.addEventListener("blur", () => {
   held.clear();
 });
+
 window.addEventListener("pointermove", (event) => {
   paddleX = clampPaddle(event.offsetX);
 });
+
 window.addEventListener("pointerdown", (event) => {
   if (event.button === 0) {
     primary();
@@ -215,6 +220,7 @@ stick();
 let last = 0;
 window.requestAnimationFrame(function frame(now: number) {
   window.requestAnimationFrame(frame);
+
   const dt = last === 0 ? 0 : Math.min(0.032, (now - last) / 1000);
   last = now;
   movePaddle(dt);
@@ -238,12 +244,14 @@ window.requestAnimationFrame(function frame(now: number) {
     0,
     0,
   );
+
   ctx.fillStyle = "#12151c";
   ctx.fillRect(0, 0, width, height);
   for (const brick of bricks) {
     ctx.fillStyle = brick.color;
     ctx.fillRect(brick.x, brick.y, brick.w, brick.h);
   }
+
   ctx.fillStyle = "#f4f0e6";
   ctx.fillRect(paddleX - PADDLE_W / 2, PADDLE_Y, PADDLE_W, PADDLE_H);
   ctx.beginPath();

@@ -1,33 +1,21 @@
 // Plays examples/assets/bipbop-av1.mp4 once. The picture is AV1 and the
 // sound is AAC, from https://github.com/SPBTV/video_av1_samples
-// (spbtv_sample_bipbop_av1_960x540_25fps.mp4).
-//
-// Encoded packets stay packed. Each animation frame decodes a stretch of
-// audio and video ahead of the clock. The clock stays suspended until the
-// first picture, so that picture meets the clock. One AudioData plays as
-// its own AudioBufferSourceNode. A changed picture is transferred to the
-// bitmaprenderer. decodeAudioData does not accept the AAC packets in this
-// file.
 
 const window = new Yuzuko.Window({
   title: "Player",
   width: 960,
   height: 540,
 });
+
 const ctx = window.surface.getContext("bitmaprenderer")!;
-// The video bitmap is smaller than the window backing store. "contain"
-// resamples that gap on the CPU for every present, which keeps the first
-// frame from reaching the screen. "fill" stretches in the GPU blit. The
-// window and this sample share one aspect ratio.
+
 window.surface.objectFit = "fill";
-// A transparent bitmap the size of the window presents as no window.
 ctx.transferFromImageBitmap(opaqueBitmap());
+
 const sampleUrl = new URL("./assets/bipbop-av1.mp4", import.meta.url);
 const LOOKAHEAD = 1.2;
 const AUDIO_BURST = 8;
 const VIDEO_BURST = 6;
-// An unclosed frame holds a decoder surface. Stop feeding packets before
-// that pool runs out.
 const MAX_WAITING_FRAMES = 32;
 
 let note = "Loading";
@@ -48,99 +36,6 @@ let waiting: VideoFrame[] = [];
 let clock: AudioContext | null = null;
 let origin = 0;
 let started = false;
-
-window.addEventListener("close", () => {
-  shutdown();
-});
-
-window.addEventListener("keydown", (event) => {
-  if (event.code === "Escape") {
-    window.close();
-  }
-});
-
-window.requestAnimationFrame(function frame() {
-  if (closed) {
-    return;
-  }
-  window.requestAnimationFrame(frame);
-  pumpAudio();
-  pumpVideo();
-  take();
-  paint();
-});
-
-void main().catch((error: unknown) => {
-  note = message(error);
-});
-
-async function main(): Promise<void> {
-  const response = await fetch(sampleUrl);
-  if (!response.ok) {
-    note = `The sample could not be read (${response.status}).`;
-    return;
-  }
-  const bytes = new Uint8Array(await response.arrayBuffer());
-  if (closed) {
-    return;
-  }
-  const demuxer = Yuzuko.demux(bytes);
-  const videoConfig = demuxer.getDecoderConfig("video");
-  const audioConfig = demuxer.getDecoderConfig("audio");
-  for await (const chunk of demuxer.read("video")) {
-    videoPackets.push(chunk);
-  }
-  for await (const packet of demuxer.read("audio")) {
-    audioPackets.push(packet);
-  }
-  if (closed) {
-    return;
-  }
-  if (videoPackets.length === 0) {
-    note = "The file has no video samples.";
-    return;
-  }
-  if (audioPackets.length === 0) {
-    note = "The file has no audio samples.";
-    return;
-  }
-  clock = new AudioContext({ sampleRate: audioConfig.sampleRate });
-  await clock.suspend();
-  if (closed) {
-    void clock.close().catch(() => {});
-    return;
-  }
-  videoDecoder = new VideoDecoder({
-    output: (frame) => {
-      if (closed) {
-        frame.close();
-        return;
-      }
-      waiting.push(frame);
-      resumeClock();
-    },
-    error: (error) => {
-      note = error.message;
-      resumeClock();
-    },
-  });
-  videoDecoder.configure(videoConfig);
-  audioDecoder = new AudioDecoder({
-    output: schedule,
-    error: (error) => {
-      note = error.message;
-    },
-  });
-  audioDecoder.configure(audioConfig);
-  if (
-    videoDecoder.state !== "configured"
-    || audioDecoder.state !== "configured"
-  ) {
-    note = "A decoder rejected the configuration.";
-    return;
-  }
-  note = "";
-}
 
 function opaqueBitmap(): ImageBitmap {
   const canvas = new OffscreenCanvas(1, 1);
@@ -175,52 +70,6 @@ function mediaTime(): number {
     return 0;
   }
   return Math.max(0, clock.currentTime - origin);
-}
-
-function schedule(data: AudioData): void {
-  const context = clock;
-  try {
-    if (!context || closed || data.sampleRate === 0) {
-      return;
-    }
-    const at = Math.max(0, seconds(data.timestamp));
-    const duration = data.numberOfFrames / data.sampleRate;
-    if (!started) {
-      started = true;
-      origin = context.currentTime - at;
-    }
-    const when = origin + at;
-    const now = context.currentTime;
-    // A slice that has already ended must not start at "now". Every late
-    // slice would overlap, and that graph stops the window.
-    if (when + duration <= now) {
-      return;
-    }
-    const buffer = new AudioBuffer({
-      length: data.numberOfFrames,
-      numberOfChannels: data.numberOfChannels,
-      sampleRate: data.sampleRate,
-    });
-    for (let channel = 0; channel < data.numberOfChannels; channel++) {
-      const samples = new Float32Array(data.numberOfFrames);
-      data.copyTo(samples, { planeIndex: channel });
-      buffer.copyToChannel(samples, channel);
-    }
-    let startAt = when;
-    let offset = 0;
-    if (when < now) {
-      offset = now - when;
-      startAt = now;
-    }
-    const source = new AudioBufferSourceNode(context, { buffer });
-    source.connect(context.destination);
-    source.onended = () => {
-      source.disconnect();
-    };
-    source.start(startAt, offset);
-  } finally {
-    data.close();
-  }
 }
 
 function pumpAudio(): void {
@@ -295,8 +144,6 @@ function pumpVideo(): void {
     return;
   }
   videoDone = true;
-  // flush() needs the next chunk to be a keyframe, so this is the only call.
-  // A stream that never produces a picture must still let the clock run.
   void decoder.flush().then(
     () => {
       if (!shown && waiting.length === 0) {
@@ -344,8 +191,6 @@ function paint(): void {
   }
   posted = frame;
   const generation = ++presentGeneration;
-  // Pixels are copied before this promise settles, so a later close of
-  // `frame` does not blank the bitmap.
   void createImageBitmap(frame).then(
     (bitmap) => {
       if (closed || generation !== presentGeneration) {
@@ -384,3 +229,145 @@ function shutdown(): void {
   }
   waiting = [];
 }
+
+async function main(): Promise<void> {
+  const response = await fetch(sampleUrl);
+  if (!response.ok) {
+    note = `The sample could not be read (${response.status}).`;
+    return;
+  }
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (closed) {
+    return;
+  }
+
+  const demuxer = Yuzuko.demux(bytes);
+  const videoConfig = demuxer.getDecoderConfig("video");
+  const audioConfig = demuxer.getDecoderConfig("audio");
+  for await (const chunk of demuxer.read("video")) {
+    videoPackets.push(chunk);
+  }
+  for await (const packet of demuxer.read("audio")) {
+    audioPackets.push(packet);
+  }
+  if (closed) {
+    return;
+  }
+  if (videoPackets.length === 0) {
+    note = "The file has no video samples.";
+    return;
+  }
+  if (audioPackets.length === 0) {
+    note = "The file has no audio samples.";
+    return;
+  }
+
+  clock = new AudioContext({ sampleRate: audioConfig.sampleRate });
+  await clock.suspend();
+  if (closed) {
+    void clock.close().catch(() => {});
+    return;
+  }
+
+  videoDecoder = new VideoDecoder({
+    output: (frame) => {
+      if (closed) {
+        frame.close();
+        return;
+      }
+      waiting.push(frame);
+      resumeClock();
+    },
+    error: (error) => {
+      note = error.message;
+      resumeClock();
+    },
+  });
+  videoDecoder.configure(videoConfig);
+
+  audioDecoder = new AudioDecoder({
+    output: (data) => {
+      using disposer = new DisposableStack();
+      disposer.defer(() => data.close());
+
+      const context = clock;
+      if (!context || closed || data.sampleRate === 0) {
+        return;
+      }
+
+      const at = Math.max(0, seconds(data.timestamp));
+      const duration = data.numberOfFrames / data.sampleRate;
+      if (!started) {
+        started = true;
+        origin = context.currentTime - at;
+      }
+      const when = origin + at;
+      const now = context.currentTime;
+      if (when + duration <= now) {
+        return;
+      }
+
+      const buffer = new AudioBuffer({
+        length: data.numberOfFrames,
+        numberOfChannels: data.numberOfChannels,
+        sampleRate: data.sampleRate,
+      });
+      for (let channel = 0; channel < data.numberOfChannels; channel++) {
+        const samples = new Float32Array(data.numberOfFrames);
+        data.copyTo(samples, { planeIndex: channel });
+        buffer.copyToChannel(samples, channel);
+      }
+      let startAt = when;
+      let offset = 0;
+      if (when < now) {
+        offset = now - when;
+        startAt = now;
+      }
+
+      const source = new AudioBufferSourceNode(context, { buffer });
+      source.connect(context.destination);
+      source.onended = () => {
+        source.disconnect();
+      };
+      source.start(startAt, offset);
+    },
+    error: (error) => {
+      note = error.message;
+    },
+  });
+  audioDecoder.configure(audioConfig);
+
+  if (
+    videoDecoder.state !== "configured"
+    || audioDecoder.state !== "configured"
+  ) {
+    note = "A decoder rejected the configuration.";
+    return;
+  }
+  note = "";
+}
+
+void main().catch((error: unknown) => {
+  note = message(error);
+});
+
+window.addEventListener("close", () => {
+  shutdown();
+});
+
+window.addEventListener("keydown", (event) => {
+  if (event.code === "Escape") {
+    window.close();
+  }
+});
+
+window.requestAnimationFrame(function frame() {
+  if (closed) {
+    return;
+  }
+  window.requestAnimationFrame(frame);
+  pumpAudio();
+  pumpVideo();
+  take();
+  paint();
+});

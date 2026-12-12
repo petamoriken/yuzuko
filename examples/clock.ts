@@ -6,12 +6,6 @@ const window = new Yuzuko.Window({
 
 const ctx = window.surface.getContext("2d")!;
 
-window.addEventListener("keydown", (event) => {
-  if (event.code === "Escape") {
-    window.close();
-  }
-});
-
 function pad(value: number): string {
   return String(value).padStart(2, "0");
 }
@@ -32,10 +26,18 @@ function hand(
   ctx.stroke();
 }
 
+window.addEventListener("keydown", (event) => {
+  if (event.code === "Escape") {
+    window.close();
+  }
+});
+
 window.requestAnimationFrame(function frame() {
   window.requestAnimationFrame(frame);
+
   const width = window.clientWidth;
   const height = window.clientHeight;
+
   const cx = width / 2;
   const cy = height / 2 - 24;
   const radius = Math.min(width, height) * 0.34;
@@ -57,10 +59,12 @@ window.requestAnimationFrame(function frame() {
     0,
     0,
   );
+
   ctx.fillStyle = "#141820";
   ctx.fillRect(0, 0, width, height);
   ctx.beginPath();
   ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+
   ctx.fillStyle = "#1c212b";
   ctx.fill();
   ctx.lineCap = "round";

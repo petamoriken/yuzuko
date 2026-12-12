@@ -50,24 +50,6 @@ function colorAt(x: number, y: number): string | null {
   return null;
 }
 
-window.addEventListener("keydown", (event) => {
-  if (event.code === "Escape") {
-    window.close();
-    return;
-  }
-  if (event.code === "KeyC") {
-    strokes.length = 0;
-    drawing = false;
-    return;
-  }
-  if (event.code.startsWith("Digit")) {
-    const index = Number(event.code.slice(5)) - 1;
-    const next = colors[index];
-    if (next !== undefined) {
-      color = next;
-    }
-  }
-});
 window.addEventListener("pointerdown", (event) => {
   if (event.button !== 0) {
     return;
@@ -86,6 +68,7 @@ window.addEventListener("pointerdown", (event) => {
     points: [{ x: event.offsetX, y: event.offsetY }],
   });
 });
+
 window.addEventListener("pointermove", (event) => {
   if (!drawing || (event.buttons & 1) === 0) {
     drawing = false;
@@ -103,19 +86,43 @@ window.addEventListener("pointermove", (event) => {
   }
   stroke.points.push({ x: event.offsetX, y: event.offsetY });
 });
+
 window.addEventListener("pointerup", (event) => {
   if (event.button === 0) {
     drawing = false;
   }
 });
+
 window.addEventListener("pointercancel", () => {
   drawing = false;
 });
 
+
+window.addEventListener("keydown", (event) => {
+  if (event.code === "Escape") {
+    window.close();
+    return;
+  }
+  if (event.code === "KeyC") {
+    strokes.length = 0;
+    drawing = false;
+    return;
+  }
+  if (event.code.startsWith("Digit")) {
+    const index = Number(event.code.slice(5)) - 1;
+    const next = colors[index];
+    if (next !== undefined) {
+      color = next;
+    }
+  }
+});
+
 window.requestAnimationFrame(function frame() {
   window.requestAnimationFrame(frame);
+
   const width = window.clientWidth;
   const height = window.clientHeight;
+
   ctx.reset();
   ctx.setTransform(
     window.devicePixelRatio,
@@ -125,6 +132,7 @@ window.requestAnimationFrame(function frame() {
     0,
     0,
   );
+
   ctx.fillStyle = "#f6f1e7";
   ctx.fillRect(0, 0, width, height);
   ctx.lineCap = "round";
@@ -180,6 +188,7 @@ window.requestAnimationFrame(function frame() {
       ctx.strokeRect(x - 3, y - 3, SWATCH + 6, SWATCH + 6);
     }
   }
+
   ctx.fillStyle = "#6b645b";
   ctx.font = "14px sans-serif";
   ctx.textAlign = "left";
