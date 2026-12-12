@@ -240,6 +240,7 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   let extracted = extract(input.source)?;
   let (lowered, frag_color) =
     lower_syntax(extracted.tokens, input.stage, language, input.plan)?;
+  let lowered = relax_parameter_qualifiers(lowered);
   let (mut tokens, inputs, outputs) = insert_locations(
     &lowered,
     input.stage,
@@ -424,17 +425,41 @@ fn emit_default_block(plan: &Plan) -> String {
     "layout(std140, set = 0, binding = {binding}) uniform yz_default_uniforms {{\n"
   );
   for member in &plan.members {
+    // `bool` is not host-shareable. std140 stores one as a 32-bit zero or
+    // one, so the block carries an `int` and reads compare it with zero.
+    let type_name = host_shareable_type(&member.type_name);
     if member.count > 1 {
       body.push_str(&format!(
-        "  {} {}[{}];\n",
-        member.type_name, member.name, member.count
+        "  {type_name} {}[{}];\n",
+        member.name, member.count
       ));
     } else {
-      body.push_str(&format!("  {} {};\n", member.type_name, member.name));
+      body.push_str(&format!("  {type_name} {};\n", member.name));
     }
   }
   body.push_str("};\n");
   body
+}
+
+fn host_shareable_type(type_name: &str) -> &str {
+  match type_name {
+    "bool" => "int",
+    "bvec2" => "ivec2",
+    "bvec3" => "ivec3",
+    "bvec4" => "ivec4",
+    other => other,
+  }
+}
+
+fn is_bool_kind(ty: TypeKind) -> bool {
+  matches!(
+    ty,
+    TypeKind::Scalar(Scalar::Bool)
+      | TypeKind::Vector {
+        scalar: Scalar::Bool,
+        ..
+      }
+  )
 }
 
 fn emit_sampler(sampler: &SamplerUniform) -> String {
@@ -627,16 +652,389 @@ fn classify_type(name: &str) -> Option<TypeKind> {
   })
 }
 
+/// Object-like macros expand in `#if`. Function-like macros are only visible
+/// to `defined`.
+struct MacroDef {
+  body: Option<String>,
+}
+
+struct CondFrame {
+  parent_live: bool,
+  taken: bool,
+  unknown: bool,
+  seen: bool,
+}
+
+fn cond_live(frames: &[CondFrame]) -> bool {
+  frames.iter().all(|frame| frame.taken)
+}
+
+fn push_cond(frames: &mut Vec<CondFrame>, decision: Option<bool>) {
+  let parent_live = cond_live(frames);
+  let (taken, unknown) = if !parent_live {
+    (false, false)
+  } else {
+    match decision {
+      Some(true) => (true, false),
+      Some(false) => (false, false),
+      None => (false, true),
+    }
+  };
+  frames.push(CondFrame {
+    parent_live,
+    taken,
+    unknown,
+    seen: taken,
+  });
+}
+
+fn apply_directive(
+  line: &str,
+  macros: &mut HashMap<String, MacroDef>,
+  frames: &mut Vec<CondFrame>,
+) -> Result<(), String> {
+  let Some(name) = directive_name(line) else {
+    return Ok(());
+  };
+  let body = directive_body(line).unwrap_or("");
+  match name {
+    "define" if cond_live(frames) => {
+      if let Some((macro_name, def)) = parse_define(body) {
+        macros.insert(macro_name, def);
+      }
+    }
+    "undef" if cond_live(frames) => {
+      if let Some(macro_name) = first_ident(body) {
+        macros.remove(macro_name);
+      }
+    }
+    "ifdef" => {
+      let macro_name = first_ident(body)
+        .ok_or_else(|| "expected a name after #ifdef".to_string())?;
+      push_cond(frames, Some(macros.contains_key(macro_name)));
+    }
+    "ifndef" => {
+      let macro_name = first_ident(body)
+        .ok_or_else(|| "expected a name after #ifndef".to_string())?;
+      push_cond(frames, Some(!macros.contains_key(macro_name)));
+    }
+    "if" => push_cond(frames, eval_pp(body, macros).map(|value| value != 0)),
+    "elif" => {
+      let frame = frames
+        .last_mut()
+        .ok_or_else(|| "unbalanced #elif".to_string())?;
+      if frame.unknown || !frame.parent_live || frame.seen {
+        frame.taken = false;
+      } else {
+        match eval_pp(body, macros).map(|value| value != 0) {
+          Some(true) => {
+            frame.taken = true;
+            frame.seen = true;
+          }
+          Some(false) => frame.taken = false,
+          None => {
+            frame.taken = false;
+            frame.unknown = true;
+          }
+        }
+      }
+    }
+    "else" => {
+      let frame = frames
+        .last_mut()
+        .ok_or_else(|| "unbalanced #else".to_string())?;
+      if frame.unknown || !frame.parent_live || frame.seen {
+        frame.taken = false;
+      } else {
+        frame.taken = true;
+        frame.seen = true;
+      }
+    }
+    "endif" => {
+      frames
+        .pop()
+        .ok_or_else(|| "unbalanced #endif".to_string())?;
+    }
+    _ => {}
+  }
+  Ok(())
+}
+
+fn parse_define(body: &str) -> Option<(String, MacroDef)> {
+  let name = first_ident(body)?;
+  let after = body[name.len()..].trim_start();
+  if after.starts_with('(') {
+    return Some((name.to_string(), MacroDef { body: None }));
+  }
+  Some((
+    name.to_string(),
+    MacroDef {
+      body: Some(after.trim().to_string()),
+    },
+  ))
+}
+
+fn first_ident(text: &str) -> Option<&str> {
+  let text = text.trim();
+  let mut chars = text.chars();
+  let first = chars.next()?;
+  if first != '_' && !first.is_ascii_alphabetic() {
+    return None;
+  }
+  let mut end = first.len_utf8();
+  for c in chars {
+    if c == '_' || c.is_ascii_alphanumeric() {
+      end += c.len_utf8();
+    } else {
+      break;
+    }
+  }
+  Some(&text[..end])
+}
+
+struct Pp<'a> {
+  src: &'a str,
+  at: usize,
+  macros: &'a HashMap<String, MacroDef>,
+  depth: u32,
+}
+
+fn eval_pp(src: &str, macros: &HashMap<String, MacroDef>) -> Option<i64> {
+  let mut pp = Pp {
+    src,
+    at: 0,
+    macros,
+    depth: 0,
+  };
+  let value = pp.or_expr()?;
+  pp.skip();
+  if pp.at != pp.src.len() {
+    None
+  } else {
+    Some(value)
+  }
+}
+
+impl Pp<'_> {
+  fn skip(&mut self) {
+    while let Some(c) = self.src[self.at..].chars().next() {
+      if !c.is_whitespace() {
+        break;
+      }
+      self.at += c.len_utf8();
+    }
+  }
+
+  fn eat(&mut self, token: &str) -> bool {
+    self.skip();
+    if self.src[self.at..].starts_with(token) {
+      self.at += token.len();
+      true
+    } else {
+      false
+    }
+  }
+
+  fn ident(&mut self) -> Option<String> {
+    self.skip();
+    let name = first_ident(self.src.get(self.at..)?)?;
+    self.at += name.len();
+    Some(name.to_string())
+  }
+
+  fn or_expr(&mut self) -> Option<i64> {
+    let mut left = self.and_expr()?;
+    while self.eat("||") {
+      let right = self.and_expr()?;
+      left = i64::from(left != 0 || right != 0);
+    }
+    Some(left)
+  }
+
+  fn and_expr(&mut self) -> Option<i64> {
+    let mut left = self.cmp_expr()?;
+    while self.eat("&&") {
+      let right = self.cmp_expr()?;
+      left = i64::from(left != 0 && right != 0);
+    }
+    Some(left)
+  }
+
+  fn cmp_expr(&mut self) -> Option<i64> {
+    let left = self.add_expr()?;
+    let op = if self.eat("==") {
+      "=="
+    } else if self.eat("!=") {
+      "!="
+    } else if self.eat("<=") {
+      "<="
+    } else if self.eat(">=") {
+      ">="
+    } else if self.eat("<") {
+      "<"
+    } else if self.eat(">") {
+      ">"
+    } else {
+      return Some(left);
+    };
+    let right = self.add_expr()?;
+    let value = match op {
+      "==" => left == right,
+      "!=" => left != right,
+      "<=" => left <= right,
+      ">=" => left >= right,
+      "<" => left < right,
+      _ => left > right,
+    };
+    Some(i64::from(value))
+  }
+
+  fn add_expr(&mut self) -> Option<i64> {
+    let mut left = self.mul_expr()?;
+    loop {
+      if self.eat("+") {
+        left = left.wrapping_add(self.mul_expr()?);
+      } else if self.eat("-") {
+        left = left.wrapping_sub(self.mul_expr()?);
+      } else {
+        return Some(left);
+      }
+    }
+  }
+
+  fn mul_expr(&mut self) -> Option<i64> {
+    let mut left = self.unary()?;
+    loop {
+      if self.eat("*") {
+        left = left.wrapping_mul(self.unary()?);
+      } else if self.eat("/") {
+        let right = self.unary()?;
+        if right == 0 {
+          return None;
+        }
+        left = left.wrapping_div(right);
+      } else {
+        return Some(left);
+      }
+    }
+  }
+
+  fn unary(&mut self) -> Option<i64> {
+    if self.eat("!") {
+      let value = self.unary()?;
+      return Some(i64::from(value == 0));
+    }
+    if self.eat("+") {
+      return self.unary();
+    }
+    if self.eat("-") {
+      let value = self.unary()?;
+      return Some(value.wrapping_neg());
+    }
+    self.primary()
+  }
+
+  fn primary(&mut self) -> Option<i64> {
+    if self.eat("(") {
+      let value = self.or_expr()?;
+      if !self.eat(")") {
+        return None;
+      }
+      return Some(value);
+    }
+    if self.eat_ident("defined") {
+      let name = if self.eat("(") {
+        let name = self.ident()?;
+        if !self.eat(")") {
+          return None;
+        }
+        name
+      } else {
+        self.ident()?
+      };
+      return Some(i64::from(self.macros.contains_key(&name)));
+    }
+    if let Some(value) = self.number() {
+      return Some(value);
+    }
+    let name = self.ident()?;
+    self.expand(&name)
+  }
+
+  fn eat_ident(&mut self, word: &str) -> bool {
+    self.skip();
+    let Some(name) = first_ident(self.src.get(self.at..).unwrap_or("")) else {
+      return false;
+    };
+    if name != word {
+      return false;
+    }
+    self.at += name.len();
+    true
+  }
+
+  fn number(&mut self) -> Option<i64> {
+    self.skip();
+    let rest = self.src.get(self.at..)?;
+    let len = rest.chars().take_while(|c| c.is_ascii_digit()).count();
+    if len == 0 {
+      return None;
+    }
+    let value = rest[..len].parse().ok()?;
+    self.at += len;
+    Some(value)
+  }
+
+  fn expand(&mut self, name: &str) -> Option<i64> {
+    if self.depth > 16 {
+      return None;
+    }
+    let Some(def) = self.macros.get(name) else {
+      return Some(0);
+    };
+    let body = def.body.clone()?.trim().to_string();
+    if body.is_empty() {
+      return None;
+    }
+    let mut nested = Pp {
+      src: &body,
+      at: 0,
+      macros: self.macros,
+      depth: self.depth + 1,
+    };
+    let value = nested.or_expr()?;
+    nested.skip();
+    if nested.at != nested.src.len() {
+      None
+    } else {
+      Some(value)
+    }
+  }
+}
+
 fn extract(source: &str) -> Result<Extracted, String> {
   let tokens = strip(tokenize(source)?)?;
   let mut out = Vec::new();
   let mut members = Vec::new();
   let mut samplers = Vec::new();
   let mut blocks = Vec::new();
+  let mut macros = HashMap::new();
+  let mut conds = Vec::new();
   let mut i = 0;
   let mut depth = 0i32;
   while i < tokens.len() {
-    if depth == 0 && matches!(&tokens[i], Tok::Ident(name) if name == "uniform")
+    if let Tok::Line(text) = &tokens[i] {
+      apply_directive(text, &mut macros, &mut conds)?;
+      out.push(tokens[i].clone());
+      i += 1;
+      continue;
+    }
+    // A uniform inside `#if` stays in the source unless that branch is
+    // live. naga then keeps the taken arm. Hoisting an inactive sampler
+    // would require a texture the draw never binds.
+    if depth == 0
+      && cond_live(&conds)
+      && matches!(&tokens[i], Tok::Ident(name) if name == "uniform")
     {
       let binding = layout_binding_at_end(&out);
       let parsed = parse_uniform(&tokens, i)?;
@@ -677,6 +1075,9 @@ fn extract(source: &str) -> Result<Extracted, String> {
   }
   if depth != 0 {
     return Err("unbalanced '{'".to_string());
+  }
+  if !conds.is_empty() {
+    return Err("unbalanced #if".to_string());
   }
   Ok(Extracted {
     tokens: out,
@@ -804,6 +1205,10 @@ fn lower_syntax(
 ) -> Result<(Vec<Tok>, bool), String> {
   let mut out = Vec::new();
   let mut frag_color = false;
+  // `#define gl_FragColor pc_fragColor` already names the draw buffer.
+  // Rewriting the identifier and adding `yz_frag_color` would declare two
+  // outputs at location 0.
+  let frag_alias = frag_color_alias(&tokens);
   let mut i = 0;
   while i < tokens.len() {
     let Tok::Ident(name) = &tokens[i] else {
@@ -852,9 +1257,18 @@ fn lower_syntax(
       continue;
     }
     if name == "gl_FragColor" {
-      frag_color = true;
-      out.push(Tok::Ident("yz_frag_color".to_string()));
+      if frag_alias {
+        out.push(tokens[i].clone());
+      } else {
+        frag_color = true;
+        out.push(Tok::Ident("yz_frag_color".to_string()));
+      }
       i += 1;
+      continue;
+    }
+    if let Some(end) = bool_uniform_use(&tokens, i, plan) {
+      out.extend(bool_uniform_expr(&tokens[i..end], plan));
+      i = end;
       continue;
     }
     if name == "gl_FragData"
@@ -993,6 +1407,60 @@ fn call_end(tokens: &[Tok], fn_at: usize) -> Result<usize, String> {
 
 type LocatedShaders = Result<(Vec<Tok>, Vec<IoVar>, Vec<IoVar>), String>;
 
+/// naga accepts one parameter qualifier. GLSL ES stacks them (`const in`,
+/// `highp in`). A redundant `in` is the default, and precision is not a
+/// desktop GLSL parameter qualifier, so those tokens are dropped. `out`,
+/// `inout`, and `const` stay.
+fn relax_parameter_qualifiers(tokens: Vec<Tok>) -> Vec<Tok> {
+  let mut depth = 0i32;
+  let mut parens = 0i32;
+  let mut out = Vec::with_capacity(tokens.len());
+  for (index, token) in tokens.iter().enumerate() {
+    match token {
+      Tok::Sym('{') => depth += 1,
+      Tok::Sym('}') => depth -= 1,
+      Tok::Sym('(') => parens += 1,
+      Tok::Sym(')') => parens -= 1,
+      Tok::Ident(name)
+        if depth == 0
+          && parens > 0
+          && drop_parameter_qualifier(name, &tokens, index) =>
+      {
+        continue;
+      }
+      _ => {}
+    }
+    out.push(token.clone());
+  }
+  out
+}
+
+fn drop_parameter_qualifier(name: &str, tokens: &[Tok], index: usize) -> bool {
+  let precision = matches!(name, "highp" | "mediump" | "lowp" | "precise");
+  if name != "in" && !precision {
+    return false;
+  }
+  let Some(next_at) = next_significant(tokens, index + 1) else {
+    return false;
+  };
+  let Tok::Ident(next) = &tokens[next_at] else {
+    return false;
+  };
+  let next_is_qualifier = matches!(
+    next.as_str(),
+    "in" | "out" | "inout" | "const" | "highp" | "mediump" | "lowp" | "precise"
+  );
+  if precision {
+    return true;
+  }
+  if next_is_qualifier {
+    return prev_significant(tokens, index).is_some_and(
+      |at| matches!(&tokens[at], Tok::Ident(prev) if prev == "const"),
+    );
+  }
+  true
+}
+
 fn insert_locations(
   tokens: &[Tok],
   stage: Stage,
@@ -1004,12 +1472,30 @@ fn insert_locations(
   let mut outputs = Vec::new();
   let mut used: HashSet<u32> = HashSet::new();
   let mut depth = 0i32;
+  // `in` and `out` on a function parameter are not shader inputs. Those
+  // qualifiers sit inside the parameter list, still at brace depth 0.
+  let mut parens = 0i32;
+  // Declarations inside a failing `#if` are not linked. Three.js leaves
+  // instancing attributes there, and giving them locations pushes `position`
+  // past the eight attribute slots.
+  let mut macros = HashMap::new();
+  let mut conds = Vec::new();
   let mut i = 0;
   while i < tokens.len() {
     match &tokens[i] {
+      Tok::Line(text) => {
+        apply_directive(text, &mut macros, &mut conds)?;
+      }
       Tok::Sym('{') => depth += 1,
       Tok::Sym('}') => depth -= 1,
-      Tok::Ident(name) if depth == 0 && (name == "in" || name == "out") => {
+      Tok::Sym('(') => parens += 1,
+      Tok::Sym(')') => parens -= 1,
+      Tok::Ident(name)
+        if depth == 0
+          && parens == 0
+          && cond_live(&conds)
+          && (name == "in" || name == "out") =>
+      {
         let start = qualifier_start(tokens, i);
         let explicit = if start > 0 {
           explicit_location(tokens, start)
@@ -1428,6 +1914,159 @@ fn directive_name(line: &str) -> Option<&str> {
   rest.split_whitespace().next()
 }
 
+fn directive_body(line: &str) -> Option<&str> {
+  let name = directive_name(line)?;
+  let rest = line.trim().strip_prefix('#')?.trim_start();
+  let rest = rest.strip_prefix(name)?.trim_start();
+  let rest = match rest.find("//") {
+    Some(at) => rest[..at].trim(),
+    None => rest,
+  };
+  Some(rest)
+}
+
+/// `true` when the shader already aliases `gl_FragColor` to one identifier.
+fn frag_color_alias(tokens: &[Tok]) -> bool {
+  tokens.iter().any(|token| {
+    let Tok::Line(text) = token else {
+      return false;
+    };
+    if directive_name(text) != Some("define") {
+      return false;
+    }
+    let Some(body) = directive_body(text) else {
+      return false;
+    };
+    let mut words = body.split_whitespace();
+    let macro_name = words.next();
+    let value = words.next();
+    words.next().is_none()
+      && macro_name == Some("gl_FragColor")
+      && value.is_some_and(is_glsl_ident)
+  })
+}
+
+fn is_glsl_ident(text: &str) -> bool {
+  let mut chars = text.chars();
+  match chars.next() {
+    Some(c) if c == '_' || c.is_ascii_alphabetic() => {}
+    _ => return false,
+  }
+  chars.all(|c| c == '_' || c.is_ascii_alphanumeric())
+}
+
+/// The end of a bool-uniform use, when that use should become a comparison.
+/// An index on a scalar bool is included. A call is left alone.
+fn bool_uniform_use(
+  tokens: &[Tok],
+  index: usize,
+  plan: &Plan,
+) -> Option<usize> {
+  let Tok::Ident(name) = &tokens[index] else {
+    return None;
+  };
+  let member = plan.members.iter().find(|member| member.name == *name)?;
+  if !is_bool_kind(member.ty) {
+    return None;
+  }
+  if next_significant(tokens, index + 1)
+    .is_some_and(|at| matches!(tokens[at], Tok::Sym('(')))
+  {
+    return None;
+  }
+  if matches!(member.ty, TypeKind::Scalar(Scalar::Bool)) {
+    if next_significant(tokens, index + 1)
+      .is_some_and(|at| matches!(tokens[at], Tok::Sym('[')))
+    {
+      return index_end(tokens, index).map(|close| close + 1);
+    }
+    return Some(index + 1);
+  }
+  if member.count == 1 {
+    return Some(index + 1);
+  }
+  None
+}
+
+fn bool_uniform_expr(span: &[Tok], plan: &Plan) -> Vec<Tok> {
+  let Some(name) = span.iter().find_map(|token| match token {
+    Tok::Ident(name) => Some(name.clone()),
+    _ => None,
+  }) else {
+    return span.to_vec();
+  };
+  let kind = plan
+    .members
+    .iter()
+    .find(|member| member.name == name)
+    .map(|member| member.ty);
+  let Some(kind) = kind else {
+    return span.to_vec();
+  };
+  match kind {
+    TypeKind::Scalar(Scalar::Bool) => wrap_not_zero(span),
+    TypeKind::Vector {
+      scalar: Scalar::Bool,
+      size,
+    } => not_equal_zero(&name, size),
+    _ => span.to_vec(),
+  }
+}
+
+fn wrap_not_zero(span: &[Tok]) -> Vec<Tok> {
+  let mut out = vec![Tok::Sym('(')];
+  out.extend(span.iter().cloned());
+  out.push(Tok::Space(" ".to_string()));
+  out.push(Tok::Ident("!=".to_string()));
+  out.push(Tok::Space(" ".to_string()));
+  out.push(Tok::Num("0".to_string()));
+  out.push(Tok::Sym(')'));
+  out
+}
+
+fn not_equal_zero(name: &str, size: u8) -> Vec<Tok> {
+  let ivec = match size {
+    2 => "ivec2",
+    3 => "ivec3",
+    _ => "ivec4",
+  };
+  vec![
+    Tok::Sym('('),
+    Tok::Ident("notEqual".to_string()),
+    Tok::Sym('('),
+    Tok::Ident(name.to_string()),
+    Tok::Sym(','),
+    Tok::Space(" ".to_string()),
+    Tok::Ident(ivec.to_string()),
+    Tok::Sym('('),
+    Tok::Num("0".to_string()),
+    Tok::Sym(')'),
+    Tok::Sym(')'),
+    Tok::Sym(')'),
+  ]
+}
+
+fn index_end(tokens: &[Tok], ident_at: usize) -> Option<usize> {
+  let open = next_significant(tokens, ident_at + 1)?;
+  if !matches!(tokens[open], Tok::Sym('[')) {
+    return None;
+  }
+  let mut depth = 0i32;
+  for (index, token) in tokens.iter().enumerate().skip(open) {
+    match token {
+      Tok::Sym('[') => depth += 1,
+      Tok::Sym(']') => {
+        depth -= 1;
+        if depth == 0 {
+          return Some(index);
+        }
+      }
+      _ => {}
+    }
+  }
+  None
+}
+
 /// Reads `#version` and the shader extensions this runtime honors.
 ///
 /// `enable` or `require` of `GL_OES_standard_derivatives`,
@@ -1681,6 +2320,144 @@ mod tests {
     )
     .unwrap_or_else(|error| panic!("{error}"));
     (vertex, fragment)
+  }
+
+  #[test]
+  fn three_preamble_links() {
+    let vertex = "#version 300 es\n#define attribute in\n#define varying out\nprecision highp float;\nuniform mat4 modelViewMatrix;\nuniform mat4 projectionMatrix;\nuniform mat3 normalMatrix;\nuniform bool isOrthographic;\n#ifdef USE_INSTANCING_MORPH\nuniform sampler2D morphTexture;\n#endif\nattribute vec3 position;\nattribute float scale;\nvoid main() {\n  vec3 shifted = position;\n  if (isOrthographic) { shifted = normalMatrix * position; }\n  vec4 mvPosition = modelViewMatrix * vec4( shifted, 1.0 );\n  gl_PointSize = scale * ( 300.0 / - mvPosition.z );\n  gl_Position = projectionMatrix * mvPosition;\n}\n";
+    let fragment = "#version 300 es\n#define varying in\nlayout(location = 0) out highp vec4 pc_fragColor;\n#define gl_FragColor pc_fragColor\nprecision highp float;\nvec4 encode( in vec4 value ) { return value; }\nfloat luminance( const in vec3 rgb ) {\n  const vec3 weights = vec3( 0.2126, 0.7152, 0.0722 );\n  return dot( weights, rgb );\n}\nuniform vec3 color;\nvoid main() {\n  if ( length( gl_PointCoord - vec2( 0.5, 0.5 ) ) > 0.475 ) discard;\n  gl_FragColor = encode( vec4( color, 1.0 ) );\n}\n";
+    let (vertex, fragment, plan) = link_sources(
+      vertex,
+      fragment,
+      true,
+      ShaderCaps::default(),
+      ShaderCaps::default(),
+      &HashMap::new(),
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    assert!(plan.samplers.is_empty());
+    assert!(vertex.source.contains("mat3 normalMatrix"));
+    assert!(vertex.source.contains("int isOrthographic"));
+    assert!(vertex.source.contains("(isOrthographic != 0)"));
+    assert!(!vertex.source.contains("bool isOrthographic"));
+    assert!(!vertex.source.contains("morphTexture_yz_tex"));
+    assert!(vertex.source.contains("#ifdef USE_INSTANCING_MORPH"));
+    assert!(!fragment.source.contains("yz_frag_color"));
+    assert!(fragment.source.contains("pc_fragColor"));
+    assert!(
+      fragment
+        .source
+        .contains("#define gl_FragColor pc_fragColor")
+    );
+  }
+
+  #[test]
+  fn ifdef_attributes_do_not_take_locations() {
+    let vertex = "#version 300 es\n#ifdef USE_INSTANCING\nin mat4 instanceMatrix;\n#endif\n#ifdef USE_COLOR\nin vec3 color;\n#endif\nin vec3 position;\nin float scale;\nvoid main() {\n  gl_Position = vec4(position, 1.0);\n  gl_PointSize = scale;\n}\n";
+    let fragment = "#version 300 es\nout vec4 fragColor;\nvoid main() { fragColor = vec4(1.0); }\n";
+    let (vertex, _, _) = link_sources(
+      vertex,
+      fragment,
+      true,
+      ShaderCaps::default(),
+      ShaderCaps::default(),
+      &HashMap::new(),
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    assert!(
+      vertex
+        .inputs
+        .iter()
+        .any(|input| { input.name == "position" && input.location == 0 })
+    );
+    assert!(
+      vertex
+        .inputs
+        .iter()
+        .any(|input| input.name == "scale" && input.location == 1)
+    );
+    assert!(vertex.inputs.iter().all(|input| {
+      input.name != "instanceMatrix" && input.name != "color"
+    }));
+    assert!(
+      vertex
+        .source
+        .contains("layout(location = 0) in vec3 position")
+    );
+    assert!(!vertex.source.contains("layout(location = 0) in mat4"));
+  }
+
+  #[test]
+  fn defined_branch_extracts_the_sampler() {
+    let vertex = "#version 300 es\n#define USE_TEX\n#ifdef USE_TEX\nuniform sampler2D morphTexture;\n#endif\nin vec3 position;\nvoid main() { gl_Position = vec4(position, 1.0); }\n";
+    let fragment = "#version 300 es\nout vec4 fragColor;\nvoid main() { fragColor = vec4(1.0); }\n";
+    let (_, _, plan) = link_sources(
+      vertex,
+      fragment,
+      true,
+      ShaderCaps::default(),
+      ShaderCaps::default(),
+      &HashMap::new(),
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    assert!(
+      plan
+        .samplers
+        .iter()
+        .any(|sampler| sampler.name == "morphTexture")
+    );
+  }
+
+  #[test]
+  fn elif_keeps_the_taken_uniform() {
+    let vertex = "#version 300 es\n#define USE_B\n#if defined(USE_A)\nuniform vec4 tint;\n#elif defined(USE_B)\nuniform vec4 tint;\n#else\nuniform vec4 tint;\n#endif\nin vec3 position;\nvoid main() { gl_Position = vec4(position, 1.0) + tint; }\n";
+    let fragment = "#version 300 es\nout vec4 fragColor;\nvoid main() { fragColor = vec4(1.0); }\n";
+    let (vertex, _, plan) = link_sources(
+      vertex,
+      fragment,
+      true,
+      ShaderCaps::default(),
+      ShaderCaps::default(),
+      &HashMap::new(),
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(
+      plan
+        .members
+        .iter()
+        .filter(|member| member.name == "tint")
+        .count(),
+      1
+    );
+    // The taken arm is hoisted. The other two declarations stay for naga
+    // to delete with the failing conditions.
+    assert_eq!(vertex.source.matches("uniform vec4 tint").count(), 2);
+  }
+
+  #[test]
+  fn parameter_qualifier_is_not_a_shader_input() {
+    let vertex = "#version 300 es\nfloat sized( const in float x ) { return x; }\nin vec3 position;\nin float scale;\nuniform mat4 modelViewMatrix;\nuniform mat4 projectionMatrix;\nvoid main() {\n  vec4 mvPosition = modelViewMatrix * vec4( position, 1.0 );\n  gl_PointSize = scale * ( 300.0 / - mvPosition.z );\n  gl_Position = projectionMatrix * mvPosition;\n  gl_Position.x += sized( scale );\n}\n";
+    let fragment = "#version 300 es\nprecision highp float;\nuniform vec3 color;\nvec4 encode( in vec4 value ) { return value; }\nout vec4 fragColor;\nvoid main() {\n  if ( length( gl_PointCoord - vec2( 0.5, 0.5 ) ) > 0.475 ) discard;\n  fragColor = encode( vec4( color, 1.0 ) );\n}\n";
+    let (vertex, fragment, _) = link_sources(
+      vertex,
+      fragment,
+      true,
+      ShaderCaps::default(),
+      ShaderCaps::default(),
+      &HashMap::new(),
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    assert!(vertex.inputs.iter().any(|input| input.name == "position"));
+    assert!(vertex.inputs.iter().all(|input| input.name != "x"));
+    assert!(fragment.inputs.iter().all(|input| input.name != "value"));
+    assert!(vertex.source.contains("gl_PointSize"));
+    assert!(fragment.source.contains("gl_PointCoord"));
+    assert!(!vertex.source.contains("layout(location = 0) in float x"));
+    assert!(
+      !fragment
+        .source
+        .contains("layout(location = 0) in vec4 value")
+    );
   }
 
   #[test]
