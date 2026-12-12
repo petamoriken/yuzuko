@@ -9374,6 +9374,7 @@ dependencies = [
  "v8",
  "wgpu",
  "yuzuko_core",
+ "yuzuko_dom",
  "yuzuko_macros",
  "yuzuko_window",
 ]

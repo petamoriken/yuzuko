@@ -10,14 +10,24 @@ use std::collections::HashMap;
 use yuzuko_core::op::OpError;
 use yuzuko_window::{WebGlHooks, install_webgl_hooks};
 
-use crate::engine::Engine;
+use crate::engine::{Attrs, Engine};
 use crate::objects::GlName;
 
 const CONTEXT_LOST_WEBGL: u32 = 0x9242;
+const INVALID_OPERATION: u32 = 0x0502;
 const MAX_BUFFER: usize = 256 * 1024 * 1024;
 
 struct Slot {
-  engine: Engine,
+  engine: Option<Engine>,
+  version: u8,
+  width: u32,
+  height: u32,
+  attrs: Attrs,
+  lost: bool,
+  /// `CONTEXT_LOST_WEBGL` is reported once per loss. Restore clears it.
+  lost_reported: bool,
+  extensions: HashMap<&'static str, v8::Global<v8::Object>>,
+  enabled: Vec<&'static str>,
   wrappers: HashMap<(u8, u64), v8::Global<v8::Object>>,
 }
 
@@ -38,11 +48,23 @@ pub(crate) fn clear() {
 }
 
 pub(crate) fn insert(id: u64, engine: Engine) {
+  let version = engine.version;
+  let width = engine.width;
+  let height = engine.height;
+  let attrs = engine.attrs;
   SLOTS.with(|slots| {
     slots.borrow_mut().insert(
       id,
       Slot {
-        engine,
+        engine: Some(engine),
+        version,
+        width,
+        height,
+        attrs,
+        lost: false,
+        lost_reported: false,
+        extensions: HashMap::new(),
+        enabled: Vec::new(),
         wrappers: HashMap::new(),
       },
     );
@@ -50,7 +72,12 @@ pub(crate) fn insert(id: u64, engine: Engine) {
 }
 
 pub(crate) fn alive(id: u64) -> bool {
-  SLOTS.with(|slots| slots.borrow().contains_key(&id))
+  SLOTS.with(|slots| {
+    slots
+      .borrow()
+      .get(&id)
+      .is_some_and(|slot| !slot.lost && slot.engine.is_some())
+  })
 }
 
 pub(crate) fn with_engine<R>(
@@ -60,19 +87,197 @@ pub(crate) fn with_engine<R>(
   SLOTS.with(|slots| {
     let mut slots = slots.borrow_mut();
     let slot = slots.get_mut(&id)?;
-    Some(body(&mut slot.engine))
+    if slot.lost {
+      return None;
+    }
+    Some(body(slot.engine.as_mut()?))
   })
 }
 
 pub(crate) fn take_error(id: u64, reported: &Cell<bool>) -> u32 {
-  if let Some(error) = with_engine(id, |engine| engine.error()) {
-    return error;
+  let found = SLOTS.with(|slots| {
+    let mut slots = slots.borrow_mut();
+    let slot = slots.get_mut(&id)?;
+    if slot.lost || slot.engine.is_none() {
+      if slot.lost_reported {
+        return Some(0);
+      }
+      slot.lost_reported = true;
+      return Some(CONTEXT_LOST_WEBGL);
+    }
+    Some(slot.engine.as_mut().unwrap().error())
+  });
+  match found {
+    Some(error) => error,
+    None => {
+      if reported.replace(true) {
+        0
+      } else {
+        CONTEXT_LOST_WEBGL
+      }
+    }
   }
-  if reported.replace(true) {
-    0
-  } else {
-    CONTEXT_LOST_WEBGL
+}
+
+pub(crate) fn cached_extension<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  id: u64,
+  name: &'static str,
+) -> Option<v8::Local<'s, v8::Object>> {
+  SLOTS.with(|slots| {
+    let slots = slots.borrow();
+    let global = slots.get(&id)?.extensions.get(name)?;
+    Some(v8::Local::new(scope, global))
+  })
+}
+
+pub(crate) fn remember_extension(
+  scope: &mut v8::PinScope,
+  id: u64,
+  name: &'static str,
+  object: v8::Local<v8::Object>,
+) {
+  SLOTS.with(|slots| {
+    let mut slots = slots.borrow_mut();
+    let Some(slot) = slots.get_mut(&id) else {
+      return;
+    };
+    slot.extensions.insert(name, v8::Global::new(scope, object));
+  });
+}
+
+pub(crate) fn note_enabled(id: u64, name: &'static str) {
+  SLOTS.with(|slots| {
+    let mut slots = slots.borrow_mut();
+    let Some(slot) = slots.get_mut(&id) else {
+      return;
+    };
+    if !slot.enabled.contains(&name) {
+      slot.enabled.push(name);
+    }
+  });
+}
+
+/// Drops the GPU resources and fires `webglcontextlost` on the calling stack.
+///
+/// A listener that does not cancel the event is followed by
+/// `webglcontextrestored` on that same stack. A second loss while the context
+/// is already lost does nothing.
+pub(crate) fn lose_context(
+  scope: &mut v8::PinScope,
+  id: u64,
+  canvas: &v8::Weak<v8::Object>,
+) {
+  let newly = SLOTS.with(|slots| {
+    let mut slots = slots.borrow_mut();
+    let Some(slot) = slots.get_mut(&id) else {
+      return false;
+    };
+    if slot.lost {
+      return false;
+    }
+    slot.engine = None;
+    slot.lost = true;
+    slot.lost_reported = false;
+    true
+  });
+  if !newly {
+    return;
   }
+  let Some(target) = canvas_local(scope, canvas) else {
+    return;
+  };
+  let kept = !dispatch_canvas(scope, target, "webglcontextlost", true);
+  if !kept {
+    restore_now(scope, id, canvas);
+  }
+}
+
+/// Restores a lost context. A live context records `INVALID_OPERATION`.
+pub(crate) fn restore_context(
+  scope: &mut v8::PinScope,
+  id: u64,
+  canvas: &v8::Weak<v8::Object>,
+) {
+  let lost = SLOTS.with(|slots| slots.borrow().get(&id).map(|slot| slot.lost));
+  match lost {
+    Some(true) => restore_now(scope, id, canvas),
+    Some(false) => {
+      let _ = with_engine(id, |engine| engine.set_error(INVALID_OPERATION));
+    }
+    None => {}
+  }
+}
+
+fn restore_now(
+  scope: &mut v8::PinScope,
+  id: u64,
+  canvas: &v8::Weak<v8::Object>,
+) {
+  let prep = SLOTS.with(|slots| {
+    let slots = slots.borrow();
+    let slot = slots.get(&id)?;
+    if !slot.lost {
+      return None;
+    }
+    Some((
+      slot.version,
+      slot.width,
+      slot.height,
+      slot.attrs,
+      slot.enabled.clone(),
+    ))
+  });
+  let Some((version, width, height, attrs, enabled)) = prep else {
+    return;
+  };
+  let Ok(mut engine) = Engine::create(version, width, height, attrs) else {
+    return;
+  };
+  for name in &enabled {
+    engine.enable_extension(name);
+  }
+  let stored = SLOTS.with(|slots| {
+    let mut slots = slots.borrow_mut();
+    let Some(slot) = slots.get_mut(&id) else {
+      return false;
+    };
+    if !slot.lost {
+      return false;
+    }
+    slot.engine = Some(engine);
+    slot.lost = false;
+    slot.lost_reported = false;
+    true
+  });
+  if !stored {
+    return;
+  }
+  let Some(target) = canvas_local(scope, canvas) else {
+    return;
+  };
+  let _ = dispatch_canvas(scope, target, "webglcontextrestored", false);
+}
+
+fn canvas_local<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  canvas: &v8::Weak<v8::Object>,
+) -> Option<v8::Local<'s, v8::Object>> {
+  let view: &v8::PinScope<'s, '_, ()> = scope;
+  canvas.clone().to_local(view)
+}
+
+/// Returns whether the event was not canceled.
+fn dispatch_canvas(
+  scope: &mut v8::PinScope,
+  target: v8::Local<v8::Object>,
+  type_name: &str,
+  cancelable: bool,
+) -> bool {
+  let event = yuzuko_dom::Event::new(type_name, false, cancelable, false, true);
+  let object = unsafe { yuzuko_core::op::wrap_instance(scope, event) };
+  yuzuko_dom::define_is_trusted(scope, object);
+  yuzuko_dom::dispatch(scope, target, object).unwrap_or(false)
 }
 
 pub(crate) fn stored_dimension(value: f64) -> u32 {
@@ -283,8 +488,21 @@ pub(crate) fn write_bytes(
 }
 
 fn resized(id: u64, width: f64, height: f64) {
-  let _ = with_engine(id, |engine| {
-    engine.resize(stored_dimension(width), stored_dimension(height));
+  let width = stored_dimension(width);
+  let height = stored_dimension(height);
+  SLOTS.with(|slots| {
+    let mut slots = slots.borrow_mut();
+    let Some(slot) = slots.get_mut(&id) else {
+      return;
+    };
+    slot.width = width;
+    slot.height = height;
+    if slot.lost {
+      return;
+    }
+    if let Some(engine) = slot.engine.as_mut() {
+      engine.resize(width, height);
+    }
   });
 }
 

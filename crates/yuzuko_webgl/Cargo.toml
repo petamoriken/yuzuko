@@ -12,5 +12,6 @@ slotmap = "1"
 v8.workspace = true
 wgpu = { workspace = true, features = ["naga-ir"] }
 yuzuko_core.workspace = true
+yuzuko_dom = { workspace = true, default-features = false }
 yuzuko_macros.workspace = true
 yuzuko_window.workspace = true

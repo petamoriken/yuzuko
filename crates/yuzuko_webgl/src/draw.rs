@@ -41,6 +41,8 @@ struct GpuBuffer {
   /// First target this buffer was bound to. `0` means it has no target yet.
   /// A later bind to a different target is `INVALID_OPERATION`.
   target: u32,
+  /// `STATIC_DRAW` until `bufferData` records another usage.
+  usage: u32,
   /// `isBuffer` stays false until the first successful bind.
   bound: bool,
   /// `deleteBuffer` has run. Storage stays while a vertex array still names it.
@@ -58,6 +60,8 @@ struct Program {
   shaders: Vec<ShaderKey>,
   attrib_bindings: HashMap<String, u32>,
   link_ok: bool,
+  /// `VALIDATE_STATUS`. Cleared by the next link attempt.
+  validated: bool,
   log: String,
   generation: u32,
   linked: Option<Linked>,
@@ -386,6 +390,7 @@ impl Engine {
       .insert(GpuBuffer {
         bytes: Vec::new(),
         target: 0,
+        usage: 0x88E4,
         bound: false,
         deleted: false,
       })
@@ -445,12 +450,41 @@ impl Engine {
     true
   }
 
+  /// Tests upload with `STATIC_DRAW`. The host entry passes the usage enum.
+  #[cfg(test)]
   pub fn buffer_data(&mut self, target: u32, data: &[u8]) {
+    self.buffer_data_usage(target, data, 0x88E4);
+  }
+
+  pub fn buffer_data_usage(&mut self, target: u32, data: &[u8], usage: u32) {
     let Some(buffer) = self.buffer_mut(target) else {
       self.set_error(INVALID_OPERATION);
       return;
     };
     buffer.bytes = data.to_vec();
+    buffer.usage = usage;
+  }
+
+  pub fn buffer_parameter(&mut self, target: u32, pname: u32) -> Option<i32> {
+    if !self.buffer_target_ok(target) {
+      self.set_error(INVALID_ENUM);
+      return None;
+    }
+    let (size, usage) = {
+      let Some(buffer) = self.buffer_ref(target) else {
+        self.set_error(INVALID_OPERATION);
+        return None;
+      };
+      (buffer.bytes.len(), buffer.usage)
+    };
+    match pname {
+      0x8764 => Some(size.min(i32::MAX as usize) as i32),
+      0x8765 => Some(usage as i32),
+      _ => {
+        self.set_error(INVALID_ENUM);
+        None
+      }
+    }
   }
 
   pub fn buffer_sub_data(&mut self, target: u32, offset: i32, data: &[u8]) {
@@ -503,6 +537,16 @@ impl Engine {
     shader.log.clear();
   }
 
+  pub fn copy_shader_source(&mut self, shader: u64) -> Option<String> {
+    match self.draw.shaders.get(key(shader)) {
+      Some(shader) => Some(shader.source.clone()),
+      None => {
+        self.set_error(INVALID_OPERATION);
+        None
+      }
+    }
+  }
+
   pub fn compile_shader(&mut self, shader: u64) {
     let Some(record) = self.draw.shaders.get(key(shader)) else {
       self.set_error(INVALID_OPERATION);
@@ -553,6 +597,7 @@ impl Engine {
         shaders: Vec::new(),
         attrib_bindings: HashMap::new(),
         link_ok: false,
+        validated: false,
         log: String::new(),
         generation: 0,
         linked: None,
@@ -735,6 +780,7 @@ impl Engine {
     };
     record.generation = record.generation.wrapping_add(1);
     record.link_ok = true;
+    record.validated = false;
     record.log.clear();
     record.linked = Some(Linked {
       vs,
@@ -969,6 +1015,13 @@ impl Engine {
       0x886A => AttribValue::Flag(normalized),
       0x889F => AttribValue::Buffer(buffer),
       0x8626 => AttribValue::Current(current),
+      0x88FE => {
+        if !self.caps.instanced {
+          self.set_error(INVALID_ENUM);
+          return Err(());
+        }
+        AttribValue::Number(self.draw.vao.attribs[slot].divisor as i32)
+      }
       0x8645 => {
         self.set_error(INVALID_OPERATION);
         return Err(());
@@ -1019,7 +1072,7 @@ impl Engine {
     if divisor > 1 {
       return Err(());
     }
-    if self.version < 2 && divisor != 0 {
+    if !self.caps.instanced && divisor != 0 {
       self.set_error(INVALID_OPERATION);
       return Ok(());
     }
@@ -1042,7 +1095,7 @@ impl Engine {
     count: i32,
     instances: i32,
   ) {
-    if self.version < 2 && instances != 1 {
+    if !self.caps.instanced && instances != 1 {
       self.set_error(INVALID_OPERATION);
       return;
     }
@@ -1076,7 +1129,7 @@ impl Engine {
     offset: i32,
     instances: i32,
   ) {
-    if self.version < 2 && instances != 1 {
+    if !self.caps.instanced && instances != 1 {
       self.set_error(INVALID_OPERATION);
       return;
     }
@@ -1084,18 +1137,18 @@ impl Engine {
       self.set_error(INVALID_VALUE);
       return;
     }
-    if count == 0 || instances == 0 {
-      return;
-    }
     let type_size = match type_ {
       0x1401 => 1,
       0x1403 => 2,
-      0x1405 => 4,
+      0x1405 if self.caps.element_index_uint => 4,
       _ => {
         self.set_error(INVALID_ENUM);
         return;
       }
     };
+    if count == 0 || instances == 0 {
+      return;
+    }
     let Some(buffer_key) = self.draw.vao.element else {
       self.set_error(INVALID_OPERATION);
       return;
@@ -1154,7 +1207,8 @@ impl Engine {
   }
 
   pub fn blend_equation_separate(&mut self, rgb: u32, alpha: u32) {
-    if blend_op(rgb).is_none() || blend_op(alpha).is_none() {
+    let minmax = self.caps.blend_minmax;
+    if blend_op(rgb, minmax).is_none() || blend_op(alpha, minmax).is_none() {
       self.set_error(INVALID_ENUM);
       return;
     }
@@ -1179,7 +1233,7 @@ impl Engine {
   }
 
   pub fn create_vertex_array(&mut self) -> u64 {
-    if self.version < 2 {
+    if !self.caps.vertex_array {
       self.set_error(INVALID_OPERATION);
       return 0;
     }
@@ -1187,7 +1241,7 @@ impl Engine {
   }
 
   pub fn bind_vertex_array(&mut self, array: u64) {
-    if self.version < 2 {
+    if !self.caps.vertex_array {
       self.set_error(INVALID_OPERATION);
       return;
     }
@@ -1366,6 +1420,16 @@ impl Engine {
     self.draw.line_width = width;
   }
 
+  fn buffer_ref(&self, target: u32) -> Option<&GpuBuffer> {
+    let key = match target {
+      ARRAY_BUFFER => self.draw.array_buffer?,
+      ELEMENT_ARRAY_BUFFER => self.draw.vao.element?,
+      UNIFORM_BUFFER => self.draw.uniform_buffer?,
+      _ => return None,
+    };
+    self.draw.buffers.get(key)
+  }
+
   fn buffer_mut(&mut self, target: u32) -> Option<&mut GpuBuffer> {
     let key = match target {
       ARRAY_BUFFER => self.draw.array_buffer?,
@@ -1381,6 +1445,7 @@ impl Engine {
       return;
     };
     record.link_ok = false;
+    record.validated = false;
     record.log = message.to_string();
     record.linked = None;
     record.generation = record.generation.wrapping_add(1);
@@ -1469,6 +1534,57 @@ impl Engine {
       }
     }
     linked.dirty = true;
+  }
+
+  pub fn read_uniform(&mut self, program: u64, location: u64) -> UniformRead {
+    let Some(location) = self.location(location) else {
+      self.set_error(INVALID_OPERATION);
+      return UniformRead::Invalid;
+    };
+    if location.program.data().as_ffi() != program {
+      self.set_error(INVALID_OPERATION);
+      return UniformRead::Invalid;
+    };
+    let Some(program) = self.draw.programs.get(location.program) else {
+      self.set_error(INVALID_OPERATION);
+      return UniformRead::Invalid;
+    };
+    if program.generation != location.generation || program.linked.is_none() {
+      self.set_error(INVALID_OPERATION);
+      return UniformRead::Invalid;
+    }
+    let linked = program.linked.as_ref().unwrap();
+    let Some(uni) = linked
+      .uniforms
+      .get(location.index as usize)
+      .and_then(Uni::copied_kind)
+    else {
+      self.set_error(INVALID_OPERATION);
+      return UniformRead::Invalid;
+    };
+    if let UniKind::Sampler { index } = uni.kind {
+      let unit = linked.sampler_units.get(index).copied().unwrap_or(0);
+      return UniformRead::Sampler(unit);
+    }
+    let sets = if self.version < 2 {
+      1
+    } else {
+      uni.count.max(1) as usize
+    };
+    let values = read_uniform_values(&linked.shadow, &uni, sets);
+    if values.len() == 1 {
+      UniformRead::Number(values[0])
+    } else {
+      UniformRead::Floats(values)
+    }
+  }
+
+  pub fn validate_program(&mut self, program: u64) {
+    let Some(record) = self.draw.programs.get_mut(key(program)) else {
+      self.set_error(INVALID_OPERATION);
+      return;
+    };
+    record.validated = record.link_ok;
   }
 
   fn draw_assembled(&mut self, mode: u32, indices: Vec<u32>, instances: u32) {
@@ -1801,7 +1917,7 @@ impl Engine {
           .unwrap_or(wgpu::BlendFactor::One),
         dst_factor: blend_factor(self.draw.blend.dst_rgb)
           .unwrap_or(wgpu::BlendFactor::Zero),
-        operation: blend_op(self.draw.blend.eq_rgb)
+        operation: blend_op(self.draw.blend.eq_rgb, self.caps.blend_minmax)
           .unwrap_or(wgpu::BlendOperation::Add),
       },
       alpha: wgpu::BlendComponent {
@@ -1809,7 +1925,7 @@ impl Engine {
           .unwrap_or(wgpu::BlendFactor::One),
         dst_factor: blend_factor(self.draw.blend.dst_a)
           .unwrap_or(wgpu::BlendFactor::Zero),
-        operation: blend_op(self.draw.blend.eq_a)
+        operation: blend_op(self.draw.blend.eq_a, self.caps.blend_minmax)
           .unwrap_or(wgpu::BlendOperation::Add),
       },
     });
@@ -2159,6 +2275,10 @@ impl Engine {
     if array == 0 {
       return Vec::new();
     }
+    if !self.caps.vertex_array {
+      self.set_error(INVALID_OPERATION);
+      return Vec::new();
+    }
     let key = key::<VaoKey>(array);
     if self.draw.vaos.remove(key).is_none() {
       return Vec::new();
@@ -2227,13 +2347,14 @@ impl Engine {
   }
 
   pub fn program_parameter(&mut self, program: u64, pname: u32) -> Option<i32> {
-    let (linked, attached, attributes, uniforms, blocks) = {
+    let (linked, validated, attached, attributes, uniforms, blocks) = {
       let Some(program) = self.draw.programs.get(key(program)) else {
         self.set_error(INVALID_OPERATION);
         return None;
       };
       (
         program.link_ok,
+        program.validated,
         program.shaders.len() as i32,
         program
           .linked
@@ -2254,7 +2375,8 @@ impl Engine {
     };
     match pname {
       0x8B82 => Some(i32::from(linked)),
-      0x8B80 | 0x8B83 => Some(0),
+      0x8B80 => Some(0),
+      0x8B83 => Some(i32::from(validated)),
       0x8B85 => Some(attached),
       0x8B89 => Some(attributes),
       0x8B86 => Some(uniforms),
@@ -2491,6 +2613,47 @@ impl CopiedKind for Uni {
       stride: self.stride,
     })
   }
+}
+
+pub enum UniformRead {
+  Invalid,
+  Number(f32),
+  Sampler(i32),
+  Floats(Vec<f32>),
+}
+
+fn read_uniform_values(shadow: &[u8], uni: &UniCopy, sets: usize) -> Vec<f32> {
+  let mut values = Vec::new();
+  for set in 0..sets {
+    let base = uni.offset as usize + set * uni.stride.max(1) as usize;
+    match uni.kind {
+      UniKind::Mat { columns, rows } => {
+        let columns = columns as usize;
+        let rows = rows as usize;
+        for column in 0..columns {
+          for row in 0..rows {
+            values.push(read_f32_at(shadow, base + column * 16 + row * 4));
+          }
+        }
+      }
+      UniKind::F32 { components }
+      | UniKind::I32 { components }
+      | UniKind::U32 { components } => {
+        for component in 0..components as usize {
+          values.push(read_f32_at(shadow, base + component * 4));
+        }
+      }
+      UniKind::Sampler { .. } => {}
+    }
+  }
+  values
+}
+
+fn read_f32_at(shadow: &[u8], at: usize) -> f32 {
+  if at + 4 > shadow.len() {
+    return 0.0;
+  }
+  f32::from_le_bytes(shadow[at..at + 4].try_into().unwrap())
 }
 
 fn write_matrix(shadow: &mut [u8], uni: &UniCopy, values: &[f32]) -> bool {
@@ -2949,13 +3112,13 @@ fn blend_factor(factor: u32) -> Option<wgpu::BlendFactor> {
   })
 }
 
-fn blend_op(op: u32) -> Option<wgpu::BlendOperation> {
+fn blend_op(op: u32, minmax: bool) -> Option<wgpu::BlendOperation> {
   Some(match op {
     0x8006 => wgpu::BlendOperation::Add,
     0x800A => wgpu::BlendOperation::Subtract,
     0x800B => wgpu::BlendOperation::ReverseSubtract,
-    0x8007 => wgpu::BlendOperation::Min,
-    0x8008 => wgpu::BlendOperation::Max,
+    0x8007 if minmax => wgpu::BlendOperation::Min,
+    0x8008 if minmax => wgpu::BlendOperation::Max,
     _ => return None,
   })
 }

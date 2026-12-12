@@ -52,7 +52,164 @@
     {
       "member": "WebGLRenderingContextBase.getExtension",
       "params": 1,
-      "reason": "getExtension always returns null. Named extension overloads are absent."
+      "contains": "EXT_color_buffer_float",
+      "reason": "This extension is not implemented. getExtension returns null."
+    },
+    {
+      "member": "WebGLRenderingContextBase.getExtension",
+      "params": 1,
+      "contains": "EXT_color_buffer_half_float",
+      "reason": "This extension is not implemented. getExtension returns null."
+    },
+    {
+      "member": "WebGLRenderingContextBase.getExtension",
+      "params": 1,
+      "contains": "EXT_float_blend",
+      "reason": "This extension is not implemented. getExtension returns null."
+    },
+    {
+      "member": "WebGLRenderingContextBase.getExtension",
+      "params": 1,
+      "contains": "EXT_frag_depth",
+      "reason": "This extension is not implemented. getExtension returns null."
+    },
+    {
+      "member": "WebGLRenderingContextBase.getExtension",
+      "params": 1,
+      "contains": "EXT_sRGB",
+      "reason": "This extension is not implemented. getExtension returns null."
+    },
+    {
+      "member": "WebGLRenderingContextBase.getExtension",
+      "params": 1,
+      "contains": "EXT_shader_texture_lod",
+      "reason": "This extension is not implemented. getExtension returns null."
+    },
+    {
+      "member": "WebGLRenderingContextBase.getExtension",
+      "params": 1,
+      "contains": "EXT_texture_compression_bptc",
+      "reason": "This extension is not implemented. getExtension returns null."
+    },
+    {
+      "member": "WebGLRenderingContextBase.getExtension",
+      "params": 1,
+      "contains": "EXT_texture_compression_rgtc",
+      "reason": "This extension is not implemented. getExtension returns null."
+    },
+    {
+      "member": "WebGLRenderingContextBase.getExtension",
+      "params": 1,
+      "contains": "EXT_texture_filter_anisotropic",
+      "reason": "This extension is not implemented. getExtension returns null."
+    },
+    {
+      "member": "WebGLRenderingContextBase.getExtension",
+      "params": 1,
+      "contains": "KHR_parallel_shader_compile",
+      "reason": "This extension is not implemented. getExtension returns null."
+    },
+    {
+      "member": "WebGLRenderingContextBase.getExtension",
+      "params": 1,
+      "contains": "OES_fbo_render_mipmap",
+      "reason": "This extension is not implemented. getExtension returns null."
+    },
+    {
+      "member": "WebGLRenderingContextBase.getExtension",
+      "params": 1,
+      "contains": "OES_standard_derivatives",
+      "reason": "This extension is not implemented. getExtension returns null."
+    },
+    {
+      "member": "WebGLRenderingContextBase.getExtension",
+      "params": 1,
+      "contains": "OES_texture_float\"",
+      "reason": "This extension is not implemented. getExtension returns null."
+    },
+    {
+      "member": "WebGLRenderingContextBase.getExtension",
+      "params": 1,
+      "contains": "OES_texture_float_linear",
+      "reason": "This extension is not implemented. getExtension returns null."
+    },
+    {
+      "member": "WebGLRenderingContextBase.getExtension",
+      "params": 1,
+      "contains": "OES_texture_half_float\"",
+      "reason": "This extension is not implemented. getExtension returns null."
+    },
+    {
+      "member": "WebGLRenderingContextBase.getExtension",
+      "params": 1,
+      "contains": "OES_texture_half_float_linear",
+      "reason": "This extension is not implemented. getExtension returns null."
+    },
+    {
+      "member": "WebGLRenderingContextBase.getExtension",
+      "params": 1,
+      "contains": "OVR_multiview2",
+      "reason": "This extension is not implemented. getExtension returns null."
+    },
+    {
+      "member": "WebGLRenderingContextBase.getExtension",
+      "params": 1,
+      "contains": "WEBGL_color_buffer_float",
+      "reason": "This extension is not implemented. getExtension returns null."
+    },
+    {
+      "member": "WebGLRenderingContextBase.getExtension",
+      "params": 1,
+      "contains": "WEBGL_compressed_texture_astc",
+      "reason": "This extension is not implemented. getExtension returns null."
+    },
+    {
+      "member": "WebGLRenderingContextBase.getExtension",
+      "params": 1,
+      "contains": "WEBGL_compressed_texture_etc\"",
+      "reason": "This extension is not implemented. getExtension returns null."
+    },
+    {
+      "member": "WebGLRenderingContextBase.getExtension",
+      "params": 1,
+      "contains": "WEBGL_compressed_texture_etc1",
+      "reason": "This extension is not implemented. getExtension returns null."
+    },
+    {
+      "member": "WebGLRenderingContextBase.getExtension",
+      "params": 1,
+      "contains": "WEBGL_compressed_texture_pvrtc",
+      "reason": "This extension is not implemented. getExtension returns null."
+    },
+    {
+      "member": "WebGLRenderingContextBase.getExtension",
+      "params": 1,
+      "contains": "WEBGL_compressed_texture_s3tc\"",
+      "reason": "This extension is not implemented. getExtension returns null."
+    },
+    {
+      "member": "WebGLRenderingContextBase.getExtension",
+      "params": 1,
+      "contains": "WEBGL_compressed_texture_s3tc_srgb",
+      "reason": "This extension is not implemented. getExtension returns null."
+    },
+    {
+      "member": "WebGLRenderingContextBase.getExtension",
+      "params": 1,
+      "contains": "WEBGL_debug_shaders",
+      "reason": "This extension is not implemented. getExtension returns null."
+    },
+    {
+      "member": "WebGLRenderingContextBase.getExtension",
+      "params": 1,
+      "contains": "WEBGL_depth_texture",
+      "reason": "This extension is not implemented. getExtension returns null."
+    },
+    {
+      "member": "WebGLRenderingContextBase.getExtension",
+      "params": 1,
+      "contains": "WEBGL_multi_draw",
+      "reason": "This extension is not implemented. getExtension returns null."
     }
   ],
   "groups": [
@@ -244,34 +401,14 @@
       "members": [
         "WebGLRenderingContextBase.copyTexImage2D",
         "WebGLRenderingContextBase.copyTexSubImage2D",
-        "WebGLRenderingContextBase.depthRange",
         "WebGLRenderingContextBase.drawingBufferColorSpace",
-        "WebGLRenderingContextBase.getBufferParameter",
-        "WebGLRenderingContextBase.getFramebufferAttachmentParameter",
-        "WebGLRenderingContextBase.getRenderbufferParameter",
-        "WebGLRenderingContextBase.getShaderPrecisionFormat",
-        "WebGLRenderingContextBase.getShaderSource",
-        "WebGLRenderingContextBase.getTexParameter",
-        "WebGLRenderingContextBase.getUniform",
-        "WebGLRenderingContextBase.hint",
-        "WebGLRenderingContextBase.polygonOffset",
-        "WebGLRenderingContextBase.sampleCoverage",
         "WebGLRenderingContextBase.stencilFunc",
         "WebGLRenderingContextBase.stencilFuncSeparate",
         "WebGLRenderingContextBase.stencilMask",
         "WebGLRenderingContextBase.stencilMaskSeparate",
         "WebGLRenderingContextBase.stencilOp",
         "WebGLRenderingContextBase.stencilOpSeparate",
-        "WebGLRenderingContextBase.texParameterf",
-        "WebGLRenderingContextBase.unpackColorSpace",
-        "WebGLRenderingContextBase.validateProgram",
-        "WebGLRenderingContextBase.vertexAttrib1f",
-        "WebGLRenderingContextBase.vertexAttrib1fv",
-        "WebGLRenderingContextBase.vertexAttrib2f",
-        "WebGLRenderingContextBase.vertexAttrib2fv",
-        "WebGLRenderingContextBase.vertexAttrib3f",
-        "WebGLRenderingContextBase.vertexAttrib3fv",
-        "WebGLRenderingContextBase.vertexAttrib4fv"
+        "WebGLRenderingContextBase.unpackColorSpace"
       ]
     },
     {

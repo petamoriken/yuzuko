@@ -516,29 +516,47 @@ const WEBGL2: &[(&str, u32)] = &[
 ];
 
 pub(crate) fn define(scope: &mut v8::PinScope, class: &str, webgl2: bool) {
-  let global = scope.get_current_context().global(scope);
-  let Some(name) = v8::String::new(scope, class) else {
-    return;
-  };
-  let Some(constructor) = global.get(scope, name.into()) else {
-    return;
-  };
-  let Ok(constructor) = v8::Local::<v8::Object>::try_from(constructor) else {
-    return;
-  };
-  let Some(proto_key) = v8::String::new(scope, "prototype") else {
-    return;
-  };
-  let Some(prototype) = constructor.get(scope, proto_key.into()) else {
-    return;
-  };
-  let Ok(prototype) = v8::Local::<v8::Object>::try_from(prototype) else {
+  let Some((constructor, prototype)) = class_objects(scope, class) else {
     return;
   };
   install_pairs(scope, constructor, prototype, SHARED);
   if webgl2 {
     install_pairs(scope, constructor, prototype, WEBGL2);
   }
+}
+
+pub(crate) fn define_named(
+  scope: &mut v8::PinScope,
+  class: &str,
+  pairs: &[(&str, u32)],
+) {
+  let Some((constructor, prototype)) = class_objects(scope, class) else {
+    return;
+  };
+  install_pairs(scope, constructor, prototype, pairs);
+}
+
+pub(crate) fn define_one(
+  scope: &mut v8::PinScope,
+  class: &str,
+  name: &str,
+  value: u32,
+) {
+  define_named(scope, class, &[(name, value)]);
+}
+
+fn class_objects<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  class: &str,
+) -> Option<(v8::Local<'s, v8::Object>, v8::Local<'s, v8::Object>)> {
+  let global = scope.get_current_context().global(scope);
+  let name = v8::String::new(scope, class)?;
+  let constructor = global.get(scope, name.into())?;
+  let constructor = v8::Local::<v8::Object>::try_from(constructor).ok()?;
+  let proto_key = v8::String::new(scope, "prototype")?;
+  let prototype = constructor.get(scope, proto_key.into())?;
+  let prototype = v8::Local::<v8::Object>::try_from(prototype).ok()?;
+  Some((constructor, prototype))
 }
 
 fn install_pairs(

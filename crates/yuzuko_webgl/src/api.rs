@@ -849,6 +849,156 @@ macro_rules! context_impl {
         binding::read_pixels(scope, self.id, args)
       }
 
+      fn get_shader_source(
+        &self,
+        scope: &mut v8::PinScope,
+        shader: v8::Local<v8::Value>,
+      ) -> Result<Js, OpError> {
+        binding::get_shader_source(scope, self.id, shader)
+      }
+
+      fn get_buffer_parameter(
+        &self,
+        scope: &mut v8::PinScope,
+        target: u32,
+        pname: u32,
+      ) -> Js {
+        binding::get_buffer_parameter(scope, self.id, target, pname)
+      }
+
+      fn get_renderbuffer_parameter(
+        &self,
+        scope: &mut v8::PinScope,
+        target: u32,
+        pname: u32,
+      ) -> Js {
+        binding::get_renderbuffer_parameter(scope, self.id, target, pname)
+      }
+
+      fn get_framebuffer_attachment_parameter(
+        &self,
+        scope: &mut v8::PinScope,
+        target: u32,
+        attachment: u32,
+        pname: u32,
+      ) -> Js {
+        binding::get_framebuffer_attachment_parameter(
+          scope,
+          self.id,
+          target,
+          attachment,
+          pname,
+        )
+      }
+
+      fn get_tex_parameter(
+        &self,
+        scope: &mut v8::PinScope,
+        target: u32,
+        pname: u32,
+      ) -> Js {
+        binding::get_tex_parameter(scope, self.id, target, pname)
+      }
+
+      fn get_uniform(
+        &self,
+        scope: &mut v8::PinScope,
+        program: v8::Local<v8::Value>,
+        location: v8::Local<v8::Value>,
+      ) -> Result<Js, OpError> {
+        binding::get_uniform(scope, self.id, program, location)
+      }
+
+      fn get_shader_precision_format(
+        &self,
+        scope: &mut v8::PinScope,
+        shader_type: u32,
+        precision_type: u32,
+      ) -> Js {
+        binding::get_shader_precision_format(
+          scope,
+          self.id,
+          shader_type,
+          precision_type,
+        )
+      }
+
+      fn validate_program(
+        &self,
+        scope: &mut v8::PinScope,
+        program: v8::Local<v8::Value>,
+      ) -> Result<(), OpError> {
+        binding::validate_program(scope, self.id, program)
+      }
+
+      fn depth_range(&self, z_near: f64, z_far: f64) {
+        binding::depth_range(self.id, z_near, z_far);
+      }
+
+      fn hint(&self, target: u32, mode: u32) {
+        binding::hint(self.id, target, mode);
+      }
+
+      fn polygon_offset(&self, factor: f64, units: f64) {
+        binding::polygon_offset(self.id, factor, units);
+      }
+
+      fn sample_coverage(&self, value: f64, invert: bool) {
+        binding::sample_coverage(self.id, value, invert);
+      }
+
+      fn tex_parameterf(&self, target: u32, pname: u32, param: f64) {
+        binding::tex_parameterf(self.id, target, pname, param);
+      }
+
+      fn vertex_attrib_1f(&self, index: u32, x: f64) {
+        binding::vertex_attrib_f(self.id, index, x, 0.0, 0.0, 1.0);
+      }
+
+      fn vertex_attrib_2f(&self, index: u32, x: f64, y: f64) {
+        binding::vertex_attrib_f(self.id, index, x, y, 0.0, 1.0);
+      }
+
+      fn vertex_attrib_3f(&self, index: u32, x: f64, y: f64, z: f64) {
+        binding::vertex_attrib_f(self.id, index, x, y, z, 1.0);
+      }
+
+      fn vertex_attrib_1fv(
+        &self,
+        scope: &mut v8::PinScope,
+        index: u32,
+        values: v8::Local<v8::Value>,
+      ) -> Result<(), OpError> {
+        binding::vertex_attrib_fv(scope, self.id, index, 1, values)
+      }
+
+      fn vertex_attrib_2fv(
+        &self,
+        scope: &mut v8::PinScope,
+        index: u32,
+        values: v8::Local<v8::Value>,
+      ) -> Result<(), OpError> {
+        binding::vertex_attrib_fv(scope, self.id, index, 2, values)
+      }
+
+      fn vertex_attrib_3fv(
+        &self,
+        scope: &mut v8::PinScope,
+        index: u32,
+        values: v8::Local<v8::Value>,
+      ) -> Result<(), OpError> {
+        binding::vertex_attrib_fv(scope, self.id, index, 3, values)
+      }
+
+      fn vertex_attrib_4fv(
+        &self,
+        scope: &mut v8::PinScope,
+        index: u32,
+        values: v8::Local<v8::Value>,
+      ) -> Result<(), OpError> {
+        binding::vertex_attrib_fv(scope, self.id, index, 4, values)
+      }
+
       fn get_supported_extensions(&self, scope: &mut v8::PinScope) -> Js {
         if !host::alive(self.id) {
           return Js::null(scope);
@@ -856,13 +1006,16 @@ macro_rules! context_impl {
         binding::supported_extensions(scope)
       }
 
-      fn get_extension(
-        &self,
-        scope: &mut v8::PinScope,
-        _name: String,
-      ) -> Js {
-        let _ = self;
-        Js::null(scope)
+      fn get_extension(&self, scope: &mut v8::PinScope, name: String) -> Js {
+        if !host::alive(self.id) {
+          return Js::null(scope);
+        }
+        let Some(canvas) =
+          yuzuko_core::op::traced_local(scope, &self.canvas.borrow())
+        else {
+          return Js::null(scope);
+        };
+        crate::extension::get_extension(scope, self.id, canvas, &name)
       }
 
       fn get_parameter(&self, scope: &mut v8::PinScope, pname: u32) -> Js {

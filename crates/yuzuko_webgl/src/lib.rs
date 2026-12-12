@@ -8,6 +8,7 @@ mod binding;
 mod constants;
 mod draw;
 mod engine;
+mod extension;
 mod fbo;
 mod glsl;
 mod gpu;
@@ -29,6 +30,7 @@ pub fn register() {
 fn install(scope: &mut v8::PinScope) {
   host::ensure_hooks();
   objects::install(scope);
+  extension::install(scope);
   api::install(scope);
 }
 

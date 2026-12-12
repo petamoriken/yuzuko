@@ -336,6 +336,34 @@ impl Engine {
     }
   }
 
+  pub fn tex_parameter(&mut self, target: u32, pname: u32) -> Option<u32> {
+    let key = self.bound_key(target)?;
+    let stored = {
+      let Some(texture) = self.draw.textures.get(key) else {
+        self.set_error(INVALID_OPERATION);
+        return None;
+      };
+      (
+        texture.min_filter,
+        texture.mag_filter,
+        texture.wrap_s,
+        texture.wrap_t,
+        texture.wrap_r,
+      )
+    };
+    match pname {
+      TEXTURE_MIN_FILTER => Some(stored.0),
+      TEXTURE_MAG_FILTER => Some(stored.1),
+      TEXTURE_WRAP_S => Some(stored.2),
+      TEXTURE_WRAP_T => Some(stored.3),
+      TEXTURE_WRAP_R => Some(stored.4),
+      _ => {
+        self.set_error(INVALID_ENUM);
+        None
+      }
+    }
+  }
+
   pub fn tex_image_2d(
     &mut self,
     target: u32,

@@ -630,3 +630,215 @@ Yuzuko.test(
     assert(early === "TypeError", early);
   },
 );
+
+Yuzuko.test("getExtension enables a cap and queries report stored state", () => {
+  const gl = new OffscreenCanvas(4, 2).getContext("webgl");
+  assert(gl, "context");
+  const names = gl.getSupportedExtensions();
+  assert(names, "names");
+  assert(
+    names.join()
+      === [
+        "ANGLE_instanced_arrays",
+        "EXT_blend_minmax",
+        "OES_element_index_uint",
+        "OES_vertex_array_object",
+        "WEBGL_debug_renderer_info",
+        "WEBGL_draw_buffers",
+        "WEBGL_lose_context",
+      ].join(),
+    names.join(),
+  );
+  assert(gl.getExtension("no_such_extension") === null, "unknown");
+  assert(gl.getExtension("ext_blend_minmax") === null, "case");
+
+  gl.blendEquation(0x8007);
+  assert(gl.getError() === gl.INVALID_ENUM, "minmax off");
+  const blend = gl.getExtension("EXT_blend_minmax");
+  assert(blend, "blend");
+  assert(gl.getExtension("EXT_blend_minmax") === blend, "same blend");
+  gl.blendEquation(blend.MIN_EXT);
+  assert(gl.getError() === gl.NO_ERROR, "minmax on");
+  assert(gl.getParameter(gl.BLEND_EQUATION) === blend.MIN_EXT, "equation");
+
+  const indexes = new OffscreenCanvas(1, 1).getContext("webgl");
+  assert(indexes, "indexes");
+  indexes.drawElements(indexes.TRIANGLES, 1, indexes.UNSIGNED_INT, 0);
+  assert(indexes.getError() === indexes.INVALID_ENUM, "uint off");
+  assert(indexes.getExtension("OES_element_index_uint"), "uint ext");
+  indexes.drawElements(indexes.TRIANGLES, 1, indexes.UNSIGNED_INT, 0);
+  assert(indexes.getError() === indexes.INVALID_OPERATION, "uint on");
+
+  const plain = new OffscreenCanvas(1, 1).getContext("webgl");
+  assert(plain, "plain");
+  plain.getParameter(0x9245);
+  assert(plain.getError() === plain.INVALID_ENUM, "unmasked before");
+  const info = gl.getExtension("WEBGL_debug_renderer_info");
+  assert(info, "info");
+  const vendor = gl.getParameter(info.UNMASKED_VENDOR_WEBGL);
+  assert(typeof vendor === "string" && vendor.length > 0, String(vendor));
+  assert(gl.getParameter(gl.VENDOR) === "Yuzuko", "masked vendor");
+
+  const arrays = gl.getExtension("OES_vertex_array_object");
+  assert(arrays, "vao");
+  assert(!("createVertexArray" in gl), "no webgl2 vao");
+  const array = arrays.createVertexArrayOES();
+  assert(array, "vao object");
+  // A generated name is not a vertex array until it is bound.
+  assert(!arrays.isVertexArrayOES(array), "unbound name");
+  arrays.bindVertexArrayOES(array);
+  assert(arrays.isVertexArrayOES(array), "is vao");
+  assert(gl.getParameter(arrays.VERTEX_ARRAY_BINDING_OES) === array, "bound");
+
+  const angle = gl.getExtension("ANGLE_instanced_arrays");
+  assert(angle, "angle");
+  angle.vertexAttribDivisorANGLE(0, 1);
+  assert(
+    gl.getVertexAttrib(0, angle.VERTEX_ATTRIB_ARRAY_DIVISOR_ANGLE) === 1,
+    "divisor",
+  );
+  let divisor = "";
+  try {
+    angle.vertexAttribDivisorANGLE(0, 2);
+  } catch (error) {
+    divisor = error instanceof DOMException ? error.name : "";
+  }
+  assert(divisor === "NotSupportedError", divisor);
+
+  const shader = gl.createShader(gl.VERTEX_SHADER);
+  assert(shader, "shader");
+  const source = "attribute vec4 a; void main(){ gl_Position = a; }";
+  gl.shaderSource(shader, source);
+  assert(gl.getShaderSource(shader) === source, "source");
+
+  const buffer = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(4), gl.DYNAMIC_DRAW);
+  assert(gl.getBufferParameter(gl.ARRAY_BUFFER, gl.BUFFER_SIZE) === 16, "size");
+  assert(
+    gl.getBufferParameter(gl.ARRAY_BUFFER, gl.BUFFER_USAGE) === gl.DYNAMIC_DRAW,
+    "usage",
+  );
+
+  gl.vertexAttrib3f(1, 0.25, 0.5, 0.75);
+  const current = gl.getVertexAttrib(
+    1,
+    gl.CURRENT_VERTEX_ATTRIB,
+  ) as Float32Array;
+  assert(
+    current[0] === 0.25
+      && current[1] === 0.5
+      && current[2] === 0.75
+      && current[3] === 1,
+    [...current].join(),
+  );
+
+  gl.depthRange(0.25, 0.75);
+  const range = gl.getParameter(gl.DEPTH_RANGE) as Float32Array;
+  assert(range[0] === 0.25 && range[1] === 0.75, [...range].join());
+  gl.hint(gl.GENERATE_MIPMAP_HINT, gl.NICEST);
+  assert(gl.getParameter(gl.GENERATE_MIPMAP_HINT) === gl.NICEST, "hint");
+  gl.polygonOffset(1, 2);
+  assert(gl.getParameter(gl.POLYGON_OFFSET_FACTOR) === 1, "factor");
+  assert(gl.getParameter(gl.POLYGON_OFFSET_UNITS) === 2, "units");
+  gl.sampleCoverage(0.5, true);
+  assert(gl.getParameter(gl.SAMPLE_COVERAGE_VALUE) === 0.5, "coverage");
+  assert(gl.getParameter(gl.SAMPLE_COVERAGE_INVERT) === true, "invert");
+
+  const texture = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  gl.texParameterf(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  assert(
+    gl.getTexParameter(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER) === gl.NEAREST,
+    "mag",
+  );
+
+  const format = gl.getShaderPrecisionFormat(gl.VERTEX_SHADER, gl.HIGH_FLOAT);
+  assert(format, "precision");
+  assert(
+    format.rangeMin === 127
+      && format.rangeMax === 127
+      && format.precision === 23,
+    "high float",
+  );
+  assert(
+    gl.getFramebufferAttachmentParameter(
+      gl.FRAMEBUFFER,
+      gl.BACK,
+      gl.FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE,
+    ) === 0x8218,
+    "default fb",
+  );
+  const renderbuffer = gl.createRenderbuffer();
+  gl.bindRenderbuffer(gl.RENDERBUFFER, renderbuffer);
+  gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA4, 4, 2);
+  assert(
+    gl.getRenderbufferParameter(gl.RENDERBUFFER, gl.RENDERBUFFER_WIDTH) === 4,
+    "rb width",
+  );
+  assert(
+    gl.getRenderbufferParameter(gl.RENDERBUFFER, gl.RENDERBUFFER_RED_SIZE)
+      === 8,
+    "rb red",
+  );
+
+  const program = link(
+    gl,
+    "attribute vec2 a_pos; void main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }",
+    "precision mediump float; uniform vec4 u_color; void main(){ gl_FragColor = u_color; }",
+  );
+  assert(
+    gl.getProgramParameter(program, gl.VALIDATE_STATUS) === false,
+    "not validated",
+  );
+  gl.validateProgram(program);
+  assert(
+    gl.getProgramParameter(program, gl.VALIDATE_STATUS) === true,
+    "validated",
+  );
+  const color = gl.getUniformLocation(program, "u_color");
+  assert(color, "u_color");
+  gl.uniform4f(color, 0.25, 0.5, 0.75, 1);
+  const value = gl.getUniform(program, color) as Float32Array;
+  assert(
+    value.length === 4
+      && value[0] === 0.25
+      && value[1] === 0.5
+      && value[2] === 0.75
+      && value[3] === 1,
+    [...value].join(),
+  );
+  const other = gl.createProgram();
+  assert(other, "other");
+  gl.getError();
+  gl.getUniform(other, color);
+  assert(gl.getError() === gl.INVALID_OPERATION, "other program");
+
+  const lose = gl.getExtension("WEBGL_lose_context");
+  assert(lose, "lose");
+  assert(gl.canvas instanceof OffscreenCanvas, "offscreen");
+  let sawLost = false;
+  gl.canvas.addEventListener("webglcontextlost", (event) => {
+    sawLost = gl.isContextLost();
+    event.preventDefault();
+  });
+  lose.loseContext();
+  assert(sawLost, "lost during the event");
+  assert(gl.isContextLost(), "stays lost");
+  assert(gl.drawingBufferWidth === 0, "width");
+  assert(gl.getContextAttributes() === null, "attributes");
+  assert(gl.getSupportedExtensions() === null, "extensions while lost");
+  assert(gl.getExtension("EXT_blend_minmax") === null, "extension while lost");
+  assert(gl.getError() === gl.CONTEXT_LOST_WEBGL, "context lost");
+  assert(gl.getError() === gl.NO_ERROR, "lost once");
+  let sawRestored = false;
+  gl.canvas.addEventListener("webglcontextrestored", () => {
+    sawRestored = true;
+  });
+  lose.restoreContext();
+  assert(sawRestored, "restored");
+  assert(!gl.isContextLost(), "live again");
+  assert(gl.getExtension("EXT_blend_minmax") === blend, "extension kept");
+  gl.blendEquation(blend.MIN_EXT);
+  assert(gl.getError() === gl.NO_ERROR, "cap restored");
+});

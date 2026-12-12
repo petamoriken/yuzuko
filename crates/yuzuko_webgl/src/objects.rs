@@ -41,6 +41,7 @@ gl_objects! {
   WebGLRenderbuffer => "WebGLRenderbuffer", c"WebGLRenderbuffer";
   WebGLUniformLocation => "WebGLUniformLocation", c"WebGLUniformLocation";
   WebGLVertexArrayObject => "WebGLVertexArrayObject", c"WebGLVertexArrayObject";
+  WebGLVertexArrayObjectOES => "WebGLVertexArrayObjectOES", c"WebGLVertexArrayObjectOES";
 }
 
 pub(crate) const KIND_BUFFER: u8 = 1;
@@ -60,7 +61,9 @@ pub(crate) fn install(scope: &mut v8::PinScope) {
   WebGLRenderbuffer::install(scope);
   WebGLUniformLocation::install(scope);
   WebGLVertexArrayObject::install(scope);
+  WebGLVertexArrayObjectOES::install(scope);
   WebGLActiveInfo::install(scope);
+  WebGLShaderPrecisionFormat::install(scope);
 }
 
 pub(crate) struct WebGLActiveInfo {
@@ -99,5 +102,47 @@ impl WebGLActiveInfo {
   #[rename("type")]
   fn type_(&self) -> u32 {
     self.type_
+  }
+}
+
+pub(crate) struct WebGLShaderPrecisionFormat {
+  range_min: i32,
+  range_max: i32,
+  precision: i32,
+}
+
+unsafe impl v8::cppgc::GarbageCollected for WebGLShaderPrecisionFormat {
+  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
+
+  fn get_name(&self) -> &'static std::ffi::CStr {
+    c"WebGLShaderPrecisionFormat"
+  }
+}
+
+impl WebGLShaderPrecisionFormat {
+  pub(crate) fn new(range_min: i32, range_max: i32, precision: i32) -> Self {
+    Self {
+      range_min,
+      range_max,
+      precision,
+    }
+  }
+}
+
+#[op(name = "WebGLShaderPrecisionFormat")]
+impl WebGLShaderPrecisionFormat {
+  #[getter]
+  fn range_min(&self) -> i32 {
+    self.range_min
+  }
+
+  #[getter]
+  fn range_max(&self) -> i32 {
+    self.range_max
+  }
+
+  #[getter]
+  fn precision(&self) -> i32 {
+    self.precision
   }
 }

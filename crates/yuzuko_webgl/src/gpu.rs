@@ -20,6 +20,8 @@ pub struct Gpu {
   pub max_texture_units: u32,
   pub max_color_attachments: u32,
   pub uniform_offset_alignment: u32,
+  pub vendor: String,
+  pub renderer: String,
 }
 
 thread_local! {
@@ -55,6 +57,7 @@ fn create() -> Result<Gpu, String> {
     },
   ))
   .map_err(|error| error.to_string())?;
+  let (vendor, renderer) = adapter_strings(&adapter.get_info());
   let limits = device_limits(&adapter);
   let (device, queue) =
     pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
@@ -107,12 +110,33 @@ fn create() -> Result<Gpu, String> {
     uniform_offset_alignment: limits
       .min_uniform_buffer_offset_alignment
       .max(256),
+    vendor,
+    renderer,
     device,
     queue,
     placeholder,
     placeholder_view,
     zero_buffer,
   })
+}
+
+fn adapter_strings(info: &wgpu::AdapterInfo) -> (String, String) {
+  let vendor = match info.backend {
+    wgpu::Backend::Metal => "Apple",
+    wgpu::Backend::Dx12 => "Microsoft",
+    wgpu::Backend::Vulkan => "Khronos",
+    wgpu::Backend::Gl => "OpenGL",
+    wgpu::Backend::BrowserWebGpu => "WebGPU",
+    _ => "wgpu",
+  };
+  let renderer = if !info.name.is_empty() {
+    info.name.clone()
+  } else if !info.driver_info.is_empty() {
+    info.driver_info.clone()
+  } else {
+    "wgpu".to_string()
+  };
+  (vendor.to_string(), renderer)
 }
 
 /// Debug labels stay off unless `WGPU_DEBUG` asks for them. Mesa 21 lavapipe

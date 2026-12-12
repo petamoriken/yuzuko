@@ -43,6 +43,31 @@ impl Default for Attrs {
   }
 }
 
+/// Features that WebGL 2 has from the start and WebGL 1 gains from an extension.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Caps {
+  pub element_index_uint: bool,
+  pub blend_minmax: bool,
+  pub vertex_array: bool,
+  pub instanced: bool,
+  pub draw_buffers: bool,
+  pub debug_renderer: bool,
+}
+
+impl Caps {
+  fn initial(version: u8) -> Self {
+    let promoted = version >= 2;
+    Self {
+      element_index_uint: promoted,
+      blend_minmax: promoted,
+      vertex_array: promoted,
+      instanced: promoted,
+      draw_buffers: promoted,
+      debug_renderer: false,
+    }
+  }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct ClearKey {
   colors: u8,
@@ -84,6 +109,15 @@ pub struct Engine {
   pub(crate) max_vertex_attribs: u32,
   pub(crate) max_texture_units: u32,
   pub(crate) uniform_offset_alignment: u32,
+  pub(crate) caps: Caps,
+  pub(crate) depth_range: [f32; 2],
+  pub(crate) mipmap_hint: u32,
+  pub(crate) polygon_factor: f32,
+  pub(crate) polygon_units: f32,
+  pub(crate) coverage_value: f32,
+  pub(crate) coverage_invert: bool,
+  pub(crate) vendor: String,
+  pub(crate) renderer: String,
 }
 
 impl Engine {
@@ -147,6 +181,15 @@ impl Engine {
       max_vertex_attribs: gpu.max_vertex_attribs,
       max_texture_units: gpu.max_texture_units,
       uniform_offset_alignment: gpu.uniform_offset_alignment,
+      caps: Caps::initial(version),
+      depth_range: [0.0, 1.0],
+      mipmap_hint: 0x1100,
+      polygon_factor: 0.0,
+      polygon_units: 0.0,
+      coverage_value: 1.0,
+      coverage_invert: false,
+      vendor: gpu.vendor,
+      renderer: gpu.renderer,
       draw: crate::draw::State::new(),
     };
     engine.allocate_targets(true);
@@ -172,6 +215,74 @@ impl Engine {
     Attrs {
       antialias: false,
       ..self.attrs
+    }
+  }
+
+  /// Enables one extension this engine can honor. Unknown names stay off.
+  pub(crate) fn enable_extension(&mut self, name: &str) -> bool {
+    match name {
+      "ANGLE_instanced_arrays" => self.caps.instanced = true,
+      "EXT_blend_minmax" => self.caps.blend_minmax = true,
+      "OES_element_index_uint" => self.caps.element_index_uint = true,
+      "OES_vertex_array_object" => self.caps.vertex_array = true,
+      "WEBGL_debug_renderer_info" => self.caps.debug_renderer = true,
+      "WEBGL_draw_buffers" => self.caps.draw_buffers = true,
+      "WEBGL_lose_context" => {}
+      _ => return false,
+    }
+    true
+  }
+
+  pub fn depth_range(&mut self, near: f32, far: f32) {
+    if near > far {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    self.depth_range = [near, far];
+  }
+
+  pub fn hint(&mut self, target: u32, mode: u32) {
+    if target != 0x8192 || !matches!(mode, 0x1100..=0x1102) {
+      self.set_error(INVALID_ENUM);
+      return;
+    }
+    self.mipmap_hint = mode;
+  }
+
+  pub fn polygon_offset(&mut self, factor: f32, units: f32) {
+    if !factor.is_finite() || !units.is_finite() {
+      self.set_error(INVALID_VALUE);
+      return;
+    }
+    self.polygon_factor = factor;
+    self.polygon_units = units;
+  }
+
+  pub fn sample_coverage(&mut self, value: f32, invert: bool) {
+    self.coverage_value = if value.is_finite() {
+      value.clamp(0.0, 1.0)
+    } else {
+      0.0
+    };
+    self.coverage_invert = invert;
+  }
+
+  /// `highp` is real because shaders compile as GLSL 450.
+  pub fn precision_format(
+    &mut self,
+    shader_type: u32,
+    precision_type: u32,
+  ) -> Option<(i32, i32, i32)> {
+    if !matches!(shader_type, 0x8B31 | 0x8B30)
+      || !matches!(precision_type, 0x8DF0..=0x8DF5)
+    {
+      self.set_error(INVALID_ENUM);
+      return None;
+    }
+    if matches!(precision_type, 0x8DF3..=0x8DF5) {
+      Some((31, 30, 0))
+    } else {
+      Some((127, 127, 23))
     }
   }
 
@@ -712,6 +823,8 @@ fn clone_gpu(gpu: &Gpu) -> ClonedGpu {
     max_vertex_attribs: gpu.max_vertex_attribs,
     max_texture_units: gpu.max_texture_units,
     uniform_offset_alignment: gpu.uniform_offset_alignment,
+    vendor: gpu.vendor.clone(),
+    renderer: gpu.renderer.clone(),
   }
 }
 
@@ -722,6 +835,8 @@ struct ClonedGpu {
   max_vertex_attribs: u32,
   max_texture_units: u32,
   uniform_offset_alignment: u32,
+  vendor: String,
+  renderer: String,
 }
 
 fn depth_attachment(
@@ -1622,5 +1737,33 @@ mod tests {
     engine.delete_vertex_array(kept);
     engine.bind_buffer(0x8892, buffer);
     assert_ne!(engine.error(), 0);
+  }
+
+  #[test]
+  fn webgl1_extensions_stay_off_until_enabled() {
+    let mut engine = Engine::create(1, 1, 1, Attrs::default()).expect("gpu");
+    engine.draw_elements(4, 1, 0x1405, 0);
+    assert_eq!(engine.error(), INVALID_ENUM);
+    assert!(engine.enable_extension("OES_element_index_uint"));
+    engine.draw_elements(4, 1, 0x1405, 0);
+    assert_eq!(engine.error(), INVALID_OPERATION);
+
+    engine.blend_equation(0x8007);
+    assert_eq!(engine.error(), INVALID_ENUM);
+    assert!(engine.enable_extension("EXT_blend_minmax"));
+    engine.blend_equation(0x8007);
+    assert_eq!(engine.error(), 0);
+
+    assert_eq!(engine.create_vertex_array(), 0);
+    assert_ne!(engine.error(), 0);
+    assert!(engine.enable_extension("OES_vertex_array_object"));
+    assert_ne!(engine.create_vertex_array(), 0);
+    assert_eq!(engine.error(), 0);
+
+    engine.draw_arrays_instanced(4, 0, 3, 2);
+    assert_eq!(engine.error(), INVALID_OPERATION);
+    assert!(engine.enable_extension("ANGLE_instanced_arrays"));
+    engine.vertex_attrib_divisor(0, 1).expect("divisor");
+    assert_eq!(engine.error(), 0);
   }
 }

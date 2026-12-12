@@ -14761,6 +14761,150 @@ declare var WebGLVertexArrayObject: {
   new(): WebGLVertexArrayObject;
 };
 
+/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLVertexArrayObject) */
+interface WebGLVertexArrayObjectOES {}
+declare var WebGLVertexArrayObjectOES: {
+  prototype: WebGLVertexArrayObjectOES;
+  new(): WebGLVertexArrayObjectOES;
+};
+
+/**
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLShaderPrecisionFormat)
+ */
+interface WebGLShaderPrecisionFormat {
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLShaderPrecisionFormat/rangeMin) */
+  readonly rangeMin: number;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLShaderPrecisionFormat/rangeMax) */
+  readonly rangeMax: number;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLShaderPrecisionFormat/precision) */
+  readonly precision: number;
+}
+declare var WebGLShaderPrecisionFormat: {
+  prototype: WebGLShaderPrecisionFormat;
+  new(): WebGLShaderPrecisionFormat;
+};
+
+/**
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ANGLE_instanced_arrays)
+ */
+interface ANGLE_instanced_arrays {
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ANGLE_instanced_arrays/drawArraysInstancedANGLE) */
+  drawArraysInstancedANGLE(
+    mode: number,
+    first: number,
+    count: number,
+    primcount: number,
+  ): void;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ANGLE_instanced_arrays/drawElementsInstancedANGLE) */
+  drawElementsInstancedANGLE(
+    mode: number,
+    count: number,
+    type: number,
+    offset: number,
+    primcount: number,
+  ): void;
+  /**
+   * @throws {@link DOMException} `NotSupportedError` when `divisor` is not 0 or 1.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ANGLE_instanced_arrays/vertexAttribDivisorANGLE)
+   */
+  vertexAttribDivisorANGLE(index: number, divisor: number): void;
+  readonly VERTEX_ATTRIB_ARRAY_DIVISOR_ANGLE: 0x88FE;
+}
+
+/**
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/EXT_blend_minmax)
+ */
+interface EXT_blend_minmax {
+  readonly MIN_EXT: 0x8007;
+  readonly MAX_EXT: 0x8008;
+}
+
+/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/OES_element_index_uint) */
+interface OES_element_index_uint {}
+
+/**
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/OES_vertex_array_object)
+ */
+interface OES_vertex_array_object {
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/OES_vertex_array_object/bindVertexArrayOES) */
+  bindVertexArrayOES(arrayObject: WebGLVertexArrayObjectOES | null): void;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/OES_vertex_array_object/createVertexArrayOES) */
+  createVertexArrayOES(): WebGLVertexArrayObjectOES;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/OES_vertex_array_object/deleteVertexArrayOES) */
+  deleteVertexArrayOES(arrayObject: WebGLVertexArrayObjectOES | null): void;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/OES_vertex_array_object/isVertexArrayOES) */
+  isVertexArrayOES(arrayObject: WebGLVertexArrayObjectOES | null): boolean;
+  readonly VERTEX_ARRAY_BINDING_OES: 0x85B5;
+}
+
+/**
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_debug_renderer_info)
+ */
+interface WEBGL_debug_renderer_info {
+  readonly UNMASKED_VENDOR_WEBGL: 0x9245;
+  readonly UNMASKED_RENDERER_WEBGL: 0x9246;
+}
+
+/**
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_draw_buffers)
+ */
+interface WEBGL_draw_buffers {
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_draw_buffers/drawBuffersWEBGL) */
+  drawBuffersWEBGL(buffers: Iterable<number>): void;
+  readonly COLOR_ATTACHMENT0_WEBGL: 0x8CE0;
+  readonly COLOR_ATTACHMENT1_WEBGL: 0x8CE1;
+  readonly COLOR_ATTACHMENT2_WEBGL: 0x8CE2;
+  readonly COLOR_ATTACHMENT3_WEBGL: 0x8CE3;
+  readonly COLOR_ATTACHMENT4_WEBGL: 0x8CE4;
+  readonly COLOR_ATTACHMENT5_WEBGL: 0x8CE5;
+  readonly COLOR_ATTACHMENT6_WEBGL: 0x8CE6;
+  readonly COLOR_ATTACHMENT7_WEBGL: 0x8CE7;
+  readonly COLOR_ATTACHMENT8_WEBGL: 0x8CE8;
+  readonly COLOR_ATTACHMENT9_WEBGL: 0x8CE9;
+  readonly COLOR_ATTACHMENT10_WEBGL: 0x8CEA;
+  readonly COLOR_ATTACHMENT11_WEBGL: 0x8CEB;
+  readonly COLOR_ATTACHMENT12_WEBGL: 0x8CEC;
+  readonly COLOR_ATTACHMENT13_WEBGL: 0x8CED;
+  readonly COLOR_ATTACHMENT14_WEBGL: 0x8CEE;
+  readonly COLOR_ATTACHMENT15_WEBGL: 0x8CEF;
+  readonly DRAW_BUFFER0_WEBGL: 0x8825;
+  readonly DRAW_BUFFER1_WEBGL: 0x8826;
+  readonly DRAW_BUFFER2_WEBGL: 0x8827;
+  readonly DRAW_BUFFER3_WEBGL: 0x8828;
+  readonly DRAW_BUFFER4_WEBGL: 0x8829;
+  readonly DRAW_BUFFER5_WEBGL: 0x882A;
+  readonly DRAW_BUFFER6_WEBGL: 0x882B;
+  readonly DRAW_BUFFER7_WEBGL: 0x882C;
+  readonly DRAW_BUFFER8_WEBGL: 0x882D;
+  readonly DRAW_BUFFER9_WEBGL: 0x882E;
+  readonly DRAW_BUFFER10_WEBGL: 0x882F;
+  readonly DRAW_BUFFER11_WEBGL: 0x8830;
+  readonly DRAW_BUFFER12_WEBGL: 0x8831;
+  readonly DRAW_BUFFER13_WEBGL: 0x8832;
+  readonly DRAW_BUFFER14_WEBGL: 0x8833;
+  readonly DRAW_BUFFER15_WEBGL: 0x8834;
+  readonly MAX_COLOR_ATTACHMENTS_WEBGL: 0x8CDF;
+  readonly MAX_DRAW_BUFFERS_WEBGL: 0x8824;
+}
+
+/**
+ * `loseContext` and `restoreContext` dispatch on the calling stack.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_lose_context)
+ */
+interface WEBGL_lose_context {
+  /**
+   * Fires `webglcontextlost` on the canvas before returning. Unless that event
+   * is canceled, `webglcontextrestored` follows on the same stack.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_lose_context/loseContext)
+   */
+  loseContext(): void;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_lose_context/restoreContext) */
+  restoreContext(): void;
+}
+
 /**
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLActiveInfo)
  */
@@ -15612,6 +15756,94 @@ interface WebGLRenderingContextBase {
     height: number,
   ): void;
   /**
+   * The near and far values are stored. They do not change window depth.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/depthRange)
+   */
+  depthRange(zNear: number, zFar: number): void;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/getBufferParameter) */
+  getBufferParameter(target: number, pname: number): any;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/getFramebufferAttachmentParameter) */
+  getFramebufferAttachmentParameter(
+    target: number,
+    attachment: number,
+    pname: number,
+  ): any;
+  /**
+   * Component sizes are the GPU storage. `RGBA4`, `RGB565`, and `RGB5_A1` are
+   * 8 bits per channel. A depth format is 24 bits. `STENCIL_INDEX8` is 24
+   * depth bits and 8 stencil bits.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/getRenderbufferParameter)
+   */
+  getRenderbufferParameter(target: number, pname: number): any;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/getShaderPrecisionFormat) */
+  getShaderPrecisionFormat(
+    shadertype: number,
+    precisiontype: number,
+  ): WebGLShaderPrecisionFormat | null;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/getShaderSource) */
+  getShaderSource(shader: WebGLShader): string | null;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/getTexParameter) */
+  getTexParameter(target: number, pname: number): any;
+  /**
+   * An integer uniform is the stored number.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/getUniform)
+   */
+  getUniform(
+    program: WebGLProgram,
+    location: WebGLUniformLocation,
+  ): any;
+  /**
+   * The hint is stored. It does not change mipmap quality.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/hint)
+   */
+  hint(target: number, mode: number): void;
+  /**
+   * The factor and units are stored. They do not change fragments.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/polygonOffset)
+   */
+  polygonOffset(factor: number, units: number): void;
+  /**
+   * The value and invert flag are stored. They do not change fragments.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/sampleCoverage)
+   */
+  sampleCoverage(value: number, invert: boolean): void;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/texParameter) */
+  texParameterf(target: number, pname: number, param: number): void;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/validateProgram) */
+  validateProgram(program: WebGLProgram): void;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/vertexAttrib) */
+  vertexAttrib1f(index: number, x: number): void;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/vertexAttrib) */
+  vertexAttrib1fv(
+    index: number,
+    values: Float32Array<ArrayBufferLike> | number[],
+  ): void;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/vertexAttrib) */
+  vertexAttrib2f(index: number, x: number, y: number): void;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/vertexAttrib) */
+  vertexAttrib2fv(
+    index: number,
+    values: Float32Array<ArrayBufferLike> | number[],
+  ): void;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/vertexAttrib) */
+  vertexAttrib3f(index: number, x: number, y: number, z: number): void;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/vertexAttrib) */
+  vertexAttrib3fv(
+    index: number,
+    values: Float32Array<ArrayBufferLike> | number[],
+  ): void;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/vertexAttrib) */
+  vertexAttrib4fv(
+    index: number,
+    values: Float32Array<ArrayBufferLike> | number[],
+  ): void;
+  /**
    * Row 0 is the bottom of the WebGL framebuffer.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/readPixels)
@@ -15626,17 +15858,33 @@ interface WebGLRenderingContextBase {
     pixels: Uint8Array | Uint8ClampedArray,
   ): void;
   /**
-   * An empty array, or `null` when the context is lost.
+   * The extensions this context can enable, or `null` when the context is lost.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/getSupportedExtensions)
    */
   getSupportedExtensions(): string[] | null;
   /**
-   * Always `null`.
+   * The same object for a repeated name. `null` when the name is unknown or
+   * the context is lost.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/getExtension)
    */
-  getExtension(name: string): null;
+  getExtension(
+    extensionName: "ANGLE_instanced_arrays",
+  ): ANGLE_instanced_arrays | null;
+  getExtension(extensionName: "EXT_blend_minmax"): EXT_blend_minmax | null;
+  getExtension(
+    extensionName: "OES_element_index_uint",
+  ): OES_element_index_uint | null;
+  getExtension(
+    extensionName: "OES_vertex_array_object",
+  ): OES_vertex_array_object | null;
+  getExtension(
+    extensionName: "WEBGL_debug_renderer_info",
+  ): WEBGL_debug_renderer_info | null;
+  getExtension(extensionName: "WEBGL_draw_buffers"): WEBGL_draw_buffers | null;
+  getExtension(extensionName: "WEBGL_lose_context"): WEBGL_lose_context | null;
+  getExtension(name: string): any;
   /**
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/getParameter)
    */

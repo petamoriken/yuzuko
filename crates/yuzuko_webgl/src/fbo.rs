@@ -36,6 +36,47 @@ const DEPTH_STENCIL: u32 = 0x84F9;
 const RGBA8: u32 = 0x8058;
 const DEPTH24_STENCIL8: u32 = 0x88F0;
 
+pub enum AttachmentQuery {
+  Error,
+  Null,
+  Int(i32),
+  Texture(u64),
+  Renderbuffer(u64),
+}
+
+fn same_attachment(
+  left: Option<Attachment>,
+  right: Option<Attachment>,
+) -> bool {
+  match (left, right) {
+    (
+      Some(Attachment::Texture {
+        texture: left_texture,
+        level: left_level,
+      }),
+      Some(Attachment::Texture {
+        texture: right_texture,
+        level: right_level,
+      }),
+    ) => left_texture == right_texture && left_level == right_level,
+    (
+      Some(Attachment::Renderbuffer(left)),
+      Some(Attachment::Renderbuffer(right)),
+    ) => left == right,
+    _ => false,
+  }
+}
+
+/// Component sizes of the texture the renderbuffer actually stores.
+fn stored_sizes(format: u32) -> (i32, i32, i32, i32, i32, i32) {
+  match format {
+    RGBA4 | RGB5_A1 | RGB565 | RGBA8 => (8, 8, 8, 8, 0, 0),
+    DEPTH_COMPONENT16 => (0, 0, 0, 0, 24, 0),
+    STENCIL_INDEX8 | DEPTH_STENCIL | DEPTH24_STENCIL8 => (0, 0, 0, 0, 24, 8),
+    _ => (0, 0, 0, 0, 0, 0),
+  }
+}
+
 slotmap::new_key_type! {
   pub struct FbKey;
   pub struct RboKey;
@@ -337,7 +378,7 @@ impl Engine {
   }
 
   pub fn draw_buffers(&mut self, buffers: &[u32]) {
-    if self.version < 2 {
+    if !self.caps.draw_buffers {
       self.set_error(INVALID_OPERATION);
       return;
     }
@@ -396,6 +437,192 @@ impl Engine {
     }
   }
 
+  pub fn framebuffer_attachment_parameter(
+    &mut self,
+    target: u32,
+    attachment: u32,
+    pname: u32,
+  ) -> AttachmentQuery {
+    let fbo = match target {
+      FRAMEBUFFER => self.draw.draw_fbo,
+      DRAW_FRAMEBUFFER if self.version >= 2 => self.draw.draw_fbo,
+      READ_FRAMEBUFFER if self.version >= 2 => self.draw.read_fbo,
+      _ => {
+        self.set_error(INVALID_ENUM);
+        return AttachmentQuery::Error;
+      }
+    };
+    if self.version < 2 && target != FRAMEBUFFER {
+      self.set_error(INVALID_ENUM);
+      return AttachmentQuery::Error;
+    }
+    let Some(fbo) = fbo else {
+      return self.default_attachment(attachment, pname);
+    };
+    self.user_attachment(fbo, attachment, pname)
+  }
+
+  pub fn renderbuffer_parameter(
+    &mut self,
+    target: u32,
+    pname: u32,
+  ) -> Option<i32> {
+    if target != RENDERBUFFER {
+      self.set_error(INVALID_ENUM);
+      return None;
+    }
+    let Some(key) = self.draw.renderbuffer else {
+      self.set_error(INVALID_OPERATION);
+      return None;
+    };
+    let Some(stored) = self.draw.renderbuffers.get(key) else {
+      self.set_error(INVALID_OPERATION);
+      return None;
+    };
+    let (width, height, format) = (stored.width, stored.height, stored.format);
+    let (red, green, blue, alpha, depth, stencil) = stored_sizes(format);
+    match pname {
+      0x8D42 => Some(width as i32),
+      0x8D43 => Some(height as i32),
+      0x8D44 => Some(format as i32),
+      0x8D50 => Some(red),
+      0x8D51 => Some(green),
+      0x8D52 => Some(blue),
+      0x8D53 => Some(alpha),
+      0x8D54 => Some(depth),
+      0x8D55 => Some(stencil),
+      _ => {
+        self.set_error(INVALID_ENUM);
+        None
+      }
+    }
+  }
+
+  fn default_attachment(
+    &mut self,
+    attachment: u32,
+    pname: u32,
+  ) -> AttachmentQuery {
+    const BACK: u32 = 0x0405;
+    let present = match attachment {
+      BACK => self.color.is_some(),
+      DEPTH_ATTACHMENT => self.attrs.depth,
+      STENCIL_ATTACHMENT => self.attrs.stencil,
+      _ => {
+        self.set_error(INVALID_OPERATION);
+        return AttachmentQuery::Error;
+      }
+    };
+    match pname {
+      0x8CD0 => AttachmentQuery::Int(if present { 0x8218 } else { 0 }),
+      0x8CD1 => AttachmentQuery::Null,
+      0x8CD2 | 0x8CD3 => {
+        self.set_error(INVALID_OPERATION);
+        AttachmentQuery::Error
+      }
+      _ => {
+        self.set_error(INVALID_ENUM);
+        AttachmentQuery::Error
+      }
+    }
+  }
+
+  fn user_attachment(
+    &mut self,
+    fbo: FbKey,
+    attachment: u32,
+    pname: u32,
+  ) -> AttachmentQuery {
+    let looked = {
+      let Some(framebuffer) = self.draw.framebuffers.get(fbo) else {
+        return self.attachment_error(INVALID_OPERATION);
+      };
+      if (COLOR_ATTACHMENT0..COLOR_ATTACHMENT0 + 4).contains(&attachment) {
+        let index = (attachment - COLOR_ATTACHMENT0) as usize;
+        if index > 0 && !self.caps.draw_buffers {
+          None
+        } else {
+          Some(Ok(framebuffer.colors[index]))
+        }
+      } else if attachment == DEPTH_STENCIL_ATTACHMENT {
+        if same_attachment(framebuffer.depth, framebuffer.stencil) {
+          Some(Ok(framebuffer.depth))
+        } else {
+          None
+        }
+      } else if attachment == DEPTH_ATTACHMENT {
+        Some(Ok(framebuffer.depth))
+      } else if attachment == STENCIL_ATTACHMENT {
+        Some(Ok(framebuffer.stencil))
+      } else {
+        Some(Err(()))
+      }
+    };
+    match looked {
+      Some(Ok(stored)) => self.attachment_value(stored, pname),
+      Some(Err(())) => self.attachment_error(INVALID_ENUM),
+      None => self.attachment_error(INVALID_OPERATION),
+    }
+  }
+
+  fn attachment_error(&mut self, error: u32) -> AttachmentQuery {
+    self.set_error(error);
+    AttachmentQuery::Error
+  }
+
+  fn attachment_value(
+    &mut self,
+    stored: Option<Attachment>,
+    pname: u32,
+  ) -> AttachmentQuery {
+    let Some(stored) = stored else {
+      return match pname {
+        0x8CD0 => AttachmentQuery::Int(0),
+        0x8CD1 => AttachmentQuery::Null,
+        0x8CD2 | 0x8CD3 => {
+          self.set_error(INVALID_OPERATION);
+          AttachmentQuery::Error
+        }
+        _ => {
+          self.set_error(INVALID_ENUM);
+          AttachmentQuery::Error
+        }
+      };
+    };
+    match pname {
+      0x8CD0 => AttachmentQuery::Int(match stored {
+        Attachment::Texture { .. } => 0x1702,
+        Attachment::Renderbuffer(_) => RENDERBUFFER as i32,
+      }),
+      0x8CD1 => match stored {
+        Attachment::Texture { texture, .. } => {
+          AttachmentQuery::Texture(texture.data().as_ffi())
+        }
+        Attachment::Renderbuffer(key) => {
+          AttachmentQuery::Renderbuffer(key.data().as_ffi())
+        }
+      },
+      0x8CD2 => match stored {
+        Attachment::Texture { level, .. } => AttachmentQuery::Int(level as i32),
+        Attachment::Renderbuffer(_) => {
+          self.set_error(INVALID_OPERATION);
+          AttachmentQuery::Error
+        }
+      },
+      0x8CD3 => match stored {
+        Attachment::Texture { .. } => AttachmentQuery::Int(0),
+        Attachment::Renderbuffer(_) => {
+          self.set_error(INVALID_OPERATION);
+          AttachmentQuery::Error
+        }
+      },
+      _ => {
+        self.set_error(INVALID_ENUM);
+        AttachmentQuery::Error
+      }
+    }
+  }
+
   pub fn read_source(&self) -> u32 {
     match self.draw.read_fbo {
       Some(key) => self
@@ -451,7 +678,7 @@ impl Engine {
   ) {
     if (COLOR_ATTACHMENT0..COLOR_ATTACHMENT0 + 4).contains(&attachment) {
       let index = (attachment - COLOR_ATTACHMENT0) as usize;
-      if index > 0 && self.version < 2 {
+      if index > 0 && !self.caps.draw_buffers {
         self.set_error(INVALID_ENUM);
         return;
       }
