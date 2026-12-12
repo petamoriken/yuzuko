@@ -1827,13 +1827,16 @@ fn worker_loop_alive() -> bool {
 
 /// Referenced timers always run. An unreferenced timer runs only when
 /// something besides that timer is keeping the realm alive.
+///
+/// A V8 platform task does not count. A larger heap posts one minor-GC or
+/// incremental-marking task, and that task still runs because the loop turns
+/// while the queue is not idle. It is not a script-visible reason to deliver
+/// an already-due unreferenced timer.
 fn due_timers_should_run(keep_alive: bool, workers: bool) -> bool {
   if crate::event_loop::timers::has_pending() || worker_loop_alive() {
     return true;
   }
-  let queue = host::queue();
-  !queue.is_idle()
-    || crate::event_loop::jobs::pending()
+  crate::event_loop::jobs::pending()
     || signals_pending()
     || crate::navigator::pending()
     || wasm_in_flight() > 0
@@ -1868,7 +1871,8 @@ pub(crate) fn pump_once(scope: &mut v8::PinScope<'_, '_>) -> bool {
   }
   // `poll_due` is before the idle check. A delay of 0 is already due, so an
   // unreferenced timer would run and keep this turn alive. Run it only when a
-  // referenced timer is pending or another resource is keeping the realm alive.
+  // referenced timer is pending or another script-visible resource is keeping
+  // the realm alive. A queued V8 task is not one of those resources.
   let firing = if host::is_dedicated_worker() {
     LoopInterest {
       keep_alive: false,
