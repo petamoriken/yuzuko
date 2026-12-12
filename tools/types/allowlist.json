@@ -48,6 +48,11 @@
       "params": 1,
       "contains": "resource",
       "reason": "Resource timing is not implemented."
+    },
+    {
+      "member": "WebGLRenderingContextBase.getExtension",
+      "params": 1,
+      "reason": "getExtension always returns null. Named extension overloads are absent."
     }
   ],
   "groups": [
@@ -197,6 +202,84 @@
         "GPURenderBundleEncoder.setImmediates",
         "GPURenderPassEncoder.setImmediates",
         "GPUSupportedLimits.maxImmediateSize"
+      ]
+    },
+    {
+      "reason": "The context exposes eight texture units, TEXTURE0 through TEXTURE7.",
+      "members": [
+        "WebGLRenderingContextBase.TEXTURE8",
+        "WebGLRenderingContextBase.TEXTURE9",
+        "WebGLRenderingContextBase.TEXTURE10",
+        "WebGLRenderingContextBase.TEXTURE11",
+        "WebGLRenderingContextBase.TEXTURE12",
+        "WebGLRenderingContextBase.TEXTURE13",
+        "WebGLRenderingContextBase.TEXTURE14",
+        "WebGLRenderingContextBase.TEXTURE15",
+        "WebGLRenderingContextBase.TEXTURE16",
+        "WebGLRenderingContextBase.TEXTURE17",
+        "WebGLRenderingContextBase.TEXTURE18",
+        "WebGLRenderingContextBase.TEXTURE19",
+        "WebGLRenderingContextBase.TEXTURE20",
+        "WebGLRenderingContextBase.TEXTURE21",
+        "WebGLRenderingContextBase.TEXTURE22",
+        "WebGLRenderingContextBase.TEXTURE23",
+        "WebGLRenderingContextBase.TEXTURE24",
+        "WebGLRenderingContextBase.TEXTURE25",
+        "WebGLRenderingContextBase.TEXTURE26",
+        "WebGLRenderingContextBase.TEXTURE27",
+        "WebGLRenderingContextBase.TEXTURE28",
+        "WebGLRenderingContextBase.TEXTURE29",
+        "WebGLRenderingContextBase.TEXTURE30",
+        "WebGLRenderingContextBase.TEXTURE31"
+      ]
+    },
+    {
+      "reason": "RGBA8 is installed on WebGL2RenderingContext.",
+      "members": [
+        "WebGLRenderingContextBase.RGBA8"
+      ]
+    },
+    {
+      "reason": "These WebGL members are absent. An absent method does not succeed as a no-op.",
+      "members": [
+        "WebGLRenderingContextBase.copyTexImage2D",
+        "WebGLRenderingContextBase.copyTexSubImage2D",
+        "WebGLRenderingContextBase.depthRange",
+        "WebGLRenderingContextBase.drawingBufferColorSpace",
+        "WebGLRenderingContextBase.getBufferParameter",
+        "WebGLRenderingContextBase.getFramebufferAttachmentParameter",
+        "WebGLRenderingContextBase.getRenderbufferParameter",
+        "WebGLRenderingContextBase.getShaderPrecisionFormat",
+        "WebGLRenderingContextBase.getShaderSource",
+        "WebGLRenderingContextBase.getTexParameter",
+        "WebGLRenderingContextBase.getUniform",
+        "WebGLRenderingContextBase.hint",
+        "WebGLRenderingContextBase.polygonOffset",
+        "WebGLRenderingContextBase.sampleCoverage",
+        "WebGLRenderingContextBase.stencilFunc",
+        "WebGLRenderingContextBase.stencilFuncSeparate",
+        "WebGLRenderingContextBase.stencilMask",
+        "WebGLRenderingContextBase.stencilMaskSeparate",
+        "WebGLRenderingContextBase.stencilOp",
+        "WebGLRenderingContextBase.stencilOpSeparate",
+        "WebGLRenderingContextBase.texParameterf",
+        "WebGLRenderingContextBase.unpackColorSpace",
+        "WebGLRenderingContextBase.validateProgram",
+        "WebGLRenderingContextBase.vertexAttrib1f",
+        "WebGLRenderingContextBase.vertexAttrib1fv",
+        "WebGLRenderingContextBase.vertexAttrib2f",
+        "WebGLRenderingContextBase.vertexAttrib2fv",
+        "WebGLRenderingContextBase.vertexAttrib3f",
+        "WebGLRenderingContextBase.vertexAttrib3fv",
+        "WebGLRenderingContextBase.vertexAttrib4fv"
+      ]
+    },
+    {
+      "reason": "getShaderInfoLog and getProgramInfoLog return an empty string when the object is missing or invalid. pixelStorei takes a GLint.",
+      "mismatches": [
+        "WebGLRenderingContextBase.getProgramInfoLog",
+        "WebGLRenderingContextBase.getShaderInfoLog",
+        "WebGLRenderingContextBase.pixelStorei"
       ]
     }
   ]
