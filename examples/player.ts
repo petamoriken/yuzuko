@@ -36,6 +36,8 @@ let waiting: VideoFrame[] = [];
 let clock: AudioContext | null = null;
 let origin = 0;
 let started = false;
+let prepared: ImageBitmap | null = null;
+let lastFrameAt = 0;
 
 function opaqueBitmap(): ImageBitmap {
   const canvas = new OffscreenCanvas(1, 1);
@@ -159,8 +161,11 @@ function pumpVideo(): void {
   );
 }
 
-function take(): void {
-  const time = mediaTime() + 0.0005;
+function take(gap: number): void {
+  // This bitmap is transferred on the next callback, and that present is
+  // scanned out one callback after that. `gap` is the time since the previous
+  // callback.
+  const time = mediaTime() + gap * 2 + 0.0005;
   const later: VideoFrame[] = [];
   let chosen: VideoFrame | null = null;
   for (const frame of waiting) {
@@ -185,6 +190,10 @@ function paint(): void {
     shownTitle = nextTitle;
     window.surface.title = nextTitle;
   }
+  if (prepared) {
+    ctx.transferFromImageBitmap(prepared);
+    prepared = null;
+  }
   const frame = shown;
   if (!frame || frame === posted) {
     return;
@@ -197,7 +206,8 @@ function paint(): void {
         bitmap.close();
         return;
       }
-      ctx.transferFromImageBitmap(bitmap);
+      prepared?.close();
+      prepared = bitmap;
     },
     (error: unknown) => {
       if (closed || generation !== presentGeneration) {
@@ -224,6 +234,8 @@ function shutdown(): void {
   }
   shown?.close();
   shown = null;
+  prepared?.close();
+  prepared = null;
   for (const frame of waiting) {
     frame.close();
   }
@@ -361,13 +373,15 @@ window.addEventListener("keydown", (event) => {
   }
 });
 
-window.requestAnimationFrame(function frame() {
+window.requestAnimationFrame(function frame(now: number) {
   if (closed) {
     return;
   }
   window.requestAnimationFrame(frame);
+  const gap = lastFrameAt === 0 ? 0 : (now - lastFrameAt) / 1000;
+  lastFrameAt = now;
   pumpAudio();
   pumpVideo();
-  take();
+  take(gap > 0 && Number.isFinite(gap) ? gap : 0);
   paint();
 });
