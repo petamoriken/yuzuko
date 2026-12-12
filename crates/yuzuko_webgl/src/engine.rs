@@ -52,6 +52,10 @@ pub(crate) struct Caps {
   pub instanced: bool,
   pub draw_buffers: bool,
   pub debug_renderer: bool,
+  pub fbo_render_mipmap: bool,
+  pub standard_derivatives: bool,
+  pub shader_texture_lod: bool,
+  pub frag_depth: bool,
 }
 
 impl Caps {
@@ -64,6 +68,10 @@ impl Caps {
       instanced: promoted,
       draw_buffers: promoted,
       debug_renderer: false,
+      fbo_render_mipmap: promoted,
+      standard_derivatives: promoted,
+      shader_texture_lod: promoted,
+      frag_depth: promoted,
     }
   }
 }
@@ -112,6 +120,7 @@ pub struct Engine {
   pub(crate) caps: Caps,
   pub(crate) depth_range: [f32; 2],
   pub(crate) mipmap_hint: u32,
+  pub(crate) derivative_hint: u32,
   pub(crate) polygon_factor: f32,
   pub(crate) polygon_units: f32,
   pub(crate) coverage_value: f32,
@@ -184,6 +193,7 @@ impl Engine {
       caps: Caps::initial(version),
       depth_range: [0.0, 1.0],
       mipmap_hint: 0x1100,
+      derivative_hint: 0x1100,
       polygon_factor: 0.0,
       polygon_units: 0.0,
       coverage_value: 1.0,
@@ -223,7 +233,11 @@ impl Engine {
     match name {
       "ANGLE_instanced_arrays" => self.caps.instanced = true,
       "EXT_blend_minmax" => self.caps.blend_minmax = true,
+      "EXT_frag_depth" => self.caps.frag_depth = true,
+      "EXT_shader_texture_lod" => self.caps.shader_texture_lod = true,
       "OES_element_index_uint" => self.caps.element_index_uint = true,
+      "OES_fbo_render_mipmap" => self.caps.fbo_render_mipmap = true,
+      "OES_standard_derivatives" => self.caps.standard_derivatives = true,
       "OES_vertex_array_object" => self.caps.vertex_array = true,
       "WEBGL_debug_renderer_info" => self.caps.debug_renderer = true,
       "WEBGL_draw_buffers" => self.caps.draw_buffers = true,
@@ -242,11 +256,20 @@ impl Engine {
   }
 
   pub fn hint(&mut self, target: u32, mode: u32) {
-    if target != 0x8192 || !matches!(mode, 0x1100..=0x1102) {
+    if !matches!(mode, 0x1100..=0x1102) {
       self.set_error(INVALID_ENUM);
       return;
     }
-    self.mipmap_hint = mode;
+    if target == 0x8192 {
+      self.mipmap_hint = mode;
+      return;
+    }
+    if target == 0x8B8B && (self.version >= 2 || self.caps.standard_derivatives)
+    {
+      self.derivative_hint = mode;
+      return;
+    }
+    self.set_error(INVALID_ENUM);
   }
 
   pub fn polygon_offset(&mut self, factor: f32, units: f32) {
@@ -485,15 +508,13 @@ impl Engine {
     let Some(images) = self.read_images() else {
       return Err(());
     };
-    let Some(texture) = images
-      .colors
-      .first()
-      .and_then(|color| color.as_ref())
-      .map(|color| &color.texture)
+    let Some(color) = images.colors.first().and_then(|color| color.as_ref())
     else {
       self.set_error(INVALID_FRAMEBUFFER_OPERATION);
       return Err(());
     };
+    let texture = &color.texture;
+    let mip_level = color.mip_level;
     let fb_w = images.width as i32;
     let fb_h = images.height as i32;
     if x < 0 || y < 0 || x + width > fb_w || y + height > fb_h {
@@ -522,7 +543,7 @@ impl Engine {
     encoder.copy_texture_to_buffer(
       wgpu::TexelCopyTextureInfo {
         texture,
-        mip_level: 0,
+        mip_level,
         origin: wgpu::Origin3d {
           x: x as u32,
           y: wgpu_y,
@@ -1765,5 +1786,171 @@ mod tests {
     assert!(engine.enable_extension("ANGLE_instanced_arrays"));
     engine.vertex_attrib_divisor(0, 1).expect("divisor");
     assert_eq!(engine.error(), 0);
+  }
+
+  #[test]
+  fn mip_level_stays_invalid_until_the_extension() {
+    let mut engine = Engine::create(1, 4, 4, Attrs::default()).expect("gpu");
+    let texture = engine.create_texture();
+    engine.bind_texture(0x0DE1, texture);
+    engine.tex_image_2d(0x0DE1, 0, [4, 4], RGBA, &[0u8; 64]);
+    engine.tex_image_2d(0x0DE1, 1, [2, 2], RGBA, &[0u8; 16]);
+    assert_eq!(engine.error(), 0);
+    let framebuffer = engine.create_framebuffer();
+    engine.bind_framebuffer(0x8D40, framebuffer);
+    engine.framebuffer_texture_2d(0x8D40, 0x8CE0, 0x0DE1, texture, 1);
+    assert_eq!(engine.error(), INVALID_VALUE);
+    assert!(engine.enable_extension("OES_fbo_render_mipmap"));
+    engine.framebuffer_texture_2d(0x8D40, 0x8CE0, 0x0DE1, texture, 1);
+    assert_eq!(engine.error(), 0);
+    assert_eq!(engine.check_framebuffer_status(0x8D40), 0x8CD5);
+    engine.clear_color(1.0, 0.0, 0.0, 1.0);
+    engine.clear(COLOR_BUFFER_BIT);
+    let pixels = engine
+      .read_rgba(0, 0, 2, 2, RGBA, UNSIGNED_BYTE)
+      .expect("mip read");
+    assert_eq!(
+      pixels,
+      [255, 0, 0, 255].repeat(4),
+      "mip err {}",
+      engine.error()
+    );
+
+    let mut webgl2 = Engine::create(2, 2, 2, Attrs::default()).expect("gpu");
+    let texture = webgl2.create_texture();
+    webgl2.bind_texture(0x0DE1, texture);
+    webgl2.tex_image_2d(0x0DE1, 0, [4, 4], RGBA, &[0u8; 64]);
+    webgl2.tex_image_2d(0x0DE1, 1, [2, 2], RGBA, &[0u8; 16]);
+    let framebuffer = webgl2.create_framebuffer();
+    webgl2.bind_framebuffer(0x8D40, framebuffer);
+    webgl2.framebuffer_texture_2d(0x8D40, 0x8CE0, 0x0DE1, texture, 1);
+    assert_eq!(webgl2.error(), 0);
+    assert_eq!(webgl2.check_framebuffer_status(0x8D40), 0x8CD5);
+    webgl2.hint(0x8B8B, 0x1101);
+    assert_eq!(webgl2.error(), 0);
+    assert_eq!(webgl2.derivative_hint, 0x1101);
+    let shader = webgl2.create_shader(0x8B30);
+    webgl2.shader_source(
+      shader,
+      "#version 300 es\nprecision mediump float;\nout vec4 o;\nvoid main(){ o = vec4(dFdx(1.0), 0.0, 0.0, 1.0); }\n",
+    );
+    webgl2.compile_shader(shader);
+    assert!(
+      webgl2.shader_compiled(shader),
+      "{}",
+      webgl2.shader_log(shader)
+    );
+  }
+
+  #[test]
+  fn frag_depth_blocks_a_later_fragment() {
+    let mut engine = Engine::create(1, 1, 1, Attrs::default()).expect("gpu");
+    let blocked = "precision mediump float;\nvoid main(){ gl_FragColor = vec4(dFdx(1.0), 0.0, 0.0, 1.0); }\n";
+    let shader = engine.create_shader(0x8B30);
+    engine.shader_source(shader, blocked);
+    engine.compile_shader(shader);
+    assert!(!engine.shader_compiled(shader));
+    engine.hint(0x8B8B, 0x1102);
+    assert_eq!(engine.error(), INVALID_ENUM);
+    assert!(engine.enable_extension("OES_standard_derivatives"));
+    assert!(!engine.shader_compiled(shader), "compile stays failed");
+    engine.compile_shader(shader);
+    assert!(!engine.shader_compiled(shader), "directive still required");
+    engine.shader_source(
+      shader,
+      "#extension GL_OES_standard_derivatives : enable\nprecision mediump float;\nvoid main(){ gl_FragColor = vec4(dFdx(1.0), 0.0, 0.0, 1.0); }\n",
+    );
+    engine.compile_shader(shader);
+    assert!(
+      engine.shader_compiled(shader),
+      "{}",
+      engine.shader_log(shader)
+    );
+    engine.hint(0x8B8B, 0x1102);
+    assert_eq!(engine.error(), 0);
+    assert_eq!(engine.derivative_hint, 0x1102);
+
+    let early = engine.create_shader(0x8B30);
+    engine.shader_source(
+      early,
+      "#extension GL_EXT_frag_depth : enable\nprecision mediump float;\nvoid main(){ gl_FragColor = vec4(1.0); gl_FragDepthEXT = 0.2; }\n",
+    );
+    engine.compile_shader(early);
+    assert!(!engine.shader_compiled(early));
+    assert!(engine.enable_extension("EXT_frag_depth"));
+    engine.compile_shader(early);
+    assert!(
+      engine.shader_compiled(early),
+      "{}",
+      engine.shader_log(early)
+    );
+
+    let buffer = engine.create_buffer();
+    engine.bind_buffer(0x8892, buffer);
+    engine.buffer_data(0x8892, &f32_bytes(&[-1.0, -1.0, 3.0, -1.0, -1.0, 3.0]));
+    let program = link_pair(
+      &mut engine,
+      "attribute vec2 a_pos;\nvoid main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+      "#extension GL_EXT_frag_depth : enable\nprecision mediump float;\nvoid main(){ gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0); gl_FragDepthEXT = 0.2; }\n",
+    );
+    let attrib = engine.attrib_location(program, "a_pos") as u32;
+    engine.vertex_attrib_pointer(attrib, 2, 0x1406, false, 0, 0);
+    engine.enable_vertex_attrib(attrib);
+    engine.clear_color(0.0, 0.0, 0.0, 1.0);
+    engine.clear(COLOR_BUFFER_BIT | DEPTH_BUFFER_BIT);
+    engine.enable(0x0B71);
+    engine.depth_func(0x0201);
+    engine.draw_arrays(4, 0, 3);
+    let farther = link_pair(
+      &mut engine,
+      "attribute vec2 a_pos;\nuniform float u_z;\nvoid main(){ gl_Position = vec4(a_pos, u_z, 1.0); }\n",
+      "precision mediump float;\nvoid main(){ gl_FragColor = vec4(0.0, 0.0, 1.0, 1.0); }\n",
+    );
+    let depth = engine.uniform_location(farther, "u_z");
+    engine.uniform_f(depth, 1, &[-0.2]);
+    engine.draw_arrays(4, 0, 3);
+    let kept = engine.read_rgba(0, 0, 1, 1, RGBA, UNSIGNED_BYTE).unwrap();
+    assert_eq!(kept, vec![255, 0, 0, 255], "depth err {}", engine.error());
+    let closer = link_pair(
+      &mut engine,
+      "attribute vec2 a_pos;\nuniform float u_z;\nvoid main(){ gl_Position = vec4(a_pos, u_z, 1.0); }\n",
+      "precision mediump float;\nvoid main(){ gl_FragColor = vec4(0.0, 1.0, 0.0, 1.0); }\n",
+    );
+    let closer_depth = engine.uniform_location(closer, "u_z");
+    engine.uniform_f(closer_depth, 1, &[-0.7]);
+    engine.draw_arrays(4, 0, 3);
+    let passed = engine.read_rgba(0, 0, 1, 1, RGBA, UNSIGNED_BYTE).unwrap();
+    assert_eq!(
+      passed,
+      vec![0, 255, 0, 255],
+      "closer err {}",
+      engine.error()
+    );
+
+    let mut flat = Engine::create(
+      1,
+      1,
+      1,
+      Attrs {
+        depth: false,
+        ..Attrs::default()
+      },
+    )
+    .expect("gpu");
+    assert!(flat.enable_extension("EXT_frag_depth"));
+    let buffer = flat.create_buffer();
+    flat.bind_buffer(0x8892, buffer);
+    flat.buffer_data(0x8892, &f32_bytes(&[-1.0, -1.0, 3.0, -1.0, -1.0, 3.0]));
+    let program = link_pair(
+      &mut flat,
+      "attribute vec2 a_pos;\nvoid main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+      "#extension GL_EXT_frag_depth : enable\nprecision mediump float;\nvoid main(){ gl_FragColor = vec4(0.0, 1.0, 0.0, 1.0); gl_FragDepthEXT = 0.2; }\n",
+    );
+    let attrib = flat.attrib_location(program, "a_pos") as u32;
+    flat.vertex_attrib_pointer(attrib, 2, 0x1406, false, 0, 0);
+    flat.enable_vertex_attrib(attrib);
+    flat.draw_arrays(4, 0, 3);
+    let pixels = flat.read_rgba(0, 0, 1, 1, RGBA, UNSIGNED_BYTE).unwrap();
+    assert_eq!(pixels, vec![0, 255, 0, 255], "no depth {}", flat.error());
   }
 }

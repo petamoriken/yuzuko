@@ -2,7 +2,9 @@
 //!
 //! `getExtension` returns the same object for a repeated name. A lost context
 //! returns null. Enabling a name turns on the engine cap; restoring the
-//! context enables those names again.
+//! context enables those names again. On WebGL 2, a name the specification
+//! moved into core returns null and is omitted from `getSupportedExtensions`.
+//! Those caps start enabled, so the feature works without the call.
 
 use yuzuko_core::op::Js;
 use yuzuko_macros::op;
@@ -14,21 +16,55 @@ use crate::host;
 pub(crate) const SUPPORTED: &[&str] = &[
   "ANGLE_instanced_arrays",
   "EXT_blend_minmax",
+  "EXT_frag_depth",
+  "EXT_shader_texture_lod",
   "OES_element_index_uint",
+  "OES_fbo_render_mipmap",
+  "OES_standard_derivatives",
   "OES_vertex_array_object",
   "WEBGL_debug_renderer_info",
   "WEBGL_draw_buffers",
   "WEBGL_lose_context",
 ];
 
+/// WebGL 2 moved these into the core specification. `EXT_sRGB`, float and
+/// half-float textures, and `WEBGL_depth_texture` are also core there, and
+/// this runtime does not implement them, so they stay unknown names.
+const PROMOTED: &[&str] = &[
+  "ANGLE_instanced_arrays",
+  "EXT_blend_minmax",
+  "EXT_frag_depth",
+  "EXT_shader_texture_lod",
+  "OES_element_index_uint",
+  "OES_fbo_render_mipmap",
+  "OES_standard_derivatives",
+  "OES_vertex_array_object",
+  "WEBGL_draw_buffers",
+];
+
+const WEBGL2_EXTENSIONS: &[&str] =
+  &["WEBGL_debug_renderer_info", "WEBGL_lose_context"];
+
 pub(crate) fn canonical(name: &str) -> Option<&'static str> {
   SUPPORTED.iter().copied().find(|item| *item == name)
+}
+
+pub(crate) fn promoted(name: &str) -> bool {
+  PROMOTED.contains(&name)
+}
+
+pub(crate) fn exposed(webgl2: bool) -> &'static [&'static str] {
+  if webgl2 { WEBGL2_EXTENSIONS } else { SUPPORTED }
 }
 
 pub(crate) fn install(scope: &mut v8::PinScope) {
   AngleInstancedArrays::install(scope);
   ExtBlendMinmax::install(scope);
+  ExtFragDepth::install(scope);
+  ExtShaderTextureLod::install(scope);
   OesElementIndexUint::install(scope);
+  OesFboRenderMipmap::install(scope);
+  OesStandardDerivatives::install(scope);
   OesVertexArrayObject::install(scope);
   WebglDebugRendererInfo::install(scope);
   WebglDrawBuffers::install(scope);
@@ -42,6 +78,11 @@ pub(crate) fn install(scope: &mut v8::PinScope) {
     scope,
     "EXT_blend_minmax",
     &[("MIN_EXT", 0x8007), ("MAX_EXT", 0x8008)],
+  );
+  constants::define_named(
+    scope,
+    "OES_standard_derivatives",
+    &[("FRAGMENT_SHADER_DERIVATIVE_HINT_OES", 0x8B8B)],
   );
   constants::define_named(
     scope,
@@ -93,6 +134,11 @@ pub(crate) fn get_extension(
   let Some(name) = canonical(name) else {
     return Js::null(scope);
   };
+  let webgl2 =
+    host::with_engine(id, |engine| engine.version >= 2).unwrap_or(false);
+  if webgl2 && promoted(name) {
+    return Js::null(scope);
+  }
   if let Some(object) = host::cached_extension(scope, id, name) {
     return object_js(scope, object);
   }
@@ -105,7 +151,11 @@ pub(crate) fn get_extension(
   let object = match name {
     "ANGLE_instanced_arrays" => wrap(scope, AngleInstancedArrays { id }),
     "EXT_blend_minmax" => wrap(scope, ExtBlendMinmax { id }),
+    "EXT_frag_depth" => wrap(scope, ExtFragDepth { id }),
+    "EXT_shader_texture_lod" => wrap(scope, ExtShaderTextureLod { id }),
     "OES_element_index_uint" => wrap(scope, OesElementIndexUint { id }),
+    "OES_fbo_render_mipmap" => wrap(scope, OesFboRenderMipmap { id }),
+    "OES_standard_derivatives" => wrap(scope, OesStandardDerivatives { id }),
     "OES_vertex_array_object" => wrap(scope, OesVertexArrayObject { id }),
     "WEBGL_debug_renderer_info" => wrap(scope, WebglDebugRendererInfo { id }),
     "WEBGL_draw_buffers" => wrap(scope, WebglDrawBuffers { id }),
@@ -158,7 +208,11 @@ macro_rules! extension_object {
 
 extension_object!(AngleInstancedArrays, c"ANGLE_instanced_arrays");
 extension_object!(ExtBlendMinmax, c"EXT_blend_minmax");
+extension_object!(ExtFragDepth, c"EXT_frag_depth");
+extension_object!(ExtShaderTextureLod, c"EXT_shader_texture_lod");
 extension_object!(OesElementIndexUint, c"OES_element_index_uint");
+extension_object!(OesFboRenderMipmap, c"OES_fbo_render_mipmap");
+extension_object!(OesStandardDerivatives, c"OES_standard_derivatives");
 extension_object!(OesVertexArrayObject, c"OES_vertex_array_object");
 extension_object!(WebglDebugRendererInfo, c"WEBGL_debug_renderer_info");
 extension_object!(WebglDrawBuffers, c"WEBGL_draw_buffers");
@@ -203,8 +257,20 @@ impl AngleInstancedArrays {
 #[op(name = "EXT_blend_minmax")]
 impl ExtBlendMinmax {}
 
+#[op(name = "EXT_frag_depth")]
+impl ExtFragDepth {}
+
+#[op(name = "EXT_shader_texture_lod")]
+impl ExtShaderTextureLod {}
+
 #[op(name = "OES_element_index_uint")]
 impl OesElementIndexUint {}
+
+#[op(name = "OES_fbo_render_mipmap")]
+impl OesFboRenderMipmap {}
+
+#[op(name = "OES_standard_derivatives")]
+impl OesStandardDerivatives {}
 
 #[op(name = "OES_vertex_array_object")]
 impl OesVertexArrayObject {

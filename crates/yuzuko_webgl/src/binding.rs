@@ -1583,8 +1583,10 @@ pub(crate) fn draw_buffers(
   Ok(())
 }
 
-pub(crate) fn supported_extensions(scope: &mut v8::PinScope) -> Js {
-  let names = crate::extension::SUPPORTED;
+pub(crate) fn supported_extensions(scope: &mut v8::PinScope, id: u64) -> Js {
+  let webgl2 =
+    host::with_engine(id, |engine| engine.version >= 2).unwrap_or(false);
+  let names = crate::extension::exposed(webgl2);
   let array = v8::Array::new(scope, names.len() as i32);
   for (index, name) in names.iter().enumerate() {
     let Some(text) = v8::String::new(scope, name) else {
@@ -1786,6 +1788,8 @@ struct Snap {
   draw_fbo: bool,
   depth_range: [f32; 2],
   mipmap_hint: u32,
+  derivative_hint: u32,
+  derivatives: bool,
   polygon_factor: f32,
   polygon_units: f32,
   coverage_value: f32,
@@ -1833,6 +1837,8 @@ fn snapshot(id: u64) -> Option<Snap> {
     uniform_offset_alignment: engine.uniform_offset_alignment,
     depth_range: engine.depth_range,
     mipmap_hint: engine.mipmap_hint,
+    derivative_hint: engine.derivative_hint,
+    derivatives: engine.caps.standard_derivatives,
     polygon_factor: engine.polygon_factor,
     polygon_units: engine.polygon_units,
     coverage_value: engine.coverage_value,
@@ -1899,7 +1905,7 @@ fn parameter_limit(
     0x8B9B => number!(RGBA),
     0x8B9A => number!(UNSIGNED_BYTE),
     0x8192 => number!(snap.mipmap_hint),
-    0x8B8B => number!(0x1100),
+    0x8B8B if webgl2 || snap.derivatives => number!(snap.derivative_hint),
     0x0D3A => js_i32s(scope, &[4096, 4096]),
     0x846E | 0x846D => js_f32s(scope, &[1.0, 1.0]),
     0x0B70 => js_f32s(scope, &snap.depth_range),

@@ -54,6 +54,8 @@ struct Shader {
   source: String,
   compiled: bool,
   log: String,
+  /// Caps captured by the last `compileShader`. Link uses this snapshot.
+  caps: glsl::ShaderCaps,
 }
 
 struct Program {
@@ -70,6 +72,9 @@ struct Program {
 struct Linked {
   vs: wgpu::ShaderModule,
   fs: wgpu::ShaderModule,
+  /// Used when the pass has no depth attachment. wgpu rejects `gl_FragDepth`
+  /// otherwise. `None` when the fragment shader does not write it.
+  fs_no_depth: Option<wgpu::ShaderModule>,
   layout: Option<wgpu::BindGroupLayout>,
   uniform: Option<wgpu::Buffer>,
   shadow: Vec<u8>,
@@ -522,6 +527,7 @@ impl Engine {
         source: String::new(),
         compiled: false,
         log: String::new(),
+        caps: glsl::ShaderCaps::default(),
       })
       .data()
       .as_ffi()
@@ -535,6 +541,7 @@ impl Engine {
     shader.source = source.to_string();
     shader.compiled = false;
     shader.log.clear();
+    shader.caps = glsl::ShaderCaps::default();
   }
 
   pub fn copy_shader_source(&mut self, shader: u64) -> Option<String> {
@@ -555,10 +562,12 @@ impl Engine {
     let source = record.source.clone();
     let stage = record.stage;
     let webgl2 = self.version >= 2;
-    let compiled = glsl::compile_shader(&source, stage, webgl2);
+    let caps = self.shader_caps();
+    let compiled = glsl::compile_shader(&source, stage, webgl2, caps);
     let Some(record) = self.draw.shaders.get_mut(key(shader)) else {
       return;
     };
+    record.caps = caps;
     match compiled {
       Ok(_) => {
         record.compiled = true;
@@ -568,6 +577,14 @@ impl Engine {
         record.compiled = false;
         record.log = error;
       }
+    }
+  }
+
+  fn shader_caps(&self) -> glsl::ShaderCaps {
+    glsl::ShaderCaps {
+      derivatives: self.caps.standard_derivatives,
+      texture_lod: self.caps.shader_texture_lod,
+      frag_depth: self.caps.frag_depth,
     }
   }
 
@@ -680,16 +697,20 @@ impl Engine {
     let bindings = record.attrib_bindings.clone();
     let mut vertex = None;
     let mut fragment = None;
+    let mut vertex_caps = glsl::ShaderCaps::default();
+    let mut fragment_caps = glsl::ShaderCaps::default();
     for shader in shaders {
       let Some(record) = self.draw.shaders.get(shader) else {
         continue;
       };
       match record.stage {
         Stage::Vertex if vertex.is_none() => {
-          vertex = Some(record.source.clone())
+          vertex = Some(record.source.clone());
+          vertex_caps = record.caps;
         }
         Stage::Fragment if fragment.is_none() => {
-          fragment = Some(record.source.clone())
+          fragment = Some(record.source.clone());
+          fragment_caps = record.caps;
         }
         _ => {
           self.fail_link(
@@ -708,8 +729,14 @@ impl Engine {
       return;
     };
     let webgl2 = self.version >= 2;
-    let linked = match glsl::link_sources(&vertex, &fragment, webgl2, &bindings)
-    {
+    let linked = match glsl::link_sources(
+      &vertex,
+      &fragment,
+      webgl2,
+      vertex_caps,
+      fragment_caps,
+      &bindings,
+    ) {
       Ok(linked) => linked,
       Err(error) => {
         self.fail_link(program_key, &error);
@@ -762,6 +789,22 @@ impl Engine {
       label: Some("yuzuko-webgl-fragment"),
       source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(fs_ir)),
     });
+    let fs_no_depth = if fs_rewritten.source.contains("gl_FragDepth") {
+      let flat = glsl::discard_frag_depth(&fs_rewritten.source);
+      let ir = match glsl::parse_naga(&flat, Stage::Fragment) {
+        Ok(module) => module,
+        Err(error) => {
+          self.fail_link(program_key, &error);
+          return;
+        }
+      };
+      Some(device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("yuzuko-webgl-fragment-no-depth"),
+        source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(ir)),
+      }))
+    } else {
+      None
+    };
     let sampler_units = vec![0; plan.samplers.len()];
     let block_bindings = plan
       .blocks
@@ -785,6 +828,7 @@ impl Engine {
     record.linked = Some(Linked {
       vs,
       fs,
+      fs_no_depth,
       layout,
       uniform,
       shadow: vec![0; span as usize],
@@ -1617,7 +1661,8 @@ impl Engine {
     };
     let inputs = linked.inputs.clone();
     let vs = linked.vs.clone();
-    let fs = linked.fs.clone();
+    let fs_depth = linked.fs.clone();
+    let fs_flat = linked.fs_no_depth.clone();
     let layout = linked.layout.clone();
     let uniform = linked.uniform.clone();
     let plan = linked.plan.clone();
@@ -1737,6 +1782,11 @@ impl Engine {
     if images.width == 0 || images.height == 0 {
       return;
     }
+    let fs = if images.depth.is_none() {
+      fs_flat.unwrap_or(fs_depth)
+    } else {
+      fs_depth
+    };
     let key = PipeKey {
       program: program_key.data().as_ffi(),
       generation,

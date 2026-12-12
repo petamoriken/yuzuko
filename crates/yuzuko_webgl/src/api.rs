@@ -1003,7 +1003,7 @@ macro_rules! context_impl {
         if !host::alive(self.id) {
           return Js::null(scope);
         }
-        binding::supported_extensions(scope)
+        binding::supported_extensions(scope, self.id)
       }
 
       fn get_extension(&self, scope: &mut v8::PinScope, name: String) -> Js {

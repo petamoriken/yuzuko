@@ -641,7 +641,11 @@ Yuzuko.test("getExtension enables a cap and queries report stored state", () => 
       === [
         "ANGLE_instanced_arrays",
         "EXT_blend_minmax",
+        "EXT_frag_depth",
+        "EXT_shader_texture_lod",
         "OES_element_index_uint",
+        "OES_fbo_render_mipmap",
+        "OES_standard_derivatives",
         "OES_vertex_array_object",
         "WEBGL_debug_renderer_info",
         "WEBGL_draw_buffers",
@@ -841,4 +845,270 @@ Yuzuko.test("getExtension enables a cap and queries report stored state", () => 
   assert(gl.getExtension("EXT_blend_minmax") === blend, "extension kept");
   gl.blendEquation(blend.MIN_EXT);
   assert(gl.getError() === gl.NO_ERROR, "cap restored");
+});
+
+function compiles(
+  gl: WebGLRenderingContext | WebGL2RenderingContext,
+  type: number,
+  source: string,
+): boolean {
+  const shader = gl.createShader(type);
+  assert(shader, "shader");
+  gl.shaderSource(shader, source);
+  gl.compileShader(shader);
+  return gl.getShaderParameter(shader, gl.COMPILE_STATUS) === true;
+}
+
+Yuzuko.test("shader and mip extensions stay off until enabled", () => {
+  const gl = new OffscreenCanvas(4, 4).getContext("webgl");
+  assert(gl, "context");
+  const texture = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  gl.texImage2D(
+    gl.TEXTURE_2D,
+    0,
+    gl.RGBA,
+    4,
+    4,
+    0,
+    gl.RGBA,
+    gl.UNSIGNED_BYTE,
+    new Uint8Array(64),
+  );
+  gl.texImage2D(
+    gl.TEXTURE_2D,
+    1,
+    gl.RGBA,
+    2,
+    2,
+    0,
+    gl.RGBA,
+    gl.UNSIGNED_BYTE,
+    new Uint8Array(16),
+  );
+  const framebuffer = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+  gl.framebufferTexture2D(
+    gl.FRAMEBUFFER,
+    gl.COLOR_ATTACHMENT0,
+    gl.TEXTURE_2D,
+    texture,
+    1,
+  );
+  assert(gl.getError() === gl.INVALID_VALUE, "mip off");
+  const mip = gl.getExtension("OES_fbo_render_mipmap");
+  assert(mip, "mip");
+  assert(gl.getExtension("OES_fbo_render_mipmap") === mip, "same mip");
+  gl.framebufferTexture2D(
+    gl.FRAMEBUFFER,
+    gl.COLOR_ATTACHMENT0,
+    gl.TEXTURE_2D,
+    texture,
+    1,
+  );
+  assert(gl.getError() === gl.NO_ERROR, "mip on");
+  assert(
+    gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE,
+    "complete",
+  );
+  gl.viewport(0, 0, 2, 2);
+  gl.clearColor(1, 0, 0, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  equal(
+    read(gl, 2, 2),
+    Array.from({ length: 4 }, () => [255, 0, 0, 255]).flat(),
+    "mip pixels",
+  );
+  assert(gl.getError() === gl.NO_ERROR, "mip clear");
+
+  const derivative =
+    "precision mediump float;\nvoid main(){ gl_FragColor = vec4(dFdx(1.0), 0.0, 0.0, 1.0); }\n";
+  const pending = gl.createShader(gl.FRAGMENT_SHADER);
+  assert(pending, "pending");
+  gl.shaderSource(pending, derivative);
+  gl.compileShader(pending);
+  assert(
+    gl.getShaderParameter(pending, gl.COMPILE_STATUS) === false,
+    "derivative off",
+  );
+  gl.hint(0x8b8b, gl.NICEST);
+  assert(gl.getError() === gl.INVALID_ENUM, "hint off");
+  gl.getParameter(0x8b8b);
+  assert(gl.getError() === gl.INVALID_ENUM, "parameter off");
+  const derivatives = gl.getExtension("OES_standard_derivatives");
+  assert(derivatives, "derivatives");
+  assert(
+    gl.getExtension("OES_standard_derivatives") === derivatives,
+    "same derivatives",
+  );
+  assert(derivatives.FRAGMENT_SHADER_DERIVATIVE_HINT_OES === 0x8b8b, "const");
+  assert(
+    gl.getShaderParameter(pending, gl.COMPILE_STATUS) === false,
+    "stays failed",
+  );
+  gl.compileShader(pending);
+  assert(
+    gl.getShaderParameter(pending, gl.COMPILE_STATUS) === false,
+    "directive required",
+  );
+  gl.shaderSource(
+    pending,
+    "#extension GL_OES_standard_derivatives : enable\n" + derivative,
+  );
+  gl.compileShader(pending);
+  assert(
+    gl.getShaderParameter(pending, gl.COMPILE_STATUS) === true,
+    gl.getShaderInfoLog(pending),
+  );
+  gl.hint(derivatives.FRAGMENT_SHADER_DERIVATIVE_HINT_OES, gl.NICEST);
+  assert(gl.getError() === gl.NO_ERROR, "hint on");
+  assert(
+    gl.getParameter(derivatives.FRAGMENT_SHADER_DERIVATIVE_HINT_OES)
+      === gl.NICEST,
+    "hint stored",
+  );
+
+  const lod = gl.getExtension("EXT_shader_texture_lod");
+  assert(lod, "lod");
+  assert(
+    compiles(
+      gl,
+      gl.VERTEX_SHADER,
+      "attribute vec4 a_pos;\nuniform sampler2D u_tex;\nvoid main(){ gl_Position = texture2DLod(u_tex, a_pos.xy, 0.0); }\n",
+    ),
+    "vertex lod",
+  );
+  assert(
+    !compiles(
+      gl,
+      gl.FRAGMENT_SHADER,
+      "precision mediump float;\nuniform sampler2D u_tex;\nvoid main(){ gl_FragColor = texture2DLod(u_tex, vec2(0.0), 0.0); }\n",
+    ),
+    "fragment lod",
+  );
+  assert(
+    !compiles(
+      gl,
+      gl.FRAGMENT_SHADER,
+      "precision mediump float;\nuniform sampler2D u_tex;\nvoid main(){ gl_FragColor = texture2DLodEXT(u_tex, vec2(0.0), 0.0); }\n",
+    ),
+    "ext lod without a directive",
+  );
+  assert(
+    compiles(
+      gl,
+      gl.FRAGMENT_SHADER,
+      "#extension GL_EXT_shader_texture_lod : enable\nprecision mediump float;\nuniform sampler2D u_tex;\nvoid main(){ gl_FragColor = texture2DLodEXT(u_tex, vec2(0.0), 0.0); }\n",
+    ),
+    "ext lod",
+  );
+
+  assert(
+    !compiles(
+      gl,
+      gl.FRAGMENT_SHADER,
+      "#extension GL_EXT_frag_depth : enable\nprecision mediump float;\nvoid main(){ gl_FragDepthEXT = 0.2; }\n",
+    ),
+    "frag depth before enable",
+  );
+  const depth = gl.getExtension("EXT_frag_depth");
+  assert(depth, "depth");
+  assert(
+    compiles(
+      gl,
+      gl.FRAGMENT_SHADER,
+      "#extension GL_EXT_frag_depth : enable\nprecision mediump float;\nvoid main(){ gl_FragColor = vec4(1.0); gl_FragDepthEXT = 0.2; }\n",
+    ),
+    "frag depth",
+  );
+  assert(
+    !compiles(
+      gl,
+      gl.FRAGMENT_SHADER,
+      "precision mediump float;\nvoid main(){ gl_FragDepth = 0.2; }\n",
+    ),
+    "unsuffixed frag depth",
+  );
+
+  const gl2 = new OffscreenCanvas(2, 2).getContext("webgl2");
+  assert(gl2, "webgl2");
+  const listed = gl2.getSupportedExtensions();
+  assert(listed, "webgl2 names");
+  assert(
+    listed.join() === "WEBGL_debug_renderer_info,WEBGL_lose_context",
+    listed.join(),
+  );
+  for (
+    const name of [
+      "ANGLE_instanced_arrays",
+      "EXT_blend_minmax",
+      "EXT_frag_depth",
+      "EXT_shader_texture_lod",
+      "OES_element_index_uint",
+      "OES_fbo_render_mipmap",
+      "OES_standard_derivatives",
+      "OES_vertex_array_object",
+      "WEBGL_draw_buffers",
+    ]
+  ) {
+    assert(gl2.getExtension(name) === null, name);
+  }
+  assert(gl2.getExtension("WEBGL_lose_context"), "webgl2 lose");
+  assert(gl2.getExtension("WEBGL_debug_renderer_info"), "webgl2 renderer");
+  const vao = gl2.createVertexArray();
+  gl2.bindVertexArray(vao);
+  assert(gl2.isVertexArray(vao), "webgl2 vao");
+  gl2.blendEquation(gl2.MIN);
+  assert(gl2.getError() === gl2.NO_ERROR, "webgl2 min");
+  gl2.drawElements(gl2.TRIANGLES, 1, gl2.UNSIGNED_INT, 0);
+  assert(gl2.getError() === gl2.INVALID_OPERATION, "webgl2 uint");
+  const texture2 = gl2.createTexture();
+  gl2.bindTexture(gl2.TEXTURE_2D, texture2);
+  gl2.texImage2D(
+    gl2.TEXTURE_2D,
+    0,
+    gl2.RGBA,
+    4,
+    4,
+    0,
+    gl2.RGBA,
+    gl2.UNSIGNED_BYTE,
+    new Uint8Array(64),
+  );
+  gl2.texImage2D(
+    gl2.TEXTURE_2D,
+    1,
+    gl2.RGBA,
+    2,
+    2,
+    0,
+    gl2.RGBA,
+    gl2.UNSIGNED_BYTE,
+    new Uint8Array(16),
+  );
+  const framebuffer2 = gl2.createFramebuffer();
+  gl2.bindFramebuffer(gl2.FRAMEBUFFER, framebuffer2);
+  gl2.framebufferTexture2D(
+    gl2.FRAMEBUFFER,
+    gl2.COLOR_ATTACHMENT0,
+    gl2.TEXTURE_2D,
+    texture2,
+    1,
+  );
+  assert(gl2.getError() === gl2.NO_ERROR, "webgl2 level");
+  assert(gl2.FRAGMENT_SHADER_DERIVATIVE_HINT === 0x8b8b, "webgl2 hint name");
+  gl2.hint(gl2.FRAGMENT_SHADER_DERIVATIVE_HINT, gl2.FASTEST);
+  assert(gl2.getError() === gl2.NO_ERROR, "webgl2 hint");
+  assert(
+    gl2.getParameter(gl2.FRAGMENT_SHADER_DERIVATIVE_HINT) === gl2.FASTEST,
+    "webgl2 stored",
+  );
+  assert(
+    compiles(
+      gl2,
+      gl2.FRAGMENT_SHADER,
+      "#version 300 es\nprecision mediump float;\nout vec4 o;\nvoid main(){ o = vec4(dFdx(1.0), 0.0, 0.0, 1.0); gl_FragDepth = 0.25; }\n",
+    ),
+    "webgl2 core",
+  );
 });

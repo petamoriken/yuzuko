@@ -36,8 +36,8 @@ fn install(scope: &mut v8::PinScope) {
 
 pub use glsl::{
   BlockUniform, IoVar, Member, Plan, Rewritten, SamplerKind, SamplerUniform,
-  Stage, TypeKind, compile_shader, link_sources, parse_naga, prepare, rewrite,
-  type_enum,
+  ShaderCaps, Stage, TypeKind, compile_shader, link_sources, parse_naga,
+  prepare, rewrite, type_enum,
 };
 pub use unpack::{
   ROW_BYTES_ALIGNMENT, UnpackError, UnpackRequest, pad_rows, unpack_image,

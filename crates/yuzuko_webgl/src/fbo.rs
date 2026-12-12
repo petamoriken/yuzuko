@@ -135,6 +135,7 @@ impl Renderbuffer {
 pub(crate) struct ColorTarget {
   pub view: wgpu::TextureView,
   pub texture: wgpu::Texture,
+  pub mip_level: u32,
 }
 
 pub(crate) struct PassImages {
@@ -215,7 +216,7 @@ impl Engine {
       self.set_error(INVALID_ENUM);
       return;
     }
-    if level < 0 {
+    if level < 0 || (level > 0 && !self.caps.fbo_render_mipmap) {
       self.set_error(INVALID_VALUE);
       return;
     }
@@ -762,7 +763,11 @@ impl Engine {
       let view = self.color_view.clone()?;
       let texture = self.color.clone()?;
       return Some(PassImages {
-        colors: vec![Some(ColorTarget { view, texture })],
+        colors: vec![Some(ColorTarget {
+          view,
+          texture,
+          mip_level: 0,
+        })],
         depth: self.depth_view.clone(),
         stencil: self.attrs.stencil && self.depth_view.is_some(),
         width: self.width,
@@ -796,6 +801,7 @@ impl Engine {
       colors.push(Some(ColorTarget {
         view: image.view,
         texture: image.texture?,
+        mip_level: image.mip_level,
       }));
     }
     let depth_image =
@@ -897,6 +903,7 @@ impl Engine {
           height,
           depth: false,
           stencil: false,
+          mip_level: *level,
         })
       }
       Attachment::Renderbuffer(key) => {
@@ -908,6 +915,7 @@ impl Engine {
           height: renderbuffer.height,
           depth: renderbuffer.depth,
           stencil: renderbuffer.stencil,
+          mip_level: 0,
         })
       }
     }
@@ -921,6 +929,7 @@ struct Resolved {
   height: u32,
   depth: bool,
   stencil: bool,
+  mip_level: u32,
 }
 
 fn key<K: Key>(raw: u64) -> K {

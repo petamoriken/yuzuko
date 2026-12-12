@@ -106,13 +106,30 @@ struct Extracted {
   blocks: Vec<(String, u32)>,
 }
 
+/// Extensions a shader may enable. WebGL 2 turns all three on at creation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ShaderCaps {
+  pub derivatives: bool,
+  pub texture_lod: bool,
+  pub frag_depth: bool,
+}
+
 pub struct RewriteInput<'a> {
   pub source: &'a str,
   pub stage: Stage,
   pub webgl2: bool,
+  pub caps: ShaderCaps,
   pub plan: &'a Plan,
   pub attrib_locations: &'a HashMap<String, u32>,
   pub varying_locations: &'a HashMap<String, u32>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Language {
+  essl3: bool,
+  derivatives: bool,
+  texture_lod: bool,
+  frag_depth: bool,
 }
 
 /// Merges uniform declarations from a vertex and fragment shader.
@@ -200,9 +217,10 @@ pub fn prepare(
 }
 
 pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
+  let language = shader_language(input.source, input.caps, input.webgl2)?;
   let extracted = extract(input.source)?;
   let (lowered, frag_color) =
-    lower_syntax(extracted.tokens, input.stage, input.webgl2, input.plan)?;
+    lower_syntax(extracted.tokens, input.stage, language, input.plan)?;
   let (mut tokens, inputs, outputs) = insert_locations(
     &lowered,
     input.stage,
@@ -241,6 +259,7 @@ pub fn compile_shader(
   source: &str,
   stage: Stage,
   webgl2: bool,
+  caps: ShaderCaps,
 ) -> Result<String, String> {
   let (vertex, fragment) = match stage {
     Stage::Vertex => (source, ""),
@@ -251,6 +270,7 @@ pub fn compile_shader(
     source,
     stage,
     webgl2,
+    caps,
     plan: &plan,
     attrib_locations: &HashMap::new(),
     varying_locations: &HashMap::new(),
@@ -259,11 +279,28 @@ pub fn compile_shader(
   Ok(rewritten.source)
 }
 
+/// A fragment module that writes `gl_FragDepth` is rejected by wgpu when the
+/// pass has no depth attachment. The substitute assigns a local instead.
+pub(crate) fn discard_frag_depth(source: &str) -> String {
+  let (head, body) = source
+    .strip_prefix("#version 450\n")
+    .map(|body| ("#version 450\n", body))
+    .unwrap_or(("", source));
+  let mut out = String::from(head);
+  out.push_str("float yz_frag_depth;\n");
+  out.push_str(&body.replace("gl_FragDepth", "yz_frag_depth"));
+  out
+}
+
 /// Rewrites a linked pair. Varying locations come from the vertex shader.
+///
+/// Each stage uses the caps captured when that shader was compiled.
 pub fn link_sources(
   vertex: &str,
   fragment: &str,
   webgl2: bool,
+  vertex_caps: ShaderCaps,
+  fragment_caps: ShaderCaps,
   attrib_locations: &HashMap<String, u32>,
 ) -> Result<(Rewritten, Rewritten, Plan), String> {
   let plan = prepare(vertex, fragment, webgl2)?;
@@ -271,6 +308,7 @@ pub fn link_sources(
     source: vertex,
     stage: Stage::Vertex,
     webgl2,
+    caps: vertex_caps,
     plan: &plan,
     attrib_locations,
     varying_locations: &HashMap::new(),
@@ -284,6 +322,7 @@ pub fn link_sources(
     source: fragment,
     stage: Stage::Fragment,
     webgl2,
+    caps: fragment_caps,
     plan: &plan,
     attrib_locations,
     varying_locations: &varyings,
@@ -410,12 +449,64 @@ fn sampler_ctor(kind: SamplerKind) -> &'static str {
   }
 }
 
-fn texture_fn(name: &str) -> Option<&'static str> {
-  match name {
-    "texture2D" | "textureCube" | "texture3D" | "texture" => Some("texture"),
-    "texture2DProj" | "textureCubeProj" | "textureProj" => Some("textureProj"),
-    "texture2DLod" | "textureCubeLod" | "textureLod" => Some("textureLod"),
-    _ => None,
+enum TextureKind {
+  Plain(&'static str),
+  /// ES 1.00 vertex-shader lod. A fragment shader uses the EXT names.
+  VertexLod(&'static str),
+  /// `EXT_shader_texture_lod` fragment functions.
+  FragmentLod(&'static str),
+  /// GLSL ES 3.00 names.
+  Essl3(&'static str),
+}
+
+fn texture_kind(name: &str) -> Option<TextureKind> {
+  Some(match name {
+    "texture2D" | "textureCube" | "texture3D" | "texture" => {
+      TextureKind::Plain("texture")
+    }
+    "texture2DProj" | "textureCubeProj" | "textureProj" => {
+      TextureKind::Plain("textureProj")
+    }
+    "texture2DLod" | "textureCubeLod" => TextureKind::VertexLod("textureLod"),
+    "texture2DProjLod" => TextureKind::VertexLod("textureProjLod"),
+    "texture2DLodEXT" | "textureCubeLodEXT" => {
+      TextureKind::FragmentLod("textureLod")
+    }
+    "texture2DProjLodEXT" => TextureKind::FragmentLod("textureProjLod"),
+    "texture2DGradEXT" | "textureCubeGradEXT" => {
+      TextureKind::FragmentLod("textureGrad")
+    }
+    "texture2DProjGradEXT" => TextureKind::FragmentLod("textureProjGrad"),
+    "textureLod" => TextureKind::Essl3("textureLod"),
+    "textureProjLod" => TextureKind::Essl3("textureProjLod"),
+    "textureGrad" => TextureKind::Essl3("textureGrad"),
+    "textureProjGrad" => TextureKind::Essl3("textureProjGrad"),
+    _ => return None,
+  })
+}
+
+fn allowed_texture(
+  name: &str,
+  kind: TextureKind,
+  stage: Stage,
+  language: Language,
+) -> Result<&'static str, String> {
+  match kind {
+    TextureKind::Plain(function) => Ok(function),
+    TextureKind::VertexLod(function) if stage == Stage::Vertex => Ok(function),
+    TextureKind::VertexLod(_) => {
+      Err(format!("{name} is not available in a fragment shader"))
+    }
+    TextureKind::FragmentLod(function)
+      if stage == Stage::Fragment && language.texture_lod =>
+    {
+      Ok(function)
+    }
+    TextureKind::FragmentLod(_) => {
+      Err(format!("{name} requires EXT_shader_texture_lod"))
+    }
+    TextureKind::Essl3(function) if language.essl3 => Ok(function),
+    TextureKind::Essl3(_) => Err(format!("{name} requires GLSL ES 3.00")),
   }
 }
 
@@ -689,7 +780,7 @@ fn parse_uniform(
 fn lower_syntax(
   tokens: Vec<Tok>,
   stage: Stage,
-  _webgl2: bool,
+  language: Language,
   plan: &Plan,
 ) -> Result<(Vec<Tok>, bool), String> {
   let mut out = Vec::new();
@@ -701,6 +792,33 @@ fn lower_syntax(
       i += 1;
       continue;
     };
+    if matches!(name.as_str(), "dFdx" | "dFdy" | "fwidth")
+      && next_significant(&tokens, i + 1)
+        .is_some_and(|at| matches!(tokens[at], Tok::Sym('(')))
+    {
+      if stage != Stage::Fragment || !(language.essl3 || language.derivatives) {
+        return Err(format!("{name} requires OES_standard_derivatives"));
+      }
+      out.push(tokens[i].clone());
+      i += 1;
+      continue;
+    }
+    if name == "gl_FragDepthEXT" {
+      if stage != Stage::Fragment || !language.frag_depth {
+        return Err("gl_FragDepthEXT requires EXT_frag_depth".to_string());
+      }
+      out.push(Tok::Ident("gl_FragDepth".to_string()));
+      i += 1;
+      continue;
+    }
+    if name == "gl_FragDepth" {
+      if stage != Stage::Fragment || !language.essl3 {
+        return Err("gl_FragDepth requires GLSL ES 3.00".to_string());
+      }
+      out.push(tokens[i].clone());
+      i += 1;
+      continue;
+    }
     // WebGL 2 still accepts an ES 1.00 shader. `attribute` and `varying`
     // appear only in that language, so rewrite them for both versions.
     if name == "attribute" {
@@ -738,12 +856,13 @@ fn lower_syntax(
       i += 1;
       continue;
     }
-    if texture_fn(name).is_some()
+    if let Some(kind) = texture_kind(name)
       && next_significant(&tokens, i + 1)
         .is_some_and(|at| matches!(tokens[at], Tok::Sym('(')))
     {
+      let function = allowed_texture(name, kind, stage, language)?;
       let end = call_end(&tokens, i)?;
-      out.extend(rewrite_call(&tokens[i..end], plan)?);
+      out.extend(rewrite_call(&tokens[i..end], plan, function)?);
       i = end;
       continue;
     }
@@ -774,12 +893,14 @@ fn frag_data_zero(tokens: &[Tok], index: usize) -> Option<usize> {
   Some(close)
 }
 
-fn rewrite_call(call: &[Tok], plan: &Plan) -> Result<Vec<Tok>, String> {
-  let Tok::Ident(name) = &call[0] else {
+fn rewrite_call(
+  call: &[Tok],
+  plan: &Plan,
+  function: &str,
+) -> Result<Vec<Tok>, String> {
+  let Tok::Ident(_) = &call[0] else {
     return Err("expected a texture call".to_string());
   };
-  let function =
-    texture_fn(name).ok_or_else(|| "expected a texture call".to_string())?;
   let open =
     next_significant(call, 1).ok_or_else(|| "expected '('".to_string())?;
   let mut depth = 0i32;
@@ -1288,6 +1409,121 @@ fn directive_name(line: &str) -> Option<&str> {
   rest.split_whitespace().next()
 }
 
+/// Reads `#version` and the shader extensions this runtime honors.
+///
+/// `enable` or `require` of `GL_OES_standard_derivatives`,
+/// `GL_EXT_shader_texture_lod`, or `GL_EXT_frag_depth` fails unless that
+/// extension is on. Other `#extension` directives are ignored.
+fn shader_language(
+  source: &str,
+  caps: ShaderCaps,
+  webgl2: bool,
+) -> Result<Language, String> {
+  let tokens = tokenize(source)?;
+  let mut language = Language {
+    essl3: false,
+    derivatives: false,
+    texture_lod: false,
+    frag_depth: false,
+  };
+  for token in &tokens {
+    let Tok::Line(text) = token else {
+      continue;
+    };
+    match directive_name(text) {
+      Some("version") if version_is_300(text) => {
+        if !webgl2 {
+          return Err("#version 300 es requires WebGL 2".to_string());
+        }
+        language.essl3 = true;
+      }
+      Some("extension") => apply_extension(text, caps, &mut language)?,
+      _ => {}
+    }
+  }
+  Ok(language)
+}
+
+fn version_is_300(line: &str) -> bool {
+  let Some(rest) = line.trim().strip_prefix('#') else {
+    return false;
+  };
+  let mut words = rest.split_whitespace();
+  words.next() == Some("version") && words.next() == Some("300")
+}
+
+fn apply_extension(
+  line: &str,
+  caps: ShaderCaps,
+  language: &mut Language,
+) -> Result<(), String> {
+  let Some(rest) = line.trim().strip_prefix('#') else {
+    return Ok(());
+  };
+  let Some(rest) = rest.trim_start().strip_prefix("extension") else {
+    return Ok(());
+  };
+  let Some((name, behavior)) = rest.trim_start().split_once(':') else {
+    return Ok(());
+  };
+  let name = name.trim();
+  let Some(behavior) = behavior.split_whitespace().next() else {
+    return Ok(());
+  };
+  let known = matches!(
+    name,
+    "all"
+      | "GL_OES_standard_derivatives"
+      | "GL_EXT_shader_texture_lod"
+      | "GL_EXT_frag_depth"
+  );
+  if !known {
+    return Ok(());
+  }
+  if !matches!(behavior, "enable" | "require" | "warn" | "disable") {
+    return Err(format!("invalid #extension behavior {behavior}"));
+  }
+  if name == "all" {
+    if matches!(behavior, "enable" | "require") {
+      return Err("#extension all cannot be enabled".to_string());
+    }
+    if behavior == "disable" {
+      language.derivatives = false;
+      language.texture_lod = false;
+      language.frag_depth = false;
+    }
+    return Ok(());
+  }
+  if behavior == "warn" {
+    return Ok(());
+  }
+  if behavior == "disable" {
+    match name {
+      "GL_OES_standard_derivatives" => language.derivatives = false,
+      "GL_EXT_shader_texture_lod" => language.texture_lod = false,
+      "GL_EXT_frag_depth" => language.frag_depth = false,
+      _ => {}
+    }
+    return Ok(());
+  }
+  let enabled = match name {
+    "GL_OES_standard_derivatives" => caps.derivatives,
+    "GL_EXT_shader_texture_lod" => caps.texture_lod,
+    "GL_EXT_frag_depth" => caps.frag_depth,
+    _ => false,
+  };
+  if !enabled {
+    return Err(format!("{name} is not enabled"));
+  }
+  match name {
+    "GL_OES_standard_derivatives" => language.derivatives = true,
+    "GL_EXT_shader_texture_lod" => language.texture_lod = true,
+    "GL_EXT_frag_depth" => language.frag_depth = true,
+    _ => {}
+  }
+  Ok(())
+}
+
 fn layout_binding_at_end(tokens: &[Tok]) -> Option<u32> {
   let close = prev_significant(tokens, tokens.len())?;
   if !matches!(tokens[close], Tok::Sym(')')) {
@@ -1416,9 +1652,15 @@ mod tests {
   use super::*;
 
   fn compile_pair(vertex: &str, fragment: &str) -> (Rewritten, Rewritten) {
-    let (vertex, fragment, _) =
-      link_sources(vertex, fragment, false, &HashMap::new())
-        .unwrap_or_else(|error| panic!("{error}"));
+    let (vertex, fragment, _) = link_sources(
+      vertex,
+      fragment,
+      false,
+      ShaderCaps::default(),
+      ShaderCaps::default(),
+      &HashMap::new(),
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
     (vertex, fragment)
   }
 
@@ -1461,6 +1703,7 @@ mod tests {
       "attribute vec4 a_pos; void main() { gl_Position = a_pos; }",
       Stage::Vertex,
       true,
+      ShaderCaps::default(),
     )
     .unwrap();
     assert!(compiled.contains("in vec4 a_pos"));
@@ -1470,7 +1713,9 @@ mod tests {
   #[test]
   fn comment_keeps_attribute_text() {
     let source = "// attribute stays here\nattribute vec4 a_pos;\nvoid main() { gl_Position = a_pos; }\n";
-    let compiled = compile_shader(source, Stage::Vertex, false).unwrap();
+    let compiled =
+      compile_shader(source, Stage::Vertex, false, ShaderCaps::default())
+        .unwrap();
     assert!(compiled.contains("// attribute stays here"));
     assert!(compiled.contains("in vec4 a_pos"));
   }
@@ -1494,11 +1739,17 @@ mod tests {
       "attribute vec4 a; void main() { gl_Position = a; }",
       Stage::Vertex,
       false,
+      ShaderCaps::default(),
     )
     .unwrap();
     assert!(compiled.contains("#version 450"));
-    let error = compile_shader("this is not a shader", Stage::Vertex, false)
-      .expect_err("garbage must fail");
+    let error = compile_shader(
+      "this is not a shader",
+      Stage::Vertex,
+      false,
+      ShaderCaps::default(),
+    )
+    .expect_err("garbage must fail");
     assert!(!error.is_empty());
   }
 
@@ -1515,6 +1766,7 @@ mod tests {
       source: vertex,
       stage: Stage::Vertex,
       webgl2: true,
+      caps: ShaderCaps::default(),
       plan: &plan,
       attrib_locations: &HashMap::new(),
       varying_locations: &varyings,
@@ -1524,6 +1776,7 @@ mod tests {
       source: fragment,
       stage: Stage::Fragment,
       webgl2: true,
+      caps: ShaderCaps::default(),
       plan: &plan,
       attrib_locations: &HashMap::new(),
       varying_locations: &varyings,
@@ -1550,6 +1803,7 @@ mod tests {
       source,
       stage: Stage::Vertex,
       webgl2: false,
+      caps: ShaderCaps::default(),
       plan: &plan,
       attrib_locations: &locations,
       varying_locations: &HashMap::new(),
@@ -1566,12 +1820,216 @@ mod tests {
   #[test]
   fn early_return_also_remaps_clip_z() {
     let source = "attribute vec4 a; void main() { if (a.x < 0.0) return; gl_Position = a; }";
-    let compiled = compile_shader(source, Stage::Vertex, false).unwrap();
+    let compiled =
+      compile_shader(source, Stage::Vertex, false, ShaderCaps::default())
+        .unwrap();
     assert_eq!(
       compiled
         .matches("gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5;")
         .count(),
       2
     );
+  }
+
+  fn caps_on() -> ShaderCaps {
+    ShaderCaps {
+      derivatives: true,
+      texture_lod: true,
+      frag_depth: true,
+    }
+  }
+
+  fn fragment(
+    source: &str,
+    webgl2: bool,
+    caps: ShaderCaps,
+  ) -> Result<String, String> {
+    compile_shader(source, Stage::Fragment, webgl2, caps)
+  }
+
+  #[test]
+  fn derivatives_stay_off_until_the_shader_enables_them() {
+    let body = "precision mediump float;\nvoid main(){ gl_FragColor = vec4(dFdx(1.0)); }\n";
+    let enabled =
+      format!("#extension GL_OES_standard_derivatives : enable\n{body}");
+    let error = fragment(body, false, caps_on()).expect_err("directive");
+    assert!(
+      error.contains("dFdx requires OES_standard_derivatives"),
+      "{error}"
+    );
+    let error =
+      fragment(&enabled, false, ShaderCaps::default()).expect_err("cap");
+    assert!(
+      error.contains("GL_OES_standard_derivatives is not enabled"),
+      "{error}"
+    );
+    let compiled = fragment(&enabled, false, caps_on()).expect("both");
+    assert!(compiled.contains("dFdx(1.0)"));
+    let vertex = "#extension GL_OES_standard_derivatives : enable\nattribute vec4 a;\nvoid main(){ gl_Position = vec4(dFdx(a.x)); }\n";
+    let error = compile_shader(vertex, Stage::Vertex, false, caps_on())
+      .expect_err("vertex");
+    assert!(
+      error.contains("dFdx requires OES_standard_derivatives"),
+      "{error}"
+    );
+    let warned =
+      format!("#extension GL_OES_standard_derivatives : warn\n{body}");
+    assert!(fragment(&warned, false, caps_on()).is_err());
+    let disabled = format!(
+      "#extension GL_OES_standard_derivatives : enable\n#extension GL_OES_standard_derivatives : disable\n{body}"
+    );
+    assert!(fragment(&disabled, false, caps_on()).is_err());
+    let cleared = format!(
+      "#extension GL_OES_standard_derivatives : enable\n#extension all : disable\n{body}"
+    );
+    assert!(fragment(&cleared, false, caps_on()).is_err());
+    let warned_all = format!(
+      "#extension GL_OES_standard_derivatives : enable\n#extension all : warn\n{body}"
+    );
+    assert!(fragment(&warned_all, false, caps_on()).is_ok());
+    let error =
+      fragment("#extension all : enable\nvoid main(){}\n", false, caps_on())
+        .expect_err("all");
+    assert!(
+      error.contains("#extension all cannot be enabled"),
+      "{error}"
+    );
+    let error = fragment(
+      "#extension GL_OES_standard_derivatives : enable\nvoid main(){ gl_FragColor = vec4(1.0); }\n",
+      false,
+      ShaderCaps::default(),
+    )
+    .expect_err("enable without a call");
+    assert!(error.contains("is not enabled"), "{error}");
+  }
+
+  #[test]
+  fn texture_lod_keeps_vertex_calls_and_gates_the_ext_names() {
+    let vertex = "attribute vec4 a_pos;\nuniform sampler2D u_tex;\nvoid main(){ gl_Position = texture2DLod(u_tex, a_pos.xy, 0.0); }\n";
+    let compiled =
+      compile_shader(vertex, Stage::Vertex, false, ShaderCaps::default())
+        .expect("vertex lod");
+    assert!(compiled.contains("textureLod(sampler2D("));
+    let unsuffixed = "precision mediump float;\nuniform sampler2D u_tex;\nvoid main(){ gl_FragColor = texture2DLod(u_tex, vec2(0.0), 0.0); }\n";
+    let error = fragment(unsuffixed, false, caps_on()).expect_err("unsuffixed");
+    assert!(
+      error.contains("texture2DLod is not available in a fragment shader"),
+      "{error}"
+    );
+    let ext = "#extension GL_EXT_shader_texture_lod : enable\nprecision mediump float;\nuniform sampler2D u_tex;\nvoid main(){ gl_FragColor = texture2DLodEXT(u_tex, vec2(0.0), 0.0); }\n";
+    let error = fragment(ext, false, ShaderCaps::default()).expect_err("cap");
+    assert!(
+      error.contains("GL_EXT_shader_texture_lod is not enabled"),
+      "{error}"
+    );
+    let error = fragment(
+      "precision mediump float;\nuniform sampler2D u_tex;\nvoid main(){ gl_FragColor = texture2DLodEXT(u_tex, vec2(0.0), 0.0); }\n",
+      false,
+      caps_on(),
+    )
+    .expect_err("directive");
+    assert!(
+      error.contains("texture2DLodEXT requires EXT_shader_texture_lod"),
+      "{error}"
+    );
+    let compiled = fragment(ext, false, caps_on()).expect("ext lod");
+    assert!(compiled.contains("textureLod(sampler2D("));
+    let grads = "#extension GL_EXT_shader_texture_lod : enable\nprecision mediump float;\nuniform sampler2D u_tex;\nuniform samplerCube u_cube;\nvarying vec2 v_uv;\nvarying vec3 v_dir;\nvoid main(){\n  gl_FragColor = texture2DGradEXT(u_tex, v_uv, v_uv, v_uv);\n  gl_FragColor += texture2DProjGradEXT(u_tex, vec3(v_uv, 1.0), v_uv, v_uv);\n  gl_FragColor += texture2DProjLodEXT(u_tex, vec3(v_uv, 1.0), 0.0);\n  gl_FragColor += textureCubeGradEXT(u_cube, v_dir, v_dir, v_dir);\n}\n";
+    let compiled = fragment(grads, false, caps_on()).expect("grads");
+    assert!(compiled.contains("textureGrad(sampler2D("));
+    assert!(compiled.contains("textureProjGrad(sampler2D("));
+    assert!(compiled.contains("textureProjLod(sampler2D("));
+    assert!(compiled.contains("textureGrad(samplerCube("));
+  }
+
+  #[test]
+  fn frag_depth_rewrites_the_ext_builtin() {
+    let ext = "#extension GL_EXT_frag_depth : enable\nprecision mediump float;\nvoid main(){ gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0); gl_FragDepthEXT = 0.2; }\n";
+    let error = fragment(ext, false, ShaderCaps::default()).expect_err("cap");
+    assert!(
+      error.contains("GL_EXT_frag_depth is not enabled"),
+      "{error}"
+    );
+    let error = fragment(
+      "precision mediump float;\nvoid main(){ gl_FragDepthEXT = 0.2; }\n",
+      false,
+      caps_on(),
+    )
+    .expect_err("directive");
+    assert!(
+      error.contains("gl_FragDepthEXT requires EXT_frag_depth"),
+      "{error}"
+    );
+    let compiled = fragment(ext, false, caps_on()).expect("depth");
+    assert!(compiled.contains("gl_FragDepth = 0.2"));
+    assert!(!compiled.contains("gl_FragDepthEXT"));
+    let flat = discard_frag_depth(&compiled);
+    assert!(flat.contains("float yz_frag_depth;"));
+    assert!(flat.contains("yz_frag_depth = 0.2"));
+    assert!(!flat.contains("gl_FragDepth"));
+    parse_naga(&flat, Stage::Fragment).expect("flat depth");
+    let error = compile_shader(
+      "#extension GL_EXT_frag_depth : enable\nattribute vec4 a;\nvoid main(){ gl_Position = a; gl_FragDepthEXT = 0.2; }\n",
+      Stage::Vertex,
+      false,
+      caps_on(),
+    )
+    .expect_err("vertex depth");
+    assert!(
+      error.contains("gl_FragDepthEXT requires EXT_frag_depth"),
+      "{error}"
+    );
+    let error = fragment(
+      "precision mediump float;\nvoid main(){ gl_FragDepth = 0.2; }\n",
+      false,
+      caps_on(),
+    )
+    .expect_err("unsuffixed");
+    assert!(
+      error.contains("gl_FragDepth requires GLSL ES 3.00"),
+      "{error}"
+    );
+  }
+
+  #[test]
+  fn essl3_has_derivatives_lod_and_frag_depth_without_a_directive() {
+    let source = "#version 300 es\nprecision mediump float;\nuniform sampler2D u_tex;\nout vec4 o;\nvoid main(){\n  o = vec4(dFdx(1.0), dFdy(1.0), fwidth(1.0), 1.0);\n  o += textureLod(u_tex, vec2(0.0), 0.0);\n  o += textureGrad(u_tex, vec2(0.0), vec2(1.0), vec2(0.0));\n  gl_FragDepth = 0.25;\n}\n";
+    let error = fragment(source, false, caps_on()).expect_err("webgl1 version");
+    assert!(
+      error.contains("#version 300 es requires WebGL 2"),
+      "{error}"
+    );
+    let compiled =
+      fragment(source, true, ShaderCaps::default()).expect("webgl2 core");
+    assert!(compiled.contains("dFdx(1.0)"));
+    assert!(compiled.contains("textureLod(sampler2D("));
+    assert!(compiled.contains("textureGrad(sampler2D("));
+    assert!(compiled.contains("gl_FragDepth = 0.25"));
+    fragment(
+      "#version 300 es\nvoid main(){}\n#extension GL_OES_standard_derivatives : require\n",
+      true,
+      ShaderCaps {
+        derivatives: true,
+        texture_lod: true,
+        frag_depth: true,
+      },
+    )
+    .expect("promoted directive");
+  }
+
+  #[test]
+  fn unknown_extension_directives_are_ignored() {
+    fragment(
+      "#extension GL_OES_texture_float : enable\nprecision mediump float;\nvoid main(){ gl_FragColor = vec4(1.0); }\n",
+      false,
+      ShaderCaps::default(),
+    )
+    .expect("unknown extension");
+    fragment(
+      "#extension GL_EXT_draw_buffers : require\nprecision mediump float;\nvoid main(){ gl_FragData[0] = vec4(1.0); }\n",
+      false,
+      ShaderCaps::default(),
+    )
+    .expect("draw buffers directive");
   }
 }

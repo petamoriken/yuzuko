@@ -14820,8 +14820,24 @@ interface EXT_blend_minmax {
   readonly MAX_EXT: 0x8008;
 }
 
+/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/EXT_frag_depth) */
+interface EXT_frag_depth {}
+
+/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/EXT_shader_texture_lod) */
+interface EXT_shader_texture_lod {}
+
 /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/OES_element_index_uint) */
 interface OES_element_index_uint {}
+
+/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/OES_fbo_render_mipmap) */
+interface OES_fbo_render_mipmap {}
+
+/**
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/OES_standard_derivatives)
+ */
+interface OES_standard_derivatives {
+  readonly FRAGMENT_SHADER_DERIVATIVE_HINT_OES: 0x8B8B;
+}
 
 /**
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/OES_vertex_array_object)
@@ -15860,6 +15876,8 @@ interface WebGLRenderingContextBase {
   /**
    * The extensions this context can enable, or `null` when the context is lost.
    *
+   * A WebGL 2 context omits a name the specification moved into core.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/getSupportedExtensions)
    */
   getSupportedExtensions(): string[] | null;
@@ -15867,23 +15885,73 @@ interface WebGLRenderingContextBase {
    * The same object for a repeated name. `null` when the name is unknown or
    * the context is lost.
    *
+   * On WebGL 2, a name that the specification moved into core returns `null`
+   * and is absent from `getSupportedExtensions`. The feature works without
+   * calling `getExtension`. Those names are `ANGLE_instanced_arrays`,
+   * `EXT_blend_minmax`, `EXT_frag_depth`, `EXT_shader_texture_lod`,
+   * `OES_element_index_uint`, `OES_fbo_render_mipmap`,
+   * `OES_standard_derivatives`, `OES_vertex_array_object`, and
+   * `WEBGL_draw_buffers`.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/getExtension)
    */
   getExtension(
     extensionName: "ANGLE_instanced_arrays",
   ): ANGLE_instanced_arrays | null;
+  /** On WebGL 2 this returns `null`. The feature is core and works without this call. */
   getExtension(extensionName: "EXT_blend_minmax"): EXT_blend_minmax | null;
+  /** On WebGL 2 this returns `null`. The feature is core and works without this call. */
+  getExtension(extensionName: "EXT_frag_depth"): EXT_frag_depth | null;
+  /** On WebGL 2 this returns `null`. The feature is core and works without this call. */
+  getExtension(
+    extensionName: "EXT_shader_texture_lod",
+  ): EXT_shader_texture_lod | null;
+  /** On WebGL 2 this returns `null`. The feature is core and works without this call. */
   getExtension(
     extensionName: "OES_element_index_uint",
   ): OES_element_index_uint | null;
+  /** On WebGL 2 this returns `null`. The feature is core and works without this call. */
+  getExtension(
+    extensionName: "OES_fbo_render_mipmap",
+  ): OES_fbo_render_mipmap | null;
+  /** On WebGL 2 this returns `null`. The feature is core and works without this call. */
+  getExtension(
+    extensionName: "OES_standard_derivatives",
+  ): OES_standard_derivatives | null;
+  /** On WebGL 2 this returns `null`. The feature is core and works without this call. */
   getExtension(
     extensionName: "OES_vertex_array_object",
   ): OES_vertex_array_object | null;
   getExtension(
     extensionName: "WEBGL_debug_renderer_info",
   ): WEBGL_debug_renderer_info | null;
+  /** On WebGL 2 this returns `null`. The feature is core and works without this call. */
   getExtension(extensionName: "WEBGL_draw_buffers"): WEBGL_draw_buffers | null;
   getExtension(extensionName: "WEBGL_lose_context"): WEBGL_lose_context | null;
+  /** These names are not supported. The call returns `null`. */
+  getExtension(extensionName: "EXT_color_buffer_float"): null;
+  getExtension(extensionName: "EXT_color_buffer_half_float"): null;
+  getExtension(extensionName: "EXT_float_blend"): null;
+  getExtension(extensionName: "EXT_sRGB"): null;
+  getExtension(extensionName: "EXT_texture_compression_bptc"): null;
+  getExtension(extensionName: "EXT_texture_compression_rgtc"): null;
+  getExtension(extensionName: "EXT_texture_filter_anisotropic"): null;
+  getExtension(extensionName: "KHR_parallel_shader_compile"): null;
+  getExtension(extensionName: "OES_texture_float"): null;
+  getExtension(extensionName: "OES_texture_float_linear"): null;
+  getExtension(extensionName: "OES_texture_half_float"): null;
+  getExtension(extensionName: "OES_texture_half_float_linear"): null;
+  getExtension(extensionName: "OVR_multiview2"): null;
+  getExtension(extensionName: "WEBGL_color_buffer_float"): null;
+  getExtension(extensionName: "WEBGL_compressed_texture_astc"): null;
+  getExtension(extensionName: "WEBGL_compressed_texture_etc"): null;
+  getExtension(extensionName: "WEBGL_compressed_texture_etc1"): null;
+  getExtension(extensionName: "WEBGL_compressed_texture_pvrtc"): null;
+  getExtension(extensionName: "WEBGL_compressed_texture_s3tc"): null;
+  getExtension(extensionName: "WEBGL_compressed_texture_s3tc_srgb"): null;
+  getExtension(extensionName: "WEBGL_debug_shaders"): null;
+  getExtension(extensionName: "WEBGL_depth_texture"): null;
+  getExtension(extensionName: "WEBGL_multi_draw"): null;
   getExtension(name: string): any;
   /**
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/getParameter)
@@ -15956,6 +16024,7 @@ interface WebGL2RenderingContext extends WebGLRenderingContextBase {
   readonly DRAW_BUFFER3: 0x8828;
   readonly MAX_FRAGMENT_UNIFORM_COMPONENTS: 0x8B49;
   readonly MAX_VERTEX_UNIFORM_COMPONENTS: 0x8B4A;
+  readonly FRAGMENT_SHADER_DERIVATIVE_HINT: 0x8B8B;
   readonly SAMPLER_3D: 0x8B5F;
   readonly SAMPLER_2D_SHADOW: 0x8B62;
   readonly PIXEL_PACK_BUFFER: 0x88EB;
