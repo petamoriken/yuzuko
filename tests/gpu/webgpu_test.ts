@@ -1717,6 +1717,67 @@ Yuzuko.test("debug markers on the command encoder and on passes", async () => {
   device.destroy();
 });
 
+Yuzuko.test(
+  "a rejected pipeline and render bundle are still returned",
+  async () => {
+    const adapter = await adapterOrSkip();
+    if (!adapter) {
+      return;
+    }
+    const device = await adapter.requestDevice();
+    const module = device.createShaderModule({
+      code: `
+        @vertex fn vs() -> @builtin(position) vec4f {
+          return vec4f(0.0, 0.0, 0.0, 1.0);
+        }
+        @fragment fn fs() -> @location(0) u32 {
+          return 1u;
+        }
+      `,
+    });
+    device.pushErrorScope("validation");
+    const pipeline = device.createRenderPipeline({
+      layout: "auto",
+      vertex: { module, entryPoint: "vs" },
+      fragment: {
+        module,
+        entryPoint: "fs",
+        targets: [{ format: "r8uint" }],
+      },
+      multisample: { count: 4, alphaToCoverageEnabled: true },
+    });
+    assert(pipeline instanceof GPURenderPipeline, "rejected pipeline");
+    assert(
+      (await device.popErrorScope()) instanceof GPUValidationError,
+      "rejected pipeline error",
+    );
+
+    const colorModule = device.createShaderModule({ code: triangleShader });
+    const color = device.createRenderPipeline({
+      layout: "auto",
+      vertex: { module: colorModule, entryPoint: "vs" },
+      fragment: {
+        module: colorModule,
+        entryPoint: "fs",
+        targets: [{ format: "rgba8unorm" }],
+      },
+    });
+    const bundle = device.createRenderBundleEncoder({
+      colorFormats: [],
+      depthStencilFormat: "depth24plus",
+    });
+    bundle.setPipeline(color);
+    device.pushErrorScope("validation");
+    const finished = bundle.finish();
+    assert(finished instanceof GPURenderBundle, "rejected bundle");
+    assert(
+      (await device.popErrorScope()) instanceof GPUValidationError,
+      "rejected bundle error",
+    );
+    device.destroy();
+  },
+);
+
 Yuzuko.test("wgslLanguageFeatures lists the implemented extensions", () => {
   const names = [...navigator.gpu.wgslLanguageFeatures];
   assert(

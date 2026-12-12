@@ -1867,12 +1867,31 @@ impl GpuRenderBundleEncoder {
         "The render bundle encoder is invalid",
       );
     }
+    let device = slot.device.clone();
+    let device_id = slot.device_id;
+    let colors = slot.colors.clone();
+    let depth = slot.depth;
+    let sample_count = slot.sample_count;
     let bundle = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
       finish_bundle(slot)
     }));
-    let bundle = bundle.map_err(|_| {
-      OpError::dom("OperationError", "The render bundle is invalid")
-    })?;
+    let bundle = match bundle {
+      Ok(bundle) => bundle,
+      Err(_) => {
+        // wgpu panics when the recorded pipeline targets do not match the
+        // bundle formats. finish() still returns a bundle.
+        crate::state::report_validation(
+          device_id,
+          "The render bundle is invalid",
+        );
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+          empty_bundle(&device, &colors, depth, sample_count)
+        }))
+        .map_err(|_| {
+          OpError::dom("OperationError", "The render bundle is invalid")
+        })?
+      }
+    };
     Ok(New(GpuRenderBundle {
       bundle,
       draws,
@@ -2188,6 +2207,23 @@ fn replay_compute(encoder: &mut wgpu::CommandEncoder, record: &ComputeRecord) {
       }
     }
   }
+}
+
+fn empty_bundle(
+  device: &wgpu::Device,
+  colors: &[Option<wgpu::TextureFormat>],
+  depth: Option<wgpu::RenderBundleDepthStencil>,
+  sample_count: u32,
+) -> wgpu::RenderBundle {
+  let encoder =
+    device.create_render_bundle_encoder(&wgpu::RenderBundleEncoderDescriptor {
+      label: None,
+      color_formats: colors,
+      depth_stencil: depth,
+      sample_count,
+      multiview: None,
+    });
+  encoder.finish(&wgpu::RenderBundleDescriptor { label: None })
 }
 
 fn finish_bundle(slot: BundleSlot) -> wgpu::RenderBundle {

@@ -1955,6 +1955,111 @@ pub fn create_bind_group(
   }))
 }
 
+const STAND_IN_RENDER_WGSL: &str = "
+@vertex fn vs() -> @builtin(position) vec4f {
+  return vec4f(0.0, 0.0, 0.0, 1.0);
+}
+@fragment fn fs() -> @location(0) vec4f {
+  return vec4f(0.0, 0.0, 0.0, 1.0);
+}
+";
+
+const STAND_IN_COMPUTE_WGSL: &str = "
+@compute @workgroup_size(1) fn main() {}
+";
+
+thread_local! {
+  static STAND_IN_RENDER: RefCell<Option<wgpu::RenderPipeline>> =
+    const { RefCell::new(None) };
+  static STAND_IN_COMPUTE: RefCell<Option<wgpu::ComputePipeline>> =
+    const { RefCell::new(None) };
+}
+
+/// A pipeline wgpu rejected is still a JavaScript object. Later use of this
+/// stand-in is not the rejected pipeline. Creation records the validation error.
+fn stand_in_render_pipeline(
+  device: &wgpu::Device,
+) -> Option<wgpu::RenderPipeline> {
+  if let Some(pipeline) = STAND_IN_RENDER.with(|slot| slot.borrow().clone()) {
+    return Some(pipeline);
+  }
+  let created = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+      label: Some("yuzuko-invalid-render-pipeline"),
+      source: wgpu::ShaderSource::Wgsl(STAND_IN_RENDER_WGSL.into()),
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+      label: Some("yuzuko-invalid-render-pipeline"),
+      layout: None,
+      vertex: wgpu::VertexState {
+        module: &module,
+        entry_point: Some("vs"),
+        compilation_options: Default::default(),
+        buffers: &[],
+      },
+      primitive: Default::default(),
+      depth_stencil: None,
+      multisample: Default::default(),
+      fragment: Some(wgpu::FragmentState {
+        module: &module,
+        entry_point: Some("fs"),
+        compilation_options: Default::default(),
+        targets: &[Some(wgpu::ColorTargetState {
+          format: wgpu::TextureFormat::Rgba8Unorm,
+          blend: None,
+          write_mask: wgpu::ColorWrites::ALL,
+        })],
+      }),
+      multiview_mask: None,
+      cache: None,
+    })
+  }));
+  let Ok(pipeline) = created else {
+    return None;
+  };
+  STAND_IN_RENDER.with(|slot| *slot.borrow_mut() = Some(pipeline.clone()));
+  Some(pipeline)
+}
+
+fn alpha_to_coverage_target(
+  targets: &[Option<ColorTargetOwned>],
+  features: wgpu::Features,
+) -> bool {
+  let Some(Some(target)) = targets.first() else {
+    return false;
+  };
+  let flags = target.format.guaranteed_format_features(features).flags;
+  flags.contains(wgpu::TextureFormatFeatureFlags::BLENDABLE)
+    && target.format.components() == 4
+}
+
+fn stand_in_compute_pipeline(
+  device: &wgpu::Device,
+) -> Option<wgpu::ComputePipeline> {
+  if let Some(pipeline) = STAND_IN_COMPUTE.with(|slot| slot.borrow().clone()) {
+    return Some(pipeline);
+  }
+  let created = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+      label: Some("yuzuko-invalid-compute-pipeline"),
+      source: wgpu::ShaderSource::Wgsl(STAND_IN_COMPUTE_WGSL.into()),
+    });
+    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+      label: Some("yuzuko-invalid-compute-pipeline"),
+      layout: None,
+      module: &module,
+      entry_point: Some("main"),
+      compilation_options: Default::default(),
+      cache: None,
+    })
+  }));
+  let Ok(pipeline) = created else {
+    return None;
+  };
+  STAND_IN_COMPUTE.with(|slot| *slot.borrow_mut() = Some(pipeline.clone()));
+  Some(pipeline)
+}
+
 pub fn create_render_pipeline(
   scope: &mut v8::PinScope,
   device_id: u64,
@@ -2017,7 +2122,18 @@ pub fn create_render_pipeline(
   });
   let primitive = primitive_state(scope, object, features)?;
   let depth_stencil = depth_stencil_state(scope, object, features)?;
-  let multisample = multisample_state(scope, object)?;
+  let mut multisample = multisample_state(scope, object)?;
+  // Metal aborts when alpha to coverage is enabled on a format that is not
+  // blendable. WebGPU records a validation error and still returns a pipeline.
+  if multisample.alpha_to_coverage_enabled
+    && !alpha_to_coverage_target(&targets, features)
+  {
+    crate::state::report_validation(
+      device_id,
+      "Alpha to coverage requires a blendable target with alpha",
+    );
+    multisample.alpha_to_coverage_enabled = false;
+  }
   let label = optional_label(scope, object)?;
   let explicit = explicit_layout(scope, object)?;
   if module.device_id != device_id
@@ -2066,9 +2182,21 @@ pub fn create_render_pipeline(
         cache: None,
       })
   }));
-  let pipeline = pipeline.map_err(|_| {
-    OpError::dom("OperationError", "The render pipeline is invalid")
-  })?;
+  let pipeline = match pipeline {
+    Ok(pipeline) => pipeline,
+    Err(_) => {
+      // The device rejected the descriptor. WebGPU still returns a pipeline
+      // and records a validation error. The stand-in keeps the object usable
+      // as a GPURenderPipeline without repeating the rejected state.
+      crate::state::report_validation(
+        device_id,
+        "The render pipeline is invalid",
+      );
+      stand_in_render_pipeline(&handle.device).ok_or_else(|| {
+        OpError::dom("OperationError", "The render pipeline is invalid")
+      })?
+    }
+  };
   Ok(New(GpuRenderPipeline {
     pipeline,
     device_id,
@@ -2123,9 +2251,18 @@ pub fn create_compute_pipeline(
         cache: None,
       })
   }));
-  let pipeline = pipeline.map_err(|_| {
-    OpError::dom("OperationError", "The compute pipeline is invalid")
-  })?;
+  let pipeline = match pipeline {
+    Ok(pipeline) => pipeline,
+    Err(_) => {
+      crate::state::report_validation(
+        device_id,
+        "The compute pipeline is invalid",
+      );
+      stand_in_compute_pipeline(&handle.device).ok_or_else(|| {
+        OpError::dom("OperationError", "The compute pipeline is invalid")
+      })?
+    }
+  };
   Ok(New(GpuComputePipeline {
     pipeline,
     device_id,
