@@ -301,7 +301,7 @@ pub struct State {
   pipelines: HashMap<PipeKey, wgpu::RenderPipeline>,
   extras: Option<Extras>,
   pub(crate) textures: SlotMap<crate::texture::TexKey, crate::texture::Texture>,
-  pub(crate) units: [crate::texture::Unit; 8],
+  pub(crate) units: [crate::texture::Unit; crate::texture::NAMED_TEXTURE_UNITS],
   pub(crate) active_texture: usize,
   pub(crate) flip_y: bool,
   pub(crate) premultiply: bool,
@@ -348,7 +348,8 @@ impl State {
       pipelines: HashMap::new(),
       extras: None,
       textures: SlotMap::with_key(),
-      units: [crate::texture::Unit::default(); 8],
+      units: [crate::texture::Unit::default();
+        crate::texture::NAMED_TEXTURE_UNITS],
       active_texture: 0,
       flip_y: false,
       premultiply: false,
@@ -762,6 +763,15 @@ impl Engine {
       }
     };
     let (vs_rewritten, fs_rewritten, plan) = linked;
+    if let Some(message) = texture_unit_link_error(
+      &plan,
+      self.max_fragment_textures,
+      self.max_vertex_textures,
+      self.max_combined_textures,
+    ) {
+      self.fail_link(program_key, &message);
+      return;
+    }
     let vs_ir = match glsl::parse_naga(&vs_rewritten.source, Stage::Vertex) {
       Ok(module) => module,
       Err(error) => {
@@ -1606,8 +1616,13 @@ impl Engine {
         self.set_error(INVALID_OPERATION);
         return;
       }
+      let unit = values[0] as i32;
+      if unit < 0 || unit as u32 >= self.max_combined_textures {
+        self.set_error(INVALID_VALUE);
+        return;
+      }
       if let Some(slot) = linked.sampler_units.get_mut(index) {
-        *slot = values[0] as i32;
+        *slot = unit;
       }
       return;
     }
@@ -1878,6 +1893,10 @@ impl Engine {
       format,
       depth_format: images.depth_format,
     };
+    if !self.sampler_units_ok(&plan, &sampler_units) {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
     let depth_texture = images.depth_texture;
     let wrote_depth =
       images.depth.is_some() && self.draw.depth.test && self.depth_mask;
@@ -2183,6 +2202,24 @@ impl Engine {
     }))
   }
 
+  fn sampler_units_ok(&self, plan: &Plan, units: &[i32]) -> bool {
+    let mut used = Vec::new();
+    for (index, sampler) in plan.samplers.iter().enumerate() {
+      let unit = units.get(index).copied().unwrap_or(0);
+      if unit < 0 || unit as u32 >= self.max_combined_textures {
+        return false;
+      }
+      if let Some((_, kind)) = used.iter().find(|(found, _)| *found == unit) {
+        if *kind != sampler.kind {
+          return false;
+        }
+      } else {
+        used.push((unit, sampler.kind));
+      }
+    }
+    true
+  }
+
   fn sampled_pair(
     &mut self,
     device: &wgpu::Device,
@@ -2191,8 +2228,7 @@ impl Engine {
   ) -> Vec<(wgpu::TextureView, wgpu::Sampler)> {
     let mut resolved = Vec::with_capacity(plan.samplers.len());
     for (index, sampler) in plan.samplers.iter().enumerate() {
-      let unit =
-        sampler_units.get(index).copied().unwrap_or(0).clamp(0, 7) as usize;
+      let unit = sampler_units.get(index).copied().unwrap_or(0).max(0) as usize;
       let slot = crate::texture::sampler_slot(sampler.kind);
       let key = self.draw.units.get(unit).and_then(|unit| unit.bound[slot]);
       let found = key.and_then(|key| {
@@ -2949,15 +2985,60 @@ fn scalar_kind(scalar: naga::Scalar, components: u8) -> UniKind {
   }
 }
 
+fn texture_unit_link_error(
+  plan: &Plan,
+  fragment_limit: u32,
+  vertex_limit: u32,
+  combined_limit: u32,
+) -> Option<String> {
+  let fragment = plan
+    .samplers
+    .iter()
+    .filter(|sampler| sampler.fragment)
+    .count();
+  let vertex = plan
+    .samplers
+    .iter()
+    .filter(|sampler| sampler.vertex)
+    .count();
+  if fragment > fragment_limit as usize {
+    return Some(format!(
+      "the fragment shader uses {fragment} texture samplers"
+    ));
+  }
+  if vertex > vertex_limit as usize {
+    return Some(format!("the vertex shader uses {vertex} texture samplers"));
+  }
+  if plan.samplers.len() > combined_limit as usize {
+    return Some(format!(
+      "the program uses {} texture samplers",
+      plan.samplers.len()
+    ));
+  }
+  None
+}
+
+fn sampler_stages(sampler: &glsl::SamplerUniform) -> wgpu::ShaderStages {
+  let mut stages = wgpu::ShaderStages::empty();
+  if sampler.vertex {
+    stages |= wgpu::ShaderStages::VERTEX;
+  }
+  if sampler.fragment {
+    stages |= wgpu::ShaderStages::FRAGMENT;
+  }
+  stages
+}
+
 fn layout_entries(plan: &Plan) -> Vec<wgpu::BindGroupLayoutEntry> {
   let mut entries = Vec::new();
   if let Some(binding) = plan.default_binding {
     entries.push(uniform_entry(binding));
   }
   for sampler in &plan.samplers {
+    let visibility = sampler_stages(sampler);
     entries.push(wgpu::BindGroupLayoutEntry {
       binding: sampler.texture_binding,
-      visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+      visibility,
       ty: wgpu::BindingType::Texture {
         sample_type: wgpu::TextureSampleType::Float { filterable: true },
         view_dimension: view_dimension(sampler.kind),
@@ -2967,7 +3048,7 @@ fn layout_entries(plan: &Plan) -> Vec<wgpu::BindGroupLayoutEntry> {
     });
     entries.push(wgpu::BindGroupLayoutEntry {
       binding: sampler.sampler_binding,
-      visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+      visibility,
       ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
       count: None,
     });

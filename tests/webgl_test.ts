@@ -1599,3 +1599,107 @@ Yuzuko.test("debug shaders, multi-draw, and completion status", () => {
     assert(gl.getError() === gl.NO_ERROR, "aniso draw");
   }
 });
+
+Yuzuko.test("texture units reach TEXTURE31", () => {
+  const canvas = new OffscreenCanvas(1, 1);
+  const gl = canvas.getContext("webgl");
+  assert(gl, "context");
+  assert(gl.TEXTURE0 === 0x84c0, "TEXTURE0");
+  assert(gl.TEXTURE31 === 0x84df, "TEXTURE31");
+  assert(gl.TEXTURE0 + 31 === gl.TEXTURE31, "span");
+  const fragment = gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS);
+  const vertex = gl.getParameter(gl.MAX_VERTEX_TEXTURE_IMAGE_UNITS);
+  const combined = gl.getParameter(gl.MAX_COMBINED_TEXTURE_IMAGE_UNITS);
+  assert(fragment === vertex, `${fragment} ${vertex}`);
+  assert(
+    combined === Math.min(32, fragment + vertex),
+    `combined ${combined}`,
+  );
+  assert(fragment >= 16 && combined === 32, `${fragment} ${combined}`);
+  assert(gl.getError() === gl.NO_ERROR, "limits");
+  gl.activeTexture(gl.TEXTURE0 + combined);
+  assert(gl.getError() === gl.INVALID_ENUM, "past the last unit");
+  gl.activeTexture(gl.TEXTURE0 - 1);
+  assert(gl.getError() === gl.INVALID_ENUM, "before TEXTURE0");
+  gl.activeTexture(gl.TEXTURE31);
+  assert(gl.getError() === gl.NO_ERROR, "TEXTURE31");
+  assert(gl.getParameter(gl.ACTIVE_TEXTURE) === gl.TEXTURE31, "active");
+
+  const upload = (rgba: number[]): void => {
+    const texture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    nearest(gl);
+    gl.texImage2D(
+      gl.TEXTURE_2D,
+      0,
+      gl.RGBA,
+      1,
+      1,
+      0,
+      gl.RGBA,
+      gl.UNSIGNED_BYTE,
+      bytes(rgba),
+    );
+  };
+  gl.activeTexture(gl.TEXTURE0);
+  upload([255, 0, 0, 255]);
+  gl.activeTexture(gl.TEXTURE31);
+  upload([0, 255, 0, 255]);
+  const program = link(
+    gl,
+    "attribute vec2 a_pos;\nvoid main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+    "precision mediump float;\nuniform sampler2D u_a;\nuniform sampler2D u_b;\nvoid main(){\n  gl_FragColor = vec4(texture2D(u_a, vec2(0.5)).r, texture2D(u_b, vec2(0.5)).g, 0.0, 1.0);\n}\n",
+  );
+  bindTriangle(gl, program);
+  const unitA = gl.getUniformLocation(program, "u_a");
+  const unitB = gl.getUniformLocation(program, "u_b");
+  assert(unitA && unitB, "locations");
+  gl.uniform1i(unitB, combined);
+  assert(gl.getError() === gl.INVALID_VALUE, "unit past combined");
+  gl.uniform1i(unitB, -1);
+  assert(gl.getError() === gl.INVALID_VALUE, "negative unit");
+  gl.uniform1i(unitA, 0);
+  gl.uniform1i(unitB, combined - 1);
+  assert(gl.getUniform(program, unitB) === combined - 1, "stored unit");
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  assert(gl.getError() === gl.NO_ERROR, "draw");
+  const pixel = read(gl, 1, 1);
+  const [red = 0, green = 0, blue = 1, alpha = 0] = pixel;
+  assert(
+    red === 255 && green === 255 && blue === 0 && alpha === 255,
+    pixel.join(),
+  );
+
+  const tooMany = gl.createProgram();
+  assert(tooMany, "program");
+  const vertexShader = gl.createShader(gl.VERTEX_SHADER);
+  assert(vertexShader, "vertex");
+  gl.shaderSource(
+    vertexShader,
+    "attribute vec2 a_pos;\nvoid main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+  );
+  gl.compileShader(vertexShader);
+  gl.attachShader(tooMany, vertexShader);
+  let declarations = "precision mediump float;\n";
+  let body = "void main(){ vec4 c = vec4(0.0);\n";
+  for (let index = 0; index < fragment + 1; index += 1) {
+    declarations += `uniform sampler2D u_${index};\n`;
+    body += `c += texture2D(u_${index}, vec2(0.5));\n`;
+  }
+  body += "gl_FragColor = c; }\n";
+  const overflow = gl.createShader(gl.FRAGMENT_SHADER);
+  assert(overflow, "overflow");
+  gl.shaderSource(overflow, declarations + body);
+  gl.compileShader(overflow);
+  assert(
+    gl.getShaderParameter(overflow, gl.COMPILE_STATUS) === true,
+    "overflow compiles",
+  );
+  gl.attachShader(tooMany, overflow);
+  gl.linkProgram(tooMany);
+  assert(
+    gl.getProgramParameter(tooMany, gl.LINK_STATUS) === false,
+    "one past the stage limit",
+  );
+  assert(gl.getError() === gl.NO_ERROR, "link error stays in the status");
+});

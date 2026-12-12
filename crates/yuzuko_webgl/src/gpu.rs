@@ -17,7 +17,12 @@ pub struct Gpu {
   pub placeholder_view: wgpu::TextureView,
   pub zero_buffer: wgpu::Buffer,
   pub max_vertex_attribs: u32,
-  pub max_texture_units: u32,
+  /// Fragment samplers. `MAX_TEXTURE_IMAGE_UNITS`.
+  pub max_fragment_textures: u32,
+  /// Vertex samplers. `MAX_VERTEX_TEXTURE_IMAGE_UNITS`.
+  pub max_vertex_textures: u32,
+  /// `TEXTURE0` through this many units. `MAX_COMBINED_TEXTURE_IMAGE_UNITS`.
+  pub max_combined_textures: u32,
   pub max_color_attachments: u32,
   pub uniform_offset_alignment: u32,
   pub vendor: String,
@@ -137,9 +142,17 @@ fn create() -> Result<Gpu, String> {
     usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
     mapped_at_creation: false,
   });
+  let granted = device.limits();
+  let stage = granted
+    .max_sampled_textures_per_shader_stage
+    .min(granted.max_samplers_per_shader_stage);
+  let (max_fragment_textures, max_vertex_textures, max_combined_textures) =
+    crate::texture::unit_limits(stage);
   Ok(Gpu {
     max_vertex_attribs: limits.max_vertex_buffers.min(8),
-    max_texture_units: limits.max_sampled_textures_per_shader_stage.min(8),
+    max_fragment_textures,
+    max_vertex_textures,
+    max_combined_textures,
     max_color_attachments: limits.max_color_attachments.min(4),
     uniform_offset_alignment: limits
       .min_uniform_buffer_offset_alignment
@@ -194,7 +207,16 @@ fn instance_descriptor() -> wgpu::InstanceDescriptor {
 
 fn device_limits(adapter: &wgpu::Adapter) -> wgpu::Limits {
   let supported = adapter.limits();
-  let wanted = wgpu::Limits::downlevel_webgl2_defaults();
+  let mut wanted = wgpu::Limits::downlevel_webgl2_defaults();
+  if !wanted.check_limits(&supported) {
+    return supported;
+  }
+  // WebGL 2's 16 + 16 combined units match the default of 16 per stage.
+  // A fragment shader that samples more than 16 needs the adapter's limit.
+  wanted.max_sampled_textures_per_shader_stage =
+    supported.max_sampled_textures_per_shader_stage;
+  wanted.max_samplers_per_shader_stage =
+    supported.max_samplers_per_shader_stage;
   if wanted.check_limits(&supported) {
     wanted
   } else {

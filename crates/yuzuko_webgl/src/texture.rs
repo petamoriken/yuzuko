@@ -21,6 +21,19 @@ const TEXTURE_CUBE_MAP: u32 = 0x8513;
 const CUBE_FACE_0: u32 = 0x8515;
 const TEXTURE0: u32 = 0x84C0;
 
+/// `TEXTURE0` through `TEXTURE31`. `ACTIVE_TEXTURE` is the next enum.
+pub(crate) const NAMED_TEXTURE_UNITS: usize = 32;
+
+/// Per-stage counts, then the combined unit count. The enum space stops at 32.
+pub(crate) fn unit_limits(stage: u32) -> (u32, u32, u32) {
+  let stage = stage.min(NAMED_TEXTURE_UNITS as u32);
+  let combined = stage
+    .saturating_mul(2)
+    .min(NAMED_TEXTURE_UNITS as u32)
+    .max(stage);
+  (stage, stage, combined)
+}
+
 const TEXTURE_MAG_FILTER: u32 = 0x2800;
 const TEXTURE_MIN_FILTER: u32 = 0x2801;
 const TEXTURE_WRAP_S: u32 = 0x2802;
@@ -170,8 +183,6 @@ const BROWSER_DEFAULT_WEBGL: u32 = 0x9244;
 const PACK_ROW_LENGTH: u32 = 0x0D02;
 const PACK_SKIP_PIXELS: u32 = 0x0D04;
 const PACK_SKIP_ROWS: u32 = 0x0D03;
-
-const MAX_UNITS: usize = 8;
 
 slotmap::new_key_type! {
   pub struct TexKey;
@@ -393,7 +404,11 @@ impl Engine {
       return;
     }
     let unit = self.draw.active_texture;
-    if unit >= MAX_UNITS {
+    if unit >= self.max_combined_textures as usize {
+      self.set_error(INVALID_VALUE);
+      return;
+    }
+    if self.draw.units.get(unit).is_none() {
       self.set_error(INVALID_VALUE);
       return;
     }
@@ -416,7 +431,8 @@ impl Engine {
   }
 
   pub fn active_texture(&mut self, texture: u32) {
-    if texture < TEXTURE0 || texture - TEXTURE0 >= MAX_UNITS as u32 {
+    let combined = self.max_combined_textures;
+    if texture < TEXTURE0 || texture - TEXTURE0 >= combined {
       self.set_error(INVALID_ENUM);
       return;
     }

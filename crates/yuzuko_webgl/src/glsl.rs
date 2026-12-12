@@ -59,6 +59,8 @@ pub struct SamplerUniform {
   pub kind: SamplerKind,
   pub texture_binding: u32,
   pub sampler_binding: u32,
+  pub vertex: bool,
+  pub fragment: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -155,17 +157,11 @@ pub fn prepare(
     }
   }
   let mut samplers = Vec::new();
-  for (name, kind) in vs.samplers.into_iter().chain(fs.samplers) {
-    if let Some(existing) = samplers
-      .iter()
-      .find(|item: &&(String, SamplerKind)| item.0 == name)
-    {
-      if existing.1 != kind {
-        return Err(format!("sampler {name} is declared with two types"));
-      }
-    } else {
-      samplers.push((name, kind));
-    }
+  for (name, kind) in vs.samplers {
+    note_sampler(&mut samplers, name, kind, true)?;
+  }
+  for (name, kind) in fs.samplers {
+    note_sampler(&mut samplers, name, kind, false)?;
   }
   let mut blocks = Vec::new();
   for (name, binding) in vs.blocks.into_iter().chain(fs.blocks) {
@@ -183,7 +179,7 @@ pub fn prepare(
   };
   let samplers = samplers
     .into_iter()
-    .map(|(name, kind)| {
+    .map(|(name, kind, vertex, fragment)| {
       let texture_binding = next;
       next += 1;
       let sampler_binding = next;
@@ -193,6 +189,8 @@ pub fn prepare(
         kind,
         texture_binding,
         sampler_binding,
+        vertex,
+        fragment,
       }
     })
     .collect();
@@ -214,6 +212,27 @@ pub fn prepare(
     blocks,
     default_binding,
   })
+}
+
+fn note_sampler(
+  listed: &mut Vec<(String, SamplerKind, bool, bool)>,
+  name: String,
+  kind: SamplerKind,
+  vertex: bool,
+) -> Result<(), String> {
+  if let Some(existing) = listed.iter_mut().find(|item| item.0 == name) {
+    if existing.1 != kind {
+      return Err(format!("sampler {name} is declared with two types"));
+    }
+    if vertex {
+      existing.2 = true;
+    } else {
+      existing.3 = true;
+    }
+    return Ok(());
+  }
+  listed.push((name, kind, vertex, !vertex));
+  Ok(())
 }
 
 pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
