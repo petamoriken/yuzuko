@@ -4,11 +4,14 @@
 //! builds a test-only canvas page and runs each enrolled HTML file with
 //! `yuzuko run`. There is no `yuzuko` subcommand for the suite.
 //!
-//! `tests/webgl/expectations/webgl.json` uses the WebGPU CTS leaf schema:
-//! `true`, `false`, or `{"ignore": ...}`. `YUZUKO_WEBGL_CTS_UPDATE=1`
-//! rewrites that file from the files that ran. `YUZUKO_WEBGL_CTS_FILTER`
-//! runs paths that contain the filter. A filtered update keeps keys that
-//! did not run. `YUZUKO_WEBGL_CTS_NO_IGNORE=1` runs ignored files.
+//! `tests/webgl/expectations/<category>.json` uses the WebGPU CTS leaf
+//! schema: `true`, `false`, or `{"ignore": ...}`. The file name is the
+//! directory before the first slash, so `conformance/` lands in
+//! `conformance.json` and `conformance2/` lands in `conformance2.json`.
+//! `YUZUKO_WEBGL_CTS_UPDATE=1` rewrites the category files that ran.
+//! `YUZUKO_WEBGL_CTS_FILTER` runs paths that contain the filter. A filtered
+//! update keeps keys that did not run. `YUZUKO_WEBGL_CTS_NO_IGNORE=1` runs
+//! ignored files.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -99,14 +102,27 @@ fn webgl_cts_expectations_match() {
     "missing {}. The WebGL suite submodule is tests/webgl/suite.",
     suite.display()
   );
-  let path = workspace.join("tests/webgl/expectations/webgl.json");
-  let mut saved = read_expectations(&path, update);
+  let expectations = workspace.join("tests/webgl/expectations");
   let selected = select(&filter);
+  let mut saved: BTreeMap<String, BTreeMap<String, Expect>> = BTreeMap::new();
+  for key in &selected {
+    let category = suite_name(key).to_string();
+    if saved.contains_key(&category) {
+      continue;
+    }
+    let path = expectations.join(format!("{category}.json"));
+    saved.insert(
+      category.clone(),
+      read_expectations(&path, update, &category),
+    );
+  }
   let mut observed = BTreeMap::new();
   for key in &selected {
+    let category = suite_name(key);
     if !no_ignore
       && saved
-        .get(key)
+        .get(category)
+        .and_then(|cases| cases.get(key))
         .is_some_and(|expect| noted_on(&expect.ignore, host))
     {
       continue;
@@ -117,23 +133,41 @@ fn webgl_cts_expectations_match() {
   }
   if update {
     for (key, passed) in &observed {
-      let next = merge_observation(saved.get(key), *passed, no_ignore, host);
-      saved.insert(key.clone(), next);
+      let category = suite_name(key).to_string();
+      if !saved.contains_key(&category) {
+        let path = expectations.join(format!("{category}.json"));
+        saved
+          .insert(category.clone(), read_expectations(&path, true, &category));
+      }
+      let next = merge_observation(
+        saved.get(&category).and_then(|cases| cases.get(key)),
+        *passed,
+        no_ignore,
+        host,
+      );
+      saved
+        .get_mut(&category)
+        .expect("category")
+        .insert(key.clone(), next);
     }
-    if filter.is_none() {
-      saved.retain(|key, _| {
-        ENROLLED.contains(&key.as_str()) || observed.contains_key(key)
-      });
+    for (category, cases) in &mut saved {
+      if filter.is_none() {
+        cases.retain(|key, _| {
+          ENROLLED.contains(&key.as_str()) || observed.contains_key(key)
+        });
+      }
+      let path = expectations.join(format!("{category}.json"));
+      if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).expect("expectations directory");
+      }
+      write_expectations(&path, cases);
     }
-    if let Some(parent) = path.parent() {
-      fs::create_dir_all(parent).expect("expectations directory");
-    }
-    write_expectations(&path, &saved);
     return;
   }
   let mut mismatches = Vec::new();
   for (key, passed) in &observed {
-    match saved.get(key) {
+    let category = suite_name(key);
+    match saved.get(category).and_then(|cases| cases.get(key)) {
       Some(expect) if noted_on(&expect.ignore, host) => {
         mismatches.push(format!("{key}: ignored on {} but ran", host.as_str()));
       }
@@ -147,13 +181,15 @@ fn webgl_cts_expectations_match() {
     }
   }
   if filter.is_none() {
-    for key in saved.keys() {
-      if !observed.contains_key(key)
-        && !saved
-          .get(key)
-          .is_some_and(|expect| noted_on(&expect.ignore, host))
-      {
-        mismatches.push(format!("{key}: expected case did not run"));
+    for cases in saved.values() {
+      for key in cases.keys() {
+        if !observed.contains_key(key)
+          && !cases
+            .get(key)
+            .is_some_and(|expect| noted_on(&expect.ignore, host))
+        {
+          mismatches.push(format!("{key}: expected case did not run"));
+        }
       }
     }
   }
@@ -706,7 +742,28 @@ fn compact(slots: &[Option<String>; 3]) -> Note {
   Note::Clauses(clauses)
 }
 
-fn read_expectations(path: &Path, update: bool) -> BTreeMap<String, Expect> {
+/// The file name is the directory before the first slash.
+/// `conformance/state/gl-enable-enum-test.html` is `conformance`.
+fn suite_name(path: &str) -> &str {
+  let Some((category, rest)) = path.split_once('/') else {
+    panic!("{path}: a WebGL path has a category before the first slash");
+  };
+  let file_name = !category.is_empty()
+    && !rest.is_empty()
+    && category.chars().all(|character| {
+      character.is_ascii_alphanumeric() || character == '_' || character == '-'
+    });
+  if !file_name {
+    panic!("{path}: the category is not a file name");
+  }
+  category
+}
+
+fn read_expectations(
+  path: &Path,
+  update: bool,
+  category: &str,
+) -> BTreeMap<String, Expect> {
   if !path.exists() {
     if update {
       return BTreeMap::new();
@@ -720,10 +777,15 @@ fn read_expectations(path: &Path, update: bool) -> BTreeMap<String, Expect> {
   else {
     panic!("{} is not a JSON object", path.display());
   };
-  map
-    .into_iter()
-    .map(|(key, value)| (key.clone(), parse_expect(&key, value)))
-    .collect()
+  let mut expectations = BTreeMap::new();
+  for (key, value) in map {
+    let key_category = suite_name(&key);
+    if key_category != category {
+      panic!("{key}: this case belongs in {key_category}.json");
+    }
+    expectations.insert(key.clone(), parse_expect(&key, value));
+  }
+  expectations
 }
 
 fn parse_expect(key: &str, value: Value) -> Expect {
@@ -869,6 +931,40 @@ mod parse_tests {
     let pre = page.source.find("var pre").unwrap();
     let inline = page.source.find("var inline").unwrap();
     assert!(pre < inline);
+    let _ = fs::remove_dir_all(&dir);
+  }
+
+  #[test]
+  fn suite_name_is_the_leading_category() {
+    assert_eq!(
+      suite_name("conformance/state/gl-enable-enum-test.html"),
+      "conformance"
+    );
+    assert_eq!(
+      suite_name("conformance2/vertex_arrays/vertex-array-object.html"),
+      "conformance2"
+    );
+  }
+
+  #[test]
+  #[should_panic(
+    expected = "a WebGL path has a category before the first slash"
+  )]
+  fn suite_name_rejects_a_path_without_a_category() {
+    suite_name("gl-clear.html");
+  }
+
+  #[test]
+  #[should_panic(expected = "this case belongs in conformance2.json")]
+  fn expectation_file_rejects_another_category() {
+    let dir = std::env::temp_dir()
+      .join(format!("yuzuko-webgl-expect-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("conformance.json");
+    fs::write(&path, "{\n  \"conformance2/rendering/x.html\": true\n}\n")
+      .unwrap();
+    let _ = read_expectations(&path, false, "conformance");
     let _ = fs::remove_dir_all(&dir);
   }
 }

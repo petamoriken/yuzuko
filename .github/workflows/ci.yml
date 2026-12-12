@@ -41,7 +41,7 @@ jobs:
           - name: Linux WebGPU CTS
             os: ubuntu-24.04
             container: ubuntu:20.04
-            suite: cts
+            suite: webgpu-cts
             timeout: 360
           - name: Linux WebGL CTS
             os: ubuntu-24.04
@@ -58,7 +58,7 @@ jobs:
             timeout: 360
           - name: macOS WebGPU CTS
             os: macos-15
-            suite: cts
+            suite: webgpu-cts
             timeout: 360
           - name: macOS WebGL CTS
             os: macos-15
@@ -74,7 +74,7 @@ jobs:
             timeout: 360
           - name: Windows WebGPU CTS
             os: windows-2025
-            suite: cts
+            suite: webgpu-cts
             timeout: 360
           - name: Windows WebGL CTS
             os: windows-2025
@@ -259,11 +259,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # Every crates/yuzuko [[test]] except wpt, cts, and webgl_cts.
+          # Every crates/yuzuko [[test]] except wpt, webgpu_cts, and webgl_cts.
           # Those suites have their own jobs.
           tests=()
           while IFS= read -r name; do
-            [[ "$name" == wpt || "$name" == cts || "$name" == webgl_cts ]] && continue
+            [[ "$name" == wpt || "$name" == webgpu_cts || "$name" == webgl_cts ]] && continue
             tests+=(--test "$name")
           done < <(awk '
             $0 == "[[test]]" { grab=1; next }
@@ -315,30 +315,30 @@ jobs:
           fi
 
       - name: Install Node
-        if: matrix.suite == 'cts'
+        if: matrix.suite == 'webgpu-cts'
         uses: actions/setup-node@v7
         with:
           node-version: 22
           package-manager-cache: false
 
       - name: Build WebGPU CTS
-        if: matrix.suite == 'cts'
+        if: matrix.suite == 'webgpu-cts'
         working-directory: tests/webgpu/suite
         run: |
           npm ci --ignore-scripts
           npx grunt standalone
 
-      - name: CTS
-        if: matrix.suite == 'cts'
+      - name: WebGPU CTS
+        if: matrix.suite == 'webgpu-cts'
         shell: bash
         run: |
           set -euo pipefail
-          cargo test -p yuzuko --test cts --no-run
+          cargo test -p yuzuko --test webgpu_cts --no-run
           if [ "$RUNNER_OS" = "Linux" ]; then
             xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24" -- \
-              cargo test -p yuzuko --test cts -j1 --no-fail-fast -- --test-threads=1
+              cargo test -p yuzuko --test webgpu_cts -j1 --no-fail-fast -- --test-threads=1
           else
-            cargo test -p yuzuko --test cts -j1 --no-fail-fast -- --test-threads=1
+            cargo test -p yuzuko --test webgpu_cts -j1 --no-fail-fast -- --test-threads=1
           fi
 
       - name: WebGL CTS

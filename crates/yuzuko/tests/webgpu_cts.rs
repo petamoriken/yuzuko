@@ -145,7 +145,7 @@ enum Platform {
 }
 
 #[test]
-fn cts_expectations_match() {
+fn webgpu_cts_expectations_match() {
   let update = env_flag("YUZUKO_CTS_UPDATE");
   let no_ignore = env_flag("YUZUKO_CTS_NO_IGNORE");
   let host = Platform::host();

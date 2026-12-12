@@ -282,7 +282,7 @@ name = "wpt"
 required-features = ["fetch", "socket", "window", "image", "canvas", "webgpu", "webgl", "audio", "codec"]
 
 [[test]]
-name = "cts"
+name = "webgpu_cts"
 required-features = ["webgpu"]
 
 [[test]]

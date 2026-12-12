@@ -1,0 +1,8 @@
+{
+  "conformance/attribs/gl-vertexattribpointer.html": true,
+  "conformance/buffers/buffer-bind-test.html": true,
+  "conformance/glsl/misc/empty_main.vert.html": true,
+  "conformance/rendering/gl-clear.html": true,
+  "conformance/state/gl-enable-enum-test.html": true,
+  "conformance/textures/misc/tex-image-with-invalid-data.html": true
+}
