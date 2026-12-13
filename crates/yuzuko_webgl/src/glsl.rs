@@ -302,9 +302,11 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   let extracted = extract(input.source)?;
   reject_webgl_reserved(&extracted.tokens)?;
   let tokens = expand_infinite_float_literals(extracted.tokens);
-  let (lowered, frag_color, needs_modf) =
-    lower_syntax(tokens, input.stage, language, input.plan)?;
-  let lowered = relax_parameter_qualifiers(lowered);
+  let lowered = lower_syntax(tokens, input.stage, language, input.plan)?;
+  let frag_color = lowered.frag_color;
+  let needs_modf = lowered.needs_modf;
+  let needs_matrix_comp = lowered.needs_matrix_comp;
+  let lowered = relax_parameter_qualifiers(lowered.tokens);
   let lowered = split_sampler_parameters(&lowered, input.plan)?;
   let lowered = if input.strip_unmatched {
     strip_unmatched_inputs(&lowered, input.varying_locations)?
@@ -339,6 +341,9 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   }
   if needs_modf {
     source.push_str(MODF_HELPERS);
+  }
+  if needs_matrix_comp {
+    source.push_str(MATRIX_COMP_HELPERS);
   }
   if input.plan.default_binding.is_some() && !extracted.members.is_empty() {
     source.push_str(&emit_default_block(input.plan));
@@ -471,9 +476,13 @@ pub fn parse_naga(source: &str, stage: Stage) -> Result<naga::Module, String> {
     Ok(Err(errors)) => return Err(errors.to_string()),
     Err(_) => return Err("the shader compiler panicked".to_string()),
   };
+  let mut capabilities = naga::valid::Capabilities::default();
+  // `packHalf2x16` stores f16 bits in a u32. This is not the shader-f16
+  // feature. Metal and wgpu's default downlevel provide the instructions.
+  capabilities.insert(naga::valid::Capabilities::SHADER_FLOAT16_IN_FLOAT32);
   let mut validator = naga::valid::Validator::new(
     naga::valid::ValidationFlags::all(),
-    naga::valid::Capabilities::default(),
+    capabilities,
   );
   validator
     .validate(&module)
@@ -605,6 +614,19 @@ float yz_modf(float x, out float ip) { ip = x < 0.0 ? ceil(x) : floor(x); return
 vec2 yz_modf(vec2 x, out vec2 ip) { ip = mix(ceil(x), floor(x), step(vec2(0.0), x)); return x - ip; }
 vec3 yz_modf(vec3 x, out vec3 ip) { ip = mix(ceil(x), floor(x), step(vec3(0.0), x)); return x - ip; }
 vec4 yz_modf(vec4 x, out vec4 ip) { ip = mix(ceil(x), floor(x), step(vec4(0.0), x)); return x - ip; }
+";
+
+/// naga has no component-wise matrix multiply. Each column is a vector.
+const MATRIX_COMP_HELPERS: &str = "\
+mat2 yz_matrixCompMult(mat2 a, mat2 b) { return mat2(a[0] * b[0], a[1] * b[1]); }
+mat3 yz_matrixCompMult(mat3 a, mat3 b) { return mat3(a[0] * b[0], a[1] * b[1], a[2] * b[2]); }
+mat4 yz_matrixCompMult(mat4 a, mat4 b) { return mat4(a[0] * b[0], a[1] * b[1], a[2] * b[2], a[3] * b[3]); }
+mat2x3 yz_matrixCompMult(mat2x3 a, mat2x3 b) { return mat2x3(a[0] * b[0], a[1] * b[1]); }
+mat2x4 yz_matrixCompMult(mat2x4 a, mat2x4 b) { return mat2x4(a[0] * b[0], a[1] * b[1]); }
+mat3x2 yz_matrixCompMult(mat3x2 a, mat3x2 b) { return mat3x2(a[0] * b[0], a[1] * b[1], a[2] * b[2]); }
+mat3x4 yz_matrixCompMult(mat3x4 a, mat3x4 b) { return mat3x4(a[0] * b[0], a[1] * b[1], a[2] * b[2]); }
+mat4x2 yz_matrixCompMult(mat4x2 a, mat4x2 b) { return mat4x2(a[0] * b[0], a[1] * b[1], a[2] * b[2], a[3] * b[3]); }
+mat4x3 yz_matrixCompMult(mat4x3 a, mat4x3 b) { return mat4x3(a[0] * b[0], a[1] * b[1], a[2] * b[2], a[3] * b[3]); }
 ";
 
 fn image_type_name(kind: SamplerKind) -> &'static str {
@@ -1063,6 +1085,15 @@ fn texture_kind(name: &str) -> Option<TextureKind> {
     "textureProjLod" => TextureKind::Essl3("textureProjLod"),
     "textureGrad" => TextureKind::Essl3("textureGrad"),
     "textureProjGrad" => TextureKind::Essl3("textureProjGrad"),
+    "textureOffset" => TextureKind::Essl3("textureOffset"),
+    "textureProjOffset" => TextureKind::Essl3("textureProjOffset"),
+    "textureLodOffset" => TextureKind::Essl3("textureLodOffset"),
+    "textureProjLodOffset" => TextureKind::Essl3("textureProjLodOffset"),
+    "textureGradOffset" => TextureKind::Essl3("textureGradOffset"),
+    "textureProjGradOffset" => TextureKind::Essl3("textureProjGradOffset"),
+    "texelFetch" => TextureKind::Essl3("texelFetch"),
+    "texelFetchOffset" => TextureKind::Essl3("texelFetchOffset"),
+    "textureSize" => TextureKind::Essl3("textureSize"),
     _ => return None,
   })
 }
@@ -2155,15 +2186,23 @@ fn parse_uniform(
   })
 }
 
+struct LoweredSyntax {
+  tokens: Vec<Tok>,
+  frag_color: bool,
+  needs_modf: bool,
+  needs_matrix_comp: bool,
+}
+
 fn lower_syntax(
   tokens: Vec<Tok>,
   stage: Stage,
   language: Language,
   plan: &Plan,
-) -> Result<(Vec<Tok>, bool, bool), String> {
+) -> Result<LoweredSyntax, String> {
   let mut out = Vec::new();
   let mut frag_color = false;
   let mut needs_modf = false;
+  let mut needs_matrix_comp = false;
   // `#define gl_FragColor pc_fragColor` already names the draw buffer.
   // Rewriting the identifier and adding `yz_frag_color` would declare two
   // outputs at location 0.
@@ -2269,14 +2308,25 @@ fn lower_syntax(
       i += 1;
       continue;
     }
-    if name == "modf"
-      && next_significant(&tokens, i + 1)
-        .is_some_and(|at| matches!(tokens[at], Tok::Sym('(')))
+    if next_significant(&tokens, i + 1)
+      .is_some_and(|at| matches!(tokens[at], Tok::Sym('(')))
     {
-      needs_modf = true;
-      out.push(Tok::Ident("yz_modf".to_string()));
-      i += 1;
-      continue;
+      let helper = match name.as_str() {
+        "modf" => {
+          needs_modf = true;
+          Some("yz_modf")
+        }
+        "matrixCompMult" => {
+          needs_matrix_comp = true;
+          Some("yz_matrixCompMult")
+        }
+        _ => None,
+      };
+      if let Some(helper) = helper {
+        out.push(Tok::Ident(helper.to_string()));
+        i += 1;
+        continue;
+      }
     }
     if let Some(kind) = texture_kind(name)
       && next_significant(&tokens, i + 1)
@@ -2284,14 +2334,55 @@ fn lower_syntax(
     {
       let function = allowed_texture(name, kind, stage, language)?;
       let end = call_end(&tokens, i)?;
-      out.extend(rewrite_call(&tokens[i..end], plan, function)?);
+      let call = &tokens[i..end];
+      if stage == Stage::Vertex && vertex_bias(function, call) {
+        return Err(format!("{name} bias is not available in a vertex shader"));
+      }
+      out.extend(rewrite_call(call, plan, function)?);
       i = end;
       continue;
     }
     out.push(tokens[i].clone());
     i += 1;
   }
-  Ok((out, frag_color, needs_modf))
+  Ok(LoweredSyntax {
+    tokens: out,
+    frag_color,
+    needs_modf,
+    needs_matrix_comp,
+  })
+}
+
+/// GLSL ES allows a bias only in a fragment shader. The desktop name is
+/// `texture`, `textureProj`, `textureOffset`, or `textureProjOffset`.
+fn vertex_bias(function: &str, call: &[Tok]) -> bool {
+  let args = top_level_args(call);
+  match function {
+    "texture" | "textureProj" => args == 3,
+    "textureOffset" | "textureProjOffset" => args == 4,
+    _ => false,
+  }
+}
+
+fn top_level_args(call: &[Tok]) -> usize {
+  let Some(open) = next_significant(call, 1) else {
+    return 0;
+  };
+  let mut depth = 0i32;
+  let mut commas = 0usize;
+  let mut any = false;
+  for token in call.iter().skip(open + 1) {
+    match token {
+      Tok::Sym('(') => depth += 1,
+      Tok::Sym(')') if depth == 0 => break,
+      Tok::Sym(')') => depth -= 1,
+      Tok::Sym(',') if depth == 0 => commas += 1,
+      Tok::Space(_) => {}
+      _ if depth == 0 => any = true,
+      _ => {}
+    }
+  }
+  if !any && commas == 0 { 0 } else { commas + 1 }
 }
 
 /// `gl_FragData[0]` is the ES 1.00 draw buffer 0. Other indices stay
@@ -4647,6 +4738,97 @@ mod tests {
       "void main() { mediump float zero = 0.0; gl_Position = vec4(zero); }\n";
     compile_shader(declared, Stage::Vertex, false, ShaderCaps::default())
       .expect("precision on a declaration");
+  }
+
+  #[test]
+  fn essl3_texture_size_and_fetch_compile() {
+    let source = "#version 300 es\nprecision highp float;\nuniform sampler2D u;\nuniform sampler3D vol;\nuniform samplerCube cube;\nuniform sampler2DArray arr;\nout vec4 o;\nvoid main() {\n  o = texelFetch(u, ivec2(0), 0);\n  o += texelFetchOffset(u, ivec2(1), 0, ivec2(1, -1));\n  o += textureOffset(u, vec2(0.5), ivec2(1, 0));\n  o += textureLodOffset(u, vec2(0.5), 0.0, ivec2(1, 0));\n  o += textureGradOffset(u, vec2(0.5), vec2(0.1), vec2(0.2), ivec2(1, 0));\n  o += textureProjOffset(u, vec3(0.5, 0.5, 1.0), ivec2(1, 0));\n  o += textureProjLodOffset(u, vec4(0.5, 0.5, 0.0, 1.0), 0.0, ivec2(-1, 0));\n  o += textureProjGradOffset(u, vec3(0.5), vec2(0.1), vec2(0.1), ivec2(1));\n  o.x += float(textureSize(u, 0).x + textureSize(vol, 0).z);\n  o.y += float(textureSize(cube, 0).x + textureSize(arr, 0).z);\n  o += texture(vol, vec3(0.5)) + texture(cube, vec3(0.5));\n  o += texture(arr, vec3(0.5, 0.5, 0.0));\n}\n";
+    let compiled =
+      compile_shader(source, Stage::Fragment, true, ShaderCaps::default())
+        .expect("essl3 texture builtins");
+    assert!(compiled.contains("textureSize(sampler2D(u_yz_tex, u_yz_samp)"));
+    assert!(compiled.contains("texelFetch(sampler2D(u_yz_tex, u_yz_samp)"));
+    assert!(
+      compiled.contains("texelFetchOffset(sampler2D(u_yz_tex, u_yz_samp)")
+    );
+    assert!(
+      compiled.contains("textureGradOffset(sampler2D(u_yz_tex, u_yz_samp)")
+    );
+    assert!(compiled.contains("sampler3D(vol_yz_tex, vol_yz_samp)"));
+    assert!(compiled.contains("samplerCube(cube_yz_tex, cube_yz_samp)"));
+    assert!(compiled.contains("sampler2DArray(arr_yz_tex, arr_yz_samp)"));
+  }
+
+  #[test]
+  fn essl3_fetch_indexes_a_sampler_array() {
+    let source = "#version 300 es\nprecision highp float;\nuniform sampler2D u[2];\nout vec4 o;\nvoid main() {\n  o = texelFetch(u[0], ivec2(0), 0) + texelFetch(u[1], ivec2(1), 0);\n}\n";
+    let compiled =
+      compile_shader(source, Stage::Fragment, true, ShaderCaps::default())
+        .expect("sampler array texelFetch");
+    assert!(compiled.contains("texelFetch(sampler2D(u_0_yz_tex, u_0_yz_samp)"));
+    assert!(compiled.contains("texelFetch(sampler2D(u_1_yz_tex, u_1_yz_samp)"));
+  }
+
+  #[test]
+  fn essl3_vertex_can_fetch_and_reject_bias() {
+    let vertex = "#version 300 es\nuniform sampler2D u;\nvoid main() {\n  ivec2 size = textureSize(u, 0);\n  vec4 t = texelFetch(u, ivec2(0), 0);\n  t += textureGrad(u, vec2(0.5), vec2(0.1), vec2(0.1));\n  gl_Position = vec4(float(size.x), t.x, 0.0, 1.0);\n}\n";
+    compile_shader(vertex, Stage::Vertex, true, ShaderCaps::default())
+      .expect("vertex textureSize");
+    let bias = "#version 300 es\nuniform sampler2D u;\nvoid main() {\n  gl_Position = texture(u, vec2(0.5), 0.5);\n}\n";
+    let error =
+      compile_shader(bias, Stage::Vertex, true, ShaderCaps::default())
+        .expect_err("vertex bias");
+    assert!(
+      error.contains("bias is not available in a vertex shader"),
+      "{error}"
+    );
+    let fragment = "#version 300 es\nprecision highp float;\nuniform sampler2D u;\nout vec4 o;\nvoid main() { o = textureOffset(u, vec2(0.5), ivec2(1, 0), 0.5); }\n";
+    compile_shader(fragment, Stage::Fragment, true, ShaderCaps::default())
+      .expect("fragment bias");
+    let es100 = "attribute vec4 a;\nuniform sampler2D u;\nvoid main() { gl_Position = texture2D(u, a.xy, 0.0); }\n";
+    let error =
+      compile_shader(es100, Stage::Vertex, false, ShaderCaps::default())
+        .expect_err("es100 vertex bias");
+    assert!(error.contains("bias is not available"), "{error}");
+  }
+
+  #[test]
+  fn texture_size_requires_essl3() {
+    let source = "precision mediump float;\nuniform sampler2D u;\nvoid main() { gl_FragColor = vec4(float(textureSize(u, 0).x)); }\n";
+    let error =
+      compile_shader(source, Stage::Fragment, false, ShaderCaps::default())
+        .expect_err("es100 textureSize");
+    assert!(
+      error.contains("textureSize requires GLSL ES 3.00"),
+      "{error}"
+    );
+    let hidden = "#version 300 es\nprecision highp float;\nout vec4 o;\nvoid main() {\n#ifndef FETCH\n  o = vec4(1.0);\n#else\n  o = vec4(float(textureSize(missing, 0).x));\n#endif\n}\n";
+    compile_shader(hidden, Stage::Fragment, true, ShaderCaps::default())
+      .expect("textureSize in a dead branch");
+  }
+
+  #[test]
+  fn frexp_is_not_essl3_and_matrix_comp_mult_compiles() {
+    let frexp = "#version 300 es\nprecision highp float;\nout vec4 o;\nvoid main() {\n  int ex;\n  o = vec4(frexp(4.0, ex));\n}\n";
+    let error =
+      compile_shader(frexp, Stage::Fragment, true, ShaderCaps::default())
+        .expect_err("frexp");
+    assert!(error.contains("frexp"), "{error}");
+    let hidden = "#version 300 es\nprecision highp float;\nout vec4 o;\nvoid main() {\n#ifndef USE_FREXP\n  o = vec4(1.0);\n#else\n  int ex;\n  o = vec4(frexp(4.0, ex));\n#endif\n}\n";
+    compile_shader(hidden, Stage::Fragment, true, ShaderCaps::default())
+      .expect("frexp in a dead branch");
+    let matrix = "#version 300 es\nprecision highp float;\nout vec4 o;\nvoid main() {\n  mat3 m = mat3(1.0);\n  o = vec4(matrixCompMult(m, m)[0], 0.0);\n  o.w = determinant(mat4(1.0));\n  o.xyz += transpose(m)[1];\n  o.xy += outerProduct(vec2(1.0), vec2(2.0))[0];\n  o.xy += inverse(mat2(1.0))[0];\n}\n";
+    let compiled =
+      compile_shader(matrix, Stage::Fragment, true, ShaderCaps::default())
+        .expect("matrixCompMult");
+    assert!(compiled.contains("yz_matrixCompMult"));
+  }
+
+  #[test]
+  fn pack_half_compiles() {
+    let source = "#version 300 es\nprecision highp float;\nout vec4 o;\nvoid main() {\n  uint packed = packHalf2x16(vec2(0.5, 0.25));\n  o = vec4(unpackHalf2x16(packed), 0.0, 1.0);\n  o.z = unpackUnorm2x16(packUnorm2x16(vec2(0.5))).x;\n}\n";
+    compile_shader(source, Stage::Fragment, true, ShaderCaps::default())
+      .expect("packHalf2x16");
   }
 
   #[test]
