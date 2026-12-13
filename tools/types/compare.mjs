@@ -15,9 +15,11 @@
  * this file's definition of that name. `GPUAllowSharedBufferSource` matches
  * `AllowSharedBufferSource`. A DOM union member whose type this file does not
  * declare is ignored. Iterator aliases with the same type arguments match.
- * AlgorithmIdentifier covers a more specific algorithm union. Types that exist
- * on only one side are not findings. Window is skipped because the Yuzuko
- * declaration is an empty stub. The `@webgpu/types` pass skips nominal
+ * AlgorithmIdentifier covers a more specific algorithm union. A constructor
+ * value borrows a readonly literal from the interface of the same name, which
+ * is where Web IDL constants live. Types that exist on only one side are not
+ * findings. Window is skipped because the Yuzuko declaration is an empty stub.
+ * The `@webgpu/types` pass skips nominal
  * `__brand` members and `new (): never` constructors.
  *
  * Parsing uses the TypeScript 7 IPC client. `typescript/sync` keeps one
@@ -1285,7 +1287,10 @@ function compareMemberLists(
   for (const webMember of webMembers) {
     if (allow.skipBrand && webMember.name === "__brand") continue;
     const path = `${owner}.${webMember.name}`;
-    const yuzukoMember = yuzukoByName.get(webMember.name);
+    let yuzukoMember = yuzukoByName.get(webMember.name);
+    if (!yuzukoMember) {
+      yuzukoMember = constructorLiteral(yuzuko, owner, webMember.name);
+    }
     if (!yuzukoMember) {
       if (allow.skipMembers.has(path)) continue;
       if (
@@ -1367,6 +1372,15 @@ function signaturesOf(member) {
   if (member.signatures.length > 0) return member.signatures;
   if (member.type?.k === "fn") return [member.type];
   return [];
+}
+
+function constructorLiteral(surface, owner, memberName) {
+  const decl = surface?.types.get(owner);
+  if (!decl || decl.kind !== "object") return null;
+  const member = (decl.flat ?? []).find((item) => item.name === memberName);
+  if (!member || member.kind !== "property" || !member.readonly) return null;
+  if (member.type?.k !== "lit") return null;
+  return member;
 }
 
 function reportedOnBase(web, yuzuko, webName, yuzukoName, memberName) {

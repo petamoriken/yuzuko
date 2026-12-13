@@ -2509,6 +2509,7 @@ Yuzuko.test("webgl interface objects match the IDL shape", () => {
     WebGL2RenderingContext.prototype.MAX_CLIENT_WAIT_TIMEOUT_WEBGL === 0x9247,
     "client wait",
   );
+  assert(WebGL2RenderingContext.prototype.FLOAT_MAT4x3 === 0x8b6a, "mat4x3");
   const index = Object.getOwnPropertyDescriptor(
     WebGL2RenderingContext,
     "INVALID_INDEX",

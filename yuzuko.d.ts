@@ -15851,56 +15851,56 @@ interface WebGLRenderingContextBase {
    */
   uniform1iv(
     location: WebGLUniformLocation | null,
-    data: ArrayLike<number>,
+    data: Int32Array<ArrayBufferLike> | number[],
   ): void;
   /**
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform2iv)
    */
   uniform2iv(
     location: WebGLUniformLocation | null,
-    data: ArrayLike<number>,
+    data: Int32Array<ArrayBufferLike> | number[],
   ): void;
   /**
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform3iv)
    */
   uniform3iv(
     location: WebGLUniformLocation | null,
-    data: ArrayLike<number>,
+    data: Int32Array<ArrayBufferLike> | number[],
   ): void;
   /**
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform4iv)
    */
   uniform4iv(
     location: WebGLUniformLocation | null,
-    data: ArrayLike<number>,
+    data: Int32Array<ArrayBufferLike> | number[],
   ): void;
   /**
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform1fv)
    */
   uniform1fv(
     location: WebGLUniformLocation | null,
-    data: ArrayLike<number>,
+    data: Float32Array<ArrayBufferLike> | number[],
   ): void;
   /**
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform2fv)
    */
   uniform2fv(
     location: WebGLUniformLocation | null,
-    data: ArrayLike<number>,
+    data: Float32Array<ArrayBufferLike> | number[],
   ): void;
   /**
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform3fv)
    */
   uniform3fv(
     location: WebGLUniformLocation | null,
-    data: ArrayLike<number>,
+    data: Float32Array<ArrayBufferLike> | number[],
   ): void;
   /**
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform4fv)
    */
   uniform4fv(
     location: WebGLUniformLocation | null,
-    data: ArrayLike<number>,
+    data: Float32Array<ArrayBufferLike> | number[],
   ): void;
   /**
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniformMatrix2fv)
@@ -15908,7 +15908,7 @@ interface WebGLRenderingContextBase {
   uniformMatrix2fv(
     location: WebGLUniformLocation | null,
     transpose: boolean,
-    data: ArrayLike<number>,
+    data: Float32Array<ArrayBufferLike> | number[],
   ): void;
   /**
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniformMatrix3fv)
@@ -15916,7 +15916,7 @@ interface WebGLRenderingContextBase {
   uniformMatrix3fv(
     location: WebGLUniformLocation | null,
     transpose: boolean,
-    data: ArrayLike<number>,
+    data: Float32Array<ArrayBufferLike> | number[],
   ): void;
   /**
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniformMatrix4fv)
@@ -15924,7 +15924,7 @@ interface WebGLRenderingContextBase {
   uniformMatrix4fv(
     location: WebGLUniformLocation | null,
     transpose: boolean,
-    data: ArrayLike<number>,
+    data: Float32Array<ArrayBufferLike> | number[],
   ): void;
   /**
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/vertexAttribPointer)
@@ -16116,7 +16116,7 @@ interface WebGLRenderingContextBase {
     width: number,
     height: number,
     border: number,
-    data: ArrayBufferView,
+    data: ArrayBufferView<ArrayBufferLike>,
   ): void;
   compressedTexImage2D(
     target: number,
@@ -16135,7 +16135,7 @@ interface WebGLRenderingContextBase {
     width: number,
     height: number,
     border: number,
-    srcData: ArrayBufferView,
+    srcData: ArrayBufferView<ArrayBufferLike>,
     srcOffset?: number,
     srcLengthOverride?: number,
   ): void;
@@ -16152,7 +16152,7 @@ interface WebGLRenderingContextBase {
     width: number,
     height: number,
     format: number,
-    data: ArrayBufferView,
+    data: ArrayBufferView<ArrayBufferLike>,
   ): void;
   compressedTexSubImage2D(
     target: number,
@@ -16173,7 +16173,7 @@ interface WebGLRenderingContextBase {
     width: number,
     height: number,
     format: number,
-    srcData: ArrayBufferView,
+    srcData: ArrayBufferView<ArrayBufferLike>,
     srcOffset?: number,
     srcLengthOverride?: number,
   ): void;
@@ -16632,6 +16632,12 @@ interface WebGL2RenderingContext extends WebGLRenderingContextBase {
   readonly FRAGMENT_SHADER_DERIVATIVE_HINT: 0x8B8B;
   readonly SAMPLER_3D: 0x8B5F;
   readonly SAMPLER_2D_SHADOW: 0x8B62;
+  readonly FLOAT_MAT2x3: 0x8B65;
+  readonly FLOAT_MAT2x4: 0x8B66;
+  readonly FLOAT_MAT3x2: 0x8B67;
+  readonly FLOAT_MAT3x4: 0x8B68;
+  readonly FLOAT_MAT4x2: 0x8B69;
+  readonly FLOAT_MAT4x3: 0x8B6A;
   readonly PIXEL_PACK_BUFFER: 0x88EB;
   readonly PIXEL_UNPACK_BUFFER: 0x88EC;
   readonly PIXEL_PACK_BUFFER_BINDING: 0x88ED;
@@ -16953,7 +16959,7 @@ interface WebGL2RenderingContext extends WebGLRenderingContextBase {
   getBufferSubData(
     target: number,
     srcByteOffset: number,
-    dstBuffer: ArrayBufferView,
+    dstBuffer: ArrayBufferView<ArrayBufferLike>,
     dstOffset?: number,
     length?: number,
   ): void;
@@ -17092,7 +17098,7 @@ interface WebGL2RenderingContext extends WebGLRenderingContextBase {
   /**
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/drawBuffers)
    */
-  drawBuffers(buffers: ArrayLike<number>): void;
+  drawBuffers(buffers: number[]): void;
   /**
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/renderbufferStorageMultisample)
    */

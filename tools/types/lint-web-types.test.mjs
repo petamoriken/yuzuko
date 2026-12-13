@@ -186,6 +186,47 @@ test("skips Window, allowlisted members, and the short copy overload", () => {
   assert.deepEqual(paths(yuzuko, web), []);
 });
 
+test("reads a constructor constant from the interface", () => {
+  const yuzuko = `
+    interface WebGLRenderingContext {
+      readonly DEPTH_BUFFER_BIT: 0x00000100;
+      readonly label: string;
+      texImage2D(target: number): void;
+    }
+    declare var WebGLRenderingContext: {
+      prototype: WebGLRenderingContext;
+      new(): WebGLRenderingContext;
+    };
+  `;
+  const web = `
+    interface WebGLRenderingContext {
+      readonly DEPTH_BUFFER_BIT: 0x100;
+      readonly label: string;
+      texImage2D(target: number): void;
+    }
+    declare var WebGLRenderingContext: {
+      prototype: WebGLRenderingContext;
+      new(): WebGLRenderingContext;
+      readonly DEPTH_BUFFER_BIT: 0x100;
+      readonly label: string;
+      texImage2D(target: number): void;
+    };
+  `;
+  assert.deepEqual(paths(yuzuko, web), [
+    "missing WebGLRenderingContext.label",
+    "missing WebGLRenderingContext.texImage2D",
+  ]);
+  const drifted = web.replace(
+    "new(): WebGLRenderingContext;\n      readonly DEPTH_BUFFER_BIT: 0x100;",
+    "new(): WebGLRenderingContext;\n      readonly DEPTH_BUFFER_BIT: 0x200;",
+  );
+  assert.deepEqual(paths(yuzuko, drifted), [
+    "type WebGLRenderingContext.DEPTH_BUFFER_BIT",
+    "missing WebGLRenderingContext.label",
+    "missing WebGLRenderingContext.texImage2D",
+  ]);
+});
+
 test("matches a class to an interface and a var", () => {
   const found = paths(
     "declare class EventTarget { constructor(); addEventListener(type: string): void; }",

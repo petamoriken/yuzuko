@@ -1,8 +1,6 @@
 {
   "skipTypes": [
-    "Window",
-    "WebGLRenderingContext",
-    "WebGL2RenderingContext"
+    "Window"
   ],
   "skipOverloads": [
     {
@@ -190,8 +188,115 @@
       ]
     },
     {
+      "reason": "Queries, samplers, sync objects, transform feedback, clearBuffer, compressed 3D uploads, unsigned uniforms, and the other WebGL 2 operations in this list are not implemented.",
+      "members": [
+        "WebGL2RenderingContext.beginQuery",
+        "WebGL2RenderingContext.beginTransformFeedback",
+        "WebGL2RenderingContext.bindSampler",
+        "WebGL2RenderingContext.bindTransformFeedback",
+        "WebGL2RenderingContext.clearBufferfi",
+        "WebGL2RenderingContext.clearBufferfv",
+        "WebGL2RenderingContext.clearBufferiv",
+        "WebGL2RenderingContext.clearBufferuiv",
+        "WebGL2RenderingContext.clientWaitSync",
+        "WebGL2RenderingContext.compressedTexImage3D",
+        "WebGL2RenderingContext.compressedTexSubImage3D",
+        "WebGL2RenderingContext.createQuery",
+        "WebGL2RenderingContext.createSampler",
+        "WebGL2RenderingContext.createTransformFeedback",
+        "WebGL2RenderingContext.deleteQuery",
+        "WebGL2RenderingContext.deleteSampler",
+        "WebGL2RenderingContext.deleteSync",
+        "WebGL2RenderingContext.deleteTransformFeedback",
+        "WebGL2RenderingContext.drawRangeElements",
+        "WebGL2RenderingContext.endQuery",
+        "WebGL2RenderingContext.endTransformFeedback",
+        "WebGL2RenderingContext.fenceSync",
+        "WebGL2RenderingContext.getActiveUniformBlockName",
+        "WebGL2RenderingContext.getActiveUniformBlockParameter",
+        "WebGL2RenderingContext.getActiveUniforms",
+        "WebGL2RenderingContext.getFragDataLocation",
+        "WebGL2RenderingContext.getIndexedParameter",
+        "WebGL2RenderingContext.getQuery",
+        "WebGL2RenderingContext.getQueryParameter",
+        "WebGL2RenderingContext.getSamplerParameter",
+        "WebGL2RenderingContext.getSyncParameter",
+        "WebGL2RenderingContext.getTransformFeedbackVarying",
+        "WebGL2RenderingContext.getUniformIndices",
+        "WebGL2RenderingContext.isQuery",
+        "WebGL2RenderingContext.isSampler",
+        "WebGL2RenderingContext.isSync",
+        "WebGL2RenderingContext.isTransformFeedback",
+        "WebGL2RenderingContext.pauseTransformFeedback",
+        "WebGL2RenderingContext.resumeTransformFeedback",
+        "WebGL2RenderingContext.samplerParameterf",
+        "WebGL2RenderingContext.samplerParameteri",
+        "WebGL2RenderingContext.transformFeedbackVaryings",
+        "WebGL2RenderingContext.uniform1ui",
+        "WebGL2RenderingContext.uniform1uiv",
+        "WebGL2RenderingContext.uniform2ui",
+        "WebGL2RenderingContext.uniform2uiv",
+        "WebGL2RenderingContext.uniform3ui",
+        "WebGL2RenderingContext.uniform3uiv",
+        "WebGL2RenderingContext.uniform4ui",
+        "WebGL2RenderingContext.uniform4uiv",
+        "WebGL2RenderingContext.uniformMatrix2x3fv",
+        "WebGL2RenderingContext.uniformMatrix2x4fv",
+        "WebGL2RenderingContext.uniformMatrix3x2fv",
+        "WebGL2RenderingContext.uniformMatrix3x4fv",
+        "WebGL2RenderingContext.uniformMatrix4x2fv",
+        "WebGL2RenderingContext.uniformMatrix4x3fv",
+        "WebGL2RenderingContext.vertexAttribIPointer",
+        "WebGL2RenderingContext.waitSync"
+      ]
+    },
+    {
+      "reason": "bufferData and bufferSubData copy a BufferSource. They do not accept a SharedArrayBuffer, and WebGL 2 does not take a source element offset.",
+      "mismatches": [
+        "WebGL2RenderingContext.bufferData",
+        "WebGL2RenderingContext.bufferSubData",
+        "WebGLRenderingContext.bufferData",
+        "WebGLRenderingContext.bufferSubData"
+      ]
+    },
+    {
+      "reason": "Image uploads accept an OffscreenCanvas or a window surface, not TexImageSource, and do not take a pixel-unpack buffer offset. readPixels writes a Uint8Array or a Uint8ClampedArray.",
+      "mismatches": [
+        "WebGL2RenderingContext.readPixels",
+        "WebGL2RenderingContext.texImage2D",
+        "WebGL2RenderingContext.texImage3D",
+        "WebGL2RenderingContext.texSubImage2D",
+        "WebGL2RenderingContext.texSubImage3D",
+        "WebGLRenderingContext.readPixels",
+        "WebGLRenderingContext.texImage2D",
+        "WebGLRenderingContext.texSubImage2D"
+      ]
+    },
+    {
+      "reason": "WebGL 2 uniform array methods do not take a source offset or length.",
+      "mismatches": [
+        "WebGL2RenderingContext.uniform1fv",
+        "WebGL2RenderingContext.uniform1iv",
+        "WebGL2RenderingContext.uniform2fv",
+        "WebGL2RenderingContext.uniform2iv",
+        "WebGL2RenderingContext.uniform3fv",
+        "WebGL2RenderingContext.uniform3iv",
+        "WebGL2RenderingContext.uniform4fv",
+        "WebGL2RenderingContext.uniform4iv",
+        "WebGL2RenderingContext.uniformMatrix2fv",
+        "WebGL2RenderingContext.uniformMatrix3fv",
+        "WebGL2RenderingContext.uniformMatrix4fv"
+      ]
+    },
+    {
       "reason": "getShaderInfoLog and getProgramInfoLog return an empty string when the object is missing or invalid. pixelStorei takes a GLint.",
       "mismatches": [
+        "WebGL2RenderingContext.getProgramInfoLog",
+        "WebGL2RenderingContext.getShaderInfoLog",
+        "WebGL2RenderingContext.pixelStorei",
+        "WebGLRenderingContext.getProgramInfoLog",
+        "WebGLRenderingContext.getShaderInfoLog",
+        "WebGLRenderingContext.pixelStorei",
         "WebGLRenderingContextBase.getProgramInfoLog",
         "WebGLRenderingContextBase.getShaderInfoLog",
         "WebGLRenderingContextBase.pixelStorei"
