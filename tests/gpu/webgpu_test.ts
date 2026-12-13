@@ -4299,6 +4299,121 @@ Yuzuko.test("device-timeline validation follows the WebGPU spec", async () => {
     "destroyed vertex submit",
   );
 
+  const attachment = device.createTexture({
+    size: [4, 4],
+    format: "rgba8unorm",
+    usage: GPUTextureUsage.RENDER_ATTACHMENT,
+  });
+  const encoded = device.createCommandEncoder();
+  const encodedPass = encoded.beginRenderPass({
+    colorAttachments: [{
+      view: attachment.createView(),
+      loadOp: "clear",
+      storeOp: "store",
+    }],
+  });
+  encodedPass.end();
+  const encodedCommands = encoded.finish();
+  attachment.destroy();
+  device.pushErrorScope("validation");
+  device.queue.submit([encodedCommands]);
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "destroyed color attachment",
+  );
+
+  const gone = device.createTexture({
+    size: [4, 4],
+    format: "rgba8unorm",
+    usage: GPUTextureUsage.RENDER_ATTACHMENT,
+  });
+  gone.destroy();
+  const after = device.createCommandEncoder();
+  const afterPass = after.beginRenderPass({
+    colorAttachments: [{
+      view: gone.createView(),
+      loadOp: "clear",
+      storeOp: "store",
+    }],
+  });
+  afterPass.end();
+  device.pushErrorScope("validation");
+  after.finish();
+  assert(await device.popErrorScope() === null, "finish stays valid");
+  const afterCommands = device.createCommandEncoder();
+  const replay = afterCommands.beginRenderPass({
+    colorAttachments: [{
+      view: gone.createView(),
+      loadOp: "clear",
+      storeOp: "store",
+    }],
+  });
+  replay.end();
+  device.pushErrorScope("validation");
+  device.queue.submit([afterCommands.finish()]);
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "destroyed before encode",
+  );
+
+  const depthAttachment = device.createTexture({
+    size: [4, 4],
+    format: "depth24plus",
+    usage: GPUTextureUsage.RENDER_ATTACHMENT,
+  });
+  const depthColor = device.createTexture({
+    size: [4, 4],
+    format: "rgba8unorm",
+    usage: GPUTextureUsage.RENDER_ATTACHMENT,
+  });
+  const depthEncoder = device.createCommandEncoder();
+  const depthPass = depthEncoder.beginRenderPass({
+    colorAttachments: [{
+      view: depthColor.createView(),
+      loadOp: "clear",
+      storeOp: "store",
+    }],
+    depthStencilAttachment: {
+      view: depthAttachment.createView(),
+      depthClearValue: 1,
+      depthLoadOp: "clear",
+      depthStoreOp: "store",
+    },
+  });
+  depthPass.end();
+  const depthCommands = depthEncoder.finish();
+  depthAttachment.destroy();
+  device.pushErrorScope("validation");
+  device.queue.submit([depthCommands]);
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "destroyed depth attachment",
+  );
+
+  const canvas = new OffscreenCanvas(2, 2);
+  const context = canvas.getContext("webgpu");
+  assert(context !== null, "webgpu canvas");
+  if (context) {
+    context.configure({ device, format: "rgba8unorm" });
+    const current = context.getCurrentTexture();
+    canvas.width = 4;
+    const expired = device.createCommandEncoder();
+    const expiredPass = expired.beginRenderPass({
+      colorAttachments: [{
+        view: current.createView(),
+        loadOp: "clear",
+        storeOp: "store",
+      }],
+    });
+    expiredPass.end();
+    device.pushErrorScope("validation");
+    device.queue.submit([expired.finish()]);
+    assert(
+      (await device.popErrorScope()) instanceof GPUValidationError,
+      "resized canvas texture",
+    );
+  }
+
   device.pushErrorScope("validation");
   const texture = device.createTexture({
     size: [0, 1],

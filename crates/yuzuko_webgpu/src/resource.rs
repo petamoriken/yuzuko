@@ -753,6 +753,7 @@ impl GpuTexture {
       format,
       binding_mismatch,
       invalid,
+      destroyed: Arc::clone(&self.destroyed),
       label: ObjectLabel::new(parts.label),
     })
   }
@@ -885,6 +886,9 @@ pub struct GpuTextureView {
   binding_mismatch: bool,
   /// `createView` recorded a validation error for this view.
   invalid: bool,
+  /// Shared with the texture. A render pass that used this view fails at
+  /// `submit` when the texture is destroyed, including after `finish`.
+  destroyed: Arc<AtomicBool>,
   label: ObjectLabel,
 }
 
@@ -913,6 +917,10 @@ impl GpuTextureView {
 
   pub(crate) fn is_invalid(&self) -> bool {
     self.invalid
+  }
+
+  pub(crate) fn destroyed_flag(&self) -> Arc<AtomicBool> {
+    Arc::clone(&self.destroyed)
   }
 }
 
@@ -5112,18 +5120,33 @@ pub fn host_query_set<'s>(
   host_of(scope, value)
 }
 
+pub struct AttachmentView {
+  pub view: wgpu::TextureView,
+  pub format: wgpu::TextureFormat,
+  pub destroyed: Arc<AtomicBool>,
+}
+
 pub fn attachment_view(
   scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
-) -> Result<(wgpu::TextureView, wgpu::TextureFormat), OpError> {
+) -> Result<AttachmentView, OpError> {
   if let Some(view) = host_view(scope, value) {
-    return Ok((view.view()?, view.format()));
+    return Ok(AttachmentView {
+      view: view.view()?,
+      format: view.format(),
+      destroyed: view.destroyed_flag(),
+    });
   }
   if let Some(texture) = host_texture(scope, value) {
+    let destroyed = texture.destroyed_flag();
     let format = texture.format;
     let texture = texture.texture()?;
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-    return Ok((view, format));
+    return Ok(AttachmentView {
+      view,
+      format,
+      destroyed,
+    });
   }
   Err(OpError::type_("A texture view is required"))
 }

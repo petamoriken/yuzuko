@@ -4,7 +4,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use yuzuko_core::op::{New, OpError};
 use yuzuko_macros::op;
@@ -24,6 +24,9 @@ struct EncoderSlot {
   device_id: u64,
   invalid: bool,
   submit_destroyed: bool,
+  /// Textures attached to a render pass. `submit` rejects the buffer when
+  /// any of them is destroyed, including a destroy that happens after `finish`.
+  destroyed: Vec<Arc<AtomicBool>>,
   /// Replay panicked because the shared device was already lost. `finish`
   /// must not turn that into a validation error.
   device_lost: bool,
@@ -89,12 +92,15 @@ struct ColorTarget {
   resolve: Option<wgpu::TextureView>,
   clear: Option<wgpu::Color>,
   store: bool,
+  view_destroyed: Arc<AtomicBool>,
+  resolve_destroyed: Option<Arc<AtomicBool>>,
 }
 
 struct DepthTarget {
   view: wgpu::TextureView,
   depth_ops: Option<wgpu::Operations<f32>>,
   stencil_ops: Option<wgpu::Operations<u32>>,
+  destroyed: Arc<AtomicBool>,
 }
 
 struct TimestampWrite {
@@ -349,6 +355,7 @@ impl GpuCommandEncoder {
           device_id,
           invalid: false,
           submit_destroyed: false,
+          destroyed: Vec::new(),
           device_lost: false,
           debug_depth: 0,
           max_texture_dimension_2d: limits.max_texture_dimension_2d,
@@ -838,8 +845,8 @@ impl GpuCommandEncoder {
     scope: &mut v8::PinScope,
     descriptor: Option<v8::Local<v8::Value>>,
   ) -> Result<New<GpuCommandBuffer>, OpError> {
-    let (encoder, invalid, device_lost, device_id, submit_destroyed) = ENCODERS
-      .with(|encoders| {
+    let (encoder, invalid, device_lost, device_id, submit_destroyed, destroyed) =
+      ENCODERS.with(|encoders| {
         let mut encoders = encoders.borrow_mut();
         let slot = encoders.get_mut(&self.id).ok_or_else(|| {
           OpError::dom("InvalidStateError", "The command encoder is finished")
@@ -856,6 +863,7 @@ impl GpuCommandEncoder {
           slot.device_lost,
           slot.device_id,
           slot.submit_destroyed,
+          std::mem::take(&mut slot.destroyed),
         ))
       })?;
     if invalid {
@@ -873,6 +881,7 @@ impl GpuCommandEncoder {
         buffer: RefCell::new(None),
         submit_destroyed: Cell::new(submit_destroyed),
         invalid: Cell::new(true),
+        destroyed,
         device_id,
         label: ObjectLabel::new(descriptor_label(scope, descriptor)?),
       }));
@@ -897,6 +906,7 @@ impl GpuCommandEncoder {
       buffer: RefCell::new(buffer),
       submit_destroyed: Cell::new(submit_destroyed),
       invalid: Cell::new(invalid),
+      destroyed,
       device_id,
       label: ObjectLabel::new(descriptor_label(scope, descriptor)?),
     }))
@@ -907,6 +917,9 @@ pub struct GpuCommandBuffer {
   buffer: RefCell<Option<wgpu::CommandBuffer>>,
   submit_destroyed: Cell<bool>,
   invalid: Cell<bool>,
+  /// Attachments from the recording. Checked at `submit`, so a texture
+  /// destroyed after `finish` still rejects the buffer.
+  destroyed: Vec<Arc<AtomicBool>>,
   device_id: u64,
   label: ObjectLabel,
 }
@@ -922,7 +935,9 @@ unsafe impl v8::cppgc::GarbageCollected for GpuCommandBuffer {
 impl GpuCommandBuffer {
   pub fn take(&self) -> Option<(wgpu::CommandBuffer, bool, bool)> {
     let buffer = self.buffer.borrow_mut().take()?;
-    Some((buffer, self.submit_destroyed.get(), self.invalid.get()))
+    let destroyed =
+      self.submit_destroyed.get() || any_destroyed(&self.destroyed);
+    Some((buffer, destroyed, self.invalid.get()))
   }
 
   pub fn device_id(&self) -> u64 {
@@ -1359,8 +1374,17 @@ impl GpuRenderPass {
           "An occlusion query is still open",
         ));
       }
+      let destroyed = attachment_destroyed(&record);
+      let already = any_destroyed(&destroyed);
+      slot.destroyed.extend(destroyed);
       if record.invalid || pass_draws_exceed(&record.commands) {
         slot.invalid = true;
+        return Ok(());
+      }
+      // A destroyed attachment is reported at submit. Replaying the stand-in
+      // would make `finish` record the error, or draw into that stand-in.
+      if already {
+        slot.submit_destroyed = true;
         return Ok(());
       }
       let encoder = slot.encoder.as_mut().ok_or_else(|| {
@@ -3009,13 +3033,13 @@ fn color_targets(
     }
     let resolve = match js::get(scope, attachment, "resolveTarget")? {
       Some(value) if !value.is_null_or_undefined() => {
-        Some(resource::attachment_view(scope, value)?.0)
+        Some(resource::attachment_view(scope, value)?)
       }
       _ => None,
     };
     let view = js::get(scope, attachment, "view")?
       .ok_or_else(|| OpError::type_("A color attachment view is required"))?;
-    let (view, _) = resource::attachment_view(scope, view)?;
+    let view = resource::attachment_view(scope, view)?;
     let load = js::get(scope, attachment, "loadOp")?
       .map(|value| js::string(scope, value))
       .transpose()?
@@ -3032,8 +3056,12 @@ fn color_targets(
       .as_deref()
       != Some("discard");
     colors.push(Some(ColorTarget {
-      view,
-      resolve,
+      view_destroyed: Arc::clone(&view.destroyed),
+      resolve_destroyed: resolve
+        .as_ref()
+        .map(|attachment| Arc::clone(&attachment.destroyed)),
+      view: view.view,
+      resolve: resolve.map(|attachment| attachment.view),
       clear,
       store,
     }));
@@ -3057,7 +3085,8 @@ fn depth_target(
   let view = js::get(scope, attachment, "view")?
     .filter(|value| !value.is_null_or_undefined())
     .ok_or_else(|| OpError::type_("A depth attachment view is required"))?;
-  let (view, format) = resource::attachment_view(scope, view)?;
+  let view = resource::attachment_view(scope, view)?;
+  let format = view.format;
   let depth_ops = aspect_ops(
     scope,
     attachment,
@@ -3082,10 +3111,32 @@ fn depth_target(
     },
   )?;
   Ok(Some(DepthTarget {
-    view,
+    destroyed: view.destroyed,
+    view: view.view,
     depth_ops,
     stencil_ops,
   }))
+}
+
+fn attachment_destroyed(record: &PassRecord) -> Vec<Arc<AtomicBool>> {
+  let mut flags = Vec::new();
+  for color in &record.colors {
+    let Some(color) = color else {
+      continue;
+    };
+    flags.push(Arc::clone(&color.view_destroyed));
+    if let Some(flag) = &color.resolve_destroyed {
+      flags.push(Arc::clone(flag));
+    }
+  }
+  if let Some(depth) = &record.depth {
+    flags.push(Arc::clone(&depth.destroyed));
+  }
+  flags
+}
+
+fn any_destroyed(flags: &[Arc<AtomicBool>]) -> bool {
+  flags.iter().any(|flag| flag.load(Ordering::SeqCst))
 }
 
 fn aspect_ops<T: Copy>(
