@@ -479,10 +479,12 @@ fn unix_online() -> bool {
   }
 
   unsafe {
-    let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
-    if libc::getifaddrs(&mut head) != 0 {
+    // `getifaddrs` writes the list. The pointer is uninitialized until success.
+    let mut head = std::mem::MaybeUninit::uninit();
+    if libc::getifaddrs(head.as_mut_ptr()) != 0 {
       return true;
     }
+    let head = head.assume_init();
     let _guard = Interfaces(head);
     let mut cursor = head;
     while !cursor.is_null() {
