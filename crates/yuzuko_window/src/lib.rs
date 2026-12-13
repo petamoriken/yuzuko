@@ -64,6 +64,7 @@ pub use canvas::{
   install_presented_bitmap, install_webgl_hooks, install_webgpu_hooks,
   offscreen_bitmap, offscreen_canvas, present_canvas, present_webgpu,
   reset_canvas_bitmap, snapshot_canvas, webgpu_canvas_image,
+  webgpu_present_request,
 };
 pub use gpu::{
   PresentRequest, PresentTarget, ensure as ensure_gpu, failed as gpu_failed,

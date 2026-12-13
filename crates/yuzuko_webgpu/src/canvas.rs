@@ -488,12 +488,22 @@ pub fn get_context(
 enum StagedGpu {
   Blit {
     texture: wgpu::Texture,
+    /// `alphaMode: "opaque"` writes alpha 1. The stored color stays straight.
+    opaque: bool,
   },
   Fitted {
     pixels: Vec<u8>,
     width: u32,
     height: u32,
   },
+}
+
+/// Fitting and a Display P3 to sRGB conversion read texels back.
+///
+/// A same-size sRGB canvas, including `alphaMode: "opaque"`, is blitted.
+/// Reading an opaque canvas back on every frame stalls the next refresh.
+fn present_reads_back(fitted: bool, needs_srgb: bool) -> bool {
+  fitted || needs_srgb
 }
 
 /// Converts a Display P3 readback when the swapchain fell back to sRGB, and
@@ -585,7 +595,7 @@ pub fn stage(
       && yuzuko_window::rendering_is_smooth(style.rendering));
   let needs_srgb =
     color_space == ColorSpace::DisplayP3 && target == PresentTarget::SrgbUnorm8;
-  let staged = if fitted || alpha_opaque || needs_srgb {
+  let staged = if present_reads_back(fitted, needs_srgb) {
     read_rgba(device, queue, &texture).map(|mut pixels| {
       prepare_presented_rgba(
         &mut pixels,
@@ -626,7 +636,10 @@ pub fn stage(
   } else {
     None
   };
-  let staged = staged.unwrap_or(StagedGpu::Blit { texture });
+  let staged = staged.unwrap_or(StagedGpu::Blit {
+    texture,
+    opaque: alpha_opaque,
+  });
   STAGED.with(|slot| *slot.borrow_mut() = Some((id, staged)));
   true
 }
@@ -652,9 +665,13 @@ pub fn present(
     return false;
   }
   match staged {
-    StagedGpu::Blit { texture } => {
+    StagedGpu::Blit { texture, opaque } => {
       let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-      blit_canvas(device, queue, &view, target, format);
+      if opaque {
+        blit_opaque(device, queue, &view, target, format);
+      } else {
+        blit_canvas(device, queue, &view, target, format);
+      }
     }
     StagedGpu::Fitted {
       pixels,
@@ -794,13 +811,85 @@ fn blit_canvas(
   target: &wgpu::TextureView,
   format: wgpu::TextureFormat,
 ) {
-  // Premultiplied texels. Opaque alpha is forced before this blit.
+  // Premultiplied texels, including alpha. Opaque canvases use `blit_opaque`.
   let blitter = wgpu::util::TextureBlitter::new(device, format);
   let mut encoder =
     device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
       label: Some("yuzuko-webgpu-present"),
     });
   blitter.copy(device, &mut encoder, source, target);
+  queue.submit([encoder.finish()]);
+}
+
+/// Straight color with alpha forced to 1. The blend keeps a cleared alpha.
+const OPAQUE_BLEND: wgpu::BlendState = wgpu::BlendState {
+  color: wgpu::BlendComponent::REPLACE,
+  alpha: wgpu::BlendComponent {
+    src_factor: wgpu::BlendFactor::Zero,
+    dst_factor: wgpu::BlendFactor::One,
+    operation: wgpu::BlendOperation::Add,
+  },
+};
+
+struct OpaqueBlit {
+  device: wgpu::Device,
+  format: wgpu::TextureFormat,
+  blitter: wgpu::util::TextureBlitter,
+}
+
+thread_local! {
+  static OPAQUE_BLIT: RefCell<Option<OpaqueBlit>> = const { RefCell::new(None) };
+}
+
+fn blit_opaque(
+  device: &wgpu::Device,
+  queue: &wgpu::Queue,
+  source: &wgpu::TextureView,
+  target: &wgpu::TextureView,
+  format: wgpu::TextureFormat,
+) {
+  let mut encoder =
+    device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+      label: Some("yuzuko-webgpu-opaque"),
+    });
+  {
+    let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+      label: Some("yuzuko-webgpu-opaque-alpha"),
+      color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+        view: target,
+        depth_slice: None,
+        resolve_target: None,
+        ops: wgpu::Operations {
+          load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+          store: wgpu::StoreOp::Store,
+        },
+      })],
+      depth_stencil_attachment: None,
+      timestamp_writes: None,
+      occlusion_query_set: None,
+      multiview_mask: None,
+    });
+  }
+  OPAQUE_BLIT.with(|slot| {
+    let mut slot = slot.borrow_mut();
+    let stale = slot
+      .as_ref()
+      .is_none_or(|cached| cached.format != format || &cached.device != device);
+    if stale {
+      let blitter = wgpu::util::TextureBlitterBuilder::new(device, format)
+        .blend_state(OPAQUE_BLEND)
+        .build();
+      *slot = Some(OpaqueBlit {
+        device: device.clone(),
+        format,
+        blitter,
+      });
+    }
+    let Some(cached) = slot.as_ref() else {
+      return;
+    };
+    cached.blitter.copy(device, &mut encoder, source, target);
+  });
   queue.submit([encoder.finish()]);
 }
 
@@ -1555,7 +1644,10 @@ fn origin_of(
 
 #[cfg(test)]
 mod tests {
+  use super::blit_opaque;
   use super::prepare_presented_rgba;
+  use super::present_reads_back;
+  use super::read_rgba;
   use super::straight_unorm8;
   use yuzuko_image::ColorSpace;
   use yuzuko_image::Raster;
@@ -1657,5 +1749,85 @@ mod tests {
         .unwrap();
     convert_color_space(&mut straight, ColorSpace::Srgb);
     assert_ne!(&premul[..3], &straight.bytes[..3]);
+  }
+
+  #[test]
+  fn same_size_srgb_does_not_read_back() {
+    assert!(!present_reads_back(false, false));
+    assert!(present_reads_back(true, false));
+    assert!(present_reads_back(false, true));
+  }
+
+  #[test]
+  fn opaque_blit_keeps_straight_color_and_writes_alpha() {
+    let Some((device, queue)) = present_device() else {
+      return;
+    };
+    let source = device.create_texture(&wgpu::TextureDescriptor {
+      label: Some("opaque-source"),
+      size: wgpu::Extent3d {
+        width: 1,
+        height: 1,
+        depth_or_array_layers: 1,
+      },
+      mip_level_count: 1,
+      sample_count: 1,
+      dimension: wgpu::TextureDimension::D2,
+      format: wgpu::TextureFormat::Rgba8Unorm,
+      usage: wgpu::TextureUsages::COPY_DST
+        | wgpu::TextureUsages::TEXTURE_BINDING,
+      view_formats: &[],
+    });
+    queue.write_texture(
+      source.as_image_copy(),
+      &[10, 20, 30, 0],
+      wgpu::TexelCopyBufferLayout {
+        offset: 0,
+        bytes_per_row: Some(4),
+        rows_per_image: Some(1),
+      },
+      source.size(),
+    );
+    let target = device.create_texture(&wgpu::TextureDescriptor {
+      label: Some("opaque-target"),
+      size: source.size(),
+      mip_level_count: 1,
+      sample_count: 1,
+      dimension: wgpu::TextureDimension::D2,
+      format: wgpu::TextureFormat::Rgba8Unorm,
+      usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+        | wgpu::TextureUsages::COPY_SRC,
+      view_formats: &[],
+    });
+    let source_view =
+      source.create_view(&wgpu::TextureViewDescriptor::default());
+    let target_view =
+      target.create_view(&wgpu::TextureViewDescriptor::default());
+    blit_opaque(
+      &device,
+      &queue,
+      &source_view,
+      &target_view,
+      wgpu::TextureFormat::Rgba8Unorm,
+    );
+    let pixels = read_rgba(&device, &queue, &target).expect("readback");
+    assert_eq!(pixels, vec![10, 20, 30, 255]);
+  }
+
+  fn present_device() -> Option<(wgpu::Device, wgpu::Queue)> {
+    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+    // Mesa lavapipe advertises debug utils without label functions.
+    descriptor.flags = (wgpu::InstanceFlags::from_build_config()
+      - wgpu::InstanceFlags::DEBUG)
+      .with_env();
+    let instance = wgpu::Instance::new(descriptor);
+    let adapter = pollster::block_on(
+      instance.request_adapter(&wgpu::RequestAdapterOptions::default()),
+    )
+    .ok()?;
+    pollster::block_on(
+      adapter.request_device(&wgpu::DeviceDescriptor::default()),
+    )
+    .ok()
   }
 }

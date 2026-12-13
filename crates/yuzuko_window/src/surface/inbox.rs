@@ -168,11 +168,27 @@ struct Pending {
   size: Size,
 }
 
+/// A display link that does not fire still starts a cycle this long after
+/// one monitor period. The slack lets the link win when it lands on that
+/// refresh. A hidden window has no link and uses this deadline.
+const FALLBACK_SLACK: Duration = Duration::from_millis(2);
+
 struct Slot {
   object: v8::Global<v8::Object>,
   size: Size,
   queue: VecDeque<Raw>,
   frame_at: Option<Instant>,
+  /// Set while a cycle is inside `run_frame`. Cleared when that cycle
+  /// returns. On the timer path this is also the deadline the running
+  /// cycle started from, so the next callback stays one period later.
+  frame_origin: Option<Instant>,
+  /// Waiting for the next refresh to start a cycle. The instant is when
+  /// the callback was queued.
+  awaiting_since: Option<Instant>,
+  /// A refresh fired while a cycle was still running. That refresh does
+  /// not start another cycle. The wait for the following one restarts
+  /// when this cycle returns.
+  refresh_during_cycle: bool,
   frame_interval: Duration,
   ime: bool,
   /// Module-map generation that constructed this window.
@@ -231,6 +247,9 @@ pub fn bind(scope: &mut v8::PinScope, id: u64, object: v8::Local<v8::Object>) {
         size: pending.size,
         queue: VecDeque::new(),
         frame_at: None,
+        frame_origin: None,
+        awaiting_since: None,
+        refresh_during_cycle: false,
         frame_interval: FRAME,
         ime: false,
         generation,
@@ -391,13 +410,127 @@ pub fn has_input(id: u64) -> bool {
 
 pub fn arm_frame(id: u64) {
   SLOTS.with(|slots| {
-    if let Some(slot) = slots.borrow_mut().get_mut(&id)
-      && slot.frame_at.is_none()
-    {
-      let interval = slot.frame_interval;
-      slot.frame_at = Some(Instant::now() + interval);
+    let mut slots = slots.borrow_mut();
+    let Some(slot) = slots.get_mut(&id) else {
+      return;
+    };
+    if slot.frame_at.is_some() || slot.awaiting_since.is_some() {
+      return;
     }
+    if refresh_paced() {
+      // The next refresh starts this cycle. A timestamp here would run the
+      // callback in the middle of the interval that refresh opened.
+      slot.awaiting_since = Some(Instant::now());
+      return;
+    }
+    let interval = slot.frame_interval;
+    // During a frame, the successor is one period after that frame's
+    // deadline. `now + interval` would add the callback that already ran
+    // and the picture would update slower than the monitor.
+    slot.frame_at = Some(successor_deadline(
+      slot.frame_origin,
+      Instant::now(),
+      interval,
+    ));
   });
+}
+
+/// macOS drives a visible window from its display link. Headless mode and
+/// the other platforms have no such signal and use the timer above.
+fn refresh_paced() -> bool {
+  cfg!(target_os = "macos") && !crate::session::headless()
+}
+
+/// `true` when a waiting cycle should start because the refresh fired.
+fn refresh_starts_cycle(cycle_running: bool, waiting: bool) -> bool {
+  waiting && !cycle_running
+}
+
+/// The display link fired for `id`. `true` when that refresh starts a cycle.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn note_display_refresh(id: u64) -> bool {
+  SLOTS.with(|slots| {
+    let mut slots = slots.borrow_mut();
+    let Some(slot) = slots.get_mut(&id) else {
+      return false;
+    };
+    if !refresh_starts_cycle(
+      slot.frame_origin.is_some(),
+      slot.awaiting_since.is_some(),
+    ) {
+      if slot.frame_origin.is_some() {
+        slot.refresh_during_cycle = true;
+      }
+      return false;
+    }
+    slot.awaiting_since = None;
+    slot.refresh_during_cycle = false;
+    slot.frame_at = Some(Instant::now());
+    true
+  })
+}
+
+/// No display link could be created. Arm the timer deadline instead.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn fall_back_to_timer(id: u64) {
+  SLOTS.with(|slots| {
+    let mut slots = slots.borrow_mut();
+    let Some(slot) = slots.get_mut(&id) else {
+      return;
+    };
+    if slot.awaiting_since.is_none() || slot.frame_at.is_some() {
+      return;
+    }
+    slot.awaiting_since = None;
+    let interval = slot.frame_interval;
+    slot.frame_at = Some(successor_deadline(
+      slot.frame_origin,
+      Instant::now(),
+      interval,
+    ));
+  });
+}
+
+pub fn awaiting_display_refresh() -> bool {
+  SLOTS.with(|slots| {
+    slots
+      .borrow()
+      .values()
+      .any(|slot| slot.awaiting_since.is_some())
+  })
+}
+
+fn fallback_deadline(since: Instant, interval: Duration) -> Instant {
+  since + interval + FALLBACK_SLACK
+}
+
+fn fallback_ready(slot: &Slot, now: Instant) -> bool {
+  slot.frame_origin.is_none()
+    && slot
+      .awaiting_since
+      .is_some_and(|since| now >= fallback_deadline(since, slot.frame_interval))
+}
+
+/// The link did not fire before [`fallback_deadline`].
+pub fn fallback_due(id: u64, now: Instant) -> bool {
+  SLOTS.with(|slots| {
+    slots
+      .borrow()
+      .get(&id)
+      .is_some_and(|slot| fallback_ready(slot, now))
+  })
+}
+
+/// The next frame after `origin`, or one period from `now` outside a frame.
+fn successor_deadline(
+  origin: Option<Instant>,
+  now: Instant,
+  interval: Duration,
+) -> Instant {
+  match origin {
+    Some(origin) => origin + interval,
+    None => now + interval,
+  }
 }
 
 fn frame_after_overrun(
@@ -413,9 +546,10 @@ fn frame_after_overrun(
 
 /// If this surface's next frame is already due, schedule it one period from now.
 ///
-/// The callback arms that frame when it starts. A present that runs longer
-/// than the period would leave the deadline in the past, and the event loop
-/// would run another frame without pumping the operating system.
+/// The callback arms that frame from the deadline of the frame that is
+/// running. A present that runs longer than the period would leave the
+/// deadline in the past, and the event loop would run another frame without
+/// pumping the operating system.
 pub(crate) fn defer_elapsed_frame(id: u64) {
   SLOTS.with(|slots| {
     let mut slots = slots.borrow_mut();
@@ -425,6 +559,15 @@ pub(crate) fn defer_elapsed_frame(id: u64) {
     let now = Instant::now();
     slot.frame_at =
       frame_after_overrun(slot.frame_at, now, slot.frame_interval);
+    slot.frame_origin = None;
+    // The refresh that arrived during this cycle was missed. Wait for the
+    // next one instead of starting another cycle immediately.
+    if slot.refresh_during_cycle {
+      slot.refresh_during_cycle = false;
+      if slot.awaiting_since.is_some() {
+        slot.awaiting_since = Some(now);
+      }
+    }
   });
 }
 
@@ -453,6 +596,8 @@ pub fn clear_frame(id: u64) {
   SLOTS.with(|slots| {
     if let Some(slot) = slots.borrow_mut().get_mut(&id) {
       slot.frame_at = None;
+      slot.awaiting_since = None;
+      slot.refresh_during_cycle = false;
     }
   });
 }
@@ -461,10 +606,9 @@ pub fn clear_frame(id: u64) {
 #[cfg(target_os = "macos")]
 pub fn frame_armed(id: u64) -> bool {
   SLOTS.with(|slots| {
-    slots
-      .borrow()
-      .get(&id)
-      .is_some_and(|slot| slot.frame_at.is_some())
+    slots.borrow().get(&id).is_some_and(|slot| {
+      slot.frame_at.is_some() || slot.awaiting_since.is_some()
+    })
   })
 }
 
@@ -477,17 +621,22 @@ pub fn frame_due(id: u64, now: Instant) -> bool {
   })
 }
 
-pub fn take_due_frame(id: u64, now: Instant) -> bool {
+pub fn take_due_frame(id: u64, now: Instant, allow_fallback: bool) -> bool {
   SLOTS.with(|slots| {
     let mut slots = slots.borrow_mut();
     let Some(slot) = slots.get_mut(&id) else {
       return false;
     };
-    let due = slot.frame_at.is_some_and(|at| at <= now);
-    if due {
-      slot.frame_at = None;
+    let signaled = slot.frame_at.is_some_and(|at| at <= now);
+    let fallback = allow_fallback && fallback_ready(slot, now);
+    if !signaled && !fallback {
+      return false;
     }
-    due
+    slot.frame_origin = slot.frame_at.or(Some(now));
+    slot.frame_at = None;
+    slot.awaiting_since = None;
+    slot.refresh_during_cycle = false;
+    true
   })
 }
 
@@ -507,6 +656,14 @@ pub fn next_frame_wait() -> Option<Duration> {
           None => remaining,
         });
       }
+      if let Some(since) = slot.awaiting_since {
+        let remaining = fallback_deadline(since, slot.frame_interval)
+          .saturating_duration_since(now);
+        wait = Some(match wait {
+          Some(current) => current.min(remaining),
+          None => remaining,
+        });
+      }
     }
     wait
   })
@@ -518,7 +675,10 @@ pub fn any_open() -> bool {
 
 #[cfg(test)]
 mod tests {
-  use super::{FRAME, frame_after_overrun, interval_from_millihertz};
+  use super::{
+    FRAME, fallback_deadline, frame_after_overrun, interval_from_millihertz,
+    refresh_starts_cycle, successor_deadline,
+  };
   use std::time::{Duration, Instant};
 
   #[test]
@@ -540,6 +700,47 @@ mod tests {
       Some(finished + interval)
     );
     assert_eq!(frame_after_overrun(None, finished, interval), None);
+  }
+
+  #[test]
+  fn a_running_frame_keeps_the_monitor_period() {
+    let origin = Instant::now();
+    let interval = Duration::from_millis(16);
+    let during = origin + Duration::from_millis(4);
+    assert_eq!(
+      successor_deadline(Some(origin), during, interval),
+      origin + interval
+    );
+    assert_eq!(
+      successor_deadline(None, during, interval),
+      during + interval
+    );
+    let finished = origin + Duration::from_millis(40);
+    let armed = successor_deadline(
+      Some(origin),
+      origin + Duration::from_millis(1),
+      interval,
+    );
+    assert_eq!(
+      frame_after_overrun(Some(armed), finished, interval),
+      Some(finished + interval)
+    );
+  }
+
+  #[test]
+  fn a_refresh_starts_only_a_waiting_cycle() {
+    assert!(refresh_starts_cycle(false, true));
+    assert!(!refresh_starts_cycle(true, true));
+    assert!(!refresh_starts_cycle(false, false));
+  }
+
+  #[test]
+  fn a_missed_link_waits_past_one_period() {
+    let since = Instant::now();
+    let interval = Duration::from_millis(16);
+    let due = fallback_deadline(since, interval);
+    assert!(due > since + interval);
+    assert_eq!(due, since + interval + Duration::from_millis(2));
   }
 
   #[test]

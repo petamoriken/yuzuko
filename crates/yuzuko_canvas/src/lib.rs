@@ -542,6 +542,13 @@ fn stage(
   target_height: u32,
   target: PresentTarget,
 ) -> bool {
+  // A configured WebGPU canvas is presented by the WebGPU stage. Snapshotting
+  // it here reads the drawing buffer back and the next frame misses the
+  // monitor.
+  if yuzuko_window::webgpu_present_request(id).is_some() {
+    discard_staged();
+    return false;
+  }
   match prepare(id, target_width, target_height, target) {
     Some(staged) => {
       STAGED.with(|slot| *slot.borrow_mut() = Some((id, staged)));

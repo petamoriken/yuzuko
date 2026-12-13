@@ -188,6 +188,10 @@ struct OsLoop {
 
 thread_local! {
   static OS: RefCell<Option<OsLoop>> = const { RefCell::new(None) };
+  /// Wakes the run loop without borrowing [`OS`]. The display link fires
+  /// while `pump` holds that borrow.
+  static PROXY: RefCell<Option<EventLoopProxy<Wake>>> =
+    const { RefCell::new(None) };
   static IN_PUMP: Cell<bool> = const { Cell::new(false) };
   /// The display connection ended. See `lose_connection`.
   static LOST: Cell<bool> = const { Cell::new(false) };
@@ -548,6 +552,8 @@ mod frame_link {
   use std::cell::RefCell;
   use std::time::Duration;
 
+  use std::collections::HashMap;
+
   use objc2::rc::Retained;
   use objc2::runtime::{AnyObject, NSObject};
   use objc2::{AnyThread, define_class, msg_send, sel};
@@ -567,7 +573,16 @@ mod frame_link {
 
     impl FrameLinkTarget {
       #[unsafe(method(onDisplayLink:))]
-      fn on_display_link(&self, _link: &AnyObject) {}
+      fn on_display_link(&self, link: &AnyObject) {
+        let Some(id) = owner(link) else {
+          return;
+        };
+        // This fire is the refresh that starts the cycle. The callbacks
+        // run when the event loop next turns, before that frame is submitted.
+        if inbox::note_display_refresh(id) {
+          super::wake_loop();
+        }
+      }
     }
   );
 
@@ -581,6 +596,27 @@ mod frame_link {
   thread_local! {
     static TARGET: RefCell<Option<Retained<FrameLinkTarget>>> =
       const { RefCell::new(None) };
+    static LINKS: RefCell<HashMap<usize, u64>> = RefCell::new(HashMap::new());
+  }
+
+  fn link_key(link: &AnyObject) -> usize {
+    std::ptr::from_ref(link) as usize
+  }
+
+  fn remember(link: &AnyObject, id: u64) {
+    LINKS.with(|links| {
+      links.borrow_mut().insert(link_key(link), id);
+    });
+  }
+
+  fn forget(link: &AnyObject) {
+    LINKS.with(|links| {
+      links.borrow_mut().remove(&link_key(link));
+    });
+  }
+
+  fn owner(link: &AnyObject) -> Option<u64> {
+    LINKS.with(|links| links.borrow().get(&link_key(link)).copied())
   }
 
   fn target() -> Retained<FrameLinkTarget> {
@@ -615,15 +651,20 @@ mod frame_link {
     if host.frame_link.is_none() {
       host.frame_link = make(&host.window);
     }
-    if let Some(link) = host.frame_link.as_ref() {
-      set_rate(link, monitor_interval(&host.window));
-    }
+    let Some(link) = host.frame_link.as_ref() else {
+      // No link, so a timestamp is the only way to start the cycle.
+      inbox::fall_back_to_timer(host.surface_id);
+      return;
+    };
+    remember(link, host.surface_id);
+    set_rate(link, monitor_interval(&host.window));
   }
 
   pub(super) fn invalidate(slot: &mut Option<Retained<AnyObject>>) {
     let Some(link) = slot.take() else {
       return;
     };
+    forget(&link);
     let _: () = unsafe { msg_send![&*link, invalidate] };
   }
 
@@ -837,8 +878,17 @@ pub fn shutdown() {
     return;
   }
   yuzuko_core::set_task_waker(None);
+  PROXY.with(|slot| *slot.borrow_mut() = None);
   OS.with(|slot| {
     *slot.borrow_mut() = None;
+  });
+}
+
+fn wake_loop() {
+  PROXY.with(|slot| {
+    if let Some(proxy) = slot.borrow().as_ref() {
+      let _ = proxy.send_event(Wake);
+    }
   });
 }
 
@@ -892,6 +942,7 @@ fn ensure_loop() -> Result<(), String> {
     .build()
     .map_err(|error| error.to_string())?;
   let proxy = event_loop.create_proxy();
+  PROXY.with(|slot| *slot.borrow_mut() = Some(proxy.clone()));
   let waker = proxy.clone();
   #[cfg(feature = "accessibility")]
   let action_proxy = proxy.clone();
@@ -933,6 +984,7 @@ fn ensure_loop() -> Result<(), String> {
 fn lose_connection(os: Option<OsLoop>, code: i32) {
   LOST.with(|lost| lost.set(true));
   yuzuko_core::set_task_waker(None);
+  PROXY.with(|slot| *slot.borrow_mut() = None);
   let Some(mut os) = os else {
     return;
   };

@@ -16,25 +16,36 @@ use crate::surface::inbox;
 /// A full frame of slack would run a slower window on a faster display's wake.
 const REFRESH_WAIT: Duration = Duration::from_millis(2);
 
+struct Turn {
+  did: bool,
+  frame: bool,
+}
+
 pub fn drive(scope: &mut v8::PinScope) -> bool {
   surface::apply_remote_presentation();
-  // Run a frame that is already due before entering the OS loop. After a
-  // present, macOS does not return from that loop until the next refresh,
-  // so pumping first spends the refresh the callback was waiting for.
-  if run_ready(scope, Instant::now()) {
+  // A refresh that already fired is the start of this cycle. Pumping first
+  // would spend the interval the callback has until the next refresh.
+  let pending = run_ready(scope, Instant::now(), false);
+  if pending.frame {
     return true;
   }
   let started = Instant::now();
   native::pump(Some(Duration::ZERO));
   let now = Instant::now();
-  // The refresh often lands a fraction of a millisecond before the frame
+  // The refresh often lands a fraction of a millisecond before a timer
   // deadline. Treat that wake as the frame, or the next pump waits again.
   let deadline = if started.elapsed() > REFRESH_WAIT {
     now + REFRESH_WAIT
   } else {
     now
   };
-  run_ready(scope, deadline)
+  let refreshed = run_ready(scope, deadline, false);
+  if refreshed.frame {
+    return true;
+  }
+  // The display link did not fire. A hidden window still animates.
+  let fallback = run_ready(scope, now, true);
+  pending.did || refreshed.did || fallback.did
 }
 
 pub fn interest() -> LoopInterest {
@@ -72,11 +83,16 @@ pub fn wait(timeout: Option<Duration>) {
   }
 }
 
-/// `true` when a frame ran or input was delivered.
+/// Work done on this turn.
 ///
-/// A `true` result is finished work: the caller must not spend another
-/// display refresh before the event loop turns again.
-fn run_ready(scope: &mut v8::PinScope, deadline: Instant) -> bool {
+/// `frame` means a cycle ran. The caller must not wait for another refresh
+/// before the event loop turns, or that wait would consume the interval the
+/// callbacks just started.
+fn run_ready(
+  scope: &mut v8::PinScope,
+  deadline: Instant,
+  allow_fallback: bool,
+) -> Turn {
   crate::shell::menu::poll(scope);
   crate::shell::clipboard::poll(scope);
   crate::shell::tray::poll(scope);
@@ -96,8 +112,10 @@ fn run_ready(scope: &mut v8::PinScope, deadline: Instant) -> bool {
       input::flush(scope, id);
       did = true;
     }
-    if inbox::frame_due(id, deadline) {
-      surface::Window::run_frame(scope, id, deadline);
+    if inbox::frame_due(id, deadline)
+      || (allow_fallback && inbox::fallback_due(id, deadline))
+    {
+      surface::Window::run_frame(scope, id, deadline, allow_fallback);
       ran_frame.push(id);
       did = true;
     }
@@ -110,16 +128,24 @@ fn run_ready(scope: &mut v8::PinScope, deadline: Instant) -> bool {
   // A present that outlasts the successor's deadline would make the next
   // turn due immediately, so this function would return before the OS pump.
   // That successor runs one period after the work above finishes.
-  for id in ran_frame {
-    inbox::defer_elapsed_frame(id);
+  for id in &ran_frame {
+    inbox::defer_elapsed_frame(*id);
   }
-  did
+  Turn {
+    did,
+    frame: !ran_frame.is_empty(),
+  }
 }
 
 fn defer_os_pump(timeout: Option<Duration>) -> bool {
   let Some(timeout) = timeout else {
     return false;
   };
+  // The display link fires on the main run loop. Sleeping outside
+  // NSApplication would miss the refresh that starts the cycle.
+  if cfg!(target_os = "macos") && inbox::awaiting_display_refresh() {
+    return false;
+  }
   // Other platforms honor a short pump timeout. macOS turns it into the
   // next refresh after a drawable has been presented, so a wait that is
   // only the rest of this frame sleeps outside NSApplication.

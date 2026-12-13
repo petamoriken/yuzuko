@@ -607,8 +607,9 @@ impl Window {
     scope: &mut v8::PinScope,
     id: u64,
     now: std::time::Instant,
+    allow_fallback: bool,
   ) {
-    if !inbox::take_due_frame(id, now) {
+    if !inbox::take_due_frame(id, now, allow_fallback) {
       return;
     }
     let Some(object) = inbox::object(scope, id) else {
