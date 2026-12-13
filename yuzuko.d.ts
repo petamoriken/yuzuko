@@ -15269,7 +15269,10 @@ interface WebGLContextAttributes {
 /**
  * WebGL 1 context from `getContext("webgl")`.
  *
- * The drawing buffer is read with `readPixels` and is not presented.
+ * The drawing buffer is presented on the window that shows the canvas.
+ * `preserveDrawingBuffer: false` clears it after that present. `readPixels`
+ * reads the buffer, including in the same turn before that present. An
+ * `OffscreenCanvas` that is not shown on a window is not presented.
  * `WebGL2RenderingContext` does not inherit this interface. WebGL 2-only
  * methods are absent here.
  *
@@ -15587,7 +15590,7 @@ interface WebGLRenderingContextBase {
    */
   readonly drawingBufferFormat: number;
   /**
-   * Changing the value clears the drawing buffer color to transparent black. The buffer is not presented.
+   * Changing the value clears the drawing buffer color to transparent black. The buffer is presented on the window that shows the canvas.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/drawingBufferColorSpace)
    */

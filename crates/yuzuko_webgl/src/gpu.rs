@@ -1,9 +1,9 @@
 //! One wgpu device per thread for WebGL contexts.
 //!
 //! The device is created on the first successful `getContext`, not when the
-//! runtime registers the feature. It is not the process device used by
-//! `Yuzuko.Window` and WebGPU, so a WebGL context can be created on a
-//! dedicated-worker thread.
+//! runtime registers the feature. The thread that owns the process device
+//! uses that device, so the drawing buffer can be copied onto the window.
+//! A dedicated worker keeps a separate device.
 
 use std::cell::RefCell;
 
@@ -86,6 +86,16 @@ fn shared_or_create() -> Result<&'static Gpu, String> {
 
 #[cfg(not(test))]
 fn shared_or_create() -> Result<&'static Gpu, String> {
+  // Tests keep the private device. The runtime adopts the process device
+  // on its owner thread and does not install a handler on it.
+  if !yuzuko_window::gpu_foreign() && yuzuko_window::ensure_gpu() {
+    let shared = yuzuko_window::with_gpu(|adapter, device, queue| {
+      finish(adapter, device.clone(), queue.clone(), false)
+    });
+    if let Some(gpu) = shared {
+      return Ok(Box::leak(Box::new(gpu)));
+    }
+  }
   Ok(Box::leak(Box::new(create()?)))
 }
 
@@ -100,9 +110,6 @@ fn create() -> Result<Gpu, String> {
     },
   ))
   .map_err(|error| error.to_string())?;
-  let info = adapter.get_info();
-  let point_sprites = info.backend != wgpu::Backend::Dx12;
-  let (vendor, renderer) = adapter_strings(&info);
   let limits = device_limits(&adapter);
   let available = adapter.features();
   let mut required = wgpu::Features::empty();
@@ -134,24 +141,44 @@ fn create() -> Result<Gpu, String> {
   {
     required |= wgpu::Features::TEXTURE_COMPRESSION_ASTC_SLICED_3D;
   }
-  let anisotropic = adapter
-    .get_downlevel_capabilities()
-    .flags
-    .contains(wgpu::DownlevelFlags::ANISOTROPIC_FILTERING);
   let (device, queue) =
     pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
       label: Some("yuzuko-webgl"),
       required_features: required,
-      required_limits: limits.clone(),
+      required_limits: limits,
       experimental_features: wgpu::ExperimentalFeatures::disabled(),
       memory_hints: wgpu::MemoryHints::default(),
       trace: wgpu::Trace::Off,
     }))
     .map_err(|error| error.to_string())?;
-  // `create_render_pipeline` reports an HLSL builtin as an internal error.
-  // The default handler aborts the process. A scope records the GL error.
-  // This handler covers a call that pushed no scope.
-  device.on_uncaptured_error(std::sync::Arc::new(|_error: wgpu::Error| {}));
+  Ok(finish(&adapter, device, queue, true))
+}
+
+/// `swallow` installs the handler that drops an uncaptured error. The process
+/// device already has a forwarder, and a second handler would replace it.
+fn finish(
+  adapter: &wgpu::Adapter,
+  device: wgpu::Device,
+  queue: wgpu::Queue,
+  swallow: bool,
+) -> Gpu {
+  if swallow {
+    // `create_render_pipeline` reports an HLSL builtin as an internal error.
+    // The default handler aborts the process. A scope records the GL error.
+    // This handler covers a call that pushed no scope.
+    device.on_uncaptured_error(std::sync::Arc::new(|_error: wgpu::Error| {}));
+  }
+  let info = adapter.get_info();
+  let point_sprites = info.backend != wgpu::Backend::Dx12;
+  let (vendor, renderer) = adapter_strings(&info);
+  // Reported counts stay on this computation. The process device may grant
+  // more, and a private device grants exactly this request.
+  let limits = device_limits(adapter);
+  let features = device.features();
+  let anisotropic = adapter
+    .get_downlevel_capabilities()
+    .flags
+    .contains(wgpu::DownlevelFlags::ANISOTROPIC_FILTERING);
   let placeholder = device.create_texture(&wgpu::TextureDescriptor {
     label: Some("yuzuko-webgl-placeholder"),
     size: wgpu::Extent3d {
@@ -186,13 +213,12 @@ fn create() -> Result<Gpu, String> {
     usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
     mapped_at_creation: false,
   });
-  let granted = device.limits();
-  let stage = granted
+  let stage = limits
     .max_sampled_textures_per_shader_stage
-    .min(granted.max_samplers_per_shader_stage);
+    .min(limits.max_samplers_per_shader_stage);
   let (max_fragment_textures, max_vertex_textures, max_combined_textures) =
     crate::texture::unit_limits(stage);
-  Ok(Gpu {
+  Gpu {
     max_vertex_attribs: limits.max_vertex_buffers.min(8),
     max_fragment_textures,
     max_vertex_textures,
@@ -208,20 +234,20 @@ fn create() -> Result<Gpu, String> {
     placeholder,
     placeholder_view,
     zero_buffer,
-    float32_filterable: required.contains(wgpu::Features::FLOAT32_FILTERABLE),
-    float32_blendable: required.contains(wgpu::Features::FLOAT32_BLENDABLE),
-    bc: required.contains(wgpu::Features::TEXTURE_COMPRESSION_BC),
-    bc_sliced_3d: required
+    float32_filterable: features.contains(wgpu::Features::FLOAT32_FILTERABLE),
+    float32_blendable: features.contains(wgpu::Features::FLOAT32_BLENDABLE),
+    bc: features.contains(wgpu::Features::TEXTURE_COMPRESSION_BC),
+    bc_sliced_3d: features
       .contains(wgpu::Features::TEXTURE_COMPRESSION_BC_SLICED_3D),
-    etc2: required.contains(wgpu::Features::TEXTURE_COMPRESSION_ETC2),
-    astc: required.contains(wgpu::Features::TEXTURE_COMPRESSION_ASTC),
-    astc_sliced_3d: required
+    etc2: features.contains(wgpu::Features::TEXTURE_COMPRESSION_ETC2),
+    astc: features.contains(wgpu::Features::TEXTURE_COMPRESSION_ASTC),
+    astc_sliced_3d: features
       .contains(wgpu::Features::TEXTURE_COMPRESSION_ASTC_SLICED_3D),
-    astc_hdr: required.contains(wgpu::Features::TEXTURE_COMPRESSION_ASTC_HDR),
+    astc_hdr: features.contains(wgpu::Features::TEXTURE_COMPRESSION_ASTC_HDR),
     anisotropic,
-    depth_stencil: required.contains(wgpu::Features::DEPTH32FLOAT_STENCIL8),
+    depth_stencil: features.contains(wgpu::Features::DEPTH32FLOAT_STENCIL8),
     point_sprites,
-  })
+  }
 }
 
 fn adapter_strings(info: &wgpu::AdapterInfo) -> (String, String) {

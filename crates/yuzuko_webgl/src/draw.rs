@@ -3048,6 +3048,9 @@ impl Engine {
       read_buffer = Some(read);
     }
     self.queue.submit([encoder.finish()]);
+    if self.draw.draw_fbo.is_none() {
+      self.note_default_framebuffer();
+    }
     if let Some(read) = &read_buffer {
       let samples = crate::query::map_sample_count(&self.device, read);
       self.record_occlusion_samples(samples.unwrap_or(0));

@@ -62,13 +62,14 @@ pub use canvas::{
   CanvasHooks, CanvasSnapshot, ContextKind, GpuCanvasImage, OffscreenCanvas,
   WebGlHooks, WebGpuHooks, canvas_layers_open, install_canvas_hooks,
   install_presented_bitmap, install_webgl_hooks, install_webgpu_hooks,
-  offscreen_bitmap, offscreen_canvas, present_canvas, present_webgpu,
-  reset_canvas_bitmap, snapshot_canvas, webgpu_canvas_image,
+  offscreen_bitmap, offscreen_canvas, present_canvas, present_webgl,
+  present_webgpu, reset_canvas_bitmap, snapshot_canvas, stage_webgl,
+  webgl_present_request, webgl_presented, webgpu_canvas_image,
   webgpu_present_request,
 };
 pub use gpu::{
   PresentRequest, PresentTarget, ensure as ensure_gpu, failed as gpu_failed,
-  foreign as gpu_foreign, with_device, with_gpu,
+  foreign as gpu_foreign, set_uncaptured_hook, with_device, with_gpu,
 };
 pub use identity::set_app_identity;
 pub use native::{canvas_is_transparent, request_redraw};
@@ -78,8 +79,9 @@ pub use surface::fit::{
   rendering_is_smooth,
 };
 pub use surface::{
-  canvas_needs_present, canvas_style, clear_canvas_present, default_title,
-  note_canvas_draw, set_default_title,
+  RemoteGlFrame, canvas_needs_present, canvas_style, clear_canvas_present,
+  default_title, note_canvas_draw, set_default_title, set_remote_gl_copy,
+  set_remote_gl_deliver, set_remote_gl_prepare,
 };
 
 fn install(scope: &mut v8::PinScope) {

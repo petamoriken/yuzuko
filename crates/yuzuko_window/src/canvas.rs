@@ -146,6 +146,26 @@ pub struct WebGlHooks {
   pub get_context: GetContextFn,
   pub resized: fn(u64, f64, f64),
   pub dispose: fn(u64),
+  pub present_request: fn(u64) -> Option<crate::gpu::PresentRequest>,
+  pub stage: fn(
+    &wgpu::Device,
+    &wgpu::Queue,
+    u64,
+    u32,
+    u32,
+    crate::gpu::PresentTarget,
+  ) -> bool,
+  pub present: fn(
+    &wgpu::Device,
+    &wgpu::Queue,
+    &wgpu::TextureView,
+    u64,
+    u32,
+    u32,
+    wgpu::TextureFormat,
+  ) -> bool,
+  pub discard_staged: fn(),
+  pub presented: fn(u64),
 }
 
 fn webgl_hooks() -> Option<&'static WebGlHooks> {
@@ -285,6 +305,46 @@ pub fn discard_staged() {
   }
   if let Some(hooks) = webgpu_hooks() {
     (hooks.discard_staged)();
+  }
+  if let Some(hooks) = webgl_hooks() {
+    (hooks.discard_staged)();
+  }
+}
+
+pub fn webgl_present_request(id: u64) -> Option<crate::gpu::PresentRequest> {
+  webgl_hooks().and_then(|hooks| (hooks.present_request)(id))
+}
+
+pub fn stage_webgl(
+  device: &wgpu::Device,
+  queue: &wgpu::Queue,
+  id: u64,
+  width: u32,
+  height: u32,
+  target: crate::gpu::PresentTarget,
+) -> bool {
+  webgl_hooks().is_some_and(|hooks| {
+    (hooks.stage)(device, queue, id, width, height, target)
+  })
+}
+
+pub fn present_webgl(
+  device: &wgpu::Device,
+  queue: &wgpu::Queue,
+  view: &wgpu::TextureView,
+  id: u64,
+  width: u32,
+  height: u32,
+  format: wgpu::TextureFormat,
+) -> bool {
+  webgl_hooks().is_some_and(|hooks| {
+    (hooks.present)(device, queue, view, id, width, height, format)
+  })
+}
+
+pub fn webgl_presented(id: u64) {
+  if let Some(hooks) = webgl_hooks() {
+    (hooks.presented)(id);
   }
 }
 

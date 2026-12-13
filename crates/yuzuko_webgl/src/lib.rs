@@ -18,6 +18,7 @@ mod glsl;
 mod gpu;
 mod host;
 mod objects;
+mod present;
 mod query;
 mod texture;
 mod unpack;

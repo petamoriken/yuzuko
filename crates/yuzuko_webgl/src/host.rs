@@ -40,7 +40,15 @@ pub(crate) fn ensure_hooks() {
     get_context: crate::api::get_context,
     resized,
     dispose,
+    present_request: crate::present::present_request,
+    stage: crate::present::stage,
+    present: crate::present::present,
+    discard_staged: crate::present::discard_staged,
+    presented: crate::present::presented,
   });
+  yuzuko_window::set_remote_gl_prepare(crate::present::apply_present_acks);
+  yuzuko_window::set_remote_gl_copy(crate::present::copy_worker_frame);
+  yuzuko_window::set_remote_gl_deliver(crate::present::deliver_remote);
 }
 
 pub(crate) fn clear() {
@@ -238,6 +246,7 @@ fn restore_now(
   let Ok(mut engine) = Engine::create(version, width, height, attrs) else {
     return;
   };
+  engine.set_canvas_id(id);
   for name in &enabled {
     engine.enable_extension(name);
   }
@@ -549,4 +558,5 @@ fn dispose(id: u64) {
   SLOTS.with(|slots| {
     slots.borrow_mut().remove(&id);
   });
+  crate::present::forget(id);
 }

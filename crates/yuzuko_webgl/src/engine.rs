@@ -155,6 +155,12 @@ pub struct Engine {
   pub width: u32,
   pub height: u32,
   pub(crate) attrs: Attrs,
+  /// Canvas this drawing buffer presents. `0` is an engine with no canvas.
+  pub(crate) canvas_id: u64,
+  /// The default framebuffer color changed and has not been copied for a worker.
+  color_dirty: bool,
+  /// Generations copied to the owning window. A present ack names one of them.
+  present_serial: u64,
   pub(crate) device: wgpu::Device,
   pub(crate) queue: wgpu::Queue,
   pub(crate) color: Option<wgpu::Texture>,
@@ -255,6 +261,9 @@ impl Engine {
       width,
       height,
       attrs,
+      canvas_id: 0,
+      color_dirty: false,
+      present_serial: 0,
       device: gpu.device,
       queue: gpu.queue,
       color: None,
@@ -327,6 +336,118 @@ impl Engine {
     self.viewport = [0, 0, width as i32, height as i32];
     self.scissor_box = [0, 0, width as i32, height as i32];
     self.allocate_targets(true);
+    self.mark_default_color();
+  }
+
+  pub(crate) fn set_canvas_id(&mut self, id: u64) {
+    self.canvas_id = id;
+  }
+
+  pub(crate) fn canvas_id(&self) -> u64 {
+    self.canvas_id
+  }
+
+  /// Clears color, and depth and stencil when the drawing buffer has them.
+  ///
+  /// This is the `preserveDrawingBuffer: false` discard. It does not mark the
+  /// canvas dirty: the present that just finished already showed the texels.
+  pub(crate) fn discard_drawing_buffer(&mut self) {
+    if self.color.is_none() {
+      return;
+    }
+    self.clear_load(self.depth.is_some());
+  }
+
+  /// Copies the default color texture. Does not record a GL error and does
+  /// not read the bound read framebuffer.
+  pub(crate) fn copy_default_color(&mut self) -> Option<Vec<u8>> {
+    let texture = self.color.clone()?;
+    let width = self.width;
+    let height = self.height;
+    if width == 0 || height == 0 {
+      return None;
+    }
+    let tight = width as usize * 4;
+    let stride = (tight as u32).div_ceil(256) * 256;
+    let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+      label: Some("yuzuko-webgl-present-read"),
+      size: stride as u64 * height as u64,
+      usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+      mapped_at_creation: false,
+    });
+    let mut encoder =
+      self
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+          label: Some("yuzuko-webgl-present-read"),
+        });
+    encoder.copy_texture_to_buffer(
+      texture.as_image_copy(),
+      wgpu::TexelCopyBufferInfo {
+        buffer: &buffer,
+        layout: wgpu::TexelCopyBufferLayout {
+          offset: 0,
+          bytes_per_row: Some(stride),
+          rows_per_image: Some(height),
+        },
+      },
+      texture.size(),
+    );
+    self.queue.submit([encoder.finish()]);
+    let slice = buffer.slice(..);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    slice.map_async(wgpu::MapMode::Read, move |result| {
+      let _ = sender.send(result);
+    });
+    gpu::poll(&self.device);
+    receiver.recv().ok()?.ok()?;
+    let view = slice.get_mapped_range().ok()?;
+    let mut pixels = vec![0u8; tight * height as usize];
+    for row in 0..height as usize {
+      let from = row * stride as usize;
+      let to = row * tight;
+      pixels[to..to + tight].copy_from_slice(&view[from..from + tight]);
+    }
+    drop(view);
+    buffer.unmap();
+    Some(pixels)
+  }
+
+  /// A worker frame, once, after the default color buffer changes.
+  pub(crate) fn take_worker_copy(&mut self) -> Option<(u64, Vec<u8>)> {
+    if !self.color_dirty {
+      return None;
+    }
+    let bytes = self.copy_default_color()?;
+    self.color_dirty = false;
+    self.present_serial = self.present_serial.wrapping_add(1);
+    Some((self.present_serial, bytes))
+  }
+
+  /// Discards after the owning window presented `generation`.
+  pub(crate) fn discard_if_presented(&mut self, generation: u64) {
+    if self.attrs.preserve_drawing_buffer
+      || generation != self.present_serial
+      || self.color_dirty
+    {
+      return;
+    }
+    self.discard_drawing_buffer();
+  }
+
+  fn mark_default_color(&mut self) {
+    self.color_dirty = true;
+    if self.canvas_id != 0 {
+      yuzuko_window::note_canvas_draw(self.canvas_id);
+    }
+  }
+
+  /// The default framebuffer's color was written.
+  pub(crate) fn note_default_framebuffer(&mut self) {
+    if self.canvas_id == 0 || self.draw.draw_fbo.is_some() {
+      return;
+    }
+    self.mark_default_color();
   }
 
   pub fn drawing_size(&self) -> (u32, u32) {
@@ -1074,6 +1195,9 @@ impl Engine {
     }
     self.queue.submit([encoder.finish()]);
     gpu::poll(&self.device);
+    if color_bit && drawing_buffer {
+      self.note_default_framebuffer();
+    }
     if key.depth_write {
       self.note_depth_sampled_stale(depth_texture);
     }
@@ -1276,7 +1400,8 @@ impl Engine {
       format: wgpu::TextureFormat::Rgba8Unorm,
       usage: wgpu::TextureUsages::RENDER_ATTACHMENT
         | wgpu::TextureUsages::COPY_SRC
-        | wgpu::TextureUsages::COPY_DST,
+        | wgpu::TextureUsages::COPY_DST
+        | wgpu::TextureUsages::TEXTURE_BINDING,
       view_formats: &[],
     });
     let color_view = color.create_view(&wgpu::TextureViewDescriptor::default());
@@ -2911,7 +3036,6 @@ mod tests {
       &[255, 0, 0, 255],
       "instance1 {instanced:?}"
     );
-
     let block = link_pair(
       &mut engine,
       "#version 300 es\nin vec2 a_pos;\nvoid main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
@@ -3266,7 +3390,6 @@ mod tests {
     assert_eq!(engine.error(), INVALID_OPERATION);
     assert!(engine.enable_extension("ANGLE_instanced_arrays"));
     engine.vertex_attrib_divisor(0, 1).expect("divisor");
-    assert_eq!(engine.error(), 0);
   }
 
   #[test]

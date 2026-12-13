@@ -665,8 +665,8 @@ pub fn ensure_adapter() -> bool {
   if !yuzuko_window::ensure_gpu() {
     return false;
   }
-  let _ = yuzuko_window::with_gpu(|_adapter, device, _queue| {
-    install_uncaptured(device);
+  let _ = yuzuko_window::with_gpu(|_adapter, _device, _queue| {
+    install_uncaptured();
   });
   note_gpu_entry();
   true
@@ -728,12 +728,15 @@ pub fn wrapper_local<'s>(
   weak.to_local(view)
 }
 
-fn install_uncaptured(device: &wgpu::Device) {
+fn install_uncaptured() {
   use std::sync::Once;
   static ONCE: Once = Once::new();
   ONCE.call_once(|| {
     *isolate_thread() = Some(std::thread::current().id());
-    device.on_uncaptured_error(Arc::new(record_uncaptured));
+    // The process device already forwards uncaptured errors. Replacing the
+    // handler would drop that forwarder, and a WebGL context on the same
+    // device would abort on the default handler.
+    yuzuko_window::set_uncaptured_hook(Arc::new(record_uncaptured));
   });
 }
 

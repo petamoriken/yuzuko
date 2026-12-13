@@ -2151,7 +2151,7 @@ pub(crate) fn get_context(
     return Ok(Js::null(scope));
   }
   let (width, height) = canvas.bitmap();
-  let engine = match Engine::create(
+  let mut engine = match Engine::create(
     version,
     host::stored_dimension(width),
     host::stored_dimension(height),
@@ -2167,6 +2167,7 @@ pub(crate) fn get_context(
     Ok(engine) => engine,
     Err(_) => return Ok(Js::null(scope)),
   };
+  engine.set_canvas_id(canvas.id());
   host::insert(canvas.id(), engine);
   let this = v8::Local::new(scope, &this);
   let object = wrap_context(scope, version, canvas.id(), this);

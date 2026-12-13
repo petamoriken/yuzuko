@@ -1338,6 +1338,9 @@ impl Engine {
     if depth_bits {
       self.set_error(INVALID_OPERATION);
     }
+    if self.draw.draw_fbo.is_none() {
+      self.note_default_framebuffer();
+    }
   }
 
   fn read_blit_image(&self) -> Option<BlitImage> {

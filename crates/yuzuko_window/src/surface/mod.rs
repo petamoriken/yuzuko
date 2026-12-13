@@ -215,6 +215,40 @@ static COMMITS: LazyLock<Mutex<HashMap<u64, crate::canvas::CanvasSnapshot>>> =
 static REBINDS: LazyLock<Mutex<Vec<Placeholder>>> =
   LazyLock::new(|| Mutex::new(Vec::new()));
 
+/// One WebGL drawing buffer copied off a worker thread.
+pub struct RemoteGlFrame {
+  pub source_id: u64,
+  pub generation: u64,
+  pub width: u32,
+  pub height: u32,
+  pub display_p3: bool,
+  pub premultiplied: bool,
+  pub opaque_alpha: bool,
+  pub bytes: Vec<u8>,
+}
+
+type RemoteGlPrepare = fn();
+type RemoteGlCopy = fn(u64) -> Option<RemoteGlFrame>;
+type RemoteGlDeliver = fn(u64, RemoteGlFrame);
+
+static GL_PREPARE: Mutex<Option<RemoteGlPrepare>> = Mutex::new(None);
+static GL_COPY: Mutex<Option<RemoteGlCopy>> = Mutex::new(None);
+static GL_DELIVER: Mutex<Option<RemoteGlDeliver>> = Mutex::new(None);
+static GL_COMMITS: LazyLock<Mutex<HashMap<u64, RemoteGlFrame>>> =
+  LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub fn set_remote_gl_prepare(prepare: RemoteGlPrepare) {
+  *GL_PREPARE.lock().expect("webgl prepare") = Some(prepare);
+}
+
+pub fn set_remote_gl_copy(copy: RemoteGlCopy) {
+  *GL_COPY.lock().expect("webgl copy") = Some(copy);
+}
+
+pub fn set_remote_gl_deliver(deliver: RemoteGlDeliver) {
+  *GL_DELIVER.lock().expect("webgl deliver") = Some(deliver);
+}
+
 pub fn link_placeholder(canvas_id: u64, mut link: Placeholder) {
   if let Some(agent) = yuzuko_core::try_agent_id() {
     link.agent = agent;
@@ -273,6 +307,10 @@ pub fn queue_rebind(link: Placeholder) {
 }
 
 pub fn commit_worker_frames(_scope: &mut v8::PinScope) {
+  let prepare = *GL_PREPARE.lock().expect("webgl prepare");
+  if let Some(prepare) = prepare {
+    prepare();
+  }
   let links = PLACEHOLDERS
     .lock()
     .expect("placeholders")
@@ -284,13 +322,29 @@ pub fn commit_worker_frames(_scope: &mut v8::PinScope) {
   }
   let mut commits = COMMITS.lock().expect("commits");
   let mut wrote = false;
-  for (canvas_id, link) in links {
-    if let Some(snapshot) = crate::canvas::snapshot_canvas(canvas_id) {
+  for (canvas_id, link) in &links {
+    if let Some(snapshot) = crate::canvas::snapshot_canvas(*canvas_id) {
       commits.insert(link.surface_id, snapshot);
       wrote = true;
     }
   }
   drop(commits);
+  let mut gl_frames = Vec::new();
+  let copy = *GL_COPY.lock().expect("webgl copy");
+  if let Some(copy) = copy {
+    for (canvas_id, link) in &links {
+      if let Some(frame) = copy(*canvas_id) {
+        gl_frames.push((link.surface_id, frame));
+      }
+    }
+  }
+  if !gl_frames.is_empty() {
+    let mut gl_commits = GL_COMMITS.lock().expect("webgl commits");
+    for (id, frame) in gl_frames {
+      gl_commits.insert(id, frame);
+    }
+    wrote = true;
+  }
   if wrote {
     poke_owner();
   }
@@ -305,6 +359,14 @@ pub fn apply_remote_presentation() {
   let commits = std::mem::take(&mut *COMMITS.lock().expect("commits"));
   for (id, snapshot) in commits {
     crate::canvas::install_presented_bitmap(id, snapshot);
+  }
+  let frames = std::mem::take(&mut *GL_COMMITS.lock().expect("webgl commits"));
+  let deliver = *GL_DELIVER.lock().expect("webgl deliver");
+  if let Some(deliver) = deliver {
+    for (id, frame) in frames {
+      deliver(id, frame);
+      note_canvas_draw(id);
+    }
   }
 }
 

@@ -1406,6 +1406,7 @@ impl App {
     let probe_drawable = gpu.probe_drawable;
     let request = crate::canvas::canvas_present_request(surface_id)
       .or_else(|| crate::canvas::webgpu_present_request(surface_id))
+      .or_else(|| crate::canvas::webgl_present_request(surface_id))
       .unwrap_or(crate::gpu::PresentRequest::SrgbUnorm8);
     let Some(choice) = self.windows.get(&window_id).and_then(|host| {
       host.surface.as_ref().map(|surface| {
@@ -1454,6 +1455,11 @@ impl App {
       && crate::canvas::stage_webgpu(
         &device, &queue, surface_id, width, height, target,
       );
+    let webgl_ready = !canvas_ready
+      && !webgpu_ready
+      && crate::canvas::stage_webgl(
+        &device, &queue, surface_id, width, height, target,
+      );
     let frame = match self.acquire_drawable(window_id, width, height, true) {
       Ok(frame) => frame,
       Err(true) => {
@@ -1488,6 +1494,19 @@ impl App {
     {
       queue.present(frame);
       note_presented(window_surface);
+      return true;
+    }
+    if webgl_ready
+      && crate::canvas::present_webgl(
+        &device, &queue, &view, surface_id, width, height, format,
+      )
+    {
+      queue.present(frame);
+      note_presented(window_surface);
+      // The drawing buffer is discarded only after the swapchain presents.
+      // Clearing the dirty mark stops the next turn from showing that discard.
+      crate::canvas::webgl_presented(surface_id);
+      crate::surface::clear_canvas_present(surface_id);
       return true;
     }
     crate::canvas::discard_staged();

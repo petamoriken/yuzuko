@@ -5,8 +5,28 @@
 //! encoding from the canvas store.
 
 use std::cell::{Cell, RefCell};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
+
+type UncapturedHook = Arc<dyn Fn(wgpu::Error) + Send + Sync>;
+
+static UNCAPTURED: Mutex<Option<UncapturedHook>> = Mutex::new(None);
+
+/// Replaces the process device's uncaptured-error hook.
+///
+/// The device handler is installed once, when the device is created, and
+/// forwards here. A later `on_uncaptured_error` would replace that handler.
+/// Until a hook is set, an uncaptured error is dropped and does not abort.
+pub fn set_uncaptured_hook(hook: UncapturedHook) {
+  *UNCAPTURED.lock().expect("uncaptured hook") = Some(hook);
+}
+
+fn forward_uncaptured(error: wgpu::Error) {
+  let hook = UNCAPTURED.lock().expect("uncaptured hook").clone();
+  if let Some(hook) = hook {
+    hook(error);
+  }
+}
 
 struct SharedGpu {
   instance: wgpu::Instance,
@@ -194,6 +214,47 @@ fn request_with(
   } else {
     limits.max_immediate_size = 0;
   }
+  let raised = raise_texture_units(adapter, limits.clone());
+  match request_device_raw(adapter, features, raised.clone()) {
+    Ok(parts) => Ok(parts),
+    Err(error)
+      if raised.max_sampled_textures_per_shader_stage
+        == limits.max_sampled_textures_per_shader_stage
+        && raised.max_samplers_per_shader_stage
+          == limits.max_samplers_per_shader_stage =>
+    {
+      Err(error)
+    }
+    Err(_) => request_device_raw(adapter, features, limits),
+  }
+}
+
+/// WebGL reports the adapter's sampled-texture and sampler counts. The
+/// process device has to grant them, or a unit the context advertises cannot
+/// be bound. A device that rejects the higher counts keeps the base limits.
+fn raise_texture_units(
+  adapter: &wgpu::Adapter,
+  mut limits: wgpu::Limits,
+) -> wgpu::Limits {
+  let supported = adapter.limits();
+  let mut raised = limits.clone();
+  raised.max_sampled_textures_per_shader_stage = raised
+    .max_sampled_textures_per_shader_stage
+    .max(supported.max_sampled_textures_per_shader_stage);
+  raised.max_samplers_per_shader_stage = raised
+    .max_samplers_per_shader_stage
+    .max(supported.max_samplers_per_shader_stage);
+  if raised.check_limits(&supported) {
+    limits = raised;
+  }
+  limits
+}
+
+fn request_device_raw(
+  adapter: &wgpu::Adapter,
+  features: wgpu::Features,
+  limits: wgpu::Limits,
+) -> Result<(wgpu::Device, wgpu::Queue), String> {
   pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
     label: Some("yuzuko"),
     required_features: features,
@@ -400,6 +461,9 @@ fn create() -> Result<SharedGpu, String> {
   ))
   .map_err(|error| error.to_string())?;
   let (device, queue) = request_device(&adapter)?;
+  // The default handler aborts. WebGL validation on this device must not.
+  // WebGPU registers a hook instead of replacing this handler.
+  device.on_uncaptured_error(Arc::new(forward_uncaptured));
   Ok(SharedGpu {
     instance,
     adapter,

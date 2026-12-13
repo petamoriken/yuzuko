@@ -96,7 +96,7 @@ Feature: `webgpu`. It enables `image` and `window`.
 
 Feature: `webgl`. It enables `window`.
 
-`getContext("webgl")` and `getContext("webgl2")` return a WebGL 1 or WebGL 2 context on `OffscreenCanvas` and on `window.surface`, including an `OffscreenCanvas` in a dedicated worker. The drawing buffer is read with `readPixels` and is not presented on the window. Shaders are GLSL ES, rewritten and compiled with naga. WebGL 2 adds vertex arrays, instanced draws, uniform buffers, and 3D textures. A method outside that surface is absent. A build without `webgl` returns `null` for both strings.
+`getContext("webgl")` and `getContext("webgl2")` return a WebGL 1 or WebGL 2 context on `OffscreenCanvas` and on `window.surface`, including an `OffscreenCanvas` in a dedicated worker. The drawing buffer is read with `readPixels` and is presented on the window. Shaders are GLSL ES, rewritten and compiled with naga. WebGL 2 adds vertex arrays, instanced draws, uniform buffers, and 3D textures. A method outside that surface is absent. A build without `webgl` returns `null` for both strings.
 
 ## Web Audio
 
