@@ -16,8 +16,11 @@ updates:
     ignore:
       - dependency-name: "v8"
       - dependency-name: "oxc_*"
-      # vello_gpu 0.5 still requires wgpu 30. Drop this when they move together.
+      # vello_gpu 0.5 still requires wgpu 30. naga's major is that same
+      # release. Drop both ignores when those crates move together.
       - dependency-name: "wgpu"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "naga"
         update-types: ["version-update:semver-major"]
 
   - package-ecosystem: npm
