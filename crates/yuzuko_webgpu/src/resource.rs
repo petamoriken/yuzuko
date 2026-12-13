@@ -624,11 +624,14 @@ impl GpuTexture {
   }
 
   /// The view `createView(descriptor)` returns. A `GPUTexture` bind group
-  /// resource uses this with no descriptor, which is its default view.
+  /// resource uses this with no descriptor, which is its default view, and
+  /// does not `report` an invalid texture: `createBindGroup` records that
+  /// error once.
   pub(crate) fn build_view(
     &self,
     scope: &mut v8::PinScope,
     descriptor: Option<v8::Local<v8::Value>>,
+    report: bool,
   ) -> Result<GpuTextureView, OpError> {
     if self.lost.load(Ordering::SeqCst) {
       return Err(crate::state::device_lost_error());
@@ -671,9 +674,9 @@ impl GpuTexture {
         .is_some_and(|binding| binding != resolved.dimension);
     // A destroyed texture still returns a view. An invalid texture records
     // one validation error and returns a view of the stand-in.
-    if !destroyed
-      && (!self.valid || usage_invalid || resolved.invalid || cube_array)
-    {
+    let mut invalid = !destroyed
+      && (!self.valid || usage_invalid || resolved.invalid || cube_array);
+    if invalid && report {
       crate::state::report_validation(
         self.device_id,
         "The texture view descriptor is invalid",
@@ -682,6 +685,9 @@ impl GpuTexture {
     let held = self.texture.borrow().clone();
     let texture = match held {
       Some(texture) => texture,
+      None if destroyed && self.valid && self.allocated => {
+        self.destroyed_stand_in()?
+      }
       None => placeholder_texture(&self.lost)?,
     };
     // The stand-in is 2D with one mip and one layer. A descriptor it would
@@ -729,10 +735,13 @@ impl GpuTexture {
     let view = match view {
       Ok(view) => view,
       Err(_) => {
-        crate::state::report_validation(
-          self.device_id,
-          "The texture view descriptor is invalid",
-        );
+        if !invalid && report {
+          crate::state::report_validation(
+            self.device_id,
+            "The texture view descriptor is invalid",
+          );
+        }
+        invalid = true;
         texture.create_view(&wgpu::TextureViewDescriptor {
           label: parts.label.as_deref(),
           ..Default::default()
@@ -743,8 +752,48 @@ impl GpuTexture {
       view: RefCell::new(Some(view)),
       format,
       binding_mismatch,
+      invalid,
       label: ObjectLabel::new(parts.label),
     })
+  }
+
+  /// The wgpu texture behind a view of a texture that was destroyed before
+  /// the view was created. It keeps the format, sample count, and usage, so a
+  /// bind group that would accept the texture accepts it. That bind group is
+  /// still valid: WebGPU reports a destroyed texture when it is submitted.
+  fn destroyed_stand_in(&self) -> Result<wgpu::Texture, OpError> {
+    let handle = device_of(&self.lost)?;
+    let features = handle.device.features();
+    let usage = wgpu::TextureUsages::from_bits_truncate(self.usage)
+      & self
+        .format
+        .guaranteed_format_features(features)
+        .allowed_usages;
+    let (width, height) = self.format.block_dimensions();
+    let _validation = handle
+      .device
+      .push_error_scope(wgpu::ErrorFilter::Validation);
+    let created =
+      std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        handle.device.create_texture(&wgpu::TextureDescriptor {
+          label: None,
+          size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+          },
+          mip_level_count: 1,
+          sample_count: self.sample_count,
+          dimension: wgpu::TextureDimension::D2,
+          format: self.format,
+          usage,
+          view_formats: &[],
+        })
+      }));
+    match created {
+      Ok(texture) => Ok(texture),
+      Err(_) => placeholder_texture(&self.lost),
+    }
   }
 }
 
@@ -820,7 +869,7 @@ impl GpuTexture {
     scope: &mut v8::PinScope,
     descriptor: Option<v8::Local<v8::Value>>,
   ) -> Result<New<GpuTextureView>, OpError> {
-    self.build_view(scope, descriptor).map(New)
+    self.build_view(scope, descriptor, true).map(New)
   }
 
   fn destroy(&self) {
@@ -834,6 +883,8 @@ pub struct GpuTextureView {
   format: wgpu::TextureFormat,
   /// The view dimension differs from `textureBindingViewDimension`.
   binding_mismatch: bool,
+  /// `createView` recorded a validation error for this view.
+  invalid: bool,
   label: ObjectLabel,
 }
 
@@ -858,6 +909,10 @@ impl GpuTextureView {
 
   pub(crate) fn binding_mismatch(&self) -> bool {
     self.binding_mismatch
+  }
+
+  pub(crate) fn is_invalid(&self) -> bool {
+    self.invalid
   }
 }
 
@@ -2151,10 +2206,21 @@ pub fn create_bind_group(
   })?;
   let layout = host_layout(scope, layout_value)?;
   let built = bind_entries(scope, object)?;
-  if built
-    .iter()
-    .any(|entry| matches!(entry.owned, OwnedBinding::View(_, true)))
-  {
+  let checks = built.iter().filter_map(|entry| match entry.owned {
+    OwnedBinding::View(_, check) => Some(check),
+    _ => None,
+  });
+  let (mut invalid, mut mismatch) = (false, false);
+  for check in checks {
+    invalid |= check.invalid;
+    mismatch |= check.mismatch;
+  }
+  if invalid {
+    crate::state::report_validation(
+      layout.device_id,
+      "The bind group resource is an invalid texture view",
+    );
+  } else if mismatch {
     crate::state::report_validation(
       layout.device_id,
       "The texture view dimension does not match the texture",
@@ -2168,11 +2234,19 @@ pub fn create_bind_group(
     })
     .collect::<Vec<_>>();
   let label = optional_label(scope, object)?;
+  // An invalid view is a view of the stand-in. The error above is the one
+  // this call records, so a second one from wgpu is dropped.
+  let silenced = invalid.then(|| {
+    handle
+      .device
+      .push_error_scope(wgpu::ErrorFilter::Validation)
+  });
   let group = handle.device.create_bind_group(&wgpu::BindGroupDescriptor {
     label: label.as_deref(),
     layout: layout.layout(),
     entries: &entries,
   });
+  drop(silenced);
   Ok(New(GpuBindGroup {
     group,
     label: ObjectLabel::new(label),
@@ -2592,10 +2666,27 @@ struct FragmentOwned {
 
 enum OwnedBinding {
   Buffer(wgpu::Buffer, u64, Option<u64>),
-  /// The bool is a compatibility binding-dimension mismatch.
-  View(wgpu::TextureView, bool),
+  View(wgpu::TextureView, ViewCheck),
   Sampler(wgpu::Sampler),
   External(wgpu::ExternalTexture),
+}
+
+/// What `createBindGroup` checks for a texture view resource itself.
+#[derive(Clone, Copy)]
+struct ViewCheck {
+  /// A compatibility binding-dimension mismatch.
+  mismatch: bool,
+  /// The view, or the texture a `GPUTexture` resource stands for, is invalid.
+  invalid: bool,
+}
+
+impl ViewCheck {
+  fn of(view: &GpuTextureView) -> Self {
+    Self {
+      mismatch: view.binding_mismatch(),
+      invalid: view.is_invalid(),
+    }
+  }
 }
 
 struct BuiltEntry {
@@ -2721,12 +2812,12 @@ fn owned_binding(
   value: v8::Local<v8::Value>,
 ) -> Result<OwnedBinding, OpError> {
   if let Some(view) = host_view(scope, value) {
-    return Ok(OwnedBinding::View(view.view()?, view.binding_mismatch()));
+    return Ok(OwnedBinding::View(view.view()?, ViewCheck::of(view)));
   }
   // A texture binds its default view, the one `createView()` returns.
   if let Some(texture) = host_texture(scope, value) {
-    let view = texture.build_view(scope, None)?;
-    return Ok(OwnedBinding::View(view.view()?, view.binding_mismatch()));
+    let view = texture.build_view(scope, None, false)?;
+    return Ok(OwnedBinding::View(view.view()?, ViewCheck::of(&view)));
   }
   if let Some(sampler) = host_sampler(scope, value) {
     return Ok(OwnedBinding::Sampler(sampler.sampler().clone()));
