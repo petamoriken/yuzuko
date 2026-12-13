@@ -1,9 +1,11 @@
-//! A duplicate descriptor for `Yuzuko.demux`.
+//! A descriptor owned by `Yuzuko.demux`.
 //!
-//! The duplicate is owned by the demuxer. Reads use a positional call, so the
-//! original `FsFile` offset stays where the caller left it. On Unix the
-//! duplicate shares that offset; `pread` does not move it. On Windows an
-//! overlapped read does not move it either.
+//! Reads are positional, so the original `FsFile` offset stays where the
+//! caller left it. On Unix the duplicate shares that offset and `pread` does
+//! not move it. On Windows a duplicated handle shares the file pointer, and
+//! both `seek` and `seek_read` move it, so the demuxer reopens the file. That
+//! handle has its own pointer. A pipe is not reopened; reading it moves the
+//! shared offset.
 
 use std::io::{self, Read};
 use std::sync::Arc;
@@ -17,7 +19,7 @@ pub enum DemuxSource {
   Sequential(Vec<u8>),
 }
 
-/// A duplicated file descriptor and the length captured when it was opened.
+/// The demuxer's descriptor and the length captured when it was opened.
 #[derive(Clone, Debug)]
 pub struct MediaFile {
   inner: Arc<MediaInner>,
@@ -25,15 +27,18 @@ pub struct MediaFile {
 
 #[derive(Debug)]
 struct MediaInner {
-  file: std::fs::File,
+  file: Positional,
   len: u64,
 }
 
 impl MediaFile {
-  pub(crate) fn new(file: std::fs::File, len: u64) -> Self {
-    Self {
-      inner: Arc::new(MediaInner { file, len }),
-    }
+  pub(crate) fn new(file: std::fs::File, len: u64) -> io::Result<Self> {
+    Ok(Self {
+      inner: Arc::new(MediaInner {
+        file: Positional::open(file)?,
+        len,
+      }),
+    })
   }
 
   pub fn len(&self) -> u64 {
@@ -57,7 +62,7 @@ impl MediaFile {
         "read past the end of the file",
       ));
     }
-    read_exact_at(&self.inner.file, offset, dst)
+    self.inner.file.read_exact_at(offset, dst)
   }
 
   pub fn read_all(&self) -> io::Result<Vec<u8>> {
@@ -70,41 +75,80 @@ impl MediaFile {
   }
 }
 
-fn read_exact_at(
-  file: &std::fs::File,
-  offset: u64,
-  dst: &mut [u8],
-) -> io::Result<()> {
+/// Handle used for ranged reads. On Windows it is a separate file object.
+#[derive(Debug)]
+struct Positional {
   #[cfg(unix)]
-  {
-    use std::os::unix::fs::FileExt;
-    file.read_exact_at(dst, offset)
-  }
+  file: std::fs::File,
   #[cfg(windows)]
-  {
-    use std::os::windows::fs::FileExt;
-    let mut filled = 0;
-    while filled < dst.len() {
-      let at = offset + filled as u64;
-      let read = file.seek_read(&mut dst[filled..], at)?;
-      if read == 0 {
-        return Err(io::Error::new(
-          io::ErrorKind::UnexpectedEof,
-          "failed to fill the whole buffer",
-        ));
-      }
-      filled += read;
-    }
-    Ok(())
-  }
+  file: std::sync::Mutex<std::fs::File>,
   #[cfg(not(any(unix, windows)))]
-  {
-    let _ = (file, offset, dst);
-    Err(io::Error::new(
-      io::ErrorKind::Unsupported,
-      "positional read is not available",
-    ))
+  file: std::fs::File,
+}
+
+impl Positional {
+  fn open(file: std::fs::File) -> io::Result<Self> {
+    #[cfg(windows)]
+    let file = std::sync::Mutex::new(reopen(file)?);
+    Ok(Self { file })
   }
+
+  fn read_exact_at(&self, offset: u64, dst: &mut [u8]) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+      use std::os::unix::fs::FileExt;
+      self.file.read_exact_at(dst, offset)
+    }
+    #[cfg(windows)]
+    {
+      use std::io::{Read, Seek, SeekFrom};
+      // Two ranged reads must not interleave a seek and a read. This lock
+      // is the demuxer's handle, not the caller's.
+      let mut file =
+        self.file.lock().unwrap_or_else(|error| error.into_inner());
+      file.seek(SeekFrom::Start(offset))?;
+      file.read_exact(dst)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+      let _ = (self, offset, dst);
+      Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "positional read is not available",
+      ))
+    }
+  }
+}
+
+#[cfg(windows)]
+fn reopen(file: std::fs::File) -> io::Result<std::fs::File> {
+  use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+  use windows_sys::Win32::Foundation::{
+    GetLastError, HANDLE, INVALID_HANDLE_VALUE,
+  };
+  use windows_sys::Win32::Storage::FileSystem::{
+    FILE_GENERIC_READ, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    ReOpenFile,
+  };
+  // `try_clone` is `DuplicateHandle`. Both handles are one file object, so
+  // a seek on either moves the caller's offset. `ReOpenFile` is a new file
+  // object.
+  let handle = unsafe {
+    ReOpenFile(
+      file.as_raw_handle() as HANDLE,
+      FILE_GENERIC_READ,
+      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+      0,
+    )
+  };
+  if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+    return Err(io::Error::from_raw_os_error(
+      unsafe { GetLastError() } as i32
+    ));
+  }
+  let owned = unsafe { OwnedHandle::from_raw_handle(handle as _) };
+  drop(file);
+  Ok(std::fs::File::from(owned))
 }
 
 /// Reads a non-file descriptor through EOF. The shared offset moves.
@@ -131,7 +175,7 @@ mod tests {
     let mut original = std::fs::File::open(&path).unwrap();
     original.seek(SeekFrom::Start(3)).unwrap();
     let dup = original.try_clone().unwrap();
-    let media = MediaFile::new(dup, 10);
+    let media = MediaFile::new(dup, 10).unwrap();
     let mut buf = [0u8; 4];
     media.read_exact_at(6, &mut buf).unwrap();
     assert_eq!(&buf, b"ghij");

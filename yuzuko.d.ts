@@ -5563,8 +5563,10 @@ declare namespace Yuzuko {
    * {@link FsFile}. Recognition uses that brand. `Symbol.hasInstance`, the
    * prototype, and the file's methods are not consulted. A regular file is
    * read from offset 0, and the caller's position stays where it was. The
-   * demuxer keeps a duplicate descriptor, so {@link FsFile.close} on the
-   * original does not close the duplicate. Fast Start MP4, a file whose
+   * demuxer keeps its own descriptor, so {@link FsFile.close} on the
+   * original does not close it. On Windows that descriptor is a new open
+   * of the same file, because a duplicated handle shares the file pointer.
+   * Fast Start MP4, a file whose
    * `moov` precedes the first `mdat` or `moof`, and WebM or Matroska are
    * indexed by ranged reads. Those sample bytes stay in the file until
    * `seek` or a `read` pull copies that one sample. A later write can
