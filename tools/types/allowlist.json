@@ -178,16 +178,6 @@
       ]
     },
     {
-      "reason": "setImmediates is not implemented. immediateSize other than 0 throws NotSupportedError.",
-      "members": [
-        "GPUBindingCommandsMixin.setImmediates",
-        "GPUComputePassEncoder.setImmediates",
-        "GPURenderBundleEncoder.setImmediates",
-        "GPURenderPassEncoder.setImmediates",
-        "GPUSupportedLimits.maxImmediateSize"
-      ]
-    },
-    {
       "reason": "Queries, samplers, sync objects, transform feedback, clearBuffer, compressed 3D uploads, and getFragDataLocation are not implemented.",
       "members": [
         "WebGL2RenderingContext.beginQuery",

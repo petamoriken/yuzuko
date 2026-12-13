@@ -147,16 +147,14 @@ fn timestamp_feature(adapter: &wgpu::Adapter) -> wgpu::Features {
 
 /// Optional features the process device requests when the adapter has them.
 ///
-/// Every WebGPU feature bit the adapter exposes is included, except
-/// `immediates`: non-zero `immediateSize` is rejected and the feature is not
-/// advertised. `texture-formats-tier1` is wgpu's 16-bit normalized formats.
+/// Every WebGPU feature bit the adapter exposes is included, including
+/// `immediates`. `texture-formats-tier1` is wgpu's 16-bit normalized formats.
 /// That WebGPU feature also enables `rg11b10ufloat-renderable`, so the 16-bit
 /// formats are requested only when both are available.
 fn optional_features(adapter: &wgpu::Adapter) -> wgpu::Features {
   let available = adapter.features();
   let mut features = timestamp_feature(adapter);
   features |= available & wgpu::Features::all_webgpu_mask();
-  features.remove(wgpu::Features::IMMEDIATES);
   if available.contains(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM)
     && features.contains(wgpu::Features::RG11B10UFLOAT_RENDERABLE)
   {
@@ -183,10 +181,23 @@ fn request_with(
   adapter: &wgpu::Adapter,
   features: wgpu::Features,
 ) -> Result<(wgpu::Device, wgpu::Queue), String> {
+  let mut limits = device_limits(adapter);
+  // A non-zero immediate limit requires the feature. A request that drops
+  // the feature keeps the limit at 0 so the fallback device can be created.
+  if features.contains(wgpu::Features::IMMEDIATES) {
+    let offered = adapter.limits().max_immediate_size & !3;
+    if offered > limits.max_immediate_size {
+      limits.max_immediate_size = offered;
+    } else {
+      limits.max_immediate_size &= !3;
+    }
+  } else {
+    limits.max_immediate_size = 0;
+  }
   pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
     label: Some("yuzuko"),
     required_features: features,
-    required_limits: device_limits(adapter),
+    required_limits: limits,
     experimental_features: wgpu::ExperimentalFeatures::disabled(),
     memory_hints: wgpu::MemoryHints::default(),
     trace: wgpu::Trace::Off,

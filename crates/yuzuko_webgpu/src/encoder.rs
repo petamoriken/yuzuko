@@ -169,6 +169,10 @@ enum PassCommand {
   },
   BlendConstant(wgpu::Color),
   StencilReference(u32),
+  Immediates {
+    offset: u32,
+    data: Vec<u8>,
+  },
 }
 
 struct ComputeRecord {
@@ -199,6 +203,10 @@ enum ComputeCommand {
   WriteTimestamp {
     query_set: wgpu::QuerySet,
     index: u32,
+  },
+  Immediates {
+    offset: u32,
+    data: Vec<u8>,
   },
 }
 
@@ -252,6 +260,10 @@ enum BundleCommand {
   DrawIndexedIndirect {
     buffer: wgpu::Buffer,
     offset: u64,
+  },
+  Immediates {
+    offset: u32,
+    data: Vec<u8>,
   },
 }
 
@@ -1080,6 +1092,33 @@ impl GpuRenderPass {
     })
   }
 
+  fn set_immediates(
+    &self,
+    scope: &mut v8::PinScope,
+    offset: js::GpuSize32,
+    data: v8::Local<v8::Value>,
+    data_offset: Option<js::GpuSize64>,
+    size: Option<js::GpuSize64>,
+  ) -> Result<(), OpError> {
+    if self.ended.get() {
+      return Err(OpError::dom(
+        "InvalidStateError",
+        "The render pass has ended",
+      ));
+    }
+    let device_id = encoder_device(self.encoder)?;
+    let plan =
+      plan_immediates(scope, device_id, offset.0, data, data_offset, size)?;
+    self.with_render(|record| {
+      apply_immediate(plan, &mut record.invalid, |offset, data| {
+        record
+          .commands
+          .push(PassCommand::Immediates { offset, data });
+      });
+      Ok(())
+    })
+  }
+
   fn draw(
     &self,
     vertices: js::GpuSize32,
@@ -1443,6 +1482,33 @@ impl GpuComputePass {
     })
   }
 
+  fn set_immediates(
+    &self,
+    scope: &mut v8::PinScope,
+    offset: js::GpuSize32,
+    data: v8::Local<v8::Value>,
+    data_offset: Option<js::GpuSize64>,
+    size: Option<js::GpuSize64>,
+  ) -> Result<(), OpError> {
+    if self.ended.get() {
+      return Err(OpError::dom(
+        "InvalidStateError",
+        "The compute pass has ended",
+      ));
+    }
+    let device_id = encoder_device(self.encoder)?;
+    let plan =
+      plan_immediates(scope, device_id, offset.0, data, data_offset, size)?;
+    self.with_compute(|record| {
+      apply_immediate(plan, &mut record.invalid, |offset, data| {
+        record
+          .commands
+          .push(ComputeCommand::Immediates { offset, data });
+      });
+      Ok(())
+    })
+  }
+
   fn dispatch_workgroups(
     &self,
     x: js::GpuSize32,
@@ -1777,6 +1843,28 @@ impl GpuRenderBundleEncoder {
       index: index.0,
       group,
       offsets,
+    })
+  }
+
+  fn set_immediates(
+    &self,
+    scope: &mut v8::PinScope,
+    offset: js::GpuSize32,
+    data: v8::Local<v8::Value>,
+    data_offset: Option<js::GpuSize64>,
+    size: Option<js::GpuSize64>,
+  ) -> Result<(), OpError> {
+    self.ensure_recording()?;
+    let device_id = self.device_id()?;
+    let plan =
+      plan_immediates(scope, device_id, offset.0, data, data_offset, size)?;
+    self.with_slot(|slot| {
+      apply_immediate(plan, &mut slot.invalid, |offset, data| {
+        slot
+          .commands
+          .push(BundleCommand::Immediates { offset, data });
+      });
+      Ok(())
     })
   }
 
@@ -2254,6 +2342,9 @@ fn replay_render(encoder: &mut wgpu::CommandEncoder, record: &PassRecord) {
       PassCommand::StencilReference(reference) => {
         pass.set_stencil_reference(*reference);
       }
+      PassCommand::Immediates { offset, data } => {
+        pass.set_immediates(*offset, data);
+      }
     }
   }
   if record.draws_exceeded {
@@ -2296,6 +2387,9 @@ fn replay_compute(encoder: &mut wgpu::CommandEncoder, record: &ComputeRecord) {
       ComputeCommand::Marker(label) => pass.insert_debug_marker(label),
       ComputeCommand::WriteTimestamp { query_set, index } => {
         pass.write_timestamp(query_set, *index);
+      }
+      ComputeCommand::Immediates { offset, data } => {
+        pass.set_immediates(*offset, data);
       }
     }
   }
@@ -2374,6 +2468,9 @@ fn finish_bundle(slot: BundleSlot) -> wgpu::RenderBundle {
       }
       BundleCommand::DrawIndexedIndirect { buffer, offset } => {
         encoder.draw_indexed_indirect(buffer, *offset);
+      }
+      BundleCommand::Immediates { offset, data } => {
+        encoder.set_immediates(*offset, data);
       }
     }
   }
@@ -2674,6 +2771,64 @@ fn bundle_draws_exceed(commands: &[BundleCommand]) -> bool {
     }
   }
   false
+}
+
+enum ImmediatePlan {
+  Keep,
+  Invalid,
+  Write { offset: u32, data: Vec<u8> },
+}
+
+fn plan_immediates(
+  scope: &mut v8::PinScope,
+  device_id: u64,
+  offset: u32,
+  data: v8::Local<v8::Value>,
+  data_offset: Option<js::GpuSize64>,
+  size: Option<js::GpuSize64>,
+) -> Result<ImmediatePlan, OpError> {
+  let bytes = crate::device::copy_source(
+    scope,
+    data,
+    data_offset.map(|value| value.0),
+    size.map(|value| value.0),
+    "setImmediates",
+  )?;
+  let len = bytes.len() as u64;
+  let end = u64::from(offset).saturating_add(len);
+  let max = crate::state::max_immediate_size(device_id).unwrap_or(0) as u64;
+  let enabled = crate::state::has_immediates(device_id).unwrap_or(false);
+  // A zero-length write is in range when the offset is. Bytes require the
+  // feature. An unaligned offset is a validation error. An unaligned byte
+  // length already threw `OperationError` from the copy.
+  let ok =
+    offset.is_multiple_of(4) && end <= max && (bytes.is_empty() || enabled);
+  if !ok {
+    crate::state::report_validation(
+      device_id,
+      "The immediate data range is invalid",
+    );
+    return Ok(ImmediatePlan::Invalid);
+  }
+  if bytes.is_empty() {
+    return Ok(ImmediatePlan::Keep);
+  }
+  Ok(ImmediatePlan::Write {
+    offset,
+    data: bytes,
+  })
+}
+
+fn apply_immediate(
+  plan: ImmediatePlan,
+  invalid: &mut bool,
+  write: impl FnOnce(u32, Vec<u8>),
+) {
+  match plan {
+    ImmediatePlan::Keep => {}
+    ImmediatePlan::Invalid => *invalid = true,
+    ImmediatePlan::Write { offset, data } => write(offset, data),
+  }
 }
 
 fn encoder_features(id: u64) -> Result<wgpu::Features, OpError> {

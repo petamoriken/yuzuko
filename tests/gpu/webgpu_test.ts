@@ -2376,8 +2376,17 @@ Yuzuko.test("published WebGPU members match the created objects", async () => {
   );
   assert(limits instanceof GPUSupportedLimits, "limits class");
   assert(
-    !("maxImmediateSize" in GPUSupportedLimits.prototype),
+    "maxImmediateSize" in GPUSupportedLimits.prototype,
     "immediate size",
+  );
+  assert(
+    typeof adapter.limits.maxImmediateSize === "number",
+    "adapter immediate",
+  );
+  assert(device.limits.maxImmediateSize === 0, "device immediate");
+  assert(
+    typeof GPURenderPassEncoder.prototype.setImmediates === "function",
+    "setImmediates",
   );
   assert(adapter.features === adapter.features, "adapter features");
   assert(adapter.limits === adapter.limits, "adapter limits");
@@ -3480,14 +3489,178 @@ Yuzuko.test("WebGPU adapter, queue, and pipeline options", async () => {
     }) === "TypeError",
     "hint null",
   );
+  device.pushErrorScope("validation");
   device.createPipelineLayout({ bindGroupLayouts: [], immediateSize: 0 });
+  assert(await device.popErrorScope() === null, "immediate 0");
+  device.pushErrorScope("validation");
+  device.createPipelineLayout({ bindGroupLayouts: [], immediateSize: 4 });
   assert(
-    throwName(() => device.createPipelineLayout({
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "immediate 4",
+  );
+  device.pushErrorScope("validation");
+  device.createPipelineLayout({ bindGroupLayouts: [], immediateSize: 2 });
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "immediate 2",
+  );
+  device.pushErrorScope("validation");
+  const rejected = device.createCommandEncoder();
+  const rejectedPass = rejected.beginComputePass();
+  rejectedPass.setImmediates(0, new Uint32Array([1]));
+  rejectedPass.end();
+  rejected.finish();
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "immediate write",
+  );
+  if (
+    adapter.features.has("immediates")
+    && adapter.limits.maxImmediateSize >= 4
+  ) {
+    const immediateDevice = await adapter.requestDevice({
+      requiredFeatures: ["immediates"],
+      requiredLimits: { maxImmediateSize: 4 },
+    });
+    assert(immediateDevice.limits.maxImmediateSize === 4, "raised max");
+    const immediateModule = immediateDevice.createShaderModule({
+      code: `
+        struct Imm { value: u32 }
+        var<immediate> imm: Imm;
+        @group(0) @binding(0) var<storage, read_write> values: array<u32>;
+        @compute @workgroup_size(1)
+        fn main() { values[0] = imm.value; }
+      `,
+    });
+    const immediateLayout = immediateDevice.createPipelineLayout({
+      bindGroupLayouts: [
+        immediateDevice.createBindGroupLayout({
+          entries: [{
+            binding: 0,
+            visibility: GPUShaderStage.COMPUTE,
+            buffer: { type: "storage" },
+          }],
+        }),
+      ],
+      immediateSize: 4,
+    });
+    const immediatePipeline = immediateDevice.createComputePipeline({
+      layout: immediateLayout,
+      compute: { module: immediateModule, entryPoint: "main" },
+    });
+    const immediateStorage = immediateDevice.createBuffer({
+      size: 4,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+    });
+    const immediateRead = immediateDevice.createBuffer({
+      size: 4,
+      usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+    });
+    const immediateBind = immediateDevice.createBindGroup({
+      layout: immediatePipeline.getBindGroupLayout(0),
+      entries: [{ binding: 0, resource: { buffer: immediateStorage } }],
+    });
+    const immediateEncoder = immediateDevice.createCommandEncoder();
+    const immediatePass = immediateEncoder.beginComputePass();
+    immediatePass.setPipeline(immediatePipeline);
+    immediatePass.setBindGroup(0, immediateBind);
+    immediatePass.setImmediates(0, new Uint32Array([7]));
+    immediatePass.dispatchWorkgroups(1);
+    immediatePass.end();
+    immediateEncoder.copyBufferToBuffer(
+      immediateStorage,
+      0,
+      immediateRead,
+      0,
+      4,
+    );
+    immediateDevice.queue.submit([immediateEncoder.finish()]);
+    await immediateRead.mapAsync(GPUMapMode.READ);
+    const immediateValue = new Uint32Array(immediateRead.getMappedRange())[0];
+    immediateRead.unmap();
+    assert(immediateValue === 7, `immediate ${immediateValue}`);
+
+    const color = immediateDevice.createShaderModule({
+      code: `
+        struct Imm { value: u32 }
+        var<immediate> imm: Imm;
+        @vertex
+        fn vs(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
+          const positions = array<vec2f, 3>(
+            vec2f(-1.0, -1.0),
+            vec2f(3.0, -1.0),
+            vec2f(-1.0, 3.0),
+          );
+          return vec4f(positions[index], 0.0, 1.0);
+        }
+        @fragment
+        fn fs() -> @location(0) vec4f {
+          return vec4f(f32(imm.value) / 7.0, 0.0, 0.0, 1.0);
+        }
+      `,
+    });
+    const colorLayout = immediateDevice.createPipelineLayout({
       bindGroupLayouts: [],
       immediateSize: 4,
-    })) === "NotSupportedError",
-    "immediateSize",
-  );
+    });
+    const colorPipeline = immediateDevice.createRenderPipeline({
+      layout: colorLayout,
+      vertex: { module: color, entryPoint: "vs" },
+      fragment: {
+        module: color,
+        entryPoint: "fs",
+        targets: [{ format: "rgba8unorm" }],
+      },
+    });
+    async function readRed(useBundle: boolean): Promise<number> {
+      const target = immediateDevice.createTexture({
+        size: [1, 1],
+        format: "rgba8unorm",
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+      });
+      const bytes = immediateDevice.createBuffer({
+        size: 256,
+        usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+      });
+      const encoder = immediateDevice.createCommandEncoder();
+      const pass = encoder.beginRenderPass({
+        colorAttachments: [{
+          view: target.createView(),
+          loadOp: "clear",
+          storeOp: "store",
+          clearValue: { r: 0, g: 0, b: 0, a: 1 },
+        }],
+      });
+      if (useBundle) {
+        const bundleEncoder = immediateDevice.createRenderBundleEncoder({
+          colorFormats: ["rgba8unorm"],
+        });
+        bundleEncoder.setPipeline(colorPipeline);
+        bundleEncoder.setImmediates(0, new Uint32Array([7]));
+        bundleEncoder.draw(3);
+        pass.executeBundles([bundleEncoder.finish()]);
+      } else {
+        pass.setPipeline(colorPipeline);
+        pass.setImmediates(0, new Uint32Array([7]));
+        pass.draw(3);
+      }
+      pass.end();
+      encoder.copyTextureToBuffer(
+        { texture: target },
+        { buffer: bytes, bytesPerRow: 256 },
+        [1, 1],
+      );
+      immediateDevice.queue.submit([encoder.finish()]);
+      await bytes.mapAsync(GPUMapMode.READ);
+      const red = new Uint8Array(bytes.getMappedRange())[0] ?? 0;
+      bytes.unmap();
+      target.destroy();
+      return red;
+    }
+    assert(await readRed(false) === 255, "render immediate");
+    assert(await readRed(true) === 255, "bundle immediate");
+    immediateDevice.destroy();
+  }
 
   const vertexModule = device.createShaderModule({
     code: `

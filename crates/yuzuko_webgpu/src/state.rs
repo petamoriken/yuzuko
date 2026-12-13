@@ -127,6 +127,8 @@ pub struct LiveDevice {
   pub reported_limits: Vec<f64>,
   /// `maxBufferSize` from `reported_limits`.
   pub max_buffer_size: f64,
+  /// `maxImmediateSize` from `reported_limits`. The core default is 0.
+  pub max_immediate_size: u32,
   /// The device lists `core-features-and-limits`.
   pub has_core_features: bool,
   /// Compatibility-defaulting device without `core-features-and-limits`.
@@ -176,6 +178,27 @@ pub fn reported_limit(id: u64, index: usize) -> Result<f64, OpError> {
       .copied()
       .ok_or_else(|| OpError::type_("The limit is unknown"))
   })
+}
+
+pub fn max_immediate_size(id: u64) -> Result<u32, OpError> {
+  DEVICES.with(|devices| {
+    let devices = devices.borrow();
+    let live = devices.get(&id).ok_or_else(device_lost_error)?;
+    Ok(live.max_immediate_size)
+  })
+}
+
+/// The JavaScript device lists `immediates`. A core device lists it when the
+/// shared device was created with the feature. A compatibility device lists
+/// it only when the script requested that name.
+pub fn has_immediates(id: u64) -> Result<bool, OpError> {
+  match feature_names(id)? {
+    Some(names) => Ok(names.iter().any(|name| name == "immediates")),
+    None => {
+      let device = wgpu_device(id)?;
+      Ok(device.features().contains(wgpu::Features::IMMEDIATES))
+    }
+  }
 }
 
 pub fn max_buffer_size(id: u64) -> Result<f64, OpError> {

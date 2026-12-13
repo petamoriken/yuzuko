@@ -197,6 +197,13 @@ interface GPUBindingCommandsMixin {
     dynamicOffsetsDataStart: GPUSize64,
     dynamicOffsetsDataLength: GPUSize32,
   ): void;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUBindingCommandsMixin/setImmediates) */
+  setImmediates(
+    rangeOffset: GPUSize32,
+    data: AllowSharedBufferSource,
+    dataOffset?: GPUSize64,
+    size?: GPUSize64,
+  ): void;
 }
 type GPUIndex32 = number;
 type GPUBufferDynamicOffset = number;
@@ -255,6 +262,7 @@ type GPUFeatureName =
   | "dual-source-blending"
   | "float32-blendable"
   | "float32-filterable"
+  | "immediates"
   | "indirect-first-instance"
   | "primitive-index"
   | "rg11b10ufloat-renderable"
@@ -493,6 +501,8 @@ interface GPUSupportedLimits {
   readonly maxVertexBuffers: number;
   readonly minStorageBufferOffsetAlignment: number;
   readonly minUniformBufferOffsetAlignment: number;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUSupportedLimits/maxImmediateSize) */
+  readonly maxImmediateSize: number;
 }
 declare var GPUSupportedLimits: {
   prototype: GPUSupportedLimits;
@@ -14630,6 +14640,14 @@ interface GPURenderPassEncoder {
     dynamicOffsetsData: Uint32Array<ArrayBufferLike>,
     dynamicOffsetsDataStart: number,
     dynamicOffsetsDataLength: number,
+  ): void;
+
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPURenderPassEncoder/setImmediates) */
+  setImmediates(
+    rangeOffset: number,
+    data: AllowSharedBufferSource,
+    dataOffset?: number,
+    size?: number,
   ): void;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPURenderPassEncoder/draw) */

@@ -822,7 +822,7 @@ pub fn install(scope: &mut v8::PinScope) {
 
 /// `GPUPipelineError` is a `DOMException`, so it is installed as a script
 /// after that constructor exists. `GPUSupportedLimits` is an interface object
-/// with an illegal constructor and no `maxImmediateSize`. `GPUError` is an
+/// with an illegal constructor. `GPUError` is an
 /// illegal constructor. The three error interfaces inherit from it.
 /// Constructors close over `TypeError`, `String`, and `Object.defineProperty`
 /// while the realm is still pristine.
@@ -1078,6 +1078,8 @@ fn open_device(
   let reported_limits =
     resolve_device_limits(scope, object, &limits, level, has_core)?;
   let max_buffer_size = reported_max_buffer_size(&reported_limits, &limits);
+  let max_immediate_size =
+    reported_limit_u32(&reported_limits, &limits, "maxImmediateSize");
   let enforce_compat = level == FeatureLevel::Compatibility && !has_core;
   let feature_names = match level {
     FeatureLevel::Core => None,
@@ -1119,6 +1121,7 @@ fn open_device(
       owner: yuzuko_core::caller_module_url(scope),
       reported_limits,
       max_buffer_size,
+      max_immediate_size,
       has_core_features: has_core,
       enforce_compat,
       feature_names,
@@ -1443,8 +1446,21 @@ fn write_contents(
   data_offset: Option<u64>,
   size: Option<u64>,
 ) -> Result<Vec<u8>, OpError> {
+  copy_source(scope, data, data_offset, size, "writeBuffer")
+}
+
+/// Copies `data` the way `writeBuffer` does. `label` is the method name in
+/// the type error. A range that does not fit, and a byte length that is not
+/// a multiple of 4, are `OperationError`.
+pub(crate) fn copy_source(
+  scope: &mut v8::PinScope,
+  data: v8::Local<v8::Value>,
+  data_offset: Option<u64>,
+  size: Option<u64>,
+  label: &str,
+) -> Result<Vec<u8>, OpError> {
   let bytes = yuzuko_winter::buffer_source(scope, data)?.ok_or_else(|| {
-    OpError::type_("writeBuffer data must be an AllowSharedBufferSource")
+    OpError::type_(format!("{label} data must be an AllowSharedBufferSource"))
   })?;
   let element = source_element_size(data);
   let elements = (bytes.len() / element) as u64;
@@ -1765,11 +1781,8 @@ fn accepted_features(
       .parse::<wgpu::Features>()
       .map_err(|_| OpError::type_("The feature name is invalid"))?;
     // `external-texture` parses as a native wgpu feature. It is not a
-    // WebGPU feature name, so a script cannot require it. `immediates` is a
-    // WebGPU name that this runtime does not enable.
-    if !wgpu::Features::all_webgpu_mask().contains(feature)
-      || feature == wgpu::Features::IMMEDIATES
-    {
+    // WebGPU feature name, so a script cannot require it.
+    if !wgpu::Features::all_webgpu_mask().contains(feature) {
       return Err(OpError::type_("The feature name is invalid"));
     }
     if !enabled.contains(feature) {
@@ -1931,6 +1944,25 @@ fn reported_max_buffer_size(values: &[f64], limits: &wgpu::Limits) -> f64 {
     .unwrap_or(268_435_456.0)
 }
 
+fn reported_limit_u32(
+  values: &[f64],
+  limits: &wgpu::Limits,
+  name: &str,
+) -> u32 {
+  limit_table(limits)
+    .iter()
+    .position(|(entry, _, _)| *entry == name)
+    .and_then(|index| values.get(index).copied())
+    .and_then(|number| {
+      if number.is_finite() && (0.0..=f64::from(u32::MAX)).contains(&number) {
+        Some(number as u32)
+      } else {
+        None
+      }
+    })
+    .unwrap_or(0)
+}
+
 fn meets_core_limits(limits: &wgpu::Limits) -> bool {
   meets_level_limits(limits, FeatureLevel::Core)
 }
@@ -2014,6 +2046,7 @@ fn core_default(name: &str) -> Option<f64> {
     | "maxComputeWorkgroupSizeY" => 256.0,
     "maxComputeWorkgroupSizeZ" => 64.0,
     "maxComputeWorkgroupsPerDimension" => 65535.0,
+    "maxImmediateSize" => 0.0,
     _ => return None,
   })
 }
@@ -2178,6 +2211,11 @@ fn limit_table(limits: &wgpu::Limits) -> Vec<(&'static str, f64, bool)> {
       false,
     ),
     (
+      "maxImmediateSize",
+      f64::from(limits.max_immediate_size),
+      false,
+    ),
+    (
       "minUniformBufferOffsetAlignment",
       f64::from(limits.min_uniform_buffer_offset_alignment),
       true,
@@ -2250,9 +2288,7 @@ fn features_object<'s>(
   core_limits: bool,
 ) -> v8::Local<'s, v8::Object> {
   let set = v8::Set::new(scope);
-  let mut web = features & wgpu::Features::all_webgpu_mask();
-  // Non-zero `immediateSize` is rejected, so the feature is not listed.
-  web.remove(wgpu::Features::IMMEDIATES);
+  let web = features & wgpu::Features::all_webgpu_mask();
   for feature in web.iter() {
     let Some(name) = feature.as_str() else {
       continue;

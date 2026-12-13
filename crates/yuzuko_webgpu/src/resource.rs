@@ -2089,11 +2089,13 @@ pub fn create_pipeline_layout(
   }
   let label = optional_label(scope, object)?;
   let immediate = js::field_u32(scope, object, "immediateSize")?.unwrap_or(0);
-  if immediate != 0 {
-    return Err(OpError::dom(
-      "NotSupportedError",
-      "immediates are not enabled",
-    ));
+  let max = crate::state::max_immediate_size(device_id).unwrap_or(0);
+  let enabled = crate::state::has_immediates(device_id).unwrap_or(false);
+  let immediate_ok = immediate.is_multiple_of(4)
+    && immediate <= max
+    && (immediate == 0 || enabled);
+  if !immediate_ok {
+    crate::state::report_validation(device_id, "The immediate size is invalid");
   }
   // wgpu asserts when the list is longer than its compile-time cap of 8.
   // A longer list is still a validation error, and the layout is returned.
@@ -2112,7 +2114,7 @@ pub fn create_pipeline_layout(
       .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: label.as_deref(),
         bind_group_layouts: &refs,
-        immediate_size: 0,
+        immediate_size: if immediate_ok { immediate } else { 0 },
       });
   if over_cap {
     crate::state::report_validation(
