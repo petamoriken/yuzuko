@@ -528,7 +528,21 @@ fn load_page(file: &Path, key: &str) -> Result<Page, String> {
 
 fn file_href(path: &Path) -> String {
   let abs = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-  let mut text = abs.to_string_lossy().replace('\\', "/");
+  file_url(&abs.to_string_lossy())
+}
+
+/// `file:` URL for an absolute path.
+///
+/// Windows `canonicalize` returns the `\\?\` verbatim prefix. A base of
+/// `file:////?/D:/...` drops the drive when a relative shader URL is resolved,
+/// so `readFile` misses `vertexShader.vert` and `attachShader` then throws.
+fn file_url(path: &str) -> String {
+  let mut text = path.replace('\\', "/");
+  if let Some(rest) = text.strip_prefix("//?/UNC/") {
+    text = format!("//{rest}");
+  } else if let Some(rest) = text.strip_prefix("//?/") {
+    text = rest.to_string();
+  }
   if !text.starts_with('/') {
     text.insert(0, '/');
   }
@@ -1335,5 +1349,25 @@ void main() { gl_Position = a; }
       .unwrap();
     let _ = read_expectations(&path, false, "conformance");
     let _ = fs::remove_dir_all(&dir);
+  }
+
+  #[test]
+  fn windows_verbatim_prefix_stays_a_drive_file_url() {
+    assert_eq!(
+      file_url(r"\\?\D:\a\yuzuko\tests\case.html"),
+      "file:///D:/a/yuzuko/tests/case.html"
+    );
+    assert_eq!(
+      file_url(r"D:\a\yuzuko\tests\case.html"),
+      "file:///D:/a/yuzuko/tests/case.html"
+    );
+    assert_eq!(
+      file_url(r"\\?\UNC\server\share\case.html"),
+      "file:////server/share/case.html"
+    );
+    assert_eq!(
+      file_url("/Users/a/tests/case.html"),
+      "file:///Users/a/tests/case.html"
+    );
   }
 }
