@@ -496,12 +496,26 @@ Yuzuko.test("a canvas uploads through texImage2D and texSubImage2D", () => {
   gl.drawElements(gl.TRIANGLES, 6, gl.UNSIGNED_BYTE, 0);
   equal(read(gl, 1, 1), [128, 0, 0, 128], "premultiplied");
 
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  gl.texImage2D(
+    gl.TEXTURE_2D,
+    0,
+    gl.RGBA,
+    gl.RGBA,
+    gl.UNSIGNED_BYTE,
+    null as unknown as OffscreenCanvas,
+  );
   assert(gl.getError() === gl.INVALID_VALUE, "null source");
 
   let rejected = "";
   try {
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, {});
+    gl.texImage2D(
+      gl.TEXTURE_2D,
+      0,
+      gl.RGBA,
+      gl.RGBA,
+      gl.UNSIGNED_BYTE,
+      {} as OffscreenCanvas,
+    );
   } catch (error) {
     rejected = error instanceof DOMException ? error.name : "";
   }
@@ -518,7 +532,7 @@ Yuzuko.test("a canvas uploads through texImage2D and texSubImage2D", () => {
       0,
       gl.RGBA,
       gl.UNSIGNED_BYTE,
-      {},
+      {} as Uint8Array,
     );
   } catch (error) {
     bufferSource = error instanceof TypeError ? error.name : "";

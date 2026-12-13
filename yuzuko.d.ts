@@ -420,6 +420,10 @@ interface GPURenderBundleDescriptor {
   label?: string;
 }
 interface GPURenderBundle extends GPUObjectBase {}
+declare var GPURenderBundle: {
+  prototype: GPURenderBundle;
+  new(): GPURenderBundle;
+};
 interface GPURenderPassDepthStencilAttachment {
   depthClearValue?: number;
   depthLoadOp?: GPULoadOp;
