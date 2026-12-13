@@ -502,21 +502,41 @@ Yuzuko.test("createBindGroup checks the state of a texture resource", async () =
   }
   const device = await adapter.requestDevice();
   const entries: GPUBindGroupLayoutEntry[] = [
-    { binding: 0, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: "unfilterable-float" } },
+    {
+      binding: 0,
+      visibility: GPUShaderStage.COMPUTE,
+      texture: { sampleType: "unfilterable-float" },
+    },
     {
       binding: 0,
       visibility: GPUShaderStage.FRAGMENT,
       texture: { sampleType: "unfilterable-float", multisampled: true },
     },
-    { binding: 0, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: "read-only", format: "r32float" } },
-    { binding: 0, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: "write-only", format: "r32float" } },
+    {
+      binding: 0,
+      visibility: GPUShaderStage.COMPUTE,
+      storageTexture: { access: "read-only", format: "r32float" },
+    },
+    {
+      binding: 0,
+      visibility: GPUShaderStage.COMPUTE,
+      storageTexture: { access: "write-only", format: "r32float" },
+    },
   ];
-  async function bind(entry: GPUBindGroupLayoutEntry, state: "destroyed" | "invalid", asView: boolean) {
+  async function bind(
+    entry: GPUBindGroupLayoutEntry,
+    state: "destroyed" | "invalid",
+    asView: boolean,
+  ) {
     const layout = device.createBindGroupLayout({ entries: [entry] });
     let texture: GPUTexture;
     if (state === "invalid") {
       device.pushErrorScope("validation");
-      texture = device.createTexture({ size: [0, 0], format: "rgba8unorm", usage: GPUTextureUsage.TEXTURE_BINDING });
+      texture = device.createTexture({
+        size: [0, 0],
+        format: "rgba8unorm",
+        usage: GPUTextureUsage.TEXTURE_BINDING,
+      });
       await device.popErrorScope();
     } else {
       const storage = entry.storageTexture !== undefined;
@@ -525,7 +545,9 @@ Yuzuko.test("createBindGroup checks the state of a texture resource", async () =
         size: [1, 1],
         format: storage ? "r32float" : "rgba8unorm",
         sampleCount: multisampled ? 4 : 1,
-        usage: (storage ? GPUTextureUsage.STORAGE_BINDING : GPUTextureUsage.TEXTURE_BINDING)
+        usage: (storage
+          ? GPUTextureUsage.STORAGE_BINDING
+          : GPUTextureUsage.TEXTURE_BINDING)
           | (multisampled ? GPUTextureUsage.RENDER_ATTACHMENT : 0),
       });
       texture.destroy();
@@ -539,10 +561,21 @@ Yuzuko.test("createBindGroup checks the state of a texture resource", async () =
   }
   for (const entry of entries) {
     for (const asView of [false, true]) {
-      const kind = `${JSON.stringify(entry.texture ?? entry.storageTexture)} ${asView ? "view" : "texture"}`;
-      assert(!(await bind(entry, "destroyed", asView)), `a destroyed texture binds: ${kind}`);
-      if (entry.texture?.multisampled !== true && entry.storageTexture === undefined) {
-        assert(await bind(entry, "invalid", asView), `an invalid texture is an error: ${kind}`);
+      const kind = `${JSON.stringify(entry.texture ?? entry.storageTexture)} ${
+        asView ? "view" : "texture"
+      }`;
+      assert(
+        !(await bind(entry, "destroyed", asView)),
+        `a destroyed texture binds: ${kind}`,
+      );
+      if (
+        entry.texture?.multisampled !== true
+        && entry.storageTexture === undefined
+      ) {
+        assert(
+          await bind(entry, "invalid", asView),
+          `an invalid texture is an error: ${kind}`,
+        );
       }
     }
   }
