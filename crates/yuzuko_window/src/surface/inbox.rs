@@ -435,20 +435,30 @@ pub fn arm_frame(id: u64) {
   });
 }
 
-/// macOS drives a visible window from its display link. Headless mode and
-/// the other platforms have no such signal and use the timer above.
+/// A visible window waits for its display refresh: the macOS display link,
+/// the Windows vertical blank, or a Wayland frame callback. A window without
+/// that signal falls back to the timer above when the frame is synced.
+/// Headless mode has no display and always uses the timer.
 fn refresh_paced() -> bool {
-  cfg!(target_os = "macos") && !crate::session::headless()
+  !crate::session::headless()
 }
 
 /// `true` when a waiting cycle should start because the refresh fired.
-fn refresh_starts_cycle(cycle_running: bool, waiting: bool) -> bool {
-  waiting && !cycle_running
+///
+/// A refresh from before the callback was queued does not start it. The
+/// Windows vertical-blank thread can report a refresh that the event loop
+/// reads after a later `requestAnimationFrame`.
+fn refresh_starts_cycle(
+  cycle_running: bool,
+  waiting_since: Option<Instant>,
+  refreshed_at: Instant,
+) -> bool {
+  !cycle_running && waiting_since.is_some_and(|since| refreshed_at >= since)
 }
 
-/// The display link fired for `id`. `true` when that refresh starts a cycle.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub fn note_display_refresh(id: u64) -> bool {
+/// The display refreshed for `id` at `at`. `true` when that refresh starts a
+/// cycle. `at` is the frame's start time and its callbacks' timestamp.
+pub fn note_display_refresh(id: u64, at: Instant) -> bool {
   SLOTS.with(|slots| {
     let mut slots = slots.borrow_mut();
     let Some(slot) = slots.get_mut(&id) else {
@@ -456,7 +466,8 @@ pub fn note_display_refresh(id: u64) -> bool {
     };
     if !refresh_starts_cycle(
       slot.frame_origin.is_some(),
-      slot.awaiting_since.is_some(),
+      slot.awaiting_since,
+      at,
     ) {
       if slot.frame_origin.is_some() {
         slot.refresh_during_cycle = true;
@@ -465,13 +476,12 @@ pub fn note_display_refresh(id: u64) -> bool {
     }
     slot.awaiting_since = None;
     slot.refresh_during_cycle = false;
-    slot.frame_at = Some(Instant::now());
+    slot.frame_at = Some(at);
     true
   })
 }
 
-/// No display link could be created. Arm the timer deadline instead.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+/// No refresh signal is available. Arm the timer deadline instead.
 pub fn fall_back_to_timer(id: u64) {
   SLOTS.with(|slots| {
     let mut slots = slots.borrow_mut();
@@ -602,8 +612,7 @@ pub fn clear_frame(id: u64) {
   });
 }
 
-/// The macOS display link is the only caller.
-#[cfg(target_os = "macos")]
+/// Whether a refresh signal should run for `id`.
 pub fn frame_armed(id: u64) -> bool {
   SLOTS.with(|slots| {
     slots.borrow().get(&id).is_some_and(|slot| {
@@ -621,23 +630,37 @@ pub fn frame_due(id: u64, now: Instant) -> bool {
   })
 }
 
-pub fn take_due_frame(id: u64, now: Instant, allow_fallback: bool) -> bool {
+/// Starts the due cycle and returns its start time.
+///
+/// That is the refresh that started it, the timer deadline, or `now` when
+/// the fallback started it. A deadline that `now` reached early is clamped
+/// to the present, so a timestamp is never ahead of `performance.now()`.
+pub fn take_due_frame(
+  id: u64,
+  now: Instant,
+  allow_fallback: bool,
+) -> Option<Instant> {
   SLOTS.with(|slots| {
     let mut slots = slots.borrow_mut();
-    let Some(slot) = slots.get_mut(&id) else {
-      return false;
-    };
+    let slot = slots.get_mut(&id)?;
     let signaled = slot.frame_at.is_some_and(|at| at <= now);
     let fallback = allow_fallback && fallback_ready(slot, now);
     if !signaled && !fallback {
-      return false;
+      return None;
     }
     slot.frame_origin = slot.frame_at.or(Some(now));
     slot.frame_at = None;
     slot.awaiting_since = None;
     slot.refresh_during_cycle = false;
-    true
+    slot
+      .frame_origin
+      .map(|origin| frame_time(origin, Instant::now()))
   })
+}
+
+/// The timestamp of a cycle that started at `origin`.
+fn frame_time(origin: Instant, now: Instant) -> Instant {
+  origin.min(now)
 }
 
 pub fn next_frame_wait() -> Option<Duration> {
@@ -676,8 +699,8 @@ pub fn any_open() -> bool {
 #[cfg(test)]
 mod tests {
   use super::{
-    FRAME, fallback_deadline, frame_after_overrun, interval_from_millihertz,
-    refresh_starts_cycle, successor_deadline,
+    FRAME, fallback_deadline, frame_after_overrun, frame_time,
+    interval_from_millihertz, refresh_starts_cycle, successor_deadline,
   };
   use std::time::{Duration, Instant};
 
@@ -729,9 +752,28 @@ mod tests {
 
   #[test]
   fn a_refresh_starts_only_a_waiting_cycle() {
-    assert!(refresh_starts_cycle(false, true));
-    assert!(!refresh_starts_cycle(true, true));
-    assert!(!refresh_starts_cycle(false, false));
+    let since = Instant::now();
+    let later = since + Duration::from_millis(5);
+    assert!(refresh_starts_cycle(false, Some(since), later));
+    assert!(refresh_starts_cycle(false, Some(since), since));
+    assert!(!refresh_starts_cycle(true, Some(since), later));
+    assert!(!refresh_starts_cycle(false, None, later));
+  }
+
+  #[test]
+  fn a_refresh_before_the_request_does_not_start_it() {
+    let refreshed = Instant::now();
+    let since = refreshed + Duration::from_millis(3);
+    assert!(!refresh_starts_cycle(false, Some(since), refreshed));
+  }
+
+  #[test]
+  fn a_frame_time_is_never_ahead_of_now() {
+    let now = Instant::now();
+    let early = now + Duration::from_millis(2);
+    assert_eq!(frame_time(early, now), now);
+    let refresh = now - Duration::from_millis(1);
+    assert_eq!(frame_time(refresh, now), refresh);
   }
 
   #[test]

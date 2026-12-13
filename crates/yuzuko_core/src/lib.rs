@@ -63,7 +63,7 @@ pub use fs::set_process_bundle_root;
 pub use globals::{
   ClonePhase, clone_into_context, clone_value, clone_value_with_buffers,
   delete_intl_v8_break_iterator, delete_object_prototype_proto,
-  performance_now_ms, time_origin_ms,
+  performance_ms_at, performance_now_ms, time_origin_ms,
 };
 pub use host::{
   agent_id, entry_dir, entry_url, is_dedicated_worker, module_generation,

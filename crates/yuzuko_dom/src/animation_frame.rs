@@ -95,10 +95,12 @@ fn fire(
 ) {
   ARMED.with(|armed| armed.set(false));
   let frames = FRAMES.with(|frames| std::mem::take(&mut *frames.borrow_mut()));
+  // Every callback in one frame receives the same timestamp.
+  let now = performance_now_ms();
   for frame in frames {
     v8::tc_scope!(let scope, scope);
     let callback = v8::Local::new(scope, frame.callback);
-    let time = v8::Number::new(scope, performance_now_ms());
+    let time = v8::Number::new(scope, now);
     let global = yuzuko_core::global(scope);
     if callback
       .call(scope, global.into(), &[time.into()])

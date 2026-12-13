@@ -93,6 +93,7 @@ fn run_ready(
   deadline: Instant,
   allow_fallback: bool,
 ) -> Turn {
+  native::collect_refreshes();
   crate::shell::menu::poll(scope);
   crate::shell::clipboard::poll(scope);
   crate::shell::tray::poll(scope);

@@ -438,6 +438,17 @@ Yuzuko.test("WindowSurface transfers control, not itself, to a worker", async ()
   window.close();
 });
 
+Yuzuko.test("worker animation callbacks in one frame share a timestamp", async () => {
+  const worker = new Worker(script("frame_time.js"));
+  const reply = nextMessage(worker);
+  worker.postMessage(null);
+  // @ts-expect-error The worker replies with both timestamps.
+  const times: { first: number; second: number; now: number } = await reply;
+  assert(times.first === times.second, `${times.first} ${times.second}`);
+  assert(times.second <= times.now, "timestamp after performance.now()");
+  worker.terminate();
+});
+
 Yuzuko.test("postMessage clones ImageData and transfers ImageBitmap", async () => {
   const worker = new Worker(script("clone.js"));
   const image = new ImageData(new Uint8ClampedArray([4, 5, 6, 7]), 1, 1);

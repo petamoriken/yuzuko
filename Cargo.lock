@@ -9415,6 +9415,7 @@ dependencies = [
  "tray-icon",
  "v8",
  "wgpu",
+ "windows 0.101.0",
  "windows-sys 0.101.0",
  "winit",
  "yuzuko_core",

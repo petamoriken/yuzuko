@@ -16,6 +16,8 @@ mod shell;
 mod surface;
 mod test_api;
 mod util;
+#[cfg(target_os = "windows")]
+mod vblank;
 
 use std::sync::Once;
 use std::sync::atomic::{AtomicBool, Ordering};

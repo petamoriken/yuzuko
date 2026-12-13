@@ -474,6 +474,45 @@ Yuzuko.test("animation frames keep a display cadence", async () => {
   }
 });
 
+Yuzuko.test("animation callbacks in one frame share its start time", async () => {
+  const window = new Yuzuko.Window({ width: 32, height: 32 });
+  try {
+    const frames = await new Promise<number[][]>((resolve) => {
+      const seen: number[][] = [];
+      const queue = () => {
+        let first = -1;
+        let calledAt = -1;
+        window.requestAnimationFrame((time) => {
+          first = time;
+          calledAt = performance.now();
+          const until = calledAt + 2;
+          while (performance.now() < until) {
+            // Let the clock move before the second callback runs.
+          }
+        });
+        window.requestAnimationFrame((time) => {
+          seen.push([first, time, calledAt]);
+          if (seen.length === 4) {
+            resolve(seen);
+          } else {
+            queue();
+          }
+        });
+      };
+      queue();
+    });
+    let previous = -Infinity;
+    for (const [first, second, calledAt] of frames) {
+      assert(first === second, `${first} ${second}`);
+      assert(first <= calledAt, "timestamp after performance.now()");
+      assert(first > previous, "timestamps increase");
+      previous = first;
+    }
+  } finally {
+    window.close();
+  }
+});
+
 Yuzuko.test("a closed window requestAnimationFrame returns 0", async () => {
   const window = new Yuzuko.Window({ width: 40, height: 40 });
   const clock = new Yuzuko.Window({ width: 8, height: 8 });

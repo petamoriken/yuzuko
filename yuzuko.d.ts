@@ -2026,10 +2026,14 @@ declare namespace Yuzuko {
      * at that maximum while a frame is scheduled. Linux and Windows use the
      * monitor's current mode. Moving the window adopts the new monitor on the
      * next frame. A headless window, or a rate that cannot be read, runs at
-     * 60 Hz. A rate below 10 Hz or above 1000 Hz is treated as 60 Hz. If this
-     * callback is still running when the next frame's deadline has passed,
-     * that next frame runs one refresh period after this callback returns.
-     * The event loop pumps the operating system before it.
+     * 60 Hz. A rate below 10 Hz or above 1000 Hz is treated as 60 Hz. A
+     * visible window starts the frame on the display refresh: the macOS
+     * display link, the Windows vertical blank, or a Wayland frame callback.
+     * A refresh during a running frame does not start another one. An X11
+     * window and a headless window use a timer. There, if this callback is
+     * still running when the next frame's deadline has passed, that next
+     * frame runs one refresh period after this callback returns. The event
+     * loop pumps the operating system before it.
      *
      * The main global has no `requestAnimationFrame`. Frames are not throttled
      * while the surface is hidden. After the window is closed this returns `0`
@@ -2038,7 +2042,9 @@ declare namespace Yuzuko {
      * the window is still open, so this still queues a callback. That callback
      * is dropped when the window is destroyed.
      *
-     * @param callback - Receives the same timestamp as `performance.now()`.
+     * @param callback - Receives the time this frame started, on the
+     * `performance.now()` timeline. Every callback in the frame receives the
+     * same value.
      * @returns A positive handle for {@link Window.cancelAnimationFrame}, or
      * `0` when the window is already closed.
      *
@@ -20584,7 +20590,7 @@ declare class DedicatedWorkerGlobalScope extends WorkerGlobalScope {
   /**
    * After the callback, each transferred window canvas is copied back. The period
    * is the slowest refresh rate among those windows, or 60 Hz when the worker
-   * holds none.
+   * holds none. Every callback in one frame receives the same timestamp.
    *
    * @throws {@link TypeError} When `callback` is not a function.
    *

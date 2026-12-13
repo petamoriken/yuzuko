@@ -148,6 +148,13 @@ struct HostWindow {
   /// Invalidated before `window` is dropped.
   #[cfg(target_os = "macos")]
   frame_link: Option<objc2::rc::Retained<objc2::runtime::AnyObject>>,
+  /// Waits for this window's vertical blank while an animation frame is
+  /// armed. Dropping it ends the thread.
+  #[cfg(target_os = "windows")]
+  vblank: Option<crate::vblank::Source>,
+  /// Wayland frame callbacks that start this window's frames.
+  #[cfg(target_os = "linux")]
+  frame_callback: frame_callback::State,
 }
 
 impl Drop for HostWindow {
@@ -299,29 +306,35 @@ pub fn open(id: u64, request: OpenRequest) -> Result<(), String> {
   Ok(())
 }
 
-/// Matches the macOS display link to whether this window has a frame armed.
+/// Matches the window's refresh signal to whether it has a frame armed.
 ///
-/// Other platforms pace from the monitor period alone.
+/// That signal is the macOS display link, the Windows vertical blank, or a
+/// Wayland frame callback. A window without one, including an X11 window,
+/// arms the timer one monitor period after the frame that queued it.
 pub fn sync_frame_link(id: u64) {
-  #[cfg(target_os = "macos")]
-  {
-    if session::headless() {
-      return;
-    }
-    OS.with(|slot| {
-      let mut guard = slot.borrow_mut();
-      let Some(os) = guard.as_mut() else {
-        return;
-      };
-      let Some(window_id) = os.app.by_surface.get(&id).copied() else {
-        return;
-      };
-      os.app.sync_link(window_id);
-    });
+  if session::headless() {
+    return;
   }
-  #[cfg(not(target_os = "macos"))]
-  {
-    let _ = id;
+  let synced = OS.with(|slot| {
+    let mut guard = slot.borrow_mut();
+    let Some(os) = guard.as_mut() else {
+      return false;
+    };
+    let Some(window_id) = os.app.by_surface.get(&id).copied() else {
+      return false;
+    };
+    os.app.sync_link(window_id)
+  });
+  if !synced {
+    inbox::fall_back_to_timer(id);
+  }
+}
+
+/// Starts the cycles whose refresh a vertical-blank thread recorded.
+pub(crate) fn collect_refreshes() {
+  #[cfg(target_os = "windows")]
+  for (id, at) in crate::vblank::take() {
+    inbox::note_display_refresh(id, at);
   }
 }
 
@@ -579,7 +592,7 @@ mod frame_link {
         };
         // This fire is the refresh that starts the cycle. The callbacks
         // run when the event loop next turns, before that frame is submitted.
-        if inbox::note_display_refresh(id) {
+        if inbox::note_display_refresh(id, std::time::Instant::now()) {
           super::wake_loop();
         }
       }
@@ -1039,6 +1052,128 @@ fn hwnd_of(window: &Window) -> Option<isize> {
   }
 }
 
+/// Starts a window's frames on the vertical blank of its monitor.
+#[cfg(target_os = "windows")]
+mod vertical_blank {
+  use std::sync::{Arc, Mutex};
+
+  use crate::surface::inbox;
+  use crate::vblank::{Source, Waker};
+
+  pub(super) fn sync(host: &mut super::HostWindow) {
+    let id = host.surface_id;
+    if !inbox::frame_armed(id) {
+      if let Some(source) = host.vblank.as_ref() {
+        source.disarm();
+      }
+      return;
+    }
+    let Some(hwnd) = super::hwnd_of(&host.window) else {
+      inbox::fall_back_to_timer(id);
+      return;
+    };
+    // Read on every arm, so the frame after a move waits on the new monitor.
+    let monitor = crate::vblank::monitor_of(hwnd);
+    if host.vblank.is_none() {
+      host.vblank = waker().and_then(|wake| Source::start(id, monitor, wake));
+    }
+    let armed = host
+      .vblank
+      .as_ref()
+      .is_some_and(|source| source.arm(monitor));
+    if !armed {
+      // No vertical blank can be read. A timestamp is the only way to start
+      // the cycle.
+      inbox::fall_back_to_timer(id);
+    }
+  }
+
+  fn waker() -> Option<Waker> {
+    let proxy = super::PROXY.with(|slot| slot.borrow().clone())?;
+    let proxy = Mutex::new(proxy);
+    Some(Arc::new(move || {
+      if let Ok(proxy) = proxy.lock() {
+        let _ = proxy.send_event(super::Wake);
+      }
+    }))
+  }
+}
+
+/// Starts a Wayland window's frames on the compositor's frame callback.
+///
+/// A present asks for a frame callback through `pre_present_notify`, and
+/// winit holds a requested redraw until that callback arrives. An armed
+/// frame requests that redraw and starts its cycle when it is delivered.
+/// X11 has no such signal, so an X11 window uses the timer.
+#[cfg(target_os = "linux")]
+mod frame_callback {
+  use std::cell::Cell;
+  use std::time::Instant;
+
+  use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+  use winit::window::Window;
+
+  use crate::surface::inbox;
+
+  pub(super) struct State {
+    wayland: bool,
+    /// A present since the last refresh asked for a frame callback.
+    requested: Cell<bool>,
+    /// The armed frame waits for the redraw that callback releases.
+    awaiting: Cell<bool>,
+  }
+
+  impl State {
+    pub(super) fn new(window: &Window) -> Self {
+      let wayland = window.window_handle().is_ok_and(|handle| {
+        matches!(handle.as_raw(), RawWindowHandle::Wayland(_))
+      });
+      Self {
+        wayland,
+        requested: Cell::new(false),
+        awaiting: Cell::new(false),
+      }
+    }
+
+    pub(super) fn note_present(&self) {
+      self.requested.set(true);
+    }
+  }
+
+  pub(super) fn sync(host: &super::HostWindow) {
+    let state = &host.frame_callback;
+    let id = host.surface_id;
+    if !inbox::frame_armed(id) {
+      state.awaiting.set(false);
+      return;
+    }
+    if !state.wayland {
+      inbox::fall_back_to_timer(id);
+      return;
+    }
+    if state.awaiting.replace(true) {
+      return;
+    }
+    host.window.request_redraw();
+  }
+
+  /// `true` when this redraw is the one an armed frame waited for.
+  pub(super) fn on_redraw(host: &super::HostWindow) -> bool {
+    let state = &host.frame_callback;
+    if !state.awaiting.replace(false) {
+      return false;
+    }
+    if state.requested.replace(false) {
+      inbox::note_display_refresh(host.surface_id, Instant::now());
+    } else {
+      // Nothing was presented, so no callback was pending and winit
+      // delivered the redraw at once. Wait one period instead.
+      inbox::fall_back_to_timer(host.surface_id);
+    }
+    true
+  }
+}
+
 pub(crate) fn with_window<T>(
   id: u64,
   body: impl FnOnce(&Window) -> T,
@@ -1130,6 +1265,8 @@ impl App {
     }
     let window_id = window.id();
     let surface = self.make_surface(&window);
+    #[cfg(target_os = "linux")]
+    let frame_callback = frame_callback::State::new(&window);
     self.windows.insert(
       window_id,
       HostWindow {
@@ -1142,6 +1279,10 @@ impl App {
         configured: false,
         #[cfg(target_os = "macos")]
         frame_link: None,
+        #[cfg(target_os = "windows")]
+        vblank: None,
+        #[cfg(target_os = "linux")]
+        frame_callback,
       },
     );
     self.by_surface.insert(id, window_id);
@@ -1238,11 +1379,24 @@ impl App {
     self.sync_link(window_id);
   }
 
-  #[cfg(target_os = "macos")]
-  fn sync_link(&mut self, window_id: WindowId) {
-    if let Some(host) = self.windows.get_mut(&window_id) {
-      frame_link::sync(host);
-    }
+  /// `false` when the window does not exist yet.
+  fn sync_link(&mut self, window_id: WindowId) -> bool {
+    let Some(host) = self.windows.get_mut(&window_id) else {
+      return false;
+    };
+    #[cfg(target_os = "macos")]
+    frame_link::sync(host);
+    #[cfg(target_os = "windows")]
+    vertical_blank::sync(host);
+    #[cfg(target_os = "linux")]
+    frame_callback::sync(host);
+    #[cfg(not(any(
+      target_os = "macos",
+      target_os = "windows",
+      target_os = "linux"
+    )))]
+    inbox::fall_back_to_timer(host.surface_id);
+    true
   }
 
   fn publish_size(&mut self, window_id: WindowId) {
@@ -1351,6 +1505,8 @@ impl App {
     };
     if notify {
       host.window.pre_present_notify();
+      #[cfg(target_os = "linux")]
+      host.frame_callback.note_present();
     }
     let Some(surface) = host.surface.as_ref() else {
       return Err(false);
@@ -1586,6 +1742,14 @@ impl App {
         inbox::push(id, crate::surface::inbox::Raw::Media);
       }
       WindowEvent::RedrawRequested => {
+        #[cfg(target_os = "linux")]
+        if self
+          .windows
+          .get(&window_id)
+          .is_some_and(frame_callback::on_redraw)
+        {
+          return;
+        }
         let _ = self.present_window(window_id);
       }
       WindowEvent::ModifiersChanged(modifiers) => {

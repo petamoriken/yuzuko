@@ -12,7 +12,7 @@ use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 use yuzuko_core::op::{Js, OpError, host_ref, traced, traced_local};
-use yuzuko_core::performance_now_ms;
+
 use yuzuko_dom::{EventTarget, dispatch_focus, dispatch_simple};
 use yuzuko_macros::op;
 
@@ -671,9 +671,11 @@ impl Window {
     now: std::time::Instant,
     allow_fallback: bool,
   ) {
-    if !inbox::take_due_frame(id, now, allow_fallback) {
+    let Some(started) = inbox::take_due_frame(id, now, allow_fallback) else {
       return;
-    }
+    };
+    // Every callback in this frame receives the time the frame started.
+    let stamp = yuzuko_core::performance_ms_at(started);
     let Some(object) = inbox::object(scope, id) else {
       return;
     };
@@ -700,7 +702,7 @@ impl Window {
       let thrown = {
         v8::tc_scope!(let tc, scope);
         let function = v8::Local::new(tc, &callback);
-        let time = v8::Number::new(tc, performance_now_ms());
+        let time = v8::Number::new(tc, stamp);
         let failed = function.call(tc, object.into(), &[time.into()]).is_none();
         if failed {
           tc.exception().map(|value| v8::Global::new(tc, value))

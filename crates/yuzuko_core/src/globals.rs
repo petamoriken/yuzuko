@@ -187,6 +187,17 @@ pub fn performance_now_ms() -> f64 {
   host::with(|state| state.time_origin.elapsed().as_secs_f64() * 1000.0)
 }
 
+/// `instant` on the `performance.now()` timeline. An instant before the time
+/// origin is `0`.
+pub fn performance_ms_at(instant: std::time::Instant) -> f64 {
+  host::with(|state| {
+    instant
+      .saturating_duration_since(state.time_origin)
+      .as_secs_f64()
+      * 1000.0
+  })
+}
+
 pub fn time_origin_ms() -> f64 {
   host::with(|state| state.time_origin_ms)
 }
