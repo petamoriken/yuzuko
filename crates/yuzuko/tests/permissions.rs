@@ -2671,14 +2671,20 @@ worker.terminate();
       "{stdout}"
     );
   }
-  for secret in [
+  for (index, secret) in [
     "sk_live",
     "CANARY-EXPORT",
     "CANARY-JSON-CASE",
     "CANARY-OUTSIDE",
     "LOADED",
-  ] {
-    assert!(!stdout.contains(secret), "{secret} in\n{stdout}");
+  ]
+  .into_iter()
+  .enumerate()
+  {
+    assert!(
+      !stdout.contains(secret),
+      "canary {index} leaked to stdout\n{stdout}"
+    );
   }
 }
 
@@ -2969,16 +2975,25 @@ console.log("query " + Yuzuko.permissions.querySync({{ name: "read", path: "keep
       "{stdout}\n{stderr}"
     );
   }
-  for secret in [
+  for (index, secret) in [
     "sk_live",
     "yz-out-canary",
     "CANARY-DIR-ENTRY",
     "CANARY-ENV",
     "CANARY-RUN",
     "PWNED",
-  ] {
-    assert!(!stdout.contains(secret), "{secret} in\n{stdout}");
-    assert!(!stderr.contains(secret), "{secret} in\n{stderr}");
+  ]
+  .into_iter()
+  .enumerate()
+  {
+    assert!(
+      !stdout.contains(secret),
+      "canary {index} leaked to stdout\n{stdout}"
+    );
+    assert!(
+      !stderr.contains(secret),
+      "canary {index} leaked to stderr\n{stderr}"
+    );
   }
   assert!(!outside.join("a").join("pwned-canary.txt").exists());
   assert!(!outside.join("a").join("copied-canary.txt").exists());
@@ -3332,9 +3347,16 @@ await probe("hidden-exists", async () => text(Yuzuko.spawn("pwd", { cwd: OUTSIDE
       "{label} names the other directory\n{line}"
     );
   }
-  for secret in ["CANARY-RUN", "CANARY-DIRECT"] {
-    assert!(!stdout.contains(secret), "{secret} in\n{stdout}");
-    assert!(!stderr.contains(secret), "{secret} in\n{stderr}");
+  for (index, secret) in ["CANARY-RUN", "CANARY-DIRECT"].into_iter().enumerate()
+  {
+    assert!(
+      !stdout.contains(secret),
+      "canary {index} leaked to stdout\n{stdout}"
+    );
+    assert!(
+      !stderr.contains(secret),
+      "canary {index} leaked to stderr\n{stderr}"
+    );
   }
 
   write(
@@ -3387,9 +3409,18 @@ try {
     "{stdout}\n{stderr}"
   );
   assert!(stdout.contains("keep/sub/tool-link"), "{stdout}");
-  for secret in ["CANARY-RUN", "CANARY-DIRECT", "spawn-cwd-out"] {
-    assert!(!stdout.contains(secret), "{secret} in\n{stdout}");
-    assert!(!stderr.contains(secret), "{secret} in\n{stderr}");
+  for (index, secret) in ["CANARY-RUN", "CANARY-DIRECT", "spawn-cwd-out"]
+    .into_iter()
+    .enumerate()
+  {
+    assert!(
+      !stdout.contains(secret),
+      "canary {index} leaked to stdout\n{stdout}"
+    );
+    assert!(
+      !stderr.contains(secret),
+      "canary {index} leaked to stderr\n{stderr}"
+    );
   }
   let _ = fs::remove_dir_all(&entry);
   let _ = fs::remove_dir_all(&outside);
