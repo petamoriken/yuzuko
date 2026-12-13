@@ -2031,6 +2031,44 @@ Yuzuko.test("an uncaptured validation error is an event", async () => {
   device.destroy();
 });
 
+Yuzuko.test(
+  "destroy releases a scope that would capture another device",
+  async () => {
+    const adapter = await adapterOrSkip();
+    if (!adapter) {
+      return;
+    }
+    const stale = await adapter.requestDevice();
+    stale.pushErrorScope("validation");
+    stale.destroy();
+    const device = await adapter.requestDevice();
+    const seen = new Promise<Event>((resolve) => {
+      device.addEventListener("uncapturederror", resolve, { once: true });
+    });
+    device.createBuffer({ size: 1024, usage: 0xffff });
+    const event = await Promise.race([
+      seen,
+      new Promise<Event | null>((resolve) =>
+        setTimeout(() => resolve(null), 1000)
+      ),
+    ]);
+    assert(event instanceof GPUUncapturedErrorEvent, "uncaptured");
+    if (!(event instanceof GPUUncapturedErrorEvent)) {
+      throw new Error("uncaptured");
+    }
+    assert(event.error instanceof GPUValidationError, "validation");
+    assert(await stale.popErrorScope() === null, "destroyed scope");
+    let empty = "";
+    try {
+      await stale.popErrorScope();
+    } catch (error) {
+      empty = errorName(error);
+    }
+    assert(empty === "OperationError", "empty destroyed scope");
+    device.destroy();
+  },
+);
+
 function throwName(fn: () => void): string {
   try {
     fn();

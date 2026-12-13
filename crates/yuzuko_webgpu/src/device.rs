@@ -276,6 +276,7 @@ impl GpuDevice {
       ));
     }
     resource::detach_device_mappings(scope, self.id);
+    release_shared_scopes(self.id);
     state::destroy(scope, self.id);
     Ok(())
   }
@@ -1154,24 +1155,11 @@ impl ScopeFailure {
   }
 }
 
-fn finish_scope(id: u64) -> Result<Option<ScopeFailure>, OpError> {
-  let popped = state::pop_scope(id)?;
-  let lost = state::device_is_lost(id);
-  let device = state::wgpu_device(id)?;
-  let _ = device.poll(wgpu::PollType::Wait {
-    submission_index: None,
-    timeout: Some(std::time::Duration::from_secs(5)),
-  });
-  // Newer scopes from other devices sit above this one on the single wgpu
-  // stack. Pop them first, keep the error on that device, and push the scope
-  // again after this one is gone.
-  let state::PoppedScope {
-    guard,
-    kind,
-    synthetic,
-    captured,
-    mut displaced,
-  } = popped;
+/// Pop newer scopes from other devices, keep their errors, and return the
+/// kinds to push again after this device's guard is popped.
+fn capture_displaced(
+  displaced: &mut state::DisplacedScopes,
+) -> Vec<(u64, state::ScopeKind)> {
   let mut restore = Vec::new();
   for item in displaced.take() {
     let depth = restore
@@ -1184,16 +1172,73 @@ fn finish_scope(id: u64) -> Result<Option<ScopeFailure>, OpError> {
     }
     restore.push((item.id, item.kind));
   }
-  let error = pollster::block_on(guard.pop());
+  restore
+}
+
+fn repush_displaced(
+  restore: Vec<(u64, state::ScopeKind)>,
+) -> Result<(), OpError> {
   let mut repush_error = None;
   for (other, kind) in restore.into_iter().rev() {
     if let Err(error) = state::repush_scope(other, kind) {
       repush_error.get_or_insert(error);
     }
   }
-  if let Some(error) = repush_error {
-    return Err(error);
+  match repush_error {
+    Some(error) => Err(error),
+    None => Ok(()),
   }
+}
+
+/// `destroy` drops this device's wgpu scopes. JavaScript scopes stay so a
+/// later pop resolves `null`, and they stop capturing errors for the shared
+/// device.
+fn release_shared_scopes(id: u64) {
+  if let Ok(device) = state::wgpu_device(id) {
+    let _ = device.poll(wgpu::PollType::Wait {
+      submission_index: None,
+      timeout: Some(std::time::Duration::from_secs(5)),
+    });
+  }
+  while state::has_device_guard(id) {
+    let Ok(mut popped) = state::release_top_guard(id) else {
+      break;
+    };
+    let Some(guard) = popped.guard.take() else {
+      break;
+    };
+    let restore = capture_displaced(&mut popped.displaced);
+    let _ = pollster::block_on(guard.pop());
+    if repush_displaced(restore).is_err() {
+      break;
+    }
+  }
+}
+
+fn finish_scope(id: u64) -> Result<Option<ScopeFailure>, OpError> {
+  let state::PoppedScope {
+    guard,
+    kind,
+    synthetic,
+    captured,
+    mut displaced,
+  } = state::pop_scope(id)?;
+  let lost = state::device_is_lost(id);
+  // `destroy` already popped the wgpu guard. The promise resolves `null`.
+  let Some(guard) = guard else {
+    return Ok(None);
+  };
+  let device = state::wgpu_device(id)?;
+  let _ = device.poll(wgpu::PollType::Wait {
+    submission_index: None,
+    timeout: Some(std::time::Duration::from_secs(5)),
+  });
+  // Newer scopes from other devices sit above this one on the single wgpu
+  // stack. Pop them first, keep the error on that device, and push the scope
+  // again after this one is gone.
+  let restore = capture_displaced(&mut displaced);
+  let error = pollster::block_on(guard.pop());
+  repush_displaced(restore)?;
   // The scope stack is already popped. A lost device resolves `null`.
   if lost {
     return Ok(None);

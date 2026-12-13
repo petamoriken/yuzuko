@@ -43,6 +43,9 @@ pub struct ErrorScope {
   /// A wgpu error taken while this scope was moved out from under another
   /// device. The re-pushed guard is empty.
   pub captured: Option<ScopeCapture>,
+  /// The wgpu guard was popped when the device was destroyed. `popErrorScope`
+  /// still resolves `null`, and the scope no longer captures later errors.
+  pub released: bool,
 }
 
 /// Guards for every JavaScript device, in the order they were pushed.
@@ -101,7 +104,8 @@ impl Drop for DisplacedScopes {
 pub struct PoppedScope {
   /// Dropped before `guard`.
   pub displaced: DisplacedScopes,
-  pub guard: wgpu::ErrorScopeGuard,
+  /// `None` when `destroy` already popped the wgpu scope.
+  pub guard: Option<wgpu::ErrorScopeGuard>,
   pub kind: ScopeKind,
   pub synthetic: Option<String>,
   pub captured: Option<ScopeCapture>,
@@ -284,6 +288,7 @@ pub fn push_scope(
       kind,
       synthetic: None,
       captured: None,
+      released: false,
     });
     Ok(())
   })?;
@@ -343,20 +348,69 @@ pub fn device_is_lost(id: u64) -> bool {
   })
 }
 
-pub fn pop_scope(id: u64) -> Result<PoppedScope, OpError> {
+pub fn has_device_guard(id: u64) -> bool {
+  SCOPES
+    .with(|scopes| scopes.borrow().guards.iter().any(|(owner, _)| *owner == id))
+}
+
+/// Pop the newest JavaScript scope. `destroy` already popped its wgpu guard,
+/// so the caller resolves `null` and must not pop again.
+fn pop_released_scope(id: u64) -> Result<PoppedScope, OpError> {
   let none =
     || OpError::dom("OperationError", "There is no error scope on the stack");
-  let has_scope = DEVICES.with(|devices| {
-    let devices = devices.borrow();
-    let live = devices.get(&id).ok_or_else(device_lost_error)?;
-    Ok(!live.scopes.is_empty())
+  let scope = DEVICES.with(|devices| {
+    let mut devices = devices.borrow_mut();
+    let live = devices.get_mut(&id).ok_or_else(device_lost_error)?;
+    if !live.scopes.last().is_some_and(|scope| scope.released) {
+      return Err(none());
+    }
+    live.scopes.pop().ok_or_else(none)
   })?;
-  if !has_scope {
-    return Err(none());
-  }
-  // One wgpu device, so every JavaScript scope shares one stack. Pop newer
-  // scopes from other devices first. The caller saves their errors and
-  // pushes those scopes again.
+  Ok(PoppedScope {
+    displaced: DisplacedScopes { items: Vec::new() },
+    guard: None,
+    kind: scope.kind,
+    synthetic: scope.synthetic,
+    captured: scope.captured,
+  })
+}
+
+fn mark_newest_unreleased(id: u64) {
+  DEVICES.with(|devices| {
+    let mut devices = devices.borrow_mut();
+    let Some(live) = devices.get_mut(&id) else {
+      return;
+    };
+    if let Some(scope) =
+      live.scopes.iter_mut().rev().find(|scope| !scope.released)
+    {
+      scope.released = true;
+    }
+  });
+}
+
+fn unreleased_kind(id: u64, depth_from_top: usize) -> Option<ScopeKind> {
+  DEVICES.with(|devices| {
+    let devices = devices.borrow();
+    let live = devices.get(&id)?;
+    let count = live.scopes.iter().filter(|scope| !scope.released).count();
+    let index = count.checked_sub(depth_from_top + 1)?;
+    live
+      .scopes
+      .iter()
+      .filter(|scope| !scope.released)
+      .nth(index)
+      .map(|scope| scope.kind)
+  })
+}
+
+/// Take this device's newest wgpu guard without removing the JavaScript
+/// scope. Newer guards from other devices come back in `displaced`.
+fn take_top_guard(
+  id: u64,
+) -> Result<(wgpu::ErrorScopeGuard, DisplacedScopes), OpError> {
+  let none =
+    || OpError::dom("OperationError", "There is no error scope on the stack");
   let mut displaced = DisplacedScopes { items: Vec::new() };
   let guard = loop {
     let Some((owner, guard)) =
@@ -367,18 +421,8 @@ pub fn pop_scope(id: u64) -> Result<PoppedScope, OpError> {
     if owner == id {
       break guard;
     }
-    let kind = DEVICES.with(|devices| {
-      let devices = devices.borrow();
-      let taken = displaced.taken(owner);
-      devices.get(&owner).and_then(|live| {
-        live
-          .scopes
-          .len()
-          .checked_sub(taken + 1)
-          .and_then(|index| live.scopes.get(index).map(|scope| scope.kind))
-      })
-    });
-    let Some(kind) = kind else {
+    let taken = displaced.taken(owner);
+    let Some(kind) = unreleased_kind(owner, taken) else {
       // The device is gone. This guard is the newest one, so pop it now.
       drop(guard.pop());
       continue;
@@ -389,22 +433,57 @@ pub fn pop_scope(id: u64) -> Result<PoppedScope, OpError> {
       kind,
     });
   };
+  Ok((guard, displaced))
+}
+
+pub fn pop_scope(id: u64) -> Result<PoppedScope, OpError> {
+  let none =
+    || OpError::dom("OperationError", "There is no error scope on the stack");
+  let released = DEVICES.with(|devices| {
+    let devices = devices.borrow();
+    let live = devices.get(&id).ok_or_else(device_lost_error)?;
+    Ok(live.scopes.last().map(|scope| scope.released))
+  })?;
+  let Some(released) = released else {
+    return Err(none());
+  };
+  if released {
+    return pop_released_scope(id);
+  }
+  // One wgpu device, so every JavaScript scope shares one stack. Pop newer
+  // scopes from other devices first. The caller saves their errors and
+  // pushes those scopes again.
+  let (guard, displaced) = take_top_guard(id)?;
   let (kind, synthetic, captured) = DEVICES
     .with(|devices| {
       devices.borrow_mut().get_mut(&id).and_then(|live| {
-        live
-          .scopes
-          .pop()
-          .map(|scope| (scope.kind, scope.synthetic, scope.captured))
+        let index = live.scopes.iter().rposition(|scope| !scope.released)?;
+        let scope = live.scopes.remove(index);
+        Some((scope.kind, scope.synthetic, scope.captured))
       })
     })
     .ok_or_else(none)?;
   Ok(PoppedScope {
     displaced,
-    guard,
+    guard: Some(guard),
     kind,
     synthetic,
     captured,
+  })
+}
+
+/// Pop this device's wgpu guards and keep the JavaScript scopes. A later
+/// `popErrorScope` resolves `null`. The guards no longer capture errors for
+/// every other device that shares this wgpu device.
+pub fn release_top_guard(id: u64) -> Result<PoppedScope, OpError> {
+  let (guard, displaced) = take_top_guard(id)?;
+  mark_newest_unreleased(id);
+  Ok(PoppedScope {
+    displaced,
+    guard: Some(guard),
+    kind: ScopeKind::Validation,
+    synthetic: None,
+    captured: None,
   })
 }
 

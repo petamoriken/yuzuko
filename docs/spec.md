@@ -679,7 +679,7 @@ The WebGPU surface is:
 - `copyBufferToBuffer`, `copyTextureToBuffer`, `copyTextureToTexture`, `clearBuffer`, `resolveQuerySet`, and indexed and indirect draws (`setIndexBuffer`, `drawIndexed`, `drawIndirect`, `drawIndexedIndirect`, `dispatchWorkgroupsIndirect`)
 - Depth and stencil attachments, occlusion queries, and timestamp queries when `timestamp-query` is enabled
 - `copyExternalImageToTexture` drawing an `ImageBitmap`, an `ImageData`, an `OffscreenCanvas`, or a `VideoFrame`
-- `pushErrorScope` / `popErrorScope` for `"validation"`, `"out-of-memory"`, and `"internal"`. A validation failure reported through `popErrorScope` is a `GPUValidationError`. An empty stack rejects `OperationError`. A lost device still pops one scope, and the promise resolves `null`
+- `pushErrorScope` / `popErrorScope` for `"validation"`, `"out-of-memory"`, and `"internal"`. A validation failure reported through `popErrorScope` is a `GPUValidationError`. An empty stack rejects `OperationError`. A lost device still pops one scope, and the promise resolves `null`. `destroy` releases that device's scopes from the shared wgpu stack, so a later error on another device is uncaptured
 - `GPUDevice.lost` and `destroy`. `device.lost` resolves from `destroy`
 - Adapter limits and features published in specification vocabulary
 - Unimplemented methods throw `NotSupportedError`
