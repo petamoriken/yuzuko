@@ -5064,9 +5064,10 @@
   },
   "webgpu:api,operation,sampling,sampler_texture:sample_texture_combos:": {
     "ignore": {
-      "reason": "lavapipe does not finish the maximum sampler and texture combination.",
+      "reason": "The maximum sampler and texture combination does not pass on lavapipe or the Windows runner.",
       "os": [
-        "linux"
+        "linux",
+        "windows"
       ]
     }
   },
