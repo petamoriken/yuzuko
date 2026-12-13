@@ -884,6 +884,7 @@ pub fn shutdown() {
   });
 }
 
+#[cfg(target_os = "macos")]
 fn wake_loop() {
   PROXY.with(|slot| {
     if let Some(proxy) = slot.borrow().as_ref() {
