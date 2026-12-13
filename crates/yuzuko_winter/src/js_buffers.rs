@@ -35,26 +35,25 @@ pub fn buffer_source(
     {
       return Ok(Some(Vec::new()));
     }
-    let mut bytes = vec![0u8; view.byte_length()];
-    let written = view.copy_contents(&mut bytes);
-    bytes.truncate(written);
+    let length = view.byte_length();
+    let mut bytes = Vec::with_capacity(length);
+    // `copy_contents_uninit` initializes the prefix it reports.
+    let written = view
+      .copy_contents_uninit(bytes.spare_capacity_mut())
+      .min(length);
+    unsafe { bytes.set_len(written) };
     return Ok(Some(bytes));
   }
   if let Ok(buffer) = v8::Local::<v8::ArrayBuffer>::try_from(value) {
     if buffer.was_detached() {
       return Ok(Some(Vec::new()));
     }
-    let length = buffer.byte_length();
-    let mut bytes = vec![0u8; length];
-    if let Some(data) = buffer.data() {
-      unsafe {
-        std::ptr::copy_nonoverlapping(
-          data.as_ptr().cast::<u8>(),
-          bytes.as_mut_ptr(),
-          length,
-        );
+    let bytes = match buffer.data() {
+      Some(data) => {
+        copied_bytes(data.as_ptr().cast::<u8>(), buffer.byte_length())
       }
-    }
+      None => Vec::new(),
+    };
     return Ok(Some(bytes));
   }
   Ok(None)
@@ -63,21 +62,30 @@ pub fn buffer_source(
 #[inline]
 fn shared_bytes(buffer: &v8::SharedArrayBuffer) -> Vec<u8> {
   let length = buffer.byte_length();
-  let mut bytes = vec![0u8; length];
   if length == 0 {
-    return bytes;
+    return Vec::new();
   }
   let store = buffer.get_backing_store();
   let Some(data) = store.data() else {
-    return bytes;
+    return Vec::new();
   };
   // The store stays alive for this copy, and `length` is its current size.
+  copied_bytes(data.as_ptr().cast::<u8>(), length)
+}
+
+/// Copies `len` bytes from `src`. A null pointer or a zero length yields an
+/// empty buffer. A missing store must not become an all-zero key, nonce, IV,
+/// or salt.
+#[inline]
+fn copied_bytes(src: *const u8, len: usize) -> Vec<u8> {
+  if len == 0 || src.is_null() {
+    return Vec::new();
+  }
+  let mut bytes = Vec::with_capacity(len);
   unsafe {
-    std::ptr::copy_nonoverlapping(
-      data.as_ptr().cast::<u8>(),
-      bytes.as_mut_ptr(),
-      length,
-    );
+    let dest = bytes.spare_capacity_mut().as_mut_ptr().cast::<u8>();
+    std::ptr::copy_nonoverlapping(src, dest, len);
+    bytes.set_len(len);
   }
   bytes
 }
