@@ -623,17 +623,22 @@ fn enumerate(subtype_id: &GUID) -> Result<Activates, DecodeError> {
       guidMajorType: MFMediaType_Video,
       guidSubtype: *subtype_id,
     };
-    let mut list: *mut Option<IMFActivate> = null_mut();
+    // `MFTEnumEx` writes the list. It is uninitialized until the call succeeds.
+    let mut list = std::mem::MaybeUninit::uninit();
     let mut count = 0u32;
     let status = MFTEnumEx(
       MFT_CATEGORY_VIDEO_DECODER,
       MFT_ENUM_FLAG_SYNCMFT,
       Some(from_ref(&input)),
       None,
-      from_mut(&mut list),
+      list.as_mut_ptr(),
       from_mut(&mut count),
     );
-    if !status.is_ok() || count == 0 || list.is_null() {
+    if !status.is_ok() {
+      return Err(DecodeError::Unsupported);
+    }
+    let list = list.assume_init();
+    if count == 0 || list.is_null() {
       release_activates(list, count);
       return Err(DecodeError::Unsupported);
     }
