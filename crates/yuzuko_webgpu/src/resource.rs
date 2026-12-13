@@ -1717,6 +1717,21 @@ pub fn create_texture(
       })
     }
   };
+  if allocated {
+    zero_new_texture(
+      &handle.device,
+      &handle.queue,
+      &texture,
+      create_format,
+      create_dimension,
+      create_width,
+      create_height,
+      create_depth,
+      create_mips,
+      create_samples,
+      create_usage,
+    );
+  }
   let binding_view = if crate::state::has_core_features(device_id) {
     None
   } else {
@@ -1742,6 +1757,190 @@ pub fn create_texture(
     mip_level_count,
     binding_view,
   )))
+}
+
+/// WebGPU reads an untouched texture as zero. `COPY_DST` is not added:
+/// a texture that did not request it must still fail a copy. A
+/// multisampled color target cannot be copied into, so it is cleared.
+fn zero_new_texture(
+  device: &wgpu::Device,
+  queue: &wgpu::Queue,
+  texture: &wgpu::Texture,
+  format: wgpu::TextureFormat,
+  dimension: wgpu::TextureDimension,
+  width: u32,
+  height: u32,
+  depth: u32,
+  mips: u32,
+  samples: u32,
+  usage: wgpu::TextureUsages,
+) {
+  let _validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+  let _internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+  let color = !format.is_depth_stencil_format();
+  if samples == 1 && color && usage.contains(wgpu::TextureUsages::COPY_DST) {
+    write_zero_mips(
+      queue, texture, format, dimension, width, height, depth, mips,
+    );
+  } else if color
+    && dimension == wgpu::TextureDimension::D2
+    && usage.contains(wgpu::TextureUsages::RENDER_ATTACHMENT)
+  {
+    clear_color_layers(device, queue, texture, depth, mips);
+  }
+}
+
+fn write_zero_mips(
+  queue: &wgpu::Queue,
+  texture: &wgpu::Texture,
+  format: wgpu::TextureFormat,
+  dimension: wgpu::TextureDimension,
+  mut width: u32,
+  mut height: u32,
+  mut depth: u32,
+  mips: u32,
+) {
+  // Depth and stencil copies are rejected, and a failed write would be
+  // recorded on the device. Those formats are left to the allocation.
+  if format.is_depth_stencil_format() {
+    return;
+  }
+  let Some(block_bytes) = format.block_copy_size(None) else {
+    return;
+  };
+  if block_bytes == 0 {
+    return;
+  }
+  let (block_width, block_height) = format.block_dimensions();
+  if block_width == 0 || block_height == 0 {
+    return;
+  }
+  width = width.max(1);
+  height = height.max(1);
+  depth = depth.max(1);
+  // One scratch, at most 1 MiB or a single aligned row. The copy extent
+  // uses the physical block size, and bytes_per_row stays a multiple of 256.
+  let mut scratch = Vec::new();
+  for level in 0..mips.max(1) {
+    let blocks_x = u64::from(width.div_ceil(block_width));
+    let blocks_y = u64::from(height.div_ceil(block_height));
+    let physical_width = blocks_x.saturating_mul(u64::from(block_width));
+    let row_bytes = blocks_x.saturating_mul(u64::from(block_bytes));
+    let aligned = row_bytes.div_ceil(256) * 256;
+    let fits = aligned > 0
+      && aligned <= u64::from(u32::MAX)
+      && blocks_y > 0
+      && blocks_y <= u64::from(u32::MAX)
+      && physical_width <= u64::from(u32::MAX);
+    if fits {
+      let chunk_rows = ((1u64 << 20) / aligned).max(1).min(blocks_y);
+      let Ok(scratch_bytes) = usize::try_from(aligned * chunk_rows) else {
+        width = (width / 2).max(1);
+        height = (height / 2).max(1);
+        if dimension == wgpu::TextureDimension::D3 {
+          depth = (depth / 2).max(1);
+        }
+        continue;
+      };
+      if scratch.len() < scratch_bytes {
+        scratch.resize(scratch_bytes, 0);
+      }
+      let mut start = 0u64;
+      while start < blocks_y {
+        let rows = chunk_rows.min(blocks_y - start);
+        let origin_y = start.saturating_mul(u64::from(block_height));
+        let copy_height = rows.saturating_mul(u64::from(block_height));
+        let Ok(origin_y) = u32::try_from(origin_y) else {
+          break;
+        };
+        let Ok(copy_height) = u32::try_from(copy_height) else {
+          break;
+        };
+        let Ok(rows_u32) = u32::try_from(rows) else {
+          break;
+        };
+        let Ok(used) = usize::try_from(aligned.saturating_mul(rows)) else {
+          break;
+        };
+        for layer in 0..depth {
+          queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+              texture,
+              mip_level: level,
+              origin: wgpu::Origin3d {
+                x: 0,
+                y: origin_y,
+                z: layer,
+              },
+              aspect: wgpu::TextureAspect::All,
+            },
+            &scratch[..used],
+            wgpu::TexelCopyBufferLayout {
+              offset: 0,
+              bytes_per_row: Some(aligned as u32),
+              rows_per_image: Some(rows_u32),
+            },
+            wgpu::Extent3d {
+              width: physical_width as u32,
+              height: copy_height,
+              depth_or_array_layers: 1,
+            },
+          );
+        }
+        start += rows;
+      }
+    }
+    width = (width / 2).max(1);
+    height = (height / 2).max(1);
+    if dimension == wgpu::TextureDimension::D3 {
+      depth = (depth / 2).max(1);
+    }
+  }
+}
+
+fn clear_color_layers(
+  device: &wgpu::Device,
+  queue: &wgpu::Queue,
+  texture: &wgpu::Texture,
+  layers: u32,
+  mips: u32,
+) {
+  let mut views = Vec::new();
+  for level in 0..mips.max(1) {
+    for layer in 0..layers.max(1) {
+      views.push(texture.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2),
+        base_mip_level: level,
+        mip_level_count: Some(1),
+        base_array_layer: layer,
+        array_layer_count: Some(1),
+        ..Default::default()
+      }));
+    }
+  }
+  let mut encoder =
+    device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+      label: Some("yuzuko-webgpu-texture-zero"),
+    });
+  for view in &views {
+    let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+      label: Some("yuzuko-webgpu-texture-zero"),
+      color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+        view,
+        depth_slice: None,
+        resolve_target: None,
+        ops: wgpu::Operations {
+          load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+          store: wgpu::StoreOp::Store,
+        },
+      })],
+      depth_stencil_attachment: None,
+      timestamp_writes: None,
+      occlusion_query_set: None,
+      multiview_mask: None,
+    });
+  }
+  queue.submit([encoder.finish()]);
 }
 
 pub fn create_sampler(

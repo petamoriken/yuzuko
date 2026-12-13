@@ -8,9 +8,11 @@
 //! ```
 //!
 //! `tests/webgpu/expectations/<suite>.json` uses the WPT leaf schema:
-//! `true`, `false`, or `{"ignore": ...}`. The file name is the component
-//! before the first colon, so `unittests:` lands in `unittests.json` and
-//! `webgpu:` lands in `webgpu.json`. `false` means the case did not pass.
+//! `true`, `false`, `{"ignore": ...}`, or `{"pass": false, "ignore": ...}`
+//! when an operating-system list skips some hosts and the others are
+//! expected to fail. The file name is the component before the first colon,
+//! so `unittests:` lands in `unittests.json` and `webgpu:` lands in
+//! `webgpu.json`. `false` means the case did not pass.
 //! `YUZUKO_CTS_UPDATE=1` rewrites the suite files that ran.
 //! `YUZUKO_CTS_FILTER` runs that one query instead of the enrolled queries.
 //! A filtered update keeps cases in that suite file that did not run.
@@ -676,8 +678,9 @@ fn platform_index(platform: Platform) -> usize {
 }
 
 /// Record `observed` for this host. Ignores for other hosts stay.
-/// `no_ignore` drops the ignore that covered this host. A failure is
-/// `false` and does not keep `ignore`.
+/// `no_ignore` drops the ignore that covered this host. A failure keeps
+/// an operating-system ignore for the hosts that did not run. An all-host
+/// ignore cannot sit beside a result, so a failure there is `false`.
 fn merge_observation(
   previous: Option<&Expect>,
   observed: Observed,
@@ -696,10 +699,16 @@ fn merge_observation(
       }
       Expect { pass: true, ignore }
     }
-    Observed::Fail => Expect {
-      pass: false,
-      ignore: Note::No,
-    },
+    Observed::Fail => {
+      let ignore = match ignore {
+        Note::All { .. } => Note::No,
+        other => other,
+      };
+      Expect {
+        pass: false,
+        ignore,
+      }
+    }
     Observed::Skip | Observed::Ignored => {
       panic!("a skip is not a recorded result")
     }
@@ -754,7 +763,7 @@ fn parse_expect_object(
   }
   for name in map.keys() {
     match name.as_str() {
-      "ignore" => {}
+      "ignore" | "pass" => {}
       "reason" => {
         panic!("{key}: write the reason as the value of ignore or flaky")
       }
@@ -765,7 +774,20 @@ fn parse_expect_object(
   if matches!(ignore, Note::No) {
     panic!("{key}: unsupported expectation {}", Value::Object(map));
   }
-  Expect { pass: true, ignore }
+  let pass = match map.get("pass") {
+    None => true,
+    Some(Value::Bool(true)) => {
+      panic!("{key}: omit pass when the case is expected to pass");
+    }
+    Some(Value::Bool(false)) => {
+      if !matches!(ignore, Note::Clauses(_)) {
+        panic!("{key}: pass false needs an os list");
+      }
+      false
+    }
+    Some(_) => panic!("{key}: pass must be false"),
+  };
+  Expect { pass, ignore }
 }
 
 fn parse_mark(key: &str, label: &str, value: Option<&Value>) -> Note {
@@ -921,10 +943,18 @@ fn write_expectations(path: &Path, expectations: &BTreeMap<String, Expect>) {
 
 fn expect_json(expect: &Expect) -> Value {
   match &expect.ignore {
-    Note::All { reason } => json!({ "ignore": reason }),
-    Note::No | Note::Clauses(_) if !expect.pass => Value::Bool(false),
-    Note::No => Value::Bool(true),
+    Note::All { reason } => {
+      if !expect.pass {
+        panic!("pass false needs an os list");
+      }
+      json!({ "ignore": reason })
+    }
+    Note::Clauses(clauses) if !expect.pass => {
+      json!({ "pass": false, "ignore": clauses_json(clauses) })
+    }
     Note::Clauses(clauses) => json!({ "ignore": clauses_json(clauses) }),
+    Note::No if !expect.pass => Value::Bool(false),
+    Note::No => Value::Bool(true),
   }
 }
 
@@ -948,9 +978,9 @@ fn clauses_json(clauses: &[Clause]) -> Value {
   json!({ "reason": reason, "os": os })
 }
 
-/// `serde_json::Map` sorts keys. A condition object is written `reason`,
-/// then `os`. Every other object keeps sorted keys, which is what
-/// `to_string_pretty` emits.
+/// A condition object is written `reason`, then `os`. An expectation
+/// object is written `ignore`, then `pass`. Every other object keeps the
+/// map's order.
 fn pretty_json(value: &Value) -> String {
   let mut out = String::new();
   write_json(&mut out, value, 0);
@@ -1005,14 +1035,24 @@ fn object_keys(map: &serde_json::Map<String, Value>) -> Vec<String> {
       .keys()
       .all(|key| matches!(key.as_str(), "reason" | "os"));
   if note {
-    ["reason", "os"]
+    return ["reason", "os"]
       .into_iter()
       .filter(|key| map.contains_key(*key))
       .map(str::to_string)
-      .collect()
-  } else {
-    map.keys().cloned().collect()
+      .collect();
   }
+  let marked = map.contains_key("ignore")
+    && map
+      .keys()
+      .all(|key| matches!(key.as_str(), "ignore" | "pass"));
+  if marked {
+    return ["ignore", "pass"]
+      .into_iter()
+      .filter(|key| map.contains_key(*key))
+      .map(str::to_string)
+      .collect();
+  }
+  map.keys().cloned().collect()
 }
 
 fn push_indent(out: &mut String, level: usize) {
@@ -1128,6 +1168,50 @@ fn condition_object_writes_reason_before_os() {
 }
 
 #[test]
+fn webgpu_expectation_file_parses() {
+  let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    .join("../../tests/webgpu/expectations/webgpu.json");
+  let expectations = read_expectations(&path, false, false, "webgpu");
+  assert!(expectations.len() > 1000);
+}
+
+#[test]
+fn pass_false_keeps_an_os_ignore() {
+  let value = json!({
+    "ignore": {
+      "reason": "No GPU.",
+      "os": ["linux", "windows"]
+    },
+    "pass": false
+  });
+  let expect = parse_expect("case", value.clone());
+  assert!(!expect.pass);
+  assert!(noted_on(&expect.ignore, Platform::Linux));
+  assert!(!noted_on(&expect.ignore, Platform::Macos));
+  assert!(noted_on(&expect.ignore, Platform::Windows));
+  assert_eq!(expect_json(&expect), value);
+  assert!(mismatches_for("case", "fail", &expect, Platform::Macos).is_none());
+  assert!(mismatches_for("case", "ignore", &expect, Platform::Linux).is_none());
+  assert!(mismatches_for("case", "pass", &expect, Platform::Macos).is_some());
+  assert_eq!(
+    pretty_json(&expect_json(&expect)),
+    "{\n  \"ignore\": {\n    \"reason\": \"No GPU.\",\n    \"os\": [\n      \"linux\",\n      \"windows\"\n    ]\n  },\n  \"pass\": false\n}"
+  );
+}
+
+#[test]
+#[should_panic(expected = "omit pass when the case is expected to pass")]
+fn expectation_rejects_pass_true() {
+  parse_expect("case", json!({"ignore": "No GPU.", "pass": true}));
+}
+
+#[test]
+#[should_panic(expected = "pass false needs an os list")]
+fn expectation_rejects_pass_false_on_a_string_ignore() {
+  parse_expect("case", json!({"ignore": "No GPU.", "pass": false}));
+}
+
+#[test]
 fn false_accepts_fail_and_warn_only() {
   let expect = parse_expect("case", json!(false));
   assert!(mismatches_for("case", "fail", &expect, Platform::Macos).is_none());
@@ -1176,7 +1260,13 @@ fn update_keeps_ignore_for_a_host_that_did_not_run() {
   );
   let failed =
     merge_observation(Some(&previous), Observed::Fail, false, Platform::Macos);
-  assert_eq!(expect_json(&failed), json!(false));
+  assert_eq!(
+    expect_json(&failed),
+    json!({
+      "pass": false,
+      "ignore": {"reason": "No GPU.", "os": ["linux", "windows"]}
+    })
+  );
   let everywhere = parse_expect("case", json!({"ignore": "No GPU."}));
   let dropped =
     merge_observation(Some(&everywhere), Observed::Pass, true, Platform::Macos);
