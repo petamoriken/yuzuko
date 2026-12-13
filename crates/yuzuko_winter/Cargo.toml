@@ -46,8 +46,8 @@ ed448-goldilocks = { version = "0.14.0-pre.15", default-features = false, featur
 encoding_rs.workspace = true
 flate2 = { workspace = true, default-features = false, features = ["zlib-rs"] }
 getrandom = "0.4"
-h3 = { version = "0.0.8", optional = true }
-h3-quinn = { version = "0.0.10", optional = true }
+h3 = { version = "0.0.9", optional = true }
+h3-quinn = { version = "0.0.12", optional = true }
 hkdf = "0.13.0"
 hmac = "0.13.0"
 http-body-util = { version = "0.1.5", optional = true }
