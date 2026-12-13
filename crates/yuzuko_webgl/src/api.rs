@@ -1391,6 +1391,43 @@ context_impl!(WebGL2RenderingContext, "WebGL2RenderingContext", true, {
   ) -> Result<(), OpError> {
     binding::draw_buffers(scope, self.id, args)
   }
+
+  fn renderbuffer_storage_multisample(
+    &self,
+    target: u32,
+    samples: i32,
+    internalformat: u32,
+    width: i32,
+    height: i32,
+  ) {
+    binding::renderbuffer_storage_multisample(
+      self.id,
+      target,
+      samples,
+      internalformat,
+      width,
+      height,
+    );
+  }
+
+  fn blit_framebuffer(
+    &self,
+    src_x0: i32,
+    src_y0: i32,
+    src_x1: i32,
+    src_y1: i32,
+    dst_x0: i32,
+    dst_y0: i32,
+    dst_x1: i32,
+    dst_y1: i32,
+    mask: u32,
+    filter: u32,
+  ) {
+    binding::blit_framebuffer(
+      self.id, src_x0, src_y0, src_x1, src_y1, dst_x0, dst_y0, dst_x1, dst_y1,
+      mask, filter,
+    );
+  }
 });
 
 pub(crate) fn install(scope: &mut v8::PinScope) {

@@ -114,6 +114,8 @@ pub struct Rewritten {
   pub source: String,
   pub inputs: Vec<IoVar>,
   pub outputs: Vec<IoVar>,
+  /// Location of the hidden `gl_VertexID` attribute. Absent from `inputs`.
+  pub vertex_id: Option<u32>,
 }
 
 #[derive(Clone, Debug)]
@@ -318,6 +320,29 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   } else {
     (lowered, Vec::new())
   };
+  // `gl_VertexID` is the element index, which wgpu's `gl_VertexIndex` is not
+  // after the draw is assembled on the CPU. The declaration stays in front
+  // of any use. Its location is assigned after the other inputs, so a bound
+  // attribute can keep location 0. The name is then removed from the active
+  // attributes.
+  let uses_vertex_id = lowered
+    .iter()
+    .any(|token| matches!(token, Tok::Ident(name) if name == "yz_vertex_id"));
+  let lowered = if uses_vertex_id {
+    let mut declared = vec![
+      Tok::Ident("in".to_string()),
+      Tok::Space(" ".to_string()),
+      Tok::Ident("int".to_string()),
+      Tok::Space(" ".to_string()),
+      Tok::Ident("yz_vertex_id".to_string()),
+      Tok::Sym(';'),
+      Tok::Space("\n".to_string()),
+    ];
+    declared.extend(lowered);
+    declared
+  } else {
+    lowered
+  };
   let (mut tokens, inputs, outputs) = insert_locations(
     &lowered,
     input.stage,
@@ -325,10 +350,24 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
     input.varying_locations,
   )?;
   let inputs = collapse_matrix_inputs(inputs, &matrix_inputs);
+  let mut vertex_id = None;
+  let inputs = inputs
+    .into_iter()
+    .filter(|var| {
+      if var.name == "yz_vertex_id" {
+        vertex_id = Some(var.location);
+        false
+      } else {
+        true
+      }
+    })
+    .collect();
   if input.stage == Stage::Vertex {
     inject_clip_z(&mut tokens);
   }
   inject_block_layouts(&mut tokens, input.plan)?;
+  let tokens = rewrite_two_row_uniforms(&tokens, input.plan);
+  let tokens = rewrite_strided_arrays(&tokens, input.plan);
   let mut source = String::from("#version 450\n");
   if input.stage == Stage::Fragment && frag_color {
     source.push_str("layout(location = 0) out vec4 yz_frag_color;\n");
@@ -370,6 +409,7 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
     source,
     inputs,
     outputs,
+    vertex_id,
   })
 }
 
@@ -547,6 +587,24 @@ fn emit_default_block(plan: &Plan) -> String {
     "layout(std140, set = 0, binding = {binding}) uniform yz_default_uniforms {{\n"
   );
   for member in &plan.members {
+    // naga rejects a matrix with two rows in a std140 block. Each column
+    // is already a `vec4`, so the block stores that many `vec4`s and each
+    // use rebuilds the matrix. An array element is `columns` of those.
+    if let Some((columns, _)) = two_row_matrix(member.ty) {
+      let count =
+        u32::from(columns) * if member.array { member.count.max(1) } else { 1 };
+      body.push_str(&format!("  vec4 {}[{count}];\n", member.name));
+      continue;
+    }
+    // std140 rounds a scalar or 2-component array element up to a `vec4`.
+    // Metal lays a `float` or `vec2` array out tightly, so the slot is a
+    // `vec4` and each use keeps `.x` or `.xy`.
+    if member.array
+      && let Some(slot) = std140_array_slot(member.ty)
+    {
+      body.push_str(&format!("  {slot} {}[{}];\n", member.name, member.count));
+      continue;
+    }
     // `bool` is not host-shareable. std140 stores one as a 32-bit zero or
     // one, so the block carries an `int` and reads compare it with zero.
     let type_name = host_shareable_type(&member.type_name);
@@ -571,6 +629,185 @@ fn host_shareable_type(type_name: &str) -> &str {
     "bvec4" => "ivec4",
     other => other,
   }
+}
+
+/// `mat2`, `mat3x2`, and `mat4x2`. The second value is the constructor.
+fn two_row_matrix(ty: TypeKind) -> Option<(u8, &'static str)> {
+  match ty {
+    TypeKind::Matrix {
+      columns: 2,
+      rows: 2,
+    } => Some((2, "mat2")),
+    TypeKind::Matrix {
+      columns: 3,
+      rows: 2,
+    } => Some((3, "mat3x2")),
+    TypeKind::Matrix {
+      columns: 4,
+      rows: 2,
+    } => Some((4, "mat4x2")),
+    _ => None,
+  }
+}
+
+pub(crate) fn two_row_matrix_columns(ty: TypeKind) -> Option<u8> {
+  two_row_matrix(ty).map(|(columns, _)| columns)
+}
+
+/// Storage type of a loose array whose std140 stride is 16 bytes and whose
+/// Metal array stride is smaller. `None` for types that already match.
+pub(crate) fn std140_array_slot(ty: TypeKind) -> Option<&'static str> {
+  match ty {
+    TypeKind::Scalar(Scalar::Float)
+    | TypeKind::Vector {
+      scalar: Scalar::Float,
+      size: 2,
+    } => Some("vec4"),
+    TypeKind::Scalar(Scalar::Int | Scalar::Bool)
+    | TypeKind::Vector {
+      scalar: Scalar::Int | Scalar::Bool,
+      size: 2,
+    } => Some("ivec4"),
+    TypeKind::Scalar(Scalar::Uint)
+    | TypeKind::Vector {
+      scalar: Scalar::Uint,
+      size: 2,
+    } => Some("uvec4"),
+    _ => None,
+  }
+}
+
+fn std140_array_swizzle(ty: TypeKind) -> Option<&'static str> {
+  match ty {
+    TypeKind::Scalar(_) => Some("x"),
+    TypeKind::Vector { size: 2, .. } => Some("xy"),
+    _ => None,
+  }
+}
+
+/// Rebuilds a 2-row matrix uniform from the `vec4` columns in the block.
+fn rewrite_two_row_uniforms(tokens: &[Tok], plan: &Plan) -> Vec<Tok> {
+  if !plan
+    .members
+    .iter()
+    .any(|member| two_row_matrix(member.ty).is_some())
+  {
+    return tokens.to_vec();
+  }
+  let mut out = Vec::new();
+  let mut i = 0;
+  while i < tokens.len() {
+    let Tok::Ident(name) = &tokens[i] else {
+      out.push(tokens[i].clone());
+      i += 1;
+      continue;
+    };
+    let Some(member) = plan.members.iter().find(|member| {
+      member.name == *name && two_row_matrix(member.ty).is_some()
+    }) else {
+      out.push(tokens[i].clone());
+      i += 1;
+      continue;
+    };
+    let (columns, type_name) = two_row_matrix(member.ty).unwrap();
+    if prev_is_declaration(tokens, i)
+      || next_significant(tokens, i + 1)
+        .is_some_and(|at| matches!(tokens[at], Tok::Sym('(')))
+    {
+      out.push(tokens[i].clone());
+      i += 1;
+      continue;
+    }
+    let index = if member.array {
+      let Some(open) = next_significant(tokens, i + 1) else {
+        out.push(tokens[i].clone());
+        i += 1;
+        continue;
+      };
+      if !matches!(tokens[open], Tok::Sym('[')) {
+        out.push(tokens[i].clone());
+        i += 1;
+        continue;
+      }
+      let Some(close) = matching_bracket(tokens, open) else {
+        out.push(tokens[i].clone());
+        i += 1;
+        continue;
+      };
+      let index = tokens[open + 1..close].to_vec();
+      i = close + 1;
+      Some(index)
+    } else {
+      i += 1;
+      None
+    };
+    push_two_row_use(&mut out, type_name, name, columns, index.as_deref());
+  }
+  out
+}
+
+fn prev_is_declaration(tokens: &[Tok], index: usize) -> bool {
+  let Some(at) = prev_significant(tokens, index) else {
+    return false;
+  };
+  match &tokens[at] {
+    Tok::Sym('.') => true,
+    Tok::Ident(name) => classify_type(name).is_some(),
+    _ => false,
+  }
+}
+
+fn matching_bracket(tokens: &[Tok], open: usize) -> Option<usize> {
+  let mut depth = 1i32;
+  for (index, token) in tokens.iter().enumerate().skip(open + 1) {
+    match token {
+      Tok::Sym('[') => depth += 1,
+      Tok::Sym(']') => {
+        depth -= 1;
+        if depth == 0 {
+          return Some(index);
+        }
+      }
+      _ => {}
+    }
+  }
+  None
+}
+
+fn push_two_row_use(
+  out: &mut Vec<Tok>,
+  type_name: &str,
+  name: &str,
+  columns: u8,
+  index: Option<&[Tok]>,
+) {
+  out.push(Tok::Ident(type_name.to_string()));
+  out.push(Tok::Sym('('));
+  for column in 0..columns {
+    if column > 0 {
+      out.push(Tok::Sym(','));
+      out.push(Tok::Space(" ".to_string()));
+    }
+    out.push(Tok::Ident(name.to_string()));
+    out.push(Tok::Sym('['));
+    if let Some(index) = index {
+      out.push(Tok::Sym('('));
+      out.extend(index.iter().cloned());
+      out.push(Tok::Sym(')'));
+      out.push(Tok::Space(" ".to_string()));
+      out.push(Tok::Sym('*'));
+      out.push(Tok::Space(" ".to_string()));
+      out.push(Tok::Num(columns.to_string()));
+      out.push(Tok::Space(" ".to_string()));
+      out.push(Tok::Sym('+'));
+      out.push(Tok::Space(" ".to_string()));
+    }
+    out.push(Tok::Num(column.to_string()));
+    out.push(Tok::Sym(']'));
+    out.push(Tok::Sym('.'));
+    out.push(Tok::Ident("xy".to_string()));
+  }
+  out.push(Tok::Sym(')'));
 }
 
 fn is_bool_kind(ty: TypeKind) -> bool {
@@ -1223,6 +1460,7 @@ fn classify_type(name: &str) -> Option<TypeKind> {
 
 /// A `#define`. `params` is `None` for an object-like macro. A function-like
 /// macro has no space between the name and `(`.
+#[derive(Clone)]
 struct MacroDef {
   params: Option<Vec<String>>,
   body: String,
@@ -1911,7 +2149,7 @@ fn extract(source: &str) -> Result<Extracted, String> {
       && cond_live(&conds)
       && matches!(&tokens[i], Tok::Ident(name) if name == "struct")
     {
-      let parsed = parse_struct(&tokens, i)?;
+      let parsed = parse_struct(&tokens, i, &macros)?;
       note_struct(&mut structs, parsed.def)?;
       out.extend(parsed.instances);
       i = parsed.next;
@@ -1989,7 +2227,11 @@ struct ParsedStruct {
   next: usize,
 }
 
-fn parse_struct(tokens: &[Tok], at: usize) -> Result<ParsedStruct, String> {
+fn parse_struct(
+  tokens: &[Tok],
+  at: usize,
+  macros: &HashMap<String, MacroDef>,
+) -> Result<ParsedStruct, String> {
   let name_at = next_significant(tokens, at + 1)
     .ok_or_else(|| "expected a struct name".to_string())?;
   let Tok::Ident(name) = &tokens[name_at] else {
@@ -2003,7 +2245,16 @@ fn parse_struct(tokens: &[Tok], at: usize) -> Result<ParsedStruct, String> {
   }
   let close = matching_close(tokens, open)
     .ok_or_else(|| "unbalanced struct".to_string())?;
-  let mut source = emit_tokens(&tokens[at..=close]);
+  // The struct is emitted above the shader, before `#define` lines that
+  // originally preceded it. Resolve branches here, where those macros are
+  // already defined. An unknown condition stays in the text.
+  let span = &tokens[at..=close];
+  let resolved =
+    splice_struct_conditionals(span, macros).unwrap_or_else(|| span.to_vec());
+  // The declaration leaves the token stream, so the later scan cannot see a
+  // field. `struct Foo { int _webgl_bar; };` never names that field again.
+  reject_webgl_reserved(&resolved)?;
+  let mut source = emit_tokens(&resolved);
   source.push(';');
   source.push('\n');
   let def = StructDef {
@@ -2034,6 +2285,60 @@ fn parse_struct(tokens: &[Tok], at: usize) -> Result<ParsedStruct, String> {
     cursor += 1;
   }
   Err("expected ';' after a struct".to_string())
+}
+
+/// Drops preprocessor branches inside a struct when every condition can be
+/// evaluated. `None` leaves the original text, directives included.
+fn splice_struct_conditionals(
+  tokens: &[Tok],
+  macros: &HashMap<String, MacroDef>,
+) -> Option<Vec<Tok>> {
+  let mut macros = macros.clone();
+  let mut frames = Vec::new();
+  let mut out = Vec::new();
+  for token in tokens {
+    let Tok::Line(text) = token else {
+      if cond_live(&frames) {
+        out.push(token.clone());
+      }
+      continue;
+    };
+    let Some(name) = directive_name(text) else {
+      if cond_live(&frames) {
+        out.push(token.clone());
+      }
+      continue;
+    };
+    if !struct_directive_known(
+      name,
+      directive_body(text).unwrap_or(""),
+      &macros,
+      &frames,
+    ) {
+      return None;
+    }
+    apply_directive(text, &mut macros, &mut frames).ok()?;
+  }
+  if frames.is_empty() { Some(out) } else { None }
+}
+
+fn struct_directive_known(
+  name: &str,
+  body: &str,
+  macros: &HashMap<String, MacroDef>,
+  frames: &[CondFrame],
+) -> bool {
+  match name {
+    "define" | "undef" | "else" | "endif" => true,
+    "ifdef" | "ifndef" => first_ident(body).is_some(),
+    "if" => eval_pp(body, macros).is_some(),
+    "elif" => match frames.last() {
+      Some(frame) if frame.unknown || !frame.parent_live || frame.seen => true,
+      Some(_) => eval_pp(body, macros).is_some(),
+      None => false,
+    },
+    _ => false,
+  }
 }
 
 struct ParsedUniform {
@@ -2299,12 +2604,24 @@ fn lower_syntax(
       continue;
     }
     if name == "gl_VertexID" {
-      out.push(Tok::Ident("gl_VertexIndex".to_string()));
+      // The value is supplied as an `int` attribute. Desktop
+      // `gl_VertexIndex` is the assembled slot, not the element index.
+      if stage != Stage::Vertex || !language.essl3 {
+        return Err(
+          "gl_VertexID requires a GLSL ES 3.00 vertex shader".to_string(),
+        );
+      }
+      out.push(Tok::Ident("yz_vertex_id".to_string()));
       i += 1;
       continue;
     }
     if name == "gl_InstanceID" {
+      // Desktop `gl_InstanceIndex` is `uint`. WebGL's name is `int`.
+      // An `int` parameter does not accept the `uint`.
+      out.push(Tok::Ident("int".to_string()));
+      out.push(Tok::Sym('('));
       out.push(Tok::Ident("gl_InstanceIndex".to_string()));
+      out.push(Tok::Sym(')'));
       i += 1;
       continue;
     }
@@ -2985,6 +3302,9 @@ fn insert_locations(
   // spaces. A vertex `out` may use location 0 while an attribute also does.
   let mut used_in: HashSet<u32> = HashSet::new();
   let mut used_out: HashSet<u32> = HashSet::new();
+  // `yz_vertex_id` is declared first, but a bound attribute may also want
+  // location 0. Claim it after every other input.
+  let mut deferred_vertex_id: Option<usize> = None;
   let mut depth = 0i32;
   // `in` and `out` on a function parameter are not shader inputs. Those
   // qualifiers sit inside the parameter list, still at brace depth 0.
@@ -3069,6 +3389,18 @@ fn insert_locations(
           } else {
             None
           };
+          if var_name == "yz_vertex_id" && base.is_none() && preferred.is_none()
+          {
+            deferred_vertex_id = Some(start);
+            let Some(sep) = next_significant(tokens, cursor) else {
+              break;
+            };
+            match &tokens[sep] {
+              Tok::Sym(',') => cursor = sep + 1,
+              _ => break,
+            }
+            continue;
+          }
           let location = if let Some(base) = base {
             let location = base + ordinal;
             if ordinal > 0 && !used.insert(location) {
@@ -3114,6 +3446,15 @@ fn insert_locations(
       _ => {}
     }
     i += 1;
+  }
+  if let Some(start) = deferred_vertex_id {
+    let location = allocate_location(&mut used_in);
+    inserts.insert(start, location);
+    inputs.push(IoVar {
+      name: "yz_vertex_id".to_string(),
+      location,
+      type_name: "int".to_string(),
+    });
   }
   let mut out = Vec::new();
   for (index, token) in tokens.iter().enumerate() {
@@ -3177,8 +3518,12 @@ fn inject_clip_z(tokens: &mut Vec<Tok>) {
   let Some(body) = main_body(tokens) else {
     return;
   };
+  // wgpu addresses row 0 from the top. Negating clip Y puts window y 0 on
+  // that row, which is also texture coordinate v 0. The pipeline swaps the
+  // front face so winding stays counterclockwise.
   let statement = Tok::Space(
-    "\n  gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5;\n".to_string(),
+    "\n  gl_Position.y = -gl_Position.y;\n  gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5;\n"
+      .to_string(),
   );
   let mut points = vec![body.end];
   let mut depth = 0i32;
@@ -3535,18 +3880,15 @@ fn bool_uniform_use(
   {
     return None;
   }
-  if matches!(member.ty, TypeKind::Scalar(Scalar::Bool)) {
+  if member.array {
     if next_significant(tokens, index + 1)
       .is_some_and(|at| matches!(tokens[at], Tok::Sym('[')))
     {
       return index_end(tokens, index).map(|close| close + 1);
     }
-    return Some(index + 1);
+    return None;
   }
-  if member.count == 1 {
-    return Some(index + 1);
-  }
-  None
+  Some(index + 1)
 }
 
 fn bool_uniform_expr(span: &[Tok], plan: &Plan) -> Vec<Tok> {
@@ -3569,9 +3911,73 @@ fn bool_uniform_expr(span: &[Tok], plan: &Plan) -> Vec<Tok> {
     TypeKind::Vector {
       scalar: Scalar::Bool,
       size,
+    } if span.iter().any(|token| matches!(token, Tok::Sym('['))) => {
+      not_equal_span(span, size)
+    }
+    TypeKind::Vector {
+      scalar: Scalar::Bool,
+      size,
     } => not_equal_zero(&name, size),
     _ => span.to_vec(),
   }
+}
+
+/// One `vec4` slot per element. A use that does not already select a
+/// component narrows back to the declared scalar or `vec2`.
+fn rewrite_strided_arrays(tokens: &[Tok], plan: &Plan) -> Vec<Tok> {
+  let mut out = Vec::new();
+  let mut i = 0;
+  while i < tokens.len() {
+    let Tok::Ident(name) = &tokens[i] else {
+      out.push(tokens[i].clone());
+      i += 1;
+      continue;
+    };
+    let swizzle = plan.members.iter().find_map(|member| {
+      if member.name == *name && member.array {
+        std140_array_swizzle(member.ty)
+      } else {
+        None
+      }
+    });
+    let Some(swizzle) = swizzle else {
+      out.push(tokens[i].clone());
+      i += 1;
+      continue;
+    };
+    if prev_is_declaration(tokens, i) {
+      out.push(tokens[i].clone());
+      i += 1;
+      continue;
+    }
+    let Some(open) = next_significant(tokens, i + 1) else {
+      out.push(tokens[i].clone());
+      i += 1;
+      continue;
+    };
+    if !matches!(tokens[open], Tok::Sym('[')) {
+      out.push(tokens[i].clone());
+      i += 1;
+      continue;
+    }
+    let Some(close) = matching_bracket(tokens, open) else {
+      out.push(tokens[i].clone());
+      i += 1;
+      continue;
+    };
+    out.extend(tokens[i..open].iter().cloned());
+    out.push(Tok::Sym('['));
+    out.extend(rewrite_strided_arrays(&tokens[open + 1..close], plan));
+    out.push(Tok::Sym(']'));
+    let selects = next_significant(tokens, close + 1)
+      .is_some_and(|at| matches!(tokens[at], Tok::Sym('.' | '[')));
+    if !selects {
+      out.push(Tok::Sym('.'));
+      out.push(Tok::Ident(swizzle.to_string()));
+    }
+    i = close + 1;
+  }
+  out
 }
 
 fn wrap_not_zero(span: &[Tok]) -> Vec<Tok> {
@@ -3581,6 +3987,29 @@ fn wrap_not_zero(span: &[Tok]) -> Vec<Tok> {
   out.push(Tok::Ident("!=".to_string()));
   out.push(Tok::Space(" ".to_string()));
   out.push(Tok::Num("0".to_string()));
+  out.push(Tok::Sym(')'));
+  out
+}
+
+fn not_equal_span(span: &[Tok], size: u8) -> Vec<Tok> {
+  let ivec = match size {
+    2 => "ivec2",
+    3 => "ivec3",
+    _ => "ivec4",
+  };
+  let mut out = vec![
+    Tok::Sym('('),
+    Tok::Ident("notEqual".to_string()),
+    Tok::Sym('('),
+  ];
+  out.extend(span.iter().cloned());
+  out.push(Tok::Sym(','));
+  out.push(Tok::Space(" ".to_string()));
+  out.push(Tok::Ident(ivec.to_string()));
+  out.push(Tok::Sym('('));
+  out.push(Tok::Num("0".to_string()));
+  out.push(Tok::Sym(')'));
+  out.push(Tok::Sym(')'));
   out.push(Tok::Sym(')'));
   out
 }
@@ -3956,6 +4385,128 @@ mod tests {
   }
 
   #[test]
+  fn loose_scalar_array_is_one_vec4_slot() {
+    let vertex = "#version 300 es\nvoid main(){ gl_Position = vec4(0.0); }\n";
+    let fragment = "#version 300 es\nprecision mediump float;\nuniform float uColorMatrix[20];\nuniform vec2 u_pair[2];\nuniform bool u_flags[2];\nout vec4 o;\nvoid main(){ o = vec4(uColorMatrix[6], u_pair[1].x, u_flags[0] ? 1.0 : 0.0, 1.0); }\n";
+    let (_, fragment, _) = link_sources(
+      vertex,
+      fragment,
+      true,
+      ShaderCaps::default(),
+      ShaderCaps::default(),
+      &HashMap::new(),
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    assert!(fragment.source.contains("vec4 uColorMatrix[20]"));
+    assert!(fragment.source.contains("uColorMatrix[6].x"));
+    assert!(fragment.source.contains("vec4 u_pair[2]"));
+    assert!(fragment.source.contains("u_pair[1].x"));
+    assert!(!fragment.source.contains("u_pair[1].xy"));
+    assert!(fragment.source.contains("ivec4 u_flags[2]"));
+    assert!(fragment.source.contains("u_flags[0].x"));
+  }
+
+  #[test]
+  fn struct_ifdef_keeps_the_field_defined_above_it() {
+    let vertex = "#version 300 es\nvoid main() { gl_Position = vec4(0.0, 0.0, 0.0, 1.0); }\n";
+    let fragment = "#version 300 es\nprecision highp float;\n#define USE_CLEARCOAT\nstruct PhysicalMaterial {\n  vec3 diffuseColor;\n  #ifdef USE_CLEARCOAT\n    vec3 clearcoatF0;\n  #endif\n  #ifdef USE_IRIDESCENCE\n    vec3 iridescenceFresnel;\n  #endif\n  #if defined(USE_CLEARCOAT)\n    float clearcoat;\n  #else\n    float noCoat;\n  #endif\n};\nout vec4 fragColor;\nvoid main() {\n  PhysicalMaterial material;\n  material.diffuseColor = vec3(1.0);\n  #ifdef USE_CLEARCOAT\n    material.clearcoatF0 = vec3(0.5);\n    material.clearcoat = 1.0;\n  #endif\n  fragColor = vec4(material.diffuseColor, material.clearcoat);\n}\n";
+    let (_, fragment, _) = link_sources(
+      vertex,
+      fragment,
+      true,
+      ShaderCaps::default(),
+      ShaderCaps::default(),
+      &HashMap::new(),
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    assert!(fragment.source.contains("vec3 clearcoatF0"));
+    assert!(fragment.source.contains("float clearcoat"));
+    assert!(!fragment.source.contains("iridescenceFresnel"));
+    assert!(!fragment.source.contains("noCoat"));
+    assert!(fragment.source.contains("#ifdef USE_CLEARCOAT"));
+    assert!(!fragment.source.contains("#ifdef USE_IRIDESCENCE"));
+  }
+
+  #[test]
+  fn vertex_id_stays_an_int() {
+    let vertex = "#version 300 es\nint pick(int id) { return id; }\nvoid main() {\n  gl_Position = vec4(float(pick(gl_VertexID)), float(pick(gl_InstanceID)), 0.0, 1.0);\n}\n";
+    let fragment = "#version 300 es\nout vec4 fragColor;\nvoid main() { fragColor = vec4(1.0); }\n";
+    let (vertex, _, _) = link_sources(
+      vertex,
+      fragment,
+      true,
+      ShaderCaps::default(),
+      ShaderCaps::default(),
+      &HashMap::new(),
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    assert!(vertex.source.contains("in int yz_vertex_id"));
+    assert!(vertex.source.contains("pick(yz_vertex_id)"));
+    assert!(!vertex.source.contains("gl_VertexIndex"));
+    assert!(vertex.source.contains("int(gl_InstanceIndex)"));
+    assert!(!vertex.source.contains("pick(gl_VertexIndex)"));
+    assert!(vertex.vertex_id.is_some());
+    assert!(vertex.inputs.iter().all(|var| var.name != "yz_vertex_id"));
+  }
+
+  #[test]
+  fn vertex_id_keeps_a_bound_attribute_location() {
+    let vertex = "#version 300 es\nin vec3 position;\nvoid main() {\n  gl_Position = vec4(position, float(gl_VertexID));\n}\n";
+    let fragment = "#version 300 es\nout vec4 fragColor;\nvoid main() { fragColor = vec4(1.0); }\n";
+    let mut attribs = HashMap::new();
+    attribs.insert("position".to_string(), 0);
+    let (vertex, _, _) = link_sources(
+      vertex,
+      fragment,
+      true,
+      ShaderCaps::default(),
+      ShaderCaps::default(),
+      &attribs,
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(
+      vertex
+        .inputs
+        .iter()
+        .find(|var| var.name == "position")
+        .map(|var| var.location),
+      Some(0)
+    );
+    assert_eq!(vertex.vertex_id, Some(1));
+  }
+
+  #[test]
+  fn two_row_matrix_uniform_is_vec4_columns() {
+    let vertex = "#version 300 es\nuniform mat2 uRotation;\nuniform mat3x2 uThin;\nuniform mat2 uArr[2];\nin vec2 position;\nvoid main() {\n  vec2 spun = uRotation * position + uThin * vec3(position, 1.0) + uArr[1] * position;\n  gl_Position = vec4(spun, 0.0, 1.0);\n}\n";
+    let fragment = "#version 300 es\nout vec4 fragColor;\nvoid main() { fragColor = vec4(1.0); }\n";
+    let (vertex, _, _) = link_sources(
+      vertex,
+      fragment,
+      true,
+      ShaderCaps::default(),
+      ShaderCaps::default(),
+      &HashMap::new(),
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    assert!(vertex.source.contains("vec4 uRotation[2]"));
+    assert!(
+      vertex
+        .source
+        .contains("mat2(uRotation[0].xy, uRotation[1].xy)")
+    );
+    assert!(vertex.source.contains("vec4 uThin[3]"));
+    assert!(
+      vertex
+        .source
+        .contains("mat3x2(uThin[0].xy, uThin[1].xy, uThin[2].xy)")
+    );
+    assert!(vertex.source.contains("vec4 uArr[4]"));
+    assert!(vertex.source.contains("uArr[(1) * 2 + 0].xy"));
+    assert!(vertex.source.contains("uArr[(1) * 2 + 1].xy"));
+    assert!(!vertex.source.contains("uniform mat2"));
+  }
+
+  #[test]
   fn inactive_gl_fragcolor_does_not_add_an_output() {
     let vertex = "in vec4 position;\nvoid main() { gl_Position = position; }\n";
     let fragment = "#version 300 es\nlayout(location = 0) out vec4 pc_fragColor;\n#define gl_FragColor pc_fragColor\nprecision highp float;\nvoid main() {\n  pc_fragColor = vec4(1.0);\n#if defined(TONE_MAPPING)\n  gl_FragColor.rgb = vec3(0.0);\n#endif\n}\n";
@@ -4177,6 +4728,7 @@ mod tests {
     let (vs, fs) = compile_pair(vertex, fragment);
     assert!(vs.source.starts_with("#version 450\n"));
     assert!(vs.source.contains("layout(location = 0) in vec4 a_pos"));
+    assert!(vs.source.contains("gl_Position.y = -gl_Position.y;"));
     assert!(
       vs.source
         .contains("gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5;")
@@ -4725,6 +5277,16 @@ mod tests {
       compile_shader(hidden, Stage::Vertex, false, ShaderCaps::default())
         .is_err()
     );
+    let field = "struct Foo { int _webgl_bar; };\nvoid main() { gl_Position = vec4(0.0); }\n";
+    let error =
+      compile_shader(field, Stage::Vertex, false, ShaderCaps::default())
+        .expect_err("struct field");
+    assert!(error.contains("reserved identifier _webgl_bar"), "{error}");
+    let named = "struct webgl_Foo { int bar; };\nvoid main() { gl_Position = vec4(0.0); }\n";
+    let error =
+      compile_shader(named, Stage::Vertex, false, ShaderCaps::default())
+        .expect_err("struct name");
+    assert!(error.contains("reserved identifier webgl_Foo"), "{error}");
   }
 
   #[test]

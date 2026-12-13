@@ -1033,6 +1033,18 @@ impl Engine {
       self.set_error(INVALID_OPERATION);
       return;
     }
+    // A render to this texture lives on the GPU. The CPU copy is still the
+    // allocation, so the chain has to start from the rendered base level.
+    let mut base = base;
+    if let Some(gpu) = texture.gpu.clone() {
+      pull_rendered_base(
+        &device,
+        &queue,
+        &gpu,
+        &mut base,
+        texture.texel.bytes(),
+      );
+    }
     let mut chain = vec![base];
     while chain.len() < 17 {
       let prev = chain.last().unwrap();
@@ -2249,6 +2261,84 @@ fn make_sampler(device: &wgpu::Device, texture: &Texture) -> wgpu::Sampler {
     },
     ..Default::default()
   })
+}
+
+/// Copies mip 0 into `level` when that image was rendered after the upload.
+/// A failed read leaves the CPU texels in place.
+fn pull_rendered_base(
+  device: &wgpu::Device,
+  queue: &wgpu::Queue,
+  gpu: &wgpu::Texture,
+  level: &mut Level,
+  bytes: u32,
+) {
+  if bytes == 0 || level.width == 0 || level.height == 0 || level.depth == 0 {
+    return;
+  }
+  let tight = level.width as usize * bytes as usize;
+  let stride = (tight as u32).div_ceil(256) * 256;
+  let rows = level.height as usize * level.depth as usize;
+  let need = tight * rows;
+  if tight == 0 || level.rgba.len() < need {
+    return;
+  }
+  let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+    label: Some("yuzuko-webgl-mip-read"),
+    size: stride as u64 * rows as u64,
+    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+    mapped_at_creation: false,
+  });
+  let mut encoder =
+    device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+      label: Some("yuzuko-webgl-mip-read"),
+    });
+  encoder.copy_texture_to_buffer(
+    wgpu::TexelCopyTextureInfo {
+      texture: gpu,
+      mip_level: 0,
+      origin: wgpu::Origin3d::ZERO,
+      aspect: wgpu::TextureAspect::All,
+    },
+    wgpu::TexelCopyBufferInfo {
+      buffer: &buffer,
+      layout: wgpu::TexelCopyBufferLayout {
+        offset: 0,
+        bytes_per_row: Some(stride),
+        rows_per_image: Some(level.height),
+      },
+    },
+    wgpu::Extent3d {
+      width: level.width,
+      height: level.height,
+      depth_or_array_layers: level.depth,
+    },
+  );
+  queue.submit([encoder.finish()]);
+  let slice = buffer.slice(..);
+  let (sender, receiver) = std::sync::mpsc::channel();
+  slice.map_async(wgpu::MapMode::Read, move |result| {
+    let _ = sender.send(result);
+  });
+  crate::gpu::poll(device);
+  if receiver
+    .recv()
+    .ok()
+    .and_then(|result| result.ok())
+    .is_none()
+  {
+    return;
+  }
+  let Ok(view) = slice.get_mapped_range() else {
+    buffer.unmap();
+    return;
+  };
+  for row in 0..rows {
+    let from = row * stride as usize;
+    let to = row * tight;
+    level.rgba[to..to + tight].copy_from_slice(&view[from..from + tight]);
+  }
+  drop(view);
+  buffer.unmap();
 }
 
 fn downsample(src: &Level, target: u32, kind: TexelKind) -> Level {

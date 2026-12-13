@@ -77,6 +77,8 @@ Yuzuko.test("getContext returns one WebGL context", () => {
   assert(!("createVertexArray" in gl), "no vao");
   assert(!("texImage3D" in gl), "no texImage3D");
   assert(!("drawBuffers" in gl), "no drawBuffers");
+  assert(!("blitFramebuffer" in gl), "no blit");
+  assert(!("renderbufferStorageMultisample" in gl), "no multisample");
   const fresh = new OffscreenCanvas(1, 1);
   const gl2 = fresh.getContext("webgl2");
   assert(gl2 instanceof WebGL2RenderingContext, "webgl2");
@@ -802,6 +804,148 @@ Yuzuko.test("WebGL2 instances, uniform blocks, and texImage3D", () => {
   gl.uniform1f(depth, 0.75);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
   equal(read(gl, 1, 1), [0, 0, 255, 255], "slice1");
+});
+
+Yuzuko.test("gl_VertexID is the element index", () => {
+  const gl = new OffscreenCanvas(1, 1).getContext("webgl2");
+  assert(gl, "context");
+  const program = link(
+    gl,
+    "#version 300 es\nin vec2 a_pos;\nout float v_id;\nvoid main(){ v_id = float(gl_VertexID); gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+    "#version 300 es\nprecision mediump float;\nin float v_id;\nout vec4 o;\nvoid main(){ o = vec4(v_id / 5.0, 0.0, 0.0, 1.0); }\n",
+  );
+  assert(gl.getAttribLocation(program, "yz_vertex_id") === -1, "hidden");
+  const positions = new Float32Array(12);
+  positions[2] = 3;
+  positions[3] = -1;
+  positions[4] = -1;
+  positions[5] = 3;
+  positions[10] = -1;
+  positions[11] = -1;
+  const buffer = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+  gl.bufferData(gl.ARRAY_BUFFER, positions, gl.STATIC_DRAW);
+  const elements = gl.createBuffer();
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, elements);
+  gl.bufferData(
+    gl.ELEMENT_ARRAY_BUFFER,
+    new Uint8Array([5, 1, 2]),
+    gl.STATIC_DRAW,
+  );
+  const location = gl.getAttribLocation(program, "a_pos");
+  gl.vertexAttribPointer(location, 2, gl.FLOAT, false, 0, 0);
+  gl.enableVertexAttribArray(location);
+  gl.drawElements(gl.TRIANGLES, 3, gl.UNSIGNED_BYTE, 0);
+  const element = read(gl, 1, 1);
+  assert(element[0] > 140 && element[0] < 190, `element ${element.join()}`);
+  const ranged = new Float32Array(14);
+  ranged[8] = -1;
+  ranged[9] = -1;
+  ranged[10] = 3;
+  ranged[11] = -1;
+  ranged[12] = -1;
+  ranged[13] = 3;
+  gl.bufferData(gl.ARRAY_BUFFER, ranged, gl.STATIC_DRAW);
+  gl.drawArrays(gl.TRIANGLES, 4, 3);
+  const arrays = read(gl, 1, 1);
+  assert(arrays[0] > 220, `arrays ${arrays.join()}`);
+});
+
+Yuzuko.test("multisampled renderbuffers resolve with blitFramebuffer", () => {
+  const gl = new OffscreenCanvas(2, 2).getContext("webgl2");
+  assert(gl, "context");
+  assert(gl.getParameter(gl.MAX_SAMPLES) === 4, "max samples");
+  const color = gl.createRenderbuffer();
+  assert(color, "color");
+  gl.bindRenderbuffer(gl.RENDERBUFFER, color);
+  gl.renderbufferStorageMultisample(gl.TEXTURE_2D, 4, gl.RGBA8, 2, 2);
+  assert(gl.getError() === gl.INVALID_ENUM, "target");
+  gl.renderbufferStorageMultisample(gl.RENDERBUFFER, 5, gl.RGBA8, 2, 2);
+  assert(gl.getError() === gl.INVALID_VALUE, "samples");
+  gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+  gl.renderbufferStorageMultisample(gl.RENDERBUFFER, 4, gl.RGBA8, 2, 2);
+  assert(gl.getError() === gl.INVALID_OPERATION, "unbound");
+  gl.bindRenderbuffer(gl.RENDERBUFFER, color);
+  gl.renderbufferStorageMultisample(gl.RENDERBUFFER, 4, gl.DEPTH_STENCIL, 2, 2);
+  assert(gl.getError() === gl.INVALID_OPERATION, "depth stencil");
+  gl.renderbufferStorageMultisample(gl.RENDERBUFFER, 4, gl.RGBA8, 2, 2);
+  assert(gl.getError() === gl.NO_ERROR, "storage");
+  assert(
+    gl.getRenderbufferParameter(gl.RENDERBUFFER, gl.RENDERBUFFER_SAMPLES) === 4,
+    "samples",
+  );
+  const depth = gl.createRenderbuffer();
+  gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
+  gl.renderbufferStorageMultisample(
+    gl.RENDERBUFFER,
+    4,
+    gl.DEPTH_COMPONENT16,
+    2,
+    2,
+  );
+  const source = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, source);
+  gl.framebufferRenderbuffer(
+    gl.FRAMEBUFFER,
+    gl.COLOR_ATTACHMENT0,
+    gl.RENDERBUFFER,
+    color,
+  );
+  gl.framebufferRenderbuffer(
+    gl.FRAMEBUFFER,
+    gl.DEPTH_ATTACHMENT,
+    gl.RENDERBUFFER,
+    depth,
+  );
+  assert(
+    gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE,
+    "complete",
+  );
+  assert(gl.getParameter(gl.SAMPLE_BUFFERS) === 1, "sample buffers");
+  assert(gl.getParameter(gl.SAMPLES) === 4, "samples param");
+  const program = link(
+    gl,
+    "#version 300 es\nin vec2 a_pos;\nvoid main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+    "#version 300 es\nprecision mediump float;\nout vec4 o;\nvoid main(){ o = vec4(1.0, 0.0, 0.0, 1.0); }\n",
+  );
+  const solid = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, solid);
+  gl.bufferData(
+    gl.ARRAY_BUFFER,
+    new Float32Array([-1, -1, 3, -1, -1, 3]),
+    gl.STATIC_DRAW,
+  );
+  const position = gl.getAttribLocation(program, "a_pos");
+  gl.vertexAttribPointer(position, 2, gl.FLOAT, false, 0, 0);
+  gl.enableVertexAttribArray(position);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  const ignored = new Uint8Array(4);
+  gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, ignored);
+  assert(gl.getError() === gl.INVALID_OPERATION, "read msaa");
+  const texture = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, 2, 2);
+  const dest = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, dest);
+  gl.framebufferTexture2D(
+    gl.DRAW_FRAMEBUFFER,
+    gl.COLOR_ATTACHMENT0,
+    gl.TEXTURE_2D,
+    texture,
+    0,
+  );
+  gl.blitFramebuffer(0, 0, 2, 2, 0, 0, 2, 2, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+  const blitError = gl.getError();
+  assert(blitError === gl.NO_ERROR, `blit ${blitError}`);
+  gl.bindFramebuffer(gl.READ_FRAMEBUFFER, dest);
+  equal(
+    read(gl, 2, 2),
+    Array.from({ length: 4 }, () => [255, 0, 0, 255]).flat(),
+    "resolved",
+  );
+  gl.bindFramebuffer(gl.READ_FRAMEBUFFER, source);
+  gl.blitFramebuffer(0, 0, 2, 2, 0, 0, 1, 1, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+  assert(gl.getError() === gl.INVALID_OPERATION, "scaled");
 });
 
 Yuzuko.test("a window surface and a worker canvas return WebGL", async () => {

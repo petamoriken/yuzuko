@@ -87,6 +87,8 @@ struct Linked {
   sampler_units: Vec<i32>,
   block_bindings: Vec<u32>,
   color_targets: u8,
+  /// Hidden attribute that carries `gl_VertexID`. Not an active attribute.
+  vertex_id: Option<u32>,
 }
 
 struct Uni {
@@ -305,6 +307,8 @@ struct PipeKey {
   format: u8,
   depth_format: u8,
   stencil: StencilKey,
+  /// wgpu sample count of the draw framebuffer, 1 or 4.
+  samples: u32,
 }
 
 struct Extras {
@@ -821,6 +825,12 @@ impl Engine {
       }
     };
     let (vs_rewritten, fs_rewritten, plan) = linked;
+    if let Some(location) = vs_rewritten.vertex_id
+      && location >= self.max_vertex_attribs
+    {
+      self.fail_link(program_key, "gl_VertexID exceeds MAX_VERTEX_ATTRIBS");
+      return;
+    }
     if let Some(message) = texture_unit_link_error(
       &plan,
       self.max_fragment_textures,
@@ -925,6 +935,7 @@ impl Engine {
       sampler_units,
       block_bindings,
       color_targets,
+      vertex_id: vs_rewritten.vertex_id,
     });
   }
 
@@ -935,6 +946,11 @@ impl Engine {
       .programs
       .get(key(program))
       .is_some_and(|program| program.link_ok)
+  }
+
+  #[cfg(test)]
+  pub fn active_uniform(&self, program: u64, index: u32) -> Option<ActiveInfo> {
+    lookup_active(&self.draw, program, index, true).ok()
   }
 
   pub fn program_log(&self, program: u64) -> String {
@@ -1931,6 +1947,7 @@ impl Engine {
     let sampler_units = linked.sampler_units.clone();
     let block_bindings = linked.block_bindings.clone();
     let color_targets = linked.color_targets;
+    let vertex_id = linked.vertex_id;
     let dirty = linked.dirty;
     if dirty
       && let (Some(buffer), Some(record)) = (
@@ -2007,6 +2024,24 @@ impl Engine {
         } else {
           wgpu::VertexStepMode::Vertex
         },
+        data,
+      });
+    }
+    if let Some(location) = vertex_id {
+      if location as usize >= MAX_ATTRIBS {
+        self.set_error(INVALID_OPERATION);
+        return;
+      }
+      // `assembled` is the element index, or `first + i` for drawArrays.
+      let mut data = Vec::with_capacity(assembled.len() * 4);
+      for index in &assembled {
+        data.extend((*index as i32).to_le_bytes());
+      }
+      steps[location as usize] = 0;
+      fetched.push(Fetched {
+        location,
+        format: wgpu::VertexFormat::Sint32,
+        step: wgpu::VertexStepMode::Vertex,
         data,
       });
     }
@@ -2110,6 +2145,7 @@ impl Engine {
       format,
       depth_format: images.depth_format,
       stencil,
+      samples: images.samples,
     };
     if !self.sampler_units_ok(&plan, &sampler_units) {
       self.set_error(INVALID_OPERATION);
@@ -2324,12 +2360,12 @@ impl Engine {
     } else {
       None
     };
-    // Winding is tested in clip space, which stays y-up after the viewport
-    // flip, so GL CCW is wgpu CCW.
+    // Clip Y is negated so window y 0 is wgpu row 0. That reversal swaps
+    // window-space winding, so GL CCW is wgpu CW.
     let front_face = if self.draw.cull.cw {
-      wgpu::FrontFace::Cw
-    } else {
       wgpu::FrontFace::Ccw
+    } else {
+      wgpu::FrontFace::Cw
     };
     let error_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let pipeline =
@@ -2349,7 +2385,11 @@ impl Engine {
           ..Default::default()
         },
         depth_stencil,
-        multisample: wgpu::MultisampleState::default(),
+        multisample: wgpu::MultisampleState {
+          count: key.samples.max(1),
+          mask: !0,
+          alpha_to_coverage_enabled: false,
+        },
         fragment: Some(wgpu::FragmentState {
           module: fs,
           entry_point: Some("main"),
@@ -2910,7 +2950,7 @@ fn lookup_active(
     return Ok(ActiveInfo {
       name: active_uniform_name(uni),
       size: uni.count.max(1) as i32,
-      type_: uniform_type(uni.kind, uni.boolean),
+      type_: uniform_type(uni.kind, uni.boolean, &linked.plan.samplers),
     });
   }
   let Some(input) = linked.inputs.get(index as usize) else {
@@ -2931,7 +2971,11 @@ fn active_uniform_name(uni: &Uni) -> String {
   }
 }
 
-fn uniform_type(kind: UniKind, boolean: bool) -> u32 {
+fn uniform_type(
+  kind: UniKind,
+  boolean: bool,
+  samplers: &[glsl::SamplerUniform],
+) -> u32 {
   if boolean {
     let components = match kind {
       UniKind::I32 { components } | UniKind::F32 { components } => components,
@@ -3002,9 +3046,15 @@ fn uniform_type(kind: UniKind, boolean: bool) -> u32 {
       let _ = (columns, rows);
       0x8B6A
     }
+    // OpenGL ES 3.0 active-uniform types. A `sampler2DArray` reported as
+    // `SAMPLER_2D` makes the caller bind that texture to `TEXTURE_2D`.
     UniKind::Sampler { index } => {
-      let _ = index;
-      0x8B5E
+      match samplers.get(index).map(|sampler| sampler.kind) {
+        Some(glsl::SamplerKind::D3) => 0x8B5F,
+        Some(glsl::SamplerKind::Cube) => 0x8B60,
+        Some(glsl::SamplerKind::D2Array) => 0x8DC1,
+        _ => 0x8B5E,
+      }
     }
   }
 }
@@ -3205,6 +3255,66 @@ fn reflect(
           found.ty,
           found.offset,
         );
+        continue;
+      }
+      // The block stores a 2-row matrix as `vec4 name[columns]`. The
+      // active uniform is still the matrix, at the same column stride.
+      if let Some(columns) = glsl::two_row_matrix_columns(member.ty) {
+        uniforms.push(Uni {
+          name: member.name.clone(),
+          kind: UniKind::Mat { columns, rows: 2 },
+          boolean: false,
+          array: member.array,
+          offset: found.offset,
+          count: member.count.max(1),
+          stride: u32::from(columns) * 16,
+        });
+        continue;
+      }
+      // The block stores each scalar or 2-component element in its own
+      // `vec4` slot. The active uniform stays the declared type.
+      if member.array && glsl::std140_array_slot(member.ty).is_some() {
+        let boolean = matches!(
+          member.ty,
+          glsl::TypeKind::Scalar(glsl::Scalar::Bool)
+            | glsl::TypeKind::Vector {
+              scalar: glsl::Scalar::Bool,
+              ..
+            }
+        );
+        let kind = match member.ty {
+          glsl::TypeKind::Scalar(glsl::Scalar::Float) => {
+            UniKind::F32 { components: 1 }
+          }
+          glsl::TypeKind::Scalar(glsl::Scalar::Int | glsl::Scalar::Bool) => {
+            UniKind::I32 { components: 1 }
+          }
+          glsl::TypeKind::Scalar(glsl::Scalar::Uint) => {
+            UniKind::U32 { components: 1 }
+          }
+          glsl::TypeKind::Vector {
+            scalar: glsl::Scalar::Float,
+            size: 2,
+          } => UniKind::F32 { components: 2 },
+          glsl::TypeKind::Vector {
+            scalar: glsl::Scalar::Int | glsl::Scalar::Bool,
+            size: 2,
+          } => UniKind::I32 { components: 2 },
+          glsl::TypeKind::Vector {
+            scalar: glsl::Scalar::Uint,
+            size: 2,
+          } => UniKind::U32 { components: 2 },
+          _ => continue,
+        };
+        uniforms.push(Uni {
+          name: member.name.clone(),
+          kind,
+          boolean,
+          array: true,
+          offset: found.offset,
+          count: member.count.max(1),
+          stride: 16,
+        });
         continue;
       }
       let (kind, count, stride, array) = describe(module, found.ty);

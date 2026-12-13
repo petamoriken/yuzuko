@@ -16843,9 +16843,34 @@ interface WebGL2RenderingContext extends WebGLRenderingContextBase {
     height: number,
   ): void;
   /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/blitFramebuffer)
+   */
+  blitFramebuffer(
+    srcX0: number,
+    srcY0: number,
+    srcX1: number,
+    srcY1: number,
+    dstX0: number,
+    dstY0: number,
+    dstX1: number,
+    dstY1: number,
+    mask: number,
+    filter: number,
+  ): void;
+  /**
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/drawBuffers)
    */
   drawBuffers(buffers: ArrayLike<number>): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/renderbufferStorageMultisample)
+   */
+  renderbufferStorageMultisample(
+    target: number,
+    samples: number,
+    internalformat: number,
+    width: number,
+    height: number,
+  ): void;
   /**
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/readBuffer)
    */

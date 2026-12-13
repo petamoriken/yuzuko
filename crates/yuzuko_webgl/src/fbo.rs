@@ -26,7 +26,10 @@ pub const FRAMEBUFFER_COMPLETE: u32 = 0x8CD5;
 const FRAMEBUFFER_INCOMPLETE_ATTACHMENT: u32 = 0x8CD6;
 const FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT: u32 = 0x8CD7;
 const FRAMEBUFFER_INCOMPLETE_DIMENSIONS: u32 = 0x8CD9;
+const FRAMEBUFFER_INCOMPLETE_MULTISAMPLE: u32 = 0x8D56;
 const FRAMEBUFFER_UNSUPPORTED: u32 = 0x8CDD;
+/// WebGL 2 minimum. Requested counts from 1 through this value allocate it.
+const MAX_SAMPLES: i32 = 4;
 
 const RGBA4: u32 = 0x8056;
 const RGB5_A1: u32 = 0x8057;
@@ -123,6 +126,9 @@ pub struct Renderbuffer {
   format: u32,
   depth: bool,
   stencil: bool,
+  /// OpenGL sample count. `0` is one wgpu sample. A positive count is the
+  /// allocated count, which is `MAX_SAMPLES` for every request in `1..=4`.
+  samples: u32,
   texture: Option<wgpu::Texture>,
   view: Option<wgpu::TextureView>,
 }
@@ -135,6 +141,7 @@ impl Renderbuffer {
       format: 0,
       depth: false,
       stencil: false,
+      samples: 0,
       texture: None,
       view: None,
     }
@@ -158,6 +165,8 @@ pub(crate) struct PassImages {
   pub depth_texture: Option<crate::texture::TexKey>,
   pub width: u32,
   pub height: u32,
+  /// wgpu sample count, 1 or 4. The default framebuffer is 1.
+  pub samples: u32,
 }
 
 impl Engine {
@@ -325,12 +334,33 @@ impl Engine {
     width: i32,
     height: i32,
   ) {
+    self.renderbuffer_storage_multisample(target, 0, format, width, height);
+  }
+
+  pub fn renderbuffer_storage_multisample(
+    &mut self,
+    target: u32,
+    samples: i32,
+    format: u32,
+    width: i32,
+    height: i32,
+  ) {
     if target != RENDERBUFFER {
       self.set_error(INVALID_ENUM);
       return;
     }
+    if samples < 0 || samples > MAX_SAMPLES {
+      self.set_error(INVALID_VALUE);
+      return;
+    }
     if width < 0 || height < 0 || width > 4096 || height > 4096 {
       self.set_error(INVALID_VALUE);
+      return;
+    }
+    // WebGL 2: `DEPTH_STENCIL` with a positive sample count is rejected.
+    // `DEPTH24_STENCIL8` stays legal.
+    if samples > 0 && format == DEPTH_STENCIL {
+      self.set_error(INVALID_OPERATION);
       return;
     }
     let (depth, stencil, gpu_format) =
@@ -363,6 +393,16 @@ impl Engine {
       self.set_error(INVALID_ENUM);
       return;
     }
+    let gl_samples = if samples == 0 { 0 } else { MAX_SAMPLES as u32 };
+    if gl_samples > 0
+      && !gpu_format
+        .guaranteed_format_features(self.device.features())
+        .flags
+        .sample_count_supported(gl_samples)
+    {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
     let Some(key) = self.draw.renderbuffer else {
       self.set_error(INVALID_OPERATION);
       return;
@@ -377,15 +417,20 @@ impl Engine {
     renderbuffer.format = format;
     renderbuffer.depth = depth;
     renderbuffer.stencil = stencil;
+    renderbuffer.samples = gl_samples;
     if width == 0 || height == 0 {
       renderbuffer.texture = None;
       renderbuffer.view = None;
       return;
     }
-    let usage = if depth {
+    // A multisampled color buffer is resolved by a render pass. It cannot
+    // be copied. A single-sample color buffer can be a blit source or dest.
+    let usage = if depth || gl_samples > 0 {
       wgpu::TextureUsages::RENDER_ATTACHMENT
     } else {
-      wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC
+      wgpu::TextureUsages::RENDER_ATTACHMENT
+        | wgpu::TextureUsages::COPY_SRC
+        | wgpu::TextureUsages::COPY_DST
     };
     let texture = device.create_texture(&wgpu::TextureDescriptor {
       label: Some("yuzuko-webgl-renderbuffer"),
@@ -395,7 +440,7 @@ impl Engine {
         depth_or_array_layers: 1,
       },
       mip_level_count: 1,
-      sample_count: 1,
+      sample_count: if gl_samples == 0 { 1 } else { gl_samples },
       dimension: wgpu::TextureDimension::D2,
       format: gpu_format,
       usage,
@@ -528,6 +573,8 @@ impl Engine {
       0x8D53 => Some(alpha),
       0x8D54 => Some(depth),
       0x8D55 => Some(stencil),
+      // `RENDERBUFFER_SAMPLES` is WebGL 2. WebGL 1 keeps `INVALID_ENUM`.
+      0x8CAB if self.version >= 2 => Some(stored.samples as i32),
       _ => {
         self.set_error(INVALID_ENUM);
         None
@@ -770,7 +817,7 @@ impl Engine {
         return FRAMEBUFFER_UNSUPPORTED;
       }
       color_format = Some(image.format);
-      resolved.push((image.width, image.height));
+      resolved.push((image.width, image.height, image.samples));
     }
     for attachment in depth.iter().chain(stencil.iter()) {
       let Some(image) = self.resolve(attachment) else {
@@ -779,17 +826,23 @@ impl Engine {
       if !image.depth {
         return FRAMEBUFFER_INCOMPLETE_ATTACHMENT;
       }
-      resolved.push((image.width, image.height));
+      resolved.push((image.width, image.height, image.samples));
     }
     if resolved.is_empty() {
       return FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT;
     }
-    let (width, height) = resolved[0];
+    let (width, height, samples) = resolved[0];
     if width == 0 || height == 0 {
       return FRAMEBUFFER_INCOMPLETE_ATTACHMENT;
     }
-    if resolved.iter().any(|size| *size != (width, height)) {
+    if resolved
+      .iter()
+      .any(|size| size.0 != width || size.1 != height)
+    {
       return FRAMEBUFFER_INCOMPLETE_DIMENSIONS;
+    }
+    if resolved.iter().any(|size| size.2 != samples) {
+      return FRAMEBUFFER_INCOMPLETE_MULTISAMPLE;
     }
     FRAMEBUFFER_COMPLETE
   }
@@ -819,6 +872,7 @@ impl Engine {
         depth_texture: None,
         width: self.width,
         height: self.height,
+        samples: 1,
       });
     }
     let (draw_buffers, color_slots, depth_attachment) = {
@@ -830,6 +884,7 @@ impl Engine {
       )
     };
     let mut colors = Vec::new();
+    let mut gl_samples = None;
     let slots = if draw { outputs.max(1) } else { 1 };
     if slots > draw_buffers.len() {
       return None;
@@ -845,6 +900,7 @@ impl Engine {
       if image.depth || !self.color_renderable(image.format) {
         return None;
       }
+      let _ = gl_samples.get_or_insert(image.samples);
       colors.push(Some(ColorTarget {
         view: image.view,
         texture: image.texture?,
@@ -854,6 +910,10 @@ impl Engine {
     }
     let depth_image =
       depth_attachment.and_then(|attachment| self.resolve(&attachment));
+    if gl_samples.is_none() {
+      gl_samples = depth_image.as_ref().map(|image| image.samples);
+    }
+    let gl_samples = gl_samples.unwrap_or(0);
     let (width, height) = self.attachment_size(fbo)?;
     let depth_format = depth_image
       .as_ref()
@@ -873,7 +933,355 @@ impl Engine {
       depth_texture,
       width,
       height,
+      samples: if gl_samples == 0 { 1 } else { gl_samples },
     })
+  }
+
+  /// `(SAMPLE_BUFFERS, SAMPLES)` for the draw framebuffer.
+  ///
+  /// The default framebuffer is single-sample because `antialias` is false.
+  /// An incomplete framebuffer reports zeros.
+  pub fn draw_sample_state(&self) -> (u32, u32) {
+    let Some(fbo) = self.draw.draw_fbo else {
+      return (0, 0);
+    };
+    if self.status_of(Some(fbo)) != FRAMEBUFFER_COMPLETE {
+      return (0, 0);
+    }
+    let samples = self.framebuffer_samples(fbo);
+    if samples == 0 { (0, 0) } else { (1, samples) }
+  }
+
+  fn framebuffer_samples(&self, fbo: FbKey) -> u32 {
+    let attachments = {
+      let Some(framebuffer) = self.draw.framebuffers.get(fbo) else {
+        return 0;
+      };
+      framebuffer
+        .colors
+        .into_iter()
+        .flatten()
+        .chain(framebuffer.depth)
+        .collect::<Vec<_>>()
+    };
+    for attachment in attachments {
+      if let Some(image) = self.resolve(&attachment) {
+        return image.samples;
+      }
+    }
+    0
+  }
+
+  /// Copies or resolves a rectangle from the read framebuffer to the draw
+  /// framebuffer. OpenGL ES 3.0.6 §4.3.3 and the WebGL 2 extra rules.
+  ///
+  /// Depth and stencil are not copied. A scaled, reversed, or partial
+  /// multisampled rectangle records `INVALID_OPERATION` after the checks
+  /// the specification requires.
+  pub fn blit_framebuffer(
+    &mut self,
+    src_x0: i32,
+    src_y0: i32,
+    src_x1: i32,
+    src_y1: i32,
+    dst_x0: i32,
+    dst_y0: i32,
+    dst_x1: i32,
+    dst_y1: i32,
+    mask: u32,
+    filter: u32,
+  ) {
+    const COLOR: u32 = 0x0000_4000;
+    const DEPTH: u32 = 0x0000_0100;
+    const STENCIL: u32 = 0x0000_0400;
+    const NEAREST: u32 = 0x2600;
+    const LINEAR: u32 = 0x2601;
+    const KNOWN: u32 = COLOR | DEPTH | STENCIL;
+    if mask & !KNOWN != 0 {
+      self.set_error(INVALID_VALUE);
+      return;
+    }
+    let (Some(src_w), Some(src_h), Some(dst_w), Some(dst_h)) = (
+      src_x1.checked_sub(src_x0),
+      src_y1.checked_sub(src_y0),
+      dst_x1.checked_sub(dst_x0),
+      dst_y1.checked_sub(dst_y0),
+    ) else {
+      self.set_error(INVALID_VALUE);
+      return;
+    };
+    if filter != NEAREST && filter != LINEAR {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    if mask & (DEPTH | STENCIL) != 0 && filter != NEAREST {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    if self.draw.read_fbo == self.draw.draw_fbo {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    if self.status_of(self.draw.read_fbo) != FRAMEBUFFER_COMPLETE
+      || self.status_of(self.draw.draw_fbo) != FRAMEBUFFER_COMPLETE
+    {
+      self.set_error(INVALID_FRAMEBUFFER_OPERATION);
+      return;
+    }
+    if src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0 {
+      return;
+    }
+    if src_w < 0
+      || src_h < 0
+      || dst_w < 0
+      || dst_h < 0
+      || src_w != dst_w
+      || src_h != dst_h
+    {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    let depth_bits = mask & (DEPTH | STENCIL) != 0;
+    if mask & COLOR == 0 {
+      if depth_bits {
+        self.set_error(INVALID_OPERATION);
+      }
+      return;
+    }
+    let Some(source) = self.read_blit_image() else {
+      if self.draw_has_color_image() {
+        self.set_error(INVALID_OPERATION);
+      }
+      return;
+    };
+    let destinations = self.draw_blit_images();
+    if destinations.is_empty() {
+      if depth_bits {
+        self.set_error(INVALID_OPERATION);
+      }
+      return;
+    }
+    let width = src_w as u32;
+    let height = src_h as u32;
+    for dest in &destinations {
+      if source.format != dest.format
+        || !rect_inside(
+          src_x0,
+          src_y0,
+          src_x1,
+          src_y1,
+          source.width,
+          source.height,
+        )
+        || !rect_inside(dst_x0, dst_y0, dst_x1, dst_y1, dest.width, dest.height)
+      {
+        self.set_error(INVALID_OPERATION);
+        return;
+      }
+    }
+    if source.samples > 0 {
+      let full = src_x0 == 0
+        && src_y0 == 0
+        && src_x1 == source.width as i32
+        && src_y1 == source.height as i32;
+      if !full
+        || destinations.iter().any(|dest| {
+          dest.samples != 0
+            || dest.width != source.width
+            || dest.height != source.height
+            || dst_x0 != 0
+            || dst_y0 != 0
+            || dst_x1 != dest.width as i32
+            || dst_y1 != dest.height as i32
+        })
+      {
+        self.set_error(INVALID_OPERATION);
+        return;
+      }
+      self.resolve_color(&source, &destinations);
+    } else if destinations.iter().any(|dest| dest.samples != 0) {
+      self.set_error(INVALID_OPERATION);
+      return;
+    } else {
+      self.copy_color(
+        &source,
+        &destinations,
+        src_x0,
+        src_y0,
+        dst_x0,
+        dst_y0,
+        width,
+        height,
+      );
+    }
+    if depth_bits {
+      self.set_error(INVALID_OPERATION);
+    }
+  }
+
+  fn read_blit_image(&self) -> Option<BlitImage> {
+    match self.draw.read_fbo {
+      None => self.canvas_blit_image(),
+      Some(key) => {
+        let buffer = self.draw.framebuffers.get(key)?.read_buffer;
+        if buffer == NONE {
+          None
+        } else {
+          self.framebuffer_blit_image(key, buffer)
+        }
+      }
+    }
+  }
+
+  fn draw_has_color_image(&self) -> bool {
+    !self.draw_blit_images().is_empty()
+  }
+
+  fn draw_blit_images(&self) -> Vec<BlitImage> {
+    match self.draw.draw_fbo {
+      None => self.canvas_blit_image().into_iter().collect(),
+      Some(key) => {
+        let buffers = self
+          .draw
+          .framebuffers
+          .get(key)
+          .map(|framebuffer| framebuffer.draw_buffers)
+          .unwrap_or([NONE; 4]);
+        buffers
+          .into_iter()
+          .filter_map(|buffer| {
+            if buffer == NONE {
+              None
+            } else {
+              self.framebuffer_blit_image(key, buffer)
+            }
+          })
+          .collect()
+      }
+    }
+  }
+
+  fn canvas_blit_image(&self) -> Option<BlitImage> {
+    Some(BlitImage {
+      texture: self.color.clone()?,
+      view: self.color_view.clone()?,
+      mip_level: 0,
+      format: wgpu::TextureFormat::Rgba8Unorm,
+      width: self.width,
+      height: self.height,
+      samples: 0,
+    })
+  }
+
+  fn framebuffer_blit_image(
+    &self,
+    key: FbKey,
+    attachment: u32,
+  ) -> Option<BlitImage> {
+    if !(COLOR_ATTACHMENT0..COLOR_ATTACHMENT0 + 4).contains(&attachment) {
+      return None;
+    }
+    let index = (attachment - COLOR_ATTACHMENT0) as usize;
+    let stored = self.draw.framebuffers.get(key)?.colors[index]?;
+    let image = self.resolve(&stored)?;
+    Some(BlitImage {
+      texture: image.texture?,
+      view: image.view,
+      mip_level: image.mip_level,
+      format: image.format,
+      width: image.width,
+      height: image.height,
+      samples: image.samples,
+    })
+  }
+
+  fn resolve_color(&mut self, source: &BlitImage, destinations: &[BlitImage]) {
+    let mut encoder =
+      self
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+          label: Some("yuzuko-webgl-blit"),
+        });
+    for dest in destinations {
+      let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("yuzuko-webgl-blit"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+          view: &source.view,
+          depth_slice: None,
+          resolve_target: Some(&dest.view),
+          ops: wgpu::Operations {
+            load: wgpu::LoadOp::Load,
+            store: wgpu::StoreOp::Store,
+          },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+      });
+    }
+    self.queue.submit([encoder.finish()]);
+    crate::gpu::poll(&self.device);
+  }
+
+  fn copy_color(
+    &mut self,
+    source: &BlitImage,
+    destinations: &[BlitImage],
+    src_x0: i32,
+    src_y0: i32,
+    dst_x0: i32,
+    dst_y0: i32,
+    width: u32,
+    height: u32,
+  ) {
+    let mut encoder =
+      self
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+          label: Some("yuzuko-webgl-blit"),
+        });
+    for dest in destinations {
+      let src_y = if crate::engine::ROW0_IS_TOP {
+        source.height - (src_y0 as u32 + height)
+      } else {
+        src_y0 as u32
+      };
+      let dst_y = if crate::engine::ROW0_IS_TOP {
+        dest.height - (dst_y0 as u32 + height)
+      } else {
+        dst_y0 as u32
+      };
+      encoder.copy_texture_to_texture(
+        wgpu::TexelCopyTextureInfo {
+          texture: &source.texture,
+          mip_level: source.mip_level,
+          origin: wgpu::Origin3d {
+            x: src_x0 as u32,
+            y: src_y,
+            z: 0,
+          },
+          aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::TexelCopyTextureInfo {
+          texture: &dest.texture,
+          mip_level: dest.mip_level,
+          origin: wgpu::Origin3d {
+            x: dst_x0 as u32,
+            y: dst_y,
+            z: 0,
+          },
+          aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::Extent3d {
+          width,
+          height,
+          depth_or_array_layers: 1,
+        },
+      );
+    }
+    self.queue.submit([encoder.finish()]);
+    crate::gpu::poll(&self.device);
   }
 
   pub fn draw_framebuffer(&self) -> u64 {
@@ -964,6 +1372,7 @@ impl Engine {
           depth: image.depth,
           stencil: image.stencil,
           mip_level: *level,
+          samples: 0,
         })
       }
       Attachment::Renderbuffer(key) => {
@@ -982,10 +1391,33 @@ impl Engine {
           depth: renderbuffer.depth,
           stencil: renderbuffer.stencil,
           mip_level: 0,
+          samples: renderbuffer.samples,
         })
       }
     }
   }
+}
+
+struct BlitImage {
+  texture: wgpu::Texture,
+  view: wgpu::TextureView,
+  mip_level: u32,
+  format: wgpu::TextureFormat,
+  width: u32,
+  height: u32,
+  /// OpenGL sample count. Zero is a single wgpu sample.
+  samples: u32,
+}
+
+fn rect_inside(
+  x0: i32,
+  y0: i32,
+  x1: i32,
+  y1: i32,
+  width: u32,
+  height: u32,
+) -> bool {
+  x0 >= 0 && y0 >= 0 && x1 <= width as i32 && y1 <= height as i32
 }
 
 struct Resolved {
@@ -997,6 +1429,8 @@ struct Resolved {
   depth: bool,
   stencil: bool,
   mip_level: u32,
+  /// OpenGL sample count. Textures and single-sample renderbuffers are 0.
+  samples: u32,
 }
 
 impl Engine {

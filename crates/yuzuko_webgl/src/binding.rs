@@ -1779,6 +1779,41 @@ pub(crate) fn renderbuffer_storage(
   });
 }
 
+pub(crate) fn renderbuffer_storage_multisample(
+  id: u64,
+  target: u32,
+  samples: i32,
+  format: u32,
+  width: i32,
+  height: i32,
+) {
+  let _ = host::with_engine(id, |engine| {
+    engine
+      .renderbuffer_storage_multisample(target, samples, format, width, height);
+  });
+}
+
+pub(crate) fn blit_framebuffer(
+  id: u64,
+  src_x0: i32,
+  src_y0: i32,
+  src_x1: i32,
+  src_y1: i32,
+  dst_x0: i32,
+  dst_y0: i32,
+  dst_x1: i32,
+  dst_y1: i32,
+  mask: u32,
+  filter: u32,
+) {
+  let _ = host::with_engine(id, |engine| {
+    engine.blit_framebuffer(
+      src_x0, src_y0, src_x1, src_y1, dst_x0, dst_y0, dst_x1, dst_y1, mask,
+      filter,
+    );
+  });
+}
+
 pub(crate) fn read_pixels(
   scope: &mut v8::PinScope,
   id: u64,
@@ -2547,7 +2582,6 @@ fn parameter_limit(
     0x0D56 => number!(if snap.attrs.depth { 24 } else { 0 }),
     0x0D57 => number!(if snap.attrs.stencil { 8 } else { 0 }),
     0x0D50 => number!(4),
-    0x80A8 | 0x80A9 => number!(0),
     0x1F02 => js_str(
       scope,
       if webgl2 {
@@ -2580,7 +2614,7 @@ fn parameter_limit(
     0x8A2F | 0x8A2B | 0x8A2D | 0x8A2E if webgl2 => number!(8),
     0x8A30 if webgl2 => number!(16384),
     0x8A34 if webgl2 => number!(snap.uniform_offset_alignment),
-    0x8D57 if webgl2 => number!(0),
+    0x8D57 if webgl2 => number!(4),
     0x8D6B if webgl2 => number!(0xFFFF_FFFF),
     _ => return None,
   })
@@ -2682,6 +2716,12 @@ fn parameter_state(
     0x0CF4 if webgl2 => number!(snap.unpack_skip_pixels),
     0x806E if webgl2 => number!(snap.unpack_image_height),
     0x806D if webgl2 => number!(snap.unpack_skip_images),
+    0x80A8 | 0x80A9 => {
+      let (buffers, samples) =
+        host::with_engine(id, |engine| engine.draw_sample_state())
+          .unwrap_or((0, 0));
+      number!(if pname == 0x80A8 { buffers } else { samples })
+    }
     0x0D02..=0x0D04 if webgl2 => number!(0),
     0x8F36 | 0x8F37 | 0x88ED | 0x88EF | 0x8C8F | 0x8E25 | 0x8919 if webgl2 => {
       Js::null(scope)
