@@ -130,18 +130,34 @@ pub(crate) fn instance_descriptor() -> wgpu::InstanceDescriptor {
   descriptor
 }
 
+/// `TEXTURE0` through `TEXTURE31`. WebGL does not advertise a higher count.
+const WEBGL_TEXTURE_UNITS: u32 = 32;
+
 /// The limits requested for the process device: wgpu's defaults when the
 /// adapter supports them, otherwise everything the adapter offers. A
 /// downlevel adapter, such as a GL driver with two color attachments, would
-/// reject the defaults.
+/// reject the defaults. Sampled-texture and sampler counts still stop at 32.
+/// That fallback would otherwise keep the adapter's bindless counts, which
+/// WebGPU then advertises.
 pub(crate) fn device_limits(adapter: &wgpu::Adapter) -> wgpu::Limits {
   let supported = adapter.limits();
   let defaults = wgpu::Limits::default();
-  if defaults.check_limits(&supported) {
+  let mut limits = if defaults.check_limits(&supported) {
     defaults
   } else {
     supported
-  }
+  };
+  cap_stage_bindings(&mut limits);
+  limits
+}
+
+fn cap_stage_bindings(limits: &mut wgpu::Limits) {
+  limits.max_sampled_textures_per_shader_stage = limits
+    .max_sampled_textures_per_shader_stage
+    .min(WEBGL_TEXTURE_UNITS);
+  limits.max_samplers_per_shader_stage = limits
+    .max_samplers_per_shader_stage
+    .min(WEBGL_TEXTURE_UNITS);
 }
 
 /// `timestamp-query`, plus writes inside encoders and passes, when the
@@ -229,37 +245,38 @@ fn request_with(
   }
 }
 
-/// `TEXTURE0` through `TEXTURE31`. WebGL does not advertise a higher count.
-const WEBGL_TEXTURE_UNITS: u32 = 32;
-
 /// Raises sampled-texture and sampler counts so a WebGL context on this
 /// device can bind every named unit. The process device is also the WebGPU
-/// adapter, so the request stops at 32. A D3D12 adapter can report far more,
-/// and the CTS then builds one binding for every advertised sampler or
-/// sampled texture. A device that rejects the higher counts keeps the base
-/// limits.
+/// adapter, so the request stops at 32. A D3D12 or lavapipe adapter can
+/// report far more, and the CTS then builds one binding for every advertised
+/// sampler or sampled texture. A count already above 32 is lowered. A device
+/// that rejects the higher counts keeps the base limits, still capped at 32.
 fn raise_texture_units(
   adapter: &wgpu::Adapter,
-  mut limits: wgpu::Limits,
+  limits: wgpu::Limits,
 ) -> wgpu::Limits {
-  let supported = adapter.limits();
+  raise_stage_bindings(limits, &adapter.limits())
+}
+
+fn raise_stage_bindings(
+  limits: wgpu::Limits,
+  supported: &wgpu::Limits,
+) -> wgpu::Limits {
   let mut raised = limits.clone();
-  raised.max_sampled_textures_per_shader_stage =
-    raised.max_sampled_textures_per_shader_stage.max(
-      supported
-        .max_sampled_textures_per_shader_stage
-        .min(WEBGL_TEXTURE_UNITS),
-    );
-  raised.max_samplers_per_shader_stage =
-    raised.max_samplers_per_shader_stage.max(
-      supported
-        .max_samplers_per_shader_stage
-        .min(WEBGL_TEXTURE_UNITS),
-    );
-  if raised.check_limits(&supported) {
-    limits = raised;
+  raised.max_sampled_textures_per_shader_stage = raised
+    .max_sampled_textures_per_shader_stage
+    .max(supported.max_sampled_textures_per_shader_stage);
+  raised.max_samplers_per_shader_stage = raised
+    .max_samplers_per_shader_stage
+    .max(supported.max_samplers_per_shader_stage);
+  cap_stage_bindings(&mut raised);
+  if raised.check_limits(supported) {
+    raised
+  } else {
+    let mut capped = limits;
+    cap_stage_bindings(&mut capped);
+    capped
   }
-  limits
 }
 
 fn request_device_raw(
@@ -488,7 +505,9 @@ fn create() -> Result<SharedGpu, String> {
 mod tests {
   use super::PresentRequest;
   use super::PresentTarget;
+  use super::WEBGL_TEXTURE_UNITS;
   use super::choose_present;
+  use super::raise_stage_bindings;
 
   fn entry(
     format: wgpu::TextureFormat,
@@ -599,5 +618,36 @@ mod tests {
       float16.color_space,
       wgpu::SurfaceColorSpace::ExtendedSrgbLinear
     );
+  }
+
+  #[test]
+  fn stage_bindings_stop_at_webgl_units() {
+    let supported = wgpu::Limits {
+      max_sampled_textures_per_shader_stage: 1_000_000,
+      max_samplers_per_shader_stage: 2048,
+      ..wgpu::Limits::default()
+    };
+    let raised = raise_stage_bindings(wgpu::Limits::default(), &supported);
+    assert_eq!(
+      raised.max_sampled_textures_per_shader_stage,
+      WEBGL_TEXTURE_UNITS
+    );
+    assert_eq!(raised.max_samplers_per_shader_stage, WEBGL_TEXTURE_UNITS);
+
+    let downlevel = raise_stage_bindings(supported.clone(), &supported);
+    assert_eq!(
+      downlevel.max_sampled_textures_per_shader_stage,
+      WEBGL_TEXTURE_UNITS
+    );
+    assert_eq!(downlevel.max_samplers_per_shader_stage, WEBGL_TEXTURE_UNITS);
+
+    let narrow = wgpu::Limits {
+      max_sampled_textures_per_shader_stage: 8,
+      max_samplers_per_shader_stage: 8,
+      ..wgpu::Limits::default()
+    };
+    let kept = raise_stage_bindings(narrow.clone(), &narrow);
+    assert_eq!(kept.max_sampled_textures_per_shader_stage, 8);
+    assert_eq!(kept.max_samplers_per_shader_stage, 8);
   }
 }
