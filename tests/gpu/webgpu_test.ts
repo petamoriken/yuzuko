@@ -2069,6 +2069,216 @@ Yuzuko.test(
   },
 );
 
+Yuzuko.test("an out-of-range draw records a validation error", async () => {
+  const adapter = await adapterOrSkip();
+  if (!adapter) {
+    return;
+  }
+  const device = await adapter.requestDevice();
+  const module = device.createShaderModule({
+    code: `
+      @vertex fn vs(@location(0) p: vec2f) -> @builtin(position) vec4f {
+        return vec4f(p, 0, 1);
+      }
+      @fragment fn fs() -> @location(0) vec4f {
+        return vec4f(0, 0, 0, 1);
+      }
+    `,
+  });
+  const pipeline = device.createRenderPipeline({
+    layout: "auto",
+    vertex: {
+      module,
+      entryPoint: "vs",
+      buffers: [{
+        arrayStride: 8,
+        attributes: [{
+          shaderLocation: 0,
+          offset: 0,
+          format: "float32x2",
+        }],
+      }],
+    },
+    fragment: {
+      module,
+      entryPoint: "fs",
+      targets: [{ format: "rgba8unorm" }],
+    },
+  });
+  const color = device.createTexture({
+    size: [1, 1],
+    format: "rgba8unorm",
+    usage: GPUTextureUsage.RENDER_ATTACHMENT,
+  });
+  const buffer = device.createBuffer({
+    size: 8,
+    usage: GPUBufferUsage.VERTEX,
+  });
+  const attachment = () => ({
+    colorAttachments: [{
+      view: color.createView(),
+      loadOp: "clear" as const,
+      storeOp: "store" as const,
+    }],
+  });
+  device.pushErrorScope("validation");
+  const encoder = device.createCommandEncoder();
+  const pass = encoder.beginRenderPass(attachment());
+  pass.setPipeline(pipeline);
+  pass.setVertexBuffer(0, buffer);
+  pass.draw(2);
+  pass.end();
+  encoder.finish();
+  assert(
+    await device.popErrorScope() instanceof GPUValidationError,
+    "draw range",
+  );
+
+  device.pushErrorScope("validation");
+  const empty = device.createCommandEncoder();
+  const emptyPass = empty.beginRenderPass(attachment());
+  emptyPass.setPipeline(pipeline);
+  emptyPass.setVertexBuffer(0, buffer, 0, 0);
+  emptyPass.draw(0);
+  emptyPass.end();
+  empty.finish();
+  assert(await device.popErrorScope() === null, "empty binding");
+
+  device.destroy();
+  const next = await adapter.requestDevice();
+  const seen = new Promise<Event>((resolve) => {
+    next.addEventListener("uncapturederror", resolve, { once: true });
+  });
+  next.createBuffer({ size: 1024, usage: 0xffff });
+  const event = await Promise.race([
+    seen,
+    new Promise<Event | null>((resolve) =>
+      setTimeout(() => resolve(null), 1000)
+    ),
+  ]);
+  assert(event instanceof GPUUncapturedErrorEvent, "uncaptured after draw");
+  next.destroy();
+});
+
+Yuzuko.test(
+  "an indexed stride-zero draw does not leak a validation error",
+  async () => {
+    const adapter = await adapterOrSkip();
+    if (!adapter) {
+      return;
+    }
+    const device = await adapter.requestDevice();
+    const module = device.createShaderModule({
+      code: `
+        @vertex fn vs(@location(0) p: vec2f) -> @builtin(position) vec4f {
+          return vec4f(p, 0, 1);
+        }
+        @fragment fn fs() -> @location(0) vec4f {
+          return vec4f(0, 0, 0, 1);
+        }
+      `,
+    });
+    const pipeline = device.createRenderPipeline({
+      layout: "auto",
+      vertex: {
+        module,
+        entryPoint: "vs",
+        buffers: [{
+          arrayStride: 0,
+          attributes: [{
+            shaderLocation: 0,
+            offset: 0,
+            format: "float32x2",
+          }],
+        }],
+      },
+      fragment: {
+        module,
+        entryPoint: "fs",
+        targets: [{ format: "rgba8unorm" }],
+      },
+    });
+    const color = device.createTexture({
+      size: [1, 1],
+      format: "rgba8unorm",
+      usage: GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+    const attachment = {
+      colorAttachments: [{
+        view: color.createView(),
+        loadOp: "clear" as const,
+        storeOp: "store" as const,
+      }],
+    };
+    const buffer = device.createBuffer({
+      size: 208,
+      usage: GPUBufferUsage.VERTEX,
+    });
+    const tiny = device.createBuffer({
+      size: 4,
+      usage: GPUBufferUsage.VERTEX,
+    });
+    const indices = device.createBuffer({
+      size: 12,
+      usage: GPUBufferUsage.INDEX,
+    });
+    let leaked = false;
+    device.addEventListener("uncapturederror", () => {
+      leaked = true;
+    });
+    device.pushErrorScope("validation");
+    const encoder = device.createCommandEncoder();
+    const pass = encoder.beginRenderPass(attachment);
+    pass.setVertexBuffer(0, buffer, 200, 7);
+    pass.setPipeline(pipeline);
+    pass.setIndexBuffer(indices, "uint16");
+    pass.drawIndexed(3);
+    pass.setVertexBuffer(0, tiny, 0, 4);
+    pass.drawIndexed(3);
+    pass.end();
+    const bundleEncoder = device.createRenderBundleEncoder({
+      colorFormats: ["rgba8unorm"],
+    });
+    bundleEncoder.setPipeline(pipeline);
+    bundleEncoder.setVertexBuffer(0, buffer, 200, 7);
+    bundleEncoder.setIndexBuffer(indices, "uint16");
+    bundleEncoder.drawIndexed(3);
+    const bundlePass = encoder.beginRenderPass(attachment);
+    bundlePass.executeBundles([bundleEncoder.finish()]);
+    bundlePass.end();
+    device.queue.submit([encoder.finish()]);
+    assert(await device.popErrorScope() === null, "indexed stride zero");
+    device.pushErrorScope("validation");
+    assert(await device.popErrorScope() === null, "scope after submit");
+    assert(leaked === false, "uncaptured stride zero");
+
+    device.pushErrorScope("validation");
+    const bad = device.createCommandEncoder();
+    const badPass = bad.beginRenderPass(attachment);
+    badPass.setPipeline(pipeline);
+    badPass.setVertexBuffer(0, buffer, 200, 7);
+    badPass.draw(1);
+    badPass.end();
+    bad.finish();
+    assert(
+      await device.popErrorScope() instanceof GPUValidationError,
+      "stride zero draw",
+    );
+
+    device.destroy();
+    const next = await adapter.requestDevice();
+    let nextLeaked = false;
+    next.addEventListener("uncapturederror", () => {
+      nextLeaked = true;
+    });
+    next.pushErrorScope("validation");
+    next.createCommandEncoder().finish();
+    assert(await next.popErrorScope() === null, "next device");
+    assert(nextLeaked === false, "next uncaptured");
+    next.destroy();
+  },
+);
+
 function throwName(fn: () => void): string {
   try {
     fn();

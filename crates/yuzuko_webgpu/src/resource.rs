@@ -1241,8 +1241,17 @@ impl GpuPipelineLayout {
   }
 }
 
+/// One used vertex slot. `last` is the end of the last attribute, in bytes.
+#[derive(Clone)]
+pub struct VertexStep {
+  pub stride: u64,
+  pub last: u64,
+  pub instance: bool,
+}
+
 pub struct GpuRenderPipeline {
   pipeline: wgpu::RenderPipeline,
+  steps: Arc<[Option<VertexStep>]>,
   device_id: u64,
   label: ObjectLabel,
 }
@@ -1258,6 +1267,10 @@ unsafe impl v8::cppgc::GarbageCollected for GpuRenderPipeline {
 impl GpuRenderPipeline {
   pub fn pipeline(&self) -> &wgpu::RenderPipeline {
     &self.pipeline
+  }
+
+  pub fn steps(&self) -> Arc<[Option<VertexStep>]> {
+    Arc::clone(&self.steps)
   }
 }
 
@@ -2182,8 +2195,8 @@ pub fn create_render_pipeline(
         cache: None,
       })
   }));
-  let pipeline = match pipeline {
-    Ok(pipeline) => pipeline,
+  let (pipeline, steps) = match pipeline {
+    Ok(pipeline) => (pipeline, vertex_steps(&attribute_sets)),
     Err(_) => {
       // The device rejected the descriptor. WebGPU still returns a pipeline
       // and records a validation error. The stand-in keeps the object usable
@@ -2192,13 +2205,16 @@ pub fn create_render_pipeline(
         device_id,
         "The render pipeline is invalid",
       );
-      stand_in_render_pipeline(&handle.device).ok_or_else(|| {
-        OpError::dom("OperationError", "The render pipeline is invalid")
-      })?
+      let pipeline =
+        stand_in_render_pipeline(&handle.device).ok_or_else(|| {
+          OpError::dom("OperationError", "The render pipeline is invalid")
+        })?;
+      (pipeline, Arc::from([]))
     }
   };
   Ok(New(GpuRenderPipeline {
     pipeline,
+    steps,
     device_id,
     label: ObjectLabel::new(label),
   }))
@@ -2577,6 +2593,81 @@ fn vertex_attributes(
     }));
   }
   Ok(sets)
+}
+
+fn vertex_steps(sets: &[Option<VertexSet>]) -> Arc<[Option<VertexStep>]> {
+  sets
+    .iter()
+    .map(|set| {
+      set.as_ref().map(|set| {
+        let last = set
+          .attributes
+          .iter()
+          .map(|attribute| {
+            attribute
+              .offset
+              .saturating_add(vertex_format_bytes(attribute.format))
+          })
+          .max()
+          .unwrap_or(0);
+        VertexStep {
+          stride: set.stride,
+          last,
+          instance: set.step == wgpu::VertexStepMode::Instance,
+        }
+      })
+    })
+    .collect()
+}
+
+fn vertex_format_bytes(format: wgpu::VertexFormat) -> u64 {
+  match format {
+    wgpu::VertexFormat::Uint8
+    | wgpu::VertexFormat::Sint8
+    | wgpu::VertexFormat::Unorm8
+    | wgpu::VertexFormat::Snorm8 => 1,
+    wgpu::VertexFormat::Uint8x2
+    | wgpu::VertexFormat::Sint8x2
+    | wgpu::VertexFormat::Unorm8x2
+    | wgpu::VertexFormat::Snorm8x2
+    | wgpu::VertexFormat::Uint16
+    | wgpu::VertexFormat::Sint16
+    | wgpu::VertexFormat::Unorm16
+    | wgpu::VertexFormat::Snorm16
+    | wgpu::VertexFormat::Float16 => 2,
+    wgpu::VertexFormat::Uint8x4
+    | wgpu::VertexFormat::Sint8x4
+    | wgpu::VertexFormat::Unorm8x4
+    | wgpu::VertexFormat::Snorm8x4
+    | wgpu::VertexFormat::Uint16x2
+    | wgpu::VertexFormat::Sint16x2
+    | wgpu::VertexFormat::Unorm16x2
+    | wgpu::VertexFormat::Snorm16x2
+    | wgpu::VertexFormat::Float16x2
+    | wgpu::VertexFormat::Float32
+    | wgpu::VertexFormat::Uint32
+    | wgpu::VertexFormat::Sint32
+    | wgpu::VertexFormat::Unorm10_10_10_2
+    | wgpu::VertexFormat::Unorm8x4Bgra => 4,
+    wgpu::VertexFormat::Uint16x4
+    | wgpu::VertexFormat::Sint16x4
+    | wgpu::VertexFormat::Unorm16x4
+    | wgpu::VertexFormat::Snorm16x4
+    | wgpu::VertexFormat::Float16x4
+    | wgpu::VertexFormat::Float32x2
+    | wgpu::VertexFormat::Uint32x2
+    | wgpu::VertexFormat::Sint32x2
+    | wgpu::VertexFormat::Float64 => 8,
+    wgpu::VertexFormat::Float32x3
+    | wgpu::VertexFormat::Uint32x3
+    | wgpu::VertexFormat::Sint32x3 => 12,
+    wgpu::VertexFormat::Float32x4
+    | wgpu::VertexFormat::Uint32x4
+    | wgpu::VertexFormat::Sint32x4
+    | wgpu::VertexFormat::Float64x2 => 16,
+    wgpu::VertexFormat::Float64x3 => 24,
+    wgpu::VertexFormat::Float64x4 => 32,
+  }
 }
 
 fn blend_state(

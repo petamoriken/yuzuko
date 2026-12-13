@@ -1208,9 +1208,14 @@ fn release_shared_scopes(id: u64) {
       break;
     };
     let restore = capture_displaced(&mut popped.displaced);
-    let _ = pollster::block_on(guard.pop());
-    if repush_displaced(restore).is_err() {
-      break;
+    // A panic while popping still has to drop the rest of this device.
+    // Stopping here leaves a guard that captures the next device's error.
+    let popped_guard =
+      std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        pollster::block_on(guard.pop())
+      }));
+    if repush_displaced(restore).is_err() || popped_guard.is_err() {
+      continue;
     }
   }
 }

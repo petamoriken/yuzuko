@@ -3,6 +3,7 @@
 //! `finish`, because `RenderBundleEncoder` cannot be stored across calls.
 
 use std::cell::{Cell, RefCell};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use yuzuko_core::op::{New, OpError};
@@ -23,6 +24,9 @@ struct EncoderSlot {
   device_id: u64,
   invalid: bool,
   submit_destroyed: bool,
+  /// Replay panicked because the shared device was already lost. `finish`
+  /// must not turn that into a validation error.
+  device_lost: bool,
   /// `pushDebugGroup` depth. An empty `popDebugGroup` invalidates the encoder.
   debug_depth: u32,
   max_texture_dimension_2d: u32,
@@ -100,7 +104,7 @@ struct TimestampWrite {
 }
 
 enum PassCommand {
-  Pipeline(wgpu::RenderPipeline),
+  Pipeline(wgpu::RenderPipeline, Arc<[Option<resource::VertexStep>]>),
   Vertex {
     slot: u32,
     buffer: Option<wgpu::Buffer>,
@@ -210,7 +214,7 @@ struct BundleSlot {
 }
 
 enum BundleCommand {
-  Pipeline(wgpu::RenderPipeline),
+  Pipeline(wgpu::RenderPipeline, Arc<[Option<resource::VertexStep>]>),
   Vertex {
     slot: u32,
     buffer: Option<wgpu::Buffer>,
@@ -256,6 +260,34 @@ std::thread_local! {
     RefCell::new(std::collections::HashMap::new());
   static BUNDLES: RefCell<std::collections::HashMap<u64, BundleSlot>> =
     RefCell::new(std::collections::HashMap::new());
+  /// Zero vertex bytes for a binding WebGPU accepts and the backend rejects.
+  static VERTEX_PAD: RefCell<Option<wgpu::Buffer>> = const {
+    RefCell::new(None)
+  };
+}
+
+/// Metal fetches an array stride of 0 as a constant step and rejects a
+/// binding shorter than the attribute. An empty binding panics in wgpu.
+/// Indexed and indirect draws leave those bindings valid, so replay reads
+/// this zero buffer instead of the caller's range.
+fn ensure_vertex_pad(device: &wgpu::Device) {
+  VERTEX_PAD.with(|slot| {
+    if slot.borrow().is_some() {
+      return;
+    }
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+      label: Some("yuzuko-vertex-pad"),
+      size: 4096,
+      usage: wgpu::BufferUsages::VERTEX,
+      mapped_at_creation: true,
+    });
+    buffer.unmap();
+    *slot.borrow_mut() = Some(buffer);
+  });
+}
+
+fn vertex_pad() -> Option<wgpu::Buffer> {
+  VERTEX_PAD.with(|slot| slot.borrow().clone())
 }
 
 pub struct GpuCommandEncoder {
@@ -291,6 +323,7 @@ impl GpuCommandEncoder {
         .create_command_encoder(&wgpu::CommandEncoderDescriptor {
           label: label.as_deref(),
         });
+    ensure_vertex_pad(&handle.device);
     let limits = crate::state::validation_limits(device_id)
       .unwrap_or_else(|_| handle.device.limits());
     let id = NEXT_ENCODER.fetch_add(1, Ordering::Relaxed);
@@ -304,6 +337,7 @@ impl GpuCommandEncoder {
           device_id,
           invalid: false,
           submit_destroyed: false,
+          device_lost: false,
           debug_depth: 0,
           max_texture_dimension_2d: limits.max_texture_dimension_2d,
           max_vertex_buffers: limits.max_vertex_buffers,
@@ -792,8 +826,8 @@ impl GpuCommandEncoder {
     scope: &mut v8::PinScope,
     descriptor: Option<v8::Local<v8::Value>>,
   ) -> Result<New<GpuCommandBuffer>, OpError> {
-    let (encoder, invalid, device_id, submit_destroyed) =
-      ENCODERS.with(|encoders| {
+    let (encoder, invalid, device_lost, device_id, submit_destroyed) = ENCODERS
+      .with(|encoders| {
         let mut encoders = encoders.borrow_mut();
         let slot = encoders.get_mut(&self.id).ok_or_else(|| {
           OpError::dom("InvalidStateError", "The command encoder is finished")
@@ -804,16 +838,51 @@ impl GpuCommandEncoder {
         let encoder = slot.encoder.take().ok_or_else(|| {
           OpError::dom("InvalidStateError", "The command encoder is finished")
         })?;
-        Ok((encoder, slot.invalid, slot.device_id, slot.submit_destroyed))
+        Ok((
+          encoder,
+          slot.invalid,
+          slot.device_lost,
+          slot.device_id,
+          slot.submit_destroyed,
+        ))
       })?;
     if invalid {
-      crate::state::report_validation(
+      if !device_lost {
+        crate::state::report_validation(
+          device_id,
+          "The command encoder is invalid",
+        );
+      }
+      // An invalid recording is not encoded. Finishing it would keep a Metal
+      // command buffer until the JavaScript object is collected. Metal loses
+      // the device after 4096 of those are still unsubmitted.
+      drop(encoder);
+      return Ok(New(GpuCommandBuffer {
+        buffer: RefCell::new(None),
+        submit_destroyed: Cell::new(submit_destroyed),
+        invalid: Cell::new(true),
         device_id,
-        "The command encoder is invalid",
-      );
+        label: ObjectLabel::new(descriptor_label(scope, descriptor)?),
+      }));
     }
+    let finished =
+      std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        encoder.finish()
+      }));
+    let (buffer, invalid) = match finished {
+      Ok(buffer) => (Some(buffer), invalid),
+      Err(payload) => {
+        if !device_lost_panic(payload.as_ref()) {
+          crate::state::report_validation(
+            device_id,
+            "The command encoder is invalid",
+          );
+        }
+        (None, true)
+      }
+    };
     Ok(New(GpuCommandBuffer {
-      buffer: RefCell::new(Some(encoder.finish())),
+      buffer: RefCell::new(buffer),
       submit_destroyed: Cell::new(submit_destroyed),
       invalid: Cell::new(invalid),
       device_id,
@@ -941,7 +1010,10 @@ impl GpuRenderPass {
       resource::host_pipeline(scope, pipeline).ok_or_else(|| {
         OpError::type_("setPipeline requires a GPURenderPipeline")
       })?;
-    self.push(PassCommand::Pipeline(pipeline.pipeline().clone()))
+    self.push(PassCommand::Pipeline(
+      pipeline.pipeline().clone(),
+      pipeline.steps(),
+    ))
   }
 
   fn set_vertex_buffer(
@@ -1156,15 +1228,22 @@ impl GpuRenderPass {
       .map_err(|_| OpError::type_("executeBundles requires a sequence"))?;
     let mut recorded = Vec::new();
     let mut draws = 0u64;
+    let mut rejected = false;
     for index in 0..array.length() {
       let value = js::read_index(scope, array, index)?;
       let bundle = host_bundle(scope, value).ok_or_else(|| {
         OpError::type_("executeBundles requires GPURenderBundle objects")
       })?;
       draws = draws.saturating_add(bundle.draws);
-      recorded.push(bundle.bundle.clone());
+      match &bundle.bundle {
+        Some(inner) => recorded.push(inner.clone()),
+        None => rejected = true,
+      }
     }
     self.with_render(|record| {
+      if rejected {
+        record.invalid = true;
+      }
       note_draws(record, draws);
       record.commands.push(PassCommand::Bundles(recorded));
       Ok(())
@@ -1241,8 +1320,9 @@ impl GpuRenderPass {
           "An occlusion query is still open",
         ));
       }
-      if record.invalid {
+      if record.invalid || pass_draws_exceed(&record.commands) {
         slot.invalid = true;
+        return Ok(());
       }
       let encoder = slot.encoder.as_mut().ok_or_else(|| {
         OpError::dom("InvalidStateError", "The command encoder is finished")
@@ -1251,9 +1331,11 @@ impl GpuRenderPass {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
           replay_render(encoder, &record)
         }));
-      replayed.map_err(|_| {
-        OpError::dom("OperationError", "The render pass is invalid")
-      })
+      if let Err(payload) = replayed {
+        slot.invalid = true;
+        slot.device_lost = device_lost_panic(payload.as_ref());
+      }
+      Ok(())
     })
   }
 }
@@ -1461,9 +1543,11 @@ impl GpuComputePass {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
           replay_compute(encoder, &record)
         }));
-      replayed.map_err(|_| {
-        OpError::dom("OperationError", "The compute pass is invalid")
-      })
+      if let Err(payload) = replayed {
+        slot.invalid = true;
+        slot.device_lost = device_lost_panic(payload.as_ref());
+      }
+      Ok(())
     })
   }
 }
@@ -1544,6 +1628,7 @@ pub fn create_bundle_encoder(
   let sample_count = resource::allowed_sample_count(
     js::field_u32(scope, object, "sampleCount")?.unwrap_or(1),
   )?;
+  ensure_vertex_pad(&handle.device);
   let id = NEXT_BUNDLE.fetch_add(1, Ordering::Relaxed);
   BUNDLES.with(|bundles| {
     bundles.borrow_mut().insert(
@@ -1590,7 +1675,10 @@ impl GpuRenderBundleEncoder {
       resource::host_pipeline(scope, pipeline).ok_or_else(|| {
         OpError::type_("setPipeline requires a GPURenderPipeline")
       })?;
-    self.push(BundleCommand::Pipeline(pipeline.pipeline().clone()))
+    self.push(BundleCommand::Pipeline(
+      pipeline.pipeline().clone(),
+      pipeline.steps(),
+    ))
   }
 
   fn set_vertex_buffer(
@@ -1615,7 +1703,6 @@ impl GpuRenderBundleEncoder {
     self.with_slot(|slot| {
       match bind {
         VertexBind::Invalid => slot.invalid = true,
-        VertexBind::Skip => {}
         VertexBind::Unset { slot: index } => {
           slot.commands.push(BundleCommand::Vertex {
             slot: index,
@@ -1861,35 +1948,37 @@ impl GpuRenderBundleEncoder {
       })
     })?;
     let draws = bundle_draw_count(&slot);
-    if slot.invalid {
+    let draws_bad = bundle_draws_exceed(&slot.commands);
+    let device_id = slot.device_id;
+    // An invalid bundle is not built. An empty stand-in would still be
+    // executed by the parent pass, and that pass keeps a Metal command
+    // buffer when the test does not submit it.
+    if slot.invalid || draws_bad {
       crate::state::report_validation(
-        slot.device_id,
+        device_id,
         "The render bundle encoder is invalid",
       );
+      return Ok(New(GpuRenderBundle {
+        bundle: None,
+        draws,
+        label: ObjectLabel::new(descriptor_label(scope, descriptor)?),
+      }));
     }
-    let device = slot.device.clone();
-    let device_id = slot.device_id;
-    let colors = slot.colors.clone();
-    let depth = slot.depth;
-    let sample_count = slot.sample_count;
-    let bundle = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
       finish_bundle(slot)
     }));
-    let bundle = match bundle {
-      Ok(bundle) => bundle,
-      Err(_) => {
+    let bundle = match built {
+      Ok(bundle) => Some(bundle),
+      Err(payload) => {
         // wgpu panics when the recorded pipeline targets do not match the
-        // bundle formats. finish() still returns a bundle.
-        crate::state::report_validation(
-          device_id,
-          "The render bundle is invalid",
-        );
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-          empty_bundle(&device, &colors, depth, sample_count)
-        }))
-        .map_err(|_| {
-          OpError::dom("OperationError", "The render bundle is invalid")
-        })?
+        // bundle formats. A lost device is not a validation error.
+        if !device_lost_panic(payload.as_ref()) {
+          crate::state::report_validation(
+            device_id,
+            "The render bundle is invalid",
+          );
+        }
+        None
       }
     };
     Ok(New(GpuRenderBundle {
@@ -1981,7 +2070,7 @@ impl GpuRenderBundleEncoder {
 }
 
 pub struct GpuRenderBundle {
-  bundle: wgpu::RenderBundle,
+  bundle: Option<wgpu::RenderBundle>,
   draws: u64,
   label: ObjectLabel,
 }
@@ -2084,20 +2173,23 @@ fn replay_render(encoder: &mut wgpu::CommandEncoder, record: &PassRecord) {
     occlusion_query_set: record.occlusion.as_ref(),
     multiview_mask: None,
   });
+  let mut vertices = ReplayVertices::new();
   for command in &record.commands {
     match command {
-      PassCommand::Pipeline(pipeline) => pass.set_pipeline(pipeline),
+      PassCommand::Pipeline(pipeline, steps) => {
+        pass.set_pipeline(pipeline);
+        vertices.pipeline(steps);
+        vertices.apply_pass(&mut pass);
+      }
       PassCommand::Vertex {
         slot,
         buffer,
         offset,
         size,
-      } => match buffer {
-        Some(buffer) => {
-          pass.set_vertex_buffer(*slot, buffer_slice(buffer, *offset, *size))
-        }
-        None => pass.set_vertex_buffer(*slot, None),
-      },
+      } => {
+        vertices.vertex(*slot, buffer, *offset, *size);
+        vertices.apply_pass(&mut pass);
+      }
       PassCommand::Index {
         buffer,
         format,
@@ -2209,21 +2301,12 @@ fn replay_compute(encoder: &mut wgpu::CommandEncoder, record: &ComputeRecord) {
   }
 }
 
-fn empty_bundle(
-  device: &wgpu::Device,
-  colors: &[Option<wgpu::TextureFormat>],
-  depth: Option<wgpu::RenderBundleDepthStencil>,
-  sample_count: u32,
-) -> wgpu::RenderBundle {
-  let encoder =
-    device.create_render_bundle_encoder(&wgpu::RenderBundleEncoderDescriptor {
-      label: None,
-      color_formats: colors,
-      depth_stencil: depth,
-      sample_count,
-      multiview: None,
-    });
-  encoder.finish(&wgpu::RenderBundleDescriptor { label: None })
+fn device_lost_panic(payload: &(dyn std::any::Any + Send)) -> bool {
+  let message = payload
+    .downcast_ref::<&str>()
+    .copied()
+    .or_else(|| payload.downcast_ref::<String>().map(String::as_str));
+  message.is_some_and(|message| message.contains("device is lost"))
 }
 
 fn finish_bundle(slot: BundleSlot) -> wgpu::RenderBundle {
@@ -2236,20 +2319,23 @@ fn finish_bundle(slot: BundleSlot) -> wgpu::RenderBundle {
       multiview: None,
     },
   );
+  let mut vertices = ReplayVertices::new();
   for command in &slot.commands {
     match command {
-      BundleCommand::Pipeline(pipeline) => encoder.set_pipeline(pipeline),
+      BundleCommand::Pipeline(pipeline, steps) => {
+        encoder.set_pipeline(pipeline);
+        vertices.pipeline(steps);
+        vertices.apply_bundle(&mut encoder);
+      }
       BundleCommand::Vertex {
         slot,
         buffer,
         offset,
         size,
-      } => match buffer {
-        Some(buffer) => {
-          encoder.set_vertex_buffer(*slot, buffer_slice(buffer, *offset, *size))
-        }
-        None => encoder.set_vertex_buffer(*slot, None),
-      },
+      } => {
+        vertices.vertex(*slot, buffer, *offset, *size);
+        vertices.apply_bundle(&mut encoder);
+      }
       BundleCommand::Index {
         buffer,
         format,
@@ -2303,6 +2389,291 @@ fn buffer_slice(
     Some(size) => buffer.slice(offset..offset + size),
     None => buffer.slice(offset..),
   }
+}
+
+struct ReplayVertices {
+  steps: Arc<[Option<resource::VertexStep>]>,
+  bound: Vec<Option<(wgpu::Buffer, u64, Option<u64>)>>,
+}
+
+impl ReplayVertices {
+  fn new() -> Self {
+    Self {
+      steps: Arc::from([]),
+      bound: Vec::new(),
+    }
+  }
+
+  fn pipeline(&mut self, steps: &Arc<[Option<resource::VertexStep>]>) {
+    self.steps = Arc::clone(steps);
+  }
+
+  fn vertex(
+    &mut self,
+    slot: u32,
+    buffer: &Option<wgpu::Buffer>,
+    offset: u64,
+    size: Option<u64>,
+  ) {
+    let slot = slot as usize;
+    if self.bound.len() <= slot {
+      self.bound.resize_with(slot + 1, || None);
+    }
+    self.bound[slot] = buffer.clone().map(|buffer| (buffer, offset, size));
+  }
+
+  fn apply_pass(&self, pass: &mut wgpu::RenderPass<'_>) {
+    self.apply(|slot, slice| pass.set_vertex_buffer(slot, slice));
+  }
+
+  fn apply_bundle(&self, encoder: &mut wgpu::RenderBundleEncoder<'_>) {
+    self.apply(|slot, slice| encoder.set_vertex_buffer(slot, slice));
+  }
+
+  fn apply(&self, mut set: impl FnMut(u32, Option<wgpu::BufferSlice<'_>>)) {
+    let pad = vertex_pad();
+    for (index, binding) in self.bound.iter().enumerate() {
+      let slot = index as u32;
+      match binding {
+        None => set(slot, None),
+        Some((buffer, offset, size)) => {
+          let step = self.steps.get(index).and_then(|step| step.as_ref());
+          set(
+            slot,
+            replay_slice(buffer, *offset, *size, step, pad.as_ref()),
+          );
+        }
+      }
+    }
+  }
+}
+
+/// A zero-length slice panics. A stride of 0 that is shorter than the
+/// attribute is valid for an indexed or indirect draw, and Metal rejects it
+/// on a later submit. Replay a zero pad large enough for that attribute.
+fn replay_slice<'a>(
+  buffer: &'a wgpu::Buffer,
+  offset: u64,
+  size: Option<u64>,
+  step: Option<&resource::VertexStep>,
+  pad: Option<&'a wgpu::Buffer>,
+) -> Option<wgpu::BufferSlice<'a>> {
+  let bound = size.unwrap_or_else(|| buffer.size().saturating_sub(offset));
+  let short = step.is_some_and(|step| step.stride == 0 && bound < step.last);
+  if short || size == Some(0) {
+    let needed = step
+      .filter(|step| short && step.last > 0)
+      .map(|step| step.last.next_multiple_of(4).max(4))
+      .unwrap_or(4);
+    if let Some(pad) = pad.filter(|pad| pad.size() >= needed) {
+      return Some(pad.slice(0..needed));
+    }
+    if buffer.size() >= needed {
+      return Some(buffer.slice(0..needed));
+    }
+    if buffer.size() >= 4 {
+      return Some(buffer.slice(0..4));
+    }
+    return None;
+  }
+  Some(buffer_slice(buffer, offset, size))
+}
+
+enum StepDraw {
+  Arrays {
+    vertices: u32,
+    instances: u32,
+    first_vertex: u32,
+    first_instance: u32,
+  },
+  Indexed {
+    instances: u32,
+    first_instance: u32,
+  },
+  Indirect,
+}
+
+struct VertexBinding {
+  steps: Arc<[Option<resource::VertexStep>]>,
+  bound: Vec<Option<u64>>,
+}
+
+impl VertexBinding {
+  fn new() -> Self {
+    Self {
+      steps: Arc::from([]),
+      bound: Vec::new(),
+    }
+  }
+
+  fn pipeline(&mut self, steps: &Arc<[Option<resource::VertexStep>]>) {
+    self.steps = Arc::clone(steps);
+  }
+
+  fn vertex(&mut self, slot: u32, bytes: Option<u64>) {
+    let slot = slot as usize;
+    if self.bound.len() <= slot {
+      self.bound.resize(slot + 1, None);
+    }
+    self.bound[slot] = bytes;
+  }
+
+  fn exceeds(&self, draw: StepDraw) -> bool {
+    for (slot, step) in self.steps.iter().enumerate() {
+      let Some(step) = step else {
+        continue;
+      };
+      let Some(size) = self.bound.get(slot).copied().flatten() else {
+        return true;
+      };
+      let Some(count) = stride_count(step, &draw) else {
+        continue;
+      };
+      if count == 0 {
+        continue;
+      }
+      let needed = step
+        .stride
+        .saturating_mul(count - 1)
+        .saturating_add(step.last);
+      if size < needed {
+        return true;
+      }
+    }
+    false
+  }
+}
+
+fn stride_count(step: &resource::VertexStep, draw: &StepDraw) -> Option<u64> {
+  match draw {
+    StepDraw::Indirect => None,
+    StepDraw::Indexed {
+      instances,
+      first_instance,
+    } => step
+      .instance
+      .then_some(u64::from(*first_instance) + u64::from(*instances)),
+    StepDraw::Arrays {
+      vertices,
+      instances,
+      first_vertex,
+      first_instance,
+    } => Some(if step.instance {
+      u64::from(*first_instance) + u64::from(*instances)
+    } else {
+      u64::from(*first_vertex) + u64::from(*vertices)
+    }),
+  }
+}
+
+fn bound_bytes(buffer: &wgpu::Buffer, offset: u64, size: Option<u64>) -> u64 {
+  size.unwrap_or_else(|| buffer.size().saturating_sub(offset))
+}
+
+fn pass_draws_exceed(commands: &[PassCommand]) -> bool {
+  let mut binding = VertexBinding::new();
+  for command in commands {
+    match command {
+      PassCommand::Pipeline(_, steps) => binding.pipeline(steps),
+      PassCommand::Vertex {
+        slot,
+        buffer,
+        offset,
+        size,
+      } => {
+        let bytes = buffer
+          .as_ref()
+          .map(|buffer| bound_bytes(buffer, *offset, *size));
+        binding.vertex(*slot, bytes);
+      }
+      PassCommand::Draw {
+        vertices,
+        instances,
+        first_vertex,
+        first_instance,
+      } if binding.exceeds(StepDraw::Arrays {
+        vertices: *vertices,
+        instances: *instances,
+        first_vertex: *first_vertex,
+        first_instance: *first_instance,
+      }) =>
+      {
+        return true;
+      }
+      PassCommand::DrawIndexed {
+        instances,
+        first_instance,
+        ..
+      } if binding.exceeds(StepDraw::Indexed {
+        instances: *instances,
+        first_instance: *first_instance,
+      }) =>
+      {
+        return true;
+      }
+      PassCommand::DrawIndirect { .. }
+      | PassCommand::DrawIndexedIndirect { .. }
+        if binding.exceeds(StepDraw::Indirect) =>
+      {
+        return true;
+      }
+      _ => {}
+    }
+  }
+  false
+}
+
+fn bundle_draws_exceed(commands: &[BundleCommand]) -> bool {
+  let mut binding = VertexBinding::new();
+  for command in commands {
+    match command {
+      BundleCommand::Pipeline(_, steps) => binding.pipeline(steps),
+      BundleCommand::Vertex {
+        slot,
+        buffer,
+        offset,
+        size,
+      } => {
+        let bytes = buffer
+          .as_ref()
+          .map(|buffer| bound_bytes(buffer, *offset, *size));
+        binding.vertex(*slot, bytes);
+      }
+      BundleCommand::Draw {
+        vertices,
+        instances,
+        first_vertex,
+        first_instance,
+      } if binding.exceeds(StepDraw::Arrays {
+        vertices: *vertices,
+        instances: *instances,
+        first_vertex: *first_vertex,
+        first_instance: *first_instance,
+      }) =>
+      {
+        return true;
+      }
+      BundleCommand::DrawIndexed {
+        instances,
+        first_instance,
+        ..
+      } if binding.exceeds(StepDraw::Indexed {
+        instances: *instances,
+        first_instance: *first_instance,
+      }) =>
+      {
+        return true;
+      }
+      BundleCommand::DrawIndirect { .. }
+      | BundleCommand::DrawIndexedIndirect { .. }
+        if binding.exceeds(StepDraw::Indirect) =>
+      {
+        return true;
+      }
+      _ => {}
+    }
+  }
+  false
 }
 
 fn encoder_features(id: u64) -> Result<wgpu::Features, OpError> {
@@ -3031,9 +3402,6 @@ fn note_submit_destroyed(id: u64) -> Result<(), OpError> {
 
 enum VertexBind {
   Invalid,
-  /// wgpu panics on a zero-length slice. Offset 0 unsets the slot. A non-zero
-  /// offset leaves the previous binding in place.
-  Skip,
   Unset {
     slot: u32,
   },
@@ -3094,24 +3462,19 @@ fn vertex_bind(
   if !in_range || !usable {
     return Ok(VertexBind::Invalid);
   }
-  if size_value == 0 {
-    if offset == 0 {
-      return Ok(VertexBind::Unset { slot });
-    }
-    return Ok(VertexBind::Skip);
-  }
+  // A non-null size of 0 is an empty binding. `None` would replay the tail.
+  let size = if size_value == 0 { Some(0) } else { requested };
   Ok(VertexBind::Bind {
     slot,
     buffer,
     offset,
-    size: requested,
+    size,
   })
 }
 
 fn push_vertex(record: &mut PassRecord, bind: VertexBind) {
   match bind {
     VertexBind::Invalid => record.invalid = true,
-    VertexBind::Skip => {}
     VertexBind::Unset { slot } => record.commands.push(PassCommand::Vertex {
       slot,
       buffer: None,
