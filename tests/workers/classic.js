@@ -12,7 +12,7 @@ function throwsType(build) {
 self.onmessage = (event) => {
   const data = event.data;
   if (data && data.kind === "nest") {
-    const child = new Worker(data.url);
+    const child = new Worker("./child.js");
     child.onmessage = (inner) => {
       self.postMessage({ kind: "nested", text: inner.data });
     };

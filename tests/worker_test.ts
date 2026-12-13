@@ -101,7 +101,7 @@ Yuzuko.test("module workers, nested workers, and errors", async () => {
 
   const classic = new Worker(script("classic.js"));
   const nestedPending = nextMessage(classic);
-  classic.postMessage({ kind: "nest", url: script("child.js") });
+  classic.postMessage({ kind: "nest" });
   // @ts-expect-error The nested worker replies with kind and text.
   const nested: { kind: string; text: string } = await nestedPending;
   assert(nested.kind === "nested" && nested.text === "child-ok", nested.text);
