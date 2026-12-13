@@ -124,13 +124,30 @@ struct ClearKey {
   colors: u8,
   mask: u8,
   depth_write: bool,
-  stencil_write: bool,
+  /// Front stencil write mask. `0` keeps the previous stencil. `glClear`
+  /// passes `0xff` whenever the stencil bit is set.
+  stencil_mask: u8,
   has_depth: bool,
   has_stencil: bool,
   format: u8,
   depth_format: u8,
   /// wgpu sample count of the attachment, 1 or 4.
   samples: u32,
+}
+
+enum ColorPick {
+  First,
+  Slot(usize),
+}
+
+struct ClearPaint {
+  color: [f32; 4],
+  depth: f32,
+  stencil: u32,
+  color_bit: bool,
+  depth_write: bool,
+  stencil_mask: u8,
+  pick: ColorPick,
 }
 
 pub struct Engine {
@@ -184,8 +201,10 @@ pub struct Engine {
   pub(crate) float32_filterable: bool,
   pub(crate) float32_blendable: bool,
   pub(crate) bc: bool,
+  pub(crate) bc_sliced_3d: bool,
   pub(crate) etc2: bool,
   pub(crate) astc: bool,
+  pub(crate) astc_sliced_3d: bool,
   pub(crate) astc_hdr: bool,
   pub(crate) anisotropic: bool,
   pub(crate) depth_stencil: bool,
@@ -279,8 +298,10 @@ impl Engine {
       float32_filterable: gpu.float32_filterable,
       float32_blendable: gpu.float32_blendable,
       bc: gpu.bc,
+      bc_sliced_3d: gpu.bc_sliced_3d,
       etc2: gpu.etc2,
       astc: gpu.astc,
+      astc_sliced_3d: gpu.astc_sliced_3d,
       astc_hdr: gpu.astc_hdr,
       anisotropic: gpu.anisotropic,
       depth_stencil: gpu.depth_stencil,
@@ -552,16 +573,41 @@ impl Engine {
   }
 
   pub fn enable(&mut self, cap: u32) {
+    if cap == RASTERIZER_DISCARD {
+      self.set_rasterizer_discard(true);
+      return;
+    }
     self.set_cap(cap, true);
   }
 
   pub fn disable(&mut self, cap: u32) {
+    if cap == RASTERIZER_DISCARD {
+      self.set_rasterizer_discard(false);
+      return;
+    }
     self.set_cap(cap, false);
+  }
+
+  /// WebGL 1 has no `RASTERIZER_DISCARD`. Other unknown caps stay ignored by
+  /// `enable` and `disable`, and `isEnabled` still reports `INVALID_ENUM`.
+  fn set_rasterizer_discard(&mut self, enabled: bool) {
+    if self.version < 2 {
+      self.set_error(INVALID_ENUM);
+      return;
+    }
+    self.draw.rasterizer_discard = enabled;
   }
 
   pub fn is_enabled(&mut self, cap: u32) -> bool {
     if cap == SCISSOR_TEST {
       return self.scissor_test;
+    }
+    if cap == RASTERIZER_DISCARD {
+      if self.version < 2 {
+        self.set_error(INVALID_ENUM);
+        return false;
+      }
+      return self.draw.rasterizer_discard;
     }
     match self.draw.cap_enabled(cap) {
       Some(enabled) => enabled,
@@ -620,25 +666,362 @@ impl Engine {
     if !self.attrs.alpha && drawing_buffer {
       color[3] = 1.0;
     }
-    let mut bytes = [0u8; 32];
-    for (index, channel) in color.iter().enumerate() {
-      bytes[index * 4..index * 4 + 4].copy_from_slice(&channel.to_le_bytes());
+    self.paint_clear(
+      images,
+      fb_width,
+      fb_height,
+      (x, y, width, height),
+      ClearPaint {
+        color,
+        depth: self.clear_depth,
+        stencil: self.clear_stencil,
+        color_bit,
+        depth_write: depth_bit && self.depth_mask,
+        stencil_mask: if stencil_bit { 0xff } else { 0 },
+        pick: ColorPick::First,
+      },
+    );
+  }
+
+  pub fn clear_buffer_fv(
+    &mut self,
+    buffer: u32,
+    drawbuffer: i32,
+    values: &[f32],
+  ) {
+    const COLOR: u32 = 0x1800;
+    const DEPTH: u32 = 0x1801;
+    let count = match buffer {
+      COLOR => 4,
+      DEPTH => 1,
+      _ => {
+        self.set_error(INVALID_ENUM);
+        return;
+      }
+    };
+    if !self.clear_drawbuffer(buffer, drawbuffer) {
+      return;
     }
-    bytes[16..20].copy_from_slice(&self.clear_depth.to_le_bytes());
-    self.queue.write_buffer(&self.clear_buffer, 0, &bytes);
-    let mask_bits = if color_bit {
+    if values.len() < count
+      || values[..count].iter().any(|value| !value.is_finite())
+    {
+      self.set_error(INVALID_VALUE);
+      return;
+    }
+    if buffer == COLOR {
+      let mut color = [values[0], values[1], values[2], values[3]];
+      if !self.attrs.alpha && self.draw.draw_fbo.is_none() {
+        color[3] = 1.0;
+      }
+      self.run_clear_buffer(
+        drawbuffer,
+        BufferClear::Color {
+          color,
+          integer: false,
+        },
+      );
+    } else {
+      self.run_clear_buffer(
+        drawbuffer,
+        BufferClear::Depth(values[0].clamp(0.0, 1.0)),
+      );
+    }
+  }
+
+  pub fn clear_buffer_iv(
+    &mut self,
+    buffer: u32,
+    drawbuffer: i32,
+    values: &[i32],
+  ) {
+    self.clear_buffer_integer(
+      buffer,
+      drawbuffer,
+      values.len(),
+      |values| values[0] as u32,
+      values,
+    );
+  }
+
+  pub fn clear_buffer_uiv(
+    &mut self,
+    buffer: u32,
+    drawbuffer: i32,
+    values: &[u32],
+  ) {
+    self.clear_buffer_integer(
+      buffer,
+      drawbuffer,
+      values.len(),
+      |values| values[0],
+      values,
+    );
+  }
+
+  pub fn clear_buffer_fi(
+    &mut self,
+    buffer: u32,
+    drawbuffer: i32,
+    depth: f64,
+    stencil: i32,
+  ) {
+    const DEPTH_STENCIL: u32 = 0x84F9;
+    if buffer != DEPTH_STENCIL {
+      self.set_error(INVALID_ENUM);
+      return;
+    }
+    if !self.clear_drawbuffer(buffer, drawbuffer) {
+      return;
+    }
+    if !depth.is_finite() {
+      self.set_error(INVALID_VALUE);
+      return;
+    }
+    self.run_clear_buffer(
+      drawbuffer,
+      BufferClear::DepthStencil {
+        depth: (depth as f32).clamp(0.0, 1.0),
+        stencil: stencil as u32,
+      },
+    );
+  }
+
+  fn clear_buffer_integer<T>(
+    &mut self,
+    buffer: u32,
+    drawbuffer: i32,
+    len: usize,
+    stencil: impl FnOnce(&[T]) -> u32,
+    values: &[T],
+  ) {
+    const COLOR: u32 = 0x1800;
+    const STENCIL: u32 = 0x1802;
+    if !matches!(buffer, COLOR | STENCIL) {
+      self.set_error(INVALID_ENUM);
+      return;
+    }
+    if !self.clear_drawbuffer(buffer, drawbuffer) {
+      return;
+    }
+    if len < 1 {
+      self.set_error(INVALID_VALUE);
+      return;
+    }
+    if buffer == COLOR {
+      self.run_clear_buffer(
+        drawbuffer,
+        BufferClear::Color {
+          color: self.clear_color,
+          integer: true,
+        },
+      );
+    } else {
+      self.run_clear_buffer(drawbuffer, BufferClear::Stencil(stencil(values)));
+    }
+  }
+
+  fn clear_drawbuffer(&mut self, buffer: u32, drawbuffer: i32) -> bool {
+    const COLOR: u32 = 0x1800;
+    let limit = if buffer == COLOR {
+      self.max_color_attachments as i32
+    } else {
+      1
+    };
+    if drawbuffer < 0 || drawbuffer >= limit {
+      self.set_error(INVALID_VALUE);
+      false
+    } else {
+      true
+    }
+  }
+
+  fn run_clear_buffer(&mut self, drawbuffer: i32, clear: BufferClear) {
+    let color_buffer = matches!(clear, BufferClear::Color { .. });
+    if color_buffer && self.color_draw_buffer(drawbuffer as usize) == 0 {
+      return;
+    }
+    let (fb_width, fb_height) = self.draw_target_size();
+    if fb_width == 0 || fb_height == 0 {
+      if self.draw.draw_fbo.is_some() {
+        self.set_error(INVALID_FRAMEBUFFER_OPERATION);
+      }
+      return;
+    }
+    let Some(scissor) = self.clip_rect(if self.scissor_test {
+      self.scissor_box
+    } else {
+      [0, 0, fb_width as i32, fb_height as i32]
+    }) else {
+      return;
+    };
+    let outputs = if color_buffer {
+      drawbuffer as usize + 1
+    } else {
+      1
+    };
+    let Some(images) = self.pass_images(outputs) else {
+      return;
+    };
+    let index = drawbuffer as usize;
+    match clear {
+      BufferClear::Color { color, integer } => {
+        let format = images
+          .colors
+          .get(index)
+          .and_then(|item| item.as_ref())
+          .map(|item| item.format);
+        let Some(format) = format else {
+          return;
+        };
+        if integer || integer_sample(format) {
+          self.set_error(INVALID_OPERATION);
+          return;
+        }
+        self.paint_clear(
+          images,
+          fb_width,
+          fb_height,
+          scissor,
+          ClearPaint {
+            color,
+            depth: self.clear_depth,
+            stencil: self.clear_stencil,
+            color_bit: true,
+            depth_write: false,
+            stencil_mask: 0,
+            pick: ColorPick::Slot(index),
+          },
+        );
+      }
+      BufferClear::Depth(depth) => {
+        if images.depth.is_none() {
+          return;
+        }
+        self.paint_clear(
+          images,
+          fb_width,
+          fb_height,
+          scissor,
+          ClearPaint {
+            color: self.clear_color,
+            depth,
+            stencil: self.clear_stencil,
+            color_bit: false,
+            depth_write: self.depth_mask,
+            stencil_mask: 0,
+            pick: ColorPick::First,
+          },
+        );
+      }
+      BufferClear::Stencil(stencil) => {
+        if !images.stencil {
+          return;
+        }
+        self.paint_clear(
+          images,
+          fb_width,
+          fb_height,
+          scissor,
+          ClearPaint {
+            color: self.clear_color,
+            depth: self.clear_depth,
+            stencil,
+            color_bit: false,
+            depth_write: false,
+            stencil_mask: self.front_stencil_mask(),
+            pick: ColorPick::First,
+          },
+        );
+      }
+      BufferClear::DepthStencil { depth, stencil } => {
+        if images.depth.is_none() && !images.stencil {
+          return;
+        }
+        let depth_write = images.depth.is_some() && self.depth_mask;
+        let stencil_mask = if images.stencil {
+          self.front_stencil_mask()
+        } else {
+          0
+        };
+        self.paint_clear(
+          images,
+          fb_width,
+          fb_height,
+          scissor,
+          ClearPaint {
+            color: self.clear_color,
+            depth,
+            stencil,
+            color_bit: false,
+            depth_write,
+            stencil_mask,
+            pick: ColorPick::First,
+          },
+        );
+      }
+    }
+  }
+
+  fn front_stencil_mask(&self) -> u8 {
+    (self.draw.stencil_front.write_mask & 0xff) as u8
+  }
+
+  fn paint_clear(
+    &mut self,
+    images: crate::fbo::PassImages,
+    fb_width: u32,
+    fb_height: u32,
+    scissor: (u32, u32, u32, u32),
+    paint: ClearPaint,
+  ) {
+    let ClearPaint {
+      color,
+      depth,
+      stencil,
+      color_bit,
+      depth_write,
+      stencil_mask,
+      pick,
+    } = paint;
+    let (x, y, width, height) = scissor;
+    let drawing_buffer = self.draw.draw_fbo.is_none();
+    let selected = match pick {
+      ColorPick::First => {
+        images.colors.first().and_then(|color| color.as_ref())
+      }
+      ColorPick::Slot(index) => {
+        images.colors.get(index).and_then(|color| color.as_ref())
+      }
+    };
+    let has_color = match pick {
+      ColorPick::First => images.colors.iter().any(|color| color.is_some()),
+      ColorPick::Slot(_) => selected.is_some(),
+    };
+    let format = match pick {
+      ColorPick::First => pass_color_format(&images),
+      ColorPick::Slot(_) => selected
+        .map(|color| color.format)
+        .unwrap_or(wgpu::TextureFormat::Rgba8Unorm),
+    };
+    let mask = if color_bit {
       mask_bits(self.color_mask, self.attrs.alpha || !drawing_buffer)
     } else {
       0
     };
+    let mut bytes = [0u8; 32];
+    for (index, channel) in color.iter().enumerate() {
+      bytes[index * 4..index * 4 + 4].copy_from_slice(&channel.to_le_bytes());
+    }
+    bytes[16..20].copy_from_slice(&depth.to_le_bytes());
+    self.queue.write_buffer(&self.clear_buffer, 0, &bytes);
     let key = ClearKey {
       colors: u8::from(has_color),
-      mask: mask_bits,
-      depth_write: depth_bit && self.depth_mask,
-      stencil_write: stencil_bit,
+      mask,
+      depth_write,
+      stencil_mask,
       has_depth: images.depth.is_some(),
       has_stencil: images.stencil,
-      format: color_format_tag(pass_color_format(&images)),
+      format: color_format_tag(format),
       depth_format: images.depth_format,
       samples: images.samples,
     };
@@ -659,17 +1042,15 @@ impl Engine {
           label: Some("yuzuko-webgl-clear"),
         });
     {
-      let color_view = images.colors.first().and_then(|color| color.as_ref());
-      let attachment =
-        color_view.map(|color| wgpu::RenderPassColorAttachment {
-          view: &color.view,
-          depth_slice: None,
-          resolve_target: None,
-          ops: wgpu::Operations {
-            load: wgpu::LoadOp::Load,
-            store: wgpu::StoreOp::Store,
-          },
-        });
+      let attachment = selected.map(|color| wgpu::RenderPassColorAttachment {
+        view: &color.view,
+        depth_slice: None,
+        resolve_target: None,
+        ops: wgpu::Operations {
+          load: wgpu::LoadOp::Load,
+          store: wgpu::StoreOp::Store,
+        },
+      });
       let depth = depth_attachment(images.depth.as_ref(), true, images.stencil);
       let colored = [attachment];
       let color_attachments: &[Option<wgpu::RenderPassColorAttachment>] =
@@ -686,8 +1067,8 @@ impl Engine {
       pass.set_bind_group(0, &bind, &[]);
       pass.set_viewport(0.0, 0.0, fb_width as f32, fb_height as f32, 0.0, 1.0);
       pass.set_scissor_rect(x, y, width, height);
-      if stencil_bit {
-        pass.set_stencil_reference(self.clear_stencil & 0xff);
+      if stencil_mask != 0 {
+        pass.set_stencil_reference(stencil & 0xff);
       }
       pass.draw(0..3, 0..1);
     }
@@ -999,7 +1380,7 @@ impl Engine {
       depth_compare: Some(wgpu::CompareFunction::Always),
       // A depth-only format rejects an enabled stencil state.
       stencil: if key.has_stencil {
-        stencil_state(key.stencil_write)
+        stencil_state(key.stencil_mask)
       } else {
         wgpu::StencilState::default()
       },
@@ -1136,8 +1517,10 @@ fn clone_gpu(gpu: &Gpu) -> ClonedGpu {
     float32_filterable: gpu.float32_filterable,
     float32_blendable: gpu.float32_blendable,
     bc: gpu.bc,
+    bc_sliced_3d: gpu.bc_sliced_3d,
     etc2: gpu.etc2,
     astc: gpu.astc,
+    astc_sliced_3d: gpu.astc_sliced_3d,
     astc_hdr: gpu.astc_hdr,
     anisotropic: gpu.anisotropic,
     depth_stencil: gpu.depth_stencil,
@@ -1159,8 +1542,10 @@ struct ClonedGpu {
   float32_filterable: bool,
   float32_blendable: bool,
   bc: bool,
+  bc_sliced_3d: bool,
   etc2: bool,
   astc: bool,
+  astc_sliced_3d: bool,
   astc_hdr: bool,
   anisotropic: bool,
   depth_stencil: bool,
@@ -1275,28 +1660,42 @@ fn color_writes(mask: u8) -> wgpu::ColorWrites {
   writes
 }
 
-fn stencil_state(write: bool) -> wgpu::StencilState {
-  let face = if write {
-    wgpu::StencilFaceState {
-      compare: wgpu::CompareFunction::Always,
-      fail_op: wgpu::StencilOperation::Replace,
-      depth_fail_op: wgpu::StencilOperation::Replace,
-      pass_op: wgpu::StencilOperation::Replace,
-    }
-  } else {
+fn stencil_state(mask: u8) -> wgpu::StencilState {
+  let face = if mask == 0 {
     wgpu::StencilFaceState {
       compare: wgpu::CompareFunction::Always,
       fail_op: wgpu::StencilOperation::Keep,
       depth_fail_op: wgpu::StencilOperation::Keep,
       pass_op: wgpu::StencilOperation::Keep,
     }
+  } else {
+    wgpu::StencilFaceState {
+      compare: wgpu::CompareFunction::Always,
+      fail_op: wgpu::StencilOperation::Replace,
+      depth_fail_op: wgpu::StencilOperation::Replace,
+      pass_op: wgpu::StencilOperation::Replace,
+    }
   };
   wgpu::StencilState {
     front: face,
     back: face,
     read_mask: 0xff,
-    write_mask: if write { 0xff } else { 0 },
+    write_mask: u32::from(mask),
   }
+}
+
+fn integer_sample(format: wgpu::TextureFormat) -> bool {
+  matches!(
+    format.sample_type(None, None),
+    Some(wgpu::TextureSampleType::Uint | wgpu::TextureSampleType::Sint)
+  )
+}
+
+enum BufferClear {
+  Color { color: [f32; 4], integer: bool },
+  Depth(f32),
+  Stencil(u32),
+  DepthStencil { depth: f32, stencil: u32 },
 }
 
 fn pack_rows(tight: &[u8], width: u32, height: u32, alignment: u32) -> Vec<u8> {
@@ -1315,6 +1714,7 @@ fn pack_rows(tight: &[u8], width: u32, height: u32, alignment: u32) -> Vec<u8> {
 }
 
 const SCISSOR_TEST: u32 = 0x0C11;
+const RASTERIZER_DISCARD: u32 = 0x8C89;
 
 /// No color target. The vertex `z` is the clear depth, so scissor still applies.
 const CLEAR_DEPTH_WGSL: &str = r#"

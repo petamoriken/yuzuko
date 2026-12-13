@@ -1806,6 +1806,312 @@ context_impl!(WebGL2RenderingContext, "WebGL2RenderingContext", true, {
       mask, filter,
     );
   }
+
+  fn create_sampler(&self, scope: &mut v8::PinScope) -> Js {
+    binding::create_sampler(scope, self.id)
+  }
+
+  fn bind_sampler(
+    &self,
+    scope: &mut v8::PinScope,
+    unit: u32,
+    sampler: v8::Local<v8::Value>,
+  ) -> Result<(), OpError> {
+    binding::bind_sampler(scope, self.id, unit, sampler)
+  }
+
+  fn delete_sampler(
+    &self,
+    scope: &mut v8::PinScope,
+    sampler: v8::Local<v8::Value>,
+  ) -> Result<(), OpError> {
+    binding::delete_sampler(scope, self.id, sampler)
+  }
+
+  fn is_sampler(
+    &self,
+    scope: &mut v8::PinScope,
+    sampler: v8::Local<v8::Value>,
+  ) -> bool {
+    binding::is_sampler(scope, self.id, sampler)
+  }
+
+  #[rename("samplerParameteri")]
+  fn sampler_parameter_i(
+    &self,
+    scope: &mut v8::PinScope,
+    sampler: v8::Local<v8::Value>,
+    pname: u32,
+    param: i32,
+  ) -> Result<(), OpError> {
+    binding::sampler_parameter(scope, self.id, sampler, pname, f64::from(param))
+  }
+
+  #[rename("samplerParameterf")]
+  fn sampler_parameter_f(
+    &self,
+    scope: &mut v8::PinScope,
+    sampler: v8::Local<v8::Value>,
+    pname: u32,
+    param: f64,
+  ) -> Result<(), OpError> {
+    binding::sampler_parameter(scope, self.id, sampler, pname, param)
+  }
+
+  fn get_sampler_parameter(
+    &self,
+    scope: &mut v8::PinScope,
+    sampler: v8::Local<v8::Value>,
+    pname: u32,
+  ) -> Result<Js, OpError> {
+    binding::get_sampler_parameter(scope, self.id, sampler, pname)
+  }
+
+  fn fence_sync(
+    &self,
+    scope: &mut v8::PinScope,
+    condition: u32,
+    flags: u32,
+  ) -> Js {
+    binding::fence_sync(scope, self.id, condition, flags)
+  }
+
+  fn client_wait_sync(
+    &self,
+    scope: &mut v8::PinScope,
+    sync: v8::Local<v8::Value>,
+    flags: u32,
+    timeout: f64,
+  ) -> Result<u32, OpError> {
+    binding::client_wait_sync(scope, self.id, sync, flags, timeout)
+  }
+
+  fn wait_sync(
+    &self,
+    scope: &mut v8::PinScope,
+    sync: v8::Local<v8::Value>,
+    flags: u32,
+    timeout: f64,
+  ) -> Result<(), OpError> {
+    binding::wait_sync(scope, self.id, sync, flags, timeout)
+  }
+
+  fn delete_sync(
+    &self,
+    scope: &mut v8::PinScope,
+    sync: v8::Local<v8::Value>,
+  ) -> Result<(), OpError> {
+    binding::delete_sync(scope, self.id, sync)
+  }
+
+  fn is_sync(
+    &self,
+    scope: &mut v8::PinScope,
+    sync: v8::Local<v8::Value>,
+  ) -> bool {
+    binding::is_sync(scope, self.id, sync)
+  }
+
+  fn get_sync_parameter(
+    &self,
+    scope: &mut v8::PinScope,
+    sync: v8::Local<v8::Value>,
+    pname: u32,
+  ) -> Result<Js, OpError> {
+    binding::get_sync_parameter(scope, self.id, sync, pname)
+  }
+
+  #[rename("clearBufferfv")]
+  fn clear_buffer_fv(
+    &self,
+    scope: &mut v8::PinScope,
+    buffer: u32,
+    drawbuffer: i32,
+    values: v8::Local<v8::Value>,
+    src_offset: Option<u32>,
+  ) -> Result<(), OpError> {
+    binding::clear_buffer_fv(
+      scope, self.id, buffer, drawbuffer, values, src_offset,
+    )
+  }
+
+  #[rename("clearBufferiv")]
+  fn clear_buffer_iv(
+    &self,
+    scope: &mut v8::PinScope,
+    buffer: u32,
+    drawbuffer: i32,
+    values: v8::Local<v8::Value>,
+    src_offset: Option<u32>,
+  ) -> Result<(), OpError> {
+    binding::clear_buffer_iv(
+      scope, self.id, buffer, drawbuffer, values, src_offset,
+    )
+  }
+
+  #[rename("clearBufferuiv")]
+  fn clear_buffer_uiv(
+    &self,
+    scope: &mut v8::PinScope,
+    buffer: u32,
+    drawbuffer: i32,
+    values: v8::Local<v8::Value>,
+    src_offset: Option<u32>,
+  ) -> Result<(), OpError> {
+    binding::clear_buffer_uiv(
+      scope, self.id, buffer, drawbuffer, values, src_offset,
+    )
+  }
+
+  #[rename("clearBufferfi")]
+  fn clear_buffer_fi(
+    &self,
+    buffer: u32,
+    drawbuffer: i32,
+    depth: f64,
+    stencil: i32,
+  ) {
+    binding::clear_buffer_fi(self.id, buffer, drawbuffer, depth, stencil)
+  }
+
+  fn get_frag_data_location(
+    &self,
+    scope: &mut v8::PinScope,
+    program: v8::Local<v8::Value>,
+    name: String,
+  ) -> Result<i32, OpError> {
+    binding::frag_data_location(scope, self.id, program, name)
+  }
+
+  fn create_query(&self, scope: &mut v8::PinScope) -> Js {
+    binding::create_query(scope, self.id)
+  }
+
+  fn delete_query(
+    &self,
+    scope: &mut v8::PinScope,
+    query: v8::Local<v8::Value>,
+  ) -> Result<(), OpError> {
+    binding::delete_query(scope, self.id, query)
+  }
+
+  fn is_query(
+    &self,
+    scope: &mut v8::PinScope,
+    query: v8::Local<v8::Value>,
+  ) -> bool {
+    binding::is_query(scope, self.id, query)
+  }
+
+  fn begin_query(
+    &self,
+    scope: &mut v8::PinScope,
+    target: u32,
+    query: v8::Local<v8::Value>,
+  ) -> Result<(), OpError> {
+    binding::begin_query(scope, self.id, target, query)
+  }
+
+  fn end_query(&self, target: u32) {
+    binding::end_query(self.id, target)
+  }
+
+  fn get_query(&self, scope: &mut v8::PinScope, target: u32, pname: u32) -> Js {
+    binding::get_query(scope, self.id, target, pname)
+  }
+
+  fn get_query_parameter(
+    &self,
+    scope: &mut v8::PinScope,
+    query: v8::Local<v8::Value>,
+    pname: u32,
+  ) -> Result<Js, OpError> {
+    binding::get_query_parameter(scope, self.id, query, pname)
+  }
+
+  fn create_transform_feedback(&self, scope: &mut v8::PinScope) -> Js {
+    binding::create_transform_feedback(scope, self.id)
+  }
+
+  fn delete_transform_feedback(
+    &self,
+    scope: &mut v8::PinScope,
+    feedback: v8::Local<v8::Value>,
+  ) -> Result<(), OpError> {
+    binding::delete_transform_feedback(scope, self.id, feedback)
+  }
+
+  fn is_transform_feedback(
+    &self,
+    scope: &mut v8::PinScope,
+    feedback: v8::Local<v8::Value>,
+  ) -> bool {
+    binding::is_transform_feedback(scope, self.id, feedback)
+  }
+
+  fn bind_transform_feedback(
+    &self,
+    scope: &mut v8::PinScope,
+    target: u32,
+    feedback: v8::Local<v8::Value>,
+  ) -> Result<(), OpError> {
+    binding::bind_transform_feedback(scope, self.id, target, feedback)
+  }
+
+  fn begin_transform_feedback(&self, mode: u32) {
+    binding::begin_transform_feedback(self.id, mode)
+  }
+
+  fn end_transform_feedback(&self) {
+    binding::end_transform_feedback(self.id)
+  }
+
+  fn pause_transform_feedback(&self) {
+    binding::pause_transform_feedback(self.id)
+  }
+
+  fn resume_transform_feedback(&self) {
+    binding::resume_transform_feedback(self.id)
+  }
+
+  fn transform_feedback_varyings(
+    &self,
+    scope: &mut v8::PinScope,
+    program: v8::Local<v8::Value>,
+    names: v8::Local<v8::Value>,
+    mode: u32,
+  ) -> Result<(), OpError> {
+    binding::transform_feedback_varyings(scope, self.id, program, names, mode)
+  }
+
+  fn get_transform_feedback_varying(
+    &self,
+    scope: &mut v8::PinScope,
+    program: v8::Local<v8::Value>,
+    index: u32,
+  ) -> Result<Js, OpError> {
+    binding::transform_feedback_varying(scope, self.id, program, index)
+  }
+
+  #[length(8)]
+  #[rename("compressedTexImage3D")]
+  fn compressed_tex_image_3d(
+    &self,
+    scope: &mut v8::PinScope,
+    args: &v8::FunctionCallbackArguments,
+  ) -> Result<(), OpError> {
+    binding::compressed_tex_image_3d(scope, self.id, args)
+  }
+
+  #[length(10)]
+  #[rename("compressedTexSubImage3D")]
+  fn compressed_tex_sub_image_3d(
+    &self,
+    scope: &mut v8::PinScope,
+    args: &v8::FunctionCallbackArguments,
+  ) -> Result<(), OpError> {
+    binding::compressed_tex_sub_image_3d(scope, self.id, args)
+  }
 });
 
 pub(crate) fn install(scope: &mut v8::PinScope) {

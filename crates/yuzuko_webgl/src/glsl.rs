@@ -602,10 +602,17 @@ pub fn link_sources(
 }
 
 pub fn parse_naga(source: &str, stage: Stage) -> Result<naga::Module, String> {
+  parse_naga_stage(source, stage.naga())
+}
+
+pub(crate) fn parse_naga_stage(
+  source: &str,
+  stage: naga::ShaderStage,
+) -> Result<naga::Module, String> {
   let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
     let mut frontend = naga::front::glsl::Frontend::default();
     let options = naga::front::glsl::Options {
-      stage: stage.naga(),
+      stage,
       defines: Default::default(),
     };
     frontend.parse(&options, source)

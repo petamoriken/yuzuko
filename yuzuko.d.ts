@@ -17303,6 +17303,201 @@ interface WebGL2RenderingContext extends WebGLRenderingContextBase {
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/readBuffer)
    */
   readBuffer(src: number): void;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/createSampler) */
+  createSampler(): WebGLSampler;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/bindSampler) */
+  bindSampler(unit: number, sampler: WebGLSampler | null): void;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/deleteSampler) */
+  deleteSampler(sampler: WebGLSampler | null): void;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/isSampler) */
+  isSampler(sampler: WebGLSampler | null): boolean;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/samplerParameteri) */
+  samplerParameteri(sampler: WebGLSampler, pname: number, param: number): void;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/samplerParameterf) */
+  samplerParameterf(sampler: WebGLSampler, pname: number, param: number): void;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/getSamplerParameter) */
+  getSamplerParameter(sampler: WebGLSampler, pname: number): any;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/fenceSync) */
+  fenceSync(condition: number, flags: number): WebGLSync | null;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/clientWaitSync) */
+  clientWaitSync(sync: WebGLSync, flags: number, timeout: number): number;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/waitSync) */
+  waitSync(sync: WebGLSync, flags: number, timeout: number): void;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/deleteSync) */
+  deleteSync(sync: WebGLSync | null): void;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/isSync) */
+  isSync(sync: WebGLSync | null): boolean;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/getSyncParameter) */
+  getSyncParameter(sync: WebGLSync, pname: number): any;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/clearBufferfv) */
+  clearBufferfv(
+    buffer: number,
+    drawbuffer: number,
+    values: Float32Array<ArrayBufferLike> | number[],
+    srcOffset?: number,
+  ): void;
+  clearBufferfv(
+    buffer: number,
+    drawbuffer: number,
+    values: Iterable<number>,
+    srcOffset?: number,
+  ): void;
+  /**
+   * A stencil clear uses the front stencil write mask for both faces.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/clearBufferiv)
+   */
+  clearBufferiv(
+    buffer: number,
+    drawbuffer: number,
+    values: Int32Array<ArrayBufferLike> | number[],
+    srcOffset?: number,
+  ): void;
+  clearBufferiv(
+    buffer: number,
+    drawbuffer: number,
+    values: Iterable<number>,
+    srcOffset?: number,
+  ): void;
+  /**
+   * A stencil clear uses the front stencil write mask for both faces.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/clearBufferuiv)
+   */
+  clearBufferuiv(
+    buffer: number,
+    drawbuffer: number,
+    values: Uint32Array<ArrayBufferLike> | number[],
+    srcOffset?: number,
+  ): void;
+  clearBufferuiv(
+    buffer: number,
+    drawbuffer: number,
+    values: Iterable<number>,
+    srcOffset?: number,
+  ): void;
+  /**
+   * A stencil clear uses the front stencil write mask for both faces.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/clearBufferfi)
+   */
+  clearBufferfi(
+    buffer: number,
+    drawbuffer: number,
+    depth: number,
+    stencil: number,
+  ): void;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/getFragDataLocation) */
+  getFragDataLocation(program: WebGLProgram, name: string): number;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/createQuery) */
+  createQuery(): WebGLQuery;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/deleteQuery) */
+  deleteQuery(query: WebGLQuery | null): void;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/isQuery) */
+  isQuery(query: WebGLQuery | null): boolean;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/beginQuery) */
+  beginQuery(target: number, query: WebGLQuery): void;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/endQuery) */
+  endQuery(target: number): void;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/getQuery) */
+  getQuery(target: number, pname: number): WebGLQuery | null;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/getQueryParameter) */
+  getQueryParameter(query: WebGLQuery, pname: number): any;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/createTransformFeedback) */
+  createTransformFeedback(): WebGLTransformFeedback;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/deleteTransformFeedback) */
+  deleteTransformFeedback(tf: WebGLTransformFeedback | null): void;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/isTransformFeedback) */
+  isTransformFeedback(tf: WebGLTransformFeedback | null): boolean;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/bindTransformFeedback) */
+  bindTransformFeedback(
+    target: number,
+    tf: WebGLTransformFeedback | null,
+  ): void;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/beginTransformFeedback) */
+  beginTransformFeedback(primitiveMode: number): void;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/endTransformFeedback) */
+  endTransformFeedback(): void;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/pauseTransformFeedback) */
+  pauseTransformFeedback(): void;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/resumeTransformFeedback) */
+  resumeTransformFeedback(): void;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/transformFeedbackVaryings) */
+  transformFeedbackVaryings(
+    program: WebGLProgram,
+    varyings: string[],
+    bufferMode: number,
+  ): void;
+  transformFeedbackVaryings(
+    program: WebGLProgram,
+    varyings: Iterable<string>,
+    bufferMode: number,
+  ): void;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/getTransformFeedbackVarying) */
+  getTransformFeedbackVarying(
+    program: WebGLProgram,
+    index: number,
+  ): WebGLActiveInfo | null;
+  /**
+   * A pixel-unpack buffer offset is `INVALID_OPERATION`. `TEXTURE_3D` of BC or ASTC is `INVALID_OPERATION` unless the device enabled the matching sliced-3D feature. ETC2 has no 3D image.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/compressedTexImage3D)
+   */
+  compressedTexImage3D(
+    target: number,
+    level: number,
+    internalformat: number,
+    width: number,
+    height: number,
+    depth: number,
+    border: number,
+    imageSize: number,
+    offset: number,
+  ): void;
+  compressedTexImage3D(
+    target: number,
+    level: number,
+    internalformat: number,
+    width: number,
+    height: number,
+    depth: number,
+    border: number,
+    srcData: ArrayBufferView<ArrayBufferLike>,
+    srcOffset?: number,
+    srcLengthOverride?: number,
+  ): void;
+  /**
+   * A pixel-unpack buffer offset is `INVALID_OPERATION`. `TEXTURE_3D` of BC or ASTC is `INVALID_OPERATION` unless the device enabled the matching sliced-3D feature. ETC2 has no 3D image.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/compressedTexSubImage3D)
+   */
+  compressedTexSubImage3D(
+    target: number,
+    level: number,
+    xoffset: number,
+    yoffset: number,
+    zoffset: number,
+    width: number,
+    height: number,
+    depth: number,
+    format: number,
+    imageSize: number,
+    offset: number,
+  ): void;
+  compressedTexSubImage3D(
+    target: number,
+    level: number,
+    xoffset: number,
+    yoffset: number,
+    zoffset: number,
+    width: number,
+    height: number,
+    depth: number,
+    format: number,
+    srcData: ArrayBufferView<ArrayBufferLike>,
+    srcOffset?: number,
+    srcLengthOverride?: number,
+  ): void;
 }
 declare var WebGL2RenderingContext: {
   prototype: WebGL2RenderingContext;

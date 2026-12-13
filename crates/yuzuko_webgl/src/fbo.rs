@@ -639,6 +639,24 @@ impl Engine {
     }
   }
 
+  /// Draw buffer `index` of the draw framebuffer. Buffer 0 of the default
+  /// framebuffer is `BACK`. Every other unset buffer is `NONE`.
+  pub(crate) fn color_draw_buffer(&self, index: usize) -> u32 {
+    const BACK: u32 = 0x0405;
+    if index >= 4 {
+      return NONE;
+    }
+    let Some(key) = self.draw.draw_fbo else {
+      return if index == 0 { BACK } else { NONE };
+    };
+    self
+      .draw
+      .framebuffers
+      .get(key)
+      .map(|framebuffer| framebuffer.draw_buffers[index])
+      .unwrap_or(NONE)
+  }
+
   /// `readBuffer` does not change framebuffer completeness.
   pub fn read_buffer(&mut self, src: u32) {
     const BACK: u32 = 0x0405;

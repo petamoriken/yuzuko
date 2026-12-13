@@ -2627,10 +2627,21 @@ Yuzuko.test("webgl interface objects match the IDL shape", () => {
   assert(gl2.getActiveUniformBlockParameter.length === 3, "block length");
   assert(gl2.getActiveUniforms.length === 3, "uniforms length");
   assert(gl2.vertexAttribIPointer.length === 5, "ipointer length");
-  assert(!("clearBufferfv" in gl2), "no clearBuffer");
-  assert(!("fenceSync" in gl2), "no sync");
-  assert(!("createQuery" in gl2), "no query");
-  assert(!("getFragDataLocation" in gl2), "no frag data");
+  assert("clearBufferfv" in gl2, "clearBuffer");
+  assert(gl2.clearBufferfv.length === 3, "clear length");
+  assert("fenceSync" in gl2, "sync");
+  assert(gl2.fenceSync.length === 2, "fence length");
+  assert("getFragDataLocation" in gl2, "frag data");
+  assert(gl2.createQuery.length === 0, "query length");
+  assert(gl2.beginQuery.length === 2, "begin query");
+  assert(gl2.getQueryParameter.length === 2, "query parameter");
+  assert(gl2.beginTransformFeedback.length === 1, "transform length");
+  assert(gl2.transformFeedbackVaryings.length === 3, "varyings length");
+  assert(gl2.compressedTexImage3D.length === 8, "compressed 3d length");
+  assert(gl2.compressedTexSubImage3D.length === 10, "compressed sub length");
+  assert(!("createQuery" in gl), "webgl1 query");
+  assert(!("beginTransformFeedback" in gl), "webgl1 transform");
+  assert(!("compressedTexImage3D" in gl), "webgl1 compressed 3d");
 });
 
 Yuzuko.test("drawingBufferStorage resizes and buffer copies stay on three targets", () => {
@@ -2926,4 +2937,447 @@ Yuzuko.test("WebGL2 unsigned uniforms, range draws, and block queries", () => {
   bindTriangle(gl, block);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
   equal(read(gl, 1, 1), [0, 0, 255, 255], "block draw");
+});
+
+Yuzuko.test("samplers, syncs, clearBuffer, and fragment outputs", () => {
+  const gl = new OffscreenCanvas(2, 2).getContext("webgl2", {
+    depth: true,
+    stencil: true,
+  });
+  assert(gl, "context");
+  const sampled = link(
+    gl,
+    "#version 300 es\nin vec2 a_pos;\nvoid main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+    "#version 300 es\nprecision mediump float;\nuniform sampler2D u_tex;\nout vec4 o;\nvoid main(){ o = texture(u_tex, vec2(0.5)); }\n",
+  );
+  bindTriangle(gl, sampled);
+  const texture = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  const red = new Uint8Array(16);
+  for (let texel = 0; texel < 4; texel += 1) {
+    red[texel * 4] = 255;
+    red[texel * 4 + 3] = 255;
+  }
+  gl.texImage2D(
+    gl.TEXTURE_2D,
+    0,
+    gl.RGBA,
+    2,
+    2,
+    0,
+    gl.RGBA,
+    gl.UNSIGNED_BYTE,
+    red,
+  );
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  equal(read(gl, 1, 1), [0, 0, 0, 255], "incomplete");
+  const sampler = gl.createSampler();
+  assert(sampler && gl.isSampler(sampler), "sampler");
+  gl.samplerParameteri(sampler, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.samplerParameteri(sampler, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  assert(
+    gl.getSamplerParameter(sampler, gl.TEXTURE_MIN_FILTER) === gl.NEAREST,
+    "min filter",
+  );
+  gl.bindSampler(0, sampler);
+  assert(gl.getParameter(gl.SAMPLER_BINDING) === sampler, "binding");
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  equal(read(gl, 1, 1), [255, 0, 0, 255], "sampled");
+  gl.deleteSampler(sampler);
+  assert(!gl.isSampler(sampler), "deleted sampler");
+  assert(gl.getError() === gl.NO_ERROR, "sampler error");
+
+  const depthProgram = link(
+    gl,
+    "#version 300 es\nin vec2 a_pos;\nvoid main(){ gl_Position = vec4(a_pos, 1.0, 1.0); }\n",
+    "#version 300 es\nprecision mediump float;\nout vec4 o;\nvoid main(){ o = vec4(1.0, 0.0, 0.0, 1.0); }\n",
+  );
+  bindTriangle(gl, depthProgram);
+  gl.clearColor(0, 1, 0, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.enable(gl.DEPTH_TEST);
+  gl.depthFunc(gl.LEQUAL);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  equal(read(gl, 1, 1), [255, 0, 0, 255], "depth pass");
+  gl.clearBufferfv(gl.DEPTH, 0, [0]);
+  gl.clearBufferfv(gl.COLOR, 0, [0, 1, 0, 1]);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  equal(read(gl, 1, 1), [0, 255, 0, 255], "depth blocked");
+  gl.clearBufferfi(gl.DEPTH_STENCIL, 0, 1, 0);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  equal(read(gl, 1, 1), [255, 0, 0, 255], "depth restored");
+  gl.clearBufferfv(gl.COLOR, 1, [0, 0, 0, 1]);
+  assert(gl.getError() === gl.NO_ERROR, "none buffer");
+  equal(read(gl, 1, 1), [255, 0, 0, 255], "kept");
+  gl.clearBufferfv(gl.COLOR, -1, [0, 0, 0, 1]);
+  assert(gl.getError() === gl.INVALID_VALUE, "drawbuffer");
+  gl.clearBufferiv(gl.COLOR, 0, [0, 0, 0, 0]);
+  assert(gl.getError() === gl.INVALID_OPERATION, "integer color");
+  assert(gl.getFragDataLocation(depthProgram, "o") === 0, "frag");
+  assert(gl.getFragDataLocation(depthProgram, "o[0]") === 0, "frag zero");
+  assert(
+    gl.getFragDataLocation(depthProgram, "missing") === -1,
+    "missing frag",
+  );
+  assert(gl.getError() === gl.NO_ERROR, "missing name");
+  assert(
+    gl.getFragDataLocation(depthProgram, "gl_FragColor") === -1,
+    "gl name",
+  );
+  assert(gl.getError() === gl.INVALID_OPERATION, "gl error");
+
+  const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+  assert(sync && gl.isSync(sync), "sync");
+  assert(gl.clientWaitSync(sync, 0, 0) === gl.ALREADY_SIGNALED, "signaled");
+  gl.waitSync(sync, 0, gl.TIMEOUT_IGNORED);
+  assert(gl.getSyncParameter(sync, gl.SYNC_STATUS) === gl.SIGNALED, "status");
+  assert(gl.fenceSync(gl.SYNC_FENCE, 0) === null, "condition");
+  assert(gl.getError() === gl.INVALID_ENUM, "condition error");
+  gl.deleteSync(sync);
+  assert(!gl.isSync(sync), "deleted sync");
+
+  const gl1 = new OffscreenCanvas(1, 1).getContext("webgl");
+  assert(gl1, "webgl1");
+  assert(!("clearBufferfv" in gl1), "webgl1 clear");
+  assert(!("fenceSync" in gl1), "webgl1 sync");
+});
+
+Yuzuko.test("queries, transform feedback, and compressed 3D", () => {
+  const gl = new OffscreenCanvas(4, 4).getContext("webgl2");
+  assert(gl, "context");
+  assert(
+    gl.getParameter(gl.MAX_TRANSFORM_FEEDBACK_INTERLEAVED_COMPONENTS) === 64,
+    "interleaved",
+  );
+  assert(
+    gl.getParameter(gl.MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS) === 4,
+    "separate attribs",
+  );
+  assert(
+    gl.getParameter(gl.MAX_TRANSFORM_FEEDBACK_SEPARATE_COMPONENTS) === 16,
+    "separate components",
+  );
+  const bound = gl.getParameter(gl.TRANSFORM_FEEDBACK_BINDING);
+  assert(bound instanceof WebGLTransformFeedback, "default object");
+  assert(gl.isTransformFeedback(bound), "default live");
+  gl.deleteTransformFeedback(bound);
+  assert(gl.getError() === gl.INVALID_OPERATION, "keep default");
+  assert(gl.isTransformFeedback(bound), "default stays");
+  assert(
+    gl.getParameter(gl.TRANSFORM_FEEDBACK_BINDING) === bound,
+    "still bound",
+  );
+
+  const covered = link(
+    gl,
+    "#version 300 es\nin vec2 a_pos;\nvoid main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+    "#version 300 es\nprecision mediump float;\nout vec4 o;\nvoid main(){ o = vec4(1.0, 0.0, 0.0, 1.0); }\n",
+  );
+  bindTriangle(gl, covered);
+  gl.disable(gl.DEPTH_TEST);
+  gl.clearColor(0, 0, 0, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  const passed = gl.createQuery();
+  const conservative = gl.createQuery();
+  assert(passed && gl.isQuery(passed), "query");
+  assert(conservative, "conservative query");
+  gl.beginQuery(gl.ANY_SAMPLES_PASSED, passed);
+  gl.beginQuery(gl.ANY_SAMPLES_PASSED_CONSERVATIVE, conservative);
+  assert(
+    gl.getQuery(gl.ANY_SAMPLES_PASSED, gl.CURRENT_QUERY) === passed,
+    "current",
+  );
+  assert(
+    gl.getQueryParameter(passed, gl.QUERY_RESULT_AVAILABLE) === false,
+    "not yet",
+  );
+  assert(
+    gl.getQueryParameter(passed, gl.QUERY_RESULT) === null,
+    "active result",
+  );
+  assert(gl.getError() === gl.INVALID_OPERATION, "active error");
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  gl.endQuery(gl.ANY_SAMPLES_PASSED);
+  gl.endQuery(gl.ANY_SAMPLES_PASSED_CONSERVATIVE);
+  assert(
+    gl.getQuery(gl.ANY_SAMPLES_PASSED, gl.CURRENT_QUERY) === null,
+    "ended",
+  );
+  assert(
+    gl.getQueryParameter(passed, gl.QUERY_RESULT_AVAILABLE) === true,
+    "available",
+  );
+  assert(gl.getQueryParameter(passed, gl.QUERY_RESULT) === true, "samples");
+  assert(
+    gl.getQueryParameter(conservative, gl.QUERY_RESULT) === true,
+    "conservative",
+  );
+  const empty = gl.createQuery();
+  assert(empty, "empty query");
+  gl.beginQuery(gl.ANY_SAMPLES_PASSED, empty);
+  gl.endQuery(gl.ANY_SAMPLES_PASSED);
+  assert(gl.getQueryParameter(empty, gl.QUERY_RESULT) === false, "no samples");
+  gl.deleteQuery(passed);
+  assert(!gl.isQuery(passed), "deleted query");
+
+  const program = gl.createProgram();
+  assert(program, "program");
+  const vertexSource =
+    "#version 300 es\nin float a_value;\nout float v_value;\nvoid main(){ v_value = a_value; gl_Position = vec4(0.0, 0.0, 0.0, 1.0); }\n";
+  const fragmentSource =
+    "#version 300 es\nprecision mediump float;\nin float v_value;\nout vec4 o;\nvoid main(){ o = vec4(v_value, 0.0, 0.0, 1.0); }\n";
+  for (
+    const [type, source] of [
+      [gl.VERTEX_SHADER, vertexSource],
+      [gl.FRAGMENT_SHADER, fragmentSource],
+    ] as const
+  ) {
+    const shader = gl.createShader(type);
+    assert(shader, "shader");
+    gl.shaderSource(shader, source);
+    gl.compileShader(shader);
+    assert(gl.getShaderParameter(shader, gl.COMPILE_STATUS) === true, source);
+    gl.attachShader(program, shader);
+  }
+  gl.transformFeedbackVaryings(program, ["v_value"], gl.INTERLEAVED_ATTRIBS);
+  gl.linkProgram(program);
+  assert(
+    gl.getProgramParameter(program, gl.LINK_STATUS) === true,
+    gl.getProgramInfoLog(program),
+  );
+  assert(
+    gl.getProgramParameter(program, gl.TRANSFORM_FEEDBACK_VARYINGS) === 1,
+    "varying count",
+  );
+  assert(
+    gl.getProgramParameter(program, gl.TRANSFORM_FEEDBACK_BUFFER_MODE)
+      === gl.INTERLEAVED_ATTRIBS,
+    "buffer mode",
+  );
+  const varying = gl.getTransformFeedbackVarying(program, 0);
+  assert(varying?.name === "v_value" && varying.size === 1, "varying");
+  gl.useProgram(program);
+  const values = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, values);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0.25, 0.5]), gl.STATIC_DRAW);
+  const location = gl.getAttribLocation(program, "a_value");
+  assert(location >= 0, "a_value");
+  gl.vertexAttribPointer(location, 1, gl.FLOAT, false, 0, 0);
+  gl.enableVertexAttribArray(location);
+  const captured = gl.createBuffer();
+  gl.bindBuffer(gl.TRANSFORM_FEEDBACK_BUFFER, captured);
+  gl.bufferData(gl.TRANSFORM_FEEDBACK_BUFFER, 16, gl.DYNAMIC_READ);
+  gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, captured);
+  assert(
+    gl.getIndexedParameter(gl.TRANSFORM_FEEDBACK_BUFFER_BINDING, 0)
+      === captured,
+    "feedback buffer",
+  );
+  assert(
+    gl.getIndexedParameter(gl.TRANSFORM_FEEDBACK_BUFFER_SIZE, 0) === 16,
+    "feedback size",
+  );
+  const written = gl.createQuery();
+  assert(written, "written");
+  gl.enable(gl.RASTERIZER_DISCARD);
+  assert(gl.isEnabled(gl.RASTERIZER_DISCARD) === true, "discard");
+  assert(gl.getParameter(gl.RASTERIZER_DISCARD) === true, "discard parameter");
+  gl.beginQuery(gl.TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN, written);
+  assert(gl.getError() === gl.NO_ERROR, "begin primitives");
+  gl.beginTransformFeedback(gl.POINTS);
+  assert(gl.getParameter(gl.TRANSFORM_FEEDBACK_ACTIVE) === true, "active");
+  assert(gl.getError() === gl.NO_ERROR, "begin feedback");
+  gl.drawArrays(gl.POINTS, 0, 2);
+  const drawError = gl.getError();
+  gl.endTransformFeedback();
+  gl.endQuery(gl.TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN);
+  gl.disable(gl.RASTERIZER_DISCARD);
+  const count = gl.getQueryParameter(written, gl.QUERY_RESULT);
+  assert(
+    drawError === gl.NO_ERROR && count === 2,
+    `primitives ${count} draw ${drawError.toString(16)}`,
+  );
+  const out = new Float32Array(2);
+  gl.getBufferSubData(gl.TRANSFORM_FEEDBACK_BUFFER, 0, out);
+  assert(out[0] === 0.25 && out[1] === 0.5, `captured ${out[0]},${out[1]}`);
+
+  gl.beginTransformFeedback(gl.POINTS);
+  gl.pauseTransformFeedback();
+  assert(gl.getParameter(gl.TRANSFORM_FEEDBACK_PAUSED) === true, "paused");
+  gl.drawArrays(gl.POINTS, 0, 2);
+  assert(gl.getError() === gl.NO_ERROR, "paused draw");
+  gl.resumeTransformFeedback();
+  assert(gl.getParameter(gl.TRANSFORM_FEEDBACK_PAUSED) === false, "resumed");
+  gl.endTransformFeedback();
+
+  gl.beginTransformFeedback(gl.LINES);
+  gl.drawArrays(gl.POINTS, 0, 2);
+  assert(gl.getError() === gl.INVALID_OPERATION, "mode");
+  gl.endTransformFeedback();
+  assert(gl.getError() === gl.NO_ERROR, "ended");
+
+  const fresh = new OffscreenCanvas(1, 1).getContext("webgl2");
+  assert(fresh, "fresh");
+  const freshTexture = fresh.createTexture();
+  fresh.bindTexture(fresh.TEXTURE_2D_ARRAY, freshTexture);
+  fresh.compressedTexImage3D(
+    fresh.TEXTURE_2D_ARRAY,
+    0,
+    0x83f0,
+    4,
+    4,
+    1,
+    0,
+    new Uint8Array(4),
+  );
+  assert(fresh.getError() === fresh.INVALID_ENUM, "before extension");
+
+  const s3tc = gl.getExtension("WEBGL_compressed_texture_s3tc");
+  if (s3tc) {
+    const block = bytes([0x00, 0xf8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+    const arrayProgram = link(
+      gl,
+      "#version 300 es\nin vec2 a_pos;\nvoid main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+      "#version 300 es\nprecision mediump float;\nuniform mediump sampler2DArray u_tex;\nout vec4 o;\nvoid main(){ o = texture(u_tex, vec3(0.5, 0.5, 0.0)); }\n",
+    );
+    bindTriangle(gl, arrayProgram);
+    const array = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, array);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.compressedTexImage3D(
+      gl.TEXTURE_2D_ARRAY,
+      0,
+      s3tc.COMPRESSED_RGB_S3TC_DXT1_EXT,
+      4,
+      4,
+      1,
+      0,
+      new Uint8Array(4),
+    );
+    assert(gl.getError() === gl.INVALID_VALUE, "short array");
+    gl.compressedTexImage3D(
+      gl.TEXTURE_2D_ARRAY,
+      0,
+      s3tc.COMPRESSED_RGB_S3TC_DXT1_EXT,
+      4,
+      4,
+      1,
+      0,
+      block,
+    );
+    assert(gl.getError() === gl.NO_ERROR, "array upload");
+    gl.clearColor(0, 1, 0, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    const arrayPixel = read(gl, 1, 1);
+    const [arrayRed = 0, arrayGreen = 1, arrayBlue = 1, arrayAlpha = 0] =
+      arrayPixel;
+    assert(
+      arrayRed >= 250
+        && arrayGreen === 0
+        && arrayBlue === 0
+        && arrayAlpha === 255,
+      `array ${arrayPixel.join()}`,
+    );
+    gl.compressedTexSubImage3D(
+      gl.TEXTURE_2D_ARRAY,
+      0,
+      0,
+      0,
+      0,
+      4,
+      4,
+      1,
+      s3tc.COMPRESSED_RGB_S3TC_DXT1_EXT,
+      block,
+    );
+    assert(gl.getError() === gl.NO_ERROR, "array sub");
+
+    const stored = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, stored);
+    gl.texStorage3D(
+      gl.TEXTURE_2D_ARRAY,
+      1,
+      s3tc.COMPRESSED_RGB_S3TC_DXT1_EXT,
+      4,
+      4,
+      1,
+    );
+    assert(gl.getError() === gl.NO_ERROR, "array storage");
+    gl.compressedTexImage3D(
+      gl.TEXTURE_2D_ARRAY,
+      0,
+      s3tc.COMPRESSED_RGB_S3TC_DXT1_EXT,
+      4,
+      4,
+      1,
+      0,
+      block,
+    );
+    assert(gl.getError() === gl.INVALID_OPERATION, "immutable image");
+    gl.compressedTexSubImage3D(
+      gl.TEXTURE_2D_ARRAY,
+      0,
+      0,
+      0,
+      0,
+      4,
+      4,
+      1,
+      s3tc.COMPRESSED_RGB_S3TC_DXT1_EXT,
+      block,
+    );
+    assert(gl.getError() === gl.NO_ERROR, "immutable sub");
+
+    const volumeProgram = link(
+      gl,
+      "#version 300 es\nin vec2 a_pos;\nvoid main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+      "#version 300 es\nprecision mediump float;\nuniform mediump sampler3D u_tex;\nout vec4 o;\nvoid main(){ o = texture(u_tex, vec3(0.5, 0.5, 0.5)); }\n",
+    );
+    bindTriangle(gl, volumeProgram);
+    const volume = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_3D, volume);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.compressedTexImage3D(
+      gl.TEXTURE_3D,
+      0,
+      s3tc.COMPRESSED_RGB_S3TC_DXT1_EXT,
+      4,
+      4,
+      1,
+      0,
+      block,
+    );
+    const volumeError = gl.getError();
+    if (volumeError === gl.NO_ERROR) {
+      gl.clearColor(0, 1, 0, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      const volumePixel = read(gl, 1, 1);
+      const [volumeRed = 0, volumeGreen = 1, volumeBlue = 1] = volumePixel;
+      assert(
+        volumeRed >= 250 && volumeGreen === 0 && volumeBlue === 0,
+        `volume ${volumePixel.join()}`,
+      );
+    } else {
+      assert(volumeError === gl.INVALID_OPERATION, "sliced 3d");
+    }
+    const storedVolume = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_3D, storedVolume);
+    gl.texStorage3D(
+      gl.TEXTURE_3D,
+      1,
+      s3tc.COMPRESSED_RGB_S3TC_DXT1_EXT,
+      4,
+      4,
+      1,
+    );
+    const storedError = gl.getError();
+    assert(
+      storedError === gl.NO_ERROR || storedError === gl.INVALID_OPERATION,
+      "storage 3d",
+    );
+  }
 });

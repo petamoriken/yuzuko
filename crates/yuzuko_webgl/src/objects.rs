@@ -90,28 +90,6 @@ macro_rules! gl_named {
   )*};
 }
 
-macro_rules! gl_brand {
-  ($($name:ident => $js:literal, $cname:literal);* $(;)?) => {$(
-    #[repr(C)]
-    pub(crate) struct $name {
-      base: WebGLObject,
-    }
-
-    unsafe impl v8::cppgc::GarbageCollected for $name {
-      fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-        v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-      }
-
-      fn get_name(&self) -> &'static std::ffi::CStr {
-        $cname
-      }
-    }
-
-    #[op(name = $js, inherit = WebGLObject)]
-    impl $name {}
-  )*};
-}
-
 macro_rules! gl_plain {
   ($($name:ident => $js:literal, $cname:literal);* $(;)?) => {$(
     pub(crate) struct $name {
@@ -150,12 +128,9 @@ gl_named! {
   WebGLFramebuffer => "WebGLFramebuffer", c"WebGLFramebuffer";
   WebGLRenderbuffer => "WebGLRenderbuffer", c"WebGLRenderbuffer";
   WebGLVertexArrayObject => "WebGLVertexArrayObject", c"WebGLVertexArrayObject";
-}
-
-gl_brand! {
-  WebGLQuery => "WebGLQuery", c"WebGLQuery";
   WebGLSampler => "WebGLSampler", c"WebGLSampler";
   WebGLSync => "WebGLSync", c"WebGLSync";
+  WebGLQuery => "WebGLQuery", c"WebGLQuery";
   WebGLTransformFeedback => "WebGLTransformFeedback", c"WebGLTransformFeedback";
 }
 
@@ -171,6 +146,10 @@ pub(crate) const KIND_SHADER: u8 = 4;
 pub(crate) const KIND_FRAMEBUFFER: u8 = 5;
 pub(crate) const KIND_RENDERBUFFER: u8 = 6;
 pub(crate) const KIND_VERTEX_ARRAY: u8 = 7;
+pub(crate) const KIND_SAMPLER: u8 = 8;
+pub(crate) const KIND_SYNC: u8 = 9;
+pub(crate) const KIND_QUERY: u8 = 10;
+pub(crate) const KIND_TRANSFORM_FEEDBACK: u8 = 11;
 
 pub(crate) fn install(scope: &mut v8::PinScope) {
   WebGLObject::install(scope);

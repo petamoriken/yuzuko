@@ -12,10 +12,13 @@ mod draw;
 mod engine;
 mod extension;
 mod fbo;
+mod feedback;
+mod gl2;
 mod glsl;
 mod gpu;
 mod host;
 mod objects;
+mod query;
 mod texture;
 mod unpack;
 

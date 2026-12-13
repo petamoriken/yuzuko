@@ -32,8 +32,10 @@ pub struct Gpu {
   /// Blending a 32-bit float target. Metal enables this; some Vulkan devices do not.
   pub float32_blendable: bool,
   pub bc: bool,
+  pub bc_sliced_3d: bool,
   pub etc2: bool,
   pub astc: bool,
+  pub astc_sliced_3d: bool,
   pub astc_hdr: bool,
   /// Downlevel anisotropic filtering. An enable has no effect without it.
   pub anisotropic: bool,
@@ -121,6 +123,17 @@ fn create() -> Result<Gpu, String> {
   {
     required |= wgpu::Features::TEXTURE_COMPRESSION_ASTC_HDR;
   }
+  // Sliced 3D is valid only together with the matching 2D feature.
+  if available.contains(wgpu::Features::TEXTURE_COMPRESSION_BC)
+    && available.contains(wgpu::Features::TEXTURE_COMPRESSION_BC_SLICED_3D)
+  {
+    required |= wgpu::Features::TEXTURE_COMPRESSION_BC_SLICED_3D;
+  }
+  if available.contains(wgpu::Features::TEXTURE_COMPRESSION_ASTC)
+    && available.contains(wgpu::Features::TEXTURE_COMPRESSION_ASTC_SLICED_3D)
+  {
+    required |= wgpu::Features::TEXTURE_COMPRESSION_ASTC_SLICED_3D;
+  }
   let anisotropic = adapter
     .get_downlevel_capabilities()
     .flags
@@ -198,8 +211,12 @@ fn create() -> Result<Gpu, String> {
     float32_filterable: required.contains(wgpu::Features::FLOAT32_FILTERABLE),
     float32_blendable: required.contains(wgpu::Features::FLOAT32_BLENDABLE),
     bc: required.contains(wgpu::Features::TEXTURE_COMPRESSION_BC),
+    bc_sliced_3d: required
+      .contains(wgpu::Features::TEXTURE_COMPRESSION_BC_SLICED_3D),
     etc2: required.contains(wgpu::Features::TEXTURE_COMPRESSION_ETC2),
     astc: required.contains(wgpu::Features::TEXTURE_COMPRESSION_ASTC),
+    astc_sliced_3d: required
+      .contains(wgpu::Features::TEXTURE_COMPRESSION_ASTC_SLICED_3D),
     astc_hdr: required.contains(wgpu::Features::TEXTURE_COMPRESSION_ASTC_HDR),
     anisotropic,
     depth_stencil: required.contains(wgpu::Features::DEPTH32FLOAT_STENCIL8),
@@ -256,6 +273,22 @@ fn device_limits(adapter: &wgpu::Adapter) -> wgpu::Limits {
     supported.max_texture_dimension_1d.min(4096);
   wanted.max_texture_dimension_2d =
     supported.max_texture_dimension_2d.min(4096);
+  // Transform feedback reruns the vertex shader as a compute shader that
+  // writes storage buffers. The WebGL 2 defaults leave those limits at 0,
+  // so the capture pipeline cannot be created.
+  wanted.max_storage_buffers_per_shader_stage =
+    supported.max_storage_buffers_per_shader_stage;
+  wanted.max_storage_buffer_binding_size =
+    supported.max_storage_buffer_binding_size;
+  wanted.max_compute_workgroup_storage_size =
+    supported.max_compute_workgroup_storage_size;
+  wanted.max_compute_invocations_per_workgroup =
+    supported.max_compute_invocations_per_workgroup;
+  wanted.max_compute_workgroup_size_x = supported.max_compute_workgroup_size_x;
+  wanted.max_compute_workgroup_size_y = supported.max_compute_workgroup_size_y;
+  wanted.max_compute_workgroup_size_z = supported.max_compute_workgroup_size_z;
+  wanted.max_compute_workgroups_per_dimension =
+    supported.max_compute_workgroups_per_dimension;
   if wanted.check_limits(&supported) {
     wanted
   } else {

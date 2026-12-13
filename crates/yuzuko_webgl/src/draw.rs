@@ -27,6 +27,10 @@ const POLYGON_OFFSET_FILL: u32 = 0x8037;
 const SAMPLE_ALPHA_TO_COVERAGE: u32 = 0x809E;
 const SAMPLE_COVERAGE: u32 = 0x80A0;
 const STENCIL_TEST: u32 = 0x0B90;
+const TRANSFORM_FEEDBACK_BUFFER: u32 = 0x8C8E;
+const INTERLEAVED_ATTRIBS: u32 = 0x8C8C;
+const SEPARATE_ATTRIBS: u32 = 0x8C8D;
+const TRANSFORM_FEEDBACK: u32 = 0x8E22;
 
 new_key_type! {
   struct BufferKey;
@@ -34,6 +38,10 @@ new_key_type! {
   struct ProgramKey;
   struct LocationKey;
   struct VaoKey;
+  pub(crate) struct SamplerKey;
+  pub(crate) struct SyncKey;
+  pub(crate) struct QueryKey;
+  struct FeedbackKey;
 }
 
 struct GpuBuffer {
@@ -60,6 +68,12 @@ struct Shader {
   translated: String,
 }
 
+#[derive(Clone)]
+struct FeedbackRequest {
+  names: Vec<String>,
+  interleaved: bool,
+}
+
 struct Program {
   shaders: Vec<ShaderKey>,
   attrib_bindings: HashMap<String, u32>,
@@ -69,6 +83,8 @@ struct Program {
   log: String,
   generation: u32,
   linked: Option<Linked>,
+  /// Varyings recorded before link. Absent until `transformFeedbackVaryings`.
+  feedback: Option<FeedbackRequest>,
 }
 
 struct Linked {
@@ -83,12 +99,16 @@ struct Linked {
   dirty: bool,
   uniforms: Vec<Uni>,
   inputs: Vec<IoVar>,
+  frag_outputs: Vec<IoVar>,
   plan: Plan,
   sampler_units: Vec<i32>,
   block_bindings: Vec<u32>,
   color_targets: u8,
   /// Hidden attribute that carries `gl_VertexID`. Not an active attribute.
   vertex_id: Option<u32>,
+  /// Desktop GLSL 450 vertex shader, after the point-sprite rewrite.
+  vs_source: String,
+  feedback: crate::feedback::Resolved,
 }
 
 struct Uni {
@@ -323,6 +343,86 @@ struct Extras {
   sampler: wgpu::Sampler,
 }
 
+/// A WebGL 2 sampler object. `gpu` is rebuilt after a parameter change.
+pub(crate) struct GpuSampler {
+  pub(crate) min_filter: u32,
+  pub(crate) mag_filter: u32,
+  pub(crate) wrap_s: u32,
+  pub(crate) wrap_t: u32,
+  pub(crate) wrap_r: u32,
+  pub(crate) min_lod: f32,
+  pub(crate) max_lod: f32,
+  pub(crate) compare_mode: u32,
+  pub(crate) compare_func: u32,
+  pub(crate) max_anisotropy: f32,
+  pub(crate) gpu: Option<wgpu::Sampler>,
+}
+
+pub(crate) struct GpuQuery {
+  pub(crate) target: Option<u32>,
+  pub(crate) result: u64,
+  pub(crate) active: bool,
+  pub(crate) available: bool,
+}
+
+impl GpuQuery {
+  pub(crate) fn new() -> Self {
+    Self {
+      target: None,
+      result: 0,
+      active: false,
+      available: false,
+    }
+  }
+}
+
+#[derive(Clone, Copy)]
+struct TfBinding {
+  buffer: BufferKey,
+  offset: u32,
+  size: Option<u32>,
+}
+
+struct GpuFeedback {
+  slots: [Option<TfBinding>; 4],
+  cursors: [u32; 4],
+  active: bool,
+  paused: bool,
+  mode: u32,
+  program: Option<ProgramKey>,
+}
+
+impl GpuFeedback {
+  fn fresh() -> Self {
+    Self {
+      slots: [None, None, None, None],
+      cursors: [0; 4],
+      active: false,
+      paused: false,
+      mode: 0,
+      program: None,
+    }
+  }
+}
+
+impl GpuSampler {
+  pub(crate) fn new() -> Self {
+    Self {
+      min_filter: 0x2702,
+      mag_filter: 0x2601,
+      wrap_s: 0x2901,
+      wrap_t: 0x2901,
+      wrap_r: 0x2901,
+      min_lod: -1000.0,
+      max_lod: 1000.0,
+      compare_mode: 0,
+      compare_func: 0x0203,
+      max_anisotropy: 1.0,
+      gpu: None,
+    }
+  }
+}
+
 pub struct State {
   buffers: SlotMap<BufferKey, GpuBuffer>,
   shaders: SlotMap<ShaderKey, Shader>,
@@ -363,6 +463,20 @@ pub struct State {
   extras: Option<Extras>,
   pub(crate) textures: SlotMap<crate::texture::TexKey, crate::texture::Texture>,
   pub(crate) units: [crate::texture::Unit; crate::texture::NAMED_TEXTURE_UNITS],
+  pub(crate) samplers: SlotMap<SamplerKey, GpuSampler>,
+  pub(crate) sampler_units:
+    [Option<SamplerKey>; crate::texture::NAMED_TEXTURE_UNITS],
+  /// Every entry is a fence that is already signaled.
+  pub(crate) syncs: SlotMap<SyncKey, ()>,
+  pub(crate) queries: SlotMap<QueryKey, GpuQuery>,
+  pub(crate) occlusion: Option<QueryKey>,
+  pub(crate) occlusion_conservative: Option<QueryKey>,
+  pub(crate) primitives_query: Option<QueryKey>,
+  feedbacks: SlotMap<FeedbackKey, GpuFeedback>,
+  default_feedback: FeedbackKey,
+  bound_feedback: FeedbackKey,
+  generic_tf_buffer: Option<BufferKey>,
+  pub(crate) rasterizer_discard: bool,
   pub(crate) active_texture: usize,
   pub(crate) flip_y: bool,
   pub(crate) premultiply: bool,
@@ -376,6 +490,8 @@ pub struct State {
 
 impl State {
   pub fn new() -> Self {
+    let mut feedbacks = SlotMap::with_key();
+    let default_feedback = feedbacks.insert(GpuFeedback::fresh());
     Self {
       buffers: SlotMap::with_key(),
       shaders: SlotMap::with_key(),
@@ -413,6 +529,18 @@ impl State {
       textures: SlotMap::with_key(),
       units: [crate::texture::Unit::default();
         crate::texture::NAMED_TEXTURE_UNITS],
+      samplers: SlotMap::with_key(),
+      sampler_units: [None; crate::texture::NAMED_TEXTURE_UNITS],
+      syncs: SlotMap::with_key(),
+      queries: SlotMap::with_key(),
+      occlusion: None,
+      occlusion_conservative: None,
+      primitives_query: None,
+      feedbacks,
+      default_feedback,
+      bound_feedback: default_feedback,
+      generic_tf_buffer: None,
+      rasterizer_discard: false,
       active_texture: 0,
       flip_y: false,
       premultiply: false,
@@ -490,10 +618,15 @@ impl Engine {
       return;
     }
     let key = (buffer != 0).then(|| key::<BufferKey>(buffer));
+    if target == TRANSFORM_FEEDBACK_BUFFER && self.feedback_is_active() {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
     match target {
       ARRAY_BUFFER => self.draw.array_buffer = key,
       ELEMENT_ARRAY_BUFFER => self.draw.vao.element = key,
       UNIFORM_BUFFER => self.draw.uniform_buffer = key,
+      TRANSFORM_FEEDBACK_BUFFER => self.draw.generic_tf_buffer = key,
       _ => self.set_error(INVALID_ENUM),
     }
   }
@@ -501,7 +634,7 @@ impl Engine {
   fn buffer_target_ok(&self, target: u32) -> bool {
     match target {
       ARRAY_BUFFER | ELEMENT_ARRAY_BUFFER => true,
-      UNIFORM_BUFFER => self.version >= 2,
+      UNIFORM_BUFFER | TRANSFORM_FEEDBACK_BUFFER => self.version >= 2,
       _ => false,
     }
   }
@@ -540,7 +673,15 @@ impl Engine {
   }
 
   pub fn buffer_data_usage(&mut self, target: u32, data: &[u8], usage: u32) {
-    let Some(buffer) = self.buffer_mut(target) else {
+    let Some(buffer_key) = self.buffer_key(target) else {
+      self.set_error(INVALID_OPERATION);
+      return;
+    };
+    if self.feedback_buffer_locked(buffer_key) {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    let Some(buffer) = self.draw.buffers.get_mut(buffer_key) else {
       self.set_error(INVALID_OPERATION);
       return;
     };
@@ -575,7 +716,15 @@ impl Engine {
       self.set_error(INVALID_VALUE);
       return;
     }
-    let Some(buffer) = self.buffer_mut(target) else {
+    let Some(buffer_key) = self.buffer_key(target) else {
+      self.set_error(INVALID_OPERATION);
+      return;
+    };
+    if self.feedback_buffer_locked(buffer_key) {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    let Some(buffer) = self.draw.buffers.get_mut(buffer_key) else {
       self.set_error(INVALID_OPERATION);
       return;
     };
@@ -616,6 +765,12 @@ impl Engine {
       self.set_error(INVALID_OPERATION);
       return;
     };
+    if self.feedback_buffer_locked(read_key)
+      || self.feedback_buffer_locked(write_key)
+    {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
     if (read_target == ELEMENT_ARRAY_BUFFER)
       != (write_target == ELEMENT_ARRAY_BUFFER)
     {
@@ -680,7 +835,15 @@ impl Engine {
       self.set_error(INVALID_VALUE);
       return None;
     }
-    let Some(buffer) = self.buffer_ref(target) else {
+    let Some(buffer_key) = self.buffer_key(target) else {
+      self.set_error(INVALID_OPERATION);
+      return None;
+    };
+    if self.feedback_buffer_locked(buffer_key) {
+      self.set_error(INVALID_OPERATION);
+      return None;
+    }
+    let Some(buffer) = self.draw.buffers.get(buffer_key) else {
       self.set_error(INVALID_OPERATION);
       return None;
     };
@@ -701,6 +864,7 @@ impl Engine {
       ARRAY_BUFFER => self.draw.array_buffer,
       ELEMENT_ARRAY_BUFFER => self.draw.vao.element,
       UNIFORM_BUFFER => self.draw.uniform_buffer,
+      TRANSFORM_FEEDBACK_BUFFER => self.draw.generic_tf_buffer,
       _ => None,
     }
   }
@@ -817,6 +981,7 @@ impl Engine {
         log: String::new(),
         generation: 0,
         linked: None,
+        feedback: None,
       })
       .data()
       .as_ffi()
@@ -896,6 +1061,10 @@ impl Engine {
       self.set_error(INVALID_OPERATION);
       return;
     };
+    if self.feedback_program_locked(program_key) {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
     let shaders = record.shaders.clone();
     let bindings = record.attrib_bindings.clone();
     let mut vertex = None;
@@ -1046,6 +1215,26 @@ impl Engine {
       .max()
       .unwrap_or(1)
       .min(4) as u8;
+    let request = self
+      .draw
+      .programs
+      .get(program_key)
+      .and_then(|program| program.feedback.clone());
+    let feedback = if let Some(request) = request {
+      match crate::feedback::resolve(
+        &request.names,
+        request.interleaved,
+        &vs_rewritten.outputs,
+      ) {
+        Ok(resolved) => resolved,
+        Err(error) => {
+          self.fail_link(program_key, &error);
+          return;
+        }
+      }
+    } else {
+      crate::feedback::Resolved::empty()
+    };
     let Some(record) = self.draw.programs.get_mut(program_key) else {
       return;
     };
@@ -1063,11 +1252,14 @@ impl Engine {
       dirty: false,
       uniforms,
       inputs: vs_rewritten.inputs,
+      frag_outputs: fs_rewritten.outputs,
       plan,
       sampler_units,
       block_bindings,
       color_targets,
       vertex_id: vs_rewritten.vertex_id,
+      vs_source,
+      feedback,
     });
   }
 
@@ -1095,16 +1287,21 @@ impl Engine {
   }
 
   pub fn use_program(&mut self, program: u64) {
-    if program == 0 {
-      self.draw.program = None;
-      return;
-    }
-    let key = key::<ProgramKey>(program);
-    if self.draw.programs.get(key).is_none() {
+    let next = if program == 0 {
+      None
+    } else {
+      let key = key::<ProgramKey>(program);
+      if self.draw.programs.get(key).is_none() {
+        self.set_error(INVALID_OPERATION);
+        return;
+      }
+      Some(key)
+    };
+    if self.feedback_blocks_program(next) {
       self.set_error(INVALID_OPERATION);
       return;
     }
-    self.draw.program = Some(key);
+    self.draw.program = next;
   }
 
   pub fn attrib_location(&mut self, program: u64, name: &str) -> i32 {
@@ -1121,6 +1318,39 @@ impl Engine {
       .find(|input| input.name == name)
       .map(|input| input.location as i32)
       .unwrap_or(-1)
+  }
+
+  /// Location of a user-defined fragment output. A missing name is -1.
+  /// `gl_` names, a missing program, and an unlinked program are
+  /// `INVALID_OPERATION`.
+  pub fn frag_data_location(&mut self, program: u64, name: &str) -> i32 {
+    let found = {
+      let Some(record) = self.draw.programs.get(key(program)) else {
+        self.set_error(INVALID_OPERATION);
+        return -1;
+      };
+      if !record.link_ok {
+        None
+      } else {
+        record.linked.as_ref().map(|linked| {
+          let query = name.strip_suffix("[0]").unwrap_or(name);
+          linked
+            .frag_outputs
+            .iter()
+            .find(|output| output.name == query)
+            .map(|output| output.location as i32)
+        })
+      }
+    };
+    let Some(location) = found else {
+      self.set_error(INVALID_OPERATION);
+      return -1;
+    };
+    if name.starts_with("gl_") {
+      self.set_error(INVALID_OPERATION);
+      return -1;
+    }
+    location.unwrap_or(-1)
   }
 
   pub fn uniform_location(&mut self, program: u64, name: &str) -> u64 {
@@ -1790,6 +2020,42 @@ impl Engine {
     const BINDING: u32 = 0x8A28;
     const START: u32 = 0x8A29;
     const SIZE: u32 = 0x8A2A;
+    const TF_BINDING: u32 = 0x8C8F;
+    const TF_START: u32 = 0x8C84;
+    const TF_SIZE: u32 = 0x8C85;
+    if matches!(target, TF_BINDING | TF_START | TF_SIZE) {
+      if index >= 4 {
+        self.set_error(INVALID_VALUE);
+        return IndexedParameter::Missing;
+      }
+      let Some(tf) = self.draw.feedbacks.get(self.draw.bound_feedback) else {
+        return IndexedParameter::Missing;
+      };
+      let Some(slot) = tf.slots[index as usize] else {
+        return match target {
+          TF_BINDING => IndexedParameter::Buffer(0),
+          _ => IndexedParameter::Number(0),
+        };
+      };
+      return match target {
+        TF_BINDING => IndexedParameter::Buffer(slot.buffer.data().as_ffi()),
+        TF_START => IndexedParameter::Number(slot.offset as i32),
+        _ => {
+          let size = match slot.size {
+            Some(size) => size,
+            None => self
+              .draw
+              .buffers
+              .get(slot.buffer)
+              .map(|buffer| {
+                buffer.bytes.len().saturating_sub(slot.offset as usize)
+              })
+              .unwrap_or(0) as u32,
+          };
+          IndexedParameter::Number(size as i32)
+        }
+      };
+    }
     if !matches!(target, BINDING | START | SIZE) {
       self.set_error(INVALID_ENUM);
       return IndexedParameter::Missing;
@@ -2011,6 +2277,10 @@ impl Engine {
       self.set_error(INVALID_OPERATION);
       return;
     }
+    if target == TRANSFORM_FEEDBACK_BUFFER {
+      self.bind_feedback_range(index, buffer, offset, size);
+      return;
+    }
     if target != UNIFORM_BUFFER {
       self.set_error(INVALID_ENUM);
       return;
@@ -2109,23 +2379,7 @@ impl Engine {
   }
 
   fn buffer_ref(&self, target: u32) -> Option<&GpuBuffer> {
-    let key = match target {
-      ARRAY_BUFFER => self.draw.array_buffer?,
-      ELEMENT_ARRAY_BUFFER => self.draw.vao.element?,
-      UNIFORM_BUFFER => self.draw.uniform_buffer?,
-      _ => return None,
-    };
-    self.draw.buffers.get(key)
-  }
-
-  fn buffer_mut(&mut self, target: u32) -> Option<&mut GpuBuffer> {
-    let key = match target {
-      ARRAY_BUFFER => self.draw.array_buffer?,
-      ELEMENT_ARRAY_BUFFER => self.draw.vao.element?,
-      UNIFORM_BUFFER => self.draw.uniform_buffer?,
-      _ => return None,
-    };
-    self.draw.buffers.get_mut(key)
+    self.draw.buffers.get(self.buffer_key(target)?)
   }
 
   fn fail_link(&mut self, program: ProgramKey, message: &str) {
@@ -2329,9 +2583,6 @@ impl Engine {
     if assembled.is_empty() {
       return;
     }
-    if self.draw.cull.enabled && self.draw.cull.face == 0x0408 {
-      return;
-    }
     let Some(program_key) = self.draw.program else {
       self.set_error(INVALID_OPERATION);
       return;
@@ -2360,6 +2611,8 @@ impl Engine {
     let block_bindings = linked.block_bindings.clone();
     let color_targets = linked.color_targets;
     let vertex_id = linked.vertex_id;
+    let vs_source = linked.vs_source.clone();
+    let feedback = linked.feedback.clone();
     let dirty = linked.dirty;
     if dirty
       && let (Some(buffer), Some(record)) = (
@@ -2472,29 +2725,6 @@ impl Engine {
         data,
       });
     }
-    let device = self.device.clone();
-    let mut vertex_buffers = Vec::new();
-    for item in &fetched {
-      if item.data.is_empty() {
-        continue;
-      }
-      let size = item.data.len().div_ceil(4) * 4;
-      let mut padded = item.data.clone();
-      padded.resize(size, 0);
-      let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("yuzuko-webgl-attrib"),
-        size: size as u64,
-        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: true,
-      });
-      buffer
-        .slice(..)
-        .get_mapped_range_mut()
-        .unwrap()
-        .copy_from_slice(&padded);
-      buffer.unmap();
-      vertex_buffers.push(buffer);
-    }
     let topology = match mode {
       0x0000 => wgpu::PrimitiveTopology::PointList,
       0x0001..=0x0003 => wgpu::PrimitiveTopology::LineList,
@@ -2504,9 +2734,6 @@ impl Engine {
     let Some(images) = self.pass_images(color_targets as usize) else {
       return;
     };
-    if images.width == 0 || images.height == 0 {
-      return;
-    }
     let fs = if images.depth.is_none() {
       fs_flat.unwrap_or(fs_depth)
     } else {
@@ -2577,6 +2804,57 @@ impl Engine {
     if !self.sampler_units_ok(&plan, &sampler_units) {
       self.set_error(INVALID_OPERATION);
       return;
+    }
+    let device = self.device.clone();
+    if !self.capture_transform_feedback(CaptureDraw {
+      device: &device,
+      mode,
+      assembled: &assembled,
+      instances,
+      source: &vs_source,
+      resolved: &feedback,
+      plan: &plan,
+      uniform: &uniform,
+      sampler_units: &sampler_units,
+      block_bindings: &block_bindings,
+      fetched: &fetched,
+    }) {
+      return;
+    }
+    let [_, _, view_width, view_height] = self.viewport;
+    let scissor_empty =
+      self.scissor_test && self.clip_rect(self.scissor_box).is_none();
+    if self.draw.rasterizer_discard
+      || (self.draw.cull.enabled && self.draw.cull.face == 0x0408)
+      || images.width == 0
+      || images.height == 0
+      || scissor_empty
+      || view_width <= 0
+      || view_height <= 0
+    {
+      return;
+    }
+    let mut vertex_buffers = Vec::new();
+    for item in &fetched {
+      if item.data.is_empty() {
+        continue;
+      }
+      let size = item.data.len().div_ceil(4) * 4;
+      let mut padded = item.data.clone();
+      padded.resize(size, 0);
+      let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("yuzuko-webgl-attrib"),
+        size: size as u64,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: true,
+      });
+      buffer
+        .slice(..)
+        .get_mapped_range_mut()
+        .unwrap()
+        .copy_from_slice(&padded);
+      buffer.unmap();
+      vertex_buffers.push(buffer);
     }
     let depth_texture = images.depth_texture;
     let wrote_depth =
@@ -2655,6 +2933,17 @@ impl Engine {
         texture.create_view(&wgpu::TextureViewDescriptor::default())
       })
       .collect::<Vec<_>>();
+    let occlusion = if self.draw.occlusion.is_some()
+      || self.draw.occlusion_conservative.is_some()
+    {
+      Some(device.create_query_set(&wgpu::QuerySetDescriptor {
+        label: Some("yuzuko-webgl-occlusion"),
+        ty: wgpu::QueryType::Occlusion,
+        count: 1,
+      }))
+    } else {
+      None
+    };
     let mut encoder =
       device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
         label: Some("yuzuko-webgl-draw"),
@@ -2701,7 +2990,7 @@ impl Engine {
         color_attachments: &attachments,
         depth_stencil_attachment: depth,
         timestamp_writes: None,
-        occlusion_query_set: None,
+        occlusion_query_set: occlusion.as_ref(),
         multiview_mask: None,
       });
       pass.set_pipeline(&pipeline);
@@ -2730,13 +3019,573 @@ impl Engine {
       for (slot, buffer) in vertex_buffers.iter().enumerate() {
         pass.set_vertex_buffer(slot as u32, buffer.slice(..));
       }
+      if occlusion.is_some() {
+        pass.begin_occlusion_query(0);
+      }
       pass.draw(0..assembled.len() as u32, 0..instances);
+      if occlusion.is_some() {
+        pass.end_occlusion_query();
+      }
+    }
+    let mut resolve_buffer = None;
+    let mut read_buffer = None;
+    if let Some(set) = &occlusion {
+      let resolve = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("yuzuko-webgl-occlusion"),
+        size: 256,
+        usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+        mapped_at_creation: false,
+      });
+      let read = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("yuzuko-webgl-occlusion-read"),
+        size: 256,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+      });
+      encoder.resolve_query_set(set, 0..1, &resolve, 0);
+      encoder.copy_buffer_to_buffer(&resolve, 0, &read, 0, 256);
+      resolve_buffer = Some(resolve);
+      read_buffer = Some(read);
     }
     self.queue.submit([encoder.finish()]);
-    crate::gpu::poll(&self.device);
+    if let Some(read) = &read_buffer {
+      let samples = crate::query::map_sample_count(&self.device, read);
+      self.record_occlusion_samples(samples.unwrap_or(0));
+    } else {
+      crate::gpu::poll(&self.device);
+    }
+    drop(resolve_buffer);
     if wrote_depth {
       self.note_depth_sampled_stale(depth_texture);
     }
+  }
+
+  /// `false` records a GL error and the draw, including raster, has no effect.
+  fn capture_transform_feedback(&mut self, draw: CaptureDraw<'_>) -> bool {
+    let Some(feedback_key) = self.active_feedback_key() else {
+      return true;
+    };
+    let (paused, begin_mode, slots) = {
+      let Some(feedback) = self.draw.feedbacks.get(feedback_key) else {
+        return true;
+      };
+      (feedback.paused, feedback.mode, feedback.slots)
+    };
+    if paused {
+      return true;
+    }
+    if !feedback_mode_matches(begin_mode, draw.mode) {
+      self.set_error(INVALID_OPERATION);
+      return false;
+    }
+    let captures =
+      draw.resolved.slots.iter().any(|slot| {
+        matches!(slot, crate::feedback::FeedbackSlot::Value { .. })
+      });
+    if !captures {
+      self.set_error(INVALID_OPERATION);
+      return false;
+    }
+    let primitive = match begin_mode {
+      0x0000 => 1,
+      0x0001 => 2,
+      _ => 3,
+    };
+    let total = draw.assembled.len() as u32 * draw.instances.max(1);
+    let mut fit = (total / primitive) * primitive;
+    for (index, components) in draw.resolved.buffers.iter().copied().enumerate()
+    {
+      if components == 0 {
+        continue;
+      }
+      let Some(slot) = slots.get(index).copied().flatten() else {
+        self.set_error(INVALID_OPERATION);
+        return false;
+      };
+      let Some(buffer) = self.draw.buffers.get(slot.buffer) else {
+        self.set_error(INVALID_OPERATION);
+        return false;
+      };
+      let cursor = self
+        .draw
+        .feedbacks
+        .get(feedback_key)
+        .map(|feedback| feedback.cursors[index])
+        .unwrap_or(slot.offset) as usize;
+      let end = slot
+        .size
+        .map(|size| slot.offset as usize + size as usize)
+        .unwrap_or(buffer.bytes.len())
+        .min(buffer.bytes.len());
+      let room = end.saturating_sub(cursor) / (components as usize * 4);
+      fit = fit.min((room as u32 / primitive) * primitive);
+    }
+    if fit == 0 {
+      self.add_primitives_written(0);
+      return true;
+    }
+    let attributes = draw
+      .fetched
+      .iter()
+      .map(|item| crate::feedback::CaptureAttr {
+        location: item.location,
+        per_instance: item.step == wgpu::VertexStepMode::Instance,
+        bytes: item.data.clone(),
+      })
+      .collect::<Vec<_>>();
+    let capture_set = u32::from(!compute_layout_entries(draw.plan).is_empty());
+    let built =
+      match crate::feedback::build_capture(crate::feedback::CaptureJob {
+        source: draw.source,
+        attributes: &attributes,
+        resolved: draw.resolved,
+        assembled: draw.assembled.len() as u32,
+        written: fit,
+        capture_set,
+      }) {
+        Ok(built) => built,
+        Err(_) => {
+          self.set_error(INVALID_OPERATION);
+          return false;
+        }
+      };
+    let entries = compute_layout_entries(draw.plan);
+    let compute_layout = if entries.is_empty() {
+      None
+    } else {
+      Some(draw.device.create_bind_group_layout(
+        &wgpu::BindGroupLayoutDescriptor {
+          label: Some("yuzuko-webgl-feedback-uniforms"),
+          entries: &entries,
+        },
+      ))
+    };
+    let compute_group = self.bind_group(
+      draw.device,
+      &compute_layout,
+      draw.uniform,
+      draw.plan,
+      draw.sampler_units,
+      draw.block_bindings,
+    );
+    let uniforms = match (compute_layout.as_ref(), compute_group.as_ref()) {
+      (Some(layout), Some(group)) => Some((layout, group)),
+      _ => None,
+    };
+    let captured = match crate::feedback::execute(
+      draw.device,
+      &self.queue,
+      &built,
+      uniforms,
+    ) {
+      Ok(captured) => captured,
+      Err(_) => {
+        self.set_error(INVALID_OPERATION);
+        return false;
+      }
+    };
+    self.write_captured(feedback_key, draw.resolved, &captured);
+    self.add_primitives_written(fit / primitive);
+    true
+  }
+
+  fn write_captured(
+    &mut self,
+    key: FeedbackKey,
+    resolved: &crate::feedback::Resolved,
+    captured: &[Vec<u8>],
+  ) {
+    let (mut cursors, slots) = {
+      let Some(feedback) = self.draw.feedbacks.get(key) else {
+        return;
+      };
+      (feedback.cursors, feedback.slots)
+    };
+    let mut output = 0;
+    for (index, components) in resolved.buffers.iter().copied().enumerate() {
+      if components == 0 {
+        continue;
+      }
+      let Some(bytes) = captured.get(output) else {
+        break;
+      };
+      output += 1;
+      let Some(slot) = slots.get(index).copied().flatten() else {
+        continue;
+      };
+      let start = cursors[index] as usize;
+      let end = start + bytes.len();
+      let Some(buffer) = self.draw.buffers.get_mut(slot.buffer) else {
+        continue;
+      };
+      if end <= buffer.bytes.len() {
+        buffer.bytes[start..end].copy_from_slice(bytes);
+        cursors[index] = end as u32;
+      }
+    }
+    if let Some(feedback) = self.draw.feedbacks.get_mut(key) {
+      feedback.cursors = cursors;
+    }
+  }
+
+  fn active_feedback_key(&self) -> Option<FeedbackKey> {
+    let key = self.draw.bound_feedback;
+    self
+      .draw
+      .feedbacks
+      .get(key)
+      .filter(|feedback| feedback.active)
+      .map(|_| key)
+  }
+
+  fn feedback_is_active(&self) -> bool {
+    self.active_feedback_key().is_some()
+  }
+
+  fn feedback_program_locked(&self, program: ProgramKey) -> bool {
+    self
+      .draw
+      .feedbacks
+      .get(self.draw.bound_feedback)
+      .is_some_and(|feedback| {
+        feedback.active && !feedback.paused && feedback.program == Some(program)
+      })
+  }
+
+  fn feedback_blocks_program(&self, next: Option<ProgramKey>) -> bool {
+    self
+      .draw
+      .feedbacks
+      .get(self.draw.bound_feedback)
+      .is_some_and(|feedback| {
+        feedback.active && !feedback.paused && feedback.program != next
+      })
+  }
+
+  fn feedback_buffer_locked(&self, key: BufferKey) -> bool {
+    self
+      .draw
+      .feedbacks
+      .get(self.draw.bound_feedback)
+      .is_some_and(|feedback| {
+        feedback.active
+          && feedback
+            .slots
+            .iter()
+            .flatten()
+            .any(|slot| slot.buffer == key)
+      })
+  }
+
+  fn bind_feedback_range(
+    &mut self,
+    index: u32,
+    buffer: u64,
+    offset: i32,
+    size: i32,
+  ) {
+    if index >= 4 || offset < 0 || (size < 0 && size != -1) {
+      self.set_error(INVALID_VALUE);
+      return;
+    }
+    if offset % 4 != 0 || (size != -1 && size % 4 != 0) {
+      self.set_error(INVALID_VALUE);
+      return;
+    }
+    if self.feedback_is_active() {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    if !self.claim_buffer_target(buffer, TRANSFORM_FEEDBACK_BUFFER) {
+      return;
+    }
+    let stored = (buffer != 0).then(|| TfBinding {
+      buffer: key(buffer),
+      offset: offset as u32,
+      size: (size >= 0).then_some(size as u32),
+    });
+    let feedback_key = self.draw.bound_feedback;
+    if let Some(feedback) = self.draw.feedbacks.get_mut(feedback_key) {
+      feedback.slots[index as usize] = stored;
+    }
+    self.draw.generic_tf_buffer = (buffer != 0).then(|| key(buffer));
+  }
+
+  pub fn create_transform_feedback(&mut self) -> u64 {
+    if self.version < 2 {
+      self.set_error(INVALID_OPERATION);
+      return 0;
+    }
+    self
+      .draw
+      .feedbacks
+      .insert(GpuFeedback::fresh())
+      .data()
+      .as_ffi()
+  }
+
+  pub fn delete_transform_feedback(&mut self, feedback: u64) {
+    if feedback == 0 || self.version < 2 {
+      return;
+    }
+    let key = key::<FeedbackKey>(feedback);
+    if key == self.draw.default_feedback {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    let active = self.draw.feedbacks.get(key).map(|stored| stored.active);
+    let Some(active) = active else {
+      return;
+    };
+    if active {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    self.draw.feedbacks.remove(key);
+    if self.draw.bound_feedback == key {
+      self.draw.bound_feedback = self.draw.default_feedback;
+    }
+  }
+
+  pub fn has_transform_feedback(&self, feedback: u64) -> bool {
+    feedback != 0
+      && self
+        .draw
+        .feedbacks
+        .contains_key(key::<FeedbackKey>(feedback))
+  }
+
+  pub fn bind_transform_feedback(&mut self, target: u32, feedback: u64) {
+    if self.version < 2 {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    if target != TRANSFORM_FEEDBACK {
+      self.set_error(INVALID_ENUM);
+      return;
+    }
+    if self.feedback_is_active() {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    if feedback == 0 {
+      self.draw.bound_feedback = self.draw.default_feedback;
+      return;
+    }
+    let key = key::<FeedbackKey>(feedback);
+    if self.draw.feedbacks.get(key).is_none() {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    self.draw.bound_feedback = key;
+  }
+
+  pub fn begin_transform_feedback(&mut self, mode: u32) {
+    if self.version < 2 {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    if !matches!(mode, 0x0000 | 0x0001 | 0x0004) {
+      self.set_error(INVALID_ENUM);
+      return;
+    }
+    if self.feedback_is_active() {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    let Some(program_key) = self.draw.program else {
+      self.set_error(INVALID_OPERATION);
+      return;
+    };
+    let buffers = self.draw.programs.get(program_key).and_then(|program| {
+      program
+        .linked
+        .as_ref()
+        .filter(|_| program.link_ok)
+        .map(|linked| {
+          (
+            linked.feedback.buffers.clone(),
+            linked.feedback.slots.iter().any(|slot| {
+              matches!(slot, crate::feedback::FeedbackSlot::Value { .. })
+            }),
+          )
+        })
+    });
+    let Some((buffers, captures)) = buffers else {
+      self.set_error(INVALID_OPERATION);
+      return;
+    };
+    if !captures {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    let feedback_key = self.draw.bound_feedback;
+    let Some(slots) = self
+      .draw
+      .feedbacks
+      .get(feedback_key)
+      .map(|feedback| feedback.slots)
+    else {
+      self.set_error(INVALID_OPERATION);
+      return;
+    };
+    let mut seen = Vec::new();
+    for (index, components) in buffers.iter().copied().enumerate() {
+      if components == 0 {
+        continue;
+      }
+      let Some(slot) = slots.get(index).copied().flatten() else {
+        self.set_error(INVALID_OPERATION);
+        return;
+      };
+      if seen.contains(&slot.buffer) {
+        self.set_error(INVALID_OPERATION);
+        return;
+      }
+      seen.push(slot.buffer);
+    }
+    if let Some(feedback) = self.draw.feedbacks.get_mut(feedback_key) {
+      feedback.active = true;
+      feedback.paused = false;
+      feedback.mode = mode;
+      feedback.program = Some(program_key);
+      for (index, slot) in feedback.slots.iter().enumerate() {
+        feedback.cursors[index] = slot.map(|item| item.offset).unwrap_or(0);
+      }
+    }
+  }
+
+  pub fn end_transform_feedback(&mut self) {
+    let active = self
+      .draw
+      .feedbacks
+      .get(self.draw.bound_feedback)
+      .map(|feedback| feedback.active);
+    if active != Some(true) {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    if let Some(feedback) =
+      self.draw.feedbacks.get_mut(self.draw.bound_feedback)
+    {
+      feedback.active = false;
+      feedback.paused = false;
+    }
+  }
+
+  pub fn pause_transform_feedback(&mut self) {
+    let state = self
+      .draw
+      .feedbacks
+      .get(self.draw.bound_feedback)
+      .map(|feedback| (feedback.active, feedback.paused));
+    if state != Some((true, false)) {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    if let Some(feedback) =
+      self.draw.feedbacks.get_mut(self.draw.bound_feedback)
+    {
+      feedback.paused = true;
+    }
+  }
+
+  pub fn resume_transform_feedback(&mut self) {
+    let program = self.draw.program;
+    let state = self
+      .draw
+      .feedbacks
+      .get(self.draw.bound_feedback)
+      .map(|feedback| (feedback.paused, feedback.program));
+    if state != Some((true, program)) {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    if let Some(feedback) =
+      self.draw.feedbacks.get_mut(self.draw.bound_feedback)
+    {
+      feedback.paused = false;
+    }
+  }
+
+  pub fn transform_feedback_varyings(
+    &mut self,
+    program: u64,
+    names: Vec<String>,
+    mode: u32,
+  ) {
+    let interleaved = match mode {
+      INTERLEAVED_ATTRIBS => true,
+      SEPARATE_ATTRIBS => false,
+      _ => {
+        self.set_error(INVALID_ENUM);
+        return;
+      }
+    };
+    let program_key = key::<ProgramKey>(program);
+    if self.draw.programs.get(program_key).is_none() {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    if self.feedback_program_locked(program_key) {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    if let Some(program) = self.draw.programs.get_mut(program_key) {
+      program.feedback = Some(FeedbackRequest { names, interleaved });
+    }
+  }
+
+  pub fn transform_feedback_varying(
+    &mut self,
+    program: u64,
+    index: u32,
+  ) -> Option<ActiveInfo> {
+    let slot = {
+      let linked = self.linked_program(program)?;
+      linked.feedback.slots.get(index as usize).cloned()
+    };
+    let Some(slot) = slot else {
+      self.set_error(INVALID_VALUE);
+      return None;
+    };
+    Some(match slot {
+      crate::feedback::FeedbackSlot::Skip(count) => ActiveInfo {
+        name: format!("gl_SkipComponents{count}"),
+        size: 1,
+        type_: 0,
+      },
+      crate::feedback::FeedbackSlot::Next => ActiveInfo {
+        name: "gl_NextBuffer".to_string(),
+        size: 1,
+        type_: 0,
+      },
+      crate::feedback::FeedbackSlot::Value { name, type_name } => ActiveInfo {
+        name,
+        size: 1,
+        type_: glsl::type_enum(&type_name).unwrap_or(0),
+      },
+    })
+  }
+
+  pub fn bound_feedback_key(&self) -> u64 {
+    self.draw.bound_feedback.data().as_ffi()
+  }
+
+  pub fn feedback_buffer_binding(&self) -> u64 {
+    ffi(self.draw.generic_tf_buffer)
+  }
+
+  pub fn transform_feedback_active(&self) -> bool {
+    self.feedback_is_active()
+  }
+
+  pub fn transform_feedback_paused(&self) -> bool {
+    self
+      .draw
+      .feedbacks
+      .get(self.draw.bound_feedback)
+      .is_some_and(|feedback| feedback.paused)
   }
 
   fn create_pipeline(
@@ -2957,6 +3806,44 @@ impl Engine {
     true
   }
 
+  /// The sampler bound to `unit`, rebuilt when its parameters changed.
+  /// The borrow ends before the caller reads the texture.
+  fn sampler_for_unit(
+    &mut self,
+    unit: usize,
+  ) -> Option<(crate::texture::SampleState, wgpu::Sampler)> {
+    let key = self.draw.sampler_units.get(unit).copied().flatten()?;
+    let device = self.device.clone();
+    let stored = self.draw.samplers.get_mut(key)?;
+    if stored.gpu.is_none() {
+      let compare = if stored.compare_mode == 0x884E {
+        compare(stored.compare_func)
+      } else {
+        None
+      };
+      let anisotropy = stored.max_anisotropy.clamp(1.0, 16.0) as u32;
+      stored.gpu = Some(crate::texture::sampling_sampler(
+        &device,
+        stored.min_filter,
+        stored.mag_filter,
+        stored.wrap_s,
+        stored.wrap_t,
+        stored.wrap_r,
+        anisotropy,
+        stored.min_lod,
+        stored.max_lod,
+        compare,
+      ));
+    }
+    let state = crate::texture::SampleState {
+      min_filter: stored.min_filter,
+      mag_filter: stored.mag_filter,
+      wrap_s: stored.wrap_s,
+      wrap_t: stored.wrap_t,
+    };
+    stored.gpu.clone().map(|sampler| (state, sampler))
+  }
+
   fn sampled_pair(
     &mut self,
     device: &wgpu::Device,
@@ -2966,18 +3853,26 @@ impl Engine {
     let mut resolved = Vec::with_capacity(plan.samplers.len());
     for (index, sampler) in plan.samplers.iter().enumerate() {
       let unit = sampler_units.get(index).copied().unwrap_or(0).max(0) as usize;
+      let bound = self.sampler_for_unit(unit);
       let slot = crate::texture::sampler_slot(sampler.kind);
-      let key = self.draw.units.get(unit).and_then(|unit| unit.bound[slot]);
-      let found = key.and_then(|key| {
-        let texture = self.draw.textures.get(key)?;
+      let texture_key =
+        self.draw.units.get(unit).and_then(|unit| unit.bound[slot]);
+      let found = texture_key.and_then(|texture_key| {
+        let texture = self.draw.textures.get(texture_key)?;
         if !texture.is_complete(
           self.version,
           self.caps.texture_half_float_linear,
           self.caps.texture_float_linear && self.float32_filterable,
+          bound.as_ref().map(|item| item.0),
         ) {
           return None;
         }
-        Some((texture.view.clone()?, texture.sampler.clone()?))
+        let view = texture.view.clone()?;
+        let sampler = bound
+          .as_ref()
+          .map(|item| item.1.clone())
+          .or_else(|| texture.sampler.clone())?;
+        Some((view, sampler))
       });
       resolved.push((sampler.kind, found));
     }
@@ -3102,13 +3997,30 @@ impl Engine {
       return Vec::new();
     }
     let key = key::<BufferKey>(buffer);
-    let Some(stored) = self.draw.buffers.get_mut(key) else {
+    let present = self.draw.buffers.get(key).map(|stored| stored.deleted);
+    let Some(already) = present else {
       return Vec::new();
     };
-    if stored.deleted {
+    if already {
       return Vec::new();
     }
-    stored.deleted = true;
+    if self.feedback_buffer_locked(key) {
+      self.set_error(INVALID_OPERATION);
+      return Vec::new();
+    }
+    if let Some(stored) = self.draw.buffers.get_mut(key) {
+      stored.deleted = true;
+    }
+    if self.draw.generic_tf_buffer == Some(key) {
+      self.draw.generic_tf_buffer = None;
+    }
+    for feedback in self.draw.feedbacks.values_mut() {
+      for slot in &mut feedback.slots {
+        if slot.is_some_and(|item| item.buffer == key) {
+          *slot = None;
+        }
+      }
+    }
     if self.draw.array_buffer == Some(key) {
       self.draw.array_buffer = None;
     }
@@ -3259,11 +4171,29 @@ impl Engine {
   }
 
   pub fn program_parameter(&mut self, program: u64, pname: u32) -> Option<i32> {
-    let (linked, validated, attached, attributes, uniforms, blocks) = {
+    let (
+      linked,
+      validated,
+      attached,
+      attributes,
+      uniforms,
+      blocks,
+      varyings,
+      feedback_mode,
+    ) = {
       let Some(program) = self.draw.programs.get(key(program)) else {
         self.set_error(INVALID_OPERATION);
         return None;
       };
+      let varyings = program
+        .feedback
+        .as_ref()
+        .map(|request| request.names.len())
+        .unwrap_or(0) as i32;
+      let feedback_mode = match program.feedback.as_ref() {
+        Some(request) if !request.interleaved => SEPARATE_ATTRIBS,
+        _ => INTERLEAVED_ATTRIBS,
+      } as i32;
       (
         program.link_ok,
         program.validated,
@@ -3283,6 +4213,8 @@ impl Engine {
           .as_ref()
           .map(|item| item.plan.blocks.len())
           .unwrap_or(0) as i32,
+        varyings,
+        feedback_mode,
       )
     };
     match pname {
@@ -3300,6 +4232,8 @@ impl Engine {
           Some(blocks)
         }
       }
+      0x8C83 if self.version >= 2 => Some(varyings),
+      0x8C7F if self.version >= 2 => Some(feedback_mode),
       0x91B1 => self.completion_status(),
       _ => {
         self.set_error(INVALID_ENUM);
@@ -3573,7 +4507,7 @@ struct Fetched {
   data: Vec<u8>,
 }
 
-fn key<K: Key>(raw: u64) -> K {
+pub(crate) fn key<K: Key>(raw: u64) -> K {
   K::from(KeyData::from_ffi(raw))
 }
 
@@ -4217,6 +5151,39 @@ fn sampler_stages(sampler: &glsl::SamplerUniform) -> wgpu::ShaderStages {
   stages
 }
 
+fn compute_layout_entries(plan: &Plan) -> Vec<wgpu::BindGroupLayoutEntry> {
+  layout_entries(plan)
+    .into_iter()
+    .map(|mut entry| {
+      entry.visibility = wgpu::ShaderStages::COMPUTE;
+      entry
+    })
+    .collect()
+}
+
+fn feedback_mode_matches(begin: u32, draw: u32) -> bool {
+  match begin {
+    0x0000 => draw == 0x0000,
+    0x0001 => matches!(draw, 0x0001..=0x0003),
+    0x0004 => matches!(draw, 0x0004..=0x0006),
+    _ => false,
+  }
+}
+
+struct CaptureDraw<'a> {
+  device: &'a wgpu::Device,
+  mode: u32,
+  assembled: &'a [u32],
+  instances: u32,
+  source: &'a str,
+  resolved: &'a crate::feedback::Resolved,
+  plan: &'a Plan,
+  uniform: &'a Option<wgpu::Buffer>,
+  sampler_units: &'a [i32],
+  block_bindings: &'a [u32],
+  fetched: &'a [Fetched],
+}
+
 fn layout_entries(plan: &Plan) -> Vec<wgpu::BindGroupLayoutEntry> {
   let mut entries = Vec::new();
   if let Some(binding) = plan.default_binding {
@@ -4816,7 +5783,7 @@ fn position_crosses(fetched: &[Fetched], vertices: usize) -> Option<Vec<f32>> {
   Some(crosses)
 }
 
-fn compare(func: u32) -> Option<wgpu::CompareFunction> {
+pub(crate) fn compare(func: u32) -> Option<wgpu::CompareFunction> {
   Some(match func {
     0x0200 => wgpu::CompareFunction::Never,
     0x0201 => wgpu::CompareFunction::Less,

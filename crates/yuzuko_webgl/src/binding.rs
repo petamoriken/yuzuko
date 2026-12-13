@@ -12,14 +12,18 @@ use crate::draw::{
 };
 use crate::engine::{Attrs, Engine};
 use crate::fbo::AttachmentQuery;
+use crate::gl2::SamplerValue;
 use crate::host::{self, ObjectRef};
 use crate::objects::{
-  GlName, KIND_BUFFER, KIND_FRAMEBUFFER, KIND_PROGRAM, KIND_RENDERBUFFER,
-  KIND_SHADER, KIND_TEXTURE, KIND_VERTEX_ARRAY, WebGLActiveInfo, WebGLBuffer,
-  WebGLFramebuffer, WebGLProgram, WebGLRenderbuffer, WebGLShader,
-  WebGLShaderPrecisionFormat, WebGLTexture, WebGLUniformLocation,
-  WebGLVertexArrayObject, WebGLVertexArrayObjectOES,
+  GlName, KIND_BUFFER, KIND_FRAMEBUFFER, KIND_PROGRAM, KIND_QUERY,
+  KIND_RENDERBUFFER, KIND_SAMPLER, KIND_SHADER, KIND_SYNC, KIND_TEXTURE,
+  KIND_TRANSFORM_FEEDBACK, KIND_VERTEX_ARRAY, WebGLActiveInfo, WebGLBuffer,
+  WebGLFramebuffer, WebGLProgram, WebGLQuery, WebGLRenderbuffer, WebGLSampler,
+  WebGLShader, WebGLShaderPrecisionFormat, WebGLSync, WebGLTexture,
+  WebGLTransformFeedback, WebGLUniformLocation, WebGLVertexArrayObject,
+  WebGLVertexArrayObjectOES,
 };
+use crate::query::QueryRead;
 use crate::texture::{CompressedGeom, TexEncoding};
 
 const INVALID_ENUM: u32 = 0x0500;
@@ -1385,6 +1389,8 @@ pub(crate) fn compressed_tex_image_2d(
       CompressedGeom {
         offset: [0, 0],
         size: [width, height],
+        depth: 1,
+        z: 0,
         border,
         sub: false,
       },
@@ -1421,6 +1427,8 @@ pub(crate) fn compressed_tex_sub_image_2d(
       CompressedGeom {
         offset: [x, y],
         size: [width, height],
+        depth: 1,
+        z: 0,
         border: 0,
         sub: true,
       },
@@ -3076,6 +3084,9 @@ fn parameter_limit(
     0x8A34 if webgl2 => number!(snap.uniform_offset_alignment),
     0x8D57 if webgl2 => number!(4),
     0x8D6B if webgl2 => number!(0xFFFF_FFFF),
+    0x8C8A if webgl2 => number!(64),
+    0x8C8B if webgl2 => number!(4),
+    0x8C80 if webgl2 => number!(16),
     _ => return None,
   })
 }
@@ -3183,11 +3194,605 @@ fn parameter_state(
       number!(if pname == 0x80A8 { buffers } else { samples })
     }
     0x0D02..=0x0D04 if webgl2 => number!(0),
-    0x8F36 | 0x8F37 | 0x88ED | 0x88EF | 0x8C8F | 0x8E25 | 0x8919 if webgl2 => {
-      Js::null(scope)
+    0x8919 if webgl2 => {
+      let key =
+        host::with_engine(id, |engine| engine.bound_sampler_key()).unwrap_or(0);
+      name!(KIND_SAMPLER, key)
     }
+    0x8F36 | 0x8F37 | 0x88ED | 0x88EF if webgl2 => Js::null(scope),
+    0x8C8F if webgl2 => {
+      let key =
+        host::with_engine(id, |engine| engine.feedback_buffer_binding())
+          .unwrap_or(0);
+      name!(KIND_BUFFER, key)
+    }
+    0x8E25 if webgl2 => {
+      let key = host::with_engine(id, |engine| engine.bound_feedback_key())
+        .unwrap_or(0);
+      remembered(scope, id, KIND_TRANSFORM_FEEDBACK, key, |key| {
+        WebGLTransformFeedback::new(id, key)
+      })
+    }
+    0x8E24 if webgl2 => flag!(
+      host::with_engine(id, |engine| engine.transform_feedback_active())
+        .unwrap_or(false)
+    ),
+    0x8E23 if webgl2 => flag!(
+      host::with_engine(id, |engine| engine.transform_feedback_paused())
+        .unwrap_or(false)
+    ),
+    0x8C89 if webgl2 => flag!(
+      host::with_engine(id, |engine| engine.draw.rasterizer_discard)
+        .unwrap_or(false)
+    ),
     _ => return None,
   })
+}
+
+pub(crate) fn create_sampler(scope: &mut v8::PinScope, id: u64) -> Js {
+  publish(
+    scope,
+    id,
+    KIND_SAMPLER,
+    |engine| engine.create_sampler(),
+    |key| WebGLSampler::new(id, key),
+  )
+}
+
+pub(crate) fn bind_sampler(
+  scope: &mut v8::PinScope,
+  id: u64,
+  unit: u32,
+  value: v8::Local<v8::Value>,
+) -> Result<(), OpError> {
+  bind_name::<WebGLSampler>(
+    scope,
+    id,
+    value,
+    "Expected a WebGLSampler",
+    |engine, key| engine.bind_sampler(unit, key),
+  )
+}
+
+pub(crate) fn delete_sampler(
+  scope: &mut v8::PinScope,
+  id: u64,
+  value: v8::Local<v8::Value>,
+) -> Result<(), OpError> {
+  delete_name::<WebGLSampler>(
+    scope,
+    id,
+    value,
+    KIND_SAMPLER,
+    "Expected a WebGLSampler",
+    Engine::delete_sampler,
+  )
+}
+
+pub(crate) fn is_sampler(
+  scope: &mut v8::PinScope,
+  id: u64,
+  value: v8::Local<v8::Value>,
+) -> bool {
+  is_name::<WebGLSampler>(scope, id, value, Engine::has_sampler)
+}
+
+pub(crate) fn sampler_parameter(
+  scope: &mut v8::PinScope,
+  id: u64,
+  value: v8::Local<v8::Value>,
+  pname: u32,
+  param: f64,
+) -> Result<(), OpError> {
+  let Some(sampler) =
+    required::<WebGLSampler>(scope, id, value, "Expected a WebGLSampler")?
+  else {
+    return Ok(());
+  };
+  let _ = host::with_engine(id, |engine| {
+    engine.set_sampler_parameter(sampler, pname, param);
+  });
+  Ok(())
+}
+
+pub(crate) fn get_sampler_parameter(
+  scope: &mut v8::PinScope,
+  id: u64,
+  value: v8::Local<v8::Value>,
+  pname: u32,
+) -> Result<Js, OpError> {
+  let Some(sampler) =
+    required::<WebGLSampler>(scope, id, value, "Expected a WebGLSampler")?
+  else {
+    return Ok(Js::null(scope));
+  };
+  let value =
+    host::with_engine(id, |engine| engine.sampler_parameter(sampler, pname));
+  Ok(match value.flatten() {
+    Some(SamplerValue::Int(value)) => js_u32(scope, value),
+    Some(SamplerValue::Float(value)) => js_f64(scope, f64::from(value)),
+    None => Js::null(scope),
+  })
+}
+
+pub(crate) fn fence_sync(
+  scope: &mut v8::PinScope,
+  id: u64,
+  condition: u32,
+  flags: u32,
+) -> Js {
+  publish(
+    scope,
+    id,
+    KIND_SYNC,
+    |engine| engine.fence_sync(condition, flags),
+    |key| WebGLSync::new(id, key),
+  )
+}
+
+pub(crate) fn client_wait_sync(
+  scope: &mut v8::PinScope,
+  id: u64,
+  value: v8::Local<v8::Value>,
+  flags: u32,
+  timeout: f64,
+) -> Result<u32, OpError> {
+  let Some(sync) =
+    required::<WebGLSync>(scope, id, value, "Expected a WebGLSync")?
+  else {
+    return Ok(0);
+  };
+  Ok(
+    host::with_engine(id, |engine| {
+      engine.client_wait_sync(sync, flags, timeout)
+    })
+    .unwrap_or(0),
+  )
+}
+
+pub(crate) fn wait_sync(
+  scope: &mut v8::PinScope,
+  id: u64,
+  value: v8::Local<v8::Value>,
+  flags: u32,
+  timeout: f64,
+) -> Result<(), OpError> {
+  let Some(sync) =
+    required::<WebGLSync>(scope, id, value, "Expected a WebGLSync")?
+  else {
+    return Ok(());
+  };
+  let _ =
+    host::with_engine(id, |engine| engine.wait_sync(sync, flags, timeout));
+  Ok(())
+}
+
+pub(crate) fn delete_sync(
+  scope: &mut v8::PinScope,
+  id: u64,
+  value: v8::Local<v8::Value>,
+) -> Result<(), OpError> {
+  delete_name::<WebGLSync>(
+    scope,
+    id,
+    value,
+    KIND_SYNC,
+    "Expected a WebGLSync",
+    Engine::delete_sync,
+  )
+}
+
+pub(crate) fn is_sync(
+  scope: &mut v8::PinScope,
+  id: u64,
+  value: v8::Local<v8::Value>,
+) -> bool {
+  is_name::<WebGLSync>(scope, id, value, Engine::has_sync)
+}
+
+pub(crate) fn get_sync_parameter(
+  scope: &mut v8::PinScope,
+  id: u64,
+  value: v8::Local<v8::Value>,
+  pname: u32,
+) -> Result<Js, OpError> {
+  let Some(sync) =
+    required::<WebGLSync>(scope, id, value, "Expected a WebGLSync")?
+  else {
+    return Ok(Js::null(scope));
+  };
+  let value =
+    host::with_engine(id, |engine| engine.sync_parameter(sync, pname));
+  Ok(match value.flatten() {
+    Some(value) => js_u32(scope, value),
+    None => Js::null(scope),
+  })
+}
+
+pub(crate) fn clear_buffer_fv(
+  scope: &mut v8::PinScope,
+  id: u64,
+  buffer: u32,
+  drawbuffer: i32,
+  values: v8::Local<v8::Value>,
+  src_offset: Option<u32>,
+) -> Result<(), OpError> {
+  let values =
+    read_numbered(scope, values, "The clear value is not a sequence")?;
+  let values = offset_slice(&values, src_offset);
+  let _ = host::with_engine(id, |engine| {
+    engine.clear_buffer_fv(buffer, drawbuffer, values);
+  });
+  Ok(())
+}
+
+pub(crate) fn clear_buffer_iv(
+  scope: &mut v8::PinScope,
+  id: u64,
+  buffer: u32,
+  drawbuffer: i32,
+  values: v8::Local<v8::Value>,
+  src_offset: Option<u32>,
+) -> Result<(), OpError> {
+  let values =
+    read_i32_values(scope, values, "The clear value is not a sequence")?;
+  let values = offset_slice(&values, src_offset);
+  let _ = host::with_engine(id, |engine| {
+    engine.clear_buffer_iv(buffer, drawbuffer, values);
+  });
+  Ok(())
+}
+
+pub(crate) fn clear_buffer_uiv(
+  scope: &mut v8::PinScope,
+  id: u64,
+  buffer: u32,
+  drawbuffer: i32,
+  values: v8::Local<v8::Value>,
+  src_offset: Option<u32>,
+) -> Result<(), OpError> {
+  let values =
+    read_u32_list(scope, values, "The clear value is not a sequence")?;
+  let values = offset_slice(&values, src_offset);
+  let _ = host::with_engine(id, |engine| {
+    engine.clear_buffer_uiv(buffer, drawbuffer, values);
+  });
+  Ok(())
+}
+
+pub(crate) fn clear_buffer_fi(
+  id: u64,
+  buffer: u32,
+  drawbuffer: i32,
+  depth: f64,
+  stencil: i32,
+) {
+  let _ = host::with_engine(id, |engine| {
+    engine.clear_buffer_fi(buffer, drawbuffer, depth, stencil);
+  });
+}
+
+pub(crate) fn frag_data_location(
+  scope: &mut v8::PinScope,
+  id: u64,
+  program: v8::Local<v8::Value>,
+  name: String,
+) -> Result<i32, OpError> {
+  let Some(program) =
+    required::<WebGLProgram>(scope, id, program, "Expected a WebGLProgram")?
+  else {
+    return Ok(-1);
+  };
+  Ok(
+    host::with_engine(id, |engine| engine.frag_data_location(program, &name))
+      .unwrap_or(-1),
+  )
+}
+
+pub(crate) fn create_query(scope: &mut v8::PinScope, id: u64) -> Js {
+  publish(
+    scope,
+    id,
+    KIND_QUERY,
+    |engine| engine.create_query(),
+    |key| WebGLQuery::new(id, key),
+  )
+}
+
+pub(crate) fn delete_query(
+  scope: &mut v8::PinScope,
+  id: u64,
+  value: v8::Local<v8::Value>,
+) -> Result<(), OpError> {
+  delete_name::<WebGLQuery>(
+    scope,
+    id,
+    value,
+    KIND_QUERY,
+    "Expected a WebGLQuery",
+    Engine::delete_query,
+  )
+}
+
+pub(crate) fn is_query(
+  scope: &mut v8::PinScope,
+  id: u64,
+  value: v8::Local<v8::Value>,
+) -> bool {
+  is_name::<WebGLQuery>(scope, id, value, Engine::has_query)
+}
+
+pub(crate) fn begin_query(
+  scope: &mut v8::PinScope,
+  id: u64,
+  target: u32,
+  value: v8::Local<v8::Value>,
+) -> Result<(), OpError> {
+  let Some(query) =
+    required::<WebGLQuery>(scope, id, value, "Expected a WebGLQuery")?
+  else {
+    return Ok(());
+  };
+  let _ = host::with_engine(id, |engine| engine.begin_query(target, query));
+  Ok(())
+}
+
+pub(crate) fn end_query(id: u64, target: u32) {
+  let _ = host::with_engine(id, |engine| engine.end_query(target));
+}
+
+pub(crate) fn get_query(
+  scope: &mut v8::PinScope,
+  id: u64,
+  target: u32,
+  pname: u32,
+) -> Js {
+  if !crate::query::current_query_pname(pname) {
+    gl_error(id, INVALID_ENUM);
+    return Js::null(scope);
+  }
+  let key =
+    host::with_engine(id, |engine| engine.current_query(target)).unwrap_or(0);
+  remembered(scope, id, KIND_QUERY, key, |key| WebGLQuery::new(id, key))
+}
+
+pub(crate) fn get_query_parameter(
+  scope: &mut v8::PinScope,
+  id: u64,
+  value: v8::Local<v8::Value>,
+  pname: u32,
+) -> Result<Js, OpError> {
+  let Some(query) =
+    required::<WebGLQuery>(scope, id, value, "Expected a WebGLQuery")?
+  else {
+    return Ok(Js::null(scope));
+  };
+  let value =
+    host::with_engine(id, |engine| engine.query_parameter(query, pname));
+  Ok(match value {
+    Some(QueryRead::Bool(value)) => js_bool(scope, value),
+    Some(QueryRead::Uint(value)) => js_u32(scope, value),
+    _ => Js::null(scope),
+  })
+}
+
+pub(crate) fn create_transform_feedback(
+  scope: &mut v8::PinScope,
+  id: u64,
+) -> Js {
+  publish(
+    scope,
+    id,
+    KIND_TRANSFORM_FEEDBACK,
+    |engine| engine.create_transform_feedback(),
+    |key| WebGLTransformFeedback::new(id, key),
+  )
+}
+
+pub(crate) fn delete_transform_feedback(
+  scope: &mut v8::PinScope,
+  id: u64,
+  value: v8::Local<v8::Value>,
+) -> Result<(), OpError> {
+  if value.is_null_or_undefined() {
+    return Ok(());
+  }
+  match host::object_ref::<WebGLTransformFeedback>(
+    scope,
+    id,
+    value,
+    "Expected a WebGLTransformFeedback",
+  )? {
+    ObjectRef::Null => Ok(()),
+    ObjectRef::Key(key) => {
+      let removed = host::with_engine(id, |engine| {
+        let present = engine.has_transform_feedback(key);
+        engine.delete_transform_feedback(key);
+        present && !engine.has_transform_feedback(key)
+      })
+      .unwrap_or(false);
+      if removed {
+        host::forget(id, KIND_TRANSFORM_FEEDBACK, key);
+      }
+      Ok(())
+    }
+    ObjectRef::Foreign => {
+      gl_error(id, INVALID_OPERATION);
+      Ok(())
+    }
+  }
+}
+
+pub(crate) fn is_transform_feedback(
+  scope: &mut v8::PinScope,
+  id: u64,
+  value: v8::Local<v8::Value>,
+) -> bool {
+  is_name::<WebGLTransformFeedback>(
+    scope,
+    id,
+    value,
+    Engine::has_transform_feedback,
+  )
+}
+
+pub(crate) fn bind_transform_feedback(
+  scope: &mut v8::PinScope,
+  id: u64,
+  target: u32,
+  value: v8::Local<v8::Value>,
+) -> Result<(), OpError> {
+  bind_name::<WebGLTransformFeedback>(
+    scope,
+    id,
+    value,
+    "Expected a WebGLTransformFeedback",
+    |engine, key| engine.bind_transform_feedback(target, key),
+  )
+}
+
+pub(crate) fn begin_transform_feedback(id: u64, mode: u32) {
+  let _ = host::with_engine(id, |engine| engine.begin_transform_feedback(mode));
+}
+
+pub(crate) fn end_transform_feedback(id: u64) {
+  let _ = host::with_engine(id, |engine| engine.end_transform_feedback());
+}
+
+pub(crate) fn pause_transform_feedback(id: u64) {
+  let _ = host::with_engine(id, |engine| engine.pause_transform_feedback());
+}
+
+pub(crate) fn resume_transform_feedback(id: u64) {
+  let _ = host::with_engine(id, |engine| engine.resume_transform_feedback());
+}
+
+pub(crate) fn transform_feedback_varyings(
+  scope: &mut v8::PinScope,
+  id: u64,
+  program: v8::Local<v8::Value>,
+  names: v8::Local<v8::Value>,
+  mode: u32,
+) -> Result<(), OpError> {
+  let names = read_string_sequence(scope, names)?;
+  let Some(program) =
+    required::<WebGLProgram>(scope, id, program, "Expected a WebGLProgram")?
+  else {
+    return Ok(());
+  };
+  let _ = host::with_engine(id, |engine| {
+    engine.transform_feedback_varyings(program, names, mode);
+  });
+  Ok(())
+}
+
+pub(crate) fn transform_feedback_varying(
+  scope: &mut v8::PinScope,
+  id: u64,
+  program: v8::Local<v8::Value>,
+  index: u32,
+) -> Result<Js, OpError> {
+  let Some(program) =
+    required::<WebGLProgram>(scope, id, program, "Expected a WebGLProgram")?
+  else {
+    return Ok(Js::null(scope));
+  };
+  let info = host::with_engine(id, |engine| {
+    engine.transform_feedback_varying(program, index)
+  });
+  let Some(Some(info)) = info else {
+    return Ok(Js::null(scope));
+  };
+  let object = unsafe {
+    yuzuko_core::op::wrap_instance(
+      scope,
+      WebGLActiveInfo::new(info.name, info.size, info.type_),
+    )
+  };
+  Ok(js_value(scope, object.into()))
+}
+
+pub(crate) fn compressed_tex_image_3d(
+  scope: &mut v8::PinScope,
+  id: u64,
+  args: &v8::FunctionCallbackArguments,
+) -> Result<(), OpError> {
+  if args.length() < 8 {
+    gl_error(id, INVALID_VALUE);
+    return Ok(());
+  }
+  let target = u32::from_v8(scope, args.get(0))?;
+  let level = i32::from_v8(scope, args.get(1))?;
+  let internal = u32::from_v8(scope, args.get(2))?;
+  let width = i32::from_v8(scope, args.get(3))?;
+  let height = i32::from_v8(scope, args.get(4))?;
+  let depth = i32::from_v8(scope, args.get(5))?;
+  let border = i32::from_v8(scope, args.get(6))?;
+  let Some(bytes) = compressed_bytes(scope, id, args.get(7), 8, args)? else {
+    return Ok(());
+  };
+  let _ = host::with_engine(id, |engine| {
+    engine.compressed_tex_image_3d(
+      target,
+      level,
+      internal,
+      CompressedGeom {
+        offset: [0, 0],
+        size: [width, height],
+        depth,
+        z: 0,
+        border,
+        sub: false,
+      },
+      &bytes,
+    );
+  });
+  Ok(())
+}
+
+pub(crate) fn compressed_tex_sub_image_3d(
+  scope: &mut v8::PinScope,
+  id: u64,
+  args: &v8::FunctionCallbackArguments,
+) -> Result<(), OpError> {
+  if args.length() < 10 {
+    gl_error(id, INVALID_VALUE);
+    return Ok(());
+  }
+  let target = u32::from_v8(scope, args.get(0))?;
+  let level = i32::from_v8(scope, args.get(1))?;
+  let x = i32::from_v8(scope, args.get(2))?;
+  let y = i32::from_v8(scope, args.get(3))?;
+  let z = i32::from_v8(scope, args.get(4))?;
+  let width = i32::from_v8(scope, args.get(5))?;
+  let height = i32::from_v8(scope, args.get(6))?;
+  let depth = i32::from_v8(scope, args.get(7))?;
+  let internal = u32::from_v8(scope, args.get(8))?;
+  let Some(bytes) = compressed_bytes(scope, id, args.get(9), 10, args)? else {
+    return Ok(());
+  };
+  let _ = host::with_engine(id, |engine| {
+    engine.compressed_tex_image_3d(
+      target,
+      level,
+      internal,
+      CompressedGeom {
+        offset: [x, y],
+        size: [width, height],
+        depth,
+        z,
+        border: 0,
+        sub: true,
+      },
+      &bytes,
+    );
+  });
+  Ok(())
+}
+
+fn offset_slice<T>(values: &[T], src_offset: Option<u32>) -> &[T] {
+  let offset = src_offset.unwrap_or(0) as usize;
+  values.get(offset..).unwrap_or(&[])
 }
 
 fn binding_object(scope: &mut v8::PinScope, id: u64, kind: u8, key: u64) -> Js {
@@ -3224,6 +3829,27 @@ fn publish_object(
 ) -> Js {
   host::remember(scope, id, kind, key, object);
   js_value(scope, object.into())
+}
+
+/// The object already published for `key`, or a new wrapper remembered for it.
+fn remembered<T>(
+  scope: &mut v8::PinScope,
+  id: u64,
+  kind: u8,
+  key: u64,
+  value: impl FnOnce(u64) -> T,
+) -> Js
+where
+  T: v8::cppgc::GarbageCollected + 'static,
+{
+  if key == 0 {
+    return Js::null(scope);
+  }
+  if let Some(object) = host::cached(scope, id, kind, key) {
+    return js_value(scope, object.into());
+  }
+  let object = unsafe { yuzuko_core::op::wrap_instance(scope, value(key)) };
+  publish_object(scope, id, kind, key, object)
 }
 
 fn bind_name<T>(
@@ -3696,8 +4322,16 @@ fn read_i32_sequence(
   scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
 ) -> Result<Vec<i32>, OpError> {
+  read_i32_values(scope, value, "The uniform value is not a sequence")
+}
+
+fn read_i32_values(
+  scope: &mut v8::PinScope,
+  value: v8::Local<v8::Value>,
+  message: &str,
+) -> Result<Vec<i32>, OpError> {
   let object = v8::Local::<v8::Object>::try_from(value)
-    .map_err(|_| OpError::type_("The uniform value is not a sequence"))?;
+    .map_err(|_| OpError::type_(message))?;
   let length = sequence_length(scope, object)?;
   let mut values = Vec::with_capacity(length);
   for index in 0..length {

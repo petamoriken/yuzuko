@@ -163,6 +163,8 @@ pub(crate) struct TexEncoding {
 pub(crate) struct CompressedGeom {
   pub offset: [i32; 2],
   pub size: [i32; 2],
+  pub depth: i32,
+  pub z: i32,
   pub border: i32,
   pub sub: bool,
 }
@@ -405,20 +407,12 @@ impl Texture {
     })
   }
 
-  /// Mag linear, or a min filter that samples more than one texel.
-  fn linear_filter(&self) -> bool {
-    self.mag_filter == LINEAR
-      || matches!(
-        self.min_filter,
-        LINEAR | LINEAR_MIPMAP_NEAREST | LINEAR_MIPMAP_LINEAR
-      )
-  }
-
   pub(crate) fn is_complete(
     &self,
     version: u8,
     half_linear: bool,
     float_linear: bool,
+    sample: Option<SampleState>,
   ) -> bool {
     let Some(base) = self.levels.first().and_then(|level| level.as_ref())
     else {
@@ -427,11 +421,18 @@ impl Texture {
     if base.width == 0 || base.height == 0 || self.view.is_none() {
       return false;
     }
-    let mipmapped = uses_mipmap(self.min_filter);
+    let min_filter = sample
+      .map(|state| state.min_filter)
+      .unwrap_or(self.min_filter);
+    let mag_filter = sample
+      .map(|state| state.mag_filter)
+      .unwrap_or(self.mag_filter);
+    let wrap_s = sample.map(|state| state.wrap_s).unwrap_or(self.wrap_s);
+    let wrap_t = sample.map(|state| state.wrap_t).unwrap_or(self.wrap_t);
+    let mipmapped = uses_mipmap(min_filter);
     if version < 2 && self.target == TEXTURE_2D {
       let npot = !is_pot(base.width) || !is_pot(base.height);
-      let clamped =
-        self.wrap_s == CLAMP_TO_EDGE && self.wrap_t == CLAMP_TO_EDGE;
+      let clamped = wrap_s == CLAMP_TO_EDGE && wrap_t == CLAMP_TO_EDGE;
       if npot && (mipmapped || !clamped) {
         return false;
       }
@@ -443,7 +444,12 @@ impl Texture {
     {
       return false;
     }
-    if self.linear_filter() {
+    let linear = mag_filter == LINEAR
+      || matches!(
+        min_filter,
+        LINEAR | LINEAR_MIPMAP_NEAREST | LINEAR_MIPMAP_LINEAR
+      );
+    if linear {
       let allowed = match self.texel {
         TexelKind::Rgba16Float => half_linear,
         TexelKind::Rgba32Float => float_linear,
@@ -1630,8 +1636,9 @@ impl Engine {
     rebuild(&device, &queue, texture);
   }
 
-  /// Immutable storage of an enabled compressed format. Only `TEXTURE_2D`.
-  /// The base size has to be a whole number of blocks.
+  /// Immutable storage of an enabled compressed format. `TEXTURE_3D` needs
+  /// the matching sliced-3D feature. ETC2 has no 3D image. A 2D array does
+  /// not need that feature. The base size has to be a whole number of blocks.
   fn allocate_compressed(
     &mut self,
     key: TexKey,
@@ -1645,8 +1652,23 @@ impl Engine {
       self.set_error(INVALID_ENUM);
       return;
     }
-    if target != TEXTURE_2D {
-      self.set_error(INVALID_OPERATION);
+    let mut depth = match target {
+      TEXTURE_2D => 1,
+      TEXTURE_2D_ARRAY => size[2].max(0) as u32,
+      TEXTURE_3D => {
+        if self.compressed_3d(internal).is_err() {
+          self.set_error(INVALID_OPERATION);
+          return;
+        }
+        size[2].max(0) as u32
+      }
+      _ => {
+        self.set_error(INVALID_OPERATION);
+        return;
+      }
+    };
+    if depth == 0 {
+      self.set_error(INVALID_VALUE);
       return;
     }
     let (block_w, block_h) = format.block_dimensions();
@@ -1670,25 +1692,29 @@ impl Engine {
       self.set_error(INVALID_OPERATION);
       return;
     }
-    if !dimensions_allowed(target, 0, width, height, 1)
-      || levels as u32 > storage_level_limit(texture.target, width, height, 1)
+    if !dimensions_allowed(target, 0, width, height, depth)
+      || levels as u32
+        > storage_level_limit(texture.target, width, height, depth)
     {
       self.set_error(INVALID_VALUE);
       return;
     }
     let mut chain = Vec::new();
     for _ in 0..levels {
-      let pixels =
+      let slice =
         crate::compressed::image_bytes(format, width, height).unwrap_or(0);
       chain.push(Some(Level {
         width,
         height,
-        depth: 1,
-        rgba: vec![0u8; pixels],
+        depth,
+        rgba: vec![0u8; slice * depth as usize],
         faces: 1,
       }));
       width = (width / 2).max(1);
       height = (height / 2).max(1);
+      if target == TEXTURE_3D {
+        depth = (depth / 2).max(1);
+      }
     }
     texture.levels = chain;
     texture.format = internal;
@@ -1836,12 +1862,115 @@ impl Engine {
       geometry,
       width,
       height,
+      depth: 1,
       data,
     };
     if let Err(error) =
       write_compressed_upload(texture, &device, &queue, upload)
     {
       self.set_error(error);
+    }
+  }
+
+  pub fn compressed_tex_image_3d(
+    &mut self,
+    target: u32,
+    level: i32,
+    internal: u32,
+    geometry: CompressedGeom,
+    data: &[u8],
+  ) {
+    if self.version < 2 {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    if !matches!(target, TEXTURE_3D | TEXTURE_2D_ARRAY) {
+      self.set_error(INVALID_ENUM);
+      return;
+    }
+    let depth = geometry.depth;
+    if geometry.border != 0
+      || level < 0
+      || depth < 1
+      || geometry.size.iter().any(|value| *value < 0)
+      || geometry.offset.iter().any(|value| *value < 0)
+      || geometry.z < 0
+    {
+      self.set_error(INVALID_VALUE);
+      return;
+    }
+    let format = match self.compressed_format(internal) {
+      Ok(format) => format,
+      Err(error) => {
+        self.set_error(error);
+        return;
+      }
+    };
+    if target == TEXTURE_3D && self.compressed_3d(internal).is_err() {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    let width = geometry.size[0] as u32;
+    let height = geometry.size[1] as u32;
+    let layers = depth as u32;
+    if !dimensions_allowed(target, level, width, height, layers) || level > 16 {
+      self.set_error(INVALID_VALUE);
+      return;
+    }
+    let Some(slice) = crate::compressed::image_bytes(format, width, height)
+    else {
+      self.set_error(INVALID_VALUE);
+      return;
+    };
+    if data.len() != slice * layers as usize {
+      self.set_error(INVALID_VALUE);
+      return;
+    }
+    let Some((key, face)) = self.image_target(target) else {
+      return;
+    };
+    if face.is_some() {
+      self.set_error(INVALID_ENUM);
+      return;
+    }
+    let device = self.device.clone();
+    let queue = self.queue.clone();
+    let Some(texture) = self.draw.textures.get_mut(key) else {
+      self.set_error(INVALID_OPERATION);
+      return;
+    };
+    let upload = CompressedUpload {
+      level: level as usize,
+      face: None,
+      internal,
+      format,
+      geometry,
+      width,
+      height,
+      depth: layers,
+      data,
+    };
+    if let Err(error) =
+      write_compressed_upload(texture, &device, &queue, upload)
+    {
+      self.set_error(error);
+    }
+  }
+
+  /// `TEXTURE_3D` of BC or ASTC needs the sliced-3D feature. ETC2 cannot.
+  fn compressed_3d(&self, internal: u32) -> Result<(), u32> {
+    let Some(found) = crate::compressed::lookup(internal) else {
+      return Err(INVALID_OPERATION);
+    };
+    let enabled = match found.family {
+      crate::compressed::Family::Bc => self.bc_sliced_3d,
+      crate::compressed::Family::Astc => self.astc_sliced_3d,
+      crate::compressed::Family::Etc2 => false,
+    };
+    if enabled {
+      Ok(())
+    } else {
+      Err(INVALID_OPERATION)
     }
   }
 
@@ -2781,18 +2910,62 @@ fn rebuild(device: &wgpu::Device, queue: &wgpu::Queue, texture: &mut Texture) {
 }
 
 fn make_sampler(device: &wgpu::Device, texture: &Texture) -> wgpu::Sampler {
+  sampling_sampler(
+    device,
+    texture.min_filter,
+    texture.mag_filter,
+    texture.wrap_s,
+    texture.wrap_t,
+    texture.wrap_r,
+    texture.anisotropy,
+    0.0,
+    32.0,
+    None,
+  )
+}
+
+/// Min and mag filters and the S and T wrap modes that decide completeness.
+#[derive(Clone, Copy)]
+pub(crate) struct SampleState {
+  pub min_filter: u32,
+  pub mag_filter: u32,
+  pub wrap_s: u32,
+  pub wrap_t: u32,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn sampling_sampler(
+  device: &wgpu::Device,
+  min_filter: u32,
+  mag_filter: u32,
+  wrap_s: u32,
+  wrap_t: u32,
+  wrap_r: u32,
+  anisotropy: u32,
+  min_lod: f32,
+  max_lod: f32,
+  compare: Option<wgpu::CompareFunction>,
+) -> wgpu::Sampler {
+  let min_lod = min_lod.clamp(0.0, 32.0);
+  let max_lod = max_lod.clamp(min_lod, 32.0);
+  let anisotropy_clamp =
+    if mag_filter == LINEAR && min_filter == LINEAR_MIPMAP_LINEAR {
+      anisotropy.clamp(1, 16) as u16
+    } else {
+      1
+    };
   device.create_sampler(&wgpu::SamplerDescriptor {
     label: Some("yuzuko-webgl-sampler"),
-    address_mode_u: address(texture.wrap_s),
-    address_mode_v: address(texture.wrap_t),
-    address_mode_w: address(texture.wrap_r),
-    mag_filter: if texture.mag_filter == NEAREST {
+    address_mode_u: address(wrap_s),
+    address_mode_v: address(wrap_t),
+    address_mode_w: address(wrap_r),
+    mag_filter: if mag_filter == NEAREST {
       wgpu::FilterMode::Nearest
     } else {
       wgpu::FilterMode::Linear
     },
     min_filter: if matches!(
-      texture.min_filter,
+      min_filter,
       LINEAR | LINEAR_MIPMAP_NEAREST | LINEAR_MIPMAP_LINEAR
     ) {
       wgpu::FilterMode::Linear
@@ -2800,20 +2973,17 @@ fn make_sampler(device: &wgpu::Device, texture: &Texture) -> wgpu::Sampler {
       wgpu::FilterMode::Nearest
     },
     mipmap_filter: if matches!(
-      texture.min_filter,
+      min_filter,
       NEAREST_MIPMAP_LINEAR | LINEAR_MIPMAP_LINEAR
     ) {
       wgpu::MipmapFilterMode::Linear
     } else {
       wgpu::MipmapFilterMode::Nearest
     },
-    anisotropy_clamp: if texture.mag_filter == LINEAR
-      && texture.min_filter == LINEAR_MIPMAP_LINEAR
-    {
-      texture.anisotropy.clamp(1, 16) as u16
-    } else {
-      1
-    },
+    lod_min_clamp: min_lod,
+    lod_max_clamp: max_lod,
+    compare,
+    anisotropy_clamp,
     ..Default::default()
   })
 }
@@ -3309,6 +3479,7 @@ struct CompressedUpload<'a> {
   geometry: CompressedGeom,
   width: u32,
   height: u32,
+  depth: u32,
   data: &'a [u8],
 }
 
@@ -3362,7 +3533,7 @@ fn store_compressed_level(
     texture.levels[index] = Some(Level {
       width: upload.width,
       height: upload.height,
-      depth: 1,
+      depth: upload.depth.max(1),
       rgba: upload.data.to_vec(),
       faces: 1,
     });
@@ -3407,9 +3578,20 @@ fn copy_compressed_sub(
   {
     return Err(INVALID_VALUE);
   }
-  let face = upload.face.unwrap_or(0);
-  if upload.face.is_some() && (face >= 6 || level.depth != 6) {
-    return Err(INVALID_OPERATION);
+  let (layer0, layers) = if let Some(face) = upload.face {
+    if face >= 6 || level.depth != 6 {
+      return Err(INVALID_OPERATION);
+    }
+    (face as u32, 1)
+  } else {
+    let layers = upload.depth.max(1);
+    if upload.geometry.z < 0 {
+      return Err(INVALID_VALUE);
+    }
+    (upload.geometry.z as u32, layers)
+  };
+  if layer0.saturating_add(layers) > level.depth {
+    return Err(INVALID_VALUE);
   }
   if !crate::compressed::sub_image_aligned(
     upload.format,
@@ -3437,18 +3619,21 @@ fn copy_compressed_sub(
   let origin_y = y / block_h;
   let row_bytes = (src_blocks_x * block) as usize;
   let dst_row = (dst_blocks_x * block) as usize;
-  let face_bytes = dst_row * dst_blocks_y as usize;
-  let base = face * face_bytes;
-  for row in 0..src_blocks_y as usize {
-    let src_at = row * row_bytes;
-    let dst_at =
-      base + (origin_y as usize + row) * dst_row + (origin_x * block) as usize;
-    let end = dst_at + row_bytes;
-    if src_at + row_bytes > upload.data.len() || end > level.rgba.len() {
-      return Err(INVALID_OPERATION);
+  let src_slice = row_bytes * src_blocks_y as usize;
+  let dst_slice = dst_row * dst_blocks_y as usize;
+  for layer in 0..layers as usize {
+    for row in 0..src_blocks_y as usize {
+      let src_at = layer * src_slice + row * row_bytes;
+      let dst_at = (layer0 as usize + layer) * dst_slice
+        + (origin_y as usize + row) * dst_row
+        + (origin_x * block) as usize;
+      let end = dst_at + row_bytes;
+      if src_at + row_bytes > upload.data.len() || end > level.rgba.len() {
+        return Err(INVALID_OPERATION);
+      }
+      level.rgba[dst_at..end]
+        .copy_from_slice(&upload.data[src_at..src_at + row_bytes]);
     }
-    level.rgba[dst_at..end]
-      .copy_from_slice(&upload.data[src_at..src_at + row_bytes]);
   }
   Ok(())
 }
