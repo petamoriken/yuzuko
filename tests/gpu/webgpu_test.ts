@@ -2365,6 +2365,16 @@ Yuzuko.test("published WebGPU members match the created objects", async () => {
     "fragment textures",
   );
   assert(
+    limits.maxSampledTexturesPerShaderStage <= 32
+      && limits.maxSamplersPerShaderStage <= 32,
+    "stage bindings",
+  );
+  assert(
+    device.limits.maxSampledTexturesPerShaderStage <= 32
+      && device.limits.maxSamplersPerShaderStage <= 32,
+    "device stage bindings",
+  );
+  assert(
     device.limits.maxStorageBuffersInVertexStage
       === device.limits.maxStorageBuffersPerShaderStage,
     "device vertex buffers",

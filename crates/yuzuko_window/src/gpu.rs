@@ -229,21 +229,33 @@ fn request_with(
   }
 }
 
-/// WebGL reports the adapter's sampled-texture and sampler counts. The
-/// process device has to grant them, or a unit the context advertises cannot
-/// be bound. A device that rejects the higher counts keeps the base limits.
+/// `TEXTURE0` through `TEXTURE31`. WebGL does not advertise a higher count.
+const WEBGL_TEXTURE_UNITS: u32 = 32;
+
+/// Raises sampled-texture and sampler counts so a WebGL context on this
+/// device can bind every named unit. The process device is also the WebGPU
+/// adapter, so the request stops at 32. A D3D12 adapter can report far more,
+/// and the CTS then builds one binding for every advertised sampler or
+/// sampled texture. A device that rejects the higher counts keeps the base
+/// limits.
 fn raise_texture_units(
   adapter: &wgpu::Adapter,
   mut limits: wgpu::Limits,
 ) -> wgpu::Limits {
   let supported = adapter.limits();
   let mut raised = limits.clone();
-  raised.max_sampled_textures_per_shader_stage = raised
-    .max_sampled_textures_per_shader_stage
-    .max(supported.max_sampled_textures_per_shader_stage);
-  raised.max_samplers_per_shader_stage = raised
-    .max_samplers_per_shader_stage
-    .max(supported.max_samplers_per_shader_stage);
+  raised.max_sampled_textures_per_shader_stage =
+    raised.max_sampled_textures_per_shader_stage.max(
+      supported
+        .max_sampled_textures_per_shader_stage
+        .min(WEBGL_TEXTURE_UNITS),
+    );
+  raised.max_samplers_per_shader_stage =
+    raised.max_samplers_per_shader_stage.max(
+      supported
+        .max_samplers_per_shader_stage
+        .min(WEBGL_TEXTURE_UNITS),
+    );
   if raised.check_limits(&supported) {
     limits = raised;
   }
