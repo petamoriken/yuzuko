@@ -32,6 +32,7 @@ const RGBA4: u32 = 0x8056;
 const RGB5_A1: u32 = 0x8057;
 const RGB565: u32 = 0x8D62;
 const DEPTH_COMPONENT16: u32 = 0x81A5;
+const DEPTH_COMPONENT24: u32 = 0x81A6;
 const STENCIL_INDEX8: u32 = 0x8D48;
 const DEPTH_STENCIL: u32 = 0x84F9;
 const RGBA8: u32 = 0x8058;
@@ -79,7 +80,7 @@ fn stored_sizes(format: u32) -> (i32, i32, i32, i32, i32, i32) {
     RGBA4 | RGB5_A1 | RGB565 | RGBA8 | SRGB8_ALPHA8 => (8, 8, 8, 8, 0, 0),
     RGBA16F | RGB16F => (16, 16, 16, 16, 0, 0),
     RGBA32F | RGB32F => (32, 32, 32, 32, 0, 0),
-    DEPTH_COMPONENT16 => (0, 0, 0, 0, 24, 0),
+    DEPTH_COMPONENT16 | DEPTH_COMPONENT24 => (0, 0, 0, 0, 24, 0),
     STENCIL_INDEX8 | DEPTH_STENCIL | DEPTH24_STENCIL8 => (0, 0, 0, 0, 24, 8),
     _ => (0, 0, 0, 0, 0, 0),
   }
@@ -345,7 +346,7 @@ impl Engine {
         && self.caps.color_buffer_float
       {
         (false, false, wgpu::TextureFormat::Rgba32Float)
-      } else if format == DEPTH_COMPONENT16 {
+      } else if matches!(format, DEPTH_COMPONENT16 | DEPTH_COMPONENT24) {
         (true, false, wgpu::TextureFormat::Depth24Plus)
       } else if matches!(
         format,
@@ -356,7 +357,9 @@ impl Engine {
         self.set_error(INVALID_ENUM);
         return;
       };
-    if self.version < 2 && matches!(format, RGBA8 | DEPTH24_STENCIL8) {
+    if self.version < 2
+      && matches!(format, RGBA8 | DEPTH24_STENCIL8 | DEPTH_COMPONENT24)
+    {
       self.set_error(INVALID_ENUM);
       return;
     }
@@ -403,12 +406,21 @@ impl Engine {
   }
 
   pub fn draw_buffers(&mut self, buffers: &[u32]) {
+    const BACK: u32 = 0x0405;
     if !self.caps.draw_buffers {
       self.set_error(INVALID_OPERATION);
       return;
     }
     let Some(fbo) = self.draw.draw_fbo else {
-      self.set_error(INVALID_OPERATION);
+      // The default framebuffer takes one of `BACK` or `NONE`.
+      if buffers.len() == 1 && (buffers[0] == BACK || buffers[0] == NONE) {
+        return;
+      }
+      self.set_error(if buffers.len() == 1 {
+        INVALID_OPERATION
+      } else {
+        INVALID_VALUE
+      });
       return;
     };
     if buffers.len() > 4 {

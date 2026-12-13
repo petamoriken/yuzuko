@@ -15920,12 +15920,31 @@ interface WebGLRenderingContextBase {
     height: number,
   ): void;
   /**
-   * An image, canvas, or video source throws `NotSupportedError`.
+   * An `OffscreenCanvas` or a `Yuzuko.WindowSurface` uploads that bitmap. The top row is first. `UNPACK_FLIP_Y_WEBGL`, `UNPACK_PREMULTIPLY_ALPHA_WEBGL`, `UNPACK_SKIP_PIXELS`, and `UNPACK_SKIP_ROWS` apply. `UNPACK_ALIGNMENT` and `UNPACK_ROW_LENGTH` do not. The bitmap converts into `unpackColorSpace` when `UNPACK_COLORSPACE_CONVERSION_WEBGL` is `BROWSER_DEFAULT_WEBGL`. A float16 bitmap is quantized to unsigned byte. `LUMINANCE` uses the red channel. A detached canvas or a canvas with an open layer throws `InvalidStateError`. A type other than `UNSIGNED_BYTE`, or a format other than `RGBA`, `RGB`, `ALPHA`, `LUMINANCE`, or `LUMINANCE_ALPHA`, records `INVALID_OPERATION`. An image, a video, or an `OffscreenCanvas` whose context is WebGL throws `NotSupportedError`.
    *
-   * @throws {@link DOMException} `NotSupportedError`.
+   * @throws {@link DOMException} `NotSupportedError` or `InvalidStateError`.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/texImage2D)
    */
+  texImage2D(
+    target: number,
+    level: number,
+    internalformat: number,
+    format: number,
+    type: number,
+    source: OffscreenCanvas | Yuzuko.WindowSurface,
+  ): void;
+  texImage2D(
+    target: number,
+    level: number,
+    internalformat: number,
+    width: number,
+    height: number,
+    border: number,
+    format: number,
+    type: number,
+    source: OffscreenCanvas | Yuzuko.WindowSurface,
+  ): void;
   texImage2D(
     target: number,
     level: number,
@@ -15938,12 +15957,32 @@ interface WebGLRenderingContextBase {
     pixels: ArrayBufferView | null,
   ): void;
   /**
-   * An image, canvas, or video source throws `NotSupportedError`.
+   * An `OffscreenCanvas` or a `Yuzuko.WindowSurface` uploads that bitmap. The top row is first. `UNPACK_FLIP_Y_WEBGL`, `UNPACK_PREMULTIPLY_ALPHA_WEBGL`, `UNPACK_SKIP_PIXELS`, and `UNPACK_SKIP_ROWS` apply. `UNPACK_ALIGNMENT` and `UNPACK_ROW_LENGTH` do not. The bitmap converts into `unpackColorSpace` when `UNPACK_COLORSPACE_CONVERSION_WEBGL` is `BROWSER_DEFAULT_WEBGL`. A float16 bitmap is quantized to unsigned byte. `LUMINANCE` uses the red channel. A detached canvas or a canvas with an open layer throws `InvalidStateError`. A type other than `UNSIGNED_BYTE`, or a format other than `RGBA`, `RGB`, `ALPHA`, `LUMINANCE`, or `LUMINANCE_ALPHA`, records `INVALID_OPERATION`. An image, a video, or an `OffscreenCanvas` whose context is WebGL throws `NotSupportedError`.
    *
-   * @throws {@link DOMException} `NotSupportedError`.
+   * @throws {@link DOMException} `NotSupportedError` or `InvalidStateError`.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/texSubImage2D)
    */
+  texSubImage2D(
+    target: number,
+    level: number,
+    xoffset: number,
+    yoffset: number,
+    format: number,
+    type: number,
+    source: OffscreenCanvas | Yuzuko.WindowSurface,
+  ): void;
+  texSubImage2D(
+    target: number,
+    level: number,
+    xoffset: number,
+    yoffset: number,
+    width: number,
+    height: number,
+    format: number,
+    type: number,
+    source: OffscreenCanvas | Yuzuko.WindowSurface,
+  ): void;
   texSubImage2D(
     target: number,
     level: number,

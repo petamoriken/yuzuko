@@ -348,6 +348,258 @@ Yuzuko.test("UNPACK_FLIP_Y_WEBGL reverses uploaded rows", () => {
   equal(read(gl, 1, 1), [0, 255, 0, 255], "subimage");
 });
 
+Yuzuko.test("a canvas uploads through texImage2D and texSubImage2D", () => {
+  const gl = new OffscreenCanvas(2, 2).getContext("webgl");
+  assert(gl, "context");
+  const topFirst = [
+    255,
+    0,
+    0,
+    255,
+    0,
+    255,
+    0,
+    255,
+    0,
+    0,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+  ];
+  const painted = new OffscreenCanvas(2, 2);
+  const ctx = painted.getContext("2d");
+  assert(ctx, "2d");
+  ctx.putImageData(new ImageData(new Uint8ClampedArray(topFirst), 2, 2), 0, 0);
+  const buffer = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+  gl.bufferData(
+    gl.ARRAY_BUFFER,
+    new Float32Array([
+      -1,
+      -1,
+      0,
+      0,
+      1,
+      -1,
+      1,
+      0,
+      -1,
+      1,
+      0,
+      1,
+      1,
+      1,
+      1,
+      1,
+    ]),
+    gl.STATIC_DRAW,
+  );
+  const indices = gl.createBuffer();
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indices);
+  gl.bufferData(
+    gl.ELEMENT_ARRAY_BUFFER,
+    bytes([0, 1, 2, 2, 1, 3]),
+    gl.STATIC_DRAW,
+  );
+  const program = link(
+    gl,
+    "attribute vec2 a_pos;\nattribute vec2 a_uv;\nvarying vec2 v_uv;\nvoid main(){ v_uv = a_uv; gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+    "precision mediump float;\nuniform sampler2D u_tex;\nvarying vec2 v_uv;\nvoid main(){ gl_FragColor = texture2D(u_tex, v_uv); }\n",
+  );
+  const pos = gl.getAttribLocation(program, "a_pos");
+  const uv = gl.getAttribLocation(program, "a_uv");
+  gl.vertexAttribPointer(pos, 2, gl.FLOAT, false, 16, 0);
+  gl.vertexAttribPointer(uv, 2, gl.FLOAT, false, 16, 8);
+  gl.enableVertexAttribArray(pos);
+  gl.enableVertexAttribArray(uv);
+  const texture = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, painted);
+  assert(gl.getError() === gl.NO_ERROR, "short error");
+  gl.drawElements(gl.TRIANGLES, 6, gl.UNSIGNED_BYTE, 0);
+  equal(read(gl, 2, 2), topFirst, "canvas top at the first row");
+
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 1);
+  gl.texImage2D(
+    gl.TEXTURE_2D,
+    0,
+    gl.RGBA,
+    2,
+    2,
+    0,
+    gl.RGBA,
+    gl.UNSIGNED_BYTE,
+    painted,
+  );
+  assert(gl.getError() === gl.NO_ERROR, "long error");
+  gl.drawElements(gl.TRIANGLES, 6, gl.UNSIGNED_BYTE, 0);
+  equal(
+    read(gl, 2, 2),
+    [0, 0, 255, 255, 255, 255, 255, 255, 255, 0, 0, 255, 0, 255, 0, 255],
+    "flipped canvas",
+  );
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
+
+  const dot = new OffscreenCanvas(1, 1);
+  const dotCtx = dot.getContext("2d");
+  assert(dotCtx, "dot");
+  dotCtx.putImageData(
+    new ImageData(new Uint8ClampedArray([10, 20, 30, 255]), 1, 1),
+    0,
+    0,
+  );
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, dot);
+  assert(gl.getError() === gl.NO_ERROR, "sub error");
+  gl.drawElements(gl.TRIANGLES, 6, gl.UNSIGNED_BYTE, 0);
+  equal(read(gl, 1, 1), [10, 20, 30, 255], "subimage canvas");
+
+  gl.texImage2D(
+    gl.TEXTURE_2D,
+    0,
+    gl.RGBA,
+    1,
+    1,
+    0,
+    gl.RGBA,
+    gl.UNSIGNED_BYTE,
+    painted,
+  );
+  assert(gl.getError() === gl.NO_ERROR, "subrect error");
+  gl.drawElements(gl.TRIANGLES, 6, gl.UNSIGNED_BYTE, 0);
+  equal(read(gl, 1, 1), [255, 0, 0, 255], "subrect");
+
+  const translucent = new OffscreenCanvas(1, 1);
+  const translucentCtx = translucent.getContext("2d");
+  assert(translucentCtx, "translucent");
+  translucentCtx.putImageData(
+    new ImageData(new Uint8ClampedArray([255, 0, 0, 128]), 1, 1),
+    0,
+    0,
+  );
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 1);
+  gl.texImage2D(
+    gl.TEXTURE_2D,
+    0,
+    gl.RGBA,
+    gl.RGBA,
+    gl.UNSIGNED_BYTE,
+    translucent,
+  );
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0);
+  assert(gl.getError() === gl.NO_ERROR, "premultiply error");
+  gl.drawElements(gl.TRIANGLES, 6, gl.UNSIGNED_BYTE, 0);
+  equal(read(gl, 1, 1), [128, 0, 0, 128], "premultiplied");
+
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  assert(gl.getError() === gl.INVALID_VALUE, "null source");
+
+  let rejected = "";
+  try {
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, {});
+  } catch (error) {
+    rejected = error instanceof DOMException ? error.name : "";
+  }
+  assert(rejected === "NotSupportedError", rejected);
+
+  let bufferSource = "";
+  try {
+    gl.texImage2D(
+      gl.TEXTURE_2D,
+      0,
+      gl.RGBA,
+      1,
+      1,
+      0,
+      gl.RGBA,
+      gl.UNSIGNED_BYTE,
+      {},
+    );
+  } catch (error) {
+    bufferSource = error instanceof TypeError ? error.name : "";
+  }
+  assert(bufferSource === "TypeError", bufferSource);
+
+  const webglSource = new OffscreenCanvas(1, 1);
+  assert(webglSource.getContext("webgl"), "source context");
+  let webglCanvas = "";
+  try {
+    gl.texImage2D(
+      gl.TEXTURE_2D,
+      0,
+      gl.RGBA,
+      gl.RGBA,
+      gl.UNSIGNED_BYTE,
+      webglSource,
+    );
+  } catch (error) {
+    webglCanvas = error instanceof DOMException ? error.name : "";
+  }
+  assert(webglCanvas === "NotSupportedError", webglCanvas);
+
+  const layered = new OffscreenCanvas(1, 1);
+  const layer = layered.getContext("2d");
+  assert(layer, "layer");
+  layer.beginLayer();
+  let open = "";
+  try {
+    gl.texSubImage2D(
+      gl.TEXTURE_2D,
+      0,
+      0,
+      0,
+      gl.RGBA,
+      gl.UNSIGNED_BYTE,
+      layered,
+    );
+  } catch (error) {
+    open = error instanceof DOMException ? error.name : "";
+  }
+  assert(open === "InvalidStateError", open);
+});
+
+Yuzuko.test("texSubImage2D updates an sRGB texture from a canvas", () => {
+  const gl = new OffscreenCanvas(1, 1).getContext("webgl2");
+  assert(gl, "context");
+  const program = link(
+    gl,
+    "#version 300 es\nin vec2 a_pos;\nvoid main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+    "#version 300 es\nprecision mediump float;\nuniform sampler2D u_tex;\nout vec4 o;\nvoid main(){ o = texture(u_tex, vec2(0.5)); }\n",
+  );
+  const buffer = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+  gl.bufferData(gl.ARRAY_BUFFER, TRIANGLE, gl.STATIC_DRAW);
+  const location = gl.getAttribLocation(program, "a_pos");
+  gl.vertexAttribPointer(location, 2, gl.FLOAT, false, 0, 0);
+  gl.enableVertexAttribArray(location);
+  const texture = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.SRGB8_ALPHA8, 1, 1);
+  assert(gl.getError() === gl.NO_ERROR, "storage");
+  const source = new OffscreenCanvas(1, 1);
+  const paint = source.getContext("2d");
+  assert(paint, "2d");
+  paint.putImageData(
+    new ImageData(new Uint8ClampedArray([188, 0, 0, 255]), 1, 1),
+    0,
+    0,
+  );
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, source);
+  assert(gl.getError() === gl.NO_ERROR, "canvas subimage");
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  const pixel = read(gl, 1, 1);
+  const [red = -1, green = -1, blue = -1, alpha = -1] = pixel;
+  assert(red > 100 && red < 160 && red !== 188, `srgb ${pixel.join()}`);
+  assert(green === 0 && blue === 0 && alpha === 255, pixel.join());
+});
+
 Yuzuko.test("a rejected shader stores a log", () => {
   const gl = new OffscreenCanvas(1, 1).getContext("webgl");
   assert(gl, "context");

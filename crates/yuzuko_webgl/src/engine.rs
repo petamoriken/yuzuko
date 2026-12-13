@@ -592,8 +592,11 @@ impl Engine {
     if !color_bit && !depth_bit && !stencil_bit {
       return;
     }
+    // `alpha: false` removes the drawing buffer's alpha plane. A framebuffer
+    // object keeps the alpha of this clear color.
+    let drawing_buffer = self.draw.draw_fbo.is_none();
     let mut color = self.clear_color;
-    if !self.attrs.alpha {
+    if !self.attrs.alpha && drawing_buffer {
       color[3] = 1.0;
     }
     let mut bytes = [0u8; 32];
@@ -603,7 +606,7 @@ impl Engine {
     bytes[16..20].copy_from_slice(&self.clear_depth.to_le_bytes());
     self.queue.write_buffer(&self.clear_buffer, 0, &bytes);
     let mask_bits = if color_bit {
-      mask_bits(self.color_mask, self.attrs.alpha)
+      mask_bits(self.color_mask, self.attrs.alpha || !drawing_buffer)
     } else {
       0
     };
@@ -820,7 +823,7 @@ impl Engine {
     }
     drop(view);
     buffer.unmap();
-    if !self.attrs.alpha {
+    if !self.attrs.alpha && self.draw.read_fbo.is_none() {
       for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel[3] = 255;
       }
@@ -1467,6 +1470,132 @@ mod tests {
   }
 
   #[test]
+  fn struct_uniform_leaf_changes_the_draw() {
+    let mut engine = Engine::create(1, 1, 1, Attrs::default()).expect("gpu");
+    let buffer = engine.create_buffer();
+    engine.bind_buffer(0x8892, buffer);
+    engine.buffer_data(0x8892, &f32_bytes(&[-1.0, -1.0, 3.0, -1.0, -1.0, 3.0]));
+    let program = link_pair(
+      &mut engine,
+      "attribute vec2 a_pos;\nvoid main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+      "precision mediump float;\nstruct Light { vec3 color; };\nuniform Light lights[2];\nvoid main(){ gl_FragColor = vec4(lights[1].color, 1.0); }\n",
+    );
+    let attrib = engine.attrib_location(program, "a_pos") as u32;
+    engine.vertex_attrib_pointer(attrib, 2, 0x1406, false, 0, 0);
+    engine.enable_vertex_attrib(attrib);
+    let count = engine.program_parameter(program, 0x8B86).unwrap();
+    let mut names = Vec::new();
+    for index in 0..count as u32 {
+      let info = engine.active_info(program, index, true).unwrap();
+      names.push(info.name);
+    }
+    assert!(
+      names.iter().any(|name| name == "lights[0].color"),
+      "{names:?}"
+    );
+    assert!(
+      names.iter().any(|name| name == "lights[1].color"),
+      "{names:?}"
+    );
+    let red = engine.uniform_location(program, "lights[0].color");
+    let green = engine.uniform_location(program, "lights[1].color");
+    assert_ne!(red, 0);
+    assert_ne!(green, 0);
+    engine.uniform_f(red, 3, &[1.0, 0.0, 0.0]);
+    engine.uniform_f(green, 3, &[0.0, 1.0, 0.0]);
+    engine.draw_arrays(4, 0, 3);
+    let pixels = engine.read_rgba(0, 0, 1, 1, RGBA, UNSIGNED_BYTE).unwrap();
+    assert_eq!(pixels, vec![0, 255, 0, 255], "err {}", engine.error());
+  }
+
+  #[test]
+  fn length_one_sampler_array_accepts_index_zero() {
+    let mut engine = Engine::create(1, 1, 1, Attrs::default()).expect("gpu");
+    let buffer = engine.create_buffer();
+    engine.bind_buffer(0x8892, buffer);
+    engine.buffer_data(0x8892, &f32_bytes(&[-1.0, -1.0, 3.0, -1.0, -1.0, 3.0]));
+    let program = link_pair(
+      &mut engine,
+      "attribute vec2 a_pos;\nvoid main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+      "precision mediump float;\nuniform sampler2D shadowMap[1];\nuniform sampler2D map;\nvoid main(){\n  vec4 lit = texture2D(shadowMap[0], vec2(0.5));\n  vec4 extra = texture2D(map, vec2(0.5));\n  gl_FragColor = vec4(lit.rgb, extra.a);\n}\n",
+    );
+    let indexed = engine.uniform_location(program, "shadowMap[0]");
+    let bare = engine.uniform_location(program, "shadowMap");
+    let map = engine.uniform_location(program, "map");
+    assert_ne!(indexed, 0);
+    assert_ne!(bare, 0);
+    assert_eq!(engine.uniform_location(program, "shadowMap[1]"), 0);
+    assert_ne!(map, 0);
+    assert_eq!(engine.uniform_location(program, "map[0]"), 0);
+    let count = engine.program_parameter(program, 0x8B86).unwrap();
+    let mut names = Vec::new();
+    for index in 0..count as u32 {
+      let info = engine.active_info(program, index, true).unwrap();
+      names.push(info.name);
+    }
+    assert!(names.iter().any(|name| name == "shadowMap[0]"), "{names:?}");
+    assert!(names.iter().any(|name| name == "map"), "{names:?}");
+    engine.active_texture(0x84C1);
+    let shadow = engine.create_texture();
+    engine.bind_texture(0x0DE1, shadow);
+    engine.tex_parameteri(0x0DE1, 0x2801, 0x2600);
+    engine.tex_parameteri(0x0DE1, 0x2800, 0x2600);
+    engine.tex_image_2d(0x0DE1, 0, [1, 1], 0x1908, &[255, 255, 255, 255]);
+    engine.active_texture(0x84C2);
+    let other = engine.create_texture();
+    engine.bind_texture(0x0DE1, other);
+    engine.tex_parameteri(0x0DE1, 0x2801, 0x2600);
+    engine.tex_parameteri(0x0DE1, 0x2800, 0x2600);
+    engine.tex_image_2d(0x0DE1, 0, [1, 1], 0x1908, &[0, 0, 0, 128]);
+    engine.uniform_i(indexed, 1, &[1]);
+    engine.uniform_i(map, 1, &[2]);
+    let attrib = engine.attrib_location(program, "a_pos") as u32;
+    engine.vertex_attrib_pointer(attrib, 2, 0x1406, false, 0, 0);
+    engine.enable_vertex_attrib(attrib);
+    engine.draw_arrays(4, 0, 3);
+    let pixel = engine.read_rgba(0, 0, 1, 1, RGBA, UNSIGNED_BYTE).unwrap();
+    assert_eq!(pixel, vec![255, 255, 255, 128], "err {}", engine.error());
+  }
+
+  #[test]
+  fn alpha_false_keeps_framebuffer_alpha() {
+    let mut engine = Engine::create(
+      1,
+      2,
+      2,
+      Attrs {
+        alpha: false,
+        ..Attrs::default()
+      },
+    )
+    .expect("gpu");
+    let texture = engine.create_texture();
+    engine.bind_texture(0x0DE1, texture);
+    engine.tex_image_2d(0x0DE1, 0, [2, 2], 0x1908, &[7; 16]);
+    let fbo = engine.create_framebuffer();
+    engine.bind_framebuffer(0x8D40, fbo);
+    engine.framebuffer_texture_2d(0x8D40, 0x8CE0, 0x0DE1, texture, 0);
+    assert_eq!(engine.check_framebuffer_status(0x8D40), 0x8CD5);
+    engine.viewport(0, 0, 2, 2);
+    engine.clear_color(0.0, 1.0, 0.0, 0.0);
+    engine.clear(COLOR_BUFFER_BIT);
+    let attachment = engine.read_rgba(0, 0, 2, 2, RGBA, UNSIGNED_BYTE).unwrap();
+    assert!(
+      attachment.chunks(4).all(|pixel| pixel == [0, 255, 0, 0]),
+      "fbo {attachment:?} err {}",
+      engine.error()
+    );
+    engine.bind_framebuffer(0x8D40, 0);
+    engine.clear(COLOR_BUFFER_BIT);
+    let drawing = engine.read_rgba(0, 0, 2, 2, RGBA, UNSIGNED_BYTE).unwrap();
+    assert!(
+      drawing.chunks(4).all(|pixel| pixel == [0, 255, 0, 255]),
+      "drawing buffer {drawing:?} err {}",
+      engine.error()
+    );
+  }
+
+  #[test]
   fn draw_elements_and_clip_z_are_kept() {
     let mut engine = Engine::create(1, 1, 1, Attrs::default()).expect("gpu");
     let vertices = engine.create_buffer();
@@ -2037,6 +2166,86 @@ mod tests {
     assert_eq!(engine.error(), 0);
     assert_eq!(engine.check_framebuffer_status(0x8D40), 0x8CD5);
     assert_eq!(engine.read_source(), 0x8CE1);
+  }
+
+  #[test]
+  fn default_framebuffer_accepts_back() {
+    let mut engine = Engine::create(2, 1, 1, Attrs::default()).expect("gpu");
+    engine.draw_buffers(&[0x0405]);
+    assert_eq!(engine.error(), 0);
+    engine.draw_buffers(&[0x8CE0]);
+    assert_ne!(engine.error(), 0);
+  }
+
+  #[test]
+  fn depth24_renderbuffer_completes_a_framebuffer() {
+    let mut engine = Engine::create(2, 2, 2, Attrs::default()).expect("gpu");
+    let framebuffer = engine.create_framebuffer();
+    engine.bind_framebuffer(0x8D40, framebuffer);
+    let color = engine.create_renderbuffer();
+    engine.bind_renderbuffer(0x8D41, color);
+    engine.renderbuffer_storage(0x8D41, 0x8058, 2, 2);
+    engine.framebuffer_renderbuffer(0x8D40, 0x8CE0, 0x8D41, color);
+    let depth = engine.create_renderbuffer();
+    engine.bind_renderbuffer(0x8D41, depth);
+    engine.renderbuffer_storage(0x8D41, 0x81A6, 2, 2);
+    assert_eq!(engine.error(), 0, "DEPTH_COMPONENT24");
+    engine.framebuffer_renderbuffer(0x8D40, 0x8D00, 0x8D41, depth);
+    assert_eq!(engine.check_framebuffer_status(0x8D40), 0x8CD5);
+    assert_eq!(engine.error(), 0);
+  }
+
+  #[test]
+  fn mat4_instance_attribute_draws() {
+    let mut engine = Engine::create(2, 1, 1, Attrs::default()).expect("gpu");
+    let program = link_pair(
+      &mut engine,
+      "#version 300 es\nin vec2 position;\nin mat4 instanceMatrix;\nvoid main() {\n  gl_Position = instanceMatrix * vec4(position, 0.0, 1.0);\n}\n",
+      "#version 300 es\nprecision mediump float;\nout vec4 color;\nvoid main() { color = vec4(1.0, 0.0, 0.0, 1.0); }\n",
+    );
+    assert_eq!(engine.attrib_location(program, "position"), 0);
+    assert_eq!(engine.attrib_location(program, "instanceMatrix"), 1);
+    let positions = engine.create_buffer();
+    engine.bind_buffer(0x8892, positions);
+    engine.buffer_data(0x8892, &f32_bytes(&[-1.0, -1.0, 3.0, -1.0, -1.0, 3.0]));
+    let matrices = engine.create_buffer();
+    engine.bind_buffer(0x8892, matrices);
+    engine.buffer_data(
+      0x8892,
+      &f32_bytes(&[
+        1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0,
+        0.0, 1.0,
+      ]),
+    );
+    let position = engine.attrib_location(program, "position") as u32;
+    engine.bind_buffer(0x8892, positions);
+    engine.vertex_attrib_pointer(position, 2, 0x1406, false, 0, 0);
+    engine.enable_vertex_attrib(position);
+    let matrix = engine.attrib_location(program, "instanceMatrix") as u32;
+    engine.bind_buffer(0x8892, matrices);
+    for column in 0..4 {
+      let location = matrix + column;
+      engine.vertex_attrib_pointer(
+        location,
+        4,
+        0x1406,
+        false,
+        64,
+        column as i32 * 16,
+      );
+      engine.enable_vertex_attrib(location);
+      assert!(engine.vertex_attrib_divisor(location, 1).is_ok());
+    }
+    engine.clear_color(0.0, 0.0, 0.0, 1.0);
+    engine.clear(COLOR_BUFFER_BIT);
+    engine.draw_arrays_instanced(4, 0, 3, 1);
+    let pixels = engine.read_rgba(0, 0, 1, 1, RGBA, UNSIGNED_BYTE).unwrap();
+    assert_eq!(
+      pixels,
+      vec![255, 0, 0, 255],
+      "instanced mat4 {pixels:?} err {}",
+      engine.error()
+    );
   }
 
   #[test]

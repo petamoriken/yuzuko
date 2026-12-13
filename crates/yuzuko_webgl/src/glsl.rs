@@ -40,9 +40,17 @@ pub enum SamplerKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TypeKind {
   Scalar(Scalar),
-  Vector { scalar: Scalar, size: u8 },
-  Matrix { columns: u8, rows: u8 },
+  Vector {
+    scalar: Scalar,
+    size: u8,
+  },
+  Matrix {
+    columns: u8,
+    rows: u8,
+  },
   Sampler(SamplerKind),
+  /// A `struct` declared in the shader. The name is `Member::type_name`.
+  Struct,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,16 +59,31 @@ pub struct Member {
   pub type_name: String,
   pub ty: TypeKind,
   pub count: u32,
+  /// The declaration had brackets, including a length of one.
+  pub array: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SamplerUniform {
   pub name: String,
+  /// Element of a sampler array. Zero for one sampler.
+  pub element: u32,
+  /// Declared array length. One when the sampler is not an array.
+  pub count: u32,
+  /// The declaration had brackets, including a length of one.
+  pub array: bool,
   pub kind: SamplerKind,
   pub texture_binding: u32,
   pub sampler_binding: u32,
   pub vertex: bool,
   pub fragment: bool,
+}
+
+/// A `struct` lifted out of the shader so both stages can name it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StructDef {
+  pub name: String,
+  pub source: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -75,6 +98,7 @@ pub struct Plan {
   pub members: Vec<Member>,
   pub samplers: Vec<SamplerUniform>,
   pub blocks: Vec<BlockUniform>,
+  pub structs: Vec<StructDef>,
   pub default_binding: Option<u32>,
 }
 
@@ -104,8 +128,9 @@ enum Tok {
 struct Extracted {
   tokens: Vec<Tok>,
   members: Vec<Member>,
-  samplers: Vec<(String, SamplerKind)>,
+  samplers: Vec<(String, SamplerKind, u32, bool)>,
   blocks: Vec<(String, u32)>,
+  structs: Vec<StructDef>,
 }
 
 /// Extensions a shader may enable. WebGL 2 turns all three on at creation.
@@ -124,6 +149,10 @@ pub struct RewriteInput<'a> {
   pub plan: &'a Plan,
   pub attrib_locations: &'a HashMap<String, u32>,
   pub varying_locations: &'a HashMap<String, u32>,
+  /// Drop a fragment `in` that nothing reads when the vertex does not write
+  /// it. WebGL drivers strip that declaration. Three.js leaves `vNormal` in
+  /// a MeshBasic fragment that never reads it.
+  pub strip_unmatched: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -146,7 +175,11 @@ pub fn prepare(
   for member in fs.members {
     if let Some(existing) = members.iter().find(|item| item.name == member.name)
     {
-      if existing.ty != member.ty || existing.count != member.count {
+      if existing.ty != member.ty
+        || existing.type_name != member.type_name
+        || existing.count != member.count
+        || existing.array != member.array
+      {
         return Err(format!(
           "uniform {} is declared with two types",
           member.name
@@ -157,17 +190,21 @@ pub fn prepare(
     }
   }
   let mut samplers = Vec::new();
-  for (name, kind) in vs.samplers {
-    note_sampler(&mut samplers, name, kind, true)?;
+  for (name, kind, count, array) in vs.samplers {
+    note_sampler(&mut samplers, name, kind, count, array, true)?;
   }
-  for (name, kind) in fs.samplers {
-    note_sampler(&mut samplers, name, kind, false)?;
+  for (name, kind, count, array) in fs.samplers {
+    note_sampler(&mut samplers, name, kind, count, array, false)?;
   }
   let mut blocks = Vec::new();
   for (name, binding) in vs.blocks.into_iter().chain(fs.blocks) {
     if !blocks.iter().any(|(existing, _)| existing == &name) {
       blocks.push((name, binding));
     }
+  }
+  let mut structs = vs.structs;
+  for def in fs.structs {
+    note_struct(&mut structs, def)?;
   }
   let mut next = 0u32;
   let default_binding = if members.is_empty() {
@@ -177,23 +214,27 @@ pub fn prepare(
     next += 1;
     Some(binding)
   };
-  let samplers = samplers
-    .into_iter()
-    .map(|(name, kind, vertex, fragment)| {
+  let mut sampler_uniforms = Vec::new();
+  for (name, kind, count, array, vertex, fragment) in samplers {
+    for element in 0..count {
       let texture_binding = next;
       next += 1;
       let sampler_binding = next;
       next += 1;
-      SamplerUniform {
-        name,
+      sampler_uniforms.push(SamplerUniform {
+        name: name.clone(),
+        element,
+        count,
+        array,
         kind,
         texture_binding,
         sampler_binding,
         vertex,
         fragment,
-      }
-    })
-    .collect();
+      });
+    }
+  }
+  let samplers = sampler_uniforms;
   let blocks = blocks
     .into_iter()
     .map(|(name, default_gl_binding)| {
@@ -210,29 +251,50 @@ pub fn prepare(
     members,
     samplers,
     blocks,
+    structs,
     default_binding,
   })
 }
 
 fn note_sampler(
-  listed: &mut Vec<(String, SamplerKind, bool, bool)>,
+  listed: &mut Vec<(String, SamplerKind, u32, bool, bool, bool)>,
   name: String,
   kind: SamplerKind,
+  count: u32,
+  array: bool,
   vertex: bool,
 ) -> Result<(), String> {
   if let Some(existing) = listed.iter_mut().find(|item| item.0 == name) {
-    if existing.1 != kind {
+    if existing.1 != kind || existing.2 != count || existing.3 != array {
       return Err(format!("sampler {name} is declared with two types"));
     }
     if vertex {
-      existing.2 = true;
+      existing.4 = true;
     } else {
-      existing.3 = true;
+      existing.5 = true;
     }
     return Ok(());
   }
-  listed.push((name, kind, vertex, !vertex));
+  listed.push((name, kind, count, array, vertex, !vertex));
   Ok(())
+}
+
+fn note_struct(
+  listed: &mut Vec<StructDef>,
+  def: StructDef,
+) -> Result<(), String> {
+  if let Some(existing) = listed.iter().find(|item| item.name == def.name) {
+    if normalize_ws(&existing.source) != normalize_ws(&def.source) {
+      return Err(format!("struct {} is declared with two types", def.name));
+    }
+    return Ok(());
+  }
+  listed.push(def);
+  Ok(())
+}
+
+fn normalize_ws(source: &str) -> String {
+  source.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
@@ -240,15 +302,27 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   let extracted = extract(input.source)?;
   reject_webgl_reserved(&extracted.tokens)?;
   let tokens = expand_infinite_float_literals(extracted.tokens);
-  let (lowered, frag_color) =
+  let (lowered, frag_color, needs_modf) =
     lower_syntax(tokens, input.stage, language, input.plan)?;
   let lowered = relax_parameter_qualifiers(lowered);
+  let lowered = split_sampler_parameters(&lowered, input.plan)?;
+  let lowered = if input.strip_unmatched {
+    strip_unmatched_inputs(&lowered, input.varying_locations)?
+  } else {
+    lowered
+  };
+  let (lowered, matrix_inputs) = if input.stage == Stage::Vertex {
+    split_vertex_matrix_inputs(&lowered)?
+  } else {
+    (lowered, Vec::new())
+  };
   let (mut tokens, inputs, outputs) = insert_locations(
     &lowered,
     input.stage,
     input.attrib_locations,
     input.varying_locations,
   )?;
+  let inputs = collapse_matrix_inputs(inputs, &matrix_inputs);
   if input.stage == Stage::Vertex {
     inject_clip_z(&mut tokens);
   }
@@ -257,15 +331,33 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   if input.stage == Stage::Fragment && frag_color {
     source.push_str("layout(location = 0) out vec4 yz_frag_color;\n");
   }
+  for def in &input.plan.structs {
+    source.push_str(&def.source);
+    if !def.source.ends_with('\n') {
+      source.push('\n');
+    }
+  }
+  if needs_modf {
+    source.push_str(MODF_HELPERS);
+  }
   if input.plan.default_binding.is_some() && !extracted.members.is_empty() {
     source.push_str(&emit_default_block(input.plan));
   }
-  for (name, _) in &extracted.samplers {
-    let Some(sampler) =
-      input.plan.samplers.iter().find(|item| &item.name == name)
-    else {
-      return Err(format!("sampler {name} is missing from the link plan"));
+  for sampler in &input.plan.samplers {
+    let used = match input.stage {
+      Stage::Vertex => sampler.vertex,
+      Stage::Fragment => sampler.fragment,
     };
+    if !used {
+      continue;
+    }
+    if !extracted
+      .samplers
+      .iter()
+      .any(|(name, _, _, _)| name == &sampler.name)
+    {
+      continue;
+    }
     source.push_str(&emit_sampler(sampler));
   }
   source.push_str(&emit_tokens(&tokens));
@@ -296,6 +388,7 @@ pub fn compile_shader(
     plan: &plan,
     attrib_locations: &HashMap::new(),
     varying_locations: &HashMap::new(),
+    strip_unmatched: false,
   })?;
   parse_naga(&rewritten.source, stage)?;
   Ok(rewritten.source)
@@ -334,6 +427,7 @@ pub fn link_sources(
     plan: &plan,
     attrib_locations,
     varying_locations: &HashMap::new(),
+    strip_unmatched: false,
   })?;
   let varyings = vs
     .outputs
@@ -348,6 +442,7 @@ pub fn link_sources(
     plan: &plan,
     attrib_locations,
     varying_locations: &varyings,
+    strip_unmatched: true,
   })?;
   for input in &fs.inputs {
     if !varyings.contains_key(&input.name) {
@@ -382,8 +477,24 @@ pub fn parse_naga(source: &str, stage: Stage) -> Result<naga::Module, String> {
   );
   validator
     .validate(&module)
-    .map_err(|error| error.to_string())?;
+    .map_err(|error| naga_error_chain(&error))?;
   Ok(module)
+}
+
+/// `to_string` on a naga error stops at the outer wrapper. The source chain
+/// names the expression or varying that failed.
+fn naga_error_chain(error: &dyn std::error::Error) -> String {
+  let mut message = error.to_string();
+  let mut current = error.source();
+  for _ in 0..8 {
+    let Some(inner) = current else {
+      break;
+    };
+    message.push_str(": ");
+    message.push_str(&inner.to_string());
+    current = inner.source();
+  }
+  message
 }
 
 pub fn type_enum(type_name: &str) -> Option<u32> {
@@ -430,7 +541,7 @@ fn emit_default_block(plan: &Plan) -> String {
     // `bool` is not host-shareable. std140 stores one as a 32-bit zero or
     // one, so the block carries an `int` and reads compare it with zero.
     let type_name = host_shareable_type(&member.type_name);
-    if member.count > 1 {
+    if member.array {
       body.push_str(&format!(
         "  {type_name} {}[{}];\n",
         member.name, member.count
@@ -464,6 +575,15 @@ fn is_bool_kind(ty: TypeKind) -> bool {
   )
 }
 
+fn sampler_stems(sampler: &SamplerUniform) -> (String, String) {
+  let stem = if sampler.count > 1 {
+    format!("{}_{}", sampler.name, sampler.element)
+  } else {
+    sampler.name.clone()
+  };
+  (format!("{stem}_yz_tex"), format!("{stem}_yz_samp"))
+}
+
 fn emit_sampler(sampler: &SamplerUniform) -> String {
   let image = match sampler.kind {
     SamplerKind::D2 => "texture2D",
@@ -471,19 +591,435 @@ fn emit_sampler(sampler: &SamplerUniform) -> String {
     SamplerKind::D3 => "texture3D",
     SamplerKind::D2Array => "texture2DArray",
   };
-  let ctor = match sampler.kind {
-    SamplerKind::D2 => "sampler2D",
-    SamplerKind::Cube => "samplerCube",
-    SamplerKind::D3 => "sampler3D",
-    SamplerKind::D2Array => "sampler2DArray",
-  };
-  let _ = ctor;
+  let (tex_name, samp_name) = sampler_stems(sampler);
   format!(
-    "layout(set = 0, binding = {tex}) uniform {image} {name}_yz_tex;\nlayout(set = 0, binding = {samp}) uniform sampler {name}_yz_samp;\n",
+    "layout(set = 0, binding = {tex}) uniform {image} {tex_name};\nlayout(set = 0, binding = {samp}) uniform sampler {samp_name};\n",
     tex = sampler.texture_binding,
     samp = sampler.sampler_binding,
-    name = sampler.name,
   )
+}
+
+/// `modf` is not in naga's desktop GLSL. The helper truncates toward zero.
+const MODF_HELPERS: &str = "\
+float yz_modf(float x, out float ip) { ip = x < 0.0 ? ceil(x) : floor(x); return x - ip; }
+vec2 yz_modf(vec2 x, out vec2 ip) { ip = mix(ceil(x), floor(x), step(vec2(0.0), x)); return x - ip; }
+vec3 yz_modf(vec3 x, out vec3 ip) { ip = mix(ceil(x), floor(x), step(vec3(0.0), x)); return x - ip; }
+vec4 yz_modf(vec4 x, out vec4 ip) { ip = mix(ceil(x), floor(x), step(vec4(0.0), x)); return x - ip; }
+";
+
+fn image_type_name(kind: SamplerKind) -> &'static str {
+  match kind {
+    SamplerKind::D2 => "texture2D",
+    SamplerKind::Cube => "textureCube",
+    SamplerKind::D3 => "texture3D",
+    SamplerKind::D2Array => "texture2DArray",
+  }
+}
+
+/// A user function parameter. `sampler` is set when naga must receive the
+/// separate texture and sampler instead of a combined `sampler2D`.
+struct SamplerSig {
+  params: Vec<Option<(String, SamplerKind)>>,
+}
+
+struct ParsedFn {
+  name: String,
+  name_at: usize,
+  paren_end: usize,
+  params: Vec<ParsedParam>,
+}
+
+struct ParsedParam {
+  start: usize,
+  end: usize,
+  name: String,
+  sampler: Option<SamplerKind>,
+}
+
+/// naga's desktop parser accepts `sampler2D` only as a constructor. A WebGL
+/// function that takes a sampler is rewritten to take the split pair.
+fn split_sampler_parameters(
+  tokens: &[Tok],
+  plan: &Plan,
+) -> Result<Vec<Tok>, String> {
+  let sigs = sampler_signatures(tokens)?;
+  if sigs.is_empty() {
+    return Ok(tokens.to_vec());
+  }
+  let mut out = Vec::new();
+  let mut locals: HashMap<String, SamplerKind> = HashMap::new();
+  let mut macros = builtin_macros();
+  let mut conds = Vec::new();
+  let mut depth = 0i32;
+  let mut i = 0;
+  while i < tokens.len() {
+    if let Tok::Line(text) = &tokens[i] {
+      apply_directive(text, &mut macros, &mut conds)?;
+      out.push(tokens[i].clone());
+      i += 1;
+      continue;
+    }
+    let live = cond_live(&conds);
+    if live
+      && depth == 0
+      && let Some(head) = parse_function_at(tokens, i)?
+      && sigs.contains_key(&head.name)
+    {
+      out.extend(tokens[i..=head.name_at].iter().cloned());
+      out.push(Tok::Sym('('));
+      emit_split_params(&mut out, tokens, &head);
+      out.push(Tok::Sym(')'));
+      locals = head
+        .params
+        .iter()
+        .filter_map(|param| {
+          param.sampler.map(|kind| (param.name.clone(), kind))
+        })
+        .collect();
+      i = head.paren_end + 1;
+      continue;
+    }
+    if live
+      && let Tok::Ident(name) = &tokens[i]
+      && next_significant(tokens, i + 1)
+        .is_some_and(|at| matches!(tokens[at], Tok::Sym('(')))
+      && let Some(sig) = sigs.get(name)
+    {
+      let (call, next) = rewrite_sampler_call(tokens, i, sig, plan, &locals)?;
+      out.extend(call);
+      i = next;
+      continue;
+    }
+    if live
+      && let Tok::Ident(name) = &tokens[i]
+      && locals.contains_key(name)
+      && !prev_is_member(tokens, i)
+    {
+      let kind = locals[name];
+      out.push(Tok::Ident(sampler_ctor(kind).to_string()));
+      out.push(Tok::Sym('('));
+      out.push(Tok::Ident(format!("{name}_yz_tex")));
+      out.push(Tok::Sym(','));
+      out.push(Tok::Space(" ".to_string()));
+      out.push(Tok::Ident(format!("{name}_yz_samp")));
+      out.push(Tok::Sym(')'));
+      i += 1;
+      continue;
+    }
+    if live {
+      match &tokens[i] {
+        Tok::Sym('{') => depth += 1,
+        Tok::Sym('}') => {
+          depth -= 1;
+          if depth == 0 {
+            locals.clear();
+          }
+        }
+        _ => {}
+      }
+    }
+    out.push(tokens[i].clone());
+    i += 1;
+  }
+  Ok(out)
+}
+
+fn sampler_signatures(
+  tokens: &[Tok],
+) -> Result<HashMap<String, SamplerSig>, String> {
+  let mut sigs = HashMap::new();
+  let mut macros = builtin_macros();
+  let mut conds = Vec::new();
+  let mut depth = 0i32;
+  let mut i = 0;
+  while i < tokens.len() {
+    if let Tok::Line(text) = &tokens[i] {
+      apply_directive(text, &mut macros, &mut conds)?;
+      i += 1;
+      continue;
+    }
+    if cond_live(&conds)
+      && depth == 0
+      && let Some(head) = parse_function_at(tokens, i)?
+      && head.params.iter().any(|param| param.sampler.is_some())
+    {
+      sigs.insert(
+        head.name.clone(),
+        SamplerSig {
+          params: head
+            .params
+            .iter()
+            .map(|param| param.sampler.map(|kind| (param.name.clone(), kind)))
+            .collect(),
+        },
+      );
+    }
+    if cond_live(&conds) {
+      match &tokens[i] {
+        Tok::Sym('{') => depth += 1,
+        Tok::Sym('}') => depth -= 1,
+        _ => {}
+      }
+    }
+    i += 1;
+  }
+  Ok(sigs)
+}
+
+fn parse_function_at(
+  tokens: &[Tok],
+  at: usize,
+) -> Result<Option<ParsedFn>, String> {
+  let Tok::Ident(type_name) = &tokens[at] else {
+    return Ok(None);
+  };
+  if classify_type(type_name).is_none() && type_name != "void" {
+    return Ok(None);
+  }
+  let Some(name_at) = next_significant(tokens, at + 1) else {
+    return Ok(None);
+  };
+  let Tok::Ident(name) = &tokens[name_at] else {
+    return Ok(None);
+  };
+  if classify_type(name).is_some() {
+    return Ok(None);
+  }
+  let Some(paren_at) = next_significant(tokens, name_at + 1) else {
+    return Ok(None);
+  };
+  if !matches!(tokens[paren_at], Tok::Sym('(')) {
+    return Ok(None);
+  }
+  let mut params = Vec::new();
+  let mut cursor = paren_at + 1;
+  loop {
+    let Some(next) = next_significant(tokens, cursor) else {
+      return Err("unbalanced function parameters".to_string());
+    };
+    if matches!(tokens[next], Tok::Sym(')')) {
+      return Ok(Some(ParsedFn {
+        name: name.clone(),
+        name_at,
+        paren_end: next,
+        params,
+      }));
+    }
+    if let Tok::Ident(word) = &tokens[next]
+      && word == "void"
+      && next_significant(tokens, next + 1)
+        .is_some_and(|at| matches!(tokens[at], Tok::Sym(')')))
+    {
+      let paren_end = next_significant(tokens, next + 1).unwrap();
+      return Ok(Some(ParsedFn {
+        name: name.clone(),
+        name_at,
+        paren_end,
+        params,
+      }));
+    }
+    let start = next;
+    let mut type_at = next;
+    while let Tok::Ident(word) = &tokens[type_at]
+      && matches!(
+        word.as_str(),
+        "in" | "out" | "inout" | "const" | "highp" | "mediump" | "lowp"
+      )
+    {
+      let Some(step) = next_significant(tokens, type_at + 1) else {
+        return Err("expected a parameter type".to_string());
+      };
+      type_at = step;
+    }
+    let Tok::Ident(param_type) = &tokens[type_at] else {
+      return Err("expected a parameter type".to_string());
+    };
+    let sampler = match classify_type(param_type) {
+      Some(TypeKind::Sampler(kind)) => Some(kind),
+      _ => None,
+    };
+    let Some(param_name_at) = next_significant(tokens, type_at + 1) else {
+      return Err("expected a parameter name".to_string());
+    };
+    let Tok::Ident(param_name) = &tokens[param_name_at] else {
+      return Err("expected a parameter name".to_string());
+    };
+    let param_name = param_name.clone();
+    let mut end = param_name_at + 1;
+    if let Some(bracket) = next_significant(tokens, end)
+      && matches!(tokens[bracket], Tok::Sym('['))
+    {
+      let mut brackets = 0i32;
+      let mut closed = None;
+      for (index, token) in tokens.iter().enumerate().skip(bracket) {
+        match token {
+          Tok::Sym('[') => brackets += 1,
+          Tok::Sym(']') => {
+            brackets -= 1;
+            if brackets == 0 {
+              closed = Some(index + 1);
+              break;
+            }
+          }
+          _ => {}
+        }
+      }
+      end = closed.ok_or_else(|| "unbalanced parameter array".to_string())?;
+    }
+    let Some(sep) = next_significant(tokens, end) else {
+      return Err("unbalanced function parameters".to_string());
+    };
+    params.push(ParsedParam {
+      start,
+      end,
+      name: param_name,
+      sampler,
+    });
+    match &tokens[sep] {
+      Tok::Sym(',') => cursor = sep + 1,
+      Tok::Sym(')') => {
+        return Ok(Some(ParsedFn {
+          name: name.clone(),
+          name_at,
+          paren_end: sep,
+          params,
+        }));
+      }
+      _ => return Err("expected ',' or ')' after a parameter".to_string()),
+    }
+  }
+}
+
+fn emit_split_params(out: &mut Vec<Tok>, tokens: &[Tok], head: &ParsedFn) {
+  for (index, param) in head.params.iter().enumerate() {
+    if index > 0 {
+      out.push(Tok::Sym(','));
+      out.push(Tok::Space(" ".to_string()));
+    }
+    if let Some(kind) = param.sampler {
+      out.push(Tok::Ident(image_type_name(kind).to_string()));
+      out.push(Tok::Space(" ".to_string()));
+      out.push(Tok::Ident(format!("{}_yz_tex", param.name)));
+      out.push(Tok::Sym(','));
+      out.push(Tok::Space(" ".to_string()));
+      out.push(Tok::Ident("sampler".to_string()));
+      out.push(Tok::Space(" ".to_string()));
+      out.push(Tok::Ident(format!("{}_yz_samp", param.name)));
+    } else {
+      out.extend(tokens[param.start..param.end].iter().cloned());
+    }
+  }
+}
+
+fn rewrite_sampler_call(
+  tokens: &[Tok],
+  fn_at: usize,
+  sig: &SamplerSig,
+  plan: &Plan,
+  locals: &HashMap<String, SamplerKind>,
+) -> Result<(Vec<Tok>, usize), String> {
+  let open = next_significant(tokens, fn_at + 1)
+    .ok_or_else(|| "expected '('".to_string())?;
+  let args = split_call_args(tokens, open)?;
+  if args.0.len() != sig.params.len() {
+    return Err(format!(
+      "function {} expects {} arguments",
+      match &tokens[fn_at] {
+        Tok::Ident(name) => name.as_str(),
+        _ => "call",
+      },
+      sig.params.len()
+    ));
+  }
+  let mut out = vec![tokens[fn_at].clone(), Tok::Sym('(')];
+  let mut wrote = false;
+  for (arg, param) in args.0.iter().zip(&sig.params) {
+    if wrote {
+      out.push(Tok::Sym(','));
+      out.push(Tok::Space(" ".to_string()));
+    }
+    wrote = true;
+    if param.is_some() {
+      out.extend(split_sampler_expr(arg, plan, locals)?);
+    } else {
+      out.extend(arg.iter().cloned());
+    }
+  }
+  out.push(Tok::Sym(')'));
+  Ok((out, args.1))
+}
+
+fn split_call_args(
+  tokens: &[Tok],
+  open: usize,
+) -> Result<(Vec<Vec<Tok>>, usize), String> {
+  let mut args = Vec::new();
+  let mut current = Vec::new();
+  let mut depth = 0i32;
+  for (index, token) in tokens.iter().enumerate().skip(open + 1) {
+    match token {
+      Tok::Sym('(') => {
+        depth += 1;
+        current.push(token.clone());
+      }
+      Tok::Sym(')') if depth == 0 => {
+        if current.iter().any(|token| !matches!(token, Tok::Space(_))) {
+          args.push(current);
+        }
+        return Ok((args, index + 1));
+      }
+      Tok::Sym(')') => {
+        depth -= 1;
+        current.push(token.clone());
+      }
+      Tok::Sym(',') if depth == 0 => {
+        args.push(std::mem::take(&mut current));
+      }
+      _ => current.push(token.clone()),
+    }
+  }
+  Err("unbalanced function call".to_string())
+}
+
+fn split_sampler_expr(
+  arg: &[Tok],
+  plan: &Plan,
+  locals: &HashMap<String, SamplerKind>,
+) -> Result<Vec<Tok>, String> {
+  let significant = arg
+    .iter()
+    .filter(|token| !matches!(token, Tok::Space(_)))
+    .collect::<Vec<_>>();
+  if let Some(Tok::Ident(name)) = significant.first().map(|token| &**token)
+    && significant.len() == 1
+    && locals.contains_key(name)
+  {
+    return Ok(sampler_pair(name));
+  }
+  if let Some(sampler) = sampler_from_arg(arg, plan)? {
+    let (tex_name, samp_name) = sampler_stems(sampler);
+    return Ok(vec![
+      Tok::Ident(tex_name),
+      Tok::Sym(','),
+      Tok::Space(" ".to_string()),
+      Tok::Ident(samp_name),
+    ]);
+  }
+  Err("a sampler argument must be a uniform or a sampler parameter".to_string())
+}
+
+fn sampler_pair(name: &str) -> Vec<Tok> {
+  vec![
+    Tok::Ident(format!("{name}_yz_tex")),
+    Tok::Sym(','),
+    Tok::Space(" ".to_string()),
+    Tok::Ident(format!("{name}_yz_samp")),
+  ]
+}
+
+fn prev_is_member(tokens: &[Tok], index: usize) -> bool {
+  prev_significant(tokens, index)
+    .is_some_and(|at| matches!(tokens[at], Tok::Sym('.')))
 }
 
 fn sampler_ctor(kind: SamplerKind) -> &'static str {
@@ -654,10 +1190,11 @@ fn classify_type(name: &str) -> Option<TypeKind> {
   })
 }
 
-/// Object-like macros expand in `#if`. Function-like macros are only visible
-/// to `defined`.
+/// A `#define`. `params` is `None` for an object-like macro. A function-like
+/// macro has no space between the name and `(`.
 struct MacroDef {
-  body: Option<String>,
+  params: Option<Vec<String>>,
+  body: String,
 }
 
 struct CondFrame {
@@ -669,6 +1206,27 @@ struct CondFrame {
 
 fn cond_live(frames: &[CondFrame]) -> bool {
   frames.iter().all(|frame| frame.taken)
+}
+
+/// `{` `}` `(` `)` in a branch the preprocessor will delete do not change
+/// the live nesting. Three.js writes both signatures of one function:
+/// `#ifdef` / `void name(...) {` / `#else` / `void name(...) {` / `#endif`.
+fn count_live_group(
+  token: &Tok,
+  frames: &[CondFrame],
+  depth: &mut i32,
+  parens: &mut i32,
+) {
+  if !cond_live(frames) {
+    return;
+  }
+  match token {
+    Tok::Sym('{') => *depth += 1,
+    Tok::Sym('}') => *depth -= 1,
+    Tok::Sym('(') => *parens += 1,
+    Tok::Sym(')') => *parens -= 1,
+    _ => {}
+  }
 }
 
 fn push_cond(frames: &mut Vec<CondFrame>, decision: Option<bool>) {
@@ -764,16 +1322,57 @@ fn apply_directive(
 
 fn parse_define(body: &str) -> Option<(String, MacroDef)> {
   let name = first_ident(body)?;
-  let after = body[name.len()..].trim_start();
-  if after.starts_with('(') {
-    return Some((name.to_string(), MacroDef { body: None }));
+  let rest = &body[name.len()..];
+  // A space before `(` is an object-like macro whose body starts with `(`.
+  if rest.starts_with('(') {
+    let close = rest.find(')')?;
+    let params = parse_params(&rest[1..close])?;
+    return Some((
+      name.to_string(),
+      MacroDef {
+        params: Some(params),
+        body: rest[close + 1..].trim().to_string(),
+      },
+    ));
   }
   Some((
     name.to_string(),
     MacroDef {
-      body: Some(after.trim().to_string()),
+      params: None,
+      body: rest.trim().to_string(),
     },
   ))
+}
+
+fn parse_params(text: &str) -> Option<Vec<String>> {
+  let text = text.trim();
+  if text.is_empty() {
+    return Some(Vec::new());
+  }
+  let mut params = Vec::new();
+  for piece in text.split(',') {
+    let piece = piece.trim();
+    if first_ident(piece) != Some(piece) {
+      return None;
+    }
+    params.push(piece.to_string());
+  }
+  Some(params)
+}
+
+fn object_macro(body: &str) -> MacroDef {
+  MacroDef {
+    params: None,
+    body: body.to_string(),
+  }
+}
+
+/// Desktop GLSL does not define these. WebGL shaders test them.
+fn builtin_macros() -> HashMap<String, MacroDef> {
+  let mut macros = HashMap::new();
+  macros.insert("GL_ES".to_string(), object_macro("1"));
+  macros.insert("GL_FRAGMENT_PRECISION_HIGH".to_string(), object_macro("1"));
+  macros
 }
 
 fn first_ident(text: &str) -> Option<&str> {
@@ -994,7 +1593,10 @@ impl Pp<'_> {
     let Some(def) = self.macros.get(name) else {
       return Some(0);
     };
-    let body = def.body.clone()?.trim().to_string();
+    if def.params.is_some() {
+      return None;
+    }
+    let body = def.body.trim().to_string();
     if body.is_empty() {
       return None;
     }
@@ -1014,16 +1616,258 @@ impl Pp<'_> {
   }
 }
 
+/// Names whose `#define` would rewrite a token this pass already lowered.
+/// naga runs the preprocessor again, so those directives are commented out.
+fn keyword_macro(name: &str) -> bool {
+  matches!(
+    name,
+    "in"
+      | "out"
+      | "inout"
+      | "texture"
+      | "texture2D"
+      | "textureCube"
+      | "texture3D"
+      | "textureProj"
+      | "texture2DProj"
+      | "textureCubeProj"
+      | "textureLod"
+      | "textureProjLod"
+      | "textureGrad"
+      | "textureProjGrad"
+      | "texture2DLod"
+      | "textureCubeLod"
+      | "texture2DProjLod"
+      | "gl_FragColor"
+      | "gl_FragData"
+  )
+}
+
+fn only_builtin_condition(body: &str) -> bool {
+  let Ok(tokens) = tokenize(body) else {
+    return false;
+  };
+  let mut saw = false;
+  for token in tokens {
+    let Tok::Ident(name) = token else {
+      continue;
+    };
+    saw = true;
+    if name != "defined"
+      && name != "GL_ES"
+      && name != "GL_FRAGMENT_PRECISION_HIGH"
+    {
+      return false;
+    }
+  }
+  saw
+}
+
+/// `#ifdef GL_ES` becomes `#if 1` so naga takes the arm this pass expanded.
+/// The original text stays in a line comment.
+fn rewrite_directive_line(
+  text: &str,
+  macros: &HashMap<String, MacroDef>,
+) -> String {
+  if matches!(directive_name(text), Some("define" | "undef"))
+    && directive_body(text)
+      .and_then(first_ident)
+      .is_some_and(keyword_macro)
+  {
+    return format!("// {text}");
+  }
+  let Some(name) = directive_name(text) else {
+    return text.to_string();
+  };
+  if !matches!(name, "if" | "ifdef" | "ifndef" | "elif") {
+    return text.to_string();
+  }
+  let body = directive_body(text).unwrap_or("");
+  if !only_builtin_condition(body) {
+    return text.to_string();
+  }
+  let taken = match name {
+    "ifdef" => {
+      first_ident(body).is_some_and(|ident| macros.contains_key(ident))
+    }
+    "ifndef" => {
+      first_ident(body).is_some_and(|ident| !macros.contains_key(ident))
+    }
+    _ => match eval_pp(body, macros) {
+      Some(value) => value != 0,
+      None => return text.to_string(),
+    },
+  };
+  let keyword = if name == "elif" { "elif" } else { "if" };
+  format!("#{keyword} {} // {text}", u8::from(taken))
+}
+
+fn expand_macros(tokens: Vec<Tok>) -> Result<Vec<Tok>, String> {
+  let mut macros = builtin_macros();
+  let mut conds = Vec::new();
+  let mut out = Vec::new();
+  let mut i = 0;
+  while i < tokens.len() {
+    if let Tok::Line(text) = &tokens[i] {
+      let rewritten = rewrite_directive_line(text, &macros);
+      apply_directive(text, &mut macros, &mut conds)?;
+      out.push(Tok::Line(rewritten));
+      i += 1;
+      continue;
+    }
+    if !cond_live(&conds) {
+      out.push(tokens[i].clone());
+      i += 1;
+      continue;
+    }
+    if matches!(&tokens[i], Tok::Ident(_))
+      && let Some((expanded, next)) =
+        expand_ident_at(&tokens, i, &macros, &mut Vec::new())?
+    {
+      out.extend(expanded);
+      i = next;
+      continue;
+    }
+    out.push(tokens[i].clone());
+    i += 1;
+  }
+  Ok(out)
+}
+
+fn expand_ident_at(
+  tokens: &[Tok],
+  index: usize,
+  macros: &HashMap<String, MacroDef>,
+  disabled: &mut Vec<String>,
+) -> Result<Option<(Vec<Tok>, usize)>, String> {
+  let Tok::Ident(name) = &tokens[index] else {
+    return Ok(None);
+  };
+  if disabled.iter().any(|item| item == name) || disabled.len() > 32 {
+    return Ok(None);
+  }
+  let Some(def) = macros.get(name) else {
+    return Ok(None);
+  };
+  let params = def.params.clone();
+  let body = def.body.clone();
+  match params {
+    None => {
+      let body = tokenize(&body)?;
+      disabled.push(name.clone());
+      let expanded = expand_token_list(&body, macros, disabled)?;
+      disabled.pop();
+      Ok(Some((expanded, index + 1)))
+    }
+    Some(params) => {
+      let Some(open) = next_significant(tokens, index + 1) else {
+        return Ok(None);
+      };
+      if !matches!(tokens[open], Tok::Sym('(')) {
+        return Ok(None);
+      }
+      let end = call_end(tokens, index)?;
+      let mut args = split_macro_args(&tokens[open + 1..end - 1]);
+      // `name()` with one parameter is one empty argument.
+      if args.is_empty() && !params.is_empty() {
+        args.push(Vec::new());
+      }
+      if args.len() != params.len() {
+        return Err(format!("macro {name} expects {} arguments", params.len()));
+      }
+      let mut expanded_args = Vec::new();
+      for arg in args {
+        expanded_args.push(expand_token_list(&arg, macros, disabled)?);
+      }
+      let substituted =
+        substitute_params(&tokenize(&body)?, &params, &expanded_args);
+      disabled.push(name.clone());
+      let expanded = expand_token_list(&substituted, macros, disabled)?;
+      disabled.pop();
+      Ok(Some((expanded, end)))
+    }
+  }
+}
+
+fn expand_token_list(
+  tokens: &[Tok],
+  macros: &HashMap<String, MacroDef>,
+  disabled: &mut Vec<String>,
+) -> Result<Vec<Tok>, String> {
+  let mut out = Vec::new();
+  let mut i = 0;
+  while i < tokens.len() {
+    if matches!(&tokens[i], Tok::Ident(_))
+      && let Some((expanded, next)) =
+        expand_ident_at(tokens, i, macros, disabled)?
+    {
+      out.extend(expanded);
+      i = next;
+      continue;
+    }
+    out.push(tokens[i].clone());
+    i += 1;
+  }
+  Ok(out)
+}
+
+fn split_macro_args(tokens: &[Tok]) -> Vec<Vec<Tok>> {
+  if tokens.is_empty() {
+    return Vec::new();
+  }
+  let mut args = Vec::new();
+  let mut current = Vec::new();
+  let mut depth = 0i32;
+  for token in tokens {
+    match token {
+      Tok::Sym('(' | '[' | '{') => {
+        depth += 1;
+        current.push(token.clone());
+      }
+      Tok::Sym(')' | ']' | '}') => {
+        depth -= 1;
+        current.push(token.clone());
+      }
+      Tok::Sym(',') if depth == 0 => args.push(std::mem::take(&mut current)),
+      _ => current.push(token.clone()),
+    }
+  }
+  args.push(current);
+  args
+}
+
+fn substitute_params(
+  body: &[Tok],
+  params: &[String],
+  args: &[Vec<Tok>],
+) -> Vec<Tok> {
+  let mut out = Vec::new();
+  for token in body {
+    let Tok::Ident(name) = token else {
+      out.push(token.clone());
+      continue;
+    };
+    if let Some(index) = params.iter().position(|param| param == name) {
+      out.extend(args[index].iter().cloned());
+    } else {
+      out.push(token.clone());
+    }
+  }
+  out
+}
+
 fn extract(source: &str) -> Result<Extracted, String> {
-  let tokens = strip(tokenize(source)?)?;
+  let tokens = expand_macros(strip(tokenize(source)?)?)?;
   let mut out = Vec::new();
   let mut members = Vec::new();
   let mut samplers = Vec::new();
   let mut blocks = Vec::new();
-  let mut macros = HashMap::new();
+  let mut structs = Vec::new();
+  let mut macros = builtin_macros();
   let mut conds = Vec::new();
   let mut i = 0;
   let mut depth = 0i32;
+  let mut parens = 0i32;
   while i < tokens.len() {
     if let Tok::Line(text) = &tokens[i] {
       apply_directive(text, &mut macros, &mut conds)?;
@@ -1031,15 +1875,27 @@ fn extract(source: &str) -> Result<Extracted, String> {
       i += 1;
       continue;
     }
+    if depth == 0
+      && parens == 0
+      && cond_live(&conds)
+      && matches!(&tokens[i], Tok::Ident(name) if name == "struct")
+    {
+      let parsed = parse_struct(&tokens, i)?;
+      note_struct(&mut structs, parsed.def)?;
+      out.extend(parsed.instances);
+      i = parsed.next;
+      continue;
+    }
     // A uniform inside `#if` stays in the source unless that branch is
     // live. naga then keeps the taken arm. Hoisting an inactive sampler
     // would require a texture the draw never binds.
     if depth == 0
+      && parens == 0
       && cond_live(&conds)
       && matches!(&tokens[i], Tok::Ident(name) if name == "uniform")
     {
       let binding = layout_binding_at_end(&out);
-      let parsed = parse_uniform(&tokens, i)?;
+      let parsed = parse_uniform(&tokens, i, &structs, &macros)?;
       match parsed.kind {
         UniformKind::Loose(decls) => {
           if let Some(start) = layout_start_at_end(&out) {
@@ -1047,7 +1903,9 @@ fn extract(source: &str) -> Result<Extracted, String> {
           }
           for decl in decls {
             match decl.ty {
-              TypeKind::Sampler(kind) => samplers.push((decl.name, kind)),
+              TypeKind::Sampler(kind) => {
+                samplers.push((decl.name, kind, decl.count, decl.array));
+              }
               _ => members.push(decl),
             }
           }
@@ -1062,15 +1920,19 @@ fn extract(source: &str) -> Result<Extracted, String> {
         }
       }
     }
-    match &tokens[i] {
-      Tok::Sym('{') => depth += 1,
-      Tok::Sym('}') => {
-        depth -= 1;
-        if depth < 0 {
-          return Err("unbalanced '}'".to_string());
+    if cond_live(&conds) {
+      match &tokens[i] {
+        Tok::Sym('{') => depth += 1,
+        Tok::Sym('}') => {
+          depth -= 1;
+          if depth < 0 {
+            return Err("unbalanced '}'".to_string());
+          }
         }
+        Tok::Sym('(') => parens += 1,
+        Tok::Sym(')') => parens -= 1,
+        _ => {}
       }
-      _ => {}
     }
     out.push(tokens[i].clone());
     i += 1;
@@ -1086,7 +1948,61 @@ fn extract(source: &str) -> Result<Extracted, String> {
     members,
     samplers,
     blocks,
+    structs,
   })
+}
+
+struct ParsedStruct {
+  def: StructDef,
+  instances: Vec<Tok>,
+  next: usize,
+}
+
+fn parse_struct(tokens: &[Tok], at: usize) -> Result<ParsedStruct, String> {
+  let name_at = next_significant(tokens, at + 1)
+    .ok_or_else(|| "expected a struct name".to_string())?;
+  let Tok::Ident(name) = &tokens[name_at] else {
+    return Err("expected a struct name".to_string());
+  };
+  let name = name.clone();
+  let open = next_significant(tokens, name_at + 1)
+    .ok_or_else(|| "expected '{' after a struct name".to_string())?;
+  if !matches!(tokens[open], Tok::Sym('{')) {
+    return Err("expected '{' after a struct name".to_string());
+  }
+  let close = matching_close(tokens, open)
+    .ok_or_else(|| "unbalanced struct".to_string())?;
+  let mut source = emit_tokens(&tokens[at..=close]);
+  source.push(';');
+  source.push('\n');
+  let def = StructDef {
+    name: name.clone(),
+    source,
+  };
+  let after = next_significant(tokens, close + 1)
+    .ok_or_else(|| "expected ';' after a struct".to_string())?;
+  if matches!(tokens[after], Tok::Sym(';')) {
+    return Ok(ParsedStruct {
+      def,
+      instances: Vec::new(),
+      next: after + 1,
+    });
+  }
+  let mut instances = vec![Tok::Ident(name), Tok::Space(" ".to_string())];
+  let mut cursor = close + 1;
+  while cursor < tokens.len() {
+    instances.push(tokens[cursor].clone());
+    if matches!(tokens[cursor], Tok::Sym(';')) {
+      instances.push(Tok::Space("\n".to_string()));
+      return Ok(ParsedStruct {
+        def,
+        instances,
+        next: cursor + 1,
+      });
+    }
+    cursor += 1;
+  }
+  Err("expected ';' after a struct".to_string())
 }
 
 struct ParsedUniform {
@@ -1099,9 +2015,97 @@ enum UniformKind {
   Block { name: String },
 }
 
+fn parse_declarators(
+  tokens: &[Tok],
+  type_at: usize,
+  type_name: &str,
+  ty: TypeKind,
+  macros: &HashMap<String, MacroDef>,
+) -> Result<ParsedUniform, String> {
+  let mut decls = Vec::new();
+  let mut cursor = type_at + 1;
+  loop {
+    let name_at = next_significant(tokens, cursor)
+      .ok_or_else(|| "expected a uniform name".to_string())?;
+    let Tok::Ident(name) = &tokens[name_at] else {
+      return Err("expected a uniform name".to_string());
+    };
+    let name = name.clone();
+    cursor = name_at + 1;
+    let mut count = 1u32;
+    let mut array = false;
+    if let Some(bracket) = next_significant(tokens, cursor)
+      && matches!(tokens[bracket], Tok::Sym('['))
+    {
+      array = true;
+      let number = next_significant(tokens, bracket + 1)
+        .ok_or_else(|| "expected an array length".to_string())?;
+      count = uniform_array_length(&tokens[number], macros)?;
+      let close = next_significant(tokens, number + 1)
+        .ok_or_else(|| "expected ']'".to_string())?;
+      if !matches!(tokens[close], Tok::Sym(']')) {
+        return Err("expected ']'".to_string());
+      }
+      cursor = close + 1;
+    }
+    decls.push(Member {
+      name,
+      type_name: type_name.to_string(),
+      ty,
+      count,
+      array,
+    });
+    let sep = next_significant(tokens, cursor)
+      .ok_or_else(|| "expected ';' after uniform".to_string())?;
+    match &tokens[sep] {
+      Tok::Sym(',') => cursor = sep + 1,
+      Tok::Sym(';') => {
+        return Ok(ParsedUniform {
+          kind: UniformKind::Loose(decls),
+          next: sep + 1,
+        });
+      }
+      _ => return Err("expected ';' after uniform".to_string()),
+    }
+  }
+}
+
+fn uniform_array_length(
+  token: &Tok,
+  macros: &HashMap<String, MacroDef>,
+) -> Result<u32, String> {
+  let value = match token {
+    Tok::Num(text) => {
+      if text.contains('.') || text.contains('e') || text.contains('E') {
+        return Err("uniform array length must be an integer".to_string());
+      }
+      text
+        .parse::<u32>()
+        .map_err(|_| "uniform array length is out of range".to_string())?
+    }
+    Tok::Ident(name) => {
+      let value = eval_pp(name, macros)
+        .ok_or_else(|| "uniform array length must be an integer".to_string())?;
+      if value <= 0 || value > i64::from(u32::MAX) {
+        return Err("uniform array length is out of range".to_string());
+      }
+      value as u32
+    }
+    _ => {
+      return Err("uniform array length must be an integer".to_string());
+    }
+  };
+  if value == 0 {
+    return Err("uniform array length must be positive".to_string());
+  }
+  Ok(value)
+}
+
 fn parse_uniform(
   tokens: &[Tok],
   uniform_at: usize,
+  structs: &[StructDef],
+  macros: &HashMap<String, MacroDef>,
 ) -> Result<ParsedUniform, String> {
   let type_at = next_significant(tokens, uniform_at + 1)
     .ok_or_else(|| "expected a type after uniform".to_string())?;
@@ -1109,64 +2113,16 @@ fn parse_uniform(
     return Err("expected a name after uniform".to_string());
   };
   if let Some(ty) = classify_type(type_name) {
-    let mut decls = Vec::new();
-    let mut cursor = type_at + 1;
-    loop {
-      let name_at = next_significant(tokens, cursor)
-        .ok_or_else(|| "expected a uniform name".to_string())?;
-      let Tok::Ident(name) = &tokens[name_at] else {
-        return Err("expected a uniform name".to_string());
-      };
-      let name = name.clone();
-      cursor = name_at + 1;
-      let mut count = 1u32;
-      if let Some(bracket) = next_significant(tokens, cursor)
-        && matches!(tokens[bracket], Tok::Sym('['))
-      {
-        let number = next_significant(tokens, bracket + 1)
-          .ok_or_else(|| "expected an array length".to_string())?;
-        let Tok::Num(text) = &tokens[number] else {
-          return Err("uniform array length must be an integer".to_string());
-        };
-        if text.contains('.') || text.contains('e') || text.contains('E') {
-          return Err("uniform array length must be an integer".to_string());
-        }
-        count = text
-          .parse::<u32>()
-          .map_err(|_| "uniform array length is out of range".to_string())?;
-        if count == 0 {
-          return Err("uniform array length must be positive".to_string());
-        }
-        let close = next_significant(tokens, number + 1)
-          .ok_or_else(|| "expected ']'".to_string())?;
-        if !matches!(tokens[close], Tok::Sym(']')) {
-          return Err("expected ']'".to_string());
-        }
-        cursor = close + 1;
-      }
-      decls.push(Member {
-        name,
-        type_name: type_name.clone(),
-        ty,
-        count,
-      });
-      let sep = next_significant(tokens, cursor)
-        .ok_or_else(|| "expected ';' after uniform".to_string())?;
-      match &tokens[sep] {
-        Tok::Sym(',') => cursor = sep + 1,
-        Tok::Sym(';') => {
-          return Ok(ParsedUniform {
-            kind: UniformKind::Loose(decls),
-            next: sep + 1,
-          });
-        }
-        _ => return Err("expected ';' after uniform".to_string()),
-      }
-    }
+    return parse_declarators(tokens, type_at, type_name, ty, macros);
   }
   let name = type_name.clone();
   let open = next_significant(tokens, type_at + 1)
     .ok_or_else(|| "expected '{' in a uniform block".to_string())?;
+  if structs.iter().any(|def| def.name == name)
+    && !matches!(tokens[open], Tok::Sym('{'))
+  {
+    return parse_declarators(tokens, type_at, &name, TypeKind::Struct, macros);
+  }
   if !matches!(tokens[open], Tok::Sym('{')) {
     return Err(format!("unsupported uniform type {name}"));
   }
@@ -1204,20 +2160,38 @@ fn lower_syntax(
   stage: Stage,
   language: Language,
   plan: &Plan,
-) -> Result<(Vec<Tok>, bool), String> {
+) -> Result<(Vec<Tok>, bool, bool), String> {
   let mut out = Vec::new();
   let mut frag_color = false;
+  let mut needs_modf = false;
   // `#define gl_FragColor pc_fragColor` already names the draw buffer.
   // Rewriting the identifier and adding `yz_frag_color` would declare two
   // outputs at location 0.
   let frag_alias = frag_color_alias(&tokens);
+  let mut macros = builtin_macros();
+  let mut conds = Vec::new();
   let mut i = 0;
   while i < tokens.len() {
+    if let Tok::Line(text) = &tokens[i] {
+      apply_directive(text, &mut macros, &mut conds)?;
+      out.push(tokens[i].clone());
+      i += 1;
+      continue;
+    }
     let Tok::Ident(name) = &tokens[i] else {
       out.push(tokens[i].clone());
       i += 1;
       continue;
     };
+    // An inactive branch is removed by naga's preprocessor. Rewriting it
+    // would reject an extension call the program never compiles, or would
+    // sample a uniform that branch never declares.
+    let live = cond_live(&conds);
+    if !live {
+      out.push(tokens[i].clone());
+      i += 1;
+      continue;
+    }
     if matches!(name.as_str(), "dFdx" | "dFdy" | "fwidth")
       && next_significant(&tokens, i + 1)
         .is_some_and(|at| matches!(tokens[at], Tok::Sym('(')))
@@ -1259,8 +2233,8 @@ fn lower_syntax(
       continue;
     }
     if name == "gl_FragColor" {
-      if frag_alias {
-        out.push(tokens[i].clone());
+      if let Some(alias) = &frag_alias {
+        out.push(Tok::Ident(alias.clone()));
       } else {
         frag_color = true;
         out.push(Tok::Ident("yz_frag_color".to_string()));
@@ -1276,8 +2250,12 @@ fn lower_syntax(
     if name == "gl_FragData"
       && let Some(close) = frag_data_zero(&tokens, i)
     {
-      frag_color = true;
-      out.push(Tok::Ident("yz_frag_color".to_string()));
+      if let Some(alias) = &frag_alias {
+        out.push(Tok::Ident(alias.clone()));
+      } else {
+        frag_color = true;
+        out.push(Tok::Ident("yz_frag_color".to_string()));
+      }
       i = close + 1;
       continue;
     }
@@ -1288,6 +2266,15 @@ fn lower_syntax(
     }
     if name == "gl_InstanceID" {
       out.push(Tok::Ident("gl_InstanceIndex".to_string()));
+      i += 1;
+      continue;
+    }
+    if name == "modf"
+      && next_significant(&tokens, i + 1)
+        .is_some_and(|at| matches!(tokens[at], Tok::Sym('(')))
+    {
+      needs_modf = true;
+      out.push(Tok::Ident("yz_modf".to_string()));
       i += 1;
       continue;
     }
@@ -1304,7 +2291,7 @@ fn lower_syntax(
     out.push(tokens[i].clone());
     i += 1;
   }
-  Ok((out, frag_color))
+  Ok((out, frag_color, needs_modf))
 }
 
 /// `gl_FragData[0]` is the ES 1.00 draw buffer 0. Other indices stay
@@ -1359,13 +2346,14 @@ fn rewrite_call(
   let arg = &call[open + 1..arg_end];
   let mut rewritten = vec![Tok::Ident(function.to_string())];
   rewritten.extend(call[1..=open].iter().cloned());
-  if let Some(sampler) = sole_sampler(arg, plan) {
+  if let Some(sampler) = sampler_from_arg(arg, plan)? {
+    let (tex_name, samp_name) = sampler_stems(sampler);
     rewritten.push(Tok::Ident(sampler_ctor(sampler.kind).to_string()));
     rewritten.push(Tok::Sym('('));
-    rewritten.push(Tok::Ident(format!("{}_yz_tex", sampler.name)));
+    rewritten.push(Tok::Ident(tex_name));
     rewritten.push(Tok::Sym(','));
     rewritten.push(Tok::Space(" ".to_string()));
-    rewritten.push(Tok::Ident(format!("{}_yz_samp", sampler.name)));
+    rewritten.push(Tok::Ident(samp_name));
     rewritten.push(Tok::Sym(')'));
   } else {
     rewritten.extend(arg.iter().cloned());
@@ -1374,22 +2362,72 @@ fn rewrite_call(
   Ok(rewritten)
 }
 
-fn sole_sampler<'a>(arg: &[Tok], plan: &'a Plan) -> Option<&'a SamplerUniform> {
-  let mut found = None;
-  for token in arg {
-    if matches!(token, Tok::Space(_)) {
-      continue;
+fn sampler_from_arg<'a>(
+  arg: &[Tok],
+  plan: &'a Plan,
+) -> Result<Option<&'a SamplerUniform>, String> {
+  let significant = arg
+    .iter()
+    .filter(|token| !matches!(token, Tok::Space(_)))
+    .collect::<Vec<_>>();
+  let Some(Tok::Ident(name)) = significant.first().map(|token| &**token) else {
+    return Ok(None);
+  };
+  let Some(base) = plan
+    .samplers
+    .iter()
+    .find(|sampler| sampler.name == *name && sampler.element == 0)
+  else {
+    return Ok(None);
+  };
+  if significant.len() == 1 {
+    if base.count > 1 {
+      return Err("sampler array index must be constant".to_string());
     }
-    if found.is_some() {
-      return None;
-    }
-    let Tok::Ident(name) = token else {
-      return None;
-    };
-    found = Some(name);
+    return Ok(Some(base));
   }
-  let name = found?;
-  plan.samplers.iter().find(|sampler| sampler.name == *name)
+  let open = matches!(
+    significant.get(1).map(|token| &**token),
+    Some(Tok::Sym('['))
+  );
+  let close = matches!(
+    significant.get(3).map(|token| &**token),
+    Some(Tok::Sym(']'))
+  );
+  if !(significant.len() == 4 && open && close) {
+    if base.count > 1 && open {
+      return Err("sampler array index must be constant".to_string());
+    }
+    return Ok(None);
+  }
+  if base.count == 1 {
+    // `sampler2D map[1]` is still indexed. A bare sampler is not.
+    let Tok::Num(text) = significant[2] else {
+      return Err("sampler array index must be constant".to_string());
+    };
+    if text == "0" {
+      return Ok(Some(base));
+    }
+    return Err("sampler array index is out of range".to_string());
+  }
+  let Tok::Num(text) = significant[2] else {
+    return Err("sampler array index must be constant".to_string());
+  };
+  if text.contains('.') || text.contains('e') || text.contains('E') {
+    return Err("sampler array index must be constant".to_string());
+  }
+  let index = text
+    .parse::<u32>()
+    .map_err(|_| "sampler array index must be constant".to_string())?;
+  if index >= base.count {
+    return Err("sampler array index is out of range".to_string());
+  }
+  Ok(
+    plan
+      .samplers
+      .iter()
+      .find(|sampler| sampler.name == *name && sampler.element == index),
+  )
 }
 
 fn call_end(tokens: &[Tok], fn_at: usize) -> Result<usize, String> {
@@ -1407,6 +2445,205 @@ fn call_end(tokens: &[Tok], fn_at: usize) -> Result<usize, String> {
   Err("unbalanced '('".to_string())
 }
 
+struct SplitMatrix {
+  name: String,
+  type_name: String,
+  columns: u32,
+}
+
+fn matrix_input_shape(type_name: &str) -> Option<(u32, &'static str)> {
+  match classify_type(type_name)? {
+    TypeKind::Matrix { columns, rows } => {
+      let column = match rows {
+        2 => "vec2",
+        3 => "vec3",
+        4 => "vec4",
+        _ => return None,
+      };
+      Some((u32::from(columns), column))
+    }
+    _ => None,
+  }
+}
+
+/// naga rejects a matrix as an entry-point input. A WebGL matrix attribute
+/// is that many column vectors at consecutive locations, and
+/// `getActiveAttrib` still reports the matrix.
+fn split_vertex_matrix_inputs(
+  tokens: &[Tok],
+) -> Result<(Vec<Tok>, Vec<SplitMatrix>), String> {
+  let mut groups = Vec::new();
+  let mut edits = Vec::new();
+  let mut macros = builtin_macros();
+  let mut conds = Vec::new();
+  let mut depth = 0i32;
+  let mut parens = 0i32;
+  let mut i = 0;
+  while i < tokens.len() {
+    match &tokens[i] {
+      Tok::Line(text) => {
+        apply_directive(text, &mut macros, &mut conds)?;
+      }
+      Tok::Ident(name)
+        if depth == 0 && parens == 0 && cond_live(&conds) && name == "in" =>
+      {
+        if let Some(edit) = matrix_input_edit(tokens, i, &mut groups)? {
+          i = edit.1;
+          edits.push(edit);
+          continue;
+        }
+      }
+      token => count_live_group(token, &conds, &mut depth, &mut parens),
+    }
+    i += 1;
+  }
+  let tokens = apply_edits(tokens, &edits);
+  let tokens = replace_matrix_uses(&tokens, &groups);
+  Ok((tokens, groups))
+}
+
+fn matrix_input_edit(
+  tokens: &[Tok],
+  io_at: usize,
+  groups: &mut Vec<SplitMatrix>,
+) -> Result<Option<(usize, usize, Vec<Tok>)>, String> {
+  let type_at = next_significant(tokens, io_at + 1).unwrap_or(io_at);
+  let Tok::Ident(type_name) = &tokens[type_at] else {
+    return Ok(None);
+  };
+  let Some((columns, column_type)) = matrix_input_shape(type_name) else {
+    return Ok(None);
+  };
+  let type_name = type_name.clone();
+  let mut names = Vec::new();
+  let mut cursor = type_at + 1;
+  while let Some(name_at) = next_significant(tokens, cursor) {
+    let Tok::Ident(var_name) = &tokens[name_at] else {
+      break;
+    };
+    if var_name == "main" {
+      break;
+    }
+    if next_significant(tokens, name_at + 1)
+      .is_some_and(|at| matches!(tokens[at], Tok::Sym('[')))
+    {
+      return Ok(None);
+    }
+    names.push(var_name.clone());
+    cursor = name_at + 1;
+    let Some(sep) = next_significant(tokens, cursor) else {
+      break;
+    };
+    match &tokens[sep] {
+      Tok::Sym(',') => cursor = sep + 1,
+      _ => break,
+    }
+  }
+  if names.is_empty() {
+    return Ok(None);
+  }
+  let start = io_decl_start(tokens, io_at);
+  let end = statement_end(tokens, io_at)
+    .ok_or_else(|| "expected ';' after a matrix attribute".to_string())?;
+  let explicit = explicit_location(tokens, qualifier_start(tokens, io_at));
+  let mut replacement = Vec::new();
+  for (ordinal, name) in names.iter().enumerate() {
+    for column in 0..columns {
+      if let Some(base) = explicit {
+        let location = base + ordinal as u32 * columns + column;
+        replacement.extend(location_prefix(location));
+      }
+      replacement.push(Tok::Ident("in".to_string()));
+      replacement.push(Tok::Space(" ".to_string()));
+      replacement.push(Tok::Ident(column_type.to_string()));
+      replacement.push(Tok::Space(" ".to_string()));
+      replacement.push(Tok::Ident(format!("{name}_yz_c{column}")));
+      replacement.push(Tok::Sym(';'));
+      replacement.push(Tok::Space("\n".to_string()));
+    }
+    groups.push(SplitMatrix {
+      name: name.clone(),
+      type_name: type_name.clone(),
+      columns,
+    });
+  }
+  Ok(Some((start, end, replacement)))
+}
+
+fn location_prefix(location: u32) -> Vec<Tok> {
+  vec![
+    Tok::Ident("layout".to_string()),
+    Tok::Sym('('),
+    Tok::Ident("location".to_string()),
+    Tok::Space(" ".to_string()),
+    Tok::Sym('='),
+    Tok::Space(" ".to_string()),
+    Tok::Num(location.to_string()),
+    Tok::Sym(')'),
+    Tok::Space(" ".to_string()),
+  ]
+}
+
+fn replace_matrix_uses(tokens: &[Tok], groups: &[SplitMatrix]) -> Vec<Tok> {
+  let mut out = Vec::new();
+  for token in tokens {
+    let Tok::Ident(name) = token else {
+      out.push(token.clone());
+      continue;
+    };
+    let Some(group) = groups.iter().find(|group| group.name == *name) else {
+      out.push(token.clone());
+      continue;
+    };
+    out.push(Tok::Ident(group.type_name.clone()));
+    out.push(Tok::Sym('('));
+    for column in 0..group.columns {
+      if column > 0 {
+        out.push(Tok::Sym(','));
+        out.push(Tok::Space(" ".to_string()));
+      }
+      out.push(Tok::Ident(format!("{name}_yz_c{column}")));
+    }
+    out.push(Tok::Sym(')'));
+  }
+  out
+}
+
+fn collapse_matrix_inputs(
+  inputs: Vec<IoVar>,
+  groups: &[SplitMatrix],
+) -> Vec<IoVar> {
+  let mut out = Vec::new();
+  for input in inputs {
+    let Some((group, column)) = matrix_column(&input.name, groups) else {
+      out.push(input);
+      continue;
+    };
+    if column == 0 {
+      out.push(IoVar {
+        name: group.name.clone(),
+        location: input.location,
+        type_name: group.type_name.clone(),
+      });
+    }
+  }
+  out
+}
+
+fn matrix_column<'a>(
+  name: &str,
+  groups: &'a [SplitMatrix],
+) -> Option<(&'a SplitMatrix, u32)> {
+  for group in groups {
+    for column in 0..group.columns {
+      if name == format!("{}_yz_c{column}", group.name) {
+        return Some((group, column));
+      }
+    }
+  }
+  None
+}
+
 type LocatedShaders = Result<(Vec<Tok>, Vec<IoVar>, Vec<IoVar>), String>;
 
 /// naga accepts one parameter qualifier. GLSL ES stacks them (`const in`,
@@ -1416,21 +2653,24 @@ type LocatedShaders = Result<(Vec<Tok>, Vec<IoVar>, Vec<IoVar>), String>;
 fn relax_parameter_qualifiers(tokens: Vec<Tok>) -> Vec<Tok> {
   let mut depth = 0i32;
   let mut parens = 0i32;
+  let mut macros = builtin_macros();
+  let mut conds = Vec::new();
   let mut out = Vec::with_capacity(tokens.len());
   for (index, token) in tokens.iter().enumerate() {
-    match token {
-      Tok::Sym('{') => depth += 1,
-      Tok::Sym('}') => depth -= 1,
-      Tok::Sym('(') => parens += 1,
-      Tok::Sym(')') => parens -= 1,
-      Tok::Ident(name)
-        if depth == 0
+    if let Tok::Line(text) = token {
+      let _ = apply_directive(text, &mut macros, &mut conds);
+      out.push(token.clone());
+      continue;
+    }
+    let drop = cond_live(&conds)
+      && matches!(token, Tok::Ident(name) if {
+        depth == 0
           && parens > 0
-          && drop_parameter_qualifier(name, &tokens, index) =>
-      {
-        continue;
-      }
-      _ => {}
+          && drop_parameter_qualifier(name, &tokens, index)
+      });
+    count_live_group(token, &conds, &mut depth, &mut parens);
+    if drop {
+      continue;
     }
     out.push(token.clone());
   }
@@ -1463,6 +2703,184 @@ fn drop_parameter_qualifier(name: &str, tokens: &[Tok], index: usize) -> bool {
   true
 }
 
+/// Drops a fragment `in` that nothing reads when the vertex does not write
+/// it. A read of an unmatched name stays, so the link still reports it.
+fn strip_unmatched_inputs(
+  tokens: &[Tok],
+  varyings: &HashMap<String, u32>,
+) -> Result<Vec<Tok>, String> {
+  let uses = live_ident_counts(tokens)?;
+  let mut edits = Vec::new();
+  let mut depth = 0i32;
+  let mut parens = 0i32;
+  let mut macros = builtin_macros();
+  let mut conds = Vec::new();
+  let mut i = 0;
+  while i < tokens.len() {
+    count_live_group(&tokens[i], &conds, &mut depth, &mut parens);
+    match &tokens[i] {
+      Tok::Line(text) => {
+        apply_directive(text, &mut macros, &mut conds)?;
+      }
+      Tok::Ident(name)
+        if depth == 0 && parens == 0 && cond_live(&conds) && name == "in" =>
+      {
+        if let Some(edit) = fragment_input_edit(tokens, i, &uses, varyings)? {
+          i = edit.1;
+          edits.push(edit);
+          continue;
+        }
+      }
+      _ => {}
+    }
+    i += 1;
+  }
+  Ok(apply_edits(tokens, &edits))
+}
+
+fn live_ident_counts(tokens: &[Tok]) -> Result<HashMap<String, u32>, String> {
+  let mut counts = HashMap::new();
+  let mut macros = builtin_macros();
+  let mut conds = Vec::new();
+  for token in tokens {
+    if let Tok::Line(text) = token {
+      apply_directive(text, &mut macros, &mut conds)?;
+      continue;
+    }
+    if !cond_live(&conds) {
+      continue;
+    }
+    if let Tok::Ident(name) = token {
+      *counts.entry(name.clone()).or_insert(0) += 1;
+    }
+  }
+  Ok(counts)
+}
+
+/// `(start, end, replacement)` when this `in` declaration drops a name.
+/// `end` is exclusive. `None` leaves the declaration alone.
+fn fragment_input_edit(
+  tokens: &[Tok],
+  io_at: usize,
+  uses: &HashMap<String, u32>,
+  varyings: &HashMap<String, u32>,
+) -> Result<Option<(usize, usize, Vec<Tok>)>, String> {
+  let type_at = next_significant(tokens, io_at + 1).unwrap_or(io_at);
+  let Tok::Ident(type_name) = &tokens[type_at] else {
+    return Ok(None);
+  };
+  if classify_type(type_name).is_none() {
+    return Ok(None);
+  }
+  let mut names = Vec::new();
+  let mut cursor = type_at + 1;
+  while let Some(name_at) = next_significant(tokens, cursor) {
+    let Tok::Ident(var_name) = &tokens[name_at] else {
+      break;
+    };
+    if var_name == "main" {
+      break;
+    }
+    let mut end = name_at + 1;
+    if let Some(bracket) = next_significant(tokens, end)
+      && matches!(tokens[bracket], Tok::Sym('['))
+    {
+      let mut depth = 0i32;
+      for (index, token) in tokens.iter().enumerate().skip(bracket) {
+        match token {
+          Tok::Sym('[') => depth += 1,
+          Tok::Sym(']') => {
+            depth -= 1;
+            if depth == 0 {
+              end = index + 1;
+              break;
+            }
+          }
+          _ => {}
+        }
+      }
+    }
+    names.push((var_name.clone(), name_at, end));
+    cursor = end;
+    let Some(sep) = next_significant(tokens, cursor) else {
+      break;
+    };
+    match &tokens[sep] {
+      Tok::Sym(',') => cursor = sep + 1,
+      _ => break,
+    }
+  }
+  if names.is_empty() {
+    return Ok(None);
+  }
+  let droppable = |name: &str| {
+    uses.get(name).copied().unwrap_or(0) <= 1 && !varyings.contains_key(name)
+  };
+  if !names.iter().any(|(name, _, _)| droppable(name)) {
+    return Ok(None);
+  }
+  let start = io_decl_start(tokens, io_at);
+  let end = statement_end(tokens, io_at)
+    .ok_or_else(|| "expected ';' after a fragment input".to_string())?;
+  if names.iter().all(|(name, _, _)| droppable(name)) {
+    return Ok(Some((start, end, Vec::new())));
+  }
+  let mut replacement = tokens[start..=type_at].to_vec();
+  let mut first = true;
+  for (name, name_at, name_end) in &names {
+    if droppable(name) {
+      continue;
+    }
+    if !first {
+      replacement.push(Tok::Sym(','));
+    }
+    first = false;
+    replacement.push(Tok::Space(" ".to_string()));
+    replacement.extend(tokens[*name_at..*name_end].iter().cloned());
+  }
+  replacement.push(Tok::Sym(';'));
+  Ok(Some((start, end, replacement)))
+}
+
+fn io_decl_start(tokens: &[Tok], io_at: usize) -> usize {
+  let mut start = qualifier_start(tokens, io_at);
+  if let Some(close) = prev_significant(tokens, start)
+    && matches!(tokens[close], Tok::Sym(')'))
+    && let Some(open) = matching_open(tokens, close)
+    && let Some(layout) = prev_significant(tokens, open)
+    && matches!(&tokens[layout], Tok::Ident(name) if name == "layout")
+  {
+    start = layout;
+  }
+  start
+}
+
+fn statement_end(tokens: &[Tok], from: usize) -> Option<usize> {
+  let mut parens = 0i32;
+  for (index, token) in tokens.iter().enumerate().skip(from) {
+    match token {
+      Tok::Sym('(') => parens += 1,
+      Tok::Sym(')') => parens -= 1,
+      Tok::Sym(';') if parens == 0 => return Some(index + 1),
+      Tok::Sym('{') => return None,
+      _ => {}
+    }
+  }
+  None
+}
+
+fn apply_edits(tokens: &[Tok], edits: &[(usize, usize, Vec<Tok>)]) -> Vec<Tok> {
+  let mut out = Vec::new();
+  let mut cursor = 0;
+  for (start, end, replacement) in edits {
+    out.extend(tokens[cursor..*start].iter().cloned());
+    out.extend(replacement.iter().cloned());
+    cursor = *end;
+  }
+  out.extend(tokens[cursor..].iter().cloned());
+  out
+}
+
 fn insert_locations(
   tokens: &[Tok],
   stage: Stage,
@@ -1472,7 +2890,10 @@ fn insert_locations(
   let mut inserts: HashMap<usize, u32> = HashMap::new();
   let mut inputs = Vec::new();
   let mut outputs = Vec::new();
-  let mut used: HashSet<u32> = HashSet::new();
+  // Attribute locations, varying locations, and fragment outputs are three
+  // spaces. A vertex `out` may use location 0 while an attribute also does.
+  let mut used_in: HashSet<u32> = HashSet::new();
+  let mut used_out: HashSet<u32> = HashSet::new();
   let mut depth = 0i32;
   // `in` and `out` on a function parameter are not shader inputs. Those
   // qualifiers sit inside the parameter list, still at brace depth 0.
@@ -1484,20 +2905,22 @@ fn insert_locations(
   let mut conds = Vec::new();
   let mut i = 0;
   while i < tokens.len() {
+    count_live_group(&tokens[i], &conds, &mut depth, &mut parens);
     match &tokens[i] {
       Tok::Line(text) => {
         apply_directive(text, &mut macros, &mut conds)?;
       }
-      Tok::Sym('{') => depth += 1,
-      Tok::Sym('}') => depth -= 1,
-      Tok::Sym('(') => parens += 1,
-      Tok::Sym(')') => parens -= 1,
       Tok::Ident(name)
         if depth == 0
           && parens == 0
           && cond_live(&conds)
           && (name == "in" || name == "out") =>
       {
+        let used = if name == "in" {
+          &mut used_in
+        } else {
+          &mut used_out
+        };
         let start = qualifier_start(tokens, i);
         let explicit = if start > 0 {
           explicit_location(tokens, start)
@@ -1567,7 +2990,7 @@ fn insert_locations(
             }
             location
           } else {
-            allocate_location(&mut used)
+            allocate_location(used)
           };
           let var = IoVar {
             name: var_name,
@@ -1668,14 +3091,21 @@ fn inject_clip_z(tokens: &mut Vec<Tok>) {
   );
   let mut points = vec![body.end];
   let mut depth = 0i32;
+  let mut parens = 0i32;
+  let mut macros = builtin_macros();
+  let mut conds = Vec::new();
   for (index, token) in
     tokens.iter().enumerate().take(body.end).skip(body.start)
   {
-    match token {
-      Tok::Sym('{') => depth += 1,
-      Tok::Sym('}') => depth -= 1,
-      Tok::Ident(name) if name == "return" && depth >= 0 => points.push(index),
-      _ => {}
+    if let Tok::Line(text) = token {
+      let _ = apply_directive(text, &mut macros, &mut conds);
+      continue;
+    }
+    let returns = cond_live(&conds)
+      && matches!(token, Tok::Ident(name) if name == "return" && depth >= 0);
+    count_live_group(token, &conds, &mut depth, &mut parens);
+    if returns {
+      points.push(index);
     }
   }
   points.sort_unstable();
@@ -1692,12 +3122,19 @@ struct Span {
 
 fn main_body(tokens: &[Tok]) -> Option<Span> {
   let mut depth = 0i32;
+  let mut parens = 0i32;
+  let mut macros = builtin_macros();
+  let mut conds = Vec::new();
   let mut i = 0;
   while i < tokens.len() {
+    if let Tok::Line(text) = &tokens[i] {
+      let _ = apply_directive(text, &mut macros, &mut conds);
+      i += 1;
+      continue;
+    }
+    let live = cond_live(&conds);
     match &tokens[i] {
-      Tok::Sym('{') => depth += 1,
-      Tok::Sym('}') => depth -= 1,
-      Tok::Ident(name) if depth == 0 && name == "main" => {
+      Tok::Ident(name) if live && depth == 0 && name == "main" => {
         let open = next_significant(tokens, i + 1)?;
         if !matches!(tokens[open], Tok::Sym('(')) {
           i += 1;
@@ -1716,6 +3153,7 @@ fn main_body(tokens: &[Tok]) -> Option<Span> {
       }
       _ => {}
     }
+    count_live_group(&tokens[i], &conds, &mut depth, &mut parens);
     i += 1;
   }
   None
@@ -1731,8 +3169,15 @@ fn inject_block_layouts(
   let mut out = Vec::new();
   let mut i = 0;
   let mut depth = 0i32;
+  let mut parens = 0i32;
+  let mut macros = builtin_macros();
+  let mut conds = Vec::new();
   while i < tokens.len() {
+    if let Tok::Line(text) = &tokens[i] {
+      let _ = apply_directive(text, &mut macros, &mut conds);
+    }
     if depth == 0
+      && cond_live(&conds)
       && matches!(&tokens[i], Tok::Ident(name) if name == "uniform")
       && let Some(type_at) = next_significant(tokens, i + 1)
       && let Tok::Ident(name) = &tokens[type_at]
@@ -1762,11 +3207,7 @@ fn inject_block_layouts(
       out.push(Tok::Sym(')'));
       out.push(Tok::Space(" ".to_string()));
     }
-    match &tokens[i] {
-      Tok::Sym('{') => depth += 1,
-      Tok::Sym('}') => depth -= 1,
-      _ => {}
-    }
+    count_live_group(&tokens[i], &conds, &mut depth, &mut parens);
     out.push(tokens[i].clone());
     i += 1;
   }
@@ -1937,25 +3378,42 @@ fn directive_body(line: &str) -> Option<&str> {
   Some(rest)
 }
 
-/// `true` when the shader already aliases `gl_FragColor` to one identifier.
-fn frag_color_alias(tokens: &[Tok]) -> bool {
-  tokens.iter().any(|token| {
+/// The identifier a live `gl_FragColor` already writes, when the shader
+/// defines that alias. The directive may already be commented so naga does
+/// not expand it a second time.
+fn frag_color_alias(tokens: &[Tok]) -> Option<String> {
+  tokens.iter().find_map(|token| {
     let Tok::Line(text) = token else {
-      return false;
+      return None;
     };
+    let text = uncommented_directive(text);
     if directive_name(text) != Some("define") {
-      return false;
+      return None;
     }
-    let Some(body) = directive_body(text) else {
-      return false;
-    };
+    let body = directive_body(text)?;
     let mut words = body.split_whitespace();
     let macro_name = words.next();
-    let value = words.next();
-    words.next().is_none()
+    let value = words.next()?;
+    if words.next().is_none()
       && macro_name == Some("gl_FragColor")
-      && value.is_some_and(is_glsl_ident)
+      && is_glsl_ident(value)
+    {
+      Some(value.to_string())
+    } else {
+      None
+    }
   })
+}
+
+fn uncommented_directive(text: &str) -> &str {
+  let trimmed = text.trim();
+  if let Some(rest) = trimmed.strip_prefix("//") {
+    let rest = rest.trim_start();
+    if rest.starts_with('#') {
+      return rest;
+    }
+  }
+  trimmed
 }
 
 fn is_glsl_ident(text: &str) -> bool {
@@ -2407,6 +3865,111 @@ mod tests {
   }
 
   #[test]
+  fn inactive_gl_fragcolor_does_not_add_an_output() {
+    let vertex = "in vec4 position;\nvoid main() { gl_Position = position; }\n";
+    let fragment = "#version 300 es\nlayout(location = 0) out vec4 pc_fragColor;\n#define gl_FragColor pc_fragColor\nprecision highp float;\nvoid main() {\n  pc_fragColor = vec4(1.0);\n#if defined(TONE_MAPPING)\n  gl_FragColor.rgb = vec3(0.0);\n#endif\n}\n";
+    let (_, fragment, _) = link_sources(
+      vertex,
+      fragment,
+      true,
+      ShaderCaps::default(),
+      ShaderCaps::default(),
+      &HashMap::new(),
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    assert!(!fragment.source.contains("yz_frag_color"));
+    assert!(
+      fragment
+        .source
+        .contains("layout(location = 0) out vec4 pc_fragColor")
+        || fragment
+          .source
+          .contains("layout(location = 0) out  vec4 pc_fragColor")
+    );
+    assert!(fragment.source.contains("gl_FragColor"));
+  }
+
+  #[test]
+  fn vertex_mat4_attribute_is_four_columns() {
+    let vertex = "#version 300 es\nin mat4 instanceMatrix;\nin vec3 position;\nvoid main() {\n  gl_Position = instanceMatrix * vec4(position, 1.0);\n}\n";
+    let fragment = "#version 300 es\nout vec4 fragColor;\nvoid main() { fragColor = vec4(1.0); }\n";
+    let (vertex, _, _) = link_sources(
+      vertex,
+      fragment,
+      true,
+      ShaderCaps::default(),
+      ShaderCaps::default(),
+      &HashMap::new(),
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    assert!(vertex.source.contains("instanceMatrix_yz_c0"));
+    assert!(vertex.source.contains("instanceMatrix_yz_c3"));
+    assert!(vertex.source.contains(
+      "mat4(instanceMatrix_yz_c0, instanceMatrix_yz_c1, instanceMatrix_yz_c2, instanceMatrix_yz_c3)"
+    ));
+    assert!(!vertex.source.contains("in mat4"));
+    assert_eq!(vertex.inputs.len(), 2);
+    assert_eq!(vertex.inputs[0].name, "instanceMatrix");
+    assert_eq!(vertex.inputs[0].type_name, "mat4");
+    assert_eq!(vertex.inputs[0].location, 0);
+    assert_eq!(vertex.inputs[1].name, "position");
+    assert_eq!(vertex.inputs[1].location, 4);
+  }
+
+  #[test]
+  fn sampler_array_of_one_accepts_index_zero() {
+    let vertex = "in vec2 position;\nvoid main() { gl_Position = vec4(position, 0.0, 1.0); }\n";
+    let fragment = "precision mediump float;\nuniform sampler2D directionalShadowMap[1];\nfloat texture2DCompare(sampler2D depths, vec2 uv, float compare) {\n  return texture2D(depths, uv).r + compare;\n}\nvoid main() {\n  gl_FragColor = vec4(texture2DCompare(directionalShadowMap[0], vec2(0.0), 0.5));\n}\n";
+    let (_, fragment, _) = link_sources(
+      vertex,
+      fragment,
+      false,
+      ShaderCaps::default(),
+      ShaderCaps::default(),
+      &HashMap::new(),
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    assert!(
+      fragment
+        .source
+        .contains("texture2D depths_yz_tex, sampler depths_yz_samp")
+    );
+    assert!(
+      fragment
+        .source
+        .contains("sampler2D(depths_yz_tex, depths_yz_samp)")
+    );
+    assert!(
+      fragment
+        .source
+        .contains("directionalShadowMap_yz_tex, directionalShadowMap_yz_samp")
+    );
+    assert!(!fragment.source.contains("sampler2D depths"));
+  }
+
+  #[test]
+  fn ifdef_signature_keeps_one_live_brace() {
+    let vertex = "in vec4 position;\nvoid main() { gl_Position = position; }\n";
+    let fragment = "precision mediump float;\nuniform sampler2D map;\n#ifdef USE_IRIDESCENCE\nvec4 sampleMap(sampler2D tex, vec2 uv) {\n#else\nvec4 sampleMap(sampler2D tex, vec2 uv) {\n#endif\n  return texture2D(tex, uv);\n}\n#ifdef USE_ENVMAP\nvec4 textureCubeUV(sampler2D envMap, vec3 dir, float roughness) {\n  return texture2D(envMap, dir.xy);\n}\nvoid unused() { gl_FragColor = textureCubeUV(envMap, vec3(0.0), 0.0); }\n#endif\nvoid main() {\n  gl_FragColor = sampleMap(map, vec2(0.5));\n}\n";
+    let (_, fragment, _) = link_sources(
+      vertex,
+      fragment,
+      false,
+      ShaderCaps::default(),
+      ShaderCaps::default(),
+      &HashMap::new(),
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    assert!(
+      fragment
+        .source
+        .contains("texture2D tex_yz_tex, sampler tex_yz_samp")
+    );
+    assert!(fragment.source.contains("map_yz_tex, map_yz_samp"));
+    assert!(fragment.source.contains("sampler2D envMap"));
+  }
+
+  #[test]
   fn ifdef_attributes_do_not_take_locations() {
     let vertex = "#version 300 es\n#ifdef USE_INSTANCING\nin mat4 instanceMatrix;\n#endif\n#ifdef USE_COLOR\nin vec3 color;\n#endif\nin vec3 position;\nin float scale;\nvoid main() {\n  gl_Position = vec4(position, 1.0);\n  gl_PointSize = scale;\n}\n";
     let fragment = "#version 300 es\nout vec4 fragColor;\nvoid main() { fragColor = vec4(1.0); }\n";
@@ -2585,6 +4148,125 @@ mod tests {
   }
 
   #[test]
+  fn unread_fragment_varying_is_dropped() {
+    let vertex =
+      "attribute vec4 a_pos;\nvoid main() { gl_Position = a_pos; }\n";
+    let fragment = "precision mediump float;\nvarying vec3 vNormal;\nvoid main() { gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0); }\n";
+    let (_, fs) = compile_pair(vertex, fragment);
+    assert!(fs.inputs.iter().all(|input| input.name != "vNormal"));
+    assert!(!fs.source.contains("vNormal"));
+  }
+
+  #[test]
+  fn read_unmatched_varying_still_fails() {
+    let vertex =
+      "attribute vec4 a_pos;\nvoid main() { gl_Position = a_pos; }\n";
+    let fragment = "precision mediump float;\nvarying vec3 vNormal;\nvoid main() { gl_FragColor = vec4(vNormal, 1.0); }\n";
+    let error = link_sources(
+      vertex,
+      fragment,
+      false,
+      ShaderCaps::default(),
+      ShaderCaps::default(),
+      &HashMap::new(),
+    )
+    .expect_err("unmatched varying");
+    assert!(error.contains("vNormal"), "{error}");
+    assert!(error.contains("no matching vertex output"), "{error}");
+  }
+
+  #[test]
+  fn struct_uniform_is_emitted_once() {
+    let vertex = "#version 300 es\nstruct Light { vec3 color; };\nuniform Light lights[1];\nin vec4 a_pos;\nvoid main() { gl_Position = a_pos + vec4(lights[0].color, 0.0); }\n";
+    let fragment = "#version 300 es\nstruct Light { vec3 color; };\nuniform Light lights[1];\nout vec4 fragColor;\nvoid main() { fragColor = vec4(lights[0].color, 1.0); }\n";
+    let (vertex, fragment, plan) = link_sources(
+      vertex,
+      fragment,
+      true,
+      ShaderCaps::default(),
+      ShaderCaps::default(),
+      &HashMap::new(),
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(plan.structs.len(), 1);
+    assert_eq!(plan.members.len(), 1);
+    assert_eq!(plan.members[0].name, "lights");
+    assert_eq!(plan.members[0].count, 1);
+    assert_eq!(vertex.source.matches("struct Light").count(), 1);
+    assert_eq!(fragment.source.matches("struct Light").count(), 1);
+    assert!(fragment.source.contains("Light lights[1]"));
+    let struct_at = fragment.source.find("struct Light").unwrap();
+    let block_at = fragment.source.find("yz_default_uniforms").unwrap();
+    assert!(struct_at < block_at);
+  }
+
+  #[test]
+  fn modf_links_as_a_helper() {
+    let vertex = "attribute vec4 a;\nvoid main(){ gl_Position = a; }\n";
+    let fragment = "precision mediump float;\nvoid main(){ float ip; float f = modf(1.5, ip); gl_FragColor = vec4(f); }\n";
+    let (_, fs) = compile_pair(vertex, fragment);
+    assert!(fs.source.contains("float yz_modf(float"));
+    assert!(fs.source.contains("yz_modf(1.5, ip)"));
+    assert!(!fs.source.contains(" modf("));
+  }
+
+  #[test]
+  fn sampler_array_uses_a_constant_index() {
+    let vertex = "attribute vec4 a;\nvarying vec2 v_uv;\nvoid main(){ gl_Position = a; v_uv = a.xy; }\n";
+    let fragment = "precision mediump float;\nvarying vec2 v_uv;\nuniform sampler2D uTextures[2];\nvoid main(){\n  gl_FragColor = texture2D(uTextures[0], v_uv) + texture2D(uTextures[1], v_uv);\n}\n";
+    let (_, fs, plan) = link_sources(
+      vertex,
+      fragment,
+      false,
+      ShaderCaps::default(),
+      ShaderCaps::default(),
+      &HashMap::new(),
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(plan.samplers.len(), 2);
+    assert!(fs.source.contains("uTextures_0_yz_tex"));
+    assert!(fs.source.contains("uTextures_1_yz_tex"));
+    assert!(!fs.source.contains("uTextures_yz_tex"));
+    assert!(fs.source.contains(
+      "texture(sampler2D(uTextures_0_yz_tex, uTextures_0_yz_samp), v_uv)"
+    ));
+  }
+
+  #[test]
+  fn macros_expand_before_lowering() {
+    let vertex = "#version 300 es\n#define NUM 2\nin vec4 a_pos;\nout vec2 v_uv;\nvoid main(){ gl_Position = a_pos; v_uv = a_pos.xy; }\n";
+    let fragment = "#version 300 es\n#define NUM 2\n#define saturate(a) clamp(a, 0.0, 1.0)\n#ifdef GL_ES\n#define in varying\n#define finalColor gl_FragColor\n#define texture texture2D\n#endif\nuniform sampler2D u_tex;\nuniform vec4 tint[NUM];\nin vec2 v_uv;\nvoid main(){ finalColor = texture(u_tex, saturate(v_uv)) + tint[0]; }\n";
+    let (_, fragment, plan) = link_sources(
+      vertex,
+      fragment,
+      true,
+      ShaderCaps::default(),
+      ShaderCaps::default(),
+      &HashMap::new(),
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    assert!(
+      plan
+        .members
+        .iter()
+        .any(|member| member.name == "tint" && member.count == 2)
+    );
+    assert!(fragment.source.contains("clamp("));
+    assert!(fragment.source.contains("yz_frag_color"));
+    assert!(fragment.source.contains("u_tex_yz_tex"));
+    assert!(fragment.inputs.iter().any(|input| input.name == "v_uv"));
+  }
+
+  #[test]
+  fn gl_es_in_macro_links_a_varying() {
+    let vertex = "attribute vec4 a_pos;\nvarying vec3 vColor;\nvoid main(){ gl_Position = a_pos; vColor = a_pos.xyz; }\n";
+    let fragment = "#ifdef GL_ES\n#define in varying\n#endif\nprecision mediump float;\nin vec3 vColor;\nvoid main(){ gl_FragColor = vec4(vColor, 1.0); }\n";
+    let (_, fragment) = compile_pair(vertex, fragment);
+    assert!(fragment.inputs.iter().any(|input| input.name == "vColor"));
+    assert!(fragment.source.contains("yz_frag_color"));
+  }
+
+  #[test]
   fn missing_version_and_rejected_source() {
     let compiled = compile_shader(
       "attribute vec4 a; void main() { gl_Position = a; }",
@@ -2621,6 +4303,7 @@ mod tests {
       plan: &plan,
       attrib_locations: &HashMap::new(),
       varying_locations: &varyings,
+      strip_unmatched: false,
     })
     .unwrap();
     let fs = rewrite(RewriteInput {
@@ -2631,6 +4314,7 @@ mod tests {
       plan: &plan,
       attrib_locations: &HashMap::new(),
       varying_locations: &varyings,
+      strip_unmatched: false,
     })
     .unwrap();
     parse_naga(&vs.source, Stage::Vertex).unwrap_or_else(|error| {
@@ -2658,6 +4342,7 @@ mod tests {
       plan: &plan,
       attrib_locations: &locations,
       varying_locations: &HashMap::new(),
+      strip_unmatched: false,
     })
     .unwrap();
     assert!(
@@ -2666,6 +4351,33 @@ mod tests {
         .contains("layout(location = 3) in vec4 a_pos")
     );
     assert_eq!(rewritten.inputs[0].location, 3);
+  }
+
+  #[test]
+  fn attribute_and_varying_locations_are_separate() {
+    let vertex = "#version 300 es\nin vec2 aPosition;\nin vec2 aUV;\nout vec4 vColor;\nout vec2 vUV;\nin vec4 aColor;\nvoid main() {\n  gl_Position = vec4(aPosition, 0.0, 1.0);\n  vColor = aColor;\n  vUV = aUV;\n}\n";
+    let fragment = "#version 300 es\nprecision mediump float;\nin vec4 vColor;\nin vec2 vUV;\nout vec4 finalColor;\nvoid main() { finalColor = vColor; }\n";
+    let mut attribs = HashMap::new();
+    attribs.insert("aColor".to_string(), 0);
+    attribs.insert("aPosition".to_string(), 1);
+    attribs.insert("aUV".to_string(), 2);
+    let (vertex, fragment, _) = link_sources(
+      vertex,
+      fragment,
+      true,
+      ShaderCaps::default(),
+      ShaderCaps::default(),
+      &attribs,
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    let location = |vars: &[crate::glsl::IoVar], name: &str| {
+      vars.iter().find(|var| var.name == name).unwrap().location
+    };
+    assert_eq!(location(&vertex.inputs, "aColor"), 0);
+    assert_eq!(location(&vertex.inputs, "aPosition"), 1);
+    assert_eq!(location(&vertex.outputs, "vColor"), 0);
+    assert_eq!(location(&fragment.inputs, "vColor"), 0);
+    assert_eq!(location(&fragment.outputs, "finalColor"), 0);
   }
 
   #[test]
@@ -2791,6 +4503,32 @@ mod tests {
     assert!(compiled.contains("textureProjGrad(sampler2D("));
     assert!(compiled.contains("textureProjLod(sampler2D("));
     assert!(compiled.contains("textureGrad(samplerCube("));
+  }
+
+  #[test]
+  fn inactive_branch_does_not_require_the_extension() {
+    let dead = "#version 300 es\nprecision mediump float;\nout vec4 color;\nvoid main(){\n#ifdef ENVMAP_TYPE_CUBE_UV\n  color = texture2DGradEXT(envMap, vec2(0.0), vec2(1.0), vec2(0.0));\n  color.x += dFdx(color.x);\n#else\n  color = vec4(1.0, 0.0, 0.0, 1.0);\n#endif\n}\n";
+    let compiled =
+      fragment(dead, true, ShaderCaps::default()).expect("deleted branch");
+    assert!(compiled.contains("texture2DGradEXT"));
+    assert!(compiled.contains("vec4(1.0, 0.0, 0.0, 1.0)"));
+    let aliased = "#version 300 es\n#define texture2DGradEXT textureGrad\nprecision mediump float;\nuniform sampler2D u_tex;\nout vec4 color;\nvoid main(){ color = texture2DGradEXT(u_tex, vec2(0.0), vec2(1.0), vec2(0.0)); }\n";
+    let compiled =
+      fragment(aliased, true, ShaderCaps::default()).expect("aliased grad");
+    assert!(compiled.contains("textureGrad(sampler2D("));
+    assert!(!compiled.contains("color = texture2DGradEXT"));
+    let error = fragment(
+      "#version 300 es\nprecision mediump float;\nuniform sampler2D u_tex;\nout vec4 color;\nvoid main(){ color = texture2DGradEXT(u_tex, vec2(0.0), vec2(1.0), vec2(0.0)); }\n",
+      true,
+      ShaderCaps::default(),
+    )
+    .expect_err("live ext");
+    assert!(
+      error.contains("texture2DGradEXT requires EXT_shader_texture_lod"),
+      "{error}"
+    );
+    let webgl1 = "precision mediump float;\nvoid main(){\n#ifdef USE_BUMPMAP\n  gl_FragColor = vec4(dFdx(1.0));\n  gl_FragDepthEXT = 0.2;\n#else\n  gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0);\n#endif\n}\n";
+    fragment(webgl1, false, ShaderCaps::default()).expect("deleted derivative");
   }
 
   #[test]

@@ -25,7 +25,11 @@ const INVALID_ENUM: u32 = 0x0500;
 const INVALID_VALUE: u32 = 0x0501;
 const INVALID_OPERATION: u32 = 0x0502;
 const UNSIGNED_BYTE: u32 = 0x1401;
+const ALPHA: u32 = 0x1906;
+const RGB: u32 = 0x1907;
 const RGBA: u32 = 0x1908;
+const LUMINANCE: u32 = 0x1909;
+const LUMINANCE_ALPHA: u32 = 0x190A;
 const MAX_BYTES: f64 = (256 * 1024 * 1024) as f64;
 
 pub(crate) fn context_attributes(scope: &mut v8::PinScope, id: u64) -> Js {
@@ -965,7 +969,10 @@ pub(crate) fn tex_image_2d(
   args: &v8::FunctionCallbackArguments,
 ) -> Result<(), OpError> {
   if args.length() < 8 {
-    return Err(image_source("texImage2D"));
+    if args.length() != 6 {
+      return Err(image_source("texImage2D"));
+    }
+    return tex_image_2d_canvas(scope, id, args);
   }
   let target = u32::from_v8(scope, args.get(0))?;
   let level = i32::from_v8(scope, args.get(1))?;
@@ -982,6 +989,25 @@ pub(crate) fn tex_image_2d(
   };
   if border != 0 {
     gl_error(id, INVALID_VALUE);
+    return Ok(());
+  }
+  if let Some(texels) = canvas_texels(scope, pixels, "texImage2D")? {
+    upload_canvas(
+      id,
+      CanvasUpload {
+        sub: false,
+        target,
+        level,
+        offset: [0, 0],
+        size: [width, height],
+        encoding: TexEncoding {
+          internal,
+          format,
+          type_,
+        },
+        texels,
+      },
+    );
     return Ok(());
   }
   let bytes = pixels_bytes(scope, pixels)?;
@@ -1001,13 +1027,57 @@ pub(crate) fn tex_image_2d(
   Ok(())
 }
 
+fn tex_image_2d_canvas(
+  scope: &mut v8::PinScope,
+  id: u64,
+  args: &v8::FunctionCallbackArguments,
+) -> Result<(), OpError> {
+  let target = u32::from_v8(scope, args.get(0))?;
+  let level = i32::from_v8(scope, args.get(1))?;
+  let internal = u32::from_v8(scope, args.get(2))?;
+  let format = u32::from_v8(scope, args.get(3))?;
+  let type_ = u32::from_v8(scope, args.get(4))?;
+  let source = args.get(5);
+  if source.is_null_or_undefined() {
+    gl_error(id, INVALID_VALUE);
+    return Ok(());
+  }
+  let Some(texels) = canvas_texels(scope, source, "texImage2D")? else {
+    return Err(image_source("texImage2D"));
+  };
+  let Some(size) = canvas_size(texels.width, texels.height) else {
+    gl_error(id, INVALID_VALUE);
+    return Ok(());
+  };
+  upload_canvas(
+    id,
+    CanvasUpload {
+      sub: false,
+      target,
+      level,
+      offset: [0, 0],
+      size,
+      encoding: TexEncoding {
+        internal,
+        format,
+        type_,
+      },
+      texels,
+    },
+  );
+  Ok(())
+}
+
 pub(crate) fn tex_sub_image_2d(
   scope: &mut v8::PinScope,
   id: u64,
   args: &v8::FunctionCallbackArguments,
 ) -> Result<(), OpError> {
   if args.length() < 9 {
-    return Err(image_source("texSubImage2D"));
+    if args.length() != 7 {
+      return Err(image_source("texSubImage2D"));
+    }
+    return tex_sub_image_2d_canvas(scope, id, args);
   }
   let target = u32::from_v8(scope, args.get(0))?;
   let level = i32::from_v8(scope, args.get(1))?;
@@ -1020,6 +1090,25 @@ pub(crate) fn tex_sub_image_2d(
   let pixels = args.get(8);
   if pixels.is_null_or_undefined() {
     gl_error(id, INVALID_VALUE);
+    return Ok(());
+  }
+  if let Some(texels) = canvas_texels(scope, pixels, "texSubImage2D")? {
+    upload_canvas(
+      id,
+      CanvasUpload {
+        sub: true,
+        target,
+        level,
+        offset: [x, y],
+        size: [width, height],
+        encoding: TexEncoding {
+          internal: format,
+          format,
+          type_,
+        },
+        texels,
+      },
+    );
     return Ok(());
   }
   let bytes = host::copy_source(scope, pixels)?;
@@ -1037,6 +1126,48 @@ pub(crate) fn tex_sub_image_2d(
       &bytes,
     );
   });
+  Ok(())
+}
+
+fn tex_sub_image_2d_canvas(
+  scope: &mut v8::PinScope,
+  id: u64,
+  args: &v8::FunctionCallbackArguments,
+) -> Result<(), OpError> {
+  let target = u32::from_v8(scope, args.get(0))?;
+  let level = i32::from_v8(scope, args.get(1))?;
+  let x = i32::from_v8(scope, args.get(2))?;
+  let y = i32::from_v8(scope, args.get(3))?;
+  let format = u32::from_v8(scope, args.get(4))?;
+  let type_ = u32::from_v8(scope, args.get(5))?;
+  let source = args.get(6);
+  if source.is_null_or_undefined() {
+    gl_error(id, INVALID_VALUE);
+    return Ok(());
+  }
+  let Some(texels) = canvas_texels(scope, source, "texSubImage2D")? else {
+    return Err(image_source("texSubImage2D"));
+  };
+  let Some(size) = canvas_size(texels.width, texels.height) else {
+    gl_error(id, INVALID_VALUE);
+    return Ok(());
+  };
+  upload_canvas(
+    id,
+    CanvasUpload {
+      sub: true,
+      target,
+      level,
+      offset: [x, y],
+      size,
+      encoding: TexEncoding {
+        internal: format,
+        format,
+        type_,
+      },
+      texels,
+    },
+  );
   Ok(())
 }
 
@@ -2813,6 +2944,203 @@ fn image_source(name: &str) -> OpError {
     "NotSupportedError",
     format!("{name} from an image source is not supported"),
   )
+}
+
+/// Unpremultiplied RGBA8. Row 0 is the top of the bitmap.
+struct CanvasTexels {
+  width: u32,
+  height: u32,
+  space: ColorSpace,
+  bytes: Vec<u8>,
+}
+
+struct CanvasUpload {
+  sub: bool,
+  target: u32,
+  level: i32,
+  offset: [i32; 2],
+  size: [i32; 2],
+  encoding: TexEncoding,
+  texels: CanvasTexels,
+}
+
+fn canvas_size(width: u32, height: u32) -> Option<[i32; 2]> {
+  Some([i32::try_from(width).ok()?, i32::try_from(height).ok()?])
+}
+
+fn bitmap_edge(value: f64) -> u32 {
+  if value.is_finite() && value > 0.0 {
+    value as u32
+  } else {
+    0
+  }
+}
+
+/// `None` when `value` is not a canvas. A detached canvas, an open layer,
+/// and a WebGL drawing buffer fail before any upload.
+fn canvas_texels(
+  scope: &mut v8::PinScope,
+  value: v8::Local<v8::Value>,
+  name: &str,
+) -> Result<Option<CanvasTexels>, OpError> {
+  let Ok(object) = v8::Local::<v8::Object>::try_from(value) else {
+    return Ok(None);
+  };
+  if let Some(host) = unsafe {
+    yuzuko_core::op::host_ref::<yuzuko_window::OffscreenCanvas>(scope, object)
+  } {
+    let canvas = host.get();
+    if canvas.is_detached() {
+      return Err(OpError::dom(
+        "InvalidStateError",
+        "The canvas has been transferred",
+      ));
+    }
+    if matches!(
+      canvas.context_kind(),
+      yuzuko_window::ContextKind::WebGl | yuzuko_window::ContextKind::WebGl2
+    ) {
+      return Err(OpError::dom(
+        "NotSupportedError",
+        format!("{name} from a WebGL canvas is not supported"),
+      ));
+    }
+  }
+  let Some((id, width, height)) = yuzuko_window::offscreen_canvas(scope, value)
+  else {
+    return Ok(None);
+  };
+  if yuzuko_window::canvas_layers_open(id) {
+    return Err(OpError::dom(
+      "InvalidStateError",
+      "The canvas has an open layer",
+    ));
+  }
+  if let Some(snapshot) = yuzuko_window::snapshot_canvas(id) {
+    return Ok(Some(texels_from_snapshot(snapshot)));
+  }
+  let width = bitmap_edge(width);
+  let height = bitmap_edge(height);
+  let len = (width as usize)
+    .checked_mul(height as usize)
+    .and_then(|count| count.checked_mul(4))
+    .unwrap_or(0);
+  Ok(Some(CanvasTexels {
+    width,
+    height,
+    space: ColorSpace::Srgb,
+    bytes: vec![0u8; len],
+  }))
+}
+
+fn texels_from_snapshot(
+  snapshot: yuzuko_window::CanvasSnapshot,
+) -> CanvasTexels {
+  let space = if snapshot.display_p3 {
+    ColorSpace::DisplayP3
+  } else {
+    ColorSpace::Srgb
+  };
+  let expected = (snapshot.width as usize)
+    .saturating_mul(snapshot.height as usize)
+    .saturating_mul(4);
+  let bytes = if snapshot.float16 {
+    let quant = crate::texture::rgba16f_to_unorm8(&snapshot.bytes);
+    if quant.len() == expected {
+      quant
+    } else {
+      vec![0u8; expected]
+    }
+  } else if snapshot.bytes.len() == expected {
+    snapshot.bytes
+  } else {
+    vec![0u8; expected]
+  };
+  CanvasTexels {
+    width: snapshot.width,
+    height: snapshot.height,
+    space,
+    bytes,
+  }
+}
+
+fn pack_canvas_format(rgba: &[u8], format: u32) -> Option<Vec<u8>> {
+  if !rgba.len().is_multiple_of(4) {
+    return None;
+  }
+  match format {
+    RGBA => Some(rgba.to_vec()),
+    RGB => {
+      let mut out = Vec::with_capacity(rgba.len() / 4 * 3);
+      for pixel in rgba.as_chunks::<4>().0 {
+        out.extend_from_slice(&pixel[..3]);
+      }
+      Some(out)
+    }
+    ALPHA => Some(rgba.iter().skip(3).step_by(4).copied().collect()),
+    LUMINANCE => Some(rgba.iter().step_by(4).copied().collect()),
+    LUMINANCE_ALPHA => {
+      let mut out = Vec::with_capacity(rgba.len() / 2);
+      for pixel in rgba.as_chunks::<4>().0 {
+        out.push(pixel[0]);
+        out.push(pixel[3]);
+      }
+      Some(out)
+    }
+    _ => None,
+  }
+}
+
+/// Uploads a canvas through the unsigned-byte path. Alignment and row length
+/// stay ignored, and the source width is the row length so a sub-rectangle
+/// can use skip pixels and skip rows.
+fn upload_canvas(id: u64, mut upload: CanvasUpload) {
+  if upload.encoding.type_ != UNSIGNED_BYTE {
+    gl_error(id, INVALID_OPERATION);
+    return;
+  }
+  let _ = host::with_engine(id, |engine| {
+    if engine.unpack_colorspace != 0 {
+      crate::color::convert_rgba8(
+        &mut upload.texels.bytes,
+        upload.texels.space,
+        engine.unpack_color_space,
+      );
+    }
+    let Some(packed) =
+      pack_canvas_format(&upload.texels.bytes, upload.encoding.format)
+    else {
+      engine.set_error(INVALID_OPERATION);
+      return;
+    };
+    let alignment = engine.draw.unpack_alignment;
+    let row_length = engine.draw.unpack_row_length;
+    let skip_images = engine.draw.unpack_skip_images;
+    engine.draw.unpack_alignment = 1;
+    engine.draw.unpack_row_length = upload.texels.width;
+    engine.draw.unpack_skip_images = 0;
+    if upload.sub {
+      engine.tex_sub_image_2d_encoded(
+        upload.target,
+        upload.level,
+        upload.offset,
+        upload.size,
+        upload.encoding,
+        &packed,
+      );
+    } else {
+      engine.tex_image_2d_encoded(
+        upload.target,
+        upload.level,
+        upload.size,
+        upload.encoding,
+        &packed,
+      );
+    }
+    engine.draw.unpack_alignment = alignment;
+    engine.draw.unpack_row_length = row_length;
+    engine.draw.unpack_skip_images = skip_images;
+  });
 }
 
 fn pack_rows(

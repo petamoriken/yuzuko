@@ -1792,17 +1792,25 @@ impl Engine {
         self.set_error(INVALID_OPERATION);
         return;
       };
-      if components != 1 || values.len() != 1 {
+      if components != 1 {
         self.set_error(INVALID_OPERATION);
         return;
       }
-      let unit = values[0];
-      if unit < 0 || unit as u32 >= self.max_combined_textures {
-        self.set_error(INVALID_VALUE);
+      let room = uni.count as usize - element;
+      if values.len() > room {
+        self.set_error(INVALID_OPERATION);
         return;
       }
-      if let Some(slot) = linked.sampler_units.get_mut(index) {
-        *slot = unit;
+      for (offset, unit) in values.iter().copied().enumerate() {
+        if unit < 0 || unit as u32 >= self.max_combined_textures {
+          self.set_error(INVALID_VALUE);
+          return;
+        }
+        if let Some(slot) =
+          linked.sampler_units.get_mut(index + element + offset)
+        {
+          *slot = unit;
+        }
       }
       return;
     }
@@ -1864,7 +1872,8 @@ impl Engine {
       return UniformRead::Invalid;
     };
     if let UniKind::Sampler { index } = uni.kind {
-      let unit = linked.sampler_units.get(index).copied().unwrap_or(0);
+      let at = index + location.element as usize;
+      let unit = linked.sampler_units.get(at).copied().unwrap_or(0);
       return UniformRead::Sampler(unit);
     }
     let element = location.element as usize;
@@ -1912,7 +1921,7 @@ impl Engine {
       self.set_error(INVALID_OPERATION);
       return;
     };
-    let inputs = linked.inputs.clone();
+    let inputs = expand_matrix_attributes(&linked.inputs);
     let vs = linked.vs.clone();
     let fs_depth = linked.fs.clone();
     let fs_flat = linked.fs_no_depth.clone();
@@ -2088,7 +2097,12 @@ impl Engine {
       cull: self.draw.cull.enabled,
       cull_face: self.draw.cull.face,
       front_cw: self.draw.cull.cw,
-      mask: mask_bits(self.color_mask, self.attrs.alpha),
+      // A framebuffer object has an alpha plane even when the drawing buffer
+      // was created with `alpha: false`.
+      mask: mask_bits(
+        self.color_mask,
+        self.attrs.alpha || self.draw.draw_fbo.is_some(),
+      ),
       steps,
       has_depth: images.depth.is_some(),
       has_stencil: images.stencil,
@@ -3183,6 +3197,16 @@ fn reflect(
       else {
         continue;
       };
+      if member.ty == glsl::TypeKind::Struct {
+        expand_struct_uniform(
+          &mut uniforms,
+          module,
+          &member.name,
+          found.ty,
+          found.offset,
+        );
+        continue;
+      }
       let (kind, count, stride, array) = describe(module, found.ty);
       uniforms.push(Uni {
         name: member.name.clone(),
@@ -3198,14 +3222,19 @@ fn reflect(
       });
     }
   }
+  let mut emitted_samplers = HashSet::new();
   for (index, sampler) in plan.samplers.iter().enumerate() {
+    if !emitted_samplers.insert(sampler.name.clone()) {
+      continue;
+    }
     uniforms.push(Uni {
       name: sampler.name.clone(),
       kind: UniKind::Sampler { index },
       boolean: false,
-      array: false,
+      // `sampler2D name[1]` is an array. The active name is `name[0]`.
+      array: sampler.array || sampler.count > 1,
       offset: 0,
-      count: 1,
+      count: sampler.count,
       stride: 0,
     });
   }
@@ -3225,6 +3254,69 @@ fn reflect(
     span = span.max(end);
   }
   (span, uniforms)
+}
+
+/// One active uniform per field. `lights[1].color` is its own location.
+fn expand_struct_uniform(
+  uniforms: &mut Vec<Uni>,
+  module: &naga::Module,
+  prefix: &str,
+  ty: naga::Handle<naga::Type>,
+  offset: u32,
+) {
+  match &module.types[ty].inner {
+    naga::TypeInner::Array { base, size, stride } => {
+      let count = match size {
+        naga::ArraySize::Constant(count) => count.get(),
+        _ => 1,
+      };
+      if struct_type(module, *base) {
+        for index in 0..count {
+          let name = format!("{prefix}[{index}]");
+          expand_struct_uniform(
+            uniforms,
+            module,
+            &name,
+            *base,
+            offset + index * stride,
+          );
+        }
+      }
+    }
+    naga::TypeInner::Struct { members, .. } => {
+      for member in members {
+        let Some(field) = member.name.as_deref() else {
+          continue;
+        };
+        let name = format!("{prefix}.{field}");
+        let at = offset + member.offset;
+        if struct_type(module, member.ty)
+          || matches!(
+            module.types[member.ty].inner,
+            naga::TypeInner::Array { base, .. } if struct_type(module, base)
+          )
+        {
+          expand_struct_uniform(uniforms, module, &name, member.ty, at);
+          continue;
+        }
+        let (kind, count, stride, array) = describe(module, member.ty);
+        uniforms.push(Uni {
+          name,
+          kind,
+          boolean: false,
+          array,
+          offset: at,
+          count,
+          stride,
+        });
+      }
+    }
+    _ => {}
+  }
+}
+
+fn struct_type(module: &naga::Module, ty: naga::Handle<naga::Type>) -> bool {
+  matches!(module.types[ty].inner, naga::TypeInner::Struct { .. })
 }
 
 fn find_block<'a>(
@@ -3574,6 +3666,43 @@ fn assemble(mode: u32, indices: &[u32]) -> Option<Vec<u32>> {
     _ => return None,
   }
   Some(out)
+}
+
+/// A matrix attribute is stored as one column vector per location. The
+/// active attribute stays the matrix; the draw reads the columns Three.js
+/// bound at the following locations.
+fn expand_matrix_attributes(inputs: &[IoVar]) -> Vec<IoVar> {
+  let mut out = Vec::new();
+  for input in inputs {
+    let Some((columns, column_type)) = matrix_attribute(&input.type_name)
+    else {
+      out.push(input.clone());
+      continue;
+    };
+    for column in 0..columns {
+      out.push(IoVar {
+        name: format!("{}_yz_c{column}", input.name),
+        location: input.location + column,
+        type_name: column_type.to_string(),
+      });
+    }
+  }
+  out
+}
+
+fn matrix_attribute(type_name: &str) -> Option<(u32, &'static str)> {
+  match type_name {
+    "mat2" | "mat2x2" => Some((2, "vec2")),
+    "mat3" | "mat3x3" => Some((3, "vec3")),
+    "mat4" | "mat4x4" => Some((4, "vec4")),
+    "mat2x3" => Some((2, "vec3")),
+    "mat2x4" => Some((2, "vec4")),
+    "mat3x2" => Some((3, "vec2")),
+    "mat3x4" => Some((3, "vec4")),
+    "mat4x2" => Some((4, "vec2")),
+    "mat4x3" => Some((4, "vec3")),
+    _ => None,
+  }
 }
 
 fn components(type_name: &str) -> usize {

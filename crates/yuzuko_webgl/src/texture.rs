@@ -1188,6 +1188,35 @@ impl Engine {
     }
   }
 
+  /// `texSubImage*` has no internal format. `RGBA` or `RGB` with
+  /// `UNSIGNED_BYTE` is the transfer format of an sRGB texture, including one
+  /// allocated by `texStorage2D(SRGB8_ALPHA8)`.
+  fn sub_upload_kind(
+    &self,
+    key: TexKey,
+    sub: bool,
+    encoding: TexEncoding,
+    kind: TexelKind,
+  ) -> TexelKind {
+    if !sub {
+      return kind;
+    }
+    let Some(texture) = self.draw.textures.get(key) else {
+      return kind;
+    };
+    if texture.format == 0
+      || texture.format != encoding.format
+      || texture.type_ != encoding.type_
+    {
+      return kind;
+    }
+    if texture.texel == TexelKind::Rgba8Srgb && kind == TexelKind::Rgba8 {
+      TexelKind::Rgba8Srgb
+    } else {
+      kind
+    }
+  }
+
   fn define_image(
     &mut self,
     target: u32,
@@ -1226,6 +1255,7 @@ impl Engine {
       self.set_error(INVALID_VALUE);
       return;
     }
+    let kind = self.sub_upload_kind(key, sub, encoding, kind);
     let rgba = if width == 0 || height == 0 || depth == 0 {
       Vec::new()
     } else {
@@ -1919,6 +1949,16 @@ fn f32_to_f16(value: f32) -> u16 {
   } else {
     sign | ((half_exp as u16) << 10) | half_mant as u16
   }
+}
+
+pub(crate) fn rgba16f_to_unorm8(bytes: &[u8]) -> Vec<u8> {
+  let mut out = Vec::with_capacity(bytes.len() / 2);
+  for chunk in bytes.as_chunks::<2>().0 {
+    let half = u16::from_le_bytes(*chunk);
+    let unit = f16_to_f32(half).clamp(0.0, 1.0);
+    out.push((unit * 255.0).round() as u8);
+  }
+  out
 }
 
 fn f16_to_f32(half: u16) -> f32 {
