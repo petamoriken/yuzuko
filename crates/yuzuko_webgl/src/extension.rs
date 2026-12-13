@@ -545,12 +545,8 @@ impl AngleInstancedArrays {
   }
 
   #[rename("vertexAttribDivisorANGLE")]
-  fn vertex_attrib_divisor_angle(
-    &self,
-    index: u32,
-    divisor: u32,
-  ) -> Result<(), yuzuko_core::op::OpError> {
-    binding::vertex_attrib_divisor(self.id, index, divisor)
+  fn vertex_attrib_divisor_angle(&self, index: u32, divisor: u32) {
+    binding::vertex_attrib_divisor(self.id, index, divisor);
   }
 }
 

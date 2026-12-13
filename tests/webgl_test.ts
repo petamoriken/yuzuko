@@ -89,13 +89,12 @@ Yuzuko.test("getContext returns one WebGL context", () => {
   assert(gl2 instanceof WebGL2RenderingContext, "webgl2");
   assert(!(gl2 instanceof WebGLRenderingContext), "separate");
   assert(fresh.getContext("webgl") === null, "webgl after webgl2");
-  let divisor = "";
-  try {
-    gl2.vertexAttribDivisor(0, 2);
-  } catch (error) {
-    divisor = error instanceof DOMException ? error.name : "";
-  }
-  assert(divisor === "NotSupportedError", divisor);
+  gl2.vertexAttribDivisor(0, 2);
+  assert(gl2.getError() === gl2.NO_ERROR, "divisor");
+  assert(
+    gl2.getVertexAttrib(0, gl2.VERTEX_ATTRIB_ARRAY_DIVISOR) === 2,
+    "divisor 2",
+  );
 });
 
 Yuzuko.test("clear and scissor read back exact bytes", () => {
@@ -355,7 +354,7 @@ Yuzuko.test("UNPACK_FLIP_Y_WEBGL reverses uploaded rows", () => {
   equal(read(gl, 1, 1), [0, 255, 0, 255], "subimage");
 });
 
-Yuzuko.test("a canvas uploads through texImage2D and texSubImage2D", () => {
+Yuzuko.test("a canvas uploads through texImage2D and texSubImage2D", async () => {
   const gl = new OffscreenCanvas(2, 2).getContext("webgl");
   assert(gl, "context");
   const topFirst = [
@@ -553,20 +552,46 @@ Yuzuko.test("a canvas uploads through texImage2D and texSubImage2D", () => {
   assert(rejected === "TypeError", rejected);
   assert(!readWidth, "width getter");
 
-  let imageData = "";
+  const image = new ImageData(new Uint8ClampedArray([0, 255, 0, 255]), 1, 1);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
+  assert(gl.getError() === gl.NO_ERROR, "image data error");
+  gl.drawElements(gl.TRIANGLES, 6, gl.UNSIGNED_BYTE, 0);
+  equal(read(gl, 1, 1), [0, 255, 0, 255], "image data");
+
+  const bitmap = await createImageBitmap(
+    new ImageData(new Uint8ClampedArray([255, 255, 0, 255]), 1, 1),
+  );
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, bitmap);
+  assert(gl.getError() === gl.NO_ERROR, "bitmap error");
+  gl.drawElements(gl.TRIANGLES, 6, gl.UNSIGNED_BYTE, 0);
+  equal(read(gl, 1, 1), [255, 255, 0, 255], "bitmap");
+  bitmap.close();
+  let detached = "";
   try {
-    gl.texImage2D(
-      gl.TEXTURE_2D,
-      0,
-      gl.RGBA,
-      gl.RGBA,
-      gl.UNSIGNED_BYTE,
-      new ImageData(1, 1) as unknown as OffscreenCanvas,
-    );
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, bitmap);
   } catch (error) {
-    imageData = error instanceof DOMException ? error.name : "";
+    detached = error instanceof DOMException ? error.name : "";
   }
-  assert(imageData === "NotSupportedError", imageData);
+  assert(detached === "InvalidStateError", detached);
+
+  const frame = new VideoFrame(new Uint8Array([255, 0, 255, 255]), {
+    format: "RGBA",
+    codedWidth: 1,
+    codedHeight: 1,
+    timestamp: 0,
+  });
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, frame);
+  assert(gl.getError() === gl.NO_ERROR, "frame error");
+  gl.drawElements(gl.TRIANGLES, 6, gl.UNSIGNED_BYTE, 0);
+  equal(read(gl, 1, 1), [255, 0, 255, 255], "frame");
+  frame.close();
+  let closed = "";
+  try {
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, frame);
+  } catch (error) {
+    closed = error instanceof DOMException ? error.name : "";
+  }
+  assert(closed === "InvalidStateError", closed);
 
   let bufferSource = "";
   try {
@@ -586,22 +611,40 @@ Yuzuko.test("a canvas uploads through texImage2D and texSubImage2D", () => {
   }
   assert(bufferSource === "TypeError", bufferSource);
 
-  const webglSource = new OffscreenCanvas(1, 1);
-  assert(webglSource.getContext("webgl"), "source context");
-  let webglCanvas = "";
-  try {
-    gl.texImage2D(
-      gl.TEXTURE_2D,
-      0,
-      gl.RGBA,
-      gl.RGBA,
-      gl.UNSIGNED_BYTE,
-      webglSource,
-    );
-  } catch (error) {
-    webglCanvas = error instanceof DOMException ? error.name : "";
-  }
-  assert(webglCanvas === "NotSupportedError", webglCanvas);
+  const webglSource = new OffscreenCanvas(2, 2);
+  const sourceGl = webglSource.getContext("webgl");
+  assert(sourceGl, "source context");
+  const sourceProgram = link(
+    sourceGl,
+    "attribute vec2 a_pos;\nvoid main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+    "precision mediump float;\nvoid main(){ gl_FragColor = gl_FragCoord.y < 1.0 ? vec4(1.0, 0.0, 0.0, 1.0) : vec4(0.0, 1.0, 0.0, 1.0); }\n",
+  );
+  const sourceBuffer = sourceGl.createBuffer();
+  sourceGl.bindBuffer(sourceGl.ARRAY_BUFFER, sourceBuffer);
+  sourceGl.bufferData(
+    sourceGl.ARRAY_BUFFER,
+    new Float32Array([-1, -1, 3, -1, -1, 3]),
+    sourceGl.STATIC_DRAW,
+  );
+  const sourcePos = sourceGl.getAttribLocation(sourceProgram, "a_pos");
+  sourceGl.vertexAttribPointer(sourcePos, 2, sourceGl.FLOAT, false, 0, 0);
+  sourceGl.enableVertexAttribArray(sourcePos);
+  sourceGl.drawArrays(sourceGl.TRIANGLES, 0, 3);
+  gl.texImage2D(
+    gl.TEXTURE_2D,
+    0,
+    gl.RGBA,
+    gl.RGBA,
+    gl.UNSIGNED_BYTE,
+    webglSource,
+  );
+  assert(gl.getError() === gl.NO_ERROR, "webgl source");
+  gl.drawElements(gl.TRIANGLES, 6, gl.UNSIGNED_BYTE, 0);
+  equal(
+    read(gl, 2, 2),
+    [0, 255, 0, 255, 0, 255, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255],
+    "webgl canvas",
+  );
 
   const layered = new OffscreenCanvas(1, 1);
   const layer = layered.getContext("2d");
@@ -787,6 +830,14 @@ Yuzuko.test("WebGL2 instances, uniform blocks, and texImage3D", () => {
   const instanced = read(gl, 2, 1);
   equal(instanced.slice(0, 4), [0, 0, 255, 255], "instance0");
   equal(instanced.slice(4, 8), [255, 0, 0, 255], "instance1");
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.vertexAttribDivisor(off, 2);
+  gl.drawArraysInstanced(gl.TRIANGLES, 0, 3, 2);
+  const doubled = read(gl, 2, 1);
+  equal(doubled.slice(0, 4), [0, 0, 255, 255], "divisor2");
+  equal(doubled.slice(4, 8), [0, 0, 0, 255], "divisor2 other");
+  gl.vertexAttribDivisor(off, 0);
+  gl.disableVertexAttribArray(off);
 
   const block = link(
     gl,
@@ -849,6 +900,40 @@ Yuzuko.test("WebGL2 instances, uniform blocks, and texImage3D", () => {
   gl.uniform1f(depth, 0.75);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
   equal(read(gl, 1, 1), [0, 0, 255, 255], "slice1");
+  gl.texImage3D(
+    gl.TEXTURE_3D,
+    0,
+    gl.RGBA,
+    1,
+    1,
+    1,
+    0,
+    gl.RGBA,
+    gl.UNSIGNED_BYTE,
+    new ImageData(new Uint8ClampedArray([0, 255, 0, 255]), 1, 1),
+  );
+  assert(gl.getError() === gl.NO_ERROR, "image3d");
+  gl.uniform1f(depth, 0.5);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  equal(read(gl, 1, 1), [0, 255, 0, 255], "image3d slice");
+  let short = "";
+  try {
+    const texImage3D = gl.texImage3D.bind(gl) as (...args: unknown[]) => void;
+    texImage3D(
+      gl.TEXTURE_3D,
+      0,
+      gl.RGBA,
+      1,
+      1,
+      1,
+      0,
+      gl.RGBA,
+      gl.UNSIGNED_BYTE,
+    );
+  } catch (error) {
+    short = error instanceof TypeError ? error.name : "";
+  }
+  assert(short === "TypeError", short);
 });
 
 Yuzuko.test("gl_VertexID is the element index", () => {
@@ -1187,13 +1272,12 @@ Yuzuko.test("getExtension enables a cap and queries report stored state", () => 
     gl.getVertexAttrib(0, angle.VERTEX_ATTRIB_ARRAY_DIVISOR_ANGLE) === 1,
     "divisor",
   );
-  let divisor = "";
-  try {
-    angle.vertexAttribDivisorANGLE(0, 2);
-  } catch (error) {
-    divisor = error instanceof DOMException ? error.name : "";
-  }
-  assert(divisor === "NotSupportedError", divisor);
+  angle.vertexAttribDivisorANGLE(0, 2);
+  assert(gl.getError() === gl.NO_ERROR, "divisor 2");
+  assert(
+    gl.getVertexAttrib(0, angle.VERTEX_ATTRIB_ARRAY_DIVISOR_ANGLE) === 2,
+    "divisor stored",
+  );
 
   const shader = gl.createShader(gl.VERTEX_SHADER);
   assert(shader, "shader");

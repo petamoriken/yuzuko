@@ -961,20 +961,10 @@ pub(crate) fn draw_elements_instanced(
   });
 }
 
-pub(crate) fn vertex_attrib_divisor(
-  id: u64,
-  index: u32,
-  divisor: u32,
-) -> Result<(), OpError> {
-  match host::with_engine(id, |engine| {
-    engine.vertex_attrib_divisor(index, divisor)
-  }) {
-    Some(Err(())) => Err(OpError::dom(
-      "NotSupportedError",
-      "vertexAttribDivisor above 1 is not supported",
-    )),
-    _ => Ok(()),
-  }
+pub(crate) fn vertex_attrib_divisor(id: u64, index: u32, divisor: u32) {
+  let _ = host::with_engine(id, |engine| {
+    engine.vertex_attrib_divisor(index, divisor);
+  });
 }
 
 pub(crate) fn create_texture(scope: &mut v8::PinScope, id: u64) -> Js {
@@ -1069,7 +1059,7 @@ pub(crate) fn tex_image_2d(
     gl_error(id, INVALID_VALUE);
     return Ok(());
   }
-  if let Some(texels) = canvas_texels(scope, pixels, "texImage2D")? {
+  if let Some(texels) = source_texels(scope, pixels)? {
     upload_canvas(
       id,
       CanvasUpload {
@@ -1078,6 +1068,7 @@ pub(crate) fn tex_image_2d(
         level,
         offset: [0, 0],
         size: [width, height],
+        depth: None,
         encoding: TexEncoding {
           internal,
           format,
@@ -1120,8 +1111,8 @@ fn tex_image_2d_canvas(
     gl_error(id, INVALID_VALUE);
     return Ok(());
   }
-  let Some(texels) = canvas_texels(scope, source, "texImage2D")? else {
-    return Err(foreign_source(scope, source, "texImage2D"));
+  let Some(texels) = source_texels(scope, source)? else {
+    return Err(foreign_source("texImage2D"));
   };
   let Some(size) = canvas_size(texels.width, texels.height) else {
     gl_error(id, INVALID_VALUE);
@@ -1135,6 +1126,7 @@ fn tex_image_2d_canvas(
       level,
       offset: [0, 0],
       size,
+      depth: None,
       encoding: TexEncoding {
         internal,
         format,
@@ -1170,7 +1162,7 @@ pub(crate) fn tex_sub_image_2d(
     gl_error(id, INVALID_VALUE);
     return Ok(());
   }
-  if let Some(texels) = canvas_texels(scope, pixels, "texSubImage2D")? {
+  if let Some(texels) = source_texels(scope, pixels)? {
     upload_canvas(
       id,
       CanvasUpload {
@@ -1179,6 +1171,7 @@ pub(crate) fn tex_sub_image_2d(
         level,
         offset: [x, y],
         size: [width, height],
+        depth: None,
         encoding: TexEncoding {
           internal: format,
           format,
@@ -1223,8 +1216,8 @@ fn tex_sub_image_2d_canvas(
     gl_error(id, INVALID_VALUE);
     return Ok(());
   }
-  let Some(texels) = canvas_texels(scope, source, "texSubImage2D")? else {
-    return Err(foreign_source(scope, source, "texSubImage2D"));
+  let Some(texels) = source_texels(scope, source)? else {
+    return Err(foreign_source("texSubImage2D"));
   };
   let Some(size) = canvas_size(texels.width, texels.height) else {
     gl_error(id, INVALID_VALUE);
@@ -1238,6 +1231,7 @@ fn tex_sub_image_2d_canvas(
       level,
       offset: [x, y],
       size,
+      depth: None,
       encoding: TexEncoding {
         internal: format,
         format,
@@ -1255,7 +1249,7 @@ pub(crate) fn tex_image_3d(
   args: &v8::FunctionCallbackArguments,
 ) -> Result<(), OpError> {
   if args.length() < 10 {
-    return Err(image_source("texImage3D"));
+    return Err(wrong_arity("texImage3D"));
   }
   let target = u32::from_v8(scope, args.get(0))?;
   let level = i32::from_v8(scope, args.get(1))?;
@@ -1270,7 +1264,30 @@ pub(crate) fn tex_image_3d(
     gl_error(id, INVALID_VALUE);
     return Ok(());
   }
-  let bytes = pixels_bytes(scope, args.get(9))?;
+  let pixels = args.get(9);
+  if args.length() == 10
+    && let Some(texels) = source_texels(scope, pixels)?
+  {
+    upload_canvas(
+      id,
+      CanvasUpload {
+        sub: false,
+        target,
+        level,
+        offset: [0, 0],
+        size: [width, height],
+        depth: Some((0, depth)),
+        encoding: TexEncoding {
+          internal,
+          format,
+          type_,
+        },
+        texels,
+      },
+    );
+    return Ok(());
+  }
+  let bytes = pixels_bytes(scope, pixels)?;
   let _ = host::with_engine(id, |engine| {
     engine.tex_image_3d_encoded(
       target,
@@ -1293,7 +1310,7 @@ pub(crate) fn tex_sub_image_3d(
   args: &v8::FunctionCallbackArguments,
 ) -> Result<(), OpError> {
   if args.length() < 11 {
-    return Err(image_source("texSubImage3D"));
+    return Err(wrong_arity("texSubImage3D"));
   }
   let target = u32::from_v8(scope, args.get(0))?;
   let level = i32::from_v8(scope, args.get(1))?;
@@ -1305,11 +1322,34 @@ pub(crate) fn tex_sub_image_3d(
   let depth = i32::from_v8(scope, args.get(7))?;
   let format = u32::from_v8(scope, args.get(8))?;
   let type_ = u32::from_v8(scope, args.get(9))?;
-  if args.get(10).is_null_or_undefined() {
+  let pixels = args.get(10);
+  if pixels.is_null_or_undefined() {
     gl_error(id, INVALID_VALUE);
     return Ok(());
   }
-  let bytes = host::copy_source(scope, args.get(10))?;
+  if args.length() == 11
+    && let Some(texels) = source_texels(scope, pixels)?
+  {
+    upload_canvas(
+      id,
+      CanvasUpload {
+        sub: true,
+        target,
+        level,
+        offset: [x, y],
+        size: [width, height],
+        depth: Some((z, depth)),
+        encoding: TexEncoding {
+          internal: format,
+          format,
+          type_,
+        },
+        texels,
+      },
+    );
+    return Ok(());
+  }
+  let bytes = host::copy_source(scope, pixels)?;
   let _ = host::with_engine(id, |engine| {
     engine.tex_sub_image_3d_encoded(
       target,
@@ -4065,13 +4105,6 @@ fn pixels_bytes(
   host::copy_source(scope, pixels)
 }
 
-fn image_source(name: &str) -> OpError {
-  OpError::dom(
-    "NotSupportedError",
-    format!("{name} from an image source is not supported"),
-  )
-}
-
 fn wrong_arity(name: &str) -> OpError {
   OpError::type_(format!(
     "{name} was called with the wrong number of arguments"
@@ -4080,21 +4113,10 @@ fn wrong_arity(name: &str) -> OpError {
 
 /// WebIDL selects the source overload only for a `TexImageSource`. A plain
 /// object is `TypeError`, and this does not read `width` or `height`. `null`
-/// is `INVALID_VALUE` before this runs. `ImageData`, `ImageBitmap`, and
-/// `VideoFrame` are sources this runtime does not upload.
-fn foreign_source(
-  scope: &mut v8::PinScope,
-  source: v8::Local<v8::Value>,
-  name: &str,
-) -> OpError {
-  if yuzuko_core::brand::has(scope, source, "ImageData")
-    || yuzuko_core::brand::has(scope, source, "ImageBitmap")
-    || yuzuko_core::brand::has(scope, source, "VideoFrame")
-  {
-    return image_source(name);
-  }
+/// is `INVALID_VALUE` before this runs.
+fn foreign_source(name: &str) -> OpError {
   OpError::type_(format!(
-    "{name} source is not an OffscreenCanvas or a window surface"
+    "{name} source is not an OffscreenCanvas, a window surface, an ImageData, an ImageBitmap, or a VideoFrame"
   ))
 }
 
@@ -4112,6 +4134,8 @@ struct CanvasUpload {
   level: i32,
   offset: [i32; 2],
   size: [i32; 2],
+  /// `Some((z, depth))` selects `texImage3D` or `texSubImage3D`.
+  depth: Option<(i32, i32)>,
   encoding: TexEncoding,
   texels: CanvasTexels,
 }
@@ -4128,12 +4152,23 @@ fn bitmap_edge(value: f64) -> u32 {
   }
 }
 
-/// `None` when `value` is not a canvas. A detached canvas, an open layer,
-/// and a WebGL drawing buffer fail before any upload.
+/// A canvas, an `ImageData`, an `ImageBitmap`, or a `VideoFrame`. `None`
+/// when `value` is none of those. This does not read `width` or `height`.
+fn source_texels(
+  scope: &mut v8::PinScope,
+  value: v8::Local<v8::Value>,
+) -> Result<Option<CanvasTexels>, OpError> {
+  if let Some(texels) = canvas_texels(scope, value)? {
+    return Ok(Some(texels));
+  }
+  image_texels(scope, value)
+}
+
+/// `None` when `value` is not a canvas. A detached canvas and an open layer
+/// fail before any upload. A WebGL canvas copies its drawing buffer.
 fn canvas_texels(
   scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
-  name: &str,
 ) -> Result<Option<CanvasTexels>, OpError> {
   let Ok(object) = v8::Local::<v8::Object>::try_from(value) else {
     return Ok(None);
@@ -4148,15 +4183,6 @@ fn canvas_texels(
         "The canvas has been transferred",
       ));
     }
-    if matches!(
-      canvas.context_kind(),
-      yuzuko_window::ContextKind::WebGl | yuzuko_window::ContextKind::WebGl2
-    ) {
-      return Err(OpError::dom(
-        "NotSupportedError",
-        format!("{name} from a WebGL canvas is not supported"),
-      ));
-    }
   }
   let Some((id, width, height)) = yuzuko_window::offscreen_canvas(scope, value)
   else {
@@ -4167,6 +4193,21 @@ fn canvas_texels(
       "InvalidStateError",
       "The canvas has an open layer",
     ));
+  }
+  if let Some(texels) = webgl_drawing_texels(id) {
+    return Ok(Some(texels));
+  }
+  match yuzuko_window::webgpu_canvas_image(id) {
+    yuzuko_window::GpuCanvasImage::Ready(snapshot) => {
+      return Ok(Some(texels_from_snapshot(snapshot)));
+    }
+    yuzuko_window::GpuCanvasImage::Unavailable => {
+      return Err(OpError::dom(
+        "InvalidStateError",
+        "The canvas has no pixels",
+      ));
+    }
+    yuzuko_window::GpuCanvasImage::Absent => {}
   }
   if let Some(snapshot) = yuzuko_window::snapshot_canvas(id) {
     return Ok(Some(texels_from_snapshot(snapshot)));
@@ -4213,6 +4254,172 @@ fn texels_from_snapshot(
     height: snapshot.height,
     space,
     bytes,
+  }
+}
+
+fn image_texels(
+  scope: &mut v8::PinScope,
+  value: v8::Local<v8::Value>,
+) -> Result<Option<CanvasTexels>, OpError> {
+  if yuzuko_core::brand::has(scope, value, "ImageBitmap") {
+    return bitmap_texels(scope, value).map(Some);
+  }
+  if yuzuko_core::brand::has(scope, value, "ImageData") {
+    return image_data_texels(scope, value).map(Some);
+  }
+  if yuzuko_core::brand::has(scope, value, "VideoFrame") {
+    return match yuzuko_image::frame_pixels(scope, value) {
+      yuzuko_image::FramePixels::Ready(raster) => {
+        Ok(Some(texels_from_raster(raster)))
+      }
+      yuzuko_image::FramePixels::Closed
+      | yuzuko_image::FramePixels::NotFrame => {
+        Err(OpError::dom("InvalidStateError", "The frame is closed"))
+      }
+    };
+  }
+  Ok(None)
+}
+
+fn bitmap_texels(
+  scope: &mut v8::PinScope,
+  value: v8::Local<v8::Value>,
+) -> Result<CanvasTexels, OpError> {
+  let object =
+    v8::Local::<v8::Object>::try_from(value).map_err(|_| detached_image())?;
+  let host = unsafe {
+    yuzuko_core::op::host_ref::<yuzuko_image::ImageBitmap>(scope, object)
+  }
+  .ok_or_else(detached_image)?;
+  let bitmap = host.get();
+  if bitmap.is_detached() {
+    return Err(detached_image());
+  }
+  let raster = bitmap.copy_raster().ok_or_else(detached_image)?;
+  Ok(texels_from_raster(raster))
+}
+
+fn image_data_texels(
+  scope: &mut v8::PinScope,
+  value: v8::Local<v8::Value>,
+) -> Result<CanvasTexels, OpError> {
+  let object = v8::Local::<v8::Object>::try_from(value).map_err(|_| {
+    OpError::dom("InvalidStateError", "ImageData data is detached")
+  })?;
+  let host = unsafe {
+    yuzuko_core::op::host_ref::<yuzuko_image::ImageData>(scope, object)
+  }
+  .ok_or_else(|| {
+    OpError::dom("InvalidStateError", "ImageData data is detached")
+  })?;
+  host.get().snapshot(scope).map(texels_from_raster)
+}
+
+fn detached_image() -> OpError {
+  OpError::dom("InvalidStateError", "The image is detached")
+}
+
+fn texels_from_raster(mut raster: yuzuko_image::Raster) -> CanvasTexels {
+  if raster.premultiplied {
+    yuzuko_image::unpremultiply(&mut raster);
+  }
+  let space = match raster.color_space {
+    yuzuko_image::ColorSpace::Srgb => ColorSpace::Srgb,
+    yuzuko_image::ColorSpace::DisplayP3 => ColorSpace::DisplayP3,
+  };
+  let expected = (raster.width as usize)
+    .saturating_mul(raster.height as usize)
+    .saturating_mul(4);
+  let bytes = if raster.format == yuzuko_image::SampleFormat::Float16 {
+    let quant = crate::texture::rgba16f_to_unorm8(&raster.bytes);
+    if quant.len() == expected {
+      quant
+    } else {
+      vec![0u8; expected]
+    }
+  } else if raster.bytes.len() == expected {
+    raster.bytes
+  } else {
+    vec![0u8; expected]
+  };
+  CanvasTexels {
+    width: raster.width,
+    height: raster.height,
+    space,
+    bytes,
+  }
+}
+
+/// The default framebuffer as a top-first, straight-alpha bitmap.
+///
+/// The color texture stores window y 0 in row 0, which is the bottom of the
+/// canvas. Texel sources keep the top row first. The copy does not present
+/// the canvas. `alpha: false` reports alpha 1, matching `readPixels`.
+fn webgl_drawing_texels(id: u64) -> Option<CanvasTexels> {
+  host::with_engine(id, |engine| {
+    let width = engine.width;
+    let height = engine.height;
+    let space = engine.drawing_buffer_color_space;
+    let premul = engine.attrs.premultiplied_alpha;
+    let opaque = !engine.attrs.alpha;
+    let len = (width as usize)
+      .saturating_mul(height as usize)
+      .saturating_mul(4);
+    let mut bytes = engine
+      .copy_default_color()
+      .filter(|pixels| pixels.len() == len)
+      .unwrap_or_else(|| vec![0u8; len]);
+    flip_rows(&mut bytes, width);
+    if opaque {
+      for pixel in bytes.as_chunks_mut::<4>().0 {
+        pixel[3] = 255;
+      }
+    }
+    if premul {
+      unpremultiply_rgba8(&mut bytes);
+    }
+    CanvasTexels {
+      width,
+      height,
+      space,
+      bytes,
+    }
+  })
+}
+
+/// Swaps rows so the last stored row becomes row 0.
+fn flip_rows(bytes: &mut [u8], width: u32) {
+  let row = (width as usize).saturating_mul(4);
+  if row == 0 {
+    return;
+  }
+  let height = bytes.len() / row;
+  let usable = height.saturating_mul(row);
+  let rows = &mut bytes[..usable];
+  let mut temp = vec![0u8; row];
+  for index in 0..height / 2 {
+    let top = index * row;
+    let bottom = (height - 1 - index) * row;
+    temp.copy_from_slice(&rows[top..top + row]);
+    rows.copy_within(bottom..bottom + row, top);
+    rows[bottom..bottom + row].copy_from_slice(&temp);
+  }
+}
+
+fn unpremultiply_rgba8(bytes: &mut [u8]) {
+  for pixel in bytes.as_chunks_mut::<4>().0 {
+    let alpha = pixel[3];
+    if alpha == 255 {
+      continue;
+    }
+    for channel in &mut pixel[..3] {
+      *channel = if alpha == 0 {
+        0
+      } else {
+        ((u16::from(*channel) * 255 + u16::from(alpha) / 2) / u16::from(alpha))
+          .min(255) as u8
+      };
+    }
   }
 }
 
@@ -4271,7 +4478,28 @@ fn upload_canvas(id: u64, mut upload: CanvasUpload) {
     engine.draw.unpack_alignment = 1;
     engine.draw.unpack_row_length = upload.texels.width;
     engine.draw.unpack_skip_images = 0;
-    if upload.sub {
+    if let Some((z, depth)) = upload.depth {
+      let offset = [upload.offset[0], upload.offset[1], z];
+      let size = [upload.size[0], upload.size[1], depth];
+      if upload.sub {
+        engine.tex_sub_image_3d_encoded(
+          upload.target,
+          upload.level,
+          offset,
+          size,
+          upload.encoding,
+          &packed,
+        );
+      } else {
+        engine.tex_image_3d_encoded(
+          upload.target,
+          upload.level,
+          size,
+          upload.encoding,
+          &packed,
+        );
+      }
+    } else if upload.sub {
       engine.tex_sub_image_2d_encoded(
         upload.target,
         upload.level,

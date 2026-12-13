@@ -1635,26 +1635,19 @@ impl Engine {
     self.draw.current[index as usize] = values;
   }
 
-  /// `divisor` other than 0 or 1 is rejected. The binding throws
-  /// `NotSupportedError`; this is not a sticky GL error.
-  pub fn vertex_attrib_divisor(
-    &mut self,
-    index: u32,
-    divisor: u32,
-  ) -> Result<(), ()> {
-    if divisor > 1 {
-      return Err(());
-    }
+  /// Any `GLuint` divisor is stored. An instanced draw fetches
+  /// `floor(instance / divisor)`. A divisor other than 0 without instancing
+  /// records `INVALID_OPERATION`.
+  pub fn vertex_attrib_divisor(&mut self, index: u32, divisor: u32) {
     if !self.caps.instanced && divisor != 0 {
       self.set_error(INVALID_OPERATION);
-      return Ok(());
+      return;
     }
     if index as usize >= MAX_ATTRIBS {
       self.set_error(INVALID_VALUE);
-      return Ok(());
+      return;
     }
     self.draw.vao.attribs[index as usize].divisor = divisor;
-    Ok(())
   }
 
   pub fn draw_arrays(&mut self, mode: u32, first: i32, count: i32) {
@@ -2638,11 +2631,8 @@ impl Engine {
         return;
       }
       let attrib = attribs[location];
-      if attrib.divisor > 1 {
-        self.set_error(INVALID_OPERATION);
-        return;
-      }
-      let count = if attrib.divisor == 1 {
+      let instanced = attrib.divisor > 0;
+      let count = if instanced {
         instances
       } else {
         assembled.len() as u32
@@ -2659,8 +2649,8 @@ impl Engine {
       let shader_components = components(&input.type_name);
       let integer_shader = integer_attribute(&input.type_name);
       for slot in 0..count {
-        let source = if attrib.divisor == 1 {
-          slot
+        let source = if instanced {
+          slot / attrib.divisor
         } else {
           assembled[slot as usize]
         };
@@ -2695,11 +2685,11 @@ impl Engine {
           data.extend(component.to_le_bytes());
         }
       }
-      steps[location] = if attrib.divisor == 1 { 1 } else { 0 };
+      steps[location] = u8::from(instanced);
       fetched.push(Fetched {
         location: input.location,
         format: vertex_format(&input.type_name),
-        step: if attrib.divisor == 1 {
+        step: if instanced {
           wgpu::VertexStepMode::Instance
         } else {
           wgpu::VertexStepMode::Vertex

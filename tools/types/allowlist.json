@@ -187,7 +187,7 @@
       ]
     },
     {
-      "reason": "Image uploads accept an OffscreenCanvas or a window surface, not TexImageSource, and do not take a pixel-unpack buffer offset. readPixels writes a Uint8Array or a Uint8ClampedArray.",
+      "reason": "Image uploads accept an OffscreenCanvas, a window surface, an ImageBitmap, an ImageData, or a VideoFrame. They do not accept HTMLImageElement, HTMLCanvasElement, or HTMLVideoElement, and they do not take a pixel-unpack buffer offset. readPixels writes a Uint8Array or a Uint8ClampedArray.",
       "mismatches": [
         "WebGL2RenderingContext.readPixels",
         "WebGL2RenderingContext.texImage2D",

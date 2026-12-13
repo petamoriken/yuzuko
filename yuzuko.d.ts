@@ -14912,8 +14912,6 @@ interface ANGLE_instanced_arrays {
     primcount: number,
   ): void;
   /**
-   * @throws {@link DOMException} `NotSupportedError` when `divisor` is not 0 or 1.
-   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ANGLE_instanced_arrays/vertexAttribDivisorANGLE)
    */
   vertexAttribDivisorANGLE(index: number, divisor: number): void;
@@ -16051,9 +16049,9 @@ interface WebGLRenderingContextBase {
     height: number,
   ): void;
   /**
-   * An `OffscreenCanvas` or a `Yuzuko.WindowSurface` uploads that bitmap. The top row is first. `UNPACK_FLIP_Y_WEBGL`, `UNPACK_PREMULTIPLY_ALPHA_WEBGL`, `UNPACK_SKIP_PIXELS`, and `UNPACK_SKIP_ROWS` apply. `UNPACK_ALIGNMENT` and `UNPACK_ROW_LENGTH` do not. The bitmap converts into `unpackColorSpace` when `UNPACK_COLORSPACE_CONVERSION_WEBGL` is `BROWSER_DEFAULT_WEBGL`. A float16 bitmap is quantized to unsigned byte. `LUMINANCE` uses the red channel. A detached canvas or a canvas with an open layer throws `InvalidStateError`. A type other than `UNSIGNED_BYTE`, or a format other than `RGBA`, `RGB`, `ALPHA`, `LUMINANCE`, or `LUMINANCE_ALPHA`, records `INVALID_OPERATION`. `ImageData`, `ImageBitmap`, `VideoFrame`, or an `OffscreenCanvas` whose context is WebGL throws `NotSupportedError`. `null` records `INVALID_VALUE`. Any other value throws `TypeError` and its getters are not called.
+   * An `OffscreenCanvas`, a `Yuzuko.WindowSurface`, an `ImageData`, an `ImageBitmap`, or a `VideoFrame` uploads that bitmap. The top row is first. A premultiplied bitmap or a WebGL drawing buffer is unpremultiplied first. `UNPACK_FLIP_Y_WEBGL`, `UNPACK_PREMULTIPLY_ALPHA_WEBGL`, `UNPACK_SKIP_PIXELS`, and `UNPACK_SKIP_ROWS` apply. `UNPACK_ALIGNMENT` and `UNPACK_ROW_LENGTH` do not. The bitmap converts into `unpackColorSpace` when `UNPACK_COLORSPACE_CONVERSION_WEBGL` is `BROWSER_DEFAULT_WEBGL`. A float16 bitmap is quantized to unsigned byte. `LUMINANCE` uses the red channel. A detached canvas, a detached `ImageBitmap`, a closed `VideoFrame`, an `ImageData` with detached data, or a canvas with an open layer throws `InvalidStateError`. A type other than `UNSIGNED_BYTE`, or a format other than `RGBA`, `RGB`, `ALPHA`, `LUMINANCE`, or `LUMINANCE_ALPHA`, records `INVALID_OPERATION`. `null` records `INVALID_VALUE`. Any other value throws `TypeError` and its getters are not called.
    *
-   * @throws {@link DOMException} `NotSupportedError` or `InvalidStateError`.
+   * @throws {@link DOMException} `InvalidStateError`.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/texImage2D)
    */
@@ -16063,7 +16061,12 @@ interface WebGLRenderingContextBase {
     internalformat: number,
     format: number,
     type: number,
-    source: OffscreenCanvas | Yuzuko.WindowSurface,
+    source:
+      | OffscreenCanvas
+      | Yuzuko.WindowSurface
+      | ImageData
+      | ImageBitmap
+      | VideoFrame,
   ): void;
   texImage2D(
     target: number,
@@ -16074,7 +16077,12 @@ interface WebGLRenderingContextBase {
     border: number,
     format: number,
     type: number,
-    source: OffscreenCanvas | Yuzuko.WindowSurface,
+    source:
+      | OffscreenCanvas
+      | Yuzuko.WindowSurface
+      | ImageData
+      | ImageBitmap
+      | VideoFrame,
   ): void;
   texImage2D(
     target: number,
@@ -16088,9 +16096,9 @@ interface WebGLRenderingContextBase {
     pixels: ArrayBufferView | null,
   ): void;
   /**
-   * An `OffscreenCanvas` or a `Yuzuko.WindowSurface` uploads that bitmap. The top row is first. `UNPACK_FLIP_Y_WEBGL`, `UNPACK_PREMULTIPLY_ALPHA_WEBGL`, `UNPACK_SKIP_PIXELS`, and `UNPACK_SKIP_ROWS` apply. `UNPACK_ALIGNMENT` and `UNPACK_ROW_LENGTH` do not. The bitmap converts into `unpackColorSpace` when `UNPACK_COLORSPACE_CONVERSION_WEBGL` is `BROWSER_DEFAULT_WEBGL`. A float16 bitmap is quantized to unsigned byte. `LUMINANCE` uses the red channel. A detached canvas or a canvas with an open layer throws `InvalidStateError`. A type other than `UNSIGNED_BYTE`, or a format other than `RGBA`, `RGB`, `ALPHA`, `LUMINANCE`, or `LUMINANCE_ALPHA`, records `INVALID_OPERATION`. `ImageData`, `ImageBitmap`, `VideoFrame`, or an `OffscreenCanvas` whose context is WebGL throws `NotSupportedError`. `null` records `INVALID_VALUE`. Any other value throws `TypeError` and its getters are not called.
+   * An `OffscreenCanvas`, a `Yuzuko.WindowSurface`, an `ImageData`, an `ImageBitmap`, or a `VideoFrame` uploads that bitmap. The top row is first. A premultiplied bitmap or a WebGL drawing buffer is unpremultiplied first. `UNPACK_FLIP_Y_WEBGL`, `UNPACK_PREMULTIPLY_ALPHA_WEBGL`, `UNPACK_SKIP_PIXELS`, and `UNPACK_SKIP_ROWS` apply. `UNPACK_ALIGNMENT` and `UNPACK_ROW_LENGTH` do not. The bitmap converts into `unpackColorSpace` when `UNPACK_COLORSPACE_CONVERSION_WEBGL` is `BROWSER_DEFAULT_WEBGL`. A float16 bitmap is quantized to unsigned byte. `LUMINANCE` uses the red channel. A detached canvas, a detached `ImageBitmap`, a closed `VideoFrame`, an `ImageData` with detached data, or a canvas with an open layer throws `InvalidStateError`. A type other than `UNSIGNED_BYTE`, or a format other than `RGBA`, `RGB`, `ALPHA`, `LUMINANCE`, or `LUMINANCE_ALPHA`, records `INVALID_OPERATION`. `null` records `INVALID_VALUE`. Any other value throws `TypeError` and its getters are not called.
    *
-   * @throws {@link DOMException} `NotSupportedError` or `InvalidStateError`.
+   * @throws {@link DOMException} `InvalidStateError`.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/texSubImage2D)
    */
@@ -16101,7 +16109,12 @@ interface WebGLRenderingContextBase {
     yoffset: number,
     format: number,
     type: number,
-    source: OffscreenCanvas | Yuzuko.WindowSurface,
+    source:
+      | OffscreenCanvas
+      | Yuzuko.WindowSurface
+      | ImageData
+      | ImageBitmap
+      | VideoFrame,
   ): void;
   texSubImage2D(
     target: number,
@@ -16112,7 +16125,12 @@ interface WebGLRenderingContextBase {
     height: number,
     format: number,
     type: number,
-    source: OffscreenCanvas | Yuzuko.WindowSurface,
+    source:
+      | OffscreenCanvas
+      | Yuzuko.WindowSurface
+      | ImageData
+      | ImageBitmap
+      | VideoFrame,
   ): void;
   texSubImage2D(
     target: number,
@@ -16889,10 +16907,6 @@ interface WebGL2RenderingContext extends WebGLRenderingContextBase {
     instanceCount: number,
   ): void;
   /**
-   * A divisor other than 0 or 1 throws `NotSupportedError`.
-   *
-   * @throws {@link DOMException} `NotSupportedError`.
-   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/vertexAttribDivisor)
    */
   vertexAttribDivisor(index: number, divisor: number): void;
@@ -17219,10 +17233,30 @@ interface WebGL2RenderingContext extends WebGLRenderingContextBase {
     depth: number,
   ): void;
   /**
-   * An image, canvas, or video source throws `NotSupportedError`.
+   * An `OffscreenCanvas`, a `Yuzuko.WindowSurface`, an `ImageData`, an `ImageBitmap`, or a `VideoFrame` uploads that bitmap as one image. A detached source throws `InvalidStateError`. A call with too few arguments throws `TypeError`.
    *
-   * @throws {@link DOMException} `NotSupportedError`.
+   * @throws {@link DOMException} `InvalidStateError`.
    *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/texImage3D)
+   */
+  texImage3D(
+    target: number,
+    level: number,
+    internalformat: number,
+    width: number,
+    height: number,
+    depth: number,
+    border: number,
+    format: number,
+    type: number,
+    source:
+      | OffscreenCanvas
+      | Yuzuko.WindowSurface
+      | ImageData
+      | ImageBitmap
+      | VideoFrame,
+  ): void;
+  /**
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/texImage3D)
    */
   texImage3D(
@@ -17238,10 +17272,31 @@ interface WebGL2RenderingContext extends WebGLRenderingContextBase {
     pixels: ArrayBufferView | null,
   ): void;
   /**
-   * An image, canvas, or video source throws `NotSupportedError`.
+   * An `OffscreenCanvas`, a `Yuzuko.WindowSurface`, an `ImageData`, an `ImageBitmap`, or a `VideoFrame` uploads that bitmap as one image. A detached source throws `InvalidStateError`. A call with too few arguments throws `TypeError`.
    *
-   * @throws {@link DOMException} `NotSupportedError`.
+   * @throws {@link DOMException} `InvalidStateError`.
    *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/texSubImage3D)
+   */
+  texSubImage3D(
+    target: number,
+    level: number,
+    xoffset: number,
+    yoffset: number,
+    zoffset: number,
+    width: number,
+    height: number,
+    depth: number,
+    format: number,
+    type: number,
+    source:
+      | OffscreenCanvas
+      | Yuzuko.WindowSurface
+      | ImageData
+      | ImageBitmap
+      | VideoFrame,
+  ): void;
+  /**
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/texSubImage3D)
    */
   texSubImage3D(

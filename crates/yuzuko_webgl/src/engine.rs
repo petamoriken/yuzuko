@@ -3010,8 +3010,7 @@ mod tests {
     engine.bind_buffer(0x8892, offsets);
     engine.vertex_attrib_pointer(off, 1, 0x1406, false, 0, 0);
     engine.enable_vertex_attrib(off);
-    assert!(engine.vertex_attrib_divisor(off, 1).is_ok());
-    assert!(engine.vertex_attrib_divisor(off, 2).is_err());
+    engine.vertex_attrib_divisor(off, 1);
     engine.bind_vertex_array(0);
     engine.clear_color(0.0, 0.0, 0.0, 1.0);
     engine.clear(COLOR_BUFFER_BIT);
@@ -3036,6 +3035,24 @@ mod tests {
       &[255, 0, 0, 255],
       "instance1 {instanced:?}"
     );
+    engine.vertex_attrib_divisor(off, 2);
+    engine.clear(COLOR_BUFFER_BIT);
+    engine.draw_arrays_instanced(4, 0, 3, 2);
+    let doubled = engine.read_rgba(0, 0, 2, 1, RGBA, UNSIGNED_BYTE).unwrap();
+    assert_eq!(
+      &doubled[0..4],
+      &[0, 0, 255, 255],
+      "divisor2 {doubled:?} err {}",
+      engine.error()
+    );
+    assert_eq!(
+      &doubled[4..8],
+      &[0, 0, 0, 255],
+      "divisor2 other {doubled:?}"
+    );
+    engine.vertex_attrib_divisor(off, 0);
+    engine.disable_vertex_attrib(off);
+
     let block = link_pair(
       &mut engine,
       "#version 300 es\nin vec2 a_pos;\nvoid main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
@@ -3311,7 +3328,7 @@ mod tests {
         column as i32 * 16,
       );
       engine.enable_vertex_attrib(location);
-      assert!(engine.vertex_attrib_divisor(location, 1).is_ok());
+      engine.vertex_attrib_divisor(location, 1);
     }
     engine.clear_color(0.0, 0.0, 0.0, 1.0);
     engine.clear(COLOR_BUFFER_BIT);
@@ -3389,7 +3406,10 @@ mod tests {
     engine.draw_arrays_instanced(4, 0, 3, 2);
     assert_eq!(engine.error(), INVALID_OPERATION);
     assert!(engine.enable_extension("ANGLE_instanced_arrays"));
-    engine.vertex_attrib_divisor(0, 1).expect("divisor");
+    engine.vertex_attrib_divisor(0, 1);
+    assert_eq!(engine.error(), 0);
+    engine.vertex_attrib_divisor(0, 2);
+    assert_eq!(engine.error(), 0);
   }
 
   #[test]

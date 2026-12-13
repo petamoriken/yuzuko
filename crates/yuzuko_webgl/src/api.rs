@@ -1581,12 +1581,8 @@ context_impl!(WebGL2RenderingContext, "WebGL2RenderingContext", true, {
     );
   }
 
-  fn vertex_attrib_divisor(
-    &self,
-    index: u32,
-    divisor: u32,
-  ) -> Result<(), OpError> {
-    binding::vertex_attrib_divisor(self.id, index, divisor)
+  fn vertex_attrib_divisor(&self, index: u32, divisor: u32) {
+    binding::vertex_attrib_divisor(self.id, index, divisor);
   }
 
   fn vertex_attrib_i4i(&self, index: u32, x: i32, y: i32, z: i32, w: i32) {
