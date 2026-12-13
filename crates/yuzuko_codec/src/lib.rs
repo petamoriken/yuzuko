@@ -26,6 +26,7 @@ pub fn register() {
 }
 
 fn install(scope: &mut v8::PinScope) {
+  yuzuko_core::brand::register::<classes::VideoFrame>("VideoFrame");
   classes::EncodedVideoChunk::install(scope);
   classes::VideoFrame::install(scope);
   classes::VideoColorSpace::install(scope);

@@ -132,6 +132,7 @@ const ENROLLED: &[(&str, &[&str])] = &[
       "jpegxl/imagedecoder-animation.https.html",
     ],
   ),
+  ("webgl", &["webgl"]),
 ];
 
 /// How many times a flaky file may run before the last attempt is reported.
@@ -177,7 +178,7 @@ enum Platform {
   Windows,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
   Script,
   Html,
@@ -451,7 +452,7 @@ fn classify(path: &Path, key: &str) -> Option<Kind> {
   }
   if name.ends_with(".html") || name.ends_with(".xhtml") {
     let source = fs::read_to_string(path).unwrap_or_default();
-    return Some(if html_can_run(&source) {
+    return Some(if html_can_run(key, &source) {
       Kind::Html
     } else {
       Kind::Ignore
@@ -560,6 +561,17 @@ fn skip_reason(path: &Path, key: &str) -> String {
   if source.contains("{{") {
     return "The runner does not apply server-side substitutions.".to_string();
   }
+  if key.starts_with("webgl/") {
+    if let Some(reason) = webgl_absent_host(&source) {
+      return reason.to_string();
+    }
+    let lower = source.to_ascii_lowercase();
+    if contains_layout_tag(&lower, false) {
+      return "The file needs a layout element.".to_string();
+    }
+    // A canvas page runs. This string is only compared for an ignored file.
+    return "The runner skips this file.".to_string();
+  }
   let lower = source.to_ascii_lowercase();
   if lower.contains("document.") || lower.contains("document[") {
     return "The file needs a document.".to_string();
@@ -613,9 +625,16 @@ fn window_variant(source: &str) -> bool {
   }
 }
 
-fn html_can_run(source: &str) -> bool {
+fn html_can_run(key: &str, source: &str) -> bool {
   if !source.contains("testharness.js") || source.contains("{{") {
     return false;
+  }
+  if key.starts_with("webgl/") {
+    if webgl_absent_host(source).is_some() {
+      return false;
+    }
+    let lower = source.to_ascii_lowercase();
+    return !contains_layout_tag(&lower, false);
   }
   let lower = source.to_ascii_lowercase();
   if lower.contains("document.") || lower.contains("document[") {
@@ -624,14 +643,36 @@ fn html_can_run(source: &str) -> bool {
   !contains_skipped_tag(&lower)
 }
 
+/// `new Image()` uploads stay out. A canvas is an `OffscreenCanvas`.
+fn webgl_absent_host(source: &str) -> Option<&'static str> {
+  if source.contains("new Image")
+    || source.contains("HTMLImageElement")
+    || source.contains("<img")
+  {
+    return Some("The runner has no HTML image element.");
+  }
+  None
+}
+
 /// A layout element. The name must end at a tag boundary so a comparison
 /// such as `i < inputData` is not treated as an `<input>` element.
 fn contains_skipped_tag(lower: &str) -> bool {
+  contains_layout_tag(lower, true)
+}
+
+/// `canvas` is a layout element except on a WebGL page, where the runner
+/// builds an `OffscreenCanvas` instead of a displayed element.
+fn contains_layout_tag(lower: &str, canvas: bool) -> bool {
   const TAGS: &[&str] = &[
     "<iframe", "<frame", "<canvas", "<svg", "<video", "<img", "<input",
     "<table", "<object", "<embed",
   ];
-  TAGS.iter().any(|tag| skipped_tag(lower, tag))
+  TAGS.iter().any(|tag| {
+    if !canvas && *tag == "<canvas" {
+      return false;
+    }
+    skipped_tag(lower, tag)
+  })
 }
 
 fn skipped_tag(haystack: &str, tag: &str) -> bool {
@@ -1225,7 +1266,50 @@ struct HtmlScript {
   body: String,
   id: Option<String>,
   worklet: bool,
+  /// A classic script or a module. A shader or other data block is not run.
+  executable: bool,
 }
+
+/// `document.createElement("canvas")` is an `OffscreenCanvas`. The historical
+/// context name in `common.js` selects WebGL 1. The product global has no
+/// `document`.
+const WEBGL_CANVAS_DOCUMENT: &str = r#"
+(function () {
+  var canvases = [];
+  function makeCanvas() {
+    var canvas = new OffscreenCanvas(300, 150);
+    var real = canvas.getContext;
+    canvas.getContext = function (type, attrs) {
+      if (type === "experimental-webgl") {
+        type = "webgl";
+      }
+      return real.call(canvas, type, attrs);
+    };
+    canvases.push(canvas);
+    return canvas;
+  }
+  globalThis.document = {
+    createElement: function (tag) {
+      if (String(tag).toLowerCase() === "canvas") {
+        return makeCanvas();
+      }
+      return { nodeName: String(tag).toUpperCase() };
+    },
+    querySelector: function (selector) {
+      return selector === "canvas" ? canvases[0] || null : null;
+    },
+    getElementById: function () {
+      return null;
+    },
+    getElementsByTagName: function (name) {
+      if (String(name).toLowerCase() === "canvas") {
+        return canvases.slice();
+      }
+      return [];
+    }
+  };
+})();
+"#;
 
 fn push_html_scripts(
   suite: &Path,
@@ -1235,18 +1319,23 @@ fn push_html_scripts(
   base: Option<&str>,
 ) -> Result<(), String> {
   let found = html_scripts(source);
+  if key.starts_with("webgl/") {
+    scripts.push(WEBGL_CANVAS_DOCUMENT.to_string());
+  }
   let needs_shim = found.iter().any(|script| script.worklet);
   let mut shim_done = false;
   for script in &found {
     if let Some(src) = &script.external {
-      if !src.ends_with("testharness.js")
+      if script.executable
+        && !src.ends_with("testharness.js")
         && !src.ends_with("testharnessreport.js")
       {
         push_support(suite, key, src, scripts, base)?;
       }
       continue;
     }
-    if script.worklet {
+    // A worklet is not executable. Its body stays in the document shim.
+    if !script.executable {
       continue;
     }
     if needs_shim && !shim_done {
@@ -1276,12 +1365,14 @@ fn html_scripts(source: &str) -> Vec<HtmlScript> {
     let id = script_attr(header, "id");
     let worklet = script_attr(header, "type")
       .is_some_and(|value| value.eq_ignore_ascii_case("worklet"));
+    let executable = script_executable(header);
     if let Some(src) = script_src(header) {
       found.push(HtmlScript {
         external: Some(src),
         body: String::new(),
         id,
         worklet,
+        executable,
       });
       cursor = header_end + 1;
       continue;
@@ -1300,6 +1391,7 @@ fn html_scripts(source: &str) -> Vec<HtmlScript> {
       body: source[body_start..body_end].to_string(),
       id,
       worklet,
+      executable,
     });
     cursor = body_end;
   }
@@ -1345,6 +1437,44 @@ fn js_string(text: &str) -> String {
   }
   out.push('"');
   out
+}
+
+/// A missing or empty type is a classic script. `module` and a JavaScript
+/// MIME type run. `x-shader/x-vertex` and `worklet` do not.
+fn script_executable(header: &str) -> bool {
+  let Some(value) = script_attr(header, "type") else {
+    return true;
+  };
+  let value = value.trim();
+  if value.is_empty() {
+    return true;
+  }
+  let essence = value
+    .split(';')
+    .next()
+    .unwrap_or(value)
+    .trim()
+    .to_ascii_lowercase();
+  essence == "module"
+    || matches!(
+      essence.as_str(),
+      "text/javascript"
+        | "application/javascript"
+        | "text/ecmascript"
+        | "application/ecmascript"
+        | "text/jscript"
+        | "text/livescript"
+        | "application/x-javascript"
+        | "application/x-ecmascript"
+        | "text/x-javascript"
+        | "text/x-ecmascript"
+        | "text/javascript1.0"
+        | "text/javascript1.1"
+        | "text/javascript1.2"
+        | "text/javascript1.3"
+        | "text/javascript1.4"
+        | "text/javascript1.5"
+    )
 }
 
 fn script_attr(header: &str, name: &str) -> Option<String> {
@@ -2680,6 +2810,66 @@ fn expectation_writer_rejects_two_reasons() {
     flaky: Note::No,
   };
   expect_json(&expect);
+}
+
+#[test]
+fn webgl_shader_scripts_are_not_evaluated() {
+  let source = r#"
+    <script id="vshader" type="x-shader/x-vertex">
+    uniform mat2 m2;
+    </script>
+    <script type="text/javascript">var ready = true;</script>
+    <script>var plain = true;</script>
+    <script type="module">var modular = true;</script>
+  "#;
+  let found = html_scripts(source);
+  assert!(found.iter().any(|script| {
+    script.id.as_deref() == Some("vshader") && script.body.contains("mat2")
+  }));
+  assert!(
+    !found
+      .iter()
+      .any(|script| { script.executable && script.body.contains("mat2") })
+  );
+  let mut scripts = Vec::new();
+  push_html_scripts(
+    Path::new("."),
+    "webgl/uniformMatrixNfv.html",
+    source,
+    &mut scripts,
+    None,
+  )
+  .expect("inline");
+  assert!(scripts.iter().any(|script| script.contains("var ready")));
+  assert!(scripts.iter().any(|script| script.contains("var plain")));
+  assert!(scripts.iter().any(|script| script.contains("var modular")));
+  assert!(!scripts.iter().any(|script| script.contains("mat2")));
+}
+
+#[test]
+fn webgl_canvas_pages_run() {
+  let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+  let suite = root.join("tests/wpt/suite");
+  let page = suite.join("webgl/bufferSubData.html");
+  assert_eq!(
+    classify(&page, "webgl/bufferSubData.html"),
+    Some(Kind::Html)
+  );
+  let image = suite.join("webgl/texImage2D-image-not-loaded.html");
+  let image_key = "webgl/texImage2D-image-not-loaded.html";
+  assert_eq!(classify(&image, image_key), Some(Kind::Ignore));
+  assert_eq!(
+    skip_reason(&image, image_key),
+    "The runner has no HTML image element."
+  );
+  let reftest =
+    suite.join("webgl/blitFramebuffer-presents-drawing-buffer.html");
+  let reftest_key = "webgl/blitFramebuffer-presents-drawing-buffer.html";
+  assert_eq!(classify(&reftest, reftest_key), Some(Kind::Ignore));
+  assert_eq!(
+    skip_reason(&reftest, reftest_key),
+    "The file is not a testharness document."
+  );
 }
 
 #[test]

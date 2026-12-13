@@ -40,6 +40,8 @@ pub fn register() {
 }
 
 fn install(scope: &mut v8::PinScope) {
+  yuzuko_core::brand::register::<data::ImageData>("ImageData");
+  yuzuko_core::brand::register::<bitmap::ImageBitmap>("ImageBitmap");
   data::ImageData::install(scope);
   bitmap::ImageBitmap::install(scope);
   create_image_bitmap::install(scope);

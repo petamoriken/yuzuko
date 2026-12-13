@@ -1520,6 +1520,31 @@ mod tests {
   }
 
   #[test]
+  fn texture_mip_limits_are_invalid_value() {
+    let mut engine = Engine::create(2, 1, 1, Attrs::default()).expect("gpu");
+    let texture = engine.create_texture();
+    engine.bind_texture(0x8C1A, texture);
+    engine.tex_image_3d(0x8C1A, 1, [2049, 1, 1], 0x1908, &[]);
+    assert_eq!(engine.error(), 0x0501, "array width at level 1");
+    engine.tex_image_3d(0x8C1A, 1, [1, 1, 256], 0x1908, &[]);
+    assert_eq!(engine.error(), 0, "array layers at level 1");
+    engine.tex_image_3d(0x8C1A, 0, [1, 1, 256], 0x1908, &[]);
+    assert_eq!(engine.error(), 0, "array base");
+    engine.tex_image_3d(0x8C1A, 1, [1, 1, 256], 0x1908, &[]);
+    assert_eq!(engine.error(), 0, "array level 1 on a 1x1 base");
+    engine.tex_image_3d(0x8C1A, 0, [1, 1, 257], 0x1908, &[]);
+    assert_eq!(engine.error(), 0x0501, "array layers + 1");
+    let volume = engine.create_texture();
+    engine.bind_texture(0x806F, volume);
+    engine.tex_image_3d(0x806F, 1, [1, 1, 129], 0x1908, &[]);
+    assert_eq!(engine.error(), 0x0501, "3D depth at level 1");
+    engine.tex_image_3d(0x806F, 32, [1, 1, 1], 0x1908, &[]);
+    assert_eq!(engine.error(), 0x0501, "3D level 32");
+    engine.tex_image_3d(0x806F, 0, [1, 1, 256], 0x1908, &[]);
+    assert_eq!(engine.error(), 0, "3D depth at the maximum");
+  }
+
+  #[test]
   fn float_array_uniform_keeps_std140_elements() {
     let mut engine = Engine::create(2, 1, 1, Attrs::default()).expect("gpu");
     let buffer = engine.create_buffer();

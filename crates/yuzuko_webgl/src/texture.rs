@@ -1263,7 +1263,9 @@ impl Engine {
     let width = size[0] as u32;
     let height = size[1] as u32;
     let depth = size[2] as u32;
-    if width > 4096 || height > 4096 || depth > 256 || level > 16 {
+    // OpenGL ES 3.0 §3.8: a mip level cannot exceed the target maximum
+    // shifted by that level. Array layers stay at every level.
+    if !dimensions_allowed(target, level, width, height, depth) {
       self.set_error(INVALID_VALUE);
       return;
     }
@@ -1406,6 +1408,13 @@ impl Engine {
     let mut width = size[0] as u32;
     let mut height = size[1] as u32;
     let mut depth = size[2] as u32;
+    if !dimensions_allowed(target, 0, width, height, depth)
+      || levels as u32
+        > storage_level_limit(texture.target, width, height, depth)
+    {
+      self.set_error(INVALID_VALUE);
+      return;
+    }
     let mut chain = Vec::new();
     for _ in 0..levels {
       let pixels = (width * height * depth) as usize * bytes;
@@ -2115,6 +2124,85 @@ fn ensure_cube(texture: &mut Texture, index: usize, width: u32, height: u32) {
   });
 }
 
+const MAX_TEXTURE_EDGE: u32 = 4096;
+const MAX_3D_TEXTURE_SIZE: u32 = 256;
+const MAX_ARRAY_TEXTURE_LAYERS: u32 = 256;
+
+/// `max` at mip `level`. Level 0 keeps `max`. A level past the last bit is 0.
+fn shifted_limit(max: u32, level: i32) -> u32 {
+  if !(0..32).contains(&level) {
+    return 0;
+  }
+  max >> level
+}
+
+/// OpenGL ES 3.0 §3.8. Width and height, and a 3D depth, shrink by the mip
+/// level. 2D-array layers use `MAX_ARRAY_TEXTURE_LAYERS` at every level.
+fn dimensions_allowed(
+  target: u32,
+  level: i32,
+  width: u32,
+  height: u32,
+  depth: u32,
+) -> bool {
+  let Some((_, canonical, _)) = image_slot(target) else {
+    return false;
+  };
+  let (width_max, height_max, depth_max) = match canonical {
+    TEXTURE_3D => {
+      let max = shifted_limit(MAX_3D_TEXTURE_SIZE, level);
+      (max, max, max)
+    }
+    TEXTURE_2D_ARRAY => (
+      shifted_limit(MAX_TEXTURE_EDGE, level),
+      shifted_limit(MAX_TEXTURE_EDGE, level),
+      MAX_ARRAY_TEXTURE_LAYERS,
+    ),
+    _ => (
+      shifted_limit(MAX_TEXTURE_EDGE, level),
+      shifted_limit(MAX_TEXTURE_EDGE, level),
+      u32::MAX,
+    ),
+  };
+  width <= width_max && height <= height_max && depth <= depth_max
+}
+
+/// `floor(log2(span)) + 1`, the texStorage level count for that base.
+fn storage_level_limit(
+  target: u32,
+  width: u32,
+  height: u32,
+  depth: u32,
+) -> u32 {
+  let span = if target == TEXTURE_3D {
+    width.max(height).max(depth)
+  } else {
+    width.max(height)
+  };
+  if span <= 1 { 1 } else { span.ilog2() + 1 }
+}
+
+fn mip_fits(
+  target: u32,
+  base_width: u32,
+  base_height: u32,
+  base_depth: u32,
+  level: usize,
+  image: &Level,
+) -> bool {
+  let level = i32::try_from(level).unwrap_or(i32::MAX);
+  let max_width = shifted_limit(base_width, level).max(1);
+  let max_height = shifted_limit(base_height, level).max(1);
+  if image.width > max_width || image.height > max_height {
+    return false;
+  }
+  if target == TEXTURE_3D {
+    image.depth <= shifted_limit(base_depth, level).max(1)
+  } else {
+    image.depth <= base_depth
+  }
+}
+
 fn grow_levels(levels: &mut Vec<Option<Level>>, index: usize) {
   if levels.len() <= index {
     levels.resize_with(index + 1, || None);
@@ -2122,20 +2210,46 @@ fn grow_levels(levels: &mut Vec<Option<Level>>, index: usize) {
 }
 
 fn rebuild(device: &wgpu::Device, queue: &wgpu::Queue, texture: &mut Texture) {
-  let count = texture
-    .levels
-    .iter()
-    .take_while(|level| level.is_some())
-    .count();
   let Some(base) = texture.levels.first().and_then(|level| level.as_ref())
   else {
     release_gpu(texture);
     return;
   };
-  if count == 0 || base.width == 0 || base.height == 0 || base.depth == 0 {
+  if base.width == 0 || base.height == 0 || base.depth == 0 {
     release_gpu(texture);
     return;
   }
+  let base_width = base.width;
+  let base_height = base.height;
+  let base_depth = base.depth;
+  let target = texture.target;
+  // A mip larger than this base is incomplete. Uploading it overruns the
+  // wgpu mip and panics, so the chain stops at the last fitting level.
+  let count = texture
+    .levels
+    .iter()
+    .enumerate()
+    .take_while(|(index, image)| {
+      image.as_ref().is_some_and(|image| {
+        mip_fits(target, base_width, base_height, base_depth, *index, image)
+      })
+    })
+    .count();
+  // wgpu allows one mip on a 1×1 texture. A defined higher level stays on
+  // the CPU; the call has already returned `NO_ERROR`.
+  let count =
+    count.min(
+      storage_level_limit(target, base_width, base_height, base_depth) as usize,
+    );
+  if count == 0 {
+    release_gpu(texture);
+    return;
+  }
+  let Some(base) = texture.levels.first().and_then(|level| level.as_ref())
+  else {
+    release_gpu(texture);
+    return;
+  };
   let layers = match texture.target {
     TEXTURE_CUBE_MAP => 6,
     TEXTURE_3D | TEXTURE_2D_ARRAY => base.depth,

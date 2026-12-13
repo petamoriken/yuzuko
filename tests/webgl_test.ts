@@ -519,9 +519,49 @@ Yuzuko.test("a canvas uploads through texImage2D and texSubImage2D", () => {
       {} as OffscreenCanvas,
     );
   } catch (error) {
-    rejected = error instanceof DOMException ? error.name : "";
+    rejected = error instanceof TypeError ? error.name : "";
   }
-  assert(rejected === "NotSupportedError", rejected);
+  assert(rejected === "TypeError", rejected);
+
+  let readWidth = false;
+  try {
+    gl.texImage2D(
+      gl.TEXTURE_2D,
+      0,
+      gl.RGBA,
+      gl.RGBA,
+      gl.UNSIGNED_BYTE,
+      {
+        get width() {
+          readWidth = true;
+          throw new Error("width");
+        },
+        get height() {
+          readWidth = true;
+          throw new Error("height");
+        },
+      } as OffscreenCanvas,
+    );
+  } catch (error) {
+    rejected = error instanceof TypeError ? error.name : "";
+  }
+  assert(rejected === "TypeError", rejected);
+  assert(!readWidth, "width getter");
+
+  let imageData = "";
+  try {
+    gl.texImage2D(
+      gl.TEXTURE_2D,
+      0,
+      gl.RGBA,
+      gl.RGBA,
+      gl.UNSIGNED_BYTE,
+      new ImageData(1, 1) as unknown as OffscreenCanvas,
+    );
+  } catch (error) {
+    imageData = error instanceof DOMException ? error.name : "";
+  }
+  assert(imageData === "NotSupportedError", imageData);
 
   let bufferSource = "";
   try {

@@ -970,7 +970,7 @@ pub(crate) fn tex_image_2d(
 ) -> Result<(), OpError> {
   if args.length() < 8 {
     if args.length() != 6 {
-      return Err(image_source("texImage2D"));
+      return Err(wrong_arity("texImage2D"));
     }
     return tex_image_2d_canvas(scope, id, args);
   }
@@ -1043,7 +1043,7 @@ fn tex_image_2d_canvas(
     return Ok(());
   }
   let Some(texels) = canvas_texels(scope, source, "texImage2D")? else {
-    return Err(image_source("texImage2D"));
+    return Err(foreign_source(scope, source, "texImage2D"));
   };
   let Some(size) = canvas_size(texels.width, texels.height) else {
     gl_error(id, INVALID_VALUE);
@@ -1075,7 +1075,7 @@ pub(crate) fn tex_sub_image_2d(
 ) -> Result<(), OpError> {
   if args.length() < 9 {
     if args.length() != 7 {
-      return Err(image_source("texSubImage2D"));
+      return Err(wrong_arity("texSubImage2D"));
     }
     return tex_sub_image_2d_canvas(scope, id, args);
   }
@@ -1146,7 +1146,7 @@ fn tex_sub_image_2d_canvas(
     return Ok(());
   }
   let Some(texels) = canvas_texels(scope, source, "texSubImage2D")? else {
-    return Err(image_source("texSubImage2D"));
+    return Err(foreign_source(scope, source, "texSubImage2D"));
   };
   let Some(size) = canvas_size(texels.width, texels.height) else {
     gl_error(id, INVALID_VALUE);
@@ -2984,6 +2984,32 @@ fn image_source(name: &str) -> OpError {
     "NotSupportedError",
     format!("{name} from an image source is not supported"),
   )
+}
+
+fn wrong_arity(name: &str) -> OpError {
+  OpError::type_(format!(
+    "{name} was called with the wrong number of arguments"
+  ))
+}
+
+/// WebIDL selects the source overload only for a `TexImageSource`. A plain
+/// object is `TypeError`, and this does not read `width` or `height`. `null`
+/// is `INVALID_VALUE` before this runs. `ImageData`, `ImageBitmap`, and
+/// `VideoFrame` are sources this runtime does not upload.
+fn foreign_source(
+  scope: &mut v8::PinScope,
+  source: v8::Local<v8::Value>,
+  name: &str,
+) -> OpError {
+  if yuzuko_core::brand::has(scope, source, "ImageData")
+    || yuzuko_core::brand::has(scope, source, "ImageBitmap")
+    || yuzuko_core::brand::has(scope, source, "VideoFrame")
+  {
+    return image_source(name);
+  }
+  OpError::type_(format!(
+    "{name} source is not an OffscreenCanvas or a window surface"
+  ))
 }
 
 /// Unpremultiplied RGBA8. Row 0 is the top of the bitmap.
