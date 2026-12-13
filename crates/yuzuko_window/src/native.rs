@@ -952,9 +952,27 @@ fn ensure_loop() -> Result<(), String> {
   if OS.with(|slot| slot.borrow().is_some()) {
     return Ok(());
   }
-  let event_loop = EventLoop::<Wake>::with_user_event()
-    .build()
-    .map_err(|error| error.to_string())?;
+  #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+  let mut builder = EventLoop::<Wake>::with_user_event();
+  // winit's X11 backend panics when it cannot load libxkbcommon-x11. Without
+  // that library only Wayland is tried, so a missing window system is an
+  // error instead of an abort.
+  #[cfg(target_os = "linux")]
+  let x11_missing = xkbcommon_dl::x11::xkbcommon_x11_option().is_none();
+  #[cfg(target_os = "linux")]
+  if x11_missing {
+    use winit::platform::wayland::EventLoopBuilderExtWayland;
+    builder.with_wayland();
+  }
+  let event_loop = builder.build().map_err(|error| {
+    #[cfg(target_os = "linux")]
+    if x11_missing {
+      return format!(
+        "{error}. X11 was not tried because libxkbcommon-x11.so.0 could not be loaded."
+      );
+    }
+    error.to_string()
+  })?;
   let proxy = event_loop.create_proxy();
   PROXY.with(|slot| *slot.borrow_mut() = Some(proxy.clone()));
   let waker = proxy.clone();

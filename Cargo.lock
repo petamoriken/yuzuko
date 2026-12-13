@@ -9418,6 +9418,7 @@ dependencies = [
  "windows 0.101.0",
  "windows-sys 0.101.0",
  "winit",
+ "xkbcommon-dl",
  "yuzuko_core",
  "yuzuko_dom",
  "yuzuko_macros",

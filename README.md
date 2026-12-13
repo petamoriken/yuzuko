@@ -123,7 +123,7 @@ The matching `--deny-*` flags remove grants. `--no-prompt` skips the question. A
 | `aarch64-unknown-linux-gnu` | Linux | arm64 |
 | `x86_64-unknown-linux-gnu` | Linux | x86_64 |
 
-A Linux machine that runs a published binary needs the GTK 3, libxdo, libudev, libayatana-appindicator, and ALSA shared libraries, and glibc 2.31 or later.
+A Linux machine that runs a published binary needs the GTK 3, libxdo, libudev, libayatana-appindicator, and ALSA shared libraries, and glibc 2.31 or later. A window in an X11 session also needs libxkbcommon-x11, which Ubuntu installs as `libxkbcommon-x11-0`.
 
 ## License
 
