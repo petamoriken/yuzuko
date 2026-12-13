@@ -466,6 +466,91 @@ pub(crate) fn discard_frag_depth(source: &str) -> String {
   out
 }
 
+/// Direct3D 12 cannot emit these builtins. The advertised point size is 1,
+/// so the only fragment coordinate is the center of that pixel.
+pub(crate) fn lower_point_sprites(source: &str) -> String {
+  let bytes = source.as_bytes();
+  let mut out = String::with_capacity(source.len());
+  let mut index = 0;
+  while index < bytes.len() {
+    if bytes[index] == b'/' && bytes.get(index + 1) == Some(&b'/') {
+      let end = source[index..]
+        .find('\n')
+        .map(|offset| index + offset + 1)
+        .unwrap_or(source.len());
+      out.push_str(&source[index..end]);
+      index = end;
+      continue;
+    }
+    if bytes[index] == b'/' && bytes.get(index + 1) == Some(&b'*') {
+      let end = source[index + 2..]
+        .find("*/")
+        .map(|offset| index + 2 + offset + 2)
+        .unwrap_or(source.len());
+      out.push_str(&source[index..end]);
+      index = end;
+      continue;
+    }
+    if is_ident_start(bytes[index])
+      && (index == 0 || !is_ident_continue(bytes[index - 1]))
+    {
+      let start = index;
+      index += 1;
+      while index < bytes.len() && is_ident_continue(bytes[index]) {
+        index += 1;
+      }
+      let ident = &source[start..index];
+      if ident == "gl_PointCoord" {
+        out.push_str("(vec2(0.5, 0.5))");
+      } else if ident == "gl_PointSize"
+        && let Some(end) = point_size_assignment_end(bytes, index)
+      {
+        index = end;
+      } else if ident == "gl_PointSize" {
+        out.push_str("1.0");
+      } else {
+        out.push_str(ident);
+      }
+      continue;
+    }
+    let ch = source[index..].chars().next().unwrap();
+    out.push(ch);
+    index += ch.len_utf8();
+  }
+  out
+}
+
+fn is_ident_start(byte: u8) -> bool {
+  byte.is_ascii_alphabetic() || byte == b'_'
+}
+
+fn is_ident_continue(byte: u8) -> bool {
+  byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
+/// The index after `gl_PointSize = ...;` when `at` is the first byte after
+/// the identifier. `None` when the identifier is not assigned.
+fn point_size_assignment_end(bytes: &[u8], mut at: usize) -> Option<usize> {
+  while at < bytes.len() && bytes[at].is_ascii_whitespace() {
+    at += 1;
+  }
+  if bytes.get(at) != Some(&b'=') || bytes.get(at + 1) == Some(&b'=') {
+    return None;
+  }
+  at += 1;
+  let mut depth = 0i32;
+  while at < bytes.len() {
+    match bytes[at] {
+      b'(' | b'[' | b'{' => depth += 1,
+      b')' | b']' | b'}' if depth > 0 => depth -= 1,
+      b';' if depth == 0 => return Some(at + 1),
+      _ => {}
+    }
+    at += 1;
+  }
+  Some(at)
+}
+
 /// Rewrites a linked pair. Varying locations come from the vertex shader.
 ///
 /// Each stage uses the caps captured when that shader was compiled.
@@ -4784,6 +4869,16 @@ mod tests {
     assert!(fragment.inputs.iter().all(|input| input.name != "value"));
     assert!(vertex.source.contains("gl_PointSize"));
     assert!(fragment.source.contains("gl_PointCoord"));
+    let lowered = lower_point_sprites(&vertex.source);
+    assert!(!lowered.contains("gl_PointSize"));
+    assert!(lowered.contains("gl_Position"));
+    let lowered = lower_point_sprites(&fragment.source);
+    assert!(!lowered.contains("gl_PointCoord"));
+    assert!(lowered.contains("(vec2(0.5, 0.5))"));
+    let commented =
+      lower_point_sprites("// gl_PointSize stays\ngl_PointCoord;\n");
+    assert!(commented.contains("// gl_PointSize stays"));
+    assert!(commented.contains("(vec2(0.5, 0.5))"));
     assert!(!vertex.source.contains("layout(location = 0) in float x"));
     assert!(
       !fragment

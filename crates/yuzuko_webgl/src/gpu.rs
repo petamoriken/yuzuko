@@ -38,6 +38,9 @@ pub struct Gpu {
   /// Downlevel anisotropic filtering. An enable has no effect without it.
   pub anisotropic: bool,
   pub depth_stencil: bool,
+  /// HLSL rejects `gl_PointSize` and `gl_PointCoord`. Direct3D 12 draws a
+  /// one-pixel point instead.
+  pub point_sprites: bool,
 }
 
 thread_local! {
@@ -57,9 +60,31 @@ pub fn ensure() -> Result<(), String> {
   if GPU.with(|slot| slot.borrow().is_some()) {
     return Ok(());
   }
-  let gpu = Box::leak(Box::new(create()?));
+  let gpu = shared_or_create()?;
   GPU.with(|slot| *slot.borrow_mut() = Some(gpu));
   Ok(())
+}
+
+/// Engine tests call `request_device` from many threads. Each thread-local
+/// device is leaked, and Direct3D 12 rejects the later ones with out of
+/// memory. Tests share one device. A context in the runtime still gets the
+/// device of the thread that created it.
+#[cfg(test)]
+fn shared_or_create() -> Result<&'static Gpu, String> {
+  use std::sync::Mutex;
+  static SHARED: Mutex<Option<&'static Gpu>> = Mutex::new(None);
+  let mut slot = SHARED.lock().unwrap_or_else(|poison| poison.into_inner());
+  if let Some(gpu) = *slot {
+    return Ok(gpu);
+  }
+  let gpu = Box::leak(Box::new(create()?));
+  *slot = Some(gpu);
+  Ok(gpu)
+}
+
+#[cfg(not(test))]
+fn shared_or_create() -> Result<&'static Gpu, String> {
+  Ok(Box::leak(Box::new(create()?)))
 }
 
 fn create() -> Result<Gpu, String> {
@@ -73,7 +98,9 @@ fn create() -> Result<Gpu, String> {
     },
   ))
   .map_err(|error| error.to_string())?;
-  let (vendor, renderer) = adapter_strings(&adapter.get_info());
+  let info = adapter.get_info();
+  let point_sprites = info.backend != wgpu::Backend::Dx12;
+  let (vendor, renderer) = adapter_strings(&info);
   let limits = device_limits(&adapter);
   let available = adapter.features();
   let mut required = wgpu::Features::empty();
@@ -108,6 +135,10 @@ fn create() -> Result<Gpu, String> {
       trace: wgpu::Trace::Off,
     }))
     .map_err(|error| error.to_string())?;
+  // `create_render_pipeline` reports an HLSL builtin as an internal error.
+  // The default handler aborts the process. A scope records the GL error.
+  // This handler covers a call that pushed no scope.
+  device.on_uncaptured_error(std::sync::Arc::new(|_error: wgpu::Error| {}));
   let placeholder = device.create_texture(&wgpu::TextureDescriptor {
     label: Some("yuzuko-webgl-placeholder"),
     size: wgpu::Extent3d {
@@ -172,6 +203,7 @@ fn create() -> Result<Gpu, String> {
     astc_hdr: required.contains(wgpu::Features::TEXTURE_COMPRESSION_ASTC_HDR),
     anisotropic,
     depth_stencil: required.contains(wgpu::Features::DEPTH32FLOAT_STENCIL8),
+    point_sprites,
   })
 }
 

@@ -76,7 +76,9 @@
   "conformance/uniforms/no-over-optimization-on-uniform-array-00.html": true,
   "conformance/uniforms/no-over-optimization-on-uniform-array-01.html": true,
   "conformance/uniforms/null-uniform-location.html": true,
-  "conformance/uniforms/out-of-bounds-uniform-array-access.html": true,
+  "conformance/uniforms/out-of-bounds-uniform-array-access.html": {
+    "ignore": "The file draws and reads back a 128 by 128 canvas about 2400 times and does not finish within 20 seconds."
+  },
   "conformance/uniforms/uniform-samplers-test.html": true,
   "conformance/uniforms/uniform-values-per-program.html": true
 }

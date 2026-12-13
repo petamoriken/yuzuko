@@ -189,10 +189,14 @@ pub struct Engine {
   pub(crate) astc_hdr: bool,
   pub(crate) anisotropic: bool,
   pub(crate) depth_stencil: bool,
+  /// False on Direct3D 12, where the point builtins cannot be emitted.
+  pub(crate) point_sprites: bool,
   pub(crate) depth_upload_layout: Option<wgpu::BindGroupLayout>,
   pub(crate) depth_upload_pipes: HashMap<u8, wgpu::RenderPipeline>,
   pub(crate) depth_readback_layout: Option<wgpu::BindGroupLayout>,
   pub(crate) depth_readback_pipe: Option<wgpu::RenderPipeline>,
+  /// Staging buffer for `readPixels`, reused while it is large enough.
+  readback: Option<wgpu::Buffer>,
 }
 
 impl Engine {
@@ -280,10 +284,12 @@ impl Engine {
       astc_hdr: gpu.astc_hdr,
       anisotropic: gpu.anisotropic,
       depth_stencil: gpu.depth_stencil,
+      point_sprites: gpu.point_sprites,
       depth_upload_layout: None,
       depth_upload_pipes: HashMap::new(),
       depth_readback_layout: None,
       depth_readback_pipe: None,
+      readback: None,
       draw: crate::draw::State::new(),
     };
     engine.allocate_targets(true);
@@ -771,12 +777,20 @@ impl Engine {
     }
     let tight = width as usize * 4;
     let stride = (tight as u32).div_ceil(256) * 256;
-    let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-      label: Some("yuzuko-webgl-read"),
-      size: stride as u64 * height as u64,
-      usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-      mapped_at_creation: false,
-    });
+    let needed = stride as u64 * height as u64;
+    let buffer = match self.readback.clone() {
+      Some(buffer) if buffer.size() >= needed => buffer,
+      _ => {
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+          label: Some("yuzuko-webgl-read"),
+          size: needed,
+          usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+          mapped_at_creation: false,
+        });
+        self.readback = Some(buffer.clone());
+        buffer
+      }
+    };
     let mut encoder =
       self
         .device
@@ -829,25 +843,28 @@ impl Engine {
       self.set_error(INVALID_OPERATION);
       return Err(());
     }
-    let view = match slice.get_mapped_range() {
-      Ok(view) => view,
-      Err(_) => {
-        self.set_error(INVALID_OPERATION);
-        return Err(());
-      }
-    };
-    let mut pixels = vec![0u8; tight * height as usize];
-    for row in 0..height as usize {
-      let src_row = if ROW0_IS_TOP {
-        height as usize - 1 - row
-      } else {
-        row
+    let mut pixels = {
+      let view = match slice.get_mapped_range() {
+        Ok(view) => view,
+        Err(_) => {
+          buffer.unmap();
+          self.set_error(INVALID_OPERATION);
+          return Err(());
+        }
       };
-      let from = src_row * stride as usize;
-      let to = row * tight;
-      pixels[to..to + tight].copy_from_slice(&view[from..from + tight]);
-    }
-    drop(view);
+      let mut pixels = vec![0u8; tight * height as usize];
+      for row in 0..height as usize {
+        let src_row = if ROW0_IS_TOP {
+          height as usize - 1 - row
+        } else {
+          row
+        };
+        let from = src_row * stride as usize;
+        let to = row * tight;
+        pixels[to..to + tight].copy_from_slice(&view[from..from + tight]);
+      }
+      pixels
+    };
     buffer.unmap();
     if !self.attrs.alpha && self.draw.read_fbo.is_none() {
       for pixel in pixels.as_chunks_mut::<4>().0 {
@@ -1124,6 +1141,7 @@ fn clone_gpu(gpu: &Gpu) -> ClonedGpu {
     astc_hdr: gpu.astc_hdr,
     anisotropic: gpu.anisotropic,
     depth_stencil: gpu.depth_stencil,
+    point_sprites: gpu.point_sprites,
   }
 }
 
@@ -1146,6 +1164,7 @@ struct ClonedGpu {
   astc_hdr: bool,
   anisotropic: bool,
   depth_stencil: bool,
+  point_sprites: bool,
 }
 
 pub(crate) fn pass_color_format(

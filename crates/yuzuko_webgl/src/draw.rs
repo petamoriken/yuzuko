@@ -947,6 +947,16 @@ impl Engine {
       }
     };
     let (vs_rewritten, fs_rewritten, plan) = linked;
+    // naga's HLSL backend rejects these builtins. The query range is
+    // [1, 1], so a one-pixel point's fragment coordinate is the center.
+    let (vs_source, fs_source) = if self.point_sprites {
+      (vs_rewritten.source.clone(), fs_rewritten.source.clone())
+    } else {
+      (
+        glsl::lower_point_sprites(&vs_rewritten.source),
+        glsl::lower_point_sprites(&fs_rewritten.source),
+      )
+    };
     if let Some(location) = vs_rewritten.vertex_id
       && location >= self.max_vertex_attribs
     {
@@ -962,14 +972,14 @@ impl Engine {
       self.fail_link(program_key, &message);
       return;
     }
-    let vs_ir = match glsl::parse_naga(&vs_rewritten.source, Stage::Vertex) {
+    let vs_ir = match glsl::parse_naga(&vs_source, Stage::Vertex) {
       Ok(module) => module,
       Err(error) => {
         self.fail_link(program_key, &error);
         return;
       }
     };
-    let fs_ir = match glsl::parse_naga(&fs_rewritten.source, Stage::Fragment) {
+    let fs_ir = match glsl::parse_naga(&fs_source, Stage::Fragment) {
       Ok(module) => module,
       Err(error) => {
         self.fail_link(program_key, &error);
@@ -1007,8 +1017,8 @@ impl Engine {
       label: Some("yuzuko-webgl-fragment"),
       source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(fs_ir)),
     });
-    let fs_no_depth = if fs_rewritten.source.contains("gl_FragDepth") {
-      let flat = glsl::discard_frag_depth(&fs_rewritten.source);
+    let fs_no_depth = if fs_source.contains("gl_FragDepth") {
+      let flat = glsl::discard_frag_depth(&fs_source);
       let ir = match glsl::parse_naga(&flat, Stage::Fragment) {
         Ok(module) => module,
         Err(error) => {
@@ -2824,6 +2834,9 @@ impl Engine {
     } else {
       wgpu::FrontFace::Cw
     };
+    // HLSL reports an unsupported builtin as an internal error. A
+    // validation scope does not catch it, and the default handler aborts.
+    let internal_scope = device.push_error_scope(wgpu::ErrorFilter::Internal);
     let error_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let pipeline =
       device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -2857,7 +2870,8 @@ impl Engine {
         cache: None,
       });
     let error = pollster::block_on(error_scope.pop());
-    if let Some(error) = error {
+    let internal = pollster::block_on(internal_scope.pop());
+    if let Some(error) = error.or(internal) {
       self.set_error(INVALID_OPERATION);
       if let Some(program) = self.draw.programs.get_mut(key_from_pipe(key)) {
         program.log = error.to_string();
