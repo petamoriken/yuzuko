@@ -477,8 +477,8 @@ Yuzuko.test("animation frames keep a display cadence", async () => {
 Yuzuko.test("animation callbacks in one frame share its start time", async () => {
   const window = new Yuzuko.Window({ width: 32, height: 32 });
   try {
-    const frames = await new Promise<number[][]>((resolve) => {
-      const seen: number[][] = [];
+    const frames = await new Promise<[number, number, number][]>((resolve) => {
+      const seen: [number, number, number][] = [];
       const queue = () => {
         let first = -1;
         let calledAt = -1;
