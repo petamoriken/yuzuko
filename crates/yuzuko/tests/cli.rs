@@ -213,6 +213,7 @@ fn window_examples_stay_open() {
     ("breakout.ts", false),
     ("paint.ts", false),
     ("clock.ts", false),
+    ("webgl.ts", false),
     ("player.ts", true),
   ] {
     let path = format!("examples/{name}");
