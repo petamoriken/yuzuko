@@ -97,6 +97,39 @@ struct Captured {
   body: String,
 }
 
+/// Windows reports `ConnectionReset` and `ConnectionAborted` when an accept
+/// loses the handshake. Those are not the client this test is waiting for.
+fn transient_accept(error: &std::io::Error) -> bool {
+  matches!(
+    error.kind(),
+    std::io::ErrorKind::WouldBlock
+      | std::io::ErrorKind::Interrupted
+      | std::io::ErrorKind::ConnectionReset
+      | std::io::ErrorKind::ConnectionAborted
+  )
+}
+
+/// Poll a nonblocking listener until `deadline`.
+///
+/// The accepted socket inherits nonblocking mode. `read_http` treats any
+/// short read as the end of the headers, so the socket is made blocking
+/// before it is returned.
+fn accept_one(listener: &TcpListener, deadline: Instant) -> Option<TcpStream> {
+  while Instant::now() < deadline {
+    match listener.accept() {
+      Ok((stream, _)) => {
+        stream.set_nonblocking(false).expect("blocking socket");
+        return Some(stream);
+      }
+      Err(error) if transient_accept(&error) => {
+        thread::sleep(Duration::from_millis(10));
+      }
+      Err(_) => return None,
+    }
+  }
+  None
+}
+
 fn read_http(stream: &mut TcpStream) -> Captured {
   stream
     .set_read_timeout(Some(Duration::from_secs(10)))
@@ -355,17 +388,8 @@ fn fetch_exports_one_client_span_and_injects_traceparent() {
   let slot = Arc::clone(&received);
   let server = thread::spawn(move || {
     let deadline = Instant::now() + Duration::from_secs(20);
-    while Instant::now() < deadline {
-      match listener.accept() {
-        Ok((mut stream, _)) => {
-          *slot.lock().unwrap() = Some(read_http(&mut stream));
-          return;
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-          thread::sleep(Duration::from_millis(10));
-        }
-        Err(_) => return,
-      }
+    if let Some(mut stream) = accept_one(&listener, deadline) {
+      *slot.lock().unwrap() = Some(read_http(&mut stream));
     }
   });
   let url = format!("http://127.0.0.1:{port}/item?q=1");
@@ -514,20 +538,14 @@ fn otlp_json_posts_traces_and_metrics() {
   let port = listener.local_addr().unwrap().port();
   let received = Arc::new(Mutex::new(Vec::new()));
   let slot = Arc::clone(&received);
+  listener.set_nonblocking(true).unwrap();
   let server = thread::spawn(move || {
     let deadline = Instant::now() + Duration::from_secs(20);
-    while slot.lock().unwrap().len() < 2 && Instant::now() < deadline {
-      listener.set_nonblocking(true).unwrap();
-      match listener.accept() {
-        Ok((mut stream, _)) => {
-          let _ = listener.set_nonblocking(false);
-          slot.lock().unwrap().push(read_http(&mut stream));
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-          thread::sleep(Duration::from_millis(10));
-        }
-        Err(_) => break,
-      }
+    while slot.lock().unwrap().len() < 2 {
+      let Some(mut stream) = accept_one(&listener, deadline) else {
+        return;
+      };
+      slot.lock().unwrap().push(read_http(&mut stream));
     }
   });
   let endpoint = format!("http://127.0.0.1:{port}");
@@ -851,17 +869,8 @@ fn propagators_none_skips_traceparent_and_still_exports_the_client_span() {
   let slot = Arc::clone(&received);
   let server = thread::spawn(move || {
     let deadline = Instant::now() + Duration::from_secs(20);
-    while Instant::now() < deadline {
-      match listener.accept() {
-        Ok((mut stream, _)) => {
-          *slot.lock().unwrap() = Some(read_http(&mut stream));
-          return;
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-          thread::sleep(Duration::from_millis(10));
-        }
-        Err(_) => return,
-      }
+    if let Some(mut stream) = accept_one(&listener, deadline) {
+      *slot.lock().unwrap() = Some(read_http(&mut stream));
     }
   });
   let url = format!("http://127.0.0.1:{port}/item?q=1");
