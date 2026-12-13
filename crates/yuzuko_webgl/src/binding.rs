@@ -64,6 +64,18 @@ pub(crate) fn drawing_size(id: u64) -> (u32, u32) {
   host::with_engine(id, |engine| engine.drawing_size()).unwrap_or((0, 0))
 }
 
+/// `RGBA8` when the context has an alpha channel, otherwise `RGB8`.
+///
+/// The drawing buffer is stored as RGBA8 either way.
+pub(crate) fn drawing_buffer_format(id: u64) -> u32 {
+  const RGBA8: u32 = 0x8058;
+  const RGB8: u32 = 0x8051;
+  match host::context_attrs(id) {
+    Some(attrs) if !attrs.alpha => RGB8,
+    _ => RGBA8,
+  }
+}
+
 pub(crate) fn enable(id: u64, cap: u32) {
   let _ = host::with_engine(id, |engine| engine.enable(cap));
 }
@@ -133,7 +145,7 @@ pub(crate) fn create_buffer(scope: &mut v8::PinScope, id: u64) -> Js {
     id,
     KIND_BUFFER,
     |engine| engine.create_buffer(),
-    |key| WebGLBuffer { canvas: id, key },
+    |key| WebGLBuffer::new(id, key),
   )
 }
 
@@ -247,9 +259,8 @@ pub(crate) fn create_shader(
   if key == 0 {
     return Js::null(scope);
   }
-  let object = unsafe {
-    yuzuko_core::op::wrap_instance(scope, WebGLShader { canvas: id, key })
-  };
+  let object =
+    unsafe { yuzuko_core::op::wrap_instance(scope, WebGLShader::new(id, key)) };
   publish_object(scope, id, KIND_SHADER, key, object)
 }
 
@@ -355,7 +366,7 @@ pub(crate) fn create_program(scope: &mut v8::PinScope, id: u64) -> Js {
     id,
     KIND_PROGRAM,
     |engine| engine.create_program(),
-    |key| WebGLProgram { canvas: id, key },
+    |key| WebGLProgram::new(id, key),
   )
 }
 
@@ -905,7 +916,7 @@ pub(crate) fn create_texture(scope: &mut v8::PinScope, id: u64) -> Js {
     id,
     KIND_TEXTURE,
     |engine| engine.create_texture(),
-    |key| WebGLTexture { canvas: id, key },
+    |key| WebGLTexture::new(id, key),
   )
 }
 
@@ -1562,6 +1573,42 @@ pub(crate) fn copy_tex_sub_image_3d(
   });
 }
 
+pub(crate) fn drawing_buffer_tone_mapping(
+  scope: &mut v8::PinScope,
+  id: u64,
+  value: Option<v8::Local<v8::Value>>,
+) -> Result<Js, OpError> {
+  if let Some(value) = value {
+    let Ok(object) = v8::Local::<v8::Object>::try_from(value) else {
+      return Err(OpError::type_(
+        "The provided value is not of type 'WebGLToneMapping'",
+      ));
+    };
+    let extended = match yuzuko_core::dictionary_member(scope, object, "mode")?
+    {
+      None => false,
+      Some(mode) => match mode.to_rust_string_lossy(scope).as_str() {
+        "standard" => false,
+        "extended" => true,
+        _ => {
+          return Err(OpError::type_(
+            "The provided value is not a valid enum value of type WebGLToneMappingMode",
+          ));
+        }
+      },
+    };
+    let _ = host::with_engine(id, |engine| {
+      engine.tone_mapping_extended = extended;
+    });
+  }
+  let extended = host::with_engine(id, |engine| engine.tone_mapping_extended)
+    .unwrap_or(false);
+  let mode = if extended { "extended" } else { "standard" };
+  let object = v8::Object::new(scope);
+  data_str(scope, object, "mode", mode);
+  Ok(js_value(scope, object.into()))
+}
+
 pub(crate) fn drawing_buffer_color_space(id: u64) -> String {
   host::with_engine(id, |engine| {
     engine.drawing_buffer_color_space.as_str().to_string()
@@ -1612,7 +1659,7 @@ pub(crate) fn create_framebuffer(scope: &mut v8::PinScope, id: u64) -> Js {
     id,
     KIND_FRAMEBUFFER,
     |engine| engine.create_framebuffer(),
-    |key| WebGLFramebuffer { canvas: id, key },
+    |key| WebGLFramebuffer::new(id, key),
   )
 }
 
@@ -1725,7 +1772,7 @@ pub(crate) fn create_renderbuffer(scope: &mut v8::PinScope, id: u64) -> Js {
     id,
     KIND_RENDERBUFFER,
     |engine| engine.create_renderbuffer(),
-    |key| WebGLRenderbuffer { canvas: id, key },
+    |key| WebGLRenderbuffer::new(id, key),
   )
 }
 
@@ -1793,6 +1840,7 @@ pub(crate) fn renderbuffer_storage_multisample(
   });
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn blit_framebuffer(
   id: u64,
   src_x0: i32,
@@ -1861,7 +1909,7 @@ pub(crate) fn create_vertex_array(scope: &mut v8::PinScope, id: u64) -> Js {
     id,
     KIND_VERTEX_ARRAY,
     |engine| engine.create_vertex_array(),
-    |key| WebGLVertexArrayObject { canvas: id, key },
+    |key| WebGLVertexArrayObject::new(id, key),
   )
 }
 

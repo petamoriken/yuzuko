@@ -190,12 +190,6 @@
       ]
     },
     {
-      "reason": "RGBA8 is installed on WebGL2RenderingContext.",
-      "members": [
-        "WebGLRenderingContextBase.RGBA8"
-      ]
-    },
-    {
       "reason": "getShaderInfoLog and getProgramInfoLog return an empty string when the object is missing or invalid. pixelStorei takes a GLint.",
       "mismatches": [
         "WebGLRenderingContextBase.getProgramInfoLog",

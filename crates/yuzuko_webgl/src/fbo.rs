@@ -77,6 +77,14 @@ fn same_attachment(
   }
 }
 
+fn renderbuffer_color_sized(format: u32) -> u32 {
+  match format {
+    RGBA4 | RGB5_A1 | RGB565 | RGBA8 | SRGB8_ALPHA8 | RGBA16F | RGB16F
+    | RGBA32F | RGB32F => format,
+    _ => RGBA8,
+  }
+}
+
 /// Component sizes of the texture the renderbuffer actually stores.
 fn stored_sizes(format: u32) -> (i32, i32, i32, i32, i32, i32) {
   match format {
@@ -349,7 +357,7 @@ impl Engine {
       self.set_error(INVALID_ENUM);
       return;
     }
-    if samples < 0 || samples > MAX_SAMPLES {
+    if !(0..=MAX_SAMPLES).contains(&samples) {
       self.set_error(INVALID_VALUE);
       return;
     }
@@ -707,6 +715,39 @@ impl Engine {
     }
   }
 
+  /// Sized color format of the read buffer. `None` means `NONE` or a missing
+  /// color image. An incomplete framebuffer still reports its attachment so
+  /// the later read can return `INVALID_FRAMEBUFFER_OPERATION`.
+  pub(crate) fn read_color_sized(&self) -> Option<u32> {
+    if self.version >= 2 && self.read_source() == 0 {
+      return None;
+    }
+    let Some(fbo) = self.draw.read_fbo else {
+      return Some(RGBA8);
+    };
+    let framebuffer = self.draw.framebuffers.get(fbo)?;
+    let buffer = framebuffer.read_buffer;
+    if buffer == NONE
+      || !(COLOR_ATTACHMENT0..COLOR_ATTACHMENT0 + 4).contains(&buffer)
+    {
+      return None;
+    }
+    let index = (buffer - COLOR_ATTACHMENT0) as usize;
+    let attachment = framebuffer.colors.get(index).copied().flatten()?;
+    match attachment {
+      Attachment::Texture { texture, .. } => self
+        .draw
+        .textures
+        .get(texture)
+        .map(|texture| texture.sized_color()),
+      Attachment::Renderbuffer(key) => self
+        .draw
+        .renderbuffers
+        .get(key)
+        .map(|renderbuffer| renderbuffer_color_sized(renderbuffer.format)),
+    }
+  }
+
   pub fn read_source(&self) -> u32 {
     match self.draw.read_fbo {
       Some(key) => self
@@ -895,7 +936,14 @@ impl Engine {
         continue;
       }
       let attachment_index = (buffer - COLOR_ATTACHMENT0) as usize;
-      let attachment = color_slots.get(attachment_index).copied().flatten()?;
+      // A complete framebuffer may have no color image. Drawing and clearing
+      // still run; `readPixels` reports `INVALID_OPERATION` later.
+      let Some(attachment) =
+        color_slots.get(attachment_index).copied().flatten()
+      else {
+        colors.push(None);
+        continue;
+      };
       let image = self.resolve(&attachment)?;
       if image.depth || !self.color_renderable(image.format) {
         return None;
@@ -978,6 +1026,7 @@ impl Engine {
   /// Depth and stencil are not copied. A scaled, reversed, or partial
   /// multisampled rectangle records `INVALID_OPERATION` after the checks
   /// the specification requires.
+  #[allow(clippy::too_many_arguments)]
   pub fn blit_framebuffer(
     &mut self,
     src_x0: i32,
@@ -1224,6 +1273,7 @@ impl Engine {
     crate::gpu::poll(&self.device);
   }
 
+  #[allow(clippy::too_many_arguments)]
   fn copy_color(
     &mut self,
     source: &BlitImage,

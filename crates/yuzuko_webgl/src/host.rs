@@ -80,6 +80,10 @@ pub(crate) fn alive(id: u64) -> bool {
   })
 }
 
+pub(crate) fn context_attrs(id: u64) -> Option<Attrs> {
+  SLOTS.with(|slots| slots.borrow().get(&id).map(|slot| slot.attrs))
+}
+
 pub(crate) fn with_engine<R>(
   id: u64,
   body: impl FnOnce(&mut Engine) -> R,
@@ -274,7 +278,7 @@ fn dispatch_canvas(
   type_name: &str,
   cancelable: bool,
 ) -> bool {
-  let event = yuzuko_dom::Event::new(type_name, false, cancelable, false, true);
+  let event = crate::objects::WebGLContextEvent::trusted(type_name, cancelable);
   let object = unsafe { yuzuko_core::op::wrap_instance(scope, event) };
   yuzuko_dom::define_is_trusted(scope, object);
   yuzuko_dom::dispatch(scope, target, object).unwrap_or(false)

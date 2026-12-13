@@ -101,6 +101,28 @@ macro_rules! context_impl {
         binding::set_drawing_buffer_color_space(self.id, &value)
       }
 
+      fn drawing_buffer_tone_mapping(
+        &self,
+        scope: &mut v8::PinScope,
+        value: Option<v8::Local<v8::Value>>,
+      ) -> Result<Js, OpError> {
+        binding::drawing_buffer_tone_mapping(scope, self.id, value)
+      }
+
+      #[getter]
+      fn drawing_buffer_format(&self) -> u32 {
+        binding::drawing_buffer_format(self.id)
+      }
+
+      fn drawing_buffer_storage(
+        &self,
+        _sized_format: u32,
+        _width: u32,
+        _height: u32,
+      ) -> Result<(), OpError> {
+        Err(unsupported("drawingBufferStorage"))
+      }
+
       #[getter]
       fn unpack_color_space(&self) -> String {
         binding::unpack_color_space(self.id)
@@ -1182,6 +1204,68 @@ macro_rules! context_impl {
 context_impl!(WebGLRenderingContext, "WebGLRenderingContext", false, {});
 
 context_impl!(WebGL2RenderingContext, "WebGL2RenderingContext", true, {
+  fn copy_buffer_sub_data(
+    &self,
+    _read_target: u32,
+    _write_target: u32,
+    _read_offset: f64,
+    _write_offset: f64,
+    _size: f64,
+  ) -> Result<(), OpError> {
+    Err(unsupported("copyBufferSubData"))
+  }
+
+  fn get_buffer_sub_data(
+    &self,
+    _target: u32,
+    _src_byte_offset: f64,
+    _dst_buffer: v8::Local<v8::Value>,
+    _dst_offset: Option<f64>,
+    _length: Option<u32>,
+  ) -> Result<(), OpError> {
+    Err(unsupported("getBufferSubData"))
+  }
+
+  fn framebuffer_texture_layer(
+    &self,
+    _target: u32,
+    _attachment: u32,
+    _texture: v8::Local<v8::Value>,
+    _level: i32,
+    _layer: i32,
+  ) -> Result<(), OpError> {
+    Err(unsupported("framebufferTextureLayer"))
+  }
+
+  fn invalidate_framebuffer(
+    &self,
+    _target: u32,
+    _attachments: v8::Local<v8::Value>,
+  ) -> Result<(), OpError> {
+    Err(unsupported("invalidateFramebuffer"))
+  }
+
+  fn invalidate_sub_framebuffer(
+    &self,
+    _target: u32,
+    _attachments: v8::Local<v8::Value>,
+    _x: i32,
+    _y: i32,
+    _width: i32,
+    _height: i32,
+  ) -> Result<(), OpError> {
+    Err(unsupported("invalidateSubFramebuffer"))
+  }
+
+  fn get_internalformat_parameter(
+    &self,
+    _target: u32,
+    _internalformat: u32,
+    _pname: u32,
+  ) -> Result<Js, OpError> {
+    Err(unsupported("getInternalformatParameter"))
+  }
+
   fn create_vertex_array(&self, scope: &mut v8::PinScope) -> Js {
     binding::create_vertex_array(scope, self.id)
   }
@@ -1244,6 +1328,40 @@ context_impl!(WebGL2RenderingContext, "WebGL2RenderingContext", true, {
     divisor: u32,
   ) -> Result<(), OpError> {
     binding::vertex_attrib_divisor(self.id, index, divisor)
+  }
+
+  fn vertex_attrib_i4i(&self, index: u32, x: i32, y: i32, z: i32, w: i32) {
+    binding::vertex_attrib_4f(
+      self.id,
+      index,
+      [x as f32, y as f32, z as f32, w as f32],
+    );
+  }
+
+  fn vertex_attrib_i4ui(&self, index: u32, x: u32, y: u32, z: u32, w: u32) {
+    binding::vertex_attrib_4f(
+      self.id,
+      index,
+      [x as f32, y as f32, z as f32, w as f32],
+    );
+  }
+
+  fn vertex_attrib_i4iv(
+    &self,
+    scope: &mut v8::PinScope,
+    index: u32,
+    values: v8::Local<v8::Value>,
+  ) -> Result<(), OpError> {
+    binding::vertex_attrib_fv(scope, self.id, index, 4, values)
+  }
+
+  fn vertex_attrib_i4uiv(
+    &self,
+    scope: &mut v8::PinScope,
+    index: u32,
+    values: v8::Local<v8::Value>,
+  ) -> Result<(), OpError> {
+    binding::vertex_attrib_fv(scope, self.id, index, 4, values)
   }
 
   fn get_uniform_block_index(
@@ -1410,6 +1528,7 @@ context_impl!(WebGL2RenderingContext, "WebGL2RenderingContext", true, {
     );
   }
 
+  #[allow(clippy::too_many_arguments)]
   fn blit_framebuffer(
     &self,
     src_x0: i32,
@@ -1429,6 +1548,10 @@ context_impl!(WebGL2RenderingContext, "WebGL2RenderingContext", true, {
     );
   }
 });
+
+fn unsupported(name: &str) -> OpError {
+  OpError::dom("NotSupportedError", format!("{name} is not supported"))
+}
 
 pub(crate) fn install(scope: &mut v8::PinScope) {
   WebGLRenderingContext::install(scope);

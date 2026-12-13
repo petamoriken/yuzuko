@@ -157,6 +157,8 @@ pub struct Engine {
   pub(crate) unpack_colorspace: u32,
   pub(crate) unpack_color_space: ColorSpace,
   pub(crate) drawing_buffer_color_space: ColorSpace,
+  /// `drawingBufferToneMapping({mode})`. `"extended"` does not change pixels.
+  pub(crate) tone_mapping_extended: bool,
   pub(crate) error: u32,
   pub(crate) draw: crate::draw::State,
   clear_layout: wgpu::BindGroupLayout,
@@ -248,6 +250,7 @@ impl Engine {
       unpack_colorspace: 0x9244,
       unpack_color_space: ColorSpace::Srgb,
       drawing_buffer_color_space: ColorSpace::Srgb,
+      tone_mapping_extended: false,
       error: NO_ERROR,
       clear_layout,
       clear_buffer,
@@ -598,6 +601,12 @@ impl Engine {
     if !color_bit && !depth_bit && !stencil_bit {
       return;
     }
+    // A missing color image ignores `COLOR_BUFFER_BIT`. Depth and stencil
+    // still clear, and the fragment shader is not given a color target.
+    let has_color = images.colors.iter().any(|color| color.is_some());
+    if !has_color && !depth_bit && !stencil_bit {
+      return;
+    }
     // `alpha: false` removes the drawing buffer's alpha plane. A framebuffer
     // object keeps the alpha of this clear color.
     let drawing_buffer = self.draw.draw_fbo.is_none();
@@ -617,7 +626,7 @@ impl Engine {
       0
     };
     let key = ClearKey {
-      colors: 1,
+      colors: u8::from(has_color),
       mask: mask_bits,
       depth_write: depth_bit && self.depth_mask,
       stencil_write: stencil_bit,
@@ -656,9 +665,12 @@ impl Engine {
           },
         });
       let depth = depth_attachment(images.depth.as_ref(), true, images.stencil);
+      let colored = [attachment];
+      let color_attachments: &[Option<wgpu::RenderPassColorAttachment>] =
+        if key.colors == 0 { &[] } else { &colored };
       let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("yuzuko-webgl-clear"),
-        color_attachments: &[attachment],
+        color_attachments,
         depth_stencil_attachment: depth,
         timestamp_writes: None,
         occlusion_query_set: None,
@@ -732,7 +744,9 @@ impl Engine {
     };
     let Some(color) = images.colors.first().and_then(|color| color.as_ref())
     else {
-      self.set_error(INVALID_FRAMEBUFFER_OPERATION);
+      // WebGL 1 `#READING_FROM_MISSING_ATTACHMENT`: a complete framebuffer
+      // with no color image is `INVALID_OPERATION`, not incomplete.
+      self.set_error(INVALID_OPERATION);
       return Err(());
     };
     if !matches!(
@@ -953,11 +967,15 @@ impl Engine {
           bind_group_layouts: &[Some(&self.clear_layout)],
           immediate_size: 0,
         });
-    let targets = vec![Some(wgpu::ColorTargetState {
-      format: color_format_from_tag(key.format),
-      blend: None,
-      write_mask: color_writes(key.mask),
-    })];
+    let targets = if key.colors == 0 {
+      Vec::new()
+    } else {
+      vec![Some(wgpu::ColorTargetState {
+        format: color_format_from_tag(key.format),
+        blend: None,
+        write_mask: color_writes(key.mask),
+      })]
+    };
     let depth_stencil = key.has_depth.then(|| wgpu::DepthStencilState {
       format: depth_format_from_tag(key.depth_format),
       depth_write_enabled: Some(key.depth_write),
@@ -1009,12 +1027,17 @@ impl Engine {
     if let Some(shader) = self.clear_shaders.get(&colors) {
       return shader.clone();
     }
+    let source = if colors == 0 {
+      CLEAR_DEPTH_WGSL
+    } else {
+      CLEAR_WGSL
+    };
     let shader =
       self
         .device
         .create_shader_module(wgpu::ShaderModuleDescriptor {
           label: Some("yuzuko-webgl-clear"),
-          source: wgpu::ShaderSource::Wgsl(CLEAR_WGSL.into()),
+          source: wgpu::ShaderSource::Wgsl(source.into()),
         });
     self.clear_shaders.insert(colors, shader.clone());
     shader
@@ -1273,6 +1296,28 @@ fn pack_rows(tight: &[u8], width: u32, height: u32, alignment: u32) -> Vec<u8> {
 }
 
 const SCISSOR_TEST: u32 = 0x0C11;
+
+/// No color target. The vertex `z` is the clear depth, so scissor still applies.
+const CLEAR_DEPTH_WGSL: &str = r#"
+struct Clear {
+  color: vec4<f32>,
+  depth: f32,
+}
+@group(0) @binding(0) var<uniform> clear: Clear;
+
+@vertex
+fn vs(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
+  var positions = array<vec2<f32>, 3>(
+    vec2<f32>(-1.0, -1.0),
+    vec2<f32>(3.0, -1.0),
+    vec2<f32>(-1.0, 3.0),
+  );
+  return vec4<f32>(positions[index], clear.depth, 1.0);
+}
+
+@fragment
+fn fs() {}
+"#;
 
 const CLEAR_WGSL: &str = r#"
 struct Clear {

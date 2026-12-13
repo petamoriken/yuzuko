@@ -101,6 +101,8 @@ struct Uni {
   offset: u32,
   count: u32,
   stride: u32,
+  /// False for a named uniform-block member. It is active and has no location.
+  located: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -1018,7 +1020,7 @@ impl Engine {
       return 0;
     };
     let uni = &linked.uniforms[index];
-    if (indexed && !uni.array) || element >= uni.count.max(1) {
+    if !uni.located || (indexed && !uni.array) || element >= uni.count.max(1) {
       return 0;
     }
     self
@@ -2196,6 +2198,38 @@ impl Engine {
       vy
     };
     let has_stencil = images.stencil;
+    // The fragment shader still writes `gl_FragColor`. A depth-only
+    // framebuffer has nowhere to store it, so the pass targets a texture
+    // that is dropped after submit.
+    let discard_colors = if images.colors.iter().all(|color| color.is_none()) {
+      let samples = images.samples.max(1);
+      (0..images.colors.len())
+        .map(|_| {
+          device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("yuzuko-webgl-discard-color"),
+            size: wgpu::Extent3d {
+              width: images.width,
+              height: images.height,
+              depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: samples,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+          })
+        })
+        .collect::<Vec<_>>()
+    } else {
+      Vec::new()
+    };
+    let discard_views = discard_colors
+      .iter()
+      .map(|texture| {
+        texture.create_view(&wgpu::TextureViewDescriptor::default())
+      })
+      .collect::<Vec<_>>();
     let mut encoder =
       device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
         label: Some("yuzuko-webgl-draw"),
@@ -2214,12 +2248,20 @@ impl Engine {
           }),
         }
       });
+      let mut discard_at = 0usize;
       let attachments: Vec<Option<wgpu::RenderPassColorAttachment>> = images
         .colors
         .iter()
         .map(|color| {
-          color.as_ref().map(|color| wgpu::RenderPassColorAttachment {
-            view: &color.view,
+          let view = if let Some(color) = color.as_ref() {
+            &color.view
+          } else {
+            let view = discard_views.get(discard_at)?;
+            discard_at += 1;
+            view
+          };
+          Some(wgpu::RenderPassColorAttachment {
+            view,
             depth_slice: None,
             resolve_target: None,
             ops: wgpu::Operations {
@@ -3268,6 +3310,7 @@ fn reflect(
           offset: found.offset,
           count: member.count.max(1),
           stride: u32::from(columns) * 16,
+          located: true,
         });
         continue;
       }
@@ -3314,6 +3357,7 @@ fn reflect(
           offset: found.offset,
           count: member.count.max(1),
           stride: 16,
+          located: true,
         });
         continue;
       }
@@ -3329,6 +3373,7 @@ fn reflect(
         offset: found.offset,
         count,
         stride,
+        located: true,
       });
     }
   }
@@ -3346,6 +3391,7 @@ fn reflect(
       offset: 0,
       count: sampler.count,
       stride: 0,
+      located: true,
     });
   }
   if span as usize > 0
@@ -3363,7 +3409,63 @@ fn reflect(
       .unwrap_or(span);
     span = span.max(end);
   }
+  for block in &plan.blocks {
+    for member in &block.members {
+      let name = match &block.instance {
+        Some(instance) => format!("{instance}.{}", member.name),
+        None => member.name.clone(),
+      };
+      if uniforms.iter().any(|uni| uni.name == name) {
+        continue;
+      }
+      let Some(kind) = block_member_kind(member.ty) else {
+        continue;
+      };
+      uniforms.push(Uni {
+        name,
+        kind,
+        boolean: matches!(
+          member.ty,
+          glsl::TypeKind::Scalar(glsl::Scalar::Bool)
+            | glsl::TypeKind::Vector {
+              scalar: glsl::Scalar::Bool,
+              ..
+            }
+        ),
+        array: false,
+        offset: 0,
+        count: 1,
+        stride: 0,
+        located: false,
+      });
+    }
+  }
   (span, uniforms)
+}
+
+fn block_member_kind(ty: glsl::TypeKind) -> Option<UniKind> {
+  use glsl::{Scalar, TypeKind};
+  Some(match ty {
+    TypeKind::Scalar(Scalar::Float) => UniKind::F32 { components: 1 },
+    TypeKind::Scalar(Scalar::Int | Scalar::Bool) => {
+      UniKind::I32 { components: 1 }
+    }
+    TypeKind::Scalar(Scalar::Uint) => UniKind::U32 { components: 1 },
+    TypeKind::Vector {
+      scalar: Scalar::Float,
+      size,
+    } => UniKind::F32 { components: size },
+    TypeKind::Vector {
+      scalar: Scalar::Int | Scalar::Bool,
+      size,
+    } => UniKind::I32 { components: size },
+    TypeKind::Vector {
+      scalar: Scalar::Uint,
+      size,
+    } => UniKind::U32 { components: size },
+    TypeKind::Matrix { columns, rows } => UniKind::Mat { columns, rows },
+    TypeKind::Sampler(_) | TypeKind::Struct => return None,
+  })
 }
 
 /// One active uniform per field. `lights[1].color` is its own location.
@@ -3418,6 +3520,7 @@ fn expand_struct_uniform(
           offset: at,
           count,
           stride,
+          located: true,
         });
       }
     }

@@ -87,10 +87,20 @@ pub struct StructDef {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlockMember {
+  pub name: String,
+  pub ty: TypeKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BlockUniform {
   pub name: String,
   pub wgpu_binding: u32,
   pub default_gl_binding: u32,
+  /// Instance name. Absent when members are declared at block scope.
+  pub instance: Option<String>,
+  /// Named members. They are active uniforms and have no location.
+  pub members: Vec<BlockMember>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -131,7 +141,7 @@ struct Extracted {
   tokens: Vec<Tok>,
   members: Vec<Member>,
   samplers: Vec<(String, SamplerKind, u32, bool)>,
-  blocks: Vec<(String, u32)>,
+  blocks: Vec<(String, u32, Option<String>, Vec<BlockMember>)>,
   structs: Vec<StructDef>,
 }
 
@@ -199,9 +209,11 @@ pub fn prepare(
     note_sampler(&mut samplers, name, kind, count, array, false)?;
   }
   let mut blocks = Vec::new();
-  for (name, binding) in vs.blocks.into_iter().chain(fs.blocks) {
-    if !blocks.iter().any(|(existing, _)| existing == &name) {
-      blocks.push((name, binding));
+  for (name, binding, instance, members) in
+    vs.blocks.into_iter().chain(fs.blocks)
+  {
+    if !blocks.iter().any(|(existing, _, _, _)| existing == &name) {
+      blocks.push((name, binding, instance, members));
     }
   }
   let mut structs = vs.structs;
@@ -239,13 +251,15 @@ pub fn prepare(
   let samplers = sampler_uniforms;
   let blocks = blocks
     .into_iter()
-    .map(|(name, default_gl_binding)| {
+    .map(|(name, default_gl_binding, instance, members)| {
       let wgpu_binding = next;
       next += 1;
       BlockUniform {
         name,
         wgpu_binding,
         default_gl_binding,
+        instance,
+        members,
       }
     })
     .collect();
@@ -2181,8 +2195,12 @@ fn extract(source: &str) -> Result<Extracted, String> {
           i = parsed.next;
           continue;
         }
-        UniformKind::Block { name } => {
-          blocks.push((name, binding.unwrap_or(0)));
+        UniformKind::Block {
+          name,
+          instance,
+          members,
+        } => {
+          blocks.push((name, binding.unwrap_or(0), instance, members));
           out.extend(tokens[i..parsed.next].iter().cloned());
           i = parsed.next;
           continue;
@@ -2348,7 +2366,11 @@ struct ParsedUniform {
 
 enum UniformKind {
   Loose(Vec<Member>),
-  Block { name: String },
+  Block {
+    name: String,
+    instance: Option<String>,
+    members: Vec<BlockMember>,
+  },
 }
 
 fn parse_declarators(
@@ -2462,8 +2484,9 @@ fn parse_uniform(
   if !matches!(tokens[open], Tok::Sym('{')) {
     return Err(format!("unsupported uniform type {name}"));
   }
+  let body_start = open + 1;
   let mut depth = 1i32;
-  let mut cursor = open + 1;
+  let mut cursor = body_start;
   while cursor < tokens.len() && depth > 0 {
     match &tokens[cursor] {
       Tok::Sym('{') => depth += 1,
@@ -2475,10 +2498,13 @@ fn parse_uniform(
   if depth != 0 {
     return Err("unbalanced uniform block".to_string());
   }
-  if let Some(instance) = next_significant(tokens, cursor)
-    && matches!(tokens[instance], Tok::Ident(_))
+  let members = block_members(tokens, body_start, cursor - 1);
+  let mut instance = None;
+  if let Some(at) = next_significant(tokens, cursor)
+    && let Tok::Ident(name) = &tokens[at]
   {
-    cursor = instance + 1;
+    instance = Some(name.clone());
+    cursor = at + 1;
   }
   let end = next_significant(tokens, cursor)
     .ok_or_else(|| "expected ';' after a uniform block".to_string())?;
@@ -2486,9 +2512,55 @@ fn parse_uniform(
     return Err("expected ';' after a uniform block".to_string());
   }
   Ok(ParsedUniform {
-    kind: UniformKind::Block { name },
+    kind: UniformKind::Block {
+      name,
+      instance,
+      members,
+    },
     next: end + 1,
   })
+}
+
+/// Types and names inside a uniform block. Qualifiers are skipped.
+fn block_members(tokens: &[Tok], start: usize, end: usize) -> Vec<BlockMember> {
+  let mut members = Vec::new();
+  let mut i = start;
+  while i < end {
+    let Some(type_at) = next_significant(tokens, i) else {
+      break;
+    };
+    if type_at >= end {
+      break;
+    }
+    let Tok::Ident(type_name) = &tokens[type_at] else {
+      i = type_at + 1;
+      continue;
+    };
+    let Some(ty) = classify_type(type_name) else {
+      i = type_at + 1;
+      continue;
+    };
+    if matches!(ty, TypeKind::Sampler(_) | TypeKind::Struct) {
+      i = type_at + 1;
+      continue;
+    }
+    let Some(name_at) = next_significant(tokens, type_at + 1) else {
+      break;
+    };
+    if name_at >= end {
+      break;
+    }
+    let Tok::Ident(name) = &tokens[name_at] else {
+      i = type_at + 1;
+      continue;
+    };
+    members.push(BlockMember {
+      name: name.clone(),
+      ty,
+    });
+    i = name_at + 1;
+  }
+  members
 }
 
 struct LoweredSyntax {
@@ -4930,6 +5002,29 @@ mod tests {
   }
 
   #[test]
+  fn named_block_members_are_not_loose_uniforms() {
+    let vertex = "#version 300 es\nlayout(std140) uniform Globals { mat4 view; vec4 tint; };\nuniform vec4 color;\nvoid main() { gl_Position = view * vec4(0.0) + tint + color; }\n";
+    let fragment = "#version 300 es\nprecision highp float;\nout vec4 o;\nvoid main() { o = vec4(1.0); }\n";
+    let plan = prepare(vertex, fragment, true).unwrap();
+    assert!(plan.members.iter().any(|member| member.name == "color"));
+    assert!(
+      !plan
+        .members
+        .iter()
+        .any(|member| member.name == "view" || member.name == "tint")
+    );
+    assert_eq!(plan.blocks.len(), 1);
+    assert_eq!(plan.blocks[0].name, "Globals");
+    assert!(plan.blocks[0].instance.is_none());
+    let names: Vec<_> = plan.blocks[0]
+      .members
+      .iter()
+      .map(|member| member.name.as_str())
+      .collect();
+    assert_eq!(names, ["view", "tint"]);
+  }
+
+  #[test]
   fn webgl2_texture_and_block() {
     let vertex =
       "#version 300 es\nin vec4 a_pos;\nvoid main() { gl_Position = a_pos; }\n";
@@ -4937,6 +5032,9 @@ mod tests {
     let plan = prepare(vertex, fragment, true).unwrap();
     assert_eq!(plan.blocks.len(), 1);
     assert_eq!(plan.blocks[0].name, "Color");
+    assert!(plan.blocks[0].instance.is_none());
+    assert_eq!(plan.blocks[0].members.len(), 1);
+    assert_eq!(plan.blocks[0].members[0].name, "u_color");
     let varyings = HashMap::new();
     let vs = rewrite(RewriteInput {
       source: vertex,

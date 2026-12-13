@@ -261,6 +261,7 @@ const SHARED: &[(&str, u32)] = &[
   ("RENDERBUFFER", 0x8D41),
   ("RGBA4", 0x8056),
   ("RGB5_A1", 0x8057),
+  ("RGBA8", 0x8058),
   ("RGB565", 0x8D62),
   ("DEPTH_COMPONENT16", 0x81A5),
   ("STENCIL_INDEX8", 0x8D48),
@@ -301,7 +302,7 @@ const SHARED: &[(&str, u32)] = &[
 
 const WEBGL2: &[(&str, u32)] = &[
   ("READ_BUFFER", 0x0C02),
-  ("UNPACK_ROW_LENGTH", 0x0CF1),
+  ("UNPACK_ROW_LENGTH", 0x0CF2),
   ("UNPACK_SKIP_ROWS", 0x0CF3),
   ("UNPACK_SKIP_PIXELS", 0x0CF4),
   ("PACK_ROW_LENGTH", 0x0D02),
@@ -312,7 +313,6 @@ const WEBGL2: &[(&str, u32)] = &[
   ("STENCIL", 0x1802),
   ("RED", 0x1903),
   ("RGB8", 0x8051),
-  ("RGBA8", 0x8058),
   ("RGB10_A2", 0x8059),
   ("TEXTURE_BINDING_3D", 0x806A),
   ("UNPACK_SKIP_IMAGES", 0x806D),
@@ -347,6 +347,18 @@ const WEBGL2: &[(&str, u32)] = &[
   ("DRAW_BUFFER1", 0x8826),
   ("DRAW_BUFFER2", 0x8827),
   ("DRAW_BUFFER3", 0x8828),
+  ("DRAW_BUFFER4", 0x8829),
+  ("DRAW_BUFFER5", 0x882A),
+  ("DRAW_BUFFER6", 0x882B),
+  ("DRAW_BUFFER7", 0x882C),
+  ("DRAW_BUFFER8", 0x882D),
+  ("DRAW_BUFFER9", 0x882E),
+  ("DRAW_BUFFER10", 0x882F),
+  ("DRAW_BUFFER11", 0x8830),
+  ("DRAW_BUFFER12", 0x8831),
+  ("DRAW_BUFFER13", 0x8832),
+  ("DRAW_BUFFER14", 0x8833),
+  ("DRAW_BUFFER15", 0x8834),
   ("MAX_FRAGMENT_UNIFORM_COMPONENTS", 0x8B49),
   ("MAX_VERTEX_UNIFORM_COMPONENTS", 0x8B4A),
   ("FRAGMENT_SHADER_DERIVATIVE_HINT", 0x8B8B),
@@ -451,6 +463,18 @@ const WEBGL2: &[(&str, u32)] = &[
   ("COLOR_ATTACHMENT1", 0x8CE1),
   ("COLOR_ATTACHMENT2", 0x8CE2),
   ("COLOR_ATTACHMENT3", 0x8CE3),
+  ("COLOR_ATTACHMENT4", 0x8CE4),
+  ("COLOR_ATTACHMENT5", 0x8CE5),
+  ("COLOR_ATTACHMENT6", 0x8CE6),
+  ("COLOR_ATTACHMENT7", 0x8CE7),
+  ("COLOR_ATTACHMENT8", 0x8CE8),
+  ("COLOR_ATTACHMENT9", 0x8CE9),
+  ("COLOR_ATTACHMENT10", 0x8CEA),
+  ("COLOR_ATTACHMENT11", 0x8CEB),
+  ("COLOR_ATTACHMENT12", 0x8CEC),
+  ("COLOR_ATTACHMENT13", 0x8CED),
+  ("COLOR_ATTACHMENT14", 0x8CEE),
+  ("COLOR_ATTACHMENT15", 0x8CEF),
   ("FRAMEBUFFER_INCOMPLETE_MULTISAMPLE", 0x8D56),
   ("MAX_SAMPLES", 0x8D57),
   ("HALF_FLOAT", 0x140B),
@@ -533,8 +557,11 @@ const WEBGL2: &[(&str, u32)] = &[
   ("SAMPLER_BINDING", 0x8919),
   ("RGB10_A2UI", 0x906F),
   ("INT_2_10_10_10_REV", 0x8D9F),
-  ("TRANSFORM_FEEDBACK_ACTIVE", 0x8E24),
+  ("TRANSFORM_FEEDBACK", 0x8E22),
   ("TRANSFORM_FEEDBACK_PAUSED", 0x8E23),
+  ("TRANSFORM_FEEDBACK_ACTIVE", 0x8E24),
+  ("TRANSFORM_FEEDBACK_BINDING", 0x8E25),
+  ("MAX_CLIENT_WAIT_TIMEOUT_WEBGL", 0x9247),
   ("TEXTURE_IMMUTABLE_FORMAT", 0x912F),
   ("MAX_ELEMENT_INDEX", 0x8D6B),
   ("TEXTURE_IMMUTABLE_LEVELS", 0x82DF),
@@ -547,6 +574,8 @@ pub(crate) fn define(scope: &mut v8::PinScope, class: &str, webgl2: bool) {
   install_pairs(scope, constructor, prototype, SHARED);
   if webgl2 {
     install_pairs(scope, constructor, prototype, WEBGL2);
+    // `TIMEOUT_IGNORED` is a `GLint64` of -1, not an unsigned enum.
+    install_signed(scope, constructor, prototype, &[("TIMEOUT_IGNORED", -1)]);
   }
 }
 
@@ -599,17 +628,41 @@ fn install_pairs(
     } else {
       v8::Integer::new(scope, *value as i32).into()
     };
-    let _ = constructor.define_own_property(
-      scope,
-      key.into(),
-      number,
-      v8::PropertyAttribute::READ_ONLY,
-    );
-    let _ = prototype.define_own_property(
-      scope,
-      key.into(),
-      number,
-      v8::PropertyAttribute::READ_ONLY,
-    );
+    define_constant(scope, constructor, prototype, key, number);
   }
+}
+
+fn install_signed(
+  scope: &mut v8::PinScope,
+  constructor: v8::Local<v8::Object>,
+  prototype: v8::Local<v8::Object>,
+  pairs: &[(&str, i32)],
+) {
+  for (name, value) in pairs {
+    let Some(key) = v8::String::new(scope, name) else {
+      continue;
+    };
+    let number: v8::Local<v8::Value> = v8::Integer::new(scope, *value).into();
+    define_constant(scope, constructor, prototype, key, number);
+  }
+}
+
+/// `{ writable: false, enumerable: true, configurable: false }`.
+fn define_constant(
+  scope: &mut v8::PinScope,
+  constructor: v8::Local<v8::Object>,
+  prototype: v8::Local<v8::Object>,
+  key: v8::Local<v8::String>,
+  number: v8::Local<v8::Value>,
+) {
+  let attributes =
+    v8::PropertyAttribute::READ_ONLY | v8::PropertyAttribute::DONT_DELETE;
+  let _ =
+    constructor.define_own_property(scope, key.into(), number, attributes);
+  let _ = prototype.define_own_property(
+    scope,
+    key.into(),
+    number,
+    v8::PropertyAttribute::READ_ONLY | v8::PropertyAttribute::DONT_DELETE,
+  );
 }

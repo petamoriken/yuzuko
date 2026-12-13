@@ -540,7 +540,7 @@ Yuzuko.test("a canvas uploads through texImage2D and texSubImage2D", () => {
           readWidth = true;
           throw new Error("height");
         },
-      } as OffscreenCanvas,
+      } as unknown as OffscreenCanvas,
     );
   } catch (error) {
     rejected = error instanceof TypeError ? error.name : "";
@@ -877,7 +877,11 @@ Yuzuko.test("gl_VertexID is the element index", () => {
   gl.enableVertexAttribArray(location);
   gl.drawElements(gl.TRIANGLES, 3, gl.UNSIGNED_BYTE, 0);
   const element = read(gl, 1, 1);
-  assert(element[0] > 140 && element[0] < 190, `element ${element.join()}`);
+  const elementRed = element[0];
+  assert(
+    elementRed !== undefined && elementRed > 140 && elementRed < 190,
+    `element ${element.join()}`,
+  );
   const ranged = new Float32Array(14);
   ranged[8] = -1;
   ranged[9] = -1;
@@ -888,7 +892,8 @@ Yuzuko.test("gl_VertexID is the element index", () => {
   gl.bufferData(gl.ARRAY_BUFFER, ranged, gl.STATIC_DRAW);
   gl.drawArrays(gl.TRIANGLES, 4, 3);
   const arrays = read(gl, 1, 1);
-  assert(arrays[0] > 220, `arrays ${arrays.join()}`);
+  const arraysRed = arrays[0];
+  assert(arraysRed !== undefined && arraysRed > 220, `arrays ${arrays.join()}`);
 });
 
 Yuzuko.test("multisampled renderbuffers resolve with blitFramebuffer", () => {
@@ -2418,4 +2423,220 @@ Yuzuko.test("color spaces convert unsigned-byte uploads", () => {
   }
   assert(name === "TypeError", name);
   assert(gl.unpackColorSpace === "srgb", "unchanged");
+});
+
+Yuzuko.test("drawing buffer tone mapping stores the mode", () => {
+  const gl = new OffscreenCanvas(1, 1).getContext("webgl");
+  assert(gl, "context");
+  const first = gl.drawingBufferToneMapping();
+  const second = gl.drawingBufferToneMapping();
+  assert(first.mode === "standard", first.mode);
+  assert(second.mode === "standard", "second");
+  assert(first !== second, "fresh");
+  assert(
+    gl.drawingBufferToneMapping(undefined).mode === "standard",
+    "undefined",
+  );
+  assert(
+    gl.drawingBufferToneMapping({ mode: "extended" }).mode === "extended",
+    "set",
+  );
+  assert(gl.drawingBufferToneMapping().mode === "extended", "stored");
+  assert(gl.drawingBufferToneMapping({}).mode === "standard", "empty");
+  let name = "";
+  try {
+    gl.drawingBufferToneMapping({ mode: "invalid" as "standard" });
+  } catch (error) {
+    name = error instanceof TypeError ? error.name : "";
+  }
+  assert(name === "TypeError", name);
+  assert(gl.drawingBufferToneMapping().mode === "standard", "kept");
+  assert(gl.getError() === gl.NO_ERROR, "error");
+});
+
+Yuzuko.test("integer attribute setters keep the array type", () => {
+  const gl = new OffscreenCanvas(1, 1).getContext("webgl2");
+  assert(gl, "context");
+  gl.vertexAttribPointer(0, 4, gl.UNSIGNED_BYTE, false, 0, 0);
+  gl.vertexAttribI4i(0, 1, 2, 3, 4);
+  gl.vertexAttribI4iv(0, [1, 2, 3, 4]);
+  gl.vertexAttribI4ui(0, 1, 2, 3, 4);
+  gl.vertexAttribI4uiv(0, [1, 2, 3, 4]);
+  assert(
+    gl.getVertexAttrib(0, gl.VERTEX_ATTRIB_ARRAY_TYPE) === gl.UNSIGNED_BYTE,
+    "type",
+  );
+  assert(gl.getError() === gl.NO_ERROR, "error");
+  const webgl = new OffscreenCanvas(1, 1).getContext("webgl");
+  assert(webgl, "webgl");
+  assert(
+    !("vertexAttribI4i" in webgl),
+    "webgl1",
+  );
+});
+
+Yuzuko.test("webgl interface objects match the IDL shape", () => {
+  const depth = Object.getOwnPropertyDescriptor(
+    WebGLRenderingContext.prototype,
+    "DEPTH_BUFFER_BIT",
+  );
+  assert(depth?.writable === false, "const writable");
+  assert(depth?.enumerable === true, "const enumerable");
+  assert(depth?.configurable === false, "const configurable");
+  assert(depth?.value === 0x00000100, "const value");
+  assert(WebGLRenderingContext.prototype.RGBA8 === 0x8058, "rgba8 constant");
+  assert(
+    WebGL2RenderingContext.prototype.UNPACK_ROW_LENGTH === 0x0cf2,
+    "row length",
+  );
+  assert(
+    WebGL2RenderingContext.prototype.TIMEOUT_IGNORED === -1,
+    "timeout ignored",
+  );
+  assert(
+    WebGL2RenderingContext.prototype.COLOR_ATTACHMENT15 === 0x8cef,
+    "attachment",
+  );
+  assert(
+    WebGL2RenderingContext.prototype.DRAW_BUFFER15 === 0x8834,
+    "draw buffer",
+  );
+  assert(
+    WebGL2RenderingContext.prototype.TRANSFORM_FEEDBACK === 0x8e22,
+    "feedback",
+  );
+  assert(
+    WebGL2RenderingContext.prototype.MAX_CLIENT_WAIT_TIMEOUT_WEBGL === 0x9247,
+    "client wait",
+  );
+  const index = Object.getOwnPropertyDescriptor(
+    WebGL2RenderingContext,
+    "INVALID_INDEX",
+  );
+  assert(index?.value === 0xffffffff, "invalid index");
+  assert(index?.configurable === false, "invalid index configurable");
+
+  const gl = new OffscreenCanvas(1, 1).getContext("webgl");
+  assert(gl, "context");
+  assert(gl.drawingBufferFormat === 0x8058, "rgba8");
+  const opaque = new OffscreenCanvas(1, 1).getContext("webgl", {
+    alpha: false,
+  });
+  assert(opaque, "opaque");
+  assert(opaque.drawingBufferFormat === 0x8051, "rgb8");
+
+  const buffer = gl.createBuffer();
+  assert(buffer instanceof WebGLObject, "buffer object");
+  assert(buffer instanceof WebGLBuffer, "buffer");
+  assert(buffer.label === "", "label");
+  buffer.label = "positions";
+  assert(buffer.label === "positions", buffer.label);
+  buffer.label = "\uD800";
+  assert(buffer.label === "\uFFFD", "surrogate");
+  const texture = gl.createTexture();
+  assert(texture instanceof WebGLObject, "texture object");
+  assert(
+    !(gl.getParameter(gl.ACTIVE_TEXTURE) instanceof WebGLObject),
+    "number",
+  );
+
+  let storage = "";
+  try {
+    gl.drawingBufferStorage(0x8058, 1, 1);
+  } catch (error) {
+    storage = error instanceof DOMException ? error.name : "";
+  }
+  assert(storage === "NotSupportedError", storage);
+  assert(gl.drawingBufferStorage.length === 3, "storage length");
+
+  const event = new WebGLContextEvent("webglcontextlost");
+  assert(event instanceof Event, "event");
+  assert(event.statusMessage === "", "status");
+  assert(event.isTrusted === false, "untrusted");
+  const named = new WebGLContextEvent("webglcontextlost", {
+    statusMessage: "gone",
+    cancelable: true,
+  });
+  assert(named.statusMessage === "gone", named.statusMessage);
+  assert(named.cancelable === true, "cancelable");
+  let init = "";
+  try {
+    new WebGLContextEvent(
+      "webglcontextlost",
+      1 as unknown as WebGLContextEventInit,
+    );
+  } catch (error) {
+    init = error instanceof TypeError ? error.name : "";
+  }
+  assert(init === "TypeError", init);
+
+  assert(Object.getPrototypeOf(WebGLQuery) === WebGLObject, "query parent");
+  assert(
+    Object.getPrototypeOf(WebGLQuery.prototype) === WebGLObject.prototype,
+    "query prototype",
+  );
+  let illegal = "";
+  try {
+    new WebGLQuery();
+  } catch (error) {
+    illegal = error instanceof TypeError ? error.name : "";
+  }
+  assert(illegal === "TypeError", illegal);
+  assert(typeof WebGLSampler === "function", "sampler");
+  assert(typeof WebGLSync === "function", "sync");
+  assert(typeof WebGLTransformFeedback === "function", "feedback");
+
+  const canvas = new OffscreenCanvas(1, 1);
+  const lostGl = canvas.getContext("webgl");
+  assert(lostGl, "lost context");
+  const lostEvents: WebGLContextEvent[] = [];
+  canvas.addEventListener("webglcontextlost", (seen) => {
+    seen.preventDefault();
+    if (seen instanceof WebGLContextEvent) {
+      lostEvents.push(seen);
+    }
+  });
+  const lose = lostGl.getExtension("WEBGL_lose_context");
+  assert(lose, "lose");
+  lose.loseContext();
+  const lost = lostEvents[0];
+  assert(lost, "lost event");
+  assert(lost.statusMessage === "", "lost status");
+  assert(lost.isTrusted === true, "trusted");
+  assert(lost.cancelable === true, "lost cancelable");
+
+  const gl2 = new OffscreenCanvas(1, 1).getContext("webgl2");
+  assert(gl2, "webgl2");
+  assert(gl2.copyBufferSubData.length === 5, "copy length");
+  assert(gl2.getBufferSubData.length === 3, "get length");
+  assert(gl2.framebufferTextureLayer.length === 5, "layer length");
+  assert(gl2.invalidateFramebuffer.length === 2, "invalidate length");
+  assert(gl2.invalidateSubFramebuffer.length === 6, "sub length");
+  assert(gl2.getInternalformatParameter.length === 3, "internal length");
+  assert(!("copyBufferSubData" in gl), "webgl1 copy");
+  const calls = [
+    () => gl2.copyBufferSubData(gl2.ARRAY_BUFFER, gl2.ARRAY_BUFFER, 0, 0, 0),
+    () => gl2.getBufferSubData(gl2.ARRAY_BUFFER, 0, new Uint8Array(4)),
+    () =>
+      gl2.framebufferTextureLayer(
+        gl2.FRAMEBUFFER,
+        gl2.COLOR_ATTACHMENT0,
+        null,
+        0,
+        0,
+      ),
+    () => gl2.invalidateFramebuffer(gl2.FRAMEBUFFER, []),
+    () => gl2.invalidateSubFramebuffer(gl2.FRAMEBUFFER, [], 0, 0, 1, 1),
+    () =>
+      gl2.getInternalformatParameter(gl2.RENDERBUFFER, gl2.RGBA8, gl2.SAMPLES),
+  ];
+  for (const call of calls) {
+    let name = "";
+    try {
+      call();
+    } catch (error) {
+      name = error instanceof DOMException ? error.name : "";
+    }
+    assert(name === "NotSupportedError", name);
+  }
 });
