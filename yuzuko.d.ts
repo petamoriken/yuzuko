@@ -5557,8 +5557,23 @@ declare namespace Yuzuko {
    * processor realm. A build without `codec` leaves this function absent.
    * The call is synchronous and does not decode a frame or start a clock.
    * A leading EBML header selects WebM or Matroska. Any other bytes are
-   * read as MP4. A failed WebM parse is not read again as MP4. The call
-   * keeps its own copy of the file.
+   * read as MP4. A failed WebM parse is not read again as MP4.
+   *
+   * When the runtime is built with `fs`, `data` may be a branded
+   * {@link FsFile}. Recognition uses that brand. `Symbol.hasInstance`, the
+   * prototype, and the file's methods are not consulted. A regular file is
+   * read from offset 0, and the caller's position stays where it was. The
+   * demuxer keeps a duplicate descriptor, so {@link FsFile.close} on the
+   * original does not close the duplicate. Fast Start MP4, a file whose
+   * `moov` precedes the first `mdat` or `moof`, and WebM or Matroska are
+   * indexed by ranged reads. Those sample bytes stay in the file until
+   * `seek` or a `read` pull copies that one sample. A later write can
+   * change a sample that has not been copied. An MP4 whose first `mdat` or
+   * `moof` precedes `moov`, and a descriptor that is not a regular file, is
+   * copied entirely and then behaves as a buffer. A non-regular file is
+   * read from the current position through the end. A build without `fs`
+   * does not accept {@link FsFile}. The same rules apply in a dedicated
+   * worker.
    *
    * An MP4 file returns the first `avc1`, `avc3`, or `av01` track and the
    * first `mp4a` track. Opus and Vorbis in MP4 are omitted. Sample bytes
@@ -5574,16 +5589,21 @@ declare namespace Yuzuko {
    * track without one uses 8000 Hz. A block without a duration uses the
    * gap to the next sample. Laced blocks are rejected.
    *
-   * @param data - The file. A view contributes its own bytes. The call
-   * keeps a copy, so a later change to `data` does not change a chunk.
+   * @param data - The file bytes, or a branded {@link FsFile} when `fs` is
+   * enabled. A view contributes its own bytes. A buffer is copied, so a
+   * later change to that buffer does not change a chunk.
    * @throws {@link TypeError} `The media data is not a BufferSource` when
-   * `data` is missing or not a buffer source. `The media data is detached`
-   * when the buffer is detached.
+   * `data` is missing, not a buffer source, and not a branded file.
+   * `The media data is detached` when the buffer is detached.
+   * @throws {@link errors.BadResource} `The file is closed.` when the file
+   * is closed.
+   * @throws {@link errors.IsADirectory} `The path is a directory.` when the
+   * descriptor is a directory.
    * @throws {@link DOMException} `EncodingError` `The media data is empty`
-   * when `data` has no bytes. `The MP4 file has no movie` when `moov` is
-   * absent. `The MP4 file has no H.264, AV1, or AAC track` when no
-   * supported MP4 track is present. `The MP4 sample is outside the file`
-   * when a sample extends past the buffer. `The MP4 samples are larger
+   * when the buffer or the file has no bytes. `The MP4 file has no movie`
+   * when `moov` is absent. `The MP4 file has no H.264, AV1, or AAC track`
+   * when no supported MP4 track is present. `The MP4 sample is outside the
+   * file` when a sample extends past the buffer. `The MP4 samples are larger
    * than the file` when the samples of every track together add up to more
    * bytes than the buffer. `The MP4 track changes sample entries` when one
    * track uses more than one sample entry. `Encrypted MP4 is not supported`
@@ -5604,7 +5624,7 @@ declare namespace Yuzuko {
    * be built. `InvalidStateError` `The MP4 parser panicked` or
    * `The WebM parser panicked` when that parser panics.
    */
-  function demux(data: AllowSharedBufferSource): Demuxer;
+  function demux(data: AllowSharedBufferSource | FsFile): Demuxer;
 
   /**
    * Packaged application version.

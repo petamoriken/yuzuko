@@ -10,6 +10,7 @@ mod image_decoder;
 mod media;
 mod mp4;
 mod platform;
+mod source;
 mod store;
 mod video;
 mod webm;

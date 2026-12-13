@@ -1,9 +1,11 @@
 //! `Yuzuko.demux` and `Yuzuko.Demuxer`.
 //!
-//! The file is copied once. `getDecoderConfig` does not copy a sample.
-//! `seek` copies one sample. `read` returns a stream whose high water mark
-//! is 0, so a sample is copied when that pull runs, not when the stream is
-//! constructed.
+//! A buffer is copied once. A seekable Fast Start MP4, or a WebM or
+//! Matroska file, stays on disk: the index is built from ranged reads, and
+//! one sample is copied when `seek` or a `read` pull asks for it. Any other
+//! file is copied once and then read the same way as a buffer.
+//! `getDecoderConfig` does not copy a sample. `read` returns a stream whose
+//! high water mark is 0, so that copy waits for the pull.
 
 use std::cell::Cell;
 use std::panic::AssertUnwindSafe;
@@ -42,18 +44,141 @@ fn demux_value<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   value: v8::Local<'_, v8::Value>,
 ) -> Result<v8::Local<'s, v8::Value>, OpError> {
+  match yuzuko_core::open_demux_file(scope, value) {
+    Ok(Some(source)) => return demux_source(scope, source),
+    Ok(None) => {}
+    Err(error) => return Err(error),
+  }
   if crate::classes::detached_buffer(scope, value) {
     return Err(OpError::type_("The media data is detached"));
   }
   let Some(bytes) = yuzuko_winter::buffer_source(scope, value)? else {
     return Err(OpError::type_("The media data is not a BufferSource"));
   };
+  demux_memory(scope, bytes)
+}
+
+fn demux_source<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  source: yuzuko_core::DemuxSource,
+) -> Result<v8::Local<'s, v8::Value>, OpError> {
+  match source {
+    yuzuko_core::DemuxSource::Sequential(bytes) => demux_memory(scope, bytes),
+    yuzuko_core::DemuxSource::Random(file) => demux_random(scope, file),
+  }
+}
+
+fn demux_memory<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  bytes: Vec<u8>,
+) -> Result<v8::Local<'s, v8::Value>, OpError> {
   if bytes.is_empty() {
     return Err(OpError::dom("EncodingError", "The media data is empty"));
   }
   let media = parse_container(&bytes)?;
-  let demuxer = build_demuxer(scope, bytes, media)?;
+  let Some(bytes) = yuzuko_core::uint8_array(scope, bytes) else {
+    return Err(copy_failed());
+  };
+  let file = traced(scope, bytes);
+  let demuxer = build_demuxer(scope, Store::Memory(file), media)?;
   Ok(demuxer.into())
+}
+
+fn demux_random<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  file: yuzuko_core::MediaFile,
+) -> Result<v8::Local<'s, v8::Value>, OpError> {
+  if file.is_empty() {
+    return Err(OpError::dom("EncodingError", "The media data is empty"));
+  }
+  let len = usize::try_from(file.len()).map_err(|_| copy_failed())?;
+  let input = FileInput {
+    file: file.clone(),
+    len,
+  };
+  match index_random(&input)? {
+    Indexed::Fallback => {
+      let bytes = file.read_all().map_err(|_| copy_failed())?;
+      demux_memory(scope, bytes)
+    }
+    Indexed::Media(media) => {
+      let demuxer = build_demuxer(scope, Store::File(file), media)?;
+      Ok(demuxer.into())
+    }
+  }
+}
+
+enum Indexed {
+  Media(Media),
+  Fallback,
+}
+
+fn index_random(
+  input: &dyn crate::source::RangeRead,
+) -> Result<Indexed, OpError> {
+  let ebml = match crate::webm::looks_like_ebml(input) {
+    Ok(ebml) => ebml,
+    Err(crate::webm::ReadFault::Io) => return Err(copy_failed()),
+    Err(crate::webm::ReadFault::Media(_)) => false,
+  };
+  if ebml {
+    return match std::panic::catch_unwind(AssertUnwindSafe(|| {
+      crate::webm::parse_input(input)
+    })) {
+      Ok(Ok(media)) => Ok(Indexed::Media(media)),
+      Ok(Err(crate::webm::ReadFault::Io)) => Err(copy_failed()),
+      Ok(Err(crate::webm::ReadFault::Media(error))) => {
+        Err(OpError::dom("EncodingError", error.message()))
+      }
+      Err(_) => Err(OpError::dom(
+        "InvalidStateError",
+        "The WebM parser panicked",
+      )),
+    };
+  }
+  match std::panic::catch_unwind(AssertUnwindSafe(|| {
+    crate::mp4::parse_fast_start(input)
+  })) {
+    Ok(Ok(crate::mp4::FastStart::Indexed(movie))) => {
+      Ok(Indexed::Media(crate::media::from_movie(movie)))
+    }
+    Ok(Ok(crate::mp4::FastStart::Fallback)) => Ok(Indexed::Fallback),
+    Ok(Err(crate::mp4::FastFault::Io)) => Err(copy_failed()),
+    Ok(Err(crate::mp4::FastFault::Media(error))) => {
+      Err(OpError::dom("EncodingError", error.message()))
+    }
+    Err(_) => Err(OpError::dom("InvalidStateError", "The MP4 parser panicked")),
+  }
+}
+
+struct FileInput {
+  file: yuzuko_core::MediaFile,
+  len: usize,
+}
+
+impl crate::source::RangeRead for FileInput {
+  fn len(&self) -> usize {
+    self.len
+  }
+
+  fn copy_at(
+    &self,
+    at: usize,
+    dst: &mut [u8],
+  ) -> Result<(), crate::source::RangeError> {
+    let end = at
+      .checked_add(dst.len())
+      .ok_or(crate::source::RangeError::Bounds)?;
+    if end > self.len {
+      return Err(crate::source::RangeError::Bounds);
+    }
+    let offset =
+      u64::try_from(at).map_err(|_| crate::source::RangeError::Bounds)?;
+    self
+      .file
+      .read_exact_at(offset, dst)
+      .map_err(|_| crate::source::RangeError::Io)
+  }
 }
 
 enum Failure {
@@ -87,19 +212,12 @@ fn parse_container(bytes: &[u8]) -> Result<Media, OpError> {
 
 fn build_demuxer<'s>(
   scope: &mut v8::PinScope<'s, '_>,
-  file: Vec<u8>,
+  file: Store,
   media: Media,
 ) -> Result<v8::Local<'s, v8::Object>, OpError> {
-  let Some(file) = yuzuko_core::uint8_array(scope, file) else {
-    return Err(OpError::dom("EncodingError", COPY_FAILED));
-  };
   let video = track_slot(scope, media.video)?;
   let audio = track_slot(scope, media.audio)?;
-  let demuxer = Demuxer {
-    file: traced(scope, file),
-    video,
-    audio,
-  };
+  let demuxer = Demuxer { file, video, audio };
   Ok(unsafe { yuzuko_core::op::wrap_instance(scope, demuxer) })
 }
 
@@ -162,15 +280,28 @@ impl TrackSlot {
   }
 }
 
+enum Store {
+  Memory(v8::TracedReference<v8::Uint8Array>),
+  File(yuzuko_core::MediaFile),
+}
+
+impl Store {
+  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
+    if let Self::Memory(file) = self {
+      visitor.trace(file);
+    }
+  }
+}
+
 pub struct Demuxer {
-  file: v8::TracedReference<v8::Uint8Array>,
+  file: Store,
   video: TrackSlot,
   audio: TrackSlot,
 }
 
 unsafe impl v8::cppgc::GarbageCollected for Demuxer {
   fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    visitor.trace(&self.file);
+    self.file.trace(visitor);
     self.video.trace(visitor);
     self.audio.trace(visitor);
   }
@@ -233,10 +364,7 @@ impl Demuxer {
       return Err(OpError::dom("EncodingError", "The track has no samples"));
     }
     let index = seek_index(scope, records, count, time, !audio)?;
-    let Some(file) = traced_local(scope, &self.file) else {
-      return Err(OpError::dom("EncodingError", COPY_FAILED));
-    };
-    let sample = copy_sample(scope, file, records, index)?;
+    let sample = copy_sample(scope, &self.file, records, index)?;
     let chunk = wrap_chunk(scope, sample, audio)?;
     let chunk: v8::Local<v8::Value> = chunk.into();
     Ok(Js(v8::Global::new(scope, chunk)))
@@ -258,16 +386,13 @@ impl Demuxer {
     let Some(records) = traced_local(scope, &track.records) else {
       return Err(OpError::dom("EncodingError", COPY_FAILED));
     };
-    let Some(file) = traced_local(scope, &self.file) else {
-      return Err(OpError::dom("EncodingError", COPY_FAILED));
-    };
     let count = sample_count(records)?;
     let (index, end_index) =
       read_range(scope, records, count, start, end, !audio)?;
     // The cursor keeps the file alive after this demuxer is collected.
     // `highWaterMark: 0` keeps `pull` from running during construction.
     let cursor = ReadCursor {
-      file: traced(scope, file),
+      file: clone_store(scope, &self.file)?,
       records: traced(scope, records),
       audio,
       index: Cell::new(index),
@@ -286,8 +411,23 @@ fn slot(demuxer: &Demuxer, audio: bool) -> &TrackSlot {
   }
 }
 
+fn clone_store(
+  scope: &mut v8::PinScope,
+  store: &Store,
+) -> Result<Store, OpError> {
+  match store {
+    Store::Memory(file) => {
+      let Some(file) = traced_local(scope, file) else {
+        return Err(copy_failed());
+      };
+      Ok(Store::Memory(traced(scope, file)))
+    }
+    Store::File(file) => Ok(Store::File(file.clone())),
+  }
+}
+
 struct ReadCursor {
-  file: v8::TracedReference<v8::Uint8Array>,
+  file: Store,
   records: v8::TracedReference<v8::Uint8Array>,
   audio: bool,
   index: Cell<u32>,
@@ -296,7 +436,7 @@ struct ReadCursor {
 
 unsafe impl v8::cppgc::GarbageCollected for ReadCursor {
   fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    visitor.trace(&self.file);
+    self.file.trace(visitor);
     visitor.trace(&self.records);
   }
 
@@ -403,13 +543,10 @@ fn pull_sample(
         &[],
       );
     }
-    let Some(file) = traced_local(scope, &cursor.file) else {
-      return Err(OpError::dom("EncodingError", COPY_FAILED));
-    };
     let Some(records) = traced_local(scope, &cursor.records) else {
       return Err(OpError::dom("EncodingError", COPY_FAILED));
     };
-    let sample = copy_sample(scope, file, records, index)?;
+    let sample = copy_sample(scope, &cursor.file, records, index)?;
     Prepared {
       sample,
       audio: cursor.audio,
@@ -591,12 +728,29 @@ struct SampleBytes {
 
 fn copy_sample(
   scope: &mut v8::PinScope,
-  file: v8::Local<v8::Uint8Array>,
+  store: &Store,
   records: v8::Local<v8::Uint8Array>,
   index: u32,
 ) -> Result<SampleBytes, OpError> {
   let record = record_at(scope, records, index)?;
-  let data = copy_span(scope, file.into(), record.offset, record.size)?;
+  let data = match store {
+    Store::Memory(file) => {
+      let Some(file) = traced_local(scope, file) else {
+        return Err(copy_failed());
+      };
+      copy_span(scope, file.into(), record.offset, record.size)?
+    }
+    Store::File(file) => {
+      let mut data = vec![0u8; record.size];
+      if record.size > 0 {
+        let offset = u64::try_from(record.offset).map_err(|_| copy_failed())?;
+        file
+          .read_exact_at(offset, &mut data)
+          .map_err(|_| copy_failed())?;
+      }
+      data
+    }
+  };
   Ok(SampleBytes {
     key: record.key,
     timestamp: record.timestamp,

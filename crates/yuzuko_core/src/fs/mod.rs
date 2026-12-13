@@ -63,6 +63,13 @@ impl Drop for BundleRootGuard {
   }
 }
 
+pub(crate) fn open_demux_file(
+  scope: &mut v8::PinScope,
+  value: v8::Local<v8::Value>,
+) -> Result<Option<crate::demux_file::DemuxSource>, crate::op::OpError> {
+  file::open_demux_file(scope, value)
+}
+
 pub(crate) fn install(scope: &mut v8::PinScope) {
   publish_class(scope, "FsFile", file::FsFile::install);
   publish_class(scope, "FsWatcher", watch::FsWatcher::install);

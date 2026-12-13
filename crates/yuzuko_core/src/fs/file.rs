@@ -36,6 +36,34 @@ impl FsFile {
     }
   }
 
+  /// Duplicates this descriptor for demux.
+  ///
+  /// On Unix the duplicate shares the file offset, so a regular file is
+  /// only read with `pread`. A pipe is read through EOF on that shared
+  /// offset.
+  pub(super) fn duplicate_for_demux(
+    &self,
+  ) -> Result<crate::demux_file::DemuxSource, FsError> {
+    let mut guard =
+      self.inner.lock().unwrap_or_else(|error| error.into_inner());
+    let Some(file) = guard.as_mut() else {
+      return Err(FsError::closed());
+    };
+    let mut dup = file.try_clone().map_err(FsError::io)?;
+    let meta = dup.metadata().map_err(FsError::io)?;
+    if meta.is_file() {
+      return Ok(crate::demux_file::DemuxSource::Random(
+        crate::demux_file::MediaFile::new(dup, meta.len()),
+      ));
+    }
+    if meta.is_dir() {
+      return Err(FsError::directory());
+    }
+    let bytes =
+      crate::demux_file::read_to_end(&mut dup).map_err(FsError::io)?;
+    Ok(crate::demux_file::DemuxSource::Sequential(bytes))
+  }
+
   pub(super) fn close_now(&self) -> Result<(), FsError> {
     let mut guard =
       self.inner.lock().unwrap_or_else(|error| error.into_inner());
@@ -514,4 +542,78 @@ fn close_receiver(
     return Err(FsError::type_("illegal invocation"));
   };
   host.get().close_now()
+}
+
+pub(super) fn open_demux_file(
+  scope: &mut v8::PinScope,
+  value: v8::Local<v8::Value>,
+) -> Result<Option<crate::demux_file::DemuxSource>, OpError> {
+  let Ok(object) = v8::Local::<v8::Object>::try_from(value) else {
+    return Ok(None);
+  };
+  // The brand is the pollution boundary. Prototype methods are not called.
+  if !crate::op::has_brand(scope, object, std::any::type_name::<FsFile>()) {
+    return Ok(None);
+  }
+  let opened = {
+    let Some(file) = (unsafe { crate::op::host_ref::<FsFile>(scope, object) })
+    else {
+      return Ok(None);
+    };
+    file.get().duplicate_for_demux()
+  };
+  match opened {
+    Ok(source) => Ok(Some(source)),
+    Err(error) => Err(error.into_op_error(scope)),
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  fn scratch(name: &str) -> std::path::PathBuf {
+    std::env::temp_dir()
+      .join(format!("yuzuko-demux-{name}-{}", std::process::id()))
+  }
+
+  #[test]
+  fn a_closed_file_is_rejected() {
+    let path = scratch("closed");
+    std::fs::write(&path, b"mp4").unwrap();
+    let host = FsFile::from_std(std::fs::File::open(&path).unwrap());
+    host.close_now().unwrap();
+    let result = host.duplicate_for_demux();
+    let _ = std::fs::remove_file(&path);
+    match result {
+      Err(FsError::Os {
+        class: super::error::Class::BadResource,
+        message,
+        ..
+      }) => assert_eq!(message, "The file is closed."),
+      other => panic!("{other:?}"),
+    }
+  }
+
+  #[test]
+  fn a_directory_is_not_media() {
+    let path = scratch("dir");
+    std::fs::create_dir_all(&path).unwrap();
+    let opened = std::fs::File::open(&path);
+    let Ok(file) = opened else {
+      let _ = std::fs::remove_dir(&path);
+      return;
+    };
+    let host = FsFile::from_std(file);
+    let result = host.duplicate_for_demux();
+    let _ = std::fs::remove_dir(&path);
+    match result {
+      Err(FsError::Os {
+        class: super::error::Class::IsADirectory,
+        message,
+        ..
+      }) => assert_eq!(message, "The path is a directory."),
+      other => panic!("{other:?}"),
+    }
+  }
 }

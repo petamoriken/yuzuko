@@ -1,9 +1,12 @@
 //! WebM and Matroska samples for `Yuzuko.demux`.
 //!
 //! The subset is unlaced `V_AV1`, `A_OPUS`, and `A_VORBIS`. An unknown-size
-//! `Segment` runs to the end of the buffer. An unknown-size `Cluster` ends
+//! `Segment` runs to the end of the input. An unknown-size `Cluster` ends
 //! at the next segment-level element. Clusters are parsed after the segment
-//! walk so a later `TimestampScale` still applies.
+//! walk so a later `TimestampScale` still applies. A block header is read
+//! without its frame bytes.
+
+use crate::source::RangeRead;
 
 use crate::media::{Media, Track};
 use crate::mp4::Sample;
@@ -79,6 +82,27 @@ impl Error {
   }
 }
 
+#[derive(Debug)]
+pub(crate) enum ReadFault {
+  Media(Error),
+  Io,
+}
+
+impl From<Error> for ReadFault {
+  fn from(error: Error) -> Self {
+    Self::Media(error)
+  }
+}
+
+impl From<crate::source::RangeError> for ReadFault {
+  fn from(error: crate::source::RangeError) -> Self {
+    match error {
+      crate::source::RangeError::Bounds => Self::Media(INVALID),
+      crate::source::RangeError::Io => Self::Io,
+    }
+  }
+}
+
 struct Element {
   id: u64,
   data: usize,
@@ -131,41 +155,64 @@ pub(crate) fn is_ebml(bytes: &[u8]) -> bool {
     && bytes[3] == 0xA3
 }
 
-pub(crate) fn parse(bytes: &[u8]) -> Result<Media, Error> {
-  if !is_ebml(bytes) {
-    return Err(INVALID);
+pub(crate) fn looks_like_ebml(
+  input: &dyn RangeRead,
+) -> Result<bool, ReadFault> {
+  if input.len() < 4 {
+    return Ok(false);
   }
-  let header = read_element(bytes, 0, bytes.len())?;
+  let mut magic = [0u8; 4];
+  input.copy_at(0, &mut magic)?;
+  Ok(magic == [0x1A, 0x45, 0xDF, 0xA3])
+}
+
+pub(crate) fn parse(bytes: &[u8]) -> Result<Media, Error> {
+  match parse_input(&crate::source::SliceInput(bytes)) {
+    Ok(media) => Ok(media),
+    Err(ReadFault::Media(error)) => Err(error),
+    Err(ReadFault::Io) => Err(INVALID),
+  }
+}
+
+pub(crate) fn parse_input(input: &dyn RangeRead) -> Result<Media, ReadFault> {
+  if !looks_like_ebml(input)? {
+    return Err(INVALID.into());
+  }
+  let header = read_element(input, 0, input.len())?;
   if header.id != EBML {
-    return Err(INVALID);
+    return Err(INVALID.into());
   }
   let header_end = header.end.ok_or(INVALID)?;
   let mut doctype = None;
   let mut at = header.data;
   while at < header_end {
-    let child = read_element(bytes, at, header_end)?;
+    let child = read_element(input, at, header_end)?;
     if child.id == DOCTYPE {
-      doctype = Some(read_string(payload(bytes, &child)?)?.to_string());
+      let bytes = body(input, &child)?;
+      doctype = Some(read_string(&bytes)?.to_string());
     }
     at = advance(at, child.end)?;
   }
   match doctype.as_deref() {
     Some("webm" | "matroska") => {}
-    _ => return Err(INVALID),
+    _ => return Err(INVALID.into()),
   }
   let mut at = header_end;
-  while at < bytes.len() {
-    let element = read_element(bytes, at, bytes.len())?;
+  while at < input.len() {
+    let element = read_element(input, at, input.len())?;
     if element.id == SEGMENT {
-      return parse_segment(bytes, &element);
+      return parse_segment(input, &element);
     }
     at = advance(at, element.end)?;
   }
-  Err(INVALID)
+  Err(INVALID.into())
 }
 
-fn parse_segment(bytes: &[u8], segment: &Element) -> Result<Media, Error> {
-  let limit = segment.end.unwrap_or(bytes.len());
+fn parse_segment(
+  input: &dyn RangeRead,
+  segment: &Element,
+) -> Result<Media, ReadFault> {
+  let limit = segment.end.unwrap_or(input.len());
   let mut at = segment.data;
   let mut scale = None;
   let mut tracks = Vec::new();
@@ -174,17 +221,17 @@ fn parse_segment(bytes: &[u8], segment: &Element) -> Result<Media, Error> {
   let mut have_audio = false;
   let mut clusters = Vec::new();
   while at < limit {
-    let element = read_element(bytes, at, limit)?;
+    let element = read_element(input, at, limit)?;
     match element.id {
       INFO => {
         if scale.is_none() {
-          scale = timestamp_scale(bytes, &element)?;
+          scale = timestamp_scale(input, &element)?;
         }
         at = advance(at, element.end)?;
       }
       TRACKS => {
         read_tracks(
-          bytes,
+          input,
           &element,
           &mut tracks,
           &mut numbers,
@@ -196,10 +243,10 @@ fn parse_segment(bytes: &[u8], segment: &Element) -> Result<Media, Error> {
       CLUSTER => {
         let end = match element.end {
           Some(end) => end,
-          None => measure_cluster(bytes, element.data, limit)?,
+          None => measure_cluster(input, element.data, limit)?,
         };
         if end < element.data {
-          return Err(INVALID);
+          return Err(INVALID.into());
         }
         clusters.push((element.data, end));
         at = advance(at, Some(end))?;
@@ -208,11 +255,11 @@ fn parse_segment(bytes: &[u8], segment: &Element) -> Result<Media, Error> {
     }
   }
   if tracks.iter().all(|track| !track.keep) {
-    return Err(NO_TRACK);
+    return Err(NO_TRACK.into());
   }
   let scale = scale.unwrap_or(DEFAULT_SCALE);
   for (start, end) in clusters {
-    parse_cluster(bytes, start, end, scale, &mut tracks)?;
+    parse_cluster(input, start, end, scale, &mut tracks)?;
   }
   let mut video = None;
   let mut audio = None;
@@ -240,22 +287,22 @@ fn parse_segment(bytes: &[u8], segment: &Element) -> Result<Media, Error> {
 }
 
 fn read_tracks(
-  bytes: &[u8],
+  input: &dyn RangeRead,
   tracks_element: &Element,
   tracks: &mut Vec<BuiltTrack>,
   numbers: &mut Vec<u64>,
   have_video: &mut bool,
   have_audio: &mut bool,
-) -> Result<(), Error> {
+) -> Result<(), ReadFault> {
   let end = tracks_element.end.ok_or(INVALID)?;
   let mut at = tracks_element.data;
   while at < end {
-    let element = read_element(bytes, at, end)?;
+    let element = read_element(input, at, end)?;
     if element.id == TRACK_ENTRY {
-      let entry = parse_entry(bytes, &element)?;
+      let entry = parse_entry(input, &element)?;
       if let Some(number) = entry.number {
         if numbers.contains(&number) {
-          return Err(INVALID);
+          return Err(INVALID.into());
         }
         numbers.push(number);
       }
@@ -290,7 +337,10 @@ fn read_tracks(
   Ok(())
 }
 
-fn parse_entry(bytes: &[u8], entry: &Element) -> Result<Entry, Error> {
+fn parse_entry(
+  input: &dyn RangeRead,
+  entry: &Element,
+) -> Result<Entry, ReadFault> {
   let end = entry.end.ok_or(INVALID)?;
   let mut at = entry.data;
   let mut number = None;
@@ -302,16 +352,23 @@ fn parse_entry(bytes: &[u8], entry: &Element) -> Result<Entry, Error> {
   let mut rate = None;
   let mut channels = None;
   while at < end {
-    let child = read_element(bytes, at, end)?;
+    let child = read_element(input, at, end)?;
     match child.id {
-      TRACK_NUMBER => number = Some(read_uint(payload(bytes, &child)?)?),
-      TRACK_TYPE => track_type = Some(read_uint(payload(bytes, &child)?)?),
-      CODEC_ID => {
-        codec_id = Some(read_string(payload(bytes, &child)?)?.to_string());
+      TRACK_NUMBER => {
+        let bytes = body(input, &child)?;
+        number = Some(read_uint(&bytes)?);
       }
-      CODEC_PRIVATE => private = Some(payload(bytes, &child)?.to_vec()),
+      TRACK_TYPE => {
+        let bytes = body(input, &child)?;
+        track_type = Some(read_uint(&bytes)?);
+      }
+      CODEC_ID => {
+        let bytes = body(input, &child)?;
+        codec_id = Some(read_string(&bytes)?.to_string());
+      }
+      CODEC_PRIVATE => private = Some(body(input, &child)?),
       VIDEO => {
-        let (parsed_width, parsed_height) = video_size(bytes, &child)?;
+        let (parsed_width, parsed_height) = video_size(input, &child)?;
         if parsed_width.is_some() {
           width = parsed_width;
         }
@@ -320,7 +377,7 @@ fn parse_entry(bytes: &[u8], entry: &Element) -> Result<Entry, Error> {
         }
       }
       AUDIO => {
-        let (parsed_rate, parsed_channels) = audio_fields(bytes, &child)?;
+        let (parsed_rate, parsed_channels) = audio_fields(input, &child)?;
         if parsed_rate.is_some() {
           rate = parsed_rate;
         }
@@ -351,13 +408,210 @@ fn parse_entry(bytes: &[u8], entry: &Element) -> Result<Entry, Error> {
     ("A_VORBIS", Some(2)) => {
       Some(vorbis_track(number, private, rate, channels)?)
     }
-    ("V_AV1" | "A_OPUS" | "A_VORBIS", _) => return Err(INVALID),
+    ("V_AV1" | "A_OPUS" | "A_VORBIS", _) => return Err(INVALID.into()),
     _ => None,
   };
   Ok(Entry {
     number: Some(number),
     track,
   })
+}
+
+fn video_size(
+  input: &dyn RangeRead,
+  video: &Element,
+) -> Result<(Option<u32>, Option<u32>), ReadFault> {
+  let end = video.end.ok_or(INVALID)?;
+  let mut at = video.data;
+  let mut width = None;
+  let mut height = None;
+  while at < end {
+    let child = read_element(input, at, end)?;
+    match child.id {
+      PIXEL_WIDTH => {
+        let bytes = body(input, &child)?;
+        width = Some(pixel(&bytes)?);
+      }
+      PIXEL_HEIGHT => {
+        let bytes = body(input, &child)?;
+        height = Some(pixel(&bytes)?);
+      }
+      _ => {}
+    }
+    at = advance(at, child.end)?;
+  }
+  Ok((width, height))
+}
+
+fn audio_fields(
+  input: &dyn RangeRead,
+  audio: &Element,
+) -> Result<(Option<f64>, Option<u32>), ReadFault> {
+  let end = audio.end.ok_or(INVALID)?;
+  let mut at = audio.data;
+  let mut rate = None;
+  let mut channels = None;
+  while at < end {
+    let child = read_element(input, at, end)?;
+    match child.id {
+      SAMPLING_FREQUENCY => {
+        let bytes = body(input, &child)?;
+        rate = Some(read_float(&bytes)?);
+      }
+      CHANNELS => {
+        let bytes = body(input, &child)?;
+        channels = Some(u32::try_from(read_uint(&bytes)?).unwrap_or(u32::MAX));
+      }
+      _ => {}
+    }
+    at = advance(at, child.end)?;
+  }
+  Ok((rate, channels))
+}
+
+fn timestamp_scale(
+  input: &dyn RangeRead,
+  info: &Element,
+) -> Result<Option<u64>, ReadFault> {
+  let end = info.end.ok_or(INVALID)?;
+  let mut at = info.data;
+  while at < end {
+    let child = read_element(input, at, end)?;
+    if child.id == TIMESTAMP_SCALE {
+      let bytes = body(input, &child)?;
+      let scale = read_uint(&bytes)?;
+      if scale == 0 {
+        return Err(INVALID.into());
+      }
+      return Ok(Some(scale));
+    }
+    at = advance(at, child.end)?;
+  }
+  Ok(None)
+}
+
+fn measure_cluster(
+  input: &dyn RangeRead,
+  start: usize,
+  limit: usize,
+) -> Result<usize, ReadFault> {
+  let mut at = start;
+  while at < limit {
+    let (id, _) = read_id_at(input, at, limit)?;
+    if SEGMENT_LEVEL.contains(&id) {
+      return Ok(at);
+    }
+    let element = read_element(input, at, limit)?;
+    at = advance(at, element.end)?;
+  }
+  Ok(limit)
+}
+
+fn parse_cluster(
+  input: &dyn RangeRead,
+  start: usize,
+  end: usize,
+  scale: u64,
+  tracks: &mut [BuiltTrack],
+) -> Result<(), ReadFault> {
+  let mut at = start;
+  let mut cluster_ticks = 0u64;
+  let mut saw_timestamp = false;
+  while at < end {
+    let element = read_element(input, at, end)?;
+    match element.id {
+      TIMESTAMP if !saw_timestamp => {
+        let bytes = body(input, &element)?;
+        cluster_ticks = read_uint(&bytes)?;
+        saw_timestamp = true;
+      }
+      SIMPLE_BLOCK => {
+        let body_len = block_len(&element)?;
+        let (track, relative, flags, header) =
+          split_block_at(input, element.data, body_len)?;
+        push_sample(
+          tracks,
+          Clock {
+            cluster_ticks,
+            scale,
+          },
+          Piece {
+            number: track,
+            relative,
+            key: flags & 0x80 != 0,
+            duration: None,
+            offset: element.data + header,
+            size: body_len - header,
+          },
+        )?;
+      }
+      BLOCK_GROUP => {
+        parse_block_group(input, &element, cluster_ticks, scale, tracks)?
+      }
+      _ => {}
+    }
+    at = advance(at, element.end)?;
+  }
+  Ok(())
+}
+
+fn parse_block_group(
+  input: &dyn RangeRead,
+  group: &Element,
+  cluster_ticks: u64,
+  scale: u64,
+  tracks: &mut [BuiltTrack],
+) -> Result<(), ReadFault> {
+  let end = group.end.ok_or(INVALID)?;
+  let mut at = group.data;
+  let mut block = None;
+  let mut duration = None;
+  let mut reference = false;
+  while at < end {
+    let child = read_element(input, at, end)?;
+    let next = child.end;
+    match child.id {
+      BLOCK if block.is_none() => block = Some(child),
+      BLOCK_DURATION if duration.is_none() => {
+        let bytes = body(input, &child)?;
+        duration = Some(read_uint(&bytes)?);
+      }
+      REFERENCE_BLOCK => reference = true,
+      _ => {}
+    }
+    at = advance(at, next)?;
+  }
+  let Some(block) = block else {
+    return Ok(());
+  };
+  let body_len = block_len(&block)?;
+  let (track, relative, _, header) =
+    split_block_at(input, block.data, body_len)?;
+  let duration = match duration {
+    Some(ticks) => Some(scale_ticks(i128::from(ticks), scale)?),
+    None => None,
+  };
+  push_sample(
+    tracks,
+    Clock {
+      cluster_ticks,
+      scale,
+    },
+    Piece {
+      number: track,
+      relative,
+      key: !reference,
+      duration,
+      offset: block.data + header,
+      size: body_len - header,
+    },
+  )?;
+  Ok(())
+}
+
+fn block_len(element: &Element) -> Result<usize, ReadFault> {
+  let end = element.end.ok_or(INVALID)?;
+  end.checked_sub(element.data).ok_or(INVALID.into())
 }
 
 fn av1_track(
@@ -451,184 +705,8 @@ fn channel_count(channels: Option<u32>) -> Result<u32, Error> {
   }
 }
 
-fn video_size(
-  bytes: &[u8],
-  video: &Element,
-) -> Result<(Option<u32>, Option<u32>), Error> {
-  let end = video.end.ok_or(INVALID)?;
-  let mut at = video.data;
-  let mut width = None;
-  let mut height = None;
-  while at < end {
-    let child = read_element(bytes, at, end)?;
-    match child.id {
-      PIXEL_WIDTH => width = Some(pixel(payload(bytes, &child)?)?),
-      PIXEL_HEIGHT => height = Some(pixel(payload(bytes, &child)?)?),
-      _ => {}
-    }
-    at = advance(at, child.end)?;
-  }
-  Ok((width, height))
-}
-
 fn pixel(bytes: &[u8]) -> Result<u32, Error> {
   u32::try_from(read_uint(bytes)?).map_err(|_| INVALID)
-}
-
-fn audio_fields(
-  bytes: &[u8],
-  audio: &Element,
-) -> Result<(Option<f64>, Option<u32>), Error> {
-  let end = audio.end.ok_or(INVALID)?;
-  let mut at = audio.data;
-  let mut rate = None;
-  let mut channels = None;
-  while at < end {
-    let child = read_element(bytes, at, end)?;
-    match child.id {
-      SAMPLING_FREQUENCY => rate = Some(read_float(payload(bytes, &child)?)?),
-      CHANNELS => {
-        channels = Some(
-          u32::try_from(read_uint(payload(bytes, &child)?)?)
-            .unwrap_or(u32::MAX),
-        );
-      }
-      _ => {}
-    }
-    at = advance(at, child.end)?;
-  }
-  Ok((rate, channels))
-}
-
-fn timestamp_scale(bytes: &[u8], info: &Element) -> Result<Option<u64>, Error> {
-  let end = info.end.ok_or(INVALID)?;
-  let mut at = info.data;
-  while at < end {
-    let child = read_element(bytes, at, end)?;
-    if child.id == TIMESTAMP_SCALE {
-      let scale = read_uint(payload(bytes, &child)?)?;
-      if scale == 0 {
-        return Err(INVALID);
-      }
-      return Ok(Some(scale));
-    }
-    at = advance(at, child.end)?;
-  }
-  Ok(None)
-}
-
-fn measure_cluster(
-  bytes: &[u8],
-  start: usize,
-  limit: usize,
-) -> Result<usize, Error> {
-  let mut at = start;
-  while at < limit {
-    let (id, _) = read_id(bytes, at, limit)?;
-    if SEGMENT_LEVEL.contains(&id) {
-      return Ok(at);
-    }
-    let element = read_element(bytes, at, limit)?;
-    at = advance(at, element.end)?;
-  }
-  Ok(limit)
-}
-
-fn parse_cluster(
-  bytes: &[u8],
-  start: usize,
-  end: usize,
-  scale: u64,
-  tracks: &mut [BuiltTrack],
-) -> Result<(), Error> {
-  let mut at = start;
-  let mut cluster_ticks = 0u64;
-  let mut saw_timestamp = false;
-  while at < end {
-    let element = read_element(bytes, at, end)?;
-    match element.id {
-      TIMESTAMP if !saw_timestamp => {
-        cluster_ticks = read_uint(payload(bytes, &element)?)?;
-        saw_timestamp = true;
-      }
-      SIMPLE_BLOCK => {
-        let body = payload(bytes, &element)?;
-        let (track, relative, flags, header) = split_block(body)?;
-        push_sample(
-          tracks,
-          Clock {
-            cluster_ticks,
-            scale,
-          },
-          Piece {
-            number: track,
-            relative,
-            key: flags & 0x80 != 0,
-            duration: None,
-            offset: element.data + header,
-            size: body.len() - header,
-          },
-        )?;
-      }
-      BLOCK_GROUP => {
-        parse_block_group(bytes, &element, cluster_ticks, scale, tracks)?
-      }
-      _ => {}
-    }
-    at = advance(at, element.end)?;
-  }
-  Ok(())
-}
-
-fn parse_block_group(
-  bytes: &[u8],
-  group: &Element,
-  cluster_ticks: u64,
-  scale: u64,
-  tracks: &mut [BuiltTrack],
-) -> Result<(), Error> {
-  let end = group.end.ok_or(INVALID)?;
-  let mut at = group.data;
-  let mut block = None;
-  let mut duration = None;
-  let mut reference = false;
-  while at < end {
-    let child = read_element(bytes, at, end)?;
-    let next = child.end;
-    match child.id {
-      BLOCK if block.is_none() => block = Some(child),
-      BLOCK_DURATION if duration.is_none() => {
-        duration = Some(read_uint(payload(bytes, &child)?)?);
-      }
-      REFERENCE_BLOCK => reference = true,
-      _ => {}
-    }
-    at = advance(at, next)?;
-  }
-  let Some(block) = block else {
-    return Ok(());
-  };
-  let body = payload(bytes, &block)?;
-  let (track, relative, _, header) = split_block(body)?;
-  let duration = match duration {
-    Some(ticks) => Some(scale_ticks(i128::from(ticks), scale)?),
-    None => None,
-  };
-  push_sample(
-    tracks,
-    Clock {
-      cluster_ticks,
-      scale,
-    },
-    Piece {
-      number: track,
-      relative,
-      key: !reference,
-      duration,
-      offset: block.data + header,
-      size: body.len() - header,
-    },
-  )
 }
 
 struct Clock {
@@ -709,6 +787,136 @@ fn scale_ticks(ticks: i128, scale: u64) -> Result<i64, Error> {
   i64::try_from(product / 1_000).map_err(|_| INVALID)
 }
 
+fn split_block_at(
+  input: &dyn RangeRead,
+  data: usize,
+  body_len: usize,
+) -> Result<(u64, i16, u8, usize), ReadFault> {
+  if body_len == 0 {
+    return Err(INVALID.into());
+  }
+  let mut first = [0u8; 1];
+  input.copy_at(data, &mut first)?;
+  if first[0] == 0 {
+    return Err(INVALID.into());
+  }
+  let width = first[0].leading_zeros() as usize + 1;
+  if width > 8 {
+    return Err(INVALID.into());
+  }
+  let header = width.checked_add(3).ok_or(INVALID)?;
+  if body_len < header {
+    return Err(INVALID.into());
+  }
+  let mut prefix = vec![0u8; header];
+  input.copy_at(data, &mut prefix)?;
+  split_block(&prefix).map_err(ReadFault::from)
+}
+
+fn body(
+  input: &dyn RangeRead,
+  element: &Element,
+) -> Result<Vec<u8>, ReadFault> {
+  let len = block_len(element)?;
+  let mut bytes = vec![0u8; len];
+  if len > 0 {
+    input.copy_at(element.data, &mut bytes)?;
+  }
+  Ok(bytes)
+}
+
+fn advance(at: usize, end: Option<usize>) -> Result<usize, Error> {
+  let end = end.ok_or(INVALID)?;
+  if end <= at {
+    return Err(INVALID);
+  }
+  Ok(end)
+}
+
+fn read_element(
+  input: &dyn RangeRead,
+  at: usize,
+  limit: usize,
+) -> Result<Element, ReadFault> {
+  if at >= limit {
+    return Err(INVALID.into());
+  }
+  let (id, id_len) = read_id_at(input, at, limit)?;
+  let size_at = at + id_len;
+  let (size, size_len) = read_size_at(input, size_at, limit)?;
+  let data = size_at + size_len;
+  if data > limit {
+    return Err(INVALID.into());
+  }
+  let end = match size {
+    Some(size) => {
+      let size = usize::try_from(size).map_err(|_| INVALID)?;
+      let end = data.checked_add(size).ok_or(INVALID)?;
+      if end > limit {
+        return Err(INVALID.into());
+      }
+      Some(end)
+    }
+    None => None,
+  };
+  Ok(Element { id, data, end })
+}
+
+fn read_id_at(
+  input: &dyn RangeRead,
+  at: usize,
+  limit: usize,
+) -> Result<(u64, usize), ReadFault> {
+  let (width, raw) = read_vint_at(input, at, limit)?;
+  if width > 4 {
+    return Err(INVALID.into());
+  }
+  Ok((raw, width))
+}
+
+fn read_size_at(
+  input: &dyn RangeRead,
+  at: usize,
+  limit: usize,
+) -> Result<(Option<u64>, usize), ReadFault> {
+  let (width, raw) = read_vint_at(input, at, limit)?;
+  let bits = 7 * width;
+  let mask = (1u64 << bits) - 1;
+  let value = raw & mask;
+  let unknown = value == mask;
+  Ok((if unknown { None } else { Some(value) }, width))
+}
+
+fn read_vint_at(
+  input: &dyn RangeRead,
+  at: usize,
+  limit: usize,
+) -> Result<(usize, u64), ReadFault> {
+  if at >= limit {
+    return Err(INVALID.into());
+  }
+  let mut first = [0u8; 1];
+  input.copy_at(at, &mut first)?;
+  if first[0] == 0 {
+    return Err(INVALID.into());
+  }
+  let width = first[0].leading_zeros() as usize + 1;
+  if width > 8 {
+    return Err(INVALID.into());
+  }
+  let end = at.checked_add(width).ok_or(INVALID)?;
+  if end > limit {
+    return Err(INVALID.into());
+  }
+  let mut bytes = [0u8; 8];
+  input.copy_at(at, &mut bytes[..width])?;
+  let mut raw = 0u64;
+  for byte in &bytes[..width] {
+    raw = (raw << 8) | u64::from(*byte);
+  }
+  Ok((width, raw))
+}
+
 fn split_block(body: &[u8]) -> Result<(u64, i16, u8, usize), Error> {
   let (number, width) = read_size(body, 0, body.len())?;
   let Some(number) = number else {
@@ -724,60 +932,6 @@ fn split_block(body: &[u8]) -> Result<(u64, i16, u8, usize), Error> {
     return Err(LACED);
   }
   Ok((number, relative, flags, header))
-}
-
-fn payload<'a>(bytes: &'a [u8], element: &Element) -> Result<&'a [u8], Error> {
-  let end = element.end.ok_or(INVALID)?;
-  bytes.get(element.data..end).ok_or(INVALID)
-}
-
-fn advance(at: usize, end: Option<usize>) -> Result<usize, Error> {
-  let end = end.ok_or(INVALID)?;
-  if end <= at {
-    return Err(INVALID);
-  }
-  Ok(end)
-}
-
-fn read_element(
-  bytes: &[u8],
-  at: usize,
-  limit: usize,
-) -> Result<Element, Error> {
-  if at >= limit {
-    return Err(INVALID);
-  }
-  let (id, id_len) = read_id(bytes, at, limit)?;
-  let size_at = at + id_len;
-  let (size, size_len) = read_size(bytes, size_at, limit)?;
-  let data = size_at + size_len;
-  if data > limit {
-    return Err(INVALID);
-  }
-  let end = match size {
-    Some(size) => {
-      let size = usize::try_from(size).map_err(|_| INVALID)?;
-      let end = data.checked_add(size).ok_or(INVALID)?;
-      if end > limit {
-        return Err(INVALID);
-      }
-      Some(end)
-    }
-    None => None,
-  };
-  Ok(Element { id, data, end })
-}
-
-fn read_id(
-  bytes: &[u8],
-  at: usize,
-  limit: usize,
-) -> Result<(u64, usize), Error> {
-  let (width, raw) = read_vint_bytes(bytes, at, limit)?;
-  if width > 4 {
-    return Err(INVALID);
-  }
-  Ok((raw, width))
 }
 
 fn read_size(
@@ -1110,5 +1264,25 @@ mod tests {
     );
     let file = webm(&[master(&[0x16, 0x54, 0xAE, 0x6B], &[track])]);
     assert_eq!(message(&file), NO_AV1C.message);
+  }
+
+  #[test]
+  fn a_large_block_is_indexed_without_its_frame() {
+    let payload = vec![7u8; 100_000];
+    let file = webm(&[
+      master(&[0x16, 0x54, 0xAE, 0x6B], &[av1_track(16, 1)]),
+      master(
+        &[0x1F, 0x43, 0xB6, 0x75],
+        &[simple_block(1, 0, 0x80, &payload)],
+      ),
+    ]);
+    let counted = crate::source::Counting::new(&file);
+    let indexed = parse_input(&counted).expect("index");
+    let parsed = parse(&file).expect("parse");
+    let indexed = indexed.video.expect("indexed video");
+    let parsed = parsed.video.expect("parsed video");
+    assert_eq!(indexed.samples, parsed.samples);
+    assert_eq!(indexed.samples[0].bytes(&file), payload);
+    assert!(file.len() - counted.read() > payload.len() / 2);
   }
 }

@@ -5,6 +5,7 @@ extern crate self as yuzuko_core;
 pub mod base64;
 pub mod brand;
 mod clone;
+mod demux_file;
 mod errors;
 mod event_loop;
 mod extensions;
@@ -31,6 +32,26 @@ mod worker;
 pub use clone::parcel::{
   Parcel, SharedStore, deserialize_parcel, serialize_parcel,
 };
+pub use demux_file::{DemuxSource, MediaFile};
+
+/// Opens a branded `FsFile` for `Yuzuko.demux`.
+///
+/// The private brand is the only recognition. Without the `fs` feature
+/// there is no file, and this returns `None`.
+pub fn open_demux_file(
+  scope: &mut v8::PinScope,
+  value: v8::Local<v8::Value>,
+) -> Result<Option<DemuxSource>, op::OpError> {
+  #[cfg(feature = "fs")]
+  {
+    fs::open_demux_file(scope, value)
+  }
+  #[cfg(not(feature = "fs"))]
+  {
+    let _ = (scope, value);
+    Ok(None)
+  }
+}
 pub use clone::{
   AllowSharedArrayBufferClone, CloneDiscardFn, CloneEnterFn, CloneFinisher,
   ReadResult, StructuredTransferGuard, TransferKind, TransferList,

@@ -1,7 +1,7 @@
 //! One video track and one audio track from a container.
 //!
 //! `Yuzuko.demux` exposes the first supported track of each kind. Sample
-//! bytes stay in the caller's file buffer. A `Sample` only stores the range.
+//! bytes stay where the caller stored them. A `Sample` only stores the range.
 
 use crate::mp4::{AudioTrack, Movie, Sample, VideoTrack};
 

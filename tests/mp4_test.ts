@@ -681,3 +681,297 @@ Yuzuko.test("a dedicated worker can demux", async () => {
   assert(probe.Demuxer === true, "worker Demuxer");
   assert(probe.globalDemuxer === true, "worker global");
 });
+
+const FILE_METHODS = [
+  "read",
+  "readSync",
+  "seek",
+  "seekSync",
+  "stat",
+  "statSync",
+] as const;
+
+function defineThrow(target: object, name: string): void {
+  Object.defineProperty(target, name, {
+    configurable: true,
+    value() {
+      throw new Error(`poison ${name}`);
+    },
+  });
+}
+
+function poisonPrototype(): () => void {
+  const proto = Yuzuko.FsFile.prototype;
+  const saved = FILE_METHODS.map((name) => ({
+    name,
+    descriptor: Object.getOwnPropertyDescriptor(proto, name),
+  }));
+  for (const name of FILE_METHODS) {
+    defineThrow(proto, name);
+  }
+  return () => {
+    for (const item of saved) {
+      if (item.descriptor) {
+        Object.defineProperty(proto, item.name, item.descriptor);
+      } else {
+        Reflect.deleteProperty(proto, item.name);
+      }
+    }
+  };
+}
+
+function poisonOwn(file: Yuzuko.FsFile): void {
+  for (const name of FILE_METHODS) {
+    defineThrow(file, name);
+  }
+}
+
+async function sampleLines(demuxer: Yuzuko.Demuxer): Promise<string[]> {
+  const lines: string[] = [];
+  for (const type of ["video", "audio"] as const) {
+    let chunks: Array<EncodedVideoChunk | EncodedAudioChunk>;
+    try {
+      chunks = type === "video"
+        ? await readChunks(demuxer.read("video"))
+        : await readChunks(demuxer.read("audio"));
+    } catch (error) {
+      assert(error instanceof Error, `${type} error`);
+      lines.push(`${type}:error:${error.name}:${error.message}`);
+      continue;
+    }
+    if (chunks.length === 0) {
+      lines.push(`${type}:empty`);
+      continue;
+    }
+    for (const chunk of chunks) {
+      lines.push(
+        `${type}:${chunk.type}:${chunk.timestamp}:${chunk.duration}:${
+          bytes(chunk).join(",")
+        }`,
+      );
+    }
+  }
+  return lines;
+}
+
+Yuzuko.test("demux reads a branded file without calling its methods", async () => {
+  const savedSeek = Yuzuko.FsFile.prototype.seekSync;
+  const savedWrite = Yuzuko.FsFile.prototype.writeSync;
+  const savedClose = Yuzuko.FsFile.prototype.close;
+  const restore = poisonPrototype();
+  const paths: string[] = [];
+  const files: Yuzuko.FsFile[] = [];
+  const open = (
+    data: Uint8Array,
+    write = false,
+  ): Yuzuko.FsFile => {
+    const path = Yuzuko.makeTempFileSync({ prefix: "demux" });
+    paths.push(path);
+    Yuzuko.writeFileSync(path, data);
+    const file = Yuzuko.openSync(path, { read: true, write });
+    files.push(file);
+    poisonOwn(file);
+    assert(
+      savedSeek.call(file, 3, Yuzuko.SeekMode.Start) === 3,
+      "seek",
+    );
+    return file;
+  };
+  const position = (file: Yuzuko.FsFile): number =>
+    savedSeek.call(file, 0, Yuzuko.SeekMode.Current);
+  try {
+    const progressiveBytes = await progressive();
+    const progressiveFile = open(progressiveBytes);
+    const progressiveDemux = Yuzuko.demux(progressiveFile);
+    assert(position(progressiveFile) === 3, "progressive position");
+    assert(
+      (await sampleLines(progressiveDemux)).join("\n")
+        === (await sampleLines(Yuzuko.demux(progressiveBytes))).join("\n"),
+      "progressive samples",
+    );
+
+    const { moov, moof, media } = fragmentedMovie();
+    const early = concat(moof, box("mdat", media), moov);
+    const earlyFile = open(early, true);
+    const earlyDemux = Yuzuko.demux(earlyFile);
+    assert(position(earlyFile) === 3, "fallback position");
+    savedSeek.call(earlyFile, moof.length + 8, Yuzuko.SeekMode.Start);
+    assert(
+      savedWrite.call(earlyFile, Uint8Array.of(7, 7, 7, 7, 7)) === 5,
+      "fallback write",
+    );
+    const earlyChunks = await readChunks(earlyDemux.read("video"));
+    assert(bytes(earlyChunks[0]!).join() === "0,0,0,1,101", "copied");
+    assert(bytes(earlyChunks[1]!).join() === "0,0,0,1,65", "copied delta");
+    assert(
+      earlyChunks[0]!.timestamp === 0 && earlyChunks[1]!.timestamp === 40000,
+      "copied times",
+    );
+
+    const fast = concat(moov, moof, box("mdat", media));
+    const fastFile = open(fast);
+    Object.setPrototypeOf(fastFile, null);
+    const fastDemux = Yuzuko.demux(fastFile);
+    assert(position(fastFile) === 3, "fast position");
+    assert(
+      (await sampleLines(fastDemux)).join("\n")
+        === (await sampleLines(Yuzuko.demux(fast))).join("\n"),
+      "fast samples",
+    );
+
+    const streamFile = open(fast, true);
+    Object.setPrototypeOf(streamFile, null);
+    const stream = Yuzuko.demux(streamFile);
+    assert(position(streamFile) === 3, "stream position");
+    savedSeek.call(
+      streamFile,
+      moov.length + moof.length + 8,
+      Yuzuko.SeekMode.Start,
+    );
+    assert(
+      savedWrite.call(streamFile, Uint8Array.of(9, 9, 9, 9, 9)) === 5,
+      "stream write",
+    );
+    savedClose.call(streamFile);
+    const streamed = await readChunks(stream.read("video"));
+    assert(streamed.length === 2, "stream samples");
+    assert(bytes(streamed[0]!).join() === "9,9,9,9,9", "reread");
+    assert(bytes(streamed[1]!).join() === "0,0,0,1,65", "stream delta");
+    assert(
+      streamed[0]!.type === "key" && streamed[1]!.type === "delta",
+      "stream types",
+    );
+    assert(
+      streamed[0]!.timestamp === 0 && streamed[1]!.timestamp === 40000,
+      "stream times",
+    );
+    assert(
+      streamed[0]!.duration === 40000 && streamed[1]!.duration === 40000,
+      "stream duration",
+    );
+
+    const webm = webmFile("webm", [
+      master(Uint8Array.of(0x16, 0x54, 0xae, 0x6b), [av1Track(16, 1)]),
+      master(Uint8Array.of(0x1f, 0x43, 0xb6, 0x75), [
+        simpleBlock(1, 0, 0x80, Uint8Array.of(1, 2)),
+        simpleBlock(1, 40, 0x00, Uint8Array.of(3)),
+      ]),
+    ]);
+    const webmFileHandle = open(webm);
+    const webmDemux = Yuzuko.demux(webmFileHandle);
+    assert(position(webmFileHandle) === 3, "webm position");
+    savedClose.call(webmFileHandle);
+    assert(
+      (await sampleLines(webmDemux)).join("\n")
+        === (await sampleLines(Yuzuko.demux(webm))).join("\n"),
+      "webm samples",
+    );
+  } finally {
+    restore();
+    for (const file of files) {
+      try {
+        savedClose.call(file);
+      } catch {
+        // The streaming case already closed its descriptor.
+      }
+    }
+    for (const path of paths) {
+      Yuzuko.removeSync(path);
+    }
+  }
+});
+
+Yuzuko.test("demux rejects a file that is not a branded FsFile", () => {
+  const fake = {
+    read() {
+      throw new Error("read");
+    },
+    readSync() {
+      throw new Error("readSync");
+    },
+    seek() {
+      throw new Error("seek");
+    },
+    seekSync() {
+      throw new Error("seekSync");
+    },
+    stat() {
+      throw new Error("stat");
+    },
+    statSync() {
+      throw new Error("statSync");
+    },
+  };
+  throws(
+    () => Yuzuko.demux(fake as unknown as Yuzuko.FsFile),
+    "TypeError",
+    NOT_BUFFER,
+  );
+  throws(
+    () =>
+      Yuzuko.demux(
+        Object.create(Yuzuko.FsFile.prototype) as Yuzuko.FsFile,
+      ),
+    "TypeError",
+    NOT_BUFFER,
+  );
+  const hasInstance = Symbol.hasInstance;
+  const previous = Object.getOwnPropertyDescriptor(Yuzuko.FsFile, hasInstance);
+  Object.defineProperty(Yuzuko.FsFile, hasInstance, {
+    configurable: true,
+    value: () => true,
+  });
+  try {
+    throws(
+      () => Yuzuko.demux({} as Yuzuko.FsFile),
+      "TypeError",
+      NOT_BUFFER,
+    );
+  } finally {
+    if (previous) {
+      Object.defineProperty(Yuzuko.FsFile, hasInstance, previous);
+    } else {
+      Reflect.deleteProperty(Yuzuko.FsFile, hasInstance);
+    }
+  }
+
+  const closedPath = Yuzuko.makeTempFileSync({ prefix: "demux" });
+  const emptyPath = Yuzuko.makeTempFileSync({ prefix: "demux" });
+  const dir = Yuzuko.makeTempDirSync({ prefix: "demux" });
+  try {
+    Yuzuko.writeFileSync(closedPath, Uint8Array.of(1));
+    const closed = Yuzuko.openSync(closedPath);
+    closed.close();
+    throws(() => Yuzuko.demux(closed), "BadResource", "The file is closed.");
+    const empty = Yuzuko.openSync(emptyPath);
+    try {
+      throws(() => Yuzuko.demux(empty), "EncodingError", EMPTY);
+    } finally {
+      empty.close();
+    }
+    // Windows refuses to open a directory. The demux check runs only when
+    // the descriptor exists.
+    let opened: Yuzuko.FsFile | undefined;
+    try {
+      opened = Yuzuko.openSync(dir);
+    } catch {
+      opened = undefined;
+    }
+    if (opened) {
+      const directory = opened;
+      try {
+        throws(
+          () => Yuzuko.demux(directory),
+          "IsADirectory",
+          "The path is a directory.",
+        );
+      } finally {
+        directory.close();
+      }
+    }
+  } finally {
+    Yuzuko.removeSync(closedPath);
+    Yuzuko.removeSync(emptyPath);
+    Yuzuko.removeSync(dir, { recursive: true });
+  }
+});

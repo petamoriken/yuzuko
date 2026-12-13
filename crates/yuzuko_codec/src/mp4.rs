@@ -4,6 +4,8 @@
 //! `mp4a` samples. A sample keeps its file offset. One edit-list entry with
 //! a media rate of 1 shifts timestamps.
 
+use crate::source::{RangeError, RangeRead};
+
 const MAX_SAMPLES: u32 = 2_000_000;
 
 const EMPTY: Error = Error {
@@ -127,7 +129,7 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Movie, Error> {
   let Some(moov) = moov else {
     return Err(NO_MOVIE);
   };
-  parse_moov(bytes, moov, &moofs)
+  parse_moov(bytes.len(), moov, &moofs)
 }
 
 struct RawBox<'a> {
@@ -136,31 +138,38 @@ struct RawBox<'a> {
   next: usize,
 }
 
-fn read_box(data: &[u8], start: usize) -> Result<RawBox<'_>, Error> {
-  let rest = data.get(start..).ok_or(INVALID)?;
-  if rest.len() < 8 {
+/// Size 1 is a 64-bit largesize. Size 0 runs to the end of the parent.
+fn box_head(
+  prefix: &[u8],
+  available: u64,
+) -> Result<([u8; 4], usize, u64), Error> {
+  if prefix.len() < 8 || available < 8 {
     return Err(INVALID);
   }
-  let size32 = u32::from_be_bytes([rest[0], rest[1], rest[2], rest[3]]);
-  let kind = [rest[4], rest[5], rest[6], rest[7]];
-  // Size 1 is a 64-bit largesize. Size 0 runs to the end of the parent.
+  let size32 = u32::from_be_bytes([prefix[0], prefix[1], prefix[2], prefix[3]]);
+  let kind = [prefix[4], prefix[5], prefix[6], prefix[7]];
   let (header, size) = if size32 == 1 {
-    if rest.len() < 16 {
+    if prefix.len() < 16 || available < 16 {
       return Err(INVALID);
     }
-    let large = u64::from_be_bytes([
-      rest[8], rest[9], rest[10], rest[11], rest[12], rest[13], rest[14],
-      rest[15],
-    ]);
+    let large =
+      u64::from_be_bytes(prefix[8..16].try_into().map_err(|_| INVALID)?);
     (16usize, large)
   } else if size32 == 0 {
-    (8usize, rest.len() as u64)
+    (8usize, available)
   } else {
     (8usize, u64::from(size32))
   };
   if size < header as u64 {
     return Err(INVALID);
   }
+  Ok((kind, header, size))
+}
+
+fn read_box(data: &[u8], start: usize) -> Result<RawBox<'_>, Error> {
+  let rest = data.get(start..).ok_or(INVALID)?;
+  let available = u64::try_from(rest.len()).map_err(|_| INVALID)?;
+  let (kind, header, size) = box_head(rest, available)?;
   let size = usize::try_from(size).map_err(|_| INVALID)?;
   let end = start.checked_add(size).ok_or(INVALID)?;
   if end > data.len() {
@@ -172,6 +181,124 @@ fn read_box(data: &[u8], start: usize) -> Result<RawBox<'_>, Error> {
     payload,
     next: end,
   })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum FastFault {
+  Media(Error),
+  Io,
+}
+
+#[derive(Debug)]
+pub(crate) enum FastStart {
+  Indexed(Movie),
+  Fallback,
+}
+
+/// Indexes an MP4 whose `moov` precedes the first `mdat` and `moof`.
+///
+/// `mdat` or `moof` before `moov` is not this layout. The caller copies
+/// that file and parses the copy.
+pub(crate) fn parse_fast_start(
+  input: &dyn RangeRead,
+) -> Result<FastStart, FastFault> {
+  if input.is_empty() {
+    return Err(FastFault::Media(EMPTY));
+  }
+  let mut at = 0usize;
+  let mut moov = None;
+  let mut moofs = Vec::new();
+  while at < input.len() {
+    let (kind, header, size) = read_file_head(input, at)?;
+    let size = usize::try_from(size).map_err(|_| FastFault::Media(INVALID))?;
+    let end = at.checked_add(size).ok_or(FastFault::Media(INVALID))?;
+    if end > input.len() || end <= at {
+      return Err(FastFault::Media(INVALID));
+    }
+    if moov.is_none() && (kind == *b"mdat" || kind == *b"moof") {
+      return Ok(FastStart::Fallback);
+    }
+    let payload_at = at + header;
+    let payload_len = size - header;
+    match &kind {
+      b"moov" => {
+        if moov.is_some() {
+          return Err(FastFault::Media(INVALID));
+        }
+        moov = Some(read_range(input, payload_at, payload_len)?);
+      }
+      b"moof" => moofs.push((at, read_range(input, payload_at, payload_len)?)),
+      _ => {}
+    }
+    at = end;
+  }
+  let Some(moov) = moov else {
+    return Err(FastFault::Media(NO_MOVIE));
+  };
+  let moofs: Vec<MoofAt<'_>> = moofs
+    .iter()
+    .map(|(start, payload)| MoofAt {
+      start: *start,
+      payload,
+    })
+    .collect();
+  match parse_moov(input.len(), &moov, &moofs) {
+    Ok(movie) => Ok(FastStart::Indexed(movie)),
+    Err(error) => Err(FastFault::Media(error)),
+  }
+}
+
+fn read_file_head(
+  input: &dyn RangeRead,
+  at: usize,
+) -> Result<([u8; 4], usize, u64), FastFault> {
+  let len = input.len();
+  if at >= len {
+    return Err(FastFault::Media(INVALID));
+  }
+  let available = len - at;
+  if available < 8 {
+    return Err(FastFault::Media(INVALID));
+  }
+  let mut prefix = [0u8; 16];
+  // An 8-byte header must not pull the following sample bytes.
+  copy_at(input, at, &mut prefix[..8])?;
+  let size32 = u32::from_be_bytes([prefix[0], prefix[1], prefix[2], prefix[3]]);
+  let filled = if size32 == 1 {
+    if available < 16 {
+      return Err(FastFault::Media(INVALID));
+    }
+    copy_at(input, at + 8, &mut prefix[8..16])?;
+    16
+  } else {
+    8
+  };
+  let available =
+    u64::try_from(available).map_err(|_| FastFault::Media(INVALID))?;
+  box_head(&prefix[..filled], available).map_err(FastFault::Media)
+}
+
+fn copy_at(
+  input: &dyn RangeRead,
+  at: usize,
+  dst: &mut [u8],
+) -> Result<(), FastFault> {
+  input.copy_at(at, dst).map_err(|error| match error {
+    RangeError::Io => FastFault::Io,
+    RangeError::Bounds => FastFault::Media(INVALID),
+  })
+}
+
+fn read_range(
+  input: &dyn RangeRead,
+  at: usize,
+  len: usize,
+) -> Result<Vec<u8>, FastFault> {
+  let mut bytes = vec![0u8; len];
+  if len > 0 {
+    copy_at(input, at, &mut bytes)?;
+  }
+  Ok(bytes)
 }
 
 type Child<'a> = ([u8; 4], &'a [u8]);
@@ -267,7 +394,7 @@ impl<'a> Cursor<'a> {
 }
 
 fn parse_moov(
-  file: &[u8],
+  file_len: usize,
   moov: &[u8],
   moofs: &[MoofAt<'_>],
 ) -> Result<Movie, Error> {
@@ -275,13 +402,13 @@ fn parse_moov(
   let trex = parse_mvex(&boxes)?;
   // Samples of a well-formed file do not overlap, so together they fit in
   // the file. Repeated offsets still count toward that budget.
-  let mut budget = file.len();
+  let mut budget = file_len;
   let mut tracks: Vec<Prepared> = Vec::new();
   for (kind, payload) in &boxes {
     if kind != b"trak" {
       continue;
     }
-    let Some(track) = parse_trak(file, payload, &trex, &mut budget)? else {
+    let Some(track) = parse_trak(file_len, payload, &trex, &mut budget)? else {
       continue;
     };
     if track.id != 0 && tracks.iter().any(|other| other.id == track.id) {
@@ -290,7 +417,7 @@ fn parse_moov(
     tracks.push(track);
   }
   for moof in moofs {
-    apply_moof(file, *moof, &trex, &mut tracks, &mut budget)?;
+    apply_moof(file_len, *moof, &trex, &mut tracks, &mut budget)?;
   }
   let mut video = Vec::new();
   let mut audio = Vec::new();
@@ -312,7 +439,7 @@ enum Track {
 }
 
 fn parse_trak(
-  file: &[u8],
+  file_len: usize,
   trak: &[u8],
   defaults: &[(u32, Defaults)],
   budget: &mut usize,
@@ -358,7 +485,7 @@ fn parse_trak(
   let tables = parse_tables(&stbl)?;
   let audio = matches!(entry, Entry::Audio(_));
   let (samples, next_dts) =
-    materialize(file, desc, audio, timescale, edit, tables, budget)?;
+    materialize(file_len, desc, audio, timescale, edit, tables, budget)?;
   let row = defaults
     .iter()
     .find(|(key, _)| *key == id && id != 0)
@@ -1052,7 +1179,7 @@ impl Runs {
 }
 
 fn materialize(
-  file: &[u8],
+  file_len: usize,
   desc: u32,
   audio: bool,
   timescale: u32,
@@ -1105,7 +1232,7 @@ fn materialize(
     return Err(INVALID);
   };
   let plan = chunk_plan(&stsc, &offsets, desc, count)?;
-  let mut samples = Vec::with_capacity(fit_capacity(count, file.len(), 1));
+  let mut samples = Vec::with_capacity(fit_capacity(count, file_len, 1));
   let mut left = count;
   let mut dts = 0i128;
   let mut times = Runs::new(stts);
@@ -1121,7 +1248,7 @@ fn materialize(
       let start = usize::try_from(cursor).map_err(|_| OUTSIDE)?;
       let next = cursor.checked_add(u64::from(size)).ok_or(OUTSIDE)?;
       let end = usize::try_from(next).map_err(|_| OUTSIDE)?;
-      if end > file.len() {
+      if end > file_len {
         return Err(OUTSIDE);
       }
       *budget = budget.checked_sub(end - start).ok_or(OVERLAP)?;
@@ -1340,7 +1467,7 @@ fn defaults_of(rows: &[(u32, Defaults)], id: u32) -> Defaults {
 }
 
 fn apply_moof(
-  file: &[u8],
+  file_len: usize,
   moof: MoofAt<'_>,
   trex: &[(u32, Defaults)],
   tracks: &mut [Prepared],
@@ -1352,7 +1479,7 @@ fn apply_moof(
       continue;
     }
     implicit = apply_traf(
-      file,
+      file_len,
       moof.start as u64,
       implicit,
       payload,
@@ -1365,7 +1492,7 @@ fn apply_moof(
 }
 
 fn apply_traf(
-  file: &[u8],
+  file_len: usize,
   moof_start: u64,
   mut implicit: u64,
   traf: &[u8],
@@ -1399,7 +1526,7 @@ fn apply_traf(
       }
       b"trun" => {
         let head = head.ok_or(INVALID)?;
-        implicit = apply_trun(file, head, payload, slot, tracks, budget)?;
+        implicit = apply_trun(file_len, head, payload, slot, tracks, budget)?;
       }
       _ => {}
     }
@@ -1497,7 +1624,7 @@ fn parse_tfdt(payload: &[u8]) -> Result<u64, Error> {
 }
 
 fn apply_trun(
-  file: &[u8],
+  file_len: usize,
   head: FragHead,
   payload: &[u8],
   slot: Option<usize>,
@@ -1567,7 +1694,7 @@ fn apply_trun(
       0
     };
     let next = at.checked_add(u64::from(size)).ok_or(OUTSIDE)?;
-    located(file.len(), at, size)?;
+    located(file_len, at, size)?;
     if let Some(slot) = slot {
       push_sample(
         &mut tracks[slot],
@@ -1657,7 +1784,10 @@ fn ticks_to_us(ticks: i128, timescale: u32) -> Result<i64, Error> {
 
 #[cfg(test)]
 mod tests {
-  use super::{parse, parse_offsets, parse_stsz, parse_stz2, timescale_of};
+  use super::{
+    FastFault, FastStart, parse, parse_fast_start, parse_offsets, parse_stsz,
+    parse_stz2, timescale_of,
+  };
 
   const AVCC: &[u8] = &[
     0x01, 0x42, 0xE0, 0x1E, 0xFF, 0xE1, 0x00, 0x01, 0x67, 0x01, 0x00, 0x01,
@@ -3404,5 +3534,63 @@ mod tests {
       &[],
     );
     assert_eq!(ok(&file).video[0].samples.len(), 2);
+  }
+
+  #[test]
+  fn fast_start_indexes_without_reading_mdat() {
+    let mut media = Vec::new();
+    media.extend_from_slice(&[0, 0, 0, 1, 0x65]);
+    media.extend_from_slice(&[0, 0, 0, 1, 0x41]);
+    media.extend_from_slice(&[0x11, 0x22]);
+    media.extend_from_slice(&[0x33, 0x44, 0x55]);
+    media.extend_from_slice(&[0x66]);
+    media.extend(vec![0xABu8; 100_000]);
+    let head = ftyp();
+    let probe = box4(b"moov", &concat([video_trak_at(0), audio_trak_at(0)]));
+    let video_at = u32::try_from(head.len() + probe.len() + 8).unwrap();
+    let audio_at = video_at + 10;
+    let moov = box4(
+      b"moov",
+      &concat([video_trak_at(video_at), audio_trak_at(audio_at)]),
+    );
+    assert_eq!(moov.len(), probe.len());
+    let mut file = head;
+    file.extend(moov);
+    file.extend(box4(b"mdat", &media));
+    let counted = crate::source::Counting::new(&file);
+    let FastStart::Indexed(indexed) = parse_fast_start(&counted).unwrap()
+    else {
+      panic!("fast start fell back");
+    };
+    assert_eq!(indexed, parse(&file).unwrap());
+    assert!(file.len() - counted.read() > 50_000);
+
+    let mut late = ftyp();
+    late.extend(box4(b"mdat", &vec![0u8; 100_000]));
+    late.extend(box4(b"moov", &[]));
+    let counted = crate::source::Counting::new(&late);
+    assert!(matches!(
+      parse_fast_start(&counted).unwrap(),
+      FastStart::Fallback
+    ));
+    assert!(counted.read() < 64);
+
+    let mut early = box4(b"moof", &[]);
+    early.extend(box4(b"mdat", &vec![0u8; 100_000]));
+    early.extend(box4(b"moov", &[]));
+    let counted = crate::source::Counting::new(&early);
+    assert!(matches!(
+      parse_fast_start(&counted).unwrap(),
+      FastStart::Fallback
+    ));
+    assert!(counted.read() < 64);
+
+    let mut bad = ftyp();
+    bad[0..4].copy_from_slice(&9_999u32.to_be_bytes());
+    assert_eq!(parse(&bad), Err(super::INVALID));
+    assert_eq!(
+      parse_fast_start(&crate::source::SliceInput(&bad)).unwrap_err(),
+      FastFault::Media(super::INVALID)
+    );
   }
 }
