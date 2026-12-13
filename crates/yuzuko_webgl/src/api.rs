@@ -116,11 +116,20 @@ macro_rules! context_impl {
 
       fn drawing_buffer_storage(
         &self,
-        _sized_format: u32,
-        _width: u32,
-        _height: u32,
-      ) -> Result<(), OpError> {
-        Err(unsupported("drawingBufferStorage"))
+        scope: &mut v8::PinScope,
+        sized_format: u32,
+        width: u32,
+        height: u32,
+      ) {
+        let canvas = self.canvas.borrow();
+        binding::drawing_buffer_storage(
+          scope,
+          self.id,
+          &canvas,
+          sized_format,
+          width,
+          height,
+        );
       }
 
       #[getter]
@@ -1206,64 +1215,314 @@ context_impl!(WebGLRenderingContext, "WebGLRenderingContext", false, {});
 context_impl!(WebGL2RenderingContext, "WebGL2RenderingContext", true, {
   fn copy_buffer_sub_data(
     &self,
-    _read_target: u32,
-    _write_target: u32,
-    _read_offset: f64,
-    _write_offset: f64,
-    _size: f64,
+    read_target: u32,
+    write_target: u32,
+    read_offset: f64,
+    write_offset: f64,
+    size: f64,
   ) -> Result<(), OpError> {
-    Err(unsupported("copyBufferSubData"))
+    binding::copy_buffer_sub_data(
+      self.id,
+      read_target,
+      write_target,
+      read_offset,
+      write_offset,
+      size,
+    )
   }
 
   fn get_buffer_sub_data(
     &self,
-    _target: u32,
-    _src_byte_offset: f64,
-    _dst_buffer: v8::Local<v8::Value>,
-    _dst_offset: Option<f64>,
-    _length: Option<u32>,
+    scope: &mut v8::PinScope,
+    target: u32,
+    src_byte_offset: f64,
+    dst_buffer: v8::Local<v8::Value>,
+    dst_offset: Option<f64>,
+    length: Option<u32>,
   ) -> Result<(), OpError> {
-    Err(unsupported("getBufferSubData"))
+    binding::get_buffer_sub_data(
+      scope,
+      self.id,
+      target,
+      src_byte_offset,
+      dst_buffer,
+      dst_offset,
+      length,
+    )
   }
 
   fn framebuffer_texture_layer(
     &self,
-    _target: u32,
-    _attachment: u32,
-    _texture: v8::Local<v8::Value>,
-    _level: i32,
-    _layer: i32,
+    scope: &mut v8::PinScope,
+    target: u32,
+    attachment: u32,
+    texture: v8::Local<v8::Value>,
+    level: i32,
+    layer: i32,
   ) -> Result<(), OpError> {
-    Err(unsupported("framebufferTextureLayer"))
+    binding::framebuffer_texture_layer(
+      scope, self.id, target, attachment, texture, level, layer,
+    )
   }
 
   fn invalidate_framebuffer(
     &self,
-    _target: u32,
-    _attachments: v8::Local<v8::Value>,
+    scope: &mut v8::PinScope,
+    target: u32,
+    attachments: v8::Local<v8::Value>,
   ) -> Result<(), OpError> {
-    Err(unsupported("invalidateFramebuffer"))
+    binding::invalidate_framebuffer(scope, self.id, target, attachments)
   }
 
+  #[allow(clippy::too_many_arguments)]
   fn invalidate_sub_framebuffer(
     &self,
-    _target: u32,
-    _attachments: v8::Local<v8::Value>,
-    _x: i32,
-    _y: i32,
-    _width: i32,
-    _height: i32,
+    scope: &mut v8::PinScope,
+    target: u32,
+    attachments: v8::Local<v8::Value>,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
   ) -> Result<(), OpError> {
-    Err(unsupported("invalidateSubFramebuffer"))
+    binding::invalidate_sub_framebuffer(
+      scope,
+      self.id,
+      target,
+      attachments,
+      x,
+      y,
+      width,
+      height,
+    )
   }
 
   fn get_internalformat_parameter(
     &self,
-    _target: u32,
-    _internalformat: u32,
-    _pname: u32,
+    scope: &mut v8::PinScope,
+    target: u32,
+    internalformat: u32,
+    pname: u32,
+  ) -> Js {
+    binding::internalformat_parameter(
+      scope,
+      self.id,
+      target,
+      internalformat,
+      pname,
+    )
+  }
+
+  fn draw_range_elements(
+    &self,
+    mode: u32,
+    start: u32,
+    end: u32,
+    count: i32,
+    type_: u32,
+    offset: i32,
+  ) {
+    binding::draw_range_elements(
+      self.id, mode, start, end, count, type_, offset,
+    );
+  }
+
+  fn uniform_1ui(
+    &self,
+    scope: &mut v8::PinScope,
+    location: v8::Local<v8::Value>,
+    x: u32,
+  ) -> Result<(), OpError> {
+    binding::uniform_u(scope, self.id, location, &[x])
+  }
+
+  fn uniform_2ui(
+    &self,
+    scope: &mut v8::PinScope,
+    location: v8::Local<v8::Value>,
+    x: u32,
+    y: u32,
+  ) -> Result<(), OpError> {
+    binding::uniform_u(scope, self.id, location, &[x, y])
+  }
+
+  fn uniform_3ui(
+    &self,
+    scope: &mut v8::PinScope,
+    location: v8::Local<v8::Value>,
+    x: u32,
+    y: u32,
+    z: u32,
+  ) -> Result<(), OpError> {
+    binding::uniform_u(scope, self.id, location, &[x, y, z])
+  }
+
+  fn uniform_4ui(
+    &self,
+    scope: &mut v8::PinScope,
+    location: v8::Local<v8::Value>,
+    x: u32,
+    y: u32,
+    z: u32,
+    w: u32,
+  ) -> Result<(), OpError> {
+    binding::uniform_u(scope, self.id, location, &[x, y, z, w])
+  }
+
+  #[length(2)]
+  fn uniform_1uiv(
+    &self,
+    scope: &mut v8::PinScope,
+    args: &v8::FunctionCallbackArguments,
+  ) -> Result<(), OpError> {
+    binding::uniform_uv(scope, self.id, args, 1)
+  }
+
+  #[length(2)]
+  fn uniform_2uiv(
+    &self,
+    scope: &mut v8::PinScope,
+    args: &v8::FunctionCallbackArguments,
+  ) -> Result<(), OpError> {
+    binding::uniform_uv(scope, self.id, args, 2)
+  }
+
+  #[length(2)]
+  fn uniform_3uiv(
+    &self,
+    scope: &mut v8::PinScope,
+    args: &v8::FunctionCallbackArguments,
+  ) -> Result<(), OpError> {
+    binding::uniform_uv(scope, self.id, args, 3)
+  }
+
+  #[length(2)]
+  fn uniform_4uiv(
+    &self,
+    scope: &mut v8::PinScope,
+    args: &v8::FunctionCallbackArguments,
+  ) -> Result<(), OpError> {
+    binding::uniform_uv(scope, self.id, args, 4)
+  }
+
+  #[length(3)]
+  fn uniform_matrix_2x3fv(
+    &self,
+    scope: &mut v8::PinScope,
+    args: &v8::FunctionCallbackArguments,
+  ) -> Result<(), OpError> {
+    binding::uniform_matrix(scope, self.id, args, 2, 3)
+  }
+
+  #[length(3)]
+  fn uniform_matrix_2x4fv(
+    &self,
+    scope: &mut v8::PinScope,
+    args: &v8::FunctionCallbackArguments,
+  ) -> Result<(), OpError> {
+    binding::uniform_matrix(scope, self.id, args, 2, 4)
+  }
+
+  #[length(3)]
+  fn uniform_matrix_3x2fv(
+    &self,
+    scope: &mut v8::PinScope,
+    args: &v8::FunctionCallbackArguments,
+  ) -> Result<(), OpError> {
+    binding::uniform_matrix(scope, self.id, args, 3, 2)
+  }
+
+  #[length(3)]
+  fn uniform_matrix_3x4fv(
+    &self,
+    scope: &mut v8::PinScope,
+    args: &v8::FunctionCallbackArguments,
+  ) -> Result<(), OpError> {
+    binding::uniform_matrix(scope, self.id, args, 3, 4)
+  }
+
+  #[length(3)]
+  fn uniform_matrix_4x2fv(
+    &self,
+    scope: &mut v8::PinScope,
+    args: &v8::FunctionCallbackArguments,
+  ) -> Result<(), OpError> {
+    binding::uniform_matrix(scope, self.id, args, 4, 2)
+  }
+
+  #[length(3)]
+  fn uniform_matrix_4x3fv(
+    &self,
+    scope: &mut v8::PinScope,
+    args: &v8::FunctionCallbackArguments,
+  ) -> Result<(), OpError> {
+    binding::uniform_matrix(scope, self.id, args, 4, 3)
+  }
+
+  fn get_indexed_parameter(
+    &self,
+    scope: &mut v8::PinScope,
+    target: u32,
+    index: u32,
+  ) -> Js {
+    binding::indexed_parameter(scope, self.id, target, index)
+  }
+
+  fn get_uniform_indices(
+    &self,
+    scope: &mut v8::PinScope,
+    program: v8::Local<v8::Value>,
+    names: v8::Local<v8::Value>,
   ) -> Result<Js, OpError> {
-    Err(unsupported("getInternalformatParameter"))
+    binding::uniform_indices(scope, self.id, program, names)
+  }
+
+  fn get_active_uniform_block_name(
+    &self,
+    scope: &mut v8::PinScope,
+    program: v8::Local<v8::Value>,
+    index: u32,
+  ) -> Result<Js, OpError> {
+    binding::active_uniform_block_name(scope, self.id, program, index)
+  }
+
+  fn get_active_uniform_block_parameter(
+    &self,
+    scope: &mut v8::PinScope,
+    program: v8::Local<v8::Value>,
+    index: u32,
+    pname: u32,
+  ) -> Result<Js, OpError> {
+    binding::active_uniform_block_parameter(
+      scope, self.id, program, index, pname,
+    )
+  }
+
+  fn get_active_uniforms(
+    &self,
+    scope: &mut v8::PinScope,
+    program: v8::Local<v8::Value>,
+    indices: v8::Local<v8::Value>,
+    pname: u32,
+  ) -> Result<Js, OpError> {
+    binding::active_uniforms(scope, self.id, program, indices, pname)
+  }
+
+  #[length(5)]
+  fn vertex_attrib_i_pointer(
+    &self,
+    scope: &mut v8::PinScope,
+    args: &v8::FunctionCallbackArguments,
+  ) -> Result<(), OpError> {
+    binding::vertex_attrib_i_pointer(
+      self.id,
+      u32::from_v8(scope, args.get(0))?,
+      i32::from_v8(scope, args.get(1))?,
+      u32::from_v8(scope, args.get(2))?,
+      i32::from_v8(scope, args.get(3))?,
+      i32::from_v8(scope, args.get(4))?,
+    );
+    Ok(())
   }
 
   fn create_vertex_array(&self, scope: &mut v8::PinScope) -> Js {
@@ -1548,10 +1807,6 @@ context_impl!(WebGL2RenderingContext, "WebGL2RenderingContext", true, {
     );
   }
 });
-
-fn unsupported(name: &str) -> OpError {
-  OpError::dom("NotSupportedError", format!("{name} is not supported"))
-}
 
 pub(crate) fn install(scope: &mut v8::PinScope) {
   WebGLRenderingContext::install(scope);

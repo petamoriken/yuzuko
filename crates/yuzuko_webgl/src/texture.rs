@@ -334,6 +334,77 @@ impl Texture {
     })
   }
 
+  /// `TEXTURE_2D_ARRAY`. A 2D or 3D image is not a layer attachment.
+  /// wgpu cannot make a 2D view of a 3D texture.
+  pub(crate) fn layered(&self) -> bool {
+    self.target == TEXTURE_2D_ARRAY
+  }
+
+  /// Whether one color layer of this image may be attached.
+  ///
+  /// A texture that is not a 2D array, including a 3D texture, and a depth
+  /// image, are `INVALID_OPERATION`. A defined level whose depth does not
+  /// include `layer` is `INVALID_VALUE`. An undefined level inside the mip
+  /// limit is stored and fails completeness later.
+  pub(crate) fn layer_attachment(
+    &self,
+    level: u32,
+    layer: u32,
+  ) -> Result<(), u32> {
+    const INVALID_VALUE: u32 = 0x0501;
+    const INVALID_OPERATION: u32 = 0x0502;
+    if !self.layered() || self.texel.is_depth() {
+      return Err(INVALID_OPERATION);
+    }
+    if let Some(depth) = self
+      .levels
+      .get(level as usize)
+      .and_then(|level| level.as_ref())
+      .map(|image| image.depth)
+      && layer >= depth
+    {
+      return Err(INVALID_VALUE);
+    }
+    Ok(())
+  }
+
+  /// A 2D view of one 2D-array layer.
+  ///
+  /// A compressed image and a missing GPU texture return `None`, so the
+  /// framebuffer stays incomplete. `create_view` is only called when the
+  /// level exists and `layer` is inside its depth.
+  pub(crate) fn attachment_layer(
+    &self,
+    level: u32,
+    layer: u32,
+  ) -> Option<TextureLevel> {
+    if !self.layered() || self.texel.is_depth() || self.texel.is_compressed() {
+      return None;
+    }
+    let image = self.levels.get(level as usize)?.as_ref()?;
+    if image.width == 0 || image.height == 0 || layer >= image.depth {
+      return None;
+    }
+    let gpu = self.gpu.as_ref()?;
+    let view = gpu.create_view(&wgpu::TextureViewDescriptor {
+      base_mip_level: level,
+      mip_level_count: Some(1),
+      base_array_layer: layer,
+      array_layer_count: Some(1),
+      dimension: Some(wgpu::TextureViewDimension::D2),
+      ..Default::default()
+    });
+    Some(TextureLevel {
+      texture: gpu.clone(),
+      view,
+      width: image.width,
+      height: image.height,
+      depth: false,
+      stencil: false,
+      format: self.texel.gpu(),
+    })
+  }
+
   /// Mag linear, or a min filter that samples more than one texel.
   fn linear_filter(&self) -> bool {
     self.mag_filter == LINEAR

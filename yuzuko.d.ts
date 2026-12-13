@@ -15581,7 +15581,7 @@ interface WebGLRenderingContextBase {
     mode?: "standard" | "extended";
   }): { mode: "standard" | "extended" };
   /**
-   * @throws {@link DOMException} `NotSupportedError`.
+   * `RGBA8` resizes the canvas and the drawing buffer. `alpha: false` is `INVALID_OPERATION`. Any other sized format, including `SRGB8_ALPHA8` and `RGBA16F`, is `INVALID_ENUM`. A side above 4096 is `INVALID_VALUE`. The drawing buffer stays RGBA8.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/drawingBufferStorage)
    */
@@ -16940,7 +16940,7 @@ interface WebGL2RenderingContext extends WebGLRenderingContextBase {
     size: number,
   ): void;
   /**
-   * @throws {@link DOMException} `NotSupportedError`.
+   * Copies between the bound `ARRAY_BUFFER`, `ELEMENT_ARRAY_BUFFER`, and `UNIFORM_BUFFER`. Any other target is `INVALID_ENUM`. An element-array buffer cannot be copied to or from another target.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/copyBufferSubData)
    */
@@ -16952,7 +16952,7 @@ interface WebGL2RenderingContext extends WebGLRenderingContextBase {
     size: number,
   ): void;
   /**
-   * @throws {@link DOMException} `NotSupportedError`.
+   * Copies bytes from the bound `ARRAY_BUFFER`, `ELEMENT_ARRAY_BUFFER`, or `UNIFORM_BUFFER` into an `ArrayBufferView`. Any other target is `INVALID_ENUM`.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/getBufferSubData)
    */
@@ -16964,7 +16964,7 @@ interface WebGL2RenderingContext extends WebGLRenderingContextBase {
     length?: number,
   ): void;
   /**
-   * @throws {@link DOMException} `NotSupportedError`.
+   * Attaches one color layer of a 2D-array texture. A 3D texture and a depth image are `INVALID_OPERATION`.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/framebufferTextureLayer)
    */
@@ -16976,13 +16976,13 @@ interface WebGL2RenderingContext extends WebGLRenderingContextBase {
     layer: number,
   ): void;
   /**
-   * @throws {@link DOMException} `NotSupportedError`.
+   * Checks the target and the attachments and leaves the texels unchanged.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/invalidateFramebuffer)
    */
   invalidateFramebuffer(target: number, attachments: number[]): void;
   /**
-   * @throws {@link DOMException} `NotSupportedError`.
+   * Checks the target and the attachments and leaves the texels unchanged.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/invalidateSubFramebuffer)
    */
@@ -16995,7 +16995,7 @@ interface WebGL2RenderingContext extends WebGLRenderingContextBase {
     height: number,
   ): void;
   /**
-   * @throws {@link DOMException} `NotSupportedError`.
+   * `RENDERBUFFER` and `SAMPLES` return the sample counts among 4, 3, 2, and 1 that the device supports. `DEPTH_STENCIL` returns an empty array. Any other target or pname is `INVALID_ENUM`, and the call returns null.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/getInternalformatParameter)
    */
@@ -17004,6 +17004,178 @@ interface WebGL2RenderingContext extends WebGLRenderingContextBase {
     internalformat: number,
     pname: number,
   ): any;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/drawRangeElements)
+   */
+  drawRangeElements(
+    mode: number,
+    start: number,
+    end: number,
+    count: number,
+    type: number,
+    offset: number,
+  ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/uniform1ui)
+   */
+  uniform1ui(location: WebGLUniformLocation | null, v0: number): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/uniform2ui)
+   */
+  uniform2ui(
+    location: WebGLUniformLocation | null,
+    v0: number,
+    v1: number,
+  ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/uniform3ui)
+   */
+  uniform3ui(
+    location: WebGLUniformLocation | null,
+    v0: number,
+    v1: number,
+    v2: number,
+  ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/uniform4ui)
+   */
+  uniform4ui(
+    location: WebGLUniformLocation | null,
+    v0: number,
+    v1: number,
+    v2: number,
+    v3: number,
+  ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/uniform1uiv)
+   */
+  uniform1uiv(
+    location: WebGLUniformLocation | null,
+    data: Uint32Array<ArrayBufferLike> | number[],
+  ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/uniform2uiv)
+   */
+  uniform2uiv(
+    location: WebGLUniformLocation | null,
+    data: Uint32Array<ArrayBufferLike> | number[],
+  ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/uniform3uiv)
+   */
+  uniform3uiv(
+    location: WebGLUniformLocation | null,
+    data: Uint32Array<ArrayBufferLike> | number[],
+  ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/uniform4uiv)
+   */
+  uniform4uiv(
+    location: WebGLUniformLocation | null,
+    data: Uint32Array<ArrayBufferLike> | number[],
+  ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/uniformMatrix2x3fv)
+   */
+  uniformMatrix2x3fv(
+    location: WebGLUniformLocation | null,
+    transpose: boolean,
+    data: Float32Array<ArrayBufferLike> | number[],
+  ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/uniformMatrix2x4fv)
+   */
+  uniformMatrix2x4fv(
+    location: WebGLUniformLocation | null,
+    transpose: boolean,
+    data: Float32Array<ArrayBufferLike> | number[],
+  ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/uniformMatrix3x2fv)
+   */
+  uniformMatrix3x2fv(
+    location: WebGLUniformLocation | null,
+    transpose: boolean,
+    data: Float32Array<ArrayBufferLike> | number[],
+  ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/uniformMatrix3x4fv)
+   */
+  uniformMatrix3x4fv(
+    location: WebGLUniformLocation | null,
+    transpose: boolean,
+    data: Float32Array<ArrayBufferLike> | number[],
+  ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/uniformMatrix4x2fv)
+   */
+  uniformMatrix4x2fv(
+    location: WebGLUniformLocation | null,
+    transpose: boolean,
+    data: Float32Array<ArrayBufferLike> | number[],
+  ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/uniformMatrix4x3fv)
+   */
+  uniformMatrix4x3fv(
+    location: WebGLUniformLocation | null,
+    transpose: boolean,
+    data: Float32Array<ArrayBufferLike> | number[],
+  ): void;
+  /**
+   * Reads one of the eight uniform-buffer slots. Any other target is `INVALID_ENUM`. An index of 8 or more is `INVALID_VALUE`, and the call returns null.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/getIndexedParameter)
+   */
+  getIndexedParameter(target: number, index: number): any;
+  /**
+   * Returns a `Uint32Array`. A missing name is `INVALID_INDEX`.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/getUniformIndices)
+   */
+  getUniformIndices(
+    program: WebGLProgram,
+    uniformNames: string[],
+  ): Uint32Array<ArrayBuffer> | null;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/getActiveUniformBlockName)
+   */
+  getActiveUniformBlockName(
+    program: WebGLProgram,
+    uniformBlockIndex: number,
+  ): string | null;
+  /**
+   * Returns the binding, the active-uniform count, the active-uniform indices, and the name length. The data size and the stage-reference pnames are `INVALID_ENUM`.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/getActiveUniformBlockParameter)
+   */
+  getActiveUniformBlockParameter(
+    program: WebGLProgram,
+    uniformBlockIndex: number,
+    pname: number,
+  ): any;
+  /**
+   * Returns the type, the size, the name length, the block index, and row-major, which is 0. Offset and stride pnames are `INVALID_ENUM`.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/getActiveUniforms)
+   */
+  getActiveUniforms(
+    program: WebGLProgram,
+    uniformIndices: number[],
+    pname: number,
+  ): any;
+  /**
+   * Stores an integer fetch. `FLOAT` and `HALF_FLOAT` are `INVALID_ENUM`.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/vertexAttribIPointer)
+   */
+  vertexAttribIPointer(
+    index: number,
+    size: number,
+    type: number,
+    stride: number,
+    offset: number,
+  ): void;
   /**
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/texStorage2D)
    */

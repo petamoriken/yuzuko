@@ -132,6 +132,8 @@ struct Attrib {
   stride: i32,
   offset: i32,
   divisor: u32,
+  /// `vertexAttribIPointer`. An integer shader reads the raw components.
+  integer: bool,
 }
 
 impl Default for Attrib {
@@ -145,6 +147,7 @@ impl Default for Attrib {
       stride: 0,
       offset: 0,
       divisor: 0,
+      integer: false,
     }
   }
 }
@@ -583,6 +586,123 @@ impl Engine {
       return;
     }
     buffer.bytes[start..end].copy_from_slice(data);
+  }
+
+  /// Copy between the three bound targets. An element-array buffer cannot
+  /// copy to or from another target. Overlap in one buffer uses `copy_within`.
+  pub fn copy_buffer_sub_data(
+    &mut self,
+    read_target: u32,
+    write_target: u32,
+    read_offset: i64,
+    write_offset: i64,
+    size: i64,
+  ) {
+    if !self.buffer_target_ok(read_target)
+      || !self.buffer_target_ok(write_target)
+    {
+      self.set_error(INVALID_ENUM);
+      return;
+    }
+    if read_offset < 0 || write_offset < 0 || size < 0 {
+      self.set_error(INVALID_VALUE);
+      return;
+    }
+    let Some(read_key) = self.buffer_key(read_target) else {
+      self.set_error(INVALID_OPERATION);
+      return;
+    };
+    let Some(write_key) = self.buffer_key(write_target) else {
+      self.set_error(INVALID_OPERATION);
+      return;
+    };
+    if (read_target == ELEMENT_ARRAY_BUFFER)
+      != (write_target == ELEMENT_ARRAY_BUFFER)
+    {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    let read_off = read_offset as usize;
+    let write_off = write_offset as usize;
+    let size = size as usize;
+    let Some(read_end) = read_off.checked_add(size) else {
+      self.set_error(INVALID_VALUE);
+      return;
+    };
+    let Some(write_end) = write_off.checked_add(size) else {
+      self.set_error(INVALID_VALUE);
+      return;
+    };
+    if read_key == write_key {
+      let Some(buffer) = self.draw.buffers.get_mut(read_key) else {
+        self.set_error(INVALID_OPERATION);
+        return;
+      };
+      if read_end > buffer.bytes.len() || write_end > buffer.bytes.len() {
+        self.set_error(INVALID_VALUE);
+        return;
+      }
+      buffer.bytes.copy_within(read_off..read_end, write_off);
+      return;
+    }
+    let Some(source) = self.draw.buffers.get(read_key) else {
+      self.set_error(INVALID_OPERATION);
+      return;
+    };
+    if read_end > source.bytes.len() {
+      self.set_error(INVALID_VALUE);
+      return;
+    }
+    let copied = source.bytes[read_off..read_end].to_vec();
+    let Some(dest) = self.draw.buffers.get_mut(write_key) else {
+      self.set_error(INVALID_OPERATION);
+      return;
+    };
+    if write_end > dest.bytes.len() {
+      self.set_error(INVALID_VALUE);
+      return;
+    }
+    dest.bytes[write_off..write_end].copy_from_slice(&copied);
+  }
+
+  /// Bytes for `getBufferSubData`. `None` records the GL error and writes nothing.
+  pub fn read_buffer_bytes(
+    &mut self,
+    target: u32,
+    src_offset: i64,
+    byte_len: usize,
+  ) -> Option<Vec<u8>> {
+    if !self.buffer_target_ok(target) {
+      self.set_error(INVALID_ENUM);
+      return None;
+    }
+    if src_offset < 0 {
+      self.set_error(INVALID_VALUE);
+      return None;
+    }
+    let Some(buffer) = self.buffer_ref(target) else {
+      self.set_error(INVALID_OPERATION);
+      return None;
+    };
+    let start = src_offset as usize;
+    let Some(end) = start.checked_add(byte_len) else {
+      self.set_error(INVALID_OPERATION);
+      return None;
+    };
+    if end > buffer.bytes.len() {
+      self.set_error(INVALID_OPERATION);
+      return None;
+    }
+    Some(buffer.bytes[start..end].to_vec())
+  }
+
+  fn buffer_key(&self, target: u32) -> Option<BufferKey> {
+    match target {
+      ARRAY_BUFFER => self.draw.array_buffer,
+      ELEMENT_ARRAY_BUFFER => self.draw.vao.element,
+      UNIFORM_BUFFER => self.draw.uniform_buffer,
+      _ => None,
+    }
   }
 
   pub fn create_shader(&mut self, type_: u32) -> u64 {
@@ -1044,6 +1164,10 @@ impl Engine {
     self.write_uniform(location, UniformScalars::Int(values), components);
   }
 
+  pub fn uniform_u(&mut self, location: u64, components: u8, values: &[u32]) {
+    self.write_uniform(location, UniformScalars::Uint(values), components);
+  }
+
   pub fn uniform_matrix(
     &mut self,
     location: u64,
@@ -1118,6 +1242,36 @@ impl Engine {
     stride: i32,
     offset: i32,
   ) {
+    self.attrib_pointer(index, size, type_, normalized, stride, offset, false);
+  }
+
+  /// Integer fetch. `FLOAT` and `HALF_FLOAT` are `INVALID_ENUM`.
+  pub fn vertex_attrib_i_pointer(
+    &mut self,
+    index: u32,
+    size: i32,
+    type_: u32,
+    stride: i32,
+    offset: i32,
+  ) {
+    if !matches!(type_, 0x1400..=0x1405) {
+      self.set_error(INVALID_ENUM);
+      return;
+    }
+    self.attrib_pointer(index, size, type_, false, stride, offset, true);
+  }
+
+  #[allow(clippy::too_many_arguments)]
+  fn attrib_pointer(
+    &mut self,
+    index: u32,
+    size: i32,
+    type_: u32,
+    normalized: bool,
+    stride: i32,
+    offset: i32,
+    integer: bool,
+  ) {
     if index as usize >= MAX_ATTRIBS
       || !(1..=4).contains(&size)
       || stride < 0
@@ -1150,9 +1304,10 @@ impl Engine {
     attrib.buffer = self.draw.array_buffer;
     attrib.size = size;
     attrib.type_ = type_;
-    attrib.normalized = normalized;
+    attrib.normalized = normalized && !integer;
     attrib.stride = stride;
     attrib.offset = offset;
+    attrib.integer = integer;
   }
 
   pub fn vertex_attrib(
@@ -1172,6 +1327,7 @@ impl Engine {
     let stride = self.draw.vao.attribs[slot].stride;
     let type_ = self.draw.vao.attribs[slot].type_;
     let normalized = self.draw.vao.attribs[slot].normalized;
+    let integer = self.draw.vao.attribs[slot].integer;
     let buffer = self.draw.vao.attribs[slot]
       .buffer
       .map(|key| key.data().as_ffi())
@@ -1191,6 +1347,13 @@ impl Engine {
           return Err(());
         }
         AttribValue::Number(self.draw.vao.attribs[slot].divisor as i32)
+      }
+      0x88FD => {
+        if self.version < 2 {
+          self.set_error(INVALID_ENUM);
+          return Err(());
+        }
+        AttribValue::Flag(integer)
       }
       0x8645 => {
         self.set_error(INVALID_OPERATION);
@@ -1289,6 +1452,24 @@ impl Engine {
     offset: i32,
   ) {
     self.draw_elements_instanced(mode, count, type_, offset, 1);
+  }
+
+  /// `drawElements` after rejecting `end < start`. An index outside that
+  /// range is undefined in GLES and is not scanned.
+  pub fn draw_range_elements(
+    &mut self,
+    mode: u32,
+    start: u32,
+    end: u32,
+    count: i32,
+    type_: u32,
+    offset: i32,
+  ) {
+    if end < start {
+      self.set_error(INVALID_VALUE);
+      return;
+    }
+    self.draw_elements(mode, count, type_, offset);
   }
 
   pub fn draw_elements_instanced(
@@ -1591,6 +1772,219 @@ impl Engine {
     *slot = binding;
   }
 
+  pub fn indexed_parameter(
+    &mut self,
+    target: u32,
+    index: u32,
+  ) -> IndexedParameter {
+    const BINDING: u32 = 0x8A28;
+    const START: u32 = 0x8A29;
+    const SIZE: u32 = 0x8A2A;
+    if !matches!(target, BINDING | START | SIZE) {
+      self.set_error(INVALID_ENUM);
+      return IndexedParameter::Missing;
+    }
+    if index >= 8 {
+      self.set_error(INVALID_VALUE);
+      return IndexedParameter::Missing;
+    }
+    let Some(indexed) = self.draw.indexed_uniforms[index as usize].clone()
+    else {
+      return match target {
+        BINDING => IndexedParameter::Buffer(0),
+        _ => IndexedParameter::Number(0),
+      };
+    };
+    match target {
+      BINDING => IndexedParameter::Buffer(indexed.buffer.data().as_ffi()),
+      START => IndexedParameter::Number(indexed.offset as i32),
+      _ => {
+        let size = match indexed.size {
+          Some(size) => size,
+          None => self
+            .draw
+            .buffers
+            .get(indexed.buffer)
+            .map(|buffer| {
+              buffer.bytes.len().saturating_sub(indexed.offset as usize)
+            })
+            .unwrap_or(0) as u32,
+        };
+        IndexedParameter::Number(size as i32)
+      }
+    }
+  }
+
+  pub fn uniform_indices(
+    &mut self,
+    program: u64,
+    names: &[String],
+  ) -> UniformQuery {
+    let Some(linked) = self.linked_program(program) else {
+      return UniformQuery::Missing;
+    };
+    let indices = names
+      .iter()
+      .map(|name| uniform_index(&linked.uniforms, name))
+      .collect();
+    UniformQuery::Uints(indices)
+  }
+
+  pub fn active_uniform_block_name(
+    &mut self,
+    program: u64,
+    index: u32,
+  ) -> UniformQuery {
+    let name = {
+      let Some(linked) = self.linked_program(program) else {
+        return UniformQuery::Missing;
+      };
+      linked
+        .plan
+        .blocks
+        .get(index as usize)
+        .map(|block| block.name.clone())
+    };
+    match name {
+      Some(name) => UniformQuery::Text(name),
+      None => {
+        self.set_error(INVALID_VALUE);
+        UniformQuery::Missing
+      }
+    }
+  }
+
+  pub fn active_uniform_block_parameter(
+    &mut self,
+    program: u64,
+    index: u32,
+    pname: u32,
+  ) -> UniformQuery {
+    const BINDING: u32 = 0x8A3F;
+    const NAME_LENGTH: u32 = 0x8A41;
+    const ACTIVE_UNIFORMS: u32 = 0x8A42;
+    const ACTIVE_INDICES: u32 = 0x8A43;
+    if !matches!(
+      pname,
+      BINDING | NAME_LENGTH | ACTIVE_UNIFORMS | ACTIVE_INDICES
+    ) {
+      self.set_error(INVALID_ENUM);
+      return UniformQuery::Missing;
+    }
+    let queried = {
+      let Some(linked) = self.linked_program(program) else {
+        return UniformQuery::Missing;
+      };
+      linked
+        .plan
+        .blocks
+        .get(index as usize)
+        .map(|block| match pname {
+          BINDING => UniformQuery::Number(
+            linked
+              .block_bindings
+              .get(index as usize)
+              .copied()
+              .unwrap_or(0) as i32,
+          ),
+          ACTIVE_UNIFORMS => UniformQuery::Number(block.members.len() as i32),
+          NAME_LENGTH => {
+            UniformQuery::Number(block.name.chars().count() as i32 + 1)
+          }
+          _ => {
+            let indices = block
+              .members
+              .iter()
+              .map(|member| {
+                uniform_index(
+                  &linked.uniforms,
+                  &block_member_name(block, &member.name),
+                )
+              })
+              .collect();
+            UniformQuery::Uints(indices)
+          }
+        })
+    };
+    match queried {
+      Some(value) => value,
+      None => {
+        self.set_error(INVALID_VALUE);
+        UniformQuery::Missing
+      }
+    }
+  }
+
+  pub fn active_uniforms(
+    &mut self,
+    program: u64,
+    indices: &[u32],
+    pname: u32,
+  ) -> UniformQuery {
+    const TYPE: u32 = 0x8A37;
+    const SIZE: u32 = 0x8A38;
+    const NAME_LENGTH: u32 = 0x8A39;
+    const BLOCK_INDEX: u32 = 0x8A3A;
+    const ROW_MAJOR: u32 = 0x8A3E;
+    if !matches!(pname, TYPE | SIZE | NAME_LENGTH | BLOCK_INDEX | ROW_MAJOR) {
+      self.set_error(INVALID_ENUM);
+      return UniformQuery::Missing;
+    }
+    let numbers = {
+      let Some(linked) = self.linked_program(program) else {
+        return UniformQuery::Missing;
+      };
+      let mut numbers = Vec::with_capacity(indices.len());
+      for index in indices {
+        let Some(uni) = linked.uniforms.get(*index as usize) else {
+          numbers.clear();
+          break;
+        };
+        let value = match pname {
+          TYPE => {
+            uniform_type(uni.kind, uni.boolean, &linked.plan.samplers) as i32
+          }
+          SIZE => uni.count.max(1) as i32,
+          NAME_LENGTH => active_uniform_name(uni).chars().count() as i32 + 1,
+          BLOCK_INDEX => block_index_of(linked, uni),
+          _ => 0,
+        };
+        numbers.push(value);
+      }
+      if numbers.len() == indices.len() {
+        Some(numbers)
+      } else {
+        None
+      }
+    };
+    let Some(numbers) = numbers else {
+      self.set_error(INVALID_VALUE);
+      return UniformQuery::Missing;
+    };
+    if pname == BLOCK_INDEX || pname == ROW_MAJOR {
+      UniformQuery::Ints(numbers)
+    } else {
+      UniformQuery::Uints(
+        numbers.into_iter().map(|value| value as u32).collect(),
+      )
+    }
+  }
+
+  fn linked_program(&mut self, program: u64) -> Option<&Linked> {
+    let present = self
+      .draw
+      .programs
+      .get(key(program))
+      .map(|record| record.linked.is_some());
+    match present {
+      None | Some(false) => {
+        self.set_error(INVALID_OPERATION);
+        None
+      }
+      Some(true) => self.draw.programs.get(key(program))?.linked.as_ref(),
+    }
+  }
+
   pub fn bind_buffer_base(&mut self, target: u32, index: u32, buffer: u64) {
     self.bind_buffer_range(target, index, buffer, 0, -1);
   }
@@ -1832,6 +2226,12 @@ impl Engine {
       }
       return;
     }
+    if matches!(values, UniformScalars::Uint(_))
+      && !matches!(uni.kind, UniKind::U32 { .. })
+    {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
     let got = match uni.kind {
       UniKind::F32 { components }
       | UniKind::I32 { components }
@@ -1994,15 +2394,30 @@ impl Engine {
         return;
       }
       let shader_components = components(&input.type_name);
+      let integer_shader = integer_attribute(&input.type_name);
       for slot in 0..count {
+        let source = if attrib.divisor == 1 {
+          slot
+        } else {
+          assembled[slot as usize]
+        };
+        if attrib.enabled && attrib.integer && integer_shader {
+          let raw = fetch_integer(
+            bytes.unwrap_or(&[]),
+            attrib.offset,
+            attrib.stride,
+            source,
+            attrib.size,
+            attrib.type_,
+          );
+          for component in raw.iter().take(shader_components) {
+            data.extend(component.to_le_bytes());
+          }
+          continue;
+        }
         let value = if !attrib.enabled {
           current[location]
         } else {
-          let source = if attrib.divisor == 1 {
-            slot
-          } else {
-            assembled[slot as usize]
-          };
           fetch(
             bytes.unwrap_or(&[]),
             attrib.offset,
@@ -3013,6 +3428,42 @@ fn active_uniform_name(uni: &Uni) -> String {
   }
 }
 
+fn uniform_index(uniforms: &[Uni], name: &str) -> u32 {
+  uniforms
+    .iter()
+    .position(|uni| uni.name == name || active_uniform_name(uni) == name)
+    .map(|index| index as u32)
+    .unwrap_or(0xFFFF_FFFF)
+}
+
+fn block_member_name(block: &glsl::BlockUniform, member: &str) -> String {
+  match &block.instance {
+    Some(instance) => format!("{instance}.{member}"),
+    None => member.to_string(),
+  }
+}
+
+fn block_index_of(linked: &Linked, uni: &Uni) -> i32 {
+  if uni.located {
+    return -1;
+  }
+  for (index, block) in linked.plan.blocks.iter().enumerate() {
+    for member in &block.members {
+      if block_member_name(block, &member.name) == uni.name {
+        return index as i32;
+      }
+    }
+  }
+  -1
+}
+
+fn integer_attribute(type_name: &str) -> bool {
+  matches!(
+    type_name,
+    "int" | "ivec2" | "ivec3" | "ivec4" | "uint" | "uvec2" | "uvec3" | "uvec4"
+  )
+}
+
 fn uniform_type(
   kind: UniKind,
   boolean: bool,
@@ -3151,9 +3602,24 @@ pub enum UniformRead {
   Floats(Vec<f32>),
 }
 
+pub enum IndexedParameter {
+  Missing,
+  Buffer(u64),
+  Number(i32),
+}
+
+pub enum UniformQuery {
+  Missing,
+  Number(i32),
+  Ints(Vec<i32>),
+  Uints(Vec<u32>),
+  Text(String),
+}
+
 enum UniformScalars<'a> {
   Float(&'a [f32]),
   Int(&'a [i32]),
+  Uint(&'a [u32]),
 }
 
 impl UniformScalars<'_> {
@@ -3161,6 +3627,7 @@ impl UniformScalars<'_> {
     match self {
       Self::Float(values) => values.len(),
       Self::Int(values) => values.len(),
+      Self::Uint(values) => values.len(),
     }
   }
 }
@@ -3624,6 +4091,7 @@ fn uniform_bytes(
       let value = match values {
         UniformScalars::Float(values) => values[src],
         UniformScalars::Int(values) => values[src] as f32,
+        UniformScalars::Uint(values) => values[src] as f32,
       };
       value.to_le_bytes()
     }
@@ -3632,11 +4100,13 @@ fn uniform_bytes(
         let nonzero = match values {
           UniformScalars::Float(values) => values[src] != 0.0,
           UniformScalars::Int(values) => values[src] != 0,
+          UniformScalars::Uint(values) => values[src] != 0,
         };
         i32::from(nonzero)
       } else {
         match values {
           UniformScalars::Int(values) => values[src],
+          UniformScalars::Uint(values) => values[src] as i32,
           UniformScalars::Float(values) => f32_to_i32(values[src]),
         }
       };
@@ -3644,6 +4114,7 @@ fn uniform_bytes(
     }
     UniKind::U32 { .. } => {
       let value = match values {
+        UniformScalars::Uint(values) => values[src],
         UniformScalars::Int(values) => values[src] as u32,
         UniformScalars::Float(values) => f32_to_u32(values[src]),
       };
@@ -3964,6 +4435,64 @@ fn type_size(type_: u32) -> usize {
     0x1400 | 0x1401 => 1,
     0x1402 | 0x1403 => 2,
     0x1404..=0x1406 => 4,
+    _ => 0,
+  }
+}
+
+fn fetch_integer(
+  bytes: &[u8],
+  offset: i32,
+  stride: i32,
+  index: u32,
+  size: i32,
+  type_: u32,
+) -> [u32; 4] {
+  let size = size.clamp(1, 4) as usize;
+  let type_size = type_size(type_).max(1);
+  let stride = if stride == 0 {
+    size * type_size
+  } else {
+    stride as usize
+  };
+  let start = offset as usize + index as usize * stride;
+  let mut out = [0, 0, 0, 1];
+  for (component, slot) in out.iter_mut().enumerate().take(size) {
+    *slot = read_integer(bytes, start + component * type_size, type_);
+  }
+  out
+}
+
+fn read_integer(bytes: &[u8], at: usize, type_: u32) -> u32 {
+  if at >= bytes.len() {
+    return 0;
+  }
+  match type_ {
+    0x1400 => bytes[at] as i8 as u32,
+    0x1401 => u32::from(bytes[at]),
+    0x1402 => {
+      if at + 2 > bytes.len() {
+        return 0;
+      }
+      i16::from_le_bytes(bytes[at..at + 2].try_into().unwrap()) as u32
+    }
+    0x1403 => {
+      if at + 2 > bytes.len() {
+        return 0;
+      }
+      u32::from(u16::from_le_bytes(bytes[at..at + 2].try_into().unwrap()))
+    }
+    0x1404 => {
+      if at + 4 > bytes.len() {
+        return 0;
+      }
+      u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
+    }
+    0x1405 => {
+      if at + 4 > bytes.len() {
+        return 0;
+      }
+      u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
+    }
     _ => 0,
   }
 }

@@ -79,6 +79,11 @@ Yuzuko.test("getContext returns one WebGL context", () => {
   assert(!("drawBuffers" in gl), "no drawBuffers");
   assert(!("blitFramebuffer" in gl), "no blit");
   assert(!("renderbufferStorageMultisample" in gl), "no multisample");
+  assert(!("copyBufferSubData" in gl), "no copy");
+  assert(!("drawRangeElements" in gl), "no range");
+  assert(!("uniform1ui" in gl), "no uint");
+  assert(!("getUniformIndices" in gl), "no indices");
+  assert(!("vertexAttribIPointer" in gl), "no ipointer");
   const fresh = new OffscreenCanvas(1, 1);
   const gl2 = fresh.getContext("webgl2");
   assert(gl2 instanceof WebGL2RenderingContext, "webgl2");
@@ -2541,13 +2546,9 @@ Yuzuko.test("webgl interface objects match the IDL shape", () => {
     "number",
   );
 
-  let storage = "";
-  try {
-    gl.drawingBufferStorage(0x8058, 1, 1);
-  } catch (error) {
-    storage = error instanceof DOMException ? error.name : "";
-  }
-  assert(storage === "NotSupportedError", storage);
+  gl.getError();
+  gl.drawingBufferStorage(0x8058, 1, 1);
+  assert(gl.getError() === gl.NO_ERROR, "storage");
   assert(gl.drawingBufferStorage.length === 3, "storage length");
 
   const event = new WebGLContextEvent("webglcontextlost");
@@ -2615,29 +2616,314 @@ Yuzuko.test("webgl interface objects match the IDL shape", () => {
   assert(gl2.invalidateSubFramebuffer.length === 6, "sub length");
   assert(gl2.getInternalformatParameter.length === 3, "internal length");
   assert(!("copyBufferSubData" in gl), "webgl1 copy");
-  const calls = [
-    () => gl2.copyBufferSubData(gl2.ARRAY_BUFFER, gl2.ARRAY_BUFFER, 0, 0, 0),
-    () => gl2.getBufferSubData(gl2.ARRAY_BUFFER, 0, new Uint8Array(4)),
-    () =>
-      gl2.framebufferTextureLayer(
-        gl2.FRAMEBUFFER,
-        gl2.COLOR_ATTACHMENT0,
-        null,
-        0,
-        0,
-      ),
-    () => gl2.invalidateFramebuffer(gl2.FRAMEBUFFER, []),
-    () => gl2.invalidateSubFramebuffer(gl2.FRAMEBUFFER, [], 0, 0, 1, 1),
-    () =>
-      gl2.getInternalformatParameter(gl2.RENDERBUFFER, gl2.RGBA8, gl2.SAMPLES),
-  ];
-  for (const call of calls) {
-    let name = "";
-    try {
-      call();
-    } catch (error) {
-      name = error instanceof DOMException ? error.name : "";
-    }
-    assert(name === "NotSupportedError", name);
-  }
+  assert(gl2.drawRangeElements.length === 6, "range length");
+  assert(gl2.uniform1ui.length === 2, "uint length");
+  assert(gl2.uniform4ui.length === 5, "uint4 length");
+  assert(gl2.uniform1uiv.length === 2, "uiv length");
+  assert(gl2.uniformMatrix2x3fv.length === 3, "matrix length");
+  assert(gl2.getIndexedParameter.length === 2, "indexed length");
+  assert(gl2.getUniformIndices.length === 2, "indices length");
+  assert(gl2.getActiveUniformBlockName.length === 2, "block name length");
+  assert(gl2.getActiveUniformBlockParameter.length === 3, "block length");
+  assert(gl2.getActiveUniforms.length === 3, "uniforms length");
+  assert(gl2.vertexAttribIPointer.length === 5, "ipointer length");
+  assert(!("clearBufferfv" in gl2), "no clearBuffer");
+  assert(!("fenceSync" in gl2), "no sync");
+  assert(!("createQuery" in gl2), "no query");
+  assert(!("getFragDataLocation" in gl2), "no frag data");
+});
+
+Yuzuko.test("drawingBufferStorage resizes and buffer copies stay on three targets", () => {
+  const canvas = new OffscreenCanvas(2, 2);
+  const gl = canvas.getContext("webgl2");
+  assert(gl, "context");
+  gl.clearColor(0, 1, 0, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.drawingBufferStorage(gl.RGBA8, 4, 3);
+  assert(canvas.width === 4 && canvas.height === 3, "canvas size");
+  assert(gl.drawingBufferWidth === 4, "buffer width");
+  assert(gl.drawingBufferHeight === 3, "buffer height");
+  equal(read(gl, 1, 1), [0, 0, 0, 0], "cleared");
+  gl.drawingBufferStorage(gl.RGBA16F, 2, 2);
+  assert(gl.getError() === gl.INVALID_ENUM, "rgba16f");
+  assert(gl.drawingBufferWidth === 4, "size kept");
+  const opaque = new OffscreenCanvas(2, 2).getContext("webgl2", {
+    alpha: false,
+  });
+  assert(opaque, "opaque");
+  opaque.drawingBufferStorage(opaque.RGBA8, 3, 2);
+  assert(opaque.getError() === opaque.INVALID_OPERATION, "no alpha");
+  assert(opaque.drawingBufferWidth === 2, "opaque size");
+
+  const source = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, source);
+  gl.bufferData(
+    gl.ARRAY_BUFFER,
+    bytes([1, 2, 3, 4, 5, 6, 7, 8]),
+    gl.STATIC_DRAW,
+  );
+  const uniform = gl.createBuffer();
+  gl.bindBuffer(gl.UNIFORM_BUFFER, uniform);
+  gl.bufferData(gl.UNIFORM_BUFFER, 8, gl.STATIC_DRAW);
+  gl.copyBufferSubData(gl.ARRAY_BUFFER, gl.UNIFORM_BUFFER, 1, 2, 3);
+  const copied = new Uint8Array(8);
+  gl.getBufferSubData(gl.UNIFORM_BUFFER, 0, copied);
+  equal([...copied], [0, 0, 2, 3, 4, 0, 0, 0], "copied");
+  const elements = gl.createBuffer();
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, elements);
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint8Array(4), gl.STATIC_DRAW);
+  gl.copyBufferSubData(gl.ARRAY_BUFFER, gl.ELEMENT_ARRAY_BUFFER, 0, 0, 1);
+  assert(gl.getError() === gl.INVALID_OPERATION, "element isolation");
+  gl.copyBufferSubData(0x8f36, gl.ARRAY_BUFFER, 0, 0, 0);
+  assert(gl.getError() === gl.INVALID_ENUM, "copy target");
+
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.clearColor(0, 1, 0, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.invalidateFramebuffer(gl.FRAMEBUFFER, [gl.COLOR]);
+  equal(read(gl, 1, 1), [0, 255, 0, 255], "invalidate");
+  assert(gl.getError() === gl.NO_ERROR, "invalidate error");
+  gl.invalidateSubFramebuffer(gl.FRAMEBUFFER, [1], 0, 0, 1, 1);
+  assert(gl.getError() === gl.INVALID_OPERATION, "bad attachment");
+  equal(read(gl, 1, 1), [0, 255, 0, 255], "unchanged");
+
+  const samples = gl.getInternalformatParameter(
+    gl.RENDERBUFFER,
+    gl.RGBA8,
+    gl.SAMPLES,
+  );
+  assert(samples instanceof Int32Array, "samples");
+  assert(samples.includes(1), [...samples].join());
+  assert(gl.getError() === gl.NO_ERROR, "samples error");
+  assert(
+    gl.getInternalformatParameter(gl.RENDERBUFFER, gl.RGBA8, gl.RED) === null,
+    "bad pname",
+  );
+  assert(gl.getError() === gl.INVALID_ENUM, "pname error");
+  const depth = gl.getInternalformatParameter(
+    gl.RENDERBUFFER,
+    gl.DEPTH_STENCIL,
+    gl.SAMPLES,
+  );
+  assert(depth instanceof Int32Array && depth.length === 0, "depth stencil");
+  assert(gl.getError() === gl.NO_ERROR, "depth error");
+});
+
+Yuzuko.test("a 2D-array texture layer attaches and the other layer stays", () => {
+  const gl = new OffscreenCanvas(1, 1).getContext("webgl2");
+  assert(gl, "context");
+  const framebuffer = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+  const texture = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D_ARRAY, texture);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texImage3D(
+    gl.TEXTURE_2D_ARRAY,
+    0,
+    gl.RGBA,
+    1,
+    1,
+    2,
+    0,
+    gl.RGBA,
+    gl.UNSIGNED_BYTE,
+    bytes([255, 0, 0, 255, 0, 0, 255, 255]),
+  );
+  const volume = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_3D, volume);
+  gl.texImage3D(
+    gl.TEXTURE_3D,
+    0,
+    gl.RGBA,
+    1,
+    1,
+    2,
+    0,
+    gl.RGBA,
+    gl.UNSIGNED_BYTE,
+    bytes([255, 0, 0, 255, 0, 0, 255, 255]),
+  );
+  gl.framebufferTextureLayer(
+    gl.FRAMEBUFFER,
+    gl.COLOR_ATTACHMENT0,
+    volume,
+    0,
+    0,
+  );
+  assert(gl.getError() === gl.INVALID_OPERATION, "3d layer");
+  gl.framebufferTextureLayer(
+    gl.FRAMEBUFFER,
+    gl.COLOR_ATTACHMENT0,
+    texture,
+    0,
+    1,
+  );
+  assert(
+    gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE,
+    "complete",
+  );
+  gl.clearColor(0, 1, 0, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  equal(read(gl, 1, 1), [0, 255, 0, 255], "layer1");
+  gl.framebufferTextureLayer(
+    gl.FRAMEBUFFER,
+    gl.COLOR_ATTACHMENT0,
+    texture,
+    0,
+    0,
+  );
+  equal(read(gl, 1, 1), [255, 0, 0, 255], "layer0");
+  assert(gl.getError() === gl.NO_ERROR, "layer error");
+});
+
+Yuzuko.test("WebGL2 unsigned uniforms, range draws, and block queries", () => {
+  const gl = new OffscreenCanvas(1, 1).getContext("webgl2");
+  assert(gl, "context");
+  const program = link(
+    gl,
+    "#version 300 es\nin vec2 a_pos;\nin uint a_id;\nout float v_id;\nvoid main(){ v_id = float(a_id) / 7.0; gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+    "#version 300 es\nprecision mediump float;\nin float v_id;\nuniform uint u_value;\nout vec4 o;\nvoid main(){ o = vec4(v_id, float(u_value) / 7.0, 0.0, 1.0); }\n",
+  );
+  bindTriangle(gl, program);
+  const ids = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, ids);
+  gl.bufferData(gl.ARRAY_BUFFER, bytes([7, 7, 7]), gl.STATIC_DRAW);
+  const id = gl.getAttribLocation(program, "a_id");
+  gl.vertexAttribIPointer(id, 1, gl.UNSIGNED_BYTE, 0, 0);
+  gl.enableVertexAttribArray(id);
+  assert(
+    gl.getVertexAttrib(id, gl.VERTEX_ATTRIB_ARRAY_INTEGER) === true,
+    "integer",
+  );
+  gl.vertexAttribIPointer(id, 1, gl.FLOAT, 0, 0);
+  assert(gl.getError() === gl.INVALID_ENUM, "float attrib");
+  const value = gl.getUniformLocation(program, "u_value");
+  assert(value, "u_value");
+  gl.uniform1ui(value, 7);
+  assert(gl.getUniform(program, value) === 7, "uniform");
+  gl.clearColor(0, 0, 0, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  equal(read(gl, 1, 1), [255, 255, 0, 255], "uint draw");
+
+  const ranged = link(
+    gl,
+    "#version 300 es\nin vec2 a_pos;\nvoid main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+    "#version 300 es\nprecision mediump float;\nout vec4 o;\nvoid main(){ o = vec4(1.0, 0.0, 0.0, 1.0); }\n",
+  );
+  bindTriangle(gl, ranged);
+  const elements = gl.createBuffer();
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, elements);
+  gl.bufferData(
+    gl.ELEMENT_ARRAY_BUFFER,
+    bytes([0, 1, 2]),
+    gl.STATIC_DRAW,
+  );
+  gl.drawRangeElements(gl.TRIANGLES, 2, 0, 3, gl.UNSIGNED_BYTE, 0);
+  assert(gl.getError() === gl.INVALID_VALUE, "range");
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.drawRangeElements(gl.TRIANGLES, 0, 2, 3, gl.UNSIGNED_BYTE, 0);
+  equal(read(gl, 1, 1), [255, 0, 0, 255], "range draw");
+
+  const matrix = link(
+    gl,
+    "#version 300 es\nin vec2 a_pos;\nvoid main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+    "#version 300 es\nprecision mediump float;\nuniform mat2x3 u_m;\nout vec4 o;\nvoid main(){ o = vec4(u_m[0][0], u_m[1][2], 0.0, 1.0); }\n",
+  );
+  bindTriangle(gl, matrix);
+  const mat = gl.getUniformLocation(matrix, "u_m");
+  assert(mat, "u_m");
+  gl.uniformMatrix2x3fv(mat, false, [0.5, 0, 0, 0, 0, 1]);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  const painted = read(gl, 1, 1);
+  assert(painted[0] === 127 || painted[0] === 128, `red ${painted[0]}`);
+  assert(painted[1] === 255, `green ${painted[1]}`);
+
+  const block = link(
+    gl,
+    "#version 300 es\nin vec2 a_pos;\nvoid main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+    "#version 300 es\nprecision mediump float;\nlayout(std140) uniform Block { vec4 u_color; };\nout vec4 o;\nvoid main(){ o = u_color; }\n",
+  );
+  assert(gl.getActiveUniformBlockName(block, 0) === "Block", "block name");
+  assert(gl.getActiveUniformBlockName(block, 1) === null, "missing block");
+  assert(gl.getError() === gl.INVALID_VALUE, "block index");
+  assert(gl.getUniformLocation(block, "u_color") === null, "member location");
+  const found = gl.getUniformIndices(block, ["u_color", "missing"]);
+  assert(found instanceof Uint32Array, "indices");
+  assert(found[1] === gl.INVALID_INDEX, "missing name");
+  const member = found[0];
+  assert(member !== undefined && member !== gl.INVALID_INDEX, "member");
+  assert(
+    gl.getActiveUniformBlockParameter(block, 0, gl.UNIFORM_BLOCK_BINDING)
+      === 0,
+    "binding",
+  );
+  assert(
+    gl.getActiveUniformBlockParameter(
+      block,
+      0,
+      gl.UNIFORM_BLOCK_ACTIVE_UNIFORMS,
+    ) === 1,
+    "active",
+  );
+  assert(
+    gl.getActiveUniformBlockParameter(block, 0, 0x8a41) === 6,
+    "name length",
+  );
+  const active = gl.getActiveUniformBlockParameter(
+    block,
+    0,
+    gl.UNIFORM_BLOCK_ACTIVE_UNIFORM_INDICES,
+  );
+  assert(active instanceof Uint32Array && active[0] === member, "indices");
+  assert(
+    gl.getActiveUniformBlockParameter(block, 0, gl.UNIFORM_BLOCK_DATA_SIZE)
+      === null,
+    "data size",
+  );
+  assert(gl.getError() === gl.INVALID_ENUM, "data size error");
+  const types = gl.getActiveUniforms(block, [member], gl.UNIFORM_TYPE);
+  assert(types instanceof Uint32Array && types[0] === gl.FLOAT_VEC4, "type");
+  const sizes = gl.getActiveUniforms(block, [member], gl.UNIFORM_SIZE);
+  assert(sizes instanceof Uint32Array && sizes[0] === 1, "size");
+  const nameLength = gl.getActiveUniforms(block, [member], 0x8a39);
+  assert(nameLength instanceof Uint32Array && nameLength[0] === 8, "length");
+  const blockIndex = gl.getActiveUniforms(
+    block,
+    [member],
+    gl.UNIFORM_BLOCK_INDEX,
+  );
+  assert(blockIndex instanceof Int32Array && blockIndex[0] === 0, "block");
+  const row = gl.getActiveUniforms(block, [member], gl.UNIFORM_IS_ROW_MAJOR);
+  assert(row instanceof Int32Array && row[0] === 0, "row");
+  assert(
+    gl.getActiveUniforms(block, [member], gl.UNIFORM_OFFSET) === null,
+    "offset",
+  );
+  assert(gl.getError() === gl.INVALID_ENUM, "offset error");
+  const data = new ArrayBuffer(512);
+  new Float32Array(data, 256, 4).set([0, 0, 1, 1]);
+  const buffer = gl.createBuffer();
+  gl.bindBuffer(gl.UNIFORM_BUFFER, buffer);
+  gl.bufferData(gl.UNIFORM_BUFFER, data, gl.STATIC_DRAW);
+  const index = gl.getUniformBlockIndex(block, "Block");
+  gl.uniformBlockBinding(block, index, 0);
+  gl.bindBufferRange(gl.UNIFORM_BUFFER, 0, buffer, 256, 256);
+  assert(
+    gl.getIndexedParameter(gl.UNIFORM_BUFFER_BINDING, 0) === buffer,
+    "bound",
+  );
+  assert(gl.getIndexedParameter(gl.UNIFORM_BUFFER_START, 0) === 256, "start");
+  assert(gl.getIndexedParameter(gl.UNIFORM_BUFFER_SIZE, 0) === 256, "size");
+  const base = gl.createBuffer();
+  gl.bindBuffer(gl.UNIFORM_BUFFER, base);
+  gl.bufferData(gl.UNIFORM_BUFFER, new Uint8Array(16), gl.STATIC_DRAW);
+  gl.bindBufferBase(gl.UNIFORM_BUFFER, 1, base);
+  assert(gl.getIndexedParameter(gl.UNIFORM_BUFFER_SIZE, 1) === 16, "base size");
+  assert(gl.getIndexedParameter(gl.UNIFORM_BUFFER_BINDING, 8) === null, "slot");
+  assert(gl.getError() === gl.INVALID_VALUE, "slot error");
+  bindTriangle(gl, block);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  equal(read(gl, 1, 1), [0, 0, 255, 255], "block draw");
 });

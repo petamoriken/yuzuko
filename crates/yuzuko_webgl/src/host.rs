@@ -491,6 +491,41 @@ pub(crate) fn write_bytes(
   Ok(())
 }
 
+/// Write `bytes` at `byte_offset` inside the view. An empty copy writes nothing.
+pub(crate) fn write_bytes_at(
+  scope: &mut v8::PinScope,
+  view: v8::Local<v8::ArrayBufferView>,
+  byte_offset: usize,
+  bytes: &[u8],
+) -> Result<(), OpError> {
+  if view
+    .buffer(scope)
+    .is_none_or(|buffer| buffer.was_detached())
+  {
+    return Err(OpError::type_("The buffer is detached"));
+  }
+  if byte_offset.saturating_add(bytes.len()) > view.byte_length() {
+    return Err(OpError::type_("The buffer is too small"));
+  }
+  if bytes.is_empty() {
+    return Ok(());
+  }
+  let data = view.data();
+  if data.is_null() {
+    return Err(OpError::type_("The buffer is detached"));
+  }
+  // Safety: the range fits the view. `data()` is the view's first byte, and
+  // `view` keeps the store alive.
+  unsafe {
+    std::ptr::copy_nonoverlapping(
+      bytes.as_ptr(),
+      data.cast::<u8>().add(byte_offset),
+      bytes.len(),
+    );
+  }
+  Ok(())
+}
+
 fn resized(id: u64, width: f64, height: f64) {
   let width = stored_dimension(width);
   let height = stored_dimension(height);

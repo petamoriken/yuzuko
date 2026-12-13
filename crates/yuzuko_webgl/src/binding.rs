@@ -7,7 +7,8 @@ use yuzuko_core::op::{FromV8, Js, OpError};
 
 use crate::color::ColorSpace;
 use crate::draw::{
-  ActiveInfo, FixedState, MultiDraw, StencilFace, UniformRead,
+  ActiveInfo, FixedState, IndexedParameter, MultiDraw, StencilFace,
+  UniformQuery, UniformRead,
 };
 use crate::engine::{Attrs, Engine};
 use crate::fbo::AttachmentQuery;
@@ -656,6 +657,41 @@ pub(crate) fn uniform_i(
   Ok(())
 }
 
+pub(crate) fn uniform_u(
+  scope: &mut v8::PinScope,
+  id: u64,
+  location: v8::Local<v8::Value>,
+  values: &[u32],
+) -> Result<(), OpError> {
+  let Some(key) = location_key(scope, id, location)? else {
+    return Ok(());
+  };
+  let components = values.len() as u8;
+  let _ =
+    host::with_engine(id, |engine| engine.uniform_u(key, components, values));
+  Ok(())
+}
+
+pub(crate) fn uniform_uv(
+  scope: &mut v8::PinScope,
+  id: u64,
+  args: &v8::FunctionCallbackArguments,
+  components: u8,
+) -> Result<(), OpError> {
+  let values =
+    read_u32_list(scope, args.get(1), "The uniform value is not a sequence")?;
+  let Some(key) = location_key(scope, id, args.get(0))? else {
+    return Ok(());
+  };
+  if components == 0 || values.len() % components as usize != 0 {
+    gl_error(id, INVALID_VALUE);
+    return Ok(());
+  }
+  let _ =
+    host::with_engine(id, |engine| engine.uniform_u(key, components, &values));
+  Ok(())
+}
+
 pub(crate) fn uniform_iv(
   scope: &mut v8::PinScope,
   id: u64,
@@ -724,6 +760,19 @@ pub(crate) fn vertex_attrib_pointer(
   let _ = host::with_engine(id, |engine| {
     engine
       .vertex_attrib_pointer(index, size, type_, normalized, stride, offset);
+  });
+}
+
+pub(crate) fn vertex_attrib_i_pointer(
+  id: u64,
+  index: u32,
+  size: i32,
+  type_: u32,
+  stride: i32,
+  offset: i32,
+) {
+  let _ = host::with_engine(id, |engine| {
+    engine.vertex_attrib_i_pointer(index, size, type_, stride, offset);
   });
 }
 
@@ -866,6 +915,20 @@ pub(crate) fn draw_elements(
 ) {
   let _ = host::with_engine(id, |engine| {
     engine.draw_elements(mode, count, type_, offset);
+  });
+}
+
+pub(crate) fn draw_range_elements(
+  id: u64,
+  mode: u32,
+  start: u32,
+  end: u32,
+  count: i32,
+  type_: u32,
+  offset: i32,
+) {
+  let _ = host::with_engine(id, |engine| {
+    engine.draw_range_elements(mode, start, end, count, type_, offset);
   });
 }
 
@@ -1729,6 +1792,254 @@ pub(crate) fn framebuffer_texture_2d(
   Ok(())
 }
 
+pub(crate) fn framebuffer_texture_layer(
+  scope: &mut v8::PinScope,
+  id: u64,
+  target: u32,
+  attachment: u32,
+  texture: v8::Local<v8::Value>,
+  level: i32,
+  layer: i32,
+) -> Result<(), OpError> {
+  let key = match host::object_ref::<WebGLTexture>(
+    scope,
+    id,
+    texture,
+    "Expected a WebGLTexture",
+  )? {
+    ObjectRef::Null => 0,
+    ObjectRef::Key(key) => key,
+    ObjectRef::Foreign => {
+      gl_error(id, INVALID_OPERATION);
+      return Ok(());
+    }
+  };
+  let _ = host::with_engine(id, |engine| {
+    engine.framebuffer_texture_layer(target, attachment, key, level, layer);
+  });
+  Ok(())
+}
+
+pub(crate) fn invalidate_framebuffer(
+  scope: &mut v8::PinScope,
+  id: u64,
+  target: u32,
+  attachments: v8::Local<v8::Value>,
+) -> Result<(), OpError> {
+  let attachments = read_u32_sequence(scope, attachments)?;
+  let _ = host::with_engine(id, |engine| {
+    engine.invalidate_framebuffer(target, &attachments);
+  });
+  Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn invalidate_sub_framebuffer(
+  scope: &mut v8::PinScope,
+  id: u64,
+  target: u32,
+  attachments: v8::Local<v8::Value>,
+  x: i32,
+  y: i32,
+  width: i32,
+  height: i32,
+) -> Result<(), OpError> {
+  let attachments = read_u32_sequence(scope, attachments)?;
+  let _ = host::with_engine(id, |engine| {
+    engine.invalidate_sub_framebuffer(
+      target,
+      &attachments,
+      x,
+      y,
+      width,
+      height,
+    );
+  });
+  Ok(())
+}
+
+pub(crate) fn internalformat_parameter(
+  scope: &mut v8::PinScope,
+  id: u64,
+  target: u32,
+  internalformat: u32,
+  pname: u32,
+) -> Js {
+  match host::with_engine(id, |engine| {
+    engine.internalformat_samples(target, internalformat, pname)
+  }) {
+    Some(Ok(counts)) => js_i32s(scope, &counts),
+    _ => Js::null(scope),
+  }
+}
+
+pub(crate) fn copy_buffer_sub_data(
+  id: u64,
+  read_target: u32,
+  write_target: u32,
+  read_offset: f64,
+  write_offset: f64,
+  size: f64,
+) -> Result<(), OpError> {
+  let read_offset = gl_size(read_offset)?;
+  let write_offset = gl_size(write_offset)?;
+  let size = gl_size(size)?;
+  let _ = host::with_engine(id, |engine| {
+    engine.copy_buffer_sub_data(
+      read_target,
+      write_target,
+      read_offset,
+      write_offset,
+      size,
+    );
+  });
+  Ok(())
+}
+
+pub(crate) fn get_buffer_sub_data(
+  scope: &mut v8::PinScope,
+  id: u64,
+  target: u32,
+  src_byte_offset: f64,
+  dst: v8::Local<v8::Value>,
+  dst_offset: Option<f64>,
+  length: Option<u32>,
+) -> Result<(), OpError> {
+  let src_byte_offset = gl_size(src_byte_offset)?;
+  let view = v8::Local::<v8::ArrayBufferView>::try_from(dst)
+    .map_err(|_| OpError::type_("Expected an ArrayBufferView"))?;
+  if view
+    .buffer(scope)
+    .is_none_or(|buffer| buffer.was_detached())
+  {
+    return Err(OpError::type_("The buffer is detached"));
+  }
+  let (elements, element_size) = view_elements(dst, &view);
+  let dst_offset = unsigned_offset(dst_offset)?;
+  if dst_offset > elements {
+    gl_error(id, INVALID_VALUE);
+    return Ok(());
+  }
+  let copy_len = match length {
+    Some(0) | None => elements - dst_offset,
+    Some(length) => length as usize,
+  };
+  if dst_offset.saturating_add(copy_len) > elements {
+    gl_error(id, INVALID_VALUE);
+    return Ok(());
+  }
+  let byte_len = copy_len.saturating_mul(element_size);
+  let copied = host::with_engine(id, |engine| {
+    engine.read_buffer_bytes(target, src_byte_offset, byte_len)
+  });
+  let Some(Some(bytes)) = copied else {
+    return Ok(());
+  };
+  host::write_bytes_at(scope, view, dst_offset * element_size, &bytes)
+}
+
+/// `RGBA8` resizes the canvas. Any other sized format is `INVALID_ENUM`.
+/// `alpha: false` is `INVALID_OPERATION`. A lost context does nothing.
+pub(crate) fn drawing_buffer_storage(
+  scope: &mut v8::PinScope,
+  id: u64,
+  canvas: &v8::TracedReference<v8::Object>,
+  format: u32,
+  width: u32,
+  height: u32,
+) {
+  const RGBA8: u32 = 0x8058;
+  if !host::alive(id) {
+    return;
+  }
+  if host::context_attrs(id).is_some_and(|attrs| !attrs.alpha) {
+    gl_error(id, INVALID_OPERATION);
+    return;
+  }
+  if format != RGBA8 {
+    gl_error(id, INVALID_ENUM);
+    return;
+  }
+  if width > 4096 || height > 4096 {
+    gl_error(id, INVALID_VALUE);
+    return;
+  }
+  let Some(canvas) = yuzuko_core::op::traced_local(scope, canvas) else {
+    return;
+  };
+  yuzuko_window::reset_canvas_bitmap(
+    scope,
+    canvas,
+    f64::from(width),
+    f64::from(height),
+  );
+}
+
+fn gl_size(value: f64) -> Result<i64, OpError> {
+  if !value.is_finite()
+    || value.fract() != 0.0
+    || value < i64::MIN as f64
+    || value > i64::MAX as f64
+  {
+    return Err(OpError::type_("The offset is out of range"));
+  }
+  Ok(value as i64)
+}
+
+fn unsigned_offset(value: Option<f64>) -> Result<usize, OpError> {
+  let Some(value) = value else {
+    return Ok(0);
+  };
+  if !value.is_finite()
+    || value < 0.0
+    || value.fract() != 0.0
+    || value > u32::MAX as f64
+  {
+    return Err(OpError::type_("The offset is out of range"));
+  }
+  Ok(value as usize)
+}
+
+/// Element count and byte size. A `DataView` counts bytes.
+fn view_elements(
+  value: v8::Local<v8::Value>,
+  view: &v8::Local<v8::ArrayBufferView>,
+) -> (usize, usize) {
+  if v8::Local::<v8::DataView>::try_from(value).is_ok() {
+    return (view.byte_length(), 1);
+  }
+  let Ok(typed) = v8::Local::<v8::TypedArray>::try_from(value) else {
+    return (view.byte_length(), 1);
+  };
+  let length = typed.length();
+  let size = if length == 0 {
+    typed_element_size(value)
+  } else {
+    view.byte_length() / length.max(1)
+  };
+  (length, size.max(1))
+}
+
+fn typed_element_size(value: v8::Local<v8::Value>) -> usize {
+  if v8::Local::<v8::Int16Array>::try_from(value).is_ok()
+    || v8::Local::<v8::Uint16Array>::try_from(value).is_ok()
+  {
+    2
+  } else if v8::Local::<v8::Int32Array>::try_from(value).is_ok()
+    || v8::Local::<v8::Uint32Array>::try_from(value).is_ok()
+    || v8::Local::<v8::Float32Array>::try_from(value).is_ok()
+  {
+    4
+  } else if v8::Local::<v8::Float64Array>::try_from(value).is_ok()
+    || v8::Local::<v8::BigInt64Array>::try_from(value).is_ok()
+    || v8::Local::<v8::BigUint64Array>::try_from(value).is_ok()
+  {
+    8
+  } else {
+    1
+  }
+}
+
 pub(crate) fn framebuffer_renderbuffer(
   scope: &mut v8::PinScope,
   id: u64,
@@ -2077,6 +2388,107 @@ pub(crate) fn uniform_block_index(
     host::with_engine(id, |engine| engine.uniform_block_index(program, &name))
       .unwrap_or(0xFFFF_FFFF),
   )
+}
+
+pub(crate) fn indexed_parameter(
+  scope: &mut v8::PinScope,
+  id: u64,
+  target: u32,
+  index: u32,
+) -> Js {
+  match host::with_engine(id, |engine| engine.indexed_parameter(target, index))
+  {
+    Some(IndexedParameter::Buffer(0))
+    | Some(IndexedParameter::Missing)
+    | None => Js::null(scope),
+    Some(IndexedParameter::Buffer(key)) => {
+      binding_object(scope, id, KIND_BUFFER, key)
+    }
+    Some(IndexedParameter::Number(value)) => js_i32(scope, value),
+  }
+}
+
+pub(crate) fn uniform_indices(
+  scope: &mut v8::PinScope,
+  id: u64,
+  program: v8::Local<v8::Value>,
+  names: v8::Local<v8::Value>,
+) -> Result<Js, OpError> {
+  let names = read_string_sequence(scope, names)?;
+  let Some(program) =
+    required::<WebGLProgram>(scope, id, program, "Expected a WebGLProgram")?
+  else {
+    return Ok(Js::null(scope));
+  };
+  match host::with_engine(id, |engine| engine.uniform_indices(program, &names))
+  {
+    Some(UniformQuery::Uints(values)) => Ok(js_u32s(scope, &values)),
+    _ => Ok(Js::null(scope)),
+  }
+}
+
+pub(crate) fn active_uniform_block_name(
+  scope: &mut v8::PinScope,
+  id: u64,
+  program: v8::Local<v8::Value>,
+  index: u32,
+) -> Result<Js, OpError> {
+  let Some(program) =
+    required::<WebGLProgram>(scope, id, program, "Expected a WebGLProgram")?
+  else {
+    return Ok(Js::null(scope));
+  };
+  match host::with_engine(id, |engine| {
+    engine.active_uniform_block_name(program, index)
+  }) {
+    Some(UniformQuery::Text(name)) => Ok(js_str(scope, &name)),
+    _ => Ok(Js::null(scope)),
+  }
+}
+
+pub(crate) fn active_uniform_block_parameter(
+  scope: &mut v8::PinScope,
+  id: u64,
+  program: v8::Local<v8::Value>,
+  index: u32,
+  pname: u32,
+) -> Result<Js, OpError> {
+  let Some(program) =
+    required::<WebGLProgram>(scope, id, program, "Expected a WebGLProgram")?
+  else {
+    return Ok(Js::null(scope));
+  };
+  match host::with_engine(id, |engine| {
+    engine.active_uniform_block_parameter(program, index, pname)
+  }) {
+    Some(UniformQuery::Number(value)) => Ok(js_i32(scope, value)),
+    Some(UniformQuery::Uints(values)) => Ok(js_u32s(scope, &values)),
+    Some(UniformQuery::Ints(values)) => Ok(js_i32s(scope, &values)),
+    _ => Ok(Js::null(scope)),
+  }
+}
+
+pub(crate) fn active_uniforms(
+  scope: &mut v8::PinScope,
+  id: u64,
+  program: v8::Local<v8::Value>,
+  indices: v8::Local<v8::Value>,
+  pname: u32,
+) -> Result<Js, OpError> {
+  let indices =
+    read_u32_list(scope, indices, "Expected a sequence of unsigned long")?;
+  let Some(program) =
+    required::<WebGLProgram>(scope, id, program, "Expected a WebGLProgram")?
+  else {
+    return Ok(Js::null(scope));
+  };
+  match host::with_engine(id, |engine| {
+    engine.active_uniforms(program, &indices, pname)
+  }) {
+    Some(UniformQuery::Uints(values)) => Ok(js_u32s(scope, &values)),
+    Some(UniformQuery::Ints(values)) => Ok(js_i32s(scope, &values)),
+    _ => Ok(Js::null(scope)),
+  }
 }
 
 pub(crate) fn uniform_block_binding(
@@ -3322,13 +3734,36 @@ fn read_u32_sequence(
   scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
 ) -> Result<Vec<u32>, OpError> {
+  read_u32_list(scope, value, "Expected a sequence of GLenum")
+}
+
+fn read_u32_list(
+  scope: &mut v8::PinScope,
+  value: v8::Local<v8::Value>,
+  message: &str,
+) -> Result<Vec<u32>, OpError> {
   let object = v8::Local::<v8::Object>::try_from(value)
-    .map_err(|_| OpError::type_("Expected a sequence of GLenum"))?;
+    .map_err(|_| OpError::type_(message))?;
   let length = sequence_length(scope, object)?;
   let mut values = Vec::with_capacity(length);
   for index in 0..length {
     let item = index_value(scope, object, index as u32)?;
     values.push(u32::from_v8(scope, item)?);
+  }
+  Ok(values)
+}
+
+fn read_string_sequence(
+  scope: &mut v8::PinScope,
+  value: v8::Local<v8::Value>,
+) -> Result<Vec<String>, OpError> {
+  let object = v8::Local::<v8::Object>::try_from(value)
+    .map_err(|_| OpError::type_("Expected a sequence of DOMString"))?;
+  let length = sequence_length(scope, object)?;
+  let mut values = Vec::with_capacity(length);
+  for index in 0..length {
+    let item = index_value(scope, object, index as u32)?;
+    values.push(String::from_v8(scope, item)?);
   }
   Ok(values)
 }
@@ -3458,6 +3893,18 @@ fn js_bools(scope: &mut v8::PinScope, values: &[bool]) -> Js {
     );
   }
   js_value(scope, array.into())
+}
+
+fn js_u32s(scope: &mut v8::PinScope, values: &[u32]) -> Js {
+  let mut bytes = Vec::with_capacity(values.len() * 4);
+  for value in values {
+    bytes.extend_from_slice(&value.to_le_bytes());
+  }
+  let buffer = yuzuko_core::array_buffer(scope, bytes);
+  let view = v8::Uint32Array::new(scope, buffer, 0, values.len())
+    .map(v8::Local::<v8::Value>::from)
+    .unwrap_or_else(|| v8::null(scope).into());
+  js_value(scope, view)
 }
 
 fn js_i32s(scope: &mut v8::PinScope, values: &[i32]) -> Js {

@@ -63,12 +63,18 @@ fn same_attachment(
       Some(Attachment::Texture {
         texture: left_texture,
         level: left_level,
+        layer: left_layer,
       }),
       Some(Attachment::Texture {
         texture: right_texture,
         level: right_level,
+        layer: right_layer,
       }),
-    ) => left_texture == right_texture && left_level == right_level,
+    ) => {
+      left_texture == right_texture
+        && left_level == right_level
+        && left_layer == right_layer
+    }
     (
       Some(Attachment::Renderbuffer(left)),
       Some(Attachment::Renderbuffer(right)),
@@ -104,7 +110,12 @@ slotmap::new_key_type! {
 
 #[derive(Clone, Copy)]
 enum Attachment {
-  Texture { texture: TexKey, level: u32 },
+  Texture {
+    texture: TexKey,
+    level: u32,
+    /// Depth slice or array layer. A 2D attachment is 0.
+    layer: u32,
+  },
   Renderbuffer(RboKey),
 }
 
@@ -160,6 +171,8 @@ pub(crate) struct ColorTarget {
   pub view: wgpu::TextureView,
   pub texture: wgpu::Texture,
   pub mip_level: u32,
+  /// 3D depth slice or array layer. The canvas and a 2D image are 0.
+  pub layer: u32,
   pub format: wgpu::TextureFormat,
 }
 
@@ -270,9 +283,141 @@ impl Engine {
       Some(Attachment::Texture {
         texture: key,
         level: level as u32,
+        layer: 0,
       })
     };
     self.attach(fbo, attachment, stored);
+  }
+
+  /// One color layer of a 2D-array texture. A 3D texture is
+  /// `INVALID_OPERATION` because wgpu cannot view it as a 2D attachment.
+  ///
+  /// Texture 0 detaches and ignores `level` and `layer`. A depth image is
+  /// `INVALID_OPERATION`. The contents of other layers stay in place.
+  pub fn framebuffer_texture_layer(
+    &mut self,
+    target: u32,
+    attachment: u32,
+    texture: u64,
+    level: i32,
+    layer: i32,
+  ) {
+    if target != FRAMEBUFFER
+      && !(self.version >= 2 && target == DRAW_FRAMEBUFFER)
+    {
+      self.set_error(INVALID_ENUM);
+      return;
+    }
+    let Some(fbo) = self.draw.draw_fbo else {
+      self.set_error(INVALID_OPERATION);
+      return;
+    };
+    let stored = if texture == 0 {
+      None
+    } else {
+      if level < 0 || layer < 0 || level > 8 {
+        self.set_error(INVALID_VALUE);
+        return;
+      }
+      let key = key::<TexKey>(texture);
+      let decision = self
+        .draw
+        .textures
+        .get(key)
+        .map(|image| image.layer_attachment(level as u32, layer as u32));
+      match decision {
+        None => {
+          self.set_error(INVALID_OPERATION);
+          return;
+        }
+        Some(Err(error)) => {
+          self.set_error(error);
+          return;
+        }
+        Some(Ok(())) => {}
+      }
+      Some(Attachment::Texture {
+        texture: key,
+        level: level as u32,
+        layer: layer as u32,
+      })
+    };
+    self.attach(fbo, attachment, stored);
+  }
+
+  pub fn invalidate_framebuffer(&mut self, target: u32, attachments: &[u32]) {
+    let (width, height) = self.draw_target_size();
+    self.invalidate_sub_framebuffer(
+      target,
+      attachments,
+      0,
+      0,
+      width as i32,
+      height as i32,
+    );
+  }
+
+  /// Validated no-op. WebGL 2 allows an invalidation that leaves contents
+  /// unchanged, which is what a CPU copy of the attachment already does.
+  pub fn invalidate_sub_framebuffer(
+    &mut self,
+    target: u32,
+    attachments: &[u32],
+    _x: i32,
+    _y: i32,
+    width: i32,
+    height: i32,
+  ) {
+    if !matches!(target, FRAMEBUFFER | DRAW_FRAMEBUFFER | READ_FRAMEBUFFER) {
+      self.set_error(INVALID_ENUM);
+      return;
+    }
+    if width < 0 || height < 0 {
+      self.set_error(INVALID_VALUE);
+      return;
+    }
+    let user = match target {
+      READ_FRAMEBUFFER => self.draw.read_fbo.is_some(),
+      _ => self.draw.draw_fbo.is_some(),
+    };
+    for attachment in attachments {
+      if !invalidate_attachment(*attachment, user) {
+        self.set_error(INVALID_OPERATION);
+        return;
+      }
+    }
+  }
+
+  /// `SAMPLES` for a renderbuffer format. `Ok(empty)` is a legal format
+  /// that cannot be multisampled. `Err` records `INVALID_ENUM`.
+  pub fn internalformat_samples(
+    &mut self,
+    target: u32,
+    format: u32,
+    pname: u32,
+  ) -> Result<Vec<i32>, ()> {
+    const SAMPLES: u32 = 0x80A9;
+    if target != RENDERBUFFER || pname != SAMPLES {
+      self.set_error(INVALID_ENUM);
+      return Err(());
+    }
+    // A positive sample count on `DEPTH_STENCIL` is `INVALID_OPERATION`,
+    // so the supported list is empty. The format itself is legal.
+    if format == DEPTH_STENCIL {
+      return Ok(Vec::new());
+    }
+    let Some(gpu) = renderbuffer_gpu_format(self, format) else {
+      self.set_error(INVALID_ENUM);
+      return Err(());
+    };
+    let features = gpu.guaranteed_format_features(self.device.features());
+    let mut counts = Vec::new();
+    for count in [4u32, 3, 2, 1] {
+      if features.flags.sample_count_supported(count) {
+        counts.push(count as i32);
+      }
+    }
+    Ok(counts)
   }
 
   pub fn framebuffer_renderbuffer(
@@ -608,7 +753,7 @@ impl Engine {
     match pname {
       0x8CD0 => AttachmentQuery::Int(if present { 0x8218 } else { 0 }),
       0x8CD1 => AttachmentQuery::Null,
-      0x8CD2 | 0x8CD3 => {
+      0x8CD2..=0x8CD4 => {
         self.set_error(INVALID_OPERATION);
         AttachmentQuery::Error
       }
@@ -671,7 +816,7 @@ impl Engine {
       return match pname {
         0x8CD0 => AttachmentQuery::Int(0),
         0x8CD1 => AttachmentQuery::Null,
-        0x8CD2 | 0x8CD3 => {
+        0x8CD2..=0x8CD4 => {
           self.set_error(INVALID_OPERATION);
           AttachmentQuery::Error
         }
@@ -703,6 +848,13 @@ impl Engine {
       },
       0x8CD3 => match stored {
         Attachment::Texture { .. } => AttachmentQuery::Int(0),
+        Attachment::Renderbuffer(_) => {
+          self.set_error(INVALID_OPERATION);
+          AttachmentQuery::Error
+        }
+      },
+      0x8CD4 => match stored {
+        Attachment::Texture { layer, .. } => AttachmentQuery::Int(layer as i32),
         Attachment::Renderbuffer(_) => {
           self.set_error(INVALID_OPERATION);
           AttachmentQuery::Error
@@ -905,6 +1057,7 @@ impl Engine {
           view,
           texture,
           mip_level: 0,
+          layer: 0,
           format: wgpu::TextureFormat::Rgba8Unorm,
         })],
         depth: self.depth_view.clone(),
@@ -953,6 +1106,7 @@ impl Engine {
         view: image.view,
         texture: image.texture?,
         mip_level: image.mip_level,
+        layer: image.layer,
         format: image.format,
       }));
     }
@@ -1215,6 +1369,7 @@ impl Engine {
       texture: self.color.clone()?,
       view: self.color_view.clone()?,
       mip_level: 0,
+      layer: 0,
       format: wgpu::TextureFormat::Rgba8Unorm,
       width: self.width,
       height: self.height,
@@ -1237,6 +1392,7 @@ impl Engine {
       texture: image.texture?,
       view: image.view,
       mip_level: image.mip_level,
+      layer: image.layer,
       format: image.format,
       width: image.width,
       height: image.height,
@@ -1309,7 +1465,7 @@ impl Engine {
           origin: wgpu::Origin3d {
             x: src_x0 as u32,
             y: src_y,
-            z: 0,
+            z: source.layer,
           },
           aspect: wgpu::TextureAspect::All,
         },
@@ -1319,7 +1475,7 @@ impl Engine {
           origin: wgpu::Origin3d {
             x: dst_x0 as u32,
             y: dst_y,
-            z: 0,
+            z: dest.layer,
           },
           aspect: wgpu::TextureAspect::All,
         },
@@ -1411,8 +1567,17 @@ impl Engine {
 
   fn resolve(&self, attachment: &Attachment) -> Option<Resolved> {
     match attachment {
-      Attachment::Texture { texture, level } => {
-        let image = self.draw.textures.get(*texture)?.attachment(*level)?;
+      Attachment::Texture {
+        texture,
+        level,
+        layer,
+      } => {
+        let stored = self.draw.textures.get(*texture)?;
+        let image = if stored.layered() {
+          stored.attachment_layer(*level, *layer)?
+        } else {
+          stored.attachment(*level)?
+        };
         Some(Resolved {
           format: image.format,
           texture: Some(image.texture),
@@ -1422,6 +1587,7 @@ impl Engine {
           depth: image.depth,
           stencil: image.stencil,
           mip_level: *level,
+          layer: *layer,
           samples: 0,
         })
       }
@@ -1441,6 +1607,7 @@ impl Engine {
           depth: renderbuffer.depth,
           stencil: renderbuffer.stencil,
           mip_level: 0,
+          layer: 0,
           samples: renderbuffer.samples,
         })
       }
@@ -1452,6 +1619,7 @@ struct BlitImage {
   texture: wgpu::Texture,
   view: wgpu::TextureView,
   mip_level: u32,
+  layer: u32,
   format: wgpu::TextureFormat,
   width: u32,
   height: u32,
@@ -1479,8 +1647,49 @@ struct Resolved {
   depth: bool,
   stencil: bool,
   mip_level: u32,
+  layer: u32,
   /// OpenGL sample count. Textures and single-sample renderbuffers are 0.
   samples: u32,
+}
+
+fn invalidate_attachment(attachment: u32, user: bool) -> bool {
+  const COLOR: u32 = 0x1800;
+  const DEPTH: u32 = 0x1801;
+  const STENCIL: u32 = 0x1802;
+  const BACK: u32 = 0x0405;
+  if user {
+    (COLOR_ATTACHMENT0..COLOR_ATTACHMENT0 + 4).contains(&attachment)
+      || matches!(
+        attachment,
+        DEPTH_ATTACHMENT | STENCIL_ATTACHMENT | DEPTH_STENCIL_ATTACHMENT
+      )
+  } else {
+    matches!(attachment, COLOR | DEPTH | STENCIL | BACK)
+  }
+}
+
+fn renderbuffer_gpu_format(
+  engine: &Engine,
+  format: u32,
+) -> Option<wgpu::TextureFormat> {
+  if matches!(format, RGBA4 | RGB5_A1 | RGB565 | RGBA8) {
+    Some(wgpu::TextureFormat::Rgba8Unorm)
+  } else if format == SRGB8_ALPHA8 && engine.caps.srgb {
+    Some(wgpu::TextureFormat::Rgba8UnormSrgb)
+  } else if matches!(format, RGBA16F | RGB16F)
+    && engine.caps.color_buffer_half_float
+  {
+    Some(wgpu::TextureFormat::Rgba16Float)
+  } else if matches!(format, RGBA32F | RGB32F) && engine.caps.color_buffer_float
+  {
+    Some(wgpu::TextureFormat::Rgba32Float)
+  } else if matches!(format, DEPTH_COMPONENT16 | DEPTH_COMPONENT24) {
+    Some(wgpu::TextureFormat::Depth24Plus)
+  } else if matches!(format, STENCIL_INDEX8 | DEPTH24_STENCIL8) {
+    Some(wgpu::TextureFormat::Depth24PlusStencil8)
+  } else {
+    None
+  }
 }
 
 impl Engine {

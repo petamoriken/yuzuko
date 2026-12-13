@@ -795,7 +795,7 @@ impl Engine {
         origin: wgpu::Origin3d {
           x: x as u32,
           y: wgpu_y,
-          z: 0,
+          z: color.layer,
         },
         aspect: wgpu::TextureAspect::All,
       },
