@@ -473,6 +473,28 @@ Yuzuko.test("an ImageBitmap is sampled as a texture", async () => {
   device.destroy();
 });
 
+Yuzuko.test("a GPUTexture bind group resource binds its default view", async () => {
+  const adapter = await adapterOrSkip();
+  if (!adapter) {
+    return;
+  }
+  const device = await adapter.requestDevice();
+  const image = new ImageData(new Uint8ClampedArray([0, 255, 0, 255]), 1, 1);
+  const bitmap = await createImageBitmap(image);
+  const target = device.createTexture({
+    size: [4, 4],
+    format: "rgba8unorm",
+    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+  });
+  device.pushErrorScope("validation");
+  drawBitmap(device, target, "rgba8unorm", bitmap, true);
+  const error = await device.popErrorScope();
+  assert(error === null, `no validation error: ${error?.message}`);
+  const pixel = channels(await readPixel(device, target, 0, 0), "rgba8unorm");
+  assert(pixel.g > 200 && pixel.r < 40 && pixel.b < 40, "sampled green");
+  device.destroy();
+});
+
 Yuzuko.test("two canvases keep distinct textures", async () => {
   const adapter = await adapterOrSkip();
   if (!adapter) {

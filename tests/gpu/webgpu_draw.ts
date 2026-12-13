@@ -122,6 +122,7 @@ export function drawBitmap(
   texture: GPUTexture,
   format: GPUTextureFormat,
   bitmap: ImageBitmap,
+  bindTexture = false,
 ) {
   const image = device.createTexture({
     size: [bitmap.width, bitmap.height],
@@ -151,7 +152,7 @@ export function drawBitmap(
     layout: pipeline.getBindGroupLayout(0),
     entries: [
       { binding: 0, resource: sampler },
-      { binding: 1, resource: image.createView() },
+      { binding: 1, resource: bindTexture ? image : image.createView() },
     ],
   });
   const encoder = device.createCommandEncoder();

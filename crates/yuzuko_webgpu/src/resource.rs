@@ -622,80 +622,14 @@ impl GpuTexture {
   pub(crate) fn wgpu_texture(&self) -> Option<wgpu::Texture> {
     self.texture.borrow().clone()
   }
-}
 
-#[op(name = "GPUTexture")]
-impl GpuTexture {
-  #[getter]
-  fn label(&self) -> String {
-    self.label.get()
-  }
-
-  #[setter]
-  fn label(&self, value: String) {
-    self.label.set(value);
-  }
-
-  #[getter]
-  fn format(&self) -> String {
-    format_name(self.format).to_string()
-  }
-
-  #[getter]
-  fn width(&self) -> u32 {
-    self.width
-  }
-
-  #[getter]
-  fn height(&self) -> u32 {
-    self.height
-  }
-
-  #[getter]
-  fn depth_or_array_layers(&self) -> u32 {
-    self.requested_depth
-  }
-
-  #[getter]
-  fn dimension(&self) -> String {
-    texture_dimension_name(self.requested_dimension).to_string()
-  }
-
-  #[getter]
-  fn mip_level_count(&self) -> u32 {
-    self.requested_mips
-  }
-
-  #[getter]
-  fn sample_count(&self) -> u32 {
-    self.sample_count
-  }
-
-  #[getter]
-  fn usage(&self) -> u32 {
-    self.usage
-  }
-
-  #[getter]
-  fn texture_binding_view_dimension(&self, scope: &mut v8::PinScope) -> Js {
-    let Some(dimension) = self.binding_view else {
-      let value: v8::Local<v8::Value> = v8::undefined(scope).into();
-      return Js(v8::Global::new(scope, value));
-    };
-    let Some(text) = v8::String::new(scope, view_dimension_name(dimension))
-    else {
-      let value: v8::Local<v8::Value> = v8::undefined(scope).into();
-      return Js(v8::Global::new(scope, value));
-    };
-    let value: v8::Local<v8::Value> = text.into();
-    Js(v8::Global::new(scope, value))
-  }
-
-  fn create_view(
+  /// The view `createView(descriptor)` returns. A `GPUTexture` bind group
+  /// resource uses this with no descriptor, which is its default view.
+  pub(crate) fn build_view(
     &self,
     scope: &mut v8::PinScope,
     descriptor: Option<v8::Local<v8::Value>>,
-  ) -> Result<New<GpuTextureView>, OpError> {
+  ) -> Result<GpuTextureView, OpError> {
     if self.lost.load(Ordering::SeqCst) {
       return Err(crate::state::device_lost_error());
     }
@@ -805,12 +739,88 @@ impl GpuTexture {
         })
       }
     };
-    Ok(New(GpuTextureView {
+    Ok(GpuTextureView {
       view: RefCell::new(Some(view)),
       format,
       binding_mismatch,
       label: ObjectLabel::new(parts.label),
-    }))
+    })
+  }
+}
+
+#[op(name = "GPUTexture")]
+impl GpuTexture {
+  #[getter]
+  fn label(&self) -> String {
+    self.label.get()
+  }
+
+  #[setter]
+  fn label(&self, value: String) {
+    self.label.set(value);
+  }
+
+  #[getter]
+  fn format(&self) -> String {
+    format_name(self.format).to_string()
+  }
+
+  #[getter]
+  fn width(&self) -> u32 {
+    self.width
+  }
+
+  #[getter]
+  fn height(&self) -> u32 {
+    self.height
+  }
+
+  #[getter]
+  fn depth_or_array_layers(&self) -> u32 {
+    self.requested_depth
+  }
+
+  #[getter]
+  fn dimension(&self) -> String {
+    texture_dimension_name(self.requested_dimension).to_string()
+  }
+
+  #[getter]
+  fn mip_level_count(&self) -> u32 {
+    self.requested_mips
+  }
+
+  #[getter]
+  fn sample_count(&self) -> u32 {
+    self.sample_count
+  }
+
+  #[getter]
+  fn usage(&self) -> u32 {
+    self.usage
+  }
+
+  #[getter]
+  fn texture_binding_view_dimension(&self, scope: &mut v8::PinScope) -> Js {
+    let Some(dimension) = self.binding_view else {
+      let value: v8::Local<v8::Value> = v8::undefined(scope).into();
+      return Js(v8::Global::new(scope, value));
+    };
+    let Some(text) = v8::String::new(scope, view_dimension_name(dimension))
+    else {
+      let value: v8::Local<v8::Value> = v8::undefined(scope).into();
+      return Js(v8::Global::new(scope, value));
+    };
+    let value: v8::Local<v8::Value> = text.into();
+    Js(v8::Global::new(scope, value))
+  }
+
+  fn create_view(
+    &self,
+    scope: &mut v8::PinScope,
+    descriptor: Option<v8::Local<v8::Value>>,
+  ) -> Result<New<GpuTextureView>, OpError> {
+    self.build_view(scope, descriptor).map(New)
   }
 
   fn destroy(&self) {
@@ -2711,6 +2721,11 @@ fn owned_binding(
   value: v8::Local<v8::Value>,
 ) -> Result<OwnedBinding, OpError> {
   if let Some(view) = host_view(scope, value) {
+    return Ok(OwnedBinding::View(view.view()?, view.binding_mismatch()));
+  }
+  // A texture binds its default view, the one `createView()` returns.
+  if let Some(texture) = host_texture(scope, value) {
+    let view = texture.build_view(scope, None)?;
     return Ok(OwnedBinding::View(view.view()?, view.binding_mismatch()));
   }
   if let Some(sampler) = host_sampler(scope, value) {
