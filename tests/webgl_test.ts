@@ -161,6 +161,44 @@ Yuzuko.test("a uniform changes the next draw", () => {
   equal(read(gl, 1, 1), [0, 0, 255, 255], "blue");
 });
 
+Yuzuko.test("buffer writes and disabled attributes reach the next draw", () => {
+  const gl = new OffscreenCanvas(1, 1).getContext("webgl2");
+  assert(gl, "context");
+  const program = link(
+    gl,
+    "attribute vec2 a_pos;\nattribute vec4 a_color;\nvarying vec4 v_color;\n"
+      + "void main(){ v_color = a_color; gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+    "precision mediump float;\nvarying vec4 v_color;\nvoid main(){ gl_FragColor = v_color; }\n",
+  );
+  bindTriangle(gl, program);
+  const location = gl.getAttribLocation(program, "a_color");
+  const colors = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, colors);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(Array(3).fill([1, 0, 0, 1]).flat()), gl.DYNAMIC_DRAW);
+  gl.vertexAttribPointer(location, 4, gl.FLOAT, false, 0, 0);
+  gl.enableVertexAttribArray(location);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  equal(read(gl, 1, 1), [255, 0, 0, 255], "buffer red");
+  gl.bufferSubData(gl.ARRAY_BUFFER, 0, new Float32Array(Array(3).fill([0, 1, 0, 1]).flat()));
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  equal(read(gl, 1, 1), [0, 255, 0, 255], "bufferSubData green");
+  const other = gl.createBuffer();
+  gl.bindBuffer(gl.UNIFORM_BUFFER, other);
+  gl.bufferData(gl.UNIFORM_BUFFER, new Float32Array(Array(3).fill([0, 0, 1, 1]).flat()), gl.STATIC_DRAW);
+  gl.bindBuffer(gl.ARRAY_BUFFER, colors);
+  gl.copyBufferSubData(gl.UNIFORM_BUFFER, gl.ARRAY_BUFFER, 0, 0, 48);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  equal(read(gl, 1, 1), [0, 0, 255, 255], "copyBufferSubData blue");
+  gl.disableVertexAttribArray(location);
+  gl.vertexAttrib4f(location, 1, 1, 0, 1);
+  gl.drawArraysInstanced(gl.TRIANGLES, 0, 3, 2);
+  equal(read(gl, 1, 1), [255, 255, 0, 255], "disabled yellow");
+  gl.vertexAttrib4f(location, 0, 1, 1, 1);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  equal(read(gl, 1, 1), [0, 255, 255, 255], "disabled cyan");
+  assert(gl.getError() === gl.NO_ERROR, "error");
+});
+
 Yuzuko.test("drawElements keeps clip Z of -1 and 1", () => {
   const gl = new OffscreenCanvas(1, 1).getContext("webgl");
   assert(gl, "context");

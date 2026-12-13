@@ -425,6 +425,8 @@ impl GpuSampler {
 
 pub struct State {
   buffers: SlotMap<BufferKey, GpuBuffer>,
+  /// Vertex data already converted and uploaded for a `FLOAT` attribute.
+  vertex_cache: VertexCache,
   shaders: SlotMap<ShaderKey, Shader>,
   programs: SlotMap<ProgramKey, Program>,
   locations: SlotMap<LocationKey, Location>,
@@ -494,6 +496,7 @@ impl State {
     let default_feedback = feedbacks.insert(GpuFeedback::fresh());
     Self {
       buffers: SlotMap::with_key(),
+      vertex_cache: VertexCache::default(),
       shaders: SlotMap::with_key(),
       programs: SlotMap::with_key(),
       locations: SlotMap::with_key(),
@@ -687,6 +690,7 @@ impl Engine {
     };
     buffer.bytes = data.to_vec();
     buffer.usage = usage;
+    self.draw.vertex_cache.forget(buffer_key);
   }
 
   pub fn buffer_parameter(&mut self, target: u32, pname: u32) -> Option<i32> {
@@ -735,6 +739,7 @@ impl Engine {
       return;
     }
     buffer.bytes[start..end].copy_from_slice(data);
+    self.draw.vertex_cache.forget(buffer_key);
   }
 
   /// Copy between the three bound targets. An element-array buffer cannot
@@ -798,6 +803,7 @@ impl Engine {
         return;
       }
       buffer.bytes.copy_within(read_off..read_end, write_off);
+      self.draw.vertex_cache.forget(read_key);
       return;
     }
     let Some(source) = self.draw.buffers.get(read_key) else {
@@ -818,6 +824,7 @@ impl Engine {
       return;
     }
     dest.bytes[write_off..write_end].copy_from_slice(&copied);
+    self.draw.vertex_cache.forget(write_key);
   }
 
   /// Bytes for `getBufferSubData`. `None` records the GL error and writes nothing.
@@ -2620,6 +2627,16 @@ impl Engine {
       self.queue.write_buffer(&buffer, 0, &record.shadow);
       record.dirty = false;
     }
+    // The stencil side and transform feedback read the fetched vertices.
+    let keep_data =
+      self.draw.stencil_test || self.active_feedback_key().is_some();
+    // The first element when this draw reads `first..first + n` in order.
+    let in_order = assembled.first().copied().filter(|&first| {
+      assembled
+        .iter()
+        .enumerate()
+        .all(|(at, &index)| index == first.wrapping_add(at as u32))
+    });
     let attribs = self.draw.vao.attribs;
     let current = self.draw.current;
     let mut steps = [255u8; MAX_ATTRIBS];
@@ -2631,13 +2648,14 @@ impl Engine {
         return;
       }
       let attrib = attribs[location];
-      let instanced = attrib.divisor > 0;
+      // A disabled attribute reads the current value for every vertex, so it
+      // is one element per instance rather than one per vertex.
+      let instanced = attrib.divisor > 0 || !attrib.enabled;
       let count = if instanced {
         instances
       } else {
         assembled.len() as u32
       };
-      let mut data = Vec::with_capacity(count as usize * 4);
       let bytes = attrib
         .buffer
         .and_then(|key| self.draw.buffers.get(key))
@@ -2648,9 +2666,69 @@ impl Engine {
       }
       let shader_components = components(&input.type_name);
       let integer_shader = integer_attribute(&input.type_name);
+      // A `FLOAT` attribute read by a float input is copied as bytes. This is
+      // the common case, and a draw of a large mesh spends its time here.
+      // Vertices read in order are uploaded once and reused until the buffer
+      // changes, unless this draw also reads them on the CPU.
+      if attrib.enabled && attrib.type_ == FLOAT && !integer_shader {
+        let cache_key = match (instanced || keep_data, in_order, attrib.buffer)
+        {
+          (false, Some(first), Some(buffer)) => Some(VertexCacheKey {
+            buffer,
+            offset: attrib.offset,
+            stride: attrib.stride,
+            size: attrib.size,
+            components: shader_components,
+            first,
+            count,
+          }),
+          _ => None,
+        };
+        let cached = cache_key.and_then(|key| self.draw.vertex_cache.get(&key));
+        let mut data = Vec::new();
+        let uploaded = if cached.is_some() {
+          cached
+        } else {
+          data.reserve(count as usize * shader_components * 4);
+          copy_float_attribute(
+            &mut data,
+            bytes.unwrap_or(&[]),
+            attrib,
+            shader_components,
+            count,
+            |slot| {
+              if instanced {
+                slot / attrib.divisor.max(1)
+              } else {
+                assembled[slot as usize]
+              }
+            },
+          );
+          cache_key.filter(|_| !data.is_empty()).map(|key| {
+            let buffer = upload_vertices(&self.device, &data);
+            self.draw.vertex_cache.insert(key, buffer.clone());
+            data = Vec::new();
+            buffer
+          })
+        };
+        steps[location] = u8::from(instanced);
+        fetched.push(Fetched {
+          location: input.location,
+          format: vertex_format(&input.type_name),
+          step: if instanced {
+            wgpu::VertexStepMode::Instance
+          } else {
+            wgpu::VertexStepMode::Vertex
+          },
+          data,
+          uploaded,
+        });
+        continue;
+      }
+      let mut data = Vec::with_capacity(count as usize * shader_components * 4);
       for slot in 0..count {
         let source = if instanced {
-          slot / attrib.divisor
+          slot / attrib.divisor.max(1)
         } else {
           assembled[slot as usize]
         };
@@ -2695,6 +2773,7 @@ impl Engine {
           wgpu::VertexStepMode::Vertex
         },
         data,
+        uploaded: None,
       });
     }
     if let Some(location) = vertex_id {
@@ -2713,6 +2792,7 @@ impl Engine {
         format: wgpu::VertexFormat::Sint32,
         step: wgpu::VertexStepMode::Vertex,
         data,
+        uploaded: None,
       });
     }
     let topology = match mode {
@@ -2736,15 +2816,20 @@ impl Engine {
       self.set_error(INVALID_OPERATION);
       return;
     }
-    let side = stencil_side(
-      self.draw.cull.enabled,
-      self.draw.cull.face,
-      self.draw.cull.cw,
-      mode,
-      &fetched,
-      assembled.len(),
-    );
     let stencil_on = self.draw.stencil_test && images.stencil;
+    // The winding of every triangle is read only when the stencil test uses it.
+    let side = if stencil_on {
+      stencil_side(
+        self.draw.cull.enabled,
+        self.draw.cull.face,
+        self.draw.cull.cw,
+        mode,
+        &fetched,
+        assembled.len(),
+      )
+    } else {
+      StencilSide::Front
+    };
     let stencil = if stencil_on {
       stencil_key(&self.draw.stencil_front, &self.draw.stencil_back, side)
     } else {
@@ -2826,25 +2911,11 @@ impl Engine {
     }
     let mut vertex_buffers = Vec::new();
     for item in &fetched {
-      if item.data.is_empty() {
-        continue;
+      if let Some(buffer) = &item.uploaded {
+        vertex_buffers.push(buffer.clone());
+      } else if !item.data.is_empty() {
+        vertex_buffers.push(upload_vertices(&device, &item.data));
       }
-      let size = item.data.len().div_ceil(4) * 4;
-      let mut padded = item.data.clone();
-      padded.resize(size, 0);
-      let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("yuzuko-webgl-attrib"),
-        size: size as u64,
-        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: true,
-      });
-      buffer
-        .slice(..)
-        .get_mapped_range_mut()
-        .unwrap()
-        .copy_from_slice(&padded);
-      buffer.unmap();
-      vertex_buffers.push(buffer);
     }
     let depth_texture = images.depth_texture;
     let wrote_depth =
@@ -3213,6 +3284,7 @@ impl Engine {
       };
       if end <= buffer.bytes.len() {
         buffer.bytes[start..end].copy_from_slice(bytes);
+        self.draw.vertex_cache.forget(slot.buffer);
         cursors[index] = end as u32;
       }
     }
@@ -4121,6 +4193,7 @@ impl Engine {
         continue;
       }
       self.draw.buffers.remove(key);
+      self.draw.vertex_cache.forget(key);
       removed.push(key.data().as_ffi());
     }
     removed
@@ -4498,6 +4571,81 @@ struct Fetched {
   format: wgpu::VertexFormat,
   step: wgpu::VertexStepMode,
   data: Vec<u8>,
+  /// The same vertices, already on the GPU. `data` is then empty.
+  uploaded: Option<wgpu::Buffer>,
+}
+
+/// One `FLOAT` attribute read for the vertices `first..first + count` in order.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct VertexCacheKey {
+  buffer: BufferKey,
+  offset: i32,
+  stride: i32,
+  size: i32,
+  components: usize,
+  first: u32,
+  count: u32,
+}
+
+/// Converted vertex data that later draws reuse while the WebGL buffer is
+/// unchanged. Every write to a buffer forgets that buffer's entries.
+#[derive(Default)]
+struct VertexCache {
+  entries: HashMap<VertexCacheKey, wgpu::Buffer>,
+  bytes: u64,
+}
+
+impl VertexCache {
+  /// Entries past this total are dropped before another is added.
+  const LIMIT: u64 = 256 << 20;
+
+  fn get(&self, key: &VertexCacheKey) -> Option<wgpu::Buffer> {
+    self.entries.get(key).cloned()
+  }
+
+  fn insert(&mut self, key: VertexCacheKey, buffer: wgpu::Buffer) {
+    if self.bytes + buffer.size() > Self::LIMIT {
+      self.entries.clear();
+      self.bytes = 0;
+    }
+    self.bytes += buffer.size();
+    if let Some(old) = self.entries.insert(key, buffer) {
+      self.bytes -= old.size();
+    }
+  }
+
+  fn forget(&mut self, buffer: BufferKey) {
+    if self.entries.is_empty() {
+      return;
+    }
+    let mut freed = 0;
+    self.entries.retain(|key, stored| {
+      let keep = key.buffer != buffer;
+      if !keep {
+        freed += stored.size();
+      }
+      keep
+    });
+    self.bytes -= freed;
+  }
+}
+
+/// A buffer for `data`, mapped at creation. Every component is 4 bytes, so
+/// the data fills it.
+fn upload_vertices(device: &wgpu::Device, data: &[u8]) -> wgpu::Buffer {
+  let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+    label: Some("yuzuko-webgl-attrib"),
+    size: data.len() as u64,
+    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+    mapped_at_creation: true,
+  });
+  buffer
+    .slice(..)
+    .get_mapped_range_mut()
+    .unwrap()
+    .copy_from_slice(data);
+  buffer.unmap();
+  buffer
 }
 
 pub(crate) fn key<K: Key>(raw: u64) -> K {
@@ -5468,6 +5616,52 @@ fn read_integer(bytes: &[u8], at: usize, type_: u32) -> u32 {
       u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
     }
     _ => 0,
+  }
+}
+
+/// Appends `count` vertices of a `FLOAT` attribute, `shader_components` floats
+/// each, as `fetch` would produce them. `source` maps a vertex slot to the
+/// element it reads. A vertex that runs past the buffer reads its components
+/// one at a time, so a component outside the buffer is 0.
+fn copy_float_attribute(
+  data: &mut Vec<u8>,
+  bytes: &[u8],
+  attrib: Attrib,
+  shader_components: usize,
+  count: u32,
+  source: impl Fn(u32) -> u32,
+) {
+  const DEFAULTS: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+  let size = attrib.size.clamp(1, 4) as usize;
+  let copied = size.min(shader_components) * 4;
+  let stride = if attrib.stride == 0 {
+    size * 4
+  } else {
+    attrib.stride as usize
+  };
+  let offset = attrib.offset as usize;
+  for slot in 0..count {
+    let start = offset + source(slot) as usize * stride;
+    match bytes.get(start..start + copied) {
+      Some(row) => data.extend_from_slice(row),
+      None => {
+        let value = fetch(
+          bytes,
+          attrib.offset,
+          attrib.stride,
+          source(slot),
+          attrib.size,
+          FLOAT,
+          false,
+        );
+        for component in value.iter().take(copied / 4) {
+          data.extend(component.to_le_bytes());
+        }
+      }
+    }
+    for component in DEFAULTS.iter().take(shader_components).skip(size) {
+      data.extend(component.to_le_bytes());
+    }
   }
 }
 
