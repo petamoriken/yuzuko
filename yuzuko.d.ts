@@ -20404,7 +20404,8 @@ interface WebGLRenderingContextBase {
    */
   hint(target: number, mode: number): void;
   /**
-   * The factor and units are stored. They do not change fragments.
+   * Units are truncated toward zero to a signed 32-bit integer. A magnitude
+   * outside that range saturates.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/polygonOffset)
    */
