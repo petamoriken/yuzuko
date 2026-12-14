@@ -1456,10 +1456,13 @@ impl App {
     &mut self,
     window: &Window,
   ) -> Option<wgpu::Surface<'static>> {
-    if self.instance.is_none()
-      && let Some(instance) = crate::gpu::cloned_instance()
-    {
-      self.instance = Some(instance);
+    if self.instance.is_none() {
+      // `ensure` leaks the process device. A private instance is dropped
+      // after the window, and wgpu's GLES backend then panics on Windows.
+      let _ = crate::gpu::ensure();
+      if let Some(instance) = crate::gpu::cloned_instance() {
+        self.instance = Some(instance);
+      }
     }
     let instance = self.instance.get_or_insert_with(|| {
       wgpu::Instance::new(crate::gpu::instance_descriptor())
