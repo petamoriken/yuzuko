@@ -23,14 +23,16 @@ pub struct AbortSignal {
   /// cycle is traced, so it does not root the signal by itself.
   wrapper: RefCell<Option<v8::TracedReference<v8::Object>>>,
   /// Signals this one follows. Weak, so a composite signal does not keep
-  /// its sources alive.
+  /// its sources alive. Cleared entries are dropped on the next link.
   source_signals: RefCell<Vec<v8::cppgc::WeakMember<HostObject<AbortSignal>>>>,
   /// Signals that follow this one. Weak, so a source does not keep an
-  /// unused composite signal alive.
+  /// unused composite signal alive. Cleared entries are dropped on the
+  /// next link.
   dependent_signals:
     RefCell<Vec<v8::cppgc::WeakMember<HostObject<AbortSignal>>>>,
   /// Composite signals that still have abort listeners. Strong only while
-  /// those listeners exist, which is what keeps them observable.
+  /// those listeners exist and the composite can still abort. An aborted
+  /// composite is removed, including from sources that did not abort.
   observed: RefCell<Vec<v8::cppgc::Member<HostObject<AbortSignal>>>>,
 }
 
@@ -280,19 +282,23 @@ pub(crate) fn abort_signal(
   }
   let reason = abort_reason(scope, reason);
   let reason = traced(scope, reason);
+  // Composite signals link directly to non-dependent sources, so these
+  // dependents are the whole graph. Every `.aborted` flag is set before
+  // any abort callback runs.
   mark_aborted(scope, signal, &reason);
-  // Dependents are marked before this signal's abort event. Their own
-  // abort events run after it, in link order.
   let dependents = live_dependents(scope, signal);
   for dependent in &dependents {
     let dependent = v8::Local::new(scope, dependent);
     mark_aborted(scope, dependent, &reason);
   }
-  clear_graph(scope, signal);
+  for dependent in &dependents {
+    let dependent = v8::Local::new(scope, dependent);
+    unlink(scope, dependent);
+  }
+  unlink(scope, signal);
   dispatch_abort(scope, signal);
   for dependent in &dependents {
     let dependent = v8::Local::new(scope, dependent);
-    clear_graph(scope, dependent);
     dispatch_abort(scope, dependent);
   }
 }
@@ -381,8 +387,12 @@ fn follow_signals(
   for source in &sources {
     let source = v8::Local::new(scope, source);
     if is_aborted(scope, source)? {
+      // Already aborted: copy the reason and return. Abort steps do not
+      // run, so the new signal has no abort event.
       let reason = signal_reason(scope, source);
-      abort_signal(scope, signal, reason);
+      let reason = abort_reason(scope, reason);
+      let reason = traced(scope, reason);
+      mark_aborted(scope, signal, &reason);
       return Ok(());
     }
   }
@@ -480,6 +490,7 @@ fn link_root(
   {
     let signal = &unsafe { dependent_ptr.as_ref() }.value;
     let mut sources = signal.source_signals.borrow_mut();
+    compact_weak(&mut sources);
     if !weak_contains(&sources, source) {
       sources.push(v8::cppgc::WeakMember::new(source));
     }
@@ -487,6 +498,7 @@ fn link_root(
   {
     let signal = &unsafe { source.as_ref() }.value;
     let mut dependents = signal.dependent_signals.borrow_mut();
+    compact_weak(&mut dependents);
     if !weak_contains(&dependents, &dependent_ptr) {
       dependents.push(v8::cppgc::WeakMember::new(&dependent_ptr));
     }
@@ -506,16 +518,7 @@ fn weak_contains(
 fn live_sources(
   signal: &AbortSignal,
 ) -> Vec<v8::cppgc::UnsafePtr<HostObject<AbortSignal>>> {
-  let mut sources = Vec::new();
-  for source in signal.source_signals.borrow().iter() {
-    if unsafe { source.get() }.is_none() {
-      continue;
-    }
-    if let Some(pointer) = unsafe { v8::cppgc::UnsafePtr::new(source) } {
-      sources.push(pointer);
-    }
-  }
-  sources
+  weak_pointers(&signal.source_signals)
 }
 
 fn live_dependents(
@@ -528,17 +531,7 @@ fn live_dependents(
     let Some(host) = (unsafe { host_ref::<AbortSignal>(scope, signal) }) else {
       return Vec::new();
     };
-    let dependents = host.get().dependent_signals.borrow();
-    let mut pointers = Vec::new();
-    for dependent in dependents.iter() {
-      if unsafe { dependent.get() }.is_none() {
-        continue;
-      }
-      if let Some(pointer) = unsafe { v8::cppgc::UnsafePtr::new(dependent) } {
-        pointers.push(pointer);
-      }
-    }
-    pointers
+    weak_pointers(&host.get().dependent_signals)
   };
   let mut dependents = Vec::new();
   for dependent in pointers {
@@ -606,13 +599,71 @@ fn mark_aborted(
   *slot = Some(traced(scope, reason));
 }
 
-fn clear_graph(scope: &mut v8::PinScope, signal: v8::Local<v8::Object>) {
+/// Drops this signal from the abort graph.
+///
+/// A composite that followed several sources is removed from each of them.
+/// Otherwise a source that did not abort would keep the aborted composite
+/// alive through `observed`.
+fn unlink(scope: &mut v8::PinScope, signal: v8::Local<v8::Object>) {
+  let Some(self_ptr) = (unsafe { host_gc::<AbortSignal>(scope, signal) })
+  else {
+    return;
+  };
+  let sources = {
+    let Some(host) = (unsafe { host_ref::<AbortSignal>(scope, signal) }) else {
+      return;
+    };
+    live_sources(host.get())
+  };
+  for source in &sources {
+    let source = &unsafe { source.as_ref() }.value;
+    forget_observed(source, &self_ptr);
+    forget_weak(&mut source.dependent_signals.borrow_mut(), &self_ptr);
+  }
+  let dependents = {
+    let Some(host) = (unsafe { host_ref::<AbortSignal>(scope, signal) }) else {
+      return;
+    };
+    weak_pointers(&host.get().dependent_signals)
+  };
+  for dependent in &dependents {
+    let dependent = &unsafe { dependent.as_ref() }.value;
+    forget_weak(&mut dependent.source_signals.borrow_mut(), &self_ptr);
+  }
   let Some(host) = (unsafe { host_ref::<AbortSignal>(scope, signal) }) else {
     return;
   };
   host.get().source_signals.borrow_mut().clear();
   host.get().dependent_signals.borrow_mut().clear();
   host.get().observed.borrow_mut().clear();
+}
+
+fn weak_pointers(
+  list: &RefCell<Vec<v8::cppgc::WeakMember<HostObject<AbortSignal>>>>,
+) -> Vec<v8::cppgc::UnsafePtr<HostObject<AbortSignal>>> {
+  let mut list = list.borrow_mut();
+  compact_weak(&mut list);
+  let mut pointers = Vec::new();
+  for member in list.iter() {
+    if let Some(pointer) = unsafe { v8::cppgc::UnsafePtr::new(member) } {
+      pointers.push(pointer);
+    }
+  }
+  pointers
+}
+
+fn compact_weak(
+  list: &mut Vec<v8::cppgc::WeakMember<HostObject<AbortSignal>>>,
+) {
+  list.retain(|member| !member.get_rust_obj().is_null());
+}
+
+fn forget_weak(
+  list: &mut Vec<v8::cppgc::WeakMember<HostObject<AbortSignal>>>,
+  signal: &v8::cppgc::UnsafePtr<HostObject<AbortSignal>>,
+) {
+  let target = signal.get_rust_obj();
+  list.retain(|member| member.get_rust_obj() != target);
 }
 
 fn dispatch_abort(scope: &mut v8::PinScope, signal: v8::Local<v8::Object>) {

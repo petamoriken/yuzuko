@@ -382,11 +382,16 @@ fn text_encoder_is_a_cppgc_class() {
 
 #[test]
 fn abort_signal_any_keeps_source_and_dependent_weak() {
-  let output = yuzuko(&["test", "-A", "tests/abort/abort_test.ts"]);
+  let output = Command::new(env!("CARGO_BIN_EXE_yuzuko"))
+    .current_dir(workspace())
+    .args(["test", "-A", "tests/abort/abort_test.ts"])
+    .env("YUZUKO_TEST_INPUT", "1")
+    .output()
+    .expect("spawn yuzuko");
   assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
   let stdout = text(&output.stdout);
   assert!(
-    stdout.contains("ok | 2 passed | 0 failed | 0 ignored\n"),
+    stdout.contains("ok | 15 passed | 0 failed | 0 ignored\n"),
     "{stdout}"
   );
 }
