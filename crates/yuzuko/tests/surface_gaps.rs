@@ -101,23 +101,25 @@ const SCRIPT: &str = r#"
     const event = new TouchEvent("touchstart", { touches: [touch] });
     const spread = [...event.touches];
     assert(spread.length === 1 && spread[0] === touch, "TouchList iterator");
-    let illegal = false;
-    try {
-      TouchList.prototype[Symbol.iterator].call({});
-    } catch (error) {
-      illegal = error instanceof TypeError && error.message === "illegal invocation";
-    }
-    assert(illegal, "TouchList illegal invocation");
+    assert(
+      TouchList.prototype[Symbol.iterator] === Array.prototype.values,
+      "TouchList values",
+    );
+    assert(
+      [...TouchList.prototype[Symbol.iterator].call({})].length === 0,
+      "TouchList plain receiver",
+    );
   }
 
   if (typeof DOMRectList === "function") {
-    let illegal = false;
-    try {
-      DOMRectList.prototype[Symbol.iterator].call({});
-    } catch (error) {
-      illegal = error instanceof TypeError && error.message === "illegal invocation";
-    }
-    assert(illegal, "DOMRectList illegal invocation");
+    assert(
+      DOMRectList.prototype[Symbol.iterator] === Array.prototype.values,
+      "DOMRectList values",
+    );
+    assert(
+      [...DOMRectList.prototype[Symbol.iterator].call({})].length === 0,
+      "DOMRectList plain receiver",
+    );
   }
 
   if (typeof ImageDecoder === "function") {
@@ -139,6 +141,10 @@ const SCRIPT: &str = r#"
     assert(list[1] === undefined, "index past the end");
     const spread = [...list];
     assert(spread.length === 1 && spread[0] === track, "ImageTrackList iterator");
+    assert(
+      ImageTrackList.prototype[Symbol.iterator] === Array.prototype.values,
+      "ImageTrackList values",
+    );
     decoder.close();
   }
 

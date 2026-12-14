@@ -647,152 +647,6 @@ impl AudioParam {
 }
 
 #[repr(C)]
-pub struct AudioParamMap {
-  node: u64,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for AudioParamMap {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"AudioParamMap"
-  }
-}
-
-#[op]
-impl AudioParamMap {
-  #[getter]
-  fn size(&self) -> u32 {
-    engine::worklet_param_ids(self.node).len() as u32
-  }
-
-  #[length(1)]
-  fn get(&self, scope: &mut v8::PinScope, name: String) -> Js {
-    let params = engine::worklet_param_ids(self.node);
-    if let Some((_, id)) = params.into_iter().find(|(found, _)| found == &name)
-    {
-      return param_js(scope, id);
-    }
-    let missing: v8::Local<v8::Value> = v8::undefined(scope).into();
-    Js(v8::Global::new(scope, missing))
-  }
-
-  #[length(1)]
-  fn has(&self, name: String) -> bool {
-    engine::worklet_param_ids(self.node)
-      .iter()
-      .any(|(found, _)| found == &name)
-  }
-
-  /// Walks descriptor order. A throw from the callback propagates.
-  #[length(1)]
-  fn for_each(
-    &self,
-    scope: &mut v8::PinScope,
-    args: &v8::FunctionCallbackArguments,
-  ) -> Result<(), OpError> {
-    let callback = args.get(0);
-    let Ok(callback) = v8::Local::<v8::Function>::try_from(callback) else {
-      return Err(OpError::type_("AudioParamMap.forEach requires a function"));
-    };
-    let this_arg = if args.length() > 1 {
-      args.get(1)
-    } else {
-      v8::undefined(scope).into()
-    };
-    let callback = v8::Global::new(scope, callback);
-    let this_arg = v8::Global::new(scope, this_arg);
-    let parent = v8::Global::new(scope, args.this());
-    for (name, id) in engine::worklet_param_ids(self.node) {
-      let called = {
-        v8::tc_scope!(let tc, scope);
-        let callback = v8::Local::new(tc, &callback);
-        let this_arg = v8::Local::new(tc, &this_arg);
-        let parent = v8::Local::new(tc, &parent);
-        let param = match engine::param_object(id) {
-          Some(object) => {
-            let object = v8::Local::new(tc, &object);
-            v8::Local::<v8::Value>::from(object)
-          }
-          None => v8::undefined(tc).into(),
-        };
-        let key = v8::String::new(tc, &name).unwrap();
-        match callback.call(tc, this_arg, &[param, key.into(), parent.into()]) {
-          Some(_) => Ok(()),
-          None => Err(tc.exception().map(|value| v8::Global::new(tc, value))),
-        }
-      };
-      match called {
-        Ok(()) => {}
-        Err(Some(thrown)) => return Err(OpError::Thrown(Box::new(thrown))),
-        Err(None) => {
-          return Err(OpError::type_("AudioParamMap.forEach failed"));
-        }
-      }
-    }
-    Ok(())
-  }
-}
-
-fn install_param_map_iterator(scope: &mut v8::PinScope) {
-  let templ = AudioParamMap::template(scope);
-  let Some(ctor) = templ.get_function(scope) else {
-    return;
-  };
-  let Some(key) = v8::String::new(scope, "prototype") else {
-    return;
-  };
-  let Some(prototype) = ctor.get(scope, key.into()) else {
-    return;
-  };
-  let Ok(prototype) = v8::Local::<v8::Object>::try_from(prototype) else {
-    return;
-  };
-  let Some(function) = v8::Function::new(scope, param_map_entries) else {
-    return;
-  };
-  let symbol = v8::Symbol::get_iterator(scope);
-  let _ = prototype.define_own_property(
-    scope,
-    symbol.into(),
-    function.into(),
-    v8::PropertyAttribute::DONT_ENUM,
-  );
-}
-
-fn param_map_entries(
-  scope: &mut v8::PinScope,
-  args: v8::FunctionCallbackArguments,
-  mut ret: v8::ReturnValue,
-) {
-  let node =
-    unsafe { yuzuko_core::op::host_ref::<AudioParamMap>(scope, args.this()) }
-      .map(|map| map.get().node);
-  let list = v8::Array::new(scope, 0);
-  if let Some(node) = node {
-    for (name, id) in engine::worklet_param_ids(node) {
-      let pair = v8::Array::new(scope, 2);
-      if let Some(key) = v8::String::new(scope, &name) {
-        yuzuko_core::define_element(scope, pair.into(), 0, key.into());
-      }
-      if let Some(object) = engine::param_object(id) {
-        let object = v8::Local::new(scope, object);
-        yuzuko_core::define_element(scope, pair.into(), 1, object.into());
-      }
-      let length = list.length();
-      yuzuko_core::define_element(scope, list.into(), length, pair.into());
-    }
-  }
-  let symbol = v8::Symbol::get_iterator(scope);
-  if let Some(next) = list.get(scope, symbol.into())
-    && let Ok(next) = v8::Local::<v8::Function>::try_from(next)
-    && let Some(iterator) = next.call(scope, list.into(), &[])
-  {
-    ret.set(iterator);
-  }
-}
-
-#[repr(C)]
 pub struct AudioNode {
   pub base: EventTarget,
   pub id: u64,
@@ -3039,6 +2893,10 @@ impl AudioWorkletNode {
     let mut node_shell = shell(context, &opts, inputs, outputs);
     node_shell.outputs = outputs;
     node_shell.inputs = inputs;
+    let listed: Vec<(String, u64)> = params
+      .iter()
+      .map(|param| (param.name.clone(), param.id))
+      .collect();
     engine::register_worklet_node(
       id,
       node_shell,
@@ -3050,9 +2908,16 @@ impl AudioWorkletNode {
       script,
     );
     engine::set_node_port(id, port);
-    let map = unsafe {
-      yuzuko_core::op::wrap_instance(scope, AudioParamMap { node: id })
-    };
+    let mut entries = Vec::new();
+    for (name, param_id) in listed {
+      let Some(object) = engine::param_object(param_id) else {
+        continue;
+      };
+      let object = v8::Local::new(scope, object);
+      entries.push((name, v8::Local::<v8::Value>::from(object)));
+    }
+    let map = yuzuko_core::readonly_value_map(scope, "AudioParamMap", entries)
+      .expect("AudioParamMap");
     engine::set_parameters(id, v8::Global::new(scope, map));
     if let Some(fault) = fault {
       engine::queue_processor_error(
@@ -3156,10 +3021,9 @@ fn supplied_global(
 }
 
 pub fn install(scope: &mut v8::PinScope) {
+  yuzuko_core::install_readonly_value_map(scope, "AudioParamMap");
   AudioBuffer::install(scope);
   AudioParam::install(scope);
-  AudioParamMap::install(scope);
-  install_param_map_iterator(scope);
   AudioNode::install(scope);
   AudioDestinationNode::install(scope);
   AudioScheduledSourceNode::install(scope);

@@ -226,6 +226,112 @@ Yuzuko.test("AudioWorklet process uses the render quantum", async () => {
     const gain = node.parameters.get("gain");
     assert(gain instanceof AudioParam, "parameter");
     assertClose(gain.value, 0.25, "parameter value");
+    const parameters = node.parameters;
+    assert(parameters instanceof AudioParamMap, "map");
+    assert(!(parameters instanceof Map), "not a map");
+    assert(
+      Object.prototype.toString.call(parameters) === "[object AudioParamMap]",
+      "map tag",
+    );
+    assert(parameters.size === 1, "map size");
+    assert(parameters.has("gain"), "map has");
+    assert(parameters.get("missing") === undefined, "map missing");
+    let hooked = false;
+    const label = {
+      toString() {
+        hooked = true;
+        return "gain";
+      },
+    };
+    assert(
+      // @ts-expect-error DOMString conversion runs toString.
+      parameters.get(label) === gain,
+      "map ToString",
+    );
+    assert(hooked, "map toString ran");
+    let symbolThrew = false;
+    try {
+      // @ts-expect-error a symbol is not a DOMString.
+      parameters.has(Symbol("gain"));
+    } catch (error) {
+      symbolThrew = error instanceof TypeError;
+    }
+    assert(symbolThrew, "map symbol");
+    // @ts-expect-error a readonly maplike has no set.
+    assert(parameters.set === undefined, "no set");
+    // @ts-expect-error a readonly maplike has no delete.
+    assert(parameters.delete === undefined, "no delete");
+    // @ts-expect-error a readonly maplike has no clear.
+    assert(parameters.clear === undefined, "no clear");
+    assert(
+      AudioParamMap.prototype[Symbol.iterator]
+        === AudioParamMap.prototype.entries,
+      "map iterator",
+    );
+    assert(
+      AudioParamMap.prototype.keys !== AudioParamMap.prototype.values,
+      "map keys",
+    );
+    assert(AudioParamMap.prototype.keys.name === "keys", "keys name");
+    assert(AudioParamMap.prototype.values.name === "values", "values name");
+    assert(AudioParamMap.prototype.entries.name === "entries", "entries name");
+    const pairs = [...parameters];
+    const pair = pairs[0];
+    assert(
+      pairs.length === 1 && pair?.[0] === "gain" && pair?.[1] === gain,
+      "pairs",
+    );
+    assert([...parameters.keys()][0] === "gain", "keys");
+    assert([...parameters.values()][0] === gain, "values");
+    const mapIter = parameters.entries();
+    assert(
+      Object.prototype.toString.call(mapIter) === "[object Map Iterator]",
+      "map iterator tag",
+    );
+    assert(
+      Object.getPrototypeOf(mapIter)
+        === Object.getPrototypeOf(new Map().entries()),
+      "map iterator prototype",
+    );
+    assert(mapIter.next === new Map().entries().next, "map next");
+    let seen = false;
+    parameters.forEach(function(this: string, value, key, parent) {
+      seen = value === gain && key === "gain" && parent === parameters
+        && this === "self";
+    }, "self");
+    assert(seen, "forEach");
+    let badForEach = false;
+    try {
+      // @ts-expect-error forEach requires a function.
+      parameters.forEach(null);
+    } catch (error) {
+      badForEach = error instanceof TypeError
+        && error.message === "AudioParamMap.forEach requires a function";
+    }
+    assert(badForEach, "forEach type");
+    let illegal = false;
+    try {
+      AudioParamMap.prototype.get.call({}, "gain");
+    } catch (error) {
+      illegal = error instanceof TypeError
+        && error.message === "illegal invocation";
+    }
+    assert(illegal, "map brand");
+    const originalGet = Map.prototype.get;
+    const originalEntries = Map.prototype.entries;
+    Map.prototype.get = () => {
+      throw new Error("Map.prototype.get");
+    };
+    Map.prototype.entries = function() {
+      throw new Error("Map.prototype.entries");
+    };
+    try {
+      assert(parameters.get("gain") === gain, "own get");
+      assert([...parameters][0]?.[1] === gain, "captured entries");
+    } finally {
+      Map.prototype.get = originalGet;
+      Map.prototype.entries = originalEntries;
+    }
 
     const pong = await new Promise<{ echo: { hello: string } }>((resolve) => {
       node.port.onmessage = (event) => {

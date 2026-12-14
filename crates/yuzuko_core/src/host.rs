@@ -152,6 +152,8 @@ pub struct HostState {
   pub dom_exception: Option<v8::Global<v8::Function>>,
   /// Built-ins captured before user code runs. See [`crate::intrinsics`].
   pub intrinsics: HashMap<&'static str, v8::Global<v8::Value>>,
+  /// WebIDL setlike and maplike interfaces for this realm.
+  pub(crate) webidl: crate::webidl::RealmCollections,
   /// One `toString` per Temporal class, captured before user code.
   /// Calling it checks that class's internal slot.
   pub temporal_to_string: [Option<v8::Global<v8::Function>>; 8],
@@ -224,6 +226,7 @@ impl HostState {
       rejection_hook: None,
       dom_exception: None,
       intrinsics: HashMap::new(),
+      webidl: crate::webidl::RealmCollections::empty(),
       temporal_to_string: std::array::from_fn(|_| None),
       ordinary_has_instance: None,
       url_href: None,

@@ -7,9 +7,7 @@
 
 use std::cell::{Cell, RefCell};
 
-use yuzuko_core::op::{
-  FromV8, Js, OpError, OpException, host_ref, traced, traced_local,
-};
+use yuzuko_core::op::{FromV8, Js, OpError, host_ref, traced, traced_local};
 use yuzuko_macros::op;
 
 use crate::event::target;
@@ -2169,71 +2167,20 @@ impl TouchList {
 
 fn install_touch_list_iterator(scope: &mut v8::PinScope) {
   let templ = TouchList::template(scope);
-  let Some(ctor) = templ.get_function(scope) else {
+  let Some(prototype) = realized_prototype(scope, templ) else {
     return;
   };
-  let Some(key) = v8::String::new(scope, "prototype") else {
-    return;
-  };
-  let Some(prototype) = ctor.get(scope, key.into()) else {
-    return;
-  };
-  let Ok(prototype) = v8::Local::<v8::Object>::try_from(prototype) else {
-    return;
-  };
-  let Some(function) = v8::Function::new(scope, touch_list_iterator) else {
-    return;
-  };
-  let symbol = v8::Symbol::get_iterator(scope);
-  let _ = prototype.define_own_property(
-    scope,
-    symbol.into(),
-    function.into(),
-    v8::PropertyAttribute::DONT_ENUM,
-  );
+  yuzuko_core::install_indexed_iterator(scope, prototype);
 }
 
-fn touch_list_iterator(
-  scope: &mut v8::PinScope,
-  args: v8::FunctionCallbackArguments,
-  mut ret: v8::ReturnValue,
-) {
-  let Some(host) = (unsafe { host_ref::<TouchList>(scope, args.this()) })
-  else {
-    OpException::throw(OpError::type_("illegal invocation"), scope);
-    return;
-  };
-  let locals = {
-    let list = host.get().touches.borrow();
-    list
-      .iter()
-      .filter_map(|reference| traced_local(scope, reference))
-      .collect::<Vec<_>>()
-  };
-  let array = v8::Array::new(scope, locals.len() as i32);
-  for (index, object) in locals.iter().enumerate() {
-    yuzuko_core::define_element(
-      scope,
-      array.into(),
-      index as u32,
-      (*object).into(),
-    );
-  }
-  return_array_iterator(scope, array, &mut ret);
-}
-
-fn return_array_iterator(
-  scope: &mut v8::PinScope,
-  array: v8::Local<v8::Array>,
-  ret: &mut v8::ReturnValue,
-) {
-  let symbol = v8::Symbol::get_iterator(scope);
-  if let Some(next) = array.get(scope, symbol.into())
-    && let Ok(next) = v8::Local::<v8::Function>::try_from(next)
-    && let Some(iterator) = next.call(scope, array.into(), &[])
-  {
-    ret.set(iterator);
-  }
+fn realized_prototype<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  templ: v8::Local<v8::FunctionTemplate>,
+) -> Option<v8::Local<'s, v8::Object>> {
+  let ctor = templ.get_function(scope)?;
+  let key = v8::String::new(scope, "prototype")?;
+  let prototype = ctor.get(scope, key.into())?;
+  v8::Local::<v8::Object>::try_from(prototype).ok()
 }
 
 #[repr(C)]

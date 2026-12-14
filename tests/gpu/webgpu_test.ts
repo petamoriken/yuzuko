@@ -85,6 +85,8 @@ Yuzuko.test("webgpu constructors keep their intrinsic errors", () => {
     for (const constructor of [
       GPUError,
       GPUSupportedLimits,
+      GPUSupportedFeatures,
+      WGSLLanguageFeatures,
       GPUCompilationInfo,
       GPUCompilationMessage,
     ]) {
@@ -98,6 +100,19 @@ Yuzuko.test("webgpu constructors keep their intrinsic errors", () => {
         error instanceof TypeErrorCtor
           && error.message === "Illegal constructor",
         constructor.name,
+      );
+      let called: unknown = null;
+      try {
+        // @ts-expect-error interface objects are not constructable or callable.
+        constructor();
+      } catch (caught) {
+        called = caught;
+      }
+      assert(
+        called instanceof TypeErrorCtor
+          && called instanceof Error
+          && called.message === "Illegal constructor",
+        `${constructor.name} call`,
       );
     }
     let missing: unknown = null;
@@ -1888,7 +1903,8 @@ Yuzuko.test(
 );
 
 Yuzuko.test("wgslLanguageFeatures lists the implemented extensions", () => {
-  const names = [...navigator.gpu.wgslLanguageFeatures];
+  const languages = navigator.gpu.wgslLanguageFeatures;
+  const names = [...languages];
   assert(
     names.includes("readonly_and_readwrite_storage_textures"),
     "storage textures",
@@ -1899,6 +1915,154 @@ Yuzuko.test("wgslLanguageFeatures lists the implemented extensions", () => {
     !names.includes("unrestricted_pointer_parameters"),
     "unimplemented extension",
   );
+  assert(languages instanceof WGSLLanguageFeatures, "class");
+  assert(!(languages instanceof Set), "not a set");
+  assert(
+    Object.prototype.toString.call(languages)
+      === "[object WGSLLanguageFeatures]",
+    "tag",
+  );
+  assert(languages.size === names.length, "size");
+  // @ts-expect-error a readonly setlike has no add.
+  assert(languages.add === undefined, "no add");
+  // @ts-expect-error a readonly setlike has no delete.
+  assert(languages.delete === undefined, "no delete");
+  // @ts-expect-error a readonly setlike has no clear.
+  assert(languages.clear === undefined, "no clear");
+  assert(
+    WGSLLanguageFeatures.prototype.keys
+      === WGSLLanguageFeatures.prototype.values,
+    "keys",
+  );
+  assert(
+    WGSLLanguageFeatures.prototype.values
+      === WGSLLanguageFeatures.prototype[Symbol.iterator],
+    "iterator",
+  );
+  assert(
+    WGSLLanguageFeatures.prototype.values.name === "values",
+    "values name",
+  );
+  assert(
+    WGSLLanguageFeatures.prototype.entries.name === "entries",
+    "entries name",
+  );
+  const size = Object.getOwnPropertyDescriptor(
+    WGSLLanguageFeatures.prototype,
+    "size",
+  );
+  assert(
+    size?.enumerable === true
+      && size.configurable === true
+      && size.get?.name === "get size",
+    "size getter",
+  );
+  const hidden = Object.getOwnPropertyDescriptor(
+    WGSLLanguageFeatures.prototype,
+    Symbol.iterator,
+  );
+  assert(
+    hidden?.enumerable === false && hidden.writable === true,
+    "iterator hidden",
+  );
+  const enumerated: string[] = [];
+  for (const key in languages) {
+    enumerated.push(key);
+  }
+  assert(
+    enumerated.includes("size")
+      && enumerated.includes("has")
+      && enumerated.includes("keys")
+      && enumerated.includes("values")
+      && !enumerated.includes("add"),
+    enumerated.join(","),
+  );
+  assert(languages.has("packed_4x8_integer_dot_product"), "has");
+  let hooked = false;
+  const label = {
+    toString() {
+      hooked = true;
+      return "pointer_composite_access";
+    },
+  };
+  assert(
+    // @ts-expect-error DOMString conversion runs toString.
+    languages.has(label),
+    "ToString",
+  );
+  assert(hooked, "toString ran");
+  let symbolThrew = false;
+  try {
+    // @ts-expect-error a symbol is not a DOMString.
+    languages.has(Symbol("pointer_composite_access"));
+  } catch (error) {
+    symbolThrew = error instanceof TypeError;
+  }
+  assert(symbolThrew, "symbol");
+  const values = languages.values();
+  assert(
+    Object.getPrototypeOf(values) === Object.getPrototypeOf(new Set().values()),
+    "iterator prototype",
+  );
+  assert(
+    Object.prototype.toString.call(values) === "[object Set Iterator]",
+    "iterator tag",
+  );
+  assert(values.next === new Set().values().next, "iterator next");
+  const entry = languages.entries().next().value;
+  assert(
+    Array.isArray(entry) && entry[0] === entry[1] && names.includes(entry[0]),
+    "entry pair",
+  );
+  const seen: boolean[] = [];
+  languages.forEach(function(this: number, value, key, parent) {
+    seen.push(value === key && parent === languages && this === 7);
+  }, 7);
+  assert(seen.length === languages.size && seen.every(Boolean), "forEach");
+  let badForEach = false;
+  try {
+    // @ts-expect-error forEach requires a function.
+    languages.forEach(undefined);
+  } catch (error) {
+    badForEach = error instanceof TypeError
+      && error.message === "WGSLLanguageFeatures.forEach requires a function";
+  }
+  assert(badForEach, "forEach type");
+  let crossed = false;
+  try {
+    GPUSupportedFeatures.prototype.has.call(
+      languages,
+      "pointer_composite_access",
+    );
+  } catch (error) {
+    crossed = error instanceof TypeError
+      && error.message === "illegal invocation";
+  }
+  assert(crossed, "cross brand");
+  const originalValues = Set.prototype.values;
+  const originalHas = Set.prototype.has;
+  Set.prototype.values = function() {
+    throw new Error("Set.prototype.values");
+  };
+  Set.prototype.has = () => false;
+  try {
+    assert(
+      [...languages].includes("packed_4x8_integer_dot_product"),
+      "captured values",
+    );
+    assert(languages.has("pointer_composite_access"), "own has");
+  } finally {
+    Set.prototype.values = originalValues;
+    Set.prototype.has = originalHas;
+  }
+  let assigned = false;
+  try {
+    // @ts-expect-error size has no setter.
+    languages.size = 0;
+  } catch (error) {
+    assigned = error instanceof TypeError;
+  }
+  assert(assigned && languages.size === names.length, "size assign");
 });
 
 Yuzuko.test("GPUUncapturedErrorEvent carries a GPU error", () => {
@@ -2507,6 +2671,20 @@ Yuzuko.test("published WebGPU members match the created objects", async () => {
     typeof GPURenderPassEncoder.prototype.setImmediates === "function",
     "setImmediates",
   );
+  assert(adapter.features instanceof GPUSupportedFeatures, "features class");
+  assert(!(adapter.features instanceof Set), "features set");
+  assert(
+    Object.prototype.toString.call(adapter.features)
+      === "[object GPUSupportedFeatures]",
+    "features tag",
+  );
+  // @ts-expect-error a readonly setlike has no add.
+  assert(adapter.features.add === undefined, "features add");
+  assert(
+    GPUSupportedFeatures.prototype.keys
+      === GPUSupportedFeatures.prototype.values,
+    "features keys",
+  );
   assert(adapter.features === adapter.features, "adapter features");
   assert(adapter.limits === adapter.limits, "adapter limits");
   assert(adapter.info === adapter.info, "adapter info");
@@ -2521,6 +2699,35 @@ Yuzuko.test("published WebGPU members match the created objects", async () => {
   assert(Object.keys(adapter.limits).length === 0, "limit keys");
   assert(adapter.limits.maxTextureDimension2D > 0, "limit value");
   const coreLimits = adapter.features.has("core-features-and-limits");
+  const pollutedHas = Set.prototype.has;
+  Set.prototype.has = () => {
+    throw new Error("Set.prototype.has");
+  };
+  try {
+    let hooked = false;
+    const label = {
+      toString() {
+        hooked = true;
+        return "core-features-and-limits";
+      },
+    };
+    assert(
+      // @ts-expect-error DOMString conversion runs toString.
+      adapter.features.has(label) === coreLimits,
+      "features ToString",
+    );
+    assert(hooked, "features toString ran");
+  } finally {
+    Set.prototype.has = pollutedHas;
+  }
+  let featureSymbol = false;
+  try {
+    // @ts-expect-error a symbol is not a DOMString.
+    adapter.features.has(Symbol("core-features-and-limits"));
+  } catch (error) {
+    featureSymbol = error instanceof TypeError;
+  }
+  assert(featureSymbol, "features symbol");
   assert(
     device.features.has("core-features-and-limits") === coreLimits,
     "device core feature",

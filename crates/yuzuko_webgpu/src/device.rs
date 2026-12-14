@@ -775,6 +775,8 @@ impl GpuUncapturedErrorEvent {
 }
 
 pub fn install(scope: &mut v8::PinScope) {
+  yuzuko_core::install_readonly_string_set(scope, "GPUSupportedFeatures");
+  yuzuko_core::install_readonly_string_set(scope, "WGSLLanguageFeatures");
   yuzuko_core::add_array_buffer_transfer_block(
     resource::mapping_blocks_transfer,
   );
@@ -2287,29 +2289,24 @@ fn features_object<'s>(
   features: wgpu::Features,
   core_limits: bool,
 ) -> v8::Local<'s, v8::Object> {
-  let set = v8::Set::new(scope);
+  let mut names = Vec::new();
   let web = features & wgpu::Features::all_webgpu_mask();
   for feature in web.iter() {
     let Some(name) = feature.as_str() else {
       continue;
     };
-    let Some(text) = v8::String::new(scope, name) else {
-      continue;
-    };
-    set.add(scope, text.into());
+    names.push(name.to_string());
   }
   if features.contains(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM)
     && features.contains(wgpu::Features::RG11B10UFLOAT_RENDERABLE)
-    && let Some(text) = v8::String::new(scope, "texture-formats-tier1")
   {
-    set.add(scope, text.into());
+    names.push("texture-formats-tier1".to_string());
   }
-  if core_limits
-    && let Some(text) = v8::String::new(scope, "core-features-and-limits")
-  {
-    set.add(scope, text.into());
+  if core_limits {
+    names.push("core-features-and-limits".to_string());
   }
-  set.into()
+  yuzuko_core::readonly_string_set(scope, "GPUSupportedFeatures", &names)
+    .expect("GPUSupportedFeatures")
 }
 
 fn device_features_object<'s>(
@@ -2331,14 +2328,8 @@ fn feature_name_set<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   names: &[String],
 ) -> v8::Local<'s, v8::Object> {
-  let set = v8::Set::new(scope);
-  for name in names {
-    let Some(text) = v8::String::new(scope, name) else {
-      continue;
-    };
-    set.add(scope, text.into());
-  }
-  set.into()
+  yuzuko_core::readonly_string_set(scope, "GPUSupportedFeatures", names)
+    .expect("GPUSupportedFeatures")
 }
 
 /// Limit attributes are enumerable getters on the prototype. Each limits
@@ -2418,18 +2409,16 @@ fn adapter_limit(index: usize) -> Result<f64, OpError> {
 fn language_features<'s>(
   scope: &mut v8::PinScope<'s, '_>,
 ) -> v8::Local<'s, v8::Object> {
-  let set = v8::Set::new(scope);
-  for name in [
-    "readonly_and_readwrite_storage_textures",
-    "packed_4x8_integer_dot_product",
-    "pointer_composite_access",
-  ] {
-    let Some(text) = v8::String::new(scope, name) else {
-      continue;
-    };
-    set.add(scope, text.into());
-  }
-  set.into()
+  yuzuko_core::readonly_string_set(
+    scope,
+    "WGSLLanguageFeatures",
+    &[
+      "readonly_and_readwrite_storage_textures",
+      "packed_4x8_integer_dot_product",
+      "pointer_composite_access",
+    ],
+  )
+  .expect("WGSLLanguageFeatures")
 }
 
 fn device_member<'s>(

@@ -6,9 +6,7 @@
 
 use std::cell::RefCell;
 
-use yuzuko_core::op::{
-  FromV8, Js, OpError, OpException, host_ref, traced, traced_local,
-};
+use yuzuko_core::op::{FromV8, Js, OpError, host_ref, traced, traced_local};
 use yuzuko_macros::op;
 
 use super::clipboard::{self, DataTransfer};
@@ -609,90 +607,18 @@ fn file_list_enumerate(
 
 fn install_item_list_iterator(scope: &mut v8::PinScope) {
   let templ = DataTransferItemList::template(scope);
-  let Some(ctor) = templ.get_function(scope) else {
-    return;
-  };
-  let Some(key) = v8::String::new(scope, "prototype") else {
-    return;
-  };
-  let Some(prototype) = ctor.get(scope, key.into()) else {
-    return;
-  };
-  let Ok(prototype) = v8::Local::<v8::Object>::try_from(prototype) else {
-    return;
-  };
-  let Some(function) = v8::Function::new(scope, item_list_iterator) else {
-    return;
-  };
-  let symbol = v8::Symbol::get_iterator(scope);
-  let _ = prototype.define_own_property(
-    scope,
-    symbol.into(),
-    function.into(),
-    v8::PropertyAttribute::DONT_ENUM,
-  );
-}
-
-fn item_list_iterator(
-  scope: &mut v8::PinScope,
-  args: v8::FunctionCallbackArguments,
-  mut ret: v8::ReturnValue,
-) {
-  let (owner, ids) = {
-    let Some(list) =
-      (unsafe { host_ref::<DataTransferItemList>(scope, args.this()) })
-    else {
-      OpException::throw(OpError::type_("illegal invocation"), scope);
-      return;
-    };
-    let Some(owner) = traced_local(scope, &list.get().owner) else {
-      OpException::throw(OpError::type_("illegal invocation"), scope);
-      return;
-    };
-    let Some(transfer) = (unsafe { host_ref::<DataTransfer>(scope, owner) })
-    else {
-      OpException::throw(OpError::type_("illegal invocation"), scope);
-      return;
-    };
-    let count = transfer.get().len();
-    let ids = (0..count)
-      .filter_map(|index| transfer.get().id_at(index))
-      .collect::<Vec<_>>();
-    (owner, ids)
-  };
-  let values = ids
-    .iter()
-    .filter_map(|id| item_wrapper(scope, owner, *id))
-    .collect::<Vec<_>>();
-  let array = v8::Array::new(scope, values.len() as i32);
-  for (index, object) in values.iter().enumerate() {
-    yuzuko_core::define_element(
-      scope,
-      array.into(),
-      index as u32,
-      (*object).into(),
-    );
-  }
-  return_array_iterator(scope, array, &mut ret);
-}
-
-fn return_array_iterator(
-  scope: &mut v8::PinScope,
-  array: v8::Local<v8::Array>,
-  ret: &mut v8::ReturnValue,
-) {
-  // %Array.prototype.values%, captured before script could replace
-  // Array.prototype[Symbol.iterator].
-  if let Some(next) =
-    yuzuko_core::intrinsics::intrinsic_function(scope, "Array.prototype.values")
-    && let Some(iterator) = next.call(scope, array.into(), &[])
-  {
-    ret.set(iterator);
-  }
+  install_list_iterator(scope, templ);
 }
 
 fn install_file_list_iterator(scope: &mut v8::PinScope) {
   let templ = FileList::template(scope);
+  install_list_iterator(scope, templ);
+}
+
+fn install_list_iterator(
+  scope: &mut v8::PinScope,
+  templ: v8::Local<v8::FunctionTemplate>,
+) {
   let Some(ctor) = templ.get_function(scope) else {
     return;
   };
@@ -705,42 +631,5 @@ fn install_file_list_iterator(scope: &mut v8::PinScope) {
   let Ok(prototype) = v8::Local::<v8::Object>::try_from(prototype) else {
     return;
   };
-  let Some(function) = v8::Function::new(scope, file_list_iterator) else {
-    return;
-  };
-  let symbol = v8::Symbol::get_iterator(scope);
-  let _ = prototype.define_own_property(
-    scope,
-    symbol.into(),
-    function.into(),
-    v8::PropertyAttribute::DONT_ENUM,
-  );
-}
-
-fn file_list_iterator(
-  scope: &mut v8::PinScope,
-  args: v8::FunctionCallbackArguments,
-  mut ret: v8::ReturnValue,
-) {
-  let Some(host) = (unsafe { host_ref::<FileList>(scope, args.this()) }) else {
-    OpException::throw(OpError::type_("illegal invocation"), scope);
-    return;
-  };
-  let locals = {
-    let files = host.get().files.borrow();
-    files
-      .iter()
-      .filter_map(|reference| traced_local(scope, reference))
-      .collect::<Vec<_>>()
-  };
-  let array = v8::Array::new(scope, locals.len() as i32);
-  for (index, object) in locals.iter().enumerate() {
-    yuzuko_core::define_element(
-      scope,
-      array.into(),
-      index as u32,
-      (*object).into(),
-    );
-  }
-  return_array_iterator(scope, array, &mut ret);
+  yuzuko_core::install_indexed_iterator(scope, prototype);
 }

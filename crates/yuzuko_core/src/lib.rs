@@ -27,6 +27,7 @@ mod runtime;
 mod sys;
 pub mod telemetry;
 mod watch;
+mod webidl;
 mod worker;
 
 pub use clone::parcel::{
@@ -126,6 +127,10 @@ pub use runtime::{
 };
 pub use sys::process::{set_args, with_env};
 pub use watch::reach::walk_objects;
+pub use webidl::{
+  install_indexed_iterator, install_readonly_string_set,
+  install_readonly_value_map, readonly_string_set, readonly_value_map,
+};
 pub use worker::{
   ImportScriptError, Inbound, LocationParts, ScriptKind, ScriptSite,
   WorkerLoadError, WorkerScript, WorkerUrlError, agent_alive,

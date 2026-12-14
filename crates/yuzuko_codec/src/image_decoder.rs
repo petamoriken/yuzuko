@@ -8,7 +8,7 @@
 
 use std::cell::{Cell, RefCell};
 
-use yuzuko_core::op::{Js, OpError, OpException, host_ref, traced};
+use yuzuko_core::op::{Js, OpError, host_ref, traced};
 use yuzuko_core::rust_string;
 use yuzuko_image::rav1d::Av1Picture;
 use yuzuko_image::{
@@ -687,43 +687,7 @@ fn install_image_track_list_iterator(scope: &mut v8::PinScope) {
   let Ok(prototype) = v8::Local::<v8::Object>::try_from(prototype) else {
     return;
   };
-  let Some(function) = v8::Function::new(scope, image_track_list_iterator)
-  else {
-    return;
-  };
-  let symbol = v8::Symbol::get_iterator(scope);
-  let _ = prototype.define_own_property(
-    scope,
-    symbol.into(),
-    function.into(),
-    v8::PropertyAttribute::DONT_ENUM,
-  );
-}
-
-fn image_track_list_iterator(
-  scope: &mut v8::PinScope,
-  args: v8::FunctionCallbackArguments,
-  mut ret: v8::ReturnValue,
-) {
-  let Some(host) = (unsafe { host_ref::<ImageTrackList>(scope, args.this()) })
-  else {
-    OpException::throw(OpError::type_("illegal invocation"), scope);
-    return;
-  };
-  let count = track_count(scope, &host.get().decoder);
-  let array = v8::Array::new(scope, i32::try_from(count).unwrap_or(i32::MAX));
-  for index in 0..count {
-    if let Some(track) = track_at(scope, &host.get().decoder, index) {
-      yuzuko_core::define_element(scope, array.into(), index, track.into());
-    }
-  }
-  let symbol = v8::Symbol::get_iterator(scope);
-  if let Some(next) = array.get(scope, symbol.into())
-    && let Ok(next) = v8::Local::<v8::Function>::try_from(next)
-    && let Some(iterator) = next.call(scope, array.into(), &[])
-  {
-    ret.set(iterator);
-  }
+  yuzuko_core::install_indexed_iterator(scope, prototype);
 }
 
 fn track_count(

@@ -533,6 +533,31 @@ where
   unsafe { wrap_receiver(scope, None, value) }
 }
 
+/// Wraps `value` in a new instance of `template`.
+///
+/// The template is not the `#[op]` cache. Callers that share one cppgc type
+/// across several interfaces stamp their own brand afterwards.
+///
+/// # Safety
+///
+/// `template` must create objects V8 can wrap, and `T` must be the cppgc type
+/// stored in the wrapper.
+#[inline]
+pub unsafe fn wrap_with_template<'s, T>(
+  scope: &mut v8::PinScope<'s, '_>,
+  template: v8::Local<v8::FunctionTemplate>,
+  value: T,
+) -> v8::Local<'s, v8::Object>
+where
+  T: v8::cppgc::GarbageCollected + 'static,
+{
+  let object = template
+    .instance_template(scope)
+    .new_instance(scope)
+    .expect("class instance");
+  unsafe { finish_wrap(scope, object, value) }
+}
+
 /// Wraps `value` in `receiver` when that object already has internal fields.
 ///
 /// A `class extends` call arrives with `new.target`'s object. Reusing it keeps
@@ -557,6 +582,21 @@ where
       .new_instance(scope)
       .expect("class instance"),
   };
+  unsafe { finish_wrap(scope, object, value) }
+}
+
+/// # Safety
+///
+/// `object` must be an instance V8 can wrap, and `T` must be the cppgc type
+/// stored in the wrapper.
+unsafe fn finish_wrap<'s, T>(
+  scope: &mut v8::PinScope<'s, '_>,
+  object: v8::Local<'s, v8::Object>,
+  value: T,
+) -> v8::Local<'s, v8::Object>
+where
+  T: v8::cppgc::GarbageCollected + 'static,
+{
   let heap = scope.get_cpp_heap().expect("cppgc heap");
   let member = unsafe {
     v8::cppgc::make_garbage_collected(

@@ -452,6 +452,15 @@ interface GPURenderPassTimestampWrites {
 type GPUSamplerBindingType = "comparison" | "filtering" | "non-filtering";
 type GPUShaderStageFlags = number;
 type GPUStoreOp = "discard" | "store";
+/**
+ * The **`GPUSupportedFeatures`** interface of the WebGPU API is a Set-like object that describes additional functionality supported by a GPUAdapter.
+ * Available only in secure contexts.
+ *
+ * @throws {@link TypeError} Illegal constructor.
+ * @throws {@link TypeError} When a method's `this` is not a `GPUSupportedFeatures`.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUSupportedFeatures)
+ */
 interface GPUSupportedFeatures {
   forEach(
     callbackfn: (
@@ -462,6 +471,10 @@ interface GPUSupportedFeatures {
     thisArg?: any,
   ): void;
 }
+declare var GPUSupportedFeatures: {
+  prototype: GPUSupportedFeatures;
+  new(): GPUSupportedFeatures;
+};
 
 interface GPUSupportedFeatures extends ReadonlySet<string> {
 }
@@ -862,6 +875,15 @@ type VideoTransferCharacteristics =
   | "pq"
   | "smpte170m";
 type AlphaOption = "discard" | "keep";
+/**
+ * The **`WGSLLanguageFeatures`** interface of the WebGPU API is a setlike object that reports the WGSL language extensions supported by the WebGPU implementation.
+ * Available only in secure contexts.
+ *
+ * @throws {@link TypeError} Illegal constructor.
+ * @throws {@link TypeError} When a method's `this` is not a `WGSLLanguageFeatures`.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WGSLLanguageFeatures)
+ */
 interface WGSLLanguageFeatures {
   forEach(
     callbackfn: (
@@ -872,6 +894,10 @@ interface WGSLLanguageFeatures {
     thisArg?: any,
   ): void;
 }
+declare var WGSLLanguageFeatures: {
+  prototype: WGSLLanguageFeatures;
+  new(): WGSLLanguageFeatures;
+};
 interface WGSLLanguageFeatures extends ReadonlySet<string> {
 }
 interface Window extends EventTarget {
@@ -18237,10 +18263,10 @@ declare var AudioParam: {
 };
 
 /**
- * Named parameters on an {@link AudioWorkletNode}. `forEach` walks descriptor
- * order. A throw from the callback propagates.
+ * The **`AudioParamMap`** interface of the Web Audio API represents an iterable and read-only set of multiple audio parameters.
  *
  * @throws {@link TypeError} Illegal constructor.
+ * @throws {@link TypeError} When a method's `this` is not an `AudioParamMap`.
  *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioParamMap)
  */
@@ -18260,11 +18286,16 @@ interface AudioParamMap {
     thisArg?: any,
   ): void;
 
-  /**
-   * Yields `[name, param]` pairs in descriptor order.
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioParamMap)
-   */
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioParamMap/entries) */
+  entries(): IterableIterator<[string, AudioParam]>;
+
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioParamMap/keys) */
+  keys(): IterableIterator<string>;
+
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioParamMap/values) */
+  values(): IterableIterator<AudioParam>;
+
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioParamMap) */
   [Symbol.iterator](): IterableIterator<[string, AudioParam]>;
 }
 declare var AudioParamMap: {
@@ -21107,10 +21138,11 @@ declare var DataTransferItem: {
 /**
  * The **`DataTransferItemList`** object is a list of DataTransferItem objects representing items being dragged. During a drag operation, each DragEvent has a dataTransfer property and that property is a DataTransferItemList.
  *
- * There is no constructor. `[Symbol.iterator]` returns the array iterator of
- * the items present at the call. A receiver that is not the list throws
- * `TypeError` with `illegal invocation`. An index cannot be assigned or
- * deleted. `item` is not a method.
+ * There is no constructor. `[Symbol.iterator]` is the intrinsic
+ * `Array.prototype.values`, installed while the realm is pristine. A later
+ * replacement of `Array.prototype[Symbol.iterator]` or `Array.prototype.values`
+ * is not used. An index cannot be assigned or deleted. `item` is not a method.
+ * HTML does not define this iterator.
  *
  * @throws {@link TypeError} Illegal constructor.
  *

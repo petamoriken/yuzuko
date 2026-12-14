@@ -474,12 +474,21 @@ Yuzuko.test("DataTransfer items and files follow the drag data store", async () 
     "iterator hidden",
   );
   assert([...transfer.items].length === 0, "empty iterator");
-  const illegalItems = thrown(() => {
-    DataTransferItemList.prototype[Symbol.iterator].call({});
-  });
   assert(
-    errorMessage(illegalItems) === "illegal invocation",
-    errorMessage(illegalItems),
+    DataTransferItemList.prototype[Symbol.iterator] === Array.prototype.values,
+    "item values",
+  );
+  assert(
+    FileList.prototype[Symbol.iterator] === Array.prototype.values,
+    "file values",
+  );
+  assert(
+    [...DataTransferItemList.prototype[Symbol.iterator].call({})].length === 0,
+    "plain item receiver",
+  );
+  assert(
+    [...FileList.prototype[Symbol.iterator].call({})].length === 0,
+    "plain file receiver",
   );
 
   const file = new File(["abc"], "test.txt", { type: "text/plain" });
@@ -667,16 +676,19 @@ Yuzuko.test("DataTransfer items and files follow the drag data store", async () 
 Yuzuko.test("DataTransfer lists iterate with the built-in array iterator", () => {
   const transfer = new DataTransfer();
   transfer.items.add(new File(["a"], "a.txt"));
-  const proto = Array.prototype as unknown as Record<symbol, unknown>;
-  const original = proto[Symbol.iterator];
-  proto[Symbol.iterator] = function*() {};
+  const originalIterator = Array.prototype[Symbol.iterator];
+  const originalValues = Array.prototype.values;
+  // @ts-expect-error the replacement is not the intrinsic iterator.
+  Array.prototype[Symbol.iterator] = function*() {};
+  Array.prototype.values = () => [][Symbol.iterator]();
   let items = 0;
   let files = 0;
   try {
     items = [...transfer.items].length;
     files = [...transfer.files].length;
   } finally {
-    proto[Symbol.iterator] = original;
+    Array.prototype[Symbol.iterator] = originalIterator;
+    Array.prototype.values = originalValues;
   }
   assert(items === 1 && files === 1, `items ${items} files ${files}`);
 });

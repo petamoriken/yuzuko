@@ -5165,24 +5165,6 @@ pub fn arm_worklet_clock(scope: &mut v8::PinScope, id: u64) {
   }
 }
 
-pub fn worklet_param_ids(node: u64) -> Vec<(String, u64)> {
-  NODES.with(|nodes| {
-    nodes
-      .borrow()
-      .get(&node)
-      .and_then(|node| match &node.kind {
-        Kind::Worklet { params, .. } => Some(
-          params
-            .iter()
-            .map(|param| (param.name.clone(), param.id))
-            .collect(),
-        ),
-        _ => None,
-      })
-      .unwrap_or_default()
-  })
-}
-
 #[allow(clippy::too_many_arguments)]
 fn render_worklet(
   scope: &mut v8::PinScope,
