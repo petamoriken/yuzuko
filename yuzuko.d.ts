@@ -16318,7 +16318,9 @@ declare function createImageBitmap(
  *
  * One process device is shared with Canvas 2D. `requestAdapter` resolves `null`
  * when `YUZUKO_SKIP_GPU=1`. Every WebGPU feature the adapter supports is
- * enabled, except `immediates`. 16-bit normalized formats are advertised as
+ * enabled, including `immediates`. `subgroups` is included when the adapter
+ * supports subgroup operations, and a device that lists it accepts
+ * `enable subgroups;` in WGSL. 16-bit normalized formats are advertised as
  * `texture-formats-tier1` when `rg11b10ufloat-renderable` is also enabled.
  *
  * @throws {@link TypeError} Illegal constructor. Use {@link Navigator.gpu}.
@@ -16465,7 +16467,8 @@ interface GPUAdapter {
    * supported by the adapter.
    *
    * Includes `core-features-and-limits` when the shared device meets the WebGPU
-   * core defaults.
+   * core defaults. Includes `subgroups` when the adapter supports subgroup
+   * operations.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUAdapter/features)
    */
@@ -16570,7 +16573,9 @@ interface GPUDevice extends EventTarget {
    * device (i.e., when GPUAdapter.requestDevice() is called) are included.
    *
    * Includes `core-features-and-limits` when the shared device meets the WebGPU
-   * core defaults.
+   * core defaults. Includes `subgroups` when the adapter supports subgroup
+   * operations. A compatibility device lists `subgroups` when
+   * `requiredFeatures` names it.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/features)
    */

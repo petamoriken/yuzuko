@@ -834,6 +834,98 @@ Yuzuko.test("a compute shader increments a storage buffer", async () => {
   device.destroy();
 });
 
+Yuzuko.test("subgroups run when the device lists the feature", async () => {
+  const adapter = await adapterOrSkip();
+  if (!adapter) {
+    return;
+  }
+  const enableOnly = "enable subgroups;\n";
+  const shader = `
+enable subgroups;
+
+@group(0) @binding(0) var<storage, read_write> data: u32;
+
+@compute @workgroup_size(1)
+fn main() {
+  data = subgroupAdd(1u);
+}
+`;
+  async function enableRejected(device: GPUDevice): Promise<boolean> {
+    device.pushErrorScope("validation");
+    const module = device.createShaderModule({ code: enableOnly });
+    const error = await device.popErrorScope();
+    const info = await module.getCompilationInfo();
+    return error instanceof GPUValidationError
+      && info.messages.some((message) => message.type === "error");
+  }
+  if (!adapter.features.has("subgroups")) {
+    let rejected = false;
+    try {
+      await adapter.requestDevice({ requiredFeatures: ["subgroups"] });
+    } catch (error) {
+      rejected = error instanceof TypeError;
+    }
+    assert(rejected, "subgroups required");
+    const device = await adapter.requestDevice();
+    assert(await enableRejected(device), "enable subgroups");
+    device.destroy();
+    return;
+  }
+  const device = await adapter.requestDevice();
+  assert(device.features.has("subgroups"), "core lists subgroups");
+  device.pushErrorScope("validation");
+  const module = device.createShaderModule({ code: shader });
+  assert(await device.popErrorScope() === null, "subgroup module");
+  const info = await module.getCompilationInfo();
+  assert(
+    !info.messages.some((message) => message.type === "error"),
+    `subgroup shader ${
+      info.messages.map((message) => message.message).join("; ")
+    }`,
+  );
+  const pipeline = await device.createComputePipelineAsync({
+    layout: "auto",
+    compute: { module, entryPoint: "main" },
+  });
+  const storage = device.createBuffer({
+    size: 4,
+    usage: GPUBufferUsage.STORAGE
+      | GPUBufferUsage.COPY_SRC
+      | GPUBufferUsage.COPY_DST,
+  });
+  const group = device.createBindGroup({
+    layout: pipeline.getBindGroupLayout(0),
+    entries: [{ binding: 0, resource: { buffer: storage } }],
+  });
+  const encoder = device.createCommandEncoder();
+  const pass = encoder.beginComputePass();
+  pass.setPipeline(pipeline);
+  pass.setBindGroup(0, group);
+  pass.dispatchWorkgroups(1);
+  pass.end();
+  device.queue.submit([encoder.finish()]);
+  const read = await readBytes(device, storage, 4);
+  const sum = new DataView(read.buffer).getUint32(0, true);
+  assert(sum >= 1, `subgroupAdd ${sum}`);
+  device.destroy();
+
+  const compat = await navigator.gpu.requestAdapter({
+    featureLevel: "compatibility",
+  });
+  if (!compat) {
+    return;
+  }
+  const plain = await compat.requestDevice();
+  assert(!plain.features.has("subgroups"), "compat omits subgroups");
+  assert(await enableRejected(plain), "compat enable subgroups");
+  plain.destroy();
+  const requested = await compat.requestDevice({
+    requiredFeatures: ["subgroups"],
+  });
+  assert(requested.features.has("subgroups"), "compat requested subgroups");
+  requested.destroy();
+});
+
 Yuzuko.test("a nearer fragment wins the depth test", async () => {
   const adapter = await adapterOrSkip();
   if (!adapter) {

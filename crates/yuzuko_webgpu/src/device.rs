@@ -1779,6 +1779,17 @@ fn accepted_features(
       }
       continue;
     }
+    // `subgroups` parses as a native wgpu feature. The WebGPU name is
+    // accepted when the shared device supports subgroup operations.
+    if name == "subgroups" {
+      if !enabled.contains(wgpu::Features::SUBGROUP) {
+        return Err(OpError::type_(
+          "Required features are not enabled on the shared device",
+        ));
+      }
+      names.push(name);
+      continue;
+    }
     let feature = name
       .parse::<wgpu::Features>()
       .map_err(|_| OpError::type_("The feature name is invalid"))?;
@@ -2301,6 +2312,9 @@ fn features_object<'s>(
     && features.contains(wgpu::Features::RG11B10UFLOAT_RENDERABLE)
   {
     names.push("texture-formats-tier1".to_string());
+  }
+  if features.contains(wgpu::Features::SUBGROUP) {
+    names.push("subgroups".to_string());
   }
   if core_limits {
     names.push("core-features-and-limits".to_string());

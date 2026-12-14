@@ -186,7 +186,10 @@ fn timestamp_feature(adapter: &wgpu::Adapter) -> wgpu::Features {
 /// Every WebGPU feature bit the adapter exposes is included, including
 /// `immediates`. `texture-formats-tier1` is wgpu's 16-bit normalized formats.
 /// That WebGPU feature also enables `rg11b10ufloat-renderable`, so the 16-bit
-/// formats are requested only when both are available.
+/// formats are requested only when both are available. `subgroups` is wgpu's
+/// `SUBGROUP` bit and is outside the WebGPU mask, so it is added on its own.
+/// Subgroup barriers and vertex subgroup operations are included when the
+/// adapter has them. They are not separate WebGPU feature names.
 fn optional_features(adapter: &wgpu::Adapter) -> wgpu::Features {
   let available = adapter.features();
   let mut features = timestamp_feature(adapter);
@@ -196,17 +199,31 @@ fn optional_features(adapter: &wgpu::Adapter) -> wgpu::Features {
   {
     features |= wgpu::Features::TEXTURE_FORMAT_16BIT_NORM;
   }
+  if available.contains(wgpu::Features::SUBGROUP) {
+    features |= wgpu::Features::SUBGROUP;
+    if available.contains(wgpu::Features::SUBGROUP_BARRIER) {
+      features |= wgpu::Features::SUBGROUP_BARRIER;
+    }
+    if available.contains(wgpu::Features::SUBGROUP_VERTEX) {
+      features |= wgpu::Features::SUBGROUP_VERTEX;
+    }
+  }
   features
 }
 
 /// Sliced 3D compression depends on the matching base feature. 16-bit
 /// normalized formats are requested after `rg11b10ufloat-renderable`.
+/// Subgroup barriers and vertex subgroup operations are requested after
+/// `subgroups`.
 fn feature_rank(feature: wgpu::Features) -> u8 {
   if feature == wgpu::Features::TEXTURE_COMPRESSION_BC_SLICED_3D
     || feature == wgpu::Features::TEXTURE_COMPRESSION_ASTC_SLICED_3D
   {
     2
-  } else if feature == wgpu::Features::TEXTURE_FORMAT_16BIT_NORM {
+  } else if feature == wgpu::Features::TEXTURE_FORMAT_16BIT_NORM
+    || feature == wgpu::Features::SUBGROUP_BARRIER
+    || feature == wgpu::Features::SUBGROUP_VERTEX
+  {
     1
   } else {
     0

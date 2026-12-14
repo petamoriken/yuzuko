@@ -2,6 +2,7 @@
 
 #![allow(clippy::too_many_arguments)]
 
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -2085,12 +2086,18 @@ pub fn create_shader(
   check_compilation_hints(scope, object)?;
   let label = optional_label(scope, object)?;
   let source: Arc<str> = Arc::from(code);
+  let compiled = if device_lists_subgroups(device_id, handle.device.features())
+  {
+    admit_subgroup_enable(&source)
+  } else {
+    Cow::Borrowed(source.as_ref())
+  };
   let module = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
     handle
       .device
       .create_shader_module(wgpu::ShaderModuleDescriptor {
         label: label.as_deref(),
-        source: wgpu::ShaderSource::Wgsl(source.as_ref().to_string().into()),
+        source: wgpu::ShaderSource::Wgsl(Cow::Owned(compiled.into_owned())),
       })
   }));
   let module = module.map_err(|_| {
@@ -5178,6 +5185,251 @@ fn poll_device(device: &wgpu::Device) {
   });
 }
 
+/// A core device lists `subgroups` when the process device can run subgroup
+/// operations. A compatibility device lists the name only when it was
+/// requested.
+fn device_lists_subgroups(device_id: u64, features: wgpu::Features) -> bool {
+  if !features.contains(wgpu::Features::SUBGROUP) {
+    return false;
+  }
+  match crate::state::feature_names(device_id) {
+    Ok(None) => true,
+    Ok(Some(names)) => names.iter().any(|entry| entry == "subgroups"),
+    Err(_) => false,
+  }
+}
+
+struct EnableName {
+  start: usize,
+  end: usize,
+  subgroups: bool,
+}
+
+struct EnableDirective {
+  idents: Vec<EnableName>,
+  commas: Vec<(usize, usize)>,
+  /// Byte index just after the terminating semicolon.
+  end: usize,
+}
+
+/// Blank `enable subgroups` in the directive prologue.
+///
+/// naga 30 rejects that enable as unimplemented and stops before subgroup
+/// built-ins are lowered. Spaces keep every later byte at the same offset, so
+/// a compilation message still addresses the stored source.
+fn admit_subgroup_enable(source: &str) -> Cow<'_, str> {
+  if !source.contains("subgroups") {
+    return Cow::Borrowed(source);
+  }
+  let bytes = source.as_bytes();
+  let mut index = 0;
+  let mut blanks = Vec::new();
+  while index < bytes.len() {
+    index = skip_wgsl_trivia(bytes, index);
+    if index >= bytes.len() {
+      break;
+    }
+    let Some(word) = ascii_ident(bytes, index) else {
+      break;
+    };
+    let word_end = index + word.len();
+    match word {
+      "enable" => {
+        let Some(directive) = parse_enable_directive(bytes, word_end) else {
+          break;
+        };
+        blanks.extend(subgroup_blank_ranges(index, &directive));
+        index = directive.end;
+      }
+      "requires" | "diagnostic" => {
+        let Some(end) = skip_until_semicolon(bytes, word_end) else {
+          break;
+        };
+        index = end;
+      }
+      _ => break,
+    }
+  }
+  if blanks.is_empty() {
+    return Cow::Borrowed(source);
+  }
+  match blank_ranges(source, &blanks) {
+    Some(rewritten) if rewritten != source => Cow::Owned(rewritten),
+    _ => Cow::Borrowed(source),
+  }
+}
+
+fn subgroup_blank_ranges(
+  enable_start: usize,
+  directive: &EnableDirective,
+) -> Vec<(usize, usize)> {
+  let subgroup_count = directive
+    .idents
+    .iter()
+    .filter(|name| name.subgroups)
+    .count();
+  if subgroup_count == 0 {
+    return Vec::new();
+  }
+  if subgroup_count == directive.idents.len() {
+    return vec![(enable_start, directive.end)];
+  }
+  let mut ranges = Vec::new();
+  let mut used = vec![false; directive.commas.len()];
+  for (ordinal, name) in directive.idents.iter().enumerate() {
+    if !name.subgroups {
+      continue;
+    }
+    ranges.push((name.start, name.end));
+    let kept_before = directive.idents[..ordinal]
+      .iter()
+      .any(|entry| !entry.subgroups);
+    let kept_after = directive.idents[ordinal + 1..]
+      .iter()
+      .any(|entry| !entry.subgroups);
+    let comma_index = if kept_before {
+      ordinal.checked_sub(1)
+    } else if kept_after {
+      Some(ordinal)
+    } else {
+      None
+    };
+    if let Some(index) = comma_index
+      && index < directive.commas.len()
+      && !used[index]
+    {
+      ranges.push(directive.commas[index]);
+      used[index] = true;
+    }
+  }
+  ranges
+}
+
+fn parse_enable_directive(
+  bytes: &[u8],
+  mut index: usize,
+) -> Option<EnableDirective> {
+  let mut idents = Vec::new();
+  let mut commas = Vec::new();
+  loop {
+    index = skip_wgsl_trivia(bytes, index);
+    let word = ascii_ident(bytes, index)?;
+    let start = index;
+    let end = index + word.len();
+    idents.push(EnableName {
+      start,
+      end,
+      subgroups: word == "subgroups",
+    });
+    index = skip_wgsl_trivia(bytes, end);
+    if index >= bytes.len() {
+      return None;
+    }
+    if bytes[index] == b',' {
+      commas.push((index, index + 1));
+      index += 1;
+      continue;
+    }
+    if bytes[index] == b';' {
+      return Some(EnableDirective {
+        idents,
+        commas,
+        end: index + 1,
+      });
+    }
+    return None;
+  }
+}
+
+fn ascii_ident(bytes: &[u8], index: usize) -> Option<&str> {
+  let first = *bytes.get(index)?;
+  if !first.is_ascii_alphabetic() && first != b'_' {
+    return None;
+  }
+  let mut end = index + 1;
+  while end < bytes.len()
+    && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_')
+  {
+    end += 1;
+  }
+  std::str::from_utf8(&bytes[index..end]).ok()
+}
+
+fn skip_wgsl_trivia(bytes: &[u8], mut index: usize) -> usize {
+  loop {
+    if index >= bytes.len() {
+      return index;
+    }
+    match bytes[index] {
+      b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c => index += 1,
+      b'/' if bytes.get(index + 1) == Some(&b'/') => {
+        index += 2;
+        while index < bytes.len() && bytes[index] != b'\n' {
+          index += 1;
+        }
+      }
+      b'/' if bytes.get(index + 1) == Some(&b'*') => {
+        index += 2;
+        loop {
+          if index + 1 >= bytes.len() {
+            return bytes.len();
+          }
+          if bytes[index] == b'*' && bytes[index + 1] == b'/' {
+            index += 2;
+            break;
+          }
+          index += 1;
+        }
+      }
+      _ => return index,
+    }
+  }
+}
+
+fn skip_until_semicolon(bytes: &[u8], mut index: usize) -> Option<usize> {
+  while index < bytes.len() {
+    if bytes[index] == b'/' && bytes.get(index + 1) == Some(&b'/') {
+      index += 2;
+      while index < bytes.len() && bytes[index] != b'\n' {
+        index += 1;
+      }
+      continue;
+    }
+    if bytes[index] == b'/' && bytes.get(index + 1) == Some(&b'*') {
+      index += 2;
+      let mut closed = false;
+      while index + 1 < bytes.len() {
+        if bytes[index] == b'*' && bytes[index + 1] == b'/' {
+          index += 2;
+          closed = true;
+          break;
+        }
+        index += 1;
+      }
+      if !closed {
+        return None;
+      }
+      continue;
+    }
+    if bytes[index] == b';' {
+      return Some(index + 1);
+    }
+    index += 1;
+  }
+  None
+}
+
+fn blank_ranges(source: &str, ranges: &[(usize, usize)]) -> Option<String> {
+  let mut bytes = source.as_bytes().to_vec();
+  for &(start, end) in ranges {
+    if start > end || end > bytes.len() {
+      return None;
+    }
+    bytes[start..end].fill(b' ');
+  }
+  String::from_utf8(bytes).ok()
+}
+
 #[cfg(test)]
 mod compilation_span {
   use super::utf16_compilation_span;
@@ -5199,5 +5451,108 @@ mod compilation_span {
     let (offset, length, _, line_pos) =
       utf16_compilation_span("a😀b", 1, 4, 1, 2);
     assert_eq!((offset, length, line_pos), (1, 2, 2));
+  }
+}
+
+#[cfg(test)]
+mod admit_subgroup {
+  use super::admit_subgroup_enable;
+
+  fn rewritten(source: &str) -> String {
+    admit_subgroup_enable(source).into_owned()
+  }
+
+  #[test]
+  fn sole_enable_becomes_spaces() {
+    let source = "enable subgroups;\nfn main() {}\n";
+    let output = rewritten(source);
+    assert_eq!(output.len(), source.len());
+    assert!(
+      output[.."enable subgroups;".len()]
+        .chars()
+        .all(|ch| ch == ' ')
+    );
+    assert_eq!(&output["enable subgroups;".len()..], "\nfn main() {}\n");
+  }
+
+  #[test]
+  fn drops_a_leading_name() {
+    let source = "enable subgroups, f16;\n@compute\n";
+    let output = rewritten(source);
+    let marker = source.find("@compute").unwrap();
+    assert_eq!(output.len(), source.len());
+    assert_eq!(&output[marker..], &source[marker..]);
+    assert!(output.contains("f16"));
+    assert!(!output.contains("subgroups"));
+  }
+
+  #[test]
+  fn drops_a_trailing_name() {
+    let source = "enable f16, subgroups;\n@compute\n";
+    let output = rewritten(source);
+    let marker = source.find("@compute").unwrap();
+    assert_eq!(output.len(), source.len());
+    assert_eq!(&output[marker..], &source[marker..]);
+    assert!(output.contains("f16"));
+    assert!(!output.contains("subgroups"));
+  }
+
+  #[test]
+  fn drops_a_middle_name() {
+    let source = "enable f16, subgroups, clip_distances;\n@compute\n";
+    let output = rewritten(source);
+    let marker = source.find("@compute").unwrap();
+    assert_eq!(output.len(), source.len());
+    assert_eq!(&output[marker..], &source[marker..]);
+    assert!(output.contains("f16"));
+    assert!(output.contains("clip_distances"));
+    assert!(output.contains(','));
+    assert!(!output.contains("subgroups"));
+  }
+
+  #[test]
+  fn drops_repeated_names() {
+    let source = "enable subgroups, subgroups, f16;\n";
+    let output = rewritten(source);
+    assert_eq!(output.len(), source.len());
+    assert!(output.contains("f16"));
+    assert!(output.contains(';'));
+    assert!(!output.contains("subgroups"));
+  }
+
+  #[test]
+  fn comments_and_later_words_stay() {
+    let commented = "enable /* subgroups */ f16;\n";
+    assert_eq!(rewritten(commented), commented);
+    let line = "// enable subgroups;\nfn main() {}\n";
+    assert_eq!(rewritten(line), line);
+    let body = "fn main() {\n  let subgroups = 1;\n}\n";
+    assert_eq!(rewritten(body), body);
+    let broken = "enable subgroups\nfn main() {}\n";
+    assert_eq!(rewritten(broken), broken);
+    let trailing = "enable subgroups, ;\n";
+    assert_eq!(rewritten(trailing), trailing);
+  }
+
+  #[test]
+  fn keeps_a_comment_between_names() {
+    let source = "enable subgroups /* subgroups */, f16;\n@compute\n";
+    let output = rewritten(source);
+    let marker = source.find("@compute").unwrap();
+    assert_eq!(output.len(), source.len());
+    assert_eq!(&output[marker..], &source[marker..]);
+    assert!(output.contains("/* subgroups */"));
+    assert!(output.contains("f16"));
+    assert!(!output.contains("enable subgroups"));
+  }
+
+  #[test]
+  fn skips_other_directives() {
+    let source = "diagnostic(off, derivative_uniformity);\nenable subgroups;\nfn main() {}\n";
+    let output = rewritten(source);
+    assert_eq!(output.len(), source.len());
+    assert!(output.starts_with("diagnostic(off, derivative_uniformity);\n"));
+    assert!(output.ends_with("fn main() {}\n"));
+    assert!(!output.contains("subgroups"));
   }
 }
