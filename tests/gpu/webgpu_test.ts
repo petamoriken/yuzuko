@@ -1696,6 +1696,72 @@ Yuzuko.test("depth32float-stencil8 rejects a farther fragment", async () => {
   device.destroy();
 });
 
+Yuzuko.test("a render pass clears one slice of a 3D color texture", async () => {
+  const adapter = await adapterOrSkip();
+  if (!adapter) {
+    return;
+  }
+  const device = await adapter.requestDevice();
+  const texture = device.createTexture({
+    size: { width: 1, height: 1, depthOrArrayLayers: 2 },
+    dimension: "3d",
+    format: "rgba8unorm",
+    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC
+      | GPUTextureUsage.COPY_DST,
+  });
+  device.pushErrorScope("validation");
+  const missing = device.createCommandEncoder();
+  const missingPass = missing.beginRenderPass({
+    colorAttachments: [{
+      view: texture.createView(),
+      loadOp: "clear",
+      storeOp: "store",
+    }],
+  });
+  missingPass.end();
+  device.queue.submit([missing.finish()]);
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "missing depth slice",
+  );
+  const encoder = device.createCommandEncoder();
+  const pass = encoder.beginRenderPass({
+    colorAttachments: [{
+      view: texture.createView(),
+      clearValue: { r: 1, g: 0, b: 0, a: 1 },
+      loadOp: "clear",
+      storeOp: "store",
+      depthSlice: 1,
+    }],
+  });
+  pass.end();
+  const buffer = device.createBuffer({
+    size: 512,
+    usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+  });
+  encoder.copyTextureToBuffer(
+    { texture, origin: { x: 0, y: 0, z: 0 } },
+    { buffer, bytesPerRow: 256, rowsPerImage: 1 },
+    { width: 1, height: 1, depthOrArrayLayers: 1 },
+  );
+  encoder.copyTextureToBuffer(
+    { texture, origin: { x: 0, y: 0, z: 1 } },
+    { buffer, bytesPerRow: 256, rowsPerImage: 1, offset: 256 },
+    { width: 1, height: 1, depthOrArrayLayers: 1 },
+  );
+  device.queue.submit([encoder.finish()]);
+  await buffer.mapAsync(GPUMapMode.READ);
+  const bytes = new Uint8Array(buffer.getMappedRange());
+  const sample = (offset: number) =>
+    `${bytes[offset] ?? 0},${bytes[offset + 1] ?? 0},${
+      bytes[offset + 2] ?? 0
+    },${bytes[offset + 3] ?? 0}`;
+  assert(sample(0) === "0,0,0,0", `slice 0 ${sample(0)}`);
+  assert(sample(256) === "255,0,0,255", `slice 1 ${sample(256)}`);
+  buffer.unmap();
+  device.destroy();
+});
+
 Yuzuko.test("destroying a query set makes resolve a validation error", async () => {
   const adapter = await adapterOrSkip();
   if (!adapter) {
@@ -2973,18 +3039,20 @@ Yuzuko.test("published WebGPU members match the created objects", async () => {
   device.createSampler();
 
   const attachment = texture.createView();
-  const passEncoder = device.createCommandEncoder();
+  device.pushErrorScope("validation");
+  const sliceEncoder = device.createCommandEncoder();
+  const slicePass = sliceEncoder.beginRenderPass({
+    colorAttachments: [{
+      view: attachment,
+      loadOp: "clear",
+      storeOp: "store",
+      depthSlice: 0,
+    }],
+  });
+  slicePass.end();
+  device.queue.submit([sliceEncoder.finish()]);
   assert(
-    throwName(() => {
-      passEncoder.beginRenderPass({
-        colorAttachments: [{
-          view: attachment,
-          loadOp: "clear",
-          storeOp: "store",
-          depthSlice: 0,
-        }],
-      });
-    }) === "NotSupportedError",
+    (await device.popErrorScope()) instanceof GPUValidationError,
     "depth slice",
   );
 

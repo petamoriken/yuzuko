@@ -391,7 +391,7 @@ interface GPUQuerySet extends GPUObjectBase {
    * The **`destroy()`** method of the GPUQuerySet interface destroys the
    * GPUQuerySet.
    *
-   * Marks this set destroyed. A later `resolveQuerySet` or `writeTimestamp` of
+   * Releases this query set. A later `resolveQuerySet` or `writeTimestamp` of
    * this set is a validation error. The command is recorded out of range.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUQuerySet/destroy)
@@ -17938,13 +17938,12 @@ interface GPUCommandEncoder {
    * starts encoding a render pass, returning a GPURenderPassEncoder that can be
    * used to control rendering.
    *
-   * A color attachment may set `resolveTarget`. `depthSlice` throws
-   * `NotSupportedError`.
+   * A color attachment may set `resolveTarget`. `depthSlice` selects one
+   * slice of a 3D view. A slice on a view that is not 3D, a missing slice on
+   * a 3D view, or a slice past that mip level's depth is a validation error.
    *
    * @throws {@link DOMException} `InvalidStateError` when the encoder is
    * finished or a pass is already open.
-   * @throws {@link DOMException} `NotSupportedError` when a color attachment
-   * sets `depthSlice`.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCommandEncoder/beginRenderPass)
    */

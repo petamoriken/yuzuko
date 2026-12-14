@@ -92,6 +92,7 @@ struct ColorTarget {
   resolve: Option<wgpu::TextureView>,
   clear: Option<wgpu::Color>,
   store: bool,
+  depth_slice: Option<u32>,
   view_destroyed: Arc<AtomicBool>,
   resolve_destroyed: Option<Arc<AtomicBool>>,
 }
@@ -734,8 +735,9 @@ impl GpuCommandEncoder {
       let stored = query_set.query_count();
       let query_set = query_set.query_set();
       let destination = destination.alive()?;
-      // wgpu has no `QuerySet::destroy`. An empty range does not overrun, so
-      // a destroyed set resolves one index past the end. `u32::MAX` cannot.
+      // wgpu's deferred resolve unwraps a destroyed set. An empty range does
+      // not overrun, so a destroyed set resolves one index past the end.
+      // `u32::MAX` cannot.
       let (start, end, offset) = if stored < u32::MAX {
         (stored, stored + 1, destination_offset.0)
       } else {
@@ -2243,7 +2245,7 @@ fn replay_render(encoder: &mut wgpu::CommandEncoder, record: &PassRecord) {
     .map(|color| {
       color.as_ref().map(|color| wgpu::RenderPassColorAttachment {
         view: &color.view,
-        depth_slice: None,
+        depth_slice: color.depth_slice,
         resolve_target: color.resolve.as_ref(),
         ops: wgpu::Operations {
           load: match color.clear {
@@ -2881,8 +2883,9 @@ fn require_timestamp_write(
   }
 }
 
-/// A destroyed set has no wgpu destroy. Recording one past the last query
-/// makes the later submit a validation error. `u32::MAX` is still in range.
+/// A destroyed set's deferred resolve unwraps the snatched set. Recording one
+/// past the last query makes the later submit a validation error. `u32::MAX`
+/// is still in range.
 fn timestamp_query(
   scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
@@ -3026,11 +3029,7 @@ fn color_targets(
     }
     let attachment = js::object(scope, value)
       .ok_or_else(|| OpError::type_("A color attachment must be an object"))?;
-    if js::get(scope, attachment, "depthSlice")?
-      .is_some_and(|value| !value.is_null())
-    {
-      return Err(js::unsupported("GPURenderPassColorAttachment.depthSlice"));
-    }
+    let depth_slice = js::field_u32(scope, attachment, "depthSlice")?;
     let resolve = match js::get(scope, attachment, "resolveTarget")? {
       Some(value) if !value.is_null_or_undefined() => {
         Some(resource::attachment_view(scope, value)?)
@@ -3064,6 +3063,7 @@ fn color_targets(
       resolve: resolve.map(|attachment| attachment.view),
       clear,
       store,
+      depth_slice,
     }));
   }
   Ok(colors)

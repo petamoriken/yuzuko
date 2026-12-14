@@ -1423,8 +1423,8 @@ pub struct GpuQuerySet {
   kind: QueryKind,
   count: u32,
   label: ObjectLabel,
-  /// wgpu 29 has no `QuerySet::destroy`. A later resolve is recorded out of
-  /// range so the error scope still reports a validation error.
+  /// A later resolve is recorded out of range. wgpu's deferred resolve
+  /// unwraps a destroyed set, so a valid range would panic at submit.
   destroyed: Cell<bool>,
 }
 
@@ -1482,6 +1482,7 @@ impl GpuQuerySet {
 
   fn destroy(&self) {
     self.destroyed.set(true);
+    self.set.destroy();
   }
 }
 
