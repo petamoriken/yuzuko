@@ -124,7 +124,8 @@
   "performance-timeline/webtiming-resolution.any.js": {
     "expectedFailures": [
       "Verifies the resolution of performance.now() is at least 5 microseconds."
-    ]
+    ],
+    "flaky": "A busy runner can separate two performance.now() reads by 5 microseconds."
   },
   "performance-timeline/worker-with-performance-observer.html": true
 }
