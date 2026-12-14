@@ -9786,8 +9786,9 @@ interface TextDecodeOptions {
 /**
  * A text decoder. An omitted label is `"utf-8"`.
  *
- * @throws {@link RangeError} When `label` is unknown, or when `fatal` is
- * used with an encoding that cannot report errors.
+ * @throws {@link RangeError} When `label` is unknown or names the replacement
+ * encoding, or when `fatal` is used with an encoding that cannot report
+ * errors.
  *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextDecoder)
  */
@@ -11113,6 +11114,9 @@ declare var TextEncoderStream: {
 };
 
 /**
+ * @throws {@link RangeError} When `label` is unknown or names the replacement
+ * encoding.
+ *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextDecoderStream)
  */
 interface TextDecoderStream {

@@ -36,3 +36,42 @@ Yuzuko.test("text encoder and decoder", () => {
     throw new Error("instanceof");
   }
 });
+
+Yuzuko.test("text decoders reject the replacement encoding", () => {
+  const labels = [
+    "replacement",
+    "REPLACEMENT",
+    " replacement ",
+    "csiso2022kr",
+    "hz-gb-2312",
+    "iso-2022-cn",
+    "iso-2022-cn-ext",
+    "iso-2022-kr",
+  ];
+  for (const label of labels) {
+    let decoder = "";
+    try {
+      new TextDecoder(label);
+    } catch (error) {
+      // @ts-expect-error A thrown value is unknown.
+      decoder = error.name;
+    }
+    if (decoder !== "RangeError") {
+      throw new Error("TextDecoder " + label + " " + decoder);
+    }
+    let stream = "";
+    try {
+      new TextDecoderStream(label);
+    } catch (error) {
+      // @ts-expect-error A thrown value is unknown.
+      stream = error.name;
+    }
+    if (stream !== "RangeError") {
+      throw new Error("TextDecoderStream " + label + " " + stream);
+    }
+  }
+  const decoded = new TextDecoderStream("shift_jis");
+  if (decoded.encoding !== "shift_jis") {
+    throw new Error(decoded.encoding);
+  }
+});

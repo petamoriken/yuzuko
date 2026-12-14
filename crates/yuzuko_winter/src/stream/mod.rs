@@ -1919,8 +1919,10 @@ impl TextDecoderStream {
     options: Option<v8::Local<v8::Value>>,
   ) -> Result<Self, OpError> {
     let label = label.unwrap_or_else(|| "utf-8".to_string());
-    let encoding = encoding_rs::Encoding::for_label(label.as_bytes())
-      .ok_or_else(|| OpError::range("The encoding label is unknown"))?;
+    let Some(encoding) = crate::text::encoding::encoding_for_decoder(&label)
+    else {
+      return Err(OpError::range("The encoding label is unknown"));
+    };
     let fatal = option_bool(scope, options, "fatal")?;
     let ignore_bom = option_bool(scope, options, "ignoreBOM")?;
     let decoder = crate::text::encoding::open_decoder(encoding, ignore_bom);

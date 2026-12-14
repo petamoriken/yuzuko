@@ -132,10 +132,7 @@ impl TextDecoder {
     options: Option<v8::Local<v8::Value>>,
   ) -> Result<TextDecoder, OpError> {
     let label = label.unwrap_or_else(|| "utf-8".to_string());
-    // Replacement labels are labels, but TextDecoder rejects that encoding.
-    let Some(encoding) =
-      encoding_rs::Encoding::for_label_no_replacement(label.as_bytes())
-    else {
+    let Some(encoding) = encoding_for_decoder(&label) else {
       return Err(OpError::range("Unknown encoding"));
     };
     let (fatal, ignore_bom) = match options {
@@ -215,6 +212,14 @@ impl TextDecoder {
         .decode_to_string(&bytes, &mut output, !stream);
     Ok(output)
   }
+}
+
+/// `Encoding::for_label` returns the replacement encoding. `TextDecoder` and
+/// `TextDecoderStream` reject that encoding and an unknown label.
+pub(crate) fn encoding_for_decoder(
+  label: &str,
+) -> Option<&'static encoding_rs::Encoding> {
+  encoding_rs::Encoding::for_label_no_replacement(label.as_bytes())
 }
 
 /// `new_decoder()` sniffs a UTF-8 or UTF-16 BOM and switches encoding.
@@ -351,6 +356,7 @@ fn stream_option(
 #[cfg(test)]
 mod tests {
   use super::encode_into_units;
+  use super::encoding_for_decoder;
 
   #[test]
   fn encode_into_counts_code_units() {
@@ -366,5 +372,24 @@ mod tests {
       (1, "\u{FFFD}".as_bytes().to_vec())
     );
     assert_eq!(encode_into_units(&[0xD800], 2), (0, vec![]));
+  }
+
+  #[test]
+  fn decoder_labels_reject_replacement() {
+    for label in [
+      "replacement",
+      "REPLACEMENT",
+      " replacement ",
+      "csiso2022kr",
+      "hz-gb-2312",
+      "iso-2022-cn",
+      "iso-2022-cn-ext",
+      "iso-2022-kr",
+      "not-an-encoding",
+    ] {
+      assert!(encoding_for_decoder(label).is_none(), "{label}");
+    }
+    let shift = encoding_for_decoder("shift-jis").unwrap();
+    assert!(shift.name().eq_ignore_ascii_case("shift_jis"));
   }
 }
