@@ -26708,7 +26708,7 @@
   "webgpu:api,validation,queue,destroyed,buffer:setIndexBuffer:": true,
   "webgpu:api,validation,queue,destroyed,buffer:setVertexBuffer:": true,
   "webgpu:api,validation,queue,destroyed,buffer:writeBuffer:": true,
-  "webgpu:api,validation,queue,destroyed,query_set:beginOcclusionQuery:": false,
+  "webgpu:api,validation,queue,destroyed,query_set:beginOcclusionQuery:": true,
   "webgpu:api,validation,queue,destroyed,query_set:resolveQuerySet:": false,
   "webgpu:api,validation,queue,destroyed,query_set:timestamps:": {
     "ignore": {
@@ -26717,9 +26717,9 @@
         "macos"
       ]
     },
-    "pass": false
+    "pass": true
   },
-  "webgpu:api,validation,queue,destroyed,query_set:unusedOcclusionQuery:": false,
+  "webgpu:api,validation,queue,destroyed,query_set:unusedOcclusionQuery:": true,
   "webgpu:api,validation,queue,destroyed,texture:beginRenderPass:": true,
   "webgpu:api,validation,queue,destroyed,texture:copyBufferToTexture:": false,
   "webgpu:api,validation,queue,destroyed,texture:copyTextureToBuffer:": false,
