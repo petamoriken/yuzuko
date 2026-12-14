@@ -144,16 +144,46 @@ interface GPUColorDict {
   r: number;
 }
 type GPUColorWriteFlags = number;
+/**
+ * The **`GPUComputePassEncoder`** interface of the WebGPU API encodes commands
+ * related to controlling the compute shader stage, as issued by a
+ * GPUComputePipeline. It forms part of the overall encoding activity of a
+ * GPUCommandEncoder. Available only in secure contexts.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUComputePassEncoder)
+ */
 interface GPUComputePassEncoder extends GPUBindingCommandsMixin, GPUObjectBase {
+  /**
+   * The **`dispatchWorkgroups()`** method of the GPUComputePassEncoder
+   * interface dispatches a specific grid of workgroups to perform the work
+   * being done by the current GPUComputePipeline (i.e., set via
+   * GPUComputePassEncoder.setPipeline()).
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUComputePassEncoder/dispatchWorkgroups)
+   */
   dispatchWorkgroups(
     workgroupCountX: GPUSize32,
     workgroupCountY?: GPUSize32,
     workgroupCountZ?: GPUSize32,
   ): void;
+  /**
+   * The **`dispatchWorkgroupsIndirect()`** method of the GPUComputePassEncoder
+   * interface dispatches a grid of workgroups, defined by the parameters of a
+   * GPUBuffer, to perform the work being done by the current GPUComputePipeline
+   * (i.e., set via GPUComputePassEncoder.setPipeline()).
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUComputePassEncoder/dispatchWorkgroupsIndirect)
+   */
   dispatchWorkgroupsIndirect(
     indirectBuffer: GPUBuffer,
     indirectOffset: GPUSize64,
   ): void;
+  /**
+   * The **`end()`** method of the GPUComputePassEncoder interface completes
+   * recording of the current compute pass command sequence.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUComputePassEncoder/end)
+   */
   end(): void;
   /**
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUComputePassEncoder/pushDebugGroup)
@@ -171,8 +201,8 @@ interface GPUComputePassEncoder extends GPUBindingCommandsMixin, GPUObjectBase {
    */
   insertDebugMarker(markerLabel: string): void;
   /**
-   * Records a timestamp query. The device needs `timestamp-query` and wgpu's
-   * inside-pass capability.
+   * Records a timestamp query. The device needs `timestamp-query`, and the
+   * adapter must be able to write timestamps inside a pass.
    *
    * @throws {@link DOMException} `NotSupportedError` when `timestamp-query`
    * is not enabled or the adapter cannot write timestamps inside a pass.
@@ -181,10 +211,19 @@ interface GPUComputePassEncoder extends GPUBindingCommandsMixin, GPUObjectBase {
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUComputePassEncoder/writeTimestamp)
    */
   writeTimestamp(querySet: GPUQuerySet, queryIndex: GPUSize32): void;
+  /**
+   * The **`setPipeline()`** method of the GPUComputePassEncoder interface sets
+   * the GPUComputePipeline to use for this compute pass.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUComputePassEncoder/setPipeline)
+   */
   setPipeline(pipeline: GPUComputePipeline): void;
 }
 
 interface GPUBindingCommandsMixin {
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUComputePassEncoder/setBindGroup)
+   */
   setBindGroup(
     index: GPUIndex32,
     bindGroup: GPUBindGroup | null,
@@ -220,10 +259,20 @@ interface GPUObjectBase {
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUObjectBase/label) */
   label: string;
 }
+/**
+ * The **`GPUComputePipeline`** interface of the WebGPU API represents a
+ * pipeline that controls the compute shader stage and can be used in a
+ * GPUComputePassEncoder. Available only in secure contexts.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUComputePipeline)
+ */
 interface GPUComputePipeline extends GPUObjectBase, GPUPipelineBase {
 }
 
 interface GPUPipelineBase {
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUComputePipeline/getBindGroupLayout)
+   */
   getBindGroupLayout(index: number): GPUBindGroupLayout;
 }
 type GPUCopyExternalImageSource =
@@ -233,9 +282,20 @@ type GPUCopyExternalImageSource =
   | VideoFrame;
 type GPUCullMode = "back" | "front" | "none";
 type GPUDeviceLostReason = "destroyed" | "unknown";
-/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUError) */
+/**
+ * The **`GPUError`** interface of the WebGPU API is the base interface for
+ * errors surfaced by GPUDevice.popErrorScope and the uncapturederror event.
+ * Available only in secure contexts.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUError)
+ */
 interface GPUError {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUError/message) */
+  /**
+   * The **`message`** read-only property of the GPUError interface provides a
+   * human-readable message that explains why the error occurred.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUError/message)
+   */
   readonly message: string;
 }
 declare var GPUError: {
@@ -304,14 +364,35 @@ type GPUPrimitiveTopology =
   | "point-list"
   | "triangle-list"
   | "triangle-strip";
+/**
+ * The **`GPUQuerySet`** interface of the WebGPU API is used to record the
+ * results of queries on passes, such as occlusion or timestamp queries.
+ * Available only in secure contexts.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUQuerySet)
+ */
 interface GPUQuerySet extends GPUObjectBase {
+  /**
+   * The **`count`** read-only property of the GPUQuerySet interface is a number
+   * specifying the number of queries managed by the GPUQuerySet.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUQuerySet/count)
+   */
   readonly count: GPUSize32Out;
+  /**
+   * The **`type`** read-only property of the GPUQuerySet interface is an
+   * enumerated value specifying the type of queries managed by the GPUQuerySet.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUQuerySet/type)
+   */
   readonly type: GPUQueryType;
 
   /**
+   * The **`destroy()`** method of the GPUQuerySet interface destroys the
+   * GPUQuerySet.
+   *
    * Marks this set destroyed. A later `resolveQuerySet` or `writeTimestamp` of
-   * this set is a validation error. wgpu has no query-set destroy, so that command
-   * is recorded out of range.
+   * this set is a validation error. The command is recorded out of range.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUQuerySet/destroy)
    */
@@ -325,19 +406,30 @@ type GPUQueryType = "occlusion" | "timestamp";
  * Available only in secure contexts.
  *
  * `pushDebugGroup`, `popDebugGroup`, `insertDebugMarker`, `setViewport`, and
- * `setScissorRect` throw `NotSupportedError`. wgpu's `RenderBundleEncoder` does
- * not record them. A finished encoder throws `InvalidStateError` before that.
- * A non-finite `setViewport` argument throws `TypeError` before `NotSupportedError`.
+ * `setScissorRect` throw `NotSupportedError`. A render bundle does not record
+ * them. A finished encoder throws `InvalidStateError` before that. A
+ * non-finite `setViewport` argument throws `TypeError` before
+ * `NotSupportedError`.
  *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPURenderBundleEncoder)
  */
 interface GPURenderBundleEncoder
   extends GPUBindingCommandsMixin, GPUObjectBase, GPURenderCommandsMixin
 {
+  /**
+   * The **`finish()`** method of the GPURenderBundleEncoder interface completes
+   * recording of the current render bundle command sequence, returning a
+   * GPURenderBundle object that can be passed into a
+   * GPURenderPassEncoder.executeBundles() call to execute those commands in a
+   * specific render pass.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPURenderBundleEncoder/finish)
+   */
   finish(descriptor?: GPURenderBundleDescriptor): GPURenderBundle;
 
   /**
-   * @throws {@link DOMException} `NotSupportedError` wgpu does not record this on a render bundle.
+   * @throws {@link DOMException} `NotSupportedError` when a render bundle
+   * does not record this command.
    * @throws {@link DOMException} `InvalidStateError` The encoder has finished.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCommandEncoder/pushDebugGroup)
@@ -345,7 +437,8 @@ interface GPURenderBundleEncoder
   pushDebugGroup(groupLabel: string): void;
 
   /**
-   * @throws {@link DOMException} `NotSupportedError` wgpu does not record this on a render bundle.
+   * @throws {@link DOMException} `NotSupportedError` when a render bundle
+   * does not record this command.
    * @throws {@link DOMException} `InvalidStateError` The encoder has finished.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCommandEncoder/popDebugGroup)
@@ -353,7 +446,8 @@ interface GPURenderBundleEncoder
   popDebugGroup(): void;
 
   /**
-   * @throws {@link DOMException} `NotSupportedError` wgpu does not record this on a render bundle.
+   * @throws {@link DOMException} `NotSupportedError` when a render bundle
+   * does not record this command.
    * @throws {@link DOMException} `InvalidStateError` The encoder has finished.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCommandEncoder/insertDebugMarker)
@@ -362,7 +456,8 @@ interface GPURenderBundleEncoder
 
   /**
    * @throws {@link TypeError} When an argument is not finite.
-   * @throws {@link DOMException} `NotSupportedError` wgpu does not record this on a render bundle.
+   * @throws {@link DOMException} `NotSupportedError` when a render bundle
+   * does not record this command.
    * @throws {@link DOMException} `InvalidStateError` The encoder has finished.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPURenderPassEncoder/setViewport)
@@ -377,7 +472,8 @@ interface GPURenderBundleEncoder
   ): void;
 
   /**
-   * @throws {@link DOMException} `NotSupportedError` wgpu does not record this on a render bundle.
+   * @throws {@link DOMException} `NotSupportedError` when a render bundle
+   * does not record this command.
    * @throws {@link DOMException} `InvalidStateError` The encoder has finished.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPURenderPassEncoder/setScissorRect)
@@ -391,12 +487,18 @@ interface GPURenderBundleEncoder
 }
 
 interface GPURenderCommandsMixin {
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPURenderBundleEncoder/draw)
+   */
   draw(
     vertexCount: GPUSize32,
     instanceCount?: GPUSize32,
     firstVertex?: GPUSize32,
     firstInstance?: GPUSize32,
   ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPURenderBundleEncoder/drawIndexed)
+   */
   drawIndexed(
     indexCount: GPUSize32,
     instanceCount?: GPUSize32,
@@ -404,18 +506,33 @@ interface GPURenderCommandsMixin {
     baseVertex?: GPUSignedOffset32,
     firstInstance?: GPUSize32,
   ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPURenderBundleEncoder/drawIndexedIndirect)
+   */
   drawIndexedIndirect(
     indirectBuffer: GPUBuffer,
     indirectOffset: GPUSize64,
   ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPURenderBundleEncoder/drawIndirect)
+   */
   drawIndirect(indirectBuffer: GPUBuffer, indirectOffset: GPUSize64): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPURenderBundleEncoder/setIndexBuffer)
+   */
   setIndexBuffer(
     buffer: GPUBuffer,
     indexFormat: GPUIndexFormat,
     offset?: GPUSize64,
     size?: GPUSize64,
   ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPURenderBundleEncoder/setPipeline)
+   */
   setPipeline(pipeline: GPURenderPipeline): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPURenderBundleEncoder/setVertexBuffer)
+   */
   setVertexBuffer(
     slot: GPUIndex32,
     buffer: GPUBuffer | null,
@@ -427,6 +544,12 @@ type GPUSignedOffset32 = number;
 interface GPURenderBundleDescriptor {
   label?: string;
 }
+/**
+ * The **`GPURenderBundle`** interface of the WebGPU API represents a container
+ * for pre-recorded bundles of commands. Available only in secure contexts.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPURenderBundle)
+ */
 interface GPURenderBundle extends GPUObjectBase {}
 declare var GPURenderBundle: {
   prototype: GPURenderBundle;
@@ -478,41 +601,140 @@ declare var GPUSupportedFeatures: {
 
 interface GPUSupportedFeatures extends ReadonlySet<string> {
 }
+/**
+ * The **`GPUSupportedLimits`** interface of the WebGPU API describes the limits
+ * supported by a GPUAdapter. Available only in secure contexts.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUSupportedLimits)
+ */
 interface GPUSupportedLimits {
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUSupportedLimits#instance_properties)
+   */
   readonly maxBindGroups: number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUSupportedLimits#instance_properties)
+   */
   readonly maxBindGroupsPlusVertexBuffers: number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUSupportedLimits#instance_properties)
+   */
   readonly maxBindingsPerBindGroup: number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUSupportedLimits#instance_properties)
+   */
   readonly maxBufferSize: number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUSupportedLimits#instance_properties)
+   */
   readonly maxColorAttachmentBytesPerSample: number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUSupportedLimits#instance_properties)
+   */
   readonly maxColorAttachments: number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUSupportedLimits#instance_properties)
+   */
   readonly maxComputeInvocationsPerWorkgroup: number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUSupportedLimits#instance_properties)
+   */
   readonly maxComputeWorkgroupSizeX: number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUSupportedLimits#instance_properties)
+   */
   readonly maxComputeWorkgroupSizeY: number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUSupportedLimits#instance_properties)
+   */
   readonly maxComputeWorkgroupSizeZ: number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUSupportedLimits#instance_properties)
+   */
   readonly maxComputeWorkgroupStorageSize: number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUSupportedLimits#instance_properties)
+   */
   readonly maxComputeWorkgroupsPerDimension: number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUSupportedLimits#instance_properties)
+   */
   readonly maxDynamicStorageBuffersPerPipelineLayout: number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUSupportedLimits#instance_properties)
+   */
   readonly maxDynamicUniformBuffersPerPipelineLayout: number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUSupportedLimits#instance_properties)
+   */
   readonly maxInterStageShaderVariables: number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUSupportedLimits#instance_properties)
+   */
   readonly maxSampledTexturesPerShaderStage: number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUSupportedLimits#instance_properties)
+   */
   readonly maxSamplersPerShaderStage: number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUSupportedLimits#instance_properties)
+   */
   readonly maxStorageBufferBindingSize: number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUSupportedLimits#instance_properties)
+   */
   readonly maxStorageBuffersPerShaderStage: number;
   readonly maxStorageBuffersInVertexStage: number;
   readonly maxStorageBuffersInFragmentStage: number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUSupportedLimits#instance_properties)
+   */
   readonly maxStorageTexturesPerShaderStage: number;
   readonly maxStorageTexturesInVertexStage: number;
   readonly maxStorageTexturesInFragmentStage: number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUSupportedLimits#instance_properties)
+   */
   readonly maxTextureArrayLayers: number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUSupportedLimits#instance_properties)
+   */
   readonly maxTextureDimension1D: number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUSupportedLimits#instance_properties)
+   */
   readonly maxTextureDimension2D: number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUSupportedLimits#instance_properties)
+   */
   readonly maxTextureDimension3D: number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUSupportedLimits#instance_properties)
+   */
   readonly maxUniformBufferBindingSize: number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUSupportedLimits#instance_properties)
+   */
   readonly maxUniformBuffersPerShaderStage: number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUSupportedLimits#instance_properties)
+   */
   readonly maxVertexAttributes: number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUSupportedLimits#instance_properties)
+   */
   readonly maxVertexBufferArrayStride: number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUSupportedLimits#instance_properties)
+   */
   readonly maxVertexBuffers: number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUSupportedLimits#instance_properties)
+   */
   readonly minStorageBufferOffsetAlignment: number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUSupportedLimits#instance_properties)
+   */
   readonly minUniformBufferOffsetAlignment: number;
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUSupportedLimits/maxImmediateSize) */
   readonly maxImmediateSize: number;
@@ -759,10 +981,13 @@ interface OnErrorEventHandlerNonNull {
 }
 type OscillatorType = "custom" | "sawtooth" | "sine" | "square" | "triangle";
 /**
+ * The **`PeriodicWave`** interface defines a periodic waveform that can be used
+ * to shape the output of an OscillatorNode.
+ *
  * An omitted `real` or `imag` is a zero sequence of the other length.
- * @throws {@link DOMException} `IndexSizeError` when both `real` and `imag`
- * are present and their lengths differ, or when fewer than two coefficients
- * remain.
+ *
+ * @throws {@link DOMException} `IndexSizeError` when both `real` and `imag` are
+ * present and their lengths differ, or when fewer than two coefficients remain.
  *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PeriodicWave)
  */
@@ -900,6 +1125,12 @@ declare var WGSLLanguageFeatures: {
 };
 interface WGSLLanguageFeatures extends ReadonlySet<string> {
 }
+/**
+ * The **`Window`** interface represents a window containing a DOM document; the
+ * document property points to the DOM document loaded in that window.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Window)
+ */
 interface Window extends EventTarget {
   /**
    * The **`Window.self`** read-only property returns the window itself, as a
@@ -957,6 +1188,14 @@ interface UnderlyingDefaultSource<R = any> {
   type?: undefined;
 }
 interface QueuingStrategyInit {
+  /**
+   * Creates a new ByteLengthQueuingStrategy with the provided high water mark.
+   *
+   * Note that the provided high water mark will not be validated ahead of time.
+   * Instead, if it is negative, NaN, or not a number, the resulting
+   * ByteLengthQueuingStrategy will cause the corresponding stream constructor
+   * to throw.
+   */
   highWaterMark: number;
 }
 type CompressionFormat = "brotli" | "deflate" | "deflate-raw" | "gzip";
@@ -2023,7 +2262,7 @@ declare namespace Yuzuko {
     /**
      * Cursor shown over this window.
      *
-     * `"none"` hides it. Any other value is a winit cursor name:
+     * `"none"` hides it. Any other value is a cursor keyword:
      * `"default"`, `"context-menu"`, `"help"`, `"pointer"`, `"progress"`,
      * `"wait"`, `"cell"`, `"crosshair"`, `"text"`, `"vertical-text"`,
      * `"alias"`, `"copy"`, `"move"`, `"no-drop"`, `"not-allowed"`, `"grab"`,
@@ -2193,7 +2432,7 @@ declare namespace Yuzuko {
      * `prefers-contrast` is `more` while a contrast theme is on, and the
      * scheme before a window reports its theme is the apps mode. `less` and
      * `custom` do not match. Linux reports `no-preference` for those two
-     * features and uses the winit theme when a window exists.
+     * features and uses the window theme when a window exists.
      *
      * A dedicated worker has no `matchMedia`.
      *
@@ -2213,7 +2452,7 @@ declare namespace Yuzuko {
      *
      * `message` is converted with `ToString`. There is no global `alert` and
      * no `<dialog>`. Linux uses GTK 3 and does not parent the dialog to the
-     * winit window.
+     * window.
      *
      * @throws {@link DOMException} `NotSupportedError` when the process is
      * headless, including `YUZUKO_HEADLESS=1` and `yuzuko test`.
@@ -2264,7 +2503,7 @@ declare namespace Yuzuko {
      * beside other filters. macOS unites every extension into one
      * allowed-type list. If any filter is `*` or `filters` is omitted,
      * macOS allows every file. Linux uses GTK 3 and does not parent the
-     * dialog to the winit window. Windows parents a directory dialog with
+     * dialog to the window. Windows parents a directory dialog with
      * `SHBrowseForFolder` and sets its caption to the window title.
      * There is no `pickSaveFile`, `pickDirectory`, or File System Access API.
      * On Linux the accept button is `open`, `save`, or `select` from
@@ -2303,8 +2542,7 @@ declare namespace Yuzuko {
      * `TypeError` before the window is checked. A closed window throws
      * `InvalidStateError` before `menu` is checked. The popup is synchronous.
      * A selection dispatches `menuclick` on this window before the method
-     * returns. On Linux, winit exposes no GTK window, so the call throws
-     * `NotSupportedError`.
+     * returns. On Linux the call throws `NotSupportedError`.
      *
      * @param menu - The menu to show.
      * @param x - Horizontal CSS pixels from the client origin.
@@ -2910,8 +3148,8 @@ declare namespace Yuzuko {
    * @param menu - The menu to install. Its top level must be submenus.
    * @throws {@link TypeError} When `menu` is not a {@link Menu}, or its top
    * level is not submenus.
-   * @throws {@link DOMException} `NotSupportedError` on Linux. winit does not
-   * expose a GTK window, so the menu bar cannot be installed.
+   * @throws {@link DOMException} `NotSupportedError` on Linux. The menu bar
+   * cannot be installed.
    */
   function setMenu(menu: Menu): void;
 
@@ -3249,8 +3487,8 @@ declare namespace Yuzuko {
   /**
    * The Canvas 2D renderer chosen at process startup.
    *
-   * `"gpu"` uses the process wgpu device and vello_gpu. `"cpu"` is vello_cpu,
-   * selected when no device exists, when that renderer cannot be created, or when
+   * `"gpu"` uses the GPU renderer. `"cpu"` is the CPU renderer, selected
+   * when no device exists, when that renderer cannot be created, or when
    * `YUZUKO_CANVAS=cpu` or `YUZUKO_SKIP_GPU=1` is set. `YUZUKO_CANVAS=gpu`
    * requests the GPU. A failed GPU request selects `"cpu"`. The value does
    * not change.
@@ -3286,7 +3524,6 @@ declare namespace Yuzuko {
    *
    * The path is canonical when the operating system can resolve it.
    * `execPath` has length 0. A dedicated worker returns the same path.
-   * The call does not take the environment lock.
    *
    * @throws {@link DOMException} `OperationError`
    * `The executable path could not be read.` when the path cannot be read.
@@ -3400,11 +3637,11 @@ declare namespace Yuzuko {
    * Environment variables of this process.
    *
    * The methods do not read `this`. `get`, `has`, and iteration may run
-   * while a host lookup is inside `getaddrinfo`. Host lookups may overlap.
+   * while a name is being resolved. Name lookups may overlap.
    * `set` and `delete` wait until those reads and lookups finish, and they
    * do not run at the same time as each other or as {@link chdir}. A change
-   * is visible to a later read in
-   * every realm. On Windows a lookup ignores ASCII case, and {@link Env.set}
+   * is visible to a later read in every realm. On Windows a lookup ignores
+   * ASCII case, and {@link Env.set}
    * of a name that differs only by that case updates the existing variable.
    * On the other targets the name is case-sensitive. Bytes that are not
    * UTF-8 become U+FFFD. `get`, `delete`, and `has` have length 1. `set` has
@@ -3473,7 +3710,8 @@ declare namespace Yuzuko {
    *
    * @throws {@link DOMException} `OperationError` with
    * `The current directory could not be read.` when the operating system
-   * cannot report the directory. This call may run during a host lookup.
+   * cannot report the directory. This call may run while a name is being
+   * resolved.
    */
   function cwd(): string;
 
@@ -3482,7 +3720,7 @@ declare namespace Yuzuko {
    *
    * `directory` is a string or a `file:` URL. A relative string is joined
    * to the current directory before the read check, and that absolute path
-   * is the directory the call sets. `chdir` waits for a host lookup, for
+   * is the directory the call sets. `chdir` waits for a name lookup, for
    * {@link cwd}, and for {@link Env.set} or {@link Env.delete}, and those
    * wait for `chdir`. An empty string names the current
    * directory and succeeds without changing it. The directory may be inside
@@ -5585,10 +5823,10 @@ declare namespace Yuzuko {
    * A leading EBML header selects WebM or Matroska. Any other bytes are
    * read as MP4. A failed WebM parse is not read again as MP4.
    *
-   * When the runtime is built with `fs`, `data` may be a branded
-   * {@link FsFile}. Recognition uses that brand. `Symbol.hasInstance`, the
-   * prototype, and the file's methods are not consulted. A regular file is
-   * read from offset 0, and the caller's position stays where it was. The
+   * When the runtime is built with `fs`, `data` may be an {@link FsFile}
+   * created by this runtime. A lookalike object is not accepted, and
+   * `instanceof` does not identify the file. A regular file is read from
+   * offset 0, and the caller's position stays where it was. The
    * demuxer keeps its own descriptor, so {@link FsFile.close} on the
    * original does not close it. On Windows that descriptor is a new open
    * of the same file, because a duplicated handle shares the file pointer.
@@ -5617,11 +5855,13 @@ declare namespace Yuzuko {
    * track without one uses 8000 Hz. A block without a duration uses the
    * gap to the next sample. Laced blocks are rejected.
    *
-   * @param data - The file bytes, or a branded {@link FsFile} when `fs` is
-   * enabled. A view contributes its own bytes. A buffer is copied, so a
-   * later change to that buffer does not change a chunk.
+   * @param data - The file bytes, or an {@link FsFile} created by this
+   * runtime when `fs` is enabled. A view contributes its own bytes. A
+   * buffer is copied, so a later change to that buffer does not change a
+   * chunk.
    * @throws {@link TypeError} `The media data is not a BufferSource` when
-   * `data` is missing, not a buffer source, and not a branded file.
+   * `data` is missing, not a buffer source, and not an {@link FsFile}
+   * created by this runtime.
    * `The media data is detached` when the buffer is detached.
    * @throws {@link errors.BadResource} `The file is closed.` when the file
    * is closed.
@@ -5855,8 +6095,6 @@ declare namespace Yuzuko {
    *
    * Installed only when that command runs with `YUZUKO_TEST_INPUT=1`.
    * Absent from `yuzuko run`, `yuzuko repl`, and `yuzuko test` otherwise.
-   *
-   * @internal
    */
   namespace __test {
     /**
@@ -7154,6 +7392,12 @@ declare function removeEventListener(
 ): void;
 
 /**
+ * The **`dispatchEvent()`** method of the EventTarget sends an Event to the
+ * object, (synchronously) invoking the affected event listeners in the
+ * appropriate order. The normal event processing rules (including the capturing
+ * and optional bubbling phase) also apply to events dispatched manually with
+ * dispatchEvent().
+ *
  * @returns `false` when `preventDefault()` was called on a cancelable event.
  * @throws {@link TypeError} When `event` is not an {@link Event}.
  *
@@ -7375,6 +7619,9 @@ declare function requestIdleCallback(
 ): number;
 
 /**
+ * The **`window.cancelIdleCallback()`** method cancels a callback previously
+ * scheduled with window.requestIdleCallback().
+ *
  * Cancels an idle callback. Main global only.
  *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Window/cancelIdleCallback)
@@ -7402,14 +7649,23 @@ interface IdleRequestOptions {
  */
 interface IdleDeadline {
   /**
+   * The **`timeRemaining()`** method of the IdleDeadline interface returns the
+   * estimated number of milliseconds the user agent will remain idle for. The
+   * callback can call this method at any time to determine how much time it can
+   * continue to work before it must return. For example, if the callback
+   * finishes a task and has another one to begin, it can call timeRemaining()
+   * to see if there's enough time to complete the next task. If there isn't,
+   * the callback can just return immediately, or look for other work to do with
+   * the remaining time.
+   *
    * The **`timeRemaining()`** method on the IdleDeadline interface returns the
    * estimated number of milliseconds remaining in the current idle period. The
    * callback can call this method at any time to determine how much time it can
-   * continue to work before it must return. For example, if the callback finishes
-   * a task and has another one to begin, it can call timeRemaining() to see if
-   * there's enough time to complete the next task. If there isn't, the callback
-   * can just return immediately, or look for other work to do with the remaining
-   * time.
+   * continue to work before it must return. For example, if the callback
+   * finishes a task and has another one to begin, it can call timeRemaining()
+   * to see if there's enough time to complete the next task. If there isn't,
+   * the callback can just return immediately, or look for other work to do with
+   * the remaining time.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/IdleDeadline/timeRemaining)
    */
@@ -7443,37 +7699,105 @@ declare var IdleDeadline: {
 declare var console: Console;
 
 /**
+ * The **`console`** object provides access to the debugging console (e.g., the
+ * Web console in Firefox).
+ *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/console)
  */
 interface Console {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/console/log_static) */
+  /**
+   * The **`console.log()`** static method outputs a message to the console.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/console/log_static)
+   */
   log(...data: any[]): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/console/info_static) */
+  /**
+   * The **`console.info()`** static method outputs a message to the console at
+   * the "info" log level. The message is only displayed to the user if the
+   * console is configured to display info output. In most cases, the log level
+   * is configured within the console UI. The message may receive special
+   * formatting, such as a small "i" icon next to it.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/console/info_static)
+   */
   info(...data: any[]): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/console/debug_static) */
+  /**
+   * The **`console.debug()`** static method outputs a message to the console at
+   * the "debug" log level. The message is only displayed to the user if the
+   * console is configured to display debug output. In most cases, the log level
+   * is configured within the console UI. This log level might correspond to the
+   * Debug or Verbose log level.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/console/debug_static)
+   */
   debug(...data: any[]): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/console/warn_static) */
+  /**
+   * The **`console.warn()`** static method outputs a warning message to the
+   * console at the "warning" log level. The message is only displayed to the
+   * user if the console is configured to display warning output. In most cases,
+   * the log level is configured within the console UI. The message may receive
+   * special formatting, such as yellow colors and a warning icon.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/console/warn_static)
+   */
   warn(...data: any[]): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/console/error_static) */
+  /**
+   * The **`console.error()`** static method outputs a message to the console at
+   * the "error" log level. The message is only displayed to the user if the
+   * console is configured to display error output. In most cases, the log level
+   * is configured within the console UI. The message may be formatted as an
+   * error, with red colors and call stack information.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/console/error_static)
+   */
   error(...data: any[]): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/console/trace_static) */
+  /**
+   * The **`console.trace()`** static method outputs a stack trace to the
+   * console.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/console/trace_static)
+   */
   trace(...data: any[]): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/console/assert_static) */
+  /**
+   * The **`console.assert()`** static method writes an error message to the
+   * console if the assertion is false. If the assertion is true, nothing
+   * happens.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/console/assert_static)
+   */
   assert(condition?: boolean, ...data: any[]): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/console/time_static) */
+  /**
+   * The **`console.time()`** static method starts a timer you can use to track
+   * how long an operation takes. You give each timer a unique name, and may
+   * have up to 10,000 timers running on a given page. When you call
+   * console.timeEnd() with the same name, the browser will output the time, in
+   * milliseconds, that elapsed since the timer was started.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/console/time_static)
+   */
   time(label?: string): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/console/timeLog_static) */
+  /**
+   * The **`console.timeLog()`** static method logs the current value of a timer
+   * that was previously started by calling console.time().
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/console/timeLog_static)
+   */
   timeLog(label?: string, ...data: any[]): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/console/timeEnd_static) */
+  /**
+   * The **`console.timeEnd()`** static method stops a timer that was previously
+   * started by calling console.time().
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/console/timeEnd_static)
+   */
   timeEnd(label?: string): void;
 
   /**
@@ -7483,37 +7807,92 @@ interface Console {
    */
   timeStamp(label?: string): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/console/count_static) */
+  /**
+   * The **`console.count()`** static method logs the number of times that this
+   * particular call to count() has been called.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/console/count_static)
+   */
   count(label?: string): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/console/countReset_static) */
+  /**
+   * The **`console.countReset()`** static method resets counter used with
+   * console.count().
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/console/countReset_static)
+   */
   countReset(label?: string): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/console/group_static) */
+  /**
+   * The **`console.group()`** static method creates a new inline group in the
+   * Web console log, causing any subsequent console messages to be indented by
+   * an additional level, until console.groupEnd() is called.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/console/group_static)
+   */
   group(...data: any[]): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/console/groupCollapsed_static) */
+  /**
+   * The **`console.groupCollapsed()`** static method creates a new inline group
+   * in the console. Unlike console.group(), however, the new group is created
+   * collapsed. The user will need to use the disclosure button next to it to
+   * expand it, revealing the entries created in the group.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/console/groupCollapsed_static)
+   */
   groupCollapsed(...data: any[]): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/console/groupEnd_static) */
+  /**
+   * The **`console.groupEnd()`** static method exits the current inline group
+   * in the console. See Using groups in the console in the console
+   * documentation for details and examples.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/console/groupEnd_static)
+   */
   groupEnd(): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/console/dir_static) */
+  /**
+   * The **`console.dir()`** static method displays a list of the properties of
+   * the specified JavaScript object. In browser consoles, the output is
+   * presented as a hierarchical listing with disclosure triangles that let you
+   * see the contents of child objects.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/console/dir_static)
+   */
   dir(...data: any[]): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/console/dirxml_static) */
+  /**
+   * The **`console.dirxml()`** static method displays an interactive tree of
+   * the descendant elements of the specified XML/HTML element. If it is not
+   * possible to display as an element the JavaScript Object view is shown
+   * instead. The output is presented as a hierarchical listing of expandable
+   * nodes that let you see the contents of child nodes.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/console/dirxml_static)
+   */
   dirxml(...data: any[]): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/console/table_static) */
+  /**
+   * The **`console.table()`** static method displays tabular data as a table.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/console/table_static)
+   */
   table(tabularData?: any, properties?: readonly string[]): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/console/clear_static) */
+  /**
+   * The **`console.clear()`** static method clears the console if possible.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/console/clear_static)
+   */
   clear(): void;
 }
 
 type PerformanceEntryList = PerformanceEntry[];
 
 /**
+ * The **`Performance`** interface provides access to performance-related
+ * information for the current page.
+ *
  * Milliseconds since the time origin. `now()` and event `timeStamp` are not
  * coarsened. This process is not a cross-origin browser context. `toJSON()`
  * returns `{ timeOrigin }`.
@@ -7529,16 +7908,28 @@ type PerformanceEntryList = PerformanceEntry[];
  */
 interface Performance extends EventTarget {
   /**
+   * The **`performance.now()`** method returns a high resolution timestamp in
+   * milliseconds. It represents the time elapsed since Performance.timeOrigin
+   * (the time when navigation has started in window contexts, or the time when
+   * the worker is run in Worker and ServiceWorker contexts).
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Performance/now)
    */
   now(): DOMHighResTimeStamp;
 
   /**
+   * The **`timeOrigin`** read-only property of the Performance interface
+   * returns the high resolution timestamp that is used as the baseline for
+   * performance-related timestamps.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Performance/timeOrigin)
    */
   readonly timeOrigin: DOMHighResTimeStamp;
 
   /**
+   * The **`toJSON()`** method of the Performance interface returns a
+   * JSON-serializable plain object representing the Performance object.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Performance/toJSON)
    */
   toJSON(): { timeOrigin: DOMHighResTimeStamp };
@@ -7951,6 +8342,10 @@ interface Navigator {
   readonly maxTouchPoints: number;
 
   /**
+   * The **`clipboard`** read-only property of the Navigator interface returns a
+   * Clipboard object used to read and write the clipboard's contents. Available
+   * only in secure contexts.
+   *
    * The process clipboard. Main global only.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Navigator/clipboard)
@@ -7958,9 +8353,15 @@ interface Navigator {
   readonly clipboard: Clipboard;
 
   /**
-   * Screen wake lock for this realm. Main global only. Absent without the `window`
-   * feature, and absent on a dedicated worker. There is no permission prompt and
-   * no document. Hiding a window does not release a sentinel.
+   * The **`wakeLock`** read-only property of the Navigator interface returns a
+   * WakeLock interface that allows a document to acquire a screen wake lock.
+   * While a screen wake lock is active, the user agent will try to prevent the
+   * device from dimming the screen, turning it off completely, or showing a
+   * screensaver.
+   *
+   * Screen wake lock for this realm. Main global only. Absent without the
+   * `window` feature, and absent on a dedicated worker. There is no permission
+   * prompt and no document. Hiding a window does not release a sentinel.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Navigator/wakeLock)
    */
@@ -7984,9 +8385,12 @@ interface Navigator {
   readonly gpu: GPU;
 
   /**
-   * Connected gamepads. Empty slots are `null`. There is no secure-context gate,
-   * permissions policy, or document. `touches` stays empty, `pose` is null, and
-   * `hand` is `""`.
+   * The **`Navigator.getGamepads()`** method returns an array of Gamepad
+   * objects, one for each gamepad connected to the device.
+   *
+   * Connected gamepads. Empty slots are `null`. There is no secure-context
+   * gate, permissions policy, or document. `touches` stays empty, `pose` is
+   * null, and `hand` is `""`.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Navigator/getGamepads)
    */
@@ -8058,6 +8462,10 @@ declare var Keyboard: {
  */
 interface WakeLock {
   /**
+   * The **`request()`** method of the WakeLock interface returns a Promise that
+   * fulfills with a WakeLockSentinel object if the system screen wake lock is
+   * granted.
+   *
    * Acquires a screen wake lock. An omitted type, or `"screen"`, resolves a
    * sentinel. Any other type rejects `TypeError`.
    *
@@ -8065,11 +8473,10 @@ interface WakeLock {
    * @returns A sentinel while the operating system holds the display awake.
    * @throws {@link TypeError} `The wake lock type is invalid` when `type` is
    * not `"screen"`.
-   * @throws {@link DOMException} `NotAllowedError` with
-   * `The platform refused the screen wake lock` when the operating system
-   * refuses the request. On Linux this includes a missing `systemd-inhibit`
-   * and a host where logind is not running, such as a container or WSL
-   * without systemd.
+   * @throws {@link DOMException} `NotAllowedError` with `The platform refused
+   * the screen wake lock` when the operating system refuses the request. On
+   * Linux this includes a missing `systemd-inhibit` and a host where logind is
+   * not running, such as a container or WSL without systemd.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WakeLock/request)
    */
@@ -8102,16 +8509,27 @@ declare var WakeLock: {
  */
 interface WakeLockSentinel extends EventTarget {
   /**
+   * The **`released`** read-only property of the WakeLockSentinel interface
+   * returns a boolean that indicates whether a WakeLockSentinel has been
+   * released.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WakeLockSentinel/released)
    */
   readonly released: boolean;
 
   /**
+   * The **`type`** read-only property of the WakeLockSentinel interface returns
+   * a string representation of the currently acquired WakeLockSentinel type.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WakeLockSentinel/type)
    */
   readonly type: WakeLockType;
 
   /**
+   * The **`release()`** method of the WakeLockSentinel interface releases the
+   * WakeLockSentinel, returning a Promise that is resolved once the sentinel
+   * has been successfully released.
+   *
    * Ends this sentinel's hold.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WakeLockSentinel/release)
@@ -8129,8 +8547,12 @@ declare var WakeLockSentinel: {
 };
 
 /**
- * Target of events. `globalThis` inherits this prototype. Pointer and key events
- * are delivered to {@link Yuzuko.Window}, not to `globalThis`.
+ * The **`EventTarget`** interface is implemented by objects that can receive
+ * events and may have listeners for them. In other words, any target of events
+ * implements the methods associated with this interface.
+ *
+ * Target of events. `globalThis` inherits this prototype. Pointer and key
+ * events are delivered to {@link Yuzuko.Window}, not to `globalThis`.
  *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/EventTarget)
  */
@@ -8138,6 +8560,10 @@ declare class EventTarget {
   constructor();
 
   /**
+   * The **`addEventListener()`** method of the EventTarget interface sets up a
+   * function that will be called whenever the specified event is delivered to
+   * the target.
+   *
    * `options` may be a capture boolean or a dictionary with `capture`, `once`,
    * `passive`, and `signal`. A null `signal` throws. `null` or `undefined` as
    * `callback` registers nothing.
@@ -8195,10 +8621,22 @@ interface EventInit {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Event)
  */
 interface Event {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Event/type) */
+  /**
+   * The **`type`** read-only property of the Event interface returns a string
+   * containing the event's type. It is set when the event is constructed and is
+   * the name commonly used to refer to the specific event, such as click, load,
+   * or error.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Event/type)
+   */
   readonly type: string;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Event/bubbles) */
+  /**
+   * The **`bubbles`** read-only property of the Event interface indicates
+   * whether the event bubbles up through the DOM tree or not.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Event/bubbles)
+   */
   readonly bubbles: boolean;
 
   /**
@@ -8212,36 +8650,86 @@ interface Event {
    */
   cancelBubble: boolean;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Event/cancelable) */
+  /**
+   * The **`cancelable`** read-only property of the Event interface indicates
+   * whether the event can be canceled, and therefore prevented as if the event
+   * never happened.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Event/cancelable)
+   */
   readonly cancelable: boolean;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Event/composed) */
+  /**
+   * The read-only **`composed`** property of the Event interface returns a
+   * boolean value which indicates whether or not the event will propagate
+   * across the shadow DOM boundary into the standard DOM.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Event/composed)
+   */
   readonly composed: boolean;
 
   /**
+   * The **`timeStamp`** read-only property of the Event interface returns the
+   * time (in milliseconds) at which the event was created.
+   *
    * Milliseconds from the time origin. Not coarsened.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Event/timeStamp)
    */
   readonly timeStamp: DOMHighResTimeStamp;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Event/defaultPrevented) */
+  /**
+   * The **`defaultPrevented`** read-only property of the Event interface
+   * returns a boolean value indicating whether or not the call to
+   * Event.preventDefault() canceled the event.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Event/defaultPrevented)
+   */
   readonly defaultPrevented: boolean;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Event/eventPhase) */
+  /**
+   * The **`eventPhase`** read-only property of the Event interface indicates
+   * which phase of the event flow is currently being evaluated.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Event/eventPhase)
+   */
   readonly eventPhase: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Event/target) */
+  /**
+   * The read-only **`target`** property of the Event interface is a reference
+   * to the object onto which the event was dispatched. It is different from
+   * Event.currentTarget when the event handler is called during the bubbling or
+   * capturing phase of the event.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Event/target)
+   */
   readonly target: EventTarget | null;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Event/currentTarget) */
+  /**
+   * The **`currentTarget`** read-only property of the Event interface
+   * identifies the element to which the event handler has been attached.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Event/currentTarget)
+   */
   readonly currentTarget: EventTarget | null;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Event/srcElement) */
+  /**
+   * The deprecated **`Event.srcElement`** is an alias for the Event.target
+   * property. Use Event.target instead.
+   *
+   * @deprecated
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Event/srcElement)
+   */
   readonly srcElement: EventTarget | null;
 
   /**
+   * The Event property **`returnValue`** indicates whether the default action
+   * for this event has been prevented or not.
+   *
    * False after `preventDefault()`. Assigning `false` calls `preventDefault()`.
+   *
+   * @deprecated
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Event/returnValue)
    */
@@ -8264,21 +8752,42 @@ interface Event {
   readonly BUBBLING_PHASE: 3;
 
   /**
+   * The **`preventDefault()`** method of the Event interface tells the user
+   * agent that the event is being explicitly handled, so its default action,
+   * such as page scrolling, link navigation, or pasting text, should not be
+   * taken.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Event/preventDefault)
    */
   preventDefault(): void;
 
   /**
+   * The **`stopPropagation()`** method of the Event interface prevents further
+   * propagation of the current event in the capturing and bubbling phases. It
+   * does not, however, prevent any default behaviors from occurring; for
+   * instance, clicks on links are still processed. If you want to stop those
+   * behaviors, see the preventDefault() method. It also does not prevent
+   * propagation to other event-handlers of the current element. If you want to
+   * stop those, see stopImmediatePropagation().
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Event/stopPropagation)
    */
   stopPropagation(): void;
 
   /**
+   * The **`stopImmediatePropagation()`** method of the Event interface prevents
+   * other listeners of the same event from being called.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Event/stopImmediatePropagation)
    */
   stopImmediatePropagation(): void;
 
   /**
+   * The **`composedPath()`** method of the Event interface returns the event's
+   * path which is an array of the objects on which listeners will be invoked.
+   * This does not include nodes in shadow trees if the shadow root was created
+   * with its ShadowRoot.mode closed.
+   *
    * The dispatch path. For a pointer event this is `[surface, window]`.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Event/composedPath)
@@ -8286,6 +8795,11 @@ interface Event {
   composedPath(): EventTarget[];
 
   /**
+   * The **`Event.initEvent()`** method is used to initialize the value of an
+   * event created using Document.createEvent().
+   *
+   * @deprecated
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Event/initEvent)
    */
   initEvent(type: string, bubbles?: boolean, cancelable?: boolean): void;
@@ -8313,13 +8827,22 @@ interface CustomEventInit<T = any> extends EventInit {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/CustomEvent)
  */
 interface CustomEvent<T = any> extends Event {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/CustomEvent/detail) */
+  /**
+   * The read-only **`detail`** property of the CustomEvent interface returns
+   * any data passed when initializing the event.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/CustomEvent/detail)
+   */
   readonly detail: T;
 
   /**
+   * The **`CustomEvent.initCustomEvent()`** method initializes a CustomEvent
+   * object. If the event has already been dispatched, this method does nothing.
+   *
    * Legacy initializer. An omitted `detail` is null. The call does nothing
    * while the event is dispatching.
    *
+   * @deprecated
    * @throws {@link TypeError} When called with no arguments.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/CustomEvent/initCustomEvent)
@@ -8348,24 +8871,55 @@ interface ErrorEventInit extends EventInit {
 }
 
 /**
+ * The **`ErrorEvent`** interface represents events providing information
+ * related to errors in scripts or in files.
+ *
  * An uncaught exception reported on `globalThis` or a worker.
  *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ErrorEvent)
  */
 interface ErrorEvent extends Event {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ErrorEvent/message) */
+  /**
+   * The **`message`** read-only property of the ErrorEvent interface returns a
+   * string containing a human-readable error message describing the problem.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ErrorEvent/message)
+   */
   readonly message: string;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ErrorEvent/filename) */
+  /**
+   * The **`filename`** read-only property of the ErrorEvent interface returns a
+   * string containing the name of the script file in which the error occurred.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ErrorEvent/filename)
+   */
   readonly filename: string;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ErrorEvent/lineno) */
+  /**
+   * The **`lineno`** read-only property of the ErrorEvent interface returns an
+   * integer containing the line number of the script file on which the error
+   * occurred.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ErrorEvent/lineno)
+   */
   readonly lineno: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ErrorEvent/colno) */
+  /**
+   * The **`colno`** read-only property of the ErrorEvent interface returns an
+   * integer containing the column number of the script file on which the error
+   * occurred.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ErrorEvent/colno)
+   */
   readonly colno: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ErrorEvent/error) */
+  /**
+   * The **`error`** read-only property of the ErrorEvent interface returns a
+   * JavaScript value, such as an Error or DOMException, representing the error
+   * associated with this event.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ErrorEvent/error)
+   */
   readonly error: any;
 }
 declare var ErrorEvent: {
@@ -8382,15 +8936,32 @@ interface PromiseRejectionEventInit extends EventInit {
 }
 
 /**
+ * The **`PromiseRejectionEvent`** interface represents events which are sent to
+ * the global script context when JavaScript Promises are rejected. These events
+ * are particularly useful for telemetry and debugging purposes.
+ *
  * An unhandled or later-handled rejection.
  *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PromiseRejectionEvent)
  */
 interface PromiseRejectionEvent extends Event {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/PromiseRejectionEvent/promise) */
+  /**
+   * The PromiseRejectionEvent interface's **`promise`** read-only property
+   * indicates the JavaScript Promise which was rejected. You can examine the
+   * event's PromiseRejectionEvent.reason property to learn why the promise was
+   * rejected.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PromiseRejectionEvent/promise)
+   */
   readonly promise: Promise<any>;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/PromiseRejectionEvent/reason) */
+  /**
+   * The PromiseRejectionEvent **`reason`** read-only property is any JavaScript
+   * value or Object which provides the reason passed into Promise.reject().
+   * This in theory provides information about why the promise was rejected.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PromiseRejectionEvent/reason)
+   */
   readonly reason: any;
 }
 declare var PromiseRejectionEvent: {
@@ -8402,6 +8973,11 @@ declare var PromiseRejectionEvent: {
 };
 
 /**
+ * The **`DOMException`** interface represents an abnormal event (called an
+ * exception) that occurs as a result of calling a method or accessing a
+ * property of a web API. This is how error conditions are described in web
+ * APIs.
+ *
  * A DOM exception. `name` selects the legacy `code`. Unknown names use code 0.
  * The prototype inherits from `Error`. An omitted `message` is `""`. An omitted
  * `name` is `"Error"`.
@@ -8436,13 +9012,31 @@ declare class DOMException extends Error {
   static readonly INVALID_NODE_TYPE_ERR: 24;
   static readonly DATA_CLONE_ERR: 25;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMException/name) */
+  /**
+   * The **`name`** read-only property of the DOMException interface returns a
+   * string that contains one of the strings associated with an error name.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMException/name)
+   */
   readonly name: string;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMException/message) */
+  /**
+   * The **`message`** read-only property of the DOMException interface returns
+   * a string representing a message or description associated with the given
+   * error name.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMException/message)
+   */
   readonly message: string;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMException/code) */
+  /**
+   * The **`code`** read-only property of the DOMException interface returns one
+   * of the legacy error code constants, or 0 if none match.
+   *
+   * @deprecated
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMException/code)
+   */
   readonly code: number;
 
   readonly INDEX_SIZE_ERR: 1;
@@ -8503,15 +9097,30 @@ interface UIEventInit extends EventInit {
 }
 
 /**
+ * The **`UIEvent`** interface represents simple user interface events. It is
+ * part of the UI Events API, which includes various event types and interfaces
+ * related to user interactions.
+ *
  * Base of the input events. `view` is null. There is no browser window.
  *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/UIEvent)
  */
 interface UIEvent extends Event {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/UIEvent/view) */
+  /**
+   * The **`UIEvent.view`** read-only property returns the WindowProxy object
+   * from which the event was generated. In browsers, this is the Window object
+   * the event happened in.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/UIEvent/view)
+   */
   readonly view: Window | null;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/UIEvent/detail) */
+  /**
+   * The **`UIEvent.detail`** read-only property, when non-zero, provides the
+   * current (or next, depending on the event) click count.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/UIEvent/detail)
+   */
   readonly detail: number;
 
   /**
@@ -8526,12 +9135,16 @@ interface UIEvent extends Event {
   readonly which: number;
 
   /**
-   * Legacy initializer. Omitted arguments use false, null, or 0. The call
-   * does nothing while the event is dispatching. It does not change `which`,
+   * The **`UIEvent.initUIEvent()`** method initializes a UI event once it's
+   * been created.
+   *
+   * Legacy initializer. Omitted arguments use false, null, or 0. The call does
+   * nothing while the event is dispatching. It does not change `which`,
    * `composed`, or `isTrusted`. `view` must be this realm's global or null.
    *
-   * @throws {@link TypeError} When called with no arguments, or when `view`
-   * is not this realm's global or null.
+   * @deprecated
+   * @throws {@link TypeError} When called with no arguments, or when `view` is
+   * not this realm's global or null.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/UIEvent/initUIEvent)
    */
@@ -8556,13 +9169,21 @@ interface FocusEventInit extends UIEventInit {
 }
 
 /**
+ * The **`FocusEvent`** interface represents focus-related events, including
+ * focus, blur, focusin, and focusout.
+ *
  * Focus moving to or from a {@link Yuzuko.Window}. The events do not bubble or
  * cancel, and `relatedTarget` from the host is null.
  *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FocusEvent)
  */
 interface FocusEvent extends UIEvent {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/FocusEvent/relatedTarget) */
+  /**
+   * The **`relatedTarget`** read-only property of the FocusEvent interface is
+   * the secondary target, depending on the type of event:
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FocusEvent/relatedTarget)
+   */
   readonly relatedTarget: EventTarget | null;
 }
 declare var FocusEvent: {
@@ -8611,16 +9232,40 @@ interface MouseEventInit extends UIEventInit {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MouseEvent)
  */
 interface MouseEvent extends UIEvent {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/MouseEvent/screenX) */
+  /**
+   * The **`screenX`** read-only property of the MouseEvent interface provides
+   * the horizontal coordinate (offset) of the mouse pointer in screen
+   * coordinates.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MouseEvent/screenX)
+   */
   readonly screenX: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/MouseEvent/screenY) */
+  /**
+   * The **`screenY`** read-only property of the MouseEvent interface provides
+   * the vertical coordinate (offset) of the mouse pointer in screen
+   * coordinates.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MouseEvent/screenY)
+   */
   readonly screenY: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/MouseEvent/clientX) */
+  /**
+   * The **`clientX`** read-only property of the MouseEvent interface provides
+   * the horizontal coordinate within the application's viewport at which the
+   * event occurred (as opposed to the coordinate within the page).
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MouseEvent/clientX)
+   */
   readonly clientX: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/MouseEvent/clientY) */
+  /**
+   * The **`clientY`** read-only property of the MouseEvent interface provides
+   * the vertical coordinate within the application's viewport at which the
+   * event occurred (as opposed to the coordinate within the page).
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MouseEvent/clientY)
+   */
   readonly clientY: number;
 
   /**
@@ -8637,19 +9282,48 @@ interface MouseEvent extends UIEvent {
    */
   readonly y: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/MouseEvent/pageX) */
+  /**
+   * The **`pageX`** read-only property of the MouseEvent interface returns the
+   * X (horizontal) coordinate (in pixels) at which the mouse was clicked,
+   * relative to the left edge of the entire document. This includes any portion
+   * of the document not currently visible.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MouseEvent/pageX)
+   */
   readonly pageX: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/MouseEvent/pageY) */
+  /**
+   * The **`pageY`** read-only property of the MouseEvent interface returns the
+   * Y (vertical) coordinate (in pixels) at which the mouse was clicked,
+   * relative to the top edge of the entire document. This includes any portion
+   * of the document not currently visible.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MouseEvent/pageY)
+   */
   readonly pageY: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/MouseEvent/offsetX) */
+  /**
+   * The **`offsetX`** read-only property of the MouseEvent interface provides
+   * the offset in the X coordinate of the mouse pointer between that event and
+   * the padding edge of the target node.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MouseEvent/offsetX)
+   */
   readonly offsetX: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/MouseEvent/offsetY) */
+  /**
+   * The **`offsetY`** read-only property of the MouseEvent interface provides
+   * the offset in the Y coordinate of the mouse pointer between that event and
+   * the padding edge of the target node.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MouseEvent/offsetY)
+   */
   readonly offsetY: number;
 
   /**
+   * The **`MouseEvent.layerX`** read-only property returns the horizontal
+   * coordinate of the event relative to the current layer.
+   *
    * Same CSS pixels as {@link MouseEvent.offsetX}.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MouseEvent/layerX)
@@ -8657,53 +9331,117 @@ interface MouseEvent extends UIEvent {
   readonly layerX: number;
 
   /**
+   * The **`MouseEvent.layerY`** read-only property returns the vertical
+   * coordinate of the event relative to the current layer.
+   *
    * Same CSS pixels as {@link MouseEvent.offsetY}.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MouseEvent/layerY)
    */
   readonly layerY: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/MouseEvent/movementX) */
+  /**
+   * The **`movementX`** read-only property of the MouseEvent interface provides
+   * the difference in the X coordinate of the mouse (or pointer) between the
+   * given move event and the previous move event of the same type.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MouseEvent/movementX)
+   */
   readonly movementX: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/MouseEvent/movementY) */
+  /**
+   * The **`movementY`** read-only property of the MouseEvent interface provides
+   * the difference in the Y coordinate of the mouse (or pointer) between the
+   * given move event and the previous move event of the same type.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MouseEvent/movementY)
+   */
   readonly movementY: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/MouseEvent/button) */
+  /**
+   * The **`MouseEvent.button`** read-only property indicates which button was
+   * pressed or released on the mouse to trigger the event.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MouseEvent/button)
+   */
   readonly button: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/MouseEvent/buttons) */
+  /**
+   * The **`MouseEvent.buttons`** read-only property indicates which buttons are
+   * pressed on the mouse (or other input device) when a mouse event is
+   * triggered.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MouseEvent/buttons)
+   */
   readonly buttons: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/MouseEvent/ctrlKey) */
+  /**
+   * The **`MouseEvent.ctrlKey`** read-only property is a boolean value that
+   * indicates whether the ctrl key was pressed or not when a given mouse event
+   * occurs.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MouseEvent/ctrlKey)
+   */
   readonly ctrlKey: boolean;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/MouseEvent/shiftKey) */
+  /**
+   * The **`MouseEvent.shiftKey`** read-only property is a boolean value that
+   * indicates whether the shift key was pressed or not when a given mouse event
+   * occurs.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MouseEvent/shiftKey)
+   */
   readonly shiftKey: boolean;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/MouseEvent/altKey) */
+  /**
+   * The **`MouseEvent.altKey`** read-only property is a boolean value that
+   * indicates whether the alt key was pressed or not when a given mouse event
+   * occurs.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MouseEvent/altKey)
+   */
   readonly altKey: boolean;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/MouseEvent/metaKey) */
+  /**
+   * The **`MouseEvent.metaKey`** read-only property is a boolean value that
+   * indicates whether the meta key was pressed or not when a given mouse event
+   * occurs.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MouseEvent/metaKey)
+   */
   readonly metaKey: boolean;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/MouseEvent/relatedTarget) */
+  /**
+   * The **`MouseEvent.relatedTarget`** read-only property is the secondary
+   * target for the mouse event, if there is one.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MouseEvent/relatedTarget)
+   */
   readonly relatedTarget: EventTarget | null;
 
   /**
+   * The **`MouseEvent.getModifierState()`** method returns the current state of
+   * the specified modifier key: true if the modifier is active (i.e., the
+   * modifier key is pressed or locked), otherwise, false.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MouseEvent/getModifierState)
    */
   getModifierState(key: string): boolean;
 
   /**
+   * The **`MouseEvent.initMouseEvent()`** method initializes the value of a
+   * mouse event once it's been created (normally using the
+   * Document.createEvent() method).
+   *
    * Legacy initializer. The tenth argument is `altKey` and the eleventh is
    * `shiftKey`. Omitted arguments use false, 0, or null. The call does nothing
    * while the event is dispatching. It does not change `buttons`, `movementX`,
    * `movementY`, or `isTrusted`. `view` must be this realm's global or null.
    *
-   * @throws {@link TypeError} When called with no arguments, when `view` is
-   * not this realm's global or null, or when `relatedTarget` is not an
-   * object or null.
+   * @deprecated
+   * @throws {@link TypeError} When called with no arguments, when `view` is not
+   * this realm's global or null, or when `relatedTarget` is not an object or
+   * null.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MouseEvent/initMouseEvent)
    */
@@ -8775,6 +9513,9 @@ interface DragEventInit extends MouseEventInit {
  */
 interface DragEvent extends MouseEvent {
   /**
+   * The **`DragEvent.dataTransfer`** read-only property holds the drag
+   * operation's data (as a DataTransfer object).
+   *
    * The store passed to the constructor, or null.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DragEvent/dataTransfer)
@@ -8802,21 +9543,45 @@ interface WheelEventInit extends MouseEventInit {
 }
 
 /**
+ * The **`WheelEvent`** interface represents events that occur due to the user
+ * moving a mouse wheel or similar input device.
+ *
  * A wheel event dispatched on a {@link Yuzuko.Window}.
  *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WheelEvent)
  */
 interface WheelEvent extends MouseEvent {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WheelEvent/deltaX) */
+  /**
+   * The **`WheelEvent.deltaX`** read-only property is a double representing the
+   * horizontal scroll amount in the WheelEvent.deltaMode unit.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WheelEvent/deltaX)
+   */
   readonly deltaX: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WheelEvent/deltaY) */
+  /**
+   * The **`WheelEvent.deltaY`** read-only property is a double representing the
+   * vertical scroll amount in the WheelEvent.deltaMode unit.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WheelEvent/deltaY)
+   */
   readonly deltaY: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WheelEvent/deltaZ) */
+  /**
+   * The **`WheelEvent.deltaZ`** read-only property is a double representing the
+   * scroll amount along the z-axis, in the WheelEvent.deltaMode unit.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WheelEvent/deltaZ)
+   */
   readonly deltaZ: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WheelEvent/deltaMode) */
+  /**
+   * The **`WheelEvent.deltaMode`** read-only property returns an unsigned long
+   * representing the unit of the delta values scroll amount. Permitted values
+   * are:
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WheelEvent/deltaMode)
+   */
   readonly deltaMode: number;
 
   /**
@@ -8881,40 +9646,120 @@ interface TouchInit {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Touch)
  */
 interface Touch {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Touch/identifier) */
+  /**
+   * The **`Touch.identifier`** returns a value uniquely identifying this point
+   * of contact with the touch surface. This value remains consistent for every
+   * event involving this finger's (or stylus's) movement on the surface until
+   * it is lifted off the surface.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Touch/identifier)
+   */
   readonly identifier: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Touch/target) */
+  /**
+   * The read-only **`target`** property of the Touch interface returns the
+   * (EventTarget) on which the touch contact started when it was first placed
+   * on the surface, even if the touch point has since moved outside the
+   * interactive area of that element or even been removed from the document.
+   * Note that if the target element is removed from the document, events will
+   * still be targeted at it, and hence won't necessarily bubble up to the
+   * window or document anymore. If there is any risk of an element being
+   * removed while it is being touched, the best practice is to attach the touch
+   * listeners directly to the target.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Touch/target)
+   */
   readonly target: EventTarget;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Touch/screenX) */
+  /**
+   * Returns the X coordinate of the touch point relative to the screen, not
+   * including any scroll offset.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Touch/screenX)
+   */
   readonly screenX: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Touch/screenY) */
+  /**
+   * Returns the Y coordinate of the touch point relative to the screen, not
+   * including any scroll offset.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Touch/screenY)
+   */
   readonly screenY: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Touch/clientX) */
+  /**
+   * The **`Touch.clientX`** read-only property returns the X coordinate of the
+   * touch point relative to the viewport, not including any scroll offset.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Touch/clientX)
+   */
   readonly clientX: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Touch/clientY) */
+  /**
+   * The **`Touch.clientY`** read-only property returns the Y coordinate of the
+   * touch point relative to the browser's viewport, not including any scroll
+   * offset.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Touch/clientY)
+   */
   readonly clientY: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Touch/pageX) */
+  /**
+   * The **`Touch.pageX`** read-only property returns the X coordinate of the
+   * touch point relative to the viewport, including any scroll offset.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Touch/pageX)
+   */
   readonly pageX: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Touch/pageY) */
+  /**
+   * The **`Touch.pageY`** read-only property returns the Y coordinate of the
+   * touch point relative to the viewport, including any scroll offset.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Touch/pageY)
+   */
   readonly pageY: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Touch/radiusX) */
+  /**
+   * The **`radiusX`** read-only property of the Touch interface returns the X
+   * radius of the ellipse that most closely circumscribes the area of contact
+   * with the touch surface. The value is in CSS pixels of the same scale as
+   * Touch.screenX.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Touch/radiusX)
+   */
   readonly radiusX: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Touch/radiusY) */
+  /**
+   * The **`radiusY`** read-only property of the Touch interface returns the Y
+   * radius of the ellipse that most closely circumscribes the area of contact
+   * with the touch surface. The value is in CSS pixels of the same scale as
+   * Touch.screenX.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Touch/radiusY)
+   */
   readonly radiusY: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Touch/rotationAngle) */
+  /**
+   * The **`rotationAngle`** read-only property of the Touch interface returns
+   * the rotation angle, in degrees, of the contact area ellipse defined by
+   * Touch.radiusX and Touch.radiusY. The value may be between 0 and 90.
+   * Together, these three values describe an ellipse that approximates the size
+   * and shape of the area of contact between the user and the screen. This may
+   * be a relatively large ellipse representing the contact between a fingertip
+   * and the screen or a small area representing the tip of a stylus, for
+   * example.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Touch/rotationAngle)
+   */
   readonly rotationAngle: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Touch/force) */
+  /**
+   * The **`Touch.force`** read-only property returns the amount of pressure the
+   * user is applying to the touch surface for a Touch point.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Touch/force)
+   */
   readonly force: number;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Touch/altitudeAngle) */
@@ -8932,6 +9777,11 @@ declare var Touch: {
 };
 
 /**
+ * The **`TouchList`** interface represents a list of contact points on a touch
+ * surface. For example, if the user has three fingers on the touch surface
+ * (such as a screen or trackpad), the corresponding TouchList object would have
+ * one Touch object for each finger, for a total of three entries.
+ *
  * List of {@link Touch} objects created for a {@link TouchEvent}. An index is
  * that `Touch`. `item` returns `null` when the index is past the end. An index
  * cannot be assigned or deleted.
@@ -8941,10 +9791,20 @@ declare var Touch: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TouchList)
  */
 interface TouchList {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/TouchList/length) */
+  /**
+   * The **`length`** read-only property indicates the number of items (touch
+   * points) in a given TouchList.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TouchList/length)
+   */
   readonly length: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/TouchList/item) */
+  /**
+   * The **`item()`** method returns the Touch object at the specified index in
+   * the TouchList.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TouchList/item)
+   */
   item(index: number): Touch | null;
 
   [index: number]: Touch;
@@ -8997,25 +9857,72 @@ interface TouchEventInit extends UIEventInit {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TouchEvent)
  */
 interface TouchEvent extends UIEvent {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/TouchEvent/touches) */
+  /**
+   * **`touches`** is a read-only TouchList listing all the Touch objects for
+   * touch points that are currently in contact with the touch surface,
+   * regardless of whether or not they've changed or what their target element
+   * was at touchstart time.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TouchEvent/touches)
+   */
   readonly touches: TouchList;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/TouchEvent/targetTouches) */
+  /**
+   * The **`targetTouches`** read-only property is a TouchList listing all the
+   * Touch objects for touch points that are still in contact with the touch
+   * surface and whose touchstart event occurred inside the same target element
+   * as the current target element.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TouchEvent/targetTouches)
+   */
   readonly targetTouches: TouchList;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/TouchEvent/changedTouches) */
+  /**
+   * The **`changedTouches`** read-only property is a TouchList whose touch
+   * points (Touch objects) varies depending on the event type, as follows:
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TouchEvent/changedTouches)
+   */
   readonly changedTouches: TouchList;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/TouchEvent/ctrlKey) */
+  /**
+   * The read-only **`ctrlKey`** property of the TouchEvent interface returns a
+   * boolean value indicating whether the control (Control) key is enabled when
+   * the touch event is created. If this key is enabled, the attribute's value
+   * is true. Otherwise, it is false.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TouchEvent/ctrlKey)
+   */
   readonly ctrlKey: boolean;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/TouchEvent/shiftKey) */
+  /**
+   * The read-only **`shiftKey`** property of the TouchEvent interface returns a
+   * boolean value indicating whether or not the shift key is enabled when the
+   * touch event is created. If this key is enabled, the attribute's value is
+   * true. Otherwise, it is false.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TouchEvent/shiftKey)
+   */
   readonly shiftKey: boolean;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/TouchEvent/altKey) */
+  /**
+   * The read-only **`altKey`** property of the TouchEvent interface returns a
+   * boolean value indicating whether or not the alt (Alternate) key is enabled
+   * when the touch event is created. If the alt key is enabled, the attribute's
+   * value is true. Otherwise, it is false.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TouchEvent/altKey)
+   */
   readonly altKey: boolean;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/TouchEvent/metaKey) */
+  /**
+   * The read-only **`metaKey`** property of the TouchEvent interface returns a
+   * boolean value indicating whether or not the Meta key is enabled when the
+   * touch event is created. If this key is enabled, the attribute's value is
+   * true. Otherwise, it is false.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TouchEvent/metaKey)
+   */
   readonly metaKey: boolean;
 }
 declare var TouchEvent: {
@@ -9059,62 +9966,146 @@ interface KeyboardEventInit extends UIEventInit {
  * (keydown, keypress, or keyup) identifies what kind of keyboard activity
  * occurred.
  *
- * Dispatched on a {@link Yuzuko.Window}. `key` is the winit logical key and
+ * Dispatched on a {@link Yuzuko.Window}. `key` is the logical key and
  * `code` is the UI Events code for the physical key. `preventDefault()` on
  * `keydown` suppresses the following text input.
  *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/KeyboardEvent)
  */
 interface KeyboardEvent extends UIEvent {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/KeyboardEvent/key) */
+  /**
+   * The KeyboardEvent interface's **`key`** read-only property returns the
+   * value of the key pressed by the user, taking into consideration the state
+   * of modifier keys such as Shift as well as the keyboard locale and layout.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/KeyboardEvent/key)
+   */
   readonly key: string;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/KeyboardEvent/code) */
+  /**
+   * The **`KeyboardEvent.code`** property represents a physical key on the
+   * keyboard (as opposed to the character generated by pressing the key). In
+   * other words, this property returns a value that isn't altered by keyboard
+   * layout or the state of the modifier keys.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/KeyboardEvent/code)
+   */
   readonly code: string;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/KeyboardEvent/location) */
+  /**
+   * The **`KeyboardEvent.location`** read-only property returns an unsigned
+   * long representing the location of the key on the keyboard or other input
+   * device.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/KeyboardEvent/location)
+   */
   readonly location: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/KeyboardEvent/repeat) */
+  /**
+   * The **`repeat`** read-only property of the KeyboardEvent interface returns
+   * a boolean value that is true if the given key is being held down such that
+   * it is automatically repeating.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/KeyboardEvent/repeat)
+   */
   readonly repeat: boolean;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/KeyboardEvent/isComposing) */
+  /**
+   * The **`KeyboardEvent.isComposing`** read-only property returns a boolean
+   * value indicating if the event is fired within a composition session, i.e.,
+   * after compositionstart and before compositionend.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/KeyboardEvent/isComposing)
+   */
   readonly isComposing: boolean;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/KeyboardEvent/ctrlKey) */
+  /**
+   * The **`KeyboardEvent.ctrlKey`** read-only property returns a boolean value
+   * that indicates if the control key was pressed (true) or not (false) when
+   * the event occurred.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/KeyboardEvent/ctrlKey)
+   */
   readonly ctrlKey: boolean;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/KeyboardEvent/shiftKey) */
+  /**
+   * The **`KeyboardEvent.shiftKey`** read-only property is a boolean value that
+   * indicates if the shift key was pressed (true) or not (false) when the event
+   * occurred.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/KeyboardEvent/shiftKey)
+   */
   readonly shiftKey: boolean;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/KeyboardEvent/altKey) */
+  /**
+   * The **`KeyboardEvent.altKey`** read-only property is a boolean value that
+   * indicates if the alt key (Option or ⌥ on macOS) was pressed (true) or not
+   * (false) when the event occurred.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/KeyboardEvent/altKey)
+   */
   readonly altKey: boolean;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/KeyboardEvent/metaKey) */
+  /**
+   * The **`KeyboardEvent.metaKey`** read-only property returning a boolean
+   * value that indicates if the Meta key was pressed (true) or not (false) when
+   * the event occurred. Some operating systems may intercept the key so it is
+   * never detected.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/KeyboardEvent/metaKey)
+   */
   readonly metaKey: boolean;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/KeyboardEvent/charCode) */
+  /**
+   * The **`charCode`** read-only property of the KeyboardEvent interface
+   * returns the Unicode value of a character key pressed during a keypress
+   * event.
+   *
+   * @deprecated
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/KeyboardEvent/charCode)
+   */
   readonly charCode: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/KeyboardEvent/keyCode) */
+  /**
+   * The deprecated **`KeyboardEvent.keyCode`** read-only property represents a
+   * system and implementation dependent numerical code identifying the
+   * unmodified value of the pressed key.
+   *
+   * @deprecated
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/KeyboardEvent/keyCode)
+   */
   readonly keyCode: number;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/KeyboardEvent/which) */
   readonly which: number;
 
   /**
+   * The **`KeyboardEvent.getModifierState()`** method returns the current state
+   * of the specified modifier key: true if the modifier is active (that is the
+   * modifier key is pressed or locked), otherwise, false.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/KeyboardEvent/getModifierState)
    */
   getModifierState(key: string): boolean;
 
   /**
-   * Legacy initializer. Omitted arguments use false, null, `""`, or 0. The
-   * call does nothing while the event is dispatching. It does not change
-   * `detail`, `code`, `repeat`, `isComposing`, `charCode`, `keyCode`,
-   * `which`, or a lock modifier. `view` must be this realm's global or null.
+   * The **`KeyboardEvent.initKeyboardEvent()`** method initializes the
+   * attributes of a keyboard event object. This method was introduced in draft
+   * of DOM Level 3 Events, but deprecated in newer draft. Gecko won't support
+   * this feature since implementing this method as experimental broke existing
+   * web apps (see Firefox bug 999645). Web applications should use constructor
+   * instead of this if it's available.
    *
-   * @throws {@link TypeError} When called with no arguments, or when `view`
-   * is not this realm's global or null.
+   * Legacy initializer. Omitted arguments use false, null, `""`, or 0. The call
+   * does nothing while the event is dispatching. It does not change `detail`,
+   * `code`, `repeat`, `isComposing`, `charCode`, `keyCode`, `which`, or a lock
+   * modifier. `view` must be this realm's global or null.
+   *
+   * @deprecated
+   * @throws {@link TypeError} When called with no arguments, or when `view` is
+   * not this realm's global or null.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/KeyboardEvent/initKeyboardEvent)
    */
@@ -9164,16 +10155,27 @@ interface CompositionEventInit extends UIEventInit {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/CompositionEvent)
  */
 interface CompositionEvent extends UIEvent {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/CompositionEvent/data) */
+  /**
+   * The **`data`** read-only property of the CompositionEvent interface returns
+   * the characters generated by the input method that raised the event; its
+   * exact nature varies depending on the type of event that generated the
+   * CompositionEvent object.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/CompositionEvent/data)
+   */
   readonly data: string;
 
   /**
-   * Legacy initializer. An omitted `data` is `""`. The call does nothing
-   * while the event is dispatching. It does not change `detail`. `view`
-   * must be this realm's global or null.
+   * The **`initCompositionEvent()`** method of the CompositionEvent interface
+   * initializes the attributes of a CompositionEvent object instance.
    *
-   * @throws {@link TypeError} When called with no arguments, or when `view`
-   * is not this realm's global or null.
+   * Legacy initializer. An omitted `data` is `""`. The call does nothing while
+   * the event is dispatching. It does not change `detail`. `view` must be this
+   * realm's global or null.
+   *
+   * @deprecated
+   * @throws {@link TypeError} When called with no arguments, or when `view` is
+   * not this realm's global or null.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/CompositionEvent/initCompositionEvent)
    */
@@ -9200,6 +10202,9 @@ interface InputEventInit extends UIEventInit {
 }
 
 /**
+ * The **`InputEvent`** interface represents an event notifying the user of
+ * editable content changes.
+ *
  * A `beforeinput` event on a {@link Yuzuko.WindowSurface}. After
  * `compositionend`, one event uses `inputType` `"insertText"` and the committed
  * string. Events during composition use `"insertCompositionText"`.
@@ -9207,13 +10212,31 @@ interface InputEventInit extends UIEventInit {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/InputEvent)
  */
 interface InputEvent extends UIEvent {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/InputEvent/data) */
+  /**
+   * The **`data`** read-only property of the InputEvent interface returns a
+   * string with inserted characters. This may be an empty string if the change
+   * doesn't insert text, such as when characters are deleted.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/InputEvent/data)
+   */
   readonly data: string | null;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/InputEvent/isComposing) */
+  /**
+   * The **`InputEvent.isComposing`** read-only property returns a boolean value
+   * indicating if the event is fired after compositionstart and before
+   * compositionend.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/InputEvent/isComposing)
+   */
   readonly isComposing: boolean;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/InputEvent/inputType) */
+  /**
+   * The **`inputType`** read-only property of the InputEvent interface returns
+   * the type of change made to editable content. Possible changes include for
+   * example inserting, deleting, and formatting text.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/InputEvent/inputType)
+   */
   readonly inputType: string;
 }
 declare var InputEvent: {
@@ -9254,46 +10277,139 @@ interface PointerEventInit extends MouseEventInit {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PointerEvent)
  */
 interface PointerEvent extends MouseEvent {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/PointerEvent/pointerId) */
+  /**
+   * The **`pointerId`** read-only property of the PointerEvent interface is an
+   * identifier assigned to the pointer that triggered the event. The identifier
+   * is unique, being different from the identifiers of all other active pointer
+   * events.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PointerEvent/pointerId)
+   */
   readonly pointerId: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/PointerEvent/width) */
+  /**
+   * The **`width`** read-only property of the PointerEvent interface represents
+   * the width of the pointer's contact geometry along the x-axis, measured in
+   * CSS pixels. Depending on the source of the pointer device (such as a
+   * finger), for a given pointer, each event may produce a different value.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PointerEvent/width)
+   */
   readonly width: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/PointerEvent/height) */
+  /**
+   * The **`height`** read-only property of the PointerEvent interface
+   * represents the height of the pointer's contact geometry, along the y-axis
+   * (in CSS pixels). Depending on the source of the pointer device (for example
+   * a finger), for a given pointer, each event may produce a different value.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PointerEvent/height)
+   */
   readonly height: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/PointerEvent/pressure) */
+  /**
+   * The **`pressure`** read-only property of the PointerEvent interface
+   * indicates the normalized pressure of the pointer input.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PointerEvent/pressure)
+   */
   readonly pressure: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/PointerEvent/tangentialPressure) */
+  /**
+   * The **`tangentialPressure`** read-only property of the PointerEvent
+   * interface represents the normalized tangential pressure of the pointer
+   * input (also known as barrel pressure or cylinder stress).
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PointerEvent/tangentialPressure)
+   */
   readonly tangentialPressure: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/PointerEvent/tiltX) */
+  /**
+   * The **`tiltX`** read-only property of the PointerEvent interface is the
+   * angle (in degrees) between the Y-Z plane of the pointer and the screen.
+   * This property is typically only useful for a pen/stylus pointer type.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PointerEvent/tiltX)
+   */
   readonly tiltX: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/PointerEvent/tiltY) */
+  /**
+   * The **`tiltY`** read-only property of the PointerEvent interface is the
+   * angle (in degrees) between the X-Z plane of the pointer and the screen.
+   * This property is typically only useful for a pen/stylus pointer type.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PointerEvent/tiltY)
+   */
   readonly tiltY: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/PointerEvent/twist) */
+  /**
+   * The **`twist`** read-only property of the PointerEvent interface represents
+   * the clockwise rotation of the pointer (e.g., pen stylus) around its major
+   * axis, in degrees.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PointerEvent/twist)
+   */
   readonly twist: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/PointerEvent/azimuthAngle) */
+  /**
+   * The **`azimuthAngle`** read-only property of the PointerEvent interface
+   * represents the angle between the Y-Z plane and the plane containing both
+   * the transducer (pointer or stylus) axis and the Y axis.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PointerEvent/azimuthAngle)
+   */
   readonly azimuthAngle: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/PointerEvent/altitudeAngle) */
+  /**
+   * The **`altitudeAngle`** read-only property of the PointerEvent interface
+   * represents the angle between a transducer (a pointer or stylus) axis and
+   * the X-Y plane of a device screen. The altitude angle describes whether the
+   * transducer is perpendicular to the screen, parallel, or at some angle in
+   * between.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PointerEvent/altitudeAngle)
+   */
   readonly altitudeAngle: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/PointerEvent/pointerType) */
+  /**
+   * The **`pointerType`** read-only property of the PointerEvent interface
+   * indicates the device type (mouse, pen, or touch) that caused a given
+   * pointer event.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PointerEvent/pointerType)
+   */
   readonly pointerType: string;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/PointerEvent/isPrimary) */
+  /**
+   * The **`isPrimary`** read-only property of the PointerEvent interface
+   * indicates whether or not the pointer device that created the event is the
+   * primary pointer. It returns true if the pointer that caused the event to be
+   * fired is the primary one and returns false otherwise.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PointerEvent/isPrimary)
+   */
   readonly isPrimary: boolean;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/PointerEvent/persistentDeviceId) */
+  /**
+   * The **`persistentDeviceId`** read-only property of the PointerEvent
+   * interface is a unique identifier for the pointing device generating the
+   * PointerEvent. This provides a secure, reliable way to identify multiple
+   * pointing devices (such as pens) interacting with the screen simultaneously.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PointerEvent/persistentDeviceId)
+   */
   readonly persistentDeviceId: number;
 
   /**
+   * The **`getCoalescedEvents()`** method of the PointerEvent interface returns
+   * a sequence of PointerEvent instances that were coalesced (merged) into a
+   * single pointermove or pointerrawupdate event. Instead of a stream of many
+   * pointermove events, user agents coalesce multiple updates into a single
+   * event. This helps with performance as the user agent has less event
+   * handling to perform, but there is a reduction in the granularity and
+   * accuracy when tracking, especially with fast and large movements. Available
+   * only in secure contexts.
+   *
    * Moves coalesced into this `pointermove`, or the single move carried by this
    * `pointerrawupdate`. Other types return an empty list.
    *
@@ -9302,6 +10418,11 @@ interface PointerEvent extends MouseEvent {
   getCoalescedEvents(): PointerEvent[];
 
   /**
+   * The **`getPredictedEvents()`** method of the PointerEvent interface returns
+   * a sequence of PointerEvent instances that are estimated future pointer
+   * positions. How the predicted positions are calculated depends on the user
+   * agent, but they are based on past points, current velocity, and trajectory.
+   *
    * Predicted events. The host returns an empty list.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PointerEvent/getPredictedEvents)
@@ -9331,16 +10452,30 @@ interface AbortSignalEventMap {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AbortSignal)
  */
 interface AbortSignal extends EventTarget {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AbortSignal/aborted) */
+  /**
+   * The **`aborted`** read-only property returns a value that indicates whether
+   * the asynchronous operations the signal is communicating with are aborted
+   * (true) or not (false).
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AbortSignal/aborted)
+   */
   readonly aborted: boolean;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AbortSignal/reason) */
+  /**
+   * The **`reason`** read-only property returns a JavaScript value that
+   * indicates the abort reason.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AbortSignal/reason)
+   */
   readonly reason: any;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AbortSignal/abort_event) */
   onabort: ((this: AbortSignal, ev: Event) => any) | null;
 
   /**
+   * The **`throwIfAborted()`** method throws the signal's abort reason if the
+   * signal has been aborted; otherwise it does nothing.
+   *
    * Throws `reason` when this signal has aborted.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AbortSignal/throwIfAborted)
@@ -9373,7 +10508,13 @@ declare var AbortSignal: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AbortController)
  */
 interface AbortController {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AbortController/signal) */
+  /**
+   * The **`signal`** read-only property of the AbortController interface
+   * returns an AbortSignal object instance, which can be used to communicate
+   * with/abort an asynchronous operation as desired.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AbortController/signal)
+   */
   readonly signal: AbortSignal;
 
   /**
@@ -9409,13 +10550,28 @@ interface MessageEventInit<T = any> extends EventInit {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MessageEvent)
  */
 interface MessageEvent<T = any> extends Event {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/MessageEvent/data) */
+  /**
+   * The **`data`** read-only property of the MessageEvent interface represents
+   * the data sent by the message emitter.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MessageEvent/data)
+   */
   readonly data: T;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/MessageEvent/origin) */
+  /**
+   * The **`origin`** read-only property of the MessageEvent interface is a
+   * string representing the origin of the message emitter.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MessageEvent/origin)
+   */
   readonly origin: string;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/MessageEvent/lastEventId) */
+  /**
+   * The **`lastEventId`** read-only property of the MessageEvent interface is a
+   * string representing a unique ID for the event.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MessageEvent/lastEventId)
+   */
   readonly lastEventId: string;
 
   /**
@@ -9445,12 +10601,13 @@ interface MessageEvent<T = any> extends Event {
   readonly ports: readonly MessagePort[];
 
   /**
-   * Legacy initializer. An omitted `data` is null. `source` is a
-   * {@link MessagePort}, this realm on the main global, or null. A dedicated
-   * worker rejects its global. There is no `ServiceWorker`. `ports` is
-   * replaced with a new frozen array. The call does nothing while the event
-   * is dispatching. It does not change `isTrusted`.
+   * Legacy initializer. An omitted `data` is null. `source` is a {@link
+   * MessagePort}, this realm on the main global, or null. A dedicated worker
+   * rejects its global. There is no `ServiceWorker`. `ports` is replaced with a
+   * new frozen array. The call does nothing while the event is dispatching. It
+   * does not change `isTrusted`.
    *
+   * @deprecated
    * @throws {@link TypeError} When called with no arguments, when `source` is
    * not a `MessagePort`, the main realm, or null, or when `ports` is not a
    * sequence of `MessagePort` objects.
@@ -9474,9 +10631,13 @@ declare var MessageEvent: {
 };
 
 /**
- * One end of a message channel. `postMessage` carries the values
- * {@link structuredClone} can carry, including a `WebAssembly.Module`.
- * `onmessage` starts the port. `onmessageerror` does not.
+ * The **`MessagePort`** interface of the Channel Messaging API represents one
+ * of the two ports of a MessageChannel, allowing messages to be sent from one
+ * port and listening out for them arriving at the other.
+ *
+ * One end of a message channel. `postMessage` carries the values {@link
+ * structuredClone} can carry, including a `WebAssembly.Module`. `onmessage`
+ * starts the port. `onmessageerror` does not.
  *
  * @throws {@link TypeError} Illegal constructor. Use {@link MessageChannel}.
  *
@@ -9484,6 +10645,10 @@ declare var MessageEvent: {
  */
 interface MessagePort extends EventTarget {
   /**
+   * The **`postMessage()`** method of the MessagePort interface sends a message
+   * from the port, and optionally, transfers ownership of objects to other
+   * browsing contexts.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MessagePort/postMessage)
    */
   postMessage(message: any, transfer: Transferable[]): void;
@@ -9525,10 +10690,22 @@ declare var MessagePort: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MessageChannel)
  */
 interface MessageChannel {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/MessageChannel/port1) */
+  /**
+   * The **`port1`** read-only property of the MessageChannel interface returns
+   * the first port of the message channel — the port attached to the context
+   * that originated the channel.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MessageChannel/port1)
+   */
   readonly port1: MessagePort;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/MessageChannel/port2) */
+  /**
+   * The **`port2`** read-only property of the MessageChannel interface returns
+   * the second port of the message channel — the port attached to the context
+   * at the other end of the channel, which the message is initially sent to.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MessageChannel/port2)
+   */
   readonly port2: MessagePort;
 }
 declare var MessageChannel: {
@@ -9537,25 +10714,122 @@ declare var MessageChannel: {
 };
 
 /**
+ * The **`URL`** interface is used to parse, construct, normalize, and encode
+ * URLs. It works by providing properties which allow you to easily read and
+ * modify the components of a URL.
+ *
  * A URL. `createObjectURL` accepts a {@link Blob}. `file:` URLs used by `fetch`
  * must stay under the entry module's directory.
  *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL)
  */
 interface URL {
+  /**
+   * The **`href`** property of the URL interface is a string containing the
+   * whole URL.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/href)
+   */
   href: string;
   toString(): string;
+  /**
+   * The **`origin`** read-only property of the URL interface returns a string
+   * containing the Unicode serialization of the origin of the represented URL.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/origin)
+   */
   readonly origin: string;
+  /**
+   * The **`protocol`** property of the URL interface is a string containing the
+   * protocol or scheme of the URL, including the final ":".
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/protocol)
+   */
   protocol: string;
+  /**
+   * The **`username`** property of the URL interface is a string containing the
+   * username component of the URL. If the URL does not have a username, this
+   * property contains an empty string, "".
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/username)
+   */
   username: string;
+  /**
+   * The **`password`** property of the URL interface is a string containing the
+   * password component of the URL. If the URL does not have a password, this
+   * property contains an empty string, "".
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/password)
+   */
   password: string;
+  /**
+   * The **`host`** property of the URL interface is a string containing the
+   * host, which is the hostname, and then, if the port of the URL is nonempty,
+   * a ":", followed by the port of the URL. If the URL does not have a
+   * hostname, this property contains an empty string, "".
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/host)
+   */
   host: string;
+  /**
+   * The **`hostname`** property of the URL interface is a string containing
+   * either the domain name or IP address of the URL. If the URL does not have a
+   * hostname, this property contains an empty string, "". IPv4 and IPv6
+   * addresses are normalized, such as stripping leading zeros, and domain names
+   * are converted to IDN.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/hostname)
+   */
   hostname: string;
+  /**
+   * The **`port`** property of the URL interface is a string containing the
+   * port number of the URL. If the port is the default for the protocol (80 for
+   * ws: and http:, 443 for wss: and https:, and 21 for ftp:), this property
+   * contains an empty string, "".
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/port)
+   */
   port: string;
+  /**
+   * The **`pathname`** property of the URL interface represents a location in a
+   * hierarchical structure. It is a string constructed from a list of path
+   * segments, each of which is prefixed by a / character.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/pathname)
+   */
   pathname: string;
+  /**
+   * The **`search`** property of the URL interface is a search string, also
+   * called a query string, that is a string containing a "?" followed by the
+   * parameters of the URL. If the URL does not have a search query, this
+   * property contains an empty string, "".
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/search)
+   */
   search: string;
+  /**
+   * The **`hash`** property of the URL interface is a string containing a "#"
+   * followed by the fragment identifier of the URL. If the URL does not have a
+   * fragment identifier, this property contains an empty string, "".
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/hash)
+   */
   hash: string;
+  /**
+   * The **`searchParams`** read-only property of the URL interface returns a
+   * URLSearchParams object allowing access to the GET decoded query arguments
+   * contained in the URL.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/searchParams)
+   */
   readonly searchParams: URLSearchParams;
+  /**
+   * The **`toJSON()`** method of the URL interface returns a string
+   * representing the URL object. This is the same string that URL.toString()
+   * returns.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URL/toJSON)
+   */
   toJSON(): string;
 }
 declare var URL: {
@@ -9574,28 +10848,75 @@ declare var URL: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLSearchParams)
  */
 interface URLSearchParams {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLSearchParams/size) */
+  /**
+   * The **`size`** read-only property of the URLSearchParams interface
+   * indicates the total number of search parameter entries.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLSearchParams/size)
+   */
   readonly size: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLSearchParams/append) */
+  /**
+   * The **`append()`** method of the URLSearchParams interface appends a
+   * specified key/value pair as a new search parameter.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLSearchParams/append)
+   */
   append(name: string, value: string): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLSearchParams/delete) */
+  /**
+   * The **`delete()`** method of the URLSearchParams interface deletes
+   * specified parameters and their associated value(s) from the list of all
+   * search parameters.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLSearchParams/delete)
+   */
   delete(name: string, value?: string): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLSearchParams/get) */
+  /**
+   * The **`get()`** method of the URLSearchParams interface returns the first
+   * value associated to the given search parameter.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLSearchParams/get)
+   */
   get(name: string): string | null;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLSearchParams/getAll) */
+  /**
+   * The **`getAll()`** method of the URLSearchParams interface returns all the
+   * values associated with a given search parameter as an array.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLSearchParams/getAll)
+   */
   getAll(name: string): string[];
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLSearchParams/has) */
+  /**
+   * The **`has()`** method of the URLSearchParams interface returns a boolean
+   * value that indicates whether the specified parameter is in the search
+   * parameters.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLSearchParams/has)
+   */
   has(name: string, value?: string): boolean;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLSearchParams/set) */
+  /**
+   * The **`set()`** method of the URLSearchParams interface sets the value
+   * associated with a given search parameter to the given value. If there were
+   * several matching values, this method deletes the others. If the search
+   * parameter doesn't exist, this method creates it.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLSearchParams/set)
+   */
   set(name: string, value: string): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLSearchParams/sort) */
+  /**
+   * The **`URLSearchParams.sort()`** method sorts all key/value pairs contained
+   * in this object in place and returns undefined. Key/value pairs are sorted
+   * by the values of the UTF-16 code units of the keys. This method uses a
+   * stable sorting algorithm (i.e., the relative order between key/value pairs
+   * with equal keys will be preserved).
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLSearchParams/sort)
+   */
   sort(): void;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLSearchParams/forEach) */
@@ -9603,13 +10924,25 @@ interface URLSearchParams {
     callback: (value: string, key: string, parent: URLSearchParams) => void,
   ): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLSearchParams/entries) */
+  /**
+   * Returns an array of key, value pairs for every entry in the search params.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLSearchParams/entries)
+   */
   entries(): IterableIterator<[string, string]>;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLSearchParams/keys) */
+  /**
+   * Returns a list of keys in the search params.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLSearchParams/keys)
+   */
   keys(): IterableIterator<string>;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLSearchParams/values) */
+  /**
+   * Returns a list of values in the search params.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLSearchParams/values)
+   */
   values(): IterableIterator<string>;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLSearchParams/toString) */
@@ -9677,39 +11010,94 @@ interface URLPatternComponentResult {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLPattern)
  */
 interface URLPattern {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLPattern/protocol) */
+  /**
+   * The **`protocol`** read-only property of the URLPattern interface is a
+   * string containing the pattern used to match the protocol part of a URL.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLPattern/protocol)
+   */
   readonly protocol: string;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLPattern/username) */
+  /**
+   * The **`username`** read-only property of the URLPattern interface is a
+   * string containing the pattern used to match the username part of a URL.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLPattern/username)
+   */
   readonly username: string;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLPattern/password) */
+  /**
+   * The **`password`** read-only property of the URLPattern interface is a
+   * string containing the pattern used to match the password part of a URL.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLPattern/password)
+   */
   readonly password: string;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLPattern/hostname) */
+  /**
+   * The **`hostname`** read-only property of the URLPattern interface is a
+   * string containing the pattern used to match the hostname part of a URL.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLPattern/hostname)
+   */
   readonly hostname: string;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLPattern/port) */
+  /**
+   * The **`port`** read-only property of the URLPattern interface is a string
+   * containing the pattern used to match the port part of a URL.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLPattern/port)
+   */
   readonly port: string;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLPattern/pathname) */
+  /**
+   * The **`pathname`** read-only property of the URLPattern interface is a
+   * string containing the pattern used to match the pathname part of a URL.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLPattern/pathname)
+   */
   readonly pathname: string;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLPattern/search) */
+  /**
+   * The **`search`** read-only property of the URLPattern interface is a string
+   * containing the pattern used to match the search part of a URL.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLPattern/search)
+   */
   readonly search: string;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLPattern/hash) */
+  /**
+   * The **`hash`** read-only property of the URLPattern interface is a string
+   * containing the pattern used to match the fragment part of a URL.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLPattern/hash)
+   */
   readonly hash: string;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLPattern/hasRegExpGroups) */
+  /**
+   * The **`hasRegExpGroups`** read-only property of the URLPattern interface is
+   * a boolean indicating whether or not any of the URLPattern components
+   * contain regular expression capturing groups.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLPattern/hasRegExpGroups)
+   */
   readonly hasRegExpGroups: boolean;
 
   /**
+   * The **`test()`** method of the URLPattern interface takes a URL string or
+   * object of URL parts, and returns a boolean indicating if the given input
+   * matches the current pattern.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLPattern/test)
    */
   test(input?: string | URLPatternInit, baseURL?: string | URL): boolean;
 
   /**
+   * The **`exec()`** method of the URLPattern interface takes a URL or object
+   * of URL parts, and returns either an object containing the results of
+   * matching the URL to the pattern, or null if the URL does not match the
+   * pattern.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/URLPattern/exec)
    */
   exec(
@@ -9743,11 +11131,20 @@ interface TextEncoder {
   readonly encoding: "utf-8";
 
   /**
+   * The **`TextEncoder.encode()`** method takes a string as input, and returns
+   * a Uint8Array containing the string encoded using UTF-8.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextEncoder/encode)
    */
   encode(input?: string): Uint8Array<ArrayBuffer>;
 
   /**
+   * The **`TextEncoder.encodeInto()`** method takes a string to encode and a
+   * destination Uint8Array to put resulting UTF-8 encoded text into, and
+   * returns an object indicating the progress of the encoding. This is
+   * potentially more performant than the encode() method — especially when the
+   * target buffer is a view into a Wasm heap.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextEncoder/encodeInto)
    */
   encodeInto(
@@ -9784,11 +11181,14 @@ interface TextDecodeOptions {
 }
 
 /**
+ * The **`TextDecoder`** interface represents a decoder for a specific text
+ * encoding, such as UTF-8, ISO-8859-2, or GBK. A decoder takes an array of
+ * bytes as input and returns a JavaScript string.
+ *
  * A text decoder. An omitted label is `"utf-8"`.
  *
  * @throws {@link RangeError} When `label` is unknown or names the replacement
- * encoding, or when `fatal` is used with an encoding that cannot report
- * errors.
+ * encoding, or when `fatal` is used with an encoding that cannot report errors.
  *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextDecoder)
  */
@@ -9803,6 +11203,9 @@ interface TextDecoder {
   readonly ignoreBOM: boolean;
 
   /**
+   * The **`TextDecoder.decode()`** method returns a string containing text
+   * decoded from the buffer passed as a parameter.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextDecoder/decode)
    */
   decode(input?: AllowSharedBufferSource, options?: TextDecodeOptions): string;
@@ -9832,27 +11235,65 @@ interface BlobPropertyBag {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Blob)
  */
 interface Blob {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Blob/size) */
+  /**
+   * The **`size`** read-only property of the Blob interface returns the size of
+   * the Blob or File in bytes.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Blob/size)
+   */
   readonly size: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Blob/type) */
+  /**
+   * The **`type`** read-only property of the Blob interface returns the MIME
+   * type of the file.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Blob/type)
+   */
   readonly type: string;
 
   /**
+   * The **`slice()`** method of the Blob interface creates and returns a new
+   * Blob object which contains data from a subset of the blob on which it's
+   * called.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Blob/slice)
    */
   slice(start?: number, end?: number, contentType?: string): Blob;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Blob/text) */
+  /**
+   * The **`text()`** method of the Blob interface returns a Promise that
+   * resolves with a string containing the contents of the blob, interpreted as
+   * UTF-8.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Blob/text)
+   */
   text(): Promise<string>;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Blob/arrayBuffer) */
+  /**
+   * The **`arrayBuffer()`** method of the Blob interface returns a Promise that
+   * resolves with the contents of the blob as binary data contained in an
+   * ArrayBuffer.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Blob/arrayBuffer)
+   */
   arrayBuffer(): Promise<ArrayBuffer>;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Blob/bytes) */
+  /**
+   * The **`bytes()`** method of the Blob interface returns a Promise that
+   * resolves with a Uint8Array containing the contents of the blob as an array
+   * of bytes.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Blob/bytes)
+   */
   bytes(): Promise<Uint8Array<ArrayBuffer>>;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Blob/stream) */
+  /**
+   * The **`stream()`** method of the Blob interface returns a ReadableStream
+   * which upon reading returns the data contained within the Blob as chunks of
+   * raw bytes.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Blob/stream)
+   */
   stream(): ReadableStream<Uint8Array<ArrayBuffer>>;
 
   /**
@@ -9881,10 +11322,23 @@ interface FilePropertyBag extends BlobPropertyBag {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/File)
  */
 interface File extends Blob {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/File/name) */
+  /**
+   * The **`name`** read-only property of the File interface returns the name of
+   * the file represented by a File object. For security reasons, the path is
+   * excluded from this property.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/File/name)
+   */
   readonly name: string;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/File/lastModified) */
+  /**
+   * The **`lastModified`** read-only property of the File interface provides
+   * the last modified date of the file as the number of milliseconds since the
+   * Unix epoch (January 1, 1970 at midnight). Files without a known last
+   * modified date return the current date.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/File/lastModified)
+   */
   readonly lastModified: number;
 
   /**
@@ -9943,16 +11397,35 @@ declare var FileList: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ProgressEvent)
  */
 interface ProgressEvent<T extends EventTarget = EventTarget> extends Event {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ProgressEvent/lengthComputable) */
+  /**
+   * The **`ProgressEvent.lengthComputable`** read-only property is a boolean
+   * flag indicating if the resource concerned by the ProgressEvent has a length
+   * that can be calculated. If not, the ProgressEvent.total property has no
+   * significant value.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ProgressEvent/lengthComputable)
+   */
   readonly lengthComputable: boolean;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ProgressEvent/loaded) */
+  /**
+   * The **`ProgressEvent.loaded`** read-only property is a number indicating
+   * the size of the data already transmitted or processed. The progress ratio
+   * can be calculated by dividing the value of this property by
+   * ProgressEvent.total.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ProgressEvent/loaded)
+   */
   readonly loaded: number;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ProgressEvent/target) */
   readonly target: T | null;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ProgressEvent/total) */
+  /**
+   * The **`ProgressEvent.total`** read-only property is a number indicating the
+   * total size of the data being transmitted or processed.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ProgressEvent/total)
+   */
   readonly total: number;
 }
 
@@ -9975,13 +11448,31 @@ declare var ProgressEvent: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FileReader)
  */
 interface FileReader extends EventTarget {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/FileReader/readyState) */
+  /**
+   * The **`readyState`** read-only property of the FileReader interface
+   * provides the current state of the reading operation. This will be one of
+   * the states: EMPTY, LOADING, or DONE.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FileReader/readyState)
+   */
   readonly readyState: 0 | 2 | 1;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/FileReader/result) */
+  /**
+   * The **`result`** read-only property of the FileReader interface returns the
+   * file's contents. This property is only valid after the read operation is
+   * complete, and the format of the data depends on which of the methods was
+   * used to initiate the read operation.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FileReader/result)
+   */
   readonly result: string | ArrayBuffer | null;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/FileReader/error) */
+  /**
+   * The **`error`** read-only property of the FileReader interface returns the
+   * error that occurred while reading the file.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FileReader/error)
+   */
   readonly error: DOMException | null;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/FileReader/loadstart_event) */
@@ -10008,23 +11499,60 @@ interface FileReader extends EventTarget {
   readonly LOADING: 1;
   readonly DONE: 2;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/FileReader/readAsArrayBuffer) */
+  /**
+   * The **`readAsArrayBuffer()`** method of the FileReader interface is used to
+   * start reading the contents of a specified Blob or File. When the read
+   * operation is finished, the readyState property becomes DONE, and the
+   * loadend event is triggered. At that time, the result property contains an
+   * ArrayBuffer representing the file's data.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FileReader/readAsArrayBuffer)
+   */
   readAsArrayBuffer(blob: Blob): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/FileReader/readAsBinaryString) */
+  /**
+   * The **`readAsBinaryString()`** method of the FileReader interface is used
+   * to start reading the contents of the specified Blob or File. When the read
+   * operation is finished, the readyState property becomes DONE, and the
+   * loadend event is triggered. At that time, the result property contains the
+   * raw binary data from the file.
+   *
+   * @deprecated
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FileReader/readAsBinaryString)
+   */
   readAsBinaryString(blob: Blob): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/FileReader/readAsDataURL) */
+  /**
+   * The **`readAsDataURL()`** method of the FileReader interface is used to
+   * read the contents of the specified Blob or File. When the read operation is
+   * finished, the readyState property becomes DONE, and the loadend event is
+   * triggered. At that time, the result attribute contains the data as a data:
+   * URL representing the file's data as a base64 encoded string.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FileReader/readAsDataURL)
+   */
   readAsDataURL(blob: Blob): void;
 
   /**
+   * The **`readAsText()`** method of the FileReader interface is used to read
+   * the contents of the specified Blob or File. When the read operation is
+   * complete, the readyState property is changed to DONE, the loadend event is
+   * triggered, and the result property contains the contents of the file as a
+   * text string.
+   *
    * @param encoding - A label passed to {@link TextDecoder}.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FileReader/readAsText)
    */
   readAsText(blob: Blob, encoding?: string): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/FileReader/abort) */
+  /**
+   * The **`abort()`** method of the FileReader interface aborts the read
+   * operation. Upon return, the readyState will be DONE.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FileReader/abort)
+   */
   abort(): void;
 }
 declare var FileReader: {
@@ -10079,27 +11607,67 @@ declare var FileReaderSync: {
 };
 
 /**
+ * The **`Headers`** interface of the Fetch API allows you to perform various
+ * actions on HTTP request and response headers. These actions include
+ * retrieving, setting, adding to, and removing headers from the list of the
+ * request's headers.
+ *
  * A header list. Forbidden request and response headers are not enforced.
  *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Headers)
  */
 interface Headers {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Headers/get) */
+  /**
+   * The **`get()`** method of the Headers interface returns a byte string of
+   * all the values of a header within a Headers object with a given name. If
+   * the requested header doesn't exist in the Headers object, it returns null.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Headers/get)
+   */
   get(name: string): string | null;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Headers/has) */
+  /**
+   * The **`has()`** method of the Headers interface returns a boolean stating
+   * whether a Headers object contains a certain header.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Headers/has)
+   */
   has(name: string): boolean;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Headers/set) */
+  /**
+   * The **`set()`** method of the Headers interface sets a new value for an
+   * existing header inside a Headers object, or adds the header if it does not
+   * already exist.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Headers/set)
+   */
   set(name: string, value: string): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Headers/append) */
+  /**
+   * The **`append()`** method of the Headers interface appends a new value onto
+   * an existing header inside a Headers object, or adds the header if it does
+   * not already exist.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Headers/append)
+   */
   append(name: string, value: string): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Headers/delete) */
+  /**
+   * The **`delete()`** method of the Headers interface deletes a header from
+   * the current Headers object.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Headers/delete)
+   */
   delete(name: string): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Headers/getSetCookie) */
+  /**
+   * The **`getSetCookie()`** method of the Headers interface returns an array
+   * containing the values of all Set-Cookie headers associated with a response.
+   * This allows Headers objects to handle having multiple Set-Cookie headers,
+   * which wasn't possible prior to its implementation.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Headers/getSetCookie)
+   */
   getSetCookie(): string[];
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Headers/forEach) */
@@ -10107,13 +11675,28 @@ interface Headers {
     callback: (value: string, key: string, parent: Headers) => void,
   ): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Headers/entries) */
+  /**
+   * Returns an iterator allowing to go through all key/value pairs contained in
+   * this object.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Headers/entries)
+   */
   entries(): IterableIterator<[string, string]>;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Headers/keys) */
+  /**
+   * Returns an iterator allowing to go through all keys of the key/value pairs
+   * contained in this object.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Headers/keys)
+   */
   keys(): IterableIterator<string>;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Headers/values) */
+  /**
+   * Returns an iterator allowing to go through all values of the key/value
+   * pairs contained in this object.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Headers/values)
+   */
   values(): IterableIterator<string>;
 
   [Symbol.iterator](): IterableIterator<[string, string]>;
@@ -10132,26 +11715,56 @@ declare var Headers: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Request/Request)
  */
 interface RequestInit {
+  /**
+   * A string to set request's method.
+   */
   method?: string;
+  /**
+   * A Headers object, an object literal, or an array of two-item arrays to set
+   * request's headers.
+   */
   headers?: HeadersInit;
+  /**
+   * A BodyInit object or null to set request's body.
+   */
   body?: BodyInit | null;
+  /**
+   * A string indicating whether request follows redirects, results in an error
+   * upon encountering a redirect, or returns the redirect (in an opaque
+   * fashion). Sets request's redirect.
+   */
   redirect?: RequestRedirect;
+  /**
+   * A string indicating how the request will interact with the browser's cache
+   * to set request's cache.
+   */
   cache?: RequestCache;
+  /**
+   * A cryptographic hash of the resource to be fetched by request. Sets
+   * request's integrity.
+   */
   integrity?: string;
+  /**
+   * An AbortSignal to set request's signal.
+   */
   signal?: AbortSignal | null;
   duplex?: "half";
   priority?: RequestPriority;
   /**
+   * Can only be null. Used to disassociate request from any Window.
+   *
    * Must be `null` when present.
    */
   window?: null;
 }
 
 /**
+ * The **`Request`** interface of the Fetch API represents a resource request.
+ *
  * An HTTP request. Getters for `mode`, `credentials`, `referrer`,
  * `referrerPolicy`, `destination`, and `keepalive` are absent. `duplex` reads
- * back as `"half"`. `input` is a URL or another request. `init` overrides fields
- * of `input`.
+ * back as `"half"`. `input` is a URL or another request. `init` overrides
+ * fields of `input`.
  *
  * @throws {@link DOMException} `NotSupportedError` when `integrity` is a
  * non-empty string. Subresource Integrity is not supported.
@@ -10161,16 +11774,35 @@ interface RequestInit {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Request)
  */
 interface Request {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Request/method) */
+  /**
+   * The **`method`** read-only property of the Request interface contains the
+   * request's method (GET, POST, etc.)
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Request/method)
+   */
   readonly method: string;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Request/url) */
+  /**
+   * The **`url`** read-only property of the Request interface contains the URL
+   * of the request.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Request/url)
+   */
   readonly url: string;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Request/redirect) */
+  /**
+   * The **`redirect`** read-only property of the Request interface contains the
+   * mode for how redirects are handled.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Request/redirect)
+   */
   readonly redirect: RequestRedirect;
 
   /**
+   * The **`cache`** read-only property of the Request interface contains the
+   * cache mode of the request. It controls how the request will interact with
+   * the browser's HTTP cache.
+   *
    * Defaults to `"no-store"`.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Request/cache)
@@ -10180,10 +11812,20 @@ interface Request {
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Request/duplex) */
   readonly duplex: "half";
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Request/headers) */
+  /**
+   * The **`headers`** read-only property of the Request interface contains the
+   * Headers object associated with the request.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Request/headers)
+   */
   readonly headers: Headers;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Request/signal) */
+  /**
+   * The read-only **`signal`** property of the Request interface returns the
+   * AbortSignal associated with the request.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Request/signal)
+   */
   readonly signal: AbortSignal;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Request/bodyUsed) */
@@ -10193,6 +11835,9 @@ interface Request {
   readonly body: ReadableStream<Uint8Array<ArrayBuffer>> | null;
 
   /**
+   * The **`clone()`** method of the Request interface creates a copy of the
+   * current Request object.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Request/clone)
    */
   clone(): Request;
@@ -10237,6 +11882,9 @@ interface ResponseInit {
 }
 
 /**
+ * The **`Response`** interface of the Fetch API represents the response to a
+ * request.
+ *
  * An HTTP response. `type` for `fetch` and `new Response()` is `"default"`.
  * There is no CORS enforcement, so `Response.type` is not `"cors"` or
  * `"opaque"`.
@@ -10247,29 +11895,68 @@ interface ResponseInit {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Response)
  */
 interface Response {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Response/status) */
+  /**
+   * The **`status`** read-only property of the Response interface contains the
+   * HTTP status code of the response.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Response/status)
+   */
   readonly status: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Response/statusText) */
+  /**
+   * The **`statusText`** read-only property of the Response interface contains
+   * the status message corresponding to the HTTP status code in
+   * Response.status.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Response/statusText)
+   */
   readonly statusText: string;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Response/ok) */
+  /**
+   * The **`ok`** read-only property of the Response interface contains a
+   * Boolean stating whether the response was successful (status in the range
+   * 200-299) or not.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Response/ok)
+   */
   readonly ok: boolean;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Response/url) */
+  /**
+   * The **`url`** read-only property of the Response interface contains the URL
+   * of the response. The value of the url property will be the final URL
+   * obtained after any redirects.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Response/url)
+   */
   readonly url: string;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Response/redirected) */
+  /**
+   * The **`redirected`** read-only property of the Response interface indicates
+   * whether or not the response is the result of a request you made which was
+   * redirected.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Response/redirected)
+   */
   readonly redirected: boolean;
 
   /**
-   * `"default"` for a normal response, or `"error"` from {@link Response.error}.
+   * The **`type`** read-only property of the Response interface contains the
+   * type of the response. The type determines whether scripts are able to
+   * access the response body and headers.
+   *
+   * `"default"` for a normal response, or `"error"` from {@link
+   * Response.error}.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Response/type)
    */
   readonly type: ResponseType;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Response/headers) */
+  /**
+   * The **`headers`** read-only property of the Response interface contains the
+   * Headers object associated with the response.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Response/headers)
+   */
   readonly headers: Headers;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Response/bodyUsed) */
@@ -10278,7 +11965,13 @@ interface Response {
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Response/body) */
   readonly body: ReadableStream<Uint8Array<ArrayBuffer>> | null;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Response/clone) */
+  /**
+   * The **`clone()`** method of the Response interface creates a clone of a
+   * response object, identical in every way, but stored in a different
+   * variable.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Response/clone)
+   */
   clone(): Response;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Response/text) */
@@ -10339,22 +12032,55 @@ declare function fetch(
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FormData)
  */
 interface FormData {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/FormData/append) */
+  /**
+   * The **`append()`** method of the FormData interface appends a new value
+   * onto an existing key inside a FormData object, or adds the key if it does
+   * not already exist.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FormData/append)
+   */
   append(name: string, value: string | Blob, fileName?: string): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/FormData/delete) */
+  /**
+   * The **`delete()`** method of the FormData interface deletes a key and its
+   * value(s) from a FormData object.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FormData/delete)
+   */
   delete(name: string): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/FormData/get) */
+  /**
+   * The **`get()`** method of the FormData interface returns the first value
+   * associated with a given key from within a FormData object. If you expect
+   * multiple values and want all of them, use the getAll() method instead.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FormData/get)
+   */
   get(name: string): FormDataEntryValue | null;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/FormData/getAll) */
+  /**
+   * The **`getAll()`** method of the FormData interface returns all the values
+   * associated with a given key from within a FormData object.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FormData/getAll)
+   */
   getAll(name: string): FormDataEntryValue[];
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/FormData/has) */
+  /**
+   * The **`has()`** method of the FormData interface returns whether a FormData
+   * object contains a certain key.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FormData/has)
+   */
   has(name: string): boolean;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/FormData/set) */
+  /**
+   * The **`set()`** method of the FormData interface sets a new value for an
+   * existing key inside a FormData object, or adds the key/value if it does not
+   * already exist.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FormData/set)
+   */
   set(name: string, value: string | Blob, fileName?: string): void;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/FormData/forEach) */
@@ -10366,8 +12092,17 @@ interface FormData {
     ) => void,
   ): void;
 
+  /**
+   * Returns an array of key, value pairs for every entry in the list.
+   */
   entries(): IterableIterator<[string, FormDataEntryValue]>;
+  /**
+   * Returns a list of keys in the list.
+   */
   keys(): IterableIterator<string>;
+  /**
+   * Returns a list of values in the list.
+   */
   values(): IterableIterator<FormDataEntryValue>;
   [Symbol.iterator](): IterableIterator<[string, FormDataEntryValue]>;
 }
@@ -10387,6 +12122,14 @@ interface MultiCacheQueryOptions extends CacheQueryOptions {
 }
 
 /**
+ * The **`Cache`** interface provides a persistent storage mechanism for Request
+ * / Response object pairs that are cached in long lived memory. How long a
+ * Cache object lives is browser dependent, but a single origin's scripts can
+ * typically rely on the presence of a previously populated Cache object. Note
+ * that the Cache interface is exposed to windowed scopes as well as workers.
+ * You don't have to use it in conjunction with service workers, even though it
+ * is defined in the service worker spec. Available only in secure contexts.
+ *
  * A named in-memory cache. One GET `http:` or `https:` URL is one entry, and a
  * later `put` replaces it. A `Vary` header other than `*` is stored and does
  * not select a variant. `ignoreVary` does not change matching. `match` resolves
@@ -10397,37 +12140,77 @@ interface MultiCacheQueryOptions extends CacheQueryOptions {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Cache)
  */
 interface Cache {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Cache/add) */
+  /**
+   * The **`add()`** method of the Cache interface takes a URL, retrieves it,
+   * and adds the resulting response object to the given cache.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Cache/add)
+   */
   add(request: RequestInfo | URL): Promise<void>;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Cache/addAll) */
+  /**
+   * The **`addAll()`** method of the Cache interface takes an array of URLs,
+   * retrieves them, and adds the resulting response objects to the given cache.
+   * The request objects created during retrieval become keys to the stored
+   * response operations.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Cache/addAll)
+   */
   addAll(requests: RequestInfo[]): Promise<void>;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Cache/delete) */
+  /**
+   * The **`delete()`** method of the Cache interface finds the Cache entry
+   * whose key is the request, and if found, deletes the Cache entry and returns
+   * a Promise that resolves to true. If no Cache entry is found, it resolves to
+   * false.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Cache/delete)
+   */
   delete(
     request: RequestInfo | URL,
     options?: CacheQueryOptions,
   ): Promise<boolean>;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Cache/keys) */
+  /**
+   * The **`keys()`** method of the Cache interface returns a Promise that
+   * resolves to an array of Request objects representing the keys of the Cache.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Cache/keys)
+   */
   keys(
     request?: RequestInfo | URL,
     options?: CacheQueryOptions,
   ): Promise<ReadonlyArray<Request>>;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Cache/match) */
+  /**
+   * The **`match()`** method of the Cache interface returns a Promise that
+   * resolves to the Response associated with the first matching request in the
+   * Cache object. If no match is found, the Promise resolves to undefined.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Cache/match)
+   */
   match(
     request: RequestInfo | URL,
     options?: CacheQueryOptions,
   ): Promise<Response | undefined>;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Cache/matchAll) */
+  /**
+   * The **`matchAll()`** method of the Cache interface returns a Promise that
+   * resolves to an array of all matching responses in the Cache object.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Cache/matchAll)
+   */
   matchAll(
     request?: RequestInfo | URL,
     options?: CacheQueryOptions,
   ): Promise<ReadonlyArray<Response>>;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Cache/put) */
+  /**
+   * The **`put()`** method of the Cache interface allows key/value pairs to be
+   * added to the current Cache object.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Cache/put)
+   */
   put(request: RequestInfo | URL, response: Response): Promise<void>;
 }
 declare var Cache: {
@@ -10436,6 +12219,9 @@ declare var Cache: {
 };
 
 /**
+ * The **`CacheStorage`** interface represents the storage for Cache objects.
+ * Available only in secure contexts.
+ *
  * In-memory cache storage for this realm. Names keep insertion order. The
  * storage is cleared when the realm drops.
  *
@@ -10444,22 +12230,54 @@ declare var Cache: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/CacheStorage)
  */
 interface CacheStorage {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/CacheStorage/open) */
+  /**
+   * The **`open()`** method of the CacheStorage interface returns a Promise
+   * that resolves to the Cache object matching the cacheName.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/CacheStorage/open)
+   */
   open(cacheName: string): Promise<Cache>;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/CacheStorage/has) */
+  /**
+   * The **`has()`** method of the CacheStorage interface returns a Promise that
+   * resolves to true if a Cache object matches the cacheName.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/CacheStorage/has)
+   */
   has(cacheName: string): Promise<boolean>;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/CacheStorage/match) */
+  /**
+   * The **`match()`** method of the CacheStorage interface checks if a given
+   * Request or URL string is a key for a stored Response. This method returns a
+   * Promise for a Response, or a Promise which resolves to undefined if no
+   * match is found.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/CacheStorage/match)
+   */
   match(
     request: RequestInfo | URL,
     options?: MultiCacheQueryOptions,
   ): Promise<Response | undefined>;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/CacheStorage/keys) */
+  /**
+   * The **`keys()`** method of the CacheStorage interface returns a Promise
+   * that will resolve with an array containing strings corresponding to all of
+   * the named Cache objects tracked by the CacheStorage object in the order
+   * they were created. Use this method to iterate over a list of all Cache
+   * objects.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/CacheStorage/keys)
+   */
   keys(): Promise<string[]>;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/CacheStorage/delete) */
+  /**
+   * The **`delete()`** method of the CacheStorage interface finds the Cache
+   * object matching the cacheName, and if found, deletes the Cache object and
+   * returns a Promise that resolves to true. If no Cache object is found, it
+   * resolves to false.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/CacheStorage/delete)
+   */
   delete(cacheName: string): Promise<boolean>;
 }
 declare var CacheStorage: {
@@ -10518,9 +12336,18 @@ interface XMLHttpRequest extends EventTarget {
   ): void;
 
   /**
+   * The XMLHttpRequest method **`setRequestHeader()`** sets the value of an
+   * HTTP request header. When using setRequestHeader(), you must call it after
+   * calling open(), but before calling send(). If this method is called several
+   * times with the same header, the values are merged into one single request
+   * header.
+   *
    * @throws {@link DOMException} `InvalidStateError` when `open` has not been
    * called or `send` has already been called.
-   * @throws {@link DOMException} `SyntaxError` when the name or value is invalid.
+   * @throws {@link DOMException} `SyntaxError` when the name or value is
+   * invalid.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/XMLHttpRequest/setRequestHeader)
    */
   setRequestHeader(name: string, value: string): void;
 
@@ -10559,18 +12386,46 @@ interface XMLHttpRequest extends EventTarget {
    */
   abort(): void;
 
-  /** The response header, or `null` before the request is done. */
+  /**
+   * The XMLHttpRequest method **`getResponseHeader()`** returns the string
+   * containing the text of a particular header's value.
+   *
+   * The response header, or `null` before the request is done.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/XMLHttpRequest/getResponseHeader)
+   */
   getResponseHeader(name: string): string | null;
 
   /**
-   * All response headers except `Set-Cookie`, or `""` before the request is done.
+   * The XMLHttpRequest method **`getAllResponseHeaders()`** returns all the
+   * response headers, separated by CRLF, as a string, or returns null if no
+   * response has been received.
+   *
+   * All response headers except `Set-Cookie`, or `""` before the request is
+   * done.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/XMLHttpRequest/getAllResponseHeaders)
    */
   getAllResponseHeaders(): string;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/XMLHttpRequest/status) */
+  /**
+   * The read-only **`XMLHttpRequest.status`** property returns the numerical
+   * HTTP status code of the XMLHttpRequest's response.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/XMLHttpRequest/status)
+   */
   readonly status: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/XMLHttpRequest/statusText) */
+  /**
+   * The read-only **`XMLHttpRequest.statusText`** property returns a string
+   * containing the response's status message as returned by the HTTP server.
+   * Unlike XMLHttpRequest.status which indicates a numerical status code, this
+   * property contains the text of the response status, such as "OK" or "Not
+   * Found". If the request's readyState is in UNSENT or OPENED state, the value
+   * of statusText will be an empty string.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/XMLHttpRequest/statusText)
+   */
   readonly statusText: string;
 
   /**
@@ -10631,6 +12486,9 @@ interface XMLHttpRequest extends EventTarget {
   onloadend: ((this: XMLHttpRequest, ev: ProgressEvent) => any) | null;
   onabort: ((this: XMLHttpRequest, ev: ProgressEvent) => any) | null;
   ontimeout: ((this: XMLHttpRequest, ev: ProgressEvent) => any) | null;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/XMLHttpRequest/readystatechange_event)
+   */
   onreadystatechange: ((this: XMLHttpRequest, ev: Event) => any) | null;
   readonly UNSENT: 0;
   readonly OPENED: 1;
@@ -10682,6 +12540,16 @@ interface QueuingStrategy<T = any> {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableStream/getReader)
  */
 interface ReadableStreamGetReaderOptions {
+  /**
+   * Creates a ReadableStreamBYOBReader and locks the stream to the new reader.
+   *
+   * This call behaves the same way as the no-argument variant, except that it
+   * only works on readable byte streams, i.e. streams which were constructed
+   * specifically with the ability to handle "bring your own buffer" reading.
+   * The returned BYOB reader provides the ability to directly read individual
+   * chunks from the stream via its read() method, into developer-supplied
+   * buffers, allowing more precise control over allocation.
+   */
   mode?: "byob";
 }
 
@@ -10706,15 +12574,27 @@ interface ReadableStreamBYOBReaderReadOptions {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableStream)
  */
 interface ReadableStream<R = any> {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableStream/locked) */
+  /**
+   * The **`locked`** read-only property of the ReadableStream interface returns
+   * whether or not the readable stream is locked to a reader.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableStream/locked)
+   */
   readonly locked: boolean;
 
   /**
+   * The **`cancel()`** method of the ReadableStream interface returns a Promise
+   * that resolves when the stream is canceled.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableStream/cancel)
    */
   cancel(reason?: any): Promise<void>;
 
   /**
+   * The **`getReader()`** method of the ReadableStream interface creates a
+   * reader and locks the stream to it. While the stream is locked, no other
+   * reader can be acquired until this one is released.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableStream/getReader)
    */
   getReader(options: { mode: "byob" }): ReadableStreamBYOBReader;
@@ -10724,6 +12604,10 @@ interface ReadableStream<R = any> {
   ): ReadableStreamDefaultReader<R> | ReadableStreamBYOBReader;
 
   /**
+   * The **`pipeThrough()`** method of the ReadableStream interface provides a
+   * chainable way of piping the current stream through a transform stream or
+   * any other writable/readable pair.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableStream/pipeThrough)
    */
   pipeThrough<T>(
@@ -10732,6 +12616,11 @@ interface ReadableStream<R = any> {
   ): ReadableStream<T>;
 
   /**
+   * The **`pipeTo()`** method of the ReadableStream interface pipes the current
+   * ReadableStream to a given WritableStream and returns a Promise that
+   * fulfills when the piping process completes successfully, or rejects if any
+   * errors were encountered.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableStream/pipeTo)
    */
   pipeTo(
@@ -10740,6 +12629,10 @@ interface ReadableStream<R = any> {
   ): Promise<void>;
 
   /**
+   * The **`tee()`** method of the ReadableStream interface tees the current
+   * readable stream, returning a two-element array containing the two resulting
+   * branches as new ReadableStream instances.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableStream/tee)
    */
   tee(): [ReadableStream<R>, ReadableStream<R>];
@@ -10779,6 +12672,44 @@ declare var ReadableStream: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableStream/pipeTo)
  */
 interface StreamPipeOptions {
+  /**
+   * Pipes this readable stream to a given writable stream destination. The way
+   * in which the piping process behaves under various error conditions can be
+   * customized with a number of passed options. It returns a promise that
+   * fulfills when the piping process completes successfully, or rejects if any
+   * errors were encountered.
+   *
+   * Piping a stream will lock it for the duration of the pipe, preventing any
+   * other consumer from acquiring a reader.
+   *
+   * Errors and closures of the source and destination streams propagate as
+   * follows:
+   *
+   * An error in this source readable stream will abort destination, unless
+   * preventAbort is truthy. The returned promise will be rejected with the
+   * source's error, or with any error that occurs during aborting the
+   * destination.
+   *
+   * An error in destination will cancel this source readable stream, unless
+   * preventCancel is truthy. The returned promise will be rejected with the
+   * destination's error, or with any error that occurs during canceling the
+   * source.
+   *
+   * When this source readable stream closes, destination will be closed, unless
+   * preventClose is truthy. The returned promise will be fulfilled once this
+   * process completes, unless an error is encountered while closing the
+   * destination, in which case it will be rejected with that error.
+   *
+   * If destination starts out closed or closing, this source readable stream
+   * will be canceled, unless preventCancel is true. The returned promise will
+   * be rejected with an error indicating piping to a closed stream failed, or
+   * with any error that occurs during canceling the source.
+   *
+   * The signal option can be set to an AbortSignal to allow aborting an ongoing
+   * pipe operation via the corresponding AbortController. In this case, this
+   * source readable stream will be canceled, and destination aborted, unless
+   * the respective options preventCancel or preventAbort are set.
+   */
   preventClose?: boolean;
   preventAbort?: boolean;
   preventCancel?: boolean;
@@ -10786,19 +12717,34 @@ interface StreamPipeOptions {
 }
 
 /**
+ * The **`ReadableStreamDefaultReader`** interface of the Streams API represents
+ * a default reader that can be used to read stream data supplied from a network
+ * (such as a fetch request).
+ *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableStreamDefaultReader)
  */
 interface ReadableStreamDefaultReader<R = any> {
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableStreamDefaultReader/closed) */
   readonly closed: Promise<void>;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableStreamDefaultReader/read) */
+  /**
+   * The **`read()`** method of the ReadableStreamDefaultReader interface
+   * returns a Promise providing access to the next chunk in the stream's
+   * internal queue.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableStreamDefaultReader/read)
+   */
   read(): Promise<ReadableStreamReadResult<R>>;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableStreamDefaultReader/cancel) */
   cancel(reason?: any): Promise<void>;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableStreamDefaultReader/releaseLock) */
+  /**
+   * The **`releaseLock()`** method of the ReadableStreamDefaultReader interface
+   * releases the reader's lock on the stream.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableStreamDefaultReader/releaseLock)
+   */
   releaseLock(): void;
 }
 declare var ReadableStreamDefaultReader: {
@@ -10807,30 +12753,55 @@ declare var ReadableStreamDefaultReader: {
 };
 
 /**
+ * The **`ReadableStreamDefaultController`** interface of the Streams API
+ * represents a controller allowing control of a ReadableStream's state and
+ * internal queue. Default controllers are for streams that are not byte
+ * streams.
+ *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableStreamDefaultController)
  */
 interface ReadableStreamDefaultController<R = any> {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableStreamDefaultController/desiredSize) */
+  /**
+   * The **`desiredSize`** read-only property of the
+   * ReadableStreamDefaultController interface returns the desired size required
+   * to fill the stream's internal queue.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableStreamDefaultController/desiredSize)
+   */
   readonly desiredSize: number | null;
 
   /**
-   * Enqueues `chunk`. On an owning stream the second argument is `{ transfer }`,
-   * and that list moves an `ArrayBuffer`, a `MessagePort`, an `ImageBitmap`, an
-   * `AudioData`, or a `VideoFrame`.
+   * The **`enqueue()`** method of the ReadableStreamDefaultController interface
+   * enqueues a given chunk in the associated stream.
    *
-   * @throws {@link DOMException} `DataCloneError` when a listed value cannot
-   * be transferred.
-   * @throws {@link TypeError} when a non-owning stream is given a transfer list.
+   * Enqueues `chunk`. On an owning stream the second argument is `{ transfer
+   * }`, and that list moves an `ArrayBuffer`, a `MessagePort`, an
+   * `ImageBitmap`, an `AudioData`, or a `VideoFrame`.
+   *
+   * @throws {@link DOMException} `DataCloneError` when a listed value cannot be
+   * transferred.
+   * @throws {@link TypeError} when a non-owning stream is given a transfer
+   * list.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableStreamDefaultController/enqueue)
    */
   enqueue(chunk?: R): void;
   enqueue(chunk: R, options: StructuredSerializeOptions): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableStreamDefaultController/close) */
+  /**
+   * The **`close()`** method of the ReadableStreamDefaultController interface
+   * closes the associated stream.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableStreamDefaultController/close)
+   */
   close(): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableStreamDefaultController/error) */
+  /**
+   * The **`error()`** method of the ReadableStreamDefaultController interface
+   * causes any future interactions with the associated stream to error.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableStreamDefaultController/error)
+   */
   error(e?: any): void;
 }
 declare var ReadableStreamDefaultController: {
@@ -10839,6 +12810,12 @@ declare var ReadableStreamDefaultController: {
 };
 
 /**
+ * The **`ReadableStreamBYOBReader`** interface of the Streams API defines a
+ * reader for a ReadableStream that supports zero-copy reading from an
+ * underlying byte source. It is used for efficient copying from underlying
+ * sources where the data is delivered as an "anonymous" sequence of bytes, such
+ * as files.
+ *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableStreamBYOBReader)
  */
 interface ReadableStreamBYOBReader {
@@ -10846,6 +12823,13 @@ interface ReadableStreamBYOBReader {
   readonly closed: Promise<void>;
 
   /**
+   * The **`read()`** method of the ReadableStreamBYOBReader interface is used
+   * to read data into a view on a user-supplied buffer from an associated
+   * readable byte stream. A request for data will be satisfied from the
+   * stream's internal queues if there is any data present. If the stream queues
+   * are empty, the request may be supplied as a zero-copy transfer from the
+   * underlying byte source.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableStreamBYOBReader/read)
    */
   read<T extends Exclude<BufferSource, ArrayBuffer>>(
@@ -10856,7 +12840,13 @@ interface ReadableStreamBYOBReader {
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableStreamBYOBReader/cancel) */
   cancel(reason?: any): Promise<void>;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableStreamBYOBReader/releaseLock) */
+  /**
+   * The **`releaseLock()`** method of the ReadableStreamBYOBReader interface
+   * releases the reader's lock on the stream. After the lock is released, the
+   * reader is no longer active.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableStreamBYOBReader/releaseLock)
+   */
   releaseLock(): void;
 }
 declare var ReadableStreamBYOBReader: {
@@ -10867,22 +12857,57 @@ declare var ReadableStreamBYOBReader: {
 };
 
 /**
+ * The **`ReadableByteStreamController`** interface of the Streams API
+ * represents a controller for a readable byte stream. It allows control of the
+ * state and internal queue of a ReadableStream with an underlying byte source,
+ * and enables efficient zero-copy transfer of data from the underlying source
+ * to a consumer when the stream's internal queue is empty.
+ *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableByteStreamController)
  */
 interface ReadableByteStreamController {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableByteStreamController/desiredSize) */
+  /**
+   * The **`desiredSize`** read-only property of the
+   * ReadableByteStreamController interface returns the number of bytes required
+   * to fill the stream's internal queue to its "desired size".
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableByteStreamController/desiredSize)
+   */
   readonly desiredSize: number | null;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableByteStreamController/byobRequest) */
+  /**
+   * The **`byobRequest`** read-only property of the
+   * ReadableByteStreamController interface returns the current BYOB request, or
+   * null if there are no pending requests.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableByteStreamController/byobRequest)
+   */
   readonly byobRequest: ReadableStreamBYOBRequest | null;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableByteStreamController/enqueue) */
+  /**
+   * The **`enqueue()`** method of the ReadableByteStreamController interface
+   * enqueues a given chunk on the associated readable byte stream (the chunk is
+   * transferred into the stream's internal queues).
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableByteStreamController/enqueue)
+   */
   enqueue(chunk: ArrayBufferView<ArrayBuffer>): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableByteStreamController/close) */
+  /**
+   * The **`close()`** method of the ReadableByteStreamController interface
+   * closes the associated stream.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableByteStreamController/close)
+   */
   close(): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableByteStreamController/error) */
+  /**
+   * The **`error()`** method of the ReadableByteStreamController interface
+   * causes any future interactions with the associated stream to error with the
+   * specified reason.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableByteStreamController/error)
+   */
   error(e?: any): void;
 }
 declare var ReadableByteStreamController: {
@@ -10891,16 +12916,37 @@ declare var ReadableByteStreamController: {
 };
 
 /**
+ * The **`ReadableStreamBYOBRequest`** interface of the Streams API represents a
+ * "pull request" for data from an underlying source that will be made as a
+ * zero-copy transfer to a consumer (bypassing the stream's internal queues).
+ *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableStreamBYOBRequest)
  */
 interface ReadableStreamBYOBRequest {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableStreamBYOBRequest/view) */
+  /**
+   * The **`view`** getter property of the ReadableStreamBYOBRequest interface
+   * returns the current view.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableStreamBYOBRequest/view)
+   */
   readonly view: Uint8Array<ArrayBuffer> | null;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableStreamBYOBRequest/respond) */
+  /**
+   * The **`respond()`** method of the ReadableStreamBYOBRequest interface is
+   * used to signal to the associated readable byte stream that the specified
+   * number of bytes were written into the ReadableStreamBYOBRequest.view.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableStreamBYOBRequest/respond)
+   */
   respond(bytesWritten: number): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableStreamBYOBRequest/respondWithNewView) */
+  /**
+   * The **`respondWithNewView()`** method of the ReadableStreamBYOBRequest
+   * interface specifies a new view that the consumer of the associated readable
+   * byte stream should write to instead of ReadableStreamBYOBRequest.view.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ReadableStreamBYOBRequest/respondWithNewView)
+   */
   respondWithNewView(view: ArrayBufferView<ArrayBuffer>): void;
 }
 declare var ReadableStreamBYOBRequest: {
@@ -10923,23 +12969,52 @@ interface UnderlyingSink<W = any> {
 }
 
 /**
- * A transfer locks this stream. The destination is a new {@link WritableStream}.
- * A locked stream, or a stream left out of the transfer list, throws
- * `DataCloneError`.
+ * The **`WritableStream`** interface of the Streams API provides a standard
+ * abstraction for writing streaming data to a destination, known as a sink.
+ * This object comes with built-in backpressure and queuing.
+ *
+ * A transfer locks this stream. The destination is a new {@link
+ * WritableStream}. A locked stream, or a stream left out of the transfer list,
+ * throws `DataCloneError`.
  *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WritableStream)
  */
 interface WritableStream<W = any> {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WritableStream/locked) */
+  /**
+   * The **`locked`** read-only property of the WritableStream interface returns
+   * a boolean indicating whether the WritableStream is locked to a writer.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WritableStream/locked)
+   */
   readonly locked: boolean;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WritableStream/abort) */
+  /**
+   * The **`abort()`** method of the WritableStream interface aborts the stream,
+   * signaling that the producer can no longer successfully write to the stream
+   * and it is to be immediately moved to an error state, with any queued writes
+   * discarded.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WritableStream/abort)
+   */
   abort(reason?: any): Promise<void>;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WritableStream/close) */
+  /**
+   * The **`close()`** method of the WritableStream interface closes the
+   * associated stream. All chunks written before this method is called are sent
+   * before the returned promise is fulfilled.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WritableStream/close)
+   */
   close(): Promise<void>;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WritableStream/getWriter) */
+  /**
+   * The **`getWriter()`** method of the WritableStream interface returns a new
+   * instance of WritableStreamDefaultWriter and locks the stream to that
+   * instance. While the stream is locked, no other writer can be acquired until
+   * this one is released.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WritableStream/getWriter)
+   */
   getWriter(): WritableStreamDefaultWriter<W>;
 }
 declare var WritableStream: {
@@ -10951,29 +13026,80 @@ declare var WritableStream: {
 };
 
 /**
+ * The **`WritableStreamDefaultWriter`** interface of the Streams API is the
+ * object returned by WritableStream.getWriter() and once created locks the
+ * writer to the WritableStream ensuring that no other streams can write to the
+ * underlying sink.
+ *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WritableStreamDefaultWriter)
  */
 interface WritableStreamDefaultWriter<W = any> {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WritableStreamDefaultWriter/closed) */
+  /**
+   * The **`closed`** read-only property of the WritableStreamDefaultWriter
+   * interface returns a Promise that fulfills if the stream becomes closed, or
+   * rejects if the stream errors or the writer's lock is released.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WritableStreamDefaultWriter/closed)
+   */
   readonly closed: Promise<void>;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WritableStreamDefaultWriter/ready) */
+  /**
+   * The **`ready`** read-only property of the WritableStreamDefaultWriter
+   * interface returns a Promise that resolves when the desired size of the
+   * stream's internal queue transitions from non-positive to positive,
+   * signaling that it is no longer applying backpressure.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WritableStreamDefaultWriter/ready)
+   */
   readonly ready: Promise<void>;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WritableStreamDefaultWriter/desiredSize) */
+  /**
+   * The **`desiredSize`** read-only property of the WritableStreamDefaultWriter
+   * interface returns the desired size required to fill the stream's internal
+   * queue.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WritableStreamDefaultWriter/desiredSize)
+   */
   readonly desiredSize: number | null;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WritableStreamDefaultWriter/write) */
+  /**
+   * The **`write()`** method of the WritableStreamDefaultWriter interface
+   * writes a passed chunk of data to a WritableStream and its underlying sink,
+   * then returns a Promise that resolves to indicate the success or failure of
+   * the write operation.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WritableStreamDefaultWriter/write)
+   */
   write(chunk?: W): Promise<void>;
   write(chunk: W): Promise<void>;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WritableStreamDefaultWriter/close) */
+  /**
+   * The **`close()`** method of the WritableStreamDefaultWriter interface
+   * closes the associated writable stream.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WritableStreamDefaultWriter/close)
+   */
   close(): Promise<void>;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WritableStreamDefaultWriter/abort) */
+  /**
+   * The **`abort()`** method of the WritableStreamDefaultWriter interface
+   * aborts the stream, signaling that the producer can no longer successfully
+   * write to the stream and it is to be immediately moved to an error state,
+   * with any queued writes discarded.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WritableStreamDefaultWriter/abort)
+   */
   abort(reason?: any): Promise<void>;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WritableStreamDefaultWriter/releaseLock) */
+  /**
+   * The **`releaseLock()`** method of the WritableStreamDefaultWriter interface
+   * releases the writer's lock on the corresponding stream. After the lock is
+   * released, the writer is no longer active. If the associated stream is
+   * errored when the lock is released, the writer will appear errored in the
+   * same way from now on; otherwise, the writer will appear closed.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WritableStreamDefaultWriter/releaseLock)
+   */
   releaseLock(): void;
 }
 declare var WritableStreamDefaultWriter: {
@@ -10982,13 +13108,28 @@ declare var WritableStreamDefaultWriter: {
 };
 
 /**
+ * The **`WritableStreamDefaultController`** interface of the Streams API
+ * represents a controller allowing control of a WritableStream's state. When
+ * constructing a WritableStream, the underlying sink is given a corresponding
+ * WritableStreamDefaultController instance to manipulate.
+ *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WritableStreamDefaultController)
  */
 interface WritableStreamDefaultController {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WritableStreamDefaultController/signal) */
+  /**
+   * The read-only **`signal`** property of the WritableStreamDefaultController
+   * interface returns the AbortSignal associated with the controller.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WritableStreamDefaultController/signal)
+   */
   readonly signal: AbortSignal;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WritableStreamDefaultController/error) */
+  /**
+   * The **`error()`** method of the WritableStreamDefaultController interface
+   * causes any future interactions with the associated stream to error.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WritableStreamDefaultController/error)
+   */
   error(e?: any): void;
 }
 declare var WritableStreamDefaultController: {
@@ -11013,17 +13154,33 @@ interface Transformer<I = any, O = any> {
 }
 
 /**
- * A transfer locks both sides. The destination is a new {@link TransformStream}.
- * A locked side, or a stream left out of the transfer list, throws
- * `DataCloneError`.
+ * The **`TransformStream`** interface of the Streams API represents a concrete
+ * implementation of the pipe chain transform stream concept.
+ *
+ * A transfer locks both sides. The destination is a new {@link
+ * TransformStream}. A locked side, or a stream left out of the transfer list,
+ * throws `DataCloneError`.
  *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TransformStream)
  */
 interface TransformStream<I = any, O = any> {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/TransformStream/readable) */
+  /**
+   * The **`readable`** read-only property of the TransformStream interface
+   * returns the ReadableStream instance controlled by this TransformStream.
+   * This stream emits the transformed output data.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TransformStream/readable)
+   */
   readonly readable: ReadableStream<O>;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/TransformStream/writable) */
+  /**
+   * The **`writable`** read-only property of the TransformStream interface
+   * returns the WritableStream instance controlled by this TransformStream.
+   * This stream accepts input data that will be transformed and emitted to the
+   * readable stream.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TransformStream/writable)
+   */
   readonly writable: WritableStream<I>;
 }
 declare var TransformStream: {
@@ -11036,20 +13193,48 @@ declare var TransformStream: {
 };
 
 /**
+ * The **`TransformStreamDefaultController`** interface of the Streams API
+ * provides methods to manipulate the associated ReadableStream and
+ * WritableStream.
+ *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TransformStreamDefaultController)
  */
 interface TransformStreamDefaultController<O = any> {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/TransformStreamDefaultController/desiredSize) */
+  /**
+   * The **`desiredSize`** read-only property of the
+   * TransformStreamDefaultController interface returns the desired size to fill
+   * the queue of the associated ReadableStream.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TransformStreamDefaultController/desiredSize)
+   */
   readonly desiredSize: number | null;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/TransformStreamDefaultController/enqueue) */
+  /**
+   * The **`enqueue()`** method of the TransformStreamDefaultController
+   * interface enqueues the given chunk in the readable side of the stream.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TransformStreamDefaultController/enqueue)
+   */
   enqueue(chunk?: O): void;
   enqueue(chunk: O): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/TransformStreamDefaultController/error) */
+  /**
+   * The **`error()`** method of the TransformStreamDefaultController interface
+   * errors both sides of the stream. Any further interactions with it will fail
+   * with the given error message, and any chunks in the queue will be
+   * discarded.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TransformStreamDefaultController/error)
+   */
   error(reason?: any): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/TransformStreamDefaultController/terminate) */
+  /**
+   * The **`terminate()`** method of the TransformStreamDefaultController
+   * interface closes the readable side and errors the writable side of the
+   * stream.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TransformStreamDefaultController/terminate)
+   */
   terminate(): void;
 }
 declare var TransformStreamDefaultController: {
@@ -11065,7 +13250,13 @@ declare var TransformStreamDefaultController: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/CountQueuingStrategy)
  */
 interface CountQueuingStrategy {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/CountQueuingStrategy/highWaterMark) */
+  /**
+   * The read-only **`CountQueuingStrategy.highWaterMark`** property returns the
+   * total number of chunks that can be contained in the internal queue before
+   * backpressure is applied.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/CountQueuingStrategy/highWaterMark)
+   */
   readonly highWaterMark: number;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/CountQueuingStrategy/size) */
@@ -11084,7 +13275,13 @@ declare var CountQueuingStrategy: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ByteLengthQueuingStrategy)
  */
 interface ByteLengthQueuingStrategy {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ByteLengthQueuingStrategy/highWaterMark) */
+  /**
+   * The read-only **`ByteLengthQueuingStrategy.highWaterMark`** property
+   * returns the total number of bytes that can be contained in the internal
+   * queue before backpressure is applied.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ByteLengthQueuingStrategy/highWaterMark)
+   */
   readonly highWaterMark: number;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ByteLengthQueuingStrategy/size) */
@@ -11096,16 +13293,33 @@ declare var ByteLengthQueuingStrategy: {
 };
 
 /**
+ * The **`TextEncoderStream`** interface of the Encoding API converts a stream
+ * of strings into bytes in the UTF-8 encoding. It is the streaming equivalent
+ * of TextEncoder. It implements the same shape as a TransformStream, allowing
+ * it to be used in ReadableStream.pipeThrough() and similar methods.
+ *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextEncoderStream)
  */
 interface TextEncoderStream {
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextEncoderStream/encoding) */
   readonly encoding: "utf-8";
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextEncoderStream/readable) */
+  /**
+   * The **`readable`** read-only property of the TextEncoderStream interface
+   * returns a ReadableStream that emits encoded binary data as Uint8Array
+   * chunks.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextEncoderStream/readable)
+   */
   readonly readable: ReadableStream<Uint8Array<ArrayBuffer>>;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextEncoderStream/writable) */
+  /**
+   * The **`writable`** read-only property of the TextEncoderStream interface
+   * returns a WritableStream that accepts strings to be encoded into binary
+   * data.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextEncoderStream/writable)
+   */
   readonly writable: WritableStream<string>;
 }
 declare var TextEncoderStream: {
@@ -11114,6 +13328,12 @@ declare var TextEncoderStream: {
 };
 
 /**
+ * The **`TextDecoderStream`** interface of the Encoding API converts a stream
+ * of text in a binary encoding, such as UTF-8 etc., to a stream of strings. It
+ * is the streaming equivalent of TextDecoder. It implements the same shape as a
+ * TransformStream, allowing it to be used in ReadableStream.pipeThrough() and
+ * similar methods.
+ *
  * @throws {@link RangeError} When `label` is unknown or names the replacement
  * encoding.
  *
@@ -11129,10 +13349,22 @@ interface TextDecoderStream {
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextDecoderStream/ignoreBOM) */
   readonly ignoreBOM: boolean;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextDecoderStream/readable) */
+  /**
+   * The **`readable`** read-only property of the TextDecoderStream interface
+   * returns a ReadableStream that emits decoded strings.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextDecoderStream/readable)
+   */
   readonly readable: ReadableStream<string>;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextDecoderStream/writable) */
+  /**
+   * The **`writable`** read-only property of the TextDecoderStream interface
+   * returns a WritableStream that accepts binary data, in the form of
+   * ArrayBuffer, TypedArray, or DataView chunks (SharedArrayBuffer and its
+   * views are also allowed), to be decoded into strings.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextDecoderStream/writable)
+   */
   readonly writable: WritableStream<BufferSource>;
 }
 declare var TextDecoderStream: {
@@ -11151,10 +13383,21 @@ declare var TextDecoderStream: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/CompressionStream)
  */
 interface CompressionStream {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/CompressionStream/readable) */
+  /**
+   * The **`readable`** read-only property of the CompressionStream interface
+   * returns a ReadableStream that emits compressed data as Uint8Array chunks.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/CompressionStream/readable)
+   */
   readonly readable: ReadableStream<Uint8Array<ArrayBuffer>>;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/CompressionStream/writable) */
+  /**
+   * The **`writable`** read-only property of the CompressionStream interface
+   * returns a WritableStream that accepts uncompressed data to be compressed,
+   * in the form of ArrayBuffer, TypedArray, or DataView chunks.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/CompressionStream/writable)
+   */
   readonly writable: WritableStream<BufferSource>;
 }
 declare var CompressionStream: {
@@ -11173,10 +13416,21 @@ declare var CompressionStream: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DecompressionStream)
  */
 interface DecompressionStream {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DecompressionStream/readable) */
+  /**
+   * The **`readable`** read-only property of the DecompressionStream interface
+   * returns a ReadableStream that emits decompressed data as Uint8Array chunks.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DecompressionStream/readable)
+   */
   readonly readable: ReadableStream<Uint8Array<ArrayBuffer>>;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DecompressionStream/writable) */
+  /**
+   * The **`writable`** read-only property of the DecompressionStream interface
+   * returns a WritableStream that accepts compressed data to be decompressed,
+   * in the form of ArrayBuffer, TypedArray, or DataView chunks.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DecompressionStream/writable)
+   */
   readonly writable: WritableStream<BufferSource>;
 }
 declare var DecompressionStream: {
@@ -11194,16 +13448,39 @@ declare var DecompressionStream: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/CryptoKey)
  */
 interface CryptoKey {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/CryptoKey/type) */
+  /**
+   * The read-only **`type`** property of the CryptoKey interface indicates
+   * which kind of key is represented by the object. It can have the following
+   * values:
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/CryptoKey/type)
+   */
   readonly type: "public" | "private" | "secret";
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/CryptoKey/extractable) */
+  /**
+   * The read-only **`extractable`** property of the CryptoKey interface
+   * indicates whether or not the key may be extracted using
+   * SubtleCrypto.exportKey() or SubtleCrypto.wrapKey().
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/CryptoKey/extractable)
+   */
   readonly extractable: boolean;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/CryptoKey/algorithm) */
+  /**
+   * The read-only **`algorithm`** property of the CryptoKey interface returns
+   * an object describing the algorithm for which this key can be used, and any
+   * associated extra parameters.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/CryptoKey/algorithm)
+   */
   readonly algorithm: KeyAlgorithm;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/CryptoKey/usages) */
+  /**
+   * The read-only **`usages`** property of the CryptoKey interface indicates
+   * what can be done with the key.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/CryptoKey/usages)
+   */
   readonly usages: KeyUsage[];
 }
 declare var CryptoKey: {
@@ -11251,6 +13528,12 @@ interface EncapsulatedKey {
  */
 interface SubtleCrypto {
   /**
+   * The **`digest()`** method of the SubtleCrypto interface generates a digest
+   * of the given data, using the specified hash function. A digest is a short
+   * fixed-length value derived from some variable-length input. Cryptographic
+   * digests should exhibit collision-resistance, meaning that it's hard to come
+   * up with two different inputs that have the same digest value.
+   *
    * @throws {@link DOMException} `NotSupportedError` when the digest is not
    * SHA-1, SHA-256, SHA-384, SHA-512, SHA3-256, SHA3-384, SHA3-512, SHAKE128,
    * or SHAKE256. SHAKE requires `outputLength`. cSHAKE, TurboSHAKE, and
@@ -11264,6 +13547,10 @@ interface SubtleCrypto {
   ): Promise<ArrayBuffer>;
 
   /**
+   * The **`generateKey()`** method of the SubtleCrypto interface is used to
+   * generate a new key (for symmetric algorithms) or key pair (for public-key
+   * algorithms).
+   *
    * @throws {@link DOMException} `NotSupportedError` when the algorithm cannot
    * generate a key, including HKDF, PBKDF2, and Argon2.
    *
@@ -11276,6 +13563,10 @@ interface SubtleCrypto {
   ): Promise<CryptoKey | CryptoKeyPair>;
 
   /**
+   * The **`importKey()`** method of the SubtleCrypto interface imports a key:
+   * that is, it takes as input a key in an external, portable format and gives
+   * you a CryptoKey object that you can use in the Web Crypto API.
+   *
    * @throws {@link DOMException} `NotSupportedError` when the format or
    * algorithm is not implemented for that key.
    *
@@ -11290,8 +13581,13 @@ interface SubtleCrypto {
   ): Promise<CryptoKey>;
 
   /**
+   * The **`exportKey()`** method of the SubtleCrypto interface exports a key:
+   * that is, it takes as input a CryptoKey object and gives you the key in an
+   * external, portable format.
+   *
    * @throws {@link DOMException} `NotSupportedError` when the format is not
-   * supported for that algorithm. That check happens before the extractable check.
+   * supported for that algorithm. That check happens before the extractable
+   * check.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/SubtleCrypto/exportKey)
    */
@@ -11302,6 +13598,12 @@ interface SubtleCrypto {
   ): Promise<ArrayBuffer>;
 
   /**
+   * The **`wrapKey()`** method of the SubtleCrypto interface "wraps" a key.
+   * This means that it exports the key in an external, portable format, then
+   * encrypts the exported key. Wrapping a key helps protect it in untrusted
+   * environments, such as inside an otherwise unprotected data store or in
+   * transmission over an unprotected network.
+   *
    * @throws {@link DOMException} `NotSupportedError` when the wrapping
    * algorithm is not AES-KW, AES-GCM, AES-CBC, AES-CTR, AES-OCB,
    * ChaCha20-Poly1305, or RSA-OAEP.
@@ -11316,6 +13618,11 @@ interface SubtleCrypto {
   ): Promise<ArrayBuffer>;
 
   /**
+   * The **`unwrapKey()`** method of the SubtleCrypto interface "unwraps" a key.
+   * This means that it takes as its input a key that has been exported and then
+   * encrypted (also called "wrapped"). It decrypts the key and then imports it,
+   * returning a CryptoKey object that can be used in the Web Crypto API.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/SubtleCrypto/unwrapKey)
    */
   unwrapKey(
@@ -11329,6 +13636,9 @@ interface SubtleCrypto {
   ): Promise<CryptoKey>;
 
   /**
+   * The **`sign()`** method of the SubtleCrypto interface generates a digital
+   * signature.
+   *
    * @throws {@link DOMException} `NotSupportedError` when the algorithm is not
    * HMAC, KMAC128, KMAC256, RSASSA-PKCS1-v1_5, RSA-PSS, ECDSA, Ed25519, Ed448,
    * ML-DSA-44, ML-DSA-65, ML-DSA-87, or SLH-DSA-SHA2-128f.
@@ -11342,6 +13652,9 @@ interface SubtleCrypto {
   ): Promise<ArrayBuffer>;
 
   /**
+   * The **`verify()`** method of the SubtleCrypto interface verifies a digital
+   * signature.
+   *
    * @throws {@link DOMException} `NotSupportedError` when the algorithm is not
    * one accepted by {@link SubtleCrypto.sign}.
    *
@@ -11355,6 +13668,8 @@ interface SubtleCrypto {
   ): Promise<boolean>;
 
   /**
+   * The **`encrypt()`** method of the SubtleCrypto interface encrypts data.
+   *
    * @throws {@link DOMException} `NotSupportedError` when the algorithm is not
    * RSA-OAEP, AES-GCM, AES-CBC, AES-CTR, AES-OCB, or ChaCha20-Poly1305.
    *
@@ -11367,6 +13682,12 @@ interface SubtleCrypto {
   ): Promise<ArrayBuffer>;
 
   /**
+   * The **`decrypt()`** method of the SubtleCrypto interface decrypts some
+   * encrypted data. It takes as arguments a key to decrypt with, some optional
+   * extra parameters, and the data to decrypt (also known as "ciphertext"). It
+   * returns a Promise which will be fulfilled with the decrypted data (also
+   * known as "plaintext").
+   *
    * @throws {@link DOMException} `NotSupportedError` when the algorithm is not
    * one accepted by {@link SubtleCrypto.encrypt}.
    *
@@ -11379,6 +13700,9 @@ interface SubtleCrypto {
   ): Promise<ArrayBuffer>;
 
   /**
+   * The **`deriveBits()`** method of the SubtleCrypto interface can be used to
+   * derive an array of bits from a base key.
+   *
    * @throws {@link DOMException} `NotSupportedError` when the algorithm is not
    * HKDF, PBKDF2, Argon2d, Argon2i, Argon2id, ECDH, X25519, or X448.
    *
@@ -11391,6 +13715,9 @@ interface SubtleCrypto {
   ): Promise<ArrayBuffer>;
 
   /**
+   * The **`deriveKey()`** method of the SubtleCrypto interface can be used to
+   * derive a secret key from a master key.
+   *
    * @throws {@link DOMException} `NotSupportedError` when the base algorithm
    * cannot derive or the derived algorithm is not HMAC, AES-GCM, AES-CBC,
    * AES-CTR, or AES-KW.
@@ -11483,6 +13810,10 @@ interface CryptoKeyPair {
 }
 
 /**
+ * The **`Crypto`** interface represents basic cryptography features available
+ * in the current context. It allows access to a cryptographically strong random
+ * number generator and to cryptographic primitives.
+ *
  * The realm's crypto object.
  *
  * @throws {@link TypeError} Illegal constructor.
@@ -11490,15 +13821,29 @@ interface CryptoKeyPair {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Crypto)
  */
 interface Crypto {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Crypto/subtle) */
+  /**
+   * The **`Crypto.subtle`** read-only property returns a SubtleCrypto which can
+   * then be used to perform low-level cryptographic operations. Available only
+   * in secure contexts.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Crypto/subtle)
+   */
   readonly subtle: SubtleCrypto;
 
   /**
+   * The **`Crypto.getRandomValues()`** method lets you get cryptographically
+   * strong random values. The array given as the parameter is filled with
+   * random numbers (random in its cryptographic meaning).
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Crypto/getRandomValues)
    */
   getRandomValues<T extends Exclude<BufferSource, ArrayBuffer>>(array: T): T;
 
   /**
+   * The **`randomUUID()`** method of the Crypto interface is used to generate a
+   * v4 UUID using a cryptographically secure random number generator. Available
+   * only in secure contexts.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Crypto/randomUUID)
    */
   randomUUID(): `${string}-${string}-${string}-${string}-${string}`;
@@ -11549,6 +13894,11 @@ interface DOMMatrixInit extends DOMMatrix2DInit {
 }
 
 /**
+ * The **`DOMMatrixReadOnly`** interface represents a read-only 4×4 matrix,
+ * suitable for 2D and 3D operations. The DOMMatrix interface — which is based
+ * upon DOMMatrixReadOnly—adds mutability, allowing you to alter the matrix
+ * after creating it.
+ *
  * A read-only matrix. On the main global, `String(matrix)` uses the CSS matrix
  * form. In a dedicated worker there is no stringifier, no CSS-string
  * constructor, and no `setMatrixValue` on {@link DOMMatrix}. `WebKitCSSMatrix`
@@ -11559,58 +13909,126 @@ interface DOMMatrixInit extends DOMMatrix2DInit {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly)
  */
 interface DOMMatrixReadOnly {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/a) */
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly#instance_properties)
+   */
   readonly a: number;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/b) */
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly#instance_properties)
+   */
   readonly b: number;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/c) */
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly#instance_properties)
+   */
   readonly c: number;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/d) */
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly#instance_properties)
+   */
   readonly d: number;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/e) */
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly#instance_properties)
+   */
   readonly e: number;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/f) */
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly#instance_properties)
+   */
   readonly f: number;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/m11) */
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly#instance_properties)
+   */
   readonly m11: number;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/m12) */
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly#instance_properties)
+   */
   readonly m12: number;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/m13) */
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly#instance_properties)
+   */
   readonly m13: number;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/m14) */
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly#instance_properties)
+   */
   readonly m14: number;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/m21) */
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly#instance_properties)
+   */
   readonly m21: number;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/m22) */
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly#instance_properties)
+   */
   readonly m22: number;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/m23) */
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly#instance_properties)
+   */
   readonly m23: number;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/m24) */
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly#instance_properties)
+   */
   readonly m24: number;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/m31) */
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly#instance_properties)
+   */
   readonly m31: number;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/m32) */
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly#instance_properties)
+   */
   readonly m32: number;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/m33) */
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly#instance_properties)
+   */
   readonly m33: number;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/m34) */
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly#instance_properties)
+   */
   readonly m34: number;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/m41) */
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly#instance_properties)
+   */
   readonly m41: number;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/m42) */
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly#instance_properties)
+   */
   readonly m42: number;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/m43) */
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly#instance_properties)
+   */
   readonly m43: number;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/m44) */
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly#instance_properties)
+   */
   readonly m44: number;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/isIdentity) */
+  /**
+   * The readonly **`isIdentity`** property of the DOMMatrixReadOnly interface
+   * is a Boolean whose value is true if the matrix is the identity matrix.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/isIdentity)
+   */
   readonly isIdentity: boolean;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/is2D) */
+  /**
+   * The readonly **`is2D`** property of the DOMMatrixReadOnly interface is a
+   * Boolean flag that is true when the matrix is 2D. The value is true if the
+   * matrix was initialized as a 2D matrix and only 2D transformation operations
+   * were applied. Otherwise, the matrix is defined in 3D, and is2D is false.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/is2D)
+   */
   readonly is2D: boolean;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/translate) */
+  /**
+   * The **`translate()`** method of the DOMMatrixReadOnly interface creates a
+   * new matrix being the result of the original matrix with a translation
+   * applied.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/translate)
+   */
   translate(tx?: number, ty?: number, tz?: number): DOMMatrix;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/scale) */
+  /**
+   * The **`scale()`** method of the DOMMatrixReadOnly interface creates a new
+   * matrix being the result of the original matrix with a scale transform
+   * applied.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/scale)
+   */
   scale(
     scaleX?: number,
     scaleY?: number,
@@ -11619,44 +14037,150 @@ interface DOMMatrixReadOnly {
     originY?: number,
     originZ?: number,
   ): DOMMatrix;
+  /**
+   * @deprecated
+   */
   scaleNonUniform(scaleX?: number, scaleY?: number): DOMMatrix;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/scale3d) */
+  /**
+   * The **`scale3d()`** method of the DOMMatrixReadOnly interface creates a new
+   * matrix which is the result of a 3D scale transform being applied to the
+   * matrix. It returns a new DOMMatrix created by scaling the source 3d matrix
+   * by the given scale factor centered on the origin point specified by the
+   * origin parameters, with a default origin of (0, 0, 0). The original matrix
+   * is not modified.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/scale3d)
+   */
   scale3d(
     scale?: number,
     originX?: number,
     originY?: number,
     originZ?: number,
   ): DOMMatrix;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/rotate) */
+  /**
+   * The **`rotate()`** method of the DOMMatrixReadOnly interface returns a new
+   * DOMMatrix created by rotating the source matrix around each of its axes by
+   * the specified number of degrees. The original matrix is not altered.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/rotate)
+   */
   rotate(rotX?: number, rotY?: number, rotZ?: number): DOMMatrix;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/rotateFromVector) */
+  /**
+   * The **`rotateFromVector()`** method of the DOMMatrixReadOnly interface is
+   * returns a new DOMMatrix created by rotating the source matrix by the angle
+   * between the specified vector and (1, 0). The rotation angle is determined
+   * by the angle between the vector (1,0)T and (x,y)T in the clockwise
+   * direction, or (+/-)arctan(y/x). If x and y are both 0, the angle is
+   * specified as 0. The original matrix is not altered.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/rotateFromVector)
+   */
   rotateFromVector(x?: number, y?: number): DOMMatrix;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/rotateAxisAngle) */
+  /**
+   * The **`rotateAxisAngle()`** method of the DOMMatrixReadOnly interface
+   * returns a new DOMMatrix created by rotating the source matrix by the given
+   * vector and angle. The original matrix is not altered.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/rotateAxisAngle)
+   */
   rotateAxisAngle(
     x?: number,
     y?: number,
     z?: number,
     angle?: number,
   ): DOMMatrix;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/skewX) */
+  /**
+   * The **`skewX()`** method of the DOMMatrixReadOnly interface returns a new
+   * DOMMatrix created by applying the specified skew transformation to the
+   * source matrix along its x-axis. The original matrix is not modified.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/skewX)
+   */
   skewX(sx?: number): DOMMatrix;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/skewY) */
+  /**
+   * The **`skewY()`** method of the DOMMatrixReadOnly interface returns a new
+   * DOMMatrix created by applying the specified skew transformation to the
+   * source matrix along its y-axis. The original matrix is not modified.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/skewY)
+   */
   skewY(sy?: number): DOMMatrix;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/multiply) */
+  /**
+   * The **`multiply()`** method of the DOMMatrixReadOnly interface creates and
+   * returns a new matrix which is the dot product of the matrix and the
+   * otherMatrix parameter. If otherMatrix is omitted, the matrix is multiplied
+   * by a matrix in which every element is 0 except the bottom-right corner and
+   * the element immediately above and to its left: m33 and m34. These have the
+   * default value of 1. The original matrix is not modified.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/multiply)
+   */
   multiply(other?: DOMMatrixInit): DOMMatrix;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/flipX) */
+  /**
+   * The **`flipX()`** method of the DOMMatrixReadOnly interface creates a new
+   * matrix being the result of the original matrix flipped about the x-axis.
+   * This is equivalent to multiplying the matrix by DOMMatrix(-1, 0, 0, 1, 0,
+   * 0). The original matrix is not modified.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/flipX)
+   */
   flipX(): DOMMatrix;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/flipY) */
+  /**
+   * The **`flipY()`** method of the DOMMatrixReadOnly interface creates a new
+   * matrix being the result of the original matrix flipped about the y-axis.
+   * This is equivalent to multiplying the matrix by DOMMatrix(1, 0, 0, -1, 0,
+   * 0). The original matrix is not modified.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/flipY)
+   */
   flipY(): DOMMatrix;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/inverse) */
+  /**
+   * The **`inverse()`** method of the DOMMatrixReadOnly interface creates a new
+   * matrix which is the inverse of the original matrix. If the matrix cannot be
+   * inverted, the new matrix's components are all set to NaN and its is2D
+   * property is set to false. The original matrix is not changed.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/inverse)
+   */
   inverse(): DOMMatrix;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/transformPoint) */
+  /**
+   * The **`transformPoint`** method of the DOMMatrixReadOnly interface creates
+   * a new DOMPoint object, transforming a specified point by the matrix.
+   * Neither the matrix nor the original point are altered.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/transformPoint)
+   */
   transformPoint(point?: DOMPointInit): DOMPoint;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/toFloat32Array) */
+  /**
+   * The **`toFloat32Array()`** method of the DOMMatrixReadOnly interface
+   * returns a new Float32Array containing all 16 elements (m11, m12, m13, m14,
+   * m21, m22, m23, m24, m31, m32, m33, m34, m41, m42, m43, m44) which comprise
+   * the matrix. The elements are stored into the array as single-precision
+   * floating-point numbers in column-major (colexographical access, or "colex")
+   * order. (In other words, down the first column from top to bottom, then the
+   * second column, and so forth.)
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/toFloat32Array)
+   */
   toFloat32Array(): Float32Array<ArrayBuffer>;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/toFloat64Array) */
+  /**
+   * The **`toFloat64Array()`** method of the DOMMatrixReadOnly interface
+   * returns a new Float64Array containing all 16 elements (m11, m12, m13, m14,
+   * m21, m22, m23, m24, m31, m32, m33, m34, m41, m42, m43, m44) which comprise
+   * the matrix. The elements are stored into the array as double-precision
+   * floating-point numbers in column-major (colexographical access, or "colex")
+   * order. (In other words, down the first column from top to bottom, then the
+   * second column, and so forth.)
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/toFloat64Array)
+   */
   toFloat64Array(): Float64Array<ArrayBuffer>;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/toJSON) */
+  /**
+   * The **`toJSON()`** method of the DOMMatrixReadOnly interface returns a
+   * JSON-serializable plain object representing the DOMMatrixReadOnly object.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrixReadOnly/toJSON)
+   */
   toJSON(): any;
   /**
    * Absent in a dedicated worker.
@@ -11674,6 +14198,10 @@ declare var DOMMatrixReadOnly: {
 };
 
 /**
+ * The **`DOMMatrix`** interface represents 4×4 matrices, suitable for 2D and 3D
+ * operations including rotation and translation. It is a mutable version of the
+ * DOMMatrixReadOnly interface. The interface is available inside web workers.
+ *
  * A mutable matrix. `setMatrixValue` is absent in a dedicated worker.
  *
  * @throws {@link TypeError} In a worker, when `init` is a string.
@@ -11681,36 +14209,134 @@ declare var DOMMatrixReadOnly: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrix)
  */
 interface DOMMatrix extends DOMMatrixReadOnly {
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrix#instance_properties)
+   */
   a: number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrix#instance_properties)
+   */
   b: number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrix#instance_properties)
+   */
   c: number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrix#instance_properties)
+   */
   d: number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrix#instance_properties)
+   */
   e: number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrix#instance_properties)
+   */
   f: number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrix#instance_properties)
+   */
   m11: number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrix#instance_properties)
+   */
   m12: number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrix#instance_properties)
+   */
   m13: number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrix#instance_properties)
+   */
   m14: number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrix#instance_properties)
+   */
   m21: number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrix#instance_properties)
+   */
   m22: number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrix#instance_properties)
+   */
   m23: number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrix#instance_properties)
+   */
   m24: number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrix#instance_properties)
+   */
   m31: number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrix#instance_properties)
+   */
   m32: number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrix#instance_properties)
+   */
   m33: number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrix#instance_properties)
+   */
   m34: number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrix#instance_properties)
+   */
   m41: number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrix#instance_properties)
+   */
   m42: number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrix#instance_properties)
+   */
   m43: number;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrix#instance_properties)
+   */
   m44: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrix/multiplySelf) */
+  /**
+   * The **`multiplySelf()`** method of the DOMMatrix interface multiplies a
+   * matrix by the otherMatrix parameter, computing the dot product of the
+   * original matrix and the specified matrix: A⋅B. If no matrix is specified as
+   * the multiplier, the matrix is multiplied by a matrix in which every element
+   * is 0 except the bottom-right corner and the element immediately above and
+   * to its left: m33 and m34. These have the default value of 1.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrix/multiplySelf)
+   */
   multiplySelf(other?: DOMMatrixInit): DOMMatrix;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrix/preMultiplySelf) */
+  /**
+   * The **`preMultiplySelf()`** method of the DOMMatrix interface modifies the
+   * matrix by pre-multiplying it with the specified DOMMatrix. This is
+   * equivalent to the dot product B⋅A, where matrix A is the source matrix and
+   * B is the matrix given as an input to the method. If no matrix is specified
+   * as the multiplier, the matrix is multiplied by a matrix in which every
+   * element is 0 except the bottom-right corner and the element immediately
+   * above and to its left: m33 and m34. These have the default value of 1.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrix/preMultiplySelf)
+   */
   preMultiplySelf(other?: DOMMatrixInit): DOMMatrix;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrix/translateSelf) */
+  /**
+   * The **`translateSelf()`** method of the DOMMatrix interface is a mutable
+   * transformation method that modifies a matrix. It applies the specified
+   * vectors and returns the updated matrix. The default vector is [0, 0, 0].
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrix/translateSelf)
+   */
   translateSelf(tx?: number, ty?: number, tz?: number): DOMMatrix;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrix/scaleSelf) */
+  /**
+   * The **`scaleSelf()`** method of the DOMMatrix interface is a mutable
+   * transformation method that modifies a matrix by applying a specified
+   * scaling factor, centered on the given origin, with a default origin of (0,
+   * 0), returning the scaled matrix.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrix/scaleSelf)
+   */
   scaleSelf(
     scaleX?: number,
     scaleY?: number,
@@ -11719,32 +14345,85 @@ interface DOMMatrix extends DOMMatrixReadOnly {
     originY?: number,
     originZ?: number,
   ): DOMMatrix;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrix/scale3dSelf) */
+  /**
+   * The **`scale3dSelf()`** method of the DOMMatrix interface is a mutable
+   * transformation method that modifies a matrix by applying a specified
+   * scaling factor to all three axes, centered on the given origin, with a
+   * default origin of (0, 0, 0), returning the 3D-scaled matrix.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrix/scale3dSelf)
+   */
   scale3dSelf(
     scale?: number,
     originX?: number,
     originY?: number,
     originZ?: number,
   ): DOMMatrix;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrix/rotateSelf) */
+  /**
+   * The **`rotateSelf()`** method of the DOMMatrix interface is a mutable
+   * transformation method that modifies a matrix. It rotates the source matrix
+   * around each of its axes by the specified number of degrees and returns the
+   * rotated matrix.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrix/rotateSelf)
+   */
   rotateSelf(rotX?: number, rotY?: number, rotZ?: number): DOMMatrix;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrix/rotateFromVectorSelf) */
+  /**
+   * The **`rotateFromVectorSelf()`** method of the DOMMatrix interface is a
+   * mutable transformation method that modifies a matrix by rotating the matrix
+   * by the angle between the specified vector and (1, 0). The rotation angle is
+   * determined by the angle between the vector (1,0)T and (x,y)T in the
+   * clockwise direction, or (+/-)arctan(y/x). If x and y are both 0, the angle
+   * is specified as 0, and the matrix is not altered.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrix/rotateFromVectorSelf)
+   */
   rotateFromVectorSelf(x?: number, y?: number): DOMMatrix;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrix/rotateAxisAngleSelf) */
+  /**
+   * The **`rotateAxisAngleSelf()`** method of the DOMMatrix interface is a
+   * transformation method that rotates the source matrix by the given vector
+   * and angle, returning the altered matrix.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrix/rotateAxisAngleSelf)
+   */
   rotateAxisAngleSelf(
     x?: number,
     y?: number,
     z?: number,
     angle?: number,
   ): DOMMatrix;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrix/skewXSelf) */
+  /**
+   * The **`skewXSelf()`** method of the DOMMatrix interface is a mutable
+   * transformation method that modifies a matrix. It skews the source matrix by
+   * applying the specified skew transformation along the X-axis and returns the
+   * skewed matrix.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrix/skewXSelf)
+   */
   skewXSelf(sx?: number): DOMMatrix;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrix/skewYSelf) */
+  /**
+   * The **`skewYSelf()`** method of the DOMMatrix interface is a mutable
+   * transformation method that modifies a matrix. It skews the source matrix by
+   * applying the specified skew transformation along the Y-axis and returns the
+   * skewed matrix.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrix/skewYSelf)
+   */
   skewYSelf(sy?: number): DOMMatrix;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrix/invertSelf) */
+  /**
+   * The **`invertSelf()`** method of the DOMMatrix interface inverts the
+   * original matrix. If the matrix cannot be inverted, the new matrix's
+   * components are all set to NaN and its is2D property is set to false.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMMatrix/invertSelf)
+   */
   invertSelf(): DOMMatrix;
 
   /**
+   * The **`setMatrixValue()`** method of the DOMMatrix interface replaces the
+   * contents of the matrix with the matrix described by the specified transform
+   * or transforms, returning itself.
+   *
    * Absent in a dedicated worker.
    *
    * @throws {@link TypeError} In a worker this method is not installed.
@@ -11770,20 +14449,57 @@ interface DOMPointInit {
 }
 
 /**
+ * The **`DOMPointReadOnly`** interface specifies the coordinate and perspective
+ * fields used by DOMPoint to define a 2D or 3D point in a coordinate system.
+ *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMPointReadOnly)
  */
 interface DOMPointReadOnly {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMPointReadOnly/x) */
+  /**
+   * The DOMPointReadOnly interface's **`x`** property holds the horizontal
+   * coordinate, x, for a read-only point in space. This property cannot be
+   * changed by JavaScript code in this read-only version of the DOMPoint
+   * object.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMPointReadOnly/x)
+   */
   readonly x: number;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMPointReadOnly/y) */
+  /**
+   * The DOMPointReadOnly interface's **`y`** property holds the vertical
+   * coordinate, y, for a read-only point in space.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMPointReadOnly/y)
+   */
   readonly y: number;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMPointReadOnly/z) */
+  /**
+   * The DOMPointReadOnly interface's **`z`** property holds the depth
+   * coordinate, z, for a read-only point in space.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMPointReadOnly/z)
+   */
   readonly z: number;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMPointReadOnly/w) */
+  /**
+   * The DOMPointReadOnly interface's **`w`** property holds the point's
+   * perspective value, w, for a read-only point in space.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMPointReadOnly/w)
+   */
   readonly w: number;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMPointReadOnly/matrixTransform) */
+  /**
+   * The **`matrixTransform()`** method of the DOMPointReadOnly interface
+   * applies a matrix transform specified as an object to the DOMPointReadOnly
+   * object, creating and returning a new DOMPointReadOnly object. Neither the
+   * matrix nor the point are altered.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMPointReadOnly/matrixTransform)
+   */
   matrixTransform(matrix?: DOMMatrixInit): DOMPoint;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMPointReadOnly/toJSON) */
+  /**
+   * The **`toJSON()`** method of the DOMPointReadOnly interface returns a
+   * JSON-serializable plain object representing the DOMPointReadOnly object.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMPointReadOnly/toJSON)
+   */
   toJSON(): any;
 }
 declare var DOMPointReadOnly: {
@@ -11793,12 +14509,41 @@ declare var DOMPointReadOnly: {
 };
 
 /**
+ * A **`DOMPoint`** object represents a 2D or 3D point in a coordinate system;
+ * it includes values for the coordinates in up to three dimensions, as well as
+ * an optional perspective value. DOMPoint is based on DOMPointReadOnly but
+ * allows its properties' values to be changed.
+ *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMPoint)
  */
 interface DOMPoint extends DOMPointReadOnly {
+  /**
+   * The DOMPoint interface's **`x`** property holds the horizontal coordinate,
+   * x, for a point in space.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMPoint/x)
+   */
   x: number;
+  /**
+   * The DOMPoint interface's **`y`** property holds the vertical coordinate, y,
+   * for a point in space.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMPoint/y)
+   */
   y: number;
+  /**
+   * The DOMPoint interface's **`z`** property specifies the depth coordinate of
+   * a point in space.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMPoint/z)
+   */
   z: number;
+  /**
+   * The DOMPoint interface's **`w`** property holds the point's perspective
+   * value, w, for a point in space.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMPoint/w)
+   */
   w: number;
 }
 declare var DOMPoint: {
@@ -11816,26 +14561,78 @@ interface DOMRectInit {
 }
 
 /**
+ * The **`DOMRectReadOnly`** interface specifies the standard properties (also
+ * used by DOMRect) to define a rectangle whose properties are immutable.
+ *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMRectReadOnly)
  */
 interface DOMRectReadOnly {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMRectReadOnly/x) */
+  /**
+   * The **`x`** read-only property of the DOMRectReadOnly interface represents
+   * the x coordinate of the DOMRect's origin.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMRectReadOnly/x)
+   */
   readonly x: number;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMRectReadOnly/y) */
+  /**
+   * The **`y`** read-only property of the DOMRectReadOnly interface represents
+   * the y coordinate of the DOMRect's origin.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMRectReadOnly/y)
+   */
   readonly y: number;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMRectReadOnly/width) */
+  /**
+   * The **`width`** read-only property of the DOMRectReadOnly interface
+   * represents the width of the DOMRect.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMRectReadOnly/width)
+   */
   readonly width: number;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMRectReadOnly/height) */
+  /**
+   * The **`height`** read-only property of the DOMRectReadOnly interface
+   * represents the height of the DOMRect.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMRectReadOnly/height)
+   */
   readonly height: number;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMRectReadOnly/top) */
+  /**
+   * The **`top`** read-only property of the DOMRectReadOnly interface returns
+   * the top coordinate value of the DOMRect. (Has the same value as y, or y +
+   * height if height is negative.)
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMRectReadOnly/top)
+   */
   readonly top: number;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMRectReadOnly/right) */
+  /**
+   * The **`right`** read-only property of the DOMRectReadOnly interface returns
+   * the right coordinate value of the DOMRect. (Has the same value as x +
+   * width, or x if width is negative.)
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMRectReadOnly/right)
+   */
   readonly right: number;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMRectReadOnly/bottom) */
+  /**
+   * The **`bottom`** read-only property of the DOMRectReadOnly interface
+   * returns the bottom coordinate value of the DOMRect. (Has the same value as
+   * y + height, or y if height is negative.)
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMRectReadOnly/bottom)
+   */
   readonly bottom: number;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMRectReadOnly/left) */
+  /**
+   * The **`left`** read-only property of the DOMRectReadOnly interface returns
+   * the left coordinate value of the DOMRect. (Has the same value as x, or x +
+   * width if width is negative.)
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMRectReadOnly/left)
+   */
   readonly left: number;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMRectReadOnly/toJSON) */
+  /**
+   * The **`toJSON()`** method of the DOMRectReadOnly interface returns a
+   * JSON-serializable plain object representing the DOMRectReadOnly object.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMRectReadOnly/toJSON)
+   */
   toJSON(): any;
 }
 declare var DOMRectReadOnly: {
@@ -11845,12 +14642,40 @@ declare var DOMRectReadOnly: {
 };
 
 /**
+ * A **`DOMRect`** describes the size and position of a rectangle.
+ *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMRect)
  */
 interface DOMRect extends DOMRectReadOnly {
+  /**
+   * The **`x`** property of the DOMRect interface represents the x-coordinate
+   * of the rectangle, which is the horizontal distance between the viewport's
+   * left edge and the rectangle's origin.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMRect/x)
+   */
   x: number;
+  /**
+   * The **`y`** property of the DOMRect interface represents the y-coordinate
+   * of the rectangle, which is the vertical distance between the viewport's top
+   * edge and the rectangle's origin.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMRect/y)
+   */
   y: number;
+  /**
+   * The **`width`** property of the DOMRect interface represents the width of
+   * the rectangle. The value can be negative.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMRect/width)
+   */
   width: number;
+  /**
+   * The **`height`** property of the DOMRect interface represents the height of
+   * the rectangle. The value can be negative.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMRect/height)
+   */
   height: number;
 }
 declare var DOMRect: {
@@ -11860,20 +14685,60 @@ declare var DOMRect: {
 };
 
 /**
+ * A **`DOMQuad`** is a collection of four DOMPoints defining the corners of an
+ * arbitrary quadrilateral. Returning DOMQuads lets getBoxQuads() return
+ * accurate information even when arbitrary 2D or 3D transforms are present. It
+ * has a handy bounds attribute returning a DOMRectReadOnly for those cases
+ * where you just want an axis-aligned bounding rectangle.
+ *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMQuad)
  */
 interface DOMQuad {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMQuad/p1) */
+  /**
+   * The DOMQuad interface's **`p1`** property holds the DOMPoint object that
+   * represents one of the four corners of the DOMQuad. When created from
+   * DOMQuad.fromRect(), it is the point (x, y).
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMQuad/p1)
+   */
   readonly p1: DOMPoint;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMQuad/p2) */
+  /**
+   * The DOMQuad interface's **`p2`** property holds the DOMPoint object that
+   * represents one of the four corners of the DOMQuad. When created from
+   * DOMQuad.fromRect(), it is the point (x + width, y).
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMQuad/p2)
+   */
   readonly p2: DOMPoint;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMQuad/p3) */
+  /**
+   * The DOMQuad interface's **`p3`** property holds the DOMPoint object that
+   * represents one of the four corners of the DOMQuad. When created from
+   * DOMQuad.fromRect(), it is the point (x + width, y + height).
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMQuad/p3)
+   */
   readonly p3: DOMPoint;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMQuad/p4) */
+  /**
+   * The DOMQuad interface's **`p4`** property holds the DOMPoint object that
+   * represents one of the four corners of the DOMQuad. When created from
+   * DOMQuad.fromRect(), it is the point (x, y + height).
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMQuad/p4)
+   */
   readonly p4: DOMPoint;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMQuad/getBounds) */
+  /**
+   * The DOMQuad method **`getBounds()`** returns a DOMRect object representing
+   * the smallest rectangle that fully contains the DOMQuad object.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMQuad/getBounds)
+   */
   getBounds(): DOMRect;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMQuad/toJSON) */
+  /**
+   * The **`toJSON()`** method of the DOMQuad interface returns a
+   * JSON-serializable plain object representing the DOMQuad object.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMQuad/toJSON)
+   */
   toJSON(): any;
 }
 declare var DOMQuad: {
@@ -11910,9 +14775,19 @@ interface DOMQuadInit {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMRectList)
  */
 interface DOMRectList {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMRectList/length) */
+  /**
+   * The read-only **`length`** property of the DOMRectList interface returns
+   * the number of DOMRect objects in the list.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMRectList/length)
+   */
   readonly length: number;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMRectList/item) */
+  /**
+   * The DOMRectList method **`item()`** returns the DOMRect at the specified
+   * index within the list, or null if the index is out of range.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DOMRectList/item)
+   */
   item(index: number): DOMRect | null;
 
   [index: number]: DOMRect;
@@ -11953,19 +14828,44 @@ interface FontFaceDescriptors {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FontFace)
  */
 interface FontFace {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/FontFace/family) */
+  /**
+   * The **`FontFace.family`** property allows the author to get or set the font
+   * family of a FontFace object.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FontFace/family)
+   */
   family: string;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/FontFace/style) */
+  /**
+   * The **`style`** property of the FontFace interface retrieves or sets the
+   * font's style.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FontFace/style)
+   */
   style: string;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/FontFace/weight) */
+  /**
+   * The **`weight`** property of the FontFace interface retrieves or sets the
+   * weight of the font.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FontFace/weight)
+   */
   weight: string;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/FontFace/stretch) */
+  /**
+   * The **`stretch`** property of the FontFace interface retrieves or sets how
+   * the font stretches.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FontFace/stretch)
+   */
   stretch: string;
   /**
    * Alias of {@link FontFace.stretch}.
    */
   width: string;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/FontFace/unicodeRange) */
+  /**
+   * The **`unicodeRange`** property of the FontFace interface retrieves or sets
+   * the range of unicode code points encompassing the font.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FontFace/unicodeRange)
+   */
   unicodeRange: string;
   /**
    * The **`variant`** property of the FontFace interface programmatically retrieves or sets font variant values.
@@ -11978,26 +14878,80 @@ interface FontFace {
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FontFace/variant)
    */
   variant: string;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/FontFace/featureSettings) */
+  /**
+   * The **`featureSettings`** property of the FontFace interface retrieves or
+   * sets infrequently used font features that are not available from a font's
+   * variant properties.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FontFace/featureSettings)
+   */
   featureSettings: string;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/FontFace/display) */
+  /**
+   * The **`display`** property of the FontFace interface determines how a font
+   * face is displayed based on whether and when it is downloaded and ready to
+   * use. This property is equivalent to the CSS font-display descriptor.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FontFace/display)
+   */
   display: FontDisplay;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/FontFace/ascentOverride) */
+  /**
+   * The **`ascentOverride`** property of the FontFace interface returns and
+   * sets the ascent metric for the font, the height above the baseline that CSS
+   * uses to lay out line boxes in an inline formatting context.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FontFace/ascentOverride)
+   */
   ascentOverride: string;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/FontFace/descentOverride) */
+  /**
+   * The **`descentOverride`** property of the FontFace interface returns and
+   * sets the value of the descent-override descriptor. The possible values are
+   * normal, indicating that the metric used should be obtained from the font
+   * file, or a percentage.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FontFace/descentOverride)
+   */
   descentOverride: string;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/FontFace/lineGapOverride) */
+  /**
+   * The **`lineGapOverride`** property of the FontFace interface returns and
+   * sets the value of the line-gap-override descriptor. The possible values are
+   * normal, indicating that the metric used should be obtained from the font
+   * file, or a percentage.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FontFace/lineGapOverride)
+   */
   lineGapOverride: string;
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/FontFace/sizeAdjust) */
   readonly sizeAdjust: string;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/FontFace/variationSettings) */
+  /**
+   * The **`variationSettings`** property of the FontFace interface retrieves or
+   * sets low-level OpenType or TrueType font variations.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FontFace/variationSettings)
+   */
   variationSettings: string;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/FontFace/status) */
+  /**
+   * The **`status`** read-only property of the FontFace interface returns an
+   * enumerated value indicating the status of the font, one of "unloaded",
+   * "loading", "loaded", or "error".
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FontFace/status)
+   */
   readonly status: FontFaceLoadStatus;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/FontFace/loaded) */
+  /**
+   * The **`loaded`** read-only property of the FontFace interface returns a
+   * Promise that resolves with the current FontFace object when the font
+   * specified in the object's constructor is done loading or rejects with a
+   * SyntaxError.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FontFace/loaded)
+   */
   readonly loaded: Promise<FontFace>;
 
   /**
+   * The **`load()`** method of the FontFace interface requests and loads a font
+   * whose source was specified as a URL. It returns a Promise that resolves
+   * with the current FontFace object.
+   *
    * Starts loading this face. An unparsable `src` list rejects `SyntaxError`. A
    * source that cannot be fetched rejects `NetworkError`. Bytes that are not a
    * font reject `SyntaxError` when nothing remains to try.
@@ -12060,13 +15014,24 @@ interface FontFaceSet extends EventTarget {
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/FontFaceSet/size) */
   readonly size: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/FontFaceSet/status) */
+  /**
+   * The **`status`** read-only property of the FontFaceSet interface returns
+   * the loading state of the fonts in the set.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FontFaceSet/status)
+   */
   readonly status: FontFaceSetLoadStatus;
 
   /**
+   * The **`check()`** method of the FontFaceSet returns true if you can render
+   * some text using the given font specification without attempting to use any
+   * fonts in this FontFaceSet that are not yet fully loaded. This means you can
+   * use the font specification without causing a font swap.
+   *
    * `true` when `font` can draw `text` without waiting on a face in this set.
-   * `text` defaults to `" "`. An unknown family, or a `unicode-range` that misses
-   * `text`, returns `true`. An unparsable shorthand throws `SyntaxError`.
+   * `text` defaults to `" "`. An unknown family, or a `unicode-range` that
+   * misses `text`, returns `true`. An unparsable shorthand throws
+   * `SyntaxError`.
    *
    * @throws {@link DOMException} `SyntaxError` when `font` does not parse.
    *
@@ -12075,17 +15040,23 @@ interface FontFaceSet extends EventTarget {
   check(font: string, text?: string): boolean;
 
   /**
+   * The **`load()`** method of the FontFaceSet forces all the fonts given in
+   * parameters to be loaded.
+   *
    * Loads the faces in this set that `font` would use for `text`. Resolves to
-   * those faces in family order. `text` defaults to `" "`. An unparsable shorthand
-   * rejects `SyntaxError`.
+   * those faces in family order. `text` defaults to `" "`. An unparsable
+   * shorthand rejects `SyntaxError`.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FontFaceSet/load)
    */
   load(font: string, text?: string): Promise<FontFace[]>;
 
   /**
-   * Fulfills with this set when {@link FontFaceSet.status} is `"loaded"`. The same
-   * promise is returned until a load starts.
+   * The **`ready`** read-only property of the FontFaceSet interface returns a
+   * Promise that resolves to the given FontFaceSet.
+   *
+   * Fulfills with this set when {@link FontFaceSet.status} is `"loaded"`. The
+   * same promise is returned until a load starts.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FontFaceSet/ready)
    */
@@ -12106,10 +15077,19 @@ declare var FontFaceSet: {
 };
 
 /**
+ * The **`FontFaceSetLoadEvent`** interface of the CSS Font Loading API
+ * represents events fired at a FontFaceSet after it starts loading font faces.
+ *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FontFaceSetLoadEvent)
  */
 interface FontFaceSetLoadEvent extends Event {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/FontFaceSetLoadEvent/fontfaces) */
+  /**
+   * The **`fontfaces`** read-only property of the FontFaceSetLoadEvent
+   * interface returns an array of FontFace instances, each of which represents
+   * a single usable font.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FontFaceSetLoadEvent/fontfaces)
+   */
   readonly fontfaces: readonly FontFace[];
 }
 declare var FontFaceSetLoadEvent: {
@@ -12243,18 +15223,26 @@ interface CanvasRenderingContext2DSettings {
  */
 interface OffscreenCanvas extends EventTarget {
   /**
+   * The **`width`** property returns and sets the width of an OffscreenCanvas
+   * object.
+   *
    * `[EnforceRange] unsigned long long`. Truncated toward zero.
    *
-   * @throws {@link TypeError} When the value is non-finite or outside 0 through `2^53 - 1`.
+   * @throws {@link TypeError} When the value is non-finite or outside 0 through
+   * `2^53 - 1`.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/OffscreenCanvas/width)
    */
   width: number;
 
   /**
+   * The **`height`** property returns and sets the height of an OffscreenCanvas
+   * object.
+   *
    * `[EnforceRange] unsigned long long`. Truncated toward zero.
    *
-   * @throws {@link TypeError} When the value is non-finite or outside 0 through `2^53 - 1`.
+   * @throws {@link TypeError} When the value is non-finite or outside 0 through
+   * `2^53 - 1`.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/OffscreenCanvas/height)
    */
@@ -12275,11 +15263,16 @@ interface OffscreenCanvas extends EventTarget {
   oncontextrestored: ((this: OffscreenCanvas, ev: Event) => any) | null;
 
   /**
+   * The **`OffscreenCanvas.getContext()`** method returns a drawing context for
+   * an offscreen canvas, or null if the context identifier is not supported, or
+   * the offscreen canvas has already been set to a different context mode.
+   *
    * `"webgl"` and `"webgl2"` return `null` when the runtime is built without
    * `webgl`. A different kind from the one already created returns `null`.
    *
    * @throws {@link TypeError} When `contextType` is not a supported kind.
-   * @throws {@link DOMException} `InvalidStateError` when the canvas is detached.
+   * @throws {@link DOMException} `InvalidStateError` when the canvas is
+   * detached.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/OffscreenCanvas/getContext)
    */
@@ -12303,18 +15296,28 @@ interface OffscreenCanvas extends EventTarget {
   getContext(contextType: string, options?: any): RenderingContext | null;
 
   /**
-   * @throws {@link DOMException} `InvalidStateError` when the canvas is detached
-   * or a layer is open.
-   * @throws {@link DOMException} `NotSupportedError` when no canvas hooks are installed.
+   * The **`transferToImageBitmap()`** method of the OffscreenCanvas interface
+   * creates an ImageBitmap object from the most recently rendered image of the
+   * OffscreenCanvas. The image in the OffscreenCanvas is replaced with a new
+   * blank image for subsequent rendering.
+   *
+   * @throws {@link DOMException} `InvalidStateError` when the canvas is
+   * detached or a layer is open.
+   * @throws {@link DOMException} `NotSupportedError` when no canvas hooks are
+   * installed.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/OffscreenCanvas/transferToImageBitmap)
    */
   transferToImageBitmap(): ImageBitmap;
 
   /**
-   * @throws {@link DOMException} `InvalidStateError` when the canvas is detached.
-   * An open layer rejects `InvalidStateError`.
-   * @throws {@link DOMException} `NotSupportedError` when no canvas hooks are installed.
+   * The **`OffscreenCanvas.convertToBlob()`** method creates a Blob object
+   * representing the image contained in the canvas.
+   *
+   * @throws {@link DOMException} `InvalidStateError` when the canvas is
+   * detached. An open layer rejects `InvalidStateError`.
+   * @throws {@link DOMException} `NotSupportedError` when no canvas hooks are
+   * installed.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/OffscreenCanvas/convertToBlob)
    */
@@ -12328,12 +15331,12 @@ declare var OffscreenCanvas: {
 /**
  * The **`OffscreenCanvasRenderingContext2D`** interface is a
  * CanvasRenderingContext2D rendering context for drawing to the bitmap of an
- * OffscreenCanvas object.
+ * OffscreenCanvas object. It is similar to the CanvasRenderingContext2D object,
+ * with the following differences:
  *
- * The GPU rasterizer is vello_gpu and the CPU rasterizer is vello_cpu.
  * `Yuzuko.canvasRenderer` is `"gpu"` or `"cpu"`. A shadow, a filter, or a
- * composite operator other than `source-over` is rasterized on the CPU. A window
- * surface's context exposes that surface as `canvas`.
+ * composite operator other than `source-over` is rasterized on the CPU. A
+ * window surface's context exposes that surface as `canvas`.
  *
  * @throws {@link TypeError} Illegal constructor. Use `getContext("2d")`.
  *
@@ -12866,40 +15869,124 @@ declare var OffscreenCanvasRenderingContext2D: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextMetrics)
  */
 interface TextMetrics {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextMetrics/width) */
+  /**
+   * The read-only **`width`** property of the TextMetrics interface contains
+   * the text's advance width (the width of that inline box) in CSS pixels.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextMetrics/width)
+   */
   readonly width: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextMetrics/actualBoundingBoxAscent) */
+  /**
+   * The read-only **`actualBoundingBoxAscent`** property of the TextMetrics
+   * interface is a double giving the distance from the horizontal line
+   * indicated by the CanvasRenderingContext2D.textBaseline attribute to the top
+   * of the bounding rectangle used to render the text, in CSS pixels.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextMetrics/actualBoundingBoxAscent)
+   */
   readonly actualBoundingBoxAscent: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextMetrics/actualBoundingBoxDescent) */
+  /**
+   * The read-only **`actualBoundingBoxDescent`** property of the TextMetrics
+   * interface is a double giving the distance from the horizontal line
+   * indicated by the CanvasRenderingContext2D.textBaseline attribute to the
+   * bottom of the bounding rectangle used to render the text, in CSS pixels.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextMetrics/actualBoundingBoxDescent)
+   */
   readonly actualBoundingBoxDescent: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextMetrics/fontBoundingBoxAscent) */
+  /**
+   * The read-only **`fontBoundingBoxAscent`** property of the TextMetrics
+   * interface returns the distance from the horizontal line indicated by the
+   * CanvasRenderingContext2D.textBaseline attribute, to the top of the highest
+   * bounding rectangle of all the fonts used to render the text, in CSS pixels.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextMetrics/fontBoundingBoxAscent)
+   */
   readonly fontBoundingBoxAscent: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextMetrics/fontBoundingBoxDescent) */
+  /**
+   * The read-only **`fontBoundingBoxDescent`** property of the TextMetrics
+   * interface returns the distance from the horizontal line indicated by the
+   * CanvasRenderingContext2D.textBaseline attribute to the bottom of the
+   * bounding rectangle of all the fonts used to render the text, in CSS pixels.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextMetrics/fontBoundingBoxDescent)
+   */
   readonly fontBoundingBoxDescent: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextMetrics/actualBoundingBoxLeft) */
+  /**
+   * The read-only **`actualBoundingBoxLeft`** property of the TextMetrics
+   * interface is a double giving the distance parallel to the baseline from the
+   * alignment point given by the CanvasRenderingContext2D.textAlign property to
+   * the left side of the bounding rectangle of the given text, in CSS pixels;
+   * positive numbers indicating a distance going left from the given alignment
+   * point.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextMetrics/actualBoundingBoxLeft)
+   */
   readonly actualBoundingBoxLeft: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextMetrics/actualBoundingBoxRight) */
+  /**
+   * The read-only **`actualBoundingBoxRight`** property of the TextMetrics
+   * interface is a double giving the distance parallel to the baseline from the
+   * alignment point given by the CanvasRenderingContext2D.textAlign property to
+   * the right side of the bounding rectangle of the given text, in CSS pixels.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextMetrics/actualBoundingBoxRight)
+   */
   readonly actualBoundingBoxRight: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextMetrics/emHeightAscent) */
+  /**
+   * The read-only **`emHeightAscent`** property of the TextMetrics interface
+   * returns the distance from the horizontal line indicated by the
+   * CanvasRenderingContext2D.textBaseline property to the top of the em square
+   * in the line box, in CSS pixels.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextMetrics/emHeightAscent)
+   */
   readonly emHeightAscent: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextMetrics/emHeightDescent) */
+  /**
+   * The read-only **`emHeightDescent`** property of the TextMetrics interface
+   * returns the distance from the horizontal line indicated by the
+   * CanvasRenderingContext2D.textBaseline property to the bottom of the em
+   * square in the line box, in CSS pixels.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextMetrics/emHeightDescent)
+   */
   readonly emHeightDescent: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextMetrics/hangingBaseline) */
+  /**
+   * The read-only **`hangingBaseline`** property of the TextMetrics interface
+   * is a double giving the distance from the horizontal line indicated by the
+   * CanvasRenderingContext2D.textBaseline property to the hanging baseline of
+   * the line box, in CSS pixels.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextMetrics/hangingBaseline)
+   */
   readonly hangingBaseline: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextMetrics/alphabeticBaseline) */
+  /**
+   * The read-only **`alphabeticBaseline`** property of the TextMetrics
+   * interface is a double giving the distance from the horizontal line
+   * indicated by the CanvasRenderingContext2D.textBaseline property to the
+   * alphabetic baseline of the line box, in CSS pixels.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextMetrics/alphabeticBaseline)
+   */
   readonly alphabeticBaseline: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextMetrics/ideographicBaseline) */
+  /**
+   * The read-only **`ideographicBaseline`** property of the TextMetrics
+   * interface is a double giving the distance from the horizontal line
+   * indicated by the CanvasRenderingContext2D.textBaseline property to the
+   * ideographic baseline of the line box, in CSS pixels.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TextMetrics/ideographicBaseline)
+   */
   readonly ideographicBaseline: number;
 }
 declare var TextMetrics: {
@@ -12926,6 +16013,9 @@ declare var TextMetrics: {
  */
 interface CanvasGradient {
   /**
+   * The **`CanvasGradient.addColorStop()`** method adds a new color stop,
+   * defined by an offset and a color, to a given canvas gradient.
+   *
    * A non-finite `offset` throws `TypeError`. An `offset` outside 0 through 1
    * throws `IndexSizeError`. A color that does not parse throws `SyntaxError`.
    *
@@ -12943,6 +16033,10 @@ declare var CanvasGradient: {
 };
 
 /**
+ * The **`CanvasPattern`** interface represents an opaque object describing a
+ * pattern, based on an image, a canvas, or a video, created by the
+ * CanvasRenderingContext2D.createPattern() method.
+ *
  * A canvas pattern. Repeat modes are `repeat`, `repeat-x`, `repeat-y`, and
  * `no-repeat`.
  *
@@ -12952,11 +16046,15 @@ declare var CanvasGradient: {
  */
 interface CanvasPattern {
   /**
-   * Throws `TypeError` when a component and its alias disagree. `null` and
-   * `undefined` are the identity and do not throw. The pattern is painted with the
-   * identity transform.
+   * The **`CanvasPattern.setTransform()`** method uses a DOMMatrix object as
+   * the pattern's transformation matrix and invokes it on the pattern.
    *
-   * @throws {@link TypeError} when `a` and `m11`, or another alias pair, disagree.
+   * Throws `TypeError` when a component and its alias disagree. `null` and
+   * `undefined` are the identity and do not throw. The pattern is painted with
+   * the identity transform.
+   *
+   * @throws {@link TypeError} when `a` and `m11`, or another alias pair,
+   * disagree.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/CanvasPattern/setTransform)
    */
@@ -12968,12 +16066,23 @@ declare var CanvasPattern: {
 };
 
 /**
+ * The **`Path2D`** interface of the Canvas 2D API is used to declare a path
+ * that can then be used on a CanvasRenderingContext2D object. The path methods
+ * of the CanvasRenderingContext2D interface are also present on this interface,
+ * which gives you the convenience of being able to retain and replay your path
+ * whenever desired.
+ *
  * A path.
  *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Path2D)
  */
 interface Path2D {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Path2D/addPath) */
+  /**
+   * The **`Path2D.addPath()`** method of the Canvas 2D API adds one Path2D
+   * object to another Path2D object.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Path2D/addPath)
+   */
   addPath(path: Path2D, transform?: DOMMatrix2DInit): void;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/CanvasRenderingContext2D/closePath) */
@@ -13041,6 +16150,12 @@ declare var Path2D: {
 };
 
 /**
+ * The **`ImageBitmapRenderingContext`** interface is a canvas rendering context
+ * that provides the functionality to replace the canvas's contents with the
+ * given ImageBitmap. Its context id (the first argument to
+ * HTMLCanvasElement.getContext() or OffscreenCanvas.getContext()) is
+ * "bitmaprenderer".
+ *
  * Bitmap renderer context. The constructor is installed as
  * `ImageBitmapRenderingContext`. `getContext("bitmaprenderer")` returns this
  * object.
@@ -13048,14 +16163,27 @@ declare var Path2D: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageBitmapRenderingContext)
  */
 declare class ImageBitmapRenderingContext {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageBitmapRenderingContext/canvas) */
+  /**
+   * The **`ImageBitmapRenderingContext.canvas`** property, part of the Canvas
+   * API, is a read-only reference to the HTMLCanvasElement or OffscreenCanvas
+   * object that is associated with the given context.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageBitmapRenderingContext/canvas)
+   */
   readonly canvas: OffscreenCanvas | Yuzuko.WindowSurface;
 
   /**
+   * The **`ImageBitmapRenderingContext.transferFromImageBitmap()`** method
+   * displays the given ImageBitmap in the canvas associated with this rendering
+   * context. The ownership of the ImageBitmap is transferred to the canvas as
+   * well.
+   *
    * `null` clears the bitmap.
    *
-   * @throws {@link TypeError} When `bitmap` is not an {@link ImageBitmap} or `null`.
-   * @throws {@link DOMException} `InvalidStateError` when the bitmap is detached.
+   * @throws {@link TypeError} When `bitmap` is not an {@link ImageBitmap} or
+   * `null`.
+   * @throws {@link DOMException} `InvalidStateError` when the bitmap is
+   * detached.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageBitmapRenderingContext/transferFromImageBitmap)
    */
@@ -13098,19 +16226,40 @@ interface ImageDataSettings {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageData)
  */
 interface ImageData {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageData/width) */
+  /**
+   * The readonly **`ImageData.width`** property returns the number of pixels
+   * per row in the ImageData object.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageData/width)
+   */
   readonly width: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageData/height) */
+  /**
+   * The readonly **`ImageData.height`** property returns the number of rows in
+   * the ImageData object.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageData/height)
+   */
   readonly height: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageData/colorSpace) */
+  /**
+   * The read-only **`ImageData.colorSpace`** property is a string indicating
+   * the color space of the image data.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageData/colorSpace)
+   */
   readonly colorSpace: PredefinedColorSpace;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageData/pixelFormat) */
   readonly pixelFormat: "rgba-unorm8" | "rgba-float16";
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageData/data) */
+  /**
+   * The readonly **`ImageData.data`** property returns a Uint8ClampedArray or
+   * Float16Array that contains the ImageData object's pixel data. Data is
+   * stored as a one-dimensional array in the RGBA order.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageData/data)
+   */
   readonly data: ImageDataArray;
 }
 declare var ImageData: {
@@ -13144,13 +16293,28 @@ declare var ImageData: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageBitmap)
  */
 interface ImageBitmap {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageBitmap/width) */
+  /**
+   * The **`ImageBitmap.width`** read-only property returns the ImageBitmap
+   * object's width in CSS pixels.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageBitmap/width)
+   */
   readonly width: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageBitmap/height) */
+  /**
+   * The **`ImageBitmap.height`** read-only property returns the ImageBitmap
+   * object's height in CSS pixels.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageBitmap/height)
+   */
   readonly height: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageBitmap/close) */
+  /**
+   * The **`ImageBitmap.close()`** method disposes of all graphical resources
+   * associated with an ImageBitmap.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageBitmap/close)
+   */
   close(): void;
 }
 declare var ImageBitmap: {
@@ -13216,6 +16380,10 @@ declare function createImageBitmap(
  */
 interface GPU {
   /**
+   * The **`requestAdapter()`** method of the GPU interface returns a Promise
+   * that fulfills with a GPUAdapter object instance. From this you can request
+   * a GPUDevice, adapter info, features, and limits.
+   *
    * Resolves `null` when no adapter exists.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPU/requestAdapter)
@@ -13225,13 +16393,21 @@ interface GPU {
   ): Promise<GPUAdapter | null>;
 
   /**
+   * The **`getPreferredCanvasFormat()`** method of the GPU interface returns
+   * the optimal canvas texture format for displaying 8-bit depth, standard
+   * dynamic range content on the current system.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPU/getPreferredCanvasFormat)
    */
   getPreferredCanvasFormat(): GPUTextureFormat;
 
   /**
-   * `readonly_and_readwrite_storage_textures`, `packed_4x8_integer_dot_product`,
-   * and `pointer_composite_access`.
+   * The **`wgslLanguageFeatures`** read-only property of the GPU interface
+   * returns a WGSLLanguageFeatures object that reports the WGSL language
+   * extensions supported by the WebGPU implementation.
+   *
+   * `readonly_and_readwrite_storage_textures`,
+   * `packed_4x8_integer_dot_product`, and `pointer_composite_access`.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPU/wgslLanguageFeatures)
    */
@@ -13250,27 +16426,73 @@ interface GPURequestAdapterOptions {
   xrCompatible?: boolean;
 }
 
-/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUAdapterInfo) */
+/**
+ * The **`GPUAdapterInfo`** interface of the WebGPU API contains identifying
+ * information about a GPUAdapter. Available only in secure contexts.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUAdapterInfo)
+ */
 interface GPUAdapterInfo {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUAdapterInfo/architecture) */
+  /**
+   * The **`architecture`** read-only property of the GPUAdapterInfo interface
+   * returns the name of the family or class of GPUs the adapter belongs to, or
+   * an empty string if it is not available.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUAdapterInfo/architecture)
+   */
   readonly architecture: string;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUAdapterInfo/description) */
+  /**
+   * The **`description`** read-only property of the GPUAdapterInfo interface
+   * returns a human-readable string describing the adapter, or an empty string
+   * if it is not available.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUAdapterInfo/description)
+   */
   readonly description: string;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUAdapterInfo/device) */
+  /**
+   * The **`device`** read-only property of the GPUAdapterInfo interface returns
+   * a vendor-specific identifier for the adapter, or an empty string if it is
+   * not available.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUAdapterInfo/device)
+   */
   readonly device: string;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUAdapterInfo/isFallbackAdapter) */
+  /**
+   * The **`isFallbackAdapter`** read-only property of the GPUAdapterInfo
+   * interface returns true if the adapter is a fallback adapter, and false if
+   * not.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUAdapterInfo/isFallbackAdapter)
+   */
   readonly isFallbackAdapter: boolean;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUAdapterInfo/subgroupMaxSize) */
+  /**
+   * The **`subgroupMaxSize`** read-only property of the GPUAdapterInfo
+   * interface returns the maximum supported subgroup size for the GPUAdapter.
+   * This can be used along with the subgroups feature.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUAdapterInfo/subgroupMaxSize)
+   */
   readonly subgroupMaxSize: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUAdapterInfo/subgroupMinSize) */
+  /**
+   * The **`subgroupMinSize`** read-only property of the GPUAdapterInfo
+   * interface returns the minimum supported subgroup size for the GPUAdapter.
+   * This can be used along with the subgroups feature.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUAdapterInfo/subgroupMinSize)
+   */
   readonly subgroupMinSize: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUAdapterInfo/vendor) */
+  /**
+   * The **`vendor`** read-only property of the GPUAdapterInfo interface returns
+   * the name of the adapter vendor, or an empty string if it is not available.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUAdapterInfo/vendor)
+   */
   readonly vendor: string;
 }
 declare var GPUAdapterInfo: {
@@ -13279,6 +16501,10 @@ declare var GPUAdapterInfo: {
 };
 
 /**
+ * The **`GPUAdapter`** interface of the WebGPU API represents a GPU adapter.
+ * From this you can request a GPUDevice, adapter info, features, and limits.
+ * Available only in secure contexts.
+ *
  * The shared adapter.
  *
  * @throws {@link TypeError} Illegal constructor.
@@ -13287,17 +16513,25 @@ declare var GPUAdapterInfo: {
  */
 interface GPUAdapter {
   /**
-   * Includes `core-features-and-limits` when the shared device meets the
-   * WebGPU core defaults.
+   * The **`features`** read-only property of the GPUAdapter interface returns a
+   * GPUSupportedFeatures object that describes additional functionality
+   * supported by the adapter.
+   *
+   * Includes `core-features-and-limits` when the shared device meets the WebGPU
+   * core defaults.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUAdapter/features)
    */
   readonly features: GPUSupportedFeatures;
 
   /**
+   * The **`limits`** read-only property of the GPUAdapter interface returns a
+   * GPUSupportedLimits object that describes the limits supported by the
+   * adapter.
+   *
    * The WebGPU core defaults when the shared device meets them, or that
-   * device's own limits when it does not. `maxBindGroupsPlusVertexBuffers`
-   * is the wgpu limit. Vertex and fragment storage limits equal the
+   * device's own limits when it does not. `maxBindGroupsPlusVertexBuffers` is
+   * the device limit. Vertex and fragment storage limits equal the
    * per-shader-stage limits.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUAdapter/limits)
@@ -13308,8 +16542,11 @@ interface GPUAdapter {
   readonly isFallbackAdapter: boolean;
 
   /**
-   * `vendor` and `device` are lowercase hexadecimal ids, or `""` when the id
-   * is 0. `architecture` is `""`. `description` is the adapter name.
+   * The **`info`** read-only property of the GPUAdapter interface returns a
+   * GPUAdapterInfo object containing identifying information about the adapter.
+   *
+   * `vendor` and `device` are lowercase hexadecimal ids, or `""` when the id is
+   * 0. `architecture` is `""`. `description` is the adapter name.
    * `isFallbackAdapter` is false.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUAdapter/info)
@@ -13321,7 +16558,7 @@ interface GPUAdapter {
    * that fulfills with a GPUDevice object, which is the primary interface for
    * communicating with the GPU.
    *
-   * Returns a JavaScript device on the shared wgpu device. A feature or limit the
+   * Returns a JavaScript device on the shared GPU device. A feature or limit the
    * shared device does not have rejects. Properties inherited from
    * `GPUSupportedLimits` are not requests. `destroy` loses that JavaScript device
    * only.
@@ -13358,7 +16595,7 @@ interface GPUDeviceDescriptor {
  *
  * `lost` resolves from `destroy`, not from garbage collection. An error outside
  * an error scope is dispatched on every live device, because those devices share
- * one wgpu device.
+ * one GPU device.
  *
  * @throws {@link TypeError} Illegal constructor.
  *
@@ -13369,6 +16606,10 @@ interface GPUDevice extends EventTarget {
   label: string;
 
   /**
+   * The **`lost`** read-only property of the GPUDevice interface contains a
+   * Promise that remains pending throughout the device's lifetime and resolves
+   * with a GPUDeviceLostInfo object when the device is lost.
+   *
    * Resolves `{ reason: "destroyed", message }` from {@link GPUDevice.destroy}.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/lost)
@@ -13376,35 +16617,54 @@ interface GPUDevice extends EventTarget {
   readonly lost: Promise<GPUDeviceLostInfo>;
 
   /**
-   * Includes `core-features-and-limits` when the shared device meets the
-   * WebGPU core defaults.
+   * The **`features`** read-only property of the GPUDevice interface returns a
+   * GPUSupportedFeatures object that describes additional functionality
+   * supported by the device. Only features requested during the creation of the
+   * device (i.e., when GPUAdapter.requestDevice() is called) are included.
+   *
+   * Includes `core-features-and-limits` when the shared device meets the WebGPU
+   * core defaults.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/features)
    */
   readonly features: GPUSupportedFeatures;
 
   /**
-   * The WebGPU core defaults when the shared device supports them, and a
-   * worse shared-device limit when it does not. An own property of
-   * `requiredLimits` raises a limit when that value is better than the
-   * default and supported. Properties inherited from `GPUSupportedLimits`
-   * are not requests. A requested limit that is worse than the default does
-   * not lower it.
+   * The **`limits`** read-only property of the GPUDevice interface returns a
+   * GPUSupportedLimits object that describes the limits supported by the
+   * device. All limit values will be included, and the limits requested during
+   * the creation of the device (i.e., when GPUAdapter.requestDevice() is
+   * called) will be reflected in those values.
+   *
+   * The WebGPU core defaults when the shared device supports them, and a worse
+   * shared-device limit when it does not. An own property of `requiredLimits`
+   * raises a limit when that value is better than the default and supported.
+   * Properties inherited from `GPUSupportedLimits` are not requests. A
+   * requested limit that is worse than the default does not lower it.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/limits)
    */
   readonly limits: GPUSupportedLimits;
 
   /**
-   * `vendor` and `device` are lowercase hexadecimal ids, or `""` when the id
-   * is 0. `architecture` is `""`. `description` is the adapter name.
+   * The **`adapterInfo`** read-only property of the GPUDevice interface returns
+   * a GPUAdapterInfo object containing identifying information about the
+   * device's originating adapter.
+   *
+   * `vendor` and `device` are lowercase hexadecimal ids, or `""` when the id is
+   * 0. `architecture` is `""`. `description` is the adapter name.
    * `isFallbackAdapter` is false.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/adapterInfo)
    */
   readonly adapterInfo: GPUAdapterInfo;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/queue) */
+  /**
+   * The **`queue`** read-only property of the GPUDevice interface returns the
+   * primary GPUQueue for the device.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/queue)
+   */
   readonly queue: GPUQueue;
 
   /**
@@ -13419,14 +16679,20 @@ interface GPUDevice extends EventTarget {
     | null;
 
   /**
-   * Loses this JavaScript device and detaches `ArrayBuffer`s mapped on it.
-   * The shared wgpu device stays.
+   * The **`destroy()`** method of the GPUDevice interface destroys the device,
+   * preventing further operations on it.
+   *
+   * Loses this JavaScript device and detaches `ArrayBuffer`s mapped on it. The
+   * shared GPU device stays.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/destroy)
    */
   destroy(): void;
 
   /**
+   * The **`createBuffer()`** method of the GPUDevice interface creates a
+   * GPUBuffer in which to store raw data to use in GPU operations.
+   *
    * `mappedAtCreation` throws `RangeError` when `size` is not a multiple of 4
    * or is above 4 GiB. A size above the reported `maxBufferSize` is a
    * validation error.
@@ -13456,8 +16722,9 @@ interface GPUDevice extends EventTarget {
    * `rg8sint`, `r16uint`, `r16sint`, `r16float`, `rg16uint`, `rg16sint`,
    * `rg16float`, `rgb10a2uint`, `rgb10a2unorm`, and `rg11b10ufloat` accept
    * read-only and write-only storage. The allocation keeps only the usages
-   * and sample count wgpu's WebGPU table allows, so a render pass that
-   * attaches a stripped usage records a validation error. A bind group layout
+   * and sample count the device's WebGPU format table allows, so a render
+   * pass that attaches a stripped usage records a validation error. A bind
+   * group layout
    * or pipeline whose read-only or write-only storage format is outside that
    * table records a validation error. The format is not rewritten. A texture
    * whose estimated size is above 2 GiB records an out-of-memory error and
@@ -13473,10 +16740,21 @@ interface GPUDevice extends EventTarget {
    */
   createTexture(descriptor: GPUTextureDescriptor): GPUTexture;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/createSampler) */
+  /**
+   * The **`createSampler()`** method of the GPUDevice interface creates a
+   * GPUSampler, which controls how shaders transform and filter texture
+   * resource data.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/createSampler)
+   */
   createSampler(descriptor?: GPUSamplerDescriptor): GPUSampler;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/createShaderModule) */
+  /**
+   * The **`createShaderModule()`** method of the GPUDevice interface creates a
+   * GPUShaderModule from a string of WGSL source code.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/createShaderModule)
+   */
   createShaderModule(descriptor: GPUShaderModuleDescriptor): GPUShaderModule;
 
   /**
@@ -13488,10 +16766,10 @@ interface GPUDevice extends EventTarget {
    * Storage texture `access` may be `"write-only"`, `"read-only"`, `"read-write"`,
    * or `"atomic"`. An entry with no binding type, or with more than one, is a
    * validation error. The layout is still returned, with no entries.
-   * `externalTexture` requires wgpu external textures on the process device.
+   * `externalTexture` requires external textures on the process device.
    *
    * @throws {@link DOMException} `NotSupportedError` when `externalTexture` is
-   * set and the process device has no wgpu external textures.
+   * set and the process device has no external textures.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/createBindGroupLayout)
    */
@@ -13499,12 +16777,26 @@ interface GPUDevice extends EventTarget {
     descriptor: GPUBindGroupLayoutDescriptor,
   ): GPUBindGroupLayout;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/createPipelineLayout) */
+  /**
+   * The **`createPipelineLayout()`** method of the GPUDevice interface creates
+   * a GPUPipelineLayout that defines the GPUBindGroupLayouts used by a
+   * pipeline. GPUBindGroups used with the pipeline during command encoding must
+   * have compatible GPUBindGroupLayouts.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/createPipelineLayout)
+   */
   createPipelineLayout(
     descriptor: GPUPipelineLayoutDescriptor,
   ): GPUPipelineLayout;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/createBindGroup) */
+  /**
+   * The **`createBindGroup()`** method of the GPUDevice interface creates a
+   * GPUBindGroup based on a GPUBindGroupLayout that defines a set of resources
+   * to be bound together in a group and how those resources are used in shader
+   * stages.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/createBindGroup)
+   */
   createBindGroup(descriptor: GPUBindGroupDescriptor): GPUBindGroup;
 
   /**
@@ -13542,12 +16834,22 @@ interface GPUDevice extends EventTarget {
     descriptor: GPURenderPipelineDescriptor,
   ): Promise<GPURenderPipeline>;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/createCommandEncoder) */
+  /**
+   * The **`createCommandEncoder()`** method of the GPUDevice interface creates
+   * a GPUCommandEncoder, used to encode commands to be issued to the GPU.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/createCommandEncoder)
+   */
   createCommandEncoder(
     descriptor?: GPUCommandEncoderDescriptor,
   ): GPUCommandEncoder;
 
   /**
+   * The **`createRenderBundleEncoder()`** method of the GPUDevice interface
+   * creates a GPURenderBundleEncoder that can be used to pre-record bundles of
+   * commands. These can be reused in GPURenderPassEncoders via the
+   * executeBundles() method, as many times as required.
+   *
    * `sampleCount` is 1 or 4. Viewport and scissor stay absent on the encoder.
    * `depth32float-stencil8` throws `NotSupportedError` without that feature.
    *
@@ -13561,7 +16863,13 @@ interface GPUDevice extends EventTarget {
     descriptor: GPURenderBundleEncoderDescriptor,
   ): GPURenderBundleEncoder;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/createComputePipeline) */
+  /**
+   * The **`createComputePipeline()`** method of the GPUDevice interface creates
+   * a GPUComputePipeline that can control the compute shader stage and be used
+   * in a GPUComputePassEncoder.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/createComputePipeline)
+   */
   createComputePipeline(
     descriptor: GPUComputePipelineDescriptor,
   ): GPUComputePipeline;
@@ -13583,8 +16891,12 @@ interface GPUDevice extends EventTarget {
   ): Promise<GPUComputePipeline>;
 
   /**
-   * A `"timestamp"` query set throws `NotSupportedError` when `timestamp-query` is
-   * not enabled.
+   * The **`createQuerySet()`** method of the GPUDevice interface creates a
+   * GPUQuerySet that can be used to record the results of queries on passes,
+   * such as occlusion or timestamp queries.
+   *
+   * A `"timestamp"` query set throws `NotSupportedError` when `timestamp-query`
+   * is not enabled.
    *
    * @throws {@link DOMException} `NotSupportedError` when `timestamp-query` is
    * not enabled.
@@ -13600,10 +16912,10 @@ interface GPUDevice extends EventTarget {
    * be used as a frame in GPU rendering operations.
    *
    * Copies a `VideoFrame` into an RGBA texture. There is no `HTMLVideoElement`.
-   * Without wgpu external textures this throws `NotSupportedError`.
+   * Without external textures this throws `NotSupportedError`.
    *
    * @throws {@link DOMException} `NotSupportedError` when the process device
-   * has no wgpu external textures.
+   * has no external textures.
    * @throws {@link DOMException} `InvalidStateError` when the frame is closed.
    * @throws {@link TypeError} When `source` is not a `VideoFrame`.
    *
@@ -13614,6 +16926,10 @@ interface GPUDevice extends EventTarget {
   ): GPUExternalTexture;
 
   /**
+   * The **`pushErrorScope()`** method of the GPUDevice interface pushes a new
+   * GPU error scope onto the device's error scope stack, allowing you to
+   * capture errors of a particular type.
+   *
    * `filter` is `"validation"`, `"out-of-memory"`, or `"internal"`.
    *
    * @throws {@link TypeError} When `filter` is not one of those strings.
@@ -13623,6 +16939,12 @@ interface GPUDevice extends EventTarget {
   pushErrorScope(filter: GPUErrorFilter): void;
 
   /**
+   * The **`popErrorScope()`** method of the GPUDevice interface pops an
+   * existing GPU error scope from the error scope stack (originally pushed
+   * using GPUDevice.pushErrorScope()) and returns a Promise that resolves to an
+   * object describing the first error captured in the scope, or null if no
+   * error occurred.
+   *
    * A validation failure is a {@link GPUValidationError}. An empty stack
    * rejects `OperationError`. A lost device still pops one scope, and the
    * promise resolves `null`.
@@ -13636,9 +16958,27 @@ declare var GPUDevice: {
   new(): GPUDevice;
 };
 
-/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/lost) */
+/**
+ * The **`GPUDeviceLostInfo`** interface of the WebGPU API represents the object
+ * returned when the GPUDevice.lost Promise resolves. This provides information
+ * as to why a device has been lost. Available only in secure contexts.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDeviceLostInfo)
+ */
 interface GPUDeviceLostInfo {
+  /**
+   * The **`reason`** read-only property of the GPUDeviceLostInfo interface
+   * defines the reason the device was lost in a machine-readable way.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDeviceLostInfo/reason)
+   */
   readonly reason: GPUDeviceLostReason;
+  /**
+   * The **`message`** read-only property of the GPUDeviceLostInfo interface
+   * provides a human-readable message that explains why the device was lost.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDeviceLostInfo/message)
+   */
   readonly message: string;
 }
 
@@ -13676,6 +17016,10 @@ interface GPUQuerySetDescriptor {
 }
 
 /**
+ * The **`GPUValidationError`** interface of the WebGPU API describes an
+ * application error indicating that an operation did not pass the WebGPU API's
+ * validation constraints. Available only in secure contexts.
+ *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUValidationError)
  */
 interface GPUValidationError extends GPUError {
@@ -13688,6 +17032,10 @@ declare var GPUValidationError: {
 };
 
 /**
+ * The **`GPUOutOfMemoryError`** interface of the WebGPU API describes an
+ * out-of-memory (oom) error indicating that there was not enough free memory to
+ * complete the requested operation. Available only in secure contexts.
+ *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUOutOfMemoryError)
  */
 interface GPUOutOfMemoryError extends GPUError {
@@ -13700,6 +17048,11 @@ declare var GPUOutOfMemoryError: {
 };
 
 /**
+ * The **`GPUInternalError`** interface of the WebGPU API describes an
+ * application error indicating that an operation failed for a system or
+ * implementation-specific reason, even when all validation requirements were
+ * satisfied. Available only in secure contexts.
+ *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUInternalError)
  */
 interface GPUInternalError extends GPUError {
@@ -13738,6 +17091,10 @@ declare var GPUPipelineError: {
 };
 
 /**
+ * The **`GPUUncapturedErrorEvent`** interface of the WebGPU API is the event
+ * object type for the GPUDevice uncapturederror event, used for telemetry and
+ * to report unexpected errors. Available only in secure contexts.
+ *
  * A trusted host event. A script-constructed event is not trusted.
  *
  * @throws {@link TypeError} When `error` is missing or is not a GPU error.
@@ -13746,6 +17103,9 @@ declare var GPUPipelineError: {
  */
 interface GPUUncapturedErrorEvent extends Event {
   /**
+   * The **`error`** read-only property of the GPUUncapturedErrorEvent interface
+   * is a GPUError object instance providing access to the details of the error.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUUncapturedErrorEvent/error)
    */
   readonly error: GPUError;
@@ -13776,7 +17136,12 @@ interface GPUQueue {
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUQueue/label) */
   label: string;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUQueue/writeBuffer) */
+  /**
+   * The **`writeBuffer()`** method of the GPUQueue interface writes a provided
+   * data source into a given GPUBuffer.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUQueue/writeBuffer)
+   */
   writeBuffer(
     buffer: GPUBuffer,
     bufferOffset: number,
@@ -13799,6 +17164,10 @@ interface GPUQueue {
   onSubmittedWorkDone(): Promise<void>;
 
   /**
+   * The **`submit()`** method of the GPUQueue interface schedules the execution
+   * of command buffers represented by one or more GPUCommandBuffer objects by
+   * the GPU.
+   *
    * A command buffer that was already submitted, is listed twice, belongs to
    * another device, or was finished from an invalid encoder records a
    * validation error. Every buffer in the call becomes invalid.
@@ -13808,6 +17177,9 @@ interface GPUQueue {
   submit(commandBuffers: Iterable<GPUCommandBuffer>): void;
 
   /**
+   * The **`writeTexture()`** method of the GPUQueue interface writes a provided
+   * data source into a given GPUTexture.
+   *
    * Writes the 2D texture. A destroyed texture, an invalid texture, or a
    * texture from another device records a validation error. A lost device
    * returns without writing.
@@ -13865,23 +17237,38 @@ interface GPUCopyExternalImageDestInfo {
 }
 
 /**
+ * The **`GPUBuffer`** interface of the WebGPU API represents a block of memory
+ * that can be used to store raw data to use in GPU operations. Available only
+ * in secure contexts.
+ *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUBuffer)
  */
 interface GPUBuffer {
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUBuffer/label) */
   label: string;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUBuffer/size) */
+  /**
+   * The **`size`** read-only property of the GPUBuffer interface represents the
+   * length of the GPUBuffer's memory allocation, in bytes.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUBuffer/size)
+   */
   readonly size: number;
 
   /**
-   * `"pending"` after `mapAsync` until that promise settles, `"mapped"` while
-   * a mapping is held, and `"unmapped"` otherwise.
+   * The **`mapState`** read-only property of the GPUBuffer interface represents
+   * the mapped state of the GPUBuffer.
+   *
+   * `"pending"` after `mapAsync` until that promise settles, `"mapped"` while a
+   * mapping is held, and `"unmapped"` otherwise.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUBuffer/mapState)
    */
   readonly mapState: GPUBufferMapState;
 
   /**
+   * The **`usage`** read-only property of the GPUBuffer interface contains the
+   * bitwise flags representing the allowed usages of the GPUBuffer.
+   *
    * The usage bits from `createBuffer`. They stay after `destroy`.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUBuffer/usage)
@@ -13889,6 +17276,9 @@ interface GPUBuffer {
   readonly usage: number;
 
   /**
+   * The **`destroy()`** method of the GPUBuffer interface destroys the
+   * GPUBuffer.
+   *
    * Detaches mapped `ArrayBuffer` s and drops the mapping without writing the
    * bytes back.
    *
@@ -13918,6 +17308,10 @@ interface GPUBuffer {
     size?: number,
   ): Promise<void>;
   /**
+   * The **`getMappedRange()`** method of the GPUBuffer interface returns an
+   * ArrayBuffer containing the mapped contents of the GPUBuffer in the
+   * specified range.
+   *
    * Copies bytes from the mapping. `offset` is measured from the start of the
    * buffer and must fall inside the mapping. An omitted `size` is the rest of
    * the buffer. `unmap`, `destroy`, and `GPUDevice.destroy` detach the returned
@@ -13931,9 +17325,14 @@ interface GPUBuffer {
    */
   getMappedRange(offset?: number, size?: number): ArrayBuffer;
   /**
+   * The **`unmap()`** method of the GPUBuffer interface unmaps the mapped range
+   * of the GPUBuffer, making its contents available for use by the GPU again
+   * after it has previously been mapped with GPUBuffer.mapAsync() (the GPU
+   * cannot access a mapped GPUBuffer).
+   *
    * Writes a `WRITE` mapping back, then detaches every `ArrayBuffer` from the
-   * mapping. A mapping that includes both `READ` and `WRITE` is written back with
-   * {@link GPUQueue.writeBuffer} and needs `COPY_DST`.
+   * mapping. A mapping that includes both `READ` and `WRITE` is written back
+   * with {@link GPUQueue.writeBuffer} and needs `COPY_DST`.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUBuffer/unmap)
    */
@@ -13953,18 +17352,40 @@ interface GPUBufferDescriptor {
 }
 
 /**
+ * The **`GPUTexture`** interface of the WebGPU API represents a container used
+ * to store 1D, 2D, or 3D arrays of data, such as images, to use in GPU
+ * rendering operations. Available only in secure contexts.
+ *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUTexture)
  */
 interface GPUTexture {
   label: string;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUTexture/format) */
+  /**
+   * The **`format`** read-only property of the GPUTexture interface represents
+   * the format of the GPUTexture.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUTexture/format)
+   */
   readonly format: GPUTextureFormat;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUTexture/width) */
+  /**
+   * The **`width`** read-only property of the GPUTexture interface represents
+   * the width of the GPUTexture.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUTexture/width)
+   */
   readonly width: number;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUTexture/height) */
+  /**
+   * The **`height`** read-only property of the GPUTexture interface represents
+   * the height of the GPUTexture.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUTexture/height)
+   */
   readonly height: number;
 
   /**
+   * The **`depthOrArrayLayers`** read-only property of the GPUTexture interface
+   * represents the depth or layer count of the GPUTexture.
+   *
    * The requested array-layer or depth count, including 0.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUTexture/depthOrArrayLayers)
@@ -13972,6 +17393,10 @@ interface GPUTexture {
   readonly depthOrArrayLayers: number;
 
   /**
+   * The **`dimension`** read-only property of the GPUTexture interface
+   * represents the dimension of the set of texels for each GPUTexture
+   * subresource.
+   *
    * The requested dimension: `"1d"`, `"2d"`, or `"3d"`.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUTexture/dimension)
@@ -13979,6 +17404,9 @@ interface GPUTexture {
   readonly dimension: GPUTextureDimension;
 
   /**
+   * The **`mipLevelCount`** read-only property of the GPUTexture interface
+   * represents the number of mip levels of the GPUTexture.
+   *
    * The requested mip level count, including 0.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUTexture/mipLevelCount)
@@ -13986,17 +17414,23 @@ interface GPUTexture {
   readonly mipLevelCount: number;
 
   /**
-   * The `sampleCount` from `createTexture`, or 1 for a canvas texture.
-   * It stays after `destroy`.
+   * The **`sampleCount`** read-only property of the GPUTexture interface
+   * represents the sample count of the GPUTexture.
+   *
+   * The `sampleCount` from `createTexture`, or 1 for a canvas texture. It stays
+   * after `destroy`.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUTexture/sampleCount)
    */
   readonly sampleCount: number;
 
   /**
+   * The **`usage`** read-only property of the GPUTexture interface is the
+   * bitwise flags representing the allowed usages of the GPUTexture.
+   *
    * The usage bits from `createTexture`. A canvas texture also includes
-   * `TEXTURE_BINDING`, `COPY_SRC`, and `RENDER_ATTACHMENT`. The bits stay
-   * after `destroy`.
+   * `TEXTURE_BINDING`, `COPY_SRC`, and `RENDER_ATTACHMENT`. The bits stay after
+   * `destroy`.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUTexture/usage)
    */
@@ -14033,7 +17467,12 @@ interface GPUTexture {
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUTexture/createView)
    */
   createView(descriptor?: GPUTextureViewDescriptor): GPUTextureView;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUTexture/destroy) */
+  /**
+   * The **`destroy()`** method of the GPUTexture interface destroys the
+   * GPUTexture.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUTexture/destroy)
+   */
   destroy(): void;
 }
 declare var GPUTexture: {
@@ -14054,7 +17493,13 @@ interface GPUTextureDescriptor {
   textureBindingViewDimension?: GPUTextureViewDimension;
 }
 
-/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUTextureView) */
+/**
+ * The **`GPUTextureView`** interface of the WebGPU API represents a view into a
+ * subset of the texture resources defined by a particular GPUTexture. Available
+ * only in secure contexts.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUTextureView)
+ */
 interface GPUTextureView extends GPUObjectBase {}
 declare var GPUTextureView: {
   prototype: GPUTextureView;
@@ -14075,7 +17520,13 @@ interface GPUTextureViewDescriptor {
   usage?: GPUTextureUsageFlags;
 }
 
-/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUSampler) */
+/**
+ * The **`GPUSampler`** interface of the WebGPU API represents an object that
+ * can control how shaders transform and filter texture resource data. Available
+ * only in secure contexts.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUSampler)
+ */
 interface GPUSampler extends GPUObjectBase {}
 declare var GPUSampler: {
   prototype: GPUSampler;
@@ -14097,9 +17548,21 @@ interface GPUSamplerDescriptor {
   compare?: GPUCompareFunction;
 }
 
-/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUShaderModule) */
+/**
+ * The **`GPUShaderModule`** interface of the WebGPU API represents an internal
+ * shader module object, a container for WGSL shader code that can be submitted
+ * to the GPU for execution by a pipeline. Available only in secure contexts.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUShaderModule)
+ */
 interface GPUShaderModule extends GPUObjectBase {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUShaderModule/getCompilationInfo) */
+  /**
+   * The **`getCompilationInfo()`** method of the GPUShaderModule interface
+   * returns a Promise that fulfills with a GPUCompilationInfo object containing
+   * messages generated during the GPUShaderModule's compilation.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUShaderModule/getCompilationInfo)
+   */
   getCompilationInfo(): Promise<GPUCompilationInfo>;
 }
 declare var GPUShaderModule: {
@@ -14121,9 +17584,23 @@ interface GPUShaderModuleDescriptor {
   compilationHints?: GPUShaderModuleCompilationHint[];
 }
 
-/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCompilationInfo) */
+/**
+ * The **`GPUCompilationInfo`** interface of the WebGPU API represents an array
+ * of GPUCompilationMessage objects generated by the GPU shader module compiler
+ * to help diagnose problems with shader code. Available only in secure
+ * contexts.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCompilationInfo)
+ */
 interface GPUCompilationInfo {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCompilationInfo/messages) */
+  /**
+   * The **`messages`** read-only property of the GPUCompilationInfo interface
+   * is an array of GPUCompilationMessage objects, each one containing the
+   * details of an individual shader compilation message. Messages can be
+   * informational, warnings, or errors.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCompilationInfo/messages)
+   */
   readonly messages: readonly GPUCompilationMessage[];
 }
 declare var GPUCompilationInfo: {
@@ -14131,24 +17608,67 @@ declare var GPUCompilationInfo: {
   new(): GPUCompilationInfo;
 };
 
-/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCompilationMessage) */
+/**
+ * The **`GPUCompilationMessage`** interface of the WebGPU API represents a
+ * single informational, warning, or error message generated by the GPU shader
+ * module compiler. Available only in secure contexts.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCompilationMessage)
+ */
 interface GPUCompilationMessage {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCompilationMessage/length) */
+  /**
+   * The **`length`** read-only property of the GPUCompilationMessage interface
+   * is a number representing the length of the substring that the message
+   * corresponds to.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCompilationMessage/length)
+   */
   readonly length: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCompilationMessage/lineNum) */
+  /**
+   * The **`lineNum`** read-only property of the GPUCompilationMessage interface
+   * is a number representing the line number in the shader code that the
+   * message corresponds to.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCompilationMessage/lineNum)
+   */
   readonly lineNum: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCompilationMessage/linePos) */
+  /**
+   * The **`linePos`** read-only property of the GPUCompilationMessage interface
+   * is a number representing the position in the code line that the message
+   * corresponds to. This could be an exact point, or the start of the relevant
+   * substring.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCompilationMessage/linePos)
+   */
   readonly linePos: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCompilationMessage/message) */
+  /**
+   * The **`message`** read-only property of the GPUCompilationMessage interface
+   * is a string representing human-readable message text.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCompilationMessage/message)
+   */
   readonly message: string;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCompilationMessage/offset) */
+  /**
+   * The **`offset`** read-only property of the GPUCompilationMessage interface
+   * is a number representing the offset from the start of the shader code to
+   * the exact point, or the start of the relevant substring, that the message
+   * corresponds to.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCompilationMessage/offset)
+   */
   readonly offset: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCompilationMessage/type) */
+  /**
+   * The **`type`** read-only property of the GPUCompilationMessage interface is
+   * an enumerated value representing the type of the message. Each type
+   * represents a different severity level.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCompilationMessage/type)
+   */
   readonly type: GPUCompilationMessageType;
 }
 declare var GPUCompilationMessage: {
@@ -14158,7 +17678,14 @@ declare var GPUCompilationMessage: {
 
 type GPUCompilationMessageType = "error" | "info" | "warning";
 
-/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUBindGroupLayout) */
+/**
+ * The **`GPUBindGroupLayout`** interface of the WebGPU API defines the
+ * structure and purpose of related GPU resources such as buffers that will be
+ * used in a pipeline, and is used as a template when creating GPUBindGroups.
+ * Available only in secure contexts.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUBindGroupLayout)
+ */
 interface GPUBindGroupLayout extends GPUObjectBase {}
 declare var GPUBindGroupLayout: {
   prototype: GPUBindGroupLayout;
@@ -14186,11 +17713,15 @@ interface GPUBindGroupLayoutEntry {
 interface GPUExternalTextureBindingLayout {}
 
 /**
+ * The **`GPUExternalTexture`** interface of the WebGPU API represents a wrapper
+ * object containing an HTMLVideoElement snapshot that can be used as a texture
+ * in GPU rendering operations. Available only in secure contexts.
+ *
  * A `VideoFrame` imported as an external texture. The host keeps the sampled
  * plane until this object is collected.
  *
- * @throws {@link TypeError} Illegal constructor. Use
- * {@link GPUDevice.importExternalTexture}.
+ * @throws {@link TypeError} Illegal constructor. Use {@link
+ * GPUDevice.importExternalTexture}.
  *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUExternalTexture)
  */
@@ -14239,7 +17770,14 @@ interface GPUTextureBindingLayout {
   multisampled?: boolean;
 }
 
-/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUBindGroup) */
+/**
+ * The **`GPUBindGroup`** interface of the WebGPU API is based on a
+ * GPUBindGroupLayout and defines a set of resources to be bound together in a
+ * group and how those resources are used in shader stages. Available only in
+ * secure contexts.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUBindGroup)
+ */
 interface GPUBindGroup extends GPUObjectBase {}
 declare var GPUBindGroup: {
   prototype: GPUBindGroup;
@@ -14266,7 +17804,14 @@ interface GPUBufferBinding {
   size?: number;
 }
 
-/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUPipelineLayout) */
+/**
+ * The **`GPUPipelineLayout`** interface of the WebGPU API defines the
+ * GPUBindGroupLayouts used by a pipeline. GPUBindGroups used with the pipeline
+ * during command encoding must have compatible GPUBindGroupLayouts. Available
+ * only in secure contexts.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUPipelineLayout)
+ */
 interface GPUPipelineLayout extends GPUObjectBase {}
 declare var GPUPipelineLayout: {
   prototype: GPUPipelineLayout;
@@ -14281,6 +17826,11 @@ interface GPUPipelineLayoutDescriptor {
 }
 
 /**
+ * The **`GPURenderPipeline`** interface of the WebGPU API represents a pipeline
+ * that controls the vertex and fragment shader stages and can be used in a
+ * GPURenderPassEncoder or GPURenderBundleEncoder. Available only in secure
+ * contexts.
+ *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPURenderPipeline)
  */
 interface GPURenderPipeline {
@@ -14422,17 +17972,25 @@ interface GPUMultisampleState {
 }
 
 /**
+ * The **`GPUCommandEncoder`** interface of the WebGPU API represents an encoder
+ * that collects a sequence of GPU commands to be issued to the GPU. Available
+ * only in secure contexts.
+ *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCommandEncoder)
  */
 interface GPUCommandEncoder {
   label: string;
 
   /**
+   * The **`beginRenderPass()`** method of the GPUCommandEncoder interface
+   * starts encoding a render pass, returning a GPURenderPassEncoder that can be
+   * used to control rendering.
+   *
    * A color attachment may set `resolveTarget`. `depthSlice` throws
    * `NotSupportedError`.
    *
-   * @throws {@link DOMException} `InvalidStateError` when the encoder is finished
-   * or a pass is already open.
+   * @throws {@link DOMException} `InvalidStateError` when the encoder is
+   * finished or a pass is already open.
    * @throws {@link DOMException} `NotSupportedError` when a color attachment
    * sets `depthSlice`.
    *
@@ -14441,8 +17999,12 @@ interface GPUCommandEncoder {
   beginRenderPass(descriptor: GPURenderPassDescriptor): GPURenderPassEncoder;
 
   /**
-   * @throws {@link DOMException} `InvalidStateError` when the encoder is finished
-   * or a pass is already open.
+   * The **`beginComputePass()`** method of the GPUCommandEncoder interface
+   * starts encoding a compute pass, returning a GPUComputePassEncoder that can
+   * be used to control computation.
+   *
+   * @throws {@link DOMException} `InvalidStateError` when the encoder is
+   * finished or a pass is already open.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCommandEncoder/beginComputePass)
    */
@@ -14451,6 +18013,9 @@ interface GPUCommandEncoder {
   ): GPUComputePassEncoder;
 
   /**
+   * The **`copyBufferToBuffer()`** method of the GPUCommandEncoder interface
+   * encodes a command that copies data from one GPUBuffer to another.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCommandEncoder/copyBufferToBuffer)
    */
   copyBufferToBuffer(
@@ -14467,6 +18032,9 @@ interface GPUCommandEncoder {
   ): void;
 
   /**
+   * The **`copyTextureToBuffer()`** method of the GPUCommandEncoder interface
+   * encodes a command that copies data from a GPUTexture to a GPUBuffer.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCommandEncoder/copyTextureToBuffer)
    */
   copyTextureToBuffer(
@@ -14476,12 +18044,15 @@ interface GPUCommandEncoder {
   ): void;
 
   /**
+   * The **`clearBuffer()`** method of the GPUCommandEncoder interface encodes a
+   * command that fills a region of a GPUBuffer with zeroes.
+   *
    * A buffer from another device or an invalid buffer invalidates the encoder.
    * A destroyed buffer records the error when the command buffer is submitted.
-   * A range or usage wgpu rejects is a validation error.
+   * A range or usage the device rejects is a validation error.
    *
-   * @throws {@link DOMException} `InvalidStateError` when the encoder is finished
-   * or a pass is already open.
+   * @throws {@link DOMException} `InvalidStateError` when the encoder is
+   * finished or a pass is already open.
    * @throws {@link TypeError} When `buffer` is not a `GPUBuffer`.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCommandEncoder/clearBuffer)
@@ -14510,8 +18081,11 @@ interface GPUCommandEncoder {
   ): void;
 
   /**
-   * Copies a 3D extent from one texture to another. `mipLevel`, `origin`,
-   * and `aspect` are applied. An invalid copy is a validation error.
+   * The **`copyTextureToTexture()`** method of the GPUCommandEncoder interface
+   * encodes a command that copies data from one GPUTexture to another.
+   *
+   * Copies a 3D extent from one texture to another. `mipLevel`, `origin`, and
+   * `aspect` are applied. An invalid copy is a validation error.
    *
    * @throws {@link DOMException} `InvalidStateError` when the encoder is
    * finished, a pass is open, or a texture is destroyed.
@@ -14527,6 +18101,10 @@ interface GPUCommandEncoder {
   ): void;
 
   /**
+   * The **`resolveQuerySet()`** method of the GPUCommandEncoder interface
+   * encodes a command that resolves a GPUQuerySet, copying the results into a
+   * specified GPUBuffer.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCommandEncoder/resolveQuerySet)
    */
   resolveQuerySet(
@@ -14556,8 +18134,8 @@ interface GPUCommandEncoder {
   insertDebugMarker(markerLabel: string): void;
 
   /**
-   * Records a timestamp query. The device needs `timestamp-query` and wgpu's
-   * inside-encoder capability.
+   * Records a timestamp query. The device needs `timestamp-query`, and the
+   * adapter must be able to write timestamps inside an encoder.
    *
    * @throws {@link DOMException} `NotSupportedError` when `timestamp-query`
    * is not enabled or the adapter cannot write timestamps inside an encoder.
@@ -14570,6 +18148,10 @@ interface GPUCommandEncoder {
   writeTimestamp(querySet: GPUQuerySet, queryIndex: GPUSize32): void;
 
   /**
+   * The **`finish()`** method of the GPUCommandEncoder interface completes
+   * recording of the command sequence encoded on this GPUCommandEncoder,
+   * returning a corresponding GPUCommandBuffer.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCommandEncoder/finish)
    */
   finish(descriptor?: GPUCommandBufferDescriptor): GPUCommandBuffer;
@@ -14617,7 +18199,13 @@ interface GPUComputePassTimestampWrites {
   querySet: GPUQuerySet;
 }
 
-/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCommandBuffer) */
+/**
+ * The **`GPUCommandBuffer`** interface of the WebGPU API represents a
+ * pre-recorded list of GPU commands that can be submitted to a GPUQueue for
+ * execution. Available only in secure contexts.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCommandBuffer)
+ */
 interface GPUCommandBuffer extends GPUObjectBase {}
 declare var GPUCommandBuffer: {
   prototype: GPUCommandBuffer;
@@ -14644,6 +18232,10 @@ interface GPURenderPassEncoder {
   label: string;
 
   /**
+   * The **`setViewport()`** method of the GPURenderPassEncoder interface sets
+   * the viewport used during the rasterization stage to linearly map from
+   * normalized device coordinates to viewport coordinates.
+   *
    * @throws {@link TypeError} When an argument is not finite.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPURenderPassEncoder/setViewport)
@@ -14658,6 +18250,11 @@ interface GPURenderPassEncoder {
   ): void;
 
   /**
+   * The **`setScissorRect()`** method of the GPURenderPassEncoder interface
+   * sets the scissor rectangle used during the rasterization stage. After
+   * transformation into viewport coordinates any fragments that fall outside
+   * the scissor rectangle will be discarded.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPURenderPassEncoder/setScissorRect)
    */
   setScissorRect(
@@ -14731,16 +18328,41 @@ interface GPURenderPassEncoder {
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPURenderPassEncoder/drawIndexedIndirect) */
   drawIndexedIndirect(indirectBuffer: GPUBuffer, indirectOffset: number): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPURenderPassEncoder/beginOcclusionQuery) */
+  /**
+   * The **`beginOcclusionQuery()`** method of the GPURenderPassEncoder
+   * interface begins an occlusion query at the specified index of the relevant
+   * GPUQuerySet (provided as the value of the occlusionQuerySet descriptor
+   * property when invoking GPUCommandEncoder.beginRenderPass() to run the
+   * render pass).
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPURenderPassEncoder/beginOcclusionQuery)
+   */
   beginOcclusionQuery(queryIndex: number): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPURenderPassEncoder/endOcclusionQuery) */
+  /**
+   * The **`endOcclusionQuery()`** method of the GPURenderPassEncoder interface
+   * ends an active occlusion query previously started with
+   * beginOcclusionQuery().
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPURenderPassEncoder/endOcclusionQuery)
+   */
   endOcclusionQuery(): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPURenderPassEncoder/executeBundles) */
+  /**
+   * The **`executeBundles()`** method of the GPURenderPassEncoder interface
+   * executes commands previously recorded into the referenced GPURenderBundles,
+   * as part of this render pass.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPURenderPassEncoder/executeBundles)
+   */
   executeBundles(bundles: GPURenderBundle[]): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPURenderPassEncoder/end) */
+  /**
+   * The **`end()`** method of the GPURenderPassEncoder interface completes
+   * recording of the current render pass command sequence.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPURenderPassEncoder/end)
+   */
   end(): void;
 
   /**
@@ -14762,8 +18384,8 @@ interface GPURenderPassEncoder {
   insertDebugMarker(markerLabel: string): void;
 
   /**
-   * Records a timestamp query. The device needs `timestamp-query` and wgpu's
-   * inside-pass capability.
+   * Records a timestamp query. The device needs `timestamp-query`, and the
+   * adapter must be able to write timestamps inside a pass.
    *
    * @throws {@link DOMException} `NotSupportedError` when `timestamp-query`
    * is not enabled or the adapter cannot write timestamps inside a pass.
@@ -14774,6 +18396,11 @@ interface GPURenderPassEncoder {
   writeTimestamp(querySet: GPUQuerySet, queryIndex: GPUSize32): void;
 
   /**
+   * The **`setBlendConstant()`** method of the GPURenderPassEncoder interface
+   * sets the constant blend color and alpha values used with "constant" and
+   * "one-minus-constant" blend factors (as set in the descriptor of the
+   * GPUDevice.createRenderPipeline() method, in the blend property).
+   *
    * A sequence has three or four finite components. A dictionary requires
    * finite `r`, `g`, and `b`. `a` defaults to 1.
    *
@@ -14786,6 +18413,12 @@ interface GPURenderPassEncoder {
   setBlendConstant(color: GPUColor): void;
 
   /**
+   * The **`setStencilReference()`** method of the GPURenderPassEncoder
+   * interface sets the stencil reference value using during stencil tests with
+   * the "replace" stencil operation (as set in the descriptor of the
+   * GPUDevice.createRenderPipeline() method, in the properties defining the
+   * various stencil operations).
+   *
    * @throws {@link DOMException} `InvalidStateError` when the pass has ended.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPURenderPassEncoder/setStencilReference)
@@ -14813,48 +18446,99 @@ declare var WebGLObject: {
   new(): WebGLObject;
 };
 
+/**
+ * The **`WebGLBuffer`** interface is part of the WebGL API and represents an
+ * opaque buffer object storing data such as vertices or colors.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLBuffer)
+ */
 interface WebGLBuffer extends WebGLObject {}
 declare var WebGLBuffer: {
   prototype: WebGLBuffer;
   new(): WebGLBuffer;
 };
 
+/**
+ * The **`WebGLTexture`** interface is part of the WebGL API and represents an
+ * opaque texture object providing storage and state for texturing operations.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLTexture)
+ */
 interface WebGLTexture extends WebGLObject {}
 declare var WebGLTexture: {
   prototype: WebGLTexture;
   new(): WebGLTexture;
 };
 
+/**
+ * The **`WebGLProgram`** is part of the WebGL API and is a combination of two
+ * compiled WebGLShaders consisting of a vertex shader and a fragment shader
+ * (both written in GLSL).
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLProgram)
+ */
 interface WebGLProgram extends WebGLObject {}
 declare var WebGLProgram: {
   prototype: WebGLProgram;
   new(): WebGLProgram;
 };
 
+/**
+ * The **`WebGLShader`** is part of the WebGL API and can either be a vertex or
+ * a fragment shader. A WebGLProgram requires both types of shaders.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLShader)
+ */
 interface WebGLShader extends WebGLObject {}
 declare var WebGLShader: {
   prototype: WebGLShader;
   new(): WebGLShader;
 };
 
+/**
+ * The **`WebGLFramebuffer`** interface is part of the WebGL API and represents
+ * a collection of buffers that serve as a rendering destination.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLFramebuffer)
+ */
 interface WebGLFramebuffer extends WebGLObject {}
 declare var WebGLFramebuffer: {
   prototype: WebGLFramebuffer;
   new(): WebGLFramebuffer;
 };
 
+/**
+ * The **`WebGLRenderbuffer`** interface is part of the WebGL API and represents
+ * a buffer that can contain an image, or that can be a source or target of a
+ * rendering operation.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderbuffer)
+ */
 interface WebGLRenderbuffer extends WebGLObject {}
 declare var WebGLRenderbuffer: {
   prototype: WebGLRenderbuffer;
   new(): WebGLRenderbuffer;
 };
 
+/**
+ * The **`WebGLUniformLocation`** interface is part of the WebGL API and
+ * represents the location of a uniform variable in a shader program.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLUniformLocation)
+ */
 interface WebGLUniformLocation {}
 declare var WebGLUniformLocation: {
   prototype: WebGLUniformLocation;
   new(): WebGLUniformLocation;
 };
 
+/**
+ * The **`WebGLVertexArrayObject`** interface is part of the WebGL 2 API,
+ * represents vertex array objects (VAOs) pointing to vertex array data, and
+ * provides names for different sets of vertex data.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLVertexArrayObject)
+ */
 interface WebGLVertexArrayObject extends WebGLObject {}
 declare var WebGLVertexArrayObject: {
   prototype: WebGLVertexArrayObject;
@@ -14935,14 +18619,35 @@ declare var WebGLVertexArrayObjectOES: {
 };
 
 /**
+ * The **`WebGLShaderPrecisionFormat`** interface is part of the WebGL API and
+ * represents the information returned by calling the
+ * WebGLRenderingContext.getShaderPrecisionFormat() method.
+ *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLShaderPrecisionFormat)
  */
 interface WebGLShaderPrecisionFormat {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLShaderPrecisionFormat/rangeMin) */
+  /**
+   * The read-only **`WebGLShaderPrecisionFormat.rangeMin`** property returns
+   * the base 2 log of the absolute value of the minimum value that can be
+   * represented.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLShaderPrecisionFormat/rangeMin)
+   */
   readonly rangeMin: number;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLShaderPrecisionFormat/rangeMax) */
+  /**
+   * The read-only **`WebGLShaderPrecisionFormat.rangeMax`** property returns
+   * the base 2 log of the absolute value of the maximum value that can be
+   * represented.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLShaderPrecisionFormat/rangeMax)
+   */
   readonly rangeMax: number;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLShaderPrecisionFormat/precision) */
+  /**
+   * The read-only **`WebGLShaderPrecisionFormat.precision`** property returns
+   * the number of bits of precision that can be represented.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLShaderPrecisionFormat/precision)
+   */
   readonly precision: number;
 }
 declare var WebGLShaderPrecisionFormat: {
@@ -14951,17 +18656,35 @@ declare var WebGLShaderPrecisionFormat: {
 };
 
 /**
+ * The **`ANGLE_instanced_arrays`** extension is part of the WebGL API and
+ * allows you to draw the same object, or groups of similar objects multiple
+ * times, if they share the same vertex data, primitive count and type.
+ *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ANGLE_instanced_arrays)
  */
 interface ANGLE_instanced_arrays {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ANGLE_instanced_arrays/drawArraysInstancedANGLE) */
+  /**
+   * The **`ANGLE_instanced_arrays.drawArraysInstancedANGLE()`** method of the
+   * WebGL API renders primitives from array data like the gl.drawArrays()
+   * method. In addition, it can execute multiple instances of the range of
+   * elements.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ANGLE_instanced_arrays/drawArraysInstancedANGLE)
+   */
   drawArraysInstancedANGLE(
     mode: number,
     first: number,
     count: number,
     primcount: number,
   ): void;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ANGLE_instanced_arrays/drawElementsInstancedANGLE) */
+  /**
+   * The **`ANGLE_instanced_arrays.drawElementsInstancedANGLE()`** method of the
+   * WebGL API renders primitives from array data like the gl.drawElements()
+   * method. In addition, it can execute multiple instances of a set of
+   * elements.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ANGLE_instanced_arrays/drawElementsInstancedANGLE)
+   */
   drawElementsInstancedANGLE(
     mode: number,
     count: number,
@@ -14970,6 +18693,11 @@ interface ANGLE_instanced_arrays {
     primcount: number,
   ): void;
   /**
+   * The **`ANGLE_instanced_arrays.vertexAttribDivisorANGLE()`** method of the
+   * WebGL API modifies the rate at which generic vertex attributes advance when
+   * rendering multiple instances of primitives with
+   * ext.drawArraysInstancedANGLE() and ext.drawElementsInstancedANGLE().
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ANGLE_instanced_arrays/vertexAttribDivisorANGLE)
    */
   vertexAttribDivisorANGLE(index: number, divisor: number): void;
@@ -14977,6 +18705,10 @@ interface ANGLE_instanced_arrays {
 }
 
 /**
+ * The **`EXT_blend_minmax`** extension is part of the WebGL API and extends
+ * blending capabilities by adding two new blend equations: the minimum or
+ * maximum color components of the source and destination colors.
+ *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/EXT_blend_minmax)
  */
 interface EXT_blend_minmax {
@@ -14984,13 +18716,29 @@ interface EXT_blend_minmax {
   readonly MAX_EXT: 0x8008;
 }
 
-/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/EXT_frag_depth) */
+/**
+ * The **`EXT_frag_depth`** extension is part of the WebGL API and enables you
+ * to set a depth value of a fragment from within the fragment shader.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/EXT_frag_depth)
+ */
 interface EXT_frag_depth {}
 
-/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/EXT_shader_texture_lod) */
+/**
+ * The **`EXT_shader_texture_lod`** extension is part of the WebGL API and adds
+ * additional texture functions to the OpenGL ES Shading Language which provide
+ * the shader writer with explicit control of LOD (Level of detail).
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/EXT_shader_texture_lod)
+ */
 interface EXT_shader_texture_lod {}
 
-/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/EXT_sRGB) */
+/**
+ * The **`EXT_sRGB`** extension is part of the WebGL API and adds sRGB support
+ * to textures and framebuffer objects.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/EXT_sRGB)
+ */
 interface EXT_sRGB {
   readonly SRGB_EXT: 0x8C40;
   readonly SRGB_ALPHA_EXT: 0x8C42;
@@ -14998,10 +18746,18 @@ interface EXT_sRGB {
   readonly FRAMEBUFFER_ATTACHMENT_COLOR_ENCODING_EXT: 0x8210;
 }
 
-/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/EXT_color_buffer_float) */
+/**
+ * The **`EXT_color_buffer_float`** extension is part of WebGL and adds the
+ * ability to render a variety of floating point formats.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/EXT_color_buffer_float)
+ */
 interface EXT_color_buffer_float {}
 
 /**
+ * The **`EXT_color_buffer_half_float`** extension is part of the WebGL API and
+ * adds the ability to render to 16-bit floating-point color buffers.
+ *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/EXT_color_buffer_half_float)
  */
 interface EXT_color_buffer_half_float {
@@ -15011,28 +18767,54 @@ interface EXT_color_buffer_half_float {
   readonly UNSIGNED_NORMALIZED_EXT: 0x8C17;
 }
 
-/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/EXT_float_blend) */
+/**
+ * The WebGL API's **`EXT_float_blend`** extension allows blending and draw
+ * buffers with 32-bit floating-point components.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/EXT_float_blend)
+ */
 interface EXT_float_blend {}
 
-/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/OES_texture_float) */
+/**
+ * The **`OES_texture_float`** extension is part of the WebGL API and exposes
+ * floating-point pixel types for textures.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/OES_texture_float)
+ */
 interface OES_texture_float {}
 
 /**
+ * The **`OES_texture_float_linear`** extension is part of the WebGL API and
+ * allows linear filtering with floating-point pixel types for textures.
+ *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/OES_texture_float_linear)
  */
 interface OES_texture_float_linear {}
 
-/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/OES_texture_half_float) */
+/**
+ * The **`OES_texture_half_float`** extension is part of the WebGL API and adds
+ * texture formats with 16- (aka half float) and 32-bit floating-point
+ * components.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/OES_texture_half_float)
+ */
 interface OES_texture_half_float {
   readonly HALF_FLOAT_OES: 0x8D61;
 }
 
 /**
+ * The **`OES_texture_half_float_linear`** extension is part of the WebGL API
+ * and allows linear filtering with half floating-point pixel types for
+ * textures.
+ *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/OES_texture_half_float_linear)
  */
 interface OES_texture_half_float_linear {}
 
 /**
+ * The **`WEBGL_color_buffer_float`** extension is part of the WebGL API and
+ * adds the ability to render to 32-bit floating-point color buffers.
+ *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_color_buffer_float)
  */
 interface WEBGL_color_buffer_float {
@@ -15041,13 +18823,26 @@ interface WEBGL_color_buffer_float {
   readonly UNSIGNED_NORMALIZED_EXT: 0x8C17;
 }
 
-/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/OES_element_index_uint) */
+/**
+ * The **`OES_element_index_uint`** extension is part of the WebGL API and adds
+ * support for gl.UNSIGNED_INT types to WebGLRenderingContext.drawElements().
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/OES_element_index_uint)
+ */
 interface OES_element_index_uint {}
 
-/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/OES_fbo_render_mipmap) */
+/**
+ * The **`OES_fbo_render_mipmap`** extension is part of the WebGL API and makes
+ * it possible to attach any level of a texture to a framebuffer object.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/OES_fbo_render_mipmap)
+ */
 interface OES_fbo_render_mipmap {}
 
 /**
+ * The **`OES_standard_derivatives`** extension is part of the WebGL API and
+ * adds the GLSL derivative functions dFdx, dFdy, and fwidth.
+ *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/OES_standard_derivatives)
  */
 interface OES_standard_derivatives {
@@ -15055,21 +18850,52 @@ interface OES_standard_derivatives {
 }
 
 /**
+ * The **`OES_vertex_array_object`** extension is part of the WebGL API and
+ * provides vertex array objects (VAOs) which encapsulate vertex array states.
+ * These objects keep pointers to vertex data and provide names for different
+ * sets of vertex data.
+ *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/OES_vertex_array_object)
  */
 interface OES_vertex_array_object {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/OES_vertex_array_object/bindVertexArrayOES) */
+  /**
+   * The **`OES_vertex_array_object.bindVertexArrayOES()`** method of the WebGL
+   * API binds a passed WebGLVertexArrayObject object to the buffer.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/OES_vertex_array_object/bindVertexArrayOES)
+   */
   bindVertexArrayOES(arrayObject: WebGLVertexArrayObjectOES | null): void;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/OES_vertex_array_object/createVertexArrayOES) */
+  /**
+   * The **`OES_vertex_array_object.createVertexArrayOES()`** method of the
+   * WebGL API creates and initializes a WebGLVertexArrayObject object that
+   * represents a vertex array object (VAO) pointing to vertex array data and
+   * which provides names for different sets of vertex data.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/OES_vertex_array_object/createVertexArrayOES)
+   */
   createVertexArrayOES(): WebGLVertexArrayObjectOES;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/OES_vertex_array_object/deleteVertexArrayOES) */
+  /**
+   * The **`OES_vertex_array_object.deleteVertexArrayOES()`** method of the
+   * WebGL API deletes a given WebGLVertexArrayObject object.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/OES_vertex_array_object/deleteVertexArrayOES)
+   */
   deleteVertexArrayOES(arrayObject: WebGLVertexArrayObjectOES | null): void;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/OES_vertex_array_object/isVertexArrayOES) */
+  /**
+   * The **`OES_vertex_array_object.isVertexArrayOES()`** method of the WebGL
+   * API returns true if the passed object is a WebGLVertexArrayObject object.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/OES_vertex_array_object/isVertexArrayOES)
+   */
   isVertexArrayOES(arrayObject: WebGLVertexArrayObjectOES | null): boolean;
   readonly VERTEX_ARRAY_BINDING_OES: 0x85B5;
 }
 
 /**
+ * The **`WEBGL_debug_renderer_info`** extension is part of the WebGL API and
+ * exposes two constants with information about the graphics driver for
+ * debugging purposes.
+ *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_debug_renderer_info)
  */
 interface WEBGL_debug_renderer_info {
@@ -15078,10 +18904,20 @@ interface WEBGL_debug_renderer_info {
 }
 
 /**
+ * The **`WEBGL_draw_buffers`** extension is part of the WebGL API and enables a
+ * fragment shader to write to several textures, which is useful for deferred
+ * shading, for example.
+ *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_draw_buffers)
  */
 interface WEBGL_draw_buffers {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_draw_buffers/drawBuffersWEBGL) */
+  /**
+   * The **`WEBGL_draw_buffers.drawBuffersWEBGL()`** method is part of the WebGL
+   * API and allows you to define the draw buffers to which all fragment colors
+   * are written.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_draw_buffers/drawBuffersWEBGL)
+   */
   drawBuffersWEBGL(buffers: Iterable<number>): void;
   readonly COLOR_ATTACHMENT0_WEBGL: 0x8CE0;
   readonly COLOR_ATTACHMENT1_WEBGL: 0x8CE1;
@@ -15120,12 +18956,19 @@ interface WEBGL_draw_buffers {
 }
 
 /**
+ * The **`WEBGL_lose_context`** extension is part of the WebGL API and exposes
+ * functions to simulate losing and restoring a WebGLRenderingContext.
+ *
  * `loseContext` and `restoreContext` dispatch on the calling stack.
  *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_lose_context)
  */
 interface WEBGL_lose_context {
   /**
+   * The **`loseContext()`** method of the WEBGL_lose_context extension is part
+   * of the WebGL API and allows you to simulate losing the context of a
+   * WebGLRenderingContext.
+   *
    * Fires `webglcontextlost` on the canvas before returning. The event is a
    * trusted `WebGLContextEvent`. Unless that event is canceled,
    * `webglcontextrestored` follows on the same stack.
@@ -15133,11 +18976,23 @@ interface WEBGL_lose_context {
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_lose_context/loseContext)
    */
   loseContext(): void;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_lose_context/restoreContext) */
+  /**
+   * The **`restoreContext()`** method of the WEBGL_lose_context extension is
+   * part of the WebGL API and allows you to simulate restoring the context of a
+   * WebGLRenderingContext.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_lose_context/restoreContext)
+   */
   restoreContext(): void;
 }
 
-/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/EXT_texture_compression_bptc) */
+/**
+ * The **`EXT_texture_compression_bptc`** extension is part of the WebGL API and
+ * exposes 4 BPTC compressed texture formats. These compression formats are
+ * called BC7 and BC6H in Microsoft's DirectX API.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/EXT_texture_compression_bptc)
+ */
 interface EXT_texture_compression_bptc {
   readonly COMPRESSED_RGBA_BPTC_UNORM_EXT: 0x8E8C;
   readonly COMPRESSED_SRGB_ALPHA_BPTC_UNORM_EXT: 0x8E8D;
@@ -15145,7 +19000,14 @@ interface EXT_texture_compression_bptc {
   readonly COMPRESSED_RGB_BPTC_UNSIGNED_FLOAT_EXT: 0x8E8F;
 }
 
-/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/EXT_texture_compression_rgtc) */
+/**
+ * The **`EXT_texture_compression_rgtc`** extension is part of the WebGL API and
+ * exposes 4 RGTC compressed texture formats. RGTC is a block-based texture
+ * compression format suited for unsigned and signed red and red-green textures
+ * (Red-Green Texture Compression).
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/EXT_texture_compression_rgtc)
+ */
 interface EXT_texture_compression_rgtc {
   readonly COMPRESSED_RED_RGTC1_EXT: 0x8DBB;
   readonly COMPRESSED_SIGNED_RED_RGTC1_EXT: 0x8DBC;
@@ -15153,20 +19015,45 @@ interface EXT_texture_compression_rgtc {
   readonly COMPRESSED_SIGNED_RED_GREEN_RGTC2_EXT: 0x8DBE;
 }
 
-/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/EXT_texture_filter_anisotropic) */
+/**
+ * The **`EXT_texture_filter_anisotropic`** extension is part of the WebGL API
+ * and exposes two constants for anisotropic filtering (AF).
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/EXT_texture_filter_anisotropic)
+ */
 interface EXT_texture_filter_anisotropic {
   readonly TEXTURE_MAX_ANISOTROPY_EXT: 0x84FE;
   readonly MAX_TEXTURE_MAX_ANISOTROPY_EXT: 0x84FF;
 }
 
-/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/KHR_parallel_shader_compile) */
+/**
+ * The **`KHR_parallel_shader_compile`** extension is part of the WebGL API and
+ * enables a non-blocking poll operation, so that compile/link status
+ * availability (COMPLETION_STATUS_KHR) can be queried without potentially
+ * incurring stalls. In other words you can check the status of your shaders
+ * compiling without blocking the runtime.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/KHR_parallel_shader_compile)
+ */
 interface KHR_parallel_shader_compile {
   readonly COMPLETION_STATUS_KHR: 0x91B1;
 }
 
-/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_compressed_texture_astc) */
+/**
+ * The **`WEBGL_compressed_texture_astc`** extension is part of the WebGL API
+ * and exposes Adaptive Scalable Texture Compression (ASTC) compressed texture
+ * formats to WebGL.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_compressed_texture_astc)
+ */
 interface WEBGL_compressed_texture_astc {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_compressed_texture_astc/getSupportedProfiles) */
+  /**
+   * The **`WEBGL_compressed_texture_astc.getSupportedProfiles()`** method
+   * returns an array of strings containing the names of the ASTC profiles
+   * supported by the implementation.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_compressed_texture_astc/getSupportedProfiles)
+   */
   getSupportedProfiles(): string[];
   readonly COMPRESSED_RGBA_ASTC_4x4_KHR: 0x93B0;
   readonly COMPRESSED_RGBA_ASTC_5x4_KHR: 0x93B1;
@@ -15198,7 +19085,12 @@ interface WEBGL_compressed_texture_astc {
   readonly COMPRESSED_SRGB8_ALPHA8_ASTC_12x12_KHR: 0x93DD;
 }
 
-/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_compressed_texture_etc) */
+/**
+ * The **`WEBGL_compressed_texture_etc`** extension is part of the WebGL API and
+ * exposes 10 ETC/EAC compressed texture formats.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_compressed_texture_etc)
+ */
 interface WEBGL_compressed_texture_etc {
   readonly COMPRESSED_R11_EAC: 0x9270;
   readonly COMPRESSED_SIGNED_R11_EAC: 0x9271;
@@ -15212,12 +19104,22 @@ interface WEBGL_compressed_texture_etc {
   readonly COMPRESSED_SRGB8_ALPHA8_ETC2_EAC: 0x9279;
 }
 
-/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_compressed_texture_etc1) */
+/**
+ * The **`WEBGL_compressed_texture_etc1`** extension is part of the WebGL API
+ * and exposes the ETC1 compressed texture format.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_compressed_texture_etc1)
+ */
 interface WEBGL_compressed_texture_etc1 {
   readonly COMPRESSED_RGB_ETC1_WEBGL: 0x8D64;
 }
 
-/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_compressed_texture_s3tc) */
+/**
+ * The **`WEBGL_compressed_texture_s3tc`** extension is part of the WebGL API
+ * and exposes four S3TC compressed texture formats.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_compressed_texture_s3tc)
+ */
 interface WEBGL_compressed_texture_s3tc {
   readonly COMPRESSED_RGB_S3TC_DXT1_EXT: 0x83F0;
   readonly COMPRESSED_RGBA_S3TC_DXT1_EXT: 0x83F1;
@@ -15225,7 +19127,12 @@ interface WEBGL_compressed_texture_s3tc {
   readonly COMPRESSED_RGBA_S3TC_DXT5_EXT: 0x83F3;
 }
 
-/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_compressed_texture_s3tc_srgb) */
+/**
+ * The **`WEBGL_compressed_texture_s3tc_srgb`** extension is part of the WebGL
+ * API and exposes four S3TC compressed texture formats for the sRGB colorspace.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_compressed_texture_s3tc_srgb)
+ */
 interface WEBGL_compressed_texture_s3tc_srgb {
   readonly COMPRESSED_SRGB_S3TC_DXT1_EXT: 0x8C4C;
   readonly COMPRESSED_SRGB_ALPHA_S3TC_DXT1_EXT: 0x8C4D;
@@ -15233,20 +19140,48 @@ interface WEBGL_compressed_texture_s3tc_srgb {
   readonly COMPRESSED_SRGB_ALPHA_S3TC_DXT5_EXT: 0x8C4F;
 }
 
-/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_debug_shaders) */
+/**
+ * The **`WEBGL_debug_shaders`** extension is part of the WebGL API and exposes
+ * a method to debug shaders from privileged contexts.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_debug_shaders)
+ */
 interface WEBGL_debug_shaders {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_debug_shaders/getTranslatedShaderSource) */
+  /**
+   * The **`WEBGL_debug_shaders.getTranslatedShaderSource()`** method is part of
+   * the WebGL API and allows you to debug a translated shader.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_debug_shaders/getTranslatedShaderSource)
+   */
   getTranslatedShaderSource(shader: WebGLShader): string;
 }
 
-/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_depth_texture) */
+/**
+ * The **`WEBGL_depth_texture`** extension is part of the WebGL API and defines
+ * 2D depth and depth-stencil textures.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_depth_texture)
+ */
 interface WEBGL_depth_texture {
   readonly UNSIGNED_INT_24_8_WEBGL: 0x84FA;
 }
 
-/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_multi_draw) */
+/**
+ * The **`WEBGL_multi_draw`** extension is part of the WebGL API and allows you
+ * to render more than one primitive with a single function call. This can
+ * improve a WebGL application's performance as it reduces binding costs in the
+ * renderer and speeds up GPU thread time with uniform data.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_multi_draw)
+ */
 interface WEBGL_multi_draw {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_multi_draw/multiDrawArraysWEBGL) */
+  /**
+   * The **`WEBGL_multi_draw.multiDrawArraysWEBGL()`** method of the WebGL API
+   * renders multiple primitives from array data. It is identical to multiple
+   * calls to the gl.drawArrays() method.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_multi_draw/multiDrawArraysWEBGL)
+   */
   multiDrawArraysWEBGL(
     mode: number,
     firstsList: Int32Array<ArrayBufferLike> | number[],
@@ -15255,7 +19190,13 @@ interface WEBGL_multi_draw {
     countsOffset: number,
     drawcount: number,
   ): void;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_multi_draw/multiDrawElementsWEBGL) */
+  /**
+   * The **`WEBGL_multi_draw.multiDrawElementsWEBGL()`** method of the WebGL API
+   * renders multiple primitives from array data. It is identical to multiple
+   * calls to the gl.drawElements() method.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_multi_draw/multiDrawElementsWEBGL)
+   */
   multiDrawElementsWEBGL(
     mode: number,
     countsList: Int32Array<ArrayBufferLike> | number[],
@@ -15265,7 +19206,13 @@ interface WEBGL_multi_draw {
     offsetsOffset: number,
     drawcount: number,
   ): void;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_multi_draw/multiDrawArraysInstancedWEBGL) */
+  /**
+   * The **`WEBGL_multi_draw.multiDrawArraysInstancedWEBGL()`** method of the
+   * WebGL API renders multiple primitives from array data. It is identical to
+   * multiple calls to the gl.drawArraysInstanced() method.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_multi_draw/multiDrawArraysInstancedWEBGL)
+   */
   multiDrawArraysInstancedWEBGL(
     mode: number,
     firstsList: Int32Array<ArrayBufferLike> | number[],
@@ -15276,7 +19223,13 @@ interface WEBGL_multi_draw {
     instanceCountsOffset: number,
     drawcount: number,
   ): void;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_multi_draw/multiDrawElementsInstancedWEBGL) */
+  /**
+   * The **`WEBGL_multi_draw.multiDrawElementsInstancedWEBGL()`** method of the
+   * WebGL API renders multiple primitives from array data. It is identical to
+   * multiple calls to the gl.drawElementsInstanced() method.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_multi_draw/multiDrawElementsInstancedWEBGL)
+   */
   multiDrawElementsInstancedWEBGL(
     mode: number,
     countsList: Int32Array<ArrayBufferLike> | number[],
@@ -15291,14 +19244,37 @@ interface WEBGL_multi_draw {
 }
 
 /**
+ * The **`WebGLActiveInfo`** interface is part of the WebGL API and represents
+ * the information returned by calling the
+ * WebGLRenderingContext.getActiveAttrib() and
+ * WebGLRenderingContext.getActiveUniform() methods.
+ *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLActiveInfo)
  */
 interface WebGLActiveInfo {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLActiveInfo/name) */
+  /**
+   * The read-only **`WebGLActiveInfo.name`** property represents the name of
+   * the requested data returned by calling the getActiveAttrib() or
+   * getActiveUniform() methods.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLActiveInfo/name)
+   */
   readonly name: string;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLActiveInfo/size) */
+  /**
+   * The read-only **`WebGLActiveInfo.size`** property is a Number representing
+   * the size of the requested data returned by calling the getActiveAttrib() or
+   * getActiveUniform() methods.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLActiveInfo/size)
+   */
   readonly size: number;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLActiveInfo/type) */
+  /**
+   * The read-only **`WebGLActiveInfo.type`** property represents the type of
+   * the requested data returned by calling the getActiveAttrib() or
+   * getActiveUniform() methods.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLActiveInfo/type)
+   */
   readonly type: number;
 }
 declare var WebGLActiveInfo: {
@@ -15635,9 +19611,13 @@ interface WebGLRenderingContextBase {
   readonly UNPACK_COLORSPACE_CONVERSION_WEBGL: 0x9243;
   readonly BROWSER_DEFAULT_WEBGL: 0x9244;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/number) */
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/drawingBufferWidth)
+   */
   readonly drawingBufferWidth: number;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/number) */
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/drawingBufferHeight)
+   */
   readonly drawingBufferHeight: number;
   /**
    * `RGBA8` (`0x8058`) when the context was created with `alpha: true`, and `RGB8` (`0x8051`) when `alpha` is false. The drawing buffer is stored as RGBA8 either way.
@@ -15673,7 +19653,9 @@ interface WebGLRenderingContextBase {
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/unpackColorSpace)
    */
   unpackColorSpace: PredefinedColorSpace;
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/Yuzuko.WindowSurface) */
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/canvas)
+   */
   readonly canvas: OffscreenCanvas | Yuzuko.WindowSurface;
   /**
    * `antialias`, `desynchronized`, and `xrCompatible` are false. `powerPreference` is `"default"`.
@@ -15870,15 +19852,15 @@ interface WebGLRenderingContextBase {
    */
   getAttachedShaders(program: WebGLProgram): WebGLShader[] | null;
   /**
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform1f)
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform)
    */
   uniform1f(location: WebGLUniformLocation | null, x: number): void;
   /**
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform2f)
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform)
    */
   uniform2f(location: WebGLUniformLocation | null, x: number, y: number): void;
   /**
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform3f)
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform)
    */
   uniform3f(
     location: WebGLUniformLocation | null,
@@ -15887,7 +19869,7 @@ interface WebGLRenderingContextBase {
     z: number,
   ): void;
   /**
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform4f)
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform)
    */
   uniform4f(
     location: WebGLUniformLocation | null,
@@ -15897,15 +19879,15 @@ interface WebGLRenderingContextBase {
     w: number,
   ): void;
   /**
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform1i)
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform)
    */
   uniform1i(location: WebGLUniformLocation | null, x: number): void;
   /**
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform2i)
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform)
    */
   uniform2i(location: WebGLUniformLocation | null, x: number, y: number): void;
   /**
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform3i)
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform)
    */
   uniform3i(
     location: WebGLUniformLocation | null,
@@ -15914,7 +19896,7 @@ interface WebGLRenderingContextBase {
     z: number,
   ): void;
   /**
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform4i)
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform)
    */
   uniform4i(
     location: WebGLUniformLocation | null,
@@ -16023,7 +20005,7 @@ interface WebGLRenderingContextBase {
    */
   getVertexAttribOffset(index: number, pname: number): number;
   /**
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/vertexAttrib4f)
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/vertexAttrib)
    */
   vertexAttrib4f(
     index: number,
@@ -16069,7 +20051,7 @@ interface WebGLRenderingContextBase {
    */
   activeTexture(texture: number): void;
   /**
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/texParameteri)
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/texParameter)
    */
   texParameteri(target: number, pname: number, param: number): void;
   /**
@@ -16650,6 +20632,13 @@ interface WebGLRenderingContextBase {
   getParameter(pname: number): any;
 }
 
+/**
+ * The **`WebGLRenderingContext`** interface provides an interface to the OpenGL
+ * ES 2.0 graphics rendering context for the drawing surface of an HTML <canvas>
+ * element.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext)
+ */
 interface WebGLRenderingContext extends WebGLRenderingContextBase {}
 declare var WebGLRenderingContext: {
   prototype: WebGLRenderingContext;
@@ -16657,6 +20646,9 @@ declare var WebGLRenderingContext: {
 };
 
 /**
+ * The **`WebGL2RenderingContext`** interface provides the OpenGL ES 3.0
+ * rendering context for the drawing surface of an HTML <canvas> element.
+ *
  * WebGL 2 context from `getContext("webgl2")`.
  *
  * This interface does not inherit `WebGLRenderingContext`.
@@ -17641,10 +21633,19 @@ interface GPUCanvasContext {
    */
   readonly label: string;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCanvasContext/canvas) */
+  /**
+   * The **`canvas`** read-only property of the GPUCanvasContext interface
+   * returns a reference to the canvas that the context was created from.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCanvasContext/canvas)
+   */
   readonly canvas: OffscreenCanvas | Yuzuko.WindowSurface;
 
   /**
+   * The **`configure()`** method of the GPUCanvasContext interface configures
+   * the context to use for rendering with a given GPUDevice. When called the
+   * canvas will initially be cleared to transparent black.
+   *
    * `depth32float-stencil8` throws `NotSupportedError` without that feature.
    *
    * @throws {@link DOMException} `NotSupportedError` when a format needs a
@@ -17656,6 +21657,9 @@ interface GPUCanvasContext {
   configure(configuration: GPUCanvasConfiguration): void;
 
   /**
+   * The **`getConfiguration()`** method of the GPUCanvasContext interface
+   * returns the current configuration set for the context.
+   *
    * `null` before `configure` and after `unconfigure`. Otherwise the stored
    * configuration, with `toneMapping.mode` `"standard"`.
    *
@@ -17663,10 +21667,20 @@ interface GPUCanvasContext {
    */
   getConfiguration(): GPUCanvasConfiguration | null;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCanvasContext/unconfigure) */
+  /**
+   * The **`unconfigure()`** method of the GPUCanvasContext interface removes
+   * any previously-set context configuration, and destroys any textures
+   * returned via getCurrentTexture() while the canvas context was configured.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCanvasContext/unconfigure)
+   */
   unconfigure(): void;
 
   /**
+   * The **`getCurrentTexture()`** method of the GPUCanvasContext interface
+   * returns the next GPUTexture to be composited to the document by the canvas
+   * context.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCanvasContext/getCurrentTexture)
    */
   getCurrentTexture(): GPUTexture;
@@ -17820,13 +21834,34 @@ interface OfflineAudioContextOptions {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/BaseAudioContext)
  */
 interface BaseAudioContext extends EventTarget {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/BaseAudioContext/destination) */
+  /**
+   * The **`destination`** read-only property of the BaseAudioContext interface
+   * returns an AudioDestinationNode representing the final destination of all
+   * audio in the context. It often represents an actual audio-rendering device
+   * such as your device's speakers.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/BaseAudioContext/destination)
+   */
   readonly destination: AudioDestinationNode;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/BaseAudioContext/sampleRate) */
+  /**
+   * The **`sampleRate`** read-only property of the BaseAudioContext interface
+   * returns a floating point number representing the sample rate, in samples
+   * per second, used by all nodes in this audio context. This limitation means
+   * that sample-rate converters are not supported.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/BaseAudioContext/sampleRate)
+   */
   readonly sampleRate: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/BaseAudioContext/currentTime) */
+  /**
+   * The **`currentTime`** read-only property of the BaseAudioContext interface
+   * returns a double representing the elapsed time in the context's audio
+   * timeline in seconds that can be used for scheduling audio playback,
+   * visualizing timelines, etc. It starts at 0.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/BaseAudioContext/currentTime)
+   */
   readonly currentTime: number;
 
   /**
@@ -17835,26 +21870,49 @@ interface BaseAudioContext extends EventTarget {
    */
   readonly renderQuantumSize: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/BaseAudioContext/state) */
+  /**
+   * The **`state`** read-only property of the BaseAudioContext interface
+   * returns the current state of the AudioContext.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/BaseAudioContext/state)
+   */
   readonly state: AudioContextState;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/BaseAudioContext/statechange_event) */
   onstatechange: ((this: BaseAudioContext, ev: Event) => any) | null;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/BaseAudioContext/audioWorklet) */
+  /**
+   * The **`audioWorklet`** read-only property of the BaseAudioContext interface
+   * returns an instance of AudioWorklet that can be used for adding
+   * AudioWorkletProcessor-derived classes which implement custom audio
+   * processing. Available only in secure contexts.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/BaseAudioContext/audioWorklet)
+   */
   readonly audioWorklet: AudioWorklet;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/BaseAudioContext/listener) */
+  /**
+   * The **`listener`** read-only property of the BaseAudioContext interface
+   * returns an AudioListener object that can then be used for implementing 3D
+   * audio spatialization.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/BaseAudioContext/listener)
+   */
   readonly listener: AudioListener;
 
   /**
+   * The **`decodeAudioData()`** method of the BaseAudioContext Interface is
+   * used to asynchronously decode audio file data contained in an ArrayBuffer
+   * that is loaded from fetch(), XMLHttpRequest, or FileReader. The decoded
+   * AudioBuffer is resampled to the AudioContext's sampling rate, then passed
+   * to a callback or promise.
+   *
    * Decodes WAV, FLAC, MP3, Ogg Vorbis, or Ogg Opus. Ogg Opus becomes an
-   * `AudioBuffer` at 48000 Hz. The channel count comes from the Opus header. The
-   * `ArrayBuffer` is detached. A panic rejects `InvalidStateError`.
-   * The buffer keeps the file's sample rate and is not resampled. A file
-   * with more than 32 channels, a rate outside 3000 through 768000 Hz, more
-   * than 20000000 frames, or more than 160000000 samples rejects
-   * `EncodingError`.
+   * `AudioBuffer` at 48000 Hz. The channel count comes from the Opus header.
+   * The `ArrayBuffer` is detached. A panic rejects `InvalidStateError`. The
+   * buffer keeps the file's sample rate and is not resampled. A file with more
+   * than 32 channels, a rate outside 3000 through 768000 Hz, more than 20000000
+   * frames, or more than 160000000 samples rejects `EncodingError`.
    *
    * @throws {@link TypeError} When `audioData` is not an `ArrayBuffer`.
    *
@@ -17867,8 +21925,12 @@ interface BaseAudioContext extends EventTarget {
   ): Promise<AudioBuffer>;
 
   /**
-   * @throws {@link DOMException} `NotSupportedError` when `numberOfChannels`
-   * is outside 1 through 32, `length` is outside 1 through 20000000, or
+   * The **`createBuffer()`** method of the BaseAudioContext Interface is used
+   * to create a new, empty AudioBuffer object, which can then be populated by
+   * data, and played via an AudioBufferSourceNode.
+   *
+   * @throws {@link DOMException} `NotSupportedError` when `numberOfChannels` is
+   * outside 1 through 32, `length` is outside 1 through 20000000, or
    * `sampleRate` is outside 3000 through 768000.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/BaseAudioContext/createBuffer)
@@ -17879,19 +21941,51 @@ interface BaseAudioContext extends EventTarget {
     sampleRate: number,
   ): AudioBuffer;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/BaseAudioContext/createBufferSource) */
+  /**
+   * The **`createBufferSource()`** method of the BaseAudioContext Interface is
+   * used to create a new AudioBufferSourceNode, which can be used to play audio
+   * data contained within an AudioBuffer object. AudioBuffers are created using
+   * BaseAudioContext.createBuffer or returned by
+   * BaseAudioContext.decodeAudioData when it successfully decodes an audio
+   * track.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/BaseAudioContext/createBufferSource)
+   */
   createBufferSource(): AudioBufferSourceNode;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/BaseAudioContext/createConstantSource) */
+  /**
+   * The **`createConstantSource()`** property of the BaseAudioContext interface
+   * creates a ConstantSourceNode object, which is an audio source that
+   * continuously outputs a monaural (one-channel) sound signal whose samples
+   * all have the same value.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/BaseAudioContext/createConstantSource)
+   */
   createConstantSource(): ConstantSourceNode;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/BaseAudioContext/createGain) */
+  /**
+   * The **`createGain()`** method of the BaseAudioContext interface creates a
+   * GainNode, which can be used to control the overall gain (or volume) of the
+   * audio graph.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/BaseAudioContext/createGain)
+   */
   createGain(): GainNode;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/BaseAudioContext/createOscillator) */
+  /**
+   * The **`createOscillator()`** method of the BaseAudioContext interface
+   * creates an OscillatorNode, a source representing a periodic waveform. It
+   * basically generates a constant tone.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/BaseAudioContext/createOscillator)
+   */
   createOscillator(): OscillatorNode;
 
   /**
+   * The **`createPeriodicWave()`** method of the BaseAudioContext interface is
+   * used to create a PeriodicWave. This wave is used to define a periodic
+   * waveform that can be used to shape the output of an OscillatorNode.
+   *
    * @throws {@link DOMException} `IndexSizeError` when `real` and `imag` have
    * different lengths or fewer than two coefficients.
    *
@@ -17903,21 +21997,42 @@ interface BaseAudioContext extends EventTarget {
     constraints?: PeriodicWaveConstraints,
   ): PeriodicWave;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/BaseAudioContext/createAnalyser) */
+  /**
+   * The **`createAnalyser()`** method of the BaseAudioContext interface creates
+   * an AnalyserNode, which can be used to expose audio time and frequency data
+   * and create data visualizations.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/BaseAudioContext/createAnalyser)
+   */
   createAnalyser(): AnalyserNode;
 
   /**
-   * @throws {@link DOMException} `NotSupportedError` when `maxDelayTime` is
-   * not greater than 0 and less than 180.
+   * The **`createDelay()`** method of the BaseAudioContext Interface is used to
+   * create a DelayNode, which is used to delay the incoming audio signal by a
+   * certain amount of time.
+   *
+   * @throws {@link DOMException} `NotSupportedError` when `maxDelayTime` is not
+   * greater than 0 and less than 180.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/BaseAudioContext/createDelay)
    */
   createDelay(maxDelayTime?: number): DelayNode;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/BaseAudioContext/createBiquadFilter) */
+  /**
+   * The **`createBiquadFilter()`** method of the BaseAudioContext interface
+   * creates a BiquadFilterNode, which represents a second order filter
+   * configurable as several different common filter types.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/BaseAudioContext/createBiquadFilter)
+   */
   createBiquadFilter(): BiquadFilterNode;
 
   /**
+   * The **`createIIRFilter()`** method of the BaseAudioContext interface
+   * creates an IIRFilterNode, which represents a general infinite impulse
+   * response (IIR) filter which can be configured to serve as various types of
+   * filter.
+   *
    * @throws {@link TypeError} When a coefficient list is missing.
    * @throws {@link DOMException} `NotSupportedError` when either coefficient
    * list length is outside 1 through 20.
@@ -17928,22 +22043,57 @@ interface BaseAudioContext extends EventTarget {
    */
   createIIRFilter(feedforward: number[], feedback: number[]): IIRFilterNode;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/BaseAudioContext/createWaveShaper) */
+  /**
+   * The **`createWaveShaper()`** method of the BaseAudioContext interface
+   * creates a WaveShaperNode, which represents a non-linear distortion. It is
+   * used to apply distortion effects to your audio.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/BaseAudioContext/createWaveShaper)
+   */
   createWaveShaper(): WaveShaperNode;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/BaseAudioContext/createPanner) */
+  /**
+   * The **`createPanner()`** method of the BaseAudioContext Interface is used
+   * to create a new PannerNode, which is used to spatialize an incoming audio
+   * stream in 3D space.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/BaseAudioContext/createPanner)
+   */
   createPanner(): PannerNode;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/BaseAudioContext/createStereoPanner) */
+  /**
+   * The **`createStereoPanner()`** method of the BaseAudioContext interface
+   * creates a StereoPannerNode, which can be used to apply stereo panning to an
+   * audio source. It positions an incoming audio stream in a stereo image using
+   * a low-cost panning algorithm.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/BaseAudioContext/createStereoPanner)
+   */
   createStereoPanner(): StereoPannerNode;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/BaseAudioContext/createConvolver) */
+  /**
+   * The **`createConvolver()`** method of the BaseAudioContext interface
+   * creates a ConvolverNode, which is commonly used to apply reverb effects to
+   * your audio. See the spec definition of Convolution for more information.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/BaseAudioContext/createConvolver)
+   */
   createConvolver(): ConvolverNode;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/BaseAudioContext/createDynamicsCompressor) */
+  /**
+   * The **`createDynamicsCompressor()`** method of the BaseAudioContext
+   * Interface is used to create a DynamicsCompressorNode, which can be used to
+   * apply compression to an audio signal.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/BaseAudioContext/createDynamicsCompressor)
+   */
   createDynamicsCompressor(): DynamicsCompressorNode;
 
   /**
+   * The **`createChannelMerger()`** method of the BaseAudioContext interface
+   * creates a ChannelMergerNode, which combines channels from multiple audio
+   * streams into a single audio stream.
+   *
    * @throws {@link DOMException} `IndexSizeError` when `numberOfInputs` is
    * outside 1 through 32.
    *
@@ -17952,6 +22102,10 @@ interface BaseAudioContext extends EventTarget {
   createChannelMerger(numberOfInputs?: number): ChannelMergerNode;
 
   /**
+   * The **`createChannelSplitter()`** method of the BaseAudioContext Interface
+   * is used to create a ChannelSplitterNode, which is used to access the
+   * individual channels of an audio stream and process them separately.
+   *
    * @throws {@link DOMException} `IndexSizeError` when `numberOfOutputs` is
    * outside 1 through 32.
    *
@@ -17997,10 +22151,23 @@ interface AudioTimestamp {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioContext)
  */
 interface AudioContext extends BaseAudioContext {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioContext/baseLatency) */
+  /**
+   * The **`baseLatency`** read-only property of the AudioContext interface
+   * returns a double that represents the number of seconds of processing
+   * latency incurred by the AudioContext passing an audio buffer from the
+   * AudioDestinationNode — i.e., the end of the audio graph — into the host
+   * system's audio subsystem ready for playing.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioContext/baseLatency)
+   */
   readonly baseLatency: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioContext/outputLatency) */
+  /**
+   * The **`outputLatency`** read-only property of the AudioContext Interface
+   * provides an estimation of the output latency of the current audio context.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioContext/outputLatency)
+   */
   readonly outputLatency: number;
 
   /**
@@ -18026,10 +22193,23 @@ interface AudioContext extends BaseAudioContext {
    */
   setSinkId(sinkId: string | AudioSinkOptions): Promise<void>;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioContext/suspend) */
+  /**
+   * The **`suspend()`** method of the AudioContext Interface suspends the
+   * progression of time in the audio context, temporarily halting audio
+   * hardware access and reducing CPU/battery usage in the process — this is
+   * useful if you want an application to power down the audio hardware when it
+   * will not be using an audio context for a while.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioContext/suspend)
+   */
   suspend(): Promise<void>;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioContext/resume) */
+  /**
+   * The **`resume()`** method of the AudioContext interface resumes the
+   * progression of time in an audio context that has previously been suspended.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioContext/resume)
+   */
   resume(): Promise<void>;
 
   /**
@@ -18042,7 +22222,12 @@ interface AudioContext extends BaseAudioContext {
    */
   getOutputTimestamp(): AudioTimestamp;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioContext/close) */
+  /**
+   * The **`close()`** method of the AudioContext Interface closes the audio
+   * context, releasing any system audio resources that it uses.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioContext/close)
+   */
   close(): Promise<void>;
 }
 declare var AudioContext: {
@@ -18051,14 +22236,25 @@ declare var AudioContext: {
 };
 
 /**
- * Fired when an {@link OfflineAudioContext} finishes rendering. `renderedBuffer`
- * is the same `AudioBuffer` the `startRendering` promise receives. A zero-delay
- * task dispatches the event before that promise resolves.
+ * The Web Audio API **`OfflineAudioCompletionEvent`** interface represents
+ * events that occur when the processing of an OfflineAudioContext is
+ * terminated. The complete event uses this interface.
+ *
+ * Fired when an {@link OfflineAudioContext} finishes rendering.
+ * `renderedBuffer` is the same `AudioBuffer` the `startRendering` promise
+ * receives. A zero-delay task dispatches the event before that promise
+ * resolves.
  *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/OfflineAudioCompletionEvent)
  */
 interface OfflineAudioCompletionEvent extends Event {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/OfflineAudioCompletionEvent/renderedBuffer) */
+  /**
+   * The **`renderedBuffer`** read-only property of the
+   * OfflineAudioCompletionEvent interface is an AudioBuffer containing the
+   * result of processing an OfflineAudioContext.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/OfflineAudioCompletionEvent/renderedBuffer)
+   */
   readonly renderedBuffer: AudioBuffer;
 }
 declare var OfflineAudioCompletionEvent: {
@@ -18075,34 +22271,66 @@ interface OfflineAudioCompletionEventInit extends EventInit {
 }
 
 /**
+ * The **`OfflineAudioContext`** interface is an AudioContext interface
+ * representing an audio-processing graph built from linked together AudioNodes.
+ * In contrast with a standard AudioContext, an OfflineAudioContext doesn't
+ * render the audio to the device hardware; instead, it generates it, as fast as
+ * it can, and outputs the result to an AudioBuffer.
+ *
  * `startRendering` renders on the calling stack. A zero-delay task then
  * dispatches `complete` and resolves with the same buffer.
  *
  * @throws {@link DOMException} `NotSupportedError` for the same channel,
- * length, rate, and `renderSizeHint` limits as {@link BaseAudioContext.createBuffer}.
+ * length, rate, and `renderSizeHint` limits as {@link
+ * BaseAudioContext.createBuffer}.
  *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/OfflineAudioContext)
  */
 interface OfflineAudioContext extends BaseAudioContext {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/OfflineAudioContext/length) */
+  /**
+   * The **`length`** property of the OfflineAudioContext interface returns an
+   * integer representing the size of the buffer in sample-frames.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/OfflineAudioContext/length)
+   */
   readonly length: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/OfflineAudioContext/oncomplete) */
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/OfflineAudioContext/complete_event)
+   */
   oncomplete:
     | ((this: OfflineAudioContext, ev: OfflineAudioCompletionEvent) => any)
     | null;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/OfflineAudioContext/startRendering) */
+  /**
+   * The **`startRendering()`** method of the OfflineAudioContext Interface
+   * starts rendering the audio graph, taking into account the current
+   * connections and the current scheduled changes.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/OfflineAudioContext/startRendering)
+   */
   startRendering(): Promise<AudioBuffer>;
 
   /**
+   * The **`suspend()`** method of the OfflineAudioContext interface schedules a
+   * suspension of the time progression in the audio context at the specified
+   * time and returns a promise. This is generally useful at the time of
+   * manipulating the audio graph synchronously on OfflineAudioContext.
+   *
    * Pauses at a render quantum boundary.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/OfflineAudioContext/suspend)
    */
   suspend(suspendTime: number): Promise<void>;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/OfflineAudioContext/resume) */
+  /**
+   * The **`resume()`** method of the OfflineAudioContext interface resumes the
+   * progression of time in an audio context that has been suspended. The
+   * promise resolves immediately because the OfflineAudioContext does not
+   * require the audio hardware.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/OfflineAudioContext/resume)
+   */
   resume(): Promise<void>;
 }
 declare var OfflineAudioContext: {
@@ -18116,38 +22344,85 @@ declare var OfflineAudioContext: {
 };
 
 /**
+ * The **`AudioBuffer`** interface represents a short audio asset residing in
+ * memory, created from an audio file using the AudioContext.decodeAudioData()
+ * method, or from raw data using AudioContext.createBuffer(). Once put into an
+ * AudioBuffer, the audio can then be played by being passed into an
+ * AudioBufferSourceNode.
+ *
  * PCM samples.
  *
  * @throws {@link DOMException} `NotSupportedError` when the channel count,
- * length, or sample rate is outside the limits documented on
- * {@link BaseAudioContext.createBuffer}.
+ * length, or sample rate is outside the limits documented on {@link
+ * BaseAudioContext.createBuffer}.
  *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioBuffer)
  */
 interface AudioBuffer {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioBuffer/sampleRate) */
+  /**
+   * The **`sampleRate`** property of the AudioBuffer interface returns a float
+   * representing the sample rate, in samples per second, of the PCM data stored
+   * in the buffer.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioBuffer/sampleRate)
+   */
   readonly sampleRate: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioBuffer/length) */
+  /**
+   * The **`length`** property of the AudioBuffer interface returns an integer
+   * representing the length, in sample-frames, of the PCM data stored in the
+   * buffer.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioBuffer/length)
+   */
   readonly length: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioBuffer/duration) */
+  /**
+   * The **`duration`** property of the AudioBuffer interface returns a double
+   * representing the duration, in seconds, of the PCM data stored in the
+   * buffer.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioBuffer/duration)
+   */
   readonly duration: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioBuffer/numberOfChannels) */
+  /**
+   * The **`numberOfChannels`** property of the AudioBuffer interface returns an
+   * integer representing the number of discrete audio channels described by the
+   * PCM data stored in the buffer.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioBuffer/numberOfChannels)
+   */
   readonly numberOfChannels: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioBuffer/getChannelData) */
+  /**
+   * The **`getChannelData()`** method of the AudioBuffer Interface returns a
+   * Float32Array containing the PCM data associated with the channel, defined
+   * by the channel parameter (with 0 representing the first channel).
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioBuffer/getChannelData)
+   */
   getChannelData(channel: number): Float32Array<ArrayBuffer>;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioBuffer/copyFromChannel) */
+  /**
+   * The **`copyFromChannel()`** method of the AudioBuffer interface copies the
+   * audio sample data from the specified channel of the AudioBuffer to a
+   * specified Float32Array.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioBuffer/copyFromChannel)
+   */
   copyFromChannel(
     destination: Float32Array<ArrayBuffer>,
     channelNumber: number,
     bufferOffset?: number,
   ): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioBuffer/copyToChannel) */
+  /**
+   * The **`copyToChannel()`** method of the AudioBuffer interface copies the
+   * samples to the specified channel of the AudioBuffer, from the source array.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioBuffer/copyToChannel)
+   */
   copyToChannel(
     source: Float32Array<ArrayBuffer>,
     channelNumber: number,
@@ -18180,19 +22455,41 @@ interface AudioBufferOptions {
  */
 interface AudioParam {
   /**
+   * The **`value`** property of the AudioParam interface gets or sets the value
+   * of this AudioParam at the current time. Initially, the value is set to
+   * AudioParam.defaultValue.
+   *
    * The computed value at `currentTime`. Audio-rate inputs are not included.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioParam/value)
    */
   value: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioParam/defaultValue) */
+  /**
+   * The **`defaultValue`** read-only property of the AudioParam interface
+   * represents the initial value of the attributes as defined by the specific
+   * AudioNode creating the AudioParam.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioParam/defaultValue)
+   */
   readonly defaultValue: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioParam/minValue) */
+  /**
+   * The **`minValue`** read-only property of the AudioParam interface
+   * represents the minimum possible value for the parameter's nominal
+   * (effective) range.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioParam/minValue)
+   */
   readonly minValue: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioParam/maxValue) */
+  /**
+   * The **`maxValue`** read-only property of the AudioParam interface
+   * represents the maximum possible value for the parameter's nominal
+   * (effective) range.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioParam/maxValue)
+   */
   readonly maxValue: number;
 
   /**
@@ -18206,25 +22503,49 @@ interface AudioParam {
    */
   automationRate: AutomationRate;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioParam/setValueAtTime) */
+  /**
+   * The **`setValueAtTime()`** method of the AudioParam interface schedules an
+   * instant change to the AudioParam value at a precise time, as measured
+   * against AudioContext.currentTime. The new value is given in the value
+   * parameter.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioParam/setValueAtTime)
+   */
   setValueAtTime(value: number, startTime: number): AudioParam;
 
   /**
-   * Throws `InvalidStateError` when no event is strictly earlier than `endTime`.
+   * The **`linearRampToValueAtTime()`** method of the AudioParam Interface
+   * schedules a gradual linear change in the value of the AudioParam. The
+   * change starts at the time specified for the previous event, follows a
+   * linear ramp to the new value given in the value parameter, and reaches the
+   * new value at the time given in the endTime parameter.
+   *
+   * Throws `InvalidStateError` when no event is strictly earlier than
+   * `endTime`.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioParam/linearRampToValueAtTime)
    */
   linearRampToValueAtTime(value: number, endTime: number): AudioParam;
 
   /**
-   * Throws `RangeError` when `value` is not positive or the previous value is not
-   * positive, and `InvalidStateError` when no event is strictly earlier.
+   * The **`exponentialRampToValueAtTime()`** method of the AudioParam Interface
+   * schedules a gradual exponential change in the value of the AudioParam. The
+   * change starts at the time specified for the previous event, follows an
+   * exponential ramp to the new value given in the value parameter, and reaches
+   * the new value at the time given in the endTime parameter.
+   *
+   * Throws `RangeError` when `value` is not positive or the previous value is
+   * not positive, and `InvalidStateError` when no event is strictly earlier.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioParam/exponentialRampToValueAtTime)
    */
   exponentialRampToValueAtTime(value: number, endTime: number): AudioParam;
 
   /**
+   * The **`setTargetAtTime()`** method of the AudioParam interface schedules
+   * the start of a gradual change to the AudioParam value. This is useful for
+   * decay or release portions of ADSR envelopes.
+   *
    * Throws `RangeError` when `timeConstant` is not positive.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioParam/setTargetAtTime)
@@ -18236,8 +22557,13 @@ interface AudioParam {
   ): AudioParam;
 
   /**
+   * The **`setValueCurveAtTime()`** method of the AudioParam interface
+   * schedules the parameter's value to change following a curve defined by a
+   * list of values.
+   *
    * Throws `InvalidStateError` when `values` has fewer than two samples or the
-   * curve overlaps an event. Throws `RangeError` when `duration` is not positive.
+   * curve overlaps an event. Throws `RangeError` when `duration` is not
+   * positive.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioParam/setValueCurveAtTime)
    */
@@ -18248,6 +22574,9 @@ interface AudioParam {
   ): AudioParam;
 
   /**
+   * The **`cancelScheduledValues()`** method of the AudioParam Interface
+   * cancels all scheduled future changes to the AudioParam.
+   *
    * Removes events at or after `cancelTime`. An in-progress curve stays.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioParam/cancelScheduledValues)
@@ -18255,7 +22584,12 @@ interface AudioParam {
   cancelScheduledValues(cancelTime: number): AudioParam;
 
   /**
-   * Holds the value at `cancelTime`. A following ramp is shortened to that time.
+   * The **`cancelAndHoldAtTime()`** method of the AudioParam interface cancels
+   * all scheduled future changes to the AudioParam but holds its value at a
+   * given time until further changes are made using other methods.
+   *
+   * Holds the value at `cancelTime`. A following ramp is shortened to that
+   * time.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioParam/cancelAndHoldAtTime)
    */
@@ -18321,16 +22655,38 @@ declare var AudioParamMap: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioNode)
  */
 interface AudioNode extends EventTarget {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioNode/context) */
+  /**
+   * The read-only **`context`** property of the AudioNode interface returns the
+   * associated BaseAudioContext, that is the object representing the processing
+   * graph the node is participating in.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioNode/context)
+   */
   readonly context: BaseAudioContext;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioNode/numberOfInputs) */
+  /**
+   * The **`numberOfInputs`** read-only property of the AudioNode interface
+   * returns the number of inputs feeding the node. Source nodes are defined as
+   * nodes having a numberOfInputs property with a value of 0.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioNode/numberOfInputs)
+   */
   readonly numberOfInputs: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioNode/numberOfOutputs) */
+  /**
+   * The **`numberOfOutputs`** read-only property of the AudioNode interface
+   * returns the number of outputs coming out of the node. Destination nodes —
+   * like AudioDestinationNode — have a value of 0 for this attribute.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioNode/numberOfOutputs)
+   */
   readonly numberOfOutputs: number;
 
   /**
+   * The **`channelCount`** property of the AudioNode interface represents an
+   * integer used to determine how many channels are used when up-mixing and
+   * down-mixing connections to any inputs to the node.
+   *
    * @throws {@link DOMException} `NotSupportedError` when the count is 0 or
    * greater than 32, or when this node cannot use that count.
    * @throws {@link DOMException} `IndexSizeError` when the count exceeds the
@@ -18341,19 +22697,39 @@ interface AudioNode extends EventTarget {
   channelCount: number;
 
   /**
+   * The **`channelCountMode`** property of the AudioNode interface represents
+   * an enumerated value describing the way channels must be matched between the
+   * node's inputs and outputs.
+   *
    * An unrecognized value leaves the previous mode.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioNode/channelCountMode)
    */
   channelCountMode: ChannelCountMode;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioNode/channelInterpretation) */
+  /**
+   * The **`channelInterpretation`** property of the AudioNode interface
+   * represents an enumerated value describing how input channels are mapped to
+   * output channels when the number of inputs/outputs is different. For
+   * example, this setting defines how a mono input will be up-mixed to a stereo
+   * or 5.1 channel output, or how a quad channel input will be down-mixed to a
+   * stereo or mono output.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioNode/channelInterpretation)
+   */
   channelInterpretation: ChannelInterpretation;
 
   /**
+   * The **`connect()`** method of the AudioNode interface lets you connect one
+   * of the node's outputs to a target, which may be either another AudioNode
+   * (thereby directing the sound data to the specified node) or an AudioParam,
+   * so that the node's output data is automatically used to change the value of
+   * that parameter over time.
+   *
    * @throws {@link DOMException} `InvalidAccessError` when the parameter
    * belongs to a different context.
-   * @throws {@link DOMException} `IndexSizeError` when `output` is out of range.
+   * @throws {@link DOMException} `IndexSizeError` when `output` is out of
+   * range.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioNode/connect)
    */
@@ -18365,6 +22741,9 @@ interface AudioNode extends EventTarget {
   connect(destinationParam: AudioParam, output?: number): void;
 
   /**
+   * The **`disconnect()`** method of the AudioNode interface lets you
+   * disconnect one or more nodes from the node on which the method is called.
+   *
    * An out-of-range `output` or `input` throws `IndexSizeError` before the
    * connection is checked.
    *
@@ -18389,10 +22768,21 @@ declare var AudioNode: {
 };
 
 /**
+ * The **`AudioDestinationNode`** interface represents the end destination of an
+ * audio graph in a given context — usually the speakers of your device. It can
+ * also be the node that will "record" the audio data when used with an
+ * OfflineAudioContext.
+ *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioDestinationNode)
  */
 interface AudioDestinationNode extends AudioNode {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioDestinationNode/maxChannelCount) */
+  /**
+   * The **`maxChannelCount`** property of the AudioDestinationNode interface is
+   * an unsigned long defining the maximum amount of channels that the physical
+   * device can handle.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioDestinationNode/maxChannelCount)
+   */
   readonly maxChannelCount: number;
 }
 declare var AudioDestinationNode: {
@@ -18401,21 +22791,35 @@ declare var AudioDestinationNode: {
 };
 
 /**
+ * The **`AudioScheduledSourceNode`** interface—part of the Web Audio API—is a
+ * parent interface for several types of audio source node interfaces which
+ * share the ability to be started and stopped, optionally at specified times.
+ * Specifically, this interface defines the start() and stop() methods, as well
+ * as the ended event.
+ *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioScheduledSourceNode)
  */
 interface AudioScheduledSourceNode extends AudioNode {
   /**
+   * The **`start()`** method on AudioScheduledSourceNode schedules a sound to
+   * begin playback at the specified time. If no time is specified, then the
+   * sound begins playing immediately.
+   *
    * On a realtime context, `when` follows `currentTime`. A `when` later than
    * `currentTime` stays on that clock, so slices scheduled while the render
-   * head is paused still meet. While rendering lags and `when` is at or
-   * before `currentTime`, the time is measured from the rendered sample
-   * position, so a start at `currentTime` plays on the sample being rendered.
+   * head is paused still meet. While rendering lags and `when` is at or before
+   * `currentTime`, the time is measured from the rendered sample position, so a
+   * start at `currentTime` plays on the sample being rendered.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioScheduledSourceNode/start)
    */
   start(when?: number): void;
 
   /**
+   * The **`stop()`** method on AudioScheduledSourceNode schedules a sound to
+   * cease playback at the specified time. If no time is specified, then the
+   * sound stops playing immediately.
+   *
    * `when` uses the same clock as `start`.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioScheduledSourceNode/stop)
@@ -18436,10 +22840,20 @@ declare var AudioScheduledSourceNode: {
 };
 
 /**
+ * The **`GainNode`** interface represents a change in volume. It is an
+ * AudioNode audio-processing module that causes a given gain to be applied to
+ * the input data before its propagation to the output. A GainNode always has
+ * exactly one input and one output, both with the same number of channels.
+ *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GainNode)
  */
 interface GainNode extends AudioNode {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GainNode/gain) */
+  /**
+   * The **`gain`** property of the GainNode interface is an a-rate AudioParam
+   * representing the amount of gain to apply.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GainNode/gain)
+   */
   readonly gain: AudioParam;
 }
 declare var GainNode: {
@@ -18460,10 +22874,24 @@ interface AudioNodeOptions {
 }
 
 /**
+ * The **`ConstantSourceNode`** interface—part of the Web Audio API—represents
+ * an audio source (based upon AudioScheduledSourceNode) whose output is single
+ * unchanging value. This makes it useful for cases in which you need a constant
+ * value coming in from an audio source. In addition, it can be used like a
+ * constructible AudioParam by automating the value of its offset or by
+ * connecting another node to it; see Controlling multiple parameters with
+ * ConstantSourceNode.
+ *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ConstantSourceNode)
  */
 interface ConstantSourceNode extends AudioScheduledSourceNode {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ConstantSourceNode/offset) */
+  /**
+   * The read-only **`offset`** property of the ConstantSourceNode interface
+   * returns an AudioParam object indicating the numeric a-rate value which is
+   * always returned by the source when asked for the next sample.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ConstantSourceNode/offset)
+   */
   readonly offset: AudioParam;
 }
 declare var ConstantSourceNode: {
@@ -18480,19 +22908,47 @@ interface ConstantSourceOptions {
 }
 
 /**
+ * The **`OscillatorNode`** interface represents a periodic waveform, such as a
+ * sine wave. It is an AudioScheduledSourceNode audio-processing module that
+ * causes a specified frequency of a given wave to be created—in effect, a
+ * constant tone.
+ *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/OscillatorNode)
  */
 interface OscillatorNode extends AudioScheduledSourceNode {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/OscillatorNode/type) */
+  /**
+   * The **`type`** property of the OscillatorNode interface specifies what
+   * shape of waveform the oscillator will output. There are several common
+   * waveforms available, as well as an option to specify a custom waveform
+   * shape. The shape of the waveform will affect the tone that is produced.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/OscillatorNode/type)
+   */
   type: OscillatorType;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/OscillatorNode/frequency) */
+  /**
+   * The **`frequency`** property of the OscillatorNode interface is an a-rate
+   * AudioParam representing the frequency of oscillation in hertz.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/OscillatorNode/frequency)
+   */
   readonly frequency: AudioParam;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/OscillatorNode/detune) */
+  /**
+   * The **`detune`** property of the OscillatorNode interface is an a-rate
+   * AudioParam representing detuning of oscillation in cents.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/OscillatorNode/detune)
+   */
   readonly detune: AudioParam;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/OscillatorNode/setPeriodicWave) */
+  /**
+   * The **`setPeriodicWave()`** method of the OscillatorNode interface is used
+   * to point to a PeriodicWave defining a periodic waveform that can be used to
+   * shape the oscillator's output, when type is custom.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/OscillatorNode/setPeriodicWave)
+   */
   setPeriodicWave(periodicWave: PeriodicWave): void;
 }
 declare var OscillatorNode: {
@@ -18509,6 +22965,10 @@ interface OscillatorOptions extends AudioNodeOptions {
 }
 
 /**
+ * The **`AudioBufferSourceNode`** interface is an AudioScheduledSourceNode
+ * which represents an audio source consisting of in-memory audio data, stored
+ * in an AudioBuffer.
+ *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioBufferSourceNode)
  */
 interface AudioBufferSourceNode extends AudioScheduledSourceNode {
@@ -18528,6 +22988,10 @@ interface AudioBufferSourceNode extends AudioScheduledSourceNode {
   buffer: AudioBuffer | null;
 
   /**
+   * The **`playbackRate`** read-only property of the AudioBufferSourceNode
+   * interface is a k-rate AudioParam that defines the speed at which the audio
+   * asset will be played.
+   *
    * k-rate. Setting `automationRate` to `"a-rate"` throws `InvalidStateError`.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioBufferSourceNode/playbackRate)
@@ -18535,6 +22999,9 @@ interface AudioBufferSourceNode extends AudioScheduledSourceNode {
   readonly playbackRate: AudioParam;
 
   /**
+   * The **`detune`** property of the AudioBufferSourceNode interface is a
+   * k-rate AudioParam representing detuning of oscillation in cents.
+   *
    * k-rate. Setting `automationRate` to `"a-rate"` throws `InvalidStateError`.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioBufferSourceNode/detune)
@@ -18559,13 +23026,32 @@ interface AudioBufferSourceNode extends AudioScheduledSourceNode {
    */
   start(when?: number, offset?: number, duration?: number): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioBufferSourceNode/loop) */
+  /**
+   * The **`loop`** property of the AudioBufferSourceNode interface is a Boolean
+   * indicating if the audio asset must be replayed when the end of the
+   * AudioBuffer is reached.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioBufferSourceNode/loop)
+   */
   loop: boolean;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioBufferSourceNode/loopStart) */
+  /**
+   * The **`loopStart`** property of the AudioBufferSourceNode interface is a
+   * floating-point value indicating, in seconds, where in the AudioBuffer the
+   * restart of the play must happen.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioBufferSourceNode/loopStart)
+   */
   loopStart: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioBufferSourceNode/loopEnd) */
+  /**
+   * The **`loopEnd`** property of the AudioBufferSourceNode interface specifies
+   * is a floating point number specifying, in seconds, at what offset into
+   * playing the AudioBuffer playback should loop back to the time indicated by
+   * the loopStart property. This is only used if the loop property is true.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioBufferSourceNode/loopEnd)
+   */
   loopEnd: number;
 }
 declare var AudioBufferSourceNode: {
@@ -18593,6 +23079,10 @@ interface PeriodicWaveOptions extends PeriodicWaveConstraints {
 }
 
 /**
+ * The **`AudioWorklet`** interface of the Web Audio API is used to supply
+ * custom audio processing scripts that execute in a separate thread to provide
+ * very low latency audio processing. Available only in secure contexts.
+ *
  * Loads worklet processors.
  *
  * The processor realm has {@link WorkletPerformance} and a replaceable
@@ -18653,7 +23143,13 @@ interface WorkletOptions {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioWorkletNode)
  */
 interface AudioWorkletNode extends AudioNode {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioWorkletNode/port) */
+  /**
+   * The read-only **`port`** property of the AudioWorkletNode interface returns
+   * the associated MessagePort. It can be used to communicate between the node
+   * and its associated AudioWorkletProcessor.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioWorkletNode/port)
+   */
   readonly port: MessagePort;
 
   /**
@@ -18661,7 +23157,14 @@ interface AudioWorkletNode extends AudioNode {
    */
   onprocessorerror: ((this: AudioWorkletNode, ev: ErrorEvent) => any) | null;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioWorkletNode/parameters) */
+  /**
+   * The read-only **`parameters`** property of the AudioWorkletNode interface
+   * returns the associated AudioParamMap — that is, a Map-like collection of
+   * AudioParam objects. They are instantiated during creation of the underlying
+   * AudioWorkletProcessor according to its parameterDescriptors static getter.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioWorkletNode/parameters)
+   */
   readonly parameters: AudioParamMap;
 }
 declare var AudioWorkletNode: {
@@ -18683,6 +23186,11 @@ interface AudioWorkletNodeOptions extends AudioNodeOptions {
 }
 
 /**
+ * The **`AudioListener`** interface represents the position and orientation of
+ * the unique person listening to the audio scene, and is used in audio
+ * spatialization. All PannerNodes spatialize in relation to the AudioListener
+ * stored in the BaseAudioContext.listener attribute.
+ *
  * The listener a `PannerNode` spatializes against.
  *
  * @throws {@link TypeError} Illegal constructor.
@@ -18690,42 +23198,106 @@ interface AudioWorkletNodeOptions extends AudioNodeOptions {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioListener)
  */
 interface AudioListener {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioListener/positionX) */
+  /**
+   * The **`positionX`** read-only property of the AudioListener interface is an
+   * AudioParam representing the x position of the listener in 3D cartesian
+   * space.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioListener/positionX)
+   */
   readonly positionX: AudioParam;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioListener/positionY) */
+  /**
+   * The **`positionY`** read-only property of the AudioListener interface is an
+   * AudioParam representing the y position of the listener in 3D cartesian
+   * space.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioListener/positionY)
+   */
   readonly positionY: AudioParam;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioListener/positionZ) */
+  /**
+   * The **`positionZ`** read-only property of the AudioListener interface is an
+   * AudioParam representing the z position of the listener in 3D cartesian
+   * space.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioListener/positionZ)
+   */
   readonly positionZ: AudioParam;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioListener/forwardX) */
+  /**
+   * The **`forwardX`** read-only property of the AudioListener interface is an
+   * AudioParam representing the x value of the direction vector defining the
+   * forward direction the listener is pointing in.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioListener/forwardX)
+   */
   readonly forwardX: AudioParam;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioListener/forwardY) */
+  /**
+   * The **`forwardY`** read-only property of the AudioListener interface is an
+   * AudioParam representing the y value of the direction vector defining the
+   * forward direction the listener is pointing in.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioListener/forwardY)
+   */
   readonly forwardY: AudioParam;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioListener/forwardZ) */
+  /**
+   * The **`forwardZ`** read-only property of the AudioListener interface is an
+   * AudioParam representing the z value of the direction vector defining the
+   * forward direction the listener is pointing in.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioListener/forwardZ)
+   */
   readonly forwardZ: AudioParam;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioListener/upX) */
+  /**
+   * The **`upX`** read-only property of the AudioListener interface is an
+   * AudioParam representing the x value of the direction vector defining the up
+   * direction the listener is pointing in.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioListener/upX)
+   */
   readonly upX: AudioParam;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioListener/upY) */
+  /**
+   * The **`upY`** read-only property of the AudioListener interface is an
+   * AudioParam representing the y value of the direction vector defining the up
+   * direction the listener is pointing in.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioListener/upY)
+   */
   readonly upY: AudioParam;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioListener/upZ) */
+  /**
+   * The **`upZ`** read-only property of the AudioListener interface is an
+   * AudioParam representing the z value of the direction vector defining the up
+   * direction the listener is pointing in.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioListener/upZ)
+   */
   readonly upZ: AudioParam;
 
   /**
-   * @throws {TypeError} when a coordinate is not a finite single-precision float.
+   * The **`setPosition()`** method of the AudioListener Interface defines the
+   * position of the listener.
+   *
+   * @deprecated
+   * @throws {TypeError} when a coordinate is not a finite single-precision
+   * float.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioListener/setPosition)
    */
   setPosition(x: number, y: number, z: number): void;
 
   /**
-   * @throws {TypeError} when a coordinate is not a finite single-precision float.
+   * The **`setOrientation()`** method of the AudioListener interface defines
+   * the orientation of the listener.
+   *
+   * @deprecated
+   * @throws {TypeError} when a coordinate is not a finite single-precision
+   * float.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioListener/setOrientation)
    */
@@ -18744,6 +23316,10 @@ declare var AudioListener: {
 };
 
 /**
+ * The **`DelayNode`** interface represents a delay-line; an AudioNode
+ * audio-processing module that causes a delay between the arrival of an input
+ * data and its propagation to the output.
+ *
  * Delays the input by `delayTime` seconds.
  *
  * @throws {@link DOMException} `NotSupportedError` when `maxDelayTime` is not
@@ -18752,7 +23328,12 @@ declare var AudioListener: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DelayNode)
  */
 interface DelayNode extends AudioNode {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DelayNode/delayTime) */
+  /**
+   * The **`delayTime`** property of the DelayNode interface is an a-rate
+   * AudioParam representing the amount of delay to apply.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DelayNode/delayTime)
+   */
   readonly delayTime: AudioParam;
 }
 declare var DelayNode: {
@@ -18767,31 +23348,68 @@ interface DelayOptions extends AudioNodeOptions {
 }
 
 /**
+ * The **`BiquadFilterNode`** interface represents a simple low-order filter,
+ * and is created using the BaseAudioContext/createBiquadFilter method. It is an
+ * AudioNode that can represent different kinds of filters, tone control
+ * devices, and graphic equalizers. A BiquadFilterNode always has exactly one
+ * input and one output.
+ *
  * An unrecognized `type` in the constructor dictionary throws `TypeError`.
  *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/BiquadFilterNode)
  */
 interface BiquadFilterNode extends AudioNode {
   /**
+   * The **`type`** property of the BiquadFilterNode interface is a string
+   * (enum) value defining the kind of filtering algorithm the node is
+   * implementing.
+   *
    * An unrecognized value leaves the previous type.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/BiquadFilterNode/type)
    */
   type: BiquadFilterType;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/BiquadFilterNode/frequency) */
+  /**
+   * The **`frequency`** property of the BiquadFilterNode interface is an a-rate
+   * AudioParam — a double representing a frequency in the current filtering
+   * algorithm measured in hertz (Hz).
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/BiquadFilterNode/frequency)
+   */
   readonly frequency: AudioParam;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/BiquadFilterNode/detune) */
+  /**
+   * The **`detune`** property of the BiquadFilterNode interface is an a-rate
+   * AudioParam representing detuning of the frequency in cents.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/BiquadFilterNode/detune)
+   */
   readonly detune: AudioParam;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/BiquadFilterNode/Q) */
+  /**
+   * The **`Q`** property of the BiquadFilterNode interface is an a-rate
+   * AudioParam, a double representing a Q factor, or quality factor.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/BiquadFilterNode/Q)
+   */
   readonly Q: AudioParam;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/BiquadFilterNode/gain) */
+  /**
+   * The **`gain`** property of the BiquadFilterNode interface is an a-rate
+   * AudioParam — a double representing the gain used in the current filtering
+   * algorithm.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/BiquadFilterNode/gain)
+   */
   readonly gain: AudioParam;
 
   /**
+   * The **`getFrequencyResponse()`** method of the BiquadFilterNode interface
+   * takes the current filtering algorithm's settings and calculates the
+   * frequency response for frequencies specified in a specified array of
+   * frequencies.
+   *
    * @throws {@link DOMException} `InvalidAccessError` when the arrays have
    * different lengths.
    * @throws {@link TypeError} When an argument is not a `Float32Array`, or a
@@ -18823,6 +23441,12 @@ interface BiquadFilterOptions extends AudioNodeOptions {
 }
 
 /**
+ * The **`IIRFilterNode`** interface of the Web Audio API is an AudioNode
+ * processor which implements a general infinite impulse response (IIR) filter;
+ * this type of filter can be used to implement tone control devices and graphic
+ * equalizers as well. It lets the parameters of the filter response be
+ * specified, so that it can be tuned as needed.
+ *
  * @throws {@link TypeError} When `feedforward` or `feedback` is missing.
  * @throws {@link DOMException} `NotSupportedError` when a coefficient list
  * length is outside 1 through 20.
@@ -18833,6 +23457,11 @@ interface BiquadFilterOptions extends AudioNodeOptions {
  */
 interface IIRFilterNode extends AudioNode {
   /**
+   * The **`getFrequencyResponse()`** method of the IIRFilterNode interface
+   * takes the current filtering algorithm's settings and calculates the
+   * frequency response for frequencies specified in a specified array of
+   * frequencies.
+   *
    * @throws {@link DOMException} `InvalidAccessError` when the arrays have
    * different lengths.
    * @throws {@link TypeError} When an argument is not a `Float32Array`, or a
@@ -18858,20 +23487,32 @@ interface IIRFilterOptions extends AudioNodeOptions {
 }
 
 /**
+ * The **`WaveShaperNode`** interface represents a non-linear distorter.
+ *
  * Oversampling interpolates from the previous sample, shapes each step, and
  * averages back down. It does not use a half-band filter. An unrecognized
  * `oversample` in the constructor dictionary throws `TypeError`.
  *
- * @throws {@link DOMException} `InvalidStateError` when `curve` has fewer
- * than two values.
+ * @throws {@link DOMException} `InvalidStateError` when `curve` has fewer than
+ * two values.
  *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WaveShaperNode)
  */
 interface WaveShaperNode extends AudioNode {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WaveShaperNode/curve) */
+  /**
+   * The **`curve`** property of the WaveShaperNode interface is a Float32Array
+   * of numbers describing the distortion to apply.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WaveShaperNode/curve)
+   */
   curve: Float32Array<ArrayBuffer> | null;
 
   /**
+   * The **`oversample`** property of the WaveShaperNode interface is an
+   * enumerated value indicating if oversampling must be used. Oversampling is a
+   * technique for creating more samples (up-sampling) before applying a
+   * distortion effect to the audio signal.
+   *
    * An unrecognized value leaves the previous mode.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WaveShaperNode/oversample)
@@ -18890,15 +23531,26 @@ interface WaveShaperOptions extends AudioNodeOptions {
 }
 
 /**
+ * The **`StereoPannerNode`** interface of the Web Audio API represents a simple
+ * stereo panner node that can be used to pan an audio stream left or right. It
+ * is an AudioNode audio-processing module that positions an incoming audio
+ * stream in a stereo image using a low-cost equal-power panning algorithm.
+ *
  * Equal-power stereo pan. The output is stereo.
  *
- * @throws {@link DOMException} `NotSupportedError` when `channelCount` is
- * above 2 or `channelCountMode` is `"max"`.
+ * @throws {@link DOMException} `NotSupportedError` when `channelCount` is above
+ * 2 or `channelCountMode` is `"max"`.
  *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/StereoPannerNode)
  */
 interface StereoPannerNode extends AudioNode {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/StereoPannerNode/pan) */
+  /**
+   * The **`pan`** property of the StereoPannerNode interface is an a-rate
+   * AudioParam representing the amount of panning to apply. The value can range
+   * between -1 (full left pan) and 1 (full right pan).
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/StereoPannerNode/pan)
+   */
   readonly pan: AudioParam;
 }
 declare var StereoPannerNode: {
@@ -18915,11 +23567,17 @@ interface StereoPannerOptions extends AudioNodeOptions {
 }
 
 /**
- * `"equalpower"` uses equal-power gains. `"HRTF"` delays the far ear. The output
- * is stereo.
+ * The **`PannerNode`** interface defines an audio-processing object that
+ * represents the location, direction, and behavior of an audio source signal in
+ * a simulated physical space. This AudioNode uses right-hand Cartesian
+ * coordinates to describe the source's position as a vector and its orientation
+ * as a 3D directional cone.
  *
- * @throws {@link DOMException} `NotSupportedError` when `channelCount` is
- * above 2 or `channelCountMode` is `"max"`.
+ * `"equalpower"` uses equal-power gains. `"HRTF"` delays the far ear. The
+ * output is stereo.
+ *
+ * @throws {@link DOMException} `NotSupportedError` when `channelCount` is above
+ * 2 or `channelCountMode` is `"max"`.
  * @throws {@link TypeError} When `panningModel` or `distanceModel` is not a
  * supported value.
  * @throws {@link RangeError} When `refDistance` is negative, `maxDistance` is
@@ -18931,6 +23589,10 @@ interface StereoPannerOptions extends AudioNodeOptions {
  */
 interface PannerNode extends AudioNode {
   /**
+   * The **`panningModel`** property of the PannerNode interface is an
+   * enumerated value determining which spatialization algorithm to use to
+   * position the audio in 3D space.
+   *
    * `"equalpower"` or `"HRTF"`.
    *
    * @throws {@link TypeError} When the value is not a supported model.
@@ -18939,43 +23601,132 @@ interface PannerNode extends AudioNode {
    */
   panningModel: PanningModelType;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/PannerNode/positionX) */
+  /**
+   * The **`positionX`** property of the PannerNode interface specifies the X
+   * coordinate of the audio source's position in 3D Cartesian coordinates,
+   * corresponding to the horizontal axis (left-right).
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PannerNode/positionX)
+   */
   readonly positionX: AudioParam;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/PannerNode/positionY) */
+  /**
+   * The **`positionY`** property of the PannerNode interface specifies the Y
+   * coordinate of the audio source's position in 3D Cartesian coordinates,
+   * corresponding to the vertical axis (top-bottom). The complete vector is
+   * defined by the position of the audio source, given as (positionX,
+   * positionY, positionZ), and the orientation of the audio source (that is,
+   * the direction in which it's facing), given as (orientationX, orientationY,
+   * orientationZ).
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PannerNode/positionY)
+   */
   readonly positionY: AudioParam;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/PannerNode/positionZ) */
+  /**
+   * The **`positionZ`** property of the PannerNode interface specifies the Z
+   * coordinate of the audio source's position in 3D Cartesian coordinates,
+   * corresponding to the depth axis (behind-in front of the listener). The
+   * complete vector is defined by the position of the audio source, given as
+   * (positionX, positionY, positionZ), and the orientation of the audio source
+   * (that is, the direction in which it's facing), given as (orientationX,
+   * orientationY, orientationZ).
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PannerNode/positionZ)
+   */
   readonly positionZ: AudioParam;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/PannerNode/orientationX) */
+  /**
+   * The **`orientationX`** property of the PannerNode interface indicates the X
+   * (horizontal) component of the direction in which the audio source is
+   * facing, in a 3D Cartesian coordinate space.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PannerNode/orientationX)
+   */
   readonly orientationX: AudioParam;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/PannerNode/orientationY) */
+  /**
+   * The **`orientationY`** property of the PannerNode interface indicates the Y
+   * (vertical) component of the direction the audio source is facing, in 3D
+   * Cartesian coordinate space.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PannerNode/orientationY)
+   */
   readonly orientationY: AudioParam;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/PannerNode/orientationZ) */
+  /**
+   * The **`orientationZ`** property of the PannerNode interface indicates the Z
+   * (depth) component of the direction the audio source is facing, in 3D
+   * Cartesian coordinate space.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PannerNode/orientationZ)
+   */
   readonly orientationZ: AudioParam;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/PannerNode/distanceModel) */
+  /**
+   * The **`distanceModel`** property of the PannerNode interface is an
+   * enumerated value determining which algorithm to use to reduce the volume of
+   * the audio source as it moves away from the listener.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PannerNode/distanceModel)
+   */
   distanceModel: DistanceModelType;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/PannerNode/refDistance) */
+  /**
+   * The **`refDistance`** property of the PannerNode interface is a double
+   * value representing the reference distance for reducing volume as the audio
+   * source moves further from the listener – i.e., the distance at which the
+   * volume reduction starts taking effect. This value is used by all distance
+   * models.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PannerNode/refDistance)
+   */
   refDistance: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/PannerNode/maxDistance) */
+  /**
+   * The **`maxDistance`** property of the PannerNode interface is a double
+   * value representing the maximum distance between the audio source and the
+   * listener, after which the volume is not reduced any further. This value is
+   * used only by the linear distance model.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PannerNode/maxDistance)
+   */
   maxDistance: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/PannerNode/rolloffFactor) */
+  /**
+   * The **`rolloffFactor`** property of the PannerNode interface is a double
+   * value describing how quickly the volume is reduced as the source moves away
+   * from the listener. This value is used by all distance models. The
+   * rolloffFactor property's default value is 1.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PannerNode/rolloffFactor)
+   */
   rolloffFactor: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/PannerNode/coneInnerAngle) */
+  /**
+   * The **`coneInnerAngle`** property of the PannerNode interface is a double
+   * value describing the angle, in degrees, of a cone inside of which there
+   * will be no volume reduction.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PannerNode/coneInnerAngle)
+   */
   coneInnerAngle: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/PannerNode/coneOuterAngle) */
+  /**
+   * The **`coneOuterAngle`** property of the PannerNode interface is a double
+   * value describing the angle, in degrees, of a cone outside of which the
+   * volume will be reduced by a constant value, defined by the coneOuterGain
+   * property.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PannerNode/coneOuterAngle)
+   */
   coneOuterAngle: number;
 
   /**
+   * The **`coneOuterGain`** property of the PannerNode interface is a double
+   * value, describing the amount of volume reduction outside the cone, defined
+   * by the coneOuterAngle attribute.
+   *
    * @throws {@link DOMException} `InvalidStateError` when the value is outside
    * 0 through 1.
    *
@@ -18984,14 +23735,27 @@ interface PannerNode extends AudioNode {
   coneOuterGain: number;
 
   /**
-   * @throws {TypeError} when a coordinate is not a finite single-precision float.
+   * The **`setPosition()`** method of the PannerNode Interface defines the
+   * position of the audio source relative to the listener (represented by an
+   * AudioListener object stored in the BaseAudioContext.listener attribute.)
+   * The three parameters x, y and z are unitless and describe the source's
+   * position in 3D space using the right-hand Cartesian coordinate system.
+   *
+   * @deprecated
+   * @throws {TypeError} when a coordinate is not a finite single-precision
+   * float.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PannerNode/setPosition)
    */
   setPosition(x: number, y: number, z: number): void;
 
   /**
-   * @throws {TypeError} when a coordinate is not a finite single-precision float.
+   * The **`setOrientation()`** method of the PannerNode Interface defines the
+   * direction the audio source is playing in.
+   *
+   * @deprecated
+   * @throws {TypeError} when a coordinate is not a finite single-precision
+   * float.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PannerNode/setOrientation)
    */
@@ -19021,29 +23785,43 @@ interface PannerOptions extends AudioNodeOptions {
 }
 
 /**
+ * The **`ConvolverNode`** interface is an AudioNode that performs a Linear
+ * Convolution on a given AudioBuffer, often used to achieve a reverb effect. A
+ * ConvolverNode always has exactly one input and one output.
+ *
  * A buffer whose sample rate differs from the context is linearly resampled.
  * Changing `normalize` does not rescale until `buffer` is set again.
  *
- * @throws {@link DOMException} `NotSupportedError` when `channelCount` is
- * above 2, `channelCountMode` is `"max"`, or the impulse response has a
- * channel count other than 1, 2, or 4.
+ * @throws {@link DOMException} `NotSupportedError` when `channelCount` is above
+ * 2, `channelCountMode` is `"max"`, or the impulse response has a channel count
+ * other than 1, 2, or 4.
  *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ConvolverNode)
  */
 interface ConvolverNode extends AudioNode {
   /**
-   * A buffer whose sample rate differs from the context is linearly
-   * resampled to the context rate.
+   * The **`buffer`** property of the ConvolverNode interface represents a mono,
+   * stereo, or 4-channel AudioBuffer containing the (possibly multichannel)
+   * impulse response used by the ConvolverNode to create the reverb effect.
    *
-   * @throws {@link DOMException} `NotSupportedError` when the resampled
-   * buffer would be longer than 20000000 frames, or the buffer does not have
-   * 1, 2, or 4 channels.
+   * A buffer whose sample rate differs from the context is linearly resampled
+   * to the context rate.
+   *
+   * @throws {@link DOMException} `NotSupportedError` when the resampled buffer
+   * would be longer than 20000000 frames, or the buffer does not have 1, 2, or
+   * 4 channels.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ConvolverNode/buffer)
    */
   buffer: AudioBuffer | null;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ConvolverNode/normalize) */
+  /**
+   * The **`normalize`** property of the ConvolverNode interface is a boolean
+   * that controls whether the impulse response from the buffer will be scaled
+   * by an equal-power normalization when the buffer attribute is set, or not.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ConvolverNode/normalize)
+   */
   normalize: boolean;
 }
 declare var ConvolverNode: {
@@ -19058,30 +23836,69 @@ interface ConvolverOptions extends AudioNodeOptions {
 }
 
 /**
+ * The **`DynamicsCompressorNode`** interface provides a compression effect,
+ * which lowers the volume of the loudest parts of a signal. Compression can
+ * help prevent clipping and distortion when multiple sounds are combined, and
+ * it is also used in music production and game audio for dynamic control, tone
+ * shaping, and creative effects. DynamicsCompressorNode is an AudioNode that
+ * has exactly one input and one output.
+ *
  * Compression has no look-ahead. `"automatic"` locks `makeupGain`. `reduction`
  * is the last sample of the quantum, in decibels.
  *
- * @throws {@link DOMException} `NotSupportedError` when `channelCount` is
- * above 2 or `channelCountMode` is `"max"`.
+ * @throws {@link DOMException} `NotSupportedError` when `channelCount` is above
+ * 2 or `channelCountMode` is `"max"`.
  * @throws {@link TypeError} When `makeupGain` is neither a number nor
  * `"automatic"`.
  *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DynamicsCompressorNode)
  */
 interface DynamicsCompressorNode extends AudioNode {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DynamicsCompressorNode/threshold) */
+  /**
+   * The **`threshold`** property of the DynamicsCompressorNode interface is a
+   * k-rate AudioParam representing the decibel value above which the
+   * compression will start taking effect.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DynamicsCompressorNode/threshold)
+   */
   readonly threshold: AudioParam;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DynamicsCompressorNode/knee) */
+  /**
+   * The **`knee`** property of the DynamicsCompressorNode interface is a k-rate
+   * AudioParam containing a decibel value representing the range above the
+   * threshold where the curve smoothly transitions to the compressed portion.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DynamicsCompressorNode/knee)
+   */
   readonly knee: AudioParam;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DynamicsCompressorNode/ratio) */
+  /**
+   * The **`ratio`** property of the DynamicsCompressorNode interface Is a
+   * k-rate AudioParam representing the amount of change, in dB, needed in the
+   * input for a 1 dB change in the output.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DynamicsCompressorNode/ratio)
+   */
   readonly ratio: AudioParam;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DynamicsCompressorNode/attack) */
+  /**
+   * The **`attack`** property of the DynamicsCompressorNode interface is a
+   * k-rate AudioParam representing the amount of time, in seconds, required to
+   * reduce the gain by 10 dB. It defines how quickly the signal is adapted when
+   * its volume is increased.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DynamicsCompressorNode/attack)
+   */
   readonly attack: AudioParam;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DynamicsCompressorNode/release) */
+  /**
+   * The **`release`** property of the DynamicsCompressorNode interface Is a
+   * k-rate AudioParam representing the amount of time, in seconds, required to
+   * increase the gain by 10 dB. It defines how quick the signal is adapted when
+   * its volume is reduced.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DynamicsCompressorNode/release)
+   */
   readonly release: AudioParam;
 
   /**
@@ -19092,7 +23909,13 @@ interface DynamicsCompressorNode extends AudioNode {
    */
   readonly makeupGain: AudioParam;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/DynamicsCompressorNode/reduction) */
+  /**
+   * The **`reduction`** read-only property of the DynamicsCompressorNode
+   * interface is a float representing the amount of gain reduction currently
+   * applied by the compressor to the signal.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DynamicsCompressorNode/reduction)
+   */
   readonly reduction: number;
 }
 declare var DynamicsCompressorNode: {
@@ -19114,6 +23937,11 @@ interface DynamicsCompressorOptions extends AudioNodeOptions {
 }
 
 /**
+ * The **`AnalyserNode`** interface represents a node able to provide real-time
+ * frequency and time-domain analysis information. It is an AudioNode that
+ * passes the audio stream unchanged from the input to the output, but allows
+ * you to take the generated data, process it, and create audio visualizations.
+ *
  * Pass-through analysis. Time-domain data is a speakers down-mix to mono. An
  * analyser that is not upstream of the destination is still rendered.
  *
@@ -19124,31 +23952,93 @@ interface DynamicsCompressorOptions extends AudioNodeOptions {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AnalyserNode)
  */
 interface AnalyserNode extends AudioNode {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AnalyserNode/fftSize) */
+  /**
+   * The **`fftSize`** property of the AnalyserNode interface is an unsigned
+   * long value and represents the window size in samples that is used when
+   * performing a Fast Fourier Transform (FFT) to get frequency domain data.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AnalyserNode/fftSize)
+   */
   fftSize: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AnalyserNode/frequencyBinCount) */
+  /**
+   * The **`frequencyBinCount`** read-only property of the AnalyserNode
+   * interface contains the total number of data points available to
+   * AudioContext sampleRate. This is half of the value of the
+   * AnalyserNode.fftSize. The two methods' indices have a linear relationship
+   * with the frequencies they represent, between 0 and the Nyquist frequency.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AnalyserNode/frequencyBinCount)
+   */
   readonly frequencyBinCount: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AnalyserNode/minDecibels) */
+  /**
+   * The **`minDecibels`** property of the AnalyserNode interface is a double
+   * value representing the minimum power value in the scaling range for the FFT
+   * analysis data, for conversion to unsigned byte values — basically, this
+   * specifies the minimum value for the range of results when using
+   * getByteFrequencyData().
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AnalyserNode/minDecibels)
+   */
   minDecibels: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AnalyserNode/maxDecibels) */
+  /**
+   * The **`maxDecibels`** property of the AnalyserNode interface is a double
+   * value representing the maximum power value in the scaling range for the FFT
+   * analysis data, for conversion to unsigned byte values — basically, this
+   * specifies the maximum value for the range of results when using
+   * getByteFrequencyData().
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AnalyserNode/maxDecibels)
+   */
   maxDecibels: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AnalyserNode/smoothingTimeConstant) */
+  /**
+   * The **`smoothingTimeConstant`** property of the AnalyserNode interface is a
+   * double value representing the averaging constant with the last analysis
+   * frame. It's basically an average between the current buffer and the last
+   * buffer the AnalyserNode processed, and results in a much smoother set of
+   * value changes over time.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AnalyserNode/smoothingTimeConstant)
+   */
   smoothingTimeConstant: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AnalyserNode/getFloatTimeDomainData) */
+  /**
+   * The **`getFloatTimeDomainData()`** method of the AnalyserNode Interface
+   * copies the current waveform, or time-domain, data into a Float32Array array
+   * passed into it. Each array value is a sample, the magnitude of the signal
+   * at a particular time.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AnalyserNode/getFloatTimeDomainData)
+   */
   getFloatTimeDomainData(array: Float32Array<ArrayBuffer>): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AnalyserNode/getByteTimeDomainData) */
+  /**
+   * The **`getByteTimeDomainData()`** method of the AnalyserNode Interface
+   * copies the current waveform, or time-domain, data into a Uint8Array
+   * (unsigned byte array) passed into it.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AnalyserNode/getByteTimeDomainData)
+   */
   getByteTimeDomainData(array: Uint8Array<ArrayBuffer>): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AnalyserNode/getFloatFrequencyData) */
+  /**
+   * The **`getFloatFrequencyData()`** method of the AnalyserNode Interface
+   * copies the current frequency data into a Float32Array array passed into it.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AnalyserNode/getFloatFrequencyData)
+   */
   getFloatFrequencyData(array: Float32Array<ArrayBuffer>): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AnalyserNode/getByteFrequencyData) */
+  /**
+   * The **`getByteFrequencyData()`** method of the AnalyserNode interface
+   * copies the current frequency data into a Uint8Array (unsigned byte array)
+   * passed into it.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AnalyserNode/getByteFrequencyData)
+   */
   getByteFrequencyData(array: Uint8Array<ArrayBuffer>): void;
 }
 declare var AnalyserNode: {
@@ -19165,13 +24055,19 @@ interface AnalyserOptions extends AudioNodeOptions {
 }
 
 /**
+ * The **`ChannelMergerNode`** interface, often used in conjunction with its
+ * opposite, ChannelSplitterNode, reunites different mono inputs into a single
+ * output. Each input is used to fill a channel of the output. This is useful
+ * for accessing each channel separately, e.g., for performing channel mixing
+ * where gain must be separately controlled on each channel.
+ *
  * One mono input per output channel. `channelCount` stays 1 and
  * `channelCountMode` stays `"explicit"`.
  *
  * @throws {@link DOMException} `IndexSizeError` when `numberOfInputs` is
  * outside 1 through 32.
- * @throws {@link DOMException} `InvalidStateError` when `channelCount` is not
- * 1 or `channelCountMode` is not `"explicit"`.
+ * @throws {@link DOMException} `InvalidStateError` when `channelCount` is not 1
+ * or `channelCountMode` is not `"explicit"`.
  *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ChannelMergerNode)
  */
@@ -19190,6 +24086,12 @@ interface ChannelMergerOptions extends AudioNodeOptions {
 }
 
 /**
+ * The **`ChannelSplitterNode`** interface, often used in conjunction with its
+ * opposite, ChannelMergerNode, separates the different channels of an audio
+ * source into a set of mono outputs. This is useful for accessing each channel
+ * separately, e.g., for performing channel mixing where gain must be separately
+ * controlled on each channel.
+ *
  * `channelCount` stays equal to `numberOfOutputs`, `channelCountMode` stays
  * `"explicit"`, and `channelInterpretation` stays `"discrete"`.
  *
@@ -19216,24 +24118,53 @@ interface ChannelSplitterOptions extends AudioNodeOptions {
 }
 
 /**
+ * The **`VideoColorSpace`** interface of the WebCodecs API represents the color
+ * space of a video.
+ *
  * Color space of a {@link VideoFrame}.
  *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoColorSpace)
  */
 interface VideoColorSpace {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoColorSpace/fullRange) */
+  /**
+   * The **`fullRange`** read-only property of the VideoColorSpace interface
+   * returns true if full-range color values are used.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoColorSpace/fullRange)
+   */
   readonly fullRange: boolean | null;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoColorSpace/matrix) */
+  /**
+   * The **`matrix`** read-only property of the VideoColorSpace interface
+   * returns the matrix coefficient of the video. Matrix coefficients describe
+   * the relationship between sample component values and color coordinates.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoColorSpace/matrix)
+   */
   readonly matrix: VideoMatrixCoefficients | null;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoColorSpace/primaries) */
+  /**
+   * The **`primaries`** read-only property of the VideoColorSpace interface
+   * returns the color gamut of the video.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoColorSpace/primaries)
+   */
   readonly primaries: VideoColorPrimaries | null;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoColorSpace/transfer) */
+  /**
+   * The **`transfer`** read-only property of the VideoColorSpace interface
+   * returns the opto-electronic transfer characteristics of the video.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoColorSpace/transfer)
+   */
   readonly transfer: VideoTransferCharacteristics | null;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoColorSpace/toJSON) */
+  /**
+   * The **`toJSON()`** method of the VideoColorSpace interface returns a
+   * JSON-serializable plain object representing the VideoColorSpace object.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoColorSpace/toJSON)
+   */
   toJSON(): VideoColorSpaceInit;
 }
 
@@ -19360,23 +24291,53 @@ interface VideoFrameMetadata {}
  */
 interface VideoFrame {
   /**
+   * The **`format`** property of the VideoFrame interface returns the pixel
+   * format of the VideoFrame.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoFrame/format)
    */
   readonly format: VideoPixelFormat | null;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoFrame/colorSpace) */
+  /**
+   * The **`colorSpace`** property of the VideoFrame interface returns a
+   * VideoColorSpace object representing the color space of the video.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoFrame/colorSpace)
+   */
   readonly colorSpace: VideoColorSpace;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoFrame/codedWidth) */
+  /**
+   * The **`codedWidth`** property of the VideoFrame interface returns the width
+   * of the VideoFrame in pixels, potentially including non-visible padding, and
+   * prior to considering potential ratio adjustments.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoFrame/codedWidth)
+   */
   readonly codedWidth: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoFrame/codedHeight) */
+  /**
+   * The **`codedHeight`** property of the VideoFrame interface returns the
+   * height of the VideoFrame in pixels, potentially including non-visible
+   * padding, and prior to considering potential ratio adjustments.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoFrame/codedHeight)
+   */
   readonly codedHeight: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoFrame/displayWidth) */
+  /**
+   * The **`displayWidth`** property of the VideoFrame interface returns the
+   * width of the VideoFrame after applying aspect ratio adjustments.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoFrame/displayWidth)
+   */
   readonly displayWidth: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoFrame/displayHeight) */
+  /**
+   * The **`displayHeight`** property of the VideoFrame interface returns the
+   * height of the VideoFrame after applying aspect ratio adjustments.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoFrame/displayHeight)
+   */
   readonly displayHeight: number;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoFrame/rotation) */
@@ -19386,22 +24347,44 @@ interface VideoFrame {
   readonly flip: boolean;
 
   /**
+   * The **`visibleRect`** property of the VideoFrame interface returns a
+   * DOMRectReadOnly describing the visible rectangle of pixels for this
+   * VideoFrame.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoFrame/visibleRect)
    */
   readonly visibleRect: DOMRectReadOnly | null;
 
   /**
+   * The **`codedRect`** property of the VideoFrame interface returns a
+   * DOMRectReadOnly with the width and height matching VideoFrame.codedWidth
+   * and VideoFrame.codedHeight.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoFrame/codedRect)
    */
   readonly codedRect: DOMRectReadOnly | null;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoFrame/timestamp) */
+  /**
+   * The **`timestamp`** property of the VideoFrame interface returns an integer
+   * indicating the timestamp of the video in microseconds.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoFrame/timestamp)
+   */
   readonly timestamp: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoFrame/duration) */
+  /**
+   * The **`duration`** property of the VideoFrame interface returns an integer
+   * indicating the duration of the video in microseconds.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoFrame/duration)
+   */
   readonly duration: number | null;
 
   /**
+   * The **`allocationSize()`** method of the VideoFrame interface returns the
+   * number of bytes required to hold the video as filtered by options passed
+   * into the method.
+   *
    * @throws {@link DOMException} `InvalidStateError` when the frame is closed.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoFrame/allocationSize)
@@ -19417,8 +24400,11 @@ interface VideoFrame {
   metadata(): VideoFrameMetadata;
 
   /**
-   * A missing destination rejects `TypeError`. A call on a value that is not this
-   * frame rejects `TypeError`.
+   * The **`copyTo()`** method of the VideoFrame interface copies the contents
+   * of the VideoFrame to an ArrayBuffer.
+   *
+   * A missing destination rejects `TypeError`. A call on a value that is not
+   * this frame rejects `TypeError`.
    *
    * @throws {@link DOMException} `NotSupportedError` when `options.format` is
    * not the source format and not an RGB format. The rejection is from this
@@ -19432,13 +24418,21 @@ interface VideoFrame {
   ): Promise<PlaneLayout[]>;
 
   /**
+   * The **`clone()`** method of the VideoFrame interface creates a new
+   * VideoFrame object referencing the same media resource as the original.
+   *
    * @throws {@link DOMException} `InvalidStateError` when the frame is closed.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoFrame/clone)
    */
   clone(): VideoFrame;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoFrame/close) */
+  /**
+   * The **`close()`** method of the VideoFrame interface clears all states and
+   * releases the reference to the media resource.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoFrame/close)
+   */
   close(): void;
 }
 declare var VideoFrame: {
@@ -19448,6 +24442,9 @@ declare var VideoFrame: {
 };
 
 /**
+ * The **`EncodedVideoChunk`** interface of the WebCodecs API represents a chunk
+ * of encoded video data.
+ *
  * An encoded video chunk. `structuredClone` and `postMessage` copy `type`,
  * `timestamp`, `duration`, and the bytes. The chunk is not transferable.
  *
@@ -19457,24 +24454,46 @@ declare var VideoFrame: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/EncodedVideoChunk)
  */
 interface EncodedVideoChunk {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/EncodedVideoChunk/type) */
+  /**
+   * The **`type`** read-only property of the EncodedVideoChunk interface
+   * returns a value indicating whether the video chunk is a key chunk, which
+   * does not rely on other frames for decoding.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/EncodedVideoChunk/type)
+   */
   readonly type: EncodedVideoChunkType;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/EncodedVideoChunk/timestamp) */
+  /**
+   * The **`timestamp`** read-only property of the EncodedVideoChunk interface
+   * returns an integer indicating the timestamp of the video in microseconds.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/EncodedVideoChunk/timestamp)
+   */
   readonly timestamp: number;
 
   /**
-   * Microseconds. An omitted value is null. A present value, including
-   * `null`, is `[EnforceRange] unsigned long long`.
+   * The **`duration`** read-only property of the EncodedVideoChunk interface
+   * returns an integer indicating the duration of the video in microseconds.
+   *
+   * Microseconds. An omitted value is null. A present value, including `null`,
+   * is `[EnforceRange] unsigned long long`.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/EncodedVideoChunk/duration)
    */
   readonly duration: number | null;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/EncodedVideoChunk/byteLength) */
+  /**
+   * The **`byteLength`** read-only property of the EncodedVideoChunk interface
+   * returns the length in bytes of the encoded video data.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/EncodedVideoChunk/byteLength)
+   */
   readonly byteLength: number;
 
   /**
+   * The **`copyTo()`** method of the EncodedVideoChunk interface copies the
+   * encoded chunk of video data.
+   *
    * Copies the encoded bytes into `destination`.
    *
    * @throws {@link TypeError} when `destination` is detached or shorter than
@@ -19509,21 +24528,29 @@ interface EncodedVideoChunkInit {
  *
  * Decodes H.264 (`avc1`, `avc3`) on the platform hardware decoder, AV1
  * (`av01`, profiles 0–2 at 8, 10, and 12 bits) with that hardware decoder
- * for profile 0 at 8-bit or 10-bit 4:2:0, or rav1d, and VP9 (`vp09`,
- * profiles 0–3 at 8, 10, and 12 bits when the chroma subsampling matches
- * the profile) with that hardware decoder for profile 0 at 8-bit 4:2:0 or
- * profile 2 at 10-bit 4:2:0, or rusty_vp9. There is no software H.264
- * decoder. `vp8` and `VideoEncoder` are absent.
+ * for profile 0 at 8-bit or 10-bit 4:2:0, or a software decoder, and VP9
+ * (`vp09`, profiles 0–3 at 8, 10, and 12 bits when the chroma subsampling
+ * matches the profile) with that hardware decoder for profile 0 at 8-bit
+ * 4:2:0 or profile 2 at 10-bit 4:2:0, or a software decoder. There is no
+ * software H.264 decoder. `vp8` and `VideoEncoder` are absent.
  *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoDecoder)
  */
 interface VideoDecoder extends EventTarget {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoDecoder/state) */
+  /**
+   * The **`state`** read-only property of the VideoDecoder interface returns
+   * the current state of the underlying codec.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoDecoder/state)
+   */
   readonly state: CodecState;
 
   /**
-   * Number of chunks waiting to be decoded. A `dequeue` event is dispatched when
-   * this decreases.
+   * The **`decodeQueueSize`** read-only property of the VideoDecoder interface
+   * returns the number of pending decode requests in the queue.
+   *
+   * Number of chunks waiting to be decoded. A `dequeue` event is dispatched
+   * when this decreases.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoDecoder/decodeQueueSize)
    */
@@ -19535,7 +24562,7 @@ interface VideoDecoder extends EventTarget {
    * `reset`, `close`, and `configure` that drop a non-empty queue dispatch one
    * event after the size becomes 0.
    *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoDecoder/ondequeue)
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoDecoder/dequeue_event)
    */
   ondequeue: ((this: VideoDecoder, ev: Event) => any) | null;
 
@@ -19548,12 +24575,13 @@ interface VideoDecoder extends EventTarget {
    * VP9 `description` is a `vpcC` and is not prepended to a chunk. Profile 0
    * at 8-bit 4:2:0 and profile 2 at 10-bit 4:2:0, with a coded size, use the
    * platform hardware decoder when that session opens. `prefer-software`,
-   * 12-bit, and 4:2:2 or 4:4:4 use rusty_vp9. AV1 profile 0 at 8-bit or
-   * 10-bit 4:2:0, with a coded size and a config OBU, uses the platform
+   * 12-bit, and 4:2:2 or 4:4:4 use a software decoder. AV1 profile 0 at 8-bit
+   * or 10-bit 4:2:0, with a coded size and a config OBU, uses the platform
    * hardware decoder when that session opens. `prefer-software` and every
-   * other accepted AV1 configuration use rav1d. A 10-bit hardware picture
-   * stays unorm8 sRGB. An unsupported codec closes the decoder and reports
-   * `NotSupportedError` to `error`. `configure` does not throw for that case.
+   * other accepted AV1 configuration uses a software decoder. A 10-bit
+   * hardware picture stays unorm8 sRGB. An unsupported codec closes the
+   * decoder and reports `NotSupportedError` to `error`. `configure` does
+   * not throw for that case.
    *
    * @throws {@link TypeError} when `config` is missing a required member,
    * `codec` is empty, `description` is detached, a present dimension is 0,
@@ -19593,10 +24621,21 @@ interface VideoDecoder extends EventTarget {
    */
   flush(): Promise<void>;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoDecoder/reset) */
+  /**
+   * The **`reset()`** method of the VideoDecoder interface resets all states
+   * including configuration, control messages in the control message queue, and
+   * all pending callbacks.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoDecoder/reset)
+   */
   reset(): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoDecoder/close) */
+  /**
+   * The **`close()`** method of the VideoDecoder interface ends all pending
+   * work and releases system resources.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/VideoDecoder/close)
+   */
   close(): void;
 }
 declare var VideoDecoder: {
@@ -19664,41 +24703,82 @@ interface VideoDecoderConfig {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioData)
  */
 interface AudioData {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioData/format) */
+  /**
+   * The **`format`** read-only property of the AudioData interface returns the
+   * sample format of the AudioData object.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioData/format)
+   */
   readonly format: AudioSampleFormat | null;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioData/sampleRate) */
+  /**
+   * The **`sampleRate`** read-only property of the AudioData interface returns
+   * the sample rate in Hz.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioData/sampleRate)
+   */
   readonly sampleRate: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioData/numberOfFrames) */
+  /**
+   * The **`numberOfFrames`** read-only property of the AudioData interface
+   * returns the number of frames in the AudioData object.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioData/numberOfFrames)
+   */
   readonly numberOfFrames: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioData/numberOfChannels) */
+  /**
+   * The **`numberOfChannels`** read-only property of the AudioData interface
+   * returns the number of channels in the AudioData object.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioData/numberOfChannels)
+   */
   readonly numberOfChannels: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioData/timestamp) */
+  /**
+   * The **`timestamp`** read-only property of the AudioData interface returns
+   * the timestamp of this AudioData object.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioData/timestamp)
+   */
   readonly timestamp: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioData/duration) */
+  /**
+   * The **`duration`** read-only property of the AudioData interface returns
+   * the duration in microseconds of this AudioData object.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioData/duration)
+   */
   readonly duration: number;
 
   /**
-   * @throws {@link DOMException} `InvalidStateError` when the audio data is closed.
+   * The **`allocationSize()`** method of the AudioData interface returns the
+   * size in bytes required to hold the current sample as filtered by options
+   * passed into the method.
+   *
+   * @throws {@link DOMException} `InvalidStateError` when the audio data is
+   * closed.
    * @throws {@link TypeError} when `options` is missing or invalid.
-   * @throws {@link RangeError} when `planeIndex`, `frameOffset`, or `frameCount` is out of range.
+   * @throws {@link RangeError} when `planeIndex`, `frameOffset`, or
+   * `frameCount` is out of range.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioData/allocationSize)
    */
   allocationSize(options: AudioDataCopyToOptions): number;
 
   /**
-   * A same-format copy keeps the stored bytes. A different format converts through
-   * the unit interval.
+   * The **`copyTo()`** method of the AudioData interface copies a plane of an
+   * AudioData object to a destination buffer.
    *
-   * @throws {@link DOMException} `InvalidStateError` when the audio data is closed.
+   * A same-format copy keeps the stored bytes. A different format converts
+   * through the unit interval.
+   *
+   * @throws {@link DOMException} `InvalidStateError` when the audio data is
+   * closed.
    * @throws {@link TypeError} when `destination` or `options` is invalid.
    * @throws {@link RangeError} when `planeIndex`, `frameOffset`, or
-   * `frameCount` is out of range, or when `destination` is shorter than the copy.
+   * `frameCount` is out of range, or when `destination` is shorter than the
+   * copy.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioData/copyTo)
    */
@@ -19708,13 +24788,22 @@ interface AudioData {
   ): void;
 
   /**
-   * @throws {@link DOMException} `InvalidStateError` when the audio data is closed.
+   * The **`clone()`** method of the AudioData interface creates a new AudioData
+   * object with reference to the same media resource as the original.
+   *
+   * @throws {@link DOMException} `InvalidStateError` when the audio data is
+   * closed.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioData/clone)
    */
   clone(): AudioData;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioData/close) */
+  /**
+   * The **`close()`** method of the AudioData interface clears all states and
+   * releases the reference to the media resource.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioData/close)
+   */
   close(): void;
 }
 declare var AudioData: {
@@ -19756,6 +24845,9 @@ interface AudioDataCopyToOptions {
 }
 
 /**
+ * The **`EncodedAudioChunk`** interface of the WebCodecs API represents a chunk
+ * of encoded audio data.
+ *
  * An encoded audio chunk. `structuredClone` and `postMessage` copy `type`,
  * `timestamp`, `duration`, and the bytes. The chunk is not transferable.
  *
@@ -19765,24 +24857,46 @@ interface AudioDataCopyToOptions {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/EncodedAudioChunk)
  */
 interface EncodedAudioChunk {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/EncodedAudioChunk/type) */
+  /**
+   * The **`type`** read-only property of the EncodedAudioChunk interface
+   * returns a value indicating whether the audio chunk is a key chunk, which
+   * does not relying on other frames for decoding.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/EncodedAudioChunk/type)
+   */
   readonly type: EncodedAudioChunkType;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/EncodedAudioChunk/timestamp) */
+  /**
+   * The **`timestamp`** read-only property of the EncodedAudioChunk interface
+   * returns an integer indicating the timestamp of the audio in microseconds.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/EncodedAudioChunk/timestamp)
+   */
   readonly timestamp: number;
 
   /**
-   * Microseconds. An omitted value is null. A present value, including
-   * `null`, is `[EnforceRange] unsigned long long`.
+   * The **`duration`** read-only property of the EncodedAudioChunk interface
+   * returns an integer indicating the duration of the audio in microseconds.
+   *
+   * Microseconds. An omitted value is null. A present value, including `null`,
+   * is `[EnforceRange] unsigned long long`.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/EncodedAudioChunk/duration)
    */
   readonly duration: number | null;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/EncodedAudioChunk/byteLength) */
+  /**
+   * The **`byteLength`** read-only property of the EncodedAudioChunk interface
+   * returns the length in bytes of the encoded audio data.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/EncodedAudioChunk/byteLength)
+   */
   readonly byteLength: number;
 
   /**
+   * The **`copyTo()`** method of the EncodedAudioChunk interface copies the
+   * encoded chunk of audio data.
+   *
    * Copies the encoded bytes into `destination`.
    *
    * @throws {@link TypeError} when `destination` is detached or shorter than
@@ -19822,12 +24936,20 @@ interface EncodedAudioChunkInit {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioDecoder)
  */
 interface AudioDecoder extends EventTarget {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioDecoder/state) */
+  /**
+   * The **`state`** read-only property of the AudioDecoder interface returns
+   * the current state of the underlying codec.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioDecoder/state)
+   */
   readonly state: CodecState;
 
   /**
-   * Number of chunks waiting to be decoded. A `dequeue` event is dispatched when
-   * this decreases.
+   * The **`decodeQueueSize`** read-only property of the AudioDecoder interface
+   * returns the number of pending decode requests in the queue.
+   *
+   * Number of chunks waiting to be decoded. A `dequeue` event is dispatched
+   * when this decreases.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioDecoder/decodeQueueSize)
    */
@@ -19839,7 +24961,7 @@ interface AudioDecoder extends EventTarget {
    * `reset`, `close`, and `configure` that drop a non-empty queue dispatch one
    * event after the size becomes 0.
    *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioDecoder/ondequeue)
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioDecoder/dequeue_event)
    */
   ondequeue: ((this: AudioDecoder, ev: Event) => any) | null;
 
@@ -19885,10 +25007,21 @@ interface AudioDecoder extends EventTarget {
    */
   flush(): Promise<void>;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioDecoder/reset) */
+  /**
+   * The **`reset()`** method of the AudioDecoder interface resets all states
+   * including configuration, control messages in the control message queue, and
+   * all pending callbacks.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioDecoder/reset)
+   */
   reset(): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioDecoder/close) */
+  /**
+   * The **`close()`** method of the AudioDecoder interface ends all pending
+   * work and releases system resources.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioDecoder/close)
+   */
   close(): void;
 }
 declare var AudioDecoder: {
@@ -19931,24 +25064,45 @@ interface AudioDecoderConfig {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageDecoder)
  */
 interface ImageDecoder {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageDecoder/type) */
+  /**
+   * The **`type`** read-only property of the ImageDecoder interface reflects
+   * the MIME type configured during construction.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageDecoder/type)
+   */
   readonly type: string;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageDecoder/complete) */
+  /**
+   * The **`complete`** read-only property of the ImageDecoder interface returns
+   * true if encoded data has completed buffering.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageDecoder/complete)
+   */
   readonly complete: boolean;
 
   /**
-   * Rejects `NotSupportedError` for an unsupported type, and `EncodingError` when
-   * the bytes cannot be decoded.
+   * The **`completed`** read-only property of the ImageDecoder interface
+   * returns a promise that resolves once encoded data has finished buffering.
+   *
+   * Rejects `NotSupportedError` for an unsupported type, and `EncodingError`
+   * when the bytes cannot be decoded.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageDecoder/completed)
    */
   readonly completed: Promise<void>;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageDecoder/tracks) */
+  /**
+   * The **`tracks`** read-only property of the ImageDecoder interface returns a
+   * list of the tracks in the encoded image data.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageDecoder/tracks)
+   */
   readonly tracks: ImageTrackList;
 
   /**
+   * The **`decode()`** method of the ImageDecoder interface enqueues a control
+   * message to decode the frame of an image.
+   *
    * @param options - `frameIndex` past the last frame rejects `RangeError`.
    * `completeFramesOnly` is accepted and does not change the decoded frames.
    * @throws {@link DOMException} `NotSupportedError` when the type is not
@@ -19956,16 +25110,29 @@ interface ImageDecoder {
    * @throws {@link DOMException} `InvalidStateError` when no track is selected,
    * when the selected track changes, or when `close()` rejects a pending
    * decode.
-   * @throws {@link DOMException} `AbortError` when `reset()` rejects a pending decode.
+   * @throws {@link DOMException} `AbortError` when `reset()` rejects a pending
+   * decode.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageDecoder/decode)
    */
   decode(options?: ImageDecodeOptions): Promise<ImageDecodeResult>;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageDecoder/reset) */
+  /**
+   * The **`reset()`** method of the ImageDecoder interface aborts all pending
+   * decode() operations; rejecting all pending promises. All other state will
+   * be unchanged. Class methods can continue to be invoked after reset(). E.g.,
+   * calling decode() after reset() is permitted.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageDecoder/reset)
+   */
   reset(): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageDecoder/close) */
+  /**
+   * The **`close()`** method of the ImageDecoder interface ends all pending
+   * work and releases system resources.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageDecoder/close)
+   */
   close(): void;
 }
 declare var ImageDecoder: {
@@ -19998,6 +25165,9 @@ interface ImageDecodeResult {
 }
 
 /**
+ * The **`ImageTrackList`** interface of the WebCodecs API represents a list of
+ * image tracks. Available only in secure contexts.
+ *
  * Tracks of an {@link ImageDecoder}. `ready` rejects `NotSupportedError` for an
  * unsupported type. Index 0 is the track when the decoder is ready, including a
  * deselected track. `item` returns `null` past the end.
@@ -20005,16 +25175,36 @@ interface ImageDecodeResult {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageTrackList)
  */
 interface ImageTrackList {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageTrackList/ready) */
+  /**
+   * The **`ready`** property of the ImageTrackList interface returns a Promise
+   * that resolves when the ImageTrackList is populated with tracks.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageTrackList/ready)
+   */
   readonly ready: Promise<void>;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageTrackList/length) */
+  /**
+   * The **`length`** property of the ImageTrackList interface returns the
+   * length of the ImageTrackList.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageTrackList/length)
+   */
   readonly length: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageTrackList/selectedIndex) */
+  /**
+   * The **`selectedIndex`** property of the ImageTrackList interface returns
+   * the index of the selected track.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageTrackList/selectedIndex)
+   */
   readonly selectedIndex: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageTrackList/selectedTrack) */
+  /**
+   * The **`selectedTrack`** property of the ImageTrackList interface returns an
+   * ImageTrack object representing the currently selected track.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageTrackList/selectedTrack)
+   */
   readonly selectedTrack: ImageTrack | null;
 
   /** `null` when `index` is not 0 or the decoder is not ready. */
@@ -20041,14 +25231,20 @@ declare var ImageTrackList: {
  */
 interface ImageTrack {
   /**
-   * True when the track is an animated PNG, WebP, or JPEG XL. An AVIF file stays
-   * false.
+   * The **`animated`** property of the ImageTrack interface returns true if the
+   * track is animated and therefore has multiple frames.
+   *
+   * True when the track is an animated PNG, WebP, or JPEG XL. An AVIF file
+   * stays false.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageTrack/animated)
    */
   readonly animated: boolean;
 
   /**
+   * The **`frameCount`** property of the ImageTrack interface returns the
+   * number of frames in the track.
+   *
    * The number of frames. A still image is 1.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageTrack/frameCount)
@@ -20056,13 +25252,21 @@ interface ImageTrack {
   readonly frameCount: number;
 
   /**
+   * The **`repetitionCount`** property of the ImageTrack interface returns the
+   * number of repetitions of this track.
+   *
    * Extra plays after the first. `0` plays once. `Infinity` loops forever.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageTrack/repetitionCount)
    */
   readonly repetitionCount: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageTrack/selected) */
+  /**
+   * The **`selected`** property of the ImageTrack interface returns true if the
+   * track is selected for decoding.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ImageTrack/selected)
+   */
   selected: boolean;
 }
 declare var ImageTrack: {
@@ -20082,20 +25286,42 @@ declare var ImageTrack: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/EventSource)
  */
 interface EventSource extends EventTarget {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/EventSource/url) */
+  /**
+   * The **`url`** read-only property of the EventSource interface returns a
+   * string representing the URL of the source.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/EventSource/url)
+   */
   readonly url: string;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/EventSource/withCredentials) */
+  /**
+   * The **`withCredentials`** read-only property of the EventSource interface
+   * returns a boolean value indicating whether the EventSource object was
+   * instantiated with CORS credentials set.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/EventSource/withCredentials)
+   */
   readonly withCredentials: boolean;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/EventSource/readyState) */
+  /**
+   * The **`readyState`** read-only property of the EventSource interface
+   * returns a number representing the state of the connection.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/EventSource/readyState)
+   */
   readonly readyState: number;
 
   readonly CONNECTING: 0;
   readonly OPEN: 1;
   readonly CLOSED: 2;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/EventSource/close) */
+  /**
+   * The **`close()`** method of the EventSource interface closes the
+   * connection, if one is made, and sets the EventSource.readyState attribute
+   * to 2 (closed).
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/EventSource/close)
+   */
   close(): void;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/EventSource/open_event) */
@@ -20146,26 +25372,60 @@ interface WebSocketInit {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebSocket)
  */
 interface WebSocket extends EventTarget {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebSocket/url) */
+  /**
+   * The **`WebSocket.url`** read-only property returns the absolute URL of the
+   * WebSocket as resolved by the constructor.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebSocket/url)
+   */
   readonly url: string;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebSocket/readyState) */
+  /**
+   * The **`WebSocket.readyState`** read-only property returns the current state
+   * of the WebSocket connection.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebSocket/readyState)
+   */
   readonly readyState: 0 | 2 | 1 | 3;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebSocket/bufferedAmount) */
+  /**
+   * The **`WebSocket.bufferedAmount`** read-only property returns the number of
+   * bytes of data that have been queued using calls to send() but not yet
+   * transmitted to the network. This value resets to zero once all queued data
+   * has been sent. This value does not reset to zero when the connection is
+   * closed; if you keep calling send(), this will continue to climb.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebSocket/bufferedAmount)
+   */
   readonly bufferedAmount: number;
 
   /**
+   * The **`WebSocket.extensions`** read-only property returns the extensions
+   * selected by the server. This is currently only the empty string or a list
+   * of extensions as negotiated by the connection.
+   *
    * Always `""`.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebSocket/extensions)
    */
   readonly extensions: string;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebSocket/protocol) */
+  /**
+   * The **`WebSocket.protocol`** read-only property returns the name of the
+   * sub-protocol the server selected; this will be one of the strings specified
+   * in the protocols parameter when creating the WebSocket object, or the empty
+   * string if no connection is established.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebSocket/protocol)
+   */
   readonly protocol: string;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebSocket/binaryType) */
+  /**
+   * The **`WebSocket.binaryType`** property controls the type of binary data
+   * being received over the WebSocket connection.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebSocket/binaryType)
+   */
   binaryType: BinaryType;
 
   readonly CONNECTING: 0;
@@ -20174,6 +25434,10 @@ interface WebSocket extends EventTarget {
   readonly CLOSED: 3;
 
   /**
+   * The **`WebSocket.close()`** method closes the WebSocket connection or
+   * connection attempt, if any. If the connection is already CLOSED, this
+   * method does nothing.
+   *
    * @param code - 1000 or a code from 3000 through 4999.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebSocket/close)
@@ -20181,6 +25445,15 @@ interface WebSocket extends EventTarget {
   close(code?: number, reason?: string): void;
 
   /**
+   * The **`WebSocket.send()`** method enqueues the specified data to be
+   * transmitted to the server over the WebSocket connection, increasing the
+   * value of bufferedAmount by the number of bytes needed to contain the data.
+   * If the data can't be sent (for example, because it needs to be buffered but
+   * the buffer is full), the socket is closed automatically. The browser will
+   * throw an exception if you call send() when the connection is in the
+   * CONNECTING state. If you call send() when the connection is in the CLOSING
+   * or CLOSED states, the browser will silently discard the data.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebSocket/send)
    */
   send(data: string | BufferSource | Blob): void;
@@ -20207,16 +25480,38 @@ declare var WebSocket: {
 };
 
 /**
+ * A **`CloseEvent`** is sent to clients using WebSockets when the connection is
+ * closed. This is delivered to the listener indicated by the WebSocket object's
+ * onclose attribute.
+ *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/CloseEvent)
  */
 interface CloseEvent extends Event {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/CloseEvent/wasClean) */
+  /**
+   * The **`wasClean`** read-only property of the CloseEvent interface returns
+   * true if the connection closed cleanly.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/CloseEvent/wasClean)
+   */
   readonly wasClean: boolean;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/CloseEvent/code) */
+  /**
+   * The **`code`** read-only property of the CloseEvent interface returns a
+   * WebSocket connection close code indicating the reason the connection was
+   * closed.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/CloseEvent/code)
+   */
   readonly code: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/CloseEvent/reason) */
+  /**
+   * The **`reason`** read-only property of the CloseEvent interface returns the
+   * WebSocket connection close reason the server gave for closing the
+   * connection; that is, a concise human-readable prose explanation for the
+   * closure.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/CloseEvent/reason)
+   */
   readonly reason: string;
 }
 declare var CloseEvent: {
@@ -20351,13 +25646,34 @@ interface WebTransportSendStreamOptions {
 }
 
 /**
+ * The **`WebTransportBidirectionalStream`** interface of the WebTransport API
+ * represents a bidirectional stream created by a server or a client that can be
+ * used for reliable transport. Provides access to a WebTransportReceiveStream
+ * for reading incoming data, and a WebTransportSendStream for writing outgoing
+ * data. Available only in secure contexts.
+ *
  * A bidirectional WebTransport stream. `readable` is a readable byte stream.
  * Chunks on both sides are `Uint8Array` values.
  *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebTransportBidirectionalStream)
  */
 interface WebTransportBidirectionalStream {
+  /**
+   * The **`readable`** read-only property of the
+   * WebTransportBidirectionalStream interface returns a
+   * WebTransportReceiveStream instance that can be used to reliably read
+   * incoming data.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebTransportBidirectionalStream/readable)
+   */
   readonly readable: ReadableStream;
+  /**
+   * The **`writable`** read-only property of the
+   * WebTransportBidirectionalStream interface returns a WebTransportSendStream
+   * instance that can be used to write outgoing data.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebTransportBidirectionalStream/writable)
+   */
   readonly writable: WritableStream;
 }
 
@@ -20421,6 +25737,9 @@ declare class WebTransport {
   readonly ready: Promise<undefined>;
 
   /**
+   * The **`closed`** read-only property of the WebTransport interface returns a
+   * promise that resolves when the transport is closed.
+   *
    * Resolves `{ closeCode, reason }` after a clean close and rejects with
    * {@link WebTransportError} after an unclean close.
    *
@@ -20429,11 +25748,21 @@ declare class WebTransport {
   readonly closed: Promise<WebTransportCloseInfo>;
 
   /**
+   * The **`datagrams`** read-only property of the WebTransport interface
+   * returns a WebTransportDatagramDuplexStream instance that can be used to
+   * send and receive datagrams — unreliable data transmission.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebTransport/datagrams)
    */
   readonly datagrams: WebTransportDatagrams;
 
   /**
+   * The **`incomingBidirectionalStreams`** read-only property of the
+   * WebTransport interface represents one or more bidirectional streams opened
+   * by the server. Returns a ReadableStream of WebTransportBidirectionalStream
+   * objects. Each one can be used to reliably read data from the server and
+   * write data back to it.
+   *
    * Each value's `readable` is a readable byte stream.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebTransport/incomingBidirectionalStreams)
@@ -20443,6 +25772,11 @@ declare class WebTransport {
   >;
 
   /**
+   * The **`incomingUnidirectionalStreams`** read-only property of the
+   * WebTransport interface represents one or more unidirectional streams opened
+   * by the server. Returns a ReadableStream of WebTransportReceiveStream
+   * objects. Each one can be used to reliably read data from the server.
+   *
    * Each value is a readable byte stream.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebTransport/incomingUnidirectionalStreams)
@@ -20452,18 +25786,29 @@ declare class WebTransport {
   >;
 
   /**
+   * The **`congestionControl`** read-only property of the WebTransport
+   * interface indicates the application's preference for either high throughput
+   * or low-latency when sending data.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebTransport/congestionControl)
    */
   readonly congestionControl: WebTransportCongestionControl;
 
   /**
+   * The **`reliability`** read-only property of the WebTransport interface
+   * indicates whether the connection supports reliable transports only, or
+   * whether it also supports unreliable transports (such as UDP).
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebTransport/reliability)
    */
   readonly reliability: WebTransportReliabilityMode;
 
   /**
-   * @param closeInfo - `closeCode` is an unsigned long. `reason` is a
-   * USVString of at most 1024 UTF-8 bytes.
+   * The **`close()`** method of the WebTransport interface closes an ongoing
+   * WebTransport session.
+   *
+   * @param closeInfo - `closeCode` is an unsigned long. `reason` is a USVString
+   * of at most 1024 UTF-8 bytes.
    * @throws {@link DOMException} `SyntaxError` when `reason` is longer than
    * 1024 UTF-8 bytes.
    * @throws {@link TypeError} When `closeInfo` is not an object.
@@ -20473,6 +25818,9 @@ declare class WebTransport {
   close(closeInfo?: WebTransportCloseInfo): void;
 
   /**
+   * The **`createBidirectionalStream()`** method of the WebTransport interface
+   * asynchronously opens and returns a bidirectional stream.
+   *
    * @throws {@link DOMException} `NotSupportedError` when `sendGroup` is
    * non-null.
    * @throws {@link TypeError} When `options` is not an object.
@@ -20484,6 +25832,9 @@ declare class WebTransport {
   ): Promise<WebTransportBidirectionalStream>;
 
   /**
+   * The **`createUnidirectionalStream()`** method of the WebTransport interface
+   * asynchronously opens a unidirectional stream.
+   *
    * @throws {@link DOMException} `NotSupportedError` when `sendGroup` is
    * non-null.
    * @throws {@link TypeError} When `options` is not an object.
@@ -20496,12 +25847,18 @@ declare class WebTransport {
 }
 
 /**
+ * The **`WebTransportError`** interface of the WebTransport API represents an
+ * error related to the API, which can arise from server errors, network
+ * connection problems, or client-initiated abort operations (for example,
+ * arising from a WritableStream.abort() call). Available only in secure
+ * contexts.
+ *
  * A WebTransport stream or session failure. `name` is `"WebTransportError"` and
  * `code` is `0`. `source` defaults to `"stream"`. `streamErrorCode` defaults to
  * `null`.
  *
- * @throws {@link TypeError} When `options` is not an object or `source` is
- * not `"stream"` or `"session"`.
+ * @throws {@link TypeError} When `options` is not an object or `source` is not
+ * `"stream"` or `"session"`.
  *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebTransportError)
  */
@@ -20512,11 +25869,18 @@ declare class WebTransportError extends DOMException {
   constructor(message?: string, options?: WebTransportErrorOptions);
 
   /**
+   * The **`source`** read-only property of the WebTransportError interface
+   * returns an enumerated value indicating the source of the error.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebTransportError/source)
    */
   readonly source: "stream" | "session";
 
   /**
+   * The **`streamErrorCode`** read-only property of the WebTransportError
+   * interface returns a number in the range 0-255 indicating the application
+   * protocol error code for this error, or null if one is not available.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebTransportError/streamErrorCode)
    */
   readonly streamErrorCode: number | null;
@@ -20543,12 +25907,23 @@ declare class WebTransportError extends DOMException {
  */
 interface Worker extends EventTarget {
   /**
+   * The **`postMessage()`** method of the Worker interface sends a message to
+   * the worker. The first parameter is the data to send to the worker. The data
+   * may be any JavaScript object that can be handled by the structured clone
+   * algorithm.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Worker/postMessage)
    */
   postMessage(message: any, transfer: Transferable[]): void;
   postMessage(message: any, options?: StructuredSerializeOptions): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Worker/terminate) */
+  /**
+   * The **`terminate()`** method of the Worker interface immediately terminates
+   * the Worker. This does not offer the worker an opportunity to finish its
+   * operations; it is stopped at once.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Worker/terminate)
+   */
   terminate(): void;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Worker/message_event) */
@@ -20811,6 +26186,10 @@ declare class WorkerNavigator {
 }
 
 /**
+ * A **`MediaQueryList`** object stores information on a media query applied to
+ * a document, with support for both immediate and event-driven matching against
+ * the state of the document.
+ *
  * A media query list for one {@link Yuzuko.Window}. `new MediaQueryList()`
  * throws. Obtain one from {@link Yuzuko.Window.matchMedia}. `change` fires when
  * the result changes.
@@ -20820,16 +26199,33 @@ declare class WorkerNavigator {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MediaQueryList)
  */
 interface MediaQueryList extends EventTarget {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/MediaQueryList/matches) */
+  /**
+   * The **`matches`** read-only property of the MediaQueryList interface is a
+   * boolean value that returns true if the document currently matches the media
+   * query list, or false if not.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MediaQueryList/matches)
+   */
   readonly matches: boolean;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/MediaQueryList/media) */
+  /**
+   * The **`media`** read-only property of the MediaQueryList interface is a
+   * string representing a serialized media query.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MediaQueryList/media)
+   */
   readonly media: string;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/MediaQueryList/change_event) */
   onchange: ((this: MediaQueryList, ev: MediaQueryListEvent) => any) | null;
 
   /**
+   * The deprecated **`addListener()`** method of the MediaQueryList interface
+   * adds a listener to the MediaQueryListener that will run a custom callback
+   * function in response to the media query status changing.
+   *
+   * @deprecated
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MediaQueryList/addListener)
    */
   addListener(
@@ -20837,6 +26233,11 @@ interface MediaQueryList extends EventTarget {
   ): void;
 
   /**
+   * The **`removeListener()`** method of the MediaQueryList interface removes a
+   * listener from the MediaQueryListener.
+   *
+   * @deprecated
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MediaQueryList/removeListener)
    */
   removeListener(
@@ -20858,10 +26259,21 @@ declare var MediaQueryList: {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MediaQueryListEvent)
  */
 interface MediaQueryListEvent extends Event {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/MediaQueryListEvent/matches) */
+  /**
+   * The **`matches`** read-only property of the MediaQueryListEvent interface
+   * is a boolean value that is true if the document currently matches the media
+   * query list, or false if not.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MediaQueryListEvent/matches)
+   */
   readonly matches: boolean;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/MediaQueryListEvent/media) */
+  /**
+   * The **`media`** read-only property of the MediaQueryListEvent interface is
+   * a string representing a serialized media query.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MediaQueryListEvent/media)
+   */
   readonly media: string;
 }
 declare var MediaQueryListEvent: {
@@ -20874,31 +26286,45 @@ declare var MediaQueryListEvent: {
 
 /**
  * The **`ClipboardItem`** interface of the Clipboard API represents a single
- * item format, used when reading or writing clipboard data using
- * Clipboard.read() and Clipboard.write() respectively. Available only in secure
+ * item of data copied to, or read from, the clipboard, used with
+ * Clipboard.write() and Clipboard.read() respectively. Available only in secure
  * contexts.
  *
  * `ClipboardItem.supports` accepts `text/plain`, `text/html`, `image/png`,
  * `text/uri-list`, `image/svg+xml`, and a `web ` custom format.
- * `Clipboard.write` stores every representation `supports` accepts.
- * macOS publishes them in one pasteboard update. Windows and Linux publish
+ * `Clipboard.write` stores every representation `supports` accepts. macOS
+ * publishes them in one pasteboard update. Windows and Linux publish
  * `text/html` with optional `text/plain` when there is no decodable
  * `image/png`, and otherwise `text/plain` and then `image/png`. Other
  * representations stay in the process cache on those systems.
  *
- * @throws {@link TypeError} When a key does not parse, the record is empty,
- * or the same MIME type and custom flag is repeated.
+ * @throws {@link TypeError} When a key does not parse, the record is empty, or
+ * the same MIME type and custom flag is repeated.
  *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ClipboardItem)
  */
 interface ClipboardItem {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ClipboardItem/presentationStyle) */
+  /**
+   * The read-only **`presentationStyle`** property of the ClipboardItem
+   * interface returns a string indicating how an item should be presented.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ClipboardItem/presentationStyle)
+   */
   readonly presentationStyle: PresentationStyle;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/ClipboardItem/types) */
+  /**
+   * The read-only **`types`** property of the ClipboardItem interface returns
+   * an Array of MIME types available within the ClipboardItem.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ClipboardItem/types)
+   */
   readonly types: readonly string[];
 
   /**
+   * The **`getType()`** method of the ClipboardItem interface returns a Promise
+   * that resolves with a Blob of the requested MIME type or an error if the
+   * MIME type is not found.
+   *
    * @throws {@link DOMException} `NotFoundError` when the type is absent.
    * @throws {@link TypeError} When the type does not parse.
    *
@@ -20935,6 +26361,9 @@ interface ClipboardItemOptions {
  */
 interface Clipboard extends EventTarget {
   /**
+   * The **`readText()`** method of the Clipboard interface returns a Promise
+   * which fulfills with a copy of the textual contents of the system clipboard.
+   *
    * @throws {@link DOMException} `NotAllowedError` without a recent pointer or
    * key press on the focused window, or when the window is not focused.
    *
@@ -20943,6 +26372,10 @@ interface Clipboard extends EventTarget {
   readText(): Promise<string>;
 
   /**
+   * The **`writeText()`** method of the Clipboard interface writes the
+   * specified text to the system clipboard, returning a Promise that is
+   * resolved once the system clipboard has been updated.
+   *
    * @throws {@link DOMException} `NotAllowedError` without a recent pointer or
    * key press on the focused window.
    *
@@ -20951,6 +26384,9 @@ interface Clipboard extends EventTarget {
   writeText(data: string): Promise<void>;
 
   /**
+   * The **`read()`** method of the Clipboard interface returns a Promise that
+   * fulfills with a copy of the clipboard's contents.
+   *
    * @throws {@link DOMException} `NotAllowedError` without a recent pointer or
    * key press on the focused window.
    *
@@ -20959,6 +26395,9 @@ interface Clipboard extends EventTarget {
   read(): Promise<ClipboardItem[]>;
 
   /**
+   * The **`write()`** method of the Clipboard interface is used to write data
+   * such as images, text, and custom types, to the system clipboard.
+   *
    * @throws {@link DOMException} `NotAllowedError` without a recent pointer or
    * key press on the focused window.
    * @throws {@link DOMException} `NotSupportedError` when the item has no
@@ -20996,6 +26435,12 @@ declare var Clipboard: {
  */
 interface DataTransfer {
   /**
+   * The **`DataTransfer.dropEffect`** property controls the feedback (typically
+   * visual) the user is given during a drag and drop operation. It will affect
+   * which cursor is displayed while dragging. For example, when the user hovers
+   * over a target drop element, the browser's cursor may indicate which type of
+   * operation will occur.
+   *
    * `"none"`, `"copy"`, `"link"`, or `"move"`. Other strings are ignored.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DataTransfer/dropEffect)
@@ -21003,6 +26448,14 @@ interface DataTransfer {
   dropEffect: "none" | "copy" | "link" | "move";
 
   /**
+   * The **`effectAllowed`** property of the DataTransfer interface specifies
+   * the effect that is allowed for a drag operation. The copy operation is used
+   * to indicate that the data being dragged will be copied from its present
+   * location to the drop location. The move operation is used to indicate that
+   * the data being dragged will be moved, and the link operation is used to
+   * indicate that some form of relationship or connection will be created
+   * between the source and drop locations.
+   *
    * `"none"`, `"copy"`, `"copyLink"`, `"copyMove"`, `"link"`, `"linkMove"`,
    * `"move"`, `"all"`, or `"uninitialized"`. Other strings are ignored. A
    * read-only or protected store ignores every assignment.
@@ -21042,6 +26495,9 @@ interface DataTransfer {
   readonly items: DataTransferItemList;
 
   /**
+   * The **`types`** read-only property of the DataTransfer interface returns
+   * the available types that exist in the items.
+   *
    * A frozen array of the string formats, in list order, then `"Files"` when a
    * file item is present. `"Files"` is last. The same array is returned until
    * the list changes.
@@ -21051,6 +26507,10 @@ interface DataTransfer {
   readonly types: readonly string[];
 
   /**
+   * The **`getData()`** method of the DataTransfer interface retrieves drag
+   * data (as a string) for the specified type. If the drag operation does not
+   * include data, this method returns an empty string.
+   *
    * The stored string, or `""` when the format is absent. `"text"` reads
    * `text/plain`. `"url"` reads the first URL in `text/uri-list`. A protected
    * store returns `""`.
@@ -21060,15 +26520,27 @@ interface DataTransfer {
   getData(format: string): string;
 
   /**
-   * Stores `data` under `format`. `"text"` writes `text/plain` and `"url"` writes
-   * `text/uri-list`. Replacing a format moves it to the end. A read-only or
-   * protected store ignores the call. A file item with the same type stays.
+   * The **`setData()`** method of the DataTransfer interface sets the drag
+   * operation's drag data to the specified data and type. If data for the given
+   * type does not exist, it is added at the end of the drag data store, such
+   * that the last item in the types list will be the new type. If data for the
+   * given type already exists, the existing data is replaced in the same
+   * position. That is, the order of the types list is not changed when
+   * replacing data of the same type.
+   *
+   * Stores `data` under `format`. `"text"` writes `text/plain` and `"url"`
+   * writes `text/uri-list`. Replacing a format moves it to the end. A read-only
+   * or protected store ignores the call. A file item with the same type stays.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/DataTransfer/setData)
    */
   setData(format: string, data: string): void;
 
   /**
+   * The **`clearData()`** method of the DataTransfer interface removes the drag
+   * operation's drag data for the given type. If data for the given type does
+   * not exist, this method does nothing.
+   *
    * Removes every string entry when `format` is omitted. Otherwise removes that
    * format. File entries stay. A read-only or protected store ignores the call.
    *
@@ -21142,11 +26614,10 @@ declare var DataTransferItem: {
 /**
  * The **`DataTransferItemList`** object is a list of DataTransferItem objects representing items being dragged. During a drag operation, each DragEvent has a dataTransfer property and that property is a DataTransferItemList.
  *
- * There is no constructor. `[Symbol.iterator]` is the intrinsic
- * `Array.prototype.values`, installed while the realm is pristine. A later
- * replacement of `Array.prototype[Symbol.iterator]` or `Array.prototype.values`
- * is not used. An index cannot be assigned or deleted. `item` is not a method.
- * HTML does not define this iterator.
+ * There is no constructor. The list is iterable. Replacing
+ * `Array.prototype.values` or `Array.prototype[Symbol.iterator]` does not
+ * change iteration. An index cannot be assigned or deleted. `item` is not a
+ * method.
  *
  * @throws {@link TypeError} Illegal constructor.
  *
@@ -21221,6 +26692,9 @@ declare var DataTransferItemList: {
  */
 interface ClipboardEvent extends Event {
   /**
+   * The **`clipboardData`** property of the ClipboardEvent interface holds a
+   * DataTransfer object, which can be used to:
+   *
    * The store for this event, or null when the constructor omitted it.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/ClipboardEvent/clipboardData)
@@ -21280,6 +26754,10 @@ interface ClipboardChangeEventInit extends EventInit {
 }
 
 /**
+ * The **`Gamepad`** interface of the Gamepad API defines an individual gamepad
+ * or other controller, allowing access to information such as button presses,
+ * axis positions, and id.
+ *
  * A connected gamepad. `touches` stays empty, `pose` is null, and `hand` is
  * `""`. There is no secure-context gate.
  *
@@ -21288,25 +26766,65 @@ interface ClipboardChangeEventInit extends EventInit {
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Gamepad)
  */
 interface Gamepad {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Gamepad/id) */
+  /**
+   * The **`id`** read-only property of the Gamepad interface returns a string
+   * containing some information about the controller.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Gamepad/id)
+   */
   readonly id: string;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Gamepad/index) */
+  /**
+   * The **`index`** read-only property of the Gamepad interface returns an
+   * integer that is auto-incremented to be unique for each device currently
+   * connected to the system.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Gamepad/index)
+   */
   readonly index: number;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Gamepad/connected) */
+  /**
+   * The **`connected`** read-only property of the Gamepad interface returns a
+   * boolean indicating whether the gamepad is still connected to the system.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Gamepad/connected)
+   */
   readonly connected: boolean;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Gamepad/timestamp) */
+  /**
+   * The **`timestamp`** read-only property of the Gamepad interface returns a
+   * DOMHighResTimeStamp representing the last time the data for this gamepad
+   * was updated.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Gamepad/timestamp)
+   */
   readonly timestamp: DOMHighResTimeStamp;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Gamepad/mapping) */
+  /**
+   * The **`mapping`** read-only property of the Gamepad interface returns a
+   * string indicating whether the browser has remapped the controls on the
+   * device to a known layout.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Gamepad/mapping)
+   */
   readonly mapping: GamepadMappingType;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Gamepad/axes) */
+  /**
+   * The **`axes`** read-only property of the Gamepad interface returns an array
+   * representing the controls with axes present on the device (e.g., analog
+   * thumb sticks).
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Gamepad/axes)
+   */
   readonly axes: readonly number[];
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Gamepad/buttons) */
+  /**
+   * The **`buttons`** read-only property of the Gamepad interface returns an
+   * array of GamepadButton objects representing the buttons present on the
+   * device.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Gamepad/buttons)
+   */
   readonly buttons: readonly GamepadButton[];
 
   /**
@@ -21316,7 +26834,13 @@ interface Gamepad {
    */
   readonly touches: readonly GamepadTouch[];
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Gamepad/vibrationActuator) */
+  /**
+   * The **`vibrationActuator`** read-only property of the Gamepad interface
+   * returns a GamepadHapticActuator object, which represents haptic feedback
+   * hardware available on the controller.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Gamepad/vibrationActuator)
+   */
   readonly vibrationActuator: GamepadHapticActuator;
 
   /**
@@ -21345,16 +26869,38 @@ declare var Gamepad: {
 type GamepadHand = "" | "left" | "right";
 
 /**
+ * The **`GamepadButton`** interface defines an individual button of a gamepad
+ * or other controller, allowing access to the current state of different types
+ * of buttons available on the control device.
+ *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GamepadButton)
  */
 interface GamepadButton {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GamepadButton/pressed) */
+  /**
+   * The **`GamepadButton.pressed`** property of the GamepadButton interface
+   * returns a boolean indicating whether the button is currently pressed (true)
+   * or unpressed (false).
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GamepadButton/pressed)
+   */
   readonly pressed: boolean;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GamepadButton/touched) */
+  /**
+   * The **`touched`** property of the GamepadButton interface returns a boolean
+   * indicating whether a button capable of detecting touch is currently touched
+   * (true) or not touched (false).
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GamepadButton/touched)
+   */
   readonly touched: boolean;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GamepadButton/value) */
+  /**
+   * The **`GamepadButton.value`** property of the GamepadButton interface
+   * returns a double value used to represent the current state of analog
+   * buttons on many modern gamepads, such as the triggers.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GamepadButton/value)
+   */
   readonly value: number;
 }
 declare var GamepadButton: {
@@ -21363,6 +26909,10 @@ declare var GamepadButton: {
 };
 
 /**
+ * The **`GamepadHapticActuator`** interface of the Gamepad API represents
+ * hardware in the controller designed to provide haptic feedback to the user
+ * (if available), most commonly vibration hardware.
+ *
  * Haptic actuator for one gamepad. `effects` contains `"dual-rumble"` when the
  * device can play that effect.
  *
@@ -21380,12 +26930,18 @@ interface GamepadHapticActuator {
   readonly effects: readonly GamepadHapticEffectType[];
 
   /**
-   * Plays `"dual-rumble"` when that type is listed in `effects`. `trigger-rumble`
-   * rejects `NotSupportedError`. The sum of `duration` and `startDelay` is capped
-   * at 5000 ms. The promise resolves `"complete"` or `"preempted"`.
+   * The **`playEffect()`** method of the GamepadHapticActuator interface causes
+   * the hardware to play a specific vibration effect.
    *
-   * @throws {@link DOMException} `InvalidStateError` when the gamepad is disconnected.
-   * @throws {@link DOMException} `NotSupportedError` when `type` is not in `effects`.
+   * Plays `"dual-rumble"` when that type is listed in `effects`.
+   * `trigger-rumble` rejects `NotSupportedError`. The sum of `duration` and
+   * `startDelay` is capped at 5000 ms. The promise resolves `"complete"` or
+   * `"preempted"`.
+   *
+   * @throws {@link DOMException} `InvalidStateError` when the gamepad is
+   * disconnected.
+   * @throws {@link DOMException} `NotSupportedError` when `type` is not in
+   * `effects`.
    * @throws {@link TypeError} When `type` is not a haptic effect type, or the
    * parameters are not a valid effect.
    *
@@ -21397,10 +26953,14 @@ interface GamepadHapticActuator {
   ): Promise<GamepadHapticsResult>;
 
   /**
+   * The **`reset()`** method of the GamepadHapticActuator interface stops the
+   * hardware from playing an active vibration effect.
+   *
    * Resolves `"complete"` while the gamepad is connected. A playing effect
    * resolves `"preempted"`.
    *
-   * @throws {@link DOMException} `InvalidStateError` when the gamepad is disconnected.
+   * @throws {@link DOMException} `InvalidStateError` when the gamepad is
+   * disconnected.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GamepadHapticActuator/reset)
    */
@@ -21469,12 +27029,22 @@ interface GamepadTouch {
 }
 
 /**
+ * The **`GamepadEvent`** interface of the Gamepad API contains references to
+ * gamepads connected to the system, which is what the gamepad events
+ * gamepadconnected and gamepaddisconnected are fired in response to.
+ *
  * `gamepadconnected` and `gamepaddisconnected` on the main `globalThis`.
  *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GamepadEvent)
  */
 interface GamepadEvent extends Event {
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GamepadEvent/gamepad) */
+  /**
+   * The **`GamepadEvent.gamepad`** property of the GamepadEvent interface
+   * returns a Gamepad object, providing access to the associated gamepad data
+   * for fired gamepadconnected and gamepaddisconnected events.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GamepadEvent/gamepad)
+   */
   readonly gamepad: Gamepad;
 }
 declare var GamepadEvent: {

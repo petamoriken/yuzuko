@@ -10,13 +10,15 @@
  * `npm install` at the repository root hoists them to the root `node_modules`.
  * `@webgpu/types` publishes its declarations at the `types` field, `dist/index.d.ts`.
  *
- * Exit 0 when yuzuko.d.ts already follows both pinned files. Exit 1 and print
- * each reference member or spelling that yuzuko.d.ts does not follow.
+ * Exit 0 when yuzuko.d.ts already follows both pinned files, including the
+ * doc comments of names that `@types/web` also declares. Exit 1 and print
+ * each reference member, spelling, or comment that yuzuko.d.ts does not follow.
  */
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { compareComments } from "./comments.mjs";
 import { allowFromJson, compareTexts } from "./compare.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -46,6 +48,13 @@ const webStatus = report(
   webPath,
 );
 console.log("");
+const commentStatus = report(
+  compareComments(yuzukoText, fs.readFileSync(webPath, "utf8")),
+  "@types/web comments",
+  packageVersion(webPath, "@types/web"),
+  webPath,
+);
+console.log("");
 const webgpuStatus = report(
   compareTexts(
     yuzukoText,
@@ -57,14 +66,18 @@ const webgpuStatus = report(
   packageVersion(webgpuPath, "@webgpu/types"),
   webgpuPath,
 );
-process.exit(webStatus || webgpuStatus ? 1 : 0);
+process.exit(webStatus || commentStatus || webgpuStatus ? 1 : 0);
 
 function report(result, label, version, file) {
   const versionText = version ? `${label} ${version}` : file;
   console.log(`web-types: ${path.basename(yuzukoPath)} vs ${versionText}`);
-  console.log(
-    `compared ${result.stats.types} types, ${result.stats.values} values, ${result.stats.functions} functions`,
-  );
+  if (result.stats) {
+    console.log(
+      `compared ${result.stats.types} types, ${result.stats.values} values, ${result.stats.functions} functions`,
+    );
+  } else {
+    console.log("compared doc comments");
+  }
   if (result.findings.length === 0) {
     console.log("no differences");
     return 0;
@@ -89,6 +102,7 @@ function report(result, label, version, file) {
 function kindLabel(kind, label) {
   if (kind === "missing") return "missing in yuzuko.d.ts";
   if (kind === "overload") return "overload missing in yuzuko.d.ts";
+  if (kind === "comment") return `doc comment differs from ${label}`;
   return `${label} is more specific`;
 }
 

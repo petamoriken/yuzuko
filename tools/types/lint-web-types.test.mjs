@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { compareComments, syncComments } from "./comments.mjs";
 import { allowFromJson, compareTexts } from "./compare.mjs";
 
 const allow = allowFromJson({
@@ -445,6 +446,99 @@ test("matches GPUAllowSharedBufferSource to AllowSharedBufferSource", () => {
   const web =
     "type GPUAllowSharedBufferSource = BufferSource | SharedArrayBuffer; interface GPUQueue { writeBuffer(data: GPUAllowSharedBufferSource): void; }";
   assert.deepEqual(paths(yuzuko, web), []);
+});
+
+test("doc comments follow @types/web and keep a Yuzuko note", () => {
+  const web = `
+    /**
+     * The **\`GPUBuffer\`** interface of the WebGPU API represents a block of memory.
+     *
+     * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUBuffer)
+     */
+    interface GPUBuffer {
+      /**
+       * The **\`label\`** property of the GPUBuffer interface is a string.
+       *
+       * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUBuffer/label)
+       */
+      label: string;
+      /** @deprecated Use \`label\`. */
+      name: string;
+    }
+  `;
+  const behind = compareComments(
+    "interface GPUBuffer { label: string; name: string; }",
+    web,
+  ).findings.map((finding) => finding.path);
+  assert.deepEqual(behind, [
+    "type:GPUBuffer",
+    "type:GPUBuffer.label",
+    "type:GPUBuffer.name",
+  ]);
+  const note = `
+    /**
+     * The **\`GPUBuffer\`** interface of the WebGPU API represents a block of memory.
+     *
+     * Mapping this buffer detaches its previous view.
+     *
+     * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUBuffer)
+     */
+    interface GPUBuffer {
+      /**
+       * The **\`label\`** property of the GPUBuffer interface is a string.
+       *
+       * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUObjectBase/label)
+       */
+      label: string;
+      /** @deprecated Use \`label\`. */
+      name: string;
+    }
+  `;
+  assert.deepEqual(compareComments(note, web).findings, []);
+  const synced = syncComments(
+    "interface GPUBuffer { label: string; name: string; }",
+    web,
+  );
+  assert.equal(synced.inserted, 3);
+  assert.deepEqual(compareComments(synced.text, web).findings, []);
+});
+
+test("a later overload comment must still carry the reference description", () => {
+  const web = `
+    interface GPUQueue {
+      /**
+       * The **\`submit()\`** method of the GPUQueue interface schedules command buffers.
+       *
+       * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUQueue/submit)
+       */
+      submit(buffers: GPUCommandBuffer[]): void;
+    }
+  `;
+  const hidden = `
+    interface GPUQueue {
+      submit(buffers: GPUCommandBuffer[]): void;
+      /** Submits one buffer. */
+      submit(buffer: GPUCommandBuffer): void;
+    }
+  `;
+  assert.deepEqual(
+    compareComments(hidden, web).findings.map((finding) => finding.path),
+    ["type:GPUQueue.submit"],
+  );
+});
+
+test("doc comments do not name the host implementation", () => {
+  const found = compareComments(
+    `
+      interface GPUBuffer { label: string; }
+      /** Records a timestamp with wgpu. */
+      interface GPUQuerySet { destroy(): void; }
+    `,
+    "interface GPUBuffer { label: string; }",
+  ).findings;
+  assert.equal(found.length, 1);
+  assert.match(found[0].note, /wgpu/);
+  assert.match(found[0].path, /yuzuko\.d\.ts:\d+/);
 });
 
 test("skips nominal brands and never constructors for the WebGPU pass", () => {
