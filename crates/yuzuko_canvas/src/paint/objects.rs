@@ -88,8 +88,8 @@ impl Path2D {
     if let Some(matrix) = matrix
       && !matrix.is_null_or_undefined()
     {
-      let matrix = crate::geom::matrix::read_canvas_transform(scope, matrix)?;
-      path.apply_affine(matrix.affine());
+      let matrix = yuzuko_dom::read_canvas_transform(scope, matrix)?;
+      path.apply_affine(crate::geom::affine_from_matrix(matrix));
     }
     self
       .path
@@ -371,7 +371,7 @@ impl CanvasPattern {
     let Some(transform) = transform.filter(|value| !value.is_null()) else {
       return Ok(());
     };
-    crate::geom::matrix::read_canvas_transform(scope, transform)?;
+    yuzuko_dom::read_canvas_transform(scope, transform)?;
     let _ = self;
     Ok(())
   }

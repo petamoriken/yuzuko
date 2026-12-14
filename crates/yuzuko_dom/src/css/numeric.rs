@@ -2794,7 +2794,7 @@ fn collect_nodes(operands: Vec<MathValue>) -> Box<[CalcNode]> {
 /// SVG presentation-attribute extension. Literal `0` is a `<length>` either way.
 /// https://www.w3.org/TR/SVG2/types.html#presentation-attribute-css-value
 /// https://www.w3.org/TR/css-values-4/#mixed-percentages
-pub(crate) fn resolve_px(
+pub fn resolve_px(
   value: &str,
   resolution: &LengthResolution,
   allow_number: bool,

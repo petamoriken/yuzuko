@@ -5,6 +5,7 @@ self.onmessage = () => {
   postMessage(
     [
       typeof AbortController,
+      typeof DOMMatrix,
       typeof fetch,
       typeof WebSocket,
       typeof Yuzuko.readFile,

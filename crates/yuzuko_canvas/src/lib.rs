@@ -1,6 +1,5 @@
 //! Canvas 2D and `bitmaprenderer`.
 
-mod css;
 mod geom;
 mod paint;
 mod text;
@@ -48,8 +47,6 @@ pub fn register() {
     yuzuko_core::add_extension(&install);
     yuzuko_core::on_realm_drop(fonts::clear);
     yuzuko_core::on_reload(reload_fonts);
-    geom::geometry::register_clone();
-    geom::matrix::register_clone();
     paint::svg::register();
   });
 }
@@ -63,15 +60,6 @@ fn reload_fonts() {
 }
 
 fn install(scope: &mut v8::PinScope) {
-  geom::matrix::DomMatrixReadOnly::install(scope);
-  geom::matrix::DomMatrix::install(scope);
-  geom::geometry::DomPointReadOnly::install(scope);
-  geom::geometry::DomPoint::install(scope);
-  geom::geometry::DomRectReadOnly::install(scope);
-  geom::geometry::DomRect::install(scope);
-  geom::geometry::DomQuad::install(scope);
-  geom::geometry::DomRectList::install(scope);
-  geom::geometry::install_dom_rect_list_iterator(scope);
   objects::Path2D::install(scope);
   objects::CanvasGradient::install(scope);
   objects::CanvasPattern::install(scope);
@@ -89,40 +77,6 @@ fn install(scope: &mut v8::PinScope) {
     v8::Boolean::new(scope, false).into(),
   );
   fonts::install(scope);
-  if yuzuko_core::is_dedicated_worker() {
-    hide_worker_matrix(scope);
-  }
-}
-
-fn hide_worker_matrix(scope: &mut v8::PinScope) {
-  delete_method(scope, "DOMMatrixReadOnly", "toString");
-  delete_method(scope, "DOMMatrix", "setMatrixValue");
-}
-
-fn delete_method(scope: &mut v8::PinScope, class_name: &str, method: &str) {
-  let global = scope.get_current_context().global(scope);
-  let Some(class_key) = v8::String::new(scope, class_name) else {
-    return;
-  };
-  let Some(ctor) = global.get(scope, class_key.into()) else {
-    return;
-  };
-  let Ok(ctor) = v8::Local::<v8::Object>::try_from(ctor) else {
-    return;
-  };
-  let Some(proto_key) = v8::String::new(scope, "prototype") else {
-    return;
-  };
-  let Some(proto) = ctor.get(scope, proto_key.into()) else {
-    return;
-  };
-  let Ok(proto) = v8::Local::<v8::Object>::try_from(proto) else {
-    return;
-  };
-  let Some(key) = v8::String::new(scope, method) else {
-    return;
-  };
-  let _ = proto.delete(scope, key.into());
 }
 
 fn get_context(

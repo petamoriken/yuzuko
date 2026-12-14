@@ -1,12 +1,15 @@
-//! `EventTarget`, events, `DOMException`, `AbortController`, `MessageChannel`,
-//! worker globals, `performance`, `FileReader`, idle and animation-frame
-//! callbacks, and the WebSocket, `EventSource`, XHR, and WebTransport classes.
+//! `EventTarget`, events, `DOMException`, DOM geometry, `AbortController`,
+//! `MessageChannel`, worker globals, `performance`, `FileReader`, idle and
+//! animation-frame callbacks, and the WebSocket, `EventSource`, XHR, and
+//! WebTransport classes.
 
 mod abort;
 mod animation_frame;
+mod css;
 mod event;
 mod exception;
 mod file_reader;
+mod geom;
 mod idle;
 mod message;
 mod net;
@@ -16,6 +19,7 @@ mod util;
 mod worker;
 
 pub use animation_frame::set_frame_interval_hook as set_worker_frame_interval_hook;
+pub use css::{BoxSize, FontMetrics, LengthResolution, resolve_px};
 pub use event::report::report_error;
 pub use event::target::EventTarget;
 pub use event::target::Listening;
@@ -33,6 +37,7 @@ pub use event::ui::{
 pub use event::{
   Event, define_is_trusted, dispatch_custom_on_path, dispatch_on_path,
 };
+pub use geom::{DomMatrix, Matrix, read_canvas_transform};
 pub use message::entangled_ports;
 
 use std::sync::Once;
@@ -45,6 +50,7 @@ pub fn register() {
     yuzuko_core::on_reload(clear);
     yuzuko_core::on_reload_scope(&drop_reachable_listeners);
     exception::register_clone();
+    geom::register_clone();
     message::register_clone();
     stream_transfer::register_clone();
     yuzuko_core::set_inbound_handler(worker::drain);
@@ -89,6 +95,7 @@ fn install(scope: &mut v8::PinScope) {
   #[cfg(feature = "window")]
   event::ui::install(scope);
   event::target::install(scope);
+  geom::install(scope);
   performance::install(scope);
   abort::install(scope);
   message::install(scope);

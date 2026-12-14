@@ -26,6 +26,8 @@ These names are in every build.
 
 Events and tasks: `Event`, `EventTarget`, `CustomEvent`, `ErrorEvent`, `PromiseRejectionEvent`, `DOMException`, `AbortController`, `AbortSignal`, `queueMicrotask`, `reportError`, and `structuredClone`.
 
+Geometry: `DOMPoint`, `DOMPointReadOnly`, `DOMRect`, `DOMRectReadOnly`, `DOMQuad`, `DOMRectList`, `DOMMatrix`, and `DOMMatrixReadOnly`.
+
 Time and text: `setTimeout`, `clearTimeout`, `setInterval`, `clearInterval`, `performance`, `console`, `atob`, `btoa`, `TextEncoder`, `TextDecoder`, `TextEncoderStream`, `TextDecoderStream`, `URL`, `URLSearchParams`, and `URLPattern`.
 
 Bytes: `Blob`, `File`, `FormData`, streams, `CompressionStream`, and `DecompressionStream`. `crypto`, `CryptoKey`, and `SubtleCrypto` provide digests, signatures, encryption, key derivation, and the additional algorithms recorded in [deviations.md](deviations.md).

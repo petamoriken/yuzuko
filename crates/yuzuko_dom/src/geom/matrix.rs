@@ -2,7 +2,6 @@
 
 use std::cell::Cell;
 
-use kurbo::Affine;
 use yuzuko_core::op::Js;
 use yuzuko_core::op::New;
 use yuzuko_core::op::OpError;
@@ -33,15 +32,6 @@ impl Matrix {
     e: 0.0,
     f: 0.0,
   };
-
-  pub fn from_affine(affine: Affine) -> Self {
-    let [a, b, c, d, e, f] = affine.as_coeffs();
-    Self { a, b, c, d, e, f }
-  }
-
-  pub fn affine(self) -> Affine {
-    Affine::new([self.a, self.b, self.c, self.d, self.e, self.f])
-  }
 }
 
 impl Default for Matrix {
@@ -180,7 +170,7 @@ pub fn read_dom_matrix(
 
 /// `DOMMatrix2DInit` validate-and-fixup. A live matrix contributes its 2D
 /// projection. A dictionary only consults `a`–`f` and their `m*` aliases.
-pub(crate) fn read_canvas_transform(
+pub fn read_canvas_transform(
   scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
 ) -> Result<Matrix, OpError> {

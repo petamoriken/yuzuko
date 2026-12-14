@@ -75,7 +75,7 @@ fn expected() -> String {
     kind(cfg!(feature = "window")),
     kind(cfg!(feature = "window")),
     kind(cfg!(feature = "image")),
-    kind(cfg!(feature = "canvas")),
+    "function",
     text(cfg!(feature = "canvas")),
     object(cfg!(feature = "webgpu")),
     kind(cfg!(feature = "audio")),
@@ -93,6 +93,7 @@ fn expected() -> String {
   .collect::<Vec<_>>()
   .join(" ");
   let worker = [
+    "function",
     "function",
     kind(cfg!(feature = "fetch")),
     kind(cfg!(feature = "socket")),

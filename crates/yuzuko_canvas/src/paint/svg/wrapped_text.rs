@@ -2945,14 +2945,13 @@ fn css_length(
   }
   // A unitless number is a length here, including on text properties. A math
   // function that resolves to a bare number, such as `calc(1.2)`, is not.
-  let resolution = crate::css::numeric::LengthResolution {
-    font: crate::css::numeric::FontMetrics::fallback(f64::from(em)),
-    root: crate::css::numeric::FontMetrics::fallback(f64::from(rem)),
+  let resolution = yuzuko_dom::LengthResolution {
+    font: yuzuko_dom::FontMetrics::fallback(f64::from(em)),
+    root: yuzuko_dom::FontMetrics::fallback(f64::from(rem)),
     percentage_basis: percent_of.map(f64::from),
-    viewport: crate::css::numeric::BoxSize::default(),
+    viewport: yuzuko_dom::BoxSize::default(),
   };
-  let px =
-    crate::css::numeric::resolve_px(value, &resolution, !value.contains('('))?;
+  let px = yuzuko_dom::resolve_px(value, &resolution, !value.contains('('))?;
   let px = px as f32;
   px.is_finite().then_some(px)
 }
@@ -4135,13 +4134,13 @@ fn geometry_resolution(
   rem: f32,
   basis: Option<f64>,
   viewport: Option<(f64, f64)>,
-) -> crate::css::numeric::LengthResolution {
+) -> yuzuko_dom::LengthResolution {
   let (width, height) = viewport.unwrap_or((0.0, 0.0));
-  crate::css::numeric::LengthResolution {
-    font: crate::css::numeric::FontMetrics::fallback(f64::from(em)),
-    root: crate::css::numeric::FontMetrics::fallback(f64::from(rem)),
+  yuzuko_dom::LengthResolution {
+    font: yuzuko_dom::FontMetrics::fallback(f64::from(em)),
+    root: yuzuko_dom::FontMetrics::fallback(f64::from(rem)),
     percentage_basis: basis,
-    viewport: crate::css::numeric::BoxSize { width, height },
+    viewport: yuzuko_dom::BoxSize { width, height },
   }
 }
 
@@ -4149,7 +4148,7 @@ fn winning_geometry(
   node: usvg::roxmltree::Node<'_, '_>,
   prop: &GeomProp,
   sheet: &[Rule],
-  resolution: &crate::css::numeric::LengthResolution,
+  resolution: &yuzuko_dom::LengthResolution,
 ) -> Option<GeoWin> {
   let mut candidates = Vec::new();
   if let Some(attr) = geometry_attribute(node, prop.name)
@@ -4228,7 +4227,7 @@ fn presentation_length(raw: &str) -> Option<String> {
 fn geometry_valid(
   value: &str,
   allow_number: bool,
-  resolution: &crate::css::numeric::LengthResolution,
+  resolution: &yuzuko_dom::LengthResolution,
 ) -> bool {
   if has_box_unit(value) && resolution.viewport.width <= 0.0 {
     return false;
@@ -4243,7 +4242,7 @@ fn plain_length(value: &str) -> bool {
 
 fn resolve_px(
   value: &str,
-  resolution: &crate::css::numeric::LengthResolution,
+  resolution: &yuzuko_dom::LengthResolution,
   allow_number: bool,
 ) -> Option<f64> {
   if has_box_unit(value)
@@ -4251,7 +4250,7 @@ fn resolve_px(
   {
     return None;
   }
-  crate::css::numeric::resolve_px(value, resolution, allow_number)
+  yuzuko_dom::resolve_px(value, resolution, allow_number)
 }
 
 fn usvg_plain_px(value: &str, basis: Option<f64>, em: f32) -> Option<f64> {

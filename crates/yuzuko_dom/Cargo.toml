@@ -12,6 +12,7 @@ socket = ["yuzuko_winter/socket"]
 window = []
 
 [dependencies]
+cssparser = "0.38"
 url.workspace = true
 v8.workspace = true
 yuzuko_core.workspace = true

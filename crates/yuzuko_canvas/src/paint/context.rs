@@ -20,8 +20,8 @@ use yuzuko_image::{ColorSpace, convert_color_space, convert_format};
 use yuzuko_image::{FramePixels, frame_pixels};
 use yuzuko_macros::op;
 
-use crate::geom::matrix::DomMatrix;
-use crate::geom::matrix::Matrix;
+use yuzuko_dom::DomMatrix;
+
 use crate::geom::path;
 use crate::paint::color::CssColor;
 use crate::paint::color::parse_color;
@@ -1114,14 +1114,13 @@ impl Context2D {
       });
     }
     if args.length() == 1 {
-      let matrix =
-        crate::geom::matrix::read_canvas_transform(scope, args.get(0))?;
+      let matrix = yuzuko_dom::read_canvas_transform(scope, args.get(0))?;
       if !finite(&[matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f])
       {
         return Ok(());
       }
       return self.update(|drawing| {
-        drawing.state.transform = matrix.affine();
+        drawing.state.transform = crate::geom::affine_from_matrix(matrix);
         Ok(())
       });
     }
@@ -1151,9 +1150,9 @@ impl Context2D {
 
   fn get_transform(&self) -> Result<New<DomMatrix>, OpError> {
     self.update(|drawing| {
-      Ok(New(DomMatrix::from_matrix(Matrix::from_affine(
-        drawing.state.transform,
-      ))))
+      Ok(New(DomMatrix::from_matrix(
+        crate::geom::matrix_from_affine(drawing.state.transform),
+      )))
     })
   }
 
