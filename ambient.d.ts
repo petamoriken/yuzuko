@@ -32,10 +32,15 @@ declare module "*/empty" {
 
 declare namespace Yuzuko {
   /**
-   * Input injection for `yuzuko test`.
+   * Input injection for `yuzuko test`, and swapchain readback for a window
+   * launch.
    *
-   * Installed only when that command runs with `YUZUKO_TEST_INPUT=1`.
-   * Absent from `yuzuko run`, `yuzuko repl`, and `yuzuko test` otherwise.
+   * The injection members are installed only when `yuzuko test` runs with
+   * `YUZUKO_TEST_INPUT=1`. They are absent from `yuzuko run`, `yuzuko repl`,
+   * and `yuzuko test` otherwise.
+   *
+   * `swapchainPixel` is installed when `YUZUKO_PRESENT_READBACK=1`, including
+   * on `yuzuko run`.
    */
   namespace __test {
     /**
@@ -82,5 +87,16 @@ declare namespace Yuzuko {
      * The number of window accessibility records still stored.
      */
     function accessibleWindowCount(): number;
+
+    /**
+     * The center pixel of `window`'s latest swapchain present, as RGBA
+     * unorm8.
+     *
+     * `null` when that present was not copied. Installed when
+     * `YUZUKO_PRESENT_READBACK=1`.
+     *
+     * @throws {@link TypeError} When `window` is not a {@link Window}.
+     */
+    function swapchainPixel(window: Window): Uint8Array | null;
   }
 }

@@ -144,6 +144,10 @@ struct HostWindow {
   /// Whether `surface` has been configured. wgpu panics when an unconfigured
   /// surface is asked for a texture.
   configured: bool,
+  /// The swapchain was configured with `COPY_SRC` so a present can copy one
+  /// texel. Set only when `YUZUKO_PRESENT_READBACK=1` and the surface lists
+  /// that usage.
+  copy_src: bool,
   /// Asks for this window's monitor rate while an animation frame is armed.
   /// Invalidated before `window` is dropped.
   #[cfg(target_os = "macos")]
@@ -219,6 +223,133 @@ pub(crate) fn note_presented(id: u64) {
 
 pub(crate) fn presented_this_turn(id: u64) -> bool {
   PRESENTED_TURN.with(|turn| turn.borrow().contains(&id))
+}
+
+fn swapchain_readback_enabled() -> bool {
+  std::env::var("YUZUKO_PRESENT_READBACK").ok().as_deref() == Some("1")
+}
+
+static SWAPCHAIN_PIXELS: std::sync::LazyLock<
+  std::sync::Mutex<HashMap<u64, [u8; 4]>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+
+/// The center pixel of the latest present for `id`, as RGBA unorm8.
+pub(crate) fn swapchain_pixel(id: u64) -> Option<[u8; 4]> {
+  SWAPCHAIN_PIXELS
+    .lock()
+    .expect("swapchain pixels")
+    .get(&id)
+    .copied()
+}
+
+fn store_swapchain_pixel(id: u64, pixel: [u8; 4]) {
+  SWAPCHAIN_PIXELS
+    .lock()
+    .expect("swapchain pixels")
+    .insert(id, pixel);
+}
+
+struct SwapchainRead {
+  buffer: wgpu::Buffer,
+  index: wgpu::SubmissionIndex,
+}
+
+/// Copies the center texel. The copy is submitted before `queue.present`.
+/// Mapping waits until after present: polling while the drawable is still
+/// held makes the next acquire time out.
+fn begin_swapchain_read(
+  device: &wgpu::Device,
+  queue: &wgpu::Queue,
+  texture: &wgpu::Texture,
+) -> Option<SwapchainRead> {
+  let size = texture.size();
+  if size.width == 0 || size.height == 0 {
+    return None;
+  }
+  let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+    label: Some("yuzuko-swapchain-read"),
+    size: 256,
+    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+    mapped_at_creation: false,
+  });
+  let mut encoder =
+    device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+      label: Some("yuzuko-swapchain-read"),
+    });
+  encoder.copy_texture_to_buffer(
+    wgpu::TexelCopyTextureInfo {
+      texture,
+      mip_level: 0,
+      origin: wgpu::Origin3d {
+        x: size.width / 2,
+        y: size.height / 2,
+        z: 0,
+      },
+      aspect: wgpu::TextureAspect::All,
+    },
+    wgpu::TexelCopyBufferInfo {
+      buffer: &buffer,
+      layout: wgpu::TexelCopyBufferLayout {
+        offset: 0,
+        bytes_per_row: Some(256),
+        rows_per_image: Some(1),
+      },
+    },
+    wgpu::Extent3d {
+      width: 1,
+      height: 1,
+      depth_or_array_layers: 1,
+    },
+  );
+  let index = queue.submit([encoder.finish()]);
+  Some(SwapchainRead { buffer, index })
+}
+
+fn finish_swapchain_read(
+  device: &wgpu::Device,
+  read: SwapchainRead,
+  format: wgpu::TextureFormat,
+) -> Option<[u8; 4]> {
+  let swap = match format {
+    wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb => {
+      false
+    }
+    wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb => {
+      true
+    }
+    _ => return None,
+  };
+  let slice = read.buffer.slice(..);
+  let (sender, receiver) = std::sync::mpsc::channel();
+  slice.map_async(wgpu::MapMode::Read, move |result| {
+    let _ = sender.send(result);
+  });
+  if device
+    .poll(wgpu::PollType::Wait {
+      submission_index: Some(read.index),
+      timeout: Some(Duration::from_secs(2)),
+    })
+    .is_err()
+  {
+    return None;
+  }
+  receiver
+    .recv_timeout(Duration::from_millis(50))
+    .ok()
+    .and_then(Result::ok)?;
+  let view = slice.get_mapped_range().ok()?;
+  if view.len() < 4 {
+    drop(view);
+    read.buffer.unmap();
+    return None;
+  }
+  let mut pixel = [view[0], view[1], view[2], view[3]];
+  drop(view);
+  read.buffer.unmap();
+  if swap {
+    pixel.swap(0, 2);
+  }
+  Some(pixel)
 }
 
 struct PumpGuard;
@@ -1295,6 +1426,7 @@ impl App {
         surface_id: id,
         transparent,
         configured: false,
+        copy_src: false,
         #[cfg(target_os = "macos")]
         frame_link: None,
         #[cfg(target_os = "windows")]
@@ -1483,11 +1615,40 @@ impl App {
     if width == 0 || height == 0 {
       return;
     }
+    let surface_usages = {
+      let gpu = self.gpu.as_ref();
+      let surface = self
+        .windows
+        .get(&window_id)
+        .and_then(|host| host.surface.as_ref());
+      match (gpu, surface) {
+        (Some(gpu), Some(surface)) => {
+          Some(surface.get_capabilities(&gpu.adapter).usages)
+        }
+        _ => None,
+      }
+    };
+    let copy_src = swapchain_readback_enabled()
+      && surface_usages
+        .is_some_and(|usage| usage.contains(wgpu::TextureUsages::COPY_SRC));
+    if swapchain_readback_enabled()
+      && surface_usages
+        .is_some_and(|usage| !usage.contains(wgpu::TextureUsages::COPY_SRC))
+    {
+      static ONCE: std::sync::Once = std::sync::Once::new();
+      ONCE.call_once(|| {
+        eprintln!("yuzuko: swapchain readback is unavailable on this surface");
+      });
+    }
     let Some(gpu) = self.gpu.as_ref() else {
       return;
     };
+    let mut usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
+    if copy_src {
+      usage |= wgpu::TextureUsages::COPY_SRC;
+    }
     let config = wgpu::SurfaceConfiguration {
-      usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+      usage,
       format: gpu.format,
       color_space: gpu.color_space,
       width,
@@ -1505,6 +1666,37 @@ impl App {
     };
     surface.configure(&gpu.device, &config);
     host.configured = true;
+    host.copy_src = copy_src;
+  }
+
+  /// Presents `frame` and, when this window's swapchain includes `COPY_SRC`,
+  /// stores its center pixel. The copy is submitted first and mapped after
+  /// present.
+  fn present_frame(
+    &self,
+    window_id: WindowId,
+    window_surface: u64,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    frame: wgpu::SurfaceTexture,
+    format: wgpu::TextureFormat,
+  ) {
+    let copy_src = self
+      .windows
+      .get(&window_id)
+      .is_some_and(|host| host.copy_src);
+    let read = if copy_src {
+      begin_swapchain_read(device, queue, &frame.texture)
+    } else {
+      None
+    };
+    queue.present(frame);
+    if let Some(read) = read
+      && let Some(pixel) = finish_swapchain_read(device, read, format)
+    {
+      store_swapchain_pixel(window_surface, pixel);
+    }
+    note_presented(window_surface);
   }
 
   /// `Err(true)` asks the caller to configure the surface again.
@@ -1654,8 +1846,14 @@ impl App {
         &device, &queue, &view, surface_id, width, height, format,
       )
     {
-      queue.present(frame);
-      note_presented(window_surface);
+      self.present_frame(
+        window_id,
+        window_surface,
+        &device,
+        &queue,
+        frame,
+        format,
+      );
       // The staged bitmap is on screen. A later redraw can present again,
       // but this change is done.
       crate::surface::clear_canvas_present(surface_id);
@@ -1666,8 +1864,14 @@ impl App {
         &device, &queue, &view, surface_id, width, height, format,
       )
     {
-      queue.present(frame);
-      note_presented(window_surface);
+      self.present_frame(
+        window_id,
+        window_surface,
+        &device,
+        &queue,
+        frame,
+        format,
+      );
       return true;
     }
     if webgl_ready
@@ -1675,8 +1879,14 @@ impl App {
         &device, &queue, &view, surface_id, width, height, format,
       )
     {
-      queue.present(frame);
-      note_presented(window_surface);
+      self.present_frame(
+        window_id,
+        window_surface,
+        &device,
+        &queue,
+        frame,
+        format,
+      );
       // The drawing buffer is discarded only after the swapchain presents.
       // Clearing the dirty mark stops the next turn from showing that discard.
       crate::canvas::webgl_presented(surface_id);
@@ -1712,8 +1922,14 @@ impl App {
       });
     }
     queue.submit([encoder.finish()]);
-    queue.present(frame);
-    note_presented(window_surface);
+    self.present_frame(
+      window_id,
+      window_surface,
+      &device,
+      &queue,
+      frame,
+      format,
+    );
     // The canvas was not shown. Leave its dirty mark so a later turn retries
     // without presenting twice in this one.
     true

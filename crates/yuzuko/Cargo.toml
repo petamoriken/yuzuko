@@ -220,6 +220,10 @@ name = "host_services"
 required-features = ["child", "signal", "http", "udp", "tcp"]
 
 [[test]]
+name = "present"
+required-features = ["window", "canvas", "webgpu", "webgl"]
+
+[[test]]
 name = "repl"
 required-features = ["window"]
 

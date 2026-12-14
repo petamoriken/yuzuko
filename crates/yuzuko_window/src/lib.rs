@@ -105,6 +105,9 @@ fn install(scope: &mut v8::PinScope) {
   if TEST_INPUT.load(Ordering::SeqCst) && test_inject_enabled() {
     test_api::install(scope);
   }
+  if std::env::var("YUZUKO_PRESENT_READBACK").ok().as_deref() == Some("1") {
+    test_api::install_swapchain(scope);
+  }
 }
 
 fn shutdown() {

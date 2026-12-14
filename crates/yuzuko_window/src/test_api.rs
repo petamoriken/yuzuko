@@ -1,6 +1,7 @@
 //! `Yuzuko.__test`: input injection, garbage collection, and media-list and
 //! accessibility counters. Installed for `yuzuko test` when
-//! `YUZUKO_TEST_INPUT=1`.
+//! `YUZUKO_TEST_INPUT=1`. `swapchainPixel` is also installed when
+//! `YUZUKO_PRESENT_READBACK=1`.
 
 use yuzuko_core::op::{OpError, OpException, host_ref};
 
@@ -36,6 +37,53 @@ pub fn install(scope: &mut v8::PinScope) {
   gamepad::install_test(scope, api);
   let key = v8::String::new(scope, "__test").unwrap();
   yuzuko.set(scope, key.into(), api.into());
+}
+
+/// Adds `swapchainPixel` to `Yuzuko.__test`, creating that object when the
+/// test inject API was not installed.
+pub fn install_swapchain(scope: &mut v8::PinScope) {
+  let yuzuko = yuzuko_core::namespace(scope, "Yuzuko");
+  let key = v8::String::new(scope, "__test").unwrap();
+  let api = match yuzuko.get(scope, key.into()) {
+    Some(existing) if !existing.is_null_or_undefined() => {
+      let Ok(object) = v8::Local::<v8::Object>::try_from(existing) else {
+        return;
+      };
+      object
+    }
+    _ => {
+      let api = v8::Object::new(scope);
+      yuzuko.set(scope, key.into(), api.into());
+      api
+    }
+  };
+  let read = v8::Function::new(scope, swapchain_pixel).expect("swapchain");
+  let name = v8::String::new(scope, "swapchainPixel").unwrap();
+  api.set(scope, name.into(), read.into());
+}
+
+fn swapchain_pixel(
+  scope: &mut v8::PinScope,
+  args: v8::FunctionCallbackArguments,
+  mut ret: v8::ReturnValue,
+) {
+  let Ok(object) = v8::Local::<v8::Object>::try_from(args.get(0)) else {
+    OpException::throw(OpError::type_("The window is invalid"), scope);
+    return;
+  };
+  let Some(window) = (unsafe { host_ref::<Window>(scope, object) }) else {
+    OpException::throw(OpError::type_("The window is invalid"), scope);
+    return;
+  };
+  let Some(pixel) = crate::native::swapchain_pixel(window.get().id()) else {
+    ret.set_null();
+    return;
+  };
+  let Some(array) = yuzuko_core::uint8_array(scope, pixel.to_vec()) else {
+    ret.set_null();
+    return;
+  };
+  ret.set(array.into());
 }
 
 /// A full collection of the V8 and cppgc heaps.
