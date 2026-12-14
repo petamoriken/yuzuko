@@ -445,8 +445,11 @@ fn exchange(stream: &mut TcpStream, config: &Arc<ServerConfig>) -> bool {
 #[test]
 fn tls_handshake_exchanges_application_bytes() {
   let material = material();
+  let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
   let config = Arc::new(
-    ServerConfig::builder()
+    ServerConfig::builder_with_provider(provider)
+      .with_safe_default_protocol_versions()
+      .expect("protocol versions")
       .with_no_client_auth()
       .with_single_cert(material.chain, material.key)
       .expect("server config"),

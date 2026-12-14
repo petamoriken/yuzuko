@@ -635,7 +635,10 @@ fn https_connector(
   let builder = hyper_rustls::HttpsConnectorBuilder::new();
   let builder = if let Some(roots) = roots {
     // ALPN stays empty here. `enable_http2` writes `h2` and `http/1.1`.
-    let config = rustls::ClientConfig::builder()
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+      .with_safe_default_protocol_versions()
+      .expect("protocol versions")
       .with_root_certificates(roots.clone())
       .with_no_client_auth();
     builder.with_tls_config(config)

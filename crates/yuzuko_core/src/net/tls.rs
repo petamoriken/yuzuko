@@ -460,7 +460,10 @@ fn handshake(
       return Err(crate::net::tcp::Fail::Handshake);
     }
   }
-  let config = ClientConfig::builder()
+  let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+  let config = ClientConfig::builder_with_provider(provider)
+    .with_safe_default_protocol_versions()
+    .map_err(|_| crate::net::tcp::Fail::Handshake)?
     .with_root_certificates(roots)
     .with_no_client_auth();
   let mut conn = ClientConnection::new(Arc::new(config), name)
