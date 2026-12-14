@@ -290,6 +290,41 @@ Yuzuko.test("depth, scissor, and cull change later pixels", () => {
   equal(read(gl, 1, 1), [0, 0, 0, 255], "culled");
 });
 
+Yuzuko.test("depthRange moves the depth a later draw compares", () => {
+  const gl = new OffscreenCanvas(1, 1).getContext("webgl");
+  assert(gl, "context");
+  const program = link(
+    gl,
+    "attribute vec2 a_pos;\nuniform float u_z;\nvoid main(){ gl_Position = vec4(a_pos, u_z, 1.0); }\n",
+    "precision mediump float;\nuniform vec4 u_color;\nvoid main(){ gl_FragColor = u_color; }\n",
+  );
+  bindTriangle(gl, program);
+  const depth = gl.getUniformLocation(program, "u_z");
+  const color = gl.getUniformLocation(program, "u_color");
+  assert(depth && color, "uniforms");
+  gl.clearColor(0, 0, 0, 1);
+  gl.enable(gl.DEPTH_TEST);
+  gl.depthFunc(gl.LESS);
+  gl.uniform1f(depth, 0);
+  // Clip z 0 is window depth 0.8 inside [0.6, 1], then 0.5 at the default.
+  gl.depthRange(0.6, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.uniform4f(color, 1, 0, 0, 1);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  equal(read(gl, 1, 1), [255, 0, 0, 255], "far range");
+  gl.depthRange(0, 1);
+  gl.uniform4f(color, 0, 1, 0, 1);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  equal(read(gl, 1, 1), [0, 255, 0, 255], "default closer than far range");
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.uniform4f(color, 1, 0, 0, 1);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  gl.depthRange(0, 0.4);
+  gl.uniform4f(color, 0, 0, 1, 1);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  equal(read(gl, 1, 1), [0, 0, 255, 255], "near range");
+});
+
 Yuzuko.test("UNPACK_FLIP_Y_WEBGL reverses uploaded rows", () => {
   const gl = new OffscreenCanvas(2, 2).getContext("webgl");
   assert(gl, "context");

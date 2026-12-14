@@ -3058,13 +3058,17 @@ impl Engine {
       if let Some(bind) = &bind {
         pass.set_bind_group(0, bind, &[]);
       }
+      // Naga turns OpenGL clip z into wgpu's [0, 1] clip, so these viewport
+      // depths are the WebGL window-depth range. The clear pass stays at
+      // [0, 1] because its shader writes the clear depth as clip z.
+      let [z_near, z_far] = self.depth_range;
       pass.set_viewport(
         vx as f32,
         wgpu_y as f32,
         vw as f32,
         vh as f32,
-        0.0,
-        1.0,
+        z_near,
+        z_far,
       );
       pass.set_scissor_rect(sx, sy, sw, sh);
       if key.stencil.on {

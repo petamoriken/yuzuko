@@ -20361,11 +20361,7 @@ interface WebGLRenderingContextBase {
     width: number,
     height: number,
   ): void;
-  /**
-   * The near and far values are stored. They do not change window depth.
-   *
-   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/depthRange)
-   */
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/depthRange) */
   depthRange(zNear: number, zFar: number): void;
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/getBufferParameter) */
   getBufferParameter(target: number, pname: number): any;
