@@ -26716,8 +26716,7 @@
       "os": [
         "macos"
       ]
-    },
-    "pass": true
+    }
   },
   "webgpu:api,validation,queue,destroyed,query_set:unusedOcclusionQuery:": true,
   "webgpu:api,validation,queue,destroyed,texture:beginRenderPass:": true,
