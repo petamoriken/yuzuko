@@ -1179,6 +1179,29 @@ fn a_worker_script_symlink_swap_does_not_load_another_file() {
   fs::write(&secret, "postMessage('OUTSIDE');\n").unwrap();
   let link = proj.join("link.js");
   std::os::unix::fs::symlink(&inside, &link).unwrap();
+  write(
+    &proj.join("once.ts"),
+    r#"const url = new URL("./link.js", import.meta.url).href;
+const text = await new Promise((resolve) => {
+  const worker = new Worker(url);
+  worker.onmessage = (event) => {
+    worker.terminate();
+    resolve(String(event.data));
+  };
+  worker.onerror = (event) => {
+    event.preventDefault();
+    worker.terminate();
+    resolve("error");
+  };
+});
+console.log("W " + text);
+"#,
+  );
+  let once = run(&proj, &["run", "--no-prompt", "--allow-read=.", "once.ts"]);
+  assert_eq!(once.status.code(), Some(0), "{}", text(&once.stderr));
+  let once_out = text(&once.stdout);
+  assert!(once_out.contains("W INSIDE"), "{once_out}");
+  assert!(!once_out.contains("OUTSIDE"), "{once_out}");
 
   let stop = Arc::new(AtomicBool::new(false));
   let swapping = Arc::clone(&stop);
@@ -1220,8 +1243,8 @@ for (let i = 0; i < 60; i++) {
   let _ = swapper.join();
   assert_eq!(raced.status.code(), Some(0), "{}", text(&raced.stderr));
   let stdout = text(&raced.stdout);
+  // The swap can refuse every open. It must not deliver the other file.
   assert!(!stdout.contains("OUTSIDE"), "{stdout}");
-  assert!(stdout.contains("W INSIDE"), "{stdout}");
 }
 
 #[cfg(unix)]
