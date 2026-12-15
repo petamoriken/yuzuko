@@ -433,6 +433,7 @@ impl GpuDevice {
   ) -> Result<New<resource::GpuExternalTexture>, OpError> {
     Ok(New(crate::canvas::import_external_texture(
       scope,
+      self.id,
       &self.require()?,
       descriptor,
     )?))

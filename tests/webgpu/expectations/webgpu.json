@@ -8223,7 +8223,7 @@
       ]
     }
   },
-  "webgpu:api,validation,createBindGroup:bind_group_layout,device_mismatch:": false,
+  "webgpu:api,validation,createBindGroup:bind_group_layout,device_mismatch:": true,
   "webgpu:api,validation,createBindGroup:binding_count_mismatch:": true,
   "webgpu:api,validation,createBindGroup:binding_must_be_present_in_layout:": true,
   "webgpu:api,validation,createBindGroup:binding_must_contain_resource_defined_in_layout:resourceType=\"compareSamp\";entry={\"buffer\":{\"type\":\"read-only-storage\"}}": true,
@@ -8369,12 +8369,12 @@
   "webgpu:api,validation,createBindGroup:binding_must_contain_resource_defined_in_layout:resourceType=\"writeonlyStorageTex\";entry={\"storageTexture\":{\"access\":\"write-only\",\"format\":\"r32float\"}}": true,
   "webgpu:api,validation,createBindGroup:binding_must_contain_resource_defined_in_layout:resourceType=\"writeonlyStorageTex\";entry={\"texture\":{\"multisampled\":false,\"sampleType\":\"unfilterable-float\"}}": true,
   "webgpu:api,validation,createBindGroup:binding_must_contain_resource_defined_in_layout:resourceType=\"writeonlyStorageTex\";entry={\"texture\":{\"multisampled\":true,\"sampleType\":\"unfilterable-float\"}}": true,
-  "webgpu:api,validation,createBindGroup:binding_resources,device_mismatch:entry={\"buffer\":{\"type\":\"storage\"}}": false,
-  "webgpu:api,validation,createBindGroup:binding_resources,device_mismatch:entry={\"sampler\":{\"type\":\"filtering\"}}": false,
-  "webgpu:api,validation,createBindGroup:binding_resources,device_mismatch:entry={\"storageTexture\":{\"access\":\"read-only\",\"format\":\"r32float\"}}": false,
-  "webgpu:api,validation,createBindGroup:binding_resources,device_mismatch:entry={\"storageTexture\":{\"access\":\"read-write\",\"format\":\"r32float\"}}": false,
-  "webgpu:api,validation,createBindGroup:binding_resources,device_mismatch:entry={\"storageTexture\":{\"access\":\"write-only\",\"format\":\"r32float\"}}": false,
-  "webgpu:api,validation,createBindGroup:binding_resources,device_mismatch:entry={\"texture\":{\"multisampled\":false}}": false,
+  "webgpu:api,validation,createBindGroup:binding_resources,device_mismatch:entry={\"buffer\":{\"type\":\"storage\"}}": true,
+  "webgpu:api,validation,createBindGroup:binding_resources,device_mismatch:entry={\"sampler\":{\"type\":\"filtering\"}}": true,
+  "webgpu:api,validation,createBindGroup:binding_resources,device_mismatch:entry={\"storageTexture\":{\"access\":\"read-only\",\"format\":\"r32float\"}}": true,
+  "webgpu:api,validation,createBindGroup:binding_resources,device_mismatch:entry={\"storageTexture\":{\"access\":\"read-write\",\"format\":\"r32float\"}}": true,
+  "webgpu:api,validation,createBindGroup:binding_resources,device_mismatch:entry={\"storageTexture\":{\"access\":\"write-only\",\"format\":\"r32float\"}}": true,
+  "webgpu:api,validation,createBindGroup:binding_resources,device_mismatch:entry={\"texture\":{\"multisampled\":false}}": true,
   "webgpu:api,validation,createBindGroup:buffer,effective_buffer_binding_size:type=\"read-only-storage\"": true,
   "webgpu:api,validation,createBindGroup:buffer,effective_buffer_binding_size:type=\"storage\"": true,
   "webgpu:api,validation,createBindGroup:buffer,effective_buffer_binding_size:type=\"uniform\"": true,
@@ -8477,7 +8477,7 @@
   "webgpu:api,validation,createBindGroup:sampler,compare_function_with_binding_type:bgType=\"comparison\"": true,
   "webgpu:api,validation,createBindGroup:sampler,compare_function_with_binding_type:bgType=\"filtering\"": true,
   "webgpu:api,validation,createBindGroup:sampler,compare_function_with_binding_type:bgType=\"non-filtering\"": true,
-  "webgpu:api,validation,createBindGroup:sampler,device_mismatch:": false,
+  "webgpu:api,validation,createBindGroup:sampler,device_mismatch:": true,
   "webgpu:api,validation,createBindGroup:storage_texture,format:storageTextureFormat=\"bgra8unorm\";resourceFormat=\"bgra8unorm\"": {
     "ignore": {
       "reason": "The device does not support this storage texture format.",

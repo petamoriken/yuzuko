@@ -981,6 +981,7 @@ impl GpuTextureView {
 
 pub struct GpuSampler {
   sampler: wgpu::Sampler,
+  device_id: u64,
   label: ObjectLabel,
 }
 
@@ -995,6 +996,10 @@ unsafe impl v8::cppgc::GarbageCollected for GpuSampler {
 impl GpuSampler {
   pub fn sampler(&self) -> &wgpu::Sampler {
     &self.sampler
+  }
+
+  pub(crate) fn device_id(&self) -> u64 {
+    self.device_id
   }
 }
 
@@ -1568,6 +1573,7 @@ impl GpuQuerySet {
 
 pub struct GpuExternalTexture {
   external: wgpu::ExternalTexture,
+  device_id: u64,
   /// The external texture stores this view's id. Dropping the view removes
   /// that id, so the plane and the view stay alive with the JavaScript object.
   _plane: wgpu::Texture,
@@ -1586,16 +1592,22 @@ unsafe impl v8::cppgc::GarbageCollected for GpuExternalTexture {
 impl GpuExternalTexture {
   pub(crate) fn new(
     external: wgpu::ExternalTexture,
+    device_id: u64,
     plane: wgpu::Texture,
     view: wgpu::TextureView,
     label: Option<String>,
   ) -> Self {
     Self {
       external,
+      device_id,
       _plane: plane,
       _view: view,
       label: ObjectLabel::new(label),
     }
+  }
+
+  pub(crate) fn device_id(&self) -> u64 {
+    self.device_id
   }
 
   pub fn external(&self) -> &wgpu::ExternalTexture {
@@ -2150,6 +2162,7 @@ pub fn create_sampler(
   });
   Ok(New(GpuSampler {
     sampler,
+    device_id,
     label: ObjectLabel::new(label),
   }))
 }
@@ -2314,14 +2327,21 @@ pub fn create_bind_group(
     invalid |= check.invalid;
     mismatch |= check.mismatch;
   }
-  if invalid {
+  let foreign = layout.device_id != device_id
+    || built.iter().any(|entry| entry.device_id != device_id);
+  if foreign {
     crate::state::report_validation(
-      layout.device_id,
+      device_id,
+      "The bind group resource belongs to another device",
+    );
+  } else if invalid {
+    crate::state::report_validation(
+      device_id,
       "The bind group resource is an invalid texture view",
     );
   } else if mismatch {
     crate::state::report_validation(
-      layout.device_id,
+      device_id,
       "The texture view dimension does not match the texture",
     );
   }
@@ -2808,6 +2828,7 @@ impl ViewCheck {
 struct BuiltEntry {
   binding: u32,
   owned: OwnedBinding,
+  device_id: u64,
 }
 
 impl BuiltEntry {
@@ -2915,9 +2936,11 @@ fn bind_entries(
     let binding = js::required_u32(scope, entry, "binding")?;
     let resource = js::get(scope, entry, "resource")?
       .ok_or_else(|| OpError::type_("Bind group resource is required"))?;
+    let (owned, device_id) = owned_binding(scope, resource)?;
     entries.push(BuiltEntry {
       binding,
-      owned: owned_binding(scope, resource)?,
+      owned,
+      device_id,
     });
   }
   Ok(entries)
@@ -2926,23 +2949,37 @@ fn bind_entries(
 fn owned_binding(
   scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
-) -> Result<OwnedBinding, OpError> {
+) -> Result<(OwnedBinding, u64), OpError> {
   if let Some(view) = host_view(scope, value) {
-    return Ok(OwnedBinding::View(view.view()?, ViewCheck::of(view)));
+    return Ok((
+      OwnedBinding::View(view.view()?, ViewCheck::of(view)),
+      view.device_id(),
+    ));
   }
   // A texture binds its default view, the one `createView()` returns.
   if let Some(texture) = host_texture(scope, value) {
+    let device_id = texture.device_id();
     let view = texture.build_view(scope, None, false)?;
-    return Ok(OwnedBinding::View(view.view()?, ViewCheck::of(&view)));
+    return Ok((
+      OwnedBinding::View(view.view()?, ViewCheck::of(&view)),
+      device_id,
+    ));
   }
   if let Some(sampler) = host_sampler(scope, value) {
-    return Ok(OwnedBinding::Sampler(sampler.sampler().clone()));
+    return Ok((
+      OwnedBinding::Sampler(sampler.sampler().clone()),
+      sampler.device_id(),
+    ));
   }
   if let Some(buffer) = host_buffer(scope, value) {
-    return Ok(OwnedBinding::Buffer(buffer.alive()?, 0, None));
+    let device_id = buffer.device_id();
+    return Ok((OwnedBinding::Buffer(buffer.alive()?, 0, None), device_id));
   }
   if let Some(external) = host_external(scope, value) {
-    return Ok(OwnedBinding::External(external.external().clone()));
+    return Ok((
+      OwnedBinding::External(external.external().clone()),
+      external.device_id(),
+    ));
   }
   let Some(object) = js::object(scope, value) else {
     return Err(OpError::type_("The bind group resource is invalid"));
@@ -2953,7 +2990,11 @@ fn owned_binding(
     .ok_or_else(|| OpError::type_("The bind group resource is not a buffer"))?;
   let offset = js::field_u64(scope, object, "offset")?.unwrap_or(0);
   let size = js::field_u64(scope, object, "size")?;
-  Ok(OwnedBinding::Buffer(buffer.alive()?, offset, size))
+  let device_id = buffer.device_id();
+  Ok((
+    OwnedBinding::Buffer(buffer.alive()?, offset, size),
+    device_id,
+  ))
 }
 
 fn vertex_attributes(

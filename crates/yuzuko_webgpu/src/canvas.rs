@@ -1394,6 +1394,7 @@ fn fits(origin: u32, size: u32, limit: u32) -> bool {
 
 pub fn import_external_texture(
   scope: &mut v8::PinScope,
+  device_id: u64,
   handle: &Handle,
   descriptor: v8::Local<v8::Value>,
 ) -> Result<resource::GpuExternalTexture, OpError> {
@@ -1508,7 +1509,7 @@ pub fn import_external_texture(
     &[&view],
   );
   Ok(resource::GpuExternalTexture::new(
-    external, texture, view, label,
+    external, device_id, texture, view, label,
   ))
 }
 

@@ -16769,6 +16769,9 @@ interface GPUDevice extends EventTarget {
    * to be bound together in a group and how those resources are used in shader
    * stages.
    *
+   * A layout or resource from another device records a validation error, and
+   * the group is still returned.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/createBindGroup)
    */
   createBindGroup(descriptor: GPUBindGroupDescriptor): GPUBindGroup;

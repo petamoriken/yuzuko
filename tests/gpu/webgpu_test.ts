@@ -6472,6 +6472,49 @@ Yuzuko.test("a resource from another device invalidates the encoder", async () =
     (await device.popErrorScope()) instanceof GPUValidationError,
     "bundle bind group",
   );
+  device.pushErrorScope("validation");
+  device.createBindGroup({
+    layout: otherLayout,
+    entries: [{ binding: 0, resource: { buffer: ownUniform } }],
+  });
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "bind group layout",
+  );
+  device.pushErrorScope("validation");
+  device.createBindGroup({
+    layout: ownLayout,
+    entries: [{ binding: 0, resource: { buffer: otherUniform } }],
+  });
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "bind group buffer",
+  );
+  const otherSampler = other.createSampler({ magFilter: "linear" });
+  const samplerLayout = device.createBindGroupLayout({
+    entries: [
+      {
+        binding: 0,
+        visibility: GPUShaderStage.FRAGMENT,
+        sampler: { type: "filtering" },
+      },
+    ],
+  });
+  device.pushErrorScope("validation");
+  device.createBindGroup({
+    layout: samplerLayout,
+    entries: [{ binding: 0, resource: otherSampler }],
+  });
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "bind group sampler",
+  );
+  device.pushErrorScope("validation");
+  device.createBindGroup({
+    layout: ownLayout,
+    entries: [{ binding: 0, resource: { buffer: ownUniform } }],
+  });
+  assert((await device.popErrorScope()) === null, "same device bind group");
   ownUniform.destroy();
   otherUniform.destroy();
   device.pushErrorScope("validation");
