@@ -947,7 +947,9 @@ Yuzuko.test({
     const texture = device.createTexture({
       size: [64, 64],
       format: "rgba8unorm",
-      usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC,
+      usage: GPUTextureUsage.COPY_DST
+        | GPUTextureUsage.COPY_SRC
+        | GPUTextureUsage.RENDER_ATTACHMENT,
     });
     device.queue.copyExternalImageToTexture(
       { source: frame },

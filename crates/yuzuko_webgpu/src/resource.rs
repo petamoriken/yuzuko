@@ -624,6 +624,41 @@ impl GpuTexture {
     self.texture.borrow().clone()
   }
 
+  /// The format from `createTexture`, including when the allocation is the
+  /// 1×1 stand-in.
+  pub(crate) fn wgpu_format(&self) -> wgpu::TextureFormat {
+    self.format
+  }
+
+  pub(crate) fn wgpu_dimension(&self) -> wgpu::TextureDimension {
+    self.requested_dimension
+  }
+
+  /// Descriptor size, including when the allocation is the 1×1 stand-in.
+  pub(crate) fn requested_width(&self) -> u32 {
+    self.width
+  }
+
+  pub(crate) fn requested_height(&self) -> u32 {
+    self.height
+  }
+
+  pub(crate) fn requested_depth(&self) -> u32 {
+    self.requested_depth
+  }
+
+  pub(crate) fn requested_mips(&self) -> u32 {
+    self.requested_mips
+  }
+
+  pub(crate) fn sample_count(&self) -> u32 {
+    self.sample_count
+  }
+
+  pub(crate) fn usage_bits(&self) -> u32 {
+    self.usage
+  }
+
   /// The view `createView(descriptor)` returns. A `GPUTexture` bind group
   /// resource uses this with no descriptor, which is its default view, and
   /// does not `report` an invalid texture: `createBindGroup` records that
@@ -4057,6 +4092,57 @@ fn tier1_storage_format(format: wgpu::TextureFormat) -> bool {
       | wgpu::TextureFormat::Rgb10a2Unorm
       | wgpu::TextureFormat::Rg11b10Ufloat
   )
+}
+
+/// Color-renderable unorm and float formats `copyExternalImageToTexture`
+/// accepts. Integer, snorm, compressed, and depth formats are rejected.
+/// Tier-1 unorm and `rg11b10ufloat` follow the features the device lists.
+pub(crate) fn external_image_copy_format(
+  device_id: u64,
+  features: wgpu::Features,
+  format: wgpu::TextureFormat,
+) -> bool {
+  match format {
+    wgpu::TextureFormat::R8Unorm
+    | wgpu::TextureFormat::Rg8Unorm
+    | wgpu::TextureFormat::Rgba8Unorm
+    | wgpu::TextureFormat::Rgba8UnormSrgb
+    | wgpu::TextureFormat::Bgra8Unorm
+    | wgpu::TextureFormat::Bgra8UnormSrgb
+    | wgpu::TextureFormat::R16Float
+    | wgpu::TextureFormat::Rg16Float
+    | wgpu::TextureFormat::Rgba16Float
+    | wgpu::TextureFormat::R32Float
+    | wgpu::TextureFormat::Rg32Float
+    | wgpu::TextureFormat::Rgba32Float
+    | wgpu::TextureFormat::Rgb10a2Unorm => true,
+    wgpu::TextureFormat::R16Unorm
+    | wgpu::TextureFormat::Rg16Unorm
+    | wgpu::TextureFormat::Rgba16Unorm => tier1_enabled(device_id, features),
+    wgpu::TextureFormat::Rg11b10Ufloat => feature_enabled(
+      device_id,
+      features,
+      wgpu::Features::RG11B10UFLOAT_RENDERABLE,
+      "rg11b10ufloat-renderable",
+    ),
+    _ => false,
+  }
+}
+
+fn feature_enabled(
+  device_id: u64,
+  features: wgpu::Features,
+  bit: wgpu::Features,
+  name: &str,
+) -> bool {
+  if !features.contains(bit) {
+    return false;
+  }
+  match crate::state::feature_names(device_id) {
+    Ok(None) => true,
+    Ok(Some(names)) => names.iter().any(|existing| existing == name),
+    Err(_) => false,
+  }
 }
 
 /// The JavaScript device lists `texture-formats-tier1`. A core device lists

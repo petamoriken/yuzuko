@@ -517,7 +517,9 @@ async function assertGpuPixel(
   const texture = device.createTexture({
     size: [1, 1],
     format: "rgba8unorm",
-    usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC,
+    usage: GPUTextureUsage.COPY_DST
+      | GPUTextureUsage.COPY_SRC
+      | GPUTextureUsage.RENDER_ATTACHMENT,
   });
   device.queue.copyExternalImageToTexture(
     { source },

@@ -3383,7 +3383,9 @@ Yuzuko.test("ImageData copies into a texture", async () => {
   const texture = device.createTexture({
     size: [1, 1],
     format: "rgba8unorm",
-    usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC,
+    usage: GPUTextureUsage.COPY_DST
+      | GPUTextureUsage.COPY_SRC
+      | GPUTextureUsage.RENDER_ATTACHMENT,
   });
   device.queue.copyExternalImageToTexture(
     { source: data },
@@ -3426,6 +3428,240 @@ Yuzuko.test("ImageData copies into a texture", async () => {
       `source rectangle ${origin} ${size}`,
     );
   }
+  device.destroy();
+});
+
+Yuzuko.test("external image copies use color-renderable formats", async () => {
+  const adapter = await adapterOrSkip();
+  if (!adapter) {
+    return;
+  }
+  const device = await adapter.requestDevice();
+  const data = new ImageData(
+    new Uint8ClampedArray([10, 20, 30, 255, 40, 50, 60, 128]),
+    2,
+    1,
+  );
+  const usage = GPUTextureUsage.COPY_SRC
+    | GPUTextureUsage.COPY_DST
+    | GPUTextureUsage.RENDER_ATTACHMENT;
+
+  async function readTexels(
+    texture: GPUTexture,
+    byteCount: number,
+    height = 1,
+  ): Promise<Uint8Array> {
+    const bytesPerRow = 256;
+    const buffer = device.createBuffer({
+      size: bytesPerRow * height,
+      usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+    });
+    const encoder = device.createCommandEncoder();
+    encoder.copyTextureToBuffer(
+      { texture },
+      { buffer, bytesPerRow },
+      [texture.width, height],
+    );
+    device.queue.submit([encoder.finish()]);
+    await buffer.mapAsync(GPUMapMode.READ);
+    const bytes = new Uint8Array(
+      buffer.getMappedRange().slice(0, byteCount),
+    );
+    buffer.unmap();
+    buffer.destroy();
+    return bytes;
+  }
+
+  const red = device.createTexture({
+    size: [1, 1],
+    format: "r8unorm",
+    usage,
+  });
+  device.queue.copyExternalImageToTexture(
+    { source: data, origin: { x: 1, y: 0 } },
+    { texture: red },
+    { width: 1, height: 1 },
+  );
+  const redBytes = await readTexels(red, 1);
+  assert(redBytes[0] === 40, "r8unorm subrectangle");
+  const column = new ImageData(
+    new Uint8ClampedArray([10, 0, 0, 255, 40, 0, 0, 255]),
+    1,
+    2,
+  );
+  const flipped = device.createTexture({
+    size: [1, 2],
+    format: "r8unorm",
+    usage,
+  });
+  device.queue.copyExternalImageToTexture(
+    { source: column, flipY: true },
+    { texture: flipped },
+    [1, 2],
+  );
+  const flippedBytes = await readTexels(flipped, 257, 2);
+  assert(
+    flippedBytes[0] === 40 && flippedBytes[256] === 10,
+    "flipY",
+  );
+  device.pushErrorScope("validation");
+  device.queue.copyExternalImageToTexture(
+    { source: data },
+    { texture: red },
+    [0, 0],
+  );
+  assert((await device.popErrorScope()) === null, "zero copy");
+  assert(
+    throwName(() => {
+      device.queue.copyExternalImageToTexture(
+        { source: data, origin: { x: 2, y: 0 } },
+        { texture: red },
+        [1, 1],
+      );
+    }) === "OperationError",
+    "source origin",
+  );
+
+  const rg = device.createTexture({
+    size: [1, 1],
+    format: "rg8unorm",
+    usage,
+  });
+  device.queue.copyExternalImageToTexture(
+    { source: data },
+    { texture: rg },
+    [1, 1],
+  );
+  const rgBytes = await readTexels(rg, 2);
+  assert(rgBytes[0] === 10 && rgBytes[1] === 20, "rg8unorm");
+
+  const bgra = device.createTexture({
+    size: [1, 1],
+    format: "bgra8unorm",
+    usage,
+  });
+  device.queue.copyExternalImageToTexture(
+    { source: data },
+    { texture: bgra },
+    [1, 1],
+  );
+  const bgraBytes = await readTexels(bgra, 4);
+  assert(
+    bgraBytes[0] === 30
+      && bgraBytes[1] === 20
+      && bgraBytes[2] === 10
+      && bgraBytes[3] === 255,
+    "bgra8unorm",
+  );
+
+  const half = device.createTexture({
+    size: [1, 1],
+    format: "r16float",
+    usage,
+  });
+  device.queue.copyExternalImageToTexture(
+    { source: data },
+    { texture: half },
+    [1, 1],
+  );
+  const halfBytes = await readTexels(half, 2);
+  assert(halfBytes[0] === 0x05 && halfBytes[1] === 0x29, "r16float");
+
+  const packed = device.createTexture({
+    size: [1, 1],
+    format: "rgb10a2unorm",
+    usage,
+  });
+  device.queue.copyExternalImageToTexture(
+    { source: data },
+    { texture: packed },
+    [1, 1],
+  );
+  const packedBytes = await readTexels(packed, 4);
+  assert(
+    packedBytes[0] === 0x28
+      && packedBytes[1] === 0x40
+      && packedBytes[2] === 0x81
+      && packedBytes[3] === 0xc7,
+    "rgb10a2unorm",
+  );
+
+  const integer = device.createTexture({
+    size: [1, 1],
+    format: "r8uint",
+    usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
+  });
+  device.pushErrorScope("validation");
+  device.queue.copyExternalImageToTexture(
+    { source: data },
+    { texture: integer },
+    [1, 1],
+  );
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "r8uint",
+  );
+
+  const copyOnly = device.createTexture({
+    size: [1, 1],
+    format: "rgba8unorm",
+    usage: GPUTextureUsage.COPY_DST,
+  });
+  device.pushErrorScope("validation");
+  device.queue.copyExternalImageToTexture(
+    { source: data },
+    { texture: copyOnly },
+    [1, 1],
+  );
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "missing render attachment",
+  );
+
+  const mipped = device.createTexture({
+    size: [1, 1],
+    format: "rgba8unorm",
+    usage,
+  });
+  device.pushErrorScope("validation");
+  device.queue.copyExternalImageToTexture(
+    { source: data },
+    { texture: mipped, mipLevel: 1 },
+    [1, 1],
+  );
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "mip level",
+  );
+
+  red.destroy();
+  device.pushErrorScope("validation");
+  assert(
+    throwName(() => {
+      device.queue.copyExternalImageToTexture(
+        { source: data },
+        { texture: red },
+        [1, 1],
+      );
+    }) === "",
+    "destroyed copy does not throw",
+  );
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "destroyed texture",
+  );
+
+  const canvas = new OffscreenCanvas(1, 1);
+  assert(
+    throwName(() => {
+      device.queue.copyExternalImageToTexture(
+        { source: canvas },
+        { texture: bgra },
+        [1, 1],
+      );
+    }) === "OperationError",
+    "canvas without a context",
+  );
   device.destroy();
 });
 
@@ -4423,7 +4659,9 @@ function sampleAddress(
   const image = device.createTexture({
     size: [2, 1],
     format: "rgba8unorm",
-    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    usage: GPUTextureUsage.TEXTURE_BINDING
+      | GPUTextureUsage.COPY_DST
+      | GPUTextureUsage.RENDER_ATTACHMENT,
   });
   const data = new ImageData(
     new Uint8ClampedArray([255, 0, 0, 255, 0, 255, 0, 255]),

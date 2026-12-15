@@ -1240,6 +1240,7 @@ fn bitmap_dimension(value: f64) -> Result<u32, OpError> {
 
 pub fn copy_external_image(
   scope: &mut v8::PinScope,
+  device_id: u64,
   handle: &Handle,
   source: v8::Local<v8::Value>,
   destination: v8::Local<v8::Value>,
@@ -1257,7 +1258,6 @@ pub fn copy_external_image(
   let texture = js::get(scope, destination, "texture")?
     .and_then(|value| resource::host_texture(scope, value))
     .ok_or_else(|| OpError::type_("The destination is not a GPUTexture"))?;
-  let texture = texture.texture()?;
   let color_space = js::get(scope, destination, "colorSpace")?
     .map(|value| js::string(scope, value))
     .transpose()?
@@ -1267,59 +1267,129 @@ pub fn copy_external_image(
     "display-p3" => ColorSpace::DisplayP3,
     _ => return Err(OpError::type_("The destination color space is invalid")),
   };
-  convert_color_space(&mut raster, color_space);
-  let premultiply = js::get(scope, destination, "premultipliedAlpha")?
+  let extent = crate::encoder::copy_extent(scope, size)?;
+  let source_origin = crate::encoder::copy_origin(scope, source)?;
+  let flip_y = js::get(scope, source, "flipY")?
     .is_some_and(|value| value.boolean_value(scope));
-  if premultiply {
-    yuzuko_image::premultiply(&mut raster);
-  }
-  let (width, height) = image_size(scope, size, raster.width, raster.height)?;
-  let source_origin = origin_of(scope, source)?;
   // The source rectangle is checked on the content timeline, before any
-  // pixel is read, as copyExternalImageToTexture specifies.
-  if u64::from(source_origin.0) + u64::from(width) > u64::from(raster.width)
-    || u64::from(source_origin.1) + u64::from(height) > u64::from(raster.height)
+  // pixel is read. A depth above 1 does not fit a 2D image. `flipY` mirrors
+  // rows inside that rectangle and does not change this check.
+  if u64::from(source_origin.x) + u64::from(extent.width)
+    > u64::from(raster.width)
+    || u64::from(source_origin.y) + u64::from(extent.height)
+      > u64::from(raster.height)
+    || extent.depth_or_array_layers > 1
   {
     return Err(OpError::dom(
       "OperationError",
       "The copy extends past the source image",
     ));
   }
-  let format = texture.format();
-  let tight = texel_bytes(
+  if texture.is_lost() || state::device_is_lost(device_id) {
+    return Ok(());
+  }
+  convert_color_space(&mut raster, color_space);
+  let premultiplied = js::get(scope, destination, "premultipliedAlpha")?
+    .is_some_and(|value| value.boolean_value(scope));
+  if premultiplied {
+    yuzuko_image::premultiply(&mut raster);
+  } else {
+    yuzuko_image::unpremultiply(&mut raster);
+  }
+  let format = texture.wgpu_format();
+  let mip_level = js::field_u32(scope, destination, "mipLevel")?.unwrap_or(0);
+  let origin = crate::encoder::copy_origin(scope, destination)?;
+  let copy_usage = wgpu::TextureUsages::COPY_DST.bits()
+    | wgpu::TextureUsages::RENDER_ATTACHMENT.bits();
+  let depth_limit = if texture.wgpu_dimension() == wgpu::TextureDimension::D3 {
+    mip_edge(texture.requested_depth(), mip_level)
+  } else {
+    texture.requested_depth().max(1)
+  };
+  let in_bounds = mip_level < texture.requested_mips()
+    && fits(
+      origin.x,
+      extent.width,
+      mip_edge(texture.requested_width(), mip_level),
+    )
+    && fits(
+      origin.y,
+      extent.height,
+      mip_edge(texture.requested_height(), mip_level),
+    )
+    && fits(origin.z, extent.depth_or_array_layers, depth_limit);
+  if texture.device_id() != device_id
+    || !texture.is_valid()
+    || texture.is_destroyed()
+    || texture.usage_bits() & copy_usage != copy_usage
+    || texture.sample_count() != 1
+    || !resource::external_image_copy_format(
+      device_id,
+      handle.device.features(),
+      format,
+    )
+    || !in_bounds
+  {
+    state::report_validation(device_id, "The external image copy is invalid");
+    return Ok(());
+  }
+  if extent.width == 0
+    || extent.height == 0
+    || extent.depth_or_array_layers == 0
+  {
+    return Ok(());
+  }
+  let Some(gpu) = texture.wgpu_texture() else {
+    state::report_validation(device_id, "The external image copy is invalid");
+    return Ok(());
+  };
+  let tight = encode_texels(
     &raster,
     format,
-    source_origin.0,
-    source_origin.1,
-    width,
-    height,
+    source_origin.x,
+    source_origin.y,
+    extent.width,
+    extent.height,
+    flip_y,
   )?;
-  let (bytes, stride) = pad_rows(&tight, row_bytes(format, width)?, height);
-  let origin = origin_of(scope, destination)?;
+  let block = format.block_copy_size(None).ok_or_else(|| {
+    OpError::type_(
+      "The destination format is not supported for an external image copy",
+    )
+  })?;
+  let row = u64::from(block)
+    .checked_mul(u64::from(extent.width))
+    .and_then(|bytes| usize::try_from(bytes).ok())
+    .ok_or_else(|| OpError::range("The copy is too large"))?;
+  let (bytes, stride) = pad_rows(&tight, row, extent.height);
   handle.queue.write_texture(
     wgpu::TexelCopyTextureInfo {
-      texture: &texture,
-      mip_level: 0,
-      origin: wgpu::Origin3d {
-        x: origin.0,
-        y: origin.1,
-        z: 0,
-      },
+      texture: &gpu,
+      mip_level,
+      origin,
       aspect: wgpu::TextureAspect::All,
     },
     &bytes,
     wgpu::TexelCopyBufferLayout {
       offset: 0,
       bytes_per_row: Some(stride),
-      rows_per_image: Some(height),
+      rows_per_image: Some(extent.height),
     },
-    wgpu::Extent3d {
-      width,
-      height,
-      depth_or_array_layers: 1,
-    },
+    extent,
   );
   Ok(())
+}
+
+fn mip_edge(size: u32, mip: u32) -> u32 {
+  // A shift of 32 or more panics. A mip that far is one texel.
+  if mip >= u32::BITS {
+    return 1;
+  }
+  (size >> mip).max(1)
+}
+
+fn fits(origin: u32, size: u32, limit: u32) -> bool {
+  u64::from(origin) + u64::from(size) <= u64::from(limit)
 }
 
 pub fn import_external_texture(
@@ -1370,7 +1440,15 @@ pub fn import_external_texture(
   let tight = if raster.format == SampleFormat::Unorm8 {
     raster.bytes.clone()
   } else {
-    quantize(&raster, 0, 0, raster.width, raster.height)
+    encode_texels(
+      &raster,
+      wgpu::TextureFormat::Rgba8Unorm,
+      0,
+      0,
+      raster.width,
+      raster.height,
+      false,
+    )?
   };
   let row = (raster.width as usize)
     .checked_mul(4)
@@ -1453,6 +1531,23 @@ fn raster_of(
   if let Some((id, width, height)) =
     yuzuko_window::offscreen_canvas(scope, value)
   {
+    if let Ok(object) = v8::Local::<v8::Object>::try_from(value)
+      && let Some(host) =
+        unsafe { yuzuko_core::op::host_ref::<OffscreenCanvas>(scope, object) }
+    {
+      if host.get().is_detached() {
+        return Err(OpError::dom(
+          "InvalidStateError",
+          "The canvas has been transferred",
+        ));
+      }
+      if host.get().context_kind() == ContextKind::None {
+        return Err(OpError::dom(
+          "OperationError",
+          "The canvas has no context",
+        ));
+      }
+    }
     if let Some(snapshot) = yuzuko_window::snapshot_canvas(id) {
       let space = if snapshot.display_p3 {
         ColorSpace::DisplayP3
@@ -1500,63 +1595,268 @@ fn raster_of(
   ))
 }
 
-fn texel_bytes(
+fn encode_texels(
   raster: &Raster,
   format: wgpu::TextureFormat,
   origin_x: u32,
   origin_y: u32,
   width: u32,
   height: u32,
+  flip_y: bool,
 ) -> Result<Vec<u8>, OpError> {
-  let full = origin_x == 0
+  let full = !flip_y
+    && origin_x == 0
     && origin_y == 0
     && raster.width == width
     && raster.height == height;
-  match format {
-    wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb => {
-      if full && raster.format == SampleFormat::Unorm8 {
-        Ok(raster.bytes.clone())
-      } else {
-        Ok(quantize(raster, origin_x, origin_y, width, height))
+  if full && raster.format == SampleFormat::Unorm8 {
+    match format {
+      wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb => {
+        return Ok(raster.bytes.clone());
       }
+      wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb => {
+        let mut bytes = raster.bytes.clone();
+        swap_red_blue(&mut bytes);
+        return Ok(bytes);
+      }
+      _ => {}
+    }
+  }
+  if full
+    && raster.format == SampleFormat::Float16
+    && format == wgpu::TextureFormat::Rgba16Float
+  {
+    return Ok(raster.bytes.clone());
+  }
+  let texel = format.block_copy_size(None).ok_or_else(|| {
+    OpError::type_(
+      "The destination format is not supported for an external image copy",
+    )
+  })? as usize;
+  let row = (width as usize)
+    .checked_mul(texel)
+    .ok_or_else(|| OpError::range("The copy is too large"))?;
+  let count = row
+    .checked_mul(height as usize)
+    .ok_or_else(|| OpError::range("The copy is too large"))?;
+  let mut bytes = Vec::new();
+  bytes
+    .try_reserve_exact(count)
+    .map_err(|_| OpError::range("The copy is too large"))?;
+  for y in 0..height {
+    for x in 0..width {
+      let pixel_x = origin_x + x;
+      // `flipY` copies the bottom row of the source rectangle first.
+      let pixel_y = if flip_y {
+        origin_y + (height - 1 - y)
+      } else {
+        origin_y + y
+      };
+      if raster.format == SampleFormat::Unorm8
+        && (push_stored_unorm8(&mut bytes, raster, format, pixel_x, pixel_y)
+          || push_unorm16_from_unorm8(
+            &mut bytes, raster, format, pixel_x, pixel_y,
+          ))
+      {
+        continue;
+      }
+      pack_texel(&mut bytes, format, encoded_pixel(raster, pixel_x, pixel_y))?;
+    }
+  }
+  Ok(bytes)
+}
+
+/// Copies stored unorm8 channels. Wider and float destinations return false
+/// and are quantized from the 0..1 value instead.
+fn push_stored_unorm8(
+  bytes: &mut Vec<u8>,
+  raster: &Raster,
+  format: wgpu::TextureFormat,
+  x: u32,
+  y: u32,
+) -> bool {
+  let index = (y * raster.width + x) as usize * 4;
+  let pixel = match raster.bytes.get(index..index + 4) {
+    Some(pixel) => pixel,
+    None => return false,
+  };
+  match format {
+    wgpu::TextureFormat::R8Unorm => bytes.push(pixel[0]),
+    wgpu::TextureFormat::Rg8Unorm => bytes.extend_from_slice(&pixel[..2]),
+    wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb => {
+      bytes.extend_from_slice(pixel);
     }
     wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb => {
-      let mut bytes = if full && raster.format == SampleFormat::Unorm8 {
-        raster.bytes.clone()
-      } else {
-        quantize(raster, origin_x, origin_y, width, height)
-      };
-      swap_red_blue(&mut bytes);
-      Ok(bytes)
+      bytes.extend_from_slice(&[pixel[2], pixel[1], pixel[0], pixel[3]]);
     }
-    wgpu::TextureFormat::Rgba16Float
-      if full && raster.format == SampleFormat::Float16 =>
-    {
-      Ok(raster.bytes.clone())
-    }
-    _ => Err(OpError::type_(
-      "The destination format is not supported for an external image copy",
-    )),
+    _ => return false,
+  }
+  true
+}
+
+fn push_unorm16_from_unorm8(
+  bytes: &mut Vec<u8>,
+  raster: &Raster,
+  format: wgpu::TextureFormat,
+  x: u32,
+  y: u32,
+) -> bool {
+  let count = match format {
+    wgpu::TextureFormat::R16Unorm => 1,
+    wgpu::TextureFormat::Rg16Unorm => 2,
+    wgpu::TextureFormat::Rgba16Unorm => 4,
+    _ => return false,
+  };
+  let index = (y * raster.width + x) as usize * 4;
+  let Some(pixel) = raster.bytes.get(index..index + 4) else {
+    return false;
+  };
+  for channel in pixel.iter().take(count) {
+    let bits = byte_to_unorm(*channel, 65535) as u16;
+    bytes.extend_from_slice(&bits.to_le_bytes());
+  }
+  true
+}
+
+fn byte_to_unorm(byte: u8, max: u32) -> u32 {
+  (f64::from(byte) / 255.0 * f64::from(max)).round() as u32
+}
+
+fn encoded_pixel(raster: &Raster, x: u32, y: u32) -> [f32; 4] {
+  let sample = raster.sample(i64::from(x), i64::from(y));
+  match raster.format {
+    // Unorm8 samples are stored as 0..255. Float16 samples are the value.
+    SampleFormat::Unorm8 => sample.map(|channel| channel / 255.0),
+    SampleFormat::Float16 => sample,
   }
 }
 
-fn row_bytes(
+fn pack_texel(
+  bytes: &mut Vec<u8>,
   format: wgpu::TextureFormat,
-  width: u32,
-) -> Result<usize, OpError> {
-  let pixel = match format {
-    wgpu::TextureFormat::Rgba16Float => 8usize,
-    wgpu::TextureFormat::Rgba8Unorm
-    | wgpu::TextureFormat::Rgba8UnormSrgb
-    | wgpu::TextureFormat::Bgra8Unorm
-    | wgpu::TextureFormat::Bgra8UnormSrgb => 4usize,
+  pixel: [f32; 4],
+) -> Result<(), OpError> {
+  match format {
+    wgpu::TextureFormat::R8Unorm => push_unorm8(bytes, pixel, 1, false),
+    wgpu::TextureFormat::Rg8Unorm => push_unorm8(bytes, pixel, 2, false),
+    wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb => {
+      push_unorm8(bytes, pixel, 4, false);
+    }
+    wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb => {
+      push_unorm8(bytes, pixel, 4, true);
+    }
+    wgpu::TextureFormat::R16Unorm => push_unorm16(bytes, pixel, 1),
+    wgpu::TextureFormat::Rg16Unorm => push_unorm16(bytes, pixel, 2),
+    wgpu::TextureFormat::Rgba16Unorm => push_unorm16(bytes, pixel, 4),
+    wgpu::TextureFormat::R16Float => push_f16(bytes, pixel, 1),
+    wgpu::TextureFormat::Rg16Float => push_f16(bytes, pixel, 2),
+    wgpu::TextureFormat::Rgba16Float => push_f16(bytes, pixel, 4),
+    wgpu::TextureFormat::R32Float => push_f32(bytes, pixel, 1),
+    wgpu::TextureFormat::Rg32Float => push_f32(bytes, pixel, 2),
+    wgpu::TextureFormat::Rgba32Float => push_f32(bytes, pixel, 4),
+    wgpu::TextureFormat::Rgb10a2Unorm => {
+      let packed = unorm_bits(pixel[0], 1023.0)
+        | (unorm_bits(pixel[1], 1023.0) << 10)
+        | (unorm_bits(pixel[2], 1023.0) << 20)
+        | (unorm_bits(pixel[3], 3.0) << 30);
+      bytes.extend_from_slice(&packed.to_le_bytes());
+    }
+    wgpu::TextureFormat::Rg11b10Ufloat => {
+      let packed = unsigned_float_bits(pixel[0], 6)
+        | (unsigned_float_bits(pixel[1], 6) << 11)
+        | (unsigned_float_bits(pixel[2], 5) << 22);
+      bytes.extend_from_slice(&packed.to_le_bytes());
+    }
     _ => {
       return Err(OpError::type_(
         "The destination format is not supported for an external image copy",
       ));
     }
-  };
-  Ok(pixel * width as usize)
+  }
+  Ok(())
+}
+
+fn push_unorm8(bytes: &mut Vec<u8>, pixel: [f32; 4], count: usize, bgra: bool) {
+  let mut channels = pixel;
+  if bgra {
+    channels.swap(0, 2);
+  }
+  for channel in channels.into_iter().take(count) {
+    bytes.push(unorm_bits(channel, 255.0) as u8);
+  }
+}
+
+fn push_unorm16(bytes: &mut Vec<u8>, pixel: [f32; 4], count: usize) {
+  for channel in pixel.into_iter().take(count) {
+    bytes
+      .extend_from_slice(&(unorm_bits(channel, 65535.0) as u16).to_le_bytes());
+  }
+}
+
+fn push_f16(bytes: &mut Vec<u8>, pixel: [f32; 4], count: usize) {
+  for channel in pixel.into_iter().take(count) {
+    let bits = half::f16::from_f32(channel).to_bits();
+    bytes.extend_from_slice(&bits.to_le_bytes());
+  }
+}
+
+fn push_f32(bytes: &mut Vec<u8>, pixel: [f32; 4], count: usize) {
+  for channel in pixel.into_iter().take(count) {
+    bytes.extend_from_slice(&channel.to_le_bytes());
+  }
+}
+
+fn unorm_bits(value: f32, max: f32) -> u32 {
+  (value.clamp(0.0, 1.0) * max).round() as u32
+}
+
+/// Unsigned float with a 5-bit exponent, bias 15, and no sign bit.
+/// `mantissa_bits` is 6 for the red and green of `rg11b10ufloat` and 5 for blue.
+fn unsigned_float_bits(value: f32, mantissa_bits: u32) -> u32 {
+  let exponent_max = (1u32 << 5) - 1;
+  if value.is_nan() {
+    return (exponent_max << mantissa_bits) | 1;
+  }
+  if value <= 0.0 {
+    return 0;
+  }
+  let bits = value.to_bits();
+  let mut exponent = ((bits >> 23) & 0xff) as i32 - 127 + 15;
+  let mut mantissa = bits & 0x007f_ffff;
+  if exponent >= exponent_max as i32 {
+    return exponent_max << mantissa_bits;
+  }
+  if exponent <= 0 {
+    mantissa |= 0x0080_0000;
+    let shift = (1 - exponent) as u32 + (23 - mantissa_bits);
+    let rounded = round_right(mantissa, shift);
+    let normal = 1u32 << mantissa_bits;
+    return if rounded >= normal { normal } else { rounded };
+  }
+  let mut kept = round_right(mantissa, 23 - mantissa_bits);
+  let mantissa_max = (1u32 << mantissa_bits) - 1;
+  if kept > mantissa_max {
+    kept = 0;
+    exponent += 1;
+    if exponent >= exponent_max as i32 {
+      return exponent_max << mantissa_bits;
+    }
+  }
+  ((exponent as u32) << mantissa_bits) | kept
+}
+
+fn round_right(value: u32, shift: u32) -> u32 {
+  if shift == 0 || shift >= 32 {
+    return if shift == 0 { value } else { 0 };
+  }
+  let half = 1u32 << (shift - 1);
+  let kept = value >> shift;
+  let remainder = value & (half.wrapping_mul(2) - 1);
+  if remainder > half || (remainder == half && kept & 1 == 1) {
+    kept + 1
+  } else {
+    kept
+  }
 }
 
 fn pad_rows(tight: &[u8], row_bytes: usize, height: u32) -> (Vec<u8>, u32) {
@@ -1577,27 +1877,6 @@ fn pad_rows(tight: &[u8], row_bytes: usize, height: u32) -> (Vec<u8>, u32) {
   (padded, stride as u32)
 }
 
-fn quantize(
-  raster: &Raster,
-  origin_x: u32,
-  origin_y: u32,
-  width: u32,
-  height: u32,
-) -> Vec<u8> {
-  let mut bytes = Vec::with_capacity(width as usize * height as usize * 4);
-  for y in 0..height {
-    for x in 0..width {
-      let sample =
-        raster.sample(i64::from(origin_x + x), i64::from(origin_y + y));
-      for channel in sample {
-        let channel = channel.clamp(0.0, 1.0);
-        bytes.push((channel * 255.0).round() as u8);
-      }
-    }
-  }
-  bytes
-}
-
 fn swap_red_blue(bytes: &mut [u8]) {
   let (pixels, _) = bytes.as_chunks_mut::<4>();
   for pixel in pixels {
@@ -1605,54 +1884,75 @@ fn swap_red_blue(bytes: &mut [u8]) {
   }
 }
 
-fn image_size(
-  scope: &mut v8::PinScope,
-  value: v8::Local<v8::Value>,
-  fallback_width: u32,
-  fallback_height: u32,
-) -> Result<(u32, u32), OpError> {
-  if let Ok(array) = v8::Local::<v8::Array>::try_from(value) {
-    let width = js::index_u32(scope, array, 0)?;
-    let height = if array.length() > 1 {
-      js::index_u32(scope, array, 1)?
-    } else {
-      fallback_height
-    };
-    return Ok((width, height));
-  }
-  Ok((fallback_width, fallback_height))
-}
-
-fn origin_of(
-  scope: &mut v8::PinScope,
-  destination: v8::Local<v8::Object>,
-) -> Result<(u32, u32), OpError> {
-  let Some(origin) = js::get(scope, destination, "origin")? else {
-    return Ok((0, 0));
-  };
-  if let Ok(array) = v8::Local::<v8::Array>::try_from(origin) {
-    let x = js::index_u32(scope, array, 0)?;
-    let y = if array.length() > 1 {
-      js::index_u32(scope, array, 1)?
-    } else {
-      0
-    };
-    return Ok((x, y));
-  }
-  Ok((0, 0))
-}
-
 #[cfg(test)]
 mod tests {
   use super::blit_opaque;
+  use super::byte_to_unorm;
+  use super::encode_texels;
   use super::prepare_presented_rgba;
   use super::present_reads_back;
   use super::read_rgba;
   use super::straight_unorm8;
+  use super::unsigned_float_bits;
   use yuzuko_image::ColorSpace;
   use yuzuko_image::Raster;
   use yuzuko_image::convert_color_space;
   use yuzuko_window::PresentTarget;
+
+  #[test]
+  fn external_image_texels_keep_unorm8_channels() {
+    let raster = Raster::from_rgba8(
+      2,
+      1,
+      ColorSpace::Srgb,
+      &[10, 20, 30, 255, 40, 50, 60, 128],
+    )
+    .unwrap();
+    let red =
+      encode_texels(&raster, wgpu::TextureFormat::R8Unorm, 1, 0, 1, 1, false)
+        .unwrap();
+    assert_eq!(red, vec![40]);
+    let pair =
+      encode_texels(&raster, wgpu::TextureFormat::Rg8Unorm, 0, 0, 1, 1, false)
+        .unwrap();
+    assert_eq!(pair, vec![10, 20]);
+    let half =
+      encode_texels(&raster, wgpu::TextureFormat::R16Float, 0, 0, 1, 1, false)
+        .unwrap();
+    assert_eq!(half, 0x2905u16.to_le_bytes());
+    let packed = encode_texels(
+      &raster,
+      wgpu::TextureFormat::Rgb10a2Unorm,
+      0,
+      0,
+      1,
+      1,
+      false,
+    )
+    .unwrap();
+    assert_eq!(packed, 0xc781_4028u32.to_le_bytes());
+    let column = Raster::from_rgba8(
+      1,
+      2,
+      ColorSpace::Srgb,
+      &[10, 0, 0, 255, 40, 0, 0, 255],
+    )
+    .unwrap();
+    let flipped =
+      encode_texels(&column, wgpu::TextureFormat::R8Unorm, 0, 0, 1, 2, true)
+        .unwrap();
+    assert_eq!(flipped, vec![40, 10]);
+    let wide = byte_to_unorm(255, 65535);
+    assert_eq!(wide, 65535);
+    assert_eq!(byte_to_unorm(1, 65535), 257);
+    assert_eq!(unsigned_float_bits(0.0, 6), 0);
+    assert_eq!(unsigned_float_bits(1.0, 6), 0x3c0);
+    assert_eq!(unsigned_float_bits(1.0, 5), 0x1e0);
+    let packed = unsigned_float_bits(1.0, 6)
+      | (unsigned_float_bits(1.0, 6) << 11)
+      | (unsigned_float_bits(1.0, 5) << 22);
+    assert_eq!(packed, 0x3c0 | (0x3c0 << 11) | (0x1e0 << 22));
+  }
 
   #[test]
   fn canvas_copy_unpremultiplies_and_quantizes() {

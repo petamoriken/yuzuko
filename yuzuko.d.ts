@@ -17162,8 +17162,14 @@ interface GPUQueue {
    * GPUTexture.
    *
    * Copies an {@link ImageBitmap}, an {@link ImageData}, an {@link OffscreenCanvas}, or a {@link VideoFrame}.
-   * Matching unorm8 bytes upload directly. A float16 source, a color-space change,
-   * a sub-rectangle, or a `bgra8unorm` destination is converted on the CPU.
+   * The destination is a color-renderable unorm or float format, including `r8unorm`, `rg8unorm`, `rgba16float`, `r32float`, and `rgb10a2unorm`.
+   * `r16unorm`, `rg16unorm`, and `rgba16unorm` require `texture-formats-tier1`.
+   * `rg11b10ufloat` requires `rg11b10ufloat-renderable`.
+   * An integer, snorm, compressed, or depth format records a validation error.
+   * An invalid texture, a destroyed texture, a texture from another device, a sample count other than 1, a mip level past the texture, a destination rectangle past that mip, or a usage without both `COPY_DST` and `RENDER_ATTACHMENT` records a validation error.
+   * An {@link OffscreenCanvas} with no context throws `OperationError`.
+   * A detached canvas throws `InvalidStateError`.
+   * Matching unorm8 bytes upload directly. A float16 source, a color-space change, or a sub-rectangle is converted on the CPU.
    * `colorSpace` is `"srgb"` or `"display-p3"`.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUQueue/copyExternalImageToTexture)

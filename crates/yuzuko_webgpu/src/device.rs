@@ -555,6 +555,7 @@ impl GpuQueue {
     let handle = state::handle(self.device_id)?;
     crate::canvas::copy_external_image(
       scope,
+      self.device_id,
       &handle,
       source,
       destination,
