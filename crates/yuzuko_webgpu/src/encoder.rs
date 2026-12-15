@@ -111,7 +111,11 @@ struct TimestampWrite {
 }
 
 enum PassCommand {
-  Pipeline(wgpu::RenderPipeline, Arc<[Option<resource::VertexStep>]>),
+  Pipeline(
+    wgpu::RenderPipeline,
+    Arc<[Option<resource::VertexStep>]>,
+    Option<u32>,
+  ),
   Vertex {
     slot: u32,
     buffer: Option<wgpu::Buffer>,
@@ -189,7 +193,7 @@ struct ComputeRecord {
 }
 
 enum ComputeCommand {
-  Pipeline(wgpu::ComputePipeline),
+  Pipeline(wgpu::ComputePipeline, Option<u32>),
   Bind {
     index: u32,
     group: Option<wgpu::BindGroup>,
@@ -229,7 +233,11 @@ struct BundleSlot {
 }
 
 enum BundleCommand {
-  Pipeline(wgpu::RenderPipeline, Arc<[Option<resource::VertexStep>]>),
+  Pipeline(
+    wgpu::RenderPipeline,
+    Arc<[Option<resource::VertexStep>]>,
+    Option<u32>,
+  ),
   Vertex {
     slot: u32,
     buffer: Option<wgpu::Buffer>,
@@ -1042,6 +1050,7 @@ impl GpuRenderPass {
     self.push(PassCommand::Pipeline(
       pipeline.pipeline().clone(),
       pipeline.steps(),
+      pipeline.immediate_size(),
     ))
   }
 
@@ -1482,7 +1491,10 @@ impl GpuComputePass {
       .ok_or_else(|| {
         OpError::type_("setPipeline requires a GPUComputePipeline")
       })?;
-    self.push(ComputeCommand::Pipeline(pipeline.pipeline().clone()))
+    self.push(ComputeCommand::Pipeline(
+      pipeline.pipeline().clone(),
+      pipeline.immediate_size(),
+    ))
   }
 
   fn set_bind_group(
@@ -1770,6 +1782,7 @@ impl GpuRenderBundleEncoder {
     self.push(BundleCommand::Pipeline(
       pipeline.pipeline().clone(),
       pipeline.steps(),
+      pipeline.immediate_size(),
     ))
   }
 
@@ -2238,6 +2251,75 @@ fn host_bundle<'s>(
   Some(unsafe { &*ptr })
 }
 
+/// wgpu `set_immediates` requires a current pipeline and rejects bytes past
+/// that pipeline layout's immediate size. WebGPU stores the bytes either way
+/// and checks the range against `maxImmediateSize` only. Hold writes until a
+/// pipeline is set, keep them for a later pipeline, and hand wgpu only the
+/// prefix that the current layout accepts.
+struct ImmediateReplay {
+  ready: bool,
+  /// `Some` clamps to an explicit layout. `None` is an automatic layout.
+  limit: Option<u32>,
+  history: Vec<(u32, Vec<u8>)>,
+}
+
+impl ImmediateReplay {
+  fn new() -> Self {
+    Self {
+      ready: false,
+      limit: None,
+      history: Vec::new(),
+    }
+  }
+
+  fn pipeline_set(
+    &mut self,
+    limit: Option<u32>,
+    mut write: impl FnMut(u32, &[u8]),
+  ) {
+    self.ready = true;
+    self.limit = limit;
+    for (offset, data) in &self.history {
+      if let Some(bytes) = clamp_immediate(limit, *offset, data) {
+        write(*offset, bytes);
+      }
+    }
+  }
+
+  fn write(&mut self, offset: u32, data: &[u8], emit: impl FnOnce(u32, &[u8])) {
+    if self.ready
+      && let Some(bytes) = clamp_immediate(self.limit, offset, data)
+    {
+      emit(offset, bytes);
+    }
+    self.history.push((offset, data.to_vec()));
+  }
+
+  /// `executeBundles` drops the pass's immediate state. Earlier writes must
+  /// not come back on the next `setPipeline`.
+  fn invalidate(&mut self) {
+    self.history.clear();
+  }
+}
+
+/// `None` keeps the whole write. An explicit layout drops a write that starts
+/// past it and shortens one that crosses the end. Both ends are multiples of
+/// 4, so the shortened slice stays aligned.
+fn clamp_immediate(
+  limit: Option<u32>,
+  offset: u32,
+  data: &[u8],
+) -> Option<&[u8]> {
+  let Some(limit) = limit else {
+    return Some(data);
+  };
+  if offset >= limit || data.is_empty() {
+    return None;
+  }
+  let room = (limit - offset) as usize;
+  Some(&data[..room.min(data.len())])
+}
+
 fn replay_render(encoder: &mut wgpu::CommandEncoder, record: &PassRecord) {
   let colors = record
     .colors
@@ -2288,10 +2370,14 @@ fn replay_render(encoder: &mut wgpu::CommandEncoder, record: &PassRecord) {
     multiview_mask: None,
   });
   let mut vertices = ReplayVertices::new();
+  let mut immediates = ImmediateReplay::new();
   for command in &record.commands {
     match command {
-      PassCommand::Pipeline(pipeline, steps) => {
+      PassCommand::Pipeline(pipeline, steps, limit) => {
         pass.set_pipeline(pipeline);
+        immediates.pipeline_set(*limit, |offset, data| {
+          pass.set_immediates(offset, data);
+        });
         vertices.pipeline(steps);
         vertices.apply_pass(&mut pass);
       }
@@ -2343,7 +2429,10 @@ fn replay_render(encoder: &mut wgpu::CommandEncoder, record: &PassRecord) {
       }
       PassCommand::BeginOcclusion(index) => pass.begin_occlusion_query(*index),
       PassCommand::EndOcclusion => pass.end_occlusion_query(),
-      PassCommand::Bundles(bundles) => pass.execute_bundles(bundles.iter()),
+      PassCommand::Bundles(bundles) => {
+        immediates.invalidate();
+        pass.execute_bundles(bundles.iter());
+      }
       PassCommand::Viewport {
         x,
         y,
@@ -2369,7 +2458,9 @@ fn replay_render(encoder: &mut wgpu::CommandEncoder, record: &PassRecord) {
         pass.set_stencil_reference(*reference);
       }
       PassCommand::Immediates { offset, data } => {
-        pass.set_immediates(*offset, data);
+        immediates.write(*offset, data, |offset, data| {
+          pass.set_immediates(offset, data);
+        });
       }
     }
   }
@@ -2394,9 +2485,15 @@ fn replay_compute(encoder: &mut wgpu::CommandEncoder, record: &ComputeRecord) {
     label: Some("yuzuko-webgpu"),
     timestamp_writes: timestamps,
   });
+  let mut immediates = ImmediateReplay::new();
   for command in &record.commands {
     match command {
-      ComputeCommand::Pipeline(pipeline) => pass.set_pipeline(pipeline),
+      ComputeCommand::Pipeline(pipeline, limit) => {
+        pass.set_pipeline(pipeline);
+        immediates.pipeline_set(*limit, |offset, data| {
+          pass.set_immediates(offset, data);
+        });
+      }
       ComputeCommand::Bind {
         index,
         group,
@@ -2415,7 +2512,9 @@ fn replay_compute(encoder: &mut wgpu::CommandEncoder, record: &ComputeRecord) {
         pass.write_timestamp(query_set, *index);
       }
       ComputeCommand::Immediates { offset, data } => {
-        pass.set_immediates(*offset, data);
+        immediates.write(*offset, data, |offset, data| {
+          pass.set_immediates(offset, data);
+        });
       }
     }
   }
@@ -2440,10 +2539,14 @@ fn finish_bundle(slot: BundleSlot) -> wgpu::RenderBundle {
     },
   );
   let mut vertices = ReplayVertices::new();
+  let mut immediates = ImmediateReplay::new();
   for command in &slot.commands {
     match command {
-      BundleCommand::Pipeline(pipeline, steps) => {
+      BundleCommand::Pipeline(pipeline, steps, limit) => {
         encoder.set_pipeline(pipeline);
+        immediates.pipeline_set(*limit, |offset, data| {
+          encoder.set_immediates(offset, data);
+        });
         vertices.pipeline(steps);
         vertices.apply_bundle(&mut encoder);
       }
@@ -2496,7 +2599,9 @@ fn finish_bundle(slot: BundleSlot) -> wgpu::RenderBundle {
         encoder.draw_indexed_indirect(buffer, *offset);
       }
       BundleCommand::Immediates { offset, data } => {
-        encoder.set_immediates(*offset, data);
+        immediates.write(*offset, data, |offset, data| {
+          encoder.set_immediates(offset, data);
+        });
       }
     }
   }
@@ -2697,7 +2802,7 @@ fn pass_draws_exceed(commands: &[PassCommand]) -> bool {
   let mut binding = VertexBinding::new();
   for command in commands {
     match command {
-      PassCommand::Pipeline(_, steps) => binding.pipeline(steps),
+      PassCommand::Pipeline(_, steps, _) => binding.pipeline(steps),
       PassCommand::Vertex {
         slot,
         buffer,
@@ -2750,7 +2855,7 @@ fn bundle_draws_exceed(commands: &[BundleCommand]) -> bool {
   let mut binding = VertexBinding::new();
   for command in commands {
     match command {
-      BundleCommand::Pipeline(_, steps) => binding.pipeline(steps),
+      BundleCommand::Pipeline(_, steps, _) => binding.pipeline(steps),
       BundleCommand::Vertex {
         slot,
         buffer,
@@ -2825,15 +2930,13 @@ fn plan_immediates(
   let max = crate::state::max_immediate_size(device_id).unwrap_or(0) as u64;
   let enabled = crate::state::has_immediates(device_id).unwrap_or(false);
   // A zero-length write is in range when the offset is. Bytes require the
-  // feature. An unaligned offset is a validation error. An unaligned byte
-  // length already threw `OperationError` from the copy.
+  // feature. An unaligned offset or a range past the device limit invalidates
+  // the encoder. That error is reported when the encoder finishes, which is
+  // when `validateFinish` looks. An unaligned byte length already threw
+  // `OperationError` from the copy.
   let ok =
     offset.is_multiple_of(4) && end <= max && (bytes.is_empty() || enabled);
   if !ok {
-    crate::state::report_validation(
-      device_id,
-      "The immediate data range is invalid",
-    );
     return Ok(ImmediatePlan::Invalid);
   }
   if bytes.is_empty() {

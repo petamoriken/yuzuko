@@ -1285,6 +1285,9 @@ impl GpuBindGroup {
 pub struct GpuPipelineLayout {
   layout: wgpu::PipelineLayout,
   device_id: u64,
+  /// Bytes this layout accepts. WebGPU `setImmediates` may store more, up to
+  /// `maxImmediateSize`. wgpu rejects that tail while this layout is current.
+  immediate_size: u32,
   label: ObjectLabel,
 }
 
@@ -1299,6 +1302,10 @@ unsafe impl v8::cppgc::GarbageCollected for GpuPipelineLayout {
 impl GpuPipelineLayout {
   pub fn layout(&self) -> &wgpu::PipelineLayout {
     &self.layout
+  }
+
+  pub fn immediate_size(&self) -> u32 {
+    self.immediate_size
   }
 }
 
@@ -1326,6 +1333,9 @@ pub struct VertexStep {
 pub struct GpuRenderPipeline {
   pipeline: wgpu::RenderPipeline,
   steps: Arc<[Option<VertexStep>]>,
+  /// `Some` for an explicit layout. `None` is an automatic layout, whose
+  /// immediate size is the one wgpu derived from the shader.
+  immediate_size: Option<u32>,
   device_id: u64,
   label: ObjectLabel,
 }
@@ -1345,6 +1355,10 @@ impl GpuRenderPipeline {
 
   pub fn steps(&self) -> Arc<[Option<VertexStep>]> {
     Arc::clone(&self.steps)
+  }
+
+  pub fn immediate_size(&self) -> Option<u32> {
+    self.immediate_size
   }
 }
 
@@ -1372,6 +1386,9 @@ impl GpuRenderPipeline {
 
 pub struct GpuComputePipeline {
   pipeline: wgpu::ComputePipeline,
+  /// `Some` for an explicit layout. `None` is an automatic layout, whose
+  /// immediate size is the one wgpu derived from the shader.
+  immediate_size: Option<u32>,
   device_id: u64,
   label: ObjectLabel,
 }
@@ -1387,6 +1404,10 @@ unsafe impl v8::cppgc::GarbageCollected for GpuComputePipeline {
 impl GpuComputePipeline {
   pub fn pipeline(&self) -> &wgpu::ComputePipeline {
     &self.pipeline
+  }
+
+  pub fn immediate_size(&self) -> Option<u32> {
+    self.immediate_size
   }
 }
 
@@ -2189,13 +2210,14 @@ pub fn create_pipeline_layout(
       .map(|layout| layout.as_ref().map(GpuBindGroupLayout::layout))
       .collect()
   };
+  let immediate_size = if immediate_ok { immediate } else { 0 };
   let layout =
     handle
       .device
       .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: label.as_deref(),
         bind_group_layouts: &refs,
-        immediate_size: if immediate_ok { immediate } else { 0 },
+        immediate_size,
       });
   if over_cap {
     crate::state::report_validation(
@@ -2206,6 +2228,7 @@ pub fn create_pipeline_layout(
   Ok(New(GpuPipelineLayout {
     layout,
     device_id,
+    immediate_size,
     label: ObjectLabel::new(label),
   }))
 }
@@ -2496,8 +2519,12 @@ pub fn create_render_pipeline(
         cache: None,
       })
   }));
-  let (pipeline, steps) = match pipeline {
-    Ok(pipeline) => (pipeline, vertex_steps(&attribute_sets)),
+  let (pipeline, steps, immediate_size) = match pipeline {
+    Ok(pipeline) => (
+      pipeline,
+      vertex_steps(&attribute_sets),
+      explicit.as_ref().map(GpuPipelineLayout::immediate_size),
+    ),
     Err(_) => {
       // The device rejected the descriptor. WebGPU still returns a pipeline
       // and records a validation error. The stand-in keeps the object usable
@@ -2510,12 +2537,13 @@ pub fn create_render_pipeline(
         stand_in_render_pipeline(&handle.device).ok_or_else(|| {
           OpError::dom("OperationError", "The render pipeline is invalid")
         })?;
-      (pipeline, Arc::from([]))
+      (pipeline, Arc::from([]), Some(0))
     }
   };
   Ok(New(GpuRenderPipeline {
     pipeline,
     steps,
+    immediate_size,
     device_id,
     label: ObjectLabel::new(label),
   }))
@@ -2568,20 +2596,26 @@ pub fn create_compute_pipeline(
         cache: None,
       })
   }));
-  let pipeline = match pipeline {
-    Ok(pipeline) => pipeline,
+  let (pipeline, immediate_size) = match pipeline {
+    Ok(pipeline) => (
+      pipeline,
+      explicit.as_ref().map(GpuPipelineLayout::immediate_size),
+    ),
     Err(_) => {
       crate::state::report_validation(
         device_id,
         "The compute pipeline is invalid",
       );
-      stand_in_compute_pipeline(&handle.device).ok_or_else(|| {
-        OpError::dom("OperationError", "The compute pipeline is invalid")
-      })?
+      let pipeline =
+        stand_in_compute_pipeline(&handle.device).ok_or_else(|| {
+          OpError::dom("OperationError", "The compute pipeline is invalid")
+        })?;
+      (pipeline, Some(0))
     }
   };
   Ok(New(GpuComputePipeline {
     pipeline,
+    immediate_size,
     device_id,
     label: ObjectLabel::new(label),
   }))
@@ -5104,6 +5138,7 @@ fn host_pipeline_layout(
   Ok(GpuPipelineLayout {
     layout: host.get().layout().clone(),
     device_id: host.get().device_id,
+    immediate_size: host.get().immediate_size,
     label: ObjectLabel::new(None),
   })
 }
