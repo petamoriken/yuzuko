@@ -5285,6 +5285,100 @@ Yuzuko.test("queue texture writes, clears, and compilation info", async () => {
     "destroyed writeTexture",
   );
 
+  device.pushErrorScope("validation");
+  const invalidTexture = device.createTexture({
+    size: [0, 0, 0],
+    format: "rgba8unorm",
+    usage: GPUTextureUsage.TEXTURE_BINDING,
+  });
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "zero size texture",
+  );
+  const copyBuffer = device.createBuffer({
+    size: 4,
+    usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
+  });
+  const invalidCopy = device.createCommandEncoder();
+  invalidCopy.copyBufferToTexture(
+    { buffer: copyBuffer, bytesPerRow: 0 },
+    { texture: invalidTexture },
+    [0, 0, 0],
+  );
+  device.pushErrorScope("validation");
+  invalidCopy.finish();
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "invalid texture copy",
+  );
+  const doomed = device.createTexture({
+    size: [1, 1],
+    format: "rgba8unorm",
+    usage: GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST,
+  });
+  doomed.destroy();
+  const destroyedCopy = device.createCommandEncoder();
+  destroyedCopy.copyTextureToBuffer(
+    { texture: doomed },
+    { buffer: copyBuffer, bytesPerRow: 0 },
+    [0, 0, 0],
+  );
+  device.pushErrorScope("validation");
+  const destroyedCommands = destroyedCopy.finish();
+  assert(await device.popErrorScope() === null, "destroyed texture finish");
+  device.pushErrorScope("validation");
+  device.queue.submit([destroyedCommands]);
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "destroyed texture submit",
+  );
+  device.pushErrorScope("validation");
+  const invalidBuffer = device.createBuffer({
+    size: 4,
+    usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_SRC,
+  });
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "invalid copy buffer",
+  );
+  const validTexture = device.createTexture({
+    size: [1, 1],
+    format: "rgba8unorm",
+    usage: GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST,
+  });
+  const invalidBufferCopy = device.createCommandEncoder();
+  invalidBufferCopy.copyTextureToBuffer(
+    { texture: validTexture },
+    { buffer: invalidBuffer, bytesPerRow: 0 },
+    [0, 0, 0],
+  );
+  device.pushErrorScope("validation");
+  invalidBufferCopy.finish();
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "invalid buffer copy",
+  );
+  const doomedBuffer = device.createBuffer({
+    size: 4,
+    usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
+  });
+  doomedBuffer.destroy();
+  const destroyedBufferCopy = device.createCommandEncoder();
+  destroyedBufferCopy.copyBufferToTexture(
+    { buffer: doomedBuffer, bytesPerRow: 0 },
+    { texture: validTexture },
+    [0, 0, 0],
+  );
+  device.pushErrorScope("validation");
+  const destroyedBufferCommands = destroyedBufferCopy.finish();
+  assert(await device.popErrorScope() === null, "destroyed buffer finish");
+  device.pushErrorScope("validation");
+  device.queue.submit([destroyedBufferCommands]);
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "destroyed buffer submit",
+  );
+
   const buffer = device.createBuffer({
     size: 16,
     usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
@@ -5720,6 +5814,52 @@ Yuzuko.test(
     });
     assert(buffer.size === 4, "main device");
     buffer.destroy();
+    device.destroy();
+  },
+);
+
+Yuzuko.test(
+  "dropped command buffers still validate the next copy",
+  async () => {
+    const adapter = await adapterOrSkip();
+    if (!adapter) {
+      return;
+    }
+    const device = await adapter.requestDevice();
+    const texture = device.createTexture({
+      size: [4, 1],
+      format: "rgba8unorm",
+      usage: GPUTextureUsage.COPY_DST,
+    });
+    for (let i = 0; i < 4500; i++) {
+      const encoder = device.createCommandEncoder();
+      const buffer = device.createBuffer({
+        size: 256,
+        usage: GPUBufferUsage.COPY_SRC,
+      });
+      encoder.copyBufferToTexture(
+        { buffer, bytesPerRow: 256 },
+        { texture },
+        [4, 1, 1],
+      );
+      encoder.finish();
+    }
+    device.pushErrorScope("validation");
+    const encoder = device.createCommandEncoder();
+    const buffer = device.createBuffer({
+      size: 4,
+      usage: GPUBufferUsage.COPY_SRC,
+    });
+    encoder.copyBufferToTexture(
+      { buffer, bytesPerRow: 0 },
+      { texture },
+      [4, 1, 1],
+    );
+    encoder.finish();
+    assert(
+      (await device.popErrorScope()) instanceof GPUValidationError,
+      "short copy after many finishes",
+    );
     device.destroy();
   },
 );

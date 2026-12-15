@@ -4,7 +4,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use yuzuko_core::op::{New, OpError};
 use yuzuko_macros::op;
@@ -16,6 +16,12 @@ use crate::state::Handle;
 
 static NEXT_ENCODER: AtomicU64 = AtomicU64::new(1);
 static NEXT_BUNDLE: AtomicU64 = AtomicU64::new(1);
+/// Finished command buffers that still hold a wgpu command buffer.
+/// Metal stops creating command buffers after 4096 are unsubmitted, and
+/// validation errors then disappear. Collection runs before that.
+static LIVE_COMMAND_BUFFERS: AtomicUsize = AtomicUsize::new(0);
+static LAST_COMMAND_BUFFER_COLLECT: AtomicUsize = AtomicUsize::new(0);
+const COMMAND_BUFFER_COLLECT_AT: usize = 3072;
 
 struct EncoderSlot {
   encoder: Option<wgpu::CommandEncoder>,
@@ -561,28 +567,33 @@ impl GpuCommandEncoder {
     let texture = js::get(scope, source, "texture")?
       .and_then(|value| resource::host_texture(scope, value))
       .ok_or_else(|| OpError::type_("The copy source is not a texture"))?;
-    let texture = texture.texture()?;
     let destination = js::object(scope, destination).ok_or_else(|| {
       OpError::type_("copyTextureToBuffer destination must be an object")
     })?;
     let buffer = js::get(scope, destination, "buffer")?
       .and_then(|value| resource::host_buffer(scope, value))
       .ok_or_else(|| OpError::type_("The copy destination is not a buffer"))?;
-    let buffer = buffer.alive()?;
     let offset = js::field_u64(scope, destination, "offset")?.unwrap_or(0);
     let bytes_per_row = js::field_u32(scope, destination, "bytesPerRow")?;
     let rows_per_image = js::field_u32(scope, destination, "rowsPerImage")?;
     let mip_level = js::field_u32(scope, source, "mipLevel")?.unwrap_or(0);
     let origin = copy_origin(scope, source)?;
-    let aspect = match js::get(scope, source, "aspect")?
-      .map(|value| js::string(scope, value))
-      .transpose()?
-      .as_deref()
-    {
-      None => wgpu::TextureAspect::All,
-      Some(name) => resource::texture_aspect(name)?,
-    };
+    let aspect = copy_aspect(scope, source)?;
     let extent = copy_extent(scope, size)?;
+    if texture.is_lost() {
+      return Err(crate::state::device_lost_error());
+    }
+    // An invalid texture or buffer fails at finish. A destroyed one fails
+    // at submit. The stand-in for an invalid texture would otherwise accept
+    // the copy, including a zero-size copy.
+    if reject_image_copy(self.id, &[texture_end(texture), buffer_end(buffer)])?
+    {
+      return Ok(());
+    }
+    let texture = texture.wgpu_texture().ok_or_else(|| {
+      OpError::dom("InvalidStateError", "The texture is destroyed")
+    })?;
+    let buffer = buffer.alive()?;
     with_idle_encoder(self.id, |encoder| {
       encoder.copy_texture_to_buffer(
         wgpu::TexelCopyTextureInfo {
@@ -644,7 +655,6 @@ impl GpuCommandEncoder {
     let buffer = js::get(scope, source, "buffer")?
       .and_then(|value| resource::host_buffer(scope, value))
       .ok_or_else(|| OpError::type_("The copy source is not a buffer"))?;
-    let buffer = buffer.alive()?;
     let offset = js::field_u64(scope, source, "offset")?.unwrap_or(0);
     let bytes_per_row = js::field_u32(scope, source, "bytesPerRow")?;
     let rows_per_image = js::field_u32(scope, source, "rowsPerImage")?;
@@ -654,18 +664,21 @@ impl GpuCommandEncoder {
     let texture = js::get(scope, destination, "texture")?
       .and_then(|value| resource::host_texture(scope, value))
       .ok_or_else(|| OpError::type_("The copy destination is not a texture"))?;
-    let texture = texture.texture()?;
     let mip_level = js::field_u32(scope, destination, "mipLevel")?.unwrap_or(0);
     let origin = copy_origin(scope, destination)?;
-    let aspect = match js::get(scope, destination, "aspect")?
-      .map(|value| js::string(scope, value))
-      .transpose()?
-      .as_deref()
-    {
-      None => wgpu::TextureAspect::All,
-      Some(name) => resource::texture_aspect(name)?,
-    };
+    let aspect = copy_aspect(scope, destination)?;
     let extent = copy_extent(scope, size)?;
+    if texture.is_lost() {
+      return Err(crate::state::device_lost_error());
+    }
+    if reject_image_copy(self.id, &[buffer_end(buffer), texture_end(texture)])?
+    {
+      return Ok(());
+    }
+    let buffer = buffer.alive()?;
+    let texture = texture.wgpu_texture().ok_or_else(|| {
+      OpError::dom("InvalidStateError", "The texture is destroyed")
+    })?;
     with_idle_encoder(self.id, |encoder| {
       encoder.copy_buffer_to_texture(
         wgpu::TexelCopyBufferInfo {
@@ -698,16 +711,28 @@ impl GpuCommandEncoder {
     let source = copy_texture(scope, source, "source")?;
     let destination = copy_texture(scope, destination, "destination")?;
     let extent = copy_extent(scope, copy_size)?;
+    if source.lost || destination.lost {
+      return Err(crate::state::device_lost_error());
+    }
+    if reject_image_copy(self.id, &[source.end, destination.end])? {
+      return Ok(());
+    }
+    let source_texture = source.texture.ok_or_else(|| {
+      OpError::dom("InvalidStateError", "The texture is destroyed")
+    })?;
+    let destination_texture = destination.texture.ok_or_else(|| {
+      OpError::dom("InvalidStateError", "The texture is destroyed")
+    })?;
     with_idle_encoder(self.id, |encoder| {
       encoder.copy_texture_to_texture(
         wgpu::TexelCopyTextureInfo {
-          texture: &source.texture,
+          texture: &source_texture,
           mip_level: source.mip_level,
           origin: source.origin,
           aspect: source.aspect,
         },
         wgpu::TexelCopyTextureInfo {
-          texture: &destination.texture,
+          texture: &destination_texture,
           mip_level: destination.mip_level,
           origin: destination.origin,
           aspect: destination.aspect,
@@ -855,6 +880,9 @@ impl GpuCommandEncoder {
     scope: &mut v8::PinScope,
     descriptor: Option<v8::Local<v8::Value>>,
   ) -> Result<New<GpuCommandBuffer>, OpError> {
+    // `finish` opens the Metal command buffer. Drop unreferenced buffers
+    // first, or the 4096 limit makes this finish report no validation error.
+    retire_unsubmitted_command_buffers(scope);
     let (encoder, invalid, device_lost, device_id, submit_destroyed, destroyed) =
       ENCODERS.with(|encoders| {
         let mut encoders = encoders.borrow_mut();
@@ -912,6 +940,9 @@ impl GpuCommandEncoder {
         (None, true)
       }
     };
+    if buffer.is_some() {
+      LIVE_COMMAND_BUFFERS.fetch_add(1, Ordering::Relaxed);
+    }
     Ok(New(GpuCommandBuffer {
       buffer: RefCell::new(buffer),
       submit_destroyed: Cell::new(submit_destroyed),
@@ -942,9 +973,18 @@ unsafe impl v8::cppgc::GarbageCollected for GpuCommandBuffer {
   }
 }
 
+impl Drop for GpuCommandBuffer {
+  fn drop(&mut self) {
+    if self.buffer.borrow_mut().take().is_some() {
+      release_live_command_buffer();
+    }
+  }
+}
+
 impl GpuCommandBuffer {
   pub fn take(&self) -> Option<(wgpu::CommandBuffer, bool, bool)> {
     let buffer = self.buffer.borrow_mut().take()?;
+    release_live_command_buffer();
     let destroyed =
       self.submit_destroyed.get() || any_destroyed(&self.destroyed);
     Some((buffer, destroyed, self.invalid.get()))
@@ -3549,10 +3589,12 @@ fn color_channel(
 }
 
 struct CopyTexture {
-  texture: wgpu::Texture,
+  texture: Option<wgpu::Texture>,
   mip_level: u32,
   origin: wgpu::Origin3d,
   aspect: wgpu::TextureAspect,
+  end: CopyEnd,
+  lost: bool,
 }
 
 fn copy_texture(
@@ -3568,23 +3610,100 @@ fn copy_texture(
     .ok_or_else(|| {
       OpError::type_(format!("The copy {role} is not a texture"))
     })?;
-  let texture = texture.texture()?;
   let mip_level = js::field_u32(scope, copy, "mipLevel")?.unwrap_or(0);
   let origin = copy_origin(scope, copy)?;
-  let aspect = match js::get(scope, copy, "aspect")?
+  let aspect = copy_aspect(scope, copy)?;
+  Ok(CopyTexture {
+    texture: texture.wgpu_texture(),
+    mip_level,
+    origin,
+    aspect,
+    end: texture_end(texture),
+    lost: texture.is_lost(),
+  })
+}
+
+fn copy_aspect(
+  scope: &mut v8::PinScope,
+  copy: v8::Local<v8::Object>,
+) -> Result<wgpu::TextureAspect, OpError> {
+  match js::get(scope, copy, "aspect")?
     .map(|value| js::string(scope, value))
     .transpose()?
     .as_deref()
   {
-    None => wgpu::TextureAspect::All,
-    Some(name) => resource::texture_aspect(name)?,
-  };
-  Ok(CopyTexture {
-    texture,
-    mip_level,
-    origin,
-    aspect,
-  })
+    None => Ok(wgpu::TextureAspect::All),
+    Some(name) => resource::texture_aspect(name),
+  }
+}
+
+struct CopyEnd {
+  device_id: u64,
+  valid: bool,
+  destroyed: bool,
+}
+
+fn texture_end(texture: &resource::GpuTexture) -> CopyEnd {
+  CopyEnd {
+    device_id: texture.device_id(),
+    valid: texture.is_valid(),
+    destroyed: texture.is_destroyed(),
+  }
+}
+
+fn buffer_end(buffer: &resource::GpuBuffer) -> CopyEnd {
+  CopyEnd {
+    device_id: buffer.device_id(),
+    valid: buffer.is_valid(),
+    destroyed: buffer.is_destroyed(),
+  }
+}
+
+fn release_live_command_buffer() {
+  let _previous = LIVE_COMMAND_BUFFERS.fetch_sub(1, Ordering::Relaxed);
+}
+
+/// Metal loses validation after 4096 unsubmitted command buffers. A buffer
+/// the caller dropped is still alive until cppgc runs, so collect first.
+fn retire_unsubmitted_command_buffers(scope: &mut v8::PinScope) {
+  let live = LIVE_COMMAND_BUFFERS.load(Ordering::Relaxed);
+  if live < COMMAND_BUFFER_COLLECT_AT {
+    return;
+  }
+  let last = LAST_COMMAND_BUFFER_COLLECT.load(Ordering::Relaxed);
+  if live.saturating_sub(last) < 32 {
+    return;
+  }
+  scope.low_memory_notification();
+  LAST_COMMAND_BUFFER_COLLECT.store(
+    LIVE_COMMAND_BUFFERS.load(Ordering::Relaxed),
+    Ordering::Relaxed,
+  );
+}
+
+/// An invalid resource, or a resource from another device, fails at finish.
+/// A destroyed resource alone fails at submit. Returns whether the copy was
+/// rejected.
+fn reject_image_copy(
+  encoder_id: u64,
+  ends: &[CopyEnd],
+) -> Result<bool, OpError> {
+  let encoder_device = encoder_device(encoder_id)?;
+  let mut destroyed = false;
+  for end in ends {
+    if end.device_id != encoder_device || !end.valid {
+      invalidate_encoder(encoder_id)?;
+      return Ok(true);
+    }
+    if end.destroyed {
+      destroyed = true;
+    }
+  }
+  if destroyed {
+    note_submit_destroyed(encoder_id)?;
+    return Ok(true);
+  }
+  Ok(false)
 }
 
 pub(crate) fn copy_origin(

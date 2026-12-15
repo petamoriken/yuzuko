@@ -17994,6 +17994,15 @@ interface GPUCommandEncoder {
    * The **`copyTextureToBuffer()`** method of the GPUCommandEncoder interface
    * encodes a command that copies data from a GPUTexture to a GPUBuffer.
    *
+   * An invalid texture or buffer, or one from another device, invalidates the
+   * encoder. A destroyed texture or buffer records the error when the command
+   * buffer is submitted.
+   *
+   * @throws {@link DOMException} `InvalidStateError` when the encoder is
+   * finished or a pass is open.
+   * @throws {@link TypeError} When the source is not a texture or the
+   * destination is not a buffer.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCommandEncoder/copyTextureToBuffer)
    */
   copyTextureToBuffer(
@@ -18023,11 +18032,13 @@ interface GPUCommandEncoder {
    * encodes a command that copies data from a GPUBuffer to a GPUTexture.
    *
    * The destination is the 2D texture. `bytesPerRow`, `rowsPerImage`,
-   * `mipLevel`, `origin`, and `aspect` are applied. An invalid copy is a
-   * validation error.
+   * `mipLevel`, `origin`, and `aspect` are applied. An invalid texture or
+   * buffer, or one from another device, invalidates the encoder. A destroyed
+   * texture or buffer records the error when the command buffer is submitted.
+   * An invalid copy is a validation error.
    *
    * @throws {@link DOMException} `InvalidStateError` when the encoder is
-   * finished, a pass is open, or the buffer or texture is destroyed.
+   * finished or a pass is open.
    * @throws {@link TypeError} When the source is not a buffer or the
    * destination is not a texture.
    *
@@ -18044,10 +18055,12 @@ interface GPUCommandEncoder {
    * encodes a command that copies data from one GPUTexture to another.
    *
    * Copies a 3D extent from one texture to another. `mipLevel`, `origin`, and
-   * `aspect` are applied. An invalid copy is a validation error.
+   * `aspect` are applied. An invalid texture, or one from another device,
+   * invalidates the encoder. A destroyed texture records the error when the
+   * command buffer is submitted. An invalid copy is a validation error.
    *
    * @throws {@link DOMException} `InvalidStateError` when the encoder is
-   * finished, a pass is open, or a texture is destroyed.
+   * finished or a pass is open.
    * @throws {@link TypeError} When the source or the destination is not a
    * texture.
    *
