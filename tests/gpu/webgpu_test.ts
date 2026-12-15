@@ -6528,6 +6528,136 @@ Yuzuko.test("a resource from another device invalidates the encoder", async () =
   });
   assert((await device.popErrorScope()) === null, "same device shaders");
 
+  const usageTexture = device.createTexture({
+    size: [4, 4, 2],
+    mipLevelCount: 2,
+    format: "r32float",
+    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING,
+  });
+  function usageGroup(
+    access: "sampled" | GPUStorageTextureAccess,
+    baseMipLevel: number,
+  ): GPUBindGroup {
+    const view = usageTexture.createView({
+      dimension: "2d-array",
+      baseMipLevel,
+      mipLevelCount: 1,
+      baseArrayLayer: 0,
+      arrayLayerCount: 2,
+    });
+    const layout = device.createBindGroupLayout({
+      entries: [
+        access === "sampled"
+          ? {
+            binding: 0,
+            visibility: GPUShaderStage.FRAGMENT,
+            texture: {
+              sampleType: "unfilterable-float",
+              viewDimension: "2d-array",
+            },
+          }
+          : {
+            binding: 0,
+            visibility: GPUShaderStage.FRAGMENT,
+            storageTexture: {
+              access,
+              format: "r32float",
+              viewDimension: "2d-array",
+            },
+          },
+      ],
+    });
+    return device.createBindGroup({
+      layout,
+      entries: [{ binding: 0, resource: view }],
+    });
+  }
+  const sampledUsage = usageGroup("sampled", 0);
+  const writeUsage = usageGroup("write-only", 0);
+  const writeAgain = usageGroup("write-only", 0);
+  const writeOtherMip = usageGroup("write-only", 1);
+  assert(
+    await finishError((encoder) => {
+      const pass = encoder.beginRenderPass({
+        colorAttachments: [attachment],
+      });
+      pass.setBindGroup(0, sampledUsage);
+      pass.setBindGroup(1, writeUsage);
+      pass.end();
+    }),
+    "overlapping texture usages",
+  );
+  assert(
+    !(await finishError((encoder) => {
+      const pass = encoder.beginRenderPass({
+        colorAttachments: [attachment],
+      });
+      pass.setBindGroup(0, writeUsage);
+      pass.setBindGroup(1, writeAgain);
+      pass.end();
+    })),
+    "same storage access",
+  );
+  assert(
+    !(await finishError((encoder) => {
+      const pass = encoder.beginRenderPass({
+        colorAttachments: [attachment],
+      });
+      pass.setBindGroup(0, sampledUsage);
+      pass.setBindGroup(1, writeOtherMip);
+      pass.end();
+    })),
+    "non-overlapping mips",
+  );
+  assert(
+    !(await finishError((encoder) => {
+      const first = encoder.beginRenderPass({
+        colorAttachments: [attachment],
+      });
+      first.setBindGroup(0, sampledUsage);
+      first.end();
+      const second = encoder.beginRenderPass({
+        colorAttachments: [attachment],
+      });
+      second.setBindGroup(0, writeUsage);
+      second.end();
+    })),
+    "different render passes",
+  );
+  device.pushErrorScope("validation");
+  const sampledBundleEncoder = device.createRenderBundleEncoder({
+    colorFormats: ["rgba8unorm"],
+  });
+  sampledBundleEncoder.setBindGroup(0, sampledUsage);
+  const sampledBundle = sampledBundleEncoder.finish();
+  const writeBundleEncoder = device.createRenderBundleEncoder({
+    colorFormats: ["rgba8unorm"],
+  });
+  writeBundleEncoder.setBindGroup(0, writeUsage);
+  const writeBundle = writeBundleEncoder.finish();
+  assert((await device.popErrorScope()) === null, "bundle finish");
+  assert(
+    await finishError((encoder) => {
+      const pass = encoder.beginRenderPass({
+        colorAttachments: [attachment],
+      });
+      pass.executeBundles([sampledBundle, writeBundle]);
+      pass.end();
+    }),
+    "bundle texture usages",
+  );
+  assert(
+    !(await finishError((encoder) => {
+      const pass = encoder.beginRenderPass({
+        colorAttachments: [attachment],
+      });
+      pass.executeBundles([sampledBundle]);
+      pass.end();
+    })),
+    "one bundle texture usage",
+  );
+
+  usageTexture.destroy();
   color.destroy();
   device.destroy();
   other.destroy();

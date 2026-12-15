@@ -18300,6 +18300,12 @@ interface GPURenderPassEncoder {
   /**
    * A bind group from another device invalidates the encoder.
    *
+   * In one render pass, binding two groups whose texture views overlap in
+   * mip level and array layer is a validation error at `finish` when the
+   * bindings are not both read-only and are not the same storage access.
+   * Read-only is a sampled texture or a read-only storage texture. A render
+   * bundle contributes those bindings when the pass executes it.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPURenderPassEncoder/setBindGroup)
    */
   setBindGroup(

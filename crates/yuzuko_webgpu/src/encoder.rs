@@ -43,7 +43,9 @@ struct EncoderSlot {
 }
 
 enum OpenPass {
-  Render(PassRecord),
+  // `PassRecord` holds every command of the pass. Boxing it keeps this enum
+  // from carrying that record in the compute variant.
+  Render(Box<PassRecord>),
   Compute(ComputeRecord),
 }
 
@@ -87,6 +89,10 @@ struct PassRecord {
   occlusion_open: bool,
   timestamps: Option<TimestampWrite>,
   commands: Vec<PassCommand>,
+  /// Texture bindings from every `setBindGroup` in this pass, including a
+  /// group replaced at the same index. `executeBundles` appends the bundle's
+  /// bindings. The scope ends when the pass ends.
+  texture_uses: Vec<resource::TextureUse>,
   max_draws: u64,
   draws: u64,
   draws_exceeded: bool,
@@ -238,6 +244,9 @@ struct BundleSlot {
   depth: Option<wgpu::RenderBundleDepthStencil>,
   sample_count: u32,
   commands: Vec<BundleCommand>,
+  /// Bindings join the render pass that executes the bundle. Encoding them
+  /// does not open a usage scope.
+  texture_uses: Vec<resource::TextureUse>,
   invalid: bool,
   max_vertex_buffers: u32,
 }
@@ -441,18 +450,19 @@ impl GpuCommandEncoder {
           "A pass is already open",
         ));
       }
-      slot.pass = Some(OpenPass::Render(PassRecord {
+      slot.pass = Some(OpenPass::Render(Box::new(PassRecord {
         colors,
         depth,
         occlusion: occlusion.map(|(set, _)| set),
         occlusion_open: false,
         timestamps,
         commands: Vec::new(),
+        texture_uses: Vec::new(),
         max_draws,
         draws: 0,
         draws_exceeded: false,
         invalid: foreign_query || foreign_attachment,
-      }));
+      })));
       Ok(())
     })?;
     Ok(New(GpuRenderPass {
@@ -1195,10 +1205,19 @@ impl GpuRenderPass {
         Ok(())
       });
     }
-    self.push(PassCommand::Bind {
-      index: index.0,
-      group: bound.group,
-      offsets: bound.offsets,
+    self.with_render(|record| {
+      if resource::extend_texture_uses(
+        &mut record.texture_uses,
+        &bound.texture_uses,
+      ) {
+        record.invalid = true;
+      }
+      record.commands.push(PassCommand::Bind {
+        index: index.0,
+        group: bound.group,
+        offsets: bound.offsets,
+      });
+      Ok(())
     })
   }
 
@@ -1383,6 +1402,7 @@ impl GpuRenderPass {
     let mut recorded = Vec::new();
     let mut draws = 0u64;
     let mut rejected = false;
+    let mut texture_uses = Vec::new();
     for index in 0..array.length() {
       let value = js::read_index(scope, array, index)?;
       let bundle = host_bundle(scope, value).ok_or_else(|| {
@@ -1393,13 +1413,19 @@ impl GpuRenderPass {
         rejected = true;
         continue;
       }
+      texture_uses.extend_from_slice(&bundle.texture_uses);
       match &bundle.bundle {
         Some(inner) => recorded.push(inner.clone()),
         None => rejected = true,
       }
     }
     self.with_render(|record| {
-      if rejected {
+      if rejected
+        || resource::extend_texture_uses(
+          &mut record.texture_uses,
+          &texture_uses,
+        )
+      {
         record.invalid = true;
       }
       note_draws(record, draws);
@@ -1547,7 +1573,7 @@ impl GpuRenderPass {
         OpError::dom("InvalidStateError", "The command encoder is finished")
       })?;
       match slot.pass.as_mut() {
-        Some(OpenPass::Render(record)) => body(record),
+        Some(OpenPass::Render(record)) => body(record.as_mut()),
         _ => Err(OpError::dom(
           "InvalidStateError",
           "The render pass has ended",
@@ -1869,6 +1895,7 @@ pub fn create_bundle_encoder(
         depth,
         sample_count,
         commands: Vec::new(),
+        texture_uses: Vec::new(),
         invalid: false,
         max_vertex_buffers: crate::state::validation_limits(device_id)
           .map(|limits| limits.max_vertex_buffers)
@@ -2017,10 +2044,14 @@ impl GpuRenderBundleEncoder {
         Ok(())
       });
     }
-    self.push(BundleCommand::Bind {
-      index: index.0,
-      group: bound.group,
-      offsets: bound.offsets,
+    self.with_slot(|slot| {
+      slot.texture_uses.extend(bound.texture_uses);
+      slot.commands.push(BundleCommand::Bind {
+        index: index.0,
+        group: bound.group,
+        offsets: bound.offsets,
+      });
+      Ok(())
     })
   }
 
@@ -2220,6 +2251,7 @@ impl GpuRenderBundleEncoder {
     let draws = bundle_draw_count(&slot);
     let draws_bad = bundle_draws_exceed(&slot.commands);
     let device_id = slot.device_id;
+    let texture_uses = slot.texture_uses.clone();
     // An invalid bundle is not built. An empty stand-in would still be
     // executed by the parent pass, and that pass keeps a Metal command
     // buffer when the test does not submit it.
@@ -2232,6 +2264,7 @@ impl GpuRenderBundleEncoder {
         bundle: None,
         draws,
         device_id,
+        texture_uses,
         label: ObjectLabel::new(descriptor_label(scope, descriptor)?),
       }));
     }
@@ -2256,6 +2289,7 @@ impl GpuRenderBundleEncoder {
       bundle,
       draws,
       device_id,
+      texture_uses,
       label: ObjectLabel::new(descriptor_label(scope, descriptor)?),
     }))
   }
@@ -2345,6 +2379,7 @@ pub struct GpuRenderBundle {
   bundle: Option<wgpu::RenderBundle>,
   draws: u64,
   device_id: u64,
+  texture_uses: Vec<resource::TextureUse>,
   label: ObjectLabel,
 }
 
@@ -4122,6 +4157,7 @@ struct BoundGroup {
   group: Option<wgpu::BindGroup>,
   device_id: Option<u64>,
   offsets: Vec<u32>,
+  texture_uses: Vec<resource::TextureUse>,
 }
 
 fn bind_group(
@@ -4147,6 +4183,7 @@ fn bind_group(
       group: None,
       device_id: None,
       offsets,
+      texture_uses: Vec::new(),
     });
   }
   let group = resource::host_bind_group(scope, group)
@@ -4155,6 +4192,7 @@ fn bind_group(
     device_id: Some(group.device_id()),
     group: Some(group.group().clone()),
     offsets,
+    texture_uses: group.texture_uses().to_vec(),
   })
 }
 

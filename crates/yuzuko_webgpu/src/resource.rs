@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use yuzuko_core::op::{Js, New, OpError};
 use yuzuko_macros::op;
@@ -65,8 +65,14 @@ pub struct GpuBuffer {
 }
 
 /// Next `GpuBuffer::mapping_owner`.
-static NEXT_MAPPING_OWNER: std::sync::atomic::AtomicU64 =
-  std::sync::atomic::AtomicU64::new(1);
+static NEXT_MAPPING_OWNER: AtomicU64 = AtomicU64::new(1);
+/// Next `GpuTexture` id. The wgpu texture is not an id: invalid textures
+/// share one stand-in, so two JavaScript textures would look identical.
+static NEXT_TEXTURE: AtomicU64 = AtomicU64::new(1);
+
+fn next_texture_id() -> u64 {
+  NEXT_TEXTURE.fetch_add(1, Ordering::Relaxed)
+}
 
 unsafe impl v8::cppgc::GarbageCollected for GpuBuffer {
   fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
@@ -514,6 +520,8 @@ pub struct GpuTexture {
   destroyed: Arc<AtomicBool>,
   lost: Arc<AtomicBool>,
   device_id: u64,
+  /// Stable id for usage-scope checks. See `NEXT_TEXTURE`.
+  id: u64,
   width: u32,
   height: u32,
   format: wgpu::TextureFormat,
@@ -568,6 +576,7 @@ impl GpuTexture {
       destroyed,
       lost,
       device_id,
+      id: next_texture_id(),
       width,
       height,
       format,
@@ -787,6 +796,12 @@ impl GpuTexture {
     Ok(GpuTextureView {
       view: RefCell::new(Some(view)),
       device_id: self.device_id,
+      texture_id: self.id,
+      base_mip: resolved.base_mip,
+      mip_count: resolved.mip_count,
+      base_layer: resolved.base_layer,
+      layer_count: resolved.layer_count,
+      aspect: parts.aspect,
       format,
       binding_mismatch,
       invalid,
@@ -919,6 +934,12 @@ impl GpuTexture {
 pub struct GpuTextureView {
   view: RefCell<Option<wgpu::TextureView>>,
   device_id: u64,
+  texture_id: u64,
+  base_mip: u32,
+  mip_count: u32,
+  base_layer: u32,
+  layer_count: u32,
+  aspect: wgpu::TextureAspect,
   format: wgpu::TextureFormat,
   /// The view dimension differs from `textureBindingViewDimension`.
   binding_mismatch: bool,
@@ -963,6 +984,17 @@ impl GpuTextureView {
 
   pub(crate) fn destroyed_flag(&self) -> Arc<AtomicBool> {
     Arc::clone(&self.destroyed)
+  }
+
+  fn span(&self) -> TextureSpan {
+    TextureSpan {
+      texture_id: self.texture_id,
+      base_mip: self.base_mip,
+      mip_count: self.mip_count,
+      base_layer: self.base_layer,
+      layer_count: self.layer_count,
+      aspect: self.aspect,
+    }
   }
 }
 
@@ -1266,6 +1298,10 @@ fn line_pos_utf16(source: &str, line_number: u32, line_position: u32) -> u32 {
 pub struct GpuBindGroupLayout {
   layout: wgpu::BindGroupLayout,
   device_id: u64,
+  /// Texture bindings from `createBindGroupLayout`. Empty for a layout from
+  /// `getBindGroupLayout`: that layout has no recorded access, so a group
+  /// that uses it is not part of the usage scope.
+  texture_bindings: Vec<TextureBinding>,
   label: ObjectLabel,
 }
 
@@ -1299,6 +1335,7 @@ impl GpuBindGroupLayout {
 pub struct GpuBindGroup {
   group: wgpu::BindGroup,
   device_id: u64,
+  texture_uses: Vec<TextureUse>,
   label: ObjectLabel,
 }
 
@@ -1317,6 +1354,10 @@ impl GpuBindGroup {
 
   pub(crate) fn device_id(&self) -> u64 {
     self.device_id
+  }
+
+  pub(crate) fn texture_uses(&self) -> &[TextureUse] {
+    &self.texture_uses
   }
 }
 
@@ -1434,6 +1475,7 @@ impl GpuRenderPipeline {
     New(GpuBindGroupLayout {
       layout,
       device_id: self.device_id,
+      texture_bindings: Vec::new(),
       label: ObjectLabel::new(None),
     })
   }
@@ -1487,6 +1529,7 @@ impl GpuComputePipeline {
     New(GpuBindGroupLayout {
       layout,
       device_id: self.device_id,
+      texture_bindings: Vec::new(),
       label: ObjectLabel::new(None),
     })
   }
@@ -2237,6 +2280,7 @@ pub fn create_bind_group_layout(
   Ok(New(GpuBindGroupLayout {
     layout,
     device_id,
+    texture_bindings: texture_bindings_of(&entries),
     label: ObjectLabel::new(label),
   }))
 }
@@ -2319,7 +2363,7 @@ pub fn create_bind_group(
   let layout = host_layout(scope, layout_value)?;
   let built = bind_entries(scope, object)?;
   let checks = built.iter().filter_map(|entry| match entry.owned {
-    OwnedBinding::View(_, check) => Some(check),
+    OwnedBinding::View(_, check, _) => Some(check),
     _ => None,
   });
   let (mut invalid, mut mismatch) = (false, false);
@@ -2369,6 +2413,7 @@ pub fn create_bind_group(
   Ok(New(GpuBindGroup {
     group,
     device_id,
+    texture_uses: texture_uses_for(&layout.texture_bindings, &built),
     label: ObjectLabel::new(label),
   }))
 }
@@ -2800,9 +2845,163 @@ struct FragmentOwned {
   constants: Vec<(String, f64)>,
 }
 
+/// Mip and layer range of one texture view. `aspect` `all` overlaps depth and
+/// stencil; those two aspects do not overlap each other.
+#[derive(Clone, Copy)]
+struct TextureSpan {
+  texture_id: u64,
+  base_mip: u32,
+  mip_count: u32,
+  base_layer: u32,
+  layer_count: u32,
+  aspect: wgpu::TextureAspect,
+}
+
+/// How a bind-group layout entry uses a texture. Sampled and read-only
+/// storage may share a subresource. Any other pair may share it only when
+/// the two accesses are equal, including two write-only bindings.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TextureAccess {
+  Sampled,
+  Storage(wgpu::StorageTextureAccess),
+}
+
+impl TextureAccess {
+  fn read_only(self) -> bool {
+    match self {
+      Self::Sampled => true,
+      Self::Storage(access) => access == wgpu::StorageTextureAccess::ReadOnly,
+    }
+  }
+
+  fn compatible(self, other: Self) -> bool {
+    self == other || (self.read_only() && other.read_only())
+  }
+}
+
+#[derive(Clone, Copy)]
+struct TextureBinding {
+  binding: u32,
+  access: TextureAccess,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct TextureUse {
+  pub texture_id: u64,
+  pub base_mip: u32,
+  pub mip_count: u32,
+  pub base_layer: u32,
+  pub layer_count: u32,
+  pub aspect: wgpu::TextureAspect,
+  pub access: TextureAccess,
+}
+
+/// One render pass is one usage scope. Every `setBindGroup` contributes,
+/// including a group that a later call at the same index replaces. Returns
+/// whether `added` conflicts with `current` or with itself.
+pub(crate) fn extend_texture_uses(
+  current: &mut Vec<TextureUse>,
+  added: &[TextureUse],
+) -> bool {
+  let mut conflict = false;
+  for next in added {
+    if current.iter().any(|old| texture_use_conflicts(*old, *next)) {
+      conflict = true;
+    }
+    current.push(*next);
+  }
+  conflict
+}
+
+fn texture_use_conflicts(left: TextureUse, right: TextureUse) -> bool {
+  left.texture_id == right.texture_id
+    && range_overlaps(
+      left.base_mip,
+      left.mip_count,
+      right.base_mip,
+      right.mip_count,
+    )
+    && range_overlaps(
+      left.base_layer,
+      left.layer_count,
+      right.base_layer,
+      right.layer_count,
+    )
+    && aspects_overlap(left.aspect, right.aspect)
+    && !left.access.compatible(right.access)
+}
+
+fn range_overlaps(
+  start: u32,
+  count: u32,
+  other: u32,
+  other_count: u32,
+) -> bool {
+  let end = start.saturating_add(count);
+  let other_end = other.saturating_add(other_count);
+  start < other_end && other < end
+}
+
+fn aspects_overlap(
+  left: wgpu::TextureAspect,
+  right: wgpu::TextureAspect,
+) -> bool {
+  left == wgpu::TextureAspect::All
+    || right == wgpu::TextureAspect::All
+    || left == right
+}
+
+fn texture_bindings_of(
+  entries: &[wgpu::BindGroupLayoutEntry],
+) -> Vec<TextureBinding> {
+  entries
+    .iter()
+    .filter_map(|entry| {
+      let access = match entry.ty {
+        wgpu::BindingType::Texture { .. } => TextureAccess::Sampled,
+        wgpu::BindingType::StorageTexture { access, .. } => {
+          TextureAccess::Storage(access)
+        }
+        _ => return None,
+      };
+      Some(TextureBinding {
+        binding: entry.binding,
+        access,
+      })
+    })
+    .collect()
+}
+
+fn texture_uses_for(
+  bindings: &[TextureBinding],
+  built: &[BuiltEntry],
+) -> Vec<TextureUse> {
+  let mut uses = Vec::new();
+  for entry in built {
+    let OwnedBinding::View(_, _, span) = &entry.owned else {
+      continue;
+    };
+    let Some(binding) =
+      bindings.iter().find(|item| item.binding == entry.binding)
+    else {
+      continue;
+    };
+    uses.push(TextureUse {
+      texture_id: span.texture_id,
+      base_mip: span.base_mip,
+      mip_count: span.mip_count,
+      base_layer: span.base_layer,
+      layer_count: span.layer_count,
+      aspect: span.aspect,
+      access: binding.access,
+    });
+  }
+  uses
+}
+
 enum OwnedBinding {
   Buffer(wgpu::Buffer, u64, Option<u64>),
-  View(wgpu::TextureView, ViewCheck),
+  View(wgpu::TextureView, ViewCheck, TextureSpan),
   Sampler(wgpu::Sampler),
   External(wgpu::ExternalTexture),
 }
@@ -2841,7 +3040,9 @@ impl BuiltEntry {
           size: size.and_then(std::num::NonZeroU64::new),
         })
       }
-      OwnedBinding::View(view, _) => wgpu::BindingResource::TextureView(view),
+      OwnedBinding::View(view, _, _) => {
+        wgpu::BindingResource::TextureView(view)
+      }
       OwnedBinding::Sampler(sampler) => wgpu::BindingResource::Sampler(sampler),
       OwnedBinding::External(external) => {
         wgpu::BindingResource::ExternalTexture(external)
@@ -2952,7 +3153,7 @@ fn owned_binding(
 ) -> Result<(OwnedBinding, u64), OpError> {
   if let Some(view) = host_view(scope, value) {
     return Ok((
-      OwnedBinding::View(view.view()?, ViewCheck::of(view)),
+      OwnedBinding::View(view.view()?, ViewCheck::of(view), view.span()),
       view.device_id(),
     ));
   }
@@ -2961,7 +3162,7 @@ fn owned_binding(
     let device_id = texture.device_id();
     let view = texture.build_view(scope, None, false)?;
     return Ok((
-      OwnedBinding::View(view.view()?, ViewCheck::of(&view)),
+      OwnedBinding::View(view.view()?, ViewCheck::of(&view), view.span()),
       device_id,
     ));
   }
@@ -5278,6 +5479,7 @@ fn host_layout(
   Ok(GpuBindGroupLayout {
     layout: host.get().layout().clone(),
     device_id: host.get().device_id,
+    texture_bindings: host.get().texture_bindings.clone(),
     label: ObjectLabel::new(None),
   })
 }
