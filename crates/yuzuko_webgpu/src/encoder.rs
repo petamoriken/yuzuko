@@ -117,6 +117,9 @@ struct DepthTarget {
   stencil_ops: Option<wgpu::Operations<u32>>,
   destroyed: Arc<AtomicBool>,
   device_id: u64,
+  /// Load and store do not match the read-only flag for an aspect the
+  /// format has. `beginRenderPass` still returns; `finish` reports it.
+  ops_invalid: bool,
 }
 
 struct TimestampWrite {
@@ -206,7 +209,15 @@ struct ComputeRecord {
   timestamps: Option<TimestampWrite>,
   commands: Vec<ComputeCommand>,
   invalid: bool,
+  /// Texture bindings of the group currently set at each index. One
+  /// dispatch is one usage scope, so a later group at that index replaces
+  /// the earlier one. An index past [`TRACKED_BIND_GROUPS`] is not stored.
+  bind_textures: Vec<Vec<resource::TextureUse>>,
 }
+
+/// Bind-group indices a dispatch can use. A caller-supplied index past this
+/// is not allocated into the usage list.
+const TRACKED_BIND_GROUPS: usize = 32;
 
 enum ComputeCommand {
   Pipeline(wgpu::ComputePipeline, Option<u32>),
@@ -439,6 +450,7 @@ impl GpuCommandEncoder {
     }) || depth
       .as_ref()
       .is_some_and(|target| target.device_id != device_id);
+    let depth_invalid = depth.as_ref().is_some_and(|target| target.ops_invalid);
     ENCODERS.with(|encoders| {
       let mut encoders = encoders.borrow_mut();
       let slot = encoders.get_mut(&self.id).ok_or_else(|| {
@@ -461,7 +473,7 @@ impl GpuCommandEncoder {
         max_draws,
         draws: 0,
         draws_exceeded: false,
-        invalid: foreign_query || foreign_attachment,
+        invalid: foreign_query || foreign_attachment || depth_invalid,
       })));
       Ok(())
     })?;
@@ -508,6 +520,7 @@ impl GpuCommandEncoder {
         timestamps,
         commands: Vec::new(),
         invalid: foreign_query,
+        bind_textures: Vec::new(),
       }));
       Ok(())
     })?;
@@ -1654,10 +1667,14 @@ impl GpuComputePass {
         Ok(())
       });
     }
-    self.push(ComputeCommand::Bind {
-      index: index.0,
-      group: bound.group,
-      offsets: bound.offsets,
+    self.with_compute(|record| {
+      store_compute_bindings(record, index.0, bound.texture_uses);
+      record.commands.push(ComputeCommand::Bind {
+        index: index.0,
+        group: bound.group,
+        offsets: bound.offsets,
+      });
+      Ok(())
     })
   }
 
@@ -1694,10 +1711,14 @@ impl GpuComputePass {
     y: Option<js::GpuSize32>,
     z: Option<js::GpuSize32>,
   ) -> Result<(), OpError> {
-    self.push(ComputeCommand::Dispatch {
-      x: x.0,
-      y: y.map(|value| value.0).unwrap_or(1),
-      z: z.map(|value| value.0).unwrap_or(1),
+    self.with_compute(|record| {
+      note_compute_dispatch(record);
+      record.commands.push(ComputeCommand::Dispatch {
+        x: x.0,
+        y: y.map(|value| value.0).unwrap_or(1),
+        z: z.map(|value| value.0).unwrap_or(1),
+      });
+      Ok(())
     })
   }
 
@@ -1717,6 +1738,7 @@ impl GpuComputePass {
       "dispatchWorkgroupsIndirect requires a GPUBuffer",
     )?;
     self.with_compute(|record| {
+      note_compute_dispatch(record);
       match bind {
         Some((buffer, offset)) => {
           record
@@ -3373,10 +3395,13 @@ fn depth_target(
     .ok_or_else(|| OpError::type_("A depth attachment view is required"))?;
   let view = resource::attachment_view(scope, view)?;
   let format = view.format;
+  let transient =
+    view.usage & wgpu::TextureUsages::TRANSIENT_ATTACHMENT.bits() != 0;
   let depth_ops = aspect_ops(
     scope,
     attachment,
     format.has_depth_aspect(),
+    transient,
     "depth",
     |scope, attachment| {
       let value = js::get(scope, attachment, "depthClearValue")?;
@@ -3391,17 +3416,27 @@ fn depth_target(
     scope,
     attachment,
     format.has_stencil_aspect(),
+    transient,
     "stencil",
     |scope, attachment| {
       Ok(js::field_u32(scope, attachment, "stencilClearValue")?.unwrap_or(0))
     },
   )?;
+  let ops_invalid = matches!(depth_ops, AspectOps::Invalid)
+    || matches!(stencil_ops, AspectOps::Invalid);
   Ok(Some(DepthTarget {
     destroyed: view.destroyed,
     view: view.view,
-    depth_ops,
-    stencil_ops,
+    depth_ops: match depth_ops {
+      AspectOps::Write(ops) => Some(ops),
+      AspectOps::None | AspectOps::Invalid => None,
+    },
+    stencil_ops: match stencil_ops {
+      AspectOps::Write(ops) => Some(ops),
+      AspectOps::None | AspectOps::Invalid => None,
+    },
     device_id: view.device_id,
+    ops_invalid,
   }))
 }
 
@@ -3426,16 +3461,25 @@ fn any_destroyed(flags: &[Arc<AtomicBool>]) -> bool {
   flags.iter().any(|flag| flag.load(Ordering::SeqCst))
 }
 
+enum AspectOps<T> {
+  None,
+  Write(wgpu::Operations<T>),
+  /// The format has this aspect, and the load or store member does not match
+  /// the read-only flag. The pass is returned and marked invalid.
+  Invalid,
+}
+
 fn aspect_ops<T: Copy>(
   scope: &mut v8::PinScope,
   attachment: v8::Local<v8::Object>,
   has_aspect: bool,
+  transient: bool,
   prefix: &str,
   clear_value: impl FnOnce(
     &mut v8::PinScope,
     v8::Local<v8::Object>,
   ) -> Result<T, OpError>,
-) -> Result<Option<wgpu::Operations<T>>, OpError> {
+) -> Result<AspectOps<T>, OpError> {
   let read_only_name = format!("{prefix}ReadOnly");
   let load_name = format!("{prefix}LoadOp");
   let store_name = format!("{prefix}StoreOp");
@@ -3447,40 +3491,61 @@ fn aspect_ops<T: Copy>(
   let store = js::get(scope, attachment, &store_name)?
     .map(|value| js::string(scope, value))
     .transpose()?;
+  let load = match load.as_deref() {
+    None => None,
+    Some("load") => Some(false),
+    Some("clear") => Some(true),
+    Some(_) => {
+      return Err(OpError::type_(format!("{load_name} is invalid")));
+    }
+  };
+  let store = match store.as_deref() {
+    None => None,
+    Some("store") => Some(wgpu::StoreOp::Store),
+    Some("discard") => Some(wgpu::StoreOp::Discard),
+    Some(_) => {
+      return Err(OpError::type_(format!("{store_name} is invalid")));
+    }
+  };
   // Load and store belong to an aspect the format has. `*ReadOnly` does not:
   // a depth-only pass may set `stencilReadOnly`, and a stencil-only pass may
-  // set `depthReadOnly`.
+  // set `depthReadOnly`. A mismatch invalidates the pass instead of throwing,
+  // including an operation for an aspect the format does not have.
   if !has_aspect {
     if load.is_some() || store.is_some() {
-      return Err(OpError::type_(format!(
-        "The texture format has no {prefix} aspect"
-      )));
+      return Ok(AspectOps::Invalid);
     }
-    return Ok(None);
+    return Ok(AspectOps::None);
+  }
+  // A transient attachment stores nothing. The only accepted pair is clear
+  // plus discard, and the aspect is not read-only.
+  if transient {
+    let clear_discard =
+      load == Some(true) && matches!(store, Some(wgpu::StoreOp::Discard));
+    if read_only || !clear_discard {
+      return Ok(AspectOps::Invalid);
+    }
+  }
+  let mismatch = if read_only {
+    load.is_some() || store.is_some()
+  } else {
+    load.is_none() || store.is_none()
+  };
+  if mismatch {
+    return Ok(AspectOps::Invalid);
   }
   if read_only {
-    if load.is_some() || store.is_some() {
-      return Err(OpError::type_(format!(
-        "{load_name} is not allowed when {read_only_name} is true"
-      )));
-    }
-    return Ok(None);
+    return Ok(AspectOps::None);
   }
-  let load =
-    load.ok_or_else(|| OpError::type_(format!("{load_name} is required")))?;
-  let store =
-    store.ok_or_else(|| OpError::type_(format!("{store_name} is required")))?;
-  let load = match load.as_str() {
-    "load" => wgpu::LoadOp::Load,
-    "clear" => wgpu::LoadOp::Clear(clear_value(scope, attachment)?),
-    _ => return Err(OpError::type_(format!("{load_name} is invalid"))),
+  let Some(store) = store else {
+    return Ok(AspectOps::Invalid);
   };
-  let store = match store.as_str() {
-    "store" => wgpu::StoreOp::Store,
-    "discard" => wgpu::StoreOp::Discard,
-    _ => return Err(OpError::type_(format!("{store_name} is invalid"))),
+  let load = if load == Some(true) {
+    wgpu::LoadOp::Clear(clear_value(scope, attachment)?)
+  } else {
+    wgpu::LoadOp::Load
   };
-  Ok(Some(wgpu::Operations { load, store }))
+  Ok(AspectOps::Write(wgpu::Operations { load, store }))
 }
 
 fn occlusion_query_set(
@@ -4151,6 +4216,31 @@ fn indirect_bind(
     return Ok(None);
   }
   Ok(Some((buffer, offset)))
+}
+
+fn store_compute_bindings(
+  record: &mut ComputeRecord,
+  index: u32,
+  uses: Vec<resource::TextureUse>,
+) {
+  let index = usize::try_from(index).unwrap_or(usize::MAX);
+  if index >= TRACKED_BIND_GROUPS {
+    return;
+  }
+  if record.bind_textures.len() <= index {
+    record.bind_textures.resize_with(index + 1, Vec::new);
+  }
+  record.bind_textures[index] = uses;
+}
+
+fn note_compute_dispatch(record: &mut ComputeRecord) {
+  let mut uses = Vec::new();
+  for bound in &record.bind_textures {
+    if resource::extend_dispatch_uses(&mut uses, bound) {
+      record.invalid = true;
+      return;
+    }
+  }
 }
 
 struct BoundGroup {

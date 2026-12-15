@@ -5859,23 +5859,25 @@ Yuzuko.test(
       await device.popErrorScope() === null,
       "depth-only stencilReadOnly",
     );
-    let rejected = false;
-    try {
-      device.createCommandEncoder().beginRenderPass({
-        colorAttachments: [],
-        depthStencilAttachment: {
-          view: depth.createView(),
-          depthClearValue: 1,
-          depthLoadOp: "clear",
-          depthStoreOp: "store",
-          stencilLoadOp: "load",
-          stencilStoreOp: "store",
-        },
-      });
-    } catch (error) {
-      rejected = error instanceof TypeError;
-    }
-    assert(rejected, "depth-only stencilLoadOp");
+    device.pushErrorScope("validation");
+    const depthBad = device.createCommandEncoder();
+    const depthBadPass = depthBad.beginRenderPass({
+      colorAttachments: [],
+      depthStencilAttachment: {
+        view: depth.createView(),
+        depthClearValue: 1,
+        depthLoadOp: "clear",
+        depthStoreOp: "store",
+        stencilLoadOp: "load",
+        stencilStoreOp: "store",
+      },
+    });
+    depthBadPass.end();
+    depthBad.finish();
+    assert(
+      (await device.popErrorScope()) instanceof GPUValidationError,
+      "depth-only stencilLoadOp",
+    );
 
     const stencil = device.createTexture({
       size: [1, 1],
@@ -5900,23 +5902,64 @@ Yuzuko.test(
       await device.popErrorScope() === null,
       "stencil-only depthReadOnly",
     );
-    rejected = false;
-    try {
-      device.createCommandEncoder().beginRenderPass({
-        colorAttachments: [],
-        depthStencilAttachment: {
-          view: stencil.createView(),
-          depthLoadOp: "clear",
-          depthStoreOp: "store",
-          stencilClearValue: 0,
-          stencilLoadOp: "clear",
-          stencilStoreOp: "store",
-        },
-      });
-    } catch (error) {
-      rejected = error instanceof TypeError;
-    }
-    assert(rejected, "stencil-only depthLoadOp");
+    device.pushErrorScope("validation");
+    const stencilBad = device.createCommandEncoder();
+    const stencilBadPass = stencilBad.beginRenderPass({
+      colorAttachments: [],
+      depthStencilAttachment: {
+        view: stencil.createView(),
+        depthLoadOp: "clear",
+        depthStoreOp: "store",
+        stencilClearValue: 0,
+        stencilLoadOp: "clear",
+        stencilStoreOp: "store",
+      },
+    });
+    stencilBadPass.end();
+    stencilBad.finish();
+    assert(
+      (await device.popErrorScope()) instanceof GPUValidationError,
+      "stencil-only depthLoadOp",
+    );
+    const transient = device.createTexture({
+      size: [1, 1],
+      format: "depth24plus",
+      usage: GPUTextureUsage.RENDER_ATTACHMENT
+        | GPUTextureUsage.TRANSIENT_ATTACHMENT,
+    });
+    device.pushErrorScope("validation");
+    const transientBad = device.createCommandEncoder();
+    const transientBadPass = transientBad.beginRenderPass({
+      colorAttachments: [],
+      depthStencilAttachment: {
+        view: transient.createView(),
+        depthLoadOp: "load",
+        depthStoreOp: "store",
+      },
+    });
+    transientBadPass.end();
+    transientBad.finish();
+    assert(
+      (await device.popErrorScope()) instanceof GPUValidationError,
+      "transient depth load",
+    );
+    device.pushErrorScope("validation");
+    const transientOk = device.createCommandEncoder();
+    const transientOkPass = transientOk.beginRenderPass({
+      colorAttachments: [],
+      depthStencilAttachment: {
+        view: transient.createView(),
+        depthLoadOp: "clear",
+        depthStoreOp: "discard",
+      },
+    });
+    transientOkPass.end();
+    transientOk.finish();
+    assert(
+      (await device.popErrorScope()) === null,
+      "transient depth clear",
+    );
+    transient.destroy();
 
     const shader = device.createShaderModule({
       code: `
@@ -5938,7 +5981,7 @@ Yuzuko.test(
       },
     });
     assert(stencilPipeline instanceof GPURenderPipeline, "stencil pipeline");
-    rejected = false;
+    let rejected = false;
     try {
       device.createRenderPipeline({
         layout: "auto",
@@ -6657,6 +6700,288 @@ Yuzuko.test("a resource from another device invalidates the encoder", async () =
     "one bundle texture usage",
   );
 
+  const depthStencil = device.createTexture({
+    size: [4, 4],
+    format: "depth24plus-stencil8",
+    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+  });
+  const depthSampledLayout = device.createBindGroupLayout({
+    entries: [
+      {
+        binding: 0,
+        visibility: GPUShaderStage.FRAGMENT,
+        texture: { sampleType: "depth", viewDimension: "2d" },
+      },
+    ],
+  });
+  const depthSampledGroup = device.createBindGroup({
+    layout: depthSampledLayout,
+    entries: [
+      {
+        binding: 0,
+        resource: depthStencil.createView({ aspect: "depth-only" }),
+      },
+    ],
+  });
+  assert(
+    await finishError((encoder) => {
+      const pass = encoder.beginRenderPass({
+        colorAttachments: [],
+        depthStencilAttachment: { view: depthStencil.createView() },
+      });
+      pass.setBindGroup(0, depthSampledGroup);
+      pass.setBindGroup(0, sampledUsage);
+      pass.end();
+    }),
+    "missing depth stencil ops",
+  );
+  assert(
+    !(await finishError((encoder) => {
+      const pass = encoder.beginRenderPass({
+        colorAttachments: [],
+        depthStencilAttachment: {
+          view: depthStencil.createView(),
+          depthReadOnly: true,
+          stencilReadOnly: true,
+        },
+      });
+      pass.setBindGroup(0, depthSampledGroup);
+      pass.end();
+    })),
+    "read-only depth stencil attachment",
+  );
+  assert(
+    await finishError((encoder) => {
+      const pass = encoder.beginRenderPass({
+        colorAttachments: [],
+        depthStencilAttachment: {
+          view: depthStencil.createView(),
+          depthReadOnly: true,
+          depthLoadOp: "load",
+          depthStoreOp: "store",
+          stencilReadOnly: true,
+        },
+      });
+      pass.end();
+    }),
+    "read-only depth keeps load op",
+  );
+  assert(
+    await finishError((encoder) => {
+      const pass = encoder.beginRenderPass({
+        colorAttachments: [],
+        depthStencilAttachment: {
+          view: depthStencil.createView(),
+          depthReadOnly: true,
+          stencilLoadOp: "load",
+          stencilStoreOp: "store",
+        },
+      });
+      pass.setBindGroup(0, depthSampledGroup);
+      pass.end();
+    }),
+    "sampled read-only depth while stencil is written",
+  );
+  assert(
+    !(await finishError((encoder) => {
+      const first = encoder.beginRenderPass({
+        colorAttachments: [],
+        depthStencilAttachment: {
+          view: depthStencil.createView(),
+          depthLoadOp: "load",
+          depthStoreOp: "store",
+          stencilLoadOp: "load",
+          stencilStoreOp: "store",
+        },
+      });
+      first.end();
+      const later = encoder.beginRenderPass({
+        colorAttachments: [attachment],
+      });
+      later.setBindGroup(0, depthSampledGroup);
+      later.end();
+    })),
+    "depth attachment and a later pass",
+  );
+
+  function storageGroup(
+    access: GPUStorageTextureAccess,
+    baseMipLevel: number,
+  ): { group: GPUBindGroup; layout: GPUBindGroupLayout } {
+    const view = usageTexture.createView({
+      dimension: "2d-array",
+      baseMipLevel,
+      mipLevelCount: 1,
+      baseArrayLayer: 0,
+      arrayLayerCount: 1,
+    });
+    const layout = device.createBindGroupLayout({
+      entries: [
+        {
+          binding: 0,
+          visibility: GPUShaderStage.COMPUTE,
+          storageTexture: {
+            access,
+            format: "r32float",
+            viewDimension: "2d-array",
+          },
+        },
+      ],
+    });
+    return {
+      layout,
+      group: device.createBindGroup({
+        layout,
+        entries: [{ binding: 0, resource: view }],
+      }),
+    };
+  }
+  const computeWrite0 = storageGroup("write-only", 0);
+  const computeWrite0b = storageGroup("write-only", 0);
+  const computeWrite1 = storageGroup("write-only", 1);
+  const computeRead0 = storageGroup("read-only", 0);
+  const computeRead0b = storageGroup("read-only", 0);
+  const writeModule = device.createShaderModule({
+    code: `
+      @group(0) @binding(0) var a: texture_storage_2d_array<r32float, write>;
+      @group(1) @binding(0) var b: texture_storage_2d_array<r32float, write>;
+      @compute @workgroup_size(1) fn main() {
+        textureStore(a, vec2u(0, 0), 0, vec4f(0));
+        textureStore(b, vec2u(0, 0), 0, vec4f(0));
+      }
+    `,
+  });
+  device.pushErrorScope("validation");
+  const writePipeline = device.createComputePipeline({
+    layout: device.createPipelineLayout({
+      bindGroupLayouts: [computeWrite0.layout, computeWrite0b.layout],
+    }),
+    compute: { module: writeModule },
+  });
+  assert((await device.popErrorScope()) === null, "write pipeline");
+  const readModule = device.createShaderModule({
+    code: `
+      @group(0) @binding(0) var a: texture_storage_2d_array<r32float, read>;
+      @group(1) @binding(0) var b: texture_storage_2d_array<r32float, read>;
+      @compute @workgroup_size(1) fn main() {
+        let sampleA = textureLoad(a, vec2u(0, 0), 0);
+        let sampleB = textureLoad(b, vec2u(0, 0), 0);
+        if (sampleA.x == sampleB.x) {
+          return;
+        }
+      }
+    `,
+  });
+  device.pushErrorScope("validation");
+  const readPipeline = device.createComputePipeline({
+    layout: device.createPipelineLayout({
+      bindGroupLayouts: [computeRead0.layout, computeRead0b.layout],
+    }),
+    compute: { module: readModule },
+  });
+  assert((await device.popErrorScope()) === null, "read pipeline");
+  const oneWriteModule = device.createShaderModule({
+    code: `
+      @group(0) @binding(0) var a: texture_storage_2d_array<r32float, write>;
+      @compute @workgroup_size(1) fn main() {
+        textureStore(a, vec2u(0, 0), 0, vec4f(0));
+      }
+    `,
+  });
+  device.pushErrorScope("validation");
+  const oneWritePipeline = device.createComputePipeline({
+    layout: device.createPipelineLayout({
+      bindGroupLayouts: [computeWrite0.layout],
+    }),
+    compute: { module: oneWriteModule },
+  });
+  assert((await device.popErrorScope()) === null, "one write pipeline");
+  const indirect = device.createBuffer({
+    size: 12,
+    usage: GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST,
+  });
+  device.queue.writeBuffer(indirect, 0, new Uint32Array([1, 1, 1]));
+  assert(
+    !(await finishError((encoder) => {
+      const pass = encoder.beginComputePass();
+      pass.setPipeline(writePipeline);
+      pass.setBindGroup(0, computeWrite0.group);
+      pass.setBindGroup(1, computeWrite0b.group);
+      pass.end();
+    })),
+    "compute bindings without a dispatch",
+  );
+  assert(
+    await finishError((encoder) => {
+      const pass = encoder.beginComputePass();
+      pass.setPipeline(writePipeline);
+      pass.setBindGroup(0, computeWrite0.group);
+      pass.setBindGroup(1, computeWrite0b.group);
+      pass.dispatchWorkgroups(1);
+      pass.end();
+    }),
+    "compute write alias",
+  );
+  assert(
+    !(await finishError((encoder) => {
+      const pass = encoder.beginComputePass();
+      pass.setPipeline(writePipeline);
+      pass.setBindGroup(0, computeWrite0.group);
+      pass.setBindGroup(1, computeWrite1.group);
+      pass.dispatchWorkgroups(1);
+      pass.end();
+    })),
+    "compute writes of different mips",
+  );
+  assert(
+    !(await finishError((encoder) => {
+      const pass = encoder.beginComputePass();
+      pass.setPipeline(writePipeline);
+      pass.setBindGroup(0, computeWrite0.group);
+      pass.setBindGroup(0, computeWrite1.group);
+      pass.setBindGroup(1, computeWrite0b.group);
+      pass.dispatchWorkgroups(1);
+      pass.end();
+    })),
+    "compute replaced bind group",
+  );
+  assert(
+    !(await finishError((encoder) => {
+      const pass = encoder.beginComputePass();
+      pass.setPipeline(oneWritePipeline);
+      pass.setBindGroup(0, computeWrite0.group);
+      pass.setBindGroup(1, computeWrite0b.group);
+      pass.setBindGroup(1, null);
+      pass.dispatchWorkgroups(1);
+      pass.end();
+    })),
+    "compute cleared bind group",
+  );
+  assert(
+    !(await finishError((encoder) => {
+      const pass = encoder.beginComputePass();
+      pass.setPipeline(readPipeline);
+      pass.setBindGroup(0, computeRead0.group);
+      pass.setBindGroup(1, computeRead0b.group);
+      pass.dispatchWorkgroups(1);
+      pass.end();
+    })),
+    "compute read-only alias",
+  );
+  assert(
+    await finishError((encoder) => {
+      const pass = encoder.beginComputePass();
+      pass.setPipeline(writePipeline);
+      pass.setBindGroup(0, computeWrite0.group);
+      pass.setBindGroup(1, computeWrite0b.group);
+      pass.dispatchWorkgroupsIndirect(indirect, 0);
+      pass.end();
+    }),
+    "compute indirect write alias",
+  );
+
+  indirect.destroy();
+  depthStencil.destroy();
   usageTexture.destroy();
   color.destroy();
   device.destroy();

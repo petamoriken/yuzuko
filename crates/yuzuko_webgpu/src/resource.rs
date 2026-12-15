@@ -806,6 +806,7 @@ impl GpuTexture {
       binding_mismatch,
       invalid,
       destroyed: Arc::clone(&self.destroyed),
+      usage: self.usage,
       label: ObjectLabel::new(parts.label),
     })
   }
@@ -948,6 +949,8 @@ pub struct GpuTextureView {
   /// Shared with the texture. A render pass that used this view fails at
   /// `submit` when the texture is destroyed, including after `finish`.
   destroyed: Arc<AtomicBool>,
+  /// `GPUTexture.usage` of the texture this view was created from.
+  usage: u32,
   label: ObjectLabel,
 }
 
@@ -984,6 +987,10 @@ impl GpuTextureView {
 
   pub(crate) fn destroyed_flag(&self) -> Arc<AtomicBool> {
     Arc::clone(&self.destroyed)
+  }
+
+  pub(crate) fn usage_bits(&self) -> u32 {
+    self.usage
   }
 
   fn span(&self) -> TextureSpan {
@@ -2857,9 +2864,10 @@ struct TextureSpan {
   aspect: wgpu::TextureAspect,
 }
 
-/// How a bind-group layout entry uses a texture. Sampled and read-only
-/// storage may share a subresource. Any other pair may share it only when
-/// the two accesses are equal, including two write-only bindings.
+/// How a bind-group layout entry uses a texture. In a render pass, sampled
+/// and read-only storage may share a subresource, and any other pair may
+/// share it only when the two accesses are equal, including two write-only
+/// bindings. A compute dispatch allows only read-only accesses to share one.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TextureAccess {
   Sampled,
@@ -2876,6 +2884,10 @@ impl TextureAccess {
 
   fn compatible(self, other: Self) -> bool {
     self == other || (self.read_only() && other.read_only())
+  }
+
+  fn dispatch_compatible(self, other: Self) -> bool {
+    self.read_only() && other.read_only()
   }
 }
 
@@ -2913,7 +2925,7 @@ pub(crate) fn extend_texture_uses(
   conflict
 }
 
-fn texture_use_conflicts(left: TextureUse, right: TextureUse) -> bool {
+fn subresources_overlap(left: TextureUse, right: TextureUse) -> bool {
   left.texture_id == right.texture_id
     && range_overlaps(
       left.base_mip,
@@ -2928,7 +2940,30 @@ fn texture_use_conflicts(left: TextureUse, right: TextureUse) -> bool {
       right.layer_count,
     )
     && aspects_overlap(left.aspect, right.aspect)
-    && !left.access.compatible(right.access)
+}
+
+fn texture_use_conflicts(left: TextureUse, right: TextureUse) -> bool {
+  subresources_overlap(left, right) && !left.access.compatible(right.access)
+}
+
+/// One compute dispatch is one usage scope. Writable storage aliases even
+/// when both bindings use the same access. Returns whether `added` conflicts
+/// with `current` or with itself.
+pub(crate) fn extend_dispatch_uses(
+  current: &mut Vec<TextureUse>,
+  added: &[TextureUse],
+) -> bool {
+  let mut conflict = false;
+  for next in added {
+    if current.iter().any(|old| {
+      subresources_overlap(*old, *next)
+        && !old.access.dispatch_compatible(next.access)
+    }) {
+      conflict = true;
+    }
+    current.push(*next);
+  }
+  conflict
 }
 
 fn range_overlaps(
@@ -5537,6 +5572,7 @@ pub struct AttachmentView {
   pub format: wgpu::TextureFormat,
   pub destroyed: Arc<AtomicBool>,
   pub device_id: u64,
+  pub usage: u32,
 }
 
 pub fn attachment_view(
@@ -5549,12 +5585,14 @@ pub fn attachment_view(
       format: view.format(),
       destroyed: view.destroyed_flag(),
       device_id: view.device_id(),
+      usage: view.usage_bits(),
     });
   }
   if let Some(texture) = host_texture(scope, value) {
     let destroyed = texture.destroyed_flag();
     let format = texture.format;
     let device_id = texture.device_id();
+    let usage = texture.usage_bits();
     let texture = texture.texture()?;
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     return Ok(AttachmentView {
@@ -5562,6 +5600,7 @@ pub fn attachment_view(
       format,
       destroyed,
       device_id,
+      usage,
     });
   }
   Err(OpError::type_("A texture view is required"))

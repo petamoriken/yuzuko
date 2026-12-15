@@ -159,6 +159,10 @@ interface GPUComputePassEncoder extends GPUBindingCommandsMixin, GPUObjectBase {
    * being done by the current GPUComputePipeline (i.e., set via
    * GPUComputePassEncoder.setPipeline()).
    *
+   * Overlapping writable storage textures in the bind groups at this
+   * dispatch are a validation error at `finish`, including two bindings with
+   * the same access. A group replaced at an index is not included.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUComputePassEncoder/dispatchWorkgroups)
    */
   dispatchWorkgroups(
@@ -173,6 +177,10 @@ interface GPUComputePassEncoder extends GPUBindingCommandsMixin, GPUObjectBase {
    * (i.e., set via GPUComputePassEncoder.setPipeline()).
    *
    * A buffer from another device invalidates the encoder.
+   *
+   * Overlapping writable storage textures in the bind groups at this
+   * dispatch are a validation error at `finish`, including two bindings with
+   * the same access. A group replaced at an index is not included.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUComputePassEncoder/dispatchWorkgroupsIndirect)
    */
@@ -17981,8 +17989,18 @@ interface GPUCommandEncoder {
    * encoder. A color attachment, its resolve target, or a depth-stencil
    * attachment from another device invalidates the encoder.
    *
+   * When the format has a depth aspect, `depthLoadOp` and `depthStoreOp` are
+   * required unless `depthReadOnly` is true, and they are forbidden when it
+   * is. The stencil members follow the same rule. An operation for an aspect
+   * the format does not have is the same kind of mismatch. A transient
+   * attachment accepts only `clear` and `discard`, and that aspect is not
+   * read-only. Each mismatch is a validation error at `finish`, and this
+   * method still returns the pass.
+   *
    * @throws {@link DOMException} `InvalidStateError` when the encoder is
    * finished or a pass is already open.
+   * @throws {@link TypeError} When a load or store operation is not a valid
+   * enum value.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCommandEncoder/beginRenderPass)
    */
