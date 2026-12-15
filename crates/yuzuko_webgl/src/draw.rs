@@ -334,9 +334,9 @@ struct PipeKey {
   stencil: StencilKey,
   /// wgpu sample count of the draw framebuffer, 1 or 4.
   samples: u32,
-  /// `polygonOffset` slope factor bits. Zero unless `POLYGON_OFFSET_FILL` is on.
+  /// `polygonOffset` slope factor bits. Zero unless fill offset applies.
   polygon_slope_bits: u32,
-  /// `polygonOffset` units as a signed constant. Zero unless fill offset is on.
+  /// `polygonOffset` units as a signed constant. Zero unless fill offset applies.
   polygon_units: i32,
 }
 
@@ -2848,13 +2848,15 @@ impl Engine {
     } else {
       0
     };
-    // The offset is pipeline state. A disabled fill keeps the zero bias even
-    // when factor and units are stored, so the cache key stays with the enable.
-    let (polygon_slope_bits, polygon_units) = if self.draw.polygon_offset_fill {
-      (self.polygon_factor.to_bits(), self.polygon_units as i32)
-    } else {
-      (0, 0)
-    };
+    // Fill offset is pipeline state, and only for triangles. wgpu rejects a
+    // depth bias on a point or a line, and a disabled fill keeps a zero bias
+    // even when factor and units are stored.
+    let (polygon_slope_bits, polygon_units) =
+      if self.draw.polygon_offset_fill && topology.is_triangles() {
+        (self.polygon_factor.to_bits(), self.polygon_units as i32)
+      } else {
+        (0, 0)
+      };
     let key = PipeKey {
       program: program_key.data().as_ffi(),
       generation,

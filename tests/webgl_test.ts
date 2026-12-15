@@ -360,6 +360,46 @@ Yuzuko.test("polygonOffset changes a depth compare when fill offset is on", () =
   equal(read(gl, 1, 1), [0, 255, 0, 255], "offset disabled");
 });
 
+Yuzuko.test("polygonOffset fill still draws a line and a point", () => {
+  const gl = new OffscreenCanvas(1, 1).getContext("webgl");
+  assert(gl, "context");
+  const program = link(
+    gl,
+    "attribute vec2 a_pos;\nvoid main(){ gl_PointSize = 1.0; gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+    "precision mediump float;\nuniform vec4 u_color;\nvoid main(){ gl_FragColor = u_color; }\n",
+  );
+  const color = gl.getUniformLocation(program, "u_color");
+  assert(color, "color");
+  const buffer = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+  gl.bufferData(
+    gl.ARRAY_BUFFER,
+    new Float32Array([0, 0, -1, 0, 1, 0]),
+    gl.STATIC_DRAW,
+  );
+  const location = gl.getAttribLocation(program, "a_pos");
+  gl.vertexAttribPointer(location, 2, gl.FLOAT, false, 0, 0);
+  gl.enableVertexAttribArray(location);
+  gl.clearColor(0, 0, 0, 1);
+  gl.polygonOffset(1, 1);
+  gl.enable(gl.POLYGON_OFFSET_FILL);
+  gl.uniform4f(color, 0, 1, 0, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.drawArrays(gl.POINTS, 0, 1);
+  equal(read(gl, 1, 1), [0, 255, 0, 255], "point");
+  gl.uniform4f(color, 0, 0, 1, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.drawArrays(gl.LINES, 1, 2);
+  equal(read(gl, 1, 1), [0, 0, 255, 255], "line");
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.drawArrays(gl.LINE_STRIP, 1, 2);
+  equal(read(gl, 1, 1), [0, 0, 255, 255], "line strip");
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.drawArrays(gl.LINE_LOOP, 1, 2);
+  equal(read(gl, 1, 1), [0, 0, 255, 255], "line loop");
+  assert(gl.getError() === gl.NO_ERROR, "error");
+});
+
 Yuzuko.test("UNPACK_FLIP_Y_WEBGL reverses uploaded rows", () => {
   const gl = new OffscreenCanvas(2, 2).getContext("webgl");
   assert(gl, "context");
