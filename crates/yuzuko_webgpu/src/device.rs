@@ -1815,7 +1815,10 @@ fn accepted_features(
 
 /// Feature-level defaults, then each own `requiredLimits` property that the
 /// shared device can satisfy. A property inherited from `GPUSupportedLimits`
-/// is not a request. A value that does not improve on the default is ignored.
+/// is not a request. `undefined` is not a request. A value that does not
+/// improve on the default is ignored. An unknown name, a value better than
+/// the adapter, or an alignment that is not a power of two below 2^32 rejects
+/// `OperationError`. A value outside `GPUSize64` rejects `TypeError`.
 /// Per-stage storage limits are then normalized for the device's features.
 fn resolve_device_limits(
   scope: &mut v8::PinScope,
@@ -1842,6 +1845,7 @@ fn resolve_device_limits(
     let Some(requested) = js::object(scope, value) else {
       return Err(OpError::type_("requiredLimits must be an object"));
     };
+    reject_unknown_limits(scope, requested, &table)?;
     for (index, (name, advertised, lower_is_better)) in table.iter().enumerate()
     {
       let Some(key) = v8::String::new(scope, name) else {
@@ -1855,7 +1859,13 @@ fn resolve_device_limits(
       let Some(value) = js::get(scope, requested, name)? else {
         continue;
       };
-      let number = js::finite_number(scope, value)?;
+      // `GPUSize64` is `[EnforceRange] unsigned long long`, capped at
+      // `2^53 − 1`. That conversion rejects before the limit check.
+      let requested_limit = js::u64_value(scope, value)?;
+      if *lower_is_better && !alignment_limit(requested_limit) {
+        return Err(limit_rejected(name));
+      }
+      let number = requested_limit as f64;
       let ceiling = *advertised;
       let exceeds = if *lower_is_better {
         number < ceiling
@@ -1863,9 +1873,7 @@ fn resolve_device_limits(
         number > ceiling
       };
       if exceeds {
-        return Err(OpError::type_(format!(
-          "The required limit {name} is not supported"
-        )));
+        return Err(limit_rejected(name));
       }
       let improves = if *lower_is_better {
         number < values[index]
@@ -1917,6 +1925,54 @@ fn normalize_stage_limits(
     "maxStorageTexturesInVertexStage",
     "maxStorageTexturesInFragmentStage",
   );
+}
+
+fn limit_rejected(name: &str) -> OpError {
+  OpError::dom(
+    "OperationError",
+    format!("The required limit {name} is not supported"),
+  )
+}
+
+/// Alignment-class limits are powers of two below 2^32.
+fn alignment_limit(value: u64) -> bool {
+  value < (1_u64 << 32) && value.is_power_of_two()
+}
+
+/// An own name that is not a supported limit rejects `OperationError`.
+/// `undefined` is not a request, including for an unknown name.
+fn reject_unknown_limits(
+  scope: &mut v8::PinScope,
+  requested: v8::Local<v8::Object>,
+  table: &[(&str, f64, bool)],
+) -> Result<(), OpError> {
+  let args = v8::GetPropertyNamesArgsBuilder::new()
+    .property_filter(v8::PropertyFilter::SKIP_SYMBOLS)
+    .key_conversion(v8::KeyConversionMode::ConvertToString)
+    .build();
+  let names = {
+    v8::tc_scope!(let tc, scope);
+    match requested.get_own_property_names(tc, args) {
+      Some(names) => Ok(v8::Global::new(tc, names)),
+      None => Err(match tc.exception() {
+        Some(thrown) => OpError::thrown(tc, thrown),
+        None => OpError::type_("requiredLimits is not readable"),
+      }),
+    }
+  }?;
+  let names = v8::Local::new(scope, names);
+  for index in 0..names.length() {
+    let key = js::read_index(scope, names, index)?;
+    let name = js::string(scope, key)?;
+    if table.iter().any(|(known, _, _)| *known == name) {
+      continue;
+    }
+    if js::get(scope, requested, &name)?.is_none() {
+      continue;
+    }
+    return Err(limit_rejected(&name));
+  }
+  Ok(())
 }
 
 fn limit_index(table: &[(&str, f64, bool)], name: &str) -> Option<usize> {

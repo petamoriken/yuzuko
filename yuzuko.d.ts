@@ -16510,14 +16510,20 @@ interface GPUAdapter {
    * that fulfills with a GPUDevice object, which is the primary interface for
    * communicating with the GPU.
    *
-   * Returns a JavaScript device on the shared GPU device. A feature or limit the
-   * shared device does not have rejects. Properties inherited from
-   * `GPUSupportedLimits` are not requests. `destroy` loses that JavaScript device
-   * only.
+   * Returns a JavaScript device on the shared GPU device. A feature the shared
+   * device does not have rejects `TypeError`. A limit the shared device cannot
+   * satisfy, an unknown limit name, or an alignment limit that is not a power
+   * of two below 2^32 rejects `OperationError`. A limit outside `GPUSize64`
+   * rejects `TypeError`. Properties inherited from `GPUSupportedLimits` are not
+   * requests. `undefined` is not a request. `destroy` loses that JavaScript
+   * device only.
    *
    * @throws {@link TypeError} When a required feature is not enabled on the
-   * shared device, the feature name is invalid, or a required limit is
-   * outside the shared device.
+   * shared device, the feature name is invalid, or a required limit is not a
+   * `GPUSize64`.
+   * @throws {@link DOMException} `OperationError` when a required limit is
+   * outside the shared device, the limit name is unknown, or an alignment
+   * limit is not a power of two below 2^32.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUAdapter/requestDevice)
    */

@@ -206,9 +206,42 @@ Yuzuko.test("preferred format and an empty feature request", async () => {
       requiredLimits: { maxTextureDimension2D: above },
     });
   } catch (error) {
-    rejected = error instanceof TypeError;
+    rejected = errorName(error) === "OperationError"
+      && error instanceof Error
+      && error.message.includes("required limit");
   }
   assert(rejected, "required limit");
+  let range = false;
+  try {
+    await adapter.requestDevice({
+      requiredLimits: { maxTextureDimension2D: -1 },
+    });
+  } catch (error) {
+    range = errorName(error) === "TypeError";
+  }
+  assert(range, "required limit range");
+  let unknown = false;
+  try {
+    await adapter.requestDevice({
+      requiredLimits: { unknownLimitName: 1 },
+    });
+  } catch (error) {
+    unknown = errorName(error) === "OperationError";
+  }
+  assert(unknown, "unknown limit");
+  const undefinedLimit = await adapter.requestDevice({
+    requiredLimits: { unknownLimitName: undefined },
+  });
+  undefinedLimit.destroy();
+  let alignment = false;
+  try {
+    await adapter.requestDevice({
+      requiredLimits: { minUniformBufferOffsetAlignment: 3 },
+    });
+  } catch (error) {
+    alignment = errorName(error) === "OperationError";
+  }
+  assert(alignment, "alignment limit");
   device.destroy();
 });
 
