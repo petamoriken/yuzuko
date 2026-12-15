@@ -5640,6 +5640,8 @@ pub struct AttachmentView {
   pub destroyed: Arc<AtomicBool>,
   pub device_id: u64,
   pub usage: u32,
+  /// `createView` recorded a validation error, or the texture is invalid.
+  pub invalid: bool,
 }
 
 pub fn attachment_view(
@@ -5653,6 +5655,7 @@ pub fn attachment_view(
       destroyed: view.destroyed_flag(),
       device_id: view.device_id(),
       usage: view.usage_bits(),
+      invalid: view.is_invalid(),
     });
   }
   if let Some(texture) = host_texture(scope, value) {
@@ -5660,6 +5663,7 @@ pub fn attachment_view(
     let format = texture.format;
     let device_id = texture.device_id();
     let usage = texture.usage_bits();
+    let invalid = !texture.is_valid();
     let texture = texture.texture()?;
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     return Ok(AttachmentView {
@@ -5668,6 +5672,7 @@ pub fn attachment_view(
       destroyed,
       device_id,
       usage,
+      invalid,
     });
   }
   Err(OpError::type_("A texture view is required"))

@@ -699,6 +699,109 @@ Yuzuko.test("validation scope, lost device, and pass validation", async () => {
     invalid = caught instanceof TypeError;
   }
   assert(invalid, "depth attachment");
+  const depth = device.createTexture({
+    size: [1, 1],
+    format: "depth24plus",
+    usage: GPUTextureUsage.RENDER_ATTACHMENT,
+  });
+  device.pushErrorScope("validation");
+  {
+    const encoder = device.createCommandEncoder();
+    encoder.beginRenderPass({ colorAttachments: [undefined!] }).end();
+    encoder.finish();
+  }
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "empty render pass",
+  );
+  device.pushErrorScope("validation");
+  {
+    const encoder = device.createCommandEncoder();
+    encoder.beginRenderPass({
+      colorAttachments: [undefined!],
+      depthStencilAttachment: {
+        view: depth.createView(),
+        depthLoadOp: "load",
+        depthStoreOp: "store",
+      },
+    }).end();
+    encoder.finish();
+  }
+  assert((await device.popErrorScope()) === null, "undefined color slot");
+  device.pushErrorScope("validation");
+  {
+    const encoder = device.createCommandEncoder();
+    encoder.beginRenderPass({
+      colorAttachments: [],
+      depthStencilAttachment: {
+        view: depth.createView(),
+        depthLoadOp: "clear",
+        depthStoreOp: "store",
+        depthClearValue: undefined!,
+      },
+    }).end();
+    encoder.finish();
+  }
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "undefined depth clear",
+  );
+  const queries = device.createQuerySet({ type: "occlusion", count: 2 });
+  device.pushErrorScope("validation");
+  {
+    const encoder = device.createCommandEncoder();
+    encoder.beginRenderPass({
+      colorAttachments: [],
+      depthStencilAttachment: {
+        view: depth.createView(),
+        depthLoadOp: "load",
+        depthStoreOp: "store",
+      },
+      timestampWrites: {
+        querySet: queries,
+        beginningOfPassWriteIndex: 0,
+      },
+    }).end();
+    encoder.finish();
+  }
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "occlusion query used as timestamp",
+  );
+  const color = device.createTexture({
+    size: [1, 1],
+    format: "rgba8unorm",
+    usage: GPUTextureUsage.RENDER_ATTACHMENT,
+  });
+  const multisampled = device.createTexture({
+    size: [1, 1],
+    format: "rgba8unorm",
+    sampleCount: 4,
+    usage: GPUTextureUsage.RENDER_ATTACHMENT,
+  });
+  device.pushErrorScope("validation");
+  const badView = color.createView({ baseArrayLayer: 1 });
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "view layer",
+  );
+  device.pushErrorScope("validation");
+  {
+    const encoder = device.createCommandEncoder();
+    encoder.beginRenderPass({
+      colorAttachments: [{
+        view: multisampled.createView(),
+        resolveTarget: badView,
+        loadOp: "clear",
+        storeOp: "store",
+      }],
+    }).end();
+    encoder.finish();
+  }
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "invalid resolve target",
+  );
   const previousReason = Object.getOwnPropertyDescriptor(
     Object.prototype,
     "reason",

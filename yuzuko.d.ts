@@ -17997,7 +17997,12 @@ interface GPUCommandEncoder {
    * the format does not have is the same kind of mismatch. A transient
    * attachment accepts only `clear` and `discard`, and that aspect is not
    * read-only. Each mismatch is a validation error at `finish`, and this
-   * method still returns the pass.
+   * method still returns the pass. An undefined color attachment is an empty
+   * slot. A pass with no attachment is a validation error at `finish`. An
+   * invalid color view or `resolveTarget`, a query set of the wrong type, a
+   * timestamp index that is missing, repeated, or past the query count, and
+   * an own `depthClearValue` of `undefined` when `depthLoadOp` is `"clear"`
+   * are the same kind of error. An omitted `depthClearValue` is `0`.
    *
    * @throws {@link DOMException} `InvalidStateError` when the encoder is
    * finished or a pass is already open.
@@ -18013,7 +18018,10 @@ interface GPUCommandEncoder {
    * starts encoding a compute pass, returning a GPUComputePassEncoder that can
    * be used to control computation.
    *
-   * A timestamp query set from another device invalidates the encoder.
+   * A timestamp query set from another device invalidates the encoder. A query
+   * set that is not `timestamp`, or a write index that is missing, repeated,
+   * or past the query count, invalidates the pass, and this method still
+   * returns it.
    *
    * @throws {@link DOMException} `InvalidStateError` when the encoder is
    * finished or a pass is already open.

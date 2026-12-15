@@ -24158,7 +24158,7 @@
     },
     "pass": false
   },
-  "webgpu:api,validation,encoding,beginComputePass:timestampWrites,query_set_type:queryType=\"occlusion\"": false,
+  "webgpu:api,validation,encoding,beginComputePass:timestampWrites,query_set_type:queryType=\"occlusion\"": true,
   "webgpu:api,validation,encoding,beginComputePass:timestampWrites,query_set_type:queryType=\"timestamp\"": {
     "ignore": {
       "reason": "The device does not support timestamp queries.",

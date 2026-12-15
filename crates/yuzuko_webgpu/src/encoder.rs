@@ -109,6 +109,8 @@ struct ColorTarget {
   resolve_destroyed: Option<Arc<AtomicBool>>,
   view_device: u64,
   resolve_device: Option<u64>,
+  /// The color view or its resolve target failed `createView`.
+  invalid: bool,
 }
 
 struct DepthTarget {
@@ -118,7 +120,8 @@ struct DepthTarget {
   destroyed: Arc<AtomicBool>,
   device_id: u64,
   /// Load and store do not match the read-only flag for an aspect the
-  /// format has. `beginRenderPass` still returns; `finish` reports it.
+  /// format has, the view is invalid, or `depthClearValue` is unusable.
+  /// `beginRenderPass` still returns; `finish` reports it.
   ops_invalid: bool,
 }
 
@@ -430,20 +433,26 @@ impl GpuCommandEncoder {
       .ok_or_else(|| OpError::type_("beginRenderPass requires a descriptor"))?;
     let colors = color_targets(scope, object)?;
     let depth = depth_target(scope, object)?;
-    if colors.iter().all(Option::is_none) && depth.is_none() {
-      return Err(OpError::type_(
-        "A render pass needs a color or depth attachment",
-      ));
-    }
     let occlusion = occlusion_query_set(scope, object)?;
     let timestamps = timestamp_writes(scope, object)?;
     let max_draws = max_draw_count(scope, object)?;
     let device_id = encoder_device(self.id)?;
-    let foreign_query =
-      occlusion.as_ref().is_some_and(|(_, id)| *id != device_id)
-        || timestamps
-          .as_ref()
-          .is_some_and(|writes| writes.device_id != device_id);
+    let empty = colors.iter().all(Option::is_none) && depth.is_none();
+    let query_invalid = matches!(occlusion, AttachedQuery::Invalid)
+      || matches!(timestamps, AttachedTimestamps::Invalid);
+    let (occlusion, occlusion_device) = match occlusion {
+      AttachedQuery::Set(set, id) => (Some(set), Some(id)),
+      AttachedQuery::None | AttachedQuery::Invalid => (None, None),
+    };
+    let (timestamps, timestamp_device) = match timestamps {
+      AttachedTimestamps::Write(write) => {
+        let device_id = write.device_id;
+        (Some(write), Some(device_id))
+      }
+      AttachedTimestamps::None | AttachedTimestamps::Invalid => (None, None),
+    };
+    let foreign_query = occlusion_device.is_some_and(|id| id != device_id)
+      || timestamp_device.is_some_and(|id| id != device_id);
     let foreign_attachment = colors.iter().flatten().any(|color| {
       color.view_device != device_id
         || color.resolve_device.is_some_and(|id| id != device_id)
@@ -451,6 +460,7 @@ impl GpuCommandEncoder {
       .as_ref()
       .is_some_and(|target| target.device_id != device_id);
     let depth_invalid = depth.as_ref().is_some_and(|target| target.ops_invalid);
+    let view_invalid = colors.iter().flatten().any(|color| color.invalid);
     ENCODERS.with(|encoders| {
       let mut encoders = encoders.borrow_mut();
       let slot = encoders.get_mut(&self.id).ok_or_else(|| {
@@ -465,7 +475,7 @@ impl GpuCommandEncoder {
       slot.pass = Some(OpenPass::Render(Box::new(PassRecord {
         colors,
         depth,
-        occlusion: occlusion.map(|(set, _)| set),
+        occlusion,
         occlusion_open: false,
         timestamps,
         commands: Vec::new(),
@@ -473,7 +483,12 @@ impl GpuCommandEncoder {
         max_draws,
         draws: 0,
         draws_exceeded: false,
-        invalid: foreign_query || foreign_attachment || depth_invalid,
+        invalid: empty
+          || query_invalid
+          || foreign_query
+          || foreign_attachment
+          || depth_invalid
+          || view_invalid,
       })));
       Ok(())
     })?;
@@ -489,22 +504,30 @@ impl GpuCommandEncoder {
     scope: &mut v8::PinScope,
     descriptor: Option<v8::Local<v8::Value>>,
   ) -> Result<New<GpuComputePass>, OpError> {
-    let (timestamps, label) = match descriptor {
+    let (timestamps, timestamp_invalid, label) = match descriptor {
       Some(value) if !value.is_null_or_undefined() => {
         let object = js::object(scope, value).ok_or_else(|| {
           OpError::type_("beginComputePass descriptor must be an object")
         })?;
+        let timestamps = timestamp_writes(scope, object)?;
+        let invalid = matches!(timestamps, AttachedTimestamps::Invalid);
+        let timestamps = match timestamps {
+          AttachedTimestamps::Write(write) => Some(write),
+          AttachedTimestamps::None | AttachedTimestamps::Invalid => None,
+        };
         (
-          timestamp_writes(scope, object)?,
+          timestamps,
+          invalid,
           resource::optional_label(scope, object)?,
         )
       }
-      _ => (None, None),
+      _ => (None, false, None),
     };
     let device_id = encoder_device(self.id)?;
     let foreign_query = timestamps
       .as_ref()
-      .is_some_and(|writes| writes.device_id != device_id);
+      .is_some_and(|writes| writes.device_id != device_id)
+      || timestamp_invalid;
     ENCODERS.with(|encoders| {
       let mut encoders = encoders.borrow_mut();
       let slot = encoders.get_mut(&self.id).ok_or_else(|| {
@@ -3366,7 +3389,8 @@ fn color_targets(
   let mut colors = Vec::new();
   for index in 0..array.length() {
     let value = js::read_index(scope, array, index)?;
-    if value.is_null() {
+    // A hole and an explicit `undefined` are an empty slot. `null` is too.
+    if value.is_null() || value.is_undefined() {
       colors.push(None);
       continue;
     }
@@ -3382,6 +3406,8 @@ fn color_targets(
     let view = js::get(scope, attachment, "view")?
       .ok_or_else(|| OpError::type_("A color attachment view is required"))?;
     let view = resource::attachment_view(scope, view)?;
+    let invalid =
+      view.invalid || resolve.as_ref().is_some_and(|target| target.invalid);
     let load = js::get(scope, attachment, "loadOp")?
       .map(|value| js::string(scope, value))
       .transpose()?
@@ -3409,6 +3435,7 @@ fn color_targets(
       clear,
       store,
       depth_slice,
+      invalid,
     }));
   }
   Ok(colors)
@@ -3440,14 +3467,7 @@ fn depth_target(
     format.has_depth_aspect(),
     transient,
     "depth",
-    |scope, attachment| {
-      let value = js::get(scope, attachment, "depthClearValue")?;
-      Ok(
-        value
-          .and_then(|item| item.number_value(scope))
-          .unwrap_or(0.0) as f32,
-      )
-    },
+    depth_clear_value,
   )?;
   let stencil_ops = aspect_ops(
     scope,
@@ -3456,10 +3476,13 @@ fn depth_target(
     transient,
     "stencil",
     |scope, attachment| {
-      Ok(js::field_u32(scope, attachment, "stencilClearValue")?.unwrap_or(0))
+      Ok(Some(
+        js::field_u32(scope, attachment, "stencilClearValue")?.unwrap_or(0),
+      ))
     },
   )?;
-  let ops_invalid = matches!(depth_ops, AspectOps::Invalid)
+  let ops_invalid = view.invalid
+    || matches!(depth_ops, AspectOps::Invalid)
     || matches!(stencil_ops, AspectOps::Invalid);
   Ok(Some(DepthTarget {
     destroyed: view.destroyed,
@@ -3515,7 +3538,7 @@ fn aspect_ops<T: Copy>(
   clear_value: impl FnOnce(
     &mut v8::PinScope,
     v8::Local<v8::Object>,
-  ) -> Result<T, OpError>,
+  ) -> Result<Option<T>, OpError>,
 ) -> Result<AspectOps<T>, OpError> {
   let read_only_name = format!("{prefix}ReadOnly");
   let load_name = format!("{prefix}LoadOp");
@@ -3578,42 +3601,57 @@ fn aspect_ops<T: Copy>(
     return Ok(AspectOps::Invalid);
   };
   let load = if load == Some(true) {
-    wgpu::LoadOp::Clear(clear_value(scope, attachment)?)
+    match clear_value(scope, attachment)? {
+      Some(value) => wgpu::LoadOp::Clear(value),
+      None => return Ok(AspectOps::Invalid),
+    }
   } else {
     wgpu::LoadOp::Load
   };
   Ok(AspectOps::Write(wgpu::Operations { load, store }))
 }
 
+enum AttachedQuery {
+  None,
+  /// The value is a query set of the wrong type. The pass is still returned.
+  Invalid,
+  Set(wgpu::QuerySet, u64),
+}
+
+enum AttachedTimestamps {
+  None,
+  /// The query set, the indices, or the index range is not a timestamp write.
+  Invalid,
+  Write(TimestampWrite),
+}
+
 fn occlusion_query_set(
   scope: &mut v8::PinScope,
   descriptor: v8::Local<v8::Object>,
-) -> Result<Option<(wgpu::QuerySet, u64)>, OpError> {
+) -> Result<AttachedQuery, OpError> {
   let Some(value) = js::get(scope, descriptor, "occlusionQuerySet")? else {
-    return Ok(None);
+    return Ok(AttachedQuery::None);
   };
   if value.is_null_or_undefined() {
-    return Ok(None);
+    return Ok(AttachedQuery::None);
   }
   let query = resource::host_query_set(scope, value)
     .ok_or_else(|| OpError::type_("occlusionQuerySet must be a GPUQuerySet"))?;
   if query.kind() != QueryKind::Occlusion {
-    return Err(OpError::type_(
-      "occlusionQuerySet must be an occlusion query set",
-    ));
+    return Ok(AttachedQuery::Invalid);
   }
-  Ok(Some((query.query_set(), query.device_id())))
+  Ok(AttachedQuery::Set(query.query_set(), query.device_id()))
 }
 
 fn timestamp_writes(
   scope: &mut v8::PinScope,
   descriptor: v8::Local<v8::Object>,
-) -> Result<Option<TimestampWrite>, OpError> {
+) -> Result<AttachedTimestamps, OpError> {
   let Some(value) = js::get(scope, descriptor, "timestampWrites")? else {
-    return Ok(None);
+    return Ok(AttachedTimestamps::None);
   };
   if value.is_null_or_undefined() {
-    return Ok(None);
+    return Ok(AttachedTimestamps::None);
   }
   let writes = js::object(scope, value)
     .ok_or_else(|| OpError::type_("timestampWrites must be an object"))?;
@@ -3624,24 +3662,70 @@ fn timestamp_writes(
       OpError::type_("timestampWrites.querySet must be a GPUQuerySet")
     })?;
   if query.kind() != QueryKind::Timestamp {
-    return Err(OpError::type_(
-      "timestampWrites.querySet must be a timestamp query set",
-    ));
+    return Ok(AttachedTimestamps::Invalid);
   }
   let beginning = js::field_u32(scope, writes, "beginningOfPassWriteIndex")?;
   let end = js::field_u32(scope, writes, "endOfPassWriteIndex")?;
-  if beginning.is_none() && end.is_none() {
-    return Err(OpError::type_("A timestamp write needs an index"));
+  let count = query.query_count();
+  let in_range = |index: Option<u32>| index.is_none_or(|index| index < count);
+  if (beginning.is_none() && end.is_none())
+    || (beginning.is_some() && beginning == end)
+    || !in_range(beginning)
+    || !in_range(end)
+  {
+    return Ok(AttachedTimestamps::Invalid);
   }
-  if beginning.is_some() && beginning == end {
-    return Err(OpError::type_("Timestamp write indices must differ"));
-  }
-  Ok(Some(TimestampWrite {
+  Ok(AttachedTimestamps::Write(TimestampWrite {
     query_set: query.query_set(),
     device_id: query.device_id(),
     beginning,
     end,
   }))
+}
+
+/// `Some` is the clear value. `None` invalidates the pass.
+///
+/// An omitted member uses the WebIDL default `0`. An own property whose
+/// value is `undefined` does not: `depthLoadOp: "clear"` then fails at
+/// `finish`. A value outside `0.0` to `1.0` fails the same way.
+fn depth_clear_value(
+  scope: &mut v8::PinScope,
+  attachment: v8::Local<v8::Object>,
+) -> Result<Option<f32>, OpError> {
+  if own_undefined(scope, attachment, "depthClearValue")? {
+    return Ok(None);
+  }
+  let Some(value) = js::get(scope, attachment, "depthClearValue")? else {
+    return Ok(Some(0.0));
+  };
+  let Some(number) = value.number_value(scope) else {
+    return Ok(None);
+  };
+  if !number.is_finite() || !(0.0..=1.0).contains(&number) {
+    return Ok(None);
+  }
+  Ok(Some(number as f32))
+}
+
+fn own_undefined(
+  scope: &mut v8::PinScope,
+  object: v8::Local<v8::Object>,
+  name: &str,
+) -> Result<bool, OpError> {
+  v8::tc_scope!(let tc, scope);
+  let Some(key) = v8::String::new(tc, name) else {
+    return Err(OpError::type_("The provided value is not readable"));
+  };
+  let owns = object
+    .has_own_property(tc, key.into())
+    .ok_or_else(|| OpError::type_("The provided value is not readable"))?;
+  if !owns {
+    return Ok(false);
+  }
+  match object.get(tc, key.into()) {
+    Some(value) => Ok(value.is_undefined()),
+    None => Err(OpError::type_("The provided value is not readable")),
+  }
 }
 
 fn bundle_color_formats(
