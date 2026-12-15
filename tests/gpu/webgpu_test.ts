@@ -719,6 +719,17 @@ Yuzuko.test("validation scope, lost device, and pass validation", async () => {
       return "polluted";
     },
   });
+  const keptBuffer = device.createBuffer({
+    size: 16,
+    usage: GPUBufferUsage.UNIFORM,
+  });
+  const keptLayout = device.createBindGroupLayout({
+    entries: [{
+      binding: 0,
+      visibility: GPUShaderStage.COMPUTE,
+      buffer: { type: "uniform" },
+    }],
+  });
   const lost = device.lost;
   device.destroy();
   let info: GPUDeviceLostInfo;
@@ -738,13 +749,39 @@ Yuzuko.test("validation scope, lost device, and pass validation", async () => {
   }
   assert(info.reason === "destroyed", "lost reason");
   assert(info.message === "The device was destroyed", "lost message");
-  let lostDevice = false;
-  try {
-    device.createBuffer({ size: 4, usage: GPUBufferUsage.COPY_DST });
-  } catch (caught) {
-    lostDevice = errorName(caught) === "InvalidStateError";
-  }
-  assert(lostDevice, "device lost");
+  const lostBuffer = device.createBuffer({
+    size: 4,
+    usage: GPUBufferUsage.COPY_DST,
+  });
+  assert(lostBuffer instanceof GPUBuffer, "lost buffer");
+  const lostTexture = device.createTexture({
+    size: [1, 1],
+    format: "rgba8unorm",
+    usage: GPUTextureUsage.TEXTURE_BINDING,
+  });
+  assert(lostTexture instanceof GPUTexture, "lost texture");
+  assert(lostTexture.createView() instanceof GPUTextureView, "lost view");
+  const lostEncoder = device.createCommandEncoder();
+  const lostCommands = lostEncoder.finish();
+  assert(lostCommands instanceof GPUCommandBuffer, "lost finish");
+  lostEncoder.finish();
+  device.queue.submit([lostCommands]);
+  device.queue.writeBuffer(lostBuffer, 0, new Uint8Array(4));
+  const lostPipeline = await device.createComputePipelineAsync({
+    layout: "auto",
+    compute: {
+      module: device.createShaderModule({
+        code: "@compute @workgroup_size(1) fn main() {}",
+      }),
+      entryPoint: "main",
+    },
+  });
+  assert(lostPipeline instanceof GPUComputePipeline, "lost async pipeline");
+  const lostGroup = device.createBindGroup({
+    layout: keptLayout,
+    entries: [{ binding: 0, resource: { buffer: keptBuffer } }],
+  });
+  assert(lostGroup instanceof GPUBindGroup, "lost bind group");
 });
 
 Yuzuko.test("writeBuffer round-trips through mapAsync", async () => {

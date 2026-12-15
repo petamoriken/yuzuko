@@ -206,6 +206,21 @@ impl GpuDevice {
     }
     state::handle(self.id)
   }
+
+  /// A lost device still returns the shared wgpu device. Factories use that
+  /// to return an object instead of throwing.
+  fn resources(&self) -> Result<Handle, OpError> {
+    if foreign_process_device() {
+      return Err(OpError::dom(
+        "InvalidStateError",
+        "The GPU device belongs to another thread",
+      ));
+    }
+    if state::device_is_lost(self.id) {
+      return state::backing(self.id);
+    }
+    state::handle(self.id)
+  }
 }
 
 pub fn device_id(
@@ -288,7 +303,7 @@ impl GpuDevice {
     scope: &mut v8::PinScope,
     descriptor: v8::Local<v8::Value>,
   ) -> Result<New<GpuBuffer>, OpError> {
-    resource::create_buffer(scope, self.id, &self.require()?, descriptor)
+    resource::create_buffer(scope, self.id, &self.resources()?, descriptor)
   }
 
   fn create_texture(
@@ -296,7 +311,7 @@ impl GpuDevice {
     scope: &mut v8::PinScope,
     descriptor: v8::Local<v8::Value>,
   ) -> Result<New<GpuTexture>, OpError> {
-    resource::create_texture(scope, self.id, &self.require()?, descriptor)
+    resource::create_texture(scope, self.id, &self.resources()?, descriptor)
   }
 
   fn create_sampler(
@@ -305,7 +320,7 @@ impl GpuDevice {
     descriptor: Option<v8::Local<v8::Value>>,
   ) -> Result<New<resource::GpuSampler>, OpError> {
     let value = descriptor.unwrap_or_else(|| v8::undefined(scope).into());
-    resource::create_sampler(scope, self.id, &self.require()?, value)
+    resource::create_sampler(scope, self.id, &self.resources()?, value)
   }
 
   fn create_shader_module(
@@ -313,7 +328,7 @@ impl GpuDevice {
     scope: &mut v8::PinScope,
     descriptor: v8::Local<v8::Value>,
   ) -> Result<New<resource::GpuShaderModule>, OpError> {
-    resource::create_shader(scope, self.id, &self.require()?, descriptor)
+    resource::create_shader(scope, self.id, &self.resources()?, descriptor)
   }
 
   fn create_bind_group_layout(
@@ -324,7 +339,7 @@ impl GpuDevice {
     resource::create_bind_group_layout(
       scope,
       self.id,
-      &self.require()?,
+      &self.resources()?,
       descriptor,
     )
   }
@@ -337,7 +352,7 @@ impl GpuDevice {
     resource::create_pipeline_layout(
       scope,
       self.id,
-      &self.require()?,
+      &self.resources()?,
       descriptor,
     )
   }
@@ -347,7 +362,7 @@ impl GpuDevice {
     scope: &mut v8::PinScope,
     descriptor: v8::Local<v8::Value>,
   ) -> Result<New<resource::GpuBindGroup>, OpError> {
-    resource::create_bind_group(scope, self.id, &self.require()?, descriptor)
+    resource::create_bind_group(scope, self.id, &self.resources()?, descriptor)
   }
 
   fn create_render_pipeline(
@@ -358,7 +373,7 @@ impl GpuDevice {
     resource::create_render_pipeline(
       scope,
       self.id,
-      &self.require()?,
+      &self.resources()?,
       descriptor,
     )
   }
@@ -368,7 +383,7 @@ impl GpuDevice {
     scope: &mut v8::PinScope,
     descriptor: Option<v8::Local<v8::Value>>,
   ) -> Result<New<GpuCommandEncoder>, OpError> {
-    let handle = self.require()?;
+    let handle = self.resources()?;
     let label = match descriptor {
       Some(value) if !value.is_null_or_undefined() => {
         match js::object(scope, value) {
@@ -386,7 +401,12 @@ impl GpuDevice {
     scope: &mut v8::PinScope,
     descriptor: v8::Local<v8::Value>,
   ) -> Result<New<encoder::GpuRenderBundleEncoder>, OpError> {
-    encoder::create_bundle_encoder(scope, self.id, &self.require()?, descriptor)
+    encoder::create_bundle_encoder(
+      scope,
+      self.id,
+      &self.resources()?,
+      descriptor,
+    )
   }
 
   fn create_compute_pipeline(
@@ -397,7 +417,7 @@ impl GpuDevice {
     resource::create_compute_pipeline(
       scope,
       self.id,
-      &self.require()?,
+      &self.resources()?,
       descriptor,
     )
   }
@@ -423,7 +443,7 @@ impl GpuDevice {
     scope: &mut v8::PinScope,
     descriptor: v8::Local<v8::Value>,
   ) -> Result<New<resource::GpuQuerySet>, OpError> {
-    resource::create_query_set(scope, self.id, &self.require()?, descriptor)
+    resource::create_query_set(scope, self.id, &self.resources()?, descriptor)
   }
 
   fn import_external_texture(
@@ -434,7 +454,7 @@ impl GpuDevice {
     Ok(New(crate::canvas::import_external_texture(
       scope,
       self.id,
-      &self.require()?,
+      &self.resources()?,
       descriptor,
     )?))
   }
@@ -501,6 +521,9 @@ impl GpuQueue {
       data_offset.map(|value| value.0),
       size.map(|value| value.0),
     )?;
+    if state::device_is_lost(self.device_id) {
+      return Ok(());
+    }
     if buffer.device_id() != self.device_id {
       state::report_validation(
         self.device_id,
@@ -524,6 +547,9 @@ impl GpuQueue {
     buffers: v8::Local<v8::Value>,
   ) -> Result<(), OpError> {
     let commands = encoder::command_buffers(scope, buffers)?;
+    if state::device_is_lost(self.device_id) {
+      return Ok(());
+    }
     let handle = state::handle(self.device_id)?;
     let mut rejected = false;
     let mut buffers = Vec::new();
@@ -553,7 +579,11 @@ impl GpuQueue {
     destination: v8::Local<v8::Value>,
     size: v8::Local<v8::Value>,
   ) -> Result<(), OpError> {
-    let handle = state::handle(self.device_id)?;
+    let handle = if state::device_is_lost(self.device_id) {
+      state::backing(self.device_id)?
+    } else {
+      state::handle(self.device_id)?
+    };
     crate::canvas::copy_external_image(
       scope,
       self.device_id,
@@ -1333,9 +1363,16 @@ fn async_pipeline(
   descriptor: v8::Local<v8::Value>,
   kind: AsyncPipeline,
 ) -> Js {
-  let handle = match state::handle(id) {
-    Ok(handle) => handle,
-    Err(error) => return js::promise_rejected(scope, error),
+  let handle = if state::device_is_lost(id) {
+    match state::backing(id) {
+      Ok(handle) => handle,
+      Err(error) => return js::promise_rejected(scope, error),
+    }
+  } else {
+    match state::handle(id) {
+      Ok(handle) => handle,
+      Err(error) => return js::promise_rejected(scope, error),
+    }
   };
   let guard = handle
     .device

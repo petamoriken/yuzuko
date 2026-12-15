@@ -160,6 +160,16 @@ impl GpuBuffer {
     self.destroyed.get()
   }
 
+  pub(crate) fn is_lost(&self) -> bool {
+    self.lost.load(Ordering::SeqCst)
+  }
+
+  /// The allocation, including after the device is lost. `None` after
+  /// `GPUBuffer.destroy`.
+  pub(crate) fn recorded(&self) -> Option<wgpu::Buffer> {
+    self.buffer.borrow().clone()
+  }
+
   pub(crate) fn is_valid(&self) -> bool {
     self.valid
   }
@@ -668,6 +678,45 @@ impl GpuTexture {
     self.usage
   }
 
+  /// A view after the device is lost. The call returns. It does not throw.
+  fn lost_view(&self) -> Result<GpuTextureView, OpError> {
+    let device = crate::state::wgpu_device(self.device_id)?;
+    let texture = match self.texture.borrow().clone() {
+      Some(texture) => texture,
+      None => device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d {
+          width: 1,
+          height: 1,
+          depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+      }),
+    };
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    Ok(GpuTextureView {
+      view: RefCell::new(Some(view)),
+      device_id: self.device_id,
+      texture_id: self.id,
+      base_mip: 0,
+      mip_count: 1,
+      base_layer: 0,
+      layer_count: 1,
+      aspect: wgpu::TextureAspect::All,
+      format: self.format,
+      binding_mismatch: false,
+      invalid: true,
+      destroyed: Arc::clone(&self.destroyed),
+      usage: self.usage,
+      label: ObjectLabel::new(None),
+    })
+  }
+
   /// The view `createView(descriptor)` returns. A `GPUTexture` bind group
   /// resource uses this with no descriptor, which is its default view, and
   /// does not `report` an invalid texture: `createBindGroup` records that
@@ -679,7 +728,7 @@ impl GpuTexture {
     report: bool,
   ) -> Result<GpuTextureView, OpError> {
     if self.lost.load(Ordering::SeqCst) {
-      return Err(crate::state::device_lost_error());
+      return self.lost_view();
     }
     let parts = match descriptor {
       Some(value) if !value.is_null_or_undefined() => {
@@ -1722,7 +1771,9 @@ pub fn create_buffer(
     );
   }
   let over_max = over_reported || over_device;
-  let valid = raw_usage != 0
+  let device_lost = crate::state::device_is_lost(device_id);
+  let valid = !device_lost
+    && raw_usage != 0
     && !unknown
     && !buffer_usage_mismatch(raw_usage)
     && !over_max;
@@ -1805,7 +1856,11 @@ pub fn create_texture(
   {
     invalid = Some("The texture descriptor is invalid");
   }
-  if let Some(message) = invalid {
+  let device_lost = crate::state::device_is_lost(device_id);
+  if device_lost {
+    invalid = Some("The device is lost");
+  }
+  if !device_lost && let Some(message) = invalid {
     crate::state::report_validation(device_id, message);
   }
   // A request inside the device limits can still be too large to allocate.
@@ -3209,7 +3264,10 @@ fn owned_binding(
   }
   if let Some(buffer) = host_buffer(scope, value) {
     let device_id = buffer.device_id();
-    return Ok((OwnedBinding::Buffer(buffer.alive()?, 0, None), device_id));
+    return Ok((
+      OwnedBinding::Buffer(binding_buffer(buffer)?, 0, None),
+      device_id,
+    ));
   }
   if let Some(external) = host_external(scope, value) {
     return Ok((
@@ -3228,9 +3286,18 @@ fn owned_binding(
   let size = js::field_u64(scope, object, "size")?;
   let device_id = buffer.device_id();
   Ok((
-    OwnedBinding::Buffer(buffer.alive()?, offset, size),
+    OwnedBinding::Buffer(binding_buffer(buffer)?, offset, size),
     device_id,
   ))
+}
+
+fn binding_buffer(buffer: &GpuBuffer) -> Result<wgpu::Buffer, OpError> {
+  if buffer.is_lost() {
+    return buffer.recorded().ok_or_else(|| {
+      OpError::dom("InvalidStateError", "The buffer is destroyed")
+    });
+  }
+  buffer.alive()
 }
 
 fn vertex_attributes(

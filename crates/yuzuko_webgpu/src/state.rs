@@ -246,12 +246,19 @@ pub fn validation_limits(id: u64) -> Result<wgpu::Limits, OpError> {
 }
 
 pub fn handle(id: u64) -> Result<Handle, OpError> {
+  let handle = backing(id)?;
+  if handle.lost.load(Ordering::SeqCst) {
+    return Err(device_lost_error());
+  }
+  Ok(handle)
+}
+
+/// The wgpu device for this JavaScript device, including after `destroy`.
+/// A factory uses it so a lost device still returns an object.
+pub fn backing(id: u64) -> Result<Handle, OpError> {
   let handle = DEVICES.with(|devices| {
     let devices = devices.borrow();
     let live = devices.get(&id).ok_or_else(device_lost_error)?;
-    if live.lost.load(Ordering::SeqCst) {
-      return Err(device_lost_error());
-    }
     Ok(Handle {
       device: live.device.clone(),
       queue: live.queue.clone(),
@@ -260,20 +267,6 @@ pub fn handle(id: u64) -> Result<Handle, OpError> {
   })?;
   note_gpu_entry();
   Ok(handle)
-}
-
-pub fn with_mut<T>(
-  id: u64,
-  body: impl FnOnce(&mut LiveDevice) -> Result<T, OpError>,
-) -> Result<T, OpError> {
-  DEVICES.with(|devices| {
-    let mut devices = devices.borrow_mut();
-    let live = devices.get_mut(&id).ok_or_else(device_lost_error)?;
-    if live.lost.load(Ordering::SeqCst) {
-      return Err(device_lost_error());
-    }
-    body(live)
-  })
 }
 
 pub fn lost_promise(id: u64) -> Option<v8::Global<v8::Promise>> {
@@ -307,7 +300,11 @@ pub fn push_scope(
   guard: wgpu::ErrorScopeGuard,
   kind: ScopeKind,
 ) -> Result<(), OpError> {
-  with_mut(id, |live| {
+  // A lost device can still push. `popErrorScope` resolves `null`, and an
+  // async pipeline creation has to resolve instead of rejecting.
+  DEVICES.with(|devices| {
+    let mut devices = devices.borrow_mut();
+    let live = devices.get_mut(&id).ok_or_else(device_lost_error)?;
     live.scopes.push(ErrorScope {
       kind,
       synthetic: None,

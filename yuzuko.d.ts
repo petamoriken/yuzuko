@@ -16665,7 +16665,9 @@ interface GPUDevice extends EventTarget {
    * preventing further operations on it.
    *
    * Loses this JavaScript device and detaches `ArrayBuffer`s mapped on it. The
-   * shared GPU device stays.
+   * shared GPU device stays. A later factory, `finish`, `end`, `submit`, or
+   * queue write returns without throwing `InvalidStateError`.
+   * `createComputePipelineAsync` and `createRenderPipelineAsync` resolve.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/destroy)
    */

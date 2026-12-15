@@ -936,6 +936,23 @@ impl GpuCommandEncoder {
     // `finish` opens the Metal command buffer. Drop unreferenced buffers
     // first, or the 4096 limit makes this finish report no validation error.
     retire_unsubmitted_command_buffers(scope);
+    if let Some(device_id) = lost_command_device(self.id) {
+      ENCODERS.with(|encoders| {
+        if let Some(slot) = encoders.borrow_mut().get_mut(&self.id) {
+          slot.encoder.take();
+          slot.pass.take();
+          slot.invalid = true;
+        }
+      });
+      return Ok(New(GpuCommandBuffer {
+        buffer: RefCell::new(None),
+        submit_destroyed: Cell::new(false),
+        invalid: Cell::new(true),
+        destroyed: Vec::new(),
+        device_id,
+        label: ObjectLabel::new(descriptor_label(scope, descriptor)?),
+      }));
+    }
     let (encoder, invalid, device_lost, device_id, submit_destroyed, destroyed) =
       ENCODERS.with(|encoders| {
         let mut encoders = encoders.borrow_mut();
@@ -1499,6 +1516,9 @@ impl GpuRenderPass {
 
   fn end(&self) -> Result<(), OpError> {
     if self.ended.get() {
+      if device_lost_for_encoder(self.encoder) {
+        return Ok(());
+      }
       return Err(OpError::dom(
         "InvalidStateError",
         "The render pass has ended",
@@ -1575,6 +1595,9 @@ impl GpuRenderPass {
     body: impl FnOnce(&mut PassRecord) -> Result<(), OpError>,
   ) -> Result<(), OpError> {
     if self.ended.get() {
+      if device_lost_for_encoder(self.encoder) {
+        return Ok(());
+      }
       return Err(OpError::dom(
         "InvalidStateError",
         "The render pass has ended",
@@ -1790,6 +1813,9 @@ impl GpuComputePass {
 
   fn end(&self) -> Result<(), OpError> {
     if self.ended.get() {
+      if device_lost_for_encoder(self.encoder) {
+        return Ok(());
+      }
       return Err(OpError::dom(
         "InvalidStateError",
         "The compute pass has ended",
@@ -1865,6 +1891,7 @@ impl GpuComputePass {
 
 pub struct GpuRenderBundleEncoder {
   id: u64,
+  device_id: u64,
   ended: Cell<bool>,
   label: ObjectLabel,
 }
@@ -1927,6 +1954,7 @@ pub fn create_bundle_encoder(
   });
   Ok(New(GpuRenderBundleEncoder {
     id,
+    device_id,
     ended: Cell::new(false),
     label: ObjectLabel::new(resource::optional_label(scope, object)?),
   }))
@@ -2256,6 +2284,15 @@ impl GpuRenderBundleEncoder {
     descriptor: Option<v8::Local<v8::Value>>,
   ) -> Result<New<GpuRenderBundle>, OpError> {
     if self.ended.get() {
+      if crate::state::device_is_lost(self.device_id) {
+        return Ok(New(GpuRenderBundle {
+          bundle: None,
+          draws: 0,
+          device_id: self.device_id,
+          texture_uses: Vec::new(),
+          label: ObjectLabel::new(descriptor_label(scope, descriptor)?),
+        }));
+      }
       return Err(OpError::dom(
         "InvalidStateError",
         "The render bundle encoder has finished",
@@ -3987,6 +4024,23 @@ fn host_gpu_buffer<'s>(
   message: &str,
 ) -> Result<&'s resource::GpuBuffer, OpError> {
   resource::host_buffer(scope, value).ok_or_else(|| OpError::type_(message))
+}
+
+fn device_lost_for_encoder(id: u64) -> bool {
+  ENCODERS.with(|encoders| {
+    encoders
+      .borrow()
+      .get(&id)
+      .is_some_and(|slot| crate::state::device_is_lost(slot.device_id))
+  })
+}
+
+fn lost_command_device(id: u64) -> Option<u64> {
+  ENCODERS.with(|encoders| {
+    encoders.borrow().get(&id).and_then(|slot| {
+      crate::state::device_is_lost(slot.device_id).then_some(slot.device_id)
+    })
+  })
 }
 
 fn encoder_device(id: u64) -> Result<u64, OpError> {
