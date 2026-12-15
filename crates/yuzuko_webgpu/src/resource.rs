@@ -786,6 +786,7 @@ impl GpuTexture {
     };
     Ok(GpuTextureView {
       view: RefCell::new(Some(view)),
+      device_id: self.device_id,
       format,
       binding_mismatch,
       invalid,
@@ -917,6 +918,7 @@ impl GpuTexture {
 
 pub struct GpuTextureView {
   view: RefCell<Option<wgpu::TextureView>>,
+  device_id: u64,
   format: wgpu::TextureFormat,
   /// The view dimension differs from `textureBindingViewDimension`.
   binding_mismatch: bool,
@@ -945,6 +947,10 @@ impl GpuTextureView {
 
   pub fn format(&self) -> wgpu::TextureFormat {
     self.format
+  }
+
+  pub(crate) fn device_id(&self) -> u64 {
+    self.device_id
   }
 
   pub(crate) fn binding_mismatch(&self) -> bool {
@@ -5280,6 +5286,7 @@ pub struct AttachmentView {
   pub view: wgpu::TextureView,
   pub format: wgpu::TextureFormat,
   pub destroyed: Arc<AtomicBool>,
+  pub device_id: u64,
 }
 
 pub fn attachment_view(
@@ -5291,17 +5298,20 @@ pub fn attachment_view(
       view: view.view()?,
       format: view.format(),
       destroyed: view.destroyed_flag(),
+      device_id: view.device_id(),
     });
   }
   if let Some(texture) = host_texture(scope, value) {
     let destroyed = texture.destroyed_flag();
     let format = texture.format;
+    let device_id = texture.device_id();
     let texture = texture.texture()?;
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     return Ok(AttachmentView {
       view,
       format,
       destroyed,
+      device_id,
     });
   }
   Err(OpError::type_("A texture view is required"))

@@ -6349,6 +6349,69 @@ Yuzuko.test("a resource from another device invalidates the encoder", async () =
       (error: unknown) => error instanceof GPUPipelineError,
     );
   assert(asyncRejected, "async fragment module");
+  const otherDepth = other.createTexture({
+    size: [1, 1],
+    format: "depth24plus",
+    usage: GPUTextureUsage.RENDER_ATTACHMENT,
+  });
+  const ownDepth = device.createTexture({
+    size: [1, 1],
+    format: "depth24plus",
+    usage: GPUTextureUsage.RENDER_ATTACHMENT,
+  });
+  assert(
+    await finishError((encoder) => {
+      const pass = encoder.beginRenderPass({
+        colorAttachments: [],
+        depthStencilAttachment: {
+          view: otherDepth.createView(),
+          depthClearValue: 0,
+          depthLoadOp: "clear",
+          depthStoreOp: "store",
+        },
+      });
+      pass.end();
+    }),
+    "depth attachment",
+  );
+  assert(
+    !(await finishError((encoder) => {
+      const pass = encoder.beginRenderPass({
+        colorAttachments: [],
+        depthStencilAttachment: {
+          view: ownDepth.createView(),
+          depthClearValue: 0,
+          depthLoadOp: "clear",
+          depthStoreOp: "store",
+        },
+      });
+      pass.end();
+    })),
+    "same device depth attachment",
+  );
+  const otherColor = other.createTexture({
+    size: [1, 1],
+    format: "rgba8unorm",
+    usage: GPUTextureUsage.RENDER_ATTACHMENT,
+  });
+  assert(
+    await finishError((encoder) => {
+      const pass = encoder.beginRenderPass({
+        colorAttachments: [
+          {
+            view: otherColor.createView(),
+            loadOp: "clear",
+            storeOp: "store",
+          },
+        ],
+      });
+      pass.end();
+    }),
+    "color attachment",
+  );
+  otherDepth.destroy();
+  ownDepth.destroy();
+  otherColor.destroy();
   device.pushErrorScope("validation");
   device.createRenderPipeline({
     layout: "auto",

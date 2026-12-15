@@ -17973,7 +17973,8 @@ interface GPUCommandEncoder {
    * slice of a 3D view. A slice on a view that is not 3D, a missing slice on
    * a 3D view, or a slice past that mip level's depth is a validation error.
    * An occlusion or timestamp query set from another device invalidates the
-   * encoder.
+   * encoder. A color attachment, its resolve target, or a depth-stencil
+   * attachment from another device invalidates the encoder.
    *
    * @throws {@link DOMException} `InvalidStateError` when the encoder is
    * finished or a pass is already open.

@@ -101,6 +101,8 @@ struct ColorTarget {
   depth_slice: Option<u32>,
   view_destroyed: Arc<AtomicBool>,
   resolve_destroyed: Option<Arc<AtomicBool>>,
+  view_device: u64,
+  resolve_device: Option<u64>,
 }
 
 struct DepthTarget {
@@ -108,6 +110,7 @@ struct DepthTarget {
   depth_ops: Option<wgpu::Operations<f32>>,
   stencil_ops: Option<wgpu::Operations<u32>>,
   destroyed: Arc<AtomicBool>,
+  device_id: u64,
 }
 
 struct TimestampWrite {
@@ -421,6 +424,12 @@ impl GpuCommandEncoder {
         || timestamps
           .as_ref()
           .is_some_and(|writes| writes.device_id != device_id);
+    let foreign_attachment = colors.iter().flatten().any(|color| {
+      color.view_device != device_id
+        || color.resolve_device.is_some_and(|id| id != device_id)
+    }) || depth
+      .as_ref()
+      .is_some_and(|target| target.device_id != device_id);
     ENCODERS.with(|encoders| {
       let mut encoders = encoders.borrow_mut();
       let slot = encoders.get_mut(&self.id).ok_or_else(|| {
@@ -442,7 +451,7 @@ impl GpuCommandEncoder {
         max_draws,
         draws: 0,
         draws_exceeded: false,
-        invalid: foreign_query,
+        invalid: foreign_query || foreign_attachment,
       }));
       Ok(())
     })?;
@@ -3278,6 +3287,8 @@ fn color_targets(
       resolve_destroyed: resolve
         .as_ref()
         .map(|attachment| Arc::clone(&attachment.destroyed)),
+      view_device: view.device_id,
+      resolve_device: resolve.as_ref().map(|attachment| attachment.device_id),
       view: view.view,
       resolve: resolve.map(|attachment| attachment.view),
       clear,
@@ -3334,6 +3345,7 @@ fn depth_target(
     view: view.view,
     depth_ops,
     stencil_ops,
+    device_id: view.device_id,
   }))
 }
 
