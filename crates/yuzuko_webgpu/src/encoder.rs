@@ -3160,8 +3160,11 @@ fn aspect_ops<T: Copy>(
   let store = js::get(scope, attachment, &store_name)?
     .map(|value| js::string(scope, value))
     .transpose()?;
+  // Load and store belong to an aspect the format has. `*ReadOnly` does not:
+  // a depth-only pass may set `stencilReadOnly`, and a stencil-only pass may
+  // set `depthReadOnly`.
   if !has_aspect {
-    if read_only || load.is_some() || store.is_some() {
+    if load.is_some() || store.is_some() {
       return Err(OpError::type_(format!(
         "The texture format has no {prefix} aspect"
       )));

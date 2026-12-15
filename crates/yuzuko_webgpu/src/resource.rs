@@ -3215,6 +3215,9 @@ fn depth_stencil_state(
     .ok_or_else(|| OpError::type_("depthStencil must be an object"))?;
   let format = texture_format(&required_string(scope, object, "format")?)?;
   let format = require_texture_format(features, format)?;
+  // A format without a depth aspect may still say `depthWriteEnabled: false`
+  // and `depthCompare: "always"`. Only a write, or a compare other than
+  // "always", requires the aspect.
   let depth_write_enabled = if format.has_depth_aspect() {
     Some(
       js::get(scope, object, "depthWriteEnabled")?
@@ -3222,7 +3225,7 @@ fn depth_stencil_state(
         .boolean_value(scope),
     )
   } else if js::get(scope, object, "depthWriteEnabled")?
-    .is_some_and(|value| !value.is_null_or_undefined())
+    .is_some_and(|value| value.boolean_value(scope))
   {
     return Err(OpError::type_("The texture format has no depth aspect"));
   } else {
@@ -3235,12 +3238,17 @@ fn depth_stencil_state(
       "depthCompare",
       wgpu::CompareFunction::Always,
     )?)
-  } else if js::get(scope, object, "depthCompare")?
-    .is_some_and(|value| !value.is_null_or_undefined())
-  {
-    return Err(OpError::type_("The texture format has no depth aspect"));
   } else {
-    None
+    match js::get(scope, object, "depthCompare")? {
+      Some(value) if !value.is_null_or_undefined() => {
+        let name = js::string(scope, value)?;
+        if name != "always" {
+          return Err(OpError::type_("The texture format has no depth aspect"));
+        }
+        None
+      }
+      _ => None,
+    }
   };
   let front = stencil_face(scope, object, "stencilFront")?;
   let back = stencil_face(scope, object, "stencilBack")?;

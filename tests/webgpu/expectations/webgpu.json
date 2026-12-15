@@ -4270,7 +4270,7 @@
   },
   "webgpu:api,operation,resource_init,texture_zero:uninitialized_texture_is_zero:dimension=\"2d\";readMethod=\"StencilTest\";format=\"depth24plus-stencil8\"": true,
   "webgpu:api,operation,resource_init,texture_zero:uninitialized_texture_is_zero:dimension=\"2d\";readMethod=\"StencilTest\";format=\"depth32float-stencil8\"": true,
-  "webgpu:api,operation,resource_init,texture_zero:uninitialized_texture_is_zero:dimension=\"2d\";readMethod=\"StencilTest\";format=\"stencil8\"": false,
+  "webgpu:api,operation,resource_init,texture_zero:uninitialized_texture_is_zero:dimension=\"2d\";readMethod=\"StencilTest\";format=\"stencil8\"": true,
   "webgpu:api,operation,resource_init,texture_zero:uninitialized_texture_is_zero:dimension=\"3d\";readMethod=\"CopyToBuffer\";format=\"bgra8unorm\"": true,
   "webgpu:api,operation,resource_init,texture_zero:uninitialized_texture_is_zero:dimension=\"3d\";readMethod=\"CopyToBuffer\";format=\"bgra8unorm-srgb\"": true,
   "webgpu:api,operation,resource_init,texture_zero:uninitialized_texture_is_zero:dimension=\"3d\";readMethod=\"CopyToBuffer\";format=\"r16float\"": true,
@@ -26759,13 +26759,13 @@
   "webgpu:api,validation,render_pipeline,depth_stencil_state:depthWriteEnabled_optional:isAsync=false;format=\"depth24plus-stencil8\"": false,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:depthWriteEnabled_optional:isAsync=false;format=\"depth32float\"": false,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:depthWriteEnabled_optional:isAsync=false;format=\"depth32float-stencil8\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:depthWriteEnabled_optional:isAsync=false;format=\"stencil8\"": false,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:depthWriteEnabled_optional:isAsync=false;format=\"stencil8\"": true,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:depthWriteEnabled_optional:isAsync=true;format=\"depth16unorm\"": false,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:depthWriteEnabled_optional:isAsync=true;format=\"depth24plus\"": false,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:depthWriteEnabled_optional:isAsync=true;format=\"depth24plus-stencil8\"": false,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:depthWriteEnabled_optional:isAsync=true;format=\"depth32float\"": false,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:depthWriteEnabled_optional:isAsync=true;format=\"depth32float-stencil8\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:depthWriteEnabled_optional:isAsync=true;format=\"stencil8\"": false,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:depthWriteEnabled_optional:isAsync=true;format=\"stencil8\"": true,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:depth_bias:isAsync=false;topology=\"line-list\"": true,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:depth_bias:isAsync=false;topology=\"line-strip\"": true,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:depth_bias:isAsync=false;topology=\"point-list\"": true,
@@ -26816,7 +26816,7 @@
   "webgpu:api,validation,render_pipeline,depth_stencil_state:depth_test:isAsync=false;format=\"depth32float-stencil8\";depthCompare=\"less-equal\"": true,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:depth_test:isAsync=false;format=\"depth32float-stencil8\";depthCompare=\"never\"": true,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:depth_test:isAsync=false;format=\"depth32float-stencil8\";depthCompare=\"not-equal\"": true,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:depth_test:isAsync=false;format=\"stencil8\";depthCompare=\"always\"": false,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:depth_test:isAsync=false;format=\"stencil8\";depthCompare=\"always\"": true,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:depth_test:isAsync=false;format=\"stencil8\";depthCompare=\"equal\"": false,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:depth_test:isAsync=false;format=\"stencil8\";depthCompare=\"greater\"": false,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:depth_test:isAsync=false;format=\"stencil8\";depthCompare=\"greater-equal\"": false,
@@ -26864,7 +26864,7 @@
   "webgpu:api,validation,render_pipeline,depth_stencil_state:depth_test:isAsync=true;format=\"depth32float-stencil8\";depthCompare=\"less-equal\"": true,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:depth_test:isAsync=true;format=\"depth32float-stencil8\";depthCompare=\"never\"": true,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:depth_test:isAsync=true;format=\"depth32float-stencil8\";depthCompare=\"not-equal\"": true,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:depth_test:isAsync=true;format=\"stencil8\";depthCompare=\"always\"": false,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:depth_test:isAsync=true;format=\"stencil8\";depthCompare=\"always\"": true,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:depth_test:isAsync=true;format=\"stencil8\";depthCompare=\"equal\"": false,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:depth_test:isAsync=true;format=\"stencil8\";depthCompare=\"greater\"": false,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:depth_test:isAsync=true;format=\"stencil8\";depthCompare=\"greater-equal\"": false,
@@ -26896,7 +26896,7 @@
   "webgpu:api,validation,render_pipeline,depth_stencil_state:depth_write:isAsync=false;format=\"depth32float\";depthWriteEnabled=true": true,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:depth_write:isAsync=false;format=\"depth32float-stencil8\";depthWriteEnabled=false": true,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:depth_write:isAsync=false;format=\"depth32float-stencil8\";depthWriteEnabled=true": true,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:depth_write:isAsync=false;format=\"stencil8\";depthWriteEnabled=false": false,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:depth_write:isAsync=false;format=\"stencil8\";depthWriteEnabled=false": true,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:depth_write:isAsync=false;format=\"stencil8\";depthWriteEnabled=true": false,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:depth_write:isAsync=true;format=\"depth16unorm\";depthWriteEnabled=false": true,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:depth_write:isAsync=true;format=\"depth16unorm\";depthWriteEnabled=true": true,
@@ -26908,7 +26908,7 @@
   "webgpu:api,validation,render_pipeline,depth_stencil_state:depth_write:isAsync=true;format=\"depth32float\";depthWriteEnabled=true": true,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:depth_write:isAsync=true;format=\"depth32float-stencil8\";depthWriteEnabled=false": true,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:depth_write:isAsync=true;format=\"depth32float-stencil8\";depthWriteEnabled=true": true,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:depth_write:isAsync=true;format=\"stencil8\";depthWriteEnabled=false": false,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:depth_write:isAsync=true;format=\"stencil8\";depthWriteEnabled=false": true,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:depth_write:isAsync=true;format=\"stencil8\";depthWriteEnabled=true": false,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"astc-10x10-unorm\"": {
     "ignore": {
@@ -26917,8 +26917,7 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"astc-10x10-unorm-srgb\"": {
     "ignore": {
@@ -26927,8 +26926,7 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"astc-10x5-unorm\"": {
     "ignore": {
@@ -26937,8 +26935,7 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"astc-10x5-unorm-srgb\"": {
     "ignore": {
@@ -26947,8 +26944,7 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"astc-10x6-unorm\"": {
     "ignore": {
@@ -26957,8 +26953,7 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"astc-10x6-unorm-srgb\"": {
     "ignore": {
@@ -26967,8 +26962,7 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"astc-10x8-unorm\"": {
     "ignore": {
@@ -26977,8 +26971,7 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"astc-10x8-unorm-srgb\"": {
     "ignore": {
@@ -26987,8 +26980,7 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"astc-12x10-unorm\"": {
     "ignore": {
@@ -26997,8 +26989,7 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"astc-12x10-unorm-srgb\"": {
     "ignore": {
@@ -27007,8 +26998,7 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"astc-12x12-unorm\"": {
     "ignore": {
@@ -27017,8 +27007,7 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"astc-12x12-unorm-srgb\"": {
     "ignore": {
@@ -27027,8 +27016,7 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"astc-4x4-unorm\"": {
     "ignore": {
@@ -27037,8 +27025,7 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"astc-4x4-unorm-srgb\"": {
     "ignore": {
@@ -27047,8 +27034,7 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"astc-5x4-unorm\"": {
     "ignore": {
@@ -27057,8 +27043,7 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"astc-5x4-unorm-srgb\"": {
     "ignore": {
@@ -27067,8 +27052,7 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"astc-5x5-unorm\"": {
     "ignore": {
@@ -27077,8 +27061,7 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"astc-5x5-unorm-srgb\"": {
     "ignore": {
@@ -27087,8 +27070,7 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"astc-6x5-unorm\"": {
     "ignore": {
@@ -27097,8 +27079,7 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"astc-6x5-unorm-srgb\"": {
     "ignore": {
@@ -27107,8 +27088,7 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"astc-6x6-unorm\"": {
     "ignore": {
@@ -27117,8 +27097,7 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"astc-6x6-unorm-srgb\"": {
     "ignore": {
@@ -27127,8 +27106,7 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"astc-8x5-unorm\"": {
     "ignore": {
@@ -27137,8 +27115,7 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"astc-8x5-unorm-srgb\"": {
     "ignore": {
@@ -27147,8 +27124,7 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"astc-8x6-unorm\"": {
     "ignore": {
@@ -27157,8 +27133,7 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"astc-8x6-unorm-srgb\"": {
     "ignore": {
@@ -27167,8 +27142,7 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"astc-8x8-unorm\"": {
     "ignore": {
@@ -27177,8 +27151,7 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"astc-8x8-unorm-srgb\"": {
     "ignore": {
@@ -27187,25 +27160,24 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"bc1-rgba-unorm\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"bc1-rgba-unorm-srgb\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"bc2-rgba-unorm\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"bc2-rgba-unorm-srgb\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"bc3-rgba-unorm\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"bc3-rgba-unorm-srgb\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"bc4-r-snorm\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"bc4-r-unorm\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"bc5-rg-snorm\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"bc5-rg-unorm\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"bc6h-rgb-float\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"bc6h-rgb-ufloat\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"bc7-rgba-unorm\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"bc7-rgba-unorm-srgb\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"bgra8unorm\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"bgra8unorm-srgb\"": false,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"bc1-rgba-unorm\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"bc1-rgba-unorm-srgb\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"bc2-rgba-unorm\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"bc2-rgba-unorm-srgb\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"bc3-rgba-unorm\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"bc3-rgba-unorm-srgb\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"bc4-r-snorm\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"bc4-r-unorm\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"bc5-rg-snorm\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"bc5-rg-unorm\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"bc6h-rgb-float\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"bc6h-rgb-ufloat\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"bc7-rgba-unorm\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"bc7-rgba-unorm-srgb\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"bgra8unorm\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"bgra8unorm-srgb\"": true,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"depth16unorm\"": true,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"depth24plus\"": true,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"depth24plus-stencil8\"": true,
@@ -27241,48 +27213,48 @@
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"etc2-rgba8unorm-srgb\"": {
     "ignore": "The device does not advertise texture-compression-etc2."
   },
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"r16float\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"r16sint\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"r16snorm\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"r16uint\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"r16unorm\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"r32float\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"r32sint\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"r32uint\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"r8sint\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"r8snorm\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"r8uint\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"r8unorm\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rg11b10ufloat\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rg16float\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rg16sint\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rg16snorm\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rg16uint\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rg16unorm\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rg32float\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rg32sint\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rg32uint\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rg8sint\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rg8snorm\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rg8uint\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rg8unorm\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rgb10a2uint\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rgb10a2unorm\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rgb9e5ufloat\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rgba16float\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rgba16sint\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rgba16snorm\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rgba16uint\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rgba16unorm\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rgba32float\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rgba32sint\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rgba32uint\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rgba8sint\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rgba8snorm\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rgba8uint\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rgba8unorm\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rgba8unorm-srgb\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"stencil8\"": false,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"r16float\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"r16sint\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"r16snorm\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"r16uint\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"r16unorm\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"r32float\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"r32sint\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"r32uint\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"r8sint\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"r8snorm\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"r8uint\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"r8unorm\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rg11b10ufloat\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rg16float\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rg16sint\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rg16snorm\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rg16uint\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rg16unorm\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rg32float\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rg32sint\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rg32uint\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rg8sint\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rg8snorm\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rg8uint\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rg8unorm\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rgb10a2uint\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rgb10a2unorm\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rgb9e5ufloat\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rgba16float\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rgba16sint\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rgba16snorm\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rgba16uint\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rgba16unorm\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rgba32float\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rgba32sint\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rgba32uint\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rgba8sint\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rgba8snorm\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rgba8uint\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rgba8unorm\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"rgba8unorm-srgb\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=false;format=\"stencil8\"": true,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"astc-10x10-unorm\"": {
     "ignore": {
       "reason": "The device does not advertise texture-compression-astc.",
@@ -27290,8 +27262,7 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"astc-10x10-unorm-srgb\"": {
     "ignore": {
@@ -27300,8 +27271,7 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"astc-10x5-unorm\"": {
     "ignore": {
@@ -27310,8 +27280,7 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"astc-10x5-unorm-srgb\"": {
     "ignore": {
@@ -27320,8 +27289,7 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"astc-10x6-unorm\"": {
     "ignore": {
@@ -27330,8 +27298,7 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"astc-10x6-unorm-srgb\"": {
     "ignore": {
@@ -27340,8 +27307,7 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"astc-10x8-unorm\"": {
     "ignore": {
@@ -27350,8 +27316,7 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"astc-10x8-unorm-srgb\"": {
     "ignore": {
@@ -27360,8 +27325,7 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"astc-12x10-unorm\"": {
     "ignore": {
@@ -27370,8 +27334,7 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"astc-12x10-unorm-srgb\"": {
     "ignore": {
@@ -27380,8 +27343,7 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"astc-12x12-unorm\"": {
     "ignore": {
@@ -27390,8 +27352,7 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"astc-12x12-unorm-srgb\"": {
     "ignore": {
@@ -27400,8 +27361,7 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"astc-4x4-unorm\"": {
     "ignore": {
@@ -27410,8 +27370,7 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"astc-4x4-unorm-srgb\"": {
     "ignore": {
@@ -27420,8 +27379,7 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"astc-5x4-unorm\"": {
     "ignore": {
@@ -27430,8 +27388,7 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"astc-5x4-unorm-srgb\"": {
     "ignore": {
@@ -27440,8 +27397,7 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"astc-5x5-unorm\"": {
     "ignore": {
@@ -27450,8 +27406,7 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"astc-5x5-unorm-srgb\"": {
     "ignore": {
@@ -27460,8 +27415,7 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"astc-6x5-unorm\"": {
     "ignore": {
@@ -27470,8 +27424,7 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"astc-6x5-unorm-srgb\"": {
     "ignore": {
@@ -27480,8 +27433,7 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"astc-6x6-unorm\"": {
     "ignore": {
@@ -27490,8 +27442,7 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"astc-6x6-unorm-srgb\"": {
     "ignore": {
@@ -27500,8 +27451,7 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"astc-8x5-unorm\"": {
     "ignore": {
@@ -27510,8 +27460,7 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"astc-8x5-unorm-srgb\"": {
     "ignore": {
@@ -27520,8 +27469,7 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"astc-8x6-unorm\"": {
     "ignore": {
@@ -27530,8 +27478,7 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"astc-8x6-unorm-srgb\"": {
     "ignore": {
@@ -27540,8 +27487,7 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"astc-8x8-unorm\"": {
     "ignore": {
@@ -27550,8 +27496,7 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"astc-8x8-unorm-srgb\"": {
     "ignore": {
@@ -27560,25 +27505,24 @@
         "linux",
         "windows"
       ]
-    },
-    "pass": false
+    }
   },
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"bc1-rgba-unorm\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"bc1-rgba-unorm-srgb\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"bc2-rgba-unorm\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"bc2-rgba-unorm-srgb\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"bc3-rgba-unorm\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"bc3-rgba-unorm-srgb\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"bc4-r-snorm\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"bc4-r-unorm\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"bc5-rg-snorm\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"bc5-rg-unorm\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"bc6h-rgb-float\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"bc6h-rgb-ufloat\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"bc7-rgba-unorm\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"bc7-rgba-unorm-srgb\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"bgra8unorm\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"bgra8unorm-srgb\"": false,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"bc1-rgba-unorm\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"bc1-rgba-unorm-srgb\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"bc2-rgba-unorm\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"bc2-rgba-unorm-srgb\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"bc3-rgba-unorm\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"bc3-rgba-unorm-srgb\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"bc4-r-snorm\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"bc4-r-unorm\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"bc5-rg-snorm\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"bc5-rg-unorm\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"bc6h-rgb-float\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"bc6h-rgb-ufloat\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"bc7-rgba-unorm\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"bc7-rgba-unorm-srgb\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"bgra8unorm\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"bgra8unorm-srgb\"": true,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"depth16unorm\"": true,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"depth24plus\"": true,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"depth24plus-stencil8\"": true,
@@ -27614,48 +27558,48 @@
   "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"etc2-rgba8unorm-srgb\"": {
     "ignore": "The device does not advertise texture-compression-etc2."
   },
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"r16float\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"r16sint\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"r16snorm\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"r16uint\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"r16unorm\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"r32float\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"r32sint\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"r32uint\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"r8sint\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"r8snorm\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"r8uint\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"r8unorm\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rg11b10ufloat\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rg16float\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rg16sint\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rg16snorm\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rg16uint\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rg16unorm\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rg32float\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rg32sint\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rg32uint\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rg8sint\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rg8snorm\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rg8uint\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rg8unorm\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rgb10a2uint\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rgb10a2unorm\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rgb9e5ufloat\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rgba16float\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rgba16sint\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rgba16snorm\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rgba16uint\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rgba16unorm\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rgba32float\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rgba32sint\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rgba32uint\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rgba8sint\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rgba8snorm\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rgba8uint\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rgba8unorm\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rgba8unorm-srgb\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"stencil8\"": false,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"r16float\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"r16sint\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"r16snorm\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"r16uint\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"r16unorm\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"r32float\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"r32sint\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"r32uint\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"r8sint\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"r8snorm\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"r8uint\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"r8unorm\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rg11b10ufloat\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rg16float\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rg16sint\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rg16snorm\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rg16uint\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rg16unorm\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rg32float\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rg32sint\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rg32uint\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rg8sint\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rg8snorm\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rg8uint\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rg8unorm\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rgb10a2uint\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rgb10a2unorm\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rgb9e5ufloat\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rgba16float\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rgba16sint\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rgba16snorm\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rgba16uint\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rgba16unorm\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rgba32float\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rgba32sint\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rgba32uint\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rgba8sint\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rgba8snorm\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rgba8uint\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rgba8unorm\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"rgba8unorm-srgb\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:format:isAsync=true;format=\"stencil8\"": true,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=false;format=\"depth16unorm\";face=\"back\";compare=\"_undef_\"": true,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=false;format=\"depth16unorm\";face=\"back\";compare=\"always\"": true,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=false;format=\"depth16unorm\";face=\"back\";compare=\"equal\"": true,
@@ -27746,24 +27690,24 @@
   "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=false;format=\"depth32float-stencil8\";face=\"front\";compare=\"less-equal\"": true,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=false;format=\"depth32float-stencil8\";face=\"front\";compare=\"never\"": true,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=false;format=\"depth32float-stencil8\";face=\"front\";compare=\"not-equal\"": true,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=false;format=\"stencil8\";face=\"back\";compare=\"_undef_\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=false;format=\"stencil8\";face=\"back\";compare=\"always\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=false;format=\"stencil8\";face=\"back\";compare=\"equal\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=false;format=\"stencil8\";face=\"back\";compare=\"greater\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=false;format=\"stencil8\";face=\"back\";compare=\"greater-equal\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=false;format=\"stencil8\";face=\"back\";compare=\"less\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=false;format=\"stencil8\";face=\"back\";compare=\"less-equal\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=false;format=\"stencil8\";face=\"back\";compare=\"never\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=false;format=\"stencil8\";face=\"back\";compare=\"not-equal\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=false;format=\"stencil8\";face=\"front\";compare=\"_undef_\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=false;format=\"stencil8\";face=\"front\";compare=\"always\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=false;format=\"stencil8\";face=\"front\";compare=\"equal\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=false;format=\"stencil8\";face=\"front\";compare=\"greater\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=false;format=\"stencil8\";face=\"front\";compare=\"greater-equal\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=false;format=\"stencil8\";face=\"front\";compare=\"less\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=false;format=\"stencil8\";face=\"front\";compare=\"less-equal\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=false;format=\"stencil8\";face=\"front\";compare=\"never\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=false;format=\"stencil8\";face=\"front\";compare=\"not-equal\"": false,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=false;format=\"stencil8\";face=\"back\";compare=\"_undef_\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=false;format=\"stencil8\";face=\"back\";compare=\"always\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=false;format=\"stencil8\";face=\"back\";compare=\"equal\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=false;format=\"stencil8\";face=\"back\";compare=\"greater\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=false;format=\"stencil8\";face=\"back\";compare=\"greater-equal\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=false;format=\"stencil8\";face=\"back\";compare=\"less\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=false;format=\"stencil8\";face=\"back\";compare=\"less-equal\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=false;format=\"stencil8\";face=\"back\";compare=\"never\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=false;format=\"stencil8\";face=\"back\";compare=\"not-equal\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=false;format=\"stencil8\";face=\"front\";compare=\"_undef_\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=false;format=\"stencil8\";face=\"front\";compare=\"always\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=false;format=\"stencil8\";face=\"front\";compare=\"equal\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=false;format=\"stencil8\";face=\"front\";compare=\"greater\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=false;format=\"stencil8\";face=\"front\";compare=\"greater-equal\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=false;format=\"stencil8\";face=\"front\";compare=\"less\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=false;format=\"stencil8\";face=\"front\";compare=\"less-equal\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=false;format=\"stencil8\";face=\"front\";compare=\"never\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=false;format=\"stencil8\";face=\"front\";compare=\"not-equal\"": true,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=true;format=\"depth16unorm\";face=\"back\";compare=\"_undef_\"": true,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=true;format=\"depth16unorm\";face=\"back\";compare=\"always\"": true,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=true;format=\"depth16unorm\";face=\"back\";compare=\"equal\"": true,
@@ -27854,24 +27798,24 @@
   "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=true;format=\"depth32float-stencil8\";face=\"front\";compare=\"less-equal\"": true,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=true;format=\"depth32float-stencil8\";face=\"front\";compare=\"never\"": true,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=true;format=\"depth32float-stencil8\";face=\"front\";compare=\"not-equal\"": true,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=true;format=\"stencil8\";face=\"back\";compare=\"_undef_\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=true;format=\"stencil8\";face=\"back\";compare=\"always\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=true;format=\"stencil8\";face=\"back\";compare=\"equal\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=true;format=\"stencil8\";face=\"back\";compare=\"greater\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=true;format=\"stencil8\";face=\"back\";compare=\"greater-equal\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=true;format=\"stencil8\";face=\"back\";compare=\"less\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=true;format=\"stencil8\";face=\"back\";compare=\"less-equal\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=true;format=\"stencil8\";face=\"back\";compare=\"never\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=true;format=\"stencil8\";face=\"back\";compare=\"not-equal\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=true;format=\"stencil8\";face=\"front\";compare=\"_undef_\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=true;format=\"stencil8\";face=\"front\";compare=\"always\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=true;format=\"stencil8\";face=\"front\";compare=\"equal\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=true;format=\"stencil8\";face=\"front\";compare=\"greater\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=true;format=\"stencil8\";face=\"front\";compare=\"greater-equal\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=true;format=\"stencil8\";face=\"front\";compare=\"less\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=true;format=\"stencil8\";face=\"front\";compare=\"less-equal\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=true;format=\"stencil8\";face=\"front\";compare=\"never\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=true;format=\"stencil8\";face=\"front\";compare=\"not-equal\"": false,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=true;format=\"stencil8\";face=\"back\";compare=\"_undef_\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=true;format=\"stencil8\";face=\"back\";compare=\"always\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=true;format=\"stencil8\";face=\"back\";compare=\"equal\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=true;format=\"stencil8\";face=\"back\";compare=\"greater\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=true;format=\"stencil8\";face=\"back\";compare=\"greater-equal\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=true;format=\"stencil8\";face=\"back\";compare=\"less\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=true;format=\"stencil8\";face=\"back\";compare=\"less-equal\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=true;format=\"stencil8\";face=\"back\";compare=\"never\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=true;format=\"stencil8\";face=\"back\";compare=\"not-equal\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=true;format=\"stencil8\";face=\"front\";compare=\"_undef_\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=true;format=\"stencil8\";face=\"front\";compare=\"always\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=true;format=\"stencil8\";face=\"front\";compare=\"equal\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=true;format=\"stencil8\";face=\"front\";compare=\"greater\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=true;format=\"stencil8\";face=\"front\";compare=\"greater-equal\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=true;format=\"stencil8\";face=\"front\";compare=\"less\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=true;format=\"stencil8\";face=\"front\";compare=\"less-equal\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=true;format=\"stencil8\";face=\"front\";compare=\"never\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_test:isAsync=true;format=\"stencil8\";face=\"front\";compare=\"not-equal\"": true,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"depth16unorm\";faceAndOpType=\"backDepthFailOp\";op=\"_undef_\"": true,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"depth16unorm\";faceAndOpType=\"backDepthFailOp\";op=\"decrement-clamp\"": true,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"depth16unorm\";faceAndOpType=\"backDepthFailOp\";op=\"decrement-wrap\"": true,
@@ -28142,60 +28086,60 @@
   "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"depth32float-stencil8\";faceAndOpType=\"frontPassOp\";op=\"keep\"": true,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"depth32float-stencil8\";faceAndOpType=\"frontPassOp\";op=\"replace\"": true,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"depth32float-stencil8\";faceAndOpType=\"frontPassOp\";op=\"zero\"": true,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"backDepthFailOp\";op=\"_undef_\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"backDepthFailOp\";op=\"decrement-clamp\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"backDepthFailOp\";op=\"decrement-wrap\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"backDepthFailOp\";op=\"increment-clamp\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"backDepthFailOp\";op=\"increment-wrap\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"backDepthFailOp\";op=\"invert\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"backDepthFailOp\";op=\"keep\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"backDepthFailOp\";op=\"replace\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"backDepthFailOp\";op=\"zero\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"backFailOp\";op=\"_undef_\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"backFailOp\";op=\"decrement-clamp\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"backFailOp\";op=\"decrement-wrap\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"backFailOp\";op=\"increment-clamp\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"backFailOp\";op=\"increment-wrap\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"backFailOp\";op=\"invert\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"backFailOp\";op=\"keep\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"backFailOp\";op=\"replace\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"backFailOp\";op=\"zero\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"backPassOp\";op=\"_undef_\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"backPassOp\";op=\"decrement-clamp\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"backPassOp\";op=\"decrement-wrap\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"backPassOp\";op=\"increment-clamp\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"backPassOp\";op=\"increment-wrap\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"backPassOp\";op=\"invert\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"backPassOp\";op=\"keep\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"backPassOp\";op=\"replace\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"backPassOp\";op=\"zero\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"frontDepthFailOp\";op=\"_undef_\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"frontDepthFailOp\";op=\"decrement-clamp\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"frontDepthFailOp\";op=\"decrement-wrap\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"frontDepthFailOp\";op=\"increment-clamp\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"frontDepthFailOp\";op=\"increment-wrap\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"frontDepthFailOp\";op=\"invert\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"frontDepthFailOp\";op=\"keep\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"frontDepthFailOp\";op=\"replace\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"frontDepthFailOp\";op=\"zero\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"frontFailOp\";op=\"_undef_\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"frontFailOp\";op=\"decrement-clamp\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"frontFailOp\";op=\"decrement-wrap\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"frontFailOp\";op=\"increment-clamp\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"frontFailOp\";op=\"increment-wrap\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"frontFailOp\";op=\"invert\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"frontFailOp\";op=\"keep\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"frontFailOp\";op=\"replace\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"frontFailOp\";op=\"zero\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"frontPassOp\";op=\"_undef_\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"frontPassOp\";op=\"decrement-clamp\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"frontPassOp\";op=\"decrement-wrap\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"frontPassOp\";op=\"increment-clamp\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"frontPassOp\";op=\"increment-wrap\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"frontPassOp\";op=\"invert\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"frontPassOp\";op=\"keep\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"frontPassOp\";op=\"replace\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"frontPassOp\";op=\"zero\"": false,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"backDepthFailOp\";op=\"_undef_\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"backDepthFailOp\";op=\"decrement-clamp\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"backDepthFailOp\";op=\"decrement-wrap\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"backDepthFailOp\";op=\"increment-clamp\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"backDepthFailOp\";op=\"increment-wrap\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"backDepthFailOp\";op=\"invert\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"backDepthFailOp\";op=\"keep\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"backDepthFailOp\";op=\"replace\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"backDepthFailOp\";op=\"zero\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"backFailOp\";op=\"_undef_\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"backFailOp\";op=\"decrement-clamp\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"backFailOp\";op=\"decrement-wrap\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"backFailOp\";op=\"increment-clamp\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"backFailOp\";op=\"increment-wrap\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"backFailOp\";op=\"invert\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"backFailOp\";op=\"keep\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"backFailOp\";op=\"replace\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"backFailOp\";op=\"zero\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"backPassOp\";op=\"_undef_\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"backPassOp\";op=\"decrement-clamp\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"backPassOp\";op=\"decrement-wrap\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"backPassOp\";op=\"increment-clamp\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"backPassOp\";op=\"increment-wrap\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"backPassOp\";op=\"invert\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"backPassOp\";op=\"keep\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"backPassOp\";op=\"replace\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"backPassOp\";op=\"zero\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"frontDepthFailOp\";op=\"_undef_\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"frontDepthFailOp\";op=\"decrement-clamp\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"frontDepthFailOp\";op=\"decrement-wrap\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"frontDepthFailOp\";op=\"increment-clamp\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"frontDepthFailOp\";op=\"increment-wrap\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"frontDepthFailOp\";op=\"invert\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"frontDepthFailOp\";op=\"keep\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"frontDepthFailOp\";op=\"replace\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"frontDepthFailOp\";op=\"zero\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"frontFailOp\";op=\"_undef_\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"frontFailOp\";op=\"decrement-clamp\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"frontFailOp\";op=\"decrement-wrap\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"frontFailOp\";op=\"increment-clamp\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"frontFailOp\";op=\"increment-wrap\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"frontFailOp\";op=\"invert\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"frontFailOp\";op=\"keep\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"frontFailOp\";op=\"replace\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"frontFailOp\";op=\"zero\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"frontPassOp\";op=\"_undef_\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"frontPassOp\";op=\"decrement-clamp\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"frontPassOp\";op=\"decrement-wrap\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"frontPassOp\";op=\"increment-clamp\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"frontPassOp\";op=\"increment-wrap\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"frontPassOp\";op=\"invert\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"frontPassOp\";op=\"keep\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"frontPassOp\";op=\"replace\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=false;format=\"stencil8\";faceAndOpType=\"frontPassOp\";op=\"zero\"": true,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"depth16unorm\";faceAndOpType=\"backDepthFailOp\";op=\"_undef_\"": true,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"depth16unorm\";faceAndOpType=\"backDepthFailOp\";op=\"decrement-clamp\"": true,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"depth16unorm\";faceAndOpType=\"backDepthFailOp\";op=\"decrement-wrap\"": true,
@@ -28466,60 +28410,60 @@
   "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"depth32float-stencil8\";faceAndOpType=\"frontPassOp\";op=\"keep\"": true,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"depth32float-stencil8\";faceAndOpType=\"frontPassOp\";op=\"replace\"": true,
   "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"depth32float-stencil8\";faceAndOpType=\"frontPassOp\";op=\"zero\"": true,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"backDepthFailOp\";op=\"_undef_\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"backDepthFailOp\";op=\"decrement-clamp\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"backDepthFailOp\";op=\"decrement-wrap\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"backDepthFailOp\";op=\"increment-clamp\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"backDepthFailOp\";op=\"increment-wrap\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"backDepthFailOp\";op=\"invert\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"backDepthFailOp\";op=\"keep\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"backDepthFailOp\";op=\"replace\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"backDepthFailOp\";op=\"zero\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"backFailOp\";op=\"_undef_\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"backFailOp\";op=\"decrement-clamp\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"backFailOp\";op=\"decrement-wrap\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"backFailOp\";op=\"increment-clamp\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"backFailOp\";op=\"increment-wrap\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"backFailOp\";op=\"invert\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"backFailOp\";op=\"keep\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"backFailOp\";op=\"replace\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"backFailOp\";op=\"zero\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"backPassOp\";op=\"_undef_\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"backPassOp\";op=\"decrement-clamp\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"backPassOp\";op=\"decrement-wrap\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"backPassOp\";op=\"increment-clamp\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"backPassOp\";op=\"increment-wrap\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"backPassOp\";op=\"invert\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"backPassOp\";op=\"keep\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"backPassOp\";op=\"replace\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"backPassOp\";op=\"zero\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"frontDepthFailOp\";op=\"_undef_\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"frontDepthFailOp\";op=\"decrement-clamp\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"frontDepthFailOp\";op=\"decrement-wrap\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"frontDepthFailOp\";op=\"increment-clamp\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"frontDepthFailOp\";op=\"increment-wrap\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"frontDepthFailOp\";op=\"invert\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"frontDepthFailOp\";op=\"keep\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"frontDepthFailOp\";op=\"replace\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"frontDepthFailOp\";op=\"zero\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"frontFailOp\";op=\"_undef_\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"frontFailOp\";op=\"decrement-clamp\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"frontFailOp\";op=\"decrement-wrap\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"frontFailOp\";op=\"increment-clamp\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"frontFailOp\";op=\"increment-wrap\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"frontFailOp\";op=\"invert\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"frontFailOp\";op=\"keep\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"frontFailOp\";op=\"replace\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"frontFailOp\";op=\"zero\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"frontPassOp\";op=\"_undef_\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"frontPassOp\";op=\"decrement-clamp\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"frontPassOp\";op=\"decrement-wrap\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"frontPassOp\";op=\"increment-clamp\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"frontPassOp\";op=\"increment-wrap\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"frontPassOp\";op=\"invert\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"frontPassOp\";op=\"keep\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"frontPassOp\";op=\"replace\"": false,
-  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"frontPassOp\";op=\"zero\"": false,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"backDepthFailOp\";op=\"_undef_\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"backDepthFailOp\";op=\"decrement-clamp\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"backDepthFailOp\";op=\"decrement-wrap\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"backDepthFailOp\";op=\"increment-clamp\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"backDepthFailOp\";op=\"increment-wrap\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"backDepthFailOp\";op=\"invert\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"backDepthFailOp\";op=\"keep\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"backDepthFailOp\";op=\"replace\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"backDepthFailOp\";op=\"zero\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"backFailOp\";op=\"_undef_\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"backFailOp\";op=\"decrement-clamp\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"backFailOp\";op=\"decrement-wrap\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"backFailOp\";op=\"increment-clamp\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"backFailOp\";op=\"increment-wrap\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"backFailOp\";op=\"invert\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"backFailOp\";op=\"keep\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"backFailOp\";op=\"replace\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"backFailOp\";op=\"zero\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"backPassOp\";op=\"_undef_\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"backPassOp\";op=\"decrement-clamp\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"backPassOp\";op=\"decrement-wrap\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"backPassOp\";op=\"increment-clamp\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"backPassOp\";op=\"increment-wrap\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"backPassOp\";op=\"invert\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"backPassOp\";op=\"keep\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"backPassOp\";op=\"replace\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"backPassOp\";op=\"zero\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"frontDepthFailOp\";op=\"_undef_\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"frontDepthFailOp\";op=\"decrement-clamp\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"frontDepthFailOp\";op=\"decrement-wrap\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"frontDepthFailOp\";op=\"increment-clamp\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"frontDepthFailOp\";op=\"increment-wrap\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"frontDepthFailOp\";op=\"invert\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"frontDepthFailOp\";op=\"keep\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"frontDepthFailOp\";op=\"replace\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"frontDepthFailOp\";op=\"zero\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"frontFailOp\";op=\"_undef_\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"frontFailOp\";op=\"decrement-clamp\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"frontFailOp\";op=\"decrement-wrap\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"frontFailOp\";op=\"increment-clamp\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"frontFailOp\";op=\"increment-wrap\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"frontFailOp\";op=\"invert\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"frontFailOp\";op=\"keep\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"frontFailOp\";op=\"replace\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"frontFailOp\";op=\"zero\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"frontPassOp\";op=\"_undef_\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"frontPassOp\";op=\"decrement-clamp\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"frontPassOp\";op=\"decrement-wrap\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"frontPassOp\";op=\"increment-clamp\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"frontPassOp\";op=\"increment-wrap\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"frontPassOp\";op=\"invert\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"frontPassOp\";op=\"keep\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"frontPassOp\";op=\"replace\"": true,
+  "webgpu:api,validation,render_pipeline,depth_stencil_state:stencil_write:isAsync=true;format=\"stencil8\";faceAndOpType=\"frontPassOp\";op=\"zero\"": true,
   "webgpu:api,validation,render_pipeline,primitive_state:strip_index_format:isAsync=false;topology=\"_undef_\";stripIndexFormat=\"_undef_\"": true,
   "webgpu:api,validation,render_pipeline,primitive_state:strip_index_format:isAsync=false;topology=\"_undef_\";stripIndexFormat=\"uint16\"": true,
   "webgpu:api,validation,render_pipeline,primitive_state:strip_index_format:isAsync=false;topology=\"_undef_\";stripIndexFormat=\"uint32\"": true,

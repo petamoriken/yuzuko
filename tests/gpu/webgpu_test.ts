@@ -5462,3 +5462,149 @@ Yuzuko.test("a draw range past 2^32 is a validation error", async () => {
   }
   device.destroy();
 });
+
+Yuzuko.test(
+  "a missing depth or stencil aspect ignores that aspect's read-only flag",
+  async () => {
+    const adapter = await adapterOrSkip();
+    if (!adapter) {
+      return;
+    }
+    const device = await adapter.requestDevice();
+    const depth = device.createTexture({
+      size: [1, 1],
+      format: "depth24plus",
+      usage: GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+    const depthEncoder = device.createCommandEncoder();
+    const depthPass = depthEncoder.beginRenderPass({
+      colorAttachments: [],
+      depthStencilAttachment: {
+        view: depth.createView(),
+        depthClearValue: 1,
+        depthLoadOp: "clear",
+        depthStoreOp: "store",
+        stencilReadOnly: true,
+      },
+    });
+    depthPass.end();
+    device.pushErrorScope("validation");
+    depthEncoder.finish();
+    assert(
+      await device.popErrorScope() === null,
+      "depth-only stencilReadOnly",
+    );
+    let rejected = false;
+    try {
+      device.createCommandEncoder().beginRenderPass({
+        colorAttachments: [],
+        depthStencilAttachment: {
+          view: depth.createView(),
+          depthClearValue: 1,
+          depthLoadOp: "clear",
+          depthStoreOp: "store",
+          stencilLoadOp: "load",
+          stencilStoreOp: "store",
+        },
+      });
+    } catch (error) {
+      rejected = error instanceof TypeError;
+    }
+    assert(rejected, "depth-only stencilLoadOp");
+
+    const stencil = device.createTexture({
+      size: [1, 1],
+      format: "stencil8",
+      usage: GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+    const stencilEncoder = device.createCommandEncoder();
+    const stencilPass = stencilEncoder.beginRenderPass({
+      colorAttachments: [],
+      depthStencilAttachment: {
+        view: stencil.createView(),
+        depthReadOnly: true,
+        stencilClearValue: 0,
+        stencilLoadOp: "clear",
+        stencilStoreOp: "store",
+      },
+    });
+    stencilPass.end();
+    device.pushErrorScope("validation");
+    stencilEncoder.finish();
+    assert(
+      await device.popErrorScope() === null,
+      "stencil-only depthReadOnly",
+    );
+    rejected = false;
+    try {
+      device.createCommandEncoder().beginRenderPass({
+        colorAttachments: [],
+        depthStencilAttachment: {
+          view: stencil.createView(),
+          depthLoadOp: "clear",
+          depthStoreOp: "store",
+          stencilClearValue: 0,
+          stencilLoadOp: "clear",
+          stencilStoreOp: "store",
+        },
+      });
+    } catch (error) {
+      rejected = error instanceof TypeError;
+    }
+    assert(rejected, "stencil-only depthLoadOp");
+
+    const shader = device.createShaderModule({
+      code: `
+        @vertex fn vs() -> @builtin(position) vec4f {
+          return vec4f(0, 0, 0, 1);
+        }
+        @fragment fn fs() {}
+      `,
+    });
+    const stencilPipeline = device.createRenderPipeline({
+      layout: "auto",
+      vertex: { module: shader },
+      fragment: { module: shader, targets: [] },
+      depthStencil: {
+        format: "stencil8",
+        depthWriteEnabled: false,
+        depthCompare: "always",
+        stencilFront: { passOp: "replace" },
+      },
+    });
+    assert(stencilPipeline instanceof GPURenderPipeline, "stencil pipeline");
+    rejected = false;
+    try {
+      device.createRenderPipeline({
+        layout: "auto",
+        vertex: { module: shader },
+        fragment: { module: shader, targets: [] },
+        depthStencil: {
+          format: "stencil8",
+          depthWriteEnabled: true,
+          depthCompare: "always",
+        },
+      });
+    } catch (error) {
+      rejected = error instanceof TypeError;
+    }
+    assert(rejected, "stencil depthWriteEnabled");
+    rejected = false;
+    try {
+      device.createRenderPipeline({
+        layout: "auto",
+        vertex: { module: shader },
+        fragment: { module: shader, targets: [] },
+        depthStencil: {
+          format: "stencil8",
+          depthWriteEnabled: false,
+          depthCompare: "less",
+        },
+      });
+    } catch (error) {
+      rejected = error instanceof TypeError;
+    }
+    assert(rejected, "stencil depthCompare");
+    device.destroy();
+  },
+);
