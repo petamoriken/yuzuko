@@ -1388,6 +1388,10 @@ impl GpuRenderPipeline {
     &self.pipeline
   }
 
+  pub(crate) fn device_id(&self) -> u64 {
+    self.device_id
+  }
+
   pub fn steps(&self) -> Arc<[Option<VertexStep>]> {
     Arc::clone(&self.steps)
   }
@@ -1441,6 +1445,10 @@ impl GpuComputePipeline {
     &self.pipeline
   }
 
+  pub(crate) fn device_id(&self) -> u64 {
+    self.device_id
+  }
+
   pub fn immediate_size(&self) -> Option<u32> {
     self.immediate_size
   }
@@ -1476,6 +1484,7 @@ pub enum QueryKind {
 
 pub struct GpuQuerySet {
   set: wgpu::QuerySet,
+  device_id: u64,
   kind: QueryKind,
   count: u32,
   label: ObjectLabel,
@@ -1495,6 +1504,10 @@ unsafe impl v8::cppgc::GarbageCollected for GpuQuerySet {
 impl GpuQuerySet {
   pub fn query_set(&self) -> wgpu::QuerySet {
     self.set.clone()
+  }
+
+  pub(crate) fn device_id(&self) -> u64 {
+    self.device_id
   }
 
   pub fn kind(&self) -> QueryKind {
@@ -2509,6 +2522,9 @@ pub fn create_render_pipeline(
   let label = optional_label(scope, object)?;
   let explicit = explicit_layout(scope, object)?;
   if module.device_id != device_id
+    || fragment
+      .as_ref()
+      .is_some_and(|stage| stage.device_id != device_id)
     || explicit
       .as_ref()
       .is_some_and(|layout| layout.device_id != device_id)
@@ -2703,6 +2719,7 @@ pub fn create_query_set(
     .map_err(|_| OpError::dom("OperationError", "The query set is invalid"))?;
   Ok(New(GpuQuerySet {
     set,
+    device_id,
     kind,
     count,
     label: ObjectLabel::new(label),
@@ -2744,6 +2761,7 @@ fn color_targets_differ(targets: &[Option<ColorTargetOwned>]) -> bool {
 #[derive(Clone)]
 struct FragmentOwned {
   module: wgpu::ShaderModule,
+  device_id: u64,
   entry: Option<String>,
   targets: Vec<Option<ColorTargetOwned>>,
   constants: Vec<(String, f64)>,
@@ -3196,6 +3214,7 @@ fn fragment_state(
   }
   Ok(Some(FragmentOwned {
     module: module.module().clone(),
+    device_id: module.device_id,
     entry,
     targets,
     constants,

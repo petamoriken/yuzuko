@@ -172,6 +172,8 @@ interface GPUComputePassEncoder extends GPUBindingCommandsMixin, GPUObjectBase {
    * GPUBuffer, to perform the work being done by the current GPUComputePipeline
    * (i.e., set via GPUComputePassEncoder.setPipeline()).
    *
+   * A buffer from another device invalidates the encoder.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUComputePassEncoder/dispatchWorkgroupsIndirect)
    */
   dispatchWorkgroupsIndirect(
@@ -204,6 +206,8 @@ interface GPUComputePassEncoder extends GPUBindingCommandsMixin, GPUObjectBase {
    * Records a timestamp query. The device needs `timestamp-query`, and the
    * adapter must be able to write timestamps inside a pass.
    *
+   * A query set from another device invalidates the encoder.
+   *
    * @throws {@link DOMException} `NotSupportedError` when `timestamp-query`
    * is not enabled or the adapter cannot write timestamps inside a pass.
    * @throws {@link TypeError} When `querySet` is not a timestamp query set.
@@ -214,6 +218,8 @@ interface GPUComputePassEncoder extends GPUBindingCommandsMixin, GPUObjectBase {
   /**
    * The **`setPipeline()`** method of the GPUComputePassEncoder interface sets
    * the GPUComputePipeline to use for this compute pass.
+   *
+   * A pipeline from another device invalidates the encoder.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUComputePassEncoder/setPipeline)
    */
@@ -507,6 +513,8 @@ interface GPURenderCommandsMixin {
     firstInstance?: GPUSize32,
   ): void;
   /**
+   * A buffer from another device invalidates the encoder.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPURenderBundleEncoder/drawIndexedIndirect)
    */
   drawIndexedIndirect(
@@ -514,6 +522,8 @@ interface GPURenderCommandsMixin {
     indirectOffset: GPUSize64,
   ): void;
   /**
+   * A buffer from another device invalidates the encoder.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPURenderBundleEncoder/drawIndirect)
    */
   drawIndirect(indirectBuffer: GPUBuffer, indirectOffset: GPUSize64): void;
@@ -527,6 +537,8 @@ interface GPURenderCommandsMixin {
     size?: GPUSize64,
   ): void;
   /**
+   * A pipeline from another device invalidates the encoder.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPURenderBundleEncoder/setPipeline)
    */
   setPipeline(pipeline: GPURenderPipeline): void;
@@ -16765,6 +16777,8 @@ interface GPUDevice extends EventTarget {
    * be used in a GPURenderPassEncoder or GPURenderBundleEncoder.
    *
    * Blend state and alpha to coverage are applied. Multisample `count` is 1 or 4.
+   * A shader module or pipeline layout from another device records a validation
+   * error, and the pipeline is still returned.
    *
    * @throws {@link DOMException} `NotSupportedError` for `unclippedDepth`
    * without `depth-clip-control`, for `depth32float-stencil8` without that
@@ -16827,6 +16841,9 @@ interface GPUDevice extends EventTarget {
    * The **`createComputePipeline()`** method of the GPUDevice interface creates
    * a GPUComputePipeline that can control the compute shader stage and be used
    * in a GPUComputePassEncoder.
+   *
+   * A shader module or pipeline layout from another device records a validation
+   * error, and the pipeline is still returned.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/createComputePipeline)
    */
@@ -17955,6 +17972,8 @@ interface GPUCommandEncoder {
    * A color attachment may set `resolveTarget`. `depthSlice` selects one
    * slice of a 3D view. A slice on a view that is not 3D, a missing slice on
    * a 3D view, or a slice past that mip level's depth is a validation error.
+   * An occlusion or timestamp query set from another device invalidates the
+   * encoder.
    *
    * @throws {@link DOMException} `InvalidStateError` when the encoder is
    * finished or a pass is already open.
@@ -17967,6 +17986,8 @@ interface GPUCommandEncoder {
    * The **`beginComputePass()`** method of the GPUCommandEncoder interface
    * starts encoding a compute pass, returning a GPUComputePassEncoder that can
    * be used to control computation.
+   *
+   * A timestamp query set from another device invalidates the encoder.
    *
    * @throws {@link DOMException} `InvalidStateError` when the encoder is
    * finished or a pass is already open.
@@ -18083,6 +18104,9 @@ interface GPUCommandEncoder {
    * encodes a command that resolves a GPUQuerySet, copying the results into a
    * specified GPUBuffer.
    *
+   * A query set or destination buffer from another device invalidates the
+   * encoder.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCommandEncoder/resolveQuerySet)
    */
   resolveQuerySet(
@@ -18114,6 +18138,8 @@ interface GPUCommandEncoder {
   /**
    * Records a timestamp query. The device needs `timestamp-query`, and the
    * adapter must be able to write timestamps inside an encoder.
+   *
+   * A query set from another device invalidates the encoder.
    *
    * @throws {@link DOMException} `NotSupportedError` when `timestamp-query`
    * is not enabled or the adapter cannot write timestamps inside an encoder.
@@ -18242,7 +18268,11 @@ interface GPURenderPassEncoder {
     height: GPUIntegerCoordinate,
   ): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPURenderPassEncoder/setPipeline) */
+  /**
+   * A pipeline from another device invalidates the encoder.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPURenderPassEncoder/setPipeline)
+   */
   setPipeline(pipeline: GPURenderPipeline): void;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPURenderPassEncoder/setIndexBuffer) */
@@ -18300,10 +18330,18 @@ interface GPURenderPassEncoder {
     firstInstance?: number,
   ): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPURenderPassEncoder/drawIndirect) */
+  /**
+   * A buffer from another device invalidates the encoder.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPURenderPassEncoder/drawIndirect)
+   */
   drawIndirect(indirectBuffer: GPUBuffer, indirectOffset: number): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPURenderPassEncoder/drawIndexedIndirect) */
+  /**
+   * A buffer from another device invalidates the encoder.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPURenderPassEncoder/drawIndexedIndirect)
+   */
   drawIndexedIndirect(indirectBuffer: GPUBuffer, indirectOffset: number): void;
 
   /**
@@ -18330,6 +18368,8 @@ interface GPURenderPassEncoder {
    * The **`executeBundles()`** method of the GPURenderPassEncoder interface
    * executes commands previously recorded into the referenced GPURenderBundles,
    * as part of this render pass.
+   *
+   * A bundle from another device invalidates the encoder.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPURenderPassEncoder/executeBundles)
    */
@@ -18364,6 +18404,8 @@ interface GPURenderPassEncoder {
   /**
    * Records a timestamp query. The device needs `timestamp-query`, and the
    * adapter must be able to write timestamps inside a pass.
+   *
+   * A query set from another device invalidates the encoder.
    *
    * @throws {@link DOMException} `NotSupportedError` when `timestamp-query`
    * is not enabled or the adapter cannot write timestamps inside a pass.

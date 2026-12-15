@@ -6101,3 +6101,266 @@ Yuzuko.test(
     device.destroy();
   },
 );
+
+Yuzuko.test("a resource from another device invalidates the encoder", async () => {
+  const adapter = await adapterOrSkip();
+  if (!adapter) {
+    return;
+  }
+  const device = await adapter.requestDevice();
+  const other = await adapter.requestDevice();
+  const computeCode = "@compute @workgroup_size(1) fn main() {}";
+  const ownPipeline = device.createComputePipeline({
+    layout: "auto",
+    compute: { module: device.createShaderModule({ code: computeCode }) },
+  });
+  const otherPipeline = other.createComputePipeline({
+    layout: "auto",
+    compute: { module: other.createShaderModule({ code: computeCode }) },
+  });
+  const vertex = `@vertex fn main() -> @builtin(position) vec4f {
+    return vec4f(0);
+  }`;
+  const fragment = `@fragment fn main() -> @location(0) vec4f {
+    return vec4f(0);
+  }`;
+  function renderPipeline(source: GPUDevice): GPURenderPipeline {
+    return source.createRenderPipeline({
+      layout: "auto",
+      vertex: { module: source.createShaderModule({ code: vertex }) },
+      fragment: {
+        module: source.createShaderModule({ code: fragment }),
+        targets: [{ format: "rgba8unorm" }],
+      },
+    });
+  }
+  const ownRender = renderPipeline(device);
+  const otherRender = renderPipeline(other);
+  const color = device.createTexture({
+    size: [1, 1],
+    format: "rgba8unorm",
+    usage: GPUTextureUsage.RENDER_ATTACHMENT,
+  });
+  const attachment = {
+    view: color.createView(),
+    loadOp: "clear" as const,
+    storeOp: "store" as const,
+    clearValue: { r: 0, g: 0, b: 0, a: 1 },
+  };
+
+  async function finishError(
+    encode: (encoder: GPUCommandEncoder) => void,
+  ): Promise<boolean> {
+    device.pushErrorScope("validation");
+    const encoder = device.createCommandEncoder();
+    encode(encoder);
+    encoder.finish();
+    return (await device.popErrorScope()) instanceof GPUValidationError;
+  }
+
+  assert(
+    await finishError((encoder) => {
+      const pass = encoder.beginComputePass();
+      pass.setPipeline(otherPipeline);
+      pass.end();
+    }),
+    "compute pipeline",
+  );
+  assert(
+    !(await finishError((encoder) => {
+      const pass = encoder.beginComputePass();
+      pass.setPipeline(ownPipeline);
+      pass.end();
+    })),
+    "same device pipeline",
+  );
+
+  const otherIndirect = other.createBuffer({
+    size: 16,
+    usage: GPUBufferUsage.INDIRECT,
+  });
+  const ownIndirect = device.createBuffer({
+    size: 16,
+    usage: GPUBufferUsage.INDIRECT,
+  });
+  assert(
+    await finishError((encoder) => {
+      const pass = encoder.beginComputePass();
+      pass.setPipeline(ownPipeline);
+      pass.dispatchWorkgroupsIndirect(otherIndirect, 0);
+      pass.end();
+    }),
+    "indirect dispatch",
+  );
+  assert(
+    !(await finishError((encoder) => {
+      const pass = encoder.beginComputePass();
+      pass.setPipeline(ownPipeline);
+      pass.dispatchWorkgroupsIndirect(ownIndirect, 0);
+      pass.end();
+    })),
+    "same device indirect dispatch",
+  );
+  assert(
+    await finishError((encoder) => {
+      const pass = encoder.beginRenderPass({
+        colorAttachments: [attachment],
+      });
+      pass.setPipeline(otherRender);
+      pass.end();
+    }),
+    "render pipeline",
+  );
+  assert(
+    await finishError((encoder) => {
+      const pass = encoder.beginRenderPass({
+        colorAttachments: [attachment],
+      });
+      pass.setPipeline(ownRender);
+      pass.drawIndirect(otherIndirect, 0);
+      pass.end();
+    }),
+    "indirect draw",
+  );
+  assert(
+    !(await finishError((encoder) => {
+      const pass = encoder.beginRenderPass({
+        colorAttachments: [attachment],
+      });
+      pass.setPipeline(ownRender);
+      pass.drawIndirect(ownIndirect, 0);
+      pass.end();
+    })),
+    "same device render pipeline",
+  );
+
+  device.pushErrorScope("validation");
+  const bundleEncoder = device.createRenderBundleEncoder({
+    colorFormats: ["rgba8unorm"],
+  });
+  bundleEncoder.setPipeline(otherRender);
+  bundleEncoder.finish();
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "bundle pipeline",
+  );
+  device.pushErrorScope("validation");
+  const indirectBundle = device.createRenderBundleEncoder({
+    colorFormats: ["rgba8unorm"],
+  });
+  indirectBundle.setPipeline(ownRender);
+  indirectBundle.drawIndirect(otherIndirect, 0);
+  indirectBundle.finish();
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "bundle indirect draw",
+  );
+
+  const otherBundle = other
+    .createRenderBundleEncoder({ colorFormats: ["rgba8unorm"] })
+    .finish();
+  const ownBundle = device
+    .createRenderBundleEncoder({ colorFormats: ["rgba8unorm"] })
+    .finish();
+  assert(
+    await finishError((encoder) => {
+      const pass = encoder.beginRenderPass({
+        colorAttachments: [attachment],
+      });
+      pass.executeBundles([otherBundle]);
+      pass.end();
+    }),
+    "bundle",
+  );
+  assert(
+    !(await finishError((encoder) => {
+      const pass = encoder.beginRenderPass({
+        colorAttachments: [attachment],
+      });
+      pass.executeBundles([ownBundle]);
+      pass.end();
+    })),
+    "same device bundle",
+  );
+
+  const otherQueries = other.createQuerySet({ type: "occlusion", count: 1 });
+  const ownQueries = device.createQuerySet({ type: "occlusion", count: 1 });
+  const otherResolve = other.createBuffer({
+    size: 8,
+    usage: GPUBufferUsage.QUERY_RESOLVE,
+  });
+  const ownResolve = device.createBuffer({
+    size: 8,
+    usage: GPUBufferUsage.QUERY_RESOLVE,
+  });
+  assert(
+    await finishError((encoder) => {
+      encoder.resolveQuerySet(otherQueries, 0, 1, ownResolve, 0);
+    }),
+    "query set",
+  );
+  assert(
+    await finishError((encoder) => {
+      encoder.resolveQuerySet(ownQueries, 0, 1, otherResolve, 0);
+    }),
+    "resolve buffer",
+  );
+  assert(
+    !(await finishError((encoder) => {
+      encoder.resolveQuerySet(ownQueries, 0, 1, ownResolve, 0);
+    })),
+    "same device resolve",
+  );
+  assert(
+    await finishError((encoder) => {
+      const pass = encoder.beginRenderPass({
+        colorAttachments: [attachment],
+        occlusionQuerySet: otherQueries,
+      });
+      pass.end();
+    }),
+    "occlusion query set",
+  );
+
+  device.pushErrorScope("validation");
+  device.createRenderPipeline({
+    layout: "auto",
+    vertex: { module: device.createShaderModule({ code: vertex }) },
+    fragment: {
+      module: other.createShaderModule({ code: fragment }),
+      targets: [{ format: "rgba8unorm" }],
+    },
+  });
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "fragment module",
+  );
+  const asyncRejected = await device
+    .createRenderPipelineAsync({
+      layout: "auto",
+      vertex: { module: device.createShaderModule({ code: vertex }) },
+      fragment: {
+        module: other.createShaderModule({ code: fragment }),
+        targets: [{ format: "rgba8unorm" }],
+      },
+    })
+    .then(
+      () => false,
+      (error: unknown) => error instanceof GPUPipelineError,
+    );
+  assert(asyncRejected, "async fragment module");
+  device.pushErrorScope("validation");
+  device.createRenderPipeline({
+    layout: "auto",
+    vertex: { module: device.createShaderModule({ code: vertex }) },
+    fragment: {
+      module: device.createShaderModule({ code: fragment }),
+      targets: [{ format: "rgba8unorm" }],
+    },
+  });
+  assert((await device.popErrorScope()) === null, "same device shaders");
+
+  color.destroy();
+  device.destroy();
+  other.destroy();
+});

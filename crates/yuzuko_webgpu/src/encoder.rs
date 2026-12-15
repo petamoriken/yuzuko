@@ -112,6 +112,7 @@ struct DepthTarget {
 
 struct TimestampWrite {
   query_set: wgpu::QuerySet,
+  device_id: u64,
   beginning: Option<u32>,
   end: Option<u32>,
 }
@@ -414,6 +415,12 @@ impl GpuCommandEncoder {
     let occlusion = occlusion_query_set(scope, object)?;
     let timestamps = timestamp_writes(scope, object)?;
     let max_draws = max_draw_count(scope, object)?;
+    let device_id = encoder_device(self.id)?;
+    let foreign_query =
+      occlusion.as_ref().is_some_and(|(_, id)| *id != device_id)
+        || timestamps
+          .as_ref()
+          .is_some_and(|writes| writes.device_id != device_id);
     ENCODERS.with(|encoders| {
       let mut encoders = encoders.borrow_mut();
       let slot = encoders.get_mut(&self.id).ok_or_else(|| {
@@ -428,14 +435,14 @@ impl GpuCommandEncoder {
       slot.pass = Some(OpenPass::Render(PassRecord {
         colors,
         depth,
-        occlusion,
+        occlusion: occlusion.map(|(set, _)| set),
         occlusion_open: false,
         timestamps,
         commands: Vec::new(),
         max_draws,
         draws: 0,
         draws_exceeded: false,
-        invalid: false,
+        invalid: foreign_query,
       }));
       Ok(())
     })?;
@@ -463,6 +470,10 @@ impl GpuCommandEncoder {
       }
       _ => (None, None),
     };
+    let device_id = encoder_device(self.id)?;
+    let foreign_query = timestamps
+      .as_ref()
+      .is_some_and(|writes| writes.device_id != device_id);
     ENCODERS.with(|encoders| {
       let mut encoders = encoders.borrow_mut();
       let slot = encoders.get_mut(&self.id).ok_or_else(|| {
@@ -477,7 +488,7 @@ impl GpuCommandEncoder {
       slot.pass = Some(OpenPass::Compute(ComputeRecord {
         timestamps,
         commands: Vec::new(),
-        invalid: false,
+        invalid: foreign_query,
       }));
       Ok(())
     })?;
@@ -762,6 +773,12 @@ impl GpuCommandEncoder {
       "The query destination is not a buffer",
     )?;
     destination.alive()?;
+    let encoder_id = encoder_device(self.id)?;
+    if query_set.device_id() != encoder_id
+      || destination.device_id() != encoder_id
+    {
+      return invalidate_encoder(self.id);
+    }
     let first = first_query.0;
     let count = query_count.0;
     if query_set.is_destroyed() {
@@ -868,7 +885,11 @@ impl GpuCommandEncoder {
       encoder_features(self.id)?,
       wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS,
     )?;
-    let (set, index) = timestamp_query(scope, query_set, query_index.0)?;
+    let (set, index, query_device) =
+      timestamp_query(scope, query_set, query_index.0)?;
+    if query_device != encoder_device(self.id)? {
+      return invalidate_encoder(self.id);
+    }
     with_idle_encoder(self.id, |encoder| {
       encoder.write_timestamp(&set, index);
       Ok(())
@@ -1087,6 +1108,13 @@ impl GpuRenderPass {
       resource::host_pipeline(scope, pipeline).ok_or_else(|| {
         OpError::type_("setPipeline requires a GPURenderPipeline")
       })?;
+    let device_id = encoder_device(self.encoder)?;
+    if pipeline.device_id() != device_id {
+      return self.with_render(|record| {
+        record.invalid = true;
+        Ok(())
+      });
+    }
     self.push(PassCommand::Pipeline(
       pipeline.pipeline().clone(),
       pipeline.steps(),
@@ -1237,11 +1265,13 @@ impl GpuRenderPass {
     buffer: v8::Local<v8::Value>,
     offset: js::GpuSize64,
   ) -> Result<(), OpError> {
+    let device_id = encoder_device(self.encoder)?;
     let bind = indirect_bind(
       scope,
       buffer,
       offset.0,
       16,
+      device_id,
       "drawIndirect requires a GPUBuffer",
     )?;
     self.with_render(|record| {
@@ -1264,11 +1294,13 @@ impl GpuRenderPass {
     buffer: v8::Local<v8::Value>,
     offset: js::GpuSize64,
   ) -> Result<(), OpError> {
+    let device_id = encoder_device(self.encoder)?;
     let bind = indirect_bind(
       scope,
       buffer,
       offset.0,
       20,
+      device_id,
       "drawIndexedIndirect requires a GPUBuffer",
     )?;
     self.with_render(|record| {
@@ -1331,6 +1363,7 @@ impl GpuRenderPass {
   ) -> Result<(), OpError> {
     let array = v8::Local::<v8::Array>::try_from(bundles)
       .map_err(|_| OpError::type_("executeBundles requires a sequence"))?;
+    let pass_device = encoder_device(self.encoder)?;
     let mut recorded = Vec::new();
     let mut draws = 0u64;
     let mut rejected = false;
@@ -1340,6 +1373,10 @@ impl GpuRenderPass {
         OpError::type_("executeBundles requires GPURenderBundle objects")
       })?;
       draws = draws.saturating_add(bundle.draws);
+      if bundle.device_id != pass_device {
+        rejected = true;
+        continue;
+      }
       match &bundle.bundle {
         Some(inner) => recorded.push(inner.clone()),
         None => rejected = true,
@@ -1377,7 +1414,15 @@ impl GpuRenderPass {
       encoder_features(self.encoder)?,
       wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES,
     )?;
-    let (set, index) = timestamp_query(scope, query_set, query_index.0)?;
+    let (set, index, query_device) =
+      timestamp_query(scope, query_set, query_index.0)?;
+    let device_id = encoder_device(self.encoder)?;
+    if query_device != device_id {
+      return self.with_render(|record| {
+        record.invalid = true;
+        Ok(())
+      });
+    }
     self.push(PassCommand::WriteTimestamp {
       query_set: set,
       index,
@@ -1531,6 +1576,13 @@ impl GpuComputePass {
       .ok_or_else(|| {
         OpError::type_("setPipeline requires a GPUComputePipeline")
       })?;
+    let device_id = encoder_device(self.encoder)?;
+    if pipeline.device_id() != device_id {
+      return self.with_compute(|record| {
+        record.invalid = true;
+        Ok(())
+      });
+    }
     self.push(ComputeCommand::Pipeline(
       pipeline.pipeline().clone(),
       pipeline.immediate_size(),
@@ -1606,11 +1658,13 @@ impl GpuComputePass {
     buffer: v8::Local<v8::Value>,
     offset: js::GpuSize64,
   ) -> Result<(), OpError> {
+    let device_id = encoder_device(self.encoder)?;
     let bind = indirect_bind(
       scope,
       buffer,
       offset.0,
       12,
+      device_id,
       "dispatchWorkgroupsIndirect requires a GPUBuffer",
     )?;
     self.with_compute(|record| {
@@ -1648,7 +1702,15 @@ impl GpuComputePass {
       encoder_features(self.encoder)?,
       wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES,
     )?;
-    let (set, index) = timestamp_query(scope, query_set, query_index.0)?;
+    let (set, index, query_device) =
+      timestamp_query(scope, query_set, query_index.0)?;
+    let device_id = encoder_device(self.encoder)?;
+    if query_device != device_id {
+      return self.with_compute(|record| {
+        record.invalid = true;
+        Ok(())
+      });
+    }
     self.push(ComputeCommand::WriteTimestamp {
       query_set: set,
       index,
@@ -1819,6 +1881,13 @@ impl GpuRenderBundleEncoder {
       resource::host_pipeline(scope, pipeline).ok_or_else(|| {
         OpError::type_("setPipeline requires a GPURenderPipeline")
       })?;
+    let device_id = self.device_id()?;
+    if pipeline.device_id() != device_id {
+      return self.with_slot(|slot| {
+        slot.invalid = true;
+        Ok(())
+      });
+    }
     self.push(BundleCommand::Pipeline(
       pipeline.pipeline().clone(),
       pipeline.steps(),
@@ -2005,11 +2074,13 @@ impl GpuRenderBundleEncoder {
     buffer: v8::Local<v8::Value>,
     offset: js::GpuSize64,
   ) -> Result<(), OpError> {
+    let device_id = self.device_id()?;
     let bind = indirect_bind(
       scope,
       buffer,
       offset.0,
       16,
+      device_id,
       "drawIndirect requires a GPUBuffer",
     )?;
     self.with_slot(|slot| {
@@ -2031,11 +2102,13 @@ impl GpuRenderBundleEncoder {
     buffer: v8::Local<v8::Value>,
     offset: js::GpuSize64,
   ) -> Result<(), OpError> {
+    let device_id = self.device_id()?;
     let bind = indirect_bind(
       scope,
       buffer,
       offset.0,
       20,
+      device_id,
       "drawIndexedIndirect requires a GPUBuffer",
     )?;
     self.with_slot(|slot| {
@@ -2128,6 +2201,7 @@ impl GpuRenderBundleEncoder {
       return Ok(New(GpuRenderBundle {
         bundle: None,
         draws,
+        device_id,
         label: ObjectLabel::new(descriptor_label(scope, descriptor)?),
       }));
     }
@@ -2151,6 +2225,7 @@ impl GpuRenderBundleEncoder {
     Ok(New(GpuRenderBundle {
       bundle,
       draws,
+      device_id,
       label: ObjectLabel::new(descriptor_label(scope, descriptor)?),
     }))
   }
@@ -2239,6 +2314,7 @@ impl GpuRenderBundleEncoder {
 pub struct GpuRenderBundle {
   bundle: Option<wgpu::RenderBundle>,
   draws: u64,
+  device_id: u64,
   label: ObjectLabel,
 }
 
@@ -3033,7 +3109,7 @@ fn timestamp_query(
   scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
   query_index: u32,
-) -> Result<(wgpu::QuerySet, u32), OpError> {
+) -> Result<(wgpu::QuerySet, u32, u64), OpError> {
   let query = resource::host_query_set(scope, value)
     .ok_or_else(|| OpError::type_("writeTimestamp requires a GPUQuerySet"))?;
   if query.kind() != QueryKind::Timestamp {
@@ -3046,7 +3122,7 @@ fn timestamp_query(
   } else {
     query_index
   };
-  Ok((query.query_set(), index))
+  Ok((query.query_set(), index, query.device_id()))
 }
 
 fn with_idle_encoder(
@@ -3342,7 +3418,7 @@ fn aspect_ops<T: Copy>(
 fn occlusion_query_set(
   scope: &mut v8::PinScope,
   descriptor: v8::Local<v8::Object>,
-) -> Result<Option<wgpu::QuerySet>, OpError> {
+) -> Result<Option<(wgpu::QuerySet, u64)>, OpError> {
   let Some(value) = js::get(scope, descriptor, "occlusionQuerySet")? else {
     return Ok(None);
   };
@@ -3356,7 +3432,7 @@ fn occlusion_query_set(
       "occlusionQuerySet must be an occlusion query set",
     ));
   }
-  Ok(Some(query.query_set()))
+  Ok(Some((query.query_set(), query.device_id())))
 }
 
 fn timestamp_writes(
@@ -3392,6 +3468,7 @@ fn timestamp_writes(
   }
   Ok(Some(TimestampWrite {
     query_set: query.query_set(),
+    device_id: query.device_id(),
     beginning,
     end,
   }))
@@ -3990,9 +4067,13 @@ fn indirect_bind(
   value: v8::Local<v8::Value>,
   offset: u64,
   bytes: u64,
+  device_id: u64,
   message: &str,
 ) -> Result<Option<(wgpu::Buffer, u64)>, OpError> {
   let host = host_gpu_buffer(scope, value, message)?;
+  if host.device_id() != device_id {
+    return Ok(None);
+  }
   let buffer = host.alive()?;
   let in_range = offset.is_multiple_of(4)
     && offset.saturating_add(bytes) <= host.byte_size();
