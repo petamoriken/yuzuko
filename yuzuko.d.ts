@@ -228,6 +228,8 @@ interface GPUComputePassEncoder extends GPUBindingCommandsMixin, GPUObjectBase {
 
 interface GPUBindingCommandsMixin {
   /**
+   * A bind group from another device invalidates the encoder.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUComputePassEncoder/setBindGroup)
    */
   setBindGroup(
@@ -18292,7 +18294,11 @@ interface GPURenderPassEncoder {
     size?: number,
   ): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPURenderPassEncoder/setBindGroup) */
+  /**
+   * A bind group from another device invalidates the encoder.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPURenderPassEncoder/setBindGroup)
+   */
   setBindGroup(
     index: number,
     bindGroup: GPUBindGroup | null,

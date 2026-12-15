@@ -1293,6 +1293,7 @@ impl GpuBindGroupLayout {
 
 pub struct GpuBindGroup {
   group: wgpu::BindGroup,
+  device_id: u64,
   label: ObjectLabel,
 }
 
@@ -1307,6 +1308,10 @@ unsafe impl v8::cppgc::GarbageCollected for GpuBindGroup {
 impl GpuBindGroup {
   pub fn group(&self) -> &wgpu::BindGroup {
     &self.group
+  }
+
+  pub(crate) fn device_id(&self) -> u64 {
+    self.device_id
   }
 }
 
@@ -2289,6 +2294,7 @@ pub fn create_pipeline_layout(
 
 pub fn create_bind_group(
   scope: &mut v8::PinScope,
+  device_id: u64,
   handle: &Handle,
   descriptor: v8::Local<v8::Value>,
 ) -> Result<New<GpuBindGroup>, OpError> {
@@ -2342,6 +2348,7 @@ pub fn create_bind_group(
   drop(silenced);
   Ok(New(GpuBindGroup {
     group,
+    device_id,
     label: ObjectLabel::new(label),
   }))
 }

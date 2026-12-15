@@ -6412,6 +6412,68 @@ Yuzuko.test("a resource from another device invalidates the encoder", async () =
   otherDepth.destroy();
   ownDepth.destroy();
   otherColor.destroy();
+  const ownUniform = device.createBuffer({
+    size: 4,
+    usage: GPUBufferUsage.UNIFORM,
+  });
+  const otherUniform = other.createBuffer({
+    size: 4,
+    usage: GPUBufferUsage.UNIFORM,
+  });
+  const ownLayout = device.createBindGroupLayout({
+    entries: [
+      {
+        binding: 0,
+        visibility: GPUShaderStage.COMPUTE,
+        buffer: { type: "uniform" },
+      },
+    ],
+  });
+  const otherLayout = other.createBindGroupLayout({
+    entries: [
+      {
+        binding: 0,
+        visibility: GPUShaderStage.COMPUTE,
+        buffer: { type: "uniform" },
+      },
+    ],
+  });
+  const ownGroup = device.createBindGroup({
+    layout: ownLayout,
+    entries: [{ binding: 0, resource: { buffer: ownUniform } }],
+  });
+  const otherGroup = other.createBindGroup({
+    layout: otherLayout,
+    entries: [{ binding: 0, resource: { buffer: otherUniform } }],
+  });
+  assert(
+    await finishError((encoder) => {
+      const pass = encoder.beginComputePass();
+      pass.setBindGroup(0, otherGroup);
+      pass.end();
+    }),
+    "bind group",
+  );
+  assert(
+    !(await finishError((encoder) => {
+      const pass = encoder.beginComputePass();
+      pass.setBindGroup(0, ownGroup);
+      pass.end();
+    })),
+    "same device bind group",
+  );
+  device.pushErrorScope("validation");
+  const groupBundle = device.createRenderBundleEncoder({
+    colorFormats: ["rgba8unorm"],
+  });
+  groupBundle.setBindGroup(0, otherGroup);
+  groupBundle.finish();
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "bundle bind group",
+  );
+  ownUniform.destroy();
+  otherUniform.destroy();
   device.pushErrorScope("validation");
   device.createRenderPipeline({
     layout: "auto",

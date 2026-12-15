@@ -1181,17 +1181,24 @@ impl GpuRenderPass {
     start: Option<js::GpuSize64>,
     length: Option<js::GpuSize32>,
   ) -> Result<(), OpError> {
-    let (group, offsets) = bind_group(
+    let bound = bind_group(
       scope,
       group,
       offsets,
       start.map(|value| value.0),
       length.map(|value| value.0),
     )?;
+    let device_id = encoder_device(self.encoder)?;
+    if bound.device_id.is_some_and(|id| id != device_id) {
+      return self.with_render(|record| {
+        record.invalid = true;
+        Ok(())
+      });
+    }
     self.push(PassCommand::Bind {
       index: index.0,
-      group,
-      offsets,
+      group: bound.group,
+      offsets: bound.offsets,
     })
   }
 
@@ -1607,17 +1614,24 @@ impl GpuComputePass {
     start: Option<js::GpuSize64>,
     length: Option<js::GpuSize32>,
   ) -> Result<(), OpError> {
-    let (group, offsets) = bind_group(
+    let bound = bind_group(
       scope,
       group,
       offsets,
       start.map(|value| value.0),
       length.map(|value| value.0),
     )?;
+    let device_id = encoder_device(self.encoder)?;
+    if bound.device_id.is_some_and(|id| id != device_id) {
+      return self.with_compute(|record| {
+        record.invalid = true;
+        Ok(())
+      });
+    }
     self.push(ComputeCommand::Bind {
       index: index.0,
-      group,
-      offsets,
+      group: bound.group,
+      offsets: bound.offsets,
     })
   }
 
@@ -1989,17 +2003,24 @@ impl GpuRenderBundleEncoder {
     start: Option<js::GpuSize64>,
     length: Option<js::GpuSize32>,
   ) -> Result<(), OpError> {
-    let (group, offsets) = bind_group(
+    let bound = bind_group(
       scope,
       group,
       offsets,
       start.map(|value| value.0),
       length.map(|value| value.0),
     )?;
+    let device_id = self.device_id()?;
+    if bound.device_id.is_some_and(|id| id != device_id) {
+      return self.with_slot(|slot| {
+        slot.invalid = true;
+        Ok(())
+      });
+    }
     self.push(BundleCommand::Bind {
       index: index.0,
-      group,
-      offsets,
+      group: bound.group,
+      offsets: bound.offsets,
     })
   }
 
@@ -4097,13 +4118,19 @@ fn indirect_bind(
   Ok(Some((buffer, offset)))
 }
 
+struct BoundGroup {
+  group: Option<wgpu::BindGroup>,
+  device_id: Option<u64>,
+  offsets: Vec<u32>,
+}
+
 fn bind_group(
   scope: &mut v8::PinScope,
   group: v8::Local<v8::Value>,
   offsets: Option<v8::Local<v8::Value>>,
   start: Option<u64>,
   length: Option<u32>,
-) -> Result<(Option<wgpu::BindGroup>, Vec<u32>), OpError> {
+) -> Result<BoundGroup, OpError> {
   let offsets = match offsets {
     Some(value) if !value.is_null_or_undefined() => {
       offset_list(scope, value, start, length)?
@@ -4116,11 +4143,19 @@ fn bind_group(
         "A null bind group cannot have dynamic offsets",
       ));
     }
-    return Ok((None, offsets));
+    return Ok(BoundGroup {
+      group: None,
+      device_id: None,
+      offsets,
+    });
   }
   let group = resource::host_bind_group(scope, group)
     .ok_or_else(|| OpError::type_("setBindGroup requires a GPUBindGroup"))?;
-  Ok((Some(group.group().clone()), offsets))
+  Ok(BoundGroup {
+    device_id: Some(group.device_id()),
+    group: Some(group.group().clone()),
+    offsets,
+  })
 }
 
 fn offset_list(

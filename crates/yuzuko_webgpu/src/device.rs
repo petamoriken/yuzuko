@@ -347,7 +347,7 @@ impl GpuDevice {
     scope: &mut v8::PinScope,
     descriptor: v8::Local<v8::Value>,
   ) -> Result<New<resource::GpuBindGroup>, OpError> {
-    resource::create_bind_group(scope, &self.require()?, descriptor)
+    resource::create_bind_group(scope, self.id, &self.require()?, descriptor)
   }
 
   fn create_render_pipeline(
