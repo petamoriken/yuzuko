@@ -46,7 +46,11 @@ impl Engine {
   }
 
   pub fn has_query(&self, query: u64) -> bool {
-    query != 0 && self.draw.queries.contains_key(crate::draw::key(query))
+    self
+      .draw
+      .queries
+      .get(crate::draw::key(query))
+      .is_some_and(|stored| stored.begun)
   }
 
   pub fn begin_query(&mut self, target: u32, query: u64) {
@@ -78,6 +82,7 @@ impl Engine {
     stored.result = 0;
     stored.active = true;
     stored.available = false;
+    stored.begun = true;
     self.set_query_slot(target, Some(key));
   }
 

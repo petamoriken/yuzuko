@@ -216,19 +216,30 @@ pub(crate) fn buffer_data(
   let target = u32::from_v8(scope, args.get(0))?;
   let usage = u32::from_v8(scope, args.get(2))?;
   let source = args.get(1);
-  let bytes = if source.is_number() {
-    match byte_size(f64::from_v8(scope, source)?) {
-      Ok(size) => vec![0u8; size],
-      Err(true) => {
-        return Err(OpError::type_("The buffer size is not a number"));
-      }
-      Err(false) => {
-        gl_error(id, INVALID_VALUE);
-        return Ok(());
+  // `null` and `undefined` select the nullable buffer overload. WebGL
+  // rejects that with `INVALID_VALUE`. Any other non-buffer uses the size
+  // overload, and `ToNumber` of `NaN` is a zero-length allocation.
+  let bytes = if source.is_null_or_undefined() {
+    gl_error(id, INVALID_VALUE);
+    return Ok(());
+  } else if host::is_buffer_source(scope, source) {
+    host::copy_source(scope, source)?
+  } else {
+    let number = f64::from_v8(scope, source)?;
+    if number.is_nan() {
+      Vec::new()
+    } else {
+      match byte_size(number) {
+        Ok(size) => vec![0u8; size],
+        Err(true) => {
+          return Err(OpError::type_("The buffer size is not a number"));
+        }
+        Err(false) => {
+          gl_error(id, INVALID_VALUE);
+          return Ok(());
+        }
       }
     }
-  } else {
-    host::copy_source(scope, source)?
   };
   if !usage_ok(webgl2, usage) {
     gl_error(id, INVALID_ENUM);
@@ -247,7 +258,11 @@ pub(crate) fn buffer_sub_data(
 ) -> Result<(), OpError> {
   let target = u32::from_v8(scope, args.get(0))?;
   let offset = i32::from_v8(scope, args.get(1))?;
-  let bytes = host::copy_source(scope, args.get(2))?;
+  let source = args.get(2);
+  if !host::is_buffer_source(scope, source) {
+    return Err(OpError::type_("Expected a BufferSource"));
+  }
+  let bytes = host::copy_source(scope, source)?;
   let _ = host::with_engine(id, |engine| {
     engine.buffer_sub_data(target, offset, &bytes);
   });
@@ -2870,10 +2885,18 @@ pub(crate) fn get_uniform(
   program: v8::Local<v8::Value>,
   location: v8::Local<v8::Value>,
 ) -> Result<Js, OpError> {
-  let Some(program) = nullable_program(scope, id, program)? else {
+  let Some(program) =
+    required::<WebGLProgram>(scope, id, program, "Expected a WebGLProgram")?
+  else {
     return Ok(Js::null(scope));
   };
-  let Some(key) = location_key(scope, id, location)? else {
+  let Some(key) = required::<WebGLUniformLocation>(
+    scope,
+    id,
+    location,
+    "Expected a WebGLUniformLocation",
+  )?
+  else {
     return Ok(Js::null(scope));
   };
   let value = host::with_engine(id, |engine| engine.read_uniform(program, key));
@@ -3971,34 +3994,6 @@ where
   }
   match host::object_ref::<T>(scope, id, value, expected)? {
     ObjectRef::Null => Err(OpError::type_(expected)),
-    ObjectRef::Key(key) => Ok(Some(key)),
-    ObjectRef::Foreign => {
-      gl_error(id, INVALID_OPERATION);
-      Ok(None)
-    }
-  }
-}
-
-/// `WebGLProgram?`. Null records `INVALID_OPERATION`. A foreign program does too.
-fn nullable_program(
-  scope: &mut v8::PinScope,
-  id: u64,
-  value: v8::Local<v8::Value>,
-) -> Result<Option<u64>, OpError> {
-  if value.is_null_or_undefined() {
-    gl_error(id, INVALID_OPERATION);
-    return Ok(None);
-  }
-  match host::object_ref::<WebGLProgram>(
-    scope,
-    id,
-    value,
-    "Expected a WebGLProgram",
-  )? {
-    ObjectRef::Null => {
-      gl_error(id, INVALID_OPERATION);
-      Ok(None)
-    }
     ObjectRef::Key(key) => Ok(Some(key)),
     ObjectRef::Foreign => {
       gl_error(id, INVALID_OPERATION);

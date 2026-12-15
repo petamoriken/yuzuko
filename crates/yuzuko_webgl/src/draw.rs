@@ -360,6 +360,8 @@ pub(crate) struct GpuSampler {
   pub(crate) compare_func: u32,
   pub(crate) max_anisotropy: f32,
   pub(crate) gpu: Option<wgpu::Sampler>,
+  /// `isSampler` stays false until the first successful bind.
+  pub(crate) bound: bool,
 }
 
 pub(crate) struct GpuQuery {
@@ -367,6 +369,8 @@ pub(crate) struct GpuQuery {
   pub(crate) result: u64,
   pub(crate) active: bool,
   pub(crate) available: bool,
+  /// `isQuery` stays false until the first successful begin.
+  pub(crate) begun: bool,
 }
 
 impl GpuQuery {
@@ -376,6 +380,7 @@ impl GpuQuery {
       result: 0,
       active: false,
       available: false,
+      begun: false,
     }
   }
 }
@@ -394,6 +399,9 @@ struct GpuFeedback {
   paused: bool,
   mode: u32,
   program: Option<ProgramKey>,
+  /// `isTransformFeedback` stays false until the first successful bind.
+  /// The default object is created already bound.
+  bound: bool,
 }
 
 impl GpuFeedback {
@@ -405,6 +413,7 @@ impl GpuFeedback {
       paused: false,
       mode: 0,
       program: None,
+      bound: false,
     }
   }
 }
@@ -423,6 +432,7 @@ impl GpuSampler {
       compare_func: 0x0203,
       max_anisotropy: 1.0,
       gpu: None,
+      bound: false,
     }
   }
 }
@@ -497,7 +507,9 @@ pub struct State {
 impl State {
   pub fn new() -> Self {
     let mut feedbacks = SlotMap::with_key();
-    let default_feedback = feedbacks.insert(GpuFeedback::fresh());
+    let mut initial = GpuFeedback::fresh();
+    initial.bound = true;
+    let default_feedback = feedbacks.insert(initial);
     Self {
       buffers: SlotMap::with_key(),
       vertex_cache: VertexCache::default(),
@@ -1055,7 +1067,9 @@ impl Engine {
       self.set_error(INVALID_OPERATION);
       return;
     }
-    if index as usize >= MAX_ATTRIBS {
+    if index as usize >= MAX_ATTRIBS
+      || name.chars().count() > glsl::identifier_limit(self.version >= 2)
+    {
       self.set_error(INVALID_VALUE);
       return;
     }
@@ -1316,11 +1330,23 @@ impl Engine {
   }
 
   pub fn attrib_location(&mut self, program: u64, name: &str) -> i32 {
+    // A name past the identifier limit, or a character GLSL cannot spell,
+    // is `INVALID_VALUE` before the program is examined.
+    if name.chars().count() > glsl::identifier_limit(self.version >= 2)
+      || name
+        .chars()
+        .any(|ch| !ch.is_ascii_alphanumeric() && ch != '_')
+    {
+      self.set_error(INVALID_VALUE);
+      return -1;
+    }
     let Some(record) = self.draw.programs.get(key(program)) else {
-      self.set_error(INVALID_OPERATION);
+      // A deleted program is `INVALID_VALUE`.
+      self.set_error(INVALID_VALUE);
       return -1;
     };
     let Some(linked) = record.linked.as_ref() else {
+      self.set_error(INVALID_OPERATION);
       return -1;
     };
     linked
@@ -3432,11 +3458,11 @@ impl Engine {
   }
 
   pub fn has_transform_feedback(&self, feedback: u64) -> bool {
-    feedback != 0
-      && self
-        .draw
-        .feedbacks
-        .contains_key(key::<FeedbackKey>(feedback))
+    self
+      .draw
+      .feedbacks
+      .get(key::<FeedbackKey>(feedback))
+      .is_some_and(|stored| stored.bound)
   }
 
   pub fn bind_transform_feedback(&mut self, target: u32, feedback: u64) {
@@ -3457,10 +3483,11 @@ impl Engine {
       return;
     }
     let key = key::<FeedbackKey>(feedback);
-    if self.draw.feedbacks.get(key).is_none() {
+    let Some(stored) = self.draw.feedbacks.get_mut(key) else {
       self.set_error(INVALID_OPERATION);
       return;
-    }
+    };
+    stored.bound = true;
     self.draw.bound_feedback = key;
   }
 
@@ -5166,8 +5193,7 @@ fn describe(
 }
 
 fn uniform_name_rejected(name: &str, webgl2: bool) -> bool {
-  let max = if webgl2 { 1024 } else { 256 };
-  if name.chars().count() > max {
+  if name.chars().count() > glsl::identifier_limit(webgl2) {
     return true;
   }
   name.chars().any(|ch| {

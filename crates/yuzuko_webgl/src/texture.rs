@@ -221,7 +221,8 @@ struct Level {
 }
 
 pub struct Texture {
-  target: u32,
+  /// `0` until the first successful bind. `isTexture` stays false until then.
+  pub(crate) target: u32,
   levels: Vec<Option<Level>>,
   /// Transfer format of the last definition. `texSubImage` must match it.
   format: u32,
@@ -1748,6 +1749,12 @@ impl Engine {
       self.set_error(INVALID_ENUM);
       None
     })?;
+    // WebGL 1 has no 3D or 2D-array target. The enum is invalid even when
+    // nothing is bound, which would otherwise be `INVALID_OPERATION`.
+    if self.version < 2 && matches!(slot, 2 | 3) {
+      self.set_error(INVALID_ENUM);
+      return None;
+    }
     let unit = self.draw.active_texture;
     let key = self.draw.units.get(unit).and_then(|unit| unit.bound[slot]);
     if key.is_none() {
@@ -1782,7 +1789,11 @@ impl Engine {
   }
 
   pub fn has_texture(&self, texture: u64) -> bool {
-    texture != 0 && self.draw.textures.contains_key(key(texture))
+    self
+      .draw
+      .textures
+      .get(key(texture))
+      .is_some_and(|image| image.target != 0)
   }
 
   pub fn delete_texture(&mut self, texture: u64) {

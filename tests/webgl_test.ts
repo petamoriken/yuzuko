@@ -3216,14 +3216,17 @@ Yuzuko.test("samplers, syncs, clearBuffer, and fragment outputs", () => {
   gl.drawArrays(gl.TRIANGLES, 0, 3);
   equal(read(gl, 1, 1), [0, 0, 0, 255], "incomplete");
   const sampler = gl.createSampler();
-  assert(sampler && gl.isSampler(sampler), "sampler");
+  assert(sampler && !gl.isSampler(sampler), "unbound sampler");
+  gl.samplerParameteri(sampler, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  assert(gl.getError() === gl.INVALID_OPERATION, "unbound sampler parameter");
+  gl.bindSampler(0, sampler);
+  assert(gl.isSampler(sampler), "sampler");
   gl.samplerParameteri(sampler, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
   gl.samplerParameteri(sampler, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
   assert(
     gl.getSamplerParameter(sampler, gl.TEXTURE_MIN_FILTER) === gl.NEAREST,
     "min filter",
   );
-  gl.bindSampler(0, sampler);
   assert(gl.getParameter(gl.SAMPLER_BINDING) === sampler, "binding");
   gl.drawArrays(gl.TRIANGLES, 0, 3);
   equal(read(gl, 1, 1), [255, 0, 0, 255], "sampled");
@@ -3323,9 +3326,10 @@ Yuzuko.test("queries, transform feedback, and compressed 3D", () => {
   gl.clear(gl.COLOR_BUFFER_BIT);
   const passed = gl.createQuery();
   const conservative = gl.createQuery();
-  assert(passed && gl.isQuery(passed), "query");
-  assert(conservative, "conservative query");
+  assert(passed && !gl.isQuery(passed), "unbound query");
+  assert(conservative && !gl.isQuery(conservative), "unbound conservative");
   gl.beginQuery(gl.ANY_SAMPLES_PASSED, passed);
+  assert(gl.isQuery(passed), "query");
   gl.beginQuery(gl.ANY_SAMPLES_PASSED_CONSERVATIVE, conservative);
   assert(
     gl.getQuery(gl.ANY_SAMPLES_PASSED, gl.CURRENT_QUERY) === passed,
@@ -3624,4 +3628,196 @@ Yuzuko.test("queries, transform feedback, and compressed 3D", () => {
       "storage 3d",
     );
   }
+});
+
+Yuzuko.test("a generated name is not an object until it is bound", () => {
+  const gl = new OffscreenCanvas(2, 2).getContext("webgl");
+  assert(gl, "context");
+  const framebuffer = gl.createFramebuffer();
+  assert(framebuffer && !gl.isFramebuffer(framebuffer), "unbound framebuffer");
+  gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+  assert(gl.isFramebuffer(framebuffer), "framebuffer");
+  const renderbuffer = gl.createRenderbuffer();
+  assert(!gl.isRenderbuffer(renderbuffer), "unbound renderbuffer");
+  gl.framebufferRenderbuffer(
+    gl.FRAMEBUFFER,
+    gl.COLOR_ATTACHMENT0,
+    gl.RENDERBUFFER,
+    renderbuffer,
+  );
+  assert(gl.getError() === gl.INVALID_OPERATION, "unbound renderbuffer attach");
+  assert(!gl.isRenderbuffer(renderbuffer), "renderbuffer stays unbound");
+  gl.bindRenderbuffer(gl.RENDERBUFFER, renderbuffer);
+  assert(gl.isRenderbuffer(renderbuffer), "renderbuffer");
+  const texture = gl.createTexture();
+  assert(texture && !gl.isTexture(texture), "unbound texture");
+  gl.framebufferTexture2D(
+    gl.FRAMEBUFFER,
+    gl.COLOR_ATTACHMENT0,
+    gl.TEXTURE_2D,
+    texture,
+    0,
+  );
+  assert(gl.getError() === gl.INVALID_OPERATION, "unbound texture attach");
+  assert(!gl.isTexture(texture), "texture stays unbound");
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  assert(gl.isTexture(texture), "texture");
+  gl.texParameteri(0x806f, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  assert(gl.getError() === gl.INVALID_ENUM, "webgl1 texture 3d");
+  gl.texParameteri(0x8c1a, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  assert(gl.getError() === gl.INVALID_ENUM, "webgl1 texture 2d array");
+
+  const buffer = gl.createBuffer();
+  assert(buffer && !gl.isBuffer(buffer), "unbound buffer");
+  gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+  gl.bufferData(gl.ARRAY_BUFFER, null, gl.STATIC_DRAW);
+  assert(gl.getError() === gl.INVALID_VALUE, "null data");
+  gl.bufferData(gl.ARRAY_BUFFER, undefined, gl.STATIC_DRAW);
+  assert(gl.getError() === gl.INVALID_VALUE, "undefined data");
+  gl.bufferData(gl.ARRAY_BUFFER, "4", gl.STATIC_DRAW);
+  assert(gl.getError() === gl.NO_ERROR, "string size");
+  assert(
+    gl.getBufferParameter(gl.ARRAY_BUFFER, gl.BUFFER_SIZE) === 4,
+    "four bytes",
+  );
+  let rejected = false;
+  try {
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, null);
+  } catch (error) {
+    rejected = error instanceof TypeError;
+  }
+  assert(rejected, "null subdata");
+
+  const program = gl.createProgram();
+  assert(program, "program");
+  const vertex = gl.createShader(gl.VERTEX_SHADER);
+  const fragment = gl.createShader(gl.FRAGMENT_SHADER);
+  assert(vertex && fragment, "shaders");
+  gl.shaderSource(
+    vertex,
+    "attribute mat2 matrix;\nattribute vec2 vector;\nvoid main(){ gl_Position = vec4(vector * matrix, 0.0, 0.0); }\n",
+  );
+  gl.shaderSource(
+    fragment,
+    "precision mediump float;\nvoid main(){ gl_FragColor = vec4(1.0); }\n",
+  );
+  gl.compileShader(vertex);
+  gl.compileShader(fragment);
+  gl.attachShader(program, vertex);
+  gl.attachShader(program, fragment);
+  gl.bindAttribLocation(program, 0, "matrix");
+  gl.bindAttribLocation(program, 1, "vector");
+  gl.linkProgram(program);
+  assert(gl.getProgramParameter(program, gl.LINK_STATUS) === false, "overlap");
+  const room = gl.createProgram();
+  assert(room, "room");
+  gl.attachShader(room, vertex);
+  gl.attachShader(room, fragment);
+  gl.bindAttribLocation(room, 0, "matrix");
+  gl.bindAttribLocation(room, 2, "vector");
+  gl.linkProgram(room);
+  assert(
+    gl.getProgramParameter(room, gl.LINK_STATUS) === true,
+    "room for matrix",
+  );
+
+  const gl2 = new OffscreenCanvas(1, 1).getContext("webgl2");
+  assert(gl2, "webgl2");
+  const sampler = gl2.createSampler();
+  assert(sampler && !gl2.isSampler(sampler), "unbound sampler");
+  gl2.bindSampler(0, sampler);
+  assert(gl2.isSampler(sampler), "sampler");
+  const query = gl2.createQuery();
+  assert(query && !gl2.isQuery(query), "unbound query");
+  gl2.beginQuery(gl2.ANY_SAMPLES_PASSED, query);
+  assert(gl2.isQuery(query), "query");
+  gl2.endQuery(gl2.ANY_SAMPLES_PASSED);
+  const feedback = gl2.createTransformFeedback();
+  assert(feedback && !gl2.isTransformFeedback(feedback), "unbound feedback");
+  gl2.bindTransformFeedback(gl2.TRANSFORM_FEEDBACK, feedback);
+  assert(gl2.isTransformFeedback(feedback), "feedback");
+
+  let nullUniform = false;
+  try {
+    gl.getUniform(null, null);
+  } catch (error) {
+    nullUniform = error instanceof TypeError;
+  }
+  assert(nullUniform, "null getUniform");
+  let nullLocation = false;
+  try {
+    gl.getUniform(program, null);
+  } catch (error) {
+    nullLocation = error instanceof TypeError;
+  }
+  assert(nullLocation, "null uniform location");
+  const name256 = "a".repeat(256);
+  const name257 = "a".repeat(257);
+  gl.bindAttribLocation(program, 0, name256);
+  assert(gl.getError() === gl.NO_ERROR, "attrib 256");
+  gl.bindAttribLocation(program, 0, name257);
+  assert(gl.getError() === gl.INVALID_VALUE, "attrib 257");
+  assert(gl.getAttribLocation(program, name257) === -1, "get attrib 257");
+  assert(gl.getError() === gl.INVALID_VALUE, "get attrib error");
+  assert(gl.getAttribLocation(room, name256) === -1, "missing 256");
+  assert(gl.getError() === gl.NO_ERROR, "missing 256 error");
+  assert(gl.getAttribLocation(room, "à") === -1, "bad char");
+  assert(gl.getError() === gl.INVALID_VALUE, "bad char error");
+  const unlinked = gl.createProgram();
+  assert(unlinked, "unlinked");
+  assert(gl.getAttribLocation(unlinked, "vector") === -1, "unlinked location");
+  assert(gl.getError() === gl.INVALID_OPERATION, "unlinked error");
+  gl.deleteProgram(room);
+  assert(gl.getAttribLocation(room, "vector") === -1, "deleted location");
+  assert(gl.getError() === gl.INVALID_VALUE, "deleted program");
+  const longVertex = gl.createShader(gl.VERTEX_SHADER);
+  assert(longVertex, "long vertex");
+  gl.shaderSource(
+    longVertex,
+    `attribute float ${name257};\nvoid main(){ gl_Position = vec4(1.0); }\n`,
+  );
+  gl.compileShader(longVertex);
+  assert(
+    gl.getShaderParameter(longVertex, gl.COMPILE_STATUS) === false,
+    "ident 257",
+  );
+  const defined = gl.createShader(gl.VERTEX_SHADER);
+  assert(defined, "define shader");
+  gl.shaderSource(
+    defined,
+    `#define BAD ${"b".repeat(257)}\nvoid main(){ gl_Position = vec4(1.0); }\n`,
+  );
+  gl.compileShader(defined);
+  assert(
+    gl.getShaderParameter(defined, gl.COMPILE_STATUS) === false,
+    "define 257",
+  );
+  const longWebgl2 = gl2.createShader(gl2.VERTEX_SHADER);
+  assert(longWebgl2, "webgl2 shader");
+  gl2.shaderSource(
+    longWebgl2,
+    `#version 300 es\nin float ${name257};\nvoid main(){ gl_Position = vec4(1.0); }\n`,
+  );
+  gl2.compileShader(longWebgl2);
+  assert(
+    gl2.getShaderParameter(longWebgl2, gl2.COMPILE_STATUS) === true,
+    "webgl2 ident 257",
+  );
+  gl2.shaderSource(
+    longWebgl2,
+    `#version 300 es\nin float ${
+      "a".repeat(1025)
+    };\nvoid main(){ gl_Position = vec4(1.0); }\n`,
+  );
+  gl2.compileShader(longWebgl2);
+  assert(
+    gl2.getShaderParameter(longWebgl2, gl2.COMPILE_STATUS) === false,
+    "webgl2 ident 1025",
+  );
+  const placed = gl2.createProgram();
+  assert(placed, "placed");
+  gl2.bindAttribLocation(placed, 0, "a".repeat(1024));
+  assert(gl2.getError() === gl2.NO_ERROR, "attrib 1024");
+  gl2.bindAttribLocation(placed, 0, "a".repeat(1025));
+  assert(gl2.getError() === gl2.INVALID_VALUE, "attrib 1025");
 });

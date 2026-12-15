@@ -179,8 +179,14 @@ struct Language {
 pub fn prepare(
   vertex: &str,
   fragment: &str,
-  _webgl2: bool,
+  webgl2: bool,
 ) -> Result<Plan, String> {
+  let max = identifier_limit(webgl2);
+  if source_has_long_identifier(vertex, max)
+    || source_has_long_identifier(fragment, max)
+  {
+    return Err("an identifier exceeds the WebGL length limit".to_string());
+  }
   let vs = extract(vertex)?;
   let fs = extract(fragment)?;
   let mut members = vs.members;
@@ -3453,6 +3459,17 @@ fn apply_edits(tokens: &[Tok], edits: &[(usize, usize, Vec<Tok>)]) -> Vec<Tok> {
   out
 }
 
+/// `bindAttribLocation` names the matrix. The vertex input was already split
+/// into `name_yz_cN` columns, which occupy that location and the next ones.
+fn matrix_column_location(
+  name: &str,
+  locations: &HashMap<String, u32>,
+) -> Option<u32> {
+  let (base, column) = name.rsplit_once("_yz_c")?;
+  let column = column.parse::<u32>().ok()?;
+  locations.get(base).copied()?.checked_add(column)
+}
+
 fn insert_locations(
   tokens: &[Tok],
   stage: Stage,
@@ -3545,7 +3562,10 @@ fn insert_locations(
             }
           }
           let preferred = if name == "in" && stage == Stage::Vertex {
-            attrib_locations.get(&var_name).copied()
+            attrib_locations
+              .get(&var_name)
+              .copied()
+              .or_else(|| matrix_column_location(&var_name, attrib_locations))
           } else if (name == "out" && stage == Stage::Vertex)
             || (name == "in" && stage == Stage::Fragment)
           {
@@ -3813,6 +3833,52 @@ fn inject_block_layouts(
   }
   *tokens = out;
   Ok(())
+}
+
+/// WebGL 1 rejects an identifier past 256 characters. WebGL 2 uses the
+/// GLSL ES 3.00 limit of 1024.
+pub(crate) fn identifier_limit(webgl2: bool) -> usize {
+  if webgl2 { 1024 } else { 256 }
+}
+
+/// A token longer than `max` fails compilation. Comments are skipped.
+/// A `#define` replacement is still a token.
+fn source_has_long_identifier(source: &str, max: usize) -> bool {
+  let chars: Vec<char> = source.chars().collect();
+  let mut i = 0;
+  while i < chars.len() {
+    let c = chars[i];
+    if c == '/' && i + 1 < chars.len() && chars[i + 1] == '/' {
+      i += 2;
+      while i < chars.len() && chars[i] != '\n' {
+        i += 1;
+      }
+      continue;
+    }
+    if c == '/' && i + 1 < chars.len() && chars[i + 1] == '*' {
+      i += 2;
+      while i + 1 < chars.len() && !(chars[i] == '*' && chars[i + 1] == '/') {
+        i += 1;
+      }
+      i = (i + 2).min(chars.len());
+      continue;
+    }
+    if c == '_' || c.is_ascii_alphabetic() {
+      let start = i;
+      i += 1;
+      while i < chars.len()
+        && (chars[i] == '_' || chars[i].is_ascii_alphanumeric())
+      {
+        i += 1;
+      }
+      if i - start > max {
+        return true;
+      }
+      continue;
+    }
+    i += 1;
+  }
+  false
 }
 
 fn tokenize(source: &str) -> Result<Vec<Tok>, String> {
@@ -4720,6 +4786,79 @@ mod tests {
     assert_eq!(vertex.inputs[0].location, 0);
     assert_eq!(vertex.inputs[1].name, "position");
     assert_eq!(vertex.inputs[1].location, 4);
+  }
+
+  #[test]
+  fn matrix_bind_location_overlaps_a_vector() {
+    let vertex = "attribute mat2 matrix;\nattribute vec2 vector;\nvoid main() { gl_Position = vec4(vector * matrix, 0.0, 0.0); }\n";
+    let fragment =
+      "precision mediump float;\nvoid main() { gl_FragColor = vec4(1.0); }\n";
+    let mut overlap = HashMap::new();
+    overlap.insert("matrix".to_string(), 0);
+    overlap.insert("vector".to_string(), 1);
+    let error = link_sources(
+      vertex,
+      fragment,
+      false,
+      ShaderCaps::default(),
+      ShaderCaps::default(),
+      &overlap,
+    )
+    .expect_err("overlap");
+    assert!(error.contains("used twice"), "{error}");
+    let mut room = HashMap::new();
+    room.insert("matrix".to_string(), 0);
+    room.insert("vector".to_string(), 2);
+    let (vertex, _, _) = link_sources(
+      vertex,
+      fragment,
+      false,
+      ShaderCaps::default(),
+      ShaderCaps::default(),
+      &room,
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(vertex.inputs[0].name, "matrix");
+    assert_eq!(vertex.inputs[0].location, 0);
+    assert_eq!(vertex.inputs[1].name, "vector");
+    assert_eq!(vertex.inputs[1].location, 2);
+  }
+
+  #[test]
+  fn identifier_length_follows_the_webgl_version() {
+    let caps = ShaderCaps::default();
+    let vertex = |count: usize| {
+      format!(
+        "attribute float {};\nvoid main() {{ gl_Position = vec4(1.0); }}\n",
+        "a".repeat(count)
+      )
+    };
+    let fragment =
+      "precision mediump float;\nvoid main() { gl_FragColor = vec4(1.0); }\n";
+    assert!(compile_shader(&vertex(256), Stage::Vertex, false, caps).is_ok());
+    let over = compile_shader(&vertex(257), Stage::Vertex, false, caps);
+    assert!(over.is_err(), "{over:?}");
+    let defined = format!(
+      "#define BAD {}\nvoid main() {{ gl_Position = vec4(1.0); }}\n",
+      "X".repeat(257)
+    );
+    assert!(compile_shader(&defined, Stage::Vertex, false, caps).is_err());
+    let es3 = |count: usize| {
+      format!(
+        "#version 300 es\nin float {};\nvoid main() {{ gl_Position = vec4(1.0); }}\n",
+        "a".repeat(count)
+      )
+    };
+    assert!(compile_shader(&es3(1024), Stage::Vertex, true, caps).is_ok());
+    assert!(compile_shader(&es3(1025), Stage::Vertex, true, caps).is_err());
+    assert!(
+      link_sources(&vertex(256), fragment, false, caps, caps, &HashMap::new())
+        .is_ok()
+    );
+    assert!(
+      link_sources(&vertex(257), fragment, false, caps, caps, &HashMap::new())
+        .is_err()
+    );
   }
 
   #[test]

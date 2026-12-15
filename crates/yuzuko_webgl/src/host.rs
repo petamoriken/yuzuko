@@ -394,6 +394,15 @@ where
   (owner == canvas).then_some(key)
 }
 
+pub(crate) fn is_buffer_source(
+  _scope: &mut v8::PinScope,
+  value: v8::Local<v8::Value>,
+) -> bool {
+  v8::Local::<v8::ArrayBufferView>::try_from(value).is_ok()
+    || v8::Local::<v8::ArrayBuffer>::try_from(value).is_ok()
+    || v8::Local::<v8::SharedArrayBuffer>::try_from(value).is_ok()
+}
+
 pub(crate) fn copy_source(
   scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
@@ -401,10 +410,8 @@ pub(crate) fn copy_source(
   if value.is_null_or_undefined() {
     return Ok(Vec::new());
   }
-  if v8::Local::<v8::SharedArrayBuffer>::try_from(value).is_ok() {
-    return Err(OpError::type_(
-      "A SharedArrayBuffer is not a WebGL buffer source",
-    ));
+  if let Ok(shared) = v8::Local::<v8::SharedArrayBuffer>::try_from(value) {
+    return copy_shared(shared);
   }
   if let Ok(view) = v8::Local::<v8::ArrayBufferView>::try_from(value) {
     return copy_view(scope, view);
@@ -419,10 +426,12 @@ fn copy_view(
   scope: &mut v8::PinScope,
   view: v8::Local<v8::ArrayBufferView>,
 ) -> Result<Vec<u8>, OpError> {
-  let Some(buffer) = view.buffer(scope) else {
-    return Err(OpError::type_("The buffer is detached"));
-  };
-  if buffer.was_detached() {
+  // A view of a SharedArrayBuffer has no ArrayBuffer. `copy_contents` still
+  // reads those bytes. A detached ArrayBuffer view reports that here.
+  if view
+    .buffer(scope)
+    .is_some_and(|buffer| buffer.was_detached())
+  {
     return Err(OpError::type_("The buffer is detached"));
   }
   let length = view.byte_length();
@@ -457,6 +466,32 @@ fn copy_array(buffer: v8::Local<v8::ArrayBuffer>) -> Result<Vec<u8>, OpError> {
   let mut bytes = vec![0u8; length];
   // Safety: `length` fits the destination and the backing store. `buffer`
   // keeps the store alive for this copy.
+  unsafe {
+    std::ptr::copy_nonoverlapping(
+      data.as_ptr().cast::<u8>(),
+      bytes.as_mut_ptr(),
+      length,
+    );
+  }
+  Ok(bytes)
+}
+
+fn copy_shared(
+  buffer: v8::Local<v8::SharedArrayBuffer>,
+) -> Result<Vec<u8>, OpError> {
+  let length = buffer.byte_length();
+  if length > MAX_BUFFER {
+    return Err(OpError::type_("The buffer is too large"));
+  }
+  if length == 0 {
+    return Ok(Vec::new());
+  }
+  let Some(data) = buffer.data() else {
+    return Err(OpError::type_("The buffer is detached"));
+  };
+  let mut bytes = vec![0u8; length];
+  // Safety: `length` is the buffer's byte length, and `buffer` keeps the
+  // store alive for this copy.
   unsafe {
     std::ptr::copy_nonoverlapping(
       data.as_ptr().cast::<u8>(),

@@ -125,6 +125,8 @@ pub struct Framebuffer {
   stencil: Option<Attachment>,
   draw_buffers: [u32; 4],
   read_buffer: u32,
+  /// `isFramebuffer` stays false until the first successful bind.
+  bound: bool,
 }
 
 impl Default for Framebuffer {
@@ -135,6 +137,7 @@ impl Default for Framebuffer {
       stencil: None,
       draw_buffers: [COLOR_ATTACHMENT0, NONE, NONE, NONE],
       read_buffer: COLOR_ATTACHMENT0,
+      bound: false,
     }
   }
 }
@@ -150,6 +153,8 @@ pub struct Renderbuffer {
   samples: u32,
   texture: Option<wgpu::Texture>,
   view: Option<wgpu::TextureView>,
+  /// `isRenderbuffer` stays false until the first successful bind.
+  bound: bool,
 }
 
 impl Renderbuffer {
@@ -163,6 +168,7 @@ impl Renderbuffer {
       samples: 0,
       texture: None,
       view: None,
+      bound: false,
     }
   }
 }
@@ -214,10 +220,11 @@ impl Engine {
       None
     } else {
       let key = key::<FbKey>(framebuffer);
-      if self.draw.framebuffers.get(key).is_none() {
+      let Some(stored) = self.draw.framebuffers.get_mut(key) else {
         self.set_error(INVALID_OPERATION);
         return;
-      }
+      };
+      stored.bound = true;
       Some(key)
     };
     match which {
@@ -272,7 +279,14 @@ impl Engine {
       None
     } else {
       let key = key::<TexKey>(texture);
-      if self.draw.textures.get(key).is_none() {
+      // A generated name is not a texture until `bindTexture`. Attaching it
+      // must not assign a target.
+      let bound_target = self.draw.textures.get(key).map(|image| image.target);
+      let Some(bound_target) = bound_target else {
+        self.set_error(INVALID_OPERATION);
+        return;
+      };
+      if bound_target == 0 {
         self.set_error(INVALID_OPERATION);
         return;
       }
@@ -445,7 +459,12 @@ impl Engine {
       None
     } else {
       let key = key::<RboKey>(renderbuffer);
-      if self.draw.renderbuffers.get(key).is_none() {
+      if !self
+        .draw
+        .renderbuffers
+        .get(key)
+        .is_some_and(|stored| stored.bound)
+      {
         self.set_error(INVALID_OPERATION);
         return;
       }
@@ -473,10 +492,11 @@ impl Engine {
       return;
     }
     let key = key::<RboKey>(renderbuffer);
-    if self.draw.renderbuffers.get(key).is_none() {
+    let Some(stored) = self.draw.renderbuffers.get_mut(key) else {
       self.set_error(INVALID_OPERATION);
       return;
-    }
+    };
+    stored.bound = true;
     self.draw.renderbuffer = Some(key);
   }
 
@@ -1536,11 +1556,19 @@ impl Engine {
   }
 
   pub fn has_framebuffer(&self, framebuffer: u64) -> bool {
-    framebuffer != 0 && self.draw.framebuffers.contains_key(key(framebuffer))
+    self
+      .draw
+      .framebuffers
+      .get(key(framebuffer))
+      .is_some_and(|stored| stored.bound)
   }
 
   pub fn has_renderbuffer(&self, renderbuffer: u64) -> bool {
-    renderbuffer != 0 && self.draw.renderbuffers.contains_key(key(renderbuffer))
+    self
+      .draw
+      .renderbuffers
+      .get(key(renderbuffer))
+      .is_some_and(|stored| stored.bound)
   }
 
   pub fn delete_framebuffer(&mut self, framebuffer: u64) {
