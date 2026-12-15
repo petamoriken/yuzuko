@@ -5179,12 +5179,13 @@ fn device_of(lost: &AtomicBool) -> Result<Handle, OpError> {
   if lost.load(Ordering::SeqCst) {
     return Err(crate::state::device_lost_error());
   }
-  yuzuko_window::with_gpu(|_adapter, device, queue| Handle {
-    device: device.clone(),
-    queue: queue.clone(),
+  let (_adapter, device, queue) = crate::worker_device::parts()
+    .ok_or_else(crate::state::device_lost_error)?;
+  Ok(Handle {
+    device,
+    queue,
     lost: Arc::new(AtomicBool::new(false)),
   })
-  .ok_or_else(crate::state::device_lost_error)
 }
 
 fn poll_device(device: &wgpu::Device) {

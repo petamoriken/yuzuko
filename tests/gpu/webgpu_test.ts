@@ -5608,3 +5608,85 @@ Yuzuko.test(
     device.destroy();
   },
 );
+
+Yuzuko.test(
+  "a dedicated worker runs a compute shader on its own device",
+  async () => {
+    const adapter = await adapterOrSkip();
+    if (!adapter) {
+      return;
+    }
+    const source = [
+      "(async () => {",
+      "  try {",
+      "    const adapter = await navigator.gpu.requestAdapter();",
+      "    if (!adapter) { postMessage({ error: 'no adapter' }); return; }",
+      "    const device = await adapter.requestDevice();",
+      "    const module = device.createShaderModule({",
+      "      code: `",
+      "        struct Buffer { data: array<u32> };",
+      "        @group(0) @binding(0) var<storage, read_write> buffer: Buffer;",
+      "        @compute @workgroup_size(1) fn main(",
+      "          @builtin(global_invocation_id) id: vec3<u32>",
+      "        ) { buffer.data[id.x] = 1230000u; }",
+      "      `,",
+      "    });",
+      "    const pipeline = device.createComputePipeline({",
+      "      layout: 'auto',",
+      "      compute: { module, entryPoint: 'main' },",
+      "    });",
+      "    const storage = device.createBuffer({",
+      "      size: 4,",
+      "      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,",
+      "    });",
+      "    const read = device.createBuffer({",
+      "      size: 4,",
+      "      usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,",
+      "    });",
+      "    const group = device.createBindGroup({",
+      "      layout: pipeline.getBindGroupLayout(0),",
+      "      entries: [{ binding: 0, resource: { buffer: storage } }],",
+      "    });",
+      "    const encoder = device.createCommandEncoder();",
+      "    const pass = encoder.beginComputePass();",
+      "    pass.setPipeline(pipeline);",
+      "    pass.setBindGroup(0, group);",
+      "    pass.dispatchWorkgroups(1);",
+      "    pass.end();",
+      "    encoder.copyBufferToBuffer(storage, 0, read, 0, 4);",
+      "    device.queue.submit([encoder.finish()]);",
+      "    await read.mapAsync(GPUMapMode.READ);",
+      "    const value = new Uint32Array(read.getMappedRange())[0];",
+      "    read.unmap();",
+      "    storage.destroy();",
+      "    read.destroy();",
+      "    device.destroy();",
+      "    postMessage({ value });",
+      "  } catch (error) {",
+      "    postMessage({ error: String(error) });",
+      "  }",
+      "})();",
+    ].join("\n");
+    const worker = new Worker(
+      "data:text/javascript," + encodeURIComponent(source),
+    );
+    const message = await new Promise<{ value?: number; error?: string }>(
+      (resolve, reject) => {
+        worker.onmessage = (event: MessageEvent) => resolve(event.data);
+        worker.onerror = () => reject(new Error("worker error"));
+        setTimeout(() => reject(new Error("worker timed out")), 60000);
+      },
+    );
+    worker.terminate();
+    assert(message.error === undefined, String(message.error));
+    assert(message.value === 1230000, `worker value ${message.value}`);
+    const device = await adapter.requestDevice();
+    const buffer = device.createBuffer({
+      size: 4,
+      usage: GPUBufferUsage.COPY_SRC,
+    });
+    assert(buffer.size === 4, "main device");
+    buffer.destroy();
+    device.destroy();
+  },
+);

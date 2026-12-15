@@ -518,6 +518,38 @@ fn create() -> Result<SharedGpu, String> {
   })
 }
 
+/// Adapter and device for a thread that must not own the process device.
+///
+/// wgpu objects stay on the thread that created them. This does not set
+/// [`foreign`]'s owner and does not fill the process slot. The caller
+/// installs an uncaptured-error handler before using the device: the default
+/// handler aborts the process.
+pub struct DetachedGpu {
+  pub adapter: wgpu::Adapter,
+  pub device: wgpu::Device,
+  pub queue: wgpu::Queue,
+}
+
+pub fn create_detached_device() -> Result<DetachedGpu, String> {
+  let instance = wgpu::Instance::new(instance_descriptor());
+  let adapter = pollster::block_on(instance.request_adapter(
+    &wgpu::RequestAdapterOptions {
+      power_preference: wgpu::PowerPreference::default(),
+      force_fallback_adapter: false,
+      compatible_surface: None,
+      apply_limit_buckets: false,
+    },
+  ))
+  .map_err(|error| error.to_string())?;
+  let (device, queue) = request_device(&adapter)?;
+  device.on_uncaptured_error(Arc::new(|_error: wgpu::Error| {}));
+  Ok(DetachedGpu {
+    adapter,
+    device,
+    queue,
+  })
+}
+
 #[cfg(test)]
 mod tests {
   use super::PresentRequest;

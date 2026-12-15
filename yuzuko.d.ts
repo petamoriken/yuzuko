@@ -16316,7 +16316,9 @@ declare function createImageBitmap(
  * devices, configure features and limits, and more. Available only in secure
  * contexts.
  *
- * One process device is shared with Canvas 2D. `requestAdapter` resolves `null`
+ * One process device is shared with Canvas 2D. A dedicated worker's
+ * `navigator.gpu` creates a separate device on that worker's thread.
+ * `requestAdapter` resolves `null`
  * when `YUZUKO_SKIP_GPU=1`. Every WebGPU feature the adapter supports is
  * enabled, including `immediates`. `subgroups` is included when the adapter
  * supports subgroup operations, and a device that lists it accepts
@@ -16544,8 +16546,8 @@ interface GPUDeviceDescriptor {
  * functionality is accessed. Available only in secure contexts.
  *
  * `lost` resolves from `destroy`, not from garbage collection. An error outside
- * an error scope is dispatched on every live device, because those devices share
- * one GPU device.
+ * an error scope is dispatched on every live device on that thread. Devices on
+ * one thread share that thread's GPU device. A dedicated worker has its own.
  *
  * @throws {@link TypeError} Illegal constructor.
  *

@@ -70,8 +70,9 @@ pub use canvas::{
   webgpu_present_request,
 };
 pub use gpu::{
-  PresentRequest, PresentTarget, ensure as ensure_gpu, failed as gpu_failed,
-  foreign as gpu_foreign, set_uncaptured_hook, with_device, with_gpu,
+  DetachedGpu, PresentRequest, PresentTarget, create_detached_device,
+  ensure as ensure_gpu, failed as gpu_failed, foreign as gpu_foreign,
+  set_uncaptured_hook, with_device, with_gpu,
 };
 pub use identity::set_app_identity;
 pub use native::{canvas_is_transparent, request_redraw};

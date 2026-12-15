@@ -1,7 +1,9 @@
 //! `navigator.gpu`, adapters, devices, and queues.
 //!
-//! Every JavaScript device clones the process wgpu device. `destroy` loses
-//! that JavaScript device and leaves the process device in place.
+//! Every JavaScript device on a thread clones that thread's wgpu device.
+//! The main realm uses the process device. A dedicated worker uses the
+//! device created on its own thread. `destroy` loses that JavaScript device
+//! and leaves the wgpu device in place.
 
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -46,7 +48,7 @@ impl Gpu {
     scope: &mut v8::PinScope,
     options: Option<v8::Local<v8::Value>>,
   ) -> Js {
-    if yuzuko_window::gpu_foreign() {
+    if foreign_process_device() {
       return js::promise_rejected(
         scope,
         OpError::dom(
@@ -196,7 +198,7 @@ unsafe impl v8::cppgc::GarbageCollected for GpuDevice {
 
 impl GpuDevice {
   fn require(&self) -> Result<Handle, OpError> {
-    if yuzuko_window::gpu_foreign() {
+    if foreign_process_device() {
       return Err(OpError::dom(
         "InvalidStateError",
         "The GPU device belongs to another thread",
@@ -269,7 +271,7 @@ impl GpuDevice {
   }
 
   fn destroy(&self, scope: &mut v8::PinScope) -> Result<(), OpError> {
-    if yuzuko_window::gpu_foreign() {
+    if foreign_process_device() {
       return Err(OpError::dom(
         "InvalidStateError",
         "The GPU device belongs to another thread",
@@ -1037,7 +1039,7 @@ fn open_device(
   descriptor: Option<v8::Local<v8::Value>>,
   level: FeatureLevel,
 ) -> Result<GpuDevice, OpError> {
-  if yuzuko_window::gpu_foreign() {
+  if foreign_process_device() {
     return Err(OpError::dom(
       "InvalidStateError",
       "The GPU device belongs to another thread",
@@ -1633,11 +1635,14 @@ fn subgroup_size<'s>(
   }
 }
 
+/// A dedicated worker has its own device. Any other foreign thread must not
+/// touch the process device.
+fn foreign_process_device() -> bool {
+  yuzuko_window::gpu_foreign() && !yuzuko_core::try_is_dedicated_worker()
+}
+
 fn gpu_parts() -> Result<(wgpu::Adapter, wgpu::Device, wgpu::Queue), OpError> {
-  yuzuko_window::with_gpu(|adapter, device, queue| {
-    (adapter.clone(), device.clone(), queue.clone())
-  })
-  .ok_or_else(|| {
+  crate::worker_device::parts().ok_or_else(|| {
     OpError::dom("InvalidStateError", "The GPU adapter is unavailable")
   })
 }

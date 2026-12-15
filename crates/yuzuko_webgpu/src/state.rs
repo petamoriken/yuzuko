@@ -1,4 +1,5 @@
-//! Process WebGPU devices. They share the leaked wgpu device with Canvas 2D.
+//! WebGPU devices on one thread. They share that thread's leaked wgpu device.
+//! The main realm uses the process device. A dedicated worker uses its own.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -661,6 +662,9 @@ pub fn skip_gpu() -> bool {
 pub fn ensure_adapter() -> bool {
   if skip_gpu() {
     return false;
+  }
+  if yuzuko_core::try_is_dedicated_worker() {
+    return crate::worker_device::ensure();
   }
   if !yuzuko_window::ensure_gpu() {
     return false;

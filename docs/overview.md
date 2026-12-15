@@ -90,7 +90,7 @@ The context draws paths, text, gradients, patterns, images, layers, filters, and
 
 Feature: `webgpu`. It enables `image` and `window`.
 
-`navigator.gpu` is a handwritten WebGPU subset on wgpu. The process has one device, which Canvas 2D shares when it renders on the GPU. Each window has its own swapchain. The subset covers adapters and devices, canvas configuration, shaders, render and compute passes, render bundles, buffers, textures, samplers, query sets, and `copyExternalImageToTexture` from an `ImageBitmap`, an `OffscreenCanvas`, or a `VideoFrame`. A method outside that subset throws `NotSupportedError`.
+`navigator.gpu` is a handwritten WebGPU subset on wgpu. The process has one device, which Canvas 2D shares when it renders on the GPU. A dedicated worker's `navigator.gpu` creates a device on that worker's thread. Each window has its own swapchain. The subset covers adapters and devices, canvas configuration, shaders, render and compute passes, render bundles, buffers, textures, samplers, query sets, and `copyExternalImageToTexture` from an `ImageBitmap`, an `OffscreenCanvas`, or a `VideoFrame`. A method outside that subset throws `NotSupportedError`.
 
 `YUZUKO_SKIP_GPU=1` makes `requestAdapter()` resolve `null`. A WebGPU device stays on the thread that created it.
 
