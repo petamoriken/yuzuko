@@ -16755,6 +16755,9 @@ interface GPUDevice extends EventTarget {
    * or `"atomic"`. An entry with no binding type, or with more than one, is a
    * validation error. The layout is still returned, with no entries.
    * `externalTexture` requires external textures on the process device.
+   * Sampled textures visible to one shader stage must fit in
+   * `maxSampledTexturesPerShaderStage`. A larger number records a validation
+   * error, and the layout is still returned.
    *
    * @throws {@link DOMException} `NotSupportedError` when `externalTexture` is
    * set and the process device has no external textures.
@@ -16770,6 +16773,10 @@ interface GPUDevice extends EventTarget {
    * a GPUPipelineLayout that defines the GPUBindGroupLayouts used by a
    * pipeline. GPUBindGroups used with the pipeline during command encoding must
    * have compatible GPUBindGroupLayouts.
+   *
+   * Sampled textures visible to one shader stage, across the bind group
+   * layouts, must fit in `maxSampledTexturesPerShaderStage`. A larger number
+   * records a validation error, and the layout is still returned.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/createPipelineLayout)
    */
@@ -16812,7 +16819,10 @@ interface GPUDevice extends EventTarget {
    * a filtering sampler records a validation error, and the pipeline is still
    * returned. A vertex output and a fragment input at the same location must
    * have the same scalar type and the same number of components. A mismatch
-   * records a validation error, and the pipeline is still returned.
+   * records a validation error, and the pipeline is still returned. Sampled
+   * textures statically used by one stage must fit in
+   * `maxSampledTexturesPerShaderStage`. A larger number records a validation
+   * error, and the pipeline is still returned.
    *
    * @throws {@link DOMException} `NotSupportedError` for `unclippedDepth`
    * without `depth-clip-control`, for `depth32float-stencil8` without that
@@ -16843,7 +16853,8 @@ interface GPUDevice extends EventTarget {
    * color target with no fragment output is that error unless `writeMask` is 0.
    * A depth texture sampled with a filtering sampler is that error. A vertex
    * output whose scalar type or component count differs from the fragment
-   * input at the same location is that error.
+   * input at the same location is that error. Sampled textures past
+   * `maxSampledTexturesPerShaderStage` are that error.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/createRenderPipelineAsync)
    */
@@ -16897,6 +16908,9 @@ interface GPUDevice extends EventTarget {
    * rounded up to 16 bytes, must fit in `maxComputeWorkgroupStorageSize`. An
    * override-expression array length uses that pipeline constant. A larger
    * total records a validation error, and the pipeline is still returned.
+   * Sampled textures statically used by one stage must fit in
+   * `maxSampledTexturesPerShaderStage`. A larger number records a validation
+   * error, and the pipeline is still returned.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/createComputePipeline)
    */
@@ -16914,6 +16928,7 @@ interface GPUDevice extends EventTarget {
    * pipeline validation error rejects `GPUPipelineError` with reason
    * `"validation"`. A depth texture sampled with a filtering sampler is that
    * error. Workgroup storage past `maxComputeWorkgroupStorageSize` is that
+   * error. Sampled textures past `maxSampledTexturesPerShaderStage` are that
    * error.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/createComputePipelineAsync)

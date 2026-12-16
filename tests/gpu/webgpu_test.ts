@@ -6833,6 +6833,56 @@ Yuzuko.test("device-timeline validation follows the WebGPU spec", async () => {
     (await device.popErrorScope()) instanceof GPUValidationError,
     "override workgroup storage",
   );
+  const textureLimit = device.limits.maxSampledTexturesPerShaderStage;
+  const textureShader = (count: number) => {
+    let code = "";
+    for (let index = 0; index < count; index += 1) {
+      code += `@group(0) @binding(${index}) var t${index}: texture_2d<f32>;\n`;
+    }
+    code += "@compute @workgroup_size(1) fn main() {\n";
+    for (let index = 0; index < count; index += 1) {
+      code += `  _ = textureLoad(t${index}, vec2u(0), 0);\n`;
+    }
+    code += "}\n";
+    return code;
+  };
+  device.pushErrorScope("validation");
+  const overTextures = device.createComputePipeline({
+    layout: "auto",
+    compute: {
+      module: device.createShaderModule({
+        code: textureShader(textureLimit + 1),
+      }),
+    },
+  });
+  assert(
+    overTextures instanceof GPUComputePipeline,
+    "sampled texture pipeline",
+  );
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "sampled textures over limit",
+  );
+  const textureEntries = Array.from(
+    { length: textureLimit + 1 },
+    (_, index) => ({
+      binding: index,
+      visibility: GPUShaderStage.COMPUTE,
+      texture: {},
+    }),
+  );
+  device.pushErrorScope("validation");
+  const overTextureLayout = device.createBindGroupLayout({
+    entries: textureEntries,
+  });
+  assert(
+    overTextureLayout instanceof GPUBindGroupLayout,
+    "sampled texture layout",
+  );
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "sampled texture layout over limit",
+  );
 
   device.destroy();
 });

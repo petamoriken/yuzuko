@@ -1385,6 +1385,8 @@ pub struct GpuBindGroupLayout {
   /// that uses it is not part of the usage scope.
   texture_bindings: Vec<TextureBinding>,
   sample_facts: GroupSampleFacts,
+  /// Sampled textures visible to vertex, fragment, and compute.
+  sampled_stages: [u32; 3],
   label: ObjectLabel,
 }
 
@@ -1562,6 +1564,7 @@ impl GpuRenderPipeline {
       device_id: self.device_id,
       texture_bindings: Vec::new(),
       sample_facts: GroupSampleFacts::default(),
+      sampled_stages: [0, 0, 0],
       label: ObjectLabel::new(None),
     })
   }
@@ -1617,6 +1620,7 @@ impl GpuComputePipeline {
       device_id: self.device_id,
       texture_bindings: Vec::new(),
       sample_facts: GroupSampleFacts::default(),
+      sampled_stages: [0, 0, 0],
       label: ObjectLabel::new(None),
     })
   }
@@ -2364,6 +2368,13 @@ pub fn create_bind_group_layout(
   if invalid {
     entries.clear();
   }
+  let sampled_stages = sampled_stage_counts(&entries);
+  if stage_counts_exceed(device_id, sampled_stages) {
+    crate::state::report_validation(
+      device_id,
+      "The number of sampled textures exceeds maxSampledTexturesPerShaderStage",
+    );
+  }
   let label = optional_label(scope, object)?;
   let layout =
     handle
@@ -2383,6 +2394,7 @@ pub fn create_bind_group_layout(
     device_id,
     texture_bindings: texture_bindings_of(&entries),
     sample_facts: sample_facts_of(&entries),
+    sampled_stages,
     label: ObjectLabel::new(label),
   }))
 }
@@ -2441,6 +2453,18 @@ pub fn create_pipeline_layout(
     crate::state::report_validation(
       device_id,
       "The number of bind group layouts exceeds maxBindGroups",
+    );
+  }
+  let mut sampled_stages = [0u32; 3];
+  for layout in layouts.iter().flatten() {
+    for (index, count) in layout.sampled_stages.iter().enumerate() {
+      sampled_stages[index] = sampled_stages[index].saturating_add(*count);
+    }
+  }
+  if stage_counts_exceed(device_id, sampled_stages) {
+    crate::state::report_validation(
+      device_id,
+      "The number of sampled textures exceeds maxSampledTexturesPerShaderStage",
     );
   }
   let groups = layouts
@@ -2822,36 +2846,61 @@ pub fn create_render_pipeline(
       "The vertex output type does not match the fragment input",
     );
   }
-  let pipeline =
-    if mask_invalid || output_invalid || sample_invalid || stage_invalid {
-      None
-    } else {
-      Some(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-        || {
-          handle.device.create_render_pipeline(
-            &wgpu::RenderPipelineDescriptor {
-              label: label.as_deref(),
-              layout: explicit.as_ref().map(GpuPipelineLayout::layout),
-              vertex: wgpu::VertexState {
-                module: module.module(),
-                entry_point: entry.as_deref(),
-                compilation_options: wgpu::PipelineCompilationOptions {
-                  constants: &vertex_pairs,
-                  ..Default::default()
-                },
-                buffers: &layouts,
+  // The shared device may allow more sampled textures than this device
+  // reports. Count the textures the entry point uses.
+  let sampled_invalid = shader_sampled_textures_exceed(
+    device_id,
+    &module.source,
+    entry.as_deref(),
+    naga::ShaderStage::Vertex,
+  ) || fragment.as_ref().is_some_and(|stage| {
+    shader_sampled_textures_exceed(
+      device_id,
+      &stage.source,
+      stage.entry.as_deref(),
+      naga::ShaderStage::Fragment,
+    )
+  });
+  if sampled_invalid {
+    crate::state::report_validation(
+      device_id,
+      "The number of sampled textures exceeds maxSampledTexturesPerShaderStage",
+    );
+  }
+  let pipeline = if mask_invalid
+    || output_invalid
+    || sample_invalid
+    || stage_invalid
+    || sampled_invalid
+  {
+    None
+  } else {
+    Some(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+      || {
+        handle
+          .device
+          .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: label.as_deref(),
+            layout: explicit.as_ref().map(GpuPipelineLayout::layout),
+            vertex: wgpu::VertexState {
+              module: module.module(),
+              entry_point: entry.as_deref(),
+              compilation_options: wgpu::PipelineCompilationOptions {
+                constants: &vertex_pairs,
+                ..Default::default()
               },
-              primitive,
-              depth_stencil: depth_stencil.clone(),
-              multisample,
-              fragment: fragment_state,
-              multiview_mask: None,
-              cache: None,
+              buffers: &layouts,
             },
-          )
-        },
-      )))
-    };
+            primitive,
+            depth_stencil: depth_stencil.clone(),
+            multisample,
+            fragment: fragment_state,
+            multiview_mask: None,
+            cache: None,
+          })
+      },
+    )))
+  };
   let (pipeline, steps, immediate_size) = match pipeline {
     Some(Ok(pipeline)) => (
       pipeline,
@@ -2946,7 +2995,19 @@ pub fn create_compute_pipeline(
       "The workgroup storage exceeds maxComputeWorkgroupStorageSize",
     );
   }
-  let pipeline = if sample_invalid || storage_invalid {
+  let sampled_invalid = shader_sampled_textures_exceed(
+    device_id,
+    &module.source,
+    entry.as_deref(),
+    naga::ShaderStage::Compute,
+  );
+  if sampled_invalid {
+    crate::state::report_validation(
+      device_id,
+      "The number of sampled textures exceeds maxSampledTexturesPerShaderStage",
+    );
+  }
+  let pipeline = if sample_invalid || storage_invalid || sampled_invalid {
     None
   } else {
     Some(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
@@ -2973,9 +3034,9 @@ pub fn create_compute_pipeline(
       explicit.as_ref().map(GpuPipelineLayout::immediate_size),
     ),
     other => {
-      // A depth texture paired with a filtering sampler, or workgroup
-      // storage past the reported limit, already recorded its own error.
-      // WebGPU still returns a pipeline.
+      // A depth texture paired with a filtering sampler, workgroup storage
+      // past the reported limit, or too many sampled textures, already
+      // recorded its own error. WebGPU still returns a pipeline.
       if other.is_some() {
         crate::state::report_validation(
           device_id,
@@ -4103,6 +4164,103 @@ fn inter_stage_type_invalid(
         && (output.components != input.components || output.kind != input.kind)
     })
   })
+}
+
+/// Sampled textures visible to vertex, fragment, and compute.
+fn sampled_stage_counts(entries: &[wgpu::BindGroupLayoutEntry]) -> [u32; 3] {
+  let mut counts = [0u32; 3];
+  for entry in entries {
+    if !matches!(entry.ty, wgpu::BindingType::Texture { .. }) {
+      continue;
+    }
+    if entry.visibility.contains(wgpu::ShaderStages::VERTEX) {
+      counts[0] = counts[0].saturating_add(1);
+    }
+    if entry.visibility.contains(wgpu::ShaderStages::FRAGMENT) {
+      counts[1] = counts[1].saturating_add(1);
+    }
+    if entry.visibility.contains(wgpu::ShaderStages::COMPUTE) {
+      counts[2] = counts[2].saturating_add(1);
+    }
+  }
+  counts
+}
+
+fn stage_counts_exceed(device_id: u64, counts: [u32; 3]) -> bool {
+  let Ok(limit) = crate::device::reported_limit_named(
+    device_id,
+    "maxSampledTexturesPerShaderStage",
+  ) else {
+    return false;
+  };
+  counts.iter().any(|count| *count > limit)
+}
+
+/// Sampled textures statically used by the entry point must fit in
+/// `maxSampledTexturesPerShaderStage`. Storage textures do not count. A
+/// binding array whose size is not fixed, or a parse failure, leaves the
+/// check to wgpu.
+fn shader_sampled_textures_exceed(
+  device_id: u64,
+  source: &str,
+  entry: Option<&str>,
+  stage: naga::ShaderStage,
+) -> bool {
+  let Ok(limit) = crate::device::reported_limit_named(
+    device_id,
+    "maxSampledTexturesPerShaderStage",
+  ) else {
+    return false;
+  };
+  let source = admit_subgroup_enable(source);
+  let Ok(module) = naga::front::wgsl::parse_str(source.as_ref()) else {
+    return false;
+  };
+  let FragmentEntry::One(function) = stage_entry(&module, stage, entry) else {
+    return false;
+  };
+  let mut seen = Vec::new();
+  let mut used = Vec::new();
+  workgroup_globals_used(&module, function, &mut seen, &mut used);
+  let Some(total) = sampled_texture_total(&module, &used) else {
+    return false;
+  };
+  total > limit
+}
+
+fn sampled_texture_total(
+  module: &naga::Module,
+  used: &[naga::Handle<naga::GlobalVariable>],
+) -> Option<u32> {
+  let mut total = 0u32;
+  for handle in used {
+    let count =
+      sampled_binding_count(module, module.global_variables[*handle].ty)?;
+    total = total.saturating_add(count);
+  }
+  Some(total)
+}
+
+fn sampled_binding_count(
+  module: &naga::Module,
+  ty: naga::Handle<naga::Type>,
+) -> Option<u32> {
+  match &module.types[ty].inner {
+    naga::TypeInner::Image { class, .. } => match class {
+      naga::ImageClass::Storage { .. } => Some(0),
+      _ => Some(1),
+    },
+    naga::TypeInner::BindingArray { base, size } => {
+      if sampled_binding_count(module, *base)? == 0 {
+        return Some(0);
+      }
+      match size {
+        naga::ArraySize::Constant(count) => Some(count.get()),
+        _ => None,
+      }
+    }
+    _ => Some(0),
+  }
 }
 
 /// Workgroup variables statically used by the compute entry point, each
@@ -6456,6 +6614,7 @@ fn host_layout(
     device_id: host.get().device_id,
     texture_bindings: host.get().texture_bindings.clone(),
     sample_facts: host.get().sample_facts.clone(),
+    sampled_stages: host.get().sampled_stages,
     label: ObjectLabel::new(None),
   })
 }
