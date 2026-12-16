@@ -6024,6 +6024,64 @@ Yuzuko.test("device-timeline validation follows the WebGPU spec", async () => {
     "depth bias slope",
   );
 
+  const maskModule = device.createShaderModule({
+    code: `
+      @vertex fn vs() -> @builtin(position) vec4f { return vec4f(0, 0, 0, 1); }
+      @fragment fn fs() -> @location(0) vec4f { return vec4f(0); }
+    `,
+  });
+  device.pushErrorScope("validation");
+  const masked = device.createRenderPipeline({
+    layout: "auto",
+    vertex: { module: maskModule },
+    fragment: {
+      module: maskModule,
+      targets: [{ format: "rgba8unorm", writeMask: 0x10 }],
+    },
+  });
+  assert(masked instanceof GPURenderPipeline, "write mask pipeline");
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "write mask",
+  );
+  device.pushErrorScope("validation");
+  device.createRenderPipeline({
+    layout: "auto",
+    vertex: { module: maskModule },
+    fragment: {
+      module: maskModule,
+      targets: [{ format: "rgba8unorm", writeMask: 0x80000001 }],
+    },
+  });
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "write mask high bit",
+  );
+  const asyncMask = await device
+    .createRenderPipelineAsync({
+      layout: "auto",
+      vertex: { module: maskModule },
+      fragment: {
+        module: maskModule,
+        targets: [{ format: "rgba8unorm", writeMask: 0x10 }],
+      },
+    })
+    .then(
+      () => false,
+      (error: unknown) => error instanceof GPUPipelineError,
+    );
+  assert(asyncMask, "async write mask");
+  device.pushErrorScope("validation");
+  device.createRenderPipeline({
+    layout: "auto",
+    vertex: { module: maskModule },
+    fragment: {
+      module: maskModule,
+      targets: [{ format: "rgba8unorm", writeMask: 0xf }],
+    },
+  });
+  assert(await device.popErrorScope() === null, "write mask all");
+
   device.destroy();
 });
 

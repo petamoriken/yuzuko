@@ -16797,7 +16797,9 @@ interface GPUDevice extends EventTarget {
    *
    * Blend state and alpha to coverage are applied. Multisample `count` is 1 or 4.
    * A shader module or pipeline layout from another device records a validation
-   * error, and the pipeline is still returned.
+   * error, and the pipeline is still returned. A `writeMask` bit outside red,
+   * green, blue, and alpha records a validation error, and the pipeline is
+   * still returned.
    *
    * @throws {@link DOMException} `NotSupportedError` for `unclippedDepth`
    * without `depth-clip-control`, for `depth32float-stencil8` without that
@@ -16819,7 +16821,8 @@ interface GPUDevice extends EventTarget {
    *
    * The promise is already settled. Compilation runs on the calling thread. A
    * pipeline validation error rejects `GPUPipelineError` with reason
-   * `"validation"`.
+   * `"validation"`. A `writeMask` bit outside red, green, blue, and alpha is
+   * that error.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/createRenderPipelineAsync)
    */

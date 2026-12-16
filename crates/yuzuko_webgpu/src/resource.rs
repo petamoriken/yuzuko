@@ -2713,43 +2713,65 @@ pub fn create_render_pipeline(
       "The render pipeline descriptor is invalid",
     );
   }
-  let pipeline = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-    handle
-      .device
-      .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: label.as_deref(),
-        layout: explicit.as_ref().map(GpuPipelineLayout::layout),
-        vertex: wgpu::VertexState {
-          module: module.module(),
-          entry_point: entry.as_deref(),
-          compilation_options: wgpu::PipelineCompilationOptions {
-            constants: &vertex_pairs,
-            ..Default::default()
-          },
-          buffers: &layouts,
-        },
-        primitive,
-        depth_stencil: depth_stencil.clone(),
-        multisample,
-        fragment: fragment_state,
-        multiview_mask: None,
-        cache: None,
-      })
-  }));
+  // A lost device records nothing. The pipeline is still returned.
+  let mask_invalid = fragment.as_ref().is_some_and(|stage| {
+    stage
+      .targets
+      .iter()
+      .flatten()
+      .any(|target| target.write_mask_invalid)
+  });
+  if mask_invalid {
+    crate::state::report_validation(
+      device_id,
+      "The color write mask is invalid",
+    );
+  }
+  let pipeline = if mask_invalid {
+    None
+  } else {
+    Some(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+      || {
+        handle
+          .device
+          .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: label.as_deref(),
+            layout: explicit.as_ref().map(GpuPipelineLayout::layout),
+            vertex: wgpu::VertexState {
+              module: module.module(),
+              entry_point: entry.as_deref(),
+              compilation_options: wgpu::PipelineCompilationOptions {
+                constants: &vertex_pairs,
+                ..Default::default()
+              },
+              buffers: &layouts,
+            },
+            primitive,
+            depth_stencil: depth_stencil.clone(),
+            multisample,
+            fragment: fragment_state,
+            multiview_mask: None,
+            cache: None,
+          })
+      },
+    )))
+  };
   let (pipeline, steps, immediate_size) = match pipeline {
-    Ok(pipeline) => (
+    Some(Ok(pipeline)) => (
       pipeline,
       vertex_steps(&attribute_sets),
       explicit.as_ref().map(GpuPipelineLayout::immediate_size),
     ),
-    Err(_) => {
-      // The device rejected the descriptor. WebGPU still returns a pipeline
-      // and records a validation error. The stand-in keeps the object usable
-      // as a GPURenderPipeline without repeating the rejected state.
-      crate::state::report_validation(
-        device_id,
-        "The render pipeline is invalid",
-      );
+    other => {
+      // The device rejected the descriptor, or the write mask had a bit
+      // outside the four color channels. WebGPU still returns a pipeline.
+      // The mask case already recorded its own error.
+      if other.is_some() {
+        crate::state::report_validation(
+          device_id,
+          "The render pipeline is invalid",
+        );
+      }
       let pipeline =
         stand_in_render_pipeline(&handle.device).ok_or_else(|| {
           OpError::dom("OperationError", "The render pipeline is invalid")
@@ -2905,6 +2927,8 @@ struct ColorTargetOwned {
   format: wgpu::TextureFormat,
   blend: Option<wgpu::BlendState>,
   write_mask: wgpu::ColorWrites,
+  /// A bit outside red, green, blue, and alpha. `write_mask` is then empty.
+  write_mask_invalid: bool,
 }
 
 /// Compatibility mode requires every non-null color target to share a blend
@@ -3586,14 +3610,20 @@ fn fragment_state(
     let format = texture_format(&required_string(scope, target, "format")?)?;
     let format = require_texture_format(features, format)?;
     let blend = blend_state(scope, target, features)?;
-    let write_mask = match js::field_u32(scope, target, "writeMask")? {
-      Some(bits) => wgpu::ColorWrites::from_bits_truncate(bits),
-      None => wgpu::ColorWrites::ALL,
-    };
+    // Truncating would drop the extra bits and wgpu would accept the mask.
+    let (write_mask, write_mask_invalid) =
+      match js::field_u32(scope, target, "writeMask")? {
+        Some(bits) => match wgpu::ColorWrites::from_bits(bits) {
+          Some(mask) => (mask, false),
+          None => (wgpu::ColorWrites::empty(), true),
+        },
+        None => (wgpu::ColorWrites::ALL, false),
+      };
     targets.push(Some(ColorTargetOwned {
       format,
       blend,
       write_mask,
+      write_mask_invalid,
     }));
   }
   Ok(Some(FragmentOwned {
