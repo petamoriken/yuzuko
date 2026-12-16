@@ -4099,7 +4099,7 @@ impl Engine {
       } else {
         None
       };
-      let anisotropy = stored.max_anisotropy.clamp(1.0, 16.0) as u32;
+      let anisotropy = stored.max_anisotropy.round().clamp(1.0, 16.0) as u32;
       stored.gpu = Some(crate::texture::sampling_sampler(
         &device,
         stored.min_filter,

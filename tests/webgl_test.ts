@@ -2502,9 +2502,10 @@ Yuzuko.test("debug shaders, multi-draw, and completion status", () => {
     );
     gl.texParameterf(gl.TEXTURE_2D, aniso.TEXTURE_MAX_ANISOTROPY_EXT, 0.5);
     assert(gl.getError() === gl.INVALID_VALUE, "aniso small");
-    gl.texParameterf(gl.TEXTURE_2D, aniso.TEXTURE_MAX_ANISOTROPY_EXT, 8.2);
+    gl.texParameterf(gl.TEXTURE_2D, aniso.TEXTURE_MAX_ANISOTROPY_EXT, 1.5);
     assert(
-      gl.getTexParameter(gl.TEXTURE_2D, aniso.TEXTURE_MAX_ANISOTROPY_EXT) === 8,
+      gl.getTexParameter(gl.TEXTURE_2D, aniso.TEXTURE_MAX_ANISOTROPY_EXT)
+        === 1.5,
       "aniso stored",
     );
     gl.texParameteri(
@@ -3493,7 +3494,12 @@ Yuzuko.test("samplers, syncs, clearBuffer, and fragment outputs", () => {
   const sampler = gl.createSampler();
   assert(sampler && !gl.isSampler(sampler), "unbound sampler");
   gl.samplerParameteri(sampler, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-  assert(gl.getError() === gl.INVALID_OPERATION, "unbound sampler parameter");
+  assert(gl.getError() === gl.NO_ERROR, "unbound sampler parameter");
+  assert(
+    gl.getSamplerParameter(sampler, gl.TEXTURE_MIN_FILTER) === gl.NEAREST,
+    "unbound min filter",
+  );
+  assert(!gl.isSampler(sampler), "parameter does not bind");
   gl.bindSampler(0, sampler);
   assert(gl.isSampler(sampler), "sampler");
   gl.samplerParameteri(sampler, gl.TEXTURE_MIN_FILTER, gl.NEAREST);

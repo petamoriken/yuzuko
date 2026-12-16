@@ -240,7 +240,8 @@ pub struct Texture {
   wrap_s: u32,
   wrap_t: u32,
   wrap_r: u32,
-  anisotropy: u32,
+  /// `TEXTURE_MAX_ANISOTROPY_EXT`. The GPU sampler rounds this float.
+  anisotropy: f32,
   /// `NONE` until `COMPARE_REF_TO_TEXTURE`. WebGL 1 rejects the pname.
   compare_mode: u32,
   compare_func: u32,
@@ -267,7 +268,7 @@ impl Texture {
       wrap_s: REPEAT,
       wrap_t: REPEAT,
       wrap_r: REPEAT,
-      anisotropy: 1,
+      anisotropy: 1.0,
       compare_mode: 0,
       compare_func: LEQUAL,
       immutable: false,
@@ -673,23 +674,7 @@ impl Engine {
       return;
     };
     if pname == TEXTURE_MAX_ANISOTROPY_EXT {
-      if !self.caps.anisotropic {
-        self.set_error(INVALID_ENUM);
-        return;
-      }
-      if param < 1 {
-        self.set_error(INVALID_VALUE);
-        return;
-      }
-      let device = self.device.clone();
-      let Some(texture) = self.draw.textures.get_mut(key) else {
-        self.set_error(INVALID_OPERATION);
-        return;
-      };
-      texture.anisotropy = (param as u32).clamp(1, 16);
-      if texture.view.is_some() {
-        texture.sampler = Some(make_sampler(&device, texture));
-      }
+      self.tex_parameter_anisotropy(target, f64::from(param));
       return;
     }
     let value = param as u32;
@@ -728,7 +713,35 @@ impl Engine {
     }
   }
 
-  pub fn tex_parameter(&mut self, target: u32, pname: u32) -> Option<u32> {
+  /// `TEXTURE_MAX_ANISOTROPY_EXT` keeps the float. The range is 1 through 16.
+  pub fn tex_parameter_anisotropy(&mut self, target: u32, param: f64) {
+    let Some(key) = self.bound_key(target) else {
+      return;
+    };
+    if !self.caps.anisotropic {
+      self.set_error(INVALID_ENUM);
+      return;
+    }
+    if !param.is_finite() || param < 1.0 {
+      self.set_error(INVALID_VALUE);
+      return;
+    }
+    let device = self.device.clone();
+    let Some(texture) = self.draw.textures.get_mut(key) else {
+      self.set_error(INVALID_OPERATION);
+      return;
+    };
+    texture.anisotropy = (param as f32).clamp(1.0, 16.0);
+    if texture.view.is_some() {
+      texture.sampler = Some(make_sampler(&device, texture));
+    }
+  }
+
+  pub fn tex_parameter(
+    &mut self,
+    target: u32,
+    pname: u32,
+  ) -> Option<TexParameter> {
     let key = self.bound_key(target)?;
     let stored = {
       let Some(texture) = self.draw.textures.get(key) else {
@@ -747,14 +760,20 @@ impl Engine {
       )
     };
     match pname {
-      TEXTURE_MIN_FILTER => Some(stored.0),
-      TEXTURE_MAG_FILTER => Some(stored.1),
-      TEXTURE_WRAP_S => Some(stored.2),
-      TEXTURE_WRAP_T => Some(stored.3),
-      TEXTURE_WRAP_R => Some(stored.4),
-      TEXTURE_MAX_ANISOTROPY_EXT if self.caps.anisotropic => Some(stored.5),
-      TEXTURE_COMPARE_MODE if self.version >= 2 => Some(stored.6),
-      TEXTURE_COMPARE_FUNC if self.version >= 2 => Some(stored.7),
+      TEXTURE_MIN_FILTER => Some(TexParameter::Int(stored.0)),
+      TEXTURE_MAG_FILTER => Some(TexParameter::Int(stored.1)),
+      TEXTURE_WRAP_S => Some(TexParameter::Int(stored.2)),
+      TEXTURE_WRAP_T => Some(TexParameter::Int(stored.3)),
+      TEXTURE_WRAP_R => Some(TexParameter::Int(stored.4)),
+      TEXTURE_MAX_ANISOTROPY_EXT if self.caps.anisotropic => {
+        Some(TexParameter::Float(stored.5))
+      }
+      TEXTURE_COMPARE_MODE if self.version >= 2 => {
+        Some(TexParameter::Int(stored.6))
+      }
+      TEXTURE_COMPARE_FUNC if self.version >= 2 => {
+        Some(TexParameter::Int(stored.7))
+      }
       _ => {
         self.set_error(INVALID_ENUM);
         None
@@ -3035,11 +3054,16 @@ fn make_sampler(device: &wgpu::Device, texture: &Texture) -> wgpu::Sampler {
     texture.wrap_s,
     texture.wrap_t,
     texture.wrap_r,
-    texture.anisotropy,
+    texture.anisotropy.round().clamp(1.0, 16.0) as u32,
     0.0,
     32.0,
     None,
   )
+}
+
+pub(crate) enum TexParameter {
+  Int(u32),
+  Float(f32),
 }
 
 /// Min and mag filters and the S and T wrap modes that decide completeness.

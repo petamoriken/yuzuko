@@ -24,7 +24,7 @@ use crate::objects::{
   WebGLVertexArrayObjectOES,
 };
 use crate::query::QueryRead;
-use crate::texture::{CompressedGeom, TexEncoding};
+use crate::texture::{CompressedGeom, TexEncoding, TexParameter};
 
 const INVALID_ENUM: u32 = 0x0500;
 const INVALID_VALUE: u32 = 0x0501;
@@ -887,12 +887,7 @@ pub(crate) fn tex_parameterf(id: u64, target: u32, pname: u32, param: f64) {
         engine.set_error(INVALID_ENUM);
         return;
       }
-      if !param.is_finite() || param < 1.0 {
-        engine.set_error(INVALID_VALUE);
-        return;
-      }
-      let rounded = param.round().clamp(1.0, 16.0) as i32;
-      engine.tex_parameteri(target, pname, rounded);
+      engine.tex_parameter_anisotropy(target, param);
     });
     return;
   }
@@ -2913,7 +2908,8 @@ pub(crate) fn get_tex_parameter(
   pname: u32,
 ) -> Js {
   match host::with_engine(id, |engine| engine.tex_parameter(target, pname)) {
-    Some(Some(value)) => js_u32(scope, value),
+    Some(Some(TexParameter::Int(value))) => js_u32(scope, value),
+    Some(Some(TexParameter::Float(value))) => js_f64(scope, f64::from(value)),
     _ => Js::null(scope),
   }
 }

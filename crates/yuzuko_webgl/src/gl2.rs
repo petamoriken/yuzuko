@@ -116,12 +116,9 @@ impl Engine {
       return;
     }
     let key = draw::key::<SamplerKey>(sampler);
-    if !self
-      .draw
-      .samplers
-      .get(key)
-      .is_some_and(|stored| stored.bound)
-    {
+    // A created sampler accepts parameters before `bindSampler`.
+    // `isSampler` stays false until that bind.
+    if !self.draw.samplers.contains_key(key) {
       self.set_error(INVALID_OPERATION);
       return;
     }
@@ -168,7 +165,9 @@ impl Engine {
       TEXTURE_MAX_LOD => stored.max_lod = param as f32,
       TEXTURE_COMPARE_MODE => stored.compare_mode = enum_value,
       TEXTURE_COMPARE_FUNC => stored.compare_func = enum_value,
-      TEXTURE_MAX_ANISOTROPY_EXT => stored.max_anisotropy = param as f32,
+      TEXTURE_MAX_ANISOTROPY_EXT => {
+        stored.max_anisotropy = (param as f32).clamp(1.0, 16.0);
+      }
       _ => {}
     }
     stored.gpu = None;
@@ -184,25 +183,20 @@ impl Engine {
       return None;
     }
     let key = draw::key::<SamplerKey>(sampler);
-    let fields = self
-      .draw
-      .samplers
-      .get(key)
-      .filter(|stored| stored.bound)
-      .map(|stored| {
-        (
-          stored.min_filter,
-          stored.mag_filter,
-          stored.wrap_s,
-          stored.wrap_t,
-          stored.wrap_r,
-          stored.min_lod,
-          stored.max_lod,
-          stored.compare_mode,
-          stored.compare_func,
-          stored.max_anisotropy,
-        )
-      });
+    let fields = self.draw.samplers.get(key).map(|stored| {
+      (
+        stored.min_filter,
+        stored.mag_filter,
+        stored.wrap_s,
+        stored.wrap_t,
+        stored.wrap_r,
+        stored.min_lod,
+        stored.max_lod,
+        stored.compare_mode,
+        stored.compare_func,
+        stored.max_anisotropy,
+      )
+    });
     let Some(fields) = fields else {
       self.set_error(INVALID_OPERATION);
       return None;

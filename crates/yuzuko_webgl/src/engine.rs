@@ -3005,6 +3005,75 @@ mod tests {
     assert_eq!(engine.error(), 0);
   }
 
+  #[test]
+  fn texture_max_anisotropy_keeps_the_set_float() {
+    use crate::texture::TexParameter;
+
+    let mut engine = Engine::create(1, 1, 1, Attrs::default()).expect("gpu");
+    let texture = engine.create_texture();
+    engine.bind_texture(0x0DE1, texture);
+    engine.tex_image_2d(0x0DE1, 0, [1, 1], 0x1908, &[255, 0, 0, 255]);
+    assert!(engine.tex_parameter(0x0DE1, 0x84FE).is_none());
+    assert_eq!(engine.error(), INVALID_ENUM);
+
+    engine.caps.anisotropic = true;
+    let read = |engine: &mut Engine| match engine.tex_parameter(0x0DE1, 0x84FE)
+    {
+      Some(TexParameter::Float(value)) => value,
+      _ => panic!("anisotropy query failed, err {}", engine.error()),
+    };
+    assert!((read(&mut engine) - 1.0).abs() < f32::EPSILON);
+    assert_eq!(engine.error(), 0);
+
+    engine.tex_parameter_anisotropy(0x0DE1, 1.5);
+    assert_eq!(engine.error(), 0);
+    assert!((read(&mut engine) - 1.5).abs() < 1e-6);
+
+    engine.tex_parameteri(0x0DE1, 0x84FE, 4);
+    assert_eq!(engine.error(), 0);
+    assert!((read(&mut engine) - 4.0).abs() < 1e-6);
+
+    engine.tex_parameter_anisotropy(0x0DE1, 32.0);
+    assert_eq!(engine.error(), 0);
+    assert!((read(&mut engine) - 16.0).abs() < 1e-6);
+
+    engine.tex_parameter_anisotropy(0x0DE1, 0.5);
+    assert_eq!(engine.error(), INVALID_VALUE);
+    assert!((read(&mut engine) - 16.0).abs() < 1e-6);
+    engine.tex_parameter_anisotropy(0x0DE1, f64::NAN);
+    assert_eq!(engine.error(), INVALID_VALUE);
+    assert!((read(&mut engine) - 16.0).abs() < 1e-6);
+  }
+
+  #[test]
+  fn sampler_anisotropy_keeps_the_set_float_before_bind() {
+    use crate::gl2::SamplerValue;
+
+    let mut engine = Engine::create(2, 1, 1, Attrs::default()).expect("gpu");
+    let sampler = engine.create_sampler();
+    assert!(!engine.has_sampler(sampler));
+    engine.set_sampler_parameter(sampler, 0x84FE, 1.5);
+    assert_eq!(engine.error(), INVALID_ENUM);
+    assert!(!engine.has_sampler(sampler));
+
+    engine.caps.anisotropic = true;
+    engine.set_sampler_parameter(sampler, 0x84FE, 1.5);
+    assert_eq!(engine.error(), 0);
+    let read =
+      |engine: &mut Engine| match engine.sampler_parameter(sampler, 0x84FE) {
+        Some(SamplerValue::Float(value)) => value,
+        _ => panic!("anisotropy query failed, err {}", engine.error()),
+      };
+    assert!((read(&mut engine) - 1.5).abs() < 1e-6);
+    assert!(!engine.has_sampler(sampler));
+    engine.bind_sampler(0, sampler);
+    assert!(engine.has_sampler(sampler));
+    assert!((read(&mut engine) - 1.5).abs() < 1e-6);
+    engine.set_sampler_parameter(sampler, 0x84FE, 32.0);
+    assert_eq!(engine.error(), 0);
+    assert!((read(&mut engine) - 16.0).abs() < 1e-6);
+  }
+
   fn attach_color(engine: &mut Engine, width: i32, height: i32) -> u64 {
     let texture = engine.create_texture();
     engine.bind_texture(0x0DE1, texture);
