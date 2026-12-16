@@ -16542,14 +16542,17 @@ interface GPUAdapter {
    * of two below 2^32 rejects `OperationError`. A limit outside `GPUSize64`
    * rejects `TypeError`. Properties inherited from `GPUSupportedLimits` are not
    * requests. `undefined` is not a request. `destroy` loses that JavaScript
-   * device only.
+   * device only. A successful request consumes this adapter. A later call
+   * rejects `OperationError`, including after that device is destroyed. A call
+   * that rejects leaves the adapter usable.
    *
    * @throws {@link TypeError} When a required feature is not enabled on the
    * shared device, the feature name is invalid, or a required limit is not a
    * `GPUSize64`.
    * @throws {@link DOMException} `OperationError` when a required limit is
-   * outside the shared device, the limit name is unknown, or an alignment
-   * limit is not a power of two below 2^32.
+   * outside the shared device, the limit name is unknown, an alignment limit
+   * is not a power of two below 2^32, or this adapter has already requested a
+   * device.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUAdapter/requestDevice)
    */

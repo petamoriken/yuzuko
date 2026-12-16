@@ -5,7 +5,7 @@
 //! device created on its own thread. `destroy` loses that JavaScript device
 //! and leaves the wgpu device in place.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
@@ -95,6 +95,8 @@ pub struct GpuAdapter {
   features: RefCell<Option<v8::TracedReference<v8::Object>>>,
   limits: RefCell<Option<v8::TracedReference<v8::Object>>>,
   info: RefCell<Option<v8::TracedReference<v8::Object>>>,
+  /// Set after `requestDevice` resolves. A rejection leaves it clear.
+  consumed: Cell<bool>,
 }
 
 unsafe impl v8::cppgc::GarbageCollected for GpuAdapter {
@@ -116,6 +118,7 @@ impl GpuAdapter {
       features: RefCell::new(None),
       limits: RefCell::new(None),
       info: RefCell::new(None),
+      consumed: Cell::new(false),
     }
   }
 }
@@ -166,8 +169,20 @@ impl GpuAdapter {
     scope: &mut v8::PinScope,
     descriptor: Option<v8::Local<v8::Value>>,
   ) -> Js {
+    // The check is before descriptor validation. A consumed adapter rejects
+    // even when the new descriptor would also have failed. Only `Ok` consumes.
+    if self.consumed.get() {
+      return js::promise_rejected(
+        scope,
+        OpError::dom(
+          "OperationError",
+          "The adapter has already requested a device",
+        ),
+      );
+    }
     match open_device(scope, descriptor, self.feature_level) {
       Ok(device) => {
+        self.consumed.set(true);
         let id = device.id;
         let object = unsafe { yuzuko_core::op::wrap_instance(scope, device) };
         state::register_wrapper(scope, id, object);

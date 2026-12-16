@@ -68,6 +68,16 @@ async function adapterOrSkip() {
   return adapter;
 }
 
+async function anotherAdapter(
+  options?: GPURequestAdapterOptions,
+): Promise<GPUAdapter> {
+  const adapter = options
+    ? await navigator.gpu.requestAdapter(options)
+    : await navigator.gpu.requestAdapter();
+  assert(adapter !== null, "adapter");
+  return adapter;
+}
+
 Yuzuko.test("webgpu constructors keep their intrinsic errors", () => {
   const TypeErrorCtor = TypeError;
   const StringCtor = String;
@@ -177,6 +187,13 @@ Yuzuko.test("preferred format and an empty feature request", async () => {
     });
     assert(requested.features.has("depth-clip-control"), "depth clip");
     requested.destroy();
+    let consumed = false;
+    try {
+      await adapter.requestDevice();
+    } catch (error) {
+      consumed = errorName(error) === "OperationError";
+    }
+    assert(consumed, "consumed after destroy");
   } else {
     let rejected = false;
     try {
@@ -188,9 +205,20 @@ Yuzuko.test("preferred format and an empty feature request", async () => {
     }
     assert(rejected, "required feature");
   }
+  const empty = await anotherAdapter();
+  const device = await empty.requestDevice();
+  device.destroy();
+  let consumed = false;
+  try {
+    await empty.requestDevice();
+  } catch (error) {
+    consumed = errorName(error) === "OperationError";
+  }
+  assert(consumed, "consumed after destroy");
+  const limits = await anotherAdapter();
   let rejected = false;
   try {
-    await adapter.requestDevice({
+    await limits.requestDevice({
       // @ts-expect-error not-a-feature is not a GPUFeatureName.
       requiredFeatures: ["not-a-feature"],
     });
@@ -198,11 +226,10 @@ Yuzuko.test("preferred format and an empty feature request", async () => {
     rejected = error instanceof TypeError;
   }
   assert(rejected, "invalid feature name");
-  const device = await adapter.requestDevice();
-  const above = adapter.limits.maxTextureDimension2D + 1;
+  const above = limits.limits.maxTextureDimension2D + 1;
   rejected = false;
   try {
-    await adapter.requestDevice({
+    await limits.requestDevice({
       requiredLimits: { maxTextureDimension2D: above },
     });
   } catch (error) {
@@ -213,7 +240,7 @@ Yuzuko.test("preferred format and an empty feature request", async () => {
   assert(rejected, "required limit");
   let range = false;
   try {
-    await adapter.requestDevice({
+    await limits.requestDevice({
       requiredLimits: { maxTextureDimension2D: -1 },
     });
   } catch (error) {
@@ -222,27 +249,33 @@ Yuzuko.test("preferred format and an empty feature request", async () => {
   assert(range, "required limit range");
   let unknown = false;
   try {
-    await adapter.requestDevice({
+    await limits.requestDevice({
       requiredLimits: { unknownLimitName: 1 },
     });
   } catch (error) {
     unknown = errorName(error) === "OperationError";
   }
   assert(unknown, "unknown limit");
-  const undefinedLimit = await adapter.requestDevice({
-    requiredLimits: { unknownLimitName: undefined },
-  });
-  undefinedLimit.destroy();
   let alignment = false;
   try {
-    await adapter.requestDevice({
+    await limits.requestDevice({
       requiredLimits: { minUniformBufferOffsetAlignment: 3 },
     });
   } catch (error) {
     alignment = errorName(error) === "OperationError";
   }
   assert(alignment, "alignment limit");
-  device.destroy();
+  const undefinedLimit = await limits.requestDevice({
+    requiredLimits: { unknownLimitName: undefined },
+  });
+  undefinedLimit.destroy();
+  let afterSuccess = false;
+  try {
+    await limits.requestDevice();
+  } catch (error) {
+    afterSuccess = errorName(error) === "OperationError";
+  }
+  assert(afterSuccess, "consumed after a successful request");
 });
 
 Yuzuko.test("requestDevice accepts every advertised feature and limit", async () => {
@@ -382,7 +415,7 @@ Yuzuko.test("too many bind group layouts is a validation error", async () => {
   assert(pipeline instanceof GPUPipelineLayout, "layout");
   const error = await device.popErrorScope();
   assert(error instanceof GPUValidationError, "too many groups");
-  const other = await adapter.requestDevice();
+  const other = await (await anotherAdapter()).requestDevice();
   device.pushErrorScope("validation");
   other.pushErrorScope("out-of-memory");
   const nested = device.createPipelineLayout({ bindGroupLayouts });
@@ -1288,7 +1321,9 @@ fn main() {
   assert(!plain.features.has("subgroups"), "compat omits subgroups");
   assert(await enableRejected(plain), "compat enable subgroups");
   plain.destroy();
-  const requested = await compat.requestDevice({
+  const requested = await (await anotherAdapter({
+    featureLevel: "compatibility",
+  })).requestDevice({
     requiredFeatures: ["subgroups"],
   });
   assert(requested.features.has("subgroups"), "compat requested subgroups");
@@ -1568,7 +1603,7 @@ Yuzuko.test("timestamp queries follow the device feature", async () => {
   }
   const device = await adapter.requestDevice();
   if (device.features.has("timestamp-query")) {
-    const requested = await adapter.requestDevice({
+    const requested = await (await anotherAdapter()).requestDevice({
       requiredFeatures: ["timestamp-query"],
     });
     assert(requested.features.has("timestamp-query"), "requested feature");
@@ -3257,7 +3292,7 @@ Yuzuko.test(
     const stale = await adapter.requestDevice();
     stale.pushErrorScope("validation");
     stale.destroy();
-    const device = await adapter.requestDevice();
+    const device = await (await anotherAdapter()).requestDevice();
     const seen = new Promise<Event>((resolve) => {
       device.addEventListener("uncapturederror", resolve, { once: true });
     });
@@ -3361,7 +3396,7 @@ Yuzuko.test("an out-of-range draw records a validation error", async () => {
   assert(await device.popErrorScope() === null, "empty binding");
 
   device.destroy();
-  const next = await adapter.requestDevice();
+  const next = await (await anotherAdapter()).requestDevice();
   const seen = new Promise<Event>((resolve) => {
     next.addEventListener("uncapturederror", resolve, { once: true });
   });
@@ -3509,7 +3544,7 @@ Yuzuko.test(
     );
 
     device.destroy();
-    const next = await adapter.requestDevice();
+    const next = await (await anotherAdapter()).requestDevice();
     let nextLeaked = false;
     next.addEventListener("uncapturederror", () => {
       nextLeaked = true;
@@ -3713,7 +3748,7 @@ Yuzuko.test("published WebGPU members match the created objects", async () => {
     );
   }
   assert(Object.keys(device.limits).length === 0, "device limit keys");
-  const inherited = await adapter.requestDevice({
+  const inherited = await (await anotherAdapter()).requestDevice({
     requiredLimits: adapter.limits as unknown as Record<string, number>,
   });
   assert(
@@ -3726,7 +3761,7 @@ Yuzuko.test("published WebGPU members match the created objects", async () => {
       === device.limits.maxTextureDimension2D,
     "inherited dimension",
   );
-  const worse = await adapter.requestDevice({
+  const worse = await (await anotherAdapter()).requestDevice({
     requiredLimits: { maxBindGroups: 1 },
   });
   assert(
@@ -3759,14 +3794,14 @@ Yuzuko.test("published WebGPU members match the created objects", async () => {
   assert(new GPUValidationError("x") instanceof GPUError, "validation parent");
   assert(new GPUOutOfMemoryError("x") instanceof GPUError, "oom parent");
   assert(new GPUInternalError("x") instanceof GPUError, "internal parent");
-  const requested = await adapter.requestDevice({
+  const requested = await (await anotherAdapter()).requestDevice({
     requiredFeatures: adapter.features as unknown as GPUFeatureName[],
   });
   for (const name of adapter.features) {
     assert(requested.features.has(name), name);
   }
   assert(
-    await rejectionName(adapter.requestDevice({
+    await rejectionName((await anotherAdapter()).requestDevice({
       requiredFeatures: {} as GPUFeatureName[],
     })) === "TypeError",
     "features sequence",
@@ -4043,7 +4078,7 @@ Yuzuko.test("published WebGPU members match the created objects", async () => {
     await rejectionName(device.queue.onSubmittedWorkDone()) === "",
     "submitted work",
   );
-  const gone = await adapter.requestDevice();
+  const gone = await (await anotherAdapter()).requestDevice();
   gone.destroy();
   assert(
     await rejectionName(gone.queue.onSubmittedWorkDone()) === "",
@@ -4524,7 +4559,9 @@ Yuzuko.test("WebGPU adapter, queue, and pipeline options", async () => {
       "compat device timestamp",
     );
     if (compat.features.has("texture-formats-tier1")) {
-      const tier1 = await compat.requestDevice({
+      const tier1 = await (await anotherAdapter({
+        featureLevel: "compatibility",
+      })).requestDevice({
         requiredFeatures: ["texture-formats-tier1"],
       });
       assert(tier1.features.has("texture-formats-tier1"), "requested tier1");
@@ -4693,7 +4730,9 @@ Yuzuko.test("WebGPU adapter, queue, and pipeline options", async () => {
       "compat depth bias",
     );
     if (adapter.features.has("core-features-and-limits")) {
-      const upgraded = await compat.requestDevice({
+      const upgraded = await (await anotherAdapter({
+        featureLevel: "compatibility",
+      })).requestDevice({
         requiredFeatures: ["core-features-and-limits"],
       });
       assert(
@@ -4769,17 +4808,17 @@ Yuzuko.test("WebGPU adapter, queue, and pipeline options", async () => {
     "feature level throw",
   );
 
-  const plain = await adapter.requestDevice();
+  const plain = await (await anotherAdapter()).requestDevice();
   assert(plain.queue.label === "", "omitted queue label");
   plain.destroy();
   assert(
-    await rejectionName(adapter.requestDevice({
+    await rejectionName((await anotherAdapter()).requestDevice({
       // @ts-expect-error defaultQueue is not null.
       defaultQueue: null,
     })) === "TypeError",
     "null queue",
   );
-  const device = await adapter.requestDevice({
+  const device = await (await anotherAdapter()).requestDevice({
     defaultQueue: { label: "frames" },
   });
   assert(device.queue.label === "frames", "queue label");
@@ -5070,7 +5109,7 @@ Yuzuko.test("WebGPU adapter, queue, and pipeline options", async () => {
     adapter.features.has("immediates")
     && adapter.limits.maxImmediateSize >= 4
   ) {
-    const immediateDevice = await adapter.requestDevice({
+    const immediateDevice = await (await anotherAdapter()).requestDevice({
       requiredFeatures: ["immediates"],
       requiredLimits: { maxImmediateSize: 4 },
     });
@@ -7744,7 +7783,7 @@ Yuzuko.test("a resource from another device invalidates the encoder", async () =
     return;
   }
   const device = await adapter.requestDevice();
-  const other = await adapter.requestDevice();
+  const other = await (await anotherAdapter()).requestDevice();
   const computeCode = "@compute @workgroup_size(1) fn main() {}";
   const ownPipeline = device.createComputePipeline({
     layout: "auto",
