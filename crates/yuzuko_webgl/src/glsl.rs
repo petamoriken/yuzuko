@@ -2591,6 +2591,166 @@ fn substitute_params(
   out
 }
 
+/// A GLSL ES 3.00 sampler other than `sampler2D` and `samplerCube` has no
+/// default precision. The declaration needs `lowp`, `mediump`, or `highp`,
+/// or a `precision` statement for that type that is still in scope.
+fn reject_defaultless_samplers(
+  tokens: &[Tok],
+  draw_buffers: bool,
+  derivatives: bool,
+  texture_lod: bool,
+  frag_depth: bool,
+) -> Result<(), String> {
+  let mut macros =
+    extension_macros(draw_buffers, derivatives, texture_lod, frag_depth);
+  let mut conds = Vec::new();
+  let mut scopes = vec![HashSet::new()];
+  for (index, token) in tokens.iter().enumerate() {
+    if let Tok::Line(text) = token {
+      apply_directive(text, &mut macros, &mut conds)?;
+      continue;
+    }
+    if !cond_live(&conds) {
+      continue;
+    }
+    match token {
+      Tok::Sym('{') => scopes.push(HashSet::new()),
+      Tok::Sym('}') => {
+        if scopes.len() > 1 {
+          scopes.pop();
+        }
+      }
+      Tok::Ident(name) if name == "precision" => {
+        note_sampler_precision(tokens, index, &mut scopes);
+      }
+      Tok::Ident(name)
+        if sampler_needs_precision(name)
+          && unqualified_sampler_declaration(tokens, index, name, &scopes) =>
+      {
+        return Err(format!("{name} requires a precision qualifier"));
+      }
+      _ => {}
+    }
+  }
+  Ok(())
+}
+
+fn sampler_needs_precision(name: &str) -> bool {
+  matches!(
+    name,
+    "sampler3D"
+      | "samplerCubeShadow"
+      | "sampler2DShadow"
+      | "sampler2DArray"
+      | "sampler2DArrayShadow"
+      | "isampler2D"
+      | "isampler3D"
+      | "isamplerCube"
+      | "isampler2DArray"
+      | "usampler2D"
+      | "usampler3D"
+      | "usamplerCube"
+      | "usampler2DArray"
+  )
+}
+
+fn note_sampler_precision(
+  tokens: &[Tok],
+  at: usize,
+  scopes: &mut [HashSet<String>],
+) {
+  let Some(qual_at) = next_significant(tokens, at + 1) else {
+    return;
+  };
+  let Tok::Ident(qual) = &tokens[qual_at] else {
+    return;
+  };
+  if !matches!(qual.as_str(), "lowp" | "mediump" | "highp") {
+    return;
+  }
+  let Some(type_at) = next_significant(tokens, qual_at + 1) else {
+    return;
+  };
+  let Tok::Ident(type_name) = &tokens[type_at] else {
+    return;
+  };
+  if sampler_needs_precision(type_name)
+    && let Some(scope) = scopes.last_mut()
+  {
+    scope.insert(type_name.clone());
+  }
+}
+
+fn unqualified_sampler_declaration(
+  tokens: &[Tok],
+  index: usize,
+  name: &str,
+  scopes: &[HashSet<String>],
+) -> bool {
+  if scopes.iter().any(|scope| scope.contains(name)) {
+    return false;
+  }
+  let Some(next) = next_significant(tokens, index + 1) else {
+    return false;
+  };
+  if !matches!(tokens[next], Tok::Ident(_)) {
+    return false;
+  }
+  !declaration_has_precision(tokens, index)
+}
+
+fn declaration_has_precision(tokens: &[Tok], type_at: usize) -> bool {
+  let mut cursor = type_at;
+  loop {
+    let Some(prev) = prev_significant(tokens, cursor) else {
+      return false;
+    };
+    match &tokens[prev] {
+      Tok::Ident(name)
+        if matches!(name.as_str(), "lowp" | "mediump" | "highp") =>
+      {
+        return true;
+      }
+      Tok::Ident(name) if is_decl_qualifier(name) => cursor = prev,
+      Tok::Sym(')') => {
+        let Some(open) = matching_open(tokens, prev) else {
+          return false;
+        };
+        let Some(layout_at) = prev_significant(tokens, open) else {
+          return false;
+        };
+        let Tok::Ident(name) = &tokens[layout_at] else {
+          return false;
+        };
+        if name != "layout" {
+          return false;
+        }
+        cursor = layout_at;
+      }
+      _ => return false,
+    }
+  }
+}
+
+fn is_decl_qualifier(name: &str) -> bool {
+  matches!(
+    name,
+    "const"
+      | "in"
+      | "out"
+      | "inout"
+      | "uniform"
+      | "attribute"
+      | "varying"
+      | "centroid"
+      | "sample"
+      | "flat"
+      | "smooth"
+      | "invariant"
+      | "precise"
+  )
+}
+
 fn extract_with(
   source: &str,
   draw_buffers: bool,
@@ -2598,8 +2758,31 @@ fn extract_with(
   texture_lod: bool,
   frag_depth: bool,
 ) -> Result<Extracted, String> {
+  let raw = tokenize(source)?;
+  // `strip` drops `#version` and both forms of precision. Desktop GLSL then
+  // accepts a sampler that GLSL ES 3.00 must reject, so the check sees the
+  // tokens first.
+  let essl3 = raw
+    .iter()
+    .any(|token| matches!(token, Tok::Line(text) if version_is_300(text)));
+  if essl3 {
+    let expanded = expand_macros(
+      raw.clone(),
+      draw_buffers,
+      derivatives,
+      texture_lod,
+      frag_depth,
+    )?;
+    reject_defaultless_samplers(
+      &expanded,
+      draw_buffers,
+      derivatives,
+      texture_lod,
+      frag_depth,
+    )?;
+  }
   let tokens = expand_macros(
-    strip(tokenize(source)?)?,
+    strip(raw)?,
     draw_buffers,
     derivatives,
     texture_lod,
@@ -5686,7 +5869,7 @@ mod tests {
         );
       }
     }
-    let passed = "#version 300 es\nprecision mediump float;\nuniform mediump sampler2DShadow uniform0;\nfloat sampleShadow(sampler2DShadow tex) {\n  return texture(tex, vec3(0.0, 1.0, 0.0));\n}\nout vec4 myFragColor;\nvoid main() {\n  myFragColor = vec4(0.0, sampleShadow(uniform0), 0.0, 1.0);\n}\n";
+    let passed = "#version 300 es\nprecision mediump float;\nuniform mediump sampler2DShadow uniform0;\nfloat sampleShadow(mediump sampler2DShadow tex) {\n  return texture(tex, vec3(0.0, 1.0, 0.0));\n}\nout vec4 myFragColor;\nvoid main() {\n  myFragColor = vec4(0.0, sampleShadow(uniform0), 0.0, 1.0);\n}\n";
     let (_, rewritten, _) = link_sources(
       vertex,
       passed,
@@ -5711,7 +5894,7 @@ mod tests {
         .source
         .contains("sampleShadow(uniform0_yz_tex, uniform0_yz_samp)")
     );
-    let passed_int = "#version 300 es\nprecision mediump float;\nuniform mediump isampler2D uniform0;\nuniform mediump isamplerCube cube0;\nint sampleTex(isampler2D tex) {\n  return texture(tex, vec2(0.5, -0.25)).x;\n}\nint sampleCube(isamplerCube tex) {\n  return texture(tex, vec3(0.0)).x;\n}\nout vec4 myFragColor;\nvoid main() {\n  myFragColor = vec4(float(sampleTex(uniform0) + sampleCube(cube0)));\n}\n";
+    let passed_int = "#version 300 es\nprecision mediump float;\nuniform mediump isampler2D uniform0;\nuniform mediump isamplerCube cube0;\nint sampleTex(mediump isampler2D tex) {\n  return texture(tex, vec2(0.5, -0.25)).x;\n}\nint sampleCube(mediump isamplerCube tex) {\n  return texture(tex, vec3(0.0)).x;\n}\nout vec4 myFragColor;\nvoid main() {\n  myFragColor = vec4(float(sampleTex(uniform0) + sampleCube(cube0)));\n}\n";
     let (_, rewritten, _) = link_sources(
       vertex,
       passed_int,
@@ -6777,6 +6960,49 @@ mod tests {
   }
 
   #[test]
+  fn sampler_without_default_precision_fails_to_compile() {
+    let missing = "#version 300 es\nprecision highp float;\nuniform sampler3D u;\nout vec4 o;\nvoid main() { o = vec4(0.0); }\n";
+    let error =
+      compile_shader(missing, Stage::Fragment, true, ShaderCaps::default())
+        .expect_err("sampler3D");
+    assert!(
+      error.contains("sampler3D requires a precision qualifier"),
+      "{error}"
+    );
+    let qualified = "#version 300 es\nprecision highp float;\nuniform mediump sampler3D u;\nout vec4 o;\nvoid main() { o = vec4(0.0); }\n";
+    compile_shader(qualified, Stage::Fragment, true, ShaderCaps::default())
+      .expect("qualified sampler3D");
+    let stated = "#version 300 es\nprecision highp float;\nprecision mediump sampler3D;\nuniform sampler3D u;\nout vec4 o;\nvoid main() { o = vec4(0.0); }\n";
+    compile_shader(stated, Stage::Fragment, true, ShaderCaps::default())
+      .expect("precision statement");
+    let scoped = "#version 300 es\nprecision highp float;\nvoid hide() {\n  precision mediump sampler3D;\n}\nuniform sampler3D u;\nout vec4 o;\nvoid main() { o = vec4(0.0); }\n";
+    let error =
+      compile_shader(scoped, Stage::Fragment, true, ShaderCaps::default())
+        .expect_err("scoped precision");
+    assert!(
+      error.contains("sampler3D requires a precision qualifier"),
+      "{error}"
+    );
+    let defaults = "#version 300 es\nprecision highp float;\nuniform sampler2D a;\nuniform samplerCube b;\nout vec4 o;\nvoid main() { o = vec4(0.0); }\n";
+    compile_shader(defaults, Stage::Fragment, true, ShaderCaps::default())
+      .expect("default sampler precision");
+    let vertex = "#version 300 es\nuniform isampler2D u;\nvoid main() { gl_Position = vec4(0.0); }\n";
+    let error =
+      compile_shader(vertex, Stage::Vertex, true, ShaderCaps::default())
+        .expect_err("vertex isampler");
+    assert!(
+      error.contains("isampler2D requires a precision qualifier"),
+      "{error}"
+    );
+    let hidden = "#version 300 es\nprecision highp float;\n#if 0\nuniform sampler3D hidden;\n#endif\nuniform sampler2D u;\nout vec4 o;\nvoid main() { o = vec4(0.0); }\n";
+    compile_shader(hidden, Stage::Fragment, true, ShaderCaps::default())
+      .expect("dead sampler");
+    let es100 = "precision mediump float;\nuniform sampler2D u;\nvoid main() { gl_FragColor = vec4(1.0); }\n";
+    compile_shader(es100, Stage::Fragment, false, ShaderCaps::default())
+      .expect("es100 sampler2D");
+  }
+
+  #[test]
   fn precision_on_a_literal_fails_to_compile() {
     let source = "void main() { mediump float zero = mediump 0.0; gl_Position = vec4(zero); }\n";
     let error =
@@ -6791,7 +7017,7 @@ mod tests {
 
   #[test]
   fn essl3_texture_size_and_fetch_compile() {
-    let source = "#version 300 es\nprecision highp float;\nuniform sampler2D u;\nuniform sampler3D vol;\nuniform samplerCube cube;\nuniform sampler2DArray arr;\nout vec4 o;\nvoid main() {\n  o = texelFetch(u, ivec2(0), 0);\n  o += texelFetchOffset(u, ivec2(1), 0, ivec2(1, -1));\n  o += textureOffset(u, vec2(0.5), ivec2(1, 0));\n  o += textureLodOffset(u, vec2(0.5), 0.0, ivec2(1, 0));\n  o += textureGradOffset(u, vec2(0.5), vec2(0.1), vec2(0.2), ivec2(1, 0));\n  o += textureProjOffset(u, vec3(0.5, 0.5, 1.0), ivec2(1, 0));\n  o += textureProjLodOffset(u, vec4(0.5, 0.5, 0.0, 1.0), 0.0, ivec2(-1, 0));\n  o += textureProjGradOffset(u, vec3(0.5), vec2(0.1), vec2(0.1), ivec2(1));\n  o.x += float(textureSize(u, 0).x + textureSize(vol, 0).z);\n  o.y += float(textureSize(cube, 0).x + textureSize(arr, 0).z);\n  o += texture(vol, vec3(0.5)) + texture(cube, vec3(0.5));\n  o += texture(arr, vec3(0.5, 0.5, 0.0));\n}\n";
+    let source = "#version 300 es\nprecision highp float;\nuniform sampler2D u;\nuniform highp sampler3D vol;\nuniform samplerCube cube;\nuniform highp sampler2DArray arr;\nout vec4 o;\nvoid main() {\n  o = texelFetch(u, ivec2(0), 0);\n  o += texelFetchOffset(u, ivec2(1), 0, ivec2(1, -1));\n  o += textureOffset(u, vec2(0.5), ivec2(1, 0));\n  o += textureLodOffset(u, vec2(0.5), 0.0, ivec2(1, 0));\n  o += textureGradOffset(u, vec2(0.5), vec2(0.1), vec2(0.2), ivec2(1, 0));\n  o += textureProjOffset(u, vec3(0.5, 0.5, 1.0), ivec2(1, 0));\n  o += textureProjLodOffset(u, vec4(0.5, 0.5, 0.0, 1.0), 0.0, ivec2(-1, 0));\n  o += textureProjGradOffset(u, vec3(0.5), vec2(0.1), vec2(0.1), ivec2(1));\n  o.x += float(textureSize(u, 0).x + textureSize(vol, 0).z);\n  o.y += float(textureSize(cube, 0).x + textureSize(arr, 0).z);\n  o += texture(vol, vec3(0.5)) + texture(cube, vec3(0.5));\n  o += texture(arr, vec3(0.5, 0.5, 0.0));\n}\n";
     let compiled =
       compile_shader(source, Stage::Fragment, true, ShaderCaps::default())
         .expect("essl3 texture builtins");

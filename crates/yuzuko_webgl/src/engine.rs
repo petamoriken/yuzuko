@@ -2788,8 +2788,8 @@ mod tests {
     let mut engine = Engine::create(2, 1, 1, Attrs::default()).expect("gpu");
     let program = link_pair(
       &mut engine,
-      "#version 300 es\nuniform sampler2DArray u_morph;\nvoid main(){ gl_Position = texelFetch(u_morph, ivec3(0), 0); }\n",
-      "#version 300 es\nprecision highp float;\nuniform sampler2D u_tex;\nuniform sampler3D u_vol;\nuniform samplerCube u_cube;\nout vec4 o;\nvoid main(){ o = texture(u_tex, vec2(0.5)) + texture(u_vol, vec3(0.5)) + texture(u_cube, vec3(0.5)); }\n",
+      "#version 300 es\nuniform mediump sampler2DArray u_morph;\nvoid main(){ gl_Position = texelFetch(u_morph, ivec3(0), 0); }\n",
+      "#version 300 es\nprecision highp float;\nuniform sampler2D u_tex;\nuniform mediump sampler3D u_vol;\nuniform samplerCube u_cube;\nout vec4 o;\nvoid main(){ o = texture(u_tex, vec2(0.5)) + texture(u_vol, vec3(0.5)) + texture(u_cube, vec3(0.5)); }\n",
     );
     let mut types = std::collections::HashMap::new();
     for index in 0..16 {
