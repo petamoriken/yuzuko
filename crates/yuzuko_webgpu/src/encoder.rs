@@ -190,7 +190,14 @@ enum PassCommand {
   },
   BeginOcclusion(u32),
   EndOcclusion,
-  Bundles(Vec<wgpu::RenderBundle>),
+  Bundles {
+    bundles: Vec<wgpu::RenderBundle>,
+    /// Pipelines the bundles bind. Replayed before `execute_bundles` so a
+    /// stencil reference recorded on the pass reaches the backend. wgpu sends
+    /// that reference only when the pass's current pipeline reads it, and a
+    /// bundle sets its pipeline on the encoder directly.
+    pipelines: Vec<wgpu::RenderPipeline>,
+  },
   Viewport {
     x: f32,
     y: f32,
@@ -1555,6 +1562,7 @@ impl GpuRenderPass {
       .map_err(|_| OpError::type_("executeBundles requires a sequence"))?;
     let pass_device = encoder_device(self.encoder)?;
     let mut recorded = Vec::new();
+    let mut pipelines = Vec::new();
     let mut draws = 0u64;
     let mut rejected = false;
     let mut texture_uses = Vec::new();
@@ -1574,7 +1582,10 @@ impl GpuRenderPass {
       depth_flags.push(bundle.depth_read_only);
       stencil_flags.push(bundle.stencil_read_only);
       match &bundle.bundle {
-        Some(inner) => recorded.push(inner.clone()),
+        Some(inner) => {
+          recorded.push(inner.clone());
+          pipelines.extend(bundle.pipelines.iter().cloned());
+        }
         None => rejected = true,
       }
     }
@@ -1598,7 +1609,10 @@ impl GpuRenderPass {
         record.invalid = true;
       }
       note_draws(record, draws);
-      record.commands.push(PassCommand::Bundles(recorded));
+      record.commands.push(PassCommand::Bundles {
+        bundles: recorded,
+        pipelines,
+      });
       Ok(())
     })
   }
@@ -2501,6 +2515,7 @@ impl GpuRenderBundleEncoder {
       if crate::state::device_is_lost(self.device_id) {
         return Ok(New(GpuRenderBundle {
           bundle: None,
+          pipelines: Vec::new(),
           draws: 0,
           device_id: self.device_id,
           texture_uses: Vec::new(),
@@ -2540,6 +2555,7 @@ impl GpuRenderBundleEncoder {
       );
       return Ok(New(GpuRenderBundle {
         bundle: None,
+        pipelines: Vec::new(),
         draws,
         device_id,
         texture_uses,
@@ -2548,11 +2564,12 @@ impl GpuRenderBundleEncoder {
         label: ObjectLabel::new(descriptor_label(scope, descriptor)?),
       }));
     }
+    let pipelines = bundle_pipelines(&slot);
     let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
       finish_bundle(slot)
     }));
-    let bundle = match built {
-      Ok(bundle) => Some(bundle),
+    let (bundle, pipelines) = match built {
+      Ok(bundle) => (Some(bundle), pipelines),
       Err(payload) => {
         // wgpu panics when the recorded pipeline targets do not match the
         // bundle formats. A lost device is not a validation error.
@@ -2562,11 +2579,12 @@ impl GpuRenderBundleEncoder {
             "The render bundle is invalid",
           );
         }
-        None
+        (None, Vec::new())
       }
     };
     Ok(New(GpuRenderBundle {
       bundle,
+      pipelines,
       draws,
       device_id,
       texture_uses,
@@ -2650,6 +2668,9 @@ impl GpuRenderBundleEncoder {
 
 pub struct GpuRenderBundle {
   bundle: Option<wgpu::RenderBundle>,
+  /// Pipelines recorded in the bundle, in order. `executeBundles` binds them
+  /// on the pass before the bundle runs so a stencil reference is applied.
+  pipelines: Vec<wgpu::RenderPipeline>,
   draws: u64,
   device_id: u64,
   texture_uses: Vec<resource::TextureUse>,
@@ -2828,6 +2849,7 @@ fn replay_render(encoder: &mut wgpu::CommandEncoder, record: &PassRecord) {
   });
   let mut vertices = ReplayVertices::new();
   let mut immediates = ImmediateReplay::new();
+  let mut stencil_reference = None;
   for command in &record.commands {
     match command {
       PassCommand::Pipeline(pipeline, steps, limit) => {
@@ -2886,7 +2908,13 @@ fn replay_render(encoder: &mut wgpu::CommandEncoder, record: &PassRecord) {
       }
       PassCommand::BeginOcclusion(index) => pass.begin_occlusion_query(*index),
       PassCommand::EndOcclusion => pass.end_occlusion_query(),
-      PassCommand::Bundles(bundles) => {
+      PassCommand::Bundles { bundles, pipelines } => {
+        if let Some(reference) = stencil_reference {
+          for pipeline in pipelines {
+            pass.set_pipeline(pipeline);
+            pass.set_stencil_reference(reference);
+          }
+        }
         immediates.invalidate();
         pass.execute_bundles(bundles.iter());
       }
@@ -2912,6 +2940,7 @@ fn replay_render(encoder: &mut wgpu::CommandEncoder, record: &PassRecord) {
       }
       PassCommand::BlendConstant(color) => pass.set_blend_constant(*color),
       PassCommand::StencilReference(reference) => {
+        stencil_reference = Some(*reference);
         pass.set_stencil_reference(*reference);
       }
       PassCommand::Immediates { offset, data } => {
@@ -2983,6 +3012,17 @@ fn device_lost_panic(payload: &(dyn std::any::Any + Send)) -> bool {
     .copied()
     .or_else(|| payload.downcast_ref::<String>().map(String::as_str));
   message.is_some_and(|message| message.contains("device is lost"))
+}
+
+fn bundle_pipelines(slot: &BundleSlot) -> Vec<wgpu::RenderPipeline> {
+  slot
+    .commands
+    .iter()
+    .filter_map(|command| match command {
+      BundleCommand::Pipeline(pipeline, _, _) => Some(pipeline.clone()),
+      _ => None,
+    })
+    .collect()
 }
 
 fn finish_bundle(slot: BundleSlot) -> wgpu::RenderBundle {

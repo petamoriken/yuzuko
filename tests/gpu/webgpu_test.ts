@@ -1487,6 +1487,77 @@ Yuzuko.test("an occlusion query counts covered samples", async () => {
     await device.popErrorScope() instanceof GPUValidationError,
     "invalid occlusion query set",
   );
+
+  const stencilQueries = device.createQuerySet({ type: "occlusion", count: 1 });
+  const stencilColor = device.createTexture({
+    size: [16, 16],
+    format: "rgba8unorm",
+    usage: GPUTextureUsage.RENDER_ATTACHMENT,
+  });
+  const stencil = device.createTexture({
+    size: [16, 16],
+    format: "stencil8",
+    usage: GPUTextureUsage.RENDER_ATTACHMENT,
+  });
+  const stencilPipeline = device.createRenderPipeline({
+    layout: "auto",
+    vertex: { module, entryPoint: "vs" },
+    fragment: {
+      module,
+      entryPoint: "fs",
+      targets: [{ format: "rgba8unorm" }],
+    },
+    depthStencil: {
+      format: "stencil8",
+      stencilFront: { compare: "equal" },
+    },
+  });
+  const stencilBundles = device.createRenderBundleEncoder({
+    colorFormats: ["rgba8unorm"],
+    depthStencilFormat: "stencil8",
+  });
+  stencilBundles.setPipeline(stencilPipeline);
+  stencilBundles.draw(3);
+  const stencilBundle = stencilBundles.finish();
+  const stencilResolved = device.createBuffer({
+    size: 8,
+    usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC,
+  });
+  const stencilSamples = async (reference: number) => {
+    const encoder = device.createCommandEncoder();
+    const pass = encoder.beginRenderPass({
+      colorAttachments: [{
+        view: stencilColor.createView(),
+        loadOp: "clear",
+        storeOp: "store",
+      }],
+      depthStencilAttachment: {
+        view: stencil.createView(),
+        stencilClearValue: 0,
+        stencilLoadOp: "clear",
+        stencilStoreOp: "store",
+      },
+      occlusionQuerySet: stencilQueries,
+    });
+    pass.setStencilReference(reference);
+    pass.beginOcclusionQuery(0);
+    pass.executeBundles([stencilBundle]);
+    pass.endOcclusionQuery();
+    pass.end();
+    encoder.resolveQuerySet(stencilQueries, 0, 1, stencilResolved, 0);
+    device.queue.submit([encoder.finish()]);
+    const bytes = await readBytes(device, stencilResolved, 8);
+    const view = new DataView(bytes.buffer);
+    return view.getUint32(0, true) + view.getUint32(4, true) * 2 ** 32;
+  };
+  assert(
+    await stencilSamples(1) === 0,
+    "bundle stencil reference blocks the draw",
+  );
+  assert(
+    await stencilSamples(0) > 0,
+    "bundle stencil reference lets the draw pass",
+  );
   device.destroy();
 });
 

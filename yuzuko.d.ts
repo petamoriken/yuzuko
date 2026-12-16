@@ -18591,6 +18591,9 @@ interface GPURenderPassEncoder {
    * GPUDevice.createRenderPipeline() method, in the properties defining the
    * various stencil operations).
    *
+   * A reference set before `executeBundles` applies to the draws in those
+   * bundles.
+   *
    * After the pass has ended, this records a validation error and returns.
    * Calling `end` again records a validation error and returns.
    *
