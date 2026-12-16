@@ -21817,6 +21817,8 @@ interface GPUCanvasContext {
    * canvas will initially be cleared to transparent black.
    *
    * `depth32float-stencil8` throws `NotSupportedError` without that feature.
+   * A canvas edge of 0, or an edge greater than `maxTextureDimension2D`,
+   * records a validation error and leaves the configuration unchanged.
    *
    * @throws {@link DOMException} `NotSupportedError` when a format needs a
    * feature the process device does not have, or when `toneMapping.mode` is

@@ -499,6 +499,27 @@ Yuzuko.test("a triangle readback and the same current texture", async () => {
   context.unconfigure();
   context.configure({ device, format, alphaMode: "premultiplied" });
   assert(context.getCurrentTexture() !== first, "new texture");
+  const dimensionLimit = device.limits.maxTextureDimension2D;
+  const wide = new OffscreenCanvas(1, 1);
+  const wideContext = wide.getContext("webgpu")!;
+  wideContext.configure({ device, format, alphaMode: "opaque" });
+  assert(wideContext.getConfiguration() !== null, "canvas at one pixel");
+  wide.width = dimensionLimit + 1;
+  device.pushErrorScope("validation");
+  wideContext.configure({ device, format, alphaMode: "opaque" });
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "canvas dimension over limit",
+  );
+  assert(
+    wideContext.getConfiguration() !== null,
+    "oversize configure leaves the previous configuration",
+  );
+  const edge = new OffscreenCanvas(dimensionLimit, 1);
+  const edgeContext = edge.getContext("webgpu")!;
+  device.pushErrorScope("validation");
+  edgeContext.configure({ device, format, alphaMode: "opaque" });
+  assert(await device.popErrorScope() === null, "canvas dimension at limit");
   device.destroy();
 });
 

@@ -174,6 +174,19 @@ impl GpuCanvasContext {
       remember_size(self.id, width, height);
       return Ok(());
     }
+    // The shared device can be asked for a larger texture than this device
+    // reports. configure does not allocate, so wgpu never sees the size.
+    if let Ok(limit) =
+      crate::device::reported_limit_named(device_id, "maxTextureDimension2D")
+      && (width > limit || height > limit)
+    {
+      state::report_validation(
+        device_id,
+        "The canvas width or height exceeds maxTextureDimension2D",
+      );
+      remember_size(self.id, width, height);
+      return Ok(());
+    }
     let mut view_formats = Vec::new();
     if let Some(list) = js::get(scope, object, "viewFormats")? {
       let array = v8::Local::<v8::Array>::try_from(list)
