@@ -1803,13 +1803,14 @@ impl Engine {
 /// The drawing buffer stays inside the device limit and inside the 4096 this
 /// runtime advertises. A larger canvas keeps its context and reports the
 /// allocated size from `drawingBufferWidth` and `drawingBufferHeight`.
+/// A canvas edge of 0 is allocated as 1.
 fn fit_drawing_size(
   device: &wgpu::Device,
   width: u32,
   height: u32,
 ) -> (u32, u32) {
   let limit = device.limits().max_texture_dimension_2d.clamp(1, 4096);
-  (width.min(limit), height.min(limit))
+  (width.max(1).min(limit), height.max(1).min(limit))
 }
 
 fn clone_gpu(gpu: &Gpu) -> ClonedGpu {
@@ -2266,8 +2267,20 @@ mod tests {
     engine.enable_vertex_attrib(attrib);
     engine.draw_arrays(4, 0, 3);
     assert_eq!(engine.error(), NO_ERROR);
+    let created = Engine::create(1, 0, 0, Attrs::default()).expect("gpu");
+    assert_eq!(created.drawing_size(), (1, 1));
+    assert_eq!(created.viewport, [0, 0, 1, 1]);
+    engine.resize(0, 4);
+    assert_eq!(engine.drawing_size(), (1, 4));
     engine.resize(0, 0);
-    assert_eq!(engine.drawing_size(), (0, 0));
+    assert_eq!(engine.drawing_size(), (1, 1));
+    engine.viewport(0, 0, 1, 1);
+    engine.draw_arrays(4, 0, 3);
+    assert_eq!(engine.error(), NO_ERROR);
+    let pixel = engine
+      .read_rgba(0, 0, 1, 1, RGBA, UNSIGNED_BYTE)
+      .expect("read");
+    assert_eq!(pixel, vec![255, 0, 0, 255]);
     engine.viewport(0, 0, 0, 0);
     engine.clear(COLOR_BUFFER_BIT | DEPTH_BUFFER_BIT);
     engine.draw_arrays(4, 0, 3);
