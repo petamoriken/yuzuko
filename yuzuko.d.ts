@@ -18422,10 +18422,8 @@ interface GPURenderPassEncoder {
    *
    * Calling `beginOcclusionQuery` while a query is already open invalidates
    * the pass and returns. `finish` reports that error. A render pass with no
-   * occlusion query set throws `InvalidStateError`.
-   *
-   * @throws {@link DOMException} `InvalidStateError` when the render pass has
-   * no occlusion query set.
+   * occlusion query set, or with a query set that is not a valid occlusion
+   * query, invalidates the pass and returns. `finish` reports that error.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPURenderPassEncoder/beginOcclusionQuery)
    */

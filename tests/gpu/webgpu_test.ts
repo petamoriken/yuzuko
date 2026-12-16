@@ -1418,6 +1418,54 @@ Yuzuko.test("an occlusion query counts covered samples", async () => {
     await device.popErrorScope() instanceof GPUValidationError,
     "occlusion still open",
   );
+
+  device.pushErrorScope("validation");
+  const missingEncoder = device.createCommandEncoder();
+  const missingPass = missingEncoder.beginRenderPass({
+    colorAttachments: [{
+      view: color.createView(),
+      clearValue: { r: 0, g: 0, b: 0, a: 1 },
+      loadOp: "clear",
+      storeOp: "store",
+    }],
+  });
+  missingPass.beginOcclusionQuery(0);
+  missingPass.endOcclusionQuery();
+  missingPass.end();
+  missingEncoder.finish();
+  assert(
+    await device.popErrorScope() instanceof GPUValidationError,
+    "occlusion without a query set",
+  );
+
+  device.pushErrorScope("validation");
+  const invalidQueries = device.createQuerySet({
+    type: "occlusion",
+    count: 4097,
+  });
+  assert(
+    await device.popErrorScope() instanceof GPUValidationError,
+    "query count",
+  );
+  device.pushErrorScope("validation");
+  const invalidEncoder = device.createCommandEncoder();
+  const invalidPass = invalidEncoder.beginRenderPass({
+    colorAttachments: [{
+      view: color.createView(),
+      clearValue: { r: 0, g: 0, b: 0, a: 1 },
+      loadOp: "clear",
+      storeOp: "store",
+    }],
+    occlusionQuerySet: invalidQueries,
+  });
+  invalidPass.beginOcclusionQuery(0);
+  invalidPass.endOcclusionQuery();
+  invalidPass.end();
+  invalidEncoder.finish();
+  assert(
+    await device.popErrorScope() instanceof GPUValidationError,
+    "invalid occlusion query set",
+  );
   device.destroy();
 });
 

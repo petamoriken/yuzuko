@@ -1488,10 +1488,10 @@ impl GpuRenderPass {
   ) -> Result<(), OpError> {
     self.with_render(|record| {
       if record.occlusion.is_none() {
-        return Err(OpError::dom(
-          "InvalidStateError",
-          "The render pass has no occlusion query set",
-        ));
+        // A missing set, a non-occlusion set, or an invalid set invalidates
+        // the pass. `finish` reports that error.
+        record.invalid = true;
+        return Ok(());
       }
       if record.occlusion_open {
         // A nested begin is a validation error at `finish`, not a throw.
@@ -3803,7 +3803,7 @@ fn occlusion_query_set(
   }
   let query = resource::host_query_set(scope, value)
     .ok_or_else(|| OpError::type_("occlusionQuerySet must be a GPUQuerySet"))?;
-  if query.kind() != QueryKind::Occlusion {
+  if query.kind() != QueryKind::Occlusion || !query.is_valid() {
     return Ok(AttachedQuery::Invalid);
   }
   Ok(AttachedQuery::Set(query.query_set(), query.device_id()))

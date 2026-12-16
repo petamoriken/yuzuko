@@ -1621,6 +1621,9 @@ pub struct GpuQuerySet {
   kind: QueryKind,
   count: u32,
   label: ObjectLabel,
+  /// False when `createQuerySet` recorded a validation error. The object is
+  /// still returned.
+  valid: bool,
   /// A later resolve is recorded out of range. wgpu's deferred resolve
   /// unwraps a destroyed set, so a valid range would panic at submit.
   destroyed: Cell<bool>,
@@ -1645,6 +1648,10 @@ impl GpuQuerySet {
 
   pub fn kind(&self) -> QueryKind {
     self.kind
+  }
+
+  pub(crate) fn is_valid(&self) -> bool {
+    self.valid
   }
 
   pub fn is_destroyed(&self) -> bool {
@@ -2882,6 +2889,7 @@ pub fn create_query_set(
     kind,
     count,
     label: ObjectLabel::new(label),
+    valid: !over_max,
     destroyed: Cell::new(false),
   }))
 }
