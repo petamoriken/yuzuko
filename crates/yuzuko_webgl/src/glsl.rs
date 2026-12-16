@@ -5509,6 +5509,13 @@ fn reject_essl_declaration(
   {
     return Err(format!("{name} cannot be initialized"));
   }
+  // GLSL ES 1.00 attributes are float vectors or matrices, never arrays.
+  // Desktop GLSL accepts `attribute int` and `attribute float f[2]`.
+  if name == "attribute"
+    && let Some(message) = illegal_attribute(tokens, index)
+  {
+    return Err(message);
+  }
   Ok(())
 }
 
@@ -5517,6 +5524,50 @@ fn is_float_type(name: &str) -> bool {
     name,
     "float" | "vec2" | "vec3" | "vec4" | "mat2" | "mat3" | "mat4"
   )
+}
+
+fn illegal_attribute(tokens: &[Tok], start: usize) -> Option<String> {
+  let mut index = start + 1;
+  let mut ty = None;
+  while let Some(at) = next_significant(tokens, index) {
+    match &tokens[at] {
+      Tok::Ident(word)
+        if matches!(
+          word.as_str(),
+          "highp" | "mediump" | "lowp" | "invariant"
+        ) && ty.is_none() =>
+      {
+        index = at + 1;
+      }
+      Tok::Ident(word) if ty.is_none() => {
+        ty = Some(word.clone());
+        index = at + 1;
+      }
+      Tok::Ident(_) => {
+        index = at + 1;
+        while let Some(next) = next_significant(tokens, index) {
+          match &tokens[next] {
+            Tok::Sym('[') => {
+              return Some("an attribute cannot be an array".to_string());
+            }
+            Tok::Sym(';') => break,
+            _ => index = next + 1,
+          }
+        }
+        break;
+      }
+      _ => break,
+    }
+  }
+  let floaty = matches!(
+    ty.as_deref(),
+    Some("float" | "vec2" | "vec3" | "vec4" | "mat2" | "mat3" | "mat4")
+  );
+  if floaty {
+    None
+  } else {
+    Some("an attribute must be a float, vector, or matrix".to_string())
+  }
 }
 
 fn is_value_type(name: &str) -> bool {
@@ -7194,6 +7245,43 @@ mod tests {
     )
     .expect_err("attribute initializer");
     assert!(error.contains("attribute cannot be initialized"), "{error}");
+  }
+
+  #[test]
+  fn essl1_attributes_are_float_vectors_or_matrices() {
+    let error = compile_shader(
+      "attribute int i;\nvoid main(){ gl_Position = vec4(1.0); }\n",
+      Stage::Vertex,
+      false,
+      ShaderCaps::default(),
+    )
+    .expect_err("int attribute");
+    assert!(
+      error.contains("an attribute must be a float, vector, or matrix"),
+      "{error}"
+    );
+    let error = compile_shader(
+      "attribute float f[2];\nvoid main(){ gl_Position = vec4(1.0); }\n",
+      Stage::Vertex,
+      false,
+      ShaderCaps::default(),
+    )
+    .expect_err("array attribute");
+    assert!(error.contains("an attribute cannot be an array"), "{error}");
+    compile_shader(
+      "attribute vec4 a;\nvoid main(){ gl_Position = a; }\n",
+      Stage::Vertex,
+      false,
+      ShaderCaps::default(),
+    )
+    .expect("vec4 attribute");
+    compile_shader(
+      "attribute mat2 m;\nvoid main(){ gl_Position = vec4(m[0], 0.0, 1.0); }\n",
+      Stage::Vertex,
+      false,
+      ShaderCaps::default(),
+    )
+    .expect("matrix attribute");
   }
 
   #[test]
