@@ -3830,6 +3830,31 @@ mod tests {
   }
 
   #[test]
+  fn read_buffer_reads_its_attachment() {
+    let mut engine = Engine::create(2, 1, 1, Attrs::default()).expect("gpu");
+    let framebuffer = engine.create_framebuffer();
+    engine.bind_framebuffer(0x8D40, framebuffer);
+    let first = engine.create_renderbuffer();
+    engine.bind_renderbuffer(0x8D41, first);
+    engine.renderbuffer_storage(0x8D41, 0x8058, 1, 1);
+    engine.framebuffer_renderbuffer(0x8D40, 0x8CE0, 0x8D41, first);
+    let second = engine.create_renderbuffer();
+    engine.bind_renderbuffer(0x8D41, second);
+    engine.renderbuffer_storage(0x8D41, 0x8058, 1, 1);
+    engine.framebuffer_renderbuffer(0x8D40, 0x8CE1, 0x8D41, second);
+    engine.draw_buffers(&[0, 0x8CE1]);
+    engine.clear_color(0.0, 1.0, 0.0, 1.0);
+    engine.clear(COLOR_BUFFER_BIT);
+    engine.read_buffer(0x8CE1);
+    let pixels = engine.read_rgba(0, 0, 1, 1, RGBA, UNSIGNED_BYTE).unwrap();
+    assert_eq!(pixels, vec![0, 255, 0, 255], "err {}", engine.error());
+    let past = 0x8CE0 + engine.max_color_attachments;
+    engine.read_buffer(past);
+    assert_eq!(engine.error(), INVALID_OPERATION);
+    assert_eq!(engine.read_source(), 0x8CE1);
+  }
+
+  #[test]
   fn default_framebuffer_accepts_back() {
     let mut engine = Engine::create(2, 1, 1, Attrs::default()).expect("gpu");
     engine.draw_buffers(&[0x0405]);

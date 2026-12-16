@@ -718,24 +718,27 @@ impl Engine {
       self.set_error(INVALID_OPERATION);
       return;
     }
-    let color = (COLOR_ATTACHMENT0..COLOR_ATTACHMENT0 + 4).contains(&src);
+    // `COLOR_ATTACHMENTi` is `0x8CE0` through `0x8CFF`. An index at or above
+    // `MAX_COLOR_ATTACHMENTS` is `INVALID_OPERATION`, not `INVALID_ENUM`.
+    let attachment = src.wrapping_sub(COLOR_ATTACHMENT0);
+    let color_enum = attachment <= 31;
     let Some(key) = self.draw.read_fbo else {
       if src == NONE || src == BACK {
         self.draw.default_read_buffer = src;
         return;
       }
-      self.set_error(if color {
+      self.set_error(if color_enum {
         INVALID_OPERATION
       } else {
         INVALID_ENUM
       });
       return;
     };
-    if src == BACK {
+    if src == BACK || (color_enum && attachment >= self.max_color_attachments) {
       self.set_error(INVALID_OPERATION);
       return;
     }
-    if src != NONE && !color {
+    if src != NONE && !color_enum {
       self.set_error(INVALID_ENUM);
       return;
     }
@@ -1189,21 +1192,29 @@ impl Engine {
         samples: 1,
       });
     }
-    let (draw_buffers, color_slots, depth_attachment) = {
+    let (draw_buffers, read_buffer, color_slots, depth_attachment) = {
       let framebuffer = self.draw.framebuffers.get(fbo?)?;
       (
         framebuffer.draw_buffers,
+        framebuffer.read_buffer,
         framebuffer.colors,
         framebuffer.depth.or(framebuffer.stencil),
       )
     };
     let mut colors = Vec::new();
     let mut gl_samples = None;
-    let slots = if draw { outputs.max(1) } else { 1 };
-    if slots > draw_buffers.len() {
-      return None;
-    }
-    for buffer in draw_buffers.iter().take(slots).copied() {
+    // A read uses `readBuffer`, which can be a later attachment while draw
+    // buffer 0 is `NONE`.
+    let sources: Vec<u32> = if draw {
+      let slots = outputs.max(1);
+      if slots > draw_buffers.len() {
+        return None;
+      }
+      draw_buffers.iter().take(slots).copied().collect()
+    } else {
+      vec![read_buffer]
+    };
+    for buffer in sources {
       if buffer == NONE {
         colors.push(None);
         continue;
