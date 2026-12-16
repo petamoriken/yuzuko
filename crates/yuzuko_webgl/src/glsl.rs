@@ -4452,6 +4452,204 @@ fn reject_parameter_scope(
   Ok(())
 }
 
+struct FunctionBody {
+  name: String,
+  open: usize,
+  close: usize,
+}
+
+/// GLSL ES does not allow recursion. naga's analyzer panics on a cycle.
+fn reject_recursion(tokens: &[Tok], draw_buffers: bool) -> Result<(), String> {
+  let mut macros = syntax_macros(draw_buffers);
+  let mut conds = Vec::new();
+  let mut depth = 0i32;
+  let mut funcs = Vec::new();
+  let mut index = 0;
+  while index < tokens.len() {
+    if let Tok::Line(text) = &tokens[index] {
+      apply_directive(text, &mut macros, &mut conds)?;
+      index += 1;
+      continue;
+    }
+    if cond_live(&conds) {
+      match &tokens[index] {
+        Tok::Sym('{') => depth += 1,
+        Tok::Sym('}') => depth -= 1,
+        _ if depth == 0 => {
+          if let Some(body) = function_body_at(tokens, index)? {
+            funcs.push(body);
+          }
+        }
+        _ => {}
+      }
+    }
+    index += 1;
+  }
+  let names: HashSet<String> =
+    funcs.iter().map(|func| func.name.clone()).collect();
+  let mut edges: HashMap<String, Vec<String>> = HashMap::new();
+  // The brace can sit in the live arm of a signature `#if`, with `#endif`
+  // after it. The condition stack has to stay the file's stack.
+  let mut macros = syntax_macros(draw_buffers);
+  let mut conds = Vec::new();
+  let mut index = 0;
+  while index < tokens.len() {
+    if let Tok::Line(text) = &tokens[index] {
+      apply_directive(text, &mut macros, &mut conds)?;
+      index += 1;
+      continue;
+    }
+    if cond_live(&conds)
+      && let Some(func) = funcs
+        .iter()
+        .find(|func| index > func.open && index < func.close)
+      && let Tok::Ident(name) = &tokens[index]
+      && names.contains(name)
+      && !prev_is_member(tokens, index)
+      && next_significant(tokens, index + 1)
+        .is_some_and(|at| matches!(tokens[at], Tok::Sym('(')))
+    {
+      edges
+        .entry(func.name.clone())
+        .or_default()
+        .push(name.clone());
+    }
+    index += 1;
+  }
+  if let Some(name) = recursive_call(&edges) {
+    return Err(format!("function {name} calls itself"));
+  }
+  Ok(())
+}
+
+fn function_body_at(
+  tokens: &[Tok],
+  at: usize,
+) -> Result<Option<FunctionBody>, String> {
+  if let Some(head) = parse_function_at(tokens, at)? {
+    return Ok(defined_body(tokens, &head.name, head.paren_end));
+  }
+  Ok(user_function_body(tokens, at))
+}
+
+fn defined_body(
+  tokens: &[Tok],
+  name: &str,
+  paren_end: usize,
+) -> Option<FunctionBody> {
+  let open = next_significant(tokens, paren_end + 1)?;
+  if !matches!(tokens[open], Tok::Sym('{')) {
+    return None;
+  }
+  let close = closing_delimiter(tokens, open, '{', '}')?;
+  Some(FunctionBody {
+    name: name.to_string(),
+    open,
+    close,
+  })
+}
+
+/// `parse_function_at` only sees a built-in or `void` return. A struct
+/// return is still a function, and a recursive one panics in naga too.
+fn user_function_body(tokens: &[Tok], at: usize) -> Option<FunctionBody> {
+  let Tok::Ident(type_name) = &tokens[at] else {
+    return None;
+  };
+  if classify_type(type_name).is_some()
+    || matches!(
+      type_name.as_str(),
+      "void"
+        | "uniform"
+        | "attribute"
+        | "varying"
+        | "struct"
+        | "precision"
+        | "layout"
+        | "const"
+        | "in"
+        | "out"
+        | "inout"
+        | "if"
+        | "while"
+        | "for"
+        | "do"
+        | "else"
+        | "return"
+        | "discard"
+    )
+  {
+    return None;
+  }
+  let name_at = next_significant(tokens, at + 1)?;
+  let Tok::Ident(name) = &tokens[name_at] else {
+    return None;
+  };
+  if classify_type(name).is_some() {
+    return None;
+  }
+  let paren_at = next_significant(tokens, name_at + 1)?;
+  if !matches!(tokens[paren_at], Tok::Sym('(')) {
+    return None;
+  }
+  let paren_end = closing_delimiter(tokens, paren_at, '(', ')')?;
+  defined_body(tokens, name, paren_end)
+}
+
+fn closing_delimiter(
+  tokens: &[Tok],
+  open: usize,
+  open_ch: char,
+  close_ch: char,
+) -> Option<usize> {
+  let mut depth = 0i32;
+  for (index, token) in tokens.iter().enumerate().skip(open) {
+    match token {
+      Tok::Sym(ch) if *ch == open_ch => depth += 1,
+      Tok::Sym(ch) if *ch == close_ch => {
+        depth -= 1;
+        if depth == 0 {
+          return Some(index);
+        }
+      }
+      _ => {}
+    }
+  }
+  None
+}
+
+fn recursive_call(edges: &HashMap<String, Vec<String>>) -> Option<String> {
+  let mut stack = HashSet::new();
+  let mut seen = HashSet::new();
+  for name in edges.keys() {
+    if let Some(found) = cycle_from(name, edges, &mut stack, &mut seen) {
+      return Some(found);
+    }
+  }
+  None
+}
+
+fn cycle_from<'a>(
+  name: &'a str,
+  edges: &'a HashMap<String, Vec<String>>,
+  stack: &mut HashSet<&'a str>,
+  seen: &mut HashSet<&'a str>,
+) -> Option<String> {
+  if !stack.insert(name) {
+    return Some(name.to_string());
+  }
+  if seen.insert(name)
+    && let Some(calls) = edges.get(name)
+  {
+    for callee in calls {
+      if let Some(found) = cycle_from(callee, edges, stack, seen) {
+        return Some(found);
+      }
+    }
+  }
+  stack.remove(name);
+  None
+}
+
 fn lower_syntax(
   tokens: Vec<Tok>,
   stage: Stage,
@@ -4460,6 +4658,7 @@ fn lower_syntax(
 ) -> Result<LoweredSyntax, String> {
   reject_for_init_scope(&tokens, language.draw_buffers)?;
   reject_parameter_scope(&tokens, language.draw_buffers)?;
+  reject_recursion(&tokens, language.draw_buffers)?;
   let tokens = if language.essl3 {
     tokens
   } else {
@@ -9710,6 +9909,87 @@ void main() { gl_FragColor = vec4(1.0); }
       ShaderCaps::default(),
     )
     .expect("invariant position");
+  }
+
+  #[test]
+  fn a_recursive_function_fails_to_compile() {
+    let mutual = "\
+precision mediump float;
+void a();
+void b();
+void main()
+{
+    a();
+    gl_FragColor = vec4(0.0);
+}
+void a()
+{
+    b();
+}
+void b()
+{
+    a();
+}
+";
+    let error = fragment(mutual, false, ShaderCaps::default())
+      .expect_err("mutual recursion");
+    assert!(
+      error.contains("function a calls itself")
+        || error.contains("function b calls itself"),
+      "{error}"
+    );
+    let direct = "\
+precision mediump float;
+void a() { a(); }
+void main() { gl_FragColor = vec4(1.0); }
+";
+    let error = fragment(direct, false, ShaderCaps::default())
+      .expect_err("direct recursion");
+    assert!(error.contains("function a calls itself"), "{error}");
+    fragment(
+      "\
+precision mediump float;
+void b() {}
+void a() { b(); }
+void main() { a(); gl_FragColor = vec4(1.0); }
+",
+      false,
+      ShaderCaps::default(),
+    )
+    .expect("a call that does not recurse");
+    fragment(
+      "\
+precision mediump float;
+#if 0
+void a() { a(); }
+#endif
+void main() { gl_FragColor = vec4(1.0); }
+",
+      false,
+      ShaderCaps::default(),
+    )
+    .expect("recursion in a dead branch");
+    let structured = "\
+precision mediump float;
+struct S { float x; };
+S f() { return f(); }
+void main() { gl_FragColor = vec4(f().x); }
+";
+    let error = fragment(structured, false, ShaderCaps::default())
+      .expect_err("struct return recurses");
+    assert!(error.contains("function f calls itself"), "{error}");
+    let error = fragment(
+      "\
+#version 300 es
+precision mediump float;
+void a() { a(); }
+void main() {}
+",
+      true,
+      ShaderCaps::default(),
+    )
+    .expect_err("essl3 recursion");
+    assert!(error.contains("function a calls itself"), "{error}");
   }
 
   #[test]
