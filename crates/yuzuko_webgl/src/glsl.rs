@@ -2525,7 +2525,8 @@ fn expand_ident_at(
     None => {
       let body = tokenize(&body)?;
       disabled.push(name.clone());
-      let expanded = expand_token_list(&body, macros, disabled)?;
+      let expanded =
+        space_if_empty(expand_token_list(&body, macros, disabled)?);
       disabled.pop();
       Ok(Some((expanded, index + 1)))
     }
@@ -2552,10 +2553,21 @@ fn expand_ident_at(
       let substituted =
         substitute_params(&tokenize(&body)?, &params, &expanded_args);
       disabled.push(name.clone());
-      let expanded = expand_token_list(&substituted, macros, disabled)?;
+      let expanded =
+        space_if_empty(expand_token_list(&substituted, macros, disabled)?);
       disabled.pop();
       Ok(Some((expanded, end)))
     }
+  }
+}
+
+/// An empty replacement is one space. Emitting nothing glues the tokens on
+/// either side, so `+` around an empty macro becomes `++`.
+fn space_if_empty(expanded: Vec<Tok>) -> Vec<Tok> {
+  if expanded.is_empty() {
+    vec![Tok::Space(" ".to_string())]
+  } else {
+    expanded
   }
 }
 
@@ -5072,9 +5084,19 @@ fn strip(tokens: Vec<Tok>) -> Result<Vec<Tok>, String> {
   Ok(out)
 }
 
+/// The name may touch the next token. `#if(1)` is an `if` directive.
 fn directive_name(line: &str) -> Option<&str> {
   let rest = line.trim().strip_prefix('#')?.trim_start();
-  rest.split_whitespace().next()
+  let mut chars = rest.char_indices();
+  let (_, first) = chars.next()?;
+  if first != '_' && !first.is_ascii_alphabetic() {
+    return None;
+  }
+  let end = chars
+    .find(|(_, c)| *c != '_' && !c.is_ascii_alphanumeric())
+    .map(|(index, _)| index)
+    .unwrap_or(rest.len());
+  Some(&rest[..end])
 }
 
 fn directive_body(line: &str) -> Option<&str> {
@@ -7248,6 +7270,40 @@ mod tests {
     assert!(fs.source.contains(
       "texture(sampler2D(uTextures_0_yz_tex, uTextures_0_yz_samp), v_uv)"
     ));
+  }
+
+  #[test]
+  fn if_without_a_space_and_an_empty_macro_compile() {
+    let fragment = "\
+#ifdef GL_ES
+precision mediump float;
+#endif
+#define t1 1
+#if(t1==1)
+#define t2 2
+#endif
+#define t8 8
+#if defined t8
+#define t9
+#ifdef t9
+#define t10 10
+#endif
+#elif
+#define t11 11
+#endif
+void main() {
+  int i = 0;
+  i++;
+  int sum = t1+t2+t8+t9+t10;
+  gl_FragColor = vec4(float(sum), float(i), 0.0, 1.0);
+}
+";
+    let (_, fragment) = compile_pair(
+      "attribute vec4 a; void main(){ gl_Position = a; }\n",
+      fragment,
+    );
+    assert!(fragment.source.contains("1+2+8+ +10"));
+    assert!(fragment.source.contains("++"));
   }
 
   #[test]
