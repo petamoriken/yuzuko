@@ -705,18 +705,15 @@ impl Engine {
     self.scissor_box = [x, y, width, height];
   }
 
+  /// A negative edge is `INVALID_VALUE`. A larger edge is clamped to
+  /// `MAX_VIEWPORT_DIMS` when it is specified.
   pub fn viewport(&mut self, x: i32, y: i32, width: i32, height: i32) {
     if width < 0 || height < 0 {
       self.set_error(INVALID_VALUE);
       return;
     }
-    if width as u32 > self.limits_max_viewport()
-      || height as u32 > self.limits_max_viewport()
-    {
-      self.set_error(INVALID_VALUE);
-      return;
-    }
-    self.viewport = [x, y, width, height];
+    let max = self.limits_max_viewport() as i32;
+    self.viewport = [x, y, width.min(max), height.min(max)];
   }
 
   pub fn enable(&mut self, cap: u32) {
@@ -2154,6 +2151,20 @@ mod tests {
     assert_eq!(engine.viewport, [1, 2, 3, 4]);
     assert_eq!(engine.scissor_box, [5, 6, 7, 8]);
     assert_eq!(engine.error(), NO_ERROR);
+  }
+
+  #[test]
+  fn viewport_clamps_to_the_advertised_maximum() {
+    let mut engine = Engine::create(1, 4, 4, Attrs::default()).expect("gpu");
+    engine.viewport(0, 0, 32767, 32767);
+    assert_eq!(engine.error(), NO_ERROR);
+    assert_eq!(engine.viewport, [0, 0, 4096, 4096]);
+    engine.viewport(1, -2, -1, 4);
+    assert_eq!(engine.error(), INVALID_VALUE);
+    assert_eq!(engine.viewport, [0, 0, 4096, 4096]);
+    engine.viewport(3, 4, 0, 0);
+    assert_eq!(engine.error(), NO_ERROR);
+    assert_eq!(engine.viewport, [3, 4, 0, 0]);
   }
 
   #[test]
