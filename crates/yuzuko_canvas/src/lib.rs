@@ -401,6 +401,13 @@ fn snapshot_raster(id: u64) -> Option<yuzuko_image::Raster> {
       return raster_from_snapshot(snapshot);
     }
   }
+  match yuzuko_window::webgl_canvas_image(id) {
+    yuzuko_window::GpuCanvasImage::Absent => {}
+    yuzuko_window::GpuCanvasImage::Unavailable => return None,
+    yuzuko_window::GpuCanvasImage::Ready(snapshot) => {
+      return raster_from_snapshot(snapshot);
+    }
+  }
   if let Some(raster) =
     record::with_drawing(id, |drawing| replay::rasterize(drawing))
   {

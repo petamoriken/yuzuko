@@ -828,6 +828,20 @@ Yuzuko.test("a canvas uploads through texImage2D and texSubImage2D", async () =>
     [0, 255, 0, 255, 0, 255, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255],
     "webgl canvas",
   );
+  const copied = new OffscreenCanvas(2, 2);
+  const copy = copied.getContext("2d");
+  assert(copy, "copy");
+  copy.drawImage(webglSource, 0, 0);
+  equal(
+    [...copy.getImageData(0, 0, 2, 2).data],
+    [0, 255, 0, 255, 0, 255, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255],
+    "drawImage of a webgl canvas",
+  );
+  equal(
+    read(sourceGl, 2, 2),
+    [255, 0, 0, 255, 255, 0, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255],
+    "drawImage leaves the drawing buffer",
+  );
 
   const layered = new OffscreenCanvas(1, 1);
   const layer = layered.getContext("2d");

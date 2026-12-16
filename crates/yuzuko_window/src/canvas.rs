@@ -166,6 +166,9 @@ pub struct WebGlHooks {
   ) -> bool,
   pub discard_staged: fn(),
   pub presented: fn(u64),
+  /// The current drawing buffer, straight alpha, top row first.
+  /// `Absent` when this id is not a WebGL context.
+  pub image: fn(u64) -> GpuCanvasImage,
 }
 
 fn webgl_hooks() -> Option<&'static WebGlHooks> {
@@ -313,6 +316,13 @@ pub fn discard_staged() {
 
 pub fn webgl_present_request(id: u64) -> Option<crate::gpu::PresentRequest> {
   webgl_hooks().and_then(|hooks| (hooks.present_request)(id))
+}
+
+/// The WebGL drawing buffer for this canvas. `Absent` when it is not WebGL.
+pub fn webgl_canvas_image(id: u64) -> GpuCanvasImage {
+  webgl_hooks()
+    .map(|hooks| (hooks.image)(id))
+    .unwrap_or(GpuCanvasImage::Absent)
 }
 
 pub fn stage_webgl(

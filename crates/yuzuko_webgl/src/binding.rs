@@ -4396,6 +4396,28 @@ fn texels_from_raster(mut raster: yuzuko_image::Raster) -> CanvasTexels {
   }
 }
 
+/// The drawing buffer for `drawImage` and the other canvas copies.
+/// `Absent` when this id has no WebGL context.
+pub(crate) fn canvas_image(id: u64) -> yuzuko_window::GpuCanvasImage {
+  let known = host::with_engine(id, |engine| (engine.width, engine.height));
+  let Some((width, height)) = known else {
+    return yuzuko_window::GpuCanvasImage::Absent;
+  };
+  if !yuzuko_image::within_limits(width, height) {
+    return yuzuko_window::GpuCanvasImage::Unavailable;
+  }
+  let Some(texels) = webgl_drawing_texels(id) else {
+    return yuzuko_window::GpuCanvasImage::Absent;
+  };
+  yuzuko_window::GpuCanvasImage::Ready(yuzuko_window::CanvasSnapshot {
+    width: texels.width,
+    height: texels.height,
+    display_p3: texels.space == ColorSpace::DisplayP3,
+    float16: false,
+    bytes: texels.bytes,
+  })
+}
+
 /// The default framebuffer as a top-first, straight-alpha bitmap.
 ///
 /// The color texture stores window y 0 in row 0, which is the bottom of the

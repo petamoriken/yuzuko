@@ -66,8 +66,8 @@ pub use canvas::{
   install_presented_bitmap, install_webgl_hooks, install_webgpu_hooks,
   offscreen_bitmap, offscreen_canvas, present_canvas, present_webgl,
   present_webgpu, reset_canvas_bitmap, snapshot_canvas, stage_webgl,
-  webgl_present_request, webgl_presented, webgpu_canvas_image,
-  webgpu_present_request,
+  webgl_canvas_image, webgl_present_request, webgl_presented,
+  webgpu_canvas_image, webgpu_present_request,
 };
 pub use gpu::{
   DetachedGpu, PresentRequest, PresentTarget, create_detached_device,
