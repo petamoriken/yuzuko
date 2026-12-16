@@ -2441,6 +2441,7 @@ fn only_builtin_condition(body: &str) -> bool {
     };
     saw = true;
     if name != "defined"
+      && name != "__VERSION__"
       && name != "GL_ES"
       && name != "GL_FRAGMENT_PRECISION_HIGH"
       && name != "GL_EXT_draw_buffers"
@@ -2455,9 +2456,10 @@ fn only_builtin_condition(body: &str) -> bool {
 }
 
 /// `#ifdef GL_ES` becomes `#if 1` so naga takes the arm this pass expanded.
-/// `GL_EXT_draw_buffers`, `GL_OES_standard_derivatives`,
-/// `GL_EXT_shader_texture_lod`, and `GL_EXT_frag_depth` are rewritten the
-/// same way. The original text stays in a line comment.
+/// `__VERSION__` is rewritten the same way. The translated shader is desktop
+/// GLSL 450, so a condition naga evaluates itself would see 450. The other
+/// extension macros are rewritten too. The original text stays in a line
+/// comment.
 fn rewrite_directive_line(
   text: &str,
   macros: &HashMap<String, MacroDef>,
@@ -2497,6 +2499,7 @@ fn rewrite_directive_line(
 
 fn expand_macros(
   tokens: Vec<Tok>,
+  version: u32,
   draw_buffers: bool,
   derivatives: bool,
   texture_lod: bool,
@@ -2504,6 +2507,12 @@ fn expand_macros(
 ) -> Result<Vec<Tok>, String> {
   let mut macros =
     extension_macros(draw_buffers, derivatives, texture_lod, frag_depth);
+  // `strip` removes `#version` before the second expansion. The number is
+  // the language version, not the desktop `#version 450` prefix.
+  macros.insert(
+    "__VERSION__".to_string(),
+    object_macro(&version.to_string()),
+  );
   let mut conds = Vec::new();
   let mut out = Vec::new();
   let mut i = 0;
@@ -3145,11 +3154,11 @@ fn extract_with(
   // `strip` drops `#version` and both forms of precision. Desktop GLSL then
   // accepts a sampler, a boolean precision, or a default precision for a
   // vector that GLSL ES must reject, so those checks see the tokens first.
-  let essl3 = raw
-    .iter()
-    .any(|token| matches!(token, Tok::Line(text) if version_is_300(text)));
+  let version = glsl_version(&raw);
+  let essl3 = version == 300;
   let expanded = expand_macros(
     raw.clone(),
+    version,
     draw_buffers,
     derivatives,
     texture_lod,
@@ -3189,6 +3198,7 @@ fn extract_with(
   }
   let tokens = brace_unbraced_declarations(&expand_macros(
     strip(raw)?,
+    version,
     draw_buffers,
     derivatives,
     texture_lod,
@@ -6864,6 +6874,7 @@ fn index_end(tokens: &[Tok], ident_at: usize) -> Option<usize> {
 /// any other name fails. `enable`, `warn`, and `disable` of that name are
 /// ignored. A directive without a colon fails. A second `#version` fails.
 /// `#version` has to be the first token. Comments and spaces may precede it.
+/// Only `#version 100` is accepted, plus `#version 300 es` on WebGL 2.
 fn shader_language(
   source: &str,
   caps: ShaderCaps,
@@ -6901,7 +6912,7 @@ fn shader_language(
           return Err("#version is not the first token".to_string());
         }
         versions += 1;
-        if version_is_300(text) {
+        if version_directive(text)? == 300 {
           if !webgl2 {
             return Err("#version 300 es requires WebGL 2".to_string());
           }
@@ -6918,12 +6929,73 @@ fn shader_language(
   Ok(language)
 }
 
-fn version_is_300(line: &str) -> bool {
-  let Some(rest) = line.trim().strip_prefix('#') else {
-    return false;
-  };
-  let mut words = rest.split_whitespace();
-  words.next() == Some("version") && words.next() == Some("300")
+/// 100, or 300 when the profile is `es`. Any other `#version` fails.
+fn version_directive(line: &str) -> Result<u32, String> {
+  let words = directive_words(line)?;
+  let mut words = words.iter().map(String::as_str);
+  if words.next() != Some("version") {
+    return Err("#version must be 100 or 300 es".to_string());
+  }
+  let number = words.next();
+  let profile = words.next();
+  if words.next().is_some() {
+    return Err("#version must be 100 or 300 es".to_string());
+  }
+  match (number, profile) {
+    (Some("100"), None) => Ok(100),
+    (Some("300"), Some("es")) => Ok(300),
+    _ => Err("#version must be 100 or 300 es".to_string()),
+  }
+}
+
+/// Words of one directive after comments are removed. `//` ends the line.
+/// A block comment separates words and does not hide a later word.
+fn directive_words(line: &str) -> Result<Vec<String>, String> {
+  let rest = line.trim().strip_prefix('#').unwrap_or("").trim_start();
+  let chars: Vec<char> = rest.chars().collect();
+  let mut text = String::new();
+  let mut index = 0;
+  while index < chars.len() {
+    if chars[index] == '/' && chars.get(index + 1) == Some(&'/') {
+      break;
+    }
+    if chars[index] == '/' && chars.get(index + 1) == Some(&'*') {
+      index += 2;
+      let mut closed = false;
+      while index + 1 < chars.len() {
+        if chars[index] == '*' && chars[index + 1] == '/' {
+          index += 2;
+          closed = true;
+          break;
+        }
+        index += 1;
+      }
+      if !closed {
+        return Err("unterminated block comment".to_string());
+      }
+      text.push(' ');
+      continue;
+    }
+    text.push(chars[index]);
+    index += 1;
+  }
+  Ok(text.split_whitespace().map(str::to_string).collect())
+}
+
+/// The GLSL ES version a shader declared, or 100 when it declared none.
+fn glsl_version(tokens: &[Tok]) -> u32 {
+  tokens
+    .iter()
+    .find_map(|token| {
+      let Tok::Line(text) = token else {
+        return None;
+      };
+      if directive_name(text) != Some("version") {
+        return None;
+      }
+      version_directive(text).ok()
+    })
+    .unwrap_or(100)
 }
 
 fn apply_extension(
@@ -11498,6 +11570,136 @@ void main(){ gl_FragColor = vec4(1.0); }
       caps,
     )
     .expect("essl3 uniform bound");
+  }
+
+  #[test]
+  fn essl_version_is_100_or_300_es() {
+    let caps = ShaderCaps::default();
+    fragment(
+      "\
+#if __VERSION__ == 100
+  precision mediump float;
+  void main()
+  {
+      gl_FragColor = vec4(0.0,0.0,0.0,1.0);
+  }
+#else
+  foo
+#endif
+",
+      false,
+      caps,
+    )
+    .expect("version 100");
+    compile_shader(
+      "\
+#version 100
+attribute vec4 vPosition;
+void main()
+{
+    gl_Position = vPosition;
+}
+",
+      Stage::Vertex,
+      false,
+      caps,
+    )
+    .expect("explicit 100");
+    compile_shader(
+      "\
+#if __VERSION__ == 100
+attribute vec4 a;
+void main(){ gl_Position = a; }
+#else
+foo
+#endif
+",
+      Stage::Vertex,
+      true,
+      caps,
+    )
+    .expect("webgl2 defaults to 100");
+    fragment(
+      "\
+#if __VERSION__ == 450
+foo
+#else
+precision mediump float;
+void main(){ gl_FragColor = vec4(1.0); }
+#endif
+",
+      false,
+      caps,
+    )
+    .expect("desktop version is not visible");
+    let value = fragment(
+      "precision mediump float;\nvoid main(){ gl_FragColor = vec4(float(__VERSION__)); }\n",
+      false,
+      caps,
+    )
+    .expect("version value");
+    assert!(value.contains("float(100)"), "{value}");
+    assert!(!value.contains("__VERSION__"), "{value}");
+    fragment(
+      "\
+#version 300 es
+#if __VERSION__ == 300
+precision mediump float;
+out vec4 o;
+void main(){ o = vec4(1.0); }
+#else
+foo
+#endif
+",
+      true,
+      caps,
+    )
+    .expect("version 300");
+    let essl3 = fragment(
+      "#version 300 es\nprecision mediump float;\nout vec4 o;\nvoid main(){ o = vec4(float(__VERSION__)); }\n",
+      true,
+      caps,
+    )
+    .expect("essl3 version value");
+    assert!(essl3.contains("float(300)"), "{essl3}");
+    let error = compile_shader(
+      "\
+#version 120
+attribute vec4 vPosition;
+void main()
+{
+    gl_Position = vPosition;
+}
+",
+      Stage::Vertex,
+      false,
+      caps,
+    )
+    .expect_err("version 120");
+    assert!(error.contains("#version must be 100 or 300 es"), "{error}");
+    let error = compile_shader(
+      "#version 300\nvoid main(){ gl_Position = vec4(0.0); }\n",
+      Stage::Vertex,
+      true,
+      caps,
+    )
+    .expect_err("300 without es");
+    assert!(error.contains("#version must be 100 or 300 es"), "{error}");
+    let error = compile_shader(
+      "#version 100 es\nvoid main(){ gl_Position = vec4(0.0); }\n",
+      Stage::Vertex,
+      true,
+      caps,
+    )
+    .expect_err("100 es");
+    assert!(error.contains("#version must be 100 or 300 es"), "{error}");
+    compile_shader(
+      "#version 100 // es\nvoid main(){ gl_Position = vec4(0.0); }\n",
+      Stage::Vertex,
+      false,
+      caps,
+    )
+    .expect("comment after 100");
   }
 
   #[test]
