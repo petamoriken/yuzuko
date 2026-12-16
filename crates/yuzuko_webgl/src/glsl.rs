@@ -280,6 +280,9 @@ struct Language {
   /// remove `GL_EXT_shader_texture_lod`.
   texture_lod_macro: bool,
   frag_depth: bool,
+  /// The context enabled `EXT_frag_depth`. `#extension` does not remove
+  /// `GL_EXT_frag_depth`.
+  frag_depth_macro: bool,
   /// The context enables draw buffers. Not cleared by `#extension disable`.
   draw_buffers: bool,
   /// The shader enabled `GL_EXT_draw_buffers`.
@@ -323,12 +326,14 @@ fn prepare_with(
     vertex_caps.draw_buffers,
     vertex_caps.derivatives,
     vertex_caps.texture_lod,
+    vertex_caps.frag_depth,
   )?;
   let fs = extract_with(
     fragment,
     fragment_caps.draw_buffers,
     fragment_caps.derivatives,
     fragment_caps.texture_lod,
+    fragment_caps.frag_depth,
   )?;
   let mut members = vs.members;
   for member in fs.members {
@@ -467,6 +472,7 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
     input.caps.draw_buffers,
     input.caps.derivatives,
     input.caps.texture_lod,
+    input.caps.frag_depth,
   )?;
   reject_webgl_reserved(&extracted.tokens)?;
   let tokens = expand_infinite_float_literals(extracted.tokens);
@@ -580,6 +586,9 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   }
   if input.caps.texture_lod {
     source.push_str("#define GL_EXT_shader_texture_lod 1\n");
+  }
+  if input.caps.frag_depth {
+    source.push_str("#define GL_EXT_frag_depth 1\n");
   }
   if input.stage == Stage::Fragment && frag_color && !frag_data_array {
     source.push_str("layout(location = 0) out vec4 yz_frag_color;\n");
@@ -2048,17 +2057,18 @@ fn builtin_macros() -> HashMap<String, MacroDef> {
 /// `GL_EXT_draw_buffers` is 1 for the whole shader when the context has the
 /// extension. A later `#define` in the source still replaces it.
 fn syntax_macros(draw_buffers: bool) -> HashMap<String, MacroDef> {
-  extension_macros(draw_buffers, false, false)
+  extension_macros(draw_buffers, false, false, false)
 }
 
-/// `GL_EXT_draw_buffers`, `GL_OES_standard_derivatives`, and
-/// `GL_EXT_shader_texture_lod` are 1 for the whole shader when the context
-/// enabled that extension. A later `#define` in the source still replaces
-/// any of them.
+/// `GL_EXT_draw_buffers`, `GL_OES_standard_derivatives`,
+/// `GL_EXT_shader_texture_lod`, and `GL_EXT_frag_depth` are 1 for the whole
+/// shader when the context enabled that extension. A later `#define` in the
+/// source still replaces any of them.
 fn extension_macros(
   draw_buffers: bool,
   derivatives: bool,
   texture_lod: bool,
+  frag_depth: bool,
 ) -> HashMap<String, MacroDef> {
   let mut macros = builtin_macros();
   if draw_buffers {
@@ -2069,6 +2079,9 @@ fn extension_macros(
   }
   if texture_lod {
     macros.insert("GL_EXT_shader_texture_lod".to_string(), object_macro("1"));
+  }
+  if frag_depth {
+    macros.insert("GL_EXT_frag_depth".to_string(), object_macro("1"));
   }
   macros
 }
@@ -2357,6 +2370,7 @@ fn only_builtin_condition(body: &str) -> bool {
       && name != "GL_EXT_draw_buffers"
       && name != "GL_OES_standard_derivatives"
       && name != "GL_EXT_shader_texture_lod"
+      && name != "GL_EXT_frag_depth"
     {
       return false;
     }
@@ -2365,9 +2379,9 @@ fn only_builtin_condition(body: &str) -> bool {
 }
 
 /// `#ifdef GL_ES` becomes `#if 1` so naga takes the arm this pass expanded.
-/// `GL_EXT_draw_buffers`, `GL_OES_standard_derivatives`, and
-/// `GL_EXT_shader_texture_lod` are rewritten the same way. The original
-/// text stays in a line comment.
+/// `GL_EXT_draw_buffers`, `GL_OES_standard_derivatives`,
+/// `GL_EXT_shader_texture_lod`, and `GL_EXT_frag_depth` are rewritten the
+/// same way. The original text stays in a line comment.
 fn rewrite_directive_line(
   text: &str,
   macros: &HashMap<String, MacroDef>,
@@ -2410,8 +2424,10 @@ fn expand_macros(
   draw_buffers: bool,
   derivatives: bool,
   texture_lod: bool,
+  frag_depth: bool,
 ) -> Result<Vec<Tok>, String> {
-  let mut macros = extension_macros(draw_buffers, derivatives, texture_lod);
+  let mut macros =
+    extension_macros(draw_buffers, derivatives, texture_lod, frag_depth);
   let mut conds = Vec::new();
   let mut out = Vec::new();
   let mut i = 0;
@@ -2580,12 +2596,14 @@ fn extract_with(
   draw_buffers: bool,
   derivatives: bool,
   texture_lod: bool,
+  frag_depth: bool,
 ) -> Result<Extracted, String> {
   let tokens = expand_macros(
     strip(tokenize(source)?)?,
     draw_buffers,
     derivatives,
     texture_lod,
+    frag_depth,
   )?;
   let mut out = Vec::new();
   let mut members = Vec::new();
@@ -3050,6 +3068,9 @@ fn lower_syntax(
   }
   if language.texture_lod_macro {
     macros.insert("GL_EXT_shader_texture_lod".to_string(), object_macro("1"));
+  }
+  if language.frag_depth_macro {
+    macros.insert("GL_EXT_frag_depth".to_string(), object_macro("1"));
   }
   let mut conds = Vec::new();
   let mut i = 0;
@@ -4924,6 +4945,7 @@ fn shader_language(
     texture_lod: false,
     texture_lod_macro: caps.texture_lod,
     frag_depth: false,
+    frag_depth_macro: caps.frag_depth,
     draw_buffers: caps.draw_buffers,
     draw_buffers_enabled: false,
     max_draw_buffers: caps.max_draw_buffers,
@@ -6640,6 +6662,28 @@ mod tests {
     let error = fragment(bare, false, caps).expect_err("pragma");
     assert!(
       error.contains("texture2DLodEXT requires EXT_shader_texture_lod"),
+      "{error}"
+    );
+  }
+
+  #[test]
+  fn frag_depth_macro_follows_the_context_cap() {
+    let source = "precision mediump float;\nvoid main() {\n#ifdef GL_EXT_frag_depth\n  gl_FragColor = vec4(0.0);\n#else\n#error no GL_EXT_frag_depth;\n#endif\n}\n";
+    let off =
+      fragment(source, false, ShaderCaps::default()).expect_err("macro off");
+    assert!(off.contains("#error"), "{off}");
+    let caps = ShaderCaps {
+      frag_depth: true,
+      ..ShaderCaps::default()
+    };
+    let on = fragment(source, false, caps).expect("macro on");
+    assert!(on.contains("#define GL_EXT_frag_depth 1"));
+    assert!(on.contains("yz_frag_color"));
+    assert!(!on.contains("no GL_EXT_frag_depth"));
+    let bare = "precision mediump float;\nvoid main(){ gl_FragColor = vec4(0.0); gl_FragDepthEXT = 0.0; }\n";
+    let error = fragment(bare, false, caps).expect_err("pragma");
+    assert!(
+      error.contains("gl_FragDepthEXT requires EXT_frag_depth"),
       "{error}"
     );
   }
