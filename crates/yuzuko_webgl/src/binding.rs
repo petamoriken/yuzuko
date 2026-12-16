@@ -10,7 +10,7 @@ use crate::draw::{
   ActiveInfo, FixedState, IndexedParameter, MultiDraw, StencilFace,
   UniformQuery, UniformRead,
 };
-use crate::engine::{Attrs, Engine};
+use crate::engine::{Attrs, Engine, ReadWindow};
 use crate::fbo::AttachmentQuery;
 use crate::gl2::SamplerValue;
 use crate::host::{self, ObjectRef};
@@ -2257,21 +2257,62 @@ pub(crate) fn read_pixels(
   let copied = host::with_engine(id, |engine| {
     let align = engine.pack_alignment.max(1) as usize;
     engine
-      .read_rgba(x, y, width, height, format, type_)
-      .map(|pixels| (pixels, align))
+      .read_window(x, y, width, height, format, type_)
+      .map(|window| (window, align))
   });
-  let Some(Ok((pixels, align))) = copied else {
+  let Some(Ok((window, align))) = copied else {
     return Ok(());
   };
   if width <= 0 || height <= 0 {
     return Ok(());
   }
-  let packed = pack_rows(&pixels, width as usize, height as usize, align);
+  let packed =
+    pack_rows(&window.pixels, width as usize, height as usize, align);
   if packed.len() > view.byte_length() {
     gl_error(id, INVALID_OPERATION);
     return Ok(());
   }
-  host::write_bytes(scope, view, &packed)
+  let full = window.inside_x == 0
+    && window.inside_y == 0
+    && window.inside_width == width as u32
+    && window.inside_height == height as u32;
+  if full {
+    return host::write_bytes(scope, view, &packed);
+  }
+  // A texel outside the framebuffer is not written. The view still has to
+  // be large enough for the whole rectangle.
+  if window.inside_width == 0 || window.inside_height == 0 {
+    return Ok(());
+  }
+  write_inside(scope, id, view, &window, width as usize, align)
+}
+
+/// Copy only the texels that were inside the framebuffer. `window.pixels`
+/// is already packed for the full request, and the view uses that stride.
+fn write_inside(
+  scope: &mut v8::PinScope,
+  id: u64,
+  view: v8::Local<v8::ArrayBufferView>,
+  window: &ReadWindow,
+  width: usize,
+  align: usize,
+) -> Result<(), OpError> {
+  let align = align.max(1);
+  let row = width.saturating_mul(4);
+  let stride = row.div_ceil(align) * align;
+  let ix = window.inside_x as usize;
+  let iy = window.inside_y as usize;
+  let len = window.inside_width as usize * 4;
+  for row_i in 0..window.inside_height as usize {
+    let at = (iy + row_i) * stride + ix * 4;
+    let end = at.saturating_add(len);
+    if end > window.pixels.len() || end > view.byte_length() {
+      gl_error(id, INVALID_OPERATION);
+      return Ok(());
+    }
+    host::write_bytes_at(scope, view, at, &window.pixels[at..end])?;
+  }
+  Ok(())
 }
 
 pub(crate) fn create_vertex_array(scope: &mut v8::PinScope, id: u64) -> Js {

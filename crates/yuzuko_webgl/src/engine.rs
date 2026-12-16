@@ -224,6 +224,32 @@ pub struct Engine {
   readback: Option<wgpu::Buffer>,
 }
 
+/// Packed RGBA8 from `readPixels`. `inside_*` is the source rectangle that
+/// lies on the framebuffer, in pixels of the request. A zero size means every
+/// requested texel was outside.
+pub(crate) struct ReadWindow {
+  pub pixels: Vec<u8>,
+  pub inside_x: u32,
+  pub inside_y: u32,
+  pub inside_width: u32,
+  pub inside_height: u32,
+}
+
+struct TightRead {
+  pixels: Vec<u8>,
+  inside_x: u32,
+  inside_y: u32,
+  inside_width: u32,
+  inside_height: u32,
+}
+
+struct ColorCopy {
+  texture: wgpu::Texture,
+  mip_level: u32,
+  layer: u32,
+  fb_height: u32,
+}
+
 impl Engine {
   pub fn create(
     version: u8,
@@ -1237,6 +1263,7 @@ impl Engine {
     }
   }
 
+  #[cfg(test)]
   pub fn read_rgba(
     &mut self,
     x: i32,
@@ -1246,6 +1273,21 @@ impl Engine {
     format: u32,
     type_: u32,
   ) -> Result<Vec<u8>, ()> {
+    Ok(self.read_window(x, y, width, height, format, type_)?.pixels)
+  }
+
+  /// Packed RGBA8 for `readPixels`, plus the texels that lie inside the
+  /// framebuffer. Outside texels in `pixels` are 0. A copy still rejects a
+  /// rectangle that is not entirely inside.
+  pub(crate) fn read_window(
+    &mut self,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    format: u32,
+    type_: u32,
+  ) -> Result<ReadWindow, ()> {
     if format != RGBA || type_ != UNSIGNED_BYTE {
       self.set_error(INVALID_OPERATION);
       return Err(());
@@ -1259,20 +1301,33 @@ impl Engine {
       return Err(());
     }
     if width == 0 || height == 0 {
-      return Ok(Vec::new());
+      return Ok(ReadWindow {
+        pixels: Vec::new(),
+        inside_x: 0,
+        inside_y: 0,
+        inside_width: 0,
+        inside_height: 0,
+      });
     }
-    let pixels = self.read_color_tight(x, y, width, height)?;
-    Ok(pack_rows(
-      &pixels,
-      width as u32,
-      height as u32,
-      self.pack_alignment,
-    ))
+    let read = self.read_color(x, y, width, height, true)?;
+    Ok(ReadWindow {
+      pixels: pack_rows(
+        &read.pixels,
+        width as u32,
+        height as u32,
+        self.pack_alignment,
+      ),
+      inside_x: read.inside_x,
+      inside_y: read.inside_y,
+      inside_width: read.inside_width,
+      inside_height: read.inside_height,
+    })
   }
 
   /// Tight RGBA8 from the read framebuffer. Row 0 is the WebGL origin.
   /// Zero width or height is not handled here: `readPixels` returns before
-  /// this, and a copy checks the framebuffer itself.
+  /// this, and a copy checks the framebuffer itself. A rectangle that is not
+  /// entirely inside is `INVALID_OPERATION`.
   pub(crate) fn read_color_tight(
     &mut self,
     x: i32,
@@ -1284,6 +1339,21 @@ impl Engine {
       self.set_error(INVALID_OPERATION);
       return Err(());
     }
+    self
+      .read_color(x, y, width, height, false)
+      .map(|read| read.pixels)
+  }
+
+  /// `zero_outside` stores 0 for a texel past the framebuffer and does not
+  /// record an error. Otherwise that rectangle is `INVALID_OPERATION`.
+  fn read_color(
+    &mut self,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    zero_outside: bool,
+  ) -> Result<TightRead, ()> {
     let Some(images) = self.read_images() else {
       return Err(());
     };
@@ -1306,14 +1376,95 @@ impl Engine {
       self.set_error(INVALID_OPERATION);
       return Err(());
     }
-    let texture = &color.texture;
+    let texture = color.texture.clone();
     let mip_level = color.mip_level;
-    let fb_w = images.width as i32;
-    let fb_h = images.height as i32;
-    if x < 0 || y < 0 || x + width > fb_w || y + height > fb_h {
+    let layer = color.layer;
+    let fb_w_u = images.width;
+    let fb_h_u = images.height;
+    let fb_w = i32::try_from(fb_w_u).unwrap_or(i32::MAX);
+    let fb_h = i32::try_from(fb_h_u).unwrap_or(i32::MAX);
+    let (Some(x1), Some(y1)) = (x.checked_add(width), y.checked_add(height))
+    else {
+      self.set_error(INVALID_VALUE);
+      return Err(());
+    };
+    let source = ColorCopy {
+      texture,
+      mip_level,
+      layer,
+      fb_height: fb_h_u,
+    };
+    let covers = x >= 0 && y >= 0 && x1 <= fb_w && y1 <= fb_h;
+    if covers {
+      let pixels = self.copy_color_rect(
+        source,
+        x as u32,
+        y as u32,
+        width as u32,
+        height as u32,
+      )?;
+      return Ok(TightRead {
+        pixels,
+        inside_x: 0,
+        inside_y: 0,
+        inside_width: width as u32,
+        inside_height: height as u32,
+      });
+    }
+    if !zero_outside {
       self.set_error(INVALID_OPERATION);
       return Err(());
     }
+    let ix0 = x.clamp(0, fb_w);
+    let iy0 = y.clamp(0, fb_h);
+    let ix1 = x1.clamp(0, fb_w);
+    let iy1 = y1.clamp(0, fb_h);
+    let mut pixels = vec![0u8; width as usize * height as usize * 4];
+    if ix0 >= ix1 || iy0 >= iy1 {
+      return Ok(TightRead {
+        pixels,
+        inside_x: 0,
+        inside_y: 0,
+        inside_width: 0,
+        inside_height: 0,
+      });
+    }
+    let src = self.copy_color_rect(
+      source,
+      ix0 as u32,
+      iy0 as u32,
+      (ix1 - ix0) as u32,
+      (iy1 - iy0) as u32,
+    )?;
+    let dst_x = (ix0 - x) as usize;
+    let dst_y = (iy0 - y) as usize;
+    let src_w = (ix1 - ix0) as usize;
+    let src_h = (iy1 - iy0) as usize;
+    let row = width as usize * 4;
+    for row_i in 0..src_h {
+      let from = row_i * src_w * 4;
+      let to = (dst_y + row_i) * row + dst_x * 4;
+      pixels[to..to + src_w * 4].copy_from_slice(&src[from..from + src_w * 4]);
+    }
+    Ok(TightRead {
+      pixels,
+      inside_x: dst_x as u32,
+      inside_y: dst_y as u32,
+      inside_width: src_w as u32,
+      inside_height: src_h as u32,
+    })
+  }
+
+  /// Tight RGBA8 of a rectangle that lies inside the color image.
+  /// Row 0 of the result is the WebGL origin of that rectangle.
+  fn copy_color_rect(
+    &mut self,
+    source: ColorCopy,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+  ) -> Result<Vec<u8>, ()> {
     let tight = width as usize * 4;
     let stride = (tight as u32).div_ceil(256) * 256;
     let needed = stride as u64 * height as u64;
@@ -1337,18 +1488,18 @@ impl Engine {
           label: Some("yuzuko-webgl-read"),
         });
     let wgpu_y = if ROW0_IS_TOP {
-      images.height - (y as u32 + height as u32)
+      source.fb_height - (y + height)
     } else {
-      y as u32
+      y
     };
     encoder.copy_texture_to_buffer(
       wgpu::TexelCopyTextureInfo {
-        texture,
-        mip_level,
+        texture: &source.texture,
+        mip_level: source.mip_level,
         origin: wgpu::Origin3d {
-          x: x as u32,
+          x,
           y: wgpu_y,
-          z: color.layer,
+          z: source.layer,
         },
         aspect: wgpu::TextureAspect::All,
       },
@@ -1357,12 +1508,12 @@ impl Engine {
         layout: wgpu::TexelCopyBufferLayout {
           offset: 0,
           bytes_per_row: Some(stride),
-          rows_per_image: Some(height as u32),
+          rows_per_image: Some(height),
         },
       },
       wgpu::Extent3d {
-        width: width as u32,
-        height: height as u32,
+        width,
+        height,
         depth_or_array_layers: 1,
       },
     );
@@ -2825,6 +2976,33 @@ mod tests {
     engine.draw_elements(4, 6, 0x1401, 0);
     let sub = engine.read_rgba(0, 0, 1, 1, RGBA, UNSIGNED_BYTE).unwrap();
     assert_eq!(sub, vec![0, 255, 0, 255], "subimage err {}", engine.error());
+  }
+
+  #[test]
+  fn read_outside_the_framebuffer_is_not_an_error() {
+    let mut engine = Engine::create(1, 4, 4, Attrs::default()).expect("gpu");
+    let _texture = attach_color(&mut engine, 2, 2);
+    engine.clear_color(0.0, 0.0, 1.0, 1.0);
+    engine.clear(COLOR_BUFFER_BIT);
+    let outside = engine
+      .read_rgba(2, 2, 2, 2, RGBA, UNSIGNED_BYTE)
+      .expect("outside");
+    assert_eq!(outside, vec![0; 16], "outside {outside:?}");
+    assert_eq!(engine.error(), 0);
+    let partial = engine
+      .read_rgba(1, 1, 2, 2, RGBA, UNSIGNED_BYTE)
+      .expect("partial");
+    assert_eq!(&partial[0..4], &[0, 0, 255, 255], "corner {partial:?}");
+    assert_eq!(&partial[4..], &[0; 12]);
+    assert_eq!(engine.error(), 0);
+    let inside = engine
+      .read_rgba(0, 0, 2, 2, RGBA, UNSIGNED_BYTE)
+      .expect("inside");
+    assert!(
+      inside.chunks(4).all(|pixel| pixel == [0, 0, 255, 255]),
+      "inside {inside:?}"
+    );
+    assert_eq!(engine.error(), 0);
   }
 
   fn attach_color(engine: &mut Engine, width: i32, height: i32) -> u64 {
