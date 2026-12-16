@@ -3279,6 +3279,7 @@ fn lower_syntax(
   let frag_alias = frag_color_alias(&tokens);
   let dynamic = stage == Stage::Fragment
     && live_dynamic_frag_data(&tokens, language.draw_buffers);
+  let constants = const_names(&tokens);
   let mut macros = syntax_macros(language.draw_buffers);
   if language.derivative_macro {
     macros.insert("GL_OES_standard_derivatives".to_string(), object_macro("1"));
@@ -3462,6 +3463,17 @@ fn lower_syntax(
       if stage == Stage::Vertex && vertex_bias(function, call) {
         return Err(format!("{name} bias is not available in a vertex shader"));
       }
+      // naga rejects a non-constant `texture*Offset` and accepts the same
+      // argument on `texelFetchOffset`.
+      if let Some(slot) = texture_offset_slot(name)
+        && let Some(open) = next_significant(call, 1)
+        && matches!(call.get(open), Some(Tok::Sym('(')))
+        && let Ok((args, _)) = split_call_args(call, open)
+        && let Some(offset) = args.get(slot)
+        && !offset_is_constant(offset, &constants)
+      {
+        return Err(format!("{name} offset must be a constant expression"));
+      }
       out.extend(rewrite_call(call, plan, function)?);
       i = end;
       continue;
@@ -3507,6 +3519,97 @@ fn live_dynamic_frag_data(tokens: &[Tok], draw_buffers: bool) -> bool {
 
 /// GLSL ES allows a bias only in a fragment shader. The desktop name is
 /// `texture`, `textureProj`, `textureOffset`, or `textureProjOffset`.
+fn texture_offset_slot(name: &str) -> Option<usize> {
+  match name {
+    "textureOffset" | "textureProjOffset" => Some(2),
+    "textureLodOffset" | "textureProjLodOffset" | "texelFetchOffset" => Some(3),
+    "textureGradOffset" | "textureProjGradOffset" => Some(4),
+    _ => None,
+  }
+}
+
+fn const_names(tokens: &[Tok]) -> HashSet<String> {
+  let mut names = HashSet::new();
+  let mut index = 0;
+  while index < tokens.len() {
+    if matches!(&tokens[index], Tok::Ident(name) if name == "const") {
+      index = record_const_declarators(tokens, index + 1, &mut names);
+    } else {
+      index += 1;
+    }
+  }
+  names
+}
+
+fn record_const_declarators(
+  tokens: &[Tok],
+  mut index: usize,
+  names: &mut HashSet<String>,
+) -> usize {
+  while let Some(at) = next_significant(tokens, index) {
+    let Tok::Ident(name) = &tokens[at] else {
+      return at;
+    };
+    let Some(next) = next_significant(tokens, at + 1) else {
+      return tokens.len();
+    };
+    match &tokens[next] {
+      Tok::Sym('=') => {
+        names.insert(name.clone());
+        let after = skip_const_initializer(tokens, next + 1);
+        let Some(mark) = next_significant(tokens, after) else {
+          return tokens.len();
+        };
+        if matches!(tokens[mark], Tok::Sym(',')) {
+          index = mark + 1;
+          continue;
+        }
+        return mark + 1;
+      }
+      Tok::Sym(';') => return next + 1,
+      _ => index = at + 1,
+    }
+  }
+  tokens.len()
+}
+
+fn skip_const_initializer(tokens: &[Tok], mut index: usize) -> usize {
+  let mut depth = 0i32;
+  while index < tokens.len() {
+    match &tokens[index] {
+      Tok::Sym('(') => depth += 1,
+      Tok::Sym(')') if depth > 0 => depth -= 1,
+      Tok::Sym(',' | ';') if depth == 0 => return index,
+      _ => {}
+    }
+    index += 1;
+  }
+  index
+}
+
+fn offset_is_constant(tokens: &[Tok], constants: &HashSet<String>) -> bool {
+  let mut saw = false;
+  for token in tokens {
+    match token {
+      Tok::Space(_)
+      | Tok::Sym('(' | ')' | ',' | '+' | '-' | '*' | '/' | '%') => {}
+      Tok::Num(_) => saw = true,
+      Tok::Ident(name) if offset_type(name) || constants.contains(name) => {
+        saw = true;
+      }
+      _ => return false,
+    }
+  }
+  saw
+}
+
+fn offset_type(name: &str) -> bool {
+  matches!(
+    name,
+    "int" | "uint" | "ivec2" | "ivec3" | "ivec4" | "uvec2" | "uvec3" | "uvec4"
+  )
+}
+
 fn vertex_bias(function: &str, call: &[Tok]) -> bool {
   let args = top_level_args(call);
   match function {
@@ -7149,6 +7252,24 @@ mod tests {
         .expect("1E100");
     assert!(compiled.contains("1e37"));
     assert!(!compiled.contains("1E100"));
+  }
+
+  #[test]
+  fn texel_fetch_offset_requires_a_constant() {
+    let variable = "#version 300 es\nprecision highp float;\nuniform sampler2D u;\nout vec4 o;\nvoid main() {\n  ivec2 offset = ivec2(0);\n  o = texelFetchOffset(u, ivec2(0), 0, offset);\n}\n";
+    let error =
+      compile_shader(variable, Stage::Fragment, true, ShaderCaps::default())
+        .expect_err("variable offset");
+    assert!(
+      error.contains("texelFetchOffset offset must be a constant expression"),
+      "{error}"
+    );
+    let literal = "#version 300 es\nprecision highp float;\nuniform sampler2D u;\nout vec4 o;\nvoid main() {\n  o = texelFetchOffset(u, ivec2(0), 0, ivec2(1, -1));\n}\n";
+    compile_shader(literal, Stage::Fragment, true, ShaderCaps::default())
+      .expect("literal offset");
+    let named = "#version 300 es\nprecision highp float;\nuniform sampler2D u;\nout vec4 o;\nvoid main() {\n  const ivec2 offset = ivec2(1, 0);\n  o = texelFetchOffset(u, ivec2(0), 0, offset);\n}\n";
+    compile_shader(named, Stage::Fragment, true, ShaderCaps::default())
+      .expect("const offset");
   }
 
   #[test]
