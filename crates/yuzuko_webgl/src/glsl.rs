@@ -4362,6 +4362,53 @@ fn statement_redeclares(
   }
 }
 
+/// A function parameter is in scope for the whole body. The body's own
+/// braces do not hide it. A nested block may declare the name again.
+fn reject_parameter_scope(
+  tokens: &[Tok],
+  draw_buffers: bool,
+) -> Result<(), String> {
+  let mut macros = syntax_macros(draw_buffers);
+  let mut conds = Vec::new();
+  let mut depth = 0i32;
+  let mut index = 0;
+  while index < tokens.len() {
+    if let Tok::Line(text) = &tokens[index] {
+      apply_directive(text, &mut macros, &mut conds)?;
+      index += 1;
+      continue;
+    }
+    if cond_live(&conds) {
+      match &tokens[index] {
+        Tok::Sym('{') => depth += 1,
+        Tok::Sym('}') => depth -= 1,
+        _ if depth == 0 => {
+          if let Some(head) = parse_function_at(tokens, index)? {
+            let names: HashSet<String> = head
+              .params
+              .iter()
+              .filter(|param| !param.name.is_empty())
+              .map(|param| param.name.clone())
+              .collect();
+            if !names.is_empty()
+              && let Some(body) = next_significant(tokens, head.paren_end + 1)
+              && matches!(tokens.get(body), Some(Tok::Sym('{')))
+              && let Some(name) = block_redeclares(tokens, body, &names)
+            {
+              return Err(format!(
+                "a function parameter {name} is redeclared in its body"
+              ));
+            }
+          }
+        }
+        _ => {}
+      }
+    }
+    index += 1;
+  }
+  Ok(())
+}
+
 fn lower_syntax(
   tokens: Vec<Tok>,
   stage: Stage,
@@ -4369,6 +4416,7 @@ fn lower_syntax(
   plan: &Plan,
 ) -> Result<LoweredSyntax, String> {
   reject_for_init_scope(&tokens, language.draw_buffers)?;
+  reject_parameter_scope(&tokens, language.draw_buffers)?;
   let tokens = if language.essl3 {
     tokens
   } else {
@@ -10996,6 +11044,35 @@ void main()
       error.contains("an integer cannot initialize a float"),
       "{error}"
     );
+  }
+
+  #[test]
+  fn a_function_parameter_cannot_be_redeclared_in_its_body() {
+    let caps = ShaderCaps::default();
+    let illegal = "precision mediump float;\nint f(int k) {\n  int k = k + 3;\n  return k;\n}\nvoid main() {\n  gl_FragColor = vec4(float(f(1)));\n}\n";
+    let error = fragment(illegal, false, caps).expect_err("parameter scope");
+    assert!(
+      error.contains("a function parameter k is redeclared in its body"),
+      "{error}"
+    );
+    fragment(
+      "precision mediump float;\nint f(int k) {\n  int m = k + 3;\n  return m;\n}\nvoid main() {\n  gl_FragColor = vec4(float(f(1)));\n}\n",
+      false,
+      caps,
+    )
+    .expect("other name");
+    fragment(
+      "precision mediump float;\nint f(int k) {\n  { int k = 3; }\n  return k;\n}\nvoid main() {\n  gl_FragColor = vec4(float(f(1)));\n}\n",
+      false,
+      caps,
+    )
+    .expect("nested block");
+    fragment(
+      "precision mediump float;\n#if 0\nint f(int k) {\n  int k = 1;\n  return k;\n}\n#endif\nvoid main() { gl_FragColor = vec4(1.0); }\n",
+      false,
+      caps,
+    )
+    .expect("dead parameter");
   }
 
   #[test]
