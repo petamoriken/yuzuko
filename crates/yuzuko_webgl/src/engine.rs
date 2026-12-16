@@ -2250,6 +2250,62 @@ mod tests {
     );
   }
 
+  #[test]
+  fn zero_drawing_buffer_draws_without_a_framebuffer_error() {
+    let mut engine = Engine::create(1, 2, 2, Attrs::default()).expect("gpu");
+    let buffer = engine.create_buffer();
+    engine.bind_buffer(0x8892, buffer);
+    engine.buffer_data(0x8892, &f32_bytes(&[-1.0, -1.0, 3.0, -1.0, -1.0, 3.0]));
+    let program = link_pair(
+      &mut engine,
+      "attribute vec2 a_pos;\nvoid main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+      "precision mediump float;\nvoid main(){ gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0); }\n",
+    );
+    let attrib = engine.attrib_location(program, "a_pos") as u32;
+    engine.vertex_attrib_pointer(attrib, 2, 0x1406, false, 0, 0);
+    engine.enable_vertex_attrib(attrib);
+    engine.draw_arrays(4, 0, 3);
+    assert_eq!(engine.error(), NO_ERROR);
+    engine.resize(0, 0);
+    assert_eq!(engine.drawing_size(), (0, 0));
+    engine.viewport(0, 0, 0, 0);
+    engine.clear(COLOR_BUFFER_BIT | DEPTH_BUFFER_BIT);
+    engine.draw_arrays(4, 0, 3);
+    assert_eq!(engine.error(), NO_ERROR);
+
+    let renderbuffer = engine.create_renderbuffer();
+    engine.bind_renderbuffer(0x8D41, renderbuffer);
+    engine.renderbuffer_storage(0x8D41, 0x8056, 0, 0);
+    assert_eq!(engine.error(), NO_ERROR);
+    let fbo = engine.create_framebuffer();
+    engine.bind_framebuffer(0x8D40, fbo);
+    engine.framebuffer_renderbuffer(0x8D40, 0x8CE0, 0x8D41, renderbuffer);
+    assert_eq!(engine.check_framebuffer_status(0x8D40), 0x8CD6);
+    engine.clear(COLOR_BUFFER_BIT);
+    assert_eq!(engine.error(), INVALID_FRAMEBUFFER_OPERATION);
+    engine.draw_arrays(4, 0, 3);
+    assert_eq!(engine.error(), INVALID_FRAMEBUFFER_OPERATION);
+
+    engine.bind_framebuffer(0x8D40, 0);
+    engine.resize(2, 2);
+    engine.viewport(0, 0, 2, 2);
+    engine.clear_color(0.0, 0.0, 0.0, 1.0);
+    engine.clear(COLOR_BUFFER_BIT);
+    engine.draw_arrays(4, 0, 3);
+    assert_eq!(engine.error(), NO_ERROR);
+    let pixels = engine
+      .read_rgba(0, 0, 2, 2, RGBA, UNSIGNED_BYTE)
+      .expect("read");
+    assert!(
+      pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .all(|pixel| *pixel == [255, 0, 0, 255]),
+      "{pixels:?}"
+    );
+  }
+
   fn link_pair(engine: &mut Engine, vertex: &str, fragment: &str) -> u64 {
     let vs = engine.create_shader(0x8B31);
     engine.shader_source(vs, vertex);

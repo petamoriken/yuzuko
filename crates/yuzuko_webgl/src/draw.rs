@@ -2924,6 +2924,11 @@ impl Engine {
       _ => wgpu::PrimitiveTopology::TriangleList,
     };
     self.refresh_depth_samples();
+    // A zero-size default framebuffer has no wgpu texture and is complete.
+    // `pass_images` would treat the missing color image as incomplete.
+    if self.draw.draw_fbo.is_none() && (self.width == 0 || self.height == 0) {
+      return;
+    }
     let Some(images) = self.pass_images(color_targets as usize) else {
       return;
     };
