@@ -3443,6 +3443,45 @@ mod tests {
     );
   }
 
+  /// A mip past the generated 1×1 level stays. `LINEAR` samples level 0.
+  #[test]
+  fn generate_mipmap_keeps_levels_past_the_chain() {
+    let mut engine = Engine::create(1, 2, 2, Attrs::default()).expect("gpu");
+    let texture = engine.create_texture();
+    engine.bind_texture(0x0DE1, texture);
+    let blue = [0, 0, 255, 255];
+    engine.tex_image_2d(0x0DE1, 0, [8, 8], 0x1908, &blue.repeat(64));
+    engine.generate_mipmap(0x0DE1);
+    let green = [0, 255, 0, 255];
+    engine.tex_image_2d(0x0DE1, 2, [2, 2], 0x1908, &green.repeat(4));
+    engine.tex_image_2d(0x0DE1, 0, [2, 2], 0x1908, &blue.repeat(4));
+    engine.generate_mipmap(0x0DE1);
+    engine.tex_image_2d(0x0DE1, 0, [8, 8], 0x1908, &blue.repeat(64));
+    engine.tex_image_2d(0x0DE1, 1, [4, 4], 0x1908, &blue.repeat(16));
+    engine.tex_parameteri(0x0DE1, 0x2801, 0x2701);
+    let _program = textured_quad(&mut engine);
+    engine.clear_color(0.0, 0.0, 0.0, 1.0);
+    engine.clear(COLOR_BUFFER_BIT);
+    engine.draw_elements(4, 6, 0x1401, 0);
+    let smallest = engine.read_rgba(0, 0, 1, 1, RGBA, UNSIGNED_BYTE).unwrap();
+    assert_eq!(
+      smallest,
+      vec![0, 255, 0, 255],
+      "kept mip {smallest:?} err {}",
+      engine.error()
+    );
+    engine.tex_parameteri(0x0DE1, 0x2801, 0x2601);
+    engine.clear(COLOR_BUFFER_BIT);
+    engine.draw_elements(4, 6, 0x1401, 0);
+    let base = engine.read_rgba(0, 0, 1, 1, RGBA, UNSIGNED_BYTE).unwrap();
+    assert_eq!(
+      base,
+      vec![0, 0, 255, 255],
+      "linear base {base:?} err {}",
+      engine.error()
+    );
+  }
+
   #[test]
   fn blend_changes_later_pixels() {
     let mut engine = Engine::create(1, 1, 1, Attrs::default()).expect("gpu");

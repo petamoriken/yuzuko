@@ -1295,7 +1295,13 @@ impl Engine {
       }
       chain.push(downsample(prev, texture.target, texture.texel));
     }
-    texture.levels = chain.into_iter().map(Some).collect();
+    // GLES replaces level 0 through the 1×1 level. A level past that stays,
+    // so a later larger base can sample it again.
+    let mut levels: Vec<Option<Level>> = chain.into_iter().map(Some).collect();
+    if texture.levels.len() > levels.len() {
+      levels.extend_from_slice(&texture.levels[levels.len()..]);
+    }
+    texture.levels = levels;
     rebuild(&device, &queue, texture);
   }
 
@@ -3092,8 +3098,15 @@ pub(crate) fn sampling_sampler(
   max_lod: f32,
   compare: Option<wgpu::CompareFunction>,
 ) -> wgpu::Sampler {
-  let min_lod = min_lod.clamp(0.0, 32.0);
-  let max_lod = max_lod.clamp(min_lod, 32.0);
+  // `NEAREST` and `LINEAR` sample level 0. A lod range would still select
+  // another mip.
+  let (min_lod, max_lod) = if uses_mipmap(min_filter) {
+    let min_lod = min_lod.clamp(0.0, 32.0);
+    let max_lod = max_lod.clamp(min_lod, 32.0);
+    (min_lod, max_lod)
+  } else {
+    (0.0, 0.0)
+  };
   let anisotropy_clamp =
     if mag_filter == LINEAR && min_filter == LINEAR_MIPMAP_LINEAR {
       anisotropy.clamp(1, 16) as u16
