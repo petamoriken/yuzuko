@@ -2634,14 +2634,15 @@ pub(crate) fn translated_shader_source(
   scope: &mut v8::PinScope,
   id: u64,
   shader: v8::Local<v8::Value>,
-) -> Js {
-  let Some(key) = host::owned_key::<WebGLShader>(scope, id, shader) else {
-    gl_error(id, INVALID_VALUE);
-    return Js::null(scope);
+) -> Result<Js, OpError> {
+  let Some(key) =
+    required::<WebGLShader>(scope, id, shader, "Expected a WebGLShader")?
+  else {
+    return Ok(Js::null(scope));
   };
   match host::with_engine(id, |engine| engine.translated_shader_source(key)) {
-    Some(Some(text)) => js_str(scope, &text),
-    _ => Js::null(scope),
+    Some(Some(text)) => Ok(js_str(scope, &text)),
+    _ => Ok(Js::null(scope)),
   }
 }
 

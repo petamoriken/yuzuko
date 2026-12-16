@@ -672,7 +672,7 @@ impl WebglDebugShaders {
     &self,
     scope: &mut v8::PinScope,
     shader: v8::Local<v8::Value>,
-  ) -> Js {
+  ) -> Result<Js, yuzuko_core::op::OpError> {
     binding::translated_shader_source(scope, self.id, shader)
   }
 }

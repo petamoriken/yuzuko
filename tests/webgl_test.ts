@@ -2257,6 +2257,13 @@ Yuzuko.test("debug shaders, multi-draw, and completion status", () => {
   gl.drawArrays(gl.TRIANGLES, 0, 3);
   equal(read(gl, 1, 1), [255, 0, 0, 255], "compiled source");
   gl.detachShader(kept, shader);
+  let nullShader = false;
+  try {
+    debug.getTranslatedShaderSource(null);
+  } catch (error) {
+    nullShader = error instanceof TypeError;
+  }
+  assert(nullShader, "null shader");
   gl.deleteShader(shader);
   const missing = debug.getTranslatedShaderSource(shader) as unknown;
   assert(missing === null, "deleted shader");
