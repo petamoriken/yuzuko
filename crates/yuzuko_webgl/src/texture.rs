@@ -69,6 +69,9 @@ const R8_SNORM: u32 = 0x8F94;
 const RG8_SNORM: u32 = 0x8F95;
 const RGB8_SNORM: u32 = 0x8F96;
 const RGBA8_SNORM: u32 = 0x8F97;
+const RGB9_E5: u32 = 0x8C3D;
+/// Not `UNSIGNED_INT_10F_11F_11F_REV` (`0x8C3B`).
+const UNSIGNED_INT_5_9_9_9_REV: u32 = 0x8C3E;
 const RGB565: u32 = 0x8D62;
 const SRGB_EXT: u32 = 0x8C40;
 const SRGB8: u32 = 0x8C41;
@@ -117,6 +120,9 @@ pub(crate) enum TexelKind {
   /// channels are 0 and a missing alpha is 1. wgpu's guaranteed usages for
   /// this format omit `RENDER_ATTACHMENT`.
   Rgba8Snorm,
+  /// `RGB9_E5`. One packed `UNSIGNED_INT_5_9_9_9_REV` word. wgpu's guaranteed
+  /// usages omit `RENDER_ATTACHMENT`.
+  Rgb9e5,
   Rgba16Float,
   Rgba32Float,
   Compressed(wgpu::TextureFormat),
@@ -132,6 +138,7 @@ impl TexelKind {
       Self::Rgba8 => wgpu::TextureFormat::Rgba8Unorm,
       Self::Rgba8Srgb => wgpu::TextureFormat::Rgba8UnormSrgb,
       Self::Rgba8Snorm => wgpu::TextureFormat::Rgba8Snorm,
+      Self::Rgb9e5 => wgpu::TextureFormat::Rgb9e5Ufloat,
       Self::Rgba16Float | Self::Depth { .. } => {
         wgpu::TextureFormat::Rgba16Float
       }
@@ -142,7 +149,7 @@ impl TexelKind {
 
   fn bytes(self) -> u32 {
     match self {
-      Self::Rgba8 | Self::Rgba8Srgb | Self::Rgba8Snorm => 4,
+      Self::Rgba8 | Self::Rgba8Srgb | Self::Rgba8Snorm | Self::Rgb9e5 => 4,
       Self::Rgba16Float | Self::Depth { .. } => 8,
       Self::Rgba32Float => 16,
       Self::Compressed(_) => 0,
@@ -529,7 +536,10 @@ impl Texture {
         TexelKind::Rgba32Float => float_linear,
         // The sample image is RGBA16F, which the device can filter.
         TexelKind::Depth { .. } | TexelKind::Compressed(_) => true,
-        TexelKind::Rgba8 | TexelKind::Rgba8Srgb | TexelKind::Rgba8Snorm => true,
+        TexelKind::Rgba8
+        | TexelKind::Rgba8Srgb
+        | TexelKind::Rgba8Snorm
+        | TexelKind::Rgb9e5 => true,
       };
       if !allowed {
         return false;
@@ -1279,7 +1289,12 @@ impl Engine {
       self.set_error(INVALID_OPERATION);
       return;
     }
-    if texture.texel.is_compressed() || texture.texel.is_depth() {
+    // `RGB9_E5` is not color-renderable. The float downsample also cannot
+    // pack a shared-exponent word, so it would store zeros.
+    if texture.texel.is_compressed()
+      || texture.texel.is_depth()
+      || matches!(texture.texel, TexelKind::Rgb9e5)
+    {
       self.set_error(INVALID_OPERATION);
       return;
     }
@@ -1331,6 +1346,9 @@ impl Engine {
       // is what makes `R8_SNORM`, `RG8_SNORM`, and `RGBA8_SNORM` color
       // attachments, and this runtime does not enable that extension.
       BYTE if self.version >= 2 => self.classify_snorm8(internal, format),
+      UNSIGNED_INT_5_9_9_9_REV if self.version >= 2 => {
+        self.classify_rgb9e5(internal, format)
+      }
       FLOAT => self.classify_wide(internal, format, true),
       HALF_FLOAT if self.version >= 2 => {
         self.classify_wide(internal, format, false)
@@ -1421,6 +1439,21 @@ impl Engine {
     })
   }
 
+  fn classify_rgb9e5(
+    &self,
+    internal: u32,
+    format: u32,
+  ) -> Result<TexelKind, u32> {
+    if internal == RGB9_E5 && format == RGB {
+      return Ok(TexelKind::Rgb9e5);
+    }
+    Err(if unsized_color(format) {
+      INVALID_OPERATION
+    } else {
+      INVALID_ENUM
+    })
+  }
+
   fn classify_unorm(
     &self,
     internal: u32,
@@ -1486,7 +1519,7 @@ impl Engine {
 
   fn storage_allowed(&self, kind: TexelKind) -> bool {
     match kind {
-      TexelKind::Rgba8 | TexelKind::Rgba8Snorm => true,
+      TexelKind::Rgba8 | TexelKind::Rgba8Snorm | TexelKind::Rgb9e5 => true,
       TexelKind::Rgba8Srgb => self.caps.srgb,
       TexelKind::Rgba16Float => self.caps.texture_half_float,
       TexelKind::Rgba32Float => {
@@ -2223,6 +2256,7 @@ fn storage_encoding(internal: u32) -> Option<(TexelKind, u32, u32)> {
     RG8_SNORM => (TexelKind::Rgba8Snorm, RG, BYTE),
     RGB8_SNORM => (TexelKind::Rgba8Snorm, RGB, BYTE),
     RGBA8_SNORM => (TexelKind::Rgba8Snorm, RGBA, BYTE),
+    RGB9_E5 => (TexelKind::Rgb9e5, RGB, UNSIGNED_INT_5_9_9_9_REV),
     RGBA16F => (TexelKind::Rgba16Float, RGBA, HALF_FLOAT),
     RGBA32F => (TexelKind::Rgba32Float, RGBA, FLOAT),
     // `RG16F` stays half float. Integer formats are stored as RGBA8: `R8UI`
@@ -2288,6 +2322,7 @@ fn unpack_texels(
     TexelKind::Rgba8Snorm => {
       unpack_snorm8(engine, width, height, depth, encoding.format, pixels)
     }
+    TexelKind::Rgb9e5 => unpack_rgb9e5(engine, width, height, depth, pixels),
     TexelKind::Rgba16Float | TexelKind::Rgba32Float => {
       unpack_wide(engine, width, height, depth, encoding.format, kind, pixels)
     }
@@ -2320,6 +2355,38 @@ fn unpack_special(
     }
     _ => None,
   }
+}
+
+/// One `UNSIGNED_INT_5_9_9_9_REV` word per texel. A null upload is zero.
+fn unpack_rgb9e5(
+  engine: &Engine,
+  width: u32,
+  height: u32,
+  depth: u32,
+  pixels: &[u8],
+) -> Result<Vec<u8>, u32> {
+  let count = (width as usize) * (height as usize) * (depth as usize);
+  if pixels.is_empty() || count == 0 {
+    return Ok(vec![0u8; count * 4]);
+  }
+  unpack_image(
+    pixels,
+    UnpackRequest {
+      width,
+      height,
+      depth,
+      bytes_per_pixel: 4,
+      alignment: engine.draw.unpack_alignment,
+      flip_y: engine.draw.flip_y,
+      row_length: engine.draw.unpack_row_length,
+      image_height: engine.draw.unpack_image_height,
+      skip_pixels: engine.draw.unpack_skip_pixels,
+      skip_rows: engine.draw.unpack_skip_rows,
+      skip_images: engine.draw.unpack_skip_images,
+      premultiply: false,
+    },
+  )
+  .map_err(|_| INVALID_OPERATION)
 }
 
 /// `BYTE` expands to four signed channels. A missing channel is 0, and a
@@ -3083,11 +3150,11 @@ fn rebuild(device: &wgpu::Device, queue: &wgpu::Queue, texture: &mut Texture) {
   let mut usage = wgpu::TextureUsages::TEXTURE_BINDING
     | wgpu::TextureUsages::COPY_SRC
     | wgpu::TextureUsages::COPY_DST;
-  // Guaranteed `rgba8snorm` usages omit `RENDER_ATTACHMENT`. Requesting it
-  // panics in `create_texture`. The image stays a texture.
+  // Guaranteed `rgba8snorm` and `rgb9e5ufloat` usages omit
+  // `RENDER_ATTACHMENT`. Requesting it panics in `create_texture`.
   if !matches!(
     texture.texel,
-    TexelKind::Compressed(_) | TexelKind::Rgba8Snorm
+    TexelKind::Compressed(_) | TexelKind::Rgba8Snorm | TexelKind::Rgb9e5
   ) {
     usage |= wgpu::TextureUsages::RENDER_ATTACHMENT;
   }
@@ -3583,6 +3650,7 @@ fn known_transfer_type(type_: u32) -> bool {
       | HALF_FLOAT_OES
       | INT_TYPE
       | UNSIGNED_SHORT_4_4_4_4
+      | UNSIGNED_INT_5_9_9_9_REV
       | UNSIGNED_INT_24_8
       | FLOAT_32_UNSIGNED_INT_24_8_REV
   )
@@ -4498,6 +4566,78 @@ mod tests {
         internal: R8_SNORM,
         format: RED,
         type_: BYTE,
+      },
+      &[],
+    );
+    assert_eq!(webgl1.error(), INVALID_OPERATION);
+  }
+
+  /// WebGL 2 allocates `RGB9_E5` without `WEBGL_render_shared_exponent`.
+  /// The image stays incomplete as a color attachment.
+  #[test]
+  fn webgl2_rgb9e5_texture_allocates_and_stays_incomplete() {
+    const FRAMEBUFFER: u32 = 0x8D40;
+    const COLOR_ATTACHMENT0: u32 = 0x8CE0;
+    const INCOMPLETE_ATTACHMENT: u32 = 0x8CD6;
+    const RENDERBUFFER: u32 = 0x8D41;
+    let mut engine =
+      Engine::create(2, 1, 1, crate::engine::Attrs::default()).expect("gpu");
+    let texture = engine.create_texture();
+    engine.bind_texture(TEXTURE_2D, texture);
+    engine.tex_image_2d_encoded(
+      TEXTURE_2D,
+      0,
+      [1, 1],
+      TexEncoding {
+        internal: RGB9_E5,
+        format: RGB,
+        type_: UNSIGNED_INT_5_9_9_9_REV,
+      },
+      &[],
+    );
+    assert_eq!(engine.error(), 0);
+    let image = engine.draw.textures.get(key(texture)).expect("texture");
+    assert_eq!(image.texel, TexelKind::Rgb9e5);
+    let gpu = image.gpu.as_ref().expect("gpu texture");
+    assert_eq!(gpu.format(), wgpu::TextureFormat::Rgb9e5Ufloat);
+    assert!(!gpu.usage().contains(wgpu::TextureUsages::RENDER_ATTACHMENT));
+    assert_eq!(
+      image.levels[0].as_ref().expect("level").rgba,
+      vec![0, 0, 0, 0]
+    );
+    let fbo = engine.create_framebuffer();
+    engine.bind_framebuffer(FRAMEBUFFER, fbo);
+    engine.framebuffer_texture_2d(
+      FRAMEBUFFER,
+      COLOR_ATTACHMENT0,
+      TEXTURE_2D,
+      texture,
+      0,
+    );
+    assert_eq!(engine.error(), 0);
+    assert_eq!(
+      engine.check_framebuffer_status(FRAMEBUFFER),
+      INCOMPLETE_ATTACHMENT
+    );
+    engine.generate_mipmap(TEXTURE_2D);
+    assert_eq!(engine.error(), INVALID_OPERATION);
+    let renderbuffer = engine.create_renderbuffer();
+    engine.bind_renderbuffer(RENDERBUFFER, renderbuffer);
+    engine.renderbuffer_storage(RENDERBUFFER, RGB9_E5, 1, 1);
+    assert_eq!(engine.error(), INVALID_ENUM);
+
+    let mut webgl1 =
+      Engine::create(1, 1, 1, crate::engine::Attrs::default()).expect("gpu");
+    let texture = webgl1.create_texture();
+    webgl1.bind_texture(TEXTURE_2D, texture);
+    webgl1.tex_image_2d_encoded(
+      TEXTURE_2D,
+      0,
+      [1, 1],
+      TexEncoding {
+        internal: RGB9_E5,
+        format: RGB,
+        type_: UNSIGNED_INT_5_9_9_9_REV,
       },
       &[],
     );
