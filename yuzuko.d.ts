@@ -18008,8 +18008,9 @@ interface GPUCommandEncoder {
    * read-only. Each mismatch is a validation error at `finish`, and this
    * method still returns the pass. An undefined color attachment is an empty
    * slot. A pass with no attachment is a validation error at `finish`. An
-   * invalid color view or `resolveTarget`, a query set of the wrong type, a
-   * timestamp index that is missing, repeated, or past the query count, and
+   * invalid color view or `resolveTarget`, a query set of the wrong type or
+   * an invalid query set, a timestamp index that is missing, repeated, or
+   * past the query count, and
    * an own `depthClearValue` of `undefined` when `depthLoadOp` is `"clear"`
    * are the same kind of error. An omitted `depthClearValue` is `0`. A
    * finished encoder records a validation error, and this method still returns
@@ -18030,9 +18031,9 @@ interface GPUCommandEncoder {
    * be used to control computation.
    *
    * A timestamp query set from another device invalidates the encoder. A query
-   * set that is not `timestamp`, or a write index that is missing, repeated,
-   * or past the query count, invalidates the pass, and this method still
-   * returns it. A finished encoder records a validation error, and this method
+   * set that is not `timestamp` or is not valid, or a write index that is
+   * missing, repeated, or past the query count, invalidates the pass, and
+   * this method still returns it. A finished encoder records a validation error, and this method
    * still returns the pass. A call while a pass is already open invalidates
    * the encoder and returns a pass that does not replace the open one. Ending
    * that returned pass records a validation error.

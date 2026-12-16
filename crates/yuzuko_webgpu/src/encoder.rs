@@ -3863,7 +3863,8 @@ enum AttachedQuery {
 
 enum AttachedTimestamps {
   None,
-  /// The query set, the indices, or the index range is not a timestamp write.
+  /// The query set is not a valid timestamp query, or the index range is not
+  /// a timestamp write.
   Invalid,
   Write(TimestampWrite),
 }
@@ -3904,7 +3905,7 @@ fn timestamp_writes(
     resource::host_query_set(scope, query_value).ok_or_else(|| {
       OpError::type_("timestampWrites.querySet must be a GPUQuerySet")
     })?;
-  if query.kind() != QueryKind::Timestamp {
+  if query.kind() != QueryKind::Timestamp || !query.is_valid() {
     return Ok(AttachedTimestamps::Invalid);
   }
   let beginning = js::field_u32(scope, writes, "beginningOfPassWriteIndex")?;

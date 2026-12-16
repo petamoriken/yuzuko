@@ -1498,6 +1498,29 @@ Yuzuko.test("timestamp queries follow the device feature", async () => {
     device.queue.submit([encoder.finish()]);
     const bytes = await readBytes(device, resolved, 16);
     assert(bytes.length === 16, "timestamp bytes");
+    device.pushErrorScope("validation");
+    const invalidQueries = device.createQuerySet({
+      type: "timestamp",
+      count: 4097,
+    });
+    assert(
+      await device.popErrorScope() instanceof GPUValidationError,
+      "timestamp query count",
+    );
+    device.pushErrorScope("validation");
+    const invalidEncoder = device.createCommandEncoder();
+    const invalidPass = invalidEncoder.beginComputePass({
+      timestampWrites: {
+        querySet: invalidQueries,
+        beginningOfPassWriteIndex: 0,
+      },
+    });
+    invalidPass.end();
+    invalidEncoder.finish();
+    assert(
+      await device.popErrorScope() instanceof GPUValidationError,
+      "invalid timestamp query set",
+    );
     requested.destroy();
   } else {
     let unsupported = false;
