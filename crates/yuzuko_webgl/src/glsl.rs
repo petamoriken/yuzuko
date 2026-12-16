@@ -2913,6 +2913,46 @@ fn reject_essl1_loops(
   Ok(())
 }
 
+/// GLSL ES 1.00 allows `in` and `out` on a parameter. A global variable uses
+/// `attribute` or `varying`. Desktop GLSL accepts the GLSL ES 3.00 form.
+fn reject_essl1_global_io(
+  tokens: &[Tok],
+  draw_buffers: bool,
+  derivatives: bool,
+  texture_lod: bool,
+  frag_depth: bool,
+) -> Result<(), String> {
+  let mut macros =
+    extension_macros(draw_buffers, derivatives, texture_lod, frag_depth);
+  let mut conds = Vec::new();
+  let mut depth = 0i32;
+  let mut parens = 0i32;
+  for token in tokens {
+    if let Tok::Line(text) = token {
+      apply_directive(text, &mut macros, &mut conds)?;
+      continue;
+    }
+    if !cond_live(&conds) {
+      continue;
+    }
+    match token {
+      Tok::Sym('{') => depth += 1,
+      Tok::Sym('}') => depth -= 1,
+      Tok::Sym('(') => parens += 1,
+      Tok::Sym(')') => parens -= 1,
+      Tok::Ident(name)
+        if depth == 0 && parens == 0 && (name == "in" || name == "out") =>
+      {
+        return Err(
+          "GLSL ES 1.00 has no global in or out qualifier".to_string(),
+        );
+      }
+      _ => {}
+    }
+  }
+  Ok(())
+}
+
 fn extract_with(
   source: &str,
   draw_buffers: bool,
@@ -2943,6 +2983,13 @@ fn extract_with(
   )?;
   if !essl3 {
     reject_essl1_loops(
+      &expanded,
+      draw_buffers,
+      derivatives,
+      texture_lod,
+      frag_depth,
+    )?;
+    reject_essl1_global_io(
       &expanded,
       draw_buffers,
       derivatives,
@@ -7730,7 +7777,8 @@ mod tests {
 
   #[test]
   fn inactive_gl_fragcolor_does_not_add_an_output() {
-    let vertex = "in vec4 position;\nvoid main() { gl_Position = position; }\n";
+    let vertex =
+      "attribute vec4 position;\nvoid main() { gl_Position = position; }\n";
     let fragment = "#version 300 es\nlayout(location = 0) out vec4 pc_fragColor;\n#define gl_FragColor pc_fragColor\nprecision highp float;\nvoid main() {\n  pc_fragColor = vec4(1.0);\n#if defined(TONE_MAPPING)\n  gl_FragColor.rgb = vec3(0.0);\n#endif\n}\n";
     let (_, fragment, _) = link_sources(
       vertex,
@@ -7855,7 +7903,7 @@ mod tests {
 
   #[test]
   fn sampler_array_of_one_accepts_index_zero() {
-    let vertex = "in vec2 position;\nvoid main() { gl_Position = vec4(position, 0.0, 1.0); }\n";
+    let vertex = "attribute vec2 position;\nvoid main() { gl_Position = vec4(position, 0.0, 1.0); }\n";
     let fragment = "precision mediump float;\nuniform sampler2D directionalShadowMap[1];\nfloat texture2DCompare(sampler2D depths, vec2 uv, float compare) {\n  return texture2D(depths, uv).r + compare;\n}\nvoid main() {\n  gl_FragColor = vec4(texture2DCompare(directionalShadowMap[0], vec2(0.0), 0.5));\n}\n";
     let (_, fragment, _) = link_sources(
       vertex,
@@ -8087,7 +8135,8 @@ mod tests {
 
   #[test]
   fn ifdef_signature_keeps_one_live_brace() {
-    let vertex = "in vec4 position;\nvoid main() { gl_Position = position; }\n";
+    let vertex =
+      "attribute vec4 position;\nvoid main() { gl_Position = position; }\n";
     let fragment = "precision mediump float;\nuniform sampler2D map;\n#ifdef USE_IRIDESCENCE\nvec4 sampleMap(sampler2D tex, vec2 uv) {\n#else\nvec4 sampleMap(sampler2D tex, vec2 uv) {\n#endif\n  return texture2D(tex, uv);\n}\n#ifdef USE_ENVMAP\nvec4 textureCubeUV(sampler2D envMap, vec3 dir, float roughness) {\n  return texture2D(envMap, dir.xy);\n}\nvoid unused() { gl_FragColor = textureCubeUV(envMap, vec3(0.0), 0.0); }\n#endif\nvoid main() {\n  gl_FragColor = sampleMap(map, vec2(0.5));\n}\n";
     let (_, fragment, _) = link_sources(
       vertex,
@@ -9907,6 +9956,84 @@ void main()
       caps,
     )
     .expect("essl3 loops");
+  }
+
+  #[test]
+  fn essl1_rejects_a_global_in_or_out() {
+    let caps = ShaderCaps::default();
+    let error = compile_shader(
+      "precision mediump float;\nin vec4 aPosition;\nvoid main(){ gl_Position = aPosition; }\n",
+      Stage::Vertex,
+      false,
+      caps,
+    )
+    .expect_err("global in");
+    assert!(
+      error.contains("GLSL ES 1.00 has no global in or out qualifier"),
+      "{error}"
+    );
+    let error = fragment(
+      "precision mediump float;\nout vec4 my_FragColor;\nvoid main(){ my_FragColor = vec4(1.0); }\n",
+      false,
+      caps,
+    )
+    .expect_err("global out");
+    assert!(
+      error.contains("GLSL ES 1.00 has no global in or out qualifier"),
+      "{error}"
+    );
+    compile_shader(
+      "void f(in vec4 a, out vec4 b){ b = a; }\nvoid main(){ vec4 b; f(vec4(1.0), b); gl_Position = b; }\n",
+      Stage::Vertex,
+      false,
+      caps,
+    )
+    .expect("parameter in and out");
+    compile_shader(
+      "attribute vec4 a;\nvoid main(){ gl_Position = a; }\n",
+      Stage::Vertex,
+      false,
+      caps,
+    )
+    .expect("attribute");
+    compile_shader(
+      "#if 0\nin vec4 a;\n#endif\nattribute vec4 b;\nvoid main(){ gl_Position = b; }\n",
+      Stage::Vertex,
+      false,
+      caps,
+    )
+    .expect("deleted in");
+    compile_shader(
+      "#define in attribute\nin vec4 a;\nvoid main(){ gl_Position = a; }\n",
+      Stage::Vertex,
+      false,
+      caps,
+    )
+    .expect("in macro is an attribute");
+    compile_shader(
+      "#version 300 es\nin vec4 aPosition;\nvoid main(){ gl_Position = aPosition; }\n",
+      Stage::Vertex,
+      true,
+      caps,
+    )
+    .expect("essl3 in");
+    fragment(
+      "#version 300 es\nprecision mediump float;\nout vec4 o;\nvoid main(){ o = vec4(1.0); }\n",
+      true,
+      caps,
+    )
+    .expect("essl3 out");
+    let error = compile_shader(
+      "#version 300 es\nin vec4 aPosition;\nvoid main(){ gl_Position = aPosition; }\n",
+      Stage::Vertex,
+      false,
+      caps,
+    )
+    .expect_err("version on webgl1");
+    assert!(
+      error.contains("#version 300 es requires WebGL 2"),
+      "{error}"
+    );
   }
 
   #[test]
