@@ -5250,8 +5250,9 @@ fn index_end(tokens: &[Tok], ident_at: usize) -> Option<usize> {
 ///
 /// `enable` or `require` of `GL_OES_standard_derivatives`,
 /// `GL_EXT_shader_texture_lod`, `GL_EXT_frag_depth`, or
-/// `GL_EXT_draw_buffers` fails unless that extension is on. Other
-/// `#extension` directives are ignored.
+/// `GL_EXT_draw_buffers` fails unless that extension is on. `require` of
+/// any other name fails. `enable`, `warn`, and `disable` of that name are
+/// ignored. A directive without a colon fails.
 fn shader_language(
   source: &str,
   caps: ShaderCaps,
@@ -5307,13 +5308,24 @@ fn apply_extension(
   let Some(rest) = rest.trim_start().strip_prefix("extension") else {
     return Ok(());
   };
+  // A colon inside a `//` comment is not the behavior separator.
+  let rest = match rest.find("//") {
+    Some(at) => &rest[..at],
+    None => rest,
+  };
   let Some((name, behavior)) = rest.trim_start().split_once(':') else {
-    return Ok(());
+    return Err("invalid #extension".to_string());
   };
   let name = name.trim();
   let Some(behavior) = behavior.split_whitespace().next() else {
-    return Ok(());
+    return Err("invalid #extension".to_string());
   };
+  if name.is_empty() {
+    return Err("invalid #extension".to_string());
+  }
+  if !matches!(behavior, "enable" | "require" | "warn" | "disable") {
+    return Err(format!("invalid #extension behavior {behavior}"));
+  }
   let known = matches!(
     name,
     "all"
@@ -5322,11 +5334,13 @@ fn apply_extension(
       | "GL_EXT_frag_depth"
       | "GL_EXT_draw_buffers"
   );
+  // `require` promises the extension. `enable` only warns in GLSL ES, and
+  // shaders use it for names this runtime does not implement.
   if !known {
+    if behavior == "require" {
+      return Err(format!("{name} is not supported"));
+    }
     return Ok(());
-  }
-  if !matches!(behavior, "enable" | "require" | "warn" | "disable") {
-    return Err(format!("invalid #extension behavior {behavior}"));
   }
   if name == "all" {
     if matches!(behavior, "enable" | "require") {
@@ -6921,6 +6935,27 @@ mod tests {
       ShaderCaps::default(),
     )
     .expect("unknown extension");
+    let error = fragment(
+      "#extension foo : require\nprecision mediump float;\nvoid main(){ gl_FragColor = vec4(1.0); }\n",
+      false,
+      ShaderCaps::default(),
+    )
+    .expect_err("unknown require");
+    assert!(error.contains("foo is not supported"), "{error}");
+    let error = fragment(
+      "#extension foo behavior\nprecision mediump float;\nvoid main(){ gl_FragColor = vec4(1.0); }\n",
+      false,
+      ShaderCaps::default(),
+    )
+    .expect_err("missing colon");
+    assert!(error.contains("invalid #extension"), "{error}");
+    let error = fragment(
+      "#extension foo behavior // see: enable\nprecision mediump float;\nvoid main(){ gl_FragColor = vec4(1.0); }\n",
+      false,
+      ShaderCaps::default(),
+    )
+    .expect_err("colon only in a comment");
+    assert_eq!(error, "invalid #extension");
     let error = fragment(
       "#extension GL_EXT_draw_buffers : require\nprecision mediump float;\nvoid main(){ gl_FragData[0] = vec4(1.0); }\n",
       false,
