@@ -1996,7 +1996,18 @@ fn apply_directive(
         .ok_or_else(|| "expected a name after #ifndef".to_string())?;
       push_cond(frames, Some(!macros.contains_key(macro_name)));
     }
-    "if" => push_cond(frames, eval_pp(body, macros).map(|value| value != 0)),
+    "if" => {
+      // A skipped group is not evaluated. GLSL ES rejects an undefined
+      // name only in a condition that is actually tested.
+      if cond_live(frames) {
+        match condition_value(body, macros)? {
+          Some(value) => push_cond(frames, Some(value != 0)),
+          None => push_cond(frames, None),
+        }
+      } else {
+        push_cond(frames, Some(false));
+      }
+    }
     "elif" => {
       let frame = frames
         .last_mut()
@@ -2004,12 +2015,12 @@ fn apply_directive(
       if frame.unknown || !frame.parent_live || frame.seen {
         frame.taken = false;
       } else {
-        match eval_pp(body, macros).map(|value| value != 0) {
-          Some(true) => {
+        match condition_value(body, macros)? {
+          Some(value) if value != 0 => {
             frame.taken = true;
             frame.seen = true;
           }
-          Some(false) => frame.taken = false,
+          Some(_) => frame.taken = false,
           None => {
             frame.taken = false;
             frame.unknown = true;
@@ -2148,22 +2159,39 @@ struct Pp<'a> {
   at: usize,
   macros: &'a HashMap<String, MacroDef>,
   depth: u32,
+  undefined: Option<String>,
 }
 
-fn eval_pp(src: &str, macros: &HashMap<String, MacroDef>) -> Option<i64> {
+/// `Err` is an undefined name in a tested condition. `Ok(None)` is an
+/// expression this pass does not evaluate, which stays unknown.
+fn condition_value(
+  src: &str,
+  macros: &HashMap<String, MacroDef>,
+) -> Result<Option<i64>, String> {
   let mut pp = Pp {
     src,
     at: 0,
     macros,
     depth: 0,
+    undefined: None,
   };
-  let value = pp.or_expr()?;
+  let value = pp.or_expr();
+  if let Some(name) = pp.undefined {
+    return Err(format!("an undefined macro {name} in #if"));
+  }
+  let Some(value) = value else {
+    return Ok(None);
+  };
   pp.skip();
   if pp.at != pp.src.len() {
-    None
+    Ok(None)
   } else {
-    Some(value)
+    Ok(Some(value))
   }
+}
+
+fn eval_pp(src: &str, macros: &HashMap<String, MacroDef>) -> Option<i64> {
+  condition_value(src, macros).ok().flatten()
 }
 
 impl Pp<'_> {
@@ -2341,7 +2369,11 @@ impl Pp<'_> {
       return None;
     }
     let Some(def) = self.macros.get(name) else {
-      return Some(0);
+      // Desktop GLSL replaces the name with 0. GLSL ES does not.
+      if self.undefined.is_none() {
+        self.undefined = Some(name.to_string());
+      }
+      return None;
     };
     if def.params.is_some() {
       return None;
@@ -2355,8 +2387,13 @@ impl Pp<'_> {
       at: 0,
       macros: self.macros,
       depth: self.depth + 1,
+      undefined: None,
     };
-    let value = nested.or_expr()?;
+    let value = nested.or_expr();
+    if self.undefined.is_none() {
+      self.undefined = nested.undefined.take();
+    }
+    let value = value?;
     nested.skip();
     if nested.at != nested.src.len() {
       None
@@ -9359,6 +9396,60 @@ void main() {
     );
     assert!(fragment.source.contains("1+2+8+ +10"));
     assert!(fragment.source.contains("++"));
+  }
+
+  #[test]
+  fn an_undefined_macro_in_if_fails_to_compile() {
+    let caps = ShaderCaps::default();
+    let illegal = "\
+#if UNDEFINED_FOO
+#else
+precision mediump float;
+void main() { gl_FragColor = vec4(0.0); }
+#endif
+";
+    let error = fragment(illegal, false, caps).expect_err("undefined if");
+    assert!(
+      error.contains("an undefined macro UNDEFINED_FOO in #if"),
+      "{error}"
+    );
+    let elif = "\
+#if 0
+#elif UNDEFINED_FOO
+precision mediump float;
+void main() { gl_FragColor = vec4(0.0); }
+#endif
+";
+    let error = fragment(elif, false, caps).expect_err("undefined elif");
+    assert!(
+      error.contains("an undefined macro UNDEFINED_FOO in #if"),
+      "{error}"
+    );
+    fragment(
+      "\
+#if defined(UNDEFINED_FOO)
+#else
+precision mediump float;
+void main() { gl_FragColor = vec4(1.0); }
+#endif
+",
+      false,
+      caps,
+    )
+    .expect("defined");
+    fragment(
+      "\
+#if 0
+#if UNDEFINED_FOO
+#endif
+#endif
+precision mediump float;
+void main() { gl_FragColor = vec4(1.0); }
+",
+      false,
+      caps,
+    )
+    .expect("dead if");
   }
 
   #[test]
