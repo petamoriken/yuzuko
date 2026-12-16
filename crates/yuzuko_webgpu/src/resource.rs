@@ -2807,35 +2807,51 @@ pub fn create_render_pipeline(
       "A depth texture cannot use a filtering sampler",
     );
   }
-  let pipeline = if mask_invalid || output_invalid || sample_invalid {
-    None
-  } else {
-    Some(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-      || {
-        handle
-          .device
-          .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: label.as_deref(),
-            layout: explicit.as_ref().map(GpuPipelineLayout::layout),
-            vertex: wgpu::VertexState {
-              module: module.module(),
-              entry_point: entry.as_deref(),
-              compilation_options: wgpu::PipelineCompilationOptions {
-                constants: &vertex_pairs,
-                ..Default::default()
+  // A missing location stays with wgpu. A parse failure does too.
+  let stage_invalid = fragment.as_ref().is_some_and(|stage| {
+    inter_stage_type_invalid(
+      &module.source,
+      entry.as_deref(),
+      &stage.source,
+      stage.entry.as_deref(),
+    )
+  });
+  if stage_invalid {
+    crate::state::report_validation(
+      device_id,
+      "The vertex output type does not match the fragment input",
+    );
+  }
+  let pipeline =
+    if mask_invalid || output_invalid || sample_invalid || stage_invalid {
+      None
+    } else {
+      Some(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+        || {
+          handle.device.create_render_pipeline(
+            &wgpu::RenderPipelineDescriptor {
+              label: label.as_deref(),
+              layout: explicit.as_ref().map(GpuPipelineLayout::layout),
+              vertex: wgpu::VertexState {
+                module: module.module(),
+                entry_point: entry.as_deref(),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                  constants: &vertex_pairs,
+                  ..Default::default()
+                },
+                buffers: &layouts,
               },
-              buffers: &layouts,
+              primitive,
+              depth_stencil: depth_stencil.clone(),
+              multisample,
+              fragment: fragment_state,
+              multiview_mask: None,
+              cache: None,
             },
-            primitive,
-            depth_stencil: depth_stencil.clone(),
-            multisample,
-            fragment: fragment_state,
-            multiview_mask: None,
-            cache: None,
-          })
-      },
-    )))
-  };
+          )
+        },
+      )))
+    };
   let (pipeline, steps, immediate_size) = match pipeline {
     Some(Ok(pipeline)) => (
       pipeline,
@@ -2845,9 +2861,10 @@ pub fn create_render_pipeline(
     other => {
       // The device rejected the descriptor, the write mask had a bit
       // outside the four color channels, the fragment output does not
-      // match a color target, or a depth texture uses a filtering sampler.
-      // WebGPU still returns a pipeline. Those host checks already recorded
-      // their own error.
+      // match a color target, a depth texture uses a filtering sampler, or
+      // a vertex output type does not match the fragment input at the same
+      // location. WebGPU still returns a pipeline. Those host checks already
+      // recorded their own error.
       if other.is_some() {
         crate::state::report_validation(
           device_id,
@@ -3997,6 +4014,79 @@ fn color_target_output_invalid(
       || blend_factor_reads_src_alpha(blend.color.dst_factor)
   });
   reads_src_alpha && output.components != 4
+}
+
+/// `@location` inputs of one fragment entry. A struct argument contributes
+/// each member. A builtin is not a user location.
+fn location_inputs(
+  module: &naga::Module,
+  function: &naga::Function,
+) -> Vec<LocationOutput> {
+  let mut inputs = Vec::new();
+  for argument in &function.arguments {
+    match &module.types[argument.ty].inner {
+      naga::TypeInner::Struct { members, .. } => {
+        for member in members {
+          push_location_output(
+            module,
+            member.ty,
+            member.binding.as_ref(),
+            &mut inputs,
+          );
+        }
+      }
+      _ => push_location_output(
+        module,
+        argument.ty,
+        argument.binding.as_ref(),
+        &mut inputs,
+      ),
+    }
+  }
+  inputs
+}
+
+/// WebGPU requires a fragment input to have the same scalar type and the same
+/// component count as the vertex output at that location. A location the
+/// vertex does not write is a different error and stays with wgpu. An omitted
+/// entry point with several entries, or a parse failure, leaves the check to
+/// wgpu.
+fn inter_stage_type_invalid(
+  vertex_source: &str,
+  vertex_entry: Option<&str>,
+  fragment_source: &str,
+  fragment_entry_name: Option<&str>,
+) -> bool {
+  // `enable subgroups` makes naga 30 stop parsing. Blank it the same way
+  // shader compilation does, then compare the locations.
+  let vertex_source = admit_subgroup_enable(vertex_source);
+  let fragment_source = admit_subgroup_enable(fragment_source);
+  let Ok(vertex) = naga::front::wgsl::parse_str(vertex_source.as_ref()) else {
+    return false;
+  };
+  let Ok(fragment) = naga::front::wgsl::parse_str(fragment_source.as_ref())
+  else {
+    return false;
+  };
+  let FragmentEntry::One(vertex_function) =
+    stage_entry(&vertex, naga::ShaderStage::Vertex, vertex_entry)
+  else {
+    return false;
+  };
+  let FragmentEntry::One(fragment_function) =
+    stage_entry(&fragment, naga::ShaderStage::Fragment, fragment_entry_name)
+  else {
+    return false;
+  };
+  let outputs = location_outputs(&vertex, vertex_function);
+  let inputs = location_inputs(&fragment, fragment_function);
+  inputs.iter().any(|input| {
+    outputs.iter().any(|output| {
+      output.location == input.location
+        && output.blend_src.unwrap_or(0) == input.blend_src.unwrap_or(0)
+        && (output.components != input.components || output.kind != input.kind)
+    })
+  })
 }
 
 /// WebGPU rejects a depth texture sampled with a filtering sampler.

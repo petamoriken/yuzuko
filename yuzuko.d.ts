@@ -16810,7 +16810,9 @@ interface GPUDevice extends EventTarget {
    * pipeline is still returned. A color target with no fragment output records
    * a validation error unless `writeMask` is 0. A depth texture sampled with
    * a filtering sampler records a validation error, and the pipeline is still
-   * returned.
+   * returned. A vertex output and a fragment input at the same location must
+   * have the same scalar type and the same number of components. A mismatch
+   * records a validation error, and the pipeline is still returned.
    *
    * @throws {@link DOMException} `NotSupportedError` for `unclippedDepth`
    * without `depth-clip-control`, for `depth32float-stencil8` without that
@@ -16839,7 +16841,9 @@ interface GPUDevice extends EventTarget {
    * that does not match that target, or a color blend factor that reads source
    * alpha when the output is not a four-component vector, is that error. A
    * color target with no fragment output is that error unless `writeMask` is 0.
-   * A depth texture sampled with a filtering sampler is that error.
+   * A depth texture sampled with a filtering sampler is that error. A vertex
+   * output whose scalar type or component count differs from the fragment
+   * input at the same location is that error.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/createRenderPipelineAsync)
    */

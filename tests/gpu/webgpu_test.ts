@@ -6642,6 +6642,115 @@ Yuzuko.test("device-timeline validation follows the WebGPU spec", async () => {
     );
   assert(asyncCompute, "async depth compute");
 
+  const stageOut = device.createShaderModule({
+    code: `
+      struct V {
+        @location(0) @interpolate(flat, either) v: vec2f,
+        @builtin(position) pos: vec4f,
+      }
+      @vertex fn vs() -> V {
+        var out: V;
+        out.pos = vec4f(0, 0, 0, 1);
+        return out;
+      }
+    `,
+  });
+  const stageIn = device.createShaderModule({
+    code: `
+      struct F {
+        @location(0) @interpolate(flat, either) v: f32,
+      }
+      @fragment fn fs(input: F) -> @location(0) vec4f {
+        return vec4f(input.v);
+      }
+    `,
+  });
+  device.pushErrorScope("validation");
+  const stagePipeline = device.createRenderPipeline({
+    layout: "auto",
+    vertex: { module: stageOut },
+    fragment: { module: stageIn, targets: [{ format: "rgba8unorm" }] },
+  });
+  assert(stagePipeline instanceof GPURenderPipeline, "inter-stage pipeline");
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "inter-stage vec2 to f32",
+  );
+  const asyncStage = await device
+    .createRenderPipelineAsync({
+      layout: "auto",
+      vertex: { module: stageOut },
+      fragment: { module: stageIn, targets: [{ format: "rgba8unorm" }] },
+    })
+    .then(
+      () => false,
+      (error: unknown) => error instanceof GPUPipelineError,
+    );
+  assert(asyncStage, "async inter-stage");
+  const stageVec3 = device.createShaderModule({
+    code: `
+      struct V {
+        @location(0) @interpolate(flat, either) v: vec3f,
+        @builtin(position) pos: vec4f,
+      }
+      @vertex fn vs() -> V {
+        var out: V;
+        out.pos = vec4f(0, 0, 0, 1);
+        return out;
+      }
+    `,
+  });
+  const stageVec2 = device.createShaderModule({
+    code: `
+      struct F {
+        @location(0) @interpolate(flat, either) v: vec2f,
+      }
+      @fragment fn fs(input: F) -> @location(0) vec4f {
+        return vec4f(input.v, 0, 1);
+      }
+    `,
+  });
+  device.pushErrorScope("validation");
+  device.createRenderPipeline({
+    layout: "auto",
+    vertex: { module: stageVec3 },
+    fragment: { module: stageVec2, targets: [{ format: "rgba8unorm" }] },
+  });
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "inter-stage vec3 to vec2",
+  );
+  const stageMatch = device.createShaderModule({
+    code: `
+      struct V {
+        @location(0) @interpolate(flat, either) v: vec2f,
+        @builtin(position) pos: vec4f,
+      }
+      @vertex fn vs() -> V {
+        var out: V;
+        out.pos = vec4f(0, 0, 0, 1);
+        return out;
+      }
+    `,
+  });
+  const stageMatchIn = device.createShaderModule({
+    code: `
+      struct F {
+        @location(0) @interpolate(flat, either) v: vec2f,
+      }
+      @fragment fn fs(input: F) -> @location(0) vec4f {
+        return vec4f(input.v, 0, 1);
+      }
+    `,
+  });
+  device.pushErrorScope("validation");
+  device.createRenderPipeline({
+    layout: "auto",
+    vertex: { module: stageMatch },
+    fragment: { module: stageMatchIn, targets: [{ format: "rgba8unorm" }] },
+  });
+  assert(await device.popErrorScope() === null, "inter-stage match");
+
   device.destroy();
 });
 
