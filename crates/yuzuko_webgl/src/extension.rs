@@ -536,7 +536,7 @@ impl AngleInstancedArrays {
     mode: u32,
     count: i32,
     type_: u32,
-    offset: i32,
+    offset: i64,
     primcount: i32,
   ) {
     binding::draw_elements_instanced(

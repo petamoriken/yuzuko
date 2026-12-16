@@ -2867,6 +2867,30 @@ mod tests {
   }
 
   #[test]
+  fn draw_elements_offset_is_a_glintptr() {
+    let mut engine = Engine::create(1, 1, 1, Attrs::default()).expect("gpu");
+    engine.draw_elements(4, 0, 0x1401, 0);
+    assert_eq!(engine.error(), INVALID_OPERATION, "unbound zero count");
+    let indices = engine.create_buffer();
+    engine.bind_buffer(0x8893, indices);
+    engine.buffer_data(0x8893, &[0, 1]);
+    engine.draw_elements(4, 0, 0x1401, 0);
+    assert_eq!(engine.error(), 0, "bound zero count");
+    engine.draw_elements(4, 0, 0x1401, 4);
+    assert_eq!(engine.error(), 0, "bound zero count past the buffer");
+    engine.draw_elements(4, 1, 0x1403, -1);
+    assert_eq!(engine.error(), INVALID_VALUE, "negative offset");
+    engine.draw_elements(4, 1, 0x1403, 0xffff_ffff);
+    assert_eq!(engine.error(), INVALID_OPERATION, "offset 2^32-1");
+    engine.draw_elements(4, 1, 0x1403, 0x1_0000_0000);
+    assert_eq!(
+      engine.error(),
+      INVALID_OPERATION,
+      "aligned offset past 2^31-1"
+    );
+  }
+
+  #[test]
   fn draw_elements_and_clip_z_are_kept() {
     let mut engine = Engine::create(1, 1, 1, Attrs::default()).expect("gpu");
     let vertices = engine.create_buffer();

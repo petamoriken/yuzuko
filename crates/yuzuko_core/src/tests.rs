@@ -1530,6 +1530,7 @@ fn host_binding_helpers_follow_their_contract() {
       assert_eq!(crate::js::modulo_u32(-1.0), u32::MAX);
       assert_eq!(crate::js::modulo_u32(f64::NAN), 0);
       assert_eq!(crate::js::modulo_i64(-1.9), -1);
+      assert_eq!(crate::js::modulo_i64(4_294_967_295.0), 4_294_967_295);
       assert_eq!(crate::js::modulo_i64(f64::NAN), 0);
       assert_eq!(crate::js::modulo_i64(9_223_372_036_854_775_808.0), i64::MIN);
       assert_eq!(crate::js::modulo_u64(-1.0), u64::MAX);

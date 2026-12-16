@@ -687,7 +687,7 @@ macro_rules! context_impl {
         mode: u32,
         count: i32,
         type_: u32,
-        offset: i32,
+        offset: i64,
       ) {
         binding::draw_elements(self.id, mode, count, type_, offset);
       }
@@ -1322,7 +1322,7 @@ context_impl!(WebGL2RenderingContext, "WebGL2RenderingContext", true, {
     end: u32,
     count: i32,
     type_: u32,
-    offset: i32,
+    offset: i64,
   ) {
     binding::draw_range_elements(
       self.id, mode, start, end, count, type_, offset,
@@ -1570,7 +1570,7 @@ context_impl!(WebGL2RenderingContext, "WebGL2RenderingContext", true, {
     mode: u32,
     count: i32,
     type_: u32,
-    offset: i32,
+    offset: i64,
     instance_count: i32,
   ) {
     binding::draw_elements_instanced(

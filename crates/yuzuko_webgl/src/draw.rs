@@ -1789,7 +1789,7 @@ impl Engine {
     mode: u32,
     count: i32,
     type_: u32,
-    offset: i32,
+    offset: i64,
   ) {
     self.draw_elements_instanced(mode, count, type_, offset, 1);
   }
@@ -1803,7 +1803,7 @@ impl Engine {
     end: u32,
     count: i32,
     type_: u32,
-    offset: i32,
+    offset: i64,
   ) {
     if end < start {
       self.set_error(INVALID_VALUE);
@@ -1817,7 +1817,7 @@ impl Engine {
     mode: u32,
     count: i32,
     type_: u32,
-    offset: i32,
+    offset: i64,
     instances: i32,
   ) {
     if !self.caps.instanced && instances != 1 {
@@ -1828,7 +1828,7 @@ impl Engine {
       self.set_error(INVALID_VALUE);
       return;
     }
-    let type_size = match type_ {
+    let type_size: usize = match type_ {
       0x1401 => 1,
       0x1403 => 2,
       0x1405 if self.caps.element_index_uint => 4,
@@ -1838,18 +1838,21 @@ impl Engine {
       }
     };
     // GLES leaves a misaligned index offset undefined. WebGL records
-    // `INVALID_OPERATION` before the byte range is checked.
-    if !(offset as usize).is_multiple_of(type_size) {
+    // `INVALID_OPERATION` before the byte range is checked. The offset is a
+    // `GLintptr`, so a value above 2^31-1 stays a byte offset.
+    if !(offset as u64).is_multiple_of(type_size as u64) {
       self.set_error(INVALID_OPERATION);
       return;
     }
-    if count == 0 || instances == 0 {
-      return;
-    }
+    // A count or instance count of 0 does not read indices. An unbound
+    // element buffer is still `INVALID_OPERATION`.
     let Some(buffer_key) = self.draw.vao.element else {
       self.set_error(INVALID_OPERATION);
       return;
     };
+    if count == 0 || instances == 0 {
+      return;
+    }
     let Some(buffer) = self.draw.buffers.get(buffer_key) else {
       self.set_error(INVALID_OPERATION);
       return;
@@ -1900,7 +1903,7 @@ impl Engine {
           call.mode,
           call.counts[index],
           call.type_,
-          call.firsts[index],
+          i64::from(call.firsts[index]),
           instances,
         );
       } else {

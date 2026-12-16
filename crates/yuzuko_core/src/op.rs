@@ -277,6 +277,17 @@ impl FromV8 for u32 {
   }
 }
 
+impl FromV8 for i64 {
+  #[inline]
+  fn from_v8(
+    scope: &mut v8::PinScope,
+    value: v8::Local<v8::Value>,
+  ) -> Result<Self, OpError> {
+    // WebIDL `long long`. `ToInt32` would turn `0xffffffff` into `-1`.
+    Ok(crate::js::modulo_i64(f64::from_v8(scope, value)?))
+  }
+}
+
 impl FromV8 for bool {
   #[inline]
   fn from_v8(

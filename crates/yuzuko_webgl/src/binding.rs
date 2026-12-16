@@ -922,7 +922,7 @@ pub(crate) fn draw_elements(
   mode: u32,
   count: i32,
   type_: u32,
-  offset: i32,
+  offset: i64,
 ) {
   let _ = host::with_engine(id, |engine| {
     engine.draw_elements(mode, count, type_, offset);
@@ -936,7 +936,7 @@ pub(crate) fn draw_range_elements(
   end: u32,
   count: i32,
   type_: u32,
-  offset: i32,
+  offset: i64,
 ) {
   let _ = host::with_engine(id, |engine| {
     engine.draw_range_elements(mode, start, end, count, type_, offset);
@@ -960,7 +960,7 @@ pub(crate) fn draw_elements_instanced(
   mode: u32,
   count: i32,
   type_: u32,
-  offset: i32,
+  offset: i64,
   instances: i32,
 ) {
   let _ = host::with_engine(id, |engine| {
