@@ -1641,8 +1641,8 @@ pub struct GpuQuerySet {
   /// False when `createQuerySet` recorded a validation error. The object is
   /// still returned.
   valid: bool,
-  /// A later resolve is recorded out of range. wgpu's deferred resolve
-  /// unwraps a destroyed set, so a valid range would panic at submit.
+  /// `resolveQuerySet` of a destroyed set is not recorded. wgpu's deferred
+  /// resolve unwraps the set, so submit fails without calling it.
   destroyed: Cell<bool>,
 }
 

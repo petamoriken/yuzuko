@@ -5914,6 +5914,40 @@ Yuzuko.test("device-timeline validation follows the WebGPU spec", async () => {
     (await device.popErrorScope()) instanceof GPUValidationError,
     "resolve past the end",
   );
+  device.pushErrorScope("validation");
+  const invalidQueries = device.createQuerySet({
+    type: "occlusion",
+    count: 4097,
+  });
+  assert(invalidQueries.count === 4097, "invalid query count");
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "query count",
+  );
+  const invalidResolve = device.createCommandEncoder();
+  invalidResolve.resolveQuerySet(invalidQueries, 0, 1, resolved, 0);
+  device.pushErrorScope("validation");
+  invalidResolve.finish();
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "invalid query resolve",
+  );
+  const destroyedQueries = device.createQuerySet({
+    type: "occlusion",
+    count: 2,
+  });
+  destroyedQueries.destroy();
+  const destroyedResolve = device.createCommandEncoder();
+  destroyedResolve.resolveQuerySet(destroyedQueries, 0, 1, resolved, 0);
+  device.pushErrorScope("validation");
+  const destroyedCommands = destroyedResolve.finish();
+  assert(await device.popErrorScope() === null, "destroyed query finish");
+  device.pushErrorScope("validation");
+  device.queue.submit([destroyedCommands]);
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "destroyed query submit",
+  );
 
   device.pushErrorScope("validation");
   const anisotropy = device.createSampler({ maxAnisotropy: 0 });

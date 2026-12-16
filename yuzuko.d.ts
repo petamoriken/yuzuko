@@ -411,8 +411,9 @@ interface GPUQuerySet extends GPUObjectBase {
    * The **`destroy()`** method of the GPUQuerySet interface destroys the
    * GPUQuerySet.
    *
-   * Releases this query set. A later `resolveQuerySet` or `writeTimestamp` of
-   * this set is a validation error. The command is recorded out of range.
+   * Releases this query set. `writeTimestamp` of this set is a validation
+   * error. `resolveQuerySet` of this set leaves `finish` valid, and
+   * `queue.submit` records a validation error.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUQuerySet/destroy)
    */
@@ -18223,7 +18224,9 @@ interface GPUCommandEncoder {
    * specified GPUBuffer.
    *
    * A query set or destination buffer from another device invalidates the
-   * encoder.
+   * encoder. An invalid query set or destination buffer does too. A destroyed
+   * query set or destination buffer leaves `finish` valid, and `queue.submit`
+   * records a validation error.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCommandEncoder/resolveQuerySet)
    */

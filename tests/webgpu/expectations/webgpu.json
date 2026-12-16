@@ -26709,7 +26709,7 @@
   "webgpu:api,validation,queue,destroyed,buffer:setVertexBuffer:": true,
   "webgpu:api,validation,queue,destroyed,buffer:writeBuffer:": true,
   "webgpu:api,validation,queue,destroyed,query_set:beginOcclusionQuery:": true,
-  "webgpu:api,validation,queue,destroyed,query_set:resolveQuerySet:": false,
+  "webgpu:api,validation,queue,destroyed,query_set:resolveQuerySet:": true,
   "webgpu:api,validation,queue,destroyed,query_set:timestamps:": {
     "ignore": {
       "reason": "The device does not support timestamp queries.",

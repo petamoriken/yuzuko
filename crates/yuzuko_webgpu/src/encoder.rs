@@ -880,22 +880,11 @@ impl GpuCommandEncoder {
     }
     let first = first_query.0;
     let count = query_count.0;
-    if query_set.is_destroyed() {
-      let stored = query_set.query_count();
-      let query_set = query_set.query_set();
-      let destination = destination.alive()?;
-      // wgpu's deferred resolve unwraps a destroyed set. An empty range does
-      // not overrun, so a destroyed set resolves one index past the end.
-      // `u32::MAX` cannot.
-      let (start, end, offset) = if stored < u32::MAX {
-        (stored, stored + 1, destination_offset.0)
-      } else {
-        (first, first.saturating_add(count), 1)
-      };
-      return with_idle_encoder(self.id, |encoder| {
-        encoder.resolve_query_set(&query_set, start..end, &destination, offset);
-        Ok(())
-      });
+    // An invalid set or buffer fails at finish. A destroyed one fails at
+    // submit. wgpu's deferred resolve unwraps a destroyed set, so that
+    // resolve is not recorded.
+    if !query_set.is_valid() || !destination.is_valid() {
+      return invalidate_encoder(self.id);
     }
     let stored = query_set.query_count();
     let end = first.checked_add(count);
@@ -904,14 +893,13 @@ impl GpuCommandEncoder {
     let offset = destination_offset.0;
     let fits = offset.is_multiple_of(256)
       && offset.saturating_add(bytes) <= destination.byte_size();
-    let usage_ok = destination.is_valid()
-      && destination.usage_bits() & wgpu::BufferUsages::QUERY_RESOLVE.bits()
-        != 0;
-    if range_ok && fits && usage_ok && destination.is_destroyed() {
-      return note_submit_destroyed(self.id);
-    }
+    let usage_ok =
+      destination.usage_bits() & wgpu::BufferUsages::QUERY_RESOLVE.bits() != 0;
     if !range_ok || !fits || !usage_ok {
       return invalidate_encoder(self.id);
+    }
+    if query_set.is_destroyed() || destination.is_destroyed() {
+      return note_submit_destroyed(self.id);
     }
     let query_set = query_set.query_set();
     let destination = destination.alive()?;
