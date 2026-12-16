@@ -2921,8 +2921,8 @@ fn boolean_type(name: &str) -> bool {
 }
 
 /// Appendix A of GLSL ES 1.00 does not require `while` or `do-while`. WebGL
-/// rejects both so a shader stays portable. GLSL ES 3.00 has both, and a
-/// `for` loop stays legal.
+/// rejects both so a shader stays portable. A `for` condition has to be a
+/// constant expression. GLSL ES 3.00 has none of these limits.
 fn reject_essl1_loops(
   tokens: &[Tok],
   draw_buffers: bool,
@@ -2933,19 +2933,163 @@ fn reject_essl1_loops(
   let mut macros =
     extension_macros(draw_buffers, derivatives, texture_lod, frag_depth);
   let mut conds = Vec::new();
-  for token in tokens {
-    if let Tok::Line(text) = token {
+  let mut scopes = vec![HashSet::new()];
+  let mut index = 0;
+  while index < tokens.len() {
+    if let Tok::Line(text) = &tokens[index] {
       apply_directive(text, &mut macros, &mut conds)?;
+      index += 1;
       continue;
     }
     if !cond_live(&conds) {
+      index += 1;
       continue;
     }
-    if let Tok::Ident(name) = token
-      && (name == "while" || name == "do")
-    {
-      return Err("GLSL ES 1.00 has no while or do-while loop".to_string());
+    match &tokens[index] {
+      Tok::Sym('{') => {
+        scopes.push(HashSet::new());
+        index += 1;
+      }
+      Tok::Sym('}') => {
+        if scopes.len() > 1 {
+          scopes.pop();
+        }
+        index += 1;
+      }
+      Tok::Ident(name) if name == "while" || name == "do" => {
+        return Err("GLSL ES 1.00 has no while or do-while loop".to_string());
+      }
+      Tok::Ident(name) if name == "const" => {
+        index = note_const_variable(tokens, index, &mut scopes);
+      }
+      Tok::Ident(name) if name == "for" => {
+        for_condition_is_constant(tokens, index, &scopes)?;
+        index += 1;
+      }
+      _ => index += 1,
     }
+  }
+  Ok(())
+}
+
+/// Records `const int name = <constant>`. A const parameter has no
+/// initializer, and its value is not a constant expression.
+fn note_const_variable(
+  tokens: &[Tok],
+  const_at: usize,
+  scopes: &mut [HashSet<String>],
+) -> usize {
+  let Some(mut cursor) = next_significant(tokens, const_at + 1) else {
+    return const_at + 1;
+  };
+  if let Tok::Ident(word) = &tokens[cursor]
+    && matches!(word.as_str(), "highp" | "mediump" | "lowp")
+  {
+    let Some(next) = next_significant(tokens, cursor + 1) else {
+      return const_at + 1;
+    };
+    cursor = next;
+  }
+  if !matches!(tokens.get(cursor), Some(Tok::Ident(_))) {
+    return const_at + 1;
+  }
+  let Some(name_at) = next_significant(tokens, cursor + 1) else {
+    return const_at + 1;
+  };
+  let Tok::Ident(name) = &tokens[name_at] else {
+    return const_at + 1;
+  };
+  let Some(eq) = next_significant(tokens, name_at + 1) else {
+    return const_at + 1;
+  };
+  if !matches!(tokens[eq], Tok::Sym('=')) {
+    return const_at + 1;
+  }
+  let end = initializer_end(tokens, eq + 1);
+  if expression_is_constant(tokens, eq + 1, end, scopes)
+    && let Some(scope) = scopes.last_mut()
+  {
+    scope.insert(name.clone());
+  }
+  if matches!(tokens.get(end), Some(Tok::Sym(';'))) {
+    end + 1
+  } else {
+    end
+  }
+}
+
+fn expression_is_constant(
+  tokens: &[Tok],
+  start: usize,
+  end: usize,
+  scopes: &[HashSet<String>],
+) -> bool {
+  for token in &tokens[start..end] {
+    let Tok::Ident(name) = token else {
+      continue;
+    };
+    if classify_type(name).is_some()
+      || name == "true"
+      || name == "false"
+      || name.starts_with("gl_Max")
+      || scopes.iter().any(|scope| scope.contains(name))
+    {
+      continue;
+    }
+    return false;
+  }
+  true
+}
+
+fn for_condition_is_constant(
+  tokens: &[Tok],
+  for_at: usize,
+  scopes: &[HashSet<String>],
+) -> Result<(), String> {
+  let Some(paren) = next_significant(tokens, for_at + 1) else {
+    return Ok(());
+  };
+  if !matches!(tokens[paren], Tok::Sym('(')) {
+    return Ok(());
+  }
+  let Some(close) = closing_delimiter(tokens, paren, '(', ')') else {
+    return Ok(());
+  };
+  let mut semis = Vec::new();
+  let mut depth = 0i32;
+  for (index, token) in tokens.iter().enumerate().take(close).skip(paren + 1) {
+    match token {
+      Tok::Sym('(') => depth += 1,
+      Tok::Sym(')') => depth -= 1,
+      Tok::Sym(';') if depth == 0 => semis.push(index),
+      _ => {}
+    }
+  }
+  if semis.len() != 2 {
+    return Ok(());
+  }
+  let mut indexes = HashSet::new();
+  for token in &tokens[paren + 1..semis[0]] {
+    if let Tok::Ident(name) = token {
+      indexes.insert(name.clone());
+    }
+  }
+  for token in &tokens[semis[0] + 1..semis[1]] {
+    let Tok::Ident(name) = token else {
+      continue;
+    };
+    if indexes.contains(name)
+      || classify_type(name).is_some()
+      || name == "true"
+      || name == "false"
+      || name.starts_with("gl_Max")
+      || scopes.iter().any(|scope| scope.contains(name))
+    {
+      continue;
+    }
+    return Err(
+      "a for-loop condition must be a constant expression".to_string(),
+    );
   }
   Ok(())
 }
@@ -11291,6 +11435,69 @@ void main()
       caps,
     )
     .expect("essl3 loops");
+  }
+
+  #[test]
+  fn essl1_for_condition_must_be_constant() {
+    let caps = ShaderCaps::default();
+    let uniform = "\
+uniform int u_numIterations;
+attribute vec4 a_position;
+void main() {
+  float count = 0.0;
+  for (int i = 0; i < u_numIterations; i++) {
+    count += 1.0;
+  }
+  gl_Position = a_position + vec4(count, count, count, count);
+}
+";
+    let error = compile_shader(uniform, Stage::Vertex, false, caps)
+      .expect_err("uniform bound");
+    assert!(
+      error.contains("a for-loop condition must be a constant expression"),
+      "{error}"
+    );
+    fragment(
+      "precision mediump float;\nvoid main(){ for (int i = 0; i < 5 + 5; i++) {} gl_FragColor = vec4(1.0); }\n",
+      false,
+      caps,
+    )
+    .expect("literal bound");
+    fragment(
+      "precision mediump float;\nvoid main(){ const int constVar = 5; for (int i = 0; i < 5 + constVar; i++) {} gl_FragColor = vec4(1.0); }\n",
+      false,
+      caps,
+    )
+    .expect("const bound");
+    let error = fragment(
+      "precision mediump float;\nvoid main(){ int nonConstVar = 10; for (int i = 0; i < nonConstVar; i++) {} gl_FragColor = vec4(1.0); }\n",
+      false,
+      caps,
+    )
+    .expect_err("non-const bound");
+    assert!(
+      error.contains("a for-loop condition must be a constant expression"),
+      "{error}"
+    );
+    fragment(
+      "\
+#if 0
+void main(){ int nonConstVar = 10; for (int i = 0; i < nonConstVar; i++) {} }
+#endif
+precision mediump float;
+void main(){ gl_FragColor = vec4(1.0); }
+",
+      false,
+      caps,
+    )
+    .expect("dead non-const bound");
+    compile_shader(
+      "#version 300 es\nuniform int u;\nvoid main(){ for (int i = 0; i < u; i++) {} }\n",
+      Stage::Vertex,
+      true,
+      caps,
+    )
+    .expect("essl3 uniform bound");
   }
 
   #[test]
