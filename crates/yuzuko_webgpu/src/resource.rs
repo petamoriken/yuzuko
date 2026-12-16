@@ -2747,7 +2747,21 @@ pub fn create_render_pipeline(
       "The color write mask is invalid",
     );
   }
-  let pipeline = if mask_invalid {
+  // A wider output is valid. A parse failure leaves the comparison to wgpu.
+  let output_invalid = fragment.as_ref().is_some_and(|stage| {
+    fragment_color_output_invalid(
+      &stage.source,
+      stage.entry.as_deref(),
+      &stage.targets,
+    )
+  });
+  if output_invalid {
+    crate::state::report_validation(
+      device_id,
+      "The fragment output does not match the color target",
+    );
+  }
+  let pipeline = if mask_invalid || output_invalid {
     None
   } else {
     Some(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
@@ -2783,9 +2797,10 @@ pub fn create_render_pipeline(
       explicit.as_ref().map(GpuPipelineLayout::immediate_size),
     ),
     other => {
-      // The device rejected the descriptor, or the write mask had a bit
-      // outside the four color channels. WebGPU still returns a pipeline.
-      // The mask case already recorded its own error.
+      // The device rejected the descriptor, the write mask had a bit
+      // outside the four color channels, or the fragment output does not
+      // match a color target. WebGPU still returns a pipeline. The mask
+      // and output cases already recorded their own error.
       if other.is_some() {
         crate::state::report_validation(
           device_id,
@@ -3700,6 +3715,194 @@ fn sample_mask_type(
   members
     .iter()
     .any(|member| sample_mask_binding(member.binding.as_ref()))
+}
+
+struct LocationOutput {
+  location: u32,
+  /// `None` is blend source 0. Dual source uses `Some(1)` for the second.
+  blend_src: Option<u32>,
+  components: u8,
+  kind: naga::ScalarKind,
+}
+
+enum FragmentEntry<'a> {
+  One(&'a naga::Function),
+  Missing,
+  /// `entryPoint` was omitted and the module has several fragment entries.
+  Ambiguous,
+}
+
+fn fragment_entry<'a>(
+  module: &'a naga::Module,
+  entry: Option<&str>,
+) -> FragmentEntry<'a> {
+  let mut found = None;
+  let mut count = 0;
+  for point in &module.entry_points {
+    if point.stage != naga::ShaderStage::Fragment {
+      continue;
+    }
+    if entry.is_some_and(|name| point.name != name) {
+      continue;
+    }
+    count += 1;
+    if found.is_none() {
+      found = Some(&point.function);
+    }
+  }
+  match (entry.is_some(), count, found) {
+    (_, 0, _) => FragmentEntry::Missing,
+    (false, 1, Some(function)) | (true, _, Some(function)) => {
+      FragmentEntry::One(function)
+    }
+    _ => FragmentEntry::Ambiguous,
+  }
+}
+
+/// The `@location` outputs of one fragment entry. A struct result contributes
+/// each member. A builtin is not a color output.
+fn location_outputs(
+  module: &naga::Module,
+  function: &naga::Function,
+) -> Vec<LocationOutput> {
+  let Some(result) = &function.result else {
+    return Vec::new();
+  };
+  let mut outputs = Vec::new();
+  match &module.types[result.ty].inner {
+    naga::TypeInner::Struct { members, .. } => {
+      for member in members {
+        push_location_output(
+          module,
+          member.ty,
+          member.binding.as_ref(),
+          &mut outputs,
+        );
+      }
+    }
+    _ => push_location_output(
+      module,
+      result.ty,
+      result.binding.as_ref(),
+      &mut outputs,
+    ),
+  }
+  outputs
+}
+
+fn push_location_output(
+  module: &naga::Module,
+  ty: naga::Handle<naga::Type>,
+  binding: Option<&naga::Binding>,
+  outputs: &mut Vec<LocationOutput>,
+) {
+  let Some(naga::Binding::Location {
+    location,
+    blend_src,
+    ..
+  }) = binding
+  else {
+    return;
+  };
+  let Some((components, kind)) = scalar_components(module, ty) else {
+    return;
+  };
+  outputs.push(LocationOutput {
+    location: *location,
+    blend_src: *blend_src,
+    components,
+    kind,
+  });
+}
+
+fn scalar_components(
+  module: &naga::Module,
+  ty: naga::Handle<naga::Type>,
+) -> Option<(u8, naga::ScalarKind)> {
+  match module.types[ty].inner {
+    naga::TypeInner::Scalar(scalar) => Some((1, scalar.kind)),
+    naga::TypeInner::Vector { size, scalar } => {
+      Some((u8::from(size), scalar.kind))
+    }
+    _ => None,
+  }
+}
+
+fn blend_factor_reads_src_alpha(factor: wgpu::BlendFactor) -> bool {
+  matches!(
+    factor,
+    wgpu::BlendFactor::SrcAlpha
+      | wgpu::BlendFactor::OneMinusSrcAlpha
+      | wgpu::BlendFactor::SrcAlphaSaturated
+      | wgpu::BlendFactor::Src1Alpha
+      | wgpu::BlendFactor::OneMinusSrc1Alpha
+  )
+}
+
+fn fragment_sample_matches(
+  format: wgpu::TextureFormat,
+  kind: naga::ScalarKind,
+) -> bool {
+  match format.sample_type(None, None) {
+    Some(wgpu::TextureSampleType::Float { .. }) => {
+      kind == naga::ScalarKind::Float
+    }
+    Some(wgpu::TextureSampleType::Uint) => kind == naga::ScalarKind::Uint,
+    Some(wgpu::TextureSampleType::Sint) => kind == naga::ScalarKind::Sint,
+    Some(wgpu::TextureSampleType::Depth) | None => false,
+  }
+}
+
+/// WebGPU allows an output wider than the color target. It rejects a narrower
+/// one, a scalar type that is not the format's sample type, and a color blend
+/// factor that reads source alpha unless the output has four components. A
+/// target with no output is valid only when `writeMask` is 0. Alpha blend
+/// factors do not add that rule. An omitted entry point with several fragment
+/// entries, or a parse failure, leaves the check to wgpu.
+fn fragment_color_output_invalid(
+  source: &str,
+  entry: Option<&str>,
+  targets: &[Option<ColorTargetOwned>],
+) -> bool {
+  if targets.iter().all(Option::is_none) {
+    return false;
+  }
+  let Ok(module) = naga::front::wgsl::parse_str(source) else {
+    return false;
+  };
+  let outputs = match fragment_entry(&module, entry) {
+    FragmentEntry::Ambiguous => return false,
+    FragmentEntry::Missing => Vec::new(),
+    FragmentEntry::One(function) => location_outputs(&module, function),
+  };
+  targets.iter().enumerate().any(|(index, target)| {
+    target.as_ref().is_some_and(|target| {
+      color_target_output_invalid(target, &outputs, index as u32)
+    })
+  })
+}
+
+fn color_target_output_invalid(
+  target: &ColorTargetOwned,
+  outputs: &[LocationOutput],
+  location: u32,
+) -> bool {
+  let Some(output) = outputs.iter().find(|output| {
+    output.location == location && output.blend_src.unwrap_or(0) == 0
+  }) else {
+    return !target.write_mask.is_empty();
+  };
+  if !fragment_sample_matches(target.format, output.kind) {
+    return true;
+  }
+  if output.components < target.format.components() {
+    return true;
+  }
+  let reads_src_alpha = target.blend.is_some_and(|blend| {
+    blend_factor_reads_src_alpha(blend.color.src_factor)
+      || blend_factor_reads_src_alpha(blend.color.dst_factor)
+  });
+  reads_src_alpha && output.components != 4
 }
 
 fn optional_enum(

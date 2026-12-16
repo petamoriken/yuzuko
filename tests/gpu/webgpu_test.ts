@@ -6169,6 +6169,183 @@ Yuzuko.test("device-timeline validation follows the WebGPU spec", async () => {
   });
   assert(await device.popErrorScope() === null, "write mask all");
 
+  const narrowModule = device.createShaderModule({
+    code: `
+      @vertex fn vs() -> @builtin(position) vec4f { return vec4f(0, 0, 0, 1); }
+      @fragment fn fs() -> @location(0) f32 { return 0; }
+    `,
+  });
+  device.pushErrorScope("validation");
+  const narrow = device.createRenderPipeline({
+    layout: "auto",
+    vertex: { module: narrowModule },
+    fragment: {
+      module: narrowModule,
+      targets: [{ format: "rgba8unorm" }],
+    },
+  });
+  assert(narrow instanceof GPURenderPipeline, "narrow output pipeline");
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "narrow output",
+  );
+  const asyncNarrow = await device
+    .createRenderPipelineAsync({
+      layout: "auto",
+      vertex: { module: narrowModule },
+      fragment: {
+        module: narrowModule,
+        targets: [{ format: "rgba8unorm" }],
+      },
+    })
+    .then(
+      () => false,
+      (error: unknown) => error instanceof GPUPipelineError,
+    );
+  assert(asyncNarrow, "async narrow output");
+  const wideModule = device.createShaderModule({
+    code: `
+      @vertex fn vs() -> @builtin(position) vec4f { return vec4f(0, 0, 0, 1); }
+      @fragment fn fs() -> @location(0) vec4f { return vec4f(0); }
+    `,
+  });
+  device.pushErrorScope("validation");
+  device.createRenderPipeline({
+    layout: "auto",
+    vertex: { module: wideModule },
+    fragment: {
+      module: wideModule,
+      targets: [{ format: "r8unorm" }],
+    },
+  });
+  assert(await device.popErrorScope() === null, "wide output");
+  const shortBlend = device.createShaderModule({
+    code: `
+      @vertex fn vs() -> @builtin(position) vec4f { return vec4f(0, 0, 0, 1); }
+      @fragment fn fs() -> @location(0) vec2f { return vec2f(0); }
+    `,
+  });
+  device.pushErrorScope("validation");
+  device.createRenderPipeline({
+    layout: "auto",
+    vertex: { module: shortBlend },
+    fragment: {
+      module: shortBlend,
+      targets: [{
+        format: "r8unorm",
+        blend: {
+          color: { srcFactor: "one-minus-src-alpha", dstFactor: "one" },
+          alpha: { srcFactor: "one", dstFactor: "zero" },
+        },
+      }],
+    },
+  });
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "src-alpha blend",
+  );
+  device.pushErrorScope("validation");
+  device.createRenderPipeline({
+    layout: "auto",
+    vertex: { module: wideModule },
+    fragment: {
+      module: wideModule,
+      targets: [{
+        format: "r8unorm",
+        blend: {
+          color: { srcFactor: "src-alpha", dstFactor: "one" },
+          alpha: { srcFactor: "one", dstFactor: "zero" },
+        },
+      }],
+    },
+  });
+  assert(await device.popErrorScope() === null, "vec4 src-alpha");
+  device.pushErrorScope("validation");
+  device.createRenderPipeline({
+    layout: "auto",
+    vertex: { module: shortBlend },
+    fragment: {
+      module: shortBlend,
+      targets: [{
+        format: "r8unorm",
+        blend: {
+          color: { srcFactor: "one", dstFactor: "zero" },
+          alpha: { srcFactor: "src-alpha", dstFactor: "one" },
+        },
+      }],
+    },
+  });
+  assert(await device.popErrorScope() === null, "alpha factor");
+  device.pushErrorScope("validation");
+  device.createRenderPipeline({
+    layout: "auto",
+    vertex: { module: shortBlend },
+    fragment: {
+      module: shortBlend,
+      targets: [{ format: "rg8unorm" }],
+    },
+  });
+  assert(await device.popErrorScope() === null, "matching width");
+  const uintModule = device.createShaderModule({
+    code: `
+      @vertex fn vs() -> @builtin(position) vec4f { return vec4f(0, 0, 0, 1); }
+      @fragment fn fs() -> @location(0) vec4u { return vec4u(0); }
+    `,
+  });
+  device.pushErrorScope("validation");
+  device.createRenderPipeline({
+    layout: "auto",
+    vertex: { module: uintModule },
+    fragment: {
+      module: uintModule,
+      targets: [{ format: "rgba8unorm" }],
+    },
+  });
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "output sample type",
+  );
+  device.pushErrorScope("validation");
+  device.createRenderPipeline({
+    layout: "auto",
+    vertex: { module: uintModule },
+    fragment: {
+      module: uintModule,
+      targets: [{ format: "rgba8uint" }],
+    },
+  });
+  assert(await device.popErrorScope() === null, "uint output");
+  const silentModule = device.createShaderModule({
+    code: `
+      @vertex fn vs() -> @builtin(position) vec4f { return vec4f(0, 0, 0, 1); }
+      @fragment fn fs() {}
+    `,
+  });
+  device.pushErrorScope("validation");
+  const unwritten = device.createRenderPipeline({
+    layout: "auto",
+    vertex: { module: silentModule },
+    fragment: {
+      module: silentModule,
+      targets: [{ format: "rgba8unorm" }],
+    },
+  });
+  assert(unwritten instanceof GPURenderPipeline, "unwritten pipeline");
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "unwritten target",
+  );
+  device.pushErrorScope("validation");
+  device.createRenderPipeline({
+    layout: "auto",
+    vertex: { module: silentModule },
+    fragment: {
+      module: silentModule,
+      targets: [{ format: "rgba8unorm", writeMask: 0 }],
+    },
+  });
+  assert(await device.popErrorScope() === null, "unwritten mask");
+
   device.destroy();
 });
 

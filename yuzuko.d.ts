@@ -16802,7 +16802,13 @@ interface GPUDevice extends EventTarget {
    * empty slot. A shader module or pipeline layout from another device records
    * a validation error, and the pipeline is still returned. A `writeMask` bit
    * outside red, green, blue, and alpha records a validation error, and the
-   * pipeline is still returned.
+   * pipeline is still returned. A fragment output with fewer components than
+   * its color target, a scalar type that does not match that target's sample
+   * type, or a color blend factor of `src-alpha`, `one-minus-src-alpha`,
+   * `src-alpha-saturated`, `src1-alpha`, or `one-minus-src1-alpha` when that
+   * output is not a four-component vector, records a validation error, and the
+   * pipeline is still returned. A color target with no fragment output records
+   * a validation error unless `writeMask` is 0.
    *
    * @throws {@link DOMException} `NotSupportedError` for `unclippedDepth`
    * without `depth-clip-control`, for `depth32float-stencil8` without that
@@ -16826,7 +16832,11 @@ interface GPUDevice extends EventTarget {
    * pipeline validation error rejects `GPUPipelineError` with reason
    * `"validation"`. A `writeMask` bit outside red, green, blue, and alpha, and
    * alpha to coverage with a sample count other than 4, a missing blendable
-   * first target, or a fragment `sample_mask` output, is that error.
+   * first target, or a fragment `sample_mask` output, is that error. A
+   * fragment output with fewer components than its color target, a scalar type
+   * that does not match that target, or a color blend factor that reads source
+   * alpha when the output is not a four-component vector, is that error. A
+   * color target with no fragment output is that error unless `writeMask` is 0.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/createRenderPipelineAsync)
    */
