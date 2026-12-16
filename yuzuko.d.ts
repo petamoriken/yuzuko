@@ -18390,7 +18390,12 @@ interface GPURenderPassEncoder {
     firstInstance?: number,
   ): void;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPURenderPassEncoder/drawIndexed) */
+  /**
+   * `indexCount` 0 and `firstIndex` 0 is valid on an empty index buffer. A
+   * range past that buffer records a validation error at `finish`.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPURenderPassEncoder/drawIndexed)
+   */
   drawIndexed(
     indexCount: number,
     instanceCount?: number,

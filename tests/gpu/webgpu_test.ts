@@ -3246,6 +3246,33 @@ Yuzuko.test(
       "stride zero draw",
     );
 
+    const emptyIndex = device.createBuffer({
+      size: 0,
+      usage: GPUBufferUsage.INDEX,
+    });
+    device.pushErrorScope("validation");
+    const zero = device.createCommandEncoder();
+    const zeroPass = zero.beginRenderPass(attachment);
+    zeroPass.setPipeline(pipeline);
+    zeroPass.setVertexBuffer(0, tiny);
+    zeroPass.setIndexBuffer(emptyIndex, "uint32");
+    zeroPass.drawIndexed(0);
+    zeroPass.end();
+    device.queue.submit([zero.finish()]);
+    assert(await device.popErrorScope() === null, "empty index draw");
+    device.pushErrorScope("validation");
+    const zeroBad = device.createCommandEncoder();
+    const zeroBadPass = zeroBad.beginRenderPass(attachment);
+    zeroBadPass.setPipeline(pipeline);
+    zeroBadPass.setIndexBuffer(emptyIndex, "uint32");
+    zeroBadPass.drawIndexed(0, 1, 1);
+    zeroBadPass.end();
+    zeroBad.finish();
+    assert(
+      await device.popErrorScope() instanceof GPUValidationError,
+      "empty index firstIndex",
+    );
+
     device.destroy();
     const next = await adapter.requestDevice();
     let nextLeaked = false;

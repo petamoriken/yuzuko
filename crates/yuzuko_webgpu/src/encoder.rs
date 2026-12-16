@@ -101,6 +101,9 @@ struct PassRecord {
   draws: u64,
   draws_exceeded: bool,
   invalid: bool,
+  /// Indices available from the last `setIndexBuffer`. `None` is unset.
+  /// `Some(0)` is an empty binding, which wgpu cannot store.
+  index_elements: Option<u64>,
 }
 
 struct ColorTarget {
@@ -510,6 +513,7 @@ impl GpuCommandEncoder {
         max_draws,
         draws: 0,
         draws_exceeded: false,
+        index_elements: None,
         invalid: empty
           || query_invalid
           || foreign_query
@@ -1418,10 +1422,12 @@ impl GpuRenderPass {
     base_vertex: Option<js::GpuSignedOffset32>,
     first_instance: Option<js::GpuSize32>,
   ) -> Result<(), OpError> {
+    let indices = indices.0;
+    let first_index = first_index.map(|value| value.0).unwrap_or(0);
     let command = PassCommand::DrawIndexed {
-      indices: indices.0,
+      indices,
       instances: instances.map(|value| value.0).unwrap_or(1),
-      first_index: first_index.map(|value| value.0).unwrap_or(0),
+      first_index,
       base_vertex: base_vertex.map(|value| value.0).unwrap_or(0),
       first_instance: first_instance.map(|value| value.0).unwrap_or(0),
     };
@@ -1431,7 +1437,18 @@ impl GpuRenderPass {
         Ok(())
       });
     }
-    self.push_draw(command)
+    self.with_render(|record| {
+      note_draws(record, 1);
+      let end = u64::from(first_index) + u64::from(indices);
+      match record.index_elements {
+        Some(elements) if end > elements => record.invalid = true,
+        // An empty binding cannot be given to wgpu. A draw of no indices
+        // does not read it.
+        Some(0) if indices == 0 => {}
+        _ => record.commands.push(command),
+      }
+      Ok(())
+    })
   }
 
   fn draw_indirect(
@@ -2217,6 +2234,7 @@ impl GpuRenderBundleEncoder {
           format,
           offset,
           size,
+          elements: _,
         } => slot.commands.push(BundleCommand::Index {
           buffer,
           format,
@@ -4442,6 +4460,7 @@ enum IndexBind {
     format: wgpu::IndexFormat,
     offset: u64,
     size: Option<u64>,
+    elements: u64,
   },
 }
 
@@ -4554,24 +4573,29 @@ fn index_bind(
     format,
     offset,
     size: requested,
+    elements: size_value / align,
   })
 }
 
 fn push_index(record: &mut PassRecord, bind: IndexBind) {
   match bind {
     IndexBind::Invalid => record.invalid = true,
-    IndexBind::Skip => {}
+    IndexBind::Skip => record.index_elements = Some(0),
     IndexBind::Bind {
       buffer,
       format,
       offset,
       size,
-    } => record.commands.push(PassCommand::Index {
-      buffer,
-      format,
-      offset,
-      size,
-    }),
+      elements,
+    } => {
+      record.index_elements = Some(elements);
+      record.commands.push(PassCommand::Index {
+        buffer,
+        format,
+        offset,
+        size,
+      });
+    }
   }
 }
 
