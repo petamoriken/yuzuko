@@ -3002,6 +3002,13 @@ impl Engine {
       self.set_error(INVALID_OPERATION);
       return;
     }
+    // A complete texture attached to the draw framebuffer and sampled by this
+    // program is a feedback loop. An incomplete texture is not. Depth, stencil,
+    // and a color attachment excluded by `drawBuffers` still count.
+    if self.samples_attached_texture(&plan, &sampler_units) {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
     let device = self.device.clone();
     if !self.capture_transform_feedback(CaptureDraw {
       device: &device,
@@ -4005,6 +4012,43 @@ impl Engine {
       layout,
       entries: &entries,
     }))
+  }
+
+  fn samples_attached_texture(&mut self, plan: &Plan, units: &[i32]) -> bool {
+    let attached = self.draw_attachment_textures();
+    if attached.iter().all(Option::is_none) {
+      return false;
+    }
+    for (index, sampler) in plan.samplers.iter().enumerate() {
+      let unit = units.get(index).copied().unwrap_or(0);
+      if unit < 0 {
+        continue;
+      }
+      let unit = unit as usize;
+      let slot = crate::texture::sampler_slot(sampler.kind);
+      let Some(texture_key) =
+        self.draw.units.get(unit).and_then(|unit| unit.bound[slot])
+      else {
+        continue;
+      };
+      if !attached.contains(&Some(texture_key)) {
+        continue;
+      }
+      let sample = self.sampler_for_unit(unit).map(|(state, _)| state);
+      let complete =
+        self.draw.textures.get(texture_key).is_some_and(|texture| {
+          texture.is_complete(
+            self.version,
+            self.caps.texture_half_float_linear,
+            self.caps.texture_float_linear && self.float32_filterable,
+            sample,
+          )
+        });
+      if complete {
+        return true;
+      }
+    }
+    false
   }
 
   fn sampler_units_ok(&self, plan: &Plan, units: &[i32]) -> bool {

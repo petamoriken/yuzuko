@@ -1605,6 +1605,34 @@ impl Engine {
     }
   }
 
+  /// Textures attached to the draw framebuffer. The default framebuffer has none.
+  pub(crate) fn draw_attachment_textures(&self) -> [Option<TexKey>; 6] {
+    let mut found = [None; 6];
+    let Some(framebuffer) = self
+      .draw
+      .draw_fbo
+      .and_then(|key| self.draw.framebuffers.get(key))
+    else {
+      return found;
+    };
+    let mut count = 0;
+    for attachment in framebuffer
+      .colors
+      .into_iter()
+      .chain([framebuffer.depth, framebuffer.stencil])
+    {
+      let Some(Attachment::Texture { texture, .. }) = attachment else {
+        continue;
+      };
+      if found[..count].contains(&Some(texture)) {
+        continue;
+      }
+      found[count] = Some(texture);
+      count += 1;
+    }
+    found
+  }
+
   fn attachment_size(&self, fbo: Option<FbKey>) -> Option<(u32, u32)> {
     let attachment = {
       let framebuffer = self.draw.framebuffers.get(fbo?)?;
