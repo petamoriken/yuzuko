@@ -979,6 +979,15 @@ Yuzuko.test("a framebuffer attachment reads back", () => {
     Array.from({ length: 4 }, () => [0, 255, 0, 255]).flat(),
     "feedback unchanged",
   );
+  gl.copyTexImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 0, 0, 1, 1, 0);
+  assert(gl.getError() === gl.INVALID_OPERATION, "copy same level");
+  gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 0, 0, 1, 1);
+  assert(gl.getError() === gl.INVALID_OPERATION, "copy sub same level");
+  equal(
+    read(gl, 2, 2),
+    Array.from({ length: 4 }, () => [0, 255, 0, 255]).flat(),
+    "copy unchanged",
+  );
   gl.texParameteri(
     gl.TEXTURE_2D,
     gl.TEXTURE_MIN_FILTER,
@@ -987,6 +996,10 @@ Yuzuko.test("a framebuffer attachment reads back", () => {
   gl.drawElements(gl.TRIANGLES, 6, gl.UNSIGNED_BYTE, 0);
   assert(gl.getError() === gl.NO_ERROR, "incomplete texture");
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.copyTexImage2D(gl.TEXTURE_2D, 1, gl.RGBA, 0, 0, 1, 1, 0);
+  assert(gl.getError() === gl.NO_ERROR, "copy other level");
+  gl.copyTexSubImage2D(gl.TEXTURE_2D, 1, 0, 0, 0, 0, 1, 1);
+  assert(gl.getError() === gl.NO_ERROR, "copy sub other level");
   const idle = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D, idle);
   gl.texImage2D(

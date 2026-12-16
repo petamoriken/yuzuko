@@ -908,6 +908,29 @@ impl Engine {
     }
   }
 
+  /// Texture image bound as the read color buffer. The default framebuffer
+  /// and a renderbuffer attachment are not texture images.
+  pub(crate) fn read_color_image(&self) -> Option<(TexKey, u32, u32)> {
+    if self.version >= 2 && self.read_source() == 0 {
+      return None;
+    }
+    let fbo = self.draw.read_fbo?;
+    let framebuffer = self.draw.framebuffers.get(fbo)?;
+    let buffer = framebuffer.read_buffer;
+    if !(COLOR_ATTACHMENT0..COLOR_ATTACHMENT0 + 4).contains(&buffer) {
+      return None;
+    }
+    let index = (buffer - COLOR_ATTACHMENT0) as usize;
+    match framebuffer.colors.get(index).copied().flatten()? {
+      Attachment::Texture {
+        texture,
+        level,
+        layer,
+      } => Some((texture, level, layer)),
+      Attachment::Renderbuffer(_) => None,
+    }
+  }
+
   /// Sized color format of the read buffer. `None` means `NONE` or a missing
   /// color image. An incomplete framebuffer still reports its attachment so
   /// the later read can return `INVALID_FRAMEBUFFER_OPERATION`.

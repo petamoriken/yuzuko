@@ -893,6 +893,11 @@ impl Engine {
     let Some(kind) = self.copy_kind(encoding) else {
       return;
     };
+    // The destination image is also the read color buffer.
+    if self.copies_read_attachment(key, level, 0) {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
     self.copy_defined(
       target,
       level,
@@ -979,8 +984,32 @@ impl Engine {
     let Some(kind) = self.copy_kind(encoding) else {
       return;
     };
+    // A different level or layer of the attached texture is not the same image.
+    if self.copies_read_attachment(key, level, offset[2]) {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
     self
       .copy_defined(target, level, offset, origin, size, encoding, kind, true);
+  }
+
+  fn copies_read_attachment(
+    &self,
+    texture: TexKey,
+    level: i32,
+    layer: i32,
+  ) -> bool {
+    let (Ok(level), Ok(layer)) = (u32::try_from(level), u32::try_from(layer))
+    else {
+      return false;
+    };
+    self.read_color_image().is_some_and(
+      |(attached, attached_level, attached_layer)| {
+        attached == texture
+          && attached_level == level
+          && attached_layer == layer
+      },
+    )
   }
 
   fn copy_kind(&mut self, encoding: TexEncoding) -> Option<TexelKind> {

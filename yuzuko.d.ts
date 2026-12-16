@@ -20254,7 +20254,7 @@ interface WebGLRenderingContextBase {
    */
   pixelStorei(pname: number, param: number): void;
   /**
-   * A half-float, float, depth, or compressed destination records `INVALID_OPERATION`.
+   * A half-float, float, depth, or compressed destination records `INVALID_OPERATION`. Copying into the image attached to the read color buffer records `INVALID_OPERATION`. A different level, layer, or texture is copied.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/copyTexImage2D)
    */
@@ -20269,7 +20269,7 @@ interface WebGLRenderingContextBase {
     border: number,
   ): void;
   /**
-   * A half-float, float, depth, or compressed destination records `INVALID_OPERATION`.
+   * A half-float, float, depth, or compressed destination records `INVALID_OPERATION`. Copying into the image attached to the read color buffer records `INVALID_OPERATION`. A different level, layer, or texture is copied.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/copyTexSubImage2D)
    */
@@ -21555,7 +21555,7 @@ interface WebGL2RenderingContext extends WebGLRenderingContextBase {
     pixels: ArrayBufferView,
   ): void;
   /**
-   * A half-float, float, depth, or compressed destination records `INVALID_OPERATION`.
+   * A half-float, float, depth, or compressed destination records `INVALID_OPERATION`. Copying into the image attached to the read color buffer records `INVALID_OPERATION`. A different level, layer, or texture is copied.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/copyTexSubImage3D)
    */
