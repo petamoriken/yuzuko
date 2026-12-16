@@ -2867,6 +2867,24 @@ mod tests {
   }
 
   #[test]
+  fn s3tc_texture_3d_is_invalid_operation() {
+    let mut engine = Engine::create(2, 1, 1, Attrs::default()).expect("gpu");
+    if !engine.enable_extension("WEBGL_compressed_texture_s3tc") {
+      return;
+    }
+    for internal in [0x83F0, 0x83F1, 0x83F2, 0x83F3] {
+      let texture = engine.create_texture();
+      engine.bind_texture(0x806F, texture);
+      engine.tex_storage_3d(0x806F, 1, internal, [4, 4, 1]);
+      assert_eq!(engine.error(), INVALID_OPERATION, "{internal:#x}");
+    }
+    let array = engine.create_texture();
+    engine.bind_texture(0x8C1A, array);
+    engine.tex_storage_3d(0x8C1A, 1, 0x83F0, [4, 4, 1]);
+    assert_eq!(engine.error(), 0, "array");
+  }
+
+  #[test]
   fn draw_elements_offset_is_a_glintptr() {
     let mut engine = Engine::create(1, 1, 1, Attrs::default()).expect("gpu");
     engine.draw_elements(4, 0, 0x1401, 0);

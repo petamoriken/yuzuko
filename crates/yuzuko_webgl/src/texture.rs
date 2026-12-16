@@ -2102,12 +2102,16 @@ impl Engine {
     }
   }
 
-  /// `TEXTURE_3D` of BC or ASTC needs the sliced-3D feature. ETC2 cannot.
+  /// `TEXTURE_3D` of BPTC or RGTC needs the sliced-3D feature. ASTC needs
+  /// its own. S3TC and ETC2 have no 3D image, even when sliced BC is present.
   fn compressed_3d(&self, internal: u32) -> Result<(), u32> {
     let Some(found) = crate::compressed::lookup(internal) else {
       return Err(INVALID_OPERATION);
     };
     let enabled = match found.family {
+      crate::compressed::Family::Bc if matches!(internal, 0x83F0..=0x83F3 | 0x8C4C..=0x8C4F) => {
+        false
+      }
       crate::compressed::Family::Bc => self.bc_sliced_3d,
       crate::compressed::Family::Astc => self.astc_sliced_3d,
       crate::compressed::Family::Etc2 => false,
