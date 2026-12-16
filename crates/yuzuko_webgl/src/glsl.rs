@@ -4189,12 +4189,186 @@ fn texture_unit_limits() -> (u32, u32, u32) {
   .unwrap_or_else(|| crate::texture::unit_limits(8))
 }
 
+/// The variable declared by a `for` initializer is in scope for the body.
+/// `for (int i = 0; i < 10; i++) { int i = 1; }` is one scope in GLSL ES.
+/// A nested block may declare the name again.
+fn reject_for_init_scope(
+  tokens: &[Tok],
+  draw_buffers: bool,
+) -> Result<(), String> {
+  let mut macros = syntax_macros(draw_buffers);
+  let mut conds = Vec::new();
+  let mut index = 0;
+  while index < tokens.len() {
+    if let Tok::Line(text) = &tokens[index] {
+      apply_directive(text, &mut macros, &mut conds)?;
+      index += 1;
+      continue;
+    }
+    if cond_live(&conds)
+      && matches!(&tokens[index], Tok::Ident(name) if name == "for")
+      && let Some(open) = next_significant(tokens, index + 1)
+      && matches!(tokens.get(open), Some(Tok::Sym('(')))
+      && let Some(close) = for_header_end(tokens, open)
+    {
+      let names = for_init_names(tokens, open);
+      if let Some(name) = for_body_redeclares(tokens, close, &names) {
+        return Err(format!(
+          "a for-loop variable {name} is redeclared in its body"
+        ));
+      }
+    }
+    index += 1;
+  }
+  Ok(())
+}
+
+fn for_header_end(tokens: &[Tok], open: usize) -> Option<usize> {
+  let mut depth = 0i32;
+  let mut index = open;
+  while index < tokens.len() {
+    match &tokens[index] {
+      Tok::Sym('(') => depth += 1,
+      Tok::Sym(')') => {
+        depth -= 1;
+        if depth == 0 {
+          return Some(index);
+        }
+      }
+      _ => {}
+    }
+    index += 1;
+  }
+  None
+}
+
+fn for_init_names(tokens: &[Tok], open: usize) -> HashSet<String> {
+  let mut names = HashSet::new();
+  let mut depth = 0i32;
+  let mut want_name = false;
+  let mut index = open + 1;
+  while index < tokens.len() {
+    match &tokens[index] {
+      Tok::Sym('(') => depth += 1,
+      Tok::Sym(')') if depth == 0 => break,
+      Tok::Sym(')') => depth -= 1,
+      Tok::Sym(';') if depth == 0 => break,
+      Tok::Sym(',') if depth == 0 => want_name = true,
+      Tok::Sym('=') if depth == 0 => {
+        index = initializer_end(tokens, index + 1);
+        continue;
+      }
+      Tok::Ident(word) if depth == 0 && for_qualifier(word) => {}
+      Tok::Ident(word)
+        if depth == 0 && !want_name && classify_type(word).is_some() =>
+      {
+        want_name = true;
+      }
+      Tok::Ident(word) if depth == 0 && want_name => {
+        names.insert(word.clone());
+        want_name = false;
+      }
+      _ => {}
+    }
+    index += 1;
+  }
+  names
+}
+
+fn for_qualifier(name: &str) -> bool {
+  is_decl_qualifier(name) || matches!(name, "highp" | "mediump" | "lowp")
+}
+
+fn for_body_redeclares(
+  tokens: &[Tok],
+  close: usize,
+  names: &HashSet<String>,
+) -> Option<String> {
+  if names.is_empty() {
+    return None;
+  }
+  let body = next_significant(tokens, close + 1)?;
+  if matches!(tokens.get(body), Some(Tok::Sym('{'))) {
+    return block_redeclares(tokens, body, names);
+  }
+  statement_redeclares(tokens, body, names)
+}
+
+fn block_redeclares(
+  tokens: &[Tok],
+  brace: usize,
+  names: &HashSet<String>,
+) -> Option<String> {
+  let mut depth = 0i32;
+  let mut index = brace;
+  while index < tokens.len() {
+    match &tokens[index] {
+      Tok::Sym('{') => depth += 1,
+      Tok::Sym('}') => {
+        depth -= 1;
+        if depth == 0 {
+          return None;
+        }
+      }
+      Tok::Ident(_) if depth == 1 && statement_starts(tokens, index) => {
+        if let Some(name) = statement_redeclares(tokens, index, names) {
+          return Some(name);
+        }
+      }
+      _ => {}
+    }
+    index += 1;
+  }
+  None
+}
+
+fn statement_starts(tokens: &[Tok], index: usize) -> bool {
+  prev_significant(tokens, index)
+    .is_some_and(|at| matches!(tokens.get(at), Some(Tok::Sym('{' | ';' | '}'))))
+}
+
+fn statement_redeclares(
+  tokens: &[Tok],
+  index: usize,
+  names: &HashSet<String>,
+) -> Option<String> {
+  let mut index = index;
+  while matches!(tokens.get(index), Some(Tok::Ident(word)) if for_qualifier(word))
+  {
+    index = next_significant(tokens, index + 1)?;
+  }
+  let Tok::Ident(word) = &tokens[index] else {
+    return None;
+  };
+  classify_type(word)?;
+  let mut name_at = next_significant(tokens, index + 1)?;
+  loop {
+    let Tok::Ident(name) = &tokens[name_at] else {
+      return None;
+    };
+    if names.contains(name) {
+      return Some(name.clone());
+    }
+    let spec = array_spec_end(tokens, name_at + 1);
+    let cursor = if matches!(tokens.get(spec), Some(Tok::Sym('='))) {
+      initializer_end(tokens, spec + 1)
+    } else {
+      spec
+    };
+    if !matches!(tokens.get(cursor), Some(Tok::Sym(','))) {
+      return None;
+    }
+    name_at = next_significant(tokens, cursor + 1)?;
+  }
+}
+
 fn lower_syntax(
   tokens: Vec<Tok>,
   stage: Stage,
   language: Language,
   plan: &Plan,
 ) -> Result<LoweredSyntax, String> {
+  reject_for_init_scope(&tokens, language.draw_buffers)?;
   let tokens = if language.essl3 {
     tokens
   } else {
@@ -10822,6 +10996,42 @@ void main()
       error.contains("an integer cannot initialize a float"),
       "{error}"
     );
+  }
+
+  #[test]
+  fn a_for_loop_variable_cannot_be_redeclared_in_its_body() {
+    let caps = ShaderCaps::default();
+    let illegal = "precision mediump float;\nvoid main() {\n  int k = 0;\n  for (int i = 0; i < 10; i++) { int i = k+i; }\n  gl_FragColor = vec4(float(k));\n}\n";
+    let error = fragment(illegal, false, caps).expect_err("for scope");
+    assert!(
+      error.contains("a for-loop variable i is redeclared in its body"),
+      "{error}"
+    );
+    let qualified = "precision mediump float;\nvoid main() {\n  for (int i = 0; i < 1; i++) { mediump int i = 1; }\n  gl_FragColor = vec4(1.0);\n}\n";
+    let error =
+      fragment(qualified, false, caps).expect_err("qualified for scope");
+    assert!(
+      error.contains("a for-loop variable i is redeclared in its body"),
+      "{error}"
+    );
+    fragment(
+      "precision mediump float;\nvoid main() {\n  for (int i = 0; i < 1; i++) { int j = i; }\n  gl_FragColor = vec4(1.0);\n}\n",
+      false,
+      caps,
+    )
+    .expect("other name");
+    fragment(
+      "precision mediump float;\nvoid main() {\n  for (int i = 0; i < 1; i++) { { int i = 1; } }\n  gl_FragColor = vec4(1.0);\n}\n",
+      false,
+      caps,
+    )
+    .expect("nested block");
+    fragment(
+      "precision mediump float;\n#if 0\nvoid main() {\n  for (int i = 0; i < 1; i++) { int i = 1; }\n}\n#else\nvoid main() { gl_FragColor = vec4(1.0); }\n#endif\n",
+      false,
+      caps,
+    )
+    .expect("dead for");
   }
 
   #[test]
