@@ -765,7 +765,10 @@ impl Engine {
     }) else {
       return;
     };
-    let Some(images) = self.pass_images(1) else {
+    // A user framebuffer can clear every draw buffer. The default
+    // framebuffer has one.
+    let outputs = if self.draw.draw_fbo.is_some() { 4 } else { 1 };
+    let Some(images) = self.pass_images(outputs) else {
       return;
     };
     let color_bit = mask & COLOR_BUFFER_BIT != 0;
@@ -781,21 +784,50 @@ impl Engine {
       return;
     }
     let color = self.clear_color;
-    self.paint_clear(
-      images,
-      fb_width,
-      fb_height,
-      (x, y, width, height),
-      ClearPaint {
-        color,
-        depth: self.clear_depth,
-        stencil: self.clear_stencil,
-        color_bit,
-        depth_write: depth_bit && self.depth_mask,
-        stencil_mask: if stencil_bit { 0xff } else { 0 },
-        pick: ColorPick::First,
-      },
-    );
+    let depth = self.clear_depth;
+    let stencil = self.clear_stencil;
+    let mut painted = false;
+    if color_bit {
+      for index in 0..images.colors.len() {
+        if images.colors[index].is_none() {
+          continue;
+        }
+        let first = !painted;
+        self.paint_clear(
+          &images,
+          fb_width,
+          fb_height,
+          (x, y, width, height),
+          ClearPaint {
+            color,
+            depth,
+            stencil,
+            color_bit: true,
+            depth_write: first && depth_bit && self.depth_mask,
+            stencil_mask: if first && stencil_bit { 0xff } else { 0 },
+            pick: ColorPick::Slot(index),
+          },
+        );
+        painted = true;
+      }
+    }
+    if !painted && (depth_bit || stencil_bit) {
+      self.paint_clear(
+        &images,
+        fb_width,
+        fb_height,
+        (x, y, width, height),
+        ClearPaint {
+          color,
+          depth,
+          stencil,
+          color_bit: false,
+          depth_write: depth_bit && self.depth_mask,
+          stencil_mask: if stencil_bit { 0xff } else { 0 },
+          pick: ColorPick::First,
+        },
+      );
+    }
   }
 
   pub fn clear_buffer_fv(
@@ -990,7 +1022,7 @@ impl Engine {
           return;
         }
         self.paint_clear(
-          images,
+          &images,
           fb_width,
           fb_height,
           scissor,
@@ -1010,7 +1042,7 @@ impl Engine {
           return;
         }
         self.paint_clear(
-          images,
+          &images,
           fb_width,
           fb_height,
           scissor,
@@ -1030,7 +1062,7 @@ impl Engine {
           return;
         }
         self.paint_clear(
-          images,
+          &images,
           fb_width,
           fb_height,
           scissor,
@@ -1056,7 +1088,7 @@ impl Engine {
           0
         };
         self.paint_clear(
-          images,
+          &images,
           fb_width,
           fb_height,
           scissor,
@@ -1080,7 +1112,7 @@ impl Engine {
 
   fn paint_clear(
     &mut self,
-    images: crate::fbo::PassImages,
+    images: &crate::fbo::PassImages,
     fb_width: u32,
     fb_height: u32,
     scissor: (u32, u32, u32, u32),
@@ -1110,7 +1142,7 @@ impl Engine {
       ColorPick::Slot(_) => selected.is_some(),
     };
     let format = match pick {
-      ColorPick::First => pass_color_format(&images),
+      ColorPick::First => pass_color_format(images),
       ColorPick::Slot(_) => selected
         .map(|color| color.format)
         .unwrap_or(wgpu::TextureFormat::Rgba8Unorm),
@@ -1914,6 +1946,29 @@ mod tests {
       .read_rgba(0, 0, 1, 1, RGBA, UNSIGNED_BYTE)
       .expect("read");
     assert_eq!(again, vec![0, 0, 255, 255]);
+  }
+
+  #[test]
+  fn none_draw_buffer_still_reads_the_canvas() {
+    let mut engine = Engine::create(1, 1, 1, Attrs::default()).expect("gpu");
+    engine.caps.draw_buffers = true;
+    engine.clear_color(1.0, 1.0, 0.0, 1.0);
+    engine.clear(COLOR_BUFFER_BIT);
+    assert_eq!(engine.error(), 0);
+    let yellow = engine
+      .read_rgba(0, 0, 1, 1, RGBA, UNSIGNED_BYTE)
+      .expect("read");
+    assert_eq!(yellow, vec![255, 255, 0, 255]);
+    engine.draw_buffers(&[0]);
+    assert_eq!(engine.error(), 0);
+    engine.clear_color(1.0, 0.0, 1.0, 1.0);
+    engine.clear(COLOR_BUFFER_BIT);
+    assert_eq!(engine.error(), 0);
+    let kept = engine
+      .read_rgba(0, 0, 1, 1, RGBA, UNSIGNED_BYTE)
+      .expect("read");
+    assert_eq!(kept, vec![255, 255, 0, 255]);
+    assert_eq!(engine.error(), 0);
   }
 
   #[test]
@@ -3328,6 +3383,39 @@ mod tests {
     assert_eq!(engine.error(), 0);
     engine.draw_buffers(&[0x8CE0]);
     assert_ne!(engine.error(), 0);
+  }
+
+  #[test]
+  fn draw_buffer_state_is_stored() {
+    let mut engine = Engine::create(1, 1, 1, Attrs::default()).expect("gpu");
+    engine.caps.draw_buffers = true;
+    assert_eq!(engine.color_draw_buffer(0), 0x0405);
+    engine.draw_buffers(&[0]);
+    assert_eq!(engine.error(), 0);
+    assert_eq!(engine.color_draw_buffer(0), 0);
+    engine.draw_buffers(&[0x0405]);
+    assert_eq!(engine.error(), 0);
+    assert_eq!(engine.color_draw_buffer(0), 0x0405);
+    engine.draw_buffers(&[]);
+    assert_eq!(engine.error(), 0x0502);
+    assert_eq!(engine.color_draw_buffer(0), 0x0405);
+    engine.draw_buffers(&[0, 0]);
+    assert_eq!(engine.error(), 0x0502);
+    assert_eq!(engine.color_draw_buffer(0), 0x0405);
+    let framebuffer = engine.create_framebuffer();
+    engine.bind_framebuffer(0x8D40, framebuffer);
+    assert_eq!(engine.color_draw_buffer(0), 0x8CE0);
+    assert_eq!(engine.color_draw_buffer(1), 0);
+    engine.draw_buffers(&[0, 0x8CE1]);
+    assert_eq!(engine.error(), 0);
+    assert_eq!(engine.color_draw_buffer(0), 0);
+    assert_eq!(engine.color_draw_buffer(1), 0x8CE1);
+    engine.bind_framebuffer(0x8D40, 0);
+    assert_eq!(engine.color_draw_buffer(0), 0x0405);
+    engine.bind_framebuffer(0x8D40, framebuffer);
+    engine.delete_framebuffer(framebuffer);
+    assert_eq!(engine.error(), 0);
+    assert_eq!(engine.color_draw_buffer(0), 0x0405);
   }
 
   #[test]

@@ -113,6 +113,8 @@ struct Linked {
   sampler_units: Vec<i32>,
   block_bindings: Vec<u32>,
   color_targets: u8,
+  /// Bits of draw buffers the fragment shader writes. Bit 0 is draw buffer 0.
+  draw_mask: u8,
   /// Hidden attribute that carries `gl_VertexID`. Not one of `inputs`.
   vertex_id: Option<u32>,
   /// The vertex shader uses `gl_InstanceID`.
@@ -476,6 +478,8 @@ pub struct State {
     SlotMap<crate::fbo::RboKey, crate::fbo::Renderbuffer>,
   pub(crate) draw_fbo: Option<crate::fbo::FbKey>,
   pub(crate) read_fbo: Option<crate::fbo::FbKey>,
+  /// Draw buffer 0 of the default framebuffer. `BACK` until `drawBuffers`.
+  pub(crate) default_draw_buffer: u32,
   /// `readBuffer` source for the default framebuffer. `BACK` until changed.
   pub(crate) default_read_buffer: u32,
   /// Generic attribute values. They stay when a vertex array is bound.
@@ -548,6 +552,7 @@ impl State {
       renderbuffers: SlotMap::with_key(),
       draw_fbo: None,
       read_fbo: None,
+      default_draw_buffer: 0x0405,
       default_read_buffer: 0x0405,
       current: [[0.0, 0.0, 0.0, 1.0]; MAX_ATTRIBS],
       renderbuffer: None,
@@ -1008,6 +1013,8 @@ impl Engine {
       derivatives: self.caps.standard_derivatives,
       texture_lod: self.caps.shader_texture_lod,
       frag_depth: self.caps.frag_depth,
+      draw_buffers: self.caps.draw_buffers,
+      max_draw_buffers: self.max_color_attachments,
     }
   }
 
@@ -1333,6 +1340,7 @@ impl Engine {
       sampler_units,
       block_bindings,
       color_targets,
+      draw_mask: fs_rewritten.draw_mask,
       vertex_id: vs_rewritten.vertex_id,
       instance_id: vs_rewritten.instance_id,
       vs_source,
@@ -2708,6 +2716,7 @@ impl Engine {
     let sampler_units = linked.sampler_units.clone();
     let block_bindings = linked.block_bindings.clone();
     let color_targets = linked.color_targets;
+    let fragment_mask = linked.draw_mask;
     let vertex_id = linked.vertex_id;
     let vs_source = linked.vs_source.clone();
     let feedback = linked.feedback.clone();
@@ -3006,6 +3015,13 @@ impl Engine {
     // program is a feedback loop. An incomplete texture is not. Depth, stencil,
     // and a color attachment excluded by `drawBuffers` still count.
     if self.samples_attached_texture(&plan, &sampler_units) {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    // A color mask that disables every channel does not write a draw buffer.
+    if self.color_mask != [false; 4]
+      && self.active_draw_mask() & !fragment_mask != 0
+    {
       self.set_error(INVALID_OPERATION);
       return;
     }

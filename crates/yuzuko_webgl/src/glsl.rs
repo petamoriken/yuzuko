@@ -221,6 +221,8 @@ pub struct Rewritten {
   pub vertex_id: Option<u32>,
   /// The vertex shader uses `gl_InstanceID`. It is not an input.
   pub instance_id: bool,
+  /// Bits of draw buffers this fragment shader writes. Zero for a vertex shader.
+  pub draw_mask: u8,
 }
 
 #[derive(Clone, Debug)]
@@ -246,6 +248,10 @@ pub struct ShaderCaps {
   pub derivatives: bool,
   pub texture_lod: bool,
   pub frag_depth: bool,
+  /// The context has `WEBGL_draw_buffers`, including every WebGL 2 context.
+  pub draw_buffers: bool,
+  /// `MAX_DRAW_BUFFERS` when `draw_buffers` is set. Otherwise ignored.
+  pub max_draw_buffers: u32,
 }
 
 pub struct RewriteInput<'a> {
@@ -268,6 +274,11 @@ struct Language {
   derivatives: bool,
   texture_lod: bool,
   frag_depth: bool,
+  /// The context enables draw buffers. Not cleared by `#extension disable`.
+  draw_buffers: bool,
+  /// The shader enabled `GL_EXT_draw_buffers`.
+  draw_buffers_enabled: bool,
+  max_draw_buffers: u32,
 }
 
 /// Merges uniform declarations from a vertex and fragment shader.
@@ -276,14 +287,27 @@ pub fn prepare(
   fragment: &str,
   webgl2: bool,
 ) -> Result<Plan, String> {
+  prepare_with(vertex, fragment, webgl2, false, false)
+}
+
+/// `vertex_draw` and `fragment_draw` are the caps captured for each stage.
+/// A uniform inside `#ifdef GL_EXT_draw_buffers` is planned only when that
+/// stage's context defined the macro.
+fn prepare_with(
+  vertex: &str,
+  fragment: &str,
+  webgl2: bool,
+  vertex_draw: bool,
+  fragment_draw: bool,
+) -> Result<Plan, String> {
   let max = identifier_limit(webgl2);
   if source_has_long_identifier(vertex, max)
     || source_has_long_identifier(fragment, max)
   {
     return Err("an identifier exceeds the WebGL length limit".to_string());
   }
-  let vs = extract(vertex)?;
-  let fs = extract(fragment)?;
+  let vs = extract_with(vertex, vertex_draw)?;
+  let fs = extract_with(fragment, fragment_draw)?;
   let mut members = vs.members;
   for member in fs.members {
     if let Some(existing) = members.iter().find(|item| item.name == member.name)
@@ -416,11 +440,14 @@ fn normalize_ws(source: &str) -> String {
 
 pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   let language = shader_language(input.source, input.caps, input.webgl2)?;
-  let extracted = extract(input.source)?;
+  let extracted = extract_with(input.source, input.caps.draw_buffers)?;
   reject_webgl_reserved(&extracted.tokens)?;
   let tokens = expand_infinite_float_literals(extracted.tokens);
   let lowered = lower_syntax(tokens, input.stage, language, input.plan)?;
   let frag_color = lowered.frag_color;
+  let wrote_frag_color = lowered.wrote_frag_color;
+  let frag_data_array = lowered.frag_data_array;
+  let frag_data = lowered.frag_data;
   let frag_data_mask = lowered.frag_data_mask;
   let needs_modf = lowered.needs_modf;
   let needs_matrix_comp = lowered.needs_matrix_comp;
@@ -484,18 +511,62 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
     |token| matches!(token, Tok::Ident(name) if name == "gl_InstanceIndex"),
   );
   if input.stage == Stage::Vertex {
-    inject_clip_z(&mut tokens);
+    inject_clip_z(&mut tokens, input.caps.draw_buffers);
   }
   inject_block_layouts(&mut tokens, input.plan)?;
   let tokens = rewrite_two_row_uniforms(&tokens, input.plan);
-  let tokens = rewrite_strided_arrays(&tokens, input.plan);
+  let mut tokens = rewrite_strided_arrays(&tokens, input.plan);
+  let broadcast = input.stage == Stage::Fragment
+    && wrote_frag_color
+    && language.draw_buffers_enabled
+    && !frag_data_array
+    && !frag_data
+    && frag_data_mask == 0;
+  if input.stage == Stage::Fragment && frag_data_array {
+    inject_frag_data_array(&mut tokens, input.caps.draw_buffers);
+  } else if broadcast {
+    inject_before_exits(
+      &mut tokens,
+      input.caps.draw_buffers,
+      "\n  yz_frag_data_1 = yz_frag_color;\n  yz_frag_data_2 = yz_frag_color;\n  yz_frag_data_3 = yz_frag_color;\n",
+    );
+  } else if input.stage == Stage::Fragment
+    && !frag_color
+    && !frag_data_array
+    && frag_data_mask == 0
+    && outputs.is_empty()
+  {
+    // An empty fragment shader still needs one target so the pipeline
+    // builds. The assignment is not a draw-buffer write.
+    inject_main_start(
+      &mut tokens,
+      input.caps.draw_buffers,
+      "\n  yz_frag_unused = vec4(0.0);\n",
+    );
+  }
   let mut source = String::from("#version 450\n");
-  if input.stage == Stage::Fragment && frag_color {
+  if input.caps.draw_buffers {
+    source.push_str("#define GL_EXT_draw_buffers 1\n");
+  }
+  if input.stage == Stage::Fragment && frag_color && !frag_data_array {
     source.push_str("layout(location = 0) out vec4 yz_frag_color;\n");
   }
-  if input.stage == Stage::Fragment {
-    for slot in 1..4 {
-      if frag_data_mask & (1u8 << slot) == 0 {
+  if input.stage == Stage::Fragment && frag_data_array {
+    for slot in 0..4u32 {
+      source.push_str(&format!(
+        "layout(location = {slot}) out vec4 yz_frag_data_{slot};\n"
+      ));
+      outputs.push(IoVar {
+        name: format!("yz_frag_data_{slot}"),
+        location: slot,
+        elements: 1,
+        type_name: "vec4".to_string(),
+      });
+    }
+  } else if input.stage == Stage::Fragment {
+    let extra = if broadcast { 0b1110u8 } else { frag_data_mask };
+    for slot in 1..4u32 {
+      if extra & (1u8 << slot) == 0 {
         continue;
       }
       source.push_str(&format!(
@@ -508,6 +579,14 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
         type_name: "vec4".to_string(),
       });
     }
+  }
+  if input.stage == Stage::Fragment
+    && !frag_color
+    && !frag_data_array
+    && frag_data_mask == 0
+    && outputs.is_empty()
+  {
+    source.push_str("layout(location = 0) out vec4 yz_frag_unused;\n");
   }
   for def in &input.plan.structs {
     source.push_str(&def.source);
@@ -542,13 +621,32 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
     source.push_str(&emit_sampler(sampler));
   }
   source.push_str(&emit_tokens(&tokens));
+  let draw_mask = if input.stage == Stage::Fragment {
+    fragment_draw_mask(frag_color && !frag_data_array, &outputs)
+  } else {
+    0
+  };
   Ok(Rewritten {
     source,
     inputs,
     outputs,
     vertex_id,
     instance_id,
+    draw_mask,
   })
+}
+
+fn fragment_draw_mask(frag_color: bool, outputs: &[IoVar]) -> u8 {
+  let mut mask = u8::from(frag_color);
+  for var in outputs {
+    let end = var.location.saturating_add(var.elements.max(1));
+    let mut bit = var.location;
+    while bit < end && bit < 8 {
+      mask |= 1u8 << bit;
+      bit += 1;
+    }
+  }
+  mask
 }
 
 /// Rewrites one shader and parses it. Used by `compileShader`.
@@ -562,7 +660,13 @@ pub fn compile_shader(
     Stage::Vertex => (source, ""),
     Stage::Fragment => ("", source),
   };
-  let plan = prepare(vertex, fragment, webgl2)?;
+  let plan = prepare_with(
+    vertex,
+    fragment,
+    webgl2,
+    caps.draw_buffers,
+    caps.draw_buffers,
+  )?;
   let rewritten = rewrite(RewriteInput {
     source,
     stage,
@@ -686,7 +790,13 @@ pub fn link_sources(
   fragment_caps: ShaderCaps,
   attrib_locations: &HashMap<String, u32>,
 ) -> Result<(Rewritten, Rewritten, Plan), String> {
-  let plan = prepare(vertex, fragment, webgl2)?;
+  let plan = prepare_with(
+    vertex,
+    fragment,
+    webgl2,
+    vertex_caps.draw_buffers,
+    fragment_caps.draw_buffers,
+  )?;
   let vs = rewrite(RewriteInput {
     source: vertex,
     stage: Stage::Vertex,
@@ -1897,6 +2007,16 @@ fn builtin_macros() -> HashMap<String, MacroDef> {
   macros
 }
 
+/// `GL_EXT_draw_buffers` is 1 for the whole shader when the context has the
+/// extension. A later `#define` in the source still replaces it.
+fn syntax_macros(draw_buffers: bool) -> HashMap<String, MacroDef> {
+  let mut macros = builtin_macros();
+  if draw_buffers {
+    macros.insert("GL_EXT_draw_buffers".to_string(), object_macro("1"));
+  }
+  macros
+}
+
 fn first_ident(text: &str) -> Option<&str> {
   let text = text.trim();
   let mut chars = text.chars();
@@ -2178,6 +2298,7 @@ fn only_builtin_condition(body: &str) -> bool {
     if name != "defined"
       && name != "GL_ES"
       && name != "GL_FRAGMENT_PRECISION_HIGH"
+      && name != "GL_EXT_draw_buffers"
     {
       return false;
     }
@@ -2186,7 +2307,8 @@ fn only_builtin_condition(body: &str) -> bool {
 }
 
 /// `#ifdef GL_ES` becomes `#if 1` so naga takes the arm this pass expanded.
-/// The original text stays in a line comment.
+/// `GL_EXT_draw_buffers` is rewritten the same way. The original text stays
+/// in a line comment.
 fn rewrite_directive_line(
   text: &str,
   macros: &HashMap<String, MacroDef>,
@@ -2224,8 +2346,11 @@ fn rewrite_directive_line(
   format!("#{keyword} {} // {text}", u8::from(taken))
 }
 
-fn expand_macros(tokens: Vec<Tok>) -> Result<Vec<Tok>, String> {
-  let mut macros = builtin_macros();
+fn expand_macros(
+  tokens: Vec<Tok>,
+  draw_buffers: bool,
+) -> Result<Vec<Tok>, String> {
+  let mut macros = syntax_macros(draw_buffers);
   let mut conds = Vec::new();
   let mut out = Vec::new();
   let mut i = 0;
@@ -2378,14 +2503,14 @@ fn substitute_params(
   out
 }
 
-fn extract(source: &str) -> Result<Extracted, String> {
-  let tokens = expand_macros(strip(tokenize(source)?)?)?;
+fn extract_with(source: &str, draw_buffers: bool) -> Result<Extracted, String> {
+  let tokens = expand_macros(strip(tokenize(source)?)?, draw_buffers)?;
   let mut out = Vec::new();
   let mut members = Vec::new();
   let mut samplers = Vec::new();
   let mut blocks = Vec::new();
   let mut structs = Vec::new();
-  let mut macros = builtin_macros();
+  let mut macros = syntax_macros(draw_buffers);
   let mut conds = Vec::new();
   let mut i = 0;
   let mut depth = 0i32;
@@ -2805,6 +2930,12 @@ fn block_members(tokens: &[Tok], start: usize, end: usize) -> Vec<BlockMember> {
 struct LoweredSyntax {
   tokens: Vec<Tok>,
   frag_color: bool,
+  /// The identifier `gl_FragColor` was written. `gl_FragData[0]` does not set this.
+  wrote_frag_color: bool,
+  /// A live `gl_FragData` index is not a constant from 0 through 3.
+  frag_data_array: bool,
+  /// Any live `gl_FragData` was rewritten.
+  frag_data: bool,
   /// Bit `n` is set when `gl_FragData[n]` is used for `n` of 1, 2, or 3.
   frag_data_mask: u8,
   needs_modf: bool,
@@ -2819,6 +2950,9 @@ fn lower_syntax(
 ) -> Result<LoweredSyntax, String> {
   let mut out = Vec::new();
   let mut frag_color = false;
+  let mut wrote_frag_color = false;
+  let mut frag_data_array = false;
+  let mut frag_data = false;
   let mut frag_data_mask = 0u8;
   let mut needs_modf = false;
   let mut needs_matrix_comp = false;
@@ -2826,7 +2960,9 @@ fn lower_syntax(
   // Rewriting the identifier and adding `yz_frag_color` would declare two
   // outputs at location 0.
   let frag_alias = frag_color_alias(&tokens);
-  let mut macros = builtin_macros();
+  let dynamic = stage == Stage::Fragment
+    && live_dynamic_frag_data(&tokens, language.draw_buffers);
+  let mut macros = syntax_macros(language.draw_buffers);
   let mut conds = Vec::new();
   let mut i = 0;
   while i < tokens.len() {
@@ -2890,11 +3026,29 @@ fn lower_syntax(
       i += 1;
       continue;
     }
+    if name == "gl_MaxDrawBuffers" {
+      let value = if language.draw_buffers {
+        language.max_draw_buffers
+      } else {
+        1
+      };
+      out.push(Tok::Num(value.to_string()));
+      i += 1;
+      continue;
+    }
     if name == "gl_FragColor" {
       if let Some(alias) = &frag_alias {
         out.push(Tok::Ident(alias.clone()));
+      } else if dynamic {
+        wrote_frag_color = true;
+        frag_data_array = true;
+        out.push(Tok::Ident("yz_frag_data_local".to_string()));
+        out.push(Tok::Sym('['));
+        out.push(Tok::Num("0".to_string()));
+        out.push(Tok::Sym(']'));
       } else {
         frag_color = true;
+        wrote_frag_color = true;
         out.push(Tok::Ident("yz_frag_color".to_string()));
       }
       i += 1;
@@ -2905,9 +3059,17 @@ fn lower_syntax(
       i = end;
       continue;
     }
+    if name == "gl_FragData" && dynamic {
+      frag_data = true;
+      frag_data_array = true;
+      out.push(Tok::Ident("yz_frag_data_local".to_string()));
+      i += 1;
+      continue;
+    }
     if name == "gl_FragData"
       && let Some((close, slot)) = frag_data_slot(&tokens, i)
     {
+      frag_data = true;
       if slot == 0 {
         if let Some(alias) = &frag_alias {
           out.push(Tok::Ident(alias.clone()));
@@ -2984,10 +3146,37 @@ fn lower_syntax(
   Ok(LoweredSyntax {
     tokens: out,
     frag_color,
+    wrote_frag_color,
+    frag_data_array,
+    frag_data,
     frag_data_mask,
     needs_modf,
     needs_matrix_comp,
   })
+}
+
+/// A live `gl_FragData[` whose index is not a constant 0 through 3.
+fn live_dynamic_frag_data(tokens: &[Tok], draw_buffers: bool) -> bool {
+  let mut macros = syntax_macros(draw_buffers);
+  let mut conds = Vec::new();
+  let mut i = 0;
+  while i < tokens.len() {
+    if let Tok::Line(text) = &tokens[i] {
+      let _ = apply_directive(text, &mut macros, &mut conds);
+      i += 1;
+      continue;
+    }
+    if cond_live(&conds)
+      && matches!(&tokens[i], Tok::Ident(name) if name == "gl_FragData")
+      && frag_data_slot(tokens, i).is_none()
+      && next_significant(tokens, i + 1)
+        .is_some_and(|at| matches!(tokens[at], Tok::Sym('[')))
+    {
+      return true;
+    }
+    i += 1;
+  }
+  false
 }
 
 /// GLSL ES allows a bias only in a fragment shader. The desktop name is
@@ -3968,21 +4157,30 @@ fn explicit_location(tokens: &[Tok], decl_at: usize) -> Option<u32> {
   binding_or_location(&tokens[open + 1..close], "location")
 }
 
-fn inject_clip_z(tokens: &mut Vec<Tok>) {
-  let Some(body) = main_body(tokens) else {
-    return;
-  };
+fn inject_clip_z(tokens: &mut Vec<Tok>, draw_buffers: bool) {
   // wgpu addresses row 0 from the top. Negating clip Y puts window y 0 on
   // that row, which is also texture coordinate v 0. The pipeline swaps the
   // front face so winding stays counterclockwise.
-  let statement = Tok::Space(
-    "\n  gl_Position.y = -gl_Position.y;\n  gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5;\n"
-      .to_string(),
+  inject_before_exits(
+    tokens,
+    draw_buffers,
+    "\n  gl_Position.y = -gl_Position.y;\n  gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5;\n",
   );
+}
+
+fn inject_before_exits(
+  tokens: &mut Vec<Tok>,
+  draw_buffers: bool,
+  statement: &str,
+) {
+  let Some(body) = main_body(tokens, draw_buffers) else {
+    return;
+  };
+  let statement = Tok::Space(statement.to_string());
   let mut points = vec![body.end];
   let mut depth = 0i32;
   let mut parens = 0i32;
-  let mut macros = builtin_macros();
+  let mut macros = syntax_macros(draw_buffers);
   let mut conds = Vec::new();
   for (index, token) in
     tokens.iter().enumerate().take(body.end).skip(body.start)
@@ -4005,15 +4203,38 @@ fn inject_clip_z(tokens: &mut Vec<Tok>) {
   }
 }
 
+fn inject_main_start(
+  tokens: &mut Vec<Tok>,
+  draw_buffers: bool,
+  statement: &str,
+) {
+  let Some(body) = main_body(tokens, draw_buffers) else {
+    return;
+  };
+  tokens.insert(body.start, Tok::Space(statement.to_string()));
+}
+
+/// A local array, then constant stores into the four draw-buffer outputs.
+/// Insert the stores first so `main`'s opening index still points at the
+/// declaration when `main` is empty.
+fn inject_frag_data_array(tokens: &mut Vec<Tok>, draw_buffers: bool) {
+  inject_before_exits(
+    tokens,
+    draw_buffers,
+    "\n  yz_frag_data_0 = yz_frag_data_local[0];\n  yz_frag_data_1 = yz_frag_data_local[1];\n  yz_frag_data_2 = yz_frag_data_local[2];\n  yz_frag_data_3 = yz_frag_data_local[3];\n",
+  );
+  inject_main_start(tokens, draw_buffers, "\n  vec4 yz_frag_data_local[4];\n");
+}
+
 struct Span {
   start: usize,
   end: usize,
 }
 
-fn main_body(tokens: &[Tok]) -> Option<Span> {
+fn main_body(tokens: &[Tok], draw_buffers: bool) -> Option<Span> {
   let mut depth = 0i32;
   let mut parens = 0i32;
-  let mut macros = builtin_macros();
+  let mut macros = syntax_macros(draw_buffers);
   let mut conds = Vec::new();
   let mut i = 0;
   while i < tokens.len() {
@@ -4560,8 +4781,9 @@ fn index_end(tokens: &[Tok], ident_at: usize) -> Option<usize> {
 /// Reads `#version` and the shader extensions this runtime honors.
 ///
 /// `enable` or `require` of `GL_OES_standard_derivatives`,
-/// `GL_EXT_shader_texture_lod`, or `GL_EXT_frag_depth` fails unless that
-/// extension is on. Other `#extension` directives are ignored.
+/// `GL_EXT_shader_texture_lod`, `GL_EXT_frag_depth`, or
+/// `GL_EXT_draw_buffers` fails unless that extension is on. Other
+/// `#extension` directives are ignored.
 fn shader_language(
   source: &str,
   caps: ShaderCaps,
@@ -4573,6 +4795,9 @@ fn shader_language(
     derivatives: false,
     texture_lod: false,
     frag_depth: false,
+    draw_buffers: caps.draw_buffers,
+    draw_buffers_enabled: false,
+    max_draw_buffers: caps.max_draw_buffers,
   };
   for token in &tokens {
     let Tok::Line(text) = token else {
@@ -4624,6 +4849,7 @@ fn apply_extension(
       | "GL_OES_standard_derivatives"
       | "GL_EXT_shader_texture_lod"
       | "GL_EXT_frag_depth"
+      | "GL_EXT_draw_buffers"
   );
   if !known {
     return Ok(());
@@ -4639,6 +4865,7 @@ fn apply_extension(
       language.derivatives = false;
       language.texture_lod = false;
       language.frag_depth = false;
+      language.draw_buffers_enabled = false;
     }
     return Ok(());
   }
@@ -4650,6 +4877,7 @@ fn apply_extension(
       "GL_OES_standard_derivatives" => language.derivatives = false,
       "GL_EXT_shader_texture_lod" => language.texture_lod = false,
       "GL_EXT_frag_depth" => language.frag_depth = false,
+      "GL_EXT_draw_buffers" => language.draw_buffers_enabled = false,
       _ => {}
     }
     return Ok(());
@@ -4658,6 +4886,7 @@ fn apply_extension(
     "GL_OES_standard_derivatives" => caps.derivatives,
     "GL_EXT_shader_texture_lod" => caps.texture_lod,
     "GL_EXT_frag_depth" => caps.frag_depth,
+    "GL_EXT_draw_buffers" => caps.draw_buffers,
     _ => false,
   };
   if !enabled {
@@ -4667,6 +4896,7 @@ fn apply_extension(
     "GL_OES_standard_derivatives" => language.derivatives = true,
     "GL_EXT_shader_texture_lod" => language.texture_lod = true,
     "GL_EXT_frag_depth" => language.frag_depth = true,
+    "GL_EXT_draw_buffers" => language.draw_buffers_enabled = true,
     _ => {}
   }
   Ok(())
@@ -5544,7 +5774,15 @@ mod tests {
     let vertex =
       "attribute vec4 a_pos;\nvoid main() {\n  gl_Position = a_pos;\n}\n";
     let fragment = "#extension GL_EXT_draw_buffers : require\nprecision mediump float;\nvoid main() {\n  gl_FragData[0] = vec4(1.0);\n  gl_FragData[1] = vec4(0.0);\n}\n";
-    let (_, fs) = compile_pair(vertex, fragment);
+    let (_, fs, _) = link_sources(
+      vertex,
+      fragment,
+      false,
+      ShaderCaps::default(),
+      draw_caps(4),
+      &HashMap::new(),
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
     assert!(fs.source.contains("yz_frag_color = vec4(1.0)"));
     assert!(
       fs.source
@@ -5927,6 +6165,16 @@ mod tests {
       derivatives: true,
       texture_lod: true,
       frag_depth: true,
+      draw_buffers: false,
+      max_draw_buffers: 0,
+    }
+  }
+
+  fn draw_caps(max: u32) -> ShaderCaps {
+    ShaderCaps {
+      draw_buffers: true,
+      max_draw_buffers: max,
+      ..ShaderCaps::default()
     }
   }
 
@@ -6125,11 +6373,7 @@ mod tests {
     fragment(
       "#version 300 es\nvoid main(){}\n#extension GL_OES_standard_derivatives : require\n",
       true,
-      ShaderCaps {
-        derivatives: true,
-        texture_lod: true,
-        frag_depth: true,
-      },
+      caps_on(),
     )
     .expect("promoted directive");
   }
@@ -6142,12 +6386,99 @@ mod tests {
       ShaderCaps::default(),
     )
     .expect("unknown extension");
-    fragment(
+    let error = fragment(
       "#extension GL_EXT_draw_buffers : require\nprecision mediump float;\nvoid main(){ gl_FragData[0] = vec4(1.0); }\n",
       false,
       ShaderCaps::default(),
     )
-    .expect("draw buffers directive");
+    .expect_err("draw buffers disabled");
+    assert!(
+      error.contains("GL_EXT_draw_buffers is not enabled"),
+      "{error}"
+    );
+    fragment(
+      "#extension GL_EXT_draw_buffers : require\nprecision mediump float;\nvoid main(){ gl_FragData[0] = vec4(1.0); }\n",
+      false,
+      draw_caps(4),
+    )
+    .expect("draw buffers enabled");
+  }
+
+  #[test]
+  fn draw_buffer_macro_follows_the_context_cap() {
+    let disabled = "#ifdef GL_EXT_draw_buffers\n  bad code here\n#endif\nprecision mediump float;\nvoid main() { gl_FragColor = vec4(0.0); }\n";
+    let off =
+      fragment(disabled, false, ShaderCaps::default()).expect("macro off");
+    assert!(!off.contains("#define GL_EXT_draw_buffers 1"));
+    assert!(off.contains("yz_frag_color"));
+    let enabled = "#ifdef GL_EXT_draw_buffers\n#if GL_EXT_draw_buffers == 1\n#define CODE\n#else\n#define CODE this_code_is_bad_it_should_have_compiled\n#endif\n#else\n#define CODE this_code_is_bad_it_should_have_compiled\n#endif\nCODE\nprecision mediump float;\nvoid main() { gl_FragColor = vec4(0.0); }\n";
+    let on = fragment(enabled, false, draw_caps(4)).expect("macro on");
+    assert!(on.contains("#define GL_EXT_draw_buffers 1"));
+    assert!(on.contains("yz_frag_color"));
+  }
+
+  #[test]
+  fn max_draw_buffers_is_baked_at_compile() {
+    let source = "precision mediump float;\nvoid main() { gl_FragColor = vec4(float(gl_MaxDrawBuffers)); }\n";
+    let off = fragment(source, false, ShaderCaps::default()).expect("one");
+    assert!(off.contains("float(1)"));
+    assert!(!off.contains("gl_MaxDrawBuffers"));
+    let on = fragment(source, false, draw_caps(4)).expect("four");
+    assert!(on.contains("float(4)"));
+    assert!(!on.contains("gl_MaxDrawBuffers"));
+  }
+
+  #[test]
+  fn dynamic_frag_data_flushes_a_local_array() {
+    let vertex =
+      "attribute vec4 a_pos;\nvoid main() {\n  gl_Position = a_pos;\n}\n";
+    let fragment = "#extension GL_EXT_draw_buffers : require\nprecision mediump float;\nuniform vec4 u_colors[4];\nvoid main() {\n  for (int i = 0; i < 4; ++i) {\n    gl_FragData[i] = u_colors[i];\n  }\n}\n";
+    let (_, fs, _) = link_sources(
+      vertex,
+      fragment,
+      false,
+      ShaderCaps::default(),
+      draw_caps(4),
+      &HashMap::new(),
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    assert!(fs.source.contains("yz_frag_data_local"));
+    assert!(fs.source.contains("yz_frag_data_0 = yz_frag_data_local[0]"));
+    assert!(fs.source.contains("yz_frag_data_3 = yz_frag_data_local[3]"));
+    assert!(!fs.source.contains("gl_FragData"));
+    assert_eq!(fs.draw_mask, 0b1111);
+  }
+
+  #[test]
+  fn frag_color_broadcasts_only_with_the_directive() {
+    let vertex =
+      "attribute vec4 a_pos;\nvoid main() {\n  gl_Position = a_pos;\n}\n";
+    let plain = "precision mediump float;\nvoid main() { gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0); }\n";
+    let (_, fs, _) = link_sources(
+      vertex,
+      plain,
+      false,
+      ShaderCaps::default(),
+      draw_caps(4),
+      &HashMap::new(),
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    assert!(fs.source.contains("yz_frag_color"));
+    assert!(!fs.source.contains("yz_frag_data_1"));
+    assert_eq!(fs.draw_mask, 0b0001);
+    let extended = "#extension GL_EXT_draw_buffers : require\nprecision mediump float;\nvoid main() { gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0); }\n";
+    let (_, fs, _) = link_sources(
+      vertex,
+      extended,
+      false,
+      ShaderCaps::default(),
+      draw_caps(4),
+      &HashMap::new(),
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    assert!(fs.source.contains("yz_frag_data_1 = yz_frag_color"));
+    assert!(fs.source.contains("yz_frag_data_3 = yz_frag_color"));
+    assert_eq!(fs.draw_mask, 0b1111);
   }
 
   #[test]

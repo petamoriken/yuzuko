@@ -633,15 +633,13 @@ impl Engine {
       return;
     }
     let Some(fbo) = self.draw.draw_fbo else {
-      // The default framebuffer takes one of `BACK` or `NONE`.
+      // The default framebuffer takes one value, `BACK` or `NONE`. Any
+      // other list is `INVALID_OPERATION` and leaves the stored buffer.
       if buffers.len() == 1 && (buffers[0] == BACK || buffers[0] == NONE) {
+        self.draw.default_draw_buffer = buffers[0];
         return;
       }
-      self.set_error(if buffers.len() == 1 {
-        INVALID_OPERATION
-      } else {
-        INVALID_VALUE
-      });
+      self.set_error(INVALID_OPERATION);
       return;
     };
     if buffers.len() > 4 {
@@ -663,14 +661,17 @@ impl Engine {
   }
 
   /// Draw buffer `index` of the draw framebuffer. Buffer 0 of the default
-  /// framebuffer is `BACK`. Every other unset buffer is `NONE`.
+  /// framebuffer starts as `BACK`. Every other unset buffer is `NONE`.
   pub(crate) fn color_draw_buffer(&self, index: usize) -> u32 {
-    const BACK: u32 = 0x0405;
     if index >= 4 {
       return NONE;
     }
     let Some(key) = self.draw.draw_fbo else {
-      return if index == 0 { BACK } else { NONE };
+      return if index == 0 {
+        self.draw.default_draw_buffer
+      } else {
+        NONE
+      };
     };
     self
       .draw
@@ -678,6 +679,26 @@ impl Engine {
       .get(key)
       .map(|framebuffer| framebuffer.draw_buffers[index])
       .unwrap_or(NONE)
+  }
+
+  /// Bits of draw buffers that are not `NONE`. Bit 0 is draw buffer 0.
+  pub(crate) fn active_draw_mask(&self) -> u8 {
+    let Some(key) = self.draw.draw_fbo else {
+      return u8::from(self.draw.default_draw_buffer != NONE);
+    };
+    let Some(framebuffer) = self.draw.framebuffers.get(key) else {
+      return 0;
+    };
+    let mut mask = 0u8;
+    for (index, buffer) in framebuffer.draw_buffers.iter().copied().enumerate()
+    {
+      if buffer != NONE
+        && let Ok(bit) = u32::try_from(index)
+      {
+        mask |= 1u8 << bit;
+      }
+    }
+    mask
   }
 
   /// `readBuffer` does not change framebuffer completeness.
@@ -1111,20 +1132,36 @@ impl Engine {
     draw: bool,
   ) -> Option<PassImages> {
     if fbo.is_none() {
-      if outputs > 1 {
-        return None;
-      }
-      let view = self.color_view.clone()?;
-      let texture = self.color.clone()?;
-      return Some(PassImages {
-        colors: vec![Some(ColorTarget {
+      // A draw buffer of `NONE` skips the clear and the draw. `readPixels`
+      // still reads the canvas unless the read buffer is `NONE`. Extra
+      // outputs are discarded so a shader that writes draw buffers 1..3
+      // can still write buffer 0.
+      let selected = if draw {
+        self.draw.default_draw_buffer
+      } else {
+        self.draw.default_read_buffer
+      };
+      let color = if selected == NONE {
+        None
+      } else {
+        let view = self.color_view.clone()?;
+        let texture = self.color.clone()?;
+        Some(ColorTarget {
           view,
           texture,
           mip_level: 0,
           layer: 0,
           format: wgpu::TextureFormat::Rgba8Unorm,
           alpha: self.attrs.alpha,
-        })],
+        })
+      };
+      let mut colors = vec![color];
+      let count = outputs.max(1);
+      if colors.len() < count {
+        colors.resize_with(count, || None);
+      }
+      return Some(PassImages {
+        colors,
         depth: self.depth_view.clone(),
         stencil: self.attrs.stencil && self.depth_view.is_some(),
         depth_format: u8::from(self.attrs.stencil && self.depth_view.is_some()),

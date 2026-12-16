@@ -3003,7 +3003,7 @@ struct Snap {
   max_combined_textures: u32,
   max_color_attachments: u32,
   uniform_offset_alignment: u32,
-  draw_fbo: bool,
+  draw_buffer: [u32; 4],
   depth_range: [f32; 2],
   mipmap_hint: u32,
   derivative_hint: u32,
@@ -3072,7 +3072,12 @@ fn snapshot(id: u64) -> Option<Snap> {
     anisotropic: engine.caps.anisotropic,
     vendor: engine.vendor.clone(),
     renderer: engine.renderer.clone(),
-    draw_fbo: engine.draw.draw_fbo.is_some(),
+    draw_buffer: [
+      engine.color_draw_buffer(0),
+      engine.color_draw_buffer(1),
+      engine.color_draw_buffer(2),
+      engine.color_draw_buffer(3),
+    ],
     read_buffer: engine.read_source(),
     stencil_front: engine.draw.stencil_front,
     stencil_back: engine.draw.stencil_back,
@@ -3241,7 +3246,10 @@ fn parameter_state(
     }
     0x806A if webgl2 => name!(KIND_TEXTURE, snap.texture_3d),
     0x8C1D if webgl2 => name!(KIND_TEXTURE, snap.texture_array),
-    0x8825 if webgl2 => number!(if snap.draw_fbo { 0x8CE0 } else { 0x0405 }),
+    0x8825..=0x8834 if webgl2 || snap.draw_buffers => {
+      let index = (pname - 0x8825) as usize;
+      number!(snap.draw_buffer.get(index).copied().unwrap_or(0))
+    }
     0x0C02 if webgl2 => number!(snap.read_buffer),
     0x0CF2 if webgl2 => number!(snap.unpack_row_length),
     0x0CF3 if webgl2 => number!(snap.unpack_skip_rows),
