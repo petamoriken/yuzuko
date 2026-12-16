@@ -586,10 +586,7 @@ pub(crate) fn uniform_location(
     return Ok(Js::null(scope));
   }
   let object = unsafe {
-    yuzuko_core::op::wrap_instance(
-      scope,
-      WebGLUniformLocation { canvas: id, key },
-    )
+    yuzuko_core::op::wrap_instance(scope, WebGLUniformLocation::new(id, key))
   };
   Ok(js_value(scope, object.into()))
 }
@@ -2298,7 +2295,7 @@ pub(crate) fn create_vertex_array_oes(scope: &mut v8::PinScope, id: u64) -> Js {
     id,
     KIND_VERTEX_ARRAY,
     |engine| engine.create_vertex_array(),
-    |key| WebGLVertexArrayObjectOES { canvas: id, key },
+    |key| WebGLVertexArrayObjectOES::new(id, key),
   )
 }
 

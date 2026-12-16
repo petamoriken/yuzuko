@@ -1598,6 +1598,14 @@ Yuzuko.test("getExtension enables a cap and queries report stored state", () => 
   assert(gl.getExtension("EXT_blend_minmax") === blend, "extension kept");
   gl.blendEquation(blend.MIN_EXT);
   assert(gl.getError() === gl.NO_ERROR, "cap restored");
+  assert(gl.isProgram(program) === false, "program invalidated");
+  assert(gl.getUniformLocation(program, "u_color") === null, "old uniform");
+  assert(gl.getError() === gl.INVALID_OPERATION, "old program");
+  const deleted = gl.createProgram();
+  assert(deleted, "deleted after restore");
+  gl.deleteProgram(deleted);
+  assert(gl.getUniformLocation(deleted, "u_color") === null, "deleted uniform");
+  assert(gl.getError() === gl.INVALID_VALUE, "deleted after restore");
 });
 
 function compiles(

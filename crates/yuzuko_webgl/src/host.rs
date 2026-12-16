@@ -53,6 +53,7 @@ pub(crate) fn ensure_hooks() {
 
 pub(crate) fn clear() {
   SLOTS.with(|slots| slots.borrow_mut().clear());
+  crate::epoch::clear();
 }
 
 pub(crate) fn insert(id: u64, engine: Engine) {
@@ -77,6 +78,7 @@ pub(crate) fn insert(id: u64, engine: Engine) {
       },
     );
   });
+  crate::epoch::insert(id);
 }
 
 pub(crate) fn alive(id: u64) -> bool {
@@ -266,6 +268,8 @@ fn restore_now(
   if !stored {
     return;
   }
+  // Names created before the loss are not names of this context.
+  crate::epoch::bump(id);
   let Some(target) = canvas_local(scope, canvas) else {
     return;
   };
@@ -372,8 +376,9 @@ where
   else {
     return Err(OpError::type_(expected));
   };
-  let (owner, key) = host.get().parts();
-  if owner != canvas {
+  let name = host.get();
+  let (owner, key) = name.parts();
+  if owner != canvas || name.epoch() != crate::epoch::current(canvas) {
     return Ok(ObjectRef::Foreign);
   }
   Ok(ObjectRef::Key(key))
@@ -390,8 +395,10 @@ where
 {
   let object = v8::Local::<v8::Object>::try_from(value).ok()?;
   let host = unsafe { yuzuko_core::op::host_ref::<T>(scope, object) }?;
-  let (owner, key) = host.get().parts();
-  (owner == canvas).then_some(key)
+  let name = host.get();
+  let (owner, key) = name.parts();
+  (owner == canvas && name.epoch() == crate::epoch::current(canvas))
+    .then_some(key)
 }
 
 pub(crate) fn is_buffer_source(
@@ -593,5 +600,6 @@ fn dispose(id: u64) {
   SLOTS.with(|slots| {
     slots.borrow_mut().remove(&id);
   });
+  crate::epoch::remove(id);
   crate::present::forget(id);
 }

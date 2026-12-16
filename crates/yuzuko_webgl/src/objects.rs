@@ -57,6 +57,7 @@ macro_rules! gl_named {
       base: WebGLObject,
       pub(crate) canvas: u64,
       pub(crate) key: u64,
+      epoch: u64,
     }
 
     unsafe impl v8::cppgc::GarbageCollected for $name {
@@ -78,6 +79,7 @@ macro_rules! gl_named {
           base: WebGLObject::new(),
           canvas,
           key,
+          epoch: crate::epoch::current(canvas),
         }
       }
     }
@@ -85,6 +87,10 @@ macro_rules! gl_named {
     impl GlName for $name {
       fn parts(&self) -> (u64, u64) {
         (self.canvas, self.key)
+      }
+
+      fn epoch(&self) -> u64 {
+        self.epoch
       }
     }
   )*};
@@ -95,6 +101,7 @@ macro_rules! gl_plain {
     pub(crate) struct $name {
       pub(crate) canvas: u64,
       pub(crate) key: u64,
+      epoch: u64,
     }
 
     unsafe impl v8::cppgc::GarbageCollected for $name {
@@ -108,9 +115,23 @@ macro_rules! gl_plain {
     #[op(name = $js)]
     impl $name {}
 
+    impl $name {
+      pub(crate) fn new(canvas: u64, key: u64) -> Self {
+        Self {
+          canvas,
+          key,
+          epoch: crate::epoch::current(canvas),
+        }
+      }
+    }
+
     impl GlName for $name {
       fn parts(&self) -> (u64, u64) {
         (self.canvas, self.key)
+      }
+
+      fn epoch(&self) -> u64 {
+        self.epoch
       }
     }
   )*};
@@ -118,6 +139,8 @@ macro_rules! gl_plain {
 
 pub(crate) trait GlName {
   fn parts(&self) -> (u64, u64);
+  /// Context generation captured when the name was created.
+  fn epoch(&self) -> u64;
 }
 
 gl_named! {
