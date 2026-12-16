@@ -3300,6 +3300,15 @@ fn lower_syntax(
       continue;
     }
     let Tok::Ident(name) = &tokens[i] else {
+      // GLSL ES 1.00 has no unsized array and no empty index. Desktop GLSL
+      // accepts `float f[];` and `f[];`. GLSL ES 3.00 uses `float[](...)`.
+      if cond_live(&conds)
+        && !language.essl3
+        && matches!(tokens[i], Tok::Sym('['))
+        && empty_array_brackets(&tokens, i)
+      {
+        return Err("an array needs a size or an index".to_string());
+      }
       out.push(tokens[i].clone());
       i += 1;
       continue;
@@ -5490,6 +5499,11 @@ fn reject_essl_declaration(
   if name == "const" && bare_const_uninitialized(tokens, index) {
     return Err("const must be initialized".to_string());
   }
+  // Desktop GLSL allows `int a[2][2]`. GLSL ES 1.00 and 3.00 allow one
+  // dimension. `m[0][1]` indexes a matrix and is not a declaration.
+  if is_value_type(name) && multidimensional_array(tokens, index) {
+    return Err("only one-dimensional arrays are allowed".to_string());
+  }
   if matches!(name, "attribute" | "varying")
     && declaration_initialized(tokens, index)
   {
@@ -5503,6 +5517,69 @@ fn is_float_type(name: &str) -> bool {
     name,
     "float" | "vec2" | "vec3" | "vec4" | "mat2" | "mat3" | "mat4"
   )
+}
+
+fn is_value_type(name: &str) -> bool {
+  matches!(
+    name,
+    "float"
+      | "int"
+      | "bool"
+      | "uint"
+      | "vec2"
+      | "vec3"
+      | "vec4"
+      | "ivec2"
+      | "ivec3"
+      | "ivec4"
+      | "bvec2"
+      | "bvec3"
+      | "bvec4"
+      | "uvec2"
+      | "uvec3"
+      | "uvec4"
+      | "mat2"
+      | "mat3"
+      | "mat4"
+  )
+}
+
+fn multidimensional_array(tokens: &[Tok], type_at: usize) -> bool {
+  let Some(name_at) = next_significant(tokens, type_at + 1) else {
+    return false;
+  };
+  if !matches!(tokens[name_at], Tok::Ident(_)) {
+    return false;
+  }
+  let Some(open) = next_significant(tokens, name_at + 1) else {
+    return false;
+  };
+  if !matches!(tokens[open], Tok::Sym('[')) {
+    return false;
+  }
+  let mut depth = 0i32;
+  let mut index = open;
+  while index < tokens.len() {
+    match &tokens[index] {
+      Tok::Sym('[') => depth += 1,
+      Tok::Sym(']') => {
+        depth -= 1;
+        if depth == 0 {
+          return next_significant(tokens, index + 1)
+            .is_some_and(|after| matches!(tokens[after], Tok::Sym('[')));
+        }
+      }
+      Tok::Sym(';') | Tok::Sym('=') if depth == 0 => return false,
+      _ => {}
+    }
+    index += 1;
+  }
+  false
+}
+
+fn empty_array_brackets(tokens: &[Tok], open: usize) -> bool {
+  next_significant(tokens, open + 1)
+    .is_some_and(|close| matches!(tokens[close], Tok::Sym(']')))
 }
 
 fn is_decimal_int(num: &str) -> bool {
@@ -7117,6 +7194,68 @@ mod tests {
     )
     .expect_err("attribute initializer");
     assert!(error.contains("attribute cannot be initialized"), "{error}");
+  }
+
+  #[test]
+  fn essl1_rejects_empty_brackets() {
+    let error = fragment(
+      "precision mediump float;\nvoid main(){ float f[5]; f[]; gl_FragColor = vec4(f[0]); }\n",
+      false,
+      ShaderCaps::default(),
+    )
+    .expect_err("empty index");
+    assert!(
+      error.contains("an array needs a size or an index"),
+      "{error}"
+    );
+    let error = fragment(
+      "precision mediump float;\nvoid main(){ float f[]; gl_FragColor = vec4(0.0); }\n",
+      false,
+      ShaderCaps::default(),
+    )
+    .expect_err("unsized array");
+    assert!(
+      error.contains("an array needs a size or an index"),
+      "{error}"
+    );
+    fragment(
+      "precision mediump float;\nvoid main(){ float f[2]; gl_FragColor = vec4(f[0]); }\n",
+      false,
+      ShaderCaps::default(),
+    )
+    .expect("sized array");
+    let error = fragment(
+      "precision mediump float;\nvoid main(){ int array[2][2]; gl_FragColor = vec4(float(array[0][0])); }\n",
+      false,
+      ShaderCaps::default(),
+    )
+    .expect_err("multidimensional array");
+    assert!(
+      error.contains("only one-dimensional arrays are allowed"),
+      "{error}"
+    );
+    fragment(
+      "precision mediump float;\nvoid main(){ int array[2]; gl_FragColor = vec4(float(array[0])); }\n",
+      false,
+      ShaderCaps::default(),
+    )
+    .expect("one dimension");
+    fragment(
+      "precision mediump float;\nvoid main(){ mat2 m = mat2(1.0, 0.0, 0.0, 1.0); gl_FragColor = vec4(m[0][1]); }\n",
+      false,
+      ShaderCaps::default(),
+    )
+    .expect("matrix index");
+    let error = fragment(
+      "#version 300 es\nprecision mediump float;\nout vec4 o;\nvoid main(){ float f[]; o = vec4(0.0); }\n",
+      true,
+      ShaderCaps::default(),
+    )
+    .expect_err("naga unsized local");
+    assert!(
+      !error.contains("an array needs a size or an index"),
+      "{error}"
+    );
   }
 
   #[test]
