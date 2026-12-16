@@ -18581,6 +18581,9 @@ interface GPURenderPassEncoder {
    * A sequence has three or four finite components. A dictionary requires
    * finite `r`, `g`, and `b`. `a` defaults to 1.
    *
+   * Each render pass starts at transparent black. A later pass does not
+   * inherit the constant.
+   *
    * After the pass has ended, this records a validation error and returns.
    * Calling `end` again records a validation error and returns.
    *

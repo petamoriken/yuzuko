@@ -2835,6 +2835,9 @@ fn replay_render(encoder: &mut wgpu::CommandEncoder, record: &PassRecord) {
     occlusion_query_set: record.occlusion.as_ref(),
     multiview_mask: None,
   });
+  // Each pass starts at transparent black. wgpu leaves the constant unset
+  // until this call, then rejects a draw that uses a constant blend factor.
+  pass.set_blend_constant(wgpu::Color::TRANSPARENT);
   let mut vertices = ReplayVertices::new();
   let mut immediates = ImmediateReplay::new();
   let mut stencil_reference = None;

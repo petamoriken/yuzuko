@@ -2208,8 +2208,119 @@ Yuzuko.test("blend changes a read-back pixel", async () => {
   assert(plain.g > 200 && plain.r < 40, `replace ${plain.r},${plain.g}`);
   assert(mixed.r > 80 && mixed.g > 80, `blend ${mixed.r},${mixed.g}`);
   assert(Math.abs(mixed.r - plain.r) > 40, "blend differs");
+  const untouched = await constantBlend(device, false);
+  assert(
+    untouched.r < 8 && untouched.g < 8 && untouched.b < 8,
+    `default constant ${untouched.r},${untouched.g},${untouched.b}`,
+  );
+  const painted = await constantBlend(device, true);
+  assert(painted.r > 200 && painted.a > 200, `set constant ${painted.r}`);
+  const reset = await constantBlendAcrossPasses(device);
+  assert(reset.r < 8 && reset.a < 8, `constant not inherited ${reset.r}`);
   device.destroy();
 });
+
+async function constantBlend(
+  device: GPUDevice,
+  setConstant: boolean,
+): Promise<ReturnType<typeof channels>> {
+  const color = colorTexture(device);
+  const module = device.createShaderModule({
+    code: depthShader("0.0", "1.0, 1.0, 1.0, 1.0"),
+  });
+  const pipeline = device.createRenderPipeline({
+    layout: "auto",
+    vertex: { module, entryPoint: "vs" },
+    fragment: {
+      module,
+      entryPoint: "fs",
+      targets: [{
+        format: "rgba8unorm",
+        blend: {
+          color: { srcFactor: "constant", dstFactor: "one" },
+          alpha: { srcFactor: "constant", dstFactor: "one" },
+        },
+      }],
+    },
+  });
+  const encoder = device.createCommandEncoder();
+  const pass = encoder.beginRenderPass({
+    colorAttachments: [{
+      view: color.createView(),
+      clearValue: { r: 0, g: 0, b: 0, a: 0 },
+      loadOp: "clear",
+      storeOp: "store",
+    }],
+  });
+  pass.setPipeline(pipeline);
+  if (setConstant) {
+    pass.setBlendConstant([1, 1, 1, 1]);
+  }
+  pass.draw(3);
+  pass.end();
+  device.pushErrorScope("validation");
+  const commands = encoder.finish();
+  assert(await device.popErrorScope() === null, "constant blend finish");
+  device.pushErrorScope("validation");
+  device.queue.submit([commands]);
+  assert(await device.popErrorScope() === null, "constant blend submit");
+  return channels(await readPixel(device, color, 8, 8), "rgba8unorm");
+}
+
+async function constantBlendAcrossPasses(
+  device: GPUDevice,
+): Promise<ReturnType<typeof channels>> {
+  const color = colorTexture(device);
+  const module = device.createShaderModule({
+    code: depthShader("0.0", "1.0, 1.0, 1.0, 1.0"),
+  });
+  const pipeline = device.createRenderPipeline({
+    layout: "auto",
+    vertex: { module, entryPoint: "vs" },
+    fragment: {
+      module,
+      entryPoint: "fs",
+      targets: [{
+        format: "rgba8unorm",
+        blend: {
+          color: { srcFactor: "constant", dstFactor: "one" },
+          alpha: { srcFactor: "constant", dstFactor: "one" },
+        },
+      }],
+    },
+  });
+  const encoder = device.createCommandEncoder();
+  const first = encoder.beginRenderPass({
+    colorAttachments: [{
+      view: color.createView(),
+      clearValue: { r: 0, g: 0, b: 0, a: 0 },
+      loadOp: "clear",
+      storeOp: "store",
+    }],
+  });
+  first.setPipeline(pipeline);
+  first.setBlendConstant([1, 1, 1, 1]);
+  first.draw(3);
+  first.end();
+  const second = encoder.beginRenderPass({
+    colorAttachments: [{
+      view: color.createView(),
+      clearValue: { r: 0, g: 0, b: 0, a: 0 },
+      loadOp: "clear",
+      storeOp: "store",
+    }],
+  });
+  second.setPipeline(pipeline);
+  second.draw(3);
+  second.end();
+  device.pushErrorScope("validation");
+  const commands = encoder.finish();
+  assert(await device.popErrorScope() === null, "inherited constant finish");
+  device.pushErrorScope("validation");
+  device.queue.submit([commands]);
+  assert(await device.popErrorScope() === null, "inherited constant submit");
+  return channels(await readPixel(device, color, 8, 8), "rgba8unorm");
+}
 
 async function coveredPixel(device: GPUDevice, alpha: string) {
   const multisample = device.createTexture({
