@@ -1555,7 +1555,7 @@ impl Engine {
     type_: u32,
     normalized: bool,
     stride: i32,
-    offset: i32,
+    offset: i64,
   ) {
     self.attrib_pointer(index, size, type_, normalized, stride, offset, false);
   }
@@ -1567,7 +1567,7 @@ impl Engine {
     size: i32,
     type_: u32,
     stride: i32,
-    offset: i32,
+    offset: i64,
   ) {
     if !matches!(type_, 0x1400..=0x1405) {
       self.set_error(INVALID_ENUM);
@@ -1584,18 +1584,20 @@ impl Engine {
     type_: u32,
     normalized: bool,
     stride: i32,
-    offset: i32,
+    offset: i64,
     integer: bool,
   ) {
+    // The stored offset is a signed 32-bit byte offset. A negative value, and
+    // one that does not fit, is `INVALID_VALUE` before any buffer check.
     if index as usize >= MAX_ATTRIBS
       || !(1..=4).contains(&size)
-      || stride < 0
-      || offset < 0
-      || stride > 255
+      || !(0..=255).contains(&stride)
+      || !(0..=i64::from(i32::MAX)).contains(&offset)
     {
       self.set_error(INVALID_VALUE);
       return;
     }
+    let offset = offset as i32;
     let component = type_size(type_);
     // WebGL 1 rejects desktop integer types. `FIXED` has no component size.
     if component == 0 || (self.version < 2 && matches!(type_, 0x1404 | 0x1405))
@@ -2707,6 +2709,16 @@ impl Engine {
     });
     let attribs = self.draw.vao.attribs;
     let current = self.draw.current;
+    // An enabled attribute with no buffer fails the draw even when the
+    // current program does not read it. A short buffer is checked only for
+    // an attribute that program reads.
+    if attribs
+      .iter()
+      .any(|attrib| attrib.enabled && attrib.buffer.is_none())
+    {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
     let mut steps = [255u8; MAX_ATTRIBS];
     let mut fetched = Vec::new();
     for input in &inputs {

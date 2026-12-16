@@ -3278,6 +3278,20 @@ mod tests {
     assert_ne!(engine.error(), 0);
     engine.vertex_attrib_pointer(0, 1, 0x1406, false, 256, 0);
     assert_ne!(engine.error(), 0);
+    engine.vertex_attrib_pointer(0, 1, 0x1406, false, 0, -8_000_000_000);
+    assert_eq!(engine.error(), 0x0501);
+    assert_eq!(engine.vertex_attrib_offset(0, 0x8645), 0);
+    engine.vertex_attrib_pointer(
+      0,
+      1,
+      0x1406,
+      false,
+      0,
+      i64::from(i32::MAX) + 1,
+    );
+    assert_eq!(engine.error(), 0x0501);
+    engine.vertex_attrib_i_pointer(0, 1, 0x1404, 0, -8_000_000_000);
+    assert_eq!(engine.error(), 0x0501);
 
     let mut engine = Engine::create(2, 1, 1, Attrs::default()).expect("gpu");
     engine.vertex_attrib_4f(0, [0.0, 1.0, 2.0, 3.0]);
@@ -3370,7 +3384,7 @@ mod tests {
         0x1406,
         false,
         64,
-        column as i32 * 16,
+        column as i64 * 16,
       );
       engine.enable_vertex_attrib(location);
       engine.vertex_attrib_divisor(location, 1);

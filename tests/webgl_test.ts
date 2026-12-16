@@ -234,6 +234,20 @@ Yuzuko.test("drawElements keeps clip Z of -1 and 1", () => {
   gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indices);
   gl.drawElements(gl.TRIANGLES, 3, gl.UNSIGNED_BYTE, 0);
   equal(read(gl, 1, 1), [0, 0, 255, 255], "far");
+  const position = gl.getAttribLocation(far, "a_pos");
+  assert(position >= 0, "position");
+  gl.enableVertexAttribArray(position + 1);
+  gl.drawElements(gl.TRIANGLES, 3, gl.UNSIGNED_BYTE, 0);
+  assert(
+    gl.getError() === gl.INVALID_OPERATION,
+    "enabled attribute without a buffer",
+  );
+  gl.disableVertexAttribArray(position + 1);
+  gl.vertexAttribPointer(position, 2, gl.FLOAT, false, 0, -2000000000 * 4);
+  assert(gl.getError() === gl.INVALID_VALUE, "negative attribute offset");
+  gl.drawElements(gl.TRIANGLES, 3, gl.UNSIGNED_BYTE, 0);
+  assert(gl.getError() === gl.NO_ERROR, "draw after rejected offset");
+  equal(read(gl, 1, 1), [0, 0, 255, 255], "offset rejected");
 });
 
 Yuzuko.test("depth, scissor, and cull change later pixels", () => {

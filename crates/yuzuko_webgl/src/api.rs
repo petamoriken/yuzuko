@@ -642,7 +642,9 @@ macro_rules! context_impl {
           u32::from_v8(scope, args.get(2))?,
           bool::from_v8(scope, args.get(3))?,
           i32::from_v8(scope, args.get(4))?,
-          i32::from_v8(scope, args.get(5))?,
+          // `GLintptr` is a WebIDL `long long`. ToInt32 would wrap
+          // `-8000000000` into a positive offset.
+          yuzuko_core::modulo_i64(f64::from_v8(scope, args.get(5))?),
         );
         Ok(())
       }
@@ -1520,7 +1522,7 @@ context_impl!(WebGL2RenderingContext, "WebGL2RenderingContext", true, {
       i32::from_v8(scope, args.get(1))?,
       u32::from_v8(scope, args.get(2))?,
       i32::from_v8(scope, args.get(3))?,
-      i32::from_v8(scope, args.get(4))?,
+      yuzuko_core::modulo_i64(f64::from_v8(scope, args.get(4))?),
     );
     Ok(())
   }

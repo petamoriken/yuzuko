@@ -771,7 +771,7 @@ pub(crate) fn vertex_attrib_pointer(
   type_: u32,
   normalized: bool,
   stride: i32,
-  offset: i32,
+  offset: i64,
 ) {
   let _ = host::with_engine(id, |engine| {
     engine
@@ -785,7 +785,7 @@ pub(crate) fn vertex_attrib_i_pointer(
   size: i32,
   type_: u32,
   stride: i32,
-  offset: i32,
+  offset: i64,
 ) {
   let _ = host::with_engine(id, |engine| {
     engine.vertex_attrib_i_pointer(index, size, type_, stride, offset);
