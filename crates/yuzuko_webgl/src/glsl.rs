@@ -2802,6 +2802,87 @@ fn is_decl_qualifier(name: &str) -> bool {
   )
 }
 
+/// GLSL ES 1.00 and 3.00 allow `precision <qual> int`, `float`, or a sampler.
+/// A vector, a matrix, `uint`, `void`, or a boolean is not that type.
+/// Desktop GLSL accepts the statement and the qualifier, and `strip` drops both.
+fn reject_illegal_precision(
+  tokens: &[Tok],
+  draw_buffers: bool,
+  derivatives: bool,
+  texture_lod: bool,
+  frag_depth: bool,
+) -> Result<(), String> {
+  let mut macros =
+    extension_macros(draw_buffers, derivatives, texture_lod, frag_depth);
+  let mut conds = Vec::new();
+  for (index, token) in tokens.iter().enumerate() {
+    if let Tok::Line(text) = token {
+      apply_directive(text, &mut macros, &mut conds)?;
+      continue;
+    }
+    if !cond_live(&conds) {
+      continue;
+    }
+    let Tok::Ident(name) = token else {
+      continue;
+    };
+    if name == "precision" {
+      reject_precision_statement(tokens, index)?;
+      continue;
+    }
+    if matches!(name.as_str(), "lowp" | "mediump" | "highp")
+      && let Some(next) = next_significant(tokens, index + 1)
+      && let Tok::Ident(type_name) = &tokens[next]
+      && boolean_type(type_name)
+    {
+      return Err("a boolean cannot have a precision qualifier".to_string());
+    }
+  }
+  Ok(())
+}
+
+fn reject_precision_statement(tokens: &[Tok], at: usize) -> Result<(), String> {
+  let message = "a default precision applies to int, float, or a sampler";
+  let Some(qual_at) = next_significant(tokens, at + 1) else {
+    return Err(message.to_string());
+  };
+  let Tok::Ident(qual) = &tokens[qual_at] else {
+    return Err(message.to_string());
+  };
+  if !matches!(qual.as_str(), "lowp" | "mediump" | "highp") {
+    return Err(message.to_string());
+  }
+  let Some(type_at) = next_significant(tokens, qual_at + 1) else {
+    return Err(message.to_string());
+  };
+  let Tok::Ident(name) = &tokens[type_at] else {
+    return Err(message.to_string());
+  };
+  if default_precision_type(name) {
+    Ok(())
+  } else {
+    Err(message.to_string())
+  }
+}
+
+fn default_precision_type(name: &str) -> bool {
+  matches!(name, "int" | "float")
+    || matches!(classify_type(name), Some(TypeKind::Sampler(_)))
+}
+
+fn boolean_type(name: &str) -> bool {
+  matches!(
+    classify_type(name),
+    Some(
+      TypeKind::Scalar(Scalar::Bool)
+        | TypeKind::Vector {
+          scalar: Scalar::Bool,
+          ..
+        }
+    )
+  )
+}
+
 fn extract_with(
   source: &str,
   draw_buffers: bool,
@@ -2811,19 +2892,26 @@ fn extract_with(
 ) -> Result<Extracted, String> {
   let raw = tokenize(source)?;
   // `strip` drops `#version` and both forms of precision. Desktop GLSL then
-  // accepts a sampler that GLSL ES 3.00 must reject, so the check sees the
-  // tokens first.
+  // accepts a sampler, a boolean precision, or a default precision for a
+  // vector that GLSL ES must reject, so those checks see the tokens first.
   let essl3 = raw
     .iter()
     .any(|token| matches!(token, Tok::Line(text) if version_is_300(text)));
+  let expanded = expand_macros(
+    raw.clone(),
+    draw_buffers,
+    derivatives,
+    texture_lod,
+    frag_depth,
+  )?;
+  reject_illegal_precision(
+    &expanded,
+    draw_buffers,
+    derivatives,
+    texture_lod,
+    frag_depth,
+  )?;
   if essl3 {
-    let expanded = expand_macros(
-      raw.clone(),
-      draw_buffers,
-      derivatives,
-      texture_lod,
-      frag_depth,
-    )?;
     reject_defaultless_samplers(
       &expanded,
       draw_buffers,
@@ -9516,6 +9604,92 @@ void main() {
       "void main() { mediump float zero = 0.0; gl_Position = vec4(zero); }\n";
     compile_shader(declared, Stage::Vertex, false, ShaderCaps::default())
       .expect("precision on a declaration");
+  }
+
+  #[test]
+  fn default_precision_and_boolean_precision_are_limited() {
+    let caps = ShaderCaps::default();
+    let error = fragment(
+      "precision mediump vec2;\nprecision mediump float;\nvoid main(){ gl_FragColor = vec4(1.0); }\n",
+      false,
+      caps,
+    )
+    .expect_err("vec2 statement");
+    assert!(
+      error.contains("a default precision applies to int, float, or a sampler"),
+      "{error}"
+    );
+    fragment(
+      "precision mediump void;\nprecision mediump float;\nvoid main(){ gl_FragColor = vec4(1.0); }\n",
+      false,
+      caps,
+    )
+    .expect_err("void statement");
+    fragment(
+      "precision mediump bool;\nprecision mediump float;\nvoid main(){ gl_FragColor = vec4(1.0); }\n",
+      false,
+      caps,
+    )
+    .expect_err("bool statement");
+    let error = fragment(
+      "#version 300 es\nprecision mediump float;\nprecision mediump uint;\nout vec4 o;\nvoid main(){ o = vec4(1.0); }\n",
+      true,
+      caps,
+    )
+    .expect_err("uint statement");
+    assert!(
+      error.contains("a default precision applies to int, float, or a sampler"),
+      "{error}"
+    );
+    fragment(
+      "#define T vec2\nprecision mediump T;\nprecision mediump float;\nvoid main(){ gl_FragColor = vec4(1.0); }\n",
+      false,
+      caps,
+    )
+    .expect_err("macro type");
+    fragment(
+      "#if 0\nprecision mediump vec2;\n#endif\nprecision mediump float;\nvoid main(){ gl_FragColor = vec4(1.0); }\n",
+      false,
+      caps,
+    )
+    .expect("dead branch");
+    fragment(
+      "precision mediump float;\nprecision highp int;\nprecision lowp sampler2D;\nvoid main(){ gl_FragColor = vec4(1.0); }\n",
+      false,
+      caps,
+    )
+    .expect("legal statements");
+    let error = compile_shader(
+      "void main(){ mediump bool fail = true; gl_Position = vec4(0.0); }\n",
+      Stage::Vertex,
+      false,
+      caps,
+    )
+    .expect_err("bool variable");
+    assert!(
+      error.contains("a boolean cannot have a precision qualifier"),
+      "{error}"
+    );
+    compile_shader(
+      "void main(){ mediump bvec4 fail = bvec4(true); gl_Position = vec4(0.0); }\n",
+      Stage::Vertex,
+      false,
+      caps,
+    )
+    .expect_err("bvec4");
+    compile_shader(
+      "void main(){ mediump float ok = 1.0; gl_Position = vec4(ok); }\n",
+      Stage::Vertex,
+      false,
+      caps,
+    )
+    .expect("float variable");
+    fragment(
+      "#version 300 es\nprecision highp float;\nout vec4 o;\nvoid main(){ mediump bool b = true; o = vec4(0.0); }\n",
+      true,
+      caps,
+    )
+    .expect_err("essl3 bool");
   }
 
   #[test]
