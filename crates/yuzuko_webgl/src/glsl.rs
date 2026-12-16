@@ -3937,6 +3937,14 @@ fn insert_locations(
   // past the eight attribute slots.
   let mut macros = HashMap::new();
   let mut conds = Vec::new();
+  // GLSL ES allows one fragment output, including an array, to omit its
+  // location. Every output needs a location when the shader declares more
+  // than one.
+  struct FragDecl {
+    explicit: bool,
+    variables: u32,
+  }
+  let mut frag_decls = Vec::new();
   let mut i = 0;
   while i < tokens.len() {
     count_live_group(&tokens[i], &conds, &mut depth, &mut parens);
@@ -3961,8 +3969,17 @@ fn insert_locations(
         } else {
           None
         };
-        let type_at = next_significant(tokens, i + 1)
+        let mut type_at = next_significant(tokens, i + 1)
           .ok_or_else(|| "expected a type".to_string())?;
+        while let Tok::Ident(qualifier) = &tokens[type_at]
+          && matches!(
+            qualifier.as_str(),
+            "highp" | "mediump" | "lowp" | "precise"
+          )
+        {
+          type_at = next_significant(tokens, type_at + 1)
+            .ok_or_else(|| "expected a type".to_string())?;
+        }
         let Tok::Ident(type_name) = &tokens[type_at] else {
           return Err("expected a type".to_string());
         };
@@ -3971,6 +3988,7 @@ fn insert_locations(
           continue;
         }
         let type_name = type_name.clone();
+        let outputs_before = outputs.len();
         let mut cursor = type_at + 1;
         let mut ordinal = 0u32;
         let mut first_location = None;
@@ -4084,10 +4102,24 @@ fn insert_locations(
         {
           inserts.insert(start, location);
         }
+        if stage == Stage::Fragment && name == "out" {
+          let added = outputs.len() - outputs_before;
+          if added > 0 {
+            frag_decls.push(FragDecl {
+              explicit: explicit.is_some(),
+              variables: added as u32,
+            });
+          }
+        }
       }
       _ => {}
     }
     i += 1;
+  }
+  let several =
+    frag_decls.len() > 1 || frag_decls.iter().any(|decl| decl.variables > 1);
+  if several && frag_decls.iter().any(|decl| !decl.explicit) {
+    return Err("fragment outputs need explicit locations".to_string());
   }
   if let Some(start) = deferred_vertex_id {
     let location = allocate_location(&mut used_in);
@@ -4133,7 +4165,15 @@ fn qualifier_start(tokens: &[Tok], io_at: usize) -> usize {
       Tok::Ident(name)
         if matches!(
           name.as_str(),
-          "flat" | "smooth" | "centroid" | "noperspective" | "invariant"
+          "flat"
+            | "smooth"
+            | "centroid"
+            | "noperspective"
+            | "invariant"
+            | "highp"
+            | "mediump"
+            | "lowp"
+            | "precise"
         ) =>
       {
         start = prev;
@@ -6117,7 +6157,7 @@ mod tests {
     assert_eq!(location("fragColor1").elements, 1);
 
     let array = "#version 300 es\nprecision mediump float;\nout vec4 fragColor[2];\nout vec4 extra;\nvoid main() {\n  fragColor[0] = vec4(0.0);\n  fragColor[1] = vec4(0.0);\n  extra = vec4(0.0);\n}\n";
-    let (_, fragment, _) = link_sources(
+    let error = link_sources(
       vertex,
       array,
       true,
@@ -6125,25 +6165,89 @@ mod tests {
       ShaderCaps::default(),
       &HashMap::new(),
     )
-    .unwrap_or_else(|error| panic!("{error}"));
+    .expect_err("two outputs");
+    assert!(
+      error.contains("fragment outputs need explicit locations"),
+      "{error}"
+    );
+  }
+
+  #[test]
+  fn fragment_outputs_need_explicit_locations() {
+    let vertex = "#version 300 es\nvoid main() { gl_Position = vec4(0.0, 0.0, 0.0, 1.0); }\n";
+    let link = |fragment: &str| {
+      link_sources(
+        vertex,
+        fragment,
+        true,
+        ShaderCaps::default(),
+        ShaderCaps::default(),
+        &HashMap::new(),
+      )
+    };
+    let missing = "#version 300 es\nprecision mediump float;\nout mediump vec4 color0;\nout mediump vec4 color1;\nvoid main() {\n  color0 = vec4(1.0, 0.0, 0.0, 1.0);\n  color1 = vec4(0.0, 1.0, 0.0, 1.0);\n}\n";
+    let error = link(missing).expect_err("precision outputs");
+    assert!(
+      error.contains("fragment outputs need explicit locations"),
+      "{error}"
+    );
+    let comma = "#version 300 es\nprecision mediump float;\nout vec4 a, b;\nvoid main() { a = vec4(0.0); b = vec4(0.0); }\n";
+    let error = link(comma).expect_err("two names");
+    assert!(
+      error.contains("fragment outputs need explicit locations"),
+      "{error}"
+    );
+    let mixed = "#version 300 es\nprecision mediump float;\nlayout(location = 0) out vec4 a;\nout vec4 b;\nvoid main() { a = vec4(0.0); b = vec4(0.0); }\n";
+    let error = link(mixed).expect_err("one location");
+    assert!(
+      error.contains("fragment outputs need explicit locations"),
+      "{error}"
+    );
+    let single = "#version 300 es\nprecision mediump float;\nout mediump vec4 color0;\nvoid main() { color0 = vec4(1.0); }\n";
+    let (_, fragment, _) = link(single).expect("one output");
+    assert_eq!(fragment.outputs.len(), 1);
+    assert_eq!(fragment.outputs[0].name, "color0");
+    assert_eq!(fragment.outputs[0].location, 0);
+    assert!(fragment.source.contains("layout(location = 0)"));
+    assert!(fragment.source.contains("color0"));
+    let array = "#version 300 es\nprecision mediump float;\nout vec4 fragColor[2];\nvoid main() {\n  fragColor[0] = vec4(0.0);\n  fragColor[1] = vec4(0.0);\n}\n";
+    let (_, fragment, _) = link(array).expect("one array");
     let frag = fragment
       .outputs
       .iter()
       .find(|var| var.name == "fragColor")
       .unwrap();
-    let extra = fragment
-      .outputs
-      .iter()
-      .find(|var| var.name == "extra")
-      .unwrap();
     assert_eq!(frag.location, 0);
     assert_eq!(frag.elements, 2);
-    assert_eq!(extra.location, 2);
     assert!(
       fragment
         .source
         .contains("layout(location = 0) out vec4 fragColor[2]")
     );
+    let located = "#version 300 es\nprecision mediump float;\nlayout(location = 1) out mediump vec4 color0;\nlayout(location = 0) out mediump vec4 color1;\nvoid main() {\n  color0 = vec4(0.0);\n  color1 = vec4(0.0);\n}\n";
+    let (_, fragment, _) = link(located).expect("explicit locations");
+    let at = |name: &str| {
+      fragment
+        .outputs
+        .iter()
+        .find(|var| var.name == name)
+        .unwrap()
+        .location
+    };
+    assert_eq!(at("color0"), 1);
+    assert_eq!(at("color1"), 0);
+    let pair = "#version 300 es\nprecision mediump float;\nlayout(location = 2) out vec4 a, b;\nvoid main() { a = vec4(0.0); b = vec4(0.0); }\n";
+    let (_, fragment, _) = link(pair).expect("one explicit declaration");
+    let at = |name: &str| {
+      fragment
+        .outputs
+        .iter()
+        .find(|var| var.name == name)
+        .unwrap()
+        .location
+    };
+    assert_eq!(at("a"), 2);
+    assert_eq!(at("b"), 3);
   }
 
   #[test]
