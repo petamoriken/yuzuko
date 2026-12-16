@@ -536,6 +536,10 @@ impl GpuQueue {
       state::report_validation(buffer.device_id(), "The buffer is destroyed");
       return Ok(());
     }
+    if buffer.map_blocks_use() {
+      state::report_validation(self.device_id, "The buffer is mapped");
+      return Ok(());
+    }
     let handle = state::handle(self.device_id)?;
     handle.queue.write_buffer(&gpu, offset.0, &bytes);
     Ok(())

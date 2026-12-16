@@ -59,6 +59,9 @@ pub struct GpuBuffer {
   pending: RefCell<Option<PendingMap>>,
   /// Bumped when a pending map is aborted so the later task does nothing.
   map_generation: Cell<u64>,
+  /// True while `mapState` is `"pending"` or `"mapped"`. `writeBuffer` and
+  /// `submit` read it at the call. Recording a copy does not.
+  map_in_use: Arc<AtomicBool>,
   /// Identifies this buffer's entries in `LIVE_MAPPINGS`.
   mapping_owner: u64,
   label: ObjectLabel,
@@ -103,6 +106,7 @@ impl GpuBuffer {
       mapped: RefCell::new(None),
       pending: RefCell::new(None),
       map_generation: Cell::new(0),
+      map_in_use: Arc::new(AtomicBool::new(false)),
       mapping_owner: NEXT_MAPPING_OWNER
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed),
       label: ObjectLabel::new(label),
@@ -113,6 +117,7 @@ impl GpuBuffer {
     let Some(mut mapped) = self.mapped.borrow_mut().take() else {
       return;
     };
+    self.map_in_use.store(false, Ordering::SeqCst);
     if writeback {
       absorb_views(scope, &mut mapped);
     }
@@ -145,6 +150,14 @@ impl GpuBuffer {
         .write_buffer(&buffer, mapped.offset, &mapped.bytes);
     }
     detach_views(scope, &mapped);
+  }
+
+  pub(crate) fn map_blocks_use(&self) -> bool {
+    self.map_in_use.load(Ordering::SeqCst)
+  }
+
+  pub(crate) fn map_use_flag(&self) -> Arc<AtomicBool> {
+    Arc::clone(&self.map_in_use)
   }
 
   pub(crate) fn alive(&self) -> Result<wgpu::Buffer, OpError> {
@@ -234,6 +247,7 @@ impl GpuBuffer {
     if pending.is_none() {
       return;
     }
+    self.map_in_use.store(false, Ordering::SeqCst);
     self
       .map_generation
       .set(self.map_generation.get().wrapping_add(1));
@@ -262,6 +276,7 @@ impl GpuBuffer {
       resolver: v8::Global::new(scope, resolver),
       action,
     });
+    self.map_in_use.store(true, Ordering::SeqCst);
     let object = v8::Global::new(scope, object);
     // A macrotask, not a microtask. `mapState` stays `"pending"` until the
     // caller's `queueMicrotask` has run.
@@ -296,7 +311,10 @@ impl GpuBuffer {
     };
     let resolver = v8::Local::new(scope, &pending.resolver);
     match error {
-      Some(error) => js::reject(scope, resolver, error),
+      Some(error) => {
+        self.map_in_use.store(false, Ordering::SeqCst);
+        js::reject(scope, resolver, error);
+      }
       None => {
         let value: v8::Local<v8::Value> = v8::undefined(scope).into();
         resolver.resolve(scope, value);
@@ -1805,6 +1823,7 @@ pub fn create_buffer(
       views: Vec::new(),
       gpu_mapped,
     });
+    gpu.map_in_use.store(true, Ordering::SeqCst);
   }
   Ok(New(gpu))
 }

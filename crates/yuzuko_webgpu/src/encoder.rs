@@ -33,6 +33,10 @@ struct EncoderSlot {
   /// Textures attached to a render pass. `submit` rejects the buffer when
   /// any of them is destroyed, including a destroy that happens after `finish`.
   destroyed: Vec<Arc<AtomicBool>>,
+  /// Buffers copied by this encoder. `submit` rejects the command buffer
+  /// when one of them is pending or mapped, including a map that starts
+  /// after `finish`.
+  map_in_use: Vec<Arc<AtomicBool>>,
   /// Replay panicked because the shared device was already lost. `finish`
   /// must not turn that into a validation error.
   device_lost: bool,
@@ -404,6 +408,7 @@ impl GpuCommandEncoder {
           invalid: false,
           submit_destroyed: false,
           destroyed: Vec::new(),
+          map_in_use: Vec::new(),
           device_lost: false,
           debug_depth: 0,
           max_texture_dimension_2d: limits.max_texture_dimension_2d,
@@ -622,6 +627,8 @@ impl GpuCommandEncoder {
     }
     let destination_buffer = destination.alive()?;
     let source_buffer = source.alive()?;
+    note_buffer_map(self.id, source)?;
+    note_buffer_map(self.id, destination)?;
     with_idle_encoder(self.id, |encoder| {
       encoder.copy_buffer_to_buffer(
         &source_buffer,
@@ -670,6 +677,7 @@ impl GpuCommandEncoder {
     {
       return Ok(());
     }
+    note_buffer_map(self.id, buffer)?;
     let texture = texture.wgpu_texture().ok_or_else(|| {
       OpError::dom("InvalidStateError", "The texture is destroyed")
     })?;
@@ -755,6 +763,7 @@ impl GpuCommandEncoder {
     {
       return Ok(());
     }
+    note_buffer_map(self.id, buffer)?;
     let buffer = buffer.alive()?;
     let texture = texture.wgpu_texture().ok_or_else(|| {
       OpError::dom("InvalidStateError", "The texture is destroyed")
@@ -992,6 +1001,7 @@ impl GpuCommandEncoder {
         submit_destroyed: Cell::new(false),
         invalid: Cell::new(true),
         destroyed: Vec::new(),
+        map_in_use: Vec::new(),
         device_id,
         label: ObjectLabel::new(descriptor_label(scope, descriptor)?),
       }));
@@ -1035,6 +1045,7 @@ impl GpuCommandEncoder {
         slot.device_id,
         slot.submit_destroyed,
         std::mem::take(&mut slot.destroyed),
+        std::mem::take(&mut slot.map_in_use),
       )))
     })?;
     let Some((
@@ -1044,6 +1055,7 @@ impl GpuCommandEncoder {
       device_id,
       submit_destroyed,
       destroyed,
+      map_in_use,
     )) = encoded
     else {
       return Ok(New(GpuCommandBuffer {
@@ -1051,6 +1063,7 @@ impl GpuCommandEncoder {
         submit_destroyed: Cell::new(false),
         invalid: Cell::new(true),
         destroyed: Vec::new(),
+        map_in_use: Vec::new(),
         device_id: encoder_device(self.id)?,
         label: ObjectLabel::new(descriptor_label(scope, descriptor)?),
       }));
@@ -1071,6 +1084,7 @@ impl GpuCommandEncoder {
         submit_destroyed: Cell::new(submit_destroyed),
         invalid: Cell::new(true),
         destroyed,
+        map_in_use,
         device_id,
         label: ObjectLabel::new(descriptor_label(scope, descriptor)?),
       }));
@@ -1099,6 +1113,7 @@ impl GpuCommandEncoder {
       submit_destroyed: Cell::new(submit_destroyed),
       invalid: Cell::new(invalid),
       destroyed,
+      map_in_use,
       device_id,
       label: ObjectLabel::new(descriptor_label(scope, descriptor)?),
     }))
@@ -1112,6 +1127,9 @@ pub struct GpuCommandBuffer {
   /// Attachments from the recording. Checked at `submit`, so a texture
   /// destroyed after `finish` still rejects the buffer.
   destroyed: Vec<Arc<AtomicBool>>,
+  /// Copied buffers. Checked at `submit`, so a map that starts after
+  /// `finish` still rejects the buffer.
+  map_in_use: Vec<Arc<AtomicBool>>,
   device_id: u64,
   label: ObjectLabel,
 }
@@ -1138,7 +1156,11 @@ impl GpuCommandBuffer {
     release_live_command_buffer();
     let destroyed =
       self.submit_destroyed.get() || any_destroyed(&self.destroyed);
-    Some((buffer, destroyed, self.invalid.get()))
+    let mapped = self
+      .map_in_use
+      .iter()
+      .any(|flag| flag.load(Ordering::Acquire));
+    Some((buffer, destroyed, self.invalid.get() || mapped))
   }
 
   pub fn device_id(&self) -> u64 {
@@ -4305,6 +4327,23 @@ fn invalidate_encoder(id: u64) -> Result<(), OpError> {
       return Ok(());
     }
     slot.invalid = true;
+    Ok(())
+  })
+}
+
+fn note_buffer_map(
+  id: u64,
+  buffer: &resource::GpuBuffer,
+) -> Result<(), OpError> {
+  ENCODERS.with(|encoders| {
+    let mut encoders = encoders.borrow_mut();
+    let slot = encoders.get_mut(&id).ok_or_else(|| {
+      OpError::dom("InvalidStateError", "The command encoder is finished")
+    })?;
+    if command_stopped(slot) {
+      return Ok(());
+    }
+    slot.map_in_use.push(buffer.map_use_flag());
     Ok(())
   })
 }

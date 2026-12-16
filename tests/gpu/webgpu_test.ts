@@ -3364,6 +3364,24 @@ Yuzuko.test("published WebGPU members match the created objects", async () => {
   assert(buffer.mapState === "unmapped", "unmapped");
   const mapping = buffer.mapAsync(GPUMapMode.READ);
   assert(buffer.mapState === "pending", "pending after mapAsync");
+  device.pushErrorScope("validation");
+  device.queue.writeBuffer(buffer, 0, new Uint8Array(4));
+  assert(
+    await device.popErrorScope() instanceof GPUValidationError,
+    "writeBuffer while pending",
+  );
+  const copySource = device.createBuffer({
+    size: 16,
+    usage: GPUBufferUsage.COPY_SRC,
+  });
+  device.pushErrorScope("validation");
+  const pendingEncoder = device.createCommandEncoder();
+  pendingEncoder.copyBufferToBuffer(copySource, 0, buffer, 0, 4);
+  device.queue.submit([pendingEncoder.finish()]);
+  assert(
+    await device.popErrorScope() instanceof GPUValidationError,
+    "submit while pending",
+  );
   await mapping;
   assert(buffer.mapState === "mapped", "mapped after mapAsync");
   buffer.unmap();

@@ -17136,6 +17136,9 @@ interface GPUQueue {
    * The **`writeBuffer()`** method of the GPUQueue interface writes a provided
    * data source into a given GPUBuffer.
    *
+   * A buffer whose map state is `"pending"` or `"mapped"` records a validation
+   * error and is not written.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUQueue/writeBuffer)
    */
   writeBuffer(
@@ -17166,7 +17169,9 @@ interface GPUQueue {
    *
    * A command buffer that was already submitted, is listed twice, belongs to
    * another device, or was finished from an invalid encoder records a
-   * validation error. Every buffer in the call becomes invalid.
+   * validation error. Every buffer in the call becomes invalid. A command
+   * buffer that copies a buffer whose map state is `"pending"` or `"mapped"`
+   * records a validation error and is not submitted.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUQueue/submit)
    */
