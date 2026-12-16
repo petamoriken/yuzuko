@@ -6751,6 +6751,89 @@ Yuzuko.test("device-timeline validation follows the WebGPU spec", async () => {
   });
   assert(await device.popErrorScope() === null, "inter-stage match");
 
+  const storageLimit = device.limits.maxComputeWorkgroupStorageSize;
+  const overUnits = Math.floor(storageLimit / 16) + 1;
+  const overStorageCode = `
+    var<workgroup> data: array<vec4<f32>, ${overUnits}>;
+    @compute @workgroup_size(1) fn main() {
+      data[0] = data[${overUnits - 1}];
+    }
+  `;
+  device.pushErrorScope("validation");
+  const overStorage = device.createComputePipeline({
+    layout: "auto",
+    compute: { module: device.createShaderModule({ code: overStorageCode }) },
+  });
+  assert(overStorage instanceof GPUComputePipeline, "workgroup pipeline");
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "workgroup over limit",
+  );
+  const asyncStorage = await device
+    .createComputePipelineAsync({
+      layout: "auto",
+      compute: {
+        module: device.createShaderModule({ code: overStorageCode }),
+      },
+    })
+    .then(
+      () => false,
+      (error: unknown) => error instanceof GPUPipelineError,
+    );
+  assert(asyncStorage, "async workgroup storage");
+  const atUnits = Math.floor(storageLimit / 16);
+  device.pushErrorScope("validation");
+  device.createComputePipeline({
+    layout: "auto",
+    compute: {
+      module: device.createShaderModule({
+        code: `
+          var<workgroup> data: array<vec4<f32>, ${atUnits}>;
+          @compute @workgroup_size(1) fn main() {
+            data[0] = data[${atUnits - 1}];
+          }
+        `,
+      }),
+    },
+  });
+  assert(await device.popErrorScope() === null, "workgroup at limit");
+  device.pushErrorScope("validation");
+  device.createComputePipeline({
+    layout: "auto",
+    compute: {
+      module: device.createShaderModule({
+        code: `
+          var<workgroup> unused: array<vec4<f32>, ${overUnits}>;
+          var<workgroup> used: vec4<f32>;
+          @compute @workgroup_size(1) fn main() {
+            used = vec4f(used.x, 0, 0, 1);
+          }
+        `,
+      }),
+    },
+  });
+  assert(await device.popErrorScope() === null, "unused workgroup storage");
+  device.pushErrorScope("validation");
+  device.createComputePipeline({
+    layout: "auto",
+    compute: {
+      module: device.createShaderModule({
+        code: `
+          override count: u32;
+          var<workgroup> data: array<vec4<f32>, count>;
+          @compute @workgroup_size(1) fn main() {
+            data[0] = data[0];
+          }
+        `,
+      }),
+      constants: { count: overUnits },
+    },
+  });
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "override workgroup storage",
+  );
+
   device.destroy();
 });
 

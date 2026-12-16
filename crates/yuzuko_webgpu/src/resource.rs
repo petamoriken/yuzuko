@@ -2931,7 +2931,22 @@ pub fn create_compute_pipeline(
       "A depth texture cannot use a filtering sampler",
     );
   }
-  let pipeline = if sample_invalid {
+  // The shared wgpu device may allow more workgroup storage than this
+  // JavaScript device reports. Compare the entry point's used variables
+  // with the reported limit before wgpu accepts the shader.
+  let storage_invalid = workgroup_storage_exceeds(
+    device_id,
+    &module.source,
+    entry.as_deref(),
+    &constants,
+  );
+  if storage_invalid {
+    crate::state::report_validation(
+      device_id,
+      "The workgroup storage exceeds maxComputeWorkgroupStorageSize",
+    );
+  }
+  let pipeline = if sample_invalid || storage_invalid {
     None
   } else {
     Some(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
@@ -2958,8 +2973,9 @@ pub fn create_compute_pipeline(
       explicit.as_ref().map(GpuPipelineLayout::immediate_size),
     ),
     other => {
-      // A depth texture paired with a filtering sampler already recorded
-      // its own error. WebGPU still returns a pipeline.
+      // A depth texture paired with a filtering sampler, or workgroup
+      // storage past the reported limit, already recorded its own error.
+      // WebGPU still returns a pipeline.
       if other.is_some() {
         crate::state::report_validation(
           device_id,
@@ -4087,6 +4103,166 @@ fn inter_stage_type_invalid(
         && (output.components != input.components || output.kind != input.kind)
     })
   })
+}
+
+/// Workgroup variables statically used by the compute entry point, each
+/// rounded up to 16 bytes, must fit in `maxComputeWorkgroupStorageSize`.
+/// An omitted entry point with several entries, a parse failure, or a size
+/// that is not fixed until pipeline creation leaves the check to wgpu.
+fn workgroup_storage_exceeds(
+  device_id: u64,
+  source: &str,
+  entry: Option<&str>,
+  constants: &[(String, f64)],
+) -> bool {
+  let Ok(limit) = crate::device::reported_limit_named(
+    device_id,
+    "maxComputeWorkgroupStorageSize",
+  ) else {
+    return false;
+  };
+  let source = admit_subgroup_enable(source);
+  let Ok(module) = naga::front::wgsl::parse_str(source.as_ref()) else {
+    return false;
+  };
+  let FragmentEntry::One(function) =
+    stage_entry(&module, naga::ShaderStage::Compute, entry)
+  else {
+    return false;
+  };
+  let mut seen = Vec::new();
+  let mut used = Vec::new();
+  workgroup_globals_used(&module, function, &mut seen, &mut used);
+  let Some(total) = workgroup_storage_bytes(&module, &used, constants) else {
+    return false;
+  };
+  total > limit
+}
+
+fn workgroup_globals_used(
+  module: &naga::Module,
+  function: &naga::Function,
+  seen: &mut Vec<usize>,
+  used: &mut Vec<naga::Handle<naga::GlobalVariable>>,
+) {
+  for (_, expression) in function.expressions.iter() {
+    let naga::Expression::GlobalVariable(handle) = expression else {
+      continue;
+    };
+    if !used.contains(handle) {
+      used.push(*handle);
+    }
+  }
+  let mut calls = Vec::new();
+  collect_function_calls(&function.body, &mut calls);
+  for handle in calls {
+    let index = handle.index();
+    if seen.contains(&index) {
+      continue;
+    }
+    seen.push(index);
+    workgroup_globals_used(module, &module.functions[handle], seen, used);
+  }
+}
+
+/// `None` when a used variable's size stays unknown. An override-expression
+/// array length uses the pipeline constant of that name or numeric id.
+fn workgroup_storage_bytes(
+  module: &naga::Module,
+  used: &[naga::Handle<naga::GlobalVariable>],
+  constants: &[(String, f64)],
+) -> Option<u32> {
+  let context = naga::proc::GlobalCtx {
+    types: &module.types,
+    constants: &module.constants,
+    overrides: &module.overrides,
+    global_expressions: &module.global_expressions,
+  };
+  let mut total = 0u32;
+  for handle in used {
+    let variable = &module.global_variables[*handle];
+    if variable.space != naga::AddressSpace::WorkGroup {
+      continue;
+    }
+    let size = concrete_type_size(
+      &module.types[variable.ty].inner,
+      module,
+      constants,
+      context,
+    )?;
+    // WebGPU rounds each workgroup variable up to 16 bytes.
+    let padded = size.saturating_add(15) & !15;
+    total = total.saturating_add(padded);
+  }
+  Some(total)
+}
+
+fn concrete_type_size(
+  inner: &naga::TypeInner,
+  module: &naga::Module,
+  constants: &[(String, f64)],
+  context: naga::proc::GlobalCtx<'_>,
+) -> Option<u32> {
+  match inner {
+    naga::TypeInner::Array { base, size, stride } => {
+      if type_size_is_pending(&module.types[*base].inner, module) {
+        return None;
+      }
+      let count = match size {
+        naga::ArraySize::Constant(count) => count.get(),
+        naga::ArraySize::Pending(handle) => {
+          override_count(module, *handle, constants)?
+        }
+        naga::ArraySize::Dynamic => return None,
+      };
+      count.checked_mul(*stride)
+    }
+    naga::TypeInner::Struct { members, span } => {
+      if members.iter().any(|member| {
+        type_size_is_pending(&module.types[member.ty].inner, module)
+      }) {
+        return None;
+      }
+      Some(*span)
+    }
+    other => other.try_size(context),
+  }
+}
+
+fn override_count(
+  module: &naga::Module,
+  handle: naga::Handle<naga::Override>,
+  constants: &[(String, f64)],
+) -> Option<u32> {
+  let over = &module.overrides[handle];
+  let value = constants.iter().find_map(|(key, value)| {
+    let named = over.name.as_ref().is_some_and(|name| name == key);
+    let numbered = over.id.is_some_and(|id| key == &id.to_string());
+    (named || numbered).then_some(*value)
+  })?;
+  if !value.is_finite() || value < 0.0 || value > f64::from(u32::MAX) {
+    return None;
+  }
+  if value.fract() != 0.0 {
+    return None;
+  }
+  Some(value as u32)
+}
+
+fn type_size_is_pending(
+  inner: &naga::TypeInner,
+  module: &naga::Module,
+) -> bool {
+  match inner {
+    naga::TypeInner::Array { base, size, .. } => {
+      !matches!(size, naga::ArraySize::Constant(_))
+        || type_size_is_pending(&module.types[*base].inner, module)
+    }
+    naga::TypeInner::Struct { members, .. } => members.iter().any(|member| {
+      type_size_is_pending(&module.types[member.ty].inner, module)
+    }),
+    _ => false,
+  }
 }
 
 /// WebGPU rejects a depth texture sampled with a filtering sampler.

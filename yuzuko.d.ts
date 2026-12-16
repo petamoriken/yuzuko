@@ -16893,7 +16893,10 @@ interface GPUDevice extends EventTarget {
    * A shader module or pipeline layout from another device records a validation
    * error, and the pipeline is still returned. A depth texture sampled with a
    * filtering sampler records a validation error, and the pipeline is still
-   * returned.
+   * returned. Workgroup variables statically used by the entry point, each
+   * rounded up to 16 bytes, must fit in `maxComputeWorkgroupStorageSize`. An
+   * override-expression array length uses that pipeline constant. A larger
+   * total records a validation error, and the pipeline is still returned.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/createComputePipeline)
    */
@@ -16910,6 +16913,7 @@ interface GPUDevice extends EventTarget {
    * The promise is already settled. Compilation runs on the calling thread. A
    * pipeline validation error rejects `GPUPipelineError` with reason
    * `"validation"`. A depth texture sampled with a filtering sampler is that
+   * error. Workgroup storage past `maxComputeWorkgroupStorageSize` is that
    * error.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/createComputePipelineAsync)
