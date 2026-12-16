@@ -3581,6 +3581,12 @@ fn parse_declarators(
       return Err("expected a uniform name".to_string());
     };
     let name = name.clone();
+    // A uniform is removed from the token stream, so the later declaration
+    // walk never sees this name. `gl_FragColor` is a built-in use, not a
+    // uniform.
+    if name.starts_with("gl_") {
+      return Err(format!("reserved identifier {name}"));
+    }
     cursor = name_at + 1;
     let mut count = 1u32;
     let mut array = false;
@@ -9566,6 +9572,10 @@ void main() {
     )
     .expect_err("declared gl_ name");
     assert!(error.contains("reserved identifier gl_int"), "{error}");
+    let uniform = "precision mediump float;\nuniform float gl_foo;\nvoid main() { gl_FragColor = vec4(gl_foo, 0.0, 0.0, 1.0); }\n";
+    let error =
+      fragment(uniform, false, ShaderCaps::default()).expect_err("gl uniform");
+    assert!(error.contains("reserved identifier gl_foo"), "{error}");
     fragment(
       "precision mediump float;\nvoid main(){ int a, gl_b; gl_FragColor = vec4(float(a)); }\n",
       false,
