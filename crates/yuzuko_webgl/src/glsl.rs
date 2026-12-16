@@ -327,6 +327,7 @@ fn prepare_with(
     vertex_caps.derivatives,
     vertex_caps.texture_lod,
     vertex_caps.frag_depth,
+    false,
   )?;
   let fs = extract_with(
     fragment,
@@ -334,6 +335,7 @@ fn prepare_with(
     fragment_caps.derivatives,
     fragment_caps.texture_lod,
     fragment_caps.frag_depth,
+    true,
   )?;
   let mut members = vs.members;
   for member in fs.members {
@@ -473,6 +475,7 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
     input.caps.derivatives,
     input.caps.texture_lod,
     input.caps.frag_depth,
+    input.stage == Stage::Fragment,
   )?;
   reject_webgl_reserved(&extracted.tokens)?;
   let tokens = expand_infinite_float_literals(extracted.tokens);
@@ -2857,10 +2860,14 @@ fn reject_illegal_precision(
   derivatives: bool,
   texture_lod: bool,
   frag_depth: bool,
+  fragment: bool,
 ) -> Result<(), String> {
   let mut macros =
     extension_macros(draw_buffers, derivatives, texture_lod, frag_depth);
   let mut conds = Vec::new();
+  // A fragment shader has no default precision for float. A vertex shader
+  // does, so the same declaration is legal there.
+  let mut float_precision = vec![false];
   for (index, token) in tokens.iter().enumerate() {
     if let Tok::Line(text) = token {
       apply_directive(text, &mut macros, &mut conds)?;
@@ -2869,12 +2876,41 @@ fn reject_illegal_precision(
     if !cond_live(&conds) {
       continue;
     }
+    if fragment {
+      match token {
+        Tok::Sym('{') => {
+          float_precision
+            .push(float_precision.last().copied().unwrap_or(false));
+          continue;
+        }
+        Tok::Sym('}') => {
+          if float_precision.len() > 1 {
+            float_precision.pop();
+          }
+          continue;
+        }
+        _ => {}
+      }
+    }
     let Tok::Ident(name) = token else {
       continue;
     };
     if name == "precision" {
       reject_precision_statement(tokens, index)?;
+      if fragment
+        && precision_statement_type(tokens, index) == Some("float")
+        && let Some(slot) = float_precision.last_mut()
+      {
+        *slot = true;
+      }
       continue;
+    }
+    if fragment
+      && floating_type(name)
+      && declared_without_precision(tokens, index)
+      && !float_precision.last().copied().unwrap_or(false)
+    {
+      return Err("a fragment float declaration needs a precision".to_string());
     }
     if matches!(name.as_str(), "lowp" | "mediump" | "highp")
       && let Some(next) = next_significant(tokens, index + 1)
@@ -2885,6 +2921,44 @@ fn reject_illegal_precision(
     }
   }
   Ok(())
+}
+
+fn floating_type(name: &str) -> bool {
+  matches!(
+    classify_type(name),
+    Some(TypeKind::Scalar(Scalar::Float) | TypeKind::Matrix { .. })
+      | Some(TypeKind::Vector {
+        scalar: Scalar::Float,
+        ..
+      })
+  )
+}
+
+/// A float type followed by a name or an array is a declaration. A call
+/// is a constructor. A precision qualifier on the declaration is enough.
+fn declared_without_precision(tokens: &[Tok], index: usize) -> bool {
+  let Some(next) = next_significant(tokens, index + 1) else {
+    return false;
+  };
+  if matches!(tokens.get(next), Some(Tok::Sym('(') | Tok::Sym(';'))) {
+    return false;
+  }
+  if let Some(prev) = prev_significant(tokens, index)
+    && let Tok::Ident(word) = &tokens[prev]
+    && matches!(word.as_str(), "lowp" | "mediump" | "highp")
+  {
+    return false;
+  }
+  true
+}
+
+fn precision_statement_type(tokens: &[Tok], at: usize) -> Option<&str> {
+  let qual_at = next_significant(tokens, at + 1)?;
+  let type_at = next_significant(tokens, qual_at + 1)?;
+  let Tok::Ident(name) = &tokens[type_at] else {
+    return None;
+  };
+  Some(name)
 }
 
 fn reject_precision_statement(tokens: &[Tok], at: usize) -> Result<(), String> {
@@ -3149,6 +3223,7 @@ fn extract_with(
   derivatives: bool,
   texture_lod: bool,
   frag_depth: bool,
+  fragment: bool,
 ) -> Result<Extracted, String> {
   let raw = tokenize(source)?;
   // `strip` drops `#version` and both forms of precision. Desktop GLSL then
@@ -3170,6 +3245,7 @@ fn extract_with(
     derivatives,
     texture_lod,
     frag_depth,
+    fragment,
   )?;
   if !essl3 {
     reject_essl1_loops(
@@ -9034,7 +9110,7 @@ mod tests {
   #[test]
   fn vertex_id_stays_an_int() {
     let vertex = "#version 300 es\nint pick(int id) { return id; }\nvoid main() {\n  gl_Position = vec4(float(pick(gl_VertexID)), float(pick(gl_InstanceID)), 0.0, 1.0);\n}\n";
-    let fragment = "#version 300 es\nout vec4 fragColor;\nvoid main() { fragColor = vec4(1.0); }\n";
+    let fragment = "#version 300 es\nprecision highp float;\nout vec4 fragColor;\nvoid main() { fragColor = vec4(1.0); }\n";
     let (vertex, _, _) = link_sources(
       vertex,
       fragment,
@@ -9057,7 +9133,7 @@ mod tests {
   #[test]
   fn vertex_id_keeps_a_bound_attribute_location() {
     let vertex = "#version 300 es\nin vec3 position;\nvoid main() {\n  gl_Position = vec4(position, float(gl_VertexID));\n}\n";
-    let fragment = "#version 300 es\nout vec4 fragColor;\nvoid main() { fragColor = vec4(1.0); }\n";
+    let fragment = "#version 300 es\nprecision highp float;\nout vec4 fragColor;\nvoid main() { fragColor = vec4(1.0); }\n";
     let mut attribs = HashMap::new();
     attribs.insert("position".to_string(), 0);
     let (vertex, _, _) = link_sources(
@@ -9083,7 +9159,7 @@ mod tests {
   #[test]
   fn two_row_matrix_uniform_is_vec4_columns() {
     let vertex = "#version 300 es\nuniform mat2 uRotation;\nuniform mat3x2 uThin;\nuniform mat2 uArr[2];\nin vec2 position;\nvoid main() {\n  vec2 spun = uRotation * position + uThin * vec3(position, 1.0) + uArr[1] * position;\n  gl_Position = vec4(spun, 0.0, 1.0);\n}\n";
-    let fragment = "#version 300 es\nout vec4 fragColor;\nvoid main() { fragColor = vec4(1.0); }\n";
+    let fragment = "#version 300 es\nprecision highp float;\nout vec4 fragColor;\nvoid main() { fragColor = vec4(1.0); }\n";
     let (vertex, _, _) = link_sources(
       vertex,
       fragment,
@@ -9129,7 +9205,7 @@ mod tests {
   fn inactive_gl_fragcolor_does_not_add_an_output() {
     let vertex =
       "attribute vec4 position;\nvoid main() { gl_Position = position; }\n";
-    let fragment = "#version 300 es\nlayout(location = 0) out vec4 pc_fragColor;\n#define gl_FragColor pc_fragColor\nprecision highp float;\nvoid main() {\n  pc_fragColor = vec4(1.0);\n#if defined(TONE_MAPPING)\n  gl_FragColor.rgb = vec3(0.0);\n#endif\n}\n";
+    let fragment = "#version 300 es\nprecision highp float;\nlayout(location = 0) out vec4 pc_fragColor;\n#define gl_FragColor pc_fragColor\nvoid main() {\n  pc_fragColor = vec4(1.0);\n#if defined(TONE_MAPPING)\n  gl_FragColor.rgb = vec3(0.0);\n#endif\n}\n";
     let (_, fragment, _) = link_sources(
       vertex,
       fragment,
@@ -9154,7 +9230,7 @@ mod tests {
   #[test]
   fn vertex_mat4_attribute_is_four_columns() {
     let vertex = "#version 300 es\nin mat4 instanceMatrix;\nin vec3 position;\nvoid main() {\n  gl_Position = instanceMatrix * vec4(position, 1.0);\n}\n";
-    let fragment = "#version 300 es\nout vec4 fragColor;\nvoid main() { fragColor = vec4(1.0); }\n";
+    let fragment = "#version 300 es\nprecision highp float;\nout vec4 fragColor;\nvoid main() { fragColor = vec4(1.0); }\n";
     let (vertex, _, _) = link_sources(
       vertex,
       fragment,
@@ -9509,7 +9585,7 @@ mod tests {
   #[test]
   fn ifdef_attributes_do_not_take_locations() {
     let vertex = "#version 300 es\n#ifdef USE_INSTANCING\nin mat4 instanceMatrix;\n#endif\n#ifdef USE_COLOR\nin vec3 color;\n#endif\nin vec3 position;\nin float scale;\nvoid main() {\n  gl_Position = vec4(position, 1.0);\n  gl_PointSize = scale;\n}\n";
-    let fragment = "#version 300 es\nout vec4 fragColor;\nvoid main() { fragColor = vec4(1.0); }\n";
+    let fragment = "#version 300 es\nprecision highp float;\nout vec4 fragColor;\nvoid main() { fragColor = vec4(1.0); }\n";
     let (vertex, _, _) = link_sources(
       vertex,
       fragment,
@@ -9545,7 +9621,7 @@ mod tests {
   #[test]
   fn defined_branch_extracts_the_sampler() {
     let vertex = "#version 300 es\n#define USE_TEX\n#ifdef USE_TEX\nuniform sampler2D morphTexture;\n#endif\nin vec3 position;\nvoid main() { gl_Position = vec4(position, 1.0); }\n";
-    let fragment = "#version 300 es\nout vec4 fragColor;\nvoid main() { fragColor = vec4(1.0); }\n";
+    let fragment = "#version 300 es\nprecision highp float;\nout vec4 fragColor;\nvoid main() { fragColor = vec4(1.0); }\n";
     let (_, _, plan) = link_sources(
       vertex,
       fragment,
@@ -9566,7 +9642,7 @@ mod tests {
   #[test]
   fn elif_keeps_the_taken_uniform() {
     let vertex = "#version 300 es\n#define USE_B\n#if defined(USE_A)\nuniform vec4 tint;\n#elif defined(USE_B)\nuniform vec4 tint;\n#else\nuniform vec4 tint;\n#endif\nin vec3 position;\nvoid main() { gl_Position = vec4(position, 1.0) + tint; }\n";
-    let fragment = "#version 300 es\nout vec4 fragColor;\nvoid main() { fragColor = vec4(1.0); }\n";
+    let fragment = "#version 300 es\nprecision highp float;\nout vec4 fragColor;\nvoid main() { fragColor = vec4(1.0); }\n";
     let (vertex, _, plan) = link_sources(
       vertex,
       fragment,
@@ -9753,7 +9829,7 @@ mod tests {
   #[test]
   fn struct_uniform_is_emitted_once() {
     let vertex = "#version 300 es\nstruct Light { vec3 color; };\nuniform Light lights[1];\nin vec4 a_pos;\nvoid main() { gl_Position = a_pos + vec4(lights[0].color, 0.0); }\n";
-    let fragment = "#version 300 es\nstruct Light { vec3 color; };\nuniform Light lights[1];\nout vec4 fragColor;\nvoid main() { fragColor = vec4(lights[0].color, 1.0); }\n";
+    let fragment = "#version 300 es\nprecision highp float;\nstruct Light { vec3 color; };\nuniform Light lights[1];\nout vec4 fragColor;\nvoid main() { fragColor = vec4(lights[0].color, 1.0); }\n";
     let (vertex, fragment, plan) = link_sources(
       vertex,
       fragment,
@@ -10287,7 +10363,7 @@ void main()
   #[test]
   fn macros_expand_before_lowering() {
     let vertex = "#version 300 es\n#define NUM 2\nin vec4 a_pos;\nout vec2 v_uv;\nvoid main(){ gl_Position = a_pos; v_uv = a_pos.xy; }\n";
-    let fragment = "#version 300 es\n#define NUM 2\n#define saturate(a) clamp(a, 0.0, 1.0)\n#ifdef GL_ES\n#define in varying\n#define finalColor gl_FragColor\n#define texture texture2D\n#endif\nuniform sampler2D u_tex;\nuniform vec4 tint[NUM];\nin vec2 v_uv;\nvoid main(){ finalColor = texture(u_tex, saturate(v_uv)) + tint[0]; }\n";
+    let fragment = "#version 300 es\nprecision highp float;\n#define NUM 2\n#define saturate(a) clamp(a, 0.0, 1.0)\n#ifdef GL_ES\n#define in varying\n#define finalColor gl_FragColor\n#define texture texture2D\n#endif\nuniform sampler2D u_tex;\nuniform vec4 tint[NUM];\nin vec2 v_uv;\nvoid main(){ finalColor = texture(u_tex, saturate(v_uv)) + tint[0]; }\n";
     let (_, fragment, plan) = link_sources(
       vertex,
       fragment,
@@ -11700,6 +11776,102 @@ void main()
       caps,
     )
     .expect("comment after 100");
+  }
+
+  #[test]
+  fn fragment_float_declaration_needs_a_precision() {
+    let caps = ShaderCaps::default();
+    let error = fragment(
+      "\
+uniform vec4 color;
+void main()
+{
+    gl_FragColor = color;
+}
+",
+      false,
+      caps,
+    )
+    .expect_err("float uniform");
+    assert!(
+      error.contains("a fragment float declaration needs a precision"),
+      "{error}"
+    );
+    fragment("void main(){ gl_FragColor = vec4(1.0); }\n", false, caps)
+      .expect("no float declaration");
+    fragment(
+      "precision mediump float;\nuniform vec4 color;\nvoid main(){ gl_FragColor = color; }\n",
+      false,
+      caps,
+    )
+    .expect("default precision");
+    fragment(
+      "uniform mediump vec4 color;\nvoid main(){ gl_FragColor = color; }\n",
+      false,
+      caps,
+    )
+    .expect("qualified uniform");
+    compile_shader(
+      "uniform vec4 foo;\nvoid main(){ gl_Position = foo; }\n",
+      Stage::Vertex,
+      false,
+      caps,
+    )
+    .expect("vertex default precision");
+    fragment(
+      "\
+#if 0
+uniform vec4 color;
+#endif
+void main(){ gl_FragColor = vec4(1.0); }
+",
+      false,
+      caps,
+    )
+    .expect("dead float declaration");
+    let error = fragment(
+      "\
+void main(){
+  float local = 1.0;
+  gl_FragColor = vec4(local);
+}
+",
+      false,
+      caps,
+    )
+    .expect_err("local float");
+    assert!(
+      error.contains("a fragment float declaration needs a precision"),
+      "{error}"
+    );
+    fragment(
+      "\
+void hide() {
+  precision mediump float;
+  float inner = 1.0;
+}
+void main(){ gl_FragColor = vec4(1.0); }
+",
+      false,
+      caps,
+    )
+    .expect("scoped precision");
+    let error = fragment(
+      "\
+void hide() {
+  precision mediump float;
+}
+float outer;
+void main(){ gl_FragColor = vec4(1.0); }
+",
+      false,
+      caps,
+    )
+    .expect_err("precision does not escape");
+    assert!(
+      error.contains("a fragment float declaration needs a precision"),
+      "{error}"
+    );
   }
 
   #[test]
