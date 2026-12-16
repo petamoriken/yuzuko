@@ -832,6 +832,31 @@ Yuzuko.test("validation scope, lost device, and pass validation", async () => {
       (await device.popErrorScope()) instanceof GPUValidationError,
       "beginComputePass after finish",
     );
+    device.pushErrorScope("validation");
+    pass.end();
+    assert(
+      (await device.popErrorScope()) instanceof GPUValidationError,
+      "end render pass after finish",
+    );
+    device.pushErrorScope("validation");
+    compute.end();
+    assert(
+      (await device.popErrorScope()) instanceof GPUValidationError,
+      "end compute pass after finish",
+    );
+    device.pushErrorScope("validation");
+    const repeated = encoder.finish();
+    assert(repeated instanceof GPUCommandBuffer, "second finish");
+    assert(
+      (await device.popErrorScope()) instanceof GPUValidationError,
+      "finish twice",
+    );
+    device.pushErrorScope("validation");
+    device.queue.submit([repeated]);
+    assert(
+      (await device.popErrorScope()) instanceof GPUValidationError,
+      "submit a repeated finish",
+    );
     const target = device.createTexture({
       size: [1, 1],
       format: "rgba8unorm",
@@ -859,6 +884,67 @@ Yuzuko.test("validation scope, lost device, and pass validation", async () => {
     assert(
       (await device.popErrorScope()) instanceof GPUValidationError,
       "ended compute pass",
+    );
+    device.pushErrorScope("validation");
+    render.end();
+    assert(
+      (await device.popErrorScope()) instanceof GPUValidationError,
+      "render end twice",
+    );
+    device.pushErrorScope("validation");
+    endedCompute.end();
+    assert(
+      (await device.popErrorScope()) instanceof GPUValidationError,
+      "compute end twice",
+    );
+    const overlapped = device.createCommandEncoder();
+    const held = overlapped.beginRenderPass({
+      colorAttachments: [{
+        view: target.createView(),
+        loadOp: "clear",
+        storeOp: "store",
+      }],
+    });
+    const orphan = overlapped.beginComputePass();
+    device.pushErrorScope("validation");
+    orphan.end();
+    assert(
+      (await device.popErrorScope()) instanceof GPUValidationError,
+      "orphan pass end",
+    );
+    held.end();
+    device.pushErrorScope("validation");
+    const overlappedBuffer = overlapped.finish();
+    assert(
+      overlappedBuffer instanceof GPUCommandBuffer,
+      "finish after an overlapping pass",
+    );
+    assert(
+      (await device.popErrorScope()) instanceof GPUValidationError,
+      "finish after an overlapping pass",
+    );
+    const stillOpen = device.createCommandEncoder();
+    stillOpen.beginRenderPass({
+      colorAttachments: [{
+        view: target.createView(),
+        loadOp: "clear",
+        storeOp: "store",
+      }],
+    });
+    const staging = device.createBuffer({
+      size: 4,
+      usage: GPUBufferUsage.COPY_DST,
+    });
+    stillOpen.clearBuffer(staging);
+    device.pushErrorScope("validation");
+    const openBuffer = stillOpen.finish();
+    assert(
+      openBuffer instanceof GPUCommandBuffer,
+      "finish while a pass is open",
+    );
+    assert(
+      (await device.popErrorScope()) instanceof GPUValidationError,
+      "finish while a pass is open",
     );
     open.finish();
     const bundle = device.createRenderBundleEncoder({

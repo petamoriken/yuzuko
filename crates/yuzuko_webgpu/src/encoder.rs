@@ -472,11 +472,12 @@ impl GpuCommandEncoder {
       let slot = encoders.get_mut(&self.id).ok_or_else(|| {
         OpError::dom("InvalidStateError", "The command encoder is finished")
       })?;
+      // The open pass stays installed. Ending the returned pass records a
+      // validation error and does not close that pass. `finish` reports the
+      // invalid encoder.
       if slot.pass.is_some() {
-        return Err(OpError::dom(
-          "InvalidStateError",
-          "A pass is already open",
-        ));
+        slot.invalid = true;
+        return Ok(true);
       }
       // `finish` already took the wgpu encoder. The pass is still returned.
       if slot.encoder.is_none() {
@@ -545,10 +546,8 @@ impl GpuCommandEncoder {
         OpError::dom("InvalidStateError", "The command encoder is finished")
       })?;
       if slot.pass.is_some() {
-        return Err(OpError::dom(
-          "InvalidStateError",
-          "A pass is already open",
-        ));
+        slot.invalid = true;
+        return Ok(true);
       }
       if slot.encoder.is_none() {
         report_finished_encoder(slot.device_id, slot.device_lost);
@@ -894,6 +893,18 @@ impl GpuCommandEncoder {
   }
 
   fn push_debug_group(&self, label: String) -> Result<(), OpError> {
+    let record = ENCODERS.with(|encoders| {
+      let mut encoders = encoders.borrow_mut();
+      let slot = encoders.get_mut(&self.id).ok_or_else(|| {
+        OpError::dom("InvalidStateError", "The command encoder is finished")
+      })?;
+      // Depth changes only when the group is actually pushed. A locked or
+      // ended encoder does not record the command.
+      Ok(!command_stopped(slot))
+    })?;
+    if !record {
+      return Ok(());
+    }
     with_idle_encoder(self.id, |encoder| {
       encoder.push_debug_group(&label);
       Ok(())
@@ -912,11 +923,7 @@ impl GpuCommandEncoder {
       let slot = encoders.get_mut(&self.id).ok_or_else(|| {
         OpError::dom("InvalidStateError", "The command encoder is finished")
       })?;
-      if slot.pass.is_some() {
-        return Err(OpError::dom("InvalidStateError", "A pass is open"));
-      }
-      if slot.encoder.is_none() {
-        report_finished_encoder(slot.device_id, slot.device_lost);
+      if command_stopped(slot) {
         return Ok(true);
       }
       if slot.debug_depth == 0 {
@@ -989,27 +996,65 @@ impl GpuCommandEncoder {
         label: ObjectLabel::new(descriptor_label(scope, descriptor)?),
       }));
     }
-    let (encoder, invalid, device_lost, device_id, submit_destroyed, destroyed) =
-      ENCODERS.with(|encoders| {
-        let mut encoders = encoders.borrow_mut();
-        let slot = encoders.get_mut(&self.id).ok_or_else(|| {
-          OpError::dom("InvalidStateError", "The command encoder is finished")
-        })?;
-        if slot.pass.is_some() {
-          return Err(OpError::dom("InvalidStateError", "A pass is open"));
-        }
-        let encoder = slot.encoder.take().ok_or_else(|| {
-          OpError::dom("InvalidStateError", "The command encoder is finished")
-        })?;
-        Ok((
-          encoder,
-          slot.invalid,
-          slot.device_lost,
-          slot.device_id,
-          slot.submit_destroyed,
-          std::mem::take(&mut slot.destroyed),
-        ))
+    let encoded = ENCODERS.with(|encoders| {
+      let mut encoders = encoders.borrow_mut();
+      let slot = encoders.get_mut(&self.id).ok_or_else(|| {
+        OpError::dom("InvalidStateError", "The command encoder is finished")
       })?;
+      // Locked (a pass is open) or ended (`finish` already ran). One
+      // validation error, then an invalid command buffer. No throw.
+      if slot.pass.is_some() || slot.encoder.is_none() {
+        let message = if slot.encoder.is_none() {
+          "The command encoder is finished"
+        } else {
+          "The command encoder is invalid"
+        };
+        let device_id = slot.device_id;
+        let device_lost = slot.device_lost;
+        slot.pass.take();
+        drop(slot.encoder.take());
+        slot.invalid = true;
+        if !device_lost {
+          crate::state::report_validation(device_id, message);
+        }
+        return Ok(None);
+      }
+      let Some(encoder) = slot.encoder.take() else {
+        if !slot.device_lost {
+          crate::state::report_validation(
+            slot.device_id,
+            "The command encoder is finished",
+          );
+        }
+        return Ok(None);
+      };
+      Ok(Some((
+        encoder,
+        slot.invalid,
+        slot.device_lost,
+        slot.device_id,
+        slot.submit_destroyed,
+        std::mem::take(&mut slot.destroyed),
+      )))
+    })?;
+    let Some((
+      encoder,
+      invalid,
+      device_lost,
+      device_id,
+      submit_destroyed,
+      destroyed,
+    )) = encoded
+    else {
+      return Ok(New(GpuCommandBuffer {
+        buffer: RefCell::new(None),
+        submit_destroyed: Cell::new(false),
+        invalid: Cell::new(true),
+        destroyed: Vec::new(),
+        device_id: encoder_device(self.id)?,
+        label: ObjectLabel::new(descriptor_label(scope, descriptor)?),
+      }));
+    };
     if invalid {
       if !device_lost {
         crate::state::report_validation(
@@ -1547,27 +1592,31 @@ impl GpuRenderPass {
 
   fn end(&self) -> Result<(), OpError> {
     if self.ended.get() {
-      if device_lost_for_encoder(self.encoder) {
-        return Ok(());
-      }
-      return Err(OpError::dom(
-        "InvalidStateError",
-        "The render pass has ended",
-      ));
+      return note_ended_pass(self.encoder, "The render pass has ended");
     }
     self.ended.set(true);
     ENCODERS.with(|encoders| {
       let mut encoders = encoders.borrow_mut();
-      let slot = encoders.get_mut(&self.encoder).ok_or_else(|| {
-        OpError::dom("InvalidStateError", "The command encoder is finished")
-      })?;
-      let record = match slot.pass.take() {
-        Some(OpenPass::Render(record)) => record,
+      let Some(slot) = encoders.get_mut(&self.encoder) else {
+        return Ok(());
+      };
+      if slot.device_lost || crate::state::device_is_lost(slot.device_id) {
+        slot.pass.take();
+        return Ok(());
+      }
+      let record = match slot.pass.as_ref() {
+        Some(OpenPass::Render(_)) => match slot.pass.take() {
+          Some(OpenPass::Render(record)) => record,
+          _ => return Ok(()),
+        },
         _ => {
-          return Err(OpError::dom(
-            "InvalidStateError",
+          // An orphan pass, or a pass whose encoder already finished. Do not
+          // take a compute pass that is still open.
+          crate::state::report_validation(
+            slot.device_id,
             "The render pass has ended",
-          ));
+          );
+          return Ok(());
         }
       };
       if record.occlusion_open {
@@ -1589,9 +1638,10 @@ impl GpuRenderPass {
         slot.submit_destroyed = true;
         return Ok(());
       }
-      let encoder = slot.encoder.as_mut().ok_or_else(|| {
-        OpError::dom("InvalidStateError", "The command encoder is finished")
-      })?;
+      let Some(encoder) = slot.encoder.as_mut() else {
+        report_finished_encoder(slot.device_id, slot.device_lost);
+        return Ok(());
+      };
       let replayed =
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
           replay_render(encoder, &record)
@@ -1630,15 +1680,21 @@ impl GpuRenderPass {
     }
     ENCODERS.with(|encoders| {
       let mut encoders = encoders.borrow_mut();
-      let slot = encoders.get_mut(&self.encoder).ok_or_else(|| {
-        OpError::dom("InvalidStateError", "The command encoder is finished")
-      })?;
+      let Some(slot) = encoders.get_mut(&self.encoder) else {
+        return Ok(());
+      };
       match slot.pass.as_mut() {
         Some(OpenPass::Render(record)) => body(record.as_mut()),
-        _ => Err(OpError::dom(
-          "InvalidStateError",
-          "The render pass has ended",
-        )),
+        _ => {
+          if !slot.device_lost && !crate::state::device_is_lost(slot.device_id)
+          {
+            crate::state::report_validation(
+              slot.device_id,
+              "The render pass has ended",
+            );
+          }
+          Ok(())
+        }
       }
     })
   }
@@ -1835,35 +1891,38 @@ impl GpuComputePass {
 
   fn end(&self) -> Result<(), OpError> {
     if self.ended.get() {
-      if device_lost_for_encoder(self.encoder) {
-        return Ok(());
-      }
-      return Err(OpError::dom(
-        "InvalidStateError",
-        "The compute pass has ended",
-      ));
+      return note_ended_pass(self.encoder, "The compute pass has ended");
     }
     self.ended.set(true);
     ENCODERS.with(|encoders| {
       let mut encoders = encoders.borrow_mut();
-      let slot = encoders.get_mut(&self.encoder).ok_or_else(|| {
-        OpError::dom("InvalidStateError", "The command encoder is finished")
-      })?;
-      let record = match slot.pass.take() {
-        Some(OpenPass::Compute(record)) => record,
+      let Some(slot) = encoders.get_mut(&self.encoder) else {
+        return Ok(());
+      };
+      if slot.device_lost || crate::state::device_is_lost(slot.device_id) {
+        slot.pass.take();
+        return Ok(());
+      }
+      let record = match slot.pass.as_ref() {
+        Some(OpenPass::Compute(_)) => match slot.pass.take() {
+          Some(OpenPass::Compute(record)) => record,
+          _ => return Ok(()),
+        },
         _ => {
-          return Err(OpError::dom(
-            "InvalidStateError",
+          crate::state::report_validation(
+            slot.device_id,
             "The compute pass has ended",
-          ));
+          );
+          return Ok(());
         }
       };
       if record.invalid {
         slot.invalid = true;
       }
-      let encoder = slot.encoder.as_mut().ok_or_else(|| {
-        OpError::dom("InvalidStateError", "The command encoder is finished")
-      })?;
+      let Some(encoder) = slot.encoder.as_mut() else {
+        report_finished_encoder(slot.device_id, slot.device_lost);
+        return Ok(());
+      };
       let replayed =
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
           replay_compute(encoder, &record)
@@ -1894,15 +1953,21 @@ impl GpuComputePass {
     }
     ENCODERS.with(|encoders| {
       let mut encoders = encoders.borrow_mut();
-      let slot = encoders.get_mut(&self.encoder).ok_or_else(|| {
-        OpError::dom("InvalidStateError", "The command encoder is finished")
-      })?;
+      let Some(slot) = encoders.get_mut(&self.encoder) else {
+        return Ok(());
+      };
       match slot.pass.as_mut() {
         Some(OpenPass::Compute(record)) => body(record),
-        _ => Err(OpError::dom(
-          "InvalidStateError",
-          "The compute pass has ended",
-        )),
+        _ => {
+          if !slot.device_lost && !crate::state::device_is_lost(slot.device_id)
+          {
+            crate::state::report_validation(
+              slot.device_id,
+              "The compute pass has ended",
+            );
+          }
+          Ok(())
+        }
       }
     })
   }
@@ -3325,9 +3390,31 @@ fn note_ended_pass(encoder: u64, message: &str) -> Result<(), OpError> {
   if device_lost_for_encoder(encoder) {
     return Ok(());
   }
-  let device_id = encoder_device(encoder)?;
+  let Some(device_id) = ENCODERS.with(|encoders| {
+    encoders.borrow().get(&encoder).map(|slot| slot.device_id)
+  }) else {
+    return Ok(());
+  };
+  if crate::state::device_is_lost(device_id) {
+    return Ok(());
+  }
   crate::state::report_validation(device_id, message);
   Ok(())
+}
+
+/// A locked encoder (a pass is open) becomes invalid and records nothing.
+/// The validation error waits until `finish`. An ended encoder records a
+/// validation error now. `true` means the caller must not touch wgpu.
+fn command_stopped(slot: &mut EncoderSlot) -> bool {
+  if slot.pass.is_some() {
+    slot.invalid = true;
+    return true;
+  }
+  if slot.encoder.is_none() {
+    report_finished_encoder(slot.device_id, slot.device_lost);
+    return true;
+  }
+  false
 }
 
 fn with_idle_encoder(
@@ -3339,11 +3426,10 @@ fn with_idle_encoder(
     let slot = encoders.get_mut(&id).ok_or_else(|| {
       OpError::dom("InvalidStateError", "The command encoder is finished")
     })?;
-    if slot.pass.is_some() {
-      return Err(OpError::dom("InvalidStateError", "A pass is open"));
+    if command_stopped(slot) {
+      return Ok(());
     }
     let Some(encoder) = slot.encoder.as_mut() else {
-      report_finished_encoder(slot.device_id, slot.device_lost);
       return Ok(());
     };
     body(encoder)
@@ -4216,11 +4302,7 @@ fn invalidate_encoder(id: u64) -> Result<(), OpError> {
     let slot = encoders.get_mut(&id).ok_or_else(|| {
       OpError::dom("InvalidStateError", "The command encoder is finished")
     })?;
-    if slot.pass.is_some() {
-      return Err(OpError::dom("InvalidStateError", "A pass is open"));
-    }
-    if slot.encoder.is_none() {
-      report_finished_encoder(slot.device_id, slot.device_lost);
+    if command_stopped(slot) {
       return Ok(());
     }
     slot.invalid = true;
@@ -4234,11 +4316,7 @@ fn note_submit_destroyed(id: u64) -> Result<(), OpError> {
     let slot = encoders.get_mut(&id).ok_or_else(|| {
       OpError::dom("InvalidStateError", "The command encoder is finished")
     })?;
-    if slot.pass.is_some() {
-      return Err(OpError::dom("InvalidStateError", "A pass is open"));
-    }
-    if slot.encoder.is_none() {
-      report_finished_encoder(slot.device_id, slot.device_lost);
+    if command_stopped(slot) {
       return Ok(());
     }
     slot.submit_destroyed = true;

@@ -192,6 +192,10 @@ interface GPUComputePassEncoder extends GPUBindingCommandsMixin, GPUObjectBase {
    * The **`end()`** method of the GPUComputePassEncoder interface completes
    * recording of the current compute pass command sequence.
    *
+   * Calling `end` again records a validation error and returns. `end` of a
+   * pass that is not the open pass does the same and leaves the open pass
+   * open.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUComputePassEncoder/end)
    */
   end(): void;
@@ -18004,10 +18008,10 @@ interface GPUCommandEncoder {
    * an own `depthClearValue` of `undefined` when `depthLoadOp` is `"clear"`
    * are the same kind of error. An omitted `depthClearValue` is `0`. A
    * finished encoder records a validation error, and this method still returns
-   * the pass.
+   * the pass. A call while a pass is already open invalidates the encoder and
+   * returns a pass that does not replace the open one. Ending that returned
+   * pass records a validation error.
    *
-   * @throws {@link DOMException} `InvalidStateError` when a pass is already
-   * open.
    * @throws {@link TypeError} When a load or store operation is not a valid
    * enum value.
    *
@@ -18024,10 +18028,9 @@ interface GPUCommandEncoder {
    * set that is not `timestamp`, or a write index that is missing, repeated,
    * or past the query count, invalidates the pass, and this method still
    * returns it. A finished encoder records a validation error, and this method
-   * still returns the pass.
-   *
-   * @throws {@link DOMException} `InvalidStateError` when a pass is already
-   * open.
+   * still returns the pass. A call while a pass is already open invalidates
+   * the encoder and returns a pass that does not replace the open one. Ending
+   * that returned pass records a validation error.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCommandEncoder/beginComputePass)
    */
@@ -18062,9 +18065,10 @@ interface GPUCommandEncoder {
    * encoder. A destroyed texture or buffer records the error when the command
    * buffer is submitted.
    *
-   * A finished encoder records a validation error and returns.
+   * A finished encoder records a validation error and returns. A command
+   * while a pass is open invalidates the encoder, and `finish` reports that
+   * error.
    *
-   * @throws {@link DOMException} `InvalidStateError` when a pass is open.
    * @throws {@link TypeError} When the source is not a texture or the
    * destination is not a buffer.
    *
@@ -18084,9 +18088,10 @@ interface GPUCommandEncoder {
    * A destroyed buffer records the error when the command buffer is submitted.
    * A range or usage the device rejects is a validation error.
    *
-   * A finished encoder records a validation error and returns.
+   * A finished encoder records a validation error and returns. A command
+   * while a pass is open invalidates the encoder, and `finish` reports that
+   * error.
    *
-   * @throws {@link DOMException} `InvalidStateError` when a pass is open.
    * @throws {@link TypeError} When `buffer` is not a `GPUBuffer`.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCommandEncoder/clearBuffer)
@@ -18103,9 +18108,10 @@ interface GPUCommandEncoder {
    * texture or buffer records the error when the command buffer is submitted.
    * An invalid copy is a validation error.
    *
-   * A finished encoder records a validation error and returns.
+   * A finished encoder records a validation error and returns. A command
+   * while a pass is open invalidates the encoder, and `finish` reports that
+   * error.
    *
-   * @throws {@link DOMException} `InvalidStateError` when a pass is open.
    * @throws {@link TypeError} When the source is not a buffer or the
    * destination is not a texture.
    *
@@ -18126,9 +18132,10 @@ interface GPUCommandEncoder {
    * invalidates the encoder. A destroyed texture records the error when the
    * command buffer is submitted. An invalid copy is a validation error.
    *
-   * A finished encoder records a validation error and returns.
+   * A finished encoder records a validation error and returns. A command
+   * while a pass is open invalidates the encoder, and `finish` reports that
+   * error.
    *
-   * @throws {@link DOMException} `InvalidStateError` when a pass is open.
    * @throws {@link TypeError} When the source or the destination is not a
    * texture.
    *
@@ -18182,12 +18189,13 @@ interface GPUCommandEncoder {
    *
    * A query set from another device invalidates the encoder.
    *
-   * A finished encoder records a validation error and returns.
+   * A finished encoder records a validation error and returns. A command
+   * while a pass is open invalidates the encoder, and `finish` reports that
+   * error.
    *
    * @throws {@link DOMException} `NotSupportedError` when `timestamp-query`
    * is not enabled or the adapter cannot write timestamps inside an encoder.
    * @throws {@link TypeError} When `querySet` is not a timestamp query set.
-   * @throws {@link DOMException} `InvalidStateError` when a pass is open.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCommandEncoder/writeTimestamp)
    */
@@ -18197,6 +18205,10 @@ interface GPUCommandEncoder {
    * The **`finish()`** method of the GPUCommandEncoder interface completes
    * recording of the command sequence encoded on this GPUCommandEncoder,
    * returning a corresponding GPUCommandBuffer.
+   *
+   * Calling `finish` again, or calling it while a pass is open, records a
+   * validation error and returns an invalid command buffer. Submitting that
+   * buffer records a validation error.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCommandEncoder/finish)
    */
@@ -18431,6 +18443,13 @@ interface GPURenderPassEncoder {
    * The **`end()`** method of the GPURenderPassEncoder interface completes
    * recording of the current render pass command sequence.
    *
+   * Calling `end` again records a validation error and returns. `end` of a
+   * pass that is not the open pass does the same and leaves the open pass
+   * open. An occlusion query that is still open throws `InvalidStateError`.
+   *
+   * @throws {@link DOMException} `InvalidStateError` when an occlusion query
+   * is still open.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPURenderPassEncoder/end)
    */
   end(): void;
@@ -18477,7 +18496,7 @@ interface GPURenderPassEncoder {
    * finite `r`, `g`, and `b`. `a` defaults to 1.
    *
    * After the pass has ended, this records a validation error and returns.
-   * Calling `end` again throws `InvalidStateError`.
+   * Calling `end` again records a validation error and returns.
    *
    * @throws {@link TypeError} When `color` is not that sequence or dictionary,
    * or a component is not finite.
@@ -18494,7 +18513,7 @@ interface GPURenderPassEncoder {
    * various stencil operations).
    *
    * After the pass has ended, this records a validation error and returns.
-   * Calling `end` again throws `InvalidStateError`.
+   * Calling `end` again records a validation error and returns.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPURenderPassEncoder/setStencilReference)
    */
