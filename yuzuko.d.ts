@@ -16808,7 +16808,9 @@ interface GPUDevice extends EventTarget {
    * `src-alpha-saturated`, `src1-alpha`, or `one-minus-src1-alpha` when that
    * output is not a four-component vector, records a validation error, and the
    * pipeline is still returned. A color target with no fragment output records
-   * a validation error unless `writeMask` is 0.
+   * a validation error unless `writeMask` is 0. A depth texture sampled with
+   * a filtering sampler records a validation error, and the pipeline is still
+   * returned.
    *
    * @throws {@link DOMException} `NotSupportedError` for `unclippedDepth`
    * without `depth-clip-control`, for `depth32float-stencil8` without that
@@ -16837,6 +16839,7 @@ interface GPUDevice extends EventTarget {
    * that does not match that target, or a color blend factor that reads source
    * alpha when the output is not a four-component vector, is that error. A
    * color target with no fragment output is that error unless `writeMask` is 0.
+   * A depth texture sampled with a filtering sampler is that error.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/createRenderPipelineAsync)
    */
@@ -16884,7 +16887,9 @@ interface GPUDevice extends EventTarget {
    * in a GPUComputePassEncoder.
    *
    * A shader module or pipeline layout from another device records a validation
-   * error, and the pipeline is still returned.
+   * error, and the pipeline is still returned. A depth texture sampled with a
+   * filtering sampler records a validation error, and the pipeline is still
+   * returned.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/createComputePipeline)
    */
@@ -16900,7 +16905,8 @@ interface GPUDevice extends EventTarget {
    *
    * The promise is already settled. Compilation runs on the calling thread. A
    * pipeline validation error rejects `GPUPipelineError` with reason
-   * `"validation"`.
+   * `"validation"`. A depth texture sampled with a filtering sampler is that
+   * error.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/createComputePipelineAsync)
    */

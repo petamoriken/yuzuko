@@ -6346,6 +6346,302 @@ Yuzuko.test("device-timeline validation follows the WebGPU spec", async () => {
   });
   assert(await device.popErrorScope() === null, "unwritten mask");
 
+  const depthFiltering = device.createShaderModule({
+    code: `
+      @group(0) @binding(0) var t: texture_depth_2d;
+      @group(0) @binding(1) var s: sampler;
+      fn read() { return textureGather(t, s, vec2f(0)); }
+      @vertex fn vs() -> @builtin(position) vec4f { return vec4f(0, 0, 0, 1); }
+      @fragment fn fs() -> @location(0) vec4f {
+        _ = read();
+        return vec4f(0);
+      }
+    `,
+  });
+  const depthLayout = device.createPipelineLayout({
+    bindGroupLayouts: [
+      device.createBindGroupLayout({
+        entries: [
+          {
+            binding: 0,
+            visibility: GPUShaderStage.FRAGMENT,
+            texture: { sampleType: "depth" },
+          },
+          {
+            binding: 1,
+            visibility: GPUShaderStage.FRAGMENT,
+            sampler: { type: "filtering" },
+          },
+        ],
+      }),
+    ],
+  });
+  device.pushErrorScope("validation");
+  const depthPipeline = device.createRenderPipeline({
+    layout: depthLayout,
+    vertex: { module: depthFiltering },
+    fragment: {
+      module: depthFiltering,
+      targets: [{ format: "rgba8unorm" }],
+    },
+  });
+  assert(
+    depthPipeline instanceof GPURenderPipeline,
+    "depth filtering pipeline",
+  );
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "depth filtering",
+  );
+  const asyncDepth = await device
+    .createRenderPipelineAsync({
+      layout: depthLayout,
+      vertex: { module: depthFiltering },
+      fragment: {
+        module: depthFiltering,
+        targets: [{ format: "rgba8unorm" }],
+      },
+    })
+    .then(
+      () => false,
+      (error: unknown) => error instanceof GPUPipelineError,
+    );
+  assert(asyncDepth, "async depth filtering");
+  const floatFiltering = device.createShaderModule({
+    code: `
+      @group(0) @binding(0) var t: texture_2d<f32>;
+      @group(0) @binding(1) var s: sampler;
+      @vertex fn vs() -> @builtin(position) vec4f { return vec4f(0, 0, 0, 1); }
+      @fragment fn fs() -> @location(0) vec4f {
+        return textureGather(0, t, s, vec2f(0));
+      }
+    `,
+  });
+  const floatLayout = device.createPipelineLayout({
+    bindGroupLayouts: [
+      device.createBindGroupLayout({
+        entries: [
+          {
+            binding: 0,
+            visibility: GPUShaderStage.FRAGMENT,
+            texture: { sampleType: "float" },
+          },
+          {
+            binding: 1,
+            visibility: GPUShaderStage.FRAGMENT,
+            sampler: { type: "filtering" },
+          },
+        ],
+      }),
+    ],
+  });
+  device.pushErrorScope("validation");
+  device.createRenderPipeline({
+    layout: floatLayout,
+    vertex: { module: floatFiltering },
+    fragment: {
+      module: floatFiltering,
+      targets: [{ format: "rgba8unorm" }],
+    },
+  });
+  assert(await device.popErrorScope() === null, "float filtering");
+  const depthSample = device.createShaderModule({
+    code: `
+      @group(0) @binding(0) var t: texture_depth_2d;
+      @group(0) @binding(1) var s: sampler;
+      @vertex fn vs() -> @builtin(position) vec4f { return vec4f(0, 0, 0, 1); }
+      @fragment fn fs() -> @location(0) vec4f {
+        _ = textureSample(t, s, vec2f(0));
+        return vec4f(0);
+      }
+    `,
+  });
+  const depthSampleLayout = device.createPipelineLayout({
+    bindGroupLayouts: [
+      device.createBindGroupLayout({
+        entries: [
+          {
+            binding: 0,
+            visibility: GPUShaderStage.FRAGMENT,
+            texture: { sampleType: "depth" },
+          },
+          {
+            binding: 1,
+            visibility: GPUShaderStage.FRAGMENT,
+            sampler: { type: "filtering" },
+          },
+        ],
+      }),
+    ],
+  });
+  device.pushErrorScope("validation");
+  device.createRenderPipeline({
+    layout: depthSampleLayout,
+    vertex: { module: depthSample },
+    fragment: {
+      module: depthSample,
+      targets: [{ format: "rgba8unorm" }],
+    },
+  });
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "depth sample filtering",
+  );
+  const depthNearest = device.createShaderModule({
+    code: `
+      @group(0) @binding(0) var t: texture_depth_2d;
+      @group(0) @binding(1) var s: sampler;
+      @vertex fn vs() -> @builtin(position) vec4f { return vec4f(0, 0, 0, 1); }
+      @fragment fn fs() -> @location(0) vec4f {
+        _ = textureSample(t, s, vec2f(0));
+        return vec4f(0);
+      }
+    `,
+  });
+  const nearestLayout = device.createPipelineLayout({
+    bindGroupLayouts: [
+      device.createBindGroupLayout({
+        entries: [
+          {
+            binding: 0,
+            visibility: GPUShaderStage.FRAGMENT,
+            texture: { sampleType: "depth" },
+          },
+          {
+            binding: 1,
+            visibility: GPUShaderStage.FRAGMENT,
+            sampler: { type: "non-filtering" },
+          },
+        ],
+      }),
+    ],
+  });
+  device.pushErrorScope("validation");
+  device.createRenderPipeline({
+    layout: nearestLayout,
+    vertex: { module: depthNearest },
+    fragment: {
+      module: depthNearest,
+      targets: [{ format: "rgba8unorm" }],
+    },
+  });
+  assert(await device.popErrorScope() === null, "depth non-filtering");
+  const depthCompare = device.createShaderModule({
+    code: `
+      @group(0) @binding(0) var t: texture_depth_2d;
+      @group(0) @binding(1) var s: sampler_comparison;
+      @vertex fn vs() -> @builtin(position) vec4f { return vec4f(0, 0, 0, 1); }
+      @fragment fn fs() -> @location(0) vec4f {
+        _ = textureSampleCompare(t, s, vec2f(0), 0);
+        return vec4f(0);
+      }
+    `,
+  });
+  const compareLayout = device.createPipelineLayout({
+    bindGroupLayouts: [
+      device.createBindGroupLayout({
+        entries: [
+          {
+            binding: 0,
+            visibility: GPUShaderStage.FRAGMENT,
+            texture: { sampleType: "depth" },
+          },
+          {
+            binding: 1,
+            visibility: GPUShaderStage.FRAGMENT,
+            sampler: { type: "comparison" },
+          },
+        ],
+      }),
+    ],
+  });
+  device.pushErrorScope("validation");
+  device.createRenderPipeline({
+    layout: compareLayout,
+    vertex: { module: depthCompare },
+    fragment: {
+      module: depthCompare,
+      targets: [{ format: "rgba8unorm" }],
+    },
+  });
+  assert(await device.popErrorScope() === null, "depth comparison");
+  device.pushErrorScope("validation");
+  device.createRenderPipeline({
+    layout: "auto",
+    vertex: { module: depthFiltering },
+    fragment: {
+      module: depthFiltering,
+      targets: [{ format: "rgba8unorm" }],
+    },
+  });
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "auto depth gather",
+  );
+  device.pushErrorScope("validation");
+  device.createRenderPipeline({
+    layout: "auto",
+    vertex: { module: depthNearest },
+    fragment: {
+      module: depthNearest,
+      targets: [{ format: "rgba8unorm" }],
+    },
+  });
+  assert(await device.popErrorScope() === null, "auto depth sample");
+  const depthCompute = device.createShaderModule({
+    code: `
+      @group(0) @binding(0) var t: texture_depth_2d;
+      @group(1) @binding(1) var s: sampler;
+      fn read() { _ = textureGather(t, s, vec2f(0)); }
+      @compute @workgroup_size(1) fn cs() { read(); }
+    `,
+  });
+  const computeLayout = device.createPipelineLayout({
+    bindGroupLayouts: [
+      device.createBindGroupLayout({
+        entries: [
+          {
+            binding: 0,
+            visibility: GPUShaderStage.COMPUTE,
+            texture: { sampleType: "depth" },
+          },
+        ],
+      }),
+      device.createBindGroupLayout({
+        entries: [
+          {
+            binding: 1,
+            visibility: GPUShaderStage.COMPUTE,
+            sampler: { type: "filtering" },
+          },
+        ],
+      }),
+    ],
+  });
+  device.pushErrorScope("validation");
+  const computePipeline = device.createComputePipeline({
+    layout: computeLayout,
+    compute: { module: depthCompute },
+  });
+  assert(
+    computePipeline instanceof GPUComputePipeline,
+    "depth compute pipeline",
+  );
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "depth compute filtering",
+  );
+  const asyncCompute = await device
+    .createComputePipelineAsync({
+      layout: computeLayout,
+      compute: { module: depthCompute },
+    })
+    .then(
+      () => false,
+      (error: unknown) => error instanceof GPUPipelineError,
+    );
+  assert(asyncCompute, "async depth compute");
+
   device.destroy();
 });
 

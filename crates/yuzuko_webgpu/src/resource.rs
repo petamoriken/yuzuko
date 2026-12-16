@@ -1369,6 +1369,14 @@ fn line_pos_utf16(source: &str, line_number: u32, line_position: u32) -> u32 {
   utf16_prefix(&source[start..end], end - start).saturating_add(1)
 }
 
+/// Depth textures and filtering samplers in one bind group layout.
+/// `getBindGroupLayout` has neither: that layout was not created here.
+#[derive(Clone, Default)]
+struct GroupSampleFacts {
+  depth: Vec<u32>,
+  filtering: Vec<u32>,
+}
+
 pub struct GpuBindGroupLayout {
   layout: wgpu::BindGroupLayout,
   device_id: u64,
@@ -1376,6 +1384,7 @@ pub struct GpuBindGroupLayout {
   /// `getBindGroupLayout`: that layout has no recorded access, so a group
   /// that uses it is not part of the usage scope.
   texture_bindings: Vec<TextureBinding>,
+  sample_facts: GroupSampleFacts,
   label: ObjectLabel,
 }
 
@@ -1454,6 +1463,8 @@ pub struct GpuPipelineLayout {
   /// Bytes this layout accepts. WebGPU `setImmediates` may store more, up to
   /// `maxImmediateSize`. wgpu rejects that tail while this layout is current.
   immediate_size: u32,
+  /// One entry per bind group, including an empty slot.
+  groups: Vec<GroupSampleFacts>,
   label: ObjectLabel,
 }
 
@@ -1550,6 +1561,7 @@ impl GpuRenderPipeline {
       layout,
       device_id: self.device_id,
       texture_bindings: Vec::new(),
+      sample_facts: GroupSampleFacts::default(),
       label: ObjectLabel::new(None),
     })
   }
@@ -1604,6 +1616,7 @@ impl GpuComputePipeline {
       layout,
       device_id: self.device_id,
       texture_bindings: Vec::new(),
+      sample_facts: GroupSampleFacts::default(),
       label: ObjectLabel::new(None),
     })
   }
@@ -2369,6 +2382,7 @@ pub fn create_bind_group_layout(
     layout,
     device_id,
     texture_bindings: texture_bindings_of(&entries),
+    sample_facts: sample_facts_of(&entries),
     label: ObjectLabel::new(label),
   }))
 }
@@ -2429,10 +2443,20 @@ pub fn create_pipeline_layout(
       "The number of bind group layouts exceeds maxBindGroups",
     );
   }
+  let groups = layouts
+    .iter()
+    .map(|layout| {
+      layout
+        .as_ref()
+        .map(|layout| layout.sample_facts.clone())
+        .unwrap_or_default()
+    })
+    .collect();
   Ok(New(GpuPipelineLayout {
     layout,
     device_id,
     immediate_size,
+    groups,
     label: ObjectLabel::new(label),
   }))
 }
@@ -2761,7 +2785,29 @@ pub fn create_render_pipeline(
       "The fragment output does not match the color target",
     );
   }
-  let pipeline = if mask_invalid || output_invalid {
+  // A parse failure leaves the pair to wgpu. The stand-in avoids a second
+  // error when this check already recorded one.
+  let groups = explicit.as_ref().map(|layout| layout.groups.as_slice());
+  let sample_invalid = depth_filtering_sample_invalid(
+    &module.source,
+    entry.as_deref(),
+    naga::ShaderStage::Vertex,
+    groups,
+  ) || fragment.as_ref().is_some_and(|stage| {
+    depth_filtering_sample_invalid(
+      &stage.source,
+      stage.entry.as_deref(),
+      naga::ShaderStage::Fragment,
+      groups,
+    )
+  });
+  if sample_invalid {
+    crate::state::report_validation(
+      device_id,
+      "A depth texture cannot use a filtering sampler",
+    );
+  }
+  let pipeline = if mask_invalid || output_invalid || sample_invalid {
     None
   } else {
     Some(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
@@ -2798,9 +2844,10 @@ pub fn create_render_pipeline(
     ),
     other => {
       // The device rejected the descriptor, the write mask had a bit
-      // outside the four color channels, or the fragment output does not
-      // match a color target. WebGPU still returns a pipeline. The mask
-      // and output cases already recorded their own error.
+      // outside the four color channels, the fragment output does not
+      // match a color target, or a depth texture uses a filtering sampler.
+      // WebGPU still returns a pipeline. Those host checks already recorded
+      // their own error.
       if other.is_some() {
         crate::state::report_validation(
           device_id,
@@ -2855,31 +2902,53 @@ pub fn create_compute_pipeline(
       "The pipeline object belongs to another device",
     );
   }
-  let pipeline = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-    handle
-      .device
-      .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-        label: label.as_deref(),
-        layout: explicit.as_ref().map(GpuPipelineLayout::layout),
-        module: module.module(),
-        entry_point: entry.as_deref(),
-        compilation_options: wgpu::PipelineCompilationOptions {
-          constants: &pairs,
-          ..Default::default()
-        },
-        cache: None,
-      })
-  }));
+  let sample_invalid = depth_filtering_sample_invalid(
+    &module.source,
+    entry.as_deref(),
+    naga::ShaderStage::Compute,
+    explicit.as_ref().map(|layout| layout.groups.as_slice()),
+  );
+  if sample_invalid {
+    crate::state::report_validation(
+      device_id,
+      "A depth texture cannot use a filtering sampler",
+    );
+  }
+  let pipeline = if sample_invalid {
+    None
+  } else {
+    Some(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+      || {
+        handle.device.create_compute_pipeline(
+          &wgpu::ComputePipelineDescriptor {
+            label: label.as_deref(),
+            layout: explicit.as_ref().map(GpuPipelineLayout::layout),
+            module: module.module(),
+            entry_point: entry.as_deref(),
+            compilation_options: wgpu::PipelineCompilationOptions {
+              constants: &pairs,
+              ..Default::default()
+            },
+            cache: None,
+          },
+        )
+      },
+    )))
+  };
   let (pipeline, immediate_size) = match pipeline {
-    Ok(pipeline) => (
+    Some(Ok(pipeline)) => (
       pipeline,
       explicit.as_ref().map(GpuPipelineLayout::immediate_size),
     ),
-    Err(_) => {
-      crate::state::report_validation(
-        device_id,
-        "The compute pipeline is invalid",
-      );
+    other => {
+      // A depth texture paired with a filtering sampler already recorded
+      // its own error. WebGPU still returns a pipeline.
+      if other.is_some() {
+        crate::state::report_validation(
+          device_id,
+          "The compute pipeline is invalid",
+        );
+      }
       let pipeline =
         stand_in_compute_pipeline(&handle.device).ok_or_else(|| {
           OpError::dom("OperationError", "The compute pipeline is invalid")
@@ -3147,6 +3216,23 @@ fn texture_bindings_of(
       })
     })
     .collect()
+}
+
+fn sample_facts_of(entries: &[wgpu::BindGroupLayoutEntry]) -> GroupSampleFacts {
+  let mut facts = GroupSampleFacts::default();
+  for entry in entries {
+    match entry.ty {
+      wgpu::BindingType::Texture {
+        sample_type: wgpu::TextureSampleType::Depth,
+        ..
+      } => facts.depth.push(entry.binding),
+      wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering) => {
+        facts.filtering.push(entry.binding);
+      }
+      _ => {}
+    }
+  }
+  facts
 }
 
 fn texture_uses_for(
@@ -3736,10 +3822,18 @@ fn fragment_entry<'a>(
   module: &'a naga::Module,
   entry: Option<&str>,
 ) -> FragmentEntry<'a> {
+  stage_entry(module, naga::ShaderStage::Fragment, entry)
+}
+
+fn stage_entry<'a>(
+  module: &'a naga::Module,
+  stage: naga::ShaderStage,
+  entry: Option<&str>,
+) -> FragmentEntry<'a> {
   let mut found = None;
   let mut count = 0;
   for point in &module.entry_points {
-    if point.stage != naga::ShaderStage::Fragment {
+    if point.stage != stage {
       continue;
     }
     if entry.is_some_and(|name| point.name != name) {
@@ -3903,6 +3997,177 @@ fn color_target_output_invalid(
       || blend_factor_reads_src_alpha(blend.color.dst_factor)
   });
   reads_src_alpha && output.components != 4
+}
+
+/// WebGPU rejects a depth texture sampled with a filtering sampler.
+/// `textureSampleCompare` uses a comparison sampler and stays valid.
+/// An automatic layout treats `textureGather` as filtering and leaves a
+/// plain `textureSample` of a depth texture alone. An omitted entry point
+/// with several entries of that stage, or a parse failure, leaves the
+/// check to wgpu. Only functions the entry calls are inspected.
+fn depth_filtering_sample_invalid(
+  source: &str,
+  entry: Option<&str>,
+  stage: naga::ShaderStage,
+  groups: Option<&[GroupSampleFacts]>,
+) -> bool {
+  let Ok(module) = naga::front::wgsl::parse_str(source) else {
+    return false;
+  };
+  let FragmentEntry::One(function) = stage_entry(&module, stage, entry) else {
+    return false;
+  };
+  let mut seen = Vec::new();
+  depth_filtering_in_function(&module, function, groups, &mut seen)
+}
+
+fn depth_filtering_in_function(
+  module: &naga::Module,
+  function: &naga::Function,
+  groups: Option<&[GroupSampleFacts]>,
+  seen: &mut Vec<usize>,
+) -> bool {
+  if function_samples_depth_with_filter(module, function, groups) {
+    return true;
+  }
+  let mut calls = Vec::new();
+  collect_function_calls(&function.body, &mut calls);
+  for handle in calls {
+    let index = handle.index();
+    if seen.contains(&index) {
+      continue;
+    }
+    seen.push(index);
+    if depth_filtering_in_function(
+      module,
+      &module.functions[handle],
+      groups,
+      seen,
+    ) {
+      return true;
+    }
+  }
+  false
+}
+
+fn collect_function_calls(
+  block: &naga::Block,
+  calls: &mut Vec<naga::Handle<naga::Function>>,
+) {
+  for statement in block.iter() {
+    match statement {
+      naga::Statement::Call { function, .. } => calls.push(*function),
+      naga::Statement::Block(inner) => collect_function_calls(inner, calls),
+      naga::Statement::If { accept, reject, .. } => {
+        collect_function_calls(accept, calls);
+        collect_function_calls(reject, calls);
+      }
+      naga::Statement::Switch { cases, .. } => {
+        for case in cases {
+          collect_function_calls(&case.body, calls);
+        }
+      }
+      naga::Statement::Loop {
+        body, continuing, ..
+      } => {
+        collect_function_calls(body, calls);
+        collect_function_calls(continuing, calls);
+      }
+      _ => {}
+    }
+  }
+}
+
+fn function_samples_depth_with_filter(
+  module: &naga::Module,
+  function: &naga::Function,
+  groups: Option<&[GroupSampleFacts]>,
+) -> bool {
+  function.expressions.iter().any(|(_, expression)| {
+    let naga::Expression::ImageSample {
+      image,
+      sampler,
+      gather,
+      depth_ref,
+      ..
+    } = expression
+    else {
+      return false;
+    };
+    // A comparison sample pairs a depth texture with a comparison sampler.
+    if depth_ref.is_some() {
+      return false;
+    }
+    let Some(image) = depth_image_binding(module, function, *image) else {
+      return false;
+    };
+    let Some(sampler) = non_comparison_sampler(module, function, *sampler)
+    else {
+      return false;
+    };
+    match groups {
+      // `textureGather` requires a filtering sampler. `textureSample` does not.
+      None => gather.is_some(),
+      Some(groups) => {
+        groups
+          .get(image.group as usize)
+          .is_some_and(|group| group.depth.contains(&image.binding))
+          && groups
+            .get(sampler.group as usize)
+            .is_some_and(|group| group.filtering.contains(&sampler.binding))
+      }
+    }
+  })
+}
+
+fn depth_image_binding(
+  module: &naga::Module,
+  function: &naga::Function,
+  expr: naga::Handle<naga::Expression>,
+) -> Option<naga::ResourceBinding> {
+  let global = resource_global(module, function, expr)?;
+  let naga::TypeInner::Image {
+    class: naga::ImageClass::Depth { .. },
+    ..
+  } = module.types[global.ty].inner
+  else {
+    return None;
+  };
+  global.binding
+}
+
+fn non_comparison_sampler(
+  module: &naga::Module,
+  function: &naga::Function,
+  expr: naga::Handle<naga::Expression>,
+) -> Option<naga::ResourceBinding> {
+  let global = resource_global(module, function, expr)?;
+  let naga::TypeInner::Sampler { comparison: false } =
+    module.types[global.ty].inner
+  else {
+    return None;
+  };
+  global.binding
+}
+
+fn resource_global<'a>(
+  module: &'a naga::Module,
+  function: &naga::Function,
+  expr: naga::Handle<naga::Expression>,
+) -> Option<&'a naga::GlobalVariable> {
+  let handle = match &function.expressions[expr] {
+    naga::Expression::GlobalVariable(handle) => *handle,
+    naga::Expression::Load { pointer } => {
+      let naga::Expression::GlobalVariable(handle) =
+        &function.expressions[*pointer]
+      else {
+        return None;
+      };
+      *handle
+    }
+    _ => return None,
+  };
+  Some(&module.global_variables[handle])
 }
 
 fn optional_enum(
@@ -5924,6 +6189,7 @@ fn host_layout(
     layout: host.get().layout().clone(),
     device_id: host.get().device_id,
     texture_bindings: host.get().texture_bindings.clone(),
+    sample_facts: host.get().sample_facts.clone(),
     label: ObjectLabel::new(None),
   })
 }
@@ -5944,6 +6210,7 @@ fn host_pipeline_layout(
     layout: host.get().layout().clone(),
     device_id: host.get().device_id,
     immediate_size: host.get().immediate_size,
+    groups: host.get().groups.clone(),
     label: ObjectLabel::new(None),
   })
 }
