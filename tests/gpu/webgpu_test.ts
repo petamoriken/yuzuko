@@ -802,6 +802,95 @@ Yuzuko.test("validation scope, lost device, and pass validation", async () => {
     (await device.popErrorScope()) instanceof GPUValidationError,
     "invalid resolve target",
   );
+  {
+    const encoder = device.createCommandEncoder();
+    const buffer = device.createBuffer({
+      size: 16,
+      usage: GPUBufferUsage.COPY_DST,
+    });
+    encoder.finish();
+    device.pushErrorScope("validation");
+    encoder.clearBuffer(buffer);
+    assert(
+      (await device.popErrorScope()) instanceof GPUValidationError,
+      "finished encoder",
+    );
+    device.pushErrorScope("validation");
+    const pass = encoder.beginRenderPass({ colorAttachments: [] });
+    assert(pass instanceof GPURenderPassEncoder, "render pass after finish");
+    assert(
+      (await device.popErrorScope()) instanceof GPUValidationError,
+      "beginRenderPass after finish",
+    );
+    device.pushErrorScope("validation");
+    const compute = encoder.beginComputePass();
+    assert(
+      compute instanceof GPUComputePassEncoder,
+      "compute pass after finish",
+    );
+    assert(
+      (await device.popErrorScope()) instanceof GPUValidationError,
+      "beginComputePass after finish",
+    );
+    const target = device.createTexture({
+      size: [1, 1],
+      format: "rgba8unorm",
+      usage: GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+    const open = device.createCommandEncoder();
+    const render = open.beginRenderPass({
+      colorAttachments: [{
+        view: target.createView(),
+        loadOp: "clear",
+        storeOp: "store",
+      }],
+    });
+    render.end();
+    device.pushErrorScope("validation");
+    render.draw(1);
+    assert(
+      (await device.popErrorScope()) instanceof GPUValidationError,
+      "ended render pass",
+    );
+    const endedCompute = open.beginComputePass();
+    endedCompute.end();
+    device.pushErrorScope("validation");
+    endedCompute.dispatchWorkgroups(1);
+    assert(
+      (await device.popErrorScope()) instanceof GPUValidationError,
+      "ended compute pass",
+    );
+    open.finish();
+    const bundle = device.createRenderBundleEncoder({
+      colorFormats: ["rgba8unorm"],
+    });
+    bundle.pushDebugGroup("open");
+    bundle.popDebugGroup();
+    bundle.insertDebugMarker("mark");
+    const emptyPop = device.createRenderBundleEncoder({
+      colorFormats: ["rgba8unorm"],
+    });
+    emptyPop.popDebugGroup();
+    device.pushErrorScope("validation");
+    emptyPop.finish();
+    assert(
+      (await device.popErrorScope()) instanceof GPUValidationError,
+      "empty bundle pop",
+    );
+    bundle.finish();
+    device.pushErrorScope("validation");
+    bundle.draw(1);
+    assert(
+      (await device.popErrorScope()) instanceof GPUValidationError,
+      "finished bundle",
+    );
+    device.pushErrorScope("validation");
+    bundle.pushDebugGroup("done");
+    assert(
+      (await device.popErrorScope()) instanceof GPUValidationError,
+      "finished bundle debug",
+    );
+  }
   const previousReason = Object.getOwnPropertyDescriptor(
     Object.prototype,
     "reason",
@@ -2159,16 +2248,32 @@ Yuzuko.test("debug markers on the command encoder and on passes", async () => {
   const bundle = device.createRenderBundleEncoder({
     colorFormats: ["rgba8unorm"],
   });
-  assert(
-    throwName(() => bundle.pushDebugGroup("group")) === "NotSupportedError",
-    "bundle markers",
-  );
+  bundle.pushDebugGroup("group");
+  bundle.insertDebugMarker("mark");
+  bundle.insertDebugMarker("");
+  bundle.popDebugGroup();
   assert(
     throwName(() => bundle.setViewport(0, 0, 1, 1, 0, 1))
       === "NotSupportedError",
     "bundle viewport",
   );
+  device.pushErrorScope("validation");
+  bundle.popDebugGroup();
   bundle.finish();
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "bundle markers",
+  );
+  const openGroup = device.createRenderBundleEncoder({
+    colorFormats: ["rgba8unorm"],
+  });
+  openGroup.pushDebugGroup("left");
+  device.pushErrorScope("validation");
+  openGroup.finish();
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "open bundle group",
+  );
   device.destroy();
 });
 
@@ -4721,20 +4826,9 @@ Yuzuko.test("WebGPU adapter, queue, and pipeline options", async () => {
   const bundleEncoder = device.createRenderBundleEncoder({
     colorFormats: ["rgba8unorm"],
   });
-  assert(
-    throwName(() => bundleEncoder.pushDebugGroup("group"))
-      === "NotSupportedError",
-    "push",
-  );
-  assert(
-    throwName(() => bundleEncoder.popDebugGroup()) === "NotSupportedError",
-    "pop",
-  );
-  assert(
-    throwName(() => bundleEncoder.insertDebugMarker("mark"))
-      === "NotSupportedError",
-    "marker",
-  );
+  bundleEncoder.pushDebugGroup("group");
+  bundleEncoder.popDebugGroup();
+  bundleEncoder.insertDebugMarker("mark");
   assert(
     throwName(() => bundleEncoder.setViewport(0, 0, 1, 1, 0, 1))
       === "NotSupportedError",
@@ -4753,19 +4847,22 @@ Yuzuko.test("WebGPU adapter, queue, and pipeline options", async () => {
   bundleEncoder.setPipeline(passPipeline);
   bundleEncoder.draw(3);
   const bundle = bundleEncoder.finish();
+  device.pushErrorScope("validation");
+  bundleEncoder.pushDebugGroup("group");
   assert(
-    throwName(() => bundleEncoder.pushDebugGroup("group"))
-      === "InvalidStateError",
+    (await device.popErrorScope()) instanceof GPUValidationError,
     "finished",
   );
+  device.pushErrorScope("validation");
+  bundleEncoder.setViewport(NaN, 0, 1, 1, 0, 1);
   assert(
-    throwName(() => bundleEncoder.setViewport(NaN, 0, 1, 1, 0, 1))
-      === "TypeError",
+    (await device.popErrorScope()) instanceof GPUValidationError,
     "finished nan",
   );
+  device.pushErrorScope("validation");
+  bundleEncoder.setViewport(0, 0, 1, 1, 0, 1);
   assert(
-    throwName(() => bundleEncoder.setViewport(0, 0, 1, 1, 0, 1))
-      === "InvalidStateError",
+    (await device.popErrorScope()) instanceof GPUValidationError,
     "finished viewport",
   );
   assert(await drawCount(0, [bundle]) === null, "one bundle");
@@ -5906,10 +6003,10 @@ Yuzuko.test("queue texture writes, clears, and compilation info", async () => {
     "blend dictionary",
   );
   pass.end();
+  device.pushErrorScope("validation");
+  pass.setStencilReference(1);
   assert(
-    throwName(() => {
-      pass.setStencilReference(1);
-    }) === "InvalidStateError",
+    (await device.popErrorScope()) instanceof GPUValidationError,
     "ended stencil",
   );
   device.queue.submit([encoder.finish()]);

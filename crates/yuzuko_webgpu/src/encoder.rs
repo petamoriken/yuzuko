@@ -263,6 +263,9 @@ struct BundleSlot {
   texture_uses: Vec<resource::TextureUse>,
   invalid: bool,
   max_vertex_buffers: u32,
+  /// `pushDebugGroup` depth. An empty pop, or a group left open at `finish`,
+  /// invalidates the bundle. wgpu 30's bundle encoder has no debug commands.
+  debug_depth: u32,
 }
 
 enum BundleCommand {
@@ -313,6 +316,9 @@ enum BundleCommand {
     offset: u32,
     data: Vec<u8>,
   },
+  PushDebug(String),
+  PopDebug,
+  Marker(String),
 }
 
 std::thread_local! {
@@ -461,7 +467,7 @@ impl GpuCommandEncoder {
       .is_some_and(|target| target.device_id != device_id);
     let depth_invalid = depth.as_ref().is_some_and(|target| target.ops_invalid);
     let view_invalid = colors.iter().flatten().any(|color| color.invalid);
-    ENCODERS.with(|encoders| {
+    let closed = ENCODERS.with(|encoders| {
       let mut encoders = encoders.borrow_mut();
       let slot = encoders.get_mut(&self.id).ok_or_else(|| {
         OpError::dom("InvalidStateError", "The command encoder is finished")
@@ -471,6 +477,11 @@ impl GpuCommandEncoder {
           "InvalidStateError",
           "A pass is already open",
         ));
+      }
+      // `finish` already took the wgpu encoder. The pass is still returned.
+      if slot.encoder.is_none() {
+        report_finished_encoder(slot.device_id, slot.device_lost);
+        return Ok(true);
       }
       slot.pass = Some(OpenPass::Render(Box::new(PassRecord {
         colors,
@@ -490,11 +501,11 @@ impl GpuCommandEncoder {
           || depth_invalid
           || view_invalid,
       })));
-      Ok(())
+      Ok(false)
     })?;
     Ok(New(GpuRenderPass {
       encoder: self.id,
-      ended: Cell::new(false),
+      ended: Cell::new(closed),
       label: ObjectLabel::new(resource::optional_label(scope, object)?),
     }))
   }
@@ -528,7 +539,7 @@ impl GpuCommandEncoder {
       .as_ref()
       .is_some_and(|writes| writes.device_id != device_id)
       || timestamp_invalid;
-    ENCODERS.with(|encoders| {
+    let closed = ENCODERS.with(|encoders| {
       let mut encoders = encoders.borrow_mut();
       let slot = encoders.get_mut(&self.id).ok_or_else(|| {
         OpError::dom("InvalidStateError", "The command encoder is finished")
@@ -539,17 +550,21 @@ impl GpuCommandEncoder {
           "A pass is already open",
         ));
       }
+      if slot.encoder.is_none() {
+        report_finished_encoder(slot.device_id, slot.device_lost);
+        return Ok(true);
+      }
       slot.pass = Some(OpenPass::Compute(ComputeRecord {
         timestamps,
         commands: Vec::new(),
         invalid: foreign_query,
         bind_textures: Vec::new(),
       }));
-      Ok(())
+      Ok(false)
     })?;
     Ok(New(GpuComputePass {
       encoder: self.id,
-      ended: Cell::new(false),
+      ended: Cell::new(closed),
       label: ObjectLabel::new(label),
     }))
   }
@@ -901,10 +916,8 @@ impl GpuCommandEncoder {
         return Err(OpError::dom("InvalidStateError", "A pass is open"));
       }
       if slot.encoder.is_none() {
-        return Err(OpError::dom(
-          "InvalidStateError",
-          "The command encoder is finished",
-        ));
+        report_finished_encoder(slot.device_id, slot.device_lost);
+        return Ok(true);
       }
       if slot.debug_depth == 0 {
         slot.invalid = true;
@@ -1283,10 +1296,7 @@ impl GpuRenderPass {
     size: Option<js::GpuSize64>,
   ) -> Result<(), OpError> {
     if self.ended.get() {
-      return Err(OpError::dom(
-        "InvalidStateError",
-        "The render pass has ended",
-      ));
+      return self.with_render(|_| Ok(()));
     }
     let device_id = encoder_device(self.encoder)?;
     let plan =
@@ -1433,10 +1443,8 @@ impl GpuRenderPass {
   fn end_occlusion_query(&self) -> Result<(), OpError> {
     self.with_render(|record| {
       if !record.occlusion_open {
-        return Err(OpError::dom(
-          "InvalidStateError",
-          "An occlusion query is not open",
-        ));
+        record.invalid = true;
+        return Ok(());
       }
       record.occlusion_open = false;
       record.commands.push(PassCommand::EndOcclusion);
@@ -1618,13 +1626,7 @@ impl GpuRenderPass {
     body: impl FnOnce(&mut PassRecord) -> Result<(), OpError>,
   ) -> Result<(), OpError> {
     if self.ended.get() {
-      if device_lost_for_encoder(self.encoder) {
-        return Ok(());
-      }
-      return Err(OpError::dom(
-        "InvalidStateError",
-        "The render pass has ended",
-      ));
+      return note_ended_pass(self.encoder, "The render pass has ended");
     }
     ENCODERS.with(|encoders| {
       let mut encoders = encoders.borrow_mut();
@@ -1733,10 +1735,7 @@ impl GpuComputePass {
     size: Option<js::GpuSize64>,
   ) -> Result<(), OpError> {
     if self.ended.get() {
-      return Err(OpError::dom(
-        "InvalidStateError",
-        "The compute pass has ended",
-      ));
+      return self.with_compute(|_| Ok(()));
     }
     let device_id = encoder_device(self.encoder)?;
     let plan =
@@ -1891,10 +1890,7 @@ impl GpuComputePass {
     body: impl FnOnce(&mut ComputeRecord) -> Result<(), OpError>,
   ) -> Result<(), OpError> {
     if self.ended.get() {
-      return Err(OpError::dom(
-        "InvalidStateError",
-        "The compute pass has ended",
-      ));
+      return note_ended_pass(self.encoder, "The compute pass has ended");
     }
     ENCODERS.with(|encoders| {
       let mut encoders = encoders.borrow_mut();
@@ -1972,6 +1968,7 @@ pub fn create_bundle_encoder(
         max_vertex_buffers: crate::state::validation_limits(device_id)
           .map(|limits| limits.max_vertex_buffers)
           .unwrap_or_else(|_| handle.device.limits().max_vertex_buffers),
+        debug_depth: 0,
       },
     );
   });
@@ -2000,6 +1997,9 @@ impl GpuRenderBundleEncoder {
     scope: &mut v8::PinScope,
     pipeline: v8::Local<v8::Value>,
   ) -> Result<(), OpError> {
+    if self.stop_if_finished()? {
+      return Ok(());
+    }
     let pipeline =
       resource::host_pipeline(scope, pipeline).ok_or_else(|| {
         OpError::type_("setPipeline requires a GPURenderPipeline")
@@ -2026,6 +2026,9 @@ impl GpuRenderBundleEncoder {
     offset: Option<js::GpuSize64>,
     size: Option<js::GpuSize64>,
   ) -> Result<(), OpError> {
+    if self.stop_if_finished()? {
+      return Ok(());
+    }
     let max_vertex_buffers = self.limits()?;
     let device_id = self.device_id()?;
     let bind = vertex_bind(
@@ -2072,6 +2075,9 @@ impl GpuRenderBundleEncoder {
     offset: Option<js::GpuSize64>,
     size: Option<js::GpuSize64>,
   ) -> Result<(), OpError> {
+    if self.stop_if_finished()? {
+      return Ok(());
+    }
     let device_id = self.device_id()?;
     let bind = index_bind(scope, buffer, &format, offset, size, device_id)?;
     self.with_slot(|slot| {
@@ -2103,6 +2109,9 @@ impl GpuRenderBundleEncoder {
     start: Option<js::GpuSize64>,
     length: Option<js::GpuSize32>,
   ) -> Result<(), OpError> {
+    if self.stop_if_finished()? {
+      return Ok(());
+    }
     let bound = bind_group(
       scope,
       group,
@@ -2136,7 +2145,9 @@ impl GpuRenderBundleEncoder {
     data_offset: Option<js::GpuSize64>,
     size: Option<js::GpuSize64>,
   ) -> Result<(), OpError> {
-    self.ensure_recording()?;
+    if self.stop_if_finished()? {
+      return Ok(());
+    }
     let device_id = self.device_id()?;
     let plan =
       plan_immediates(scope, device_id, offset.0, data, data_offset, size)?;
@@ -2208,6 +2219,9 @@ impl GpuRenderBundleEncoder {
     buffer: v8::Local<v8::Value>,
     offset: js::GpuSize64,
   ) -> Result<(), OpError> {
+    if self.stop_if_finished()? {
+      return Ok(());
+    }
     let device_id = self.device_id()?;
     let bind = indirect_bind(
       scope,
@@ -2236,6 +2250,9 @@ impl GpuRenderBundleEncoder {
     buffer: v8::Local<v8::Value>,
     offset: js::GpuSize64,
   ) -> Result<(), OpError> {
+    if self.stop_if_finished()? {
+      return Ok(());
+    }
     let device_id = self.device_id()?;
     let bind = indirect_bind(
       scope,
@@ -2259,20 +2276,39 @@ impl GpuRenderBundleEncoder {
   }
 
   fn push_debug_group(&self, label: String) -> Result<(), OpError> {
-    let _ = label;
-    self.ensure_recording()?;
-    Err(js::unsupported("GPURenderBundleEncoder.pushDebugGroup"))
+    if self.stop_if_finished()? {
+      return Ok(());
+    }
+    self.with_slot(|slot| {
+      slot.debug_depth = slot.debug_depth.saturating_add(1);
+      slot.commands.push(BundleCommand::PushDebug(label));
+      Ok(())
+    })
   }
 
   fn pop_debug_group(&self) -> Result<(), OpError> {
-    self.ensure_recording()?;
-    Err(js::unsupported("GPURenderBundleEncoder.popDebugGroup"))
+    if self.stop_if_finished()? {
+      return Ok(());
+    }
+    self.with_slot(|slot| {
+      if slot.debug_depth == 0 {
+        slot.invalid = true;
+      } else {
+        slot.debug_depth -= 1;
+        slot.commands.push(BundleCommand::PopDebug);
+      }
+      Ok(())
+    })
   }
 
   fn insert_debug_marker(&self, label: String) -> Result<(), OpError> {
-    let _ = label;
-    self.ensure_recording()?;
-    Err(js::unsupported("GPURenderBundleEncoder.insertDebugMarker"))
+    if self.stop_if_finished()? {
+      return Ok(());
+    }
+    self.with_slot(|slot| {
+      slot.commands.push(BundleCommand::Marker(label));
+      Ok(())
+    })
   }
 
   fn set_viewport(
@@ -2284,8 +2320,10 @@ impl GpuRenderBundleEncoder {
     min_depth: f64,
     max_depth: f64,
   ) -> Result<(), OpError> {
+    if self.stop_if_finished()? {
+      return Ok(());
+    }
     viewport_finite(x, y, width, height, min_depth, max_depth)?;
-    self.ensure_recording()?;
     Err(js::unsupported("GPURenderBundleEncoder.setViewport"))
   }
 
@@ -2297,7 +2335,9 @@ impl GpuRenderBundleEncoder {
     height: js::GpuIntegerCoordinate,
   ) -> Result<(), OpError> {
     let _ = (x, y, width, height);
-    self.ensure_recording()?;
+    if self.stop_if_finished()? {
+      return Ok(());
+    }
     Err(js::unsupported("GPURenderBundleEncoder.setScissorRect"))
   }
 
@@ -2332,12 +2372,13 @@ impl GpuRenderBundleEncoder {
     })?;
     let draws = bundle_draw_count(&slot);
     let draws_bad = bundle_draws_exceed(&slot.commands);
+    let unbalanced = slot.debug_depth != 0;
     let device_id = slot.device_id;
     let texture_uses = slot.texture_uses.clone();
     // An invalid bundle is not built. An empty stand-in would still be
     // executed by the parent pass, and that pass keeps a Metal command
     // buffer when the test does not submit it.
-    if slot.invalid || draws_bad {
+    if slot.invalid || draws_bad || unbalanced {
       crate::state::report_validation(
         device_id,
         "The render bundle encoder is invalid",
@@ -2378,23 +2419,17 @@ impl GpuRenderBundleEncoder {
 }
 
 impl GpuRenderBundleEncoder {
-  fn ensure_recording(&self) -> Result<(), OpError> {
-    if self.ended.get() {
-      return Err(OpError::dom(
-        "InvalidStateError",
-        "The render bundle encoder has finished",
-      ));
+  fn stop_if_finished(&self) -> Result<bool, OpError> {
+    if !self.ended.get() {
+      return Ok(false);
     }
-    BUNDLES.with(|bundles| {
-      if bundles.borrow().contains_key(&self.id) {
-        Ok(())
-      } else {
-        Err(OpError::dom(
-          "InvalidStateError",
-          "The render bundle encoder has finished",
-        ))
-      }
-    })
+    if !crate::state::device_is_lost(self.device_id) {
+      crate::state::report_validation(
+        self.device_id,
+        "The render bundle encoder has finished",
+      );
+    }
+    Ok(true)
   }
 
   fn limits(&self) -> Result<u32, OpError> {
@@ -2438,11 +2473,8 @@ impl GpuRenderBundleEncoder {
     &self,
     body: impl FnOnce(&mut BundleSlot) -> Result<(), OpError>,
   ) -> Result<(), OpError> {
-    if self.ended.get() {
-      return Err(OpError::dom(
-        "InvalidStateError",
-        "The render bundle encoder has finished",
-      ));
+    if self.stop_if_finished()? {
+      return Ok(());
     }
     BUNDLES.with(|bundles| {
       let mut bundles = bundles.borrow_mut();
@@ -2866,6 +2898,16 @@ fn finish_bundle(slot: BundleSlot) -> wgpu::RenderBundle {
           encoder.set_immediates(offset, data);
         });
       }
+      // wgpu 30's `RenderBundleEncoder` has no debug commands. Balance is
+      // checked before this replay. The label is still part of the recorded
+      // command; the page cannot observe whether the group reached Metal.
+      BundleCommand::PushDebug(label) => {
+        let _ = label;
+      }
+      BundleCommand::PopDebug => {}
+      BundleCommand::Marker(label) => {
+        let _ = label;
+      }
     }
   }
   encoder.finish(&wgpu::RenderBundleDescriptor { label: None })
@@ -3272,6 +3314,22 @@ fn timestamp_query(
   Ok((query.query_set(), index, query.device_id()))
 }
 
+fn report_finished_encoder(device_id: u64, device_lost: bool) {
+  if device_lost || crate::state::device_is_lost(device_id) {
+    return;
+  }
+  crate::state::report_validation(device_id, "The command encoder is finished");
+}
+
+fn note_ended_pass(encoder: u64, message: &str) -> Result<(), OpError> {
+  if device_lost_for_encoder(encoder) {
+    return Ok(());
+  }
+  let device_id = encoder_device(encoder)?;
+  crate::state::report_validation(device_id, message);
+  Ok(())
+}
+
 fn with_idle_encoder(
   id: u64,
   body: impl FnOnce(&mut wgpu::CommandEncoder) -> Result<(), OpError>,
@@ -3284,9 +3342,10 @@ fn with_idle_encoder(
     if slot.pass.is_some() {
       return Err(OpError::dom("InvalidStateError", "A pass is open"));
     }
-    let encoder = slot.encoder.as_mut().ok_or_else(|| {
-      OpError::dom("InvalidStateError", "The command encoder is finished")
-    })?;
+    let Some(encoder) = slot.encoder.as_mut() else {
+      report_finished_encoder(slot.device_id, slot.device_lost);
+      return Ok(());
+    };
     body(encoder)
   })
 }
@@ -4160,6 +4219,10 @@ fn invalidate_encoder(id: u64) -> Result<(), OpError> {
     if slot.pass.is_some() {
       return Err(OpError::dom("InvalidStateError", "A pass is open"));
     }
+    if slot.encoder.is_none() {
+      report_finished_encoder(slot.device_id, slot.device_lost);
+      return Ok(());
+    }
     slot.invalid = true;
     Ok(())
   })
@@ -4173,6 +4236,10 @@ fn note_submit_destroyed(id: u64) -> Result<(), OpError> {
     })?;
     if slot.pass.is_some() {
       return Err(OpError::dom("InvalidStateError", "A pass is open"));
+    }
+    if slot.encoder.is_none() {
+      report_finished_encoder(slot.device_id, slot.device_lost);
+      return Ok(());
     }
     slot.submit_destroyed = true;
     Ok(())

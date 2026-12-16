@@ -421,9 +421,11 @@ type GPUQueryType = "occlusion" | "timestamp";
  * The **`GPURenderBundleEncoder`** interface of the WebGPU API is used to pre-record bundles of commands.
  * Available only in secure contexts.
  *
- * `pushDebugGroup`, `popDebugGroup`, `insertDebugMarker`, `setViewport`, and
- * `setScissorRect` throw `NotSupportedError`. A render bundle does not record
- * them. A finished encoder throws `InvalidStateError` before that. A
+ * `pushDebugGroup`, `popDebugGroup`, and `insertDebugMarker` are recorded. An
+ * empty `popDebugGroup`, or `finish` while a group is still open, is a
+ * validation error. `setViewport` and `setScissorRect` throw
+ * `NotSupportedError`. After `finish`, bundle commands record a validation
+ * error and return. Calling `finish` again throws `InvalidStateError`. A
  * non-finite `setViewport` argument throws `TypeError` before
  * `NotSupportedError`.
  *
@@ -444,37 +446,34 @@ interface GPURenderBundleEncoder
   finish(descriptor?: GPURenderBundleDescriptor): GPURenderBundle;
 
   /**
-   * @throws {@link DOMException} `NotSupportedError` when a render bundle
-   * does not record this command.
-   * @throws {@link DOMException} `InvalidStateError` The encoder has finished.
+   * A group left open is a validation error at `finish`. After `finish`, this
+   * records a validation error and returns.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCommandEncoder/pushDebugGroup)
    */
   pushDebugGroup(groupLabel: string): void;
 
   /**
-   * @throws {@link DOMException} `NotSupportedError` when a render bundle
-   * does not record this command.
-   * @throws {@link DOMException} `InvalidStateError` The encoder has finished.
+   * An empty stack is a validation error at `finish`. After `finish`, this
+   * records a validation error and returns.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCommandEncoder/popDebugGroup)
    */
   popDebugGroup(): void;
 
   /**
-   * @throws {@link DOMException} `NotSupportedError` when a render bundle
-   * does not record this command.
-   * @throws {@link DOMException} `InvalidStateError` The encoder has finished.
+   * After `finish`, this records a validation error and returns.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCommandEncoder/insertDebugMarker)
    */
   insertDebugMarker(markerLabel: string): void;
 
   /**
+   * After `finish`, this records a validation error and returns.
+   *
    * @throws {@link TypeError} When an argument is not finite.
    * @throws {@link DOMException} `NotSupportedError` when a render bundle
    * does not record this command.
-   * @throws {@link DOMException} `InvalidStateError` The encoder has finished.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPURenderPassEncoder/setViewport)
    */
@@ -488,9 +487,10 @@ interface GPURenderBundleEncoder
   ): void;
 
   /**
+   * After `finish`, this records a validation error and returns.
+   *
    * @throws {@link DOMException} `NotSupportedError` when a render bundle
    * does not record this command.
-   * @throws {@link DOMException} `InvalidStateError` The encoder has finished.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPURenderPassEncoder/setScissorRect)
    */
@@ -18002,10 +18002,12 @@ interface GPUCommandEncoder {
    * invalid color view or `resolveTarget`, a query set of the wrong type, a
    * timestamp index that is missing, repeated, or past the query count, and
    * an own `depthClearValue` of `undefined` when `depthLoadOp` is `"clear"`
-   * are the same kind of error. An omitted `depthClearValue` is `0`.
+   * are the same kind of error. An omitted `depthClearValue` is `0`. A
+   * finished encoder records a validation error, and this method still returns
+   * the pass.
    *
-   * @throws {@link DOMException} `InvalidStateError` when the encoder is
-   * finished or a pass is already open.
+   * @throws {@link DOMException} `InvalidStateError` when a pass is already
+   * open.
    * @throws {@link TypeError} When a load or store operation is not a valid
    * enum value.
    *
@@ -18021,10 +18023,11 @@ interface GPUCommandEncoder {
    * A timestamp query set from another device invalidates the encoder. A query
    * set that is not `timestamp`, or a write index that is missing, repeated,
    * or past the query count, invalidates the pass, and this method still
-   * returns it.
+   * returns it. A finished encoder records a validation error, and this method
+   * still returns the pass.
    *
-   * @throws {@link DOMException} `InvalidStateError` when the encoder is
-   * finished or a pass is already open.
+   * @throws {@link DOMException} `InvalidStateError` when a pass is already
+   * open.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCommandEncoder/beginComputePass)
    */
@@ -18059,8 +18062,9 @@ interface GPUCommandEncoder {
    * encoder. A destroyed texture or buffer records the error when the command
    * buffer is submitted.
    *
-   * @throws {@link DOMException} `InvalidStateError` when the encoder is
-   * finished or a pass is open.
+   * A finished encoder records a validation error and returns.
+   *
+   * @throws {@link DOMException} `InvalidStateError` when a pass is open.
    * @throws {@link TypeError} When the source is not a texture or the
    * destination is not a buffer.
    *
@@ -18080,8 +18084,9 @@ interface GPUCommandEncoder {
    * A destroyed buffer records the error when the command buffer is submitted.
    * A range or usage the device rejects is a validation error.
    *
-   * @throws {@link DOMException} `InvalidStateError` when the encoder is
-   * finished or a pass is already open.
+   * A finished encoder records a validation error and returns.
+   *
+   * @throws {@link DOMException} `InvalidStateError` when a pass is open.
    * @throws {@link TypeError} When `buffer` is not a `GPUBuffer`.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCommandEncoder/clearBuffer)
@@ -18098,8 +18103,9 @@ interface GPUCommandEncoder {
    * texture or buffer records the error when the command buffer is submitted.
    * An invalid copy is a validation error.
    *
-   * @throws {@link DOMException} `InvalidStateError` when the encoder is
-   * finished or a pass is open.
+   * A finished encoder records a validation error and returns.
+   *
+   * @throws {@link DOMException} `InvalidStateError` when a pass is open.
    * @throws {@link TypeError} When the source is not a buffer or the
    * destination is not a texture.
    *
@@ -18120,8 +18126,9 @@ interface GPUCommandEncoder {
    * invalidates the encoder. A destroyed texture records the error when the
    * command buffer is submitted. An invalid copy is a validation error.
    *
-   * @throws {@link DOMException} `InvalidStateError` when the encoder is
-   * finished or a pass is open.
+   * A finished encoder records a validation error and returns.
+   *
+   * @throws {@link DOMException} `InvalidStateError` when a pass is open.
    * @throws {@link TypeError} When the source or the destination is not a
    * texture.
    *
@@ -18175,11 +18182,12 @@ interface GPUCommandEncoder {
    *
    * A query set from another device invalidates the encoder.
    *
+   * A finished encoder records a validation error and returns.
+   *
    * @throws {@link DOMException} `NotSupportedError` when `timestamp-query`
    * is not enabled or the adapter cannot write timestamps inside an encoder.
    * @throws {@link TypeError} When `querySet` is not a timestamp query set.
-   * @throws {@link DOMException} `InvalidStateError` when the encoder is
-   * finished or a pass is open.
+   * @throws {@link DOMException} `InvalidStateError` when a pass is open.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUCommandEncoder/writeTimestamp)
    */
@@ -18468,9 +18476,11 @@ interface GPURenderPassEncoder {
    * A sequence has three or four finite components. A dictionary requires
    * finite `r`, `g`, and `b`. `a` defaults to 1.
    *
+   * After the pass has ended, this records a validation error and returns.
+   * Calling `end` again throws `InvalidStateError`.
+   *
    * @throws {@link TypeError} When `color` is not that sequence or dictionary,
    * or a component is not finite.
-   * @throws {@link DOMException} `InvalidStateError` when the pass has ended.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPURenderPassEncoder/setBlendConstant)
    */
@@ -18483,7 +18493,8 @@ interface GPURenderPassEncoder {
    * GPUDevice.createRenderPipeline() method, in the properties defining the
    * various stencil operations).
    *
-   * @throws {@link DOMException} `InvalidStateError` when the pass has ended.
+   * After the pass has ended, this records a validation error and returns.
+   * Calling `end` again throws `InvalidStateError`.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPURenderPassEncoder/setStencilReference)
    */
