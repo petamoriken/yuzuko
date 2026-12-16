@@ -276,6 +276,9 @@ struct Language {
   /// remove `GL_OES_standard_derivatives`.
   derivative_macro: bool,
   texture_lod: bool,
+  /// The context enabled `EXT_shader_texture_lod`. `#extension` does not
+  /// remove `GL_EXT_shader_texture_lod`.
+  texture_lod_macro: bool,
   frag_depth: bool,
   /// The context enables draw buffers. Not cleared by `#extension disable`.
   draw_buffers: bool,
@@ -290,20 +293,24 @@ pub fn prepare(
   fragment: &str,
   webgl2: bool,
 ) -> Result<Plan, String> {
-  prepare_with(vertex, fragment, webgl2, false, false, false, false)
+  prepare_with(
+    vertex,
+    fragment,
+    webgl2,
+    ShaderCaps::default(),
+    ShaderCaps::default(),
+  )
 }
 
-/// `vertex_draw` and `fragment_draw` are the caps captured for each stage.
-/// A uniform inside `#ifdef GL_EXT_draw_buffers` is planned only when that
-/// stage's context defined the macro.
+/// Caps are those captured for each stage. A uniform inside
+/// `#ifdef GL_EXT_draw_buffers` is planned only when that stage's context
+/// defined the macro.
 fn prepare_with(
   vertex: &str,
   fragment: &str,
   webgl2: bool,
-  vertex_draw: bool,
-  fragment_draw: bool,
-  vertex_derivatives: bool,
-  fragment_derivatives: bool,
+  vertex_caps: ShaderCaps,
+  fragment_caps: ShaderCaps,
 ) -> Result<Plan, String> {
   let max = identifier_limit(webgl2);
   if source_has_long_identifier(vertex, max)
@@ -311,8 +318,18 @@ fn prepare_with(
   {
     return Err("an identifier exceeds the WebGL length limit".to_string());
   }
-  let vs = extract_with(vertex, vertex_draw, vertex_derivatives)?;
-  let fs = extract_with(fragment, fragment_draw, fragment_derivatives)?;
+  let vs = extract_with(
+    vertex,
+    vertex_caps.draw_buffers,
+    vertex_caps.derivatives,
+    vertex_caps.texture_lod,
+  )?;
+  let fs = extract_with(
+    fragment,
+    fragment_caps.draw_buffers,
+    fragment_caps.derivatives,
+    fragment_caps.texture_lod,
+  )?;
   let mut members = vs.members;
   for member in fs.members {
     if let Some(existing) = members.iter().find(|item| item.name == member.name)
@@ -449,6 +466,7 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
     input.source,
     input.caps.draw_buffers,
     input.caps.derivatives,
+    input.caps.texture_lod,
   )?;
   reject_webgl_reserved(&extracted.tokens)?;
   let tokens = expand_infinite_float_literals(extracted.tokens);
@@ -559,6 +577,9 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   }
   if input.caps.derivatives {
     source.push_str("#define GL_OES_standard_derivatives 1\n");
+  }
+  if input.caps.texture_lod {
+    source.push_str("#define GL_EXT_shader_texture_lod 1\n");
   }
   if input.stage == Stage::Fragment && frag_color && !frag_data_array {
     source.push_str("layout(location = 0) out vec4 yz_frag_color;\n");
@@ -672,15 +693,7 @@ pub fn compile_shader(
     Stage::Vertex => (source, ""),
     Stage::Fragment => ("", source),
   };
-  let plan = prepare_with(
-    vertex,
-    fragment,
-    webgl2,
-    caps.draw_buffers,
-    caps.draw_buffers,
-    caps.derivatives,
-    caps.derivatives,
-  )?;
+  let plan = prepare_with(vertex, fragment, webgl2, caps, caps)?;
   let rewritten = rewrite(RewriteInput {
     source,
     stage,
@@ -804,15 +817,8 @@ pub fn link_sources(
   fragment_caps: ShaderCaps,
   attrib_locations: &HashMap<String, u32>,
 ) -> Result<(Rewritten, Rewritten, Plan), String> {
-  let plan = prepare_with(
-    vertex,
-    fragment,
-    webgl2,
-    vertex_caps.draw_buffers,
-    fragment_caps.draw_buffers,
-    vertex_caps.derivatives,
-    fragment_caps.derivatives,
-  )?;
+  let plan =
+    prepare_with(vertex, fragment, webgl2, vertex_caps, fragment_caps)?;
   let vs = rewrite(RewriteInput {
     source: vertex,
     stage: Stage::Vertex,
@@ -2042,15 +2048,17 @@ fn builtin_macros() -> HashMap<String, MacroDef> {
 /// `GL_EXT_draw_buffers` is 1 for the whole shader when the context has the
 /// extension. A later `#define` in the source still replaces it.
 fn syntax_macros(draw_buffers: bool) -> HashMap<String, MacroDef> {
-  extension_macros(draw_buffers, false)
+  extension_macros(draw_buffers, false, false)
 }
 
-/// `GL_EXT_draw_buffers` and `GL_OES_standard_derivatives` are 1 for the
-/// whole shader when the context enabled that extension. A later `#define`
-/// in the source still replaces either macro.
+/// `GL_EXT_draw_buffers`, `GL_OES_standard_derivatives`, and
+/// `GL_EXT_shader_texture_lod` are 1 for the whole shader when the context
+/// enabled that extension. A later `#define` in the source still replaces
+/// any of them.
 fn extension_macros(
   draw_buffers: bool,
   derivatives: bool,
+  texture_lod: bool,
 ) -> HashMap<String, MacroDef> {
   let mut macros = builtin_macros();
   if draw_buffers {
@@ -2058,6 +2066,9 @@ fn extension_macros(
   }
   if derivatives {
     macros.insert("GL_OES_standard_derivatives".to_string(), object_macro("1"));
+  }
+  if texture_lod {
+    macros.insert("GL_EXT_shader_texture_lod".to_string(), object_macro("1"));
   }
   macros
 }
@@ -2345,6 +2356,7 @@ fn only_builtin_condition(body: &str) -> bool {
       && name != "GL_FRAGMENT_PRECISION_HIGH"
       && name != "GL_EXT_draw_buffers"
       && name != "GL_OES_standard_derivatives"
+      && name != "GL_EXT_shader_texture_lod"
     {
       return false;
     }
@@ -2353,8 +2365,9 @@ fn only_builtin_condition(body: &str) -> bool {
 }
 
 /// `#ifdef GL_ES` becomes `#if 1` so naga takes the arm this pass expanded.
-/// `GL_EXT_draw_buffers` and `GL_OES_standard_derivatives` are rewritten the
-/// same way. The original text stays in a line comment.
+/// `GL_EXT_draw_buffers`, `GL_OES_standard_derivatives`, and
+/// `GL_EXT_shader_texture_lod` are rewritten the same way. The original
+/// text stays in a line comment.
 fn rewrite_directive_line(
   text: &str,
   macros: &HashMap<String, MacroDef>,
@@ -2396,8 +2409,9 @@ fn expand_macros(
   tokens: Vec<Tok>,
   draw_buffers: bool,
   derivatives: bool,
+  texture_lod: bool,
 ) -> Result<Vec<Tok>, String> {
-  let mut macros = extension_macros(draw_buffers, derivatives);
+  let mut macros = extension_macros(draw_buffers, derivatives, texture_lod);
   let mut conds = Vec::new();
   let mut out = Vec::new();
   let mut i = 0;
@@ -2565,9 +2579,14 @@ fn extract_with(
   source: &str,
   draw_buffers: bool,
   derivatives: bool,
+  texture_lod: bool,
 ) -> Result<Extracted, String> {
-  let tokens =
-    expand_macros(strip(tokenize(source)?)?, draw_buffers, derivatives)?;
+  let tokens = expand_macros(
+    strip(tokenize(source)?)?,
+    draw_buffers,
+    derivatives,
+    texture_lod,
+  )?;
   let mut out = Vec::new();
   let mut members = Vec::new();
   let mut samplers = Vec::new();
@@ -3028,6 +3047,9 @@ fn lower_syntax(
   let mut macros = syntax_macros(language.draw_buffers);
   if language.derivative_macro {
     macros.insert("GL_OES_standard_derivatives".to_string(), object_macro("1"));
+  }
+  if language.texture_lod_macro {
+    macros.insert("GL_EXT_shader_texture_lod".to_string(), object_macro("1"));
   }
   let mut conds = Vec::new();
   let mut i = 0;
@@ -4900,6 +4922,7 @@ fn shader_language(
     derivatives: false,
     derivative_macro: caps.derivatives,
     texture_lod: false,
+    texture_lod_macro: caps.texture_lod,
     frag_depth: false,
     draw_buffers: caps.draw_buffers,
     draw_buffers_enabled: false,
@@ -6597,6 +6620,28 @@ mod tests {
     assert!(on.contains("#define GL_OES_standard_derivatives 1"));
     assert!(on.contains("yz_frag_color"));
     assert!(!on.contains("no GL_OES_standard_derivatives"));
+  }
+
+  #[test]
+  fn texture_lod_macro_follows_the_context_cap() {
+    let source = "precision mediump float;\nvoid main() {\n#ifdef GL_EXT_shader_texture_lod\n  gl_FragColor = vec4(0.0);\n#else\n#error no GL_EXT_shader_texture_lod;\n#endif\n}\n";
+    let off =
+      fragment(source, false, ShaderCaps::default()).expect_err("macro off");
+    assert!(off.contains("#error"), "{off}");
+    let caps = ShaderCaps {
+      texture_lod: true,
+      ..ShaderCaps::default()
+    };
+    let on = fragment(source, false, caps).expect("macro on");
+    assert!(on.contains("#define GL_EXT_shader_texture_lod 1"));
+    assert!(on.contains("yz_frag_color"));
+    assert!(!on.contains("no GL_EXT_shader_texture_lod"));
+    let bare = "precision mediump float;\nuniform sampler2D u_tex;\nvoid main(){ gl_FragColor = texture2DLodEXT(u_tex, vec2(0.0), 0.0); }\n";
+    let error = fragment(bare, false, caps).expect_err("pragma");
+    assert!(
+      error.contains("texture2DLodEXT requires EXT_shader_texture_lod"),
+      "{error}"
+    );
   }
 
   #[test]
