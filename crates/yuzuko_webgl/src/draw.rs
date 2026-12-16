@@ -13,6 +13,8 @@ const INVALID_OPERATION: u32 = 0x0502;
 
 pub const ARRAY_BUFFER: u32 = 0x8892;
 pub const ELEMENT_ARRAY_BUFFER: u32 = 0x8893;
+pub const COPY_READ_BUFFER: u32 = 0x8F36;
+pub const COPY_WRITE_BUFFER: u32 = 0x8F37;
 pub const UNIFORM_BUFFER: u32 = 0x8A11;
 pub const FLOAT: u32 = 0x1406;
 pub const VERTEX_SHADER: u32 = 0x8B31;
@@ -466,6 +468,8 @@ pub struct State {
   seen_vaos: HashSet<VaoKey>,
   array_buffer: Option<BufferKey>,
   uniform_buffer: Option<BufferKey>,
+  copy_read: Option<BufferKey>,
+  copy_write: Option<BufferKey>,
   indexed_uniforms: Vec<Option<IndexedUniform>>,
   pub(crate) framebuffers: SlotMap<crate::fbo::FbKey, crate::fbo::Framebuffer>,
   pub(crate) renderbuffers:
@@ -537,6 +541,8 @@ impl State {
       seen_vaos: HashSet::new(),
       array_buffer: None,
       uniform_buffer: None,
+      copy_read: None,
+      copy_write: None,
       indexed_uniforms: vec![None; 8],
       framebuffers: SlotMap::with_key(),
       renderbuffers: SlotMap::with_key(),
@@ -660,6 +666,8 @@ impl Engine {
       ELEMENT_ARRAY_BUFFER => self.draw.vao.element = key,
       UNIFORM_BUFFER => self.draw.uniform_buffer = key,
       TRANSFORM_FEEDBACK_BUFFER => self.draw.generic_tf_buffer = key,
+      COPY_READ_BUFFER => self.draw.copy_read = key,
+      COPY_WRITE_BUFFER => self.draw.copy_write = key,
       _ => self.set_error(INVALID_ENUM),
     }
   }
@@ -667,13 +675,18 @@ impl Engine {
   fn buffer_target_ok(&self, target: u32) -> bool {
     match target {
       ARRAY_BUFFER | ELEMENT_ARRAY_BUFFER => true,
-      UNIFORM_BUFFER | TRANSFORM_FEEDBACK_BUFFER => self.version >= 2,
+      UNIFORM_BUFFER
+      | TRANSFORM_FEEDBACK_BUFFER
+      | COPY_READ_BUFFER
+      | COPY_WRITE_BUFFER => self.version >= 2,
       _ => false,
     }
   }
 
   /// Record `target` on a buffer that has none. A different target is
-  /// `INVALID_OPERATION` and leaves the binding unchanged. `0` unbinds.
+  /// `INVALID_OPERATION` and leaves the binding unchanged. A copy binding
+  /// does not record a target and accepts a buffer already bound elsewhere.
+  /// `0` unbinds.
   fn claim_buffer_target(&mut self, buffer: u64, target: u32) -> bool {
     if buffer == 0 {
       return true;
@@ -688,6 +701,9 @@ impl Engine {
       return false;
     }
     stored.bound = true;
+    if matches!(target, COPY_READ_BUFFER | COPY_WRITE_BUFFER) {
+      return true;
+    }
     if stored.target == 0 {
       stored.target = target;
       return true;
@@ -772,8 +788,9 @@ impl Engine {
     self.draw.vertex_cache.forget(buffer_key);
   }
 
-  /// Copy between the three bound targets. An element-array buffer cannot
-  /// copy to or from another target. Overlap in one buffer uses `copy_within`.
+  /// Copy between bound buffer targets. An element-array binding cannot copy
+  /// directly to or from another target. A copy binding can. Overlap in one
+  /// buffer uses `copy_within`.
   pub fn copy_buffer_sub_data(
     &mut self,
     read_target: u32,
@@ -806,8 +823,11 @@ impl Engine {
       self.set_error(INVALID_OPERATION);
       return;
     }
-    if (read_target == ELEMENT_ARRAY_BUFFER)
-      != (write_target == ELEMENT_ARRAY_BUFFER)
+    let neutral = matches!(read_target, COPY_READ_BUFFER | COPY_WRITE_BUFFER)
+      || matches!(write_target, COPY_READ_BUFFER | COPY_WRITE_BUFFER);
+    if !neutral
+      && (read_target == ELEMENT_ARRAY_BUFFER)
+        != (write_target == ELEMENT_ARRAY_BUFFER)
     {
       self.set_error(INVALID_OPERATION);
       return;
@@ -902,6 +922,8 @@ impl Engine {
       ELEMENT_ARRAY_BUFFER => self.draw.vao.element,
       UNIFORM_BUFFER => self.draw.uniform_buffer,
       TRANSFORM_FEEDBACK_BUFFER => self.draw.generic_tf_buffer,
+      COPY_READ_BUFFER => self.draw.copy_read,
+      COPY_WRITE_BUFFER => self.draw.copy_write,
       _ => None,
     }
   }
@@ -3761,6 +3783,14 @@ impl Engine {
     ffi(self.draw.generic_tf_buffer)
   }
 
+  pub fn copy_buffer_binding(&self, target: u32) -> u64 {
+    ffi(match target {
+      COPY_READ_BUFFER => self.draw.copy_read,
+      COPY_WRITE_BUFFER => self.draw.copy_write,
+      _ => None,
+    })
+  }
+
   pub fn transform_feedback_active(&self) -> bool {
     self.feedback_is_active()
   }
@@ -4303,6 +4333,12 @@ impl Engine {
     }
     if self.draw.uniform_buffer == Some(key) {
       self.draw.uniform_buffer = None;
+    }
+    if self.draw.copy_read == Some(key) {
+      self.draw.copy_read = None;
+    }
+    if self.draw.copy_write == Some(key) {
+      self.draw.copy_write = None;
     }
     for slot in &mut self.draw.indexed_uniforms {
       if slot.as_ref().is_some_and(|item| item.buffer == key) {

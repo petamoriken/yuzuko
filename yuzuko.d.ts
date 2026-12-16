@@ -21217,7 +21217,7 @@ interface WebGL2RenderingContext extends WebGLRenderingContextBase {
     size: number,
   ): void;
   /**
-   * Copies between the bound `ARRAY_BUFFER`, `ELEMENT_ARRAY_BUFFER`, and `UNIFORM_BUFFER`. Any other target is `INVALID_ENUM`. An element-array buffer cannot be copied to or from another target.
+   * Copies between the bound `ARRAY_BUFFER`, `ELEMENT_ARRAY_BUFFER`, `UNIFORM_BUFFER`, `COPY_READ_BUFFER`, and `COPY_WRITE_BUFFER`. Any other target is `INVALID_ENUM`. An element-array buffer cannot be copied directly to or from another target. A copy binding reads or writes that buffer and does not change the target it was first bound to.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/copyBufferSubData)
    */
@@ -21229,7 +21229,7 @@ interface WebGL2RenderingContext extends WebGLRenderingContextBase {
     size: number,
   ): void;
   /**
-   * Copies bytes from the bound `ARRAY_BUFFER`, `ELEMENT_ARRAY_BUFFER`, or `UNIFORM_BUFFER` into an `ArrayBufferView`. Any other target is `INVALID_ENUM`.
+   * Copies bytes from the bound `ARRAY_BUFFER`, `ELEMENT_ARRAY_BUFFER`, `UNIFORM_BUFFER`, `COPY_READ_BUFFER`, or `COPY_WRITE_BUFFER` into an `ArrayBufferView`. Any other target is `INVALID_ENUM`.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/getBufferSubData)
    */

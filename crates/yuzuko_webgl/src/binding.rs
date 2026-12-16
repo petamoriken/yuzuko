@@ -3260,7 +3260,13 @@ fn parameter_state(
         host::with_engine(id, |engine| engine.bound_sampler_key()).unwrap_or(0);
       name!(KIND_SAMPLER, key)
     }
-    0x8F36 | 0x8F37 | 0x88ED | 0x88EF if webgl2 => Js::null(scope),
+    0x8F36 | 0x8F37 if webgl2 => {
+      let key =
+        host::with_engine(id, |engine| engine.copy_buffer_binding(pname))
+          .unwrap_or(0);
+      name!(KIND_BUFFER, key)
+    }
+    0x88ED | 0x88EF if webgl2 => Js::null(scope),
     0x8C8F if webgl2 => {
       let key =
         host::with_engine(id, |engine| engine.feedback_buffer_binding())

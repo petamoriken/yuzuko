@@ -3085,8 +3085,25 @@ Yuzuko.test("drawingBufferStorage resizes and buffer copies stay on three target
   gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint8Array(4), gl.STATIC_DRAW);
   gl.copyBufferSubData(gl.ARRAY_BUFFER, gl.ELEMENT_ARRAY_BUFFER, 0, 0, 1);
   assert(gl.getError() === gl.INVALID_OPERATION, "element isolation");
-  gl.copyBufferSubData(0x8f36, gl.ARRAY_BUFFER, 0, 0, 0);
-  assert(gl.getError() === gl.INVALID_ENUM, "copy target");
+  const indices = gl.createBuffer();
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indices);
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, bytes([9, 8, 7, 6]), gl.STATIC_DRAW);
+  gl.bindBuffer(gl.COPY_WRITE_BUFFER, elements);
+  gl.copyBufferSubData(gl.ELEMENT_ARRAY_BUFFER, gl.COPY_WRITE_BUFFER, 0, 0, 4);
+  assert(gl.getError() === gl.NO_ERROR, "element copy write");
+  gl.bindBuffer(gl.COPY_READ_BUFFER, indices);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, elements);
+  gl.copyBufferSubData(gl.COPY_READ_BUFFER, gl.ELEMENT_ARRAY_BUFFER, 0, 0, 4);
+  assert(gl.getError() === gl.NO_ERROR, "element copy read");
+  const copiedIndices = new Uint8Array(4);
+  gl.getBufferSubData(gl.ELEMENT_ARRAY_BUFFER, 0, copiedIndices);
+  equal([...copiedIndices], [9, 8, 7, 6], "copied indices");
+  assert(
+    gl.getParameter(gl.COPY_WRITE_BUFFER_BINDING) === elements,
+    "copy write binding",
+  );
+  gl.copyBufferSubData(0x1234, gl.ARRAY_BUFFER, 0, 0, 0);
+  assert(gl.getError() === gl.INVALID_ENUM, "unknown copy target");
 
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   gl.clearColor(0, 1, 0, 1);
