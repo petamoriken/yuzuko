@@ -272,6 +272,9 @@ pub struct RewriteInput<'a> {
 struct Language {
   essl3: bool,
   derivatives: bool,
+  /// The context enabled `OES_standard_derivatives`. `#extension` does not
+  /// remove `GL_OES_standard_derivatives`.
+  derivative_macro: bool,
   texture_lod: bool,
   frag_depth: bool,
   /// The context enables draw buffers. Not cleared by `#extension disable`.
@@ -287,7 +290,7 @@ pub fn prepare(
   fragment: &str,
   webgl2: bool,
 ) -> Result<Plan, String> {
-  prepare_with(vertex, fragment, webgl2, false, false)
+  prepare_with(vertex, fragment, webgl2, false, false, false, false)
 }
 
 /// `vertex_draw` and `fragment_draw` are the caps captured for each stage.
@@ -299,6 +302,8 @@ fn prepare_with(
   webgl2: bool,
   vertex_draw: bool,
   fragment_draw: bool,
+  vertex_derivatives: bool,
+  fragment_derivatives: bool,
 ) -> Result<Plan, String> {
   let max = identifier_limit(webgl2);
   if source_has_long_identifier(vertex, max)
@@ -306,8 +311,8 @@ fn prepare_with(
   {
     return Err("an identifier exceeds the WebGL length limit".to_string());
   }
-  let vs = extract_with(vertex, vertex_draw)?;
-  let fs = extract_with(fragment, fragment_draw)?;
+  let vs = extract_with(vertex, vertex_draw, vertex_derivatives)?;
+  let fs = extract_with(fragment, fragment_draw, fragment_derivatives)?;
   let mut members = vs.members;
   for member in fs.members {
     if let Some(existing) = members.iter().find(|item| item.name == member.name)
@@ -440,7 +445,11 @@ fn normalize_ws(source: &str) -> String {
 
 pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   let language = shader_language(input.source, input.caps, input.webgl2)?;
-  let extracted = extract_with(input.source, input.caps.draw_buffers)?;
+  let extracted = extract_with(
+    input.source,
+    input.caps.draw_buffers,
+    input.caps.derivatives,
+  )?;
   reject_webgl_reserved(&extracted.tokens)?;
   let tokens = expand_infinite_float_literals(extracted.tokens);
   let lowered = lower_syntax(tokens, input.stage, language, input.plan)?;
@@ -547,6 +556,9 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   let mut source = String::from("#version 450\n");
   if input.caps.draw_buffers {
     source.push_str("#define GL_EXT_draw_buffers 1\n");
+  }
+  if input.caps.derivatives {
+    source.push_str("#define GL_OES_standard_derivatives 1\n");
   }
   if input.stage == Stage::Fragment && frag_color && !frag_data_array {
     source.push_str("layout(location = 0) out vec4 yz_frag_color;\n");
@@ -666,6 +678,8 @@ pub fn compile_shader(
     webgl2,
     caps.draw_buffers,
     caps.draw_buffers,
+    caps.derivatives,
+    caps.derivatives,
   )?;
   let rewritten = rewrite(RewriteInput {
     source,
@@ -796,6 +810,8 @@ pub fn link_sources(
     webgl2,
     vertex_caps.draw_buffers,
     fragment_caps.draw_buffers,
+    vertex_caps.derivatives,
+    fragment_caps.derivatives,
   )?;
   let vs = rewrite(RewriteInput {
     source: vertex,
@@ -1840,6 +1856,22 @@ fn cond_live(frames: &[CondFrame]) -> bool {
   frames.iter().all(|frame| frame.taken)
 }
 
+/// A known-false frame already excluded this branch. An unknown condition
+/// is left for naga, which still honors a `#error` in that arm.
+fn cond_skipped(frames: &[CondFrame]) -> bool {
+  let mut unknown = false;
+  for frame in frames {
+    if unknown || frame.unknown {
+      unknown = true;
+      continue;
+    }
+    if !frame.taken {
+      return true;
+    }
+  }
+  false
+}
+
 /// `{` `}` `(` `)` in a branch the preprocessor will delete do not change
 /// the live nesting. Three.js writes both signatures of one function:
 /// `#ifdef` / `void name(...) {` / `#else` / `void name(...) {` / `#endif`.
@@ -2010,9 +2042,22 @@ fn builtin_macros() -> HashMap<String, MacroDef> {
 /// `GL_EXT_draw_buffers` is 1 for the whole shader when the context has the
 /// extension. A later `#define` in the source still replaces it.
 fn syntax_macros(draw_buffers: bool) -> HashMap<String, MacroDef> {
+  extension_macros(draw_buffers, false)
+}
+
+/// `GL_EXT_draw_buffers` and `GL_OES_standard_derivatives` are 1 for the
+/// whole shader when the context enabled that extension. A later `#define`
+/// in the source still replaces either macro.
+fn extension_macros(
+  draw_buffers: bool,
+  derivatives: bool,
+) -> HashMap<String, MacroDef> {
   let mut macros = builtin_macros();
   if draw_buffers {
     macros.insert("GL_EXT_draw_buffers".to_string(), object_macro("1"));
+  }
+  if derivatives {
+    macros.insert("GL_OES_standard_derivatives".to_string(), object_macro("1"));
   }
   macros
 }
@@ -2299,6 +2344,7 @@ fn only_builtin_condition(body: &str) -> bool {
       && name != "GL_ES"
       && name != "GL_FRAGMENT_PRECISION_HIGH"
       && name != "GL_EXT_draw_buffers"
+      && name != "GL_OES_standard_derivatives"
     {
       return false;
     }
@@ -2307,8 +2353,8 @@ fn only_builtin_condition(body: &str) -> bool {
 }
 
 /// `#ifdef GL_ES` becomes `#if 1` so naga takes the arm this pass expanded.
-/// `GL_EXT_draw_buffers` is rewritten the same way. The original text stays
-/// in a line comment.
+/// `GL_EXT_draw_buffers` and `GL_OES_standard_derivatives` are rewritten the
+/// same way. The original text stays in a line comment.
 fn rewrite_directive_line(
   text: &str,
   macros: &HashMap<String, MacroDef>,
@@ -2349,13 +2395,25 @@ fn rewrite_directive_line(
 fn expand_macros(
   tokens: Vec<Tok>,
   draw_buffers: bool,
+  derivatives: bool,
 ) -> Result<Vec<Tok>, String> {
-  let mut macros = syntax_macros(draw_buffers);
+  let mut macros = extension_macros(draw_buffers, derivatives);
   let mut conds = Vec::new();
   let mut out = Vec::new();
   let mut i = 0;
   while i < tokens.len() {
     if let Tok::Line(text) = &tokens[i] {
+      // A `#error` in a skipped group is ignored. `strip` cannot see that
+      // yet: the same line is rejected here once the branch is known live.
+      if directive_name(text) == Some("error") {
+        if cond_live(&conds) {
+          return Err(text.clone());
+        }
+        if cond_skipped(&conds) {
+          i += 1;
+          continue;
+        }
+      }
       let rewritten = rewrite_directive_line(text, &macros);
       apply_directive(text, &mut macros, &mut conds)?;
       out.push(Tok::Line(rewritten));
@@ -2503,8 +2561,13 @@ fn substitute_params(
   out
 }
 
-fn extract_with(source: &str, draw_buffers: bool) -> Result<Extracted, String> {
-  let tokens = expand_macros(strip(tokenize(source)?)?, draw_buffers)?;
+fn extract_with(
+  source: &str,
+  draw_buffers: bool,
+  derivatives: bool,
+) -> Result<Extracted, String> {
+  let tokens =
+    expand_macros(strip(tokenize(source)?)?, draw_buffers, derivatives)?;
   let mut out = Vec::new();
   let mut members = Vec::new();
   let mut samplers = Vec::new();
@@ -2963,6 +3026,9 @@ fn lower_syntax(
   let dynamic = stage == Stage::Fragment
     && live_dynamic_frag_data(&tokens, language.draw_buffers);
   let mut macros = syntax_macros(language.draw_buffers);
+  if language.derivative_macro {
+    macros.insert("GL_OES_standard_derivatives".to_string(), object_macro("1"));
+  }
   let mut conds = Vec::new();
   let mut i = 0;
   while i < tokens.len() {
@@ -4528,7 +4594,6 @@ fn strip(tokens: Vec<Tok>) -> Result<Vec<Tok>, String> {
       Tok::Line(text) => {
         match directive_name(text).map(str::to_string).as_deref() {
           Some("version" | "extension" | "line" | "pragma") => {}
-          Some("error") => return Err(text.clone()),
           _ => out.push(tokens[i].clone()),
         }
       }
@@ -4833,6 +4898,7 @@ fn shader_language(
   let mut language = Language {
     essl3: false,
     derivatives: false,
+    derivative_macro: caps.derivatives,
     texture_lod: false,
     frag_depth: false,
     draw_buffers: caps.draw_buffers,
@@ -6519,6 +6585,18 @@ mod tests {
     let on = fragment(enabled, false, draw_caps(4)).expect("macro on");
     assert!(on.contains("#define GL_EXT_draw_buffers 1"));
     assert!(on.contains("yz_frag_color"));
+  }
+
+  #[test]
+  fn derivative_macro_follows_the_context_cap() {
+    let source = "precision mediump float;\nvoid main() {\n#ifdef GL_OES_standard_derivatives\n  gl_FragColor = vec4(0.0);\n#else\n#error no GL_OES_standard_derivatives;\n#endif\n}\n";
+    let off =
+      fragment(source, false, ShaderCaps::default()).expect_err("macro off");
+    assert!(off.contains("#error"), "{off}");
+    let on = fragment(source, false, caps_on()).expect("macro on");
+    assert!(on.contains("#define GL_OES_standard_derivatives 1"));
+    assert!(on.contains("yz_frag_color"));
+    assert!(!on.contains("no GL_OES_standard_derivatives"));
   }
 
   #[test]
