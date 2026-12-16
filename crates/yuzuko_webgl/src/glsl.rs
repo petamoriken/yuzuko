@@ -4293,7 +4293,12 @@ fn lower_syntax(
     // WebGL 2 still accepts an ES 1.00 shader. `attribute` and `varying`
     // appear only in that language, so rewrite them for both versions.
     if name == "attribute" {
-      out.push(Tok::Ident("in".to_string()));
+      // A fragment `attribute` is not a vertex input. Keeping it as `in`
+      // would require a matching vertex output. The declaration stays a
+      // private global, so a name such as `foo__bar` still compiles and links.
+      if stage != Stage::Fragment {
+        out.push(Tok::Ident("in".to_string()));
+      }
       i += 1;
       continue;
     }
@@ -10817,6 +10822,26 @@ void main()
       error.contains("an integer cannot initialize a float"),
       "{error}"
     );
+  }
+
+  #[test]
+  fn a_double_underscore_links_when_the_fragment_shader_uses_attribute() {
+    let vertex =
+      "attribute vec4 foo__bar;\nvoid main() { gl_Position = foo__bar; }\n";
+    let fragment = "precision mediump float;\nattribute vec4 foo__bar;\nvoid main() { gl_FragColor = foo__bar; }\n";
+    let (vs, fs, _) = link_sources(
+      vertex,
+      fragment,
+      false,
+      ShaderCaps::default(),
+      ShaderCaps::default(),
+      &HashMap::new(),
+    )
+    .expect("double underscore");
+    assert!(vs.inputs.iter().any(|var| var.name == "foo__bar"));
+    assert!(fs.inputs.is_empty(), "{:?}", fs.inputs);
+    assert!(fs.source.contains("vec4 foo__bar"));
+    assert!(!fs.source.contains("in vec4 foo__bar"));
   }
 
   #[test]
