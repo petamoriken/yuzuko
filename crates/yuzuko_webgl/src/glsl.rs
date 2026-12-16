@@ -2798,6 +2798,9 @@ fn extract_with(
   let mut i = 0;
   let mut depth = 0i32;
   let mut parens = 0i32;
+  // The current brace scope's struct names. A nested scope may reuse a name.
+  // naga accepts a second type of that name in one scope.
+  let mut struct_scopes = vec![HashSet::new()];
   while i < tokens.len() {
     if let Tok::Line(text) = &tokens[i] {
       apply_directive(text, &mut macros, &mut conds)?;
@@ -2855,10 +2858,28 @@ fn extract_with(
       }
     }
     if cond_live(&conds) {
+      if depth > 0
+        && matches!(&tokens[i], Tok::Ident(name) if name == "struct")
+        && let Some(name) = struct_definition_name(&tokens, i)
+      {
+        let Some(scope) = struct_scopes.last_mut() else {
+          return Err("unbalanced '{'".to_string());
+        };
+        if scope.contains(&name) {
+          return Err(format!(
+            "struct {name} is declared twice in the same scope"
+          ));
+        }
+        scope.insert(name);
+      }
       match &tokens[i] {
-        Tok::Sym('{') => depth += 1,
+        Tok::Sym('{') => {
+          depth += 1;
+          struct_scopes.push(HashSet::new());
+        }
         Tok::Sym('}') => {
           depth -= 1;
+          struct_scopes.pop();
           if depth < 0 {
             return Err("unbalanced '}'".to_string());
           }
@@ -2890,6 +2911,19 @@ struct ParsedStruct {
   def: StructDef,
   instances: Vec<Tok>,
   next: usize,
+}
+
+fn struct_definition_name(tokens: &[Tok], at: usize) -> Option<String> {
+  let name_at = next_significant(tokens, at + 1)?;
+  let Tok::Ident(name) = &tokens[name_at] else {
+    return None;
+  };
+  let open = next_significant(tokens, name_at + 1)?;
+  if matches!(tokens[open], Tok::Sym('{')) {
+    Some(name.clone())
+  } else {
+    None
+  }
 }
 
 fn parse_struct(
@@ -7115,5 +7149,29 @@ mod tests {
         .expect("1E100");
     assert!(compiled.contains("1e37"));
     assert!(!compiled.contains("1E100"));
+  }
+
+  #[test]
+  fn a_struct_name_is_unique_in_its_scope() {
+    let bad = "void main() {\n  struct T { int v1; };\n  T x;\n  gl_Position = vec4(float(x.v1));\n  struct T { float v2; };\n  T y;\n  gl_Position.x += y.v2;\n}\n";
+    let error =
+      compile_shader(bad, Stage::Vertex, false, ShaderCaps::default())
+        .expect_err("duplicate struct");
+    assert!(
+      error.contains("struct T is declared twice in the same scope"),
+      "{error}"
+    );
+    let siblings = "void main() {\n  gl_Position = vec4(0.0);\n  {\n    struct T { int v1; };\n    T x;\n    gl_Position.x += float(x.v1);\n  }\n  {\n    struct T { float v2; };\n    T x;\n    gl_Position.x += x.v2;\n  }\n}\n";
+    compile_shader(siblings, Stage::Vertex, false, ShaderCaps::default())
+      .expect("sibling scopes");
+    let shadow = "void main() {\n  gl_Position = vec4(0.0);\n  struct T { int v1; };\n  T x;\n  gl_Position.x += float(x.v1);\n  {\n    struct T { float v2; };\n    T x;\n    gl_Position.x += x.v2;\n  }\n}\n";
+    compile_shader(shadow, Stage::Vertex, false, ShaderCaps::default())
+      .expect("nested scope");
+    let after = "void main() {\n  gl_Position = vec4(0.0);\n  {\n    struct T { int v1; };\n    T x;\n    gl_Position.x += float(x.v1);\n  }\n  struct T { float v2; };\n  T x;\n  gl_Position.x += x.v2;\n}\n";
+    compile_shader(after, Stage::Vertex, false, ShaderCaps::default())
+      .expect("name after the block");
+    let masked = "struct T { float f; };\nvoid main() {\n  T a;\n  gl_Position = vec4(0.0);\n  struct T { float q; };\n  gl_Position.x += a.f;\n  T b;\n  gl_Position.x += b.q;\n}\n";
+    compile_shader(masked, Stage::Vertex, false, ShaderCaps::default())
+      .expect("masked outer struct");
   }
 }
