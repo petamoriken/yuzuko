@@ -38,6 +38,7 @@ const DEPTH_COMPONENT16: u32 = 0x81A5;
 const DEPTH_COMPONENT24: u32 = 0x81A6;
 const STENCIL_INDEX8: u32 = 0x8D48;
 const DEPTH_STENCIL: u32 = 0x84F9;
+const RGB8: u32 = 0x8051;
 const RGBA8: u32 = 0x8058;
 const DEPTH24_STENCIL8: u32 = 0x88F0;
 const SRGB8_ALPHA8: u32 = 0x8C43;
@@ -85,8 +86,8 @@ fn same_attachment(
 
 fn renderbuffer_color_sized(format: u32) -> u32 {
   match format {
-    RGBA4 | RGB5_A1 | RGB565 | RGBA8 | SRGB8_ALPHA8 | RGBA16F | RGB16F
-    | RGBA32F | RGB32F => format,
+    RGBA4 | RGB5_A1 | RGB565 | RGB8 | RGBA8 | SRGB8_ALPHA8 | RGBA16F
+    | RGB16F | RGBA32F | RGB32F => format,
     _ => RGBA8,
   }
 }
@@ -94,6 +95,7 @@ fn renderbuffer_color_sized(format: u32) -> u32 {
 /// Component sizes of the texture the renderbuffer actually stores.
 fn stored_sizes(format: u32) -> (i32, i32, i32, i32, i32, i32) {
   match format {
+    RGB8 => (8, 8, 8, 0, 0, 0),
     RGBA4 | RGB5_A1 | RGB565 | RGBA8 | SRGB8_ALPHA8 => (8, 8, 8, 8, 0, 0),
     RGBA16F | RGB16F => (16, 16, 16, 16, 0, 0),
     RGBA32F | RGB32F => (32, 32, 32, 32, 0, 0),
@@ -550,7 +552,7 @@ impl Engine {
       return;
     }
     let (depth, stencil, gpu_format) =
-      if matches!(format, RGBA4 | RGB5_A1 | RGB565 | RGBA8) {
+      if matches!(format, RGBA4 | RGB5_A1 | RGB565 | RGB8 | RGBA8) {
         (false, false, wgpu::TextureFormat::Rgba8Unorm)
       } else if format == SRGB8_ALPHA8 && self.caps.srgb {
         (false, false, wgpu::TextureFormat::Rgba8UnormSrgb)
@@ -574,7 +576,7 @@ impl Engine {
         return;
       };
     if self.version < 2
-      && matches!(format, RGBA8 | DEPTH24_STENCIL8 | DEPTH_COMPONENT24)
+      && matches!(format, RGB8 | RGBA8 | DEPTH24_STENCIL8 | DEPTH_COMPONENT24)
     {
       self.set_error(INVALID_ENUM);
       return;
@@ -1840,9 +1842,9 @@ struct Resolved {
   alpha: bool,
 }
 
-/// `RGB565`, `RGB16F`, and `RGB32F` are stored as RGBA and have no alpha plane.
+/// `RGB8`, `RGB565`, `RGB16F`, and `RGB32F` are stored as RGBA and have no alpha plane.
 fn renderbuffer_has_alpha(format: u32) -> bool {
-  !matches!(format, RGB565 | RGB16F | RGB32F)
+  !matches!(format, RGB8 | RGB565 | RGB16F | RGB32F)
 }
 
 fn invalidate_attachment(attachment: u32, user: bool) -> bool {
@@ -1865,7 +1867,10 @@ fn renderbuffer_gpu_format(
   engine: &Engine,
   format: u32,
 ) -> Option<wgpu::TextureFormat> {
-  if matches!(format, RGBA4 | RGB5_A1 | RGB565 | RGBA8) {
+  if format == RGB8 && engine.version < 2 {
+    return None;
+  }
+  if matches!(format, RGBA4 | RGB5_A1 | RGB565 | RGB8 | RGBA8) {
     Some(wgpu::TextureFormat::Rgba8Unorm)
   } else if format == SRGB8_ALPHA8 && engine.caps.srgb {
     Some(wgpu::TextureFormat::Rgba8UnormSrgb)
@@ -1900,4 +1905,104 @@ impl Engine {
 
 fn key<K: Key>(raw: u64) -> K {
   K::from(KeyData::from_ffi(raw))
+}
+
+#[cfg(test)]
+mod tests {
+  use super::{
+    COLOR_ATTACHMENT0, FRAMEBUFFER, FRAMEBUFFER_COMPLETE, INVALID_ENUM,
+    RENDERBUFFER, RGB8,
+  };
+  use crate::engine::{Attrs, COLOR_BUFFER_BIT, Engine};
+
+  const SAMPLES: u32 = 0x80A9;
+  const RENDERBUFFER_INTERNAL_FORMAT: u32 = 0x8D44;
+  const RENDERBUFFER_RED_SIZE: u32 = 0x8D50;
+  const RENDERBUFFER_ALPHA_SIZE: u32 = 0x8D53;
+  const RENDERBUFFER_SAMPLES: u32 = 0x8CAB;
+
+  #[test]
+  fn webgl2_rgb8_renderbuffer_returns_samples_and_completes() {
+    let mut engine = Engine::create(2, 2, 2, Attrs::default()).expect("gpu");
+    let samples = engine
+      .internalformat_samples(RENDERBUFFER, RGB8, SAMPLES)
+      .expect("samples");
+    assert_eq!(engine.error(), 0);
+    assert!(!samples.is_empty());
+    assert!(samples.iter().all(|count| (1..=4).contains(count)));
+
+    let renderbuffer = engine.create_renderbuffer();
+    engine.bind_renderbuffer(RENDERBUFFER, renderbuffer);
+    engine.renderbuffer_storage(RENDERBUFFER, RGB8, 2, 2);
+    assert_eq!(engine.error(), 0);
+    assert_eq!(
+      engine.renderbuffer_parameter(RENDERBUFFER, RENDERBUFFER_INTERNAL_FORMAT),
+      Some(RGB8 as i32)
+    );
+    assert_eq!(
+      engine.renderbuffer_parameter(RENDERBUFFER, RENDERBUFFER_RED_SIZE),
+      Some(8)
+    );
+    assert_eq!(
+      engine.renderbuffer_parameter(RENDERBUFFER, RENDERBUFFER_ALPHA_SIZE),
+      Some(0)
+    );
+    assert_eq!(
+      engine.renderbuffer_parameter(RENDERBUFFER, RENDERBUFFER_SAMPLES),
+      Some(0)
+    );
+
+    let framebuffer = engine.create_framebuffer();
+    engine.bind_framebuffer(FRAMEBUFFER, framebuffer);
+    engine.framebuffer_renderbuffer(
+      FRAMEBUFFER,
+      COLOR_ATTACHMENT0,
+      RENDERBUFFER,
+      renderbuffer,
+    );
+    assert_eq!(
+      engine.check_framebuffer_status(FRAMEBUFFER),
+      FRAMEBUFFER_COMPLETE
+    );
+    engine.clear_color(1.0, 0.0, 1.0, 0.0);
+    engine.clear(COLOR_BUFFER_BIT);
+    assert_eq!(engine.error(), 0);
+    let pixels = engine.read_rgba(0, 0, 1, 1, 0x1908, 0x1401);
+    assert_eq!(pixels, Ok(vec![255, 0, 255, 255]), "err {}", engine.error());
+
+    for count in samples {
+      engine.renderbuffer_storage_multisample(RENDERBUFFER, count, RGB8, 2, 2);
+      assert_eq!(engine.error(), 0, "samples {count}");
+      assert_eq!(
+        engine.renderbuffer_parameter(RENDERBUFFER, RENDERBUFFER_SAMPLES),
+        Some(4),
+        "samples {count}"
+      );
+      assert_eq!(
+        engine.check_framebuffer_status(FRAMEBUFFER),
+        FRAMEBUFFER_COMPLETE,
+        "samples {count}"
+      );
+      engine.clear(COLOR_BUFFER_BIT);
+      assert_eq!(engine.error(), 0, "clear {count}");
+    }
+    engine.renderbuffer_storage_multisample(RENDERBUFFER, 0, RGB8, 2, 2);
+    assert_eq!(engine.error(), 0);
+    assert_eq!(
+      engine.check_framebuffer_status(FRAMEBUFFER),
+      FRAMEBUFFER_COMPLETE
+    );
+
+    let mut webgl1 = Engine::create(1, 1, 1, Attrs::default()).expect("gpu");
+    assert!(
+      webgl1
+        .internalformat_samples(RENDERBUFFER, RGB8, SAMPLES)
+        .is_err()
+    );
+    assert_eq!(webgl1.error(), INVALID_ENUM);
+    let renderbuffer = webgl1.create_renderbuffer();
+    webgl1.bind_renderbuffer(RENDERBUFFER, renderbuffer);
+    webgl1.renderbuffer_storage(RENDERBUFFER, RGB8, 1, 1);
+    assert_eq!(webgl1.error(), INVALID_ENUM);
+  }
 }
