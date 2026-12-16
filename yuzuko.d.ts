@@ -16796,10 +16796,13 @@ interface GPUDevice extends EventTarget {
    * be used in a GPURenderPassEncoder or GPURenderBundleEncoder.
    *
    * Blend state and alpha to coverage are applied. Multisample `count` is 1 or 4.
-   * A shader module or pipeline layout from another device records a validation
-   * error, and the pipeline is still returned. A `writeMask` bit outside red,
-   * green, blue, and alpha records a validation error, and the pipeline is
-   * still returned.
+   * Alpha to coverage requires a sample count of 4 and a blendable first color
+   * target that has alpha. A fragment `sample_mask` output records a validation
+   * error, and the pipeline is still returned. An undefined color target is an
+   * empty slot. A shader module or pipeline layout from another device records
+   * a validation error, and the pipeline is still returned. A `writeMask` bit
+   * outside red, green, blue, and alpha records a validation error, and the
+   * pipeline is still returned.
    *
    * @throws {@link DOMException} `NotSupportedError` for `unclippedDepth`
    * without `depth-clip-control`, for `depth32float-stencil8` without that
@@ -16821,8 +16824,9 @@ interface GPUDevice extends EventTarget {
    *
    * The promise is already settled. Compilation runs on the calling thread. A
    * pipeline validation error rejects `GPUPipelineError` with reason
-   * `"validation"`. A `writeMask` bit outside red, green, blue, and alpha is
-   * that error.
+   * `"validation"`. A `writeMask` bit outside red, green, blue, and alpha, and
+   * alpha to coverage with a sample count other than 4, a missing blendable
+   * first target, or a fragment `sample_mask` output, is that error.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/createRenderPipelineAsync)
    */

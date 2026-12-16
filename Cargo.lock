@@ -9398,6 +9398,7 @@ name = "yuzuko_webgpu"
 version = "0.4.0"
 dependencies = [
  "half",
+ "naga",
  "pollster",
  "v8",
  "wgpu",

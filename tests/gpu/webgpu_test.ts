@@ -2136,6 +2136,93 @@ Yuzuko.test("alpha to coverage resolves covered samples", async () => {
   const missed = await coveredPixel(device, "0.0");
   assert(covered.r > 200, `coverage ${covered.r}`);
   assert(missed.r < 40, `no coverage ${missed.r}`);
+  const colorModule = device.createShaderModule({
+    code: `
+      @vertex fn vs() -> @builtin(position) vec4f { return vec4f(0, 0, 0, 1); }
+      @fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+        return vec4f(1, 0, 0, pos.z);
+      }
+    `,
+  });
+  device.pushErrorScope("validation");
+  const counted = device.createRenderPipeline({
+    layout: "auto",
+    vertex: { module: colorModule },
+    fragment: {
+      module: colorModule,
+      targets: [{ format: "rgba8unorm" }],
+    },
+    multisample: { count: 1, alphaToCoverageEnabled: true },
+  });
+  assert(
+    counted instanceof GPURenderPipeline,
+    "alpha to coverage count pipeline",
+  );
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "alpha to coverage count",
+  );
+  const holeModule = device.createShaderModule({
+    code: `
+      @vertex fn vs() -> @builtin(position) vec4f { return vec4f(0, 0, 0, 1); }
+      @fragment fn fs() -> @location(1) vec4f { return vec4f(1); }
+    `,
+  });
+  const holeTargets: (GPUColorTargetState | null)[] = [];
+  holeTargets[1] = { format: "rgba8unorm" };
+  device.pushErrorScope("validation");
+  const hole = device.createRenderPipeline({
+    layout: "auto",
+    vertex: { module: holeModule },
+    fragment: { module: holeModule, targets: holeTargets },
+    multisample: { count: 4, alphaToCoverageEnabled: true },
+  });
+  assert(hole instanceof GPURenderPipeline, "alpha to coverage hole pipeline");
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "alpha to coverage target",
+  );
+  device.pushErrorScope("validation");
+  device.createRenderPipeline({
+    layout: "auto",
+    vertex: { module: holeModule },
+    fragment: { module: holeModule, targets: holeTargets },
+    multisample: { count: 1, alphaToCoverageEnabled: false },
+  });
+  assert(await device.popErrorScope() === null, "empty color target");
+  const sampleMaskModule = device.createShaderModule({
+    code: `
+      struct Output {
+        @builtin(sample_mask) mask_out: u32,
+        @location(0) color: vec4f,
+      }
+      @vertex fn vs() -> @builtin(position) vec4f { return vec4f(0, 0, 0, 1); }
+      @fragment fn fs() -> Output {
+        var o: Output;
+        o.mask_out = 0xffffffffu;
+        o.color = vec4f(1);
+        return o;
+      }
+    `,
+  });
+  device.pushErrorScope("validation");
+  const masked = device.createRenderPipeline({
+    layout: "auto",
+    vertex: { module: sampleMaskModule },
+    fragment: {
+      module: sampleMaskModule,
+      targets: [{ format: "rgba8unorm" }],
+    },
+    multisample: { count: 4, alphaToCoverageEnabled: true },
+  });
+  assert(
+    masked instanceof GPURenderPipeline,
+    "alpha to coverage mask pipeline",
+  );
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "alpha to coverage sample mask",
+  );
   device.destroy();
 });
 

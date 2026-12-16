@@ -44,6 +44,8 @@ libc = "0.2"
 png = "0.18"
 # vello_gpu 0.5.0 and vello_cpu 0.5.0 require wgpu 30. Bump these together.
 wgpu = "30"
+# The naga crate wgpu 30.0.2 parses. Do not bump it ahead of wgpu.
+naga = { version = "=30.0.2", default-features = false, features = ["wgsl-in"] }
 vello_gpu = { version = "0.5.0", default-features = false, features = ["wgpu", "text"] }
 vello_cpu = { version = "0.5.0", features = ["f32_pipeline"] }
 half = "2"

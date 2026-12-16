@@ -2676,6 +2676,26 @@ pub fn create_render_pipeline(
   let mut multisample = multisample_state(scope, object)?;
   // Metal aborts when alpha to coverage is enabled on a format that is not
   // blendable. WebGPU records a validation error and still returns a pipeline.
+  // Each failed condition is reported on its own. A later condition is not
+  // checked after this one disables coverage, so one call records one error.
+  if multisample.alpha_to_coverage_enabled && multisample.count != 4 {
+    crate::state::report_validation(
+      device_id,
+      "Alpha to coverage requires a sample count of 4",
+    );
+    multisample.alpha_to_coverage_enabled = false;
+  }
+  if multisample.alpha_to_coverage_enabled
+    && fragment.as_ref().is_some_and(|stage| {
+      fragment_outputs_sample_mask(&stage.source, stage.entry.as_deref())
+    })
+  {
+    crate::state::report_validation(
+      device_id,
+      "Alpha to coverage cannot use a fragment sample mask",
+    );
+    multisample.alpha_to_coverage_enabled = false;
+  }
   if multisample.alpha_to_coverage_enabled
     && !alpha_to_coverage_target(&targets, features)
   {
@@ -2954,6 +2974,7 @@ struct FragmentOwned {
   module: wgpu::ShaderModule,
   device_id: u64,
   entry: Option<String>,
+  source: Arc<str>,
   targets: Vec<Option<ColorTargetOwned>>,
   constants: Vec<(String, f64)>,
 }
@@ -3601,7 +3622,8 @@ fn fragment_state(
   let list = array_of(scope, fragment, "targets")?;
   let mut targets = Vec::new();
   for value in list {
-    if value.is_null() {
+    // A hole in the array is `undefined`. That is an empty slot, same as null.
+    if value.is_null_or_undefined() {
       targets.push(None);
       continue;
     }
@@ -3630,9 +3652,54 @@ fn fragment_state(
     module: module.module().clone(),
     device_id: module.device_id,
     entry,
+    source: Arc::clone(&module.source),
     targets,
     constants,
   }))
+}
+
+/// The fragment entry point returns `@builtin(sample_mask)`. A parse failure
+/// leaves the check to wgpu, which rejects the shader on its own.
+fn fragment_outputs_sample_mask(source: &str, entry: Option<&str>) -> bool {
+  let Ok(module) = naga::front::wgsl::parse_str(source) else {
+    return false;
+  };
+  module.entry_points.iter().any(|point| {
+    point.stage == naga::ShaderStage::Fragment
+      && entry.is_none_or(|name| point.name == name)
+      && function_outputs_sample_mask(&module, &point.function)
+  })
+}
+
+fn function_outputs_sample_mask(
+  module: &naga::Module,
+  function: &naga::Function,
+) -> bool {
+  let Some(result) = &function.result else {
+    return false;
+  };
+  sample_mask_binding(result.binding.as_ref())
+    || sample_mask_type(module, result.ty)
+}
+
+fn sample_mask_binding(binding: Option<&naga::Binding>) -> bool {
+  matches!(
+    binding,
+    Some(naga::Binding::BuiltIn(naga::BuiltIn::SampleMask))
+  )
+}
+
+fn sample_mask_type(
+  module: &naga::Module,
+  ty: naga::Handle<naga::Type>,
+) -> bool {
+  let naga::TypeInner::Struct { ref members, .. } = module.types[ty].inner
+  else {
+    return false;
+  };
+  members
+    .iter()
+    .any(|member| sample_mask_binding(member.binding.as_ref()))
 }
 
 fn optional_enum(
