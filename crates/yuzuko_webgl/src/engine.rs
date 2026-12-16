@@ -2407,6 +2407,42 @@ mod tests {
   }
 
   #[test]
+  fn same_image_on_two_color_attachments_is_unsupported() {
+    let mut engine = Engine::create(1, 1, 1, Attrs::default()).expect("gpu");
+    engine.caps.draw_buffers = true;
+    let first = engine.create_texture();
+    engine.bind_texture(0x0DE1, first);
+    engine.tex_image_2d(0x0DE1, 0, [1, 1], 0x1908, &[255, 0, 0, 255]);
+    let second = engine.create_texture();
+    engine.bind_texture(0x0DE1, second);
+    engine.tex_image_2d(0x0DE1, 0, [1, 1], 0x1908, &[0, 255, 0, 255]);
+    let framebuffer = engine.create_framebuffer();
+    engine.bind_framebuffer(0x8D40, framebuffer);
+    engine.framebuffer_texture_2d(0x8D40, 0x8CE0, 0x0DE1, first, 0);
+    assert_eq!(engine.check_framebuffer_status(0x8D40), 0x8CD5);
+    engine.framebuffer_texture_2d(0x8D40, 0x8CE1, 0x0DE1, second, 0);
+    assert_eq!(engine.check_framebuffer_status(0x8D40), 0x8CD5);
+    engine.framebuffer_texture_2d(0x8D40, 0x8CE2, 0x0DE1, first, 0);
+    assert_eq!(engine.error(), 0);
+    assert_eq!(engine.check_framebuffer_status(0x8D40), 0x8CDD);
+
+    let cube = engine.create_texture();
+    engine.bind_texture(0x8513, cube);
+    for face in 0x8515..0x8515 + 6 {
+      engine.tex_image_2d(face, 0, [1, 1], 0x1908, &[0, 0, 255, 255]);
+    }
+    assert_eq!(engine.error(), 0);
+    let other = engine.create_framebuffer();
+    engine.bind_framebuffer(0x8D40, other);
+    engine.framebuffer_texture_2d(0x8D40, 0x8CE0, 0x8515, cube, 0);
+    assert_eq!(engine.check_framebuffer_status(0x8D40), 0x8CD5);
+    engine.framebuffer_texture_2d(0x8D40, 0x8CE1, 0x8517, cube, 0);
+    assert_eq!(engine.check_framebuffer_status(0x8D40), 0x8CD5);
+    engine.framebuffer_texture_2d(0x8D40, 0x8CE2, 0x8515, cube, 0);
+    assert_eq!(engine.check_framebuffer_status(0x8D40), 0x8CDD);
+  }
+
+  #[test]
   fn alpha_false_keeps_framebuffer_alpha() {
     let mut engine = Engine::create(
       1,

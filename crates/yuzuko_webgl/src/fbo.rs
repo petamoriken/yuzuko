@@ -293,14 +293,24 @@ impl Engine {
         self.set_error(INVALID_OPERATION);
         return;
       }
-      if textarget != 0x0DE1 {
+      // `TEXTURE_2D`, or one cube face. The texture's target must match.
+      let face = if textarget == 0x0DE1 {
+        None
+      } else if (0x8515..0x8515 + 6).contains(&textarget) {
+        Some(textarget - 0x8515)
+      } else {
         self.set_error(INVALID_ENUM);
+        return;
+      };
+      let expected = if face.is_some() { 0x8513 } else { 0x0DE1 };
+      if bound_target != expected {
+        self.set_error(INVALID_OPERATION);
         return;
       }
       Some(Attachment::Texture {
         texture: key,
         level: level as u32,
-        layer: 0,
+        layer: face.unwrap_or(0),
       })
     };
     self.attach(fbo, attachment, stored);
@@ -1084,7 +1094,15 @@ impl Engine {
     };
     let mut resolved = Vec::new();
     let mut color_format = None;
+    let mut images = Vec::new();
     for attachment in colors.into_iter().flatten() {
+      // The same image on two color points is `FRAMEBUFFER_UNSUPPORTED`.
+      // Cube faces are different images.
+      let id = attachment_image(attachment);
+      if images.contains(&id) {
+        return FRAMEBUFFER_UNSUPPORTED;
+      }
+      images.push(id);
       let Some(image) = self.resolve(&attachment) else {
         return FRAMEBUFFER_INCOMPLETE_ATTACHMENT;
       };
@@ -1715,7 +1733,9 @@ impl Engine {
         layer,
       } => {
         let stored = self.draw.textures.get(*texture)?;
-        let image = if stored.layered() {
+        let image = if stored.target_cube() {
+          stored.attachment_cube(*level, *layer)?
+        } else if stored.layered() {
           stored.attachment_layer(*level, *layer)?
         } else {
           stored.attachment(*level)?
@@ -1769,6 +1789,18 @@ struct BlitImage {
   height: u32,
   /// OpenGL sample count. Zero is a single wgpu sample.
   samples: u32,
+}
+
+/// Color-attachment identity. Two points with the same value attach one image.
+fn attachment_image(attachment: Attachment) -> (u8, u64, u32, u32) {
+  match attachment {
+    Attachment::Texture {
+      texture,
+      level,
+      layer,
+    } => (0, texture.data().as_ffi(), level, layer),
+    Attachment::Renderbuffer(key) => (1, key.data().as_ffi(), 0, 0),
+  }
 }
 
 fn rect_inside(

@@ -356,6 +356,48 @@ impl Texture {
     })
   }
 
+  pub(crate) fn target_cube(&self) -> bool {
+    self.target == TEXTURE_CUBE_MAP
+  }
+
+  /// One defined cube face as a 2D framebuffer attachment.
+  pub(crate) fn attachment_cube(
+    &self,
+    level: u32,
+    face: u32,
+  ) -> Option<TextureLevel> {
+    if self.target != TEXTURE_CUBE_MAP
+      || face >= 6
+      || self.texel.is_depth()
+      || self.texel.is_compressed()
+    {
+      return None;
+    }
+    let image = self.levels.get(level as usize)?.as_ref()?;
+    if image.width == 0 || image.height == 0 || image.faces & (1u8 << face) == 0
+    {
+      return None;
+    }
+    let gpu = self.gpu.as_ref()?;
+    let view = gpu.create_view(&wgpu::TextureViewDescriptor {
+      base_mip_level: level,
+      mip_level_count: Some(1),
+      base_array_layer: face,
+      array_layer_count: Some(1),
+      dimension: Some(wgpu::TextureViewDimension::D2),
+      ..Default::default()
+    });
+    Some(TextureLevel {
+      texture: gpu.clone(),
+      view,
+      width: image.width,
+      height: image.height,
+      depth: false,
+      stencil: false,
+      format: self.texel.gpu(),
+    })
+  }
+
   /// `TEXTURE_2D_ARRAY`. A 2D or 3D image is not a layer attachment.
   /// wgpu cannot make a 2D view of a 3D texture.
   pub(crate) fn layered(&self) -> bool {
