@@ -909,13 +909,15 @@ impl Engine {
       self.set_error(INVALID_OPERATION);
       return None;
     };
+    // A range past the buffer is `INVALID_VALUE`. A missing binding stays
+    // `INVALID_OPERATION`, which was recorded above.
     let start = src_offset as usize;
     let Some(end) = start.checked_add(byte_len) else {
-      self.set_error(INVALID_OPERATION);
+      self.set_error(INVALID_VALUE);
       return None;
     };
     if end > buffer.bytes.len() {
-      self.set_error(INVALID_OPERATION);
+      self.set_error(INVALID_VALUE);
       return None;
     }
     Some(buffer.bytes[start..end].to_vec())

@@ -3809,6 +3809,28 @@ mod tests {
   }
 
   #[test]
+  fn get_buffer_sub_data_past_the_buffer_is_invalid_value() {
+    let mut engine = Engine::create(1, 1, 1, Attrs::default()).expect("gpu");
+    let buffer = engine.create_buffer();
+    engine.bind_buffer(0x8892, buffer);
+    engine.buffer_data(0x8892, &[0; 36]);
+    assert_eq!(engine.error(), 0);
+    let bytes = engine.read_buffer_bytes(0x8892, 0, 36).expect("fit");
+    assert_eq!(bytes.len(), 36);
+    assert!(engine.read_buffer_bytes(0x8892, 0, 40).is_none());
+    assert_eq!(engine.error(), INVALID_VALUE, "longer view");
+    assert!(engine.read_buffer_bytes(0x8892, 8, 32).is_none());
+    assert_eq!(engine.error(), INVALID_VALUE, "offset plus length");
+    assert!(engine.read_buffer_bytes(0x8892, 37, 36).is_none());
+    assert_eq!(engine.error(), INVALID_VALUE, "offset past the end");
+    assert!(engine.read_buffer_bytes(0x8892, 1, 36).is_none());
+    assert_eq!(engine.error(), INVALID_VALUE, "offset one");
+    engine.bind_buffer(0x8892, 0);
+    assert!(engine.read_buffer_bytes(0x8892, 0, 4).is_none());
+    assert_eq!(engine.error(), INVALID_OPERATION, "unbound");
+  }
+
+  #[test]
   fn vertex_attrib_pointer_keeps_a_zero_offset_without_a_buffer() {
     use crate::draw::AttribValue;
 
