@@ -676,6 +676,10 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
     }
     source.push_str(&emit_sampler(sampler));
   }
+  let (tokens, swizzle_helpers) = lower_indexed_swizzle_lvalues(&tokens);
+  if !swizzle_helpers.is_empty() {
+    source.push_str(&swizzle_helpers);
+  }
   source.push_str(&emit_tokens(&tokens));
   let draw_mask = if input.stage == Stage::Fragment {
     fragment_draw_mask(frag_color && !frag_data_array, &outputs)
@@ -6388,6 +6392,825 @@ fn expand_infinite_float_literals(tokens: Vec<Tok>) -> Vec<Tok> {
   out
 }
 
+/// naga keeps an indexed matrix column as a pointer and then rejects a
+/// swizzle on that pointer. The column is a vector, and a swizzle of that
+/// vector stores.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SwizzleOp {
+  Set,
+  Add,
+  Sub,
+  Mul,
+  Div,
+  PreInc,
+  PreDec,
+  PostInc,
+  PostDec,
+}
+
+impl SwizzleOp {
+  fn word(self) -> &'static str {
+    match self {
+      Self::Set => "set",
+      Self::Add => "add",
+      Self::Sub => "sub",
+      Self::Mul => "mul",
+      Self::Div => "div",
+      Self::PreInc => "pre",
+      Self::PreDec => "pred",
+      Self::PostInc => "post",
+      Self::PostDec => "postd",
+    }
+  }
+
+  fn takes_value(self) -> bool {
+    !matches!(
+      self,
+      Self::PreInc | Self::PreDec | Self::PostInc | Self::PostDec
+    )
+  }
+}
+
+struct ColumnSwizzle {
+  base: Vec<Tok>,
+  index: Vec<Tok>,
+  comps: Vec<u32>,
+  /// Components in the column vector. `mat4` is 4, `mat3x2` is 2.
+  rows: u8,
+  swizzle_at: usize,
+}
+
+struct SwizzleEdit {
+  tokens: Vec<Tok>,
+  next: usize,
+  rhs_depth: Option<i32>,
+  /// Helper name and source. The name deduplicates one definition.
+  helper: Option<(String, String)>,
+}
+
+fn swizzle_edit(
+  swizzle: &ColumnSwizzle,
+  op: SwizzleOp,
+  next: usize,
+  rhs_depth: Option<i32>,
+) -> SwizzleEdit {
+  let name = swizzle_name(op, swizzle.rows, &swizzle.comps);
+  SwizzleEdit {
+    tokens: swizzle_call(swizzle, op),
+    next,
+    rhs_depth,
+    helper: Some((name, swizzle_helper(op, swizzle.rows, &swizzle.comps))),
+  }
+}
+
+fn swizzle_components(name: &str) -> Option<Vec<u32>> {
+  if name.is_empty() || name.len() > 4 {
+    return None;
+  }
+  let set = if name.bytes().all(|byte| b"xyzw".contains(&byte)) {
+    "xyzw"
+  } else if name.bytes().all(|byte| b"rgba".contains(&byte)) {
+    "rgba"
+  } else if name.bytes().all(|byte| b"stpq".contains(&byte)) {
+    "stpq"
+  } else {
+    return None;
+  };
+  Some(
+    name
+      .chars()
+      .map(|ch| set.find(ch).unwrap_or(0) as u32)
+      .collect(),
+  )
+}
+
+fn bracket_close(tokens: &[Tok], open: usize) -> Option<usize> {
+  let mut depth = 0i32;
+  for (index, token) in tokens.iter().enumerate().skip(open) {
+    match token {
+      Tok::Sym('[') => depth += 1,
+      Tok::Sym(']') => {
+        depth -= 1;
+        if depth == 0 {
+          return Some(index);
+        }
+      }
+      _ => {}
+    }
+  }
+  None
+}
+
+fn adjacent_repeat(tokens: &[Tok], at: usize, symbol: char) -> bool {
+  matches!(tokens.get(at), Some(Tok::Sym(found)) if *found == symbol)
+    && matches!(tokens.get(at + 1), Some(Tok::Sym(found)) if *found == symbol)
+}
+
+fn matrix_rows(name: &str) -> Option<u8> {
+  match classify_type(name) {
+    Some(TypeKind::Matrix { rows, .. }) => Some(rows),
+    _ => None,
+  }
+}
+
+/// Names declared as a matrix or a matrix array, with the column size.
+/// A swizzle after `[` is a column only for those names. `items[i].x` is a
+/// field, and `v[i].xy` is a vector naga already stores.
+fn declared_matrix_names(tokens: &[Tok]) -> HashMap<String, u8> {
+  let mut names = HashMap::new();
+  let mut i = 0;
+  while i < tokens.len() {
+    let Tok::Ident(name) = &tokens[i] else {
+      i += 1;
+      continue;
+    };
+    let Some(rows) = matrix_rows(name) else {
+      i += 1;
+      continue;
+    };
+    let Some(next) = next_significant(tokens, i + 1) else {
+      break;
+    };
+    if matches!(tokens[next], Tok::Sym('(')) {
+      i = next + 1;
+      continue;
+    }
+    i = collect_matrix_declarators(tokens, next, rows, &mut names);
+  }
+  names
+}
+
+fn collect_matrix_declarators(
+  tokens: &[Tok],
+  start: usize,
+  rows: u8,
+  names: &mut HashMap<String, u8>,
+) -> usize {
+  let mut i = start;
+  let mut first = true;
+  loop {
+    let Some(at) = next_significant(tokens, i) else {
+      return tokens.len();
+    };
+    let Tok::Ident(name) = &tokens[at] else {
+      return at;
+    };
+    if !first && classify_type(name).is_some() {
+      return at;
+    }
+    first = false;
+    names.insert(name.clone(), rows);
+    let mut j = at + 1;
+    loop {
+      let Some(next) = next_significant(tokens, j) else {
+        return tokens.len();
+      };
+      match &tokens[next] {
+        Tok::Sym('[') => {
+          j = bracket_close(tokens, next)
+            .map(|close| close + 1)
+            .unwrap_or(tokens.len());
+        }
+        Tok::Sym('=') => {
+          let sep = skip_to_list_sep(tokens, next + 1);
+          if matches!(tokens.get(sep), Some(Tok::Sym(','))) {
+            i = sep + 1;
+            break;
+          }
+          return sep;
+        }
+        Tok::Sym(',') => {
+          i = next + 1;
+          break;
+        }
+        _ => return next,
+      }
+    }
+  }
+}
+
+fn skip_to_list_sep(tokens: &[Tok], start: usize) -> usize {
+  let mut depth = 0i32;
+  let mut i = start;
+  while i < tokens.len() {
+    match &tokens[i] {
+      Tok::Sym('(' | '[' | '{') => depth += 1,
+      Tok::Sym(')' | ']' | '}') => {
+        if depth == 0 {
+          return i;
+        }
+        depth -= 1;
+      }
+      Tok::Sym(',' | ';') if depth == 0 => return i,
+      _ => {}
+    }
+    i += 1;
+  }
+  i
+}
+
+/// A postfix `base[index].swizzle` starting at `start`. The base's first
+/// name has to be a declared matrix, and it is not a field (`s.m[0].x`).
+fn column_swizzle(
+  tokens: &[Tok],
+  start: usize,
+  matrices: &HashMap<String, u8>,
+) -> Option<ColumnSwizzle> {
+  let name_at = match tokens.get(start)? {
+    Tok::Ident(_) => start,
+    Tok::Space(_) => next_significant(tokens, start)?,
+    Tok::Sym('(') => next_significant(tokens, start + 1)?,
+    _ => return None,
+  };
+  let Tok::Ident(name) = &tokens[name_at] else {
+    return None;
+  };
+  let rows = *matrices.get(name)?;
+  if prev_significant(tokens, name_at)
+    .is_some_and(|prev| matches!(tokens[prev], Tok::Sym('.')))
+  {
+    return None;
+  }
+  let mut pos = start;
+  let mut last_bracket = None;
+  loop {
+    match tokens.get(pos)? {
+      Tok::Space(_) => pos += 1,
+      Tok::Ident(_) => {
+        pos += 1;
+        let next = next_significant(tokens, pos)?;
+        match &tokens[next] {
+          Tok::Sym('[' | '.') => pos = next,
+          _ => return None,
+        }
+      }
+      Tok::Sym('(') if pos == start => {
+        pos = matching_close(tokens, pos)? + 1;
+      }
+      Tok::Sym('[') => {
+        let close = bracket_close(tokens, pos)?;
+        last_bracket = Some((pos, close));
+        pos = close + 1;
+      }
+      Tok::Sym('.') => {
+        let (open, close) = last_bracket?;
+        if prev_significant(tokens, pos)? != close {
+          return None;
+        }
+        let name_at = next_significant(tokens, pos + 1)?;
+        let Tok::Ident(name) = &tokens[name_at] else {
+          return None;
+        };
+        let comps = swizzle_components(name)?;
+        if start >= open {
+          return None;
+        }
+        return Some(ColumnSwizzle {
+          base: tokens[start..open].to_vec(),
+          index: tokens[open + 1..close].to_vec(),
+          comps,
+          rows,
+          swizzle_at: name_at,
+        });
+      }
+      _ => return None,
+    }
+  }
+}
+
+fn op_after(tokens: &[Tok], swizzle_at: usize) -> Option<(SwizzleOp, usize)> {
+  let next = next_significant(tokens, swizzle_at + 1)?;
+  match &tokens[next] {
+    Tok::Sym('=') => {
+      let equal = next_significant(tokens, next + 1)
+        .is_some_and(|at| matches!(tokens[at], Tok::Sym('=')));
+      if equal {
+        return None;
+      }
+      Some((SwizzleOp::Set, next + 1))
+    }
+    Tok::Sym(op @ ('+' | '-' | '*' | '/')) => {
+      let after = next_significant(tokens, next + 1)?;
+      if !matches!(tokens[after], Tok::Sym('=')) {
+        return None;
+      }
+      let kind = match op {
+        '+' => SwizzleOp::Add,
+        '-' => SwizzleOp::Sub,
+        '*' => SwizzleOp::Mul,
+        _ => SwizzleOp::Div,
+      };
+      Some((kind, after + 1))
+    }
+    _ => None,
+  }
+}
+
+fn swizzle_letters(comps: &[u32]) -> String {
+  comps
+    .iter()
+    .filter_map(|comp| "xyzw".chars().nth(*comp as usize))
+    .collect()
+}
+
+fn swizzle_name(op: SwizzleOp, rows: u8, comps: &[u32]) -> String {
+  format!(
+    "yz_sw_{}{}_v{rows}_{}",
+    op.word(),
+    comps.len(),
+    swizzle_letters(comps)
+  )
+}
+
+fn vector_type(len: usize) -> &'static str {
+  match len {
+    1 => "float",
+    2 => "vec2",
+    3 => "vec3",
+    _ => "vec4",
+  }
+}
+
+fn column_type(rows: u8) -> &'static str {
+  match rows {
+    2 => "vec2",
+    3 => "vec3",
+    _ => "vec4",
+  }
+}
+
+/// The column is one `inout` vector. naga stores a swizzle of that vector,
+/// and it rejects the same swizzle on the matrix column itself.
+fn swizzle_call(swizzle: &ColumnSwizzle, op: SwizzleOp) -> Vec<Tok> {
+  let mut tokens = vec![
+    Tok::Ident(swizzle_name(op, swizzle.rows, &swizzle.comps)),
+    Tok::Sym('('),
+  ];
+  tokens.extend(swizzle.base.iter().cloned());
+  tokens.push(Tok::Sym('['));
+  tokens.extend(swizzle.index.iter().cloned());
+  tokens.push(Tok::Sym(']'));
+  if op.takes_value() {
+    tokens.push(Tok::Sym(','));
+  } else {
+    tokens.push(Tok::Sym(')'));
+  }
+  tokens
+}
+
+fn rewrite_inc(
+  tokens: &[Tok],
+  at: usize,
+  matrices: &HashMap<String, u8>,
+) -> Option<SwizzleEdit> {
+  let plus = matches!(tokens.get(at), Some(Tok::Sym('+')));
+  let symbol = if plus { '+' } else { '-' };
+  if !adjacent_repeat(tokens, at, symbol) {
+    return None;
+  }
+  let after = next_significant(tokens, at + 2)?;
+  let (expr_at, close) = if matches!(tokens[after], Tok::Sym('(')) {
+    let expr_at = next_significant(tokens, after + 1)?;
+    let swizzle = column_swizzle(tokens, expr_at, matrices)?;
+    let close = next_significant(tokens, swizzle.swizzle_at + 1)?;
+    if !matches!(tokens[close], Tok::Sym(')'))
+      || matching_open(tokens, close) != Some(after)
+    {
+      return None;
+    }
+    (expr_at, Some(close))
+  } else {
+    (after, None)
+  };
+  let swizzle = column_swizzle(tokens, expr_at, matrices)?;
+  let next = close
+    .map(|close| close + 1)
+    .unwrap_or(swizzle.swizzle_at + 1);
+  let op = if plus {
+    SwizzleOp::PreInc
+  } else {
+    SwizzleOp::PreDec
+  };
+  Some(swizzle_edit(&swizzle, op, next, None))
+}
+
+fn postfix_op(tokens: &[Tok], swizzle_at: usize) -> Option<(SwizzleOp, usize)> {
+  let inc = next_significant(tokens, swizzle_at + 1)?;
+  let plus = adjacent_repeat(tokens, inc, '+');
+  if !plus && !adjacent_repeat(tokens, inc, '-') {
+    return None;
+  }
+  let op = if plus {
+    SwizzleOp::PostInc
+  } else {
+    SwizzleOp::PostDec
+  };
+  Some((op, inc + 2))
+}
+
+fn rewrite_post(
+  tokens: &[Tok],
+  open: usize,
+  matrices: &HashMap<String, u8>,
+) -> Option<SwizzleEdit> {
+  let expr_at = next_significant(tokens, open + 1)?;
+  let swizzle = column_swizzle(tokens, expr_at, matrices)?;
+  let close = next_significant(tokens, swizzle.swizzle_at + 1)?;
+  if !matches!(tokens[close], Tok::Sym(')'))
+    || matching_open(tokens, close) != Some(open)
+  {
+    return None;
+  }
+  let (op, next) = postfix_op(tokens, close)?;
+  Some(swizzle_edit(&swizzle, op, next, None))
+}
+
+fn rewrite_bare_post(
+  tokens: &[Tok],
+  start: usize,
+  matrices: &HashMap<String, u8>,
+) -> Option<SwizzleEdit> {
+  let swizzle = column_swizzle(tokens, start, matrices)?;
+  let (op, next) = postfix_op(tokens, swizzle.swizzle_at)?;
+  Some(swizzle_edit(&swizzle, op, next, None))
+}
+
+fn rewrite_assign(
+  tokens: &[Tok],
+  start: usize,
+  depth: i32,
+  matrices: &HashMap<String, u8>,
+) -> Option<SwizzleEdit> {
+  let swizzle = column_swizzle(tokens, start, matrices)?;
+  let (op, next) = op_after(tokens, swizzle.swizzle_at)?;
+  Some(swizzle_edit(&swizzle, op, next, Some(depth)))
+}
+
+fn read_name(rows: u8, comps: &[u32]) -> String {
+  format!(
+    "yz_sw_get{}_v{rows}_{}",
+    comps.len(),
+    swizzle_letters(comps)
+  )
+}
+
+fn read_helper(rows: u8, comps: &[u32]) -> String {
+  let letters = swizzle_letters(comps);
+  let value_ty = vector_type(comps.len());
+  let col_ty = column_type(rows);
+  format!(
+    "{value_ty} {}(inout {col_ty} col) {{ return {}; }}\n",
+    read_name(rows, comps),
+    read_components(&letters)
+  )
+}
+
+fn read_call(swizzle: &ColumnSwizzle) -> Vec<Tok> {
+  let mut tokens = vec![
+    Tok::Ident(read_name(swizzle.rows, &swizzle.comps)),
+    Tok::Sym('('),
+  ];
+  tokens.extend(swizzle.base.iter().cloned());
+  tokens.push(Tok::Sym('['));
+  tokens.extend(swizzle.index.iter().cloned());
+  tokens.push(Tok::Sym(']'));
+  tokens.push(Tok::Sym(')'));
+  tokens
+}
+
+fn rewrite_read(
+  tokens: &[Tok],
+  start: usize,
+  matrices: &HashMap<String, u8>,
+) -> Option<SwizzleEdit> {
+  let swizzle = column_swizzle(tokens, start, matrices)?;
+  if op_after(tokens, swizzle.swizzle_at).is_some()
+    || postfix_op(tokens, swizzle.swizzle_at).is_some()
+  {
+    return None;
+  }
+  let name = read_name(swizzle.rows, &swizzle.comps);
+  Some(SwizzleEdit {
+    tokens: read_call(&swizzle),
+    next: swizzle.swizzle_at + 1,
+    rhs_depth: None,
+    helper: Some((name, read_helper(swizzle.rows, &swizzle.comps))),
+  })
+}
+
+fn read_components(letters: &str) -> String {
+  if letters.len() == 1 {
+    return format!("col.{letters}");
+  }
+  let list = letters
+    .chars()
+    .map(|ch| format!("col.{ch}"))
+    .collect::<Vec<_>>()
+    .join(", ");
+  format!("{}({list})", vector_type(letters.len()))
+}
+
+/// One component at a time. naga rejects a multi-component swizzle store
+/// through an `inout` parameter.
+fn store_components(letters: &str, value: &str) -> String {
+  if letters.len() == 1 {
+    return format!("col.{letters} = {value};");
+  }
+  letters
+    .chars()
+    .enumerate()
+    .map(|(index, ch)| {
+      let src = "xyzw".chars().nth(index).unwrap_or('x');
+      format!("col.{ch} = {value}.{src};")
+    })
+    .collect::<Vec<_>>()
+    .join(" ")
+}
+
+fn swizzle_helper(op: SwizzleOp, rows: u8, comps: &[u32]) -> String {
+  let name = swizzle_name(op, rows, comps);
+  let letters = swizzle_letters(comps);
+  let value_ty = vector_type(comps.len());
+  let col_ty = column_type(rows);
+  let read = read_components(&letters);
+  let one = if comps.len() == 1 {
+    "1.0".to_string()
+  } else {
+    format!("{value_ty}(1.0)")
+  };
+  if !op.takes_value() {
+    let sign = if matches!(op, SwizzleOp::PreDec | SwizzleOp::PostDec) {
+      "-"
+    } else {
+      "+"
+    };
+    let body = if matches!(op, SwizzleOp::PostInc | SwizzleOp::PostDec) {
+      let stored = store_components(&letters, "n");
+      format!(
+        "{value_ty} o = {read}; {value_ty} n = o {sign} {one}; {stored} return o;"
+      )
+    } else {
+      let stored = store_components(&letters, "n");
+      format!("{value_ty} n = {read} {sign} {one}; {stored} return n;")
+    };
+    return format!("{value_ty} {name}(inout {col_ty} col) {{ {body} }}\n");
+  }
+  let stored = store_components(&letters, "n");
+  let body = match op {
+    SwizzleOp::Set => {
+      let stored = store_components(&letters, "v");
+      format!("{stored} return v;")
+    }
+    SwizzleOp::Add => format!("{value_ty} n = {read} + v; {stored} return n;"),
+    SwizzleOp::Sub => format!("{value_ty} n = {read} - v; {stored} return n;"),
+    SwizzleOp::Mul => format!("{value_ty} n = {read} * v; {stored} return n;"),
+    SwizzleOp::Div => format!("{value_ty} n = {read} / v; {stored} return n;"),
+    SwizzleOp::PreInc
+    | SwizzleOp::PreDec
+    | SwizzleOp::PostInc
+    | SwizzleOp::PostDec => unreachable!("increment has no value argument"),
+  };
+  format!("{value_ty} {name}(inout {col_ty} col, {value_ty} v) {{ {body} }}\n")
+}
+
+fn is_type_qualifier(name: &str) -> bool {
+  matches!(
+    name,
+    "const"
+      | "uniform"
+      | "buffer"
+      | "in"
+      | "out"
+      | "inout"
+      | "attribute"
+      | "varying"
+      | "highp"
+      | "mediump"
+      | "lowp"
+      | "invariant"
+      | "centroid"
+      | "flat"
+      | "smooth"
+      | "precise"
+      | "coherent"
+      | "volatile"
+      | "restrict"
+      | "readonly"
+      | "writeonly"
+      | "shared"
+  )
+}
+
+/// naga folds each array size into the type and reuses that type for the
+/// next name, so `mat4 a[4], b[4]` declares `b` as an array of arrays.
+/// A declaration splits only when an earlier name has an array size.
+/// `out vec4 a, b` stays one declaration, so one explicit location still
+/// covers the following names.
+fn split_multi_declarators(tokens: &[Tok]) -> Vec<Tok> {
+  let mut out = Vec::new();
+  let mut i = 0;
+  while i < tokens.len() {
+    let Some(semi) = statement_semi(tokens, i) else {
+      out.push(tokens[i].clone());
+      i += 1;
+      continue;
+    };
+    let splittable = !tokens[i..=semi]
+      .iter()
+      .any(|token| matches!(token, Tok::Line(_)))
+      && depth0_comma(tokens, i, semi).is_some();
+    let Some(name_at) = splittable
+      .then(|| declarator_name(tokens, i, semi))
+      .flatten()
+    else {
+      out.extend(tokens[i..=semi].iter().cloned());
+      i = semi + 1;
+      continue;
+    };
+    let mut declarators = Vec::new();
+    let mut decl_start = name_at;
+    let mut paren = 0i32;
+    let mut bracket = 0i32;
+    let mut brace = 0i32;
+    for (index, token) in tokens.iter().enumerate().take(semi).skip(name_at) {
+      match token {
+        Tok::Sym('(') => paren += 1,
+        Tok::Sym(')') => paren -= 1,
+        Tok::Sym('[') => bracket += 1,
+        Tok::Sym(']') => bracket -= 1,
+        Tok::Sym('{') => brace += 1,
+        Tok::Sym('}') => brace -= 1,
+        Tok::Sym(',') if paren == 0 && bracket == 0 && brace == 0 => {
+          declarators.push(decl_start..index);
+          decl_start = index + 1;
+        }
+        _ => {}
+      }
+    }
+    declarators.push(decl_start..semi);
+    let carries_array = declarators.iter().rev().skip(1).any(|declarator| {
+      tokens[declarator.start..declarator.end]
+        .iter()
+        .any(|token| matches!(token, Tok::Sym('[')))
+    });
+    if !carries_array {
+      out.extend(tokens[i..=semi].iter().cloned());
+      i = semi + 1;
+      continue;
+    }
+    for declarator in declarators {
+      out.extend(tokens[i..name_at].iter().cloned());
+      let body = declarator.start
+        + tokens[declarator.start..declarator.end]
+          .iter()
+          .position(|token| !matches!(token, Tok::Space(_)))
+          .unwrap_or(0);
+      out.extend(tokens[body..declarator.end].iter().cloned());
+      out.push(Tok::Sym(';'));
+    }
+    i = semi + 1;
+  }
+  out
+}
+
+fn statement_semi(tokens: &[Tok], start: usize) -> Option<usize> {
+  let mut paren = 0i32;
+  let mut brace = 0i32;
+  for (index, token) in tokens.iter().enumerate().skip(start) {
+    match token {
+      Tok::Sym('(') => paren += 1,
+      Tok::Sym(')') => paren -= 1,
+      Tok::Sym('{') if paren == 0 && brace == 0 => return None,
+      Tok::Sym('{') => brace += 1,
+      Tok::Sym('}') if brace == 0 => return None,
+      Tok::Sym('}') => brace -= 1,
+      Tok::Sym(';') if paren == 0 && brace == 0 => return Some(index),
+      _ => {}
+    }
+  }
+  None
+}
+
+fn depth0_comma(tokens: &[Tok], start: usize, semi: usize) -> Option<usize> {
+  let mut paren = 0i32;
+  let mut bracket = 0i32;
+  let mut brace = 0i32;
+  for (index, token) in tokens.iter().enumerate().take(semi).skip(start) {
+    match token {
+      Tok::Sym('(') => paren += 1,
+      Tok::Sym(')') => paren -= 1,
+      Tok::Sym('[') => bracket += 1,
+      Tok::Sym(']') => bracket -= 1,
+      Tok::Sym('{') => brace += 1,
+      Tok::Sym('}') => brace -= 1,
+      Tok::Sym(',') if paren == 0 && bracket == 0 && brace == 0 => {
+        return Some(index);
+      }
+      _ => {}
+    }
+  }
+  None
+}
+
+fn declarator_name(tokens: &[Tok], start: usize, semi: usize) -> Option<usize> {
+  let mut i = start;
+  while i < semi {
+    let at = next_significant(tokens, i)?;
+    if at >= semi {
+      return None;
+    }
+    match &tokens[at] {
+      Tok::Ident(name) if is_type_qualifier(name) => i = at + 1,
+      Tok::Ident(name) if name == "layout" => {
+        let open = next_significant(tokens, at + 1)?;
+        if !matches!(tokens.get(open), Some(Tok::Sym('('))) {
+          return None;
+        }
+        i = matching_close(tokens, open)? + 1;
+      }
+      Tok::Ident(_) => {
+        let name_at = next_significant(tokens, at + 1)?;
+        if name_at >= semi
+          || !matches!(tokens.get(name_at), Some(Tok::Ident(_)))
+        {
+          return None;
+        }
+        return Some(name_at);
+      }
+      _ => return None,
+    }
+  }
+  None
+}
+
+fn lower_indexed_swizzle_lvalues(tokens: &[Tok]) -> (Vec<Tok>, String) {
+  let owned = split_multi_declarators(tokens);
+  let tokens = owned.as_slice();
+  let matrices = declared_matrix_names(tokens);
+  let mut out = Vec::new();
+  let mut pending = Vec::new();
+  let mut depth = 0i32;
+  let mut macros = builtin_macros();
+  let mut conds = Vec::new();
+  let mut helpers = Vec::new();
+  let mut seen = HashSet::new();
+  let mut i = 0;
+  while i < tokens.len() {
+    if let Tok::Line(text) = &tokens[i] {
+      let _ = apply_directive(text, &mut macros, &mut conds);
+      out.push(tokens[i].clone());
+      i += 1;
+      continue;
+    }
+    if !cond_live(&conds) {
+      out.push(tokens[i].clone());
+      i += 1;
+      continue;
+    }
+    let terminator = matches!(tokens[i], Tok::Sym(',' | ')' | ';'));
+    if terminator {
+      while pending.last().copied() == Some(depth) {
+        out.push(Tok::Sym(')'));
+        pending.pop();
+      }
+    }
+    let edit = if matches!(tokens[i], Tok::Sym('+' | '-')) {
+      rewrite_inc(tokens, i, &matrices)
+    } else if matches!(tokens[i], Tok::Sym('(')) {
+      rewrite_post(tokens, i, &matrices)
+        .or_else(|| rewrite_assign(tokens, i, depth, &matrices))
+    } else if matches!(tokens[i], Tok::Ident(_)) {
+      rewrite_assign(tokens, i, depth, &matrices)
+        .or_else(|| rewrite_bare_post(tokens, i, &matrices))
+        .or_else(|| rewrite_read(tokens, i, &matrices))
+    } else {
+      None
+    };
+    if let Some(edit) = edit {
+      if let Some((name, helper)) = edit.helper
+        && seen.insert(name)
+      {
+        helpers.push(helper);
+      }
+      if let Some(rhs_depth) = edit.rhs_depth {
+        pending.push(rhs_depth);
+      }
+      out.extend(edit.tokens);
+      i = edit.next;
+      continue;
+    }
+    match &tokens[i] {
+      Tok::Sym('(') => depth += 1,
+      Tok::Sym(')') => depth -= 1,
+      _ => {}
+    }
+    out.push(tokens[i].clone());
+    i += 1;
+  }
+  helpers.sort();
+  (out, helpers.join(""))
+}
+
 fn emit_tokens(tokens: &[Tok]) -> String {
   let mut source = String::new();
   for token in tokens {
@@ -7304,6 +8127,111 @@ void main() {
     );
     assert!(fragment.source.contains("1+2+8+ +10"));
     assert!(fragment.source.contains("++"));
+  }
+
+  #[test]
+  fn matrix_column_swizzle_assigns() {
+    let vertex = "\
+attribute vec4 a;
+void main() {
+  vec4 v1 = vec4(1.0);
+  vec4 v2 = vec4(1.0);
+  vec3 v3 = (v1 * v2).ywx;
+  gl_Position = vec4(v3, v1.z);
+}
+";
+    let fragment = "\
+precision mediump float;
+struct S { float x; };
+void main() {
+  float f, f1, f2;
+  f = f1 = f2;
+  f += f1 += f2;
+  vec4 v, v1, v2;
+  v = v1 = v2;
+  v += v1 += v2;
+  v.wx = v1.zx = v2.yx;
+  v.wx += v1.zx += v2.yx;
+  vec4 cols[2];
+  cols[1].wx = vec4(1.0).yx;
+  mat4 m, m1, m2;
+  m = m1 = m2;
+  m += m1 += m2;
+  m[3].x = 1.0;
+  m[3].wx = m1[2].zx = m2[1].yx;
+  m[3].wx += m1[2].zx += m2[1].yx;
+  mat4 am[4], am1[4], am2[4];
+  am[3] = am1[2] = am2[1];
+  am[3] += am1[2] += am2[1];
+  am[3][3].wx = am1[2][2].zx = am2[1][1].yx;
+  am[3][3].wx += am1[2][2].zx += am2[1][1].yx;
+  am[3][3].wx += am1[2][2].zx += ++(am2[1][1].yx);
+  am[3][3].wx += am1[2][2].zx += (am2[1][1].yx)++;
+  S items[2];
+  items[0].x = 1.0;
+  gl_FragColor = vec4(am[3][3].z, m[3].w, v.w, f);
+}
+";
+    let (vertex, fragment) = compile_pair(vertex, fragment);
+    assert!(
+      vertex.source.contains("(v1 * v2).ywx"),
+      "a vector expression swizzle stays: {}",
+      vertex.source
+    );
+    let source = &fragment.source;
+    assert!(source.contains("v.wx"), "a vector swizzle stays: {source}");
+    assert!(
+      source.contains("v.wx +="),
+      "a vector compound swizzle stays: {source}"
+    );
+    assert!(
+      source.contains("cols[1].wx"),
+      "a vector element swizzle stays: {source}"
+    );
+    assert!(
+      source.contains("items[0].x"),
+      "a struct field stays: {source}"
+    );
+    assert!(
+      source.contains("am[3] ="),
+      "a whole column assignment stays: {source}"
+    );
+    assert!(
+      source.contains("am2[4];"),
+      "each array name keeps its own size: {source}"
+    );
+    assert!(
+      !source.contains("am[4],"),
+      "a combined array declarator is split: {source}"
+    );
+    assert!(source.contains("yz_sw_set1_v4_x(m[3], 1.0)"), "{source}");
+    assert!(
+      source.contains(
+        "yz_sw_set2_v4_wx(m[3], yz_sw_set2_v4_zx(m1[2], yz_sw_get2_v4_yx(m2[1])))"
+      ),
+      "{source}"
+    );
+    assert!(
+      source.contains(
+        "yz_sw_add2_v4_wx(m[3], yz_sw_add2_v4_zx(m1[2], yz_sw_get2_v4_yx(m2[1])))"
+      ),
+      "{source}"
+    );
+    assert!(
+      source.contains(
+        "yz_sw_set2_v4_wx(am[3][3], yz_sw_set2_v4_zx(am1[2][2], yz_sw_get2_v4_yx(am2[1][1])))"
+      ),
+      "{source}"
+    );
+    assert!(source.contains("yz_sw_pre2_v4_yx(am2[1][1])"), "{source}");
+    assert!(source.contains("yz_sw_post2_v4_yx(am2[1][1])"), "{source}");
+    assert!(
+      source.contains(
+        "vec4(yz_sw_get1_v4_z(am[3][3]), yz_sw_get1_v4_w(m[3]), v.w, f)"
+      ),
+      "{source}"
+    );
+    assert!(!source.contains("m[3].wx"), "{source}");
   }
 
   #[test]
