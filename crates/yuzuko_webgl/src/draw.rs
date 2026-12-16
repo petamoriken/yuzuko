@@ -2416,6 +2416,9 @@ impl Engine {
       })
     };
     self.draw.indexed_uniforms[index as usize] = stored;
+    // A uniform block reads the indexed slot. `bufferData` writes the
+    // generic binding, and this call sets both. `bindBuffer` leaves the slot.
+    self.draw.uniform_buffer = (buffer != 0).then(|| key::<BufferKey>(buffer));
   }
 
   fn save_vao(&mut self) {

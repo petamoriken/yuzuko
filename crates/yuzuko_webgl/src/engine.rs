@@ -3932,6 +3932,47 @@ mod tests {
   }
 
   #[test]
+  fn bind_buffer_base_keeps_the_indexed_uniform() {
+    let mut engine = Engine::create(2, 2, 1, Attrs::default()).expect("gpu");
+    let positions = engine.create_buffer();
+    engine.bind_buffer(0x8892, positions);
+    engine.buffer_data(0x8892, &f32_bytes(&[-1.0, -1.0, 3.0, -1.0, -1.0, 3.0]));
+    let program = link_pair(
+      &mut engine,
+      "#version 300 es\nin vec2 a_pos;\nvoid main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+      "#version 300 es\nprecision mediump float;\nlayout(std140) uniform Block { vec4 u_color; };\nout vec4 o;\nvoid main(){ o = u_color; }\n",
+    );
+    let pos = engine.attrib_location(program, "a_pos") as u32;
+    engine.vertex_attrib_pointer(pos, 2, 0x1406, false, 0, 0);
+    engine.enable_vertex_attrib(pos);
+    engine.uniform_block_binding(program, 0, 0);
+    let green = engine.create_buffer();
+    let red = engine.create_buffer();
+    engine.bind_buffer_base(0x8A11, 0, green);
+    engine.buffer_data(0x8A11, &f32_bytes(&[0.0, 1.0, 0.0, 1.0]));
+    assert_eq!(engine.error(), 0, "green store");
+    engine.bind_buffer(0x8A11, red);
+    engine.buffer_data(0x8A11, &f32_bytes(&[1.0, 0.0, 0.0, 1.0]));
+    assert_eq!(engine.error(), 0, "red store");
+    assert!(
+      matches!(
+        engine.indexed_parameter(0x8A28, 0),
+        crate::draw::IndexedParameter::Buffer(id) if id == green
+      ),
+      "indexed slot"
+    );
+    engine.viewport(0, 0, 2, 2);
+    engine.draw_arrays(4, 0, 3);
+    let pixel = engine.read_rgba(0, 0, 1, 1, RGBA, UNSIGNED_BYTE).unwrap();
+    assert_eq!(
+      pixel,
+      vec![0, 255, 0, 255],
+      "indexed green {pixel:?} err {}",
+      engine.error()
+    );
+  }
+
+  #[test]
   fn get_buffer_sub_data_past_the_buffer_is_invalid_value() {
     let mut engine = Engine::create(1, 1, 1, Attrs::default()).expect("gpu");
     let buffer = engine.create_buffer();
