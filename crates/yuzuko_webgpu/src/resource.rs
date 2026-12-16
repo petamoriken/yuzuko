@@ -2334,6 +2334,9 @@ pub fn create_shader(
   } else {
     Cow::Borrowed(source.as_ref())
   };
+  // wgpu rejects a group index at shader-module creation. WebGPU records
+  // that failure later, when an entry point uses the binding.
+  let compiled = shader_module_source(device_id, compiled);
   let module = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
     handle
       .device
@@ -2867,11 +2870,31 @@ pub fn create_render_pipeline(
       "The number of sampled textures exceeds maxSampledTexturesPerShaderStage",
     );
   }
+  let group_invalid = bind_group_index_exceeds(
+    device_id,
+    &module.source,
+    entry.as_deref(),
+    naga::ShaderStage::Vertex,
+  ) || fragment.as_ref().is_some_and(|stage| {
+    bind_group_index_exceeds(
+      device_id,
+      &stage.source,
+      stage.entry.as_deref(),
+      naga::ShaderStage::Fragment,
+    )
+  });
+  if group_invalid {
+    crate::state::report_validation(
+      device_id,
+      "The bind group index exceeds maxBindGroups",
+    );
+  }
   let pipeline = if mask_invalid
     || output_invalid
     || sample_invalid
     || stage_invalid
     || sampled_invalid
+    || group_invalid
   {
     None
   } else {
@@ -2910,10 +2933,11 @@ pub fn create_render_pipeline(
     other => {
       // The device rejected the descriptor, the write mask had a bit
       // outside the four color channels, the fragment output does not
-      // match a color target, a depth texture uses a filtering sampler, or
-      // a vertex output type does not match the fragment input at the same
-      // location. WebGPU still returns a pipeline. Those host checks already
-      // recorded their own error.
+      // match a color target, a depth texture uses a filtering sampler, a
+      // vertex output type does not match the fragment input at the same
+      // location, or a used binding group is past maxBindGroups. WebGPU
+      // still returns a pipeline. Those host checks already recorded their
+      // own error.
       if other.is_some() {
         crate::state::report_validation(
           device_id,
@@ -3007,27 +3031,40 @@ pub fn create_compute_pipeline(
       "The number of sampled textures exceeds maxSampledTexturesPerShaderStage",
     );
   }
-  let pipeline = if sample_invalid || storage_invalid || sampled_invalid {
-    None
-  } else {
-    Some(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-      || {
-        handle.device.create_compute_pipeline(
-          &wgpu::ComputePipelineDescriptor {
-            label: label.as_deref(),
-            layout: explicit.as_ref().map(GpuPipelineLayout::layout),
-            module: module.module(),
-            entry_point: entry.as_deref(),
-            compilation_options: wgpu::PipelineCompilationOptions {
-              constants: &pairs,
-              ..Default::default()
+  let group_invalid = bind_group_index_exceeds(
+    device_id,
+    &module.source,
+    entry.as_deref(),
+    naga::ShaderStage::Compute,
+  );
+  if group_invalid {
+    crate::state::report_validation(
+      device_id,
+      "The bind group index exceeds maxBindGroups",
+    );
+  }
+  let pipeline =
+    if sample_invalid || storage_invalid || sampled_invalid || group_invalid {
+      None
+    } else {
+      Some(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+        || {
+          handle.device.create_compute_pipeline(
+            &wgpu::ComputePipelineDescriptor {
+              label: label.as_deref(),
+              layout: explicit.as_ref().map(GpuPipelineLayout::layout),
+              module: module.module(),
+              entry_point: entry.as_deref(),
+              compilation_options: wgpu::PipelineCompilationOptions {
+                constants: &pairs,
+                ..Default::default()
+              },
+              cache: None,
             },
-            cache: None,
-          },
-        )
-      },
-    )))
-  };
+          )
+        },
+      )))
+    };
   let (pipeline, immediate_size) = match pipeline {
     Some(Ok(pipeline)) => (
       pipeline,
@@ -3035,8 +3072,9 @@ pub fn create_compute_pipeline(
     ),
     other => {
       // A depth texture paired with a filtering sampler, workgroup storage
-      // past the reported limit, or too many sampled textures, already
-      // recorded its own error. WebGPU still returns a pipeline.
+      // past the reported limit, too many sampled textures, or a used
+      // binding group past maxBindGroups, already recorded its own error.
+      // WebGPU still returns a pipeline.
       if other.is_some() {
         crate::state::report_validation(
           device_id,
@@ -4163,6 +4201,172 @@ fn inter_stage_type_invalid(
         && output.blend_src.unwrap_or(0) == input.blend_src.unwrap_or(0)
         && (output.components != input.components || output.kind != input.kind)
     })
+  })
+}
+
+/// A binding group at or past `maxBindGroups` is still valid WGSL. wgpu
+/// rejects it while creating the shader module, so that source is not passed
+/// through. An unused declaration is removed. A declaration the module uses
+/// is replaced with a stand-in module; pipeline creation reports the error.
+fn shader_module_source<'a>(
+  device_id: u64,
+  source: Cow<'a, str>,
+) -> Cow<'a, str> {
+  let Ok(limit) =
+    crate::device::reported_limit_named(device_id, "maxBindGroups")
+  else {
+    return source;
+  };
+  if naga::front::wgsl::parse_str(source.as_ref()).is_err() {
+    return source;
+  }
+  let Some(blanked) = blank_high_group_declarations(source.as_ref(), limit)
+  else {
+    return source;
+  };
+  if naga::front::wgsl::parse_str(&blanked).is_ok() {
+    return Cow::Owned(blanked);
+  }
+  Cow::Owned(
+    "@vertex fn yuzuko_bind_group_stand_in() -> @builtin(position) vec4f {\n  return vec4f(0);\n}\n"
+      .to_string(),
+  )
+}
+
+fn blank_high_group_declarations(source: &str, limit: u32) -> Option<String> {
+  let bytes = source.as_bytes();
+  let mut ranges = Vec::new();
+  let mut index = 0;
+  let mut depth = 0i32;
+  while index < bytes.len() {
+    if depth == 0 {
+      index = skip_wgsl_trivia(bytes, index);
+      if index >= bytes.len() {
+        break;
+      }
+      if bytes[index] == b'@'
+        && let Some((start, end)) = high_group_statement(bytes, index, limit)
+      {
+        ranges.push((start, end));
+        index = end;
+        continue;
+      }
+    }
+    match bytes.get(index) {
+      Some(b'{') => depth += 1,
+      Some(b'}') => depth -= 1,
+      _ => {}
+    }
+    index += 1;
+  }
+  if ranges.is_empty() {
+    return None;
+  }
+  let mut blanked = source.to_string();
+  for (start, end) in ranges {
+    if start > end || end > blanked.len() {
+      return None;
+    }
+    blanked.replace_range(start..end, &" ".repeat(end - start));
+  }
+  Some(blanked)
+}
+
+/// `@group` at or past `limit` on a top-level `var` or `override`, from the
+/// first attribute through the semicolon.
+fn high_group_statement(
+  bytes: &[u8],
+  at: usize,
+  limit: u32,
+) -> Option<(usize, usize)> {
+  let mut index = at;
+  let mut high = false;
+  loop {
+    index = skip_wgsl_trivia(bytes, index);
+    if bytes.get(index) != Some(&b'@') {
+      break;
+    }
+    let name = ascii_ident(bytes, index + 1)?;
+    let mut cursor = index + 1 + name.len();
+    cursor = skip_wgsl_trivia(bytes, cursor);
+    if bytes.get(cursor) == Some(&b'(') {
+      cursor += 1;
+      cursor = skip_wgsl_trivia(bytes, cursor);
+      if name == "group"
+        && let Some((value, next)) = decimal_u32(bytes, cursor)
+      {
+        if value >= limit {
+          high = true;
+        }
+        cursor = skip_wgsl_trivia(bytes, next);
+      }
+      let mut paren = 1i32;
+      while cursor < bytes.len() && paren > 0 {
+        match bytes[cursor] {
+          b'(' => paren += 1,
+          b')' => paren -= 1,
+          _ => {}
+        }
+        cursor += 1;
+      }
+      index = cursor;
+    } else {
+      index = cursor;
+    }
+  }
+  index = skip_wgsl_trivia(bytes, index);
+  let word = ascii_ident(bytes, index)?;
+  if !high || (word != "var" && word != "override") {
+    return None;
+  }
+  let end = skip_until_semicolon(bytes, index)?;
+  Some((at, end))
+}
+
+fn decimal_u32(bytes: &[u8], index: usize) -> Option<(u32, usize)> {
+  let mut end = index;
+  while end < bytes.len() && bytes[end].is_ascii_digit() {
+    end += 1;
+  }
+  if end == index {
+    return None;
+  }
+  let text = std::str::from_utf8(&bytes[index..end]).ok()?;
+  let value = text.parse::<u32>().ok()?;
+  let mut after = end;
+  if bytes.get(after) == Some(&b'u') {
+    after += 1;
+  }
+  Some((value, after))
+}
+
+/// A resource the entry point statically uses must sit in a group below
+/// `maxBindGroups`. A parse failure leaves the check to wgpu.
+fn bind_group_index_exceeds(
+  device_id: u64,
+  source: &str,
+  entry: Option<&str>,
+  stage: naga::ShaderStage,
+) -> bool {
+  let Ok(limit) =
+    crate::device::reported_limit_named(device_id, "maxBindGroups")
+  else {
+    return false;
+  };
+  let source = admit_subgroup_enable(source);
+  let Ok(module) = naga::front::wgsl::parse_str(source.as_ref()) else {
+    return false;
+  };
+  let FragmentEntry::One(function) = stage_entry(&module, stage, entry) else {
+    return false;
+  };
+  let mut seen = Vec::new();
+  let mut used = Vec::new();
+  workgroup_globals_used(&module, function, &mut seen, &mut used);
+  used.iter().any(|handle| {
+    module.global_variables[*handle]
+      .binding
+      .is_some_and(|binding| binding.group >= limit)
   })
 }
 

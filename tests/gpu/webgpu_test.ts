@@ -6883,6 +6883,37 @@ Yuzuko.test("device-timeline validation follows the WebGPU spec", async () => {
     (await device.popErrorScope()) instanceof GPUValidationError,
     "sampled texture layout over limit",
   );
+  const groupLimit = device.limits.maxBindGroups;
+  device.pushErrorScope("validation");
+  const highGroupModule = device.createShaderModule({
+    code: `
+      @group(${groupLimit}) @binding(0) var<uniform> value: f32;
+      @compute @workgroup_size(1) fn main() {
+        _ = value;
+      }
+    `,
+  });
+  assert(
+    highGroupModule instanceof GPUShaderModule,
+    "high bind group module",
+  );
+  assert(
+    await device.popErrorScope() === null,
+    "shader module allows a high bind group",
+  );
+  device.pushErrorScope("validation");
+  const highGroupPipeline = device.createComputePipeline({
+    layout: "auto",
+    compute: { module: highGroupModule },
+  });
+  assert(
+    highGroupPipeline instanceof GPUComputePipeline,
+    "high bind group pipeline",
+  );
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "bind group index over limit",
+  );
 
   device.destroy();
 });
