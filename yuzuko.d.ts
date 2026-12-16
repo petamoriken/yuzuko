@@ -16808,7 +16808,8 @@ interface GPUDevice extends EventTarget {
    * GPURenderPipeline that can control the vertex and fragment shader stages and
    * be used in a GPURenderPassEncoder or GPURenderBundleEncoder.
    *
-   * Blend state and alpha to coverage are applied. Multisample `count` is 1 or 4.
+   * Blend state and alpha to coverage are applied. A multisample `count` other
+   * than 1 or 4 records a validation error, and the pipeline is still returned.
    * Alpha to coverage requires a sample count of 4 and a blendable first color
    * target that has alpha. A fragment `sample_mask` output records a validation
    * error, and the pipeline is still returned. An undefined color target is an
@@ -16835,7 +16836,6 @@ interface GPUDevice extends EventTarget {
    * @throws {@link DOMException} `NotSupportedError` for `unclippedDepth`
    * without `depth-clip-control`, for `depth32float-stencil8` without that
    * feature, and for a `src1` factor without `dual-source-blending`.
-   * @throws {@link TypeError} When the multisample `count` is not 1 or 4.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/createRenderPipeline)
    */
@@ -16852,9 +16852,10 @@ interface GPUDevice extends EventTarget {
    *
    * The promise is already settled. Compilation runs on the calling thread. A
    * pipeline validation error rejects `GPUPipelineError` with reason
-   * `"validation"`. A `writeMask` bit outside red, green, blue, and alpha, and
-   * alpha to coverage with a sample count other than 4, a missing blendable
-   * first target, or a fragment `sample_mask` output, is that error. A
+   * `"validation"`. A multisample `count` other than 1 or 4, a `writeMask` bit
+   * outside red, green, blue, and alpha, and alpha to coverage with a sample
+   * count other than 4, a missing blendable first target, or a fragment
+   * `sample_mask` output, is that error. A
    * fragment output with fewer components than its color target, a scalar type
    * that does not match that target, or a color blend factor that reads source
    * alpha when the output is not a four-component vector, is that error. A

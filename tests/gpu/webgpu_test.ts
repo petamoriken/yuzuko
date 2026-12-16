@@ -6300,6 +6300,60 @@ Yuzuko.test("device-timeline validation follows the WebGPU spec", async () => {
   });
   assert(await device.popErrorScope() === null, "write mask all");
 
+  device.pushErrorScope("validation");
+  const countedPipeline = device.createRenderPipeline({
+    layout: "auto",
+    vertex: { module: maskModule },
+    fragment: {
+      module: maskModule,
+      targets: [{ format: "rgba8unorm" }],
+    },
+    multisample: { count: 2 },
+  });
+  assert(
+    countedPipeline instanceof GPURenderPipeline,
+    "pipeline sample count",
+  );
+  assert(
+    (await device.popErrorScope()) instanceof GPUValidationError,
+    "pipeline sample count error",
+  );
+  const asyncCount = await device
+    .createRenderPipelineAsync({
+      layout: "auto",
+      vertex: { module: maskModule },
+      fragment: {
+        module: maskModule,
+        targets: [{ format: "rgba8unorm" }],
+      },
+      multisample: { count: 2 },
+    })
+    .then(
+      () => false,
+      (error: unknown) => error instanceof GPUPipelineError,
+    );
+  assert(asyncCount, "async pipeline sample count");
+  device.pushErrorScope("validation");
+  device.createRenderPipeline({
+    layout: "auto",
+    vertex: { module: maskModule },
+    fragment: {
+      module: maskModule,
+      targets: [{ format: "rgba8unorm" }],
+    },
+    multisample: { count: 4 },
+  });
+  assert(await device.popErrorScope() === null, "pipeline sample count 4");
+  assert(
+    throwName(() => {
+      device.createRenderBundleEncoder({
+        colorFormats: ["rgba8unorm"],
+        sampleCount: 2,
+      });
+    }) === "TypeError",
+    "bundle sample count",
+  );
+
   const narrowModule = device.createShaderModule({
     code: `
       @vertex fn vs() -> @builtin(position) vec4f { return vec4f(0, 0, 0, 1); }

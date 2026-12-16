@@ -2724,7 +2724,13 @@ pub fn create_render_pipeline(
   });
   let primitive = primitive_state(scope, object, features)?;
   let depth_stencil = depth_stencil_state(scope, object, features)?;
-  let mut multisample = multisample_state(scope, object)?;
+  let (mut multisample, count_invalid) = multisample_state(scope, object)?;
+  // A pipeline count other than 1 or 4 is a validation error. The encoder
+  // still throws. wgpu is given a count of 1, and coverage is not checked.
+  if count_invalid {
+    crate::state::report_validation(device_id, "The sample count is invalid");
+    multisample.alpha_to_coverage_enabled = false;
+  }
   // Metal aborts when alpha to coverage is enabled on a format that is not
   // blendable. WebGPU records a validation error and still returns a pipeline.
   // Each failed condition is reported on its own. A later condition is not
@@ -4942,28 +4948,32 @@ fn depth_stencil_state(
 fn multisample_state(
   scope: &mut v8::PinScope,
   descriptor: v8::Local<v8::Object>,
-) -> Result<wgpu::MultisampleState, OpError> {
+) -> Result<(wgpu::MultisampleState, bool), OpError> {
   let Some(value) = js::get(scope, descriptor, "multisample")? else {
-    return Ok(wgpu::MultisampleState::default());
+    return Ok((wgpu::MultisampleState::default(), false));
   };
   if value.is_null_or_undefined() {
-    return Ok(wgpu::MultisampleState::default());
+    return Ok((wgpu::MultisampleState::default(), false));
   }
   let object = js::object(scope, value)
     .ok_or_else(|| OpError::type_("multisample must be an object"))?;
-  let count =
-    allowed_sample_count(js::field_u32(scope, object, "count")?.unwrap_or(1))?;
+  let requested = js::field_u32(scope, object, "count")?.unwrap_or(1);
+  let count_invalid = requested != 1 && requested != 4;
+  let count = if count_invalid { 1 } else { requested };
   let alpha_to_coverage_enabled =
     js::get(scope, object, "alphaToCoverageEnabled")?
       .is_some_and(|value| value.boolean_value(scope));
   let mask = js::field_u32(scope, object, "mask")?
     .map(u64::from)
     .unwrap_or(!0);
-  Ok(wgpu::MultisampleState {
-    count,
-    mask,
-    alpha_to_coverage_enabled,
-  })
+  Ok((
+    wgpu::MultisampleState {
+      count,
+      mask,
+      alpha_to_coverage_enabled,
+    },
+    count_invalid,
+  ))
 }
 
 fn sampler_compare(
