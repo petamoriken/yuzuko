@@ -2247,13 +2247,11 @@ impl Engine {
     pname: u32,
   ) -> UniformQuery {
     const BINDING: u32 = 0x8A3F;
-    const NAME_LENGTH: u32 = 0x8A41;
     const ACTIVE_UNIFORMS: u32 = 0x8A42;
     const ACTIVE_INDICES: u32 = 0x8A43;
-    if !matches!(
-      pname,
-      BINDING | NAME_LENGTH | ACTIVE_UNIFORMS | ACTIVE_INDICES
-    ) {
+    // `UNIFORM_BLOCK_NAME_LENGTH` is the desktop enum 0x8A41. WebGL
+    // omits it, so that pname records `INVALID_ENUM`.
+    if !matches!(pname, BINDING | ACTIVE_UNIFORMS | ACTIVE_INDICES) {
       self.set_error(INVALID_ENUM);
       return UniformQuery::Missing;
     }
@@ -2274,9 +2272,6 @@ impl Engine {
               .unwrap_or(0) as i32,
           ),
           ACTIVE_UNIFORMS => UniformQuery::Number(block.members.len() as i32),
-          NAME_LENGTH => {
-            UniformQuery::Number(block.name.chars().count() as i32 + 1)
-          }
           _ => {
             let indices = block
               .members
@@ -2309,10 +2304,11 @@ impl Engine {
   ) -> UniformQuery {
     const TYPE: u32 = 0x8A37;
     const SIZE: u32 = 0x8A38;
-    const NAME_LENGTH: u32 = 0x8A39;
     const BLOCK_INDEX: u32 = 0x8A3A;
     const ROW_MAJOR: u32 = 0x8A3E;
-    if !matches!(pname, TYPE | SIZE | NAME_LENGTH | BLOCK_INDEX | ROW_MAJOR) {
+    // `UNIFORM_NAME_LENGTH` is the desktop enum 0x8A39. WebGL omits it,
+    // so that pname records `INVALID_ENUM`.
+    if !matches!(pname, TYPE | SIZE | BLOCK_INDEX | ROW_MAJOR) {
       self.set_error(INVALID_ENUM);
       return UniformQuery::Missing;
     }
@@ -2331,7 +2327,6 @@ impl Engine {
             uniform_type(uni.kind, uni.boolean, &linked.plan.samplers) as i32
           }
           SIZE => uni.count.max(1) as i32,
-          NAME_LENGTH => active_uniform_name(uni).chars().count() as i32 + 1,
           BLOCK_INDEX => block_index_of(linked, uni),
           _ => 0,
         };

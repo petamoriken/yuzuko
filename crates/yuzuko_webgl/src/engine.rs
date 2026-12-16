@@ -2792,6 +2792,47 @@ mod tests {
   }
 
   #[test]
+  fn desktop_uniform_name_lengths_are_invalid_enums() {
+    use crate::draw::UniformQuery;
+    let mut engine = Engine::create(2, 1, 1, Attrs::default()).expect("gpu");
+    let program = link_pair(
+      &mut engine,
+      "#version 300 es\nvoid main(){ gl_Position = vec4(0.0); }\n",
+      "#version 300 es\nprecision mediump float;\nlayout(std140) uniform Block { vec4 u_color; };\nout vec4 o;\nvoid main(){ o = u_color; }\n",
+    );
+    assert_eq!(engine.error(), 0);
+    assert!(matches!(
+      engine.active_uniform_block_parameter(program, 0, 0x8A3F),
+      UniformQuery::Number(0)
+    ));
+    assert!(matches!(
+      engine.active_uniform_block_parameter(program, 0, 0x8A41),
+      UniformQuery::Missing
+    ));
+    assert_eq!(engine.error(), 0x0500);
+    let UniformQuery::Uints(indices) =
+      engine.uniform_indices(program, &["u_color".to_string()])
+    else {
+      panic!("uniform index");
+    };
+    let index = indices[0];
+    assert_ne!(index, 0xFFFF_FFFF);
+    assert!(matches!(
+      engine.active_uniforms(program, &[index], 0x8A38),
+      UniformQuery::Uints(values) if values == [1]
+    ));
+    assert!(matches!(
+      engine.active_uniforms(program, &[index], 0x8A39),
+      UniformQuery::Missing
+    ));
+    assert_eq!(engine.error(), 0x0500);
+    assert!(matches!(
+      engine.active_uniforms(program, &[index], 0x8A37),
+      UniformQuery::Uints(values) if values == [0x8B52]
+    ));
+  }
+
+  #[test]
   fn draw_elements_and_clip_z_are_kept() {
     let mut engine = Engine::create(1, 1, 1, Attrs::default()).expect("gpu");
     let vertices = engine.create_buffer();

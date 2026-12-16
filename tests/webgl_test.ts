@@ -3399,9 +3399,10 @@ Yuzuko.test("WebGL2 unsigned uniforms, range draws, and block queries", () => {
     "active",
   );
   assert(
-    gl.getActiveUniformBlockParameter(block, 0, 0x8a41) === 6,
+    gl.getActiveUniformBlockParameter(block, 0, 0x8a41) === null,
     "name length",
   );
+  assert(gl.getError() === gl.INVALID_ENUM, "name length error");
   const active = gl.getActiveUniformBlockParameter(
     block,
     0,
@@ -3418,8 +3419,8 @@ Yuzuko.test("WebGL2 unsigned uniforms, range draws, and block queries", () => {
   assert(types instanceof Uint32Array && types[0] === gl.FLOAT_VEC4, "type");
   const sizes = gl.getActiveUniforms(block, [member], gl.UNIFORM_SIZE);
   assert(sizes instanceof Uint32Array && sizes[0] === 1, "size");
-  const nameLength = gl.getActiveUniforms(block, [member], 0x8a39);
-  assert(nameLength instanceof Uint32Array && nameLength[0] === 8, "length");
+  assert(gl.getActiveUniforms(block, [member], 0x8a39) === null, "length");
+  assert(gl.getError() === gl.INVALID_ENUM, "length error");
   const blockIndex = gl.getActiveUniforms(
     block,
     [member],
