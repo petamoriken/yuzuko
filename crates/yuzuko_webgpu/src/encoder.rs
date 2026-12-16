@@ -1472,10 +1472,10 @@ impl GpuRenderPass {
         ));
       }
       if record.occlusion_open {
-        return Err(OpError::dom(
-          "InvalidStateError",
-          "An occlusion query is already open",
-        ));
+        // A nested begin is a validation error at `finish`, not a throw.
+        // The query stays open, so `end` does not replay it.
+        record.invalid = true;
+        return Ok(());
       }
       record.occlusion_open = true;
       record
@@ -1619,16 +1619,15 @@ impl GpuRenderPass {
           return Ok(());
         }
       };
-      if record.occlusion_open {
-        return Err(OpError::dom(
-          "InvalidStateError",
-          "An occlusion query is still open",
-        ));
-      }
       let destroyed = attachment_destroyed(&record);
       let already = any_destroyed(&destroyed);
       slot.destroyed.extend(destroyed);
-      if record.invalid || pass_draws_exceed(&record.commands) {
+      // An unclosed occlusion query is not replayed. `finish` reports the
+      // invalid encoder.
+      if record.occlusion_open
+        || record.invalid
+        || pass_draws_exceed(&record.commands)
+      {
         slot.invalid = true;
         return Ok(());
       }

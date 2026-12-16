@@ -18415,6 +18415,13 @@ interface GPURenderPassEncoder {
    * property when invoking GPUCommandEncoder.beginRenderPass() to run the
    * render pass).
    *
+   * Calling `beginOcclusionQuery` while a query is already open invalidates
+   * the pass and returns. `finish` reports that error. A render pass with no
+   * occlusion query set throws `InvalidStateError`.
+   *
+   * @throws {@link DOMException} `InvalidStateError` when the render pass has
+   * no occlusion query set.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPURenderPassEncoder/beginOcclusionQuery)
    */
   beginOcclusionQuery(queryIndex: number): void;
@@ -18445,10 +18452,8 @@ interface GPURenderPassEncoder {
    *
    * Calling `end` again records a validation error and returns. `end` of a
    * pass that is not the open pass does the same and leaves the open pass
-   * open. An occlusion query that is still open throws `InvalidStateError`.
-   *
-   * @throws {@link DOMException} `InvalidStateError` when an occlusion query
-   * is still open.
+   * open. `end` while an occlusion query is open invalidates the encoder and
+   * returns. `finish` reports that error.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPURenderPassEncoder/end)
    */

@@ -24459,8 +24459,8 @@
   "webgpu:api,validation,encoding,queries,begin_end:nesting:": {
     "ignore": "test unimplemented"
   },
-  "webgpu:api,validation,encoding,queries,begin_end:occlusion_query,begin_end_balance:": false,
-  "webgpu:api,validation,encoding,queries,begin_end:occlusion_query,begin_end_invalid_nesting:": false,
+  "webgpu:api,validation,encoding,queries,begin_end:occlusion_query,begin_end_balance:": true,
+  "webgpu:api,validation,encoding,queries,begin_end:occlusion_query,begin_end_invalid_nesting:": true,
   "webgpu:api,validation,encoding,queries,begin_end:occlusion_query,disjoint_queries_with_same_query_index:": true,
   "webgpu:api,validation,error_scope:balanced_nesting:errorFilter=\"internal\";numErrors=1": true,
   "webgpu:api,validation,error_scope:balanced_nesting:errorFilter=\"internal\";numErrors=10": true,

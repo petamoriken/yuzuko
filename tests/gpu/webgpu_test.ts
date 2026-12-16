@@ -1384,6 +1384,40 @@ Yuzuko.test("an occlusion query counts covered samples", async () => {
   const view = new DataView(bytes.buffer);
   const samples = view.getUint32(0, true) + view.getUint32(4, true) * 2 ** 32;
   assert(samples > 0, `occlusion ${samples}`);
+
+  const occlusionPass = () => ({
+    colorAttachments: [{
+      view: color.createView(),
+      clearValue: { r: 0, g: 0, b: 0, a: 1 },
+      loadOp: "clear" as const,
+      storeOp: "store" as const,
+    }],
+    occlusionQuerySet: queries,
+  });
+  device.pushErrorScope("validation");
+  const nested = device.createCommandEncoder();
+  const nestedPass = nested.beginRenderPass(occlusionPass());
+  nestedPass.beginOcclusionQuery(0);
+  nestedPass.beginOcclusionQuery(0);
+  nestedPass.endOcclusionQuery();
+  nestedPass.endOcclusionQuery();
+  nestedPass.end();
+  nested.finish();
+  assert(
+    await device.popErrorScope() instanceof GPUValidationError,
+    "nested occlusion begin",
+  );
+
+  device.pushErrorScope("validation");
+  const stillOpen = device.createCommandEncoder();
+  const openPass = stillOpen.beginRenderPass(occlusionPass());
+  openPass.beginOcclusionQuery(0);
+  openPass.end();
+  stillOpen.finish();
+  assert(
+    await device.popErrorScope() instanceof GPUValidationError,
+    "occlusion still open",
+  );
   device.destroy();
 });
 
