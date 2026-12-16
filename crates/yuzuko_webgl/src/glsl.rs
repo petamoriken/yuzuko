@@ -492,11 +492,7 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   } else {
     lowered
   };
-  let (lowered, matrix_inputs) = if input.stage == Stage::Vertex {
-    split_vertex_matrix_inputs(&lowered)?
-  } else {
-    (lowered, Vec::new())
-  };
+  let (lowered, matrix_inputs, matrix_outputs) = split_matrix_io(&lowered)?;
   // `gl_VertexID` is the element index, which wgpu's `gl_VertexIndex` is not
   // after the draw is assembled on the CPU. The declaration stays in front
   // of any use. Its location is assigned after the other inputs, so a bound
@@ -526,7 +522,13 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
     input.attrib_locations,
     input.varying_locations,
   )?;
-  let inputs = collapse_matrix_inputs(inputs, &matrix_inputs);
+  // Fragment inputs keep the column names. The vertex outputs use those
+  // names, and collapsing the fragment side would hide the match.
+  let inputs = if input.stage == Stage::Vertex {
+    collapse_matrix_inputs(inputs, &matrix_inputs)
+  } else {
+    inputs
+  };
   let mut vertex_id = None;
   let inputs = inputs
     .into_iter()
@@ -555,6 +557,18 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
     && !frag_data_array
     && !frag_data
     && frag_data_mask == 0;
+  if !matrix_outputs.is_empty() {
+    let mut stores = String::from("\n");
+    for matrix in &matrix_outputs {
+      for column in 0..matrix.columns {
+        stores.push_str(&format!(
+          "  {}_yz_c{column} = {}[{column}];\n",
+          matrix.name, matrix.name
+        ));
+      }
+    }
+    inject_before_exits(&mut tokens, input.caps.draw_buffers, &stores);
+  }
   if input.stage == Stage::Fragment && frag_data_array {
     inject_frag_data_array(&mut tokens, input.caps.draw_buffers);
   } else if broadcast {
@@ -956,7 +970,8 @@ fn emit_default_block(plan: &Plan) -> String {
   let mut body = format!(
     "layout(std140, set = 0, binding = {binding}) uniform yz_default_uniforms {{\n"
   );
-  for member in &plan.members {
+  let last = plan.members.len().saturating_sub(1);
+  for (index, member) in plan.members.iter().enumerate() {
     // naga rejects a matrix with two rows in a std140 block. Each column
     // is already a `vec4`, so the block stores that many `vec4`s and each
     // use rebuilds the matrix. An array element is `columns` of those.
@@ -985,6 +1000,12 @@ fn emit_default_block(plan: &Plan) -> String {
       ));
     } else {
       body.push_str(&format!("  {type_name} {};\n", member.name));
+    }
+    // naga's GLSL frontend does not round a struct member up to 16 bytes
+    // before a member aligned to less than 16. A `vec4` opens that gap.
+    // The reflected offsets already skip this padding.
+    if index != last && member.ty == TypeKind::Struct && !member.array {
+      body.push_str(&format!("  vec4 yz_struct_pad_{index};\n"));
     }
   }
   body.push_str("};\n");
@@ -1454,14 +1475,18 @@ fn parse_function_at(
       Some(TypeKind::Sampler(kind)) => Some(kind),
       _ => None,
     };
-    let Some(param_name_at) = next_significant(tokens, type_at + 1) else {
+    let Some(after_type) = next_significant(tokens, type_at + 1) else {
       return Err("expected a parameter name".to_string());
     };
-    let Tok::Ident(param_name) = &tokens[param_name_at] else {
-      return Err("expected a parameter name".to_string());
+    // A prototype may omit the name (`void f(S);`). A sampler parameter
+    // still needs one, because the split names the texture and the sampler.
+    let (param_name, mut end) = match &tokens[after_type] {
+      Tok::Ident(param_name) => (param_name.clone(), after_type + 1),
+      Tok::Sym(',') | Tok::Sym(')') if sampler.is_none() => {
+        (String::new(), type_at + 1)
+      }
+      _ => return Err("expected a parameter name".to_string()),
     };
-    let param_name = param_name.clone();
-    let mut end = param_name_at + 1;
     if let Some(bracket) = next_significant(tokens, end)
       && matches!(tokens[bracket], Tok::Sym('['))
     {
@@ -1494,6 +1519,16 @@ fn parse_function_at(
     match &tokens[sep] {
       Tok::Sym(',') => cursor = sep + 1,
       Tok::Sym(')') => {
+        // The omission is only legal on a prototype. A definition is
+        // `void f(int) {`, and that still needs the name.
+        if params.iter().any(|param| param.name.is_empty())
+          && next_significant(tokens, sep + 1)
+            .is_some_and(|at| matches!(tokens[at], Tok::Sym('{')))
+        {
+          return Err(
+            "a function definition needs a parameter name".to_string(),
+          );
+        }
         return Ok(Some(ParsedFn {
           name: name.clone(),
           name_at,
@@ -2801,6 +2836,7 @@ fn extract_with(
   // The current brace scope's struct names. A nested scope may reuse a name.
   // naga accepts a second type of that name in one scope.
   let mut struct_scopes = vec![HashSet::new()];
+  let mut anon_struct = 0u32;
   while i < tokens.len() {
     if let Tok::Line(text) = &tokens[i] {
       apply_directive(text, &mut macros, &mut conds)?;
@@ -2856,6 +2892,20 @@ fn extract_with(
           continue;
         }
       }
+    }
+    if cond_live(&conds)
+      && matches!(&tokens[i], Tok::Ident(name) if name == "struct")
+      && next_significant(&tokens, i + 1)
+        .is_some_and(|at| matches!(tokens[at], Tok::Sym('{')))
+    {
+      // naga's desktop parser requires a name. GLSL ES allows
+      // `struct { ... } variable`.
+      out.push(tokens[i].clone());
+      out.push(Tok::Space(" ".to_string()));
+      out.push(Tok::Ident(format!("yz_anon_{anon_struct}")));
+      anon_struct += 1;
+      i += 1;
+      continue;
     }
     if cond_live(&conds) {
       if depth > 0
@@ -3925,13 +3975,17 @@ fn matrix_input_shape(type_name: &str) -> Option<(u32, &'static str)> {
   }
 }
 
-/// naga rejects a matrix as an entry-point input. A WebGL matrix attribute
-/// is that many column vectors at consecutive locations, and
-/// `getActiveAttrib` still reports the matrix.
-fn split_vertex_matrix_inputs(
-  tokens: &[Tok],
-) -> Result<(Vec<Tok>, Vec<SplitMatrix>), String> {
+type SplitShaders =
+  Result<(Vec<Tok>, Vec<SplitMatrix>, Vec<SplitMatrix>), String>;
+
+/// naga rejects a matrix as an entry-point input or output. A WebGL matrix
+/// attribute or varying is that many column vectors at consecutive
+/// locations, and `getActiveAttrib` still reports the matrix. An output
+/// keeps a private matrix so assignments stay legal, and the columns are
+/// copied at each exit.
+fn split_matrix_io(tokens: &[Tok]) -> SplitShaders {
   let mut groups = Vec::new();
+  let mut outputs = Vec::new();
   let mut edits = Vec::new();
   let mut macros = builtin_macros();
   let mut conds = Vec::new();
@@ -3944,9 +3998,14 @@ fn split_vertex_matrix_inputs(
         apply_directive(text, &mut macros, &mut conds)?;
       }
       Tok::Ident(name)
-        if depth == 0 && parens == 0 && cond_live(&conds) && name == "in" =>
+        if depth == 0
+          && parens == 0
+          && cond_live(&conds)
+          && (name == "in" || name == "out") =>
       {
-        if let Some(edit) = matrix_input_edit(tokens, i, &mut groups)? {
+        if let Some(edit) =
+          matrix_io_edit(tokens, i, &mut groups, &mut outputs)?
+        {
           i = edit.1;
           edits.push(edit);
           continue;
@@ -3958,13 +4017,14 @@ fn split_vertex_matrix_inputs(
   }
   let tokens = apply_edits(tokens, &edits);
   let tokens = replace_matrix_uses(&tokens, &groups);
-  Ok((tokens, groups))
+  Ok((tokens, groups, outputs))
 }
 
-fn matrix_input_edit(
+fn matrix_io_edit(
   tokens: &[Tok],
   io_at: usize,
   groups: &mut Vec<SplitMatrix>,
+  outputs: &mut Vec<SplitMatrix>,
 ) -> Result<Option<(usize, usize, Vec<Tok>)>, String> {
   let type_at = next_significant(tokens, io_at + 1).unwrap_or(io_at);
   let Tok::Ident(type_name) = &tokens[type_at] else {
@@ -3974,6 +4034,10 @@ fn matrix_input_edit(
     return Ok(None);
   };
   let type_name = type_name.clone();
+  let Tok::Ident(qualifier) = &tokens[io_at] else {
+    return Ok(None);
+  };
+  let qualifier = qualifier.clone();
   let mut names = Vec::new();
   let mut cursor = type_at + 1;
   while let Some(name_at) = next_significant(tokens, cursor) {
@@ -4012,7 +4076,7 @@ fn matrix_input_edit(
         let location = base + ordinal as u32 * columns + column;
         replacement.extend(location_prefix(location));
       }
-      replacement.push(Tok::Ident("in".to_string()));
+      replacement.push(Tok::Ident(qualifier.clone()));
       replacement.push(Tok::Space(" ".to_string()));
       replacement.push(Tok::Ident(column_type.to_string()));
       replacement.push(Tok::Space(" ".to_string()));
@@ -4020,11 +4084,21 @@ fn matrix_input_edit(
       replacement.push(Tok::Sym(';'));
       replacement.push(Tok::Space("\n".to_string()));
     }
-    groups.push(SplitMatrix {
+    let split = SplitMatrix {
       name: name.clone(),
       type_name: type_name.clone(),
       columns,
-    });
+    };
+    if qualifier == "out" {
+      replacement.push(Tok::Ident(type_name.clone()));
+      replacement.push(Tok::Space(" ".to_string()));
+      replacement.push(Tok::Ident(name.clone()));
+      replacement.push(Tok::Sym(';'));
+      replacement.push(Tok::Space("\n".to_string()));
+      outputs.push(split);
+    } else {
+      groups.push(split);
+    }
   }
   Ok(Some((start, end, replacement)))
 }
@@ -5494,9 +5568,9 @@ fn matching_close(tokens: &[Tok], open: usize) -> Option<usize> {
 /// Desktop GLSL converts an integer literal to a float and allows an
 /// initializer on `attribute` and `varying`. GLSL ES 1.00 does neither.
 /// Desktop GLSL accepts a non-constant `const` initializer, an `int` where
-/// GLSL ES 1.00 wants a `float`, and a vector constructor with extra
-/// components. One constructor argument may be a scalar, which fills every
-/// component, or a larger vector, which is truncated.
+/// GLSL ES 1.00 wants a `float`, and a vector constructor argument that is
+/// never consumed. Extra components in the argument that fills the vector
+/// are discarded. One scalar argument fills every component.
 fn reject_essl_values(
   tokens: &[Tok],
   essl3: bool,
@@ -5887,17 +5961,22 @@ fn reject_long_constructor(
   if args.is_empty() {
     return Ok(());
   }
-  let count = args.len();
-  let mut sum = 0u8;
+  // Components are consumed from the left. Extra components in the
+  // argument that fills the vector are discarded. An argument that starts
+  // after the vector is full is not consumed.
+  let mut remaining = needed;
   for (start, end) in args {
     let Some(width) = arg_width(tokens, start, end, scopes) else {
       return Ok(());
     };
-    sum = sum.saturating_add(width);
-  }
-  let scalar_or_truncation = count == 1 && (sum == 1 || sum >= needed);
-  if !scalar_or_truncation && sum > needed {
-    return Err("a constructor has too many arguments".to_string());
+    if remaining == 0 {
+      return Err("a constructor has too many arguments".to_string());
+    }
+    if width > remaining {
+      remaining = 0;
+    } else {
+      remaining -= width;
+    }
   }
   Ok(())
 }
@@ -6193,7 +6272,9 @@ fn bare_const_uninitialized(tokens: &[Tok], start: usize) -> bool {
   while index < tokens.len() {
     match &tokens[index] {
       Tok::Space(_) | Tok::Line(_) => {}
-      Tok::Sym('{') | Tok::Sym('=') => return false,
+      // `{` is a struct body. `)` closes a parameter list, so this `const`
+      // qualifies a parameter rather than declaring a value.
+      Tok::Sym('{') | Tok::Sym('=') | Tok::Sym(')') => return false,
       Tok::Sym(';') => return true,
       _ => {}
     }
@@ -6468,6 +6549,20 @@ mod tests {
     assert!(vertex.source.contains("uArr[(1) * 2 + 0].xy"));
     assert!(vertex.source.contains("uArr[(1) * 2 + 1].xy"));
     assert!(!vertex.source.contains("uniform mat2"));
+  }
+
+  #[test]
+  fn matrix_varying_links_as_columns() {
+    let vertex = "attribute vec4 a;\nvarying mat4 v;\nvoid main(){ v = mat4(1.0); gl_Position = a + v[0]; }\n";
+    let fragment = "precision mediump float;\nvarying mat4 v;\nvoid main(){ gl_FragColor = v[0]; }\n";
+    let (vertex, fragment) = compile_pair(vertex, fragment);
+    assert!(vertex.source.contains("out vec4 v_yz_c0"));
+    assert!(vertex.source.contains("v_yz_c0 = v[0]"));
+    assert!(
+      fragment
+        .source
+        .contains("mat4(v_yz_c0, v_yz_c1, v_yz_c2, v_yz_c3)")
+    );
   }
 
   #[test]
@@ -7116,6 +7211,11 @@ mod tests {
     let struct_at = fragment.source.find("struct Light").unwrap();
     let block_at = fragment.source.find("yz_default_uniforms").unwrap();
     assert!(struct_at < block_at);
+    let followed = "struct S { float a; };\nuniform S u;\nuniform float f;\nvoid main() { gl_Position = vec4(u.a + f); }\n";
+    let source =
+      compile_shader(followed, Stage::Vertex, false, ShaderCaps::default())
+        .expect("struct uniform followed by a float");
+    assert!(source.contains("vec4 yz_struct_pad_0"));
   }
 
   #[test]
@@ -7729,6 +7829,30 @@ mod tests {
       ShaderCaps::default(),
     )
     .expect("initialized const");
+    fragment(
+      "precision mediump float;\nvoid f(const in int a);\nvoid main(){ gl_FragColor = vec4(1.0); }\n",
+      false,
+      ShaderCaps::default(),
+    )
+    .expect("const parameter");
+    let error = compile_shader(
+      "void f(int) {}\nvoid main(){ gl_Position = vec4(1.0); }\n",
+      Stage::Vertex,
+      false,
+      ShaderCaps::default(),
+    )
+    .expect_err("unnamed definition");
+    assert!(
+      error.contains("a function definition needs a parameter name"),
+      "{error}"
+    );
+    compile_shader(
+      "struct S { float a; };\nvoid f(S);\nvoid f(S value) {}\nvoid main(){ gl_Position = vec4(1.0); }\n",
+      Stage::Vertex,
+      false,
+      ShaderCaps::default(),
+    )
+    .expect("unnamed prototype");
     let error = fragment(
       "precision mediump float;\nvarying vec4 v = vec4(1.0);\nvoid main(){ gl_FragColor = v; }\n",
       false,
@@ -7890,6 +8014,12 @@ mod tests {
       ShaderCaps::default(),
     )
     .expect("vec3 plus scalar");
+    fragment(
+      "precision mediump float;\nvoid main(){ gl_FragColor = vec4(8, 9, vec4(1, 2, 3, 4)); }\n",
+      false,
+      ShaderCaps::default(),
+    )
+    .expect("truncate the last argument");
     fragment(
       "precision mediump float;\nvoid main(){ gl_FragColor = vec4(1.0); }\n",
       false,
@@ -8362,5 +8492,8 @@ mod tests {
     let masked = "struct T { float f; };\nvoid main() {\n  T a;\n  gl_Position = vec4(0.0);\n  struct T { float q; };\n  gl_Position.x += a.f;\n  T b;\n  gl_Position.x += b.q;\n}\n";
     compile_shader(masked, Stage::Vertex, false, ShaderCaps::default())
       .expect("masked outer struct");
+    let anonymous = "void main() {\n  struct { float a; } value;\n  value.a = 1.0;\n  gl_Position = vec4(value.a);\n}\n";
+    compile_shader(anonymous, Stage::Vertex, false, ShaderCaps::default())
+      .expect("anonymous struct");
   }
 }
