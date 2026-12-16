@@ -2891,6 +2891,16 @@ mod tests {
   }
 
   #[test]
+  fn compressed_texture_formats_follow_enabled_extensions() {
+    let mut engine = Engine::create(1, 1, 1, Attrs::default()).expect("gpu");
+    assert!(engine.compressed_format_list().is_empty());
+    if !engine.enable_extension("WEBGL_compressed_texture_etc1") {
+      return;
+    }
+    assert_eq!(engine.compressed_format_list(), vec![0x8D64]);
+  }
+
+  #[test]
   fn line_width_nan_is_invalid_value() {
     let mut engine = Engine::create(1, 1, 1, Attrs::default()).expect("gpu");
     assert_eq!(engine.fixed_state().line_width, 1.0);

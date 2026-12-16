@@ -3053,6 +3053,7 @@ struct Snap {
   draw_buffers: bool,
   vertex_array_cap: bool,
   anisotropic: bool,
+  compressed_formats: Vec<u32>,
   vendor: String,
   renderer: String,
   read_buffer: u32,
@@ -3107,6 +3108,7 @@ fn snapshot(id: u64) -> Option<Snap> {
     draw_buffers: engine.caps.draw_buffers,
     vertex_array_cap: engine.caps.vertex_array,
     anisotropic: engine.caps.anisotropic,
+    compressed_formats: engine.compressed_format_list(),
     vendor: engine.vendor.clone(),
     renderer: engine.renderer.clone(),
     draw_buffer: [
@@ -3179,7 +3181,7 @@ fn parameter_limit(
     0x0D3A => js_i32s(scope, &[4096, 4096]),
     0x846E | 0x846D => js_f32s(scope, &[1.0, 1.0]),
     0x0B70 => js_f32s(scope, &snap.depth_range),
-    0x86A3 => empty_u32(scope),
+    0x86A3 => js_u32s(scope, &snap.compressed_formats),
     0x8073 | 0x88FF if webgl2 => number!(256),
     0x8824 | 0x8CDF if snap.draw_buffers => number!(snap.max_color_attachments),
     0x8A2F | 0x8A2B | 0x8A2D | 0x8A2E if webgl2 => number!(8),
@@ -4811,12 +4813,4 @@ fn js_f32s(scope: &mut v8::PinScope, values: &[f32]) -> Js {
     Some(view) => js_value(scope, view.into()),
     None => Js::null(scope),
   }
-}
-
-fn empty_u32(scope: &mut v8::PinScope) -> Js {
-  let buffer = yuzuko_core::array_buffer(scope, Vec::new());
-  let view = v8::Uint32Array::new(scope, buffer, 0, 0)
-    .map(v8::Local::<v8::Value>::from)
-    .unwrap_or_else(|| v8::null(scope).into());
-  js_value(scope, view)
 }

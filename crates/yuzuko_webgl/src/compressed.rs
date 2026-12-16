@@ -111,6 +111,37 @@ impl Engine {
       Err(0x0500)
     }
   }
+
+  /// Formats whose extension is enabled. A fresh context is empty.
+  pub(crate) fn compressed_format_list(&self) -> Vec<u32> {
+    let mut formats = Vec::new();
+    if self.caps.s3tc {
+      formats.extend_from_slice(&[0x83F0, 0x83F1, 0x83F2, 0x83F3]);
+    }
+    if self.caps.s3tc_srgb {
+      formats.extend_from_slice(&[0x8C4C, 0x8C4D, 0x8C4E, 0x8C4F]);
+    }
+    if self.caps.rgtc {
+      formats.extend_from_slice(&[0x8DBB, 0x8DBC, 0x8DBD, 0x8DBE]);
+    }
+    if self.caps.bptc {
+      formats.extend_from_slice(&[0x8E8C, 0x8E8D, 0x8E8E, 0x8E8F]);
+    }
+    if self.caps.etc1 {
+      formats.push(0x8D64);
+    }
+    if self.caps.etc {
+      formats.extend_from_slice(&[
+        0x9270, 0x9271, 0x9272, 0x9273, 0x9274, 0x9275, 0x9276, 0x9277, 0x9278,
+        0x9279,
+      ]);
+    }
+    if self.caps.astc {
+      formats.extend(0x93B0..=0x93BD);
+      formats.extend(0x93D0..=0x93DD);
+    }
+    formats
+  }
 }
 
 pub(crate) fn image_bytes(
