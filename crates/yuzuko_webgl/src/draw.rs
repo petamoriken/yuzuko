@@ -2479,7 +2479,9 @@ impl Engine {
   }
 
   pub fn line_width(&mut self, width: f32) {
-    if width <= 0.0 {
+    // `NaN <= 0` is false. A non-finite width is still `INVALID_VALUE`, and
+    // the stored width stays.
+    if !width.is_finite() || width <= 0.0 {
       self.set_error(INVALID_VALUE);
       return;
     }

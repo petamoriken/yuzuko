@@ -2891,6 +2891,21 @@ mod tests {
   }
 
   #[test]
+  fn line_width_nan_is_invalid_value() {
+    let mut engine = Engine::create(1, 1, 1, Attrs::default()).expect("gpu");
+    assert_eq!(engine.fixed_state().line_width, 1.0);
+    engine.line_width(f32::NAN);
+    assert_eq!(engine.error(), INVALID_VALUE);
+    assert_eq!(engine.fixed_state().line_width, 1.0);
+    engine.line_width(f32::INFINITY);
+    assert_eq!(engine.error(), INVALID_VALUE);
+    assert_eq!(engine.fixed_state().line_width, 1.0);
+    engine.line_width(2.0);
+    assert_eq!(engine.error(), 0);
+    assert_eq!(engine.fixed_state().line_width, 2.0);
+  }
+
+  #[test]
   fn draw_elements_and_clip_z_are_kept() {
     let mut engine = Engine::create(1, 1, 1, Attrs::default()).expect("gpu");
     let vertices = engine.create_buffer();
