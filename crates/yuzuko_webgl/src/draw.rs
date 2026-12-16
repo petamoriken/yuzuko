@@ -1238,7 +1238,7 @@ impl Engine {
     let color_targets = fs_rewritten
       .outputs
       .iter()
-      .map(|output| output.location + 1)
+      .map(|output| output.location.saturating_add(output.elements.max(1)))
       .max()
       .unwrap_or(1)
       .min(4) as u8;
@@ -1361,7 +1361,8 @@ impl Engine {
   }
 
   /// Location of a user-defined fragment output. A missing name is -1.
-  /// `gl_` names, a missing program, and an unlinked program are
+  /// `name` and `name[0]` are the first element. `name[i]` adds `i` when
+  /// that element exists. A missing program and an unlinked program are
   /// `INVALID_OPERATION`.
   pub fn frag_data_location(&mut self, program: u64, name: &str) -> i32 {
     let found = {
@@ -1372,24 +1373,16 @@ impl Engine {
       if !record.link_ok {
         None
       } else {
-        record.linked.as_ref().map(|linked| {
-          let query = name.strip_suffix("[0]").unwrap_or(name);
-          linked
-            .frag_outputs
-            .iter()
-            .find(|output| output.name == query)
-            .map(|output| output.location as i32)
-        })
+        record
+          .linked
+          .as_ref()
+          .map(|linked| output_location(&linked.frag_outputs, name))
       }
     };
     let Some(location) = found else {
       self.set_error(INVALID_OPERATION);
       return -1;
     };
-    if name.starts_with("gl_") {
-      self.set_error(INVALID_OPERATION);
-      return -1;
-    }
     location.unwrap_or(-1)
   }
 
@@ -5229,6 +5222,17 @@ fn uniform_name_rejected(name: &str, webgl2: bool) -> bool {
   })
 }
 
+/// Location of `name`, `name[0]`, or `name[index]` among fragment outputs.
+fn output_location(outputs: &[IoVar], name: &str) -> Option<i32> {
+  let (base, index, _) = split_uniform_name(name);
+  let output = outputs.iter().find(|output| output.name == base)?;
+  let elements = output.elements.max(1);
+  if index >= elements {
+    return None;
+  }
+  Some(output.location as i32 + index as i32)
+}
+
 /// `name`, or `name[index]` when the suffix is a decimal array index.
 fn split_uniform_name(name: &str) -> (&str, u32, bool) {
   let Some(open) = name.rfind('[') else {
@@ -5566,6 +5570,7 @@ fn expand_matrix_attributes(inputs: &[IoVar]) -> Vec<IoVar> {
       out.push(IoVar {
         name: format!("{}_yz_c{column}", input.name),
         location: input.location + column,
+        elements: 1,
         type_name: column_type.to_string(),
       });
     }

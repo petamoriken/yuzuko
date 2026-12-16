@@ -3294,7 +3294,24 @@ Yuzuko.test("samplers, syncs, clearBuffer, and fragment outputs", () => {
     gl.getFragDataLocation(depthProgram, "gl_FragColor") === -1,
     "gl name",
   );
-  assert(gl.getError() === gl.INVALID_OPERATION, "gl error");
+  assert(gl.getError() === gl.NO_ERROR, "gl name");
+  const placed = link(
+    gl,
+    "#version 300 es\nvoid main(){ gl_Position = vec4(0.0, 0.0, 0.0, 1.0); }\n",
+    "#version 300 es\nprecision mediump float;\nlayout(location = 2) out vec4 fragColor0;\nlayout(location = 0) out vec4 fragColor1;\nvoid main(){ fragColor0 = vec4(0.0); fragColor1 = vec4(0.0); }\n",
+  );
+  assert(gl.getFragDataLocation(placed, "fragColor0") === 2, "placed 2");
+  assert(gl.getFragDataLocation(placed, "fragColor1") === 0, "placed 0");
+  const arrayOut = link(
+    gl,
+    "#version 300 es\nvoid main(){ gl_Position = vec4(0.0, 0.0, 0.0, 1.0); }\n",
+    "#version 300 es\nprecision mediump float;\nout vec4 fragColor[2];\nvoid main(){ fragColor[0] = vec4(0.0); fragColor[1] = vec4(0.0); }\n",
+  );
+  assert(gl.getFragDataLocation(arrayOut, "fragColor") === 0, "array");
+  assert(gl.getFragDataLocation(arrayOut, "fragColor[0]") === 0, "array zero");
+  assert(gl.getFragDataLocation(arrayOut, "fragColor[1]") === 1, "array one");
+  assert(gl.getFragDataLocation(arrayOut, "fragColor[2]") === -1, "array past");
+  assert(gl.getError() === gl.NO_ERROR, "array error");
 
   const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
   assert(sync && gl.isSync(sync), "sync");

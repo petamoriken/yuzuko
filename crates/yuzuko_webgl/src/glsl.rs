@@ -116,6 +116,9 @@ pub struct Plan {
 pub struct IoVar {
   pub name: String,
   pub location: u32,
+  /// Consecutive locations this variable occupies. A scalar is 1.
+  /// An array occupies one location per element, starting at `location`.
+  pub elements: u32,
   pub type_name: String,
 }
 
@@ -3208,6 +3211,7 @@ fn collapse_matrix_inputs(
       out.push(IoVar {
         name: group.name.clone(),
         location: input.location,
+        elements: 1,
         type_name: group.type_name.clone(),
       });
     }
@@ -3556,14 +3560,21 @@ fn insert_locations(
           }
           let var_name = var_name.clone();
           cursor = name_at + 1;
+          let mut elements = 1u32;
           if let Some(bracket) = next_significant(tokens, cursor)
             && matches!(tokens[bracket], Tok::Sym('['))
           {
-            let close = next_significant(tokens, bracket + 1);
-            if let Some(close) = close {
-              let after = next_significant(tokens, close + 1);
+            let size_at = next_significant(tokens, bracket + 1);
+            if let Some(size_at) = size_at {
+              let after = next_significant(tokens, size_at + 1);
               if matches!(after, Some(at) if matches!(tokens[at], Tok::Sym(']')))
               {
+                if let Tok::Num(text) = &tokens[size_at]
+                  && let Ok(count) = text.parse::<u32>()
+                  && count > 1
+                {
+                  elements = count;
+                }
                 cursor = after.unwrap() + 1;
               }
             }
@@ -3606,9 +3617,18 @@ fn insert_locations(
           } else {
             allocate_location(used)
           };
+          for offset in 1..elements {
+            let Some(slot) = location.checked_add(offset) else {
+              return Err("output location is out of range".to_string());
+            };
+            if !used.insert(slot) {
+              return Err(format!("location {slot} is used twice"));
+            }
+          }
           let var = IoVar {
             name: var_name,
             location,
+            elements,
             type_name: type_name.clone(),
           };
           if first_location.is_none() {
@@ -3619,7 +3639,7 @@ fn insert_locations(
           } else {
             outputs.push(var);
           }
-          ordinal += 1;
+          ordinal += elements;
           let Some(sep) = next_significant(tokens, cursor) else {
             break;
           };
@@ -3644,6 +3664,7 @@ fn insert_locations(
     inputs.push(IoVar {
       name: "yz_vertex_id".to_string(),
       location,
+      elements: 1,
       type_name: "int".to_string(),
     });
   }
@@ -5368,6 +5389,61 @@ mod tests {
     assert_eq!(location(&vertex.outputs, "vColor"), 0);
     assert_eq!(location(&fragment.inputs, "vColor"), 0);
     assert_eq!(location(&fragment.outputs, "finalColor"), 0);
+  }
+
+  #[test]
+  fn fragment_output_array_occupies_consecutive_locations() {
+    let vertex = "#version 300 es\nvoid main() { gl_Position = vec4(0.0, 0.0, 0.0, 1.0); }\n";
+    let fragment = "#version 300 es\nprecision mediump float;\nlayout(location = 2) out vec4 fragColor0;\nlayout(location = 0) out vec4 fragColor1;\nvoid main() {\n  fragColor0 = vec4(0.0);\n  fragColor1 = vec4(0.0);\n}\n";
+    let (_, fragment, _) = link_sources(
+      vertex,
+      fragment,
+      true,
+      ShaderCaps::default(),
+      ShaderCaps::default(),
+      &HashMap::new(),
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    let location = |name: &str| {
+      fragment
+        .outputs
+        .iter()
+        .find(|var| var.name == name)
+        .unwrap()
+    };
+    assert_eq!(location("fragColor0").location, 2);
+    assert_eq!(location("fragColor0").elements, 1);
+    assert_eq!(location("fragColor1").location, 0);
+    assert_eq!(location("fragColor1").elements, 1);
+
+    let array = "#version 300 es\nprecision mediump float;\nout vec4 fragColor[2];\nout vec4 extra;\nvoid main() {\n  fragColor[0] = vec4(0.0);\n  fragColor[1] = vec4(0.0);\n  extra = vec4(0.0);\n}\n";
+    let (_, fragment, _) = link_sources(
+      vertex,
+      array,
+      true,
+      ShaderCaps::default(),
+      ShaderCaps::default(),
+      &HashMap::new(),
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    let frag = fragment
+      .outputs
+      .iter()
+      .find(|var| var.name == "fragColor")
+      .unwrap();
+    let extra = fragment
+      .outputs
+      .iter()
+      .find(|var| var.name == "extra")
+      .unwrap();
+    assert_eq!(frag.location, 0);
+    assert_eq!(frag.elements, 2);
+    assert_eq!(extra.location, 2);
+    assert!(
+      fragment
+        .source
+        .contains("layout(location = 0) out vec4 fragColor[2]")
+    );
   }
 
   #[test]
