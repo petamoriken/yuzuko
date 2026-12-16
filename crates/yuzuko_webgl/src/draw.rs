@@ -3596,6 +3596,21 @@ impl Engine {
       }
       seen.push(slot.buffer);
     }
+    // A point with no shader output still conflicts when it holds a buffer
+    // that another point already holds.
+    for (index, slot) in slots.iter().copied().enumerate() {
+      if buffers.get(index).copied().unwrap_or(0) != 0 {
+        continue;
+      }
+      let Some(slot) = slot else {
+        continue;
+      };
+      if seen.contains(&slot.buffer) {
+        self.set_error(INVALID_OPERATION);
+        return;
+      }
+      seen.push(slot.buffer);
+    }
     if let Some(feedback) = self.draw.feedbacks.get_mut(feedback_key) {
       feedback.active = true;
       feedback.paused = false;

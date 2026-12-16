@@ -3675,6 +3675,10 @@ Yuzuko.test("queries, transform feedback, and compressed 3D", () => {
   assert(gl.getError() === gl.INVALID_OPERATION, "mode");
   gl.endTransformFeedback();
   assert(gl.getError() === gl.NO_ERROR, "ended");
+  gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 2, captured);
+  gl.beginTransformFeedback(gl.POINTS);
+  assert(gl.getError() === gl.INVALID_OPERATION, "unused feedback binding");
+  gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 2, null);
 
   const fresh = new OffscreenCanvas(1, 1).getContext("webgl2");
   assert(fresh, "fresh");
