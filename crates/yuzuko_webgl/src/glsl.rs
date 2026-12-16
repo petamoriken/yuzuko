@@ -3733,12 +3733,477 @@ struct LoweredSyntax {
   needs_matrix_comp: bool,
 }
 
+struct GlobalNames {
+  functions: HashSet<String>,
+  attributes: HashSet<String>,
+  varyings: HashSet<String>,
+  structs: HashSet<String>,
+}
+
+struct DeclHead {
+  type_at: usize,
+  name_at: usize,
+  constant: bool,
+  attribute: bool,
+  varying: bool,
+  storage: bool,
+  function: bool,
+}
+
+/// naga keeps a global initializer only when it can lift the expression to a
+/// constant, and it lowers `?:` to statements. GLSL ES 1.00 on WebGL allows a
+/// global initializer to read uniforms and other globals. Those assignments
+/// run at the start of `main`, after the initializer is checked.
+fn relocate_essl1_global_initializers(
+  tokens: Vec<Tok>,
+  draw_buffers: bool,
+  structs: &[StructDef],
+) -> Result<Vec<Tok>, String> {
+  let mut names = scan_global_names(&tokens, draw_buffers)?;
+  // A global `struct` is hoisted out of this token stream. Its name still
+  // starts a declaration such as `S s = us`.
+  for def in structs {
+    names.structs.insert(def.name.clone());
+  }
+  let has_main = main_body(&tokens, draw_buffers).is_some();
+  let mut macros = syntax_macros(draw_buffers);
+  let mut conds = Vec::new();
+  let mut depth = 0i32;
+  let mut parens = 0i32;
+  let mut out = Vec::with_capacity(tokens.len());
+  let mut moved = Vec::new();
+  let mut i = 0;
+  while i < tokens.len() {
+    if let Tok::Line(text) = &tokens[i] {
+      apply_directive(text, &mut macros, &mut conds)?;
+      out.push(tokens[i].clone());
+      i += 1;
+      continue;
+    }
+    if cond_live(&conds)
+      && depth == 0
+      && parens == 0
+      && !continues_decl(&tokens, i, &names.structs)
+      && let Some(split) = split_global_initializer(&tokens, i, &names)?
+      && has_main
+    {
+      out.extend(split.kept);
+      moved.extend(split.moved);
+      i = split.next;
+      continue;
+    }
+    count_live_group(&tokens[i], &conds, &mut depth, &mut parens);
+    out.push(tokens[i].clone());
+    i += 1;
+  }
+  if moved.is_empty() {
+    return Ok(out);
+  }
+  let Some(body) = main_body(&out, draw_buffers) else {
+    return Ok(out);
+  };
+  let mut with_main = Vec::with_capacity(out.len() + moved.len() * 4);
+  with_main.extend_from_slice(&out[..body.start]);
+  for (name, init) in moved {
+    with_main.push(Tok::Space("\n".to_string()));
+    with_main.push(Tok::Ident(name));
+    with_main.push(Tok::Space(" ".to_string()));
+    with_main.push(Tok::Sym('='));
+    with_main.push(Tok::Space(" ".to_string()));
+    with_main.extend(init);
+    with_main.push(Tok::Sym(';'));
+  }
+  with_main.extend_from_slice(&out[body.start..]);
+  Ok(with_main)
+}
+
+fn scan_global_names(
+  tokens: &[Tok],
+  draw_buffers: bool,
+) -> Result<GlobalNames, String> {
+  let mut names = GlobalNames {
+    functions: HashSet::new(),
+    attributes: HashSet::new(),
+    varyings: HashSet::new(),
+    structs: HashSet::new(),
+  };
+  let mut macros = syntax_macros(draw_buffers);
+  let mut conds = Vec::new();
+  let mut depth = 0i32;
+  let mut parens = 0i32;
+  let mut i = 0;
+  while i < tokens.len() {
+    if let Tok::Line(text) = &tokens[i] {
+      apply_directive(text, &mut macros, &mut conds)?;
+      i += 1;
+      continue;
+    }
+    if cond_live(&conds) && depth == 0 && parens == 0 {
+      if let Tok::Ident(word) = &tokens[i]
+        && word == "struct"
+        && let Some(at) = next_significant(tokens, i + 1)
+        && let Tok::Ident(struct_name) = &tokens[at]
+      {
+        names.structs.insert(struct_name.clone());
+      } else if !continues_decl(tokens, i, &names.structs)
+        && let Some(head) = decl_head(tokens, i, &names.structs)
+      {
+        if head.function {
+          if let Tok::Ident(name) = &tokens[head.name_at] {
+            names.functions.insert(name.clone());
+          }
+        } else if head.attribute {
+          record_decl_names(tokens, head.name_at, &mut names.attributes);
+        } else if head.varying {
+          record_decl_names(tokens, head.name_at, &mut names.varyings);
+        }
+      }
+    }
+    count_live_group(&tokens[i], &conds, &mut depth, &mut parens);
+    i += 1;
+  }
+  Ok(names)
+}
+
+fn continues_decl(
+  tokens: &[Tok],
+  index: usize,
+  structs: &HashSet<String>,
+) -> bool {
+  let Some(prev) = prev_significant(tokens, index) else {
+    return false;
+  };
+  let Tok::Ident(word) = &tokens[prev] else {
+    return false;
+  };
+  is_decl_qualifier(word)
+    || word == "void"
+    || word == "struct"
+    || classify_type(word).is_some()
+    || structs.contains(word)
+}
+
+fn decl_head(
+  tokens: &[Tok],
+  index: usize,
+  structs: &HashSet<String>,
+) -> Option<DeclHead> {
+  let mut at = index;
+  let mut constant = false;
+  let mut attribute = false;
+  let mut varying = false;
+  let mut storage = false;
+  let mut guard = 0u8;
+  let type_at = loop {
+    guard += 1;
+    if guard > 8 {
+      return None;
+    }
+    let Tok::Ident(word) = tokens.get(at)? else {
+      return None;
+    };
+    if is_decl_qualifier(word) {
+      constant |= word == "const";
+      attribute |= word == "attribute";
+      varying |= word == "varying";
+      storage |= matches!(
+        word.as_str(),
+        "uniform" | "attribute" | "varying" | "in" | "out" | "inout"
+      );
+      at = next_significant(tokens, at + 1)?;
+      continue;
+    }
+    if !is_type_name(word, structs) {
+      return None;
+    }
+    break at;
+  };
+  let name_at = next_significant(tokens, type_at + 1)?;
+  if !matches!(tokens.get(name_at), Some(Tok::Ident(_))) {
+    return None;
+  }
+  let after = next_significant(tokens, name_at + 1)?;
+  Some(DeclHead {
+    type_at,
+    name_at,
+    constant,
+    attribute,
+    varying,
+    storage,
+    function: matches!(tokens.get(after), Some(Tok::Sym('('))),
+  })
+}
+
+fn is_type_name(name: &str, structs: &HashSet<String>) -> bool {
+  name == "void" || classify_type(name).is_some() || structs.contains(name)
+}
+
+fn record_decl_names(
+  tokens: &[Tok],
+  mut name_at: usize,
+  names: &mut HashSet<String>,
+) {
+  loop {
+    let Tok::Ident(name) = &tokens[name_at] else {
+      return;
+    };
+    names.insert(name.clone());
+    let spec = array_spec_end(tokens, name_at + 1);
+    let cursor = if matches!(tokens.get(spec), Some(Tok::Sym('='))) {
+      initializer_end(tokens, spec + 1)
+    } else {
+      spec
+    };
+    if !matches!(tokens.get(cursor), Some(Tok::Sym(','))) {
+      return;
+    }
+    let Some(next) = next_significant(tokens, cursor + 1) else {
+      return;
+    };
+    name_at = next;
+  }
+}
+
+struct SplitInit {
+  kept: Vec<Tok>,
+  moved: Vec<(String, Vec<Tok>)>,
+  next: usize,
+}
+
+fn split_global_initializer(
+  tokens: &[Tok],
+  index: usize,
+  names: &GlobalNames,
+) -> Result<Option<SplitInit>, String> {
+  let Some(head) = decl_head(tokens, index, &names.structs) else {
+    return Ok(None);
+  };
+  if head.function || head.storage || head.constant {
+    return Ok(None);
+  }
+  let Tok::Ident(type_name) = &tokens[head.type_at] else {
+    return Ok(None);
+  };
+  if is_float_type(type_name) && integer_float_initializer(tokens, head.type_at)
+  {
+    return Err("an integer cannot initialize a float".to_string());
+  }
+  let mut name_at = head.name_at;
+  let mut cursor = index;
+  let mut kept = Vec::new();
+  let mut moved = Vec::new();
+  loop {
+    let Tok::Ident(name) = &tokens[name_at] else {
+      return Ok(None);
+    };
+    let name = name.clone();
+    let spec = array_spec_end(tokens, name_at + 1);
+    if matches!(tokens.get(spec), Some(Tok::Sym('='))) {
+      let init_end = initializer_end(tokens, spec + 1);
+      reject_global_initializer(tokens, spec + 1, init_end, names)?;
+      kept.extend_from_slice(&tokens[cursor..spec]);
+      let mut init = tokens[spec + 1..init_end].to_vec();
+      while matches!(init.first(), Some(Tok::Space(_))) {
+        init.remove(0);
+      }
+      moved.push((name, init));
+      cursor = init_end;
+    } else {
+      kept.extend_from_slice(&tokens[cursor..spec]);
+      cursor = spec;
+    }
+    if matches!(tokens.get(cursor), Some(Tok::Sym(','))) {
+      let Some(next) = next_significant(tokens, cursor + 1) else {
+        return Ok(None);
+      };
+      kept.extend_from_slice(&tokens[cursor..next]);
+      cursor = next;
+      name_at = next;
+      continue;
+    }
+    if matches!(tokens.get(cursor), Some(Tok::Sym(';'))) {
+      kept.push(tokens[cursor].clone());
+      if moved.is_empty() {
+        return Ok(None);
+      }
+      return Ok(Some(SplitInit {
+        kept,
+        moved,
+        next: cursor + 1,
+      }));
+    }
+    return Ok(None);
+  }
+}
+
+fn array_spec_end(tokens: &[Tok], mut index: usize) -> usize {
+  while let Some(at) = next_significant(tokens, index) {
+    if !matches!(tokens.get(at), Some(Tok::Sym('['))) {
+      return at;
+    }
+    let mut depth = 0i32;
+    index = at;
+    while index < tokens.len() {
+      match &tokens[index] {
+        Tok::Sym('[') => depth += 1,
+        Tok::Sym(']') => {
+          depth -= 1;
+          if depth == 0 {
+            index += 1;
+            break;
+          }
+        }
+        _ => {}
+      }
+      index += 1;
+    }
+  }
+  tokens.len()
+}
+
+fn initializer_end(tokens: &[Tok], mut index: usize) -> usize {
+  let mut paren = 0i32;
+  let mut bracket = 0i32;
+  let mut brace = 0i32;
+  while index < tokens.len() {
+    match &tokens[index] {
+      Tok::Sym('(') => paren += 1,
+      Tok::Sym(')') if paren > 0 => paren -= 1,
+      Tok::Sym('[') => bracket += 1,
+      Tok::Sym(']') if bracket > 0 => bracket -= 1,
+      Tok::Sym('{') => brace += 1,
+      Tok::Sym('}') if brace > 0 => brace -= 1,
+      Tok::Sym(',' | ';') if paren == 0 && bracket == 0 && brace == 0 => {
+        return index;
+      }
+      _ => {}
+    }
+    index += 1;
+  }
+  index
+}
+
+fn reject_global_initializer(
+  tokens: &[Tok],
+  start: usize,
+  end: usize,
+  names: &GlobalNames,
+) -> Result<(), String> {
+  let mut index = start;
+  while index < end {
+    if is_update(tokens, index) || is_assignment(tokens, index) {
+      return Err("a global initializer cannot assign a global".to_string());
+    }
+    if let Tok::Ident(name) = &tokens[index] {
+      let field = prev_significant(tokens, index)
+        .is_some_and(|at| matches!(tokens[at], Tok::Sym('.')));
+      if !field {
+        let call = next_significant(tokens, index + 1)
+          .is_some_and(|at| at < end && matches!(tokens[at], Tok::Sym('(')));
+        if call && texture_kind(name).is_some() {
+          return Err(
+            "a global initializer cannot call a texture function".to_string(),
+          );
+        }
+        if call && names.functions.contains(name) {
+          return Err(
+            "a global initializer cannot call a user function".to_string(),
+          );
+        }
+        if !call
+          && (names.attributes.contains(name) || names.varyings.contains(name))
+        {
+          return Err(
+            "a global initializer cannot read an attribute or a varying"
+              .to_string(),
+          );
+        }
+        if !call && name.starts_with("gl_") && !builtin_constant(name) {
+          return Err(
+            "a global initializer cannot read a built-in variable".to_string(),
+          );
+        }
+      }
+    }
+    index += 1;
+  }
+  Ok(())
+}
+
+fn is_update(tokens: &[Tok], index: usize) -> bool {
+  let Tok::Sym(op) = tokens[index] else {
+    return false;
+  };
+  if op != '+' && op != '-' {
+    return false;
+  }
+  matches!(tokens.get(index + 1), Some(Tok::Sym(next)) if *next == op)
+}
+
+fn is_assignment(tokens: &[Tok], index: usize) -> bool {
+  if !matches!(tokens.get(index), Some(Tok::Sym('='))) {
+    return false;
+  }
+  if matches!(tokens.get(index + 1), Some(Tok::Sym('='))) {
+    return false;
+  }
+  match prev_significant(tokens, index) {
+    Some(prev) => !matches!(tokens[prev], Tok::Sym('=' | '!' | '<' | '>')),
+    None => true,
+  }
+}
+
+fn builtin_constant(name: &str) -> bool {
+  name == "gl_DepthRange"
+    || name == "gl_MaxDrawBuffers"
+    || essl1_builtin_limit(name).is_some()
+}
+
+/// GLSL ES 1.00 implementation constants. The integers are the values
+/// `getParameter` reports for the matching limit. naga has no `gl_Max*`
+/// variables, so a live use is replaced with the integer.
+fn essl1_builtin_limit(name: &str) -> Option<u32> {
+  Some(match name {
+    "gl_MaxVertexUniformVectors" | "gl_MaxFragmentUniformVectors" => 256,
+    "gl_MaxVaryingVectors" => 8,
+    "gl_MaxVertexAttribs" => vertex_attrib_limit(),
+    "gl_MaxTextureImageUnits" => texture_unit_limits().0,
+    "gl_MaxVertexTextureImageUnits" => texture_unit_limits().1,
+    "gl_MaxCombinedTextureImageUnits" => texture_unit_limits().2,
+    _ => return None,
+  })
+}
+
+fn vertex_attrib_limit() -> u32 {
+  crate::gpu::with_gpu(|gpu| gpu.max_vertex_attribs).unwrap_or(8)
+}
+
+fn texture_unit_limits() -> (u32, u32, u32) {
+  crate::gpu::with_gpu(|gpu| {
+    (
+      gpu.max_fragment_textures,
+      gpu.max_vertex_textures,
+      gpu.max_combined_textures,
+    )
+  })
+  .unwrap_or_else(|| crate::texture::unit_limits(8))
+}
+
 fn lower_syntax(
   tokens: Vec<Tok>,
   stage: Stage,
   language: Language,
   plan: &Plan,
 ) -> Result<LoweredSyntax, String> {
+  let tokens = if language.essl3 {
+    tokens
+  } else {
+    relocate_essl1_global_initializers(
+      tokens,
+      language.draw_buffers,
+      &plan.structs,
+    )?
+  };
   let mut out = Vec::new();
   let mut frag_color = false;
   let mut wrote_frag_color = false;
@@ -3844,6 +4309,13 @@ fn lower_syntax(
       } else {
         1
       };
+      out.push(Tok::Num(value.to_string()));
+      i += 1;
+      continue;
+    }
+    if !language.essl3
+      && let Some(value) = essl1_builtin_limit(name)
+    {
       out.push(Tok::Num(value.to_string()));
       i += 1;
       continue;
@@ -10231,6 +10703,120 @@ void main()
       caps,
     )
     .expect("dangling else stays on the inner if");
+  }
+
+  #[test]
+  fn essl1_global_initializers_reject_inputs_and_keep_their_value() {
+    let caps = ShaderCaps::default();
+    let texture = "uniform sampler2D s;\nfloat f = texture2DLod(s, vec2(0.5, 0.5), 0.0).x;\nvoid main() { gl_Position = vec4(f); }\n";
+    let error =
+      compile_shader(texture, Stage::Vertex, false, caps).expect_err("texture");
+    assert!(
+      error.contains("a global initializer cannot call a texture function"),
+      "{error}"
+    );
+    let attribute = "attribute vec4 aPosition;\nfloat f = aPosition.x;\nvoid main() { gl_Position = aPosition; }\n";
+    let error = compile_shader(attribute, Stage::Vertex, false, caps)
+      .expect_err("attribute");
+    assert!(
+      error
+        .contains("a global initializer cannot read an attribute or a varying"),
+      "{error}"
+    );
+    let user = "precision mediump float;\nfloat foo() { return 1.0; }\nfloat f = foo();\nvoid main() { gl_FragColor = vec4(f); }\n";
+    let error = fragment(user, false, caps).expect_err("user function");
+    assert!(
+      error.contains("a global initializer cannot call a user function"),
+      "{error}"
+    );
+    let later = "precision mediump float;\nfloat f = foo();\nfloat foo() { return 1.0; }\nvoid main() { gl_FragColor = vec4(f); }\n";
+    let error =
+      fragment(later, false, caps).expect_err("function declared later");
+    assert!(
+      error.contains("a global initializer cannot call a user function"),
+      "{error}"
+    );
+    let varying = "precision mediump float;\nvarying float v;\nfloat f = v;\nvoid main() { gl_FragColor = vec4(f); }\n";
+    let error = fragment(varying, false, caps).expect_err("varying");
+    assert!(
+      error
+        .contains("a global initializer cannot read an attribute or a varying"),
+      "{error}"
+    );
+    let assign = "precision mediump float;\nfloat c = 1.0;\nfloat f = (c = 0.0);\nvoid main() { gl_FragColor = vec4(f); }\n";
+    let error = fragment(assign, false, caps).expect_err("assignment");
+    assert!(
+      error.contains("a global initializer cannot assign a global"),
+      "{error}"
+    );
+    let increment = "precision mediump float;\nfloat c = 1.0;\nfloat f = (c++);\nvoid main() { gl_FragColor = vec4(f); }\n";
+    let error = fragment(increment, false, caps).expect_err("increment");
+    assert!(
+      error.contains("a global initializer cannot assign a global"),
+      "{error}"
+    );
+    let builtin = "precision mediump float;\nvec4 v = gl_FragCoord;\nvoid main() { gl_FragColor = v; }\n";
+    let error = fragment(builtin, false, caps).expect_err("gl_FragCoord");
+    assert!(
+      error.contains("a global initializer cannot read a built-in variable"),
+      "{error}"
+    );
+    let ternary = "precision mediump float;\nfloat green = 1.0;\nfloat black = 0.0;\nfloat f = true ? green : black;\nvoid main() { gl_FragColor = vec4(0.0, f, 0.0, 1.0); }\n";
+    let compiled = fragment(ternary, false, caps).expect("ternary");
+    let main_at = compiled.find("void main").expect("main");
+    let moved = compiled
+      .find("f = true ? green : black")
+      .expect("ternary moved");
+    assert!(moved > main_at, "{compiled}");
+    assert!(!compiled.contains("float f ="), "{compiled}");
+    let uniform = "precision mediump float;\nuniform float u_zero;\nfloat green = 1.0 + u_zero;\nfloat f = true ? green : u_zero;\nvoid main() { gl_FragColor = vec4(0.0, f, 0.0, 1.0); }\n";
+    let compiled = fragment(uniform, false, caps).expect("uniform ternary");
+    let main_at = compiled.find("void main").expect("main");
+    assert!(
+      compiled[main_at..].contains("green = 1.0 + u_zero"),
+      "{compiled}"
+    );
+    assert!(
+      compiled[main_at..].contains("f = true ? green : u_zero"),
+      "{compiled}"
+    );
+    let condition = "precision mediump float;\nuniform float u_zero;\nfloat green = 1.0;\nfloat f = (u_zero < 0.1) ? green : 0.0;\nvoid main() { gl_FragColor = vec4(0.0, f, 0.0, 1.0); }\n";
+    fragment(condition, false, caps).expect("uniform condition");
+    let copy = "precision mediump float;\nstruct S { float zero; int one; };\nuniform S us;\nS s = us;\nvoid main() { gl_FragColor = vec4(0.0, s.one == 1 ? 1.0 : 0.0, 0.0, 1.0); }\n";
+    let compiled = fragment(copy, false, caps).expect("struct copy");
+    let main_at = compiled.find("void main").expect("main");
+    assert!(compiled[main_at..].contains("s = us"), "{compiled}");
+    let constant = "precision mediump float;\nint i = gl_MaxFragmentUniformVectors;\nvoid main() { gl_FragColor = vec4(0.0, i > 0 ? 1.0 : 0.0, 0.0, 1.0); }\n";
+    let compiled = fragment(constant, false, caps).expect("built-in constant");
+    assert!(compiled.contains("i = 256"), "{compiled}");
+    assert!(
+      !compiled.contains("gl_MaxFragmentUniformVectors"),
+      "{compiled}"
+    );
+    let limits = "precision mediump float;\nvoid main() {\n  gl_FragColor = vec4(float(gl_MaxVaryingVectors + gl_MaxVertexAttribs));\n}\n";
+    let compiled = fragment(limits, false, caps).expect("varying and attribs");
+    assert!(compiled.contains("float(8 + 8)"), "{compiled}");
+    let units = "precision mediump float;\nvoid main() {\n  gl_FragColor = vec4(float(gl_MaxTextureImageUnits), float(gl_MaxVertexTextureImageUnits), float(gl_MaxCombinedTextureImageUnits), 1.0);\n}\n";
+    let compiled = fragment(units, false, caps).expect("texture units");
+    let (fragment_units, vertex_units, combined_units) = texture_unit_limits();
+    assert!(
+      compiled.contains(&format!(
+        "float({fragment_units}), float({vertex_units}), float({combined_units})"
+      )),
+      "{compiled}"
+    );
+    let math = "precision mediump float;\nfloat c = 1.0;\nfloat f = sin(c);\nvoid main() { gl_FragColor = vec4(f); }\n";
+    fragment(math, false, caps).expect("built-in math");
+    let local = "attribute vec4 aPosition;\nvoid main() { float f = aPosition.x; gl_Position = vec4(f); }\n";
+    compile_shader(local, Stage::Vertex, false, caps).expect("local attribute");
+    let hidden = "precision mediump float;\nuniform sampler2D s;\n#if 0\nfloat f = texture2DLod(s, vec2(0.5), 0.0).x;\n#endif\nvoid main() { gl_FragColor = vec4(1.0); }\n";
+    fragment(hidden, false, caps).expect("dead initializer");
+    let integer = "precision mediump float;\nfloat f = 1;\nvoid main() { gl_FragColor = vec4(f); }\n";
+    let error = fragment(integer, false, caps).expect_err("int initializer");
+    assert!(
+      error.contains("an integer cannot initialize a float"),
+      "{error}"
+    );
   }
 
   #[test]
