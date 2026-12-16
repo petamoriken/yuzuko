@@ -421,6 +421,7 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   let tokens = expand_infinite_float_literals(extracted.tokens);
   let lowered = lower_syntax(tokens, input.stage, language, input.plan)?;
   let frag_color = lowered.frag_color;
+  let frag_data_mask = lowered.frag_data_mask;
   let needs_modf = lowered.needs_modf;
   let needs_matrix_comp = lowered.needs_matrix_comp;
   let lowered = relax_parameter_qualifiers(lowered.tokens);
@@ -459,7 +460,7 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   } else {
     lowered
   };
-  let (mut tokens, inputs, outputs) = insert_locations(
+  let (mut tokens, inputs, mut outputs) = insert_locations(
     &lowered,
     input.stage,
     input.attrib_locations,
@@ -491,6 +492,22 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   let mut source = String::from("#version 450\n");
   if input.stage == Stage::Fragment && frag_color {
     source.push_str("layout(location = 0) out vec4 yz_frag_color;\n");
+  }
+  if input.stage == Stage::Fragment {
+    for slot in 1..4 {
+      if frag_data_mask & (1u8 << slot) == 0 {
+        continue;
+      }
+      source.push_str(&format!(
+        "layout(location = {slot}) out vec4 yz_frag_data_{slot};\n"
+      ));
+      outputs.push(IoVar {
+        name: format!("yz_frag_data_{slot}"),
+        location: slot,
+        elements: 1,
+        type_name: "vec4".to_string(),
+      });
+    }
   }
   for def in &input.plan.structs {
     source.push_str(&def.source);
@@ -2788,6 +2805,8 @@ fn block_members(tokens: &[Tok], start: usize, end: usize) -> Vec<BlockMember> {
 struct LoweredSyntax {
   tokens: Vec<Tok>,
   frag_color: bool,
+  /// Bit `n` is set when `gl_FragData[n]` is used for `n` of 1, 2, or 3.
+  frag_data_mask: u8,
   needs_modf: bool,
   needs_matrix_comp: bool,
 }
@@ -2800,6 +2819,7 @@ fn lower_syntax(
 ) -> Result<LoweredSyntax, String> {
   let mut out = Vec::new();
   let mut frag_color = false;
+  let mut frag_data_mask = 0u8;
   let mut needs_modf = false;
   let mut needs_matrix_comp = false;
   // `#define gl_FragColor pc_fragColor` already names the draw buffer.
@@ -2886,13 +2906,18 @@ fn lower_syntax(
       continue;
     }
     if name == "gl_FragData"
-      && let Some(close) = frag_data_zero(&tokens, i)
+      && let Some((close, slot)) = frag_data_slot(&tokens, i)
     {
-      if let Some(alias) = &frag_alias {
-        out.push(Tok::Ident(alias.clone()));
+      if slot == 0 {
+        if let Some(alias) = &frag_alias {
+          out.push(Tok::Ident(alias.clone()));
+        } else {
+          frag_color = true;
+          out.push(Tok::Ident("yz_frag_color".to_string()));
+        }
       } else {
-        frag_color = true;
-        out.push(Tok::Ident("yz_frag_color".to_string()));
+        frag_data_mask |= 1u8 << slot;
+        out.push(Tok::Ident(format!("yz_frag_data_{slot}")));
       }
       i = close + 1;
       continue;
@@ -2959,6 +2984,7 @@ fn lower_syntax(
   Ok(LoweredSyntax {
     tokens: out,
     frag_color,
+    frag_data_mask,
     needs_modf,
     needs_matrix_comp,
   })
@@ -2996,9 +3022,9 @@ fn top_level_args(call: &[Tok]) -> usize {
   if !any && commas == 0 { 0 } else { commas + 1 }
 }
 
-/// `gl_FragData[0]` is the ES 1.00 draw buffer 0. Other indices stay
-/// untouched so a later compile reports them.
-fn frag_data_zero(tokens: &[Tok], index: usize) -> Option<usize> {
+/// `gl_FragData[n]` is ES 1.00 draw buffer `n`. Indices above 3 stay in the
+/// source so a later compile reports them.
+fn frag_data_slot(tokens: &[Tok], index: usize) -> Option<(usize, u32)> {
   let open = next_significant(tokens, index + 1)?;
   if !matches!(tokens[open], Tok::Sym('[')) {
     return None;
@@ -3007,14 +3033,18 @@ fn frag_data_zero(tokens: &[Tok], index: usize) -> Option<usize> {
   let Tok::Num(text) = &tokens[number] else {
     return None;
   };
-  if text != "0" {
+  if text.contains('.') {
+    return None;
+  }
+  let slot = text.parse::<u32>().ok()?;
+  if slot > 3 {
     return None;
   }
   let close = next_significant(tokens, number + 1)?;
   if !matches!(tokens[close], Tok::Sym(']')) {
     return None;
   }
-  Some(close)
+  Some((close, slot))
 }
 
 /// `texture` on `isampler*` / `usampler*` becomes `texelFetch` at mip 0.
@@ -5507,6 +5537,25 @@ mod tests {
     assert!(fs.source.contains("yz_frag_color = u_color"));
     assert!(fs.source.contains("out vec4 yz_frag_color"));
     assert!(!fs.source.contains("gl_FragData"));
+  }
+
+  #[test]
+  fn frag_data_one_is_draw_buffer_one() {
+    let vertex =
+      "attribute vec4 a_pos;\nvoid main() {\n  gl_Position = a_pos;\n}\n";
+    let fragment = "#extension GL_EXT_draw_buffers : require\nprecision mediump float;\nvoid main() {\n  gl_FragData[0] = vec4(1.0);\n  gl_FragData[1] = vec4(0.0);\n}\n";
+    let (_, fs) = compile_pair(vertex, fragment);
+    assert!(fs.source.contains("yz_frag_color = vec4(1.0)"));
+    assert!(
+      fs.source
+        .contains("layout(location = 1) out vec4 yz_frag_data_1;")
+    );
+    assert!(fs.source.contains("yz_frag_data_1 = vec4(0.0)"));
+    assert!(!fs.source.contains("gl_FragData"));
+    assert_eq!(
+      fs.outputs.iter().map(|output| output.location).max(),
+      Some(1)
+    );
   }
 
   #[test]

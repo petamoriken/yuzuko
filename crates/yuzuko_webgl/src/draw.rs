@@ -3091,32 +3091,31 @@ impl Engine {
       vy
     };
     let has_stencil = images.stencil;
-    // The fragment shader still writes `gl_FragColor`. A depth-only
-    // framebuffer has nowhere to store it, so the pass targets a texture
-    // that is dropped after submit.
-    let discard_colors = if images.colors.iter().all(|color| color.is_none()) {
-      let samples = images.samples.max(1);
-      (0..images.colors.len())
-        .map(|_| {
-          device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("yuzuko-webgl-discard-color"),
-            size: wgpu::Extent3d {
-              width: images.width,
-              height: images.height,
-              depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: samples,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-          })
+    // A draw buffer of `NONE`, and a depth-only framebuffer, still has a
+    // fragment output. The pass targets a texture that is dropped after submit.
+    let samples = images.samples.max(1);
+    let discard_format = crate::engine::color_format_from_tag(key.format);
+    let discard_colors = images
+      .colors
+      .iter()
+      .filter(|color| color.is_none())
+      .map(|_| {
+        device.create_texture(&wgpu::TextureDescriptor {
+          label: Some("yuzuko-webgl-discard-color"),
+          size: wgpu::Extent3d {
+            width: images.width,
+            height: images.height,
+            depth_or_array_layers: 1,
+          },
+          mip_level_count: 1,
+          sample_count: samples,
+          dimension: wgpu::TextureDimension::D2,
+          format: discard_format,
+          usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+          view_formats: &[],
         })
-        .collect::<Vec<_>>()
-    } else {
-      Vec::new()
-    };
+      })
+      .collect::<Vec<_>>();
     let discard_views = discard_colors
       .iter()
       .map(|texture| {
