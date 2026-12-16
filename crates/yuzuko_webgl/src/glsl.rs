@@ -2865,6 +2865,11 @@ fn extract_with(
       && cond_live(&conds)
       && matches!(&tokens[i], Tok::Ident(name) if name == "struct")
     {
+      // Desktop GLSL accepts `varying struct S { int i; } s`. GLSL ES does
+      // not. The qualifier is already in `out` when the struct is hoisted.
+      if interface_qualifier_before(&out) {
+        return Err("a struct cannot be varying".to_string());
+      }
       let parsed = parse_struct(&tokens, i, &macros)?;
       note_struct(&mut structs, parsed.def)?;
       out.extend(parsed.instances);
@@ -5364,6 +5369,7 @@ fn index_end(tokens: &[Tok], ident_at: usize) -> Option<usize> {
 /// `GL_EXT_draw_buffers` fails unless that extension is on. `require` of
 /// any other name fails. `enable`, `warn`, and `disable` of that name are
 /// ignored. A directive without a colon fails. A second `#version` fails.
+/// `#version` has to be the first token. Comments and spaces may precede it.
 fn shader_language(
   source: &str,
   caps: ShaderCaps,
@@ -5383,16 +5389,24 @@ fn shader_language(
     max_draw_buffers: caps.max_draw_buffers,
   };
   let mut versions = 0u32;
+  let mut seen_code = false;
   for token in &tokens {
+    if matches!(token, Tok::Space(_)) {
+      continue;
+    }
     let Tok::Line(text) = token else {
+      seen_code = true;
       continue;
     };
     match directive_name(text) {
       Some("version") => {
-        versions += 1;
-        if versions > 1 {
+        if versions > 0 {
           return Err("a shader has more than one #version".to_string());
         }
+        if seen_code {
+          return Err("#version is not the first token".to_string());
+        }
+        versions += 1;
         if version_is_300(text) {
           if !webgl2 {
             return Err("#version 300 es requires WebGL 2".to_string());
@@ -5400,8 +5414,11 @@ fn shader_language(
           language.essl3 = true;
         }
       }
-      Some("extension") => apply_extension(text, caps, &mut language)?,
-      _ => {}
+      Some("extension") => {
+        seen_code = true;
+        apply_extension(text, caps, &mut language)?;
+      }
+      _ => seen_code = true,
     }
   }
   Ok(language)
@@ -6126,7 +6143,118 @@ fn reject_essl_declaration(
   {
     return Err(message);
   }
+  // `gl_FragColor` is a built-in use. `int gl_int` declares a reserved name.
+  if name.starts_with("gl_") && gl_declarator(tokens, index) {
+    return Err(format!("reserved identifier {name}"));
+  }
   Ok(())
+}
+
+fn interface_qualifier_before(tokens: &[Tok]) -> bool {
+  let mut index = tokens.len();
+  while index > 0 {
+    index -= 1;
+    match &tokens[index] {
+      Tok::Space(_) => {}
+      Tok::Ident(word)
+        if matches!(
+          word.as_str(),
+          "highp"
+            | "mediump"
+            | "lowp"
+            | "invariant"
+            | "flat"
+            | "smooth"
+            | "centroid"
+            | "precise"
+            | "const"
+        ) => {}
+      Tok::Sym(')') => {
+        let Some(open) = matching_open(tokens, index) else {
+          return false;
+        };
+        let Some(layout) = prev_significant(tokens, open) else {
+          return false;
+        };
+        if !matches!(&tokens[layout], Tok::Ident(name) if name == "layout") {
+          return false;
+        }
+        index = layout;
+      }
+      Tok::Ident(word)
+        if matches!(word.as_str(), "varying" | "attribute" | "in" | "out") =>
+      {
+        return true;
+      }
+      _ => return false,
+    }
+  }
+  false
+}
+
+fn gl_declarator(tokens: &[Tok], index: usize) -> bool {
+  let Some(prev) = prev_significant(tokens, index) else {
+    return false;
+  };
+  match &tokens[prev] {
+    Tok::Ident(word)
+      if word == "struct"
+        || word == "void"
+        || classify_type(word).is_some() =>
+    {
+      true
+    }
+    Tok::Sym(',') => comma_continues_declaration(tokens, prev),
+    _ => false,
+  }
+}
+
+fn comma_continues_declaration(tokens: &[Tok], comma_at: usize) -> bool {
+  let mut paren = 0i32;
+  let mut bracket = 0i32;
+  let mut brace = 0i32;
+  let mut index = comma_at;
+  while index > 0 {
+    index -= 1;
+    match &tokens[index] {
+      Tok::Sym(')') => paren += 1,
+      Tok::Sym('(') => {
+        if paren == 0 {
+          return false;
+        }
+        paren -= 1;
+      }
+      Tok::Sym(']') => bracket += 1,
+      Tok::Sym('[') => {
+        if bracket == 0 {
+          return false;
+        }
+        bracket -= 1;
+      }
+      Tok::Sym('}') => brace += 1,
+      Tok::Sym('{') => {
+        if brace == 0 {
+          return false;
+        }
+        brace -= 1;
+      }
+      Tok::Sym(';') if paren == 0 && bracket == 0 && brace == 0 => {
+        return false;
+      }
+      Tok::Ident(word)
+        if paren == 0
+          && bracket == 0
+          && brace == 0
+          && (word == "struct"
+            || word == "void"
+            || classify_type(word).is_some()) =>
+      {
+        return true;
+      }
+      _ => {}
+    }
+  }
+  false
 }
 
 fn is_float_type(name: &str) -> bool {
@@ -8232,6 +8360,62 @@ void main() {
       "{source}"
     );
     assert!(!source.contains("m[3].wx"), "{source}");
+  }
+
+  #[test]
+  fn essl_rejects_gl_declarations_struct_varyings_and_a_late_version() {
+    let error = fragment(
+      "precision mediump float;\nvoid main(){ int gl_int; gl_FragColor = vec4(1.0); }\n",
+      false,
+      ShaderCaps::default(),
+    )
+    .expect_err("declared gl_ name");
+    assert!(error.contains("reserved identifier gl_int"), "{error}");
+    fragment(
+      "precision mediump float;\nvoid main(){ int a, gl_b; gl_FragColor = vec4(float(a)); }\n",
+      false,
+      ShaderCaps::default(),
+    )
+    .expect_err("second declarator");
+    fragment(
+      "precision mediump float;\nvoid main(){ gl_FragColor = vec4(1.0); }\n",
+      false,
+      ShaderCaps::default(),
+    )
+    .expect("built-in gl_ name");
+    let error = fragment(
+      "precision mediump float;\nvarying struct s { int i; } s1;\nvoid main(){}\n",
+      false,
+      ShaderCaps::default(),
+    )
+    .expect_err("varying struct");
+    assert!(error.contains("a struct cannot be varying"), "{error}");
+    fragment(
+      "precision mediump float;\nvarying vec4 color;\nvoid main(){ gl_FragColor = color; }\n",
+      false,
+      ShaderCaps::default(),
+    )
+    .expect("varying vector");
+    let error = fragment(
+      "#pragma debug(on)\n#version 100\nprecision mediump float;\nvoid main(){ gl_FragColor = vec4(1.0); }\n",
+      false,
+      ShaderCaps::default(),
+    )
+    .expect_err("pragma before version");
+    assert!(error.contains("#version is not the first token"), "{error}");
+    let error = fragment(
+      "int i;\n#version 100\nprecision mediump float;\nvoid main(){ gl_FragColor = vec4(1.0); }\n",
+      false,
+      ShaderCaps::default(),
+    )
+    .expect_err("declaration before version");
+    assert!(error.contains("#version is not the first token"), "{error}");
+    fragment(
+      "#version 100\nprecision mediump float;\nvoid main(){ gl_FragColor = vec4(1.0); }\n",
+      false,
+      ShaderCaps::default(),
+    )
+    .expect("version first");
   }
 
   #[test]
