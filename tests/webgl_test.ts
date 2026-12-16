@@ -2228,6 +2228,35 @@ Yuzuko.test("debug shaders, multi-draw, and completion status", () => {
   assert(gl.getShaderParameter(shader, gl.COMPILE_STATUS) === true, "compiled");
   const translated = debug.getTranslatedShaderSource(shader);
   assert(translated.includes("#version 450"), translated);
+  gl.shaderSource(
+    shader,
+    "precision mediump float;\nvoid main(){ gl_FragColor = vec4(0.0, 1.0, 0.0, 1.0); }\n",
+  );
+  assert(
+    debug.getTranslatedShaderSource(shader) === translated,
+    "uncompiled source",
+  );
+  assert(
+    gl.getShaderParameter(shader, gl.COMPILE_STATUS) === true,
+    "compile stays",
+  );
+  const vertex = gl.createShader(gl.VERTEX_SHADER);
+  const kept = gl.createProgram();
+  assert(vertex && kept, "kept program");
+  gl.shaderSource(
+    vertex,
+    "attribute vec2 a_pos;\nvoid main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+  );
+  gl.compileShader(vertex);
+  gl.attachShader(kept, vertex);
+  gl.attachShader(kept, shader);
+  gl.linkProgram(kept);
+  assert(gl.getProgramParameter(kept, gl.LINK_STATUS) === true, "kept link");
+  gl.useProgram(kept);
+  bindTriangle(gl, kept);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  equal(read(gl, 1, 1), [255, 0, 0, 255], "compiled source");
+  gl.detachShader(kept, shader);
   gl.deleteShader(shader);
   const missing = debug.getTranslatedShaderSource(shader) as unknown;
   assert(missing === null, "deleted shader");

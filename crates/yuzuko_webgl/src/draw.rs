@@ -66,6 +66,9 @@ struct Shader {
   caps: glsl::ShaderCaps,
   /// Desktop GLSL 450 produced by the last successful compile.
   translated: String,
+  /// GLSL ES source of that compile. `linkProgram` uses it after a later
+  /// `shaderSource`.
+  compiled_source: String,
   /// `deleteShader` has run. An attached shader stays until it is detached.
   deleted: bool,
 }
@@ -922,6 +925,7 @@ impl Engine {
         log: String::new(),
         caps: glsl::ShaderCaps::default(),
         translated: String::new(),
+        compiled_source: String::new(),
         deleted: false,
       })
       .data()
@@ -933,11 +937,8 @@ impl Engine {
       self.set_error(INVALID_OPERATION);
       return;
     };
+    // A later `shaderSource` does not replace the last successful compile.
     shader.source = source.to_string();
-    shader.compiled = false;
-    shader.log.clear();
-    shader.caps = glsl::ShaderCaps::default();
-    shader.translated.clear();
   }
 
   pub fn copy_shader_source(&mut self, shader: u64) -> Option<String> {
@@ -969,11 +970,13 @@ impl Engine {
         record.compiled = true;
         record.log.clear();
         record.translated = translated;
+        record.compiled_source = source;
       }
       Err(error) => {
         record.compiled = false;
         record.log = error;
         record.translated.clear();
+        record.compiled_source.clear();
       }
     }
   }
@@ -1111,17 +1114,29 @@ impl Engine {
     let mut vertex_caps = glsl::ShaderCaps::default();
     let mut fragment_caps = glsl::ShaderCaps::default();
     for shader in shaders {
-      let Some(record) = self.draw.shaders.get(shader) else {
+      let captured = self.draw.shaders.get(shader).map(|record| {
+        (
+          record.compiled,
+          record.stage,
+          record.caps,
+          record.compiled_source.clone(),
+        )
+      });
+      let Some((compiled, stage, caps, source)) = captured else {
         continue;
       };
-      match record.stage {
+      if !compiled {
+        self.fail_link(program_key, "a shader has not been compiled");
+        return;
+      }
+      match stage {
         Stage::Vertex if vertex.is_none() => {
-          vertex = Some(record.source.clone());
-          vertex_caps = record.caps;
+          vertex = Some(source);
+          vertex_caps = caps;
         }
         Stage::Fragment if fragment.is_none() => {
-          fragment = Some(record.source.clone());
-          fragment_caps = record.caps;
+          fragment = Some(source);
+          fragment_caps = caps;
         }
         _ => {
           self.fail_link(
