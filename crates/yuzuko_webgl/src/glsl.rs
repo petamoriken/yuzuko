@@ -3313,6 +3313,7 @@ fn lower_syntax(
       i += 1;
       continue;
     }
+    reject_essl_declaration(&tokens, i, name, language.essl3)?;
     if matches!(name.as_str(), "dFdx" | "dFdy" | "fwidth")
       && next_significant(&tokens, i + 1)
         .is_some_and(|at| matches!(tokens[at], Tok::Sym('(')))
@@ -5473,6 +5474,120 @@ fn matching_close(tokens: &[Tok], open: usize) -> Option<usize> {
   None
 }
 
+/// Desktop GLSL converts an integer literal to a float and allows an
+/// initializer on `attribute` and `varying`. GLSL ES 1.00 does neither.
+/// GLSL ES 3.00 does convert that literal, so the integer check stays off
+/// for `#version 300 es`. A `const` still needs an initializer in both.
+fn reject_essl_declaration(
+  tokens: &[Tok],
+  index: usize,
+  name: &str,
+  essl3: bool,
+) -> Result<(), String> {
+  if !essl3 && is_float_type(name) && integer_float_initializer(tokens, index) {
+    return Err("an integer cannot initialize a float".to_string());
+  }
+  if name == "const" && bare_const_uninitialized(tokens, index) {
+    return Err("const must be initialized".to_string());
+  }
+  if matches!(name, "attribute" | "varying")
+    && declaration_initialized(tokens, index)
+  {
+    return Err(format!("{name} cannot be initialized"));
+  }
+  Ok(())
+}
+
+fn is_float_type(name: &str) -> bool {
+  matches!(
+    name,
+    "float" | "vec2" | "vec3" | "vec4" | "mat2" | "mat3" | "mat4"
+  )
+}
+
+fn is_decimal_int(num: &str) -> bool {
+  !num.is_empty() && num.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// The declarator after a float type is `name = <integer>`. A constructor
+/// argument is not an initializer, so `vec4(1, 0, 0, 1)` stays legal.
+fn integer_float_initializer(tokens: &[Tok], type_at: usize) -> bool {
+  let Some(mut name_at) = next_significant(tokens, type_at + 1) else {
+    return false;
+  };
+  loop {
+    if !matches!(tokens[name_at], Tok::Ident(_)) {
+      return false;
+    }
+    let Some(next) = next_significant(tokens, name_at + 1) else {
+      return false;
+    };
+    match &tokens[next] {
+      Tok::Sym('=') => {
+        let Some(mut value) = next_significant(tokens, next + 1) else {
+          return false;
+        };
+        if matches!(tokens[value], Tok::Sym('+' | '-')) {
+          let Some(signed) = next_significant(tokens, value + 1) else {
+            return false;
+          };
+          value = signed;
+        }
+        let Tok::Num(num) = &tokens[value] else {
+          return false;
+        };
+        if !is_decimal_int(num) {
+          return false;
+        }
+        let Some(after) = next_significant(tokens, value + 1) else {
+          return false;
+        };
+        return matches!(tokens[after], Tok::Sym(';' | ','));
+      }
+      Tok::Sym(',') => {
+        let Some(more) = next_significant(tokens, next + 1) else {
+          return false;
+        };
+        name_at = more;
+      }
+      _ => return false,
+    }
+  }
+}
+
+fn bare_const_uninitialized(tokens: &[Tok], start: usize) -> bool {
+  let mut index = start + 1;
+  while index < tokens.len() {
+    match &tokens[index] {
+      Tok::Space(_) | Tok::Line(_) => {}
+      Tok::Sym('{') | Tok::Sym('=') => return false,
+      Tok::Sym(';') => return true,
+      _ => {}
+    }
+    index += 1;
+  }
+  false
+}
+
+fn declaration_initialized(tokens: &[Tok], start: usize) -> bool {
+  let mut index = start + 1;
+  let mut paren = 0i32;
+  let mut brace = 0i32;
+  while index < tokens.len() {
+    match &tokens[index] {
+      Tok::Sym('(') => paren += 1,
+      Tok::Sym(')') => paren -= 1,
+      Tok::Sym('{') => brace += 1,
+      Tok::Sym('}') => brace -= 1,
+      Tok::Sym('=') if paren == 0 && brace == 0 => return true,
+      Tok::Sym(';') if paren == 0 && brace == 0 => return false,
+      _ => {}
+    }
+    index += 1;
+  }
+  false
+}
+
 fn next_significant(tokens: &[Tok], mut index: usize) -> Option<usize> {
   while index < tokens.len() {
     if !matches!(tokens[index], Tok::Space(_)) {
@@ -6925,6 +7040,83 @@ mod tests {
       caps_on(),
     )
     .expect("promoted directive");
+  }
+
+  #[test]
+  fn essl1_rejects_int_initializers_uninitialized_consts_and_varying_initializers()
+   {
+    let error = fragment(
+      "precision mediump float;\nvoid main(){ float f = 1; gl_FragColor = vec4(f); }\n",
+      false,
+      ShaderCaps::default(),
+    )
+    .expect_err("int initializer");
+    assert!(
+      error.contains("an integer cannot initialize a float"),
+      "{error}"
+    );
+    let error = fragment(
+      "precision mediump float;\nvoid main(){ float f = -1; gl_FragColor = vec4(f); }\n",
+      false,
+      ShaderCaps::default(),
+    )
+    .expect_err("signed int initializer");
+    assert!(
+      error.contains("an integer cannot initialize a float"),
+      "{error}"
+    );
+    fragment(
+      "precision mediump float;\nvoid main(){ float f = 1.0; gl_FragColor = vec4(f); }\n",
+      false,
+      ShaderCaps::default(),
+    )
+    .expect("float literal");
+    fragment(
+      "precision mediump float;\nvoid main(){ gl_FragColor = vec4(1, 0, 0, 1); }\n",
+      false,
+      ShaderCaps::default(),
+    )
+    .expect("constructor converts");
+    fragment(
+      "#version 300 es\nprecision mediump float;\nout vec4 o;\nvoid main(){ float f = 1; o = vec4(f); }\n",
+      true,
+      ShaderCaps::default(),
+    )
+    .expect("essl3 implicit conversion");
+    let error = fragment(
+      "precision mediump float;\nvoid main(){ const float f; gl_FragColor = vec4(f); }\n",
+      false,
+      ShaderCaps::default(),
+    )
+    .expect_err("uninitialized const");
+    assert!(error.contains("const must be initialized"), "{error}");
+    fragment(
+      "precision mediump float;\nvoid main(){ const float f = 1.0; gl_FragColor = vec4(f); }\n",
+      false,
+      ShaderCaps::default(),
+    )
+    .expect("initialized const");
+    let error = fragment(
+      "precision mediump float;\nvarying vec4 v = vec4(1.0);\nvoid main(){ gl_FragColor = v; }\n",
+      false,
+      ShaderCaps::default(),
+    )
+    .expect_err("varying initializer");
+    assert!(error.contains("varying cannot be initialized"), "{error}");
+    fragment(
+      "precision mediump float;\nvarying vec4 v;\nvoid main(){ gl_FragColor = v; }\n",
+      false,
+      ShaderCaps::default(),
+    )
+    .expect("bare varying");
+    let error = compile_shader(
+      "attribute vec4 a = vec4(1.0);\nvoid main(){ gl_Position = a; }\n",
+      Stage::Vertex,
+      false,
+      ShaderCaps::default(),
+    )
+    .expect_err("attribute initializer");
+    assert!(error.contains("attribute cannot be initialized"), "{error}");
   }
 
   #[test]
