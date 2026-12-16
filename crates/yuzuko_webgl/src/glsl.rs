@@ -3290,6 +3290,7 @@ fn lower_syntax(
   if language.frag_depth_macro {
     macros.insert("GL_EXT_frag_depth".to_string(), object_macro("1"));
   }
+  reject_essl_values(&tokens, language.essl3, &macros)?;
   let mut conds = Vec::new();
   let mut i = 0;
   while i < tokens.len() {
@@ -5262,7 +5263,7 @@ fn index_end(tokens: &[Tok], ident_at: usize) -> Option<usize> {
 /// `GL_EXT_shader_texture_lod`, `GL_EXT_frag_depth`, or
 /// `GL_EXT_draw_buffers` fails unless that extension is on. `require` of
 /// any other name fails. `enable`, `warn`, and `disable` of that name are
-/// ignored. A directive without a colon fails.
+/// ignored. A directive without a colon fails. A second `#version` fails.
 fn shader_language(
   source: &str,
   caps: ShaderCaps,
@@ -5281,16 +5282,23 @@ fn shader_language(
     draw_buffers_enabled: false,
     max_draw_buffers: caps.max_draw_buffers,
   };
+  let mut versions = 0u32;
   for token in &tokens {
     let Tok::Line(text) = token else {
       continue;
     };
     match directive_name(text) {
-      Some("version") if version_is_300(text) => {
-        if !webgl2 {
-          return Err("#version 300 es requires WebGL 2".to_string());
+      Some("version") => {
+        versions += 1;
+        if versions > 1 {
+          return Err("a shader has more than one #version".to_string());
         }
-        language.essl3 = true;
+        if version_is_300(text) {
+          if !webgl2 {
+            return Err("#version 300 es requires WebGL 2".to_string());
+          }
+          language.essl3 = true;
+        }
       }
       Some("extension") => apply_extension(text, caps, &mut language)?,
       _ => {}
@@ -5485,6 +5493,503 @@ fn matching_close(tokens: &[Tok], open: usize) -> Option<usize> {
 
 /// Desktop GLSL converts an integer literal to a float and allows an
 /// initializer on `attribute` and `varying`. GLSL ES 1.00 does neither.
+/// Desktop GLSL accepts a non-constant `const` initializer, an `int` where
+/// GLSL ES 1.00 wants a `float`, and a vector constructor with extra
+/// components. One constructor argument may be a scalar, which fills every
+/// component, or a larger vector, which is truncated.
+fn reject_essl_values(
+  tokens: &[Tok],
+  essl3: bool,
+  macros: &HashMap<String, MacroDef>,
+) -> Result<(), String> {
+  let mut macros = macros.clone();
+  let mut conds = Vec::new();
+  let mut scopes = vec![HashMap::<String, Bound>::new()];
+  let mut paren = 0i32;
+  let mut index = 0;
+  while index < tokens.len() {
+    if let Tok::Line(text) = &tokens[index] {
+      apply_directive(text, &mut macros, &mut conds)?;
+      index += 1;
+      continue;
+    }
+    if !cond_live(&conds) {
+      index += 1;
+      continue;
+    }
+    let qualified = previous_qualifier(tokens, index);
+    match &tokens[index] {
+      Tok::Sym('{') => scopes.push(HashMap::new()),
+      Tok::Sym('}') if scopes.len() > 1 => {
+        scopes.pop();
+      }
+      Tok::Sym('(') => paren += 1,
+      Tok::Sym(')') if paren > 0 => paren -= 1,
+      Tok::Sym('+' | '-' | '*' | '/') if !essl3 => {
+        reject_mixed_operands(tokens, index, &scopes)?;
+      }
+      Tok::Sym('?') if !essl3 => reject_mixed_ternary(tokens, index, &scopes)?,
+      Tok::Ident(_) if !qualified => {
+        let declared =
+          paren == 0 && note_declaration(tokens, index, &mut scopes)?;
+        if !declared {
+          reject_long_constructor(tokens, index, &scopes)?;
+        }
+      }
+      _ => {}
+    }
+    index += 1;
+  }
+  Ok(())
+}
+
+fn previous_qualifier(tokens: &[Tok], index: usize) -> bool {
+  prev_significant(tokens, index).is_some_and(
+    |at| matches!(&tokens[at], Tok::Ident(name) if is_decl_qualifier(name)),
+  )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ExprShape {
+  scalar: Scalar,
+  size: u8,
+}
+
+struct Bound {
+  shape: Option<ExprShape>,
+  constant: bool,
+  function: bool,
+}
+
+fn shape_of(kind: TypeKind) -> Option<ExprShape> {
+  match kind {
+    TypeKind::Scalar(scalar) => Some(ExprShape { scalar, size: 1 }),
+    TypeKind::Vector { scalar, size } => Some(ExprShape { scalar, size }),
+    TypeKind::Matrix { .. } | TypeKind::Sampler(_) | TypeKind::Struct => None,
+  }
+}
+
+fn vector_width(name: &str) -> Option<u8> {
+  match name {
+    "vec2" | "ivec2" | "uvec2" | "bvec2" => Some(2),
+    "vec3" | "ivec3" | "uvec3" | "bvec3" => Some(3),
+    "vec4" | "ivec4" | "uvec4" | "bvec4" => Some(4),
+    _ => None,
+  }
+}
+
+fn lookup_bound<'a>(
+  scopes: &'a [HashMap<String, Bound>],
+  name: &str,
+) -> Option<&'a Bound> {
+  scopes.iter().rev().find_map(|scope| scope.get(name))
+}
+
+fn note_declaration(
+  tokens: &[Tok],
+  index: usize,
+  scopes: &mut [HashMap<String, Bound>],
+) -> Result<bool, String> {
+  let mut at = index;
+  let mut constant = false;
+  let mut guard = 0u8;
+  let (type_at, shape) = loop {
+    guard += 1;
+    if guard > 8 {
+      return Ok(false);
+    }
+    let Some(token_at) = next_significant(tokens, at) else {
+      return Ok(false);
+    };
+    let Tok::Ident(word) = &tokens[token_at] else {
+      return Ok(false);
+    };
+    if is_decl_qualifier(word) {
+      constant |= word == "const";
+      at = token_at + 1;
+      continue;
+    }
+    if word == "void" {
+      return note_function(tokens, token_at, scopes);
+    }
+    if classify_type(word).is_none() {
+      return Ok(false);
+    }
+    break (token_at, classify_type(word).and_then(shape_of));
+  };
+  let Some(name_at) = next_significant(tokens, type_at + 1) else {
+    return Ok(false);
+  };
+  let Tok::Ident(_) = &tokens[name_at] else {
+    return Ok(false);
+  };
+  let Some(after) = next_significant(tokens, name_at + 1) else {
+    return Ok(false);
+  };
+  if matches!(tokens[after], Tok::Sym('(')) {
+    return note_function(tokens, type_at, scopes);
+  }
+  if !matches!(tokens[after], Tok::Sym('=' | ',' | ';' | ')' | '[')) {
+    return Ok(false);
+  }
+  record_variables(tokens, name_at, shape, constant, scopes)?;
+  Ok(true)
+}
+
+fn note_function(
+  tokens: &[Tok],
+  type_at: usize,
+  scopes: &mut [HashMap<String, Bound>],
+) -> Result<bool, String> {
+  if scopes.len() != 1 {
+    return Ok(false);
+  }
+  let Some(name_at) = next_significant(tokens, type_at + 1) else {
+    return Ok(false);
+  };
+  let Tok::Ident(name) = &tokens[name_at] else {
+    return Ok(false);
+  };
+  let Some(after) = next_significant(tokens, name_at + 1) else {
+    return Ok(false);
+  };
+  if !matches!(tokens[after], Tok::Sym('(')) {
+    return Ok(false);
+  }
+  let name = name.clone();
+  if let Some(global) = scopes.first_mut() {
+    global.insert(
+      name,
+      Bound {
+        shape: None,
+        constant: false,
+        function: true,
+      },
+    );
+  }
+  Ok(true)
+}
+
+fn record_variables(
+  tokens: &[Tok],
+  mut name_at: usize,
+  shape: Option<ExprShape>,
+  constant: bool,
+  scopes: &mut [HashMap<String, Bound>],
+) -> Result<(), String> {
+  loop {
+    let Tok::Ident(name) = &tokens[name_at] else {
+      return Ok(());
+    };
+    let name = name.clone();
+    let Some(mut cursor) = next_significant(tokens, name_at + 1) else {
+      insert_variable(scopes, name, shape, constant);
+      return Ok(());
+    };
+    let mut stored = shape;
+    if matches!(tokens[cursor], Tok::Sym('[')) {
+      stored = None;
+      let mut depth = 0i32;
+      while cursor < tokens.len() {
+        match &tokens[cursor] {
+          Tok::Sym('[') => depth += 1,
+          Tok::Sym(']') => {
+            depth -= 1;
+            if depth == 0 {
+              cursor += 1;
+              break;
+            }
+          }
+          _ => {}
+        }
+        cursor += 1;
+      }
+      if let Some(next) = next_significant(tokens, cursor) {
+        cursor = next;
+      }
+    }
+    if matches!(tokens[cursor], Tok::Sym('=')) {
+      let init = cursor + 1;
+      if constant {
+        reject_const_initializer(tokens, init, scopes)?;
+      }
+      insert_variable(scopes, name, stored, constant);
+      let end = skip_const_initializer(tokens, init);
+      if let Some(next) = continue_declarator(tokens, end) {
+        name_at = next;
+        continue;
+      }
+      return Ok(());
+    }
+    insert_variable(scopes, name, stored, constant);
+    if let Some(next) = continue_declarator(tokens, cursor) {
+      name_at = next;
+      continue;
+    }
+    return Ok(());
+  }
+}
+
+fn continue_declarator(tokens: &[Tok], cursor: usize) -> Option<usize> {
+  if !matches!(tokens.get(cursor), Some(Tok::Sym(','))) {
+    return None;
+  }
+  let next = next_significant(tokens, cursor + 1)?;
+  let Tok::Ident(word) = &tokens[next] else {
+    return None;
+  };
+  if classify_type(word).is_some() || is_decl_qualifier(word) || word == "void"
+  {
+    return None;
+  }
+  Some(next)
+}
+
+fn insert_variable(
+  scopes: &mut [HashMap<String, Bound>],
+  name: String,
+  shape: Option<ExprShape>,
+  constant: bool,
+) {
+  if let Some(scope) = scopes.last_mut() {
+    scope.insert(
+      name,
+      Bound {
+        shape,
+        constant,
+        function: false,
+      },
+    );
+  }
+}
+
+fn reject_const_initializer(
+  tokens: &[Tok],
+  start: usize,
+  scopes: &[HashMap<String, Bound>],
+) -> Result<(), String> {
+  let mut depth = 0i32;
+  let mut index = start;
+  while index < tokens.len() {
+    match &tokens[index] {
+      Tok::Sym('(' | '[') => depth += 1,
+      Tok::Sym(')' | ']') if depth > 0 => depth -= 1,
+      Tok::Sym(',' | ';') if depth == 0 => return Ok(()),
+      Tok::Ident(name) => {
+        let swizzle = prev_significant(tokens, index)
+          .is_some_and(|at| matches!(tokens[at], Tok::Sym('.')));
+        if !swizzle && let Some(bound) = lookup_bound(scopes, name) {
+          let call = next_significant(tokens, index + 1)
+            .is_some_and(|at| matches!(tokens[at], Tok::Sym('(')));
+          if bound.function && call {
+            return Err("a const cannot call a user function".to_string());
+          }
+          if !bound.function && !bound.constant {
+            return Err("a const cannot use a non-constant value".to_string());
+          }
+        }
+      }
+      _ => {}
+    }
+    index += 1;
+  }
+  Ok(())
+}
+
+fn simple_variable(
+  tokens: &[Tok],
+  index: usize,
+  scopes: &[HashMap<String, Bound>],
+) -> Option<ExprShape> {
+  let Tok::Ident(name) = &tokens[index] else {
+    return None;
+  };
+  if prev_significant(tokens, index)
+    .is_some_and(|at| matches!(tokens[at], Tok::Sym('.')))
+  {
+    return None;
+  }
+  lookup_bound(scopes, name)?.shape
+}
+
+fn reject_mixed_operands(
+  tokens: &[Tok],
+  op_at: usize,
+  scopes: &[HashMap<String, Bound>],
+) -> Result<(), String> {
+  let Some(left_at) = prev_significant(tokens, op_at) else {
+    return Ok(());
+  };
+  let Some(right_at) = next_significant(tokens, op_at + 1) else {
+    return Ok(());
+  };
+  let Some(left) = simple_variable(tokens, left_at, scopes) else {
+    return Ok(());
+  };
+  let Some(right) = simple_variable(tokens, right_at, scopes) else {
+    return Ok(());
+  };
+  if left.scalar != right.scalar {
+    return Err("no implicit conversion".to_string());
+  }
+  Ok(())
+}
+
+fn reject_mixed_ternary(
+  tokens: &[Tok],
+  question: usize,
+  scopes: &[HashMap<String, Bound>],
+) -> Result<(), String> {
+  let Some(then_at) = next_significant(tokens, question + 1) else {
+    return Ok(());
+  };
+  let Some(then_ty) = simple_variable(tokens, then_at, scopes) else {
+    return Ok(());
+  };
+  let Some(colon) = next_significant(tokens, then_at + 1) else {
+    return Ok(());
+  };
+  if !matches!(tokens[colon], Tok::Sym(':')) {
+    return Ok(());
+  }
+  let Some(else_at) = next_significant(tokens, colon + 1) else {
+    return Ok(());
+  };
+  let Some(else_ty) = simple_variable(tokens, else_at, scopes) else {
+    return Ok(());
+  };
+  if then_ty != else_ty {
+    return Err("ternary branches have different types".to_string());
+  }
+  Ok(())
+}
+
+fn reject_long_constructor(
+  tokens: &[Tok],
+  index: usize,
+  scopes: &[HashMap<String, Bound>],
+) -> Result<(), String> {
+  let Tok::Ident(name) = &tokens[index] else {
+    return Ok(());
+  };
+  let Some(needed) = vector_width(name) else {
+    return Ok(());
+  };
+  let Some(open) = next_significant(tokens, index + 1) else {
+    return Ok(());
+  };
+  if !matches!(tokens[open], Tok::Sym('(')) {
+    return Ok(());
+  }
+  let Some(args) = constructor_args(tokens, open) else {
+    return Ok(());
+  };
+  if args.is_empty() {
+    return Ok(());
+  }
+  let count = args.len();
+  let mut sum = 0u8;
+  for (start, end) in args {
+    let Some(width) = arg_width(tokens, start, end, scopes) else {
+      return Ok(());
+    };
+    sum = sum.saturating_add(width);
+  }
+  let scalar_or_truncation = count == 1 && (sum == 1 || sum >= needed);
+  if !scalar_or_truncation && sum > needed {
+    return Err("a constructor has too many arguments".to_string());
+  }
+  Ok(())
+}
+
+fn constructor_args(
+  tokens: &[Tok],
+  open: usize,
+) -> Option<Vec<(usize, usize)>> {
+  let mut depth = 0i32;
+  let mut start = open + 1;
+  let mut args = Vec::new();
+  for (index, token) in tokens.iter().enumerate().skip(open) {
+    match token {
+      Tok::Sym('(') => depth += 1,
+      Tok::Sym(')') => {
+        depth -= 1;
+        if depth == 0 {
+          if arg_significant(tokens, start, index) {
+            args.push((start, index));
+          }
+          return Some(args);
+        }
+      }
+      Tok::Sym(',') if depth == 1 => {
+        if arg_significant(tokens, start, index) {
+          args.push((start, index));
+        }
+        start = index + 1;
+      }
+      _ => {}
+    }
+  }
+  None
+}
+
+fn arg_significant(tokens: &[Tok], start: usize, end: usize) -> bool {
+  (start..end).any(|index| !matches!(tokens[index], Tok::Space(_)))
+}
+
+fn arg_width(
+  tokens: &[Tok],
+  start: usize,
+  end: usize,
+  scopes: &[HashMap<String, Bound>],
+) -> Option<u8> {
+  let sig: Vec<usize> = (start..end)
+    .filter(|index| !matches!(tokens[*index], Tok::Space(_)))
+    .collect();
+  match sig.as_slice() {
+    [one] => match &tokens[*one] {
+      Tok::Num(_) => Some(1),
+      Tok::Ident(name) => {
+        lookup_bound(scopes, name)?.shape.map(|shape| shape.size)
+      }
+      _ => None,
+    },
+    [base, dot, field]
+      if matches!(tokens[*dot], Tok::Sym('.'))
+        && matches!(tokens[*base], Tok::Ident(_)) =>
+    {
+      let Tok::Ident(text) = &tokens[*field] else {
+        return None;
+      };
+      swizzle_width(text)
+    }
+    [name, open, ..] if matches!(tokens[*open], Tok::Sym('(')) => {
+      let Tok::Ident(type_name) = &tokens[*name] else {
+        return None;
+      };
+      let width = vector_width(type_name)?;
+      let close = matching_close(tokens, *open)?;
+      next_significant(tokens, close + 1)
+        .is_none_or(|after| after >= end)
+        .then_some(width)
+    }
+    _ => None,
+  }
+}
+
+fn swizzle_width(text: &str) -> Option<u8> {
+  if text.is_empty() || text.len() > 4 {
+    return None;
+  }
+  let bytes = text.as_bytes();
+  let set = |marks: &[u8]| bytes.iter().all(|byte| marks.contains(byte));
+  if set(b"xyzw") || set(b"rgba") || set(b"stpq") {
+    Some(text.len() as u8)
+  } else {
+    None
+  }
+}
+
 /// GLSL ES 3.00 does convert that literal, so the integer check stays off
 /// for `#version 300 es`. A `const` still needs an initializer in both.
 fn reject_essl_declaration(
@@ -7282,6 +7787,115 @@ mod tests {
       ShaderCaps::default(),
     )
     .expect("matrix attribute");
+  }
+
+  #[test]
+  fn essl_rejects_conversions_nonconstant_consts_and_extra_components() {
+    let error = fragment(
+      "#version 100\n#version 100\nprecision mediump float;\nvoid main(){ gl_FragColor = vec4(1.0); }\n",
+      false,
+      ShaderCaps::default(),
+    )
+    .expect_err("second version");
+    assert!(
+      error.contains("a shader has more than one #version"),
+      "{error}"
+    );
+    fragment(
+      "#version 100\nprecision mediump float;\nvoid main(){ gl_FragColor = vec4(1.0); }\n",
+      false,
+      ShaderCaps::default(),
+    )
+    .expect("one version");
+    let error = fragment(
+      "precision mediump float;\nvoid main(){\n  const vec4 v = vec4(normalize(vec4(1)));\n  const vec4 v1 = vec4(clamp(1.0, .20, 3.0));\n  float f = 1.0;\n  const vec4 v2 = vec4(float(vec4(1,2,3,f)));\n  gl_FragColor = v + v1 + v2;\n}\n",
+      false,
+      ShaderCaps::default(),
+    )
+    .expect_err("non-constant const");
+    assert!(
+      error.contains("a const cannot use a non-constant value"),
+      "{error}"
+    );
+    fragment(
+      "precision mediump float;\nvoid main(){\n  const vec4 v = vec4(normalize(vec4(1)));\n  const vec4 v1 = vec4(clamp(1.0, .20, 3.0));\n  gl_FragColor = v + v1;\n}\n",
+      false,
+      ShaderCaps::default(),
+    )
+    .expect("builtin const");
+    let error = fragment(
+      "precision mediump float;\nvec2 func(){ return vec2(1.0); }\nvoid main(){ const vec3 v = vec3(1.0, func()); gl_FragColor = vec4(v, 1.0); }\n",
+      false,
+      ShaderCaps::default(),
+    )
+    .expect_err("user function");
+    assert!(
+      error.contains("a const cannot call a user function"),
+      "{error}"
+    );
+    fragment(
+      "precision mediump float;\nvec2 func(){ return vec2(1.0); }\nvoid main(){ gl_FragColor = vec4(func(), 0.0, 1.0); }\n",
+      false,
+      ShaderCaps::default(),
+    )
+    .expect("call outside const");
+    let error = fragment(
+      "precision mediump float;\nvoid main(){ int i = 1; float f = 1.2; float result = f * i; gl_FragColor = vec4(result); }\n",
+      false,
+      ShaderCaps::default(),
+    )
+    .expect_err("float times int");
+    assert!(error.contains("no implicit conversion"), "{error}");
+    fragment(
+      "precision mediump float;\nvoid main(){ float f = 1.2; float result = f * 2.0; gl_FragColor = vec4(result); }\n",
+      false,
+      ShaderCaps::default(),
+    )
+    .expect("float times float");
+    fragment(
+      "#version 300 es\nprecision mediump float;\nout vec4 o;\nvoid main(){ int i = 1; float f = 1.2; float result = f * i; o = vec4(result); }\n",
+      true,
+      ShaderCaps::default(),
+    )
+    .expect("essl3 converts");
+    let error = fragment(
+      "precision mediump float;\nvoid main(){ float f1, f2; int i; bool b; float f3 = b ? i : f2; gl_FragColor = vec4(f3); }\n",
+      false,
+      ShaderCaps::default(),
+    )
+    .expect_err("mixed ternary");
+    assert!(
+      error.contains("ternary branches have different types"),
+      "{error}"
+    );
+    fragment(
+      "precision mediump float;\nvoid main(){ float f1, f2; bool b; gl_FragColor = vec4(b ? f1 : f2); }\n",
+      false,
+      ShaderCaps::default(),
+    )
+    .expect("matching ternary");
+    let error = fragment(
+      "precision mediump float;\nvoid main(){ vec3 v; gl_FragColor = vec4(v, v, v); }\n",
+      false,
+      ShaderCaps::default(),
+    )
+    .expect_err("extra components");
+    assert!(
+      error.contains("a constructor has too many arguments"),
+      "{error}"
+    );
+    fragment(
+      "precision mediump float;\nvoid main(){ vec3 v; gl_FragColor = vec4(v, 1.0); }\n",
+      false,
+      ShaderCaps::default(),
+    )
+    .expect("vec3 plus scalar");
+    fragment(
+      "precision mediump float;\nvoid main(){ gl_FragColor = vec4(1.0); }\n",
+      false,
+      ShaderCaps::default(),
+    )
+    .expect("scalar constructor");
   }
 
   #[test]
