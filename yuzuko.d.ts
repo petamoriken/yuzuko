@@ -18445,6 +18445,11 @@ interface GPURenderPassEncoder {
    *
    * A bundle from another device invalidates the encoder.
    *
+   * A bundle whose depth or stencil is writable while that aspect is
+   * read-only on the pass invalidates the pass. `finish` reports that error.
+   * The descriptor flags are compared even when the format has only one of
+   * those aspects.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPURenderPassEncoder/executeBundles)
    */
   executeBundles(bundles: GPURenderBundle[]): void;

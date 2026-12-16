@@ -123,6 +123,11 @@ struct DepthTarget {
   stencil_ops: Option<wgpu::Operations<u32>>,
   destroyed: Arc<AtomicBool>,
   device_id: u64,
+  /// The attachment's `depthReadOnly` and `stencilReadOnly`, including an
+  /// aspect the format does not have. `executeBundles` compares these with
+  /// the bundle descriptor, not with the value wgpu stores.
+  depth_read_only: bool,
+  stencil_read_only: bool,
   /// Load and store do not match the read-only flag for an aspect the
   /// format has, the view is invalid, or `depthClearValue` is unusable.
   /// `beginRenderPass` still returns; `finish` reports it.
@@ -266,6 +271,11 @@ struct BundleSlot {
   /// does not open a usage scope.
   texture_uses: Vec<resource::TextureUse>,
   invalid: bool,
+  /// Descriptor flags when the bundle has a depth-stencil format. `None`
+  /// when it does not. A missing aspect stays at the descriptor value;
+  /// wgpu still records that aspect as read-only so the encoder can be built.
+  depth_read_only: Option<bool>,
+  stencil_read_only: Option<bool>,
   max_vertex_buffers: u32,
   /// `pushDebugGroup` depth. An empty pop, or a group left open at `finish`,
   /// invalidates the bundle. wgpu 30's bundle encoder has no debug commands.
@@ -1531,6 +1541,8 @@ impl GpuRenderPass {
     let mut draws = 0u64;
     let mut rejected = false;
     let mut texture_uses = Vec::new();
+    let mut depth_flags = Vec::new();
+    let mut stencil_flags = Vec::new();
     for index in 0..array.length() {
       let value = js::read_index(scope, array, index)?;
       let bundle = host_bundle(scope, value).ok_or_else(|| {
@@ -1542,13 +1554,25 @@ impl GpuRenderPass {
         continue;
       }
       texture_uses.extend_from_slice(&bundle.texture_uses);
+      depth_flags.push(bundle.depth_read_only);
+      stencil_flags.push(bundle.stencil_read_only);
       match &bundle.bundle {
         Some(inner) => recorded.push(inner.clone()),
         None => rejected = true,
       }
     }
     self.with_render(|record| {
+      let readonly_mismatch = record.depth.as_ref().is_some_and(|pass| {
+        depth_flags
+          .iter()
+          .zip(&stencil_flags)
+          .any(|(depth, stencil)| {
+            depth.is_some_and(|flag| pass.depth_read_only && !flag)
+              || stencil.is_some_and(|flag| pass.stencil_read_only && !flag)
+          })
+      });
       if rejected
+        || readonly_mismatch
         || resource::extend_texture_uses(
           &mut record.texture_uses,
           &texture_uses,
@@ -2037,6 +2061,22 @@ pub fn create_bundle_encoder(
   let sample_count = resource::allowed_sample_count(
     js::field_u32(scope, object, "sampleCount")?.unwrap_or(1),
   )?;
+  let depth_read_only = if depth.is_some() {
+    Some(
+      js::get(scope, object, "depthReadOnly")?
+        .is_some_and(|value| value.boolean_value(scope)),
+    )
+  } else {
+    None
+  };
+  let stencil_read_only = if depth.is_some() {
+    Some(
+      js::get(scope, object, "stencilReadOnly")?
+        .is_some_and(|value| value.boolean_value(scope)),
+    )
+  } else {
+    None
+  };
   ensure_vertex_pad(&handle.device);
   let id = NEXT_BUNDLE.fetch_add(1, Ordering::Relaxed);
   BUNDLES.with(|bundles| {
@@ -2051,6 +2091,8 @@ pub fn create_bundle_encoder(
         commands: Vec::new(),
         texture_uses: Vec::new(),
         invalid: false,
+        depth_read_only,
+        stencil_read_only,
         max_vertex_buffers: crate::state::validation_limits(device_id)
           .map(|limits| limits.max_vertex_buffers)
           .unwrap_or_else(|_| handle.device.limits().max_vertex_buffers),
@@ -2439,6 +2481,8 @@ impl GpuRenderBundleEncoder {
           draws: 0,
           device_id: self.device_id,
           texture_uses: Vec::new(),
+          depth_read_only: None,
+          stencil_read_only: None,
           label: ObjectLabel::new(descriptor_label(scope, descriptor)?),
         }));
       }
@@ -2461,6 +2505,8 @@ impl GpuRenderBundleEncoder {
     let unbalanced = slot.debug_depth != 0;
     let device_id = slot.device_id;
     let texture_uses = slot.texture_uses.clone();
+    let depth_read_only = slot.depth_read_only;
+    let stencil_read_only = slot.stencil_read_only;
     // An invalid bundle is not built. An empty stand-in would still be
     // executed by the parent pass, and that pass keeps a Metal command
     // buffer when the test does not submit it.
@@ -2474,6 +2520,8 @@ impl GpuRenderBundleEncoder {
         draws,
         device_id,
         texture_uses,
+        depth_read_only,
+        stencil_read_only,
         label: ObjectLabel::new(descriptor_label(scope, descriptor)?),
       }));
     }
@@ -2499,6 +2547,8 @@ impl GpuRenderBundleEncoder {
       draws,
       device_id,
       texture_uses,
+      depth_read_only,
+      stencil_read_only,
       label: ObjectLabel::new(descriptor_label(scope, descriptor)?),
     }))
   }
@@ -2580,6 +2630,9 @@ pub struct GpuRenderBundle {
   draws: u64,
   device_id: u64,
   texture_uses: Vec<resource::TextureUse>,
+  /// See `BundleSlot`. Compared with the pass at `executeBundles`.
+  depth_read_only: Option<bool>,
+  stencil_read_only: Option<bool>,
   label: ObjectLabel,
 }
 
@@ -3650,6 +3703,10 @@ fn depth_target(
   let ops_invalid = view.invalid
     || matches!(depth_ops, AspectOps::Invalid)
     || matches!(stencil_ops, AspectOps::Invalid);
+  let depth_read_only = js::get(scope, attachment, "depthReadOnly")?
+    .is_some_and(|value| value.boolean_value(scope));
+  let stencil_read_only = js::get(scope, attachment, "stencilReadOnly")?
+    .is_some_and(|value| value.boolean_value(scope));
   Ok(Some(DepthTarget {
     destroyed: view.destroyed,
     view: view.view,
@@ -3662,6 +3719,8 @@ fn depth_target(
       AspectOps::None | AspectOps::Invalid => None,
     },
     device_id: view.device_id,
+    depth_read_only,
+    stencil_read_only,
     ops_invalid,
   }))
 }

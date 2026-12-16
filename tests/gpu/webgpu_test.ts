@@ -1552,6 +1552,110 @@ Yuzuko.test("a render bundle draws the triangle", async () => {
   device.queue.submit([encoder.finish()]);
   const pixel = channels(await readPixel(device, color, 8, 8), "rgba8unorm");
   assert(pixel.g > 200 && pixel.r < 40 && pixel.b < 40, "bundle center");
+
+  const stencil = device.createTexture({
+    size: [1, 1],
+    format: "stencil8",
+    usage: GPUTextureUsage.RENDER_ATTACHMENT,
+  });
+  const depthOnly = device.createTexture({
+    size: [1, 1],
+    format: "depth16unorm",
+    usage: GPUTextureUsage.RENDER_ATTACHMENT,
+  });
+  const expectBundle = async (
+    format: "stencil8" | "depth16unorm",
+    view: GPUTextureView,
+    passDepth: boolean,
+    passStencil: boolean,
+    bundleDepth: boolean,
+    bundleStencil: boolean,
+    label: string,
+  ) => {
+    const bundle = device.createRenderBundleEncoder({
+      colorFormats: [],
+      depthStencilFormat: format,
+      depthReadOnly: bundleDepth,
+      stencilReadOnly: bundleStencil,
+    }).finish();
+    const depthStencilAttachment: GPURenderPassDepthStencilAttachment = {
+      view,
+      depthReadOnly: passDepth,
+      stencilReadOnly: passStencil,
+    };
+    if (format !== "stencil8" && !passDepth) {
+      depthStencilAttachment.depthLoadOp = "clear";
+      depthStencilAttachment.depthStoreOp = "store";
+      depthStencilAttachment.depthClearValue = 1;
+    }
+    if (format !== "depth16unorm" && !passStencil) {
+      depthStencilAttachment.stencilLoadOp = "clear";
+      depthStencilAttachment.stencilStoreOp = "store";
+    }
+    device.pushErrorScope("validation");
+    const encoder = device.createCommandEncoder();
+    const pass = encoder.beginRenderPass({
+      colorAttachments: [],
+      depthStencilAttachment,
+    });
+    pass.executeBundles([bundle]);
+    pass.end();
+    encoder.finish();
+    const error = await device.popErrorScope();
+    const expectError = (passDepth && !bundleDepth)
+      || (passStencil && !bundleStencil);
+    assert(
+      expectError
+        ? error instanceof GPUValidationError
+        : error === null,
+      label,
+    );
+  };
+  await expectBundle(
+    "stencil8",
+    stencil.createView(),
+    false,
+    false,
+    false,
+    false,
+    "stencil8 writable bundle",
+  );
+  await expectBundle(
+    "stencil8",
+    stencil.createView(),
+    true,
+    false,
+    false,
+    false,
+    "stencil8 depth read-only mismatch",
+  );
+  await expectBundle(
+    "stencil8",
+    stencil.createView(),
+    true,
+    false,
+    true,
+    false,
+    "stencil8 depth read-only match",
+  );
+  await expectBundle(
+    "depth16unorm",
+    depthOnly.createView(),
+    false,
+    true,
+    false,
+    false,
+    "depth16unorm stencil read-only mismatch",
+  );
+  await expectBundle(
+    "depth16unorm",
+    depthOnly.createView(),
+    false,
+    true,
+    false,
+    true,
+    "depth16unorm stencil read-only match",
+  );
   device.destroy();
 });
 
