@@ -1925,10 +1925,14 @@ impl Engine {
     src_a: u32,
     dst_a: u32,
   ) {
+    // `SRC_ALPHA_SATURATE` is a source factor. A destination factor records
+    // `INVALID_ENUM` until `WEBGL_blend_func_extended` is enabled.
     if blend_factor(src_rgb).is_none()
       || blend_factor(dst_rgb).is_none()
       || blend_factor(src_a).is_none()
       || blend_factor(dst_a).is_none()
+      || dst_rgb == 0x0308
+      || dst_a == 0x0308
     {
       self.set_error(INVALID_ENUM);
       return;

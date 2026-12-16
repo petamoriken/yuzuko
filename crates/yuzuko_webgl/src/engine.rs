@@ -3006,6 +3006,34 @@ mod tests {
   }
 
   #[test]
+  fn src_alpha_saturate_is_not_a_destination_factor() {
+    let mut engine = Engine::create(1, 1, 1, Attrs::default()).expect("gpu");
+    engine.blend_func(0x0308, 1);
+    assert_eq!(engine.error(), 0);
+    let state = engine.fixed_state();
+    assert_eq!(state.src_rgb, 0x0308);
+    assert_eq!(state.dst_rgb, 1);
+    assert_eq!(state.src_alpha, 0x0308);
+    assert_eq!(state.dst_alpha, 1);
+
+    engine.blend_func(1, 0x0308);
+    assert_eq!(engine.error(), INVALID_ENUM);
+    let state = engine.fixed_state();
+    assert_eq!(state.src_rgb, 0x0308);
+    assert_eq!(state.dst_rgb, 1);
+    assert_eq!(state.dst_alpha, 1);
+
+    engine.blend_func_separate(1, 0x0308, 1, 0);
+    assert_eq!(engine.error(), INVALID_ENUM);
+    engine.blend_func_separate(1, 0, 1, 0x0308);
+    assert_eq!(engine.error(), INVALID_ENUM);
+    let state = engine.fixed_state();
+    assert_eq!(state.dst_rgb, 1);
+    assert_eq!(state.dst_alpha, 1);
+    assert_eq!(state.src_rgb, 0x0308);
+  }
+
+  #[test]
   fn texture_max_anisotropy_keeps_the_set_float() {
     use crate::texture::TexParameter;
 
