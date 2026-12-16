@@ -3006,13 +3006,13 @@ fn extract_with(
       frag_depth,
     )?;
   }
-  let tokens = expand_macros(
+  let tokens = brace_unbraced_declarations(&expand_macros(
     strip(raw)?,
     draw_buffers,
     derivatives,
     texture_lod,
     frag_depth,
-  )?;
+  )?);
   let mut out = Vec::new();
   let mut members = Vec::new();
   let mut samplers = Vec::new();
@@ -3262,6 +3262,172 @@ fn parse_struct(
     cursor += 1;
   }
   Err("expected ';' after a struct".to_string())
+}
+
+fn ident_is(tokens: &[Tok], index: usize, name: &str) -> bool {
+  matches!(tokens.get(index), Some(Tok::Ident(text)) if text == name)
+}
+
+fn next_code(tokens: &[Tok], mut index: usize) -> Option<usize> {
+  while index < tokens.len() {
+    if !matches!(tokens[index], Tok::Space(_) | Tok::Line(_)) {
+      return Some(index);
+    }
+    index += 1;
+  }
+  None
+}
+
+fn copy_through(tokens: &[Tok], out: &mut Vec<Tok>, from: usize, to: usize) {
+  out.extend(tokens[from..to].iter().cloned());
+}
+
+/// naga keeps a variable declared as an `if` or `else` statement in the
+/// enclosing block. GLSL scopes that variable to the statement, so the
+/// declaration is wrapped in braces. An assignment statement is left as it
+/// is, which keeps a dangling `else` attached to the inner `if`.
+fn brace_unbraced_declarations(tokens: &[Tok]) -> Vec<Tok> {
+  let mut out = Vec::with_capacity(tokens.len());
+  let mut index = 0;
+  while index < tokens.len() {
+    if ident_is(tokens, index, "if") {
+      index = rewrite_if(tokens, index, &mut out);
+    } else {
+      out.push(tokens[index].clone());
+      index += 1;
+    }
+  }
+  out
+}
+
+fn rewrite_if(tokens: &[Tok], mut index: usize, out: &mut Vec<Tok>) -> usize {
+  out.push(tokens[index].clone());
+  index += 1;
+  let Some(open) = next_code(tokens, index) else {
+    copy_through(tokens, out, index, tokens.len());
+    return tokens.len();
+  };
+  if !matches!(tokens[open], Tok::Sym('(')) {
+    return index;
+  }
+  let Some(close) = matching_close(tokens, open) else {
+    copy_through(tokens, out, index, tokens.len());
+    return tokens.len();
+  };
+  copy_through(tokens, out, index, close + 1);
+  index = rewrite_controlled(tokens, close + 1, out);
+  let Some(else_at) = next_code(tokens, index) else {
+    copy_through(tokens, out, index, tokens.len());
+    return tokens.len();
+  };
+  if !ident_is(tokens, else_at, "else") {
+    return index;
+  }
+  copy_through(tokens, out, index, else_at + 1);
+  rewrite_controlled(tokens, else_at + 1, out)
+}
+
+fn rewrite_controlled(
+  tokens: &[Tok],
+  mut index: usize,
+  out: &mut Vec<Tok>,
+) -> usize {
+  let Some(at) = next_code(tokens, index) else {
+    copy_through(tokens, out, index, tokens.len());
+    return tokens.len();
+  };
+  copy_through(tokens, out, index, at);
+  index = at;
+  if ident_is(tokens, index, "if") {
+    return rewrite_if(tokens, index, out);
+  }
+  if matches!(tokens[index], Tok::Sym('{')) {
+    return rewrite_block(tokens, index, out);
+  }
+  if declaration_starts(tokens, index) {
+    out.push(Tok::Sym('{'));
+    out.push(Tok::Space(" ".to_string()));
+    index = copy_until_semicolon(tokens, index, out);
+    out.push(Tok::Space(" ".to_string()));
+    out.push(Tok::Sym('}'));
+    return index;
+  }
+  copy_until_semicolon(tokens, index, out)
+}
+
+fn rewrite_block(
+  tokens: &[Tok],
+  mut index: usize,
+  out: &mut Vec<Tok>,
+) -> usize {
+  out.push(tokens[index].clone());
+  index += 1;
+  let mut depth = 1i32;
+  while index < tokens.len() && depth > 0 {
+    if ident_is(tokens, index, "if") {
+      index = rewrite_if(tokens, index, out);
+      continue;
+    }
+    match &tokens[index] {
+      Tok::Sym('{') => depth += 1,
+      Tok::Sym('}') => depth -= 1,
+      _ => {}
+    }
+    out.push(tokens[index].clone());
+    index += 1;
+  }
+  index
+}
+
+fn declaration_starts(tokens: &[Tok], mut index: usize) -> bool {
+  for _ in 0..3 {
+    let Tok::Ident(name) = &tokens[index] else {
+      return false;
+    };
+    if matches!(
+      name.as_str(),
+      "const" | "lowp" | "mediump" | "highp" | "invariant"
+    ) {
+      let Some(next) = next_code(tokens, index + 1) else {
+        return false;
+      };
+      index = next;
+      continue;
+    }
+    if classify_type(name).is_none() {
+      return false;
+    }
+    let Some(after) = next_code(tokens, index + 1) else {
+      return false;
+    };
+    return !matches!(tokens[after], Tok::Sym('('));
+  }
+  false
+}
+
+fn copy_until_semicolon(
+  tokens: &[Tok],
+  mut index: usize,
+  out: &mut Vec<Tok>,
+) -> usize {
+  let mut parens = 0i32;
+  let mut braces = 0i32;
+  while index < tokens.len() {
+    match &tokens[index] {
+      Tok::Sym('(') => parens += 1,
+      Tok::Sym(')') => parens -= 1,
+      Tok::Sym('{') => braces += 1,
+      Tok::Sym('}') => braces -= 1,
+      Tok::Sym(';') if parens == 0 && braces == 0 => {
+        out.push(tokens[index].clone());
+        return index + 1;
+      }
+      _ => {}
+    }
+    out.push(tokens[index].clone());
+    index += 1;
+  }
+  index
 }
 
 /// Desktop GLSL nests one structure inside another. GLSL ES section 4.1.8
@@ -10034,6 +10200,37 @@ void main()
       error.contains("#version 300 es requires WebGL 2"),
       "{error}"
     );
+  }
+
+  #[test]
+  fn an_unbraced_if_declaration_is_scoped_to_that_statement() {
+    let caps = ShaderCaps::default();
+    let compiled = fragment(
+      "precision mediump float;\nvoid main() {\n  int k = 3;\n  if (true) int g = k = 4;\n  else int q = k = 5;\n  if (true) int g = 4;\n  else int k = 10;\n  if (true) { int g = 10; }\n  else { int k = 20; }\n  gl_FragColor = vec4(float(k));\n}\n",
+      false,
+      caps,
+    )
+    .expect("statement scope");
+    assert!(compiled.contains("{ int g = k = 4; }"), "{compiled}");
+    assert!(compiled.contains("{ int k = 10; }"), "{compiled}");
+    fragment(
+      "precision mediump float;\nvoid main() {\n  int k = 3;\n  if (true) int g = k = 4;\n  else int q = k = 5;\n  g = 3;\n  gl_FragColor = vec4(float(k));\n}\n",
+      false,
+      caps,
+    )
+    .expect_err("use after the statement");
+    fragment(
+      "precision mediump float;\nvoid main() {\n  int k = 3;\n  if (true) k = 4;\n  else k = 5;\n  gl_FragColor = vec4(float(k));\n}\n",
+      false,
+      caps,
+    )
+    .expect("assignment statement");
+    fragment(
+      "precision mediump float;\nvoid main() {\n  int k = 0;\n  if (true) if (false) int g = 1;\n  else int q = 2;\n  gl_FragColor = vec4(float(k));\n}\n",
+      false,
+      caps,
+    )
+    .expect("dangling else stays on the inner if");
   }
 
   #[test]
