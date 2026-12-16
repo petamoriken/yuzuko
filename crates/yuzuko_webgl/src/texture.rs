@@ -1967,7 +1967,11 @@ impl Engine {
     };
     let width = geometry.size[0] as u32;
     let height = geometry.size[1] as u32;
-    if width > 4096 || height > 4096 || level > 16 {
+    // Level 0 through log2(4096). A later level, or a size past the
+    // edge shifted by the level, is `INVALID_VALUE`.
+    if level > MAX_TEXTURE_EDGE.ilog2() as i32
+      || !dimensions_allowed(target, level, width, height, 1)
+    {
       self.set_error(INVALID_VALUE);
       return;
     }

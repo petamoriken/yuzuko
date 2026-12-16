@@ -2833,6 +2833,40 @@ mod tests {
   }
 
   #[test]
+  fn compressed_mip_level_cannot_exceed_the_shifted_edge() {
+    let mut engine = Engine::create(1, 1, 1, Attrs::default()).expect("gpu");
+    if !engine.enable_extension("WEBGL_compressed_texture_s3tc") {
+      return;
+    }
+    let texture = engine.create_texture();
+    engine.bind_texture(0x0DE1, texture);
+    let block = crate::texture::CompressedGeom {
+      offset: [0, 0],
+      size: [4, 4],
+      depth: 1,
+      z: 0,
+      border: 0,
+      sub: false,
+    };
+    engine.compressed_tex_image_2d(0x0DE1, 0, 0x83F0, block, &[0; 8]);
+    assert_eq!(engine.error(), 0, "level 0");
+    let wide = crate::texture::CompressedGeom {
+      size: [256, 256],
+      ..block
+    };
+    engine.compressed_tex_image_2d(0x0DE1, 13, 0x83F0, wide, &[0; 8]);
+    assert_eq!(engine.error(), 0x0501, "level 13");
+    engine.compressed_tex_image_2d(0x0DE1, 12, 0x83F0, wide, &[0; 8]);
+    assert_eq!(engine.error(), 0x0501, "level 12");
+    let one = crate::texture::CompressedGeom {
+      size: [1, 1],
+      ..block
+    };
+    engine.compressed_tex_image_2d(0x0DE1, 12, 0x83F0, one, &[0; 8]);
+    assert_eq!(engine.error(), 0, "level 12 one texel");
+  }
+
+  #[test]
   fn draw_elements_and_clip_z_are_kept() {
     let mut engine = Engine::create(1, 1, 1, Attrs::default()).expect("gpu");
     let vertices = engine.create_buffer();
