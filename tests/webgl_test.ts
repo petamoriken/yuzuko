@@ -2325,6 +2325,38 @@ Yuzuko.test("debug shaders, multi-draw, and completion status", () => {
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     assert(gl.getError() === gl.NO_ERROR, "aniso draw");
   }
+
+  const unlinked = gl.createProgram();
+  assert(unlinked, "unlinked program");
+  gl.useProgram(unlinked);
+  assert(gl.getError() === gl.INVALID_OPERATION, "unlinked use");
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  assert(gl.getError() === gl.NO_ERROR, "unlinked use keeps the program");
+  const holder = gl.createProgram();
+  const attached = gl.createShader(gl.FRAGMENT_SHADER);
+  assert(holder && attached, "attached shader");
+  gl.shaderSource(
+    attached,
+    "precision mediump float;\nvoid main(){ gl_FragColor = vec4(0.0, 1.0, 0.0, 1.0); }\n",
+  );
+  gl.compileShader(attached);
+  gl.attachShader(holder, attached);
+  gl.deleteShader(attached);
+  gl.compileShader(attached);
+  assert(
+    gl.getShaderParameter(attached, gl.COMPILE_STATUS) === true,
+    "deleted attached shader",
+  );
+  assert(gl.getError() === gl.NO_ERROR, "deleted attached shader error");
+  gl.deleteProgram(holder);
+  gl.compileShader(attached);
+  assert(gl.getError() === gl.INVALID_VALUE, "shader deleted with program");
+  gl.deleteProgram(program);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  assert(gl.getError() === gl.NO_ERROR, "deleted current program");
+  gl.useProgram(null);
+  gl.linkProgram(program);
+  assert(gl.getError() === gl.INVALID_VALUE, "program deleted when unused");
 });
 
 Yuzuko.test("texture units reach TEXTURE31", () => {

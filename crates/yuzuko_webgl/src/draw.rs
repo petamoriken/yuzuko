@@ -66,6 +66,8 @@ struct Shader {
   caps: glsl::ShaderCaps,
   /// Desktop GLSL 450 produced by the last successful compile.
   translated: String,
+  /// `deleteShader` has run. An attached shader stays until it is detached.
+  deleted: bool,
 }
 
 #[derive(Clone)]
@@ -85,6 +87,8 @@ struct Program {
   linked: Option<Linked>,
   /// Varyings recorded before link. Absent until `transformFeedbackVaryings`.
   feedback: Option<FeedbackRequest>,
+  /// `deleteProgram` has run. The current program stays until another is used.
+  deleted: bool,
 }
 
 struct Linked {
@@ -918,6 +922,7 @@ impl Engine {
         log: String::new(),
         caps: glsl::ShaderCaps::default(),
         translated: String::new(),
+        deleted: false,
       })
       .data()
       .as_ffi()
@@ -947,7 +952,7 @@ impl Engine {
 
   pub fn compile_shader(&mut self, shader: u64) {
     let Some(record) = self.draw.shaders.get(key(shader)) else {
-      self.set_error(INVALID_OPERATION);
+      self.set_error(INVALID_VALUE);
       return;
     };
     let source = record.source.clone();
@@ -1012,6 +1017,7 @@ impl Engine {
         generation: 0,
         linked: None,
         feedback: None,
+        deleted: false,
       })
       .data()
       .as_ffi()
@@ -1067,6 +1073,7 @@ impl Engine {
       return;
     };
     record.shaders.remove(index);
+    self.release_shader(shader_key);
   }
 
   pub fn bind_attrib_location(&mut self, program: u64, index: u32, name: &str) {
@@ -1090,7 +1097,7 @@ impl Engine {
   pub fn link_program(&mut self, program: u64) {
     let program_key = key::<ProgramKey>(program);
     let Some(record) = self.draw.programs.get(program_key) else {
-      self.set_error(INVALID_OPERATION);
+      self.set_error(INVALID_VALUE);
       return;
     };
     if self.feedback_program_locked(program_key) {
@@ -1324,7 +1331,11 @@ impl Engine {
       None
     } else {
       let key = key::<ProgramKey>(program);
-      if self.draw.programs.get(key).is_none() {
+      let Some(record) = self.draw.programs.get(key) else {
+        self.set_error(INVALID_OPERATION);
+        return;
+      };
+      if !record.link_ok {
         self.set_error(INVALID_OPERATION);
         return;
       }
@@ -1334,7 +1345,18 @@ impl Engine {
       self.set_error(INVALID_OPERATION);
       return;
     }
+    let previous = self.draw.program;
     self.draw.program = next;
+    if previous != next
+      && let Some(previous) = previous
+      && self
+        .draw
+        .programs
+        .get(previous)
+        .is_some_and(|program| program.deleted)
+    {
+      self.destroy_program(previous);
+    }
   }
 
   pub fn attrib_location(&mut self, program: u64, name: &str) -> i32 {
@@ -4252,12 +4274,12 @@ impl Engine {
       return;
     }
     let key = key::<ShaderKey>(shader);
-    if self.draw.shaders.remove(key).is_none() {
+    let Some(record) = self.draw.shaders.get_mut(key) else {
       return;
-    }
-    for program in self.draw.programs.values_mut() {
-      program.shaders.retain(|item| *item != key);
-    }
+    };
+    // An attached shader stays until every program detaches it.
+    record.deleted = true;
+    self.release_shader(key);
   }
 
   pub fn has_program(&self, program: u64) -> bool {
@@ -4269,11 +4291,47 @@ impl Engine {
       return;
     }
     let key = key::<ProgramKey>(program);
-    if self.draw.programs.remove(key).is_none() {
+    if self.draw.programs.get(key).is_none() {
       return;
     }
     if self.draw.program == Some(key) {
+      // The installed program stays until `useProgram` selects another.
+      if let Some(record) = self.draw.programs.get_mut(key) {
+        record.deleted = true;
+      }
+      return;
+    }
+    self.destroy_program(key);
+  }
+
+  fn destroy_program(&mut self, key: ProgramKey) {
+    let Some(program) = self.draw.programs.remove(key) else {
+      return;
+    };
+    if self.draw.program == Some(key) {
       self.draw.program = None;
+    }
+    for shader in program.shaders {
+      self.release_shader(shader);
+    }
+  }
+
+  fn shader_attached(&self, key: ShaderKey) -> bool {
+    self
+      .draw
+      .programs
+      .values()
+      .any(|program| program.shaders.contains(&key))
+  }
+
+  fn release_shader(&mut self, key: ShaderKey) {
+    let flagged = self
+      .draw
+      .shaders
+      .get(key)
+      .is_some_and(|shader| shader.deleted);
+    if flagged && !self.shader_attached(key) {
+      self.draw.shaders.remove(key);
     }
   }
 
