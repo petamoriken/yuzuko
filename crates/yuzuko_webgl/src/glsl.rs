@@ -2883,6 +2883,36 @@ fn boolean_type(name: &str) -> bool {
   )
 }
 
+/// Appendix A of GLSL ES 1.00 does not require `while` or `do-while`. WebGL
+/// rejects both so a shader stays portable. GLSL ES 3.00 has both, and a
+/// `for` loop stays legal.
+fn reject_essl1_loops(
+  tokens: &[Tok],
+  draw_buffers: bool,
+  derivatives: bool,
+  texture_lod: bool,
+  frag_depth: bool,
+) -> Result<(), String> {
+  let mut macros =
+    extension_macros(draw_buffers, derivatives, texture_lod, frag_depth);
+  let mut conds = Vec::new();
+  for token in tokens {
+    if let Tok::Line(text) = token {
+      apply_directive(text, &mut macros, &mut conds)?;
+      continue;
+    }
+    if !cond_live(&conds) {
+      continue;
+    }
+    if let Tok::Ident(name) = token
+      && (name == "while" || name == "do")
+    {
+      return Err("GLSL ES 1.00 has no while or do-while loop".to_string());
+    }
+  }
+  Ok(())
+}
+
 fn extract_with(
   source: &str,
   draw_buffers: bool,
@@ -2911,6 +2941,15 @@ fn extract_with(
     texture_lod,
     frag_depth,
   )?;
+  if !essl3 {
+    reject_essl1_loops(
+      &expanded,
+      draw_buffers,
+      derivatives,
+      texture_lod,
+      frag_depth,
+    )?;
+  }
   if essl3 {
     reject_defaultless_samplers(
       &expanded,
@@ -9690,6 +9729,45 @@ void main() {
       caps,
     )
     .expect_err("essl3 bool");
+  }
+
+  #[test]
+  fn essl1_rejects_while_and_do_loops() {
+    let caps = ShaderCaps::default();
+    let error = fragment(
+      "precision mediump float;\nvoid main(){ int k = 0; while (k < 5) { k++; } gl_FragColor = vec4(float(k)); }\n",
+      false,
+      caps,
+    )
+    .expect_err("while");
+    assert!(
+      error.contains("GLSL ES 1.00 has no while or do-while loop"),
+      "{error}"
+    );
+    fragment(
+      "precision mediump float;\nvoid main(){ int k = 0; do { k++; } while (k < 5); gl_FragColor = vec4(float(k)); }\n",
+      false,
+      caps,
+    )
+    .expect_err("do");
+    fragment(
+      "precision mediump float;\nvoid main(){ float k = 0.0; for (int i = 0; i < 2; i++) { k += 1.0; } gl_FragColor = vec4(k); }\n",
+      false,
+      caps,
+    )
+    .expect("for");
+    fragment(
+      "#if 0\nwhile (true) {}\ndo {} while (false);\n#endif\nprecision mediump float;\nvoid main(){ gl_FragColor = vec4(1.0); }\n",
+      false,
+      caps,
+    )
+    .expect("dead loop");
+    fragment(
+      "#version 300 es\nprecision mediump float;\nout vec4 o;\nvoid main(){ int k = 0; while (k < 5) { k++; } do { k++; } while (k < 8); o = vec4(float(k)); }\n",
+      true,
+      caps,
+    )
+    .expect("essl3 loops");
   }
 
   #[test]
