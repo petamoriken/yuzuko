@@ -2294,6 +2294,8 @@ Yuzuko.test("compressed and depth textures sample after the extension", () => {
   );
   gl.generateMipmap(gl.TEXTURE_2D);
   assert(gl.getError() === gl.INVALID_OPERATION, "depth mips");
+  gl.texParameteri(gl.TEXTURE_2D, 0x884c, 0x884e);
+  assert(gl.getError() === gl.INVALID_ENUM, "webgl1 compare");
 
   const gl2 = new OffscreenCanvas(1, 1).getContext("webgl2");
   assert(gl2, "webgl2");
@@ -2314,6 +2316,51 @@ Yuzuko.test("compressed and depth textures sample after the extension", () => {
     new Uint16Array([0xffff]),
   );
   assert(gl2.getError() === gl2.NO_ERROR, "webgl2 depth");
+  const textureInt = gl2.createTexture();
+  gl2.bindTexture(gl2.TEXTURE_2D, textureInt);
+  gl2.texParameteri(gl2.TEXTURE_2D, gl2.TEXTURE_MIN_FILTER, gl2.NEAREST);
+  gl2.texParameteri(gl2.TEXTURE_2D, gl2.TEXTURE_MAG_FILTER, gl2.NEAREST);
+  gl2.texImage2D(
+    gl2.TEXTURE_2D,
+    0,
+    gl2.DEPTH_COMPONENT16,
+    1,
+    1,
+    0,
+    gl2.DEPTH_COMPONENT,
+    gl2.UNSIGNED_INT,
+    new Uint32Array([0xffffffff]),
+  );
+  assert(gl2.getError() === gl2.NO_ERROR, "webgl2 depth int");
+  assert(
+    gl2.getTexParameter(gl2.TEXTURE_2D, gl2.TEXTURE_COMPARE_MODE) === gl2.NONE,
+    "compare default",
+  );
+  assert(
+    gl2.getTexParameter(gl2.TEXTURE_2D, gl2.TEXTURE_COMPARE_FUNC)
+      === gl2.LEQUAL,
+    "compare func default",
+  );
+  gl2.texParameteri(
+    gl2.TEXTURE_2D,
+    gl2.TEXTURE_COMPARE_MODE,
+    gl2.COMPARE_REF_TO_TEXTURE,
+  );
+  assert(gl2.getError() === gl2.NO_ERROR, "compare mode");
+  assert(
+    gl2.getTexParameter(gl2.TEXTURE_2D, gl2.TEXTURE_COMPARE_MODE)
+      === gl2.COMPARE_REF_TO_TEXTURE,
+    "compare stored",
+  );
+  gl2.texParameteri(gl2.TEXTURE_2D, gl2.TEXTURE_COMPARE_FUNC, gl2.GREATER);
+  assert(gl2.getError() === gl2.NO_ERROR, "compare func");
+  assert(
+    gl2.getTexParameter(gl2.TEXTURE_2D, gl2.TEXTURE_COMPARE_FUNC)
+      === gl2.GREATER,
+    "compare func stored",
+  );
+  gl2.texParameteri(gl2.TEXTURE_2D, gl2.TEXTURE_COMPARE_MODE, 1);
+  assert(gl2.getError() === gl2.INVALID_ENUM, "compare bad");
 });
 
 Yuzuko.test("debug shaders, multi-draw, and completion status", () => {

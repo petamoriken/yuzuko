@@ -94,6 +94,11 @@ const DEPTH24_STENCIL8: u32 = 0x88F0;
 const DEPTH32F_STENCIL8: u32 = 0x8CAD;
 const FLOAT_32_UNSIGNED_INT_24_8_REV: u32 = 0x8DAD;
 const TEXTURE_MAX_ANISOTROPY_EXT: u32 = 0x84FE;
+const TEXTURE_COMPARE_MODE: u32 = 0x884C;
+const TEXTURE_COMPARE_FUNC: u32 = 0x884D;
+const COMPARE_REF_TO_TEXTURE: u32 = 0x884E;
+/// Initial `TEXTURE_COMPARE_FUNC`. OpenGL ES 3.0 table 6.10.
+const LEQUAL: u32 = 0x0203;
 
 /// GPU layout of one texture. Unorm8 stays four bytes. Half float is four
 /// binary16 channels and full float is four f32 channels.
@@ -236,6 +241,9 @@ pub struct Texture {
   wrap_t: u32,
   wrap_r: u32,
   anisotropy: u32,
+  /// `NONE` until `COMPARE_REF_TO_TEXTURE`. WebGL 1 rejects the pname.
+  compare_mode: u32,
+  compare_func: u32,
   immutable: bool,
   pub(crate) view: Option<wgpu::TextureView>,
   pub(crate) sampler: Option<wgpu::Sampler>,
@@ -260,6 +268,8 @@ impl Texture {
       wrap_t: REPEAT,
       wrap_r: REPEAT,
       anisotropy: 1,
+      compare_mode: 0,
+      compare_func: LEQUAL,
       immutable: false,
       view: None,
       sampler: None,
@@ -641,10 +651,15 @@ impl Engine {
       return;
     }
     let value = param as u32;
+    let webgl2 = self.version >= 2;
     let valid = match pname {
       TEXTURE_MIN_FILTER => uses_known_min(value),
       TEXTURE_MAG_FILTER => matches!(value, NEAREST | LINEAR),
       TEXTURE_WRAP_S | TEXTURE_WRAP_T | TEXTURE_WRAP_R => is_wrap(value),
+      TEXTURE_COMPARE_MODE if webgl2 => {
+        value == 0 || value == COMPARE_REF_TO_TEXTURE
+      }
+      TEXTURE_COMPARE_FUNC if webgl2 => crate::draw::compare(value).is_some(),
       _ => false,
     };
     if !valid {
@@ -662,6 +677,8 @@ impl Engine {
       TEXTURE_WRAP_S => texture.wrap_s = value,
       TEXTURE_WRAP_T => texture.wrap_t = value,
       TEXTURE_WRAP_R => texture.wrap_r = value,
+      TEXTURE_COMPARE_MODE => texture.compare_mode = value,
+      TEXTURE_COMPARE_FUNC => texture.compare_func = value,
       _ => {}
     }
     if texture.view.is_some() {
@@ -683,6 +700,8 @@ impl Engine {
         texture.wrap_t,
         texture.wrap_r,
         texture.anisotropy,
+        texture.compare_mode,
+        texture.compare_func,
       )
     };
     match pname {
@@ -692,6 +711,8 @@ impl Engine {
       TEXTURE_WRAP_T => Some(stored.3),
       TEXTURE_WRAP_R => Some(stored.4),
       TEXTURE_MAX_ANISOTROPY_EXT if self.caps.anisotropic => Some(stored.5),
+      TEXTURE_COMPARE_MODE if self.version >= 2 => Some(stored.6),
+      TEXTURE_COMPARE_FUNC if self.version >= 2 => Some(stored.7),
       _ => {
         self.set_error(INVALID_ENUM);
         None
@@ -1269,7 +1290,11 @@ impl Engine {
       (DEPTH_COMPONENT, DEPTH_COMPONENT, UNSIGNED_SHORT | UNSIGNED_INT) => true,
       (DEPTH_COMPONENT, DEPTH_COMPONENT, FLOAT) if webgl2 => true,
       (DEPTH_STENCIL, DEPTH_STENCIL, UNSIGNED_INT_24_8) => true,
-      (DEPTH_COMPONENT16, DEPTH_COMPONENT, UNSIGNED_SHORT) if webgl2 => true,
+      (DEPTH_COMPONENT16, DEPTH_COMPONENT, UNSIGNED_SHORT | UNSIGNED_INT)
+        if webgl2 =>
+      {
+        true
+      }
       (DEPTH_COMPONENT24, DEPTH_COMPONENT, UNSIGNED_INT) if webgl2 => true,
       (DEPTH_COMPONENT32F, DEPTH_COMPONENT, FLOAT) if webgl2 => true,
       (DEPTH24_STENCIL8, DEPTH_STENCIL, UNSIGNED_INT_24_8) if webgl2 => true,
@@ -2959,6 +2984,8 @@ fn rebuild(device: &wgpu::Device, queue: &wgpu::Queue, texture: &mut Texture) {
 }
 
 fn make_sampler(device: &wgpu::Device, texture: &Texture) -> wgpu::Sampler {
+  // Depth images are sampled through an RGBA16F view on a non-comparison
+  // binding. A compare function on this sampler fails that binding.
   sampling_sampler(
     device,
     texture.min_filter,
