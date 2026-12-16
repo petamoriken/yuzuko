@@ -4590,6 +4590,12 @@ fn lower_syntax(
       i += 1;
       continue;
     }
+    if let Some(end) = bare_builtin_statement(&tokens, i) {
+      // `strip` already removed `invariant`. The leftover names a built-in
+      // and is not a write. Desktop GLSL rejects the rewritten name here.
+      i = end;
+      continue;
+    }
     if name == "gl_FragColor" {
       if let Some(alias) = &frag_alias {
         out.push(Tok::Ident(alias.clone()));
@@ -7337,6 +7343,27 @@ fn interface_qualifier_before(tokens: &[Tok]) -> bool {
   false
 }
 
+/// The index after a bare `gl_FragColor;`. `strip` has removed `invariant`.
+/// `None` keeps an assignment, a call argument, and a user varying.
+fn bare_builtin_statement(tokens: &[Tok], index: usize) -> Option<usize> {
+  let Tok::Ident(name) = &tokens[index] else {
+    return None;
+  };
+  if !matches!(
+    name.as_str(),
+    "gl_FragColor" | "gl_FragData" | "gl_Position" | "gl_PointSize"
+  ) {
+    return None;
+  }
+  if let Some(prev) = prev_significant(tokens, index)
+    && !matches!(tokens[prev], Tok::Sym(';' | '{' | '}') | Tok::Line(_))
+  {
+    return None;
+  }
+  let semi = next_significant(tokens, index + 1)?;
+  matches!(tokens[semi], Tok::Sym(';')).then_some(semi + 1)
+}
+
 fn gl_declarator(tokens: &[Tok], index: usize) -> bool {
   let Some(prev) = prev_significant(tokens, index) else {
     return false;
@@ -9621,6 +9648,68 @@ void main() {
       ShaderCaps::default(),
     )
     .expect("version first");
+  }
+
+  #[test]
+  fn invariant_fragment_builtins_compile() {
+    let source = "\
+precision mediump float;
+invariant gl_FragColor;
+invariant gl_FragData;
+void main() {
+  gl_FragColor = vec4(0.0, 1.0, 0.0, 1.0);
+}
+";
+    let compiled = fragment(source, false, ShaderCaps::default())
+      .expect("invariant builtins");
+    assert!(
+      compiled.contains("yz_frag_color = vec4(0.0, 1.0, 0.0, 1.0)"),
+      "{compiled}"
+    );
+    assert!(compiled.contains("out vec4 yz_frag_color"), "{compiled}");
+    assert!(!compiled.contains("gl_FragData"), "{compiled}");
+    assert!(!compiled.contains("invariant"), "{compiled}");
+    fragment(
+      "\
+precision mediump float;
+invariant varying vec4 color;
+void main() { gl_FragColor = color; }
+",
+      false,
+      ShaderCaps::default(),
+    )
+    .expect("invariant varying");
+    fragment(
+      "\
+precision mediump float;
+#if 1
+invariant gl_FragColor;
+#endif
+void main() { gl_FragColor = vec4(1.0); }
+",
+      false,
+      ShaderCaps::default(),
+    )
+    .expect("invariant in a live branch");
+    fragment(
+      "\
+precision mediump float;
+#if 0
+invariant gl_FragColor;
+#endif
+void main() { gl_FragColor = vec4(1.0); }
+",
+      false,
+      ShaderCaps::default(),
+    )
+    .expect("invariant in a dead branch");
+    compile_shader(
+      "invariant gl_Position;\nvoid main() { gl_Position = vec4(1.0); }\n",
+      Stage::Vertex,
+      false,
+      ShaderCaps::default(),
+    )
+    .expect("invariant position");
   }
 
   #[test]
