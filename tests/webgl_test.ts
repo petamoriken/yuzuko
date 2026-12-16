@@ -248,6 +248,15 @@ Yuzuko.test("drawElements keeps clip Z of -1 and 1", () => {
   gl.drawElements(gl.TRIANGLES, 3, gl.UNSIGNED_BYTE, 0);
   assert(gl.getError() === gl.NO_ERROR, "draw after rejected offset");
   equal(read(gl, 1, 1), [0, 0, 255, 255], "offset rejected");
+  gl.bufferData(
+    gl.ELEMENT_ARRAY_BUFFER,
+    new Uint16Array([0, 1, 2, 0, 1, 2]),
+    gl.STATIC_DRAW,
+  );
+  gl.drawElements(gl.TRIANGLES, 3, gl.UNSIGNED_SHORT, 1);
+  assert(gl.getError() === gl.INVALID_OPERATION, "unaligned element offset");
+  gl.drawElements(gl.TRIANGLES, 3, gl.UNSIGNED_SHORT, 0);
+  assert(gl.getError() === gl.NO_ERROR, "aligned element offset");
 });
 
 Yuzuko.test("depth, scissor, and cull change later pixels", () => {

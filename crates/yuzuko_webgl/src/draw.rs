@@ -1807,6 +1807,12 @@ impl Engine {
         return;
       }
     };
+    // GLES leaves a misaligned index offset undefined. WebGL records
+    // `INVALID_OPERATION` before the byte range is checked.
+    if !(offset as usize).is_multiple_of(type_size) {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
     if count == 0 || instances == 0 {
       return;
     }
