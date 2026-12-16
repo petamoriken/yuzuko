@@ -2014,7 +2014,9 @@ fn pack_rows(tight: &[u8], width: u32, height: u32, alignment: u32) -> Vec<u8> {
   if stride as usize == row || height == 0 {
     return tight.to_vec();
   }
-  let mut out = vec![0u8; stride as usize * height as usize];
+  // The last row is not padded. `readPixels` sizes the buffer that way.
+  let bytes = stride as usize * (height as usize - 1) + row;
+  let mut out = vec![0u8; bytes];
   for row_index in 0..height as usize {
     let from = row_index * row;
     let to = row_index * stride as usize;
@@ -3002,6 +3004,22 @@ mod tests {
       inside.chunks(4).all(|pixel| pixel == [0, 0, 255, 255]),
       "inside {inside:?}"
     );
+    assert_eq!(engine.error(), 0);
+  }
+
+  #[test]
+  fn pack_alignment_eight_keeps_the_last_row() {
+    let mut engine = Engine::create(1, 2, 2, Attrs::default()).expect("gpu");
+    engine.pack_alignment = 8;
+    engine.clear_color(1.0, 0.4, 0.0, 1.0);
+    engine.clear(COLOR_BUFFER_BIT);
+    let pixels = engine
+      .read_rgba(0, 0, 1, 2, RGBA, UNSIGNED_BYTE)
+      .expect("read");
+    assert_eq!(pixels.len(), 12);
+    assert_eq!(&pixels[0..4], &[255, 102, 0, 255]);
+    assert_eq!(&pixels[4..8], &[0, 0, 0, 0]);
+    assert_eq!(&pixels[8..12], &[255, 102, 0, 255]);
     assert_eq!(engine.error(), 0);
   }
 

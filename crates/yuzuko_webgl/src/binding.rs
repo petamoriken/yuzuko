@@ -2261,9 +2261,9 @@ pub(crate) fn read_pixels(
   if width <= 0 || height <= 0 {
     return Ok(());
   }
-  let packed =
-    pack_rows(&window.pixels, width as usize, height as usize, align);
-  if packed.len() > view.byte_length() {
+  // `read_window` already applied `PACK_ALIGNMENT`. Packing those rows
+  // again reads the next row from the padding.
+  if window.pixels.len() > view.byte_length() {
     gl_error(id, INVALID_OPERATION);
     return Ok(());
   }
@@ -2272,7 +2272,7 @@ pub(crate) fn read_pixels(
     && window.inside_width == width as u32
     && window.inside_height == height as u32;
   if full {
-    return host::write_bytes(scope, view, &packed);
+    return host::write_bytes(scope, view, &window.pixels);
   }
   // A texel outside the framebuffer is not written. The view still has to
   // be large enough for the whole rectangle.
@@ -4565,29 +4565,6 @@ fn upload_canvas(id: u64, mut upload: CanvasUpload) {
     engine.draw.unpack_row_length = row_length;
     engine.draw.unpack_skip_images = skip_images;
   });
-}
-
-fn pack_rows(
-  tight: &[u8],
-  width: usize,
-  height: usize,
-  align: usize,
-) -> Vec<u8> {
-  let align = align.max(1);
-  let row = width.saturating_mul(4);
-  let stride = row.div_ceil(align) * align;
-  let last = stride.saturating_mul(height.saturating_sub(1));
-  let mut out = vec![0u8; last.saturating_add(row)];
-  for y in 0..height {
-    let src = y.saturating_mul(row);
-    let dst = y.saturating_mul(stride);
-    let count = tight.len().saturating_sub(src).min(row);
-    if count == 0 || dst + count > out.len() {
-      break;
-    }
-    out[dst..dst + count].copy_from_slice(&tight[src..src + count]);
-  }
-  out
 }
 
 fn read_i32_sequence(
