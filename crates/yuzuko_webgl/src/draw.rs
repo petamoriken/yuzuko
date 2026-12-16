@@ -4552,7 +4552,9 @@ fn lookup_active(
   uniform: bool,
 ) -> Result<ActiveInfo, u32> {
   let Some(program) = draw.programs.get(key(program)) else {
-    return Err(INVALID_OPERATION);
+    // A deleted program is `INVALID_VALUE`. A program from another
+    // context never reaches this function.
+    return Err(INVALID_VALUE);
   };
   let Some(linked) = program.linked.as_ref() else {
     return Err(INVALID_OPERATION);

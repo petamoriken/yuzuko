@@ -3872,6 +3872,10 @@ Yuzuko.test("a generated name is not an object until it is bound", () => {
   gl.deleteProgram(room);
   assert(gl.getAttribLocation(room, "vector") === -1, "deleted location");
   assert(gl.getError() === gl.INVALID_VALUE, "deleted program");
+  assert(gl.getActiveAttrib(room, 0) === null, "deleted active attrib");
+  assert(gl.getError() === gl.INVALID_VALUE, "deleted active attrib error");
+  assert(gl.getActiveUniform(room, 0) === null, "deleted active uniform");
+  assert(gl.getError() === gl.INVALID_VALUE, "deleted active uniform error");
   const longVertex = gl.createShader(gl.VERTEX_SHADER);
   assert(longVertex, "long vertex");
   gl.shaderSource(
