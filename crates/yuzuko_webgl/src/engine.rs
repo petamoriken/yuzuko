@@ -2449,6 +2449,33 @@ mod tests {
       "#version 300 es\nprecision mediump float;\nin float v_id;\nout vec4 o;\nvoid main(){ o = vec4(v_id / 5.0, 0.0, 0.0, 1.0); }\n",
     );
     assert_eq!(engine.attrib_location(program, "yz_vertex_id"), -1);
+    assert_eq!(engine.program_parameter(program, 0x8B89), Some(2));
+    let builtin = engine.active_info(program, 1, false).expect("gl_VertexID");
+    assert_eq!(builtin.name, "gl_VertexID");
+    assert_eq!(builtin.size, 1);
+    assert_eq!(builtin.type_, 0x1404);
+    assert_eq!(engine.attrib_location(program, "gl_VertexID"), -1);
+    assert_eq!(engine.error(), 0);
+    let both = link_pair(
+      &mut engine,
+      "#version 300 es\nvoid main(){ gl_Position = vec4(float(gl_VertexID), float(gl_InstanceID), 0.0, 1.0); }\n",
+      "#version 300 es\nprecision mediump float;\nout vec4 o;\nvoid main(){ o = vec4(1.0); }\n",
+    );
+    assert_eq!(engine.program_parameter(both, 0x8B89), Some(2));
+    let mut names = Vec::new();
+    for index in 0..2 {
+      names.push(
+        engine
+          .active_info(both, index, false)
+          .expect("builtin")
+          .name,
+      );
+    }
+    names.sort();
+    assert_eq!(names, ["gl_InstanceID", "gl_VertexID"]);
+    assert_eq!(engine.attrib_location(both, "gl_InstanceID"), -1);
+    assert_eq!(engine.error(), 0);
+    engine.use_program(program);
     let attrib = engine.attrib_location(program, "a_pos") as u32;
     engine.vertex_attrib_pointer(attrib, 2, 0x1406, false, 0, 0);
     engine.enable_vertex_attrib(attrib);

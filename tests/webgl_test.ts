@@ -1105,6 +1105,29 @@ Yuzuko.test("gl_VertexID is the element index", () => {
     "#version 300 es\nprecision mediump float;\nin float v_id;\nout vec4 o;\nvoid main(){ o = vec4(v_id / 5.0, 0.0, 0.0, 1.0); }\n",
   );
   assert(gl.getAttribLocation(program, "yz_vertex_id") === -1, "hidden");
+  assert(gl.getProgramParameter(program, gl.ACTIVE_ATTRIBUTES) === 2, "count");
+  const builtin = gl.getActiveAttrib(program, 1);
+  assert(
+    builtin !== null
+      && builtin.name === "gl_VertexID"
+      && builtin.size === 1
+      && builtin.type === gl.INT,
+    builtin === null ? "missing" : `${builtin.name} ${builtin.type}`,
+  );
+  assert(gl.getAttribLocation(program, "gl_VertexID") === -1, "location");
+  const both = link(
+    gl,
+    "#version 300 es\nvoid main(){ gl_Position = vec4(float(gl_VertexID), float(gl_InstanceID), 0.0, 1.0); }\n",
+    "#version 300 es\nprecision mediump float;\nout vec4 o;\nvoid main(){ o = vec4(1.0); }\n",
+  );
+  assert(gl.getProgramParameter(both, gl.ACTIVE_ATTRIBUTES) === 2, "both");
+  const names = [0, 1]
+    .map((index) => gl.getActiveAttrib(both, index)?.name)
+    .sort();
+  assert(names.join() === "gl_InstanceID,gl_VertexID", names.join());
+  assert(gl.getAttribLocation(both, "gl_InstanceID") === -1, "instance");
+  assert(gl.getError() === gl.NO_ERROR, "attrib error");
+  gl.useProgram(program);
   const positions = new Float32Array(12);
   positions[2] = 3;
   positions[3] = -1;

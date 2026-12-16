@@ -126,6 +126,8 @@ pub struct Rewritten {
   pub outputs: Vec<IoVar>,
   /// Location of the hidden `gl_VertexID` attribute. Absent from `inputs`.
   pub vertex_id: Option<u32>,
+  /// The vertex shader uses `gl_InstanceID`. It is not an input.
+  pub instance_id: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -343,8 +345,8 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   // `gl_VertexID` is the element index, which wgpu's `gl_VertexIndex` is not
   // after the draw is assembled on the CPU. The declaration stays in front
   // of any use. Its location is assigned after the other inputs, so a bound
-  // attribute can keep location 0. The name is then removed from the active
-  // attributes.
+  // attribute can keep location 0. The hidden name stays out of `inputs`.
+  // The engine still reports `gl_VertexID` as an active attribute.
   let uses_vertex_id = lowered
     .iter()
     .any(|token| matches!(token, Tok::Ident(name) if name == "yz_vertex_id"));
@@ -382,6 +384,10 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
       }
     })
     .collect();
+  // `gl_InstanceID` is `int(gl_InstanceIndex)`. It takes no attribute slot.
+  let instance_id = tokens.iter().any(
+    |token| matches!(token, Tok::Ident(name) if name == "gl_InstanceIndex"),
+  );
   if input.stage == Stage::Vertex {
     inject_clip_z(&mut tokens);
   }
@@ -430,6 +436,7 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
     inputs,
     outputs,
     vertex_id,
+    instance_id,
   })
 }
 
@@ -4676,6 +4683,7 @@ mod tests {
     assert!(vertex.source.contains("int(gl_InstanceIndex)"));
     assert!(!vertex.source.contains("pick(gl_VertexIndex)"));
     assert!(vertex.vertex_id.is_some());
+    assert!(vertex.instance_id);
     assert!(vertex.inputs.iter().all(|var| var.name != "yz_vertex_id"));
   }
 

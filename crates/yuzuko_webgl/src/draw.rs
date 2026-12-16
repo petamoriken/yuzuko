@@ -104,8 +104,10 @@ struct Linked {
   sampler_units: Vec<i32>,
   block_bindings: Vec<u32>,
   color_targets: u8,
-  /// Hidden attribute that carries `gl_VertexID`. Not an active attribute.
+  /// Hidden attribute that carries `gl_VertexID`. Not one of `inputs`.
   vertex_id: Option<u32>,
+  /// The vertex shader uses `gl_InstanceID`.
+  instance_id: bool,
   /// Desktop GLSL 450 vertex shader, after the point-sprite rewrite.
   vs_source: String,
   feedback: crate::feedback::Resolved,
@@ -1283,6 +1285,7 @@ impl Engine {
       block_bindings,
       color_targets,
       vertex_id: vs_rewritten.vertex_id,
+      instance_id: vs_rewritten.instance_id,
       vs_source,
       feedback,
     });
@@ -4317,7 +4320,11 @@ impl Engine {
         program
           .linked
           .as_ref()
-          .map(|item| item.inputs.len())
+          .map(|item| {
+            item.inputs.len()
+              + usize::from(item.vertex_id.is_some())
+              + usize::from(item.instance_id)
+          })
           .unwrap_or(0) as i32,
         program
           .linked
@@ -4474,14 +4481,35 @@ fn lookup_active(
       type_: uniform_type(uni.kind, uni.boolean, &linked.plan.samplers),
     });
   }
-  let Some(input) = linked.inputs.get(index as usize) else {
-    return Err(INVALID_VALUE);
-  };
-  Ok(ActiveInfo {
-    name: input.name.clone(),
+  let user = linked.inputs.len();
+  let index = index as usize;
+  if let Some(input) = linked.inputs.get(index) {
+    return Ok(ActiveInfo {
+      name: input.name.clone(),
+      size: 1,
+      type_: glsl::type_enum(&input.type_name).unwrap_or(FLOAT),
+    });
+  }
+  // Built-ins follow the declared attributes. They have no user location.
+  let mut next = user;
+  if linked.vertex_id.is_some() {
+    if index == next {
+      return Ok(builtin_attribute("gl_VertexID"));
+    }
+    next += 1;
+  }
+  if linked.instance_id && index == next {
+    return Ok(builtin_attribute("gl_InstanceID"));
+  }
+  Err(INVALID_VALUE)
+}
+
+fn builtin_attribute(name: &str) -> ActiveInfo {
+  ActiveInfo {
+    name: name.to_string(),
     size: 1,
-    type_: glsl::type_enum(&input.type_name).unwrap_or(FLOAT),
-  })
+    type_: glsl::type_enum("int").unwrap_or(0x1404),
+  }
 }
 
 fn active_uniform_name(uni: &Uni) -> String {
