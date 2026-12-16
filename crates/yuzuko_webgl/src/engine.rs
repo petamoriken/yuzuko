@@ -359,8 +359,8 @@ impl Engine {
     }
     self.width = width;
     self.height = height;
-    self.viewport = [0, 0, width as i32, height as i32];
-    self.scissor_box = [0, 0, width as i32, height as i32];
+    // A canvas resize reallocates the drawing buffer. The viewport and the
+    // scissor box are context state and stay as the caller set them.
     self.allocate_targets(true);
     self.mark_default_color();
   }
@@ -2139,6 +2139,19 @@ mod tests {
     assert_eq!(pixel, vec![0, 255, 0, 255]);
     engine.resize(8192, 4);
     assert_eq!(engine.drawing_size().0, limit);
+    assert_eq!(engine.error(), NO_ERROR);
+  }
+
+  #[test]
+  fn resize_keeps_the_viewport() {
+    let mut engine = Engine::create(1, 16, 32, Attrs::default()).expect("gpu");
+    assert_eq!(engine.viewport, [0, 0, 16, 32]);
+    engine.viewport(1, 2, 3, 4);
+    engine.scissor(5, 6, 7, 8);
+    engine.resize(32, 16);
+    assert_eq!(engine.drawing_size(), (32, 16));
+    assert_eq!(engine.viewport, [1, 2, 3, 4]);
+    assert_eq!(engine.scissor_box, [5, 6, 7, 8]);
     assert_eq!(engine.error(), NO_ERROR);
   }
 
