@@ -2070,11 +2070,6 @@ pub fn create_bundle_encoder(
   let features = handle.device.features();
   let colors = bundle_color_formats(scope, object, features)?;
   let depth = bundle_depth(scope, object, features)?;
-  if colors.iter().all(Option::is_none) && depth.is_none() {
-    return Err(OpError::type_(
-      "A render bundle needs a color or depth format",
-    ));
-  }
   let sample_count = resource::allowed_sample_count(
     js::field_u32(scope, object, "sampleCount")?.unwrap_or(1),
   )?;
@@ -2095,6 +2090,16 @@ pub fn create_bundle_encoder(
     None
   };
   ensure_vertex_pad(&handle.device);
+  // `device.limits` can be lower than the shared wgpu device. The encoder is
+  // still returned, and `finish` does not build an invalid one.
+  let invalid =
+    bundle_attachment_invalid(device_id, features, &colors, depth.as_ref())?;
+  if invalid && !crate::state::device_is_lost(device_id) {
+    crate::state::report_validation(
+      device_id,
+      "The render bundle attachment state is invalid",
+    );
+  }
   let id = NEXT_BUNDLE.fetch_add(1, Ordering::Relaxed);
   BUNDLES.with(|bundles| {
     bundles.borrow_mut().insert(
@@ -2107,7 +2112,7 @@ pub fn create_bundle_encoder(
         sample_count,
         commands: Vec::new(),
         texture_uses: Vec::new(),
-        invalid: false,
+        invalid,
         depth_read_only,
         stencil_read_only,
         max_vertex_buffers: crate::state::validation_limits(device_id)
@@ -3970,6 +3975,62 @@ fn own_undefined(
     Some(value) => Ok(value.is_undefined()),
     None => Err(OpError::type_("The provided value is not readable")),
   }
+}
+
+fn bundle_attachment_invalid(
+  device_id: u64,
+  features: wgpu::Features,
+  colors: &[Option<wgpu::TextureFormat>],
+  depth: Option<&wgpu::RenderBundleDepthStencil>,
+) -> Result<bool, OpError> {
+  let max_colors =
+    crate::device::reported_limit_named(device_id, "maxColorAttachments")?;
+  let max_bytes = crate::device::reported_limit_named(
+    device_id,
+    "maxColorAttachmentBytesPerSample",
+  )?;
+  let empty = colors.iter().all(Option::is_none) && depth.is_none();
+  let count_bad = u32::try_from(colors.len()).unwrap_or(u32::MAX) > max_colors;
+  let color_bad = colors.iter().flatten().any(|format| {
+    !resource::is_color_render_attachment(device_id, features, *format)
+  });
+  let depth_bad =
+    depth.is_some_and(|target| !target.format.is_depth_stencil_format());
+  let bytes_bad = color_attachment_bytes(colors) > max_bytes;
+  Ok(empty || count_bad || color_bad || depth_bad || bytes_bad)
+}
+
+/// Spec color-attachment bytes per sample. A format with no render cost is
+/// skipped; that format is already invalid as a color attachment.
+fn color_attachment_bytes(formats: &[Option<wgpu::TextureFormat>]) -> u32 {
+  let mut total = 0u32;
+  for format in formats.iter().flatten() {
+    let Some(cost) = format.target_pixel_byte_cost() else {
+      continue;
+    };
+    let Some(align) = format.target_component_alignment() else {
+      return u32::MAX;
+    };
+    let Some(aligned) = align_up(total, align) else {
+      return u32::MAX;
+    };
+    let Some(next) = aligned.checked_add(cost) else {
+      return u32::MAX;
+    };
+    total = next;
+  }
+  total
+}
+
+fn align_up(value: u32, align: u32) -> Option<u32> {
+  if align == 0 {
+    return None;
+  }
+  let remainder = value % align;
+  if remainder == 0 {
+    return Some(value);
+  }
+  value.checked_add(align - remainder)
 }
 
 fn bundle_color_formats(

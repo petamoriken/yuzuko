@@ -2061,6 +2061,23 @@ fn reported_max_buffer_size(values: &[f64], limits: &wgpu::Limits) -> f64 {
     .unwrap_or(268_435_456.0)
 }
 
+/// The limit `device.limits` reports. A core device may store a higher wgpu
+/// limit than this value.
+pub(crate) fn reported_limit_named(
+  id: u64,
+  name: &str,
+) -> Result<u32, OpError> {
+  let table = limit_table(&wgpu::Limits::default());
+  let index = limit_index(&table, name)
+    .ok_or_else(|| OpError::type_("The limit is unknown"))?;
+  let number = state::reported_limit(id, index)?;
+  if number.is_finite() && (0.0..=f64::from(u32::MAX)).contains(&number) {
+    Ok(number as u32)
+  } else {
+    Ok(0)
+  }
+}
+
 fn reported_limit_u32(
   values: &[f64],
   limits: &wgpu::Limits,

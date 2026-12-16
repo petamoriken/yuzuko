@@ -1679,6 +1679,39 @@ Yuzuko.test("a render bundle draws the triangle", async () => {
     true,
     "depth16unorm stencil read-only match",
   );
+  device.pushErrorScope("validation");
+  device.createRenderBundleEncoder({
+    colorFormats: [],
+  });
+  assert(
+    await device.popErrorScope() instanceof GPUValidationError,
+    "bundle without an attachment",
+  );
+  device.pushErrorScope("validation");
+  device.createRenderBundleEncoder({
+    colorFormats: ["depth24plus"],
+  });
+  assert(
+    await device.popErrorScope() instanceof GPUValidationError,
+    "bundle color format",
+  );
+  device.pushErrorScope("validation");
+  device.createRenderBundleEncoder({
+    colorFormats: [],
+    depthStencilFormat: "rgba8unorm",
+  });
+  assert(
+    await device.popErrorScope() instanceof GPUValidationError,
+    "bundle depth format",
+  );
+  device.pushErrorScope("validation");
+  device.createRenderBundleEncoder({
+    colorFormats: new Array<GPUTextureFormat>(8).fill("rgba8unorm"),
+  });
+  assert(
+    await device.popErrorScope() instanceof GPUValidationError,
+    "bundle color bytes",
+  );
   device.destroy();
 });
 

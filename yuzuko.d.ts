@@ -16845,6 +16845,11 @@ interface GPUDevice extends EventTarget {
    *
    * `sampleCount` is 1 or 4. Viewport and scissor stay absent on the encoder.
    * `depth32float-stencil8` throws `NotSupportedError` without that feature.
+   * A color format that is not color-renderable, a `depthStencilFormat` that
+   * is not a depth or stencil format, no color or depth format, more color
+   * formats than `maxColorAttachments`, or color attachment bytes per sample
+   * above `maxColorAttachmentBytesPerSample`, records a validation error.
+   * The encoder is still returned.
    *
    * @throws {@link TypeError} When `sampleCount` is not 1 or 4.
    * @throws {@link DOMException} `NotSupportedError` when a format needs a

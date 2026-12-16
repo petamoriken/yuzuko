@@ -4563,6 +4563,21 @@ fn tier1_enabled(device_id: u64, features: wgpu::Features) -> bool {
   }
 }
 
+/// A color attachment format. Depth, stencil, and compressed formats are not.
+pub(crate) fn is_color_render_attachment(
+  device_id: u64,
+  features: wgpu::Features,
+  format: wgpu::TextureFormat,
+) -> bool {
+  if format.target_pixel_byte_cost().is_none() {
+    return false;
+  }
+  let tier1 = tier1_enabled(device_id, features);
+  webgpu_format_features(format, features, tier1)
+    .allowed_usages
+    .contains(wgpu::TextureUsages::RENDER_ATTACHMENT)
+}
+
 /// Usages WebGPU allows. wgpu's guaranteed table omits tier-1 render and
 /// storage for several formats. `tier1` is the JavaScript device's feature.
 fn webgpu_format_features(
