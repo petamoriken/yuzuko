@@ -780,13 +780,7 @@ impl Engine {
     if !has_color && !depth_bit && !stencil_bit {
       return;
     }
-    // `alpha: false` removes the drawing buffer's alpha plane. A framebuffer
-    // object keeps the alpha of this clear color.
-    let drawing_buffer = self.draw.draw_fbo.is_none();
-    let mut color = self.clear_color;
-    if !self.attrs.alpha && drawing_buffer {
-      color[3] = 1.0;
-    }
+    let color = self.clear_color;
     self.paint_clear(
       images,
       fb_width,
@@ -830,10 +824,7 @@ impl Engine {
       return;
     }
     if buffer == COLOR {
-      let mut color = [values[0], values[1], values[2], values[3]];
-      if !self.attrs.alpha && self.draw.draw_fbo.is_none() {
-        color[3] = 1.0;
-      }
+      let color = [values[0], values[1], values[2], values[3]];
       self.run_clear_buffer(
         drawbuffer,
         BufferClear::Color {
@@ -1124,8 +1115,19 @@ impl Engine {
         .map(|color| color.format)
         .unwrap_or(wgpu::TextureFormat::Rgba8Unorm),
     };
+    // A drawing buffer with `alpha: false`, and an RGB attachment, have no
+    // alpha plane. The clear stores 1 and writes that channel even when the
+    // color mask turns alpha off.
+    let attachment_alpha = selected.map(|color| color.alpha).unwrap_or(true);
+    let color = if color_bit && !attachment_alpha {
+      let mut color = color;
+      color[3] = 1.0;
+      color
+    } else {
+      color
+    };
     let mask = if color_bit {
-      mask_bits(self.color_mask, self.attrs.alpha || !drawing_buffer)
+      mask_bits(self.color_mask, attachment_alpha)
     } else {
       0
     };
@@ -2331,6 +2333,22 @@ mod tests {
     engine.draw_arrays(4, 0, 3);
     let pixel = engine.read_rgba(0, 0, 1, 1, RGBA, UNSIGNED_BYTE).unwrap();
     assert_eq!(pixel, vec![255, 255, 255, 128], "err {}", engine.error());
+  }
+
+  #[test]
+  fn rgb_attachment_clear_stores_opaque_black() {
+    let mut engine = Engine::create(1, 1, 1, Attrs::default()).expect("gpu");
+    let texture = engine.create_texture();
+    engine.bind_texture(0x0DE1, texture);
+    engine.tex_image_2d(0x0DE1, 0, [1, 1], 0x1907, &[]);
+    let fbo = engine.create_framebuffer();
+    engine.bind_framebuffer(0x8D40, fbo);
+    engine.framebuffer_texture_2d(0x8D40, 0x8CE0, 0x0DE1, texture, 0);
+    assert_eq!(engine.check_framebuffer_status(0x8D40), 0x8CD5);
+    engine.clear_color(0.0, 0.0, 0.0, 0.0);
+    engine.clear(COLOR_BUFFER_BIT);
+    let pixel = engine.read_rgba(0, 0, 1, 1, RGBA, UNSIGNED_BYTE).unwrap();
+    assert_eq!(pixel, vec![0, 0, 0, 255], "err {}", engine.error());
   }
 
   #[test]

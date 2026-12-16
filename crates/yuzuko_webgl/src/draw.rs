@@ -2939,10 +2939,13 @@ impl Engine {
       cull_face: self.draw.cull.face,
       front_cw: self.draw.cull.cw,
       // A framebuffer object has an alpha plane even when the drawing buffer
-      // was created with `alpha: false`.
-      mask: mask_bits(
+      // was created with `alpha: false`. An RGB attachment does not: a draw
+      // leaves the stored alpha at 1.
+      mask: draw_mask(
         self.color_mask,
-        self.attrs.alpha || self.draw.draw_fbo.is_some(),
+        self.attrs.alpha,
+        self.draw.draw_fbo.is_some(),
+        &images,
       ),
       steps,
       has_depth: images.depth.is_some(),
@@ -6255,6 +6258,22 @@ pub(crate) fn compare(func: u32) -> Option<wgpu::CompareFunction> {
     0x0207 => wgpu::CompareFunction::Always,
     _ => return None,
   })
+}
+
+fn draw_mask(
+  mask: [bool; 4],
+  drawing_alpha: bool,
+  framebuffer: bool,
+  images: &crate::fbo::PassImages,
+) -> u8 {
+  let rgb = framebuffer
+    && images.colors.iter().any(|color| color.is_some())
+    && images.colors.iter().flatten().all(|color| !color.alpha);
+  let mut bits = mask_bits(mask, drawing_alpha || framebuffer);
+  if rgb {
+    bits &= !8u8;
+  }
+  bits
 }
 
 fn mask_bits(mask: [bool; 4], alpha: bool) -> u8 {

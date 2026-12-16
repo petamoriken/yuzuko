@@ -180,6 +180,9 @@ pub(crate) struct ColorTarget {
   /// 3D depth slice or array layer. The canvas and a 2D image are 0.
   pub layer: u32,
   pub format: wgpu::TextureFormat,
+  /// `false` for a drawing buffer created with `alpha: false` and for an
+  /// attachment whose format has no alpha channel. The stored alpha stays 1.
+  pub alpha: bool,
 }
 
 pub(crate) struct PassImages {
@@ -1097,6 +1100,7 @@ impl Engine {
           mip_level: 0,
           layer: 0,
           format: wgpu::TextureFormat::Rgba8Unorm,
+          alpha: self.attrs.alpha,
         })],
         depth: self.depth_view.clone(),
         stencil: self.attrs.stencil && self.depth_view.is_some(),
@@ -1146,6 +1150,7 @@ impl Engine {
         mip_level: image.mip_level,
         layer: image.layer,
         format: image.format,
+        alpha: image.alpha,
       }));
     }
     let depth_image =
@@ -1638,6 +1643,7 @@ impl Engine {
           mip_level: *level,
           layer: *layer,
           samples: 0,
+          alpha: stored.color_alpha(),
         })
       }
       Attachment::Renderbuffer(key) => {
@@ -1658,6 +1664,7 @@ impl Engine {
           mip_level: 0,
           layer: 0,
           samples: renderbuffer.samples,
+          alpha: renderbuffer_has_alpha(renderbuffer.format),
         })
       }
     }
@@ -1699,6 +1706,12 @@ struct Resolved {
   layer: u32,
   /// OpenGL sample count. Textures and single-sample renderbuffers are 0.
   samples: u32,
+  alpha: bool,
+}
+
+/// `RGB565`, `RGB16F`, and `RGB32F` are stored as RGBA and have no alpha plane.
+fn renderbuffer_has_alpha(format: u32) -> bool {
+  !matches!(format, RGB565 | RGB16F | RGB32F)
 }
 
 fn invalidate_attachment(attachment: u32, user: bool) -> bool {

@@ -948,6 +948,40 @@ Yuzuko.test("a framebuffer attachment reads back", () => {
     Array.from({ length: 4 }, () => [0, 255, 0, 255]).flat(),
     "fbo",
   );
+  const rgb = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, rgb);
+  gl.texImage2D(
+    gl.TEXTURE_2D,
+    0,
+    gl.RGB,
+    1,
+    1,
+    0,
+    gl.RGB,
+    gl.UNSIGNED_BYTE,
+    null,
+  );
+  const rgbBuffer = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, rgbBuffer);
+  gl.framebufferTexture2D(
+    gl.FRAMEBUFFER,
+    gl.COLOR_ATTACHMENT0,
+    gl.TEXTURE_2D,
+    rgb,
+    0,
+  );
+  gl.viewport(0, 0, 1, 1);
+  gl.clearColor(0, 0, 0, 0);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  equal(read(gl, 1, 1), [0, 0, 0, 255], "rgb clear");
+  const paint = link(
+    gl,
+    "attribute vec2 a_pos;\nvoid main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+    "precision mediump float;\nvoid main(){ gl_FragColor = vec4(0.0, 0.0, 1.0, 0.0); }\n",
+  );
+  bindTriangle(gl, paint);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  equal(read(gl, 1, 1), [0, 0, 255, 255], "rgb draw");
 });
 
 Yuzuko.test("WebGL2 instances, uniform blocks, and texImage3D", () => {

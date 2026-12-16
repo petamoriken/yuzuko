@@ -269,6 +269,15 @@ impl Texture {
     }
   }
 
+  /// `false` when this color image has no alpha channel. Those formats are
+  /// stored as RGBA, and that channel stays 1.
+  pub(crate) fn color_alpha(&self) -> bool {
+    !matches!(
+      self.internal,
+      RGB | RGB8 | RGB565 | SRGB_EXT | SRGB8 | RGB16F | RGB32F
+    ) && self.format != RGB
+  }
+
   /// Sized color format of this image. An unsized definition is `RGBA8`,
   /// except `RGB` and `SRGB_EXT`, which are `RGB8`.
   pub(crate) fn sized_color(&self) -> u32 {
