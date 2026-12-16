@@ -258,6 +258,20 @@ impl Engine {
     self.status_of(key)
   }
 
+  /// `FRAMEBUFFER` is the draw framebuffer. WebGL 2 also accepts
+  /// `READ_FRAMEBUFFER` and attaches to the read framebuffer.
+  fn framebuffer_binding(&self, target: u32) -> Result<Option<FbKey>, ()> {
+    if target == FRAMEBUFFER
+      || (self.version >= 2 && target == DRAW_FRAMEBUFFER)
+    {
+      Ok(self.draw.draw_fbo)
+    } else if self.version >= 2 && target == READ_FRAMEBUFFER {
+      Ok(self.draw.read_fbo)
+    } else {
+      Err(())
+    }
+  }
+
   pub fn framebuffer_texture_2d(
     &mut self,
     target: u32,
@@ -266,17 +280,18 @@ impl Engine {
     texture: u64,
     level: i32,
   ) {
-    if target != FRAMEBUFFER
-      && !(self.version >= 2 && target == DRAW_FRAMEBUFFER)
-    {
-      self.set_error(INVALID_ENUM);
-      return;
-    }
+    let binding = match self.framebuffer_binding(target) {
+      Ok(binding) => binding,
+      Err(()) => {
+        self.set_error(INVALID_ENUM);
+        return;
+      }
+    };
     if level < 0 || (level > 0 && !self.caps.fbo_render_mipmap) {
       self.set_error(INVALID_VALUE);
       return;
     }
-    let Some(fbo) = self.draw.draw_fbo else {
+    let Some(fbo) = binding else {
       self.set_error(INVALID_OPERATION);
       return;
     };
@@ -331,13 +346,14 @@ impl Engine {
     level: i32,
     layer: i32,
   ) {
-    if target != FRAMEBUFFER
-      && !(self.version >= 2 && target == DRAW_FRAMEBUFFER)
-    {
-      self.set_error(INVALID_ENUM);
-      return;
-    }
-    let Some(fbo) = self.draw.draw_fbo else {
+    let binding = match self.framebuffer_binding(target) {
+      Ok(binding) => binding,
+      Err(()) => {
+        self.set_error(INVALID_ENUM);
+        return;
+      }
+    };
+    let Some(fbo) = binding else {
       self.set_error(INVALID_OPERATION);
       return;
     };
@@ -456,17 +472,18 @@ impl Engine {
     renderbuffertarget: u32,
     renderbuffer: u64,
   ) {
-    if target != FRAMEBUFFER
-      && !(self.version >= 2 && target == DRAW_FRAMEBUFFER)
-    {
-      self.set_error(INVALID_ENUM);
-      return;
-    }
+    let binding = match self.framebuffer_binding(target) {
+      Ok(binding) => binding,
+      Err(()) => {
+        self.set_error(INVALID_ENUM);
+        return;
+      }
+    };
     if renderbuffer != 0 && renderbuffertarget != RENDERBUFFER {
       self.set_error(INVALID_ENUM);
       return;
     }
-    let Some(fbo) = self.draw.draw_fbo else {
+    let Some(fbo) = binding else {
       self.set_error(INVALID_OPERATION);
       return;
     };
@@ -1311,9 +1328,10 @@ impl Engine {
   /// Copies or resolves a rectangle from the read framebuffer to the draw
   /// framebuffer. OpenGL ES 3.0.6 §4.3.3 and the WebGL 2 extra rules.
   ///
-  /// Depth and stencil are not copied. A scaled, reversed, or partial
-  /// multisampled rectangle records `INVALID_OPERATION` after the checks
-  /// the specification requires.
+  /// A single-sample color rectangle is clipped to both buffers. Different
+  /// sizes scale, and a reversed edge flips. Depth and stencil are not
+  /// copied. A scaled, reversed, or partial multisampled rectangle records
+  /// `INVALID_OPERATION`.
   #[allow(clippy::too_many_arguments)]
   pub fn blit_framebuffer(
     &mut self,
@@ -1339,10 +1357,10 @@ impl Engine {
       return;
     }
     let (Some(src_w), Some(src_h), Some(dst_w), Some(dst_h)) = (
-      src_x1.checked_sub(src_x0),
-      src_y1.checked_sub(src_y0),
-      dst_x1.checked_sub(dst_x0),
-      dst_y1.checked_sub(dst_y0),
+      blit_delta(src_x0, src_x1),
+      blit_delta(src_y0, src_y1),
+      blit_delta(dst_x0, dst_x1),
+      blit_delta(dst_y0, dst_y1),
     ) else {
       self.set_error(INVALID_VALUE);
       return;
@@ -1368,16 +1386,6 @@ impl Engine {
     if src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0 {
       return;
     }
-    if src_w < 0
-      || src_h < 0
-      || dst_w < 0
-      || dst_h < 0
-      || src_w != dst_w
-      || src_h != dst_h
-    {
-      self.set_error(INVALID_OPERATION);
-      return;
-    }
     let depth_bits = mask & (DEPTH | STENCIL) != 0;
     if mask & COLOR == 0 {
       if depth_bits {
@@ -1398,25 +1406,35 @@ impl Engine {
       }
       return;
     }
-    let width = src_w as u32;
-    let height = src_h as u32;
-    for dest in &destinations {
-      if source.format != dest.format
-        || !rect_inside(
-          src_x0,
-          src_y0,
-          src_x1,
-          src_y1,
-          source.width,
-          source.height,
-        )
-        || !rect_inside(dst_x0, dst_y0, dst_x1, dst_y1, dest.width, dest.height)
-      {
+    let positive = src_w > 0 && src_h > 0 && dst_w > 0 && dst_h > 0;
+    let same_size = positive && src_w == dst_w && src_h == dst_h;
+    let inside = same_size
+      && destinations.iter().all(|dest| {
+        source.format == dest.format
+          && rect_inside(
+            src_x0,
+            src_y0,
+            src_x1,
+            src_y1,
+            source.width,
+            source.height,
+          )
+          && rect_inside(
+            dst_x0,
+            dst_y0,
+            dst_x1,
+            dst_y1,
+            dest.width,
+            dest.height,
+          )
+      });
+    let multisampled =
+      source.samples > 0 || destinations.iter().any(|dest| dest.samples != 0);
+    if multisampled {
+      if !inside {
         self.set_error(INVALID_OPERATION);
         return;
       }
-    }
-    if source.samples > 0 {
       let full = src_x0 == 0
         && src_y0 == 0
         && src_x1 == source.width as i32
@@ -1436,10 +1454,7 @@ impl Engine {
         return;
       }
       self.resolve_color(&source, &destinations);
-    } else if destinations.iter().any(|dest| dest.samples != 0) {
-      self.set_error(INVALID_OPERATION);
-      return;
-    } else {
+    } else if inside {
       self.copy_color(
         &source,
         &destinations,
@@ -1447,9 +1462,22 @@ impl Engine {
         src_y0,
         dst_x0,
         dst_y0,
-        width,
-        height,
+        src_w as u32,
+        src_h as u32,
       );
+    } else if self
+      .scale_blit(
+        &source,
+        &destinations,
+        [src_x0, src_y0, src_x1, src_y1],
+        [dst_x0, dst_y0, dst_x1, dst_y1],
+      )
+      .is_err()
+    {
+      if self.error == 0 {
+        self.set_error(INVALID_OPERATION);
+      }
+      return;
     }
     if depth_bits {
       self.set_error(INVALID_OPERATION);
@@ -1457,6 +1485,147 @@ impl Engine {
     if self.draw.draw_fbo.is_none() {
       self.note_default_framebuffer();
     }
+  }
+
+  /// Single-sample color blit. A destination pixel is written when its center
+  /// lies in the destination rectangle and the mapped source point lies in
+  /// the read buffer. `Err` without an error means the formats cannot scale.
+  fn scale_blit(
+    &mut self,
+    source: &BlitImage,
+    destinations: &[BlitImage],
+    src: [i32; 4],
+    dst: [i32; 4],
+  ) -> Result<(), ()> {
+    if !matches!(
+      source.format,
+      wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb
+    ) || destinations.iter().any(|dest| dest.format != source.format)
+    {
+      return Err(());
+    }
+    let [src_x0, src_y0, src_x1, src_y1] = src;
+    let [dst_x0, dst_y0, dst_x1, dst_y1] = dst;
+    let mut source_pixels = None;
+    for dest in destinations {
+      let mut hits = Vec::new();
+      for y in 0..dest.height {
+        for x in 0..dest.width {
+          let cx = f64::from(x) + 0.5;
+          let cy = f64::from(y) + 0.5;
+          if !center_inside(cx, dst_x0, dst_x1)
+            || !center_inside(cy, dst_y0, dst_y1)
+          {
+            continue;
+          }
+          let sx = map_edge(cx, dst_x0, dst_x1, src_x0, src_x1);
+          let sy = map_edge(cy, dst_y0, dst_y1, src_y0, src_y1);
+          if sx < 0.0
+            || sy < 0.0
+            || sx >= f64::from(source.width)
+            || sy >= f64::from(source.height)
+          {
+            continue;
+          }
+          hits.push((x, y, sx.floor() as u32, sy.floor() as u32));
+        }
+      }
+      if hits.is_empty() {
+        continue;
+      }
+      if source_pixels.is_none() {
+        source_pixels = Some(self.read_texture_rgba(
+          crate::engine::ColorCopy {
+            texture: source.texture.clone(),
+            mip_level: source.mip_level,
+            layer: source.layer,
+            fb_height: source.height,
+          },
+          0,
+          0,
+          source.width,
+          source.height,
+        )?);
+      }
+      let pixels = source_pixels.as_ref().expect("source");
+      let x0 = hits.iter().map(|hit| hit.0).min().expect("hit");
+      let y0 = hits.iter().map(|hit| hit.1).min().expect("hit");
+      let x1 = hits.iter().map(|hit| hit.0).max().expect("hit") + 1;
+      let y1 = hits.iter().map(|hit| hit.1).max().expect("hit") + 1;
+      let width = x1 - x0;
+      let height = y1 - y0;
+      let mut rect = self.read_texture_rgba(
+        crate::engine::ColorCopy {
+          texture: dest.texture.clone(),
+          mip_level: dest.mip_level,
+          layer: dest.layer,
+          fb_height: dest.height,
+        },
+        x0,
+        y0,
+        width,
+        height,
+      )?;
+      for (x, y, sx, sy) in hits {
+        let from = ((sy * source.width + sx) * 4) as usize;
+        let to = (((y - y0) * width + (x - x0)) * 4) as usize;
+        rect[to..to + 4].copy_from_slice(&pixels[from..from + 4]);
+      }
+      self.write_texture_rgba(dest, x0, y0, width, height, &rect);
+    }
+    Ok(())
+  }
+
+  fn write_texture_rgba(
+    &self,
+    dest: &BlitImage,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+    pixels: &[u8],
+  ) {
+    let tight = width as usize * 4;
+    let stride = (tight as u32).div_ceil(256) * 256;
+    let mut padded = vec![0u8; stride as usize * height as usize];
+    let gpu_y = if crate::engine::ROW0_IS_TOP {
+      dest.height - (y + height)
+    } else {
+      y
+    };
+    for row in 0..height as usize {
+      let src_row = if crate::engine::ROW0_IS_TOP {
+        height as usize - 1 - row
+      } else {
+        row
+      };
+      let from = src_row * tight;
+      let to = row * stride as usize;
+      padded[to..to + tight].copy_from_slice(&pixels[from..from + tight]);
+    }
+    self.queue.write_texture(
+      wgpu::TexelCopyTextureInfo {
+        texture: &dest.texture,
+        mip_level: dest.mip_level,
+        origin: wgpu::Origin3d {
+          x,
+          y: gpu_y,
+          z: dest.layer,
+        },
+        aspect: wgpu::TextureAspect::All,
+      },
+      &padded,
+      wgpu::TexelCopyBufferLayout {
+        offset: 0,
+        bytes_per_row: Some(stride),
+        rows_per_image: Some(height),
+      },
+      wgpu::Extent3d {
+        width,
+        height,
+        depth_or_array_layers: 1,
+      },
+    );
   }
 
   fn read_blit_image(&self) -> Option<BlitImage> {
@@ -1816,6 +1985,27 @@ fn attachment_image(attachment: Attachment) -> (u8, u64, u32, u32) {
   }
 }
 
+/// `end - start` as a blit width. `i32::MIN` is one past the negative range.
+fn blit_delta(start: i32, end: i32) -> Option<i32> {
+  let delta = end.checked_sub(start)?;
+  if delta == i32::MIN { None } else { Some(delta) }
+}
+
+fn center_inside(center: f64, edge0: i32, edge1: i32) -> bool {
+  let (lo, hi) = if edge0 < edge1 {
+    (f64::from(edge0), f64::from(edge1))
+  } else {
+    (f64::from(edge1), f64::from(edge0))
+  };
+  center >= lo && center < hi
+}
+
+fn map_edge(center: f64, dst0: i32, dst1: i32, src0: i32, src1: i32) -> f64 {
+  let span = f64::from(dst1) - f64::from(dst0);
+  let t = (center - f64::from(dst0)) / span;
+  f64::from(src0) + t * (f64::from(src1) - f64::from(src0))
+}
+
 fn rect_inside(
   x0: i32,
   y0: i32,
@@ -1910,8 +2100,9 @@ fn key<K: Key>(raw: u64) -> K {
 #[cfg(test)]
 mod tests {
   use super::{
-    COLOR_ATTACHMENT0, FRAMEBUFFER, FRAMEBUFFER_COMPLETE, INVALID_ENUM,
-    RENDERBUFFER, RGB8,
+    COLOR_ATTACHMENT0, DRAW_FRAMEBUFFER, FRAMEBUFFER, FRAMEBUFFER_COMPLETE,
+    FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT, INVALID_ENUM, INVALID_VALUE,
+    READ_FRAMEBUFFER, RENDERBUFFER, RGB8,
   };
   use crate::engine::{Attrs, COLOR_BUFFER_BIT, Engine};
 
@@ -2004,5 +2195,213 @@ mod tests {
     webgl1.bind_renderbuffer(RENDERBUFFER, renderbuffer);
     webgl1.renderbuffer_storage(RENDERBUFFER, RGB8, 1, 1);
     assert_eq!(webgl1.error(), INVALID_ENUM);
+  }
+
+  #[test]
+  fn read_framebuffer_takes_its_own_attachment() {
+    let mut engine = Engine::create(2, 2, 2, Attrs::default()).expect("gpu");
+    let texture = engine.create_texture();
+    engine.bind_texture(0x0DE1, texture);
+    engine.tex_image_2d(0x0DE1, 0, [2, 2], 0x1908, &[0; 16]);
+    let read = engine.create_framebuffer();
+    let draw = engine.create_framebuffer();
+    engine.bind_framebuffer(READ_FRAMEBUFFER, read);
+    engine.bind_framebuffer(DRAW_FRAMEBUFFER, draw);
+    engine.framebuffer_texture_2d(
+      READ_FRAMEBUFFER,
+      COLOR_ATTACHMENT0,
+      0x0DE1,
+      texture,
+      0,
+    );
+    assert_eq!(engine.error(), 0);
+    assert_eq!(
+      engine.check_framebuffer_status(READ_FRAMEBUFFER),
+      FRAMEBUFFER_COMPLETE
+    );
+    assert_eq!(
+      engine.check_framebuffer_status(DRAW_FRAMEBUFFER),
+      FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT
+    );
+    engine.framebuffer_renderbuffer(READ_FRAMEBUFFER, COLOR_ATTACHMENT0, 0, 0);
+    assert_eq!(engine.error(), 0);
+    assert_eq!(
+      engine.check_framebuffer_status(READ_FRAMEBUFFER),
+      FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT
+    );
+
+    let mut webgl1 = Engine::create(1, 1, 1, Attrs::default()).expect("gpu");
+    webgl1.framebuffer_texture_2d(
+      READ_FRAMEBUFFER,
+      COLOR_ATTACHMENT0,
+      0x0DE1,
+      0,
+      0,
+    );
+    assert_eq!(webgl1.error(), INVALID_ENUM);
+  }
+
+  #[test]
+  fn blit_clips_scaled_and_reversed_rectangles() {
+    const NEAREST: u32 = 0x2600;
+    let mut engine = Engine::create(2, 8, 8, Attrs::default()).expect("gpu");
+    let mut source = vec![0u8; 8 * 8 * 4];
+    for pixel in source.chunks_mut(4) {
+      pixel.copy_from_slice(&[0x20, 0x20, 0x20, 0xff]);
+    }
+    let src = engine.create_texture();
+    engine.bind_texture(0x0DE1, src);
+    engine.tex_image_2d(0x0DE1, 0, [8, 8], 0x1908, &source);
+    let dst = engine.create_texture();
+    engine.bind_texture(0x0DE1, dst);
+    engine.tex_image_2d(0x0DE1, 0, [8, 8], 0x1908, &[0; 8 * 8 * 4]);
+    let read = engine.create_framebuffer();
+    let draw = engine.create_framebuffer();
+    engine.bind_framebuffer(READ_FRAMEBUFFER, read);
+    engine.bind_framebuffer(DRAW_FRAMEBUFFER, draw);
+    engine.framebuffer_texture_2d(
+      READ_FRAMEBUFFER,
+      COLOR_ATTACHMENT0,
+      0x0DE1,
+      src,
+      0,
+    );
+    engine.framebuffer_texture_2d(
+      DRAW_FRAMEBUFFER,
+      COLOR_ATTACHMENT0,
+      0x0DE1,
+      dst,
+      0,
+    );
+    assert_eq!(
+      engine.check_framebuffer_status(READ_FRAMEBUFFER),
+      FRAMEBUFFER_COMPLETE
+    );
+    assert_eq!(
+      engine.check_framebuffer_status(DRAW_FRAMEBUFFER),
+      FRAMEBUFFER_COMPLETE
+    );
+
+    let reset = |engine: &mut Engine| {
+      engine.bind_texture(0x0DE1, dst);
+      engine.tex_image_2d(0x0DE1, 0, [8, 8], 0x1908, &[0; 8 * 8 * 4]);
+      engine.framebuffer_texture_2d(
+        DRAW_FRAMEBUFFER,
+        COLOR_ATTACHMENT0,
+        0x0DE1,
+        dst,
+        0,
+      );
+    };
+    let paint = |pixels: &[u8], x0: i32, y0: i32, x1: i32, y1: i32| {
+      for y in 0..8 {
+        for x in 0..8 {
+          let index = ((y * 8 + x) * 4) as usize;
+          let inside = x >= x0 && x < x1 && y >= y0 && y < y1;
+          let expected = if inside {
+            [0x20, 0x20, 0x20, 0xff]
+          } else {
+            [0, 0, 0, 0]
+          };
+          assert_eq!(pixels[index..index + 4], expected, "pixel {x},{y}");
+        }
+      }
+    };
+
+    engine.blit_framebuffer(
+      -2,
+      -2,
+      4,
+      4,
+      1,
+      1,
+      4,
+      4,
+      COLOR_BUFFER_BIT,
+      NEAREST,
+    );
+    assert_eq!(engine.error(), 0);
+    engine.bind_framebuffer(READ_FRAMEBUFFER, draw);
+    let pixels = engine.read_rgba(0, 0, 8, 8, 0x1908, 0x1401).unwrap();
+    paint(&pixels, 2, 2, 4, 4);
+
+    engine.bind_framebuffer(READ_FRAMEBUFFER, read);
+    reset(&mut engine);
+    engine.blit_framebuffer(
+      -2,
+      -2,
+      4,
+      4,
+      10,
+      10,
+      2,
+      2,
+      COLOR_BUFFER_BIT,
+      NEAREST,
+    );
+    assert_eq!(engine.error(), 0);
+    engine.bind_framebuffer(READ_FRAMEBUFFER, draw);
+    let pixels = engine.read_rgba(0, 0, 8, 8, 0x1908, 0x1401).unwrap();
+    paint(&pixels, 2, 2, 7, 7);
+
+    engine.bind_framebuffer(READ_FRAMEBUFFER, read);
+    reset(&mut engine);
+    engine.blit_framebuffer(
+      0,
+      0,
+      i32::MAX,
+      i32::MAX,
+      0,
+      0,
+      8,
+      8,
+      COLOR_BUFFER_BIT,
+      NEAREST,
+    );
+    assert_eq!(engine.error(), 0);
+    engine.bind_framebuffer(READ_FRAMEBUFFER, draw);
+    let pixels = engine.read_rgba(0, 0, 8, 8, 0x1908, 0x1401).unwrap();
+    paint(&pixels, 0, 0, 0, 0);
+
+    engine.bind_framebuffer(READ_FRAMEBUFFER, read);
+    engine.blit_framebuffer(
+      -1,
+      -1,
+      i32::MAX,
+      i32::MAX,
+      0,
+      0,
+      8,
+      8,
+      COLOR_BUFFER_BIT,
+      NEAREST,
+    );
+    assert_eq!(engine.error(), INVALID_VALUE);
+    engine.blit_framebuffer(
+      i32::MAX,
+      i32::MAX,
+      -1,
+      -1,
+      0,
+      0,
+      8,
+      8,
+      COLOR_BUFFER_BIT,
+      NEAREST,
+    );
+    assert_eq!(engine.error(), INVALID_VALUE);
+    engine.blit_framebuffer(
+      0,
+      0,
+      8,
+      8,
+      i32::MAX,
+      i32::MAX,
+      -1,
+      -1,
+      COLOR_BUFFER_BIT,
+      NEAREST,
+    );
+    assert_eq!(engine.error(), INVALID_VALUE);
   }
 }

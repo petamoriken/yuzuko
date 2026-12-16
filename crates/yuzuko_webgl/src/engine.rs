@@ -243,11 +243,11 @@ struct TightRead {
   inside_height: u32,
 }
 
-struct ColorCopy {
-  texture: wgpu::Texture,
-  mip_level: u32,
-  layer: u32,
-  fb_height: u32,
+pub(crate) struct ColorCopy {
+  pub(crate) texture: wgpu::Texture,
+  pub(crate) mip_level: u32,
+  pub(crate) layer: u32,
+  pub(crate) fb_height: u32,
 }
 
 impl Engine {
@@ -1559,6 +1559,18 @@ impl Engine {
       }
     }
     Ok(pixels)
+  }
+
+  /// Tight RGBA8 of a texture rectangle. Row 0 is the WebGL origin.
+  pub(crate) fn read_texture_rgba(
+    &mut self,
+    source: ColorCopy,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+  ) -> Result<Vec<u8>, ()> {
+    self.copy_color_rect(source, x, y, width, height)
   }
 
   fn allocate_targets(&mut self, reset: bool) {
