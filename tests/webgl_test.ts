@@ -3257,6 +3257,68 @@ Yuzuko.test("samplers, syncs, clearBuffer, and fragment outputs", () => {
   assert(!gl.isSampler(sampler), "deleted sampler");
   assert(gl.getError() === gl.NO_ERROR, "sampler error");
 
+  const samplerTypes: Array<[string, number, string]> = [
+    ["sampler2DShadow", gl.SAMPLER_2D_SHADOW, "texture(u, vec3(0,1,0))"],
+    ["samplerCubeShadow", gl.SAMPLER_CUBE_SHADOW, "texture(u, vec4(0,1,0,0))"],
+    [
+      "sampler2DArrayShadow",
+      gl.SAMPLER_2D_ARRAY_SHADOW,
+      "texture(u, vec4(0,1,0,0))",
+    ],
+    ["isampler2D", gl.INT_SAMPLER_2D, "texture(u, vec2(0,0)).x"],
+    ["isamplerCube", gl.INT_SAMPLER_CUBE, "texture(u, vec3(0,1,0)).x"],
+    ["isampler3D", gl.INT_SAMPLER_3D, "texture(u, vec3(0,1,0)).x"],
+    ["isampler2DArray", gl.INT_SAMPLER_2D_ARRAY, "texture(u, vec3(0,1,0)).x"],
+    ["usampler2D", gl.UNSIGNED_INT_SAMPLER_2D, "texture(u, vec2(0,0)).x"],
+    ["usamplerCube", gl.UNSIGNED_INT_SAMPLER_CUBE, "texture(u, vec3(0,1,0)).x"],
+    ["usampler3D", gl.UNSIGNED_INT_SAMPLER_3D, "texture(u, vec3(0,1,0)).x"],
+    [
+      "usampler2DArray",
+      gl.UNSIGNED_INT_SAMPLER_2D_ARRAY,
+      "texture(u, vec3(0,1,0)).x",
+    ],
+  ];
+  for (const [type, glType, access] of samplerTypes) {
+    const program = link(
+      gl,
+      "#version 300 es\nvoid main(){ gl_Position = vec4(0.0, 0.0, 0.0, 1.0); }\n",
+      `#version 300 es\nprecision mediump float;\nuniform mediump ${type} u;\nout vec4 o;\nvoid main(){ o = vec4(0,${access},0,1); }\n`,
+    );
+    const count = gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS) as number;
+    let found = false;
+    for (let index = 0; index < count; index += 1) {
+      const info = gl.getActiveUniform(program, index);
+      if (info?.name === "u") {
+        found = true;
+        assert(info.type === glType, `${type} type ${info.type}`);
+        assert(info.size === 1, `${type} size`);
+      }
+    }
+    assert(found, type);
+    const location = gl.getUniformLocation(program, "u");
+    assert(location, `${type} location`);
+    gl.uniform1i(location, 4);
+    assert(gl.getUniform(program, location) === 4, `${type} unit`);
+  }
+  assert(gl.getError() === gl.NO_ERROR, "sampler types");
+  const shadowDraw = link(
+    gl,
+    "#version 300 es\nin vec2 a_pos;\nvoid main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+    "#version 300 es\nprecision mediump float;\nuniform sampler2DShadow u;\nout vec4 o;\nvoid main(){ o = vec4(0, texture(u, vec3(0,1,0)), 0, 1); }\n",
+  );
+  bindTriangle(gl, shadowDraw);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  equal(read(gl, 1, 1), [0, 255, 0, 255], "shadow placeholder");
+  const integerDraw = link(
+    gl,
+    "#version 300 es\nin vec2 a_pos;\nvoid main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+    "#version 300 es\nprecision mediump float;\nuniform isampler2D u;\nout vec4 o;\nvoid main(){ o = vec4(0, texture(u, vec2(0,0)).x, 0, 1); }\n",
+  );
+  bindTriangle(gl, integerDraw);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  equal(read(gl, 1, 1), [0, 0, 0, 255], "integer placeholder");
+  assert(gl.getError() === gl.NO_ERROR, "sampler draw");
+
   const depthProgram = link(
     gl,
     "#version 300 es\nin vec2 a_pos;\nvoid main(){ gl_Position = vec4(a_pos, 1.0, 1.0); }\n",

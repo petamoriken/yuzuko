@@ -347,6 +347,11 @@ struct Extras {
   d3: wgpu::TextureView,
   array: wgpu::TextureView,
   sampler: wgpu::Sampler,
+  /// Depth and integer images. A color view cannot fill those bindings.
+  special: HashMap<
+    (glsl::SamplerDim, glsl::SamplerClass),
+    (wgpu::TextureView, wgpu::Sampler),
+  >,
 }
 
 /// A WebGL 2 sampler object. `gpu` is rebuilt after a parameter change.
@@ -3963,6 +3968,12 @@ impl Engine {
   ) -> Vec<(wgpu::TextureView, wgpu::Sampler)> {
     let mut resolved = Vec::with_capacity(plan.samplers.len());
     for (index, sampler) in plan.samplers.iter().enumerate() {
+      // The stored image is an RGBA view. A shadow or integer binding
+      // rejects it, and this call has no error scope.
+      if sampler.kind.class != glsl::SamplerClass::Float {
+        resolved.push((sampler.kind, None));
+        continue;
+      }
       let unit = sampler_units.get(index).copied().unwrap_or(0).max(0) as usize;
       let bound = self.sampler_for_unit(unit);
       let slot = crate::texture::sampler_slot(sampler.kind);
@@ -4000,6 +4011,9 @@ impl Engine {
     device: &wgpu::Device,
     kind: glsl::SamplerKind,
   ) -> (wgpu::TextureView, wgpu::Sampler) {
+    if kind.class != glsl::SamplerClass::Float {
+      return self.special_placeholder(device, kind);
+    }
     let (cube, volume, array, sampler) = {
       let extras = self.extras(device);
       (
@@ -4009,16 +4023,91 @@ impl Engine {
         extras.sampler.clone(),
       )
     };
-    let view = match kind {
-      glsl::SamplerKind::D2 => {
+    let view = match kind.dim {
+      glsl::SamplerDim::D2 => {
         crate::gpu::with_gpu(|gpu| gpu.placeholder_view.clone())
           .unwrap_or(array)
       }
-      glsl::SamplerKind::Cube => cube,
-      glsl::SamplerKind::D3 => volume,
-      glsl::SamplerKind::D2Array => array,
+      glsl::SamplerDim::Cube => cube,
+      glsl::SamplerDim::D3 => volume,
+      glsl::SamplerDim::D2Array => array,
     };
     (view, sampler)
+  }
+
+  fn special_placeholder(
+    &mut self,
+    device: &wgpu::Device,
+    kind: glsl::SamplerKind,
+  ) -> (wgpu::TextureView, wgpu::Sampler) {
+    if self.draw.extras.is_none() {
+      let _ = self.extras(device);
+    }
+    let key = (kind.dim, kind.class);
+    if let Some(pair) = self
+      .draw
+      .extras
+      .as_ref()
+      .and_then(|extras| extras.special.get(&key))
+    {
+      return pair.clone();
+    }
+    let (dimension, layers, view_dimension) = match kind.dim {
+      glsl::SamplerDim::D2 => (
+        wgpu::TextureDimension::D2,
+        1,
+        wgpu::TextureViewDimension::D2,
+      ),
+      glsl::SamplerDim::Cube => (
+        wgpu::TextureDimension::D2,
+        6,
+        wgpu::TextureViewDimension::Cube,
+      ),
+      glsl::SamplerDim::D3 => (
+        wgpu::TextureDimension::D3,
+        1,
+        wgpu::TextureViewDimension::D3,
+      ),
+      glsl::SamplerDim::D2Array => (
+        wgpu::TextureDimension::D2,
+        1,
+        wgpu::TextureViewDimension::D2Array,
+      ),
+    };
+    let format = match kind.class {
+      glsl::SamplerClass::Shadow => wgpu::TextureFormat::Depth32Float,
+      glsl::SamplerClass::Int => wgpu::TextureFormat::R32Sint,
+      glsl::SamplerClass::Uint => wgpu::TextureFormat::R32Uint,
+      glsl::SamplerClass::Float => wgpu::TextureFormat::Rgba8Unorm,
+    };
+    let view = solid_view(
+      device,
+      &self.queue,
+      dimension,
+      layers,
+      view_dimension,
+      format,
+    );
+    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+      label: Some("yuzuko-webgl-sampler-kind"),
+      address_mode_u: wgpu::AddressMode::ClampToEdge,
+      address_mode_v: wgpu::AddressMode::ClampToEdge,
+      address_mode_w: wgpu::AddressMode::ClampToEdge,
+      mag_filter: wgpu::FilterMode::Nearest,
+      min_filter: wgpu::FilterMode::Nearest,
+      mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+      compare: if kind.class == glsl::SamplerClass::Shadow {
+        Some(wgpu::CompareFunction::LessEqual)
+      } else {
+        None
+      },
+      ..Default::default()
+    });
+    let pair = (view, sampler);
+    if let Some(extras) = self.draw.extras.as_mut() {
+      extras.special.insert(key, pair.clone());
+    }
+    pair
   }
 
   fn extras(&mut self, device: &wgpu::Device) -> &Extras {
@@ -4030,6 +4119,7 @@ impl Engine {
           wgpu::TextureDimension::D2,
           6,
           wgpu::TextureViewDimension::Cube,
+          wgpu::TextureFormat::Rgba8Unorm,
         ),
         d3: solid_view(
           device,
@@ -4037,6 +4127,7 @@ impl Engine {
           wgpu::TextureDimension::D3,
           1,
           wgpu::TextureViewDimension::D3,
+          wgpu::TextureFormat::Rgba8Unorm,
         ),
         array: solid_view(
           device,
@@ -4044,6 +4135,7 @@ impl Engine {
           wgpu::TextureDimension::D2,
           1,
           wgpu::TextureViewDimension::D2Array,
+          wgpu::TextureFormat::Rgba8Unorm,
         ),
         sampler: device.create_sampler(&wgpu::SamplerDescriptor {
           label: Some("yuzuko-webgl-placeholder"),
@@ -4055,6 +4147,7 @@ impl Engine {
           mipmap_filter: wgpu::MipmapFilterMode::Nearest,
           ..Default::default()
         }),
+        special: HashMap::new(),
       });
     }
     self.draw.extras.as_ref().unwrap()
@@ -4624,16 +4717,12 @@ fn uniform_type(
       let _ = (columns, rows);
       0x8B6A
     }
-    // OpenGL ES 3.0 active-uniform types. A `sampler2DArray` reported as
-    // `SAMPLER_2D` makes the caller bind that texture to `TEXTURE_2D`.
-    UniKind::Sampler { index } => {
-      match samplers.get(index).map(|sampler| sampler.kind) {
-        Some(glsl::SamplerKind::D3) => 0x8B5F,
-        Some(glsl::SamplerKind::Cube) => 0x8B60,
-        Some(glsl::SamplerKind::D2Array) => 0x8DC1,
-        _ => 0x8B5E,
-      }
-    }
+    // The enum selects the texture target. `SAMPLER_2D` would bind a
+    // cube, 3D, array, shadow, or integer sampler to `TEXTURE_2D`.
+    UniKind::Sampler { index } => samplers
+      .get(index)
+      .map(|sampler| sampler.kind.gl_enum())
+      .unwrap_or(0x8B5E),
   }
 }
 
@@ -5413,11 +5502,12 @@ fn layout_entries(plan: &Plan) -> Vec<wgpu::BindGroupLayoutEntry> {
   }
   for sampler in &plan.samplers {
     let visibility = sampler_stages(sampler);
+    let (sample_type, sampler_type) = binding_sample(sampler.kind);
     entries.push(wgpu::BindGroupLayoutEntry {
       binding: sampler.texture_binding,
       visibility,
       ty: wgpu::BindingType::Texture {
-        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+        sample_type,
         view_dimension: view_dimension(sampler.kind),
         multisampled: false,
       },
@@ -5426,7 +5516,7 @@ fn layout_entries(plan: &Plan) -> Vec<wgpu::BindGroupLayoutEntry> {
     entries.push(wgpu::BindGroupLayoutEntry {
       binding: sampler.sampler_binding,
       visibility,
-      ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+      ty: wgpu::BindingType::Sampler(sampler_type),
       count: None,
     });
   }
@@ -5449,12 +5539,35 @@ fn uniform_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
   }
 }
 
+fn binding_sample(
+  kind: glsl::SamplerKind,
+) -> (wgpu::TextureSampleType, wgpu::SamplerBindingType) {
+  match kind.class {
+    glsl::SamplerClass::Float => (
+      wgpu::TextureSampleType::Float { filterable: true },
+      wgpu::SamplerBindingType::Filtering,
+    ),
+    glsl::SamplerClass::Shadow => (
+      wgpu::TextureSampleType::Depth,
+      wgpu::SamplerBindingType::Comparison,
+    ),
+    glsl::SamplerClass::Int => (
+      wgpu::TextureSampleType::Sint,
+      wgpu::SamplerBindingType::NonFiltering,
+    ),
+    glsl::SamplerClass::Uint => (
+      wgpu::TextureSampleType::Uint,
+      wgpu::SamplerBindingType::NonFiltering,
+    ),
+  }
+}
+
 fn view_dimension(kind: glsl::SamplerKind) -> wgpu::TextureViewDimension {
-  match kind {
-    glsl::SamplerKind::D2 => wgpu::TextureViewDimension::D2,
-    glsl::SamplerKind::Cube => wgpu::TextureViewDimension::Cube,
-    glsl::SamplerKind::D3 => wgpu::TextureViewDimension::D3,
-    glsl::SamplerKind::D2Array => wgpu::TextureViewDimension::D2Array,
+  match kind.dim {
+    glsl::SamplerDim::D2 => wgpu::TextureViewDimension::D2,
+    glsl::SamplerDim::Cube => wgpu::TextureViewDimension::Cube,
+    glsl::SamplerDim::D3 => wgpu::TextureViewDimension::D3,
+    glsl::SamplerDim::D2Array => wgpu::TextureViewDimension::D2Array,
   }
 }
 
@@ -5464,6 +5577,7 @@ fn solid_view(
   dimension: wgpu::TextureDimension,
   layers: u32,
   view_dimension: wgpu::TextureViewDimension,
+  format: wgpu::TextureFormat,
 ) -> wgpu::TextureView {
   let texture = device.create_texture(&wgpu::TextureDescriptor {
     label: Some("yuzuko-webgl-placeholder"),
@@ -5475,13 +5589,15 @@ fn solid_view(
     mip_level_count: 1,
     sample_count: 1,
     dimension,
-    format: wgpu::TextureFormat::Rgba8Unorm,
+    format,
     usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
     view_formats: &[],
   });
   let mut data = vec![0u8; 256 * layers as usize];
-  for layer in 0..layers as usize {
-    data[layer * 256 + 3] = 255;
+  if format == wgpu::TextureFormat::Rgba8Unorm {
+    for layer in 0..layers as usize {
+      data[layer * 256 + 3] = 255;
+    }
   }
   queue.write_texture(
     texture.as_image_copy(),

@@ -29,12 +29,102 @@ pub enum Scalar {
   Bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SamplerKind {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SamplerDim {
   D2,
   Cube,
   D3,
   D2Array,
+}
+
+/// Float, signed, unsigned, or a depth comparison. Shadow samplers are
+/// float-only. naga's `sampler2DShadow` constructor turns the image into a
+/// depth texture and pairs it with `samplerShadow`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SamplerClass {
+  Float,
+  Int,
+  Uint,
+  Shadow,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SamplerKind {
+  pub dim: SamplerDim,
+  pub class: SamplerClass,
+}
+
+impl SamplerKind {
+  const fn new(dim: SamplerDim, class: SamplerClass) -> Self {
+    Self { dim, class }
+  }
+
+  fn image_type_name(self) -> &'static str {
+    match (self.class, self.dim) {
+      (SamplerClass::Int, SamplerDim::D2) => "itexture2D",
+      (SamplerClass::Int, SamplerDim::Cube) => "itextureCube",
+      (SamplerClass::Int, SamplerDim::D3) => "itexture3D",
+      (SamplerClass::Int, SamplerDim::D2Array) => "itexture2DArray",
+      (SamplerClass::Uint, SamplerDim::D2) => "utexture2D",
+      (SamplerClass::Uint, SamplerDim::Cube) => "utextureCube",
+      (SamplerClass::Uint, SamplerDim::D3) => "utexture3D",
+      (SamplerClass::Uint, SamplerDim::D2Array) => "utexture2DArray",
+      (_, SamplerDim::D2) => "texture2D",
+      (_, SamplerDim::Cube) => "textureCube",
+      (_, SamplerDim::D3) => "texture3D",
+      (_, SamplerDim::D2Array) => "texture2DArray",
+    }
+  }
+
+  fn sampler_type_name(self) -> &'static str {
+    match self.class {
+      SamplerClass::Shadow => "samplerShadow",
+      SamplerClass::Float | SamplerClass::Int | SamplerClass::Uint => "sampler",
+    }
+  }
+
+  fn ctor_name(self) -> &'static str {
+    match (self.class, self.dim) {
+      (SamplerClass::Float, SamplerDim::D2) => "sampler2D",
+      (SamplerClass::Float, SamplerDim::Cube) => "samplerCube",
+      (SamplerClass::Float, SamplerDim::D3) => "sampler3D",
+      (SamplerClass::Float, SamplerDim::D2Array) => "sampler2DArray",
+      (SamplerClass::Shadow, SamplerDim::D2) => "sampler2DShadow",
+      (SamplerClass::Shadow, SamplerDim::Cube) => "samplerCubeShadow",
+      (SamplerClass::Shadow, SamplerDim::D2Array) => "sampler2DArrayShadow",
+      // GLSL ES has no `sampler3DShadow`. The name is unused.
+      (SamplerClass::Shadow, SamplerDim::D3) => "sampler2DShadow",
+      (SamplerClass::Int, SamplerDim::D2) => "isampler2D",
+      (SamplerClass::Int, SamplerDim::Cube) => "isamplerCube",
+      (SamplerClass::Int, SamplerDim::D3) => "isampler3D",
+      (SamplerClass::Int, SamplerDim::D2Array) => "isampler2DArray",
+      (SamplerClass::Uint, SamplerDim::D2) => "usampler2D",
+      (SamplerClass::Uint, SamplerDim::Cube) => "usamplerCube",
+      (SamplerClass::Uint, SamplerDim::D3) => "usampler3D",
+      (SamplerClass::Uint, SamplerDim::D2Array) => "usampler2DArray",
+    }
+  }
+
+  pub(crate) fn gl_enum(self) -> u32 {
+    match (self.class, self.dim) {
+      (SamplerClass::Float, SamplerDim::D2) => 0x8B5E,
+      (SamplerClass::Float, SamplerDim::D3) => 0x8B5F,
+      (SamplerClass::Float, SamplerDim::Cube) => 0x8B60,
+      (SamplerClass::Shadow, SamplerDim::D2) => 0x8B62,
+      (SamplerClass::Float, SamplerDim::D2Array) => 0x8DC1,
+      (SamplerClass::Shadow, SamplerDim::D2Array) => 0x8DC4,
+      (SamplerClass::Shadow, SamplerDim::Cube) => 0x8DC5,
+      (SamplerClass::Shadow, SamplerDim::D3) => 0x8B5E,
+      (SamplerClass::Int, SamplerDim::D2) => 0x8DCA,
+      (SamplerClass::Int, SamplerDim::D3) => 0x8DCB,
+      (SamplerClass::Int, SamplerDim::Cube) => 0x8DCC,
+      (SamplerClass::Int, SamplerDim::D2Array) => 0x8DCF,
+      (SamplerClass::Uint, SamplerDim::D2) => 0x8DD2,
+      (SamplerClass::Uint, SamplerDim::D3) => 0x8DD3,
+      (SamplerClass::Uint, SamplerDim::Cube) => 0x8DD4,
+      (SamplerClass::Uint, SamplerDim::D2Array) => 0x8DD7,
+    }
+  }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -335,6 +425,7 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   let needs_matrix_comp = lowered.needs_matrix_comp;
   let lowered = relax_parameter_qualifiers(lowered.tokens);
   let lowered = split_sampler_parameters(&lowered, input.plan)?;
+  let lowered = rewrite_integer_texture(&lowered);
   let lowered = if input.strip_unmatched {
     strip_unmatched_inputs(&lowered, input.varying_locations)?
   } else {
@@ -669,6 +760,9 @@ fn naga_error_chain(error: &dyn std::error::Error) -> String {
 }
 
 pub fn type_enum(type_name: &str) -> Option<u32> {
+  if let Some(TypeKind::Sampler(kind)) = classify_type(type_name) {
+    return Some(kind.gl_enum());
+  }
   Some(match type_name {
     "float" => 0x1406,
     "vec2" => 0x8B50,
@@ -685,9 +779,6 @@ pub fn type_enum(type_name: &str) -> Option<u32> {
     "mat2" | "mat2x2" => 0x8B5A,
     "mat3" | "mat3x3" => 0x8B5B,
     "mat4" | "mat4x4" => 0x8B5C,
-    "sampler2D" => 0x8B5E,
-    "sampler3D" => 0x8B5F,
-    "samplerCube" => 0x8B60,
     "mat2x3" => 0x8B65,
     "mat2x4" => 0x8B66,
     "mat3x2" => 0x8B67,
@@ -698,7 +789,6 @@ pub fn type_enum(type_name: &str) -> Option<u32> {
     "uvec2" => 0x8DC6,
     "uvec3" => 0x8DC7,
     "uvec4" => 0x8DC8,
-    "sampler2DArray" => 0x8DC1,
     _ => return None,
   })
 }
@@ -953,15 +1043,11 @@ fn sampler_stems(sampler: &SamplerUniform) -> (String, String) {
 }
 
 fn emit_sampler(sampler: &SamplerUniform) -> String {
-  let image = match sampler.kind {
-    SamplerKind::D2 => "texture2D",
-    SamplerKind::Cube => "textureCube",
-    SamplerKind::D3 => "texture3D",
-    SamplerKind::D2Array => "texture2DArray",
-  };
+  let image = sampler.kind.image_type_name();
+  let sampler_ty = sampler.kind.sampler_type_name();
   let (tex_name, samp_name) = sampler_stems(sampler);
   format!(
-    "layout(set = 0, binding = {tex}) uniform {image} {tex_name};\nlayout(set = 0, binding = {samp}) uniform sampler {samp_name};\n",
+    "layout(set = 0, binding = {tex}) uniform {image} {tex_name};\nlayout(set = 0, binding = {samp}) uniform {sampler_ty} {samp_name};\n",
     tex = sampler.texture_binding,
     samp = sampler.sampler_binding,
   )
@@ -987,15 +1073,6 @@ mat3x4 yz_matrixCompMult(mat3x4 a, mat3x4 b) { return mat3x4(a[0] * b[0], a[1] *
 mat4x2 yz_matrixCompMult(mat4x2 a, mat4x2 b) { return mat4x2(a[0] * b[0], a[1] * b[1], a[2] * b[2], a[3] * b[3]); }
 mat4x3 yz_matrixCompMult(mat4x3 a, mat4x3 b) { return mat4x3(a[0] * b[0], a[1] * b[1], a[2] * b[2], a[3] * b[3]); }
 ";
-
-fn image_type_name(kind: SamplerKind) -> &'static str {
-  match kind {
-    SamplerKind::D2 => "texture2D",
-    SamplerKind::Cube => "textureCube",
-    SamplerKind::D3 => "texture3D",
-    SamplerKind::D2Array => "texture2DArray",
-  }
-}
 
 /// A user function parameter. `sampler` is set when naga must receive the
 /// separate texture and sampler instead of a combined `sampler2D`.
@@ -1077,7 +1154,7 @@ fn split_sampler_parameters(
       && !prev_is_member(tokens, i)
     {
       let kind = locals[name];
-      out.push(Tok::Ident(sampler_ctor(kind).to_string()));
+      out.push(Tok::Ident(kind.ctor_name().to_string()));
       out.push(Tok::Sym('('));
       out.push(Tok::Ident(format!("{name}_yz_tex")));
       out.push(Tok::Sym(','));
@@ -1278,12 +1355,12 @@ fn emit_split_params(out: &mut Vec<Tok>, tokens: &[Tok], head: &ParsedFn) {
       out.push(Tok::Space(" ".to_string()));
     }
     if let Some(kind) = param.sampler {
-      out.push(Tok::Ident(image_type_name(kind).to_string()));
+      out.push(Tok::Ident(kind.image_type_name().to_string()));
       out.push(Tok::Space(" ".to_string()));
       out.push(Tok::Ident(format!("{}_yz_tex", param.name)));
       out.push(Tok::Sym(','));
       out.push(Tok::Space(" ".to_string()));
-      out.push(Tok::Ident("sampler".to_string()));
+      out.push(Tok::Ident(kind.sampler_type_name().to_string()));
       out.push(Tok::Space(" ".to_string()));
       out.push(Tok::Ident(format!("{}_yz_samp", param.name)));
     } else {
@@ -1401,15 +1478,6 @@ fn sampler_pair(name: &str) -> Vec<Tok> {
 fn prev_is_member(tokens: &[Tok], index: usize) -> bool {
   prev_significant(tokens, index)
     .is_some_and(|at| matches!(tokens[at], Tok::Sym('.')))
-}
-
-fn sampler_ctor(kind: SamplerKind) -> &'static str {
-  match kind {
-    SamplerKind::D2 => "sampler2D",
-    SamplerKind::Cube => "samplerCube",
-    SamplerKind::D3 => "sampler3D",
-    SamplerKind::D2Array => "sampler2DArray",
-  }
 }
 
 enum TextureKind {
@@ -1572,10 +1640,56 @@ fn classify_type(name: &str) -> Option<TypeKind> {
       columns: 4,
       rows: 3,
     },
-    "sampler2D" => TypeKind::Sampler(SamplerKind::D2),
-    "samplerCube" => TypeKind::Sampler(SamplerKind::Cube),
-    "sampler3D" => TypeKind::Sampler(SamplerKind::D3),
-    "sampler2DArray" => TypeKind::Sampler(SamplerKind::D2Array),
+    "sampler2D" => {
+      TypeKind::Sampler(SamplerKind::new(SamplerDim::D2, SamplerClass::Float))
+    }
+    "samplerCube" => {
+      TypeKind::Sampler(SamplerKind::new(SamplerDim::Cube, SamplerClass::Float))
+    }
+    "sampler3D" => {
+      TypeKind::Sampler(SamplerKind::new(SamplerDim::D3, SamplerClass::Float))
+    }
+    "sampler2DArray" => TypeKind::Sampler(SamplerKind::new(
+      SamplerDim::D2Array,
+      SamplerClass::Float,
+    )),
+    "sampler2DShadow" => {
+      TypeKind::Sampler(SamplerKind::new(SamplerDim::D2, SamplerClass::Shadow))
+    }
+    "samplerCubeShadow" => TypeKind::Sampler(SamplerKind::new(
+      SamplerDim::Cube,
+      SamplerClass::Shadow,
+    )),
+    "sampler2DArrayShadow" => TypeKind::Sampler(SamplerKind::new(
+      SamplerDim::D2Array,
+      SamplerClass::Shadow,
+    )),
+    "isampler2D" => {
+      TypeKind::Sampler(SamplerKind::new(SamplerDim::D2, SamplerClass::Int))
+    }
+    "isamplerCube" => {
+      TypeKind::Sampler(SamplerKind::new(SamplerDim::Cube, SamplerClass::Int))
+    }
+    "isampler3D" => {
+      TypeKind::Sampler(SamplerKind::new(SamplerDim::D3, SamplerClass::Int))
+    }
+    "isampler2DArray" => TypeKind::Sampler(SamplerKind::new(
+      SamplerDim::D2Array,
+      SamplerClass::Int,
+    )),
+    "usampler2D" => {
+      TypeKind::Sampler(SamplerKind::new(SamplerDim::D2, SamplerClass::Uint))
+    }
+    "usamplerCube" => {
+      TypeKind::Sampler(SamplerKind::new(SamplerDim::Cube, SamplerClass::Uint))
+    }
+    "usampler3D" => {
+      TypeKind::Sampler(SamplerKind::new(SamplerDim::D3, SamplerClass::Uint))
+    }
+    "usampler2DArray" => TypeKind::Sampler(SamplerKind::new(
+      SamplerDim::D2Array,
+      SamplerClass::Uint,
+    )),
     _ => return None,
   })
 }
@@ -2903,6 +3017,104 @@ fn frag_data_zero(tokens: &[Tok], index: usize) -> Option<usize> {
   Some(close)
 }
 
+/// `texture` on `isampler*` / `usampler*` becomes `texelFetch` at mip 0.
+/// The coordinate is truncated toward zero. An integer cube becomes
+/// `ivec4(0)` or `uvec4(0)`, so a following `.x` still type-checks.
+fn rewrite_integer_texture(tokens: &[Tok]) -> Vec<Tok> {
+  let mut out = Vec::with_capacity(tokens.len());
+  let mut index = 0;
+  while index < tokens.len() {
+    if let Some((rewritten, end)) = integer_texture_at(tokens, index) {
+      out.extend(rewritten);
+      index = end;
+      continue;
+    }
+    out.push(tokens[index].clone());
+    index += 1;
+  }
+  out
+}
+
+enum IntegerFetch {
+  Texel(&'static str),
+  Zero(&'static str),
+}
+
+fn integer_ctor(name: &str) -> Option<IntegerFetch> {
+  Some(match name {
+    "isampler2D" | "usampler2D" => IntegerFetch::Texel("ivec2"),
+    "isampler3D" | "usampler3D" | "isampler2DArray" | "usampler2DArray" => {
+      IntegerFetch::Texel("ivec3")
+    }
+    "isamplerCube" => IntegerFetch::Zero("ivec4"),
+    "usamplerCube" => IntegerFetch::Zero("uvec4"),
+    _ => return None,
+  })
+}
+
+fn leading_ident(tokens: &[Tok]) -> Option<&str> {
+  for token in tokens {
+    match token {
+      Tok::Space(_) => {}
+      Tok::Ident(name) => return Some(name),
+      _ => return None,
+    }
+  }
+  None
+}
+
+fn integer_texture_at(
+  tokens: &[Tok],
+  index: usize,
+) -> Option<(Vec<Tok>, usize)> {
+  let Tok::Ident(name) = &tokens[index] else {
+    return None;
+  };
+  if name != "texture" {
+    return None;
+  }
+  let open = next_significant(tokens, index + 1)?;
+  if !matches!(tokens[open], Tok::Sym('(')) {
+    return None;
+  }
+  let (args, end) = split_call_args(tokens, open).ok()?;
+  if args.len() < 2 {
+    return None;
+  }
+  let kind = integer_ctor(leading_ident(&args[0])?)?;
+  Some((integer_sample_tokens(kind, &args[0], &args[1]), end))
+}
+
+fn integer_sample_tokens(
+  kind: IntegerFetch,
+  sampler: &[Tok],
+  coord: &[Tok],
+) -> Vec<Tok> {
+  match kind {
+    IntegerFetch::Zero(name) => vec![
+      Tok::Ident(name.to_string()),
+      Tok::Sym('('),
+      Tok::Num("0".to_string()),
+      Tok::Sym(')'),
+    ],
+    IntegerFetch::Texel(cast) => {
+      let mut out = vec![Tok::Ident("texelFetch".to_string()), Tok::Sym('(')];
+      out.extend(sampler.iter().cloned());
+      out.push(Tok::Sym(','));
+      out.push(Tok::Space(" ".to_string()));
+      out.push(Tok::Ident(cast.to_string()));
+      out.push(Tok::Sym('('));
+      out.extend(rewrite_integer_texture(coord));
+      out.push(Tok::Sym(')'));
+      out.push(Tok::Sym(','));
+      out.push(Tok::Space(" ".to_string()));
+      out.push(Tok::Num("0".to_string()));
+      out.push(Tok::Sym(')'));
+      out
+    }
+  }
+}
+
 fn rewrite_call(
   call: &[Tok],
   plan: &Plan,
@@ -2936,7 +3148,7 @@ fn rewrite_call(
   rewritten.extend(call[1..=open].iter().cloned());
   if let Some(sampler) = sampler_from_arg(arg, plan)? {
     let (tex_name, samp_name) = sampler_stems(sampler);
-    rewritten.push(Tok::Ident(sampler_ctor(sampler.kind).to_string()));
+    rewritten.push(Tok::Ident(sampler.kind.ctor_name().to_string()));
     rewritten.push(Tok::Sym('('));
     rewritten.push(Tok::Ident(tex_name));
     rewritten.push(Tok::Sym(','));
@@ -4919,6 +5131,207 @@ mod tests {
         .contains("directionalShadowMap_yz_tex, directionalShadowMap_yz_samp")
     );
     assert!(!fragment.source.contains("sampler2D depths"));
+  }
+
+  #[test]
+  fn shadow_and_integer_samplers_link() {
+    let vertex = "#version 300 es\nvoid main() { gl_Position = vec4(0.0, 0.0, 0.0, 1.0); }\n";
+    let cases = [
+      (
+        "sampler2D",
+        "texture(uniform0, vec2(0,0)).x",
+        "sampler2D(uniform0_yz_tex, uniform0_yz_samp)",
+        "uniform texture2D uniform0_yz_tex",
+        "uniform sampler uniform0_yz_samp",
+        0x8B5E,
+      ),
+      (
+        "sampler2DShadow",
+        "texture(uniform0, vec3(0,1,0))",
+        "sampler2DShadow(uniform0_yz_tex, uniform0_yz_samp)",
+        "uniform texture2D uniform0_yz_tex",
+        "uniform samplerShadow uniform0_yz_samp",
+        0x8B62,
+      ),
+      (
+        "samplerCubeShadow",
+        "texture(uniform0, vec4(0,1,0,0))",
+        "samplerCubeShadow(uniform0_yz_tex, uniform0_yz_samp)",
+        "uniform textureCube uniform0_yz_tex",
+        "uniform samplerShadow uniform0_yz_samp",
+        0x8DC5,
+      ),
+      (
+        "sampler2DArrayShadow",
+        "texture(uniform0, vec4(0,1,0,0))",
+        "sampler2DArrayShadow(uniform0_yz_tex, uniform0_yz_samp)",
+        "uniform texture2DArray uniform0_yz_tex",
+        "uniform samplerShadow uniform0_yz_samp",
+        0x8DC4,
+      ),
+      (
+        "isampler2D",
+        "texture(uniform0, vec2(0,0)).x",
+        "texelFetch(isampler2D(uniform0_yz_tex, uniform0_yz_samp), ivec2(",
+        "uniform itexture2D uniform0_yz_tex",
+        "uniform sampler uniform0_yz_samp",
+        0x8DCA,
+      ),
+      (
+        "isamplerCube",
+        "texture(uniform0, vec3(0,1,0)).x",
+        "ivec4(0)",
+        "uniform itextureCube uniform0_yz_tex",
+        "uniform sampler uniform0_yz_samp",
+        0x8DCC,
+      ),
+      (
+        "isampler3D",
+        "texture(uniform0, vec3(0,1,0)).x",
+        "texelFetch(isampler3D(uniform0_yz_tex, uniform0_yz_samp), ivec3(",
+        "uniform itexture3D uniform0_yz_tex",
+        "uniform sampler uniform0_yz_samp",
+        0x8DCB,
+      ),
+      (
+        "isampler2DArray",
+        "texture(uniform0, vec3(0,1,0)).x",
+        "texelFetch(isampler2DArray(uniform0_yz_tex, uniform0_yz_samp), ivec3(",
+        "uniform itexture2DArray uniform0_yz_tex",
+        "uniform sampler uniform0_yz_samp",
+        0x8DCF,
+      ),
+      (
+        "usampler2D",
+        "texture(uniform0, vec2(0,0)).x",
+        "texelFetch(usampler2D(uniform0_yz_tex, uniform0_yz_samp), ivec2(",
+        "uniform utexture2D uniform0_yz_tex",
+        "uniform sampler uniform0_yz_samp",
+        0x8DD2,
+      ),
+      (
+        "usamplerCube",
+        "texture(uniform0, vec3(0,1,0)).x",
+        "uvec4(0)",
+        "uniform utextureCube uniform0_yz_tex",
+        "uniform sampler uniform0_yz_samp",
+        0x8DD4,
+      ),
+      (
+        "usampler3D",
+        "texture(uniform0, vec3(0,1,0)).x",
+        "texelFetch(usampler3D(uniform0_yz_tex, uniform0_yz_samp), ivec3(",
+        "uniform utexture3D uniform0_yz_tex",
+        "uniform sampler uniform0_yz_samp",
+        0x8DD3,
+      ),
+      (
+        "usampler2DArray",
+        "texture(uniform0, vec3(0,1,0)).x",
+        "texelFetch(usampler2DArray(uniform0_yz_tex, uniform0_yz_samp), ivec3(",
+        "uniform utexture2DArray uniform0_yz_tex",
+        "uniform sampler uniform0_yz_samp",
+        0x8DD7,
+      ),
+    ];
+    for (ty, access, ctor, image, sampler_word, enum_) in cases {
+      let fragment = format!(
+        "#version 300 es\nprecision mediump float;\nuniform mediump {ty} uniform0;\nout vec4 myFragColor;\nvoid main() {{\n  myFragColor = vec4(0,{access},0,1);\n}}\n"
+      );
+      let (_, rewritten, plan) = link_sources(
+        vertex,
+        &fragment,
+        true,
+        ShaderCaps::default(),
+        ShaderCaps::default(),
+        &HashMap::new(),
+      )
+      .unwrap_or_else(|error| panic!("{ty}: {error}"));
+      assert!(
+        rewritten.source.contains(ctor),
+        "{ty} ctor missing from {}",
+        rewritten.source
+      );
+      assert!(rewritten.source.contains(image), "{ty} image");
+      assert!(
+        rewritten.source.contains(sampler_word),
+        "{ty} sampler word missing from {}",
+        rewritten.source
+      );
+      assert_eq!(plan.samplers.len(), 1, "{ty}");
+      assert_eq!(plan.samplers[0].kind.gl_enum(), enum_, "{ty}");
+      assert_eq!(type_enum(ty), Some(enum_), "{ty}");
+      if !ty.ends_with("Shadow") {
+        assert!(
+          !rewritten.source.contains("samplerShadow"),
+          "{ty} must stay a filtering sampler"
+        );
+      }
+      if ty.starts_with('i') || ty.starts_with('u') {
+        assert!(
+          !rewritten.source.contains(&format!("texture({ty}")),
+          "{ty} still samples: {}",
+          rewritten.source
+        );
+      }
+    }
+    let passed = "#version 300 es\nprecision mediump float;\nuniform mediump sampler2DShadow uniform0;\nfloat sampleShadow(sampler2DShadow tex) {\n  return texture(tex, vec3(0.0, 1.0, 0.0));\n}\nout vec4 myFragColor;\nvoid main() {\n  myFragColor = vec4(0.0, sampleShadow(uniform0), 0.0, 1.0);\n}\n";
+    let (_, rewritten, _) = link_sources(
+      vertex,
+      passed,
+      true,
+      ShaderCaps::default(),
+      ShaderCaps::default(),
+      &HashMap::new(),
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    assert!(
+      rewritten
+        .source
+        .contains("texture2D tex_yz_tex, samplerShadow tex_yz_samp")
+    );
+    assert!(
+      rewritten
+        .source
+        .contains("sampler2DShadow(tex_yz_tex, tex_yz_samp)")
+    );
+    assert!(
+      rewritten
+        .source
+        .contains("sampleShadow(uniform0_yz_tex, uniform0_yz_samp)")
+    );
+    let passed_int = "#version 300 es\nprecision mediump float;\nuniform mediump isampler2D uniform0;\nuniform mediump isamplerCube cube0;\nint sampleTex(isampler2D tex) {\n  return texture(tex, vec2(0.5, -0.25)).x;\n}\nint sampleCube(isamplerCube tex) {\n  return texture(tex, vec3(0.0)).x;\n}\nout vec4 myFragColor;\nvoid main() {\n  myFragColor = vec4(float(sampleTex(uniform0) + sampleCube(cube0)));\n}\n";
+    let (_, rewritten, _) = link_sources(
+      vertex,
+      passed_int,
+      true,
+      ShaderCaps::default(),
+      ShaderCaps::default(),
+      &HashMap::new(),
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    assert!(
+      rewritten
+        .source
+        .contains("texelFetch(isampler2D(tex_yz_tex, tex_yz_samp), ivec2(")
+    );
+    assert!(rewritten.source.contains("ivec4(0)"));
+    assert!(
+      rewritten
+        .source
+        .contains("sampleTex(uniform0_yz_tex, uniform0_yz_samp)")
+    );
+    assert!(
+      rewritten
+        .source
+        .contains("sampleCube(cube0_yz_tex, cube0_yz_samp)")
+    );
+    assert!(
+      rewritten
+        .source
+        .contains("uniform itextureCube cube0_yz_tex")
+    );
+    assert!(!rewritten.source.contains("texture(isampler"));
   }
 
   #[test]

@@ -7,7 +7,7 @@
 use slotmap::{Key, KeyData};
 
 use crate::engine::Engine;
-use crate::glsl::SamplerKind;
+use crate::glsl::{SamplerDim, SamplerKind};
 use crate::unpack::{UnpackRequest, unpack_image};
 
 const INVALID_ENUM: u32 = 0x0500;
@@ -3184,11 +3184,11 @@ fn bind_slot(target: u32) -> Option<(usize, u32)> {
 }
 
 pub(crate) fn sampler_slot(kind: SamplerKind) -> usize {
-  match kind {
-    SamplerKind::D2 => 0,
-    SamplerKind::Cube => 1,
-    SamplerKind::D3 => 2,
-    SamplerKind::D2Array => 3,
+  match kind.dim {
+    SamplerDim::D2 => 0,
+    SamplerDim::Cube => 1,
+    SamplerDim::D3 => 2,
+    SamplerDim::D2Array => 3,
   }
 }
 
