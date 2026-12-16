@@ -7245,6 +7245,98 @@ Yuzuko.test("device-timeline validation follows the WebGPU spec", async () => {
     "bind group index over limit",
   );
 
+  const byteAdapter = await anotherAdapter();
+  const byteCeiling = byteAdapter.limits.maxColorAttachmentBytesPerSample;
+  assert(
+    device.limits.maxColorAttachmentBytesPerSample
+      === Math.min(32, byteCeiling),
+    `default color bytes ${device.limits.maxColorAttachmentBytesPerSample}`,
+  );
+  const rgba8Cost = 8;
+  const attachmentCode = (count: number) => {
+    const fields = Array.from(
+      { length: count },
+      (_, index) => `@location(${index}) o${index}: vec4f`,
+    ).join(", ");
+    const values = Array.from({ length: count }, () => "vec4f(0)").join(", ");
+    return `
+      struct Out { ${fields} }
+      @vertex fn vs() -> @builtin(position) vec4f {
+        return vec4f(0, 0, 0, 1);
+      }
+      @fragment fn fs() -> Out {
+        return Out(${values});
+      }
+    `;
+  };
+  const finishColors = async (gpu: GPUDevice, count: number) => {
+    const encoder = gpu.createCommandEncoder();
+    const colorAttachments = Array.from({ length: count }, () => ({
+      view: gpu.createTexture({
+        size: [1, 1],
+        format: "rgba8unorm" as const,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT,
+      }).createView(),
+      loadOp: "clear" as const,
+      storeOp: "store" as const,
+    }));
+    encoder.beginRenderPass({ colorAttachments }).end();
+    gpu.pushErrorScope("validation");
+    encoder.finish();
+    return gpu.popErrorScope();
+  };
+  const pipelineColors = async (gpu: GPUDevice, count: number) => {
+    const module = gpu.createShaderModule({ code: attachmentCode(count) });
+    gpu.pushErrorScope("validation");
+    const pipeline = gpu.createRenderPipeline({
+      layout: "auto",
+      vertex: { module, entryPoint: "vs" },
+      fragment: {
+        module,
+        entryPoint: "fs",
+        targets: Array.from({ length: count }, () => ({
+          format: "rgba8unorm" as const,
+        })),
+      },
+    });
+    assert(pipeline instanceof GPURenderPipeline, "color byte pipeline");
+    return gpu.popErrorScope();
+  };
+  const overCount = 5;
+  if (
+    overCount <= device.limits.maxColorAttachments
+    && rgba8Cost * overCount > device.limits.maxColorAttachmentBytesPerSample
+  ) {
+    assert(
+      (await finishColors(device, overCount)) instanceof GPUValidationError,
+      "default pass color bytes",
+    );
+    assert(
+      (await pipelineColors(device, overCount)) instanceof GPUValidationError,
+      "default pipeline color bytes",
+    );
+  }
+  if (byteCeiling > device.limits.maxColorAttachmentBytesPerSample) {
+    const raised = await byteAdapter.requestDevice({
+      requiredLimits: { maxColorAttachmentBytesPerSample: byteCeiling },
+    });
+    assert(
+      raised.limits.maxColorAttachmentBytesPerSample === byteCeiling,
+      `raised color bytes ${raised.limits.maxColorAttachmentBytesPerSample}`,
+    );
+    const fit = Math.min(
+      raised.limits.maxColorAttachments,
+      Math.floor(byteCeiling / rgba8Cost),
+    );
+    assert(fit >= overCount, `fitting attachments ${fit}`);
+    assert(await finishColors(raised, fit) === null, "raised pass color bytes");
+    assert(
+      await pipelineColors(raised, fit) === null,
+      "raised pipeline color bytes",
+    );
+    raised.destroy();
+  }
+
   device.destroy();
 });
 

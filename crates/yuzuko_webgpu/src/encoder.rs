@@ -112,6 +112,7 @@ struct ColorTarget {
   clear: Option<wgpu::Color>,
   store: bool,
   depth_slice: Option<u32>,
+  format: wgpu::TextureFormat,
   view_destroyed: Arc<AtomicBool>,
   resolve_destroyed: Option<Arc<AtomicBool>>,
   view_device: u64,
@@ -492,6 +493,9 @@ impl GpuCommandEncoder {
       .is_some_and(|target| target.device_id != device_id);
     let depth_invalid = depth.as_ref().is_some_and(|target| target.ops_invalid);
     let view_invalid = colors.iter().flatten().any(|color| color.invalid);
+    // wgpu validates the shared-device byte limit. A JavaScript device can
+    // report a lower `maxColorAttachmentBytesPerSample`.
+    let bytes_invalid = pass_color_bytes_exceed(device_id, &colors);
     let closed = ENCODERS.with(|encoders| {
       let mut encoders = encoders.borrow_mut();
       let slot = encoders.get_mut(&self.id).ok_or_else(|| {
@@ -526,7 +530,8 @@ impl GpuCommandEncoder {
           || foreign_query
           || foreign_attachment
           || depth_invalid
-          || view_invalid,
+          || view_invalid
+          || bytes_invalid,
       })));
       Ok(false)
     })?;
@@ -3708,6 +3713,7 @@ fn color_targets(
       clear,
       store,
       depth_slice,
+      format: view.format,
       invalid,
     }));
   }
@@ -4027,41 +4033,27 @@ fn bundle_attachment_invalid(
   });
   let depth_bad =
     depth.is_some_and(|target| !target.format.is_depth_stencil_format());
-  let bytes_bad = color_attachment_bytes(colors) > max_bytes;
+  let bytes_bad = resource::color_attachment_bytes(colors) > max_bytes;
   Ok(empty || count_bad || color_bad || depth_bad || bytes_bad)
 }
 
-/// Spec color-attachment bytes per sample. A format with no render cost is
-/// skipped; that format is already invalid as a color attachment.
-fn color_attachment_bytes(formats: &[Option<wgpu::TextureFormat>]) -> u32 {
-  let mut total = 0u32;
-  for format in formats.iter().flatten() {
-    let Some(cost) = format.target_pixel_byte_cost() else {
-      continue;
-    };
-    let Some(align) = format.target_component_alignment() else {
-      return u32::MAX;
-    };
-    let Some(aligned) = align_up(total, align) else {
-      return u32::MAX;
-    };
-    let Some(next) = aligned.checked_add(cost) else {
-      return u32::MAX;
-    };
-    total = next;
-  }
-  total
-}
-
-fn align_up(value: u32, align: u32) -> Option<u32> {
-  if align == 0 {
-    return None;
-  }
-  let remainder = value % align;
-  if remainder == 0 {
-    return Some(value);
-  }
-  value.checked_add(align - remainder)
+/// The shared device may allow more color-attachment bytes than this
+/// JavaScript device reports. `finish` records the validation error.
+fn pass_color_bytes_exceed(
+  device_id: u64,
+  colors: &[Option<ColorTarget>],
+) -> bool {
+  let Ok(max_bytes) = crate::device::reported_limit_named(
+    device_id,
+    "maxColorAttachmentBytesPerSample",
+  ) else {
+    return false;
+  };
+  let formats = colors
+    .iter()
+    .map(|color| color.as_ref().map(|color| color.format))
+    .collect::<Vec<_>>();
+  resource::color_attachment_bytes(&formats) > max_bytes
 }
 
 fn bundle_color_formats(

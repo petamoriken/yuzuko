@@ -2895,12 +2895,21 @@ pub fn create_render_pipeline(
       "The bind group index exceeds maxBindGroups",
     );
   }
+  // wgpu checks the shared-device byte limit. This device may report less.
+  let bytes_invalid = color_target_bytes_exceed(device_id, &targets);
+  if bytes_invalid {
+    crate::state::report_validation(
+      device_id,
+      "The color attachment bytes exceed maxColorAttachmentBytesPerSample",
+    );
+  }
   let pipeline = if mask_invalid
     || output_invalid
     || sample_invalid
     || stage_invalid
     || sampled_invalid
     || group_invalid
+    || bytes_invalid
   {
     None
   } else {
@@ -3171,6 +3180,60 @@ struct ColorTargetOwned {
   write_mask: wgpu::ColorWrites,
   /// A bit outside red, green, blue, and alpha. `write_mask` is then empty.
   write_mask_invalid: bool,
+}
+
+/// Spec color-attachment bytes per sample. A format with no render cost is
+/// skipped; that format is already invalid as a color attachment.
+pub(crate) fn color_attachment_bytes(
+  formats: &[Option<wgpu::TextureFormat>],
+) -> u32 {
+  let mut total = 0u32;
+  for format in formats.iter().flatten() {
+    let Some(cost) = format.target_pixel_byte_cost() else {
+      continue;
+    };
+    let Some(align) = format.target_component_alignment() else {
+      return u32::MAX;
+    };
+    let Some(aligned) = align_up(total, align) else {
+      return u32::MAX;
+    };
+    let Some(next) = aligned.checked_add(cost) else {
+      return u32::MAX;
+    };
+    total = next;
+  }
+  total
+}
+
+fn align_up(value: u32, align: u32) -> Option<u32> {
+  if align == 0 {
+    return None;
+  }
+  let remainder = value % align;
+  if remainder == 0 {
+    return Some(value);
+  }
+  value.checked_add(align - remainder)
+}
+
+/// The shared device may allow more color-attachment bytes than this
+/// JavaScript device reports.
+fn color_target_bytes_exceed(
+  device_id: u64,
+  targets: &[Option<ColorTargetOwned>],
+) -> bool {
+  let Ok(max_bytes) = crate::device::reported_limit_named(
+    device_id,
+    "maxColorAttachmentBytesPerSample",
+  ) else {
+    return false;
+  };
+  let formats = targets
+    .iter()
+    .map(|target| target.as_ref().map(|target| target.format))
+    .collect::<Vec<_>>();
+  color_attachment_bytes(&formats) > max_bytes
 }
 
 /// Compatibility mode requires every non-null color target to share a blend

@@ -16509,9 +16509,10 @@ interface GPUAdapter {
    * adapter.
    *
    * The WebGPU core defaults when the shared device meets them, or that
-   * device's own limits when it does not. `maxBindGroupsPlusVertexBuffers` is
-   * the device limit. Vertex and fragment storage limits equal the
-   * per-shader-stage limits.
+   * device's own limits when it does not. `maxColorAttachmentBytesPerSample`
+   * is the shared device's color-attachment byte cost, including a cost above
+   * 32. `maxBindGroupsPlusVertexBuffers` is the device limit. Vertex and
+   * fragment storage limits equal the per-shader-stage limits.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUAdapter/limits)
    */
@@ -16627,7 +16628,9 @@ interface GPUDevice extends EventTarget {
    * called) will be reflected in those values.
    *
    * The WebGPU core defaults when the shared device supports them, and a worse
-   * shared-device limit when it does not. An own property of `requiredLimits`
+   * shared-device limit when it does not. `maxColorAttachmentBytesPerSample`
+   * stays 32 when the adapter supports at least 32, until an own
+   * `requiredLimits` entry raises it. An own property of `requiredLimits`
    * raises a limit when that value is better than the default and supported.
    * Properties inherited from `GPUSupportedLimits` are not requests. A
    * requested limit that is worse than the default does not lower it.
@@ -16827,7 +16830,9 @@ interface GPUDevice extends EventTarget {
    * a filtering sampler records a validation error, and the pipeline is still
    * returned. A vertex output and a fragment input at the same location must
    * have the same scalar type and the same number of components. A mismatch
-   * records a validation error, and the pipeline is still returned. Sampled
+   * records a validation error, and the pipeline is still returned. Color
+   * attachment bytes per sample above `maxColorAttachmentBytesPerSample`
+   * record a validation error, and the pipeline is still returned. Sampled
    * textures statically used by one stage must fit in
    * `maxSampledTexturesPerShaderStage`. A larger number records a validation
    * error, and the pipeline is still returned. A binding group index greater
@@ -16863,9 +16868,11 @@ interface GPUDevice extends EventTarget {
    * color target with no fragment output is that error unless `writeMask` is 0.
    * A depth texture sampled with a filtering sampler is that error. A vertex
    * output whose scalar type or component count differs from the fragment
-   * input at the same location is that error. Sampled textures past
-   * `maxSampledTexturesPerShaderStage` are that error. A binding group index
-   * past `maxBindGroups` that the entry point statically uses is that error.
+   * input at the same location is that error. Color attachment bytes per
+   * sample above `maxColorAttachmentBytesPerSample` are that error. Sampled
+   * textures past `maxSampledTexturesPerShaderStage` are that error. A
+   * binding group index past `maxBindGroups` that the entry point statically
+   * uses is that error.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GPUDevice/createRenderPipelineAsync)
    */
@@ -18072,7 +18079,9 @@ interface GPUCommandEncoder {
    * attachment accepts only `clear` and `discard`, and that aspect is not
    * read-only. Each mismatch is a validation error at `finish`, and this
    * method still returns the pass. An undefined color attachment is an empty
-   * slot. A pass with no attachment is a validation error at `finish`. An
+   * slot. Color attachment bytes per sample above
+   * `maxColorAttachmentBytesPerSample` are a validation error at `finish`.
+   * A pass with no attachment is a validation error at `finish`. An
    * invalid color view or `resolveTarget`, a query set of the wrong type or
    * an invalid query set, a timestamp index that is missing, repeated, or
    * past the query count, and

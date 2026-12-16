@@ -247,17 +247,28 @@ fn request_with(
   } else {
     limits.max_immediate_size = 0;
   }
-  let raised = raise_texture_units(adapter, limits.clone());
+  let mut raised = raise_texture_units(adapter, limits.clone());
+  // WebGPU's core default is 32 bytes. Apple4 and later report 64. The
+  // adapter publishes this shared-device value. A JavaScript device still
+  // reports 32 until `requiredLimits` raises it, and the host checks that
+  // reported limit because wgpu validates against the shared device.
+  let offered = adapter.limits().max_color_attachment_bytes_per_sample;
+  if offered > raised.max_color_attachment_bytes_per_sample {
+    let mut with_bytes = raised.clone();
+    with_bytes.max_color_attachment_bytes_per_sample = offered;
+    if with_bytes.check_limits(&adapter.limits()) {
+      raised = with_bytes;
+    }
+  }
+  let textures_same = raised.max_sampled_textures_per_shader_stage
+    == limits.max_sampled_textures_per_shader_stage
+    && raised.max_samplers_per_shader_stage
+      == limits.max_samplers_per_shader_stage;
+  let bytes_same = raised.max_color_attachment_bytes_per_sample
+    == limits.max_color_attachment_bytes_per_sample;
   match request_device_raw(adapter, features, raised.clone()) {
     Ok(parts) => Ok(parts),
-    Err(error)
-      if raised.max_sampled_textures_per_shader_stage
-        == limits.max_sampled_textures_per_shader_stage
-        && raised.max_samplers_per_shader_stage
-          == limits.max_samplers_per_shader_stage =>
-    {
-      Err(error)
-    }
+    Err(error) if textures_same && bytes_same => Err(error),
     Err(_) => request_device_raw(adapter, features, limits),
   }
 }
