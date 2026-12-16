@@ -2980,6 +2980,10 @@ fn extract_with(
   // naga accepts a second type of that name in one scope.
   let mut struct_scopes = vec![HashSet::new()];
   let mut anon_struct = 0u32;
+  // True for a brace that opened a struct body. Desktop GLSL nests a
+  // structure; GLSL ES does not. A global struct is consumed by `parse_struct`.
+  let mut in_struct: Vec<bool> = Vec::new();
+  let mut struct_brace: Option<usize> = None;
   while i < tokens.len() {
     if let Tok::Line(text) = &tokens[i] {
       apply_directive(text, &mut macros, &mut conds)?;
@@ -3002,6 +3006,14 @@ fn extract_with(
       out.extend(parsed.instances);
       i = parsed.next;
       continue;
+    }
+    if cond_live(&conds)
+      && matches!(&tokens[i], Tok::Ident(name) if name == "struct")
+    {
+      if in_struct.contains(&true) {
+        return Err("a struct cannot contain a struct definition".to_string());
+      }
+      struct_brace = struct_body_open(&tokens, i);
     }
     // A uniform inside `#if` stays in the source unless that branch is
     // live. naga then keeps the taken arm. Hoisting an inactive sampler
@@ -3074,10 +3086,16 @@ fn extract_with(
         Tok::Sym('{') => {
           depth += 1;
           struct_scopes.push(HashSet::new());
+          let opens = struct_brace == Some(i);
+          if opens {
+            struct_brace = None;
+          }
+          in_struct.push(opens);
         }
         Tok::Sym('}') => {
           depth -= 1;
           struct_scopes.pop();
+          in_struct.pop();
           if depth < 0 {
             return Err("unbalanced '}'".to_string());
           }
@@ -3109,6 +3127,18 @@ struct ParsedStruct {
   def: StructDef,
   instances: Vec<Tok>,
   next: usize,
+}
+
+fn struct_body_open(tokens: &[Tok], at: usize) -> Option<usize> {
+  let next = next_significant(tokens, at + 1)?;
+  if matches!(tokens[next], Tok::Sym('{')) {
+    return Some(next);
+  }
+  let Tok::Ident(_) = &tokens[next] else {
+    return None;
+  };
+  let open = next_significant(tokens, next + 1)?;
+  matches!(tokens[open], Tok::Sym('{')).then_some(open)
 }
 
 fn struct_definition_name(tokens: &[Tok], at: usize) -> Option<String> {
@@ -3146,6 +3176,9 @@ fn parse_struct(
   // originally preceded it. Resolve branches here, where those macros are
   // already defined. An unknown condition stays in the text.
   let span = &tokens[at..=close];
+  // The body is not in the later scan. Desktop GLSL accepts
+  // `struct A { struct B { int x; } b; }`, and GLSL ES does not.
+  reject_embedded_struct(span, macros)?;
   let resolved =
     splice_struct_conditionals(span, macros).unwrap_or_else(|| span.to_vec());
   // The declaration leaves the token stream, so the later scan cannot see a
@@ -3182,6 +3215,36 @@ fn parse_struct(
     cursor += 1;
   }
   Err("expected ';' after a struct".to_string())
+}
+
+/// Desktop GLSL nests one structure inside another. GLSL ES section 4.1.8
+/// does not, including a definition that a macro expands to. A branch the
+/// preprocessor deletes does not count.
+fn reject_embedded_struct(
+  tokens: &[Tok],
+  macros: &HashMap<String, MacroDef>,
+) -> Result<(), String> {
+  let mut macros = macros.clone();
+  let mut conds = Vec::new();
+  let mut depth = 0i32;
+  for token in tokens {
+    if let Tok::Line(text) = token {
+      apply_directive(text, &mut macros, &mut conds)?;
+      continue;
+    }
+    if !cond_live(&conds) {
+      continue;
+    }
+    match token {
+      Tok::Sym('{') => depth += 1,
+      Tok::Sym('}') => depth -= 1,
+      Tok::Ident(name) if name == "struct" && depth > 0 => {
+        return Err("a struct cannot contain a struct definition".to_string());
+      }
+      _ => {}
+    }
+  }
+  Ok(())
 }
 
 /// Drops preprocessor branches inside a struct when every condition can be
@@ -8543,6 +8606,82 @@ void main() {
       ShaderCaps::default(),
     )
     .expect("version first");
+  }
+
+  #[test]
+  fn essl_rejects_an_embedded_struct() {
+    let embedded = "\
+struct nesting1 {
+  struct nesting2 {
+    vec4 vector;
+  } field2;
+};
+uniform nesting1 uniform1;
+void main()
+{
+    gl_Position = uniform1.field2.vector;
+}
+";
+    let error =
+      compile_shader(embedded, Stage::Vertex, false, ShaderCaps::default())
+        .expect_err("embedded struct");
+    assert!(
+      error.contains("a struct cannot contain a struct definition"),
+      "{error}"
+    );
+    compile_shader(
+      "struct nesting1 { struct { vec4 vector; } field2; };\nvoid main(){ gl_Position = vec4(1.0); }\n",
+      Stage::Vertex,
+      false,
+      ShaderCaps::default(),
+    )
+    .expect_err("anonymous embedded struct");
+    compile_shader(
+      "struct Inner { vec4 vector; };\nstruct Outer { Inner field; };\nuniform Outer u;\nvoid main(){ gl_Position = u.field.vector; }\n",
+      Stage::Vertex,
+      false,
+      ShaderCaps::default(),
+    )
+    .expect("struct field");
+    compile_shader(
+      "struct Outer {\n#if 0\n  struct Inner { vec4 vector; } field;\n#endif\n  vec4 vector;\n};\nuniform Outer u;\nvoid main(){ gl_Position = u.vector; }\n",
+      Stage::Vertex,
+      false,
+      ShaderCaps::default(),
+    )
+    .expect("deleted embedded struct");
+    compile_shader(
+      "#define FIELD struct Inner { vec4 vector; } field\nstruct Outer { FIELD; vec4 vector; };\nuniform Outer u;\nvoid main(){ gl_Position = u.vector; }\n",
+      Stage::Vertex,
+      false,
+      ShaderCaps::default(),
+    )
+    .expect_err("macro embedded struct");
+    let error = compile_shader(
+      "#version 300 es\nstruct nesting1 { struct nesting2 { vec4 vector; } field2; };\nvoid main(){ gl_Position = vec4(1.0); }\n",
+      Stage::Vertex,
+      true,
+      ShaderCaps::default(),
+    )
+    .expect_err("essl3 embedded struct");
+    assert!(
+      error.contains("a struct cannot contain a struct definition"),
+      "{error}"
+    );
+    compile_shader(
+      "void main(){ struct A { struct B { float x; } b; } a; gl_Position = vec4(a.b.x); }\n",
+      Stage::Vertex,
+      false,
+      ShaderCaps::default(),
+    )
+    .expect_err("local embedded struct");
+    compile_shader(
+      "void main(){\n  struct Outer {\n#if 0\n    struct Inner { float x; } f;\n#endif\n    float x;\n  } o;\n  o.x = 1.0;\n  gl_Position = vec4(o.x);\n}\n",
+      Stage::Vertex,
+      false,
+      ShaderCaps::default(),
+    )
+    .expect("deleted local embedded struct");
   }
 
   #[test]
