@@ -583,11 +583,21 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   if !matrix_outputs.is_empty() {
     let mut stores = String::from("\n");
     for matrix in &matrix_outputs {
-      for column in 0..matrix.columns {
-        stores.push_str(&format!(
-          "  {}_yz_c{column} = {}[{column}];\n",
-          matrix.name, matrix.name
-        ));
+      let elements = matrix.array.unwrap_or(1);
+      for element in 0..elements {
+        for column in 0..matrix.columns {
+          if matrix.array.is_some() {
+            stores.push_str(&format!(
+              "  {}_yz_c{column}[{element}] = {}[{element}][{column}];\n",
+              matrix.name, matrix.name
+            ));
+          } else {
+            stores.push_str(&format!(
+              "  {}_yz_c{column} = {}[{column}];\n",
+              matrix.name, matrix.name
+            ));
+          }
+        }
       }
     }
     inject_before_exits(&mut tokens, input.caps.draw_buffers, &stores);
@@ -856,6 +866,285 @@ fn point_size_assignment_end(bytes: &[u8], mut at: usize) -> Option<usize> {
   Some(at)
 }
 
+const MAX_VARYING_VECTORS: u32 = 8;
+
+struct VaryingSlot {
+  columns: u32,
+  rows: u32,
+}
+
+/// GLSL ES 1.00 appendix A, section 7, with the WebGL rule that a `mat2`
+/// occupies two complete rows. `MAX_VARYING_VECTORS` is 8.
+fn reject_varying_packing(fragment: &str) -> Result<(), String> {
+  let tokens = tokenize(fragment)?;
+  let mut macros = builtin_macros();
+  let mut conds = Vec::new();
+  let mut depth = 0i32;
+  let mut parens = 0i32;
+  let mut slots = Vec::new();
+  let mut i = 0;
+  while i < tokens.len() {
+    match &tokens[i] {
+      Tok::Line(text) => {
+        apply_directive(text, &mut macros, &mut conds)?;
+      }
+      Tok::Ident(name)
+        if depth == 0
+          && parens == 0
+          && cond_live(&conds)
+          && (name == "varying" || name == "in") =>
+      {
+        if let Some(found) = varying_slots(&tokens, i)? {
+          slots.extend(found);
+        }
+      }
+      token => count_live_group(token, &conds, &mut depth, &mut parens),
+    }
+    i += 1;
+  }
+  if pack_varyings(&slots) {
+    Ok(())
+  } else {
+    Err("varyings exceed MAX_VARYING_VECTORS".to_string())
+  }
+}
+
+fn varying_qualifier(name: &str) -> bool {
+  matches!(
+    name,
+    "flat"
+      | "smooth"
+      | "centroid"
+      | "sample"
+      | "noperspective"
+      | "invariant"
+      | "highp"
+      | "mediump"
+      | "lowp"
+      | "precise"
+  )
+}
+
+fn varying_slots(
+  tokens: &[Tok],
+  keyword_at: usize,
+) -> Result<Option<Vec<VaryingSlot>>, String> {
+  let mut cursor = keyword_at + 1;
+  loop {
+    let Some(at) = next_significant(tokens, cursor) else {
+      return Ok(None);
+    };
+    let Tok::Ident(qualifier) = &tokens[at] else {
+      break;
+    };
+    if !varying_qualifier(qualifier) {
+      break;
+    }
+    cursor = at + 1;
+  }
+  let Some(type_at) = next_significant(tokens, cursor) else {
+    return Ok(None);
+  };
+  let Tok::Ident(type_name) = &tokens[type_at] else {
+    return Ok(None);
+  };
+  let Some(shape) =
+    classify_type(type_name).and_then(|ty| varying_element_shape(&ty))
+  else {
+    return Ok(None);
+  };
+  let (columns, rows) = shape;
+  cursor = type_at + 1;
+  let mut slots = Vec::new();
+  while let Some(name_at) = next_significant(tokens, cursor) {
+    let Tok::Ident(var_name) = &tokens[name_at] else {
+      break;
+    };
+    if var_name == "main" || var_name.starts_with("gl_") {
+      break;
+    }
+    cursor = name_at + 1;
+    let mut count = 1u32;
+    if let Some(bracket) = next_significant(tokens, cursor)
+      && matches!(tokens[bracket], Tok::Sym('['))
+    {
+      let size_at = next_significant(tokens, bracket + 1)
+        .ok_or_else(|| "varying array length must be an integer".to_string())?;
+      let close = next_significant(tokens, size_at + 1)
+        .ok_or_else(|| "varying array length must be an integer".to_string())?;
+      if !matches!(tokens[close], Tok::Sym(']')) {
+        return Err("varying array length must be an integer".to_string());
+      }
+      let Tok::Num(text) = &tokens[size_at] else {
+        return Err("varying array length must be an integer".to_string());
+      };
+      count = text
+        .parse::<u32>()
+        .map_err(|_| "varying array length must be an integer".to_string())?;
+      if count == 0 {
+        return Err("varying array length must be positive".to_string());
+      }
+      cursor = close + 1;
+    }
+    if varying_name_used(tokens, var_name, name_at)? {
+      slots.push(VaryingSlot {
+        columns,
+        rows: rows.saturating_mul(count),
+      });
+    }
+    let Some(sep) = next_significant(tokens, cursor) else {
+      break;
+    };
+    match &tokens[sep] {
+      Tok::Sym(',') => cursor = sep + 1,
+      _ => break,
+    }
+  }
+  Ok(Some(slots))
+}
+
+fn varying_name_used(
+  tokens: &[Tok],
+  name: &str,
+  decl_at: usize,
+) -> Result<bool, String> {
+  let mut macros = builtin_macros();
+  let mut conds = Vec::new();
+  for (index, token) in tokens.iter().enumerate() {
+    if let Tok::Line(text) = token {
+      apply_directive(text, &mut macros, &mut conds)?;
+      continue;
+    }
+    if index != decl_at
+      && cond_live(&conds)
+      && matches!(token, Tok::Ident(found) if found == name)
+    {
+      return Ok(true);
+    }
+  }
+  Ok(false)
+}
+
+fn varying_element_shape(ty: &TypeKind) -> Option<(u32, u32)> {
+  match ty {
+    TypeKind::Scalar(_) => Some((1, 1)),
+    TypeKind::Vector { size, .. } => Some((u32::from(*size), 1)),
+    TypeKind::Matrix { columns, rows } => {
+      let columns = u32::from(*columns);
+      let rows = u32::from(*rows);
+      // A `mat2` occupies two complete rows. Other matrices use their
+      // column and row counts.
+      let columns = if columns == 2 && rows == 2 {
+        4
+      } else {
+        columns
+      };
+      Some((columns, rows))
+    }
+    TypeKind::Sampler(_) | TypeKind::Struct => None,
+  }
+}
+
+fn pack_varyings(slots: &[VaryingSlot]) -> bool {
+  let mut order: Vec<&VaryingSlot> = slots.iter().collect();
+  order.sort_by(|left, right| {
+    right
+      .columns
+      .cmp(&left.columns)
+      .then(right.rows.cmp(&left.rows))
+  });
+  let mut grid = [[false; 4]; MAX_VARYING_VECTORS as usize];
+  order
+    .into_iter()
+    .all(|slot| pack_one(&mut grid, slot.columns, slot.rows))
+}
+
+fn pack_one(grid: &mut [[bool; 4]; 8], columns: u32, rows: u32) -> bool {
+  let max = grid.len();
+  let rows_n = rows as usize;
+  let columns_n = columns as usize;
+  if rows_n == 0 || rows_n > max || columns_n == 0 || columns_n > 4 {
+    return false;
+  }
+  if columns >= 2 {
+    for row in 0..=max - rows_n {
+      if range_free(grid, row, 0, rows_n, columns_n) {
+        fill(grid, row, 0, rows_n, columns_n);
+        return true;
+      }
+    }
+    if columns == 2 {
+      for row in (0..=max - rows_n).rev() {
+        if range_free(grid, row, 2, rows_n, 2) {
+          fill(grid, row, 2, rows_n, 2);
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+  let mut contiguous = [0u32; 4];
+  let mut best_contiguous = [0u32; 4];
+  let mut total = [0u32; 4];
+  for row in grid.iter() {
+    for column in 0..4 {
+      if row[column] {
+        contiguous[column] = 0;
+      } else {
+        contiguous[column] += 1;
+        total[column] += 1;
+        if contiguous[column] > best_contiguous[column] {
+          best_contiguous[column] = contiguous[column];
+        }
+      }
+    }
+  }
+  let mut best = 0usize;
+  for column in 1..4 {
+    if best_contiguous[column] >= rows
+      && (best_contiguous[best] < rows || total[column] < total[best])
+    {
+      best = column;
+    }
+  }
+  if best_contiguous[best] < rows {
+    return false;
+  }
+  for row in 0..=max - rows_n {
+    if range_free(grid, row, best, rows_n, 1) {
+      fill(grid, row, best, rows_n, 1);
+      return true;
+    }
+  }
+  false
+}
+
+fn range_free(
+  grid: &[[bool; 4]; 8],
+  row: usize,
+  column: usize,
+  rows: usize,
+  columns: usize,
+) -> bool {
+  (0..rows).all(|offset| {
+    (0..columns).all(|across| !grid[row + offset][column + across])
+  })
+}
+
+fn fill(
+  grid: &mut [[bool; 4]; 8],
+  row: usize,
+  column: usize,
+  rows: usize,
+  columns: usize,
+) {
+  for offset in 0..rows {
+    for across in 0..columns {
+      grid[row + offset][column + across] = true;
+    }
+  }
+}
+
 /// Rewrites a linked pair. Varying locations come from the vertex shader.
 ///
 /// Each stage uses the caps captured when that shader was compiled.
@@ -907,6 +1196,7 @@ pub fn link_sources(
       return Err(format!("varying {} is declared with two types", input.name));
     }
   }
+  reject_varying_packing(fragment)?;
   parse_naga(&vs.source, Stage::Vertex)?;
   parse_naga(&fs.source, Stage::Fragment)?;
   Ok((vs, fs, plan))
@@ -6526,6 +6816,8 @@ struct SplitMatrix {
   name: String,
   type_name: String,
   columns: u32,
+  /// Bracket length, including one. Absent for a single matrix.
+  array: Option<u32>,
 }
 
 fn matrix_input_shape(type_name: &str) -> Option<(u32, &'static str)> {
@@ -6548,9 +6840,9 @@ type SplitShaders =
 
 /// naga rejects a matrix as an entry-point input or output. A WebGL matrix
 /// attribute or varying is that many column vectors at consecutive
-/// locations, and `getActiveAttrib` still reports the matrix. An output
-/// keeps a private matrix so assignments stay legal, and the columns are
-/// copied at each exit.
+/// locations, and `getActiveAttrib` still reports the matrix. An array of
+/// matrices is an array of those columns. An output keeps a private matrix
+/// so assignments stay legal, and the columns are copied at each exit.
 fn split_matrix_io(tokens: &[Tok]) -> SplitShaders {
   let mut groups = Vec::new();
   let mut outputs = Vec::new();
@@ -6606,7 +6898,7 @@ fn matrix_io_edit(
     return Ok(None);
   };
   let qualifier = qualifier.clone();
-  let mut names = Vec::new();
+  let mut names: Vec<(String, Option<u32>)> = Vec::new();
   let mut cursor = type_at + 1;
   while let Some(name_at) = next_significant(tokens, cursor) {
     let Tok::Ident(var_name) = &tokens[name_at] else {
@@ -6615,13 +6907,31 @@ fn matrix_io_edit(
     if var_name == "main" {
       break;
     }
-    if next_significant(tokens, name_at + 1)
-      .is_some_and(|at| matches!(tokens[at], Tok::Sym('[')))
-    {
-      return Ok(None);
-    }
-    names.push(var_name.clone());
+    let mut array = None;
     cursor = name_at + 1;
+    if let Some(bracket) = next_significant(tokens, cursor)
+      && matches!(tokens[bracket], Tok::Sym('['))
+    {
+      let size_at = next_significant(tokens, bracket + 1)
+        .ok_or_else(|| "matrix array length must be an integer".to_string())?;
+      let close = next_significant(tokens, size_at + 1)
+        .ok_or_else(|| "matrix array length must be an integer".to_string())?;
+      if !matches!(tokens[close], Tok::Sym(']')) {
+        return Err("matrix array length must be an integer".to_string());
+      }
+      let Tok::Num(text) = &tokens[size_at] else {
+        return Err("matrix array length must be an integer".to_string());
+      };
+      let count = text
+        .parse::<u32>()
+        .map_err(|_| "matrix array length must be an integer".to_string())?;
+      if count == 0 {
+        return Err("matrix array length must be positive".to_string());
+      }
+      array = Some(count);
+      cursor = close + 1;
+    }
+    names.push((var_name.clone(), array));
     let Some(sep) = next_significant(tokens, cursor) else {
       break;
     };
@@ -6638,10 +6948,12 @@ fn matrix_io_edit(
     .ok_or_else(|| "expected ';' after a matrix attribute".to_string())?;
   let explicit = explicit_location(tokens, qualifier_start(tokens, io_at));
   let mut replacement = Vec::new();
-  for (ordinal, name) in names.iter().enumerate() {
+  for (ordinal, (name, array)) in names.iter().enumerate() {
+    let stride = array.unwrap_or(1);
     for column in 0..columns {
       if let Some(base) = explicit {
-        let location = base + ordinal as u32 * columns + column;
+        let location =
+          base + ordinal as u32 * columns * stride + column * stride;
         replacement.extend(location_prefix(location));
       }
       replacement.push(Tok::Ident(qualifier.clone()));
@@ -6649,6 +6961,11 @@ fn matrix_io_edit(
       replacement.push(Tok::Ident(column_type.to_string()));
       replacement.push(Tok::Space(" ".to_string()));
       replacement.push(Tok::Ident(format!("{name}_yz_c{column}")));
+      if let Some(count) = array {
+        replacement.push(Tok::Sym('['));
+        replacement.push(Tok::Num(count.to_string()));
+        replacement.push(Tok::Sym(']'));
+      }
       replacement.push(Tok::Sym(';'));
       replacement.push(Tok::Space("\n".to_string()));
     }
@@ -6656,11 +6973,17 @@ fn matrix_io_edit(
       name: name.clone(),
       type_name: type_name.clone(),
       columns,
+      array: *array,
     };
     if qualifier == "out" {
       replacement.push(Tok::Ident(type_name.clone()));
       replacement.push(Tok::Space(" ".to_string()));
       replacement.push(Tok::Ident(name.clone()));
+      if let Some(count) = array {
+        replacement.push(Tok::Sym('['));
+        replacement.push(Tok::Num(count.to_string()));
+        replacement.push(Tok::Sym(']'));
+      }
       replacement.push(Tok::Sym(';'));
       replacement.push(Tok::Space("\n".to_string()));
       outputs.push(split);
@@ -6687,15 +7010,24 @@ fn location_prefix(location: u32) -> Vec<Tok> {
 
 fn replace_matrix_uses(tokens: &[Tok], groups: &[SplitMatrix]) -> Vec<Tok> {
   let mut out = Vec::new();
-  for token in tokens {
-    let Tok::Ident(name) = token else {
-      out.push(token.clone());
+  let mut i = 0;
+  while i < tokens.len() {
+    let Tok::Ident(name) = &tokens[i] else {
+      out.push(tokens[i].clone());
+      i += 1;
       continue;
     };
     let Some(group) = groups.iter().find(|group| group.name == *name) else {
-      out.push(token.clone());
+      out.push(tokens[i].clone());
+      i += 1;
       continue;
     };
+    let index = group.array.and_then(|_| matrix_index(tokens, i + 1));
+    if group.array.is_some() && index.is_none() {
+      out.push(tokens[i].clone());
+      i += 1;
+      continue;
+    }
     out.push(Tok::Ident(group.type_name.clone()));
     out.push(Tok::Sym('('));
     for column in 0..group.columns {
@@ -6703,11 +7035,39 @@ fn replace_matrix_uses(tokens: &[Tok], groups: &[SplitMatrix]) -> Vec<Tok> {
         out.push(Tok::Sym(','));
         out.push(Tok::Space(" ".to_string()));
       }
-      out.push(Tok::Ident(format!("{name}_yz_c{column}")));
+      out.push(Tok::Ident(format!("{}_yz_c{column}", group.name)));
+      if let Some((start, end)) = index {
+        out.push(Tok::Sym('['));
+        out.extend(tokens[start..end].iter().cloned());
+        out.push(Tok::Sym(']'));
+      }
     }
     out.push(Tok::Sym(')'));
+    i = index.map(|(_, end)| end + 1).unwrap_or(i + 1);
   }
   out
+}
+
+/// The inside of `name[...]` when `from` is the first token after `name`.
+fn matrix_index(tokens: &[Tok], from: usize) -> Option<(usize, usize)> {
+  let open = next_significant(tokens, from)?;
+  if !matches!(tokens[open], Tok::Sym('[')) {
+    return None;
+  }
+  let mut depth = 1i32;
+  for (index, token) in tokens.iter().enumerate().skip(open + 1) {
+    match token {
+      Tok::Sym('[') => depth += 1,
+      Tok::Sym(']') => {
+        depth -= 1;
+        if depth == 0 {
+          return Some((open + 1, index));
+        }
+      }
+      _ => {}
+    }
+  }
+  None
 }
 
 fn collapse_matrix_inputs(
@@ -10187,6 +10547,101 @@ mod tests {
         .source
         .contains("mat4(v_yz_c0, v_yz_c1, v_yz_c2, v_yz_c3)")
     );
+  }
+
+  #[test]
+  fn matrix_array_varying_links_and_packing_is_enforced() {
+    let caps = ShaderCaps::default();
+    let link = |vertex: &str, fragment: &str| {
+      link_sources(vertex, fragment, false, caps, caps, &HashMap::new())
+    };
+    let (vertex, fragment, _) = link(
+      "attribute vec4 a;\nvarying mat4 v[2];\nvoid main(){ v[0] = mat4(1.0); v[1] = mat4(2.0); gl_Position = a + v[0][0]; }\n",
+      "precision mediump float;\nvarying mat4 v[2];\nvoid main(){ gl_FragColor = v[1][0]; }\n",
+    )
+    .expect("mat4 array of 2");
+    assert!(vertex.source.contains("out vec4 v_yz_c0[2]"));
+    assert!(vertex.source.contains("v_yz_c0[0] = v[0][0]"));
+    assert!(vertex.source.contains("v_yz_c3[1] = v[1][3]"));
+    assert!(
+      fragment
+        .source
+        .contains("mat4(v_yz_c0[1], v_yz_c1[1], v_yz_c2[1], v_yz_c3[1])")
+    );
+    link(
+      "attribute vec4 a;\nvarying mat2 v[4];\nvoid main(){ v[0] = mat2(1.0); v[3] = mat2(1.0); gl_Position = a; }\n",
+      "precision mediump float;\nvarying mat2 v[4];\nvoid main(){ gl_FragColor = vec4(v[3], 0, 0); }\n",
+    )
+    .expect("mat2 array of 4");
+    let over = link(
+      "attribute vec4 a;\nvarying mat4 v[3];\nvoid main(){ v[0] = mat4(1.0); gl_Position = a; }\n",
+      "precision mediump float;\nvarying mat4 v[3];\nvoid main(){ gl_FragColor = v[0][0]; }\n",
+    )
+    .expect_err("mat4 array of 3");
+    assert!(over.contains("MAX_VARYING_VECTORS"), "{over}");
+    let mut decl = String::new();
+    let mut write = String::new();
+    let mut read = String::new();
+    for index in 0..9 {
+      decl.push_str(&format!("varying vec4 v{index};\n"));
+      write.push_str(&format!("v{index} = a;\n"));
+      if index > 0 {
+        read.push_str(" + ");
+      }
+      read.push_str(&format!("v{index}"));
+    }
+    let vertex = format!(
+      "attribute vec4 a;\n{decl}void main(){{ {write} gl_Position = a; }}\n"
+    );
+    let fragment = format!(
+      "precision mediump float;\n{decl}void main(){{ gl_FragColor = {read}; }}\n"
+    );
+    let over = link(&vertex, &fragment).expect_err("nine vec4 varyings");
+    assert!(over.contains("MAX_VARYING_VECTORS"), "{over}");
+    decl.clear();
+    write.clear();
+    read.clear();
+    for index in 0..8 {
+      decl.push_str(&format!("varying vec4 v{index};\n"));
+      write.push_str(&format!("v{index} = a;\n"));
+      if index > 0 {
+        read.push_str(" + ");
+      }
+      read.push_str(&format!("v{index}"));
+    }
+    let vertex = format!(
+      "attribute vec4 a;\n{decl}void main(){{ {write} gl_Position = a; }}\n"
+    );
+    let fragment = format!(
+      "precision mediump float;\n{decl}void main(){{ gl_FragColor = {read}; }}\n"
+    );
+    link(&vertex, &fragment).expect("eight vec4 varyings");
+    decl.clear();
+    write.clear();
+    read.clear();
+    for index in 0..9 {
+      decl.push_str(&format!("varying vec2 v{index};\n"));
+      write.push_str(&format!("v{index} = a.xy;\n"));
+      if index > 0 {
+        read.push_str(" + ");
+      }
+      read.push_str(&format!("vec4(v{index}, 0, 0)"));
+    }
+    let vertex = format!(
+      "attribute vec4 a;\n{decl}void main(){{ {write} gl_Position = a; }}\n"
+    );
+    let fragment = format!(
+      "precision mediump float;\n{decl}void main(){{ gl_FragColor = {read}; }}\n"
+    );
+    link(&vertex, &fragment).expect("nine vec2 varyings");
+    link(
+      "attribute vec4 a;\nvarying mat2 v[1];\nvoid main(){ v[0] = mat2(1.0); gl_Position = a; }\n",
+      "precision mediump float;\nvarying mat2 v[1];\nvoid main(){ gl_FragColor = vec4(v[0], 0, 0); }\n",
+    )
+    .expect("mat2 array of 1");
+    let hidden = "attribute vec4 a;\n#if 0\nvarying vec4 hidden[9];\n#endif\nvarying vec4 v;\nvoid main(){ v = a; gl_Position = a; }\n";
+    let hidden_fs = "precision mediump float;\n#if 0\nvarying vec4 hidden[9];\n#endif\nvarying vec4 v;\nvoid main(){ gl_FragColor = v; }\n";
+    link(hidden, hidden_fs).expect("dead varying array");
   }
 
   #[test]
