@@ -7172,10 +7172,38 @@
   "webgpu:api,validation,compute_pipeline:limits,invocations_per_workgroup:isAsync=true;size=[129,1,2]": true,
   "webgpu:api,validation,compute_pipeline:limits,invocations_per_workgroup:isAsync=true;size=[2,128,1]": true,
   "webgpu:api,validation,compute_pipeline:limits,invocations_per_workgroup:isAsync=true;size=[2,129,1]": true,
-  "webgpu:api,validation,compute_pipeline:limits,workgroup_storage_size:isAsync=false;type=\"mat4x4%3Cf32%3E\"": true,
-  "webgpu:api,validation,compute_pipeline:limits,workgroup_storage_size:isAsync=false;type=\"vec4%3Cf32%3E\"": true,
-  "webgpu:api,validation,compute_pipeline:limits,workgroup_storage_size:isAsync=true;type=\"mat4x4%3Cf32%3E\"": true,
-  "webgpu:api,validation,compute_pipeline:limits,workgroup_storage_size:isAsync=true;type=\"vec4%3Cf32%3E\"": true,
+  "webgpu:api,validation,compute_pipeline:limits,workgroup_storage_size:isAsync=false;type=\"mat4x4%3Cf32%3E\"": {
+    "ignore": {
+      "reason": "This GPU rejects a workgroup array at maxComputeWorkgroupStorageSize.",
+      "os": [
+        "windows"
+      ]
+    }
+  },
+  "webgpu:api,validation,compute_pipeline:limits,workgroup_storage_size:isAsync=false;type=\"vec4%3Cf32%3E\"": {
+    "ignore": {
+      "reason": "This GPU rejects a workgroup array at maxComputeWorkgroupStorageSize.",
+      "os": [
+        "windows"
+      ]
+    }
+  },
+  "webgpu:api,validation,compute_pipeline:limits,workgroup_storage_size:isAsync=true;type=\"mat4x4%3Cf32%3E\"": {
+    "ignore": {
+      "reason": "This GPU rejects a workgroup array at maxComputeWorkgroupStorageSize.",
+      "os": [
+        "windows"
+      ]
+    }
+  },
+  "webgpu:api,validation,compute_pipeline:limits,workgroup_storage_size:isAsync=true;type=\"vec4%3Cf32%3E\"": {
+    "ignore": {
+      "reason": "This GPU rejects a workgroup array at maxComputeWorkgroupStorageSize.",
+      "os": [
+        "windows"
+      ]
+    }
+  },
   "webgpu:api,validation,compute_pipeline:overrides,entry_point,validation_error:isAsync=false;pipeEntryPoint=\"main_pipe_error\"": true,
   "webgpu:api,validation,compute_pipeline:overrides,entry_point,validation_error:isAsync=false;pipeEntryPoint=\"main_success\"": true,
   "webgpu:api,validation,compute_pipeline:overrides,entry_point,validation_error:isAsync=true;pipeEntryPoint=\"main_pipe_error\"": true,
@@ -7394,8 +7422,22 @@
   "webgpu:api,validation,compute_pipeline:overrides,value,validation_error:isAsync=true;constants={\"cu\":0}": true,
   "webgpu:api,validation,compute_pipeline:overrides,value,validation_error:isAsync=true;constants={\"cu\":4294967295}": true,
   "webgpu:api,validation,compute_pipeline:overrides,value,validation_error:isAsync=true;constants={\"cu\":4294967296}": true,
-  "webgpu:api,validation,compute_pipeline:overrides,workgroup_size,limits,workgroup_storage_size:isAsync=false": true,
-  "webgpu:api,validation,compute_pipeline:overrides,workgroup_size,limits,workgroup_storage_size:isAsync=true": true,
+  "webgpu:api,validation,compute_pipeline:overrides,workgroup_size,limits,workgroup_storage_size:isAsync=false": {
+    "ignore": {
+      "reason": "This GPU rejects a compute pipeline whose workgroup variables are sized by overrides.",
+      "os": [
+        "macos"
+      ]
+    }
+  },
+  "webgpu:api,validation,compute_pipeline:overrides,workgroup_size,limits,workgroup_storage_size:isAsync=true": {
+    "ignore": {
+      "reason": "This GPU rejects a compute pipeline whose workgroup variables are sized by overrides.",
+      "os": [
+        "macos"
+      ]
+    }
+  },
   "webgpu:api,validation,compute_pipeline:overrides,workgroup_size,limits:isAsync=false;type=\"i32\"": false,
   "webgpu:api,validation,compute_pipeline:overrides,workgroup_size,limits:isAsync=false;type=\"u32\"": false,
   "webgpu:api,validation,compute_pipeline:overrides,workgroup_size,limits:isAsync=true;type=\"i32\"": false,
@@ -24138,8 +24180,7 @@
       "os": [
         "macos"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,encoding,beginComputePass:timestampWrites,invalid_query_set:querySetState=\"valid\"": {
     "ignore": {
@@ -24155,8 +24196,7 @@
       "os": [
         "macos"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,encoding,beginComputePass:timestampWrites,query_set_type:queryType=\"occlusion\"": true,
   "webgpu:api,validation,encoding,beginComputePass:timestampWrites,query_set_type:queryType=\"timestamp\"": {
@@ -24173,8 +24213,7 @@
       "os": [
         "macos"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,encoding,beginRenderPass:color_attachments,device_mismatch:": true,
   "webgpu:api,validation,encoding,beginRenderPass:depth_stencil_attachment,device_mismatch:": true,
@@ -24185,8 +24224,7 @@
       "os": [
         "macos"
       ]
-    },
-    "pass": false
+    }
   },
   "webgpu:api,validation,encoding,cmds,clearBuffer:buffer,device_mismatch:": true,
   "webgpu:api,validation,encoding,cmds,clearBuffer:buffer_state:bufferState=\"destroyed\"": true,
