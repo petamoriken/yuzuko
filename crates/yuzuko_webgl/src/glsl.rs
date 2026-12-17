@@ -661,6 +661,9 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
     input.stage == Stage::Fragment,
   )?;
   reject_webgl_reserved(&extracted.tokens)?;
+  if !language.essl3 {
+    reject_array_type_syntax(&extracted.tokens, input.plan)?;
+  }
   // Macro expansion can nest deeper than the source text.
   reject_deep_nesting(&emit_tokens(&extracted.tokens), MAX_NESTING)?;
   let (tokens, needs_overflow) =
@@ -18758,6 +18761,26 @@ fn reject_webgl_reserved(tokens: &[Tok]) -> Result<(), String> {
   Ok(())
 }
 
+/// GLSL ES 1.00 puts an array size only after a name. `float[4] a`, a
+/// function returning `float[2]`, and the constructor `float[2](...)` are
+/// GLSL ES 3.00.
+fn reject_array_type_syntax(tokens: &[Tok], plan: &Plan) -> Result<(), String> {
+  for (index, token) in tokens.iter().enumerate() {
+    let Tok::Ident(word) = token else {
+      continue;
+    };
+    let is_type = classify_type(word).is_some()
+      || plan.structs.iter().any(|def| def.name == *word);
+    if is_type
+      && next_significant(tokens, index + 1)
+        .is_some_and(|at| matches!(tokens[at], Tok::Sym('[')))
+    {
+      return Err(format!("the array type {word}[] requires GLSL ES 3.00"));
+    }
+  }
+  Ok(())
+}
+
 fn infinite_float_literal(text: &str) -> bool {
   if text.starts_with("0x") || text.starts_with("0X") {
     return false;
@@ -31479,5 +31502,24 @@ void main() {
     locations.sort();
     locations.dedup();
     assert_eq!(locations.len(), vs.outputs.len(), "{outputs:?}");
+  }
+
+  #[test]
+  fn essl1_rejects_an_array_type() {
+    let caps = ShaderCaps::default();
+    for body in [
+      "void main() { float[4] a; gl_FragColor = vec4(a[0]); }",
+      "float[2] f() { float a[2]; return a; } void main() { gl_FragColor = vec4(f()[0]); }",
+      "void main() { gl_FragColor = vec4(float[2](1.0, 2.0)[0]); }",
+      "struct S { float x; }; void main() { S[2] s; gl_FragColor = vec4(s[0].x); }",
+    ] {
+      let source = format!("precision mediump float;\n{body}\n");
+      let error =
+        compile_shader(&source, Stage::Fragment, false, caps).expect_err(body);
+      assert!(error.contains("GLSL ES 3.00"), "{body}: {error}");
+    }
+    let plain = "precision mediump float;\nvoid main() { float a[4]; a[1] = 1.0; gl_FragColor = vec4(a[1]); }\n";
+    compile_shader(plain, Stage::Fragment, false, caps)
+      .unwrap_or_else(|error| panic!("{error}"));
   }
 }
