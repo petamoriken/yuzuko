@@ -616,6 +616,7 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   } else {
     lowered
   };
+  let lowered = split_io_declarators(&lowered)?;
   let (mut tokens, inputs, mut outputs) = insert_locations(
     &lowered,
     input.stage,
@@ -11611,8 +11612,11 @@ fn insert_locations(
   varying_locations: &HashMap<String, u32>,
 ) -> LocatedShaders {
   let mut inserts: HashMap<usize, u32> = HashMap::new();
-  let mut inputs = Vec::new();
-  let mut outputs = Vec::new();
+  // Variables in declaration order. Fixed locations are claimed before any
+  // other location is chosen, the way the GL linker assigns them, so a
+  // later bound or explicit location does not collide with an earlier
+  // automatic one.
+  let mut pending: Vec<PendingIo> = Vec::new();
   // Attribute locations, varying locations, and fragment outputs are three
   // spaces. A vertex `out` may use location 0 while an attribute also does.
   let mut used_in: HashSet<u32> = HashSet::new();
@@ -11650,11 +11654,6 @@ fn insert_locations(
           && cond_live(&conds)
           && (name == "in" || name == "out") =>
       {
-        let used = if name == "in" {
-          &mut used_in
-        } else {
-          &mut used_out
-        };
         let start = qualifier_start(tokens, i);
         let explicit = if start > 0 {
           explicit_location(tokens, start)
@@ -11680,18 +11679,10 @@ fn insert_locations(
           continue;
         }
         let type_name = type_name.clone();
-        let outputs_before = outputs.len();
+        let pending_before = pending.len();
         let mut cursor = type_at + 1;
         let mut ordinal = 0u32;
-        let mut first_location = None;
-        let base = if let Some(location) = explicit {
-          if !used.insert(location) {
-            return Err(format!("location {location} is used twice"));
-          }
-          Some(location)
-        } else {
-          None
-        };
+        let base = explicit;
         while let Some(name_at) = next_significant(tokens, cursor) {
           let Tok::Ident(var_name) = &tokens[name_at] else {
             break;
@@ -11744,42 +11735,26 @@ fn insert_locations(
             }
             continue;
           }
-          let location = if let Some(base) = base {
-            let location = base + ordinal;
-            if ordinal > 0 && !used.insert(location) {
-              return Err(format!("location {location} is used twice"));
-            }
-            location
-          } else if let Some(location) = preferred {
-            if !used.insert(location) {
-              return Err(format!("location {location} is used twice"));
-            }
-            location
-          } else {
-            allocate_location(used)
+          let fixed = match base {
+            Some(base) => Some(
+              base
+                .checked_add(ordinal)
+                .ok_or_else(|| "location is out of range".to_string())?,
+            ),
+            None => preferred,
           };
-          for offset in 1..elements {
-            let Some(slot) = location.checked_add(offset) else {
-              return Err("output location is out of range".to_string());
-            };
-            if !used.insert(slot) {
-              return Err(format!("location {slot} is used twice"));
-            }
-          }
-          let var = IoVar {
-            name: var_name,
-            location,
-            elements,
-            type_name: type_name.clone(),
-          };
-          if first_location.is_none() {
-            first_location = Some(location);
-          }
-          if name == "in" {
-            inputs.push(var);
-          } else {
-            outputs.push(var);
-          }
+          pending.push(PendingIo {
+            input: name == "in",
+            start,
+            explicit: explicit.is_some(),
+            fixed,
+            var: IoVar {
+              name: var_name,
+              location: 0,
+              elements,
+              type_name: type_name.clone(),
+            },
+          });
           ordinal += elements;
           let Some(sep) = next_significant(tokens, cursor) else {
             break;
@@ -11789,13 +11764,8 @@ fn insert_locations(
             _ => break,
           }
         }
-        if explicit.is_none()
-          && let Some(location) = first_location
-        {
-          inserts.insert(start, location);
-        }
         if stage == Stage::Fragment && name == "out" {
-          let added = outputs.len() - outputs_before;
+          let added = pending.len() - pending_before;
           if added > 0 {
             frag_decls.push(FragDecl {
               explicit: explicit.is_some(),
@@ -11813,8 +11783,75 @@ fn insert_locations(
   if several && frag_decls.iter().any(|decl| !decl.explicit) {
     return Err("fragment outputs need explicit locations".to_string());
   }
+  for item in &mut pending {
+    let Some(location) = item.fixed else {
+      continue;
+    };
+    let used = if item.input {
+      &mut used_in
+    } else {
+      &mut used_out
+    };
+    claim_run(used, location, item.var.elements)?;
+    item.var.location = location;
+  }
+  // The columns of an unbound matrix attribute are consecutive, because
+  // the attribute is set through its first location.
+  let mut column_base: HashMap<String, u32> = HashMap::new();
+  for index in 0..pending.len() {
+    if pending[index].fixed.is_some() {
+      continue;
+    }
+    let input = pending[index].input;
+    let used = if input { &mut used_in } else { &mut used_out };
+    let name = pending[index].var.name.clone();
+    let column = (input && stage == Stage::Vertex)
+      .then(|| name.rsplit_once("_yz_c"))
+      .flatten()
+      .and_then(|(base, column)| {
+        Some((base.to_string(), column.parse::<u32>().ok()?))
+      });
+    let location = match &column {
+      Some((base, column)) if *column > 0 => column_base
+        .get(base)
+        .and_then(|first| first.checked_add(*column))
+        .ok_or_else(|| {
+          format!("matrix attribute {base} has no first column")
+        })?,
+      Some((base, _)) => {
+        let columns = pending
+          .iter()
+          .filter(|item| {
+            item.input
+              && item.var.name.rsplit_once("_yz_c").is_some_and(
+                |(other, column)| {
+                  other == base && column.parse::<u32>().is_ok()
+                },
+              )
+          })
+          .count() as u32;
+        let location = allocate_run(used, columns)?;
+        column_base.insert(base.clone(), location);
+        location
+      }
+      None => allocate_run(used, pending[index].var.elements)?,
+    };
+    pending[index].var.location = location;
+  }
+  let mut inputs = Vec::new();
+  let mut outputs = Vec::new();
+  for item in pending {
+    if !item.explicit {
+      inserts.entry(item.start).or_insert(item.var.location);
+    }
+    if item.input {
+      inputs.push(item.var);
+    } else {
+      outputs.push(item.var);
+    }
+  }
   if let Some(start) = deferred_vertex_id {
-    let location = allocate_location(&mut used_in);
+    let location = allocate_run(&mut used_in, 1)?;
     inserts.insert(start, location);
     inputs.push(IoVar {
       name: "yz_vertex_id".to_string(),
@@ -11841,13 +11878,145 @@ fn insert_locations(
   Ok((out, inputs, outputs))
 }
 
-fn allocate_location(used: &mut HashSet<u32>) -> u32 {
-  let mut location = 0;
-  while used.contains(&location) {
-    location += 1;
+/// `in vec4 a, b;` becomes `in vec4 a; in vec4 b;`, so each variable gets
+/// its own `layout(location)`. A declaration with an explicit location keeps
+/// its declarators together.
+fn split_io_declarators(tokens: &[Tok]) -> Result<Vec<Tok>, String> {
+  let mut out = Vec::with_capacity(tokens.len());
+  let mut depth = 0i32;
+  let mut parens = 0i32;
+  let mut macros = HashMap::new();
+  let mut conds = Vec::new();
+  let mut i = 0;
+  while i < tokens.len() {
+    count_live_group(&tokens[i], &conds, &mut depth, &mut parens);
+    if let Tok::Line(text) = &tokens[i] {
+      apply_directive(text, &mut macros, &mut conds)?;
+    }
+    let io =
+      matches!(&tokens[i], Tok::Ident(name) if name == "in" || name == "out");
+    if !(io && depth == 0 && parens == 0 && cond_live(&conds)) {
+      out.push(tokens[i].clone());
+      i += 1;
+      continue;
+    }
+    let start = qualifier_start(tokens, i);
+    let Some(split) = io_declarators(tokens, i, start) else {
+      out.push(tokens[i].clone());
+      i += 1;
+      continue;
+    };
+    // The qualifiers before `in` or `out` are already in `out`.
+    out.truncate(out.len() - (i - start));
+    let (head, declarators, semicolon) = split;
+    for (index, declarator) in declarators.iter().enumerate() {
+      if index > 0 {
+        out.push(Tok::Space(" ".to_string()));
+      }
+      out.extend_from_slice(&tokens[start..head]);
+      out.push(Tok::Space(" ".to_string()));
+      out.extend_from_slice(declarator);
+      out.push(Tok::Sym(';'));
+    }
+    i = semicolon + 1;
   }
-  used.insert(location);
-  location
+  Ok(out)
+}
+
+/// The end of the type, each declarator, and the `;` of an `in` or `out`
+/// declaration with more than one declarator and no explicit location.
+fn io_declarators(
+  tokens: &[Tok],
+  io_at: usize,
+  start: usize,
+) -> Option<(usize, Vec<Vec<Tok>>, usize)> {
+  if start > 0 && explicit_location(tokens, start).is_some() {
+    return None;
+  }
+  let mut type_at = next_significant(tokens, io_at + 1)?;
+  while let Tok::Ident(word) = &tokens[type_at]
+    && matches!(word.as_str(), "highp" | "mediump" | "lowp" | "precise")
+  {
+    type_at = next_significant(tokens, type_at + 1)?;
+  }
+  let Tok::Ident(type_name) = &tokens[type_at] else {
+    return None;
+  };
+  classify_type(type_name)?;
+  let mut declarators = Vec::new();
+  let mut current = Vec::new();
+  let mut nesting = 0i32;
+  let mut at = type_at + 1;
+  while at < tokens.len() {
+    match &tokens[at] {
+      Tok::Sym('(' | '[') => nesting += 1,
+      Tok::Sym(')' | ']') => nesting -= 1,
+      Tok::Sym(',') if nesting == 0 => {
+        declarators.push(std::mem::take(&mut current));
+        at += 1;
+        continue;
+      }
+      Tok::Sym(';') if nesting == 0 => {
+        declarators.push(current);
+        return (declarators.len() > 1).then_some((
+          type_at + 1,
+          declarators,
+          at,
+        ));
+      }
+      Tok::Sym('{' | '}') | Tok::Line(_) => return None,
+      _ => {}
+    }
+    current.push(tokens[at].clone());
+    at += 1;
+  }
+  None
+}
+
+struct PendingIo {
+  input: bool,
+  /// First token of the declaration, where a `layout` is inserted.
+  start: usize,
+  explicit: bool,
+  /// An explicit, bound, or varying location.
+  fixed: Option<u32>,
+  var: IoVar,
+}
+
+fn claim_run(
+  used: &mut HashSet<u32>,
+  location: u32,
+  count: u32,
+) -> Result<(), String> {
+  for offset in 0..count.max(1) {
+    let slot = location
+      .checked_add(offset)
+      .ok_or_else(|| "location is out of range".to_string())?;
+    if !used.insert(slot) {
+      return Err(format!("location {slot} is used twice"));
+    }
+  }
+  Ok(())
+}
+
+/// The lowest `count` consecutive locations that are free.
+fn allocate_run(used: &mut HashSet<u32>, count: u32) -> Result<u32, String> {
+  let count = count.max(1);
+  let mut location = 0u32;
+  loop {
+    let free = (0..count).all(|offset| {
+      location
+        .checked_add(offset)
+        .is_some_and(|slot| !used.contains(&slot))
+    });
+    if free {
+      claim_run(used, location, count)?;
+      return Ok(location);
+    }
+    location = location
+      .checked_add(1)
+      .ok_or_else(|| "location is out of range".to_string())?;
+  }
 }
 
 fn qualifier_start(tokens: &[Tok], io_at: usize) -> usize {
@@ -25352,5 +25521,70 @@ void main() {
       compile_shader(sum, Stage::Fragment, false, ShaderCaps::default())
         .unwrap_or_else(|error| panic!("{error}"));
     assert!(compiled.contains("yz_inf_add(u)"), "{compiled}");
+  }
+
+  #[test]
+  fn fixed_locations_are_claimed_before_automatic_ones() {
+    let fragment = "precision mediump float;\nvarying vec4 v;\nvoid main() { gl_FragColor = v; }\n";
+    let link = |vertex: &str, webgl2: bool, bound: &[(&str, u32)]| {
+      let fragment = if webgl2 {
+        "#version 300 es\nprecision mediump float;\nin vec4 v;\nout vec4 o;\nvoid main() { o = v; }\n"
+      } else {
+        fragment
+      };
+      let bound = bound
+        .iter()
+        .map(|(name, location)| (name.to_string(), *location))
+        .collect::<HashMap<_, _>>();
+      let caps = ShaderCaps::default();
+      let (vertex, _, _) =
+        link_sources(vertex, fragment, webgl2, caps, caps, &bound)
+          .unwrap_or_else(|error| panic!("{error}\n{vertex}"));
+      vertex
+    };
+    let location = |shader: &Rewritten, name: &str| {
+      shader
+        .inputs
+        .iter()
+        .find(|input| input.name == name)
+        .map(|input| input.location)
+    };
+    let later_bound = link(
+      "attribute vec2 uv;\nattribute vec4 position;\nvarying vec4 v;\nvoid main() { v = vec4(uv, 0.0, 1.0); gl_Position = position; }\n",
+      false,
+      &[("position", 0)],
+    );
+    assert_eq!(location(&later_bound, "position"), Some(0));
+    assert_eq!(location(&later_bound, "uv"), Some(1));
+    let later_explicit = link(
+      "#version 300 es\nin vec4 a;\nlayout(location = 0) in vec4 b;\nout vec4 v;\nvoid main() { v = a; gl_Position = b; }\n",
+      true,
+      &[],
+    );
+    assert_eq!(location(&later_explicit, "b"), Some(0));
+    assert_eq!(location(&later_explicit, "a"), Some(1));
+    let matrix = link(
+      "#version 300 es\nlayout(location = 1) in vec4 a;\nin mat2 m;\nout vec4 v;\nvoid main() { v = a + vec4(m[0], m[1]); gl_Position = a; }\n",
+      true,
+      &[],
+    );
+    assert_eq!(location(&matrix, "m"), Some(2), "{}", matrix.source);
+    assert!(
+      matrix
+        .source
+        .contains("layout(location = 2) in vec2 m_yz_c0")
+    );
+    assert!(
+      matrix
+        .source
+        .contains("layout(location = 3) in vec2 m_yz_c1")
+    );
+    let several = link(
+      "attribute vec4 a, b;\nvarying vec4 v;\nvoid main() { v = a; gl_Position = b; }\n",
+      false,
+      &[("b", 5)],
+    );
+    assert_eq!(location(&several, "a"), Some(0));
+    assert_eq!(location(&several, "b"), Some(5));
   }
 }
