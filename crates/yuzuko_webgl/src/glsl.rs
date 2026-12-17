@@ -11286,6 +11286,21 @@ fn matrix_io_edit(
   let end = statement_end(tokens, io_at)
     .ok_or_else(|| "expected ';' after a matrix attribute".to_string())?;
   let explicit = explicit_location(tokens, qualifier_start(tokens, io_at));
+  // Each column keeps the interpolation and invariance of the matrix.
+  let kept = tokens[qualifier_start(tokens, io_at)..io_at]
+    .iter()
+    .filter_map(|token| match token {
+      Tok::Ident(word)
+        if matches!(
+          word.as_str(),
+          "flat" | "smooth" | "centroid" | "noperspective" | "invariant"
+        ) =>
+      {
+        Some(word.clone())
+      }
+      _ => None,
+    })
+    .collect::<Vec<_>>();
   let mut replacement = Vec::new();
   for (ordinal, (name, array)) in names.iter().enumerate() {
     let stride = array.unwrap_or(1);
@@ -11294,6 +11309,10 @@ fn matrix_io_edit(
         let location =
           base + ordinal as u32 * columns * stride + column * stride;
         replacement.extend(location_prefix(location));
+      }
+      for word in &kept {
+        replacement.push(Tok::Ident(word.clone()));
+        replacement.push(Tok::Space(" ".to_string()));
       }
       replacement.push(Tok::Ident(qualifier.clone()));
       replacement.push(Tok::Space(" ".to_string()));
@@ -26275,5 +26294,32 @@ void main() {
     )
     .unwrap_or_else(|error| panic!("{error}"));
     assert!(compiled.source.contains("(b != 0)"), "{}", compiled.source);
+  }
+
+  #[test]
+  fn a_matrix_varying_keeps_its_interpolation() {
+    let vertex = "#version 300 es\nin vec4 p;\nflat out mat2 m;\ncentroid out mat3 n;\nvoid main() { m = mat2(p.x); n = mat3(p.y); gl_Position = p; }\n";
+    let fragment = "#version 300 es\nprecision mediump float;\nflat in mat2 m;\ncentroid in mat3 n;\nout vec4 o;\nvoid main() { o = vec4(m[0], m[1]) + vec4(n[2], 1.0); }\n";
+    let (vertex, fragment, _) = link_sources(
+      vertex,
+      fragment,
+      true,
+      ShaderCaps::default(),
+      ShaderCaps::default(),
+      &HashMap::new(),
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    for source in [&vertex.source, &fragment.source] {
+      assert!(
+        source.contains("flat out vec2 m_yz_c1")
+          || source.contains("flat in vec2 m_yz_c1"),
+        "{source}"
+      );
+      assert!(
+        source.contains("centroid out vec3 n_yz_c2")
+          || source.contains("centroid in vec3 n_yz_c2"),
+        "{source}"
+      );
+    }
   }
 }
