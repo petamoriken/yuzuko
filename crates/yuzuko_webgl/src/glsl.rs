@@ -1427,7 +1427,7 @@ fn varying_slots(
       }
       match &tokens[size_at] {
         Tok::Num(text) => {
-          count = text.parse::<u32>().map_err(|_| {
+          count = int_literal(text).ok_or_else(|| {
             "varying array length must be an integer".to_string()
           })?;
           if count == 0 {
@@ -2459,12 +2459,8 @@ fn param_as_struct(
     let Tok::Num(text) = &tokens[number] else {
       return Err("struct array length must be an integer".to_string());
     };
-    if text.bytes().any(|byte| !byte.is_ascii_digit()) {
-      return Err("struct array length must be an integer".to_string());
-    }
-    count = text
-      .parse::<u32>()
-      .map_err(|_| "struct array length must be an integer".to_string())?;
+    count = int_literal(text)
+      .ok_or_else(|| "struct array length must be an integer".to_string())?;
     if count == 0 {
       return Err("struct array length must be an integer".to_string());
     }
@@ -2732,14 +2728,12 @@ fn bracket_at(tokens: &[Tok], at: usize) -> Result<Bracket, String> {
   let Some(Tok::Num(text)) = significant.next() else {
     return Ok(Bracket::Dynamic(close + 1));
   };
-  if significant.next().is_some()
-    || text.bytes().any(|byte| !byte.is_ascii_digit())
-  {
+  if significant.next().is_some() {
     return Ok(Bracket::Dynamic(close + 1));
   }
-  let index = text
-    .parse::<u32>()
-    .map_err(|_| "sampler array index must be constant".to_string())?;
+  let Some(index) = int_literal(text) else {
+    return Ok(Bracket::Dynamic(close + 1));
+  };
   Ok(Bracket::Index(index, close + 1))
 }
 
@@ -7524,12 +7518,33 @@ fn literal_index(tokens: &[Tok]) -> Option<u32> {
   let Tok::Num(text) = significant.next()? else {
     return None;
   };
-  if significant.next().is_some()
-    || text.bytes().any(|byte| !byte.is_ascii_digit())
-  {
+  if significant.next().is_some() {
     return None;
   }
-  text.parse().ok()
+  int_literal(text)
+}
+
+/// The value of a GLSL integer literal: decimal, octal with a leading `0`,
+/// or hexadecimal, with an optional `u` suffix. `None` for a float literal
+/// or a value past `u32`.
+fn int_literal(text: &str) -> Option<u32> {
+  let text = text
+    .strip_suffix('u')
+    .or_else(|| text.strip_suffix('U'))
+    .unwrap_or(text);
+  let (digits, radix) = if let Some(hex) =
+    text.strip_prefix("0x").or_else(|| text.strip_prefix("0X"))
+  {
+    (hex, 16)
+  } else if text.len() > 1 && text.starts_with('0') {
+    (&text[1..], 8)
+  } else {
+    (text, 10)
+  };
+  if digits.is_empty() || !digits.chars().all(|ch| ch.is_digit(radix)) {
+    return None;
+  }
+  u32::from_str_radix(digits, radix).ok()
 }
 
 fn uniform_array_length(
@@ -7538,12 +7553,14 @@ fn uniform_array_length(
 ) -> Result<u32, String> {
   let value = match token {
     Tok::Num(text) => {
-      if text.contains('.') || text.contains('e') || text.contains('E') {
+      let float = !text.starts_with("0x")
+        && !text.starts_with("0X")
+        && (text.contains('.') || text.contains('e') || text.contains('E'));
+      if float {
         return Err("uniform array length must be an integer".to_string());
       }
-      text
-        .parse::<u32>()
-        .map_err(|_| "uniform array length is out of range".to_string())?
+      int_literal(text)
+        .ok_or_else(|| "uniform array length is out of range".to_string())?
     }
     Tok::Ident(name) => {
       let value = eval_pp(name, macros)
@@ -10895,10 +10912,7 @@ fn frag_data_slot(tokens: &[Tok], index: usize) -> Option<(usize, u32)> {
   let Tok::Num(text) = &tokens[number] else {
     return None;
   };
-  if text.contains('.') {
-    return None;
-  }
-  let slot = text.parse::<u32>().ok()?;
+  let slot = int_literal(text)?;
   if slot > 3 {
     return None;
   }
@@ -11105,12 +11119,8 @@ fn sampler_from_arg<'a>(
   let Tok::Num(text) = significant[2] else {
     return Err("sampler array index must be constant".to_string());
   };
-  if text.contains('.') || text.contains('e') || text.contains('E') {
-    return Err("sampler array index must be constant".to_string());
-  }
-  let index = text
-    .parse::<u32>()
-    .map_err(|_| "sampler array index must be constant".to_string())?;
+  let index = int_literal(text)
+    .ok_or_else(|| "sampler array index must be constant".to_string())?;
   if index >= base.count {
     return Err("sampler array index is out of range".to_string());
   }
@@ -11247,9 +11257,8 @@ fn matrix_io_edit(
       let Tok::Num(text) = &tokens[size_at] else {
         return Err("matrix array length must be an integer".to_string());
       };
-      let count = text
-        .parse::<u32>()
-        .map_err(|_| "matrix array length must be an integer".to_string())?;
+      let count = int_literal(text)
+        .ok_or_else(|| "matrix array length must be an integer".to_string())?;
       if count == 0 {
         return Err("matrix array length must be positive".to_string());
       }
@@ -11811,7 +11820,7 @@ fn insert_locations(
               if matches!(after, Some(at) if matches!(tokens[at], Tok::Sym(']')))
               {
                 if let Tok::Num(text) = &tokens[size_at]
-                  && let Ok(count) = text.parse::<u32>()
+                  && let Some(count) = int_literal(text)
                   && count > 1
                 {
                   elements = count;
@@ -26325,5 +26334,36 @@ void main() {
     );
     parse_naga_stage(&lowered, naga::ShaderStage::Vertex)
       .unwrap_or_else(|error| panic!("{error}: {lowered}"));
+  }
+
+  #[test]
+  fn an_octal_or_hex_array_length_is_its_value() {
+    assert_eq!(int_literal("010"), Some(8));
+    assert_eq!(int_literal("0x1F"), Some(31));
+    assert_eq!(int_literal("12u"), Some(12));
+    assert_eq!(int_literal("0"), Some(0));
+    assert_eq!(int_literal("09"), None);
+    assert_eq!(int_literal("1.0"), None);
+    assert_eq!(int_literal("1e2"), None);
+    let vertex = "attribute vec4 p;\nvoid main() { gl_Position = p; }\n";
+    let fragment = "precision mediump float;\nuniform vec4 u[010];\nuniform vec4 h[0x3];\nvoid main() { gl_FragColor = u[7] + u[0x6] + h[2]; }\n";
+    let (_, compiled, plan) = link_sources(
+      vertex,
+      fragment,
+      false,
+      ShaderCaps::default(),
+      ShaderCaps::default(),
+      &HashMap::new(),
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    let count = |name: &str| {
+      plan
+        .members
+        .iter()
+        .find(|member| member.name == name)
+        .map(|member| (member.count, member.active))
+    };
+    assert_eq!(count("u"), Some((8, 8)), "{}", compiled.source);
+    assert_eq!(count("h"), Some((3, 3)), "{}", compiled.source);
   }
 }
