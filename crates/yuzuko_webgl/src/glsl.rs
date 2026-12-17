@@ -4,7 +4,7 @@
 //! WebGL shaders are rewritten: version, `attribute` / `varying`,
 //! `gl_FragColor`, combined samplers, loose uniforms, and clip Z.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
@@ -828,6 +828,9 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   // value is a sequence of assignments, which its statement parser walks
   // in a loop. A longer chain fails to compile.
   let tokens = lower_long_arithmetic(tokens)?;
+  // naga validates functions in declaration order and panics when an
+  // earlier function calls a later one. Declare the callees first.
+  let tokens = order_function_prototypes(tokens);
   if !swizzle_helpers.is_empty() {
     source.push_str(&swizzle_helpers);
   }
@@ -1477,10 +1480,21 @@ pub(crate) fn parse_naga_stage(
     naga::valid::ValidationFlags::all(),
     capabilities,
   );
-  validator
-    .validate(&module)
-    .map_err(|error| naga_error_chain(&error))?;
-  Ok(module)
+  // A shader the frontend accepts can still panic the validator. That is a
+  // compile failure. It must not abort the process. Map the error inside the
+  // closure: `ValidationError` is too large to return across `catch_unwind`.
+  let validated =
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match validator
+      .validate(&module)
+    {
+      Ok(_) => Ok(()),
+      Err(error) => Err(naga_error_chain(&error)),
+    }));
+  match validated {
+    Ok(Ok(())) => Ok(module),
+    Ok(Err(message)) => Err(message),
+    Err(_) => Err("the shader compiler panicked".to_string()),
+  }
 }
 
 /// `to_string` on a naga error stops at the outer wrapper. The source chain
@@ -7936,6 +7950,180 @@ fn closing_delimiter(
     }
   }
   None
+}
+
+struct FunctionProto {
+  name: String,
+  start: usize,
+  end: usize,
+  calls: Vec<String>,
+}
+
+/// Puts a callee's prototype before the caller. naga's function index is
+/// the prototype order, and its validator reads only functions it has
+/// already finished.
+fn order_function_prototypes(tokens: Vec<Tok>) -> Vec<Tok> {
+  let Ok(protos) = collect_function_prototypes(&tokens) else {
+    return tokens;
+  };
+  if protos.len() < 2 {
+    return tokens;
+  }
+  let first = protos[0].start;
+  let last = protos.iter().map(|proto| proto.end).max().unwrap_or(first);
+  if tokens[first..=last]
+    .iter()
+    .any(|token| matches!(token, Tok::Line(_)))
+  {
+    return tokens;
+  }
+  let order = callee_first(&protos);
+  if order.iter().enumerate().all(|(index, slot)| *slot == index) {
+    return tokens;
+  }
+  let mut out = Vec::with_capacity(tokens.len() + protos.len());
+  let mut index = 0;
+  while index < tokens.len() {
+    if let Some(slot) = protos.iter().position(|proto| proto.start == index) {
+      if index == first {
+        for item in &order {
+          let proto = &protos[*item];
+          out.extend_from_slice(&tokens[proto.start..=proto.end]);
+          out.push(Tok::Space("\n".to_string()));
+        }
+      }
+      index = protos[slot].end + 1;
+      continue;
+    }
+    out.push(tokens[index].clone());
+    index += 1;
+  }
+  out
+}
+
+fn collect_function_prototypes(
+  tokens: &[Tok],
+) -> Result<Vec<FunctionProto>, String> {
+  let mut protos = Vec::new();
+  let mut defs = Vec::new();
+  let mut depth = 0i32;
+  let mut at_stmt = true;
+  let mut index = 0;
+  while index < tokens.len() {
+    if matches!(tokens[index], Tok::Space(_) | Tok::Line(_)) {
+      index += 1;
+      continue;
+    }
+    match &tokens[index] {
+      Tok::Sym('{') => {
+        depth += 1;
+        at_stmt = true;
+        index += 1;
+        continue;
+      }
+      Tok::Sym('}') => {
+        depth = depth.saturating_sub(1);
+        at_stmt = true;
+        index += 1;
+        continue;
+      }
+      Tok::Sym(';') => {
+        at_stmt = true;
+        index += 1;
+        continue;
+      }
+      _ => {}
+    }
+    if at_stmt
+      && depth == 0
+      && let Some(fun) = parse_function_at(tokens, index)?
+    {
+      let Some(after) = next_significant(tokens, fun.paren_end + 1) else {
+        return Err("unbalanced function".to_string());
+      };
+      if matches!(tokens[after], Tok::Sym(';')) {
+        protos.push(FunctionProto {
+          name: fun.name,
+          start: index,
+          end: after,
+          calls: Vec::new(),
+        });
+        index = after;
+        continue;
+      }
+      if matches!(tokens[after], Tok::Sym('{'))
+        && let Some(close) = closing_delimiter(tokens, after, '{', '}')
+      {
+        defs.push((fun.name, after, close));
+        index = after;
+        continue;
+      }
+    }
+    at_stmt = false;
+    index += 1;
+  }
+  let names: HashSet<String> =
+    protos.iter().map(|proto| proto.name.clone()).collect();
+  for (name, open, close) in defs {
+    let mut calls = Vec::new();
+    let mut cursor = open + 1;
+    while cursor < close {
+      if let Tok::Ident(found) = &tokens[cursor]
+        && names.contains(found)
+        && found != &name
+        && next_significant(tokens, cursor + 1)
+          .is_some_and(|at| matches!(tokens[at], Tok::Sym('(')))
+        && !calls.contains(found)
+      {
+        calls.push(found.clone());
+      }
+      cursor += 1;
+    }
+    for proto in protos.iter_mut().filter(|proto| proto.name == name) {
+      for call in &calls {
+        if !proto.calls.contains(call) {
+          proto.calls.push(call.clone());
+        }
+      }
+    }
+  }
+  Ok(protos)
+}
+
+fn callee_first(protos: &[FunctionProto]) -> Vec<usize> {
+  let mut incoming = vec![0usize; protos.len()];
+  let mut after = vec![Vec::new(); protos.len()];
+  for (caller, proto) in protos.iter().enumerate() {
+    for name in &proto.calls {
+      for (callee, other) in protos.iter().enumerate() {
+        if callee != caller && other.name == *name {
+          after[callee].push(caller);
+          incoming[caller] += 1;
+        }
+      }
+    }
+  }
+  let mut ready: VecDeque<usize> = incoming
+    .iter()
+    .enumerate()
+    .filter(|(_, count)| **count == 0)
+    .map(|(index, _)| index)
+    .collect();
+  let mut order = Vec::with_capacity(protos.len());
+  while let Some(node) = ready.pop_front() {
+    order.push(node);
+    for caller in &after[node] {
+      incoming[*caller] -= 1;
+      if incoming[*caller] == 0 {
+        ready.push_back(*caller);
+      }
+    }
+  }
+  if order.len() == protos.len() {
+    order
+  } else {
+    (0..protos.len()).collect()
+  }
 }
 
 fn recursive_call(edges: &HashMap<String, Vec<String>>) -> Option<String> {
@@ -21916,6 +22104,47 @@ void main() {
     assert!(!compiled.contains("yz_mat2_from_vec4"), "{compiled}");
     assert!(compiled.contains("mat2(v.xy, v.zw)"), "{compiled}");
     assert!(compiled.contains("mat2(1.0)"), "{compiled}");
+  }
+
+  #[test]
+  fn bvec4_out_array_compiles() {
+    let caps = ShaderCaps::default();
+    let fragment = "\
+precision mediump float;
+bvec4 function(out bvec4 par[3]);
+bool is_all(const in bvec4 par, const in bool value);
+bool is_all(const in bvec4 array[3], const in bvec4 value);
+void set_all(out bvec4 array[3], const in bvec4 value);
+void main() {
+  bvec4 par[3];
+  set_all(par, bvec4(true, true, true, true));
+  bvec4 ret = function(par);
+  if (is_all(par, bvec4(false, false, false, false)) && is_all(ret, true))
+    gl_FragColor = vec4(1.0, 1.0, 1.0, 1.0);
+  else
+    gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
+}
+bvec4 function(out bvec4 par[3]) {
+  set_all(par, bvec4(false, false, false, false));
+  return bvec4(true, true, true, true);
+}
+bool is_all(const in bvec4 par, const in bool value) {
+  return par[0] == value && par[1] == value && par[2] == value && par[3] == value;
+}
+bool is_all(const in bvec4 array[3], const in bvec4 value) {
+  return array[0] == value && array[1] == value && array[2] == value;
+}
+void set_all(out bvec4 array[3], const in bvec4 value) {
+  array[0] = value;
+  array[1] = value;
+  array[2] = value;
+}
+";
+    let compiled = compile_shader(fragment, Stage::Fragment, false, caps)
+      .expect("bvec4 out array");
+    let set_all = compiled.find("void set_all").expect("set_all");
+    let function = compiled.find("bvec4 function").expect("function");
+    assert!(set_all < function, "{compiled}");
   }
 
   #[test]
