@@ -590,6 +590,7 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   let frag_data_mask = lowered.frag_data_mask;
   let needs_modf = lowered.needs_modf;
   let needs_matrix_comp = lowered.needs_matrix_comp;
+  let needs_negate = lowered.needs_negate;
   let lowered = relax_parameter_qualifiers(lowered.tokens);
   let lowered = split_sampler_parameters(&lowered, input.plan)?;
   let lowered = rewrite_integer_texture(&lowered);
@@ -782,6 +783,9 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   }
   if needs_matrix_comp {
     source.push_str(MATRIX_COMP_HELPERS);
+  }
+  if needs_negate {
+    source.push_str(NEGATE_HELPERS);
   }
   source.push_str(&struct_matrix_helpers(input.plan));
   if input.plan.default_binding.is_some() && !extracted.members.is_empty() {
@@ -2362,6 +2366,32 @@ fn emit_sampler(sampler: &SamplerUniform) -> String {
     samp = sampler.sampler_binding,
   )
 }
+
+/// Unary minus by overload. An unsigned value subtracts from zero, which
+/// wraps modulo 2^32, and a matrix is scaled by -1.
+const NEGATE_HELPERS: &str = "\
+float yz_neg(float v) { return -v; }
+vec2 yz_neg(vec2 v) { return -v; }
+vec3 yz_neg(vec3 v) { return -v; }
+vec4 yz_neg(vec4 v) { return -v; }
+int yz_neg(int v) { return -v; }
+ivec2 yz_neg(ivec2 v) { return -v; }
+ivec3 yz_neg(ivec3 v) { return -v; }
+ivec4 yz_neg(ivec4 v) { return -v; }
+uint yz_neg(uint v) { return 0u - v; }
+uvec2 yz_neg(uvec2 v) { return uvec2(0u) - v; }
+uvec3 yz_neg(uvec3 v) { return uvec3(0u) - v; }
+uvec4 yz_neg(uvec4 v) { return uvec4(0u) - v; }
+mat2 yz_neg(mat2 v) { return v * -1.0; }
+mat3 yz_neg(mat3 v) { return v * -1.0; }
+mat4 yz_neg(mat4 v) { return v * -1.0; }
+mat2x3 yz_neg(mat2x3 v) { return v * -1.0; }
+mat2x4 yz_neg(mat2x4 v) { return v * -1.0; }
+mat3x2 yz_neg(mat3x2 v) { return v * -1.0; }
+mat3x4 yz_neg(mat3x4 v) { return v * -1.0; }
+mat4x2 yz_neg(mat4x2 v) { return v * -1.0; }
+mat4x3 yz_neg(mat4x3 v) { return v * -1.0; }
+";
 
 /// `modf` is not in naga's desktop GLSL. The helper truncates toward zero.
 const MODF_HELPERS: &str = "\
@@ -8557,6 +8587,8 @@ struct LoweredSyntax {
   frag_data_mask: u8,
   needs_modf: bool,
   needs_matrix_comp: bool,
+  /// A unary minus of an operand whose type is not known calls `yz_neg`.
+  needs_negate: bool,
 }
 
 struct GlobalNames {
@@ -10516,7 +10548,8 @@ enum ValueWidth {
 
 /// Naga rejects unary minus of `uint` and `uvec`. Subtraction from zero
 /// wraps modulo 2^32. A binary minus, `++`, `--`, and `-=` stay as written.
-fn lower_uint_negation(tokens: Vec<Tok>, plan: &Plan) -> Vec<Tok> {
+fn lower_uint_negation(tokens: Vec<Tok>, plan: &Plan) -> (Vec<Tok>, bool) {
+  let mut negate = false;
   let mut scopes = vec![uniform_widths(plan)];
   let mut pending = HashMap::new();
   let mut paren = 0i32;
@@ -10557,11 +10590,103 @@ fn lower_uint_negation(tokens: Vec<Tok>, plan: &Plan) -> Vec<Tok> {
       index = start;
       continue;
     }
+    // An operand whose type is not known here may be unsigned. Inside a
+    // function body, outside a constant expression, naga picks the
+    // overload.
+    if matches!(tokens[index], Tok::Sym('-'))
+      && scopes.len() > 1
+      && uint_minus_is_unary(&tokens, index)
+      && let Some(start) = next_significant(&tokens, index + 1)
+      && let Some(end) = untyped_operand_end(&tokens, start, &pending, &scopes)
+      && !in_constant_statement(&tokens, index)
+    {
+      negate = true;
+      out.push(Tok::Ident("yz_neg".to_string()));
+      out.push(Tok::Sym('('));
+      closes.push(end);
+      index = start;
+      continue;
+    }
     out.push(tokens[index].clone());
     index += 1;
   }
   flush_uint_closes(&mut out, &mut closes, index);
-  out
+  (out, negate)
+}
+
+/// The end of a unary operand whose type the name tracking cannot tell: a
+/// call, a parenthesized expression, a member or element access, or a
+/// name that is not tracked. A literal, a tracked name, and a constructor
+/// of a signed type return `None`.
+fn untyped_operand_end(
+  tokens: &[Tok],
+  start: usize,
+  pending: &HashMap<String, ValueWidth>,
+  scopes: &[HashMap<String, ValueWidth>],
+) -> Option<usize> {
+  let mut end = match &tokens[start] {
+    Tok::Sym('(') => matching_close(tokens, start)? + 1,
+    Tok::Ident(name) => {
+      if let Some(open) = next_significant(tokens, start + 1)
+        && matches!(tokens[open], Tok::Sym('('))
+      {
+        if classify_type(name).is_some() && unsigned_type_size(name).is_none() {
+          return None;
+        }
+        matching_close(tokens, open)? + 1
+      } else {
+        start + 1
+      }
+    }
+    _ => return None,
+  };
+  let mut chained = false;
+  while let Some(at) = next_significant(tokens, end) {
+    match &tokens[at] {
+      Tok::Sym('[') => {
+        end = matching_bracket(tokens, at)? + 1;
+        chained = true;
+      }
+      Tok::Sym('.') => {
+        let field = next_significant(tokens, at + 1)?;
+        if !matches!(tokens[field], Tok::Ident(_)) {
+          return None;
+        }
+        end = field + 1;
+        chained = true;
+      }
+      Tok::Sym('+' | '-') if doubled_symbol(tokens, at) => end = at + 2,
+      _ => break,
+    }
+  }
+  if let Tok::Ident(name) = &tokens[start]
+    && !chained
+    && end == start + 1
+  {
+    let known = pending.contains_key(name)
+      || scopes.iter().any(|scope| scope.contains_key(name));
+    if known || name.starts_with("gl_") {
+      return None;
+    }
+  }
+  Some(end)
+}
+
+/// The statement holding `index` declares a constant or is a `case` label.
+fn in_constant_statement(tokens: &[Tok], index: usize) -> bool {
+  let mut at = index;
+  let mut depth = 0i32;
+  while at > 0 {
+    at -= 1;
+    match &tokens[at] {
+      Tok::Sym(')' | ']') => depth += 1,
+      Tok::Sym('(' | '[') if depth > 0 => depth -= 1,
+      Tok::Sym(';' | '{' | '}' | ':') if depth == 0 => return false,
+      Tok::Ident(word) if word == "const" || word == "case" => return true,
+      _ => {}
+    }
+  }
+  false
 }
 
 fn uniform_widths(plan: &Plan) -> HashMap<String, ValueWidth> {
@@ -10973,12 +11098,15 @@ fn lower_syntax(
   reject_parameter_scope(&tokens, language.draw_buffers)?;
   reject_recursion(&tokens, language.draw_buffers)?;
   reject_aggregate_operators(&tokens, &language, &plan.structs)?;
+  let mut needs_negate = false;
   let tokens = if language.essl3 {
     // Naga rejects unary minus of an unsigned value. Subtracting from
     // zero wraps modulo 2^32. A scalar on the left of a bitwise op is
     // not applied component-wise to an integer vector.
     let tokens = splat_bitwise_scalars(tokens);
-    lower_uint_negation(tokens, plan)
+    let (tokens, negate) = lower_uint_negation(tokens, plan);
+    needs_negate = negate;
+    tokens
   } else {
     relocate_essl1_global_initializers(
       tokens,
@@ -11327,6 +11455,7 @@ fn lower_syntax(
     frag_data_mask,
     needs_modf,
     needs_matrix_comp,
+    needs_negate,
   })
 }
 
@@ -26961,8 +27090,13 @@ void main() {
     let compiled =
       compile_shader(int_vertex, Stage::Vertex, true, caps).expect("int minus");
     let compiled = strip_renames(&compiled);
-    assert!(compiled.contains("-u_two"), "{compiled}");
-    assert!(!compiled.contains("0u -"), "{compiled}");
+    let body = compiled
+      .lines()
+      .filter(|line| !line.contains(" yz_neg(") || !line.contains(" v)"))
+      .collect::<Vec<_>>()
+      .join("\n");
+    assert!(body.contains("-u_two"), "{compiled}");
+    assert!(!body.contains("0u -"), "{compiled}");
     let implicit = "\
 #version 300 es
 in highp vec4 pos;
@@ -28072,5 +28206,42 @@ void main() {
       .unwrap_or_else(|error| panic!("{error}"));
     let compiled = strip_renames(&compiled);
     assert!(compiled.contains("{ float x = 2.0; }"), "{compiled}");
+  }
+
+  #[test]
+  fn negation_of_an_untracked_unsigned_operand_wraps() {
+    let caps = ShaderCaps::default();
+    let fragment = |declarations: &str, body: &str| {
+      format!(
+        "#version 300 es\nprecision mediump float;\nout vec4 o;\n{declarations}\nvoid main() {{ {body} }}\n"
+      )
+    };
+    for (declarations, body) in [
+      (
+        "uniform uint u;\nuint f(uint x) { return x; }",
+        "o = vec4(float(-f(u)));",
+      ),
+      (
+        "struct S { uint a; };\nuniform S s;",
+        "o = vec4(float(-s.a));",
+      ),
+      ("uniform B { uvec2 v; };", "o = vec4(vec2(-v), 0.0, 0.0);"),
+      (
+        "uniform uvec2 a[2];",
+        "uvec2 b[2]; b[0] = a[0]; o = vec4(vec2(-b[0]), 0.0, 0.0);",
+      ),
+      (
+        "uniform uint u;\nuniform bool c;",
+        "o = vec4(float(-(c ? u : 1u)));",
+      ),
+      (
+        "uniform float f;",
+        "const int k = -(3); switch (k) { case -(3): break; } mat2 m = mat2(f); o = vec4((-m)[0], -(f), 1.0);",
+      ),
+    ] {
+      let source = fragment(declarations, body);
+      compile_shader(&source, Stage::Fragment, true, caps)
+        .unwrap_or_else(|error| panic!("{source}: {error}"));
+    }
   }
 }
