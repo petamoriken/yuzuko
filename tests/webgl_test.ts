@@ -3660,6 +3660,8 @@ Yuzuko.test("samplers, syncs, clearBuffer, and fragment outputs", () => {
 
   const gl1 = new OffscreenCanvas(1, 1).getContext("webgl");
   assert(gl1, "webgl1");
+  gl1.getParameter(0x84fd);
+  assert(gl1.getError() === gl1.INVALID_ENUM, "webgl1 lod bias");
   assert(!("clearBufferfv" in gl1), "webgl1 clear");
   assert(!("fenceSync" in gl1), "webgl1 sync");
 });
@@ -3679,6 +3681,8 @@ Yuzuko.test("queries, transform feedback, and compressed 3D", () => {
     gl.getParameter(gl.MAX_TRANSFORM_FEEDBACK_SEPARATE_COMPONENTS) === 16,
     "separate components",
   );
+  assert(gl.getParameter(gl.MAX_TEXTURE_LOD_BIAS) === 16, "lod bias");
+  assert(gl.getError() === gl.NO_ERROR, "lod bias error");
   const bound = gl.getParameter(gl.TRANSFORM_FEEDBACK_BINDING);
   assert(bound instanceof WebGLTransformFeedback, "default object");
   assert(gl.isTransformFeedback(bound), "default live");

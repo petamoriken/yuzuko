@@ -21,6 +21,10 @@ impl Stage {
   }
 }
 
+/// `MAX_TEXTURE_LOD_BIAS`. A fragment-shader bias is clamped to this
+/// magnitude.
+pub(crate) const MAX_TEXTURE_LOD_BIAS: f32 = 16.0;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scalar {
   Float,
@@ -7911,7 +7915,8 @@ fn lower_syntax(
           ));
         }
       }
-      out.extend(rewrite_call(call, plan, function)?);
+      let call = clamp_texture_bias(call, function);
+      out.extend(rewrite_call(&call, plan, function)?);
       i = end;
       continue;
     }
@@ -8234,12 +8239,61 @@ fn offset_type(name: &str) -> bool {
 }
 
 fn vertex_bias(function: &str, call: &[Tok]) -> bool {
-  let args = top_level_args(call);
+  texture_bias_slot(function, top_level_args(call)).is_some()
+}
+
+fn texture_bias_slot(function: &str, args: usize) -> Option<usize> {
   match function {
-    "texture" | "textureProj" => args == 3,
-    "textureOffset" | "textureProjOffset" => args == 4,
-    _ => false,
+    "texture" | "textureProj" if args == 3 => Some(2),
+    "textureOffset" | "textureProjOffset" if args == 4 => Some(3),
+    _ => None,
   }
+}
+
+/// A fragment bias is clamped to `MAX_TEXTURE_LOD_BIAS`. The argument
+/// count stays the same, so a vertex shader still rejects the bias.
+fn clamp_texture_bias(call: &[Tok], function: &str) -> Vec<Tok> {
+  let Some(slot) = texture_bias_slot(function, top_level_args(call)) else {
+    return call.to_vec();
+  };
+  let Some(open) = next_significant(call, 1) else {
+    return call.to_vec();
+  };
+  let Ok((args, end)) = split_call_args(call, open) else {
+    return call.to_vec();
+  };
+  if args.len() <= slot {
+    return call.to_vec();
+  }
+  let mut out = Vec::with_capacity(call.len() + 8);
+  out.extend_from_slice(&call[..=open]);
+  for (index, arg) in args.iter().enumerate() {
+    if index > 0 {
+      out.push(Tok::Sym(','));
+      out.push(Tok::Space(" ".to_string()));
+    }
+    if index == slot {
+      push_clamped_bias(&mut out, arg);
+    } else {
+      out.extend(arg.iter().cloned());
+    }
+  }
+  out.extend_from_slice(&call[end - 1..]);
+  out
+}
+
+fn push_clamped_bias(out: &mut Vec<Tok>, bias: &[Tok]) {
+  let limit = format!("{MAX_TEXTURE_LOD_BIAS:.1}");
+  out.push(Tok::Ident("clamp".to_string()));
+  out.push(Tok::Sym('('));
+  out.extend(bias.iter().cloned());
+  out.push(Tok::Sym(','));
+  out.push(Tok::Space(" ".to_string()));
+  out.push(Tok::Num(format!("-{limit}")));
+  out.push(Tok::Sym(','));
+  out.push(Tok::Space(" ".to_string()));
+  out.push(Tok::Num(limit));
+  out.push(Tok::Sym(')'));
 }
 
 fn top_level_args(call: &[Tok]) -> usize {
@@ -17612,9 +17666,25 @@ void main() {
       error.contains("bias is not available in a vertex shader"),
       "{error}"
     );
-    let fragment = "#version 300 es\nprecision highp float;\nuniform sampler2D u;\nout vec4 o;\nvoid main() { o = textureOffset(u, vec2(0.5), ivec2(1, 0), 0.5); }\n";
-    compile_shader(fragment, Stage::Fragment, true, ShaderCaps::default())
-      .expect("fragment bias");
+    let fragment = "#version 300 es\nprecision highp float;\nuniform sampler2D u;\nin vec2 v;\nout vec4 o;\nvoid main() {\n  o = texture(u, v, 100.0);\n  o += texture(u, v);\n  o += textureProj(u, vec3(v, 1.0), -40.0);\n  o += textureOffset(u, v, ivec2(1), 3.0);\n  o += textureLod(u, v, 100.0);\n}\n";
+    let compiled =
+      compile_shader(fragment, Stage::Fragment, true, ShaderCaps::default())
+        .expect("fragment bias");
+    assert!(
+      compiled.contains("clamp( 100.0, -16.0, 16.0)"),
+      "{compiled}"
+    );
+    assert!(
+      compiled.contains("clamp( -40.0, -16.0, 16.0)"),
+      "{compiled}"
+    );
+    assert!(compiled.contains("clamp( 3.0, -16.0, 16.0)"), "{compiled}");
+    assert_eq!(compiled.matches("clamp(").count(), 3, "{compiled}");
+    let es100 = "precision mediump float;\nuniform sampler2D u;\nvoid main() { gl_FragColor = texture2D(u, vec2(0.5), 9.0); }\n";
+    let compiled =
+      compile_shader(es100, Stage::Fragment, false, ShaderCaps::default())
+        .expect("es100 fragment bias");
+    assert!(compiled.contains("clamp( 9.0, -16.0, 16.0)"), "{compiled}");
     let es100 = "attribute vec4 a;\nuniform sampler2D u;\nvoid main() { gl_Position = texture2D(u, a.xy, 0.0); }\n";
     let error =
       compile_shader(es100, Stage::Vertex, false, ShaderCaps::default())

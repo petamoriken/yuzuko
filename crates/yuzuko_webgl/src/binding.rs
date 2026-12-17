@@ -3194,6 +3194,9 @@ fn parameter_limit(
     0x8C8A if webgl2 => number!(64),
     0x8C8B if webgl2 => number!(4),
     0x8C80 if webgl2 => number!(16),
+    0x84FD if webgl2 => {
+      js_f64(scope, f64::from(crate::glsl::MAX_TEXTURE_LOD_BIAS))
+    }
     _ => return None,
   })
 }
