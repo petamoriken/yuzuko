@@ -7582,6 +7582,32 @@ fn rewrite_struct_matrix_uses(
   context.rewritten(0, tokens.len())
 }
 
+/// The last code in `out` starts a statement: a `;`, a brace, or nothing.
+fn statement_starts_before(out: &[Tok]) -> bool {
+  out
+    .iter()
+    .rev()
+    .find(|token| !matches!(token, Tok::Space(_) | Tok::Line(_)))
+    .is_none_or(|token| matches!(token, Tok::Sym(';' | '{' | '}')))
+}
+
+/// `++` or `--` that starts a statement at the end of `out`.
+fn statement_prefix_step(out: &[Tok]) -> Option<char> {
+  let mut code = out
+    .iter()
+    .enumerate()
+    .rev()
+    .filter(|(_, token)| !matches!(token, Tok::Space(_) | Tok::Line(_)));
+  let (second_at, second) = code.next()?;
+  let (first_at, first) = code.next()?;
+  let symbol = match (first, second) {
+    (Tok::Sym('+'), Tok::Sym('+')) if first_at + 1 == second_at => '+',
+    (Tok::Sym('-'), Tok::Sym('-')) if first_at + 1 == second_at => '-',
+    _ => return None,
+  };
+  statement_starts_before(&out[..first_at]).then_some(symbol)
+}
+
 /// A two-row matrix field is stored as `vec4` columns. A read unpacks the
 /// field, a write packs the value, and a written column selects `.xy`.
 struct MatrixFields<'a> {
@@ -7800,6 +7826,49 @@ impl MatrixFields<'_> {
       value.push(Tok::Sym('('));
       value.extend(self.rewritten(op + 2, stop)?);
       value.push(Tok::Sym(')'));
+      out.extend(access);
+      out.push(Tok::Space(" ".to_string()));
+      out.push(Tok::Sym('='));
+      out.push(Tok::Space(" ".to_string()));
+      out.extend(pack_call(columns, value));
+      return Ok(stop);
+    }
+    // `s.m++;` and `++s.m;` add one to each component. The statement's
+    // value is not read, so it becomes a packed assignment.
+    let postfix = after.filter(|op| {
+      matches!(tokens[*op], Tok::Sym('+' | '-')) && doubled_symbol(tokens, *op)
+    });
+    let prefix = statement_prefix_step(out);
+    let step = match (postfix, prefix) {
+      (Some(op), None) => {
+        let close = self.code_before(op + 2, end);
+        close
+          .filter(|at| matches!(tokens[*at], Tok::Sym(';')))
+          .and_then(|_| {
+            statement_starts_before(out).then_some((tokens[op].clone(), op + 2))
+          })
+      }
+      (None, Some(symbol)) => after
+        .filter(|at| matches!(tokens[*at], Tok::Sym(';')))
+        .map(|_| (Tok::Sym(symbol), next)),
+      _ => None,
+    };
+    if let Some((Tok::Sym(symbol), stop)) = step
+      && side_effect_free(&access)
+    {
+      if prefix.is_some() {
+        let keep = out
+          .iter()
+          .rposition(|token| matches!(token, Tok::Sym('+' | '-')))
+          .unwrap_or(out.len())
+          .saturating_sub(1);
+        out.truncate(keep);
+      }
+      let mut value = unpack_call(columns, &access);
+      value.push(Tok::Space(" ".to_string()));
+      value.push(Tok::Sym(symbol));
+      value.push(Tok::Space(" ".to_string()));
+      value.push(Tok::Num("1.0".to_string()));
       out.extend(access);
       out.push(Tok::Space(" ".to_string()));
       out.push(Tok::Sym('='));
@@ -28675,5 +28744,15 @@ void main() {
         assert!(compiled.contains("yz_eq_S("), "{compiled}");
       }
     }
+  }
+
+  #[test]
+  fn a_struct_matrix_field_steps_as_a_statement() {
+    let source = "precision mediump float;\nstruct S { mat2 m; float f; };\nvoid main() { S s = S(mat2(1.0), 1.0); s.m++; --s.m; for (int i = 0; i < 2; i++) { ++s.m; } gl_FragColor = vec4(s.m[0], s.m[1]); }\n";
+    let compiled =
+      compile_shader(source, Stage::Fragment, false, ShaderCaps::default())
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert!(compiled.contains("+ 1.0"), "{compiled}");
+    assert!(compiled.contains("- 1.0"), "{compiled}");
   }
 }
