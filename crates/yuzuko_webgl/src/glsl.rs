@@ -5938,6 +5938,7 @@ fn extract_with(
     texture_lod,
     frag_depth,
   )?;
+  reject_implementation_names(&expanded)?;
   reject_illegal_precision(
     &expanded,
     draw_buffers,
@@ -14767,6 +14768,25 @@ fn prev_significant(tokens: &[Tok], index: usize) -> Option<usize> {
     }
   }
   None
+}
+
+/// The rewrite names its own variables and functions with `yz_`. A shader
+/// identifier with that prefix would capture or shadow one of them, so it
+/// fails to compile. A preprocessor branch that is not taken is not checked.
+/// Every condition is already `#if 0` or `#if 1` here.
+fn reject_implementation_names(tokens: &[Tok]) -> Result<(), String> {
+  let mut macros = HashMap::new();
+  let mut conds = Vec::new();
+  for token in tokens {
+    match token {
+      Tok::Line(text) => apply_directive(text, &mut macros, &mut conds)?,
+      Tok::Ident(text) if text.starts_with("yz_") && cond_live(&conds) => {
+        return Err(format!("reserved identifier {text}"));
+      }
+      _ => {}
+    }
+  }
+  Ok(())
 }
 
 /// `webgl_` and `_webgl_` are reserved for the implementation. A shader that
@@ -25764,5 +25784,22 @@ void main() {
       (0..17).map(|_| "k").collect::<Vec<_>>().join(" + ")
     ));
     assert!(!shifted.contains("x=x+"), "{shifted}");
+  }
+
+  #[test]
+  fn a_yz_identifier_is_reserved() {
+    for source in [
+      "precision mediump float;\nvec4 yz_frag_color;\nvoid main() { gl_FragColor = vec4(1.0); }\n",
+      "precision mediump float;\nvoid main() { float yz_arith_0 = 1.0; gl_FragColor = vec4(yz_arith_0); }\n",
+      "precision mediump float;\n#define COLOR yz_frag_color\nvoid main() { vec4 COLOR = vec4(1.0); gl_FragColor = COLOR; }\n",
+    ] {
+      let error =
+        compile_shader(source, Stage::Fragment, false, ShaderCaps::default())
+          .expect_err(source);
+      assert!(error.contains("reserved identifier yz_"), "{error}");
+    }
+    let skipped = "precision mediump float;\n#if 0\nvec4 yz_frag_color;\n#endif\nvoid main() {\n  struct { float a; } anonymous;\n  anonymous.a = 1.0;\n  gl_FragColor = vec4(anonymous.a);\n}\n";
+    compile_shader(skipped, Stage::Fragment, false, ShaderCaps::default())
+      .unwrap_or_else(|error| panic!("{error}"));
   }
 }
