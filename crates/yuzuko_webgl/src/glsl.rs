@@ -2794,13 +2794,16 @@ fn struct_field_types(source: &str) -> Vec<FieldType> {
 
 /// Structs a default uniform stores with a boolean field, directly or in a
 /// nested struct. `bool` is not host-shareable, so the block holds a copy
-/// named `yz_std_<name>` with integer fields.
+/// named `yz_std_<name>` with integer fields. An array of scalars or
+/// 2-component vectors is copied too: Metal lays one out tightly inside a
+/// struct, so the copy holds each element in a `vec4` slot.
 fn stored_bool_structs(plan: &Plan) -> HashSet<String> {
   let mut with_bool = HashSet::new();
   for def in &plan.structs {
     if struct_field_types(&def.source).iter().any(|field| {
       bool_type_size(&field.type_name).is_some()
         || with_bool.contains(&field.type_name)
+        || narrow_array_field(field).is_some()
     }) {
       with_bool.insert(def.name.clone());
     }
@@ -2830,6 +2833,31 @@ fn stored_bool_structs(plan: &Plan) -> HashSet<String> {
   stored
 }
 
+/// The declared type of a field of a struct, or of its `yz_std_` copy that
+/// a uniform stores.
+pub(crate) fn declared_field_type(
+  plan: &Plan,
+  struct_name: &str,
+  field: &str,
+) -> Option<TypeKind> {
+  let name = struct_name.strip_prefix("yz_std_").unwrap_or(struct_name);
+  let def = plan.structs.iter().find(|def| def.name == name)?;
+  let found = struct_field_types(&def.source)
+    .into_iter()
+    .find(|candidate| candidate.name == field)?;
+  classify_type(&found.type_name)
+}
+
+/// The slot and the swizzle of an array field of scalars or 2-component
+/// vectors.
+fn narrow_array_field(
+  field: &FieldType,
+) -> Option<(&'static str, &'static str)> {
+  field.count?;
+  let ty = classify_type(&field.type_name)?;
+  Some((std140_array_slot(ty)?, std140_array_swizzle(ty)?))
+}
+
 /// `yz_std_<name>` and the `yz_load_<name>` function that rebuilds the
 /// user's struct from it.
 fn stored_struct_source(def: &StructDef, stored: &HashSet<String>) -> String {
@@ -2837,7 +2865,10 @@ fn stored_struct_source(def: &StructDef, stored: &HashSet<String>) -> String {
   let mut source = format!("struct yz_std_{} {{", def.name);
   let mut values = Vec::new();
   for field in &fields {
-    let type_name = if stored.contains(&field.type_name) {
+    let narrow = narrow_array_field(field);
+    let type_name = if let Some((slot, _)) = narrow {
+      slot.to_string()
+    } else if stored.contains(&field.type_name) {
       format!("yz_std_{}", field.type_name)
     } else {
       host_shareable_type(&field.type_name).to_string()
@@ -2845,6 +2876,10 @@ fn stored_struct_source(def: &StructDef, stored: &HashSet<String>) -> String {
     let suffix = field.count.map(|n| format!("[{n}]")).unwrap_or_default();
     source.push_str(&format!(" {type_name} {}{suffix};", field.name));
     let load = |read: String| -> String {
+      let read = match narrow {
+        Some((_, swizzle)) => format!("{read}.{swizzle}"),
+        None => read,
+      };
       if stored.contains(&field.type_name) {
         format!("yz_load_{}({read})", field.type_name)
       } else {
@@ -12595,6 +12630,33 @@ fn lower_syntax(
           out.extend(span.iter().cloned());
           out.push(Tok::Sym(')'));
         }
+        StoredRead::Slot(swizzle, boolean) => {
+          out.extend(slot_read(span.to_vec(), swizzle, boolean));
+        }
+        StoredRead::Slots {
+          type_name,
+          count,
+          swizzle,
+        } => {
+          let boolean = bool_type_size(&type_name);
+          out.push(Tok::Ident(type_name));
+          out.push(Tok::Sym('['));
+          out.push(Tok::Num(count.to_string()));
+          out.push(Tok::Sym(']'));
+          out.push(Tok::Sym('('));
+          for element in 0..count {
+            if element > 0 {
+              out.push(Tok::Sym(','));
+              out.push(Tok::Space(" ".to_string()));
+            }
+            let mut read = span.to_vec();
+            read.push(Tok::Sym('['));
+            read.push(Tok::Num(element.to_string()));
+            read.push(Tok::Sym(']'));
+            out.extend(slot_read(read, swizzle, boolean));
+          }
+          out.push(Tok::Sym(')'));
+        }
       }
       i = end;
       continue;
@@ -15096,6 +15158,15 @@ fn bool_uniform_use(
 enum StoredRead {
   /// A boolean field of this size, compared with zero.
   Bool(u8),
+  /// An element of an array field held in `vec4` slots: the swizzle, and
+  /// the size of a boolean element.
+  Slot(&'static str, Option<u8>),
+  /// A whole array field held in `vec4` slots, rebuilt from its elements.
+  Slots {
+    type_name: String,
+    count: u32,
+    swizzle: &'static str,
+  },
   /// A struct value, rebuilt by `yz_load_<name>`.
   Struct(String),
 }
@@ -15123,11 +15194,16 @@ fn stored_struct_read(
   let mut type_name = member.type_name.clone();
   let mut array = member.array;
   let mut end = index + 1;
+  // The swizzle of the array field just named, and of its element once
+  // indexed.
+  let mut field_slot: Option<(&'static str, u32)> = None;
+  let mut element_slot = None;
   while let Some(next) = next_significant(tokens, end) {
     match tokens[next] {
       Tok::Sym('[') if array => {
         end = matching_bracket(tokens, next)? + 1;
         array = false;
+        element_slot = field_slot.take().map(|(swizzle, _)| swizzle);
       }
       Tok::Sym('.') if !array => {
         let Some(def) = plan.structs.iter().find(|def| def.name == type_name)
@@ -15146,6 +15222,9 @@ fn stored_struct_read(
         else {
           break;
         };
+        field_slot = narrow_array_field(&found)
+          .zip(found.count)
+          .map(|((_, swizzle), count)| (swizzle, count));
         type_name = found.type_name;
         array = found.count.is_some();
         end = field_at + 1;
@@ -15154,7 +15233,18 @@ fn stored_struct_read(
     }
   }
   if array {
-    return None;
+    let (swizzle, count) = field_slot?;
+    return Some((
+      end,
+      StoredRead::Slots {
+        type_name,
+        count,
+        swizzle,
+      },
+    ));
+  }
+  if let Some(swizzle) = element_slot {
+    return Some((end, StoredRead::Slot(swizzle, bool_type_size(&type_name))));
   }
   if let Some(size) = bool_type_size(&type_name) {
     return Some((end, StoredRead::Bool(size)));
@@ -15162,6 +15252,21 @@ fn stored_struct_read(
   stored
     .contains(&type_name)
     .then_some((end, StoredRead::Struct(type_name)))
+}
+
+/// `read.x` or `read.xy`, compared with zero for a boolean element.
+fn slot_read(
+  mut read: Vec<Tok>,
+  swizzle: &str,
+  boolean: Option<u8>,
+) -> Vec<Tok> {
+  read.push(Tok::Sym('.'));
+  read.push(Tok::Ident(swizzle.to_string()));
+  match boolean {
+    Some(1) => wrap_not_zero(&read),
+    Some(size) => not_equal_span(&read, size),
+    None => read,
+  }
 }
 
 fn bool_type_size(name: &str) -> Option<u8> {
@@ -30737,6 +30842,30 @@ void main() {
     assert!(flat.contains("yz_make_S("), "{}", linked.source);
     assert!(flat.contains("yz_get_S_a(s)"), "{}", linked.source);
     assert!(flat.contains("yz_set_S_list(s,"), "{}", linked.source);
-    assert!(flat.contains("yz_get_S_a(u)"), "{}", linked.source);
+    // The uniform stores each float in a `vec4` slot.
+    assert!(
+      flat.contains("float[2](u.a[0].x, u.a[1].x)"),
+      "{}",
+      linked.source
+    );
+  }
+
+  #[test]
+  fn a_struct_uniform_holds_a_narrow_array_in_vec4_slots() {
+    let caps = ShaderCaps::default();
+    let vertex = "attribute vec4 p;\nvoid main() { gl_Position = p; }\n";
+    let fragment = "precision mediump float;\nstruct S { float a[2]; vec2 b[2]; bool c[2]; };\nuniform S u;\nvoid main() { gl_FragColor = vec4(u.a[1], u.b[1].y, u.c[1] ? 1.0 : 0.0, 1.0); }\n";
+    let (_, linked, _) =
+      link_sources(vertex, fragment, false, caps, caps, &HashMap::new())
+        .unwrap_or_else(|error| panic!("{error}"));
+    let flat = normalize_ws(&linked.source);
+    assert!(
+      flat.contains("struct yz_std_S { vec4 a[2]; vec4 b[2]; ivec4 c[2]; }"),
+      "{}",
+      linked.source
+    );
+    assert!(flat.contains("u.a[1].x"), "{}", linked.source);
+    assert!(flat.contains("u.b[1].xy.y"), "{}", linked.source);
+    assert!(flat.contains("(u.c[1].x != 0)"), "{}", linked.source);
   }
 }

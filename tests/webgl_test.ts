@@ -161,6 +161,28 @@ Yuzuko.test("a uniform changes the next draw", () => {
   equal(read(gl, 1, 1), [0, 0, 255, 255], "blue");
 });
 
+Yuzuko.test("a struct uniform reads each element of an array field", () => {
+  const gl = new OffscreenCanvas(1, 1).getContext("webgl");
+  assert(gl, "context");
+  const program = link(
+    gl,
+    "attribute vec2 a_pos;\nvoid main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+    "precision mediump float;\nstruct S { float a[2]; vec2 b[2]; bool c[2]; };\nuniform S u;\n"
+      + "void main(){ gl_FragColor = vec4(u.a[1], u.b[1].y, u.c[1] ? 1.0 : 0.0, 1.0); }\n",
+  );
+  bindTriangle(gl, program);
+  gl.uniform1fv(gl.getUniformLocation(program, "u.a"), [0, 1]);
+  gl.uniform2fv(gl.getUniformLocation(program, "u.b"), [0, 0, 0, 1]);
+  gl.uniform1iv(gl.getUniformLocation(program, "u.c"), [0, 1]);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  equal(read(gl, 1, 1), [255, 255, 255, 255], "elements");
+  const c = gl.getActiveUniform(program, 2);
+  assert(c?.name === "u.c[0]" && c.type === gl.BOOL && c.size === 2, "bool");
+  const second = gl.getUniformLocation(program, "u.c[1]");
+  assert(second, "location");
+  assert(gl.getUniform(program, second) === true, "getUniform");
+});
+
 Yuzuko.test("buffer writes and disabled attributes reach the next draw", () => {
   const gl = new OffscreenCanvas(1, 1).getContext("webgl2");
   assert(gl, "context");

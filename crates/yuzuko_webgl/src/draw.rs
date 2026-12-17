@@ -5504,11 +5504,33 @@ fn expand_struct_uniform(
           expand_struct_uniform(uniforms, module, plan, &name, member.ty, at);
           continue;
         }
-        let (kind, count, stride, array) = describe(module, member.ty);
+        let (mut kind, count, stride, array) = describe(module, member.ty);
+        // A uniform's struct copy stores a boolean as an integer, and an
+        // array of scalars or 2-component vectors in `vec4` slots. The
+        // active uniform keeps the declared type.
+        let declared =
+          module.types[ty].name.as_deref().and_then(|struct_name| {
+            glsl::declared_field_type(plan, struct_name, field)
+          });
+        if let Some(declared) = declared
+          && let Some(declared_kind) = block_member_kind(declared)
+        {
+          kind = declared_kind;
+        }
+        let boolean = matches!(
+          declared,
+          Some(
+            glsl::TypeKind::Scalar(glsl::Scalar::Bool)
+              | glsl::TypeKind::Vector {
+                scalar: glsl::Scalar::Bool,
+                ..
+              }
+          )
+        );
         uniforms.push(Uni {
           name,
           kind,
-          boolean: false,
+          boolean,
           array,
           offset: at,
           count,
