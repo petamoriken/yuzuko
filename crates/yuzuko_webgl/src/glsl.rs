@@ -741,6 +741,9 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
         type_name: "vec4".to_string(),
       });
     }
+    // A function other than `main` may write `gl_FragData[i]`, so the
+    // array is a global.
+    source.push_str("vec4 yz_frag_data_local[4];\n");
   } else if input.stage == Stage::Fragment {
     let extra = if broadcast { 0b1110u8 } else { frag_data_mask };
     for slot in 1..4u32 {
@@ -13772,16 +13775,14 @@ fn inject_main_start(
   tokens.insert(body.start, Tok::Space(statement.to_string()));
 }
 
-/// A local array, then constant stores into the four draw-buffer outputs.
-/// Insert the stores first so `main`'s opening index still points at the
-/// declaration when `main` is empty.
+/// Constant stores from the global array into the four draw-buffer outputs
+/// before each exit of `main`.
 fn inject_frag_data_array(tokens: &mut Vec<Tok>, draw_buffers: bool) {
   inject_before_exits(
     tokens,
     draw_buffers,
     "\n  yz_frag_data_0 = yz_frag_data_local[0];\n  yz_frag_data_1 = yz_frag_data_local[1];\n  yz_frag_data_2 = yz_frag_data_local[2];\n  yz_frag_data_3 = yz_frag_data_local[3];\n",
   );
-  inject_main_start(tokens, draw_buffers, "\n  vec4 yz_frag_data_local[4];\n");
 }
 
 struct Span {
@@ -29673,5 +29674,25 @@ void main() {
     assert!(compiled.contains("yz_dot_scalar(u, -u)"), "{compiled}");
     assert!(compiled.contains("normalize(v)"), "{compiled}");
     assert!(!compiled.contains("yz_normalize_scalar(v)"), "{compiled}");
+  }
+
+  #[test]
+  fn a_helper_writes_gl_frag_data_with_a_dynamic_index() {
+    let caps = ShaderCaps {
+      draw_buffers: true,
+      ..ShaderCaps::default()
+    };
+    let source = "#extension GL_EXT_draw_buffers : require\nprecision mediump float;\nuniform int k;\nvoid f() { gl_FragData[k] = vec4(1.0); }\nvoid main() { f(); }\n";
+    let compiled = compile_shader(source, Stage::Fragment, false, caps)
+      .unwrap_or_else(|error| panic!("{error}"));
+    let global = compiled
+      .find("vec4 yz_frag_data_local[4];")
+      .expect("global");
+    let main = compiled.find("void main").expect("main");
+    assert!(global < main, "{compiled}");
+    assert!(
+      compiled.contains("yz_frag_data_3 = yz_frag_data_local[3]"),
+      "{compiled}"
+    );
   }
 }
