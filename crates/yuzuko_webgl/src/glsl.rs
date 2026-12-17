@@ -8370,6 +8370,27 @@ fn disallowed_block_layout(tokens: &[Tok], layout_at: usize) -> bool {
 
 /// WebGL rejects an array, or a struct that contains an array, as an
 /// operand of `?:` or the sequence operator. GLSL ES 3.00 allows both.
+/// Desktop GLSL accepts unary plus on a struct. GLSL ES allows only field
+/// selection, assignment, and equality.
+fn unary_plus_on_struct(
+  tokens: &[Tok],
+  index: usize,
+  scopes: &[AggregateScope],
+) -> bool {
+  if doubled_symbol(tokens, index)
+    || matches!(tokens.get(index + 1), Some(Tok::Sym('=')))
+    || follows_expression(tokens, index)
+  {
+    return false;
+  }
+  let Some(operand) = next_significant(tokens, index + 1) else {
+    return false;
+  };
+  let end = expr_end(tokens, operand);
+  let kind = span_kind(tokens, operand, end, scopes);
+  kind.struct_name.is_some() && !kind.array
+}
+
 fn reject_aggregate_operators(
   tokens: &[Tok],
   language: &Language,
@@ -8418,7 +8439,7 @@ fn reject_aggregate_operators(
       Tok::Sym(')') => {
         calls.pop();
       }
-      Tok::Sym('?') => {
+      Tok::Sym('?') if language.essl3 => {
         if ternary_operand_is_aggregate(tokens, index, &scopes)? {
           return Err(
             "an array or a struct containing an array cannot be an operand of a ternary or sequence operator"
@@ -8426,13 +8447,18 @@ fn reject_aggregate_operators(
           );
         }
       }
-      Tok::Sym(',') if calls.last().copied() == Some(false) => {
+      Tok::Sym(',')
+        if language.essl3 && calls.last().copied() == Some(false) =>
+      {
         if sequence_operand_is_aggregate(tokens, index, &scopes) {
           return Err(
             "an array or a struct containing an array cannot be an operand of a ternary or sequence operator"
               .to_string(),
           );
         }
+      }
+      Tok::Sym('+') if unary_plus_on_struct(tokens, index, &scopes) => {
+        return Err("a struct cannot use a unary operator".to_string());
       }
       Tok::Ident(name) if name == "struct" => {
         if let Some(next) = consume_struct(tokens, index, &mut scopes) {
@@ -9641,9 +9667,7 @@ fn lower_syntax(
   reject_for_init_scope(&tokens, language.draw_buffers)?;
   reject_parameter_scope(&tokens, language.draw_buffers)?;
   reject_recursion(&tokens, language.draw_buffers)?;
-  if language.essl3 {
-    reject_aggregate_operators(&tokens, &language, &plan.structs)?;
-  }
+  reject_aggregate_operators(&tokens, &language, &plan.structs)?;
   let tokens = if language.essl3 {
     // Naga rejects unary minus of an unsigned value. Subtracting from
     // zero wraps modulo 2^32. A scalar on the left of a bitwise op is
@@ -18454,6 +18478,71 @@ void main() {
     compile_shader(kept, Stage::Fragment, true, caps).expect(
       "an element, a scalar sequence, and a struct without an array compile",
     );
+  }
+
+  #[test]
+  fn unary_plus_on_a_struct_fails() {
+    let caps = ShaderCaps::default();
+    for ty in ["float", "vec2", "int", "ivec4", "bool", "bvec3"] {
+      let error = fragment(
+        &format!(
+          "\
+precision mediump float;
+struct S {{ {ty} t; }};
+void main() {{
+  S a;
+  S b = +a;
+  gl_FragColor = vec4(0.0);
+}}
+"
+        ),
+        false,
+        caps,
+      )
+      .expect_err(ty);
+      assert!(
+        error.contains("a struct cannot use a unary operator"),
+        "{ty}: {error}"
+      );
+    }
+    let essl3 = "\
+#version 300 es
+precision mediump float;
+struct S { vec3 t; };
+out vec4 o;
+void main() {
+  S a;
+  S b = +a;
+  o = vec4(0.0);
+}
+";
+    let error = fragment(essl3, true, caps).expect_err("essl3");
+    assert!(
+      error.contains("a struct cannot use a unary operator"),
+      "{error}"
+    );
+    let compiled = fragment(
+      "\
+precision mediump float;
+struct S { float t; };
+void main() {
+  S a;
+  a.t = 1.0;
+  float x = +1.0;
+  float y = +a.t;
+  float z = a.t + a.t;
+#if 0
+  S hidden = +a;
+#endif
+  S c = a;
+  gl_FragColor = vec4(x, y, z, c.t);
+}
+",
+      false,
+      caps,
+    )
+    .expect("float unary plus");
+    assert!(compiled.contains("yz_frag_color"), "{compiled}");
   }
 
   #[test]
