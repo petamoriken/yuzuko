@@ -11047,10 +11047,10 @@ fn parse_offset_unary(tokens: &[Tok], at: usize) -> Option<(i32, usize)> {
 fn parse_offset_primary(tokens: &[Tok], at: usize) -> Option<(i32, usize)> {
   match &tokens[at] {
     Tok::Num(text) => {
-      if text.contains(['.', 'e', 'E']) {
+      if is_float_literal(text) {
         return None;
       }
-      Some((text.parse().ok()?, at + 1))
+      Some((i32::try_from(int_literal(text)?).ok()?, at + 1))
     }
     Tok::Sym('(') => {
       let (value, next) = parse_offset_int(tokens, at + 1)?;
@@ -14264,12 +14264,14 @@ fn value_shape(name: &str) -> Option<ExprShape> {
 }
 
 fn literal_shape(text: &str) -> ExprShape {
-  let scalar = if text.contains(['.', 'e', 'E']) {
-    Scalar::Float
-  } else {
-    Scalar::Int
-  };
-  ExprShape { scalar, size: 1 }
+  number_shape(text)
+}
+
+/// `0xE` is an integer. Only a decimal literal has an exponent.
+fn is_float_literal(text: &str) -> bool {
+  !text.starts_with("0x")
+    && !text.starts_with("0X")
+    && text.contains(['.', 'e', 'E'])
 }
 
 fn is_precision_word(name: &str) -> bool {
@@ -14879,7 +14881,7 @@ fn matrix_type_name(tokens: &[Tok], index: usize) -> bool {
 }
 
 fn number_shape(text: &str) -> ExprShape {
-  let scalar = if text.contains(['.', 'e', 'E']) {
+  let scalar = if is_float_literal(text) {
     Scalar::Float
   } else if text.ends_with(['u', 'U']) {
     Scalar::Uint
@@ -18079,8 +18081,7 @@ fn whole_float_literal(tokens: &[Tok]) -> bool {
   let Tok::Num(text) = &tokens[at] else {
     return false;
   };
-  next_significant(tokens, at + 1).is_none()
-    && (text.contains('.') || text.contains(['e', 'E']))
+  next_significant(tokens, at + 1).is_none() && is_float_literal(text)
 }
 
 fn whole_scalar_swizzle(tokens: &[Tok], vectors: &HashSet<String>) -> bool {
@@ -26824,6 +26825,26 @@ void main() {
         ShaderCaps::default()
       )
       .is_err()
+    );
+  }
+
+  #[test]
+  fn a_hex_literal_is_an_integer() {
+    for body in [
+      "int a = 0xE; int b = 0x1e + 1; gl_FragColor = vec4(float(a + b));",
+      "gl_FragColor = vec4(f(0xE));",
+      "int v = k > 0 ? 0xE : 1; gl_FragColor = vec4(float(v));",
+    ] {
+      let fragment = format!(
+        "precision mediump float;\nuniform int k;\nfloat f(int x) {{ return float(x); }}\nvoid main() {{ {body} }}\n"
+      );
+      compile_shader(&fragment, Stage::Fragment, false, ShaderCaps::default())
+        .unwrap_or_else(|error| panic!("{body}: {error}"));
+    }
+    let mixed = "precision mediump float;\nvoid main() { float x = 0xE; gl_FragColor = vec4(x); }\n";
+    assert!(
+      compile_shader(mixed, Stage::Fragment, false, ShaderCaps::default())
+        .is_err()
     );
   }
 }
