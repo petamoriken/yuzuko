@@ -579,6 +579,7 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
     (tokens, OverflowOps::default())
   };
   let tokens = rename_shadowed_locals(&tokens, input.plan);
+  let tokens = rename_sampler_overloads(&tokens, input.plan)?;
   let tokens = lift_struct_samplers(&tokens, input.plan)?;
   let tokens = rewrite_struct_matrix_uses(&tokens, input.plan)?;
   let lowered = lower_syntax(tokens, input.stage, language, input.plan)?;
@@ -3051,6 +3052,237 @@ fn uniform_sampler_access(
   )))
 }
 
+/// Parameter type names of a function, without qualifiers. An array
+/// parameter ends in `[]`.
+fn parameter_types(tokens: &[Tok], head: &ParsedFn) -> Vec<String> {
+  head
+    .params
+    .iter()
+    .map(|param| {
+      let range = &tokens[param.start..param.end.min(tokens.len())];
+      let mut type_name = range
+        .iter()
+        .find_map(|token| match token {
+          Tok::Ident(word)
+            if !is_precision_word(word)
+              && !matches!(word.as_str(), "in" | "out" | "inout" | "const") =>
+          {
+            Some(word.clone())
+          }
+          _ => None,
+        })
+        .unwrap_or_default();
+      if range.iter().any(|token| matches!(token, Tok::Sym('['))) {
+        type_name.push_str("[]");
+      }
+      type_name
+    })
+    .collect()
+}
+
+/// The type of an argument that names a variable, an element, or a sampler
+/// field of a struct. Other expressions have no type here.
+fn argument_type(
+  tokens: &[Tok],
+  start: usize,
+  end: usize,
+  declared: &Declarations,
+  plan: &Plan,
+) -> Option<String> {
+  let first = next_significant(tokens, start).filter(|at| *at < end)?;
+  let last = (start..end)
+    .rev()
+    .find(|at| !matches!(tokens[*at], Tok::Space(_)))?;
+  if matches!(tokens[first], Tok::Sym('('))
+    && matching_close(tokens, first) == Some(last)
+  {
+    return argument_type(tokens, first + 1, last, declared, plan);
+  }
+  let mut type_name = match declared.uses.get(first) {
+    Some(Some(found)) => found.type_name.clone(),
+    _ => match &tokens[first] {
+      Tok::Ident(name) if !prev_is_member(tokens, first) => {
+        uniform_type(name, plan)?
+      }
+      _ => return None,
+    },
+  };
+  let mut at = first + 1;
+  loop {
+    let Some(next) = next_significant(tokens, at).filter(|at| *at < end) else {
+      return Some(type_name);
+    };
+    match tokens[next] {
+      Tok::Sym('[') => at = matching_bracket(tokens, next)? + 1,
+      Tok::Sym('.') => {
+        let field_at = next_significant(tokens, next + 1)?;
+        let Tok::Ident(field) = &tokens[field_at] else {
+          return None;
+        };
+        let def = plan.structs.iter().find(|def| def.name == type_name)?;
+        let sampler =
+          def.samplers.iter().find(|sampler| sampler.name == *field)?;
+        type_name = sampler.kind.ctor_name().to_string();
+        at = field_at + 1;
+      }
+      _ => return None,
+    }
+  }
+}
+
+/// The type of a uniform, which the extracted source no longer declares.
+fn uniform_type(name: &str, plan: &Plan) -> Option<String> {
+  if let Some(sampler) =
+    plan.samplers.iter().find(|sampler| sampler.name == name)
+  {
+    return Some(sampler.kind.ctor_name().to_string());
+  }
+  if let Some(member) = plan.members.iter().find(|member| member.name == name) {
+    return Some(member.type_name.clone());
+  }
+  // A struct with only sampler fields stores each field as `name.field`.
+  let prefix = format!("{name}.");
+  let fields: HashSet<&str> = plan
+    .samplers
+    .iter()
+    .filter_map(|sampler| sampler.name.strip_prefix(&prefix))
+    .map(|field| field.split(['[', '.']).next().unwrap_or(field))
+    .collect();
+  plan
+    .structs
+    .iter()
+    .find(|def| {
+      def.sampler_only
+        && !fields.is_empty()
+        && def.samplers.len() == fields.len()
+        && def
+          .samplers
+          .iter()
+          .all(|sampler| fields.contains(sampler.name.as_str()))
+    })
+    .map(|def| def.name.clone())
+}
+
+/// A sampler or a struct that holds one. Those parameters are rewritten.
+fn opaque_parameter(type_name: &str, plan: &Plan) -> bool {
+  matches!(classify_type(type_name), Some(TypeKind::Sampler(_)))
+    || plan
+      .structs
+      .iter()
+      .any(|def| def.name == type_name && !def.samplers.is_empty())
+}
+
+/// The sampler rewrites find a function by name. Each overload with a
+/// sampler or struct-with-sampler parameter takes its own name, and a call
+/// takes the name of the overload its argument types select.
+fn rename_sampler_overloads(
+  tokens: &[Tok],
+  plan: &Plan,
+) -> Result<Vec<Tok>, String> {
+  let mut macros = builtin_macros();
+  let mut conds = Vec::new();
+  let mut live = vec![false; tokens.len()];
+  let mut heads: HashMap<usize, (String, Vec<String>)> = HashMap::new();
+  let mut overloads: HashMap<String, Vec<Vec<String>>> = HashMap::new();
+  let mut depth = 0i32;
+  let mut index = 0;
+  while index < tokens.len() {
+    if let Tok::Line(text) = &tokens[index] {
+      apply_directive(text, &mut macros, &mut conds)?;
+      index += 1;
+      continue;
+    }
+    if !cond_live(&conds) {
+      index += 1;
+      continue;
+    }
+    live[index] = true;
+    if depth == 0
+      && let Some(head) = parse_function_at(tokens, index)?
+    {
+      let types = parameter_types(tokens, &head);
+      let known = overloads.entry(head.name.clone()).or_default();
+      if !known.contains(&types) {
+        known.push(types.clone());
+      }
+      heads.insert(head.name_at, (head.name.clone(), types));
+      live[index..=head.paren_end].fill(true);
+      index = head.paren_end + 1;
+      continue;
+    }
+    match tokens[index] {
+      Tok::Sym('{') => depth += 1,
+      Tok::Sym('}') => depth -= 1,
+      _ => {}
+    }
+    index += 1;
+  }
+  let mut renamed: HashMap<(String, Vec<String>), String> = HashMap::new();
+  for (name, signatures) in &overloads {
+    if signatures.len() < 2 {
+      continue;
+    }
+    for (at, types) in signatures.iter().enumerate() {
+      if types.iter().any(|ty| opaque_parameter(ty, plan)) {
+        renamed
+          .insert((name.clone(), types.clone()), format!("yz_ov{at}_{name}"));
+      }
+    }
+  }
+  if renamed.is_empty() {
+    return Ok(tokens.to_vec());
+  }
+  let declared = resolve_declarations(tokens, &plan.structs);
+  let mut out = tokens.to_vec();
+  for (at, token) in tokens.iter().enumerate() {
+    let Tok::Ident(name) = token else {
+      continue;
+    };
+    if let Some((head_name, types)) = heads.get(&at) {
+      if let Some(new_name) = renamed.get(&(head_name.clone(), types.clone())) {
+        out[at] = Tok::Ident(new_name.clone());
+      }
+      continue;
+    }
+    let Some(signatures) = overloads.get(name) else {
+      continue;
+    };
+    if !live[at] || signatures.len() < 2 || prev_is_member(tokens, at) {
+      continue;
+    }
+    let Some(open) = next_significant(tokens, at + 1)
+      .filter(|open| matches!(tokens[*open], Tok::Sym('(')))
+    else {
+      continue;
+    };
+    let (ranges, _) = call_arg_ranges(tokens, open)?;
+    let args: Vec<Option<String>> = ranges
+      .iter()
+      .map(|&(start, end)| argument_type(tokens, start, end, &declared, plan))
+      .collect();
+    let chosen = signatures.iter().find(|types| {
+      types.len() == args.len()
+        && types.iter().zip(&args).all(|(param, arg)| {
+          if opaque_parameter(param, plan) {
+            arg.as_ref().is_some_and(|arg| {
+              arg == param
+                || classify_type(arg) == classify_type(param)
+                  && classify_type(arg).is_some()
+            })
+          } else {
+            !arg.as_ref().is_some_and(|arg| opaque_parameter(arg, plan))
+          }
+        })
+    });
+    if let Some(types) = chosen
+      && let Some(new_name) = renamed.get(&(name.clone(), types.clone()))
+    {
+      out[at] = Tok::Ident(new_name.clone());
+    }
+  }
+  Ok(out)
+}
+
 const STRUCT_SAMPLER_ARG: &str =
   "a function argument of a struct that contains a sampler must be a uniform";
 
@@ -3507,6 +3739,7 @@ fn split_sampler_expr(
   plan: &Plan,
   locals: &HashMap<String, SamplerKind>,
 ) -> Result<Vec<Tok>, String> {
+  let arg = strip_wrapping_parens(arg);
   let significant = arg
     .iter()
     .filter(|token| !matches!(token, Tok::Space(_)))
@@ -27388,6 +27621,28 @@ void main() {
         assert!(compiled.contains("textureLodOffset("), "{compiled}");
         assert!(compiled.contains("0.0, ivec2(1, 0))"), "{compiled}");
       }
+    }
+  }
+
+  #[test]
+  fn a_sampler_overload_is_chosen_by_its_arguments() {
+    let vertex = "attribute vec4 p;\nvoid main() { gl_Position = p; }\n";
+    let fragments = [
+      "precision mediump float;\nuniform sampler2D t;\nvec4 f(sampler2D s) { return texture2D(s, vec2(0.5)); }\nvec4 f(float a) { return vec4(a); }\nvoid main() { gl_FragColor = f(t) + f(0.5); }\n",
+      "precision mediump float;\nuniform sampler2D t;\nuniform samplerCube c;\nvec4 f(sampler2D s, vec2 a) { return texture2D(s, a); }\nvec4 f(vec3 a, samplerCube s) { return textureCube(s, a); }\nvoid main() { gl_FragColor = f(t, vec2(0.5)) + f(vec3(1.0), c); }\n",
+      "precision mediump float;\nstruct S { sampler2D t; float x; };\nuniform S u;\nvec4 f(S s) { return texture2D(s.t, vec2(s.x)); }\nvec4 f(float a) { return vec4(a); }\nvoid main() { gl_FragColor = f(u) + f(0.5); }\n",
+      "precision mediump float;\nuniform sampler2D u;\nvec4 f(sampler2D s) { return texture2D(s, vec2(0.5)); }\nvoid main() { gl_FragColor = f((u)); }\n",
+    ];
+    for fragment in fragments {
+      link_sources(
+        vertex,
+        fragment,
+        false,
+        ShaderCaps::default(),
+        ShaderCaps::default(),
+        &HashMap::new(),
+      )
+      .unwrap_or_else(|error| panic!("{fragment}: {error}"));
     }
   }
 }
