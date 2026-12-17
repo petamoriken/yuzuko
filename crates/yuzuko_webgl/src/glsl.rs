@@ -760,15 +760,14 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   {
     source.push_str("layout(location = 0) out vec4 yz_frag_unused;\n");
   }
+  let stored = stored_bool_structs(input.plan);
   for def in &input.plan.structs {
-    let body = if struct_used_as_uniform(input.plan, &def.name) {
-      shareable_struct_source(&def.source)
-    } else {
-      def.source.clone()
-    };
-    source.push_str(&body);
-    if !body.ends_with('\n') {
+    source.push_str(&def.source);
+    if !def.source.ends_with('\n') {
       source.push('\n');
+    }
+    if stored.contains(&def.name) {
+      source.push_str(&stored_struct_source(def, &stored));
     }
   }
   if needs_overflow {
@@ -1887,7 +1886,15 @@ fn emit_default_block(plan: &Plan) -> String {
     }
     // `bool` is not host-shareable. std140 stores one as a 32-bit zero or
     // one, so the block carries an `int` and reads compare it with zero.
-    let type_name = host_shareable_type(&member.type_name);
+    let stored_name;
+    let type_name = if member.ty == TypeKind::Struct
+      && stored_bool_structs(plan).contains(&member.type_name)
+    {
+      stored_name = format!("yz_std_{}", member.type_name);
+      stored_name.as_str()
+    } else {
+      host_shareable_type(&member.type_name)
+    };
     if member.array {
       body.push_str(&format!(
         "  {type_name} {}[{}];\n",
@@ -1944,35 +1951,153 @@ fn host_shareable_type(type_name: &str) -> &str {
   }
 }
 
-fn struct_used_as_uniform(plan: &Plan, name: &str) -> bool {
-  plan
-    .members
-    .iter()
-    .any(|member| member.ty == TypeKind::Struct && member.type_name == name)
+/// A field of a lifted struct: its type and array length.
+struct FieldType {
+  name: String,
+  type_name: String,
+  count: Option<u32>,
 }
 
-/// `bool` is not host-shareable. A uniform struct stores each boolean
-/// field as the same integer type a loose bool uniform uses.
-fn shareable_struct_source(source: &str) -> String {
+fn struct_field_types(source: &str) -> Vec<FieldType> {
   let Ok(tokens) = tokenize(source) else {
-    return source.to_string();
+    return Vec::new();
   };
-  let mut out = Vec::new();
-  let mut i = 0;
-  while i < tokens.len() {
-    if let Tok::Ident(name) = &tokens[i]
-      && host_shareable_type(name) != name
-      && next_significant(&tokens, i + 1)
-        .is_some_and(|at| matches!(tokens[at], Tok::Ident(_)))
-    {
-      out.push(Tok::Ident(host_shareable_type(name).to_string()));
-      i += 1;
+  let Some(open) = tokens.iter().position(|tok| matches!(tok, Tok::Sym('{')))
+  else {
+    return Vec::new();
+  };
+  let close = matching_close(&tokens, open).unwrap_or(tokens.len());
+  let mut fields = Vec::new();
+  let mut type_name: Option<String> = None;
+  let mut at = open + 1;
+  while at < close {
+    match &tokens[at] {
+      Tok::Ident(word)
+        if type_name.is_none()
+          && !is_decl_qualifier(word)
+          && !is_precision_word(word) =>
+      {
+        type_name = Some(word.clone());
+      }
+      Tok::Ident(word) => {
+        let mut count = None;
+        if let Some(bracket) = next_significant(&tokens, at + 1)
+          && matches!(tokens[bracket], Tok::Sym('['))
+          && let Some(end) = matching_bracket(&tokens, bracket)
+        {
+          count =
+            next_significant(&tokens, bracket + 1).and_then(
+              |len| match &tokens[len] {
+                Tok::Num(text) => int_literal(text),
+                _ => None,
+              },
+            );
+          at = end;
+        }
+        if let Some(type_name) = &type_name {
+          fields.push(FieldType {
+            name: word.clone(),
+            type_name: type_name.clone(),
+            count,
+          });
+        }
+      }
+      Tok::Sym(';') => type_name = None,
+      _ => {}
+    }
+    at += 1;
+  }
+  fields
+}
+
+/// Structs a default uniform stores with a boolean field, directly or in a
+/// nested struct. `bool` is not host-shareable, so the block holds a copy
+/// named `yz_std_<name>` with integer fields.
+fn stored_bool_structs(plan: &Plan) -> HashSet<String> {
+  let mut with_bool = HashSet::new();
+  for def in &plan.structs {
+    if struct_field_types(&def.source).iter().any(|field| {
+      bool_type_size(&field.type_name).is_some()
+        || with_bool.contains(&field.type_name)
+    }) {
+      with_bool.insert(def.name.clone());
+    }
+  }
+  let mut stored = HashSet::new();
+  let mut pending: Vec<String> = plan
+    .members
+    .iter()
+    .filter(|member| {
+      member.ty == TypeKind::Struct && with_bool.contains(&member.type_name)
+    })
+    .map(|member| member.type_name.clone())
+    .collect();
+  while let Some(name) = pending.pop() {
+    if !stored.insert(name.clone()) {
       continue;
     }
-    out.push(tokens[i].clone());
-    i += 1;
+    if let Some(def) = plan.structs.iter().find(|def| def.name == name) {
+      pending.extend(
+        struct_field_types(&def.source)
+          .into_iter()
+          .filter(|field| with_bool.contains(&field.type_name))
+          .map(|field| field.type_name),
+      );
+    }
   }
-  emit_tokens(&out)
+  stored
+}
+
+/// `yz_std_<name>` and the `yz_load_<name>` function that rebuilds the
+/// user's struct from it.
+fn stored_struct_source(def: &StructDef, stored: &HashSet<String>) -> String {
+  let fields = struct_field_types(&def.source);
+  let mut source = format!("struct yz_std_{} {{", def.name);
+  let mut values = Vec::new();
+  for field in &fields {
+    let type_name = if stored.contains(&field.type_name) {
+      format!("yz_std_{}", field.type_name)
+    } else {
+      host_shareable_type(&field.type_name).to_string()
+    };
+    let suffix = field.count.map(|n| format!("[{n}]")).unwrap_or_default();
+    source.push_str(&format!(" {type_name} {}{suffix};", field.name));
+    let load = |read: String| -> String {
+      if stored.contains(&field.type_name) {
+        format!("yz_load_{}({read})", field.type_name)
+      } else {
+        match bool_type_size(&field.type_name) {
+          Some(1) => format!("({read} != 0)"),
+          Some(size) => format!("notEqual({read}, ivec{size}(0))"),
+          None => read,
+        }
+      }
+    };
+    // naga gives an array constructor a type other than the field's, so
+    // each element is assigned.
+    match field.count {
+      Some(count) if field.type_name != type_name => {
+        for at in 0..count {
+          values.push(format!(
+            "r.{name}[{at}] = {};",
+            load(format!("v.{}[{at}]", field.name)),
+            name = field.name,
+          ));
+        }
+      }
+      _ => values.push(format!(
+        "r.{name} = {};",
+        load(format!("v.{}", field.name)),
+        name = field.name,
+      )),
+    }
+  }
+  source.push_str(&format!(
+    " }};\n{name} yz_load_{name}(yz_std_{name} v) {{ {name} r; {} return r; }}\n",
+    values.join(" "),
+    name = def.name,
+  ));
+  source
 }
 
 /// `mat2`, `mat3x2`, and `mat4x2`. The second value is the constructor.
@@ -10484,6 +10609,7 @@ fn lower_syntax(
     macros.insert("GL_EXT_frag_depth".to_string(), object_macro("1"));
   }
   reject_essl_values(&tokens, language.essl3, &macros, plan)?;
+  let stored = stored_bool_structs(plan);
   let local = local_shadows(
     &tokens,
     &uniform_names(plan, |member| {
@@ -10642,13 +10768,18 @@ fn lower_syntax(
       continue;
     }
     if !local[i]
-      && let Some((end, size)) = struct_bool_field_use(&tokens, i, plan)
+      && let Some((end, read)) = stored_struct_read(&tokens, i, plan, &stored)
     {
       let span = &tokens[i..end];
-      if size == 1 {
-        out.extend(wrap_not_zero(span));
-      } else {
-        out.extend(not_equal_span(span, size));
+      match read {
+        StoredRead::Bool(1) => out.extend(wrap_not_zero(span)),
+        StoredRead::Bool(size) => out.extend(not_equal_span(span, size)),
+        StoredRead::Struct(name) => {
+          out.push(Tok::Ident(format!("yz_load_{name}")));
+          out.push(Tok::Sym('('));
+          out.extend(span.iter().cloned());
+          out.push(Tok::Sym(')'));
+        }
       }
       i = end;
       continue;
@@ -12944,60 +13075,76 @@ fn bool_uniform_use(
   Some(index + 1)
 }
 
-/// `uni.b` when `b` is a boolean field of a uniform struct. The field is
-/// stored as an integer, so the read compares it with zero.
-fn struct_bool_field_use(
+/// What a read through a uniform struct becomes.
+enum StoredRead {
+  /// A boolean field of this size, compared with zero.
+  Bool(u8),
+  /// A struct value, rebuilt by `yz_load_<name>`.
+  Struct(String),
+}
+
+/// `uni.b`, `uni.t`, `uni`, or `uni[i].t.b` when the read has a boolean
+/// in it. The block stores those as integers. Returns the end of the
+/// access chain and its conversion.
+fn stored_struct_read(
   tokens: &[Tok],
   index: usize,
   plan: &Plan,
-) -> Option<(usize, u8)> {
-  if prev_is_declaration(tokens, index) {
+  stored: &HashSet<String>,
+) -> Option<(usize, StoredRead)> {
+  if prev_is_declaration(tokens, index) || prev_is_member(tokens, index) {
     return None;
   }
   let Tok::Ident(name) = &tokens[index] else {
     return None;
   };
-  let member = plan
-    .members
-    .iter()
-    .find(|member| member.name == *name && member.ty == TypeKind::Struct)?;
-  let dot = next_significant(tokens, index + 1)?;
-  if !matches!(tokens[dot], Tok::Sym('.')) {
-    return None;
-  }
-  let field_at = next_significant(tokens, dot + 1)?;
-  let Tok::Ident(field) = &tokens[field_at] else {
-    return None;
-  };
-  let def = plan
-    .structs
-    .iter()
-    .find(|def| def.name == member.type_name)?;
-  let size = struct_bool_field_size(&def.source, field)?;
-  if next_significant(tokens, field_at + 1)
-    .is_some_and(|at| matches!(tokens[at], Tok::Sym('(' | '[')))
-  {
-    return None;
-  }
-  Some((field_at + 1, size))
-}
-
-fn struct_bool_field_size(source: &str, field: &str) -> Option<u8> {
-  let tokens = tokenize(source).ok()?;
-  let mut index = 0;
-  while index < tokens.len() {
-    let size = match tokens.get(index) {
-      Some(Tok::Ident(name)) => bool_type_size(name),
-      _ => None,
-    };
-    if let Some(size) = size
-      && declarator_has_field(&tokens, index + 1, field)
-    {
-      return Some(size);
+  let member = plan.members.iter().find(|member| {
+    member.name == *name
+      && member.ty == TypeKind::Struct
+      && stored.contains(&member.type_name)
+  })?;
+  let mut type_name = member.type_name.clone();
+  let mut array = member.array;
+  let mut end = index + 1;
+  while let Some(next) = next_significant(tokens, end) {
+    match tokens[next] {
+      Tok::Sym('[') if array => {
+        end = matching_bracket(tokens, next)? + 1;
+        array = false;
+      }
+      Tok::Sym('.') if !array => {
+        let Some(def) = plan.structs.iter().find(|def| def.name == type_name)
+        else {
+          break;
+        };
+        let Some(field_at) = next_significant(tokens, next + 1) else {
+          break;
+        };
+        let Tok::Ident(field) = &tokens[field_at] else {
+          break;
+        };
+        let Some(found) = struct_field_types(&def.source)
+          .into_iter()
+          .find(|candidate| candidate.name == *field)
+        else {
+          break;
+        };
+        type_name = found.type_name;
+        array = found.count.is_some();
+        end = field_at + 1;
+      }
+      _ => break,
     }
-    index += 1;
   }
-  None
+  if array {
+    return None;
+  }
+  if let Some(size) = bool_type_size(&type_name) {
+    return Some((end, StoredRead::Bool(size)));
+  }
+  stored
+    .contains(&type_name)
+    .then_some((end, StoredRead::Struct(type_name)))
 }
 
 fn bool_type_size(name: &str) -> Option<u8> {
@@ -13007,42 +13154,6 @@ fn bool_type_size(name: &str) -> Option<u8> {
     "bvec3" => Some(3),
     "bvec4" => Some(4),
     _ => None,
-  }
-}
-
-fn declarator_has_field(tokens: &[Tok], start: usize, field: &str) -> bool {
-  let mut cursor = start;
-  loop {
-    let Some(at) = next_significant(tokens, cursor) else {
-      return false;
-    };
-    let Tok::Ident(name) = &tokens[at] else {
-      return false;
-    };
-    if classify_type(name).is_some() {
-      return false;
-    }
-    let matched = name == field;
-    let mut sep_at = at + 1;
-    if let Some(bracket) = next_significant(tokens, at + 1)
-      && matches!(tokens[bracket], Tok::Sym('['))
-    {
-      let Some(close) = bracket_close(tokens, bracket) else {
-        return false;
-      };
-      sep_at = close + 1;
-    }
-    if matched {
-      return true;
-    }
-    let Some(sep) = next_significant(tokens, sep_at) else {
-      return false;
-    };
-    if matches!(tokens[sep], Tok::Sym(',')) {
-      cursor = sep + 1;
-      continue;
-    }
-    return false;
   }
 }
 
@@ -25374,8 +25485,9 @@ void main()
 ";
     let compiled =
       compile_shader(source, Stage::Fragment, true, caps).expect("struct bool");
-    assert!(compiled.contains("int b"), "{compiled}");
-    assert!(!compiled.contains("bool b"), "{compiled}");
+    assert!(compiled.contains("struct yz_std_S"), "{compiled}");
+    assert!(compiled.contains(" int b;"), "{compiled}");
+    assert!(compiled.contains("yz_std_S uni;"), "{compiled}");
     assert!(compiled.contains("uni.b != 0"), "{compiled}");
     let local = "\
 #version 300 es
@@ -27150,5 +27262,27 @@ void main() {
       compile_shader(fragment, Stage::Fragment, false, ShaderCaps::default())
         .unwrap_or_else(|error| panic!("{error}"));
     assert!(compiled.contains("vec4(t.x, p.x,"), "{compiled}");
+  }
+
+  #[test]
+  fn a_uniform_struct_with_a_bool_converts_to_the_user_struct() {
+    let vertex = "attribute vec4 p;\nvoid main() { gl_Position = p; }\n";
+    let fragments = [
+      "precision mediump float;\nstruct S { bool b; float x; };\nuniform S u;\nvoid main() { S l = S(true, 2.0); S m = u; float r = 0.0; if (l.b) r += 1.0; if (m.b) r += 2.0; if (u.b) r += 4.0; gl_FragColor = vec4(r, u.x, 0.0, 1.0); }\n",
+      "precision mediump float;\nstruct S { bool b; float x; };\nuniform S u;\nS get() { return u; }\nvoid main() { float r = get().b ? 1.0 : 0.0; gl_FragColor = vec4(r, float(u.b), 0.0, 1.0); }\n",
+      "precision mediump float;\nstruct S { bvec2 b; bool c[2]; };\nuniform S u[2];\nvoid main() { S m = u[1]; gl_FragColor = vec4(float(m.b.y), float(u[0].c[1]), float(any(u[0].b)), 1.0); }\n",
+    ];
+    for fragment in fragments {
+      let (_, linked, _) = link_sources(
+        vertex,
+        fragment,
+        false,
+        ShaderCaps::default(),
+        ShaderCaps::default(),
+        &HashMap::new(),
+      )
+      .unwrap_or_else(|error| panic!("{fragment}: {error}"));
+      assert!(linked.source.contains("yz_load_S("), "{}", linked.source);
+    }
   }
 }
