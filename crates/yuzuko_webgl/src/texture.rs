@@ -270,6 +270,9 @@ pub struct Texture {
   depth_gpu: Option<wgpu::Texture>,
   /// The depth attachment was written after the RGBA16F sample image.
   sample_stale: bool,
+  /// Set by `deleteTexture`. `isTexture` is false. The image stays while
+  /// an unbound framebuffer still attaches it.
+  pub(crate) deleted: bool,
 }
 
 impl Texture {
@@ -295,6 +298,7 @@ impl Texture {
       gpu: None,
       depth_gpu: None,
       sample_stale: false,
+      deleted: false,
     }
   }
 
@@ -613,6 +617,10 @@ impl Engine {
       self.set_error(INVALID_OPERATION);
       return;
     };
+    if stored.deleted {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
     if stored.target == 0 {
       stored.target = canonical;
     } else if stored.target != canonical {
@@ -1993,16 +2001,26 @@ impl Engine {
       .draw
       .textures
       .get(key(texture))
-      .is_some_and(|image| image.target != 0)
+      .is_some_and(|image| image.target != 0 && !image.deleted)
   }
 
+  /// Unbind the texture and detach it from the framebuffers that are bound.
+  /// An attachment on any other framebuffer stays. A second delete does not
+  /// detach that attachment.
   pub fn delete_texture(&mut self, texture: u64) {
     if texture == 0 {
       return;
     }
     let key = key::<TexKey>(texture);
-    if self.draw.textures.remove(key).is_none() {
+    let present = self.draw.textures.get(key).map(|stored| stored.deleted);
+    let Some(already) = present else {
       return;
+    };
+    if already {
+      return;
+    }
+    if let Some(stored) = self.draw.textures.get_mut(key) {
+      stored.deleted = true;
     }
     for unit in &mut self.draw.units {
       for slot in &mut unit.bound {
@@ -2011,6 +2029,8 @@ impl Engine {
         }
       }
     }
+    self.detach_bound_texture(key);
+    self.reap_deleted_attachments();
   }
 
   pub fn compressed_tex_image_2d(

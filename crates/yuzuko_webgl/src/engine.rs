@@ -157,6 +157,8 @@ pub struct Engine {
   pub(crate) attrs: Attrs,
   /// Canvas this drawing buffer presents. `0` is an engine with no canvas.
   pub(crate) canvas_id: u64,
+  /// Texture and renderbuffer ids whose records the current call removed.
+  forgotten: Vec<(u8, u64)>,
   /// The default framebuffer color changed and has not been copied for a worker.
   color_dirty: bool,
   /// Generations copied to the owning window. A present ack names one of them.
@@ -288,6 +290,7 @@ impl Engine {
       height,
       attrs,
       canvas_id: 0,
+      forgotten: Vec::new(),
       color_dirty: false,
       present_serial: 0,
       device: gpu.device,
@@ -371,6 +374,14 @@ impl Engine {
 
   pub(crate) fn canvas_id(&self) -> u64 {
     self.canvas_id
+  }
+
+  pub(crate) fn take_forgotten(&mut self) -> Vec<(u8, u64)> {
+    std::mem::take(&mut self.forgotten)
+  }
+
+  pub(crate) fn note_forgotten(&mut self, kind: u8, id: u64) {
+    self.forgotten.push((kind, id));
   }
 
   /// Clears color, and depth and stencil when the drawing buffer has them.
@@ -4272,6 +4283,107 @@ mod tests {
     engine.delete_vertex_array(kept);
     engine.bind_buffer(0x8892, buffer);
     assert_ne!(engine.error(), 0);
+  }
+
+  #[test]
+  fn deleted_attachment_stays_on_an_unbound_framebuffer() {
+    let mut engine = Engine::create(1, 2, 2, Attrs::default()).expect("gpu");
+    let bound = engine.create_framebuffer();
+    engine.bind_framebuffer(0x8D40, bound);
+    let renderbuffer = engine.create_renderbuffer();
+    engine.bind_renderbuffer(0x8D41, renderbuffer);
+    engine.renderbuffer_storage(0x8D41, 0x8056, 2, 2);
+    engine.framebuffer_renderbuffer(0x8D40, 0x8CE0, 0x8D41, renderbuffer);
+    assert_eq!(engine.error(), 0);
+    assert_eq!(engine.check_framebuffer_status(0x8D40), 0x8CD5);
+    engine.delete_renderbuffer(renderbuffer);
+    assert_eq!(engine.renderbuffer_binding(), 0);
+    assert!(!engine.has_renderbuffer(renderbuffer));
+    assert!(matches!(
+      engine.framebuffer_attachment_parameter(0x8D40, 0x8CE0, 0x8CD0),
+      crate::fbo::AttachmentQuery::Int(0)
+    ));
+    assert_ne!(engine.check_framebuffer_status(0x8D40), 0x8CD5);
+    engine.clear_color(0.0, 1.0, 0.0, 1.0);
+    engine.clear(COLOR_BUFFER_BIT);
+    assert_eq!(engine.error(), INVALID_FRAMEBUFFER_OPERATION);
+    engine.bind_renderbuffer(0x8D41, renderbuffer);
+    assert_eq!(engine.error(), INVALID_OPERATION);
+
+    let kept = engine.create_framebuffer();
+    engine.bind_framebuffer(0x8D40, kept);
+    let color = engine.create_renderbuffer();
+    engine.bind_renderbuffer(0x8D41, color);
+    engine.renderbuffer_storage(0x8D41, 0x8056, 2, 2);
+    engine.framebuffer_renderbuffer(0x8D40, 0x8CE0, 0x8D41, color);
+    assert_eq!(engine.check_framebuffer_status(0x8D40), 0x8CD5, "rgba4");
+    engine.bind_framebuffer(0x8D40, 0);
+    engine.delete_renderbuffer(color);
+    assert_eq!(engine.error(), 0);
+    assert_eq!(engine.renderbuffer_binding(), 0);
+    assert!(!engine.has_renderbuffer(color));
+    engine.bind_framebuffer(0x8D40, kept);
+    assert_eq!(engine.check_framebuffer_status(0x8D40), 0x8CD5);
+    assert!(matches!(
+      engine.framebuffer_attachment_parameter(0x8D40, 0x8CE0, 0x8CD1),
+      crate::fbo::AttachmentQuery::Renderbuffer(id) if id == color
+    ));
+    engine.clear_color(0.0, 1.0, 0.0, 1.0);
+    engine.clear(COLOR_BUFFER_BIT);
+    let pixels = engine.read_rgba(0, 0, 1, 1, RGBA, UNSIGNED_BYTE).unwrap();
+    assert_eq!(pixels, vec![0, 255, 0, 255], "err {}", engine.error());
+    engine.delete_renderbuffer(color);
+    assert_eq!(engine.error(), 0);
+    assert!(matches!(
+      engine.framebuffer_attachment_parameter(0x8D40, 0x8CE0, 0x8CD1),
+      crate::fbo::AttachmentQuery::Renderbuffer(id) if id == color
+    ));
+    engine.bind_renderbuffer(0x8D41, color);
+    assert_eq!(engine.error(), INVALID_OPERATION);
+
+    let framebuffer = engine.create_framebuffer();
+    engine.bind_framebuffer(0x8D40, framebuffer);
+    let texture = engine.create_texture();
+    engine.bind_texture(0x0DE1, texture);
+    engine.tex_image_2d(0x0DE1, 0, [2, 2], RGBA, &[0; 16]);
+    engine.framebuffer_texture_2d(0x8D40, 0x8CE0, 0x0DE1, texture, 0);
+    assert_eq!(engine.check_framebuffer_status(0x8D40), 0x8CD5);
+    engine.bind_framebuffer(0x8D40, 0);
+    engine.delete_texture(texture);
+    assert_eq!(engine.texture_binding(0x0DE1), 0);
+    assert!(!engine.has_texture(texture));
+    engine.bind_framebuffer(0x8D40, framebuffer);
+    assert_eq!(engine.check_framebuffer_status(0x8D40), 0x8CD5);
+    assert!(matches!(
+      engine.framebuffer_attachment_parameter(0x8D40, 0x8CE0, 0x8CD1),
+      crate::fbo::AttachmentQuery::Texture(id) if id == texture
+    ));
+    engine.clear_color(0.0, 1.0, 0.0, 1.0);
+    engine.clear(COLOR_BUFFER_BIT);
+    let pixels = engine.read_rgba(0, 0, 1, 1, RGBA, UNSIGNED_BYTE).unwrap();
+    assert_eq!(pixels, vec![0, 255, 0, 255], "err {}", engine.error());
+    engine.delete_texture(texture);
+    assert_eq!(engine.error(), 0);
+    assert!(matches!(
+      engine.framebuffer_attachment_parameter(0x8D40, 0x8CE0, 0x8CD1),
+      crate::fbo::AttachmentQuery::Texture(id) if id == texture
+    ));
+    engine.bind_texture(0x0DE1, texture);
+    assert_eq!(engine.error(), INVALID_OPERATION);
+
+    let attached = engine.create_framebuffer();
+    engine.bind_framebuffer(0x8D40, attached);
+    let live = engine.create_texture();
+    engine.bind_texture(0x0DE1, live);
+    engine.tex_image_2d(0x0DE1, 0, [2, 2], RGBA, &[0; 16]);
+    engine.framebuffer_texture_2d(0x8D40, 0x8CE0, 0x0DE1, live, 0);
+    engine.delete_texture(live);
+    assert_eq!(engine.texture_binding(0x0DE1), 0);
+    assert!(matches!(
+      engine.framebuffer_attachment_parameter(0x8D40, 0x8CE0, 0x8CD0),
+      crate::fbo::AttachmentQuery::Int(0)
+    ));
+    assert_ne!(engine.check_framebuffer_status(0x8D40), 0x8CD5);
   }
 
   #[test]

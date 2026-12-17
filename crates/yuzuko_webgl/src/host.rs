@@ -105,7 +105,17 @@ pub(crate) fn with_engine<R>(
     if slot.lost {
       return None;
     }
-    Some(body(slot.engine.as_mut()?))
+    // The wrapper stays while an unbound framebuffer still attaches the
+    // name. Drop it only after that record is gone.
+    let (result, forgotten) = {
+      let engine = slot.engine.as_mut()?;
+      let result = body(engine);
+      (result, engine.take_forgotten())
+    };
+    for (kind, key) in forgotten {
+      slot.wrappers.remove(&(kind, key));
+    }
+    Some(result)
   })
 }
 

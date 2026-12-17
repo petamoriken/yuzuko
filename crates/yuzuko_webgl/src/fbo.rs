@@ -6,6 +6,7 @@
 use slotmap::{Key, KeyData};
 
 use crate::engine::Engine;
+use crate::objects::{KIND_RENDERBUFFER, KIND_TEXTURE};
 use crate::texture::TexKey;
 
 const INVALID_ENUM: u32 = 0x0500;
@@ -53,6 +54,17 @@ pub enum AttachmentQuery {
   Int(i32),
   Texture(u64),
   Renderbuffer(u64),
+}
+
+fn attachment_list(framebuffer: &Framebuffer) -> [Option<Attachment>; 6] {
+  [
+    framebuffer.colors[0],
+    framebuffer.colors[1],
+    framebuffer.colors[2],
+    framebuffer.colors[3],
+    framebuffer.depth,
+    framebuffer.stencil,
+  ]
 }
 
 fn same_attachment(
@@ -157,6 +169,9 @@ pub struct Renderbuffer {
   view: Option<wgpu::TextureView>,
   /// `isRenderbuffer` stays false until the first successful bind.
   bound: bool,
+  /// Set by `deleteRenderbuffer`. `isRenderbuffer` is false. The image
+  /// stays while an unbound framebuffer still attaches it.
+  deleted: bool,
 }
 
 impl Renderbuffer {
@@ -171,6 +186,7 @@ impl Renderbuffer {
       texture: None,
       view: None,
       bound: false,
+      deleted: false,
     }
   }
 }
@@ -299,9 +315,14 @@ impl Engine {
       None
     } else {
       let key = key::<TexKey>(texture);
-      // A generated name is not a texture until `bindTexture`. Attaching it
-      // must not assign a target.
-      let bound_target = self.draw.textures.get(key).map(|image| image.target);
+      // A generated name is not a texture until `bindTexture`. A deleted
+      // name is not a texture either. Attaching either must not assign a
+      // target.
+      let bound_target = self
+        .draw
+        .textures
+        .get(key)
+        .and_then(|image| (!image.deleted).then_some(image.target));
       let Some(bound_target) = bound_target else {
         self.set_error(INVALID_OPERATION);
         return;
@@ -365,11 +386,13 @@ impl Engine {
         return;
       }
       let key = key::<TexKey>(texture);
-      let decision = self
-        .draw
-        .textures
-        .get(key)
-        .map(|image| image.layer_attachment(level as u32, layer as u32));
+      let decision = self.draw.textures.get(key).map(|image| {
+        if image.deleted {
+          Err(INVALID_OPERATION)
+        } else {
+          image.layer_attachment(level as u32, layer as u32)
+        }
+      });
       match decision {
         None => {
           self.set_error(INVALID_OPERATION);
@@ -495,7 +518,7 @@ impl Engine {
         .draw
         .renderbuffers
         .get(key)
-        .is_some_and(|stored| stored.bound)
+        .is_some_and(|stored| stored.bound && !stored.deleted)
       {
         self.set_error(INVALID_OPERATION);
         return;
@@ -528,6 +551,10 @@ impl Engine {
       self.set_error(INVALID_OPERATION);
       return;
     };
+    if stored.deleted {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
     stored.bound = true;
     self.draw.renderbuffer = Some(key);
   }
@@ -1076,11 +1103,14 @@ impl Engine {
         self.set_error(INVALID_ENUM);
         return;
       }
-      let Some(framebuffer) = self.draw.framebuffers.get_mut(fbo) else {
-        self.set_error(INVALID_OPERATION);
-        return;
-      };
-      framebuffer.colors[index] = stored;
+      {
+        let Some(framebuffer) = self.draw.framebuffers.get_mut(fbo) else {
+          self.set_error(INVALID_OPERATION);
+          return;
+        };
+        framebuffer.colors[index] = stored;
+      }
+      self.reap_deleted_attachments();
       return;
     }
     if !matches!(
@@ -1090,18 +1120,21 @@ impl Engine {
       self.set_error(INVALID_ENUM);
       return;
     }
-    let Some(framebuffer) = self.draw.framebuffers.get_mut(fbo) else {
-      self.set_error(INVALID_OPERATION);
-      return;
-    };
-    match attachment {
-      DEPTH_ATTACHMENT => framebuffer.depth = stored,
-      STENCIL_ATTACHMENT => framebuffer.stencil = stored,
-      _ => {
-        framebuffer.depth = stored;
-        framebuffer.stencil = stored;
+    {
+      let Some(framebuffer) = self.draw.framebuffers.get_mut(fbo) else {
+        self.set_error(INVALID_OPERATION);
+        return;
+      };
+      match attachment {
+        DEPTH_ATTACHMENT => framebuffer.depth = stored,
+        STENCIL_ATTACHMENT => framebuffer.stencil = stored,
+        _ => {
+          framebuffer.depth = stored;
+          framebuffer.stencil = stored;
+        }
       }
     }
+    self.reap_deleted_attachments();
   }
 
   fn status_of(&self, fbo: Option<FbKey>) -> u32 {
@@ -1833,7 +1866,7 @@ impl Engine {
       .draw
       .renderbuffers
       .get(key(renderbuffer))
-      .is_some_and(|stored| stored.bound)
+      .is_some_and(|stored| stored.bound && !stored.deleted)
   }
 
   pub fn delete_framebuffer(&mut self, framebuffer: u64) {
@@ -1850,19 +1883,125 @@ impl Engine {
     if self.draw.read_fbo == Some(key) {
       self.draw.read_fbo = None;
     }
+    self.reap_deleted_attachments();
   }
 
+  /// Unbind the renderbuffer and detach it from the framebuffers that are
+  /// bound. An attachment on any other framebuffer stays. A second delete
+  /// does not detach that attachment.
   pub fn delete_renderbuffer(&mut self, renderbuffer: u64) {
     if renderbuffer == 0 {
       return;
     }
     let key = key::<RboKey>(renderbuffer);
-    if self.draw.renderbuffers.remove(key).is_none() {
+    let present = self
+      .draw
+      .renderbuffers
+      .get(key)
+      .map(|stored| stored.deleted);
+    let Some(already) = present else {
       return;
+    };
+    if already {
+      return;
+    }
+    if let Some(stored) = self.draw.renderbuffers.get_mut(key) {
+      stored.deleted = true;
     }
     if self.draw.renderbuffer == Some(key) {
       self.draw.renderbuffer = None;
     }
+    self.detach_bound(|attachment| {
+      matches!(attachment, Attachment::Renderbuffer(stored) if stored == key)
+    });
+    self.reap_deleted_attachments();
+  }
+
+  pub(crate) fn detach_bound_texture(&mut self, key: TexKey) {
+    self.detach_bound(|attachment| {
+      matches!(
+        attachment,
+        Attachment::Texture { texture, .. } if texture == key
+      )
+    });
+  }
+
+  fn detach_bound(&mut self, remove: impl Fn(Attachment) -> bool) {
+    let mut targets = [self.draw.draw_fbo, self.draw.read_fbo];
+    if targets[0] == targets[1] {
+      targets[1] = None;
+    }
+    for fbo in targets.into_iter().flatten() {
+      let Some(framebuffer) = self.draw.framebuffers.get_mut(fbo) else {
+        continue;
+      };
+      for slot in &mut framebuffer.colors {
+        if slot.is_some_and(&remove) {
+          *slot = None;
+        }
+      }
+      if framebuffer.depth.is_some_and(&remove) {
+        framebuffer.depth = None;
+      }
+      if framebuffer.stencil.is_some_and(&remove) {
+        framebuffer.stencil = None;
+      }
+    }
+  }
+
+  pub(crate) fn reap_deleted_attachments(&mut self) {
+    let textures: Vec<TexKey> = self
+      .draw
+      .textures
+      .iter()
+      .filter(|(_, image)| image.deleted)
+      .map(|(key, _)| key)
+      .collect();
+    for key in textures {
+      if self.texture_attached(key) {
+        continue;
+      }
+      self.draw.textures.remove(key);
+      self.note_forgotten(KIND_TEXTURE, key.data().as_ffi());
+    }
+    let renderbuffers: Vec<RboKey> = self
+      .draw
+      .renderbuffers
+      .iter()
+      .filter(|(_, stored)| stored.deleted)
+      .map(|(key, _)| key)
+      .collect();
+    for key in renderbuffers {
+      if self.renderbuffer_attached(key) {
+        continue;
+      }
+      self.draw.renderbuffers.remove(key);
+      self.note_forgotten(KIND_RENDERBUFFER, key.data().as_ffi());
+    }
+  }
+
+  fn texture_attached(&self, key: TexKey) -> bool {
+    self.draw.framebuffers.values().any(|framebuffer| {
+      attachment_list(framebuffer)
+        .into_iter()
+        .flatten()
+        .any(|attachment| {
+          matches!(
+            attachment,
+            Attachment::Texture { texture, .. } if texture == key
+          )
+        })
+    })
+  }
+
+  fn renderbuffer_attached(&self, key: RboKey) -> bool {
+    self.draw.framebuffers.values().any(|framebuffer| {
+      attachment_list(framebuffer).into_iter().flatten().any(
+        |attachment| {
+          matches!(attachment, Attachment::Renderbuffer(stored) if stored == key)
+        },
+      )
+    })
   }
 
   /// Textures attached to the draw framebuffer. The default framebuffer has none.

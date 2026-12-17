@@ -1006,11 +1006,10 @@ pub(crate) fn delete_texture(
   id: u64,
   value: v8::Local<v8::Value>,
 ) -> Result<(), OpError> {
-  delete_name::<WebGLTexture>(
+  delete_retained::<WebGLTexture>(
     scope,
     id,
     value,
-    KIND_TEXTURE,
     "Expected a WebGLTexture",
     Engine::delete_texture,
   )
@@ -2162,11 +2161,10 @@ pub(crate) fn delete_renderbuffer(
   id: u64,
   value: v8::Local<v8::Value>,
 ) -> Result<(), OpError> {
-  delete_name::<WebGLRenderbuffer>(
+  delete_retained::<WebGLRenderbuffer>(
     scope,
     id,
     value,
-    KIND_RENDERBUFFER,
     "Expected a WebGLRenderbuffer",
     Engine::delete_renderbuffer,
   )
@@ -3991,6 +3989,35 @@ where
     ObjectRef::Foreign => gl_error(id, INVALID_OPERATION),
   }
   Ok(())
+}
+
+/// `deleteTexture` and `deleteRenderbuffer`. The wrapper stays while an
+/// unbound framebuffer still attaches the name, and drops when the record
+/// is removed.
+fn delete_retained<T>(
+  scope: &mut v8::PinScope,
+  id: u64,
+  value: v8::Local<v8::Value>,
+  expected: &'static str,
+  delete: fn(&mut Engine, u64),
+) -> Result<(), OpError>
+where
+  T: GlName + 'static,
+{
+  if value.is_null_or_undefined() {
+    return Ok(());
+  }
+  match host::object_ref::<T>(scope, id, value, expected)? {
+    ObjectRef::Null => Ok(()),
+    ObjectRef::Key(key) => {
+      let _ = host::with_engine(id, |engine| delete(engine, key));
+      Ok(())
+    }
+    ObjectRef::Foreign => {
+      gl_error(id, INVALID_OPERATION);
+      Ok(())
+    }
+  }
 }
 
 fn delete_name<T>(
