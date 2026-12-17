@@ -831,6 +831,9 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   // naga validates functions in declaration order and panics when an
   // earlier function calls a later one. Declare the callees first.
   let tokens = order_function_prototypes(tokens);
+  // naga's dot, normalize, faceforward, reflect, and refract accept
+  // vectors only. A float argument uses the scalar formula.
+  let (tokens, scalar_geometry) = lower_scalar_geometry(tokens);
   if !swizzle_helpers.is_empty() {
     source.push_str(&swizzle_helpers);
   }
@@ -839,6 +842,9 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   }
   if mat2_vec4 {
     source.push_str(MAT2_FROM_VEC4);
+  }
+  if !scalar_geometry.is_empty() {
+    source.push_str(&scalar_geometry);
   }
   source.push_str(&emit_tokens(&tokens));
   let draw_mask = if input.stage == Stage::Fragment {
@@ -1902,6 +1908,26 @@ mat4x2 yz_unpack_mat4x2(vec4 c[4]) { return mat4x2(c[0].xy, c[1].xy, c[2].xy, c[
 /// vector once and builds the two columns naga accepts.
 const MAT2_FROM_VEC4: &str = "\
 mat2 yz_mat2_from_vec4(vec4 v) { return mat2(v.xy, v.zw); }
+";
+
+const SCALAR_DOT: &str = "\
+float yz_dot_scalar(float a, float b) { return a * b; }
+";
+
+const SCALAR_NORMALIZE: &str = "\
+float yz_normalize_scalar(float x) { return x / abs(x); }
+";
+
+const SCALAR_FACEFORWARD: &str = "\
+float yz_faceforward_scalar(float n, float i, float nref) { return nref * i < 0.0 ? n : -n; }
+";
+
+const SCALAR_REFLECT: &str = "\
+float yz_reflect_scalar(float i, float n) { return i - 2.0 * n * i * n; }
+";
+
+const SCALAR_REFRACT: &str = "\
+float yz_refract_scalar(float i, float n, float eta) { float d = n * i; float k = 1.0 - eta * eta * (1.0 - d * d); return k < 0.0 ? 0.0 : eta * i - (eta * d + sqrt(k)) * n; }
 ";
 
 /// A user function parameter. `sampler` is set when naga must receive the
@@ -15488,6 +15514,391 @@ fn binary_arith_at(tokens: &[Tok], index: usize) -> bool {
   }
 }
 
+#[derive(Clone, Copy, Default)]
+struct ScalarGeom {
+  dot: bool,
+  normalize: bool,
+  faceforward: bool,
+  reflect: bool,
+  refract: bool,
+}
+
+impl ScalarGeom {
+  fn merge(&mut self, other: Self) {
+    self.dot |= other.dot;
+    self.normalize |= other.normalize;
+    self.faceforward |= other.faceforward;
+    self.reflect |= other.reflect;
+    self.refract |= other.refract;
+  }
+
+  fn source(self) -> String {
+    let mut out = String::new();
+    if self.dot {
+      out.push_str(SCALAR_DOT);
+    }
+    if self.normalize {
+      out.push_str(SCALAR_NORMALIZE);
+    }
+    if self.faceforward {
+      out.push_str(SCALAR_FACEFORWARD);
+    }
+    if self.reflect {
+      out.push_str(SCALAR_REFLECT);
+    }
+    if self.refract {
+      out.push_str(SCALAR_REFRACT);
+    }
+    out
+  }
+}
+
+fn lower_scalar_geometry(tokens: Vec<Tok>) -> (Vec<Tok>, String) {
+  let (floats, vectors) = float_and_vector_names(&tokens);
+  let (out, used) = rewrite_scalar_geometry(&tokens, &floats, &vectors);
+  (out, used.source())
+}
+
+fn rewrite_scalar_geometry(
+  tokens: &[Tok],
+  floats: &HashSet<String>,
+  vectors: &HashSet<String>,
+) -> (Vec<Tok>, ScalarGeom) {
+  let mut out = Vec::with_capacity(tokens.len());
+  let mut used = ScalarGeom::default();
+  let mut index = 0;
+  while index < tokens.len() {
+    if let Some((call, next, call_used)) =
+      scalar_geometry_call(tokens, index, floats, vectors)
+    {
+      out.extend(call);
+      used.merge(call_used);
+      index = next;
+      continue;
+    }
+    out.push(tokens[index].clone());
+    index += 1;
+  }
+  (out, used)
+}
+
+fn scalar_geometry_call(
+  tokens: &[Tok],
+  index: usize,
+  floats: &HashSet<String>,
+  vectors: &HashSet<String>,
+) -> Option<(Vec<Tok>, usize, ScalarGeom)> {
+  let Tok::Ident(name) = &tokens[index] else {
+    return None;
+  };
+  let (kind, helper, arity) = geometry_kind(name)?;
+  if prev_significant(tokens, index)
+    .is_some_and(|at| matches!(tokens[at], Tok::Sym('.')))
+  {
+    return None;
+  }
+  let open = next_significant(tokens, index + 1)?;
+  if !matches!(tokens.get(open), Some(Tok::Sym('('))) {
+    return None;
+  }
+  let (args, end) = split_call_args(tokens, open).ok()?;
+  let mut used = ScalarGeom::default();
+  let mut rewritten = Vec::with_capacity(args.len());
+  for arg in &args {
+    let (next, arg_used) = rewrite_scalar_geometry(arg, floats, vectors);
+    used.merge(arg_used);
+    rewritten.push(next);
+  }
+  let scalar = args.len() == arity
+    && rewritten
+      .iter()
+      .all(|arg| expr_is_scalar(arg, floats, vectors));
+  let mut call = Vec::new();
+  if scalar {
+    mark_geometry(&mut used, kind);
+    call.push(Tok::Ident(helper.to_string()));
+  } else {
+    call.push(tokens[index].clone());
+  }
+  call.push(Tok::Sym('('));
+  for (slot, arg) in rewritten.into_iter().enumerate() {
+    if slot > 0 {
+      call.push(Tok::Sym(','));
+    }
+    call.extend(arg);
+  }
+  call.push(Tok::Sym(')'));
+  Some((call, end, used))
+}
+
+#[derive(Clone, Copy)]
+enum GeomKind {
+  Dot,
+  Normalize,
+  FaceForward,
+  Reflect,
+  Refract,
+}
+
+fn geometry_kind(name: &str) -> Option<(GeomKind, &'static str, usize)> {
+  match name {
+    "dot" => Some((GeomKind::Dot, "yz_dot_scalar", 2)),
+    "normalize" => Some((GeomKind::Normalize, "yz_normalize_scalar", 1)),
+    "faceforward" => Some((GeomKind::FaceForward, "yz_faceforward_scalar", 3)),
+    "reflect" => Some((GeomKind::Reflect, "yz_reflect_scalar", 2)),
+    "refract" => Some((GeomKind::Refract, "yz_refract_scalar", 3)),
+    _ => None,
+  }
+}
+
+fn mark_geometry(used: &mut ScalarGeom, kind: GeomKind) {
+  match kind {
+    GeomKind::Dot => used.dot = true,
+    GeomKind::Normalize => used.normalize = true,
+    GeomKind::FaceForward => used.faceforward = true,
+    GeomKind::Reflect => used.reflect = true,
+    GeomKind::Refract => used.refract = true,
+  }
+}
+
+fn expr_is_scalar(
+  tokens: &[Tok],
+  floats: &HashSet<String>,
+  vectors: &HashSet<String>,
+) -> bool {
+  let tokens = strip_wrapping_parens(tokens);
+  if tokens.is_empty() {
+    return false;
+  }
+  if let Some(rest) = strip_unary_arith(tokens) {
+    return expr_is_scalar(rest, floats, vectors);
+  }
+  if whole_float_literal(tokens) {
+    return true;
+  }
+  if whole_ident(tokens).is_some_and(|name| floats.contains(name)) {
+    return true;
+  }
+  if whole_scalar_swizzle(tokens, vectors) {
+    return true;
+  }
+  if scalar_call(tokens, floats, vectors) {
+    return true;
+  }
+  arithmetic_is_scalar(tokens, floats, vectors)
+}
+
+fn strip_unary_arith(tokens: &[Tok]) -> Option<&[Tok]> {
+  let at = next_significant(tokens, 0)?;
+  if matches!(tokens[at], Tok::Sym('+' | '-'))
+    && !matches!(tokens.get(at + 1), Some(Tok::Sym('+' | '-' | '=')))
+  {
+    return Some(&tokens[at + 1..]);
+  }
+  None
+}
+
+fn whole_float_literal(tokens: &[Tok]) -> bool {
+  let Some(at) = next_significant(tokens, 0) else {
+    return false;
+  };
+  let Tok::Num(text) = &tokens[at] else {
+    return false;
+  };
+  next_significant(tokens, at + 1).is_none()
+    && (text.contains('.') || text.contains(['e', 'E']))
+}
+
+fn whole_scalar_swizzle(tokens: &[Tok], vectors: &HashSet<String>) -> bool {
+  let mut depth = 0i32;
+  let mut dot = None;
+  for (index, token) in tokens.iter().enumerate() {
+    match token {
+      Tok::Sym('(' | '[') => depth += 1,
+      Tok::Sym(')' | ']') if depth > 0 => depth -= 1,
+      Tok::Sym('.') if depth == 0 => dot = Some(index),
+      _ => {}
+    }
+  }
+  let Some(dot) = dot else {
+    return false;
+  };
+  let Some(field) = next_significant(tokens, dot + 1) else {
+    return false;
+  };
+  let Tok::Ident(name) = &tokens[field] else {
+    return false;
+  };
+  name.len() == 1
+    && name
+      .bytes()
+      .all(|byte| b"xyzwrgbastpq".contains(&byte))
+    && next_significant(tokens, field + 1).is_none()
+    && vector_base(&tokens[..dot], vectors)
+}
+
+fn vector_base(tokens: &[Tok], vectors: &HashSet<String>) -> bool {
+  let tokens = strip_wrapping_parens(tokens);
+  if whole_ident(tokens).is_some_and(|name| vectors.contains(name)) {
+    return true;
+  }
+  call_covers(tokens, "vec2")
+    || call_covers(tokens, "vec3")
+    || call_covers(tokens, "vec4")
+}
+
+fn scalar_call(
+  tokens: &[Tok],
+  floats: &HashSet<String>,
+  vectors: &HashSet<String>,
+) -> bool {
+  let Some(name) = whole_call(tokens) else {
+    return false;
+  };
+  if matches!(
+    name,
+    "yz_dot_scalar"
+      | "yz_normalize_scalar"
+      | "yz_faceforward_scalar"
+      | "yz_reflect_scalar"
+      | "yz_refract_scalar"
+  ) {
+    return true;
+  }
+  if name != "float" && !preserves_vector(name) {
+    return false;
+  }
+  let Some(at) = next_significant(tokens, 0) else {
+    return false;
+  };
+  let Some(open) = next_significant(tokens, at + 1) else {
+    return false;
+  };
+  let Some(close) = closing_delimiter(tokens, open, '(', ')') else {
+    return false;
+  };
+  !depth_zero_comma(&tokens[open + 1..close])
+    && expr_is_scalar(&tokens[open + 1..close], floats, vectors)
+}
+
+fn arithmetic_is_scalar(
+  tokens: &[Tok],
+  floats: &HashSet<String>,
+  vectors: &HashSet<String>,
+) -> bool {
+  let mut depth = 0i32;
+  let mut splits = vec![0usize];
+  for (index, token) in tokens.iter().enumerate() {
+    match token {
+      Tok::Sym('(' | '[') => depth += 1,
+      Tok::Sym(')' | ']') if depth > 0 => depth -= 1,
+      _ if depth == 0 && binary_arith_at(tokens, index) => {
+        splits.push(index);
+      }
+      _ => {}
+    }
+  }
+  if splits.len() == 1 {
+    return false;
+  }
+  splits.push(tokens.len());
+  splits.windows(2).all(|window| {
+    let start = if window[0] == 0 { 0 } else { window[0] + 1 };
+    expr_is_scalar(&tokens[start..window[1]], floats, vectors)
+  })
+}
+
+fn float_and_vector_names(
+  tokens: &[Tok],
+) -> (HashSet<String>, HashSet<String>) {
+  let mut floats = HashSet::new();
+  let mut vectors = HashSet::new();
+  let mut index = 0;
+  while index < tokens.len() {
+    let Tok::Ident(name) = &tokens[index] else {
+      index += 1;
+      continue;
+    };
+    if prev_significant(tokens, index)
+      .is_some_and(|at| matches!(tokens[at], Tok::Sym('.')))
+    {
+      index += 1;
+      continue;
+    }
+    let float_type = name == "float";
+    let vector_type = matches!(name.as_str(), "vec2" | "vec3" | "vec4");
+    if !float_type && !vector_type {
+      index += 1;
+      continue;
+    }
+    if next_significant(tokens, index + 1)
+      .is_some_and(|at| matches!(tokens[at], Tok::Sym('(')))
+    {
+      index += 1;
+      continue;
+    }
+    record_float_declarators(
+      tokens,
+      index,
+      float_type,
+      &mut floats,
+      &mut vectors,
+    );
+    index += 1;
+  }
+  floats.retain(|name| !vectors.contains(name));
+  vectors.retain(|name| !floats.contains(name));
+  (floats, vectors)
+}
+
+fn record_float_declarators(
+  tokens: &[Tok],
+  type_at: usize,
+  float_type: bool,
+  floats: &mut HashSet<String>,
+  vectors: &mut HashSet<String>,
+) {
+  let mut cursor = type_at + 1;
+  loop {
+    let Some(at) = next_significant(tokens, cursor) else {
+      return;
+    };
+    let Tok::Ident(var) = &tokens[at] else {
+      return;
+    };
+    if next_significant(tokens, at + 1)
+      .is_some_and(|next| matches!(tokens[next], Tok::Sym('(')))
+    {
+      return;
+    }
+    if float_type {
+      floats.insert(var.clone());
+    } else {
+      vectors.insert(var.clone());
+    }
+    cursor = at + 1;
+    let mut depth = 0i32;
+    let mut comma = false;
+    while cursor < tokens.len() {
+      match tokens[cursor] {
+        Tok::Sym('(' | '[') => depth += 1,
+        Tok::Sym(')' | ']') => depth -= 1,
+        Tok::Sym(',') if depth == 0 => {
+          comma = true;
+          cursor += 1;
+          break;
+        }
+        Tok::Sym(';') if depth == 0 => return,
+        _ => {}
+      }
+      cursor += 1;
+    }
+    if !comma {
+      return;
+    }
+  }
+}
+
 struct ParamKey {
   name: String,
   declared: String,
@@ -22145,6 +22556,53 @@ void set_all(out bvec4 array[3], const in bvec4 value) {
     let set_all = compiled.find("void set_all").expect("set_all");
     let function = compiled.find("bvec4 function").expect("function");
     assert!(set_all < function, "{compiled}");
+  }
+
+  #[test]
+  fn scalar_geometry_compiles() {
+    let caps = ShaderCaps::default();
+    let vertex = "\
+attribute vec4 aPosition;
+varying vec4 vColor;
+void main() {
+  gl_Position = aPosition;
+  vec4 color = vec4(0.25, 0.5, 0.75, 1.0);
+  float a = color.x;
+  float b = color.y;
+  vColor = vec4(
+    dot(color.x * 8.0 - 4.0, color.y * 8.0 - 4.0) / 8.0,
+    dot(a, b),
+    normalize(color.x * 8.0 - 4.1),
+    dot(color.xy, color.zw));
+}
+";
+    let compiled =
+      compile_shader(vertex, Stage::Vertex, false, caps).expect("scalar dot");
+    assert!(compiled.contains("yz_dot_scalar"), "{compiled}");
+    assert!(compiled.contains("yz_normalize_scalar"), "{compiled}");
+    assert!(compiled.contains("dot(color.xy, color.zw)"), "{compiled}");
+    let forward = "\
+attribute vec4 aPosition;
+varying vec4 vColor;
+void main() {
+  gl_Position = aPosition;
+  vec4 color = vec4(0.25, 0.5, 0.75, 1.0);
+  vColor = vec4(
+    faceforward(color.x * 2.0 - 1.0, color.y * 2.0 - 1.0, color.z * 2.0 - 1.0),
+    reflect(color.x * 2.0 - 1.0, color.y * 2.0 - 1.0),
+    refract(color.x * 2.0 - 1.0, color.y * 2.0 - 1.0, color.w),
+    faceforward(color.xy, color.yz, color.zw).x);
+}
+";
+    let compiled = compile_shader(forward, Stage::Vertex, false, caps)
+      .expect("scalar faceforward");
+    assert!(compiled.contains("yz_faceforward_scalar"), "{compiled}");
+    assert!(compiled.contains("yz_reflect_scalar"), "{compiled}");
+    assert!(compiled.contains("yz_refract_scalar"), "{compiled}");
+    assert!(
+      compiled.contains("faceforward(color.xy, color.yz, color.zw)"),
+      "{compiled}"
+    );
   }
 
   #[test]
