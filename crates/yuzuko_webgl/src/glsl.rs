@@ -7777,9 +7777,9 @@ fn copy_through(tokens: &[Tok], out: &mut Vec<Tok>, from: usize, to: usize) {
   out.extend(tokens[from..to].iter().cloned());
 }
 
-/// naga keeps a variable declared as an `if` or `else` statement in the
-/// enclosing block. GLSL scopes that variable to the statement, so the
-/// declaration is wrapped in braces. An assignment statement is left as it
+/// naga keeps a variable declared as an `if`, `else`, or `while` statement
+/// in the enclosing block. GLSL scopes that variable to the statement, so
+/// the declaration is wrapped in braces. An assignment statement is left as it
 /// is, which keeps a dangling `else` attached to the inner `if`.
 fn brace_unbraced_declarations(tokens: &[Tok]) -> Vec<Tok> {
   let mut out = Vec::with_capacity(tokens.len());
@@ -7787,6 +7787,8 @@ fn brace_unbraced_declarations(tokens: &[Tok]) -> Vec<Tok> {
   while index < tokens.len() {
     if ident_is(tokens, index, "if") {
       index = rewrite_if(tokens, index, &mut out);
+    } else if ident_is(tokens, index, "while") {
+      index = rewrite_while(tokens, index, &mut out);
     } else {
       out.push(tokens[index].clone());
       index += 1;
@@ -7822,6 +7824,30 @@ fn rewrite_if(tokens: &[Tok], mut index: usize, out: &mut Vec<Tok>) -> usize {
   rewrite_controlled(tokens, else_at + 1, out)
 }
 
+/// `while (c) body`. The `while` of a `do` loop ends in `;`, which is
+/// copied as an empty statement.
+fn rewrite_while(
+  tokens: &[Tok],
+  mut index: usize,
+  out: &mut Vec<Tok>,
+) -> usize {
+  out.push(tokens[index].clone());
+  index += 1;
+  let Some(open) = next_code(tokens, index) else {
+    copy_through(tokens, out, index, tokens.len());
+    return tokens.len();
+  };
+  if !matches!(tokens[open], Tok::Sym('(')) {
+    return index;
+  }
+  let Some(close) = matching_close(tokens, open) else {
+    copy_through(tokens, out, index, tokens.len());
+    return tokens.len();
+  };
+  copy_through(tokens, out, index, close + 1);
+  rewrite_controlled(tokens, close + 1, out)
+}
+
 fn rewrite_controlled(
   tokens: &[Tok],
   mut index: usize,
@@ -7835,6 +7861,9 @@ fn rewrite_controlled(
   index = at;
   if ident_is(tokens, index, "if") {
     return rewrite_if(tokens, index, out);
+  }
+  if ident_is(tokens, index, "while") {
+    return rewrite_while(tokens, index, out);
   }
   if matches!(tokens[index], Tok::Sym('{')) {
     return rewrite_block(tokens, index, out);
@@ -7863,6 +7892,10 @@ fn rewrite_block(
       index = rewrite_if(tokens, index, out);
       continue;
     }
+    if ident_is(tokens, index, "while") {
+      index = rewrite_while(tokens, index, out);
+      continue;
+    }
     match &tokens[index] {
       Tok::Sym('{') => depth += 1,
       Tok::Sym('}') => depth -= 1,
@@ -7889,12 +7922,17 @@ fn declaration_starts(tokens: &[Tok], mut index: usize) -> bool {
       index = next;
       continue;
     }
-    if classify_type(name).is_none() {
-      return false;
-    }
     let Some(after) = next_code(tokens, index + 1) else {
       return false;
     };
+    // A built-in type, or a struct name followed by the declared name.
+    if classify_type(name).is_none() {
+      return matches!(tokens[after], Tok::Ident(_))
+        && !matches!(
+          name.as_str(),
+          "return" | "else" | "case" | "do" | "discard" | "break" | "continue"
+        );
+    }
     return !matches!(tokens[after], Tok::Sym('('));
   }
   false
@@ -28017,5 +28055,22 @@ void main() {
     let essl1 = "precision mediump float;\nvoid main() { gl_Frag\\\nColor = vec4(1.0); }\n";
     compile_shader(essl1, Stage::Fragment, false, caps)
       .expect_err("GLSL ES 1.00 has no line continuation");
+  }
+
+  #[test]
+  fn an_unbraced_struct_or_loop_declaration_has_its_own_scope() {
+    let caps = ShaderCaps::default();
+    for source in [
+      "precision mediump float;\nstruct S { float v; };\nuniform bool c;\nvoid main() { S x = S(1.0); if (c) S x = S(2.0); gl_FragColor = vec4(x.v); }\n",
+      "precision mediump float;\nstruct S { float v; };\nuniform bool c;\nvoid main() { S x = S(1.0); if (c) x.v = 3.0; else highp S x = S(2.0); gl_FragColor = vec4(x.v); }\n",
+    ] {
+      compile_shader(source, Stage::Fragment, false, caps)
+        .unwrap_or_else(|error| panic!("{source}: {error}"));
+    }
+    let essl3 = "#version 300 es\nprecision mediump float;\nout vec4 o;\nvoid main() { float x = 1.0; int i = 0; while (i++ < 2) float x = 2.0; do { i++; } while (i < 4); o = vec4(x); }\n";
+    let compiled = compile_shader(essl3, Stage::Fragment, true, caps)
+      .unwrap_or_else(|error| panic!("{error}"));
+    let compiled = strip_renames(&compiled);
+    assert!(compiled.contains("{ float x = 2.0; }"), "{compiled}");
   }
 }
