@@ -4569,16 +4569,16 @@ impl Engine {
   }
 
   pub fn shader_parameter(&mut self, shader: u64, pname: u32) -> Option<i32> {
-    let (compiled, stage) = {
+    let (compiled, stage, deleted) = {
       let Some(shader) = self.draw.shaders.get(key(shader)) else {
         self.set_error(INVALID_OPERATION);
         return None;
       };
-      (shader.compiled, shader.stage)
+      (shader.compiled, shader.stage, shader.deleted)
     };
     match pname {
       0x8B81 => Some(i32::from(compiled)),
-      0x8B80 => Some(0),
+      0x8B80 => Some(i32::from(deleted)),
       0x8B4F => Some(match stage {
         glsl::Stage::Vertex => VERTEX_SHADER,
         glsl::Stage::Fragment => FRAGMENT_SHADER,
@@ -4608,6 +4608,7 @@ impl Engine {
   pub fn program_parameter(&mut self, program: u64, pname: u32) -> Option<i32> {
     let (
       linked,
+      deleted,
       validated,
       attached,
       attributes,
@@ -4631,6 +4632,7 @@ impl Engine {
       } as i32;
       (
         program.link_ok,
+        program.deleted,
         program.validated,
         program.shaders.len() as i32,
         program
@@ -4658,7 +4660,7 @@ impl Engine {
     };
     match pname {
       0x8B82 => Some(i32::from(linked)),
-      0x8B80 => Some(0),
+      0x8B80 => Some(i32::from(deleted)),
       0x8B83 => Some(i32::from(validated)),
       0x8B85 => Some(attached),
       0x8B89 => Some(attributes),

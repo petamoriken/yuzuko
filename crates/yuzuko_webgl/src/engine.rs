@@ -4303,6 +4303,11 @@ mod tests {
       engine.framebuffer_attachment_parameter(0x8D40, 0x8CE0, 0x8CD0),
       crate::fbo::AttachmentQuery::Int(0)
     ));
+    assert!(matches!(
+      engine.framebuffer_attachment_parameter(0x8D40, 0x8CE0, 0x8CD1),
+      crate::fbo::AttachmentQuery::Error
+    ));
+    assert_eq!(engine.error(), INVALID_ENUM);
     assert_ne!(engine.check_framebuffer_status(0x8D40), 0x8CD5);
     engine.clear_color(0.0, 1.0, 0.0, 1.0);
     engine.clear(COLOR_BUFFER_BIT);
@@ -4383,7 +4388,50 @@ mod tests {
       engine.framebuffer_attachment_parameter(0x8D40, 0x8CE0, 0x8CD0),
       crate::fbo::AttachmentQuery::Int(0)
     ));
+    assert!(matches!(
+      engine.framebuffer_attachment_parameter(0x8D40, 0x8CE0, 0x8CD1),
+      crate::fbo::AttachmentQuery::Error
+    ));
+    assert_eq!(engine.error(), INVALID_ENUM);
     assert_ne!(engine.check_framebuffer_status(0x8D40), 0x8CD5);
+
+    let mut webgl2 = Engine::create(2, 1, 1, Attrs::default()).expect("gpu");
+    let empty = webgl2.create_framebuffer();
+    webgl2.bind_framebuffer(0x8D40, empty);
+    assert!(matches!(
+      webgl2.framebuffer_attachment_parameter(0x8D40, 0x8CE0, 0x8CD1),
+      crate::fbo::AttachmentQuery::Null
+    ));
+    assert_eq!(webgl2.error(), 0);
+  }
+
+  #[test]
+  fn delete_status_reports_an_object_that_is_still_used() {
+    let mut engine = Engine::create(1, 1, 1, Attrs::default()).expect("gpu");
+    let shader = engine.create_shader(0x8B31);
+    let holder = engine.create_program();
+    engine.attach_shader(holder, shader);
+    assert_eq!(engine.shader_parameter(shader, 0x8B80), Some(0));
+    engine.delete_shader(shader);
+    assert_eq!(engine.error(), 0);
+    assert!(engine.has_shader(shader));
+    assert_eq!(engine.shader_parameter(shader, 0x8B80), Some(1));
+    engine.detach_shader(holder, shader);
+    assert!(!engine.has_shader(shader));
+
+    let program = link_pair(
+      &mut engine,
+      "attribute vec2 a_pos;\nvoid main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+      "precision mediump float;\nvoid main(){ gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0); }\n",
+    );
+    assert_eq!(engine.program_parameter(program, 0x8B80), Some(0));
+    engine.delete_program(program);
+    assert_eq!(engine.error(), 0);
+    assert!(engine.has_program(program));
+    assert_eq!(engine.program_parameter(program, 0x8B80), Some(1));
+    engine.use_program(0);
+    assert_eq!(engine.error(), 0);
+    assert!(!engine.has_program(program));
   }
 
   #[test]

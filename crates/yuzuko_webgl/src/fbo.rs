@@ -936,7 +936,15 @@ impl Engine {
     let Some(stored) = stored else {
       return match pname {
         0x8CD0 => AttachmentQuery::Int(0),
-        0x8CD1 => AttachmentQuery::Null,
+        // WebGL 1 rejects the name query. WebGL 2 returns null.
+        0x8CD1 => {
+          if self.version < 2 {
+            self.set_error(INVALID_ENUM);
+            AttachmentQuery::Error
+          } else {
+            AttachmentQuery::Null
+          }
+        }
         0x8CD2..=0x8CD4 => {
           self.set_error(INVALID_OPERATION);
           AttachmentQuery::Error
