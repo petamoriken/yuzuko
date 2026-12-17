@@ -4000,8 +4000,8 @@ fn expand_macros(
       return Err(CHARSET_ERROR.to_string());
     }
     if matches!(&tokens[i], Tok::Ident(_))
-      && let Some((expanded, next)) =
-        expand_ident_at(&tokens, i, &macros, &mut Vec::new())?
+      && let Some((expanded, next, _)) =
+        expand_ident_at(&tokens, i, &macros, &mut Vec::new(), &[])?
     {
       out.extend(expanded);
       i = next;
@@ -4018,7 +4018,8 @@ fn expand_ident_at(
   index: usize,
   macros: &HashMap<String, MacroDef>,
   disabled: &mut Vec<String>,
-) -> Result<Option<(Vec<Tok>, usize)>, String> {
+  tail: &[Tok],
+) -> Result<Option<(Vec<Tok>, usize, usize)>, String> {
   let Tok::Ident(name) = &tokens[index] else {
     return Ok(None);
   };
@@ -4034,20 +4035,24 @@ fn expand_ident_at(
     None => {
       let body = tokenize(&body)?;
       disabled.push(name.clone());
-      let expanded =
-        space_if_empty(expand_token_list(&body, macros, disabled)?);
+      // The replacement is rescanned with the tokens that follow the name.
+      // A function-like call that starts in the replacement can end there.
+      let (expanded, after_used, tail_used) =
+        expand_with_tail(&body, macros, disabled, &tokens[index + 1..], tail)?;
       disabled.pop();
-      Ok(Some((expanded, index + 1)))
+      Ok(Some((
+        space_if_empty(expanded),
+        index + 1 + after_used,
+        tail_used,
+      )))
     }
     Some(params) => {
-      let Some(open) = next_significant(tokens, index + 1) else {
+      let Some((arg_tokens, end, tail_used)) =
+        macro_invocation(tokens, index, tail)?
+      else {
         return Ok(None);
       };
-      if !matches!(tokens[open], Tok::Sym('(')) {
-        return Ok(None);
-      }
-      let end = call_end(tokens, index)?;
-      let mut args = split_macro_args(&tokens[open + 1..end - 1]);
+      let mut args = split_macro_args(&arg_tokens);
       // `name()` with one parameter is one empty argument.
       if args.is_empty() && !params.is_empty() {
         args.push(Vec::new());
@@ -4057,17 +4062,143 @@ fn expand_ident_at(
       }
       let mut expanded_args = Vec::new();
       for arg in args {
-        expanded_args.push(expand_token_list(&arg, macros, disabled)?);
+        let (expanded, _) = expand_token_list(&arg, macros, disabled, &[])?;
+        expanded_args.push(expanded);
       }
       let substituted =
         substitute_params(&tokenize(&body)?, &params, &expanded_args);
       disabled.push(name.clone());
-      let expanded =
-        space_if_empty(expand_token_list(&substituted, macros, disabled)?);
+      let after = if tail_used == 0 { &tokens[end..] } else { &[] };
+      let rescan_tail = if tail_used == 0 {
+        tail
+      } else {
+        &tail[tail_used..]
+      };
+      let (expanded, after_used, more_tail) =
+        expand_with_tail(&substituted, macros, disabled, after, rescan_tail)?;
       disabled.pop();
-      Ok(Some((expanded, end)))
+      let total_tail = if tail_used == 0 {
+        more_tail
+      } else {
+        tail_used + more_tail
+      };
+      Ok(Some((
+        space_if_empty(expanded),
+        end + after_used,
+        total_tail,
+      )))
     }
   }
+}
+
+/// Expand `body`, reading `after` and then `tail` only to finish a call that
+/// started in `body`. Returns the expansion, how much of `after` was read,
+/// and how much of `tail` was read.
+fn expand_with_tail(
+  body: &[Tok],
+  macros: &HashMap<String, MacroDef>,
+  disabled: &mut Vec<String>,
+  after: &[Tok],
+  tail: &[Tok],
+) -> Result<(Vec<Tok>, usize, usize), String> {
+  if tail.is_empty() {
+    let (expanded, consumed) =
+      expand_token_list(body, macros, disabled, after)?;
+    return Ok((expanded, consumed, 0));
+  }
+  if after.is_empty() {
+    let (expanded, consumed) = expand_token_list(body, macros, disabled, tail)?;
+    return Ok((expanded, 0, consumed));
+  }
+  let mut joined = Vec::with_capacity(after.len() + tail.len());
+  joined.extend_from_slice(after);
+  joined.extend_from_slice(tail);
+  let (expanded, consumed) =
+    expand_token_list(body, macros, disabled, &joined)?;
+  if consumed <= after.len() {
+    Ok((expanded, consumed, 0))
+  } else {
+    Ok((expanded, after.len(), consumed - after.len()))
+  }
+}
+
+/// Arguments of a function-like invocation, the next index in `tokens`, and
+/// how many `tail` tokens the invocation reads. `None` is a name with no `(`.
+fn macro_invocation(
+  tokens: &[Tok],
+  fn_at: usize,
+  tail: &[Tok],
+) -> Result<Option<(Vec<Tok>, usize, usize)>, String> {
+  let mut depth = 0i32;
+  let mut args = Vec::new();
+  let mut saw_open = false;
+  let mut index = fn_at + 1;
+  while index < tokens.len() {
+    match &tokens[index] {
+      Tok::Space(_) => {
+        if saw_open {
+          args.push(tokens[index].clone());
+        }
+        index += 1;
+      }
+      Tok::Sym('(') if !saw_open => {
+        saw_open = true;
+        index += 1;
+      }
+      Tok::Sym('(') => {
+        depth += 1;
+        args.push(tokens[index].clone());
+        index += 1;
+      }
+      Tok::Sym(')') if saw_open && depth == 0 => {
+        return Ok(Some((args, index + 1, 0)));
+      }
+      Tok::Sym(')') if saw_open => {
+        depth -= 1;
+        args.push(tokens[index].clone());
+        index += 1;
+      }
+      _ if !saw_open => return Ok(None),
+      _ => {
+        args.push(tokens[index].clone());
+        index += 1;
+      }
+    }
+  }
+  let mut tail_at = 0;
+  if !saw_open {
+    while tail_at < tail.len() {
+      match &tail[tail_at] {
+        Tok::Space(_) => tail_at += 1,
+        Tok::Sym('(') => {
+          saw_open = true;
+          tail_at += 1;
+          break;
+        }
+        _ => return Ok(None),
+      }
+    }
+    if !saw_open {
+      return Ok(None);
+    }
+  }
+  while tail_at < tail.len() {
+    match &tail[tail_at] {
+      Tok::Sym('(') => {
+        depth += 1;
+        args.push(tail[tail_at].clone());
+      }
+      Tok::Sym(')') if depth == 0 => {
+        return Ok(Some((args, tokens.len(), tail_at + 1)));
+      }
+      _ => args.push(tail[tail_at].clone()),
+    }
+    if matches!(tail[tail_at], Tok::Sym(')') if depth > 0) {
+      depth -= 1;
+    }
+    tail_at += 1;
+  }
+  Err("unbalanced '('".to_string())
 }
 
 /// An empty replacement is one space. Emitting nothing glues the tokens on
@@ -4084,22 +4215,25 @@ fn expand_token_list(
   tokens: &[Tok],
   macros: &HashMap<String, MacroDef>,
   disabled: &mut Vec<String>,
-) -> Result<Vec<Tok>, String> {
+  tail: &[Tok],
+) -> Result<(Vec<Tok>, usize), String> {
   let mut out = Vec::new();
-  let mut i = 0;
-  while i < tokens.len() {
-    if matches!(&tokens[i], Tok::Ident(_))
-      && let Some((expanded, next)) =
-        expand_ident_at(tokens, i, macros, disabled)?
+  let mut index = 0;
+  let mut used = 0;
+  while index < tokens.len() {
+    if matches!(&tokens[index], Tok::Ident(_))
+      && let Some((expanded, next, tail_used)) =
+        expand_ident_at(tokens, index, macros, disabled, &tail[used..])?
     {
       out.extend(expanded);
-      i = next;
+      index = next;
+      used += tail_used;
       continue;
     }
-    out.push(tokens[i].clone());
-    i += 1;
+    out.push(tokens[index].clone());
+    index += 1;
   }
-  Ok(out)
+  Ok((out, used))
 }
 
 fn split_macro_args(tokens: &[Tok]) -> Vec<Vec<Tok>> {
@@ -20071,6 +20205,21 @@ void main()
     assert!(fragment.source.contains("yz_frag_color"));
     assert!(fragment.source.contains("u_tex_yz_tex"));
     assert!(fragment.inputs.iter().any(|input| input.name == "v_uv"));
+  }
+
+  #[test]
+  fn an_unclosed_macro_call_ends_after_the_replacement() {
+    let source = "\
+#define m(a)
+#define a m((a)
+a)
+precision mediump float;
+void main() { gl_FragColor = vec4(0.0); }
+";
+    let compiled =
+      fragment(source, false, ShaderCaps::default()).expect("tricky macro");
+    assert!(compiled.contains("yz_frag_color = vec4(0.0)"), "{compiled}");
+    assert!(!compiled.contains("unbalanced"), "{compiled}");
   }
 
   #[test]
