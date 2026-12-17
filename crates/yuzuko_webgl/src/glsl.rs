@@ -12926,8 +12926,10 @@ fn bool_uniform_use(
   if !is_bool_kind(member.ty) {
     return None;
   }
-  if next_significant(tokens, index + 1)
-    .is_some_and(|at| matches!(tokens[at], Tok::Sym('(')))
+  // `t.x` names a field, and `x(` a function.
+  if prev_is_member(tokens, index)
+    || next_significant(tokens, index + 1)
+      .is_some_and(|at| matches!(tokens[at], Tok::Sym('(')))
   {
     return None;
   }
@@ -27139,5 +27141,14 @@ void main() {
       compile_shader(&fragment, Stage::Fragment, false, ShaderCaps::default())
         .unwrap_or_else(|error| panic!("{body}: {error}"));
     }
+  }
+
+  #[test]
+  fn a_field_named_like_a_bool_uniform_is_not_rewritten() {
+    let fragment = "precision mediump float;\nuniform bool x;\nstruct T { float x; };\nvoid main() {\n  T t = T(1.0);\n  vec2 p = vec2(2.0);\n  gl_FragColor = vec4(t.x, p.x, float(x), 1.0);\n}\n";
+    let compiled =
+      compile_shader(fragment, Stage::Fragment, false, ShaderCaps::default())
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert!(compiled.contains("vec4(t.x, p.x,"), "{compiled}");
   }
 }
