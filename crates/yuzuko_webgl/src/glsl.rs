@@ -1326,6 +1326,7 @@ fn reject_varying_packing(
 ) -> Result<(), String> {
   let tokens = tokenize(fragment)?;
   let mut macros = directive_macros(&tokens, caps);
+  let consts = global_const_ints(&tokens, &macros);
   let mut conds = Vec::new();
   let mut depth = 0i32;
   let mut parens = 0i32;
@@ -1342,7 +1343,8 @@ fn reject_varying_packing(
           && cond_live(&conds)
           && (name == "varying" || name == "in") =>
       {
-        if let Some(found) = varying_slots(&tokens, i, true)? {
+        let scoped = with_consts(&macros, &consts);
+        if let Some(found) = varying_slots(&tokens, i, true, &scoped)? {
           slots.extend(found);
         }
       }
@@ -1377,6 +1379,7 @@ fn varying_slots(
   tokens: &[Tok],
   keyword_at: usize,
   require_literal_length: bool,
+  macros: &HashMap<String, MacroDef>,
 ) -> Result<Option<Vec<VaryingSlot>>, String> {
   let mut cursor = keyword_at + 1;
   loop {
@@ -1418,28 +1421,20 @@ fn varying_slots(
     if let Some(bracket) = next_significant(tokens, cursor)
       && matches!(tokens[bracket], Tok::Sym('['))
     {
-      let size_at = next_significant(tokens, bracket + 1)
+      let close = matching_bracket(tokens, bracket)
         .ok_or_else(|| "varying array length must be an integer".to_string())?;
-      let close = next_significant(tokens, size_at + 1)
-        .ok_or_else(|| "varying array length must be an integer".to_string())?;
-      if !matches!(tokens[close], Tok::Sym(']')) {
-        return Err("varying array length must be an integer".to_string());
-      }
-      match &tokens[size_at] {
-        Tok::Num(text) => {
-          count = int_literal(text).ok_or_else(|| {
-            "varying array length must be an integer".to_string()
-          })?;
-          if count == 0 {
-            return Err("varying array length must be positive".to_string());
-          }
+      match const_int_expr(&tokens[bracket + 1..close], macros) {
+        Some(value) if value > 0 && value <= i64::from(u32::MAX) => {
+          count = value as u32;
         }
-        _ if require_literal_length => {
+        Some(_) => {
+          return Err("varying array length must be positive".to_string());
+        }
+        None if require_literal_length => {
           return Err("varying array length must be an integer".to_string());
         }
-        // A uniform length may be a macro. The preprocessor has not
-        // expanded it. Leave that array out of the pack.
-        _ => count_slot = false,
+        // Leave a uniform length that does not evaluate out of the pack.
+        None => count_slot = false,
       }
       cursor = close + 1;
     }
@@ -1534,6 +1529,7 @@ fn reject_uniform_packing(
   }
   let tokens = tokenize(source)?;
   let mut macros = directive_macros(&tokens, caps);
+  let consts = global_const_ints(&tokens, &macros);
   let mut conds = Vec::new();
   let mut depth = 0i32;
   let mut parens = 0i32;
@@ -1550,7 +1546,8 @@ fn reject_uniform_packing(
           && cond_live(&conds)
           && name == "uniform" =>
       {
-        if let Some(found) = varying_slots(&tokens, i, false)? {
+        let scoped = with_consts(&macros, &consts);
+        if let Some(found) = varying_slots(&tokens, i, false, &scoped)? {
           slots.extend(found);
         }
       }
@@ -6056,6 +6053,7 @@ fn extract_with(
   let mut blocks = Vec::new();
   let mut structs = Vec::new();
   let mut macros = syntax_macros(draw_buffers);
+  let consts = global_const_ints(&tokens, &macros);
   let mut conds = Vec::new();
   let mut i = 0;
   let mut depth = 0i32;
@@ -6085,7 +6083,7 @@ fn extract_with(
       if interface_qualifier_before(&out) {
         return Err("a struct cannot be varying".to_string());
       }
-      let parsed = parse_struct(&tokens, i, &macros)?;
+      let parsed = parse_struct(&tokens, i, &with_consts(&macros, &consts))?;
       note_struct(&mut structs, parsed.def)?;
       out.extend(parsed.instances);
       i = parsed.next;
@@ -6108,8 +6106,9 @@ fn extract_with(
       && matches!(&tokens[i], Tok::Ident(name) if name == "uniform")
     {
       if let Some(struct_at) = uniform_struct_at(&tokens, i) {
+        let scoped = with_consts(&macros, &consts);
         let defined =
-          parse_uniform_struct(&tokens, struct_at, &macros, &mut anon_struct)?;
+          parse_uniform_struct(&tokens, struct_at, &scoped, &mut anon_struct)?;
         let next = defined.next;
         note_struct(&mut structs, defined.def)?;
         let mut uniform_tokens = vec![
@@ -6117,7 +6116,7 @@ fn extract_with(
           Tok::Space(" ".to_string()),
         ];
         uniform_tokens.extend(defined.instances);
-        let parsed = parse_uniform(&uniform_tokens, 0, &structs, &macros)?;
+        let parsed = parse_uniform(&uniform_tokens, 0, &structs, &scoped)?;
         let UniformKind::Loose(decls) = parsed.kind else {
           return Err("expected a uniform name".to_string());
         };
@@ -6131,7 +6130,8 @@ fn extract_with(
         continue;
       }
       let binding = layout_binding_at_end(&out);
-      let parsed = parse_uniform(&tokens, i, &structs, &macros)?;
+      let parsed =
+        parse_uniform(&tokens, i, &structs, &with_consts(&macros, &consts))?;
       match parsed.kind {
         UniformKind::Loose(decls) => {
           if let Some(start) = layout_start_at_end(&out) {
@@ -6486,16 +6486,9 @@ fn record_sampler_fields(
       && matches!(tokens[bracket], Tok::Sym('['))
     {
       array = true;
-      let number = next_significant(tokens, bracket + 1)
-        .filter(|at| *at < limit)
-        .ok_or_else(|| "expected an array length".to_string())?;
-      count = uniform_array_length(&tokens[number], macros)?;
-      let close = next_significant(tokens, number + 1)
-        .filter(|at| *at < limit)
-        .ok_or_else(|| "expected ']'".to_string())?;
-      if !matches!(tokens[close], Tok::Sym(']')) {
-        return Err("expected ']'".to_string());
-      }
+      let (length, close) =
+        uniform_array_length(tokens, bracket, limit, macros)?;
+      count = length;
       cursor = close + 1;
     }
     out.push(StructSampler {
@@ -7230,6 +7223,7 @@ fn parse_struct(
   reject_embedded_struct(span, macros)?;
   let resolved =
     splice_struct_conditionals(span, macros).unwrap_or_else(|| span.to_vec());
+  let resolved = fold_array_lengths(&resolved, macros);
   // The declaration leaves the token stream, so the later scan cannot see a
   // field. `struct Foo { int _webgl_bar; };` never names that field again.
   reject_webgl_reserved(&resolved)?;
@@ -7565,14 +7559,9 @@ fn parse_declarators(
       && matches!(tokens[bracket], Tok::Sym('['))
     {
       array = true;
-      let number = next_significant(tokens, bracket + 1)
-        .ok_or_else(|| "expected an array length".to_string())?;
-      count = uniform_array_length(&tokens[number], macros)?;
-      let close = next_significant(tokens, number + 1)
-        .ok_or_else(|| "expected ']'".to_string())?;
-      if !matches!(tokens[close], Tok::Sym(']')) {
-        return Err("expected ']'".to_string());
-      }
+      let (length, close) =
+        uniform_array_length(tokens, bracket, tokens.len(), macros)?;
+      count = length;
       cursor = close + 1;
     }
     decls.push(Member {
@@ -7714,37 +7703,169 @@ fn int_literal(text: &str) -> Option<u32> {
   u32::from_str_radix(digits, radix).ok()
 }
 
+/// The length inside the brackets that open at `open`, and the index of
+/// the closing bracket. The length is a constant integer expression: a
+/// literal, a macro, a global `const int`, or arithmetic on those.
 fn uniform_array_length(
-  token: &Tok,
+  tokens: &[Tok],
+  open: usize,
+  limit: usize,
   macros: &HashMap<String, MacroDef>,
-) -> Result<u32, String> {
-  let value = match token {
-    Tok::Num(text) => {
-      let float = !text.starts_with("0x")
-        && !text.starts_with("0X")
-        && (text.contains('.') || text.contains('e') || text.contains('E'));
-      if float {
-        return Err("uniform array length must be an integer".to_string());
-      }
-      int_literal(text)
-        .ok_or_else(|| "uniform array length is out of range".to_string())?
-    }
-    Tok::Ident(name) => {
-      let value = eval_pp(name, macros)
-        .ok_or_else(|| "uniform array length must be an integer".to_string())?;
-      if value <= 0 || value > i64::from(u32::MAX) {
-        return Err("uniform array length is out of range".to_string());
-      }
-      value as u32
-    }
-    _ => {
-      return Err("uniform array length must be an integer".to_string());
-    }
-  };
+) -> Result<(u32, usize), String> {
+  let close = matching_bracket(tokens, open)
+    .filter(|close| *close < limit)
+    .ok_or_else(|| "expected ']'".to_string())?;
+  let length = &tokens[open + 1..close];
+  if length.iter().all(|token| matches!(token, Tok::Space(_))) {
+    return Err("expected an array length".to_string());
+  }
+  let value = const_int_expr(length, macros)
+    .ok_or_else(|| "uniform array length must be an integer".to_string())?;
   if value == 0 {
     return Err("uniform array length must be positive".to_string());
   }
-  Ok(value)
+  if value < 0 || value > i64::from(u32::MAX) {
+    return Err("uniform array length is out of range".to_string());
+  }
+  Ok((value as u32, close))
+}
+
+/// The value of a constant integer expression. Macros expand first, so a
+/// global `const int` passed as an object macro takes its value. `None`
+/// for a float, a name, or anything else that is not an integer constant.
+fn const_int_expr(
+  tokens: &[Tok],
+  macros: &HashMap<String, MacroDef>,
+) -> Option<i64> {
+  let (expanded, _) =
+    expand_token_list(tokens, macros, &mut Vec::new(), &[]).ok()?;
+  let expanded = expanded
+    .into_iter()
+    .map(|token| match token {
+      Tok::Num(text) => Tok::Num(
+        text
+          .strip_suffix(['u', 'U'])
+          .map(str::to_string)
+          .unwrap_or(text),
+      ),
+      other => other,
+    })
+    .collect::<Vec<_>>();
+  let terms = pp_terms(&expanded).ok()?;
+  if terms.is_empty()
+    || terms.iter().any(|term| matches!(term, PpTerm::Name(_)))
+  {
+    return None;
+  }
+  let mut pp = Pp {
+    terms: &terms,
+    at: 0,
+    depth: 0,
+  };
+  let value = pp.binary(0, true).ok()?;
+  (pp.at == terms.len()).then_some(value)
+}
+
+/// Each live global `const int` or `const uint` whose value is a constant
+/// integer expression, as an object macro for array lengths. `#define`
+/// lines in `tokens` update `macros` along the way.
+fn global_const_ints(
+  tokens: &[Tok],
+  macros: &HashMap<String, MacroDef>,
+) -> HashMap<String, MacroDef> {
+  let mut walk = macros.clone();
+  let mut consts: HashMap<String, MacroDef> = HashMap::new();
+  let mut conds = Vec::new();
+  let mut depth = 0i32;
+  let mut i = 0;
+  while i < tokens.len() {
+    match &tokens[i] {
+      Tok::Line(text) => {
+        let _ = apply_directive(text, &mut walk, &mut conds);
+      }
+      Tok::Sym('{') => depth += 1,
+      Tok::Sym('}') => depth -= 1,
+      Tok::Ident(word)
+        if word == "const" && depth == 0 && cond_live(&conds) =>
+      {
+        let mut at = next_significant(tokens, i + 1);
+        while let Some(index) = at
+          && matches!(&tokens[index], Tok::Ident(word) if matches!(word.as_str(), "highp" | "mediump" | "lowp"))
+        {
+          at = next_significant(tokens, index + 1);
+        }
+        let integer = at.is_some_and(|index| {
+          matches!(&tokens[index], Tok::Ident(word) if word == "int" || word == "uint")
+        });
+        if !integer {
+          i += 1;
+          continue;
+        }
+        let mut cursor = at.unwrap_or(i) + 1;
+        while let Some(name_at) = next_significant(tokens, cursor) {
+          let Tok::Ident(name) = &tokens[name_at] else {
+            break;
+          };
+          let Some(eq) = next_significant(tokens, name_at + 1) else {
+            break;
+          };
+          if !matches!(tokens[eq], Tok::Sym('=')) {
+            break;
+          }
+          let end = expression_end(tokens, eq + 1, tokens.len());
+          let mut scope = walk.clone();
+          scope.extend(consts.iter().map(|(k, v)| (k.clone(), v.clone())));
+          if let Some(value) = const_int_expr(&tokens[eq + 1..end], &scope) {
+            consts.insert(name.clone(), object_macro(&value.to_string()));
+          }
+          if !matches!(tokens.get(end), Some(Tok::Sym(','))) {
+            break;
+          }
+          cursor = end + 1;
+        }
+      }
+      _ => {}
+    }
+    i += 1;
+  }
+  consts
+}
+
+fn with_consts(
+  macros: &HashMap<String, MacroDef>,
+  consts: &HashMap<String, MacroDef>,
+) -> HashMap<String, MacroDef> {
+  let mut out = macros.clone();
+  for (name, value) in consts {
+    out.entry(name.clone()).or_insert_with(|| value.clone());
+  }
+  out
+}
+
+/// Replaces each array length in a struct body with its value. The struct
+/// is emitted above the shader, before a `const int` the length names.
+fn fold_array_lengths(
+  tokens: &[Tok],
+  macros: &HashMap<String, MacroDef>,
+) -> Vec<Tok> {
+  let mut out = Vec::with_capacity(tokens.len());
+  let mut i = 0;
+  while i < tokens.len() {
+    if matches!(tokens[i], Tok::Sym('['))
+      && let Some(close) = matching_bracket(tokens, i)
+      && let Some(value) = const_int_expr(&tokens[i + 1..close], macros)
+      && value > 0
+    {
+      out.push(Tok::Sym('['));
+      out.push(Tok::Num(value.to_string()));
+      out.push(Tok::Sym(']'));
+      i = close + 1;
+      continue;
+    }
+    out.push(tokens[i].clone());
+    i += 1;
+  }
+  out
 }
 
 /// `uniform struct ...` defines a struct type. A `{` with no name is an
@@ -26672,5 +26793,37 @@ void main() {
         compiled.source
       );
     }
+  }
+
+  #[test]
+  fn an_array_length_is_a_constant_expression() {
+    let vertex = "#define N 2\nconst int M = N + 1;\nattribute vec4 p;\nvarying vec4 v[ N ];\nvarying vec4 w[M];\nvoid main() { v[0] = p; v[1] = p; w[2] = p; gl_Position = p; }\n";
+    let fragment = "precision mediump float;\n#define N 2\nconst int M = N + 1;\nstruct S { vec4 a[M]; };\nuniform S s;\nuniform vec4 u[M * 2 - 1];\nvarying vec4 v[N];\nvarying vec4 w[M];\nvoid main() { gl_FragColor = v[0] + v[1] + w[2] + s.a[2] + u[4]; }\n";
+    let (_, compiled, plan) = link_sources(
+      vertex,
+      fragment,
+      false,
+      ShaderCaps::default(),
+      ShaderCaps::default(),
+      &HashMap::new(),
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    let count = plan
+      .members
+      .iter()
+      .find(|member| member.name == "u")
+      .map(|member| member.count);
+    assert_eq!(count, Some(5), "{}", compiled.source);
+    assert!(compiled.source.contains("vec4 a[3]"), "{}", compiled.source);
+    let float_length = "precision mediump float;\nuniform vec4 u[2.0];\nvoid main() { gl_FragColor = u[0]; }\n";
+    assert!(
+      compile_shader(
+        float_length,
+        Stage::Fragment,
+        false,
+        ShaderCaps::default()
+      )
+      .is_err()
+    );
   }
 }
