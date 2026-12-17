@@ -710,11 +710,21 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
     source.push_str(&emit_sampler(sampler));
   }
   let (tokens, swizzle_helpers) = lower_indexed_swizzle_lvalues(&tokens);
+  // naga rejects a store through a dynamically indexed swizzle. A static
+  // swizzle assignment is left as it is.
+  let (tokens, vector_helpers) = if language.essl3 {
+    lower_vector_swizzle_index_stores(&tokens)
+  } else {
+    (tokens, String::new())
+  };
   // Both operands of `&&` and `||` would run. A ternary arm runs only
   // when it is selected, and `^^` still runs both operands.
   let tokens = lower_short_circuit(tokens);
   if !swizzle_helpers.is_empty() {
     source.push_str(&swizzle_helpers);
+  }
+  if !vector_helpers.is_empty() {
+    source.push_str(&vector_helpers);
   }
   source.push_str(&emit_tokens(&tokens));
   let draw_mask = if input.stage == Stage::Fragment {
@@ -10887,16 +10897,16 @@ fn declared_matrix_names(tokens: &[Tok]) -> HashMap<String, u8> {
       i = next + 1;
       continue;
     }
-    i = collect_matrix_declarators(tokens, next, rows, &mut names);
+    i = collect_declarators(tokens, next, rows, &mut names);
   }
   names
 }
 
-fn collect_matrix_declarators(
+fn collect_declarators<T: Clone>(
   tokens: &[Tok],
   start: usize,
-  rows: u8,
-  names: &mut HashMap<String, u8>,
+  value: T,
+  names: &mut HashMap<String, T>,
 ) -> usize {
   let mut i = start;
   let mut first = true;
@@ -10911,7 +10921,7 @@ fn collect_matrix_declarators(
       return at;
     }
     first = false;
-    names.insert(name.clone(), rows);
+    names.insert(name.clone(), value.clone());
     let mut j = at + 1;
     loop {
       let Some(next) = next_significant(tokens, j) else {
@@ -11554,6 +11564,275 @@ fn lower_indexed_swizzle_lvalues(tokens: &[Tok]) -> (Vec<Tok>, String) {
     match &tokens[i] {
       Tok::Sym('(') => depth += 1,
       Tok::Sym(')') => depth -= 1,
+      _ => {}
+    }
+    out.push(tokens[i].clone());
+    i += 1;
+  }
+  helpers.sort();
+  (out, helpers.join(""))
+}
+
+#[derive(Clone, Copy)]
+struct VectorTy {
+  scalar: Scalar,
+  size: u8,
+}
+
+fn vector_ty(name: &str) -> Option<VectorTy> {
+  match classify_type(name) {
+    Some(TypeKind::Vector { scalar, size }) => Some(VectorTy { scalar, size }),
+    _ => None,
+  }
+}
+
+/// A swizzle is an l-value when it has at least two distinct components
+/// and every component belongs to the vector.
+fn swizzle_is_lvalue(comps: &[u32], size: u8) -> bool {
+  if !(2..=4).contains(&comps.len()) {
+    return false;
+  }
+  let mut seen = [false; 4];
+  for comp in comps {
+    let slot = *comp as usize;
+    if slot >= size as usize || seen[slot] {
+      return false;
+    }
+    seen[slot] = true;
+  }
+  true
+}
+
+fn vector_index_name(ty: VectorTy, comps: &[u32]) -> String {
+  let tag = match ty.scalar {
+    Scalar::Float => "f",
+    Scalar::Int => "i",
+    Scalar::Uint => "u",
+    Scalar::Bool => "b",
+  };
+  format!("yz_vidx_set{tag}_v{}_{}", ty.size, swizzle_letters(comps))
+}
+
+fn vector_glsl(ty: VectorTy) -> String {
+  let prefix = match ty.scalar {
+    Scalar::Float => "",
+    Scalar::Int => "i",
+    Scalar::Uint => "u",
+    Scalar::Bool => "b",
+  };
+  format!("{prefix}vec{}", ty.size)
+}
+
+fn scalar_glsl(scalar: Scalar) -> &'static str {
+  match scalar {
+    Scalar::Float => "float",
+    Scalar::Int => "int",
+    Scalar::Uint => "uint",
+    Scalar::Bool => "bool",
+  }
+}
+
+/// One component store. naga rejects `v.zyx[i] = ...` because the swizzle
+/// is not a pointer it can index and store through.
+fn vector_index_helper(ty: VectorTy, comps: &[u32]) -> String {
+  let name = vector_index_name(ty, comps);
+  let value = scalar_glsl(ty.scalar);
+  let vec_ty = vector_glsl(ty);
+  let mut body = String::new();
+  for (index, comp) in comps.iter().enumerate() {
+    let letter = "xyzw".chars().nth(*comp as usize).unwrap_or('x');
+    if index == 0 {
+      body.push_str(&format!("if (i == {index}) v.{letter} = x;"));
+    } else {
+      body.push_str(&format!(" else if (i == {index}) v.{letter} = x;"));
+    }
+  }
+  format!(
+    "{value} {name}(inout {vec_ty} v, int i, {value} x) {{ {body} return x; }}\n"
+  )
+}
+
+fn vector_index_call(
+  tokens: &[Tok],
+  start: usize,
+  dot: usize,
+  open: usize,
+  close: usize,
+  name: &str,
+) -> Vec<Tok> {
+  let mut out = vec![Tok::Ident(name.to_string()), Tok::Sym('(')];
+  out.extend(tokens[start..dot].iter().cloned());
+  out.push(Tok::Sym(','));
+  out.push(Tok::Sym('('));
+  out.extend(tokens[open + 1..close].iter().cloned());
+  out.push(Tok::Sym(')'));
+  out.push(Tok::Sym(','));
+  out
+}
+
+/// `base.swizzle[index] =`. The base may include array indexes. A static
+/// swizzle, a repeated component, and a read stay unchanged.
+fn vector_index_store(
+  tokens: &[Tok],
+  start: usize,
+  ty: VectorTy,
+  depth: i32,
+) -> Option<SwizzleEdit> {
+  if prev_significant(tokens, start)
+    .is_some_and(|prev| matches!(tokens[prev], Tok::Sym('.')))
+  {
+    return None;
+  }
+  let mut pos = start + 1;
+  let dot = loop {
+    let next = next_significant(tokens, pos)?;
+    match &tokens[next] {
+      Tok::Sym('[') => {
+        pos = bracket_close(tokens, next)? + 1;
+      }
+      Tok::Sym('.') => break next,
+      _ => return None,
+    }
+  };
+  let name_at = next_significant(tokens, dot + 1)?;
+  let Tok::Ident(name) = &tokens[name_at] else {
+    return None;
+  };
+  let comps = swizzle_components(name)?;
+  if !swizzle_is_lvalue(&comps, ty.size) {
+    return None;
+  }
+  let open = next_significant(tokens, name_at + 1)?;
+  if !matches!(tokens.get(open), Some(Tok::Sym('['))) {
+    return None;
+  }
+  let close = bracket_close(tokens, open)?;
+  if next_significant(tokens, open + 1)? == close {
+    return None;
+  }
+  let eq = next_significant(tokens, close + 1)?;
+  if !matches!(tokens.get(eq), Some(Tok::Sym('='))) {
+    return None;
+  }
+  if next_significant(tokens, eq + 1)
+    .is_some_and(|at| matches!(tokens[at], Tok::Sym('=')))
+  {
+    return None;
+  }
+  let name = vector_index_name(ty, &comps);
+  let helper = vector_index_helper(ty, &comps);
+  Some(SwizzleEdit {
+    tokens: vector_index_call(tokens, start, dot, open, close, &name),
+    next: eq + 1,
+    rhs_depth: Some(depth),
+    helper: Some((name, helper)),
+  })
+}
+
+fn lookup_vector(
+  scopes: &[HashMap<String, VectorTy>],
+  name: &str,
+) -> Option<VectorTy> {
+  scopes
+    .iter()
+    .rev()
+    .find_map(|scope| scope.get(name).copied())
+}
+
+fn note_vector_declarators(
+  tokens: &[Tok],
+  at: usize,
+  depth: i32,
+  scopes: &mut [HashMap<String, VectorTy>],
+  pending: &mut HashMap<String, VectorTy>,
+) {
+  let Tok::Ident(type_name) = &tokens[at] else {
+    return;
+  };
+  let Some(ty) = vector_ty(type_name) else {
+    return;
+  };
+  let Some(next) = next_significant(tokens, at + 1) else {
+    return;
+  };
+  if matches!(tokens.get(next), Some(Tok::Sym('('))) {
+    return;
+  }
+  if depth == 0 {
+    if let Some(scope) = scopes.last_mut() {
+      let _ = collect_declarators(tokens, next, ty, scope);
+    }
+  } else {
+    let _ = collect_declarators(tokens, next, ty, pending);
+  }
+}
+
+/// Lowers `v.zyx[i] = value` to a helper that stores one component.
+/// Declarations inside parentheses, such as parameters, apply to the next
+/// block. A prototype's names are dropped at the semicolon.
+fn lower_vector_swizzle_index_stores(tokens: &[Tok]) -> (Vec<Tok>, String) {
+  let mut out = Vec::new();
+  let mut pending_depth = Vec::new();
+  let mut depth = 0i32;
+  let mut macros = builtin_macros();
+  let mut conds = Vec::new();
+  let mut helpers = Vec::new();
+  let mut seen = HashSet::new();
+  let mut scopes = vec![HashMap::new()];
+  let mut pending = HashMap::new();
+  let mut i = 0;
+  while i < tokens.len() {
+    if let Tok::Line(text) = &tokens[i] {
+      let _ = apply_directive(text, &mut macros, &mut conds);
+      out.push(tokens[i].clone());
+      i += 1;
+      continue;
+    }
+    if !cond_live(&conds) {
+      out.push(tokens[i].clone());
+      i += 1;
+      continue;
+    }
+    let terminator = matches!(tokens[i], Tok::Sym(',' | ')' | ';'));
+    if terminator {
+      while pending_depth.last().copied() == Some(depth) {
+        out.push(Tok::Sym(')'));
+        pending_depth.pop();
+      }
+    }
+    note_vector_declarators(tokens, i, depth, &mut scopes, &mut pending);
+    let edit = if let Tok::Ident(name) = &tokens[i]
+      && let Some(ty) = lookup_vector(&scopes, name)
+    {
+      vector_index_store(tokens, i, ty, depth)
+    } else {
+      None
+    };
+    if let Some(edit) = edit {
+      if let Some((name, helper)) = edit.helper
+        && seen.insert(name)
+      {
+        helpers.push(helper);
+      }
+      if let Some(rhs_depth) = edit.rhs_depth {
+        pending_depth.push(rhs_depth);
+      }
+      out.extend(edit.tokens);
+      i = edit.next;
+      continue;
+    }
+    match &tokens[i] {
+      Tok::Sym('(') => depth += 1,
+      Tok::Sym(')') => depth -= 1,
+      Tok::Sym('{') => {
+        scopes.push(std::mem::take(&mut pending));
+      }
+      Tok::Sym('}') => {
+        if scopes.len() > 1 {
+          scopes.pop();
+        }
+      }
+      Tok::Sym(';') if depth == 0 => pending.clear(),
       _ => {}
     }
     out.push(tokens[i].clone());
@@ -16639,6 +16918,69 @@ void main() {
       "{compiled}"
     );
     assert!(!compiled.contains("gl_MinProgramTexelOffset"), "{compiled}");
+  }
+
+  #[test]
+  fn dynamic_vector_swizzle_index_assigns() {
+    let caps = ShaderCaps::default();
+    let source = "\
+#version 300 es
+precision highp float;
+out vec4 my_FragColor;
+void main() {
+  vec3 v = vec3(1.0, 2.0, 3.0);
+  for (int i = 0; i < 3; i++) {
+    v.zyx[i] = v[i];
+  }
+  my_FragColor = distance(v, vec3(1.0, 2.0, 1.0)) < 0.01 ? vec4(0, 1, 0, 1) : vec4(1, 0, 0, 1);
+}
+";
+    let compiled = compile_shader(source, Stage::Fragment, true, caps)
+      .expect("swizzle index");
+    assert!(
+      compiled.contains("yz_vidx_setf_v3_zyx(v,(i), v[i])"),
+      "{compiled}"
+    );
+    assert!(
+      compiled.contains(
+        "if (i == 0) v.z = x; else if (i == 1) v.y = x; else if (i == 2) v.x = x;"
+      ),
+      "{compiled}"
+    );
+    assert!(!compiled.contains("v.zyx["), "{compiled}");
+    let scoped = "\
+#version 300 es
+precision highp float;
+out vec4 o;
+void main() {
+  vec3 v = vec3(1.0, 2.0, 3.0);
+  int i = 0;
+  {
+    vec2 v = vec2(4.0, 5.0);
+    v.yx[i] = v[0];
+  }
+  v.zyx[i] = v[i];
+  o = vec4(v, 1.0);
+}
+";
+    let compiled =
+      compile_shader(scoped, Stage::Fragment, true, caps).expect("scoped");
+    assert!(compiled.contains("yz_vidx_setf_v2_yx"), "{compiled}");
+    assert!(compiled.contains("yz_vidx_setf_v3_zyx"), "{compiled}");
+    let stayed = "\
+#version 300 es
+precision highp float;
+out vec4 o;
+void main() {
+  vec3 v = vec3(1.0);
+  v.zy = v.xy;
+  o = vec4(v, 1.0);
+}
+";
+    let compiled =
+      compile_shader(stayed, Stage::Fragment, true, caps).expect("static");
+    assert!(compiled.contains("v.zy"), "{compiled}");
+    assert!(!compiled.contains("yz_vidx_"), "{compiled}");
   }
 
   #[test]
