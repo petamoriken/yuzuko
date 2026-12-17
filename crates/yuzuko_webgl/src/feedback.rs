@@ -244,9 +244,11 @@ pub(crate) fn execute(
     glsl::parse_naga_stage(&built.source, naga::ShaderStage::Compute).map_err(
       |error| format!("the capture shader failed to compile: {error}"),
     )?;
-  let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-    label: Some("yuzuko-webgl-feedback"),
-    source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(module)),
+  let shader = glsl::on_shader_stack(|| {
+    device.create_shader_module(wgpu::ShaderModuleDescriptor {
+      label: Some("yuzuko-webgl-feedback"),
+      source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(module)),
+    })
   });
   let mut entries = Vec::new();
   for attr in &built.attributes {
@@ -278,7 +280,7 @@ pub(crate) fn execute(
     });
   let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
   let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-  let pipeline =
+  let pipeline = glsl::on_shader_stack(|| {
     device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
       label: Some("yuzuko-webgl-feedback"),
       layout: Some(&pipeline_layout),
@@ -286,7 +288,8 @@ pub(crate) fn execute(
       entry_point: Some("main"),
       compilation_options: wgpu::PipelineCompilationOptions::default(),
       cache: None,
-    });
+    })
+  });
   let error = pollster::block_on(validation.pop());
   let internal = pollster::block_on(internal.pop());
   if let Some(error) = error.or(internal) {

@@ -1263,13 +1263,17 @@ impl Engine {
         mapped_at_creation: false,
       }))
     };
-    let vs = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-      label: Some("yuzuko-webgl-vertex"),
-      source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(vs_ir)),
+    let vs = glsl::on_shader_stack(|| {
+      device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("yuzuko-webgl-vertex"),
+        source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(vs_ir)),
+      })
     });
-    let fs = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-      label: Some("yuzuko-webgl-fragment"),
-      source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(fs_ir)),
+    let fs = glsl::on_shader_stack(|| {
+      device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("yuzuko-webgl-fragment"),
+        source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(fs_ir)),
+      })
     });
     let fs_no_depth = if fs_source.contains("gl_FragDepth") {
       let flat = glsl::discard_frag_depth(&fs_source);
@@ -1280,9 +1284,11 @@ impl Engine {
           return;
         }
       };
-      Some(device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("yuzuko-webgl-fragment-no-depth"),
-        source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(ir)),
+      Some(glsl::on_shader_stack(|| {
+        device.create_shader_module(wgpu::ShaderModuleDescriptor {
+          label: Some("yuzuko-webgl-fragment-no-depth"),
+          source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(ir)),
+        })
       }))
     } else {
       None
@@ -3960,7 +3966,7 @@ impl Engine {
     // validation scope does not catch it, and the default handler aborts.
     let internal_scope = device.push_error_scope(wgpu::ErrorFilter::Internal);
     let error_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-    let pipeline =
+    let pipeline = glsl::on_shader_stack(|| {
       device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("yuzuko-webgl"),
         layout: Some(&pipeline_layout),
@@ -3990,7 +3996,8 @@ impl Engine {
         }),
         multiview_mask: None,
         cache: None,
-      });
+      })
+    });
     let error = pollster::block_on(error_scope.pop());
     let internal = pollster::block_on(internal_scope.pop());
     if let Some(error) = error.or(internal) {

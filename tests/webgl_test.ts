@@ -1420,6 +1420,21 @@ Yuzuko.test("a window surface and a worker canvas return WebGL", async () => {
   worker.terminate();
 });
 
+Yuzuko.test("a worker draws a long chain inside a constructor", async () => {
+  const worker = new Worker(
+    new URL("./workers/webgl_long_chain.ts", import.meta.url),
+    { type: "module" },
+  );
+  const painted = await new Promise<number[]>((resolve, reject) => {
+    worker.onmessage = (event: MessageEvent) => resolve(event.data as number[]);
+    worker.onerror = (event: ErrorEvent) => {
+      reject(new Error(event.message || "worker"));
+    };
+  });
+  equal(painted, [102, 102, 102, 102], "sum");
+  worker.terminate();
+});
+
 Yuzuko.test(
   "getContext converts options before the mode and the detached check",
   () => {

@@ -1045,14 +1045,37 @@ fn on_compiler_stack<T: Send>(
   })
 }
 
+/// Runs `run` on a stack of [`COMPILER_STACK`] bytes on the calling thread.
+/// wgpu lowers a shader module to the backend language when it creates the
+/// module or the pipeline, and the writer recurses once per expression
+/// level. A dedicated worker has the 2 MiB default stack, and the device
+/// stays on its own thread, so the stack is switched in place.
+pub(crate) fn on_shader_stack<T>(run: impl FnOnce() -> T) -> T {
+  stacker::maybe_grow(COMPILER_STACK, COMPILER_STACK, run)
+}
+
 /// Rejects source that nests deeper than `limit`. Each open bracket, each
 /// pending `if`, `else`, `for`, `while`, or `do` of an unbraced statement,
 /// each `?` or assignment in the current statement, and each prefix operator
 /// in a run counts as one level. A directive line is measured on its own.
 fn reject_deep_nesting(source: &str, limit: usize) -> Result<(), String> {
-  let deepest = nesting_depth(source);
+  let deepest = nesting_depth(source, false);
   if deepest > limit {
     return Err(format!("the shader nests more than {limit} levels deep"));
+  }
+  Ok(())
+}
+
+/// Rejects rewritten source that naga would lower deeper than `limit`. On
+/// top of [`reject_deep_nesting`], each binary operator counts as one level
+/// until its statement or bracket ends, because naga lowers the left
+/// operand of `a + b + c` one level down for each operator.
+fn reject_deep_output(source: &str, limit: usize) -> Result<(), String> {
+  let deepest = nesting_depth(source, true);
+  if deepest > limit {
+    return Err(format!(
+      "an expression in the shader nests more than {limit} levels deep"
+    ));
   }
   Ok(())
 }
@@ -1064,6 +1087,8 @@ struct Nesting {
   pending: usize,
   unary: usize,
   deepest: usize,
+  /// The last token ends an operand, so a `+` or `-` is binary.
+  operand: bool,
 }
 
 impl Nesting {
@@ -1106,7 +1131,8 @@ impl Nesting {
   }
 }
 
-fn nesting_depth(source: &str) -> usize {
+/// With `binary`, each binary operator also counts as a pending level.
+fn nesting_depth(source: &str, binary: bool) -> usize {
   let bytes = source.as_bytes();
   let mut body = Nesting::new();
   let mut directive: Option<Nesting> = None;
@@ -1164,6 +1190,7 @@ fn nesting_depth(source: &str) -> usize {
       if matches!(&source[start..at], "if" | "else" | "for" | "while" | "do") {
         state.push_pending();
       }
+      state.operand = true;
       state.note();
       continue;
     }
@@ -1174,8 +1201,11 @@ fn nesting_depth(source: &str) -> usize {
         at += 1;
       }
       state.unary = 0;
+      state.operand = true;
       continue;
     }
+    let operand = std::mem::take(&mut state.operand);
+    let binary_op = binary && operand;
     match byte {
       b'(' | b'[' | b'{' => {
         state.unary = 0;
@@ -1184,6 +1214,7 @@ fn nesting_depth(source: &str) -> usize {
       b')' | b']' => {
         state.unary = 0;
         state.close();
+        state.operand = true;
       }
       b'}' => {
         state.unary = 0;
@@ -1202,6 +1233,13 @@ fn nesting_depth(source: &str) -> usize {
       b'!' if bytes.get(at + 1) == Some(&b'=') => {
         state.unary = 0;
         at += 1;
+        if binary_op {
+          state.push_pending();
+        }
+      }
+      b'-' | b'+' if binary_op => {
+        state.unary = 0;
+        state.push_pending();
       }
       b'-' | b'+' | b'!' | b'~' => state.unary += 1,
       b'?' => {
@@ -1212,6 +1250,9 @@ fn nesting_depth(source: &str) -> usize {
         state.unary = 0;
         if bytes.get(at + 1) == Some(&b'=') {
           at += 1;
+          if binary_op {
+            state.push_pending();
+          }
         } else {
           state.push_pending();
         }
@@ -1222,11 +1263,14 @@ fn nesting_depth(source: &str) -> usize {
         if shift {
           at += 1;
         }
-        if bytes.get(at + 1) == Some(&b'=') {
+        let assign = bytes.get(at + 1) == Some(&b'=');
+        if assign {
           at += 1;
-          if shift {
-            state.push_pending();
-          }
+        }
+        // `<<=` and `>>=` assign. `<=`, `>=`, `<`, `>`, `<<`, and `>>` are
+        // binary operators.
+        if (assign && shift) || binary_op {
+          state.push_pending();
         }
       }
       b'*' | b'/' | b'%' | b'&' | b'|' | b'^' => {
@@ -1237,6 +1281,8 @@ fn nesting_depth(source: &str) -> usize {
         }
         if bytes.get(at + 1) == Some(&b'=') {
           at += 1;
+          state.push_pending();
+        } else if binary_op {
           state.push_pending();
         }
       }
@@ -1855,7 +1901,7 @@ fn parse_naga_unguarded(
   source: &str,
   stage: naga::ShaderStage,
 ) -> Result<naga::Module, String> {
-  reject_deep_nesting(source, MAX_OUTPUT_NESTING)?;
+  reject_deep_output(source, MAX_OUTPUT_NESTING)?;
   let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
     let mut frontend = naga::front::glsl::Frontend::default();
     let options = naga::front::glsl::Options {
@@ -30086,5 +30132,21 @@ void main() {
     );
     compile_shader(&fragment, Stage::Fragment, false, caps)
       .unwrap_or_else(|error| panic!("{error}"));
+  }
+
+  #[test]
+  fn a_long_chain_inside_a_call_counts_toward_the_output_depth() {
+    let caps = ShaderCaps::default();
+    let fragment = |terms: usize| {
+      let chain = vec!["u"; terms].join(" + ");
+      format!(
+        "precision mediump float;\nuniform float u;\nvoid main() {{ gl_FragColor = vec4({chain}); }}\n"
+      )
+    };
+    compile_shader(&fragment(200), Stage::Fragment, false, caps)
+      .unwrap_or_else(|error| panic!("{error}"));
+    let error = compile_shader(&fragment(3000), Stage::Fragment, false, caps)
+      .expect_err("3000 terms");
+    assert!(error.contains("nests more than"), "{error}");
   }
 }

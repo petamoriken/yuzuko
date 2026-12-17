@@ -9,6 +9,7 @@ publish.workspace = true
 naga = { version = "30", features = ["glsl-in"] }
 pollster.workspace = true
 slotmap = "1"
+stacker = "0.1.25"
 v8.workspace = true
 wgpu = { workspace = true, features = ["naga-ir"] }
 yuzuko_core.workspace = true
