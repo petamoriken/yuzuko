@@ -9221,6 +9221,14 @@ fn reject_essl_declaration(
   if name == "const" && bare_const_uninitialized(tokens, index) {
     return Err("const must be initialized".to_string());
   }
+  // GLSL ES 1.00 folds a comma expression. GLSL ES 3.00 does not, so a
+  // `const` initializer or an array size that uses one fails to compile.
+  if essl3 && name == "const" && const_initializer_has_sequence(tokens, index) {
+    return Err("a sequence operator is not a constant expression".to_string());
+  }
+  if essl3 && is_value_type(name) && array_size_has_sequence(tokens, index) {
+    return Err("a sequence operator is not a constant expression".to_string());
+  }
   // Desktop GLSL allows `int a[2][2]`. GLSL ES 1.00 and 3.00 allow one
   // dimension. `m[0][1]` indexes a matrix and is not a declaration.
   if is_value_type(name) && multidimensional_array(tokens, index) {
@@ -9546,6 +9554,104 @@ fn bare_const_uninitialized(tokens: &[Tok], start: usize) -> bool {
       // qualifies a parameter rather than declaring a value.
       Tok::Sym('{') | Tok::Sym('=') | Tok::Sym(')') => return false,
       Tok::Sym(';') => return true,
+      _ => {}
+    }
+    index += 1;
+  }
+  false
+}
+
+/// A comma inside grouping parentheses. A constructor or call argument
+/// list is not a sequence operator, and neither is a declarator comma.
+fn grouping_comma(tokens: &[Tok], start: usize, end: usize) -> bool {
+  let mut calls = Vec::new();
+  let mut index = start;
+  while index < end && index < tokens.len() {
+    match &tokens[index] {
+      Tok::Sym('(') => {
+        let call = prev_significant(tokens, index).is_some_and(
+          |at| matches!(&tokens[at], Tok::Ident(name) if is_call_name(name)),
+        );
+        calls.push(call);
+      }
+      Tok::Sym(')') => {
+        calls.pop();
+      }
+      Tok::Sym(',') if calls.last().copied() == Some(false) => return true,
+      _ => {}
+    }
+    index += 1;
+  }
+  false
+}
+
+fn const_initializer_has_sequence(tokens: &[Tok], const_at: usize) -> bool {
+  let mut paren = 0i32;
+  let mut index = const_at + 1;
+  while index < tokens.len() {
+    match &tokens[index] {
+      Tok::Sym('(') => paren += 1,
+      Tok::Sym(')') => {
+        if paren == 0 {
+          return false;
+        }
+        paren -= 1;
+      }
+      Tok::Sym(';') if paren == 0 => return false,
+      Tok::Sym('=') if paren == 0 => {
+        let end = initializer_end(tokens, index + 1);
+        if grouping_comma(tokens, index + 1, end) {
+          return true;
+        }
+        index = end;
+        continue;
+      }
+      _ => {}
+    }
+    index += 1;
+  }
+  false
+}
+
+fn array_size_has_sequence(tokens: &[Tok], type_at: usize) -> bool {
+  let Some(next) = next_significant(tokens, type_at + 1) else {
+    return false;
+  };
+  // `float(1.0)` is a constructor. Its commas are arguments.
+  if matches!(tokens[next], Tok::Sym('(')) {
+    return false;
+  }
+  let mut paren = 0i32;
+  let mut index = type_at + 1;
+  while index < tokens.len() {
+    match &tokens[index] {
+      Tok::Sym('(') => paren += 1,
+      Tok::Sym(')') => {
+        if paren == 0 {
+          break;
+        }
+        paren -= 1;
+      }
+      Tok::Sym(';' | '{') if paren == 0 => break,
+      Tok::Sym('[') if paren == 0 => {
+        let mut depth = 1i32;
+        let mut cursor = index + 1;
+        while cursor < tokens.len() && depth > 0 {
+          match &tokens[cursor] {
+            Tok::Sym('[') => depth += 1,
+            Tok::Sym(']') => depth -= 1,
+            _ => {}
+          }
+          if depth == 0 {
+            break;
+          }
+          cursor += 1;
+        }
+        if grouping_comma(tokens, index + 1, cursor) {
+          return true;
+        }
+        index = cursor;
+      }
       _ => {}
     }
     index += 1;
@@ -11397,6 +11503,59 @@ void main() {
     assert!(compiled.contains("return (((v.x == 0.0"), "{compiled}");
     assert!(compiled.contains(": false);"), "{compiled}");
     assert!(!compiled.contains("&&"), "{compiled}");
+  }
+
+  #[test]
+  fn essl3_sequence_is_not_a_constant_expression() {
+    let caps = ShaderCaps::default();
+    let constant = "\
+#version 300 es
+precision mediump float;
+void main() {
+  const float a = (0.0, 1.0);
+}
+";
+    let error = compile_shader(constant, Stage::Fragment, true, caps)
+      .expect_err("const sequence");
+    assert!(
+      error.contains("a sequence operator is not a constant expression"),
+      "{error}"
+    );
+    let array = "\
+#version 300 es
+precision mediump float;
+void main() {
+  float a[(2, 3)];
+}
+";
+    let error = compile_shader(array, Stage::Fragment, true, caps)
+      .expect_err("array sequence");
+    assert!(
+      error.contains("a sequence operator is not a constant expression"),
+      "{error}"
+    );
+    let kept = "\
+#version 300 es
+precision mediump float;
+out vec4 result;
+void main() {
+  const float a = vec2(0.0, 1.0).x;
+  float b = (0.0, 1.0);
+  result = vec4(a, b, 0.0, 1.0);
+}
+";
+    compile_shader(kept, Stage::Fragment, true, caps)
+      .expect("a call comma and a non-const sequence still compile");
+    let essl1 = "\
+precision mediump float;
+void main() {
+  const float a = (0.0, 1.0);
+  float b[(2, 3)];
+  gl_FragColor = vec4(a, b[0], 0.0, 1.0);
+}
+";
+    compile_shader(essl1, Stage::Fragment, false, caps)
+      .expect("GLSL ES 1.00 still folds a sequence");
   }
 
   #[test]
