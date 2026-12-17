@@ -174,6 +174,8 @@ pub struct SamplerUniform {
   pub sampler_binding: u32,
   pub vertex: bool,
   pub fragment: bool,
+  /// Base of the texture and sampler names in the translated source.
+  pub stem: String,
 }
 
 /// A sampler declared as a field. Desktop GLSL has no opaque struct member,
@@ -443,6 +445,7 @@ fn prepare_with(
       let sampler_binding = next;
       next += 1;
       sampler_uniforms.push(SamplerUniform {
+        stem: sampler_stem_of(&name, element, count),
         name: name.clone(),
         element,
         count,
@@ -455,6 +458,7 @@ fn prepare_with(
       });
     }
   }
+  disambiguate_sampler_stems(&mut sampler_uniforms);
   let samplers = sampler_uniforms;
   let blocks = blocks
     .into_iter()
@@ -2191,12 +2195,41 @@ fn glsl_ident(name: &str) -> String {
 }
 
 fn sampler_stems(sampler: &SamplerUniform) -> (String, String) {
-  let stem = if sampler.count > 1 {
-    format!("{}_{}", glsl_ident(&sampler.name), sampler.element)
-  } else {
-    glsl_ident(&sampler.name)
-  };
+  let stem = &sampler.stem;
   (format!("{stem}_yz_tex"), format!("{stem}_yz_samp"))
+}
+
+/// `u[1]` and a sampler named `u_1` both read as `u_1`. A stem two samplers
+/// share takes the texture binding, so each keeps its own pair.
+fn sampler_stem_of(name: &str, element: u32, count: u32) -> String {
+  if count > 1 {
+    format!("{}_{element}", glsl_ident(name))
+  } else {
+    glsl_ident(name)
+  }
+}
+
+fn disambiguate_sampler_stems(samplers: &mut [SamplerUniform]) {
+  let mut seen: HashMap<String, usize> = HashMap::new();
+  for sampler in samplers.iter() {
+    *seen.entry(sampler.stem.clone()).or_default() += 1;
+  }
+  let mut taken: HashSet<String> = seen
+    .iter()
+    .filter(|(_, count)| **count == 1)
+    .map(|(stem, _)| stem.clone())
+    .collect();
+  for sampler in samplers.iter_mut() {
+    if seen[&sampler.stem] == 1 {
+      continue;
+    }
+    let mut stem = format!("{}_yz{}", sampler.stem, sampler.texture_binding);
+    while taken.contains(&stem) {
+      stem.push_str(&format!("_yz{}", sampler.texture_binding));
+    }
+    taken.insert(stem.clone());
+    sampler.stem = stem;
+  }
 }
 
 fn emit_sampler(sampler: &SamplerUniform) -> String {
@@ -25883,5 +25916,29 @@ void main() {
         .unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(compiled.matches("i++").count(), 1, "{compiled}");
     assert!(compiled.contains("yz_load_m(int(i++))"), "{compiled}");
+  }
+
+  #[test]
+  fn sampler_names_do_not_collide() {
+    let vertex = "attribute vec4 p;\nvoid main() { gl_Position = p; }\n";
+    let fragment = "precision mediump float;\nuniform sampler2D u[2];\nuniform sampler2D u_1;\nuniform sampler2D u_1_yz2;\nvoid main() { gl_FragColor = texture2D(u[1], vec2(0.0)) + texture2D(u_1, vec2(0.0)) + texture2D(u_1_yz2, vec2(0.0)); }\n";
+    let (_, fragment) = compile_pair(vertex, fragment);
+    let declared = fragment
+      .source
+      .lines()
+      .filter(|line| line.contains("uniform texture2D"))
+      .collect::<Vec<_>>();
+    let names = declared
+      .iter()
+      .filter_map(|line| line.split(' ').next_back())
+      .collect::<HashSet<_>>();
+    assert_eq!(names.len(), 4, "{}", fragment.source);
+    assert!(
+      !fragment
+        .source
+        .contains("sampler2D(u_1_yz_tex, u_1_yz_samp)"),
+      "{}",
+      fragment.source
+    );
   }
 }
