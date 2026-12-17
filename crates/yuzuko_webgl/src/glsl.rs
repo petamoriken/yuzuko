@@ -821,6 +821,11 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   // function. Each overload is renamed, and each call follows the struct
   // the argument was declared with.
   let tokens = lower_identical_struct_overloads(&tokens, input.plan);
+  // naga resolves a left-deep arithmetic tree by recursing on the left
+  // operand. A few hundred additions overflow the calling thread. The same
+  // value is a sequence of assignments, which its statement parser walks
+  // in a loop. A longer chain fails to compile.
+  let tokens = lower_long_arithmetic(tokens)?;
   if !swizzle_helpers.is_empty() {
     source.push_str(&swizzle_helpers);
   }
@@ -15905,6 +15910,411 @@ fn next_bounded(tokens: &[Tok], mut index: usize, end: usize) -> Option<usize> {
   None
 }
 
+const ARITHMETIC_CHAIN: usize = 16;
+const ARITHMETIC_MAX: usize = 256;
+
+struct ChainOp {
+  start: usize,
+  end: usize,
+}
+
+/// A left-associative `+`, `-`, `*`, `/`, or `%` chain longer than
+/// [`ARITHMETIC_CHAIN`] becomes one assignment per operator. More than
+/// [`ARITHMETIC_MAX`] operators fails to compile.
+fn lower_long_arithmetic(tokens: Vec<Tok>) -> Result<Vec<Tok>, String> {
+  let arithmetic = tokens
+    .iter()
+    .filter(|token| matches!(token, Tok::Sym('+' | '-' | '*' | '/' | '%')))
+    .count();
+  if arithmetic <= ARITHMETIC_CHAIN {
+    return Ok(tokens);
+  }
+  let mut out = Vec::with_capacity(tokens.len());
+  let mut index = 0;
+  let mut paren = 0i32;
+  let mut temps = 0u32;
+  while index < tokens.len() {
+    if paren == 0
+      && plain_assign(&tokens, index)
+      && let Some(next) =
+        split_arithmetic(&tokens, index, &mut temps, &mut out)?
+    {
+      index = next;
+      continue;
+    }
+    match &tokens[index] {
+      Tok::Sym('(') => paren += 1,
+      Tok::Sym(')') => paren -= 1,
+      _ => {}
+    }
+    out.push(tokens[index].clone());
+    index += 1;
+  }
+  Ok(out)
+}
+
+fn split_arithmetic(
+  tokens: &[Tok],
+  eq: usize,
+  temps: &mut u32,
+  out: &mut Vec<Tok>,
+) -> Result<Option<usize>, String> {
+  let Some(rhs) = next_code(tokens, eq + 1) else {
+    return Ok(None);
+  };
+  let Some(rhs_end) = parse_expr(tokens, rhs, 3) else {
+    return Ok(None);
+  };
+  let Some(semi) = next_code(tokens, rhs_end) else {
+    return Ok(None);
+  };
+  if !matches!(tokens.get(semi), Some(Tok::Sym(';'))) {
+    return Ok(None);
+  }
+  let (start, end) = unwrap_expr(tokens, rhs, rhs_end);
+  let spine = arithmetic_spine(tokens, start, end);
+  if spine.is_empty() || spine.len() <= ARITHMETIC_CHAIN {
+    return Ok(None);
+  }
+  if spine.len() > ARITHMETIC_MAX
+    || term_is_too_deep(tokens, start, end, &spine)
+  {
+    return Err("an arithmetic expression is too long".to_string());
+  }
+  let Some((name_at, name)) = assign_name(tokens, eq) else {
+    return Err("an arithmetic expression is too long".to_string());
+  };
+  let mentions = span_mentions(tokens, spine[0].end, end, &name);
+  let is_const = const_before(tokens, name_at);
+  if is_const || mentions {
+    let Some(ty) = value_type(tokens, name_at, &name) else {
+      return Err("an arithmetic expression is too long".to_string());
+    };
+    let temp = emit_const_or_temp(
+      &ArithmeticChain {
+        tokens,
+        start,
+        end,
+        spine: &spine,
+      },
+      &ty,
+      is_const,
+      temps,
+      out,
+    );
+    push_assign_temp(out, &temp);
+    return Ok(Some(semi + 1));
+  }
+  emit_accumulator(tokens, start, end, &spine, &name, out);
+  Ok(Some(semi + 1))
+}
+
+fn term_is_too_deep(
+  tokens: &[Tok],
+  start: usize,
+  end: usize,
+  spine: &[ChainOp],
+) -> bool {
+  let mut cursor = start;
+  for op in spine {
+    if range_arithmetic(tokens, cursor, op.start) > ARITHMETIC_CHAIN {
+      return true;
+    }
+    cursor = op.end;
+  }
+  range_arithmetic(tokens, cursor, end) > ARITHMETIC_CHAIN
+}
+
+fn range_arithmetic(tokens: &[Tok], start: usize, end: usize) -> usize {
+  tokens[start..end]
+    .iter()
+    .filter(|token| matches!(token, Tok::Sym('+' | '-' | '*' | '/' | '%')))
+    .count()
+}
+
+fn emit_accumulator(
+  tokens: &[Tok],
+  start: usize,
+  end: usize,
+  spine: &[ChainOp],
+  name: &str,
+  out: &mut Vec<Tok>,
+) {
+  out.push(Tok::Sym('='));
+  out.push(Tok::Space(" ".to_string()));
+  out.extend_from_slice(&tokens[start..spine[0].start]);
+  out.push(Tok::Sym(';'));
+  out.push(Tok::Space("\n".to_string()));
+  for (index, op) in spine.iter().enumerate() {
+    let term_end = spine.get(index + 1).map(|next| next.start).unwrap_or(end);
+    push_name_assign(out, name);
+    out.extend_from_slice(&tokens[op.start..op.end]);
+    out.push(Tok::Space(" ".to_string()));
+    out.extend_from_slice(&tokens[op.end..term_end]);
+    out.push(Tok::Sym(';'));
+    out.push(Tok::Space("\n".to_string()));
+  }
+}
+
+struct ArithmeticChain<'a> {
+  tokens: &'a [Tok],
+  start: usize,
+  end: usize,
+  spine: &'a [ChainOp],
+}
+
+fn emit_const_or_temp(
+  chain: &ArithmeticChain<'_>,
+  ty: &str,
+  is_const: bool,
+  temps: &mut u32,
+  out: &mut Vec<Tok>,
+) -> String {
+  let prefix = statement_prefix(out);
+  let first = next_temp(temps);
+  push_temp_decl(out, ty, &first, is_const);
+  out.extend_from_slice(&chain.tokens[chain.start..chain.spine[0].start]);
+  out.push(Tok::Sym(';'));
+  out.push(Tok::Space("\n".to_string()));
+  let mut previous = first;
+  for (index, op) in chain.spine.iter().enumerate() {
+    let term_end = chain
+      .spine
+      .get(index + 1)
+      .map(|next| next.start)
+      .unwrap_or(chain.end);
+    let temp = next_temp(temps);
+    push_temp_decl(out, ty, &temp, is_const);
+    out.push(Tok::Ident(previous));
+    out.push(Tok::Space(" ".to_string()));
+    out.extend_from_slice(&chain.tokens[op.start..op.end]);
+    out.push(Tok::Space(" ".to_string()));
+    out.extend_from_slice(&chain.tokens[op.end..term_end]);
+    out.push(Tok::Sym(';'));
+    out.push(Tok::Space("\n".to_string()));
+    previous = temp;
+  }
+  out.extend(prefix);
+  previous
+}
+
+fn next_temp(temps: &mut u32) -> String {
+  let temp = format!("yz_arith_{temps}");
+  *temps += 1;
+  temp
+}
+
+fn push_temp_decl(out: &mut Vec<Tok>, ty: &str, temp: &str, is_const: bool) {
+  if is_const {
+    out.push(Tok::Ident("const".to_string()));
+    out.push(Tok::Space(" ".to_string()));
+  }
+  out.push(Tok::Ident(ty.to_string()));
+  out.push(Tok::Space(" ".to_string()));
+  out.push(Tok::Ident(temp.to_string()));
+  out.push(Tok::Space(" ".to_string()));
+  out.push(Tok::Sym('='));
+  out.push(Tok::Space(" ".to_string()));
+}
+
+fn push_assign_temp(out: &mut Vec<Tok>, temp: &str) {
+  out.push(Tok::Sym('='));
+  out.push(Tok::Space(" ".to_string()));
+  out.push(Tok::Ident(temp.to_string()));
+  out.push(Tok::Sym(';'));
+  out.push(Tok::Space("\n".to_string()));
+}
+
+fn push_name_assign(out: &mut Vec<Tok>, name: &str) {
+  out.push(Tok::Ident(name.to_string()));
+  out.push(Tok::Space(" ".to_string()));
+  out.push(Tok::Sym('='));
+  out.push(Tok::Space(" ".to_string()));
+  out.push(Tok::Ident(name.to_string()));
+  out.push(Tok::Space(" ".to_string()));
+}
+
+fn statement_prefix(out: &mut Vec<Tok>) -> Vec<Tok> {
+  let mut cut = out.len();
+  while cut > 0 {
+    if matches!(out[cut - 1], Tok::Sym(';' | '{' | '}')) {
+      break;
+    }
+    cut -= 1;
+  }
+  out.split_off(cut)
+}
+
+fn plain_assign(tokens: &[Tok], index: usize) -> bool {
+  if !matches!(tokens.get(index), Some(Tok::Sym('='))) {
+    return false;
+  }
+  if matches!(tokens.get(index + 1), Some(Tok::Sym('='))) {
+    return false;
+  }
+  let Some(prev) = prev_significant(tokens, index) else {
+    return false;
+  };
+  !matches!(
+    tokens.get(prev),
+    Some(Tok::Sym(
+      '!' | '<' | '>' | '+' | '-' | '*' | '/' | '%' | '&' | '|' | '^'
+    ))
+  )
+}
+
+fn assign_name(tokens: &[Tok], eq: usize) -> Option<(usize, String)> {
+  let name_at = prev_code(tokens, eq)?;
+  let Tok::Ident(name) = &tokens[name_at] else {
+    return None;
+  };
+  let dotted = prev_code(tokens, name_at)
+    .is_some_and(|at| matches!(tokens[at], Tok::Sym('.' | ']')));
+  if dotted {
+    return None;
+  }
+  Some((name_at, name.clone()))
+}
+
+fn const_before(tokens: &[Tok], name_at: usize) -> bool {
+  let mut index = name_at;
+  while let Some(prev) = prev_code(tokens, index) {
+    match &tokens[prev] {
+      Tok::Sym(';' | '{' | '}') => return false,
+      Tok::Ident(name) if name == "const" => return true,
+      Tok::Ident(_) | Tok::Sym(')') => index = prev,
+      _ => return false,
+    }
+  }
+  false
+}
+
+fn value_type(tokens: &[Tok], name_at: usize, name: &str) -> Option<String> {
+  if let Some(prev) = prev_code(tokens, name_at)
+    && let Tok::Ident(ty) = &tokens[prev]
+    && classify_type(ty).is_some()
+  {
+    return Some(ty.clone());
+  }
+  if let Some(ty) = builtin_value_type(name) {
+    return Some(ty.to_string());
+  }
+  let mut paren = 0i32;
+  let mut index = 0;
+  let mut found = None;
+  while index < name_at {
+    match &tokens[index] {
+      Tok::Sym('(') => paren += 1,
+      Tok::Sym(')') => paren -= 1,
+      Tok::Ident(ty)
+        if paren == 0
+          && classify_type(ty).is_some()
+          && next_code(tokens, index + 1).is_some_and(|at| {
+            matches!(&tokens[at], Tok::Ident(found) if found == name)
+              && next_code(tokens, at + 1)
+                .is_none_or(|after| !matches!(tokens[after], Tok::Sym('(')))
+          }) =>
+      {
+        found = Some(ty.clone());
+      }
+      _ => {}
+    }
+    index += 1;
+  }
+  found
+}
+
+fn builtin_value_type(name: &str) -> Option<&'static str> {
+  match name {
+    "gl_Position" | "gl_FragColor" | "gl_FragCoord" | "yz_frag_color" => {
+      Some("vec4")
+    }
+    "gl_PointCoord" => Some("vec2"),
+    "gl_FragDepth" | "gl_PointSize" => Some("float"),
+    _ => None,
+  }
+}
+
+fn span_mentions(tokens: &[Tok], start: usize, end: usize, name: &str) -> bool {
+  tokens[start..end]
+    .iter()
+    .any(|token| matches!(token, Tok::Ident(found) if found == name))
+}
+
+fn arithmetic_spine(tokens: &[Tok], start: usize, end: usize) -> Vec<ChainOp> {
+  let mut ops = Vec::new();
+  let mut paren = 0i32;
+  let mut bracket = 0i32;
+  let mut index = start;
+  while index < end {
+    match tokens.get(index) {
+      Some(Tok::Sym('(')) => paren += 1,
+      Some(Tok::Sym(')')) => paren -= 1,
+      Some(Tok::Sym('[')) => bracket += 1,
+      Some(Tok::Sym(']')) => bracket -= 1,
+      Some(Tok::Sym(_))
+        if paren == 0 && bracket == 0 && binary_arithmetic(tokens, index) =>
+      {
+        let (op_end, prec) = binop_at(tokens, index).expect("arithmetic");
+        ops.push((index, op_end, prec));
+        index = op_end;
+        continue;
+      }
+      _ => {}
+    }
+    index += 1;
+  }
+  let Some(min) = ops.iter().map(|(_, _, prec)| *prec).min() else {
+    return Vec::new();
+  };
+  ops
+    .into_iter()
+    .filter(|(_, _, prec)| *prec == min)
+    .map(|(start, end, _)| ChainOp { start, end })
+    .collect()
+}
+
+fn binary_arithmetic(tokens: &[Tok], index: usize) -> bool {
+  let Some((end, prec)) = binop_at(tokens, index) else {
+    return false;
+  };
+  if prec < 13 {
+    return false;
+  }
+  if end == index + 1 && matches!(tokens.get(index), Some(Tok::Sym('+' | '-')))
+  {
+    let Some(prev) = prev_significant(tokens, index) else {
+      return false;
+    };
+    return matches!(
+      tokens.get(prev),
+      Some(Tok::Ident(_) | Tok::Num(_) | Tok::Sym(')' | ']'))
+    );
+  }
+  true
+}
+
+fn unwrap_expr(
+  tokens: &[Tok],
+  mut start: usize,
+  mut end: usize,
+) -> (usize, usize) {
+  while let Some(open) = next_code(tokens, start) {
+    if open >= end || !matches!(tokens.get(open), Some(Tok::Sym('('))) {
+      break;
+    }
+    let Some(close) = matching_forward(tokens, open, '(', ')') else {
+      break;
+    };
+    if next_code(tokens, close + 1).is_some_and(|at| at < end) {
+      break;
+    }
+    start = open + 1;
+    end = close;
+  }
+  (start, end)
+}
+
 /// `&&` is 6 and `||` is 4. A higher number binds more tightly.
 fn lower_short_circuit(mut tokens: Vec<Tok>) -> Vec<Tok> {
   if find_logical(&tokens, 0).is_none() {
@@ -16754,6 +17164,40 @@ mod tests {
     let over = compile_shader(&overflow, Stage::Vertex, false, caps)
       .expect_err("1025 bool uniforms");
     assert!(over.contains("MAX_UNIFORM_VECTORS"), "{over}");
+  }
+
+  #[test]
+  fn long_arithmetic_chain_links() {
+    let caps = ShaderCaps::default();
+    let fragment = "precision mediump float;\nvarying vec4 v_varying;\nvoid main(){ gl_FragColor = v_varying; }\n";
+    let link = |vertex: &str| {
+      link_sources(vertex, fragment, false, caps, caps, &HashMap::new())
+        .map(|(vertex, _, _)| vertex.source)
+    };
+    let chain = |ops: usize, step: &str| {
+      let mut expr = String::from("u");
+      for _ in 0..ops {
+        expr.push_str(step);
+      }
+      format!(
+        "attribute vec4 a_position;\nvarying vec4 v_varying;\nuniform vec4 u;\nvoid main() {{\n  v_varying = {expr};\n  gl_Position = a_position;\n}}\n"
+      )
+    };
+    let linked = link(&chain(100, " + u")).expect("100 additions");
+    assert!(linked.contains("v_varying = v_varying +"), "{linked}");
+    let mixed = link(&chain(40, " + u * u")).expect("mixed chain");
+    let flat = mixed.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(flat.contains("v_varying = v_varying + u * u"), "{mixed}");
+    let short = link(
+      "attribute vec4 a_position;\nvarying vec4 v_varying;\nuniform vec4 u;\nvoid main() {\n  v_varying = u + u + u;\n  gl_Position = a_position;\n}\n",
+    )
+    .expect("three additions");
+    assert!(!short.contains("v_varying = v_varying +"), "{short}");
+    assert!(short.contains("u + u + u"), "{short}");
+    let over = link(&chain(300, " + u")).expect_err("300 additions");
+    assert!(over.contains("too long"), "{over}");
+    let bool_array = "attribute vec4 a_position;\nvarying vec4 v_varying;\nuniform bool u_uniform[256];\nvoid main() {\n  v_varying = vec4(u_uniform[255], 0, 0, 0);\n  gl_Position = a_position;\n}\n";
+    link(bool_array).expect("256 bool uniforms");
   }
 
   fn flat_logical(source: &str) -> String {
