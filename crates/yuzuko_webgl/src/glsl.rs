@@ -862,7 +862,7 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   let tokens = order_function_prototypes(tokens);
   // naga's dot, normalize, faceforward, reflect, and refract accept
   // vectors only. A float argument uses the scalar formula.
-  let (tokens, scalar_geometry) = lower_scalar_geometry(tokens);
+  let (tokens, scalar_geometry) = lower_scalar_geometry(tokens, input.plan);
   if !swizzle_helpers.is_empty() {
     source.push_str(&swizzle_helpers);
   }
@@ -20080,8 +20080,23 @@ impl ScalarGeom {
   }
 }
 
-fn lower_scalar_geometry(tokens: Vec<Tok>) -> (Vec<Tok>, String) {
-  let (floats, vectors) = float_and_vector_names(&tokens);
+fn lower_scalar_geometry(tokens: Vec<Tok>, plan: &Plan) -> (Vec<Tok>, String) {
+  let (mut floats, mut vectors) = float_and_vector_names(&tokens);
+  // A uniform is declared in the plan, not in the token stream.
+  for member in plan.members.iter().filter(|member| !member.array) {
+    match member.ty {
+      TypeKind::Scalar(Scalar::Float) => {
+        floats.insert(member.name.clone());
+      }
+      TypeKind::Vector {
+        scalar: Scalar::Float,
+        ..
+      } => {
+        vectors.insert(member.name.clone());
+      }
+      _ => {}
+    }
+  }
   let (out, used) = rewrite_scalar_geometry(&tokens, &floats, &vectors);
   (out, used.source())
 }
@@ -29647,5 +29662,16 @@ void main() {
     let copy = "#version 300 es\nprecision mediump float;\nout vec4 o;\nuniform vec2 a[3];\nvoid main() { vec2 b[3] = a; o = vec4(b[2], float(a.length()), 1.0); }\n";
     compile_shader(copy, Stage::Fragment, true, caps)
       .unwrap_or_else(|error| panic!("{error}"));
+  }
+
+  #[test]
+  fn scalar_geometry_takes_a_float_uniform() {
+    let source = "precision mediump float;\nuniform float u;\nuniform vec3 v;\nvoid main() { gl_FragColor = vec4(dot(u, -u) + normalize(u) + faceforward(u, u, u) + reflect(u, u) + refract(u, u, 0.5), normalize(v).xy, 1.0); }\n";
+    let compiled =
+      compile_shader(source, Stage::Fragment, false, ShaderCaps::default())
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert!(compiled.contains("yz_dot_scalar(u, -u)"), "{compiled}");
+    assert!(compiled.contains("normalize(v)"), "{compiled}");
+    assert!(!compiled.contains("yz_normalize_scalar(v)"), "{compiled}");
   }
 }
