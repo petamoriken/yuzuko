@@ -8904,13 +8904,17 @@ fn relocate_essl1_global_initializers(
   for def in structs {
     names.structs.insert(def.name.clone());
   }
-  let has_main = main_body(&tokens, draw_buffers).is_some();
+  let main_end = main_body(&tokens, draw_buffers).map(|body| body.end);
+  let has_main = main_end.is_some();
   let mut macros = syntax_macros(draw_buffers);
   let mut conds = Vec::new();
   let mut depth = 0i32;
   let mut parens = 0i32;
   let mut out = Vec::with_capacity(tokens.len());
   let mut moved = Vec::new();
+  // Declarations after `main` whose initializers moved into it. Each is
+  // declared before `main` so the assignment sees it.
+  let mut late = Vec::new();
   let mut i = 0;
   while i < tokens.len() {
     if let Tok::Line(text) = &tokens[i] {
@@ -8926,7 +8930,12 @@ fn relocate_essl1_global_initializers(
       && let Some(split) = split_global_initializer(&tokens, i, &names)?
       && has_main
     {
-      out.extend(split.kept);
+      if main_end.is_some_and(|end| i > end) && !split.moved.is_empty() {
+        late.extend(split.kept);
+        late.push(Tok::Space("\n".to_string()));
+      } else {
+        out.extend(split.kept);
+      }
       moved.extend(split.moved);
       i = split.next;
       continue;
@@ -8942,7 +8951,19 @@ fn relocate_essl1_global_initializers(
     return Ok(out);
   };
   let mut with_main = Vec::with_capacity(out.len() + moved.len() * 4);
-  with_main.extend_from_slice(&out[..body.start]);
+  if late.is_empty() {
+    with_main.extend_from_slice(&out[..body.start]);
+  } else {
+    // `void main ( ) {`: the return type starts the definition.
+    let head = prev_significant(&out, body.start - 1)
+      .and_then(|close| matching_open(&out, close))
+      .and_then(|open| prev_significant(&out, open))
+      .and_then(|name| prev_significant(&out, name))
+      .unwrap_or(body.start);
+    with_main.extend_from_slice(&out[..head]);
+    with_main.extend(late);
+    with_main.extend_from_slice(&out[head..body.start]);
+  }
   for (name, init) in moved {
     with_main.push(Tok::Space("\n".to_string()));
     with_main.push(Tok::Ident(name));
@@ -29417,5 +29438,22 @@ void main() {
     // The program reports a uniform by its name, which is kept.
     let uniform = "precision mediump float;\nuniform float sample;\nvoid main() { gl_FragColor = vec4(sample); }\n";
     assert!(compile_shader(uniform, Stage::Fragment, false, caps).is_err());
+  }
+
+  #[test]
+  fn a_global_after_main_is_declared_before_its_initializer_runs() {
+    let source = "precision mediump float;\nuniform float u;\nfloat g();\nvoid main() { gl_FragColor = vec4(g()); }\nfloat x = u * 2.0;\nfloat y = x + 1.0;\nfloat g() { return y; }\n";
+    let compiled =
+      compile_shader(source, Stage::Fragment, false, ShaderCaps::default())
+        .unwrap_or_else(|error| panic!("{error}"));
+    let flat = normalize_ws(&compiled);
+    let declared = flat.find("float x").expect("x");
+    let main = flat.find("void main").expect("main");
+    assert!(declared < main, "{compiled}");
+    assert!(
+      flat.find("x = u * 2.0").expect("x")
+        < flat.find("y = x + 1.0").expect("y"),
+      "{compiled}"
+    );
   }
 }
