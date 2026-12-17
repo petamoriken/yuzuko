@@ -4233,6 +4233,34 @@ fn extract_with(
       && cond_live(&conds)
       && matches!(&tokens[i], Tok::Ident(name) if name == "uniform")
     {
+      if let Some(struct_at) = uniform_struct_at(&tokens, i) {
+        let defined =
+          parse_uniform_struct(&tokens, struct_at, &macros, &mut anon_struct)?;
+        let next = defined.next;
+        note_struct(&mut structs, defined.def)?;
+        let mut uniform_tokens = vec![
+          Tok::Ident("uniform".to_string()),
+          Tok::Space(" ".to_string()),
+        ];
+        uniform_tokens.extend(defined.instances);
+        let parsed = parse_uniform(&uniform_tokens, 0, &structs, &macros)?;
+        let UniformKind::Loose(decls) = parsed.kind else {
+          return Err("expected a uniform name".to_string());
+        };
+        if let Some(start) = layout_start_at_end(&out) {
+          out.truncate(start);
+        }
+        for decl in decls {
+          match decl.ty {
+            TypeKind::Sampler(kind) => {
+              samplers.push((decl.name, kind, decl.count, decl.array));
+            }
+            _ => members.push(decl),
+          }
+        }
+        i = next;
+        continue;
+      }
       let binding = layout_binding_at_end(&out);
       let parsed = parse_uniform(&tokens, i, &structs, &macros)?;
       match parsed.kind {
@@ -4783,6 +4811,47 @@ fn uniform_array_length(
     return Err("uniform array length must be positive".to_string());
   }
   Ok(value)
+}
+
+/// `uniform struct ...` defines a struct type. A `{` with no name is an
+/// unnamed struct. naga rejects that form, so the declaration is given a
+/// name and becomes an ordinary struct uniform.
+fn uniform_struct_at(tokens: &[Tok], uniform_at: usize) -> Option<usize> {
+  let type_at = next_significant(tokens, uniform_at + 1)?;
+  let Tok::Ident(name) = &tokens[type_at] else {
+    return None;
+  };
+  (name == "struct").then_some(type_at)
+}
+
+fn parse_uniform_struct(
+  tokens: &[Tok],
+  struct_at: usize,
+  macros: &HashMap<String, MacroDef>,
+  anon_struct: &mut u32,
+) -> Result<ParsedStruct, String> {
+  let next = next_significant(tokens, struct_at + 1)
+    .ok_or_else(|| "expected a struct name".to_string())?;
+  if !matches!(tokens[next], Tok::Sym('{')) {
+    return parse_struct(tokens, struct_at, macros);
+  }
+  let name = format!("yz_anon_{anon_struct}");
+  *anon_struct += 1;
+  let mut synthetic = Vec::with_capacity(tokens.len() - next + 3);
+  synthetic.push(tokens[struct_at].clone());
+  synthetic.push(Tok::Space(" ".to_string()));
+  synthetic.push(Tok::Ident(name));
+  synthetic.extend(tokens[next..].iter().cloned());
+  let parsed = parse_struct(&synthetic, 0, macros)?;
+  let tail = parsed
+    .next
+    .checked_sub(3)
+    .ok_or_else(|| "expected ';' after a struct".to_string())?;
+  Ok(ParsedStruct {
+    def: parsed.def,
+    instances: parsed.instances,
+    next: next + tail,
+  })
 }
 
 fn parse_uniform(
@@ -10877,6 +10946,40 @@ mod tests {
       compile_shader(followed, Stage::Vertex, false, ShaderCaps::default())
         .expect("struct uniform followed by a float");
     assert!(source.contains("vec4 yz_struct_pad_0"));
+  }
+
+  #[test]
+  fn unnamed_struct_uniform_links() {
+    let vertex = "uniform struct {\n  float f;\n  vec4 v;\n} u_struct;\nvoid main()\n{\n    gl_Position = u_struct.f * u_struct.v;\n}\n";
+    let fragment = "void main()\n{\n    gl_FragColor = vec4(1.0);\n}\n";
+    let (vertex, _, plan) = link_sources(
+      vertex,
+      fragment,
+      false,
+      ShaderCaps::default(),
+      ShaderCaps::default(),
+      &HashMap::new(),
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    assert!(plan.members.iter().any(|member| member.name == "u_struct"));
+    assert!(
+      plan
+        .structs
+        .iter()
+        .any(|def| def.source.contains("float f"))
+    );
+    assert!(vertex.source.contains("u_struct.f * u_struct.v"));
+    assert!(!vertex.source.contains("struct {"));
+    let named = "uniform struct S {\n  vec4 v;\n} u;\nvoid main() { gl_Position = u.v; }\n";
+    link_sources(
+      named,
+      fragment,
+      false,
+      ShaderCaps::default(),
+      ShaderCaps::default(),
+      &HashMap::new(),
+    )
+    .expect("named struct uniform");
   }
 
   #[test]
