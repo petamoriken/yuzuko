@@ -2430,7 +2430,8 @@ float yz_refract_scalar(float i, float n, float eta) { float d = n * i; float k 
 /// A user function parameter. `sampler` is set when naga must receive the
 /// separate texture and sampler instead of a combined `sampler2D`.
 struct SamplerSig {
-  params: Vec<Option<(String, SamplerKind)>>,
+  /// Name, kind, and array length of each sampler parameter.
+  params: Vec<Option<(String, SamplerKind, Option<u32>)>>,
 }
 
 struct ParsedFn {
@@ -2445,6 +2446,8 @@ struct ParsedParam {
   end: usize,
   name: String,
   sampler: Option<SamplerKind>,
+  /// Length of a sampler array parameter.
+  count: Option<u32>,
 }
 
 #[derive(Clone)]
@@ -3386,7 +3389,7 @@ fn split_sampler_parameters(
     return Ok(tokens.to_vec());
   }
   let mut out = Vec::new();
-  let mut locals: HashMap<String, SamplerKind> = HashMap::new();
+  let mut locals: HashMap<String, (SamplerKind, Option<u32>)> = HashMap::new();
   let mut macros = builtin_macros();
   let mut conds = Vec::new();
   let mut depth = 0i32;
@@ -3412,7 +3415,9 @@ fn split_sampler_parameters(
         .params
         .iter()
         .filter_map(|param| {
-          param.sampler.map(|kind| (param.name.clone(), kind))
+          param
+            .sampler
+            .map(|kind| (param.name.clone(), (kind, param.count)))
         })
         .collect();
       i = head.paren_end + 1;
@@ -3434,15 +3439,22 @@ fn split_sampler_parameters(
       && locals.contains_key(name)
       && !prev_is_member(tokens, i)
     {
-      let kind = locals[name];
+      let (kind, count) = locals[name];
+      let (stem, next) = match count {
+        Some(count) => {
+          let element = constant_sampler_index(tokens, i, count)?;
+          (format!("{name}_{}", element.0), element.1)
+        }
+        None => (name.clone(), i + 1),
+      };
       out.push(Tok::Ident(kind.ctor_name().to_string()));
       out.push(Tok::Sym('('));
-      out.push(Tok::Ident(format!("{name}_yz_tex")));
+      out.push(Tok::Ident(format!("{stem}_yz_tex")));
       out.push(Tok::Sym(','));
       out.push(Tok::Space(" ".to_string()));
-      out.push(Tok::Ident(format!("{name}_yz_samp")));
+      out.push(Tok::Ident(format!("{stem}_yz_samp")));
       out.push(Tok::Sym(')'));
-      i += 1;
+      i = next;
       continue;
     }
     if live {
@@ -3488,7 +3500,11 @@ fn sampler_signatures(
           params: head
             .params
             .iter()
-            .map(|param| param.sampler.map(|kind| (param.name.clone(), kind)))
+            .map(|param| {
+              param
+                .sampler
+                .map(|kind| (param.name.clone(), kind, param.count))
+            })
             .collect(),
         },
       );
@@ -3589,9 +3605,20 @@ fn parse_function_at(
       }
       _ => return Err("expected a parameter name".to_string()),
     };
+    let mut count = None;
     if let Some(bracket) = next_significant(tokens, end)
       && matches!(tokens[bracket], Tok::Sym('['))
     {
+      count =
+        next_significant(tokens, bracket + 1).and_then(|at| {
+          match &tokens[at] {
+            Tok::Num(text) => int_literal(text).filter(|count| *count > 0),
+            _ => None,
+          }
+        });
+      if sampler.is_some() && count.is_none() {
+        return Err("sampler array length must be an integer".to_string());
+      }
       let mut brackets = 0i32;
       let mut closed = None;
       for (index, token) in tokens.iter().enumerate().skip(bracket) {
@@ -3617,6 +3644,7 @@ fn parse_function_at(
       end,
       name: param_name,
       sampler,
+      count: count.filter(|_| sampler.is_some()),
     });
     match &tokens[sep] {
       Tok::Sym(',') => cursor = sep + 1,
@@ -3643,6 +3671,27 @@ fn parse_function_at(
   }
 }
 
+/// The constant element of `name[i]` in a sampler array parameter, and
+/// the token after `]`.
+fn constant_sampler_index(
+  tokens: &[Tok],
+  name_at: usize,
+  count: u32,
+) -> Result<(u32, usize), String> {
+  let error = || "sampler array index must be constant".to_string();
+  let open = next_significant(tokens, name_at + 1)
+    .filter(|at| matches!(tokens[*at], Tok::Sym('[')))
+    .ok_or_else(error)?;
+  let close = matching_bracket(tokens, open).ok_or_else(error)?;
+  let value = const_int_expr(&tokens[open + 1..close], &HashMap::new())
+    .ok_or_else(error)?;
+  let element = u32::try_from(value)
+    .ok()
+    .filter(|element| *element < count)
+    .ok_or_else(|| "sampler array index is out of range".to_string())?;
+  Ok((element, close + 1))
+}
+
 fn emit_split_params(out: &mut Vec<Tok>, tokens: &[Tok], head: &ParsedFn) {
   for (index, param) in head.params.iter().enumerate() {
     if index > 0 {
@@ -3650,14 +3699,26 @@ fn emit_split_params(out: &mut Vec<Tok>, tokens: &[Tok], head: &ParsedFn) {
       out.push(Tok::Space(" ".to_string()));
     }
     if let Some(kind) = param.sampler {
-      out.push(Tok::Ident(kind.image_type_name().to_string()));
-      out.push(Tok::Space(" ".to_string()));
-      out.push(Tok::Ident(format!("{}_yz_tex", param.name)));
-      out.push(Tok::Sym(','));
-      out.push(Tok::Space(" ".to_string()));
-      out.push(Tok::Ident(kind.sampler_type_name().to_string()));
-      out.push(Tok::Space(" ".to_string()));
-      out.push(Tok::Ident(format!("{}_yz_samp", param.name)));
+      let stems: Vec<String> = match param.count {
+        Some(count) => (0..count)
+          .map(|at| format!("{}_{at}", param.name))
+          .collect(),
+        None => vec![param.name.clone()],
+      };
+      for (at, stem) in stems.iter().enumerate() {
+        if at > 0 {
+          out.push(Tok::Sym(','));
+          out.push(Tok::Space(" ".to_string()));
+        }
+        out.push(Tok::Ident(kind.image_type_name().to_string()));
+        out.push(Tok::Space(" ".to_string()));
+        out.push(Tok::Ident(format!("{stem}_yz_tex")));
+        out.push(Tok::Sym(','));
+        out.push(Tok::Space(" ".to_string()));
+        out.push(Tok::Ident(kind.sampler_type_name().to_string()));
+        out.push(Tok::Space(" ".to_string()));
+        out.push(Tok::Ident(format!("{stem}_yz_samp")));
+      }
     } else {
       out.extend(tokens[param.start..param.end].iter().cloned());
     }
@@ -3669,7 +3730,7 @@ fn rewrite_sampler_call(
   fn_at: usize,
   sig: &SamplerSig,
   plan: &Plan,
-  locals: &HashMap<String, SamplerKind>,
+  locals: &HashMap<String, (SamplerKind, Option<u32>)>,
 ) -> Result<(Vec<Tok>, usize), String> {
   let open = next_significant(tokens, fn_at + 1)
     .ok_or_else(|| "expected '('".to_string())?;
@@ -3692,7 +3753,9 @@ fn rewrite_sampler_call(
       out.push(Tok::Space(" ".to_string()));
     }
     wrote = true;
-    if param.is_some() {
+    if let Some((_, _, Some(count))) = param {
+      out.extend(split_sampler_array(arg, *count, plan, locals)?);
+    } else if param.is_some() {
       out.extend(split_sampler_expr(arg, plan, locals)?);
     } else {
       out.extend(arg.iter().cloned());
@@ -3734,10 +3797,49 @@ fn split_call_args(
   Err("unbalanced function call".to_string())
 }
 
+/// A whole sampler array passed to an array parameter: each element's pair.
+fn split_sampler_array(
+  arg: &[Tok],
+  count: u32,
+  plan: &Plan,
+  locals: &HashMap<String, (SamplerKind, Option<u32>)>,
+) -> Result<Vec<Tok>, String> {
+  let error =
+    || "a sampler array argument must be a uniform or a parameter".to_string();
+  let arg = strip_wrapping_parens(arg);
+  let name = whole_ident(arg).ok_or_else(error)?;
+  let mut stems = Vec::new();
+  if let Some((_, Some(length))) = locals.get(name) {
+    if *length != count {
+      return Err(error());
+    }
+    stems.extend((0..count).map(|at| format!("{name}_{at}")));
+  } else {
+    let elements: Vec<&SamplerUniform> = plan
+      .samplers
+      .iter()
+      .filter(|sampler| sampler.name == name && sampler.array)
+      .collect();
+    if elements.len() != count as usize {
+      return Err(error());
+    }
+    stems.extend(elements.iter().map(|sampler| sampler.stem.clone()));
+  }
+  let mut out = Vec::new();
+  for (at, stem) in stems.iter().enumerate() {
+    if at > 0 {
+      out.push(Tok::Sym(','));
+      out.push(Tok::Space(" ".to_string()));
+    }
+    out.extend(sampler_pair(stem));
+  }
+  Ok(out)
+}
+
 fn split_sampler_expr(
   arg: &[Tok],
   plan: &Plan,
-  locals: &HashMap<String, SamplerKind>,
+  locals: &HashMap<String, (SamplerKind, Option<u32>)>,
 ) -> Result<Vec<Tok>, String> {
   let arg = strip_wrapping_parens(arg);
   let significant = arg
@@ -3746,9 +3848,18 @@ fn split_sampler_expr(
     .collect::<Vec<_>>();
   if let Some(Tok::Ident(name)) = significant.first().map(|token| &**token)
     && significant.len() == 1
-    && locals.contains_key(name)
+    && matches!(locals.get(name), Some((_, None)))
   {
     return Ok(sampler_pair(name));
+  }
+  if let Some(name_at) = next_significant(arg, 0)
+    && let Tok::Ident(name) = &arg[name_at]
+    && let Some((_, Some(count))) = locals.get(name)
+  {
+    let (element, end) = constant_sampler_index(arg, name_at, *count)?;
+    if next_significant(arg, end).is_none() {
+      return Ok(sampler_pair(&format!("{name}_{element}")));
+    }
   }
   if let Some(sampler) = sampler_from_arg(arg, plan)? {
     let (tex_name, samp_name) = sampler_stems(sampler);
@@ -27695,5 +27806,35 @@ void main() {
           .unwrap_or_else(|error| panic!("{source}: {error}"));
       assert!(compiled.contains("yz_user_texture"), "{compiled}");
     }
+  }
+
+  #[test]
+  fn a_sampler_array_parameter_takes_each_element() {
+    let vertex = "attribute vec4 p;\nvoid main() { gl_Position = p; }\n";
+    let fragments = [
+      "precision mediump float;\nuniform sampler2D u[2];\nvec4 f(sampler2D s[2]) { return texture2D(s[1], vec2(0.5)); }\nvoid main() { gl_FragColor = f(u); }\n",
+      "precision mediump float;\nuniform sampler2D u[2];\nvec4 g(sampler2D t) { return texture2D(t, vec2(0.5)); }\nvec4 f(sampler2D s[2]) { return g(s[0]) + texture2D(s[1], vec2(0.5)); }\nvec4 h(sampler2D s[2]) { return f(s); }\nvoid main() { gl_FragColor = h(u); }\n",
+    ];
+    for fragment in fragments {
+      link_sources(
+        vertex,
+        fragment,
+        false,
+        ShaderCaps::default(),
+        ShaderCaps::default(),
+        &HashMap::new(),
+      )
+      .unwrap_or_else(|error| panic!("{fragment}: {error}"));
+    }
+    let dynamic = "precision mediump float;\nuniform sampler2D u[2];\nuniform int i;\nvec4 f(sampler2D s[2]) { return texture2D(s[i], vec2(0.5)); }\nvoid main() { gl_FragColor = f(u); }\n";
+    link_sources(
+      vertex,
+      dynamic,
+      false,
+      ShaderCaps::default(),
+      ShaderCaps::default(),
+      &HashMap::new(),
+    )
+    .expect_err("a dynamic index");
   }
 }
