@@ -1573,7 +1573,19 @@ impl Engine {
       self.set_error(INVALID_OPERATION);
       return;
     }
-    if !write_matrix(&mut linked.shadow, &uni, values) {
+    let cells = got_c as usize * got_r as usize;
+    let element = location.element as usize;
+    // A length that is not one or more whole matrices does not write.
+    if cells == 0 || values.is_empty() || !values.len().is_multiple_of(cells) {
+      self.set_error(INVALID_VALUE);
+      return;
+    }
+    let sets = values.len() / cells;
+    if element >= uni.count as usize || sets > uni.count as usize - element {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    if !write_matrix(&mut linked.shadow, &uni, element, values) {
       self.set_error(INVALID_OPERATION);
       return;
     }
@@ -5181,21 +5193,28 @@ fn read_f32_at(shadow: &[u8], at: usize) -> f32 {
   f32::from_le_bytes(shadow[at..at + 4].try_into().unwrap())
 }
 
-fn write_matrix(shadow: &mut [u8], uni: &UniCopy, values: &[f32]) -> bool {
+fn write_matrix(
+  shadow: &mut [u8],
+  uni: &UniCopy,
+  element: usize,
+  values: &[f32],
+) -> bool {
   let UniKind::Mat { columns, rows } = uni.kind else {
     return false;
   };
   let columns = columns as usize;
   let rows = rows as usize;
-  let need = columns * rows * uni.count.max(1) as usize;
-  if values.len() < need {
+  let cells = columns * rows;
+  if cells == 0 || !values.len().is_multiple_of(cells) {
     return false;
   }
-  for set in 0..uni.count.max(1) as usize {
-    let base = uni.offset as usize + set * uni.stride.max(1) as usize;
+  let sets = values.len() / cells;
+  for set in 0..sets {
+    let base =
+      uni.offset as usize + (element + set) * uni.stride.max(1) as usize;
     for column in 0..columns {
       for row in 0..rows {
-        let value = values[set * columns * rows + column * rows + row];
+        let value = values[set * cells + column * rows + row];
         let at = base + column * 16 + row * 4;
         if at + 4 > shadow.len() {
           return false;

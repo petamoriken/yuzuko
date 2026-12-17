@@ -2421,6 +2421,46 @@ mod tests {
     engine.draw_arrays(4, 0, 3);
     let red = engine.read_rgba(0, 0, 1, 1, RGBA, UNSIGNED_BYTE).unwrap();
     assert_eq!(red, vec![255, 0, 0, 255], "err {}", engine.error());
+    engine.uniform_matrix(location, 2, 2, false, &[0.0, 0.0]);
+    assert_eq!(engine.error(), 0x0501, "short matrix");
+    engine.uniform_matrix(location, 2, 2, false, &[0.0, 0.0, 1.0, 0.0, 1.0]);
+    assert_eq!(engine.error(), 0x0501, "extra component");
+    engine.uniform_matrix(
+      location,
+      2,
+      2,
+      false,
+      &[0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+    );
+    assert_eq!(engine.error(), 0x0502, "two matrices for one mat2");
+  }
+
+  #[test]
+  fn mat2_array_element_uniform_colors_the_fragment() {
+    let mut engine = Engine::create(1, 1, 1, Attrs::default()).expect("gpu");
+    let buffer = engine.create_buffer();
+    engine.bind_buffer(0x8892, buffer);
+    engine.buffer_data(0x8892, &f32_bytes(&[-1.0, -1.0, 3.0, -1.0, -1.0, 3.0]));
+    let program = link_pair(
+      &mut engine,
+      "attribute vec2 a_pos;\nvoid main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+      "precision mediump float;\nuniform mat2 uRotation[2];\nvoid main(){ vec2 column = uRotation[1] * vec2(0.0, 1.0); gl_FragColor = vec4(column.x, column.y, 0.0, 1.0); }\n",
+    );
+    let attrib = engine.attrib_location(program, "a_pos") as u32;
+    engine.vertex_attrib_pointer(attrib, 2, 0x1406, false, 0, 0);
+    engine.enable_vertex_attrib(attrib);
+    let first = engine.uniform_location(program, "uRotation[0]");
+    let second = engine.uniform_location(program, "uRotation[1]");
+    assert_ne!(first, 0);
+    assert_ne!(second, 0);
+    engine.uniform_matrix(first, 2, 2, false, &[0.0, 1.0, 0.0, 0.0]);
+    engine.draw_arrays(4, 0, 3);
+    let untouched = engine.read_rgba(0, 0, 1, 1, RGBA, UNSIGNED_BYTE).unwrap();
+    assert_eq!(untouched, vec![0, 0, 0, 255], "err {}", engine.error());
+    engine.uniform_matrix(second, 2, 2, false, &[0.0, 0.0, 1.0, 0.0]);
+    engine.draw_arrays(4, 0, 3);
+    let red = engine.read_rgba(0, 0, 1, 1, RGBA, UNSIGNED_BYTE).unwrap();
+    assert_eq!(red, vec![255, 0, 0, 255], "err {}", engine.error());
   }
 
   #[test]
