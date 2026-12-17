@@ -4435,6 +4435,35 @@ mod tests {
   }
 
   #[test]
+  fn default_transform_feedback_binding_is_empty() {
+    let mut engine = Engine::create(2, 1, 1, Attrs::default()).expect("gpu");
+    assert_eq!(engine.bound_feedback_key(), 0);
+    engine.delete_transform_feedback(0);
+    assert_eq!(engine.error(), 0);
+    assert_eq!(engine.bound_feedback_key(), 0);
+
+    let feedback = engine.create_transform_feedback();
+    assert!(!engine.has_transform_feedback(feedback));
+    engine.bind_transform_feedback(0x8E22, feedback);
+    assert_eq!(engine.error(), 0);
+    assert!(engine.has_transform_feedback(feedback));
+    assert_eq!(engine.bound_feedback_key(), feedback);
+    engine.bind_transform_feedback(0x8E22, 0);
+    assert_eq!(engine.error(), 0);
+    assert_eq!(engine.bound_feedback_key(), 0);
+    assert!(engine.has_transform_feedback(feedback));
+
+    engine.bind_transform_feedback(0x8E22, feedback);
+    engine.delete_transform_feedback(feedback);
+    assert_eq!(engine.error(), 0);
+    assert!(!engine.has_transform_feedback(feedback));
+    assert_eq!(engine.bound_feedback_key(), 0);
+    engine.bind_transform_feedback(0x8E22, feedback);
+    assert_eq!(engine.error(), INVALID_OPERATION);
+    assert_eq!(engine.bound_feedback_key(), 0);
+  }
+
+  #[test]
   fn webgl1_extensions_stay_off_until_enabled() {
     let mut engine = Engine::create(1, 1, 1, Attrs::default()).expect("gpu");
     engine.draw_elements(4, 1, 0x1405, 0);

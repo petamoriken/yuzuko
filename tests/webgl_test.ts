@@ -3683,15 +3683,32 @@ Yuzuko.test("queries, transform feedback, and compressed 3D", () => {
   );
   assert(gl.getParameter(gl.MAX_TEXTURE_LOD_BIAS) === 16, "lod bias");
   assert(gl.getError() === gl.NO_ERROR, "lod bias error");
-  const bound = gl.getParameter(gl.TRANSFORM_FEEDBACK_BINDING);
-  assert(bound instanceof WebGLTransformFeedback, "default object");
-  assert(gl.isTransformFeedback(bound), "default live");
-  gl.deleteTransformFeedback(bound);
-  assert(gl.getError() === gl.INVALID_OPERATION, "keep default");
-  assert(gl.isTransformFeedback(bound), "default stays");
   assert(
-    gl.getParameter(gl.TRANSFORM_FEEDBACK_BINDING) === bound,
-    "still bound",
+    gl.getParameter(gl.TRANSFORM_FEEDBACK_BINDING) === null,
+    "default binding",
+  );
+  gl.deleteTransformFeedback(null);
+  assert(gl.getError() === gl.NO_ERROR, "delete null");
+  const feedback = gl.createTransformFeedback();
+  assert(feedback && !gl.isTransformFeedback(feedback), "unbound feedback");
+  gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, feedback);
+  assert(gl.isTransformFeedback(feedback), "bound feedback");
+  assert(
+    gl.getParameter(gl.TRANSFORM_FEEDBACK_BINDING) === feedback,
+    "bound query",
+  );
+  gl.deleteTransformFeedback(feedback);
+  assert(gl.getError() === gl.NO_ERROR, "delete bound");
+  assert(!gl.isTransformFeedback(feedback), "deleted feedback");
+  assert(
+    gl.getParameter(gl.TRANSFORM_FEEDBACK_BINDING) === null,
+    "binding cleared",
+  );
+  gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, feedback);
+  assert(gl.getError() === gl.INVALID_OPERATION, "bind deleted");
+  assert(
+    gl.getParameter(gl.TRANSFORM_FEEDBACK_BINDING) === null,
+    "binding stays clear",
   );
 
   const covered = link(

@@ -3824,7 +3824,12 @@ impl Engine {
   }
 
   pub fn bound_feedback_key(&self) -> u64 {
-    self.draw.bound_feedback.data().as_ffi()
+    // The default object is the null handle.
+    if self.draw.bound_feedback == self.draw.default_feedback {
+      0
+    } else {
+      self.draw.bound_feedback.data().as_ffi()
+    }
   }
 
   pub fn feedback_buffer_binding(&self) -> u64 {
