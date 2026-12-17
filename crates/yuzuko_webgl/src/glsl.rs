@@ -828,11 +828,12 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   // A type name at the start of a for condition is read as a declaration.
   // A constructor is an expression, so the condition is parenthesized.
   let tokens = lower_for_condition_constructors(&tokens, input.plan);
-  // naga rejects `vec2`, `vec3`, and `vec4` of a scalar bool. `float` of
-  // that bool compiles, and the constructor then splats the float.
-  let tokens = lower_bool_vector_constructors(&tokens);
+  // naga rejects a float, int, or uint vector of a scalar bool. `float` or
+  // `uint` of that bool compiles, `int` of it is lowered next, and the
+  // constructor then splats the scalar.
+  let tokens = lower_bool_vector_constructors(&tokens, input.plan);
   // naga rejects `int` of a bool. The value is 1 or 0.
-  let tokens = lower_int_from_bool(&tokens);
+  let tokens = lower_int_from_bool(&tokens, input.plan);
   // A one-argument matrix constructor repeats a vector as every column.
   // `mat2` of one `vec4` is that vector, column by column. The argument
   // may be a `vec4` variable, arithmetic on one, or a call that returns
@@ -18692,7 +18693,9 @@ fn constructor_type(name: &str, plan: &Plan) -> bool {
 
 /// A one-argument `vec2`, `vec3`, or `vec4` of a scalar bool becomes
 /// `vecN(float(...))`. A boolean uniform is already `(name != 0)`.
-fn lower_int_from_bool(tokens: &[Tok]) -> Vec<Tok> {
+fn lower_int_from_bool(tokens: &[Tok], plan: &Plan) -> Vec<Tok> {
+  let declared = resolve_declarations(tokens, &plan.structs);
+  let types = ValueTypes::new(tokens, &declared, plan);
   let mut out = Vec::with_capacity(tokens.len());
   let mut index = 0;
   while index < tokens.len() {
@@ -18700,7 +18703,8 @@ fn lower_int_from_bool(tokens: &[Tok]) -> Vec<Tok> {
       && let Some(open) = next_significant(tokens, index + 1)
       && matches!(tokens.get(open), Some(Tok::Sym('(')))
       && let Some(close) = closing_delimiter(tokens, open, '(', ')')
-      && scalar_bool_argument(&tokens[open + 1..close])
+      && (scalar_bool_argument(&tokens[open + 1..close])
+        || types.is_bool(open + 1, close))
     {
       out.push(Tok::Sym('('));
       out.extend_from_slice(&tokens[open + 1..close]);
@@ -18731,20 +18735,28 @@ fn int_constructor_name(tokens: &[Tok], index: usize) -> bool {
       .is_some_and(|at| matches!(tokens[at], Tok::Sym('.')))
 }
 
-fn lower_bool_vector_constructors(tokens: &[Tok]) -> Vec<Tok> {
+fn lower_bool_vector_constructors(tokens: &[Tok], plan: &Plan) -> Vec<Tok> {
+  let declared = resolve_declarations(tokens, &plan.structs);
+  let types = ValueTypes::new(tokens, &declared, plan);
   let mut out = Vec::with_capacity(tokens.len());
   let mut index = 0;
   while index < tokens.len() {
-    if float_vector_name(tokens, index)
+    if numeric_vector_name(tokens, index)
       && let Some(open) = next_significant(tokens, index + 1)
       && matches!(tokens.get(open), Some(Tok::Sym('(')))
       && let Some(close) = closing_delimiter(tokens, open, '(', ')')
-      && scalar_bool_argument(&tokens[open + 1..close])
+      && (scalar_bool_argument(&tokens[open + 1..close])
+        || types.is_bool(open + 1, close))
     {
+      let scalar = match &tokens[index] {
+        Tok::Ident(name) if name.starts_with('i') => "int",
+        Tok::Ident(name) if name.starts_with('u') => "uint",
+        _ => "float",
+      };
       out.push(tokens[index].clone());
       out.extend_from_slice(&tokens[index + 1..open]);
       out.push(Tok::Sym('('));
-      out.push(Tok::Ident("float".to_string()));
+      out.push(Tok::Ident(scalar.to_string()));
       out.push(Tok::Sym('('));
       out.extend_from_slice(&tokens[open + 1..close]);
       out.push(Tok::Sym(')'));
@@ -18758,13 +18770,23 @@ fn lower_bool_vector_constructors(tokens: &[Tok]) -> Vec<Tok> {
   out
 }
 
-fn float_vector_name(tokens: &[Tok], index: usize) -> bool {
+fn numeric_vector_name(tokens: &[Tok], index: usize) -> bool {
   let Tok::Ident(name) = &tokens[index] else {
     return false;
   };
-  matches!(name.as_str(), "vec2" | "vec3" | "vec4")
-    && !prev_significant(tokens, index)
-      .is_some_and(|at| matches!(tokens[at], Tok::Sym('.')))
+  matches!(
+    name.as_str(),
+    "vec2"
+      | "vec3"
+      | "vec4"
+      | "ivec2"
+      | "ivec3"
+      | "ivec4"
+      | "uvec2"
+      | "uvec3"
+      | "uvec4"
+  ) && !prev_significant(tokens, index)
+    .is_some_and(|at| matches!(tokens[at], Tok::Sym('.')))
 }
 
 fn scalar_bool_argument(tokens: &[Tok]) -> bool {
@@ -19213,6 +19235,14 @@ impl<'a> ValueTypes<'a> {
       plan,
       arrays,
     }
+  }
+
+  /// A scalar bool variable, field, element, or call.
+  fn is_bool(&self, start: usize, end: usize) -> bool {
+    !depth_zero_comma(&self.tokens[start..end])
+      && self
+        .value(start, end)
+        .is_some_and(|(type_name, array)| type_name == "bool" && !array)
   }
 
   fn shape(&self, start: usize, end: usize) -> Option<ExprShape> {
@@ -29146,6 +29176,24 @@ void main() {
       let compiled = compile_shader(&source, Stage::Fragment, false, caps)
         .unwrap_or_else(|error| panic!("{body}: {error}"));
       assert!(compiled.contains("yz_mat_ctor_"), "{compiled}");
+    }
+  }
+
+  #[test]
+  fn a_vector_of_a_bool_variable_compiles() {
+    let caps = ShaderCaps::default();
+    for body in [
+      "void main() { bool b = u > 0.5; gl_FragColor = vec4(b); }",
+      "void main() { bool b = u > 0.5; ivec2 i = ivec2(b); gl_FragColor = vec4(float(i.x)); }",
+      "struct S { bool b; }; void main() { S s = S(u > 0.5); gl_FragColor = vec4(s.b); }",
+      "bool f() { return u > 0.5; } void main() { gl_FragColor = vec4(f()); }",
+      "void main() { bool a[2]; a[0] = u > 0.5; a[1] = true; gl_FragColor = vec4(a[1]); }",
+      "void main() { bool b = u > 0.5; gl_FragColor = vec4(float(int(b))); }",
+    ] {
+      let source =
+        format!("precision mediump float;\nuniform float u;\n{body}\n");
+      compile_shader(&source, Stage::Fragment, false, caps)
+        .unwrap_or_else(|error| panic!("{body}: {error}"));
     }
   }
 }
