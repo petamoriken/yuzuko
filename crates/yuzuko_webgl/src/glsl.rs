@@ -5022,7 +5022,8 @@ fn expand_token_list(
 }
 
 fn split_macro_args(tokens: &[Tok]) -> Vec<Vec<Tok>> {
-  if tokens.is_empty() {
+  // `F( )` passes no argument, as `F()` does.
+  if tokens.iter().all(|token| matches!(token, Tok::Space(_))) {
     return Vec::new();
   }
   let mut args = Vec::new();
@@ -13268,16 +13269,75 @@ fn source_has_long_identifier(source: &str, max: usize) -> bool {
   false
 }
 
+/// GLSL ES 3.00 joins a line that ends in `\` with the next. GLSL ES 1.00
+/// has no `\`, so its source is unchanged. Each removed line break is
+/// restored after the joined line, so later lines keep their numbers.
+fn splice_lines(source: &str) -> std::borrow::Cow<'_, str> {
+  if !source.contains("\\\n") && !source.contains("\\\r\n")
+    || !declares_essl3(source)
+  {
+    return std::borrow::Cow::Borrowed(source);
+  }
+  let mut out = String::with_capacity(source.len());
+  let mut pending = 0usize;
+  let mut chars = source.chars().peekable();
+  while let Some(c) = chars.next() {
+    if c == '\\' {
+      if chars.peek() == Some(&'\n') {
+        chars.next();
+        pending += 1;
+        continue;
+      }
+      if chars.peek() == Some(&'\r') {
+        let mut ahead = chars.clone();
+        ahead.next();
+        if ahead.peek() == Some(&'\n') {
+          chars.next();
+          chars.next();
+          pending += 1;
+          continue;
+        }
+      }
+    }
+    out.push(c);
+    if c == '\n' {
+      for _ in 0..pending {
+        out.push('\n');
+      }
+      pending = 0;
+    }
+  }
+  std::borrow::Cow::Owned(out)
+}
+
+/// The source starts with `#version 300 es`. Only whitespace may come
+/// before it.
+fn declares_essl3(source: &str) -> bool {
+  let rest = source.trim_start();
+  let Some(rest) = rest.strip_prefix('#') else {
+    return false;
+  };
+  let rest = rest.trim_start_matches([' ', '\t']);
+  let Some(rest) = rest.strip_prefix("version") else {
+    return false;
+  };
+  rest.trim_start_matches([' ', '\t']).starts_with("300")
+}
+
 fn tokenize(source: &str) -> Result<Vec<Tok>, String> {
+  let source = splice_lines(source);
   let chars: Vec<char> = source.chars().collect();
   let mut tokens = Vec::new();
   let mut i = 0;
   let mut line_start = true;
+  // The number of the current line, for `__LINE__` in a condition.
+  let mut line = 1u64;
   while i < chars.len() {
     let c = chars[i];
     if c == '\n' {
       tokens.push(Tok::Space("\n".to_string()));
       i += 1;
+      line += 1;
       line_start = true;
       continue;
     }
@@ -13309,20 +13369,49 @@ fn tokenize(source: &str) -> Result<Vec<Tok>, String> {
         return Err("unterminated block comment".to_string());
       }
       i += 2;
-      tokens.push(Tok::Space(chars[start..i].iter().collect()));
+      let comment: String = chars[start..i].iter().collect();
+      line += comment.matches('\n').count() as u64;
+      tokens.push(Tok::Space(comment));
       continue;
     }
     if line_start && c == '#' {
-      let start = i;
-      i += 1;
+      // A block comment is one space, even when it spans lines. Its line
+      // breaks follow the directive.
+      let mut text = String::new();
+      let mut breaks = 0u64;
       while i < chars.len() && chars[i] != '\n' {
         if chars[i] == '\\' && i + 1 < chars.len() && chars[i + 1] == '\n' {
+          text.push_str("\\\n");
           i += 2;
           continue;
         }
+        if chars[i] == '/' && chars.get(i + 1) == Some(&'*') {
+          let mut end = i + 2;
+          while end + 1 < chars.len()
+            && !(chars[end] == '*' && chars[end + 1] == '/')
+          {
+            end += 1;
+          }
+          if end + 1 >= chars.len() {
+            return Err("unterminated block comment".to_string());
+          }
+          breaks += chars[i..end].iter().filter(|c| **c == '\n').count() as u64;
+          text.push(' ');
+          i = end + 2;
+          continue;
+        }
+        text.push(chars[i]);
         i += 1;
       }
-      tokens.push(Tok::Line(chars[start..i].iter().collect()));
+      let text = directive_line_number(&text, line);
+      if let Some(next) = line_directive(&text) {
+        line = next.saturating_sub(1 + breaks);
+      }
+      tokens.push(Tok::Line(text));
+      for _ in 0..breaks {
+        tokens.push(Tok::Space("\n".to_string()));
+      }
+      line += breaks;
       line_start = false;
       continue;
     }
@@ -13374,6 +13463,45 @@ fn tokenize(source: &str) -> Result<Vec<Tok>, String> {
     i += 1;
   }
   Ok(tokens)
+}
+
+/// `__LINE__` in `#if` or `#elif` is the directive's line number.
+fn directive_line_number(text: &str, line: u64) -> String {
+  let body = text[1..].trim_start();
+  if !(body.starts_with("if") || body.starts_with("elif"))
+    || body.starts_with("ifdef")
+    || body.starts_with("ifndef")
+    || !text.contains("__LINE__")
+  {
+    return text.to_string();
+  }
+  let mut out = String::with_capacity(text.len());
+  let mut rest = text;
+  while let Some(at) = rest.find("__LINE__") {
+    let before = rest[..at].chars().next_back();
+    let after = rest[at + 8..].chars().next();
+    let ident = |c: Option<char>| {
+      c.is_some_and(|c| c == '_' || c.is_ascii_alphanumeric())
+    };
+    out.push_str(&rest[..at]);
+    if ident(before) || ident(after) {
+      out.push_str("__LINE__");
+    } else {
+      out.push_str(&line.to_string());
+    }
+    rest = &rest[at + 8..];
+  }
+  out.push_str(rest);
+  out
+}
+
+/// The number `#line` gives the next line.
+fn line_directive(text: &str) -> Option<u64> {
+  let body = text[1..].trim_start().strip_prefix("line")?;
+  if !body.starts_with([' ', '\t']) {
+    return None;
+  }
+  body.split_whitespace().next()?.parse().ok()
 }
 
 fn strip(tokens: Vec<Tok>) -> Result<Vec<Tok>, String> {
@@ -27864,5 +27992,30 @@ void main() {
       &HashMap::new(),
     )
     .unwrap_or_else(|error| panic!("{error}"));
+  }
+
+  #[test]
+  fn the_preprocessor_reads_comments_lines_and_continuations() {
+    let caps = ShaderCaps::default();
+    let comment = "precision mediump float;\n#define A 0.5 /* one\n two */\nvoid main() { gl_FragColor = vec4(A); }\n";
+    compile_shader(comment, Stage::Fragment, false, caps)
+      .unwrap_or_else(|error| panic!("{error}"));
+    let line = "precision mediump float;\n#if __LINE__ == 2\nconst float x = 1.0;\n#else\nconst float x = 2.0;\n#endif\nvoid main() { gl_FragColor = vec4(x); }\n";
+    let compiled = compile_shader(line, Stage::Fragment, false, caps)
+      .unwrap_or_else(|error| panic!("{error}"));
+    assert!(compiled.contains("x = 1.0"), "{compiled}");
+    let moved = "precision mediump float;\n#line 10\n#if __LINE__ == 11\nconst float x = 1.0;\n#else\nconst float x = 2.0;\n#endif\nvoid main() { gl_FragColor = vec4(x); }\n";
+    let compiled = compile_shader(moved, Stage::Fragment, false, caps)
+      .unwrap_or_else(|error| panic!("{error}"));
+    assert!(compiled.contains("x = 1.0"), "{compiled}");
+    let empty = "precision mediump float;\n#define F() 1.0\nvoid main() { gl_FragColor = vec4(F( )); }\n";
+    compile_shader(empty, Stage::Fragment, false, caps)
+      .unwrap_or_else(|error| panic!("{error}"));
+    let joined = "#version 300 es\nprecision mediump float;\nout vec4 o;\n#if 1 && \\\n 1\nin vec2 v;\nvoid main() { o = vec4(v, 1.0, 1.0) + vec4(float(__LINE__ == 8)); fl\\\noat y = 1.0; }\n#endif\n";
+    compile_shader(joined, Stage::Fragment, true, caps)
+      .unwrap_or_else(|error| panic!("{error}"));
+    let essl1 = "precision mediump float;\nvoid main() { gl_Frag\\\nColor = vec4(1.0); }\n";
+    compile_shader(essl1, Stage::Fragment, false, caps)
+      .expect_err("GLSL ES 1.00 has no line continuation");
   }
 }
