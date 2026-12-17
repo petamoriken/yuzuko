@@ -751,11 +751,17 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   // naga rejects `vec2`, `vec3`, and `vec4` of a scalar bool. `float` of
   // that bool compiles, and the constructor then splats the float.
   let tokens = lower_bool_vector_constructors(&tokens);
+  // A one-argument matrix constructor repeats a vector as every column.
+  // `mat2` of one `vec4` is that vector, column by column.
+  let (tokens, mat2_vec4) = lower_mat2_from_vec4(&tokens);
   if !swizzle_helpers.is_empty() {
     source.push_str(&swizzle_helpers);
   }
   if !vector_helpers.is_empty() {
     source.push_str(&vector_helpers);
+  }
+  if mat2_vec4 {
+    source.push_str(MAT2_FROM_VEC4);
   }
   source.push_str(&emit_tokens(&tokens));
   let draw_mask = if input.stage == Stage::Fragment {
@@ -1770,6 +1776,12 @@ mat3x2 yz_matrixCompMult(mat3x2 a, mat3x2 b) { return mat3x2(a[0] * b[0], a[1] *
 mat3x4 yz_matrixCompMult(mat3x4 a, mat3x4 b) { return mat3x4(a[0] * b[0], a[1] * b[1], a[2] * b[2]); }
 mat4x2 yz_matrixCompMult(mat4x2 a, mat4x2 b) { return mat4x2(a[0] * b[0], a[1] * b[1], a[2] * b[2], a[3] * b[3]); }
 mat4x3 yz_matrixCompMult(mat4x3 a, mat4x3 b) { return mat4x3(a[0] * b[0], a[1] * b[1], a[2] * b[2], a[3] * b[3]); }
+";
+
+/// One `vec4` fills a `mat2` in column order. The helper evaluates the
+/// vector once and builds the two columns naga accepts.
+const MAT2_FROM_VEC4: &str = "\
+mat2 yz_mat2_from_vec4(vec4 v) { return mat2(v.xy, v.zw); }
 ";
 
 /// A user function parameter. `sampler` is set when naga must receive the
@@ -13413,6 +13425,218 @@ fn depth_zero_comma(tokens: &[Tok]) -> bool {
   false
 }
 
+fn lower_mat2_from_vec4(tokens: &[Tok]) -> (Vec<Tok>, bool) {
+  let mut out = Vec::with_capacity(tokens.len());
+  let mut used = false;
+  let mut index = 0;
+  while index < tokens.len() {
+    if mat2_name(tokens, index)
+      && let Some(open) = next_significant(tokens, index + 1)
+      && matches!(tokens.get(open), Some(Tok::Sym('(')))
+      && let Some(close) = closing_delimiter(tokens, open, '(', ')')
+      && !depth_zero_comma(&tokens[open + 1..close])
+      && expr_is_vec4(&tokens[open + 1..close])
+    {
+      used = true;
+      out.push(Tok::Ident("yz_mat2_from_vec4".to_string()));
+      out.extend_from_slice(&tokens[index + 1..=close]);
+      index = close + 1;
+      continue;
+    }
+    out.push(tokens[index].clone());
+    index += 1;
+  }
+  (out, used)
+}
+
+fn mat2_name(tokens: &[Tok], index: usize) -> bool {
+  let Tok::Ident(name) = &tokens[index] else {
+    return false;
+  };
+  matches!(name.as_str(), "mat2" | "mat2x2")
+    && !prev_significant(tokens, index)
+      .is_some_and(|at| matches!(tokens[at], Tok::Sym('.')))
+}
+
+fn expr_is_vec4(tokens: &[Tok]) -> bool {
+  let tokens = strip_wrapping_parens(tokens);
+  if call_covers(tokens, "vec4") {
+    return true;
+  }
+  if let Some(arg) = componentwise_arg(tokens) {
+    return expr_is_vec4(arg);
+  }
+  if trailing_vec4_swizzle(tokens) {
+    return true;
+  }
+  arithmetic_has_vec4(tokens)
+}
+
+fn call_covers(tokens: &[Tok], name: &str) -> bool {
+  let tokens = strip_wrapping_parens(tokens);
+  let Some(at) = next_significant(tokens, 0) else {
+    return false;
+  };
+  let Tok::Ident(found) = &tokens[at] else {
+    return false;
+  };
+  if found != name {
+    return false;
+  }
+  let Some(open) = next_significant(tokens, at + 1) else {
+    return false;
+  };
+  if !matches!(tokens.get(open), Some(Tok::Sym('('))) {
+    return false;
+  }
+  let Some(close) = closing_delimiter(tokens, open, '(', ')') else {
+    return false;
+  };
+  next_significant(tokens, close + 1).is_none()
+}
+
+fn componentwise_arg(tokens: &[Tok]) -> Option<&[Tok]> {
+  let tokens = strip_wrapping_parens(tokens);
+  let at = next_significant(tokens, 0)?;
+  let Tok::Ident(name) = &tokens[at] else {
+    return None;
+  };
+  if !preserves_vector(name) {
+    return None;
+  }
+  let open = next_significant(tokens, at + 1)?;
+  if !matches!(tokens.get(open), Some(Tok::Sym('('))) {
+    return None;
+  }
+  let close = closing_delimiter(tokens, open, '(', ')')?;
+  if next_significant(tokens, close + 1).is_some()
+    || depth_zero_comma(&tokens[open + 1..close])
+  {
+    return None;
+  }
+  Some(&tokens[open + 1..close])
+}
+
+fn preserves_vector(name: &str) -> bool {
+  matches!(
+    name,
+    "cos"
+      | "sin"
+      | "tan"
+      | "asin"
+      | "acos"
+      | "atan"
+      | "radians"
+      | "degrees"
+      | "exp"
+      | "log"
+      | "exp2"
+      | "log2"
+      | "sqrt"
+      | "inversesqrt"
+      | "abs"
+      | "sign"
+      | "floor"
+      | "ceil"
+      | "fract"
+      | "normalize"
+  )
+}
+
+fn trailing_vec4_swizzle(tokens: &[Tok]) -> bool {
+  let tokens = strip_wrapping_parens(tokens);
+  let mut last = None;
+  let mut depth = 0i32;
+  for (index, token) in tokens.iter().enumerate() {
+    match token {
+      Tok::Sym('(' | '[') => depth += 1,
+      Tok::Sym(')' | ']') if depth > 0 => depth -= 1,
+      _ if depth == 0 && !matches!(token, Tok::Space(_)) => {
+        last = Some(index);
+      }
+      _ => {}
+    }
+  }
+  let Some(field) = last else {
+    return false;
+  };
+  let Tok::Ident(name) = &tokens[field] else {
+    return false;
+  };
+  vec4_swizzle(name)
+    && prev_significant(tokens, field)
+      .is_some_and(|dot| matches!(tokens[dot], Tok::Sym('.')))
+}
+
+fn vec4_swizzle(name: &str) -> bool {
+  name.len() == 4
+    && (name.bytes().all(|byte| b"xyzw".contains(&byte))
+      || name.bytes().all(|byte| b"rgba".contains(&byte))
+      || name.bytes().all(|byte| b"stpq".contains(&byte)))
+}
+
+fn arithmetic_has_vec4(tokens: &[Tok]) -> bool {
+  let mut depth = 0i32;
+  let mut splits = vec![0usize];
+  for (index, token) in tokens.iter().enumerate() {
+    match token {
+      Tok::Sym('(' | '[') => depth += 1,
+      Tok::Sym(')' | ']') if depth > 0 => depth -= 1,
+      _ if depth == 0 && binary_arith_at(tokens, index) => {
+        splits.push(index);
+      }
+      _ => {}
+    }
+  }
+  if splits.len() == 1 {
+    return false;
+  }
+  splits.push(tokens.len());
+  splits.windows(2).any(|window| {
+    let start = if window[0] == 0 { 0 } else { window[0] + 1 };
+    expr_is_vec4(&tokens[start..window[1]])
+  })
+}
+
+fn binary_arith_at(tokens: &[Tok], index: usize) -> bool {
+  match tokens.get(index) {
+    Some(Tok::Sym('*' | '/')) => {
+      !matches!(tokens.get(index + 1), Some(Tok::Sym('=')))
+    }
+    Some(Tok::Sym('+' | '-')) => {
+      if matches!(tokens.get(index + 1), Some(Tok::Sym('+' | '-' | '='))) {
+        return false;
+      }
+      let Some(prev) = prev_significant(tokens, index) else {
+        return false;
+      };
+      !matches!(
+        tokens[prev],
+        Tok::Sym(
+          '('
+            | ','
+            | '='
+            | '+'
+            | '-'
+            | '*'
+            | '/'
+            | '!'
+            | '<'
+            | '>'
+            | '?'
+            | ':'
+            | '&'
+            | '|'
+            | '^'
+            | '~'
+            | '{'
+        )
+      )
+    }
+    _ => false,
+  }
+}
+
 /// `&&` is 6 and `||` is 4. A higher number binds more tightly.
 fn lower_short_circuit(mut tokens: Vec<Tok>) -> Vec<Tok> {
   if find_logical(&tokens, 0).is_none() {
@@ -18755,6 +18979,48 @@ void main() {
     let compiled = compile_shader(literal, Stage::Vertex, false, caps)
       .expect("bool literal");
     assert!(compiled.contains("vec2(float(true))"), "{compiled}");
+  }
+
+  #[test]
+  fn mat2_of_one_vec4_fills_both_columns() {
+    let caps = ShaderCaps::default();
+    let fragment = "\
+precision mediump float;
+varying vec2 vTexCoord;
+float a = 0.;
+#define A 0.
+#define r(a) mat2( cos( a + vec4(0,-1.5708,1.5708,0) ) )
+vec2 c;
+#define f(U,a) ( c = (U) * r(a) , sin(10.*c.x) )
+void main() {
+  vec2 U = vTexCoord;
+  gl_FragColor = U.y > .5
+    ? vec4( f(U,a) , f(U*4.,a) , 0,1.0)
+    : vec4( f(U,A) , f(U*4.,A) , 0,1.0);
+}
+";
+    let compiled = compile_shader(fragment, Stage::Fragment, false, caps)
+      .expect("mat2 vec4");
+    assert!(compiled.contains("yz_mat2_from_vec4( cos("), "{compiled}");
+    assert!(
+      compiled.contains("mat2 yz_mat2_from_vec4(vec4 v)"),
+      "{compiled}"
+    );
+    assert!(!compiled.contains(") * mat2("), "{compiled}");
+    let stayed = "\
+precision mediump float;
+void main() {
+  vec4 v = vec4(1.0, 0.0, 0.0, 1.0);
+  mat2 columns = mat2(v.xy, v.zw);
+  mat2 diagonal = mat2(1.0);
+  gl_FragColor = vec4(columns[0], diagonal[0]);
+}
+";
+    let compiled =
+      compile_shader(stayed, Stage::Fragment, false, caps).expect("other mat2");
+    assert!(!compiled.contains("yz_mat2_from_vec4"), "{compiled}");
+    assert!(compiled.contains("mat2(v.xy, v.zw)"), "{compiled}");
+    assert!(compiled.contains("mat2(1.0)"), "{compiled}");
   }
 
   #[test]
