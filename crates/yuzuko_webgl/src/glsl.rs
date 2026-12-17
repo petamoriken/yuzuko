@@ -886,7 +886,26 @@ fn fragment_draw_mask(frag_color: bool, outputs: &[IoVar]) -> u8 {
 }
 
 /// Rewrites one shader and parses it. Used by `compileShader`.
+///
+/// A panic in the rewrite is a compile failure. It must not abort the
+/// process.
 pub fn compile_shader(
+  source: &str,
+  stage: Stage,
+  webgl2: bool,
+  caps: ShaderCaps,
+) -> Result<String, String> {
+  guard_panic(|| compile_shader_unguarded(source, stage, webgl2, caps))
+}
+
+fn guard_panic<T>(
+  run: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+  std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
+    .unwrap_or_else(|_| Err("the shader compiler panicked".to_string()))
+}
+
+fn compile_shader_unguarded(
   source: &str,
   stage: Stage,
   webgl2: bool,
@@ -1402,6 +1421,26 @@ fn fill(
 ///
 /// Each stage uses the caps captured when that shader was compiled.
 pub fn link_sources(
+  vertex: &str,
+  fragment: &str,
+  webgl2: bool,
+  vertex_caps: ShaderCaps,
+  fragment_caps: ShaderCaps,
+  attrib_locations: &HashMap<String, u32>,
+) -> Result<(Rewritten, Rewritten, Plan), String> {
+  guard_panic(|| {
+    link_sources_unguarded(
+      vertex,
+      fragment,
+      webgl2,
+      vertex_caps,
+      fragment_caps,
+      attrib_locations,
+    )
+  })
+}
+
+fn link_sources_unguarded(
   vertex: &str,
   fragment: &str,
   webgl2: bool,
@@ -12947,7 +12986,7 @@ fn record_variables(
   check_const: bool,
 ) -> Result<(), String> {
   loop {
-    let Tok::Ident(name) = &tokens[name_at] else {
+    let Some(Tok::Ident(name)) = tokens.get(name_at) else {
       return Ok(());
     };
     let name = name.clone();
@@ -12977,7 +13016,7 @@ fn record_variables(
         cursor = next;
       }
     }
-    if matches!(tokens[cursor], Tok::Sym('=')) {
+    if matches!(tokens.get(cursor), Some(Tok::Sym('='))) {
       let init = cursor + 1;
       if constant && check_const {
         reject_const_initializer(tokens, init, scopes)?;
@@ -24780,5 +24819,20 @@ void main() {
     let anonymous = "void main() {\n  struct { float a; } value;\n  value.a = 1.0;\n  gl_Position = vec4(value.a);\n}\n";
     compile_shader(anonymous, Stage::Vertex, false, ShaderCaps::default())
       .expect("anonymous struct");
+  }
+
+  #[test]
+  fn a_declarator_at_the_end_of_the_source_is_an_error() {
+    for source in [
+      "varying float colors[3",
+      "precision mediump float;\nvoid main() {}\nfloat a[2]",
+    ] {
+      for stage in [Stage::Vertex, Stage::Fragment] {
+        for webgl2 in [false, true] {
+          compile_shader(source, stage, webgl2, ShaderCaps::default())
+            .expect_err("truncated declarator");
+        }
+      }
+    }
   }
 }
