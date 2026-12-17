@@ -9857,7 +9857,7 @@ fn lower_syntax(
   if language.frag_depth_macro {
     macros.insert("GL_EXT_frag_depth".to_string(), object_macro("1"));
   }
-  reject_essl_values(&tokens, language.essl3, &macros)?;
+  reject_essl_values(&tokens, language.essl3, &macros, &plan.structs)?;
   let mut conds = Vec::new();
   let mut i = 0;
   while i < tokens.len() {
@@ -12708,15 +12708,34 @@ fn matching_close(tokens: &[Tok], open: usize) -> Option<usize> {
 /// Desktop GLSL accepts a non-constant `const` initializer, an `int` where
 /// GLSL ES 1.00 wants a `float`, and a vector constructor argument that is
 /// never consumed. Extra components in the argument that fills the vector
-/// are discarded. One scalar argument fills every component.
+/// are discarded. One scalar argument fills every component. A built-in
+/// constructor may convert its arguments. An operator, a comparison, an
+/// assignment, a user-function argument, and a struct constructor may not.
 fn reject_essl_values(
   tokens: &[Tok],
   essl3: bool,
   macros: &HashMap<String, MacroDef>,
+  structs: &[StructDef],
 ) -> Result<(), String> {
   let mut macros = macros.clone();
   let mut conds = Vec::new();
   let mut scopes = vec![HashMap::<String, Bound>::new()];
+  let mut struct_fields = HashMap::<String, Vec<Option<ExprShape>>>::new();
+  if !essl3 {
+    for def in structs {
+      let Ok(parsed) = tokenize(&def.source) else {
+        continue;
+      };
+      let Some(kw) = parsed.iter().position(
+        |token| matches!(token, Tok::Ident(name) if name == "struct"),
+      ) else {
+        continue;
+      };
+      if let Some((name, shapes)) = struct_field_list(&parsed, kw) {
+        struct_fields.insert(name, shapes);
+      }
+    }
+  }
   let mut paren = 0i32;
   let mut index = 0;
   while index < tokens.len() {
@@ -12737,13 +12756,37 @@ fn reject_essl_values(
       }
       Tok::Sym('(') => paren += 1,
       Tok::Sym(')') if paren > 0 => paren -= 1,
-      Tok::Sym('+' | '-' | '*' | '/') if !essl3 => {
+      Tok::Sym('+' | '-' | '*' | '/')
+        if !essl3
+          && follows_expression(tokens, index)
+          && !doubled_symbol(tokens, index) =>
+      {
         reject_mixed_operands(tokens, index, &scopes)?;
       }
-      Tok::Sym('?') if !essl3 => reject_mixed_ternary(tokens, index, &scopes)?,
+      Tok::Sym('<' | '>') if !essl3 && follows_expression(tokens, index) => {
+        let compared = next_significant(tokens, index + 1)
+          .is_some_and(|at| matches!(tokens[at], Tok::Sym('=')));
+        if !compared {
+          reject_mixed_operands(tokens, index, &scopes)?;
+        }
+      }
+      Tok::Sym('=') if !essl3 => {
+        reject_equal_or_assign(tokens, index, &scopes)?;
+      }
+      Tok::Sym('?') if !essl3 => {
+        reject_mixed_ternary(tokens, index, &scopes)?;
+      }
+      Tok::Ident(name) if name == "struct" && !essl3 => {
+        if let Some((struct_name, shapes)) = struct_field_list(tokens, index) {
+          struct_fields.insert(struct_name, shapes);
+        }
+      }
       Tok::Ident(_) if !qualified => {
         let declared =
           paren == 0 && note_declaration(tokens, index, &mut scopes)?;
+        if !declared && !essl3 {
+          reject_converted_call(tokens, index, &scopes, &struct_fields)?;
+        }
         if !declared {
           reject_long_constructor(tokens, index, &scopes)?;
         }
@@ -12771,6 +12814,8 @@ struct Bound {
   shape: Option<ExprShape>,
   constant: bool,
   function: bool,
+  /// Parameter shapes of a user function. Empty for a variable.
+  params: Vec<Option<ExprShape>>,
 }
 
 fn shape_of(kind: TypeKind) -> Option<ExprShape> {
@@ -12869,6 +12914,7 @@ fn note_function(
     return Ok(false);
   }
   let name = name.clone();
+  let params = parameter_shapes(tokens, after);
   if let Some(global) = scopes.first_mut() {
     global.insert(
       name,
@@ -12876,6 +12922,7 @@ fn note_function(
         shape: None,
         constant: false,
         function: true,
+        params,
       },
     );
   }
@@ -12970,6 +13017,7 @@ fn insert_variable(
         shape,
         constant,
         function: false,
+        params: Vec::new(),
       },
     );
   }
@@ -13008,20 +13056,157 @@ fn reject_const_initializer(
   Ok(())
 }
 
-fn simple_variable(
+fn value_shape(name: &str) -> Option<ExprShape> {
+  match classify_type(name)? {
+    TypeKind::Scalar(scalar) => Some(ExprShape { scalar, size: 1 }),
+    TypeKind::Vector { scalar, size } => Some(ExprShape { scalar, size }),
+    TypeKind::Matrix { .. } => Some(ExprShape {
+      scalar: Scalar::Float,
+      size: 0,
+    }),
+    TypeKind::Sampler(_) | TypeKind::Struct => None,
+  }
+}
+
+fn literal_shape(text: &str) -> ExprShape {
+  let scalar = if text.contains(['.', 'e', 'E']) {
+    Scalar::Float
+  } else {
+    Scalar::Int
+  };
+  ExprShape { scalar, size: 1 }
+}
+
+fn is_precision_word(name: &str) -> bool {
+  matches!(name, "highp" | "mediump" | "lowp" | "precision")
+}
+
+fn expression_continues(tokens: &[Tok], at: usize) -> bool {
+  matches!(
+    tokens.get(at),
+    Some(Tok::Sym(
+      '+'
+        | '-'
+        | '*'
+        | '/'
+        | '='
+        | '<'
+        | '>'
+        | '!'
+        | '?'
+        | ':'
+        | '&'
+        | '|'
+        | '^'
+        | '.'
+    ))
+  )
+}
+
+/// A constructor, a literal, a variable, or a unary plus or minus of one of
+/// those. `size` 0 is a matrix. The second value is the token after it.
+fn primary_shape(
   tokens: &[Tok],
   index: usize,
   scopes: &[HashMap<String, Bound>],
-) -> Option<ExprShape> {
-  let Tok::Ident(name) = &tokens[index] else {
-    return None;
-  };
-  if prev_significant(tokens, index)
-    .is_some_and(|at| matches!(tokens[at], Tok::Sym('.')))
-  {
-    return None;
+) -> Option<(ExprShape, usize)> {
+  match &tokens[index] {
+    Tok::Sym('+' | '-') if !follows_expression(tokens, index) => {
+      let next = next_significant(tokens, index + 1)?;
+      primary_shape(tokens, next, scopes)
+    }
+    Tok::Num(text) => Some((literal_shape(text), index + 1)),
+    Tok::Sym('(') => {
+      let close = matching_close(tokens, index)?;
+      let inner = next_significant(tokens, index + 1)?;
+      if inner >= close {
+        return None;
+      }
+      let (shape, after) = primary_shape(tokens, inner, scopes)?;
+      let next = next_significant(tokens, after)?;
+      if next != close {
+        return None;
+      }
+      Some((shape, close + 1))
+    }
+    Tok::Ident(name) => {
+      if prev_significant(tokens, index)
+        .is_some_and(|at| matches!(tokens[at], Tok::Sym('.')))
+      {
+        return None;
+      }
+      if let Some(open) = next_significant(tokens, index + 1)
+        && matches!(tokens.get(open), Some(Tok::Sym('(')))
+      {
+        let shape = value_shape(name)?;
+        let close = matching_close(tokens, open)?;
+        return Some((shape, close + 1));
+      }
+      let bound = lookup_bound(scopes, name)?;
+      if bound.function {
+        return None;
+      }
+      Some((bound.shape?, index + 1))
+    }
+    _ => None,
   }
-  lookup_bound(scopes, name)?.shape
+}
+
+fn shape_ending_at(
+  tokens: &[Tok],
+  end: usize,
+  scopes: &[HashMap<String, Bound>],
+) -> Option<ExprShape> {
+  match &tokens[end] {
+    Tok::Num(text) => Some(literal_shape(text)),
+    Tok::Ident(name) => {
+      if prev_significant(tokens, end)
+        .is_some_and(|at| matches!(tokens[at], Tok::Sym('.')))
+      {
+        return None;
+      }
+      let bound = lookup_bound(scopes, name)?;
+      if bound.function {
+        return None;
+      }
+      bound.shape
+    }
+    Tok::Sym(')') => {
+      let open = matching_open(tokens, end)?;
+      if let Some(name_at) = prev_significant(tokens, open)
+        && let Tok::Ident(name) = &tokens[name_at]
+        && let Some(shape) = value_shape(name)
+      {
+        return Some(shape);
+      }
+      let inner = next_significant(tokens, open + 1)?;
+      if inner >= end {
+        return None;
+      }
+      let (shape, after) = primary_shape(tokens, inner, scopes)?;
+      let next = next_significant(tokens, after)?;
+      (next == end).then_some(shape)
+    }
+    _ => None,
+  }
+}
+
+fn reject_scalar_pair(
+  tokens: &[Tok],
+  left_at: usize,
+  right_at: usize,
+  scopes: &[HashMap<String, Bound>],
+) -> Result<(), String> {
+  let Some(left) = shape_ending_at(tokens, left_at, scopes) else {
+    return Ok(());
+  };
+  let Some((right, _)) = primary_shape(tokens, right_at, scopes) else {
+    return Ok(());
+  };
+  if left.scalar != right.scalar {
+    return Err("no implicit conversion".to_string());
+  }
+  Ok(())
 }
 
 fn reject_mixed_operands(
@@ -13035,16 +13220,78 @@ fn reject_mixed_operands(
   let Some(right_at) = next_significant(tokens, op_at + 1) else {
     return Ok(());
   };
-  let Some(left) = simple_variable(tokens, left_at, scopes) else {
+  reject_scalar_pair(tokens, left_at, right_at, scopes)
+}
+
+fn reject_equal_or_assign(
+  tokens: &[Tok],
+  eq_at: usize,
+  scopes: &[HashMap<String, Bound>],
+) -> Result<(), String> {
+  let Some(prev) = prev_significant(tokens, eq_at) else {
     return Ok(());
   };
-  let Some(right) = simple_variable(tokens, right_at, scopes) else {
+  if matches!(tokens[prev], Tok::Sym('=' | '!' | '<' | '>')) {
+    let Some(left_at) = prev_significant(tokens, prev) else {
+      return Ok(());
+    };
+    let Some(right_at) = next_significant(tokens, eq_at + 1) else {
+      return Ok(());
+    };
+    return reject_scalar_pair(tokens, left_at, right_at, scopes);
+  }
+  let Tok::Ident(name) = &tokens[prev] else {
     return Ok(());
   };
-  if left.scalar != right.scalar {
+  let Some(bound) = lookup_bound(scopes, name) else {
+    return Ok(());
+  };
+  if bound.function {
+    return Ok(());
+  }
+  let Some(expected) = bound.shape else {
+    return Ok(());
+  };
+  let Some(right_at) = next_significant(tokens, eq_at + 1) else {
+    return Ok(());
+  };
+  let Some((got, end)) = primary_shape(tokens, right_at, scopes) else {
+    return Ok(());
+  };
+  if next_significant(tokens, end)
+    .is_some_and(|at| expression_continues(tokens, at))
+  {
+    return Ok(());
+  }
+  // `float f = 1` and `float f = -1` already fail with their own error.
+  if expected.scalar == Scalar::Float
+    && expected.size == 1
+    && got.scalar == Scalar::Int
+    && got.size == 1
+    && bare_int_literal(tokens, right_at)
+  {
+    return Ok(());
+  }
+  if expected != got {
     return Err("no implicit conversion".to_string());
   }
   Ok(())
+}
+
+fn bare_int_literal(tokens: &[Tok], index: usize) -> bool {
+  let mut at = index;
+  if matches!(tokens.get(at), Some(Tok::Sym('+' | '-')))
+    && !follows_expression(tokens, at)
+  {
+    let Some(next) = next_significant(tokens, at + 1) else {
+      return false;
+    };
+    at = next;
+  }
+  let Tok::Num(text) = &tokens[at] else {
+    return false;
+  };
+  is_decimal_int(text)
 }
 
 fn reject_mixed_ternary(
@@ -13055,10 +13302,10 @@ fn reject_mixed_ternary(
   let Some(then_at) = next_significant(tokens, question + 1) else {
     return Ok(());
   };
-  let Some(then_ty) = simple_variable(tokens, then_at, scopes) else {
+  let Some((then_ty, then_end)) = primary_shape(tokens, then_at, scopes) else {
     return Ok(());
   };
-  let Some(colon) = next_significant(tokens, then_at + 1) else {
+  let Some(colon) = next_significant(tokens, then_end) else {
     return Ok(());
   };
   if !matches!(tokens[colon], Tok::Sym(':')) {
@@ -13067,13 +13314,206 @@ fn reject_mixed_ternary(
   let Some(else_at) = next_significant(tokens, colon + 1) else {
     return Ok(());
   };
-  let Some(else_ty) = simple_variable(tokens, else_at, scopes) else {
+  let Some((else_ty, _)) = primary_shape(tokens, else_at, scopes) else {
     return Ok(());
   };
   if then_ty != else_ty {
     return Err("ternary branches have different types".to_string());
   }
   Ok(())
+}
+
+fn parameter_shapes(tokens: &[Tok], open: usize) -> Vec<Option<ExprShape>> {
+  let Some(close) = matching_close(tokens, open) else {
+    return Vec::new();
+  };
+  let mut shapes = Vec::new();
+  let mut index = open + 1;
+  while index < close {
+    let Some(at) = next_significant(tokens, index) else {
+      break;
+    };
+    if at >= close {
+      break;
+    }
+    let Tok::Ident(word) = &tokens[at] else {
+      index = at + 1;
+      continue;
+    };
+    if is_decl_qualifier(word) || is_precision_word(word) {
+      index = at + 1;
+      continue;
+    }
+    if let Some(shape) = value_shape(word) {
+      let array = param_is_array(tokens, at, close);
+      shapes.push((!array).then_some(shape));
+      index = skip_param(tokens, at, close);
+      continue;
+    }
+    shapes.push(None);
+    index = skip_param(tokens, at, close);
+  }
+  shapes
+}
+
+fn param_is_array(tokens: &[Tok], from: usize, close: usize) -> bool {
+  let mut index = from;
+  let mut depth = 0i32;
+  while index < close {
+    match &tokens[index] {
+      Tok::Sym('(') => depth += 1,
+      Tok::Sym(')') if depth > 0 => depth -= 1,
+      Tok::Sym('[') if depth == 0 => return true,
+      Tok::Sym(',') if depth == 0 => return false,
+      _ => {}
+    }
+    index += 1;
+  }
+  false
+}
+
+fn next_field(tokens: &[Tok], from: usize, close: usize) -> usize {
+  let mut index = from;
+  let mut depth = 0i32;
+  while index < close {
+    match &tokens[index] {
+      Tok::Sym('(' | '[') => depth += 1,
+      Tok::Sym(')' | ']') if depth > 0 => depth -= 1,
+      Tok::Sym(';') if depth == 0 => return index + 1,
+      _ => {}
+    }
+    index += 1;
+  }
+  close
+}
+
+fn skip_param(tokens: &[Tok], from: usize, close: usize) -> usize {
+  let mut index = from;
+  let mut depth = 0i32;
+  while index < close {
+    match &tokens[index] {
+      Tok::Sym('(' | '[') => depth += 1,
+      Tok::Sym(')' | ']') if depth > 0 => depth -= 1,
+      Tok::Sym(',') if depth == 0 => return index + 1,
+      _ => {}
+    }
+    index += 1;
+  }
+  close
+}
+
+fn struct_field_list(
+  tokens: &[Tok],
+  struct_kw: usize,
+) -> Option<(String, Vec<Option<ExprShape>>)> {
+  let name_at = next_significant(tokens, struct_kw + 1)?;
+  let Tok::Ident(name) = &tokens[name_at] else {
+    return None;
+  };
+  let open = next_significant(tokens, name_at + 1)?;
+  if !matches!(tokens.get(open), Some(Tok::Sym('{'))) {
+    return None;
+  }
+  let close = matching_close(tokens, open)?;
+  let mut shapes = Vec::new();
+  let mut index = open + 1;
+  while index < close {
+    let Some(at) = next_significant(tokens, index) else {
+      break;
+    };
+    if at >= close {
+      break;
+    }
+    let Tok::Ident(word) = &tokens[at] else {
+      index = at + 1;
+      continue;
+    };
+    if is_decl_qualifier(word) || is_precision_word(word) {
+      index = at + 1;
+      continue;
+    }
+    if let Some(shape) = value_shape(word) {
+      shapes.push(Some(shape));
+    }
+    index = next_field(tokens, at, close);
+  }
+  Some((name.clone(), shapes))
+}
+
+fn reject_converted_call(
+  tokens: &[Tok],
+  index: usize,
+  scopes: &[HashMap<String, Bound>],
+  structs: &HashMap<String, Vec<Option<ExprShape>>>,
+) -> Result<(), String> {
+  let Tok::Ident(name) = &tokens[index] else {
+    return Ok(());
+  };
+  if prev_significant(tokens, index)
+    .is_some_and(|at| matches!(tokens[at], Tok::Sym('.')))
+  {
+    return Ok(());
+  }
+  let Some(open) = next_significant(tokens, index + 1) else {
+    return Ok(());
+  };
+  if !matches!(tokens.get(open), Some(Tok::Sym('('))) {
+    return Ok(());
+  }
+  if classify_type(name).is_some() {
+    return Ok(());
+  }
+  let expected = if let Some(fields) = structs.get(name) {
+    fields.clone()
+  } else if let Some(bound) = lookup_bound(scopes, name)
+    && bound.function
+  {
+    bound.params.clone()
+  } else {
+    return Ok(());
+  };
+  let Some(close) = matching_close(tokens, open) else {
+    return Ok(());
+  };
+  for (want, got) in expected
+    .iter()
+    .zip(argument_shapes(tokens, open, close, scopes))
+  {
+    if let (Some(want), Some(got)) = (want.as_ref(), got)
+      && want != &got
+    {
+      return Err("no implicit conversion".to_string());
+    }
+  }
+  Ok(())
+}
+
+fn argument_shapes(
+  tokens: &[Tok],
+  open: usize,
+  close: usize,
+  scopes: &[HashMap<String, Bound>],
+) -> Vec<Option<ExprShape>> {
+  let mut shapes = Vec::new();
+  let mut index = open + 1;
+  while let Some(start) = next_significant(tokens, index) {
+    if start >= close {
+      break;
+    }
+    if let Some((shape, end)) = primary_shape(tokens, start, scopes) {
+      let clean = next_significant(tokens, end)
+        .is_none_or(|at| at >= close || matches!(tokens[at], Tok::Sym(',')));
+      shapes.push(clean.then_some(shape));
+      index = skip_param(tokens, end, close);
+    } else {
+      shapes.push(None);
+      index = skip_param(tokens, start, close);
+    }
+    if index >= close {
+      break;
+    }
+  }
+  shapes
 }
 
 fn reject_long_constructor(
@@ -20563,6 +21003,63 @@ void main() { gl_Position = vec4(1.0); }
     let essl3 = format!("#version 300 es\n{exceeds}");
     compile_shader(&essl3, Stage::Vertex, true, caps)
       .expect("essl3 keeps five levels");
+  }
+
+  #[test]
+  fn essl1_rejects_implicit_int_and_float() {
+    let caps = ShaderCaps::default();
+    let rejected = [
+      "void main() { float f = 1.0 + 1; gl_Position = vec4(f); }\n",
+      "void main() { mat2 f = mat2(1.0) + 1; gl_Position = vec4(0.0); }\n",
+      "void main() { vec2 f = vec2(1.0, 2.0) + ivec2(1, 2); gl_Position = vec4(f, 0.0, 1.0); }\n",
+      "void main() { float f = -123; gl_Position = vec4(f); }\n",
+      "void main() { vec4 f = ivec4(1, 2, 3, 4); gl_Position = f; }\n",
+      "struct Foo { float bar; }; void main() { Foo foo = Foo(1); gl_Position = vec4(foo.bar); }\n",
+      "float foo(float f) { return f; } void main() { gl_Position = vec4(foo(1)); }\n",
+      "vec2 foo(vec2 f) { return f; } void main() { gl_Position = vec4(foo(ivec2(1, 2)), 0.0, 1.0); }\n",
+      "void main() { bool b = 1.0 == 1; gl_Position = vec4(float(b)); }\n",
+      "void main() { bool b = 1.0 <= 1; gl_Position = vec4(float(b)); }\n",
+      "void main() { bool b = vec2(1.0, 2.0) != ivec2(1, 2); gl_Position = vec4(float(b)); }\n",
+      "void main() { float f = true ? 1.0 : 1; gl_Position = vec4(f); }\n",
+      "void main() { vec2 f = true ? vec2(1.0, 2.0) : ivec2(1, 2); gl_Position = vec4(f, 0.0, 1.0); }\n",
+    ];
+    for source in rejected {
+      let error =
+        compile_shader(source, Stage::Vertex, false, caps).expect_err(source);
+      assert!(
+        error.contains("no implicit conversion")
+          || error.contains("ternary branches have different types")
+          || error.contains("an integer cannot initialize a float"),
+        "{source} {error}"
+      );
+    }
+    let accepted = [
+      "void main() { float f = 1.0 + 1.0; gl_Position = vec4(f); }\n",
+      "void main() { float f = float(1); gl_Position = vec4(f); }\n",
+      "void main() { vec4 v = vec4(1); gl_Position = v; }\n",
+      "void main() { mat2 m = mat2(1.0) * 1.0; gl_Position = vec4(m[0], 0.0, 1.0); }\n",
+      "struct Foo { float bar; }; void main() { Foo foo = Foo(1.0); gl_Position = vec4(foo.bar); }\n",
+      "float foo(float f) { return f; } void main() { gl_Position = vec4(foo(1.0)); }\n",
+      "void main() { int i = 1 + 2; gl_Position = vec4(float(i)); }\n",
+      "#if 0\nvoid hidden() { float f = 1.0 + 1; }\n#endif\nvoid main() { gl_Position = vec4(1.0); }\n",
+    ];
+    for source in accepted {
+      compile_shader(source, Stage::Vertex, false, caps).expect(source);
+    }
+    compile_shader(
+      "#version 300 es\nvoid main() { float f = 1.0 + 1; gl_Position = vec4(f); }\n",
+      Stage::Vertex,
+      true,
+      caps,
+    )
+    .expect("essl3 converts an int literal");
+    compile_shader(
+      "#version 300 es\nvoid main() { float f = -123; gl_Position = vec4(f); }\n",
+      Stage::Vertex,
+      true,
+      caps,
+    )
+    .expect("essl3 assigns an int");
   }
 
   #[test]
