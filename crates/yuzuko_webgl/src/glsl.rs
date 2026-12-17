@@ -3821,6 +3821,15 @@ fn texture_kind(name: &str) -> Option<TextureKind> {
   })
 }
 
+/// Whether the language declares this texture function. GLSL ES 1.00 names
+/// the sampler type in the function, and GLSL ES 3.00 does not. A shader
+/// may define a function with the other language's name.
+fn texture_builtin_in(name: &str, essl3: bool) -> bool {
+  let essl1 =
+    name.contains("2D") || name.contains("3D") || name.contains("Cube");
+  essl1 != essl3
+}
+
 fn allowed_texture(
   name: &str,
   kind: TextureKind,
@@ -10824,6 +10833,12 @@ fn lower_syntax(
   let mut frag_data_mask = 0u8;
   let mut needs_modf = false;
   let mut texture_calls = Vec::new();
+  let user_textures: HashSet<String> = user_function_names(&tokens)
+    .into_iter()
+    .filter(|name| {
+      texture_kind(name).is_some() && !texture_builtin_in(name, language.essl3)
+    })
+    .collect();
   let mut needs_matrix_comp = false;
   // `#define gl_FragColor pc_fragColor` already names the draw buffer.
   // Rewriting the identifier and adding `yz_frag_color` would declare two
@@ -11085,7 +11100,19 @@ fn lower_syntax(
         continue;
       }
     }
+    // GLSL 450 has a `texture2D` type and a `texture` function, so the
+    // user's function takes another name.
+    if user_textures.contains(name)
+      && !prev_is_member(&tokens, i)
+      && next_significant(&tokens, i + 1)
+        .is_some_and(|at| matches!(tokens[at], Tok::Sym('(')))
+    {
+      out.push(Tok::Ident(format!("yz_user_{name}")));
+      i += 1;
+      continue;
+    }
     if let Some(kind) = texture_kind(name)
+      && !user_textures.contains(name)
       && next_significant(&tokens, i + 1)
         .is_some_and(|at| matches!(tokens[at], Tok::Sym('(')))
     {
@@ -27643,6 +27670,30 @@ void main() {
         &HashMap::new(),
       )
       .unwrap_or_else(|error| panic!("{fragment}: {error}"));
+    }
+  }
+
+  #[test]
+  fn a_function_may_take_a_texture_name_of_the_other_language() {
+    let cases = [
+      (
+        true,
+        "#version 300 es\nprecision mediump float;\nuniform sampler2D s;\nin vec2 uv;\nout vec4 o;\nvec4 texture2D(sampler2D t, vec2 c) { return texture(t, c).bgra; }\nvoid main() { o = texture2D(s, uv); }\n",
+      ),
+      (
+        false,
+        "precision mediump float;\nuniform sampler2D s;\nvarying vec2 uv;\nvec4 texture(sampler2D t, vec2 c) { return texture2D(t, c).bgra; }\nvoid main() { gl_FragColor = texture(s, uv); }\n",
+      ),
+      (
+        false,
+        "precision mediump float;\nvarying vec2 uv;\nfloat textureLod(float x) { return x * 2.0; }\nvoid main() { gl_FragColor = vec4(textureLod(uv.x)); }\n",
+      ),
+    ];
+    for (essl3, source) in cases {
+      let compiled =
+        compile_shader(source, Stage::Fragment, essl3, ShaderCaps::default())
+          .unwrap_or_else(|error| panic!("{source}: {error}"));
+      assert!(compiled.contains("yz_user_texture"), "{compiled}");
     }
   }
 }
