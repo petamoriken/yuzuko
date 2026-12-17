@@ -15013,7 +15013,8 @@ fn uniform_names(
 }
 
 /// One `vec4` slot per element. A use that does not already select a
-/// component narrows back to the declared scalar or `vec2`.
+/// component narrows back to the declared scalar or `vec2`. A use of the
+/// whole array builds an array of the declared type from the elements.
 fn rewrite_strided_arrays(tokens: &[Tok], plan: &Plan) -> Vec<Tok> {
   let local = local_shadows(
     tokens,
@@ -15040,20 +15041,57 @@ fn strided_range(
       i += 1;
       continue;
     };
-    let swizzle = plan.members.iter().find_map(|member| {
+    let found = plan.members.iter().find_map(|member| {
       if member.name == *name && member.array {
-        std140_array_swizzle(member.ty)
+        std140_array_swizzle(member.ty).map(|swizzle| (member, swizzle))
       } else {
         None
       }
     });
-    let Some(swizzle) = swizzle else {
+    let Some((member, swizzle)) = found else {
       out.push(tokens[i].clone());
       i += 1;
       continue;
     };
-    if local[i] || prev_is_declaration(tokens, i) {
+    if local[i]
+      || prev_is_declaration(tokens, i)
+      || prev_significant(tokens, i)
+        .is_some_and(|at| matches!(tokens[at], Tok::Sym('.')))
+    {
       out.push(tokens[i].clone());
+      i += 1;
+      continue;
+    }
+    let indexed = next_significant(tokens, i + 1)
+      .is_some_and(|at| matches!(tokens[at], Tok::Sym('[')));
+    // A bool array is read through a comparison elsewhere.
+    let bool_array = matches!(
+      member.ty,
+      TypeKind::Scalar(Scalar::Bool)
+        | TypeKind::Vector {
+          scalar: Scalar::Bool,
+          ..
+        }
+    );
+    if !indexed && !bool_array {
+      out.push(Tok::Ident(member.type_name.clone()));
+      out.push(Tok::Sym('['));
+      out.push(Tok::Num(member.count.to_string()));
+      out.push(Tok::Sym(']'));
+      out.push(Tok::Sym('('));
+      for element in 0..member.count {
+        if element > 0 {
+          out.push(Tok::Sym(','));
+          out.push(Tok::Space(" ".to_string()));
+        }
+        out.push(Tok::Ident(name.clone()));
+        out.push(Tok::Sym('['));
+        out.push(Tok::Num(element.to_string()));
+        out.push(Tok::Sym(']'));
+        out.push(Tok::Sym('.'));
+        out.push(Tok::Ident(swizzle.to_string()));
+      }
+      out.push(Tok::Sym(')'));
       i += 1;
       continue;
     }
@@ -29594,5 +29632,20 @@ void main() {
       let flat = normalize_ws(&compiled);
       assert!(flat.contains("for (; i < u;"), "{compiled}");
     }
+  }
+
+  #[test]
+  fn a_whole_strided_array_uniform_is_built_from_its_elements() {
+    let caps = ShaderCaps::default();
+    let argument = "precision mediump float;\nuniform float a[4];\nfloat sum(float x[4]) { return x[0] + x[3]; }\nvoid main() { gl_FragColor = vec4(sum(a) + a[1]); }\n";
+    let compiled = compile_shader(argument, Stage::Fragment, false, caps)
+      .unwrap_or_else(|error| panic!("{error}"));
+    assert!(
+      compiled.contains("float[4](a[0].x, a[1].x, a[2].x, a[3].x)"),
+      "{compiled}"
+    );
+    let copy = "#version 300 es\nprecision mediump float;\nout vec4 o;\nuniform vec2 a[3];\nvoid main() { vec2 b[3] = a; o = vec4(b[2], float(a.length()), 1.0); }\n";
+    compile_shader(copy, Stage::Fragment, true, caps)
+      .unwrap_or_else(|error| panic!("{error}"));
   }
 }
