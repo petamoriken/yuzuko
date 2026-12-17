@@ -579,6 +579,7 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
     (tokens, OverflowOps::default())
   };
   let tokens = rename_shadowed_locals(&tokens, input.plan);
+  let (tokens, compared) = lower_struct_equality(tokens, input.plan);
   let tokens = rename_sampler_overloads(&tokens, input.plan)?;
   let tokens = lift_struct_samplers(&tokens, input.plan)?;
   let tokens = rewrite_struct_matrix_uses(&tokens, input.plan)?;
@@ -763,6 +764,7 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
     source.push_str("layout(location = 0) out vec4 yz_frag_unused;\n");
   }
   let stored = stored_bool_structs(input.plan);
+  let compared = compared_structs(input.plan, &compared);
   for def in &input.plan.structs {
     source.push_str(&def.source);
     if !def.source.ends_with('\n') {
@@ -770,6 +772,9 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
     }
     if stored.contains(&def.name) {
       source.push_str(&stored_struct_source(def, &stored));
+    }
+    if compared.contains(&def.name) {
+      source.push_str(&struct_equality_source(def));
     }
   }
   if needs_overflow {
@@ -1954,6 +1959,209 @@ fn host_shareable_type(type_name: &str) -> &str {
     "bvec4" => "ivec4",
     other => other,
   }
+}
+
+/// The compared structs and every struct one of them holds.
+fn compared_structs(plan: &Plan, used: &HashSet<String>) -> HashSet<String> {
+  let mut all = HashSet::new();
+  let mut pending: Vec<String> = used.iter().cloned().collect();
+  while let Some(name) = pending.pop() {
+    if !all.insert(name.clone()) {
+      continue;
+    }
+    if let Some(def) = plan.structs.iter().find(|def| def.name == name) {
+      pending.extend(
+        struct_field_types(&def.source)
+          .into_iter()
+          .map(|field| field.type_name)
+          .filter(|type_name| {
+            plan.structs.iter().any(|def| def.name == *type_name)
+          }),
+      );
+    }
+  }
+  all
+}
+
+/// `bool yz_eq_<name>(S a, S b)`, which compares each field. naga has no
+/// struct equality.
+fn struct_equality_source(def: &StructDef) -> String {
+  let mut terms = Vec::new();
+  for field in struct_field_types(&def.source) {
+    let reads: Vec<String> = match field.count {
+      Some(count) => (0..count)
+        .map(|at| format!("{}[{at}]", field.name))
+        .collect(),
+      None => vec![field.name.clone()],
+    };
+    // A two-row matrix column is stored in `.xy` of a `vec4`.
+    let packed = def
+      .fields
+      .iter()
+      .any(|stored| stored.name == field.name && stored.columns > 0);
+    for read in reads {
+      if packed {
+        terms.push(format!("all(equal(a.{read}.xy, b.{read}.xy))"));
+        continue;
+      }
+      let term = match classify_type(&field.type_name) {
+        None => format!("yz_eq_{}(a.{read}, b.{read})", field.type_name),
+        Some(TypeKind::Vector { .. }) => {
+          format!("all(equal(a.{read}, b.{read}))")
+        }
+        Some(TypeKind::Matrix { columns, .. }) => (0..columns)
+          .map(|column| {
+            format!("all(equal(a.{read}[{column}], b.{read}[{column}]))")
+          })
+          .collect::<Vec<_>>()
+          .join(" && "),
+        Some(_) => format!("a.{read} == b.{read}"),
+      };
+      terms.push(term);
+    }
+  }
+  if terms.is_empty() {
+    terms.push("true".to_string());
+  }
+  format!(
+    "bool yz_eq_{name}({name} a, {name} b) {{ return {}; }}\n",
+    terms.join(" && "),
+    name = def.name,
+  )
+}
+
+/// The struct type of the operand that ends at `last`, and where it
+/// starts: a struct variable, a constructor, or a call that returns one.
+fn struct_operand_before(
+  tokens: &[Tok],
+  last: usize,
+  declared: &Declarations,
+  plan: &Plan,
+) -> Option<(usize, String)> {
+  let is_struct = |name: &str| plan.structs.iter().any(|def| def.name == name);
+  match &tokens[last] {
+    Tok::Ident(_) if !prev_is_member(tokens, last) => {
+      let found = declared.uses.get(last)?.as_ref()?;
+      is_struct(&found.type_name).then(|| (last, found.type_name.clone()))
+    }
+    Tok::Sym(')') => {
+      let open = matching_open(tokens, last)?;
+      let name_at = prev_significant(tokens, open)?;
+      let Tok::Ident(name) = &tokens[name_at] else {
+        return None;
+      };
+      if prev_is_member(tokens, name_at) {
+        return None;
+      }
+      let type_name = if is_struct(name) {
+        name.clone()
+      } else {
+        declared.functions.get(name)?.clone()
+      };
+      is_struct(&type_name).then_some((name_at, type_name))
+    }
+    _ => None,
+  }
+}
+
+/// The struct type of the operand that starts at `first`, and its end.
+fn struct_operand_after(
+  tokens: &[Tok],
+  first: usize,
+  declared: &Declarations,
+  plan: &Plan,
+) -> Option<(usize, String)> {
+  let is_struct = |name: &str| plan.structs.iter().any(|def| def.name == name);
+  let Tok::Ident(name) = &tokens[first] else {
+    return None;
+  };
+  let next = next_significant(tokens, first + 1);
+  if let Some(open) = next
+    && matches!(tokens[open], Tok::Sym('('))
+  {
+    let close = matching_close(tokens, open)?;
+    let type_name = if is_struct(name) {
+      name.clone()
+    } else {
+      declared.functions.get(name)?.clone()
+    };
+    let after = next_significant(tokens, close + 1);
+    if after.is_some_and(|at| matches!(tokens[at], Tok::Sym('.' | '['))) {
+      return None;
+    }
+    return is_struct(&type_name).then_some((close + 1, type_name));
+  }
+  if next.is_some_and(|at| matches!(tokens[at], Tok::Sym('.' | '['))) {
+    return None;
+  }
+  let found = declared.uses.get(first)?.as_ref()?;
+  is_struct(&found.type_name).then(|| (first + 1, found.type_name.clone()))
+}
+
+/// `a == b` and `a != b` of structs call `yz_eq_<name>`.
+fn lower_struct_equality(
+  tokens: Vec<Tok>,
+  plan: &Plan,
+) -> (Vec<Tok>, HashSet<String>) {
+  let mut used = HashSet::new();
+  if plan.structs.is_empty() {
+    return (tokens, used);
+  }
+  let declared = resolve_declarations(&tokens, &plan.structs);
+  let mut edits = Vec::new();
+  let mut index = 0;
+  while index + 1 < tokens.len() {
+    let negate = match (&tokens[index], &tokens[index + 1]) {
+      (Tok::Sym('='), Tok::Sym('=')) => false,
+      (Tok::Sym('!'), Tok::Sym('=')) => true,
+      _ => {
+        index += 1;
+        continue;
+      }
+    };
+    let after_op = !matches!(tokens.get(index + 2), Some(Tok::Sym('=')));
+    let before_op = index == 0
+      || !matches!(tokens[index - 1], Tok::Sym('=' | '<' | '>' | '!'));
+    if after_op
+      && before_op
+      && let Some(last) = prev_significant(&tokens, index)
+      && let Some(first) = next_significant(&tokens, index + 2)
+      && let Some((start, left)) =
+        struct_operand_before(&tokens, last, &declared, plan)
+      && let Some((end, right)) =
+        struct_operand_after(&tokens, first, &declared, plan)
+      && left == right
+    {
+      edits.push((start, index, first, end, negate, left));
+      index = end;
+      continue;
+    }
+    index += 2;
+  }
+  if edits.is_empty() {
+    return (tokens, used);
+  }
+  let mut out = Vec::with_capacity(tokens.len() + edits.len() * 6);
+  let mut cursor = 0;
+  for (start, op, first, end, negate, name) in edits {
+    out.extend_from_slice(&tokens[cursor..start]);
+    out.push(Tok::Sym('('));
+    if negate {
+      out.push(Tok::Sym('!'));
+    }
+    out.push(Tok::Ident(format!("yz_eq_{name}")));
+    out.push(Tok::Sym('('));
+    out.extend_from_slice(&tokens[start..op]);
+    out.push(Tok::Sym(','));
+    out.push(Tok::Space(" ".to_string()));
+    out.extend_from_slice(&tokens[first..end]);
+    out.push(Tok::Sym(')'));
+    out.push(Tok::Sym(')'));
+    used.insert(name);
+    cursor = end;
+  }
+  out.extend_from_slice(&tokens[cursor..]);
+  (out, used)
 }
 
 /// A field of a lifted struct: its type and array length.
@@ -9875,6 +10083,42 @@ fn unary_plus_on_struct(
   kind.struct_name.is_some() && !kind.array
 }
 
+/// A struct as the shader declared it. A two-row matrix field is stored as
+/// `vec4 name[columns]`, which is not an array to the shader.
+fn declared_struct_tokens(def: &StructDef) -> Result<Vec<Tok>, String> {
+  let tokens = tokenize(&def.source)?;
+  if def.fields.is_empty() {
+    return Ok(tokens);
+  }
+  let mut out = Vec::with_capacity(tokens.len());
+  let mut index = 0;
+  while index < tokens.len() {
+    if let Tok::Ident(name) = &tokens[index]
+      && let Some(field) = def
+        .fields
+        .iter()
+        .find(|field| field.name == *name && field.columns > 0)
+      && let Some(open) = next_significant(&tokens, index + 1)
+      && matches!(tokens[open], Tok::Sym('['))
+      && let Some(close) = matching_bracket(&tokens, open)
+    {
+      // `vec4` before the name becomes the matrix type.
+      if let Some(type_at) = out
+        .iter()
+        .rposition(|token| matches!(token, Tok::Ident(word) if word == "vec4"))
+      {
+        out[type_at] = Tok::Ident(field.type_name.clone());
+      }
+      out.push(tokens[index].clone());
+      index = close + 1;
+      continue;
+    }
+    out.push(tokens[index].clone());
+    index += 1;
+  }
+  Ok(out)
+}
+
 fn reject_aggregate_operators(
   tokens: &[Tok],
   language: &Language,
@@ -9891,7 +10135,7 @@ fn reject_aggregate_operators(
   // Global struct bodies are hoisted out of the token stream before this
   // walk. Their fields still decide whether a later operand is an array.
   for def in structs {
-    let struct_tokens = tokenize(&def.source)?;
+    let struct_tokens = declared_struct_tokens(def)?;
     let Some(at) = struct_tokens
       .iter()
       .position(|token| matches!(token, Tok::Ident(name) if name == "struct"))
@@ -28403,5 +28647,33 @@ void main() {
     let recursive = "precision mediump float;\nfloat f(float x) { return x; }\nfloat f(vec2 v) { return f(v); }\nvoid main() { gl_FragColor = vec4(f(vec2(1.0))); }\n";
     compile_shader(recursive, Stage::Fragment, false, caps)
       .expect_err("f(vec2) calls itself");
+  }
+
+  #[test]
+  fn structs_compare_and_select_by_field() {
+    let caps = ShaderCaps::default();
+    for source in [
+      "precision mediump float;\nstruct S { vec2 m; float f; };\nvoid main() { S a = S(vec2(1.0), 1.0); S b = a; gl_FragColor = vec4(a == b ? 1.0 : 0.0, a != S(vec2(0.0), 1.0) ? 1.0 : 0.0, 0.0, 1.0); }\n",
+      "precision mediump float;\nstruct T { int k; bool b; };\nstruct S { mat2 m; float f[2]; T t; };\nS make() { S s; s.m = mat2(1.0); s.f[0] = 1.0; s.f[1] = 2.0; s.t = T(1, true); return s; }\nvoid main() { S a = make(); gl_FragColor = vec4(a == make() ? 1.0 : 0.0); }\n",
+      "precision mediump float;\nstruct S { mat2 m; float f; };\nuniform bool c;\nvoid main() { S a = S(mat2(1.0), 1.0); S b = S(mat2(2.0), 2.0); S r = c ? a : b; gl_FragColor = vec4(r.f); }\n",
+    ] {
+      let essl3 = source.contains("float f[2]");
+      let source = if essl3 {
+        format!(
+          "#version 300 es\n{}",
+          source.replace("gl_FragColor", "o").replace(
+            "precision mediump float;\n",
+            "precision mediump float;\nout vec4 o;\n"
+          )
+        )
+      } else {
+        source.to_string()
+      };
+      let compiled = compile_shader(&source, Stage::Fragment, essl3, caps)
+        .unwrap_or_else(|error| panic!("{source}: {error}"));
+      if source.contains("==") {
+        assert!(compiled.contains("yz_eq_S("), "{compiled}");
+      }
+    }
   }
 }
