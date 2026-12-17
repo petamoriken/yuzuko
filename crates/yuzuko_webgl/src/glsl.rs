@@ -678,8 +678,13 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
     source.push_str("layout(location = 0) out vec4 yz_frag_unused;\n");
   }
   for def in &input.plan.structs {
-    source.push_str(&def.source);
-    if !def.source.ends_with('\n') {
+    let body = if struct_used_as_uniform(input.plan, &def.name) {
+      shareable_struct_source(&def.source)
+    } else {
+      def.source.clone()
+    };
+    source.push_str(&body);
+    if !body.ends_with('\n') {
       source.push('\n');
     }
   }
@@ -1467,6 +1472,37 @@ fn host_shareable_type(type_name: &str) -> &str {
     "bvec4" => "ivec4",
     other => other,
   }
+}
+
+fn struct_used_as_uniform(plan: &Plan, name: &str) -> bool {
+  plan
+    .members
+    .iter()
+    .any(|member| member.ty == TypeKind::Struct && member.type_name == name)
+}
+
+/// `bool` is not host-shareable. A uniform struct stores each boolean
+/// field as the same integer type a loose bool uniform uses.
+fn shareable_struct_source(source: &str) -> String {
+  let Ok(tokens) = tokenize(source) else {
+    return source.to_string();
+  };
+  let mut out = Vec::new();
+  let mut i = 0;
+  while i < tokens.len() {
+    if let Tok::Ident(name) = &tokens[i]
+      && host_shareable_type(name) != name
+      && next_significant(&tokens, i + 1)
+        .is_some_and(|at| matches!(tokens[at], Tok::Ident(_)))
+    {
+      out.push(Tok::Ident(host_shareable_type(name).to_string()));
+      i += 1;
+      continue;
+    }
+    out.push(tokens[i].clone());
+    i += 1;
+  }
+  emit_tokens(&out)
 }
 
 /// `mat2`, `mat3x2`, and `mat4x2`. The second value is the constructor.
@@ -7221,6 +7257,16 @@ fn lower_syntax(
       i = end;
       continue;
     }
+    if let Some((end, size)) = struct_bool_field_use(&tokens, i, plan) {
+      let span = &tokens[i..end];
+      if size == 1 {
+        out.extend(wrap_not_zero(span));
+      } else {
+        out.extend(not_equal_span(span, size));
+      }
+      i = end;
+      continue;
+    }
     if name == "gl_FragData" && dynamic {
       frag_data = true;
       frag_data_array = true;
@@ -9230,6 +9276,108 @@ fn bool_uniform_use(
     return None;
   }
   Some(index + 1)
+}
+
+/// `uni.b` when `b` is a boolean field of a uniform struct. The field is
+/// stored as an integer, so the read compares it with zero.
+fn struct_bool_field_use(
+  tokens: &[Tok],
+  index: usize,
+  plan: &Plan,
+) -> Option<(usize, u8)> {
+  if prev_is_declaration(tokens, index) {
+    return None;
+  }
+  let Tok::Ident(name) = &tokens[index] else {
+    return None;
+  };
+  let member = plan
+    .members
+    .iter()
+    .find(|member| member.name == *name && member.ty == TypeKind::Struct)?;
+  let dot = next_significant(tokens, index + 1)?;
+  if !matches!(tokens[dot], Tok::Sym('.')) {
+    return None;
+  }
+  let field_at = next_significant(tokens, dot + 1)?;
+  let Tok::Ident(field) = &tokens[field_at] else {
+    return None;
+  };
+  let def = plan
+    .structs
+    .iter()
+    .find(|def| def.name == member.type_name)?;
+  let size = struct_bool_field_size(&def.source, field)?;
+  if next_significant(tokens, field_at + 1)
+    .is_some_and(|at| matches!(tokens[at], Tok::Sym('(' | '[')))
+  {
+    return None;
+  }
+  Some((field_at + 1, size))
+}
+
+fn struct_bool_field_size(source: &str, field: &str) -> Option<u8> {
+  let tokens = tokenize(source).ok()?;
+  let mut index = 0;
+  while index < tokens.len() {
+    let size = match tokens.get(index) {
+      Some(Tok::Ident(name)) => bool_type_size(name),
+      _ => None,
+    };
+    if let Some(size) = size
+      && declarator_has_field(&tokens, index + 1, field)
+    {
+      return Some(size);
+    }
+    index += 1;
+  }
+  None
+}
+
+fn bool_type_size(name: &str) -> Option<u8> {
+  match name {
+    "bool" => Some(1),
+    "bvec2" => Some(2),
+    "bvec3" => Some(3),
+    "bvec4" => Some(4),
+    _ => None,
+  }
+}
+
+fn declarator_has_field(tokens: &[Tok], start: usize, field: &str) -> bool {
+  let mut cursor = start;
+  loop {
+    let Some(at) = next_significant(tokens, cursor) else {
+      return false;
+    };
+    let Tok::Ident(name) = &tokens[at] else {
+      return false;
+    };
+    if classify_type(name).is_some() {
+      return false;
+    }
+    let matched = name == field;
+    let mut sep_at = at + 1;
+    if let Some(bracket) = next_significant(tokens, at + 1)
+      && matches!(tokens[bracket], Tok::Sym('['))
+    {
+      let Some(close) = bracket_close(tokens, bracket) else {
+        return false;
+      };
+      sep_at = close + 1;
+    }
+    if matched {
+      return true;
+    }
+    let Some(sep) = next_significant(tokens, sep_at) else {
+      return false;
+    };
+    if matches!(tokens[sep], Tok::Sym(',')) {
+      cursor = sep + 1;
+      continue;
+    }
+    return false;
+  }
 }
 
 fn bool_uniform_expr(span: &[Tok], plan: &Plan) -> Vec<Tok> {
@@ -16981,6 +17129,47 @@ void main() {
       compile_shader(stayed, Stage::Fragment, true, caps).expect("static");
     assert!(compiled.contains("v.zy"), "{compiled}");
     assert!(!compiled.contains("yz_vidx_"), "{compiled}");
+  }
+
+  #[test]
+  fn uniform_struct_bool_field_is_host_shareable() {
+    let caps = ShaderCaps::default();
+    let source = "\
+#version 300 es
+precision highp float;
+out highp vec4 my_color;
+struct S
+{
+    mat2x4 m;
+    bool b;
+};
+uniform S uni;
+void main()
+{
+    my_color = vec4(0, 1, 0, 1);
+    if (!uni.b) { my_color.g = 0.0; }
+}
+";
+    let compiled =
+      compile_shader(source, Stage::Fragment, true, caps).expect("struct bool");
+    assert!(compiled.contains("int b"), "{compiled}");
+    assert!(!compiled.contains("bool b"), "{compiled}");
+    assert!(compiled.contains("uni.b != 0"), "{compiled}");
+    let local = "\
+#version 300 es
+precision highp float;
+out vec4 o;
+struct T { bool b; };
+void main() {
+  T t;
+  t.b = true;
+  o = vec4(t.b ? 1.0 : 0.0, 0.0, 0.0, 1.0);
+}
+";
+    let compiled =
+      compile_shader(local, Stage::Fragment, true, caps).expect("local bool");
+    assert!(compiled.contains("bool b"), "{compiled}");
+    assert!(!compiled.contains("!= 0"), "{compiled}");
   }
 
   #[test]
