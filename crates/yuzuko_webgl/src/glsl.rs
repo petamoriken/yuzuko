@@ -12057,7 +12057,9 @@ fn main_body(tokens: &[Tok], draw_buffers: bool) -> Option<Span> {
         let close = matching_close(tokens, open)?;
         let brace = next_significant(tokens, close + 1)?;
         if !matches!(tokens[brace], Tok::Sym('{')) {
-          return None;
+          // A prototype. The definition follows.
+          i = brace + 1;
+          continue;
         }
         let end = matching_close(tokens, brace)?;
         return Some(Span {
@@ -25158,5 +25160,36 @@ void main() {
     }
     flat.push_str("true;");
     compile(&shader(flat)).expect("flat comparisons");
+  }
+
+  #[test]
+  fn a_main_prototype_keeps_the_main_rewrites() {
+    let vertex = "attribute vec4 p;\nuniform float u;\nvoid main();\nfloat g = u * 2.0;\nvoid main() {\n  gl_Position = p * g;\n}\n";
+    let fragment = "#extension GL_EXT_draw_buffers : require\nprecision mediump float;\nvoid main();\nvoid main() {\n  gl_FragColor = vec4(1.0);\n}\n";
+    let caps = ShaderCaps {
+      draw_buffers: true,
+      max_draw_buffers: 4,
+      ..ShaderCaps::default()
+    };
+    let (vertex, fragment, _) =
+      link_sources(vertex, fragment, false, caps, caps, &HashMap::new())
+        .unwrap_or_else(|error| panic!("{error}"));
+    let body = vertex
+      .source
+      .rsplit("void main()")
+      .next()
+      .unwrap_or_default();
+    assert!(body.contains("gl_Position.y = -gl_Position.y"), "{body}");
+    assert!(body.contains("g = u * 2.0"), "{body}");
+    assert!(
+      !vertex.source.contains("float g = u * 2.0"),
+      "{}",
+      vertex.source
+    );
+    assert!(
+      fragment.source.contains("yz_frag_data_3 = yz_frag_color"),
+      "{}",
+      fragment.source
+    );
   }
 }
