@@ -578,6 +578,7 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   } else {
     (tokens, OverflowOps::default())
   };
+  let tokens = rename_shadowed_locals(&tokens, input.plan);
   let tokens = lift_struct_samplers(&tokens, input.plan)?;
   let tokens = rewrite_struct_matrix_uses(&tokens, input.plan)?;
   let lowered = lower_syntax(tokens, input.stage, language, input.plan)?;
@@ -13102,6 +13103,8 @@ struct Declared {
   type_name: String,
   /// A local variable or a parameter, not a global.
   local: bool,
+  /// The same for every use of one declaration.
+  id: usize,
 }
 
 struct Declarations {
@@ -13111,6 +13114,10 @@ struct Declarations {
   /// The return type of each function `tokens` defines or declares.
   functions: HashMap<String, String>,
 }
+
+/// A scope's names with their type and declaration id, the last token of a
+/// `for` scope, and whether the scope is a body of fields.
+type ResolveScope = (HashMap<String, (String, usize)>, Option<usize>, bool);
 
 /// Resolves each variable use to its declaration by scope. A name enters
 /// scope after its declarator, so the initializer of `float u = u;` reads
@@ -13132,12 +13139,13 @@ fn resolve_declarations(tokens: &[Tok], structs: &[StructDef]) -> Declarations {
   let is_type =
     |name: &str| classify_type(name).is_some() || struct_names.contains(name);
   // The first scope is global. A block scope ends at its closing brace. A
-  // `for` scope ends after the token index it carries.
-  let mut scopes: Vec<(HashMap<String, String>, Option<usize>)> =
-    vec![(HashMap::new(), None)];
+  // `for` scope ends after the token index it carries. A struct or block
+  // body declares fields, which are not variables.
+  let mut scopes: Vec<ResolveScope> = vec![(HashMap::new(), None, false)];
+  let mut next_id = 0usize;
   let mut parameters = HashMap::new();
   let mut parameter_list = None;
-  let mut activations: Vec<(usize, String, String)> = Vec::new();
+  let mut activations: Vec<(usize, String, String, usize)> = Vec::new();
   let mut depth = 0i32;
   let mut statement_start = true;
   // The paren depth and type of the declaration being read, and whether
@@ -13152,24 +13160,41 @@ fn resolve_declarations(tokens: &[Tok], structs: &[StructDef]) -> Declarations {
     while scopes.len() > 1
       && scopes
         .last()
-        .is_some_and(|(_, end)| end.is_some_and(|end| i > end))
+        .is_some_and(|(_, end, _)| end.is_some_and(|end| i > end))
     {
       scopes.pop();
     }
-    activations.retain(|(at, name, type_name)| {
+    activations.retain(|(at, name, type_name, id)| {
       if *at != i {
         return true;
       }
-      if let Some((scope, _)) = scopes.last_mut() {
-        scope.insert(name.clone(), type_name.clone());
+      if let Some((scope, _, _)) = scopes.last_mut() {
+        scope.insert(name.clone(), (type_name.clone(), *id));
       }
       false
     });
     let global = scopes.len() == 1;
+    let fields = scopes.last().is_some_and(|(_, _, fields)| *fields);
     match &tokens[i] {
       Tok::Space(_) | Tok::Line(_) => {}
       Tok::Sym('{') => {
-        scopes.push((std::mem::take(&mut parameters), None));
+        // `struct S {`, `uniform B {`, or `struct {` open a body of fields.
+        let body = prev_significant(tokens, i).is_some_and(|at| {
+          matches!(&tokens[at], Tok::Ident(word) if word != "else" && word != "do")
+        });
+        // A `for` body shares the scope of its initializer.
+        let loop_body = prev_significant(tokens, i)
+          .filter(|at| matches!(tokens[*at], Tok::Sym(')')))
+          .and_then(|close| matching_open(tokens, close))
+          .and_then(|open| prev_significant(tokens, open))
+          .is_some_and(
+            |at| matches!(&tokens[at], Tok::Ident(word) if word == "for"),
+          );
+        let mut scope = std::mem::take(&mut parameters);
+        if loop_body && let Some((parent, Some(_), _)) = scopes.last() {
+          scope.extend(parent.iter().map(|(k, v)| (k.clone(), v.clone())));
+        }
+        scopes.push((scope, None, body));
         statement_start = true;
         declaration = None;
         expect_declarator = false;
@@ -13177,7 +13202,7 @@ fn resolve_declarations(tokens: &[Tok], structs: &[StructDef]) -> Declarations {
       }
       Tok::Sym('}') => {
         while scopes.len() > 1 {
-          if let Some((_, None)) = scopes.pop() {
+          if let Some((_, None, _)) = scopes.pop() {
             break;
           }
         }
@@ -13205,11 +13230,13 @@ fn resolve_declarations(tokens: &[Tok], structs: &[StructDef]) -> Declarations {
           && let Some(close) = matching_close(tokens, i)
         {
           for (at, name, type_name) in parameter_names(&tokens[i + 1..close]) {
+            next_id += 1;
             uses[i + 1 + at] = Some(Declared {
               type_name: type_name.clone(),
               local: true,
+              id: next_id,
             });
-            parameters.insert(name, type_name);
+            parameters.insert(name, (type_name, next_id));
           }
         }
       }
@@ -13244,7 +13271,11 @@ fn resolve_declarations(tokens: &[Tok], structs: &[StructDef]) -> Declarations {
           } else {
             (body..tokens.len()).find(|&at| matches!(tokens[at], Tok::Sym(';')))
           };
-          scopes.push((HashMap::new(), Some(end.unwrap_or(tokens.len()))));
+          scopes.push((
+            HashMap::new(),
+            Some(end.unwrap_or(tokens.len())),
+            false,
+          ));
         }
       }
       Tok::Ident(word)
@@ -13278,10 +13309,18 @@ fn resolve_declarations(tokens: &[Tok], structs: &[StructDef]) -> Declarations {
         if statement_start && qualifier {
           continue;
         }
+        // `float a` or the GLSL ES 3.00 form `float[2] a`.
+        let declarator_at = next_significant(tokens, i + 1).and_then(|at| {
+          if matches!(tokens[at], Tok::Sym('[')) {
+            let close = matching_bracket(tokens, at)?;
+            next_significant(tokens, close + 1)
+          } else {
+            Some(at)
+          }
+        });
         if statement_start
           && is_type(word)
-          && next_significant(tokens, i + 1)
-            .is_some_and(|at| matches!(tokens[at], Tok::Ident(_)))
+          && declarator_at.is_some_and(|at| matches!(tokens[at], Tok::Ident(_)))
         {
           declaration = Some((depth, word.clone()));
           expect_declarator = true;
@@ -13304,26 +13343,46 @@ fn resolve_declarations(tokens: &[Tok], structs: &[StructDef]) -> Declarations {
             declaration = None;
             continue;
           }
+          if fields {
+            continue;
+          }
+          // A second declaration in one scope is an error naga reports.
+          // It keeps the first declaration's identity, so both keep one name.
+          // A function body starts with its parameters, and a `for` body
+          // with its initializer, so those count as the same scope.
+          let same_scope = scopes
+            .last()
+            .and_then(|(scope, _, _)| scope.get(word))
+            .map(|(_, id)| *id);
+          let id = same_scope.unwrap_or_else(|| {
+            next_id += 1;
+            next_id
+          });
           uses[i] = Some(Declared {
             type_name: type_name.clone(),
             local: !global,
+            id,
           });
           let end = declarator_end(tokens, i, depth).unwrap_or(tokens.len());
-          activations.push((end, word.clone(), type_name));
+          activations.push((end, word.clone(), type_name, id));
           continue;
         }
-        if prev_is_member(tokens, i) {
+        // A parameter is already resolved by its list.
+        if prev_is_member(tokens, i) || uses[i].is_some() {
           continue;
         }
-        if let Some((level, type_name)) = scopes
+        if let Some((level, (type_name, id))) = scopes
           .iter()
           .enumerate()
           .rev()
-          .find_map(|(level, (scope, _))| scope.get(word).map(|ty| (level, ty)))
+          .find_map(|(level, (scope, _, _))| {
+            scope.get(word).map(|found| (level, found))
+          })
         {
           uses[i] = Some(Declared {
             type_name: type_name.clone(),
             local: level > 0,
+            id: *id,
           });
         }
       }
@@ -13331,6 +13390,40 @@ fn resolve_declarations(tokens: &[Tok], structs: &[StructDef]) -> Declarations {
     }
   }
   Declarations { uses, functions }
+}
+
+/// Renames each local variable and parameter whose name is declared more
+/// than once in the shader, or names a uniform. Later rewrites recognize a
+/// variable by name, so a name with one meaning per shader keeps them
+/// correct across functions and nested scopes. Globals keep their names.
+fn rename_shadowed_locals(tokens: &[Tok], plan: &Plan) -> Vec<Tok> {
+  let declared = resolve_declarations(tokens, &plan.structs);
+  let mut ids: HashMap<&str, HashSet<usize>> = HashMap::new();
+  for (token, found) in tokens.iter().zip(&declared.uses) {
+    if let (Tok::Ident(name), Some(found)) = (token, found) {
+      ids.entry(name.as_str()).or_default().insert(found.id);
+    }
+  }
+  let uniforms: HashSet<&str> = plan
+    .members
+    .iter()
+    .map(|member| member.name.split(['.', '[']).next().unwrap_or(&member.name))
+    .chain(plan.samplers.iter().map(|sampler| sampler.name.as_str()))
+    .collect();
+  tokens
+    .iter()
+    .zip(&declared.uses)
+    .map(|(token, found)| match (token, found) {
+      (Tok::Ident(name), Some(found))
+        if found.local
+          && (ids.get(name.as_str()).is_some_and(|ids| ids.len() > 1)
+            || uniforms.contains(name.as_str())) =>
+      {
+        Tok::Ident(format!("yz_v{}_{name}", found.id))
+      }
+      _ => token.clone(),
+    })
+    .collect()
 }
 
 /// The `,` or `;` after a declarator, or the `)` that closes a `for`
@@ -13891,6 +13984,7 @@ fn reject_essl_values(
           constant: false,
           function: false,
           params: Vec::new(),
+          overloaded: false,
         },
       );
     }
@@ -13911,6 +14005,9 @@ fn reject_essl_values(
       }
     }
   }
+  let struct_names: HashSet<String> =
+    structs.iter().map(|def| def.name.clone()).collect();
+  let mut loops = Vec::new();
   let mut paren = 0i32;
   let mut index = 0;
   while index < tokens.len() {
@@ -13923,12 +14020,9 @@ fn reject_essl_values(
       index += 1;
       continue;
     }
+    track_scope(tokens, index, &mut scopes, &mut loops, &struct_names, essl3)?;
     let qualified = previous_qualifier(tokens, index);
     match &tokens[index] {
-      Tok::Sym('{') => scopes.push(HashMap::new()),
-      Tok::Sym('}') if scopes.len() > 1 => {
-        scopes.pop();
-      }
       Tok::Sym('(') => paren += 1,
       Tok::Sym(')') if paren > 0 => paren -= 1,
       Tok::Sym('+' | '-' | '*' | '/')
@@ -13958,7 +14052,14 @@ fn reject_essl_values(
       }
       Tok::Ident(_) if !qualified => {
         let declared = paren == 0
-          && note_declaration(tokens, index, &mut scopes, true, essl3)?;
+          && note_declaration(
+            tokens,
+            index,
+            &mut scopes,
+            true,
+            essl3,
+            &struct_names,
+          )?;
         if !declared && !essl3 {
           reject_converted_call(tokens, index, &scopes, &struct_fields)?;
         }
@@ -13989,8 +14090,10 @@ struct Bound {
   shape: Option<ExprShape>,
   constant: bool,
   function: bool,
-  /// Parameter shapes of a user function. Empty for a variable.
+  /// Parameter shapes of a user function. Empty for a variable and for an
+  /// overloaded function, whose call is not checked.
   params: Vec<Option<ExprShape>>,
+  overloaded: bool,
 }
 
 fn shape_of(kind: TypeKind) -> Option<ExprShape> {
@@ -14017,6 +14120,79 @@ fn lookup_bound<'a>(
   scopes.iter().rev().find_map(|scope| scope.get(name))
 }
 
+/// Opens and closes scopes for the token at `index`. A function body starts
+/// with its parameters, and a `for` initializer stays in scope until the
+/// loop ends. `loops` holds the scope count and last token of each `for`.
+fn track_scope(
+  tokens: &[Tok],
+  index: usize,
+  scopes: &mut Vec<HashMap<String, Bound>>,
+  loops: &mut Vec<(usize, usize)>,
+  structs: &HashSet<String>,
+  essl3: bool,
+) -> Result<(), String> {
+  while let Some(&(count, end)) = loops.last()
+    && index > end
+  {
+    scopes.truncate(count.saturating_sub(1).max(1));
+    loops.pop();
+  }
+  match &tokens[index] {
+    Tok::Sym('{') => {
+      let mut scope = HashMap::new();
+      if scopes.len() == 1
+        && let Some(close) = prev_significant(tokens, index)
+        && matches!(tokens[close], Tok::Sym(')'))
+        && let Some(open) = matching_open(tokens, close)
+      {
+        let params = &tokens[open + 1..close];
+        for (at, name, type_name) in parameter_names(params) {
+          let array = next_significant(params, at + 1)
+            .is_some_and(|next| matches!(params[next], Tok::Sym('[')));
+          let shape = if array {
+            None
+          } else {
+            classify_type(&type_name).and_then(shape_of)
+          };
+          scope.insert(
+            name,
+            Bound {
+              shape,
+              constant: false,
+              function: false,
+              params: Vec::new(),
+              overloaded: false,
+            },
+          );
+        }
+      }
+      scopes.push(scope);
+    }
+    Tok::Sym('}') if scopes.len() > 1 => {
+      scopes.pop();
+    }
+    Tok::Ident(word) if word == "for" => {
+      if let Some(open) = next_significant(tokens, index + 1)
+        && matches!(tokens[open], Tok::Sym('('))
+        && let Some(close) = matching_close(tokens, open)
+        && let Some(body) = next_significant(tokens, close + 1)
+      {
+        let end = if matches!(tokens[body], Tok::Sym('{')) {
+          matching_close(tokens, body)
+        } else {
+          (body..tokens.len()).find(|&at| matches!(tokens[at], Tok::Sym(';')))
+        }
+        .unwrap_or(tokens.len());
+        scopes.push(HashMap::new());
+        loops.push((scopes.len(), end));
+        note_declaration(tokens, open + 1, scopes, false, essl3, structs)?;
+      }
+    }
+    _ => {}
+  }
+  Ok(())
+}
+
 /// `essl3` makes a global initializer without a storage qualifier a
 /// constant expression, as GLSL ES 3.00 requires.
 fn note_declaration(
@@ -14025,6 +14201,7 @@ fn note_declaration(
   scopes: &mut [HashMap<String, Bound>],
   check_const: bool,
   essl3: bool,
+  structs: &HashSet<String>,
 ) -> Result<bool, String> {
   let mut at = index;
   let mut constant = false;
@@ -14053,7 +14230,7 @@ fn note_declaration(
     if word == "void" {
       return note_function(tokens, token_at, scopes);
     }
-    if classify_type(word).is_none() {
+    if classify_type(word).is_none() && !structs.contains(word) {
       return Ok(false);
     }
     break (token_at, classify_type(word).and_then(shape_of));
@@ -14107,8 +14284,15 @@ fn note_function(
     return Ok(false);
   }
   let name = name.clone();
-  let params = parameter_shapes(tokens, after);
+  let mut params = parameter_shapes(tokens, after);
   if let Some(global) = scopes.first_mut() {
+    // A second signature makes the call ambiguous here. naga resolves it.
+    let overloaded = global.get(&name).is_some_and(|bound| {
+      bound.function && (bound.overloaded || bound.params != params)
+    });
+    if overloaded {
+      params = Vec::new();
+    }
     global.insert(
       name,
       Bound {
@@ -14116,6 +14300,7 @@ fn note_function(
         constant: false,
         function: true,
         params,
+        overloaded,
       },
     );
   }
@@ -14212,6 +14397,7 @@ fn insert_variable(
         constant,
         function: false,
         params: Vec::new(),
+        overloaded: false,
       },
     );
   }
@@ -14440,6 +14626,9 @@ fn reject_equal_or_assign(
   let Tok::Ident(name) = &tokens[prev] else {
     return Ok(());
   };
+  if prev_is_member(tokens, prev) {
+    return Ok(());
+  }
   let Some(bound) = lookup_bound(scopes, name) else {
     return Ok(());
   };
@@ -14629,10 +14818,29 @@ fn struct_field_list(
       index = at + 1;
       continue;
     }
-    if let Some(shape) = value_shape(word) {
-      shapes.push(Some(shape));
+    // One shape per declarator. A struct or array field has no shape.
+    let end = next_field(tokens, at, close);
+    let mut depth = 0i32;
+    let mut array = false;
+    let mut push = |array: bool| {
+      shapes.push(if array { None } else { value_shape(word) });
+    };
+    for token in &tokens[at + 1..end] {
+      match token {
+        Tok::Sym('(' | '[') => {
+          depth += 1;
+          array = true;
+        }
+        Tok::Sym(')' | ']') => depth -= 1,
+        Tok::Sym(',') if depth == 0 => {
+          push(array);
+          array = false;
+        }
+        _ => {}
+      }
     }
-    index = next_field(tokens, at, close);
+    push(array);
+    index = end;
   }
   Some((name.clone(), shapes))
 }
@@ -17510,6 +17718,8 @@ fn lower_wide_matrix_constructors(
   }
   let mut conds = Vec::new();
   let mut scopes = vec![HashMap::<String, Bound>::new()];
+  let mut loops = Vec::new();
+  let struct_names = HashSet::new();
   let mut paren = 0i32;
   let mut helpers: HashMap<String, String> = HashMap::new();
   let mut helper_source = String::new();
@@ -17523,17 +17733,30 @@ fn lower_wide_matrix_constructors(
       continue;
     }
     let live = cond_live(&conds);
+    if live {
+      track_scope(
+        tokens,
+        index,
+        &mut scopes,
+        &mut loops,
+        &struct_names,
+        false,
+      )?;
+    }
     match &tokens[index] {
-      Tok::Sym('{') => scopes.push(HashMap::new()),
-      Tok::Sym('}') if scopes.len() > 1 => {
-        scopes.pop();
-      }
       Tok::Sym('(') => paren += 1,
       Tok::Sym(')') if paren > 0 => paren -= 1,
       Tok::Ident(_)
         if live && paren == 0 && !previous_qualifier(tokens, index) =>
       {
-        note_declaration(tokens, index, &mut scopes, false, false)?;
+        note_declaration(
+          tokens,
+          index,
+          &mut scopes,
+          false,
+          false,
+          &struct_names,
+        )?;
       }
       _ => {}
     }
@@ -20019,6 +20242,25 @@ fn emit_tokens(tokens: &[Tok]) -> String {
 mod tests {
   use super::*;
 
+  /// Removes the `yz_v{id}_` prefix that `rename_shadowed_locals` adds.
+  fn strip_renames(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("yz_v") {
+      let (head, tail) = rest.split_at(at);
+      out.push_str(head);
+      let digits = tail[4..].bytes().take_while(u8::is_ascii_digit).count();
+      if digits > 0 && tail[4 + digits..].starts_with('_') {
+        rest = &tail[4 + digits + 1..];
+      } else {
+        out.push_str("yz_v");
+        rest = &tail[4..];
+      }
+    }
+    out.push_str(rest);
+    out
+  }
+
   fn compile_pair(vertex: &str, fragment: &str) -> (Rewritten, Rewritten) {
     let (vertex, fragment, _) = link_sources(
       vertex,
@@ -21262,6 +21504,10 @@ void main() {
         &HashMap::new(),
       )
       .unwrap_or_else(|error| panic!("{ty}: {error}"));
+      let rewritten = Rewritten {
+        source: strip_renames(&rewritten.source),
+        ..rewritten
+      };
       assert!(
         rewritten.source.contains(ctor),
         "{ty} ctor missing from {}",
@@ -21300,6 +21546,10 @@ void main() {
       &HashMap::new(),
     )
     .unwrap_or_else(|error| panic!("{error}"));
+    let rewritten = Rewritten {
+      source: strip_renames(&rewritten.source),
+      ..rewritten
+    };
     assert!(
       rewritten
         .source
@@ -21325,6 +21575,10 @@ void main() {
       &HashMap::new(),
     )
     .unwrap_or_else(|error| panic!("{error}"));
+    let rewritten = Rewritten {
+      source: strip_renames(&rewritten.source),
+      ..rewritten
+    };
     assert!(
       rewritten
         .source
@@ -24611,6 +24865,7 @@ void main() {
       caps,
     )
     .expect("statement scope");
+    let compiled = strip_renames(&compiled);
     assert!(compiled.contains("{ int g = k = 4; }"), "{compiled}");
     assert!(compiled.contains("{ int k = 10; }"), "{compiled}");
     fragment(
@@ -25355,6 +25610,7 @@ void main()
 ";
     let compiled = compile_shader(fragment, Stage::Fragment, false, caps)
       .expect("mat2 consumes the vec4 up to the filled column");
+    let compiled = strip_renames(&compiled);
     assert!(
       compiled.contains("yz_mat_ctor_0(i++, vec4(i++))"),
       "{compiled}"
@@ -25379,6 +25635,7 @@ void main() {
 ";
     let compiled =
       compile_shader(exact, Stage::Fragment, false, caps).expect("exact mat4");
+    let compiled = strip_renames(&compiled);
     assert!(!compiled.contains("yz_mat_ctor_"), "{compiled}");
     let extra = "\
 precision mediump float;
@@ -25528,6 +25785,7 @@ void main()
 ";
     let compiled = compile_shader(fragment, Stage::Fragment, false, caps)
       .expect("struct overload");
+    let compiled = strip_renames(&compiled);
     assert!(compiled.contains("float get_S("), "{compiled}");
     assert!(compiled.contains("float get_S2("), "{compiled}");
     assert!(compiled.contains("get_S(s)"), "{compiled}");
@@ -25549,6 +25807,7 @@ void main() {
 ";
     let compiled = compile_shader(different, Stage::Fragment, false, caps)
       .expect("different fields");
+    let compiled = strip_renames(&compiled);
     assert!(compiled.contains("float get("), "{compiled}");
     assert!(!compiled.contains("get_S"), "{compiled}");
     let stayed = "\
@@ -25568,6 +25827,7 @@ void main()
 ";
     let compiled =
       compile_shader(stayed, Stage::Fragment, false, caps).expect("vec mat");
+    let compiled = strip_renames(&compiled);
     assert!(compiled.contains("vec4 foo(vec4"), "{compiled}");
     assert!(compiled.contains("vec4 foo(mat2"), "{compiled}");
     assert!(compiled.contains("foo(uv)"), "{compiled}");
@@ -25919,6 +26179,7 @@ void main() {
 ";
     let compiled = compile_shader(uint_vertex, Stage::Vertex, true, caps)
       .expect("uint minus");
+    let compiled = strip_renames(&compiled);
     assert!(compiled.contains("(0u - u_two)"), "{compiled}");
     assert!(!compiled.contains("-u_two"), "{compiled}");
     let nested = "\
@@ -25943,6 +26204,7 @@ void main() {
 ";
     let compiled =
       compile_shader(nested, Stage::Vertex, true, caps).expect("nested uint");
+    let compiled = strip_renames(&compiled);
     assert!(
       compiled.contains("(0u - ((0u - ((0u - u_two) + 1u)) + 1u))"),
       "{compiled}"
@@ -25969,6 +26231,7 @@ void main() {
 ";
     let compiled =
       compile_shader(int_vertex, Stage::Vertex, true, caps).expect("int minus");
+    let compiled = strip_renames(&compiled);
     assert!(compiled.contains("-u_two"), "{compiled}");
     assert!(!compiled.contains("0u -"), "{compiled}");
     let implicit = "\
@@ -25994,6 +26257,7 @@ void main() {
 ";
     let compiled = compile_shader(implicit, Stage::Vertex, true, caps)
       .expect("uint subtract");
+    let compiled = strip_renames(&compiled);
     assert!(compiled.contains("1u - u_two"), "{compiled}");
     assert!(
       compiled.contains("-= 1u") || compiled.contains("-=1u"),
@@ -26025,6 +26289,7 @@ void main() {
 ";
     let compiled =
       compile_shader(mixed, Stage::Fragment, true, caps).expect("mixed");
+    let compiled = strip_renames(&compiled);
     assert!(compiled.contains("(uvec4(0u) - v)"), "{compiled}");
     assert!(compiled.contains("(uvec2(0u) - v.xy)"), "{compiled}");
     assert!(compiled.contains("(0u - v.x)"), "{compiled}");
@@ -26657,6 +26922,10 @@ void main() {
         &HashMap::new(),
       )
       .unwrap_or_else(|error| panic!("{fragment}: {error}"));
+      let compiled = Rewritten {
+        source: strip_renames(&compiled.source),
+        ..compiled
+      };
       assert!(compiled.source.contains(expected), "{}", compiled.source);
     }
     let global = "precision mediump float;\nuniform bool b;\nvoid main() { bool c = b; gl_FragColor = vec4(c ? 1.0 : 0.0); }\n";
@@ -26669,6 +26938,10 @@ void main() {
       &HashMap::new(),
     )
     .unwrap_or_else(|error| panic!("{error}"));
+    let compiled = Rewritten {
+      source: strip_renames(&compiled.source),
+      ..compiled
+    };
     assert!(compiled.source.contains("(b != 0)"), "{}", compiled.source);
   }
 
@@ -26846,5 +27119,25 @@ void main() {
       compile_shader(mixed, Stage::Fragment, false, ShaderCaps::default())
         .is_err()
     );
+  }
+
+  #[test]
+  fn a_name_has_the_type_of_its_own_scope() {
+    let cases = [
+      "float f(int x) { return float(x); } float f(float x) { return x; }\nvoid main() { gl_FragColor = vec4(f(1) + f(1.0)); }",
+      "struct S { float a, b; int c; };\nvoid main() { S s = S(1.0, 2.0, 3); gl_FragColor = vec4(s.a + s.b + float(s.c)); }",
+      "struct T { float q; }; struct S { T t; float x; int c; };\nvoid main() { S s = S(T(1.0), 2.0, 3); gl_FragColor = vec4(s.x + float(s.c)); }",
+      "int x = 1;\nvoid main() { vec2 v; v.x = 1.0; gl_FragColor = vec4(v, float(x), 1.0); }",
+      "int x = 1; float f(float x) { float y = x; return y * 2.0; }\nvoid main() { gl_FragColor = vec4(f(2.0) + float(x)); }",
+      "int i = 3;\nvoid main() { float s = 0.0; for (float i = 0.0; i < 2.0; i += 1.0) { s = i; } gl_FragColor = vec4(s + float(i)); }",
+      "vec4 x = vec4(1.0);\nvec2 f(float x) { return vec2(x, 1.0); }\nvoid main() { gl_FragColor = vec4(f(2.0), x.xy); }",
+      "uniform float u;\nvec4 g() { vec4 a = vec4(u); return a; }\nvoid main() { float a = u; mat2 m = mat2(a); gl_FragColor = vec4(m[0], m[1]) + g(); }",
+      "uniform float u;\nfloat h(vec3 n) { return n.x; }\nvoid main() { float n = u; gl_FragColor = vec4(dot(n, n) + h(vec3(u))); }",
+    ];
+    for body in cases {
+      let fragment = format!("precision mediump float;\n{body}\n");
+      compile_shader(&fragment, Stage::Fragment, false, ShaderCaps::default())
+        .unwrap_or_else(|error| panic!("{body}: {error}"));
+    }
   }
 }
