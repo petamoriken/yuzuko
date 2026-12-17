@@ -11980,7 +11980,9 @@ fn inject_before_exits(
     return;
   };
   let statement = Tok::Space(statement.to_string());
-  let mut points = vec![body.end];
+  // A `return` may be the whole body of an `if`, an `else`, or a loop, so
+  // the statements and the `return` go into one block.
+  let mut returns = Vec::new();
   let mut depth = 0i32;
   let mut parens = 0i32;
   let mut macros = syntax_macros(draw_buffers);
@@ -11992,17 +11994,21 @@ fn inject_before_exits(
       let _ = apply_directive(text, &mut macros, &mut conds);
       continue;
     }
-    let returns = cond_live(&conds)
+    let is_return = cond_live(&conds)
       && matches!(token, Tok::Ident(name) if name == "return" && depth >= 0);
     count_live_group(token, &conds, &mut depth, &mut parens);
-    if returns {
-      points.push(index);
+    if is_return
+      && let Some(semicolon) =
+        (index + 1..body.end).find(|&at| matches!(tokens[at], Tok::Sym(';')))
+    {
+      returns.push((index, semicolon));
     }
   }
-  points.sort_unstable();
-  points.dedup();
-  for index in points.into_iter().rev() {
+  tokens.insert(body.end, statement.clone());
+  for (index, semicolon) in returns.into_iter().rev() {
+    tokens.insert(semicolon + 1, Tok::Sym('}'));
     tokens.insert(index, statement.clone());
+    tokens.insert(index, Tok::Sym('{'));
   }
 }
 
@@ -25190,6 +25196,27 @@ void main() {
       fragment.source.contains("yz_frag_data_3 = yz_frag_color"),
       "{}",
       fragment.source
+    );
+  }
+
+  #[test]
+  fn an_unbraced_return_keeps_its_condition() {
+    let vertex = "attribute vec4 p;\nuniform bool c;\nvoid main() {\n  gl_Position = p;\n  if (c) return;\n  else if (p.x > 0.0) return ;\n  for (int i = 0; i < 2; i++) if (p.y > 0.0) return;\n  gl_Position = vec4(1.0);\n}\n";
+    let compiled =
+      compile_shader(vertex, Stage::Vertex, false, ShaderCaps::default())
+        .unwrap_or_else(|error| panic!("{error}"));
+    let flip = "gl_Position.y = -gl_Position.y;";
+    assert_eq!(compiled.matches(flip).count(), 4, "{compiled}");
+    let compact: String =
+      compiled.chars().filter(|c| !c.is_whitespace()).collect();
+    assert!(
+      compact.contains("if((c!=0)){gl_Position.y=-gl_Position.y;"),
+      "{compiled}"
+    );
+    assert!(compact.contains("*0.5;return;}else"), "{compiled}");
+    assert!(
+      compact.contains("*0.5;return;}gl_Position=vec4"),
+      "{compiled}"
     );
   }
 }
