@@ -6301,6 +6301,727 @@ fn disallowed_block_layout(tokens: &[Tok], layout_at: usize) -> bool {
   }
 }
 
+/// WebGL rejects an array, or a struct that contains an array, as an
+/// operand of `?:` or the sequence operator. GLSL ES 3.00 allows both.
+fn reject_aggregate_operators(
+  tokens: &[Tok],
+  language: &Language,
+  structs: &[StructDef],
+) -> Result<(), String> {
+  let mut macros = extension_macros(
+    language.draw_buffers,
+    language.derivative_macro,
+    language.texture_lod_macro,
+    language.frag_depth_macro,
+  );
+  let mut conds = Vec::new();
+  let mut scopes = vec![AggregateScope::default()];
+  // Global struct bodies are hoisted out of the token stream before this
+  // walk. Their fields still decide whether a later operand is an array.
+  for def in structs {
+    let struct_tokens = tokenize(&def.source)?;
+    let Some(at) = struct_tokens
+      .iter()
+      .position(|token| matches!(token, Tok::Ident(name) if name == "struct"))
+    else {
+      continue;
+    };
+    consume_struct(&struct_tokens, at, &mut scopes);
+  }
+  let mut calls = Vec::new();
+  let mut index = 0;
+  while index < tokens.len() {
+    if let Tok::Line(text) = &tokens[index] {
+      apply_directive(text, &mut macros, &mut conds)?;
+      index += 1;
+      continue;
+    }
+    if !cond_live(&conds) {
+      index += 1;
+      continue;
+    }
+    match &tokens[index] {
+      Tok::Sym('{') => {
+        scopes.push(AggregateScope::default());
+      }
+      Tok::Sym('}') if scopes.len() > 1 => {
+        scopes.pop();
+      }
+      Tok::Sym('(') => calls.push(paren_is_call(tokens, index)),
+      Tok::Sym(')') => {
+        calls.pop();
+      }
+      Tok::Sym('?') => {
+        if ternary_operand_is_aggregate(tokens, index, &scopes)? {
+          return Err(
+            "an array or a struct containing an array cannot be an operand of a ternary or sequence operator"
+              .to_string(),
+          );
+        }
+      }
+      Tok::Sym(',') if calls.last().copied() == Some(false) => {
+        if sequence_operand_is_aggregate(tokens, index, &scopes) {
+          return Err(
+            "an array or a struct containing an array cannot be an operand of a ternary or sequence operator"
+              .to_string(),
+          );
+        }
+      }
+      Tok::Ident(name) if name == "struct" => {
+        if let Some(next) = consume_struct(tokens, index, &mut scopes) {
+          index = next;
+          continue;
+        }
+      }
+      Tok::Ident(_) if calls.is_empty() => {
+        note_aggregate_declaration(tokens, index, &mut scopes);
+      }
+      _ => {}
+    }
+    index += 1;
+  }
+  Ok(())
+}
+
+#[derive(Clone)]
+struct Agg {
+  array: bool,
+  struct_name: Option<String>,
+}
+
+impl Agg {
+  fn plain() -> Self {
+    Self {
+      array: false,
+      struct_name: None,
+    }
+  }
+
+  fn is_aggregate(&self, scopes: &[AggregateScope]) -> bool {
+    if self.array {
+      return true;
+    }
+    self.struct_name.as_ref().is_some_and(|name| {
+      lookup_struct(scopes, name).is_some_and(|info| info.contains_array)
+    })
+  }
+}
+
+struct StructInfo {
+  fields: HashMap<String, Agg>,
+  contains_array: bool,
+}
+
+#[derive(Default)]
+struct AggregateScope {
+  vars: HashMap<String, Agg>,
+  structs: HashMap<String, StructInfo>,
+  functions: HashMap<String, Agg>,
+}
+
+fn lookup_var<'a>(scopes: &'a [AggregateScope], name: &str) -> Option<&'a Agg> {
+  scopes.iter().rev().find_map(|scope| scope.vars.get(name))
+}
+
+fn lookup_struct<'a>(
+  scopes: &'a [AggregateScope],
+  name: &str,
+) -> Option<&'a StructInfo> {
+  scopes
+    .iter()
+    .rev()
+    .find_map(|scope| scope.structs.get(name))
+}
+
+fn lookup_fn<'a>(scopes: &'a [AggregateScope], name: &str) -> Option<&'a Agg> {
+  scopes
+    .iter()
+    .rev()
+    .find_map(|scope| scope.functions.get(name))
+}
+
+fn paren_is_call(tokens: &[Tok], open: usize) -> bool {
+  let Some(prev) = prev_significant(tokens, open) else {
+    return false;
+  };
+  match &tokens[prev] {
+    Tok::Ident(name) => is_call_name(name),
+    Tok::Sym(']') => true,
+    _ => false,
+  }
+}
+
+fn declaration_context(tokens: &[Tok], index: usize) -> bool {
+  let Some(prev) = prev_significant(tokens, index) else {
+    return true;
+  };
+  match &tokens[prev] {
+    Tok::Sym(';' | '{' | '}') => true,
+    Tok::Ident(name) if is_leading_qualifier(name) => true,
+    _ => false,
+  }
+}
+
+fn is_leading_qualifier(name: &str) -> bool {
+  is_decl_qualifier(name)
+    || matches!(name, "highp" | "mediump" | "lowp" | "inout")
+}
+
+fn note_aggregate_declaration(
+  tokens: &[Tok],
+  index: usize,
+  scopes: &mut [AggregateScope],
+) {
+  let Tok::Ident(type_name) = &tokens[index] else {
+    return;
+  };
+  if !declaration_context(tokens, index) {
+    return;
+  }
+  let mut base = if classify_type(type_name).is_some() {
+    Agg::plain()
+  } else if lookup_struct(scopes, type_name).is_some() {
+    Agg {
+      array: false,
+      struct_name: Some(type_name.clone()),
+    }
+  } else {
+    return;
+  };
+  let Some(mut cursor) = next_significant(tokens, index + 1) else {
+    return;
+  };
+  if matches!(tokens[cursor], Tok::Sym('[')) {
+    let Some(close) = matching_forward(tokens, cursor, '[', ']') else {
+      return;
+    };
+    let Some(after) = next_significant(tokens, close + 1) else {
+      return;
+    };
+    if matches!(tokens[after], Tok::Sym('(')) {
+      return;
+    }
+    base.array = true;
+    cursor = after;
+  }
+  record_aggregate_declarators(tokens, cursor, base, scopes);
+}
+
+fn record_aggregate_declarators(
+  tokens: &[Tok],
+  mut name_at: usize,
+  base: Agg,
+  scopes: &mut [AggregateScope],
+) {
+  loop {
+    let Tok::Ident(name) = &tokens[name_at] else {
+      return;
+    };
+    let name = name.clone();
+    let Some(after_name) = next_significant(tokens, name_at + 1) else {
+      insert_aggregate(scopes, name, base);
+      return;
+    };
+    if matches!(tokens[after_name], Tok::Sym('(')) {
+      if let Some(scope) = scopes.first_mut() {
+        scope.functions.insert(name, base);
+      }
+      return;
+    }
+    let mut kind = base.clone();
+    let mut cursor = after_name;
+    if matches!(tokens[cursor], Tok::Sym('[')) {
+      kind.array = true;
+      let Some(close) = matching_forward(tokens, cursor, '[', ']') else {
+        insert_aggregate(scopes, name, kind);
+        return;
+      };
+      cursor = next_significant(tokens, close + 1).unwrap_or(close + 1);
+    }
+    insert_aggregate(scopes, name, kind);
+    if !matches!(tokens.get(cursor), Some(Tok::Sym(','))) {
+      return;
+    }
+    let Some(next) = next_significant(tokens, cursor + 1) else {
+      return;
+    };
+    let Tok::Ident(word) = &tokens[next] else {
+      return;
+    };
+    if classify_type(word).is_some() || is_leading_qualifier(word) {
+      return;
+    }
+    name_at = next;
+  }
+}
+
+fn insert_aggregate(scopes: &mut [AggregateScope], name: String, kind: Agg) {
+  if let Some(scope) = scopes.last_mut() {
+    scope.vars.insert(name, kind);
+  }
+}
+
+fn consume_struct(
+  tokens: &[Tok],
+  struct_at: usize,
+  scopes: &mut [AggregateScope],
+) -> Option<usize> {
+  if !declaration_context(tokens, struct_at) {
+    return None;
+  }
+  let mut cursor = next_significant(tokens, struct_at + 1)?;
+  let mut struct_name = None;
+  if let Tok::Ident(name) = &tokens[cursor] {
+    struct_name = Some(name.clone());
+    cursor = next_significant(tokens, cursor + 1)?;
+  }
+  if !matches!(tokens[cursor], Tok::Sym('{')) {
+    return None;
+  }
+  let close = matching_close(tokens, cursor)?;
+  let info = parse_struct_body(tokens, cursor + 1, close, scopes);
+  if let Some(name) = struct_name.clone() {
+    scopes.last_mut()?.structs.insert(name, info);
+  }
+  let after = next_significant(tokens, close + 1)?;
+  if matches!(tokens[after], Tok::Ident(_)) {
+    let base = Agg {
+      array: false,
+      struct_name,
+    };
+    record_aggregate_declarators(tokens, after, base, scopes);
+    return semicolon_after(tokens, after);
+  }
+  matches!(tokens[after], Tok::Sym(';')).then_some(after + 1)
+}
+
+fn semicolon_after(tokens: &[Tok], start: usize) -> Option<usize> {
+  let mut depth = 0i32;
+  let mut index = start;
+  while index < tokens.len() {
+    match &tokens[index] {
+      Tok::Sym('(' | '[' | '{') => depth += 1,
+      Tok::Sym(')' | ']' | '}') if depth > 0 => depth -= 1,
+      Tok::Sym(';') if depth == 0 => return Some(index + 1),
+      _ => {}
+    }
+    index += 1;
+  }
+  None
+}
+
+fn parse_struct_body(
+  tokens: &[Tok],
+  start: usize,
+  end: usize,
+  scopes: &[AggregateScope],
+) -> StructInfo {
+  let mut fields = HashMap::new();
+  let mut contains_array = false;
+  let mut index = start;
+  while index < end {
+    let Some(at) = next_in(tokens, index, end) else {
+      break;
+    };
+    let Tok::Ident(word) = &tokens[at] else {
+      index = at + 1;
+      continue;
+    };
+    if is_leading_qualifier(word) {
+      index = at + 1;
+      continue;
+    }
+    let mut base = if classify_type(word).is_some() {
+      Agg::plain()
+    } else if lookup_struct(scopes, word).is_some() {
+      Agg {
+        array: false,
+        struct_name: Some(word.clone()),
+      }
+    } else {
+      index = at + 1;
+      continue;
+    };
+    let Some(mut cursor) = next_in(tokens, at + 1, end) else {
+      break;
+    };
+    if matches!(tokens[cursor], Tok::Sym('[')) {
+      let Some(close) = matching_forward(tokens, cursor, '[', ']') else {
+        break;
+      };
+      base.array = true;
+      let Some(after) = next_in(tokens, close + 1, end) else {
+        break;
+      };
+      cursor = after;
+    }
+    while cursor < end {
+      let Tok::Ident(field) = &tokens[cursor] else {
+        break;
+      };
+      let field = field.clone();
+      let mut kind = base.clone();
+      let Some(after) = next_in(tokens, cursor + 1, end) else {
+        if kind.is_aggregate(scopes) {
+          contains_array = true;
+        }
+        fields.insert(field, kind);
+        index = end;
+        break;
+      };
+      let mut next = after;
+      if matches!(tokens[next], Tok::Sym('[')) {
+        kind.array = true;
+        let Some(close) = matching_forward(tokens, next, '[', ']') else {
+          break;
+        };
+        next = next_in(tokens, close + 1, end).unwrap_or(end);
+      }
+      if kind.is_aggregate(scopes) {
+        contains_array = true;
+      }
+      fields.insert(field, kind);
+      if matches!(tokens.get(next), Some(Tok::Sym(';'))) {
+        index = next + 1;
+        break;
+      }
+      if matches!(tokens.get(next), Some(Tok::Sym(','))) {
+        let Some(more) = next_in(tokens, next + 1, end) else {
+          index = end;
+          break;
+        };
+        cursor = more;
+        continue;
+      }
+      index = next;
+      break;
+    }
+    if index <= at {
+      index = at + 1;
+    }
+  }
+  StructInfo {
+    fields,
+    contains_array,
+  }
+}
+
+fn ternary_operand_is_aggregate(
+  tokens: &[Tok],
+  question: usize,
+  scopes: &[AggregateScope],
+) -> Result<bool, String> {
+  let colon = matching_ternary_colon(tokens, question)
+    .ok_or_else(|| "a ternary operator is missing ':'".to_string())?;
+  let middle = span_kind(tokens, question + 1, colon, scopes);
+  let right_end = expr_end(tokens, colon + 1);
+  let right = span_kind(tokens, colon + 1, right_end, scopes);
+  Ok(middle.is_aggregate(scopes) || right.is_aggregate(scopes))
+}
+
+fn matching_ternary_colon(tokens: &[Tok], question: usize) -> Option<usize> {
+  let mut depth = 0i32;
+  let mut nested = 0i32;
+  for (index, token) in tokens.iter().enumerate().skip(question + 1) {
+    match token {
+      Tok::Sym('(' | '[' | '{') => depth += 1,
+      Tok::Sym(')' | ']' | '}') if depth > 0 => depth -= 1,
+      Tok::Sym('?') if depth == 0 => nested += 1,
+      Tok::Sym(':') if depth == 0 && nested == 0 => return Some(index),
+      Tok::Sym(':') if depth == 0 => nested -= 1,
+      _ => {}
+    }
+  }
+  None
+}
+
+fn sequence_operand_is_aggregate(
+  tokens: &[Tok],
+  comma: usize,
+  scopes: &[AggregateScope],
+) -> bool {
+  let (left_start, left_end) = operand_before(tokens, comma);
+  let (right_start, right_end) = operand_after(tokens, comma);
+  span_kind(tokens, left_start, left_end, scopes).is_aggregate(scopes)
+    || span_kind(tokens, right_start, right_end, scopes).is_aggregate(scopes)
+}
+
+fn operand_before(tokens: &[Tok], comma: usize) -> (usize, usize) {
+  let mut depth = 0i32;
+  let mut index = comma;
+  while index > 0 {
+    index -= 1;
+    match &tokens[index] {
+      Tok::Sym(')' | ']' | '}') => depth += 1,
+      Tok::Sym('(' | '[' | '{') if depth == 0 => {
+        return (index + 1, comma);
+      }
+      Tok::Sym('(' | '[' | '{') => depth -= 1,
+      Tok::Sym(',') if depth == 0 => return (index + 1, comma),
+      _ => {}
+    }
+  }
+  (0, comma)
+}
+
+fn operand_after(tokens: &[Tok], comma: usize) -> (usize, usize) {
+  let start = comma + 1;
+  let mut depth = 0i32;
+  for (index, token) in tokens.iter().enumerate().skip(start) {
+    match token {
+      Tok::Sym('(' | '[' | '{') => depth += 1,
+      Tok::Sym(')' | ']' | '}') if depth == 0 => return (start, index),
+      Tok::Sym(')' | ']' | '}') => depth -= 1,
+      Tok::Sym(',' | ';') if depth == 0 => return (start, index),
+      _ => {}
+    }
+  }
+  (start, tokens.len())
+}
+
+fn expr_end(tokens: &[Tok], start: usize) -> usize {
+  let mut depth = 0i32;
+  for (index, token) in tokens.iter().enumerate().skip(start) {
+    match token {
+      Tok::Sym('(' | '[' | '{') => depth += 1,
+      Tok::Sym(')' | ']' | '}') if depth == 0 => return index,
+      Tok::Sym(')' | ']' | '}') => depth -= 1,
+      Tok::Sym(',' | ';') if depth == 0 => return index,
+      _ => {}
+    }
+  }
+  tokens.len()
+}
+
+fn span_kind(
+  tokens: &[Tok],
+  start: usize,
+  end: usize,
+  scopes: &[AggregateScope],
+) -> Agg {
+  let Some(first) = next_in(tokens, start, end) else {
+    return Agg::plain();
+  };
+  let Some(last) = prev_in(tokens, first, end) else {
+    return Agg::plain();
+  };
+  if matches!(tokens[first], Tok::Sym('('))
+    && matching_forward(tokens, first, '(', ')') == Some(last)
+  {
+    return span_kind(tokens, first + 1, last, scopes);
+  }
+  if other_operator(tokens, first, end) {
+    return Agg::plain();
+  }
+  postfix_kind(tokens, first, end, scopes)
+}
+
+/// A comparison, arithmetic, or logical operator yields a scalar or a
+/// vector. `==` is two `=` tokens, so a bare assignment stays an aggregate
+/// when its left side is one.
+fn other_operator(tokens: &[Tok], start: usize, end: usize) -> bool {
+  let mut depth = 0i32;
+  for (index, token) in tokens.iter().enumerate().take(end).skip(start) {
+    match token {
+      Tok::Sym('(' | '[' | '{') => depth += 1,
+      Tok::Sym(')' | ']' | '}') if depth > 0 => depth -= 1,
+      Tok::Sym(symbol)
+        if depth == 0
+          && matches!(
+            *symbol,
+            '+'
+              | '-'
+              | '*'
+              | '/'
+              | '%'
+              | '<'
+              | '>'
+              | '!'
+              | '&'
+              | '|'
+              | '^'
+              | '~'
+          ) =>
+      {
+        return true;
+      }
+      Tok::Sym('=') if depth == 0 && equals_is_operator(tokens, index) => {
+        return true;
+      }
+      _ => {}
+    }
+  }
+  false
+}
+
+fn equals_is_operator(tokens: &[Tok], index: usize) -> bool {
+  let next_is_eq = next_significant(tokens, index + 1)
+    .is_some_and(|at| matches!(tokens[at], Tok::Sym('=')));
+  let prev_is_op = prev_significant(tokens, index).is_some_and(|at| {
+    matches!(
+      tokens[at],
+      Tok::Sym(
+        '=' | '!' | '<' | '>' | '+' | '-' | '*' | '/' | '%' | '&' | '|' | '^'
+      )
+    )
+  });
+  next_is_eq || prev_is_op
+}
+
+fn postfix_kind(
+  tokens: &[Tok],
+  start: usize,
+  end: usize,
+  scopes: &[AggregateScope],
+) -> Agg {
+  let Tok::Ident(name) = &tokens[start] else {
+    return Agg::plain();
+  };
+  let mut cursor = next_in(tokens, start + 1, end);
+  if lookup_var(scopes, name).is_none()
+    && (classify_type(name).is_some() || lookup_struct(scopes, name).is_some())
+  {
+    return constructor_kind(tokens, name, cursor, end);
+  }
+  let mut kind = if let Some(var) = lookup_var(scopes, name) {
+    var.clone()
+  } else if let Some(at) = cursor
+    && matches!(tokens[at], Tok::Sym('('))
+    && let Some(result) = lookup_fn(scopes, name)
+  {
+    cursor = skip_group(tokens, at, end);
+    result.clone()
+  } else {
+    if let Some(at) = cursor
+      && matches!(tokens[at], Tok::Sym('('))
+    {
+      cursor = skip_group(tokens, at, end);
+    }
+    Agg::plain()
+  };
+  while let Some(at) = cursor {
+    if at >= end {
+      break;
+    }
+    match &tokens[at] {
+      Tok::Sym('[') => {
+        let Some(close) = matching_forward(tokens, at, '[', ']') else {
+          return kind;
+        };
+        if kind.array {
+          kind.array = false;
+        } else {
+          kind = Agg::plain();
+        }
+        cursor = next_in(tokens, close + 1, end);
+      }
+      Tok::Sym('.') => {
+        let Some(field_at) = next_in(tokens, at + 1, end) else {
+          return Agg::plain();
+        };
+        let Tok::Ident(field) = &tokens[field_at] else {
+          return Agg::plain();
+        };
+        kind = if kind.array {
+          Agg::plain()
+        } else if let Some(struct_name) = kind.struct_name.as_deref()
+          && let Some(info) = lookup_struct(scopes, struct_name)
+          && let Some(field_kind) = info.fields.get(field)
+        {
+          field_kind.clone()
+        } else {
+          Agg::plain()
+        };
+        cursor = next_in(tokens, field_at + 1, end);
+      }
+      Tok::Sym('(') => {
+        kind = Agg::plain();
+        cursor = skip_group(tokens, at, end);
+      }
+      _ => break,
+    }
+  }
+  kind
+}
+
+fn constructor_kind(
+  tokens: &[Tok],
+  name: &str,
+  mut cursor: Option<usize>,
+  end: usize,
+) -> Agg {
+  let mut kind = if classify_type(name).is_some() {
+    Agg::plain()
+  } else {
+    Agg {
+      array: false,
+      struct_name: Some(name.to_string()),
+    }
+  };
+  if let Some(at) = cursor
+    && matches!(tokens[at], Tok::Sym('['))
+  {
+    kind.array = true;
+    let Some(close) = matching_forward(tokens, at, '[', ']') else {
+      return kind;
+    };
+    cursor = next_in(tokens, close + 1, end);
+  }
+  if let Some(at) = cursor
+    && matches!(tokens[at], Tok::Sym('('))
+  {
+    cursor = skip_group(tokens, at, end);
+  }
+  while let Some(at) = cursor {
+    if at >= end {
+      break;
+    }
+    match &tokens[at] {
+      Tok::Sym('[') => {
+        let Some(close) = matching_forward(tokens, at, '[', ']') else {
+          return kind;
+        };
+        if kind.array {
+          kind.array = false;
+        } else {
+          kind = Agg::plain();
+        }
+        cursor = next_in(tokens, close + 1, end);
+      }
+      _ => break,
+    }
+  }
+  kind
+}
+
+fn skip_group(tokens: &[Tok], open: usize, end: usize) -> Option<usize> {
+  let close = matching_forward(tokens, open, '(', ')')?;
+  if close >= end {
+    return None;
+  }
+  next_in(tokens, close + 1, end)
+}
+
+fn next_in(tokens: &[Tok], mut index: usize, end: usize) -> Option<usize> {
+  while index < end {
+    if !matches!(tokens[index], Tok::Space(_) | Tok::Line(_)) {
+      return Some(index);
+    }
+    index += 1;
+  }
+  None
+}
+
+fn prev_in(tokens: &[Tok], start: usize, mut index: usize) -> Option<usize> {
+  while index > start {
+    index -= 1;
+    if !matches!(tokens[index], Tok::Space(_) | Tok::Line(_)) {
+      return Some(index);
+    }
+  }
+  None
+}
+
 fn lower_syntax(
   tokens: Vec<Tok>,
   stage: Stage,
@@ -6310,6 +7031,9 @@ fn lower_syntax(
   reject_for_init_scope(&tokens, language.draw_buffers)?;
   reject_parameter_scope(&tokens, language.draw_buffers)?;
   reject_recursion(&tokens, language.draw_buffers)?;
+  if language.essl3 {
+    reject_aggregate_operators(&tokens, &language, &plan.structs)?;
+  }
   let tokens = if language.essl3 {
     tokens
   } else {
@@ -11704,6 +12428,85 @@ void main() { o = bar; }
 ";
     compile_shader(kept, Stage::Fragment, true, caps)
       .expect("std140 compiles, and a deleted packed block does not");
+  }
+
+  #[test]
+  fn essl3_rejects_array_ternary_and_sequence() {
+    let caps = ShaderCaps::default();
+    let reject = |source: &str| {
+      let error =
+        compile_shader(source, Stage::Fragment, true, caps).expect_err(source);
+      assert!(
+        error
+          .contains("cannot be an operand of a ternary or sequence operator"),
+        "{error}"
+      );
+    };
+    reject(
+      "\
+#version 300 es
+precision mediump float;
+void main() {
+  float a[3];
+  float b[3];
+  float c[3] = true ? a : b;
+}
+",
+    );
+    reject(
+      "\
+#version 300 es
+precision mediump float;
+struct MyStruct { bool a[3]; };
+void main() {
+  MyStruct b;
+  MyStruct c;
+  MyStruct d = true ? b : c;
+}
+",
+    );
+    reject(
+      "\
+#version 300 es
+precision mediump float;
+void main() {
+  float a[3];
+  float b[3] = (true, a);
+}
+",
+    );
+    reject(
+      "\
+#version 300 es
+precision mediump float;
+struct MyStruct { bool a[3]; };
+void main() {
+  MyStruct b;
+  MyStruct c = (true, b);
+}
+",
+    );
+    let kept = "\
+#version 300 es
+precision mediump float;
+struct Plain { float x; };
+void main() {
+  float a[3];
+  float x = true ? a[0] : 1.0;
+  float y = (1.0, 2.0);
+  Plain p;
+  Plain q;
+  Plain r = true ? p : q;
+  bool bit = true ? a[0] > 0.0 : false;
+#if 0
+  float hidden[2];
+  float bad[2] = true ? hidden : hidden;
+#endif
+}
+";
+    compile_shader(kept, Stage::Fragment, true, caps).expect(
+      "an element, a scalar sequence, and a struct without an array compile",
+    );
   }
 
   #[test]
