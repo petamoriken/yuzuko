@@ -9526,6 +9526,8 @@ fn lower_syntax(
   let mut out = Vec::new();
   let mut frag_color = false;
   let mut wrote_frag_color = false;
+  let mut assigned_frag_color = false;
+  let mut assigned_frag_data = false;
   let mut frag_data_array = false;
   let mut frag_data = false;
   let mut frag_data_mask = 0u8;
@@ -9655,6 +9657,24 @@ fn lower_syntax(
       // and is not a write. Desktop GLSL rejects the rewritten name here.
       i = end;
       continue;
+    }
+    // GLSL ES 1.00 rejects a static assignment to both outputs. Rewriting
+    // both onto one color would let the shader link.
+    if stage == Stage::Fragment
+      && (name == "gl_FragColor" || name == "gl_FragData")
+      && output_assigned(&tokens, i)
+    {
+      if name == "gl_FragColor" {
+        assigned_frag_color = true;
+      } else {
+        assigned_frag_data = true;
+      }
+      if assigned_frag_color && assigned_frag_data {
+        return Err(
+          "a shader cannot assign both gl_FragColor and gl_FragData"
+            .to_string(),
+        );
+      }
     }
     if name == "gl_FragColor" {
       if let Some(alias) = &frag_alias {
@@ -12968,6 +12988,44 @@ fn interface_qualifier_before(tokens: &[Tok]) -> bool {
   false
 }
 
+/// `gl_FragColor =`, `gl_FragData[0].x +=`, and `gl_FragColor++` assign.
+/// A read does not.
+fn output_assigned(tokens: &[Tok], index: usize) -> bool {
+  let mut at = index;
+  loop {
+    let Some(next) = next_significant(tokens, at + 1) else {
+      return false;
+    };
+    match &tokens[next] {
+      Tok::Sym('.') => {
+        let Some(field) = next_significant(tokens, next + 1) else {
+          return false;
+        };
+        if !matches!(tokens[field], Tok::Ident(_)) {
+          return false;
+        }
+        at = field;
+      }
+      Tok::Sym('[') => {
+        let Some(end) = balanced_end(tokens, next, '[', ']') else {
+          return false;
+        };
+        at = end - 1;
+      }
+      Tok::Sym('=') => {
+        return !matches!(tokens.get(next + 1), Some(Tok::Sym('=')));
+      }
+      Tok::Sym('+' | '-' | '*' | '/' | '%' | '&' | '|' | '^')
+        if matches!(tokens.get(next + 1), Some(Tok::Sym('='))) =>
+      {
+        return true;
+      }
+      Tok::Sym('+' | '-') if same_adjacent(tokens, next) => return true,
+      _ => return false,
+    }
+  }
+}
+
 /// The index after a bare `gl_FragColor;`. `strip` has removed `invariant`.
 /// `None` keeps an assignment, a call argument, and a user varying.
 fn bare_builtin_statement(tokens: &[Tok], index: usize) -> Option<usize> {
@@ -15730,9 +15788,7 @@ fn whole_scalar_swizzle(tokens: &[Tok], vectors: &HashSet<String>) -> bool {
     return false;
   };
   name.len() == 1
-    && name
-      .bytes()
-      .all(|byte| b"xyzwrgbastpq".contains(&byte))
+    && name.bytes().all(|byte| b"xyzwrgbastpq".contains(&byte))
     && next_significant(tokens, field + 1).is_none()
     && vector_base(&tokens[..dot], vectors)
 }
@@ -18927,6 +18983,33 @@ void main() {
     assert_eq!(
       fs.outputs.iter().map(|output| output.location).max(),
       Some(1)
+    );
+  }
+
+  #[test]
+  fn assigning_frag_color_and_frag_data_fails() {
+    let caps = ShaderCaps::default();
+    let both = "precision mediump float;\nvoid main() {\n  gl_FragData[0] = vec4(1, 0, 0, 1);\n  gl_FragColor = vec4(0, 1, 0, 1);\n}\n";
+    let error = fragment(both, false, caps).expect_err("both outputs");
+    assert!(
+      error
+        .contains("a shader cannot assign both gl_FragColor and gl_FragData"),
+      "{error}"
+    );
+    let swizzle = "precision mediump float;\nvoid main() {\n  gl_FragColor.xyz = vec3(1.0);\n  gl_FragData[1] += vec4(0.0);\n}\n";
+    let error = fragment(swizzle, false, caps).expect_err("swizzle and index");
+    assert!(
+      error
+        .contains("a shader cannot assign both gl_FragColor and gl_FragData"),
+      "{error}"
+    );
+    let read = "precision mediump float;\nvoid main() {\n  gl_FragColor = gl_FragData[0];\n}\n";
+    fragment(read, false, caps).expect("read of the other output");
+    let hidden = "precision mediump float;\nvoid main() {\n#if 0\n  gl_FragData[0] = vec4(1.0);\n#endif\n  gl_FragColor = vec4(0.0, 1.0, 0.0, 1.0);\n}\n";
+    let compiled = fragment(hidden, false, caps).expect("dead assignment");
+    assert!(
+      compiled.contains("yz_frag_color = vec4(0.0, 1.0, 0.0, 1.0)"),
+      "{compiled}"
     );
   }
 
