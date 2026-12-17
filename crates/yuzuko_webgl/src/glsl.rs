@@ -3029,6 +3029,69 @@ fn rewrite_directive_line(
   format!("#{keyword} {} // {text}", u8::from(taken))
 }
 
+const CHARSET_ERROR: &str =
+  "a dollar sign or a double quote is outside the GLSL ES character set";
+
+fn conditional_directive(line: &str) -> bool {
+  matches!(
+    directive_name(line),
+    Some("if" | "ifdef" | "ifndef" | "elif" | "else" | "endif")
+  )
+}
+
+/// `$` and `"` are outside the GLSL ES set once a branch is excluded.
+/// A `//` comment or a `/* */` comment on that directive may contain either.
+fn directive_has_forbidden_char(line: &str) -> bool {
+  let chars: Vec<char> = line.chars().collect();
+  let mut index = 0;
+  while index < chars.len() {
+    if chars[index] == '/' && chars.get(index + 1) == Some(&'/') {
+      return false;
+    }
+    if chars[index] == '/' && chars.get(index + 1) == Some(&'*') {
+      index += 2;
+      while index + 1 < chars.len()
+        && !(chars[index] == '*' && chars[index + 1] == '/')
+      {
+        index += 1;
+      }
+      index = (index + 2).min(chars.len());
+      continue;
+    }
+    if chars[index] == '"' || chars[index] == '$' {
+      return true;
+    }
+    index += 1;
+  }
+  false
+}
+
+/// A taken arm is checked, and so is `#elif`, `#else`, or `#endif` of a
+/// group that is still open. A nested directive inside a known-false arm
+/// is not checked.
+fn charset_examined(line: &str, frames: &[CondFrame]) -> bool {
+  if cond_live(frames) {
+    return true;
+  }
+  if !matches!(directive_name(line), Some("elif" | "else" | "endif")) {
+    return false;
+  }
+  frames
+    .last()
+    .is_some_and(|frame| frame.parent_live && !frame.unknown)
+}
+
+/// The original directive can contain `$` or `"`. The replacement keeps
+/// the group balanced and stays excluded.
+fn excluded_conditional(line: &str) -> String {
+  match directive_name(line) {
+    Some("endif") => "#endif".to_string(),
+    Some("else") => "#else".to_string(),
+    Some("elif") => "#elif 0".to_string(),
+    _ => "#if 0".to_string(),
+  }
+}
+
 fn expand_macros(
   tokens: Vec<Tok>,
   version: u32,
@@ -3050,27 +3113,47 @@ fn expand_macros(
   let mut i = 0;
   while i < tokens.len() {
     if let Tok::Line(text) = &tokens[i] {
-      // A `#error` in a skipped group is ignored. `strip` cannot see that
-      // yet: the same line is rejected here once the branch is known live.
-      if directive_name(text) == Some("error") {
-        if cond_live(&conds) {
+      // `$` and `"` are checked after a known-false arm is excluded.
+      // `#error` in that arm is ignored. The same line is rejected once
+      // the branch is known live. Other tokens in the arm stay, and an
+      // unknown condition is left in place.
+      let skipped = cond_skipped(&conds);
+      if charset_examined(text, &conds) {
+        if directive_name(text) == Some("error") {
           return Err(text.clone());
         }
-        if cond_skipped(&conds) {
-          i += 1;
-          continue;
+        if directive_has_forbidden_char(text) {
+          return Err(CHARSET_ERROR.to_string());
         }
       }
-      let rewritten = rewrite_directive_line(text, &macros);
+      let structural = conditional_directive(text);
+      let forbidden = directive_has_forbidden_char(text);
+      let rewritten = if skipped && structural && forbidden {
+        excluded_conditional(text)
+      } else {
+        rewrite_directive_line(text, &macros)
+      };
       apply_directive(text, &mut macros, &mut conds)?;
-      out.push(Tok::Line(rewritten));
+      let drop_line = skipped
+        && !structural
+        && (forbidden || directive_name(text) == Some("error"));
+      if !drop_line {
+        out.push(Tok::Line(rewritten));
+      }
       i += 1;
       continue;
     }
     if !cond_live(&conds) {
-      out.push(tokens[i].clone());
+      // A known-false arm keeps its text. `$` and `"` would be read
+      // before that arm is deleted, so those two characters are omitted.
+      if !(cond_skipped(&conds) && matches!(tokens[i], Tok::Sym('$' | '"'))) {
+        out.push(tokens[i].clone());
+      }
       i += 1;
       continue;
+    }
+    if matches!(tokens[i], Tok::Sym('$' | '"')) {
+      return Err(CHARSET_ERROR.to_string());
     }
     if matches!(&tokens[i], Tok::Ident(_))
       && let Some((expanded, next)) =
@@ -19863,6 +19946,55 @@ void main() {
 }
 ";
     assert!(compile_shader(redefined, Stage::Fragment, false, caps).is_err());
+  }
+
+  #[test]
+  fn skipped_branch_accepts_out_of_charset_characters() {
+    let caps = ShaderCaps::default();
+    let compile = |body: &str| {
+      let source = format!(
+        "precision mediump float;\n{body}\nvoid main() {{\n  gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0);\n}}\n"
+      );
+      compile_shader(&source, Stage::Fragment, false, caps)
+    };
+    let kept =
+      compile("#if 0\n$\n#else\nfloat kept = 1.0;\n#endif").expect("else arm");
+    assert!(kept.contains("kept"), "{kept}");
+    assert!(!kept.contains('$'), "{kept}");
+    for body in [
+      "#if 0\n$\n#endif",
+      "#if 0\n#$\n#endif",
+      "#if 0\n\"\n#endif",
+      "#if 0\n#\"\n#endif",
+      "#if 0\n#line 42 \"foo.glsl\"\n#endif",
+      "#if 0\n##line 42 \"foo.glsl\"\n#endif",
+      "#if 0\n一些注释\n#endif",
+    ] {
+      let compiled = compile(body).expect(body);
+      assert!(!compiled.contains('$'), "{body}\n{compiled}");
+      assert!(!compiled.contains('"'), "{body}\n{compiled}");
+    }
+    for body in [
+      "#define TEST // \"",
+      "#define TEST // $",
+      "// $\n// \"",
+      "/* $\n\" */",
+    ] {
+      compile(body).expect(body);
+    }
+    for body in [
+      "$",
+      "\"",
+      "#$",
+      "#\"",
+      "#line 42 \"foo.glsl\"",
+      "##line 42 \"foo.glsl\"",
+      "#if 1\n$\n#endif",
+      "#if 0\n#else\n$\n#endif",
+      "一些注释",
+    ] {
+      assert!(compile(body).is_err(), "{body}");
+    }
   }
 
   #[test]
