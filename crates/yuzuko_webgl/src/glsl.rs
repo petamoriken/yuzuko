@@ -2751,17 +2751,28 @@ fn lifted_argument(
   plan: &Plan,
   caller: Option<&FnLift>,
 ) -> Result<Vec<Tok>, String> {
-  let significant = arg
-    .iter()
-    .filter(|token| !matches!(token, Tok::Space(_) | Tok::Line(_)))
-    .collect::<Vec<_>>();
-  let Some(Tok::Ident(name)) = significant.first().map(|token| &**token) else {
-    return Err(STRUCT_SAMPLER_ARG.to_string());
+  // `u`, a parameter, or a constant element `u[1]` of a uniform array.
+  let arg = strip_wrapping_parens(arg);
+  let error = || STRUCT_SAMPLER_ARG.to_string();
+  let name_at = next_significant(arg, 0).ok_or_else(error)?;
+  let Tok::Ident(name) = &arg[name_at] else {
+    return Err(error());
   };
-  if significant.len() != 1 {
-    return Err(STRUCT_SAMPLER_ARG.to_string());
+  let mut element = None;
+  if let Some(open) = next_significant(arg, name_at + 1) {
+    if !matches!(arg[open], Tok::Sym('[')) || extra.struct_array {
+      return Err(error());
+    }
+    let close = matching_bracket(arg, open).ok_or_else(error)?;
+    if next_significant(arg, close + 1).is_some() {
+      return Err(error());
+    }
+    let value = const_int_expr(&arg[open + 1..close], &HashMap::new())
+      .ok_or_else(|| "sampler array index must be constant".to_string())?;
+    element = Some(value);
   }
   if let Some(caller) = caller
+    && element.is_none()
     && let Some(param) = caller.params.iter().find(|param| param.name == *name)
     && let Some(found) = caller.extras.iter().find(|item| {
       item.struct_param == param.name
@@ -2774,6 +2785,8 @@ fn lifted_argument(
   }
   let base = if extra.struct_array {
     format!("{name}[{}].{}", extra.element, extra.field)
+  } else if let Some(element) = element {
+    format!("{name}[{element}].{}", extra.field)
   } else {
     format!("{name}.{}", extra.field)
   };
@@ -27836,5 +27849,20 @@ void main() {
       &HashMap::new(),
     )
     .expect_err("a dynamic index");
+  }
+
+  #[test]
+  fn a_uniform_struct_element_passes_its_samplers() {
+    let vertex = "attribute vec4 p;\nvoid main() { gl_Position = p; }\n";
+    let fragment = "precision mediump float;\nstruct A { sampler2D t; float y; };\nuniform A arr[2];\nvec4 f(A s) { return texture2D(s.t, vec2(s.y)); }\nvoid main() { gl_FragColor = f(arr[1]) + f((arr[0])); }\n";
+    link_sources(
+      vertex,
+      fragment,
+      false,
+      ShaderCaps::default(),
+      ShaderCaps::default(),
+      &HashMap::new(),
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
   }
 }
