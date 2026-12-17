@@ -176,11 +176,25 @@ pub struct SamplerUniform {
   pub fragment: bool,
 }
 
+/// A sampler declared as a field. Desktop GLSL has no opaque struct member,
+/// so the field is removed from `StructDef::source`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StructSampler {
+  pub name: String,
+  pub kind: SamplerKind,
+  pub count: u32,
+  pub array: bool,
+}
+
 /// A `struct` lifted out of the shader so both stages can name it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StructDef {
   pub name: String,
   pub source: String,
+  pub samplers: Vec<StructSampler>,
+  /// Every field was a sampler. The source keeps one float so the type is
+  /// legal, and the uniform is not stored in the loose-uniform block.
+  pub sampler_only: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -454,6 +468,37 @@ fn prepare_with(
   })
 }
 
+fn record_uniform_decl(
+  members: &mut Vec<Member>,
+  samplers: &mut Vec<(String, SamplerKind, u32, bool)>,
+  decl: Member,
+  structs: &[StructDef],
+) {
+  if let TypeKind::Sampler(kind) = decl.ty {
+    samplers.push((decl.name, kind, decl.count, decl.array));
+    return;
+  }
+  if decl.ty == TypeKind::Struct
+    && let Some(def) = structs.iter().find(|def| def.name == decl.type_name)
+  {
+    let elements = if decl.array { decl.count.max(1) } else { 1 };
+    for element in 0..elements {
+      for field in &def.samplers {
+        let name = if decl.array {
+          format!("{}[{element}].{}", decl.name, field.name)
+        } else {
+          format!("{}.{}", decl.name, field.name)
+        };
+        samplers.push((name, field.kind, field.count, field.array));
+      }
+    }
+    if def.sampler_only {
+      return;
+    }
+  }
+  members.push(decl);
+}
+
 fn note_sampler(
   listed: &mut Vec<(String, SamplerKind, u32, bool, bool, bool)>,
   name: String,
@@ -482,7 +527,9 @@ fn note_struct(
   def: StructDef,
 ) -> Result<(), String> {
   if let Some(existing) = listed.iter().find(|item| item.name == def.name) {
-    if normalize_ws(&existing.source) != normalize_ws(&def.source) {
+    if normalize_ws(&existing.source) != normalize_ws(&def.source)
+      || existing.samplers != def.samplers
+    {
       return Err(format!("struct {} is declared with two types", def.name));
     }
     return Ok(());
@@ -513,6 +560,7 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   } else {
     (tokens, OverflowOps::default())
   };
+  let tokens = lift_struct_samplers(&tokens, input.plan)?;
   let lowered = lower_syntax(tokens, input.stage, language, input.plan)?;
   let frag_color = lowered.frag_color;
   let wrote_frag_color = lowered.wrote_frag_color;
@@ -1742,11 +1790,26 @@ fn is_bool_kind(ty: TypeKind) -> bool {
   )
 }
 
+/// `.` and `[]` are legal in a WebGL uniform name and illegal in a GLSL
+/// identifier. `green[0].source` becomes `green_0_d_source`.
+fn glsl_ident(name: &str) -> String {
+  let mut out = String::with_capacity(name.len());
+  for ch in name.chars() {
+    match ch {
+      '.' => out.push_str("_d_"),
+      '[' => out.push('_'),
+      ']' => {}
+      other => out.push(other),
+    }
+  }
+  out
+}
+
 fn sampler_stems(sampler: &SamplerUniform) -> (String, String) {
   let stem = if sampler.count > 1 {
-    format!("{}_{}", sampler.name, sampler.element)
+    format!("{}_{}", glsl_ident(&sampler.name), sampler.element)
   } else {
-    sampler.name.clone()
+    glsl_ident(&sampler.name)
   };
   (format!("{stem}_yz_tex"), format!("{stem}_yz_samp"))
 }
@@ -1807,6 +1870,709 @@ struct ParsedParam {
   end: usize,
   name: String,
   sampler: Option<SamplerKind>,
+}
+
+#[derive(Clone)]
+struct StructParam {
+  name: String,
+  type_name: String,
+  count: u32,
+  array: bool,
+  sampler_only: bool,
+}
+
+#[derive(Clone)]
+struct ExtraSampler {
+  from: usize,
+  struct_param: String,
+  element: u32,
+  field: String,
+  field_element: u32,
+  field_array: bool,
+  struct_array: bool,
+  kind: SamplerKind,
+  glsl_param: String,
+  /// The struct has no data fields, so this sampler replaces that parameter.
+  inline: bool,
+}
+
+#[derive(Clone)]
+struct FnLift {
+  arity: usize,
+  params: Vec<StructParam>,
+  extras: Vec<ExtraSampler>,
+}
+
+struct FieldUse {
+  end: usize,
+  element: u32,
+  field: String,
+  field_element: u32,
+}
+
+enum Bracket {
+  None,
+  Index(u32, usize),
+  Dynamic(usize),
+}
+
+fn lifted_sampler_param(
+  param: &str,
+  array: bool,
+  element: u32,
+  field: &str,
+  field_array: bool,
+  field_element: u32,
+) -> String {
+  let mut name = format!("yz_{param}");
+  if array {
+    name.push('_');
+    name.push_str(&element.to_string());
+  }
+  name.push('_');
+  name.push_str(field);
+  if field_array {
+    name.push('_');
+    name.push_str(&field_element.to_string());
+  }
+  name
+}
+
+fn push_comma(out: &mut Vec<Tok>) {
+  out.push(Tok::Sym(','));
+  out.push(Tok::Space(" ".to_string()));
+}
+
+fn push_sampler_param(out: &mut Vec<Tok>, kind: SamplerKind, name: &str) {
+  out.push(Tok::Ident(kind.ctor_name().to_string()));
+  out.push(Tok::Space(" ".to_string()));
+  out.push(Tok::Ident(name.to_string()));
+}
+
+fn struct_fields<'a>(plan: &'a Plan, type_name: &str) -> &'a [StructSampler] {
+  plan
+    .structs
+    .iter()
+    .find(|def| def.name == type_name)
+    .map(|def| def.samplers.as_slice())
+    .unwrap_or(&[])
+}
+
+fn param_type_at(tokens: &[Tok], param: &ParsedParam) -> Option<usize> {
+  let mut at = next_significant(tokens, param.start)?;
+  while at < param.end {
+    let Tok::Ident(word) = &tokens[at] else {
+      return None;
+    };
+    if !field_qualifier(word) {
+      return Some(at);
+    }
+    at = next_significant(tokens, at + 1)?;
+  }
+  None
+}
+
+fn param_as_struct(
+  tokens: &[Tok],
+  param: &ParsedParam,
+  plan: &Plan,
+) -> Result<Option<StructParam>, String> {
+  let Some(type_at) = param_type_at(tokens, param) else {
+    return Ok(None);
+  };
+  let Tok::Ident(type_name) = &tokens[type_at] else {
+    return Ok(None);
+  };
+  let Some(def) = plan.structs.iter().find(|def| def.name == *type_name) else {
+    return Ok(None);
+  };
+  if def.samplers.is_empty() {
+    return Ok(None);
+  }
+  let Some(name_at) = next_significant(tokens, type_at + 1) else {
+    return Ok(None);
+  };
+  if name_at >= param.end {
+    return Ok(None);
+  }
+  let mut count = 1u32;
+  let mut array = false;
+  if let Some(bracket) = next_significant(tokens, name_at + 1)
+    && bracket < param.end
+    && matches!(tokens[bracket], Tok::Sym('['))
+  {
+    array = true;
+    let number = next_significant(tokens, bracket + 1)
+      .filter(|at| *at < param.end)
+      .ok_or_else(|| "struct array length must be an integer".to_string())?;
+    let Tok::Num(text) = &tokens[number] else {
+      return Err("struct array length must be an integer".to_string());
+    };
+    if text.bytes().any(|byte| !byte.is_ascii_digit()) {
+      return Err("struct array length must be an integer".to_string());
+    }
+    count = text
+      .parse::<u32>()
+      .map_err(|_| "struct array length must be an integer".to_string())?;
+    if count == 0 {
+      return Err("struct array length must be an integer".to_string());
+    }
+  }
+  Ok(Some(StructParam {
+    name: param.name.clone(),
+    type_name: type_name.clone(),
+    count,
+    array,
+    sampler_only: def.sampler_only,
+  }))
+}
+
+fn extras_for(
+  index: usize,
+  param: &StructParam,
+  fields: &[StructSampler],
+) -> Vec<ExtraSampler> {
+  let elements = if param.array { param.count } else { 1 };
+  let mut extras = Vec::new();
+  for element in 0..elements {
+    for field in fields {
+      let field_elems = if field.array { field.count } else { 1 };
+      for field_element in 0..field_elems {
+        extras.push(ExtraSampler {
+          from: index,
+          struct_param: param.name.clone(),
+          element,
+          field: field.name.clone(),
+          field_element,
+          field_array: field.array,
+          struct_array: param.array,
+          kind: field.kind,
+          glsl_param: lifted_sampler_param(
+            &param.name,
+            param.array,
+            element,
+            &field.name,
+            field.array,
+            field_element,
+          ),
+          inline: param.sampler_only,
+        });
+      }
+    }
+  }
+  extras
+}
+
+fn struct_sampler_signatures(
+  tokens: &[Tok],
+  plan: &Plan,
+) -> Result<HashMap<String, FnLift>, String> {
+  let mut sigs = HashMap::new();
+  let mut macros = builtin_macros();
+  let mut conds = Vec::new();
+  let mut depth = 0i32;
+  let mut index = 0;
+  while index < tokens.len() {
+    if let Tok::Line(text) = &tokens[index] {
+      apply_directive(text, &mut macros, &mut conds)?;
+      index += 1;
+      continue;
+    }
+    if cond_live(&conds)
+      && depth == 0
+      && let Some(head) = parse_function_at(tokens, index)?
+    {
+      let mut params = Vec::new();
+      let mut extras = Vec::new();
+      for (param_index, param) in head.params.iter().enumerate() {
+        let Some(info) = param_as_struct(tokens, param, plan)? else {
+          continue;
+        };
+        let fields = struct_fields(plan, &info.type_name);
+        extras.extend(extras_for(param_index, &info, fields));
+        params.push(info);
+      }
+      if !extras.is_empty() {
+        sigs.insert(
+          head.name.clone(),
+          FnLift {
+            arity: head.params.len(),
+            params,
+            extras,
+          },
+        );
+      }
+    }
+    if cond_live(&conds) {
+      match &tokens[index] {
+        Tok::Sym('{') => depth += 1,
+        Tok::Sym('}') => depth -= 1,
+        _ => {}
+      }
+    }
+    index += 1;
+  }
+  Ok(sigs)
+}
+
+fn emit_lifted_signature(
+  out: &mut Vec<Tok>,
+  tokens: &[Tok],
+  at: usize,
+  head: &ParsedFn,
+  sig: &FnLift,
+) {
+  out.extend(tokens[at..=head.name_at].iter().cloned());
+  out.push(Tok::Sym('('));
+  let mut wrote = false;
+  for (index, param) in head.params.iter().enumerate() {
+    let inline = sig
+      .extras
+      .iter()
+      .filter(|extra| extra.from == index && extra.inline)
+      .collect::<Vec<_>>();
+    if !inline.is_empty() {
+      for extra in inline {
+        if wrote {
+          push_comma(out);
+        }
+        wrote = true;
+        push_sampler_param(out, extra.kind, &extra.glsl_param);
+      }
+      continue;
+    }
+    if wrote {
+      push_comma(out);
+    }
+    wrote = true;
+    out.extend(tokens[param.start..param.end].iter().cloned());
+  }
+  for extra in sig.extras.iter().filter(|extra| !extra.inline) {
+    if wrote {
+      push_comma(out);
+    }
+    wrote = true;
+    push_sampler_param(out, extra.kind, &extra.glsl_param);
+  }
+  out.push(Tok::Sym(')'));
+}
+
+fn sampler_ref_tokens(
+  base: &str,
+  field_array: bool,
+  field_element: u32,
+) -> Vec<Tok> {
+  let mut out = vec![Tok::Ident(base.to_string())];
+  if field_array {
+    out.push(Tok::Sym('['));
+    out.push(Tok::Num(field_element.to_string()));
+    out.push(Tok::Sym(']'));
+  }
+  out
+}
+
+fn lifted_argument(
+  arg: &[Tok],
+  extra: &ExtraSampler,
+  plan: &Plan,
+  caller: Option<&FnLift>,
+) -> Result<Vec<Tok>, String> {
+  let significant = arg
+    .iter()
+    .filter(|token| !matches!(token, Tok::Space(_) | Tok::Line(_)))
+    .collect::<Vec<_>>();
+  let Some(Tok::Ident(name)) = significant.first().map(|token| &**token) else {
+    return Err(STRUCT_SAMPLER_ARG.to_string());
+  };
+  if significant.len() != 1 {
+    return Err(STRUCT_SAMPLER_ARG.to_string());
+  }
+  if let Some(caller) = caller
+    && let Some(param) = caller.params.iter().find(|param| param.name == *name)
+    && let Some(found) = caller.extras.iter().find(|item| {
+      item.struct_param == param.name
+        && item.element == extra.element
+        && item.field == extra.field
+        && item.field_element == extra.field_element
+    })
+  {
+    return Ok(vec![Tok::Ident(found.glsl_param.clone())]);
+  }
+  let base = if extra.struct_array {
+    format!("{name}[{}].{}", extra.element, extra.field)
+  } else {
+    format!("{name}.{}", extra.field)
+  };
+  if !plan.samplers.iter().any(|sampler| sampler.name == base) {
+    return Err(STRUCT_SAMPLER_ARG.to_string());
+  }
+  Ok(sampler_ref_tokens(
+    &base,
+    extra.field_array,
+    extra.field_element,
+  ))
+}
+
+fn emit_lifted_call(
+  tokens: &[Tok],
+  fn_at: usize,
+  sig: &FnLift,
+  plan: &Plan,
+  caller: Option<&FnLift>,
+) -> Result<(Vec<Tok>, usize), String> {
+  let open = next_significant(tokens, fn_at + 1)
+    .ok_or_else(|| "expected '('".to_string())?;
+  let (args, end) = split_call_args(tokens, open)?;
+  if args.len() != sig.arity {
+    let name = match &tokens[fn_at] {
+      Tok::Ident(name) => name.as_str(),
+      _ => "call",
+    };
+    return Err(format!("function {name} expects {} arguments", sig.arity));
+  }
+  let mut out = vec![tokens[fn_at].clone(), Tok::Sym('(')];
+  let mut wrote = false;
+  for (index, arg) in args.iter().enumerate() {
+    let inline = sig
+      .extras
+      .iter()
+      .filter(|extra| extra.from == index && extra.inline)
+      .collect::<Vec<_>>();
+    if !inline.is_empty() {
+      for extra in inline {
+        if wrote {
+          push_comma(&mut out);
+        }
+        wrote = true;
+        out.extend(lifted_argument(arg, extra, plan, caller)?);
+      }
+      continue;
+    }
+    if wrote {
+      push_comma(&mut out);
+    }
+    wrote = true;
+    out.extend(arg.iter().cloned());
+  }
+  for extra in sig.extras.iter().filter(|extra| !extra.inline) {
+    if wrote {
+      push_comma(&mut out);
+    }
+    wrote = true;
+    out.extend(lifted_argument(&args[extra.from], extra, plan, caller)?);
+  }
+  out.push(Tok::Sym(')'));
+  Ok((out, end))
+}
+
+fn bracket_at(tokens: &[Tok], at: usize) -> Result<Bracket, String> {
+  let Some(open) = next_significant(tokens, at) else {
+    return Ok(Bracket::None);
+  };
+  if !matches!(tokens[open], Tok::Sym('[')) {
+    return Ok(Bracket::None);
+  }
+  let Some(close) = matching_bracket(tokens, open) else {
+    return Err("sampler array index must be constant".to_string());
+  };
+  let mut significant = tokens[open + 1..close]
+    .iter()
+    .filter(|token| !matches!(token, Tok::Space(_)));
+  let Some(Tok::Num(text)) = significant.next() else {
+    return Ok(Bracket::Dynamic(close + 1));
+  };
+  if significant.next().is_some()
+    || text.bytes().any(|byte| !byte.is_ascii_digit())
+  {
+    return Ok(Bracket::Dynamic(close + 1));
+  }
+  let index = text
+    .parse::<u32>()
+    .map_err(|_| "sampler array index must be constant".to_string())?;
+  Ok(Bracket::Index(index, close + 1))
+}
+
+fn sampler_field_at<'a>(
+  tokens: &[Tok],
+  at: usize,
+  fields: &'a [StructSampler],
+) -> Option<(usize, &'a StructSampler)> {
+  let dot = next_significant(tokens, at)?;
+  if !matches!(tokens[dot], Tok::Sym('.')) {
+    return None;
+  }
+  let field_at = next_significant(tokens, dot + 1)?;
+  let Tok::Ident(name) = &tokens[field_at] else {
+    return None;
+  };
+  let field = fields.iter().find(|field| field.name == *name)?;
+  Some((field_at, field))
+}
+
+fn sampler_use(
+  tokens: &[Tok],
+  at: usize,
+  array: bool,
+  count: u32,
+  fields: &[StructSampler],
+) -> Result<Option<FieldUse>, String> {
+  let mut cursor = at;
+  let element = if array {
+    match bracket_at(tokens, cursor)? {
+      Bracket::None => return Ok(None),
+      Bracket::Dynamic(end) => {
+        if sampler_field_at(tokens, end, fields).is_some() {
+          return Err("sampler array index must be constant".to_string());
+        }
+        return Ok(None);
+      }
+      Bracket::Index(index, next) => {
+        if sampler_field_at(tokens, next, fields).is_none() {
+          return Ok(None);
+        }
+        if index >= count {
+          return Err("sampler array index is out of range".to_string());
+        }
+        cursor = next;
+        index
+      }
+    }
+  } else {
+    0
+  };
+  let Some((field_at, field)) = sampler_field_at(tokens, cursor, fields) else {
+    return Ok(None);
+  };
+  let mut end = field_at + 1;
+  let field_element = match bracket_at(tokens, end)? {
+    Bracket::None => {
+      if field.array {
+        return Err("sampler array index must be constant".to_string());
+      }
+      0
+    }
+    Bracket::Dynamic(_) => {
+      return Err("sampler array index must be constant".to_string());
+    }
+    Bracket::Index(index, next) => {
+      if (field.array && index >= field.count) || (!field.array && index != 0) {
+        return Err("sampler array index is out of range".to_string());
+      }
+      end = next;
+      index
+    }
+  };
+  Ok(Some(FieldUse {
+    end,
+    element,
+    field: field.name.clone(),
+    field_element,
+  }))
+}
+
+fn param_sampler_access(
+  tokens: &[Tok],
+  at: usize,
+  param: &StructParam,
+  sig: &FnLift,
+  plan: &Plan,
+) -> Result<Option<(usize, String)>, String> {
+  let fields = struct_fields(plan, &param.type_name);
+  let Some(use_) =
+    sampler_use(tokens, at + 1, param.array, param.count, fields)?
+  else {
+    return Ok(None);
+  };
+  let Some(extra) = sig.extras.iter().find(|extra| {
+    extra.struct_param == param.name
+      && extra.element == use_.element
+      && extra.field == use_.field
+      && extra.field_element == use_.field_element
+  }) else {
+    return Ok(None);
+  };
+  Ok(Some((use_.end, extra.glsl_param.clone())))
+}
+
+fn field_of_uniform(sampler_name: &str, uniform: &str) -> Option<String> {
+  let dotted = format!("{uniform}.");
+  if let Some(rest) = sampler_name.strip_prefix(&dotted)
+    && !rest.contains('.')
+    && !rest.contains('[')
+  {
+    return Some(rest.to_string());
+  }
+  let indexed = format!("{uniform}[");
+  let rest = sampler_name.strip_prefix(&indexed)?;
+  let end = rest.find(']')?;
+  let index = &rest[..end];
+  if index.is_empty() || !index.bytes().all(|byte| byte.is_ascii_digit()) {
+    return None;
+  }
+  let rest = rest[end + 1..].strip_prefix('.')?;
+  if rest.contains('.') || rest.contains('[') {
+    return None;
+  }
+  Some(rest.to_string())
+}
+
+fn fields_for_uniform(plan: &Plan, name: &str) -> Vec<StructSampler> {
+  let mut fields: Vec<StructSampler> = Vec::new();
+  for sampler in &plan.samplers {
+    if sampler.element != 0 {
+      continue;
+    }
+    let Some(field) = field_of_uniform(&sampler.name, name) else {
+      continue;
+    };
+    if fields.iter().any(|existing| existing.name == field) {
+      continue;
+    }
+    fields.push(StructSampler {
+      name: field,
+      kind: sampler.kind,
+      count: sampler.count,
+      array: sampler.array,
+    });
+  }
+  fields
+}
+
+fn uniform_sampler_access(
+  tokens: &[Tok],
+  at: usize,
+  plan: &Plan,
+) -> Result<Option<(usize, Vec<Tok>)>, String> {
+  let Tok::Ident(name) = &tokens[at] else {
+    return Ok(None);
+  };
+  let fields = fields_for_uniform(plan, name);
+  if fields.is_empty() {
+    return Ok(None);
+  }
+  let array = plan
+    .samplers
+    .iter()
+    .any(|sampler| sampler.name.starts_with(&format!("{name}[")));
+  let Some(use_) = sampler_use(tokens, at + 1, array, u32::MAX, &fields)?
+  else {
+    return Ok(None);
+  };
+  let base = if array {
+    format!("{name}[{}].{}", use_.element, use_.field)
+  } else {
+    format!("{name}.{}", use_.field)
+  };
+  let Some(sampler) = plan
+    .samplers
+    .iter()
+    .find(|sampler| sampler.name == base && sampler.element == 0)
+  else {
+    return Err("sampler array index is out of range".to_string());
+  };
+  if use_.field_element >= sampler.count {
+    return Err("sampler array index is out of range".to_string());
+  }
+  Ok(Some((
+    use_.end,
+    sampler_ref_tokens(
+      &base,
+      sampler.array || sampler.count > 1,
+      use_.field_element,
+    ),
+  )))
+}
+
+const STRUCT_SAMPLER_ARG: &str =
+  "a function argument of a struct that contains a sampler must be a uniform";
+
+/// A sampler field is not a member of the emitted struct. A function that
+/// takes the struct receives one sampler parameter per element instead.
+fn lift_struct_samplers(
+  tokens: &[Tok],
+  plan: &Plan,
+) -> Result<Vec<Tok>, String> {
+  if plan.structs.iter().all(|def| def.samplers.is_empty()) {
+    return Ok(tokens.to_vec());
+  }
+  let sigs = struct_sampler_signatures(tokens, plan)?;
+  let mut out = Vec::new();
+  let mut macros = builtin_macros();
+  let mut conds = Vec::new();
+  let mut depth = 0i32;
+  let mut active: Option<String> = None;
+  let mut index = 0;
+  while index < tokens.len() {
+    if let Tok::Line(text) = &tokens[index] {
+      apply_directive(text, &mut macros, &mut conds)?;
+      out.push(tokens[index].clone());
+      index += 1;
+      continue;
+    }
+    let live = cond_live(&conds);
+    if live
+      && depth == 0
+      && let Some(head) = parse_function_at(tokens, index)?
+      && let Some(sig) = sigs.get(&head.name)
+    {
+      emit_lifted_signature(&mut out, tokens, index, &head, sig);
+      let body = next_significant(tokens, head.paren_end + 1)
+        .is_some_and(|at| matches!(tokens[at], Tok::Sym('{')));
+      active = body.then(|| head.name.clone());
+      index = head.paren_end + 1;
+      continue;
+    }
+    if live
+      && let Tok::Ident(name) = &tokens[index]
+      && !prev_is_member(tokens, index)
+    {
+      if let Some(sig) = sigs.get(name).cloned()
+        && next_significant(tokens, index + 1)
+          .is_some_and(|at| matches!(tokens[at], Tok::Sym('(')))
+      {
+        let caller = active
+          .as_ref()
+          .and_then(|fn_name| sigs.get(fn_name).cloned());
+        let (call, next) =
+          emit_lifted_call(tokens, index, &sig, plan, caller.as_ref())?;
+        out.extend(call);
+        index = next;
+        continue;
+      }
+      if let Some(fn_name) = &active
+        && let Some(sig) = sigs.get(fn_name)
+        && let Some(param) = sig.params.iter().find(|param| param.name == *name)
+        && let Some((end, ident)) =
+          param_sampler_access(tokens, index, param, sig, plan)?
+      {
+        out.push(Tok::Ident(ident));
+        index = end;
+        continue;
+      }
+      if let Some((end, replacement)) =
+        uniform_sampler_access(tokens, index, plan)?
+      {
+        out.extend(replacement);
+        index = end;
+        continue;
+      }
+    }
+    if live {
+      match &tokens[index] {
+        Tok::Sym('{') => depth += 1,
+        Tok::Sym('}') => {
+          depth -= 1;
+          if depth == 0 {
+            active = None;
+          }
+        }
+        _ => {}
+      }
+    }
+    out.push(tokens[index].clone());
+    index += 1;
+  }
+  Ok(out)
 }
 
 /// naga's desktop parser accepts `sampler2D` only as a constructor. A WebGL
@@ -4850,12 +5616,7 @@ fn extract_with(
           out.truncate(start);
         }
         for decl in decls {
-          match decl.ty {
-            TypeKind::Sampler(kind) => {
-              samplers.push((decl.name, kind, decl.count, decl.array));
-            }
-            _ => members.push(decl),
-          }
+          record_uniform_decl(&mut members, &mut samplers, decl, &structs);
         }
         i = next;
         continue;
@@ -4868,12 +5629,7 @@ fn extract_with(
             out.truncate(start);
           }
           for decl in decls {
-            match decl.ty {
-              TypeKind::Sampler(kind) => {
-                samplers.push((decl.name, kind, decl.count, decl.array));
-              }
-              _ => members.push(decl),
-            }
+            record_uniform_decl(&mut members, &mut samplers, decl, &structs);
           }
           i = parsed.next;
           continue;
@@ -4993,6 +5749,189 @@ fn struct_definition_name(tokens: &[Tok], at: usize) -> Option<String> {
   }
 }
 
+fn field_qualifier(name: &str) -> bool {
+  matches!(
+    name,
+    "highp"
+      | "mediump"
+      | "lowp"
+      | "const"
+      | "in"
+      | "out"
+      | "inout"
+      | "centroid"
+      | "flat"
+      | "smooth"
+      | "invariant"
+  )
+}
+
+fn declaration_semicolon(
+  tokens: &[Tok],
+  start: usize,
+  limit: usize,
+) -> Option<usize> {
+  let mut brackets = 0i32;
+  let mut index = start;
+  while index < limit {
+    match &tokens[index] {
+      Tok::Sym('[') => brackets += 1,
+      Tok::Sym(']') => brackets -= 1,
+      Tok::Sym(';') if brackets == 0 => return Some(index + 1),
+      _ => {}
+    }
+    index += 1;
+  }
+  None
+}
+
+fn skip_field_qualifiers(tokens: &[Tok], mut at: usize, limit: usize) -> usize {
+  while at < limit {
+    let Tok::Ident(word) = &tokens[at] else {
+      break;
+    };
+    if !field_qualifier(word) {
+      break;
+    }
+    let Some(next) =
+      next_significant(tokens, at + 1).filter(|next| *next < limit)
+    else {
+      break;
+    };
+    at = next;
+  }
+  at
+}
+
+fn record_sampler_fields(
+  tokens: &[Tok],
+  type_at: usize,
+  limit: usize,
+  kind: SamplerKind,
+  macros: &HashMap<String, MacroDef>,
+  out: &mut Vec<StructSampler>,
+) -> Result<usize, String> {
+  let mut cursor = type_at + 1;
+  loop {
+    let name_at = next_significant(tokens, cursor)
+      .filter(|at| *at < limit)
+      .ok_or_else(|| "expected a field name".to_string())?;
+    let Tok::Ident(name) = &tokens[name_at] else {
+      return Err("expected a field name".to_string());
+    };
+    let name = name.clone();
+    cursor = name_at + 1;
+    let mut count = 1u32;
+    let mut array = false;
+    if let Some(bracket) =
+      next_significant(tokens, cursor).filter(|at| *at < limit)
+      && matches!(tokens[bracket], Tok::Sym('['))
+    {
+      array = true;
+      let number = next_significant(tokens, bracket + 1)
+        .filter(|at| *at < limit)
+        .ok_or_else(|| "expected an array length".to_string())?;
+      count = uniform_array_length(&tokens[number], macros)?;
+      let close = next_significant(tokens, number + 1)
+        .filter(|at| *at < limit)
+        .ok_or_else(|| "expected ']'".to_string())?;
+      if !matches!(tokens[close], Tok::Sym(']')) {
+        return Err("expected ']'".to_string());
+      }
+      cursor = close + 1;
+    }
+    out.push(StructSampler {
+      name,
+      kind,
+      count,
+      array,
+    });
+    let sep = next_significant(tokens, cursor)
+      .filter(|at| *at < limit)
+      .ok_or_else(|| "expected ';' after a field".to_string())?;
+    match &tokens[sep] {
+      Tok::Sym(',') => cursor = sep + 1,
+      Tok::Sym(';') => return Ok(sep + 1),
+      _ => return Err("expected ';' after a field".to_string()),
+    }
+  }
+}
+
+/// Drops sampler fields. An otherwise empty struct keeps one float: desktop
+/// GLSL rejects both an empty struct and a sampler member.
+fn strip_struct_samplers(
+  tokens: &[Tok],
+  macros: &HashMap<String, MacroDef>,
+) -> Result<(Vec<Tok>, Vec<StructSampler>, bool), String> {
+  let Some(open) = tokens
+    .iter()
+    .position(|token| matches!(token, Tok::Sym('{')))
+  else {
+    return Ok((tokens.to_vec(), Vec::new(), false));
+  };
+  let Some(close) = matching_close(tokens, open) else {
+    return Err("unbalanced struct".to_string());
+  };
+  let mut samplers = Vec::new();
+  let mut body = Vec::new();
+  let mut kept = false;
+  let mut index = open + 1;
+  while index < close {
+    let Some(at) = next_significant(tokens, index).filter(|at| *at < close)
+    else {
+      break;
+    };
+    if matches!(tokens[at], Tok::Line(_)) {
+      body.push(tokens[at].clone());
+      index = at + 1;
+      continue;
+    }
+    let type_at = skip_field_qualifiers(tokens, at, close);
+    let Tok::Ident(type_name) = &tokens[type_at] else {
+      let end = declaration_semicolon(tokens, at, close).unwrap_or(close);
+      body.extend(tokens[at..end].iter().cloned());
+      kept = true;
+      index = end;
+      continue;
+    };
+    if let Some(TypeKind::Sampler(kind)) = classify_type(type_name) {
+      index = record_sampler_fields(
+        tokens,
+        type_at,
+        close,
+        kind,
+        macros,
+        &mut samplers,
+      )?;
+      continue;
+    }
+    let end = declaration_semicolon(tokens, type_at, close)
+      .ok_or_else(|| "expected ';' after a field".to_string())?;
+    if !body.is_empty() {
+      body.push(Tok::Space(" ".to_string()));
+    }
+    body.extend(tokens[at..end].iter().cloned());
+    kept = true;
+    index = end;
+  }
+  if samplers.is_empty() {
+    return Ok((tokens.to_vec(), samplers, false));
+  }
+  let sampler_only = !kept;
+  if sampler_only {
+    body.push(Tok::Space(" ".to_string()));
+    body.push(Tok::Ident("float".to_string()));
+    body.push(Tok::Space(" ".to_string()));
+    body.push(Tok::Ident("yz_unused".to_string()));
+    body.push(Tok::Sym(';'));
+  }
+  let mut out = tokens[..=open].to_vec();
+  out.extend(body);
+  out.push(Tok::Space(" ".to_string()));
+  out.extend(tokens[close..].iter().cloned());
+  Ok((out, samplers, sampler_only))
+}
+
 fn parse_struct(
   tokens: &[Tok],
   at: usize,
@@ -5023,12 +5962,16 @@ fn parse_struct(
   // The declaration leaves the token stream, so the later scan cannot see a
   // field. `struct Foo { int _webgl_bar; };` never names that field again.
   reject_webgl_reserved(&resolved)?;
+  let (resolved, samplers, sampler_only) =
+    strip_struct_samplers(&resolved, macros)?;
   let mut source = emit_tokens(&resolved);
   source.push(';');
   source.push('\n');
   let def = StructDef {
     name: name.clone(),
     source,
+    samplers,
+    sampler_only,
   };
   let after = next_significant(tokens, close + 1)
     .ok_or_else(|| "expected ';' after a struct".to_string())?;
@@ -19995,6 +20938,91 @@ void main() {
     ] {
       assert!(compile(body).is_err(), "{body}");
     }
+  }
+
+  #[test]
+  fn sampler_field_of_a_struct_links() {
+    let caps = ShaderCaps::default();
+    let fragment = "\
+precision mediump float;
+struct SomeStruct {
+  sampler2D source;
+};
+vec4 fun(SomeStruct s) {
+  return texture2D(s.source, vec2(0.5));
+}
+uniform SomeStruct green;
+void main() {
+  gl_FragColor = fun(green);
+}
+";
+    let plan = prepare("", fragment, false).expect("plan");
+    assert!(
+      plan
+        .samplers
+        .iter()
+        .any(|sampler| sampler.name == "green.source" && !sampler.array)
+    );
+    assert!(
+      plan
+        .structs
+        .iter()
+        .any(|def| { def.sampler_only && !def.source.contains("sampler2D") })
+    );
+    let source = compile_shader(fragment, Stage::Fragment, false, caps)
+      .unwrap_or_else(|error| panic!("{error}"));
+    assert!(source.contains("texture(sampler2D("), "{source}");
+    assert!(source.contains("green_d_source_yz_tex"), "{source}");
+    assert!(!source.contains("sampler2D source"), "{source}");
+
+    let array = "\
+precision mediump float;
+struct SomeStruct {
+  sampler2D source;
+};
+vec4 fun(SomeStruct s[2]) {
+  return texture2D(s[0].source, vec2(0.5));
+}
+uniform SomeStruct green[2];
+void main() {
+  gl_FragColor = fun(green);
+}
+";
+    let plan = prepare("", array, false).expect("array plan");
+    assert!(plan.samplers.iter().any(|sampler| {
+      sampler.name == "green[0].source" && sampler.count == 1
+    }));
+    assert!(
+      plan
+        .samplers
+        .iter()
+        .any(|sampler| sampler.name == "green[1].source")
+    );
+    let source = compile_shader(array, Stage::Fragment, false, caps)
+      .unwrap_or_else(|error| panic!("{error}"));
+    assert!(source.contains("green_0_d_source_yz_tex"), "{source}");
+
+    let field_array = "\
+precision mediump float;
+struct S {
+  sampler2D sam[2];
+};
+uniform S uni;
+vec4 useSampler(S arg) {
+  return texture2D(arg.sam[0], vec2(0.0));
+}
+void main() {
+  gl_FragColor = useSampler(uni);
+}
+";
+    let plan = prepare("", field_array, false).expect("field array plan");
+    assert!(plan.samplers.iter().any(|sampler| {
+      sampler.name == "uni.sam" && sampler.count == 2 && sampler.array
+    }));
+    let source = compile_shader(field_array, Stage::Fragment, false, caps)
+      .unwrap_or_else(|error| panic!("{error}"));
+    assert!(source.contains("uni_d_sam_0_yz_tex"), "{source}");
+    assert!(source.contains("texture(sampler2D("), "{source}");
   }
 
   #[test]
