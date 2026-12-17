@@ -753,6 +753,7 @@ pub fn compile_shader(
     Stage::Vertex => (source, ""),
     Stage::Fragment => ("", source),
   };
+  reject_uniform_packing(source, true, caps)?;
   let plan = prepare_with(vertex, fragment, webgl2, caps, caps)?;
   let rewritten = rewrite(RewriteInput {
     source,
@@ -873,11 +874,46 @@ struct VaryingSlot {
   rows: u32,
 }
 
+/// `GL_ES` and the enabled extension macros, plus `__VERSION__` from the
+/// shader's `#version` line. A missing version is 100.
+fn directive_macros(
+  tokens: &[Tok],
+  caps: ShaderCaps,
+) -> HashMap<String, MacroDef> {
+  let mut macros = extension_macros(
+    caps.draw_buffers,
+    caps.derivatives,
+    caps.texture_lod,
+    caps.frag_depth,
+  );
+  let version = tokens
+    .iter()
+    .find_map(|token| {
+      let Tok::Line(text) = token else {
+        return None;
+      };
+      if directive_name(text) == Some("version") {
+        version_directive(text).ok()
+      } else {
+        None
+      }
+    })
+    .unwrap_or(100);
+  macros.insert(
+    "__VERSION__".to_string(),
+    object_macro(&version.to_string()),
+  );
+  macros
+}
+
 /// GLSL ES 1.00 appendix A, section 7, with the WebGL rule that a `mat2`
 /// occupies two complete rows. `MAX_VARYING_VECTORS` is 8.
-fn reject_varying_packing(fragment: &str) -> Result<(), String> {
+fn reject_varying_packing(
+  fragment: &str,
+  caps: ShaderCaps,
+) -> Result<(), String> {
   let tokens = tokenize(fragment)?;
-  let mut macros = builtin_macros();
+  let mut macros = directive_macros(&tokens, caps);
   let mut conds = Vec::new();
   let mut depth = 0i32;
   let mut parens = 0i32;
@@ -894,7 +930,7 @@ fn reject_varying_packing(fragment: &str) -> Result<(), String> {
           && cond_live(&conds)
           && (name == "varying" || name == "in") =>
       {
-        if let Some(found) = varying_slots(&tokens, i)? {
+        if let Some(found) = varying_slots(&tokens, i, true)? {
           slots.extend(found);
         }
       }
@@ -928,6 +964,7 @@ fn varying_qualifier(name: &str) -> bool {
 fn varying_slots(
   tokens: &[Tok],
   keyword_at: usize,
+  require_literal_length: bool,
 ) -> Result<Option<Vec<VaryingSlot>>, String> {
   let mut cursor = keyword_at + 1;
   loop {
@@ -965,6 +1002,7 @@ fn varying_slots(
     }
     cursor = name_at + 1;
     let mut count = 1u32;
+    let mut count_slot = true;
     if let Some(bracket) = next_significant(tokens, cursor)
       && matches!(tokens[bracket], Tok::Sym('['))
     {
@@ -975,18 +1013,25 @@ fn varying_slots(
       if !matches!(tokens[close], Tok::Sym(']')) {
         return Err("varying array length must be an integer".to_string());
       }
-      let Tok::Num(text) = &tokens[size_at] else {
-        return Err("varying array length must be an integer".to_string());
-      };
-      count = text
-        .parse::<u32>()
-        .map_err(|_| "varying array length must be an integer".to_string())?;
-      if count == 0 {
-        return Err("varying array length must be positive".to_string());
+      match &tokens[size_at] {
+        Tok::Num(text) => {
+          count = text.parse::<u32>().map_err(|_| {
+            "varying array length must be an integer".to_string()
+          })?;
+          if count == 0 {
+            return Err("varying array length must be positive".to_string());
+          }
+        }
+        _ if require_literal_length => {
+          return Err("varying array length must be an integer".to_string());
+        }
+        // A uniform length may be a macro. The preprocessor has not
+        // expanded it. Leave that array out of the pack.
+        _ => count_slot = false,
       }
       cursor = close + 1;
     }
-    if varying_name_used(tokens, var_name, name_at)? {
+    if count_slot && varying_name_used(tokens, var_name, name_at)? {
       slots.push(VaryingSlot {
         columns,
         rows: rows.saturating_mul(count),
@@ -1046,6 +1091,61 @@ fn varying_element_shape(ty: &TypeKind) -> Option<(u32, u32)> {
 }
 
 fn pack_varyings(slots: &[VaryingSlot]) -> bool {
+  pack_slots(slots, MAX_VARYING_VECTORS as usize)
+}
+
+const MAX_UNIFORM_VECTORS: u32 = 256;
+
+/// Same packing as varyings. `MAX_VERTEX_UNIFORM_VECTORS` and
+/// `MAX_FRAGMENT_UNIFORM_VECTORS` are both 256. Samplers have their own limit.
+///
+/// At compile time, one array that occupies more than 256 rows still
+/// compiles and the link fails. Separate uniforms that do not fit fail here,
+/// before their sum is parsed.
+fn reject_uniform_packing(
+  source: &str,
+  compile_time: bool,
+  caps: ShaderCaps,
+) -> Result<(), String> {
+  if source.is_empty() {
+    return Ok(());
+  }
+  let tokens = tokenize(source)?;
+  let mut macros = directive_macros(&tokens, caps);
+  let mut conds = Vec::new();
+  let mut depth = 0i32;
+  let mut parens = 0i32;
+  let mut slots = Vec::new();
+  let mut i = 0;
+  while i < tokens.len() {
+    match &tokens[i] {
+      Tok::Line(text) => {
+        apply_directive(text, &mut macros, &mut conds)?;
+      }
+      Tok::Ident(name)
+        if depth == 0
+          && parens == 0
+          && cond_live(&conds)
+          && name == "uniform" =>
+      {
+        if let Some(found) = varying_slots(&tokens, i, false)? {
+          slots.extend(found);
+        }
+      }
+      token => count_live_group(token, &conds, &mut depth, &mut parens),
+    }
+    i += 1;
+  }
+  if pack_slots(&slots, MAX_UNIFORM_VECTORS as usize) {
+    return Ok(());
+  }
+  if compile_time && slots.iter().any(|slot| slot.rows > MAX_UNIFORM_VECTORS) {
+    return Ok(());
+  }
+  Err("uniforms exceed MAX_UNIFORM_VECTORS".to_string())
+}
+
+fn pack_slots(slots: &[VaryingSlot], max: usize) -> bool {
   let mut order: Vec<&VaryingSlot> = slots.iter().collect();
   order.sort_by(|left, right| {
     right
@@ -1053,13 +1153,13 @@ fn pack_varyings(slots: &[VaryingSlot]) -> bool {
       .cmp(&left.columns)
       .then(right.rows.cmp(&left.rows))
   });
-  let mut grid = [[false; 4]; MAX_VARYING_VECTORS as usize];
+  let mut grid = vec![[false; 4]; max];
   order
     .into_iter()
     .all(|slot| pack_one(&mut grid, slot.columns, slot.rows))
 }
 
-fn pack_one(grid: &mut [[bool; 4]; 8], columns: u32, rows: u32) -> bool {
+fn pack_one(grid: &mut [[bool; 4]], columns: u32, rows: u32) -> bool {
   let max = grid.len();
   let rows_n = rows as usize;
   let columns_n = columns as usize;
@@ -1120,7 +1220,7 @@ fn pack_one(grid: &mut [[bool; 4]; 8], columns: u32, rows: u32) -> bool {
 }
 
 fn range_free(
-  grid: &[[bool; 4]; 8],
+  grid: &[[bool; 4]],
   row: usize,
   column: usize,
   rows: usize,
@@ -1132,7 +1232,7 @@ fn range_free(
 }
 
 fn fill(
-  grid: &mut [[bool; 4]; 8],
+  grid: &mut [[bool; 4]],
   row: usize,
   column: usize,
   rows: usize,
@@ -1196,7 +1296,9 @@ pub fn link_sources(
       return Err(format!("varying {} is declared with two types", input.name));
     }
   }
-  reject_varying_packing(fragment)?;
+  reject_varying_packing(fragment, fragment_caps)?;
+  reject_uniform_packing(vertex, false, vertex_caps)?;
+  reject_uniform_packing(fragment, false, fragment_caps)?;
   parse_naga(&vs.source, Stage::Vertex)?;
   parse_naga(&fs.source, Stage::Fragment)?;
   Ok((vs, fs, plan))
@@ -10642,6 +10744,99 @@ mod tests {
     let hidden = "attribute vec4 a;\n#if 0\nvarying vec4 hidden[9];\n#endif\nvarying vec4 v;\nvoid main(){ v = a; gl_Position = a; }\n";
     let hidden_fs = "precision mediump float;\n#if 0\nvarying vec4 hidden[9];\n#endif\nvarying vec4 v;\nvoid main(){ gl_FragColor = v; }\n";
     link(hidden, hidden_fs).expect("dead varying array");
+  }
+
+  #[test]
+  fn uniform_packing_limit_rejects_the_overflow() {
+    let caps = ShaderCaps::default();
+    let plain = "precision mediump float;\nvoid main(){ gl_FragColor = vec4(0.0, 1.0, 0.0, 1.0); }\n";
+    let vertex_plain =
+      "attribute vec4 a_position;\nvoid main() { gl_Position = a_position; }\n";
+    let varying_fragment = "precision mediump float;\nvarying vec4 v_varying;\nvoid main(){ gl_FragColor = v_varying; }\n";
+    let link = |vertex: &str, fragment: &str| {
+      link_sources(vertex, fragment, false, caps, caps, &HashMap::new())
+    };
+    let vec4_shader = |count: u32, fragment: bool| {
+      if fragment {
+        format!(
+          "precision mediump float;\nuniform vec4 u_color[{count}];\nvoid main() {{\n  vec4 v = vec4(0.0);\n  for (int i = 0; i < {count}; ++i) {{ v += u_color[i]; }}\n  gl_FragColor = v;\n}}\n"
+        )
+      } else {
+        format!(
+          "attribute vec4 a_position;\nuniform vec4 u_color[{count}];\nvoid main() {{\n  vec4 v = vec4(0.0);\n  for (int i = 0; i < {count}; ++i) {{ v += u_color[i]; }}\n  gl_Position = a_position + v;\n}}\n"
+        )
+      }
+    };
+    compile_shader(&vec4_shader(254, false), Stage::Vertex, false, caps)
+      .expect("254 vec4 uniforms compile");
+    link(&vec4_shader(254, false), plain).expect("254 vec4 uniforms link");
+    compile_shader(&vec4_shader(257, false), Stage::Vertex, false, caps)
+      .expect("257 vec4 uniforms compile");
+    let over =
+      link(&vec4_shader(257, false), plain).expect_err("257 vec4 uniforms");
+    assert!(over.contains("MAX_UNIFORM_VECTORS"), "{over}");
+    compile_shader(&vec4_shader(257, true), Stage::Fragment, false, caps)
+      .expect("fragment 257 vec4 uniforms compile");
+    let over =
+      link(vertex_plain, &vec4_shader(257, true)).expect_err("fragment 257");
+    assert!(over.contains("MAX_UNIFORM_VECTORS"), "{over}");
+    link(
+      "attribute vec4 a;\nuniform vec4 u[257];\nvoid main(){ gl_Position = a; }\n",
+      plain,
+    )
+    .expect("an unread uniform array is not packed");
+
+    let bool_array = "attribute vec4 a_position;\nvarying vec4 v_varying;\nuniform bool u_uniform[127];\nvoid main() {\n  v_varying = vec4(float(u_uniform[126]), 0.0, 0.0, 0.0);\n  gl_Position = a_position;\n}\n";
+    link(bool_array, varying_fragment).expect("127 bool uniforms");
+    let frag_bool = "precision mediump float;\nuniform bool u_uniform[15];\nvoid main() {\n  gl_FragColor = vec4(float(u_uniform[14]), 0.0, 0.0, 0.0);\n}\n";
+    link(vertex_plain, frag_bool).expect("15 fragment bool uniforms");
+
+    let mut decls = String::new();
+    let mut terms = String::new();
+    for index in 0..127 {
+      decls.push_str(&format!("uniform bool u_uniform{index};\n"));
+      if index > 0 {
+        terms.push_str(" + ");
+      }
+      terms.push_str(&format!("float(u_uniform{index})"));
+    }
+    let separate = format!(
+      "attribute vec4 a_position;\nvarying vec4 v_varying;\n{decls}void main() {{\n  float sum = {terms};\n  v_varying = vec4(sum, 0.0, 0.0, 0.0);\n  gl_Position = a_position;\n}}\n"
+    );
+    let fragment_for_thread = varying_fragment.to_string();
+    // naga lowers each `+` with a large stack frame. A cargo test thread is
+    // smaller than the process main thread, where the runtime compiles.
+    let joined = std::thread::Builder::new()
+      .stack_size(8 * 1024 * 1024)
+      .spawn(move || {
+        link_sources(
+          &separate,
+          &fragment_for_thread,
+          false,
+          caps,
+          caps,
+          &HashMap::new(),
+        )
+      })
+      .expect("stack thread")
+      .join()
+      .expect("127 separate bool uniforms");
+    joined.expect("127 separate bool uniforms");
+    decls.clear();
+    terms.clear();
+    for index in 0..1025 {
+      decls.push_str(&format!("uniform bool u_uniform{index};\n"));
+      if index > 0 {
+        terms.push_str(" + ");
+      }
+      terms.push_str(&format!("float(u_uniform{index})"));
+    }
+    let overflow = format!(
+      "attribute vec4 a_position;\nvarying vec4 v_varying;\n{decls}void main() {{\n  float sum = {terms};\n  v_varying = vec4(sum, 0.0, 0.0, 0.0);\n  gl_Position = a_position;\n}}\n"
+    );
+    let over = compile_shader(&overflow, Stage::Vertex, false, caps)
+      .expect_err("1025 bool uniforms");
+    assert!(over.contains("MAX_UNIFORM_VECTORS"), "{over}");
   }
 
   #[test]
