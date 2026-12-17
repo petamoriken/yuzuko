@@ -813,6 +813,8 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   // naga rejects `vec2`, `vec3`, and `vec4` of a scalar bool. `float` of
   // that bool compiles, and the constructor then splats the float.
   let tokens = lower_bool_vector_constructors(&tokens);
+  // naga rejects `int` of a bool. The value is 1 or 0.
+  let tokens = lower_int_from_bool(&tokens);
   // A one-argument matrix constructor repeats a vector as every column.
   // `mat2` of one `vec4` is that vector, column by column. The argument
   // may be a `vec4` variable, arithmetic on one, or a call that returns
@@ -15170,6 +15172,45 @@ fn constructor_type(name: &str, plan: &Plan) -> bool {
 
 /// A one-argument `vec2`, `vec3`, or `vec4` of a scalar bool becomes
 /// `vecN(float(...))`. A boolean uniform is already `(name != 0)`.
+fn lower_int_from_bool(tokens: &[Tok]) -> Vec<Tok> {
+  let mut out = Vec::with_capacity(tokens.len());
+  let mut index = 0;
+  while index < tokens.len() {
+    if int_constructor_name(tokens, index)
+      && let Some(open) = next_significant(tokens, index + 1)
+      && matches!(tokens.get(open), Some(Tok::Sym('(')))
+      && let Some(close) = closing_delimiter(tokens, open, '(', ')')
+      && scalar_bool_argument(&tokens[open + 1..close])
+    {
+      out.push(Tok::Sym('('));
+      out.extend_from_slice(&tokens[open + 1..close]);
+      out.push(Tok::Space(" ".to_string()));
+      out.push(Tok::Sym('?'));
+      out.push(Tok::Space(" ".to_string()));
+      out.push(Tok::Num("1".to_string()));
+      out.push(Tok::Space(" ".to_string()));
+      out.push(Tok::Sym(':'));
+      out.push(Tok::Space(" ".to_string()));
+      out.push(Tok::Num("0".to_string()));
+      out.push(Tok::Sym(')'));
+      index = close + 1;
+      continue;
+    }
+    out.push(tokens[index].clone());
+    index += 1;
+  }
+  out
+}
+
+fn int_constructor_name(tokens: &[Tok], index: usize) -> bool {
+  let Tok::Ident(name) = &tokens[index] else {
+    return false;
+  };
+  name == "int"
+    && !prev_significant(tokens, index)
+      .is_some_and(|at| matches!(tokens[at], Tok::Sym('.')))
+}
+
 fn lower_bool_vector_constructors(tokens: &[Tok]) -> Vec<Tok> {
   let mut out = Vec::with_capacity(tokens.len());
   let mut index = 0;
@@ -22815,6 +22856,47 @@ void main() {
     let compiled = compile_shader(literal, Stage::Vertex, false, caps)
       .expect("bool literal");
     assert!(compiled.contains("vec2(float(true))"), "{compiled}");
+  }
+
+  #[test]
+  fn int_of_a_bool_is_zero_or_one() {
+    let caps = ShaderCaps::default();
+    let vertex = "\
+attribute vec4 aPosition;
+uniform bool bvalue;
+varying float fvalue;
+void main() {
+  int ivalue = int(bvalue);
+  if (ivalue == 0) {
+    fvalue = 0.0;
+  } else if (ivalue == 1) {
+    fvalue = 1.0;
+  } else {
+    fvalue = -1.0;
+  }
+  gl_Position = aPosition;
+}
+";
+    let compiled =
+      compile_shader(vertex, Stage::Vertex, false, caps).expect("int of bool");
+    assert!(compiled.contains("((bvalue != 0) ? 1 : 0)"), "{compiled}");
+    assert!(!compiled.contains("int((bvalue"), "{compiled}");
+    let fragment = "\
+precision mediump float;
+uniform bool bvalue;
+void main() {
+  float fvalue = float(bvalue);
+  int ivalue = int(!bvalue);
+  int literal = int(true);
+  gl_FragColor = vec4(fvalue, float(ivalue + literal), 0.0, 1.0);
+}
+";
+    let compiled = compile_shader(fragment, Stage::Fragment, false, caps)
+      .expect("float and negated int");
+    assert!(compiled.contains("float((bvalue != 0))"), "{compiled}");
+    assert!(compiled.contains("(!(bvalue != 0) ? 1 : 0)"), "{compiled}");
+    assert!(compiled.contains("(true ? 1 : 0)"), "{compiled}");
+    assert!(!compiled.contains("int("), "{compiled}");
   }
 
   #[test]
