@@ -781,6 +781,7 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   source.push_str(&struct_matrix_helpers(input.plan));
   if input.plan.default_binding.is_some() && !extracted.members.is_empty() {
     source.push_str(&emit_default_block(input.plan));
+    source.push_str(&two_row_array_loaders(input.plan));
   }
   for sampler in &input.plan.samplers {
     let used = match input.stage {
@@ -1918,6 +1919,33 @@ fn emit_default_block(plan: &Plan) -> String {
   body
 }
 
+/// One function per array of a two-row matrix. It rebuilds an element
+/// from its columns, so the index expression runs once.
+fn two_row_array_loaders(plan: &Plan) -> String {
+  let mut source = String::new();
+  for member in &plan.members {
+    let Some((columns, type_name)) = two_row_matrix(member.ty) else {
+      continue;
+    };
+    if !member.array {
+      continue;
+    }
+    let reads = (0..columns)
+      .map(|column| format!("{}[i * {columns} + {column}].xy", member.name))
+      .collect::<Vec<_>>()
+      .join(", ");
+    source.push_str(&format!(
+      "{type_name} {}(int i) {{ return {type_name}({reads}); }}\n",
+      two_row_loader(&member.name)
+    ));
+  }
+  source
+}
+
+fn two_row_loader(name: &str) -> String {
+  format!("yz_load_{name}")
+}
+
 fn host_shareable_type(type_name: &str) -> &str {
   match type_name {
     "bool" => "int",
@@ -2109,6 +2137,16 @@ fn push_two_row_use(
   columns: u8,
   index: Option<&[Tok]>,
 ) {
+  if let Some(index) = index {
+    out.push(Tok::Ident(two_row_loader(name)));
+    out.push(Tok::Sym('('));
+    out.push(Tok::Ident("int".to_string()));
+    out.push(Tok::Sym('('));
+    out.extend(index.iter().cloned());
+    out.push(Tok::Sym(')'));
+    out.push(Tok::Sym(')'));
+    return;
+  }
   out.push(Tok::Ident(type_name.to_string()));
   out.push(Tok::Sym('('));
   for column in 0..columns {
@@ -2118,18 +2156,6 @@ fn push_two_row_use(
     }
     out.push(Tok::Ident(name.to_string()));
     out.push(Tok::Sym('['));
-    if let Some(index) = index {
-      out.push(Tok::Sym('('));
-      out.extend(index.iter().cloned());
-      out.push(Tok::Sym(')'));
-      out.push(Tok::Space(" ".to_string()));
-      out.push(Tok::Sym('*'));
-      out.push(Tok::Space(" ".to_string()));
-      out.push(Tok::Num(columns.to_string()));
-      out.push(Tok::Space(" ".to_string()));
-      out.push(Tok::Sym('+'));
-      out.push(Tok::Space(" ".to_string()));
-    }
     out.push(Tok::Num(column.to_string()));
     out.push(Tok::Sym(']'));
     out.push(Tok::Sym('.'));
@@ -19471,8 +19497,12 @@ mod tests {
         .contains("mat3x2(uThin[0].xy, uThin[1].xy, uThin[2].xy)")
     );
     assert!(vertex.source.contains("vec4 uArr[4]"));
-    assert!(vertex.source.contains("uArr[(1) * 2 + 0].xy"));
-    assert!(vertex.source.contains("uArr[(1) * 2 + 1].xy"));
+    assert!(vertex.source.contains("yz_load_uArr(int(1))"));
+    assert!(
+      vertex.source.contains(
+        "mat2 yz_load_uArr(int i) { return mat2(uArr[i * 2 + 0].xy, uArr[i * 2 + 1].xy); }"
+      )
+    );
     assert!(!vertex.source.contains("uniform mat2"));
   }
 
@@ -25843,5 +25873,15 @@ void main() {
       compiled.contains("vec4(float(5), float(6), float(3), float(9))"),
       "{compiled}"
     );
+  }
+
+  #[test]
+  fn a_two_row_matrix_index_runs_once() {
+    let vertex = "#version 300 es\nuniform mat2 m[3];\nin vec4 p;\nout vec4 v;\nvoid main() {\n  int i = int(p.w);\n  mat2 a = m[i++];\n  v = vec4(a[0], a[1]) * float(i);\n  gl_Position = p;\n}\n";
+    let compiled =
+      compile_shader(vertex, Stage::Vertex, true, ShaderCaps::default())
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(compiled.matches("i++").count(), 1, "{compiled}");
+    assert!(compiled.contains("yz_load_m(int(i++))"), "{compiled}");
   }
 }
