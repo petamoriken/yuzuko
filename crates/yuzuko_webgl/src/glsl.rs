@@ -10590,6 +10590,7 @@ fn lower_syntax(
   let mut frag_data = false;
   let mut frag_data_mask = 0u8;
   let mut needs_modf = false;
+  let mut texture_calls = Vec::new();
   let mut needs_matrix_comp = false;
   // `#define gl_FragColor pc_fragColor` already names the draw buffer.
   // Rewriting the identifier and adding `yz_frag_color` would declare two
@@ -10861,13 +10862,6 @@ fn lower_syntax(
       if stage == Stage::Vertex && vertex_bias(function, call) {
         return Err(format!("{name} bias is not available in a vertex shader"));
       }
-      // An implicit-LOD sample is not legal in a vertex shader. The LOD is
-      // 0, which is the level those derivatives would select.
-      let function = if stage == Stage::Vertex && vertex_implicit_lod(name) {
-        vertex_lod_function(name)
-      } else {
-        function
-      };
       // naga rejects a non-constant `texture*Offset` and accepts the same
       // argument on `texelFetchOffset`.
       if let Some(slot) = texture_offset_slot(name)
@@ -10885,18 +10879,17 @@ fn lower_syntax(
           ));
         }
       }
-      let call = clamp_texture_bias(call, function);
-      let mut rewritten = rewrite_call(&call, plan, function)?;
-      if stage == Stage::Vertex && vertex_implicit_lod(name) {
-        append_zero_lod(&mut rewritten);
-      }
-      out.extend(rewritten);
-      i = end;
+      // The arguments still take the rewrites below. The call itself is
+      // rewritten once the loop ends.
+      texture_calls.push(out.len());
+      out.push(tokens[i].clone());
+      i += 1;
       continue;
     }
     out.push(tokens[i].clone());
     i += 1;
   }
+  let out = lower_texture_calls(out, &texture_calls, stage, language, plan)?;
   let out = if language.essl3 {
     expand_texel_offset_limits(out)
   } else {
@@ -10912,6 +10905,44 @@ fn lower_syntax(
     needs_modf,
     needs_matrix_comp,
   })
+}
+
+/// Rewrites each texture call to the desktop function and splits its
+/// sampler argument. `calls` holds the position of each live call. The last
+/// call is rewritten first, so a call nested in an argument is already
+/// rewritten when its outer call is.
+fn lower_texture_calls(
+  mut tokens: Vec<Tok>,
+  calls: &[usize],
+  stage: Stage,
+  language: Language,
+  plan: &Plan,
+) -> Result<Vec<Tok>, String> {
+  for &i in calls.iter().rev() {
+    let Tok::Ident(name) = &tokens[i] else {
+      continue;
+    };
+    let Some(kind) = texture_kind(name) else {
+      continue;
+    };
+    let name = name.clone();
+    let function = allowed_texture(&name, kind, stage, language)?;
+    // An implicit-LOD sample is not legal in a vertex shader. The LOD is
+    // 0, which is the level those derivatives would select.
+    let function = if stage == Stage::Vertex && vertex_implicit_lod(&name) {
+      vertex_lod_function(&name)
+    } else {
+      function
+    };
+    let end = call_end(&tokens, i)?;
+    let call = clamp_texture_bias(&tokens[i..end], function);
+    let mut rewritten = rewrite_call(&call, plan, function)?;
+    if stage == Stage::Vertex && vertex_implicit_lod(&name) {
+      add_zero_lod(&mut rewritten, &name);
+    }
+    tokens.splice(i..end, rewritten);
+  }
+  Ok(tokens)
 }
 
 /// A live `gl_FragData[` whose index is not a constant 0 through 3.
@@ -11224,13 +11255,47 @@ fn vertex_implicit_lod(name: &str) -> bool {
       | "texture3D"
       | "texture2DProj"
       | "textureCubeProj"
+      | "texture"
+      | "textureProj"
+      | "textureOffset"
+      | "textureProjOffset"
   )
 }
 
 fn vertex_lod_function(name: &str) -> &'static str {
   match name {
-    "texture2DProj" | "textureCubeProj" => "textureProjLod",
+    "texture2DProj" | "textureCubeProj" | "textureProj" => "textureProjLod",
+    "textureOffset" => "textureLodOffset",
+    "textureProjOffset" => "textureProjLodOffset",
     _ => "textureLod",
+  }
+}
+
+/// Adds the level 0 to a vertex-shader call. An offset stays last.
+fn add_zero_lod(call: &mut Vec<Tok>, name: &str) {
+  if !name.ends_with("Offset") {
+    append_zero_lod(call);
+    return;
+  }
+  let mut depth = 0i32;
+  let mut last_comma = None;
+  for (at, token) in call.iter().enumerate() {
+    match token {
+      Tok::Sym('(') => depth += 1,
+      Tok::Sym(')') => depth -= 1,
+      Tok::Sym(',') if depth == 1 => last_comma = Some(at),
+      _ => {}
+    }
+  }
+  if let Some(at) = last_comma {
+    call.splice(
+      at..at,
+      [
+        Tok::Sym(','),
+        Tok::Space(" ".to_string()),
+        Tok::Num("0.0".to_string()),
+      ],
+    );
   }
 }
 
@@ -27283,6 +27348,46 @@ void main() {
       )
       .unwrap_or_else(|error| panic!("{fragment}: {error}"));
       assert!(linked.source.contains("yz_load_S("), "{}", linked.source);
+    }
+  }
+
+  #[test]
+  fn texture_arguments_take_the_other_rewrites() {
+    let fragment = |body: &str| {
+      format!(
+        "precision mediump float;\nuniform sampler2D s;\nuniform sampler2D t;\nuniform bool b;\nvarying vec2 uv;\nvoid main() {{ {body} }}\n"
+      )
+    };
+    for body in [
+      "gl_FragColor = texture2D(s, texture2D(t, uv).xy);",
+      "gl_FragColor = texture2D(s, uv, b ? 1.0 : 0.0);",
+      "gl_FragColor = texture2D(s, b ? uv : uv.yx);",
+    ] {
+      compile_shader(
+        &fragment(body),
+        Stage::Fragment,
+        false,
+        ShaderCaps::default(),
+      )
+      .unwrap_or_else(|error| panic!("{body}: {error}"));
+    }
+    let essl3 = [
+      (
+        Stage::Fragment,
+        "#version 300 es\nprecision mediump float;\nuniform sampler2D s;\nin vec2 uv;\nout vec4 o;\nvoid main() { vec2 ip; o = texture(s, modf(uv, ip)); }\n",
+      ),
+      (
+        Stage::Vertex,
+        "#version 300 es\nuniform sampler2D s;\nin vec2 uv;\nvoid main() { gl_Position = texture(s, uv + float(gl_InstanceID)) + textureProj(s, vec3(uv, 1.0)) + textureOffset(s, uv, ivec2(1, 0)); }\n",
+      ),
+    ];
+    for (stage, source) in essl3 {
+      let compiled = compile_shader(source, stage, true, ShaderCaps::default())
+        .unwrap_or_else(|error| panic!("{source}: {error}"));
+      if stage == Stage::Vertex {
+        assert!(compiled.contains("textureLodOffset("), "{compiled}");
+        assert!(compiled.contains("0.0, ivec2(1, 0))"), "{compiled}");
+      }
     }
   }
 }
