@@ -7083,6 +7083,461 @@ fn prev_in(tokens: &[Tok], start: usize, mut index: usize) -> Option<usize> {
   None
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ValueWidth {
+  Unsigned(u8),
+  Other,
+}
+
+/// Naga rejects unary minus of `uint` and `uvec`. Subtraction from zero
+/// wraps modulo 2^32. A binary minus, `++`, `--`, and `-=` stay as written.
+fn lower_uint_negation(tokens: Vec<Tok>, plan: &Plan) -> Vec<Tok> {
+  let mut scopes = vec![uniform_widths(plan)];
+  let mut pending = HashMap::new();
+  let mut paren = 0i32;
+  let mut closes = Vec::new();
+  let mut out = Vec::with_capacity(tokens.len());
+  let mut index = 0;
+  while index < tokens.len() {
+    flush_uint_closes(&mut out, &mut closes, index);
+    match &tokens[index] {
+      Tok::Sym('(') => paren += 1,
+      Tok::Sym(')') => paren -= 1,
+      Tok::Sym('{') if paren == 0 => {
+        scopes.push(std::mem::take(&mut pending));
+      }
+      Tok::Sym('}') if scopes.len() > 1 => {
+        scopes.pop();
+      }
+      Tok::Sym(';') if paren == 0 => pending.clear(),
+      Tok::Ident(_) => {
+        note_uint_binding(
+          &tokens,
+          index,
+          paren,
+          &mut scopes,
+          &mut pending,
+          plan,
+        );
+      }
+      _ => {}
+    }
+    if matches!(tokens[index], Tok::Sym('-'))
+      && uint_minus_is_unary(&tokens, index)
+      && let Some(start) = next_significant(&tokens, index + 1)
+      && let Some((end, size)) = uint_unary(&tokens, start, &pending, &scopes)
+    {
+      push_uint_negation(&mut out, size);
+      closes.push(end);
+      index = start;
+      continue;
+    }
+    out.push(tokens[index].clone());
+    index += 1;
+  }
+  flush_uint_closes(&mut out, &mut closes, index);
+  out
+}
+
+fn uniform_widths(plan: &Plan) -> HashMap<String, ValueWidth> {
+  let mut widths = HashMap::new();
+  for member in &plan.members {
+    let width = match member.ty {
+      TypeKind::Scalar(Scalar::Uint) => ValueWidth::Unsigned(1),
+      TypeKind::Vector {
+        scalar: Scalar::Uint,
+        size,
+      } if !member.array => ValueWidth::Unsigned(size),
+      _ => ValueWidth::Other,
+    };
+    widths.insert(member.name.clone(), width);
+  }
+  widths
+}
+
+fn unsigned_type_size(name: &str) -> Option<u8> {
+  match name {
+    "uint" => Some(1),
+    "uvec2" => Some(2),
+    "uvec3" => Some(3),
+    "uvec4" => Some(4),
+    _ => None,
+  }
+}
+
+fn tracked_width(name: &str, plan: &Plan) -> Option<ValueWidth> {
+  if let Some(size) = unsigned_type_size(name) {
+    return Some(ValueWidth::Unsigned(size));
+  }
+  if classify_type(name).is_some()
+    || plan.structs.iter().any(|def| def.name == name)
+  {
+    return Some(ValueWidth::Other);
+  }
+  None
+}
+
+fn flush_uint_closes(
+  out: &mut Vec<Tok>,
+  closes: &mut Vec<usize>,
+  index: usize,
+) {
+  while closes.last().copied() == Some(index) {
+    closes.pop();
+    out.push(Tok::Sym(')'));
+  }
+}
+
+fn push_uint_negation(out: &mut Vec<Tok>, size: u8) {
+  out.push(Tok::Sym('('));
+  if size <= 1 {
+    out.push(Tok::Num("0".to_string()));
+    out.push(Tok::Ident("u".to_string()));
+  } else {
+    out.push(Tok::Ident(format!("uvec{size}")));
+    out.push(Tok::Sym('('));
+    out.push(Tok::Num("0".to_string()));
+    out.push(Tok::Ident("u".to_string()));
+    out.push(Tok::Sym(')'));
+  }
+  out.push(Tok::Space(" ".to_string()));
+  out.push(Tok::Sym('-'));
+  out.push(Tok::Space(" ".to_string()));
+}
+
+fn note_uint_binding(
+  tokens: &[Tok],
+  type_at: usize,
+  paren: i32,
+  scopes: &mut [HashMap<String, ValueWidth>],
+  pending: &mut HashMap<String, ValueWidth>,
+  plan: &Plan,
+) {
+  if prev_is_dot(tokens, type_at) {
+    return;
+  }
+  let Tok::Ident(type_name) = &tokens[type_at] else {
+    return;
+  };
+  let Some(type_width) = tracked_width(type_name, plan) else {
+    return;
+  };
+  let Some(mut at) = next_significant(tokens, type_at + 1) else {
+    return;
+  };
+  let mut type_array = false;
+  while matches!(tokens.get(at), Some(Tok::Sym('['))) {
+    let Some(end) = closing_delimiter(tokens, at, '[', ']') else {
+      return;
+    };
+    type_array = true;
+    let Some(next) = next_significant(tokens, end + 1) else {
+      return;
+    };
+    at = next;
+  }
+  if matches!(tokens.get(at), Some(Tok::Sym('('))) {
+    return;
+  }
+  loop {
+    let Tok::Ident(name) = &tokens[at] else {
+      return;
+    };
+    let Some(mut cursor) = next_significant(tokens, at + 1) else {
+      insert_width(scopes, pending, paren, name, type_width, type_array);
+      return;
+    };
+    if matches!(tokens.get(cursor), Some(Tok::Sym('('))) {
+      return;
+    }
+    let mut is_array = type_array;
+    while matches!(tokens.get(cursor), Some(Tok::Sym('['))) {
+      let Some(end) = closing_delimiter(tokens, cursor, '[', ']') else {
+        return;
+      };
+      is_array = true;
+      let Some(next) = next_significant(tokens, end + 1) else {
+        insert_width(scopes, pending, paren, name, type_width, true);
+        return;
+      };
+      cursor = next;
+    }
+    insert_width(scopes, pending, paren, name, type_width, is_array);
+    if matches!(tokens.get(cursor), Some(Tok::Sym('='))) {
+      cursor = initializer_end(tokens, cursor);
+    }
+    if !matches!(tokens.get(cursor), Some(Tok::Sym(','))) {
+      return;
+    }
+    let Some(next) = next_significant(tokens, cursor + 1) else {
+      return;
+    };
+    let Tok::Ident(next_name) = &tokens[next] else {
+      return;
+    };
+    if tracked_width(next_name, plan).is_some() {
+      return;
+    }
+    at = next;
+  }
+}
+
+fn insert_width(
+  scopes: &mut [HashMap<String, ValueWidth>],
+  pending: &mut HashMap<String, ValueWidth>,
+  paren: i32,
+  name: &str,
+  type_width: ValueWidth,
+  is_array: bool,
+) {
+  let width = match type_width {
+    ValueWidth::Unsigned(1) => ValueWidth::Unsigned(1),
+    ValueWidth::Unsigned(size) if !is_array => ValueWidth::Unsigned(size),
+    _ => ValueWidth::Other,
+  };
+  if paren > 0 {
+    pending.insert(name.to_string(), width);
+  } else if let Some(map) = scopes.last_mut() {
+    map.insert(name.to_string(), width);
+  }
+}
+
+fn uint_minus_is_unary(tokens: &[Tok], index: usize) -> bool {
+  if matches!(tokens.get(index + 1), Some(Tok::Sym('-' | '='))) {
+    return false;
+  }
+  if index > 0 && matches!(tokens.get(index - 1), Some(Tok::Sym('-'))) {
+    return false;
+  }
+  !follows_expression(tokens, index)
+}
+
+fn follows_expression(tokens: &[Tok], index: usize) -> bool {
+  let Some(prev) = prev_significant(tokens, index) else {
+    return false;
+  };
+  match &tokens[prev] {
+    Tok::Num(_) | Tok::Sym(')' | ']') => true,
+    Tok::Ident(name) => expression_word(name),
+    Tok::Sym('+') => {
+      prev > 0 && matches!(tokens.get(prev - 1), Some(Tok::Sym('+')))
+    }
+    Tok::Sym('-') => {
+      prev > 0 && matches!(tokens.get(prev - 1), Some(Tok::Sym('-')))
+    }
+    _ => false,
+  }
+}
+
+fn expression_word(name: &str) -> bool {
+  if classify_type(name).is_some() || !is_call_name(name) {
+    return false;
+  }
+  !matches!(
+    name,
+    "void"
+      | "const"
+      | "uniform"
+      | "attribute"
+      | "varying"
+      | "struct"
+      | "in"
+      | "out"
+      | "inout"
+      | "flat"
+      | "smooth"
+      | "centroid"
+      | "invariant"
+      | "highp"
+      | "mediump"
+      | "lowp"
+  )
+}
+
+fn lookup_unsigned(
+  name: &str,
+  pending: &HashMap<String, ValueWidth>,
+  scopes: &[HashMap<String, ValueWidth>],
+) -> Option<u8> {
+  let width = if let Some(width) = pending.get(name) {
+    *width
+  } else {
+    scopes
+      .iter()
+      .rev()
+      .find_map(|scope| scope.get(name).copied())?
+  };
+  match width {
+    ValueWidth::Unsigned(size) => Some(size),
+    ValueWidth::Other => None,
+  }
+}
+
+fn uint_unary(
+  tokens: &[Tok],
+  index: usize,
+  pending: &HashMap<String, ValueWidth>,
+  scopes: &[HashMap<String, ValueWidth>],
+) -> Option<(usize, u8)> {
+  let at = next_significant(tokens, index)?;
+  match &tokens[at] {
+    Tok::Sym('!') => None,
+    Tok::Sym('+' | '-' | '~') => {
+      if matches!(tokens[at], Tok::Sym('+' | '-')) && doubled_symbol(tokens, at)
+      {
+        uint_unary(tokens, at + 2, pending, scopes)
+      } else {
+        uint_unary(tokens, at + 1, pending, scopes)
+      }
+    }
+    _ => uint_postfix(tokens, at, pending, scopes),
+  }
+}
+
+fn uint_postfix(
+  tokens: &[Tok],
+  index: usize,
+  pending: &HashMap<String, ValueWidth>,
+  scopes: &[HashMap<String, ValueWidth>],
+) -> Option<(usize, u8)> {
+  let (mut end, mut size) = uint_primary(tokens, index, pending, scopes)?;
+  while let Some(at) = next_significant(tokens, end) {
+    match &tokens[at] {
+      Tok::Sym('[') => {
+        let close = closing_delimiter(tokens, at, '[', ']')?;
+        if size > 1 {
+          size = 1;
+        }
+        end = close + 1;
+      }
+      Tok::Sym('.') => {
+        let field = next_significant(tokens, at + 1)?;
+        let Tok::Ident(text) = &tokens[field] else {
+          return None;
+        };
+        size = swizzle_width(text)?;
+        end = field + 1;
+      }
+      Tok::Sym('(') => return None,
+      Tok::Sym('+' | '-') if doubled_symbol(tokens, at) => end = at + 2,
+      _ => break,
+    }
+  }
+  Some((end, size))
+}
+
+fn uint_primary(
+  tokens: &[Tok],
+  index: usize,
+  pending: &HashMap<String, ValueWidth>,
+  scopes: &[HashMap<String, ValueWidth>],
+) -> Option<(usize, u8)> {
+  let at = next_significant(tokens, index)?;
+  if let Some(end) = uint_literal_end(tokens, at) {
+    return Some((end, 1));
+  }
+  match &tokens[at] {
+    Tok::Ident(name) => {
+      if let Some(size) = unsigned_type_size(name)
+        && let Some(open) = next_significant(tokens, at + 1)
+        && matches!(tokens.get(open), Some(Tok::Sym('(')))
+        && let Some(close) = closing_delimiter(tokens, open, '(', ')')
+      {
+        return Some((close + 1, size));
+      }
+      let size = lookup_unsigned(name, pending, scopes)?;
+      Some((at + 1, size))
+    }
+    Tok::Sym('(') => {
+      let close = closing_delimiter(tokens, at, '(', ')')?;
+      let (end, size) = uint_additive(tokens, at + 1, pending, scopes)?;
+      if next_significant(tokens, end)? != close {
+        return None;
+      }
+      Some((close + 1, size))
+    }
+    _ => None,
+  }
+}
+
+fn uint_literal_end(tokens: &[Tok], at: usize) -> Option<usize> {
+  let Tok::Num(text) = &tokens[at] else {
+    return None;
+  };
+  if !plain_uint_number(text) {
+    return None;
+  }
+  match tokens.get(at + 1) {
+    Some(Tok::Ident(suffix)) if suffix == "u" || suffix == "U" => Some(at + 2),
+    _ => None,
+  }
+}
+
+fn plain_uint_number(text: &str) -> bool {
+  if let Some(hex) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X"))
+  {
+    return !hex.is_empty() && hex.chars().all(|ch| ch.is_ascii_hexdigit());
+  }
+  !text.is_empty() && text.chars().all(|ch| ch.is_ascii_digit())
+}
+
+fn uint_multiplicative(
+  tokens: &[Tok],
+  index: usize,
+  pending: &HashMap<String, ValueWidth>,
+  scopes: &[HashMap<String, ValueWidth>],
+) -> Option<(usize, u8)> {
+  let (mut end, size) = uint_unary(tokens, index, pending, scopes)?;
+  while let Some(at) = next_significant(tokens, end) {
+    if !matches!(tokens.get(at), Some(Tok::Sym('*' | '/' | '%'))) {
+      break;
+    }
+    if matches!(tokens.get(at + 1), Some(Tok::Sym('='))) {
+      return None;
+    }
+    let (rhs_end, rhs_size) = uint_unary(tokens, at + 1, pending, scopes)?;
+    if rhs_size != size {
+      return None;
+    }
+    end = rhs_end;
+  }
+  Some((end, size))
+}
+
+fn uint_additive(
+  tokens: &[Tok],
+  index: usize,
+  pending: &HashMap<String, ValueWidth>,
+  scopes: &[HashMap<String, ValueWidth>],
+) -> Option<(usize, u8)> {
+  let (mut end, size) = uint_multiplicative(tokens, index, pending, scopes)?;
+  while let Some(at) = next_significant(tokens, end) {
+    if !binary_add_sub(tokens, at) {
+      break;
+    }
+    let (rhs_end, rhs_size) =
+      uint_multiplicative(tokens, at + 1, pending, scopes)?;
+    if rhs_size != size {
+      return None;
+    }
+    end = rhs_end;
+  }
+  Some((end, size))
+}
+
+fn binary_add_sub(tokens: &[Tok], at: usize) -> bool {
+  matches!(tokens.get(at), Some(Tok::Sym('+' | '-')))
+    && !doubled_symbol(tokens, at)
+    && !matches!(tokens.get(at + 1), Some(Tok::Sym('=')))
+}
+
+fn doubled_symbol(tokens: &[Tok], at: usize) -> bool {
+  match (&tokens[at], tokens.get(at + 1)) {
+    (Tok::Sym(op), Some(Tok::Sym(next))) => op == next,
+    _ => false,
+  }
+}
+
 fn lower_syntax(
   tokens: Vec<Tok>,
   stage: Stage,
@@ -7096,7 +7551,9 @@ fn lower_syntax(
     reject_aggregate_operators(&tokens, &language, &plan.structs)?;
   }
   let tokens = if language.essl3 {
-    tokens
+    // Naga rejects unary minus of an unsigned value. Subtracting from
+    // zero wraps modulo 2^32.
+    lower_uint_negation(tokens, plan)
   } else {
     relocate_essl1_global_initializers(
       tokens,
@@ -17414,6 +17871,153 @@ void main() {
     let compiled =
       compile_shader(essl1, Stage::Fragment, false, caps).expect("es 1.00");
     assert!(compiled.contains(";( bool("), "{compiled}");
+  }
+
+  #[test]
+  fn uint_negation_wraps_modulo_two_to_the_32() {
+    let caps = ShaderCaps::default();
+    let uint_vertex = "\
+#version 300 es
+in highp vec4 pos;
+uniform uint u_one;
+uniform uint u_two;
+uniform uint u_three;
+out mediump vec4 v_color;
+void main() {
+  uint array[3];
+  array[0] = u_one;
+  array[1] = -u_two;
+  array[2] = u_three;
+  uint result = 0u;
+  for (uint i = 0u; i < u_three; i++) {
+    result += array[i];
+  }
+  v_color = (result == 2u) ? vec4(0, 1, 0, 1) : vec4(1, 0, 0, 1);
+  gl_Position = pos;
+}
+";
+    let compiled = compile_shader(uint_vertex, Stage::Vertex, true, caps)
+      .expect("uint minus");
+    assert!(compiled.contains("(0u - u_two)"), "{compiled}");
+    assert!(!compiled.contains("-u_two"), "{compiled}");
+    let nested = "\
+#version 300 es
+in highp vec4 pos;
+uniform uint u_one;
+uniform uint u_two;
+uniform uint u_three;
+out mediump vec4 v_color;
+void main() {
+  uint array[3];
+  array[0] = u_one;
+  array[1] = -(-(-u_two + 1u) + 1u);
+  array[2] = u_three;
+  uint result = 0u;
+  for (uint i = 0u; i < u_three; i++) {
+    result += array[i];
+  }
+  v_color = (result == 2u) ? vec4(0, 1, 0, 1) : vec4(1, 0, 0, 1);
+  gl_Position = pos;
+}
+";
+    let compiled =
+      compile_shader(nested, Stage::Vertex, true, caps).expect("nested uint");
+    assert!(
+      compiled.contains("(0u - ((0u - ((0u - u_two) + 1u)) + 1u))"),
+      "{compiled}"
+    );
+    let int_vertex = "\
+#version 300 es
+in highp vec4 pos;
+uniform int u_one;
+uniform int u_two;
+uniform int u_three;
+out mediump vec4 v_color;
+void main() {
+  int array[3];
+  array[0] = u_one;
+  array[1] = -(-(-u_two + 1) + 1);
+  array[2] = u_three;
+  int result = 0;
+  for (int i = 0; i < u_three; i++) {
+    result += array[i];
+  }
+  v_color = (result == 2) ? vec4(0, 1, 0, 1) : vec4(1, 0, 0, 1);
+  gl_Position = pos;
+}
+";
+    let compiled =
+      compile_shader(int_vertex, Stage::Vertex, true, caps).expect("int minus");
+    assert!(compiled.contains("-u_two"), "{compiled}");
+    assert!(!compiled.contains("0u -"), "{compiled}");
+    let implicit = "\
+#version 300 es
+in highp vec4 pos;
+uniform uint u_one;
+uniform uint u_two;
+uniform uint u_three;
+out mediump vec4 v_color;
+void main() {
+  uint array[3];
+  array[0] = u_one;
+  array[1] = 1u - u_two;
+  array[2] = u_three;
+  uint result = 0u;
+  array[1] -= 1u;
+  for (uint i = 0u; i < u_three; i++) {
+    result += array[i];
+  }
+  v_color = (result == 2u) ? vec4(0, 1, 0, 1) : vec4(1, 0, 0, 1);
+  gl_Position = pos;
+}
+";
+    let compiled = compile_shader(implicit, Stage::Vertex, true, caps)
+      .expect("uint subtract");
+    assert!(compiled.contains("1u - u_two"), "{compiled}");
+    assert!(
+      compiled.contains("-= 1u") || compiled.contains("-=1u"),
+      "{compiled}"
+    );
+    assert!(!compiled.contains("(0u -"), "{compiled}");
+    let mixed = "\
+#version 300 es
+precision highp float;
+uniform uint x;
+uint neg(uint a, uint b) { return -a + -b; }
+out vec4 o;
+void main() {
+  uvec4 v = uvec4(1u, 2u, 3u, 4u);
+  uvec4 n = -v;
+  uvec2 s = -v.xy;
+  uint c = -v.x;
+  uint e = -v[1];
+  uint lit = -1u;
+  uint u = 2u;
+  uint bin = 0u - u;
+  uint sum = 1u + -u;
+  u--;
+  u -= 1u;
+  float x = 1.0;
+  int i = -2;
+  o = vec4(-x, float(-i), float(n.x + s.x + c + e + lit + bin + sum + neg(1u, 1u)), 1.0);
+}
+";
+    let compiled =
+      compile_shader(mixed, Stage::Fragment, true, caps).expect("mixed");
+    assert!(compiled.contains("(uvec4(0u) - v)"), "{compiled}");
+    assert!(compiled.contains("(uvec2(0u) - v.xy)"), "{compiled}");
+    assert!(compiled.contains("(0u - v.x)"), "{compiled}");
+    assert!(compiled.contains("(0u - v[1])"), "{compiled}");
+    assert!(compiled.contains("(0u - 1u)"), "{compiled}");
+    assert!(compiled.contains("= 0u - u"), "{compiled}");
+    assert!(compiled.contains("+ (0u - u)"), "{compiled}");
+    assert!(compiled.contains("(0u - a)"), "{compiled}");
+    assert!(compiled.contains("(0u - b)"), "{compiled}");
+    assert!(compiled.contains("u--"), "{compiled}");
+    assert!(compiled.contains("-x"), "{compiled}");
+    assert!(compiled.contains("-i"), "{compiled}");
+    assert!(!compiled.contains("0u - x"), "{compiled}");
+    assert!(!compiled.contains("0u - i"), "{compiled}");
   }
 
   #[test]
