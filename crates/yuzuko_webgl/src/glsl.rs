@@ -17588,6 +17588,24 @@ fn declared_matrix_names(tokens: &[Tok]) -> HashMap<String, u8> {
       i = next + 1;
       continue;
     }
+    // A constant is not a variable the helpers can take as `inout`, and
+    // naga reads a swizzle of its column directly.
+    let mut before = prev_significant(tokens, i);
+    while let Some(at) = before
+      && matches!(&tokens[at], Tok::Ident(word) if is_precision_word(word))
+    {
+      before = prev_significant(tokens, at);
+    }
+    if before.is_some_and(
+      |at| matches!(&tokens[at], Tok::Ident(word) if word == "const"),
+    ) {
+      let mut skipped = HashMap::new();
+      i = collect_declarators(tokens, next, rows, &mut skipped);
+      for name in skipped.keys() {
+        names.remove(name);
+      }
+      continue;
+    }
     i = collect_declarators(tokens, next, rows, &mut names);
   }
   names
@@ -18023,7 +18041,23 @@ fn swizzle_helper(op: SwizzleOp, rows: u8, comps: &[u32]) -> String {
     | SwizzleOp::PostInc
     | SwizzleOp::PostDec => unreachable!("increment has no value argument"),
   };
-  format!("{value_ty} {name}(inout {col_ty} col, {value_ty} v) {{ {body} }}\n")
+  let mut source = format!(
+    "{value_ty} {name}(inout {col_ty} col, {value_ty} v) {{ {body} }}\n"
+  );
+  // `col.xyz *= 2.0` takes a scalar, and `col.xy *= m` a matrix.
+  if comps.len() > 1 && op != SwizzleOp::Set {
+    let scalar_body = body.replace(" v;", &format!(" {value_ty}(v);"));
+    source.push_str(&format!(
+      "{value_ty} {name}(inout {col_ty} col, float v) {{ {scalar_body} }}\n"
+    ));
+  }
+  if comps.len() > 1 && op == SwizzleOp::Mul {
+    source.push_str(&format!(
+      "{value_ty} {name}(inout {col_ty} col, mat{} v) {{ {body} }}\n",
+      comps.len()
+    ));
+  }
+  source
 }
 
 fn is_type_qualifier(name: &str) -> bool {
@@ -28754,5 +28788,22 @@ void main() {
         .unwrap_or_else(|error| panic!("{error}"));
     assert!(compiled.contains("+ 1.0"), "{compiled}");
     assert!(compiled.contains("- 1.0"), "{compiled}");
+  }
+
+  #[test]
+  fn a_matrix_column_swizzle_reads_constants_and_takes_scalars() {
+    let caps = ShaderCaps::default();
+    for body in [
+      "void main() { const mat2 m = mat2(1.0); gl_FragColor = vec4(m[1].x); }",
+      "float f(const mat2 m) { return m[0].y; } void main() { gl_FragColor = vec4(f(mat2(u))); }",
+      "const mat2 M = mat2(1.0, 2.0, 3.0, 4.0); void main() { gl_FragColor = vec4(M[1].y * u); }",
+      "void main() { mat4 m = mat4(u); m[3].xyz *= 2.0; m[1].xy += u; gl_FragColor = m[3] + m[1]; }",
+      "void main() { mat2 m = mat2(u); m[0].xy *= mat2(2.0); gl_FragColor = vec4(m[0], 0.0, 1.0); }",
+    ] {
+      let source =
+        format!("precision mediump float;\nuniform float u;\n{body}\n");
+      compile_shader(&source, Stage::Fragment, false, caps)
+        .unwrap_or_else(|error| panic!("{body}: {error}"));
+    }
   }
 }
