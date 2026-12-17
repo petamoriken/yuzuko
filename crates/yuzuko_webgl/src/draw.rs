@@ -5256,6 +5256,7 @@ fn reflect(
         expand_struct_uniform(
           &mut uniforms,
           module,
+          plan,
           &member.name,
           found.ty,
           found.offset,
@@ -5440,6 +5441,7 @@ fn block_member_kind(ty: glsl::TypeKind) -> Option<UniKind> {
 fn expand_struct_uniform(
   uniforms: &mut Vec<Uni>,
   module: &naga::Module,
+  plan: &Plan,
   prefix: &str,
   ty: naga::Handle<naga::Type>,
   offset: u32,
@@ -5456,6 +5458,7 @@ fn expand_struct_uniform(
           expand_struct_uniform(
             uniforms,
             module,
+            plan,
             &name,
             *base,
             offset + index * stride,
@@ -5470,13 +5473,28 @@ fn expand_struct_uniform(
         };
         let name = format!("{prefix}.{field}");
         let at = offset + member.offset;
+        if let Some(columns) =
+          stored_matrix_columns(plan, module, ty, field, member.ty)
+        {
+          uniforms.push(Uni {
+            name,
+            kind: UniKind::Mat { columns, rows: 2 },
+            boolean: false,
+            array: false,
+            offset: at,
+            count: 1,
+            stride: u32::from(columns) * 16,
+            located: true,
+          });
+          continue;
+        }
         if struct_type(module, member.ty)
           || matches!(
             module.types[member.ty].inner,
             naga::TypeInner::Array { base, .. } if struct_type(module, base)
           )
         {
-          expand_struct_uniform(uniforms, module, &name, member.ty, at);
+          expand_struct_uniform(uniforms, module, plan, &name, member.ty, at);
           continue;
         }
         let (kind, count, stride, array) = describe(module, member.ty);
@@ -5493,6 +5511,40 @@ fn expand_struct_uniform(
       }
     }
     _ => {}
+  }
+}
+
+/// A two-row matrix field is stored as `vec4` columns. The active uniform
+/// keeps the matrix type.
+fn stored_matrix_columns(
+  plan: &Plan,
+  module: &naga::Module,
+  struct_ty: naga::Handle<naga::Type>,
+  field: &str,
+  field_ty: naga::Handle<naga::Type>,
+) -> Option<u8> {
+  let struct_name = module.types[struct_ty].name.as_deref()?;
+  let def = plan.structs.iter().find(|def| def.name == struct_name)?;
+  let recorded = def.fields.iter().find(|item| item.name == field)?;
+  if recorded.columns < 2 {
+    return None;
+  }
+  let naga::TypeInner::Array { base, size, .. } = &module.types[field_ty].inner
+  else {
+    return None;
+  };
+  let naga::ArraySize::Constant(count) = size else {
+    return None;
+  };
+  if count.get() != u32::from(recorded.columns) {
+    return None;
+  }
+  match &module.types[*base].inner {
+    naga::TypeInner::Vector {
+      size: naga::VectorSize::Quad,
+      scalar,
+    } if scalar.kind == naga::ScalarKind::Float => Some(recorded.columns),
+    _ => None,
   }
 }
 

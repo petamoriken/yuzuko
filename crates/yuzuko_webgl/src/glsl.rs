@@ -186,6 +186,15 @@ pub struct StructSampler {
   pub array: bool,
 }
 
+/// A field of a `struct`. `columns` is 2, 3, or 4 when the declared type is
+/// a matrix with two rows. The emitted struct stores that many `vec4`s.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StructField {
+  pub name: String,
+  pub type_name: String,
+  pub columns: u8,
+}
+
 /// A `struct` lifted out of the shader so both stages can name it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StructDef {
@@ -195,6 +204,8 @@ pub struct StructDef {
   /// Every field was a sampler. The source keeps one float so the type is
   /// legal, and the uniform is not stored in the loose-uniform block.
   pub sampler_only: bool,
+  /// Empty when the struct has no two-row matrix field.
+  pub fields: Vec<StructField>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -529,6 +540,7 @@ fn note_struct(
   if let Some(existing) = listed.iter().find(|item| item.name == def.name) {
     if normalize_ws(&existing.source) != normalize_ws(&def.source)
       || existing.samplers != def.samplers
+      || existing.fields != def.fields
     {
       return Err(format!("struct {} is declared with two types", def.name));
     }
@@ -561,6 +573,7 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
     (tokens, OverflowOps::default())
   };
   let tokens = lift_struct_samplers(&tokens, input.plan)?;
+  let tokens = rewrite_struct_matrix_uses(&tokens, input.plan)?;
   let lowered = lower_syntax(tokens, input.stage, language, input.plan)?;
   let frag_color = lowered.frag_color;
   let wrote_frag_color = lowered.wrote_frag_color;
@@ -762,6 +775,7 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   if needs_matrix_comp {
     source.push_str(MATRIX_COMP_HELPERS);
   }
+  source.push_str(&struct_matrix_helpers(input.plan));
   if input.plan.default_binding.is_some() && !extracted.members.is_empty() {
     source.push_str(&emit_default_block(input.plan));
   }
@@ -1844,6 +1858,23 @@ mat3x2 yz_matrixCompMult(mat3x2 a, mat3x2 b) { return mat3x2(a[0] * b[0], a[1] *
 mat3x4 yz_matrixCompMult(mat3x4 a, mat3x4 b) { return mat3x4(a[0] * b[0], a[1] * b[1], a[2] * b[2]); }
 mat4x2 yz_matrixCompMult(mat4x2 a, mat4x2 b) { return mat4x2(a[0] * b[0], a[1] * b[1], a[2] * b[2], a[3] * b[3]); }
 mat4x3 yz_matrixCompMult(mat4x3 a, mat4x3 b) { return mat4x3(a[0] * b[0], a[1] * b[1], a[2] * b[2], a[3] * b[3]); }
+";
+
+/// naga lays every struct out as std140 and rejects a matrix with two rows.
+/// The field is that many `vec4` columns. The helpers convert at the use.
+const STRUCT_MAT2_HELPERS: &str = "\
+vec4[2] yz_pack_mat2(mat2 m) { return vec4[2](vec4(m[0], 0.0, 0.0), vec4(m[1], 0.0, 0.0)); }
+mat2 yz_unpack_mat2(vec4 c[2]) { return mat2(c[0].xy, c[1].xy); }
+";
+
+const STRUCT_MAT3X2_HELPERS: &str = "\
+vec4[3] yz_pack_mat3x2(mat3x2 m) { return vec4[3](vec4(m[0], 0.0, 0.0), vec4(m[1], 0.0, 0.0), vec4(m[2], 0.0, 0.0)); }
+mat3x2 yz_unpack_mat3x2(vec4 c[3]) { return mat3x2(c[0].xy, c[1].xy, c[2].xy); }
+";
+
+const STRUCT_MAT4X2_HELPERS: &str = "\
+vec4[4] yz_pack_mat4x2(mat4x2 m) { return vec4[4](vec4(m[0], 0.0, 0.0), vec4(m[1], 0.0, 0.0), vec4(m[2], 0.0, 0.0), vec4(m[3], 0.0, 0.0)); }
+mat4x2 yz_unpack_mat4x2(vec4 c[4]) { return mat4x2(c[0].xy, c[1].xy, c[2].xy, c[3].xy); }
 ";
 
 /// One `vec4` fills a `mat2` in column order. The helper evaluates the
@@ -5932,6 +5963,452 @@ fn strip_struct_samplers(
   Ok((out, samplers, sampler_only))
 }
 
+fn matrix_columns(type_name: &str) -> Option<u8> {
+  let ty = classify_type(type_name)?;
+  two_row_matrix(ty).map(|(columns, _)| columns)
+}
+
+fn struct_matrix_helpers(plan: &Plan) -> String {
+  let mut need = [false; 5];
+  for def in &plan.structs {
+    for field in &def.fields {
+      if let Some(slot) = need.get_mut(field.columns as usize) {
+        *slot = true;
+      }
+    }
+  }
+  let mut out = String::new();
+  if need[2] {
+    out.push_str(STRUCT_MAT2_HELPERS);
+  }
+  if need[3] {
+    out.push_str(STRUCT_MAT3X2_HELPERS);
+  }
+  if need[4] {
+    out.push_str(STRUCT_MAT4X2_HELPERS);
+  }
+  out
+}
+
+fn pack_name(columns: u8) -> &'static str {
+  match columns {
+    3 => "yz_pack_mat3x2",
+    4 => "yz_pack_mat4x2",
+    _ => "yz_pack_mat2",
+  }
+}
+
+fn unpack_name(columns: u8) -> &'static str {
+  match columns {
+    3 => "yz_unpack_mat3x2",
+    4 => "yz_unpack_mat4x2",
+    _ => "yz_unpack_mat2",
+  }
+}
+
+fn pack_call(columns: u8, arg: Vec<Tok>) -> Vec<Tok> {
+  let mut out = vec![Tok::Ident(pack_name(columns).to_string()), Tok::Sym('(')];
+  out.extend(arg);
+  out.push(Tok::Sym(')'));
+  out
+}
+
+fn unpack_call(columns: u8, access: &[Tok]) -> Vec<Tok> {
+  let mut out =
+    vec![Tok::Ident(unpack_name(columns).to_string()), Tok::Sym('(')];
+  out.extend(access.iter().cloned());
+  out.push(Tok::Sym(')'));
+  out
+}
+
+fn prev_code(tokens: &[Tok], index: usize) -> Option<usize> {
+  let mut cursor = index;
+  while cursor > 0 {
+    cursor -= 1;
+    if !matches!(tokens[cursor], Tok::Space(_) | Tok::Line(_)) {
+      return Some(cursor);
+    }
+  }
+  None
+}
+
+/// Replaces a two-row matrix field with `vec4` columns. An array of those
+/// matrices is left unchanged: naga would still reject it, and the index
+/// arithmetic is a different lowering.
+fn rewrite_struct_matrix_fields(
+  tokens: &[Tok],
+) -> Result<(Vec<Tok>, Vec<StructField>), String> {
+  let has_matrix = tokens.iter().any(
+    |token| matches!(token, Tok::Ident(name) if matrix_columns(name).is_some()),
+  );
+  if !has_matrix {
+    return Ok((tokens.to_vec(), Vec::new()));
+  }
+  let Some(open) = tokens
+    .iter()
+    .position(|token| matches!(token, Tok::Sym('{')))
+  else {
+    return Ok((tokens.to_vec(), Vec::new()));
+  };
+  let Some(close) = matching_close(tokens, open) else {
+    return Err("unbalanced struct".to_string());
+  };
+  let mut fields = Vec::new();
+  let mut body = Vec::new();
+  let mut index = open + 1;
+  while index < close {
+    let Some(at) = next_significant(tokens, index).filter(|at| *at < close)
+    else {
+      break;
+    };
+    if matches!(tokens[at], Tok::Line(_)) {
+      body.push(tokens[at].clone());
+      index = at + 1;
+      continue;
+    }
+    let type_at = skip_field_qualifiers(tokens, at, close);
+    let Tok::Ident(type_name) = &tokens[type_at] else {
+      let end = declaration_semicolon(tokens, at, close).unwrap_or(close);
+      body.extend(tokens[at..end].iter().cloned());
+      index = end;
+      continue;
+    };
+    let type_name = type_name.clone();
+    if let Some(columns) = matrix_columns(&type_name) {
+      let (rewritten, next) = rewrite_matrix_declarators(
+        tokens,
+        at,
+        type_at,
+        close,
+        columns,
+        &type_name,
+        &mut fields,
+      )?;
+      if rewritten.is_empty() {
+        return Ok((tokens.to_vec(), Vec::new()));
+      }
+      if !body.is_empty() && !matches!(body.last(), Some(Tok::Line(_))) {
+        body.push(Tok::Space(" ".to_string()));
+      }
+      body.extend(rewritten);
+      index = next;
+      continue;
+    }
+    let end = declaration_semicolon(tokens, type_at, close)
+      .ok_or_else(|| "expected ';' after a field".to_string())?;
+    record_plain_fields(tokens, type_at, end, &type_name, &mut fields);
+    if !body.is_empty() && !matches!(body.last(), Some(Tok::Line(_))) {
+      body.push(Tok::Space(" ".to_string()));
+    }
+    body.extend(tokens[at..end].iter().cloned());
+    index = end;
+  }
+  let mut out = tokens[..=open].to_vec();
+  out.extend(body);
+  out.extend(tokens[close..].iter().cloned());
+  Ok((out, fields))
+}
+
+fn rewrite_matrix_declarators(
+  tokens: &[Tok],
+  at: usize,
+  type_at: usize,
+  limit: usize,
+  columns: u8,
+  type_name: &str,
+  fields: &mut Vec<StructField>,
+) -> Result<(Vec<Tok>, usize), String> {
+  let mut out = tokens[at..type_at].to_vec();
+  if !out.is_empty()
+    && !matches!(out.last(), Some(Tok::Space(_) | Tok::Line(_)))
+  {
+    out.push(Tok::Space(" ".to_string()));
+  }
+  out.push(Tok::Ident("vec4".to_string()));
+  out.push(Tok::Space(" ".to_string()));
+  let mut cursor = type_at + 1;
+  loop {
+    let name_at = next_code(tokens, cursor)
+      .filter(|cursor| *cursor < limit)
+      .ok_or_else(|| "expected a field name".to_string())?;
+    let Tok::Ident(name) = &tokens[name_at] else {
+      return Err("expected a field name".to_string());
+    };
+    let name = name.clone();
+    cursor = name_at + 1;
+    if next_code(tokens, cursor)
+      .filter(|bracket| *bracket < limit)
+      .is_some_and(|bracket| matches!(tokens[bracket], Tok::Sym('[')))
+    {
+      fields.clear();
+      return Ok((Vec::new(), 0));
+    }
+    fields.push(StructField {
+      name: name.clone(),
+      type_name: type_name.to_string(),
+      columns,
+    });
+    out.push(Tok::Ident(name));
+    out.push(Tok::Sym('['));
+    out.push(Tok::Num(columns.to_string()));
+    out.push(Tok::Sym(']'));
+    let sep = next_code(tokens, cursor)
+      .filter(|sep| *sep < limit)
+      .ok_or_else(|| "expected ';' after a field".to_string())?;
+    match &tokens[sep] {
+      Tok::Sym(',') => {
+        out.push(Tok::Sym(','));
+        out.push(Tok::Space(" ".to_string()));
+        cursor = sep + 1;
+      }
+      Tok::Sym(';') => {
+        out.push(Tok::Sym(';'));
+        return Ok((out, sep + 1));
+      }
+      _ => {
+        fields.clear();
+        return Ok((Vec::new(), 0));
+      }
+    }
+  }
+}
+
+fn record_plain_fields(
+  tokens: &[Tok],
+  type_at: usize,
+  end: usize,
+  type_name: &str,
+  fields: &mut Vec<StructField>,
+) {
+  let mut cursor = type_at + 1;
+  while cursor < end {
+    let Some(name_at) = next_code(tokens, cursor).filter(|at| *at < end) else {
+      break;
+    };
+    let Tok::Ident(name) = &tokens[name_at] else {
+      break;
+    };
+    fields.push(StructField {
+      name: name.clone(),
+      type_name: type_name.to_string(),
+      columns: 0,
+    });
+    cursor = name_at + 1;
+    if let Some(open) = next_code(tokens, cursor).filter(|at| *at < end)
+      && matches!(tokens[open], Tok::Sym('['))
+      && let Some(close) = matching_bracket(tokens, open)
+    {
+      cursor = close + 1;
+    }
+    let Some(sep) = next_code(tokens, cursor).filter(|at| *at < end) else {
+      break;
+    };
+    if matches!(tokens[sep], Tok::Sym(',')) {
+      cursor = sep + 1;
+      continue;
+    }
+    break;
+  }
+}
+
+fn rewrite_struct_matrix_uses(
+  tokens: &[Tok],
+  plan: &Plan,
+) -> Result<Vec<Tok>, String> {
+  if plan
+    .structs
+    .iter()
+    .all(|def| def.fields.iter().all(|field| field.columns == 0))
+  {
+    return Ok(tokens.to_vec());
+  }
+  let vars = struct_var_types(tokens, plan);
+  rewrite_matrix_region(tokens, plan, &vars)
+}
+
+fn struct_var_types(tokens: &[Tok], plan: &Plan) -> HashMap<String, String> {
+  let mut vars = HashMap::new();
+  let mut index = 0;
+  while index < tokens.len() {
+    let Tok::Ident(type_name) = &tokens[index] else {
+      index += 1;
+      continue;
+    };
+    if prev_code(tokens, index)
+      .is_some_and(|prev| matches!(tokens[prev], Tok::Sym('.')))
+      || !plan
+        .structs
+        .iter()
+        .any(|def| def.name == *type_name && !def.fields.is_empty())
+    {
+      index += 1;
+      continue;
+    }
+    let type_name = type_name.clone();
+    let Some(mut cursor) = next_code(tokens, index + 1) else {
+      break;
+    };
+    while let Tok::Ident(var_name) = &tokens[cursor] {
+      let var_name = var_name.clone();
+      let mut after = cursor + 1;
+      if let Some(open) = next_code(tokens, after)
+        && matches!(tokens[open], Tok::Sym('['))
+        && let Some(close) = matching_bracket(tokens, open)
+      {
+        after = close + 1;
+      }
+      vars.insert(var_name, type_name.clone());
+      let Some(sep) = next_code(tokens, after) else {
+        break;
+      };
+      if !matches!(tokens[sep], Tok::Sym(',')) {
+        break;
+      }
+      let Some(more) = next_code(tokens, sep + 1) else {
+        break;
+      };
+      cursor = more;
+    }
+    index += 1;
+  }
+  vars
+}
+
+fn rewrite_matrix_region(
+  tokens: &[Tok],
+  plan: &Plan,
+  vars: &HashMap<String, String>,
+) -> Result<Vec<Tok>, String> {
+  let mut out = Vec::with_capacity(tokens.len());
+  let mut index = 0;
+  while index < tokens.len() {
+    if let Some((replaced, next)) = matrix_field_use(tokens, index, plan, vars)
+    {
+      out.extend(replaced);
+      index = next;
+      continue;
+    }
+    if let Some((call, next)) = matrix_constructor(tokens, index, plan, vars)? {
+      out.extend(call);
+      index = next;
+      continue;
+    }
+    out.push(tokens[index].clone());
+    index += 1;
+  }
+  Ok(out)
+}
+
+fn matrix_constructor(
+  tokens: &[Tok],
+  at: usize,
+  plan: &Plan,
+  vars: &HashMap<String, String>,
+) -> Result<Option<(Vec<Tok>, usize)>, String> {
+  let Tok::Ident(name) = &tokens[at] else {
+    return Ok(None);
+  };
+  if prev_code(tokens, at)
+    .is_some_and(|prev| matches!(tokens[prev], Tok::Sym('.')))
+  {
+    return Ok(None);
+  }
+  let Some(def) = plan.structs.iter().find(|def| def.name == *name) else {
+    return Ok(None);
+  };
+  if def.fields.is_empty() {
+    return Ok(None);
+  }
+  let Some(open) = next_code(tokens, at + 1) else {
+    return Ok(None);
+  };
+  if !matches!(tokens[open], Tok::Sym('(')) {
+    return Ok(None);
+  }
+  let columns: Vec<u8> = def.fields.iter().map(|field| field.columns).collect();
+  let name = name.clone();
+  let (args, end) = split_call_args(tokens, open)?;
+  let pack = args.len() == columns.len();
+  let mut out = vec![Tok::Ident(name), Tok::Sym('(')];
+  for (index, arg) in args.into_iter().enumerate() {
+    if index > 0 {
+      out.push(Tok::Sym(','));
+      out.push(Tok::Space(" ".to_string()));
+    }
+    let rewritten = rewrite_matrix_region(&arg, plan, vars)?;
+    if pack && columns[index] > 0 {
+      out.extend(pack_call(columns[index], rewritten));
+    } else {
+      out.extend(rewritten);
+    }
+  }
+  out.push(Tok::Sym(')'));
+  Ok(Some((out, end)))
+}
+
+fn matrix_field_use(
+  tokens: &[Tok],
+  at: usize,
+  plan: &Plan,
+  vars: &HashMap<String, String>,
+) -> Option<(Vec<Tok>, usize)> {
+  let Tok::Ident(name) = &tokens[at] else {
+    return None;
+  };
+  if prev_code(tokens, at)
+    .is_some_and(|prev| matches!(tokens[prev], Tok::Sym('.')))
+  {
+    return None;
+  }
+  let mut ty = vars.get(name)?.clone();
+  let mut cursor = at + 1;
+  if let Some(open) = next_code(tokens, cursor)
+    && matches!(tokens[open], Tok::Sym('['))
+    && let Some(close) = matching_bracket(tokens, open)
+    && next_code(tokens, close + 1)
+      .is_some_and(|after| matches!(tokens[after], Tok::Sym('.')))
+  {
+    cursor = close + 1;
+  }
+  loop {
+    let dot = next_code(tokens, cursor)?;
+    if !matches!(tokens[dot], Tok::Sym('.')) {
+      return None;
+    }
+    let field_at = next_code(tokens, dot + 1)?;
+    let Tok::Ident(field_name) = &tokens[field_at] else {
+      return None;
+    };
+    let field_name = field_name.clone();
+    let def = plan.structs.iter().find(|def| def.name == ty)?;
+    let field = def.fields.iter().find(|field| field.name == field_name)?;
+    let columns = field.columns;
+    let nested = field.type_name.clone();
+    if columns > 0 {
+      if next_code(tokens, field_at + 1)
+        .is_some_and(|after| matches!(tokens[after], Tok::Sym('=')))
+      {
+        return None;
+      }
+      let access = tokens[at..=field_at].to_vec();
+      return Some((unpack_call(columns, &access), field_at + 1));
+    }
+    if !plan.structs.iter().any(|def| def.name == nested) {
+      return None;
+    }
+    ty = nested;
+    cursor = field_at + 1;
+    if let Some(open) = next_code(tokens, cursor)
+      && matches!(tokens[open], Tok::Sym('['))
+      && let Some(close) = matching_bracket(tokens, open)
+      && next_code(tokens, close + 1)
+        .is_some_and(|after| matches!(tokens[after], Tok::Sym('.')))
+    {
+      cursor = close + 1;
+    }
+  }
+}
+
 fn parse_struct(
   tokens: &[Tok],
   at: usize,
@@ -5964,6 +6441,7 @@ fn parse_struct(
   reject_webgl_reserved(&resolved)?;
   let (resolved, samplers, sampler_only) =
     strip_struct_samplers(&resolved, macros)?;
+  let (resolved, fields) = rewrite_struct_matrix_fields(&resolved)?;
   let mut source = emit_tokens(&resolved);
   source.push(';');
   source.push('\n');
@@ -5972,6 +6450,7 @@ fn parse_struct(
     source,
     samplers,
     sampler_only,
+    fields,
   };
   let after = next_significant(tokens, close + 1)
     .ok_or_else(|| "expected ';' after a struct".to_string())?;
@@ -21023,6 +21502,51 @@ void main() {
       .unwrap_or_else(|error| panic!("{error}"));
     assert!(source.contains("uni_d_sam_0_yz_tex"), "{source}");
     assert!(source.contains("texture(sampler2D("), "{source}");
+  }
+
+  #[test]
+  fn struct_mat2_field_constructs_and_reads() {
+    let caps = ShaderCaps::default();
+    let vertex = "\
+attribute vec4 vPosition;
+void main() {
+  gl_Position = vPosition;
+}
+";
+    let construct = "\
+precision mediump float;
+struct S {
+    mat2 rotation;
+};
+void main(void) {
+    float angle = 1.0;
+    S(mat2(1.0, angle, 1.0, 1.0));
+}
+";
+    let (_, fragment, _) =
+      link_sources(vertex, construct, false, caps, caps, &HashMap::new())
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert!(fragment.source.contains("vec4 rotation[2]"), "{fragment:?}");
+    assert!(fragment.source.contains("yz_pack_mat2"), "{fragment:?}");
+    assert!(!fragment.source.contains("mat2 rotation"), "{fragment:?}");
+
+    let read = "\
+precision mediump float;
+struct sabcd {
+ mat2 a;
+};
+void main(void) {
+  sabcd s = sabcd(mat2(12.0, 29.0, 13.0, 26.0));
+  sabcd s2 = s;
+  gl_FragColor = vec4(vec3((s2.a[0][0] + s2.a[0][1] + s2.a[1][0] + s2.a[1][1]) / 80.0), 1.0);
+}
+";
+    let (_, fragment, _) =
+      link_sources(vertex, read, false, caps, caps, &HashMap::new())
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert!(fragment.source.contains("vec4 a[2]"), "{fragment:?}");
+    assert!(fragment.source.contains("yz_unpack_mat2"), "{fragment:?}");
+    assert!(fragment.source.contains("yz_pack_mat2"), "{fragment:?}");
   }
 
   #[test]
