@@ -232,8 +232,24 @@ pub struct Plan {
   pub members: Vec<Member>,
   pub samplers: Vec<SamplerUniform>,
   pub blocks: Vec<BlockUniform>,
+  /// Each struct of both stages by name, the vertex stage's first.
   pub structs: Vec<StructDef>,
   pub default_binding: Option<u32>,
+  /// The structs each stage is written with: its own, then the struct
+  /// types of the other stage's uniforms, which the shared uniform block
+  /// stores. A struct that only one stage uses may differ between stages.
+  pub(crate) stage_structs: [Vec<StructDef>; 2],
+}
+
+impl Plan {
+  /// This plan with the structs that `stage` is written with.
+  fn for_stage(&self, stage: Stage) -> Plan {
+    let index = usize::from(stage == Stage::Fragment);
+    Plan {
+      structs: self.stage_structs[index].clone(),
+      ..self.clone()
+    }
+  }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -377,6 +393,8 @@ fn prepare_with(
     fragment_caps.frag_depth,
     true,
   )?;
+  let vertex_uniform_structs = uniform_struct_names(&vs.members);
+  let fragment_uniform_structs = uniform_struct_names(&fs.members);
   let mut members = vs.members;
   for member in fs.members {
     if let Some(existing) = members.iter().find(|item| item.name == member.name)
@@ -411,9 +429,15 @@ fn prepare_with(
       blocks.push((name, binding, instance, members));
     }
   }
-  let mut structs = vs.structs;
-  for def in fs.structs {
-    note_struct(&mut structs, def)?;
+  let vertex_structs =
+    stage_structs(&vs.structs, &fs.structs, &fragment_uniform_structs)?;
+  let fragment_structs =
+    stage_structs(&fs.structs, &vs.structs, &vertex_uniform_structs)?;
+  let mut structs = vertex_structs.clone();
+  for def in &fragment_structs {
+    if !structs.iter().any(|item| item.name == def.name) {
+      structs.push(def.clone());
+    }
   }
   // Precision is not part of the stripped type. Compare the qualifiers
   // recorded before that strip, including each stage's default.
@@ -480,7 +504,45 @@ fn prepare_with(
     blocks,
     structs,
     default_binding,
+    stage_structs: [vertex_structs, fragment_structs],
   })
+}
+
+fn uniform_struct_names(members: &[Member]) -> HashSet<String> {
+  members
+    .iter()
+    .filter(|member| member.ty == TypeKind::Struct)
+    .map(|member| member.type_name.clone())
+    .collect()
+}
+
+/// `own`, then each struct of `other` that a uniform of the other stage
+/// stores, with the structs it contains. A struct with that name in `own`
+/// must be the same type.
+fn stage_structs(
+  own: &[StructDef],
+  other: &[StructDef],
+  uniform_types: &HashSet<String>,
+) -> Result<Vec<StructDef>, String> {
+  let mut needed = uniform_types.clone();
+  loop {
+    let before = needed.len();
+    let contained: Vec<String> = other
+      .iter()
+      .filter(|def| needed.contains(&def.name))
+      .flat_map(|def| struct_field_types(&def.source))
+      .map(|field| field.type_name)
+      .collect();
+    needed.extend(contained);
+    if needed.len() == before {
+      break;
+    }
+  }
+  let mut listed = own.to_vec();
+  for def in other.iter().filter(|def| needed.contains(&def.name)) {
+    note_struct(&mut listed, def.clone())?;
+  }
+  Ok(listed)
 }
 
 fn record_uniform_decl(
@@ -1726,12 +1788,14 @@ fn link_sources_unguarded(
   }
   let plan =
     prepare_with(vertex, fragment, webgl2, vertex_caps, fragment_caps)?;
+  let vertex_plan = plan.for_stage(Stage::Vertex);
+  let fragment_plan = plan.for_stage(Stage::Fragment);
   let vs = rewrite(RewriteInput {
     source: vertex,
     stage: Stage::Vertex,
     webgl2,
     caps: vertex_caps,
-    plan: &plan,
+    plan: &vertex_plan,
     attrib_locations,
     varying_locations: &HashMap::new(),
     strip_unmatched: false,
@@ -1746,7 +1810,7 @@ fn link_sources_unguarded(
     stage: Stage::Fragment,
     webgl2,
     caps: fragment_caps,
-    plan: &plan,
+    plan: &fragment_plan,
     attrib_locations,
     varying_locations: &varyings,
     strip_unmatched: true,
@@ -29694,5 +29758,36 @@ void main() {
       compiled.contains("yz_frag_data_3 = yz_frag_data_local[3]"),
       "{compiled}"
     );
+  }
+
+  #[test]
+  fn a_struct_that_one_stage_uses_may_differ_between_stages() {
+    let caps = ShaderCaps::default();
+    let link = |vertex: &str, fragment: &str| {
+      link_sources(vertex, fragment, false, caps, caps, &HashMap::new())
+        .map(|(vertex, fragment, _)| (vertex.source, fragment.source))
+    };
+    let vertex = "attribute vec4 p;\nstruct S { vec4 a; };\nvoid main() { S s = S(p); gl_Position = s.a; }\n";
+    for fragment in [
+      "precision mediump float;\nstruct S { float b; };\nvoid main() { S s = S(1.0); gl_FragColor = vec4(s.b); }\n",
+      "precision mediump float;\nfloat S(float x) { return x * 2.0; }\nvoid main() { gl_FragColor = vec4(S(0.5)); }\n",
+      "precision mediump float;\nvoid main() { float S = 0.5; gl_FragColor = vec4(S); }\n",
+    ] {
+      link(vertex, fragment)
+        .unwrap_or_else(|error| panic!("{fragment}: {error}"));
+    }
+    // The shared uniform block stores a vertex uniform's struct, so the
+    // fragment stage is written with that struct too.
+    let uniform = "attribute vec4 p;\nstruct T { vec4 c; };\nstruct U { T t; float k; };\nuniform U u;\nvoid main() { gl_Position = p + u.t.c * u.k; }\n";
+    let (_, fragment) = link(
+      uniform,
+      "precision mediump float;\nvoid main() { gl_FragColor = vec4(1.0); }\n",
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    assert!(normalize_ws(&fragment).contains("struct T"), "{fragment}");
+    // A uniform's struct in one stage cannot be another type in the other.
+    let clash = "precision mediump float;\nstruct T { float c; };\nvoid main() { T t = T(1.0); gl_FragColor = vec4(t.c); }\n";
+    let error = link(uniform, clash).expect_err("two types");
+    assert!(error.contains("two types"), "{error}");
   }
 }
