@@ -754,6 +754,11 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   // A one-argument matrix constructor repeats a vector as every column.
   // `mat2` of one `vec4` is that vector, column by column.
   let (tokens, mat2_vec4) = lower_mat2_from_vec4(&tokens);
+  // naga compares a parameter's type by its fields. Two overloads whose
+  // parameters are different struct types, with the same fields, are one
+  // function. Each overload is renamed, and each call follows the struct
+  // the argument was declared with.
+  let tokens = lower_identical_struct_overloads(&tokens, input.plan);
   if !swizzle_helpers.is_empty() {
     source.push_str(&swizzle_helpers);
   }
@@ -13637,6 +13642,764 @@ fn binary_arith_at(tokens: &[Tok], index: usize) -> bool {
   }
 }
 
+struct ParamKey {
+  name: String,
+  declared: String,
+  structural: String,
+}
+
+struct ParsedOverload {
+  name: String,
+  name_at: usize,
+  declared: Vec<String>,
+  structural: Vec<String>,
+  params: Vec<(String, String)>,
+  /// Index of the body `{`, or the token after a prototype's `;`.
+  resume: usize,
+  body: bool,
+}
+
+struct CallSite {
+  name: String,
+  name_at: usize,
+  args: Option<Vec<String>>,
+}
+
+fn lower_identical_struct_overloads(tokens: &[Tok], plan: &Plan) -> Vec<Tok> {
+  let layouts = struct_layouts(&plan.structs);
+  let mut scopes = vec![HashMap::<String, String>::new()];
+  let mut pending: Option<Vec<(String, String)>> = None;
+  let mut depth = 0i32;
+  let mut at_stmt = true;
+  let mut overloads = Vec::new();
+  let mut calls = Vec::new();
+  let mut seen = HashSet::new();
+  let mut index = 0;
+  while index < tokens.len() {
+    if matches!(tokens[index], Tok::Space(_) | Tok::Line(_)) {
+      index += 1;
+      continue;
+    }
+    if matches!(tokens[index], Tok::Sym('{')) {
+      depth += 1;
+      let mut scope = HashMap::new();
+      if let Some(params) = pending.take() {
+        scope.extend(params);
+      }
+      scopes.push(scope);
+      at_stmt = true;
+      index += 1;
+      continue;
+    }
+    if matches!(tokens[index], Tok::Sym('}')) {
+      if scopes.len() > 1 {
+        scopes.pop();
+      }
+      depth -= 1;
+      pending = None;
+      at_stmt = true;
+      index += 1;
+      continue;
+    }
+    if matches!(tokens[index], Tok::Sym(';')) {
+      at_stmt = true;
+      index += 1;
+      continue;
+    }
+    if matches!(&tokens[index], Tok::Ident(name) if name == "else" || name == "do")
+    {
+      at_stmt = true;
+      index += 1;
+      continue;
+    }
+    if at_stmt
+      && depth == 0
+      && let Some(parsed) = try_function(tokens, index, &layouts)
+    {
+      if parsed.resume <= index {
+        index += 1;
+        continue;
+      }
+      if parsed.body {
+        pending = Some(parsed.params);
+      }
+      overloads.push(ParsedOverload {
+        name: parsed.name,
+        name_at: parsed.name_at,
+        declared: parsed.declared,
+        structural: parsed.structural,
+        params: Vec::new(),
+        resume: parsed.resume,
+        body: parsed.body,
+      });
+      index = parsed.resume;
+      at_stmt = !parsed.body;
+      continue;
+    }
+    if at_stmt
+      && let Some((after, vars)) = try_declaration(tokens, index, &layouts)
+      && after > index
+    {
+      if let Some(scope) = scopes.last_mut() {
+        scope.extend(vars);
+      }
+      let mut cursor = index;
+      while cursor < after {
+        if let Some(site) = call_site(tokens, cursor, &scopes, plan, &layouts)
+          && seen.insert(site.name_at)
+        {
+          calls.push(site);
+        }
+        cursor += 1;
+      }
+      index = after;
+      at_stmt = true;
+      continue;
+    }
+    if let Some(site) = call_site(tokens, index, &scopes, plan, &layouts)
+      && seen.insert(site.name_at)
+    {
+      calls.push(site);
+    }
+    at_stmt = false;
+    index += 1;
+  }
+  let renames = struct_overload_renames(&overloads, &calls, tokens, &layouts);
+  if renames.is_empty() {
+    return tokens.to_vec();
+  }
+  tokens
+    .iter()
+    .enumerate()
+    .map(|(at, token)| match renames.get(&at) {
+      Some(name) => Tok::Ident(name.clone()),
+      None => token.clone(),
+    })
+    .collect()
+}
+
+fn struct_layouts(structs: &[StructDef]) -> HashMap<String, String> {
+  let mut layouts = HashMap::new();
+  for def in structs {
+    let Ok(tokens) = tokenize(&def.source) else {
+      continue;
+    };
+    let Some(open) = tokens
+      .iter()
+      .position(|token| matches!(token, Tok::Sym('{')))
+    else {
+      continue;
+    };
+    let Some(close) = closing_delimiter(&tokens, open, '{', '}') else {
+      continue;
+    };
+    let Some(layout) = struct_field_layout(&tokens, open + 1, close, &layouts)
+    else {
+      continue;
+    };
+    layouts.insert(def.name.clone(), layout);
+  }
+  layouts
+}
+
+fn struct_field_layout(
+  tokens: &[Tok],
+  mut index: usize,
+  end: usize,
+  layouts: &HashMap<String, String>,
+) -> Option<String> {
+  let mut fields = Vec::new();
+  while index < end {
+    let at = next_code(tokens, index)?;
+    if at >= end {
+      break;
+    }
+    let type_at = skip_decl_qualifiers(tokens, at);
+    if type_at >= end {
+      break;
+    }
+    let type_name = ident_text(tokens, type_at)?;
+    let base = field_structural(type_name, layouts)?;
+    let (type_suffix, mut cursor) = array_suffix(tokens, type_at + 1, end);
+    loop {
+      let name_at = next_code(tokens, cursor)?;
+      if name_at >= end {
+        return None;
+      }
+      let field = ident_text(tokens, name_at)?.to_string();
+      let (name_suffix, after) = array_suffix(tokens, name_at + 1, end);
+      let mut structural = base.clone();
+      structural.push_str(&type_suffix);
+      structural.push_str(&name_suffix);
+      fields.push(format!("{field}:{structural}"));
+      let sep = next_code(tokens, after)?;
+      if sep >= end {
+        return None;
+      }
+      match tokens.get(sep) {
+        Some(Tok::Sym(',')) => cursor = sep + 1,
+        Some(Tok::Sym(';')) => {
+          index = sep + 1;
+          break;
+        }
+        _ => return None,
+      }
+    }
+  }
+  Some(fields.join(","))
+}
+
+fn field_structural(
+  type_name: &str,
+  layouts: &HashMap<String, String>,
+) -> Option<String> {
+  if classify_type(type_name).is_some() {
+    return Some(type_name.to_string());
+  }
+  layouts
+    .get(type_name)
+    .map(|layout| format!("#{{{layout}}}"))
+}
+
+fn try_function(
+  tokens: &[Tok],
+  index: usize,
+  layouts: &HashMap<String, String>,
+) -> Option<ParsedOverload> {
+  let type_at = skip_decl_qualifiers(tokens, index);
+  let type_name = ident_text(tokens, type_at)?;
+  if type_name != "void" && type_keys(type_name, layouts).is_none() {
+    return None;
+  }
+  let (_, after_type) = array_suffix(tokens, type_at + 1, tokens.len());
+  let name_at = next_code(tokens, after_type)?;
+  let name = ident_text(tokens, name_at)?.to_string();
+  if is_known_type(&name, layouts) || is_leading_decl_word(&name) {
+    return None;
+  }
+  let open = next_code(tokens, name_at + 1)?;
+  if !matches!(tokens.get(open), Some(Tok::Sym('('))) {
+    return None;
+  }
+  let params = overload_params(tokens, open, layouts)?;
+  let close = closing_delimiter(tokens, open, '(', ')')?;
+  let after = next_code(tokens, close + 1)?;
+  let body = matches!(tokens.get(after), Some(Tok::Sym('{')));
+  if !body && !matches!(tokens.get(after), Some(Tok::Sym(';'))) {
+    return None;
+  }
+  Some(ParsedOverload {
+    name,
+    name_at,
+    declared: params.iter().map(|param| param.declared.clone()).collect(),
+    structural: params
+      .iter()
+      .map(|param| param.structural.clone())
+      .collect(),
+    params: params
+      .into_iter()
+      .filter(|param| !param.name.is_empty())
+      .map(|param| (param.name, param.declared))
+      .collect(),
+    resume: if body { after } else { after + 1 },
+    body,
+  })
+}
+
+fn overload_params(
+  tokens: &[Tok],
+  open: usize,
+  layouts: &HashMap<String, String>,
+) -> Option<Vec<ParamKey>> {
+  let close = closing_delimiter(tokens, open, '(', ')')?;
+  let mut params = Vec::new();
+  let mut cursor = open + 1;
+  if next_code(tokens, cursor) == Some(close) {
+    return Some(params);
+  }
+  if let Some(void_at) = next_code(tokens, cursor)
+    && ident_text(tokens, void_at) == Some("void")
+    && next_code(tokens, void_at + 1) == Some(close)
+  {
+    return Some(params);
+  }
+  while cursor < close {
+    if next_code(tokens, cursor) == Some(close) {
+      break;
+    }
+    let type_at = skip_decl_qualifiers(tokens, cursor);
+    if type_at >= close {
+      return None;
+    }
+    let type_name = ident_text(tokens, type_at)?;
+    let mut keys = type_keys(type_name, layouts)?;
+    let (type_suffix, after_type) = array_suffix(tokens, type_at + 1, close);
+    keys.0.push_str(&type_suffix);
+    keys.1.push_str(&type_suffix);
+    let name_at = next_code(tokens, after_type)?;
+    let (param_name, after_name) =
+      if let Some(name) = ident_text(tokens, name_at) {
+        if is_leading_decl_word(name) {
+          return None;
+        }
+        (name.to_string(), name_at + 1)
+      } else if matches!(tokens.get(name_at), Some(Tok::Sym(',' | ')'))) {
+        (String::new(), name_at)
+      } else {
+        return None;
+      };
+    let (name_suffix, after_brackets) = array_suffix(tokens, after_name, close);
+    keys.0.push_str(&name_suffix);
+    keys.1.push_str(&name_suffix);
+    params.push(ParamKey {
+      name: param_name,
+      declared: keys.0,
+      structural: keys.1,
+    });
+    let sep = next_code(tokens, after_brackets)?;
+    match tokens.get(sep) {
+      Some(Tok::Sym(',')) => cursor = sep + 1,
+      Some(Tok::Sym(')')) => break,
+      _ => return None,
+    }
+  }
+  Some(params)
+}
+
+fn try_declaration(
+  tokens: &[Tok],
+  index: usize,
+  layouts: &HashMap<String, String>,
+) -> Option<(usize, Vec<(String, String)>)> {
+  let type_at = skip_decl_qualifiers(tokens, index);
+  let type_name = ident_text(tokens, type_at)?;
+  let (mut declared, _) = type_keys(type_name, layouts)?;
+  let (type_suffix, mut cursor) =
+    array_suffix(tokens, type_at + 1, tokens.len());
+  declared.push_str(&type_suffix);
+  let mut vars = Vec::new();
+  loop {
+    let name_at = next_code(tokens, cursor)?;
+    let name = ident_text(tokens, name_at)?.to_string();
+    if is_leading_decl_word(&name) || is_known_type(&name, layouts) {
+      return None;
+    }
+    let after_name = name_at + 1;
+    if next_code(tokens, after_name)
+      .is_some_and(|at| matches!(tokens.get(at), Some(Tok::Sym('('))))
+    {
+      return None;
+    }
+    let (name_suffix, after_brackets) =
+      array_suffix(tokens, after_name, tokens.len());
+    let mut var_type = declared.clone();
+    var_type.push_str(&name_suffix);
+    vars.push((name, var_type));
+    let sep = next_code(tokens, after_brackets)?;
+    match tokens.get(sep) {
+      Some(Tok::Sym('=')) => {
+        let end = decl_separator(tokens, sep + 1)?;
+        match tokens.get(end) {
+          Some(Tok::Sym(',')) => cursor = end + 1,
+          Some(Tok::Sym(';')) => return Some((end + 1, vars)),
+          _ => return None,
+        }
+      }
+      Some(Tok::Sym(',')) => cursor = sep + 1,
+      Some(Tok::Sym(';')) => return Some((sep + 1, vars)),
+      _ => return None,
+    }
+  }
+}
+
+fn decl_separator(tokens: &[Tok], start: usize) -> Option<usize> {
+  let mut depth = 0i32;
+  for (index, token) in tokens.iter().enumerate().skip(start) {
+    match token {
+      Tok::Sym('(' | '[' | '{') => depth += 1,
+      Tok::Sym(')' | ']' | '}') if depth > 0 => depth -= 1,
+      Tok::Sym(',' | ';') if depth == 0 => return Some(index),
+      Tok::Line(_) => return None,
+      _ => {}
+    }
+  }
+  None
+}
+
+fn call_site(
+  tokens: &[Tok],
+  index: usize,
+  scopes: &[HashMap<String, String>],
+  plan: &Plan,
+  layouts: &HashMap<String, String>,
+) -> Option<CallSite> {
+  let name = ident_text(tokens, index)?;
+  if is_known_type(name, layouts) {
+    return None;
+  }
+  if prev_significant(tokens, index)
+    .is_some_and(|at| matches!(tokens[at], Tok::Sym('.')))
+  {
+    return None;
+  }
+  let open = next_code(tokens, index + 1)?;
+  if !matches!(tokens.get(open), Some(Tok::Sym('('))) {
+    return None;
+  }
+  Some(CallSite {
+    name: name.to_string(),
+    name_at: index,
+    args: arg_types(tokens, open, scopes, plan, layouts),
+  })
+}
+
+fn arg_types(
+  tokens: &[Tok],
+  open: usize,
+  scopes: &[HashMap<String, String>],
+  plan: &Plan,
+  layouts: &HashMap<String, String>,
+) -> Option<Vec<String>> {
+  let close = closing_delimiter(tokens, open, '(', ')')?;
+  let mut parts = Vec::new();
+  let mut part = open + 1;
+  let mut depth = 0i32;
+  for (index, token) in tokens.iter().enumerate().take(close).skip(open + 1) {
+    match token {
+      Tok::Sym('(' | '[' | '{') => depth += 1,
+      Tok::Sym(')' | ']' | '}') if depth > 0 => depth -= 1,
+      Tok::Sym(',') if depth == 0 => {
+        parts.push((part, index));
+        part = index + 1;
+      }
+      _ => {}
+    }
+  }
+  if parts.is_empty() && next_bounded(tokens, open + 1, close).is_none() {
+    return Some(Vec::new());
+  }
+  parts.push((part, close));
+  parts
+    .into_iter()
+    .map(|(start, end)| expr_type(tokens, start, end, scopes, plan, layouts))
+    .collect()
+}
+
+fn expr_type(
+  tokens: &[Tok],
+  mut start: usize,
+  mut end: usize,
+  scopes: &[HashMap<String, String>],
+  plan: &Plan,
+  layouts: &HashMap<String, String>,
+) -> Option<String> {
+  loop {
+    let at = next_bounded(tokens, start, end)?;
+    if !matches!(tokens.get(at), Some(Tok::Sym('('))) {
+      break;
+    }
+    let close = closing_delimiter(tokens, at, '(', ')')?;
+    if close >= end || next_bounded(tokens, close + 1, end).is_some() {
+      break;
+    }
+    start = at + 1;
+    end = close;
+  }
+  let at = next_bounded(tokens, start, end)?;
+  let name = ident_text(tokens, at)?;
+  if let Some(open) = next_bounded(tokens, at + 1, end)
+    && matches!(tokens.get(open), Some(Tok::Sym('(')))
+    && let Some((declared, _)) = type_keys(name, layouts)
+  {
+    let close = closing_delimiter(tokens, open, '(', ')')?;
+    if close < end && next_bounded(tokens, close + 1, end).is_none() {
+      return Some(declared);
+    }
+    return None;
+  }
+  if next_bounded(tokens, at + 1, end).is_some() {
+    return None;
+  }
+  lookup_declared(scopes, name, plan)
+}
+
+fn lookup_declared(
+  scopes: &[HashMap<String, String>],
+  name: &str,
+  plan: &Plan,
+) -> Option<String> {
+  for scope in scopes.iter().rev() {
+    if let Some(ty) = scope.get(name) {
+      return Some(ty.clone());
+    }
+  }
+  let member = plan.members.iter().find(|member| member.name == name)?;
+  if member.array {
+    return None;
+  }
+  Some(member.type_name.clone())
+}
+
+fn struct_overload_renames(
+  overloads: &[ParsedOverload],
+  calls: &[CallSite],
+  tokens: &[Tok],
+  layouts: &HashMap<String, String>,
+) -> HashMap<usize, String> {
+  let mut used = HashSet::new();
+  for token in tokens {
+    if let Tok::Ident(name) = token {
+      used.insert(name.clone());
+    }
+  }
+  for name in layouts.keys() {
+    used.insert(name.clone());
+  }
+  let mut by_name: HashMap<&str, Vec<usize>> = HashMap::new();
+  for (index, overload) in overloads.iter().enumerate() {
+    by_name.entry(&overload.name).or_default().push(index);
+  }
+  let mut renames = HashMap::new();
+  for (name, indexes) in by_name {
+    if indexes.len() < 2 {
+      continue;
+    }
+    let mut groups: HashMap<String, Vec<usize>> = HashMap::new();
+    for &index in &indexes {
+      groups
+        .entry(overloads[index].structural.join("|"))
+        .or_default()
+        .push(index);
+    }
+    let mut assigned: HashMap<usize, String> = HashMap::new();
+    let mut colliding = false;
+    for group in groups.values() {
+      let distinct = group
+        .iter()
+        .map(|&index| overloads[index].declared.join("|"))
+        .collect::<HashSet<_>>();
+      if distinct.len() < 2 {
+        continue;
+      }
+      colliding = true;
+      let mut by_declared: HashMap<String, String> = HashMap::new();
+      for &index in group {
+        let key = overloads[index].declared.join("|");
+        let new_name = by_declared.entry(key).or_insert_with(|| {
+          overload_ident(name, &overloads[index].declared, &mut used)
+        });
+        assigned.insert(index, new_name.clone());
+      }
+    }
+    if !colliding {
+      continue;
+    }
+    let mut call_renames = HashMap::new();
+    let mut ok = true;
+    for call in calls.iter().filter(|call| call.name == name) {
+      let Some(args) = &call.args else {
+        ok = false;
+        break;
+      };
+      let mut targets = HashSet::new();
+      for &index in &indexes {
+        if overloads[index].declared == *args {
+          let target = assigned
+            .get(&index)
+            .cloned()
+            .unwrap_or_else(|| name.to_string());
+          targets.insert(target);
+        }
+      }
+      let Some(target) = targets.iter().next() else {
+        ok = false;
+        break;
+      };
+      if targets.len() != 1 {
+        ok = false;
+        break;
+      }
+      if target != name {
+        call_renames.insert(call.name_at, target.clone());
+      }
+    }
+    if !ok {
+      continue;
+    }
+    for (index, new_name) in assigned {
+      renames.insert(overloads[index].name_at, new_name);
+    }
+    renames.extend(call_renames);
+  }
+  renames
+}
+
+fn overload_ident(
+  function: &str,
+  declared: &[String],
+  used: &mut HashSet<String>,
+) -> String {
+  let suffix = declared
+    .iter()
+    .map(|part| {
+      part
+        .chars()
+        .map(|ch| {
+          if ch.is_ascii_alphanumeric() || ch == '_' {
+            ch
+          } else {
+            '_'
+          }
+        })
+        .collect::<String>()
+    })
+    .collect::<Vec<_>>()
+    .join("_");
+  let mut name = format!("{function}_{suffix}");
+  if ident_unavailable(&name, used) {
+    name = format!("yz_{name}");
+  }
+  while ident_unavailable(&name, used) {
+    name.push('_');
+  }
+  used.insert(name.clone());
+  name
+}
+
+fn ident_unavailable(name: &str, used: &HashSet<String>) -> bool {
+  used.contains(name)
+    || classify_type(name).is_some()
+    || is_leading_decl_word(name)
+    || matches!(
+      name,
+      "void"
+        | "struct"
+        | "if"
+        | "else"
+        | "for"
+        | "while"
+        | "do"
+        | "switch"
+        | "case"
+        | "default"
+        | "return"
+        | "discard"
+        | "break"
+        | "continue"
+        | "precision"
+        | "layout"
+        | "main"
+    )
+    || name.starts_with("gl_")
+}
+
+fn type_keys(
+  type_name: &str,
+  layouts: &HashMap<String, String>,
+) -> Option<(String, String)> {
+  if classify_type(type_name).is_some() {
+    let name = type_name.to_string();
+    return Some((name.clone(), name));
+  }
+  let layout = layouts.get(type_name)?;
+  Some((type_name.to_string(), format!("#{{{layout}}}")))
+}
+
+fn is_known_type(name: &str, layouts: &HashMap<String, String>) -> bool {
+  name == "void" || classify_type(name).is_some() || layouts.contains_key(name)
+}
+
+fn is_leading_decl_word(name: &str) -> bool {
+  name == "layout"
+    || precision_word(name).is_some()
+    || is_type_qualifier(name)
+    || is_decl_qualifier(name)
+}
+
+fn skip_decl_qualifiers(tokens: &[Tok], mut index: usize) -> usize {
+  loop {
+    let Some(at) = next_code(tokens, index) else {
+      return index;
+    };
+    let Some(name) = ident_text(tokens, at) else {
+      return at;
+    };
+    if name == "layout" {
+      let Some(open) = next_code(tokens, at + 1) else {
+        return at;
+      };
+      if !matches!(tokens.get(open), Some(Tok::Sym('('))) {
+        return at;
+      }
+      let Some(close) = closing_delimiter(tokens, open, '(', ')') else {
+        return at;
+      };
+      index = close + 1;
+      continue;
+    }
+    if !is_leading_decl_word(name) {
+      return at;
+    }
+    index = at + 1;
+  }
+}
+
+fn array_suffix(
+  tokens: &[Tok],
+  mut index: usize,
+  end: usize,
+) -> (String, usize) {
+  let mut suffix = String::new();
+  while index < end {
+    let Some(bracket) = next_code(tokens, index) else {
+      break;
+    };
+    if bracket >= end || !matches!(tokens.get(bracket), Some(Tok::Sym('['))) {
+      break;
+    }
+    let Some(close) = closing_delimiter(tokens, bracket, '[', ']') else {
+      break;
+    };
+    if close >= end {
+      break;
+    }
+    suffix.push('[');
+    suffix.push_str(&bare_text(&tokens[bracket + 1..close]));
+    suffix.push(']');
+    index = close + 1;
+  }
+  (suffix, index)
+}
+
+fn bare_text(tokens: &[Tok]) -> String {
+  let mut text = String::new();
+  for token in tokens {
+    match token {
+      Tok::Ident(value) | Tok::Num(value) => text.push_str(value),
+      Tok::Sym(ch) => text.push(*ch),
+      Tok::Space(_) | Tok::Line(_) => {}
+    }
+  }
+  text
+}
+
+fn ident_text(tokens: &[Tok], index: usize) -> Option<&str> {
+  match tokens.get(index) {
+    Some(Tok::Ident(name)) => Some(name),
+    _ => None,
+  }
+}
+
+fn next_bounded(tokens: &[Tok], mut index: usize, end: usize) -> Option<usize> {
+  while index < end {
+    if !matches!(tokens[index], Tok::Space(_) | Tok::Line(_)) {
+      return Some(index);
+    }
+    index += 1;
+  }
+  None
+}
+
 /// `&&` is 6 and `||` is 4. A higher number binds more tightly.
 fn lower_short_circuit(mut tokens: Vec<Tok>) -> Vec<Tok> {
   if find_logical(&tokens, 0).is_none() {
@@ -19021,6 +19784,85 @@ void main() {
     assert!(!compiled.contains("yz_mat2_from_vec4"), "{compiled}");
     assert!(compiled.contains("mat2(v.xy, v.zw)"), "{compiled}");
     assert!(compiled.contains("mat2(1.0)"), "{compiled}");
+  }
+
+  #[test]
+  fn identical_struct_overloads_keep_distinct_functions() {
+    let caps = ShaderCaps::default();
+    let fragment = "\
+precision mediump float;
+uniform float u_zero;
+struct S { float foo; };
+struct S2 { float foo; };
+float get(S s) { return s.foo + u_zero; }
+float get(S2 s2) { return 0.25 + s2.foo + u_zero; }
+void main()
+{
+    S s;
+    s.foo = 0.5;
+    S2 s2;
+    s2.foo = 0.25;
+    gl_FragColor = vec4(0.0, get(s) + get(s2), 0.0, 1.0);
+}
+";
+    let compiled = compile_shader(fragment, Stage::Fragment, false, caps)
+      .expect("struct overload");
+    assert!(compiled.contains("float get_S("), "{compiled}");
+    assert!(compiled.contains("float get_S2("), "{compiled}");
+    assert!(compiled.contains("get_S(s)"), "{compiled}");
+    assert!(compiled.contains("get_S2(s2)"), "{compiled}");
+    assert!(!compiled.contains("float get("), "{compiled}");
+    let different = "\
+precision mediump float;
+struct S { float foo; };
+struct S2 { float bar; };
+float get(S s) { return s.foo; }
+float get(S2 s2) { return s2.bar; }
+void main() {
+  S s;
+  s.foo = 1.0;
+  S2 s2;
+  s2.bar = 0.0;
+  gl_FragColor = vec4(get(s), get(s2), 0.0, 1.0);
+}
+";
+    let compiled = compile_shader(different, Stage::Fragment, false, caps)
+      .expect("different fields");
+    assert!(compiled.contains("float get("), "{compiled}");
+    assert!(!compiled.contains("get_S"), "{compiled}");
+    let stayed = "\
+precision mediump float;
+uniform vec4 uv;
+uniform mat2 um;
+vec4 foo(vec4 v) {
+    return v;
+}
+vec4 foo(mat2 m) {
+    return vec4(m);
+}
+void main()
+{
+    gl_FragColor = foo(uv) + foo(um);
+}
+";
+    let compiled =
+      compile_shader(stayed, Stage::Fragment, false, caps).expect("vec mat");
+    assert!(compiled.contains("vec4 foo(vec4"), "{compiled}");
+    assert!(compiled.contains("vec4 foo(mat2"), "{compiled}");
+    assert!(compiled.contains("foo(uv)"), "{compiled}");
+    assert!(!compiled.contains("foo_"), "{compiled}");
+    let redefined = "\
+precision mediump float;
+struct S { float foo; };
+float get(S s) { return s.foo; }
+float get(S s) { return s.foo + 1.0; }
+void main() {
+  S s;
+  s.foo = 1.0;
+  gl_FragColor = vec4(get(s), 0.0, 0.0, 1.0);
+}
+";
+    assert!(compile_shader(redefined, Stage::Fragment, false, caps).is_err());
   }
 
   #[test]
