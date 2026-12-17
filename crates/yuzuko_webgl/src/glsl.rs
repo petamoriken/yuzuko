@@ -3880,7 +3880,15 @@ fn record_uniform_precision(
   };
   match scan_uniform_type(tokens, at) {
     UniformScan::Opaque { next } => next,
-    UniformScan::Block { next } => next,
+    UniformScan::Block { name, open, next } => {
+      if let Some(close) = matching_close(tokens, open)
+        && let Some(precision) =
+          struct_signature(tokens, open, close, scope, structs)
+      {
+        precisions.insert(name, precision);
+      }
+      next
+    }
     UniformScan::Loose {
       type_name,
       explicit,
@@ -3913,6 +3921,8 @@ enum UniformScan {
     next: usize,
   },
   Block {
+    name: String,
+    open: usize,
     next: usize,
   },
   Loose {
@@ -3960,6 +3970,8 @@ fn scan_uniform_type(tokens: &[Tok], uniform_at: usize) -> UniformScan {
             return UniformScan::Opaque { next: at + 1 };
           };
           return UniformScan::Block {
+            name: word.clone(),
+            open: after,
             next: skip_to_semicolon(tokens, close + 1),
           };
         }
@@ -15811,6 +15823,96 @@ uniform vec4 foo;
 void main(){ gl_FragColor = foo; }
 ",
     );
+  }
+
+  #[test]
+  fn uniform_block_precision_must_match_across_stages() {
+    let caps = ShaderCaps::default();
+    let vertex = "\
+#version 300 es
+uniform Block {
+    mediump vec4 val;
+};
+void main() {
+    gl_Position = val;
+}
+";
+    let fragment = "\
+#version 300 es
+uniform Block {
+    highp vec4 val;
+};
+out highp vec4 out_FragColor;
+void main() {
+    out_FragColor = val;
+}
+";
+    compile_shader(vertex, Stage::Vertex, true, caps)
+      .unwrap_or_else(|error| panic!("vertex compiles: {error}"));
+    compile_shader(fragment, Stage::Fragment, true, caps)
+      .unwrap_or_else(|error| panic!("fragment compiles: {error}"));
+    let error =
+      link_sources(vertex, fragment, true, caps, caps, &HashMap::new())
+        .expect_err("mismatched block precision");
+    assert!(error.contains("two precisions"), "{error}");
+    assert!(error.contains("Block"), "{error}");
+    let matched = "\
+#version 300 es
+uniform Block {
+    mediump vec4 val;
+};
+out mediump vec4 out_FragColor;
+void main() {
+    out_FragColor = val;
+}
+";
+    link_sources(vertex, matched, true, caps, caps, &HashMap::new())
+      .unwrap_or_else(|error| panic!("matching precision links: {error}"));
+    let absent = "\
+#version 300 es
+precision mediump float;
+out vec4 out_FragColor;
+void main() {
+    out_FragColor = vec4(1.0);
+}
+";
+    link_sources(vertex, absent, true, caps, caps, &HashMap::new())
+      .unwrap_or_else(|error| panic!("a block in one shader links: {error}"));
+    let instanced = "\
+#version 300 es
+layout(std140) uniform Block {
+    highp vec4 val;
+} block;
+void main() {
+    gl_Position = block.val;
+}
+";
+    let instanced_fragment = "\
+#version 300 es
+layout(std140) uniform Block {
+    mediump vec4 val;
+} block;
+out mediump vec4 out_FragColor;
+void main() {
+    out_FragColor = block.val;
+}
+";
+    compile_shader(instanced, Stage::Vertex, true, caps)
+      .unwrap_or_else(|error| panic!("instanced vertex compiles: {error}"));
+    compile_shader(instanced_fragment, Stage::Fragment, true, caps)
+      .unwrap_or_else(|error| panic!("instanced fragment compiles: {error}"));
+    let error = link_sources(
+      instanced,
+      instanced_fragment,
+      true,
+      caps,
+      caps,
+      &HashMap::new(),
+    )
+    .expect_err("instanced block precision");
+    assert!(error.contains("two precisions"), "{error}");
+    assert!(error.contains("Block"), "{error}");
+    assert!(!error.contains("block"), "{error}");
   }
 
   #[test]
