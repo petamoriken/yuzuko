@@ -925,7 +925,7 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   // operand. A few hundred additions overflow the calling thread. The same
   // value is a sequence of assignments, which its statement parser walks
   // in a loop. A longer chain fails to compile.
-  let tokens = lower_long_arithmetic(tokens)?;
+  let tokens = lower_long_arithmetic(tokens, input.plan)?;
   // naga validates functions in declaration order and panics when an
   // earlier function calls a later one. Declare the callees first.
   let tokens = order_function_prototypes(tokens);
@@ -19761,6 +19761,15 @@ fn wide_matrix_parts(
   Some((matrix.clone(), parts))
 }
 
+/// `mat2`, or `mat2x3` for two columns of three rows.
+fn matrix_name(columns: u8, rows: u8) -> String {
+  if columns == rows {
+    format!("mat{columns}")
+  } else {
+    format!("mat{columns}x{rows}")
+  }
+}
+
 /// Types of expressions by declaration: a variable, a uniform, a call of a
 /// constructor or a user function, an element, a field, a swizzle, and
 /// arithmetic of scalars and vectors.
@@ -19838,12 +19847,41 @@ impl<'a> ValueTypes<'a> {
       }
       let left_kind = classify_type(&left)?;
       let right_kind = classify_type(&right)?;
+      let multiply = matches!(tokens[op], Tok::Sym('*'));
       return match (left_kind, right_kind) {
-        (TypeKind::Scalar(_), TypeKind::Vector { .. }) => Some((right, false)),
-        (TypeKind::Vector { .. }, TypeKind::Scalar(_)) => Some((left, false)),
-        _ if left == right && !matches!(left_kind, TypeKind::Matrix { .. }) => {
-          Some((left, false))
+        (
+          TypeKind::Scalar(_),
+          TypeKind::Vector { .. } | TypeKind::Matrix { .. },
+        ) => Some((right, false)),
+        (
+          TypeKind::Vector { .. } | TypeKind::Matrix { .. },
+          TypeKind::Scalar(_),
+        ) => Some((left, false)),
+        // A linear-algebra product: `m * m`, `m * v`, and `v * m`.
+        (
+          TypeKind::Matrix { columns, rows },
+          TypeKind::Matrix {
+            columns: right_columns,
+            rows: right_rows,
+          },
+        ) if multiply && columns == right_rows => {
+          Some((matrix_name(right_columns, rows), false))
         }
+        (
+          TypeKind::Matrix { columns, rows },
+          TypeKind::Vector {
+            scalar: Scalar::Float,
+            size,
+          },
+        ) if multiply && columns == size => Some((format!("vec{rows}"), false)),
+        (
+          TypeKind::Vector {
+            scalar: Scalar::Float,
+            size,
+          },
+          TypeKind::Matrix { columns, rows },
+        ) if multiply && rows == size => Some((format!("vec{columns}"), false)),
+        _ if left == right => Some((left, false)),
         _ => None,
       };
     }
@@ -21457,7 +21495,10 @@ struct ChainOp {
 /// A left-associative `+`, `-`, `*`, `/`, or `%` chain longer than
 /// [`ARITHMETIC_CHAIN`] becomes one assignment per operator. More than
 /// [`ARITHMETIC_MAX`] operators fails to compile.
-fn lower_long_arithmetic(tokens: Vec<Tok>) -> Result<Vec<Tok>, String> {
+fn lower_long_arithmetic(
+  tokens: Vec<Tok>,
+  plan: &Plan,
+) -> Result<Vec<Tok>, String> {
   let arithmetic = tokens
     .iter()
     .filter(|token| matches!(token, Tok::Sym('+' | '-' | '*' | '/' | '%')))
@@ -21466,6 +21507,8 @@ fn lower_long_arithmetic(tokens: Vec<Tok>) -> Result<Vec<Tok>, String> {
     return Ok(tokens);
   }
   let functions = user_function_names(&tokens);
+  let declared = resolve_declarations(&tokens, &plan.structs);
+  let types = ValueTypes::new(&tokens, &declared, plan);
   let mut out = Vec::with_capacity(tokens.len());
   let mut index = 0;
   let mut paren = 0i32;
@@ -21473,8 +21516,9 @@ fn lower_long_arithmetic(tokens: Vec<Tok>) -> Result<Vec<Tok>, String> {
   while index < tokens.len() {
     if paren == 0
       && plain_assign(&tokens, index)
-      && let Some(next) =
-        split_arithmetic(&tokens, index, &functions, &mut temps, &mut out)?
+      && let Some(next) = split_arithmetic(
+        &tokens, index, &functions, &types, &mut temps, &mut out,
+      )?
     {
       index = next;
       continue;
@@ -21582,6 +21626,7 @@ fn split_arithmetic(
   tokens: &[Tok],
   eq: usize,
   functions: &HashSet<String>,
+  types: &ValueTypes<'_>,
   temps: &mut u32,
   out: &mut Vec<Tok>,
 ) -> Result<Option<usize>, String> {
@@ -21621,11 +21666,28 @@ fn split_arithmetic(
   let is_const = const_before(tokens, name_at);
   // Writing the target term by term is visible to a later term that reads
   // it, to a function a later term calls, and to an outer assignment.
+  // The type of each partial result, when every one is known. A chain
+  // such as `m * m * v` changes type, so the target cannot hold each step.
+  let steps: Option<Vec<String>> = spine
+    .iter()
+    .map(|op| op.start)
+    .chain(std::iter::once(end))
+    .map(|step_end| {
+      types
+        .value(start, step_end)
+        .filter(|(_, array)| !array)
+        .map(|(type_name, _)| type_name)
+    })
+    .collect();
+  let mixed = steps
+    .as_ref()
+    .is_some_and(|steps| steps.windows(2).any(|pair| pair[0] != pair[1]));
   let through_temps = is_const
     || mentions
+    || mixed
     || assignment_before(tokens, name_at)
     || calls_user_function(tokens, spine[0].end, end, functions);
-  if through_temps && target.len() > 1 {
+  if through_temps && target.len() > 1 && steps.is_none() {
     return Err("an arithmetic expression is too long".to_string());
   }
   // The split is several statements. An unbraced body needs a block.
@@ -21637,8 +21699,14 @@ fn split_arithmetic(
     None => false,
   };
   if through_temps {
-    let Some(ty) = value_type(tokens, name_at, &name) else {
-      return Err("an arithmetic expression is too long".to_string());
+    let steps = match steps {
+      Some(steps) => steps,
+      None => {
+        let Some(ty) = value_type(tokens, name_at, &name) else {
+          return Err("an arithmetic expression is too long".to_string());
+        };
+        vec![ty; spine.len() + 1]
+      }
     };
     let temp = emit_const_or_temp(
       &ArithmeticChain {
@@ -21647,7 +21715,7 @@ fn split_arithmetic(
         end,
         spine: &spine,
       },
-      &ty,
+      &steps,
       is_const,
       temps,
       out,
@@ -21719,16 +21787,18 @@ struct ArithmeticChain<'a> {
   spine: &'a [ChainOp],
 }
 
+/// `steps[k]` is the type of the result before operator `k`, and the last
+/// is the type of the whole chain.
 fn emit_const_or_temp(
   chain: &ArithmeticChain<'_>,
-  ty: &str,
+  steps: &[String],
   is_const: bool,
   temps: &mut u32,
   out: &mut Vec<Tok>,
 ) -> String {
   let prefix = statement_prefix(out);
   let first = next_temp(temps);
-  push_temp_decl(out, ty, &first, is_const);
+  push_temp_decl(out, &steps[0], &first, is_const);
   out.extend_from_slice(&chain.tokens[chain.start..chain.spine[0].start]);
   out.push(Tok::Sym(';'));
   out.push(Tok::Space("\n".to_string()));
@@ -21740,7 +21810,7 @@ fn emit_const_or_temp(
       .map(|next| next.start)
       .unwrap_or(chain.end);
     let temp = next_temp(temps);
-    push_temp_decl(out, ty, &temp, is_const);
+    push_temp_decl(out, &steps[index + 1], &temp, is_const);
     out.push(Tok::Ident(previous));
     out.push(Tok::Space(" ".to_string()));
     out.extend_from_slice(&chain.tokens[op.start..op.end]);
@@ -29993,5 +30063,28 @@ void main() {
         .unwrap_or_else(|error| panic!("{body}: {error}"));
       assert!(compiled.contains("yz_aeq_"), "{compiled}");
     }
+  }
+
+  #[test]
+  fn a_long_chain_that_changes_type_goes_through_typed_temporaries() {
+    let caps = ShaderCaps::default();
+    let matrices = vec!["m"; 17].join(" * ");
+    let vertex = format!(
+      "attribute vec4 p;\nuniform mat4 m;\nvoid main() {{ gl_Position = {matrices} * p; }}\n"
+    );
+    let compiled = compile_shader(&vertex, Stage::Vertex, false, caps)
+      .unwrap_or_else(|error| panic!("{error}"));
+    let flat = normalize_ws(&compiled);
+    assert!(flat.contains("mat4 yz_arith_0 = m ;"), "{compiled}");
+    assert!(
+      flat.contains("vec4 yz_arith_17 = yz_arith_16 * p;"),
+      "{compiled}"
+    );
+    let scalars = vec!["u"; 17].join(" * ");
+    let fragment = format!(
+      "precision mediump float;\nuniform float u;\nvoid main() {{ vec4 c; c = {scalars} * vec4(1.0); gl_FragColor = c; }}\n"
+    );
+    compile_shader(&fragment, Stage::Fragment, false, caps)
+      .unwrap_or_else(|error| panic!("{error}"));
   }
 }
