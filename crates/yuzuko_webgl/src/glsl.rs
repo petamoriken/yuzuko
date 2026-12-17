@@ -678,6 +678,7 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
     lower_struct_equality(tokens, input.plan);
   let tokens = rename_sampler_overloads(&tokens, input.plan)?;
   let tokens = lift_struct_samplers(&tokens, input.plan)?;
+  let tokens = wrap_packed_out_arguments(&tokens, input.plan)?;
   let tokens = rewrite_struct_matrix_uses(&tokens, input.plan)?;
   let lowered = lower_syntax(tokens, input.stage, language, input.plan)?;
   let frag_color = lowered.frag_color;
@@ -8307,6 +8308,363 @@ fn record_plain_fields(
     }
     break;
   }
+}
+
+/// A function defined at the top level.
+struct TopFunction {
+  name: String,
+  /// The first token of the return type, with its precision.
+  start: usize,
+  name_at: usize,
+  /// Each parameter's range, `out` or `inout`, and name.
+  params: Vec<(usize, usize, bool, String)>,
+  body_open: usize,
+  body_close: usize,
+}
+
+fn top_functions(tokens: &[Tok]) -> Vec<TopFunction> {
+  let mut found = Vec::new();
+  let mut depth = 0i32;
+  let mut index = 0;
+  while index < tokens.len() {
+    match &tokens[index] {
+      Tok::Sym('{') => depth += 1,
+      Tok::Sym('}') => depth -= 1,
+      Tok::Ident(name) if depth == 0 => {
+        if let Some(function) = top_function_at(tokens, index, name) {
+          index = function.body_close + 1;
+          found.push(function);
+          continue;
+        }
+      }
+      _ => {}
+    }
+    index += 1;
+  }
+  found
+}
+
+fn top_function_at(
+  tokens: &[Tok],
+  name_at: usize,
+  name: &str,
+) -> Option<TopFunction> {
+  let type_at = prev_significant(tokens, name_at)?;
+  if !matches!(tokens[type_at], Tok::Ident(_)) {
+    return None;
+  }
+  let mut start = type_at;
+  while let Some(prev) = prev_significant(tokens, start)
+    && matches!(&tokens[prev], Tok::Ident(word) if is_precision_word(word))
+  {
+    start = prev;
+  }
+  let open = next_significant(tokens, name_at + 1)?;
+  if !matches!(tokens[open], Tok::Sym('(')) {
+    return None;
+  }
+  let (ranges, close) = call_arg_ranges(tokens, open).ok()?;
+  let body_open = next_significant(tokens, close + 1)?;
+  if !matches!(tokens[body_open], Tok::Sym('{')) {
+    return None;
+  }
+  let body_close = matching_close(tokens, body_open)?;
+  let params = ranges
+    .into_iter()
+    .filter_map(|(first, stop)| {
+      let words: Vec<&String> = tokens[first..stop]
+        .iter()
+        .filter_map(|token| match token {
+          Tok::Ident(word) => Some(word),
+          _ => None,
+        })
+        .collect();
+      let out = words
+        .iter()
+        .any(|word| matches!(word.as_str(), "out" | "inout"));
+      let name = tokens[first..stop]
+        .iter()
+        .rev()
+        .scan(0i32, |brackets, token| {
+          match token {
+            Tok::Sym(']') => *brackets += 1,
+            Tok::Sym('[') => *brackets -= 1,
+            _ => {}
+          }
+          Some((*brackets, token))
+        })
+        .find_map(|(brackets, token)| match token {
+          Tok::Ident(word) if brackets == 0 => Some(word.clone()),
+          _ => None,
+        })?;
+      (words.len() > 1 && words[0] != "void")
+        .then_some((first, stop, out, name))
+    })
+    .collect();
+  Some(TopFunction {
+    name: name.to_string(),
+    start,
+    name_at,
+    params,
+    body_open,
+    body_close,
+  })
+}
+
+/// An argument that names a stored field of a struct variable: a two-row
+/// matrix or an array. The base range ends before the `.`.
+struct PackedArg {
+  base: (usize, usize),
+  struct_name: String,
+  field: StructField,
+}
+
+fn packed_field_arg(
+  tokens: &[Tok],
+  first: usize,
+  stop: usize,
+  declared: &Declarations,
+  plan: &Plan,
+) -> Option<PackedArg> {
+  let first = next_significant(tokens, first).filter(|at| *at < stop)?;
+  if !matches!(tokens[first], Tok::Ident(_)) || prev_is_member(tokens, first) {
+    return None;
+  }
+  let last = (first..stop)
+    .rev()
+    .find(|at| !matches!(tokens[*at], Tok::Space(_) | Tok::Line(_)))?;
+  if field_chain_end(tokens, first) != last + 1 {
+    return None;
+  }
+  let mut type_name = declared.uses.get(first)?.as_ref()?.type_name.clone();
+  let mut array = false;
+  let mut cursor = first + 1;
+  let mut packed = None;
+  while let Some(at) = next_significant(tokens, cursor).filter(|at| *at <= last)
+  {
+    packed = None;
+    match tokens[at] {
+      Tok::Sym('[') if array => {
+        array = false;
+        cursor = matching_bracket(tokens, at)? + 1;
+      }
+      Tok::Sym('.') if !array => {
+        let field_at = next_significant(tokens, at + 1)?;
+        let Tok::Ident(field_name) = &tokens[field_at] else {
+          return None;
+        };
+        let def = plan.structs.iter().find(|def| def.name == type_name)?;
+        let field = def
+          .fields
+          .iter()
+          .find(|field| field.name == *field_name)
+          .cloned();
+        let found = struct_field_types(&def.source)
+          .into_iter()
+          .find(|candidate| candidate.name == *field_name)?;
+        if let Some(field) = field
+          && (field.columns > 0 || field.count > 0)
+        {
+          packed = Some(PackedArg {
+            base: (first, at),
+            struct_name: type_name.clone(),
+            field,
+          });
+        }
+        type_name = found.type_name;
+        array = found.count.is_some();
+        cursor = field_at + 1;
+      }
+      _ => return None,
+    }
+  }
+  packed
+}
+
+/// A two-row matrix field and an array field are stored in another type,
+/// so neither can be an `out` or `inout` argument. A call that passes one
+/// goes through `yz_out_<n>`, defined before the calling function. It takes
+/// the struct `inout`, copies the field to a local, calls the function, and
+/// copies the local back.
+fn wrap_packed_out_arguments(
+  tokens: &[Tok],
+  plan: &Plan,
+) -> Result<Vec<Tok>, String> {
+  if plan.structs.iter().all(|def| {
+    def
+      .fields
+      .iter()
+      .all(|field| field.columns == 0 && field.count == 0)
+  }) {
+    return Ok(tokens.to_vec());
+  }
+  let functions = top_functions(tokens);
+  let mut defined: HashMap<&str, usize> = HashMap::new();
+  for function in &functions {
+    *defined.entry(function.name.as_str()).or_default() += 1;
+  }
+  let declared = resolve_declarations(tokens, &plan.structs);
+  let mut out = Vec::with_capacity(tokens.len());
+  let mut wrappers = 0usize;
+  let mut cursor = 0;
+  for caller in &functions {
+    out.extend_from_slice(&tokens[cursor..caller.start]);
+    let mut body = Vec::new();
+    let mut helpers = String::new();
+    let mut index = caller.start;
+    while index <= caller.body_close {
+      let call = match &tokens[index] {
+        Tok::Ident(name)
+          if index > caller.body_open
+            && !prev_is_member(tokens, index)
+            && defined.get(name.as_str()) == Some(&1) =>
+        {
+          functions.iter().find(|function| function.name == *name)
+        }
+        _ => None,
+      };
+      let wrapped = match call {
+        Some(callee) if callee.params.iter().any(|param| param.2) => {
+          wrap_call(tokens, index, callee, &declared, plan, wrappers)?
+        }
+        _ => None,
+      };
+      if let Some((source, replacement, next)) = wrapped {
+        helpers.push_str(&source);
+        body.extend(replacement);
+        wrappers += 1;
+        index = next;
+        continue;
+      }
+      body.push(tokens[index].clone());
+      index += 1;
+    }
+    if !helpers.is_empty() {
+      out.extend(tokenize(&helpers)?);
+    }
+    out.extend(body);
+    cursor = caller.body_close + 1;
+  }
+  out.extend_from_slice(&tokens[cursor..]);
+  Ok(out)
+}
+
+/// The wrapper's source, the call that replaces `callee(...)` at `at`, and
+/// the index after that call.
+fn wrap_call(
+  tokens: &[Tok],
+  at: usize,
+  callee: &TopFunction,
+  declared: &Declarations,
+  plan: &Plan,
+  number: usize,
+) -> Result<Option<(String, Vec<Tok>, usize)>, String> {
+  let Some(open) = next_significant(tokens, at + 1) else {
+    return Ok(None);
+  };
+  if !matches!(tokens[open], Tok::Sym('(')) {
+    return Ok(None);
+  }
+  let (args, close) = call_arg_ranges(tokens, open)?;
+  if args.len() != callee.params.len() {
+    return Ok(None);
+  }
+  let packed: Vec<Option<PackedArg>> = args
+    .iter()
+    .zip(&callee.params)
+    .map(|((first, stop), param)| {
+      param
+        .2
+        .then(|| packed_field_arg(tokens, *first, *stop, declared, plan))
+        .flatten()
+    })
+    .collect();
+  if packed.iter().all(Option::is_none) {
+    return Ok(None);
+  }
+  let name = format!("yz_out_{number}");
+  let return_type = emit_tokens(&tokens[callee.start..callee.name_at]);
+  let void = return_type.trim() == "void";
+  let mut params = Vec::new();
+  let mut copies_in = Vec::new();
+  let mut call_args = Vec::new();
+  let mut copies_out = Vec::new();
+  let mut replacement = vec![Tok::Ident(name.clone()), Tok::Sym('(')];
+  // One struct passed for two fields is one parameter. HLSL copies an
+  // `inout` parameter back, so a second copy would undo the first.
+  let mut bases: Vec<(String, usize)> = Vec::new();
+  let mut wrote = false;
+  for (index, (arg, param)) in packed.iter().zip(&callee.params).enumerate() {
+    let (first, stop) = args[index];
+    let shared = arg.as_ref().and_then(|arg| {
+      let text = normalize_ws(&emit_tokens(&tokens[arg.base.0..arg.base.1]));
+      match bases.iter().find(|(known, _)| *known == text) {
+        Some((_, owner)) => Some(*owner),
+        None => {
+          bases.push((text, index));
+          None
+        }
+      }
+    });
+    if shared.is_none() {
+      if wrote {
+        replacement.push(Tok::Sym(','));
+        replacement.push(Tok::Space(" ".to_string()));
+      }
+      wrote = true;
+    }
+    match arg {
+      Some(arg) => {
+        let field = &arg.field;
+        let owner = shared.unwrap_or(index);
+        if shared.is_none() {
+          params.push(format!("inout {} yz_v{index}", arg.struct_name));
+        }
+        let suffix = if field.columns == 0 {
+          format!("[{}]", field.count)
+        } else {
+          String::new()
+        };
+        copies_in.push(format!(
+          "{} yz_t{index}{suffix} = yz_v{owner}.{};",
+          field.type_name, field.name
+        ));
+        copies_out.push(format!("yz_v{owner}.{} = yz_t{index};", field.name));
+        call_args.push(format!("yz_t{index}"));
+        if shared.is_none() {
+          replacement.extend_from_slice(&tokens[arg.base.0..arg.base.1]);
+        }
+      }
+      None => {
+        let mut declaration = tokens[param.0..param.1].to_vec();
+        if let Some(name_at) = declaration.iter().rposition(
+          |token| matches!(token, Tok::Ident(word) if *word == param.3),
+        ) {
+          declaration[name_at] = Tok::Ident(format!("yz_a{index}"));
+        }
+        params.push(emit_tokens(&declaration));
+        call_args.push(format!("yz_a{index}"));
+        replacement.extend_from_slice(&tokens[first..stop]);
+      }
+    }
+  }
+  replacement.push(Tok::Sym(')'));
+  let call = format!("{}({})", callee.name, call_args.join(", "));
+  let (invoke, finish) = if void {
+    (format!("{call};"), String::new())
+  } else {
+    (
+      format!("{return_type} yz_r = {call};"),
+      " return yz_r;".to_string(),
+    )
+  };
+  let source = format!(
+    "{return_type} {name}({}) {{ {} {invoke} {}{finish} }}\n",
+    params.join(", "),
+    copies_in.join(" "),
+    copies_out.join(" "),
+  );
+  Ok(Some((source, replacement, close + 1)))
 }
 
 fn rewrite_struct_matrix_uses(
@@ -30880,5 +31238,20 @@ void main() {
     let compiled = compile_shader(fragment, Stage::Fragment, false, caps)
       .unwrap_or_else(|error| panic!("{error}"));
     assert!(compiled.contains("yz_unpack_mat2(x.m)"), "{compiled}");
+  }
+
+  #[test]
+  fn a_stored_field_passed_out_goes_through_a_wrapper() {
+    let caps = ShaderCaps::default();
+    let fragment = "#version 300 es\nprecision mediump float;\nstruct S { mat2 m; float a[2]; };\nout vec4 o;\nfloat f(float k, out mat2 x, inout float y[2]) { x = mat2(k); y[1] = k; return k; }\nvoid main() { S s; float r = 2.0 * f(1.0, s.m, s.a); o = vec4(s.m[0][0], s.a[1], r, 1.0); }\n";
+    let compiled = compile_shader(fragment, Stage::Fragment, true, caps)
+      .unwrap_or_else(|error| panic!("{error}"));
+    let flat = normalize_ws(&compiled);
+    assert!(
+      flat.contains("float yz_out_0(float yz_a0, inout S yz_v1)"),
+      "{compiled}"
+    );
+    assert!(flat.contains("yz_set_S_a(yz_v1, yz_t2);"), "{compiled}");
+    assert!(flat.contains("2.0 * yz_out_0(1.0, s)"), "{compiled}");
   }
 }
