@@ -6849,191 +6849,358 @@ fn rewrite_struct_matrix_uses(
   {
     return Ok(tokens.to_vec());
   }
-  let vars = struct_var_types(tokens, plan);
-  rewrite_matrix_region(tokens, plan, &vars)
+  let declared = resolve_declarations(tokens, &plan.structs);
+  let context = MatrixFields {
+    tokens,
+    plan,
+    declared: &declared,
+  };
+  context.rewritten(0, tokens.len())
 }
 
-fn struct_var_types(tokens: &[Tok], plan: &Plan) -> HashMap<String, String> {
-  let mut vars = HashMap::new();
-  let mut index = 0;
-  while index < tokens.len() {
-    let Tok::Ident(type_name) = &tokens[index] else {
+/// A two-row matrix field is stored as `vec4` columns. A read unpacks the
+/// field, a write packs the value, and a written column selects `.xy`.
+struct MatrixFields<'a> {
+  tokens: &'a [Tok],
+  plan: &'a Plan,
+  declared: &'a Declarations,
+}
+
+impl MatrixFields<'_> {
+  fn rewritten(&self, start: usize, end: usize) -> Result<Vec<Tok>, String> {
+    let mut out = Vec::with_capacity(end.saturating_sub(start));
+    let mut index = start;
+    while index < end {
+      if let Some(next) = self.field_use(index, end, &mut out)? {
+        index = next;
+        continue;
+      }
+      if let Some(next) = self.constructor(index, end, &mut out)? {
+        index = next;
+        continue;
+      }
+      out.push(self.tokens[index].clone());
       index += 1;
-      continue;
-    };
-    if prev_code(tokens, index)
-      .is_some_and(|prev| matches!(tokens[prev], Tok::Sym('.')))
-      || !plan
-        .structs
-        .iter()
-        .any(|def| def.name == *type_name && !def.fields.is_empty())
-    {
-      index += 1;
-      continue;
     }
-    let type_name = type_name.clone();
-    let Some(mut cursor) = next_code(tokens, index + 1) else {
-      break;
+    Ok(out)
+  }
+
+  fn struct_def(&self, name: &str) -> Option<&StructDef> {
+    self
+      .plan
+      .structs
+      .iter()
+      .find(|def| def.name == name && !def.fields.is_empty())
+  }
+
+  fn code_before(&self, at: usize, end: usize) -> Option<usize> {
+    next_code(self.tokens, at).filter(|at| *at < end)
+  }
+
+  fn constructor(
+    &self,
+    at: usize,
+    end: usize,
+    out: &mut Vec<Tok>,
+  ) -> Result<Option<usize>, String> {
+    let tokens = self.tokens;
+    let Tok::Ident(name) = &tokens[at] else {
+      return Ok(None);
     };
-    while let Tok::Ident(var_name) = &tokens[cursor] {
-      let var_name = var_name.clone();
-      let mut after = cursor + 1;
-      if let Some(open) = next_code(tokens, after)
+    if prev_code(tokens, at)
+      .is_some_and(|prev| matches!(tokens[prev], Tok::Sym('.')))
+    {
+      return Ok(None);
+    }
+    let Some(def) = self.struct_def(name) else {
+      return Ok(None);
+    };
+    let Some(open) = self.code_before(at + 1, end) else {
+      return Ok(None);
+    };
+    if !matches!(tokens[open], Tok::Sym('(')) {
+      return Ok(None);
+    }
+    let (args, close) = call_arg_ranges(tokens, open)?;
+    if close >= end {
+      return Ok(None);
+    }
+    let pack = args.len() == def.fields.len();
+    out.push(Tok::Ident(name.clone()));
+    out.push(Tok::Sym('('));
+    for (index, (start, stop)) in args.into_iter().enumerate() {
+      if index > 0 {
+        out.push(Tok::Sym(','));
+        out.push(Tok::Space(" ".to_string()));
+      }
+      let rewritten = self.rewritten(start, stop)?;
+      let columns = if pack { def.fields[index].columns } else { 0 };
+      if columns > 0 {
+        out.extend(pack_call(columns, rewritten));
+      } else {
+        out.extend(rewritten);
+      }
+    }
+    out.push(Tok::Sym(')'));
+    Ok(Some(close + 1))
+  }
+
+  /// A field access on a struct variable or on the result of a function
+  /// that returns a struct.
+  fn field_use(
+    &self,
+    at: usize,
+    end: usize,
+    out: &mut Vec<Tok>,
+  ) -> Result<Option<usize>, String> {
+    let tokens = self.tokens;
+    let Tok::Ident(name) = &tokens[at] else {
+      return Ok(None);
+    };
+    if prev_code(tokens, at)
+      .is_some_and(|prev| matches!(tokens[prev], Tok::Sym('.')))
+    {
+      return Ok(None);
+    }
+    let call = self
+      .code_before(at + 1, end)
+      .filter(|open| matches!(tokens[*open], Tok::Sym('(')));
+    let (mut access, mut ty, mut cursor) = if let Some(open) = call {
+      let Some(ret) = self.declared.functions.get(name) else {
+        return Ok(None);
+      };
+      if self.struct_def(ret).is_none() {
+        return Ok(None);
+      }
+      let Some(close) = matching_close(tokens, open).filter(|at| *at < end)
+      else {
+        return Ok(None);
+      };
+      if !self
+        .code_before(close + 1, end)
+        .is_some_and(|dot| matches!(tokens[dot], Tok::Sym('.')))
+      {
+        return Ok(None);
+      }
+      let mut access = vec![Tok::Ident(name.clone()), Tok::Sym('(')];
+      access.extend(self.rewritten(open + 1, close)?);
+      access.push(Tok::Sym(')'));
+      (access, ret.clone(), close + 1)
+    } else {
+      let Some(declared) = &self.declared.uses[at] else {
+        return Ok(None);
+      };
+      if self.struct_def(&declared.type_name).is_none() {
+        return Ok(None);
+      }
+      (vec![tokens[at].clone()], declared.type_name.clone(), at + 1)
+    };
+    loop {
+      if let Some(open) = self.code_before(cursor, end)
         && matches!(tokens[open], Tok::Sym('['))
         && let Some(close) = matching_bracket(tokens, open)
+        && close < end
+        && self
+          .code_before(close + 1, end)
+          .is_some_and(|dot| matches!(tokens[dot], Tok::Sym('.')))
       {
-        after = close + 1;
+        access.push(Tok::Sym('['));
+        access.extend(self.rewritten(open + 1, close)?);
+        access.push(Tok::Sym(']'));
+        cursor = close + 1;
       }
-      vars.insert(var_name, type_name.clone());
-      let Some(sep) = next_code(tokens, after) else {
-        break;
+      let Some(dot) = self.code_before(cursor, end) else {
+        return Ok(None);
       };
-      if !matches!(tokens[sep], Tok::Sym(',')) {
-        break;
+      if !matches!(tokens[dot], Tok::Sym('.')) {
+        return Ok(None);
       }
-      let Some(more) = next_code(tokens, sep + 1) else {
-        break;
+      let Some(field_at) = self.code_before(dot + 1, end) else {
+        return Ok(None);
       };
-      cursor = more;
+      let Tok::Ident(field_name) = &tokens[field_at] else {
+        return Ok(None);
+      };
+      let Some(field) = self.struct_def(&ty).and_then(|def| {
+        def.fields.iter().find(|field| field.name == *field_name)
+      }) else {
+        return Ok(None);
+      };
+      access.push(Tok::Sym('.'));
+      access.push(Tok::Ident(field_name.clone()));
+      if field.columns > 0 {
+        let columns = field.columns;
+        return self
+          .matrix_use(access, columns, field_at + 1, end, out)
+          .map(Some);
+      }
+      if self.struct_def(&field.type_name).is_none() {
+        return Ok(None);
+      }
+      ty = field.type_name.clone();
+      cursor = field_at + 1;
     }
-    index += 1;
   }
-  vars
-}
 
-fn rewrite_matrix_region(
-  tokens: &[Tok],
-  plan: &Plan,
-  vars: &HashMap<String, String>,
-) -> Result<Vec<Tok>, String> {
-  let mut out = Vec::with_capacity(tokens.len());
-  let mut index = 0;
-  while index < tokens.len() {
-    if let Some((replaced, next)) = matrix_field_use(tokens, index, plan, vars)
+  fn matrix_use(
+    &self,
+    access: Vec<Tok>,
+    columns: u8,
+    next: usize,
+    end: usize,
+    out: &mut Vec<Tok>,
+  ) -> Result<usize, String> {
+    let tokens = self.tokens;
+    let after = self.code_before(next, end);
+    if let Some(op) = after
+      && is_assignment(tokens, op)
     {
-      out.extend(replaced);
-      index = next;
-      continue;
-    }
-    if let Some((call, next)) = matrix_constructor(tokens, index, plan, vars)? {
-      out.extend(call);
-      index = next;
-      continue;
-    }
-    out.push(tokens[index].clone());
-    index += 1;
-  }
-  Ok(out)
-}
-
-fn matrix_constructor(
-  tokens: &[Tok],
-  at: usize,
-  plan: &Plan,
-  vars: &HashMap<String, String>,
-) -> Result<Option<(Vec<Tok>, usize)>, String> {
-  let Tok::Ident(name) = &tokens[at] else {
-    return Ok(None);
-  };
-  if prev_code(tokens, at)
-    .is_some_and(|prev| matches!(tokens[prev], Tok::Sym('.')))
-  {
-    return Ok(None);
-  }
-  let Some(def) = plan.structs.iter().find(|def| def.name == *name) else {
-    return Ok(None);
-  };
-  if def.fields.is_empty() {
-    return Ok(None);
-  }
-  let Some(open) = next_code(tokens, at + 1) else {
-    return Ok(None);
-  };
-  if !matches!(tokens[open], Tok::Sym('(')) {
-    return Ok(None);
-  }
-  let columns: Vec<u8> = def.fields.iter().map(|field| field.columns).collect();
-  let name = name.clone();
-  let (args, end) = split_call_args(tokens, open)?;
-  let pack = args.len() == columns.len();
-  let mut out = vec![Tok::Ident(name), Tok::Sym('(')];
-  for (index, arg) in args.into_iter().enumerate() {
-    if index > 0 {
-      out.push(Tok::Sym(','));
+      let stop = expression_end(tokens, op + 1, end);
+      out.extend(access);
       out.push(Tok::Space(" ".to_string()));
+      out.push(Tok::Sym('='));
+      out.push(Tok::Space(" ".to_string()));
+      out.extend(pack_call(columns, self.rewritten(op + 1, stop)?));
+      return Ok(stop);
     }
-    let rewritten = rewrite_matrix_region(&arg, plan, vars)?;
-    if pack && columns[index] > 0 {
-      out.extend(pack_call(columns[index], rewritten));
-    } else {
-      out.extend(rewritten);
+    if let Some(op) = after
+      && let Tok::Sym(symbol @ ('+' | '-' | '*' | '/')) = tokens[op]
+      && matches!(tokens.get(op + 1), Some(Tok::Sym('=')))
+      && side_effect_free(&access)
+    {
+      let stop = expression_end(tokens, op + 2, end);
+      let mut value = unpack_call(columns, &access);
+      value.push(Tok::Space(" ".to_string()));
+      value.push(Tok::Sym(symbol));
+      value.push(Tok::Space(" ".to_string()));
+      value.push(Tok::Sym('('));
+      value.extend(self.rewritten(op + 2, stop)?);
+      value.push(Tok::Sym(')'));
+      out.extend(access);
+      out.push(Tok::Space(" ".to_string()));
+      out.push(Tok::Sym('='));
+      out.push(Tok::Space(" ".to_string()));
+      out.extend(pack_call(columns, value));
+      return Ok(stop);
     }
-  }
-  out.push(Tok::Sym(')'));
-  Ok(Some((out, end)))
-}
-
-fn matrix_field_use(
-  tokens: &[Tok],
-  at: usize,
-  plan: &Plan,
-  vars: &HashMap<String, String>,
-) -> Option<(Vec<Tok>, usize)> {
-  let Tok::Ident(name) = &tokens[at] else {
-    return None;
-  };
-  if prev_code(tokens, at)
-    .is_some_and(|prev| matches!(tokens[prev], Tok::Sym('.')))
-  {
-    return None;
-  }
-  let mut ty = vars.get(name)?.clone();
-  let mut cursor = at + 1;
-  if let Some(open) = next_code(tokens, cursor)
-    && matches!(tokens[open], Tok::Sym('['))
-    && let Some(close) = matching_bracket(tokens, open)
-    && next_code(tokens, close + 1)
-      .is_some_and(|after| matches!(tokens[after], Tok::Sym('.')))
-  {
-    cursor = close + 1;
-  }
-  loop {
-    let dot = next_code(tokens, cursor)?;
-    if !matches!(tokens[dot], Tok::Sym('.')) {
-      return None;
-    }
-    let field_at = next_code(tokens, dot + 1)?;
-    let Tok::Ident(field_name) = &tokens[field_at] else {
-      return None;
-    };
-    let field_name = field_name.clone();
-    let def = plan.structs.iter().find(|def| def.name == ty)?;
-    let field = def.fields.iter().find(|field| field.name == field_name)?;
-    let columns = field.columns;
-    let nested = field.type_name.clone();
-    if columns > 0 {
-      if next_code(tokens, field_at + 1)
-        .is_some_and(|after| matches!(tokens[after], Tok::Sym('=')))
-      {
-        return None;
-      }
-      let access = tokens[at..=field_at].to_vec();
-      return Some((unpack_call(columns, &access), field_at + 1));
-    }
-    if !plan.structs.iter().any(|def| def.name == nested) {
-      return None;
-    }
-    ty = nested;
-    cursor = field_at + 1;
-    if let Some(open) = next_code(tokens, cursor)
+    if let Some(open) = after
       && matches!(tokens[open], Tok::Sym('['))
       && let Some(close) = matching_bracket(tokens, open)
-      && next_code(tokens, close + 1)
-        .is_some_and(|after| matches!(tokens[after], Tok::Sym('.')))
+      && close < end
+      && self.column_is_written(close + 1, end)
     {
-      cursor = close + 1;
+      out.extend(access);
+      out.push(Tok::Sym('['));
+      out.extend(self.rewritten(open + 1, close)?);
+      out.push(Tok::Sym(']'));
+      let selects = self
+        .code_before(close + 1, end)
+        .is_some_and(|at| matches!(tokens[at], Tok::Sym('.' | '[')));
+      if !selects {
+        out.push(Tok::Sym('.'));
+        out.push(Tok::Ident("xy".to_string()));
+      }
+      return Ok(close + 1);
+    }
+    out.extend(unpack_call(columns, &access));
+    Ok(next)
+  }
+
+  /// `m[1] = v`, `m[1].x += 1.0`, or `m[1]++` after the column index.
+  fn column_is_written(&self, mut cursor: usize, end: usize) -> bool {
+    let tokens = self.tokens;
+    loop {
+      let Some(at) = self.code_before(cursor, end) else {
+        return false;
+      };
+      match &tokens[at] {
+        Tok::Sym('.') => {
+          let Some(field) = self.code_before(at + 1, end) else {
+            return false;
+          };
+          cursor = field + 1;
+        }
+        Tok::Sym('[') => {
+          let Some(close) = matching_bracket(tokens, at) else {
+            return false;
+          };
+          cursor = close + 1;
+        }
+        Tok::Sym(symbol @ ('+' | '-' | '*' | '/')) => {
+          let next = tokens.get(at + 1);
+          return matches!(next, Some(Tok::Sym('=')))
+            || (matches!(symbol, '+' | '-')
+              && matches!(next, Some(Tok::Sym(following)) if following == symbol));
+        }
+        _ => return is_assignment(tokens, at),
+      }
     }
   }
+}
+
+/// An access with no call, increment, or assignment can be evaluated twice.
+fn side_effect_free(access: &[Tok]) -> bool {
+  !access.iter().enumerate().any(|(index, token)| match token {
+    Tok::Sym('(' | '=') => true,
+    Tok::Sym(symbol @ ('+' | '-')) => {
+      matches!(access.get(index + 1), Some(Tok::Sym(next)) if next == symbol)
+    }
+    _ => false,
+  })
+}
+
+/// The end of the assignment value that starts at `start`: the `;`, `,`,
+/// or closing bracket at its own depth.
+fn expression_end(tokens: &[Tok], start: usize, end: usize) -> usize {
+  let mut depth = 0i32;
+  for (index, token) in tokens.iter().enumerate().take(end).skip(start) {
+    match token {
+      Tok::Sym('(' | '[' | '{') => depth += 1,
+      Tok::Sym(')' | ']' | '}') => {
+        if depth == 0 {
+          return index;
+        }
+        depth -= 1;
+      }
+      Tok::Sym(';' | ',') if depth == 0 => return index,
+      _ => {}
+    }
+  }
+  end
+}
+
+/// The token range of each argument of the call whose `(` is at `open`,
+/// and the index of its `)`.
+fn call_arg_ranges(
+  tokens: &[Tok],
+  open: usize,
+) -> Result<(Vec<(usize, usize)>, usize), String> {
+  let mut args = Vec::new();
+  let mut start = open + 1;
+  let mut depth = 0i32;
+  let blank = |from: usize, to: usize| {
+    tokens[from..to]
+      .iter()
+      .all(|token| matches!(token, Tok::Space(_)))
+  };
+  for (index, token) in tokens.iter().enumerate().skip(open + 1) {
+    match token {
+      Tok::Sym('(') => depth += 1,
+      Tok::Sym(')') if depth == 0 => {
+        if !blank(start, index) {
+          args.push((start, index));
+        }
+        return Ok((args, index));
+      }
+      Tok::Sym(')') => depth -= 1,
+      Tok::Sym(',') if depth == 0 => {
+        args.push((start, index));
+        start = index + 1;
+      }
+      _ => {}
+    }
+  }
+  Err("unbalanced function call".to_string())
 }
 
 fn parse_struct(
@@ -12788,18 +12955,49 @@ fn bool_uniform_expr(span: &[Tok], plan: &Plan) -> Vec<Tok> {
 
 /// Marks each identifier in `names` that refers to a local variable or a
 /// parameter of that name instead of the global uniform. A declarator is
-/// marked too. A local enters scope after its declarator, so the
-/// initializer of `float u = u;` still reads the uniform. A parameter is in
-/// scope in its function body, and a `for` initializer through the loop.
+/// marked too.
 fn local_shadows(
   tokens: &[Tok],
   names: &HashSet<String>,
   structs: &[StructDef],
 ) -> Vec<bool> {
-  let mut marks = vec![false; tokens.len()];
   if names.is_empty() {
-    return marks;
+    return vec![false; tokens.len()];
   }
+  let declared = resolve_declarations(tokens, structs);
+  tokens
+    .iter()
+    .zip(&declared.uses)
+    .map(|(token, declared)| {
+      matches!(token, Tok::Ident(name) if names.contains(name))
+        && declared.as_ref().is_some_and(|declared| declared.local)
+    })
+    .collect()
+}
+
+/// The declaration an identifier refers to.
+#[derive(Clone)]
+struct Declared {
+  type_name: String,
+  /// A local variable or a parameter, not a global.
+  local: bool,
+}
+
+struct Declarations {
+  /// For each identifier token, the variable it names when `tokens`
+  /// declares it. A declarator names its own variable.
+  uses: Vec<Option<Declared>>,
+  /// The return type of each function `tokens` defines or declares.
+  functions: HashMap<String, String>,
+}
+
+/// Resolves each variable use to its declaration by scope. A name enters
+/// scope after its declarator, so the initializer of `float u = u;` reads
+/// the outer `u`. A parameter is in scope in its function body, and a
+/// `for` initializer through the loop.
+fn resolve_declarations(tokens: &[Tok], structs: &[StructDef]) -> Declarations {
+  let mut uses: Vec<Option<Declared>> = vec![None; tokens.len()];
+  let mut functions = HashMap::new();
   let mut struct_names: HashSet<String> =
     structs.iter().map(|def| def.name.clone()).collect();
   for (index, token) in tokens.iter().enumerate() {
@@ -12812,53 +13010,63 @@ fn local_shadows(
   }
   let is_type =
     |name: &str| classify_type(name).is_some() || struct_names.contains(name);
-  // A block scope ends at its closing brace. A `for` scope ends after the
-  // token index it carries.
-  let mut scopes: Vec<(HashSet<String>, Option<usize>)> = Vec::new();
-  let mut parameters = HashSet::new();
-  let mut activations: Vec<(usize, String)> = Vec::new();
+  // The first scope is global. A block scope ends at its closing brace. A
+  // `for` scope ends after the token index it carries.
+  let mut scopes: Vec<(HashMap<String, String>, Option<usize>)> =
+    vec![(HashMap::new(), None)];
+  let mut parameters = HashMap::new();
+  let mut parameter_list = None;
+  let mut activations: Vec<(usize, String, String)> = Vec::new();
   let mut depth = 0i32;
   let mut statement_start = true;
-  // The paren depth of the declaration being read, and whether the next
-  // identifier is a declarator.
-  let mut declaration: Option<i32> = None;
+  // The paren depth and type of the declaration being read, and whether
+  // the next identifier is a declarator.
+  let mut declaration: Option<(i32, String)> = None;
   let mut expect_declarator = false;
+  let mut skip_to = 0;
   for i in 0..tokens.len() {
-    while scopes
-      .last()
-      .is_some_and(|(_, end)| end.is_some_and(|end| i > end))
+    if i < skip_to {
+      continue;
+    }
+    while scopes.len() > 1
+      && scopes
+        .last()
+        .is_some_and(|(_, end)| end.is_some_and(|end| i > end))
     {
       scopes.pop();
     }
-    activations.retain(|(at, name)| {
+    activations.retain(|(at, name, type_name)| {
       if *at != i {
         return true;
       }
       if let Some((scope, _)) = scopes.last_mut() {
-        scope.insert(name.clone());
+        scope.insert(name.clone(), type_name.clone());
       }
       false
     });
+    let global = scopes.len() == 1;
     match &tokens[i] {
       Tok::Space(_) | Tok::Line(_) => {}
       Tok::Sym('{') => {
         scopes.push((std::mem::take(&mut parameters), None));
         statement_start = true;
         declaration = None;
+        expect_declarator = false;
         depth = 0;
       }
       Tok::Sym('}') => {
-        while let Some((_, end)) = scopes.pop() {
-          if end.is_none() {
+        while scopes.len() > 1 {
+          if let Some((_, None)) = scopes.pop() {
             break;
           }
         }
         statement_start = true;
         declaration = None;
+        expect_declarator = false;
         depth = 0;
       }
       Tok::Sym(';') => {
-        if scopes.is_empty() {
+        if global {
           parameters.clear();
         }
         statement_start = true;
@@ -12872,32 +13080,40 @@ fn local_shadows(
         statement_start = prev_significant(tokens, i).is_some_and(
           |at| matches!(&tokens[at], Tok::Ident(word) if word == "for"),
         );
-        if scopes.is_empty()
+        if parameter_list == Some(i)
           && let Some(close) = matching_close(tokens, i)
         {
-          for (at, name) in parameter_names(&tokens[i + 1..close]) {
-            if names.contains(&name) {
-              marks[i + 1 + at] = true;
-              parameters.insert(name);
-            }
+          for (at, name, type_name) in parameter_names(&tokens[i + 1..close]) {
+            uses[i + 1 + at] = Some(Declared {
+              type_name: type_name.clone(),
+              local: true,
+            });
+            parameters.insert(name, type_name);
           }
         }
       }
       Tok::Sym(')') => {
         depth -= 1;
-        if declaration.is_some_and(|level| depth < level) {
+        if declaration
+          .as_ref()
+          .is_some_and(|(level, _)| depth < *level)
+        {
           declaration = None;
           expect_declarator = false;
         }
       }
       Tok::Sym(',') => {
-        if declaration == Some(depth) {
+        if declaration
+          .as_ref()
+          .is_some_and(|(level, _)| *level == depth)
+        {
           expect_declarator = true;
         }
       }
       Tok::Ident(word) if word == "for" => {
         statement_start = false;
-        if let Some(open) = next_significant(tokens, i + 1)
+        if !global
+          && let Some(open) = next_significant(tokens, i + 1)
           && matches!(tokens[open], Tok::Sym('('))
           && let Some(close) = matching_close(tokens, open)
           && let Some(body) = next_significant(tokens, close + 1)
@@ -12907,15 +13123,36 @@ fn local_shadows(
           } else {
             (body..tokens.len()).find(|&at| matches!(tokens[at], Tok::Sym(';')))
           };
-          if !scopes.is_empty() {
-            scopes.push((HashSet::new(), Some(end.unwrap_or(tokens.len()))));
-          }
+          scopes.push((HashMap::new(), Some(end.unwrap_or(tokens.len()))));
         }
+      }
+      Tok::Ident(word)
+        if statement_start
+          && word == "layout"
+          && let Some(open) = next_significant(tokens, i + 1)
+          && matches!(tokens[open], Tok::Sym('('))
+          && let Some(close) = matching_close(tokens, open) =>
+      {
+        skip_to = close + 1;
       }
       Tok::Ident(word) => {
         let qualifier = matches!(
           word.as_str(),
-          "const" | "highp" | "mediump" | "lowp" | "precise" | "invariant"
+          "const"
+            | "highp"
+            | "mediump"
+            | "lowp"
+            | "precise"
+            | "invariant"
+            | "uniform"
+            | "varying"
+            | "attribute"
+            | "in"
+            | "out"
+            | "inout"
+            | "centroid"
+            | "flat"
+            | "smooth"
         );
         if statement_start && qualifier {
           continue;
@@ -12925,32 +13162,54 @@ fn local_shadows(
           && next_significant(tokens, i + 1)
             .is_some_and(|at| matches!(tokens[at], Tok::Ident(_)))
         {
-          declaration = Some(depth);
+          declaration = Some((depth, word.clone()));
           expect_declarator = true;
           statement_start = false;
           continue;
         }
         statement_start = false;
-        if expect_declarator && declaration == Some(depth) {
+        if expect_declarator
+          && let Some((level, type_name)) = &declaration
+          && *level == depth
+        {
+          let type_name = type_name.clone();
           expect_declarator = false;
-          if names.contains(word) && !scopes.is_empty() {
-            marks[i] = true;
-            let end = declarator_end(tokens, i, depth).unwrap_or(tokens.len());
-            activations.push((end, word.clone()));
+          if global
+            && let Some(open) = next_significant(tokens, i + 1)
+            && matches!(tokens[open], Tok::Sym('('))
+          {
+            functions.insert(word.clone(), type_name);
+            parameter_list = Some(open);
+            declaration = None;
+            continue;
           }
+          uses[i] = Some(Declared {
+            type_name: type_name.clone(),
+            local: !global,
+          });
+          let end = declarator_end(tokens, i, depth).unwrap_or(tokens.len());
+          activations.push((end, word.clone(), type_name));
           continue;
         }
-        if names.contains(word)
-          && !prev_is_member(tokens, i)
-          && scopes.iter().any(|(scope, _)| scope.contains(word))
+        if prev_is_member(tokens, i) {
+          continue;
+        }
+        if let Some((level, type_name)) = scopes
+          .iter()
+          .enumerate()
+          .rev()
+          .find_map(|(level, (scope, _))| scope.get(word).map(|ty| (level, ty)))
         {
-          marks[i] = true;
+          uses[i] = Some(Declared {
+            type_name: type_name.clone(),
+            local: level > 0,
+          });
         }
       }
       _ => statement_start = false,
     }
   }
-  marks
+  Declarations { uses, functions }
 }
 
 /// The `,` or `;` after a declarator, or the `)` that closes a `for`
@@ -12973,17 +13232,17 @@ fn declarator_end(tokens: &[Tok], start: usize, depth: i32) -> Option<usize> {
   None
 }
 
-/// The name of each parameter in a parameter list, with its index in
-/// `params`. A parameter without a name is skipped.
-fn parameter_names(params: &[Tok]) -> Vec<(usize, String)> {
+/// The name and type of each parameter in a parameter list, with the
+/// index of the name in `params`. A parameter without a name is skipped.
+fn parameter_names(params: &[Tok]) -> Vec<(usize, String, String)> {
   let mut names = Vec::new();
   let mut level = 0i32;
   let mut idents: Vec<(usize, String)> = Vec::new();
   let mut finish = |idents: &mut Vec<(usize, String)>| {
-    if idents.len() >= 2
-      && let Some(last) = idents.pop()
-    {
-      names.push(last);
+    if idents.len() >= 2 {
+      let (at, name) = idents[idents.len() - 1].clone();
+      let type_name = idents[idents.len() - 2].1.clone();
+      names.push((at, name, type_name));
     }
     idents.clear();
   };
@@ -26365,5 +26624,53 @@ void main() {
     };
     assert_eq!(count("u"), Some((8, 8)), "{}", compiled.source);
     assert_eq!(count("h"), Some((3, 3)), "{}", compiled.source);
+  }
+
+  #[test]
+  fn a_struct_matrix_field_is_written_and_read() {
+    let vertex = "attribute vec4 p;\nvoid main() { gl_Position = p; }\n";
+    let cases = [
+      (
+        "precision mediump float;\nstruct A { mat2 m; };\nstruct B { vec4 m[2]; };\nvec4 f() { A s = A(mat2(1.0, 2.0, 3.0, 4.0)); return vec4(s.m * vec2(1.0), 0.0, 0.0); }\nvec4 g() { B s; s.m[0] = vec4(1.0); s.m[1] = vec4(2.0); return s.m[1].zwxy; }\nvoid main() { gl_FragColor = f() + g(); }\n",
+        "s.m[1].zwxy",
+      ),
+      (
+        "precision mediump float;\nstruct A { mat2 m; };\nvoid main() { A s = A(mat2(1.0)); s.m = mat2(2.0); gl_FragColor = vec4(s.m[0], s.m[1]); }\n",
+        "s.m = yz_pack_mat2(mat2(2.0))",
+      ),
+      (
+        "precision mediump float;\nstruct A { mat2 m; };\nvoid main() { A s = A(mat2(1.0)); s.m *= 2.0; gl_FragColor = vec4(s.m[0], s.m[1]); }\n",
+        "s.m = yz_pack_mat2(yz_unpack_mat2(s.m) * ( 2.0))",
+      ),
+      (
+        "precision mediump float;\nstruct A { mat2 m; };\nA make() { return A(mat2(3.0)); }\nvoid main() { gl_FragColor = vec4(make().m * vec2(1.0), 0.0, 1.0); }\n",
+        "yz_unpack_mat2(make().m)",
+      ),
+      (
+        "precision mediump float;\nstruct A { mat2 m; };\nvoid main() { A s = A(mat2(1.0)); s.m[1] = vec2(5.0); s.m[0].y += 1.0; gl_FragColor = vec4(s.m[0], s.m[1]); }\n",
+        "s.m[1].xy = vec2(5.0)",
+      ),
+      (
+        "precision mediump float;\nstruct A { mat2 m; };\nvec2 f(A a) { return a.m * vec2(1.0); }\nvoid main() { gl_FragColor = vec4(f(A(mat2(1.0))), 0.0, 1.0); }\n",
+        "yz_unpack_mat2(a.m)",
+      ),
+    ];
+    for (fragment, expected) in cases {
+      let (_, compiled, _) = link_sources(
+        vertex,
+        fragment,
+        false,
+        ShaderCaps::default(),
+        ShaderCaps::default(),
+        &HashMap::new(),
+      )
+      .unwrap_or_else(|error| panic!("{fragment}: {error}"));
+      let squeeze = |text: &str| text.replace([' ', '\n'], "");
+      assert!(
+        squeeze(&compiled.source).contains(&squeeze(expected)),
+        "{}",
+        compiled.source
+      );
+    }
   }
 }
