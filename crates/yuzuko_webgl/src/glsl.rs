@@ -820,6 +820,11 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   // may be a `vec4` variable, arithmetic on one, or a call that returns
   // `vec4`.
   let (tokens, mat2_vec4) = lower_mat2_from_vec4(&tokens);
+  // naga builds one column per chunk of the flattened arguments and keeps
+  // every component. Extra components of the argument that fills the matrix
+  // are dropped. Each argument is still evaluated once, from left to right.
+  let (tokens, wide_matrix) =
+    lower_wide_matrix_constructors(&tokens, &language)?;
   // naga compares a parameter's type by its fields. Two overloads whose
   // parameters are different struct types, with the same fields, are one
   // function. Each overload is renamed, and each call follows the struct
@@ -844,6 +849,9 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   }
   if mat2_vec4 {
     source.push_str(MAT2_FROM_VEC4);
+  }
+  if !wide_matrix.is_empty() {
+    source.push_str(&wide_matrix);
   }
   if !scalar_geometry.is_empty() {
     source.push_str(&scalar_geometry);
@@ -12783,7 +12791,7 @@ fn reject_essl_values(
       }
       Tok::Ident(_) if !qualified => {
         let declared =
-          paren == 0 && note_declaration(tokens, index, &mut scopes)?;
+          paren == 0 && note_declaration(tokens, index, &mut scopes, true)?;
         if !declared && !essl3 {
           reject_converted_call(tokens, index, &scopes, &struct_fields)?;
         }
@@ -12846,6 +12854,7 @@ fn note_declaration(
   tokens: &[Tok],
   index: usize,
   scopes: &mut [HashMap<String, Bound>],
+  check_const: bool,
 ) -> Result<bool, String> {
   let mut at = index;
   let mut constant = false;
@@ -12889,7 +12898,7 @@ fn note_declaration(
   if !matches!(tokens[after], Tok::Sym('=' | ',' | ';' | ')' | '[')) {
     return Ok(false);
   }
-  record_variables(tokens, name_at, shape, constant, scopes)?;
+  record_variables(tokens, name_at, shape, constant, scopes, check_const)?;
   Ok(true)
 }
 
@@ -12935,6 +12944,7 @@ fn record_variables(
   shape: Option<ExprShape>,
   constant: bool,
   scopes: &mut [HashMap<String, Bound>],
+  check_const: bool,
 ) -> Result<(), String> {
   loop {
     let Tok::Ident(name) = &tokens[name_at] else {
@@ -12969,7 +12979,7 @@ fn record_variables(
     }
     if matches!(tokens[cursor], Tok::Sym('=')) {
       let init = cursor + 1;
-      if constant {
+      if constant && check_const {
         reject_const_initializer(tokens, init, scopes)?;
       }
       insert_variable(scopes, name, stored, constant);
@@ -13524,9 +13534,6 @@ fn reject_long_constructor(
   let Tok::Ident(name) = &tokens[index] else {
     return Ok(());
   };
-  let Some(needed) = vector_width(name) else {
-    return Ok(());
-  };
   let Some(open) = next_significant(tokens, index + 1) else {
     return Ok(());
   };
@@ -13540,21 +13547,51 @@ fn reject_long_constructor(
     return Ok(());
   }
   // Components are consumed from the left. Extra components in the
-  // argument that fills the vector are discarded. An argument that starts
-  // after the vector is full is not consumed.
-  let mut remaining = needed;
+  // argument that fills the value are discarded. An argument that starts
+  // after the value is full is not consumed. A one-argument matrix
+  // constructor is a diagonal, a column fill, or a matrix copy.
+  if let Some(needed) = vector_width(name) {
+    let mut remaining = needed;
+    for (start, end) in args {
+      let Some(width) = arg_width(tokens, start, end, scopes) else {
+        return Ok(());
+      };
+      if remaining == 0 {
+        return Err("a constructor has too many arguments".to_string());
+      }
+      if width > remaining {
+        remaining = 0;
+      } else {
+        remaining -= width;
+      }
+    }
+    return Ok(());
+  }
+  if !matrix_type_name(tokens, index) {
+    return Ok(());
+  }
+  let Some(TypeKind::Matrix { columns, rows }) = classify_type(name) else {
+    return Ok(());
+  };
+  if args.len() < 2 {
+    return Ok(());
+  }
+  let mut remaining = columns.saturating_mul(rows);
   for (start, end) in args {
-    let Some(width) = arg_width(tokens, start, end, scopes) else {
-      return Ok(());
-    };
     if remaining == 0 {
       return Err("a constructor has too many arguments".to_string());
     }
-    if width > remaining {
+    let Some(shape) = arg_result_shape(tokens, start, end, scopes) else {
+      return Ok(());
+    };
+    if shape.size > remaining {
       remaining = 0;
     } else {
-      remaining -= width;
+      remaining -= shape.size;
     }
+  }
+  if remaining > 0 {
+    return Err("a constructor has too few arguments".to_string());
   }
   Ok(())
 }
@@ -13645,6 +13682,117 @@ fn swizzle_width(text: &str) -> Option<u8> {
   } else {
     None
   }
+}
+
+fn matrix_type_name(tokens: &[Tok], index: usize) -> bool {
+  let Tok::Ident(name) = &tokens[index] else {
+    return false;
+  };
+  matches!(classify_type(name), Some(TypeKind::Matrix { .. }))
+    && !prev_significant(tokens, index)
+      .is_some_and(|at| matches!(tokens[at], Tok::Sym('.')))
+}
+
+fn number_shape(text: &str) -> ExprShape {
+  let scalar = if text.contains(['.', 'e', 'E']) {
+    Scalar::Float
+  } else if text.ends_with(['u', 'U']) {
+    Scalar::Uint
+  } else {
+    Scalar::Int
+  };
+  ExprShape { scalar, size: 1 }
+}
+
+fn shape_type_name(shape: ExprShape) -> Option<&'static str> {
+  Some(match (shape.scalar, shape.size) {
+    (Scalar::Float, 1) => "float",
+    (Scalar::Int, 1) => "int",
+    (Scalar::Uint, 1) => "uint",
+    (Scalar::Float, 2) => "vec2",
+    (Scalar::Float, 3) => "vec3",
+    (Scalar::Float, 4) => "vec4",
+    (Scalar::Int, 2) => "ivec2",
+    (Scalar::Int, 3) => "ivec3",
+    (Scalar::Int, 4) => "ivec4",
+    (Scalar::Uint, 2) => "uvec2",
+    (Scalar::Uint, 3) => "uvec3",
+    (Scalar::Uint, 4) => "uvec4",
+    _ => return None,
+  })
+}
+
+/// The value a constructor argument produces, when it is a literal, a
+/// variable, a swizzle, a constructor, or a unary or postfix of one of
+/// those. A binary expression stays untyped.
+fn arg_result_shape(
+  tokens: &[Tok],
+  start: usize,
+  end: usize,
+  scopes: &[HashMap<String, Bound>],
+) -> Option<ExprShape> {
+  let at = next_significant(tokens, start)?;
+  if at >= end {
+    return None;
+  }
+  if let Some(shape) = bare_number_arg(tokens, at, end) {
+    return Some(shape);
+  }
+  let (mut shape, mut cursor) = primary_shape(tokens, at, scopes)?;
+  if let Some(dot) = next_significant(tokens, cursor)
+    && dot < end
+    && matches!(tokens[dot], Tok::Sym('.'))
+  {
+    if shape.size == 0 {
+      return None;
+    }
+    let field = next_significant(tokens, dot + 1)?;
+    if field >= end {
+      return None;
+    }
+    let Tok::Ident(name) = &tokens[field] else {
+      return None;
+    };
+    let width = swizzle_width(name)?;
+    if width > shape.size {
+      return None;
+    }
+    shape.size = width;
+    cursor = field + 1;
+  }
+  if let Some(op) = next_significant(tokens, cursor)
+    && op < end
+    && let Tok::Sym(mark) = tokens[op]
+    && matches!(mark, '+' | '-')
+    && let Some(second) = next_significant(tokens, op + 1)
+    && second < end
+    && matches!(tokens[second], Tok::Sym(next) if next == mark)
+  {
+    cursor = second + 1;
+  }
+  if next_significant(tokens, cursor).is_some_and(|rest| rest < end) {
+    return None;
+  }
+  (shape.size > 0).then_some(shape)
+}
+
+fn bare_number_arg(tokens: &[Tok], at: usize, end: usize) -> Option<ExprShape> {
+  let mut cursor = at;
+  if matches!(tokens[cursor], Tok::Sym('+' | '-'))
+    && !follows_expression(tokens, cursor)
+  {
+    cursor = next_significant(tokens, cursor + 1)?;
+    if cursor >= end {
+      return None;
+    }
+  }
+  let Tok::Num(text) = &tokens[cursor] else {
+    return None;
+  };
+  if next_significant(tokens, cursor + 1).is_some_and(|rest| rest < end) {
+    return None;
+  }
+  Some(number_shape(text))
 }
 
 /// GLSL ES 3.00 does convert that literal, so the integer check stays off
@@ -16112,6 +16260,164 @@ fn record_vec4(tokens: &[Tok], vec4_at: usize, names: &mut Vec4Names) -> usize {
     }
     name_at = next;
   }
+}
+
+struct MatrixTake {
+  type_name: &'static str,
+  width: u8,
+  take: u8,
+}
+
+fn lower_wide_matrix_constructors(
+  tokens: &[Tok],
+  language: &Language,
+) -> Result<(Vec<Tok>, String), String> {
+  let mut macros = syntax_macros(language.draw_buffers);
+  if language.derivative_macro {
+    macros.insert("GL_OES_standard_derivatives".to_string(), object_macro("1"));
+  }
+  if language.texture_lod_macro {
+    macros.insert("GL_EXT_shader_texture_lod".to_string(), object_macro("1"));
+  }
+  if language.frag_depth_macro {
+    macros.insert("GL_EXT_frag_depth".to_string(), object_macro("1"));
+  }
+  let mut conds = Vec::new();
+  let mut scopes = vec![HashMap::<String, Bound>::new()];
+  let mut paren = 0i32;
+  let mut helpers: HashMap<String, String> = HashMap::new();
+  let mut helper_source = String::new();
+  let mut out = Vec::with_capacity(tokens.len());
+  let mut index = 0;
+  while index < tokens.len() {
+    if let Tok::Line(text) = &tokens[index] {
+      apply_directive(text, &mut macros, &mut conds)?;
+      out.push(tokens[index].clone());
+      index += 1;
+      continue;
+    }
+    let live = cond_live(&conds);
+    match &tokens[index] {
+      Tok::Sym('{') => scopes.push(HashMap::new()),
+      Tok::Sym('}') if scopes.len() > 1 => {
+        scopes.pop();
+      }
+      Tok::Sym('(') => paren += 1,
+      Tok::Sym(')') if paren > 0 => paren -= 1,
+      Tok::Ident(_)
+        if live && paren == 0 && !previous_qualifier(tokens, index) =>
+      {
+        note_declaration(tokens, index, &mut scopes, false)?;
+      }
+      _ => {}
+    }
+    if live && let Some(parts) = wide_matrix_parts(tokens, index, &scopes) {
+      let name = wide_matrix_helper(&mut helpers, &mut helper_source, &parts);
+      out.push(Tok::Ident(name));
+      index += 1;
+      continue;
+    }
+    out.push(tokens[index].clone());
+    index += 1;
+  }
+  Ok((out, helper_source))
+}
+
+fn wide_matrix_parts(
+  tokens: &[Tok],
+  index: usize,
+  scopes: &[HashMap<String, Bound>],
+) -> Option<(String, Vec<MatrixTake>)> {
+  if !matrix_type_name(tokens, index) {
+    return None;
+  }
+  let Tok::Ident(matrix) = &tokens[index] else {
+    return None;
+  };
+  let TypeKind::Matrix { columns, rows } = classify_type(matrix)? else {
+    return None;
+  };
+  let open = next_significant(tokens, index + 1)?;
+  if !matches!(tokens.get(open), Some(Tok::Sym('('))) {
+    return None;
+  }
+  let args = constructor_args(tokens, open)?;
+  if args.len() < 2 {
+    return None;
+  }
+  let mut remaining = columns.saturating_mul(rows);
+  let mut parts = Vec::new();
+  let mut partial = false;
+  for (start, end) in args {
+    if remaining == 0 {
+      return None;
+    }
+    let shape = arg_result_shape(tokens, start, end, scopes)?;
+    let type_name = shape_type_name(shape)?;
+    let take = shape.size.min(remaining);
+    partial |= take < shape.size;
+    remaining -= take;
+    parts.push(MatrixTake {
+      type_name,
+      width: shape.size,
+      take,
+    });
+  }
+  if remaining != 0 || !partial {
+    return None;
+  }
+  Some((matrix.clone(), parts))
+}
+
+fn wide_matrix_helper(
+  helpers: &mut HashMap<String, String>,
+  source: &mut String,
+  call: &(String, Vec<MatrixTake>),
+) -> String {
+  let (matrix, parts) = call;
+  let mut key = matrix.clone();
+  for part in parts {
+    key.push('|');
+    key.push_str(part.type_name);
+    key.push(':');
+    key.push_str(&part.take.to_string());
+  }
+  if let Some(name) = helpers.get(&key) {
+    return name.clone();
+  }
+  let name = format!("yz_mat_ctor_{}", helpers.len());
+  source.push_str(matrix);
+  source.push(' ');
+  source.push_str(&name);
+  source.push('(');
+  for (index, part) in parts.iter().enumerate() {
+    if index > 0 {
+      source.push_str(", ");
+    }
+    source.push_str(part.type_name);
+    source.push(' ');
+    source.push('a');
+    source.push_str(&index.to_string());
+  }
+  source.push_str(") { return ");
+  source.push_str(matrix);
+  source.push('(');
+  for (index, part) in parts.iter().enumerate() {
+    if index > 0 {
+      source.push_str(", ");
+    }
+    source.push('a');
+    source.push_str(&index.to_string());
+    if part.take < part.width {
+      source.push('.');
+      for field in ["x", "y", "z", "w"].into_iter().take(part.take as usize) {
+        source.push_str(field);
+      }
+    }
+  }
+  source.push_str("); }\n");
+  helpers.insert(key, name.clone());
+  name
 }
 
 fn lower_mat2_from_vec4(tokens: &[Tok]) -> (Vec<Tok>, bool) {
@@ -23668,6 +23974,98 @@ void main() {
     assert!(!compiled.contains("yz_mat2_from_vec4"), "{compiled}");
     assert!(compiled.contains("mat2(v.xy, v.zw)"), "{compiled}");
     assert!(compiled.contains("mat2(1.0)"), "{compiled}");
+  }
+
+  #[test]
+  fn matrix_constructor_discards_extra_components() {
+    let caps = ShaderCaps::default();
+    let fragment = "\
+precision mediump float;
+bool equal(mat2 m1, mat2 m2)
+{
+    float EPSILON = 0.00001;
+    for (int i = 0; i < 2; i++) {
+        for (int j = 0; j < 2; j++) {
+            if (abs(m1[i][j] - m2[i][j]) > EPSILON)
+                return false;
+        }
+    }
+    return true;
+}
+void main()
+{
+    int i = 0;
+    mat2 m = mat2(i++, vec4(i++));
+    if (equal(m, mat2(0, 1, 1, 1)))
+        gl_FragColor = vec4(0.0, 1.0, 0.0, 1.0);
+    else
+        gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0);
+}
+";
+    let compiled = compile_shader(fragment, Stage::Fragment, false, caps)
+      .expect("mat2 consumes the vec4 up to the filled column");
+    assert!(
+      compiled.contains("yz_mat_ctor_0(i++, vec4(i++))"),
+      "{compiled}"
+    );
+    assert!(
+      compiled.contains(
+        "mat2 yz_mat_ctor_0(int a0, vec4 a1) { return mat2(a0, a1.xyz); }"
+      ),
+      "{compiled}"
+    );
+    assert!(!compiled.contains("mat2(i++, vec4(i++))"), "{compiled}");
+    let exact = "\
+precision mediump float;
+vec4 f(vec4 v) { return v; }
+void main() {
+  vec2 v2 = vec2(1.0, 2.0);
+  vec3 v3 = vec3(3.0, 4.0, 5.0);
+  vec4 v4 = vec4(6.0, 7.0, 8.0, 9.0);
+  mat4 m = mat4(0.0, v2, 1.0, v3 + vec3(1.0), 2.0, vec4(0.0), f(v4));
+  gl_FragColor = m[0];
+}
+";
+    let compiled =
+      compile_shader(exact, Stage::Fragment, false, caps).expect("exact mat4");
+    assert!(!compiled.contains("yz_mat_ctor_"), "{compiled}");
+    let extra = "\
+precision mediump float;
+void main() {
+  mat2 m = mat2(1.0, 2.0, 3.0, 4.0, 5.0);
+  gl_FragColor = m[0].xyyy;
+}
+";
+    let error = compile_shader(extra, Stage::Fragment, false, caps)
+      .expect_err("argument after the matrix is full");
+    assert!(
+      error.contains("a constructor has too many arguments"),
+      "{error}"
+    );
+    let short = "\
+precision mediump float;
+void main() {
+  mat2 m = mat2(1.0, 2.0, 3.0);
+  gl_FragColor = m[0].xyyy;
+}
+";
+    let error = compile_shader(short, Stage::Fragment, false, caps)
+      .expect_err("matrix still has room");
+    assert!(
+      error.contains("a constructor has too few arguments"),
+      "{error}"
+    );
+    let dead = "\
+precision mediump float;
+void main() {
+#if 0
+  mat2 m = mat2(1.0, 2.0, 3.0, 4.0, 5.0);
+#endif
+  gl_FragColor = vec4(0.0);
+}
+";
+    compile_shader(dead, Stage::Fragment, false, caps)
+      .expect("a dead branch does not reject the constructor");
   }
 
   #[test]
