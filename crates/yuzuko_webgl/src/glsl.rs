@@ -7910,6 +7910,13 @@ fn lower_syntax(
       if stage == Stage::Vertex && vertex_bias(function, call) {
         return Err(format!("{name} bias is not available in a vertex shader"));
       }
+      // An implicit-LOD sample is not legal in a vertex shader. The LOD is
+      // 0, which is the level those derivatives would select.
+      let function = if stage == Stage::Vertex && vertex_implicit_lod(name) {
+        vertex_lod_function(name)
+      } else {
+        function
+      };
       // naga rejects a non-constant `texture*Offset` and accepts the same
       // argument on `texelFetchOffset`.
       if let Some(slot) = texture_offset_slot(name)
@@ -7928,7 +7935,11 @@ fn lower_syntax(
         }
       }
       let call = clamp_texture_bias(call, function);
-      out.extend(rewrite_call(&call, plan, function)?);
+      let mut rewritten = rewrite_call(&call, plan, function)?;
+      if stage == Stage::Vertex && vertex_implicit_lod(name) {
+        append_zero_lod(&mut rewritten);
+      }
+      out.extend(rewritten);
       i = end;
       continue;
     }
@@ -8252,6 +8263,36 @@ fn offset_type(name: &str) -> bool {
 
 fn vertex_bias(function: &str, call: &[Tok]) -> bool {
   texture_bias_slot(function, top_level_args(call)).is_some()
+}
+
+fn vertex_implicit_lod(name: &str) -> bool {
+  matches!(
+    name,
+    "texture2D"
+      | "textureCube"
+      | "texture3D"
+      | "texture2DProj"
+      | "textureCubeProj"
+  )
+}
+
+fn vertex_lod_function(name: &str) -> &'static str {
+  match name {
+    "texture2DProj" | "textureCubeProj" => "textureProjLod",
+    _ => "textureLod",
+  }
+}
+
+fn append_zero_lod(call: &mut Vec<Tok>) {
+  let Some(close) = call
+    .iter()
+    .rposition(|token| matches!(token, Tok::Sym(')')))
+  else {
+    return;
+  };
+  call.insert(close, Tok::Num("0.0".to_string()));
+  call.insert(close, Tok::Space(" ".to_string()));
+  call.insert(close, Tok::Sym(','));
 }
 
 fn texture_bias_slot(function: &str, args: usize) -> Option<usize> {
@@ -16300,6 +16341,44 @@ void main()
       compile_shader(vertex, Stage::Vertex, false, ShaderCaps::default())
         .expect("vertex lod");
     assert!(compiled.contains("textureLod(sampler2D("));
+    let implicit = "attribute vec4 a_pos;\nuniform sampler2D u_tex;\nvoid main(){ gl_Position = texture2D(u_tex, a_pos.xy); }\n";
+    let compiled =
+      compile_shader(implicit, Stage::Vertex, false, ShaderCaps::default())
+        .expect("vertex texture2D");
+    assert!(
+      compiled.contains("textureLod(sampler2D(") && compiled.contains(", 0.0)"),
+      "{compiled}"
+    );
+    let cube = "attribute vec4 a_pos;\nuniform samplerCube u_tex;\nvoid main(){ gl_Position = textureCube(u_tex, a_pos.xyz); }\n";
+    let compiled =
+      compile_shader(cube, Stage::Vertex, false, ShaderCaps::default())
+        .expect("vertex textureCube");
+    assert!(compiled.contains("textureLod(samplerCube("), "{compiled}");
+    assert!(compiled.contains(", 0.0)"), "{compiled}");
+    let proj = "attribute vec4 a_pos;\nuniform sampler2D u_tex;\nvoid main(){ gl_Position = texture2DProj(u_tex, a_pos); }\n";
+    let compiled =
+      compile_shader(proj, Stage::Vertex, false, ShaderCaps::default())
+        .expect("vertex texture2DProj");
+    assert!(compiled.contains("textureProjLod(sampler2D("), "{compiled}");
+    assert!(compiled.contains(", 0.0)"), "{compiled}");
+    let biased = "attribute vec4 a_pos;\nuniform sampler2D u_tex;\nvoid main(){ gl_Position = texture2D(u_tex, a_pos.xy, 1.0); }\n";
+    let error =
+      compile_shader(biased, Stage::Vertex, false, ShaderCaps::default())
+        .expect_err("vertex bias");
+    assert!(
+      error.contains("texture2D bias is not available in a vertex shader"),
+      "{error}"
+    );
+    let fragment_sample = "precision mediump float;\nuniform sampler2D u_tex;\nvoid main(){ gl_FragColor = texture2D(u_tex, vec2(0.0)); }\n";
+    let compiled = compile_shader(
+      fragment_sample,
+      Stage::Fragment,
+      false,
+      ShaderCaps::default(),
+    )
+    .expect("fragment texture2D");
+    assert!(compiled.contains("texture(sampler2D("), "{compiled}");
+    assert!(!compiled.contains("textureLod("), "{compiled}");
     let unsuffixed = "precision mediump float;\nuniform sampler2D u_tex;\nvoid main(){ gl_FragColor = texture2DLod(u_tex, vec2(0.0), 0.0); }\n";
     let error = fragment(unsuffixed, false, caps_on()).expect_err("unsuffixed");
     assert!(
