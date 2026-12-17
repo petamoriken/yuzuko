@@ -710,6 +710,9 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
     source.push_str(&emit_sampler(sampler));
   }
   let (tokens, swizzle_helpers) = lower_indexed_swizzle_lvalues(&tokens);
+  // Both operands of `&&` and `||` would run. A ternary arm runs only
+  // when it is selected, and `^^` still runs both operands.
+  let tokens = lower_short_circuit(tokens);
   if !swizzle_helpers.is_empty() {
     source.push_str(&swizzle_helpers);
   }
@@ -10452,6 +10455,459 @@ fn lower_indexed_swizzle_lvalues(tokens: &[Tok]) -> (Vec<Tok>, String) {
   (out, helpers.join(""))
 }
 
+struct LogicalOp {
+  start: usize,
+  end: usize,
+  and: bool,
+}
+
+enum OpKind {
+  Bin(u8),
+  IncDec,
+}
+
+/// `&&` is 6 and `||` is 4. A higher number binds more tightly.
+fn lower_short_circuit(mut tokens: Vec<Tok>) -> Vec<Tok> {
+  if find_logical(&tokens, 0).is_none() {
+    return tokens;
+  }
+  let mut from = 0;
+  while let Some(op) = find_logical(&tokens, from) {
+    let min_prec = if op.and { 7 } else { 5 };
+    let Some(left) = expr_start(&tokens, op.start, min_prec) else {
+      from = op.end;
+      continue;
+    };
+    let Some(right) = parse_expr(&tokens, op.end, min_prec) else {
+      from = op.end;
+      continue;
+    };
+    if left >= op.start
+      || right <= op.end
+      || span_has_logical(&tokens, left, op.start)
+      || span_has_logical(&tokens, op.end, right)
+    {
+      from = op.end;
+      continue;
+    }
+    tokens = replace_logical(&tokens, left, &op, right);
+    from = 0;
+  }
+  tokens
+}
+
+fn find_logical(tokens: &[Tok], mut index: usize) -> Option<LogicalOp> {
+  while index + 1 < tokens.len() {
+    match (&tokens[index], &tokens[index + 1]) {
+      (Tok::Sym('&'), Tok::Sym('&')) => {
+        return Some(LogicalOp {
+          start: index,
+          end: index + 2,
+          and: true,
+        });
+      }
+      (Tok::Sym('|'), Tok::Sym('|')) => {
+        return Some(LogicalOp {
+          start: index,
+          end: index + 2,
+          and: false,
+        });
+      }
+      _ => index += 1,
+    }
+  }
+  None
+}
+
+fn span_has_logical(tokens: &[Tok], start: usize, end: usize) -> bool {
+  let mut index = start;
+  while index + 1 < end {
+    match (&tokens[index], &tokens[index + 1]) {
+      (Tok::Sym('&'), Tok::Sym('&')) | (Tok::Sym('|'), Tok::Sym('|')) => {
+        return true;
+      }
+      _ => index += 1,
+    }
+  }
+  false
+}
+
+fn replace_logical(
+  tokens: &[Tok],
+  left: usize,
+  op: &LogicalOp,
+  right: usize,
+) -> Vec<Tok> {
+  let mut out = Vec::with_capacity(tokens.len() + 8);
+  out.extend_from_slice(&tokens[..left]);
+  out.push(Tok::Sym('('));
+  out.extend_from_slice(&tokens[left..op.start]);
+  out.push(Tok::Space(" ".to_string()));
+  out.push(Tok::Sym('?'));
+  out.push(Tok::Space(" ".to_string()));
+  if op.and {
+    out.extend_from_slice(&tokens[op.end..right]);
+    out.push(Tok::Space(" ".to_string()));
+    out.push(Tok::Sym(':'));
+    out.push(Tok::Space(" ".to_string()));
+    out.push(Tok::Ident("false".to_string()));
+  } else {
+    out.push(Tok::Ident("true".to_string()));
+    out.push(Tok::Space(" ".to_string()));
+    out.push(Tok::Sym(':'));
+    out.push(Tok::Space(" ".to_string()));
+    out.extend_from_slice(&tokens[op.end..right]);
+  }
+  out.push(Tok::Sym(')'));
+  out.extend_from_slice(&tokens[right..]);
+  out
+}
+
+fn expr_start(tokens: &[Tok], end: usize, min_prec: u8) -> Option<usize> {
+  let mut start = consume_term_back(tokens, end)?;
+  while let Some(op) = bin_op_ending_before(tokens, start) {
+    if op.prec < min_prec {
+      break;
+    }
+    match consume_term_back(tokens, op.start) {
+      Some(earlier) => start = earlier,
+      None if unary_plus_minus(tokens, &op) => start = op.start,
+      None => return None,
+    }
+  }
+  Some(start)
+}
+
+fn unary_plus_minus(tokens: &[Tok], op: &BinOp) -> bool {
+  op.end == op.start + 1
+    && matches!(tokens.get(op.start), Some(Tok::Sym('+' | '-')))
+}
+
+struct BinOp {
+  start: usize,
+  end: usize,
+  prec: u8,
+}
+
+fn bin_op_ending_before(tokens: &[Tok], boundary: usize) -> Option<BinOp> {
+  let last = prev_significant(tokens, boundary)?;
+  for back in [2usize, 1, 0] {
+    if last < back {
+      continue;
+    }
+    let start = last - back;
+    let Some((end, kind)) = classify_at(tokens, start) else {
+      continue;
+    };
+    if end != last + 1 {
+      continue;
+    }
+    return match kind {
+      OpKind::IncDec => None,
+      OpKind::Bin(prec) => Some(BinOp { start, end, prec }),
+    };
+  }
+  None
+}
+
+fn parse_expr(tokens: &[Tok], start: usize, min_prec: u8) -> Option<usize> {
+  let mut index = parse_unary(tokens, start)?;
+  loop {
+    let at = skip_space_index(tokens, index);
+    let Some((end, prec)) = binop_at(tokens, at) else {
+      break;
+    };
+    if prec < min_prec {
+      break;
+    }
+    index = parse_expr(tokens, end, prec + 1)?;
+  }
+  Some(index)
+}
+
+fn parse_unary(tokens: &[Tok], start: usize) -> Option<usize> {
+  let at = skip_space_index(tokens, start);
+  if let Some(end) = prefix_op(tokens, at) {
+    return parse_unary(tokens, end);
+  }
+  parse_postfix(tokens, at)
+}
+
+fn prefix_op(tokens: &[Tok], index: usize) -> Option<usize> {
+  if let Some((end, OpKind::IncDec)) = classify_at(tokens, index) {
+    return Some(end);
+  }
+  match sym_at(tokens, index) {
+    Some('+' | '-') if sym_at(tokens, index + 1) != Some('=') => {
+      Some(index + 1)
+    }
+    Some('!' | '~') if sym_at(tokens, index + 1) != Some('=') => {
+      Some(index + 1)
+    }
+    _ => None,
+  }
+}
+
+fn parse_postfix(tokens: &[Tok], start: usize) -> Option<usize> {
+  let mut index = parse_primary(tokens, start)?;
+  loop {
+    let at = skip_space_index(tokens, index);
+    if matches!(tokens.get(at), Some(Tok::Sym('('))) {
+      index = matching_forward(tokens, at, '(', ')')? + 1;
+      continue;
+    }
+    if matches!(tokens.get(at), Some(Tok::Sym('['))) {
+      index = matching_forward(tokens, at, '[', ']')? + 1;
+      continue;
+    }
+    if matches!(tokens.get(at), Some(Tok::Sym('.'))) {
+      let name = skip_space_index(tokens, at + 1);
+      if !matches!(tokens.get(name), Some(Tok::Ident(_))) {
+        return None;
+      }
+      index = name + 1;
+      continue;
+    }
+    if let Some((end, OpKind::IncDec)) = classify_at(tokens, at) {
+      index = end;
+      continue;
+    }
+    return Some(index);
+  }
+}
+
+fn parse_primary(tokens: &[Tok], start: usize) -> Option<usize> {
+  let at = skip_space_index(tokens, start);
+  match tokens.get(at) {
+    Some(Tok::Ident(_) | Tok::Num(_)) => Some(at + 1),
+    Some(Tok::Sym('(')) => Some(matching_forward(tokens, at, '(', ')')? + 1),
+    _ => None,
+  }
+}
+
+fn consume_term_back(tokens: &[Tok], end: usize) -> Option<usize> {
+  let mut at = prev_significant(tokens, end)?;
+  if let Some((start, OpKind::IncDec)) = classify_ending_at(tokens, at) {
+    at = prev_significant(tokens, start)?;
+  }
+  loop {
+    match tokens.get(at) {
+      Some(Tok::Sym(']')) => {
+        let open = matching_back(tokens, at, '[', ']')?;
+        at = prev_significant(tokens, open)?;
+      }
+      Some(Tok::Sym(')')) => {
+        let open = matching_back(tokens, at, '(', ')')?;
+        if let Some(name) = prev_significant(tokens, open)
+          && let Tok::Ident(ident) = &tokens[name]
+          && is_call_name(ident)
+          && !prev_is_dot(tokens, name)
+        {
+          at = name;
+          continue;
+        }
+        at = open;
+        break;
+      }
+      Some(Tok::Ident(_)) => {
+        if let Some(dot) = prev_significant(tokens, at)
+          && matches!(tokens.get(dot), Some(Tok::Sym('.')))
+        {
+          at = prev_significant(tokens, dot)?;
+          continue;
+        }
+        break;
+      }
+      Some(Tok::Num(_)) => break,
+      _ => return None,
+    }
+  }
+  while let Some(prev) = prev_significant(tokens, at) {
+    if let Some((start, OpKind::IncDec)) = classify_ending_at(tokens, prev) {
+      at = start;
+      continue;
+    }
+    if matches!(sym_at(tokens, prev), Some('!' | '~'))
+      && sym_at(tokens, prev + 1) != Some('=')
+    {
+      at = prev;
+      continue;
+    }
+    break;
+  }
+  Some(at)
+}
+
+/// `return (` starts an expression. It is not a call, and neither is
+/// `if (`, `while (`, `for (`, or `switch (`.
+fn is_call_name(name: &str) -> bool {
+  !matches!(
+    name,
+    "if"
+      | "else"
+      | "while"
+      | "for"
+      | "do"
+      | "switch"
+      | "case"
+      | "default"
+      | "return"
+      | "discard"
+      | "break"
+      | "continue"
+      | "layout"
+      | "precision"
+  )
+}
+
+fn prev_is_dot(tokens: &[Tok], index: usize) -> bool {
+  prev_significant(tokens, index)
+    .is_some_and(|at| matches!(tokens.get(at), Some(Tok::Sym('.'))))
+}
+
+fn classify_ending_at(tokens: &[Tok], last: usize) -> Option<(usize, OpKind)> {
+  for back in [2usize, 1, 0] {
+    if last < back {
+      continue;
+    }
+    let start = last - back;
+    let Some((end, kind)) = classify_at(tokens, start) else {
+      continue;
+    };
+    if end == last + 1 {
+      return Some((start, kind));
+    }
+  }
+  None
+}
+
+fn binop_at(tokens: &[Tok], index: usize) -> Option<(usize, u8)> {
+  match classify_at(tokens, index)? {
+    (end, OpKind::Bin(prec)) => Some((end, prec)),
+    (_, OpKind::IncDec) => None,
+  }
+}
+
+fn classify_at(tokens: &[Tok], index: usize) -> Option<(usize, OpKind)> {
+  let first = sym_at(tokens, index)?;
+  let second = sym_at(tokens, index + 1);
+  let third = second.and_then(|_| sym_at(tokens, index + 2));
+  if let (Some(second), Some(third)) = (second, third)
+    && let Some(prec) = prec3(first, second, third)
+  {
+    return Some((index + 3, OpKind::Bin(prec)));
+  }
+  if let Some(second) = second {
+    if matches!((first, second), ('+', '+') | ('-', '-')) {
+      return Some((index + 2, OpKind::IncDec));
+    }
+    if let Some(prec) = prec2(first, second) {
+      return Some((index + 2, OpKind::Bin(prec)));
+    }
+  }
+  prec1(first).map(|prec| (index + 1, OpKind::Bin(prec)))
+}
+
+fn prec3(first: char, second: char, third: char) -> Option<u8> {
+  match (first, second, third) {
+    ('<', '<', '=') | ('>', '>', '=') => Some(2),
+    _ => None,
+  }
+}
+
+fn prec2(first: char, second: char) -> Option<u8> {
+  match (first, second) {
+    ('&', '&') => Some(6),
+    ('|', '|') => Some(4),
+    ('^', '^') => Some(5),
+    ('=', '=') | ('!', '=') => Some(10),
+    ('<', '=') | ('>', '=') => Some(11),
+    ('<', '<') | ('>', '>') => Some(12),
+    ('+', '=')
+    | ('-', '=')
+    | ('*', '=')
+    | ('/', '=')
+    | ('%', '=')
+    | ('&', '=')
+    | ('|', '=')
+    | ('^', '=') => Some(2),
+    _ => None,
+  }
+}
+
+fn prec1(symbol: char) -> Option<u8> {
+  match symbol {
+    '*' | '/' | '%' => Some(14),
+    '+' | '-' => Some(13),
+    '<' | '>' => Some(11),
+    '&' => Some(9),
+    '^' => Some(8),
+    '|' => Some(7),
+    '=' => Some(2),
+    _ => None,
+  }
+}
+
+fn sym_at(tokens: &[Tok], index: usize) -> Option<char> {
+  match tokens.get(index) {
+    Some(Tok::Sym(symbol)) => Some(*symbol),
+    _ => None,
+  }
+}
+
+fn skip_space_index(tokens: &[Tok], mut index: usize) -> usize {
+  while matches!(tokens.get(index), Some(Tok::Space(_))) {
+    index += 1;
+  }
+  index
+}
+
+fn matching_forward(
+  tokens: &[Tok],
+  open: usize,
+  open_ch: char,
+  close_ch: char,
+) -> Option<usize> {
+  let mut depth = 1i32;
+  for (index, token) in tokens.iter().enumerate().skip(open + 1) {
+    match token {
+      Tok::Sym(symbol) if *symbol == open_ch => depth += 1,
+      Tok::Sym(symbol) if *symbol == close_ch => {
+        depth -= 1;
+        if depth == 0 {
+          return Some(index);
+        }
+      }
+      _ => {}
+    }
+  }
+  None
+}
+
+fn matching_back(
+  tokens: &[Tok],
+  close: usize,
+  open_ch: char,
+  close_ch: char,
+) -> Option<usize> {
+  let mut depth = 1i32;
+  let mut index = close;
+  while index > 0 {
+    index -= 1;
+    match tokens.get(index) {
+      Some(Tok::Sym(symbol)) if *symbol == close_ch => depth += 1,
+      Some(Tok::Sym(symbol)) if *symbol == open_ch => {
+        depth -= 1;
+        if depth == 0 {
+          return Some(index);
+        }
+      }
+      _ => {}
+    }
+  }
+  None
+}
+
 fn emit_tokens(tokens: &[Tok]) -> String {
   let mut source = String::new();
   for token in tokens {
@@ -10837,6 +11293,110 @@ mod tests {
     let over = compile_shader(&overflow, Stage::Vertex, false, caps)
       .expect_err("1025 bool uniforms");
     assert!(over.contains("MAX_UNIFORM_VECTORS"), "{over}");
+  }
+
+  fn flat_logical(source: &str) -> String {
+    let tokens = tokenize(source).expect("tokens");
+    emit_tokens(&lower_short_circuit(tokens))
+      .chars()
+      .filter(|ch| !ch.is_whitespace())
+      .collect()
+  }
+
+  #[test]
+  fn short_circuit_skips_the_untaken_operand() {
+    assert_eq!(flat_logical("a || b && c"), "(a?true:(b?c:false))");
+    assert_eq!(flat_logical("a && b || c"), "((a?b:false)?true:c)");
+    assert_eq!(flat_logical("a && b && c"), "((a?b:false)?c:false)");
+    assert_eq!(flat_logical("true || (x = 0) == 1"), "(true?true:(x=0)==1)");
+    assert_eq!(
+      flat_logical("false && (x = 0) == 1"),
+      "(false?(x=0)==1:false)"
+    );
+    assert_eq!(
+      flat_logical(
+        "j + 1 == 6 ? x == 1 || j > (x = 0) : (x = 0) == 1 && (x = 0) <= 1"
+      ),
+      "j+1==6?(x==1?true:j>(x=0)):((x=0)==1?(x=0)<=1:false)"
+    );
+    assert_eq!(flat_logical("a ^^ b && c"), "a^^(b?c:false)");
+    assert_eq!(flat_logical("a & b | c"), "a&b|c");
+    assert_eq!(flat_logical("while(u && foo())"), "while((u?foo():false))");
+    assert_eq!(
+      flat_logical("for(int i = 0; true; u && foo())"),
+      "for(inti=0;true;(u?foo():false))"
+    );
+    assert_eq!(
+      flat_logical("while(u, u && foo())"),
+      "while(u,(u?foo():false))"
+    );
+    assert_eq!(
+      flat_logical(
+        "return v.x == 0.0 && v.y == 0.0 && v.z == 0.0 && v.w == 1.0;"
+      ),
+      "return(((v.x==0.0?v.y==0.0:false)?v.z==0.0:false)?v.w==1.0:false);"
+    );
+    assert_eq!(flat_logical("return (a) && b;"), "return((a)?b:false);");
+    let caps = ShaderCaps::default();
+    let operators = "\
+precision mediump float;
+void main() {
+  int x = 1;
+  if (true || (x = 0) == 1) {}
+  if (false && (x = 0) == 1) {}
+  gl_FragColor = (x == 1) ? vec4(0, 1, 0, 1) : vec4(1, 0, 0, 1);
+}
+";
+    let compiled = compile_shader(operators, Stage::Fragment, false, caps)
+      .expect("short-circuit operators compile");
+    assert!(!compiled.contains("&&"), "{compiled}");
+    assert!(!compiled.contains("||"), "{compiled}");
+    assert!(compiled.contains("? true :"), "{compiled}");
+    assert!(compiled.contains(": false"), "{compiled}");
+    let loop_shader = "\
+#version 300 es
+precision mediump float;
+uniform bool u;
+out vec4 result;
+int sideEffectCounter;
+bool foo() { ++sideEffectCounter; return true; }
+void main() {
+  sideEffectCounter = 0;
+  int iterations = 0;
+  while (u && foo()) {
+    ++iterations;
+    if (iterations >= 10) { break; }
+  }
+  for (int i = 0; true; u && foo()) {
+    ++iterations;
+    if (iterations > 10) { break; }
+  }
+  bool success = (u && sideEffectCounter == 10) || (!u && sideEffectCounter == 0);
+  result = success ? vec4(0, 1.0, 0, 1.0) : vec4(0, 1.0, 0, 0);
+}
+";
+    let compiled = compile_shader(loop_shader, Stage::Fragment, true, caps)
+      .expect("short-circuit loop compiles");
+    assert!(!compiled.contains("&&"), "{compiled}");
+    assert!(!compiled.contains("||"), "{compiled}");
+    assert!(compiled.contains("foo()"), "{compiled}");
+    let color = "\
+attribute vec4 a_position;
+attribute vec4 a_color;
+varying vec4 v_color;
+bool isCorrectColor(vec4 v) {
+  return v.x == 0.0 && v.y == 0.0 && v.z == 0.0 && v.w == 1.0;
+}
+void main() {
+  gl_Position = a_position;
+  v_color = isCorrectColor(a_color) ? vec4(0, 1, 0, 1) : vec4(1, 0, 0, 1);
+}
+";
+    let compiled = compile_shader(color, Stage::Vertex, false, caps)
+      .expect("chained and in a return compiles");
+    assert!(compiled.contains("return (((v.x == 0.0"), "{compiled}");
+    assert!(compiled.contains(": false);"), "{compiled}");
+    assert!(!compiled.contains("&&"), "{compiled}");
   }
 
   #[test]
