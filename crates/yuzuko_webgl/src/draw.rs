@@ -5263,7 +5263,7 @@ fn reflect(
           boolean: false,
           array: member.array,
           offset: found.offset,
-          count: member.count.max(1),
+          count: member.active.max(1),
           stride: u32::from(columns) * 16,
           located: true,
         });
@@ -5310,13 +5310,18 @@ fn reflect(
           boolean,
           array: true,
           offset: found.offset,
-          count: member.count.max(1),
+          count: member.active.max(1),
           stride: 16,
           located: true,
         });
         continue;
       }
       let (kind, count, stride, array) = describe(module, found.ty);
+      let count = if member.array {
+        count.min(member.active).max(1)
+      } else {
+        count
+      };
       uniforms.push(Uni {
         name: member.name.clone(),
         kind,

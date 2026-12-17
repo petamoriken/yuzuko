@@ -2512,7 +2512,9 @@ mod tests {
     }
     let info = found.expect("active float array");
     assert_eq!(info.type_, 0x1406, "FLOAT");
-    assert_eq!(info.size, 20);
+    assert_eq!(info.size, 19);
+    assert_ne!(engine.uniform_location(program, "uColorMatrix[18]"), 0);
+    assert_eq!(engine.uniform_location(program, "uColorMatrix[19]"), 0);
     let matrix = engine.uniform_location(program, "uColorMatrix");
     let alpha = engine.uniform_location(program, "uAlpha");
     assert_ne!(matrix, 0);

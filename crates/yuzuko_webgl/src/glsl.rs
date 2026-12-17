@@ -153,6 +153,9 @@ pub struct Member {
   pub type_name: String,
   pub ty: TypeKind,
   pub count: u32,
+  /// Largest constant index that is used, plus one. `count` when an index
+  /// is not an integer literal. The uniform block still stores `count`.
+  pub active: u32,
   /// The declaration had brackets, including a length of one.
   pub array: bool,
 }
@@ -365,6 +368,7 @@ fn prepare_with(
       members.push(member);
     }
   }
+  limit_active_arrays(&mut members, vertex, fragment);
   let mut samplers = Vec::new();
   for (name, kind, count, array) in vs.samplers {
     note_sampler(&mut samplers, name, kind, count, array, true)?;
@@ -1069,9 +1073,19 @@ fn varying_slots(
       cursor = close + 1;
     }
     if count_slot && varying_name_used(tokens, var_name, name_at)? {
+      // Uniforms pack one past the largest integer literal index. A
+      // varying, and any other index, keeps the declared length.
+      let packed = if !require_literal_length && count > 1 {
+        match array_index_use(tokens, var_name) {
+          IndexUse::Max(index) => index.saturating_add(1).min(count).max(1),
+          IndexUse::Dynamic | IndexUse::None => count,
+        }
+      } else {
+        count
+      };
       slots.push(VaryingSlot {
         columns,
-        rows: rows.saturating_mul(count),
+        rows: rows.saturating_mul(packed),
       });
     }
     let Some(sep) = next_significant(tokens, cursor) else {
@@ -5247,6 +5261,7 @@ fn parse_declarators(
       type_name: type_name.to_string(),
       ty,
       count,
+      active: count,
       array,
     });
     let sep = next_significant(tokens, cursor)
@@ -5262,6 +5277,101 @@ fn parse_declarators(
       _ => return Err("expected ';' after uniform".to_string()),
     }
   }
+}
+
+/// The active prefix of an array uniform. A non-literal index keeps `count`.
+fn limit_active_arrays(members: &mut [Member], vertex: &str, fragment: &str) {
+  let Ok(vertex_tokens) = tokenize(vertex) else {
+    return;
+  };
+  let Ok(fragment_tokens) = tokenize(fragment) else {
+    return;
+  };
+  for member in members.iter_mut() {
+    if !member.array || member.count <= 1 || member.ty == TypeKind::Struct {
+      continue;
+    }
+    let vertex_use = array_index_use(&vertex_tokens, &member.name);
+    let fragment_use = array_index_use(&fragment_tokens, &member.name);
+    if let Some(active) =
+      combined_active(vertex_use, fragment_use, member.count)
+    {
+      member.active = active;
+    }
+  }
+}
+
+enum IndexUse {
+  None,
+  Dynamic,
+  Max(u32),
+}
+
+fn combined_active(
+  vertex: IndexUse,
+  fragment: IndexUse,
+  declared: u32,
+) -> Option<u32> {
+  let max = match (vertex, fragment) {
+    (IndexUse::Dynamic, _) | (_, IndexUse::Dynamic) => return None,
+    (IndexUse::None, IndexUse::None) => return None,
+    (IndexUse::Max(index), IndexUse::None)
+    | (IndexUse::None, IndexUse::Max(index)) => index,
+    (IndexUse::Max(left), IndexUse::Max(right)) => left.max(right),
+  };
+  Some(max.saturating_add(1).min(declared).max(1))
+}
+
+fn array_index_use(tokens: &[Tok], name: &str) -> IndexUse {
+  let mut max_index: Option<u32> = None;
+  let mut i = 0;
+  while i < tokens.len() {
+    let Tok::Ident(ident) = &tokens[i] else {
+      i += 1;
+      continue;
+    };
+    if ident != name || prev_is_declaration(tokens, i) {
+      i += 1;
+      continue;
+    }
+    let Some(open) = next_significant(tokens, i + 1) else {
+      i += 1;
+      continue;
+    };
+    if !matches!(tokens[open], Tok::Sym('[')) {
+      i += 1;
+      continue;
+    }
+    let Some(close) = matching_bracket(tokens, open) else {
+      return IndexUse::Dynamic;
+    };
+    match literal_index(&tokens[open + 1..close]) {
+      Some(index) => {
+        max_index = Some(max_index.map_or(index, |current| current.max(index)));
+      }
+      None => return IndexUse::Dynamic,
+    }
+    i = close + 1;
+  }
+  match max_index {
+    Some(index) => IndexUse::Max(index),
+    None => IndexUse::None,
+  }
+}
+
+fn literal_index(tokens: &[Tok]) -> Option<u32> {
+  let mut significant = tokens
+    .iter()
+    .filter(|token| !matches!(token, Tok::Space(_)));
+  let Tok::Num(text) = significant.next()? else {
+    return None;
+  };
+  if significant.next().is_some()
+    || text.bytes().any(|byte| !byte.is_ascii_digit())
+  {
+    return None;
+  }
+  text.parse().ok()
 }
 
 fn uniform_array_length(
@@ -13606,7 +13716,7 @@ mod tests {
   fn loose_scalar_array_is_one_vec4_slot() {
     let vertex = "#version 300 es\nvoid main(){ gl_Position = vec4(0.0); }\n";
     let fragment = "#version 300 es\nprecision mediump float;\nuniform float uColorMatrix[20];\nuniform vec2 u_pair[2];\nuniform bool u_flags[2];\nout vec4 o;\nvoid main(){ o = vec4(uColorMatrix[6], u_pair[1].x, u_flags[0] ? 1.0 : 0.0, 1.0); }\n";
-    let (_, fragment, _) = link_sources(
+    let (_, fragment, plan) = link_sources(
       vertex,
       fragment,
       true,
@@ -13615,8 +13725,18 @@ mod tests {
       &HashMap::new(),
     )
     .unwrap_or_else(|error| panic!("{error}"));
+    let active = |name: &str| {
+      plan
+        .members
+        .iter()
+        .find(|member| member.name == name)
+        .map(|member| member.active)
+    };
     assert!(fragment.source.contains("vec4 uColorMatrix[20]"));
     assert!(fragment.source.contains("uColorMatrix[6].x"));
+    assert_eq!(active("uColorMatrix"), Some(7));
+    assert_eq!(active("u_pair"), Some(2));
+    assert_eq!(active("u_flags"), Some(1));
     assert!(fragment.source.contains("vec4 u_pair[2]"));
     assert!(fragment.source.contains("u_pair[1].x"));
     assert!(!fragment.source.contains("u_pair[1].xy"));
@@ -13873,6 +13993,18 @@ mod tests {
       plain,
     )
     .expect("an unread uniform array is not packed");
+    let (_, _, plan) = link(
+      vertex_plain,
+      "precision mediump float;\nuniform vec4 colora[512];\nvoid main(){ gl_FragColor = colora[5]; }\n",
+    )
+    .expect("a constant index stays under the uniform limit");
+    let colora = plan
+      .members
+      .iter()
+      .find(|member| member.name == "colora")
+      .expect("colora");
+    assert_eq!(colora.count, 512);
+    assert_eq!(colora.active, 6);
 
     let bool_array = "attribute vec4 a_position;\nvarying vec4 v_varying;\nuniform bool u_uniform[127];\nvoid main() {\n  v_varying = vec4(float(u_uniform[126]), 0.0, 0.0, 0.0);\n  gl_Position = a_position;\n}\n";
     link(bool_array, varying_fragment).expect("127 bool uniforms");
