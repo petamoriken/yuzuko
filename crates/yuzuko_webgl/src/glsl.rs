@@ -14790,6 +14790,9 @@ fn take_overflow_sum(tokens: &[Tok], index: usize) -> Option<OverflowSum> {
   if let Some(matched) = take_signed_overflow(tokens, index) {
     return Some(matched);
   }
+  if !starts_additive_operand(tokens, index) {
+    return None;
+  }
   let call_end = overflow_call_span(tokens, index)?;
   let op_at = next_significant(tokens, call_end)?;
   let op = lone_additive(tokens, op_at)?;
@@ -14811,6 +14814,7 @@ fn take_signed_overflow(tokens: &[Tok], index: usize) -> Option<OverflowSum> {
   if !matches!(tokens[index], Tok::Sym('-'))
     || overflow_follows_value(tokens, index)
     || same_adjacent(tokens, index)
+    || !starts_additive_operand(tokens, index)
   {
     return None;
   }
@@ -14830,6 +14834,22 @@ fn take_signed_overflow(tokens: &[Tok], index: usize) -> Option<OverflowSum> {
     rhs: tokens[rhs_at..rhs_end].to_vec(),
     next: rhs_end,
   })
+}
+
+/// The infinity is the whole left operand of the `+` or `-` that follows
+/// only when no `*`, `/`, or `%` binds it first. `u / 1e40 + u` is `u`.
+fn starts_additive_operand(tokens: &[Tok], index: usize) -> bool {
+  let Some(at) = prev_significant(tokens, index) else {
+    return true;
+  };
+  match tokens[at] {
+    Tok::Sym('*' | '/' | '%') => false,
+    // A unary sign belongs to the same operand.
+    Tok::Sym('-' | '+') if !overflow_follows_value(tokens, at) => {
+      starts_additive_operand(tokens, at)
+    }
+    _ => true,
+  }
 }
 
 fn overflow_call_span(tokens: &[Tok], index: usize) -> Option<usize> {
@@ -25312,5 +25332,25 @@ void main() {
       compile_shader(&source, Stage::Fragment, false, ShaderCaps::default())
         .expect_err(condition);
     }
+  }
+
+  #[test]
+  fn an_infinity_divisor_is_not_the_sum() {
+    for expression in ["u / 1e40 + u", "u / -1e40 + u", "u * 1e40 - u"] {
+      let source = format!(
+        "precision mediump float;\nuniform float u;\nvoid main() {{ float x = {expression}; gl_FragColor = vec4(x); }}\n"
+      );
+      let compiled =
+        compile_shader(&source, Stage::Fragment, false, ShaderCaps::default())
+          .unwrap_or_else(|error| panic!("{error}"));
+      let body = compiled.rsplit("void main()").next().unwrap_or_default();
+      assert!(!body.contains("yz_inf_"), "{body}");
+      assert!(!body.contains("yz_ninf_"), "{body}");
+    }
+    let sum = "precision mediump float;\nuniform float u;\nvoid main() { float x = u - 1e40 + u; gl_FragColor = vec4(x); }\n";
+    let compiled =
+      compile_shader(sum, Stage::Fragment, false, ShaderCaps::default())
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert!(compiled.contains("yz_inf_add(u)"), "{compiled}");
   }
 }
