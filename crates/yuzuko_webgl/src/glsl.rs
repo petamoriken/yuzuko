@@ -895,11 +895,16 @@ pub fn link_sources(
     strip_unmatched: true,
   })?;
   for input in &fs.inputs {
-    if !varyings.contains_key(&input.name) {
+    let Some(output) = vs.outputs.iter().find(|var| var.name == input.name)
+    else {
       return Err(format!(
         "fragment input {} has no matching vertex output",
         input.name
       ));
+    };
+    if output.type_name != input.type_name || output.elements != input.elements
+    {
+      return Err(format!("varying {} is declared with two types", input.name));
     }
   }
   parse_naga(&vs.source, Stage::Vertex)?;
@@ -6732,7 +6737,8 @@ fn drop_parameter_qualifier(name: &str, tokens: &[Tok], index: usize) -> bool {
 }
 
 /// Drops a fragment `in` that nothing reads when the vertex does not write
-/// it. A read of an unmatched name stays, so the link still reports it.
+/// it. A matrix varying written as `name_yz_cN` still counts as `name`.
+/// A read of an unmatched name stays, so the link still reports it.
 fn strip_unmatched_inputs(
   tokens: &[Tok],
   varyings: &HashMap<String, u32>,
@@ -6783,6 +6789,20 @@ fn live_ident_counts(tokens: &[Tok]) -> Result<HashMap<String, u32>, String> {
     }
   }
   Ok(counts)
+}
+
+/// A vertex matrix varying is already `name_yz_cN` when the fragment is
+/// stripped. Those columns are still that varying.
+fn vertex_writes_varying(name: &str, varyings: &HashMap<String, u32>) -> bool {
+  if varyings.contains_key(name) {
+    return true;
+  }
+  let prefix = format!("{name}_yz_c");
+  varyings.keys().any(|key| {
+    key.strip_prefix(&prefix).is_some_and(|rest| {
+      !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_digit())
+    })
+  })
 }
 
 /// `(start, end, replacement)` when this `in` declaration drops a name.
@@ -6842,7 +6862,8 @@ fn fragment_input_edit(
     return Ok(None);
   }
   let droppable = |name: &str| {
-    uses.get(name).copied().unwrap_or(0) <= 1 && !varyings.contains_key(name)
+    uses.get(name).copied().unwrap_or(0) <= 1
+      && !vertex_writes_varying(name, varyings)
   };
   if !names.iter().any(|(name, _, _)| droppable(name)) {
     return Ok(None);
@@ -10097,6 +10118,110 @@ mod tests {
         .source
         .contains("mat4(v_yz_c0, v_yz_c1, v_yz_c2, v_yz_c3)")
     );
+  }
+
+  #[test]
+  fn varying_type_must_match_across_stages() {
+    let caps = ShaderCaps::default();
+    let read = |ty: &str| match ty {
+      "float" => "vec4(v_varying, 0, 0, 0)",
+      "vec2" => "vec4(v_varying, 0, 0)",
+      "vec3" => "vec4(v_varying, 0)",
+      "vec4" => "vec4(v_varying)",
+      "mat2" | "mat3" | "mat4" => "vec4(v_varying[0][0], 0, 0, 0)",
+      other => panic!("unexpected varying type {other}"),
+    };
+    let stage = |ty: &str, fragment: bool| {
+      if fragment {
+        format!(
+          "precision mediump float;\nvarying {ty} v_varying;\nvoid main() {{ gl_FragColor = {}; }}\n",
+          read(ty)
+        )
+      } else {
+        format!(
+          "attribute {ty} a_attribute;\nvarying {ty} v_varying;\nvoid main() {{\n  v_varying = a_attribute;\n  gl_Position = vec4(0,0,0,0);\n}}\n"
+        )
+      }
+    };
+    let links = |ty: &str| {
+      link_sources(
+        &stage(ty, false),
+        &stage(ty, true),
+        false,
+        caps,
+        caps,
+        &HashMap::new(),
+      )
+      .unwrap_or_else(|error| panic!("{ty} links: {error}"));
+    };
+    let mismatch = |vertex_ty: &str, fragment_ty: &str| {
+      compile_shader(&stage(vertex_ty, false), Stage::Vertex, false, caps)
+        .unwrap_or_else(|error| panic!("{vertex_ty} vertex compiles: {error}"));
+      compile_shader(&stage(fragment_ty, true), Stage::Fragment, false, caps)
+        .unwrap_or_else(|error| {
+          panic!("{fragment_ty} fragment compiles: {error}")
+        });
+      let error = link_sources(
+        &stage(vertex_ty, false),
+        &stage(fragment_ty, true),
+        false,
+        caps,
+        caps,
+        &HashMap::new(),
+      )
+      .expect_err("type mismatch");
+      assert!(
+        error.contains("two types")
+          || error.contains("no matching vertex output"),
+        "{vertex_ty}/{fragment_ty}: {error}"
+      );
+    };
+    links("float");
+    links("vec4");
+    links("mat4");
+    mismatch("float", "vec2");
+    mismatch("vec2", "vec3");
+    mismatch("vec2", "vec4");
+    mismatch("vec3", "vec4");
+    mismatch("vec4", "mat4");
+    mismatch("mat2", "mat3");
+    mismatch("mat2", "mat4");
+    mismatch("mat3", "mat4");
+    let unread = |ty: &str, fragment: bool| {
+      if fragment {
+        format!(
+          "precision mediump float;\nvarying {ty} v_varying;\nvoid main() {{ gl_FragColor = vec4(0.0); }}\n"
+        )
+      } else {
+        format!(
+          "attribute {ty} a_attribute;\nvarying {ty} v_varying;\nvoid main() {{\n  v_varying = a_attribute;\n  gl_Position = vec4(0.0);\n}}\n"
+        )
+      }
+    };
+    let error = link_sources(
+      &unread("mat2", false),
+      &unread("mat3", true),
+      false,
+      caps,
+      caps,
+      &HashMap::new(),
+    )
+    .expect_err("unread matrix types");
+    assert!(
+      error.contains("two types")
+        || error.contains("no matching vertex output"),
+      "{error}"
+    );
+    let error = link_sources(
+      "attribute vec4 a;\nvarying vec4 v[2];\nvoid main() { v[0] = a; gl_Position = a; }\n",
+      "precision mediump float;\nvarying vec4 v[4];\nvoid main() { gl_FragColor = v[0]; }\n",
+      false,
+      caps,
+      caps,
+      &HashMap::new(),
+    )
+    .expect_err("array size");
+    assert!(error.contains("two types"), "{error}");
   }
 
   #[test]
