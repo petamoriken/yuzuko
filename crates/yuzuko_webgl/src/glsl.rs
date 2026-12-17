@@ -20763,8 +20763,15 @@ fn split_arithmetic(
   {
     return Err("an arithmetic expression is too long".to_string());
   }
-  let Some((name_at, name)) = assign_name(tokens, eq) else {
-    return Err("an arithmetic expression is too long".to_string());
+  // `x`, or a swizzle or element of `x` that the chain writes term by term.
+  let (name_at, name, target) = match assign_name(tokens, eq) {
+    Some((name_at, name)) => (name_at, name.clone(), vec![Tok::Ident(name)]),
+    None => {
+      let Some(target) = assign_target(tokens, eq) else {
+        return Err("an arithmetic expression is too long".to_string());
+      };
+      target
+    }
   };
   let mentions = span_mentions(tokens, spine[0].end, end, &name);
   let is_const = const_before(tokens, name_at);
@@ -20774,6 +20781,9 @@ fn split_arithmetic(
     || mentions
     || assignment_before(tokens, name_at)
     || calls_user_function(tokens, spine[0].end, end, functions);
+  if through_temps && target.len() > 1 {
+    return Err("an arithmetic expression is too long".to_string());
+  }
   // The split is several statements. An unbraced body needs a block.
   let braced = match unbraced_body_start(out) {
     Some(at) => {
@@ -20804,7 +20814,7 @@ fn split_arithmetic(
     }
     return Ok(Some(semi + 1));
   }
-  emit_accumulator(tokens, start, end, &spine, &name, out);
+  emit_accumulator(tokens, start, end, &spine, &target, out);
   if braced {
     out.push(Tok::Sym('}'));
   }
@@ -20839,7 +20849,7 @@ fn emit_accumulator(
   start: usize,
   end: usize,
   spine: &[ChainOp],
-  name: &str,
+  target: &[Tok],
   out: &mut Vec<Tok>,
 ) {
   out.push(Tok::Sym('='));
@@ -20849,7 +20859,7 @@ fn emit_accumulator(
   out.push(Tok::Space("\n".to_string()));
   for (index, op) in spine.iter().enumerate() {
     let term_end = spine.get(index + 1).map(|next| next.start).unwrap_or(end);
-    push_name_assign(out, name);
+    push_target_assign(out, target);
     out.extend_from_slice(&tokens[op.start..op.end]);
     out.push(Tok::Space(" ".to_string()));
     out.extend_from_slice(&tokens[op.end..term_end]);
@@ -20927,13 +20937,73 @@ fn push_assign_temp(out: &mut Vec<Tok>, temp: &str) {
   out.push(Tok::Space("\n".to_string()));
 }
 
-fn push_name_assign(out: &mut Vec<Tok>, name: &str) {
-  out.push(Tok::Ident(name.to_string()));
+fn push_target_assign(out: &mut Vec<Tok>, target: &[Tok]) {
+  out.extend_from_slice(target);
   out.push(Tok::Space(" ".to_string()));
   out.push(Tok::Sym('='));
   out.push(Tok::Space(" ".to_string()));
-  out.push(Tok::Ident(name.to_string()));
+  out.extend_from_slice(target);
   out.push(Tok::Space(" ".to_string()));
+}
+
+/// `x.yz` or `x[i]` before `=`, with an index that has no side effect.
+/// Returns the base name's position, the name, and the target's tokens.
+fn assign_target(
+  tokens: &[Tok],
+  eq: usize,
+) -> Option<(usize, String, Vec<Tok>)> {
+  let last = prev_code(tokens, eq)?;
+  let mut at = last;
+  loop {
+    match &tokens[at] {
+      Tok::Sym(']') => {
+        let open = matching_open_bracket(tokens, at)?;
+        if !side_effect_free(&tokens[open + 1..at])
+          || tokens[open + 1..at]
+            .iter()
+            .any(|token| matches!(token, Tok::Sym('(')))
+        {
+          return None;
+        }
+        at = prev_code(tokens, open)?;
+      }
+      Tok::Ident(field)
+        if prev_code(tokens, at)
+          .is_some_and(|dot| matches!(tokens[dot], Tok::Sym('.'))) =>
+      {
+        swizzle_components(field)?;
+        let dot = prev_code(tokens, at)?;
+        at = prev_code(tokens, dot)?;
+      }
+      Tok::Ident(name) => {
+        if at == last
+          || prev_code(tokens, at)
+            .is_some_and(|before| matches!(tokens[before], Tok::Sym('.' | ']')))
+        {
+          return None;
+        }
+        return Some((at, name.clone(), tokens[at..=last].to_vec()));
+      }
+      _ => return None,
+    }
+  }
+}
+
+fn matching_open_bracket(tokens: &[Tok], close: usize) -> Option<usize> {
+  let mut depth = 0i32;
+  for at in (0..=close).rev() {
+    match tokens[at] {
+      Tok::Sym(']') => depth += 1,
+      Tok::Sym('[') => {
+        depth -= 1;
+        if depth == 0 {
+          return Some(at);
+        }
+      }
+      _ => {}
+    }
+  }
+  None
 }
 
 fn statement_prefix(out: &mut Vec<Tok>) -> Vec<Tok> {
@@ -28803,6 +28873,27 @@ void main() {
       let source =
         format!("precision mediump float;\nuniform float u;\n{body}\n");
       compile_shader(&source, Stage::Fragment, false, caps)
+        .unwrap_or_else(|error| panic!("{body}: {error}"));
+    }
+  }
+
+  #[test]
+  fn a_long_chain_writes_a_swizzle_or_an_element() {
+    let chain = (0..18)
+      .map(|i| format!("u * {i}.0"))
+      .collect::<Vec<_>>()
+      .join(" + ");
+    for body in [
+      format!("vec4 c = vec4(0.0); c.x = {chain}; gl_FragColor = c;"),
+      format!("float a[2]; a[0] = {chain}; gl_FragColor = vec4(a[0]);"),
+      format!(
+        "vec4 c = vec4(0.0); c.yz = vec2({chain}); c.w = {chain}; gl_FragColor = c;"
+      ),
+    ] {
+      let source = format!(
+        "precision mediump float;\nuniform float u;\nvoid main() {{ {body} }}\n"
+      );
+      compile_shader(&source, Stage::Fragment, false, ShaderCaps::default())
         .unwrap_or_else(|error| panic!("{body}: {error}"));
     }
   }
