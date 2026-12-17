@@ -7083,6 +7083,94 @@ fn prev_in(tokens: &[Tok], start: usize, mut index: usize) -> Option<usize> {
   None
 }
 
+/// A scalar integer on the left of `|`, `&`, or `^` is constructed as the
+/// integer vector on the right. `||`, `&&`, and `|=` stay as written.
+fn splat_bitwise_scalars(tokens: Vec<Tok>) -> Vec<Tok> {
+  let mut out = Vec::with_capacity(tokens.len());
+  let mut index = 0;
+  while index < tokens.len() {
+    if let Some((name, end)) = bitwise_scalar_ctor(&tokens, index) {
+      out.push(Tok::Ident(name.to_string()));
+      out.push(Tok::Sym('('));
+      out.extend_from_slice(&tokens[index..end]);
+      out.push(Tok::Sym(')'));
+      index = end;
+      continue;
+    }
+    out.push(tokens[index].clone());
+    index += 1;
+  }
+  out
+}
+
+fn bitwise_scalar_ctor(
+  tokens: &[Tok],
+  index: usize,
+) -> Option<(&'static str, usize)> {
+  let Tok::Num(text) = &tokens[index] else {
+    return None;
+  };
+  if !plain_uint_number(text) {
+    return None;
+  }
+  let unsigned = matches!(
+    tokens.get(index + 1),
+    Some(Tok::Ident(suffix)) if suffix == "u" || suffix == "U"
+  );
+  let end = if unsigned { index + 2 } else { index + 1 };
+  let op = next_significant(tokens, end)?;
+  if !single_bitwise(tokens, op) {
+    return None;
+  }
+  let rhs = next_significant(tokens, op + 1)?;
+  let ctor = integer_vector_ctor(tokens, rhs)?;
+  if ctor.starts_with('u') != unsigned {
+    return None;
+  }
+  Some((ctor, end))
+}
+
+fn single_bitwise(tokens: &[Tok], op: usize) -> bool {
+  let Tok::Sym(ch) = tokens[op] else {
+    return false;
+  };
+  if !matches!(ch, '|' | '&' | '^') || doubled_symbol(tokens, op) {
+    return false;
+  }
+  if matches!(tokens.get(op + 1), Some(Tok::Sym('='))) {
+    return false;
+  }
+  if op > 0 && matches!(tokens.get(op - 1), Some(Tok::Sym(prev)) if *prev == ch)
+  {
+    return false;
+  }
+  true
+}
+
+fn integer_vector_ctor(tokens: &[Tok], index: usize) -> Option<&'static str> {
+  let at = if matches!(tokens.get(index), Some(Tok::Sym('('))) {
+    next_significant(tokens, index + 1)?
+  } else {
+    index
+  };
+  let Tok::Ident(name) = &tokens[at] else {
+    return None;
+  };
+  let open = next_significant(tokens, at + 1)?;
+  if !matches!(tokens.get(open), Some(Tok::Sym('('))) {
+    return None;
+  }
+  match name.as_str() {
+    "ivec2" => Some("ivec2"),
+    "ivec3" => Some("ivec3"),
+    "ivec4" => Some("ivec4"),
+    "uvec2" => Some("uvec2"),
+    "uvec3" => Some("uvec3"),
+    "uvec4" => Some("uvec4"),
+    _ => None,
+  }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ValueWidth {
   Unsigned(u8),
@@ -7552,7 +7640,9 @@ fn lower_syntax(
   }
   let tokens = if language.essl3 {
     // Naga rejects unary minus of an unsigned value. Subtracting from
-    // zero wraps modulo 2^32.
+    // zero wraps modulo 2^32. A scalar on the left of a bitwise op is
+    // not applied component-wise to an integer vector.
+    let tokens = splat_bitwise_scalars(tokens);
     lower_uint_negation(tokens, plan)
   } else {
     relocate_essl1_global_initializers(
@@ -18018,6 +18108,71 @@ void main() {
     assert!(compiled.contains("-i"), "{compiled}");
     assert!(!compiled.contains("0u - x"), "{compiled}");
     assert!(!compiled.contains("0u - i"), "{compiled}");
+  }
+
+  #[test]
+  fn scalar_bitwise_applies_to_an_integer_vector() {
+    let caps = ShaderCaps::default();
+    for width in 2..=4 {
+      let name = format!("ivec{width}");
+      let source = format!(
+        "\
+#version 300 es
+out highp vec4 myFragColor;
+void main() {{
+  highp {name} t;
+  t = 0 | ({name}(t == t) * 0x8000);
+  t = 0 & ({name}(t == t) * 0x8000);
+  t = 0 ^ ({name}(t == t) * 0x8000);
+  myFragColor = (t == {name}(0x8000)) ? vec4(1.0, 0.0, 0.0, 1.0) : vec4(0.0, 0.0, 0.0, 1.0);
+}}
+"
+      );
+      let compiled = compile_shader(&source, Stage::Fragment, true, caps)
+        .unwrap_or_else(|error| panic!("{name}: {error}"));
+      assert!(compiled.contains(&format!("{name}(0) |")), "{compiled}");
+      assert!(compiled.contains(&format!("{name}(0) &")), "{compiled}");
+      assert!(compiled.contains(&format!("{name}(0) ^")), "{compiled}");
+      assert!(!compiled.contains("= 0 |"), "{compiled}");
+    }
+    let scalar = "\
+#version 300 es
+out highp vec4 myFragColor;
+void main() {
+  highp int t;
+  t = 0 | (int(t == t) * 0x8000);
+  myFragColor = vec4(float(t), 0.0, 0.0, 1.0);
+}
+";
+    let compiled =
+      compile_shader(scalar, Stage::Fragment, true, caps).expect("scalar or");
+    assert!(compiled.contains("0 |"), "{compiled}");
+    assert!(!compiled.contains("ivec"), "{compiled}");
+    let unsigned = "\
+#version 300 es
+out highp vec4 myFragColor;
+void main() {
+  highp uvec2 t;
+  t = 0u | (uvec2(t == t) * 1u);
+  myFragColor = vec4(float(t.x), 0.0, 0.0, 1.0);
+}
+";
+    let compiled = compile_shader(unsigned, Stage::Fragment, true, caps)
+      .expect("unsigned or");
+    assert!(compiled.contains("uvec2(0u) |"), "{compiled}");
+    let logical = "\
+#version 300 es
+precision mediump float;
+out vec4 o;
+void main() {
+  bool b = false || true;
+  o = b ? vec4(1.0, 0.0, 0.0, 1.0) : vec4(0.0, 0.0, 0.0, 1.0);
+}
+";
+    let compiled =
+      compile_shader(logical, Stage::Fragment, true, caps).expect("logical");
+    assert!(compiled.contains("false"), "{compiled}");
+    assert!(!compiled.contains("ivec"), "{compiled}");
   }
 
   #[test]
