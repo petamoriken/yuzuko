@@ -1259,6 +1259,16 @@ pub fn link_sources(
   fragment_caps: ShaderCaps,
   attrib_locations: &HashMap<String, u32>,
 ) -> Result<(Rewritten, Rewritten, Plan), String> {
+  // The rewrite drops `#version`, so either language would link. GLSL ES
+  // requires both stages to declare the same version.
+  let vertex_version = glsl_version(&tokenize(vertex)?);
+  let fragment_version = glsl_version(&tokenize(fragment)?);
+  if vertex_version != fragment_version {
+    return Err(
+      "a GLSL ES 1.00 shader cannot link with a GLSL ES 3.00 shader"
+        .to_string(),
+    );
+  }
   let plan =
     prepare_with(vertex, fragment, webgl2, vertex_caps, fragment_caps)?;
   let vs = rewrite(RewriteInput {
@@ -11559,6 +11569,61 @@ void main() {
   }
 
   #[test]
+  fn essl_versions_must_match_to_link() {
+    let caps = ShaderCaps::default();
+    let es3_vertex = "\
+#version 300 es
+in vec4 aPosition;
+void main() {
+  gl_Position = aPosition;
+}
+";
+    let es3_fragment = "\
+#version 300 es
+precision mediump float;
+out vec4 my_FragColor;
+void main() {
+  my_FragColor = vec4(0.0, 1.0, 0.0, 1.0);
+}
+";
+    let es1_vertex = "\
+precision mediump float;
+attribute vec4 aPosition;
+void main() {
+  gl_Position = aPosition;
+}
+";
+    let es1_fragment = "\
+precision mediump float;
+void main() {
+  gl_FragColor = vec4(0.0, 1.0, 0.0, 1.0);
+}
+";
+    link_sources(es3_vertex, es3_fragment, true, caps, caps, &HashMap::new())
+      .expect("GLSL ES 3.00 shaders link");
+    link_sources(es1_vertex, es1_fragment, true, caps, caps, &HashMap::new())
+      .expect("GLSL ES 1.00 shaders link");
+    let mixed =
+      link_sources(es3_vertex, es1_fragment, true, caps, caps, &HashMap::new())
+        .expect_err("an ES 3.00 vertex shader with an ES 1.00 fragment shader");
+    assert!(
+      mixed.contains(
+        "a GLSL ES 1.00 shader cannot link with a GLSL ES 3.00 shader"
+      ),
+      "{mixed}"
+    );
+    let mixed =
+      link_sources(es1_vertex, es3_fragment, true, caps, caps, &HashMap::new())
+        .expect_err("an ES 1.00 vertex shader with an ES 3.00 fragment shader");
+    assert!(
+      mixed.contains(
+        "a GLSL ES 1.00 shader cannot link with a GLSL ES 3.00 shader"
+      ),
+      "{mixed}"
+    );
+  }
+
+  #[test]
   fn varying_type_must_match_across_stages() {
     let caps = ShaderCaps::default();
     let read = |ty: &str| match ty {
@@ -11664,8 +11729,7 @@ void main() {
 
   #[test]
   fn inactive_gl_fragcolor_does_not_add_an_output() {
-    let vertex =
-      "attribute vec4 position;\nvoid main() { gl_Position = position; }\n";
+    let vertex = "#version 300 es\nin vec4 position;\nvoid main() { gl_Position = position; }\n";
     let fragment = "#version 300 es\nprecision highp float;\nlayout(location = 0) out vec4 pc_fragColor;\n#define gl_FragColor pc_fragColor\nvoid main() {\n  pc_fragColor = vec4(1.0);\n#if defined(TONE_MAPPING)\n  gl_FragColor.rgb = vec3(0.0);\n#endif\n}\n";
     let (_, fragment, _) = link_sources(
       vertex,
