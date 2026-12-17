@@ -9203,8 +9203,10 @@ fn index_end(tokens: &[Tok], ident_at: usize) -> Option<usize> {
 /// `GL_EXT_draw_buffers` fails unless that extension is on. `require` of
 /// any other name fails. `enable`, `warn`, and `disable` of that name are
 /// ignored. A directive without a colon fails. A second `#version` fails.
-/// `#version` has to be the first token. Comments and spaces may precede it.
-/// Only `#version 100` is accepted, plus `#version 300 es` on WebGL 2.
+/// `#version` has to be the first token. GLSL ES 1.00 may have a comment or
+/// a blank line before it. `#version 300 es` must be on the first line.
+/// Spaces and tabs on that line may precede it. Only `#version 100` is
+/// accepted, plus `#version 300 es` on WebGL 2.
 fn shader_language(
   source: &str,
   caps: ShaderCaps,
@@ -9225,8 +9227,14 @@ fn shader_language(
   };
   let mut versions = 0u32;
   let mut seen_code = false;
+  // A newline or a comment before the directive. `#version 300 es` is
+  // processed before comments, and it is only legal on the first line.
+  let mut broke_first_line = false;
   for token in &tokens {
-    if matches!(token, Tok::Space(_)) {
+    if let Tok::Space(text) = token {
+      if versions == 0 && text.contains(['\n', '\r', '/']) {
+        broke_first_line = true;
+      }
       continue;
     }
     let Tok::Line(text) = token else {
@@ -9238,11 +9246,12 @@ fn shader_language(
         if versions > 0 {
           return Err("a shader has more than one #version".to_string());
         }
-        if seen_code {
+        let version = version_directive(text)?;
+        if seen_code || (broke_first_line && version == 300) {
           return Err("#version is not the first token".to_string());
         }
         versions += 1;
-        if version_directive(text)? == 300 {
+        if version == 300 {
           if !webgl2 {
             return Err("#version 300 es requires WebGL 2".to_string());
           }
@@ -13596,6 +13605,63 @@ void main() {
       ShaderCaps::default(),
     )
     .expect("version first");
+  }
+
+  #[test]
+  fn essl3_version_directive_must_be_on_the_first_line() {
+    let caps = ShaderCaps::default();
+    let reject = |source: &str, stage: Stage| {
+      let error = compile_shader(source, stage, true, caps).expect_err(source);
+      assert!(error.contains("#version is not the first token"), "{error}");
+    };
+    reject(
+      "\n#version 300 es\nprecision mediump float;\nin vec4 aPosition;\nvoid main() { gl_Position = aPosition; }\n",
+      Stage::Vertex,
+    );
+    reject(
+      "// This shader is wrong\n#version 300 es\nprecision mediump float;\nin vec4 aPosition;\nvoid main() { gl_Position = aPosition; }\n",
+      Stage::Vertex,
+    );
+    reject(
+      "\n#version 300 es\nprecision mediump float;\nout vec4 my_FragColor;\nvoid main() { my_FragColor = vec4(0.0, 1.0, 0.0, 1.0); }\n",
+      Stage::Fragment,
+    );
+    reject(
+      "// This shader is wrong\n#version 300 es\nprecision mediump float;\nout vec4 my_FragColor;\nvoid main() { my_FragColor = vec4(0.0, 1.0, 0.0, 1.0); }\n",
+      Stage::Fragment,
+    );
+    reject(
+      "/* note */#version 300 es\nvoid main() { gl_Position = vec4(0.0); }\n",
+      Stage::Vertex,
+    );
+    compile_shader(
+      "#version 300 es\nprecision mediump float;\nin vec4 aPosition;\nvoid main() { gl_Position = aPosition; }\n",
+      Stage::Vertex,
+      true,
+      caps,
+    )
+    .expect("version on the first line");
+    compile_shader(
+      " \t#version 300 es\nvoid main() { gl_Position = vec4(0.0); }\n",
+      Stage::Vertex,
+      true,
+      caps,
+    )
+    .expect("spaces on the first line");
+    compile_shader(
+      "\n#version 100\nprecision mediump float;\nvoid main() { gl_FragColor = vec4(1.0); }\n",
+      Stage::Fragment,
+      true,
+      caps,
+    )
+    .expect("es 1.00 allows a blank line");
+    compile_shader(
+      "// note\n#version 100\nprecision mediump float;\nvoid main() { gl_FragColor = vec4(1.0); }\n",
+      Stage::Fragment,
+      true,
+      caps,
+    )
+    .expect("es 1.00 allows a comment");
   }
 
   #[test]
