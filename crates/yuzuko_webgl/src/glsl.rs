@@ -1901,7 +1901,8 @@ pub(crate) fn parse_naga_stage(
 /// naga's GLSL frontend aligns a struct to its widest member, so a field
 /// after a struct of `float`s, or the next element of an array of one,
 /// starts early, and naga then rejects the block. Each struct a uniform
-/// holds is laid out again. An array's stride is already a multiple of 16.
+/// holds is laid out again, and each array of one takes the new size as
+/// its stride.
 fn align_uniform_structs(module: &mut naga::Module) {
   let mut uniform = HashSet::new();
   let mut pending: Vec<_> = module
@@ -1931,6 +1932,21 @@ fn align_uniform_structs(module: &mut naga::Module) {
     .collect();
   for handle in handles {
     let ty = &module.types[handle];
+    if let naga::TypeInner::Array { base, size, stride } = ty.inner {
+      let (align, span) = std140_align_span(&module.types, base);
+      let replaced = naga::Type {
+        name: ty.name.clone(),
+        inner: naga::TypeInner::Array {
+          base,
+          size,
+          stride: span.next_multiple_of(align.max(16)).max(stride),
+        },
+      };
+      if replaced != *ty && module.types.get(&replaced).is_none() {
+        module.types.replace(handle, replaced);
+      }
+      continue;
+    }
     let naga::TypeInner::Struct { members, .. } = &ty.inner else {
       continue;
     };
@@ -30273,5 +30289,37 @@ void main() {
       "#version 300 es\nin vec4 p;\nvoid main() { gl_Position = p; }\n";
     link_sources(vertex3, block, true, caps, caps, &HashMap::new())
       .unwrap_or_else(|error| panic!("{error}"));
+  }
+
+  #[test]
+  fn an_array_of_a_relaid_struct_takes_its_new_size_as_stride() {
+    let caps = ShaderCaps::default();
+    let vertex = "attribute vec4 p;\nvoid main() { gl_Position = p; }\n";
+    let fragment = "precision mediump float;\nstruct I { float a; };\nstruct B { I i; float k; };\nuniform B bs[2];\nvoid main() { gl_FragColor = vec4(bs[1].i.a, bs[1].k, 0.0, 1.0); }\n";
+    let (_, linked, _) =
+      link_sources(vertex, fragment, false, caps, caps, &HashMap::new())
+        .unwrap_or_else(|error| panic!("{error}"));
+    let module = parse_naga(&linked.source, Stage::Fragment)
+      .unwrap_or_else(|error| panic!("{error}"));
+    let block = module
+      .global_variables
+      .iter()
+      .find(|(_, global)| global.space == naga::AddressSpace::Uniform)
+      .map(|(_, global)| global.ty)
+      .expect("default uniforms");
+    let naga::TypeInner::Struct { members, .. } = &module.types[block].inner
+    else {
+      panic!("block");
+    };
+    let naga::TypeInner::Array { base, stride, .. } =
+      module.types[members[0].ty].inner
+    else {
+      panic!("bs");
+    };
+    assert_eq!(stride, 32);
+    let naga::TypeInner::Struct { span, .. } = module.types[base].inner else {
+      panic!("B");
+    };
+    assert_eq!(span, 32);
   }
 }
