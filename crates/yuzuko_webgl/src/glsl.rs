@@ -7295,9 +7295,15 @@ fn lower_syntax(
         && matches!(call.get(open), Some(Tok::Sym('(')))
         && let Ok((args, _)) = split_call_args(call, open)
         && let Some(offset) = args.get(slot)
-        && !offset_is_constant(offset, &constants)
       {
-        return Err(format!("{name} offset must be a constant expression"));
+        if !offset_is_constant(offset, &constants) {
+          return Err(format!("{name} offset must be a constant expression"));
+        }
+        if offset_outside_range(offset) {
+          return Err(format!(
+            "{name} offset is outside the texel offset range"
+          ));
+        }
       }
       out.extend(rewrite_call(call, plan, function)?);
       i = end;
@@ -7306,6 +7312,11 @@ fn lower_syntax(
     out.push(tokens[i].clone());
     i += 1;
   }
+  let out = if language.essl3 {
+    expand_texel_offset_limits(out)
+  } else {
+    out
+  };
   Ok(LoweredSyntax {
     tokens: out,
     frag_color,
@@ -7419,13 +7430,194 @@ fn offset_is_constant(tokens: &[Tok], constants: &HashSet<String>) -> bool {
       Tok::Space(_)
       | Tok::Sym('(' | ')' | ',' | '+' | '-' | '*' | '/' | '%') => {}
       Tok::Num(_) => saw = true,
-      Tok::Ident(name) if offset_type(name) || constants.contains(name) => {
+      Tok::Ident(name)
+        if offset_type(name)
+          || constants.contains(name)
+          || texel_offset_limit(name).is_some() =>
+      {
         saw = true;
       }
       _ => return false,
     }
   }
   saw
+}
+
+/// `MIN_PROGRAM_TEXEL_OFFSET` and `MAX_PROGRAM_TEXEL_OFFSET`.
+fn texel_offset_limit(name: &str) -> Option<i32> {
+  match name {
+    "gl_MinProgramTexelOffset" => Some(-8),
+    "gl_MaxProgramTexelOffset" => Some(7),
+    _ => None,
+  }
+}
+
+fn expand_texel_offset_limits(tokens: Vec<Tok>) -> Vec<Tok> {
+  let mut out = Vec::with_capacity(tokens.len());
+  for token in tokens {
+    match token {
+      Tok::Ident(name) if name == "gl_MinProgramTexelOffset" => {
+        out.push(Tok::Sym('-'));
+        out.push(Tok::Num("8".to_string()));
+      }
+      Tok::Ident(name) if name == "gl_MaxProgramTexelOffset" => {
+        out.push(Tok::Num("7".to_string()));
+      }
+      other => out.push(other),
+    }
+  }
+  out
+}
+
+/// A fully evaluated offset has a component outside [-8, 7]. An expression
+/// this fold does not understand stays for naga, which still has the
+/// constant-expression check above.
+fn offset_outside_range(tokens: &[Tok]) -> bool {
+  let Some((values, next)) = parse_offset_value(tokens, 0) else {
+    return false;
+  };
+  if next_significant(tokens, next).is_some() {
+    return false;
+  }
+  values.iter().any(|value| !(-8..=7).contains(value))
+}
+
+fn parse_offset_value(tokens: &[Tok], at: usize) -> Option<(Vec<i32>, usize)> {
+  let at = next_significant(tokens, at)?;
+  if let Tok::Ident(name) = &tokens[at]
+    && offset_type(name)
+    && !matches!(name.as_str(), "int" | "uint")
+  {
+    return parse_offset_constructor(tokens, at, name);
+  }
+  let (value, next) = parse_offset_int(tokens, at)?;
+  Some((vec![value], next))
+}
+
+fn parse_offset_constructor(
+  tokens: &[Tok],
+  at: usize,
+  name: &str,
+) -> Option<(Vec<i32>, usize)> {
+  let width = match name {
+    "ivec2" | "uvec2" => 2,
+    "ivec3" | "uvec3" => 3,
+    "ivec4" | "uvec4" => 4,
+    _ => return None,
+  };
+  let open = next_significant(tokens, at + 1)?;
+  if !matches!(tokens[open], Tok::Sym('(')) {
+    return None;
+  }
+  let mut args = Vec::new();
+  let mut cursor = open + 1;
+  loop {
+    let (value, next) = parse_offset_int(tokens, cursor)?;
+    args.push(value);
+    let sep = next_significant(tokens, next)?;
+    match tokens[sep] {
+      Tok::Sym(',') => cursor = sep + 1,
+      Tok::Sym(')') => {
+        cursor = sep + 1;
+        break;
+      }
+      _ => return None,
+    }
+  }
+  let values = if args.len() == 1 && width > 1 {
+    vec![args[0]; width]
+  } else if args.len() == width {
+    args
+  } else {
+    return None;
+  };
+  Some((values, cursor))
+}
+
+fn parse_offset_int(tokens: &[Tok], at: usize) -> Option<(i32, usize)> {
+  let (mut value, mut at) = parse_offset_term(tokens, at)?;
+  loop {
+    let Some(op_at) = next_significant(tokens, at) else {
+      return Some((value, at));
+    };
+    let op = match tokens[op_at] {
+      Tok::Sym('+') => '+',
+      Tok::Sym('-') => '-',
+      _ => return Some((value, at)),
+    };
+    let (rhs, next) = parse_offset_term(tokens, op_at + 1)?;
+    value = match op {
+      '+' => value.checked_add(rhs)?,
+      _ => value.checked_sub(rhs)?,
+    };
+    at = next;
+  }
+}
+
+fn parse_offset_term(tokens: &[Tok], at: usize) -> Option<(i32, usize)> {
+  let (mut value, mut at) = parse_offset_unary(tokens, at)?;
+  loop {
+    let Some(op_at) = next_significant(tokens, at) else {
+      return Some((value, at));
+    };
+    let op = match tokens[op_at] {
+      Tok::Sym('*') => '*',
+      Tok::Sym('/') => '/',
+      Tok::Sym('%') => '%',
+      _ => return Some((value, at)),
+    };
+    let (rhs, next) = parse_offset_unary(tokens, op_at + 1)?;
+    value = match op {
+      '*' => value.checked_mul(rhs)?,
+      '/' if rhs != 0 => value.checked_div(rhs)?,
+      '%' if rhs != 0 => value.checked_rem(rhs)?,
+      _ => return None,
+    };
+    at = next;
+  }
+}
+
+fn parse_offset_unary(tokens: &[Tok], at: usize) -> Option<(i32, usize)> {
+  let at = next_significant(tokens, at)?;
+  if matches!(tokens[at], Tok::Sym('+') | Tok::Sym('-')) {
+    let (value, next) = parse_offset_unary(tokens, at + 1)?;
+    let value = if matches!(tokens[at], Tok::Sym('-')) {
+      value.checked_neg()?
+    } else {
+      value
+    };
+    return Some((value, next));
+  }
+  parse_offset_primary(tokens, at)
+}
+
+fn parse_offset_primary(tokens: &[Tok], at: usize) -> Option<(i32, usize)> {
+  match &tokens[at] {
+    Tok::Num(text) => {
+      if text.contains(['.', 'e', 'E']) {
+        return None;
+      }
+      Some((text.parse().ok()?, at + 1))
+    }
+    Tok::Sym('(') => {
+      let (value, next) = parse_offset_int(tokens, at + 1)?;
+      let close = next_significant(tokens, next)?;
+      matches!(tokens[close], Tok::Sym(')')).then_some((value, close + 1))
+    }
+    Tok::Ident(name) if texel_offset_limit(name).is_some() => {
+      Some((texel_offset_limit(name)?, at + 1))
+    }
+    Tok::Ident(name) if matches!(name.as_str(), "int" | "uint") => {
+      let open = next_significant(tokens, at + 1)?;
+      if !matches!(tokens[open], Tok::Sym('(')) {
+        return None;
+      }
+      let (value, next) = parse_offset_int(tokens, open + 1)?;
+      let close = next_significant(tokens, next)?;
+      matches!(tokens[close], Tok::Sym(')')).then_some((value, close + 1))
+    }
+    _ => None,
+  }
 }
 
 fn offset_type(name: &str) -> bool {
@@ -16407,6 +16599,46 @@ void main() {
     let named = "#version 300 es\nprecision highp float;\nuniform sampler2D u;\nout vec4 o;\nvoid main() {\n  const ivec2 offset = ivec2(1, 0);\n  o = texelFetchOffset(u, ivec2(0), 0, offset);\n}\n";
     compile_shader(named, Stage::Fragment, true, ShaderCaps::default())
       .expect("const offset");
+  }
+
+  #[test]
+  fn texel_offset_must_stay_inside_the_program_range() {
+    let caps = ShaderCaps::default();
+    let shader = |offset: &str| {
+      format!(
+        "#version 300 es\nprecision mediump float;\nuniform sampler2D u;\nout vec4 o;\nvoid main() {{\n  o = textureOffset(u, vec2(0.5), {offset});\n}}\n"
+      )
+    };
+    for offset in [
+      "ivec2(0, -8)",
+      "ivec2(0, 7)",
+      "ivec2(-8, 7)",
+      "ivec2(gl_MinProgramTexelOffset, gl_MaxProgramTexelOffset)",
+      "ivec2(4 + 3, 0)",
+    ] {
+      compile_shader(&shader(offset), Stage::Fragment, true, caps)
+        .unwrap_or_else(|error| panic!("{offset} compiles: {error}"));
+    }
+    for offset in ["ivec2(0, -9)", "ivec2(0, 8)", "ivec2(4 + 4, 0)"] {
+      let error = compile_shader(&shader(offset), Stage::Fragment, true, caps)
+        .expect_err(offset);
+      assert!(
+        error.contains("outside the texel offset range"),
+        "{offset}: {error}"
+      );
+    }
+    let compiled = compile_shader(
+      &shader("ivec2(gl_MinProgramTexelOffset, 0)"),
+      Stage::Fragment,
+      true,
+      caps,
+    )
+    .expect("builtin offset");
+    assert!(
+      compiled.contains("ivec2(-8, 0)") || compiled.contains("ivec2(- 8, 0)"),
+      "{compiled}"
+    );
+    assert!(!compiled.contains("gl_MinProgramTexelOffset"), "{compiled}");
   }
 
   #[test]

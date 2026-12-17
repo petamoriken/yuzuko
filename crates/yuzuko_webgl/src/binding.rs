@@ -3185,6 +3185,8 @@ fn parameter_limit(
     0x8073 | 0x88FF if webgl2 => number!(256),
     0x8824 | 0x8CDF if snap.draw_buffers => number!(snap.max_color_attachments),
     0x8A2F | 0x8A2B | 0x8A2D | 0x8A2E if webgl2 => number!(8),
+    0x8904 if webgl2 => js_i32(scope, -8),
+    0x8905 if webgl2 => js_i32(scope, 7),
     0x8A30 if webgl2 => number!(16384),
     0x8A34 if webgl2 => number!(snap.uniform_offset_alignment),
     0x8D57 if webgl2 => number!(4),
