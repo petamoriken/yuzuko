@@ -2440,6 +2440,7 @@ Yuzuko.test("debug shaders, multi-draw, and completion status", () => {
   gl.detachShader(kept, shader);
   let nullShader = false;
   try {
+    // @ts-expect-error A translated-shader query rejects null.
     debug.getTranslatedShaderSource(null);
   } catch (error) {
     nullShader = error instanceof TypeError;
@@ -4072,8 +4073,10 @@ Yuzuko.test("a generated name is not an object until it is bound", () => {
   gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
   gl.bufferData(gl.ARRAY_BUFFER, null, gl.STATIC_DRAW);
   assert(gl.getError() === gl.INVALID_VALUE, "null data");
+  // @ts-expect-error bufferData does not accept undefined.
   gl.bufferData(gl.ARRAY_BUFFER, undefined, gl.STATIC_DRAW);
   assert(gl.getError() === gl.INVALID_VALUE, "undefined data");
+  // @ts-expect-error A string is coerced to a buffer size.
   gl.bufferData(gl.ARRAY_BUFFER, "4", gl.STATIC_DRAW);
   assert(gl.getError() === gl.NO_ERROR, "string size");
   assert(
@@ -4082,6 +4085,7 @@ Yuzuko.test("a generated name is not an object until it is bound", () => {
   );
   let rejected = false;
   try {
+    // @ts-expect-error bufferSubData rejects null.
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, null);
   } catch (error) {
     rejected = error instanceof TypeError;
@@ -4139,6 +4143,7 @@ Yuzuko.test("a generated name is not an object until it is bound", () => {
 
   let nullUniform = false;
   try {
+    // @ts-expect-error getUniform rejects a null program.
     gl.getUniform(null, null);
   } catch (error) {
     nullUniform = error instanceof TypeError;
@@ -4146,6 +4151,7 @@ Yuzuko.test("a generated name is not an object until it is bound", () => {
   assert(nullUniform, "null getUniform");
   let nullLocation = false;
   try {
+    // @ts-expect-error getUniform rejects a null location.
     gl.getUniform(program, null);
   } catch (error) {
     nullLocation = error instanceof TypeError;

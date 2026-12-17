@@ -74,7 +74,9 @@ async function anotherAdapter(
   const adapter = options
     ? await navigator.gpu.requestAdapter(options)
     : await navigator.gpu.requestAdapter();
-  assert(adapter !== null, "adapter");
+  if (adapter === null) {
+    throw new Error("adapter");
+  }
   return adapter;
 }
 

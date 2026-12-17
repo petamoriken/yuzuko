@@ -238,6 +238,11 @@ interface GPUComputePassEncoder extends GPUBindingCommandsMixin, GPUObjectBase {
   setPipeline(pipeline: GPUComputePipeline): void;
 }
 
+declare var GPUComputePassEncoder: {
+  prototype: GPUComputePassEncoder;
+  new(): GPUComputePassEncoder;
+};
+
 interface GPUBindingCommandsMixin {
   /**
    * A bind group from another device invalidates the encoder.
@@ -288,6 +293,11 @@ interface GPUObjectBase {
  */
 interface GPUComputePipeline extends GPUObjectBase, GPUPipelineBase {
 }
+
+declare var GPUComputePipeline: {
+  prototype: GPUComputePipeline;
+  new(): GPUComputePipeline;
+};
 
 interface GPUPipelineBase {
   /**
