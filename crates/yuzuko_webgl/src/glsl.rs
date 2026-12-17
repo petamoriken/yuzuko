@@ -15371,8 +15371,12 @@ fn resolve_declarations(tokens: &[Tok], structs: &[StructDef]) -> Declarations {
       struct_names.insert(name.clone());
     }
   }
-  let is_type =
-    |name: &str| classify_type(name).is_some() || struct_names.contains(name);
+  // `void` declares only a function, so its parameters are resolved too.
+  let is_type = |name: &str| {
+    classify_type(name).is_some()
+      || struct_names.contains(name)
+      || name == "void"
+  };
   // The first scope is global. A block scope ends at its closing brace. A
   // `for` scope ends after the token index it carries. A struct or block
   // body declares fields, which are not variables.
@@ -30867,5 +30871,14 @@ void main() {
     assert!(flat.contains("u.a[1].x"), "{}", linked.source);
     assert!(flat.contains("u.b[1].xy.y"), "{}", linked.source);
     assert!(flat.contains("(u.c[1].x != 0)"), "{}", linked.source);
+  }
+
+  #[test]
+  fn a_void_function_resolves_its_parameters() {
+    let caps = ShaderCaps::default();
+    let fragment = "precision mediump float;\nstruct S { mat2 m; };\nvoid h(S x, inout vec2 v) { mat2 t = x.m; v = t[0]; }\nvoid main() { S s = S(mat2(1.0)); vec2 v; h(s, v); gl_FragColor = vec4(v, 0.0, 1.0); }\n";
+    let compiled = compile_shader(fragment, Stage::Fragment, false, caps)
+      .unwrap_or_else(|error| panic!("{error}"));
+    assert!(compiled.contains("yz_unpack_mat2(x.m)"), "{compiled}");
   }
 }
