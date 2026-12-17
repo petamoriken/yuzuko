@@ -748,6 +748,9 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   // A type name at the start of a for condition is read as a declaration.
   // A constructor is an expression, so the condition is parenthesized.
   let tokens = lower_for_condition_constructors(&tokens, input.plan);
+  // naga rejects `vec2`, `vec3`, and `vec4` of a scalar bool. `float` of
+  // that bool compiles, and the constructor then splats the float.
+  let tokens = lower_bool_vector_constructors(&tokens);
   if !swizzle_helpers.is_empty() {
     source.push_str(&swizzle_helpers);
   }
@@ -13208,6 +13211,208 @@ fn constructor_type(name: &str, plan: &Plan) -> bool {
   }
 }
 
+/// A one-argument `vec2`, `vec3`, or `vec4` of a scalar bool becomes
+/// `vecN(float(...))`. A boolean uniform is already `(name != 0)`.
+fn lower_bool_vector_constructors(tokens: &[Tok]) -> Vec<Tok> {
+  let mut out = Vec::with_capacity(tokens.len());
+  let mut index = 0;
+  while index < tokens.len() {
+    if float_vector_name(tokens, index)
+      && let Some(open) = next_significant(tokens, index + 1)
+      && matches!(tokens.get(open), Some(Tok::Sym('(')))
+      && let Some(close) = closing_delimiter(tokens, open, '(', ')')
+      && scalar_bool_argument(&tokens[open + 1..close])
+    {
+      out.push(tokens[index].clone());
+      out.extend_from_slice(&tokens[index + 1..open]);
+      out.push(Tok::Sym('('));
+      out.push(Tok::Ident("float".to_string()));
+      out.push(Tok::Sym('('));
+      out.extend_from_slice(&tokens[open + 1..close]);
+      out.push(Tok::Sym(')'));
+      out.push(Tok::Sym(')'));
+      index = close + 1;
+      continue;
+    }
+    out.push(tokens[index].clone());
+    index += 1;
+  }
+  out
+}
+
+fn float_vector_name(tokens: &[Tok], index: usize) -> bool {
+  let Tok::Ident(name) = &tokens[index] else {
+    return false;
+  };
+  matches!(name.as_str(), "vec2" | "vec3" | "vec4")
+    && !prev_significant(tokens, index)
+      .is_some_and(|at| matches!(tokens[at], Tok::Sym('.')))
+}
+
+fn scalar_bool_argument(tokens: &[Tok]) -> bool {
+  if depth_zero_comma(tokens) {
+    return false;
+  }
+  let stripped = strip_wrapping_parens(tokens);
+  bool_literal(stripped)
+    || scalar_not_equal_zero(stripped)
+    || negated_bool(stripped)
+}
+
+fn strip_wrapping_parens(mut tokens: &[Tok]) -> &[Tok] {
+  loop {
+    let Some(start) = next_significant(tokens, 0) else {
+      return tokens;
+    };
+    if !matches!(tokens.get(start), Some(Tok::Sym('('))) {
+      return &tokens[start..];
+    }
+    let Some(end) = closing_delimiter(tokens, start, '(', ')') else {
+      return &tokens[start..];
+    };
+    if next_significant(tokens, end + 1).is_some() {
+      return &tokens[start..];
+    }
+    tokens = &tokens[start + 1..end];
+  }
+}
+
+fn bool_literal(tokens: &[Tok]) -> bool {
+  let Some(at) = next_significant(tokens, 0) else {
+    return false;
+  };
+  let Tok::Ident(name) = &tokens[at] else {
+    return false;
+  };
+  matches!(name.as_str(), "true" | "false")
+    && next_significant(tokens, at + 1).is_none()
+}
+
+fn negated_bool(tokens: &[Tok]) -> bool {
+  let Some(at) = next_significant(tokens, 0) else {
+    return false;
+  };
+  if !matches!(tokens[at], Tok::Sym('!')) {
+    return false;
+  }
+  if next_significant(tokens, at + 1)
+    .is_some_and(|eq| matches!(tokens[eq], Tok::Sym('=')))
+  {
+    return false;
+  }
+  let Some(next) = next_significant(tokens, at + 1) else {
+    return false;
+  };
+  scalar_bool_argument(&tokens[next..])
+}
+
+/// `(name != 0)` or `(name[i].x != 0)` after a boolean uniform is stored
+/// as an int. The right-hand side is the integer zero.
+fn scalar_not_equal_zero(tokens: &[Tok]) -> bool {
+  let Some(op_at) = depth_zero_not_equal(tokens) else {
+    return false;
+  };
+  let rhs_from = match &tokens[op_at] {
+    Tok::Ident(_) => op_at + 1,
+    Tok::Sym('!') => {
+      let Some(eq) = next_significant(tokens, op_at + 1) else {
+        return false;
+      };
+      eq + 1
+    }
+    _ => return false,
+  };
+  let Some(rhs) = next_significant(tokens, rhs_from) else {
+    return false;
+  };
+  let Tok::Num(text) = &tokens[rhs] else {
+    return false;
+  };
+  if text != "0" {
+    return false;
+  }
+  next_significant(tokens, rhs + 1).is_none()
+    && scalar_compare_left(&tokens[..op_at])
+}
+
+fn depth_zero_not_equal(tokens: &[Tok]) -> Option<usize> {
+  let mut depth = 0i32;
+  let mut found = None;
+  let mut index = 0;
+  while index < tokens.len() {
+    match &tokens[index] {
+      Tok::Sym('(' | '[') => depth += 1,
+      Tok::Sym(')' | ']') if depth > 0 => depth -= 1,
+      Tok::Ident(name) if depth == 0 && name == "!=" => {
+        if found.is_some() {
+          return None;
+        }
+        found = Some(index);
+      }
+      Tok::Sym('!') if depth == 0 => {
+        if let Some(eq) = next_significant(tokens, index + 1)
+          && matches!(tokens[eq], Tok::Sym('='))
+        {
+          if found.is_some() {
+            return None;
+          }
+          found = Some(index);
+          index = eq;
+        }
+      }
+      _ => {}
+    }
+    index += 1;
+  }
+  found
+}
+
+fn scalar_compare_left(tokens: &[Tok]) -> bool {
+  let Some(mut at) = next_significant(tokens, 0) else {
+    return false;
+  };
+  if !matches!(tokens.get(at), Some(Tok::Ident(_))) {
+    return false;
+  }
+  at += 1;
+  if let Some(bracket) = next_significant(tokens, at)
+    && matches!(tokens.get(bracket), Some(Tok::Sym('[')))
+  {
+    let Some(close) = closing_delimiter(tokens, bracket, '[', ']') else {
+      return false;
+    };
+    at = close + 1;
+  }
+  if let Some(dot) = next_significant(tokens, at)
+    && matches!(tokens.get(dot), Some(Tok::Sym('.')))
+  {
+    let Some(comp) = next_significant(tokens, dot + 1) else {
+      return false;
+    };
+    let Tok::Ident(name) = &tokens[comp] else {
+      return false;
+    };
+    if name.len() != 1 || !"xyzwrgbastpq".contains(name) {
+      return false;
+    }
+    at = comp + 1;
+  }
+  next_significant(tokens, at).is_none()
+}
+
+fn depth_zero_comma(tokens: &[Tok]) -> bool {
+  let mut depth = 0i32;
+  for token in tokens {
+    match token {
+      Tok::Sym('(' | '[') => depth += 1,
+      Tok::Sym(')' | ']') if depth > 0 => depth -= 1,
+      Tok::Sym(',') if depth == 0 => return true,
+      _ => {}
+    }
+  }
+  false
+}
+
 /// `&&` is 6 and `||` is 4. A higher number binds more tightly.
 fn lower_short_circuit(mut tokens: Vec<Tok>) -> Vec<Tok> {
   if find_logical(&tokens, 0).is_none() {
@@ -18478,6 +18683,78 @@ void main() {
       compile_shader(local, Stage::Fragment, true, caps).expect("local bool");
     assert!(compiled.contains("bool b"), "{compiled}");
     assert!(!compiled.contains("!= 0"), "{compiled}");
+  }
+
+  #[test]
+  fn bool_vector_constructor_splats_a_float() {
+    let caps = ShaderCaps::default();
+    let vertex = "\
+attribute vec4 aPosition;
+uniform bool bvalue;
+void main() {
+  vec2 v2 = vec2(bvalue);
+  vec3 v3 = vec3(bvalue);
+  vec4 v4 = vec4(bvalue);
+  gl_Position = vec4(aPosition.xy + v2, v3.z, v4.w);
+}
+";
+    let compiled =
+      compile_shader(vertex, Stage::Vertex, false, caps).expect("vec bool");
+    assert!(compiled.contains("int bvalue"), "{compiled}");
+    assert!(!compiled.contains("bool bvalue"), "{compiled}");
+    assert!(
+      compiled.contains("vec2(float((bvalue != 0)))"),
+      "{compiled}"
+    );
+    assert!(
+      compiled.contains("vec3(float((bvalue != 0)))"),
+      "{compiled}"
+    );
+    assert!(
+      compiled.contains("vec4(float((bvalue != 0)))"),
+      "{compiled}"
+    );
+    assert!(!compiled.contains("vec2((bvalue"), "{compiled}");
+    assert!(
+      compiled.contains("aPosition.xy + v2, v3.z, v4.w"),
+      "{compiled}"
+    );
+    let fragment = "\
+precision mediump float;
+uniform bool bvalue;
+void main() {
+  vec2 kept = vec2(1.0, 0.0);
+  vec2 v2 = vec2(bvalue);
+  vec3 v3 = vec3(!bvalue);
+  vec4 v4 = vec4(bvalue);
+  gl_FragColor = vec4(v2.x, v3.y, v4.z + kept.x, 1.0);
+}
+";
+    let compiled = compile_shader(fragment, Stage::Fragment, false, caps)
+      .expect("fragment vec bool");
+    assert!(
+      compiled.contains("vec2(float((bvalue != 0)))"),
+      "{compiled}"
+    );
+    assert!(
+      compiled.contains("vec3(float(!(bvalue != 0)))"),
+      "{compiled}"
+    );
+    assert!(
+      compiled.contains("vec4(float((bvalue != 0)))"),
+      "{compiled}"
+    );
+    assert!(compiled.contains("vec2(1.0, 0.0)"), "{compiled}");
+    assert!(!compiled.contains("vec2(float(1.0"), "{compiled}");
+    let literal = "\
+void main() {
+  vec2 v = vec2(true);
+  gl_Position = vec4(v, 0.0, 1.0);
+}
+";
+    let compiled = compile_shader(literal, Stage::Vertex, false, caps)
+      .expect("bool literal");
+    assert!(compiled.contains("vec2(float(true))"), "{compiled}");
   }
 
   #[test]
