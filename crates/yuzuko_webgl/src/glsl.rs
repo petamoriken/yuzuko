@@ -644,7 +644,8 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   // An ESSL variable, function, or struct with that name takes another.
   let tokens = rename_desktop_keywords(&tokens, input.plan, language.essl3);
   let tokens = rename_shadowed_locals(&tokens, input.plan);
-  let (tokens, compared) = lower_struct_equality(tokens, input.plan);
+  let (tokens, compared, compared_arrays) =
+    lower_struct_equality(tokens, input.plan);
   let tokens = rename_sampler_overloads(&tokens, input.plan)?;
   let tokens = lift_struct_samplers(&tokens, input.plan)?;
   let tokens = rewrite_struct_matrix_uses(&tokens, input.plan)?;
@@ -844,6 +845,9 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
     if compared.contains(&def.name) {
       source.push_str(&struct_equality_source(def));
     }
+  }
+  for (type_name, count) in &compared_arrays {
+    source.push_str(&array_equality_source(type_name, *count));
   }
   if needs_overflow {
     // Squaring `1e37` overflows f32. A direct infinite literal does not
@@ -2169,16 +2173,136 @@ fn struct_operand_after(
   is_struct(&found.type_name).then(|| (first + 1, found.type_name.clone()))
 }
 
-/// `a == b` and `a != b` of structs call `yz_eq_<name>`.
+/// An array operand of `==` or `!=`: its element type and length.
+type ArrayOperand = (String, u32);
+
+/// `bool yz_aeq_<type>_<count>(a, b)` compares each element.
+fn array_equality_source(type_name: &str, count: u32) -> String {
+  let terms: Vec<String> = (0..count)
+    .map(|at| match classify_type(type_name) {
+      None => format!("yz_eq_{type_name}(a[{at}], b[{at}])"),
+      Some(TypeKind::Vector { .. }) => format!("all(equal(a[{at}], b[{at}]))"),
+      Some(TypeKind::Matrix { columns, .. }) => (0..columns)
+        .map(|column| {
+          format!("all(equal(a[{at}][{column}], b[{at}][{column}]))")
+        })
+        .collect::<Vec<_>>()
+        .join(" && "),
+      Some(_) => format!("a[{at}] == b[{at}]"),
+    })
+    .collect();
+  format!(
+    "bool yz_aeq_{type_name}_{count}({type_name} a[{count}], {type_name} b[{count}]) {{ return {}; }}\n",
+    if terms.is_empty() {
+      "true".to_string()
+    } else {
+      terms.join(" && ")
+    },
+  )
+}
+
+/// Declaration ids of arrays with a literal length, and that length.
+fn declared_array_lengths(
+  tokens: &[Tok],
+  declared: &Declarations,
+) -> HashMap<usize, u32> {
+  let mut lengths = HashMap::new();
+  let mut seen = HashSet::new();
+  for (at, found) in declared.uses.iter().enumerate() {
+    let Some(found) = found else {
+      continue;
+    };
+    if !seen.insert(found.id) {
+      continue;
+    }
+    // `T name[N]`, or GLSL ES 3.00 `T[N] name`.
+    let bracket = next_significant(tokens, at + 1)
+      .filter(|next| matches!(tokens[*next], Tok::Sym('[')))
+      .or_else(|| {
+        prev_significant(tokens, at)
+          .filter(|prev| matches!(tokens[*prev], Tok::Sym(']')))
+          .and_then(|close| matching_open_bracket(tokens, close))
+      });
+    if let Some(bracket) = bracket
+      && let Some(length) = next_significant(tokens, bracket + 1)
+      && let Tok::Num(text) = &tokens[length]
+      && let Some(count) = int_literal(text)
+      && next_significant(tokens, length + 1)
+        .is_some_and(|close| matches!(tokens[close], Tok::Sym(']')))
+    {
+      lengths.insert(found.id, count);
+    }
+  }
+  lengths
+}
+
+/// The array that a whole operand names: a variable, a uniform, or an
+/// array constructor `T[N](...)`. `name_at` is the name or the type.
+fn array_operand_at(
+  tokens: &[Tok],
+  name_at: usize,
+  declared: &Declarations,
+  lengths: &HashMap<usize, u32>,
+  plan: &Plan,
+) -> Option<ArrayOperand> {
+  let Tok::Ident(name) = &tokens[name_at] else {
+    return None;
+  };
+  if prev_is_member(tokens, name_at) {
+    return None;
+  }
+  let next = next_significant(tokens, name_at + 1);
+  if let Some(open) = next
+    && matches!(tokens[open], Tok::Sym('['))
+  {
+    // A constructor: `T[N](`.
+    let length = next_significant(tokens, open + 1)?;
+    let Tok::Num(text) = &tokens[length] else {
+      return None;
+    };
+    let close = next_significant(tokens, length + 1)?;
+    let call = next_significant(tokens, close + 1)?;
+    if !matches!(tokens[close], Tok::Sym(']'))
+      || !matches!(tokens[call], Tok::Sym('('))
+      || !(classify_type(name).is_some()
+        || plan.structs.iter().any(|def| def.name == *name))
+    {
+      return None;
+    }
+    return Some((name.clone(), int_literal(text)?));
+  }
+  if next.is_some_and(|at| matches!(tokens[at], Tok::Sym('.' | '(')))
+    || prev_significant(tokens, name_at)
+      .is_some_and(|at| matches!(tokens[at], Tok::Sym(']')))
+  {
+    return None;
+  }
+  if let Some(Some(found)) = declared.uses.get(name_at) {
+    let count = lengths.get(&found.id)?;
+    return Some((found.type_name.clone(), *count));
+  }
+  let member = plan.members.iter().find(|member| member.name == *name)?;
+  member
+    .array
+    .then(|| (member.type_name.clone(), member.count))
+}
+
+/// `a == b` and `a != b` of structs call `yz_eq_<name>`, and of arrays
+/// call `yz_aeq_<type>_<length>`.
 fn lower_struct_equality(
   tokens: Vec<Tok>,
   plan: &Plan,
-) -> (Vec<Tok>, HashSet<String>) {
+) -> (Vec<Tok>, HashSet<String>, Vec<ArrayOperand>) {
   let mut used = HashSet::new();
-  if plan.structs.is_empty() {
-    return (tokens, used);
+  let mut arrays: Vec<ArrayOperand> = Vec::new();
+  let compares = tokens
+    .windows(2)
+    .any(|pair| matches!(pair, [Tok::Sym('=' | '!'), Tok::Sym('=')]));
+  if !compares {
+    return (tokens, used, arrays);
   }
   let declared = resolve_declarations(&tokens, &plan.structs);
+  let lengths = declared_array_lengths(&tokens, &declared);
   let mut edits = Vec::new();
   let mut index = 0;
   while index + 1 < tokens.len() {
@@ -2193,6 +2317,29 @@ fn lower_struct_equality(
     let after_op = !matches!(tokens.get(index + 2), Some(Tok::Sym('=')));
     let before_op = index == 0
       || !matches!(tokens[index - 1], Tok::Sym('=' | '<' | '>' | '!'));
+    // An array of structs is an array operand, so arrays come first.
+    if after_op
+      && before_op
+      && let Some(last) = prev_significant(&tokens, index)
+      && let Some(first) = next_significant(&tokens, index + 2)
+      && let Some((start, left)) =
+        array_operand_before(&tokens, last, &declared, &lengths, plan)
+      && let Some(end) = array_operand_end(&tokens, first)
+      && let Some(right) =
+        array_operand_at(&tokens, first, &declared, &lengths, plan)
+      && left == right
+    {
+      if classify_type(&left.0).is_none() {
+        used.insert(left.0.clone());
+      }
+      let helper = format!("yz_aeq_{}_{}", left.0, left.1);
+      if !arrays.contains(&left) {
+        arrays.push(left);
+      }
+      edits.push((start, index, first, end, negate, helper));
+      index = end;
+      continue;
+    }
     if after_op
       && before_op
       && let Some(last) = prev_significant(&tokens, index)
@@ -2203,24 +2350,25 @@ fn lower_struct_equality(
         struct_operand_after(&tokens, first, &declared, plan)
       && left == right
     {
-      edits.push((start, index, first, end, negate, left));
+      edits.push((start, index, first, end, negate, format!("yz_eq_{left}")));
+      used.insert(left);
       index = end;
       continue;
     }
     index += 2;
   }
   if edits.is_empty() {
-    return (tokens, used);
+    return (tokens, used, arrays);
   }
   let mut out = Vec::with_capacity(tokens.len() + edits.len() * 6);
   let mut cursor = 0;
-  for (start, op, first, end, negate, name) in edits {
+  for (start, op, first, end, negate, helper) in edits {
     out.extend_from_slice(&tokens[cursor..start]);
     out.push(Tok::Sym('('));
     if negate {
       out.push(Tok::Sym('!'));
     }
-    out.push(Tok::Ident(format!("yz_eq_{name}")));
+    out.push(Tok::Ident(helper));
     out.push(Tok::Sym('('));
     out.extend_from_slice(&tokens[start..op]);
     out.push(Tok::Sym(','));
@@ -2228,11 +2376,48 @@ fn lower_struct_equality(
     out.extend_from_slice(&tokens[first..end]);
     out.push(Tok::Sym(')'));
     out.push(Tok::Sym(')'));
-    used.insert(name);
     cursor = end;
   }
   out.extend_from_slice(&tokens[cursor..]);
-  (out, used)
+  (out, used, arrays)
+}
+
+/// The array operand that ends at `last`, and where it starts.
+fn array_operand_before(
+  tokens: &[Tok],
+  last: usize,
+  declared: &Declarations,
+  lengths: &HashMap<usize, u32>,
+  plan: &Plan,
+) -> Option<(usize, ArrayOperand)> {
+  let start = match &tokens[last] {
+    Tok::Ident(_) => last,
+    // `T[N](...)`
+    Tok::Sym(')') => {
+      let open = matching_open(tokens, last)?;
+      let close = prev_significant(tokens, open)?;
+      if !matches!(tokens[close], Tok::Sym(']')) {
+        return None;
+      }
+      prev_significant(tokens, matching_open_bracket(tokens, close)?)?
+    }
+    _ => return None,
+  };
+  let operand = array_operand_at(tokens, start, declared, lengths, plan)?;
+  (array_operand_end(tokens, start)? == last + 1).then_some((start, operand))
+}
+
+/// The end of the whole array operand that starts at `first`.
+fn array_operand_end(tokens: &[Tok], first: usize) -> Option<usize> {
+  let next = next_significant(tokens, first + 1);
+  match next {
+    Some(open) if matches!(tokens[open], Tok::Sym('[')) => {
+      let close = matching_bracket(tokens, open)?;
+      let call = next_significant(tokens, close + 1)?;
+      Some(matching_close(tokens, call)? + 1)
+    }
+    _ => Some(first + 1),
+  }
 }
 
 /// A field of a lifted struct: its type and array length.
@@ -29789,5 +29974,24 @@ void main() {
     let clash = "precision mediump float;\nstruct T { float c; };\nvoid main() { T t = T(1.0); gl_FragColor = vec4(t.c); }\n";
     let error = link(uniform, clash).expect_err("two types");
     assert!(error.contains("two types"), "{error}");
+  }
+
+  #[test]
+  fn arrays_compare_by_element() {
+    let caps = ShaderCaps::default();
+    for body in [
+      "uniform int k; void main() { int a[3]; int b[3]; int c[3]; for (int i = 0; i < 3; ++i) { a[i] = i + k; b[i] = i; c[i] = i + 1; } bool s = (a == b) && (a != c); o = vec4(s ? 1.0 : 0.0); }",
+      "struct S { int foo; }; void main() { S a[3]; S b[3]; for (int i = 0; i < 3; ++i) { a[i].foo = i; b[i].foo = i; } o = vec4(a == b ? 1.0 : 0.0); }",
+      "uniform float a[3]; uniform float b[3]; void main() { o = vec4(0.0); if (a == b) { o.g = 1.0; } }",
+      "uniform mat3 a[3]; uniform mat3 b[3]; void main() { o = vec4(0.0); if (a == b) { o.g = 1.0; } }",
+      "uniform float u; void main() { float[2] a = float[2](u, 2.0); o = vec4(float[2](1.0, 2.0) != a ? 1.0 : 0.0); }",
+    ] {
+      let source = format!(
+        "#version 300 es\nprecision mediump float;\nout vec4 o;\n{body}\n"
+      );
+      let compiled = compile_shader(&source, Stage::Fragment, true, caps)
+        .unwrap_or_else(|error| panic!("{body}: {error}"));
+      assert!(compiled.contains("yz_aeq_"), "{compiled}");
+    }
   }
 }
