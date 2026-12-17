@@ -2054,6 +2054,11 @@ fn rewrite_two_row_uniforms(tokens: &[Tok], plan: &Plan) -> Vec<Tok> {
   {
     return tokens.to_vec();
   }
+  let local = local_shadows(
+    tokens,
+    &uniform_names(plan, |member| two_row_matrix(member.ty).is_some()),
+    &plan.structs,
+  );
   let mut out = Vec::new();
   let mut i = 0;
   while i < tokens.len() {
@@ -2065,6 +2070,11 @@ fn rewrite_two_row_uniforms(tokens: &[Tok], plan: &Plan) -> Vec<Tok> {
     let Some(member) = plan.members.iter().find(|member| {
       member.name == *name && two_row_matrix(member.ty).is_some()
     }) else {
+      out.push(tokens[i].clone());
+      i += 1;
+      continue;
+    };
+    if local[i] {
       out.push(tokens[i].clone());
       i += 1;
       continue;
@@ -10182,6 +10192,13 @@ fn lower_syntax(
     macros.insert("GL_EXT_frag_depth".to_string(), object_macro("1"));
   }
   reject_essl_values(&tokens, language.essl3, &macros, plan)?;
+  let local = local_shadows(
+    &tokens,
+    &uniform_names(plan, |member| {
+      is_bool_kind(member.ty) || member.ty == TypeKind::Struct
+    }),
+    &plan.structs,
+  );
   let mut conds = Vec::new();
   let mut i = 0;
   while i < tokens.len() {
@@ -10325,12 +10342,16 @@ fn lower_syntax(
       i += 1;
       continue;
     }
-    if let Some(end) = bool_uniform_use(&tokens, i, plan) {
+    if !local[i]
+      && let Some(end) = bool_uniform_use(&tokens, i, plan)
+    {
       out.extend(bool_uniform_expr(&tokens[i..end], plan));
       i = end;
       continue;
     }
-    if let Some((end, size)) = struct_bool_field_use(&tokens, i, plan) {
+    if !local[i]
+      && let Some((end, size)) = struct_bool_field_use(&tokens, i, plan)
+    {
       let span = &tokens[i..end];
       if size == 1 {
         out.extend(wrap_not_zero(span));
@@ -12751,12 +12772,255 @@ fn bool_uniform_expr(span: &[Tok], plan: &Plan) -> Vec<Tok> {
   }
 }
 
+/// Marks each identifier in `names` that refers to a local variable or a
+/// parameter of that name instead of the global uniform. A declarator is
+/// marked too. A local enters scope after its declarator, so the
+/// initializer of `float u = u;` still reads the uniform. A parameter is in
+/// scope in its function body, and a `for` initializer through the loop.
+fn local_shadows(
+  tokens: &[Tok],
+  names: &HashSet<String>,
+  structs: &[StructDef],
+) -> Vec<bool> {
+  let mut marks = vec![false; tokens.len()];
+  if names.is_empty() {
+    return marks;
+  }
+  let mut struct_names: HashSet<String> =
+    structs.iter().map(|def| def.name.clone()).collect();
+  for (index, token) in tokens.iter().enumerate() {
+    if matches!(token, Tok::Ident(word) if word == "struct")
+      && let Some(at) = next_significant(tokens, index + 1)
+      && let Tok::Ident(name) = &tokens[at]
+    {
+      struct_names.insert(name.clone());
+    }
+  }
+  let is_type =
+    |name: &str| classify_type(name).is_some() || struct_names.contains(name);
+  // A block scope ends at its closing brace. A `for` scope ends after the
+  // token index it carries.
+  let mut scopes: Vec<(HashSet<String>, Option<usize>)> = Vec::new();
+  let mut parameters = HashSet::new();
+  let mut activations: Vec<(usize, String)> = Vec::new();
+  let mut depth = 0i32;
+  let mut statement_start = true;
+  // The paren depth of the declaration being read, and whether the next
+  // identifier is a declarator.
+  let mut declaration: Option<i32> = None;
+  let mut expect_declarator = false;
+  for i in 0..tokens.len() {
+    while scopes
+      .last()
+      .is_some_and(|(_, end)| end.is_some_and(|end| i > end))
+    {
+      scopes.pop();
+    }
+    activations.retain(|(at, name)| {
+      if *at != i {
+        return true;
+      }
+      if let Some((scope, _)) = scopes.last_mut() {
+        scope.insert(name.clone());
+      }
+      false
+    });
+    match &tokens[i] {
+      Tok::Space(_) | Tok::Line(_) => {}
+      Tok::Sym('{') => {
+        scopes.push((std::mem::take(&mut parameters), None));
+        statement_start = true;
+        declaration = None;
+        depth = 0;
+      }
+      Tok::Sym('}') => {
+        while let Some((_, end)) = scopes.pop() {
+          if end.is_none() {
+            break;
+          }
+        }
+        statement_start = true;
+        declaration = None;
+        depth = 0;
+      }
+      Tok::Sym(';') => {
+        if scopes.is_empty() {
+          parameters.clear();
+        }
+        statement_start = true;
+        declaration = None;
+        expect_declarator = false;
+      }
+      Tok::Sym('(') => {
+        depth += 1;
+        // The initializer of a `for` is the first statement inside its
+        // parens.
+        statement_start = prev_significant(tokens, i).is_some_and(
+          |at| matches!(&tokens[at], Tok::Ident(word) if word == "for"),
+        );
+        if scopes.is_empty()
+          && let Some(close) = matching_close(tokens, i)
+        {
+          for (at, name) in parameter_names(&tokens[i + 1..close]) {
+            if names.contains(&name) {
+              marks[i + 1 + at] = true;
+              parameters.insert(name);
+            }
+          }
+        }
+      }
+      Tok::Sym(')') => {
+        depth -= 1;
+        if declaration.is_some_and(|level| depth < level) {
+          declaration = None;
+          expect_declarator = false;
+        }
+      }
+      Tok::Sym(',') => {
+        if declaration == Some(depth) {
+          expect_declarator = true;
+        }
+      }
+      Tok::Ident(word) if word == "for" => {
+        statement_start = false;
+        if let Some(open) = next_significant(tokens, i + 1)
+          && matches!(tokens[open], Tok::Sym('('))
+          && let Some(close) = matching_close(tokens, open)
+          && let Some(body) = next_significant(tokens, close + 1)
+        {
+          let end = if matches!(tokens[body], Tok::Sym('{')) {
+            matching_close(tokens, body)
+          } else {
+            (body..tokens.len()).find(|&at| matches!(tokens[at], Tok::Sym(';')))
+          };
+          if !scopes.is_empty() {
+            scopes.push((HashSet::new(), Some(end.unwrap_or(tokens.len()))));
+          }
+        }
+      }
+      Tok::Ident(word) => {
+        let qualifier = matches!(
+          word.as_str(),
+          "const" | "highp" | "mediump" | "lowp" | "precise" | "invariant"
+        );
+        if statement_start && qualifier {
+          continue;
+        }
+        if statement_start
+          && is_type(word)
+          && next_significant(tokens, i + 1)
+            .is_some_and(|at| matches!(tokens[at], Tok::Ident(_)))
+        {
+          declaration = Some(depth);
+          expect_declarator = true;
+          statement_start = false;
+          continue;
+        }
+        statement_start = false;
+        if expect_declarator && declaration == Some(depth) {
+          expect_declarator = false;
+          if names.contains(word) && !scopes.is_empty() {
+            marks[i] = true;
+            let end = declarator_end(tokens, i, depth).unwrap_or(tokens.len());
+            activations.push((end, word.clone()));
+          }
+          continue;
+        }
+        if names.contains(word)
+          && !prev_is_member(tokens, i)
+          && scopes.iter().any(|(scope, _)| scope.contains(word))
+        {
+          marks[i] = true;
+        }
+      }
+      _ => statement_start = false,
+    }
+  }
+  marks
+}
+
+/// The `,` or `;` after a declarator, or the `)` that closes a `for`
+/// initializer. Indices are absolute.
+fn declarator_end(tokens: &[Tok], start: usize, depth: i32) -> Option<usize> {
+  let mut level = depth;
+  for (index, token) in tokens.iter().enumerate().skip(start + 1) {
+    match token {
+      Tok::Sym('(' | '[' | '{') => level += 1,
+      Tok::Sym(')' | ']' | '}') => {
+        if level == depth {
+          return Some(index);
+        }
+        level -= 1;
+      }
+      Tok::Sym(',' | ';') if level == depth => return Some(index),
+      _ => {}
+    }
+  }
+  None
+}
+
+/// The name of each parameter in a parameter list, with its index in
+/// `params`. A parameter without a name is skipped.
+fn parameter_names(params: &[Tok]) -> Vec<(usize, String)> {
+  let mut names = Vec::new();
+  let mut level = 0i32;
+  let mut idents: Vec<(usize, String)> = Vec::new();
+  let mut finish = |idents: &mut Vec<(usize, String)>| {
+    if idents.len() >= 2
+      && let Some(last) = idents.pop()
+    {
+      names.push(last);
+    }
+    idents.clear();
+  };
+  for (index, token) in params.iter().enumerate() {
+    match token {
+      Tok::Sym('(' | '[') => level += 1,
+      Tok::Sym(')' | ']') => level -= 1,
+      Tok::Sym(',') if level == 0 => finish(&mut idents),
+      Tok::Ident(word) if level == 0 => idents.push((index, word.clone())),
+      _ => {}
+    }
+  }
+  finish(&mut idents);
+  names
+}
+
+fn uniform_names(
+  plan: &Plan,
+  wanted: impl Fn(&Member) -> bool,
+) -> HashSet<String> {
+  plan
+    .members
+    .iter()
+    .filter(|member| wanted(member))
+    .map(|member| member.name.clone())
+    .collect()
+}
+
 /// One `vec4` slot per element. A use that does not already select a
 /// component narrows back to the declared scalar or `vec2`.
 fn rewrite_strided_arrays(tokens: &[Tok], plan: &Plan) -> Vec<Tok> {
+  let local = local_shadows(
+    tokens,
+    &uniform_names(plan, |member| {
+      member.array && std140_array_swizzle(member.ty).is_some()
+    }),
+    &plan.structs,
+  );
+  strided_range(tokens, 0, tokens.len(), plan, &local)
+}
+
+fn strided_range(
+  tokens: &[Tok],
+  start: usize,
+  end: usize,
+  plan: &Plan,
+  local: &[bool],
+) -> Vec<Tok> {
   let mut out = Vec::new();
-  let mut i = 0;
-  while i < tokens.len() {
+  let mut i = start;
+  while i < end {
     let Tok::Ident(name) = &tokens[i] else {
       out.push(tokens[i].clone());
       i += 1;
@@ -12774,7 +13038,7 @@ fn rewrite_strided_arrays(tokens: &[Tok], plan: &Plan) -> Vec<Tok> {
       i += 1;
       continue;
     };
-    if prev_is_declaration(tokens, i) {
+    if local[i] || prev_is_declaration(tokens, i) {
       out.push(tokens[i].clone());
       i += 1;
       continue;
@@ -12796,7 +13060,7 @@ fn rewrite_strided_arrays(tokens: &[Tok], plan: &Plan) -> Vec<Tok> {
     };
     out.extend(tokens[i..open].iter().cloned());
     out.push(Tok::Sym('['));
-    out.extend(rewrite_strided_arrays(&tokens[open + 1..close], plan));
+    out.extend(strided_range(tokens, open + 1, close, plan, local));
     out.push(Tok::Sym(']'));
     let selects = next_significant(tokens, close + 1)
       .is_some_and(|at| matches!(tokens[at], Tok::Sym('.' | '[')));
@@ -25961,5 +26225,55 @@ void main() {
       .find(|member| member.name == "u")
       .unwrap_or_else(|| panic!("u is not a member"));
     assert_eq!(member.active, 4);
+  }
+
+  #[test]
+  fn a_local_shadows_a_rewritten_uniform() {
+    let vertex = "attribute vec4 p;\nvoid main() { gl_Position = p; }\n";
+    let cases = [
+      (
+        "precision mediump float;\nuniform float u[2];\nvoid main() { float u[2]; u[0] = 1.0; u[1] = 2.0; gl_FragColor = vec4(u[0] + u[1]); }\n",
+        "u[0] = 1.0",
+      ),
+      (
+        "precision mediump float;\nuniform bool b;\nfloat f(bool b) { return b ? 1.0 : 0.0; }\nvoid main() { gl_FragColor = vec4(f(!b)); }\n",
+        "return b ? 1.0",
+      ),
+      (
+        "precision mediump float;\nuniform mat2 m;\nvoid main() { mat2 m = mat2(2.0); m[0] = vec2(1.0); gl_FragColor = vec4(m[0], m[1]); }\n",
+        "m[0] = vec2(1.0)",
+      ),
+      (
+        "precision mediump float;\nuniform float u[2];\nvoid main() { float r = 0.0; for (int i = 0; i < 1; i++) { float u[2]; u[1] = 3.0; r += u[1]; } gl_FragColor = vec4(r + u[1]); }\n",
+        "r + u[1].x",
+      ),
+      (
+        "precision mediump float;\nuniform float u[2];\nvoid main() { float x = u[0]; { float u = x; x = u; } gl_FragColor = vec4(x + u[1]); }\n",
+        "float x = u[0].x",
+      ),
+    ];
+    for (fragment, expected) in cases {
+      let (_, compiled, _) = link_sources(
+        vertex,
+        fragment,
+        false,
+        ShaderCaps::default(),
+        ShaderCaps::default(),
+        &HashMap::new(),
+      )
+      .unwrap_or_else(|error| panic!("{fragment}: {error}"));
+      assert!(compiled.source.contains(expected), "{}", compiled.source);
+    }
+    let global = "precision mediump float;\nuniform bool b;\nvoid main() { bool c = b; gl_FragColor = vec4(c ? 1.0 : 0.0); }\n";
+    let (_, compiled, _) = link_sources(
+      vertex,
+      global,
+      false,
+      ShaderCaps::default(),
+      ShaderCaps::default(),
+      &HashMap::new(),
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    assert!(compiled.source.contains("(b != 0)"), "{}", compiled.source);
   }
 }
