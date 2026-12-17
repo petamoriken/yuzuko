@@ -6252,6 +6252,55 @@ fn cycle_from<'a>(
   None
 }
 
+/// WebGL keeps `std140` and rejects `packed` and `shared` on a uniform block.
+fn disallowed_block_layout(tokens: &[Tok], layout_at: usize) -> bool {
+  let Some(open) = next_significant(tokens, layout_at + 1) else {
+    return false;
+  };
+  if !matches!(tokens[open], Tok::Sym('(')) {
+    return false;
+  }
+  let Some(close) = matching_close(tokens, open) else {
+    return false;
+  };
+  let disallowed = tokens[open + 1..close].iter().any(|token| {
+    matches!(token, Tok::Ident(name) if matches!(name.as_str(), "packed" | "shared"))
+  });
+  if !disallowed {
+    return false;
+  }
+  let Some(uniform_at) = next_significant(tokens, close + 1) else {
+    return false;
+  };
+  if !matches!(&tokens[uniform_at], Tok::Ident(name) if name == "uniform") {
+    return false;
+  }
+  let mut cursor = uniform_at;
+  loop {
+    let Some(next) = next_significant(tokens, cursor + 1) else {
+      return false;
+    };
+    match &tokens[next] {
+      Tok::Ident(name)
+        if matches!(
+          name.as_str(),
+          "highp" | "mediump" | "lowp" | "centroid"
+        ) =>
+      {
+        cursor = next;
+      }
+      Tok::Ident(name) if classify_type(name).is_some() => return false,
+      Tok::Ident(_) => {
+        let Some(after) = next_significant(tokens, next + 1) else {
+          return false;
+        };
+        return matches!(tokens[after], Tok::Sym('{'));
+      }
+      _ => return false,
+    }
+  }
+}
+
 fn lower_syntax(
   tokens: Vec<Tok>,
   stage: Stage,
@@ -6329,6 +6378,12 @@ fn lower_syntax(
       continue;
     }
     reject_essl_declaration(&tokens, i, name, language.essl3)?;
+    if language.essl3 && name == "layout" && disallowed_block_layout(&tokens, i)
+    {
+      return Err(
+        "a uniform block cannot use packed or shared layout".to_string(),
+      );
+    }
     if matches!(name.as_str(), "dFdx" | "dFdy" | "fwidth")
       && next_significant(&tokens, i + 1)
         .is_some_and(|at| matches!(tokens[at], Tok::Sym('(')))
@@ -11621,6 +11676,34 @@ void main() {
       ),
       "{mixed}"
     );
+  }
+
+  #[test]
+  fn essl3_rejects_packed_and_shared_uniform_blocks() {
+    let caps = ShaderCaps::default();
+    for layout in ["packed", "shared"] {
+      let source = format!(
+        "#version 300 es\nprecision mediump float;\nlayout({layout}) uniform foo {{ vec4 bar; }};\nout vec4 o;\nvoid main() {{ o = bar; }}\n"
+      );
+      let error =
+        compile_shader(&source, Stage::Fragment, true, caps).expect_err(layout);
+      assert!(
+        error.contains("packed or shared layout"),
+        "{layout}: {error}"
+      );
+    }
+    let kept = "\
+#version 300 es
+precision mediump float;
+#if 0
+layout(packed) uniform hidden { vec4 bar; };
+#endif
+layout(std140) uniform foo { vec4 bar; };
+out vec4 o;
+void main() { o = bar; }
+";
+    compile_shader(kept, Stage::Fragment, true, caps)
+      .expect("std140 compiles, and a deleted packed block does not");
   }
 
   #[test]
