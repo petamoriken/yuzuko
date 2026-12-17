@@ -926,6 +926,8 @@ const COMPILER_STACK: usize = 64 * 1024 * 1024;
 thread_local! {
   static ON_COMPILER_STACK: std::cell::Cell<bool> =
     const { std::cell::Cell::new(false) };
+  static COMPILER_LIMITS: std::cell::Cell<Option<DeviceLimits>> =
+    const { std::cell::Cell::new(None) };
 }
 
 /// Runs `run` on a thread whose stack holds `MAX_NESTING` levels, unless
@@ -936,12 +938,14 @@ fn on_compiler_stack<T: Send>(
   if ON_COMPILER_STACK.with(|flag| flag.get()) {
     return run();
   }
+  let limits = device_limits();
   std::thread::scope(|scope| {
     let spawned = std::thread::Builder::new()
       .name("yuzuko-glsl".to_string())
       .stack_size(COMPILER_STACK)
-      .spawn_scoped(scope, || {
+      .spawn_scoped(scope, move || {
         ON_COMPILER_STACK.with(|flag| flag.set(true));
+        COMPILER_LIMITS.with(|slot| slot.set(Some(limits)));
         run()
       });
     match spawned {
@@ -8106,18 +8110,37 @@ fn essl1_builtin_limit(name: &str) -> Option<u32> {
 }
 
 fn vertex_attrib_limit() -> u32 {
-  crate::gpu::with_gpu(|gpu| gpu.max_vertex_attribs).unwrap_or(8)
+  device_limits().vertex_attribs
 }
 
 fn texture_unit_limits() -> (u32, u32, u32) {
-  crate::gpu::with_gpu(|gpu| {
-    (
+  device_limits().texture_units
+}
+
+/// Limits of the calling thread's WebGL device. The compiler thread has no
+/// device, so `on_compiler_stack` copies these into it.
+#[derive(Clone, Copy)]
+struct DeviceLimits {
+  vertex_attribs: u32,
+  texture_units: (u32, u32, u32),
+}
+
+fn device_limits() -> DeviceLimits {
+  if let Some(limits) = COMPILER_LIMITS.with(std::cell::Cell::get) {
+    return limits;
+  }
+  crate::gpu::with_gpu(|gpu| DeviceLimits {
+    vertex_attribs: gpu.max_vertex_attribs,
+    texture_units: (
       gpu.max_fragment_textures,
       gpu.max_vertex_textures,
       gpu.max_combined_textures,
-    )
+    ),
   })
-  .unwrap_or_else(|| crate::texture::unit_limits(8))
+  .unwrap_or_else(|| DeviceLimits {
+    vertex_attribs: 8,
+    texture_units: crate::texture::unit_limits(8),
+  })
 }
 
 /// The variable declared by a `for` initializer is in scope for the body.
@@ -25801,5 +25824,24 @@ void main() {
     let skipped = "precision mediump float;\n#if 0\nvec4 yz_frag_color;\n#endif\nvoid main() {\n  struct { float a; } anonymous;\n  anonymous.a = 1.0;\n  gl_FragColor = vec4(anonymous.a);\n}\n";
     compile_shader(skipped, Stage::Fragment, false, ShaderCaps::default())
       .unwrap_or_else(|error| panic!("{error}"));
+  }
+
+  #[test]
+  fn the_compiler_thread_sees_the_device_limits() {
+    COMPILER_LIMITS.with(|slot| {
+      slot.set(Some(DeviceLimits {
+        vertex_attribs: 5,
+        texture_units: (6, 3, 9),
+      }))
+    });
+    let vertex = "attribute vec4 p;\nvarying vec4 v;\nvoid main() {\n  v = vec4(float(gl_MaxVertexAttribs), float(gl_MaxTextureImageUnits), float(gl_MaxVertexTextureImageUnits), float(gl_MaxCombinedTextureImageUnits));\n  gl_Position = p;\n}\n";
+    let compiled =
+      compile_shader(vertex, Stage::Vertex, false, ShaderCaps::default());
+    COMPILER_LIMITS.with(|slot| slot.set(None));
+    let compiled = compiled.unwrap_or_else(|error| panic!("{error}"));
+    assert!(
+      compiled.contains("vec4(float(5), float(6), float(3), float(9))"),
+      "{compiled}"
+    );
   }
 }
