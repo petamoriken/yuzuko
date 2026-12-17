@@ -190,11 +190,13 @@ pub struct StructSampler {
 
 /// A field of a `struct`. `columns` is 2, 3, or 4 when the declared type is
 /// a matrix with two rows. The emitted struct stores that many `vec4`s.
+/// `count` is the length of an array field, and zero otherwise.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StructField {
   pub name: String,
   pub type_name: String,
   pub columns: u8,
+  pub count: u32,
 }
 
 /// A `struct` lifted out of the shader so both stages can name it.
@@ -893,6 +895,9 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
     source.push_str(NEGATE_HELPERS);
   }
   source.push_str(&struct_matrix_helpers(input.plan));
+  for def in &input.plan.structs {
+    source.push_str(&struct_array_helpers(def));
+  }
   if input.plan.default_binding.is_some() && !extracted.members.is_empty() {
     source.push_str(&emit_default_block(input.plan));
     source.push_str(&two_row_array_loaders(input.plan));
@@ -2502,9 +2507,10 @@ fn lower_struct_equality(
       && let Some(first) = next_significant(&tokens, index + 2)
       && let Some((start, left)) =
         array_operand_before(&tokens, last, &declared, &lengths, plan)
-      && let Some(end) = array_operand_end(&tokens, first)
-      && let Some(right) =
-        array_operand_at(&tokens, first, &declared, &lengths, plan)
+          .or_else(|| field_array_before(&tokens, last, &declared, plan))
+      && let Some((end, right)) = array_operand_end(&tokens, first)
+        .zip(array_operand_at(&tokens, first, &declared, &lengths, plan))
+        .or_else(|| field_array_at(&tokens, first, &declared, plan))
       && left == right
     {
       if classify_type(&left.0).is_none() {
@@ -2583,6 +2589,135 @@ fn array_operand_before(
   };
   let operand = array_operand_at(tokens, start, declared, lengths, plan)?;
   (array_operand_end(tokens, start)? == last + 1).then_some((start, operand))
+}
+
+/// An array field of a struct variable or uniform: `s.a`, `s.list[1].a`,
+/// or `u[0].a`. `first` is the variable, and `end` follows the last field.
+fn field_array_operand(
+  tokens: &[Tok],
+  first: usize,
+  end: usize,
+  declared: &Declarations,
+  plan: &Plan,
+) -> Option<ArrayOperand> {
+  let Tok::Ident(name) = &tokens[first] else {
+    return None;
+  };
+  if prev_is_member(tokens, first) {
+    return None;
+  }
+  let (mut type_name, mut count) = match declared.uses.get(first) {
+    Some(Some(found)) => (found.type_name.clone(), None),
+    _ => {
+      let member = plan.members.iter().find(|member| member.name == *name)?;
+      (
+        member.type_name.clone(),
+        member.array.then_some(member.count),
+      )
+    }
+  };
+  let mut cursor = first + 1;
+  let mut field = false;
+  while cursor < end {
+    let at = next_significant(tokens, cursor).filter(|at| *at < end)?;
+    match tokens[at] {
+      Tok::Sym('[') => {
+        count = None;
+        field = false;
+        cursor = matching_bracket(tokens, at)? + 1;
+      }
+      Tok::Sym('.') => {
+        let field_at = next_significant(tokens, at + 1)?;
+        let Tok::Ident(field_name) = &tokens[field_at] else {
+          return None;
+        };
+        let def = plan.structs.iter().find(|def| def.name == type_name)?;
+        let found = struct_field_types(&def.source)
+          .into_iter()
+          .find(|candidate| candidate.name == *field_name)?;
+        type_name = found.type_name;
+        count = found.count;
+        field = true;
+        cursor = field_at + 1;
+      }
+      _ => return None,
+    }
+  }
+  field.then_some(())?;
+  Some((type_name, count?))
+}
+
+/// The end of a chain of elements and fields that starts at `first`.
+fn field_chain_end(tokens: &[Tok], first: usize) -> usize {
+  let mut end = first + 1;
+  while let Some(at) = next_significant(tokens, end) {
+    match tokens[at] {
+      Tok::Sym('[') => match matching_bracket(tokens, at) {
+        Some(close) => end = close + 1,
+        None => break,
+      },
+      Tok::Sym('.') => {
+        let Some(field_at) = next_significant(tokens, at + 1) else {
+          break;
+        };
+        if !matches!(tokens[field_at], Tok::Ident(_))
+          || next_significant(tokens, field_at + 1)
+            .is_some_and(|open| matches!(tokens[open], Tok::Sym('(')))
+        {
+          break;
+        }
+        end = field_at + 1;
+      }
+      _ => break,
+    }
+  }
+  end
+}
+
+fn field_array_at(
+  tokens: &[Tok],
+  first: usize,
+  declared: &Declarations,
+  plan: &Plan,
+) -> Option<(usize, ArrayOperand)> {
+  let end = field_chain_end(tokens, first);
+  let operand = field_array_operand(tokens, first, end, declared, plan)?;
+  Some((end, operand))
+}
+
+/// The array field operand that ends at `last`, and where it starts.
+fn field_array_before(
+  tokens: &[Tok],
+  last: usize,
+  declared: &Declarations,
+  plan: &Plan,
+) -> Option<(usize, ArrayOperand)> {
+  if !matches!(tokens[last], Tok::Ident(_)) {
+    return None;
+  }
+  let mut start = last;
+  while let Some(prev) = prev_significant(tokens, start) {
+    match tokens[prev] {
+      Tok::Sym('.') => {
+        let before = prev_significant(tokens, prev)?;
+        start = match tokens[before] {
+          Tok::Ident(_) => before,
+          Tok::Sym(']') => {
+            let open = matching_open_bracket(tokens, before)?;
+            let name = prev_significant(tokens, open)?;
+            matches!(tokens[name], Tok::Ident(_)).then_some(name)?
+          }
+          _ => return None,
+        };
+      }
+      _ => break,
+    }
+  }
+  if start == last {
+    return None;
+  }
+  let operand = field_array_operand(tokens, start, last + 1, declared, plan)?;
+  (field_chain_end(tokens, start) == last + 1).then_some((start, operand))
 }
 
 /// The end of the whole array operand that starts at `first`.
@@ -7822,6 +7957,67 @@ fn matrix_columns(type_name: &str) -> Option<u8> {
   two_row_matrix(ty).map(|(columns, _)| columns)
 }
 
+fn has_array_field(def: &StructDef) -> bool {
+  def
+    .fields
+    .iter()
+    .any(|field| field.columns == 0 && field.count > 0)
+}
+
+/// naga lays an array field out with a std140 stride, so it is not the
+/// type of an array value. `yz_make_<S>` builds the struct, `yz_get_<S>_<f>`
+/// reads the field as a value, and `yz_set_<S>_<f>` assigns one, each by
+/// element.
+fn struct_array_helpers(def: &StructDef) -> String {
+  if !has_array_field(def) {
+    return String::new();
+  }
+  let name = &def.name;
+  let mut params = Vec::new();
+  let mut stores = Vec::new();
+  let mut source = String::new();
+  for (index, field) in def.fields.iter().enumerate() {
+    let ty = &field.type_name;
+    let f = &field.name;
+    if field.columns > 0 {
+      params.push(format!("{ty} p{index}"));
+      stores.push(format!("r.{f} = {}(p{index});", pack_name(field.columns)));
+      continue;
+    }
+    if field.count == 0 {
+      params.push(format!("{ty} p{index}"));
+      stores.push(format!("r.{f} = p{index};"));
+      continue;
+    }
+    let count = field.count;
+    params.push(format!("{ty} p{index}[{count}]"));
+    let reads = (0..count)
+      .map(|at| format!("v.{f}[{at}]"))
+      .collect::<Vec<_>>()
+      .join(", ");
+    let copy = |target: &str, value: &str| {
+      (0..count)
+        .map(|at| format!("{target}.{f}[{at}] = {value}[{at}];"))
+        .collect::<Vec<_>>()
+        .join(" ")
+    };
+    stores.push(copy("r", &format!("p{index}")));
+    source.push_str(&format!(
+      "{ty}[{count}] yz_get_{name}_{f}({name} v) {{ return {ty}[{count}]({reads}); }}\n"
+    ));
+    source.push_str(&format!(
+      "{ty}[{count}] yz_set_{name}_{f}(inout {name} v, {ty} x[{count}]) {{ {} return x; }}\n",
+      copy("v", "x")
+    ));
+  }
+  source.push_str(&format!(
+    "{name} yz_make_{name}({}) {{ {name} r; {} return r; }}\n",
+    params.join(", "),
+    stores.join(" ")
+  ));
+  source
+}
+
 fn struct_matrix_helpers(plan: &Plan) -> String {
   let mut need = [false; 5];
   for def in &plan.structs {
@@ -7892,9 +8088,12 @@ fn prev_code(tokens: &[Tok], index: usize) -> Option<usize> {
 fn rewrite_struct_matrix_fields(
   tokens: &[Tok],
 ) -> Result<(Vec<Tok>, Vec<StructField>), String> {
-  let has_matrix = tokens.iter().any(
-    |token| matches!(token, Tok::Ident(name) if matrix_columns(name).is_some()),
-  );
+  // An array field is recorded too: naga gives it a std140 stride, so a
+  // value of the shader's array type is copied in by element.
+  let has_matrix = tokens.iter().any(|token| {
+    matches!(token, Tok::Ident(name) if matrix_columns(name).is_some())
+      || matches!(token, Tok::Sym('['))
+  });
   if !has_matrix {
     return Ok((tokens.to_vec(), Vec::new()));
   }
@@ -8001,6 +8200,7 @@ fn rewrite_matrix_declarators(
       name: name.clone(),
       type_name: type_name.to_string(),
       columns,
+      count: 0,
     });
     out.push(Tok::Ident(name));
     out.push(Tok::Sym('['));
@@ -8042,18 +8242,27 @@ fn record_plain_fields(
     let Tok::Ident(name) = &tokens[name_at] else {
       break;
     };
-    fields.push(StructField {
-      name: name.clone(),
-      type_name: type_name.to_string(),
-      columns: 0,
-    });
+    let mut count = 0;
     cursor = name_at + 1;
     if let Some(open) = next_code(tokens, cursor).filter(|at| *at < end)
       && matches!(tokens[open], Tok::Sym('['))
       && let Some(close) = matching_bracket(tokens, open)
     {
+      count = next_code(tokens, open + 1)
+        .filter(|at| *at < close)
+        .and_then(|at| match &tokens[at] {
+          Tok::Num(text) => int_literal(text),
+          _ => None,
+        })
+        .unwrap_or(0);
       cursor = close + 1;
     }
+    fields.push(StructField {
+      name: name.clone(),
+      type_name: type_name.to_string(),
+      columns: 0,
+      count,
+    });
     let Some(sep) = next_code(tokens, cursor).filter(|at| *at < end) else {
       break;
     };
@@ -8069,11 +8278,12 @@ fn rewrite_struct_matrix_uses(
   tokens: &[Tok],
   plan: &Plan,
 ) -> Result<Vec<Tok>, String> {
-  if plan
-    .structs
-    .iter()
-    .all(|def| def.fields.iter().all(|field| field.columns == 0))
-  {
+  if plan.structs.iter().all(|def| {
+    def
+      .fields
+      .iter()
+      .all(|field| field.columns == 0 && field.count == 0)
+  }) {
     return Ok(tokens.to_vec());
   }
   let declared = resolve_declarations(tokens, &plan.structs);
@@ -8179,7 +8389,14 @@ impl MatrixFields<'_> {
       return Ok(None);
     }
     let pack = args.len() == def.fields.len();
-    out.push(Tok::Ident(name.clone()));
+    // The helper copies each array field in by element and packs each
+    // two-row matrix itself.
+    let make = pack && has_array_field(def);
+    if make {
+      out.push(Tok::Ident(format!("yz_make_{name}")));
+    } else {
+      out.push(Tok::Ident(name.clone()));
+    }
     out.push(Tok::Sym('('));
     for (index, (start, stop)) in args.into_iter().enumerate() {
       if index > 0 {
@@ -8187,7 +8404,11 @@ impl MatrixFields<'_> {
         out.push(Tok::Space(" ".to_string()));
       }
       let rewritten = self.rewritten(start, stop)?;
-      let columns = if pack { def.fields[index].columns } else { 0 };
+      let columns = if pack && !make {
+        def.fields[index].columns
+      } else {
+        0
+      };
       if columns > 0 {
         out.extend(pack_call(columns, rewritten));
       } else {
@@ -8240,13 +8461,25 @@ impl MatrixFields<'_> {
       access.push(Tok::Sym(')'));
       (access, ret.clone(), close + 1)
     } else {
-      let Some(declared) = &self.declared.uses[at] else {
-        return Ok(None);
+      // A local, or else a struct uniform the block stores as declared.
+      let type_name = match &self.declared.uses[at] {
+        Some(declared) => declared.type_name.clone(),
+        None => {
+          let Some(member) = self.plan.members.iter().find(|member| {
+            member.name == *name && member.ty == TypeKind::Struct
+          }) else {
+            return Ok(None);
+          };
+          if stored_bool_structs(self.plan).contains(&member.type_name) {
+            return Ok(None);
+          }
+          member.type_name.clone()
+        }
       };
-      if self.struct_def(&declared.type_name).is_none() {
+      if self.struct_def(&type_name).is_none() {
         return Ok(None);
       }
-      (vec![tokens[at].clone()], declared.type_name.clone(), at + 1)
+      (vec![tokens[at].clone()], type_name, at + 1)
     };
     loop {
       if let Some(open) = self.code_before(cursor, end)
@@ -8279,6 +8512,11 @@ impl MatrixFields<'_> {
       }) else {
         return Ok(None);
       };
+      if field.columns == 0 && field.count > 0 {
+        return self
+          .array_use(access, &ty, field_name, field_at + 1, end, out)
+          .map(Some);
+      }
       access.push(Tok::Sym('.'));
       access.push(Tok::Ident(field_name.clone()));
       if field.columns > 0 {
@@ -8293,6 +8531,48 @@ impl MatrixFields<'_> {
       ty = field.type_name.clone();
       cursor = field_at + 1;
     }
+  }
+
+  /// An array field read or assigned whole goes through `yz_get_` or
+  /// `yz_set_`. An element, `.length()`, or a field of an element keeps
+  /// the access. `base` is the struct.
+  fn array_use(
+    &self,
+    base: Vec<Tok>,
+    struct_name: &str,
+    field: &str,
+    next: usize,
+    end: usize,
+    out: &mut Vec<Tok>,
+  ) -> Result<usize, String> {
+    let tokens = self.tokens;
+    let after = self.code_before(next, end);
+    if after.is_some_and(|at| matches!(tokens[at], Tok::Sym('[' | '.'))) {
+      out.extend(base);
+      out.push(Tok::Sym('.'));
+      out.push(Tok::Ident(field.to_string()));
+      return Ok(next);
+    }
+    let assign = after.filter(|op| {
+      matches!(tokens[*op], Tok::Sym('='))
+        && !matches!(tokens.get(op + 1), Some(Tok::Sym('=')))
+    });
+    if let Some(op) = assign {
+      let stop = expression_end(tokens, op + 1, end);
+      out.push(Tok::Ident(format!("yz_set_{struct_name}_{field}")));
+      out.push(Tok::Sym('('));
+      out.extend(base);
+      out.push(Tok::Sym(','));
+      out.push(Tok::Space(" ".to_string()));
+      out.extend(self.rewritten(op + 1, stop)?);
+      out.push(Tok::Sym(')'));
+      return Ok(stop);
+    }
+    out.push(Tok::Ident(format!("yz_get_{struct_name}_{field}")));
+    out.push(Tok::Sym('('));
+    out.extend(base);
+    out.push(Tok::Sym(')'));
+    Ok(next)
   }
 
   fn matrix_use(
@@ -30442,5 +30722,21 @@ void main() {
     ] {
       assert!(names.contains(&name), "{name} in {names:?}");
     }
+  }
+
+  #[test]
+  fn an_array_field_is_built_read_and_assigned_by_element() {
+    let caps = ShaderCaps::default();
+    let vertex =
+      "#version 300 es\nin vec4 p;\nvoid main() { gl_Position = p; }\n";
+    let fragment = "#version 300 es\nprecision mediump float;\nstruct I { float k; };\nstruct S { float a[2]; I list[2]; mat2 m; };\nuniform S u;\nout vec4 o;\nfloat second(float x[2]) { return x[1]; }\nvoid main() {\n  S s = S(float[2](0.0, 1.0), I[2](I(0.0), I(1.0)), mat2(1.0));\n  float v[2] = s.a;\n  s.a = v;\n  s.list = I[2](I(1.0), I(0.0));\n  bool same = s.a == float[2](0.0, 1.0) && u.a != v;\n  o = vec4(second(s.a), s.list[0].k, s.m[0][0], same ? 1.0 : 0.0);\n}\n";
+    let (_, linked, _) =
+      link_sources(vertex, fragment, true, caps, caps, &HashMap::new())
+        .unwrap_or_else(|error| panic!("{error}"));
+    let flat = normalize_ws(&linked.source);
+    assert!(flat.contains("yz_make_S("), "{}", linked.source);
+    assert!(flat.contains("yz_get_S_a(s)"), "{}", linked.source);
+    assert!(flat.contains("yz_set_S_list(s,"), "{}", linked.source);
+    assert!(flat.contains("yz_get_S_a(u)"), "{}", linked.source);
   }
 }
