@@ -8439,7 +8439,7 @@ fn reject_aggregate_operators(
       Tok::Sym(')') => {
         calls.pop();
       }
-      Tok::Sym('?') if language.essl3 => {
+      Tok::Sym('?') => {
         if ternary_operand_is_aggregate(tokens, index, &scopes)? {
           return Err(
             "an array or a struct containing an array cannot be an operand of a ternary or sequence operator"
@@ -8447,9 +8447,7 @@ fn reject_aggregate_operators(
           );
         }
       }
-      Tok::Sym(',')
-        if language.essl3 && calls.last().copied() == Some(false) =>
-      {
+      Tok::Sym(',') if calls.last().copied() == Some(false) => {
         if sequence_operand_is_aggregate(tokens, index, &scopes) {
           return Err(
             "an array or a struct containing an array cannot be an operand of a ternary or sequence operator"
@@ -18543,6 +18541,64 @@ void main() {
     )
     .expect("float unary plus");
     assert!(compiled.contains("yz_frag_color"), "{compiled}");
+  }
+
+  #[test]
+  fn essl1_rejects_array_ternary_and_sequence() {
+    let caps = ShaderCaps::default();
+    let reject = |source: &str| {
+      let error = fragment(source, false, caps).expect_err(source);
+      assert!(
+        error
+          .contains("cannot be an operand of a ternary or sequence operator"),
+        "{error}"
+      );
+    };
+    reject(
+      "\
+precision mediump float;
+void main() {
+  float a[3];
+  float b[3];
+  float c[3] = true ? a : b;
+}
+",
+    );
+    reject(
+      "\
+precision mediump float;
+struct MyStruct { bool a[3]; };
+void main() {
+  MyStruct b;
+  MyStruct c;
+  MyStruct d = true ? b : c;
+}
+",
+    );
+    reject(
+      "\
+precision mediump float;
+void main() {
+  float a[3];
+  float b[3] = (true, a);
+}
+",
+    );
+    let kept = "\
+precision mediump float;
+struct Plain { float x; };
+void main() {
+  float a[3];
+  float x = true ? a[0] : 1.0;
+  float y = (1.0, 2.0);
+  Plain p;
+  Plain q;
+  Plain r = true ? p : q;
+  gl_FragColor = vec4(x, y, r.x, 1.0);
+}
+";
+    fragment(kept, false, caps)
+      .expect("a scalar ternary and a plain struct compile");
   }
 
   #[test]
