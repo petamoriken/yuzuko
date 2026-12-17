@@ -21598,21 +21598,32 @@ fn lower_scalar_geometry(tokens: Vec<Tok>, plan: &Plan) -> (Vec<Tok>, String) {
       _ => {}
     }
   }
-  let (out, used) = rewrite_scalar_geometry(&tokens, &floats, &vectors);
+  let (out, used) = rewrite_scalar_geometry(&tokens, &floats, &vectors, false);
   (out, used.source())
 }
 
+/// `inline` is set inside a `const` declaration, where a helper call is
+/// not a constant expression.
 fn rewrite_scalar_geometry(
   tokens: &[Tok],
   floats: &HashSet<String>,
   vectors: &HashSet<String>,
+  inline: bool,
 ) -> (Vec<Tok>, ScalarGeom) {
   let mut out = Vec::with_capacity(tokens.len());
   let mut used = ScalarGeom::default();
   let mut index = 0;
+  // A `const` qualifier starts a declaration whose initializers end at
+  // `;`. One on a parameter ends at the body's `{`.
+  let mut in_const = inline;
   while index < tokens.len() {
+    match &tokens[index] {
+      Tok::Ident(word) if word == "const" => in_const = true,
+      Tok::Sym(';' | '{') if !inline => in_const = false,
+      _ => {}
+    }
     if let Some((call, next, call_used)) =
-      scalar_geometry_call(tokens, index, floats, vectors)
+      scalar_geometry_call(tokens, index, floats, vectors, in_const)
     {
       out.extend(call);
       used.merge(call_used);
@@ -21630,6 +21641,7 @@ fn scalar_geometry_call(
   index: usize,
   floats: &HashSet<String>,
   vectors: &HashSet<String>,
+  inline: bool,
 ) -> Option<(Vec<Tok>, usize, ScalarGeom)> {
   let Tok::Ident(name) = &tokens[index] else {
     return None;
@@ -21648,7 +21660,8 @@ fn scalar_geometry_call(
   let mut used = ScalarGeom::default();
   let mut rewritten = Vec::with_capacity(args.len());
   for arg in &args {
-    let (next, arg_used) = rewrite_scalar_geometry(arg, floats, vectors);
+    let (next, arg_used) =
+      rewrite_scalar_geometry(arg, floats, vectors, inline);
     used.merge(arg_used);
     rewritten.push(next);
   }
@@ -21656,6 +21669,10 @@ fn scalar_geometry_call(
     && rewritten
       .iter()
       .all(|arg| expr_is_scalar(arg, floats, vectors));
+  if scalar && inline {
+    let text = inline_geometry(kind, &rewritten);
+    return Some((tokenize(&text).ok()?, end, used));
+  }
   let mut call = Vec::new();
   if scalar {
     mark_geometry(&mut used, kind);
@@ -21672,6 +21689,34 @@ fn scalar_geometry_call(
   }
   call.push(Tok::Sym(')'));
   Some((call, end, used))
+}
+
+/// The scalar form as one constant expression. naga does not fold `?:`,
+/// so a choice is a `step`. An argument may appear more than once, which a
+/// constant expression allows.
+fn inline_geometry(kind: GeomKind, args: &[Vec<Tok>]) -> String {
+  let arg = |at: usize| format!("({})", emit_tokens(&args[at]).trim());
+  match kind {
+    GeomKind::Dot => format!("({} * {})", arg(0), arg(1)),
+    GeomKind::Normalize => format!("({} / abs{})", arg(0), arg(0)),
+    GeomKind::FaceForward => format!(
+      "({} * (1.0 - 2.0 * step(0.0, {} * {})))",
+      arg(0),
+      arg(2),
+      arg(1)
+    ),
+    GeomKind::Reflect => {
+      format!("({i} - 2.0 * {n} * {i} * {n})", i = arg(0), n = arg(1))
+    }
+    GeomKind::Refract => {
+      let (i, n, eta) = (arg(0), arg(1), arg(2));
+      let d = format!("({n} * {i})");
+      let k = format!("(1.0 - {eta} * {eta} * (1.0 - {d} * {d}))");
+      format!(
+        "(step(0.0, {k}) * ({eta} * {i} - ({eta} * {d} + sqrt(max({k}, 0.0))) * {n}))"
+      )
+    }
+  }
 }
 
 #[derive(Clone, Copy)]
@@ -31521,5 +31566,16 @@ void main() {
     let plain = "precision mediump float;\nvoid main() { float a[4]; a[1] = 1.0; gl_FragColor = vec4(a[1]); }\n";
     compile_shader(plain, Stage::Fragment, false, caps)
       .unwrap_or_else(|error| panic!("{error}"));
+  }
+
+  #[test]
+  fn a_scalar_geometry_call_in_a_constant_is_inlined() {
+    let caps = ShaderCaps::default();
+    let fragment = "precision mediump float;\nconst float d = dot(2.0, 3.0);\nconst float n = normalize(-2.0), f = faceforward(1.0, 1.0, -1.0);\nconst float r = reflect(1.0, 1.0), t = refract(1.0, 1.0, 0.5);\nfloat g(const float x) { return dot(x, x); }\nvoid main() { const float l = dot(1.0, 1.0); gl_FragColor = vec4(d, n + f + r + t, g(l), 1.0); }\n";
+    let compiled = compile_shader(fragment, Stage::Fragment, false, caps)
+      .unwrap_or_else(|error| panic!("{error}"));
+    assert!(compiled.contains("((2.0) * (3.0))"), "{compiled}");
+    assert!(compiled.contains("yz_dot_scalar(x"), "{compiled}");
+    assert!(compiled.contains("((1.0) * (1.0))"), "{compiled}");
   }
 }
