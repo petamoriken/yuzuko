@@ -842,7 +842,7 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   // every component. Extra components of the argument that fills the matrix
   // are dropped. Each argument is still evaluated once, from left to right.
   let (tokens, wide_matrix) =
-    lower_wide_matrix_constructors(&tokens, &language)?;
+    lower_wide_matrix_constructors(&tokens, &language, input.plan)?;
   // naga compares a parameter's type by its fields. Two overloads whose
   // parameters are different struct types, with the same fields, are one
   // function. Each overload is renamed, and each call follows the struct
@@ -19054,7 +19054,10 @@ struct MatrixTake {
 fn lower_wide_matrix_constructors(
   tokens: &[Tok],
   language: &Language,
+  plan: &Plan,
 ) -> Result<(Vec<Tok>, String), String> {
+  let declared = resolve_declarations(tokens, &plan.structs);
+  let types = ValueTypes::new(tokens, &declared, plan);
   let mut macros = syntax_macros(language.draw_buffers);
   if language.derivative_macro {
     macros.insert("GL_OES_standard_derivatives".to_string(), object_macro("1"));
@@ -19109,7 +19112,9 @@ fn lower_wide_matrix_constructors(
       }
       _ => {}
     }
-    if live && let Some(parts) = wide_matrix_parts(tokens, index, &scopes) {
+    if live
+      && let Some(parts) = wide_matrix_parts(tokens, index, &scopes, &types)
+    {
       let name = wide_matrix_helper(&mut helpers, &mut helper_source, &parts);
       out.push(Tok::Ident(name));
       index += 1;
@@ -19125,6 +19130,7 @@ fn wide_matrix_parts(
   tokens: &[Tok],
   index: usize,
   scopes: &[HashMap<String, Bound>],
+  types: &ValueTypes<'_>,
 ) -> Option<(String, Vec<MatrixTake>)> {
   if !matrix_type_name(tokens, index) {
     return None;
@@ -19150,7 +19156,8 @@ fn wide_matrix_parts(
     if remaining == 0 {
       return None;
     }
-    let shape = arg_result_shape(tokens, start, end, scopes)?;
+    let shape = arg_result_shape(tokens, start, end, scopes)
+      .or_else(|| types.shape(start, end))?;
     let type_name = shape_type_name(shape)?;
     let take = shape.size.min(remaining);
     partial |= take < shape.size;
@@ -19165,6 +19172,233 @@ fn wide_matrix_parts(
     return None;
   }
   Some((matrix.clone(), parts))
+}
+
+/// Types of expressions by declaration: a variable, a uniform, a call of a
+/// constructor or a user function, an element, a field, a swizzle, and
+/// arithmetic of scalars and vectors.
+struct ValueTypes<'a> {
+  tokens: &'a [Tok],
+  declared: &'a Declarations,
+  plan: &'a Plan,
+  /// Declaration ids of arrays.
+  arrays: HashSet<usize>,
+}
+
+impl<'a> ValueTypes<'a> {
+  fn new(
+    tokens: &'a [Tok],
+    declared: &'a Declarations,
+    plan: &'a Plan,
+  ) -> Self {
+    let mut seen = HashSet::new();
+    let mut arrays = HashSet::new();
+    for (at, found) in declared.uses.iter().enumerate() {
+      let Some(found) = found else {
+        continue;
+      };
+      // The first token of a declaration is its declarator.
+      if seen.insert(found.id)
+        && (next_significant(tokens, at + 1)
+          .is_some_and(|next| matches!(tokens[next], Tok::Sym('[')))
+          || prev_significant(tokens, at)
+            .is_some_and(|prev| matches!(tokens[prev], Tok::Sym(']'))))
+      {
+        arrays.insert(found.id);
+      }
+    }
+    Self {
+      tokens,
+      declared,
+      plan,
+      arrays,
+    }
+  }
+
+  fn shape(&self, start: usize, end: usize) -> Option<ExprShape> {
+    let (type_name, array) = self.value(start, end)?;
+    if array {
+      return None;
+    }
+    classify_type(&type_name).and_then(shape_of)
+  }
+
+  /// The type name of `tokens[start..end]`, and whether it is an array.
+  fn value(&self, start: usize, end: usize) -> Option<(String, bool)> {
+    let tokens = self.tokens;
+    let first = next_significant(tokens, start).filter(|at| *at < end)?;
+    let last = (start..end)
+      .rev()
+      .find(|at| !matches!(tokens[*at], Tok::Space(_) | Tok::Line(_)))?;
+    if matches!(tokens[first], Tok::Sym('('))
+      && matching_close(tokens, first) == Some(last)
+    {
+      return self.value(first + 1, last);
+    }
+    if let Some(op) = self.split_operator(first, last + 1) {
+      let (left, left_array) = self.value(first, op)?;
+      let (right, right_array) = self.value(op + 1, last + 1)?;
+      if left_array || right_array {
+        return None;
+      }
+      let left_kind = classify_type(&left)?;
+      let right_kind = classify_type(&right)?;
+      return match (left_kind, right_kind) {
+        (TypeKind::Scalar(_), TypeKind::Vector { .. }) => Some((right, false)),
+        (TypeKind::Vector { .. }, TypeKind::Scalar(_)) => Some((left, false)),
+        _ if left == right && !matches!(left_kind, TypeKind::Matrix { .. }) => {
+          Some((left, false))
+        }
+        _ => None,
+      };
+    }
+    if matches!(tokens[first], Tok::Sym('-' | '+'))
+      && !same_adjacent(tokens, first)
+    {
+      return self.value(first + 1, last + 1);
+    }
+    let (mut type_name, mut array, mut cursor) = self.primary(first)?;
+    while cursor <= last {
+      let at = next_significant(tokens, cursor).filter(|at| *at <= last)?;
+      match &tokens[at] {
+        Tok::Sym('[') => {
+          let close = matching_bracket(tokens, at)?;
+          if array {
+            array = false;
+          } else {
+            type_name = match classify_type(&type_name)? {
+              TypeKind::Vector { scalar, .. } => {
+                shape_type_name(ExprShape { scalar, size: 1 })?.to_string()
+              }
+              TypeKind::Matrix { rows, .. } => column_type(rows).to_string(),
+              _ => return None,
+            };
+          }
+          cursor = close + 1;
+        }
+        Tok::Sym('.') => {
+          let field_at = next_significant(tokens, at + 1)?;
+          let Tok::Ident(field) = &tokens[field_at] else {
+            return None;
+          };
+          if array {
+            return None;
+          }
+          if let Some(def) =
+            self.plan.structs.iter().find(|def| def.name == type_name)
+          {
+            if def
+              .fields
+              .iter()
+              .any(|stored| stored.name == *field && stored.columns > 0)
+            {
+              return None;
+            }
+            let found = struct_field_types(&def.source)
+              .into_iter()
+              .find(|candidate| candidate.name == *field)?;
+            type_name = found.type_name;
+            array = found.count.is_some();
+          } else {
+            let Some(TypeKind::Vector { scalar, .. }) =
+              classify_type(&type_name)
+            else {
+              return None;
+            };
+            let size = swizzle_width(field)?;
+            type_name =
+              shape_type_name(ExprShape { scalar, size })?.to_string();
+          }
+          cursor = field_at + 1;
+        }
+        _ => return None,
+      }
+    }
+    Some((type_name, array))
+  }
+
+  /// A variable, a uniform, a literal, or a call, and the token after it.
+  fn primary(&self, at: usize) -> Option<(String, bool, usize)> {
+    let tokens = self.tokens;
+    match &tokens[at] {
+      Tok::Num(text) => {
+        let unsigned = matches!(
+          tokens.get(at + 1),
+          Some(Tok::Ident(suffix)) if suffix == "u" || suffix == "U"
+        );
+        let type_name = if unsigned {
+          "uint"
+        } else if is_float_literal(text) {
+          "float"
+        } else {
+          "int"
+        };
+        Some((type_name.to_string(), false, at + 1 + usize::from(unsigned)))
+      }
+      Tok::Ident(name) => {
+        if let Some(open) = next_significant(tokens, at + 1)
+          && matches!(tokens[open], Tok::Sym('('))
+        {
+          let close = matching_close(tokens, open)?;
+          let type_name = if classify_type(name).is_some()
+            || self.plan.structs.iter().any(|def| def.name == *name)
+          {
+            name.clone()
+          } else {
+            self.declared.functions.get(name)?.clone()
+          };
+          return Some((type_name, false, close + 1));
+        }
+        if let Some(Some(found)) = self.declared.uses.get(at) {
+          return Some((
+            found.type_name.clone(),
+            self.arrays.contains(&found.id),
+            at + 1,
+          ));
+        }
+        let member = self
+          .plan
+          .members
+          .iter()
+          .find(|member| member.name == *name)?;
+        Some((member.type_name.clone(), member.array, at + 1))
+      }
+      _ => None,
+    }
+  }
+
+  /// The last top-level `+` or `-`, else the last `*` or `/`.
+  fn split_operator(&self, start: usize, end: usize) -> Option<usize> {
+    let tokens = self.tokens;
+    let mut depth = 0i32;
+    let mut additive = None;
+    let mut multiplicative = None;
+    for at in start..end {
+      match &tokens[at] {
+        Tok::Sym('(' | '[') => depth += 1,
+        Tok::Sym(')' | ']') => depth -= 1,
+        Tok::Sym(
+          '?' | ':' | ',' | '<' | '>' | '=' | '!' | '&' | '|' | '^' | '%',
+        ) if depth == 0 => {
+          return None;
+        }
+        Tok::Sym(op @ ('+' | '-' | '*' | '/'))
+          if depth == 0
+            && at > start
+            && !same_adjacent(tokens, at)
+            && follows_expression(tokens, at) =>
+        {
+          if matches!(op, '+' | '-') {
+            additive = Some(at);
+          } else {
+            multiplicative = Some(at);
+          }
+        }
+        _ => {}
+      }
+    }
+    additive.or(multiplicative)
+  }
 }
 
 fn wide_matrix_helper(
@@ -28895,6 +29129,23 @@ void main() {
       );
       compile_shader(&source, Stage::Fragment, false, ShaderCaps::default())
         .unwrap_or_else(|error| panic!("{body}: {error}"));
+    }
+  }
+
+  #[test]
+  fn a_matrix_takes_part_of_a_typed_vector_argument() {
+    let caps = ShaderCaps::default();
+    for body in [
+      "vec3 f(float x) { return vec3(x, 2.0, 3.0); } void main() { mat2 m = mat2(f(u), f(4.0)); gl_FragColor = vec4(m[0], m[1]); }",
+      "struct S { vec3 v; }; void main() { S s = S(vec3(u, 2.0, 3.0)); mat2 m = mat2(s.v, s.v); gl_FragColor = vec4(m[0], m[1]); }",
+      "void main() { vec3 a[2]; a[0] = vec3(u); a[1] = vec3(2.0); mat2 m = mat2(a[0], a[1]); gl_FragColor = vec4(m[0], m[1]); }",
+      "void main() { vec3 a = vec3(u); mat2 m = mat2(a * 2.0, a + 1.0); gl_FragColor = vec4(m[0], m[1]); }",
+    ] {
+      let source =
+        format!("precision mediump float;\nuniform float u;\n{body}\n");
+      let compiled = compile_shader(&source, Stage::Fragment, false, caps)
+        .unwrap_or_else(|error| panic!("{body}: {error}"));
+      assert!(compiled.contains("yz_mat_ctor_"), "{compiled}");
     }
   }
 }
