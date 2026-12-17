@@ -183,6 +183,25 @@ Yuzuko.test("a struct uniform reads each element of an array field", () => {
   assert(gl.getUniform(program, second) === true, "getUniform");
 });
 
+Yuzuko.test("a struct varying carries matrix and array fields", () => {
+  const gl = new OffscreenCanvas(1, 1).getContext("webgl2");
+  assert(gl, "context");
+  const struct = "struct S { mat2 m; float a[2]; vec2 c; };\n";
+  const program = link(
+    gl,
+    "#version 300 es\nin vec2 a_pos;\n" + struct
+      + "out S v;\nout float w;\n"
+      + "void main(){ v = S(mat2(1.0), float[2](0.0, 1.0), vec2(0.0)); v.c.y = 1.0; w = 1.0;"
+      + " gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+    "#version 300 es\nprecision mediump float;\n" + struct
+      + "in S v;\nin float w;\nout vec4 o;\n"
+      + "void main(){ S s = v; o = vec4(s.m[1][1], v.a[1], v.c.y * w, 1.0); }\n",
+  );
+  bindTriangle(gl, program);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  equal(read(gl, 1, 1), [255, 255, 255, 255], "fields");
+});
+
 Yuzuko.test("buffer writes and disabled attributes reach the next draw", () => {
   const gl = new OffscreenCanvas(1, 1).getContext("webgl2");
   assert(gl, "context");

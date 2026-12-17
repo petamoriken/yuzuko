@@ -674,6 +674,7 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   // An ESSL variable, function, or struct with that name takes another.
   let tokens = rename_desktop_keywords(&tokens, input.plan, language.essl3);
   let tokens = rename_shadowed_locals(&tokens, input.plan);
+  let tokens = flatten_struct_varyings(&tokens, input.plan, input.stage)?;
   let (tokens, compared, compared_arrays) =
     lower_struct_equality(tokens, input.plan);
   let tokens = rename_sampler_overloads(&tokens, input.plan)?;
@@ -8308,6 +8309,201 @@ fn record_plain_fields(
     }
     break;
   }
+}
+
+/// A vertex output or fragment input of a struct type.
+struct StructVarying {
+  /// The qualifiers through the type, and the declaration's end after `;`.
+  start: usize,
+  end: usize,
+  qualifiers: Vec<Tok>,
+  name: String,
+  id: usize,
+  type_name: String,
+  /// Each field's declared type, name, and array length.
+  fields: Vec<(String, String, Option<u32>)>,
+}
+
+/// naga gives each field of a struct varying the next location, so a
+/// matrix field, which takes several, overlaps the next field, and naga
+/// rejects a matrix in an interface. Every struct varying also took
+/// location 0 next to the other varyings. GLSL ES 3.00 allows only
+/// scalars, vectors, and matrices in one, so each field becomes its own
+/// varying `yz_<v>_<f>`. `v.f` names that varying, a whole read builds
+/// the struct, and `v = value;` assigns each field.
+fn flatten_struct_varyings(
+  tokens: &[Tok],
+  plan: &Plan,
+  stage: Stage,
+) -> Result<Vec<Tok>, String> {
+  let wanted = match stage {
+    Stage::Vertex => "out",
+    Stage::Fragment => "in",
+  };
+  let declared = resolve_declarations(tokens, &plan.structs);
+  let mut varyings = Vec::new();
+  let mut depth = 0i32;
+  let mut parens = 0i32;
+  for (index, token) in tokens.iter().enumerate() {
+    match token {
+      Tok::Sym('{') => depth += 1,
+      Tok::Sym('}') => depth -= 1,
+      Tok::Sym('(') => parens += 1,
+      Tok::Sym(')') => parens -= 1,
+      Tok::Ident(word) if depth == 0 && parens == 0 && word == wanted => {
+        if let Some(varying) = struct_varying_at(tokens, index, plan, &declared)
+        {
+          varyings.push(varying);
+        }
+      }
+      _ => {}
+    }
+  }
+  if varyings.is_empty() {
+    return Ok(tokens.to_vec());
+  }
+  let mut out = Vec::with_capacity(tokens.len());
+  let mut index = 0;
+  while index < tokens.len() {
+    if let Some(varying) = varyings.iter().find(|item| item.start == index) {
+      for (type_name, field, count) in &varying.fields {
+        out.extend(varying.qualifiers.iter().cloned());
+        out.push(Tok::Space(" ".to_string()));
+        out.push(Tok::Ident(type_name.clone()));
+        out.push(Tok::Space(" ".to_string()));
+        out.push(Tok::Ident(format!("yz_{}_{field}", varying.name)));
+        if let Some(count) = count {
+          out.push(Tok::Sym('['));
+          out.push(Tok::Num(count.to_string()));
+          out.push(Tok::Sym(']'));
+        }
+        out.push(Tok::Sym(';'));
+        out.push(Tok::Space("\n".to_string()));
+      }
+      index = varying.end;
+      continue;
+    }
+    let use_of = match &tokens[index] {
+      Tok::Ident(_) => declared.uses[index]
+        .as_ref()
+        .and_then(|found| varyings.iter().find(|item| item.id == found.id)),
+      _ => None,
+    };
+    let Some(varying) = use_of else {
+      out.push(tokens[index].clone());
+      index += 1;
+      continue;
+    };
+    let after = next_significant(tokens, index + 1);
+    if let Some(dot) = after.filter(|at| matches!(tokens[*at], Tok::Sym('.')))
+      && let Some(field_at) = next_significant(tokens, dot + 1)
+      && let Tok::Ident(field) = &tokens[field_at]
+      && varying.fields.iter().any(|(_, name, _)| name == field)
+    {
+      out.push(Tok::Ident(format!("yz_{}_{field}", varying.name)));
+      index = field_at + 1;
+      continue;
+    }
+    let assign = after.filter(|op| {
+      matches!(tokens[*op], Tok::Sym('='))
+        && !matches!(tokens.get(op + 1), Some(Tok::Sym('=')))
+    });
+    if let Some(op) = assign
+      && statement_starts_before(&out)
+    {
+      let stop = expression_end(tokens, op + 1, tokens.len());
+      if matches!(tokens.get(stop), Some(Tok::Sym(';'))) {
+        let value = format!("yz_{}_value", varying.name);
+        let mut text = format!("{{ {} {value} = ", varying.type_name);
+        text.push_str(&emit_tokens(&tokens[op + 1..stop]));
+        text.push(';');
+        for (_, field, _) in &varying.fields {
+          text.push_str(&format!(
+            " yz_{}_{field} = {value}.{field};",
+            varying.name
+          ));
+        }
+        text.push_str(" }");
+        out.extend(tokenize(&text)?);
+        index = stop + 1;
+        continue;
+      }
+    }
+    // A whole read builds the struct from its fields.
+    out.push(Tok::Ident(varying.type_name.clone()));
+    out.push(Tok::Sym('('));
+    for (at, (_, field, _)) in varying.fields.iter().enumerate() {
+      if at > 0 {
+        out.push(Tok::Sym(','));
+        out.push(Tok::Space(" ".to_string()));
+      }
+      out.push(Tok::Ident(format!("yz_{}_{field}", varying.name)));
+    }
+    out.push(Tok::Sym(')'));
+    index += 1;
+  }
+  Ok(out)
+}
+
+fn struct_varying_at(
+  tokens: &[Tok],
+  io_at: usize,
+  plan: &Plan,
+  declared: &Declarations,
+) -> Option<StructVarying> {
+  let start = qualifier_start(tokens, io_at);
+  let mut type_at = next_significant(tokens, io_at + 1)?;
+  while matches!(&tokens[type_at], Tok::Ident(word) if is_precision_word(word))
+  {
+    type_at = next_significant(tokens, type_at + 1)?;
+  }
+  let Tok::Ident(type_name) = &tokens[type_at] else {
+    return None;
+  };
+  let def = plan.structs.iter().find(|def| def.name == *type_name)?;
+  let name_at = next_significant(tokens, type_at + 1)?;
+  let Tok::Ident(name) = &tokens[name_at] else {
+    return None;
+  };
+  let semicolon = next_significant(tokens, name_at + 1)?;
+  if !matches!(tokens[semicolon], Tok::Sym(';')) {
+    return None;
+  }
+  let id = declared.uses.get(name_at)?.as_ref()?.id;
+  // A two-row matrix field is recorded with its declared type.
+  let mut fields = Vec::new();
+  for field in struct_field_types(&def.source) {
+    let recorded = def.fields.iter().find(|item| item.name == field.name);
+    // The source holds a packed matrix as one `vec4` per column. An
+    // array of such matrices is left to naga.
+    let (type_name, count) = match recorded {
+      Some(item) if item.columns > 0 => {
+        if field.count != Some(u32::from(item.columns)) {
+          return None;
+        }
+        (item.type_name.clone(), None)
+      }
+      _ => {
+        classify_type(&field.type_name)?;
+        (field.type_name, field.count)
+      }
+    };
+    fields.push((type_name, field.name, count));
+  }
+  if fields.is_empty() {
+    return None;
+  }
+  let mut qualifiers = tokens[start..=io_at].to_vec();
+  qualifiers.extend_from_slice(&tokens[io_at + 1..type_at]);
+  Some(StructVarying {
+    start,
+    end: semicolon + 1,
+    qualifiers,
+    name: name.clone(),
+    id,
+    type_name: type_name.clone(),
+    fields,
+  })
 }
 
 /// A function defined at the top level.
@@ -31253,5 +31449,35 @@ void main() {
     );
     assert!(flat.contains("yz_set_S_a(yz_v1, yz_t2);"), "{compiled}");
     assert!(flat.contains("2.0 * yz_out_0(1.0, s)"), "{compiled}");
+  }
+
+  #[test]
+  fn a_struct_varying_becomes_one_varying_per_field() {
+    let vertex = "#version 300 es\nin vec4 p;\nstruct S { mat2 m; float a[2]; };\nout S v;\nout vec4 w;\nvoid main() { v = S(mat2(1.0), float[2](0.0, 1.0)); w = p; gl_Position = p; }\n";
+    let fragment = "#version 300 es\nprecision mediump float;\nstruct S { mat2 m; float a[2]; };\nin S v;\nin vec4 w;\nout vec4 o;\nvoid main() { S s = v; o = vec4(s.m[0][0], v.a[1], w.x, 1.0); }\n";
+    let caps = ShaderCaps::default();
+    let (vs, fs, _) =
+      link_sources(vertex, fragment, true, caps, caps, &HashMap::new())
+        .unwrap_or_else(|error| panic!("{error}"));
+    let names = |vars: &[IoVar]| {
+      let mut names: Vec<_> = vars
+        .iter()
+        .map(|var| (var.name.clone(), var.location))
+        .collect();
+      names.sort();
+      names
+    };
+    let outputs = names(&vs.outputs);
+    let inputs = names(&fs.inputs);
+    assert!(
+      outputs.iter().any(|(name, _)| name == "yz_v_a"),
+      "{outputs:?}"
+    );
+    assert_eq!(outputs, inputs);
+    let mut locations: Vec<_> =
+      vs.outputs.iter().map(|var| var.location).collect();
+    locations.sort();
+    locations.dedup();
+    assert_eq!(locations.len(), vs.outputs.len(), "{outputs:?}");
   }
 }
