@@ -18309,23 +18309,92 @@ fn split_multi_declarators(tokens: &[Tok]) -> Vec<Tok> {
   let mut out = Vec::new();
   let mut i = 0;
   while i < tokens.len() {
+    // A statement starts at a token, so the `for` below is seen first.
+    if matches!(tokens[i], Tok::Space(_)) {
+      out.push(tokens[i].clone());
+      i += 1;
+      continue;
+    }
+    // A split for-init declaration is several statements, so they go
+    // before the loop, and a block keeps them scoped to it.
+    if matches!(&tokens[i], Tok::Ident(word) if word == "for")
+      && let Some(open) = next_significant(tokens, i + 1)
+      && matches!(tokens[open], Tok::Sym('('))
+      && let Some(init) = next_significant(tokens, open + 1)
+      && let Some(semi) = statement_semi(tokens, init)
+      && let Some(split) = split_declaration(tokens, init, semi)
+      && let Some(close) = matching_close(tokens, open)
+      && let Some(body) = next_significant(tokens, close + 1)
+      && let Some(end) = whole_statement_end(tokens, body)
+    {
+      out.push(Tok::Sym('{'));
+      out.extend(split);
+      out.extend(tokens[i..=open].iter().cloned());
+      out.extend(split_multi_declarators(&tokens[semi..end]));
+      out.push(Tok::Sym('}'));
+      i = end;
+      continue;
+    }
     let Some(semi) = statement_semi(tokens, i) else {
       out.push(tokens[i].clone());
       i += 1;
       continue;
     };
+    match split_declaration(tokens, i, semi) {
+      Some(split) => out.extend(split),
+      None => out.extend(tokens[i..=semi].iter().cloned()),
+    }
+    i = semi + 1;
+  }
+  out
+}
+
+/// The end, exclusive, of the statement that starts at `at`.
+fn whole_statement_end(tokens: &[Tok], at: usize) -> Option<usize> {
+  match &tokens[at] {
+    Tok::Sym('{') => Some(matching_close(tokens, at)? + 1),
+    Tok::Ident(word) if word == "if" => {
+      let open = next_significant(tokens, at + 1)?;
+      let close = matching_close(tokens, open)?;
+      let then = next_significant(tokens, close + 1)?;
+      let end = whole_statement_end(tokens, then)?;
+      match next_significant(tokens, end) {
+        Some(other) if matches!(&tokens[other], Tok::Ident(word) if word == "else") => {
+          whole_statement_end(tokens, next_significant(tokens, other + 1)?)
+        }
+        _ => Some(end),
+      }
+    }
+    Tok::Ident(word) if matches!(word.as_str(), "for" | "while" | "switch") => {
+      let open = next_significant(tokens, at + 1)?;
+      let close = matching_close(tokens, open)?;
+      whole_statement_end(tokens, next_significant(tokens, close + 1)?)
+    }
+    Tok::Ident(word) if word == "do" => {
+      let body = next_significant(tokens, at + 1)?;
+      let end = whole_statement_end(tokens, body)?;
+      Some(statement_semi(tokens, end)? + 1)
+    }
+    _ => Some(statement_semi(tokens, at)? + 1),
+  }
+}
+
+/// `type a[2], b;` as one declaration per name, when an array size would
+/// carry over to a later name. `None` keeps the statement.
+fn split_declaration(
+  tokens: &[Tok],
+  i: usize,
+  semi: usize,
+) -> Option<Vec<Tok>> {
+  let mut out = Vec::new();
+  {
     let splittable = !tokens[i..=semi]
       .iter()
       .any(|token| matches!(token, Tok::Line(_)))
       && depth0_comma(tokens, i, semi).is_some();
-    let Some(name_at) = splittable
+    let name_at = splittable
       .then(|| declarator_name(tokens, i, semi))
-      .flatten()
-    else {
-      out.extend(tokens[i..=semi].iter().cloned());
-      i = semi + 1;
-      continue;
-    };
+      .flatten()?;
     let mut declarators = Vec::new();
     let mut decl_start = name_at;
     let mut paren = 0i32;
@@ -18353,9 +18422,7 @@ fn split_multi_declarators(tokens: &[Tok]) -> Vec<Tok> {
         .any(|token| matches!(token, Tok::Sym('[')))
     });
     if !carries_array {
-      out.extend(tokens[i..=semi].iter().cloned());
-      i = semi + 1;
-      continue;
+      return None;
     }
     for declarator in declarators {
       out.extend(tokens[i..name_at].iter().cloned());
@@ -18367,9 +18434,8 @@ fn split_multi_declarators(tokens: &[Tok]) -> Vec<Tok> {
       out.extend(tokens[body..declarator.end].iter().cloned());
       out.push(Tok::Sym(';'));
     }
-    i = semi + 1;
   }
-  out
+  Some(out)
 }
 
 fn statement_semi(tokens: &[Tok], start: usize) -> Option<usize> {
@@ -29511,5 +29577,22 @@ void main() {
       compile_shader(nested, Stage::Fragment, true, ShaderCaps::default())
         .is_err()
     );
+  }
+
+  #[test]
+  fn a_for_init_array_list_is_declared_before_the_loop() {
+    for body in [
+      "float s = 0.0; for (float a[2] = float[2](1.0, 2.0), i = 0.0; i < u; i += 1.0) { s += a[1]; } o = vec4(s);",
+      "float s = 0.0; for (float a[2] = float[2](1.0, 2.0), i = 0.0; i < u; i += 1.0) if (i > 0.5) s += a[0]; else s -= a[1]; o = vec4(s);",
+    ] {
+      let source = format!(
+        "#version 300 es\nprecision mediump float;\nuniform float u;\nout vec4 o;\nvoid main() {{ {body} }}\n"
+      );
+      let compiled =
+        compile_shader(&source, Stage::Fragment, true, ShaderCaps::default())
+          .unwrap_or_else(|error| panic!("{body}: {error}"));
+      let flat = normalize_ws(&compiled);
+      assert!(flat.contains("for (; i < u;"), "{compiled}");
+    }
   }
 }
