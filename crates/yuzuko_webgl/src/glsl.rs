@@ -8381,6 +8381,16 @@ fn parse_declarators(
 ) -> Result<ParsedUniform, String> {
   let mut decls = Vec::new();
   let mut cursor = type_at + 1;
+  // GLSL ES 3.00 `uniform float[4] a, b;` makes every name an array.
+  let mut type_count = None;
+  if let Some(bracket) = next_significant(tokens, cursor)
+    && matches!(tokens[bracket], Tok::Sym('['))
+  {
+    let (length, close) =
+      uniform_array_length(tokens, bracket, tokens.len(), macros)?;
+    type_count = Some(length);
+    cursor = close + 1;
+  }
   loop {
     let name_at = next_significant(tokens, cursor)
       .ok_or_else(|| "expected a uniform name".to_string())?;
@@ -8395,11 +8405,14 @@ fn parse_declarators(
       return Err(format!("reserved identifier {name}"));
     }
     cursor = name_at + 1;
-    let mut count = 1u32;
-    let mut array = false;
+    let mut count = type_count.unwrap_or(1);
+    let mut array = type_count.is_some();
     if let Some(bracket) = next_significant(tokens, cursor)
       && matches!(tokens[bracket], Tok::Sym('['))
     {
+      if array {
+        return Err("an array of arrays is not allowed".to_string());
+      }
       array = true;
       let (length, close) =
         uniform_array_length(tokens, bracket, tokens.len(), macros)?;
@@ -29454,6 +29467,49 @@ void main() {
       flat.find("x = u * 2.0").expect("x")
         < flat.find("y = x + 1.0").expect("y"),
       "{compiled}"
+    );
+  }
+
+  #[test]
+  fn a_uniform_type_may_carry_the_array_size() {
+    let source = "#version 300 es\nprecision mediump float;\nout vec4 o;\nuniform float[4] a, b;\nvoid main() { o = vec4(a[1], b[3], 0.0, 1.0); }\n";
+    compile_shader(source, Stage::Fragment, true, ShaderCaps::default())
+      .unwrap_or_else(|error| panic!("{error}"));
+    let tokens = tokenize(source).expect("tokens");
+    let type_at = tokens
+      .iter()
+      .position(|token| matches!(token, Tok::Ident(word) if word == "float"))
+      .and_then(|at| {
+        tokens[at + 1..]
+          .iter()
+          .position(
+            |token| matches!(token, Tok::Ident(word) if word == "float"),
+          )
+          .map(|next| at + 1 + next)
+      })
+      .expect("uniform type");
+    let parsed = parse_declarators(
+      &tokens,
+      type_at,
+      "float",
+      TypeKind::Scalar(Scalar::Float),
+      &HashMap::new(),
+    )
+    .expect("declarators");
+    let UniformKind::Loose(members) = parsed.kind else {
+      panic!("loose uniforms");
+    };
+    assert_eq!(
+      members
+        .iter()
+        .map(|member| (member.name.as_str(), member.count, member.array))
+        .collect::<Vec<_>>(),
+      [("a", 4, true), ("b", 4, true)]
+    );
+    let nested = "#version 300 es\nprecision mediump float;\nout vec4 o;\nuniform float[4] a[2];\nvoid main() { o = vec4(1.0); }\n";
+    assert!(
+      compile_shader(nested, Stage::Fragment, true, ShaderCaps::default())
+        .is_err()
     );
   }
 }
