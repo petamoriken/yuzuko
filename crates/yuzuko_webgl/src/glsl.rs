@@ -502,7 +502,13 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
     input.stage == Stage::Fragment,
   )?;
   reject_webgl_reserved(&extracted.tokens)?;
-  let tokens = expand_infinite_float_literals(extracted.tokens);
+  let (tokens, needs_overflow) =
+    expand_infinite_float_literals(extracted.tokens);
+  let (tokens, overflow_ops) = if needs_overflow {
+    lower_overflow_arithmetic(tokens)
+  } else {
+    (tokens, OverflowOps::default())
+  };
   let lowered = lower_syntax(tokens, input.stage, language, input.plan)?;
   let frag_color = lowered.frag_color;
   let wrote_frag_color = lowered.wrote_frag_color;
@@ -691,6 +697,12 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
     if !body.ends_with('\n') {
       source.push('\n');
     }
+  }
+  if needs_overflow {
+    // Squaring `1e37` overflows f32. A direct infinite literal does not
+    // compile, and a multiplied pair of literals is folded first.
+    source.push_str("float yz_overflow(float x) { return x * x; }\n");
+    append_overflow_helpers(&mut source, overflow_ops);
   }
   if needs_modf {
     source.push_str(MODF_HELPERS);
@@ -11488,22 +11500,350 @@ fn infinite_float_literal(text: &str) -> bool {
   !value.is_finite() || value.abs() > f64::from(f32::MAX)
 }
 
-/// Naga rejects an infinite float literal. `1e37` is finite in f32, so an
-/// overflowing literal still compiles and does not disturb the next token.
-fn expand_infinite_float_literals(tokens: Vec<Tok>) -> Vec<Tok> {
+/// Naga rejects an infinite float literal and folds `1e37 * 1e37` into one.
+/// Squaring `1e37` inside a function overflows when the shader runs. A
+/// unary minus in front of the literal keeps the sign. Adding or subtracting
+/// a uniform flushes that infinity, so `lower_overflow_arithmetic` rewrites
+/// those operators.
+fn expand_infinite_float_literals(tokens: Vec<Tok>) -> (Vec<Tok>, bool) {
   let mut out = Vec::with_capacity(tokens.len());
+  let mut overflow = false;
   for token in tokens {
     let Tok::Num(text) = &token else {
       out.push(token);
       continue;
     };
     if infinite_float_literal(text) {
+      overflow = true;
+      out.push(Tok::Ident("yz_overflow".to_string()));
+      out.push(Tok::Sym('('));
       out.push(Tok::Num("1e37".to_string()));
+      out.push(Tok::Sym(')'));
     } else {
       out.push(token);
     }
   }
-  out
+  (out, overflow)
+}
+
+#[derive(Clone, Copy, Default)]
+struct OverflowOps {
+  inf_sub: bool,
+  inf_add: bool,
+  ninf_add: bool,
+  ninf_sub: bool,
+}
+
+impl OverflowOps {
+  fn record(&mut self, kind: OverflowKind) {
+    match kind {
+      OverflowKind::InfSub => self.inf_sub = true,
+      OverflowKind::InfAdd => self.inf_add = true,
+      OverflowKind::NinfAdd => self.ninf_add = true,
+      OverflowKind::NinfSub => self.ninf_sub = true,
+    }
+  }
+
+  fn has(self, kind: OverflowKind) -> bool {
+    match kind {
+      OverflowKind::InfSub => self.inf_sub,
+      OverflowKind::InfAdd => self.inf_add,
+      OverflowKind::NinfAdd => self.ninf_add,
+      OverflowKind::NinfSub => self.ninf_sub,
+    }
+  }
+
+  fn merge(&mut self, other: Self) {
+    self.inf_sub |= other.inf_sub;
+    self.inf_add |= other.inf_add;
+    self.ninf_add |= other.ninf_add;
+    self.ninf_sub |= other.ninf_sub;
+  }
+}
+
+#[derive(Clone, Copy)]
+enum OverflowKind {
+  InfSub,
+  InfAdd,
+  NinfAdd,
+  NinfSub,
+}
+
+impl OverflowKind {
+  fn name(self) -> &'static str {
+    match self {
+      Self::InfSub => "yz_inf_sub",
+      Self::InfAdd => "yz_inf_add",
+      Self::NinfAdd => "yz_ninf_add",
+      Self::NinfSub => "yz_ninf_sub",
+    }
+  }
+
+  fn negative(self) -> bool {
+    matches!(self, Self::NinfAdd | Self::NinfSub)
+  }
+
+  fn op(self) -> char {
+    match self {
+      Self::InfAdd | Self::NinfAdd => '+',
+      Self::InfSub | Self::NinfSub => '-',
+    }
+  }
+}
+
+struct OverflowSum {
+  kind: OverflowKind,
+  rhs: Vec<Tok>,
+  next: usize,
+}
+
+/// `+inf - uniform` flushes to a finite value. A comparison that succeeds
+/// keeps the overflowed infinity, which is every operand except NaN.
+fn append_overflow_helpers(source: &mut String, ops: OverflowOps) {
+  for kind in [
+    OverflowKind::InfSub,
+    OverflowKind::InfAdd,
+    OverflowKind::NinfAdd,
+    OverflowKind::NinfSub,
+  ] {
+    if ops.has(kind) {
+      append_overflow_kind(source, kind);
+    }
+  }
+}
+
+fn append_overflow_kind(source: &mut String, kind: OverflowKind) {
+  let name = kind.name();
+  let sign = if kind.negative() { "-" } else { "" };
+  let op = kind.op();
+  source.push_str(&format!(
+    "float {name}(float b) {{ float a = {sign}yz_overflow(1e37); if (b == b) return a; return a {op} b; }}\n"
+  ));
+  for (ty, finite) in [
+    ("vec2", "b.x == b.x && b.y == b.y"),
+    ("vec3", "b.x == b.x && b.y == b.y && b.z == b.z"),
+    (
+      "vec4",
+      "b.x == b.x && b.y == b.y && b.z == b.z && b.w == b.w",
+    ),
+  ] {
+    source.push_str(&format!(
+      "{ty} {name}({ty} b) {{ {ty} a = {sign}{ty}(yz_overflow(1e37)); if ({finite}) return a; return a {op} b; }}\n"
+    ));
+  }
+  source.push_str(&format!(
+    "float {name}(int b) {{ return {name}(float(b)); }}\n"
+  ));
+  source.push_str(&format!(
+    "float {name}(uint b) {{ return {name}(float(b)); }}\n"
+  ));
+}
+
+fn lower_overflow_arithmetic(tokens: Vec<Tok>) -> (Vec<Tok>, OverflowOps) {
+  let mut out = Vec::with_capacity(tokens.len());
+  let mut ops = OverflowOps::default();
+  let mut index = 0;
+  while index < tokens.len() {
+    if let Some(matched) = take_overflow_sum(&tokens, index) {
+      ops.record(matched.kind);
+      let (rhs, rhs_ops) = lower_overflow_arithmetic(matched.rhs);
+      ops.merge(rhs_ops);
+      out.push(Tok::Ident(matched.kind.name().to_string()));
+      out.push(Tok::Sym('('));
+      out.extend(rhs);
+      out.push(Tok::Sym(')'));
+      index = matched.next;
+    } else {
+      out.push(tokens[index].clone());
+      index += 1;
+    }
+  }
+  (out, ops)
+}
+
+fn take_overflow_sum(tokens: &[Tok], index: usize) -> Option<OverflowSum> {
+  if let Some(matched) = take_signed_overflow(tokens, index) {
+    return Some(matched);
+  }
+  let call_end = overflow_call_span(tokens, index)?;
+  let op_at = next_significant(tokens, call_end)?;
+  let op = lone_additive(tokens, op_at)?;
+  let rhs_at = next_significant(tokens, op_at + 1)?;
+  let rhs_end = multiplicative_end(tokens, rhs_at)?;
+  let kind = if op == '+' {
+    OverflowKind::InfAdd
+  } else {
+    OverflowKind::InfSub
+  };
+  Some(OverflowSum {
+    kind,
+    rhs: tokens[rhs_at..rhs_end].to_vec(),
+    next: rhs_end,
+  })
+}
+
+fn take_signed_overflow(tokens: &[Tok], index: usize) -> Option<OverflowSum> {
+  if !matches!(tokens[index], Tok::Sym('-'))
+    || overflow_follows_value(tokens, index)
+    || same_adjacent(tokens, index)
+  {
+    return None;
+  }
+  let after_minus = next_significant(tokens, index + 1)?;
+  let call_end = overflow_call_span(tokens, after_minus)?;
+  let op_at = next_significant(tokens, call_end)?;
+  let op = lone_additive(tokens, op_at)?;
+  let rhs_at = next_significant(tokens, op_at + 1)?;
+  let rhs_end = multiplicative_end(tokens, rhs_at)?;
+  let kind = if op == '+' {
+    OverflowKind::NinfAdd
+  } else {
+    OverflowKind::NinfSub
+  };
+  Some(OverflowSum {
+    kind,
+    rhs: tokens[rhs_at..rhs_end].to_vec(),
+    next: rhs_end,
+  })
+}
+
+fn overflow_call_span(tokens: &[Tok], index: usize) -> Option<usize> {
+  let Tok::Ident(name) = &tokens[index] else {
+    return None;
+  };
+  if name != "yz_overflow" {
+    return None;
+  }
+  let open = next_significant(tokens, index + 1)?;
+  if !matches!(tokens[open], Tok::Sym('(')) {
+    return None;
+  }
+  let number = next_significant(tokens, open + 1)?;
+  let Tok::Num(text) = &tokens[number] else {
+    return None;
+  };
+  if text != "1e37" {
+    return None;
+  }
+  let close = next_significant(tokens, number + 1)?;
+  if !matches!(tokens[close], Tok::Sym(')')) {
+    return None;
+  }
+  Some(close + 1)
+}
+
+fn lone_additive(tokens: &[Tok], index: usize) -> Option<char> {
+  let Tok::Sym(op @ ('+' | '-')) = tokens[index] else {
+    return None;
+  };
+  match tokens.get(index + 1) {
+    Some(Tok::Sym('=' | '+' | '-')) => None,
+    _ => Some(op),
+  }
+}
+
+fn same_adjacent(tokens: &[Tok], index: usize) -> bool {
+  match (&tokens[index], tokens.get(index + 1)) {
+    (Tok::Sym(op), Some(Tok::Sym(next))) => op == next,
+    _ => false,
+  }
+}
+
+fn overflow_follows_value(tokens: &[Tok], index: usize) -> bool {
+  let Some(prev) = prev_significant(tokens, index) else {
+    return false;
+  };
+  match &tokens[prev] {
+    Tok::Num(_) | Tok::Sym(')' | ']') => true,
+    Tok::Ident(name) => expression_word(name),
+    Tok::Sym('+') => prev_significant(tokens, prev).is_some_and(|at| {
+      matches!(tokens[at], Tok::Sym('+')) && overflow_follows_value(tokens, at)
+    }),
+    Tok::Sym('-') => prev_significant(tokens, prev).is_some_and(|at| {
+      matches!(tokens[at], Tok::Sym('-')) && overflow_follows_value(tokens, at)
+    }),
+    _ => false,
+  }
+}
+
+fn multiplicative_end(tokens: &[Tok], mut index: usize) -> Option<usize> {
+  index = unary_expr_end(tokens, index)?;
+  while let Some(op_at) = next_significant(tokens, index) {
+    if !matches!(tokens[op_at], Tok::Sym('*' | '/' | '%')) {
+      break;
+    }
+    if matches!(tokens.get(op_at + 1), Some(Tok::Sym('='))) {
+      break;
+    }
+    index = unary_expr_end(tokens, op_at + 1)?;
+  }
+  Some(index)
+}
+
+fn unary_expr_end(tokens: &[Tok], index: usize) -> Option<usize> {
+  let index = next_significant(tokens, index)?;
+  if matches!(tokens[index], Tok::Sym('+' | '-' | '!' | '~'))
+    && !same_adjacent(tokens, index)
+  {
+    return unary_expr_end(tokens, index + 1);
+  }
+  postfix_expr_end(tokens, index)
+}
+
+fn postfix_expr_end(tokens: &[Tok], index: usize) -> Option<usize> {
+  let mut index = primary_expr_end(tokens, index)?;
+  while let Some(at) = next_significant(tokens, index) {
+    match tokens[at] {
+      Tok::Sym('[') => index = balanced_end(tokens, at, '[', ']')?,
+      Tok::Sym('(') => index = balanced_end(tokens, at, '(', ')')?,
+      Tok::Sym('.') => {
+        let field = next_significant(tokens, at + 1)?;
+        if !matches!(tokens[field], Tok::Ident(_)) {
+          return None;
+        }
+        index = field + 1;
+      }
+      Tok::Sym('+') | Tok::Sym('-') if same_adjacent(tokens, at) => {
+        index = at + 2;
+      }
+      _ => break,
+    }
+  }
+  Some(index)
+}
+
+fn primary_expr_end(tokens: &[Tok], index: usize) -> Option<usize> {
+  let index = next_significant(tokens, index)?;
+  match tokens[index] {
+    Tok::Ident(_) | Tok::Num(_) => Some(index + 1),
+    Tok::Sym('(') => balanced_end(tokens, index, '(', ')'),
+    _ => None,
+  }
+}
+
+fn balanced_end(
+  tokens: &[Tok],
+  open: usize,
+  left: char,
+  right: char,
+) -> Option<usize> {
+  if !matches!(tokens.get(open), Some(Tok::Sym(sym)) if *sym == left) {
+    return None;
+  }
+  let mut depth = 0i32;
+  for (index, token) in tokens.iter().enumerate().skip(open) {
+    match token {
+      Tok::Sym(sym) if *sym == left => depth += 1,
+      Tok::Sym(sym) if *sym == right => {
+        depth -= 1;
+        if depth == 0 {
+          return Some(index + 1);
+        }
+      }
+      _ => {}
+    }
+  }
+  None
 }
 
 /// naga keeps an indexed matrix column as a pointer and then rejects a
@@ -17738,8 +18078,33 @@ void main() {
     let compiled =
       compile_shader(source, Stage::Vertex, false, ShaderCaps::default())
         .expect("1E100");
-    assert!(compiled.contains("1e37"));
+    assert!(compiled.contains("yz_overflow(1e37)"), "{compiled}");
+    assert!(
+      compiled.contains("float yz_overflow(float x) { return x * x; }"),
+      "{compiled}"
+    );
     assert!(!compiled.contains("1E100"));
+    let negative = "void main() { float overflow = -1E100; gl_Position = vec4(overflow); }\n";
+    let compiled =
+      compile_shader(negative, Stage::Vertex, false, ShaderCaps::default())
+        .expect("-1E100");
+    assert!(compiled.contains("-yz_overflow(1e37)"), "{compiled}");
+    assert!(!compiled.contains("yz_inf_sub"), "{compiled}");
+    let arithmetic = "#version 300 es\nprecision highp float;\nuniform float u;\nuniform vec2 v;\nout vec4 o;\nvoid main() {\n  float f = 1.0e2048 - u;\n  float g = -1.0e2048 + u;\n  float h = 1.0e2048 + u;\n  float k = -1.0e2048 - u;\n  float n = 1.0e2048 - 1;\n  vec2 w = 1.0e2048 - v * 2.0;\n  o = vec4(f, g, h, k);\n  o.xy += w;\n}\n";
+    let compiled =
+      compile_shader(arithmetic, Stage::Fragment, true, ShaderCaps::default())
+        .expect("1.0e2048 - u");
+    assert!(compiled.contains("yz_inf_sub(u)"), "{compiled}");
+    assert!(compiled.contains("yz_ninf_add(u)"), "{compiled}");
+    assert!(compiled.contains("yz_inf_add(u)"), "{compiled}");
+    assert!(compiled.contains("yz_ninf_sub(u)"), "{compiled}");
+    assert!(compiled.contains("yz_inf_sub(1)"), "{compiled}");
+    assert!(compiled.contains("yz_inf_sub(v * 2.0)"), "{compiled}");
+    assert!(compiled.contains("if (b == b) return a;"), "{compiled}");
+    assert!(
+      compiled.contains("if (b.x == b.x && b.y == b.y) return a;"),
+      "{compiled}"
+    );
   }
 
   #[test]
