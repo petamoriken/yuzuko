@@ -9288,12 +9288,18 @@ fn reject_parameter_scope(
 
 struct FunctionBody {
   name: String,
+  /// Parameter types, which tell overloads apart.
+  types: Vec<String>,
   open: usize,
   close: usize,
 }
 
 /// GLSL ES does not allow recursion. naga's analyzer panics on a cycle.
-fn reject_recursion(tokens: &[Tok], draw_buffers: bool) -> Result<(), String> {
+fn reject_recursion(
+  tokens: &[Tok],
+  draw_buffers: bool,
+  structs: &[StructDef],
+) -> Result<(), String> {
   let mut macros = syntax_macros(draw_buffers);
   let mut conds = Vec::new();
   let mut depth = 0i32;
@@ -9321,6 +9327,11 @@ fn reject_recursion(tokens: &[Tok], draw_buffers: bool) -> Result<(), String> {
   }
   let names: HashSet<String> =
     funcs.iter().map(|func| func.name.clone()).collect();
+  // A node is one overload. A call to an overloaded name has an edge to
+  // each overload its argument types allow.
+  let node =
+    |func: &FunctionBody| format!("{}({})", func.name, func.types.join(","));
+  let declared = resolve_declarations(tokens, structs);
   let mut edges: HashMap<String, Vec<String>> = HashMap::new();
   // The brace can sit in the live arm of a signature `#if`, with `#endif`
   // after it. The condition stack has to stay the file's stack.
@@ -9343,17 +9354,128 @@ fn reject_recursion(tokens: &[Tok], draw_buffers: bool) -> Result<(), String> {
       && next_significant(tokens, index + 1)
         .is_some_and(|at| matches!(tokens[at], Tok::Sym('(')))
     {
-      edges
-        .entry(func.name.clone())
-        .or_default()
-        .push(name.clone());
+      let candidates: Vec<&FunctionBody> =
+        funcs.iter().filter(|callee| callee.name == *name).collect();
+      let args = next_significant(tokens, index + 1)
+        .and_then(|open| call_arg_ranges(tokens, open).ok())
+        .map(|(ranges, _)| {
+          ranges
+            .iter()
+            .map(|&(start, end)| {
+              simple_expr_type(tokens, start, end, &declared)
+            })
+            .collect::<Vec<_>>()
+        });
+      for callee in candidates {
+        let allowed = candidates_len_one(&funcs, name)
+          || args.as_ref().is_none_or(|args| {
+            args.len() == callee.types.len()
+              && args
+                .iter()
+                .zip(&callee.types)
+                .all(|(arg, param)| arg.as_ref().is_none_or(|arg| arg == param))
+          });
+        if allowed {
+          edges.entry(node(func)).or_default().push(node(callee));
+        }
+      }
     }
     index += 1;
   }
   if let Some(name) = recursive_call(&edges) {
+    let name = name.split('(').next().unwrap_or(&name).to_string();
     return Err(format!("function {name} calls itself"));
   }
   Ok(())
+}
+
+fn candidates_len_one(funcs: &[FunctionBody], name: &str) -> bool {
+  funcs.iter().filter(|func| func.name == name).count() == 1
+}
+
+/// The type of a literal, a constructor, a variable, or a swizzle of a
+/// vector variable. Other expressions have no type here.
+fn simple_expr_type(
+  tokens: &[Tok],
+  start: usize,
+  end: usize,
+  declared: &Declarations,
+) -> Option<String> {
+  let first = next_significant(tokens, start).filter(|at| *at < end)?;
+  let last = (start..end)
+    .rev()
+    .find(|at| !matches!(tokens[*at], Tok::Space(_)))?;
+  if matches!(tokens[first], Tok::Sym('('))
+    && matching_close(tokens, first) == Some(last)
+  {
+    return simple_expr_type(tokens, first + 1, last, declared);
+  }
+  match &tokens[first] {
+    Tok::Num(text) => {
+      let unsigned = matches!(
+        tokens.get(first + 1),
+        Some(Tok::Ident(suffix)) if suffix == "u" || suffix == "U"
+      );
+      let tail = if unsigned { first + 1 } else { first };
+      if tail != last {
+        return None;
+      }
+      Some(
+        if unsigned {
+          "uint"
+        } else if is_float_literal(text) {
+          "float"
+        } else {
+          "int"
+        }
+        .to_string(),
+      )
+    }
+    Tok::Ident(word)
+      if (word == "true" || word == "false") && first == last =>
+    {
+      Some("bool".to_string())
+    }
+    Tok::Ident(word) => {
+      if let Some(open) = next_significant(tokens, first + 1)
+        && matches!(tokens[open], Tok::Sym('('))
+      {
+        let close = matching_close(tokens, open)?;
+        return (close == last && classify_type(word).is_some())
+          .then(|| word.clone());
+      }
+      let type_name = declared.uses.get(first)?.as_ref()?.type_name.clone();
+      if first == last {
+        return Some(type_name);
+      }
+      // `v.xy` of a vector.
+      let dot = next_significant(tokens, first + 1)?;
+      let field = next_significant(tokens, dot + 1)?;
+      if !matches!(tokens[dot], Tok::Sym('.')) || field != last {
+        return None;
+      }
+      let Tok::Ident(swizzle) = &tokens[field] else {
+        return None;
+      };
+      let Some(TypeKind::Vector { scalar, .. }) = classify_type(&type_name)
+      else {
+        return None;
+      };
+      let width = swizzle_width(swizzle)?;
+      let (scalar_name, prefix) = match scalar {
+        Scalar::Float => ("float", "vec"),
+        Scalar::Int => ("int", "ivec"),
+        Scalar::Uint => ("uint", "uvec"),
+        Scalar::Bool => ("bool", "bvec"),
+      };
+      Some(if width == 1 {
+        scalar_name.to_string()
+      } else {
+        format!("{prefix}{width}")
+      })
+    }
+    _ => None,
+  }
 }
 
 fn function_body_at(
@@ -9376,8 +9498,14 @@ fn defined_body(
     return None;
   }
   let close = closing_delimiter(tokens, open, '{', '}')?;
+  let paren_at = matching_open(tokens, paren_end)?;
+  let types = parameter_names(&tokens[paren_at + 1..paren_end])
+    .into_iter()
+    .map(|(_, _, type_name)| type_name)
+    .collect();
   Some(FunctionBody {
     name: name.to_string(),
+    types,
     open,
     close,
   })
@@ -9453,9 +9581,21 @@ fn closing_delimiter(
 
 struct FunctionProto {
   name: String,
+  /// Parameter types, which tell overloads apart.
+  types: Vec<String>,
   start: usize,
   end: usize,
   calls: Vec<String>,
+}
+
+fn head_types(tokens: &[Tok], head: &ParsedFn) -> Vec<String> {
+  let Some(open) = matching_open(tokens, head.paren_end) else {
+    return Vec::new();
+  };
+  parameter_names(&tokens[open + 1..head.paren_end])
+    .into_iter()
+    .map(|(_, _, type_name)| type_name)
+    .collect()
 }
 
 /// Puts a callee's prototype before the caller. naga's function index is
@@ -9542,6 +9682,7 @@ fn collect_function_prototypes(
       };
       if matches!(tokens[after], Tok::Sym(';')) {
         protos.push(FunctionProto {
+          types: head_types(tokens, &fun),
           name: fun.name,
           start: index,
           end: after,
@@ -9553,7 +9694,7 @@ fn collect_function_prototypes(
       if matches!(tokens[after], Tok::Sym('{'))
         && let Some(close) = closing_delimiter(tokens, after, '{', '}')
       {
-        defs.push((fun.name, after, close));
+        defs.push((head_types(tokens, &fun), fun.name, after, close));
         index = after;
         continue;
       }
@@ -9563,13 +9704,14 @@ fn collect_function_prototypes(
   }
   let names: HashSet<String> =
     protos.iter().map(|proto| proto.name.clone()).collect();
-  for (name, open, close) in defs {
+  // GLSL ES has no recursion, so a call to the function's own name is a
+  // call to another overload.
+  for (types, name, open, close) in defs {
     let mut calls = Vec::new();
     let mut cursor = open + 1;
     while cursor < close {
       if let Tok::Ident(found) = &tokens[cursor]
         && names.contains(found)
-        && found != &name
         && next_significant(tokens, cursor + 1)
           .is_some_and(|at| matches!(tokens[at], Tok::Sym('(')))
         && !calls.contains(found)
@@ -9578,7 +9720,10 @@ fn collect_function_prototypes(
       }
       cursor += 1;
     }
-    for proto in protos.iter_mut().filter(|proto| proto.name == name) {
+    for proto in protos
+      .iter_mut()
+      .filter(|proto| proto.name == name && proto.types == types)
+    {
       for call in &calls {
         if !proto.calls.contains(call) {
           proto.calls.push(call.clone());
@@ -11096,7 +11241,7 @@ fn lower_syntax(
 ) -> Result<LoweredSyntax, String> {
   reject_for_init_scope(&tokens, language.draw_buffers)?;
   reject_parameter_scope(&tokens, language.draw_buffers)?;
-  reject_recursion(&tokens, language.draw_buffers)?;
+  reject_recursion(&tokens, language.draw_buffers, &plan.structs)?;
   reject_aggregate_operators(&tokens, &language, &plan.structs)?;
   let mut needs_negate = false;
   let tokens = if language.essl3 {
@@ -28243,5 +28388,20 @@ void main() {
       compile_shader(&source, Stage::Fragment, true, caps)
         .unwrap_or_else(|error| panic!("{source}: {error}"));
     }
+  }
+
+  #[test]
+  fn an_overload_call_is_not_recursion() {
+    let caps = ShaderCaps::default();
+    for source in [
+      "precision mediump float;\nfloat f(float x) { return x; }\nfloat f(vec2 v) { return f(v.x); }\nvoid main() { gl_FragColor = vec4(f(vec2(1.0))); }\n",
+      "precision mediump float;\nfloat f(vec2 v);\nfloat f(float x);\nvoid main() { gl_FragColor = vec4(f(vec2(1.0))); }\nfloat f(vec2 v) { return f(v.x); }\nfloat f(float x) { return x; }\n",
+    ] {
+      compile_shader(source, Stage::Fragment, false, caps)
+        .unwrap_or_else(|error| panic!("{source}: {error}"));
+    }
+    let recursive = "precision mediump float;\nfloat f(float x) { return x; }\nfloat f(vec2 v) { return f(v); }\nvoid main() { gl_FragColor = vec4(f(vec2(1.0))); }\n";
+    compile_shader(recursive, Stage::Fragment, false, caps)
+      .expect_err("f(vec2) calls itself");
   }
 }
