@@ -601,8 +601,36 @@ fn note_sampler(
 
 fn note_struct(
   listed: &mut Vec<StructDef>,
-  def: StructDef,
+  mut def: StructDef,
 ) -> Result<(), String> {
+  // A sampler of a nested struct is a sampler of this one, named by its
+  // path: `a.t`, or `a[1].t` for each element of an array field.
+  let nested: Vec<StructSampler> = struct_field_types(&def.source)
+    .iter()
+    .filter_map(|field| {
+      let inner = listed.iter().find(|item| item.name == field.type_name)?;
+      Some((field, inner))
+    })
+    .flat_map(|(field, inner)| {
+      let prefixes: Vec<String> = match field.count {
+        Some(count) => (0..count)
+          .map(|element| format!("{}[{element}]", field.name))
+          .collect(),
+        None => vec![field.name.clone()],
+      };
+      prefixes.into_iter().flat_map(move |prefix| {
+        inner.samplers.iter().map(move |sampler| StructSampler {
+          name: format!("{prefix}.{}", sampler.name),
+          ..sampler.clone()
+        })
+      })
+    })
+    .collect();
+  for sampler in nested {
+    if !def.samplers.iter().any(|known| known.name == sampler.name) {
+      def.samplers.push(sampler);
+    }
+  }
   if let Some(existing) = listed.iter().find(|item| item.name == def.name) {
     if normalize_ws(&existing.source) != normalize_ws(&def.source)
       || existing.samplers != def.samplers
@@ -3152,7 +3180,15 @@ fn lifted_sampler_param(
     name.push_str(&element.to_string());
   }
   name.push('_');
-  name.push_str(field);
+  // A nested field is a path: `a.t` is `a_ft`, and `a[1].t` is `a_e1_ft`.
+  for part in field.chars() {
+    match part {
+      '.' => name.push_str("_f"),
+      '[' => name.push_str("_e"),
+      ']' => {}
+      other => name.push(other),
+    }
+  }
   if field_array {
     name.push('_');
     name.push_str(&field_element.to_string());
@@ -3395,44 +3431,82 @@ fn lifted_argument(
   plan: &Plan,
   caller: Option<&FnLift>,
 ) -> Result<Vec<Tok>, String> {
-  // `u`, a parameter, or a constant element `u[1]` of a uniform array.
+  // `u`, a parameter, or a path of constant elements and fields of a
+  // uniform: `u[1]`, `u.a`, or `u[0].a[1]`.
   let arg = strip_wrapping_parens(arg);
   let error = || STRUCT_SAMPLER_ARG.to_string();
   let name_at = next_significant(arg, 0).ok_or_else(error)?;
   let Tok::Ident(name) = &arg[name_at] else {
     return Err(error());
   };
-  let mut element = None;
-  if let Some(open) = next_significant(arg, name_at + 1) {
-    if !matches!(arg[open], Tok::Sym('[')) || extra.struct_array {
-      return Err(error());
+  let mut path = name.clone();
+  let mut cursor = name_at + 1;
+  while let Some(at) = next_significant(arg, cursor) {
+    match &arg[at] {
+      Tok::Sym('[') => {
+        let close = matching_bracket(arg, at).ok_or_else(error)?;
+        let value = const_int_expr(&arg[at + 1..close], &HashMap::new())
+          .ok_or_else(|| "sampler array index must be constant".to_string())?;
+        path.push_str(&format!("[{value}]"));
+        cursor = close + 1;
+      }
+      Tok::Sym('.') => {
+        let field_at = next_significant(arg, at + 1).ok_or_else(error)?;
+        let Tok::Ident(field) = &arg[field_at] else {
+          return Err(error());
+        };
+        path.push('.');
+        path.push_str(field);
+        cursor = field_at + 1;
+      }
+      _ => return Err(error()),
     }
-    let close = matching_bracket(arg, open).ok_or_else(error)?;
-    if next_significant(arg, close + 1).is_some() {
-      return Err(error());
-    }
-    let value = const_int_expr(&arg[open + 1..close], &HashMap::new())
-      .ok_or_else(|| "sampler array index must be constant".to_string())?;
-    element = Some(value);
   }
   if let Some(caller) = caller
-    && element.is_none()
     && let Some(param) = caller.params.iter().find(|param| param.name == *name)
-    && let Some(found) = caller.extras.iter().find(|item| {
-      item.struct_param == param.name
-        && item.element == extra.element
-        && item.field == extra.field
-        && item.field_element == extra.field_element
-    })
   {
-    return Ok(vec![Tok::Ident(found.glsl_param.clone())]);
+    // A parameter of the caller, or a path into one: the caller already
+    // takes each sampler it holds.
+    let mut rest = &path[name.len()..];
+    let mut indexed = None;
+    if param.array
+      && let Some(open) = rest.strip_prefix('[')
+      && let Some(close) = open.find(']')
+    {
+      indexed = open[..close].parse::<u32>().ok();
+      rest = &open[close + 1..];
+    }
+    let inner = rest.strip_prefix('.').unwrap_or(rest);
+    let nested = || {
+      if extra.struct_array {
+        format!("{inner}[{}].{}", extra.element, extra.field)
+      } else {
+        format!("{inner}.{}", extra.field)
+      }
+    };
+    let (element, field) = match (indexed, inner.is_empty()) {
+      (None, true) => (extra.element, extra.field.clone()),
+      (None, false) if !param.array => (0, nested()),
+      (Some(element), true) => (element, extra.field.clone()),
+      (Some(element), false) => (element, nested()),
+      (None, false) => return Err(error()),
+    };
+    return caller
+      .extras
+      .iter()
+      .find(|item| {
+        item.struct_param == param.name
+          && item.element == element
+          && item.field == field
+          && item.field_element == extra.field_element
+      })
+      .map(|found| vec![Tok::Ident(found.glsl_param.clone())])
+      .ok_or_else(error);
   }
   let base = if extra.struct_array {
-    format!("{name}[{}].{}", extra.element, extra.field)
-  } else if let Some(element) = element {
-    format!("{name}[{element}].{}", extra.field)
+    format!("{path}[{}].{}", extra.element, extra.field)
   } else {
-    format!("{name}.{}", extra.field)
+    format!("{path}.{}", extra.field)
   };
   if !plan.samplers.iter().any(|sampler| sampler.name == base) {
     return Err(STRUCT_SAMPLER_ARG.to_string());
@@ -3521,21 +3595,48 @@ fn bracket_at(tokens: &[Tok], at: usize) -> Result<Bracket, String> {
   Ok(Bracket::Index(index, close + 1))
 }
 
+/// The sampler field that `.t`, `.a.t`, or `.a[1].t` at `at` names, and
+/// the index of its last name. A nested struct array takes a constant
+/// index.
 fn sampler_field_at<'a>(
   tokens: &[Tok],
   at: usize,
   fields: &'a [StructSampler],
 ) -> Option<(usize, &'a StructSampler)> {
-  let dot = next_significant(tokens, at)?;
-  if !matches!(tokens[dot], Tok::Sym('.')) {
-    return None;
+  let mut path = String::new();
+  let mut cursor = at;
+  loop {
+    let dot = next_significant(tokens, cursor)?;
+    if !matches!(tokens[dot], Tok::Sym('.')) {
+      return None;
+    }
+    let field_at = next_significant(tokens, dot + 1)?;
+    let Tok::Ident(name) = &tokens[field_at] else {
+      return None;
+    };
+    if !path.is_empty() {
+      path.push('.');
+    }
+    path.push_str(name);
+    if let Some(field) = fields.iter().find(|field| field.name == path) {
+      return Some((field_at, field));
+    }
+    let prefix = format!("{path}.");
+    let indexed = format!("{path}[");
+    if fields.iter().any(|field| field.name.starts_with(&prefix)) {
+      cursor = field_at + 1;
+      continue;
+    }
+    if !fields.iter().any(|field| field.name.starts_with(&indexed)) {
+      return None;
+    }
+    let Ok(Bracket::Index(index, next)) = bracket_at(tokens, field_at + 1)
+    else {
+      return None;
+    };
+    path.push_str(&format!("[{index}]"));
+    cursor = next;
   }
-  let field_at = next_significant(tokens, dot + 1)?;
-  let Tok::Ident(name) = &tokens[field_at] else {
-    return None;
-  };
-  let field = fields.iter().find(|field| field.name == *name)?;
-  Some((field_at, field))
 }
 
 fn sampler_use(
@@ -3623,12 +3724,11 @@ fn param_sampler_access(
   Ok(Some((use_.end, extra.glsl_param.clone())))
 }
 
+/// The field path of a sampler of `uniform`: `t`, or `a.t` in a nested
+/// struct.
 fn field_of_uniform(sampler_name: &str, uniform: &str) -> Option<String> {
   let dotted = format!("{uniform}.");
-  if let Some(rest) = sampler_name.strip_prefix(&dotted)
-    && !rest.contains('.')
-    && !rest.contains('[')
-  {
+  if let Some(rest) = sampler_name.strip_prefix(&dotted) {
     return Some(rest.to_string());
   }
   let indexed = format!("{uniform}[");
@@ -3639,9 +3739,6 @@ fn field_of_uniform(sampler_name: &str, uniform: &str) -> Option<String> {
     return None;
   }
   let rest = rest[end + 1..].strip_prefix('.')?;
-  if rest.contains('.') || rest.contains('[') {
-    return None;
-  }
   Some(rest.to_string())
 }
 
@@ -30321,5 +30418,29 @@ void main() {
       panic!("B");
     };
     assert_eq!(span, 32);
+  }
+
+  #[test]
+  fn a_sampler_of_a_nested_struct_is_a_uniform_sampler() {
+    let caps = ShaderCaps::default();
+    let vertex = "attribute vec4 p;\nvoid main() { gl_Position = p; }\n";
+    let fragment = "precision mediump float;\nstruct A { sampler2D t; float k; };\nstruct B { A a; A list[2]; };\nuniform B b;\nuniform B bs[2];\nvec4 one(A x) { return texture2D(x.t, vec2(0.5)) * x.k; }\nvec4 all(B x) { return texture2D(x.list[1].t, vec2(0.5)) + one(x.a); }\nvoid main() { gl_FragColor = texture2D(b.a.t, vec2(0.5)) + texture2D(bs[1].list[0].t, vec2(0.5)) + one(b.list[1]) + one(bs[0].a) + all(bs[1]); }\n";
+    let (_, _, plan) =
+      link_sources(vertex, fragment, false, caps, caps, &HashMap::new())
+        .unwrap_or_else(|error| panic!("{error}"));
+    let names: Vec<&str> = plan
+      .samplers
+      .iter()
+      .map(|sampler| sampler.name.as_str())
+      .collect();
+    for name in [
+      "b.a.t",
+      "b.list[0].t",
+      "b.list[1].t",
+      "bs[0].a.t",
+      "bs[1].list[1].t",
+    ] {
+      assert!(names.contains(&name), "{name} in {names:?}");
+    }
   }
 }
