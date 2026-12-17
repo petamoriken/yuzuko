@@ -814,7 +814,9 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   // that bool compiles, and the constructor then splats the float.
   let tokens = lower_bool_vector_constructors(&tokens);
   // A one-argument matrix constructor repeats a vector as every column.
-  // `mat2` of one `vec4` is that vector, column by column.
+  // `mat2` of one `vec4` is that vector, column by column. The argument
+  // may be a `vec4` variable, arithmetic on one, or a call that returns
+  // `vec4`.
   let (tokens, mat2_vec4) = lower_mat2_from_vec4(&tokens);
   // naga compares a parameter's type by its fields. Two overloads whose
   // parameters are different struct types, with the same fields, are one
@@ -14940,7 +14942,122 @@ fn depth_zero_comma(tokens: &[Tok]) -> bool {
   false
 }
 
+struct Vec4Names {
+  vars: HashSet<String>,
+  fns: HashSet<String>,
+}
+
+fn collect_vec4_names(tokens: &[Tok]) -> Vec4Names {
+  let mut names = Vec4Names {
+    vars: HashSet::new(),
+    fns: HashSet::new(),
+  };
+  let mut brace = 0i32;
+  let mut struct_depth: Option<i32> = None;
+  let mut index = 0;
+  while index < tokens.len() {
+    match &tokens[index] {
+      Tok::Sym('{') => {
+        brace += 1;
+        if struct_depth.is_none() && opens_struct(tokens, index) {
+          struct_depth = Some(brace);
+        }
+        index += 1;
+      }
+      Tok::Sym('}') => {
+        if struct_depth == Some(brace) {
+          struct_depth = None;
+        }
+        brace = brace.saturating_sub(1);
+        index += 1;
+      }
+      Tok::Ident(name)
+        if name == "vec4"
+          && struct_depth.is_none()
+          && !prev_code(tokens, index)
+            .is_some_and(|at| matches!(tokens[at], Tok::Sym('.'))) =>
+      {
+        index = record_vec4(tokens, index, &mut names);
+      }
+      _ => index += 1,
+    }
+  }
+  names
+}
+
+fn opens_struct(tokens: &[Tok], brace: usize) -> bool {
+  let Some(prev) = prev_code(tokens, brace) else {
+    return false;
+  };
+  if matches!(&tokens[prev], Tok::Ident(name) if name == "struct") {
+    return true;
+  }
+  let Tok::Ident(_) = &tokens[prev] else {
+    return false;
+  };
+  prev_code(tokens, prev).is_some_and(
+    |before| matches!(&tokens[before], Tok::Ident(name) if name == "struct"),
+  )
+}
+
+fn record_vec4(tokens: &[Tok], vec4_at: usize, names: &mut Vec4Names) -> usize {
+  let Some(name_at) = next_significant(tokens, vec4_at + 1) else {
+    return vec4_at + 1;
+  };
+  let Tok::Ident(name) = &tokens[name_at] else {
+    return vec4_at + 1;
+  };
+  let Some(after) = next_significant(tokens, name_at + 1) else {
+    names.vars.insert(name.clone());
+    return name_at + 1;
+  };
+  if matches!(tokens[after], Tok::Sym('(')) {
+    names.fns.insert(name.clone());
+    return name_at + 1;
+  }
+  let mut name_at = name_at;
+  loop {
+    let Tok::Ident(name) = &tokens[name_at] else {
+      return name_at;
+    };
+    let after = next_significant(tokens, name_at + 1);
+    if !after.is_some_and(|at| matches!(tokens[at], Tok::Sym('['))) {
+      names.vars.insert(name.clone());
+    }
+    let mut depth = 0i32;
+    let mut cursor = name_at + 1;
+    let mut comma = false;
+    while cursor < tokens.len() {
+      match &tokens[cursor] {
+        Tok::Sym('(' | '[') => depth += 1,
+        Tok::Sym(')' | ']') if depth > 0 => depth -= 1,
+        Tok::Sym(',') if depth == 0 => {
+          comma = true;
+          cursor += 1;
+          break;
+        }
+        Tok::Sym(';' | '{' | '}') if depth == 0 => {
+          return cursor;
+        }
+        _ => {}
+      }
+      cursor += 1;
+    }
+    if !comma {
+      return cursor;
+    }
+    let Some(next) = next_significant(tokens, cursor) else {
+      return cursor;
+    };
+    if !matches!(tokens[next], Tok::Ident(_)) {
+      return next;
+    }
+    name_at = next;
+  }
+}
+
 fn lower_mat2_from_vec4(tokens: &[Tok]) -> (Vec<Tok>, bool) {
+  let names = collect_vec4_names(tokens);
   let mut out = Vec::with_capacity(tokens.len());
   let mut used = false;
   let mut index = 0;
@@ -14950,7 +15067,7 @@ fn lower_mat2_from_vec4(tokens: &[Tok]) -> (Vec<Tok>, bool) {
       && matches!(tokens.get(open), Some(Tok::Sym('(')))
       && let Some(close) = closing_delimiter(tokens, open, '(', ')')
       && !depth_zero_comma(&tokens[open + 1..close])
-      && expr_is_vec4(&tokens[open + 1..close])
+      && expr_is_vec4(&tokens[open + 1..close], &names)
     {
       used = true;
       out.push(Tok::Ident("yz_mat2_from_vec4".to_string()));
@@ -14973,18 +15090,49 @@ fn mat2_name(tokens: &[Tok], index: usize) -> bool {
       .is_some_and(|at| matches!(tokens[at], Tok::Sym('.')))
 }
 
-fn expr_is_vec4(tokens: &[Tok]) -> bool {
+fn expr_is_vec4(tokens: &[Tok], names: &Vec4Names) -> bool {
   let tokens = strip_wrapping_parens(tokens);
   if call_covers(tokens, "vec4") {
     return true;
   }
+  if whole_ident(tokens).is_some_and(|name| names.vars.contains(name)) {
+    return true;
+  }
+  if whole_call(tokens).is_some_and(|name| names.fns.contains(name)) {
+    return true;
+  }
   if let Some(arg) = componentwise_arg(tokens) {
-    return expr_is_vec4(arg);
+    return expr_is_vec4(arg, names);
   }
   if trailing_vec4_swizzle(tokens) {
     return true;
   }
-  arithmetic_has_vec4(tokens)
+  arithmetic_has_vec4(tokens, names)
+}
+
+fn whole_ident(tokens: &[Tok]) -> Option<&str> {
+  let tokens = strip_wrapping_parens(tokens);
+  let at = next_significant(tokens, 0)?;
+  let Tok::Ident(name) = &tokens[at] else {
+    return None;
+  };
+  next_significant(tokens, at + 1).is_none().then_some(name)
+}
+
+fn whole_call(tokens: &[Tok]) -> Option<&str> {
+  let tokens = strip_wrapping_parens(tokens);
+  let at = next_significant(tokens, 0)?;
+  let Tok::Ident(name) = &tokens[at] else {
+    return None;
+  };
+  let open = next_significant(tokens, at + 1)?;
+  if !matches!(tokens.get(open), Some(Tok::Sym('('))) {
+    return None;
+  }
+  let close = closing_delimiter(tokens, open, '(', ')')?;
+  next_significant(tokens, close + 1)
+    .is_none()
+    .then_some(name)
 }
 
 fn call_covers(tokens: &[Tok], name: &str) -> bool {
@@ -15090,7 +15238,7 @@ fn vec4_swizzle(name: &str) -> bool {
       || name.bytes().all(|byte| b"stpq".contains(&byte)))
 }
 
-fn arithmetic_has_vec4(tokens: &[Tok]) -> bool {
+fn arithmetic_has_vec4(tokens: &[Tok], names: &Vec4Names) -> bool {
   let mut depth = 0i32;
   let mut splits = vec![0usize];
   for (index, token) in tokens.iter().enumerate() {
@@ -15109,7 +15257,7 @@ fn arithmetic_has_vec4(tokens: &[Tok]) -> bool {
   splits.push(tokens.len());
   splits.windows(2).any(|window| {
     let start = if window[0] == 0 { 0 } else { window[0] + 1 };
-    expr_is_vec4(&tokens[start..window[1]])
+    expr_is_vec4(&tokens[start..window[1]], names)
   })
 }
 
@@ -21719,6 +21867,41 @@ void main() {
       "{compiled}"
     );
     assert!(!compiled.contains(") * mat2("), "{compiled}");
+    let difference = "\
+precision mediump float;
+void main() {
+  vec4 v1 = vec4(1.0, 2.0, 3.0, 4.0);
+  vec4 v2 = vec4(0);
+  mat2 diff = mat2(v1 - v2);
+  mat2 one = mat2(v1);
+  gl_FragColor = vec4(diff[0], one[0]);
+}
+";
+    let compiled = compile_shader(difference, Stage::Fragment, false, caps)
+      .expect("mat2 of a vec4 difference");
+    assert!(
+      compiled.contains("yz_mat2_from_vec4(v1 - v2)"),
+      "{compiled}"
+    );
+    assert!(compiled.contains("yz_mat2_from_vec4(v1)"), "{compiled}");
+    let called = "\
+precision mediump float;
+vec4 f(vec4 a) { return a; }
+float g(float a) { return a; }
+void main() {
+  vec4 v = vec4(1.0, 2.0, 3.0, 4.0);
+  float s = 1.0;
+  mat2 from_call = mat2(f(v));
+  mat2 diagonal = mat2(s);
+  mat2 from_float = mat2(g(s));
+  gl_FragColor = vec4(from_call[0], diagonal[0] + from_float[0]);
+}
+";
+    let compiled = compile_shader(called, Stage::Fragment, false, caps)
+      .expect("mat2 of a vec4 function");
+    assert!(compiled.contains("yz_mat2_from_vec4(f(v))"), "{compiled}");
+    assert!(!compiled.contains("yz_mat2_from_vec4(s)"), "{compiled}");
+    assert!(!compiled.contains("yz_mat2_from_vec4(g("), "{compiled}");
     let stayed = "\
 precision mediump float;
 void main() {
