@@ -5921,6 +5921,13 @@ fn extract_with(
   if !conds.is_empty() {
     return Err("unbalanced #if".to_string());
   }
+  // WebGL 1 requires a nesting level of at most four. A field of a struct
+  // that contains only non-structs is level 1, and each struct-typed field
+  // adds one. naga accepts a deeper chain. GLSL ES 3.00 does not have this
+  // limit.
+  if !essl3 {
+    reject_struct_nesting(&out, &structs, draw_buffers)?;
+  }
   Ok(Extracted {
     tokens: out,
     members,
@@ -5936,6 +5943,148 @@ struct ParsedStruct {
   def: StructDef,
   instances: Vec<Tok>,
   next: usize,
+}
+
+fn reject_struct_nesting(
+  tokens: &[Tok],
+  structs: &[StructDef],
+  draw_buffers: bool,
+) -> Result<(), String> {
+  let mut fields = HashMap::<String, Vec<String>>::new();
+  for def in structs {
+    let parsed = tokenize(&def.source)?;
+    collect_struct_fields(&parsed, &mut fields, false)?;
+  }
+  collect_struct_fields(tokens, &mut fields, draw_buffers)?;
+  let mut memo = HashMap::<String, u32>::new();
+  for name in fields.keys() {
+    if struct_nesting_depth(name, &fields, &mut memo, &mut Vec::new())? > 4 {
+      return Err("a structure nested more than four levels deep".to_string());
+    }
+  }
+  Ok(())
+}
+
+fn collect_struct_fields(
+  tokens: &[Tok],
+  fields: &mut HashMap<String, Vec<String>>,
+  draw_buffers: bool,
+) -> Result<(), String> {
+  let mut macros = syntax_macros(draw_buffers);
+  let mut conds = Vec::new();
+  let mut index = 0;
+  while index < tokens.len() {
+    if let Tok::Line(text) = &tokens[index] {
+      apply_directive(text, &mut macros, &mut conds)?;
+      index += 1;
+      continue;
+    }
+    if !cond_live(&conds) {
+      index += 1;
+      continue;
+    }
+    let Tok::Ident(keyword) = &tokens[index] else {
+      index += 1;
+      continue;
+    };
+    if keyword != "struct" {
+      index += 1;
+      continue;
+    }
+    let Some(name_at) = next_significant(tokens, index + 1) else {
+      break;
+    };
+    let Tok::Ident(struct_name) = &tokens[name_at] else {
+      index += 1;
+      continue;
+    };
+    let Some(open) = next_significant(tokens, name_at + 1) else {
+      break;
+    };
+    if !matches!(tokens.get(open), Some(Tok::Sym('{'))) {
+      index += 1;
+      continue;
+    }
+    let Some(close) = matching_close(tokens, open) else {
+      index += 1;
+      continue;
+    };
+    fields.insert(
+      struct_name.clone(),
+      struct_member_types(tokens, open, close),
+    );
+    index = close + 1;
+  }
+  Ok(())
+}
+
+fn struct_member_types(
+  tokens: &[Tok],
+  open: usize,
+  close: usize,
+) -> Vec<String> {
+  let mut types = Vec::new();
+  let mut index = open + 1;
+  while index < close {
+    let Some(at) = next_significant(tokens, index) else {
+      break;
+    };
+    if at >= close {
+      break;
+    }
+    let Tok::Ident(name) = &tokens[at] else {
+      index = at + 1;
+      continue;
+    };
+    if is_decl_qualifier(name) {
+      index = at + 1;
+      continue;
+    }
+    if classify_type(name).is_none() {
+      types.push(name.clone());
+    }
+    index = next_field_semicolon(tokens, at, close);
+  }
+  types
+}
+
+fn next_field_semicolon(tokens: &[Tok], from: usize, close: usize) -> usize {
+  let mut index = from;
+  while index < close {
+    if matches!(tokens[index], Tok::Sym(';')) {
+      return index + 1;
+    }
+    index += 1;
+  }
+  close
+}
+
+fn struct_nesting_depth(
+  name: &str,
+  fields: &HashMap<String, Vec<String>>,
+  memo: &mut HashMap<String, u32>,
+  stack: &mut Vec<String>,
+) -> Result<u32, String> {
+  if let Some(depth) = memo.get(name) {
+    return Ok(*depth);
+  }
+  if stack.iter().any(|seen| seen == name) {
+    return Err("a structure nested more than four levels deep".to_string());
+  }
+  stack.push(name.to_string());
+  let mut depth = 1u32;
+  if let Some(members) = fields.get(name) {
+    for member in members {
+      if !fields.contains_key(member) {
+        continue;
+      }
+      let nested = struct_nesting_depth(member, fields, memo, stack)?;
+      depth = depth.max(nested.saturating_add(1));
+    }
+  }
+  stack.pop();
+  memo.insert(name.to_string(), depth);
+  Ok(depth)
 }
 
 fn struct_body_open(tokens: &[Tok], at: usize) -> Option<usize> {
@@ -20366,6 +20515,54 @@ void main()
       ShaderCaps::default(),
     )
     .expect("deleted local embedded struct");
+  }
+
+  #[test]
+  fn essl1_rejects_struct_nesting_past_four() {
+    let caps = ShaderCaps::default();
+    let exceeds = "\
+struct nesting5 { vec4 vecfield; };
+struct nesting4 { nesting5 field5; };
+struct nesting3 { nesting4 field4; };
+struct nesting2 { nesting3 field3; };
+struct nesting1 { nesting2 field2; };
+uniform nesting1 uniform1;
+void main() {
+  gl_Position = uniform1.field2.field3.field4.field5.vecfield;
+}
+";
+    let error = compile_shader(exceeds, Stage::Vertex, false, caps)
+      .expect_err("five levels");
+    assert!(
+      error.contains("a structure nested more than four levels deep"),
+      "{error}"
+    );
+    let under = "\
+struct nesting4 { vec4 vecfield; };
+struct nesting3 { nesting4 field4; };
+struct nesting2 { nesting3 field3; };
+struct nesting1 { nesting2 field2; };
+uniform nesting1 uniform1;
+void main() {
+  gl_Position = uniform1.field2.field3.field4.vecfield;
+}
+";
+    compile_shader(under, Stage::Vertex, false, caps).expect("four levels");
+    let hidden = "\
+#if 0
+struct nesting5 { vec4 vecfield; };
+struct nesting4 { nesting5 field5; };
+struct nesting3 { nesting4 field4; };
+struct nesting2 { nesting3 field3; };
+struct nesting1 { nesting2 field2; };
+#endif
+void main() { gl_Position = vec4(1.0); }
+";
+    compile_shader(hidden, Stage::Vertex, false, caps)
+      .expect("nesting in a dead branch");
+    let essl3 = format!("#version 300 es\n{exceeds}");
+    compile_shader(&essl3, Stage::Vertex, true, caps)
+      .expect("essl3 keeps five levels");
   }
 
   #[test]
