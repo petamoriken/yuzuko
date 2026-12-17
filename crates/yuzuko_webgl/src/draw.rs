@@ -2411,7 +2411,8 @@ impl Engine {
       self.set_error(INVALID_VALUE);
       return;
     }
-    if size != -1 && (offset % 256 != 0 || size % 256 != 0) {
+    // Only the offset has to be a multiple of the alignment.
+    if !(offset as u32).is_multiple_of(self.uniform_offset_alignment.max(1)) {
       self.set_error(INVALID_VALUE);
       return;
     }

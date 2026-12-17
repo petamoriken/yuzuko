@@ -4464,6 +4464,31 @@ mod tests {
   }
 
   #[test]
+  fn uniform_buffer_range_size_need_not_match_the_alignment() {
+    let mut engine = Engine::create(2, 1, 1, Attrs::default()).expect("gpu");
+    let buffer = engine.create_buffer();
+    // 0x8A34 is the UNIFORM_BUFFER_OFFSET_ALIGNMENT enum, not a multiple of 256.
+    engine.bind_buffer_range(0x8A11, 0, buffer, 0, 0x8A34);
+    assert_eq!(engine.error(), 0);
+    assert_eq!(engine.fixed_state().uniform_buffer, buffer);
+    engine.delete_buffer(buffer);
+    assert_eq!(engine.error(), 0);
+    assert!(!engine.has_buffer(buffer));
+    assert_eq!(engine.fixed_state().uniform_buffer, 0);
+    engine.bind_buffer_range(0x8A11, 0, buffer, 0, 0x8A34);
+    assert_eq!(engine.error(), INVALID_OPERATION);
+    assert_eq!(engine.fixed_state().uniform_buffer, 0);
+
+    let live = engine.create_buffer();
+    engine.bind_buffer_range(0x8A11, 0, live, 4, 256);
+    assert_eq!(engine.error(), INVALID_VALUE);
+    assert_eq!(engine.fixed_state().uniform_buffer, 0);
+    engine.bind_buffer_range(0x8A11, 0, live, 256, 4);
+    assert_eq!(engine.error(), 0);
+    assert_eq!(engine.fixed_state().uniform_buffer, live);
+  }
+
+  #[test]
   fn webgl1_extensions_stay_off_until_enabled() {
     let mut engine = Engine::create(1, 1, 1, Attrs::default()).expect("gpu");
     engine.draw_elements(4, 1, 0x1405, 0);
