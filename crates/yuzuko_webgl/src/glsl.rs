@@ -243,6 +243,9 @@ struct Extracted {
   /// Effective precision of each global uniform, recorded before `strip`
   /// deletes the qualifier. Absent when a preprocessor branch hides it.
   precisions: HashMap<String, UniformPrecision>,
+  /// Invariant varyings and built-ins, recorded before `strip` deletes the
+  /// qualifier and a standalone `invariant name;` statement.
+  invariance: Invariance,
 }
 
 /// Extensions a shader may enable. WebGL 2 turns all three on at creation.
@@ -385,6 +388,11 @@ fn prepare_with(
     {
       return Err(format!("uniform {name} is declared with two precisions"));
     }
+  }
+  // `compileShader` links one stage against an empty source. A fragment
+  // `invariant gl_FragCoord` still compiles; the match is a link failure.
+  if !vertex.trim().is_empty() && !fragment.trim().is_empty() {
+    reject_invariance_mismatch(&vs.invariance, &fs.invariance)?;
   }
   let mut next = 0u32;
   let default_binding = if members.is_empty() {
@@ -3762,6 +3770,327 @@ fn skip_to_semicolon(tokens: &[Tok], start: usize) -> usize {
   tokens.len()
 }
 
+/// Invariant outputs, and the fragment inputs that have to match them.
+/// `strip` removes the qualifier, so the link check reads this record.
+#[derive(Clone, Debug, Default)]
+struct Invariance {
+  essl3: bool,
+  varyings: HashMap<String, bool>,
+  position: bool,
+  point_size: bool,
+  frag_coord: bool,
+  point_coord: bool,
+}
+
+fn varying_invariance(
+  tokens: &[Tok],
+  fragment: bool,
+  essl3: bool,
+  draw_buffers: bool,
+  derivatives: bool,
+  texture_lod: bool,
+  frag_depth: bool,
+) -> Result<Invariance, String> {
+  let mut macros =
+    extension_macros(draw_buffers, derivatives, texture_lod, frag_depth);
+  let mut conds = Vec::new();
+  let mut depth = 0i32;
+  let mut parens = 0i32;
+  let mut all_outputs = false;
+  // Set when a live `invariant` starts a declaration. Looking backward would
+  // also see a qualifier hidden in `#if 0`.
+  let mut pending_invariant = false;
+  let mut invariance = Invariance {
+    essl3,
+    ..Invariance::default()
+  };
+  let mut index = 0;
+  while index < tokens.len() {
+    if let Tok::Line(text) = &tokens[index] {
+      let live = cond_live(&conds);
+      apply_directive(text, &mut macros, &mut conds)?;
+      if live && invariant_all_pragma(text) {
+        if essl3 && fragment {
+          return Err(
+            "#pragma STDGL invariant(all) is not allowed in a fragment shader"
+              .to_string(),
+          );
+        }
+        if !fragment {
+          all_outputs = true;
+          invariance.position = true;
+          invariance.point_size = true;
+        }
+      }
+      index += 1;
+      continue;
+    }
+    if !cond_live(&conds) {
+      index += 1;
+      continue;
+    }
+    match &tokens[index] {
+      Tok::Sym('{') => {
+        depth += 1;
+        pending_invariant = false;
+        index += 1;
+      }
+      Tok::Sym('}') => {
+        depth -= 1;
+        index += 1;
+      }
+      Tok::Sym('(') => {
+        parens += 1;
+        index += 1;
+      }
+      Tok::Sym(')') => {
+        parens -= 1;
+        index += 1;
+      }
+      Tok::Sym(';') if depth == 0 && parens == 0 => {
+        pending_invariant = false;
+        index += 1;
+      }
+      Tok::Ident(name) if name == "invariant" && depth == 0 && parens == 0 => {
+        if essl3 && fragment {
+          return Err(
+            "invariant is not allowed in a fragment shader".to_string(),
+          );
+        }
+        if invariant_starts_declaration(tokens, index) {
+          pending_invariant = true;
+          index += 1;
+        } else {
+          index = record_standalone_invariant(
+            tokens,
+            index,
+            fragment,
+            &mut invariance,
+          )?;
+        }
+      }
+      Tok::Ident(name) if name == "invariant" && essl3 && fragment => {
+        return Err(
+          "invariant is not allowed in a fragment shader".to_string(),
+        );
+      }
+      Tok::Ident(name)
+        if depth == 0
+          && parens == 0
+          && interface_qualifier(name, fragment, essl3) =>
+      {
+        let explicit = pending_invariant;
+        pending_invariant = false;
+        index = record_interface(
+          tokens,
+          index,
+          fragment,
+          all_outputs,
+          explicit,
+          &mut invariance,
+        );
+      }
+      _ => index += 1,
+    }
+  }
+  Ok(invariance)
+}
+
+fn invariant_all_pragma(line: &str) -> bool {
+  if directive_name(line) != Some("pragma") {
+    return false;
+  }
+  let Some(body) = directive_body(line) else {
+    return false;
+  };
+  let compact: String = body.chars().filter(|c| !c.is_whitespace()).collect();
+  compact == "STDGLinvariant(all)"
+}
+
+fn invariant_starts_declaration(tokens: &[Tok], at: usize) -> bool {
+  let Some(next) = next_significant(tokens, at + 1) else {
+    return false;
+  };
+  let Tok::Ident(name) = &tokens[next] else {
+    return false;
+  };
+  is_decl_qualifier(name)
+    || precision_word(name).is_some()
+    || classify_type(name).is_some()
+    || name == "struct"
+    || name == "layout"
+}
+
+fn interface_qualifier(name: &str, fragment: bool, essl3: bool) -> bool {
+  if !essl3 {
+    return name == "varying";
+  }
+  if fragment {
+    name == "in"
+  } else {
+    name == "out"
+  }
+}
+
+fn record_interface(
+  tokens: &[Tok],
+  io_at: usize,
+  fragment: bool,
+  all_outputs: bool,
+  explicit: bool,
+  invariance: &mut Invariance,
+) -> usize {
+  let is_output = matches!(
+    &tokens[io_at],
+    Tok::Ident(name) if name == "out" || (name == "varying" && !fragment)
+  );
+  let marked = explicit || (all_outputs && is_output);
+  let Some((names, next)) = interface_declarators(tokens, io_at) else {
+    return io_at + 1;
+  };
+  for name in names {
+    if marked {
+      invariance.varyings.insert(name, true);
+    } else {
+      invariance.varyings.entry(name).or_insert(false);
+    }
+  }
+  next
+}
+
+fn interface_declarators(
+  tokens: &[Tok],
+  io_at: usize,
+) -> Option<(Vec<String>, usize)> {
+  let mut cursor = io_at + 1;
+  loop {
+    let at = next_significant(tokens, cursor)?;
+    match &tokens[at] {
+      Tok::Ident(word) if word == "layout" => {
+        cursor = skip_layout(tokens, at)?;
+      }
+      Tok::Ident(word)
+        if is_decl_qualifier(word) || precision_word(word).is_some() =>
+      {
+        cursor = at + 1;
+      }
+      Tok::Ident(word) if word == "struct" => return None,
+      Tok::Ident(_) => return declaration_names(tokens, at + 1),
+      _ => return None,
+    }
+  }
+}
+
+fn record_standalone_invariant(
+  tokens: &[Tok],
+  at: usize,
+  fragment: bool,
+  invariance: &mut Invariance,
+) -> Result<usize, String> {
+  let mut cursor = at + 1;
+  loop {
+    let name_at = next_significant(tokens, cursor).ok_or_else(|| {
+      "an invariant qualifier must follow the varying declaration".to_string()
+    })?;
+    let Tok::Ident(name) = &tokens[name_at] else {
+      return Err(
+        "an invariant qualifier must follow the varying declaration"
+          .to_string(),
+      );
+    };
+    note_invariant_name(name, fragment, invariance)?;
+    let sep = next_significant(tokens, name_at + 1).ok_or_else(|| {
+      "an invariant qualifier must follow the varying declaration".to_string()
+    })?;
+    match &tokens[sep] {
+      Tok::Sym(',') => cursor = sep + 1,
+      Tok::Sym(';') => return Ok(sep + 1),
+      _ => {
+        return Err(
+          "an invariant qualifier must follow the varying declaration"
+            .to_string(),
+        );
+      }
+    }
+  }
+}
+
+fn note_invariant_name(
+  name: &str,
+  fragment: bool,
+  invariance: &mut Invariance,
+) -> Result<(), String> {
+  if name == "gl_FrontFacing" {
+    return Err("gl_FrontFacing cannot be invariant".to_string());
+  }
+  if fragment {
+    match name {
+      "gl_FragCoord" => invariance.frag_coord = true,
+      "gl_PointCoord" => invariance.point_coord = true,
+      "gl_FragColor" | "gl_FragData" => {}
+      other => set_declared_invariant(&mut invariance.varyings, other)?,
+    }
+    return Ok(());
+  }
+  match name {
+    "gl_Position" => invariance.position = true,
+    "gl_PointSize" => invariance.point_size = true,
+    other => set_declared_invariant(&mut invariance.varyings, other)?,
+  }
+  Ok(())
+}
+
+fn set_declared_invariant(
+  varyings: &mut HashMap<String, bool>,
+  name: &str,
+) -> Result<(), String> {
+  let slot = varyings.get_mut(name).ok_or_else(|| {
+    "an invariant qualifier must follow the varying declaration".to_string()
+  })?;
+  *slot = true;
+  Ok(())
+}
+
+fn standalone_invariant_semicolon(tokens: &[Tok], at: usize) -> Option<usize> {
+  let mut cursor = at + 1;
+  loop {
+    let name_at = next_significant(tokens, cursor)?;
+    if !matches!(tokens[name_at], Tok::Ident(_)) {
+      return None;
+    }
+    let sep = next_significant(tokens, name_at + 1)?;
+    match tokens[sep] {
+      Tok::Sym(',') => cursor = sep + 1,
+      Tok::Sym(';') => return Some(sep),
+      _ => return None,
+    }
+  }
+}
+
+fn reject_invariance_mismatch(
+  vertex: &Invariance,
+  fragment: &Invariance,
+) -> Result<(), String> {
+  if !vertex.essl3 && !fragment.essl3 {
+    for (name, fragment_invariant) in &fragment.varyings {
+      if let Some(vertex_invariant) = vertex.varyings.get(name)
+        && vertex_invariant != fragment_invariant
+      {
+        return Err(format!("varying {name} is invariant in one shader"));
+      }
+    }
+  }
+  if fragment.frag_coord && !vertex.position {
+    return Err("gl_FragCoord is invariant but gl_Position is not".to_string());
+  }
+  if fragment.point_coord && !vertex.point_size {
+    return Err(
+      "gl_PointCoord is invariant but gl_PointSize is not".to_string(),
+    );
+  }
+  Ok(())
+}
+
 fn extract_with(
   source: &str,
   draw_buffers: bool,
@@ -3820,6 +4149,15 @@ fn extract_with(
   let precisions = uniform_precisions(
     &expanded,
     fragment,
+    draw_buffers,
+    derivatives,
+    texture_lod,
+    frag_depth,
+  )?;
+  let invariance = varying_invariance(
+    &expanded,
+    fragment,
+    essl3,
     draw_buffers,
     derivatives,
     texture_lod,
@@ -3988,6 +4326,7 @@ fn extract_with(
     blocks,
     structs,
     precisions,
+    invariance,
   })
 }
 
@@ -7206,18 +7545,23 @@ fn strip(tokens: Vec<Tok>) -> Result<Vec<Tok>, String> {
         }
       }
       Tok::Ident(name)
-        if matches!(
-          name.as_str(),
-          "lowp" | "mediump" | "highp" | "invariant"
-        ) =>
+        if matches!(name.as_str(), "lowp" | "mediump" | "highp") =>
       {
-        if name != "invariant"
-          && next_significant(&tokens, i + 1)
-            .is_some_and(|next| matches!(tokens[next], Tok::Num(_)))
+        if next_significant(&tokens, i + 1)
+          .is_some_and(|next| matches!(tokens[next], Tok::Num(_)))
         {
           return Err(
             "a precision qualifier cannot apply to a literal".to_string(),
           );
+        }
+      }
+      // `invariant varying` keeps the storage qualifier. `invariant name;`
+      // is only a marker, and the name would otherwise be a statement.
+      Tok::Ident(name) if name == "invariant" => {
+        if !invariant_starts_declaration(&tokens, i)
+          && let Some(semi) = standalone_invariant_semicolon(&tokens, i)
+        {
+          i = semi;
         }
       }
       _ => out.push(tokens[i].clone()),
@@ -10755,6 +11099,352 @@ void main() { gl_FragColor = vec4(1.0); }
       ShaderCaps::default(),
     )
     .expect("invariant position");
+  }
+
+  #[test]
+  fn varying_invariance_must_match_across_stages() {
+    let caps = ShaderCaps::default();
+    let links = |vertex: &str, fragment: &str, webgl2: bool| {
+      compile_shader(vertex, Stage::Vertex, webgl2, caps)
+        .unwrap_or_else(|error| panic!("vertex compiles: {error}"));
+      compile_shader(fragment, Stage::Fragment, webgl2, caps)
+        .unwrap_or_else(|error| panic!("fragment compiles: {error}"));
+      link_sources(vertex, fragment, webgl2, caps, caps, &HashMap::new())
+        .unwrap_or_else(|error| panic!("{error}"));
+    };
+    let mismatch = |vertex: &str, fragment: &str, text: &str| {
+      compile_shader(vertex, Stage::Vertex, false, caps)
+        .unwrap_or_else(|error| panic!("vertex compiles: {error}"));
+      compile_shader(fragment, Stage::Fragment, false, caps)
+        .unwrap_or_else(|error| panic!("fragment compiles: {error}"));
+      let error =
+        link_sources(vertex, fragment, false, caps, caps, &HashMap::new())
+          .expect_err(text);
+      assert!(error.contains(text), "{error}");
+    };
+    let vertex_variant = "\
+varying vec4 v_varying;
+void main() {
+    gl_PointSize = 1.0;
+    gl_Position = v_varying;
+}
+";
+    let vertex_invariant = "\
+invariant varying vec4 v_varying;
+void main() {
+    gl_Position = v_varying;
+}
+";
+    let vertex_separate = "\
+varying vec4 v_varying;
+invariant v_varying;
+void main() {
+    gl_Position = v_varying;
+}
+";
+    let vertex_pragma = "\
+#pragma STDGL invariant(all)
+varying vec4 v_varying;
+void main() {
+    gl_Position = v_varying;
+}
+";
+    let fragment_variant = "\
+precision mediump float;
+varying vec4 v_varying;
+void main() {
+    gl_FragColor = v_varying;
+}
+";
+    let fragment_invariant = "\
+precision mediump float;
+invariant varying vec4 v_varying;
+void main() {
+    gl_FragColor = v_varying;
+}
+";
+    let fragment_separate = "\
+precision mediump float;
+varying vec4 v_varying;
+invariant v_varying;
+void main() {
+    gl_FragColor = v_varying;
+}
+";
+    let fragment_pragma = "\
+#pragma STDGL invariant(all)
+precision mediump float;
+varying vec4 v_varying;
+void main() {
+    gl_FragColor = v_varying;
+}
+";
+    mismatch(
+      vertex_variant,
+      fragment_invariant,
+      "invariant in one shader",
+    );
+    mismatch(
+      vertex_invariant,
+      fragment_variant,
+      "invariant in one shader",
+    );
+    mismatch(vertex_pragma, fragment_variant, "invariant in one shader");
+    links(vertex_pragma, fragment_invariant, false);
+    links(vertex_separate, fragment_invariant, false);
+    links(vertex_invariant, fragment_separate, false);
+    links(vertex_variant, fragment_pragma, false);
+    mismatch(vertex_invariant, fragment_pragma, "invariant in one shader");
+    let error = compile_shader(
+      "\
+invariant v_varying;
+varying vec4 v_varying;
+void main() { gl_Position = v_varying; }
+",
+      Stage::Vertex,
+      false,
+      caps,
+    )
+    .expect_err("invariant before the declaration");
+    assert!(
+      error.contains("must follow the varying declaration"),
+      "{error}"
+    );
+    let error = fragment(
+      "\
+precision mediump float;
+invariant v_varying;
+varying vec4 v_varying;
+void main() { gl_FragColor = v_varying; }
+",
+      false,
+      caps,
+    )
+    .expect_err("fragment invariant before the declaration");
+    assert!(
+      error.contains("must follow the varying declaration"),
+      "{error}"
+    );
+    links(
+      "invariant gl_Position;\nvoid main() { gl_Position = vec4(0.0); }\n",
+      "invariant gl_FragCoord;\nvoid main() { gl_FragColor = gl_FragCoord; }\n",
+      false,
+    );
+    mismatch(
+      "\
+void main() {
+    gl_PointSize = 1.0;
+    gl_Position = vec4(0.0);
+}
+",
+      "invariant gl_FragCoord;\nvoid main() { gl_FragColor = gl_FragCoord; }\n",
+      "gl_FragCoord is invariant but gl_Position is not",
+    );
+    links(
+      "invariant gl_Position;\nvoid main() { gl_Position = vec4(0.0); }\n",
+      "void main() { gl_FragColor = gl_FragCoord; }\n",
+      false,
+    );
+    links(
+      "\
+invariant gl_PointSize;
+void main() {
+    gl_PointSize = 1.0;
+    gl_Position = vec4(0.0);
+}
+",
+      "\
+invariant gl_PointCoord;
+void main() { gl_FragColor = vec4(gl_PointCoord, 0.0, 0.0); }
+",
+      false,
+    );
+    mismatch(
+      "\
+void main() {
+    gl_PointSize = 1.0;
+    gl_Position = vec4(0.0);
+}
+",
+      "\
+invariant gl_PointCoord;
+void main() { gl_FragColor = vec4(gl_PointCoord, 0.0, 0.0); }
+",
+      "gl_PointCoord is invariant but gl_PointSize is not",
+    );
+    links(
+      "\
+invariant gl_PointSize;
+void main() {
+    gl_PointSize = 1.0;
+    gl_Position = vec4(0.0);
+}
+",
+      "void main() { gl_FragColor = vec4(gl_PointCoord, 0.0, 0.0); }\n",
+      false,
+    );
+    links(
+      vertex_variant,
+      "\
+void main() {
+    gl_FragColor = gl_FrontFacing ? vec4(1.0) : vec4(0.0);
+}
+",
+      false,
+    );
+    let error = fragment(
+      "\
+precision mediump float;
+invariant gl_FrontFacing;
+void main() {
+    gl_FragColor = gl_FrontFacing ? vec4(1.0) : vec4(0.0);
+}
+",
+      false,
+      caps,
+    )
+    .expect_err("gl_FrontFacing");
+    assert!(
+      error.contains("gl_FrontFacing cannot be invariant"),
+      "{error}"
+    );
+    links(
+      "\
+#pragma STDGL invariant(all)
+void main() { gl_Position = vec4(1.0, 0.0, 0.0, 1.0); }
+",
+      "\
+precision mediump float;
+void main() { gl_FragColor = vec4(0.0, 1.0, 0.0, 1.0); }
+",
+      false,
+    );
+    links(
+      "\
+#pragma STDGL invariant(all)
+void main() {
+    gl_PointSize = 1.0;
+    gl_Position = vec4(0.0);
+}
+",
+      "invariant gl_FragCoord;\nvoid main() { gl_FragColor = gl_FragCoord; }\n",
+      false,
+    );
+    links(
+      "void main() { gl_Position = vec4(0.0); }\n",
+      "\
+#pragma STDGL invariant(all)
+void main() { gl_FragColor = gl_FragCoord; }
+",
+      false,
+    );
+    compile_shader(
+      "\
+varying vec4 v_varying;
+#if 0
+invariant not_yet;
+#endif
+void main() { gl_Position = v_varying; }
+",
+      Stage::Vertex,
+      false,
+      caps,
+    )
+    .expect("deleted invariant");
+    links(
+      "\
+#if 0
+#pragma STDGL invariant(all)
+#endif
+varying vec4 v_varying;
+void main() { gl_Position = v_varying; }
+",
+      fragment_variant,
+      false,
+    );
+    links(
+      "\
+#if 0
+invariant
+#endif
+varying vec4 v_varying;
+void main() { gl_Position = v_varying; }
+",
+      fragment_variant,
+      false,
+    );
+    let essl3_vertex = "\
+#version 300 es
+precision mediump float;
+invariant out vec4 v_varying;
+void main() {
+    v_varying = vec4(0.0);
+    gl_Position = v_varying;
+}
+";
+    let essl3_separate = "\
+#version 300 es
+precision mediump float;
+out vec4 v_varying;
+invariant v_varying;
+void main() {
+    v_varying = vec4(0.0);
+    gl_Position = v_varying;
+}
+";
+    let essl3_pragma = "\
+#version 300 es
+#pragma STDGL invariant(all)
+precision mediump float;
+out vec4 v_varying;
+void main() {
+    v_varying = vec4(0.0);
+    gl_Position = v_varying;
+}
+";
+    let essl3_fragment = "\
+#version 300 es
+precision mediump float;
+in vec4 v_varying;
+out vec4 my_color;
+void main() { my_color = v_varying; }
+";
+    links(essl3_vertex, essl3_fragment, true);
+    links(essl3_separate, essl3_fragment, true);
+    links(essl3_pragma, essl3_fragment, true);
+    let error = fragment(
+      "\
+#version 300 es
+precision mediump float;
+#pragma STDGL invariant(all)
+in vec4 v_varying;
+out vec4 my_color;
+void main() { my_color = v_varying; }
+",
+      true,
+      caps,
+    )
+    .expect_err("essl3 fragment pragma");
+    assert!(
+      error.contains("not allowed in a fragment shader"),
+      "{error}"
+    );
+    let error = fragment(
+      "\
+#version 300 es
+precision mediump float;
+invariant in vec4 v_varying;
+out vec4 my_color;
+void main() { my_color = v_varying; }
+",
+      true,
+      caps,
+    )
+    .expect_err("essl3 invariant input");
+    assert!(
+      error.contains("not allowed in a fragment shader"),
+      "{error}"
+    );
   }
 
   #[test]
