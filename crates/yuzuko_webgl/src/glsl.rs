@@ -3843,347 +3843,276 @@ fn first_ident(text: &str) -> Option<&str> {
   Some(&text[..end])
 }
 
-struct Pp<'a> {
-  src: &'a str,
-  at: usize,
-  macros: &'a HashMap<String, MacroDef>,
-  depth: u32,
-  undefined: Option<String>,
-}
-
-/// `Err` is an undefined name in a tested condition. `Ok(None)` is an
-/// expression this pass does not evaluate, which stays unknown.
+/// Evaluates a `#if` or `#elif` condition. `defined` is read first, then the
+/// rest is macro-expanded and evaluated with the GLSL ES preprocessor
+/// operators. A skipped operand of `&&` or `||` is not evaluated, so an
+/// undefined name or a division by zero there is not an error. Every
+/// malformed condition is an error. `Ok(None)` is not returned.
 fn condition_value(
   src: &str,
   macros: &HashMap<String, MacroDef>,
 ) -> Result<Option<i64>, String> {
+  let tokens = replace_defined(tokenize(src)?, macros)?;
+  let (expanded, _) = expand_token_list(&tokens, macros, &mut Vec::new(), &[])?;
+  let expanded = replace_defined(expanded, macros)?;
+  let terms = pp_terms(&expanded)?;
+  if terms.is_empty() {
+    return Err("#if needs an expression".to_string());
+  }
   let mut pp = Pp {
-    src,
+    terms: &terms,
     at: 0,
-    macros,
     depth: 0,
-    undefined: None,
   };
-  let value = pp.or_expr();
-  if let Some(name) = pp.undefined {
-    return Err(format!("an undefined macro {name} in #if"));
+  let value = pp.binary(0, true)?;
+  if pp.at != terms.len() {
+    return Err("unexpected token in #if".to_string());
   }
-  let Some(value) = value else {
-    return Ok(None);
-  };
-  pp.skip();
-  if pp.at != pp.src.len() {
-    Ok(None)
-  } else {
-    Ok(Some(value))
-  }
+  Ok(Some(value))
 }
 
 fn eval_pp(src: &str, macros: &HashMap<String, MacroDef>) -> Option<i64> {
   condition_value(src, macros).ok().flatten()
 }
 
+/// `defined NAME` and `defined ( NAME )` become `1` or `0`.
+fn replace_defined(
+  tokens: Vec<Tok>,
+  macros: &HashMap<String, MacroDef>,
+) -> Result<Vec<Tok>, String> {
+  let mut out = Vec::with_capacity(tokens.len());
+  let mut index = 0;
+  while index < tokens.len() {
+    if !matches!(&tokens[index], Tok::Ident(name) if name == "defined") {
+      out.push(tokens[index].clone());
+      index += 1;
+      continue;
+    }
+    let missing = || "expected a name after defined".to_string();
+    let mut at = next_significant(&tokens, index + 1).ok_or_else(missing)?;
+    let paren = matches!(tokens[at], Tok::Sym('('));
+    if paren {
+      at = next_significant(&tokens, at + 1).ok_or_else(missing)?;
+    }
+    let Tok::Ident(name) = &tokens[at] else {
+      return Err(missing());
+    };
+    let value = macros.contains_key(name);
+    if paren {
+      at = next_significant(&tokens, at + 1)
+        .filter(|&close| matches!(tokens[close], Tok::Sym(')')))
+        .ok_or_else(|| "expected ')' after defined".to_string())?;
+    }
+    out.push(Tok::Num(if value { "1" } else { "0" }.to_string()));
+    index = at + 1;
+  }
+  Ok(out)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum PpTerm {
+  Num(i64),
+  Name(String),
+  Op(&'static str),
+}
+
+const PP_OPERATORS: [&str; 19] = [
+  "||", "&&", "==", "!=", "<=", ">=", "<<", ">>", "(", ")", "!", "~", "-", "+",
+  "*", "/", "%", "<", ">",
+];
+
+fn pp_terms(tokens: &[Tok]) -> Result<Vec<PpTerm>, String> {
+  let mut terms = Vec::new();
+  let mut index = 0;
+  while index < tokens.len() {
+    match &tokens[index] {
+      Tok::Space(_) | Tok::Line(_) => {}
+      Tok::Num(text) => terms.push(PpTerm::Num(pp_integer(text)?)),
+      Tok::Ident(name) => terms.push(PpTerm::Name(name.clone())),
+      Tok::Sym(first) => {
+        let pair = match tokens.get(index + 1) {
+          Some(Tok::Sym(second)) => {
+            let pair: String = [*first, *second].iter().collect();
+            PP_OPERATORS.iter().find(|op| **op == pair).copied()
+          }
+          _ => None,
+        };
+        if let Some(op) = pair {
+          terms.push(PpTerm::Op(op));
+          index += 2;
+          continue;
+        }
+        let single = first.to_string();
+        let op = PP_OPERATORS
+          .iter()
+          .chain(["&", "^", "|"].iter())
+          .find(|op| **op == single)
+          .copied()
+          .ok_or_else(|| format!("'{first}' is not an operator in #if"))?;
+        terms.push(PpTerm::Op(op));
+      }
+    }
+    index += 1;
+  }
+  Ok(terms)
+}
+
+/// A decimal, octal, or hexadecimal integer.
+fn pp_integer(text: &str) -> Result<i64, String> {
+  let invalid = || format!("{text} is not an integer in #if");
+  let (digits, radix) = if let Some(hex) =
+    text.strip_prefix("0x").or_else(|| text.strip_prefix("0X"))
+  {
+    (hex, 16)
+  } else if text.len() > 1 && text.starts_with('0') {
+    (&text[1..], 8)
+  } else {
+    (text, 10)
+  };
+  if digits.is_empty() {
+    return Err(invalid());
+  }
+  u64::from_str_radix(digits, radix)
+    .map(|value| value as i64)
+    .map_err(|_| invalid())
+}
+
+struct Pp<'a> {
+  terms: &'a [PpTerm],
+  at: usize,
+  depth: usize,
+}
+
 impl Pp<'_> {
-  fn skip(&mut self) {
-    while let Some(c) = self.src[self.at..].chars().next() {
-      if !c.is_whitespace() {
+  fn peek_op(&self) -> Option<&'static str> {
+    match self.terms.get(self.at) {
+      Some(PpTerm::Op(op)) => Some(op),
+      _ => None,
+    }
+  }
+
+  fn binding(op: &str) -> Option<u8> {
+    Some(match op {
+      "||" => 1,
+      "&&" => 2,
+      "|" => 3,
+      "^" => 4,
+      "&" => 5,
+      "==" | "!=" => 6,
+      "<" | ">" | "<=" | ">=" => 7,
+      "<<" | ">>" => 8,
+      "+" | "-" => 9,
+      "*" | "/" | "%" => 10,
+      _ => return None,
+    })
+  }
+
+  /// Operators that bind tighter than `min`, left to right. `live` is false
+  /// in an operand that `&&` or `||` skips.
+  fn binary(&mut self, min: u8, live: bool) -> Result<i64, String> {
+    let mut left = self.unary(live)?;
+    while let Some(op) = self.peek_op() {
+      let Some(power) = Self::binding(op) else {
+        break;
+      };
+      if power <= min {
         break;
       }
-      self.at += c.len_utf8();
-    }
-  }
-
-  fn eat(&mut self, token: &str) -> bool {
-    self.skip();
-    if self.src[self.at..].starts_with(token) {
-      self.at += token.len();
-      true
-    } else {
-      false
-    }
-  }
-
-  fn ident(&mut self) -> Option<String> {
-    self.skip();
-    let name = first_ident(self.src.get(self.at..)?)?;
-    self.at += name.len();
-    Some(name.to_string())
-  }
-
-  fn or_expr(&mut self) -> Option<i64> {
-    let mut left = self.and_expr()?;
-    while self.eat("||") {
-      let right = self.and_expr()?;
-      left = i64::from(left != 0 || right != 0);
-    }
-    Some(left)
-  }
-
-  fn and_expr(&mut self) -> Option<i64> {
-    let mut left = self.cmp_expr()?;
-    while self.eat("&&") {
-      let right = self.cmp_expr()?;
-      left = i64::from(left != 0 && right != 0);
-    }
-    Some(left)
-  }
-
-  fn cmp_expr(&mut self) -> Option<i64> {
-    let left = self.add_expr()?;
-    let op = if self.eat("==") {
-      "=="
-    } else if self.eat("!=") {
-      "!="
-    } else if self.eat("<=") {
-      "<="
-    } else if self.eat(">=") {
-      ">="
-    } else if self.eat("<") {
-      "<"
-    } else if self.eat(">") {
-      ">"
-    } else {
-      return Some(left);
-    };
-    let right = self.add_expr()?;
-    let value = match op {
-      "==" => left == right,
-      "!=" => left != right,
-      "<=" => left <= right,
-      ">=" => left >= right,
-      "<" => left < right,
-      _ => left > right,
-    };
-    Some(i64::from(value))
-  }
-
-  fn add_expr(&mut self) -> Option<i64> {
-    let mut left = self.mul_expr()?;
-    loop {
-      if self.eat("+") {
-        left = left.wrapping_add(self.mul_expr()?);
-      } else if self.eat("-") {
-        left = left.wrapping_sub(self.mul_expr()?);
-      } else {
-        return Some(left);
-      }
-    }
-  }
-
-  fn mul_expr(&mut self) -> Option<i64> {
-    let mut left = self.unary()?;
-    loop {
-      if self.eat("*") {
-        left = left.wrapping_mul(self.unary()?);
-      } else if self.eat("/") {
-        let right = self.unary()?;
-        if right == 0 {
-          return None;
-        }
-        left = left.wrapping_div(right);
-      } else {
-        return Some(left);
-      }
-    }
-  }
-
-  fn unary(&mut self) -> Option<i64> {
-    if self.eat("!") {
-      let value = self.unary()?;
-      return Some(i64::from(value == 0));
-    }
-    if self.eat("+") {
-      return self.unary();
-    }
-    if self.eat("-") {
-      let value = self.unary()?;
-      return Some(value.wrapping_neg());
-    }
-    self.primary()
-  }
-
-  fn primary(&mut self) -> Option<i64> {
-    if self.eat("(") {
-      let value = self.or_expr()?;
-      if !self.eat(")") {
-        return None;
-      }
-      return Some(value);
-    }
-    if self.eat_ident("defined") {
-      let name = if self.eat("(") {
-        let name = self.ident()?;
-        if !self.eat(")") {
-          return None;
-        }
-        name
-      } else {
-        self.ident()?
+      self.at += 1;
+      let right_live = match op {
+        "||" => live && left == 0,
+        "&&" => live && left != 0,
+        _ => live,
       };
-      return Some(i64::from(self.macros.contains_key(&name)));
+      let right = self.binary(power, right_live)?;
+      left = match op {
+        "||" => i64::from(left != 0 || right != 0),
+        "&&" => i64::from(left != 0 && right != 0),
+        "|" => left | right,
+        "^" => left ^ right,
+        "&" => left & right,
+        "==" => i64::from(left == right),
+        "!=" => i64::from(left != right),
+        "<" => i64::from(left < right),
+        ">" => i64::from(left > right),
+        "<=" => i64::from(left <= right),
+        ">=" => i64::from(left >= right),
+        "<<" => left.wrapping_shl(right as u32),
+        ">>" => left.wrapping_shr(right as u32),
+        "+" => left.wrapping_add(right),
+        "-" => left.wrapping_sub(right),
+        "*" => left.wrapping_mul(right),
+        "/" | "%" if right == 0 => {
+          if live {
+            return Err("division by zero in #if".to_string());
+          }
+          0
+        }
+        "/" => left.wrapping_div(right),
+        _ => left.wrapping_rem(right),
+      };
     }
-    if let Some(value) = self.number() {
-      return Some(value);
-    }
-    let name = self.ident()?;
-    self.expand(&name)
+    Ok(left)
   }
 
-  fn eat_ident(&mut self, word: &str) -> bool {
-    self.skip();
-    let Some(name) = first_ident(self.src.get(self.at..).unwrap_or("")) else {
-      return false;
-    };
-    if name != word {
-      return false;
+  fn unary(&mut self, live: bool) -> Result<i64, String> {
+    self.depth += 1;
+    if self.depth > MAX_NESTING {
+      return Err(format!("#if nests more than {MAX_NESTING} levels deep"));
     }
-    self.at += name.len();
-    true
+    let value = self.operand(live);
+    self.depth -= 1;
+    value
   }
 
-  fn number(&mut self) -> Option<i64> {
-    self.skip();
-    let rest = self.src.get(self.at..)?;
-    let len = rest.chars().take_while(|c| c.is_ascii_digit()).count();
-    if len == 0 {
-      return None;
-    }
-    let value = rest[..len].parse().ok()?;
-    self.at += len;
-    Some(value)
-  }
-
-  fn expand(&mut self, name: &str) -> Option<i64> {
-    if self.depth > 16 {
-      return None;
-    }
-    let Some(def) = self.macros.get(name) else {
-      // Desktop GLSL replaces the name with 0. GLSL ES does not.
-      if self.undefined.is_none() {
-        self.undefined = Some(name.to_string());
+  fn operand(&mut self, live: bool) -> Result<i64, String> {
+    let term = self
+      .terms
+      .get(self.at)
+      .cloned()
+      .ok_or_else(|| "#if ends before an operand".to_string())?;
+    self.at += 1;
+    match term {
+      PpTerm::Num(value) => Ok(value),
+      PpTerm::Name(name) => {
+        // Desktop GLSL replaces the name with 0. GLSL ES does not.
+        if live {
+          Err(format!("an undefined macro {name} in #if"))
+        } else {
+          Ok(0)
+        }
       }
-      return None;
-    };
-    if def.params.is_some() {
-      return None;
-    }
-    let body = def.body.trim().to_string();
-    if body.is_empty() {
-      return None;
-    }
-    let mut nested = Pp {
-      src: &body,
-      at: 0,
-      macros: self.macros,
-      depth: self.depth + 1,
-      undefined: None,
-    };
-    let value = nested.or_expr();
-    if self.undefined.is_none() {
-      self.undefined = nested.undefined.take();
-    }
-    let value = value?;
-    nested.skip();
-    if nested.at != nested.src.len() {
-      None
-    } else {
-      Some(value)
+      PpTerm::Op("(") => {
+        let value = self.binary(0, live)?;
+        if self.peek_op() != Some(")") {
+          return Err("expected ')' in #if".to_string());
+        }
+        self.at += 1;
+        Ok(value)
+      }
+      PpTerm::Op("!") => Ok(i64::from(self.unary(live)? == 0)),
+      PpTerm::Op("~") => Ok(!self.unary(live)?),
+      PpTerm::Op("-") => Ok(self.unary(live)?.wrapping_neg()),
+      PpTerm::Op("+") => self.unary(live),
+      PpTerm::Op(op) => Err(format!("unexpected '{op}' in #if")),
     }
   }
 }
 
-/// Names whose `#define` would rewrite a token this pass already lowered.
-/// naga runs the preprocessor again, so those directives are commented out.
-fn keyword_macro(name: &str) -> bool {
-  matches!(
-    name,
-    "in"
-      | "out"
-      | "inout"
-      | "texture"
-      | "texture2D"
-      | "textureCube"
-      | "texture3D"
-      | "textureProj"
-      | "texture2DProj"
-      | "textureCubeProj"
-      | "textureLod"
-      | "textureProjLod"
-      | "textureGrad"
-      | "textureProjGrad"
-      | "texture2DLod"
-      | "textureCubeLod"
-      | "texture2DProjLod"
-      | "gl_FragColor"
-      | "gl_FragData"
-  )
-}
-
-fn only_builtin_condition(body: &str) -> bool {
-  let Ok(tokens) = tokenize(body) else {
-    return false;
-  };
-  let mut saw = false;
-  for token in tokens {
-    let Tok::Ident(name) = token else {
-      continue;
-    };
-    saw = true;
-    if name != "defined"
-      && name != "__VERSION__"
-      && name != "GL_ES"
-      && name != "GL_FRAGMENT_PRECISION_HIGH"
-      && name != "GL_EXT_draw_buffers"
-      && name != "GL_OES_standard_derivatives"
-      && name != "GL_EXT_shader_texture_lod"
-      && name != "GL_EXT_frag_depth"
-    {
-      return false;
-    }
+/// This pass expands every macro and decides every condition. naga runs its
+/// preprocessor again on the output, so a `#define` or `#undef` would expand
+/// a name a second time, or rewrite generated code. Those lines become
+/// comments. A condition becomes `#if 0` or `#if 1`, because naga defines
+/// neither `GL_ES` nor the user's macros, and its `__VERSION__` is 450. The
+/// original text stays in a line comment.
+fn resolve_directive_line(text: &str, frames: &[CondFrame]) -> String {
+  let taken = || u8::from(frames.last().is_some_and(|frame| frame.taken));
+  match directive_name(text) {
+    Some("define" | "undef") => format!("// {text}"),
+    Some("if" | "ifdef" | "ifndef") => format!("#if {} // {text}", taken()),
+    Some("elif") => format!("#elif {} // {text}", taken()),
+    _ => text.to_string(),
   }
-  saw
-}
-
-/// `#ifdef GL_ES` becomes `#if 1` so naga takes the arm this pass expanded.
-/// `__VERSION__` is rewritten the same way. The translated shader is desktop
-/// GLSL 450, so a condition naga evaluates itself would see 450. The other
-/// extension macros are rewritten too. The original text stays in a line
-/// comment.
-fn rewrite_directive_line(
-  text: &str,
-  macros: &HashMap<String, MacroDef>,
-) -> String {
-  if matches!(directive_name(text), Some("define" | "undef"))
-    && directive_body(text)
-      .and_then(first_ident)
-      .is_some_and(keyword_macro)
-  {
-    return format!("// {text}");
-  }
-  let Some(name) = directive_name(text) else {
-    return text.to_string();
-  };
-  if !matches!(name, "if" | "ifdef" | "ifndef" | "elif") {
-    return text.to_string();
-  }
-  let body = directive_body(text).unwrap_or("");
-  if !only_builtin_condition(body) {
-    return text.to_string();
-  }
-  let taken = match name {
-    "ifdef" => {
-      first_ident(body).is_some_and(|ident| macros.contains_key(ident))
-    }
-    "ifndef" => {
-      first_ident(body).is_some_and(|ident| !macros.contains_key(ident))
-    }
-    _ => match eval_pp(body, macros) {
-      Some(value) => value != 0,
-      None => return text.to_string(),
-    },
-  };
-  let keyword = if name == "elif" { "elif" } else { "if" };
-  format!("#{keyword} {} // {text}", u8::from(taken))
 }
 
 const CHARSET_ERROR: &str =
@@ -4285,12 +4214,12 @@ fn expand_macros(
       }
       let structural = conditional_directive(text);
       let forbidden = directive_has_forbidden_char(text);
+      apply_directive(text, &mut macros, &mut conds)?;
       let rewritten = if skipped && structural && forbidden {
         excluded_conditional(text)
       } else {
-        rewrite_directive_line(text, &macros)
+        resolve_directive_line(text, &conds)
       };
-      apply_directive(text, &mut macros, &mut conds)?;
       let drop_line = skipped
         && !structural
         && (forbidden || directive_name(text) == Some("error"));
@@ -25284,5 +25213,104 @@ void main() {
     }
     let local = "#version 300 es\nprecision mediump float;\nuniform float u;\nout vec4 o;\nvoid main() { float x = u; o = vec4(x); }\n";
     compile(local).unwrap_or_else(|error| panic!("{error}"));
+  }
+
+  #[test]
+  fn naga_does_not_preprocess_the_output_again() {
+    let compile = |source: &str| {
+      compile_shader(source, Stage::Fragment, false, ShaderCaps::default())
+        .unwrap_or_else(|error| panic!("{error}\n{source}"))
+    };
+    let compact = |text: &str| -> String {
+      text.chars().filter(|c| !c.is_whitespace()).collect()
+    };
+    // A macro that names itself is expanded once.
+    let scale = compile(
+      "precision mediump float;\nuniform float scale;\n#define scale (scale * 2.0)\nvoid main() { gl_FragColor = vec4(scale); }\n",
+    );
+    assert!(scale.contains("// #define scale"), "{scale}");
+    let module = parse_naga(&scale, Stage::Fragment).expect("parse");
+    let multiplies = module
+      .functions
+      .iter()
+      .map(|(_, function)| function)
+      .chain(module.entry_points.iter().map(|entry| &entry.function))
+      .flat_map(|function| function.expressions.iter())
+      .filter(|(_, expression)| {
+        matches!(
+          expression,
+          naga::Expression::Binary {
+            op: naga::BinaryOperator::Multiply,
+            ..
+          }
+        )
+      })
+      .count();
+    assert_eq!(multiplies, 1, "{scale}");
+    // `GL_ES` is decided here, together with a user macro.
+    let mixed = compile(
+      "precision mediump float;\n#define FOO\n#if defined(GL_ES) && defined(FOO)\nconst float x = 1.0;\n#else\nconst float x = 2.0;\n#endif\nvoid main() { gl_FragColor = vec4(x); }\n",
+    );
+    assert!(
+      compact(&mixed).contains("#if1//#ifdefined(GL_ES)"),
+      "{mixed}"
+    );
+  }
+
+  #[test]
+  fn preprocessor_conditions_use_every_operator() {
+    let taken = |condition: &str| {
+      let source = format!(
+        "precision mediump float;\n#if {condition}\nvoid main() {{ gl_FragColor = vec4(1.0); }}\n#else\nvoid main() {{ gl_FragColor = vec4(0.0); }}\n#endif\n"
+      );
+      let compiled =
+        compile_shader(&source, Stage::Fragment, false, ShaderCaps::default())
+          .unwrap_or_else(|error| panic!("{condition}: {error}"));
+      compiled.contains("vec4(1.0)") && !compiled.contains("vec4(0.0)") || {
+        let body = compiled.split("#else").next().unwrap_or_default();
+        compiled.contains("#if 1") && body.contains("vec4(1.0)")
+      }
+    };
+    for condition in [
+      "010 == 8",
+      "0x10 == 16",
+      "5 % 2 == 1",
+      "(1 << 2) == 4",
+      "(12 >> 2) == 3",
+      "(6 & 3) == 2 && (6 | 1) == 7 && (6 ^ 3) == 5",
+      "~0 == -1",
+      "1 /* comment */",
+      "1 < 2 == 1",
+      "0 || 1",
+      "!defined(NOPE) && defined GL_ES",
+      "__VERSION__ == 100",
+      "1 || 1 / 0",
+    ] {
+      assert!(taken(condition), "{condition}");
+    }
+    for condition in [
+      "010 == 10",
+      "0 && 1",
+      "2 - 1 - 1",
+      "0 && (1 / 0)",
+      "defined(NOPE) && NOPE > 1",
+    ] {
+      assert!(!taken(condition), "{condition}");
+    }
+    let function_like = "precision mediump float;\n#define TWICE(x) ((x) * 2)\n#if TWICE(3) == 6\nvoid main() { gl_FragColor = vec4(1.0); }\n#endif\n";
+    compile_shader(
+      function_like,
+      Stage::Fragment,
+      false,
+      ShaderCaps::default(),
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    for condition in ["1 / 0", "NOPE", "1 +", "(1", "1.0"] {
+      let source = format!(
+        "precision mediump float;\n#if {condition}\n#endif\nvoid main() {{ gl_FragColor = vec4(1.0); }}\n"
+      );
+      compile_shader(&source, Stage::Fragment, false, ShaderCaps::default())
+        .expect_err(condition);
+    }
   }
 }
