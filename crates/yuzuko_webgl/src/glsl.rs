@@ -240,6 +240,9 @@ struct Extracted {
   samplers: Vec<(String, SamplerKind, u32, bool)>,
   blocks: Vec<(String, u32, Option<String>, Vec<BlockMember>)>,
   structs: Vec<StructDef>,
+  /// Effective precision of each global uniform, recorded before `strip`
+  /// deletes the qualifier. Absent when a preprocessor branch hides it.
+  precisions: HashMap<String, UniformPrecision>,
 }
 
 /// Extensions a shader may enable. WebGL 2 turns all three on at creation.
@@ -373,6 +376,15 @@ fn prepare_with(
   let mut structs = vs.structs;
   for def in fs.structs {
     note_struct(&mut structs, def)?;
+  }
+  // Precision is not part of the stripped type. Compare the qualifiers
+  // recorded before that strip, including each stage's default.
+  for (name, fragment_precision) in &fs.precisions {
+    if let Some(vertex_precision) = vs.precisions.get(name)
+      && vertex_precision != fragment_precision
+    {
+      return Err(format!("uniform {name} is declared with two precisions"));
+    }
   }
   let mut next = 0u32;
   let default_binding = if members.is_empty() {
@@ -3217,6 +3229,539 @@ fn reject_essl1_global_io(
   Ok(())
 }
 
+/// Precision of one uniform after default precision and explicit qualifiers.
+/// `strip` deletes both, so the link comparison has to remember them here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum UniformPrecision {
+  /// A bool, or a member that has no precision.
+  Absent,
+  Value(QualPrecision),
+  /// Members in declaration order. A struct variable takes this signature.
+  Struct(Vec<(String, UniformPrecision)>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QualPrecision {
+  Low,
+  Medium,
+  High,
+}
+
+#[derive(Clone)]
+struct PrecisionScope {
+  float: Option<QualPrecision>,
+  int: Option<QualPrecision>,
+  samplers: HashMap<String, QualPrecision>,
+}
+
+/// GLSL ES defaults. A fragment shader has no default float precision, and
+/// its default int precision is mediump. A vertex shader defaults both to
+/// highp. `sampler2D` and `samplerCube` are lowp in either stage.
+fn precision_scope(fragment: bool) -> PrecisionScope {
+  let mut samplers = HashMap::new();
+  samplers.insert("sampler2D".to_string(), QualPrecision::Low);
+  samplers.insert("samplerCube".to_string(), QualPrecision::Low);
+  if fragment {
+    PrecisionScope {
+      float: None,
+      int: Some(QualPrecision::Medium),
+      samplers,
+    }
+  } else {
+    PrecisionScope {
+      float: Some(QualPrecision::High),
+      int: Some(QualPrecision::High),
+      samplers,
+    }
+  }
+}
+
+fn precision_word(name: &str) -> Option<QualPrecision> {
+  match name {
+    "lowp" => Some(QualPrecision::Low),
+    "mediump" => Some(QualPrecision::Medium),
+    "highp" => Some(QualPrecision::High),
+    _ => None,
+  }
+}
+
+fn uniform_precisions(
+  tokens: &[Tok],
+  fragment: bool,
+  draw_buffers: bool,
+  derivatives: bool,
+  texture_lod: bool,
+  frag_depth: bool,
+) -> Result<HashMap<String, UniformPrecision>, String> {
+  let mut macros =
+    extension_macros(draw_buffers, derivatives, texture_lod, frag_depth);
+  let mut conds = Vec::new();
+  let mut scopes = vec![precision_scope(fragment)];
+  let mut depth = 0i32;
+  let mut parens = 0i32;
+  let mut structs: HashMap<String, Option<UniformPrecision>> = HashMap::new();
+  let mut precisions = HashMap::new();
+  let mut index = 0;
+  while index < tokens.len() {
+    if let Tok::Line(text) = &tokens[index] {
+      apply_directive(text, &mut macros, &mut conds)?;
+      index += 1;
+      continue;
+    }
+    if !cond_live(&conds) {
+      index += 1;
+      continue;
+    }
+    match &tokens[index] {
+      Tok::Sym('{') => {
+        if let Some(scope) = scopes.last().cloned() {
+          scopes.push(scope);
+        }
+        depth += 1;
+        index += 1;
+      }
+      Tok::Sym('}') => {
+        if scopes.len() > 1 {
+          scopes.pop();
+        }
+        depth -= 1;
+        index += 1;
+      }
+      Tok::Sym('(') => {
+        parens += 1;
+        index += 1;
+      }
+      Tok::Sym(')') => {
+        parens -= 1;
+        index += 1;
+      }
+      Tok::Ident(name) if name == "precision" => {
+        if let Some(scope) = scopes.last_mut() {
+          index = apply_precision_statement(tokens, index, scope);
+        } else {
+          index += 1;
+        }
+      }
+      Tok::Ident(name) if name == "struct" && depth == 0 && parens == 0 => {
+        index =
+          record_struct_precision(tokens, index, scopes.last(), &mut structs);
+      }
+      Tok::Ident(name) if name == "uniform" && depth == 0 && parens == 0 => {
+        index = record_uniform_precision(
+          tokens,
+          index,
+          scopes.last(),
+          &structs,
+          &mut precisions,
+        );
+      }
+      _ => index += 1,
+    }
+  }
+  Ok(precisions)
+}
+
+fn apply_precision_statement(
+  tokens: &[Tok],
+  at: usize,
+  scope: &mut PrecisionScope,
+) -> usize {
+  let Some(qual_at) = next_significant(tokens, at + 1) else {
+    return at + 1;
+  };
+  let Tok::Ident(qual) = &tokens[qual_at] else {
+    return at + 1;
+  };
+  let Some(qual) = precision_word(qual) else {
+    return at + 1;
+  };
+  let Some(type_name) = precision_statement_type(tokens, at) else {
+    return skip_to_semicolon(tokens, at);
+  };
+  match type_name {
+    "float" => scope.float = Some(qual),
+    "int" => scope.int = Some(qual),
+    other if matches!(classify_type(other), Some(TypeKind::Sampler(_))) => {
+      scope.samplers.insert(other.to_string(), qual);
+    }
+    _ => {}
+  }
+  skip_to_semicolon(tokens, at)
+}
+
+fn record_struct_precision(
+  tokens: &[Tok],
+  at: usize,
+  scope: Option<&PrecisionScope>,
+  structs: &mut HashMap<String, Option<UniformPrecision>>,
+) -> usize {
+  let Some(scope) = scope else {
+    return at + 1;
+  };
+  let Some(name_at) = next_significant(tokens, at + 1) else {
+    return at + 1;
+  };
+  let Tok::Ident(name) = &tokens[name_at] else {
+    return at + 1;
+  };
+  let Some(open) = next_significant(tokens, name_at + 1) else {
+    return at + 1;
+  };
+  if !matches!(tokens[open], Tok::Sym('{')) {
+    return at + 1;
+  }
+  let Some(close) = matching_close(tokens, open) else {
+    return at + 1;
+  };
+  let signature = struct_signature(tokens, open, close, scope, structs);
+  structs.insert(name.clone(), signature);
+  skip_to_semicolon(tokens, close + 1)
+}
+
+fn struct_signature(
+  tokens: &[Tok],
+  open: usize,
+  close: usize,
+  scope: &PrecisionScope,
+  structs: &HashMap<String, Option<UniformPrecision>>,
+) -> Option<UniformPrecision> {
+  if tokens[open + 1..close]
+    .iter()
+    .any(|token| matches!(token, Tok::Line(_)))
+  {
+    return None;
+  }
+  let mut members = Vec::new();
+  let mut cursor = open + 1;
+  while cursor < close {
+    let Some(at) = next_significant(tokens, cursor) else {
+      break;
+    };
+    if at >= close {
+      break;
+    }
+    let (fields, next) = field_precisions(tokens, at, scope, structs)?;
+    if next <= cursor {
+      return None;
+    }
+    members.extend(fields);
+    cursor = next;
+  }
+  Some(UniformPrecision::Struct(members))
+}
+
+fn record_uniform_precision(
+  tokens: &[Tok],
+  at: usize,
+  scope: Option<&PrecisionScope>,
+  structs: &HashMap<String, Option<UniformPrecision>>,
+  precisions: &mut HashMap<String, UniformPrecision>,
+) -> usize {
+  let Some(scope) = scope else {
+    return at + 1;
+  };
+  match scan_uniform_type(tokens, at) {
+    UniformScan::Opaque { next } => next,
+    UniformScan::Block { next } => next,
+    UniformScan::Loose {
+      type_name,
+      explicit,
+      names_at,
+    } => {
+      let Some(precision) =
+        type_precision(&type_name, explicit, scope, structs)
+      else {
+        return skip_to_semicolon(tokens, at);
+      };
+      let Some((names, next)) = declaration_names(tokens, names_at) else {
+        return skip_to_semicolon(tokens, at);
+      };
+      if tokens[at..next]
+        .iter()
+        .any(|token| matches!(token, Tok::Line(_)))
+      {
+        return next;
+      }
+      for name in names {
+        precisions.insert(name, precision.clone());
+      }
+      next
+    }
+  }
+}
+
+enum UniformScan {
+  Opaque {
+    next: usize,
+  },
+  Block {
+    next: usize,
+  },
+  Loose {
+    type_name: String,
+    explicit: Option<QualPrecision>,
+    names_at: usize,
+  },
+}
+
+fn scan_uniform_type(tokens: &[Tok], uniform_at: usize) -> UniformScan {
+  let mut explicit = precision_before_uniform(tokens, uniform_at);
+  let mut cursor = uniform_at + 1;
+  loop {
+    let Some(at) = next_significant(tokens, cursor) else {
+      return UniformScan::Opaque { next: tokens.len() };
+    };
+    match &tokens[at] {
+      Tok::Line(_) => {
+        return UniformScan::Opaque {
+          next: uniform_at + 1,
+        };
+      }
+      Tok::Ident(word) => {
+        if let Some(prec) = precision_word(word) {
+          explicit = Some(prec);
+          cursor = at + 1;
+          continue;
+        }
+        if word == "layout" {
+          let Some(next) = skip_layout(tokens, at) else {
+            return UniformScan::Opaque { next: at + 1 };
+          };
+          cursor = next;
+          continue;
+        }
+        if is_decl_qualifier(word) {
+          cursor = at + 1;
+          continue;
+        }
+        let Some(after) = next_significant(tokens, at + 1) else {
+          return UniformScan::Opaque { next: at + 1 };
+        };
+        if matches!(tokens[after], Tok::Sym('{')) {
+          let Some(close) = matching_close(tokens, after) else {
+            return UniformScan::Opaque { next: at + 1 };
+          };
+          return UniformScan::Block {
+            next: skip_to_semicolon(tokens, close + 1),
+          };
+        }
+        return UniformScan::Loose {
+          type_name: word.clone(),
+          explicit,
+          names_at: at + 1,
+        };
+      }
+      _ => {
+        return UniformScan::Opaque { next: at + 1 };
+      }
+    }
+  }
+}
+
+fn precision_before_uniform(
+  tokens: &[Tok],
+  uniform_at: usize,
+) -> Option<QualPrecision> {
+  let mut at = uniform_at;
+  loop {
+    let prev = prev_significant(tokens, at)?;
+    match &tokens[prev] {
+      Tok::Ident(word) => {
+        if let Some(prec) = precision_word(word) {
+          return Some(prec);
+        }
+        if is_decl_qualifier(word) || word == "layout" {
+          at = prev;
+          continue;
+        }
+        return None;
+      }
+      Tok::Sym(')') => {
+        at = matching_open_paren(tokens, prev)?;
+      }
+      _ => return None,
+    }
+  }
+}
+
+fn skip_layout(tokens: &[Tok], layout_at: usize) -> Option<usize> {
+  let open = next_significant(tokens, layout_at + 1)?;
+  if !matches!(tokens[open], Tok::Sym('(')) {
+    return None;
+  }
+  Some(matching_close(tokens, open)? + 1)
+}
+
+fn matching_open_paren(tokens: &[Tok], close: usize) -> Option<usize> {
+  let mut depth = 1i32;
+  let mut index = close;
+  while index > 0 {
+    index -= 1;
+    match &tokens[index] {
+      Tok::Sym(')') => depth += 1,
+      Tok::Sym('(') => {
+        depth -= 1;
+        if depth == 0 {
+          return Some(index);
+        }
+      }
+      _ => {}
+    }
+  }
+  None
+}
+
+fn type_precision(
+  type_name: &str,
+  explicit: Option<QualPrecision>,
+  scope: &PrecisionScope,
+  structs: &HashMap<String, Option<UniformPrecision>>,
+) -> Option<UniformPrecision> {
+  if let Some(recorded) = structs.get(type_name) {
+    return recorded.clone();
+  }
+  classify_type(type_name)?;
+  Some(scalar_precision(type_name, explicit, scope))
+}
+
+fn field_precisions(
+  tokens: &[Tok],
+  at: usize,
+  scope: &PrecisionScope,
+  structs: &HashMap<String, Option<UniformPrecision>>,
+) -> Option<(Vec<(String, UniformPrecision)>, usize)> {
+  let mut cursor = at;
+  let mut explicit = None;
+  let type_at = loop {
+    let Tok::Ident(word) = tokens.get(cursor)? else {
+      return None;
+    };
+    if let Some(prec) = precision_word(word) {
+      explicit = Some(prec);
+      cursor = next_significant(tokens, cursor + 1)?;
+      continue;
+    }
+    if is_decl_qualifier(word) {
+      cursor = next_significant(tokens, cursor + 1)?;
+      continue;
+    }
+    break cursor;
+  };
+  let Tok::Ident(type_name) = &tokens[type_at] else {
+    return None;
+  };
+  let precision = type_precision(type_name, explicit, scope, structs)?;
+  let (names, next) = declaration_names(tokens, type_at + 1)?;
+  let fields = names
+    .into_iter()
+    .map(|name| (name, precision.clone()))
+    .collect();
+  Some((fields, next))
+}
+
+fn scalar_precision(
+  type_name: &str,
+  explicit: Option<QualPrecision>,
+  scope: &PrecisionScope,
+) -> UniformPrecision {
+  if let Some(prec) = explicit {
+    return UniformPrecision::Value(prec);
+  }
+  let found = match classify_type(type_name) {
+    Some(
+      TypeKind::Scalar(Scalar::Float)
+      | TypeKind::Vector {
+        scalar: Scalar::Float,
+        ..
+      }
+      | TypeKind::Matrix { .. },
+    ) => scope.float,
+    Some(
+      TypeKind::Scalar(Scalar::Int | Scalar::Uint)
+      | TypeKind::Vector {
+        scalar: Scalar::Int | Scalar::Uint,
+        ..
+      },
+    ) => scope.int,
+    Some(TypeKind::Sampler(_)) => scope.samplers.get(type_name).copied(),
+    _ => None,
+  };
+  match found {
+    Some(prec) => UniformPrecision::Value(prec),
+    None => UniformPrecision::Absent,
+  }
+}
+
+fn declaration_names(
+  tokens: &[Tok],
+  mut cursor: usize,
+) -> Option<(Vec<String>, usize)> {
+  let mut names = Vec::new();
+  loop {
+    let name_at = next_significant(tokens, cursor)?;
+    let Tok::Ident(name) = &tokens[name_at] else {
+      return None;
+    };
+    if precision_word(name).is_some() || is_decl_qualifier(name) {
+      return None;
+    }
+    names.push(name.clone());
+    let sep = declarator_separator(tokens, name_at)?;
+    match &tokens[sep] {
+      Tok::Sym(',') => cursor = sep + 1,
+      Tok::Sym(';') => return Some((names, sep + 1)),
+      _ => return None,
+    }
+  }
+}
+
+fn declarator_separator(tokens: &[Tok], name_at: usize) -> Option<usize> {
+  let mut cursor = name_at + 1;
+  if let Some(bracket) = next_significant(tokens, cursor)
+    && matches!(tokens[bracket], Tok::Sym('['))
+  {
+    cursor = closing_delimiter(tokens, bracket, '[', ']')? + 1;
+  }
+  let sep = next_significant(tokens, cursor)?;
+  if matches!(tokens[sep], Tok::Sym('=')) {
+    return separator_after_initializer(tokens, sep + 1);
+  }
+  matches!(tokens[sep], Tok::Sym(',') | Tok::Sym(';')).then_some(sep)
+}
+
+fn separator_after_initializer(tokens: &[Tok], start: usize) -> Option<usize> {
+  let mut paren = 0i32;
+  let mut bracket = 0i32;
+  for (index, token) in tokens.iter().enumerate().skip(start) {
+    match token {
+      Tok::Sym('(') => paren += 1,
+      Tok::Sym(')') => paren -= 1,
+      Tok::Sym('[') => bracket += 1,
+      Tok::Sym(']') => bracket -= 1,
+      Tok::Sym(',' | ';') if paren == 0 && bracket == 0 => return Some(index),
+      Tok::Line(_) => return None,
+      _ => {}
+    }
+  }
+  None
+}
+
+fn skip_to_semicolon(tokens: &[Tok], start: usize) -> usize {
+  let mut paren = 0i32;
+  let mut brace = 0i32;
+  for (index, token) in tokens.iter().enumerate().skip(start) {
+    match token {
+      Tok::Sym('(') => paren += 1,
+      Tok::Sym(')') => paren -= 1,
+      Tok::Sym('{') => brace += 1,
+      Tok::Sym('}') => brace -= 1,
+      Tok::Sym(';') if paren == 0 && brace == 0 => return index + 1,
+      _ => {}
+    }
+  }
+  tokens.len()
+}
+
 fn extract_with(
   source: &str,
   draw_buffers: bool,
@@ -3272,6 +3817,14 @@ fn extract_with(
       frag_depth,
     )?;
   }
+  let precisions = uniform_precisions(
+    &expanded,
+    fragment,
+    draw_buffers,
+    derivatives,
+    texture_lod,
+    frag_depth,
+  )?;
   let tokens = brace_unbraced_declarations(&expand_macros(
     strip(raw)?,
     version,
@@ -3434,6 +3987,7 @@ fn extract_with(
     samplers,
     blocks,
     structs,
+    precisions,
   })
 }
 
@@ -11871,6 +12425,154 @@ void main(){ gl_FragColor = vec4(1.0); }
     assert!(
       error.contains("a fragment float declaration needs a precision"),
       "{error}"
+    );
+  }
+
+  #[test]
+  fn uniform_precision_must_match_across_stages() {
+    let caps = ShaderCaps::default();
+    let mismatch = |vertex: &str, fragment: &str, name: &str| {
+      compile_shader(vertex, Stage::Vertex, false, caps)
+        .unwrap_or_else(|error| panic!("vertex compiles: {error}"));
+      compile_shader(fragment, Stage::Fragment, false, caps)
+        .unwrap_or_else(|error| panic!("fragment compiles: {error}"));
+      let error =
+        link_sources(vertex, fragment, false, caps, caps, &HashMap::new())
+          .expect_err(name);
+      assert!(error.contains("two precisions"), "{name}: {error}");
+      assert!(error.contains(name), "{error}");
+    };
+    let links = |vertex: &str, fragment: &str| {
+      link_sources(vertex, fragment, false, caps, caps, &HashMap::new())
+        .unwrap_or_else(|error| panic!("{error}"));
+    };
+    mismatch(
+      "\
+uniform vec4 foo;
+void main() {
+    gl_Position = foo;
+}
+",
+      "\
+precision mediump float;
+uniform vec4 foo;
+void main()
+{
+    gl_FragColor = foo;
+}
+",
+      "foo",
+    );
+    mismatch(
+      "\
+uniform int foo;
+void main() {
+    gl_Position = vec4(foo, 0, 0, 1);
+}
+",
+      "\
+uniform int foo;
+void main()
+{
+    gl_FragColor = vec4(foo, 0, 0, 1);
+}
+",
+      "foo",
+    );
+    mismatch(
+      "\
+struct foo
+{
+   vec4 bar;
+};
+uniform foo baz;
+void main()
+{
+    gl_Position = baz.bar;
+}
+",
+      "\
+precision mediump float;
+struct foo
+{
+   vec4 bar;
+};
+uniform foo baz;
+void main()
+{
+    gl_FragColor = baz.bar;
+}
+",
+      "baz",
+    );
+    mismatch(
+      "uniform vec4 foo;\nvoid main(){ gl_Position = foo; }\n",
+      "uniform mediump vec4 foo;\nvoid main(){ gl_FragColor = foo; }\n",
+      "foo",
+    );
+    links(
+      "uniform highp vec4 foo;\nvoid main(){ gl_Position = foo; }\n",
+      "uniform highp vec4 foo;\nvoid main(){ gl_FragColor = foo; }\n",
+    );
+    links(
+      "precision mediump float;\nuniform vec4 foo;\nvoid main(){ gl_Position = foo; }\n",
+      "precision mediump float;\nuniform vec4 foo;\nvoid main(){ gl_FragColor = foo; }\n",
+    );
+    links(
+      "\
+struct foo { vec4 bar; };
+uniform foo baz;
+void main(){ gl_Position = baz.bar; }
+",
+      "\
+precision highp float;
+struct foo { vec4 bar; };
+uniform foo baz;
+void main(){ gl_FragColor = baz.bar; }
+",
+    );
+    links(
+      "uniform int foo;\nvoid main(){ gl_Position = vec4(0.0); }\n",
+      "precision highp int;\nuniform int foo;\nvoid main(){ gl_FragColor = vec4(1.0); }\n",
+    );
+    links(
+      "attribute vec4 a;\nvoid main(){ gl_Position = a; }\n",
+      "precision mediump float;\nuniform vec4 only_fragment;\nvoid main(){ gl_FragColor = only_fragment; }\n",
+    );
+    links(
+      "uniform sampler2D u;\nvoid main(){ gl_Position = vec4(0.0); }\n",
+      "precision mediump float;\nuniform sampler2D u;\nvoid main(){ gl_FragColor = vec4(1.0); }\n",
+    );
+    links(
+      "uniform vec4 foo;\nvoid main(){ gl_Position = foo; }\n",
+      "\
+precision highp float;
+void hide() { precision mediump float; }
+uniform vec4 foo;
+void main(){ gl_FragColor = foo; }
+",
+    );
+    mismatch(
+      "uniform vec4 foo;\nvoid main(){ gl_Position = foo; }\n",
+      "\
+precision mediump float;
+void hide() { precision highp float; }
+uniform vec4 foo;
+void main(){ gl_FragColor = foo; }
+",
+      "foo",
+    );
+    links(
+      "uniform vec4 foo;\nvoid main(){ gl_Position = foo; }\n",
+      "\
+#if 0
+precision lowp float;
+uniform vec4 foo;
+#endif
+precision highp float;
+uniform vec4 foo;
+void main(){ gl_FragColor = foo; }
+",
     );
   }
 
