@@ -725,6 +725,9 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   // Both operands of `&&` and `||` would run. A ternary arm runs only
   // when it is selected, and `^^` still runs both operands.
   let tokens = lower_short_circuit(tokens);
+  // A type name at the start of a for condition is read as a declaration.
+  // A constructor is an expression, so the condition is parenthesized.
+  let tokens = lower_for_condition_constructors(&tokens, input.plan);
   if !swizzle_helpers.is_empty() {
     source.push_str(&swizzle_helpers);
   }
@@ -12001,6 +12004,118 @@ enum OpKind {
   IncDec,
 }
 
+/// A constructor at the start of a `for` condition is parsed as a
+/// declaration. Parentheses make it an expression. A condition that
+/// declares a variable is left as written.
+fn lower_for_condition_constructors(tokens: &[Tok], plan: &Plan) -> Vec<Tok> {
+  let mut out = Vec::with_capacity(tokens.len());
+  let mut index = 0;
+  while index < tokens.len() {
+    if for_keyword(tokens, index)
+      && let Some(open) = next_significant(tokens, index + 1)
+      && matches!(tokens.get(open), Some(Tok::Sym('(')))
+      && let Some(close) = for_header_end(tokens, open)
+      && let Some((start, end)) = for_header_semicolons(tokens, open, close)
+      && condition_is_constructor(&tokens[start + 1..end], plan)
+    {
+      out.extend_from_slice(&tokens[index..=start]);
+      out.push(Tok::Sym('('));
+      out.extend_from_slice(&tokens[start + 1..end]);
+      out.push(Tok::Sym(')'));
+      out.extend_from_slice(&tokens[end..=close]);
+      index = close + 1;
+      continue;
+    }
+    out.push(tokens[index].clone());
+    index += 1;
+  }
+  out
+}
+
+fn for_keyword(tokens: &[Tok], index: usize) -> bool {
+  matches!(&tokens[index], Tok::Ident(name) if name == "for")
+    && !prev_significant(tokens, index)
+      .is_some_and(|at| matches!(tokens[at], Tok::Sym('.')))
+}
+
+fn for_header_semicolons(
+  tokens: &[Tok],
+  open: usize,
+  close: usize,
+) -> Option<(usize, usize)> {
+  let mut semis = Vec::new();
+  let mut depth = 0i32;
+  for (index, token) in tokens.iter().enumerate().take(close).skip(open + 1) {
+    match token {
+      Tok::Sym('(') => depth += 1,
+      Tok::Sym(')') => depth -= 1,
+      Tok::Sym(';') if depth == 0 => semis.push(index),
+      _ => {}
+    }
+  }
+  if semis.len() == 2 {
+    Some((semis[0], semis[1]))
+  } else {
+    None
+  }
+}
+
+fn condition_is_constructor(tokens: &[Tok], plan: &Plan) -> bool {
+  let Some(mut at) = next_significant(tokens, 0) else {
+    return false;
+  };
+  while let Tok::Ident(name) = &tokens[at] {
+    if !for_condition_qualifier(name) {
+      break;
+    }
+    let Some(next) = next_significant(tokens, at + 1) else {
+      return false;
+    };
+    at = next;
+  }
+  let Tok::Ident(name) = &tokens[at] else {
+    return false;
+  };
+  if !constructor_type(name, plan) {
+    return false;
+  }
+  let Some(mut next) = next_significant(tokens, at + 1) else {
+    return false;
+  };
+  while matches!(tokens.get(next), Some(Tok::Sym('['))) {
+    let Some(end) = closing_delimiter(tokens, next, '[', ']') else {
+      return false;
+    };
+    let Some(after) = next_significant(tokens, end + 1) else {
+      return false;
+    };
+    next = after;
+  }
+  matches!(tokens.get(next), Some(Tok::Sym('(')))
+}
+
+fn for_condition_qualifier(name: &str) -> bool {
+  matches!(
+    name,
+    "highp"
+      | "mediump"
+      | "lowp"
+      | "const"
+      | "invariant"
+      | "smooth"
+      | "flat"
+      | "centroid"
+  )
+}
+
+fn constructor_type(name: &str, plan: &Plan) -> bool {
+  match classify_type(name) {
+    Some(TypeKind::Sampler(_)) => false,
+    Some(_) => true,
+    None => plan.structs.iter().any(|def| def.name == name),
+  }
+}
+
 /// `&&` is 6 and `||` is 4. A higher number binds more tightly.
 fn lower_short_circuit(mut tokens: Vec<Tok>) -> Vec<Tok> {
   if find_logical(&tokens, 0).is_none() {
@@ -17170,6 +17285,135 @@ void main() {
       compile_shader(local, Stage::Fragment, true, caps).expect("local bool");
     assert!(compiled.contains("bool b"), "{compiled}");
     assert!(!compiled.contains("!= 0"), "{compiled}");
+  }
+
+  #[test]
+  fn for_condition_constructor_compiles() {
+    let caps = ShaderCaps::default();
+    let source = "\
+#version 300 es
+precision mediump float;
+out vec4 color;
+void main() {
+  float a[2] = float[2](0.0, 0.0);
+  float b[2] = float[2](2.0, 1.0);
+  float c = 0.0;
+  for (int i = 1; bool((c = (a = b)[0]) + 1.0); ++i) {
+    b[0] += 1.0;
+    if (i >= 3) { break; }
+  }
+  color = vec4(c, 0.0, 0.0, 1.0);
+}
+";
+    let compiled = compile_shader(source, Stage::Fragment, true, caps)
+      .expect("bool constructor");
+    assert!(compiled.contains(";( bool("), "{compiled}");
+    let stayed = "\
+#version 300 es
+precision mediump float;
+out vec4 color;
+void main() {
+  float a[2] = float[2](0.0, 0.0);
+  float b[2] = float[2](2.0, 1.0);
+  float c = 0.0;
+  int i = 0;
+  while (bool((c = (a = b)[0]) + 1.0)) {
+    b[0] += 1.0;
+    ++i;
+    if (i >= 3) { break; }
+  }
+  color = vec4(c, 0.0, 0.0, 1.0);
+}
+";
+    let compiled =
+      compile_shader(stayed, Stage::Fragment, true, caps).expect("while");
+    assert!(compiled.contains("while (bool("), "{compiled}");
+    assert!(!compiled.contains("while ((bool"), "{compiled}");
+    let plain = "\
+#version 300 es
+precision mediump float;
+out vec4 color;
+void main() {
+  float c = 0.0;
+  for (int i = 0; i < 3; ++i) { c += 1.0; }
+  color = vec4(c, 0.0, 0.0, 1.0);
+}
+";
+    let compiled =
+      compile_shader(plain, Stage::Fragment, true, caps).expect("plain for");
+    assert!(compiled.contains("i < 3"), "{compiled}");
+    assert!(!compiled.contains("(i < 3)"), "{compiled}");
+    let declared = "\
+#version 300 es
+precision mediump float;
+out vec4 color;
+void main() {
+  for (int i = 0; const bool b = true; ++i) {
+    color = b ? vec4(0.0, 1.0, 0.0, 1.0) : vec4(1.0, 0.0, 0.0, 1.0);
+    break;
+  }
+}
+";
+    let compiled = compile_shader(declared, Stage::Fragment, true, caps)
+      .expect("declaration");
+    assert!(compiled.contains("const bool b"), "{compiled}");
+    assert!(!compiled.contains("(const bool"), "{compiled}");
+    let precise = "\
+#version 300 es
+precision mediump float;
+out vec4 color;
+void main() {
+  float x = 1.0;
+  for (int i = 0; mediump float(x) > 0.0; ++i) {
+    color = vec4(x, 0.0, 0.0, 1.0);
+    break;
+  }
+}
+";
+    let compiled = compile_shader(precise, Stage::Fragment, true, caps)
+      .expect("precision constructor");
+    assert!(compiled.contains(";(  float("), "{compiled}");
+    let array = "\
+#version 300 es
+precision mediump float;
+out vec4 color;
+void main() {
+  for (int i = 0; float[2](1.0, 2.0)[0] > 0.0; ++i) {
+    color = vec4(1.0, 0.0, 0.0, 1.0);
+    break;
+  }
+}
+";
+    let compiled = compile_shader(array, Stage::Fragment, true, caps)
+      .expect("array constructor");
+    assert!(compiled.contains(";( float[2]("), "{compiled}");
+    let structure = "\
+#version 300 es
+precision mediump float;
+out vec4 color;
+struct S { float x; };
+void main() {
+  for (int i = 0; S(1.0).x > 0.0; ++i) {
+    color = vec4(1.0, 0.0, 0.0, 1.0);
+    break;
+  }
+}
+";
+    let compiled = compile_shader(structure, Stage::Fragment, true, caps)
+      .expect("struct constructor");
+    assert!(compiled.contains(";( S("), "{compiled}");
+    let essl1 = "\
+precision mediump float;
+void main() {
+  for (int i = 0; bool(true); ++i) {
+    gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0);
+    break;
+  }
+}
+";
+    let compiled =
+      compile_shader(essl1, Stage::Fragment, false, caps).expect("es 1.00");
+    assert!(compiled.contains(";( bool("), "{compiled}");
   }
 
   #[test]
