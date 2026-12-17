@@ -578,6 +578,9 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   } else {
     (tokens, OverflowOps::default())
   };
+  // GLSL 450 reads `sample`, `buffer`, and some type names as keywords.
+  // An ESSL variable, function, or struct with that name takes another.
+  let tokens = rename_desktop_keywords(&tokens, input.plan, language.essl3);
   let tokens = rename_shadowed_locals(&tokens, input.plan);
   let (tokens, compared) = lower_struct_equality(tokens, input.plan);
   let tokens = rename_sampler_overloads(&tokens, input.plan)?;
@@ -14712,6 +14715,180 @@ fn resolve_declarations(tokens: &[Tok], structs: &[StructDef]) -> Declarations {
 /// than once in the shader, or names a uniform. Later rewrites recognize a
 /// variable by name, so a name with one meaning per shader keeps them
 /// correct across functions and nested scopes. Globals keep their names.
+/// A word naga reads as a keyword or a type that the ESSL version allows as
+/// an identifier. A word ESSL reserves is not listed.
+fn desktop_keyword(word: &str, essl3: bool) -> bool {
+  fn suffix_in(word: &str, prefix: &str, suffixes: &[&str]) -> bool {
+    word
+      .strip_prefix(prefix)
+      .is_some_and(|rest| suffixes.contains(&rest))
+  }
+  const SIZES: &[&str] = &["2", "3", "4"];
+  const MATRICES: &[&str] = &[
+    "2", "3", "4", "2x2", "2x3", "2x4", "3x2", "3x3", "3x4", "4x2", "4x3",
+    "4x4",
+  ];
+  const TEXTURES: &[&str] = &[
+    "1D",
+    "1DArray",
+    "2D",
+    "2DArray",
+    "2DMS",
+    "2DMSArray",
+    "3D",
+    "Cube",
+    "CubeArray",
+  ];
+  const IMAGES: &[&str] = &["1D", "1DArray", "2D", "2DArray", "3D"];
+  if matches!(
+    word,
+    "buffer" | "shared" | "sampler" | "samplerShadow" | "float16_t"
+  ) || suffix_in(word, "dmat", MATRICES)
+    || suffix_in(word, "f16vec", SIZES)
+    || suffix_in(word, "f16mat", MATRICES)
+  {
+    return true;
+  }
+  let texture = ["texture", "itexture", "utexture"]
+    .iter()
+    .any(|prefix| suffix_in(word, prefix, TEXTURES));
+  if essl3 {
+    return texture;
+  }
+  // `texture2D` and `textureCube` are ESSL 1.00 built-in functions.
+  (texture && word != "texture2D" && word != "textureCube")
+    || ["image", "iimage", "uimage"]
+      .iter()
+      .any(|prefix| suffix_in(word, prefix, IMAGES))
+    || matches!(
+      word,
+      "layout"
+        | "noperspective"
+        | "smooth"
+        | "centroid"
+        | "sample"
+        | "restrict"
+        | "readonly"
+        | "writeonly"
+        | "case"
+        | "uint"
+        | "sampler2DArray"
+        | "sampler2DArrayShadow"
+        | "samplerCubeShadow"
+    )
+    || suffix_in(word, "uvec", SIZES)
+    || (word.starts_with("mat")
+      && word.contains('x')
+      && suffix_in(word, "mat", MATRICES))
+    || ["isampler", "usampler"]
+      .iter()
+      .any(|prefix| suffix_in(word, prefix, &["2D", "3D", "Cube", "2DArray"]))
+}
+
+/// Renames a variable or function whose name is a [`desktop_keyword`] to
+/// `yz_kw_<name>`. A uniform, an attribute, a varying, and a block keep
+/// their names, because the program reports them. A struct and its fields
+/// keep theirs, because the struct is written from its definition.
+fn rename_desktop_keywords(
+  tokens: &[Tok],
+  plan: &Plan,
+  essl3: bool,
+) -> Vec<Tok> {
+  let mut kept = HashSet::new();
+  for name in plan
+    .members
+    .iter()
+    .map(|member| member.name.as_str())
+    .chain(plan.samplers.iter().map(|sampler| sampler.name.as_str()))
+    .chain(plan.blocks.iter().flat_map(|block| {
+      std::iter::once(block.name.as_str())
+        .chain(block.instance.as_deref())
+        .chain(block.members.iter().map(|member| member.name.as_str()))
+    }))
+  {
+    let base = name.split(['.', '[']).next().unwrap_or(name);
+    kept.insert(base.to_string());
+  }
+  for def in &plan.structs {
+    kept.insert(def.name.clone());
+    for field in struct_field_types(&def.source) {
+      kept.insert(field.name);
+    }
+  }
+  // A global declared with a storage qualifier is an interface name.
+  let mut depth = 0i32;
+  let mut statement = 0;
+  for (index, token) in tokens.iter().enumerate() {
+    match token {
+      Tok::Sym('{') => depth += 1,
+      Tok::Sym('}') => {
+        depth -= 1;
+        statement = index + 1;
+      }
+      Tok::Sym(';') if depth == 0 => {
+        let qualified = tokens[statement..index].iter().any(|token| {
+          matches!(
+            token,
+            Tok::Ident(word) if matches!(
+              word.as_str(),
+              "attribute" | "varying" | "in" | "out" | "uniform" | "buffer"
+            )
+          )
+        });
+        if qualified {
+          for token in &tokens[statement..index] {
+            if let Tok::Ident(word) = token
+              && desktop_keyword(word, essl3)
+            {
+              kept.insert(word.clone());
+            }
+          }
+        }
+        statement = index + 1;
+      }
+      Tok::Line(_) => statement = index + 1,
+      _ => {}
+    }
+  }
+  if !tokens.iter().any(|token| {
+    matches!(token, Tok::Ident(word) if desktop_keyword(word, essl3) && !kept.contains(word))
+  }) {
+    return tokens.to_vec();
+  }
+  let mut out = Vec::with_capacity(tokens.len());
+  // The end of a GLSL ES 3.00 `layout(...)` list, whose words are
+  // qualifiers. GLSL ES 1.00 has no `layout`.
+  let mut layout_end = 0;
+  for (index, token) in tokens.iter().enumerate() {
+    if let Tok::Ident(word) = token
+      && essl3
+      && word == "layout"
+      && let Some(open) = next_significant(tokens, index + 1)
+      && matches!(tokens[open], Tok::Sym('('))
+      && let Some(close) = matching_close(tokens, open)
+    {
+      layout_end = close;
+    }
+    if let Tok::Ident(word) = token
+      && index > layout_end
+      && desktop_keyword(word, essl3)
+      && !kept.contains(word)
+      && !prev_significant(tokens, index)
+        .is_some_and(|at| matches!(tokens[at], Tok::Sym('.')))
+      // A call of a texture name is a texture function or a user function
+      // that the texture lowering renames.
+      && !(word.contains("texture")
+        && next_significant(tokens, index + 1)
+          .is_some_and(|at| matches!(tokens[at], Tok::Sym('('))))
+    {
+      out.push(Tok::Ident(format!("yz_kw_{word}")));
+      continue;
+    }
+    out.push(token.clone());
+  }
+  out
+}
+
 fn rename_shadowed_locals(tokens: &[Tok], plan: &Plan) -> Vec<Tok> {
   let declared = resolve_declarations(tokens, &plan.structs);
   let mut ids: HashMap<&str, HashSet<usize>> = HashMap::new();
@@ -29218,5 +29395,27 @@ void main() {
       compile_shader(&source, Stage::Fragment, true, caps)
         .unwrap_or_else(|error| panic!("{body}: {error}"));
     }
+  }
+
+  #[test]
+  fn a_desktop_keyword_names_a_variable_or_a_function() {
+    let caps = ShaderCaps::default();
+    for (source, webgl2) in [
+      (
+        "precision mediump float;\nvarying vec2 uv;\nfloat layout(float smooth) { return smooth * 2.0; }\nvoid main() { float sample = uv.x; float buffer = uv.y; float uint = 1.0; gl_FragColor = vec4(layout(sample), buffer, uint, 1.0); }\n",
+        false,
+      ),
+      (
+        "#version 300 es\nprecision mediump float;\nin vec2 uv;\nout vec4 o;\nvoid main() { float buffer = uv.x; float shared = uv.y; float texture2D = 1.0; o = vec4(buffer, shared, texture2D, 1.0); }\n",
+        true,
+      ),
+    ] {
+      let compiled = compile_shader(source, Stage::Fragment, webgl2, caps)
+        .unwrap_or_else(|error| panic!("{source}: {error}"));
+      assert!(compiled.contains("yz_kw_buffer"), "{compiled}");
+    }
+    // The program reports a uniform by its name, which is kept.
+    let uniform = "precision mediump float;\nuniform float sample;\nvoid main() { gl_FragColor = vec4(sample); }\n";
+    assert!(compile_shader(uniform, Stage::Fragment, false, caps).is_err());
   }
 }
