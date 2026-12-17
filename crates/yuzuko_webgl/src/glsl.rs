@@ -18288,6 +18288,7 @@ fn lower_long_arithmetic(tokens: Vec<Tok>) -> Result<Vec<Tok>, String> {
   if arithmetic <= ARITHMETIC_CHAIN {
     return Ok(tokens);
   }
+  let functions = user_function_names(&tokens);
   let mut out = Vec::with_capacity(tokens.len());
   let mut index = 0;
   let mut paren = 0i32;
@@ -18296,7 +18297,7 @@ fn lower_long_arithmetic(tokens: Vec<Tok>) -> Result<Vec<Tok>, String> {
     if paren == 0
       && plain_assign(&tokens, index)
       && let Some(next) =
-        split_arithmetic(&tokens, index, &mut temps, &mut out)?
+        split_arithmetic(&tokens, index, &functions, &mut temps, &mut out)?
     {
       index = next;
       continue;
@@ -18312,9 +18313,98 @@ fn lower_long_arithmetic(tokens: Vec<Tok>) -> Result<Vec<Tok>, String> {
   Ok(out)
 }
 
+/// Names of functions the shader defines or declares at global scope.
+fn user_function_names(tokens: &[Tok]) -> HashSet<String> {
+  let mut names = HashSet::new();
+  let mut depth = 0i32;
+  for (index, token) in tokens.iter().enumerate() {
+    match token {
+      Tok::Sym('{') => depth += 1,
+      Tok::Sym('}') => depth -= 1,
+      Tok::Ident(name) if depth == 0 => {
+        let typed = prev_code(tokens, index)
+          .is_some_and(|at| matches!(tokens[at], Tok::Ident(_)));
+        let call = next_code(tokens, index + 1)
+          .is_some_and(|at| matches!(tokens[at], Tok::Sym('(')));
+        if typed && call {
+          names.insert(name.clone());
+        }
+      }
+      _ => {}
+    }
+  }
+  names
+}
+
+fn calls_user_function(
+  tokens: &[Tok],
+  start: usize,
+  end: usize,
+  functions: &HashSet<String>,
+) -> bool {
+  (start..end).any(|index| {
+    matches!(&tokens[index], Tok::Ident(name) if functions.contains(name))
+      && next_code(tokens, index + 1)
+        .is_some_and(|at| matches!(tokens[at], Tok::Sym('(')))
+  })
+}
+
+/// Where the statement being written to `out` starts, when that statement
+/// is the unbraced body of an `if`, `else`, `for`, `while`, or `do`.
+fn unbraced_body_start(out: &[Tok]) -> Option<usize> {
+  let mut parens = 0i32;
+  let mut cut = out.len();
+  while cut > 0 {
+    match out[cut - 1] {
+      Tok::Sym(')') => parens += 1,
+      Tok::Sym('(') => parens -= 1,
+      Tok::Sym(';' | '{' | '}') if parens == 0 => break,
+      _ => {}
+    }
+    cut -= 1;
+  }
+  let mut at = cut;
+  let mut controlled = false;
+  while let Some(word_at) = (at..out.len())
+    .find(|&index| !matches!(out[index], Tok::Space(_) | Tok::Line(_)))
+  {
+    match &out[word_at] {
+      Tok::Ident(word) if word == "else" || word == "do" => at = word_at + 1,
+      Tok::Ident(word) if matches!(word.as_str(), "if" | "for" | "while") => {
+        let open = (word_at + 1..out.len())
+          .find(|&index| !matches!(out[index], Tok::Space(_) | Tok::Line(_)))
+          .filter(|&index| matches!(out[index], Tok::Sym('(')))?;
+        let mut depth = 0i32;
+        let close = (open..out.len()).find(|&index| {
+          match out[index] {
+            Tok::Sym('(') => depth += 1,
+            Tok::Sym(')') => depth -= 1,
+            _ => {}
+          }
+          depth == 0
+        })?;
+        at = close + 1;
+      }
+      _ => break,
+    }
+    controlled = true;
+  }
+  controlled.then_some(at)
+}
+
+fn assignment_before(tokens: &[Tok], name_at: usize) -> bool {
+  prev_code(tokens, name_at).is_some_and(|at| {
+    matches!(tokens[at], Tok::Sym('='))
+      && prev_code(tokens, at).is_none_or(|before| {
+        !matches!(tokens[before], Tok::Sym('=' | '!' | '<' | '>'))
+      })
+  })
+}
+
 fn split_arithmetic(
   tokens: &[Tok],
   eq: usize,
+  functions: &HashSet<String>,
   temps: &mut u32,
   out: &mut Vec<Tok>,
 ) -> Result<Option<usize>, String> {
@@ -18345,7 +18435,21 @@ fn split_arithmetic(
   };
   let mentions = span_mentions(tokens, spine[0].end, end, &name);
   let is_const = const_before(tokens, name_at);
-  if is_const || mentions {
+  // Writing the target term by term is visible to a later term that reads
+  // it, to a function a later term calls, and to an outer assignment.
+  let through_temps = is_const
+    || mentions
+    || assignment_before(tokens, name_at)
+    || calls_user_function(tokens, spine[0].end, end, functions);
+  // The split is several statements. An unbraced body needs a block.
+  let braced = match unbraced_body_start(out) {
+    Some(at) => {
+      out.insert(at, Tok::Sym('{'));
+      true
+    }
+    None => false,
+  };
+  if through_temps {
     let Some(ty) = value_type(tokens, name_at, &name) else {
       return Err("an arithmetic expression is too long".to_string());
     };
@@ -18362,9 +18466,15 @@ fn split_arithmetic(
       out,
     );
     push_assign_temp(out, &temp);
+    if braced {
+      out.push(Tok::Sym('}'));
+    }
     return Ok(Some(semi + 1));
   }
   emit_accumulator(tokens, start, end, &spine, &name, out);
+  if braced {
+    out.push(Tok::Sym('}'));
+  }
   Ok(Some(semi + 1))
 }
 
@@ -18618,6 +18728,18 @@ fn arithmetic_spine(tokens: &[Tok], start: usize, end: usize) -> Vec<ChainOp> {
         ops.push((index, op_end, prec));
         index = op_end;
         continue;
+      }
+      // A shift, comparison, bitwise, logical, or ternary operator binds
+      // more loosely, so the arithmetic is not the whole expression.
+      Some(Tok::Sym('?' | ':' | ',')) if paren == 0 && bracket == 0 => {
+        return Vec::new();
+      }
+      Some(Tok::Sym(_))
+        if paren == 0
+          && bracket == 0
+          && binop_at(tokens, index).is_some_and(|(_, prec)| prec < 13) =>
+      {
+        return Vec::new();
       }
       _ => {}
     }
@@ -25586,5 +25708,61 @@ void main() {
     );
     assert_eq!(location(&several, "a"), Some(0));
     assert_eq!(location(&several, "b"), Some(5));
+  }
+
+  #[test]
+  fn a_split_arithmetic_chain_keeps_its_meaning() {
+    let terms = |base: &str| {
+      (0..18)
+        .map(|index| format!("{base}*{index}.0"))
+        .collect::<Vec<_>>()
+        .join(" + ")
+    };
+    let compile = |body: String| {
+      let source = format!(
+        "#version 300 es\nprecision highp float;\nprecision highp int;\nuniform float u;\nuniform int k;\nfloat g_value;\nfloat read() {{ return g_value; }}\nout vec4 o;\nvoid main() {{\n{body}\n}}\n"
+      );
+      let compiled =
+        compile_shader(&source, Stage::Fragment, true, ShaderCaps::default())
+          .unwrap_or_else(|error| panic!("{error}\n{source}"));
+      compiled
+        .rsplit("void main()")
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect::<String>()
+    };
+    // The split statements stay under the condition.
+    let unbraced = compile(format!(
+      "float x = 0.0;\nif (u > 1.0) x = {};\no = vec4(x);",
+      terms("u")
+    ));
+    assert!(unbraced.contains("if(u>1.0){x=u*0.0;"), "{unbraced}");
+    assert!(unbraced.contains("x=x+u*17.0;}o=vec4(x);"), "{unbraced}");
+    let looped = compile(format!(
+      "float x = 0.0;\nfor (int i = 0; i < 2; i++) x = {};\no = vec4(x);",
+      terms("u")
+    ));
+    assert!(looped.contains("i++){x=u*0.0;"), "{looped}");
+    // An outer assignment receives the whole sum.
+    let chained = compile(format!(
+      "float x;\nfloat y;\ny = x = {};\no = vec4(x, y, 0.0, 1.0);",
+      terms("u")
+    ));
+    assert!(chained.contains("y=x=yz_arith_"), "{chained}");
+    // A function that reads the target sees its old value.
+    let called = compile(format!(
+      "g_value = 5.0;\ng_value = u + read() + {};\no = vec4(g_value);",
+      terms("u")
+    ));
+    assert!(called.contains("g_value=yz_arith_"), "{called}");
+    assert!(!called.contains("g_value=g_value+"), "{called}");
+    // A shift binds more loosely than the sum, so nothing is regrouped.
+    let shifted = compile(format!(
+      "int x;\nx = k + k << 1 + {};\no = vec4(float(x));",
+      (0..17).map(|_| "k").collect::<Vec<_>>().join(" + ")
+    ));
+    assert!(!shifted.contains("x=x+"), "{shifted}");
   }
 }
