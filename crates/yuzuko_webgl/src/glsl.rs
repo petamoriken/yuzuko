@@ -1897,6 +1897,100 @@ pub(crate) fn parse_naga_stage(
   on_compiler_stack(|| parse_naga_unguarded(source, stage))
 }
 
+/// std140 rounds the alignment and the size of a struct up to 16 bytes.
+/// naga's GLSL frontend aligns a struct to its widest member, so a field
+/// after a struct of `float`s, or the next element of an array of one,
+/// starts early, and naga then rejects the block. Each struct a uniform
+/// holds is laid out again. An array's stride is already a multiple of 16.
+fn align_uniform_structs(module: &mut naga::Module) {
+  let mut uniform = HashSet::new();
+  let mut pending: Vec<_> = module
+    .global_variables
+    .iter()
+    .filter(|(_, global)| global.space == naga::AddressSpace::Uniform)
+    .map(|(_, global)| global.ty)
+    .collect();
+  while let Some(ty) = pending.pop() {
+    if !uniform.insert(ty) {
+      continue;
+    }
+    match &module.types[ty].inner {
+      naga::TypeInner::Array { base, .. } => pending.push(*base),
+      naga::TypeInner::Struct { members, .. } => {
+        pending.extend(members.iter().map(|member| member.ty));
+      }
+      _ => {}
+    }
+  }
+  // A member's type precedes its struct in the arena.
+  let handles: Vec<_> = module
+    .types
+    .iter()
+    .map(|(handle, _)| handle)
+    .filter(|handle| uniform.contains(handle))
+    .collect();
+  for handle in handles {
+    let ty = &module.types[handle];
+    let naga::TypeInner::Struct { members, .. } = &ty.inner else {
+      continue;
+    };
+    let mut members = members.clone();
+    let mut end = 0u32;
+    for member in &mut members {
+      let (align, span) = std140_align_span(&module.types, member.ty);
+      end = end.next_multiple_of(align);
+      member.offset = end;
+      end += span;
+    }
+    let replaced = naga::Type {
+      name: ty.name.clone(),
+      inner: naga::TypeInner::Struct {
+        members,
+        span: end.next_multiple_of(16),
+      },
+    };
+    if replaced != *ty && module.types.get(&replaced).is_none() {
+      module.types.replace(handle, replaced);
+    }
+  }
+}
+
+/// Alignment and size of a type in a std140 block, given that each struct
+/// it holds is already laid out.
+fn std140_align_span(
+  types: &naga::UniqueArena<naga::Type>,
+  ty: naga::Handle<naga::Type>,
+) -> (u32, u32) {
+  match &types[ty].inner {
+    naga::TypeInner::Scalar(scalar) => {
+      (u32::from(scalar.width), u32::from(scalar.width))
+    }
+    naga::TypeInner::Vector { size, scalar } => {
+      let count = *size as u32;
+      let width = u32::from(scalar.width);
+      (count.next_power_of_two() * width, count * width)
+    }
+    naga::TypeInner::Matrix {
+      columns,
+      rows,
+      scalar,
+    } => {
+      let align =
+        ((*rows as u32).next_power_of_two() * u32::from(scalar.width)).max(16);
+      (align, align * *columns as u32)
+    }
+    naga::TypeInner::Array { base, size, stride } => {
+      let count = match size {
+        naga::ArraySize::Constant(count) => count.get(),
+        _ => 1,
+      };
+      (std140_align_span(types, *base).0.max(16), stride * count)
+    }
+    naga::TypeInner::Struct { span, .. } => (16, *span),
+    _ => (16, 16),
+  }
+}
+
 fn parse_naga_unguarded(
   source: &str,
   stage: naga::ShaderStage,
@@ -1910,11 +2004,12 @@ fn parse_naga_unguarded(
     };
     frontend.parse(&options, source)
   }));
-  let module = match parsed {
+  let mut module = match parsed {
     Ok(Ok(module)) => module,
     Ok(Err(errors)) => return Err(errors.to_string()),
     Err(_) => return Err("the shader compiler panicked".to_string()),
   };
+  align_uniform_structs(&mut module);
   let mut capabilities = naga::valid::Capabilities::default();
   // `packHalf2x16` stores f16 bits in a u32. This is not the shader-f16
   // feature. Metal and wgpu's default downlevel provide the instructions.
@@ -1995,8 +2090,7 @@ fn emit_default_block(plan: &Plan) -> String {
   let mut body = format!(
     "layout(std140, set = 0, binding = {binding}) uniform yz_default_uniforms {{\n"
   );
-  let last = plan.members.len().saturating_sub(1);
-  for (index, member) in plan.members.iter().enumerate() {
+  for member in &plan.members {
     // naga rejects a matrix with two rows in a std140 block. Each column
     // is already a `vec4`, so the block stores that many `vec4`s and each
     // use rebuilds the matrix. An array element is `columns` of those.
@@ -2033,12 +2127,6 @@ fn emit_default_block(plan: &Plan) -> String {
       ));
     } else {
       body.push_str(&format!("  {type_name} {};\n", member.name));
-    }
-    // naga's GLSL frontend does not round a struct member up to 16 bytes
-    // before a member aligned to less than 16. A `vec4` opens that gap.
-    // The reflected offsets already skip this padding.
-    if index != last && member.ty == TypeKind::Struct && !member.array {
-      body.push_str(&format!("  vec4 yz_struct_pad_{index};\n"));
     }
   }
   body.push_str("};\n");
@@ -24307,10 +24395,8 @@ void main() {
     let block_at = fragment.source.find("yz_default_uniforms").unwrap();
     assert!(struct_at < block_at);
     let followed = "struct S { float a; };\nuniform S u;\nuniform float f;\nvoid main() { gl_Position = vec4(u.a + f); }\n";
-    let source =
-      compile_shader(followed, Stage::Vertex, false, ShaderCaps::default())
-        .expect("struct uniform followed by a float");
-    assert!(source.contains("vec4 yz_struct_pad_0"));
+    compile_shader(followed, Stage::Vertex, false, ShaderCaps::default())
+      .expect("struct uniform followed by a float");
   }
 
   #[test]
@@ -30148,5 +30234,44 @@ void main() {
     let error = compile_shader(&fragment(3000), Stage::Fragment, false, caps)
       .expect_err("3000 terms");
     assert!(error.contains("nests more than"), "{error}");
+  }
+
+  #[test]
+  fn a_struct_in_a_uniform_aligns_to_sixteen_bytes() {
+    let caps = ShaderCaps::default();
+    let vertex = "attribute vec4 p;\nvoid main() { gl_Position = p; }\n";
+    let fragment = "precision mediump float;\nstruct I { float a; };\nstruct S { I i; float x; I j[2]; float y; };\nuniform S u;\nvoid main() { gl_FragColor = vec4(u.i.a, u.x, u.j[1].a, u.y); }\n";
+    let (_, linked, _) =
+      link_sources(vertex, fragment, false, caps, caps, &HashMap::new())
+        .unwrap_or_else(|error| panic!("{error}"));
+    let module = parse_naga(&linked.source, Stage::Fragment)
+      .unwrap_or_else(|error| panic!("{error}"));
+    let offsets = |name: &str| {
+      module
+        .types
+        .iter()
+        .find_map(|(_, ty)| match &ty.inner {
+          naga::TypeInner::Struct { members, span }
+            if ty.name.as_deref() == Some(name) =>
+          {
+            Some((
+              members
+                .iter()
+                .map(|member| member.offset)
+                .collect::<Vec<_>>(),
+              *span,
+            ))
+          }
+          _ => None,
+        })
+        .unwrap_or_else(|| panic!("{name}"))
+    };
+    assert_eq!(offsets("I"), (vec![0], 16));
+    assert_eq!(offsets("S"), (vec![0, 16, 32, 64], 80));
+    let block = "#version 300 es\nprecision mediump float;\nstruct I { float a; };\nlayout(std140) uniform B { I i; float x; };\nout vec4 o;\nvoid main() { o = vec4(i.a, x, 0.0, 1.0); }\n";
+    let vertex3 =
+      "#version 300 es\nin vec4 p;\nvoid main() { gl_Position = p; }\n";
+    link_sources(vertex3, block, true, caps, caps, &HashMap::new())
+      .unwrap_or_else(|error| panic!("{error}"));
   }
 }
