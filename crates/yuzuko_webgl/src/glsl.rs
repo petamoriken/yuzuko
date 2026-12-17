@@ -565,6 +565,8 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
     input.stage == Stage::Fragment,
   )?;
   reject_webgl_reserved(&extracted.tokens)?;
+  // Macro expansion can nest deeper than the source text.
+  reject_deep_nesting(&emit_tokens(&extracted.tokens), MAX_NESTING)?;
   let (tokens, needs_overflow) =
     expand_infinite_float_literals(extracted.tokens);
   let (tokens, overflow_ops) = if needs_overflow {
@@ -898,11 +900,262 @@ pub fn compile_shader(
   guard_panic(|| compile_shader_unguarded(source, stage, webgl2, caps))
 }
 
-fn guard_panic<T>(
-  run: impl FnOnce() -> Result<T, String>,
+fn guard_panic<T: Send>(
+  run: impl FnOnce() -> Result<T, String> + Send,
 ) -> Result<T, String> {
-  std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
-    .unwrap_or_else(|_| Err("the shader compiler panicked".to_string()))
+  on_compiler_stack(|| {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
+      .unwrap_or_else(|_| Err("the shader compiler panicked".to_string()))
+  })
+}
+
+/// Deepest nesting a shader may use. naga's parser and several rewrite
+/// passes recurse once per level.
+pub(crate) const MAX_NESTING: usize = 256;
+
+/// The rewrite adds a few levels. The output is checked against this bound
+/// before naga parses it.
+const MAX_OUTPUT_NESTING: usize = 2 * MAX_NESTING;
+
+/// Stack for one compile. naga's frames are large in a debug build, and a
+/// dedicated worker's thread has the 2 MiB default. The pages are reserved,
+/// not committed, until the parser reaches them.
+const COMPILER_STACK: usize = 64 * 1024 * 1024;
+
+thread_local! {
+  static ON_COMPILER_STACK: std::cell::Cell<bool> =
+    const { std::cell::Cell::new(false) };
+}
+
+/// Runs `run` on a thread whose stack holds `MAX_NESTING` levels, unless
+/// the caller is already on one.
+fn on_compiler_stack<T: Send>(
+  run: impl FnOnce() -> Result<T, String> + Send,
+) -> Result<T, String> {
+  if ON_COMPILER_STACK.with(|flag| flag.get()) {
+    return run();
+  }
+  std::thread::scope(|scope| {
+    let spawned = std::thread::Builder::new()
+      .name("yuzuko-glsl".to_string())
+      .stack_size(COMPILER_STACK)
+      .spawn_scoped(scope, || {
+        ON_COMPILER_STACK.with(|flag| flag.set(true));
+        run()
+      });
+    match spawned {
+      Ok(handle) => handle
+        .join()
+        .unwrap_or_else(|_| Err("the shader compiler panicked".to_string())),
+      Err(_) => Err("the shader compiler could not start".to_string()),
+    }
+  })
+}
+
+/// Rejects source that nests deeper than `limit`. Each open bracket, each
+/// pending `if`, `else`, `for`, `while`, or `do` of an unbraced statement,
+/// each `?` or assignment in the current statement, and each prefix operator
+/// in a run counts as one level. A directive line is measured on its own.
+fn reject_deep_nesting(source: &str, limit: usize) -> Result<(), String> {
+  let deepest = nesting_depth(source);
+  if deepest > limit {
+    return Err(format!("the shader nests more than {limit} levels deep"));
+  }
+  Ok(())
+}
+
+#[derive(Default)]
+struct Nesting {
+  /// Pending statement levels per open bracket. Index 0 is the outside.
+  levels: Vec<usize>,
+  pending: usize,
+  unary: usize,
+  deepest: usize,
+}
+
+impl Nesting {
+  fn new() -> Self {
+    Self {
+      levels: vec![0],
+      ..Self::default()
+    }
+  }
+
+  fn note(&mut self) {
+    let depth = self.levels.len() - 1 + self.pending + self.unary;
+    self.deepest = self.deepest.max(depth);
+  }
+
+  fn push_pending(&mut self) {
+    if let Some(level) = self.levels.last_mut() {
+      *level += 1;
+    }
+    self.pending += 1;
+  }
+
+  fn end_statement(&mut self) {
+    if let Some(level) = self.levels.last_mut() {
+      self.pending -= *level;
+      *level = 0;
+    }
+  }
+
+  fn open(&mut self) {
+    self.levels.push(0);
+  }
+
+  fn close(&mut self) {
+    if self.levels.len() > 1
+      && let Some(level) = self.levels.pop()
+    {
+      self.pending -= level;
+    }
+  }
+}
+
+fn nesting_depth(source: &str) -> usize {
+  let bytes = source.as_bytes();
+  let mut body = Nesting::new();
+  let mut directive: Option<Nesting> = None;
+  let mut deepest = 0;
+  let mut line_start = true;
+  let mut at = 0;
+  while at < bytes.len() {
+    let byte = bytes[at];
+    if byte == b'\\'
+      && let Some(next) = bytes.get(at + 1)
+      && (*next == b'\n' || *next == b'\r')
+    {
+      at += 2;
+      continue;
+    }
+    if byte == b'/' && bytes.get(at + 1) == Some(&b'/') {
+      while at < bytes.len() && bytes[at] != b'\n' {
+        at += 1;
+      }
+      continue;
+    }
+    if byte == b'/' && bytes.get(at + 1) == Some(&b'*') {
+      at += 2;
+      while at < bytes.len()
+        && !(bytes[at] == b'*' && bytes.get(at + 1) == Some(&b'/'))
+      {
+        at += 1;
+      }
+      at += 2;
+      continue;
+    }
+    if byte == b'\n' {
+      if let Some(state) = directive.take() {
+        deepest = deepest.max(state.deepest);
+      }
+      line_start = true;
+      at += 1;
+      continue;
+    }
+    if byte.is_ascii_whitespace() {
+      at += 1;
+      continue;
+    }
+    if line_start && byte == b'#' {
+      directive = Some(Nesting::new());
+    }
+    line_start = false;
+    let state = directive.as_mut().unwrap_or(&mut body);
+    if is_ident_start(byte) {
+      let start = at;
+      while at < bytes.len() && is_ident_continue(bytes[at]) {
+        at += 1;
+      }
+      state.unary = 0;
+      if matches!(&source[start..at], "if" | "else" | "for" | "while" | "do") {
+        state.push_pending();
+      }
+      state.note();
+      continue;
+    }
+    if byte.is_ascii_digit() {
+      while at < bytes.len()
+        && (bytes[at].is_ascii_alphanumeric() || bytes[at] == b'.')
+      {
+        at += 1;
+      }
+      state.unary = 0;
+      continue;
+    }
+    match byte {
+      b'(' | b'[' | b'{' => {
+        state.unary = 0;
+        state.open();
+      }
+      b')' | b']' => {
+        state.unary = 0;
+        state.close();
+      }
+      b'}' => {
+        state.unary = 0;
+        state.close();
+        state.end_statement();
+      }
+      b';' => {
+        state.unary = 0;
+        state.end_statement();
+      }
+      b'-' | b'+' if bytes.get(at + 1) == Some(&b'=') => {
+        state.unary = 0;
+        state.push_pending();
+        at += 1;
+      }
+      b'!' if bytes.get(at + 1) == Some(&b'=') => {
+        state.unary = 0;
+        at += 1;
+      }
+      b'-' | b'+' | b'!' | b'~' => state.unary += 1,
+      b'?' => {
+        state.unary = 0;
+        state.push_pending();
+      }
+      b'=' => {
+        state.unary = 0;
+        if bytes.get(at + 1) == Some(&b'=') {
+          at += 1;
+        } else {
+          state.push_pending();
+        }
+      }
+      b'<' | b'>' => {
+        state.unary = 0;
+        let shift = bytes.get(at + 1) == Some(&byte);
+        if shift {
+          at += 1;
+        }
+        if bytes.get(at + 1) == Some(&b'=') {
+          at += 1;
+          if shift {
+            state.push_pending();
+          }
+        }
+      }
+      b'*' | b'/' | b'%' | b'&' | b'|' | b'^' => {
+        state.unary = 0;
+        let doubled = bytes.get(at + 1) == Some(&byte);
+        if doubled {
+          at += 1;
+        }
+        if bytes.get(at + 1) == Some(&b'=') {
+          at += 1;
+          state.push_pending();
+        }
+      }
+      _ => state.unary = 0,
+    }
+    state.note();
+    at += 1;
+  }
+  if let Some(state) = directive {
+    deepest = deepest.max(state.deepest);
+  }
+  deepest.max(body.deepest)
 }
 
 fn compile_shader_unguarded(
@@ -911,6 +1164,7 @@ fn compile_shader_unguarded(
   webgl2: bool,
   caps: ShaderCaps,
 ) -> Result<String, String> {
+  reject_deep_nesting(source, MAX_NESTING)?;
   let (vertex, fragment) = match stage {
     Stage::Vertex => (source, ""),
     Stage::Fragment => ("", source),
@@ -1448,6 +1702,8 @@ fn link_sources_unguarded(
   fragment_caps: ShaderCaps,
   attrib_locations: &HashMap<String, u32>,
 ) -> Result<(Rewritten, Rewritten, Plan), String> {
+  reject_deep_nesting(vertex, MAX_NESTING)?;
+  reject_deep_nesting(fragment, MAX_NESTING)?;
   // The rewrite drops `#version`, so either language would link. GLSL ES
   // requires both stages to declare the same version.
   let vertex_version = glsl_version(&tokenize(vertex)?);
@@ -1514,6 +1770,14 @@ pub(crate) fn parse_naga_stage(
   source: &str,
   stage: naga::ShaderStage,
 ) -> Result<naga::Module, String> {
+  on_compiler_stack(|| parse_naga_unguarded(source, stage))
+}
+
+fn parse_naga_unguarded(
+  source: &str,
+  stage: naga::ShaderStage,
+) -> Result<naga::Module, String> {
+  reject_deep_nesting(source, MAX_OUTPUT_NESTING)?;
   let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
     let mut frontend = naga::front::glsl::Frontend::default();
     let options = naga::front::glsl::Options {
@@ -24834,5 +25098,65 @@ void main() {
         }
       }
     }
+  }
+
+  #[test]
+  fn deep_nesting_is_a_compile_error() {
+    let shader = |body: String| {
+      format!(
+        "precision mediump float;\nuniform float u;\nuniform bool c;\nvoid main() {{\n{body}\ngl_FragColor = vec4(0.0);\n}}\n"
+      )
+    };
+    let compile = |source: &str| {
+      compile_shader(source, Stage::Fragment, false, ShaderCaps::default())
+    };
+    let cases = |depth: usize| {
+      vec![
+        shader(format!(
+          "float x = {}u{};",
+          "(".repeat(depth),
+          ")".repeat(depth)
+        )),
+        shader(format!("float x = {}u;", "- ".repeat(depth))),
+        shader(format!(
+          "float x = 0.0; {} x = 1.0;",
+          "if (c) ".repeat(depth)
+        )),
+        shader(format!(
+          "float x = 0.0; {} x = 1.0; {}",
+          "{ ".repeat(depth),
+          "} ".repeat(depth)
+        )),
+        shader(format!("float x; {} u;", "x = ".repeat(depth))),
+        shader(format!(
+          "\n#if {}1{}\nfloat x = 1.0;\n#endif\n",
+          "(".repeat(depth),
+          ")".repeat(depth)
+        )),
+      ]
+    };
+    for source in cases(200) {
+      compile(&source).unwrap_or_else(|error| panic!("{error}\n{source}"));
+    }
+    for source in cases(MAX_NESTING + 1) {
+      let error = compile(&source).expect_err("deep nesting");
+      assert!(error.contains("nests more than 256 levels"), "{error}");
+    }
+    // Each expansion adds two levels that the source text does not show.
+    let mut macro_nest = String::from("\n#define W(x) ((x))\nfloat x = ");
+    macro_nest.push_str(&"W(".repeat(150));
+    macro_nest.push('u');
+    macro_nest.push_str(&")".repeat(150));
+    macro_nest.push(';');
+    let error = compile(&shader(macro_nest)).expect_err("expanded nesting");
+    assert!(error.contains("nests more than 256 levels"), "{error}");
+    // A comparison is not an assignment, and an unbalanced macro body does
+    // not carry into the next line.
+    let mut flat = String::from("\n#define OPEN ((((\nbool b = ");
+    for _ in 0..150 {
+      flat.push_str("u <= u && u != u && ");
+    }
+    flat.push_str("true;");
+    compile(&shader(flat)).expect("flat comparisons");
   }
 }
