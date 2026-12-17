@@ -10168,7 +10168,7 @@ fn lower_syntax(
   if language.frag_depth_macro {
     macros.insert("GL_EXT_frag_depth".to_string(), object_macro("1"));
   }
-  reject_essl_values(&tokens, language.essl3, &macros, &plan.structs)?;
+  reject_essl_values(&tokens, language.essl3, &macros, plan)?;
   let mut conds = Vec::new();
   let mut i = 0;
   while i < tokens.len() {
@@ -13034,11 +13034,28 @@ fn reject_essl_values(
   tokens: &[Tok],
   essl3: bool,
   macros: &HashMap<String, MacroDef>,
-  structs: &[StructDef],
+  plan: &Plan,
 ) -> Result<(), String> {
+  let structs = &plan.structs;
   let mut macros = macros.clone();
   let mut conds = Vec::new();
   let mut scopes = vec![HashMap::<String, Bound>::new()];
+  if essl3 {
+    // Loose uniforms are already gone from the token stream. A global
+    // initializer still cannot read one.
+    for member in &plan.members {
+      let root = member.name.split(['.', '[']).next().unwrap_or(&member.name);
+      scopes[0].insert(
+        root.to_string(),
+        Bound {
+          shape: None,
+          constant: false,
+          function: false,
+          params: Vec::new(),
+        },
+      );
+    }
+  }
   let mut struct_fields = HashMap::<String, Vec<Option<ExprShape>>>::new();
   if !essl3 {
     for def in structs {
@@ -13101,8 +13118,8 @@ fn reject_essl_values(
         }
       }
       Tok::Ident(_) if !qualified => {
-        let declared =
-          paren == 0 && note_declaration(tokens, index, &mut scopes, true)?;
+        let declared = paren == 0
+          && note_declaration(tokens, index, &mut scopes, true, essl3)?;
         if !declared && !essl3 {
           reject_converted_call(tokens, index, &scopes, &struct_fields)?;
         }
@@ -13161,14 +13178,18 @@ fn lookup_bound<'a>(
   scopes.iter().rev().find_map(|scope| scope.get(name))
 }
 
+/// `essl3` makes a global initializer without a storage qualifier a
+/// constant expression, as GLSL ES 3.00 requires.
 fn note_declaration(
   tokens: &[Tok],
   index: usize,
   scopes: &mut [HashMap<String, Bound>],
   check_const: bool,
+  essl3: bool,
 ) -> Result<bool, String> {
   let mut at = index;
   let mut constant = false;
+  let mut storage = false;
   let mut guard = 0u8;
   let (type_at, shape) = loop {
     guard += 1;
@@ -13183,6 +13204,10 @@ fn note_declaration(
     };
     if is_decl_qualifier(word) {
       constant |= word == "const";
+      storage |= matches!(
+        word.as_str(),
+        "in" | "out" | "inout" | "uniform" | "attribute" | "varying"
+      );
       at = token_at + 1;
       continue;
     }
@@ -13209,7 +13234,16 @@ fn note_declaration(
   if !matches!(tokens[after], Tok::Sym('=' | ',' | ';' | ')' | '[')) {
     return Ok(false);
   }
-  record_variables(tokens, name_at, shape, constant, scopes, check_const)?;
+  let check = if !check_const {
+    None
+  } else if constant {
+    Some("a const")
+  } else if essl3 && !storage && scopes.len() == 1 {
+    Some("a global initializer")
+  } else {
+    None
+  };
+  record_variables(tokens, name_at, shape, constant, scopes, check)?;
   Ok(true)
 }
 
@@ -13255,7 +13289,7 @@ fn record_variables(
   shape: Option<ExprShape>,
   constant: bool,
   scopes: &mut [HashMap<String, Bound>],
-  check_const: bool,
+  check_const: Option<&str>,
 ) -> Result<(), String> {
   loop {
     let Some(Tok::Ident(name)) = tokens.get(name_at) else {
@@ -13290,8 +13324,8 @@ fn record_variables(
     }
     if matches!(tokens.get(cursor), Some(Tok::Sym('='))) {
       let init = cursor + 1;
-      if constant && check_const {
-        reject_const_initializer(tokens, init, scopes)?;
+      if let Some(subject) = check_const {
+        reject_const_initializer(tokens, init, scopes, subject)?;
       }
       insert_variable(scopes, name, stored, constant);
       let end = skip_const_initializer(tokens, init);
@@ -13348,6 +13382,7 @@ fn reject_const_initializer(
   tokens: &[Tok],
   start: usize,
   scopes: &[HashMap<String, Bound>],
+  subject: &str,
 ) -> Result<(), String> {
   let mut depth = 0i32;
   let mut index = start;
@@ -13363,10 +13398,10 @@ fn reject_const_initializer(
           let call = next_significant(tokens, index + 1)
             .is_some_and(|at| matches!(tokens[at], Tok::Sym('(')));
           if bound.function && call {
-            return Err("a const cannot call a user function".to_string());
+            return Err(format!("{subject} cannot call a user function"));
           }
           if !bound.function && !bound.constant {
-            return Err("a const cannot use a non-constant value".to_string());
+            return Err(format!("{subject} cannot use a non-constant value"));
           }
         }
       }
@@ -16618,7 +16653,7 @@ fn lower_wide_matrix_constructors(
       Tok::Ident(_)
         if live && paren == 0 && !previous_qualifier(tokens, index) =>
       {
-        note_declaration(tokens, index, &mut scopes, false)?;
+        note_declaration(tokens, index, &mut scopes, false, false)?;
       }
       _ => {}
     }
@@ -25218,5 +25253,36 @@ void main() {
       compact.contains("*0.5;return;}gl_Position=vec4"),
       "{compiled}"
     );
+  }
+
+  #[test]
+  fn an_essl3_global_initializer_is_constant() {
+    let shader = |globals: &str| {
+      format!(
+        "#version 300 es\nprecision mediump float;\nuniform float u;\n{globals}\nout vec4 o;\nvoid main() {{ o = vec4(x); }}\n"
+      )
+    };
+    let compile = |source: &str| {
+      compile_shader(source, Stage::Fragment, true, ShaderCaps::default())
+    };
+    for globals in [
+      "float x = u;",
+      "float a = 1.0;\nfloat x = a * 2.0;",
+      "float f() { return 1.0; }\nfloat x = f();",
+      "float y = 1.0, x = u;",
+    ] {
+      let error = compile(&shader(globals)).expect_err(globals);
+      assert!(error.contains("a global initializer cannot"), "{error}");
+    }
+    for globals in [
+      "float x = 2.0;",
+      "const float a = 1.0;\nfloat x = sin(a) * 2.0;",
+      "const float a = 1.0;\nconst float x = a;",
+      "float x;",
+    ] {
+      compile(&shader(globals)).unwrap_or_else(|error| panic!("{error}"));
+    }
+    let local = "#version 300 es\nprecision mediump float;\nuniform float u;\nout vec4 o;\nvoid main() { float x = u; o = vec4(x); }\n";
+    compile(local).unwrap_or_else(|error| panic!("{error}"));
   }
 }
