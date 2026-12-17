@@ -362,10 +362,13 @@ Yuzuko.test("fonts, windows, and WebGPU stay on their thread", async () => {
 
   const gpuPending = nextMessage(worker);
   worker.postMessage({ kind: "gpu" });
-  // @ts-expect-error The worker replies with the GPU error name.
+  // @ts-expect-error The worker replies with the adapter result.
   const gpu: { name: string } = await gpuPending;
-  assert(gpu.name === "InvalidStateError", gpu.name);
-  worker.terminate();
+  try {
+    assert(gpu.name === "resolved", gpu.name);
+  } finally {
+    worker.terminate();
+  }
 });
 
 Yuzuko.test("WindowSurface transfers control, not itself, to a worker", async () => {
