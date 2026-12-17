@@ -21698,9 +21698,16 @@ fn consume_term_back(tokens: &[Tok], end: usize) -> Option<usize> {
         if let Some(name) = prev_significant(tokens, open)
           && let Tok::Ident(ident) = &tokens[name]
           && is_call_name(ident)
-          && !prev_is_dot(tokens, name)
         {
+          // A method such as `a.length()` continues to its receiver.
           at = name;
+          continue;
+        }
+        // An array constructor, `float[2](...)`, continues to its type.
+        if let Some(size) = prev_significant(tokens, open)
+          && matches!(tokens[size], Tok::Sym(']'))
+        {
+          at = size;
           continue;
         }
         at = open;
@@ -29193,6 +29200,22 @@ void main() {
       let source =
         format!("precision mediump float;\nuniform float u;\n{body}\n");
       compile_shader(&source, Stage::Fragment, false, caps)
+        .unwrap_or_else(|error| panic!("{body}: {error}"));
+    }
+  }
+
+  #[test]
+  fn a_logical_operand_may_start_with_a_method_or_an_array_constructor() {
+    let caps = ShaderCaps::default();
+    for body in [
+      "void main() { float a[3]; bool b = a.length() > 2 && u > 0.0; o = b ? vec4(1.0) : vec4(0.0); }",
+      "void main() { bool b = float[2](u, 2.0)[0] > 0.5 && u < 0.7; o = b ? vec4(1.0) : vec4(0.0); }",
+      "void main() { float a[3]; bool b = u > 0.0 || a.length() > 2; o = b ? vec4(1.0) : vec4(0.0); }",
+    ] {
+      let source = format!(
+        "#version 300 es\nprecision mediump float;\nuniform float u;\nout vec4 o;\n{body}\n"
+      );
+      compile_shader(&source, Stage::Fragment, true, caps)
         .unwrap_or_else(|error| panic!("{body}: {error}"));
     }
   }
