@@ -149,7 +149,10 @@ pub(crate) fn build_capture(
   let mut outputs = Vec::new();
   for line in job.source.lines() {
     let trimmed = line.trim();
-    if trimmed.starts_with("#version") {
+    // The capture header declares the point size.
+    if trimmed.starts_with("#version")
+      || trimmed == crate::glsl::POINT_SIZE_DECLARATION
+    {
       continue;
     }
     if let Some(decl) = parse_io(trimmed) {
@@ -816,6 +819,50 @@ mod tests {
       .find("yz_position.y = -yz_position.y")
       .unwrap_or_else(|| panic!("{}", built.source));
     assert!(stored < flipped, "{}", built.source);
+    glsl::parse_naga_stage(&built.source, naga::ShaderStage::Compute)
+      .unwrap_or_else(|error| panic!("{error}\n{}", built.source));
+  }
+
+  #[test]
+  fn capture_accepts_a_lowered_point_size() {
+    let vertex = "#version 300 es\nin vec2 a_pos;\nout float captured;\nvoid main() {\n  captured = a_pos.x;\n  gl_PointSize = 4.0;\n  gl_Position = vec4(a_pos, 0.0, 1.0);\n}\n";
+    let fragment = "#version 300 es\nprecision mediump float;\nout vec4 o;\nvoid main() { o = vec4(1.0); }\n";
+    let (vertex, _, _) = glsl::link_sources(
+      vertex,
+      fragment,
+      true,
+      glsl::ShaderCaps::default(),
+      glsl::ShaderCaps::default(),
+      &HashMap::new(),
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    let lowered = glsl::lower_point_sprites(&vertex.source);
+    let resolved = resolve(&["captured".to_string()], true, &vertex.outputs)
+      .unwrap_or_else(|error| panic!("{error}"));
+    let input = vertex
+      .inputs
+      .iter()
+      .find(|input| input.name == "a_pos")
+      .unwrap();
+    let built = build_capture(CaptureJob {
+      source: &lowered,
+      attributes: &[CaptureAttr {
+        location: input.location,
+        per_instance: false,
+        bytes: [0u8; 8].to_vec(),
+      }],
+      resolved: &resolved,
+      assembled: 1,
+      written: 1,
+      capture_set: 0,
+    })
+    .unwrap_or_else(|error| panic!("{error}\n{lowered}"));
+    assert_eq!(
+      built.source.matches("float yz_point_size").count(),
+      1,
+      "{}",
+      built.source
+    );
     glsl::parse_naga_stage(&built.source, naga::ShaderStage::Compute)
       .unwrap_or_else(|error| panic!("{error}\n{}", built.source));
   }

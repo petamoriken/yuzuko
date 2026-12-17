@@ -1208,11 +1208,17 @@ pub(crate) fn discard_frag_depth(source: &str) -> String {
   out
 }
 
+/// The variable `lower_point_sprites` writes in place of `gl_PointSize`.
+pub(crate) const POINT_SIZE_DECLARATION: &str = "float yz_point_size = 1.0;";
+
 /// Direct3D 12 cannot emit these builtins. The advertised point size is 1,
-/// so the only fragment coordinate is the center of that pixel.
+/// so the only fragment coordinate is the center of that pixel. A write to
+/// `gl_PointSize` goes to a private variable, which keeps the statement and
+/// the side effects of its value.
 pub(crate) fn lower_point_sprites(source: &str) -> String {
   let bytes = source.as_bytes();
   let mut out = String::with_capacity(source.len());
+  let mut point_size = false;
   let mut index = 0;
   while index < bytes.len() {
     if bytes[index] == b'/' && bytes.get(index + 1) == Some(&b'/') {
@@ -1244,12 +1250,9 @@ pub(crate) fn lower_point_sprites(source: &str) -> String {
       let ident = &source[start..index];
       if ident == "gl_PointCoord" {
         out.push_str("(vec2(0.5, 0.5))");
-      } else if ident == "gl_PointSize"
-        && let Some(end) = point_size_assignment_end(bytes, index)
-      {
-        index = end;
       } else if ident == "gl_PointSize" {
-        out.push_str("1.0");
+        point_size = true;
+        out.push_str("yz_point_size");
       } else {
         out.push_str(ident);
       }
@@ -1259,7 +1262,13 @@ pub(crate) fn lower_point_sprites(source: &str) -> String {
     out.push(ch);
     index += ch.len_utf8();
   }
-  out
+  if !point_size {
+    return out;
+  }
+  match out.strip_prefix("#version 450\n") {
+    Some(body) => format!("#version 450\n{POINT_SIZE_DECLARATION}\n{body}"),
+    None => format!("{POINT_SIZE_DECLARATION}\n{out}"),
+  }
 }
 
 fn is_ident_start(byte: u8) -> bool {
@@ -1268,29 +1277,6 @@ fn is_ident_start(byte: u8) -> bool {
 
 fn is_ident_continue(byte: u8) -> bool {
   byte.is_ascii_alphanumeric() || byte == b'_'
-}
-
-/// The index after `gl_PointSize = ...;` when `at` is the first byte after
-/// the identifier. `None` when the identifier is not assigned.
-fn point_size_assignment_end(bytes: &[u8], mut at: usize) -> Option<usize> {
-  while at < bytes.len() && bytes[at].is_ascii_whitespace() {
-    at += 1;
-  }
-  if bytes.get(at) != Some(&b'=') || bytes.get(at + 1) == Some(&b'=') {
-    return None;
-  }
-  at += 1;
-  let mut depth = 0i32;
-  while at < bytes.len() {
-    match bytes[at] {
-      b'(' | b'[' | b'{' => depth += 1,
-      b')' | b']' | b'}' if depth > 0 => depth -= 1,
-      b';' if depth == 0 => return Some(at + 1),
-      _ => {}
-    }
-    at += 1;
-  }
-  Some(at)
 }
 
 const MAX_VARYING_VECTORS: u32 = 8;
@@ -26321,5 +26307,23 @@ void main() {
         "{source}"
       );
     }
+  }
+
+  #[test]
+  fn a_removed_point_size_keeps_the_next_statement() {
+    let vertex = "#version 450\nlayout(location = 0) in vec4 p;\nvoid main() {\n  int i = 0;\n  if (p.x > 0.0) gl_PointSize = float(i++);\n  gl_Position = p;\n  gl_PointSize += 1.0;\n}\n";
+    let lowered = lower_point_sprites(vertex);
+    assert!(
+      lowered.contains(
+        "if (p.x > 0.0) yz_point_size = float(i++);\n  gl_Position = p;"
+      ),
+      "{lowered}"
+    );
+    assert!(
+      lowered.starts_with("#version 450\nfloat yz_point_size = 1.0;\n"),
+      "{lowered}"
+    );
+    parse_naga_stage(&lowered, naga::ShaderStage::Vertex)
+      .unwrap_or_else(|error| panic!("{error}: {lowered}"));
   }
 }
