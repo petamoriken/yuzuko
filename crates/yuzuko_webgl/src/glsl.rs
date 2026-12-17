@@ -7496,13 +7496,13 @@ fn array_index_use(tokens: &[Tok], name: &str) -> IndexUse {
       i += 1;
       continue;
     }
+    // A use without an index, such as an argument or an assignment of the
+    // whole array, reads every element.
     let Some(open) = next_significant(tokens, i + 1) else {
-      i += 1;
-      continue;
+      return IndexUse::Dynamic;
     };
     if !matches!(tokens[open], Tok::Sym('[')) {
-      i += 1;
-      continue;
+      return IndexUse::Dynamic;
     }
     let Some(close) = matching_bracket(tokens, open) else {
       return IndexUse::Dynamic;
@@ -25940,5 +25940,26 @@ void main() {
       "{}",
       fragment.source
     );
+  }
+
+  #[test]
+  fn a_whole_array_use_keeps_every_element_active() {
+    let vertex = "attribute vec4 p;\nvoid main() { gl_Position = p; }\n";
+    let fragment = "precision mediump float;\nuniform vec4 u[4];\nvec4 sum(vec4 a[4]) { return a[0] + a[3]; }\nvoid main() { gl_FragColor = sum(u) + u[0]; }\n";
+    let (_, _, plan) = link_sources(
+      vertex,
+      fragment,
+      false,
+      ShaderCaps::default(),
+      ShaderCaps::default(),
+      &HashMap::new(),
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    let member = plan
+      .members
+      .iter()
+      .find(|member| member.name == "u")
+      .unwrap_or_else(|| panic!("u is not a member"));
+    assert_eq!(member.active, 4);
   }
 }
