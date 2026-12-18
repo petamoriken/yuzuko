@@ -15,6 +15,7 @@
   "conformance2/glsl3/matrix-row-major-dynamic-indexing.html": true,
   "conformance2/glsl3/matrix-row-major.html": true,
   "conformance2/glsl3/short-circuiting-in-loop-condition.html": true,
+  "conformance2/glsl3/switch-case.html": true,
   "conformance2/glsl3/tricky-loop-conditions.html": true,
   "conformance2/glsl3/uniform-struct-with-non-square-matrix.html": true,
   "conformance2/glsl3/vector-dynamic-indexing-nv-driver-bug.html": true,

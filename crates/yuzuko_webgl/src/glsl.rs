@@ -958,6 +958,9 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   // constructor then splats the scalar.
   let tokens = lower_bool_vector_constructors(&tokens, input.plan);
   let tokens = lower_matrix_vector_arguments(&tokens, input.plan);
+  // naga drops an empty statement, so a last case label followed only by
+  // one would have no statement.
+  let tokens = fill_empty_switch_statements(&tokens);
   // naga rejects `int` of a bool. The value is 1 or 0.
   let tokens = lower_int_from_bool(&tokens, input.plan);
   // A one-argument matrix constructor repeats a vector as every column.
@@ -21848,6 +21851,108 @@ fn int_constructor_name(tokens: &[Tok], index: usize) -> bool {
       .is_some_and(|at| matches!(tokens[at], Tok::Sym('.')))
 }
 
+/// Replaces an empty statement directly in a switch body, `;`, an empty
+/// declaration such as `int;`, or a literal such as `0;`, with `{}`.
+fn fill_empty_switch_statements(tokens: &[Tok]) -> Vec<Tok> {
+  // The first token of each empty statement and its `;`.
+  let mut empty: HashMap<usize, usize> = HashMap::new();
+  let mut index = 0;
+  while index < tokens.len() {
+    if !matches!(&tokens[index], Tok::Ident(word) if word == "switch") {
+      index += 1;
+      continue;
+    }
+    let Some(open_paren) = next_significant(tokens, index + 1)
+      .filter(|&at| matches!(tokens[at], Tok::Sym('(')))
+    else {
+      index += 1;
+      continue;
+    };
+    let Some(close_paren) = matching_close(tokens, open_paren) else {
+      index += 1;
+      continue;
+    };
+    let Some(open) = next_significant(tokens, close_paren + 1)
+      .filter(|&at| matches!(tokens[at], Tok::Sym('{')))
+    else {
+      index += 1;
+      continue;
+    };
+    let Some(close) = matching_close(tokens, open) else {
+      index += 1;
+      continue;
+    };
+    let mut depth = 0i32;
+    let mut start = true;
+    let mut label = false;
+    let mut at = open + 1;
+    while at < close {
+      match &tokens[at] {
+        Tok::Space(_) | Tok::Line(_) => {}
+        Tok::Sym('(' | '[') => {
+          depth += 1;
+          start = false;
+        }
+        Tok::Sym(')' | ']') => depth -= 1,
+        Tok::Sym('{') if depth == 0 => {
+          // A nested block is one statement.
+          if let Some(end) = matching_close(tokens, at) {
+            at = end;
+          }
+          start = true;
+        }
+        Tok::Sym(':') if depth == 0 && label => {
+          label = false;
+          start = true;
+        }
+        Tok::Sym(';') if depth == 0 => {
+          if start {
+            empty.insert(at, at);
+          }
+          start = true;
+        }
+        Tok::Ident(word) if start && (word == "case" || word == "default") => {
+          label = true;
+          start = false;
+        }
+        Tok::Ident(_) | Tok::Num(_)
+          if start
+            && depth == 0
+            && next_significant(tokens, at + 1)
+              .is_some_and(|semi| matches!(tokens[semi], Tok::Sym(';')))
+            && (matches!(tokens[at], Tok::Num(_))
+              || matches!(&tokens[at], Tok::Ident(word) if classify_type(word).is_some())) =>
+        {
+          let semi = next_significant(tokens, at + 1).unwrap_or(at);
+          empty.insert(at, semi);
+          at = semi;
+          start = true;
+        }
+        _ => start = false,
+      }
+      at += 1;
+    }
+    // A switch nested in this one is scanned on its own.
+    index += 1;
+  }
+  if empty.is_empty() {
+    return tokens.to_vec();
+  }
+  let mut out = Vec::with_capacity(tokens.len() + empty.len());
+  let mut at = 0;
+  while at < tokens.len() {
+    if let Some(&semi) = empty.get(&at) {
+      out.push(Tok::Sym('{'));
+      out.push(Tok::Sym('}'));
+      at = semi + 1;
+      continue;
+    }
+    out.push(tokens[at].clone());
+    at += 1;
+  }
+  out
+}
+
 fn lower_bool_vector_constructors(tokens: &[Tok], plan: &Plan) -> Vec<Tok> {
   let declared = resolve_declarations(tokens, &plan.structs);
   let types = ValueTypes::new(tokens, &declared, plan);
@@ -33126,5 +33231,16 @@ void main() {
         .is_err_and(|error| error.contains("structure")),
       "{error:?}"
     );
+  }
+
+  #[test]
+  fn an_empty_statement_ends_a_switch_case() {
+    let caps = ShaderCaps::default();
+    for last in [";", "int;", "0;", "{}"] {
+      let source = format!(
+        "#version 300 es\nprecision highp float;\nuniform int u;\nout vec4 o;\nvoid main() {{\n  o = vec4(0.0);\n  switch (u) {{\n    case 1: o = vec4(1.0); break;\n    case 0:\n      {last}\n  }}\n  for (int i = 0; i < 2; ++i) {{ if (u > 3) ; }}\n}}\n"
+      );
+      compile_shader(&source, Stage::Fragment, true, caps).expect(last);
+    }
   }
 }
