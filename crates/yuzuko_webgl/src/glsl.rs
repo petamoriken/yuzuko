@@ -2884,6 +2884,7 @@ fn stored_struct_source(def: &StructDef, stored: &HashSet<String>) -> String {
   let fields = struct_field_types(&def.source);
   let mut source = format!("struct yz_std_{} {{", def.name);
   let mut values = Vec::new();
+  let mut helpers = String::new();
   for field in &fields {
     let narrow = narrow_array_field(field);
     let type_name = if let Some((slot, _)) = narrow {
@@ -2910,6 +2911,19 @@ fn stored_struct_source(def: &StructDef, stored: &HashSet<String>) -> String {
         }
       }
     };
+    // A whole read of the field passes the slots to one function, so the
+    // path to them runs once.
+    if let (Some((slot, _)), Some(count)) = (narrow, field.count) {
+      let elements: Vec<String> =
+        (0..count).map(|at| load(format!("s[{at}]"))).collect();
+      helpers.push_str(&format!(
+        "{ty}[{count}] yz_slots_{name}_{field}({slot} s[{count}]) {{ return {ty}[{count}]({}); }}\n",
+        elements.join(", "),
+        ty = field.type_name,
+        name = def.name,
+        field = field.name,
+      ));
+    }
     // naga gives an array constructor a type other than the field's, so
     // each element is assigned.
     match field.count {
@@ -2934,6 +2948,7 @@ fn stored_struct_source(def: &StructDef, stored: &HashSet<String>) -> String {
     values.join(" "),
     name = def.name,
   ));
+  source.push_str(&helpers);
   source
 }
 
@@ -13622,28 +13637,10 @@ fn lower_syntax(
         StoredRead::Slot(swizzle, boolean) => {
           out.extend(slot_read(span.to_vec(), swizzle, boolean));
         }
-        StoredRead::Slots {
-          type_name,
-          count,
-          swizzle,
-        } => {
-          let boolean = bool_type_size(&type_name);
-          out.push(Tok::Ident(type_name));
-          out.push(Tok::Sym('['));
-          out.push(Tok::Num(count.to_string()));
-          out.push(Tok::Sym(']'));
+        StoredRead::Slots(helper) => {
+          out.push(Tok::Ident(helper));
           out.push(Tok::Sym('('));
-          for element in 0..count {
-            if element > 0 {
-              out.push(Tok::Sym(','));
-              out.push(Tok::Space(" ".to_string()));
-            }
-            let mut read = span.to_vec();
-            read.push(Tok::Sym('['));
-            read.push(Tok::Num(element.to_string()));
-            read.push(Tok::Sym(']'));
-            out.extend(slot_read(read, swizzle, boolean));
-          }
+          out.extend(span.iter().cloned());
           out.push(Tok::Sym(')'));
         }
       }
@@ -16150,12 +16147,9 @@ enum StoredRead {
   /// An element of an array field held in `vec4` slots: the swizzle, and
   /// the size of a boolean element.
   Slot(&'static str, Option<u8>),
-  /// A whole array field held in `vec4` slots, rebuilt from its elements.
-  Slots {
-    type_name: String,
-    count: u32,
-    swizzle: &'static str,
-  },
+  /// A whole array field held in `vec4` slots, rebuilt by
+  /// `yz_slots_<struct>_<field>`.
+  Slots(String),
   /// A struct value, rebuilt by `yz_load_<name>`.
   Struct(String),
 }
@@ -16185,7 +16179,7 @@ fn stored_struct_read(
   let mut end = index + 1;
   // The swizzle of the array field just named, and of its element once
   // indexed.
-  let mut field_slot: Option<(&'static str, u32)> = None;
+  let mut field_slot: Option<(&'static str, String)> = None;
   let mut element_slot = None;
   while let Some(next) = next_significant(tokens, end) {
     match tokens[next] {
@@ -16211,9 +16205,9 @@ fn stored_struct_read(
         else {
           break;
         };
-        field_slot = narrow_array_field(&found)
-          .zip(found.count)
-          .map(|((_, swizzle), count)| (swizzle, count));
+        field_slot = narrow_array_field(&found).map(|(_, swizzle)| {
+          (swizzle, format!("yz_slots_{}_{}", def.name, found.name))
+        });
         type_name = found.type_name;
         array = found.count.is_some();
         end = field_at + 1;
@@ -16222,15 +16216,8 @@ fn stored_struct_read(
     }
   }
   if array {
-    let (swizzle, count) = field_slot?;
-    return Some((
-      end,
-      StoredRead::Slots {
-        type_name,
-        count,
-        swizzle,
-      },
-    ));
+    let (_, helper) = field_slot?;
+    return Some((end, StoredRead::Slots(helper)));
   }
   if let Some(swizzle) = element_slot {
     return Some((end, StoredRead::Slot(swizzle, bool_type_size(&type_name))));
@@ -31918,11 +31905,7 @@ void main() {
     assert!(flat.contains("yz_get_S_a(s)"), "{}", linked.source);
     assert!(flat.contains("yz_set_S_list(s,"), "{}", linked.source);
     // The uniform stores each float in a `vec4` slot.
-    assert!(
-      flat.contains("float[2](u.a[0].x, u.a[1].x)"),
-      "{}",
-      linked.source
-    );
+    assert!(flat.contains("yz_slots_S_a(u.a)"), "{}", linked.source);
   }
 
   #[test]
@@ -32114,5 +32097,20 @@ void main() {
     let same = "#version 300 es\nprecision mediump float;\nstruct S { float a; };\nin S v;\nout vec4 o;\nvoid main() { o = vec4(1.0); }\n";
     link_sources(vertex, same, true, caps, caps, &HashMap::new())
       .unwrap_or_else(|error| panic!("{error}"));
+  }
+
+  #[test]
+  fn a_whole_narrow_array_field_reads_its_path_once() {
+    let caps = ShaderCaps::default();
+    let fragment = "#version 300 es\nprecision mediump float;\nstruct S { float a[2]; bool b[2]; };\nuniform S u[2];\nout vec4 o;\nint i = 0;\nint next() { i++; return i - 1; }\nvoid main() { float v[2] = u[next()].a; bool w[2] = u[1].b; o = vec4(v[0], float(i), w[1] ? 1.0 : 0.0, 1.0); }\n";
+    let compiled = compile_shader(fragment, Stage::Fragment, true, caps)
+      .unwrap_or_else(|error| panic!("{error}"));
+    let flat = normalize_ws(&compiled);
+    assert!(flat.contains("yz_slots_S_a(u[next()].a)"), "{compiled}");
+    assert!(flat.matches("next()").count() == 1 + 1, "{compiled}");
+    assert!(
+      flat.contains("bool[2]((s[0].x != 0), (s[1].x != 0))"),
+      "{compiled}"
+    );
   }
 }
