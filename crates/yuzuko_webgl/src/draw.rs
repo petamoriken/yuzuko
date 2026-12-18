@@ -112,6 +112,8 @@ struct Linked {
   plan: Plan,
   sampler_units: Vec<i32>,
   block_bindings: Vec<u32>,
+  /// Data size and stages of each uniform block.
+  block_info: Vec<BlockInfo>,
   color_targets: u8,
   /// Bits of draw buffers the fragment shader writes. Bit 0 is draw buffer 0.
   draw_mask: u8,
@@ -136,6 +138,8 @@ struct Uni {
   stride: u32,
   /// False for a named uniform-block member. It is active and has no location.
   located: bool,
+  /// The uniform block that holds this member.
+  block: Option<usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -1240,7 +1244,7 @@ impl Engine {
         return;
       }
     };
-    let (span, uniforms) = reflect(&vs_ir, &fs_ir, &plan);
+    let (span, uniforms, block_info) = reflect(&vs_ir, &fs_ir, &plan);
     let device = self.device.clone();
     let layout_entries = layout_entries(&plan);
     let layout = if layout_entries.is_empty() {
@@ -1347,6 +1351,7 @@ impl Engine {
       plan,
       sampler_units,
       block_bindings,
+      block_info,
       color_targets,
       draw_mask: fs_rewritten.draw_mask,
       vertex_id: vs_rewritten.vertex_id,
@@ -2270,11 +2275,22 @@ impl Engine {
     pname: u32,
   ) -> UniformQuery {
     const BINDING: u32 = 0x8A3F;
+    const DATA_SIZE: u32 = 0x8A40;
     const ACTIVE_UNIFORMS: u32 = 0x8A42;
     const ACTIVE_INDICES: u32 = 0x8A43;
+    const REFERENCED_BY_VERTEX: u32 = 0x8A44;
+    const REFERENCED_BY_FRAGMENT: u32 = 0x8A46;
     // `UNIFORM_BLOCK_NAME_LENGTH` is the desktop enum 0x8A41. WebGL
     // omits it, so that pname records `INVALID_ENUM`.
-    if !matches!(pname, BINDING | ACTIVE_UNIFORMS | ACTIVE_INDICES) {
+    if !matches!(
+      pname,
+      BINDING
+        | DATA_SIZE
+        | ACTIVE_UNIFORMS
+        | ACTIVE_INDICES
+        | REFERENCED_BY_VERTEX
+        | REFERENCED_BY_FRAGMENT
+    ) {
       self.set_error(INVALID_ENUM);
       return UniformQuery::Missing;
     }
@@ -2282,11 +2298,20 @@ impl Engine {
       let Some(linked) = self.linked_program(program) else {
         return UniformQuery::Missing;
       };
-      linked
-        .plan
-        .blocks
-        .get(index as usize)
-        .map(|block| match pname {
+      linked.plan.blocks.get(index as usize).map(|_| {
+        let info = linked
+          .block_info
+          .get(index as usize)
+          .copied()
+          .unwrap_or_default();
+        let indices: Vec<u32> = linked
+          .uniforms
+          .iter()
+          .enumerate()
+          .filter(|(_, uni)| uni.block == Some(index as usize))
+          .map(|(at, _)| at as u32)
+          .collect();
+        match pname {
           BINDING => UniformQuery::Number(
             linked
               .block_bindings
@@ -2294,21 +2319,13 @@ impl Engine {
               .copied()
               .unwrap_or(0) as i32,
           ),
-          ACTIVE_UNIFORMS => UniformQuery::Number(block.members.len() as i32),
-          _ => {
-            let indices = block
-              .members
-              .iter()
-              .map(|member| {
-                uniform_index(
-                  &linked.uniforms,
-                  &block_member_name(block, &member.name),
-                )
-              })
-              .collect();
-            UniformQuery::Uints(indices)
-          }
-        })
+          DATA_SIZE => UniformQuery::Number(info.size as i32),
+          ACTIVE_UNIFORMS => UniformQuery::Number(indices.len() as i32),
+          REFERENCED_BY_VERTEX => UniformQuery::Bool(info.vertex),
+          REFERENCED_BY_FRAGMENT => UniformQuery::Bool(info.fragment),
+          _ => UniformQuery::Uints(indices),
+        }
+      })
     };
     match queried {
       Some(value) => value,
@@ -2328,10 +2345,22 @@ impl Engine {
     const TYPE: u32 = 0x8A37;
     const SIZE: u32 = 0x8A38;
     const BLOCK_INDEX: u32 = 0x8A3A;
+    const OFFSET: u32 = 0x8A3B;
+    const ARRAY_STRIDE: u32 = 0x8A3C;
+    const MATRIX_STRIDE: u32 = 0x8A3D;
     const ROW_MAJOR: u32 = 0x8A3E;
     // `UNIFORM_NAME_LENGTH` is the desktop enum 0x8A39. WebGL omits it,
     // so that pname records `INVALID_ENUM`.
-    if !matches!(pname, TYPE | SIZE | BLOCK_INDEX | ROW_MAJOR) {
+    if !matches!(
+      pname,
+      TYPE
+        | SIZE
+        | BLOCK_INDEX
+        | OFFSET
+        | ARRAY_STRIDE
+        | MATRIX_STRIDE
+        | ROW_MAJOR
+    ) {
       self.set_error(INVALID_ENUM);
       return UniformQuery::Missing;
     }
@@ -2350,7 +2379,19 @@ impl Engine {
             uniform_type(uni.kind, uni.boolean, &linked.plan.samplers) as i32
           }
           SIZE => uni.count.max(1) as i32,
-          BLOCK_INDEX => block_index_of(linked, uni),
+          BLOCK_INDEX => block_index_of(uni),
+          // A uniform outside a block has no offset or stride.
+          OFFSET if uni.block.is_some() => uni.offset as i32,
+          ARRAY_STRIDE if uni.block.is_some() => uni.stride as i32,
+          // std140 puts each column of a matrix at a multiple of 16.
+          MATRIX_STRIDE if uni.block.is_some() => {
+            if matches!(uni.kind, UniKind::Mat { .. }) {
+              16
+            } else {
+              0
+            }
+          }
+          OFFSET | ARRAY_STRIDE | MATRIX_STRIDE => -1,
           _ => 0,
         };
         numbers.push(value);
@@ -2365,7 +2406,12 @@ impl Engine {
       self.set_error(INVALID_VALUE);
       return UniformQuery::Missing;
     };
-    if pname == BLOCK_INDEX || pname == ROW_MAJOR {
+    if pname == ROW_MAJOR {
+      UniformQuery::Bools(numbers.into_iter().map(|value| value != 0).collect())
+    } else if matches!(
+      pname,
+      BLOCK_INDEX | OFFSET | ARRAY_STRIDE | MATRIX_STRIDE
+    ) {
       UniformQuery::Ints(numbers)
     } else {
       UniformQuery::Uints(
@@ -4861,25 +4907,8 @@ fn uniform_index(uniforms: &[Uni], name: &str) -> u32 {
     .unwrap_or(0xFFFF_FFFF)
 }
 
-fn block_member_name(block: &glsl::BlockUniform, member: &str) -> String {
-  match &block.instance {
-    Some(instance) => format!("{instance}.{member}"),
-    None => member.to_string(),
-  }
-}
-
-fn block_index_of(linked: &Linked, uni: &Uni) -> i32 {
-  if uni.located {
-    return -1;
-  }
-  for (index, block) in linked.plan.blocks.iter().enumerate() {
-    for member in &block.members {
-      if block_member_name(block, &member.name) == uni.name {
-        return index as i32;
-      }
-    }
-  }
-  -1
+fn block_index_of(uni: &Uni) -> i32 {
+  uni.block.map_or(-1, |block| block as i32)
 }
 
 fn integer_attribute(type_name: &str) -> bool {
@@ -5107,6 +5136,8 @@ pub enum IndexedParameter {
 pub enum UniformQuery {
   Missing,
   Number(i32),
+  Bool(bool),
+  Bools(Vec<bool>),
   Ints(Vec<i32>),
   Uints(Vec<u32>),
   Text(String),
@@ -5245,7 +5276,7 @@ fn reflect(
   vs: &naga::Module,
   fs: &naga::Module,
   plan: &Plan,
-) -> (u32, Vec<Uni>) {
+) -> (u32, Vec<Uni>, Vec<BlockInfo>) {
   let mut uniforms = Vec::new();
   let mut span = 0u32;
   if let Some((block_span, module, members)) =
@@ -5282,6 +5313,7 @@ fn reflect(
           count: member.active.max(1),
           stride: u32::from(columns) * 16,
           located: true,
+          block: None,
         });
         continue;
       }
@@ -5329,6 +5361,7 @@ fn reflect(
           count: member.active.max(1),
           stride: 16,
           located: true,
+          block: None,
         });
         continue;
       }
@@ -5350,6 +5383,7 @@ fn reflect(
         count,
         stride,
         located: true,
+        block: None,
       });
     }
   }
@@ -5368,6 +5402,7 @@ fn reflect(
       count: sampler.count,
       stride: 0,
       located: true,
+      block: None,
     });
   }
   if span as usize > 0
@@ -5385,38 +5420,173 @@ fn reflect(
       .unwrap_or(span);
     span = span.max(end);
   }
-  for block in &plan.blocks {
+  let mut blocks = Vec::with_capacity(plan.blocks.len());
+  for (index, block) in plan.blocks.iter().enumerate() {
+    let vertex = find_user_block(vs, block);
+    let fragment = find_user_block(fs, block);
+    let Some((module, members, size)) = fragment.or(vertex) else {
+      blocks.push(BlockInfo::default());
+      continue;
+    };
+    blocks.push(BlockInfo {
+      size,
+      vertex: vertex.is_some(),
+      fragment: fragment.is_some(),
+    });
+    // A block with an instance name names its members with the block's
+    // name.
+    let prefix = match &block.instance {
+      Some(_) => format!("{}.", block.name),
+      None => String::new(),
+    };
     for member in &block.members {
-      let name = match &block.instance {
-        Some(instance) => format!("{instance}.{}", member.name),
-        None => member.name.clone(),
-      };
-      if uniforms.iter().any(|uni| uni.name == name) {
+      let Some(found) = members
+        .iter()
+        .find(|item| item.name.as_deref() == Some(member.name.as_str()))
+      else {
         continue;
+      };
+      let declared = (member.ty != glsl::TypeKind::Struct).then_some(member.ty);
+      expand_block_member(
+        &mut uniforms,
+        module,
+        plan,
+        BlockLeaf {
+          name: format!("{prefix}{}", member.name),
+          declared,
+          block: index,
+        },
+        found.ty,
+        found.offset,
+      );
+    }
+  }
+  (span, uniforms, blocks)
+}
+
+/// The data size of a uniform block and the stages that declare it.
+#[derive(Clone, Copy, Default)]
+struct BlockInfo {
+  size: u32,
+  vertex: bool,
+  fragment: bool,
+}
+
+/// The struct a user uniform block declares, by its binding.
+fn find_user_block<'a>(
+  module: &'a naga::Module,
+  block: &glsl::BlockUniform,
+) -> Option<(&'a naga::Module, &'a [naga::StructMember], u32)> {
+  module.global_variables.iter().find_map(|(_, global)| {
+    if global.space != naga::AddressSpace::Uniform
+      || global.binding.as_ref().map(|binding| binding.binding)
+        != Some(block.wgpu_binding)
+    {
+      return None;
+    }
+    match &module.types[global.ty].inner {
+      naga::TypeInner::Struct { members, span } => {
+        Some((module, members.as_slice(), *span))
       }
-      let Some(kind) = block_member_kind(member.ty) else {
-        continue;
-      };
-      uniforms.push(Uni {
-        name,
-        kind,
-        boolean: matches!(
+      _ => None,
+    }
+  })
+}
+
+/// An active uniform of a block being named.
+struct BlockLeaf {
+  name: String,
+  /// The declared type when it is known and not a struct. The block may
+  /// store another.
+  declared: Option<glsl::TypeKind>,
+  block: usize,
+}
+
+/// One active uniform per non-struct member. A struct contributes its
+/// fields, and an array of structs each element's fields.
+fn expand_block_member(
+  uniforms: &mut Vec<Uni>,
+  module: &naga::Module,
+  plan: &Plan,
+  leaf: BlockLeaf,
+  ty: naga::Handle<naga::Type>,
+  offset: u32,
+) {
+  match &module.types[ty].inner {
+    naga::TypeInner::Struct { members, .. } => {
+      let struct_name = module.types[ty].name.clone().unwrap_or_default();
+      for member in members {
+        let Some(field) = member.name.as_deref() else {
+          continue;
+        };
+        let declared = glsl::declared_field_type(plan, &struct_name, field)
+          .filter(|ty| *ty != glsl::TypeKind::Struct);
+        expand_block_member(
+          uniforms,
+          module,
+          plan,
+          BlockLeaf {
+            name: format!("{}.{field}", leaf.name),
+            declared,
+            block: leaf.block,
+          },
           member.ty,
+          offset + member.offset,
+        );
+      }
+    }
+    naga::TypeInner::Array {
+      base, size, stride, ..
+    } if struct_type(module, *base) => {
+      let count = match size {
+        naga::ArraySize::Constant(count) => count.get(),
+        _ => 1,
+      };
+      for at in 0..count {
+        expand_block_member(
+          uniforms,
+          module,
+          plan,
+          BlockLeaf {
+            name: format!("{}[{at}]", leaf.name),
+            declared: None,
+            block: leaf.block,
+          },
+          *base,
+          offset + at * stride,
+        );
+      }
+    }
+    _ => {
+      let (mut kind, count, stride, array) = describe(module, ty);
+      if let Some(declared) = leaf.declared
+        && let Some(declared_kind) = block_member_kind(declared)
+      {
+        kind = declared_kind;
+      }
+      let boolean = matches!(
+        leaf.declared,
+        Some(
           glsl::TypeKind::Scalar(glsl::Scalar::Bool)
             | glsl::TypeKind::Vector {
               scalar: glsl::Scalar::Bool,
               ..
             }
-        ),
-        array: false,
-        offset: 0,
-        count: 1,
-        stride: 0,
+        )
+      );
+      uniforms.push(Uni {
+        name: leaf.name,
+        kind,
+        boolean,
+        array,
+        offset,
+        count,
+        stride: if array { stride } else { 0 },
         located: false,
+        block: Some(leaf.block),
       });
     }
   }
-  (span, uniforms)
 }
 
 fn block_member_kind(ty: glsl::TypeKind) -> Option<UniKind> {
@@ -5492,6 +5662,7 @@ fn expand_struct_uniform(
             count: 1,
             stride: u32::from(columns) * 16,
             located: true,
+            block: None,
           });
           continue;
         }
@@ -5536,6 +5707,7 @@ fn expand_struct_uniform(
           count,
           stride,
           located: true,
+          block: None,
         });
       }
     }

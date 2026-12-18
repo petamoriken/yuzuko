@@ -2556,6 +2556,7 @@ pub(crate) fn active_uniform_block_parameter(
     engine.active_uniform_block_parameter(program, index, pname)
   }) {
     Some(UniformQuery::Number(value)) => Ok(js_i32(scope, value)),
+    Some(UniformQuery::Bool(value)) => Ok(js_bool(scope, value)),
     Some(UniformQuery::Uints(values)) => Ok(js_u32s(scope, &values)),
     Some(UniformQuery::Ints(values)) => Ok(js_i32s(scope, &values)),
     _ => Ok(Js::null(scope)),
@@ -2581,6 +2582,7 @@ pub(crate) fn active_uniforms(
   }) {
     Some(UniformQuery::Uints(values)) => Ok(js_u32s(scope, &values)),
     Some(UniformQuery::Ints(values)) => Ok(js_i32s(scope, &values)),
+    Some(UniformQuery::Bools(values)) => Ok(js_bools(scope, &values)),
     _ => Ok(Js::null(scope)),
   }
 }

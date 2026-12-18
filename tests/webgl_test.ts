@@ -202,6 +202,51 @@ Yuzuko.test("a struct varying carries matrix and array fields", () => {
   equal(read(gl, 1, 1), [255, 255, 255, 255], "fields");
 });
 
+Yuzuko.test("a uniform block lists each member with its std140 offset", () => {
+  const gl = new OffscreenCanvas(1, 1).getContext("webgl2");
+  assert(gl, "context");
+  const program = link(
+    gl,
+    "#version 300 es\nin vec2 a_pos;\nvoid main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+    "#version 300 es\nprecision mediump float;\nstruct C { float r; vec3 g; };\n"
+      + "uniform Data { float x; C c; C cs[2]; vec4 v[3]; mat3 n; } U;\nout vec4 o;\n"
+      + "void main(){ o = vec4(U.x + U.c.r + U.cs[1].g.y + U.v[2].x + U.n[1][1]); }\n",
+  );
+  const names = [
+    "Data.x",
+    "Data.c.r",
+    "Data.c.g",
+    "Data.cs[1].g",
+    "Data.v[0]",
+    "Data.n",
+  ];
+  const indices = gl.getUniformIndices(program, names);
+  assert(indices instanceof Uint32Array, "indices");
+  const list = [...indices];
+  assert(!list.includes(gl.INVALID_INDEX), `found ${list}`);
+  const offsets = gl.getActiveUniforms(program, list, gl.UNIFORM_OFFSET);
+  equal([...offsets], [0, 16, 32, 96, 112, 160], "offsets");
+  const strides = gl.getActiveUniforms(program, list, gl.UNIFORM_ARRAY_STRIDE);
+  equal([...strides], [0, 0, 0, 0, 16, 0], "array strides");
+  const matrix = gl.getActiveUniforms(program, list, gl.UNIFORM_MATRIX_STRIDE);
+  equal([...matrix], [0, 0, 0, 0, 0, 16], "matrix strides");
+  const sizes = gl.getActiveUniforms(program, list, gl.UNIFORM_SIZE);
+  equal([...sizes], [1, 1, 1, 1, 3, 1], "sizes");
+  assert(
+    gl.getActiveUniformBlockParameter(program, 0, gl.UNIFORM_BLOCK_DATA_SIZE)
+      === 208,
+    "data size",
+  );
+  assert(
+    gl.getActiveUniformBlockParameter(
+      program,
+      0,
+      gl.UNIFORM_BLOCK_ACTIVE_UNIFORMS,
+    ) === 9,
+    "member count",
+  );
+});
+
 Yuzuko.test("buffer writes and disabled attributes reach the next draw", () => {
   const gl = new OffscreenCanvas(1, 1).getContext("webgl2");
   assert(gl, "context");
@@ -3482,10 +3527,17 @@ Yuzuko.test("WebGL2 unsigned uniforms, range draws, and block queries", () => {
   assert(active instanceof Uint32Array && active[0] === member, "indices");
   assert(
     gl.getActiveUniformBlockParameter(block, 0, gl.UNIFORM_BLOCK_DATA_SIZE)
-      === null,
+      === 16,
     "data size",
   );
-  assert(gl.getError() === gl.INVALID_ENUM, "data size error");
+  assert(
+    gl.getActiveUniformBlockParameter(
+      block,
+      0,
+      gl.UNIFORM_BLOCK_REFERENCED_BY_FRAGMENT_SHADER,
+    ) === true,
+    "fragment reference",
+  );
   const types = gl.getActiveUniforms(block, [member], gl.UNIFORM_TYPE);
   assert(types instanceof Uint32Array && types[0] === gl.FLOAT_VEC4, "type");
   const sizes = gl.getActiveUniforms(block, [member], gl.UNIFORM_SIZE);
@@ -3499,12 +3551,9 @@ Yuzuko.test("WebGL2 unsigned uniforms, range draws, and block queries", () => {
   );
   assert(blockIndex instanceof Int32Array && blockIndex[0] === 0, "block");
   const row = gl.getActiveUniforms(block, [member], gl.UNIFORM_IS_ROW_MAJOR);
-  assert(row instanceof Int32Array && row[0] === 0, "row");
-  assert(
-    gl.getActiveUniforms(block, [member], gl.UNIFORM_OFFSET) === null,
-    "offset",
-  );
-  assert(gl.getError() === gl.INVALID_ENUM, "offset error");
+  assert(Array.isArray(row) && row[0] === false, "row");
+  const offsets = gl.getActiveUniforms(block, [member], gl.UNIFORM_OFFSET);
+  assert(offsets instanceof Int32Array && offsets[0] === 0, "offset");
   const data = new ArrayBuffer(512);
   new Float32Array(data, 256, 4).set([0, 0, 1, 1]);
   const buffer = gl.createBuffer();

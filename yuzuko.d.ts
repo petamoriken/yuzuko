@@ -21432,7 +21432,7 @@ interface WebGL2RenderingContext extends WebGLRenderingContextBase {
     uniformBlockIndex: number,
   ): string | null;
   /**
-   * Returns the binding, the active-uniform count, and the active-uniform indices. The name length, the data size, and the stage-reference pnames are `INVALID_ENUM`.
+   * The name length pname is `INVALID_ENUM`. A stage that declares the block references it, whether or not the stage reads a member.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/getActiveUniformBlockParameter)
    */
@@ -21442,7 +21442,7 @@ interface WebGL2RenderingContext extends WebGLRenderingContextBase {
     pname: number,
   ): any;
   /**
-   * Returns the type, the size, the block index, and row-major, which is 0. The name length, offset, and stride pnames are `INVALID_ENUM`.
+   * The name length pname is `INVALID_ENUM`. Row-major is `false` for every uniform.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/getActiveUniforms)
    */

@@ -215,7 +215,11 @@ pub struct StructDef {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BlockMember {
   pub name: String,
+  /// `TypeKind::Struct` for a struct, named by `type_name`.
   pub ty: TypeKind,
+  pub type_name: String,
+  /// The array length. Zero when the member is not an array.
+  pub count: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -10659,14 +10663,25 @@ fn block_members(tokens: &[Tok], start: usize, end: usize) -> Vec<BlockMember> {
       i = type_at + 1;
       continue;
     };
-    let Some(ty) = classify_type(type_name) else {
-      i = type_at + 1;
-      continue;
+    // A name that is not a type and not a qualifier names a struct.
+    let ty = match classify_type(type_name) {
+      Some(TypeKind::Sampler(_)) => {
+        i = type_at + 1;
+        continue;
+      }
+      Some(ty) => ty,
+      None
+        if is_precision_word(type_name)
+          || matches!(
+            type_name.as_str(),
+            "layout" | "row_major" | "column_major"
+          ) =>
+      {
+        i = type_at + 1;
+        continue;
+      }
+      None => TypeKind::Struct,
     };
-    if matches!(ty, TypeKind::Sampler(_) | TypeKind::Struct) {
-      i = type_at + 1;
-      continue;
-    }
     let Some(name_at) = next_significant(tokens, type_at + 1) else {
       break;
     };
@@ -10677,11 +10692,28 @@ fn block_members(tokens: &[Tok], start: usize, end: usize) -> Vec<BlockMember> {
       i = type_at + 1;
       continue;
     };
+    let mut count = 0;
+    let mut after = name_at + 1;
+    if let Some(open) = next_significant(tokens, after)
+      .filter(|at| *at < end && matches!(tokens[*at], Tok::Sym('[')))
+      && let Some(close) = matching_bracket(tokens, open)
+    {
+      count = next_significant(tokens, open + 1)
+        .filter(|at| *at < close)
+        .and_then(|at| match &tokens[at] {
+          Tok::Num(text) => int_literal(text),
+          _ => None,
+        })
+        .unwrap_or(0);
+      after = close + 1;
+    }
     members.push(BlockMember {
       name: name.clone(),
       ty,
+      type_name: type_name.clone(),
+      count,
     });
-    i = name_at + 1;
+    i = after;
   }
   members
 }
