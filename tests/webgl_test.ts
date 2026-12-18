@@ -4797,3 +4797,79 @@ Yuzuko.test("an integer color buffer renders, clears, and reads back", () => {
   assert(unsigned.join(",") === "250,3,0,1", `RG8UI ${unsigned.join(",")}`);
   assert(gl.getError() === gl.NO_ERROR, "error");
 });
+
+Yuzuko.test("WebGL 2 defines depth cube, 2D-array, and DEPTH32F_STENCIL8 images", () => {
+  const gl = new OffscreenCanvas(1, 1).getContext("webgl2");
+  assert(gl, "context");
+  gl.bindTexture(gl.TEXTURE_CUBE_MAP, gl.createTexture());
+  for (let face = 0; face < 6; face++) {
+    gl.texImage2D(
+      gl.TEXTURE_CUBE_MAP_POSITIVE_X + face,
+      0,
+      gl.DEPTH_COMPONENT16,
+      1,
+      1,
+      0,
+      gl.DEPTH_COMPONENT,
+      gl.UNSIGNED_SHORT,
+      new Uint16Array([0xffff]),
+    );
+  }
+  assert(gl.getError() === gl.NO_ERROR, "depth cube");
+  gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  link(
+    gl,
+    "#version 300 es\nvoid main() { gl_Position = vec4(0, 0, 0, 1); gl_PointSize = 1.0; }",
+    "#version 300 es\nprecision mediump float;\nuniform mediump samplerCube t;\nout vec4 o;\nvoid main() { o = texture(t, vec3(1, 0, 0)); }",
+  );
+  gl.drawArrays(gl.POINTS, 0, 1);
+  // A depth image samples as (d, d, d, 1).
+  equal(read(gl, 1, 1), [255, 255, 255, 255], "depth cube sample");
+  gl.bindTexture(gl.TEXTURE_2D_ARRAY, gl.createTexture());
+  gl.texImage3D(
+    gl.TEXTURE_2D_ARRAY,
+    0,
+    gl.DEPTH_COMPONENT32F,
+    1,
+    1,
+    2,
+    0,
+    gl.DEPTH_COMPONENT,
+    gl.FLOAT,
+    null,
+  );
+  assert(gl.getError() === gl.NO_ERROR, "depth 2D array");
+  gl.bindTexture(gl.TEXTURE_3D, gl.createTexture());
+  gl.texImage3D(
+    gl.TEXTURE_3D,
+    0,
+    gl.DEPTH_COMPONENT32F,
+    1,
+    1,
+    1,
+    0,
+    gl.DEPTH_COMPONENT,
+    gl.FLOAT,
+    null,
+  );
+  assert(gl.getError() === gl.INVALID_OPERATION, "depth 3D");
+  gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+  const define = (pixels: Float32Array | null) =>
+    gl.texImage2D(
+      gl.TEXTURE_2D,
+      0,
+      gl.DEPTH32F_STENCIL8,
+      1,
+      1,
+      0,
+      gl.DEPTH_STENCIL,
+      gl.FLOAT_32_UNSIGNED_INT_24_8_REV,
+      pixels,
+    );
+  define(null);
+  assert(gl.getError() === gl.NO_ERROR, "DEPTH32F_STENCIL8");
+  // No view type matches FLOAT_32_UNSIGNED_INT_24_8_REV.
+  define(new Float32Array(2));
+  assert(gl.getError() === gl.INVALID_OPERATION, "DEPTH32F_STENCIL8 pixels");
+});

@@ -1458,20 +1458,16 @@ impl Engine {
   }
 
   /// Depth uploads stay `INVALID_ENUM` until the cap is on. A bad pairing is
-  /// `INVALID_OPERATION`. `DEPTH32F_STENCIL8` is not stored.
+  /// `INVALID_OPERATION`.
   fn classify_depth(&self, encoding: TexEncoding) -> Result<TexelKind, u32> {
     if !self.caps.depth_texture {
       return Err(INVALID_ENUM);
     }
-    if encoding.internal == DEPTH32F_STENCIL8
-      || encoding.format == DEPTH32F_STENCIL8
-      || encoding.type_ == FLOAT_32_UNSIGNED_INT_24_8_REV
-    {
-      return Err(INVALID_OPERATION);
-    }
     let webgl2 = self.version >= 2;
-    let stencil = matches!(encoding.internal, DEPTH_STENCIL | DEPTH24_STENCIL8)
-      || matches!(encoding.format, DEPTH_STENCIL | DEPTH24_STENCIL8);
+    let stencil = matches!(
+      encoding.internal,
+      DEPTH_STENCIL | DEPTH24_STENCIL8 | DEPTH32F_STENCIL8
+    ) || matches!(encoding.format, DEPTH_STENCIL);
     if stencil && !self.depth_stencil {
       return Err(INVALID_OPERATION);
     }
@@ -1487,6 +1483,11 @@ impl Engine {
       (DEPTH_COMPONENT24, DEPTH_COMPONENT, UNSIGNED_INT) if webgl2 => true,
       (DEPTH_COMPONENT32F, DEPTH_COMPONENT, FLOAT) if webgl2 => true,
       (DEPTH24_STENCIL8, DEPTH_STENCIL, UNSIGNED_INT_24_8) if webgl2 => true,
+      (DEPTH32F_STENCIL8, DEPTH_STENCIL, FLOAT_32_UNSIGNED_INT_24_8_REV)
+        if webgl2 =>
+      {
+        true
+      }
       _ => false,
     };
     if !ok {
@@ -1496,6 +1497,7 @@ impl Engine {
           | DEPTH_COMPONENT24
           | DEPTH_COMPONENT32F
           | DEPTH24_STENCIL8
+          | DEPTH32F_STENCIL8
       );
       return Err(if !webgl2 && sized {
         INVALID_ENUM
@@ -1729,7 +1731,17 @@ impl Engine {
     let Some((key, face)) = self.image_target(target) else {
       return;
     };
-    if kind.is_depth() && target != TEXTURE_2D {
+    // WEBGL_depth_texture defines `TEXTURE_2D` only. WebGL 2 also takes a
+    // cube face and `TEXTURE_2D_ARRAY`, and not `TEXTURE_3D`.
+    let depth_target = target == TEXTURE_2D
+      || (self.version >= 2 && (face.is_some() || target == TEXTURE_2D_ARRAY));
+    if kind.is_depth() && !depth_target {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    // No `ArrayBufferView` type matches `FLOAT_32_UNSIGNED_INT_24_8_REV`, so
+    // that type takes no pixels.
+    if encoding.type_ == FLOAT_32_UNSIGNED_INT_24_8_REV && !pixels.is_empty() {
       self.set_error(INVALID_OPERATION);
       return;
     }
@@ -1894,9 +1906,8 @@ impl Engine {
       self.set_error(INVALID_ENUM);
       return;
     };
-    // A depth image is `TEXTURE_2D` or `TEXTURE_2D_ARRAY`. A cube and
-    // `TEXTURE_3D` are `INVALID_OPERATION`, including `DEPTH32F_STENCIL8`.
-    if kind.is_depth() && !matches!(target, TEXTURE_2D | TEXTURE_2D_ARRAY) {
+    // A depth image is not `TEXTURE_3D`.
+    if kind.is_depth() && target == TEXTURE_3D {
       self.set_error(INVALID_OPERATION);
       return;
     }
@@ -2726,6 +2737,7 @@ fn unpack_depth(
   let bpp = match type_ {
     UNSIGNED_SHORT => 2,
     UNSIGNED_INT | FLOAT | UNSIGNED_INT_24_8 => 4,
+    FLOAT_32_UNSIGNED_INT_24_8_REV => 8,
     _ => return Err(INVALID_OPERATION),
   };
   let tight = unpack_image(
@@ -2767,7 +2779,7 @@ fn depth_unit(bytes: &[u8], type_: u32) -> f32 {
       buf.copy_from_slice(&bytes[..4]);
       (f64::from(u32::from_le_bytes(buf)) / 4294967295.0) as f32
     }
-    FLOAT => {
+    FLOAT | FLOAT_32_UNSIGNED_INT_24_8_REV => {
       let mut buf = [0u8; 4];
       buf.copy_from_slice(&bytes[..4]);
       f32::from_le_bytes(buf)

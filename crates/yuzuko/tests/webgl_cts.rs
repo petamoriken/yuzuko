@@ -445,12 +445,14 @@ const ENROLLED: &[&str] = &[
   "conformance2/state/gl-getstring.html",
   "conformance2/state/gl-object-get-calls.html",
   "conformance2/uniforms/gl-uniform-arrays-sub-source.html",
+  "conformance2/uniforms/incompatible-texture-type-for-sampler.html",
   "conformance2/uniforms/query-uniform-blocks-after-shader-detach.html",
   "conformance2/uniforms/uniform-block-idents-as-expr.html",
   "conformance2/uniforms/uniform-blocks-with-arrays.html",
   "conformance2/vertex_arrays/vertex-array-object-and-disabled-attributes.html",
   "conformance2/vertex_arrays/vertex-array-object.html",
   "conformance2/textures/misc/tex-3d-size-limit.html",
+  "conformance2/extensions/webgl-stencil-texturing.html",
 ];
 
 const PLATFORMS: [Platform; 3] =
