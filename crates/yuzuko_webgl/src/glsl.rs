@@ -965,6 +965,9 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   // naga panics on a global constant that indexes another global constant
   // array, so a constant index reads the element's initializer.
   let tokens = inline_global_const_array_elements(&tokens);
+  // Metal cannot bind a dynamically indexed vector element to an out
+  // parameter, so such an argument goes through a temporary.
+  let tokens = copy_dynamic_out_arguments(&tokens, input.plan);
   // naga rejects `int` of a bool. The value is 1 or 0.
   let tokens = lower_int_from_bool(&tokens, input.plan);
   // A one-argument matrix constructor repeats a vector as every column.
@@ -22044,6 +22047,174 @@ fn int_constructor_name(tokens: &[Tok], index: usize) -> bool {
       .is_some_and(|at| matches!(tokens[at], Tok::Sym('.')))
 }
 
+/// Rewrites a call statement `f(..., v[i], ...);`, where `v` is a vector
+/// variable, `i` is not a literal, and the parameter is `out` or `inout`,
+/// to `{ int t = int(i); T e = v[t]; f(..., e, ...); v[t] = e; }`.
+fn copy_dynamic_out_arguments(tokens: &[Tok], plan: &Plan) -> Vec<Tok> {
+  let mut outs: HashMap<String, Vec<usize>> = HashMap::new();
+  outs.insert("modf".to_string(), vec![1]);
+  outs.insert("yz_modf".to_string(), vec![1]);
+  let mut depth = 0i32;
+  for (at, token) in tokens.iter().enumerate() {
+    match token {
+      Tok::Sym('{') => depth += 1,
+      Tok::Sym('}') => depth -= 1,
+      Tok::Ident(_) if depth == 0 => {
+        let Ok(Some(parsed)) = parse_function_at(tokens, at) else {
+          continue;
+        };
+        let written: Vec<usize> = parsed
+          .params
+          .iter()
+          .enumerate()
+          .filter(|(_, param)| {
+            tokens[param.start..param.end].iter().any(|token| {
+              matches!(token, Tok::Ident(word) if word == "out" || word == "inout")
+            })
+          })
+          .map(|(position, _)| position)
+          .collect();
+        if !written.is_empty() {
+          outs.entry(parsed.name).or_default().extend(written);
+        }
+      }
+      _ => {}
+    }
+  }
+  let declared = resolve_declarations(tokens, &plan.structs);
+  let mut edits: Vec<(usize, usize, Vec<Tok>)> = Vec::new();
+  let mut temp = 0usize;
+  let mut depth = 0i32;
+  let mut index = 0;
+  while index < tokens.len() {
+    match &tokens[index] {
+      Tok::Sym('{') => depth += 1,
+      Tok::Sym('}') => depth -= 1,
+      _ => {}
+    }
+    let edit = (|| {
+      let Tok::Ident(name) = &tokens[index] else {
+        return None;
+      };
+      if depth < 1 {
+        return None;
+      }
+      let written = outs.get(name)?;
+      let before = prev_significant(tokens, index)?;
+      let statement = match &tokens[before] {
+        Tok::Sym(';' | '{' | '}' | ')' | ':') => true,
+        Tok::Ident(word) => word == "else",
+        _ => false,
+      };
+      if !statement {
+        return None;
+      }
+      let open = next_significant(tokens, index + 1)
+        .filter(|&open| matches!(tokens[open], Tok::Sym('(')))?;
+      let (args, close) = call_arg_ranges(tokens, open).ok()?;
+      let semicolon = next_significant(tokens, close + 1)
+        .filter(|&at| matches!(tokens[at], Tok::Sym(';')))?;
+      let mut prologue = Vec::new();
+      let mut epilogue = Vec::new();
+      let mut replaced: HashMap<usize, String> = HashMap::new();
+      for &position in written {
+        let Some(&(from, to)) = args.get(position) else {
+          continue;
+        };
+        let Some(var_at) = next_significant(tokens, from).filter(|&at| at < to)
+        else {
+          continue;
+        };
+        let Some(Some(found)) = declared.uses.get(var_at) else {
+          continue;
+        };
+        let Some(TypeKind::Vector { .. }) = classify_type(&found.type_name)
+        else {
+          continue;
+        };
+        let element = match found.type_name.chars().next() {
+          Some('i') => "int",
+          Some('u') => "uint",
+          Some('b') => "bool",
+          _ => "float",
+        };
+        let Some(bracket) = next_significant(tokens, var_at + 1)
+          .filter(|&at| matches!(tokens[at], Tok::Sym('[')))
+        else {
+          continue;
+        };
+        let Some(end) = matching_bracket(tokens, bracket) else {
+          continue;
+        };
+        if next_significant(tokens, end + 1).is_some_and(|at| at < to) {
+          continue;
+        }
+        let inside: Vec<&Tok> = tokens[bracket + 1..end]
+          .iter()
+          .filter(|token| !matches!(token, Tok::Space(_)))
+          .collect();
+        if matches!(inside[..], [Tok::Num(_)]) {
+          continue;
+        }
+        let Tok::Ident(var) = &tokens[var_at] else {
+          continue;
+        };
+        let at_name = format!("yz_dyn_at{temp}");
+        let value_name = format!("yz_dyn_value{temp}");
+        temp += 1;
+        let code = |text: String| tokenize(&text).unwrap_or_default();
+        prologue.extend(code(format!("int {at_name} = int(")));
+        prologue.extend_from_slice(&tokens[bracket + 1..end]);
+        prologue.extend(code(format!(
+          "); {element} {value_name} = {var}[{at_name}]; "
+        )));
+        epilogue.extend(code(format!(" {var}[{at_name}] = {value_name};")));
+        replaced.insert(position, value_name);
+      }
+      if replaced.is_empty() {
+        return None;
+      }
+      let mut out = vec![Tok::Sym('{'), Tok::Space(" ".to_string())];
+      out.extend(prologue);
+      out.extend_from_slice(&tokens[index..=open]);
+      for (position, &(from, to)) in args.iter().enumerate() {
+        if position > 0 {
+          out.push(Tok::Sym(','));
+        }
+        match replaced.get(&position) {
+          Some(value_name) => out.push(Tok::Ident(value_name.clone())),
+          None => out.extend_from_slice(&tokens[from..to]),
+        }
+      }
+      out.push(Tok::Sym(')'));
+      out.push(Tok::Sym(';'));
+      out.extend(epilogue);
+      out.push(Tok::Space(" ".to_string()));
+      out.push(Tok::Sym('}'));
+      Some((index, semicolon, out))
+    })();
+    match edit {
+      Some((start, end, replacement)) => {
+        edits.push((start, end, replacement));
+        index = end + 1;
+      }
+      None => index += 1,
+    }
+  }
+  if edits.is_empty() {
+    return tokens.to_vec();
+  }
+  let mut out = Vec::with_capacity(tokens.len());
+  let mut cursor = 0;
+  for (start, end, replacement) in edits {
+    out.extend_from_slice(&tokens[cursor..start]);
+    out.extend(replacement);
+    cursor = end + 1;
+  }
+  out.extend_from_slice(&tokens[cursor..]);
+  out
+}
+
 /// In the initializer of a global constant, replaces `name[i]`, where
 /// `name` is an earlier global constant array built by an array
 /// constructor and `i` is an integer literal, with that element.
@@ -33594,5 +33765,23 @@ void main() {
       "{compiled}"
     );
     assert!(compiled.contains("!yz_aeq_int_2(a , make())"), "{compiled}");
+  }
+
+  #[test]
+  fn a_dynamic_vector_element_out_argument_goes_through_a_temporary() {
+    let caps = ShaderCaps::default();
+    let source = "#version 300 es\nprecision mediump float;\nout vec4 o;\nuniform int u_zero;\nvoid foo(inout float f) { f += 1.0; }\nvoid main() {\n  vec4 v = vec4(1.0);\n  modf(5.5, v[u_zero + 3]);\n  if (u_zero == 0) foo(v[u_zero]);\n  foo(v[1]);\n  o = v;\n}\n";
+    let compiled = compile_shader(source, Stage::Fragment, true, caps)
+      .unwrap_or_else(|error| panic!("{error}"));
+    let compiled = strip_renames(&compiled);
+    assert!(
+      compiled.contains("int yz_dyn_at0 = int(u_zero + 3)"),
+      "{compiled}"
+    );
+    assert!(
+      compiled.contains("v[yz_dyn_at1] = yz_dyn_value1;"),
+      "{compiled}"
+    );
+    assert!(compiled.contains("foo(v[1]);"), "{compiled}");
   }
 }
