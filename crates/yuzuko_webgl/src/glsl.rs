@@ -23581,9 +23581,20 @@ fn parse_postfix(tokens: &[Tok], start: usize) -> Option<usize> {
   }
 }
 
+/// The tokenizer leaves the suffix of `5u` or `1.0f` as an identifier
+/// right after the number. It belongs to the literal.
+fn literal_suffix(tokens: &[Tok], number: usize) -> bool {
+  matches!(tokens.get(number), Some(Tok::Num(_)))
+    && matches!(
+      tokens.get(number + 1),
+      Some(Tok::Ident(suffix)) if matches!(suffix.as_str(), "u" | "U" | "f" | "F")
+    )
+}
+
 fn parse_primary(tokens: &[Tok], start: usize) -> Option<usize> {
   let at = skip_space_index(tokens, start);
   match tokens.get(at) {
+    Some(Tok::Num(_)) if literal_suffix(tokens, at) => Some(at + 2),
     Some(Tok::Ident(_) | Tok::Num(_)) => Some(at + 1),
     Some(Tok::Sym('(')) => Some(matching_forward(tokens, at, '(', ')')? + 1),
     _ => None,
@@ -23622,6 +23633,10 @@ fn consume_term_back(tokens: &[Tok], end: usize) -> Option<usize> {
         break;
       }
       Some(Tok::Ident(_)) => {
+        if at > 0 && literal_suffix(tokens, at - 1) {
+          at -= 1;
+          break;
+        }
         if let Some(dot) = prev_significant(tokens, at)
           && matches!(tokens.get(dot), Some(Tok::Sym('.')))
         {
@@ -31577,5 +31592,15 @@ void main() {
     assert!(compiled.contains("((2.0) * (3.0))"), "{compiled}");
     assert!(compiled.contains("yz_dot_scalar(x"), "{compiled}");
     assert!(compiled.contains("((1.0) * (1.0))"), "{compiled}");
+  }
+
+  #[test]
+  fn a_suffixed_literal_is_one_operand_of_a_logical_operator() {
+    let caps = ShaderCaps::default();
+    let fragment = "#version 300 es\nprecision mediump float;\nuniform uint u;\nout vec4 o;\nvoid main() { bool a = u == 5u && true; bool b = false || u == 0x5U; o = vec4(a && b ? 1.0 : 0.0); }\n";
+    let compiled = compile_shader(fragment, Stage::Fragment, true, caps)
+      .unwrap_or_else(|error| panic!("{error}"));
+    assert!(compiled.contains("== 5u"), "{compiled}");
+    assert!(compiled.contains("== 0x5U"), "{compiled}");
   }
 }
