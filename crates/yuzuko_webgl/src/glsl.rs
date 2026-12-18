@@ -696,6 +696,10 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
     flatten_struct_varyings(&tokens, input.plan, input.stage)?;
   let (tokens, compared, compared_arrays) =
     lower_struct_equality(tokens, input.plan);
+  // GLSL ES 1.00 compares array elements, not whole arrays.
+  if !language.essl3 && !compared_arrays.is_empty() {
+    return Err("GLSL ES 1.00 cannot compare arrays".to_string());
+  }
   let tokens = rename_sampler_overloads(&tokens, input.plan)?;
   let tokens = lift_struct_samplers(&tokens, input.plan)?;
   let tokens = wrap_packed_out_arguments(&tokens, input.plan)?;
@@ -964,6 +968,10 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   // naga drops an empty statement, so a last case label followed only by
   // one would have no statement.
   let tokens = fill_empty_switch_statements(&tokens);
+  // naga does not resolve a call to a prototype with an unnamed parameter.
+  let tokens = name_prototype_parameters(&tokens);
+  // naga reads an array length only from a literal or a global constant.
+  let tokens = fold_local_array_lengths(&tokens, input.plan);
   // naga panics on a global constant that indexes another global constant
   // array, so a constant index reads the element's initializer.
   let tokens = inline_global_const_array_elements(&tokens);
@@ -5960,6 +5968,16 @@ fn apply_directive(
   match name {
     "define" if cond_live(frames) => {
       if let Some((macro_name, def)) = parse_define(body) {
+        // A macro is redefined only with the same parameters and body.
+        if let Some(previous) = macros.get(&macro_name)
+          && (previous.params != def.params
+            || !previous
+              .body
+              .split_whitespace()
+              .eq(def.body.split_whitespace()))
+        {
+          return Err(format!("macro {macro_name} is redefined"));
+        }
         macros.insert(macro_name, def);
       }
     }
@@ -8316,6 +8334,14 @@ fn extract_with(
       out.push(tokens[i].clone());
       i += 1;
       continue;
+    }
+    // A storage qualifier declares a global.
+    if depth > 0
+      && cond_live(&conds)
+      && let Tok::Ident(word) = &tokens[i]
+      && matches!(word.as_str(), "attribute" | "varying" | "uniform")
+    {
+      return Err(format!("{word} must be declared at global scope"));
     }
     if depth == 0
       && parens == 0
@@ -12467,7 +12493,7 @@ fn reject_recursion(
           ranges
             .iter()
             .map(|&(start, end)| {
-              simple_expr_type(tokens, start, end, &declared)
+              simple_expr_type(tokens, start, end, &declared, structs)
             })
             .collect::<Vec<_>>()
         });
@@ -12505,6 +12531,7 @@ fn simple_expr_type(
   start: usize,
   end: usize,
   declared: &Declarations,
+  structs: &[StructDef],
 ) -> Option<String> {
   let first = next_significant(tokens, start).filter(|at| *at < end)?;
   let last = (start..end)
@@ -12513,7 +12540,7 @@ fn simple_expr_type(
   if matches!(tokens[first], Tok::Sym('('))
     && matching_close(tokens, first) == Some(last)
   {
-    return simple_expr_type(tokens, first + 1, last, declared);
+    return simple_expr_type(tokens, first + 1, last, declared, structs);
   }
   match &tokens[first] {
     Tok::Num(text) => {
@@ -12546,12 +12573,28 @@ fn simple_expr_type(
         && matches!(tokens[open], Tok::Sym('('))
       {
         let close = matching_close(tokens, open)?;
-        return (close == last && classify_type(word).is_some())
-          .then(|| word.clone());
+        let constructor = classify_type(word).is_some()
+          || structs.iter().any(|def| def.name == *word);
+        return (close == last && constructor).then(|| word.clone());
       }
       let type_name = declared.uses.get(first)?.as_ref()?.type_name.clone();
       if first == last {
         return Some(type_name);
+      }
+      // `s.field` of a struct.
+      if let Some(def) = structs.iter().find(|def| def.name == type_name) {
+        let dot = next_significant(tokens, first + 1)?;
+        let field = next_significant(tokens, dot + 1)?;
+        if !matches!(tokens[dot], Tok::Sym('.')) || field != last {
+          return None;
+        }
+        let Tok::Ident(field_name) = &tokens[field] else {
+          return None;
+        };
+        let found = struct_field_types(&def.source)
+          .into_iter()
+          .find(|candidate| candidate.name == *field_name)?;
+        return found.count.is_none().then_some(found.type_name);
       }
       // `v.xy` of a vector.
       let dot = next_significant(tokens, first + 1)?;
@@ -22610,6 +22653,151 @@ fn inline_global_const_array_elements(tokens: &[Tok]) -> Vec<Tok> {
     out.extend(init);
     out.push(tokens[semi].clone());
     index = semi + 1;
+  }
+  out
+}
+
+/// Replaces the length of a local array declaration, such as `x + x` in
+/// `vec3 v[x + x];` with `const int x = 3;` in the function, with its value.
+fn fold_local_array_lengths(tokens: &[Tok], plan: &Plan) -> Vec<Tok> {
+  let mut scope: HashMap<String, MacroDef> = HashMap::new();
+  let mut replace: Vec<(usize, usize, i64)> = Vec::new();
+  let mut depth = 0i32;
+  for (at, token) in tokens.iter().enumerate() {
+    match token {
+      Tok::Sym('{') => depth += 1,
+      Tok::Sym('}') => {
+        depth -= 1;
+        if depth == 0 {
+          scope.clear();
+        }
+      }
+      Tok::Ident(word) if depth > 0 && word == "const" => {
+        // `const int name = expr;`
+        let Some(type_at) = next_significant(tokens, at + 1) else {
+          continue;
+        };
+        let mut type_at = type_at;
+        while matches!(&tokens[type_at], Tok::Ident(word) if is_precision_word(word))
+        {
+          let Some(next) = next_significant(tokens, type_at + 1) else {
+            break;
+          };
+          type_at = next;
+        }
+        if !matches!(&tokens[type_at], Tok::Ident(word) if word == "int") {
+          continue;
+        }
+        let Some(name_at) = next_significant(tokens, type_at + 1) else {
+          continue;
+        };
+        let Tok::Ident(name) = &tokens[name_at] else {
+          continue;
+        };
+        let Some(equals) = next_significant(tokens, name_at + 1)
+          .filter(|&equals| matches!(tokens[equals], Tok::Sym('=')))
+        else {
+          continue;
+        };
+        let Some(semicolon) = (equals..tokens.len())
+          .find(|&end| matches!(tokens[end], Tok::Sym(';' | ',')))
+        else {
+          continue;
+        };
+        if let Some(value) =
+          const_int_expr(&tokens[equals + 1..semicolon], &scope)
+        {
+          scope.insert(
+            name.clone(),
+            MacroDef {
+              params: None,
+              body: value.to_string(),
+            },
+          );
+        }
+      }
+      Tok::Ident(word)
+        if depth > 0
+          && !scope.is_empty()
+          && (classify_type(word).is_some()
+            || plan.structs.iter().any(|def| def.name == *word)) =>
+      {
+        let Some(name_at) = next_significant(tokens, at + 1) else {
+          continue;
+        };
+        if !matches!(tokens[name_at], Tok::Ident(_)) {
+          continue;
+        }
+        let Some(open) = next_significant(tokens, name_at + 1)
+          .filter(|&open| matches!(tokens[open], Tok::Sym('[')))
+        else {
+          continue;
+        };
+        let Some(close) = matching_bracket(tokens, open) else {
+          continue;
+        };
+        let inside = &tokens[open + 1..close];
+        let named = inside.iter().any(
+          |token| matches!(token, Tok::Ident(name) if scope.contains_key(name)),
+        );
+        if named && let Some(value) = const_int_expr(inside, &scope) {
+          replace.push((open + 1, close, value));
+        }
+      }
+      _ => {}
+    }
+  }
+  if replace.is_empty() {
+    return tokens.to_vec();
+  }
+  let mut out = Vec::with_capacity(tokens.len());
+  let mut cursor = 0;
+  for (start, end, value) in replace {
+    out.extend_from_slice(&tokens[cursor..start]);
+    out.push(Tok::Num(value.to_string()));
+    cursor = end;
+  }
+  out.extend_from_slice(&tokens[cursor..]);
+  out
+}
+
+/// Names each unnamed parameter of a prototype, as in `vec4 f(float);`.
+fn name_prototype_parameters(tokens: &[Tok]) -> Vec<Tok> {
+  let mut inserts: Vec<(usize, String)> = Vec::new();
+  let mut depth = 0i32;
+  for (at, token) in tokens.iter().enumerate() {
+    match token {
+      Tok::Sym('{') => depth += 1,
+      Tok::Sym('}') => depth -= 1,
+      Tok::Ident(_) if depth == 0 => {
+        let Ok(Some(parsed)) = parse_function_at(tokens, at) else {
+          continue;
+        };
+        if !next_significant(tokens, parsed.paren_end + 1)
+          .is_some_and(|after| matches!(tokens[after], Tok::Sym(';')))
+        {
+          continue;
+        }
+        for (position, param) in parsed.params.iter().enumerate() {
+          if param.name.is_empty() {
+            inserts.push((param.end, format!("yz_unnamed{position}")));
+          }
+        }
+      }
+      _ => {}
+    }
+  }
+  if inserts.is_empty() {
+    return tokens.to_vec();
+  }
+  let mut out = Vec::with_capacity(tokens.len() + inserts.len());
+  let mut pending = inserts.into_iter().peekable();
+  for (at, token) in tokens.iter().enumerate() {
+    while let Some((_, name)) = pending.next_if(|(insert, _)| *insert == at) {
+      out.push(Tok::Space(" ".to_string()));
+      out.push(Tok::Ident(name));
+    }
+    out.push(token.clone());
   }
   out
 }
@@ -34152,5 +34340,53 @@ void main() {
       strip_renames(&compiled).contains("vec3(float(all(bvec2(c))))"),
       "{compiled}"
     );
+  }
+
+  #[test]
+  fn essl1_rejects_array_equality_local_attributes_and_redefined_macros() {
+    let caps = ShaderCaps::default();
+    for (source, wanted) in [
+      (
+        "precision mediump float;\nvoid main() { int a[2], b[2]; bool same = a == b; }\n",
+        "cannot compare arrays",
+      ),
+      (
+        "precision mediump float;\nvoid main() { attribute float foo; }\n",
+        "must be declared at global scope",
+      ),
+      (
+        "precision mediump float;\n#define T 2\n#define T 3\nvoid main() {}\n",
+        "macro T is redefined",
+      ),
+    ] {
+      let error =
+        compile_shader(source, Stage::Fragment, false, caps).expect_err(source);
+      assert!(error.contains(wanted), "{source}: {error}");
+    }
+    let same = "precision mediump float;\n#define T (1 + 2)\n#define T (1  +  2)\nvoid main() { gl_FragColor = vec4(float(T)); }\n";
+    compile_shader(same, Stage::Fragment, false, caps)
+      .unwrap_or_else(|error| panic!("{error}"));
+  }
+
+  #[test]
+  fn an_overload_chosen_by_a_struct_field_is_not_recursion() {
+    let caps = ShaderCaps::default();
+    let source = "struct S2 { float f; };\nstruct S1 { float f; S2 s2; };\nfloat process(S1 s1);\nfloat process(S2 s2);\nvoid main() { S1 s1 = S1(1.0, S2(1.0)); gl_Position = vec4(process(s1)); }\nfloat process(S1 s1) { return s1.f + process(s1.s2); }\nfloat process(S2 s2) { return s2.f; }\n";
+    compile_shader(source, Stage::Vertex, false, caps)
+      .unwrap_or_else(|error| panic!("{error}"));
+  }
+
+  #[test]
+  fn a_prototype_parameter_and_a_local_array_length_need_no_name() {
+    let caps = ShaderCaps::default();
+    let source = "precision mediump float;\nvec4 g(float);\nvoid main() {\n  const int x = 3;\n  vec3 v[x + x];\n  v[5] = vec3(1.0);\n  gl_FragColor = g(v[5].x);\n}\nvec4 g(float f) { return vec4(f); }\n";
+    let compiled = compile_shader(source, Stage::Fragment, false, caps)
+      .unwrap_or_else(|error| panic!("{error}"));
+    let compiled = strip_renames(&compiled);
+    assert!(
+      compiled.contains("vec4 g(float yz_unnamed0);"),
+      "{compiled}"
+    );
+    assert!(compiled.contains("v[6];"), "{compiled}");
   }
 }
