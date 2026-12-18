@@ -435,6 +435,7 @@ const ENROLLED: &[&str] = &[
   "conformance2/rendering/framebuffer-completeness-unaffected.html",
   "conformance2/state/gl-getstring.html",
   "conformance2/state/gl-object-get-calls.html",
+  "conformance2/uniforms/gl-uniform-arrays-sub-source.html",
   "conformance2/uniforms/query-uniform-blocks-after-shader-detach.html",
   "conformance2/uniforms/uniform-blocks-with-arrays.html",
   "conformance2/vertex_arrays/vertex-array-object-and-disabled-attributes.html",

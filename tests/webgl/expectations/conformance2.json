@@ -30,6 +30,7 @@
   "conformance2/rendering/framebuffer-completeness-unaffected.html": true,
   "conformance2/state/gl-getstring.html": true,
   "conformance2/state/gl-object-get-calls.html": true,
+  "conformance2/uniforms/gl-uniform-arrays-sub-source.html": true,
   "conformance2/uniforms/query-uniform-blocks-after-shader-detach.html": true,
   "conformance2/uniforms/uniform-blocks-with-arrays.html": true,
   "conformance2/vertex_arrays/vertex-array-object-and-disabled-attributes.html": true,

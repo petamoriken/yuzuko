@@ -21339,6 +21339,8 @@ interface WebGL2RenderingContext extends WebGLRenderingContextBase {
   uniform1uiv(
     location: WebGLUniformLocation | null,
     data: Uint32Array<ArrayBufferLike> | number[],
+    srcOffset?: number,
+    srcLength?: number,
   ): void;
   /**
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/uniform2uiv)
@@ -21346,6 +21348,8 @@ interface WebGL2RenderingContext extends WebGLRenderingContextBase {
   uniform2uiv(
     location: WebGLUniformLocation | null,
     data: Uint32Array<ArrayBufferLike> | number[],
+    srcOffset?: number,
+    srcLength?: number,
   ): void;
   /**
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/uniform3uiv)
@@ -21353,6 +21357,8 @@ interface WebGL2RenderingContext extends WebGLRenderingContextBase {
   uniform3uiv(
     location: WebGLUniformLocation | null,
     data: Uint32Array<ArrayBufferLike> | number[],
+    srcOffset?: number,
+    srcLength?: number,
   ): void;
   /**
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/uniform4uiv)
@@ -21360,6 +21366,8 @@ interface WebGL2RenderingContext extends WebGLRenderingContextBase {
   uniform4uiv(
     location: WebGLUniformLocation | null,
     data: Uint32Array<ArrayBufferLike> | number[],
+    srcOffset?: number,
+    srcLength?: number,
   ): void;
   /**
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/uniformMatrix2x3fv)
@@ -21368,6 +21376,8 @@ interface WebGL2RenderingContext extends WebGLRenderingContextBase {
     location: WebGLUniformLocation | null,
     transpose: boolean,
     data: Float32Array<ArrayBufferLike> | number[],
+    srcOffset?: number,
+    srcLength?: number,
   ): void;
   /**
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/uniformMatrix2x4fv)
@@ -21376,6 +21386,8 @@ interface WebGL2RenderingContext extends WebGLRenderingContextBase {
     location: WebGLUniformLocation | null,
     transpose: boolean,
     data: Float32Array<ArrayBufferLike> | number[],
+    srcOffset?: number,
+    srcLength?: number,
   ): void;
   /**
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/uniformMatrix3x2fv)
@@ -21384,6 +21396,8 @@ interface WebGL2RenderingContext extends WebGLRenderingContextBase {
     location: WebGLUniformLocation | null,
     transpose: boolean,
     data: Float32Array<ArrayBufferLike> | number[],
+    srcOffset?: number,
+    srcLength?: number,
   ): void;
   /**
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/uniformMatrix3x4fv)
@@ -21392,6 +21406,8 @@ interface WebGL2RenderingContext extends WebGLRenderingContextBase {
     location: WebGLUniformLocation | null,
     transpose: boolean,
     data: Float32Array<ArrayBufferLike> | number[],
+    srcOffset?: number,
+    srcLength?: number,
   ): void;
   /**
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/uniformMatrix4x2fv)
@@ -21400,6 +21416,8 @@ interface WebGL2RenderingContext extends WebGLRenderingContextBase {
     location: WebGLUniformLocation | null,
     transpose: boolean,
     data: Float32Array<ArrayBufferLike> | number[],
+    srcOffset?: number,
+    srcLength?: number,
   ): void;
   /**
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/uniformMatrix4x3fv)
@@ -21408,6 +21426,110 @@ interface WebGL2RenderingContext extends WebGLRenderingContextBase {
     location: WebGLUniformLocation | null,
     transpose: boolean,
     data: Float32Array<ArrayBufferLike> | number[],
+    srcOffset?: number,
+    srcLength?: number,
+  ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform1fv)
+   */
+  uniform1fv(
+    location: WebGLUniformLocation | null,
+    data: Float32Array<ArrayBufferLike> | number[],
+    srcOffset?: number,
+    srcLength?: number,
+  ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform1iv)
+   */
+  uniform1iv(
+    location: WebGLUniformLocation | null,
+    data: Int32Array<ArrayBufferLike> | number[],
+    srcOffset?: number,
+    srcLength?: number,
+  ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform2fv)
+   */
+  uniform2fv(
+    location: WebGLUniformLocation | null,
+    data: Float32Array<ArrayBufferLike> | number[],
+    srcOffset?: number,
+    srcLength?: number,
+  ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform2iv)
+   */
+  uniform2iv(
+    location: WebGLUniformLocation | null,
+    data: Int32Array<ArrayBufferLike> | number[],
+    srcOffset?: number,
+    srcLength?: number,
+  ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform3fv)
+   */
+  uniform3fv(
+    location: WebGLUniformLocation | null,
+    data: Float32Array<ArrayBufferLike> | number[],
+    srcOffset?: number,
+    srcLength?: number,
+  ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform3iv)
+   */
+  uniform3iv(
+    location: WebGLUniformLocation | null,
+    data: Int32Array<ArrayBufferLike> | number[],
+    srcOffset?: number,
+    srcLength?: number,
+  ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform4fv)
+   */
+  uniform4fv(
+    location: WebGLUniformLocation | null,
+    data: Float32Array<ArrayBufferLike> | number[],
+    srcOffset?: number,
+    srcLength?: number,
+  ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform4iv)
+   */
+  uniform4iv(
+    location: WebGLUniformLocation | null,
+    data: Int32Array<ArrayBufferLike> | number[],
+    srcOffset?: number,
+    srcLength?: number,
+  ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniformMatrix2fv)
+   */
+  uniformMatrix2fv(
+    location: WebGLUniformLocation | null,
+    transpose: boolean,
+    data: Float32Array<ArrayBufferLike> | number[],
+    srcOffset?: number,
+    srcLength?: number,
+  ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniformMatrix3fv)
+   */
+  uniformMatrix3fv(
+    location: WebGLUniformLocation | null,
+    transpose: boolean,
+    data: Float32Array<ArrayBufferLike> | number[],
+    srcOffset?: number,
+    srcLength?: number,
+  ): void;
+  /**
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniformMatrix4fv)
+   */
+  uniformMatrix4fv(
+    location: WebGLUniformLocation | null,
+    transpose: boolean,
+    data: Float32Array<ArrayBufferLike> | number[],
+    srcOffset?: number,
+    srcLength?: number,
   ): void;
   /**
    * Reads one of the eight uniform-buffer slots. Any other target is `INVALID_ENUM`. An index of 8 or more is `INVALID_VALUE`, and the call returns null.

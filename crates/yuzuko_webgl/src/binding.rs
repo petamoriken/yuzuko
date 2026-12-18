@@ -699,6 +699,9 @@ pub(crate) fn uniform_uv(
   let Some(key) = location_key(scope, id, args.get(0))? else {
     return Ok(());
   };
+  let Some(values) = uniform_source(scope, id, args, 1, values)? else {
+    return Ok(());
+  };
   if components == 0 || values.len() % components as usize != 0 {
     gl_error(id, INVALID_VALUE);
     return Ok(());
@@ -718,6 +721,9 @@ pub(crate) fn uniform_iv(
   let Some(key) = location_key(scope, id, args.get(0))? else {
     return Ok(());
   };
+  let Some(values) = uniform_source(scope, id, args, 1, values)? else {
+    return Ok(());
+  };
   if components == 0 || values.len() % components as usize != 0 {
     gl_error(id, INVALID_VALUE);
     return Ok(());
@@ -735,6 +741,9 @@ pub(crate) fn uniform_fv(
 ) -> Result<(), OpError> {
   let values = read_f32_sequence(scope, args.get(1))?;
   let Some(key) = location_key(scope, id, args.get(0))? else {
+    return Ok(());
+  };
+  let Some(values) = uniform_source(scope, id, args, 1, values)? else {
     return Ok(());
   };
   if components == 0 || values.len() % components as usize != 0 {
@@ -758,10 +767,67 @@ pub(crate) fn uniform_matrix(
   let Some(key) = location_key(scope, id, args.get(0))? else {
     return Ok(());
   };
+  let Some(values) = uniform_source(scope, id, args, 2, values)? else {
+    return Ok(());
+  };
   let _ = host::with_engine(id, |engine| {
     engine.uniform_matrix(key, columns, rows, transpose, &values);
   });
   Ok(())
+}
+
+/// WebGL 2 reads `srcOffset` and `srcLength` after the data. A length of
+/// zero reads to the end. A range past the data records `INVALID_VALUE`
+/// and returns `None`.
+fn uniform_source<T>(
+  scope: &mut v8::PinScope,
+  id: u64,
+  args: &v8::FunctionCallbackArguments,
+  data_index: i32,
+  mut values: Vec<T>,
+) -> Result<Option<Vec<T>>, OpError> {
+  let webgl2 =
+    host::with_engine(id, |engine| engine.version >= 2).unwrap_or(false);
+  if !webgl2 {
+    return Ok(Some(values));
+  }
+  let offset = optional_u32(scope, args, data_index + 1)?.unwrap_or(0) as usize;
+  let length = optional_u32(scope, args, data_index + 2)?.unwrap_or(0) as usize;
+  if offset > values.len() {
+    gl_error(id, INVALID_VALUE);
+    return Ok(None);
+  }
+  let length = if length == 0 {
+    values.len() - offset
+  } else {
+    length
+  };
+  let Some(end) = offset
+    .checked_add(length)
+    .filter(|end| *end <= values.len())
+  else {
+    gl_error(id, INVALID_VALUE);
+    return Ok(None);
+  };
+  values.truncate(end);
+  values.drain(..offset);
+  Ok(Some(values))
+}
+
+/// A `GLuint` argument, converted with `ToUint32`, or `None` when absent.
+fn optional_u32(
+  scope: &mut v8::PinScope,
+  args: &v8::FunctionCallbackArguments,
+  index: i32,
+) -> Result<Option<u32>, OpError> {
+  if args.length() <= index || args.get(index).is_undefined() {
+    return Ok(None);
+  }
+  let value = args.get(index);
+  let number = value
+    .to_uint32(scope)
+    .ok_or_else(|| OpError::type_("Expected a GLuint"))?;
+  Ok(Some(number.value()))
 }
 
 pub(crate) fn vertex_attrib_pointer(
