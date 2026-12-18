@@ -195,6 +195,7 @@ const ENROLLED: &[&str] = &[
   "conformance/glsl/matrices/glsl-mat3-construction.html",
   "conformance/glsl/matrices/glsl-mat4-to-mat3.html",
   "conformance/glsl/matrices/matrix-compound-multiply.html",
+  "conformance/glsl/misc/const-variable-initialization.html",
   "conformance/glsl/misc/empty_main.vert.html",
   "conformance/glsl/misc/expression-list-in-declarator-initializer.html",
   "conformance/glsl/misc/fragcolor-fragdata-invariant.html",

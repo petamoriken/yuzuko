@@ -158,6 +158,7 @@
   "conformance/glsl/matrices/glsl-mat3-construction.html": true,
   "conformance/glsl/matrices/glsl-mat4-to-mat3.html": true,
   "conformance/glsl/matrices/matrix-compound-multiply.html": true,
+  "conformance/glsl/misc/const-variable-initialization.html": true,
   "conformance/glsl/misc/empty_main.vert.html": true,
   "conformance/glsl/misc/expression-list-in-declarator-initializer.html": true,
   "conformance/glsl/misc/fragcolor-fragdata-invariant.html": true,

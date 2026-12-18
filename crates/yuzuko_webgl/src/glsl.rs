@@ -2178,6 +2178,161 @@ fn parse_naga_unguarded(
   source: &str,
   stage: naga::ShaderStage,
 ) -> Result<naga::Module, String> {
+  match parse_naga_once(source, stage) {
+    // naga folds a division of constants and rejects a NaN or infinite
+    // result. GLSL leaves that value undefined and still compiles, so each
+    // division is read through a function naga does not fold.
+    Err(error)
+      if error.contains("Float literal is NaN")
+        || error.contains("Float literal is infinite") =>
+    {
+      match keep_divisors(source) {
+        Some(kept) => parse_naga_once(&kept, stage),
+        None => Err(error),
+      }
+    }
+    parsed => parsed,
+  }
+}
+
+const KEEP_TYPES: [&str; 21] = [
+  "float", "vec2", "vec3", "vec4", "int", "ivec2", "ivec3", "ivec4", "uint",
+  "uvec2", "uvec3", "uvec4", "mat2", "mat3", "mat4", "mat2x3", "mat2x4",
+  "mat3x2", "mat3x4", "mat4x2", "mat4x3",
+];
+
+/// `a / b` becomes `a / yz_keep(b)` in every function body. A local
+/// constant that is not an integer stops being `const`, since its
+/// initializer now calls a function. An integer constant and an array size
+/// keep their division, which naga folds.
+fn keep_divisors(source: &str) -> Option<String> {
+  let tokens = tokenize(source).ok()?;
+  let mut out = Vec::with_capacity(tokens.len());
+  let mut depth = 0i32;
+  let mut brackets = 0i32;
+  // Inside a local integer constant's declaration.
+  let mut kept_const = false;
+  let mut changed = false;
+  let mut i = 0;
+  while i < tokens.len() {
+    match &tokens[i] {
+      Tok::Sym('{') => depth += 1,
+      Tok::Sym('}') => depth -= 1,
+      Tok::Sym('[') => brackets += 1,
+      Tok::Sym(']') => brackets -= 1,
+      Tok::Sym(';') => kept_const = false,
+      Tok::Ident(word) if word == "const" && depth > 0 => {
+        let integer = next_significant(&tokens, i + 1).is_some_and(|at| {
+          matches!(&tokens[at], Tok::Ident(name) if matches!(
+            classify_type(name),
+            Some(TypeKind::Scalar(Scalar::Int | Scalar::Uint | Scalar::Bool)
+              | TypeKind::Vector { scalar: Scalar::Int | Scalar::Uint | Scalar::Bool, .. })
+          ))
+        });
+        if integer {
+          kept_const = true;
+        } else {
+          // Drop the qualifier and the space after it.
+          i += 1;
+          if matches!(tokens.get(i), Some(Tok::Space(_))) {
+            i += 1;
+          }
+          changed = true;
+          continue;
+        }
+      }
+      Tok::Sym('/')
+        if depth > 0
+          && brackets == 0
+          && !kept_const
+          && !matches!(tokens.get(i + 1), Some(Tok::Sym('=')))
+          && let Some(start) = next_significant(&tokens, i + 1)
+          && let Some(end) = unary_operand_end(&tokens, start) =>
+      {
+        out.push(Tok::Sym('/'));
+        out.push(Tok::Space(" ".to_string()));
+        out.push(Tok::Ident("yz_keep".to_string()));
+        out.push(Tok::Sym('('));
+        out.extend(tokens[start..end].iter().cloned());
+        out.push(Tok::Sym(')'));
+        changed = true;
+        i = end;
+        continue;
+      }
+      _ => {}
+    }
+    out.push(tokens[i].clone());
+    i += 1;
+  }
+  if !changed {
+    return None;
+  }
+  let helpers = KEEP_TYPES
+    .iter()
+    .map(|ty| format!("{ty} yz_keep({ty} x) {{ return x; }}\n"))
+    .collect::<String>();
+  let text = emit_tokens(&out);
+  // The helpers follow the directives at the top.
+  let at = text
+    .match_indices('\n')
+    .map(|(at, _)| at + 1)
+    .take_while(|at| {
+      text[..*at]
+        .lines()
+        .last()
+        .is_some_and(|line| line.trim_start().starts_with('#'))
+    })
+    .last()
+    .unwrap_or(0);
+  Some(format!("{}{helpers}{}", &text[..at], &text[at..]))
+}
+
+/// The end of the unary expression that starts at `start`: prefix
+/// operators, a primary, and its postfix calls, indexes, fields, and
+/// increments.
+fn unary_operand_end(tokens: &[Tok], start: usize) -> Option<usize> {
+  let mut at = start;
+  while matches!(tokens.get(at), Some(Tok::Sym('-' | '+' | '!' | '~'))) {
+    at = next_significant(tokens, at + 1)?;
+  }
+  let mut end = match tokens.get(at)? {
+    Tok::Sym('(') => matching_close(tokens, at)? + 1,
+    Tok::Ident(_) | Tok::Num(_) => at + 1,
+    _ => return None,
+  };
+  // A literal suffix such as `1u` is its own identifier token.
+  if matches!(tokens.get(at), Some(Tok::Num(_)))
+    && matches!(tokens.get(end), Some(Tok::Ident(word)) if matches!(word.as_str(), "u" | "U" | "f" | "F"))
+  {
+    end += 1;
+  }
+  loop {
+    let Some(next) = next_significant(tokens, end) else {
+      return Some(end);
+    };
+    match &tokens[next] {
+      Tok::Sym('(') => end = matching_close(tokens, next)? + 1,
+      Tok::Sym('[') => end = matching_bracket(tokens, next)? + 1,
+      Tok::Sym('.') => {
+        let field = next_significant(tokens, next + 1)?;
+        if !matches!(tokens[field], Tok::Ident(_)) {
+          return Some(end);
+        }
+        end = field + 1;
+      }
+      Tok::Sym(sign @ ('+' | '-')) if matches!(tokens.get(next + 1), Some(Tok::Sym(after)) if after == sign) =>
+      {
+        end = next + 2;
+      }
+      _ => return Some(end),
+    }
+  }
+}
+
+fn parse_naga_once(
+  source: &str,
+  stage: naga::ShaderStage,
+) -> Result<naga::Module, String> {
   reject_deep_output(source, MAX_OUTPUT_NESTING)?;
   let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
     let mut frontend = naga::front::glsl::Frontend::default();
@@ -18563,6 +18718,8 @@ fn expression_continues(tokens: &[Tok], at: usize) -> bool {
         | '|'
         | '^'
         | '.'
+        | '['
+        | '%'
     ))
   )
 }
@@ -32839,5 +32996,13 @@ void main() {
       flat.contains("bool[2]((s[0].x != 0), (s[1].x != 0))"),
       "{compiled}"
     );
+  }
+
+  #[test]
+  fn a_constant_division_with_an_undefined_result_compiles() {
+    let source = "#version 450\nlayout(location = 0) out vec4 o;\nvoid main() {\n  const mat2 c = mat2(0.2) / mat2(0.5);\n  const int n = 4 / 2;\n  float a[2];\n  a[n - 2] = 0.0 / 0.0;\n  a[1] = 1.0;\n  o = vec4(c[0], a[0], a[1]);\n}\n";
+    parse_naga(source, Stage::Fragment).unwrap_or_else(|error| {
+      panic!("{error}");
+    });
   }
 }
