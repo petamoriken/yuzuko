@@ -1,11 +1,13 @@
 {
   "conformance2/attribs/gl-bindAttribLocation-aliasing-inactive.html": true,
   "conformance2/buffers/uniform-buffers-second-compile.html": true,
+  "conformance2/glsl3/array-as-return-value.html": true,
   "conformance2/glsl3/array-assign-constructor.html": true,
   "conformance2/glsl3/array-assign.html": true,
   "conformance2/glsl3/array-complex-indexing.html": true,
   "conformance2/glsl3/array-element-increment.html": true,
   "conformance2/glsl3/array-equality.html": true,
+  "conformance2/glsl3/array-in-complex-expression.html": true,
   "conformance2/glsl3/array-initialize-with-same-name-array.html": true,
   "conformance2/glsl3/array-length-side-effects.html": true,
   "conformance2/glsl3/compare-structs-containing-arrays.html": true,

@@ -2687,11 +2687,78 @@ fn array_equality_source(type_name: &str, count: u32) -> String {
   )
 }
 
+/// Arrays with a literal length: variables by declaration id, and
+/// functions that return one, by name.
+struct ArrayLengths {
+  variables: HashMap<usize, u32>,
+  calls: HashMap<String, ArrayOperand>,
+}
+
+/// Functions declared `T[N] name(...)`. A name that is also declared with
+/// another return type is left out.
+fn array_returning_functions(tokens: &[Tok]) -> HashMap<String, ArrayOperand> {
+  let mut found: HashMap<String, Option<ArrayOperand>> = HashMap::new();
+  let mut depth = 0i32;
+  for (at, token) in tokens.iter().enumerate() {
+    match token {
+      Tok::Sym('{') => depth += 1,
+      Tok::Sym('}') => depth -= 1,
+      Tok::Ident(name) if depth == 0 => {
+        if !next_significant(tokens, at + 1)
+          .is_some_and(|open| matches!(tokens[open], Tok::Sym('(')))
+        {
+          continue;
+        }
+        let Some(before) = prev_significant(tokens, at) else {
+          continue;
+        };
+        let returned = (|| {
+          if !matches!(tokens[before], Tok::Sym(']')) {
+            return None;
+          }
+          let length = prev_significant(tokens, before)?;
+          let Tok::Num(text) = &tokens[length] else {
+            return None;
+          };
+          let bracket = prev_significant(tokens, length)?;
+          let type_at = prev_significant(tokens, bracket)?;
+          let (Tok::Sym('['), Tok::Ident(type_name)) =
+            (&tokens[bracket], &tokens[type_at])
+          else {
+            return None;
+          };
+          Some((type_name.clone(), int_literal(text)?))
+        })();
+        // Only a declaration: the name follows a type, not an operator.
+        let declaration = returned.is_some()
+          || matches!(&tokens[before], Tok::Ident(word) if word != "return");
+        if !declaration {
+          continue;
+        }
+        match found.get(name) {
+          Some(previous) if *previous != returned => {
+            found.insert(name.clone(), None);
+          }
+          Some(_) => {}
+          None => {
+            found.insert(name.clone(), returned);
+          }
+        }
+      }
+      _ => {}
+    }
+  }
+  found
+    .into_iter()
+    .filter_map(|(name, returned)| Some((name, returned?)))
+    .collect()
+}
+
 /// Declaration ids of arrays with a literal length, and that length.
 fn declared_array_lengths(
   tokens: &[Tok],
   declared: &Declarations,
-) -> HashMap<usize, u32> {
+) -> ArrayLengths {
   let mut lengths = HashMap::new();
   let mut seen = HashSet::new();
   for (at, found) in declared.uses.iter().enumerate() {
@@ -2719,7 +2786,10 @@ fn declared_array_lengths(
       lengths.insert(found.id, count);
     }
   }
-  lengths
+  ArrayLengths {
+    variables: lengths,
+    calls: array_returning_functions(tokens),
+  }
 }
 
 /// The array that a whole operand names: a variable, a uniform, or an
@@ -2728,7 +2798,7 @@ fn array_operand_at(
   tokens: &[Tok],
   name_at: usize,
   declared: &Declarations,
-  lengths: &HashMap<usize, u32>,
+  lengths: &ArrayLengths,
   plan: &Plan,
 ) -> Option<ArrayOperand> {
   let Tok::Ident(name) = &tokens[name_at] else {
@@ -2757,6 +2827,19 @@ fn array_operand_at(
     }
     return Some((name.clone(), int_literal(text)?));
   }
+  // A call of a function that returns an array.
+  if let Some(open) = next
+    && matches!(tokens[open], Tok::Sym('('))
+    && let Some(returned) = lengths.calls.get(name)
+  {
+    let close = matching_close(tokens, open)?;
+    if next_significant(tokens, close + 1)
+      .is_some_and(|at| matches!(tokens[at], Tok::Sym('.' | '[')))
+    {
+      return None;
+    }
+    return Some(returned.clone());
+  }
   if next.is_some_and(|at| matches!(tokens[at], Tok::Sym('.' | '(')))
     || prev_significant(tokens, name_at)
       .is_some_and(|at| matches!(tokens[at], Tok::Sym(']')))
@@ -2764,7 +2847,7 @@ fn array_operand_at(
     return None;
   }
   if let Some(Some(found)) = declared.uses.get(name_at) {
-    let count = lengths.get(&found.id)?;
+    let count = lengths.variables.get(&found.id)?;
     return Some((found.type_name.clone(), *count));
   }
   let member = plan.members.iter().find(|member| member.name == *name)?;
@@ -2874,19 +2957,22 @@ fn array_operand_before(
   tokens: &[Tok],
   last: usize,
   declared: &Declarations,
-  lengths: &HashMap<usize, u32>,
+  lengths: &ArrayLengths,
   plan: &Plan,
 ) -> Option<(usize, ArrayOperand)> {
   let start = match &tokens[last] {
     Tok::Ident(_) => last,
-    // `T[N](...)`
+    // `T[N](...)`, or a call `f(...)`.
     Tok::Sym(')') => {
       let open = matching_open(tokens, last)?;
       let close = prev_significant(tokens, open)?;
-      if !matches!(tokens[close], Tok::Sym(']')) {
-        return None;
+      match &tokens[close] {
+        Tok::Sym(']') => {
+          prev_significant(tokens, matching_open_bracket(tokens, close)?)?
+        }
+        Tok::Ident(name) if lengths.calls.contains_key(name) => close,
+        _ => return None,
       }
-      prev_significant(tokens, matching_open_bracket(tokens, close)?)?
     }
     _ => return None,
   };
@@ -3031,6 +3117,9 @@ fn array_operand_end(tokens: &[Tok], first: usize) -> Option<usize> {
       let close = matching_bracket(tokens, open)?;
       let call = next_significant(tokens, close + 1)?;
       Some(matching_close(tokens, call)? + 1)
+    }
+    Some(open) if matches!(tokens[open], Tok::Sym('(')) => {
+      Some(matching_close(tokens, open)? + 1)
     }
     _ => Some(first + 1),
   }
@@ -5250,9 +5339,18 @@ fn parse_function_at(
       Some(TypeKind::Sampler(kind)) => Some(kind),
       _ => None,
     };
-    let Some(after_type) = next_significant(tokens, type_at + 1) else {
+    let Some(mut after_type) = next_significant(tokens, type_at + 1) else {
       return Err("expected a parameter name".to_string());
     };
+    // GLSL ES 3.00 `T[N] name`. The name follows the length.
+    if sampler.is_none()
+      && matches!(tokens[after_type], Tok::Sym('['))
+      && let Some(close) = matching_bracket(tokens, after_type)
+      && let Some(name_at) = next_significant(tokens, close + 1)
+      && matches!(tokens[name_at], Tok::Ident(_))
+    {
+      after_type = name_at;
+    }
     // A prototype may omit the name (`void f(S);`). A sampler parameter
     // still needs one, because the split names the texture and the sampler.
     let (param_name, mut end) = match &tokens[after_type] {
@@ -33482,5 +33580,19 @@ void main() {
     let error = compile_shader(essl1, Stage::Vertex, false, caps)
       .expect_err("GLSL ES 1.00 has no struct varying");
     assert!(error.contains("a struct cannot be varying"), "{error}");
+  }
+
+  #[test]
+  fn a_returned_array_is_compared_and_passed() {
+    let caps = ShaderCaps::default();
+    let source = "#version 300 es\nprecision mediump float;\nout vec4 o;\nint g = 0;\nint[2] make() { ++g; return int[2](g, g); }\nbool first(int[2] a) { return a[0] == 1; }\nvoid main() {\n  int a[2] = int[2](1, 1);\n  bool same = make() == int[2](1, 1);\n  bool other = a != make();\n  o = vec4(float(same), float(other), float(first(make())), 1.0);\n}\n";
+    let compiled = compile_shader(source, Stage::Fragment, true, caps)
+      .unwrap_or_else(|error| panic!("{error}"));
+    let compiled = strip_renames(&compiled);
+    assert!(
+      compiled.contains("yz_aeq_int_2(make() , int[2](1, 1))"),
+      "{compiled}"
+    );
+    assert!(compiled.contains("!yz_aeq_int_2(a , make())"), "{compiled}");
   }
 }
