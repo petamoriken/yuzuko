@@ -1364,6 +1364,7 @@ fn compile_shader_unguarded(
   webgl2: bool,
   caps: ShaderCaps,
 ) -> Result<String, String> {
+  let source = &*splice_for_context(source, webgl2);
   reject_deep_nesting(source, MAX_NESTING)?;
   let (vertex, fragment) = match stage {
     Stage::Vertex => (source, ""),
@@ -1887,6 +1888,8 @@ fn link_sources_unguarded(
   fragment_caps: ShaderCaps,
   attrib_locations: &HashMap<String, u32>,
 ) -> Result<(Rewritten, Rewritten, Plan), String> {
+  let vertex = &*splice_for_context(vertex, webgl2);
+  let fragment = &*splice_for_context(fragment, webgl2);
   reject_deep_nesting(vertex, MAX_NESTING)?;
   reject_deep_nesting(fragment, MAX_NESTING)?;
   // The rewrite drops `#version`, so either language would link. GLSL ES
@@ -16549,9 +16552,23 @@ fn source_has_long_identifier(source: &str, max: usize) -> bool {
 /// has no `\`, so its source is unchanged. Each removed line break is
 /// restored after the joined line, so later lines keep their numbers.
 fn splice_lines(source: &str) -> std::borrow::Cow<'_, str> {
-  if !source.contains("\\\n") && !source.contains("\\\r\n")
-    || !declares_essl3(source)
-  {
+  if !declares_essl3(source) {
+    return std::borrow::Cow::Borrowed(source);
+  }
+  splice_continuations(source)
+}
+
+/// WebGL 2 also joins continued lines in a GLSL ES 1.00 shader.
+fn splice_for_context(source: &str, webgl2: bool) -> std::borrow::Cow<'_, str> {
+  if webgl2 {
+    splice_continuations(source)
+  } else {
+    std::borrow::Cow::Borrowed(source)
+  }
+}
+
+fn splice_continuations(source: &str) -> std::borrow::Cow<'_, str> {
+  if !source.contains("\\\n") && !source.contains("\\\r\n") {
     return std::borrow::Cow::Borrowed(source);
   }
   let mut out = String::with_capacity(source.len());
@@ -32565,6 +32582,9 @@ void main() {
     let essl1 = "precision mediump float;\nvoid main() { gl_Frag\\\nColor = vec4(1.0); }\n";
     compile_shader(essl1, Stage::Fragment, false, caps)
       .expect_err("GLSL ES 1.00 has no line continuation");
+    // WebGL 2 joins the lines of a GLSL ES 1.00 shader too.
+    compile_shader(essl1, Stage::Fragment, true, caps)
+      .unwrap_or_else(|error| panic!("{error}"));
   }
 
   #[test]
