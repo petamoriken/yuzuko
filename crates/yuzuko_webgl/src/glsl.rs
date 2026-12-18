@@ -956,6 +956,7 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   // `uint` of that bool compiles, `int` of it is lowered next, and the
   // constructor then splats the scalar.
   let tokens = lower_bool_vector_constructors(&tokens, input.plan);
+  let tokens = lower_matrix_vector_arguments(&tokens, input.plan);
   // naga rejects `int` of a bool. The value is 1 or 0.
   let tokens = lower_int_from_bool(&tokens, input.plan);
   // A one-argument matrix constructor repeats a vector as every column.
@@ -18049,6 +18050,7 @@ fn reject_essl_values(
         root.to_string(),
         Bound {
           shape: None,
+          matrix: 0,
           constant: false,
           function: false,
           params: Vec::new(),
@@ -18156,6 +18158,8 @@ struct ExprShape {
 
 struct Bound {
   shape: Option<ExprShape>,
+  /// The component count of a matrix that is not an array. Zero otherwise.
+  matrix: u8,
   constant: bool,
   function: bool,
   /// Parameter shapes of a user function. Empty for a variable and for an
@@ -18226,6 +18230,7 @@ fn track_scope(
             name,
             Bound {
               shape,
+              matrix: 0,
               constant: false,
               function: false,
               params: Vec::new(),
@@ -18301,7 +18306,13 @@ fn note_declaration(
     if classify_type(word).is_none() && !structs.contains(word) {
       return Ok(false);
     }
-    break (token_at, classify_type(word).and_then(shape_of));
+    break (token_at, classify_type(word));
+  };
+  let kind = shape;
+  let shape = kind.and_then(shape_of);
+  let matrix = match kind {
+    Some(TypeKind::Matrix { columns, rows }) => columns * rows,
+    _ => 0,
   };
   let Some(name_at) = next_significant(tokens, type_at + 1) else {
     return Ok(false);
@@ -18327,7 +18338,7 @@ fn note_declaration(
   } else {
     None
   };
-  record_variables(tokens, name_at, shape, constant, scopes, check)?;
+  record_variables(tokens, name_at, (shape, matrix), constant, scopes, check)?;
   Ok(true)
 }
 
@@ -18365,6 +18376,7 @@ fn note_function(
       name,
       Bound {
         shape: None,
+        matrix: 0,
         constant: false,
         function: true,
         params,
@@ -18378,7 +18390,7 @@ fn note_function(
 fn record_variables(
   tokens: &[Tok],
   mut name_at: usize,
-  shape: Option<ExprShape>,
+  (shape, matrix): (Option<ExprShape>, u8),
   constant: bool,
   scopes: &mut [HashMap<String, Bound>],
   check_const: Option<&str>,
@@ -18389,12 +18401,12 @@ fn record_variables(
     };
     let name = name.clone();
     let Some(mut cursor) = next_significant(tokens, name_at + 1) else {
-      insert_variable(scopes, name, shape, constant);
+      insert_variable(scopes, name, (shape, matrix), constant);
       return Ok(());
     };
-    let mut stored = shape;
+    let mut stored = (shape, matrix);
     if matches!(tokens[cursor], Tok::Sym('[')) {
-      stored = None;
+      stored = (None, 0);
       let mut depth = 0i32;
       while cursor < tokens.len() {
         match &tokens[cursor] {
@@ -18454,7 +18466,7 @@ fn continue_declarator(tokens: &[Tok], cursor: usize) -> Option<usize> {
 fn insert_variable(
   scopes: &mut [HashMap<String, Bound>],
   name: String,
-  shape: Option<ExprShape>,
+  (shape, matrix): (Option<ExprShape>, u8),
   constant: bool,
 ) {
   if let Some(scope) = scopes.last_mut() {
@@ -18462,6 +18474,7 @@ fn insert_variable(
       name,
       Bound {
         shape,
+        matrix,
         constant,
         function: false,
         params: Vec::new(),
@@ -19036,7 +19049,15 @@ fn reject_long_constructor(
   let Some(TypeKind::Matrix { columns, rows }) = classify_type(name) else {
     return Ok(());
   };
-  if args.len() < 2 {
+  // One scalar is a diagonal and one matrix a copy. One vector must fill
+  // the matrix.
+  if let [(start, end)] = args.as_slice() {
+    if let Some(shape) = arg_result_shape(tokens, *start, *end, scopes)
+      && shape.size > 1
+      && shape.size < columns.saturating_mul(rows)
+    {
+      return Err("a constructor has too few arguments".to_string());
+    }
     return Ok(());
   }
   let mut remaining = columns.saturating_mul(rows);
@@ -19107,7 +19128,11 @@ fn arg_width(
     [one] => match &tokens[*one] {
       Tok::Num(_) => Some(1),
       Tok::Ident(name) => {
-        lookup_bound(scopes, name)?.shape.map(|shape| shape.size)
+        let bound = lookup_bound(scopes, name)?;
+        bound
+          .shape
+          .map(|shape| shape.size)
+          .or((bound.matrix > 0).then_some(bound.matrix))
       }
       _ => None,
     },
@@ -19124,7 +19149,12 @@ fn arg_width(
       let Tok::Ident(type_name) = &tokens[*name] else {
         return None;
       };
-      let width = vector_width(type_name)?;
+      let width = vector_width(type_name).or_else(|| {
+        match classify_type(type_name)? {
+          TypeKind::Matrix { columns, rows } => Some(columns * rows),
+          _ => None,
+        }
+      })?;
       let close = matching_close(tokens, *open)?;
       next_significant(tokens, close + 1)
         .is_none_or(|after| after >= end)
@@ -21599,6 +21629,62 @@ fn lower_bool_vector_constructors(tokens: &[Tok], plan: &Plan) -> Vec<Tok> {
       out.push(Tok::Ident(scalar.to_string()));
       out.push(Tok::Sym('('));
       out.extend_from_slice(&tokens[open + 1..close]);
+      out.push(Tok::Sym(')'));
+      out.push(Tok::Sym(')'));
+      index = close + 1;
+      continue;
+    }
+    out.push(tokens[index].clone());
+    index += 1;
+  }
+  out
+}
+
+/// naga builds an integer or boolean vector only from scalars and vectors.
+/// A matrix argument is read through a float vector of the same width:
+/// `ivec4(m)` is `ivec4(vec4(m))`.
+fn lower_matrix_vector_arguments(tokens: &[Tok], plan: &Plan) -> Vec<Tok> {
+  let candidate = |index: usize| {
+    matches!(&tokens[index], Tok::Ident(name)
+      if matches!(name.as_str(),
+        "ivec2" | "ivec3" | "ivec4" | "uvec2" | "uvec3" | "uvec4"
+          | "bvec2" | "bvec3" | "bvec4"))
+      && !prev_significant(tokens, index)
+        .is_some_and(|at| matches!(tokens[at], Tok::Sym('.')))
+  };
+  if !(0..tokens.len()).any(candidate) {
+    return tokens.to_vec();
+  }
+  let declared = resolve_declarations(tokens, &plan.structs);
+  let types = ValueTypes::new(tokens, &declared, plan);
+  let mut out = Vec::with_capacity(tokens.len());
+  let mut index = 0;
+  while index < tokens.len() {
+    if candidate(index)
+      && let Tok::Ident(name) = &tokens[index]
+      && let Some(open) = next_significant(tokens, index + 1)
+      && matches!(tokens[open], Tok::Sym('('))
+      && let Some(close) = closing_delimiter(tokens, open, '(', ')')
+      && let Some(args) = constructor_args(tokens, open)
+      && args.iter().any(|(start, end)| {
+        types.value(*start, *end).is_some_and(|(type_name, array)| {
+          !array
+            && matches!(
+              classify_type(&type_name),
+              Some(TypeKind::Matrix { .. })
+            )
+        })
+      })
+    {
+      let width = &name[name.len() - 1..];
+      out.push(tokens[index].clone());
+      out.push(Tok::Sym('('));
+      out.push(Tok::Ident(format!("vec{width}")));
+      out.push(Tok::Sym('('));
+      out.extend(lower_matrix_vector_arguments(
+        &tokens[open + 1..close],
+        plan,
+      ));
       out.push(Tok::Sym(')'));
       out.push(Tok::Sym(')'));
       index = close + 1;
