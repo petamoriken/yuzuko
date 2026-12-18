@@ -11,7 +11,7 @@
     "fmt:check": "dprint check"
   },
   "devDependencies": {
-    "@dprint/typescript": "^0.104.1",
+    "@dprint/typescript": "^0.104.2",
     "dprint": "^0.67.1"
   }
 }
