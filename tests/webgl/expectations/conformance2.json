@@ -20,6 +20,7 @@
   "conformance2/glsl3/switch-case.html": true,
   "conformance2/glsl3/tricky-loop-conditions.html": true,
   "conformance2/glsl3/uniform-struct-with-non-square-matrix.html": true,
+  "conformance2/glsl3/varying-struct-inline-definition.html": true,
   "conformance2/glsl3/vector-dynamic-indexing-nv-driver-bug.html": true,
   "conformance2/glsl3/vector-dynamic-indexing-swizzled-lvalue.html": true,
   "conformance2/rendering/framebuffer-completeness-unaffected.html": true,

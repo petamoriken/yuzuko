@@ -418,6 +418,7 @@ const ENROLLED: &[&str] = &[
   "conformance2/glsl3/switch-case.html",
   "conformance2/glsl3/tricky-loop-conditions.html",
   "conformance2/glsl3/uniform-struct-with-non-square-matrix.html",
+  "conformance2/glsl3/varying-struct-inline-definition.html",
   "conformance2/glsl3/vector-dynamic-indexing-nv-driver-bug.html",
   "conformance2/glsl3/vector-dynamic-indexing-swizzled-lvalue.html",
   "conformance2/rendering/framebuffer-completeness-unaffected.html",

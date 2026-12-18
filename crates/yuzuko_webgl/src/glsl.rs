@@ -689,6 +689,7 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   let tokens = rename_desktop_keywords(&tokens, input.plan, language.essl3);
   let tokens = rename_shadowed_locals(&tokens, input.plan);
   let tokens = fold_constant_initializers(&tokens, language.essl3)?;
+  let tokens = split_struct_varying_declarators(&tokens, input.plan);
   let (tokens, struct_varyings) =
     flatten_struct_varyings(&tokens, input.plan, input.stage)?;
   let (tokens, compared, compared_arrays) =
@@ -8215,9 +8216,10 @@ fn extract_with(
       && cond_live(&conds)
       && matches!(&tokens[i], Tok::Ident(name) if name == "struct")
     {
-      // Desktop GLSL accepts `varying struct S { int i; } s`. GLSL ES does
-      // not. The qualifier is already in `out` when the struct is hoisted.
-      if interface_qualifier_before(&out) {
+      // Desktop GLSL accepts `varying struct S { int i; } s`. GLSL ES 1.00
+      // does not. GLSL ES 3.00 accepts `out struct S { int i; } s`. The
+      // qualifier is already in `out` when the struct is hoisted.
+      if !essl3 && interface_qualifier_before(&out) {
         return Err("a struct cannot be varying".to_string());
       }
       let parsed = parse_struct(&tokens, i, &with_consts(&macros, &consts))?;
@@ -9491,6 +9493,79 @@ struct StructVarying {
   fields: Vec<(String, String, Option<u32>)>,
   /// The struct's definition, compared with the other stage's.
   definition: String,
+}
+
+/// Splits `flat in S a, b;` of a struct `S` into `flat in S a; flat in S b;`.
+fn split_struct_varying_declarators(tokens: &[Tok], plan: &Plan) -> Vec<Tok> {
+  let mut out = Vec::with_capacity(tokens.len());
+  let mut depth = 0i32;
+  let mut parens = 0i32;
+  let mut index = 0;
+  while index < tokens.len() {
+    match &tokens[index] {
+      Tok::Sym('{') => depth += 1,
+      Tok::Sym('}') => depth -= 1,
+      Tok::Sym('(') => parens += 1,
+      Tok::Sym(')') => parens -= 1,
+      _ => {}
+    }
+    let split = (|| {
+      let Tok::Ident(word) = &tokens[index] else {
+        return None;
+      };
+      if depth != 0 || parens != 0 || !matches!(word.as_str(), "in" | "out") {
+        return None;
+      }
+      let mut type_at = next_significant(tokens, index + 1)?;
+      while matches!(&tokens[type_at], Tok::Ident(word) if is_precision_word(word))
+      {
+        type_at = next_significant(tokens, type_at + 1)?;
+      }
+      let Tok::Ident(type_name) = &tokens[type_at] else {
+        return None;
+      };
+      if !plan.structs.iter().any(|def| def.name == *type_name) {
+        return None;
+      }
+      let mut names = Vec::new();
+      let mut at = type_at;
+      loop {
+        let name_at = next_significant(tokens, at + 1)?;
+        if !matches!(tokens[name_at], Tok::Ident(_)) {
+          return None;
+        }
+        names.push(name_at);
+        let sep = next_significant(tokens, name_at + 1)?;
+        match tokens[sep] {
+          Tok::Sym(',') => at = sep,
+          Tok::Sym(';') => {
+            return (names.len() > 1).then_some((type_at, names, sep));
+          }
+          _ => return None,
+        }
+      }
+    })();
+    let Some((type_at, names, semicolon)) = split else {
+      out.push(tokens[index].clone());
+      index += 1;
+      continue;
+    };
+    // The qualifiers before `in` or `out` are already in `out`.
+    let start = qualifier_start(tokens, index);
+    let prefix = tokens[start..index].to_vec();
+    for (position, name_at) in names.into_iter().enumerate() {
+      if position > 0 {
+        out.push(Tok::Space(" ".to_string()));
+        out.extend(prefix.iter().cloned());
+      }
+      out.extend_from_slice(&tokens[index..=type_at]);
+      out.push(Tok::Space(" ".to_string()));
+      out.push(tokens[name_at].clone());
+      out.push(Tok::Sym(';'));
+    }
+    index = semicolon + 1;
+  }
+  out
 }
 
 /// naga gives each field of a struct varying the next location, so a
@@ -33392,5 +33467,20 @@ void main() {
       strip_renames(&compiled).contains("vec4[](( vec4(-0.6)), (vec4(0.6)))"),
       "{compiled}"
     );
+  }
+
+  #[test]
+  fn struct_varyings_split_their_declarators() {
+    let caps = ShaderCaps::default();
+    let vertex = "#version 300 es\nin vec4 p;\nflat out struct S { int field; } a, b;\nvoid main() { a.field = 1; b.field = 2; gl_Position = p; }\n";
+    let fragment = "#version 300 es\nprecision mediump float;\nstruct S { int field; };\nflat in S a, b;\nout vec4 o;\nvoid main() { o = vec4(float(a.field), float(b.field), 0.0, 1.0); }\n";
+    compile_shader(vertex, Stage::Vertex, true, caps)
+      .unwrap_or_else(|error| panic!("{error}"));
+    link_sources(vertex, fragment, true, caps, caps, &HashMap::new())
+      .unwrap_or_else(|error| panic!("{error}"));
+    let essl1 = "attribute vec4 p;\nvarying struct S { float field; } a;\nvoid main() { a.field = 1.0; gl_Position = p; }\n";
+    let error = compile_shader(essl1, Stage::Vertex, false, caps)
+      .expect_err("GLSL ES 1.00 has no struct varying");
+    assert!(error.contains("a struct cannot be varying"), "{error}");
   }
 }
