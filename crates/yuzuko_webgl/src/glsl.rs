@@ -1959,6 +1959,110 @@ pub(crate) fn parse_naga_stage(
   on_compiler_stack(|| parse_naga_unguarded(source, stage))
 }
 
+/// Levels of nested operands an expression keeps before it is named.
+const NAMED_EXPRESSION_DEPTH: u32 = 64;
+
+/// naga writes an expression into its parent unless the expression is
+/// named, and Metal stops at 256 nested brackets. A long chain such as
+/// `x + a + b + ...` nests one level per operator, so every
+/// `NAMED_EXPRESSION_DEPTH` levels one expression is named and stored in
+/// a temporary. An expression that is not emitted keeps being written in
+/// place.
+fn name_deep_expressions(module: &mut naga::Module) {
+  let functions = module
+    .functions
+    .iter_mut()
+    .map(|(_, function)| function)
+    .chain(
+      module
+        .entry_points
+        .iter_mut()
+        .map(|entry| &mut entry.function),
+    );
+  for function in functions {
+    let mut depth: Vec<u32> = Vec::with_capacity(function.expressions.len());
+    for (handle, expression) in function.expressions.iter() {
+      let mut deepest = 0;
+      for_each_operand(expression, |operand| {
+        deepest = deepest.max(depth.get(operand.index()).copied().unwrap_or(0));
+      });
+      let mut level = deepest + 1;
+      if level > NAMED_EXPRESSION_DEPTH
+        && matches!(
+          expression,
+          naga::Expression::Binary { .. }
+            | naga::Expression::Unary { .. }
+            | naga::Expression::Math { .. }
+            | naga::Expression::Select { .. }
+            | naga::Expression::Relational { .. }
+            | naga::Expression::As { .. }
+            | naga::Expression::Compose { .. }
+            | naga::Expression::Splat { .. }
+            | naga::Expression::Swizzle { .. }
+        )
+      {
+        function
+          .named_expressions
+          .entry(handle)
+          .or_insert_with(|| format!("yz_deep_{}", handle.index()));
+        level = 1;
+      }
+      depth.push(level);
+    }
+  }
+}
+
+/// The operands an expression writes in place.
+fn for_each_operand(
+  expression: &naga::Expression,
+  mut visit: impl FnMut(naga::Handle<naga::Expression>),
+) {
+  use naga::Expression as E;
+  match expression {
+    E::Binary { left, right, .. } => {
+      visit(*left);
+      visit(*right);
+    }
+    E::Unary { expr, .. } | E::As { expr, .. } => visit(*expr),
+    E::Math {
+      arg,
+      arg1,
+      arg2,
+      arg3,
+      ..
+    } => {
+      visit(*arg);
+      for extra in [arg1, arg2, arg3].into_iter().flatten() {
+        visit(*extra);
+      }
+    }
+    E::Select {
+      condition,
+      accept,
+      reject,
+    } => {
+      visit(*condition);
+      visit(*accept);
+      visit(*reject);
+    }
+    E::Relational { argument, .. } => visit(*argument),
+    E::Compose { components, .. } => {
+      for component in components {
+        visit(*component);
+      }
+    }
+    E::Splat { value, .. } => visit(*value),
+    E::Swizzle { vector, .. } => visit(*vector),
+    E::Access { base, index } => {
+      visit(*base);
+      visit(*index);
+    }
+    E::AccessIndex { base, .. } => visit(*base),
+    E::Load { pointer } => visit(*pointer),
+    _ => {}
+  }
+}
+
 /// std140 rounds the alignment and the size of a struct up to 16 bytes.
 /// naga's GLSL frontend aligns a struct to its widest member, so a field
 /// after a struct of `float`s, or the next element of an array of one,
@@ -2088,6 +2192,7 @@ fn parse_naga_unguarded(
     Err(_) => return Err("the shader compiler panicked".to_string()),
   };
   align_uniform_structs(&mut module);
+  name_deep_expressions(&mut module);
   let mut capabilities = naga::valid::Capabilities::default();
   // `packHalf2x16` stores f16 bits in a u32. This is not the shader-f16
   // feature. Metal and wgpu's default downlevel provide the instructions.

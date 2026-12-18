@@ -314,6 +314,23 @@ Yuzuko.test("a row-major uniform block member is read by rows", () => {
   );
 });
 
+Yuzuko.test("a long operator chain inside a call draws", () => {
+  const gl = new OffscreenCanvas(1, 1).getContext("webgl");
+  assert(gl, "context");
+  // Each operator is one more bracket in the generated Metal source.
+  const sum = "u_x" + " + 0.001".repeat(400);
+  const program = link(
+    gl,
+    "attribute vec2 a_pos;\nvoid main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+    `precision highp float;\nuniform float u_x;\nvoid main(){ gl_FragColor = vec4(${sum}, 0.0, 0.0, 1.0); }\n`,
+  );
+  bindTriangle(gl, program);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  assert(gl.getError() === gl.NO_ERROR, "draw");
+  const red = read(gl, 1, 1)[0];
+  assert(red === 102 || red === 103, `red ${red}`);
+});
+
 Yuzuko.test("a uniform block lists each member with its std140 offset", () => {
   const gl = new OffscreenCanvas(1, 1).getContext("webgl2");
   assert(gl, "context");
