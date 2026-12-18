@@ -215,6 +215,8 @@
   "conformance/misc/instanceof-test.html": true,
   "conformance/ogles/GL/abs/abs_001_to_006.html": true,
   "conformance/ogles/GL/acos/acos_001_to_006.html": true,
+  "conformance/ogles/GL/all/all_001_to_004.html": true,
+  "conformance/ogles/GL/any/any_001_to_004.html": true,
   "conformance/ogles/GL/array/array_001_to_006.html": true,
   "conformance/ogles/GL/asin/asin_001_to_006.html": true,
   "conformance/ogles/GL/atan/atan_001_to_008.html": true,

@@ -23449,8 +23449,13 @@ impl<'a> ValueTypes<'a> {
             || self.plan.structs.iter().any(|def| def.name == *name)
           {
             name.clone()
+          } else if let Some(returned) = self.declared.functions.get(name) {
+            returned.clone()
+          } else if matches!(name.as_str(), "all" | "any") {
+            // Built-ins that reduce a boolean vector.
+            "bool".to_string()
           } else {
-            self.declared.functions.get(name)?.clone()
+            return None;
           };
           return Some((type_name, false, close + 1));
         }
@@ -34134,6 +34139,18 @@ void main() {
     assert!(
       error.contains("expected ';' after a uniform block"),
       "{error}"
+    );
+  }
+
+  #[test]
+  fn a_vector_of_all_or_any_splats_the_bool() {
+    let caps = ShaderCaps::default();
+    let source = "precision mediump float;\nvarying vec4 color;\nvoid main() {\n  vec2 c = floor(4.0 * color.rg);\n  gl_FragColor = vec4(vec3(all(bvec2(c))), float(any(bvec2(c))));\n}\n";
+    let compiled = compile_shader(source, Stage::Fragment, false, caps)
+      .unwrap_or_else(|error| panic!("{error}"));
+    assert!(
+      strip_renames(&compiled).contains("vec3(float(all(bvec2(c))))"),
+      "{compiled}"
     );
   }
 }

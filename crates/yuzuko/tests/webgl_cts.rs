@@ -252,6 +252,8 @@ const ENROLLED: &[&str] = &[
   "conformance/misc/instanceof-test.html",
   "conformance/ogles/GL/abs/abs_001_to_006.html",
   "conformance/ogles/GL/acos/acos_001_to_006.html",
+  "conformance/ogles/GL/all/all_001_to_004.html",
+  "conformance/ogles/GL/any/any_001_to_004.html",
   "conformance/ogles/GL/array/array_001_to_006.html",
   "conformance/ogles/GL/asin/asin_001_to_006.html",
   "conformance/ogles/GL/atan/atan_001_to_008.html",
