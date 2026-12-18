@@ -1383,6 +1383,7 @@ fn compile_shader_unguarded(
   let source = &*splice_for_context(source, webgl2);
   let source = &*select_sampler_elements(source);
   let source = &*declare_depth_range(source)?;
+  let source = &*hoist_local_structs(source);
   reject_deep_nesting(source, MAX_NESTING)?;
   let (vertex, fragment) = match stage {
     Stage::Vertex => (source, ""),
@@ -1912,6 +1913,8 @@ fn link_sources_unguarded(
   let fragment = &*select_sampler_elements(fragment);
   let vertex = &*declare_depth_range(vertex)?;
   let fragment = &*declare_depth_range(fragment)?;
+  let vertex = &*hoist_local_structs(vertex);
+  let fragment = &*hoist_local_structs(fragment);
   reject_deep_nesting(vertex, MAX_NESTING)?;
   reject_deep_nesting(fragment, MAX_NESTING)?;
   // The rewrite drops `#version`, so either language would link. GLSL ES
@@ -17134,6 +17137,209 @@ fn declare_depth_range(
     Some(at) => format!("{}{declaration}{}", &text[..at], &text[at..]),
     None => format!("{declaration}{text}"),
   }))
+}
+
+/// naga lays out every struct with std140, so a struct defined in a
+/// function cannot hold a two-row matrix, and its array field does not take
+/// a value of the shader's array type. A global struct is rewritten for
+/// both. Such a local struct moves in front of its function when its name
+/// appears only inside the block that defines it, so the move cannot
+/// change what a name refers to.
+fn hoist_local_structs(source: &str) -> std::borrow::Cow<'_, str> {
+  use std::borrow::Cow;
+  if !source.contains("struct") {
+    return Cow::Borrowed(source);
+  }
+  let Ok(tokens) = tokenize(source) else {
+    return Cow::Borrowed(source);
+  };
+  // Every struct defined in a function, so a field of a local type that
+  // stays in place blocks a move.
+  let mut local_names = HashSet::new();
+  {
+    let mut depth = 0i32;
+    for (at, token) in tokens.iter().enumerate() {
+      match token {
+        Tok::Sym('{') => depth += 1,
+        Tok::Sym('}') => depth -= 1,
+        Tok::Ident(word) if depth > 0 && word == "struct" => {
+          if let Some(name_at) = next_significant(&tokens, at + 1)
+            && let Tok::Ident(name) = &tokens[name_at]
+          {
+            local_names.insert(name.clone());
+          }
+        }
+        _ => {}
+      }
+    }
+  }
+  if local_names.is_empty() {
+    return Cow::Borrowed(source);
+  }
+  let mut hoisted: HashSet<String> = HashSet::new();
+  // (start, end inclusive, replacement) edits, and text inserted before a
+  // function.
+  let mut removals: Vec<(usize, usize, Vec<Tok>)> = Vec::new();
+  let mut inserts: Vec<(usize, String)> = Vec::new();
+  let mut depth = 0i32;
+  // Open braces in the function, innermost last.
+  let mut blocks: Vec<usize> = Vec::new();
+  let mut declaration_start = 0;
+  let mut function_start = None;
+  let mut at = 0;
+  while at < tokens.len() {
+    match &tokens[at] {
+      Tok::Line(_) if depth == 0 => declaration_start = at + 1,
+      Tok::Sym(';') if depth == 0 => declaration_start = at + 1,
+      Tok::Sym('{') => {
+        if depth == 0
+          && prev_significant(&tokens, at)
+            .is_some_and(|before| matches!(tokens[before], Tok::Sym(')')))
+        {
+          function_start = Some(declaration_start);
+        }
+        if function_start.is_some() {
+          blocks.push(at);
+        }
+        depth += 1;
+      }
+      Tok::Sym('}') => {
+        depth -= 1;
+        blocks.pop();
+        if depth == 0 {
+          function_start = None;
+          declaration_start = at + 1;
+        }
+      }
+      Tok::Ident(word)
+        if word == "struct"
+          && let Some(function) = function_start
+          && let Some(&block) = blocks.last() =>
+      {
+        if let Some(edit) =
+          local_struct_move(&tokens, at, block, &local_names, &hoisted)
+        {
+          hoisted.insert(edit.name);
+          inserts.push((function, edit.definition));
+          removals.push((edit.start, edit.end, edit.replacement));
+          at = edit.end + 1;
+          continue;
+        }
+      }
+      _ => {}
+    }
+    at += 1;
+  }
+  if removals.is_empty() {
+    return Cow::Borrowed(source);
+  }
+  let mut out = Vec::with_capacity(tokens.len());
+  let mut cursor = 0;
+  let mut pending = inserts.into_iter().peekable();
+  for (start, end, replacement) in removals {
+    while let Some((function, _)) = pending.peek()
+      && *function <= start
+    {
+      let (function, text) = pending.next().unwrap_or_default();
+      if function > cursor {
+        out.extend_from_slice(&tokens[cursor..function]);
+        cursor = function;
+      }
+      out.extend(tokenize(&text).unwrap_or_default());
+    }
+    out.extend_from_slice(&tokens[cursor..start]);
+    out.extend(replacement);
+    cursor = end + 1;
+  }
+  out.extend_from_slice(&tokens[cursor..]);
+  Cow::Owned(emit_tokens(&out))
+}
+
+struct LocalStructMove {
+  name: String,
+  /// `struct S { ... };` for global scope.
+  definition: String,
+  start: usize,
+  end: usize,
+  /// What stays in the function: the type name, or nothing.
+  replacement: Vec<Tok>,
+}
+
+fn local_struct_move(
+  tokens: &[Tok],
+  keyword: usize,
+  block: usize,
+  local_names: &HashSet<String>,
+  hoisted: &HashSet<String>,
+) -> Option<LocalStructMove> {
+  let name_at = next_significant(tokens, keyword + 1)?;
+  let Tok::Ident(name) = &tokens[name_at] else {
+    return None;
+  };
+  let open = next_significant(tokens, name_at + 1)?;
+  if !matches!(tokens[open], Tok::Sym('{')) {
+    return None;
+  }
+  let close = matching_close(tokens, open)?;
+  let body = &tokens[open + 1..close];
+  let mut needs_move = false;
+  let mut bracket = false;
+  for token in body {
+    match token {
+      Tok::Line(_) => return None,
+      Tok::Sym('[') => {
+        needs_move = true;
+        bracket = true;
+      }
+      Tok::Sym(']') => bracket = false,
+      // An array length must not name a local constant.
+      Tok::Ident(_) if bracket => return None,
+      Tok::Ident(word) if matrix_columns(word).is_some() => needs_move = true,
+      Tok::Ident(word)
+        if local_names.contains(word) && !hoisted.contains(word) =>
+      {
+        return None;
+      }
+      _ => {}
+    }
+  }
+  if !needs_move || hoisted.contains(name) {
+    return None;
+  }
+  // Every use of the name is inside the defining block, after the keyword.
+  let block_end = matching_close(tokens, block)?;
+  let outside = tokens.iter().enumerate().any(|(at, token)| {
+    matches!(token, Tok::Ident(word) if word == name)
+      && (at < keyword || at > block_end)
+  });
+  if outside {
+    return None;
+  }
+  // A directive line before the function keeps its own line.
+  let definition = format!("\n{};\n", emit_tokens(&tokens[keyword..=close]));
+  let after = next_significant(tokens, close + 1)?;
+  if matches!(tokens[after], Tok::Sym(';')) {
+    // `struct S { ... };` leaves nothing behind, unless a qualifier
+    // precedes it.
+    let before = prev_significant(tokens, keyword)?;
+    if !matches!(tokens[before], Tok::Sym(';' | '{' | '}')) {
+      return None;
+    }
+    return Some(LocalStructMove {
+      name: name.clone(),
+      definition,
+      start: keyword,
+      end: after,
+      replacement: Vec::new(),
+    });
+  }
+  Some(LocalStructMove {
+    name: name.clone(),
+    definition,
+    start: keyword,
+    end: close,
+    replacement: vec![Tok::Ident(name.clone())],
+  })
 }
 
 /// A sampler array is indexed only by a constant. GLSL ES 1.00 also
@@ -34835,5 +35041,22 @@ void main() {
     let narrowed = "void main() {\n  bvec4 b = bvec4(true);\n  ivec2 i = ivec2(b);\n  gl_Position = vec4(vec3(b), float(i.x));\n}\n";
     compile_shader(narrowed, Stage::Vertex, false, caps)
       .unwrap_or_else(|error| panic!("{error}"));
+  }
+
+  #[test]
+  fn a_local_struct_with_a_two_row_matrix_or_an_array_moves_to_global_scope() {
+    let caps = ShaderCaps::default();
+    let vertex = "void main() {\n  float a[2];\n  struct t { float f; mat2 m; float g[2]; } u = t(1.0, mat2(1.0), a);\n  struct w { t inner; };\n  w x = w(u);\n  gl_Position = vec4(u.m[0], u.f, x.inner.g[1]);\n}\n";
+    compile_shader(vertex, Stage::Vertex, false, caps)
+      .unwrap_or_else(|error| panic!("{error}"));
+    let essl3 = "#version 300 es\nvoid main() {\n  struct t { mat3x2 m; int i; };\n  t u = t(mat3x2(1.0), 2);\n  gl_Position = vec4(u.m[2], 0.0, 1.0);\n}\n";
+    compile_shader(essl3, Stage::Vertex, true, caps)
+      .unwrap_or_else(|error| panic!("{error}"));
+    // Divergence: a local struct that shadows a global name stays in place.
+    let shadow = "struct t { float f; };\nvoid main() {\n  struct t { mat2 m; } u = t(mat2(1.0));\n  gl_Position = vec4(u.m[0], 0.0, 1.0);\n}\n";
+    assert!(compile_shader(shadow, Stage::Vertex, false, caps).is_err());
+    // A local struct is still unknown outside its function.
+    let outside = "void f() { struct t { mat2 m; }; }\nvoid main() {\n  t u;\n  gl_Position = vec4(1.0);\n}\n";
+    assert!(compile_shader(outside, Stage::Vertex, false, caps).is_err());
   }
 }
