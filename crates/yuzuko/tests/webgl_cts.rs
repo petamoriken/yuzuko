@@ -413,6 +413,7 @@ const ENROLLED: &[&str] = &[
   "conformance2/glsl3/const-array-init.html",
   "conformance2/glsl3/const-struct-from-array-as-function-parameter.html",
   "conformance2/glsl3/float-parsing.html",
+  "conformance2/glsl3/gradient-in-discontinuous-loop.html",
   "conformance2/glsl3/matrix-row-major-dynamic-indexing.html",
   "conformance2/glsl3/matrix-row-major.html",
   "conformance2/glsl3/shader-with-invalid-characters.html",
@@ -800,7 +801,19 @@ fn load_page(file: &Path, key: &str) -> Result<Page, String> {
           let text = fs::read_to_string(&path)
             .map_err(|error| format!("read {}: {error}", path.display()))?;
           let utils = src.ends_with("webgl-test-utils.js");
+          let pre = src.ends_with("js-test-pre.js");
           sources.push(text);
+          // `finishTest` appends js-test-post.js, which checks
+          // `successfullyParsed` and reports the end of the page.
+          if pre {
+            let post = path.with_file_name("js-test-post.js");
+            let text = fs::read_to_string(&post)
+              .map_err(|error| format!("read {}: {error}", post.display()))?;
+            // A function in the same script sees its `const RESULTS`.
+            sources.push(format!(
+              "globalThis.__yuzukoTestPost = () => {{\n{text}\n}};"
+            ));
+          }
           if utils {
             sources.push(IMAGE_FROM_CANVAS.to_string());
           }
@@ -1102,6 +1115,14 @@ function element(tag) {
   node.removeEventListener = () => {};
   node.firstChild = null;
   node.appendChild = (child) => {
+    if (
+      String(child?.src ?? "").endsWith("js-test-post.js") &&
+      typeof globalThis.__yuzukoTestPost === "function"
+    ) {
+      const post = globalThis.__yuzukoTestPost;
+      globalThis.__yuzukoTestPost = undefined;
+      post();
+    }
     node.children.push(child);
     node.firstChild = node.children[0];
     return child;
