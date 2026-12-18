@@ -12752,8 +12752,11 @@ fn reject_recursion(
     }
     index += 1;
   }
-  let names: HashSet<String> =
-    funcs.iter().map(|func| func.name.clone()).collect();
+  // Overloads by name.
+  let mut by_name: HashMap<&str, Vec<usize>> = HashMap::new();
+  for (at, func) in funcs.iter().enumerate() {
+    by_name.entry(func.name.as_str()).or_default().push(at);
+  }
   // A node is one overload. A call to an overloaded name has an edge to
   // each overload its argument types allow.
   let node =
@@ -12764,6 +12767,11 @@ fn reject_recursion(
   // after it. The condition stack has to stay the file's stack.
   let mut macros = syntax_macros(draw_buffers);
   let mut conds = Vec::new();
+  // Bodies do not overlap and are in source order, so the body that holds
+  // a token is found by walking forward.
+  let mut bodies: Vec<usize> = (0..funcs.len()).collect();
+  bodies.sort_by_key(|&at| funcs[at].open);
+  let mut body_cursor = 0;
   let mut index = 0;
   while index < tokens.len() {
     if let Tok::Line(text) = &tokens[index] {
@@ -12771,18 +12779,26 @@ fn reject_recursion(
       index += 1;
       continue;
     }
+    while body_cursor < bodies.len()
+      && funcs[bodies[body_cursor]].close <= index
+    {
+      body_cursor += 1;
+    }
+    let holder = bodies
+      .get(body_cursor)
+      .map(|&at| &funcs[at])
+      .filter(|func| index > func.open && index < func.close);
     if cond_live(&conds)
-      && let Some(func) = funcs
-        .iter()
-        .find(|func| index > func.open && index < func.close)
+      && let Some(func) = holder
       && let Tok::Ident(name) = &tokens[index]
-      && names.contains(name)
+      && let Some(overloads) = by_name.get(name.as_str())
       && !prev_is_member(tokens, index)
       && next_significant(tokens, index + 1)
         .is_some_and(|at| matches!(tokens[at], Tok::Sym('(')))
     {
       let candidates: Vec<&FunctionBody> =
-        funcs.iter().filter(|callee| callee.name == *name).collect();
+        overloads.iter().map(|&at| &funcs[at]).collect();
+      let single = candidates.len() == 1;
       let args = next_significant(tokens, index + 1)
         .and_then(|open| call_arg_ranges(tokens, open).ok())
         .map(|(ranges, _)| {
@@ -12794,7 +12810,7 @@ fn reject_recursion(
             .collect::<Vec<_>>()
         });
       for callee in candidates {
-        let allowed = candidates_len_one(&funcs, name)
+        let allowed = single
           || args.as_ref().is_none_or(|args| {
             args.len() == callee.types.len()
               && args
@@ -12814,10 +12830,6 @@ fn reject_recursion(
     return Err(format!("function {name} calls itself"));
   }
   Ok(())
-}
-
-fn candidates_len_one(funcs: &[FunctionBody], name: &str) -> bool {
-  funcs.iter().filter(|func| func.name == name).count() == 1
 }
 
 /// The type of a literal, a constructor, a variable, or a swizzle of a
@@ -22370,6 +22382,9 @@ fn statement_semi(tokens: &[Tok], start: usize) -> Option<usize> {
   for (index, token) in tokens.iter().enumerate().skip(start) {
     match token {
       Tok::Sym('(') => paren += 1,
+      // A statement does not start inside parentheses. Without this stop,
+      // a scan from `)` would run to the end of the shader.
+      Tok::Sym(')') if paren == 0 => return None,
       Tok::Sym(')') => paren -= 1,
       Tok::Sym('{') if paren == 0 && brace == 0 => return None,
       Tok::Sym('{') => brace += 1,

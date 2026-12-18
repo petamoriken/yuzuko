@@ -36,6 +36,7 @@
   "conformance/glsl/bugs/logic-inside-block-without-braces.html": true,
   "conformance/glsl/bugs/long-expressions-should-not-crash.html": true,
   "conformance/glsl/bugs/modulo-arithmetic-accuracy.html": true,
+  "conformance/glsl/bugs/nested-functions-should-not-crash.html": true,
   "conformance/glsl/bugs/nested-sequence-operator.html": true,
   "conformance/glsl/bugs/pow-with-constant-exponent-should-not-crash.html": true,
   "conformance/glsl/bugs/sampler-array-using-loop-index.html": true,

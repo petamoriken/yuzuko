@@ -73,6 +73,7 @@ const ENROLLED: &[&str] = &[
   "conformance/glsl/bugs/logic-inside-block-without-braces.html",
   "conformance/glsl/bugs/long-expressions-should-not-crash.html",
   "conformance/glsl/bugs/modulo-arithmetic-accuracy.html",
+  "conformance/glsl/bugs/nested-functions-should-not-crash.html",
   "conformance/glsl/bugs/nested-sequence-operator.html",
   "conformance/glsl/bugs/pow-with-constant-exponent-should-not-crash.html",
   "conformance/glsl/bugs/sampler-array-using-loop-index.html",
