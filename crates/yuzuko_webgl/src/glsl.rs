@@ -220,6 +220,9 @@ pub struct BlockMember {
   pub type_name: String,
   /// The array length. Zero when the member is not an array.
   pub count: u32,
+  /// `row_major` or `column_major` from the member's layout, then from the
+  /// block's or the default.
+  pub row_major: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3022,11 +3025,15 @@ fn std140_array_swizzle(ty: TypeKind) -> Option<&'static str> {
 /// How a uniform block stores a member whose type is not host-shareable
 /// or whose Metal layout differs from std140.
 enum BlockStore {
-  /// A two-row matrix held as `vec4` columns.
+  /// A two-row matrix held as `vec4` columns. A row-major matrix is held
+  /// as its transpose and transposed back.
   Columns {
     columns: u8,
     type_name: &'static str,
+    transpose: bool,
   },
+  /// A row-major matrix held as its transpose, a column-major matrix.
+  Transposed,
   /// An array of scalars or 2-component vectors held in `vec4` slots,
   /// read through the swizzle. A boolean element has its size.
   Slots {
@@ -3044,8 +3051,17 @@ fn block_store(
   member: &BlockMember,
   stored: &HashSet<String>,
 ) -> Option<BlockStore> {
-  if let Some((columns, type_name)) = two_row_matrix(member.ty) {
-    return Some(BlockStore::Columns { columns, type_name });
+  let transpose = member.row_major == Some(true);
+  if let Some((columns, type_name)) = two_row_matrix(block_stored_type(member))
+  {
+    return Some(BlockStore::Columns {
+      columns,
+      type_name,
+      transpose,
+    });
+  }
+  if transpose && matches!(member.ty, TypeKind::Matrix { .. }) {
+    return Some(BlockStore::Transposed);
   }
   if member.count > 0
     && let Some(slot) = std140_array_slot(member.ty)
@@ -3062,6 +3078,52 @@ fn block_store(
   }
   (member.ty == TypeKind::Struct && stored.contains(&member.type_name))
     .then_some(BlockStore::Struct)
+}
+
+/// The struct, or a struct it holds, has a matrix field.
+fn struct_holds_matrix(structs: &[StructDef], name: &str) -> bool {
+  let mut pending = vec![name.to_string()];
+  let mut seen = HashSet::new();
+  while let Some(name) = pending.pop() {
+    if !seen.insert(name.clone()) {
+      continue;
+    }
+    let Some(def) = structs.iter().find(|def| def.name == name) else {
+      continue;
+    };
+    // A two-row matrix field is already `vec4` columns in the source.
+    if def.fields.iter().any(|field| field.columns >= 2) {
+      return true;
+    }
+    for field in struct_field_types(&def.source) {
+      match classify_type(&field.type_name) {
+        Some(TypeKind::Matrix { .. }) => return true,
+        None => pending.push(field.type_name),
+        _ => {}
+      }
+    }
+  }
+  false
+}
+
+/// The type a block stores a member as, before two-row columns. A
+/// row-major matrix is its transpose.
+fn block_stored_type(member: &BlockMember) -> TypeKind {
+  match member.ty {
+    TypeKind::Matrix { columns, rows } if member.row_major == Some(true) => {
+      TypeKind::Matrix {
+        columns: rows,
+        rows: columns,
+      }
+    }
+    ty => ty,
+  }
+}
+
+/// The number of `vec4` columns a block stores for each element of a
+/// two-row matrix member, after a row-major transpose.
+pub(crate) fn block_member_columns(member: &BlockMember) -> Option<u8> {
+  two_row_matrix(block_stored_type(member)).map(|(columns, _)| columns)
 }
 
 /// The declaration of a uniform block member as the block stores it.
@@ -3084,6 +3146,17 @@ fn block_member_storage(
     ),
     Some(BlockStore::Slots { slot, .. }) => {
       format!("{slot} {}{}", member.name, array(member.count))
+    }
+    Some(BlockStore::Transposed) => {
+      let TypeKind::Matrix { columns, rows } = block_stored_type(member) else {
+        return String::new();
+      };
+      format!(
+        "{} {}{}",
+        matrix_name(columns, rows),
+        member.name,
+        array(member.count)
+      )
     }
     Some(BlockStore::Bool(_)) => format!(
       "{} {}{}",
@@ -3118,7 +3191,9 @@ fn block_column_loaders(plan: &Plan) -> String {
   let mut source = String::new();
   for block in &plan.blocks {
     for member in &block.members {
-      let Some((columns, type_name)) = two_row_matrix(member.ty) else {
+      let Some((columns, type_name)) =
+        two_row_matrix(block_stored_type(member))
+      else {
         continue;
       };
       if member.count == 0 {
@@ -3301,8 +3376,12 @@ impl BlockRewrite<'_> {
         base.clone()
       };
       match &store {
-        BlockStore::Columns { columns, type_name } => {
-          if member.count > 0 {
+        BlockStore::Columns {
+          columns,
+          type_name,
+          transpose,
+        } => {
+          let matrix = if member.count > 0 {
             format!(
               "{}({base}, int({at}))",
               block_column_loader(&block.name, &member.name)
@@ -3313,8 +3392,14 @@ impl BlockRewrite<'_> {
               .collect::<Vec<_>>()
               .join(", ");
             format!("{type_name}({reads})")
+          };
+          if *transpose {
+            format!("transpose({matrix})")
+          } else {
+            matrix
           }
         }
+        BlockStore::Transposed => format!("transpose({value})"),
         BlockStore::Slots {
           swizzle, boolean, ..
         } => match boolean {
@@ -7844,6 +7929,7 @@ fn extract_with(
   // structure; GLSL ES does not. A global struct is consumed by `parse_struct`.
   let mut in_struct: Vec<bool> = Vec::new();
   let mut struct_brace: Option<usize> = None;
+  let mut default_row_major = false;
   while i < tokens.len() {
     if let Tok::Line(text) = &tokens[i] {
       apply_directive(text, &mut macros, &mut conds)?;
@@ -7907,7 +7993,21 @@ fn extract_with(
         i = next;
         continue;
       }
+      // `layout(row_major) uniform;` sets the default for later blocks.
+      if next_significant(&tokens, i + 1)
+        .is_some_and(|at| matches!(tokens[at], Tok::Sym(';')))
+        && let Some(start) = layout_start_at_end(&out)
+      {
+        if let Some(major) = layout_major_at_end(&out) {
+          default_row_major = major;
+        }
+        out.truncate(start);
+        i = next_significant(&tokens, i + 1).map_or(tokens.len(), |at| at + 1);
+        continue;
+      }
       let binding = layout_binding_at_end(&out);
+      let block_row_major =
+        layout_major_at_end(&out).unwrap_or(default_row_major);
       let parsed =
         parse_uniform(&tokens, i, &structs, &with_consts(&macros, &consts))?;
       match parsed.kind {
@@ -7924,8 +8024,20 @@ fn extract_with(
         UniformKind::Block {
           name,
           instance,
-          members,
+          mut members,
         } => {
+          for member in &mut members {
+            let row_major = *member.row_major.get_or_insert(block_row_major);
+            if row_major
+              && member.ty == TypeKind::Struct
+              && struct_holds_matrix(&structs, &member.type_name)
+            {
+              return Err(format!(
+                "a row-major uniform block member of struct type {} is not supported",
+                member.type_name
+              ));
+            }
+          }
           blocks.push((name, binding.unwrap_or(0), instance, members));
           out.extend(tokens[i..parsed.next].iter().cloned());
           i = parsed.next;
@@ -10994,6 +11106,8 @@ fn block_members(
 ) -> Result<Vec<BlockMember>, String> {
   let mut members = Vec::new();
   let mut i = start;
+  // The matrix layout of the declaration being read.
+  let mut row_major = None;
   while i < end {
     let Some(type_at) = next_significant(tokens, i) else {
       break;
@@ -11021,9 +11135,12 @@ fn block_members(
         else {
           return Err("expected '(' after layout".to_string());
         };
-        i = matching_close(tokens, open)
-          .ok_or_else(|| "unbalanced layout qualifier".to_string())?
-          + 1;
+        let close = matching_close(tokens, open)
+          .ok_or_else(|| "unbalanced layout qualifier".to_string())?;
+        if let Some(major) = layout_major(&tokens[open + 1..close]) {
+          row_major = Some(major);
+        }
+        i = close + 1;
         continue;
       }
       None => TypeKind::Struct,
@@ -11065,6 +11182,7 @@ fn block_members(
         ty,
         type_name: type_name.clone(),
         count,
+        row_major,
       });
       let Some(sep) = next_significant(tokens, cursor).filter(|at| *at < end)
       else {
@@ -11074,6 +11192,7 @@ fn block_members(
         Tok::Sym(',') => cursor = sep + 1,
         Tok::Sym(';') => {
           i = sep + 1;
+          row_major = None;
           break;
         }
         _ => {
@@ -17705,6 +17824,24 @@ fn layout_binding_at_end(tokens: &[Tok]) -> Option<u32> {
     return None;
   }
   binding_or_location(&tokens[open + 1..close], "binding")
+}
+
+/// `Some(true)` for `row_major` and `Some(false)` for `column_major` in a
+/// layout qualifier's list. The last one wins.
+fn layout_major(tokens: &[Tok]) -> Option<bool> {
+  tokens.iter().rev().find_map(|token| match token {
+    Tok::Ident(word) if word == "row_major" => Some(true),
+    Tok::Ident(word) if word == "column_major" => Some(false),
+    _ => None,
+  })
+}
+
+/// The matrix layout named by a `layout(...)` that ends `tokens`.
+fn layout_major_at_end(tokens: &[Tok]) -> Option<bool> {
+  let start = layout_start_at_end(tokens)?;
+  let open = next_significant(tokens, start + 1)?;
+  let close = matching_close(tokens, open)?;
+  layout_major(&tokens[open + 1..close])
 }
 
 fn layout_start_at_end(tokens: &[Tok]) -> Option<usize> {

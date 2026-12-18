@@ -21442,7 +21442,7 @@ interface WebGL2RenderingContext extends WebGLRenderingContextBase {
     pname: number,
   ): any;
   /**
-   * The name length pname is `INVALID_ENUM`. Row-major is `false` for every uniform.
+   * The name length pname is `INVALID_ENUM`.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/getActiveUniforms)
    */

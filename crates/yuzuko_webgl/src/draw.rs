@@ -140,6 +140,8 @@ struct Uni {
   located: bool,
   /// The uniform block that holds this member.
   block: Option<usize>,
+  /// A matrix in a block laid out by rows.
+  row_major: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -2392,6 +2394,7 @@ impl Engine {
             }
           }
           OFFSET | ARRAY_STRIDE | MATRIX_STRIDE => -1,
+          ROW_MAJOR => i32::from(uni.row_major),
           _ => 0,
         };
         numbers.push(value);
@@ -5314,6 +5317,7 @@ fn reflect(
           stride: u32::from(columns) * 16,
           located: true,
           block: None,
+          row_major: false,
         });
         continue;
       }
@@ -5362,6 +5366,7 @@ fn reflect(
           stride: 16,
           located: true,
           block: None,
+          row_major: false,
         });
         continue;
       }
@@ -5384,6 +5389,7 @@ fn reflect(
         stride,
         located: true,
         block: None,
+        row_major: false,
       });
     }
   }
@@ -5403,6 +5409,7 @@ fn reflect(
       stride: 0,
       located: true,
       block: None,
+      row_major: false,
     });
   }
   if span as usize > 0
@@ -5455,6 +5462,9 @@ fn reflect(
           name: format!("{prefix}{}", member.name),
           declared,
           array: Some(member.count > 0),
+          columns: glsl::block_member_columns(member),
+          row_major: member.row_major == Some(true)
+            && matches!(member.ty, glsl::TypeKind::Matrix { .. }),
           block: index,
         },
         found.ty,
@@ -5502,6 +5512,10 @@ struct BlockLeaf {
   declared: Option<glsl::TypeKind>,
   /// Whether the declaration is an array, when that is known.
   array: Option<bool>,
+  /// The `vec4` columns stored for each element of a two-row matrix,
+  /// when that is known.
+  columns: Option<u8>,
+  row_major: bool,
   block: usize,
 }
 
@@ -5532,6 +5546,8 @@ fn expand_block_member(
             name: format!("{}.{field}", leaf.name),
             declared,
             array: None,
+            columns: None,
+            row_major: false,
             block: leaf.block,
           },
           member.ty,
@@ -5555,6 +5571,8 @@ fn expand_block_member(
             name: format!("{}[{at}]", leaf.name),
             declared: None,
             array: None,
+            columns: None,
+            row_major: false,
             block: leaf.block,
           },
           *base,
@@ -5565,9 +5583,13 @@ fn expand_block_member(
     _ => {
       let (mut kind, mut count, mut stride, mut array) = describe(module, ty);
       // A two-row matrix is stored as `vec4` columns.
-      if let Some(columns) =
-        leaf.declared.and_then(glsl::two_row_matrix_columns)
-      {
+      // A block member says how it is stored. A struct field stores a
+      // two-row matrix as columns.
+      let columns = match leaf.array {
+        Some(_) => leaf.columns,
+        None => leaf.declared.and_then(glsl::two_row_matrix_columns),
+      };
+      if let Some(columns) = columns {
         let columns = u32::from(columns);
         count = (count / columns).max(1);
         stride = columns * 16;
@@ -5598,6 +5620,7 @@ fn expand_block_member(
         stride: if array { stride } else { 0 },
         located: false,
         block: Some(leaf.block),
+        row_major: leaf.row_major,
       });
     }
   }
@@ -5677,6 +5700,7 @@ fn expand_struct_uniform(
             stride: u32::from(columns) * 16,
             located: true,
             block: None,
+            row_major: false,
           });
           continue;
         }
@@ -5722,6 +5746,7 @@ fn expand_struct_uniform(
           stride,
           located: true,
           block: None,
+          row_major: false,
         });
       }
     }

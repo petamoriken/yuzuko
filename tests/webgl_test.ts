@@ -231,6 +231,89 @@ Yuzuko.test("a uniform block reads booleans, two-row matrices, and float arrays"
   equal([...types], [gl.FLOAT_MAT2, gl.BOOL], "types");
 });
 
+Yuzuko.test("a row-major uniform block member is read by rows", () => {
+  const gl = new OffscreenCanvas(1, 1).getContext("webgl2");
+  assert(gl, "context");
+  const program = link(
+    gl,
+    "#version 300 es\nin vec2 a_pos;\nvoid main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+    "#version 300 es\nprecision highp float;\nlayout(row_major) uniform;\n"
+      + "uniform Data { mat2x3 m; layout(column_major) mat2 c; };\nout vec4 o;\n"
+      + "void main(){ o = vec4(m[1], c[1][0]); }\n",
+  );
+  bindTriangle(gl, program);
+  // m has three rows of two at 0, 16, and 32. c has columns at 48 and 64.
+  const data = new Float32Array([
+    0,
+    0.25,
+    0,
+    0,
+    0,
+    0.5,
+    0,
+    0,
+    0,
+    0.75,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0.5,
+    0,
+    0,
+    0,
+  ]);
+  const buffer = gl.createBuffer();
+  gl.bindBuffer(gl.UNIFORM_BUFFER, buffer);
+  gl.bufferData(gl.UNIFORM_BUFFER, data, gl.STATIC_DRAW);
+  gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, buffer);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  equal(read(gl, 1, 1), [64, 128, 191, 128], "pixel");
+  const indices = gl.getUniformIndices(program, ["m", "c"]);
+  assert(indices instanceof Uint32Array, "indices");
+  const rows = gl.getActiveUniforms(
+    program,
+    [...indices],
+    gl.UNIFORM_IS_ROW_MAJOR,
+  );
+  assert(rows[0] === true && rows[1] === false, `row-major ${rows}`);
+  const offsets = gl.getActiveUniforms(
+    program,
+    [...indices],
+    gl.UNIFORM_OFFSET,
+  );
+  equal([...offsets], [0, 48], "offsets");
+  const rejected = gl.createProgram();
+  assert(rejected, "program");
+  for (
+    const [type, source] of [
+      [
+        gl.VERTEX_SHADER,
+        "#version 300 es\nin vec2 a_pos;\nvoid main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+      ],
+      [
+        gl.FRAGMENT_SHADER,
+        "#version 300 es\nprecision highp float;\nstruct S { mat2 m; };\n"
+        + "layout(row_major) uniform Rows { S s; };\nout vec4 o;\n"
+        + "void main(){ o = vec4(s.m[0], 0.0, 1.0); }\n",
+      ],
+    ] as const
+  ) {
+    const shader = gl.createShader(type);
+    assert(shader, "shader");
+    gl.shaderSource(shader, source);
+    gl.compileShader(shader);
+    gl.attachShader(rejected, shader);
+  }
+  gl.linkProgram(rejected);
+  assert(
+    gl.getProgramParameter(rejected, gl.LINK_STATUS) === false,
+    "row-major struct",
+  );
+});
+
 Yuzuko.test("a uniform block lists each member with its std140 offset", () => {
   const gl = new OffscreenCanvas(1, 1).getContext("webgl2");
   assert(gl, "context");

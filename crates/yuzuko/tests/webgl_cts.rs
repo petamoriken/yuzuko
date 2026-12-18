@@ -387,6 +387,8 @@ const ENROLLED: &[&str] = &[
   "conformance2/glsl3/compare-structs-containing-arrays.html",
   "conformance2/glsl3/const-struct-from-array-as-function-parameter.html",
   "conformance2/glsl3/float-parsing.html",
+  "conformance2/glsl3/matrix-row-major-dynamic-indexing.html",
+  "conformance2/glsl3/matrix-row-major.html",
   "conformance2/glsl3/short-circuiting-in-loop-condition.html",
   "conformance2/glsl3/tricky-loop-conditions.html",
   "conformance2/glsl3/uniform-struct-with-non-square-matrix.html",
