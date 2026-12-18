@@ -514,6 +514,11 @@ impl Texture {
     texture_class(self.internal, self.format, self.type_)
   }
 
+  /// Whether the stored image is an unnormalized integer format.
+  pub(crate) fn texel_is_integer(&self) -> bool {
+    self.texel.is_integer()
+  }
+
   /// `TEXTURE_COMPARE_MODE`. A bound sampler object overrides it.
   pub(crate) fn compare_mode(&self) -> u32 {
     self.compare_mode
@@ -1751,7 +1756,6 @@ impl Engine {
         self.set_error(INVALID_OPERATION);
         return;
       }
-      let fresh = texture.format == 0;
       // A sized format names its layout, so its accepted types may differ
       // between uploads.
       let same_transfer = (texture.format == encoding.format
@@ -1759,6 +1763,22 @@ impl Engine {
         || sub
         || (texture.internal == encoding.internal
           && crate::texformat::sized_color(encoding.internal).is_some());
+      // `texImage` that replaces the only image of a 2D, 3D, or 2D-array
+      // texture may change its format. Depth and compressed images keep
+      // theirs.
+      let only_image = !sub
+        && face.is_none()
+        && !texture.immutable
+        && !texture.texel.is_depth()
+        && !texture.texel.is_compressed()
+        && !kind.is_depth()
+        && texture
+          .levels
+          .iter()
+          .enumerate()
+          .all(|(index, image)| index == level as usize || image.is_none());
+      let fresh = texture.format == 0
+        || (only_image && (!same_transfer || texture.texel != kind));
       if !fresh && (!same_transfer || texture.texel != kind) {
         self.set_error(INVALID_OPERATION);
         return;

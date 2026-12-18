@@ -1538,10 +1538,14 @@ impl Engine {
     src: [i32; 4],
     dst: [i32; 4],
   ) -> Result<(), ()> {
-    if !matches!(
-      source.format,
-      wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb
-    ) || destinations.iter().any(|dest| dest.format != source.format)
+    let rgba8 = |format: wgpu::TextureFormat| {
+      matches!(
+        format,
+        wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb
+      )
+    };
+    if !rgba8(source.format)
+      || destinations.iter().any(|dest| !rgba8(dest.format))
     {
       return Err(());
     }
@@ -1607,10 +1611,23 @@ impl Engine {
         width,
         height,
       )?;
+      // OpenGL ES 3.0 §4.3.3: an sRGB source is decoded and an sRGB
+      // destination is encoded. Alpha is linear in both.
+      let decode = source.format.is_srgb();
+      let encode = dest.format.is_srgb();
       for (x, y, sx, sy) in hits {
         let from = ((sy * source.width + sx) * 4) as usize;
         let to = (((y - y0) * width + (x - x0)) * 4) as usize;
         rect[to..to + 4].copy_from_slice(&pixels[from..from + 4]);
+        if decode != encode {
+          for channel in &mut rect[to..to + 3] {
+            *channel = if decode {
+              srgb_to_linear(*channel)
+            } else {
+              linear_to_srgb(*channel)
+            };
+          }
+        }
       }
       self.write_texture_rgba(dest, x0, y0, width, height, &rect);
     }
@@ -2238,6 +2255,26 @@ impl Engine {
       _ => false,
     }
   }
+}
+
+fn srgb_to_linear(value: u8) -> u8 {
+  let value = f32::from(value) / 255.0;
+  let linear = if value <= 0.04045 {
+    value / 12.92
+  } else {
+    ((value + 0.055) / 1.055).powf(2.4)
+  };
+  (linear * 255.0).round() as u8
+}
+
+fn linear_to_srgb(value: u8) -> u8 {
+  let value = f32::from(value) / 255.0;
+  let encoded = if value <= 0.003_130_8 {
+    value * 12.92
+  } else {
+    1.055 * value.powf(1.0 / 2.4) - 0.055
+  };
+  (encoded * 255.0).round() as u8
 }
 
 fn key<K: Key>(raw: u64) -> K {

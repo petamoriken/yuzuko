@@ -4336,9 +4336,17 @@ impl Engine {
   ) -> Vec<(wgpu::TextureView, wgpu::Sampler)> {
     let mut resolved = Vec::with_capacity(plan.samplers.len());
     for (index, sampler) in plan.samplers.iter().enumerate() {
-      // The stored image is an RGBA view. A shadow or integer binding
-      // rejects it, and this call has no error scope.
-      if sampler.kind.class != glsl::SamplerClass::Float {
+      // A shadow binding rejects the stored RGBA16F sample, and this call
+      // has no error scope. An integer image is read with `texelFetch`, so
+      // its binding takes the placeholder's nearest sampler. An integer cube
+      // is not read.
+      let integer = matches!(
+        sampler.kind.class,
+        glsl::SamplerClass::Int | glsl::SamplerClass::Uint
+      );
+      if sampler.kind.class == glsl::SamplerClass::Shadow
+        || (integer && sampler.kind.dim == glsl::SamplerDim::Cube)
+      {
         resolved.push((sampler.kind, None));
         continue;
       }
@@ -4357,19 +4365,28 @@ impl Engine {
         ) {
           return None;
         }
+        // `sampler_types_ok` rejected a draw whose image does not match.
+        if texture.texel_is_integer() != integer {
+          return None;
+        }
         let view = texture.view.clone()?;
+        if integer {
+          return Some((view, None));
+        }
         let sampler = bound
           .as_ref()
           .map(|item| item.1.clone())
           .or_else(|| texture.sampler.clone())?;
-        Some((view, sampler))
+        Some((view, Some(sampler)))
       });
       resolved.push((sampler.kind, found));
     }
     resolved
       .into_iter()
-      .map(|(kind, found)| {
-        found.unwrap_or_else(|| self.placeholder_pair(device, kind))
+      .map(|(kind, found)| match found {
+        Some((view, Some(sampler))) => (view, sampler),
+        Some((view, None)) => (view, self.placeholder_pair(device, kind).1),
+        None => self.placeholder_pair(device, kind),
       })
       .collect()
   }

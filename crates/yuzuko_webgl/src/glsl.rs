@@ -718,6 +718,9 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   let lowered = relax_parameter_qualifiers(lowered.tokens);
   let lowered = split_sampler_parameters(&lowered, input.plan)?;
   let lowered = rewrite_integer_texture(&lowered);
+  let needs_integer_coord = lowered.iter().any(|token| {
+    matches!(token, Tok::Ident(name) if name == "yz_int_coord" || name == "yz_int_layer")
+  });
   let lowered = if input.strip_unmatched {
     strip_unmatched_inputs(&lowered, input.varying_locations)?
   } else {
@@ -915,6 +918,9 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   }
   if needs_modf {
     source.push_str(MODF_HELPERS);
+  }
+  if needs_integer_coord {
+    source.push_str(INTEGER_COORD_HELPERS);
   }
   if needs_matrix_comp {
     source.push_str(MATRIX_COMP_HELPERS);
@@ -15629,9 +15635,11 @@ fn frag_data_slot(tokens: &[Tok], index: usize) -> Option<(usize, u32)> {
   Some((close, slot))
 }
 
-/// `texture` on `isampler*` / `usampler*` becomes `texelFetch` at mip 0.
-/// The coordinate is truncated toward zero. An integer cube becomes
-/// `ivec4(0)` or `uvec4(0)`, so a following `.x` still type-checks.
+/// `texture` on `isampler*` / `usampler*` becomes `texelFetch` at mip 0,
+/// because the shader compiler samples only float images. The coordinate is
+/// scaled by the image size and clamped to the edge. An array layer is
+/// rounded and clamped. An integer cube becomes `ivec4(0)` or `uvec4(0)`, so
+/// a following `.x` still type-checks.
 fn rewrite_integer_texture(tokens: &[Tok]) -> Vec<Tok> {
   let mut out = Vec::with_capacity(tokens.len());
   let mut index = 0;
@@ -15652,11 +15660,20 @@ enum IntegerFetch {
   Zero(&'static str),
 }
 
+/// The helpers that turn a `texture` coordinate into a texel index.
+const INTEGER_COORD_HELPERS: &str = "\
+ivec2 yz_int_coord(vec2 c, ivec2 size) { return ivec2(clamp(floor(c * vec2(size)), vec2(0.0), vec2(size - 1))); }
+ivec3 yz_int_coord(vec3 c, ivec3 size) { return ivec3(clamp(floor(c * vec3(size)), vec3(0.0), vec3(size - 1))); }
+ivec3 yz_int_layer(vec3 c, ivec3 size) { return ivec3(yz_int_coord(c.xy, size.xy), int(clamp(floor(c.z + 0.5), 0.0, float(size.z - 1)))); }
+";
+
 fn integer_ctor(name: &str) -> Option<IntegerFetch> {
   Some(match name {
-    "isampler2D" | "usampler2D" => IntegerFetch::Texel("ivec2"),
-    "isampler3D" | "usampler3D" | "isampler2DArray" | "usampler2DArray" => {
-      IntegerFetch::Texel("ivec3")
+    "isampler2D" | "usampler2D" | "isampler3D" | "usampler3D" => {
+      IntegerFetch::Texel("yz_int_coord")
+    }
+    "isampler2DArray" | "usampler2DArray" => {
+      IntegerFetch::Texel("yz_int_layer")
     }
     "isamplerCube" => IntegerFetch::Zero("ivec4"),
     "usamplerCube" => IntegerFetch::Zero("uvec4"),
@@ -15709,14 +15726,23 @@ fn integer_sample_tokens(
       Tok::Num("0".to_string()),
       Tok::Sym(')'),
     ],
-    IntegerFetch::Texel(cast) => {
+    IntegerFetch::Texel(helper) => {
       let mut out = vec![Tok::Ident("texelFetch".to_string()), Tok::Sym('(')];
       out.extend(sampler.iter().cloned());
       out.push(Tok::Sym(','));
       out.push(Tok::Space(" ".to_string()));
-      out.push(Tok::Ident(cast.to_string()));
+      out.push(Tok::Ident(helper.to_string()));
       out.push(Tok::Sym('('));
       out.extend(rewrite_integer_texture(coord));
+      out.push(Tok::Sym(','));
+      out.push(Tok::Space(" ".to_string()));
+      out.push(Tok::Ident("textureSize".to_string()));
+      out.push(Tok::Sym('('));
+      out.extend(sampler.iter().cloned());
+      out.push(Tok::Sym(','));
+      out.push(Tok::Space(" ".to_string()));
+      out.push(Tok::Num("0".to_string()));
+      out.push(Tok::Sym(')'));
       out.push(Tok::Sym(')'));
       out.push(Tok::Sym(','));
       out.push(Tok::Space(" ".to_string()));
@@ -28323,7 +28349,7 @@ void main() {
       (
         "isampler2D",
         "texture(uniform0, vec2(0,0)).x",
-        "texelFetch(isampler2D(uniform0_yz_tex, uniform0_yz_samp), ivec2(",
+        "texelFetch(isampler2D(uniform0_yz_tex, uniform0_yz_samp), yz_int_coord(",
         "uniform itexture2D uniform0_yz_tex",
         "uniform sampler uniform0_yz_samp",
         0x8DCA,
@@ -28339,7 +28365,7 @@ void main() {
       (
         "isampler3D",
         "texture(uniform0, vec3(0,1,0)).x",
-        "texelFetch(isampler3D(uniform0_yz_tex, uniform0_yz_samp), ivec3(",
+        "texelFetch(isampler3D(uniform0_yz_tex, uniform0_yz_samp), yz_int_coord(",
         "uniform itexture3D uniform0_yz_tex",
         "uniform sampler uniform0_yz_samp",
         0x8DCB,
@@ -28347,7 +28373,7 @@ void main() {
       (
         "isampler2DArray",
         "texture(uniform0, vec3(0,1,0)).x",
-        "texelFetch(isampler2DArray(uniform0_yz_tex, uniform0_yz_samp), ivec3(",
+        "texelFetch(isampler2DArray(uniform0_yz_tex, uniform0_yz_samp), yz_int_layer(",
         "uniform itexture2DArray uniform0_yz_tex",
         "uniform sampler uniform0_yz_samp",
         0x8DCF,
@@ -28355,7 +28381,7 @@ void main() {
       (
         "usampler2D",
         "texture(uniform0, vec2(0,0)).x",
-        "texelFetch(usampler2D(uniform0_yz_tex, uniform0_yz_samp), ivec2(",
+        "texelFetch(usampler2D(uniform0_yz_tex, uniform0_yz_samp), yz_int_coord(",
         "uniform utexture2D uniform0_yz_tex",
         "uniform sampler uniform0_yz_samp",
         0x8DD2,
@@ -28371,7 +28397,7 @@ void main() {
       (
         "usampler3D",
         "texture(uniform0, vec3(0,1,0)).x",
-        "texelFetch(usampler3D(uniform0_yz_tex, uniform0_yz_samp), ivec3(",
+        "texelFetch(usampler3D(uniform0_yz_tex, uniform0_yz_samp), yz_int_coord(",
         "uniform utexture3D uniform0_yz_tex",
         "uniform sampler uniform0_yz_samp",
         0x8DD3,
@@ -28379,7 +28405,7 @@ void main() {
       (
         "usampler2DArray",
         "texture(uniform0, vec3(0,1,0)).x",
-        "texelFetch(usampler2DArray(uniform0_yz_tex, uniform0_yz_samp), ivec3(",
+        "texelFetch(usampler2DArray(uniform0_yz_tex, uniform0_yz_samp), yz_int_layer(",
         "uniform utexture2DArray uniform0_yz_tex",
         "uniform sampler uniform0_yz_samp",
         0x8DD7,
@@ -28473,11 +28499,9 @@ void main() {
       source: strip_renames(&rewritten.source),
       ..rewritten
     };
-    assert!(
-      rewritten
-        .source
-        .contains("texelFetch(isampler2D(tex_yz_tex, tex_yz_samp), ivec2(")
-    );
+    assert!(rewritten.source.contains(
+      "texelFetch(isampler2D(tex_yz_tex, tex_yz_samp), yz_int_coord("
+    ));
     assert!(rewritten.source.contains("ivec4(0)"));
     assert!(
       rewritten

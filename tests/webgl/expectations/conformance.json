@@ -356,6 +356,7 @@
   "conformance/state/state-uneffected-after-compositing.html": true,
   "conformance/textures/misc/tex-image-and-sub-image-2d-with-array-buffer-view.html": true,
   "conformance/textures/misc/tex-image-with-invalid-data.html": true,
+  "conformance/textures/misc/texture-formats-test.html": true,
   "conformance/typedarrays/array-buffer-crash.html": true,
   "conformance/typedarrays/array-buffer-view-crash.html": true,
   "conformance/typedarrays/array-unit-tests.html": true,

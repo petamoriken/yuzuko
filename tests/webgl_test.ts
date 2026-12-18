@@ -4642,3 +4642,74 @@ Yuzuko.test("a draw checks each sampler type against its texture", () => {
   );
   assert(draw("int") === gl.NO_ERROR, "incomplete");
 });
+
+Yuzuko.test("an integer sampler reads the bound integer texture", () => {
+  const gl = new OffscreenCanvas(1, 1).getContext("webgl2");
+  assert(gl, "context");
+  const vertex =
+    "#version 300 es\nvoid main() { gl_Position = vec4(0, 0, 0, 1); gl_PointSize = 1.0; }";
+  const read = (type: string, uv: string) => {
+    gl.useProgram(
+      link(
+        gl,
+        vertex,
+        `#version 300 es\nprecision mediump float;\nuniform highp ${type} t;\nout vec4 o;\nvoid main() { o = vec4(texture(t, ${uv})) / 255.0; }`,
+      ),
+    );
+    gl.drawArrays(gl.POINTS, 0, 1);
+    const pixel = new Uint8Array(4);
+    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+    assert(gl.getError() === gl.NO_ERROR, `${type} error`);
+    return Array.from(pixel).join(",");
+  };
+  const nearest = (target: number) => {
+    gl.texParameteri(target, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(target, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  };
+  gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+  gl.texImage2D(
+    gl.TEXTURE_2D,
+    0,
+    gl.RGBA8UI,
+    2,
+    1,
+    0,
+    gl.RGBA_INTEGER,
+    gl.UNSIGNED_BYTE,
+    new Uint8Array([10, 20, 30, 40, 50, 60, 70, 80]),
+  );
+  nearest(gl.TEXTURE_2D);
+  // The coordinate is normalized, as for a float sampler.
+  assert(read("usampler2D", "vec2(0.75, 0.5)") === "50,60,70,80", "RGBA8UI");
+  gl.texImage2D(
+    gl.TEXTURE_2D,
+    0,
+    gl.R32I,
+    1,
+    1,
+    0,
+    gl.RED_INTEGER,
+    gl.INT,
+    new Int32Array([99]),
+  );
+  // Missing channels are 0 and the missing alpha is 1.
+  assert(read("isampler2D", "vec2(0.5)") === "99,0,0,1", "R32I");
+  gl.bindTexture(gl.TEXTURE_2D_ARRAY, gl.createTexture());
+  gl.texImage3D(
+    gl.TEXTURE_2D_ARRAY,
+    0,
+    gl.RG16UI,
+    1,
+    1,
+    2,
+    0,
+    gl.RG_INTEGER,
+    gl.UNSIGNED_SHORT,
+    new Uint16Array([1, 2, 3, 4]),
+  );
+  nearest(gl.TEXTURE_2D_ARRAY);
+  assert(
+    read("usampler2DArray", "vec3(0.5, 0.5, 1.0)") === "3,4,0,1",
+    "RG16UI layer",
+  );
+});

@@ -393,6 +393,7 @@ const ENROLLED: &[&str] = &[
   "conformance/state/state-uneffected-after-compositing.html",
   "conformance/textures/misc/tex-image-with-invalid-data.html",
   "conformance/textures/misc/tex-image-and-sub-image-2d-with-array-buffer-view.html",
+  "conformance/textures/misc/texture-formats-test.html",
   "conformance/typedarrays/array-buffer-crash.html",
   "conformance/typedarrays/array-buffer-view-crash.html",
   "conformance/typedarrays/array-unit-tests.html",
@@ -438,6 +439,7 @@ const ENROLLED: &[&str] = &[
   "conformance2/glsl3/vector-dynamic-indexing-swizzled-lvalue.html",
   "conformance2/glsl3/vector-dynamic-indexing.html",
   "conformance2/rendering/framebuffer-completeness-unaffected.html",
+  "conformance2/rendering/blitframebuffer-filter-srgb.html",
   "conformance2/state/gl-getstring.html",
   "conformance2/state/gl-object-get-calls.html",
   "conformance2/uniforms/gl-uniform-arrays-sub-source.html",
@@ -446,6 +448,7 @@ const ENROLLED: &[&str] = &[
   "conformance2/uniforms/uniform-blocks-with-arrays.html",
   "conformance2/vertex_arrays/vertex-array-object-and-disabled-attributes.html",
   "conformance2/vertex_arrays/vertex-array-object.html",
+  "conformance2/textures/misc/tex-3d-size-limit.html",
 ];
 
 const PLATFORMS: [Platform; 3] =
