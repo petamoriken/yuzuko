@@ -677,7 +677,7 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   // An ESSL variable, function, or struct with that name takes another.
   let tokens = rename_desktop_keywords(&tokens, input.plan, language.essl3);
   let tokens = rename_shadowed_locals(&tokens, input.plan);
-  let tokens = fold_const_ternaries(&tokens)?;
+  let tokens = fold_constant_initializers(&tokens, language.essl3)?;
   let tokens = flatten_struct_varyings(&tokens, input.plan, input.stage)?;
   let (tokens, compared, compared_arrays) =
     lower_struct_equality(tokens, input.plan);
@@ -8315,31 +8315,58 @@ fn record_plain_fields(
   }
 }
 
-/// naga lowers `?:` to a branch, which is not a constant expression, so
-/// `const float x = c ? a : b;` failed to compile. An initializer that is
-/// one choice, or a chain of them, becomes `mix` with a boolean selector,
-/// which naga folds. naga folds neither `int(bool)` nor an index into a
+/// naga lowers `?:`, `&&`, and `||` to branches, which are not constant
+/// expressions, so `const float x = c ? a : b;` failed to compile. A
+/// GLSL ES 3.00 global keeps its initializer, and naga failed on such a
+/// branch there too. In a `const` declaration and a GLSL ES 3.00 global,
+/// `a && b` becomes `all(bvec2(a, b))` and `a || b` becomes `any(...)`. An
+/// initializer that is one choice, or a chain of them, becomes `mix` with
+/// a boolean selector, which naga folds. naga folds neither `int(bool)` nor an index into a
 /// constant matrix, so a boolean choice goes through `float`, and a matrix
 /// choice is `a * float(c) + b * (1.0 - float(c))`. A choice inside a
 /// larger expression, or of a struct or array, is left as written.
-fn fold_const_ternaries(tokens: &[Tok]) -> Result<Vec<Tok>, String> {
+fn fold_constant_initializers(
+  tokens: &[Tok],
+  essl3: bool,
+) -> Result<Vec<Tok>, String> {
   let mut out = Vec::with_capacity(tokens.len());
   let mut parens = 0i32;
+  let mut depth = 0i32;
   let mut index = 0;
   while index < tokens.len() {
     match &tokens[index] {
       Tok::Sym('(') => parens += 1,
       Tok::Sym(')') => parens -= 1,
+      Tok::Sym('{') => depth += 1,
+      Tok::Sym('}') => depth -= 1,
       _ => {}
     }
-    let is_const =
-      matches!(&tokens[index], Tok::Ident(word) if word == "const");
-    if !(is_const && parens == 0) {
-      out.push(tokens[index].clone());
-      index += 1;
-      continue;
-    }
-    let Some((ty, mut cursor)) = const_declared_type(tokens, index) else {
+    let declared = match &tokens[index] {
+      Tok::Ident(word) if word == "const" && parens == 0 => {
+        next_significant(tokens, index + 1)
+          .and_then(|first| declared_type_from(tokens, first))
+      }
+      Tok::Ident(word)
+        if essl3
+          && depth == 0
+          && parens == 0
+          && word != "precision"
+          && (is_precision_word(word) || classify_type(word).is_some())
+          && prev_significant(tokens, index).is_none_or(|prev| {
+            matches!(tokens[prev], Tok::Sym(';' | '}' | '{') | Tok::Line(_))
+          }) =>
+      {
+        declared_type_from(tokens, index)
+      }
+      _ => None,
+    };
+    // A function definition is not a declaration.
+    let function = declared.as_ref().is_some_and(|(_, cursor)| {
+      next_significant(tokens, *cursor)
+        .and_then(|name| next_significant(tokens, name + 1))
+        .is_some_and(|after| matches!(tokens[after], Tok::Sym('(')))
+    });
+    let Some((ty, mut cursor)) = declared.filter(|_| !function) else {
       out.push(tokens[index].clone());
       index += 1;
       continue;
@@ -8361,13 +8388,13 @@ fn fold_const_ternaries(tokens: &[Tok]) -> Result<Vec<Tok>, String> {
       match equals {
         Some(eq) if !array => {
           out.extend_from_slice(&tokens[cursor..=eq]);
-          let init = &tokens[eq + 1..end];
-          match ternary_as_mix(init, &ty) {
+          let init = logical_as_all_any(&tokens[eq + 1..end]);
+          match ternary_as_mix(&init, &ty) {
             Some(text) => {
               out.push(Tok::Space(" ".to_string()));
               out.extend(tokenize(&text)?);
             }
-            None => out.extend_from_slice(init),
+            None => out.extend(init),
           }
         }
         _ => out.extend_from_slice(&tokens[cursor..end]),
@@ -8387,9 +8414,48 @@ fn fold_const_ternaries(tokens: &[Tok]) -> Result<Vec<Tok>, String> {
   Ok(out)
 }
 
-/// The type after `const` and its qualifiers, and the index after it.
-fn const_declared_type(tokens: &[Tok], at: usize) -> Option<(TypeKind, usize)> {
-  let mut type_at = next_significant(tokens, at + 1)?;
+/// `a && b` as `all(bvec2(a, b))` and `a || b` as `any(bvec2(a, b))`, which
+/// naga folds and which evaluate both sides, as a constant may.
+fn logical_as_all_any(init: &[Tok]) -> Vec<Tok> {
+  let mut tokens = init.to_vec();
+  let mut from = 0;
+  while let Some(op) = find_logical(&tokens, from) {
+    let min_prec = if op.and { 7 } else { 5 };
+    let (Some(left), Some(right)) = (
+      expr_start(&tokens, op.start, min_prec),
+      parse_expr(&tokens, op.end, min_prec),
+    ) else {
+      from = op.end;
+      continue;
+    };
+    if left >= op.start || right <= op.end {
+      from = op.end;
+      continue;
+    }
+    let mut next = tokens[..left].to_vec();
+    next.push(Tok::Ident(if op.and { "all" } else { "any" }.to_string()));
+    next.push(Tok::Sym('('));
+    next.push(Tok::Ident("bvec2".to_string()));
+    next.push(Tok::Sym('('));
+    next.extend_from_slice(&tokens[left..op.start]);
+    next.push(Tok::Sym(','));
+    next.extend_from_slice(&tokens[op.end..right]);
+    next.push(Tok::Sym(')'));
+    next.push(Tok::Sym(')'));
+    next.extend_from_slice(&tokens[right..]);
+    tokens = next;
+    from = 0;
+  }
+  tokens
+}
+
+/// The type starting at `first`, after its precision, and the index after
+/// it.
+fn declared_type_from(
+  tokens: &[Tok],
+  first: usize,
+) -> Option<(TypeKind, usize)> {
+  let mut type_at = first;
   while matches!(&tokens[type_at], Tok::Ident(word) if is_precision_word(word))
   {
     type_at = next_significant(tokens, type_at + 1)?;
@@ -31779,5 +31845,23 @@ void main() {
       .unwrap_or_else(|error| panic!("{error}"));
     assert!(compiled.contains("== 5u"), "{compiled}");
     assert!(compiled.contains("== 0x5U"), "{compiled}");
+  }
+
+  #[test]
+  fn a_logical_operator_in_a_constant_is_all_or_any() {
+    let caps = ShaderCaps::default();
+    let fragment = "#version 300 es\nprecision mediump float;\nconst bool t = true;\nconst bool a = t && !false || false;\nbool g = 1.0 > 0.0 && (t || a);\nfloat h = t && a ? 1.0 : 0.0;\nout vec4 o;\nvoid main() { const bool l = a && t; o = vec4(g && l ? h : 0.0); }\n";
+    let compiled = compile_shader(fragment, Stage::Fragment, true, caps)
+      .unwrap_or_else(|error| panic!("{error}"));
+    let flat = normalize_ws(&compiled);
+    assert!(
+      flat.contains("const bool a = any(bvec2(all(bvec2(t ,"),
+      "{compiled}"
+    );
+    assert!(flat.contains("bool g = all(bvec2("), "{compiled}");
+    assert!(flat.contains("float h = mix("), "{compiled}");
+    let es1 = "precision mediump float;\nconst bool t = true;\nconst bool a = t && !false;\nvoid main() { gl_FragColor = vec4(a ? 1.0 : 0.0); }\n";
+    compile_shader(es1, Stage::Fragment, false, caps)
+      .unwrap_or_else(|error| panic!("{error}"));
   }
 }
