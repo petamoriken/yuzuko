@@ -166,6 +166,7 @@
   "conformance/glsl/misc/global-variable-init.html": true,
   "conformance/glsl/misc/non-ascii-comments.vert.html": true,
   "conformance/glsl/misc/non-ascii.vert.html": true,
+  "conformance/glsl/misc/shader-uniform-packing-restrictions.html": true,
   "conformance/glsl/misc/shader-with-comma-assignment.html": true,
   "conformance/glsl/misc/shader-with-comma-conditional-assignment.html": true,
   "conformance/glsl/misc/shader-with-global-variable-precision-mismatch.html": true,

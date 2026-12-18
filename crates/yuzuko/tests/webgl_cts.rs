@@ -203,6 +203,7 @@ const ENROLLED: &[&str] = &[
   "conformance/glsl/misc/global-variable-init.html",
   "conformance/glsl/misc/non-ascii-comments.vert.html",
   "conformance/glsl/misc/non-ascii.vert.html",
+  "conformance/glsl/misc/shader-uniform-packing-restrictions.html",
   "conformance/glsl/misc/shader-with-comma-assignment.html",
   "conformance/glsl/misc/shader-with-comma-conditional-assignment.html",
   "conformance/glsl/misc/shader-with-global-variable-precision-mismatch.html",

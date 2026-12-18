@@ -1624,8 +1624,10 @@ fn varying_slots(
     }
     if count_slot && varying_name_used(tokens, var_name, name_at)? {
       // Uniforms pack one past the largest integer literal index. A
-      // varying, and any other index, keeps the declared length.
-      let packed = if !require_literal_length && count > 1 {
+      // varying, any other index, and an array whose declared length alone
+      // exceeds the uniform rows keep the declared length.
+      let oversized = rows.saturating_mul(count) > MAX_UNIFORM_VECTORS;
+      let packed = if !require_literal_length && count > 1 && !oversized {
         match array_index_use(tokens, var_name) {
           IndexUse::Max(index) => index.saturating_add(1).min(count).max(1),
           IndexUse::Dynamic | IndexUse::None => count,
@@ -25592,7 +25594,7 @@ mod tests {
     .expect("an unread uniform array is not packed");
     let (_, _, plan) = link(
       vertex_plain,
-      "precision mediump float;\nuniform vec4 colora[512];\nvoid main(){ gl_FragColor = colora[5]; }\n",
+      "precision mediump float;\nuniform vec4 colora[200];\nuniform vec4 colorb[200];\nvoid main(){ gl_FragColor = colora[5] + colorb[1]; }\n",
     )
     .expect("a constant index stays under the uniform limit");
     let colora = plan
@@ -25600,8 +25602,16 @@ mod tests {
       .iter()
       .find(|member| member.name == "colora")
       .expect("colora");
-    assert_eq!(colora.count, 512);
+    assert_eq!(colora.count, 200);
     assert_eq!(colora.active, 6);
+    // WebGL rejects an array whose declared length alone is over the limit,
+    // whichever element is read.
+    let over = link(
+      vertex_plain,
+      "precision mediump float;\nuniform vec4 colora[257];\nvoid main(){ gl_FragColor = colora[0]; }\n",
+    )
+    .expect_err("257 vec4 read at a constant index");
+    assert!(over.contains("MAX_UNIFORM_VECTORS"), "{over}");
 
     let bool_array = "attribute vec4 a_position;\nvarying vec4 v_varying;\nuniform bool u_uniform[127];\nvoid main() {\n  v_varying = vec4(float(u_uniform[126]), 0.0, 0.0, 0.0);\n  gl_Position = a_position;\n}\n";
     link(bool_array, varying_fragment).expect("127 bool uniforms");
