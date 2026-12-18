@@ -18918,9 +18918,11 @@ fn grouping_comma(tokens: &[Tok], start: usize, end: usize) -> bool {
   while index < end && index < tokens.len() {
     match &tokens[index] {
       Tok::Sym('(') => {
-        let call = prev_significant(tokens, index).is_some_and(
-          |at| matches!(&tokens[at], Tok::Ident(name) if is_call_name(name)),
-        );
+        // `float[2](...)` constructs an array, so its commas are arguments.
+        let call = prev_significant(tokens, index).is_some_and(|at| {
+          matches!(&tokens[at], Tok::Ident(name) if is_call_name(name))
+            || matches!(tokens[at], Tok::Sym(']'))
+        });
         calls.push(call);
       }
       Tok::Sym(')') => {
@@ -31963,5 +31965,17 @@ void main() {
     assert!(flat.contains("const float y = w.y;"), "{compiled}");
     assert!(flat.contains("(m * vec2(0.0, 1.0))"), "{compiled}");
     assert!(flat.contains("(m * vec2(0.0, 1.0)).z + w.z"), "{compiled}");
+  }
+
+  #[test]
+  fn a_constant_array_is_built_with_an_array_constructor() {
+    let caps = ShaderCaps::default();
+    let fragment = "#version 300 es\nprecision mediump float;\nconst float a[2] = float[2](1.0, 2.0);\nconst float[2] b = float[](3.0, 4.0);\nout vec4 o;\nvoid main() { o = vec4(a[1], b[0], 0.0, 1.0); }\n";
+    compile_shader(fragment, Stage::Fragment, true, caps)
+      .unwrap_or_else(|error| panic!("{error}"));
+    let sequence = "#version 300 es\nprecision mediump float;\nconst float a = (1.0, 2.0);\nout vec4 o;\nvoid main() { o = vec4(a); }\n";
+    let error = compile_shader(sequence, Stage::Fragment, true, caps)
+      .expect_err("sequence");
+    assert!(error.contains("sequence operator"), "{error}");
   }
 }
