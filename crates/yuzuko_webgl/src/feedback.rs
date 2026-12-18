@@ -12,7 +12,13 @@ const SEPARATE_COMPONENTS: u32 = 16;
 
 #[derive(Clone, Debug)]
 pub(crate) enum FeedbackSlot {
-  Value { name: String, type_name: String },
+  /// `exprs` read each captured element in the vertex shader. A struct
+  /// varying's field `v.k` is the output `yz_v_k`.
+  Value {
+    name: String,
+    type_name: String,
+    exprs: Vec<String>,
+  },
   Skip(u32),
   Next,
 }
@@ -98,7 +104,11 @@ pub(crate) fn resolve(
       slots.push(FeedbackSlot::Next);
       continue;
     }
-    let (type_name, components) = varying_type(name, outputs)?;
+    let Captured {
+      type_name,
+      components,
+      exprs,
+    } = varying_type(name, outputs)?;
     if interleaved {
       let total = buffers.last().copied().unwrap_or(0) + components;
       if total > INTERLEAVED_LIMIT {
@@ -124,6 +134,7 @@ pub(crate) fn resolve(
     slots.push(FeedbackSlot::Value {
       name: name.clone(),
       type_name,
+      exprs,
     });
   }
   if buffers.is_empty() {
@@ -147,7 +158,7 @@ pub(crate) fn build_capture(
   let mut body = String::new();
   let mut inputs = Vec::new();
   let mut outputs = Vec::new();
-  for line in job.source.lines() {
+  for line in job.source.lines().flat_map(split_io_declarations) {
     let trimmed = line.trim();
     // The capture header declares the point size.
     if trimmed.starts_with("#version")
@@ -377,6 +388,30 @@ struct IoDecl {
   name: String,
 }
 
+/// A source line can hold several `layout(location = n)` declarations and
+/// other code. Each declaration becomes its own line.
+fn split_io_declarations(line: &str) -> Vec<&str> {
+  const MARK: &str = "layout(location";
+  let mut parts = Vec::new();
+  let mut rest = line;
+  while let Some(at) = rest.find(MARK) {
+    if !rest[..at].trim().is_empty() {
+      parts.push(&rest[..at]);
+    }
+    let declaration = &rest[at..];
+    let Some(end) = declaration.find(';') else {
+      parts.push(declaration);
+      return parts;
+    };
+    parts.push(&declaration[..=end]);
+    rest = &declaration[end + 1..];
+  }
+  if parts.is_empty() || !rest.trim().is_empty() {
+    parts.push(rest);
+  }
+  parts
+}
+
 fn parse_io(line: &str) -> Option<IoDecl> {
   let rest = line.trim().strip_prefix("layout(location")?;
   let rest = rest.trim_start().strip_prefix('=')?.trim_start();
@@ -513,8 +548,14 @@ fn capture_block(resolved: &Resolved) -> Result<String, String> {
         component = 0;
       }
       FeedbackSlot::Skip(count) => component += count,
-      FeedbackSlot::Value { name, type_name } => {
-        let exprs = store_exprs(type_name, name)?;
+      FeedbackSlot::Value {
+        type_name, exprs, ..
+      } => {
+        let mut stores = Vec::new();
+        for expr in exprs {
+          stores.extend(store_exprs(type_name, expr)?);
+        }
+        let exprs = stores;
         let stride = resolved.buffers.get(buffer).copied().unwrap_or(0);
         for expr in exprs {
           lines.push(format!(
@@ -654,30 +695,87 @@ fn component_count(type_name: &str) -> Result<u32, String> {
     .ok_or_else(|| format!("unsupported attribute {type_name}"))
 }
 
-fn varying_type(
-  name: &str,
-  outputs: &[IoVar],
-) -> Result<(String, u32), String> {
-  if name == "gl_Position" {
-    return Ok(("vec4".to_string(), 4));
+/// A captured varying: its element type, its total component count, and
+/// the expression that reads each element.
+struct Captured {
+  type_name: String,
+  components: u32,
+  exprs: Vec<String>,
+}
+
+fn varying_type(name: &str, outputs: &[IoVar]) -> Result<Captured, String> {
+  let missing = || format!("varying {name} is not a vertex output");
+  if name == "gl_Position" || name == "gl_PointSize" {
+    let (type_name, components) = if name == "gl_Position" {
+      ("vec4", 4)
+    } else {
+      ("float", 1)
+    };
+    return Ok(Captured {
+      type_name: type_name.to_string(),
+      components,
+      exprs: vec![name.to_string()],
+    });
   }
-  if name == "gl_PointSize" {
-    return Ok(("float".to_string(), 1));
-  }
-  let bare = name.strip_suffix("[0]").unwrap_or(name);
-  let Some(output) = outputs
-    .iter()
-    .find(|output| output.name == name || output.name == bare)
-  else {
-    return Err(format!("varying {name} is not a vertex output"));
+  // `v.k` names a field of a struct varying, which is its own output.
+  let path = match name.split_once('.') {
+    Some((base, field)) if !field.contains('.') => format!("yz_{base}_{field}"),
+    Some(_) => return Err(missing()),
+    None => name.to_string(),
   };
-  let components = varying_components(&output.type_name).ok_or_else(|| {
-    format!(
-      "varying {name} has an unsupported type {}",
-      output.type_name
-    )
+  // `a[1]` names one element of an array.
+  let (root, index) =
+    match path.strip_suffix(']').and_then(|head| head.split_once('[')) {
+      Some((root, index)) => {
+        let index: u32 = index.parse().map_err(|_| missing())?;
+        (root.to_string(), Some(index))
+      }
+      None => (path.clone(), None),
+    };
+  let (type_name, elements) =
+    if let Some(output) = outputs.iter().find(|output| output.name == root) {
+      (output.type_name.clone(), output.elements.max(1))
+    } else {
+      // A matrix output is its columns, `m_yz_c0` and on. The shader
+      // keeps the matrix itself under its name.
+      let columns: Vec<&IoVar> = (0..4)
+        .map_while(|column| {
+          let wanted = format!("{root}_yz_c{column}");
+          outputs.iter().find(|output| output.name == wanted)
+        })
+        .collect();
+      let first = columns.first().ok_or_else(missing)?;
+      let rows = match first.type_name.as_str() {
+        "vec2" => 2,
+        "vec3" => 3,
+        "vec4" => 4,
+        _ => return Err(missing()),
+      };
+      let type_name = if columns.len() == rows {
+        format!("mat{rows}")
+      } else {
+        format!("mat{}x{rows}", columns.len())
+      };
+      (type_name, first.elements.max(1))
+    };
+  let exprs = match index {
+    Some(index) if index >= elements => return Err(missing()),
+    // A varying that is not an array is not named with an index.
+    Some(0) if elements == 1 => vec![root],
+    Some(index) => vec![format!("{root}[{index}]")],
+    None if elements > 1 => {
+      (0..elements).map(|at| format!("{root}[{at}]")).collect()
+    }
+    None => vec![root],
+  };
+  let each = varying_components(&type_name).ok_or_else(|| {
+    format!("varying {name} has an unsupported type {type_name}")
   })?;
-  Ok((output.type_name.clone(), components))
+  Ok(Captured {
+    type_name,
+    components: each * exprs.len() as u32,
+    exprs,
+  })
 }
 
 pub(crate) fn varying_components(type_name: &str) -> Option<u32> {

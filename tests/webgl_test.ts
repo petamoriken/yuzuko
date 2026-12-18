@@ -3884,6 +3884,60 @@ Yuzuko.test("samplers, syncs, clearBuffer, and fragment outputs", () => {
   assert(!("fenceSync" in gl1), "webgl1 sync");
 });
 
+Yuzuko.test("transform feedback captures arrays, matrices, and struct fields", () => {
+  const gl = new OffscreenCanvas(1, 1).getContext("webgl2");
+  assert(gl, "context");
+  const program = gl.createProgram();
+  assert(program, "program");
+  for (
+    const [type, source] of [
+      [
+        gl.VERTEX_SHADER,
+        "#version 300 es\nstruct S { float f; float a[2]; };\nout float b[2]; out mat2 m; out S s;\n"
+        + "void main(){ b[0] = 1.0; b[1] = 2.0; m = mat2(3.0, 4.0, 5.0, 6.0); s.f = 7.0; s.a[0] = 8.0; s.a[1] = 9.0;\n"
+        + "gl_Position = vec4(0.0, 0.0, 0.0, 1.0); gl_PointSize = 1.0; }\n",
+      ],
+      [
+        gl.FRAGMENT_SHADER,
+        "#version 300 es\nprecision mediump float;\nstruct S { float f; float a[2]; };\n"
+        + "in float b[2]; in mat2 m; in S s;\nout vec4 o;\nvoid main(){ o = vec4(b[0] + m[0][0] + s.f); }\n",
+      ],
+    ] as const
+  ) {
+    const shader = gl.createShader(type);
+    assert(shader, "shader");
+    gl.shaderSource(shader, source);
+    gl.compileShader(shader);
+    gl.attachShader(program, shader);
+  }
+  const names = ["b", "m", "s.f", "s.a[1]", "b[0]"];
+  gl.transformFeedbackVaryings(program, names, gl.INTERLEAVED_ATTRIBS);
+  gl.linkProgram(program);
+  assert(
+    gl.getProgramParameter(program, gl.LINK_STATUS) === true,
+    gl.getProgramInfoLog(program),
+  );
+  const sizes = names.map((_, index) => {
+    const varying = gl.getTransformFeedbackVarying(program, index);
+    return varying?.size ?? 0;
+  });
+  equal(sizes, [2, 1, 1, 1, 1], "sizes");
+  gl.useProgram(program);
+  const captured = gl.createBuffer();
+  gl.bindBuffer(gl.TRANSFORM_FEEDBACK_BUFFER, captured);
+  gl.bufferData(gl.TRANSFORM_FEEDBACK_BUFFER, 36, gl.DYNAMIC_READ);
+  gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, captured);
+  gl.enable(gl.RASTERIZER_DISCARD);
+  gl.beginTransformFeedback(gl.POINTS);
+  gl.drawArrays(gl.POINTS, 0, 1);
+  gl.endTransformFeedback();
+  gl.disable(gl.RASTERIZER_DISCARD);
+  const values = new Float32Array(9);
+  gl.getBufferSubData(gl.TRANSFORM_FEEDBACK_BUFFER, 0, values);
+  equal([...values], [1, 2, 3, 4, 5, 6, 7, 9, 1], "captured");
+  assert(gl.getError() === gl.NO_ERROR, "error");
+});
+
 Yuzuko.test("queries, transform feedback, and compressed 3D", () => {
   const gl = new OffscreenCanvas(4, 4).getContext("webgl2");
   assert(gl, "context");

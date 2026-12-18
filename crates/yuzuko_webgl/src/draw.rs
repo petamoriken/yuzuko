@@ -3871,9 +3871,13 @@ impl Engine {
         size: 1,
         type_: 0,
       },
-      crate::feedback::FeedbackSlot::Value { name, type_name } => ActiveInfo {
+      crate::feedback::FeedbackSlot::Value {
         name,
-        size: 1,
+        type_name,
+        exprs,
+      } => ActiveInfo {
+        name,
+        size: exprs.len() as i32,
         type_: glsl::type_enum(&type_name).unwrap_or(0),
       },
     })
