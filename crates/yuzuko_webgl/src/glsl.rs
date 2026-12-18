@@ -34127,5 +34127,13 @@ void main() {
       compile_shader(&shader(body), Stage::Fragment, true, caps)
         .expect_err(body);
     }
+    // Deviation: an instance array is not supported.
+    let array = "#version 300 es\nprecision mediump float;\nuniform B { vec4 v; } b[2];\nout vec4 o;\nvoid main() { o = b[1].v; }\n";
+    let error = compile_shader(array, Stage::Fragment, true, caps)
+      .expect_err("a uniform block instance array");
+    assert!(
+      error.contains("expected ';' after a uniform block"),
+      "{error}"
+    );
   }
 }
