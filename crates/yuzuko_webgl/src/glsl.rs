@@ -677,6 +677,7 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   // An ESSL variable, function, or struct with that name takes another.
   let tokens = rename_desktop_keywords(&tokens, input.plan, language.essl3);
   let tokens = rename_shadowed_locals(&tokens, input.plan);
+  let tokens = fold_const_ternaries(&tokens)?;
   let tokens = flatten_struct_varyings(&tokens, input.plan, input.stage)?;
   let (tokens, compared, compared_arrays) =
     lower_struct_equality(tokens, input.plan);
@@ -8312,6 +8313,171 @@ fn record_plain_fields(
     }
     break;
   }
+}
+
+/// naga lowers `?:` to a branch, which is not a constant expression, so
+/// `const float x = c ? a : b;` failed to compile. An initializer that is
+/// one choice, or a chain of them, becomes `mix` with a boolean selector,
+/// which naga folds. naga folds neither `int(bool)` nor an index into a
+/// constant matrix, so a boolean choice goes through `float`, and a matrix
+/// choice is `a * float(c) + b * (1.0 - float(c))`. A choice inside a
+/// larger expression, or of a struct or array, is left as written.
+fn fold_const_ternaries(tokens: &[Tok]) -> Result<Vec<Tok>, String> {
+  let mut out = Vec::with_capacity(tokens.len());
+  let mut parens = 0i32;
+  let mut index = 0;
+  while index < tokens.len() {
+    match &tokens[index] {
+      Tok::Sym('(') => parens += 1,
+      Tok::Sym(')') => parens -= 1,
+      _ => {}
+    }
+    let is_const =
+      matches!(&tokens[index], Tok::Ident(word) if word == "const");
+    if !(is_const && parens == 0) {
+      out.push(tokens[index].clone());
+      index += 1;
+      continue;
+    }
+    let Some((ty, mut cursor)) = const_declared_type(tokens, index) else {
+      out.push(tokens[index].clone());
+      index += 1;
+      continue;
+    };
+    out.extend_from_slice(&tokens[index..cursor]);
+    // Each declarator: `name`, `name[...]`, or `name = init`, up to `;`.
+    loop {
+      let end = const_declarator_end(tokens, cursor);
+      let equals = (cursor..end).find(|&at| {
+        matches!(tokens[at], Tok::Sym('='))
+          && !matches!(tokens.get(at + 1), Some(Tok::Sym('=')))
+          && !matches!(
+            tokens.get(at.wrapping_sub(1)),
+            Some(Tok::Sym('=' | '!' | '<' | '>'))
+          )
+      });
+      let array = (cursor..equals.unwrap_or(end))
+        .any(|at| matches!(tokens[at], Tok::Sym('[')));
+      match equals {
+        Some(eq) if !array => {
+          out.extend_from_slice(&tokens[cursor..=eq]);
+          let init = &tokens[eq + 1..end];
+          match ternary_as_mix(init, &ty) {
+            Some(text) => {
+              out.push(Tok::Space(" ".to_string()));
+              out.extend(tokenize(&text)?);
+            }
+            None => out.extend_from_slice(init),
+          }
+        }
+        _ => out.extend_from_slice(&tokens[cursor..end]),
+      }
+      let Some(sep) = tokens.get(end) else {
+        cursor = end;
+        break;
+      };
+      out.push(sep.clone());
+      cursor = end + 1;
+      if !matches!(sep, Tok::Sym(',')) {
+        break;
+      }
+    }
+    index = cursor;
+  }
+  Ok(out)
+}
+
+/// The type after `const` and its qualifiers, and the index after it.
+fn const_declared_type(tokens: &[Tok], at: usize) -> Option<(TypeKind, usize)> {
+  let mut type_at = next_significant(tokens, at + 1)?;
+  while matches!(&tokens[type_at], Tok::Ident(word) if is_precision_word(word))
+  {
+    type_at = next_significant(tokens, type_at + 1)?;
+  }
+  let Tok::Ident(name) = &tokens[type_at] else {
+    return None;
+  };
+  let ty = classify_type(name)?;
+  if matches!(ty, TypeKind::Sampler(_) | TypeKind::Struct) {
+    return None;
+  }
+  // `float[2] x` declares arrays.
+  let next = next_significant(tokens, type_at + 1)?;
+  if matches!(tokens[next], Tok::Sym('[')) {
+    return None;
+  }
+  Some((ty, type_at + 1))
+}
+
+/// The top-level `,` or `;` that ends the declarator starting at `start`.
+fn const_declarator_end(tokens: &[Tok], start: usize) -> usize {
+  let mut depth = 0i32;
+  for (at, token) in tokens.iter().enumerate().skip(start) {
+    match token {
+      Tok::Sym('(' | '[' | '{') => depth += 1,
+      Tok::Sym(')' | ']' | '}') => depth -= 1,
+      Tok::Sym(',' | ';') if depth == 0 => return at,
+      _ => {}
+    }
+  }
+  tokens.len()
+}
+
+/// `c ? a : b` at the top of `init`, split into its three parts.
+fn split_ternary(init: &[Tok]) -> Option<(&[Tok], &[Tok], &[Tok])> {
+  let init = strip_wrapping_parens(init);
+  let mut depth = 0i32;
+  let mut question = None;
+  let mut pending = 0;
+  for (at, token) in init.iter().enumerate() {
+    match token {
+      Tok::Sym('(' | '[') => depth += 1,
+      Tok::Sym(')' | ']') => depth -= 1,
+      Tok::Sym('?') if depth == 0 => {
+        if question.is_none() {
+          question = Some(at);
+        } else {
+          pending += 1;
+        }
+      }
+      Tok::Sym(':') if depth == 0 && question.is_some() => {
+        if pending == 0 {
+          let q = question?;
+          return Some((&init[..q], &init[q + 1..at], &init[at + 1..]));
+        }
+        pending -= 1;
+      }
+      _ => {}
+    }
+  }
+  None
+}
+
+fn ternary_as_mix(init: &[Tok], ty: &TypeKind) -> Option<String> {
+  let (cond, when_true, when_false) = split_ternary(init)?;
+  let branch = |part: &[Tok]| {
+    ternary_as_mix(part, ty)
+      .unwrap_or_else(|| format!("({})", emit_tokens(part).trim()))
+  };
+  let c = format!("({})", emit_tokens(cond).trim());
+  let (a, b) = (branch(when_true), branch(when_false));
+  Some(match *ty {
+    TypeKind::Scalar(Scalar::Bool) => {
+      format!("(mix(float{b}, float{a}, {c}) != 0.0)")
+    }
+    TypeKind::Scalar(_) => format!("mix({b}, {a}, {c})"),
+    TypeKind::Vector {
+      scalar: Scalar::Bool,
+      size,
+    } => format!("bvec{size}(mix(vec{size}{b}, vec{size}{a}, bvec{size}{c}))"),
+    TypeKind::Vector { size, .. } => {
+      format!("mix({b}, {a}, bvec{size}{c})")
+    }
+    TypeKind::Matrix { .. } => {
+      format!("({a} * float{c} + {b} * (1.0 - float{c}))")
+    }
+    TypeKind::Sampler(_) | TypeKind::Struct => return None,
+  })
 }
 
 /// A vertex output or fragment input of a struct type.
@@ -31592,6 +31758,17 @@ void main() {
     assert!(compiled.contains("((2.0) * (3.0))"), "{compiled}");
     assert!(compiled.contains("yz_dot_scalar(x"), "{compiled}");
     assert!(compiled.contains("((1.0) * (1.0))"), "{compiled}");
+  }
+
+  #[test]
+  fn a_constant_choice_becomes_a_mix() {
+    let caps = ShaderCaps::default();
+    let fragment = "#version 300 es\nprecision mediump float;\nconst bool c = 2.0 > 1.0;\nconst float x = c ? 1.0 : 0.0, y = 2.0;\nconst vec2 v = (c ? vec2(1.0) : !c ? vec2(0.5) : vec2(0.0));\nconst bvec2 b = c ? bvec2(true, false) : bvec2(false);\nconst mat2 m = c ? mat2(1.0) : mat2(0.0);\nconst int i = c ? 1 : 0;\nout vec4 o;\nvoid main() { const float l = c ? 0.5 : 0.25; o = vec4(x + y + l, v + m[0], float(b.x) + float(i)); }\n";
+    let compiled = compile_shader(fragment, Stage::Fragment, true, caps)
+      .unwrap_or_else(|error| panic!("{error}"));
+    assert!(compiled.contains("mix((0.0), (1.0), (c))"), "{compiled}");
+    assert!(compiled.contains("(mat2(1.0)) * float(c)"), "{compiled}");
+    assert!(!compiled.contains('?'), "{compiled}");
   }
 
   #[test]
