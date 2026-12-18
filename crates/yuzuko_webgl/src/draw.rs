@@ -5454,6 +5454,7 @@ fn reflect(
         BlockLeaf {
           name: format!("{prefix}{}", member.name),
           declared,
+          array: Some(member.count > 0),
           block: index,
         },
         found.ty,
@@ -5499,6 +5500,8 @@ struct BlockLeaf {
   /// The declared type when it is known and not a struct. The block may
   /// store another.
   declared: Option<glsl::TypeKind>,
+  /// Whether the declaration is an array, when that is known.
+  array: Option<bool>,
   block: usize,
 }
 
@@ -5528,6 +5531,7 @@ fn expand_block_member(
           BlockLeaf {
             name: format!("{}.{field}", leaf.name),
             declared,
+            array: None,
             block: leaf.block,
           },
           member.ty,
@@ -5550,6 +5554,7 @@ fn expand_block_member(
           BlockLeaf {
             name: format!("{}[{at}]", leaf.name),
             declared: None,
+            array: None,
             block: leaf.block,
           },
           *base,
@@ -5558,7 +5563,16 @@ fn expand_block_member(
       }
     }
     _ => {
-      let (mut kind, count, stride, array) = describe(module, ty);
+      let (mut kind, mut count, mut stride, mut array) = describe(module, ty);
+      // A two-row matrix is stored as `vec4` columns.
+      if let Some(columns) =
+        leaf.declared.and_then(glsl::two_row_matrix_columns)
+      {
+        let columns = u32::from(columns);
+        count = (count / columns).max(1);
+        stride = columns * 16;
+        array = leaf.array.unwrap_or(count > 1);
+      }
       if let Some(declared) = leaf.declared
         && let Some(declared_kind) = block_member_kind(declared)
       {

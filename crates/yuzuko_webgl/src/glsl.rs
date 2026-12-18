@@ -768,6 +768,7 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
     inject_clip_z(&mut tokens, input.caps.draw_buffers);
   }
   inject_block_layouts(&mut tokens, input.plan)?;
+  let tokens = rewrite_block_storage(&tokens, input.plan);
   let tokens = rewrite_two_row_uniforms(&tokens, input.plan);
   let mut tokens = rewrite_strided_arrays(&tokens, input.plan);
   let broadcast = input.stage == Stage::Fragment
@@ -912,6 +913,7 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   for def in &input.plan.structs {
     source.push_str(&struct_array_helpers(def));
   }
+  source.push_str(&block_column_loaders(input.plan));
   if input.plan.default_binding.is_some() && !extracted.members.is_empty() {
     source.push_str(&emit_default_block(input.plan));
     source.push_str(&two_row_array_loaders(input.plan));
@@ -2833,13 +2835,20 @@ fn stored_bool_structs(plan: &Plan) -> HashSet<String> {
     }
   }
   let mut stored = HashSet::new();
+  let block_structs = plan
+    .blocks
+    .iter()
+    .flat_map(|block| &block.members)
+    .filter(|member| member.ty == TypeKind::Struct)
+    .map(|member| &member.type_name);
   let mut pending: Vec<String> = plan
     .members
     .iter()
-    .filter(|member| {
-      member.ty == TypeKind::Struct && with_bool.contains(&member.type_name)
-    })
-    .map(|member| member.type_name.clone())
+    .filter(|member| member.ty == TypeKind::Struct)
+    .map(|member| &member.type_name)
+    .chain(block_structs)
+    .filter(|name| with_bool.contains(*name))
+    .cloned()
     .collect();
   while let Some(name) = pending.pop() {
     if !stored.insert(name.clone()) {
@@ -3007,6 +3016,332 @@ fn std140_array_swizzle(ty: TypeKind) -> Option<&'static str> {
     TypeKind::Scalar(_) => Some("x"),
     TypeKind::Vector { size: 2, .. } => Some("xy"),
     _ => None,
+  }
+}
+
+/// How a uniform block stores a member whose type is not host-shareable
+/// or whose Metal layout differs from std140.
+enum BlockStore {
+  /// A two-row matrix held as `vec4` columns.
+  Columns {
+    columns: u8,
+    type_name: &'static str,
+  },
+  /// An array of scalars or 2-component vectors held in `vec4` slots,
+  /// read through the swizzle. A boolean element has its size.
+  Slots {
+    slot: &'static str,
+    swizzle: &'static str,
+    boolean: Option<u8>,
+  },
+  /// A boolean of this size held as an integer.
+  Bool(u8),
+  /// A struct held as its `yz_std_` copy.
+  Struct,
+}
+
+fn block_store(
+  member: &BlockMember,
+  stored: &HashSet<String>,
+) -> Option<BlockStore> {
+  if let Some((columns, type_name)) = two_row_matrix(member.ty) {
+    return Some(BlockStore::Columns { columns, type_name });
+  }
+  if member.count > 0
+    && let Some(slot) = std140_array_slot(member.ty)
+    && let Some(swizzle) = std140_array_swizzle(member.ty)
+  {
+    return Some(BlockStore::Slots {
+      slot,
+      swizzle,
+      boolean: bool_type_size(&member.type_name),
+    });
+  }
+  if let Some(size) = bool_type_size(&member.type_name) {
+    return Some(BlockStore::Bool(size));
+  }
+  (member.ty == TypeKind::Struct && stored.contains(&member.type_name))
+    .then_some(BlockStore::Struct)
+}
+
+/// The declaration of a uniform block member as the block stores it.
+fn block_member_storage(
+  member: &BlockMember,
+  stored: &HashSet<String>,
+) -> String {
+  let array = |count: u32| {
+    if count > 0 {
+      format!("[{count}]")
+    } else {
+      String::new()
+    }
+  };
+  match block_store(member, stored) {
+    Some(BlockStore::Columns { columns, .. }) => format!(
+      "vec4 {}[{}]",
+      member.name,
+      u32::from(columns) * member.count.max(1)
+    ),
+    Some(BlockStore::Slots { slot, .. }) => {
+      format!("{slot} {}{}", member.name, array(member.count))
+    }
+    Some(BlockStore::Bool(_)) => format!(
+      "{} {}{}",
+      host_shareable_type(&member.type_name),
+      member.name,
+      array(member.count)
+    ),
+    Some(BlockStore::Struct) => format!(
+      "yz_std_{} {}{}",
+      member.type_name,
+      member.name,
+      array(member.count)
+    ),
+    None => {
+      format!(
+        "{} {}{}",
+        member.type_name,
+        member.name,
+        array(member.count)
+      )
+    }
+  }
+}
+
+fn block_column_loader(block: &str, member: &str) -> String {
+  format!("yz_columns_{block}_{member}")
+}
+
+/// One function per array of two-row matrices in a uniform block. It
+/// rebuilds an element from its columns, so the index runs once.
+fn block_column_loaders(plan: &Plan) -> String {
+  let mut source = String::new();
+  for block in &plan.blocks {
+    for member in &block.members {
+      let Some((columns, type_name)) = two_row_matrix(member.ty) else {
+        continue;
+      };
+      if member.count == 0 {
+        continue;
+      }
+      let reads = (0..columns)
+        .map(|column| format!("s[i * {columns} + {column}].xy"))
+        .collect::<Vec<_>>()
+        .join(", ");
+      source.push_str(&format!(
+        "{type_name} {}(vec4 s[{}], int i) {{ return {type_name}({reads}); }}\n",
+        block_column_loader(&block.name, &member.name),
+        u32::from(columns) * member.count
+      ));
+    }
+  }
+  source
+}
+
+/// Stores each uniform block member std140 and Metal lay out alike, and
+/// converts every read back to the declared type. naga rejects `bool` and
+/// a two-row matrix in a uniform block, and Metal packs a `float` or
+/// `vec2` array tightly where std140 gives each element 16 bytes.
+fn rewrite_block_storage(tokens: &[Tok], plan: &Plan) -> Vec<Tok> {
+  let stored = stored_bool_structs(plan);
+  let converted = |block: &BlockUniform| {
+    block
+      .members
+      .iter()
+      .any(|member| block_store(member, &stored).is_some())
+  };
+  if !plan.blocks.iter().any(converted) {
+    return tokens.to_vec();
+  }
+  let mut names = HashSet::new();
+  for block in plan.blocks.iter().filter(|block| converted(block)) {
+    match &block.instance {
+      Some(instance) => {
+        names.insert(instance.clone());
+      }
+      None => names.extend(block.members.iter().map(|m| m.name.clone())),
+    }
+  }
+  let local = local_shadows(tokens, &names, &plan.structs);
+  let context = BlockRewrite {
+    tokens,
+    plan,
+    stored: &stored,
+    local: &local,
+  };
+  let mut out = Vec::with_capacity(tokens.len());
+  context.rewrite(0, tokens.len(), &mut out);
+  out
+}
+
+struct BlockRewrite<'a> {
+  tokens: &'a [Tok],
+  plan: &'a Plan,
+  stored: &'a HashSet<String>,
+  local: &'a [bool],
+}
+
+impl BlockRewrite<'_> {
+  fn rewrite(&self, start: usize, end: usize, out: &mut Vec<Tok>) {
+    let tokens = self.tokens;
+    let mut i = start;
+    while i < end {
+      if let Some(next) = self.declaration(i, out) {
+        i = next;
+        continue;
+      }
+      if let Some(next) = self.read(i, end, out) {
+        i = next;
+        continue;
+      }
+      out.push(tokens[i].clone());
+      i += 1;
+    }
+  }
+
+  /// `uniform Name { ... }` with its members as the block stores them.
+  fn declaration(&self, i: usize, out: &mut Vec<Tok>) -> Option<usize> {
+    let tokens = self.tokens;
+    if !matches!(&tokens[i], Tok::Ident(word) if word == "uniform") {
+      return None;
+    }
+    let name_at = next_significant(tokens, i + 1)?;
+    let Tok::Ident(name) = &tokens[name_at] else {
+      return None;
+    };
+    let block = self.plan.blocks.iter().find(|block| block.name == *name)?;
+    let open = next_significant(tokens, name_at + 1)
+      .filter(|at| matches!(tokens[*at], Tok::Sym('{')))?;
+    let close = matching_close(tokens, open)?;
+    let body = block
+      .members
+      .iter()
+      .map(|member| format!(" {};", block_member_storage(member, self.stored)))
+      .collect::<String>();
+    out.extend(tokens[i..=open].iter().cloned());
+    out.extend(tokenize(&format!("{body} ")).unwrap_or_default());
+    out.push(Tok::Sym('}'));
+    Some(close + 1)
+  }
+
+  /// A read of a converted member, as `instance.member` or as the member's
+  /// own name.
+  fn read(&self, i: usize, end: usize, out: &mut Vec<Tok>) -> Option<usize> {
+    let tokens = self.tokens;
+    let Tok::Ident(name) = &tokens[i] else {
+      return None;
+    };
+    if self.local.get(i).copied().unwrap_or(false)
+      || prev_is_member(tokens, i)
+      || prev_is_declaration(tokens, i)
+    {
+      return None;
+    }
+    let (block, member, member_at) =
+      self
+        .plan
+        .blocks
+        .iter()
+        .find_map(|block| match &block.instance {
+          Some(instance) if instance == name => {
+            let dot = next_significant(tokens, i + 1)
+              .filter(|at| *at < end && matches!(tokens[*at], Tok::Sym('.')))?;
+            let at =
+              next_significant(tokens, dot + 1).filter(|at| *at < end)?;
+            let Tok::Ident(field) = &tokens[at] else {
+              return None;
+            };
+            let member =
+              block.members.iter().find(|member| member.name == *field)?;
+            Some((block, member, at))
+          }
+          None => {
+            let member =
+              block.members.iter().find(|member| member.name == *name)?;
+            Some((block, member, i))
+          }
+          _ => None,
+        })?;
+    let store = block_store(member, self.stored)?;
+    let base = emit_tokens(&tokens[i..=member_at]);
+    let mut next = member_at + 1;
+    let mut index = None;
+    if member.count > 0 {
+      if let Some(open) = next_significant(tokens, next)
+        .filter(|at| *at < end && matches!(tokens[*at], Tok::Sym('[')))
+      {
+        let close = matching_bracket(tokens, open).filter(|at| *at < end)?;
+        let mut inner = Vec::new();
+        self.rewrite(open + 1, close, &mut inner);
+        index = Some(emit_tokens(&inner));
+        next = close + 1;
+      } else if let Some(dot) = next_significant(tokens, next)
+        .filter(|at| *at < end && matches!(tokens[*at], Tok::Sym('.')))
+        && let Some(word) = next_significant(tokens, dot + 1)
+        && matches!(&tokens[word], Tok::Ident(word) if word == "length")
+      {
+        // The stored array has the declared length, except for columns.
+        if let BlockStore::Columns { .. } = store {
+          let open = next_significant(tokens, word + 1)
+            .filter(|at| matches!(tokens[*at], Tok::Sym('(')))?;
+          let close = next_significant(tokens, open + 1)
+            .filter(|at| matches!(tokens[*at], Tok::Sym(')')))?;
+          out
+            .extend(tokenize(&format!("{}", member.count)).unwrap_or_default());
+          return Some(close + 1);
+        }
+        out.extend(tokens[i..next].iter().cloned());
+        return Some(next);
+      }
+    }
+    let element = |at: &str| -> String {
+      let value = if member.count > 0 {
+        format!("{base}[{at}]")
+      } else {
+        base.clone()
+      };
+      match &store {
+        BlockStore::Columns { columns, type_name } => {
+          if member.count > 0 {
+            format!(
+              "{}({base}, int({at}))",
+              block_column_loader(&block.name, &member.name)
+            )
+          } else {
+            let reads = (0..*columns)
+              .map(|column| format!("{base}[{column}].xy"))
+              .collect::<Vec<_>>()
+              .join(", ");
+            format!("{type_name}({reads})")
+          }
+        }
+        BlockStore::Slots {
+          swizzle, boolean, ..
+        } => match boolean {
+          None => format!("{value}.{swizzle}"),
+          Some(1) => format!("({value}.x != 0)"),
+          Some(size) => {
+            format!("notEqual({value}.{swizzle}, ivec{size}(0))")
+          }
+        },
+        BlockStore::Bool(1) => format!("({value} != 0)"),
+        BlockStore::Bool(size) => format!("notEqual({value}, ivec{size}(0))"),
+        BlockStore::Struct => format!("yz_load_{}({value})", member.type_name),
+      }
+    };
+    let text = match (&index, member.count) {
+      (Some(at), _) => element(at),
+      (None, 0) => element(""),
+      (None, count) => {
+        let items = (0..count)
+          .map(|at| element(&at.to_string()))
+          .collect::<Vec<_>>()
+          .join(", ");
+        format!("{}[{count}]({items})", member.type_name)
+      }
+    };
+    out.extend(tokenize(&text).unwrap_or_default());
+    Some(next)
   }
 }
 
@@ -10625,7 +10960,7 @@ fn parse_uniform(
   if depth != 0 {
     return Err("unbalanced uniform block".to_string());
   }
-  let members = block_members(tokens, body_start, cursor - 1);
+  let members = block_members(tokens, body_start, cursor - 1, macros)?;
   let mut instance = None;
   if let Some(at) = next_significant(tokens, cursor)
     && let Tok::Ident(name) = &tokens[at]
@@ -10649,7 +10984,14 @@ fn parse_uniform(
 }
 
 /// Types and names inside a uniform block. Qualifiers are skipped.
-fn block_members(tokens: &[Tok], start: usize, end: usize) -> Vec<BlockMember> {
+/// Types and names inside a uniform block, one per declarator. Qualifiers
+/// are skipped. An array length that is not a constant is an error.
+fn block_members(
+  tokens: &[Tok],
+  start: usize,
+  end: usize,
+  macros: &HashMap<String, MacroDef>,
+) -> Result<Vec<BlockMember>, String> {
   let mut members = Vec::new();
   let mut i = start;
   while i < end {
@@ -10666,56 +11008,81 @@ fn block_members(tokens: &[Tok], start: usize, end: usize) -> Vec<BlockMember> {
     // A name that is not a type and not a qualifier names a struct.
     let ty = match classify_type(type_name) {
       Some(TypeKind::Sampler(_)) => {
+        return Err(format!("a uniform block cannot hold {type_name}"));
+      }
+      Some(ty) => ty,
+      None if is_precision_word(type_name) => {
         i = type_at + 1;
         continue;
       }
-      Some(ty) => ty,
-      None
-        if is_precision_word(type_name)
-          || matches!(
-            type_name.as_str(),
-            "layout" | "row_major" | "column_major"
-          ) =>
-      {
-        i = type_at + 1;
+      None if type_name == "layout" => {
+        let Some(open) = next_significant(tokens, type_at + 1)
+          .filter(|at| matches!(tokens[*at], Tok::Sym('(')))
+        else {
+          return Err("expected '(' after layout".to_string());
+        };
+        i = matching_close(tokens, open)
+          .ok_or_else(|| "unbalanced layout qualifier".to_string())?
+          + 1;
         continue;
       }
       None => TypeKind::Struct,
     };
-    let Some(name_at) = next_significant(tokens, type_at + 1) else {
-      break;
-    };
-    if name_at >= end {
-      break;
-    }
-    let Tok::Ident(name) = &tokens[name_at] else {
-      i = type_at + 1;
-      continue;
-    };
-    let mut count = 0;
-    let mut after = name_at + 1;
-    if let Some(open) = next_significant(tokens, after)
+    let mut cursor = type_at + 1;
+    // `float[2] a, b;` makes every name an array.
+    let mut type_count = None;
+    if let Some(bracket) = next_significant(tokens, cursor)
       .filter(|at| *at < end && matches!(tokens[*at], Tok::Sym('[')))
-      && let Some(close) = matching_bracket(tokens, open)
     {
-      count = next_significant(tokens, open + 1)
-        .filter(|at| *at < close)
-        .and_then(|at| match &tokens[at] {
-          Tok::Num(text) => int_literal(text),
-          _ => None,
-        })
-        .unwrap_or(0);
-      after = close + 1;
+      let (length, close) = uniform_array_length(tokens, bracket, end, macros)?;
+      type_count = Some(length);
+      cursor = close + 1;
     }
-    members.push(BlockMember {
-      name: name.clone(),
-      ty,
-      type_name: type_name.clone(),
-      count,
-    });
-    i = after;
+    loop {
+      let Some(name_at) =
+        next_significant(tokens, cursor).filter(|at| *at < end)
+      else {
+        return Err("expected a uniform block member name".to_string());
+      };
+      let Tok::Ident(name) = &tokens[name_at] else {
+        return Err("expected a uniform block member name".to_string());
+      };
+      cursor = name_at + 1;
+      let mut count = type_count.unwrap_or(0);
+      if let Some(bracket) = next_significant(tokens, cursor)
+        .filter(|at| *at < end && matches!(tokens[*at], Tok::Sym('[')))
+      {
+        if type_count.is_some() {
+          return Err("an array of arrays is not allowed".to_string());
+        }
+        let (length, close) =
+          uniform_array_length(tokens, bracket, end, macros)?;
+        count = length;
+        cursor = close + 1;
+      }
+      members.push(BlockMember {
+        name: name.clone(),
+        ty,
+        type_name: type_name.clone(),
+        count,
+      });
+      let Some(sep) = next_significant(tokens, cursor).filter(|at| *at < end)
+      else {
+        return Err("expected ';' after a uniform block member".to_string());
+      };
+      match tokens[sep] {
+        Tok::Sym(',') => cursor = sep + 1,
+        Tok::Sym(';') => {
+          i = sep + 1;
+          break;
+        }
+        _ => {
+          return Err("expected ';' after a uniform block member".to_string());
+        }
+      }
+    }
   }
-  members
+  Ok(members)
 }
 
 struct LoweredSyntax {
