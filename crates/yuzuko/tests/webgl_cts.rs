@@ -213,6 +213,8 @@ const ENROLLED: &[&str] = &[
   "conformance/glsl/misc/shaders-with-uniform-structs.html",
   "conformance/glsl/misc/struct-as-inout-parameter.html",
   "conformance/glsl/misc/struct-as-out-parameter.html",
+  "conformance/glsl/misc/struct-assign.html",
+  "conformance/glsl/misc/struct-equals.html",
   "conformance/glsl/misc/struct-mixed-array-declarators.html",
   "conformance/glsl/misc/struct-nesting-exceeds-maximum.html",
   "conformance/glsl/misc/struct-nesting-of-variable-names.html",

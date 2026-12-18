@@ -176,6 +176,8 @@
   "conformance/glsl/misc/shaders-with-uniform-structs.html": true,
   "conformance/glsl/misc/struct-as-inout-parameter.html": true,
   "conformance/glsl/misc/struct-as-out-parameter.html": true,
+  "conformance/glsl/misc/struct-assign.html": true,
+  "conformance/glsl/misc/struct-equals.html": true,
   "conformance/glsl/misc/struct-mixed-array-declarators.html": true,
   "conformance/glsl/misc/struct-nesting-exceeds-maximum.html": true,
   "conformance/glsl/misc/struct-nesting-of-variable-names.html": true,

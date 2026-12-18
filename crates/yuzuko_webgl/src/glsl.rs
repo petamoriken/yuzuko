@@ -673,6 +673,7 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   reject_webgl_reserved(&extracted.tokens)?;
   if !language.essl3 {
     reject_array_type_syntax(&extracted.tokens, input.plan)?;
+    reject_struct_array_copies(&extracted.tokens, input.plan)?;
   }
   // Macro expansion can nest deeper than the source text.
   reject_deep_nesting(&emit_tokens(&extracted.tokens), MAX_NESTING)?;
@@ -20013,6 +20014,89 @@ fn reject_webgl_reserved(tokens: &[Tok]) -> Result<(), String> {
 /// GLSL ES 1.00 puts an array size only after a name. `float[4] a`, a
 /// function returning `float[2]`, and the constructor `float[2](...)` are
 /// GLSL ES 3.00.
+/// GLSL ES 1.00 does not assign or compare a structure that holds an
+/// array, directly or in a nested structure.
+fn reject_struct_array_copies(
+  tokens: &[Tok],
+  plan: &Plan,
+) -> Result<(), String> {
+  let mut holding = HashSet::new();
+  loop {
+    let before = holding.len();
+    for def in &plan.structs {
+      // A two-row matrix field is stored as an array of columns.
+      let columns: HashSet<&str> = def
+        .fields
+        .iter()
+        .filter(|field| field.columns >= 2)
+        .map(|field| field.name.as_str())
+        .collect();
+      if struct_field_types(&def.source).iter().any(|field| {
+        (field.count.is_some() && !columns.contains(field.name.as_str()))
+          || holding.contains(&field.type_name)
+      }) {
+        holding.insert(def.name.clone());
+      }
+    }
+    if holding.len() == before {
+      break;
+    }
+  }
+  if holding.is_empty() {
+    return Ok(());
+  }
+  let declared = resolve_declarations(tokens, &plan.structs);
+  let sym = |at: Option<usize>, wanted: char| {
+    at.is_some_and(
+      |at| matches!(tokens[at], Tok::Sym(found) if found == wanted),
+    )
+  };
+  for (index, used) in declared.uses.iter().enumerate() {
+    let Some(used) = used else {
+      continue;
+    };
+    if !holding.contains(&used.type_name) {
+      continue;
+    }
+    let before = prev_significant(tokens, index);
+    let after = next_significant(tokens, index + 1);
+    // A declarator follows its type name and is initialized, not assigned.
+    let declarator =
+      before.is_some_and(|at| matches!(tokens[at], Tok::Ident(_)));
+    if declarator || sym(before, '.') || sym(after, '.') || sym(after, '[') {
+      continue;
+    }
+    // `s = ...`, `... = s`, `s == t`, and `s != t`.
+    let after_next = after.and_then(|at| next_significant(tokens, at + 1));
+    let before_prev = before.and_then(|at| prev_significant(tokens, at));
+    let assigned = sym(after, '=') && !sym(after_next, '=');
+    let compared_after =
+      (sym(after, '=') || sym(after, '!')) && sym(after_next, '=');
+    let source = sym(before, '=')
+      && (sym(after, ';') || sym(after, ','))
+      && !before_prev.is_some_and(|at| {
+        matches!(
+          tokens[at],
+          Tok::Sym('=' | '!' | '<' | '>' | '+' | '-' | '*' | '/')
+        )
+      });
+    let compared_before = sym(before, '=')
+      && before_prev
+        .is_some_and(|at| matches!(tokens[at], Tok::Sym('=' | '!')));
+    if assigned || source {
+      return Err(
+        "a structure that holds an array cannot be assigned".to_string(),
+      );
+    }
+    if compared_after || compared_before {
+      return Err(
+        "a structure that holds an array cannot be compared".to_string(),
+      );
+    }
+  }
+  Ok(())
+}
+
 fn reject_array_type_syntax(tokens: &[Tok], plan: &Plan) -> Result<(), String> {
   for (index, token) in tokens.iter().enumerate() {
     let Tok::Ident(word) = token else {
@@ -33004,5 +33088,33 @@ void main() {
     parse_naga(source, Stage::Fragment).unwrap_or_else(|error| {
       panic!("{error}");
     });
+  }
+
+  #[test]
+  fn essl1_rejects_copying_a_struct_that_holds_an_array() {
+    let caps = ShaderCaps::default();
+    let base = "precision mediump float;\nstruct S { float f[3]; };\nstruct T { S s; };\n";
+    for (body, wanted) in [
+      ("S a; S b; a = b;", "cannot be assigned"),
+      ("T a; T b; b = a;", "cannot be assigned"),
+      ("S a; S b; bool same = a == b;", "cannot be compared"),
+      ("S a; S b; bool other = a != b;", "cannot be compared"),
+    ] {
+      let source =
+        format!("{base}void main() {{ {body} gl_FragColor = vec4(1.0); }}\n");
+      let error =
+        compile_shader(&source, Stage::Fragment, false, caps).expect_err(body);
+      assert!(error.contains(wanted), "{body}: {error}");
+    }
+    let field = format!(
+      "{base}void main() {{ S a; S b; a.f[0] = 1.0; b.f = a.f; gl_FragColor = vec4(b.f[0]); }}\n"
+    );
+    let error = compile_shader(&field, Stage::Fragment, false, caps);
+    assert!(
+      !error
+        .as_ref()
+        .is_err_and(|error| error.contains("structure")),
+      "{error:?}"
+    );
   }
 }
