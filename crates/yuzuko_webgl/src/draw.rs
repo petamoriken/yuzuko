@@ -124,6 +124,15 @@ struct Linked {
   /// Desktop GLSL 450 vertex shader, after the point-sprite rewrite.
   vs_source: String,
   feedback: crate::feedback::Resolved,
+  /// Byte offsets of `gl_DepthRange.near`, `.far`, and `.diff` in `shadow`.
+  depth_range: Vec<(u32, DepthField)>,
+}
+
+#[derive(Clone, Copy)]
+enum DepthField {
+  Near,
+  Far,
+  Diff,
 }
 
 struct Uni {
@@ -1332,6 +1341,24 @@ impl Engine {
     } else {
       crate::feedback::Resolved::empty()
     };
+    // The hidden uniform that carries `gl_DepthRange` is reported by its
+    // built-in name. It has no location, and a draw writes it.
+    let mut uniforms = uniforms;
+    let mut depth_range = Vec::new();
+    let hidden = format!("{}.", glsl::DEPTH_RANGE_UNIFORM);
+    for uni in &mut uniforms {
+      let Some(field) = uni.name.strip_prefix(&hidden) else {
+        continue;
+      };
+      let which = match field {
+        "near" => DepthField::Near,
+        "far" => DepthField::Far,
+        _ => DepthField::Diff,
+      };
+      depth_range.push((uni.offset, which));
+      uni.name = format!("gl_DepthRange.{field}");
+      uni.located = false;
+    }
     let Some(record) = self.draw.programs.get_mut(program_key) else {
       return;
     };
@@ -1360,6 +1387,7 @@ impl Engine {
       instance_id: vs_rewritten.instance_id,
       vs_source,
       feedback,
+      depth_range,
     });
   }
 
@@ -2770,6 +2798,28 @@ impl Engine {
       self.set_error(INVALID_OPERATION);
       return;
     };
+    let [near, far] = self.depth_range;
+    if let Some(linked) = self
+      .draw
+      .programs
+      .get_mut(program_key)
+      .and_then(|program| program.linked.as_mut())
+    {
+      for &(offset, which) in &linked.depth_range {
+        let value = match which {
+          DepthField::Near => near,
+          DepthField::Far => far,
+          DepthField::Diff => far - near,
+        };
+        let start = offset as usize;
+        if let Some(slot) = linked.shadow.get_mut(start..start + 4)
+          && slot != value.to_le_bytes()
+        {
+          slot.copy_from_slice(&value.to_le_bytes());
+          linked.dirty = true;
+        }
+      }
+    }
     let Some(program) = self.draw.programs.get(program_key) else {
       self.set_error(INVALID_OPERATION);
       return;

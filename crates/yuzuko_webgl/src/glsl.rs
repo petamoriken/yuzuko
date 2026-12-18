@@ -1380,6 +1380,7 @@ fn compile_shader_unguarded(
 ) -> Result<String, String> {
   let source = &*splice_for_context(source, webgl2);
   let source = &*select_sampler_elements(source);
+  let source = &*declare_depth_range(source)?;
   reject_deep_nesting(source, MAX_NESTING)?;
   let (vertex, fragment) = match stage {
     Stage::Vertex => (source, ""),
@@ -1907,6 +1908,8 @@ fn link_sources_unguarded(
   let fragment = &*splice_for_context(fragment, webgl2);
   let vertex = &*select_sampler_elements(vertex);
   let fragment = &*select_sampler_elements(fragment);
+  let vertex = &*declare_depth_range(vertex)?;
+  let fragment = &*declare_depth_range(fragment)?;
   reject_deep_nesting(vertex, MAX_NESTING)?;
   reject_deep_nesting(fragment, MAX_NESTING)?;
   // The rewrite drops `#version`, so either language would link. GLSL ES
@@ -16782,6 +16785,67 @@ fn splice_lines(source: &str) -> std::borrow::Cow<'_, str> {
   splice_continuations(source)
 }
 
+/// The uniform that carries `gl_DepthRange`. The program reports its fields
+/// as `gl_DepthRange.near`, `.far`, and `.diff`, and a draw writes them.
+pub(crate) const DEPTH_RANGE_UNIFORM: &str = "yz_DepthRange";
+
+/// naga has no `gl_DepthRange`. A shader that names it, or the type
+/// `gl_DepthRangeParameters`, reads a struct uniform declared after the
+/// version directive instead.
+fn declare_depth_range(
+  source: &str,
+) -> Result<std::borrow::Cow<'_, str>, String> {
+  use std::borrow::Cow;
+  if !source.contains("gl_DepthRange") && !source.contains("yz_DepthRange") {
+    return Ok(Cow::Borrowed(source));
+  }
+  let Ok(tokens) = tokenize(source) else {
+    return Ok(Cow::Borrowed(source));
+  };
+  // The reserved-name check later exempts these names, so a shader that
+  // writes one is rejected here.
+  if let Some(Tok::Ident(name)) = tokens.iter().find(|token| {
+    matches!(token, Tok::Ident(word) if word.starts_with("yz_DepthRange"))
+  }) {
+    return Err(format!("reserved identifier {name}"));
+  }
+  let mut used = false;
+  let renamed: Vec<Tok> = tokens
+    .into_iter()
+    .map(|token| match token {
+      Tok::Ident(word) if word == "gl_DepthRange" => {
+        used = true;
+        Tok::Ident(DEPTH_RANGE_UNIFORM.to_string())
+      }
+      Tok::Ident(word) if word == "gl_DepthRangeParameters" => {
+        used = true;
+        Tok::Ident("yz_DepthRangeParameters".to_string())
+      }
+      other => other,
+    })
+    .collect();
+  if !used {
+    return Ok(Cow::Borrowed(source));
+  }
+  let declaration = format!(
+    "struct yz_DepthRangeParameters {{ highp float near; highp float far; highp float diff; }};\nuniform yz_DepthRangeParameters {DEPTH_RANGE_UNIFORM};\n"
+  );
+  let text = emit_tokens(&renamed);
+  // After `#version`, which must stay the first line.
+  let leading = text.len() - text.trim_start().len();
+  let after_version = text[leading..]
+    .strip_prefix('#')
+    .is_some_and(|rest| {
+      rest.trim_start_matches([' ', '\t']).starts_with("version")
+    })
+    .then(|| text[leading..].find('\n').map(|end| leading + end + 1))
+    .flatten();
+  Ok(Cow::Owned(match after_version {
+    Some(at) => format!("{}{declaration}{}", &text[..at], &text[at..]),
+    None => format!("{declaration}{text}"),
+  }))
+}
+
 /// A sampler array is indexed only by a constant. GLSL ES 1.00 also
 /// allows a loop index, and GLSL ES 3.00 a constant variable. A texture
 /// call whose first argument is `s[i]` with such an index becomes
@@ -20439,7 +20503,11 @@ fn reject_implementation_names(tokens: &[Tok]) -> Result<(), String> {
   for token in tokens {
     match token {
       Tok::Line(text) => apply_directive(text, &mut macros, &mut conds)?,
-      Tok::Ident(text) if text.starts_with("yz_") && cond_live(&conds) => {
+      Tok::Ident(text)
+        if text.starts_with("yz_")
+          && !text.starts_with("yz_DepthRange")
+          && cond_live(&conds) =>
+      {
         return Err(format!("reserved identifier {text}"));
       }
       _ => {}
@@ -34388,5 +34456,21 @@ void main() {
       "{compiled}"
     );
     assert!(compiled.contains("v[6];"), "{compiled}");
+  }
+
+  #[test]
+  fn gl_depth_range_reads_a_hidden_uniform() {
+    let caps = ShaderCaps::default();
+    let fragment = "precision mediump float;\nvoid main() {\n  gl_DepthRangeParameters r = gl_DepthRange;\n  gl_FragColor = vec4(gl_DepthRange.near, gl_DepthRange.far, r.diff, 1.0);\n}\n";
+    let compiled = compile_shader(fragment, Stage::Fragment, false, caps)
+      .unwrap_or_else(|error| panic!("{error}"));
+    assert!(compiled.contains("yz_DepthRange"), "{compiled}");
+    let essl3 = "#version 300 es\nprecision mediump float;\nout vec4 o;\nvoid main() { o = vec4(gl_DepthRange.diff); }\n";
+    compile_shader(essl3, Stage::Fragment, true, caps)
+      .unwrap_or_else(|error| panic!("{error}"));
+    let named = "precision mediump float;\nfloat yz_DepthRange = 1.0;\nvoid main() { gl_FragColor = vec4(yz_DepthRange); }\n";
+    let error = compile_shader(named, Stage::Fragment, false, caps)
+      .expect_err("a reserved name");
+    assert!(error.contains("reserved identifier"), "{error}");
   }
 }
