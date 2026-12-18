@@ -1369,6 +1369,7 @@ fn compile_shader_unguarded(
   caps: ShaderCaps,
 ) -> Result<String, String> {
   let source = &*splice_for_context(source, webgl2);
+  let source = &*select_sampler_elements(source);
   reject_deep_nesting(source, MAX_NESTING)?;
   let (vertex, fragment) = match stage {
     Stage::Vertex => (source, ""),
@@ -1894,6 +1895,8 @@ fn link_sources_unguarded(
 ) -> Result<(Rewritten, Rewritten, Plan), String> {
   let vertex = &*splice_for_context(vertex, webgl2);
   let fragment = &*splice_for_context(fragment, webgl2);
+  let vertex = &*select_sampler_elements(vertex);
+  let fragment = &*select_sampler_elements(fragment);
   reject_deep_nesting(vertex, MAX_NESTING)?;
   reject_deep_nesting(fragment, MAX_NESTING)?;
   // The rewrite drops `#version`, so either language would link. GLSL ES
@@ -16732,6 +16735,208 @@ fn splice_lines(source: &str) -> std::borrow::Cow<'_, str> {
     return std::borrow::Cow::Borrowed(source);
   }
   splice_continuations(source)
+}
+
+/// A sampler array is indexed only by a constant. GLSL ES 1.00 also
+/// allows a loop index, and GLSL ES 3.00 a constant variable. A texture
+/// call whose first argument is `s[i]` with such an index becomes
+/// `(i) == 0 ? f(s[0], ...) : ((i) == 1 ? f(s[1], ...) : f(s[n - 1], ...))`.
+/// Any other index is left for the sampler checks to reject.
+fn select_sampler_elements(source: &str) -> std::borrow::Cow<'_, str> {
+  use std::borrow::Cow;
+  if !source.contains("sampler") || !source.contains('[') {
+    return Cow::Borrowed(source);
+  }
+  let Ok(tokens) = tokenize(source) else {
+    return Cow::Borrowed(source);
+  };
+  let essl3 = declares_essl3(source);
+  // Global sampler arrays with a literal length.
+  let mut arrays: HashMap<String, u32> = HashMap::new();
+  let mut consts: HashSet<String> = HashSet::new();
+  let mut depth = 0i32;
+  for (at, token) in tokens.iter().enumerate() {
+    match token {
+      Tok::Sym('{') => depth += 1,
+      Tok::Sym('}') => depth -= 1,
+      Tok::Ident(word) if word == "const" => {
+        let mut cursor = at;
+        while let Some(next) = next_significant(&tokens, cursor + 1) {
+          cursor = next;
+          match &tokens[next] {
+            Tok::Ident(word) if is_precision_word(word) => {}
+            Tok::Ident(_) => break,
+            _ => break,
+          }
+        }
+        if let Some(name_at) = next_significant(&tokens, cursor + 1)
+          && let Tok::Ident(name) = &tokens[name_at]
+        {
+          consts.insert(name.clone());
+        }
+      }
+      Tok::Ident(word)
+        if depth == 0
+          && matches!(classify_type(word), Some(TypeKind::Sampler(_))) =>
+      {
+        if let Some(name_at) = next_significant(&tokens, at + 1)
+          && let Tok::Ident(name) = &tokens[name_at]
+          && let Some(open) = next_significant(&tokens, name_at + 1)
+          && matches!(tokens[open], Tok::Sym('['))
+          && let Some(length) = next_significant(&tokens, open + 1)
+          && let Tok::Num(text) = &tokens[length]
+          && let Some(count) = int_literal(text).filter(|count| *count > 0)
+        {
+          arrays.insert(name.clone(), count);
+        }
+      }
+      _ => {}
+    }
+  }
+  if arrays.is_empty() {
+    return Cow::Borrowed(source);
+  }
+  // GLSL ES 1.00 loop indices and the tokens their loop covers.
+  let mut loops: Vec<(String, usize, usize)> = Vec::new();
+  if !essl3 {
+    for (at, token) in tokens.iter().enumerate() {
+      if !matches!(token, Tok::Ident(word) if word == "for") {
+        continue;
+      }
+      let Some(open) = next_significant(&tokens, at + 1)
+        .filter(|&open| matches!(tokens[open], Tok::Sym('(')))
+      else {
+        continue;
+      };
+      let Some(close) = matching_close(&tokens, open) else {
+        continue;
+      };
+      let mut name = None;
+      let mut cursor = open;
+      while let Some(next) = next_significant(&tokens, cursor + 1) {
+        if next >= close {
+          break;
+        }
+        if matches!(tokens[next], Tok::Sym('=')) {
+          break;
+        }
+        if let Tok::Ident(word) = &tokens[next] {
+          name = Some(word.clone());
+        }
+        cursor = next;
+      }
+      let Some(name) = name else {
+        continue;
+      };
+      let Some(body) = next_significant(&tokens, close + 1) else {
+        continue;
+      };
+      let end = if matches!(tokens[body], Tok::Sym('{')) {
+        matching_close(&tokens, body).unwrap_or(tokens.len())
+      } else {
+        (body..tokens.len())
+          .find(|&at| matches!(tokens[at], Tok::Sym(';')))
+          .unwrap_or(tokens.len())
+      };
+      loops.push((name, open, end));
+    }
+  }
+  let mut edits: Vec<(usize, usize, Vec<Tok>)> = Vec::new();
+  let mut index = 0;
+  while index < tokens.len() {
+    let edit = (|| {
+      let Tok::Ident(name) = &tokens[index] else {
+        return None;
+      };
+      let count = *arrays.get(name)?;
+      let bracket = next_significant(&tokens, index + 1)
+        .filter(|&at| matches!(tokens[at], Tok::Sym('[')))?;
+      let close_bracket = matching_bracket(&tokens, bracket)?;
+      let inside = &tokens[bracket + 1..close_bracket];
+      let mut literal = true;
+      for token in inside {
+        match token {
+          Tok::Space(_) | Tok::Num(_) => {}
+          Tok::Sym('+' | '-' | '*' | '/' | '(' | ')') => literal = false,
+          Tok::Ident(word) => {
+            literal = false;
+            let in_loop = loops.iter().any(|(loop_name, start, end)| {
+              loop_name == word && *start < index && index < *end
+            });
+            if !in_loop && !consts.contains(word) {
+              return None;
+            }
+          }
+          _ => return None,
+        }
+      }
+      if literal {
+        return None;
+      }
+      // The array is the first argument of a texture call.
+      let open = prev_significant(&tokens, index)
+        .filter(|&at| matches!(tokens[at], Tok::Sym('(')))?;
+      let call_at = prev_significant(&tokens, open)?;
+      let Tok::Ident(call) = &tokens[call_at] else {
+        return None;
+      };
+      if !call.starts_with("texture") && !call.starts_with("shadow") {
+        return None;
+      }
+      let close = matching_close(&tokens, open)?;
+      let mut out = Vec::new();
+      for element in 0..count {
+        let last = element + 1 == count;
+        if !last {
+          out.push(Tok::Sym('('));
+          out.push(Tok::Sym('('));
+          out.extend_from_slice(inside);
+          out.extend(
+            tokenize(&format!(") == {element} ? ")).unwrap_or_default(),
+          );
+        }
+        out.extend_from_slice(&tokens[call_at..=index]);
+        out.push(Tok::Sym('['));
+        out.push(Tok::Num(element.to_string()));
+        out.push(Tok::Sym(']'));
+        out.extend_from_slice(&tokens[close_bracket + 1..=close]);
+        if !last {
+          out.extend(tokenize(" : ").unwrap_or_default());
+        }
+      }
+      for _ in 1..count {
+        out.push(Tok::Sym(')'));
+      }
+      Some((call_at, close, out))
+    })();
+    match edit {
+      Some((start, end, replacement)) => {
+        // The call starts before `index`, which only moves forward.
+        if edits
+          .last()
+          .is_some_and(|(_, previous_end, _)| *previous_end >= start)
+        {
+          index += 1;
+          continue;
+        }
+        edits.push((start, end, replacement));
+        index = end + 1;
+      }
+      None => index += 1,
+    }
+  }
+  if edits.is_empty() {
+    return Cow::Borrowed(source);
+  }
+  let mut out = Vec::with_capacity(tokens.len());
+  let mut cursor = 0;
+  for (start, end, replacement) in edits {
+    out.extend_from_slice(&tokens[cursor..start]);
+    out.extend(replacement);
+    cursor = end + 1;
+  }
+  out.extend_from_slice(&tokens[cursor..]);
+  Cow::Owned(emit_tokens(&out))
 }
 
 /// WebGL 2 also joins continued lines in a GLSL ES 1.00 shader.
@@ -33783,5 +33988,33 @@ void main() {
       "{compiled}"
     );
     assert!(compiled.contains("foo(v[1]);"), "{compiled}");
+  }
+
+  #[test]
+  fn a_sampler_array_takes_a_loop_index_or_a_constant() {
+    let caps = ShaderCaps::default();
+    let essl1 = "precision mediump float;\nuniform sampler2D s[2];\nvoid main() {\n  vec4 c = vec4(0.0);\n  for (int i = 1; i < 3; ++i) { c += texture2D(s[i - 1], vec2(0.5)); }\n  gl_FragColor = c;\n}\n";
+    compile_shader(essl1, Stage::Fragment, false, caps)
+      .unwrap_or_else(|error| panic!("{error}"));
+    let essl3 = "#version 300 es\nprecision mediump float;\nuniform sampler2D s[3];\nconst int K = 1;\nout vec4 o;\nvoid main() { o = texture(s[K + 1], vec2(0.5)); }\n";
+    compile_shader(essl3, Stage::Fragment, true, caps)
+      .unwrap_or_else(|error| panic!("{error}"));
+    for (source, webgl2) in [
+      (
+        "precision mediump float;\nuniform sampler2D s[2];\nuniform int u;\nvoid main() { gl_FragColor = texture2D(s[u], vec2(0.5)); }\n",
+        false,
+      ),
+      (
+        "#version 300 es\nprecision mediump float;\nuniform sampler2D s[3];\nout vec4 o;\nvoid main() { o = vec4(0.0); for (int i = 0; i < 3; ++i) o += texture(s[i], vec2(0.5)); }\n",
+        true,
+      ),
+    ] {
+      let error = compile_shader(source, Stage::Fragment, webgl2, caps)
+        .expect_err(source);
+      assert!(
+        error.contains("sampler array index must be constant"),
+        "{error}"
+      );
+    }
   }
 }
