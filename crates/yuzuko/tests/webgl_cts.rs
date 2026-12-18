@@ -261,6 +261,7 @@ const ENROLLED: &[&str] = &[
   "conformance/ogles/GL/biConstants/biConstants_001_to_008.html",
   "conformance/ogles/GL/biConstants/biConstants_009_to_016.html",
   "conformance/ogles/GL/biuDepthRange/biuDepthRange_001_to_002.html",
+  "conformance/ogles/GL/build/build_001_to_008.html",
   "conformance/ogles/GL/build/build_009_to_016.html",
   "conformance/ogles/GL/build/build_033_to_040.html",
   "conformance/ogles/GL/build/build_041_to_048.html",

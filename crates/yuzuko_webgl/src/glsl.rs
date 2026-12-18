@@ -696,6 +696,8 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
     flatten_struct_varyings(&tokens, input.plan, input.stage)?;
   let (tokens, compared, compared_arrays) =
     lower_struct_equality(tokens, input.plan);
+  // A struct defined in a function has no global helper.
+  let tokens = lower_local_struct_equality(tokens, input.plan);
   // GLSL ES 1.00 compares array elements, not whole arrays.
   if !language.essl3 && !compared_arrays.is_empty() {
     return Err("GLSL ES 1.00 cannot compare arrays".to_string());
@@ -2971,6 +2973,293 @@ fn lower_struct_equality(
   (out, used, arrays)
 }
 
+/// Structs defined in a function, and the variables declared with them.
+struct LocalStructs {
+  /// Fields by struct name. `None` when the name is defined twice.
+  local: HashMap<String, Option<Vec<FieldType>>>,
+  /// Struct name by variable name.
+  variables: HashMap<String, String>,
+}
+
+fn local_structs(tokens: &[Tok]) -> LocalStructs {
+  // Local definitions by name. A name defined twice is left alone.
+  let mut local: HashMap<String, Option<Vec<FieldType>>> = HashMap::new();
+  // Variables declared with a local struct type, by name.
+  let mut variables: HashMap<String, String> = HashMap::new();
+  let mut depth = 0i32;
+  let mut index = 0;
+  while index < tokens.len() {
+    match &tokens[index] {
+      Tok::Sym('{') => depth += 1,
+      Tok::Sym('}') => depth -= 1,
+      Tok::Ident(word) if depth > 0 && word == "struct" => {
+        if let Some(name_at) = next_significant(tokens, index + 1)
+          && let Tok::Ident(name) = &tokens[name_at]
+          && let Some(open) = next_significant(tokens, name_at + 1)
+          && matches!(tokens[open], Tok::Sym('{'))
+          && let Some(close) = matching_close(tokens, open)
+        {
+          let fields = struct_field_types(&emit_tokens(&tokens[index..=close]));
+          match local.get(name) {
+            Some(_) => {
+              local.insert(name.clone(), None);
+            }
+            None => {
+              local.insert(name.clone(), Some(fields));
+            }
+          }
+          // `struct S { ... } a, b;`
+          let mut at = close;
+          while let Some(next) = next_significant(tokens, at + 1)
+            && let Tok::Ident(variable) = &tokens[next]
+          {
+            variables.insert(variable.clone(), name.clone());
+            at = next;
+            let Some(after) = (at + 1..tokens.len())
+              .find(|&end| matches!(tokens[end], Tok::Sym(',' | ';')))
+            else {
+              break;
+            };
+            if matches!(tokens[after], Tok::Sym(';')) {
+              break;
+            }
+            at = after;
+          }
+          index = close + 1;
+          continue;
+        }
+      }
+      Tok::Ident(word) if depth > 0 && local.contains_key(word) => {
+        // `S a = ...` or `S a, b;`
+        let mut at = index;
+        while let Some(next) = next_significant(tokens, at + 1)
+          && let Tok::Ident(variable) = &tokens[next]
+        {
+          variables.insert(variable.clone(), word.clone());
+          let Some(after) = (next + 1..tokens.len()).find(|&end| {
+            matches!(tokens[end], Tok::Sym(',' | ';' | '(' | ')'))
+          }) else {
+            break;
+          };
+          if !matches!(tokens[after], Tok::Sym(',')) {
+            break;
+          }
+          at = after;
+        }
+      }
+      _ => {}
+    }
+    index += 1;
+  }
+  LocalStructs { local, variables }
+}
+
+/// `a == b` and `a != b` of a struct defined in a function compare each
+/// field in place. Each operand is a variable or a chain of its fields.
+fn lower_local_struct_equality(tokens: Vec<Tok>, plan: &Plan) -> Vec<Tok> {
+  let compares = tokens
+    .windows(2)
+    .any(|pair| matches!(pair, [Tok::Sym('=' | '!'), Tok::Sym('=')]));
+  if !compares {
+    return tokens;
+  }
+  let LocalStructs { local, variables } = local_structs(&tokens);
+  let fields_of = |type_name: &str| -> Option<Vec<FieldType>> {
+    if let Some(found) = local.get(type_name) {
+      return found.clone();
+    }
+    plan
+      .structs
+      .iter()
+      .find(|def| def.name == type_name)
+      .map(|def| struct_field_types(&def.source))
+  };
+  // The type of a chain `v.f.g`.
+  let chain_type = |chain: &[usize]| -> Option<String> {
+    let Tok::Ident(first) = &tokens[chain[0]] else {
+      return None;
+    };
+    let mut type_name = variables.get(first)?.clone();
+    for &at in &chain[1..] {
+      let Tok::Ident(field) = &tokens[at] else {
+        return None;
+      };
+      let found = fields_of(&type_name)?
+        .into_iter()
+        .find(|candidate| candidate.name == *field)?;
+      if found.count.is_some() {
+        return None;
+      }
+      type_name = found.type_name;
+    }
+    Some(type_name)
+  };
+  fn compare(
+    left: &str,
+    right: &str,
+    type_name: &str,
+    count: Option<u32>,
+    fields_of: &dyn Fn(&str) -> Option<Vec<FieldType>>,
+  ) -> Option<String> {
+    if let Some(count) = count {
+      let parts = (0..count)
+        .map(|at| {
+          compare(
+            &format!("{left}[{at}]"),
+            &format!("{right}[{at}]"),
+            type_name,
+            None,
+            fields_of,
+          )
+        })
+        .collect::<Option<Vec<_>>>()?;
+      return Some(format!("({})", parts.join(" && ")));
+    }
+    Some(match classify_type(type_name) {
+      Some(TypeKind::Scalar(_)) => format!("({left} == {right})"),
+      Some(TypeKind::Vector { .. }) => format!("all(equal({left}, {right}))"),
+      Some(TypeKind::Matrix { columns, .. }) => {
+        let parts: Vec<String> = (0..columns)
+          .map(|column| {
+            format!("all(equal({left}[{column}], {right}[{column}]))")
+          })
+          .collect();
+        format!("({})", parts.join(" && "))
+      }
+      Some(_) => return None,
+      None => {
+        let fields = fields_of(type_name)?;
+        let parts = fields
+          .iter()
+          .map(|field| {
+            compare(
+              &format!("{left}.{}", field.name),
+              &format!("{right}.{}", field.name),
+              &field.type_name,
+              field.count,
+              fields_of,
+            )
+          })
+          .collect::<Option<Vec<_>>>()?;
+        format!("({})", parts.join(" && "))
+      }
+    })
+  }
+  // A chain that ends at `last`, walking back over `.field`.
+  let chain_before = |last: usize| -> Option<Vec<usize>> {
+    let mut chain = vec![last];
+    let mut at = last;
+    loop {
+      let dot = prev_significant(&tokens, at)?;
+      if !matches!(tokens[dot], Tok::Sym('.')) {
+        break;
+      }
+      let name = prev_significant(&tokens, dot)?;
+      if !matches!(tokens[name], Tok::Ident(_)) {
+        return None;
+      }
+      chain.insert(0, name);
+      at = name;
+    }
+    if prev_significant(&tokens, chain[0])
+      .is_some_and(|before| matches!(tokens[before], Tok::Sym(']' | ')')))
+    {
+      return None;
+    }
+    Some(chain)
+  };
+  let chain_after = |first: usize| -> Option<Vec<usize>> {
+    let mut chain = vec![first];
+    let mut at = first;
+    while let Some(dot) = next_significant(&tokens, at + 1) {
+      if !matches!(tokens[dot], Tok::Sym('.')) {
+        if matches!(tokens[dot], Tok::Sym('[' | '(')) {
+          return None;
+        }
+        break;
+      }
+      let name = next_significant(&tokens, dot + 1)?;
+      if !matches!(tokens[name], Tok::Ident(_)) {
+        return None;
+      }
+      chain.push(name);
+      at = name;
+    }
+    Some(chain)
+  };
+  let mut edits: Vec<(usize, usize, String)> = Vec::new();
+  let mut index = 0;
+  while index + 1 < tokens.len() {
+    let negate = match (&tokens[index], &tokens[index + 1]) {
+      (Tok::Sym('='), Tok::Sym('=')) => false,
+      (Tok::Sym('!'), Tok::Sym('=')) => true,
+      _ => {
+        index += 1;
+        continue;
+      }
+    };
+    let edit = (|| {
+      if matches!(tokens.get(index + 2), Some(Tok::Sym('=')))
+        || (index > 0
+          && matches!(tokens[index - 1], Tok::Sym('=' | '<' | '>' | '!')))
+      {
+        return None;
+      }
+      let last = prev_significant(&tokens, index)?;
+      let first = next_significant(&tokens, index + 2)?;
+      if !matches!(tokens[last], Tok::Ident(_))
+        || !matches!(tokens[first], Tok::Ident(_))
+      {
+        return None;
+      }
+      let left = chain_before(last)?;
+      let right = chain_after(first)?;
+      let left_type = chain_type(&left)?;
+      let right_type = chain_type(&right)?;
+      if left_type != right_type || classify_type(&left_type).is_some() {
+        return None;
+      }
+      let text = |chain: &[usize]| {
+        chain
+          .iter()
+          .map(|&at| match &tokens[at] {
+            Tok::Ident(word) => word.clone(),
+            _ => String::new(),
+          })
+          .collect::<Vec<_>>()
+          .join(".")
+      };
+      let compared =
+        compare(&text(&left), &text(&right), &left_type, None, &fields_of)?;
+      let replacement = if negate {
+        format!("(!{compared})")
+      } else {
+        compared
+      };
+      Some((left[0], *right.last()?, replacement))
+    })();
+    match edit {
+      Some((start, end, replacement)) => {
+        edits.push((start, end, replacement));
+        index = end + 1;
+      }
+      None => index += 2,
+    }
+  }
+  if edits.is_empty() {
+    return tokens;
+  }
+  let mut out = Vec::with_capacity(tokens.len());
+  let mut cursor = 0;
+  for (start, end, replacement) in edits {
+    out.extend_from_slice(&tokens[cursor..start]);
+    out.extend(tokenize(&replacement).unwrap_or_default());
+    cursor = end + 1;
+  }
+  out.extend_from_slice(&tokens[cursor..]);
+  out
+}
+
 /// The array operand that ends at `last`, and where it starts.
 fn array_operand_before(
   tokens: &[Tok],
@@ -3145,6 +3434,7 @@ fn array_operand_end(tokens: &[Tok], first: usize) -> Option<usize> {
 }
 
 /// A field of a lifted struct: its type and array length.
+#[derive(Clone)]
 struct FieldType {
   name: String,
   type_name: String,
@@ -22972,6 +23262,9 @@ fn fill_empty_switch_statements(tokens: &[Tok]) -> Vec<Tok> {
   out
 }
 
+/// naga does not convert a bool argument in a numeric vector or matrix
+/// constructor. `vec4(b)` is `vec4(float(b))`, and `mat4(b)` is
+/// `mat4(float(b))`.
 fn lower_bool_vector_constructors(tokens: &[Tok], plan: &Plan) -> Vec<Tok> {
   let declared = resolve_declarations(tokens, &plan.structs);
   let types = ValueTypes::new(tokens, &declared, plan);
@@ -23057,6 +23350,35 @@ fn lower_matrix_vector_arguments(tokens: &[Tok], plan: &Plan) -> Vec<Tok> {
       index = close + 1;
       continue;
     }
+    // naga does not drop components while it converts a bool vector:
+    // `vec3(b4)` is `vec3(vec4(b4))`.
+    if numeric_vector_name(tokens, index)
+      && let Tok::Ident(name) = &tokens[index]
+      && let Some(size) = name
+        .strip_prefix(['i', 'u'])
+        .unwrap_or(name)
+        .strip_prefix("vec")
+      && let Ok(size) = size.parse::<u8>()
+      && let Some(open) = next_significant(tokens, index + 1)
+      && matches!(tokens.get(open), Some(Tok::Sym('(')))
+      && let Some(close) = closing_delimiter(tokens, open, '(', ')')
+      && !depth_zero_comma(&tokens[open + 1..close])
+      && let Some(shape) = types.shape(open + 1, close)
+      && matches!(shape.scalar, Scalar::Bool)
+      && shape.size > size
+    {
+      let prefix = &name[..name.len() - "vec".len() - 1];
+      out.push(tokens[index].clone());
+      out.extend_from_slice(&tokens[index + 1..open]);
+      out.push(Tok::Sym('('));
+      out.push(Tok::Ident(format!("{prefix}vec{}", shape.size)));
+      out.push(Tok::Sym('('));
+      out.extend_from_slice(&tokens[open + 1..close]);
+      out.push(Tok::Sym(')'));
+      out.push(Tok::Sym(')'));
+      index = close + 1;
+      continue;
+    }
     out.push(tokens[index].clone());
     index += 1;
   }
@@ -23078,6 +23400,18 @@ fn numeric_vector_name(tokens: &[Tok], index: usize) -> bool {
       | "uvec2"
       | "uvec3"
       | "uvec4"
+      | "mat2"
+      | "mat3"
+      | "mat4"
+      | "mat2x2"
+      | "mat2x3"
+      | "mat2x4"
+      | "mat3x2"
+      | "mat3x3"
+      | "mat3x4"
+      | "mat4x2"
+      | "mat4x3"
+      | "mat4x4"
   ) && !prev_significant(tokens, index)
     .is_some_and(|at| matches!(tokens[at], Tok::Sym('.')))
 }
@@ -23507,6 +23841,8 @@ struct ValueTypes<'a> {
   plan: &'a Plan,
   /// Declaration ids of arrays.
   arrays: HashSet<usize>,
+  /// Structs defined in a function.
+  locals: LocalStructs,
 }
 
 impl<'a> ValueTypes<'a> {
@@ -23536,7 +23872,12 @@ impl<'a> ValueTypes<'a> {
       declared,
       plan,
       arrays,
+      locals: local_structs(tokens),
     }
+  }
+
+  fn local_fields(&self, type_name: &str) -> Option<&Vec<FieldType>> {
+    self.locals.local.get(type_name)?.as_ref()
   }
 
   /// A scalar bool variable, field, element, or call.
@@ -23645,7 +23986,12 @@ impl<'a> ValueTypes<'a> {
           if array {
             return None;
           }
-          if let Some(def) =
+          if let Some(fields) = self.local_fields(&type_name) {
+            let found =
+              fields.iter().find(|candidate| candidate.name == *field)?;
+            type_name = found.type_name.clone();
+            array = found.count.is_some();
+          } else if let Some(def) =
             self.plan.structs.iter().find(|def| def.name == type_name)
           {
             if def
@@ -23703,6 +24049,7 @@ impl<'a> ValueTypes<'a> {
           let close = matching_close(tokens, open)?;
           let type_name = if classify_type(name).is_some()
             || self.plan.structs.iter().any(|def| def.name == *name)
+            || self.local_fields(name).is_some()
           {
             name.clone()
           } else if let Some(returned) = self.declared.functions.get(name) {
@@ -23721,6 +24068,9 @@ impl<'a> ValueTypes<'a> {
             self.arrays.contains(&found.id),
             at + 1,
           ));
+        }
+        if let Some(type_name) = self.locals.variables.get(name) {
+          return Some((type_name.clone(), false, at + 1));
         }
         let member = self
           .plan
@@ -34472,5 +34822,18 @@ void main() {
     let error = compile_shader(named, Stage::Fragment, false, caps)
       .expect_err("a reserved name");
     assert!(error.contains("reserved identifier"), "{error}");
+  }
+
+  #[test]
+  fn a_struct_defined_in_a_function_compares_by_field() {
+    let caps = ShaderCaps::default();
+    let vertex = "void main() {\n  struct s { int i; vec2 v; bool b; };\n  struct t { s inner; mat3 m; } u = t(s(1, vec2(2.0), true), mat3(1.0));\n  s a = s(1, vec2(2.0), true);\n  s b = s(1, vec2(2.0), false);\n  bool same = a == b || u.inner != a || u == u;\n  gl_Position = vec4(same) + vec4(s(1, vec2(0.0), true).b) + mat4(a.b)[0];\n}\n";
+    let compiled = compile_shader(vertex, Stage::Vertex, false, caps)
+      .unwrap_or_else(|error| panic!("{error}"));
+    assert!(compiled.contains("a.v, b.v"), "{compiled}");
+    assert!(compiled.contains("u.m[2]"), "{compiled}");
+    let narrowed = "void main() {\n  bvec4 b = bvec4(true);\n  ivec2 i = ivec2(b);\n  gl_Position = vec4(vec3(b), float(i.x));\n}\n";
+    compile_shader(narrowed, Stage::Vertex, false, caps)
+      .unwrap_or_else(|error| panic!("{error}"));
   }
 }

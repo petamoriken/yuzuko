@@ -224,6 +224,7 @@
   "conformance/ogles/GL/biConstants/biConstants_001_to_008.html": true,
   "conformance/ogles/GL/biConstants/biConstants_009_to_016.html": true,
   "conformance/ogles/GL/biuDepthRange/biuDepthRange_001_to_002.html": true,
+  "conformance/ogles/GL/build/build_001_to_008.html": true,
   "conformance/ogles/GL/build/build_009_to_016.html": true,
   "conformance/ogles/GL/build/build_033_to_040.html": true,
   "conformance/ogles/GL/build/build_041_to_048.html": true,
