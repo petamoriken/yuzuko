@@ -4519,3 +4519,87 @@ Yuzuko.test("a generated name is not an object until it is bound", () => {
   gl2.bindAttribLocation(placed, 0, "a".repeat(1025));
   assert(gl2.getError() === gl2.INVALID_VALUE, "attrib 1025");
 });
+
+Yuzuko.test("a draw checks each sampler type against its texture", () => {
+  const gl = new OffscreenCanvas(1, 1).getContext("webgl2");
+  assert(gl, "context");
+  const vertex =
+    "#version 300 es\nvoid main() { gl_Position = vec4(0, 0, 0, 1); gl_PointSize = 1.0; }";
+  const programs = Object.fromEntries(
+    [
+      ["float", "sampler2D", "vec2(0)"],
+      ["int", "isampler2D", "vec2(0)"],
+      ["uint", "usampler2D", "vec2(0)"],
+      ["shadow", "sampler2DShadow", "vec3(0)"],
+    ].map(([name, type, uv]) => [
+      name,
+      link(
+        gl,
+        vertex,
+        `#version 300 es\nprecision mediump float;\nuniform mediump ${type} t;\nout vec4 o;\nvoid main() { o = vec4(texture(t, ${uv})); }`,
+      ),
+    ]),
+  );
+  const draw = (name: string) => {
+    gl.useProgram(programs[name]);
+    gl.drawArrays(gl.POINTS, 0, 1);
+    return gl.getError();
+  };
+  const texture = (internal: number) => {
+    const made = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, made);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, internal, 1, 1);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    assert(gl.getError() === gl.NO_ERROR, `texture ${internal}`);
+  };
+  texture(gl.RGBA8);
+  assert(draw("float") === gl.NO_ERROR, "RGBA8 float");
+  assert(draw("int") === gl.INVALID_OPERATION, "RGBA8 int");
+  assert(draw("uint") === gl.INVALID_OPERATION, "RGBA8 uint");
+  assert(draw("shadow") === gl.INVALID_OPERATION, "RGBA8 shadow");
+  texture(gl.R8UI);
+  assert(draw("uint") === gl.NO_ERROR, "R8UI uint");
+  assert(draw("int") === gl.INVALID_OPERATION, "R8UI int");
+  assert(draw("float") === gl.INVALID_OPERATION, "R8UI float");
+  texture(gl.RGBA32I);
+  assert(draw("int") === gl.NO_ERROR, "RGBA32I int");
+  assert(draw("uint") === gl.INVALID_OPERATION, "RGBA32I uint");
+  texture(gl.DEPTH_COMPONENT16);
+  assert(draw("float") === gl.NO_ERROR, "depth float");
+  assert(
+    draw("shadow") === gl.INVALID_OPERATION,
+    "depth shadow without compare",
+  );
+  gl.texParameteri(
+    gl.TEXTURE_2D,
+    gl.TEXTURE_COMPARE_MODE,
+    gl.COMPARE_REF_TO_TEXTURE,
+  );
+  assert(draw("shadow") === gl.NO_ERROR, "depth shadow");
+  assert(draw("float") === gl.INVALID_OPERATION, "depth float with compare");
+  // A sampler object's compare mode replaces the texture's.
+  const sampler = gl.createSampler();
+  gl.samplerParameteri(sampler, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.samplerParameteri(sampler, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.bindSampler(0, sampler);
+  assert(draw("float") === gl.NO_ERROR, "sampler object compare none");
+  assert(draw("shadow") === gl.INVALID_OPERATION, "sampler object shadow");
+  gl.bindSampler(0, null);
+  // An incomplete texture is not checked. A 2x2 image with a mipmap
+  // filter and one level is incomplete.
+  const incomplete = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, incomplete);
+  gl.texImage2D(
+    gl.TEXTURE_2D,
+    0,
+    gl.RGBA8,
+    2,
+    2,
+    0,
+    gl.RGBA,
+    gl.UNSIGNED_BYTE,
+    null,
+  );
+  assert(draw("int") === gl.NO_ERROR, "incomplete");
+});

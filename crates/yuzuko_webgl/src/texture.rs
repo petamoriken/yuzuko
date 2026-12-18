@@ -492,6 +492,17 @@ impl Texture {
     })
   }
 
+  /// What a sampler reads from this texture: float, signed or unsigned
+  /// integer, or depth. Compressed and normalized formats read as float.
+  pub(crate) fn sample_class(&self) -> TextureClass {
+    texture_class(self.internal, self.format, self.type_)
+  }
+
+  /// `TEXTURE_COMPARE_MODE`. A bound sampler object overrides it.
+  pub(crate) fn compare_mode(&self) -> u32 {
+    self.compare_mode
+  }
+
   pub(crate) fn is_complete(
     &self,
     version: u8,
@@ -3743,6 +3754,59 @@ fn address(mode: u32) -> wgpu::AddressMode {
 
 fn scale(color: u8, alpha: u8) -> u8 {
   ((u32::from(color) * u32::from(alpha) + 127) / 255) as u8
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum TextureClass {
+  Float,
+  Int,
+  Uint,
+  Depth,
+}
+
+/// The class of a sized internal format, or of an unsized one by its
+/// transfer format and type.
+pub(crate) fn texture_class(
+  internal: u32,
+  format: u32,
+  type_: u32,
+) -> TextureClass {
+  const SIGNED: [u32; 12] = [
+    0x8231, 0x8233, 0x8235, // R8I, R16I, R32I
+    0x8237, 0x8239, 0x823B, // RG8I, RG16I, RG32I
+    0x8D8F, 0x8D89, 0x8D83, // RGB8I, RGB16I, RGB32I
+    0x8D8E, 0x8D88, 0x8D82, // RGBA8I, RGBA16I, RGBA32I
+  ];
+  const UNSIGNED: [u32; 13] = [
+    0x8232, 0x8234, 0x8236, // R8UI, R16UI, R32UI
+    0x8238, 0x823A, 0x823C, // RG8UI, RG16UI, RG32UI
+    0x8D7D, 0x8D77, 0x8D71, // RGB8UI, RGB16UI, RGB32UI
+    0x8D7C, 0x8D76, 0x8D70, // RGBA8UI, RGBA16UI, RGBA32UI
+    0x906F, // RGB10_A2UI
+  ];
+  const INTEGER_FORMATS: [u32; 4] = [
+    RED_INTEGER,
+    0x8228, // RG_INTEGER
+    0x8D98, // RGB_INTEGER
+    0x8D99, // RGBA_INTEGER
+  ];
+  if SIGNED.contains(&internal) {
+    return TextureClass::Int;
+  }
+  if UNSIGNED.contains(&internal) {
+    return TextureClass::Uint;
+  }
+  if is_depth_token(internal) || is_depth_token(format) {
+    return TextureClass::Depth;
+  }
+  if INTEGER_FORMATS.contains(&format) {
+    return if matches!(type_, BYTE | 0x1402 | 0x1404) {
+      TextureClass::Int
+    } else {
+      TextureClass::Uint
+    };
+  }
+  TextureClass::Float
 }
 
 fn is_depth_token(token: u32) -> bool {

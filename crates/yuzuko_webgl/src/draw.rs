@@ -3139,7 +3139,9 @@ impl Engine {
       polygon_slope_bits,
       polygon_units,
     };
-    if !self.sampler_units_ok(&plan, &sampler_units) {
+    if !self.sampler_units_ok(&plan, &sampler_units)
+      || !self.sampler_types_ok(&plan, &sampler_units)
+    {
       self.set_error(INVALID_OPERATION);
       return;
     }
@@ -4206,6 +4208,68 @@ impl Engine {
       }
     }
     false
+  }
+
+  /// Each sampler reads a complete texture of a matching kind. A float
+  /// sampler reads a float, normalized, or depth texture whose compare mode
+  /// is `NONE`. An integer sampler reads an integer texture of its
+  /// signedness. A shadow sampler reads a depth texture whose compare mode
+  /// is `COMPARE_REF_TO_TEXTURE`. A bound sampler object's compare mode
+  /// replaces the texture's. An incomplete texture is not checked.
+  fn sampler_types_ok(&self, plan: &Plan, units: &[i32]) -> bool {
+    use crate::texture::TextureClass;
+    const COMPARE_REF_TO_TEXTURE: u32 = 0x884E;
+    for (index, sampler) in plan.samplers.iter().enumerate() {
+      let unit = units.get(index).copied().unwrap_or(0).max(0) as usize;
+      let slot = crate::texture::sampler_slot(sampler.kind);
+      let Some(texture) = self
+        .draw
+        .units
+        .get(unit)
+        .and_then(|unit| unit.bound[slot])
+        .and_then(|key| self.draw.textures.get(key))
+      else {
+        continue;
+      };
+      let object = self
+        .draw
+        .sampler_units
+        .get(unit)
+        .copied()
+        .flatten()
+        .and_then(|key| self.draw.samplers.get(key));
+      let sample = object.map(|stored| crate::texture::SampleState {
+        min_filter: stored.min_filter,
+        mag_filter: stored.mag_filter,
+        wrap_s: stored.wrap_s,
+        wrap_t: stored.wrap_t,
+      });
+      if !texture.is_complete(
+        self.version,
+        self.caps.texture_half_float_linear,
+        self.caps.texture_float_linear && self.float32_filterable,
+        sample,
+      ) {
+        continue;
+      }
+      let compare = object
+        .map_or(texture.compare_mode(), |stored| stored.compare_mode)
+        == COMPARE_REF_TO_TEXTURE;
+      let class = texture.sample_class();
+      let ok = match sampler.kind.class {
+        glsl::SamplerClass::Float => {
+          class == TextureClass::Float
+            || (class == TextureClass::Depth && !compare)
+        }
+        glsl::SamplerClass::Int => class == TextureClass::Int,
+        glsl::SamplerClass::Uint => class == TextureClass::Uint,
+        glsl::SamplerClass::Shadow => class == TextureClass::Depth && compare,
+      };
+      if !ok {
+        return false;
+      }
+    }
+    true
   }
 
   fn sampler_units_ok(&self, plan: &Plan, units: &[i32]) -> bool {
