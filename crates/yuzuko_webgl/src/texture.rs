@@ -136,7 +136,7 @@ pub(crate) enum TexelKind {
 }
 
 impl TexelKind {
-  fn gpu(self) -> wgpu::TextureFormat {
+  pub(crate) fn gpu(self) -> wgpu::TextureFormat {
     match self {
       Self::Rgba8 => wgpu::TextureFormat::Rgba8Unorm,
       Self::Rgba8Srgb => wgpu::TextureFormat::Rgba8UnormSrgb,
@@ -325,6 +325,16 @@ impl Texture {
       self.internal,
       RGB | RGB8 | RGB565 | SRGB_EXT | SRGB8 | RGB16F | RGB32F
     ) && self.format != RGB
+  }
+
+  /// The channels the image format has. A sized format names them. An
+  /// unsized `RGB` image has three.
+  pub(crate) fn color_channels(&self) -> u8 {
+    match crate::texformat::sized_color(self.internal) {
+      Some(sized) => crate::texformat::channel_count(sized.format),
+      None if !self.color_alpha() => 3,
+      None => 4,
+    }
   }
 
   /// Sized color format of this image. An unsized definition is `RGBA8`,
@@ -1917,12 +1927,18 @@ impl Engine {
     }
     let mut chain = Vec::new();
     for _ in 0..levels {
-      let pixels = (width * height * depth) as usize * bytes;
+      let count = (width * height * depth) as usize;
+      // A format with fewer than four channels stores 0 and an alpha of 1
+      // in the channels it lacks.
+      let rgba =
+        crate::texformat::convert(&[], count, format, type_, kind, false)
+          .filter(|_| !kind.is_depth())
+          .unwrap_or_else(|| vec![0u8; count * bytes]);
       chain.push(Some(Level {
         width,
         height,
         depth,
-        rgba: vec![0u8; pixels],
+        rgba,
         faces: if texture.target == TEXTURE_CUBE_MAP {
           0b11_1111
         } else {

@@ -148,6 +148,8 @@ struct ClearPaint {
   depth_write: bool,
   stencil_mask: u8,
   pick: ColorPick,
+  /// The raw channels of an integer clear. `color` is unused then.
+  bits: Option<[u32; 4]>,
 }
 
 pub struct Engine {
@@ -231,6 +233,8 @@ pub struct Engine {
 /// requested texel was outside.
 pub(crate) struct ReadWindow {
   pub pixels: Vec<u8>,
+  /// 4 for `UNSIGNED_BYTE`, and 16 for four 32-bit integer channels.
+  pub pixel_bytes: u32,
   pub inside_x: u32,
   pub inside_y: u32,
   pub inside_width: u32,
@@ -817,6 +821,18 @@ impl Engine {
     if !has_color && !depth_bit && !stencil_bit {
       return;
     }
+    // WebGL 2 §5.13.4: `clear` of an integer color buffer is
+    // `INVALID_OPERATION`, and nothing is cleared.
+    if color_bit
+      && images
+        .colors
+        .iter()
+        .flatten()
+        .any(|color| integer_sample(color.format))
+    {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
     let color = self.clear_color;
     let depth = self.clear_depth;
     let stencil = self.clear_stencil;
@@ -840,6 +856,7 @@ impl Engine {
             depth_write: first && depth_bit && self.depth_mask,
             stencil_mask: if first && stencil_bit { 0xff } else { 0 },
             pick: ColorPick::Slot(index),
+            bits: None,
           },
         );
         painted = true;
@@ -859,6 +876,7 @@ impl Engine {
           depth_write: depth_bit && self.depth_mask,
           stencil_mask: if stencil_bit { 0xff } else { 0 },
           pick: ColorPick::First,
+          bits: None,
         },
       );
     }
@@ -891,13 +909,7 @@ impl Engine {
     }
     if buffer == COLOR {
       let color = [values[0], values[1], values[2], values[3]];
-      self.run_clear_buffer(
-        drawbuffer,
-        BufferClear::Color {
-          color,
-          integer: false,
-        },
-      );
+      self.run_clear_buffer(drawbuffer, BufferClear::Color(color));
     } else {
       self.run_clear_buffer(
         drawbuffer,
@@ -915,9 +927,10 @@ impl Engine {
     self.clear_buffer_integer(
       buffer,
       drawbuffer,
-      values.len(),
+      (values.len(), true),
       |values| values[0] as u32,
       values,
+      |value| *value as u32,
     );
   }
 
@@ -930,9 +943,10 @@ impl Engine {
     self.clear_buffer_integer(
       buffer,
       drawbuffer,
-      values.len(),
+      (values.len(), false),
       |values| values[0],
       values,
+      |value| *value,
     );
   }
 
@@ -968,9 +982,10 @@ impl Engine {
     &mut self,
     buffer: u32,
     drawbuffer: i32,
-    len: usize,
+    (len, signed): (usize, bool),
     stencil: impl FnOnce(&[T]) -> u32,
     values: &[T],
+    bits: impl Fn(&T) -> u32,
   ) {
     const COLOR: u32 = 0x1800;
     const STENCIL: u32 = 0x1802;
@@ -986,11 +1001,21 @@ impl Engine {
       return;
     }
     if buffer == COLOR {
+      if len < 4 {
+        self.set_error(INVALID_VALUE);
+        return;
+      }
+      let channels = [
+        bits(&values[0]),
+        bits(&values[1]),
+        bits(&values[2]),
+        bits(&values[3]),
+      ];
       self.run_clear_buffer(
         drawbuffer,
-        BufferClear::Color {
-          color: self.clear_color,
-          integer: true,
+        BufferClear::Integer {
+          bits: channels,
+          signed,
         },
       );
     } else {
@@ -1014,7 +1039,8 @@ impl Engine {
   }
 
   fn run_clear_buffer(&mut self, drawbuffer: i32, clear: BufferClear) {
-    let color_buffer = matches!(clear, BufferClear::Color { .. });
+    let color_buffer =
+      matches!(clear, BufferClear::Color(_) | BufferClear::Integer { .. });
     if color_buffer && self.color_draw_buffer(drawbuffer as usize) == 0 {
       return;
     }
@@ -1042,7 +1068,7 @@ impl Engine {
     };
     let index = drawbuffer as usize;
     match clear {
-      BufferClear::Color { color, integer } => {
+      BufferClear::Color(color) => {
         let format = images
           .colors
           .get(index)
@@ -1051,7 +1077,7 @@ impl Engine {
         let Some(format) = format else {
           return;
         };
-        if integer || integer_sample(format) {
+        if integer_sample(format) {
           self.set_error(INVALID_OPERATION);
           return;
         }
@@ -1068,6 +1094,42 @@ impl Engine {
             depth_write: false,
             stencil_mask: 0,
             pick: ColorPick::Slot(index),
+            bits: None,
+          },
+        );
+      }
+      BufferClear::Integer { bits, signed } => {
+        let format = images
+          .colors
+          .get(index)
+          .and_then(|item| item.as_ref())
+          .map(|item| item.format);
+        let Some(format) = format else {
+          return;
+        };
+        let matches = match format.sample_type(None, None) {
+          Some(wgpu::TextureSampleType::Sint) => signed,
+          Some(wgpu::TextureSampleType::Uint) => !signed,
+          _ => false,
+        };
+        if !matches {
+          self.set_error(INVALID_OPERATION);
+          return;
+        }
+        self.paint_clear(
+          &images,
+          fb_width,
+          fb_height,
+          scissor,
+          ClearPaint {
+            color: [0.0; 4],
+            depth: self.clear_depth,
+            stencil: self.clear_stencil,
+            color_bit: true,
+            depth_write: false,
+            stencil_mask: 0,
+            pick: ColorPick::Slot(index),
+            bits: Some(bits),
           },
         );
       }
@@ -1088,6 +1150,7 @@ impl Engine {
             depth_write: self.depth_mask,
             stencil_mask: 0,
             pick: ColorPick::First,
+            bits: None,
           },
         );
       }
@@ -1108,6 +1171,7 @@ impl Engine {
             depth_write: false,
             stencil_mask: self.front_stencil_mask(),
             pick: ColorPick::First,
+            bits: None,
           },
         );
       }
@@ -1134,6 +1198,7 @@ impl Engine {
             depth_write,
             stencil_mask,
             pick: ColorPick::First,
+            bits: None,
           },
         );
       }
@@ -1160,6 +1225,7 @@ impl Engine {
       depth_write,
       stencil_mask,
       pick,
+      bits,
     } = paint;
     let (x, y, width, height) = scissor;
     let drawing_buffer = self.draw.draw_fbo.is_none();
@@ -1192,19 +1258,56 @@ impl Engine {
     } else {
       color
     };
-    let mask = if color_bit {
+    let channels = selected.map_or(4, |color| color.channels);
+    let mut mask = if color_bit {
       mask_bits(self.color_mask, attachment_alpha)
     } else {
       0
     };
+    // A channel the format lacks is written as 0, or 1 for alpha.
+    let color = if color_bit && channels < 4 {
+      let mut color = color;
+      for (channel, value) in
+        color.iter_mut().enumerate().skip(usize::from(channels))
+      {
+        *value = if channel == 3 { 1.0 } else { 0.0 };
+        mask |= 1 << channel;
+      }
+      color
+    } else {
+      color
+    };
+    let bits = bits.map(|mut bits| {
+      for (channel, value) in
+        bits.iter_mut().enumerate().skip(usize::from(channels))
+      {
+        *value = u32::from(channel == 3);
+      }
+      bits
+    });
     let mut bytes = [0u8; 32];
     for (index, channel) in color.iter().enumerate() {
       bytes[index * 4..index * 4 + 4].copy_from_slice(&channel.to_le_bytes());
     }
+    if let Some(mut bits) = bits {
+      if !attachment_alpha {
+        bits[3] = 1;
+      }
+      for (index, channel) in bits.iter().enumerate() {
+        bytes[index * 4..index * 4 + 4].copy_from_slice(&channel.to_le_bytes());
+      }
+    }
+    // The shader writes float, unsigned, or signed channels.
+    let shader = match format.sample_type(None, None) {
+      _ if !has_color => 0,
+      Some(wgpu::TextureSampleType::Uint) => 2,
+      Some(wgpu::TextureSampleType::Sint) => 3,
+      _ => 1,
+    };
     bytes[16..20].copy_from_slice(&depth.to_le_bytes());
     self.queue.write_buffer(&self.clear_buffer, 0, &bytes);
     let key = ClearKey {
-      colors: u8::from(has_color),
+      colors: shader,
       mask,
       depth_write,
       stencil_mask,
@@ -1296,10 +1399,22 @@ impl Engine {
     format: u32,
     type_: u32,
   ) -> Result<ReadWindow, ()> {
-    if format != RGBA || type_ != UNSIGNED_BYTE {
-      self.set_error(INVALID_OPERATION);
-      return Err(());
-    }
+    const RGBA_INTEGER: u32 = 0x8D99;
+    const INT: u32 = 0x1404;
+    const UNSIGNED_INT: u32 = 0x1405;
+    // `RGBA` with `UNSIGNED_BYTE` reads a normalized buffer, and
+    // `RGBA_INTEGER` with `INT` or `UNSIGNED_INT` an integer buffer of that
+    // signedness. OpenGL ES 3.0 §4.3.1.
+    let integer = match (format, type_) {
+      (RGBA, UNSIGNED_BYTE) => None,
+      (RGBA_INTEGER, INT) if self.version >= 2 => Some(true),
+      (RGBA_INTEGER, UNSIGNED_INT) if self.version >= 2 => Some(false),
+      _ => {
+        self.set_error(INVALID_OPERATION);
+        return Err(());
+      }
+    };
+    let pixel_bytes = if integer.is_some() { 16 } else { 4 };
     if self.version >= 2 && self.read_source() == 0 {
       self.set_error(INVALID_OPERATION);
       return Err(());
@@ -1311,20 +1426,22 @@ impl Engine {
     if width == 0 || height == 0 {
       return Ok(ReadWindow {
         pixels: Vec::new(),
+        pixel_bytes,
         inside_x: 0,
         inside_y: 0,
         inside_width: 0,
         inside_height: 0,
       });
     }
-    let read = self.read_color(x, y, width, height, true)?;
+    let read = self.read_color(x, y, width, height, true, integer)?;
     Ok(ReadWindow {
       pixels: pack_rows(
         &read.pixels,
-        width as u32,
+        width as u32 * pixel_bytes,
         height as u32,
         self.pack_alignment,
       ),
+      pixel_bytes,
       inside_x: read.inside_x,
       inside_y: read.inside_y,
       inside_width: read.inside_width,
@@ -1348,8 +1465,19 @@ impl Engine {
       return Err(());
     }
     self
-      .read_color(x, y, width, height, false)
+      .read_color(x, y, width, height, false, None)
       .map(|read| read.pixels)
+  }
+
+  /// `Some(signed)` when the read buffer is an integer image.
+  pub(crate) fn read_integer(&mut self) -> Option<bool> {
+    let images = self.read_images_quiet()?;
+    let color = images.colors.first()?.as_ref()?;
+    match color.format.sample_type(None, None)? {
+      wgpu::TextureSampleType::Sint => Some(true),
+      wgpu::TextureSampleType::Uint => Some(false),
+      _ => None,
+    }
   }
 
   /// `zero_outside` stores 0 for a texel past the framebuffer and does not
@@ -1361,6 +1489,7 @@ impl Engine {
     width: i32,
     height: i32,
     zero_outside: bool,
+    integer: Option<bool>,
   ) -> Result<TightRead, ()> {
     let Some(images) = self.read_images() else {
       return Err(());
@@ -1372,13 +1501,44 @@ impl Engine {
       self.set_error(INVALID_OPERATION);
       return Err(());
     };
-    if !matches!(
-      color.format,
-      wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb
-    ) {
+    let readable = match (integer, color.format.sample_type(None, None)) {
+      (None, _) => matches!(
+        color.format,
+        wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb
+      ),
+      (Some(signed), Some(wgpu::TextureSampleType::Sint)) => signed,
+      (Some(signed), Some(wgpu::TextureSampleType::Uint)) => !signed,
+      _ => false,
+    };
+    if !readable {
       self.set_error(INVALID_OPERATION);
       return Err(());
     }
+    // An integer read returns four 32-bit channels per pixel.
+    let out_bytes = if integer.is_some() { 16 } else { 4 };
+    let channels = usize::from(color.channels);
+    let widen = |stored: Vec<u8>| {
+      let mut pixels = match integer {
+        Some(signed) => widen_integer(&stored, color.format, signed),
+        None => stored,
+      };
+      // A channel the format lacks reads as 0, and a missing alpha as 1.
+      if channels < 4 {
+        let size = out_bytes / 4;
+        let one: &[u8] = if size == 4 { &[1, 0, 0, 0] } else { &[255] };
+        for pixel in pixels.chunks_exact_mut(out_bytes) {
+          for channel in channels..4 {
+            let at = channel * size;
+            if channel == 3 {
+              pixel[at..at + size].copy_from_slice(one);
+            } else {
+              pixel[at..at + size].fill(0);
+            }
+          }
+        }
+      }
+      pixels
+    };
     // A multisampled color buffer is resolved by `blitFramebuffer`.
     if color.texture.sample_count() > 1 {
       self.set_error(INVALID_OPERATION);
@@ -1404,13 +1564,13 @@ impl Engine {
     };
     let covers = x >= 0 && y >= 0 && x1 <= fb_w && y1 <= fb_h;
     if covers {
-      let pixels = self.copy_color_rect(
+      let pixels = widen(self.copy_color_rect(
         source,
         x as u32,
         y as u32,
         width as u32,
         height as u32,
-      )?;
+      )?);
       return Ok(TightRead {
         pixels,
         inside_x: 0,
@@ -1427,7 +1587,7 @@ impl Engine {
     let iy0 = y.clamp(0, fb_h);
     let ix1 = x1.clamp(0, fb_w);
     let iy1 = y1.clamp(0, fb_h);
-    let mut pixels = vec![0u8; width as usize * height as usize * 4];
+    let mut pixels = vec![0u8; width as usize * height as usize * out_bytes];
     if ix0 >= ix1 || iy0 >= iy1 {
       return Ok(TightRead {
         pixels,
@@ -1437,22 +1597,23 @@ impl Engine {
         inside_height: 0,
       });
     }
-    let src = self.copy_color_rect(
+    let src = widen(self.copy_color_rect(
       source,
       ix0 as u32,
       iy0 as u32,
       (ix1 - ix0) as u32,
       (iy1 - iy0) as u32,
-    )?;
+    )?);
     let dst_x = (ix0 - x) as usize;
     let dst_y = (iy0 - y) as usize;
     let src_w = (ix1 - ix0) as usize;
     let src_h = (iy1 - iy0) as usize;
-    let row = width as usize * 4;
+    let row = width as usize * out_bytes;
+    let span = src_w * out_bytes;
     for row_i in 0..src_h {
-      let from = row_i * src_w * 4;
-      let to = (dst_y + row_i) * row + dst_x * 4;
-      pixels[to..to + src_w * 4].copy_from_slice(&src[from..from + src_w * 4]);
+      let from = row_i * span;
+      let to = (dst_y + row_i) * row + dst_x * out_bytes;
+      pixels[to..to + span].copy_from_slice(&src[from..from + span]);
     }
     Ok(TightRead {
       pixels,
@@ -1473,7 +1634,9 @@ impl Engine {
     width: u32,
     height: u32,
   ) -> Result<Vec<u8>, ()> {
-    let tight = width as usize * 4;
+    let texel =
+      source.texture.format().block_copy_size(None).unwrap_or(4) as usize;
+    let tight = width as usize * texel;
     let stride = (tight as u32).div_ceil(256) * 256;
     let needed = stride as u64 * height as u64;
     let buffer = match self.readback.clone() {
@@ -1564,7 +1727,7 @@ impl Engine {
       pixels
     };
     buffer.unmap();
-    if !self.attrs.alpha && self.draw.read_fbo.is_none() {
+    if !self.attrs.alpha && self.draw.read_fbo.is_none() && texel == 4 {
       for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel[3] = 255;
       }
@@ -1755,10 +1918,19 @@ impl Engine {
     if let Some(shader) = self.clear_shaders.get(&colors) {
       return shader.clone();
     }
-    let source = if colors == 0 {
-      CLEAR_DEPTH_WGSL
-    } else {
-      CLEAR_WGSL
+    let source = match colors {
+      0 => CLEAR_DEPTH_WGSL.to_string(),
+      2 => CLEAR_WGSL
+        .replace("color: vec4<f32>", "color: vec4<u32>")
+        .replace("-> @location(0) vec4<f32>", "-> @location(0) vec4<u32>"),
+      3 => CLEAR_WGSL
+        .replace("color: vec4<f32>", "color: vec4<u32>")
+        .replace("-> @location(0) vec4<f32>", "-> @location(0) vec4<i32>")
+        .replace(
+          "return clear.color;",
+          "return bitcast<vec4<i32>>(clear.color);",
+        ),
+      _ => CLEAR_WGSL.to_string(),
     };
     let shader =
       self
@@ -1900,6 +2072,12 @@ pub(crate) fn color_format_tag(format: wgpu::TextureFormat) -> u8 {
     wgpu::TextureFormat::Rgba8UnormSrgb => 1,
     wgpu::TextureFormat::Rgba16Float => 2,
     wgpu::TextureFormat::Rgba32Float => 3,
+    wgpu::TextureFormat::Rgba8Uint => 4,
+    wgpu::TextureFormat::Rgba8Sint => 5,
+    wgpu::TextureFormat::Rgba16Uint => 6,
+    wgpu::TextureFormat::Rgba16Sint => 7,
+    wgpu::TextureFormat::Rgba32Uint => 8,
+    wgpu::TextureFormat::Rgba32Sint => 9,
     _ => 0,
   }
 }
@@ -1909,6 +2087,12 @@ pub(crate) fn color_format_from_tag(tag: u8) -> wgpu::TextureFormat {
     1 => wgpu::TextureFormat::Rgba8UnormSrgb,
     2 => wgpu::TextureFormat::Rgba16Float,
     3 => wgpu::TextureFormat::Rgba32Float,
+    4 => wgpu::TextureFormat::Rgba8Uint,
+    5 => wgpu::TextureFormat::Rgba8Sint,
+    6 => wgpu::TextureFormat::Rgba16Uint,
+    7 => wgpu::TextureFormat::Rgba16Sint,
+    8 => wgpu::TextureFormat::Rgba32Uint,
+    9 => wgpu::TextureFormat::Rgba32Sint,
     _ => wgpu::TextureFormat::Rgba8Unorm,
   }
 }
@@ -2015,7 +2199,7 @@ fn stencil_state(mask: u8) -> wgpu::StencilState {
   }
 }
 
-fn integer_sample(format: wgpu::TextureFormat) -> bool {
+pub(crate) fn integer_sample(format: wgpu::TextureFormat) -> bool {
   matches!(
     format.sample_type(None, None),
     Some(wgpu::TextureSampleType::Uint | wgpu::TextureSampleType::Sint)
@@ -2023,14 +2207,45 @@ fn integer_sample(format: wgpu::TextureFormat) -> bool {
 }
 
 enum BufferClear {
-  Color { color: [f32; 4], integer: bool },
+  Color([f32; 4]),
+  Integer { bits: [u32; 4], signed: bool },
   Depth(f32),
   Stencil(u32),
   DepthStencil { depth: f32, stencil: u32 },
 }
 
-fn pack_rows(tight: &[u8], width: u32, height: u32, alignment: u32) -> Vec<u8> {
-  let row = width as usize * 4;
+/// Four-channel integer texels of `format`, sign- or zero-extended to four
+/// 32-bit channels each.
+fn widen_integer(
+  stored: &[u8],
+  format: wgpu::TextureFormat,
+  signed: bool,
+) -> Vec<u8> {
+  let size = format.block_copy_size(None).unwrap_or(4) as usize / 4;
+  let mut out = Vec::with_capacity(stored.len() / size.max(1) * 4);
+  for channel in stored.chunks_exact(size.max(1)) {
+    let value: u32 = match (size, signed) {
+      (1, false) => u32::from(channel[0]),
+      (1, true) => i32::from(channel[0] as i8) as u32,
+      (2, false) => u32::from(u16::from_le_bytes([channel[0], channel[1]])),
+      (2, true) => {
+        i32::from(i16::from_le_bytes([channel[0], channel[1]])) as u32
+      }
+      _ => u32::from_le_bytes([channel[0], channel[1], channel[2], channel[3]]),
+    };
+    out.extend_from_slice(&value.to_le_bytes());
+  }
+  out
+}
+
+/// `row_bytes` is one tight row of the result.
+fn pack_rows(
+  tight: &[u8],
+  row_bytes: u32,
+  height: u32,
+  alignment: u32,
+) -> Vec<u8> {
+  let row = row_bytes as usize;
   let stride = (row as u32).div_ceil(alignment.max(1)) * alignment.max(1);
   if stride as usize == row || height == 0 {
     return tight.to_vec();

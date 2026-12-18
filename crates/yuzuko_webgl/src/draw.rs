@@ -4026,9 +4026,16 @@ impl Engine {
       },
     });
     let mut targets = Vec::new();
+    let format = crate::engine::color_format_from_tag(key.format);
+    // An integer target is not blended. OpenGL ES 3.0 §4.1.7.
+    let blend = if crate::engine::integer_sample(format) {
+      None
+    } else {
+      blend
+    };
     for _ in 0..key.colors.max(1) {
       targets.push(Some(wgpu::ColorTargetState {
-        format: crate::engine::color_format_from_tag(key.format),
+        format,
         blend,
         write_mask: color_writes(key.mask),
       }));
@@ -6886,6 +6893,18 @@ fn draw_mask(
   let mut bits = mask_bits(mask, drawing_alpha || framebuffer);
   if rgb {
     bits &= !8u8;
+  }
+  // A channel the format lacks keeps its stored 0 or alpha 1.
+  if framebuffer
+    && let Some(channels) = images
+      .colors
+      .iter()
+      .flatten()
+      .map(|color| color.channels)
+      .min()
+    && channels < 4
+  {
+    bits &= (1u8 << channels) - 1;
   }
   bits
 }

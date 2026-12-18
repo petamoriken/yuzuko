@@ -186,6 +186,11 @@ pub(crate) fn sized_color(internal: u32) -> Option<SizedColor> {
   })
 }
 
+/// The channels of a sized format's transfer format, or 4.
+pub(crate) fn channel_count(format: u32) -> u8 {
+  channels(format).map_or(4, |count| count as u8)
+}
+
 fn channels(format: u32) -> Option<usize> {
   Some(match format {
     RED | RED_INTEGER => 1,

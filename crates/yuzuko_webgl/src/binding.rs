@@ -2307,9 +2307,18 @@ pub(crate) fn read_pixels(
   let Ok(view) = v8::Local::<v8::ArrayBufferView>::try_from(pixels) else {
     return Err(OpError::type_("readPixels expected a Uint8Array"));
   };
-  let bytes = v8::Local::<v8::Uint8Array>::try_from(pixels).is_ok()
-    || v8::Local::<v8::Uint8ClampedArray>::try_from(pixels).is_ok();
-  if !bytes {
+  // WebGL 2 §3.7.10: the view type follows `type`.
+  const INT: u32 = 0x1404;
+  const UNSIGNED_INT: u32 = 0x1405;
+  let matches = match type_ {
+    INT => v8::Local::<v8::Int32Array>::try_from(pixels).is_ok(),
+    UNSIGNED_INT => v8::Local::<v8::Uint32Array>::try_from(pixels).is_ok(),
+    _ => {
+      v8::Local::<v8::Uint8Array>::try_from(pixels).is_ok()
+        || v8::Local::<v8::Uint8ClampedArray>::try_from(pixels).is_ok()
+    }
+  };
+  if !matches {
     gl_error(id, INVALID_OPERATION);
     return Ok(());
   }
@@ -2357,13 +2366,14 @@ fn write_inside(
   align: usize,
 ) -> Result<(), OpError> {
   let align = align.max(1);
-  let row = width.saturating_mul(4);
+  let texel = window.pixel_bytes as usize;
+  let row = width.saturating_mul(texel);
   let stride = row.div_ceil(align) * align;
   let ix = window.inside_x as usize;
   let iy = window.inside_y as usize;
-  let len = window.inside_width as usize * 4;
+  let len = window.inside_width as usize * texel;
   for row_i in 0..window.inside_height as usize {
-    let at = (iy + row_i) * stride + ix * 4;
+    let at = (iy + row_i) * stride + ix * texel;
     let end = at.saturating_add(len);
     if end > window.pixels.len() || end > view.byte_length() {
       gl_error(id, INVALID_OPERATION);
@@ -3109,6 +3119,8 @@ struct Snap {
   draw_buffer: [u32; 4],
   depth_range: [f32; 2],
   mipmap_hint: u32,
+  /// `Some(signed)` while the read buffer is an integer image.
+  read_integer: Option<bool>,
   derivative_hint: u32,
   derivatives: bool,
   polygon_factor: f32,
@@ -3164,6 +3176,7 @@ fn snapshot(id: u64) -> Option<Snap> {
     uniform_offset_alignment: engine.uniform_offset_alignment,
     depth_range: engine.depth_range,
     mipmap_hint: engine.mipmap_hint,
+    read_integer: engine.read_integer(),
     derivative_hint: engine.derivative_hint,
     derivatives: engine.caps.standard_derivatives,
     polygon_factor: engine.polygon_factor,
@@ -3239,8 +3252,13 @@ fn parameter_limit(
     ),
     0x1F00 => js_str(scope, "Yuzuko"),
     0x1F01 => js_str(scope, "WebGL on wgpu"),
+    0x8B9B if snap.read_integer.is_some() => number!(0x8D99),
     0x8B9B => number!(RGBA),
-    0x8B9A => number!(UNSIGNED_BYTE),
+    0x8B9A => match snap.read_integer {
+      Some(true) => number!(0x1404),
+      Some(false) => number!(0x1405),
+      None => number!(UNSIGNED_BYTE),
+    },
     0x8192 => number!(snap.mipmap_hint),
     0x8B8B if webgl2 || snap.derivatives => number!(snap.derivative_hint),
     0x84FF if snap.anisotropic => number!(16),

@@ -201,6 +201,9 @@ pub(crate) struct ColorTarget {
   /// `false` for a drawing buffer created with `alpha: false` and for an
   /// attachment whose format has no alpha channel. The stored alpha stays 1.
   pub alpha: bool,
+  /// The channels the format has, from 1 to 4. A missing channel stays 0,
+  /// and a missing alpha stays 1.
+  pub channels: u8,
 }
 
 pub(crate) struct PassImages {
@@ -471,7 +474,7 @@ impl Engine {
     }
     // A positive sample count on `DEPTH_STENCIL` is `INVALID_OPERATION`,
     // so the supported list is empty. The format itself is legal.
-    if format == DEPTH_STENCIL {
+    if format == DEPTH_STENCIL || integer_renderbuffer(self, format).is_some() {
       return Ok(Vec::new());
     }
     let Some(gpu) = renderbuffer_gpu_format(self, format) else {
@@ -595,30 +598,36 @@ impl Engine {
       self.set_error(INVALID_OPERATION);
       return;
     }
-    let (depth, stencil, gpu_format) =
-      if matches!(format, RGBA4 | RGB5_A1 | RGB565 | RGB8 | RGBA8) {
-        (false, false, wgpu::TextureFormat::Rgba8Unorm)
-      } else if format == SRGB8_ALPHA8 && self.caps.srgb {
-        (false, false, wgpu::TextureFormat::Rgba8UnormSrgb)
-      } else if matches!(format, RGBA16F | RGB16F)
-        && self.caps.color_buffer_half_float
-      {
-        (false, false, wgpu::TextureFormat::Rgba16Float)
-      } else if matches!(format, RGBA32F | RGB32F)
-        && self.caps.color_buffer_float
-      {
-        (false, false, wgpu::TextureFormat::Rgba32Float)
-      } else if matches!(format, DEPTH_COMPONENT16 | DEPTH_COMPONENT24) {
-        (true, false, wgpu::TextureFormat::Depth24Plus)
-      } else if matches!(
-        format,
-        DEPTH_STENCIL | DEPTH24_STENCIL8 | STENCIL_INDEX8
-      ) {
-        (true, true, wgpu::TextureFormat::Depth24PlusStencil8)
-      } else {
-        self.set_error(INVALID_ENUM);
-        return;
-      };
+    let integer = integer_renderbuffer(self, format);
+    // OpenGL ES 3.0 §4.4.2.1: `MAX_INTEGER_SAMPLES` is 0 here.
+    if integer.is_some() && samples > 0 {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    let (depth, stencil, gpu_format) = if let Some(gpu) = integer {
+      (false, false, gpu)
+    } else if matches!(format, RGBA4 | RGB5_A1 | RGB565 | RGB8 | RGBA8) {
+      (false, false, wgpu::TextureFormat::Rgba8Unorm)
+    } else if format == SRGB8_ALPHA8 && self.caps.srgb {
+      (false, false, wgpu::TextureFormat::Rgba8UnormSrgb)
+    } else if matches!(format, RGBA16F | RGB16F)
+      && self.caps.color_buffer_half_float
+    {
+      (false, false, wgpu::TextureFormat::Rgba16Float)
+    } else if matches!(format, RGBA32F | RGB32F) && self.caps.color_buffer_float
+    {
+      (false, false, wgpu::TextureFormat::Rgba32Float)
+    } else if matches!(format, DEPTH_COMPONENT16 | DEPTH_COMPONENT24) {
+      (true, false, wgpu::TextureFormat::Depth24Plus)
+    } else if matches!(
+      format,
+      DEPTH_STENCIL | DEPTH24_STENCIL8 | STENCIL_INDEX8
+    ) {
+      (true, true, wgpu::TextureFormat::Depth24PlusStencil8)
+    } else {
+      self.set_error(INVALID_ENUM);
+      return;
+    };
     if self.version < 2
       && matches!(format, RGB8 | RGBA8 | DEPTH24_STENCIL8 | DEPTH_COMPONENT24)
     {
@@ -1074,6 +1083,15 @@ impl Engine {
     self.images_or_error(fbo, 1, false)
   }
 
+  /// The read images, or `None` without recording an error.
+  pub(crate) fn read_images_quiet(&mut self) -> Option<PassImages> {
+    let fbo = self.draw.read_fbo;
+    if fbo.is_some() && self.status_of(fbo) != FRAMEBUFFER_COMPLETE {
+      return None;
+    }
+    self.images_for(fbo, 1, false)
+  }
+
   fn images_or_error(
     &mut self,
     fbo: Option<FbKey>,
@@ -1234,6 +1252,7 @@ impl Engine {
           layer: 0,
           format: wgpu::TextureFormat::Rgba8Unorm,
           alpha: self.attrs.alpha,
+          channels: 4,
         })
       };
       let mut colors = vec![color];
@@ -1300,6 +1319,7 @@ impl Engine {
         layer: image.layer,
         format: image.format,
         alpha: image.alpha,
+        channels: image.channels,
       }));
     }
     let depth_image =
@@ -2098,6 +2118,7 @@ impl Engine {
           layer: *layer,
           samples: 0,
           alpha: stored.color_alpha(),
+          channels: stored.color_channels(),
         })
       }
       Attachment::Renderbuffer(key) => {
@@ -2119,6 +2140,11 @@ impl Engine {
           layer: 0,
           samples: renderbuffer.samples,
           alpha: renderbuffer_has_alpha(renderbuffer.format),
+          channels: match crate::texformat::sized_color(renderbuffer.format) {
+            Some(sized) => crate::texformat::channel_count(sized.format),
+            None if !renderbuffer_has_alpha(renderbuffer.format) => 3,
+            None => 4,
+          },
         })
       }
     }
@@ -2194,6 +2220,7 @@ struct Resolved {
   /// OpenGL sample count. Textures and single-sample renderbuffers are 0.
   samples: u32,
   alpha: bool,
+  channels: u8,
 }
 
 /// `RGB8`, `RGB565`, `RGB16F`, and `RGB32F` are stored as RGBA and have no alpha plane.
@@ -2217,10 +2244,29 @@ fn invalidate_attachment(attachment: u32, user: bool) -> bool {
   }
 }
 
+/// A color-renderable integer format of OpenGL ES 3.0 table 3.13. The
+/// `RGB` integer formats are not color-renderable.
+fn integer_renderbuffer(
+  engine: &Engine,
+  format: u32,
+) -> Option<wgpu::TextureFormat> {
+  if engine.version < 2 {
+    return None;
+  }
+  let sized = crate::texformat::sized_color(format)?;
+  if !sized.kind.is_integer() || sized.format == crate::texformat::RGB_INTEGER {
+    return None;
+  }
+  Some(sized.kind.gpu())
+}
+
 fn renderbuffer_gpu_format(
   engine: &Engine,
   format: u32,
 ) -> Option<wgpu::TextureFormat> {
+  if let Some(gpu) = integer_renderbuffer(engine, format) {
+    return Some(gpu);
+  }
   if format == RGB8 && engine.version < 2 {
     return None;
   }
@@ -2252,6 +2298,12 @@ impl Engine {
       }
       wgpu::TextureFormat::Rgba16Float => self.caps.color_buffer_half_float,
       wgpu::TextureFormat::Rgba32Float => self.caps.color_buffer_float,
+      wgpu::TextureFormat::Rgba8Uint
+      | wgpu::TextureFormat::Rgba8Sint
+      | wgpu::TextureFormat::Rgba16Uint
+      | wgpu::TextureFormat::Rgba16Sint
+      | wgpu::TextureFormat::Rgba32Uint
+      | wgpu::TextureFormat::Rgba32Sint => self.version >= 2,
       _ => false,
     }
   }

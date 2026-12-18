@@ -440,6 +440,8 @@ const ENROLLED: &[&str] = &[
   "conformance2/glsl3/vector-dynamic-indexing.html",
   "conformance2/rendering/framebuffer-completeness-unaffected.html",
   "conformance2/rendering/blitframebuffer-filter-srgb.html",
+  "conformance2/rendering/blitframebuffer-outside-readbuffer.html",
+  "conformance2/rendering/blitframebuffer-scissor-enabled.html",
   "conformance2/state/gl-getstring.html",
   "conformance2/state/gl-object-get-calls.html",
   "conformance2/uniforms/gl-uniform-arrays-sub-source.html",

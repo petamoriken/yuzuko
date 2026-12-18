@@ -29,6 +29,8 @@
   "conformance2/glsl3/vector-dynamic-indexing-swizzled-lvalue.html": true,
   "conformance2/glsl3/vector-dynamic-indexing.html": true,
   "conformance2/rendering/blitframebuffer-filter-srgb.html": true,
+  "conformance2/rendering/blitframebuffer-outside-readbuffer.html": true,
+  "conformance2/rendering/blitframebuffer-scissor-enabled.html": true,
   "conformance2/rendering/framebuffer-completeness-unaffected.html": true,
   "conformance2/state/gl-getstring.html": true,
   "conformance2/state/gl-object-get-calls.html": true,

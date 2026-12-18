@@ -4713,3 +4713,87 @@ Yuzuko.test("an integer sampler reads the bound integer texture", () => {
     "RG16UI layer",
   );
 });
+
+Yuzuko.test("an integer color buffer renders, clears, and reads back", () => {
+  const gl = new OffscreenCanvas(2, 2).getContext("webgl2");
+  assert(gl, "context");
+  const vertex =
+    "#version 300 es\nin vec4 pos;\nvoid main() { gl_Position = pos; }";
+  const buffer = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+  gl.bufferData(
+    gl.ARRAY_BUFFER,
+    new Float32Array([-1, -1, 3, -1, -1, 3]),
+    gl.STATIC_DRAW,
+  );
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  const attach = (internal: number) => {
+    const texture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, internal, 2, 2);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, gl.createFramebuffer());
+    gl.framebufferTexture2D(
+      gl.FRAMEBUFFER,
+      gl.COLOR_ATTACHMENT0,
+      gl.TEXTURE_2D,
+      texture,
+      0,
+    );
+    assert(
+      gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE,
+      `complete ${internal}`,
+    );
+  };
+  const draw = (type: string, value: string) => {
+    const program = link(
+      gl,
+      vertex,
+      `#version 300 es\nout highp ${type} o;\nvoid main() { o = ${value}; }`,
+    );
+    gl.bindAttribLocation(program, 0, "pos");
+    gl.linkProgram(program);
+    gl.useProgram(program);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  };
+  attach(gl.RGBA32I);
+  assert(
+    gl.getParameter(gl.IMPLEMENTATION_COLOR_READ_FORMAT) === gl.RGBA_INTEGER
+      && gl.getParameter(gl.IMPLEMENTATION_COLOR_READ_TYPE) === gl.INT,
+    "read format",
+  );
+  draw("ivec4", "ivec4(-7, 8, 9, -10)");
+  const signed = new Int32Array(4);
+  gl.readPixels(0, 0, 1, 1, gl.RGBA_INTEGER, gl.INT, signed);
+  assert(signed.join(",") === "-7,8,9,-10", `draw ${signed.join(",")}`);
+  gl.clearBufferiv(gl.COLOR, 0, new Int32Array([-1, 2, -3, 4]));
+  gl.readPixels(0, 0, 1, 1, gl.RGBA_INTEGER, gl.INT, signed);
+  assert(signed.join(",") === "-1,2,-3,4", `clearBufferiv ${signed.join(",")}`);
+  gl.clearBufferuiv(gl.COLOR, 0, new Uint32Array([1, 2, 3, 4]));
+  assert(gl.getError() === gl.INVALID_OPERATION, "clearBufferuiv signed");
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  assert(gl.getError() === gl.INVALID_OPERATION, "clear integer");
+  gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+  assert(gl.getError() === gl.INVALID_OPERATION, "unsigned byte read");
+  // A missing channel reads as 0 and a missing alpha as 1.
+  attach(gl.R16UI);
+  draw("uvec4", "uvec4(300, 5, 6, 7)");
+  const unsigned = new Uint32Array(4);
+  gl.readPixels(0, 0, 1, 1, gl.RGBA_INTEGER, gl.UNSIGNED_INT, unsigned);
+  assert(unsigned.join(",") === "300,0,0,1", `R16UI ${unsigned.join(",")}`);
+  const renderbuffer = gl.createRenderbuffer();
+  gl.bindRenderbuffer(gl.RENDERBUFFER, renderbuffer);
+  gl.renderbufferStorageMultisample(gl.RENDERBUFFER, 4, gl.RG8UI, 2, 2);
+  assert(gl.getError() === gl.INVALID_OPERATION, "multisampled integer");
+  gl.renderbufferStorage(gl.RENDERBUFFER, gl.RG8UI, 2, 2);
+  gl.framebufferRenderbuffer(
+    gl.FRAMEBUFFER,
+    gl.COLOR_ATTACHMENT0,
+    gl.RENDERBUFFER,
+    renderbuffer,
+  );
+  gl.clearBufferuiv(gl.COLOR, 0, new Uint32Array([250, 3, 9, 9]));
+  gl.readPixels(0, 0, 1, 1, gl.RGBA_INTEGER, gl.UNSIGNED_INT, unsigned);
+  assert(unsigned.join(",") === "250,3,0,1", `RG8UI ${unsigned.join(",")}`);
+  assert(gl.getError() === gl.NO_ERROR, "error");
+});
