@@ -275,6 +275,9 @@ pub struct Rewritten {
   pub instance_id: bool,
   /// Bits of draw buffers this fragment shader writes. Zero for a vertex shader.
   pub draw_mask: u8,
+  /// Each struct varying split into one varying per field, with its
+  /// struct's definition. Both stages must declare the same struct.
+  pub struct_varyings: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug)]
@@ -678,7 +681,8 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   let tokens = rename_desktop_keywords(&tokens, input.plan, language.essl3);
   let tokens = rename_shadowed_locals(&tokens, input.plan);
   let tokens = fold_constant_initializers(&tokens, language.essl3)?;
-  let tokens = flatten_struct_varyings(&tokens, input.plan, input.stage)?;
+  let (tokens, struct_varyings) =
+    flatten_struct_varyings(&tokens, input.plan, input.stage)?;
   let (tokens, compared, compared_arrays) =
     lower_struct_equality(tokens, input.plan);
   let tokens = rename_sampler_overloads(&tokens, input.plan)?;
@@ -999,6 +1003,7 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
     vertex_id,
     instance_id,
     draw_mask,
+    struct_varyings,
   })
 }
 
@@ -1915,6 +1920,15 @@ fn link_sources_unguarded(
     if output.type_name != input.type_name || output.elements != input.elements
     {
       return Err(format!("varying {} is declared with two types", input.name));
+    }
+  }
+  // A struct varying declared in both stages names the same struct, even
+  // when the fragment shader reads none of its fields.
+  for (name, definition) in &fs.struct_varyings {
+    if vs.struct_varyings.iter().any(|(other, other_definition)| {
+      other == name && other_definition != definition
+    }) {
+      return Err(format!("varying {name} is declared with two types"));
     }
   }
   reject_varying_packing(fragment, fragment_caps)?;
@@ -8722,6 +8736,9 @@ fn ternary_as_mix(init: &[Tok], ty: &TypeKind) -> Option<String> {
   })
 }
 
+/// Each struct varying's name and its struct's definition.
+type StructVaryings = Vec<(String, String)>;
+
 /// A vertex output or fragment input of a struct type.
 struct StructVarying {
   /// The qualifiers through the type, and the declaration's end after `;`.
@@ -8733,6 +8750,8 @@ struct StructVarying {
   type_name: String,
   /// Each field's declared type, name, and array length.
   fields: Vec<(String, String, Option<u32>)>,
+  /// The struct's definition, compared with the other stage's.
+  definition: String,
 }
 
 /// naga gives each field of a struct varying the next location, so a
@@ -8746,7 +8765,7 @@ fn flatten_struct_varyings(
   tokens: &[Tok],
   plan: &Plan,
   stage: Stage,
-) -> Result<Vec<Tok>, String> {
+) -> Result<(Vec<Tok>, StructVaryings), String> {
   let wanted = match stage {
     Stage::Vertex => "out",
     Stage::Fragment => "in",
@@ -8771,8 +8790,12 @@ fn flatten_struct_varyings(
     }
   }
   if varyings.is_empty() {
-    return Ok(tokens.to_vec());
+    return Ok((tokens.to_vec(), Vec::new()));
   }
+  let declared_structs = varyings
+    .iter()
+    .map(|item| (item.name.clone(), item.definition.clone()))
+    .collect();
   let mut out = Vec::with_capacity(tokens.len());
   let mut index = 0;
   while index < tokens.len() {
@@ -8853,7 +8876,7 @@ fn flatten_struct_varyings(
     out.push(Tok::Sym(')'));
     index += 1;
   }
-  Ok(out)
+  Ok((out, declared_structs))
 }
 
 fn struct_varying_at(
@@ -8914,6 +8937,7 @@ fn struct_varying_at(
     id,
     type_name: type_name.clone(),
     fields,
+    definition: normalize_ws(&def.source),
   })
 }
 
@@ -32077,5 +32101,18 @@ void main() {
     assert!(flat.contains("int(float(c))"), "{compiled}");
     assert!(flat.contains("int(float(1.0 > 0.0))"), "{compiled}");
     assert!(flat.contains("int(2.5)"), "{compiled}");
+  }
+
+  #[test]
+  fn a_struct_varying_needs_the_same_struct_in_both_stages() {
+    let caps = ShaderCaps::default();
+    let vertex = "#version 300 es\nin vec4 p;\nstruct S { float a; };\nout S v;\nvoid main() { v.a = 1.0; gl_Position = p; }\n";
+    let other = "#version 300 es\nprecision mediump float;\nstruct S { float b; };\nin S v;\nout vec4 o;\nvoid main() { o = vec4(1.0); }\n";
+    let error = link_sources(vertex, other, true, caps, caps, &HashMap::new())
+      .expect_err("mismatch");
+    assert!(error.contains("declared with two types"), "{error}");
+    let same = "#version 300 es\nprecision mediump float;\nstruct S { float a; };\nin S v;\nout vec4 o;\nvoid main() { o = vec4(1.0); }\n";
+    link_sources(vertex, same, true, caps, caps, &HashMap::new())
+      .unwrap_or_else(|error| panic!("{error}"));
   }
 }
