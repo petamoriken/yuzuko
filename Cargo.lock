@@ -9425,6 +9425,7 @@ dependencies = [
 name = "yuzuko_webgl"
 version = "0.4.0"
 dependencies = [
+ "half",
  "naga",
  "pollster",
  "slotmap",

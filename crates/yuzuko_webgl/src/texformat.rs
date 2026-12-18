@@ -383,7 +383,7 @@ fn read_float(
           UNSIGNED_BYTE => f32::from(bytes[0]) / 255.0,
           BYTE => (f32::from(bytes[0] as i8) / 127.0).max(-1.0),
           HALF_FLOAT | HALF_FLOAT_OES => {
-            crate::texture::f16_to_f32(u16::from_le_bytes([bytes[0], bytes[1]]))
+            half::f16::from_le_bytes([bytes[0], bytes[1]]).to_f32()
           }
           FLOAT => f32::from_bits(word(bytes)),
           _ => 0.0,
@@ -463,7 +463,7 @@ fn write_float(target: &mut [u8], texel: [f32; 4], kind: TexelKind) {
     TexelKind::Rgba16Float => {
       for (channel, value) in texel.iter().enumerate() {
         target[channel * 2..channel * 2 + 2]
-          .copy_from_slice(&crate::texture::f32_to_f16(*value).to_le_bytes());
+          .copy_from_slice(&half::f16::from_f32(*value).to_le_bytes());
       }
     }
     TexelKind::Rgba32Float => {

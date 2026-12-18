@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+half.workspace = true
 naga = { version = "30", features = ["glsl-in"] }
 pollster.workspace = true
 slotmap = "1"

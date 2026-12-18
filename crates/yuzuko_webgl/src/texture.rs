@@ -2705,8 +2705,9 @@ fn unpack_rg_half(
     if at + 4 > tight.len() {
       break;
     }
-    let red = f16_to_f32(u16::from_le_bytes([tight[at], tight[at + 1]]));
-    let green = f16_to_f32(u16::from_le_bytes([tight[at + 2], tight[at + 3]]));
+    let red = half::f16::from_le_bytes([tight[at], tight[at + 1]]).to_f32();
+    let green =
+      half::f16::from_le_bytes([tight[at + 2], tight[at + 3]]).to_f32();
     store_pixel(
       &mut out,
       index * stored,
@@ -2917,7 +2918,7 @@ fn read_component(bytes: &[u8], kind: TexelKind) -> f32 {
       let mut buf = [0u8; 2];
       let count = bytes.len().min(2);
       buf[..count].copy_from_slice(&bytes[..count]);
-      f16_to_f32(u16::from_le_bytes(buf))
+      half::f16::from_le_bytes(buf).to_f32()
     }
     _ => 0.0,
   }
@@ -2955,7 +2956,7 @@ fn store_pixel(dst: &mut [u8], at: usize, kind: TexelKind, pixel: [f32; 4]) {
         let start = at + channel * 2;
         if start + 2 <= dst.len() {
           dst[start..start + 2]
-            .copy_from_slice(&f32_to_f16(*value).to_le_bytes());
+            .copy_from_slice(&half::f16::from_f32(*value).to_le_bytes());
         }
       }
     }
@@ -2963,73 +2964,13 @@ fn store_pixel(dst: &mut [u8], at: usize, kind: TexelKind, pixel: [f32; 4]) {
   }
 }
 
-pub(crate) fn f32_to_f16(value: f32) -> u16 {
-  let bits = value.to_bits();
-  let sign = ((bits >> 16) & 0x8000) as u16;
-  let mantissa = bits & 0x007f_ffff;
-  let exp = (bits >> 23) & 0xff;
-  if exp == 0xff {
-    let nan = if mantissa == 0 { 0 } else { 0x200 };
-    return sign | 0x7c00 | nan;
-  }
-  if exp > 142 {
-    return sign | 0x7c00;
-  }
-  if exp < 113 {
-    if exp < 103 {
-      return sign;
-    }
-    let shifted = (mantissa | 0x0080_0000) >> (113 - exp);
-    let half = (shifted + 0x1000) >> 13;
-    return sign | half as u16;
-  }
-  let mut half_exp = exp - 112;
-  let mut half_mant = mantissa >> 13;
-  let round_bit = (mantissa >> 12) & 1;
-  let sticky = mantissa & 0xfff;
-  if round_bit == 1 && (sticky != 0 || half_mant & 1 == 1) {
-    half_mant += 1;
-    if half_mant == 0x400 {
-      half_mant = 0;
-      half_exp += 1;
-    }
-  }
-  if half_exp >= 31 {
-    sign | 0x7c00
-  } else {
-    sign | ((half_exp as u16) << 10) | half_mant as u16
-  }
-}
-
 pub(crate) fn rgba16f_to_unorm8(bytes: &[u8]) -> Vec<u8> {
   let mut out = Vec::with_capacity(bytes.len() / 2);
   for chunk in bytes.as_chunks::<2>().0 {
-    let half = u16::from_le_bytes(*chunk);
-    let unit = f16_to_f32(half).clamp(0.0, 1.0);
+    let unit = half::f16::from_le_bytes(*chunk).to_f32().clamp(0.0, 1.0);
     out.push((unit * 255.0).round() as u8);
   }
   out
-}
-
-pub(crate) fn f16_to_f32(half: u16) -> f32 {
-  let sign = ((half as u32) & 0x8000) << 16;
-  let exp = ((half >> 10) & 0x1f) as u32;
-  let mantissa = (half & 0x03ff) as u32;
-  let bits = match exp {
-    0 if mantissa == 0 => sign,
-    0 => {
-      let mut exponent = 127 - 14;
-      let mut magnitude = mantissa;
-      while magnitude & 0x400 == 0 {
-        magnitude <<= 1;
-        exponent -= 1;
-      }
-      sign | (exponent << 23) | ((magnitude & 0x3ff) << 13)
-    }
-    31 => sign | 0x7f80_0000 | (mantissa << 13),
-    _ => sign | ((exp + 127 - 15) << 23) | (mantissa << 13),
-  };
-  f32::from_bits(bits)
 }
 
 fn expand_rgba(
@@ -4590,14 +4531,6 @@ mod tests {
   use super::*;
 
   #[test]
-  fn half_float_round_trip() {
-    assert_eq!(f32_to_f16(1.0), 0x3C00);
-    assert_eq!(f32_to_f16(2.0), 0x4000);
-    assert_eq!(f16_to_f32(0x3C00), 1.0);
-    assert!((f16_to_f32(f32_to_f16(0.5)) - 0.5).abs() < 0.001);
-  }
-
-  #[test]
   fn downsample_averages_snorm8() {
     let src = Level {
       width: 2,
@@ -4614,10 +4547,10 @@ mod tests {
   fn downsample_averages_half_float() {
     let mut rgba = Vec::new();
     for value in [1.0f32, 3.0] {
-      rgba.extend(f32_to_f16(value).to_le_bytes());
-      rgba.extend(f32_to_f16(0.0).to_le_bytes());
-      rgba.extend(f32_to_f16(0.0).to_le_bytes());
-      rgba.extend(f32_to_f16(1.0).to_le_bytes());
+      rgba.extend(half::f16::from_f32(value).to_le_bytes());
+      rgba.extend(half::f16::from_f32(0.0).to_le_bytes());
+      rgba.extend(half::f16::from_f32(0.0).to_le_bytes());
+      rgba.extend(half::f16::from_f32(1.0).to_le_bytes());
     }
     let src = Level {
       width: 2,
@@ -4628,7 +4561,7 @@ mod tests {
     };
     let out = downsample(&src, TEXTURE_2D, TexelKind::Rgba16Float);
     assert_eq!(out.width, 1);
-    let red = f16_to_f32(u16::from_le_bytes([out.rgba[0], out.rgba[1]]));
+    let red = half::f16::from_le_bytes([out.rgba[0], out.rgba[1]]).to_f32();
     assert!((red - 2.0).abs() < 0.02, "{red}");
   }
 
