@@ -8333,6 +8333,8 @@ fn fold_constant_initializers(
   let mut parens = 0i32;
   let mut depth = 0i32;
   let mut index = 0;
+  // The type of each `const` vector or matrix declared so far.
+  let mut constants: HashMap<String, TypeKind> = HashMap::new();
   while index < tokens.len() {
     match &tokens[index] {
       Tok::Sym('(') => parens += 1,
@@ -8341,6 +8343,8 @@ fn fold_constant_initializers(
       Tok::Sym('}') => depth -= 1,
       _ => {}
     }
+    let is_const =
+      matches!(&tokens[index], Tok::Ident(word) if word == "const");
     let declared = match &tokens[index] {
       Tok::Ident(word) if word == "const" && parens == 0 => {
         next_significant(tokens, index + 1)
@@ -8385,10 +8389,18 @@ fn fold_constant_initializers(
       });
       let array = (cursor..equals.unwrap_or(end))
         .any(|at| matches!(tokens[at], Tok::Sym('[')));
+      if is_const
+        && !array
+        && let Some(name_at) = next_significant(tokens, cursor)
+        && let Tok::Ident(name) = &tokens[name_at]
+      {
+        constants.insert(name.clone(), ty);
+      }
       match equals {
         Some(eq) if !array => {
           out.extend_from_slice(&tokens[cursor..=eq]);
-          let init = logical_as_all_any(&tokens[eq + 1..end]);
+          let init = index_as_swizzle(&tokens[eq + 1..end], &constants);
+          let init = logical_as_all_any(&init);
           match ternary_as_mix(&init, &ty) {
             Some(text) => {
               out.push(Tok::Space(" ".to_string()));
@@ -8412,6 +8424,82 @@ fn fold_constant_initializers(
     index = cursor;
   }
   Ok(out)
+}
+
+/// naga panics on a constant index into a constant vector or matrix. `v[1]`
+/// becomes `v.y`, a column `m[1]` becomes `(m * vec2(0.0, 1.0))`, and
+/// `m[1][0]` reads `.x` of that column.
+fn index_as_swizzle(
+  init: &[Tok],
+  constants: &HashMap<String, TypeKind>,
+) -> Vec<Tok> {
+  const COMPONENTS: [&str; 4] = ["x", "y", "z", "w"];
+  let literal_index = |open: usize| -> Option<(u32, usize)> {
+    if !matches!(init.get(open), Some(Tok::Sym('['))) {
+      return None;
+    }
+    let at = next_significant(init, open + 1)?;
+    let Tok::Num(text) = &init[at] else {
+      return None;
+    };
+    let close = next_significant(init, at + 1)?;
+    matches!(init[close], Tok::Sym(']'))
+      .then_some(())
+      .and(int_literal(text).map(|value| (value, close)))
+  };
+  let mut out = Vec::with_capacity(init.len());
+  let mut index = 0;
+  while index < init.len() {
+    let Tok::Ident(name) = &init[index] else {
+      out.push(init[index].clone());
+      index += 1;
+      continue;
+    };
+    let member = prev_significant(init, index)
+      .is_some_and(|prev| matches!(init[prev], Tok::Sym('.')));
+    let open = next_significant(init, index + 1);
+    let first = open.and_then(literal_index);
+    match (constants.get(name).filter(|_| !member), first) {
+      (Some(TypeKind::Vector { size, .. }), Some((at, close)))
+        if at < u32::from(*size) =>
+      {
+        out.extend(
+          tokenize(&format!("{name}.{}", COMPONENTS[at as usize]))
+            .unwrap_or_default(),
+        );
+        index = close + 1;
+      }
+      (Some(TypeKind::Matrix { columns, rows }), Some((at, close)))
+        if at < u32::from(*columns) =>
+      {
+        let unit: Vec<&str> = (0..*columns)
+          .map(|column| {
+            if u32::from(column) == at {
+              "1.0"
+            } else {
+              "0.0"
+            }
+          })
+          .collect();
+        let mut text = format!("({name} * vec{columns}({}))", unit.join(", "));
+        index = close + 1;
+        if let Some((row, close)) =
+          next_significant(init, index).and_then(literal_index)
+          && row < u32::from(*rows)
+        {
+          text.push('.');
+          text.push_str(COMPONENTS[row as usize]);
+          index = close + 1;
+        }
+        out.extend(tokenize(&text).unwrap_or_default());
+      }
+      _ => {
+        out.push(init[index].clone());
+        index += 1;
+      }
+    }
+  }
+  out
 }
 
 /// `a && b` as `all(bvec2(a, b))` and `a || b` as `any(bvec2(a, b))`, which
@@ -31863,5 +31951,17 @@ void main() {
     let es1 = "precision mediump float;\nconst bool t = true;\nconst bool a = t && !false;\nvoid main() { gl_FragColor = vec4(a ? 1.0 : 0.0); }\n";
     compile_shader(es1, Stage::Fragment, false, caps)
       .unwrap_or_else(|error| panic!("{error}"));
+  }
+
+  #[test]
+  fn a_constant_index_into_a_constant_is_a_swizzle() {
+    let caps = ShaderCaps::default();
+    let fragment = "#version 300 es\nprecision mediump float;\nconst vec3 w = vec3(1.0, 2.0, 3.0);\nconst mat2x3 m = mat2x3(1.0, 2.0, 3.0, 4.0, 5.0, 6.0);\nconst float y = w[1];\nconst vec3 c = m[1];\nconst float e = m[1][2] + w[2];\nout vec4 o;\nvoid main() { o = vec4(y, c.x, e, w[0]); }\n";
+    let compiled = compile_shader(fragment, Stage::Fragment, true, caps)
+      .unwrap_or_else(|error| panic!("{error}"));
+    let flat = normalize_ws(&compiled);
+    assert!(flat.contains("const float y = w.y;"), "{compiled}");
+    assert!(flat.contains("(m * vec2(0.0, 1.0))"), "{compiled}");
+    assert!(flat.contains("(m * vec2(0.0, 1.0)).z + w.z"), "{compiled}");
   }
 }
