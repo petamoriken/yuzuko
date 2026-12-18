@@ -674,6 +674,8 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   if !language.essl3 {
     reject_array_type_syntax(&extracted.tokens, input.plan)?;
     reject_struct_array_copies(&extracted.tokens, input.plan)?;
+  } else {
+    reject_block_instance_misuse(&extracted.tokens, input.plan)?;
   }
   // Macro expansion can nest deeper than the source text.
   reject_deep_nesting(&emit_tokens(&extracted.tokens), MAX_NESTING)?;
@@ -20420,6 +20422,83 @@ fn reject_webgl_reserved(tokens: &[Tok]) -> Result<(), String> {
 /// GLSL ES 1.00 puts an array size only after a name. `float[4] a`, a
 /// function returning `float[2]`, and the constructor `float[2](...)` are
 /// GLSL ES 3.00.
+/// A uniform block with an instance name is read as `instance.member`.
+/// The member alone, the instance alone, and an index into an instance
+/// that is not an array do not name a value.
+fn reject_block_instance_misuse(
+  tokens: &[Tok],
+  plan: &Plan,
+) -> Result<(), String> {
+  let named: Vec<_> = plan
+    .blocks
+    .iter()
+    .filter_map(|block| {
+      block.instance.as_deref().map(|instance| (instance, block))
+    })
+    .collect();
+  if named.is_empty() {
+    return Ok(());
+  }
+  let declared = resolve_declarations(tokens, &plan.structs);
+  // The block declarations themselves.
+  let mut skip_to = 0;
+  for (at, token) in tokens.iter().enumerate() {
+    if at < skip_to {
+      continue;
+    }
+    let Tok::Ident(word) = token else {
+      continue;
+    };
+    if word == "uniform"
+      && let Some(name_at) = next_significant(tokens, at + 1)
+      && let Some(open) = next_significant(tokens, name_at + 1)
+      && matches!(tokens[open], Tok::Sym('{'))
+      && let Some(close) = matching_close(tokens, open)
+    {
+      skip_to = (close..tokens.len())
+        .find(|&end| matches!(tokens[end], Tok::Sym(';')))
+        .unwrap_or(tokens.len());
+      continue;
+    }
+    // A struct field may share a member's name.
+    if word == "struct"
+      && let Some(open) = (at..tokens.len())
+        .find(|&open| matches!(tokens[open], Tok::Sym('{' | ';')))
+      && matches!(tokens[open], Tok::Sym('{'))
+      && let Some(close) = matching_close(tokens, open)
+    {
+      skip_to = close;
+      continue;
+    }
+    if prev_is_member(tokens, at)
+      || matches!(declared.uses.get(at), Some(Some(_)))
+    {
+      continue;
+    }
+    let next = next_significant(tokens, at + 1);
+    if next.is_some_and(|next| matches!(tokens[next], Tok::Sym('('))) {
+      continue;
+    }
+    for (instance, block) in &named {
+      if word == instance
+        && !next.is_some_and(|next| matches!(tokens[next], Tok::Sym('.')))
+      {
+        return Err(format!(
+          "uniform block instance {instance} must select a member"
+        ));
+      }
+      if block.members.iter().any(|member| {
+        member.name.split(['.', '[']).next() == Some(word.as_str())
+      }) {
+        return Err(format!(
+          "{word} is a member of uniform block instance {instance}"
+        ));
+      }
+    }
+  }
+  Ok(())
+}
+
 /// GLSL ES 1.00 does not assign or compare a structure that holds an
 /// array, directly or in a nested structure.
 fn reject_struct_array_copies(
@@ -34015,6 +34094,38 @@ void main() {
         error.contains("sampler array index must be constant"),
         "{error}"
       );
+    }
+  }
+
+  #[test]
+  fn an_instance_block_is_read_through_its_instance() {
+    let caps = ShaderCaps::default();
+    let shader = |body: &str| {
+      format!(
+        "#version 300 es\nprecision mediump float;\nuniform BlockName {{ vec4 member; }} InstanceName;\nout vec4 o;\nvoid main() {{ struct S {{ vec4 member; }}; S s; s.member = vec4(0.0); {body} }}\n"
+      )
+    };
+    compile_shader(
+      &shader("o = InstanceName.member + s.member;"),
+      Stage::Fragment,
+      true,
+      caps,
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    compile_shader(
+      &shader("vec4 member = InstanceName.member; o = member;"),
+      Stage::Fragment,
+      true,
+      caps,
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    for body in [
+      "o = member;",
+      "InstanceName;",
+      "o = InstanceName[0].member;",
+    ] {
+      compile_shader(&shader(body), Stage::Fragment, true, caps)
+        .expect_err(body);
     }
   }
 }
