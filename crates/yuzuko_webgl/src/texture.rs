@@ -181,6 +181,48 @@ impl TexelKind {
   }
 }
 
+/// The element type of an `ArrayBufferView` passed as texture pixels.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PixelView {
+  Int8,
+  Uint8,
+  Int16,
+  Uint16,
+  Int32,
+  Uint32,
+  Float32,
+  /// A `DataView`, `Float16Array`, `Float64Array`, or `BigInt64Array`.
+  Other,
+}
+
+impl PixelView {
+  /// The view type that WebGL's `texImage2D` table names for `type`.
+  /// `FLOAT_32_UNSIGNED_INT_24_8_REV` takes no view.
+  fn matches(self, type_: u32) -> bool {
+    use crate::texformat as tf;
+    let wanted = match type_ {
+      BYTE => Self::Int8,
+      UNSIGNED_BYTE => Self::Uint8,
+      tf::SHORT => Self::Int16,
+      UNSIGNED_SHORT
+      | UNSIGNED_SHORT_4_4_4_4
+      | tf::UNSIGNED_SHORT_5_5_5_1
+      | tf::UNSIGNED_SHORT_5_6_5
+      | HALF_FLOAT
+      | HALF_FLOAT_OES => Self::Uint16,
+      tf::INT => Self::Int32,
+      UNSIGNED_INT
+      | tf::UNSIGNED_INT_2_10_10_10_REV
+      | tf::UNSIGNED_INT_10F_11F_11F_REV
+      | UNSIGNED_INT_5_9_9_9_REV
+      | UNSIGNED_INT_24_8 => Self::Uint32,
+      FLOAT => Self::Float32,
+      _ => return false,
+    };
+    self == wanted
+  }
+}
+
 pub(crate) struct TextureLevel {
   pub texture: wgpu::Texture,
   pub view: wgpu::TextureView,
@@ -1255,6 +1297,17 @@ impl Engine {
 
   /// `copyTex*` does not apply unpack state. Restore it even when the
   /// upload records an error. `NONE` skips a second color conversion.
+  /// Runs an upload whose pixels came from `view`.
+  pub(crate) fn with_pixel_view(
+    &mut self,
+    view: Option<PixelView>,
+    body: impl FnOnce(&mut Self),
+  ) {
+    let saved = std::mem::replace(&mut self.pixel_view, view);
+    body(self);
+    self.pixel_view = saved;
+  }
+
   fn with_raw_unpack(&mut self, body: impl FnOnce(&mut Self)) {
     let flip_y = self.draw.flip_y;
     let premultiply = self.draw.premultiply;
@@ -1433,6 +1486,7 @@ impl Engine {
       HALF_FLOAT => Err(INVALID_ENUM),
       HALF_FLOAT_OES if self.version >= 2 => Err(INVALID_ENUM),
       HALF_FLOAT_OES => self.classify_wide(internal, format, false),
+      _ if !known_transfer_type(type_) => Err(INVALID_ENUM),
       _ => Err(INVALID_OPERATION),
     }
   }
@@ -1670,6 +1724,20 @@ impl Engine {
     {
       return SubImage::Reuse(texture.texel);
     }
+    // A sized depth format also takes each type its row lists, such as
+    // `UNSIGNED_INT` into `DEPTH_COMPONENT16`.
+    if self.version >= 2
+      && texture.texel.is_depth()
+      && texture.internal != texture.format
+      && self
+        .classify_depth(TexEncoding {
+          internal: texture.internal,
+          ..encoding
+        })
+        .is_ok()
+    {
+      return SubImage::Reuse(texture.texel);
+    }
     if known_transfer_format(encoding.format)
       && known_transfer_type(encoding.type_)
     {
@@ -1739,9 +1807,12 @@ impl Engine {
       self.set_error(INVALID_OPERATION);
       return;
     }
-    // No `ArrayBufferView` type matches `FLOAT_32_UNSIGNED_INT_24_8_REV`, so
-    // that type takes no pixels.
-    if encoding.type_ == FLOAT_32_UNSIGNED_INT_24_8_REV && !pixels.is_empty() {
+    // A view whose element type does not match `type` is
+    // `INVALID_OPERATION` after the enums are accepted.
+    if self
+      .pixel_view
+      .is_some_and(|view| !view.matches(encoding.type_))
+    {
       self.set_error(INVALID_OPERATION);
       return;
     }
@@ -1922,7 +1993,9 @@ impl Engine {
       self.set_error(INVALID_OPERATION);
       return;
     };
-    if texture.immutable || texture.levels.iter().any(|level| level.is_some()) {
+    // ES 3.0 §3.8.4: only an immutable texture rejects storage. Mutable
+    // images are replaced.
+    if texture.immutable {
       self.set_error(INVALID_OPERATION);
       return;
     }
@@ -2023,7 +2096,9 @@ impl Engine {
       self.set_error(INVALID_OPERATION);
       return;
     };
-    if texture.immutable || texture.levels.iter().any(|level| level.is_some()) {
+    // ES 3.0 §3.8.4: only an immutable texture rejects storage. Mutable
+    // images are replaced.
+    if texture.immutable {
       self.set_error(INVALID_OPERATION);
       return;
     }

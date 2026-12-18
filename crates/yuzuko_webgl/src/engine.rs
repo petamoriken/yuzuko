@@ -182,6 +182,9 @@ pub struct Engine {
   pub(crate) pack_alignment: u32,
   /// `UNPACK_COLORSPACE_CONVERSION_WEBGL`. `0` is `NONE`.
   pub(crate) unpack_colorspace: u32,
+  /// The `ArrayBufferView` of the upload in progress. `None` for null pixels
+  /// and for a `TexImageSource`.
+  pub(crate) pixel_view: Option<crate::texture::PixelView>,
   pub(crate) unpack_color_space: ColorSpace,
   pub(crate) drawing_buffer_color_space: ColorSpace,
   /// `drawingBufferToneMapping({mode})`. `"extended"` does not change pixels.
@@ -313,6 +316,7 @@ impl Engine {
       scissor_test: false,
       pack_alignment: 4,
       unpack_colorspace: 0x9244,
+      pixel_view: None,
       unpack_color_space: ColorSpace::Srgb,
       drawing_buffer_color_space: ColorSpace::Srgb,
       tone_mapping_extended: false,

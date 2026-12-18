@@ -24,7 +24,7 @@ use crate::objects::{
   WebGLVertexArrayObjectOES,
 };
 use crate::query::QueryRead;
-use crate::texture::{CompressedGeom, TexEncoding, TexParameter};
+use crate::texture::{CompressedGeom, PixelView, TexEncoding, TexParameter};
 
 const INVALID_ENUM: u32 = 0x0500;
 const INVALID_VALUE: u32 = 0x0501;
@@ -1151,19 +1151,22 @@ pub(crate) fn tex_image_2d(
     );
     return Ok(());
   }
+  let view = pixel_view(pixels);
   let bytes = pixels_bytes(scope, pixels)?;
   let _ = host::with_engine(id, |engine| {
-    engine.tex_image_2d_encoded(
-      target,
-      level,
-      [width, height],
-      TexEncoding {
-        internal,
-        format,
-        type_,
-      },
-      &bytes,
-    );
+    engine.with_pixel_view(view, |engine| {
+      engine.tex_image_2d_encoded(
+        target,
+        level,
+        [width, height],
+        TexEncoding {
+          internal,
+          format,
+          type_,
+        },
+        &bytes,
+      );
+    });
   });
   Ok(())
 }
@@ -1254,20 +1257,23 @@ pub(crate) fn tex_sub_image_2d(
     );
     return Ok(());
   }
+  let view = pixel_view(pixels);
   let bytes = host::copy_source(scope, pixels)?;
   let _ = host::with_engine(id, |engine| {
-    engine.tex_sub_image_2d_encoded(
-      target,
-      level,
-      [x, y],
-      [width, height],
-      TexEncoding {
-        internal: format,
-        format,
-        type_,
-      },
-      &bytes,
-    );
+    engine.with_pixel_view(view, |engine| {
+      engine.tex_sub_image_2d_encoded(
+        target,
+        level,
+        [x, y],
+        [width, height],
+        TexEncoding {
+          internal: format,
+          format,
+          type_,
+        },
+        &bytes,
+      );
+    });
   });
   Ok(())
 }
@@ -1359,19 +1365,22 @@ pub(crate) fn tex_image_3d(
     );
     return Ok(());
   }
+  let view = pixel_view(pixels);
   let bytes = pixels_bytes(scope, pixels)?;
   let _ = host::with_engine(id, |engine| {
-    engine.tex_image_3d_encoded(
-      target,
-      level,
-      [width, height, depth],
-      TexEncoding {
-        internal,
-        format,
-        type_,
-      },
-      &bytes,
-    );
+    engine.with_pixel_view(view, |engine| {
+      engine.tex_image_3d_encoded(
+        target,
+        level,
+        [width, height, depth],
+        TexEncoding {
+          internal,
+          format,
+          type_,
+        },
+        &bytes,
+      );
+    });
   });
   Ok(())
 }
@@ -1421,20 +1430,23 @@ pub(crate) fn tex_sub_image_3d(
     );
     return Ok(());
   }
+  let view = pixel_view(pixels);
   let bytes = host::copy_source(scope, pixels)?;
   let _ = host::with_engine(id, |engine| {
-    engine.tex_sub_image_3d_encoded(
-      target,
-      level,
-      [x, y, z],
-      [width, height, depth],
-      TexEncoding {
-        internal: format,
-        format,
-        type_,
-      },
-      &bytes,
-    );
+    engine.with_pixel_view(view, |engine| {
+      engine.tex_sub_image_3d_encoded(
+        target,
+        level,
+        [x, y, z],
+        [width, height, depth],
+        TexEncoding {
+          internal: format,
+          format,
+          type_,
+        },
+        &bytes,
+      );
+    });
   });
   Ok(())
 }
@@ -4257,6 +4269,30 @@ fn usage_ok(webgl2: bool, usage: u32) -> bool {
   matches!(usage, 0x88E0 | 0x88E4 | 0x88E8)
     || webgl2
       && matches!(usage, 0x88E1 | 0x88E2 | 0x88E5 | 0x88E6 | 0x88E9 | 0x88EA)
+}
+
+/// The element type of a pixel `ArrayBufferView`. `None` for null.
+fn pixel_view(value: v8::Local<v8::Value>) -> Option<PixelView> {
+  if value.is_null_or_undefined() {
+    return None;
+  }
+  Some(if value.is_int8_array() {
+    PixelView::Int8
+  } else if value.is_uint8_array() || value.is_uint8_clamped_array() {
+    PixelView::Uint8
+  } else if value.is_int16_array() {
+    PixelView::Int16
+  } else if value.is_uint16_array() {
+    PixelView::Uint16
+  } else if value.is_int32_array() {
+    PixelView::Int32
+  } else if value.is_uint32_array() {
+    PixelView::Uint32
+  } else if value.is_float32_array() {
+    PixelView::Float32
+  } else {
+    PixelView::Other
+  })
 }
 
 fn pixels_bytes(

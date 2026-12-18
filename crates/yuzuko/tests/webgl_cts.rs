@@ -452,6 +452,7 @@ const ENROLLED: &[&str] = &[
   "conformance2/vertex_arrays/vertex-array-object-and-disabled-attributes.html",
   "conformance2/vertex_arrays/vertex-array-object.html",
   "conformance2/textures/misc/tex-3d-size-limit.html",
+  "conformance2/textures/misc/tex-new-formats.html",
   "conformance2/extensions/webgl-stencil-texturing.html",
 ];
 

@@ -4873,3 +4873,66 @@ Yuzuko.test("WebGL 2 defines depth cube, 2D-array, and DEPTH32F_STENCIL8 images"
   define(new Float32Array(2));
   assert(gl.getError() === gl.INVALID_OPERATION, "DEPTH32F_STENCIL8 pixels");
 });
+
+Yuzuko.test("texture pixels must use the view type that type names", () => {
+  const gl = new OffscreenCanvas(1, 1).getContext("webgl2");
+  assert(gl, "context");
+  gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+  const upload = (type: number, pixels: ArrayBufferView) => {
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, type, pixels);
+    return gl.getError();
+  };
+  assert(
+    upload(gl.UNSIGNED_BYTE, new Uint8ClampedArray(4)) === gl.NO_ERROR,
+    "Uint8ClampedArray",
+  );
+  assert(
+    upload(gl.UNSIGNED_BYTE, new Float32Array(4)) === gl.INVALID_OPERATION,
+    "Float32Array",
+  );
+  assert(
+    upload(gl.UNSIGNED_BYTE, new DataView(new ArrayBuffer(4)))
+      === gl.INVALID_OPERATION,
+    "DataView",
+  );
+  assert(
+    upload(gl.UNSIGNED_SHORT_4_4_4_4, new Uint8Array(2))
+      === gl.INVALID_OPERATION,
+    "Uint8Array",
+  );
+  // An unknown type is still INVALID_ENUM.
+  assert(
+    upload(0x1234, new Float32Array(4)) === gl.INVALID_ENUM,
+    "unknown type",
+  );
+  gl.texSubImage2D(
+    gl.TEXTURE_2D,
+    0,
+    0,
+    0,
+    1,
+    1,
+    gl.RGBA,
+    gl.UNSIGNED_BYTE,
+    new Uint16Array(2),
+  );
+  assert(gl.getError() === gl.INVALID_OPERATION, "texSubImage2D");
+  // texStorage2D replaces mutable images.
+  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT16, 1, 1);
+  assert(gl.getError() === gl.NO_ERROR, "texStorage2D over texImage2D");
+  // DEPTH_COMPONENT16 also takes UNSIGNED_INT.
+  gl.texSubImage2D(
+    gl.TEXTURE_2D,
+    0,
+    0,
+    0,
+    1,
+    1,
+    gl.DEPTH_COMPONENT,
+    gl.UNSIGNED_INT,
+    new Uint32Array(1),
+  );
+  assert(gl.getError() === gl.NO_ERROR, "UNSIGNED_INT into DEPTH_COMPONENT16");
+  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, 1, 1);
+  assert(gl.getError() === gl.INVALID_OPERATION, "texStorage2D twice");
+});
