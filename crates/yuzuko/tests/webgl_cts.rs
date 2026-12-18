@@ -66,6 +66,7 @@ const ENROLLED: &[&str] = &[
   "conformance/glsl/bugs/constant-precision-qualifier.html",
   "conformance/glsl/bugs/essl3-shaders-with-webgl1.html",
   "conformance/glsl/bugs/floored-division-accuracy.html",
+  "conformance/glsl/bugs/gl-fragcoord-multisampling-bug.html",
   "conformance/glsl/bugs/if-return-and-elseif.html",
   "conformance/glsl/bugs/in-parameter-passed-as-inout-argument-and-global.html",
   "conformance/glsl/bugs/init-array-with-loop.html",
@@ -200,6 +201,8 @@ const ENROLLED: &[&str] = &[
   "conformance/glsl/misc/expression-list-in-declarator-initializer.html",
   "conformance/glsl/misc/fragcolor-fragdata-invariant.html",
   "conformance/glsl/misc/global-variable-init.html",
+  "conformance/glsl/misc/non-ascii-comments.vert.html",
+  "conformance/glsl/misc/non-ascii.vert.html",
   "conformance/glsl/misc/shader-with-comma-assignment.html",
   "conformance/glsl/misc/shader-with-comma-conditional-assignment.html",
   "conformance/glsl/misc/shader-with-global-variable-precision-mismatch.html",
@@ -814,6 +817,17 @@ fn load_page(file: &Path, key: &str) -> Result<Page, String> {
     {
       onload = Some(handler.clone());
     }
+    // Another element with an id is found by `getElementById`.
+    if !matches!(name.as_str(), "canvas" | "title" | "body" | "html")
+      && let Some(id) = attrs.get("id").filter(|id| !id.is_empty())
+    {
+      nodes.push(DomNode {
+        id: id.clone(),
+        tag: name.clone(),
+        type_name: String::new(),
+        text: String::new(),
+      });
+    }
     if name == "canvas" {
       let id = attr(&attrs, "id");
       let width = attr(&attrs, "width").parse().unwrap_or(300);
@@ -1053,14 +1067,28 @@ function element(tag) {
     id: "",
     type: "",
     src: "",
-    text: "",
-    textContent: "",
     innerHTML: "",
     width: 0,
     height: 0,
     style: {},
     children: [],
   };
+  // `text` and `textContent` are one string, as on a script element.
+  let content = "";
+  Object.defineProperty(node, "text", {
+    get: () => content,
+    set: (value) => {
+      content = String(value);
+    },
+    enumerable: true,
+  });
+  Object.defineProperty(node, "textContent", {
+    get: () => content,
+    set: (value) => {
+      content = String(value);
+    },
+    enumerable: true,
+  });
   node.classList = { add() {}, remove() {}, toggle() {} };
   node.addEventListener = () => {};
   node.removeEventListener = () => {};
@@ -1113,6 +1141,12 @@ for (const item of page.nodes) {
   node.textContent = item.text;
   remember(node);
 }
+// An element with an id is a named property of the window.
+for (const [id, node] of byId) {
+  if (/^[A-Za-z_$][\w$]*$/.test(id) && !(id in globalThis)) {
+    globalThis[id] = node;
+  }
+}
 if (!byId.has("description")) {
   remember(Object.assign(element("div"), { id: "description" }));
 }
@@ -1126,7 +1160,13 @@ const documentShim = {
   body,
   createElement(tag) {
     if (String(tag).toLowerCase() === "canvas") {
-      return new OffscreenCanvas(300, 150);
+      const canvas = new OffscreenCanvas(300, 150);
+      try {
+        canvas.style = {};
+      } catch {
+        // A host canvas may reject an expando.
+      }
+      return canvas;
     }
     return element(tag);
   },
