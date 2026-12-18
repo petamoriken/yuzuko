@@ -20703,6 +20703,10 @@ interface WebGLRenderingContextBase {
   /**
    * Row 0 is the bottom of the WebGL framebuffer.
    *
+   * `UNSIGNED_BYTE` writes a `Uint8Array` or `Uint8ClampedArray`. On WebGL 2,
+   * an integer color buffer is read with `RGBA_INTEGER` into an `Int32Array`
+   * with `INT`, or into a `Uint32Array` with `UNSIGNED_INT`.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/readPixels)
    */
   readPixels(
@@ -20712,7 +20716,7 @@ interface WebGLRenderingContextBase {
     height: number,
     format: number,
     type: number,
-    pixels: Uint8Array | Uint8ClampedArray,
+    pixels: Uint8Array | Uint8ClampedArray | Int32Array | Uint32Array,
   ): void;
   /**
    * The extensions this context can enable, or `null` when the context is lost.
