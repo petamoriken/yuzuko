@@ -10,6 +10,7 @@
   "conformance2/glsl3/array-length-side-effects.html": true,
   "conformance2/glsl3/compare-structs-containing-arrays.html": true,
   "conformance2/glsl3/compound-assignment-type-combination.html": true,
+  "conformance2/glsl3/const-array-init.html": true,
   "conformance2/glsl3/const-struct-from-array-as-function-parameter.html": true,
   "conformance2/glsl3/float-parsing.html": true,
   "conformance2/glsl3/matrix-row-major-dynamic-indexing.html": true,

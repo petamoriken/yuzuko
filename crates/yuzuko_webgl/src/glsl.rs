@@ -961,6 +961,9 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   // naga drops an empty statement, so a last case label followed only by
   // one would have no statement.
   let tokens = fill_empty_switch_statements(&tokens);
+  // naga panics on a global constant that indexes another global constant
+  // array, so a constant index reads the element's initializer.
+  let tokens = inline_global_const_array_elements(&tokens);
   // naga rejects `int` of a bool. The value is 1 or 0.
   let tokens = lower_int_from_bool(&tokens, input.plan);
   // A one-argument matrix constructor repeats a vector as every column.
@@ -21851,6 +21854,121 @@ fn int_constructor_name(tokens: &[Tok], index: usize) -> bool {
       .is_some_and(|at| matches!(tokens[at], Tok::Sym('.')))
 }
 
+/// In the initializer of a global constant, replaces `name[i]`, where
+/// `name` is an earlier global constant array built by an array
+/// constructor and `i` is an integer literal, with that element.
+fn inline_global_const_array_elements(tokens: &[Tok]) -> Vec<Tok> {
+  let mut arrays: HashMap<String, Vec<Vec<Tok>>> = HashMap::new();
+  let mut out = Vec::with_capacity(tokens.len());
+  let mut depth = 0i32;
+  let mut index = 0;
+  while index < tokens.len() {
+    let token = &tokens[index];
+    match token {
+      Tok::Sym('{') => depth += 1,
+      Tok::Sym('}') => depth -= 1,
+      _ => {}
+    }
+    let starts_const = depth == 0
+      && matches!(token, Tok::Ident(word) if word == "const")
+      && prev_significant(tokens, index).is_none_or(|at| {
+        matches!(tokens[at], Tok::Sym(';' | '}'))
+          || matches!(tokens[at], Tok::Line(_))
+      });
+    let Some(semi) = starts_const
+      .then(|| {
+        (index..tokens.len())
+          .find(|&at| matches!(tokens[at], Tok::Sym(';' | '{')))
+      })
+      .flatten()
+      .filter(|&at| matches!(tokens[at], Tok::Sym(';')))
+    else {
+      out.push(token.clone());
+      index += 1;
+      continue;
+    };
+    let Some(equals) =
+      (index..semi).find(|&at| matches!(tokens[at], Tok::Sym('=')))
+    else {
+      out.extend_from_slice(&tokens[index..=semi]);
+      index = semi + 1;
+      continue;
+    };
+    // The declared name is the last identifier before `=` that is not in
+    // brackets.
+    let mut bracket = 0i32;
+    let mut name = None;
+    for token in &tokens[index + 1..equals] {
+      match token {
+        Tok::Sym('[') => bracket += 1,
+        Tok::Sym(']') => bracket -= 1,
+        Tok::Ident(word) if bracket == 0 => name = Some(word.clone()),
+        _ => {}
+      }
+    }
+    out.extend_from_slice(&tokens[index..=equals]);
+    let mut init = Vec::new();
+    let mut at = equals + 1;
+    while at < semi {
+      if let Tok::Ident(word) = &tokens[at]
+        && let Some(elements) = arrays.get(word)
+        && !prev_significant(tokens, at)
+          .is_some_and(|before| matches!(tokens[before], Tok::Sym('.')))
+        && let Some(open) = next_significant(tokens, at + 1)
+          .filter(|&open| matches!(tokens[open], Tok::Sym('[')))
+        && let Some(number) = next_significant(tokens, open + 1)
+        && let Tok::Num(text) = &tokens[number]
+        && let Some(element) =
+          int_literal(text).and_then(|i| elements.get(i as usize))
+        && let Some(close) = next_significant(tokens, number + 1)
+          .filter(|&close| matches!(tokens[close], Tok::Sym(']')))
+      {
+        init.push(Tok::Sym('('));
+        init.extend(element.iter().cloned());
+        init.push(Tok::Sym(')'));
+        at = close + 1;
+        continue;
+      }
+      init.push(tokens[at].clone());
+      at += 1;
+    }
+    // `T[](...)` or `T[N](...)` spanning the whole initializer.
+    let significant: Vec<usize> = (0..init.len())
+      .filter(|&at| !matches!(init[at], Tok::Space(_) | Tok::Line(_)))
+      .collect();
+    let elements = (|| {
+      let [type_at, open_bracket, ..] = significant[..] else {
+        return None;
+      };
+      if !matches!(init[type_at], Tok::Ident(_))
+        || !matches!(init[open_bracket], Tok::Sym('['))
+      {
+        return None;
+      }
+      let close_bracket = matching_bracket(&init, open_bracket)?;
+      let open = next_significant(&init, close_bracket + 1)
+        .filter(|&open| matches!(init[open], Tok::Sym('(')))?;
+      let (ranges, close) = call_arg_ranges(&init, open).ok()?;
+      if next_significant(&init, close + 1).is_some() {
+        return None;
+      }
+      Some(
+        ranges
+          .into_iter()
+          .map(|(from, to)| init[from..to].to_vec())
+          .collect::<Vec<_>>(),
+      )
+    })();
+    if let (Some(name), Some(elements)) = (name, elements) {
+      arrays.insert(name, elements);
+    }
+    out.extend(init);
+    out.push(tokens[semi].clone());
+    index = semi + 1;
+  }
+  out
+}
+
 /// Replaces an empty statement directly in a switch body, `;`, an empty
 /// declaration such as `int;`, or a literal such as `0;`, with `{}`.
 fn fill_empty_switch_statements(tokens: &[Tok]) -> Vec<Tok> {
@@ -33242,5 +33360,17 @@ void main() {
       );
       compile_shader(&source, Stage::Fragment, true, caps).expect(last);
     }
+  }
+
+  #[test]
+  fn a_global_constant_reads_an_element_of_another() {
+    let caps = ShaderCaps::default();
+    let source = "#version 300 es\nprecision mediump float;\nout vec4 o;\nconst vec4 c[2] = vec4[](vec4(0.6), vec4(-0.6));\nconst vec4 d[2] = vec4[](c[1], c[0]);\nconst float e = d[0].x;\nvoid main() { o = d[0] + d[1] + vec4(e); }\n";
+    let compiled = compile_shader(source, Stage::Fragment, true, caps)
+      .expect("a constant element in a constant initializer");
+    assert!(
+      strip_renames(&compiled).contains("vec4[](( vec4(-0.6)), (vec4(0.6)))"),
+      "{compiled}"
+    );
   }
 }
