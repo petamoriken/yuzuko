@@ -376,6 +376,45 @@ Yuzuko.test("a uniform block lists each member with its std140 offset", () => {
   );
 });
 
+Yuzuko.test("a uniform block instance array is one block per element", () => {
+  const gl = new OffscreenCanvas(1, 1).getContext("webgl2");
+  assert(gl, "context");
+  const program = link(
+    gl,
+    "#version 300 es\nin vec2 a_pos;\nvoid main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+    "#version 300 es\nprecision mediump float;\n"
+      + "uniform Data { vec4 color; } U[2];\nout vec4 o;\n"
+      + "void main(){ o = U[0].color + U[1].color; }\n",
+  );
+  const first = gl.getUniformBlockIndex(program, "Data[0]");
+  const second = gl.getUniformBlockIndex(program, "Data[1]");
+  assert(first !== gl.INVALID_INDEX && second !== gl.INVALID_INDEX, "indices");
+  assert(
+    gl.getUniformBlockIndex(program, "Data") === gl.INVALID_INDEX,
+    "the array name is not a block",
+  );
+  assert(
+    gl.getActiveUniformBlockName(program, second) === "Data[1]",
+    "block name",
+  );
+  const members = gl.getUniformIndices(program, ["Data.color"]);
+  assert(members && members[0] !== gl.INVALID_INDEX, "member");
+  const buffer = gl.createBuffer();
+  gl.bindBuffer(gl.UNIFORM_BUFFER, buffer);
+  const align = gl.getParameter(gl.UNIFORM_BUFFER_OFFSET_ALIGNMENT) as number;
+  const data = new Float32Array((align + 16) / 4);
+  data.set([1, 0, 0, 0], 0);
+  data.set([0, 0, 1, 1], align / 4);
+  gl.bufferData(gl.UNIFORM_BUFFER, data, gl.STATIC_DRAW);
+  gl.uniformBlockBinding(program, first, 1);
+  gl.uniformBlockBinding(program, second, 2);
+  gl.bindBufferRange(gl.UNIFORM_BUFFER, 1, buffer, 0, 16);
+  gl.bindBufferRange(gl.UNIFORM_BUFFER, 2, buffer, align, 16);
+  bindTriangle(gl, program);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  equal(read(gl, 1, 1), [255, 0, 255, 255], "both elements");
+});
+
 Yuzuko.test("buffer writes and disabled attributes reach the next draw", () => {
   const gl = new OffscreenCanvas(1, 1).getContext("webgl2");
   assert(gl, "context");

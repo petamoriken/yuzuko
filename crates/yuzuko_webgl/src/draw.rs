@@ -2150,7 +2150,7 @@ impl Engine {
       .plan
       .blocks
       .iter()
-      .position(|block| block.name == name)
+      .position(|block| block_api_name(&block.name) == name)
       .map(|index| index as u32)
       .unwrap_or(0xFFFF_FFFF)
   }
@@ -2287,7 +2287,7 @@ impl Engine {
         .plan
         .blocks
         .get(index as usize)
-        .map(|block| block.name.clone())
+        .map(|block| block_api_name(&block.name))
     };
     match name {
       Some(name) => UniformQuery::Text(name),
@@ -5561,7 +5561,11 @@ fn reflect(
     // A block with an instance name names its members with the block's
     // name.
     let prefix = match &block.instance {
-      Some(_) => format!("{}.", block.name),
+      Some(_) => format!(
+        "{}.",
+        glsl::block_element(&block.name)
+          .map_or(block.name.as_str(), |(name, _)| name)
+      ),
       None => String::new(),
     };
     for member in &block.members {
@@ -5961,6 +5965,15 @@ fn describe(
       false,
     ),
     _ => (UniKind::F32 { components: 4 }, 1, 16, false),
+  }
+}
+
+/// The name the API reports for a block. Element `k` of a block array `B`
+/// is `B[k]`.
+fn block_api_name(name: &str) -> String {
+  match glsl::block_element(name) {
+    Some((block, element)) => format!("{block}[{element}]"),
+    None => name.to_string(),
   }
 }
 

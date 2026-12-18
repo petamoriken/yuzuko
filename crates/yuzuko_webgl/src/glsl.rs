@@ -1384,6 +1384,7 @@ fn compile_shader_unguarded(
   let source = &*select_sampler_elements(source);
   let source = &*declare_depth_range(source)?;
   let source = &*hoist_local_structs(source);
+  let source = &*split_block_arrays(source)?;
   reject_deep_nesting(source, MAX_NESTING)?;
   let (vertex, fragment) = match stage {
     Stage::Vertex => (source, ""),
@@ -1915,6 +1916,8 @@ fn link_sources_unguarded(
   let fragment = &*declare_depth_range(fragment)?;
   let vertex = &*hoist_local_structs(vertex);
   let fragment = &*hoist_local_structs(fragment);
+  let vertex = &*split_block_arrays(vertex)?;
+  let fragment = &*split_block_arrays(fragment)?;
   reject_deep_nesting(vertex, MAX_NESTING)?;
   reject_deep_nesting(fragment, MAX_NESTING)?;
   // The rewrite drops `#version`, so either language would link. GLSL ES
@@ -8739,6 +8742,26 @@ fn extract_with(
                 "a row-major uniform block member of struct type {} is not supported",
                 member.type_name
               ));
+            }
+          }
+          // A block without an instance name puts its members in the
+          // global scope, where a name is declared once.
+          if instance.is_none() {
+            for member in &members {
+              let taken = blocks.iter().any(
+                |(_, _, other_instance, others): &(
+                  _,
+                  _,
+                  Option<String>,
+                  Vec<BlockMember>,
+                )| {
+                  other_instance.is_none()
+                    && others.iter().any(|other| other.name == member.name)
+                },
+              );
+              if taken {
+                return Err(format!("{} is declared twice", member.name));
+              }
             }
           }
           blocks.push((name, binding.unwrap_or(0), instance, members));
@@ -17151,6 +17174,164 @@ fn declare_depth_range(
   }))
 }
 
+/// The prefix of a block that `split_block_arrays` makes for one element.
+/// Element `k` of block `B` is `yz_blk{k}_B`.
+pub(crate) const BLOCK_ELEMENT_PREFIX: &str = "yz_blk";
+
+/// The block name and element a split block reports, as `("B", k)`.
+pub(crate) fn block_element(name: &str) -> Option<(&str, u32)> {
+  let rest = name.strip_prefix(BLOCK_ELEMENT_PREFIX)?;
+  let (index, block) = rest.split_once('_')?;
+  Some((block, index.parse().ok()?))
+}
+
+/// naga has no uniform block arrays. `uniform B { ... } I[2];` becomes one
+/// block per element, `yz_blk0_B` with instance `yz_blk0_I`, and so on.
+/// `I[k]` with an integer literal `k` in range names element `k`. Any other
+/// use of `I` is left for the later checks to reject.
+fn split_block_arrays(
+  source: &str,
+) -> Result<std::borrow::Cow<'_, str>, String> {
+  use std::borrow::Cow;
+  if !source.contains("uniform") && !source.contains(BLOCK_ELEMENT_PREFIX) {
+    return Ok(Cow::Borrowed(source));
+  }
+  let Ok(tokens) = tokenize(source) else {
+    return Ok(Cow::Borrowed(source));
+  };
+  // The later reserved-name check exempts these names.
+  if let Some(Tok::Ident(name)) = tokens.iter().find(|token| {
+    matches!(token, Tok::Ident(word) if word.starts_with(BLOCK_ELEMENT_PREFIX))
+  }) {
+    return Err(format!("reserved identifier {name}"));
+  }
+  // (declaration start, end inclusive, replacement) and instance lengths.
+  let mut edits: Vec<(usize, usize, String)> = Vec::new();
+  let mut arrays: HashMap<String, u32> = HashMap::new();
+  let mut depth = 0i32;
+  let mut statement_start = 0;
+  let mut at = 0;
+  while at < tokens.len() {
+    match &tokens[at] {
+      Tok::Sym('{') => depth += 1,
+      Tok::Sym('}') => {
+        depth -= 1;
+        if depth == 0 {
+          statement_start = at + 1;
+        }
+      }
+      Tok::Sym(';') | Tok::Line(_) if depth == 0 => statement_start = at + 1,
+      Tok::Ident(word) if depth == 0 && word == "uniform" => {
+        if let Some((end, block, instance, count)) = block_array_at(&tokens, at)
+          && count > 0
+        {
+          let prefix = emit_tokens(&tokens[statement_start..at]);
+          let type_at = next_significant(&tokens, at + 1).unwrap_or(at);
+          let open = next_significant(&tokens, type_at + 1).unwrap_or(at);
+          let close = matching_close(&tokens, open).unwrap_or(open);
+          let body = emit_tokens(&tokens[open..=close]);
+          let mut text = String::new();
+          for element in 0..count {
+            text.push_str(&format!(
+              "{prefix}uniform {BLOCK_ELEMENT_PREFIX}{element}_{block} {body} {BLOCK_ELEMENT_PREFIX}{element}_{instance};\n"
+            ));
+          }
+          edits.push((statement_start, end, text));
+          arrays.insert(instance, count);
+          at = end + 1;
+          statement_start = at;
+          continue;
+        }
+      }
+      _ => {}
+    }
+    at += 1;
+  }
+  if edits.is_empty() {
+    return Ok(Cow::Borrowed(source));
+  }
+  let mut out = Vec::with_capacity(tokens.len());
+  let mut cursor = 0;
+  let mut edits = edits.into_iter().peekable();
+  while cursor < tokens.len() {
+    if let Some((start, end, _)) = edits.peek()
+      && *start == cursor
+    {
+      let end = *end;
+      if let Some((_, _, text)) = edits.next() {
+        out.extend(tokenize(&text).unwrap_or_default());
+      }
+      cursor = end + 1;
+      continue;
+    }
+    // `I[k]` names element `k`.
+    if let Tok::Ident(word) = &tokens[cursor]
+      && let Some(&count) = arrays.get(word)
+      && !prev_significant(&tokens, cursor)
+        .is_some_and(|before| matches!(tokens[before], Tok::Sym('.')))
+      && let Some(open) = next_significant(&tokens, cursor + 1)
+      && matches!(tokens[open], Tok::Sym('['))
+      && let Some(index_at) = next_significant(&tokens, open + 1)
+      && let Tok::Num(text) = &tokens[index_at]
+      && let Some(index) = int_literal(text)
+      && index < count
+      && let Some(close) = next_significant(&tokens, index_at + 1)
+      && matches!(tokens[close], Tok::Sym(']'))
+    {
+      out.push(Tok::Ident(format!("{BLOCK_ELEMENT_PREFIX}{index}_{word}")));
+      cursor = close + 1;
+      continue;
+    }
+    out.push(tokens[cursor].clone());
+    cursor += 1;
+  }
+  Ok(Cow::Owned(emit_tokens(&out)))
+}
+
+/// `uniform B { ... } I[N];` at `uniform`: the `;`, `B`, `I`, and `N`.
+fn block_array_at(
+  tokens: &[Tok],
+  uniform_at: usize,
+) -> Option<(usize, String, String, u32)> {
+  let type_at = next_significant(tokens, uniform_at + 1)?;
+  let Tok::Ident(block) = &tokens[type_at] else {
+    return None;
+  };
+  let open = next_significant(tokens, type_at + 1)?;
+  if !matches!(tokens[open], Tok::Sym('{')) {
+    return None;
+  }
+  let close = matching_close(tokens, open)?;
+  if tokens[open..close]
+    .iter()
+    .any(|token| matches!(token, Tok::Line(_)))
+  {
+    return None;
+  }
+  let instance_at = next_significant(tokens, close + 1)?;
+  let Tok::Ident(instance) = &tokens[instance_at] else {
+    return None;
+  };
+  let bracket = next_significant(tokens, instance_at + 1)?;
+  if !matches!(tokens[bracket], Tok::Sym('[')) {
+    return None;
+  }
+  let count_at = next_significant(tokens, bracket + 1)?;
+  let Tok::Num(text) = &tokens[count_at] else {
+    return None;
+  };
+  let count = int_literal(text)?;
+  let end_bracket = next_significant(tokens, count_at + 1)?;
+  if !matches!(tokens[end_bracket], Tok::Sym(']')) {
+    return None;
+  }
+  let end = next_significant(tokens, end_bracket + 1)?;
+  if !matches!(tokens[end], Tok::Sym(';')) {
+    return None;
+  }
+  Some((end, block.clone(), instance.clone(), count))
+}
+
 /// naga lays out every struct with std140, so a struct defined in a
 /// function cannot hold a two-row matrix, and its array field does not take
 /// a value of the shader's array type. A global struct is rewritten for
@@ -21014,6 +21195,7 @@ fn reject_implementation_names(tokens: &[Tok]) -> Result<(), String> {
       Tok::Ident(text)
         if text.starts_with("yz_")
           && !text.starts_with("yz_DepthRange")
+          && !text.starts_with(BLOCK_ELEMENT_PREFIX)
           && cond_live(&conds) =>
       {
         return Err(format!("reserved identifier {text}"));
@@ -34959,14 +35141,38 @@ void main() {
       compile_shader(&shader(body), Stage::Fragment, true, caps)
         .expect_err(body);
     }
-    // Deviation: an instance array is not supported.
-    let array = "#version 300 es\nprecision mediump float;\nuniform B { vec4 v; } b[2];\nout vec4 o;\nvoid main() { o = b[1].v; }\n";
-    let error = compile_shader(array, Stage::Fragment, true, caps)
-      .expect_err("a uniform block instance array");
-    assert!(
-      error.contains("expected ';' after a uniform block"),
-      "{error}"
-    );
+    // An instance array is one block per element.
+    let array = |body: &str| {
+      format!(
+        "#version 300 es\nprecision mediump float;\nuniform B {{ vec4 v; }} b[2];\nout vec4 o;\nvoid main() {{ {body} }}\n"
+      )
+    };
+    let compiled = compile_shader(
+      &array("o = b[0].v + b[1].v;"),
+      Stage::Fragment,
+      true,
+      caps,
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    assert!(compiled.contains("yz_blk1_B"), "{compiled}");
+    for body in [
+      "o = b.v;",
+      "o = v;",
+      "o = b[2].v;",
+      "b[0];",
+      "int i = 0; o = b[i].v;",
+    ] {
+      compile_shader(&array(body), Stage::Fragment, true, caps)
+        .expect_err(body);
+    }
+    let reserved = "#version 300 es\nprecision mediump float;\nout vec4 o;\nvoid main() { float yz_blk0_x = 1.0; o = vec4(yz_blk0_x); }\n";
+    compile_shader(reserved, Stage::Fragment, true, caps)
+      .expect_err("reserved");
+    // Members of blocks without an instance name share the global scope.
+    let twice = "#version 300 es\nprecision mediump float;\nuniform A { float x; };\nuniform C { float x; };\nout vec4 o;\nvoid main() { o = vec4(x); }\n";
+    let error =
+      compile_shader(twice, Stage::Fragment, true, caps).expect_err("twice");
+    assert!(error.contains("x is declared twice"), "{error}");
   }
 
   #[test]
