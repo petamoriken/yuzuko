@@ -25,6 +25,7 @@
   "conformance/glsl/bugs/angle-ambiguous-function-call.html": true,
   "conformance/glsl/bugs/assign-to-swizzled-twice-in-function.html": true,
   "conformance/glsl/bugs/compare-loop-index-to-uniform.html": true,
+  "conformance/glsl/bugs/compound-assignment-type-combination.html": true,
   "conformance/glsl/bugs/constant-precision-qualifier.html": true,
   "conformance/glsl/bugs/essl3-shaders-with-webgl1.html": true,
   "conformance/glsl/bugs/floored-division-accuracy.html": true,

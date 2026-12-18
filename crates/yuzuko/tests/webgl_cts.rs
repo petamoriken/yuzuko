@@ -62,6 +62,7 @@ const ENROLLED: &[&str] = &[
   "conformance/glsl/bugs/angle-ambiguous-function-call.html",
   "conformance/glsl/bugs/assign-to-swizzled-twice-in-function.html",
   "conformance/glsl/bugs/compare-loop-index-to-uniform.html",
+  "conformance/glsl/bugs/compound-assignment-type-combination.html",
   "conformance/glsl/bugs/constant-precision-qualifier.html",
   "conformance/glsl/bugs/essl3-shaders-with-webgl1.html",
   "conformance/glsl/bugs/floored-division-accuracy.html",
@@ -399,6 +400,7 @@ const ENROLLED: &[&str] = &[
   "conformance2/glsl3/array-initialize-with-same-name-array.html",
   "conformance2/glsl3/array-length-side-effects.html",
   "conformance2/glsl3/compare-structs-containing-arrays.html",
+  "conformance2/glsl3/compound-assignment-type-combination.html",
   "conformance2/glsl3/const-struct-from-array-as-function-parameter.html",
   "conformance2/glsl3/float-parsing.html",
   "conformance2/glsl3/matrix-row-major-dynamic-indexing.html",
@@ -752,6 +754,7 @@ fn load_page(file: &Path, key: &str) -> Result<Page, String> {
   let mut nodes = Vec::new();
   let mut scripts = Vec::new();
   let mut sources = Vec::new();
+  let mut onload = None;
   let mut index = 0;
   while let Some(at) = html[index..].find('<') {
     let start = index + at;
@@ -801,6 +804,13 @@ fn load_page(file: &Path, key: &str) -> Result<Page, String> {
       index = close + "</script>".len();
       continue;
     }
+    // A page that starts from `<body onload="...">` runs that handler
+    // after every script.
+    if name == "body"
+      && let Some(handler) = attrs.get("onload")
+    {
+      onload = Some(handler.clone());
+    }
     if name == "canvas" {
       let id = attr(&attrs, "id");
       let width = attr(&attrs, "width").parse().unwrap_or(300);
@@ -814,6 +824,9 @@ fn load_page(file: &Path, key: &str) -> Result<Page, String> {
       continue;
     }
     index = open_end;
+  }
+  if let Some(handler) = onload {
+    sources.push(format!(";{{\n{handler}\n}}"));
   }
   let (href, pathname) = page_location(key);
   Ok(Page {
