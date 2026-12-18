@@ -191,6 +191,8 @@ const ENROLLED: &[&str] = &[
   "conformance/glsl/implicit/ternary_ivec4_vec4.vert.html",
   "conformance/glsl/literals/float_literal.vert.html",
   "conformance/glsl/literals/literal_precision.html",
+  "conformance/glsl/matrices/glsl-mat3-construction.html",
+  "conformance/glsl/matrices/glsl-mat4-to-mat3.html",
   "conformance/glsl/matrices/matrix-compound-multiply.html",
   "conformance/glsl/misc/empty_main.vert.html",
   "conformance/glsl/misc/expression-list-in-declarator-initializer.html",
@@ -1136,6 +1138,13 @@ const documentShim = {
       });
     }
     if (tag === "canvas") return canvases.slice();
+    if (tag === "title") {
+      const node = element("title");
+      node.text = page.title;
+      node.textContent = page.title;
+      node.innerText = page.title;
+      return [node];
+    }
     return [];
   },
 };
