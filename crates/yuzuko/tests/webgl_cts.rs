@@ -392,6 +392,7 @@ const ENROLLED: &[&str] = &[
   "conformance/state/gl-object-get-calls.html",
   "conformance/state/state-uneffected-after-compositing.html",
   "conformance/textures/misc/tex-image-with-invalid-data.html",
+  "conformance/textures/misc/tex-image-and-sub-image-2d-with-array-buffer-view.html",
   "conformance/typedarrays/array-buffer-crash.html",
   "conformance/typedarrays/array-buffer-view-crash.html",
   "conformance/typedarrays/array-unit-tests.html",

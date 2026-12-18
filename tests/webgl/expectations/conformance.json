@@ -354,6 +354,7 @@
   "conformance/state/gl-initial-state.html": true,
   "conformance/state/gl-object-get-calls.html": true,
   "conformance/state/state-uneffected-after-compositing.html": true,
+  "conformance/textures/misc/tex-image-and-sub-image-2d-with-array-buffer-view.html": true,
   "conformance/textures/misc/tex-image-with-invalid-data.html": true,
   "conformance/typedarrays/array-buffer-crash.html": true,
   "conformance/typedarrays/array-buffer-view-crash.html": true,

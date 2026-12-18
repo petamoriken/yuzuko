@@ -86,8 +86,6 @@ const RG: u32 = 0x8227;
 const RED: u32 = 0x1903;
 const RED_INTEGER: u32 = 0x8D94;
 const RGBA_INTEGER: u32 = 0x8D99;
-const R8UI: u32 = 0x8232;
-const RGBA32I: u32 = 0x8D82;
 const INT_TYPE: u32 = 0x1404;
 const UNSIGNED_SHORT_4_4_4_4: u32 = 0x8033;
 const UNSIGNED_SHORT: u32 = 0x1403;
@@ -126,6 +124,11 @@ pub(crate) enum TexelKind {
   Rgba16Float,
   Rgba32Float,
   Compressed(wgpu::TextureFormat),
+  /// An unnormalized integer format with four channels of `bits` each.
+  Int {
+    bits: u8,
+    signed: bool,
+  },
   /// Sampled as RGBA16F `(d, d, d, 1)`. The attachment is a depth texture.
   Depth {
     stencil: bool,
@@ -144,16 +147,29 @@ impl TexelKind {
       }
       Self::Rgba32Float => wgpu::TextureFormat::Rgba32Float,
       Self::Compressed(format) => format,
+      Self::Int { bits, signed } => match (bits, signed) {
+        (8, false) => wgpu::TextureFormat::Rgba8Uint,
+        (8, true) => wgpu::TextureFormat::Rgba8Sint,
+        (16, false) => wgpu::TextureFormat::Rgba16Uint,
+        (16, true) => wgpu::TextureFormat::Rgba16Sint,
+        (_, false) => wgpu::TextureFormat::Rgba32Uint,
+        (_, true) => wgpu::TextureFormat::Rgba32Sint,
+      },
     }
   }
 
-  fn bytes(self) -> u32 {
+  pub(crate) fn bytes(self) -> u32 {
     match self {
       Self::Rgba8 | Self::Rgba8Srgb | Self::Rgba8Snorm | Self::Rgb9e5 => 4,
       Self::Rgba16Float | Self::Depth { .. } => 8,
       Self::Rgba32Float => 16,
       Self::Compressed(_) => 0,
+      Self::Int { bits, .. } => u32::from(bits) / 2,
     }
+  }
+
+  pub(crate) fn is_integer(self) -> bool {
+    matches!(self, Self::Int { .. })
   }
 
   fn is_depth(self) -> bool {
@@ -545,6 +561,13 @@ impl Texture {
         min_filter,
         LINEAR | LINEAR_MIPMAP_NEAREST | LINEAR_MIPMAP_LINEAR
       );
+    // OpenGL ES 3.0 §3.8.13: an integer image is complete only with nearest
+    // filtering, including between mip levels.
+    if self.texel.is_integer()
+      && (linear || min_filter == NEAREST_MIPMAP_LINEAR)
+    {
+      return false;
+    }
     if linear {
       let allowed = match self.texel {
         TexelKind::Rgba16Float => half_linear,
@@ -555,6 +578,7 @@ impl Texture {
         | TexelKind::Rgba8Srgb
         | TexelKind::Rgba8Snorm
         | TexelKind::Rgb9e5 => true,
+        TexelKind::Int { .. } => false,
       };
       if !allowed {
         return false;
@@ -1309,9 +1333,11 @@ impl Engine {
       return;
     }
     // `RGB9_E5` is not color-renderable. The float downsample also cannot
-    // pack a shared-exponent word, so it would store zeros.
+    // pack a shared-exponent word, so it would store zeros. An integer image
+    // is not filterable.
     if texture.texel.is_compressed()
       || texture.texel.is_depth()
+      || texture.texel.is_integer()
       || matches!(texture.texel, TexelKind::Rgb9e5)
     {
       self.set_error(INVALID_OPERATION);
@@ -1359,6 +1385,22 @@ impl Engine {
       format,
       type_,
     } = encoding;
+    if self.version >= 2
+      && let Some(sized) = crate::texformat::sized_color(internal)
+    {
+      return self.classify_sized(sized, format, type_);
+    }
+    if internal == format {
+      // OpenGL ES 3.0 table 3.3: the packed unsized pairs.
+      match (format, type_) {
+        (RGB, crate::texformat::UNSIGNED_SHORT_5_6_5)
+        | (
+          RGBA,
+          UNSIGNED_SHORT_4_4_4_4 | crate::texformat::UNSIGNED_SHORT_5_5_5_1,
+        ) => return Ok(TexelKind::Rgba8),
+        _ => {}
+      }
+    }
     match type_ {
       UNSIGNED_BYTE => self.classify_unorm(internal, format),
       // WebGL 2 accepts these sized formats as textures. `EXT_render_snorm`
@@ -1376,15 +1418,28 @@ impl Engine {
       HALF_FLOAT => Err(INVALID_ENUM),
       HALF_FLOAT_OES if self.version >= 2 => Err(INVALID_ENUM),
       HALF_FLOAT_OES => self.classify_wide(internal, format, false),
-      UNSIGNED_SHORT_4_4_4_4
-        if self.version >= 2
-          && format == RGBA
-          && matches!(internal, RGBA4 | RGBA) =>
-      {
-        Ok(TexelKind::Rgba8)
-      }
       _ => Err(INVALID_OPERATION),
     }
+  }
+
+  /// A sized color format accepts one transfer format and the types of its
+  /// row in OpenGL ES 3.0 table 3.2.
+  fn classify_sized(
+    &self,
+    sized: crate::texformat::SizedColor,
+    format: u32,
+    type_: u32,
+  ) -> Result<TexelKind, u32> {
+    if !known_transfer_format(format) || !known_transfer_type(type_) {
+      return Err(INVALID_ENUM);
+    }
+    if format != sized.format || !sized.types.contains(&type_) {
+      return Err(INVALID_OPERATION);
+    }
+    if !self.storage_allowed(sized.kind) {
+      return Err(INVALID_OPERATION);
+    }
+    Ok(sized.kind)
   }
 
   /// Depth uploads stay `INVALID_ENUM` until the cap is on. A bad pairing is
@@ -1538,7 +1593,10 @@ impl Engine {
 
   fn storage_allowed(&self, kind: TexelKind) -> bool {
     match kind {
-      TexelKind::Rgba8 | TexelKind::Rgba8Snorm | TexelKind::Rgb9e5 => true,
+      TexelKind::Rgba8
+      | TexelKind::Rgba8Snorm
+      | TexelKind::Rgb9e5
+      | TexelKind::Int { .. } => self.version >= 2 || !kind.is_integer(),
       TexelKind::Rgba8Srgb => self.caps.srgb,
       TexelKind::Rgba16Float => self.caps.texture_half_float,
       TexelKind::Rgba32Float => {
@@ -1586,6 +1644,13 @@ impl Engine {
       return SubImage::Classify;
     }
     if texture.format == encoding.format && texture.type_ == encoding.type_ {
+      return SubImage::Reuse(texture.texel);
+    }
+    if self.version >= 2
+      && let Some(sized) = crate::texformat::sized_color(texture.internal)
+      && sized.format == encoding.format
+      && sized.types.contains(&encoding.type_)
+    {
       return SubImage::Reuse(texture.texel);
     }
     if known_transfer_format(encoding.format)
@@ -1687,11 +1752,14 @@ impl Engine {
         return;
       }
       let fresh = texture.format == 0;
-      if !fresh
-        && (texture.format != encoding.format
-          || texture.type_ != encoding.type_
-          || texture.texel != kind)
-      {
+      // A sized format names its layout, so its accepted types may differ
+      // between uploads.
+      let same_transfer = (texture.format == encoding.format
+        && texture.type_ == encoding.type_)
+        || sub
+        || (texture.internal == encoding.internal
+          && crate::texformat::sized_color(encoding.internal).is_some());
+      if !fresh && (!same_transfer || texture.texel != kind) {
         self.set_error(INVALID_OPERATION);
         return;
       }
@@ -2290,11 +2358,7 @@ fn storage_encoding(internal: u32) -> Option<(TexelKind, u32, u32)> {
     RGB9_E5 => (TexelKind::Rgb9e5, RGB, UNSIGNED_INT_5_9_9_9_REV),
     RGBA16F => (TexelKind::Rgba16Float, RGBA, HALF_FLOAT),
     RGBA32F => (TexelKind::Rgba32Float, RGBA, FLOAT),
-    // `RG16F` stays half float. Integer formats are stored as RGBA8: `R8UI`
-    // keeps the red byte, and `RGBA32I` keeps the low 8 bits of each channel.
     RG16F => (TexelKind::Rgba16Float, RG, HALF_FLOAT),
-    R8UI => (TexelKind::Rgba8, RED_INTEGER, UNSIGNED_BYTE),
-    RGBA32I => (TexelKind::Rgba8, RGBA_INTEGER, INT_TYPE),
     DEPTH_COMPONENT16 => (
       TexelKind::Depth { stencil: false },
       DEPTH_COMPONENT,
@@ -2318,7 +2382,10 @@ fn storage_encoding(internal: u32) -> Option<(TexelKind, u32, u32)> {
       DEPTH_STENCIL,
       FLOAT_32_UNSIGNED_INT_24_8_REV,
     ),
-    _ => return None,
+    _ => {
+      let sized = crate::texformat::sized_color(internal)?;
+      (sized.kind, sized.format, sized.types[0])
+    }
   })
 }
 
@@ -2329,6 +2396,9 @@ fn unpack_texels(
   kind: TexelKind,
   pixels: &[u8],
 ) -> Result<Vec<u8>, u32> {
+  if needs_conversion(kind, encoding) {
+    return unpack_converted(engine, size, encoding, kind, pixels);
+  }
   if let Some(special) = unpack_special(engine, size, encoding, kind, pixels) {
     return special;
   }
@@ -2360,8 +2430,89 @@ fn unpack_texels(
     TexelKind::Depth { .. } => {
       unpack_depth(engine, width, height, depth, encoding.type_, pixels)
     }
-    TexelKind::Compressed(_) => Err(INVALID_ENUM),
+    TexelKind::Compressed(_) | TexelKind::Int { .. } => Err(INVALID_ENUM),
   }
+}
+
+/// Pairs the older unpackers do not read: integer images, packed types,
+/// `RED` and `RG`, and a source type wider or narrower than the stored
+/// float.
+fn needs_conversion(kind: TexelKind, encoding: TexEncoding) -> bool {
+  use crate::texformat::{
+    UNSIGNED_INT_2_10_10_10_REV, UNSIGNED_INT_10F_11F_11F_REV,
+    UNSIGNED_SHORT_5_5_5_1, UNSIGNED_SHORT_5_6_5,
+  };
+  let TexEncoding { format, type_, .. } = encoding;
+  match kind {
+    TexelKind::Int { .. } => true,
+    TexelKind::Rgba8 | TexelKind::Rgba8Srgb => {
+      matches!(format, RED | RG)
+        || matches!(
+          type_,
+          UNSIGNED_SHORT_4_4_4_4
+            | UNSIGNED_SHORT_5_5_5_1
+            | UNSIGNED_SHORT_5_6_5
+            | UNSIGNED_INT_2_10_10_10_REV
+        )
+    }
+    TexelKind::Rgb9e5 => type_ != UNSIGNED_INT_5_9_9_9_REV,
+    TexelKind::Rgba16Float => {
+      format == RED
+        || matches!(
+          type_,
+          FLOAT | UNSIGNED_INT_2_10_10_10_REV | UNSIGNED_INT_10F_11F_11F_REV
+        )
+    }
+    TexelKind::Rgba32Float => matches!(format, RED | RG),
+    TexelKind::Rgba8Snorm
+    | TexelKind::Compressed(_)
+    | TexelKind::Depth { .. } => false,
+  }
+}
+
+fn unpack_converted(
+  engine: &Engine,
+  size: [u32; 3],
+  encoding: TexEncoding,
+  kind: TexelKind,
+  pixels: &[u8],
+) -> Result<Vec<u8>, u32> {
+  let [width, height, depth] = size;
+  let count = (width as usize) * (height as usize) * (depth as usize);
+  let bytes_per_pixel =
+    crate::texformat::source_pixel_bytes(encoding.format, encoding.type_)
+      .ok_or(INVALID_ENUM)?;
+  let tight = if pixels.is_empty() || count == 0 {
+    Vec::new()
+  } else {
+    unpack_image(
+      pixels,
+      UnpackRequest {
+        width,
+        height,
+        depth,
+        bytes_per_pixel,
+        alignment: engine.draw.unpack_alignment,
+        flip_y: engine.draw.flip_y,
+        row_length: engine.draw.unpack_row_length,
+        image_height: engine.draw.unpack_image_height,
+        skip_pixels: engine.draw.unpack_skip_pixels,
+        skip_rows: engine.draw.unpack_skip_rows,
+        skip_images: engine.draw.unpack_skip_images,
+        premultiply: false,
+      },
+    )
+    .map_err(|_| INVALID_OPERATION)?
+  };
+  crate::texformat::convert(
+    &tight,
+    count,
+    encoding.format,
+    encoding.type_,
+    kind,
+    engine.draw.premultiply && !kind.is_integer(),
+  )
+  .ok_or(INVALID_ENUM)
 }
 
 /// Layouts `bytes_per_pixel` does not name. `RG` must stay out of that
@@ -2377,12 +2528,6 @@ fn unpack_special(
   match (kind, encoding.format, encoding.type_) {
     (TexelKind::Rgba16Float, RG, HALF_FLOAT) => {
       Some(unpack_rg_half(engine, width, height, depth, pixels))
-    }
-    (TexelKind::Rgba8, RED_INTEGER, UNSIGNED_BYTE) => {
-      Some(unpack_red_integer(engine, width, height, depth, pixels))
-    }
-    (TexelKind::Rgba8, RGBA_INTEGER, INT_TYPE) => {
-      Some(unpack_rgba_integer(engine, width, height, depth, pixels))
     }
     _ => None,
   }
@@ -2521,88 +2666,6 @@ fn unpack_rg_half(
       TexelKind::Rgba16Float,
       [red, green, 0.0, 1.0],
     );
-  }
-  Ok(out)
-}
-
-fn unpack_red_integer(
-  engine: &Engine,
-  width: u32,
-  height: u32,
-  depth: u32,
-  pixels: &[u8],
-) -> Result<Vec<u8>, u32> {
-  let count = (width as usize) * (height as usize) * (depth as usize);
-  if pixels.is_empty() || count == 0 {
-    return Ok(vec![0u8; count * 4]);
-  }
-  let tight = unpack_image(
-    pixels,
-    UnpackRequest {
-      width,
-      height,
-      depth,
-      bytes_per_pixel: 1,
-      alignment: engine.draw.unpack_alignment,
-      flip_y: engine.draw.flip_y,
-      row_length: engine.draw.unpack_row_length,
-      image_height: engine.draw.unpack_image_height,
-      skip_pixels: engine.draw.unpack_skip_pixels,
-      skip_rows: engine.draw.unpack_skip_rows,
-      skip_images: engine.draw.unpack_skip_images,
-      premultiply: false,
-    },
-  )
-  .map_err(|_| INVALID_OPERATION)?;
-  let mut out = vec![0u8; count * 4];
-  for (index, byte) in tight.iter().take(count).enumerate() {
-    let at = index * 4;
-    out[at] = *byte;
-    out[at + 3] = 255;
-  }
-  Ok(out)
-}
-
-fn unpack_rgba_integer(
-  engine: &Engine,
-  width: u32,
-  height: u32,
-  depth: u32,
-  pixels: &[u8],
-) -> Result<Vec<u8>, u32> {
-  let count = (width as usize) * (height as usize) * (depth as usize);
-  if pixels.is_empty() || count == 0 {
-    return Ok(vec![0u8; count * 4]);
-  }
-  let tight = unpack_image(
-    pixels,
-    UnpackRequest {
-      width,
-      height,
-      depth,
-      bytes_per_pixel: 16,
-      alignment: engine.draw.unpack_alignment,
-      flip_y: engine.draw.flip_y,
-      row_length: engine.draw.unpack_row_length,
-      image_height: engine.draw.unpack_image_height,
-      skip_pixels: engine.draw.unpack_skip_pixels,
-      skip_rows: engine.draw.unpack_skip_rows,
-      skip_images: engine.draw.unpack_skip_images,
-      premultiply: false,
-    },
-  )
-  .map_err(|_| INVALID_OPERATION)?;
-  let mut out = vec![0u8; count * 4];
-  for index in 0..count {
-    let at = index * 16;
-    if at + 16 > tight.len() {
-      break;
-    }
-    let dst = index * 4;
-    out[dst] = tight[at];
-    out[dst + 1] = tight[at + 4];
-    out[dst + 2] = tight[at + 8];
-    out[dst + 3] = tight[at + 12];
   }
   Ok(out)
 }
@@ -2852,7 +2915,7 @@ fn store_pixel(dst: &mut [u8], at: usize, kind: TexelKind, pixel: [f32; 4]) {
   }
 }
 
-fn f32_to_f16(value: f32) -> u16 {
+pub(crate) fn f32_to_f16(value: f32) -> u16 {
   let bits = value.to_bits();
   let sign = ((bits >> 16) & 0x8000) as u16;
   let mantissa = bits & 0x007f_ffff;
@@ -2900,7 +2963,7 @@ pub(crate) fn rgba16f_to_unorm8(bytes: &[u8]) -> Vec<u8> {
   out
 }
 
-fn f16_to_f32(half: u16) -> f32 {
+pub(crate) fn f16_to_f32(half: u16) -> f32 {
   let sign = ((half as u32) & 0x8000) << 16;
   let exp = ((half >> 10) & 0x1f) as u32;
   let mantissa = (half & 0x03ff) as u32;
@@ -3664,6 +3727,8 @@ fn known_transfer_format(format: u32) -> bool {
       | RG
       | RED_INTEGER
       | RGBA_INTEGER
+      | crate::texformat::RG_INTEGER
+      | crate::texformat::RGB_INTEGER
       | DEPTH_COMPONENT
       | DEPTH_STENCIL
   )
@@ -3680,7 +3745,12 @@ fn known_transfer_type(type_: u32) -> bool {
       | HALF_FLOAT
       | HALF_FLOAT_OES
       | INT_TYPE
+      | crate::texformat::SHORT
       | UNSIGNED_SHORT_4_4_4_4
+      | crate::texformat::UNSIGNED_SHORT_5_5_5_1
+      | crate::texformat::UNSIGNED_SHORT_5_6_5
+      | crate::texformat::UNSIGNED_INT_2_10_10_10_REV
+      | crate::texformat::UNSIGNED_INT_10F_11F_11F_REV
       | UNSIGNED_INT_5_9_9_9_REV
       | UNSIGNED_INT_24_8
       | FLOAT_32_UNSIGNED_INT_24_8_REV
@@ -4654,6 +4724,73 @@ mod tests {
       &[],
     );
     assert_eq!(webgl1.error(), INVALID_OPERATION);
+  }
+
+  /// OpenGL ES 3.0 table 3.2: each sized color format accepts its transfer
+  /// format and every type of its row, and stores four channels.
+  #[test]
+  fn webgl2_sized_color_formats_store_their_layout() {
+    let mut engine =
+      Engine::create(2, 1, 1, crate::engine::Attrs::default()).expect("gpu");
+    let mut upload = |internal: u32, format: u32, type_: u32, pixels: &[u8]| {
+      let texture = engine.create_texture();
+      engine.bind_texture(TEXTURE_2D, texture);
+      engine.tex_image_2d_encoded(
+        TEXTURE_2D,
+        0,
+        [1, 1],
+        TexEncoding {
+          internal,
+          format,
+          type_,
+        },
+        pixels,
+      );
+      assert_eq!(engine.error(), 0, "{internal:#x}");
+      let image = engine.draw.textures.get(key(texture)).expect("texture");
+      let gpu = image.gpu.as_ref().expect("gpu texture").format();
+      (gpu, image.levels[0].as_ref().expect("level").rgba.clone())
+    };
+    const R16F: u32 = 0x822D;
+    const RG8UI: u32 = 0x8238;
+    const R32I: u32 = 0x8235;
+    const RGB10_A2UI: u32 = 0x906F;
+    const RG_INTEGER: u32 = 0x8228;
+    const UNSIGNED_INT_2_10_10_10_REV: u32 = 0x8368;
+    let (gpu, rgba) = upload(R16F, RED, FLOAT, &0.5f32.to_le_bytes());
+    assert_eq!(gpu, wgpu::TextureFormat::Rgba16Float);
+    assert_eq!(rgba, vec![0x00, 0x38, 0, 0, 0, 0, 0x00, 0x3c]);
+    let (gpu, rgba) = upload(RG8UI, RG_INTEGER, UNSIGNED_BYTE, &[200, 7]);
+    assert_eq!(gpu, wgpu::TextureFormat::Rgba8Uint);
+    assert_eq!(rgba, vec![200, 7, 0, 1]);
+    let (gpu, rgba) =
+      upload(R32I, RED_INTEGER, INT_TYPE, &(-5i32).to_le_bytes());
+    assert_eq!(gpu, wgpu::TextureFormat::Rgba32Sint);
+    assert_eq!(&rgba[..4], &(-5i32).to_le_bytes());
+    let packed: u32 = 1000 | (3 << 30);
+    let (gpu, rgba) = upload(
+      RGB10_A2UI,
+      RGBA_INTEGER,
+      UNSIGNED_INT_2_10_10_10_REV,
+      &packed.to_le_bytes(),
+    );
+    assert_eq!(gpu, wgpu::TextureFormat::Rgba16Uint);
+    assert_eq!(rgba, vec![0xe8, 0x03, 0, 0, 0, 0, 3, 0]);
+    // A type outside the row is `INVALID_OPERATION`.
+    let texture = engine.create_texture();
+    engine.bind_texture(TEXTURE_2D, texture);
+    engine.tex_image_2d_encoded(
+      TEXTURE_2D,
+      0,
+      [1, 1],
+      TexEncoding {
+        internal: RG8UI,
+        format: RG_INTEGER,
+        type_: BYTE,
+      },
+      &[],
+    );
+    assert_eq!(engine.error(), INVALID_OPERATION);
   }
 
   /// WebGL 2 allocates `RGB9_E5` without `WEBGL_render_shared_exponent`.

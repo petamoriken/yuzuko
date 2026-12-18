@@ -21,6 +21,7 @@ mod host;
 mod objects;
 mod present;
 mod query;
+mod texformat;
 mod texture;
 mod unpack;
 
