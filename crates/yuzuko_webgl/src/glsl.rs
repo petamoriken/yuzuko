@@ -8401,6 +8401,7 @@ fn fold_constant_initializers(
           out.extend_from_slice(&tokens[cursor..=eq]);
           let init = index_as_swizzle(&tokens[eq + 1..end], &constants);
           let init = logical_as_all_any(&init);
+          let init = bool_int_through_float(&init, &constants);
           match ternary_as_mix(&init, &ty) {
             Some(text) => {
               out.push(Tok::Space(" ".to_string()));
@@ -8500,6 +8501,93 @@ fn index_as_swizzle(
     }
   }
   out
+}
+
+/// naga folds `float(bool)` and not `int(bool)`, so `int(c)` of a boolean
+/// is `int(float(c))`.
+fn bool_int_through_float(
+  init: &[Tok],
+  constants: &HashMap<String, TypeKind>,
+) -> Vec<Tok> {
+  let mut out = Vec::with_capacity(init.len());
+  let mut index = 0;
+  while index < init.len() {
+    let is_int = matches!(&init[index], Tok::Ident(word) if word == "int");
+    let open = next_significant(init, index + 1)
+      .filter(|at| matches!(init[*at], Tok::Sym('(')));
+    let close = open.and_then(|open| matching_close(init, open));
+    if let (true, Some(open), Some(close)) = (is_int, open, close)
+      && boolean_expr(&init[open + 1..close], constants)
+    {
+      out.push(init[index].clone());
+      out.push(Tok::Sym('('));
+      out.push(Tok::Ident("float".to_string()));
+      out.push(Tok::Sym('('));
+      out.extend(bool_int_through_float(&init[open + 1..close], constants));
+      out.push(Tok::Sym(')'));
+      out.push(Tok::Sym(')'));
+      index = close + 1;
+      continue;
+    }
+    out.push(init[index].clone());
+    index += 1;
+  }
+  out
+}
+
+/// An expression that is a boolean by its form: a literal, a `const bool`,
+/// a negation, a comparison, or `all` or `any`.
+fn boolean_expr(tokens: &[Tok], constants: &HashMap<String, TypeKind>) -> bool {
+  let tokens = strip_wrapping_parens(tokens);
+  let Some(first) = next_significant(tokens, 0) else {
+    return false;
+  };
+  let single = next_significant(tokens, first + 1).is_none();
+  match &tokens[first] {
+    Tok::Ident(word) if single => {
+      word == "true"
+        || word == "false"
+        || matches!(constants.get(word), Some(TypeKind::Scalar(Scalar::Bool)))
+    }
+    Tok::Ident(word) if word == "all" || word == "any" => {
+      next_significant(tokens, first + 1)
+        .filter(|at| matches!(tokens[*at], Tok::Sym('(')))
+        .and_then(|open| matching_close(tokens, open))
+        .is_some_and(|close| next_significant(tokens, close + 1).is_none())
+    }
+    Tok::Sym('!') if !matches!(tokens.get(first + 1), Some(Tok::Sym('='))) => {
+      true
+    }
+    _ => {
+      let mut depth = 0i32;
+      tokens.iter().enumerate().any(|(at, token)| match token {
+        Tok::Sym('(' | '[') => {
+          depth += 1;
+          false
+        }
+        Tok::Sym(')' | ']') => {
+          depth -= 1;
+          false
+        }
+        Tok::Sym('<' | '>') if depth == 0 => {
+          !matches!(tokens.get(at + 1), Some(Tok::Sym('<' | '>')))
+            && !matches!(
+              tokens.get(at.wrapping_sub(1)),
+              Some(Tok::Sym('<' | '>'))
+            )
+        }
+        // `==` or `!=`, not the second `=` of either.
+        Tok::Sym('=' | '!') if depth == 0 => {
+          matches!(tokens.get(at + 1), Some(Tok::Sym('=')))
+            && !matches!(
+              tokens.get(at.wrapping_sub(1)),
+              Some(Tok::Sym('=' | '!' | '<' | '>'))
+            )
+        }
+        _ => false,
+      })
+    }
+  }
 }
 
 /// `a && b` as `all(bvec2(a, b))` and `a || b` as `any(bvec2(a, b))`, which
@@ -31977,5 +32065,17 @@ void main() {
     let error = compile_shader(sequence, Stage::Fragment, true, caps)
       .expect_err("sequence");
     assert!(error.contains("sequence operator"), "{error}");
+  }
+
+  #[test]
+  fn a_boolean_converted_to_int_in_a_constant_goes_through_float() {
+    let caps = ShaderCaps::default();
+    let fragment = "#version 300 es\nprecision mediump float;\nconst bool c = true;\nconst int a = int(c), b = int(false) + int(1.0 > 0.0);\nconst int n = int(2.5);\nout vec4 o;\nvoid main() { o = vec4(float(a + b + n)); }\n";
+    let compiled = compile_shader(fragment, Stage::Fragment, true, caps)
+      .unwrap_or_else(|error| panic!("{error}"));
+    let flat = normalize_ws(&compiled);
+    assert!(flat.contains("int(float(c))"), "{compiled}");
+    assert!(flat.contains("int(float(1.0 > 0.0))"), "{compiled}");
+    assert!(flat.contains("int(2.5)"), "{compiled}");
   }
 }
