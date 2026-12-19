@@ -58,6 +58,9 @@ async fn lookup(
   if let Ok(ip) = bare.parse::<IpAddr>() {
     return Ok(vec![SocketAddr::new(ip, port)]);
   }
+  if let Some(ip) = yuzuko_core::numeric_ipv4(bare) {
+    return Ok(vec![SocketAddr::new(IpAddr::V4(ip), port)]);
+  }
   let dial = if bare.contains(':') {
     format!("[{bare}]:{port}")
   } else {

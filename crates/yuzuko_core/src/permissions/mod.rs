@@ -333,17 +333,7 @@ impl Sandbox {
       Detail::Tree(path) => {
         self.classify_path(kind, path, PathLink::Entry, true)
       }
-      Detail::Net { host, port: None } => Ok(self.net_host(kind, host)),
-      Detail::Net {
-        host,
-        port: Some(port),
-      } => Ok(self.resource(
-        kind,
-        &Resource::Net {
-          host: host.as_str(),
-          port: *port,
-        },
-      )),
+      Detail::Net { host, port } => Ok(self.net_state(kind, host, *port)),
       Detail::Name(name) => Ok(self.resource(kind, &Resource::Name(name))),
     }
   }
@@ -360,6 +350,26 @@ impl Sandbox {
       return State::Granted;
     }
     State::Prompt
+  }
+
+  /// Every reading of a numeric host must agree. One denied reading denies
+  /// the name, and one prompt reading keeps it prompt.
+  fn net_state(&self, kind: Kind, host: &str, port: Option<u16>) -> State {
+    let forms = host_forms(host);
+    let states = forms
+      .iter()
+      .map(|form| match port {
+        None => self.net_host(kind, form),
+        Some(number) => self.resource(
+          kind,
+          &Resource::Net {
+            host: form.as_str(),
+            port: number,
+          },
+        ),
+      })
+      .collect::<Vec<_>>();
+    combine(&states)
   }
 
   fn net_host(&self, kind: Kind, host: &str) -> State {
@@ -521,12 +531,7 @@ impl Sandbox {
           record_session_paths(gate, path, PathLink::Entry, true)
         }
         Detail::Net { host, port } => {
-          let rule = NetRule {
-            host: normalize_host(host),
-            port: *port,
-          };
-          gate.session_deny_nets.retain(|item| item != &rule);
-          gate.session_allow_nets.push(rule);
+          record_session_net(gate, host, *port, true);
           Ok(())
         }
         Detail::Name(name) => record_session_name(gate, kind, name, true),
@@ -544,12 +549,7 @@ impl Sandbox {
           record_session_paths(gate, path, PathLink::Entry, false)
         }
         Detail::Net { host, port } => {
-          let rule = NetRule {
-            host: normalize_host(host),
-            port: *port,
-          };
-          gate.session_allow_nets.retain(|item| item != &rule);
-          gate.session_deny_nets.push(rule);
+          record_session_net(gate, host, *port, false);
           Ok(())
         }
         Detail::Name(name) => record_session_name(gate, kind, name, false),
@@ -579,12 +579,7 @@ impl Sandbox {
         record_session_paths(gate, path, PathLink::Entry, false)
       }
       Detail::Net { host, port } => {
-        let rule = NetRule {
-          host: normalize_host(host),
-          port: *port,
-        };
-        gate.session_allow_nets.retain(|item| item != &rule);
-        gate.session_deny_nets.push(rule);
+        record_session_net(gate, host, *port, false);
         Ok(())
       }
       Detail::Name(name) => record_session_name(gate, kind, name, false),
@@ -664,10 +659,19 @@ fn store(
       }
       Kind::Net => {
         let rule = parse_net(value)?;
-        if allow {
-          gate.allow_nets.push(rule);
+        let list = if allow {
+          &mut gate.allow_nets
         } else {
-          gate.deny_nets.push(rule);
+          &mut gate.deny_nets
+        };
+        for host in host_forms(&rule.host) {
+          let stored = NetRule {
+            host,
+            port: rule.port,
+          };
+          if !list.contains(&stored) {
+            list.push(stored);
+          }
         }
       }
       Kind::Env => {
@@ -2221,7 +2225,7 @@ fn parse_port(text: &str) -> Result<u16, String> {
   Ok(port)
 }
 
-fn normalize_host(host: &str) -> String {
+fn prepare_host(host: &str) -> String {
   let host = host.trim();
   // `url`'s host for IPv6 is `[::1]`. Rules are stored without brackets.
   let bare = if let Some(inner) = host
@@ -2233,13 +2237,190 @@ fn normalize_host(host: &str) -> String {
   } else {
     host
   };
-  let lower = bare.to_ascii_lowercase();
+  bare.to_ascii_lowercase()
+}
+
+fn normalize_host(host: &str) -> String {
   // A parseable address has one spelling. `2001:0db8::1` and
   // `::ffff:127.0.0.1` compare as `2001:db8::1` and `127.0.0.1`.
   // A zone id does not parse and stays in the string.
-  match lower.parse::<IpAddr>() {
+  // A numeric form with two readings keeps its text. `host_forms` expands
+  // it, so collapsing it here would drop one address.
+  match host_forms(host).as_slice() {
+    [one] => one.clone(),
+    _ => prepare_host(host),
+  }
+}
+
+/// The IPv4 address a numeric host names when that reading is unique.
+///
+/// `127.1`, `2130706433`, and `0x7f000001` are `127.0.0.1`. A leading zero
+/// that is also a different octal number is `None`, because macOS and glibc
+/// do not agree on it. A domain, including `localhost`, is `None`.
+pub fn numeric_ipv4(host: &str) -> Option<Ipv4Addr> {
+  let forms = host_forms(host);
+  let [one] = forms.as_slice() else {
+    return None;
+  };
+  one.parse().ok()
+}
+
+/// Spellings compared for one host. A unique numeric form is its IPv4
+/// address. A leading zero that has both a decimal and an octal reading
+/// contributes both addresses: glibc connects to the octal one and macOS to
+/// the decimal one, and a deny of either must match.
+fn host_forms(host: &str) -> Vec<String> {
+  let prepared = prepare_host(host);
+  if let Some(addrs) = ipv4_numeric(&prepared) {
+    return addrs.into_iter().map(|addr| addr.to_string()).collect();
+  }
+  let one = match prepared.parse::<IpAddr>() {
     Ok(addr) => canonical_ip(addr).to_string(),
-    Err(_) => domain_host(&lower).unwrap_or(lower),
+    Err(_) => domain_host(&prepared).unwrap_or(prepared),
+  };
+  vec![one]
+}
+
+/// One inet_aton field. `count` is 2 when a leading zero is both decimal and octal.
+struct NumPart {
+  values: [u32; 2],
+  count: u8,
+}
+
+fn num_part(text: &str) -> Option<NumPart> {
+  if text.is_empty() {
+    return None;
+  }
+  if let Some(hex) = text.strip_prefix("0x") {
+    if hex.is_empty() || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+      return None;
+    }
+    let value = u32::from_str_radix(hex, 16).ok()?;
+    return Some(NumPart {
+      values: [value, 0],
+      count: 1,
+    });
+  }
+  if !text.bytes().all(|byte| byte.is_ascii_digit()) {
+    return None;
+  }
+  let decimal = text.parse::<u32>().ok();
+  let octal = text.len() > 1
+    && text.as_bytes()[0] == b'0'
+    && text.bytes().all(|byte| byte < b'8');
+  if octal {
+    let octal = u32::from_str_radix(text, 8).ok();
+    return match (decimal, octal) {
+      (Some(decimal), Some(octal)) if decimal != octal => Some(NumPart {
+        values: [decimal, octal],
+        count: 2,
+      }),
+      (Some(decimal), _) => Some(NumPart {
+        values: [decimal, 0],
+        count: 1,
+      }),
+      (None, Some(octal)) => Some(NumPart {
+        values: [octal, 0],
+        count: 1,
+      }),
+      (None, None) => None,
+    };
+  }
+  Some(NumPart {
+    values: [decimal?, 0],
+    count: 1,
+  })
+}
+
+/// inet_aton layouts: one 32-bit value, 8+24, 8+8+16, or four bytes.
+fn ipv4_numeric(host: &str) -> Option<Vec<Ipv4Addr>> {
+  if host.is_empty() || host.contains(':') || host.contains('%') {
+    return None;
+  }
+  let parts: Vec<&str> = host.split('.').collect();
+  if parts.len() > 4 || parts.iter().any(|part| part.is_empty()) {
+    return None;
+  }
+  let parts = parts
+    .iter()
+    .map(|part| num_part(part))
+    .collect::<Option<Vec<_>>>()?;
+  let mut found = Vec::new();
+  let mut current = vec![0u32; parts.len()];
+  enumerate_parts(&parts, 0, &mut current, &mut found);
+  if found.is_empty() {
+    return None;
+  }
+  found.sort_unstable();
+  found.dedup();
+  Some(found)
+}
+
+fn enumerate_parts(
+  parts: &[NumPart],
+  index: usize,
+  current: &mut [u32],
+  found: &mut Vec<Ipv4Addr>,
+) {
+  if index == parts.len() {
+    if let Some(addr) = assemble_ipv4(current) {
+      found.push(addr);
+    }
+    return;
+  }
+  for slot in 0..usize::from(parts[index].count) {
+    current[index] = parts[index].values[slot];
+    enumerate_parts(parts, index + 1, current, found);
+  }
+}
+
+fn assemble_ipv4(values: &[u32]) -> Option<Ipv4Addr> {
+  let bits: u64 = match values {
+    [first] => u64::from(*first),
+    [first, second] if *first <= 0xff && u64::from(*second) <= 0x00ff_ffff => {
+      (u64::from(*first) << 24) | u64::from(*second)
+    }
+    [first, second, third]
+      if *first <= 0xff && *second <= 0xff && u64::from(*third) <= 0xffff =>
+    {
+      (u64::from(*first) << 24) | (u64::from(*second) << 16) | u64::from(*third)
+    }
+    [first, second, third, fourth]
+      if *first <= 0xff
+        && *second <= 0xff
+        && *third <= 0xff
+        && *fourth <= 0xff =>
+    {
+      (u64::from(*first) << 24)
+        | (u64::from(*second) << 16)
+        | (u64::from(*third) << 8)
+        | u64::from(*fourth)
+    }
+    _ => return None,
+  };
+  let bits = u32::try_from(bits).ok()?;
+  Some(Ipv4Addr::from(bits))
+}
+
+fn record_session_net(
+  gate: &mut Gate,
+  host: &str,
+  port: Option<u16>,
+  allow: bool,
+) {
+  for host in host_forms(host) {
+    let rule = NetRule { host, port };
+    if allow {
+      gate.session_deny_nets.retain(|item| item != &rule);
+      if !gate.session_allow_nets.contains(&rule) {
+        gate.session_allow_nets.push(rule);
+      }
+    } else {
+      gate.session_allow_nets.retain(|item| item != &rule);
+      if !gate.session_deny_nets.contains(&rule) {
+        gate.session_deny_nets.push(rule);
+      }
+    }
   }
 }
 
@@ -4178,6 +4359,11 @@ mod tests {
     assert_ne!(normalize_host("localhost"), "127.0.0.1");
     assert_eq!(normalize_host("例え.jp"), normalize_host("xn--r8jz45g.jp"));
     assert_eq!(normalize_host("例え.jp."), normalize_host("xn--r8jz45g.jp"));
+    assert_eq!(normalize_host("1572395790"), "93.184.219.14");
+    assert_eq!(normalize_host("0x5db8d70e"), "93.184.215.14");
+    assert_eq!(normalize_host("127.1"), "127.0.0.1");
+    assert_eq!(numeric_ipv4("localhost"), None);
+    assert_eq!(numeric_ipv4("0177.0.0.1"), None);
     assert_eq!(
       display(&Detail::Net {
         host: "::ffff:127.0.0.1".to_string(),
@@ -4241,6 +4427,74 @@ mod tests {
         .unwrap(),
       State::Prompt
     );
+  }
+
+  fn net_state(spec: &PermissionSpec, host: &str, port: u16) -> State {
+    let sandbox = Sandbox::compile(spec, Path::new("/")).unwrap();
+    sandbox
+      .classify(
+        Kind::Net,
+        &Detail::Net {
+          host: host.to_string(),
+          port: Some(port),
+        },
+      )
+      .unwrap()
+  }
+
+  #[test]
+  fn a_numeric_hostname_is_the_address_it_names() {
+    assert_eq!(normalize_host("2130706433"), "127.0.0.1");
+    assert_eq!(normalize_host("0X7F.0.0.1"), "127.0.0.1");
+    assert_eq!(normalize_host("0x7f.1"), "127.0.0.1");
+    assert_eq!(normalize_host("127.0.1"), "127.0.0.1");
+    assert_eq!(normalize_host("08.8.8.8"), "8.8.8.8");
+    assert_eq!(normalize_host("example.com"), "example.com");
+    let mut ambiguous = host_forms("0177.0.0.1");
+    ambiguous.sort();
+    assert_eq!(
+      ambiguous,
+      vec!["127.0.0.1".to_string(), "177.0.0.1".to_string()]
+    );
+
+    let mut denied = PermissionSpec::default();
+    denied
+      .deny("net", Some(vec!["93.184.219.14".to_string()]))
+      .unwrap();
+    assert_eq!(net_state(&denied, "1572395790", 80), State::Denied);
+    assert_eq!(net_state(&denied, "0x5db8db0e", 443), State::Denied);
+    assert_eq!(net_state(&denied, "93.184.215.14", 80), State::Prompt);
+    let mut port = PermissionSpec::default();
+    port
+      .deny("net", Some(vec!["93.184.219.14:80".to_string()]))
+      .unwrap();
+    assert_eq!(net_state(&port, "1572395790", 80), State::Denied);
+    assert_eq!(net_state(&port, "1572395790", 9), State::Prompt);
+
+    let mut loopback = PermissionSpec::default();
+    loopback
+      .deny("net", Some(vec!["127.0.0.1".to_string()]))
+      .unwrap();
+    assert_eq!(net_state(&loopback, "0177.0.0.1", 80), State::Denied);
+    assert_eq!(net_state(&loopback, "127.1", 80), State::Denied);
+    assert_eq!(net_state(&loopback, "2130706433", 9), State::Denied);
+    assert_eq!(net_state(&loopback, "177.0.0.1", 80), State::Prompt);
+
+    let mut octal = PermissionSpec::default();
+    octal
+      .deny("net", Some(vec!["0177.0.0.1".to_string()]))
+      .unwrap();
+    assert_eq!(net_state(&octal, "127.0.0.1", 9), State::Denied);
+    assert_eq!(net_state(&octal, "177.0.0.1", 9), State::Denied);
+    assert_eq!(net_state(&octal, "8.8.8.8", 9), State::Prompt);
+
+    let mut allowed = PermissionSpec::default();
+    allowed
+      .allow("net", Some(vec!["127.0.0.1".to_string()]))
+      .unwrap();
+    assert_eq!(net_state(&allowed, "127.1", 9), State::Granted);
+    assert_eq!(net_state(&allowed, "0177.0.0.1", 9), State::Prompt);
+    assert_eq!(net_state(&allowed, "177.0.0.1", 9), State::Prompt);
   }
 
   #[test]

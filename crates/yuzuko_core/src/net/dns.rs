@@ -1,12 +1,13 @@
 //! System DNS lookup shared by `connectTcp`, `Datagram.send`, `resolveDns`,
 //! and `connectTls`.
 //!
-//! The host string is not rewritten. A trailing DNS root dot stays, and
+//! A decimal, hexadecimal, or shortened IPv4 form is that address. Any other
+//! host string is not rewritten: a trailing DNS root dot stays, and
 //! `localhost` is not turned into `127.0.0.1`. The caller has already checked
 //! the name. [`lookup`] checks resolved restricted addresses again.
 //! [`records`] does not: `resolveDns` is allowed by the host grant alone.
 
-use std::net::{SocketAddr, ToSocketAddrs};
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 
 use crate::op::{OpError, OpException, ToV8};
 
@@ -65,6 +66,9 @@ pub(crate) fn install(scope: &mut v8::PinScope) {
 }
 
 fn system_addrs(host: &str, port: u16) -> Result<Vec<SocketAddr>, LookupError> {
+  if let Some(ip) = crate::permissions::numeric_ipv4(host) {
+    return Ok(vec![SocketAddr::new(IpAddr::V4(ip), port)]);
+  }
   let query = query_host(host);
   let dial = format!("{query}:{port}");
   let found = crate::sys::process::with_env(|| dial.to_socket_addrs())

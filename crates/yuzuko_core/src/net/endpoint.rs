@@ -46,9 +46,11 @@ pub(crate) fn read_endpoint(
 
 /// A connect or send destination.
 ///
-/// `localhost` and an IP literal are [`Target::Addr`]. Any other non-empty
-/// name is [`Target::Name`]. `host` is the trimmed caller text, so TLS can
-/// use it as the server name after `localhost` was rewritten to `127.0.0.1`.
+/// `localhost`, an IP literal, and a decimal, hexadecimal, or shortened IPv4
+/// form are [`Target::Addr`]. A leading zero with two readings, and any other
+/// non-empty name, are [`Target::Name`]. `host` is the trimmed caller text,
+/// so TLS can use it as the server name after `localhost` was rewritten to
+/// `127.0.0.1`.
 #[cfg(any(feature = "tcp", feature = "udp"))]
 pub(crate) enum Target {
   Addr {
@@ -107,6 +109,13 @@ pub(crate) fn destination(
   if host.eq_ignore_ascii_case("localhost") {
     return Ok(Target::Addr {
       addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port),
+      #[cfg(feature = "tcp")]
+      host,
+    });
+  }
+  if let Some(ip) = crate::permissions::numeric_ipv4(&host) {
+    return Ok(Target::Addr {
+      addr: SocketAddr::new(IpAddr::V4(ip), port),
       #[cfg(feature = "tcp")]
       host,
     });
