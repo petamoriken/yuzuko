@@ -340,3 +340,94 @@ console.log("status " + response.status);
   assert!(head.contains("x-kept: yes"), "{head}");
   let _ = fs::remove_dir_all(&dir);
 }
+
+fn read_request(stream: &mut TcpStream) -> String {
+  stream
+    .set_read_timeout(Some(Duration::from_secs(10)))
+    .unwrap();
+  let mut received = Vec::new();
+  let mut buffer = [0u8; 4096];
+  while !received.windows(4).any(|window| window == b"\r\n\r\n") {
+    match stream.read(&mut buffer) {
+      Ok(0) | Err(_) => break,
+      Ok(count) => received.extend_from_slice(&buffer[..count]),
+    }
+  }
+  String::from_utf8_lossy(&received).into_owned()
+}
+
+/// A same-origin hop keeps a caller `Host`. A later hop to another port
+/// sends `Host` for that URL.
+#[test]
+fn a_cross_origin_redirect_replaces_the_caller_host() {
+  let origin = TcpListener::bind("127.0.0.1:0").unwrap();
+  let other = TcpListener::bind("127.0.0.1:0").unwrap();
+  let origin_port = origin.local_addr().unwrap().port();
+  let other_port = other.local_addr().unwrap().port();
+  let origin_thread = thread::spawn(move || {
+    let mut heads = Vec::new();
+    let (mut stream, _) = origin.accept().unwrap();
+    heads.push(read_request(&mut stream));
+    let location = format!("http://127.0.0.1:{origin_port}/next");
+    let response = format!(
+      "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    let _ = stream.write_all(response.as_bytes());
+    let (mut stream, _) = origin.accept().unwrap();
+    heads.push(read_request(&mut stream));
+    let location = format!("http://127.0.0.1:{other_port}/land");
+    let response = format!(
+      "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    let _ = stream.write_all(response.as_bytes());
+    heads
+  });
+  let other_thread = thread::spawn(move || {
+    let (mut stream, _) = other.accept().unwrap();
+    let head = read_request(&mut stream);
+    let _ = stream.write_all(
+      b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+    );
+    head
+  });
+  let dir = scratch("redirect-host");
+  fs::write(
+    dir.join("main.ts"),
+    format!(
+      r#"const response = await fetch("http://127.0.0.1:{origin_port}/start", {{
+  headers: {{ Host: "evil.example", "X-Trace": "stay" }},
+}});
+console.log("status " + response.status + " " + (await response.text()));
+"#
+    ),
+  )
+  .unwrap();
+  let output = Command::new(env!("CARGO_BIN_EXE_yuzuko"))
+    .current_dir(&dir)
+    .args(["run", "-A", "main.ts"])
+    .env("YUZUKO_HEADLESS", "1")
+    .stdin(Stdio::null())
+    .output()
+    .unwrap();
+  let stdout = String::from_utf8_lossy(&output.stdout);
+  let stderr = String::from_utf8_lossy(&output.stderr);
+  assert!(
+    output.status.success() && stdout.contains("status 200 ok"),
+    "{stdout}\n{stderr}"
+  );
+  let same = origin_thread.join().unwrap();
+  let landed = other_thread.join().unwrap().to_ascii_lowercase();
+  assert_eq!(same.len(), 2, "{same:?}");
+  for head in &same {
+    let head = head.to_ascii_lowercase();
+    assert!(head.contains("host: evil.example\r\n"), "{head}");
+    assert!(head.contains("x-trace: stay"), "{head}");
+  }
+  assert!(
+    landed.contains(&format!("host: 127.0.0.1:{other_port}\r\n")),
+    "{landed}"
+  );
+  assert!(!landed.contains("evil.example"), "{landed}");
+  assert!(landed.contains("x-trace: stay"), "{landed}");
+  let _ = fs::remove_dir_all(&dir);
+}

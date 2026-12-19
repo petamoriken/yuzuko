@@ -590,7 +590,8 @@ fn authorize_redirect(next: &url::Url) -> Result<(), HttpFailure> {
 
 /// Fetch HTTP-redirect fetch step: a hop to another origin removes
 /// `Authorization`. Forbidden request headers are not enforced, so a
-/// caller's `Cookie` and `Proxy-Authorization` are removed the same way.
+/// caller's `Cookie`, `Proxy-Authorization`, and `Host` are removed the
+/// same way. The next request then sends `Host` for the redirect URL.
 /// An `https:` to `http:` hop is another origin.
 /// HTTP-redirect fetch step 12: a 301 or 302 after `POST`, or a 303 after
 /// anything but `GET` or `HEAD`, becomes a `GET` without a body or the
@@ -635,6 +636,7 @@ fn drop_cross_origin_credentials(
     !name.eq_ignore_ascii_case("authorization")
       && !name.eq_ignore_ascii_case("cookie")
       && !name.eq_ignore_ascii_case("proxy-authorization")
+      && !name.eq_ignore_ascii_case("host")
   });
 }
 
@@ -1909,5 +1911,36 @@ mod tests {
     body.emit(BodyNote::End);
     let bytes = collect_notes(&body).expect("at the limit");
     assert_eq!(bytes.len(), BUFFERED_BODY_LIMIT);
+  }
+
+  #[test]
+  fn a_cross_origin_redirect_replaces_the_caller_host() {
+    let mut headers = vec![
+      ("Host".to_string(), "evil.example".to_string()),
+      ("Authorization".to_string(), "Bearer t".to_string()),
+      ("X-Trace".to_string(), "stay".to_string()),
+    ];
+    let next = url::Url::parse("http://127.0.0.1:9/land").unwrap();
+    drop_cross_origin_credentials(
+      &mut headers,
+      "http://127.0.0.1:8/start",
+      &next,
+    );
+    let message = raw_request("GET", &next, &headers, b"");
+    let text = String::from_utf8(message).unwrap();
+    assert!(text.contains("Host: 127.0.0.1:9\r\n"), "{text}");
+    assert!(
+      !text.to_ascii_lowercase().contains("evil.example"),
+      "{text}"
+    );
+    assert!(
+      !text.to_ascii_lowercase().contains("authorization"),
+      "{text}"
+    );
+    assert!(text.contains("X-Trace: stay\r\n"), "{text}");
+
+    let mut same = vec![("Host".to_string(), "evil.example".to_string())];
+    drop_cross_origin_credentials(&mut same, "http://127.0.0.1:9/start", &next);
+    assert_eq!(same, vec![("Host".to_string(), "evil.example".to_string())]);
   }
 }
