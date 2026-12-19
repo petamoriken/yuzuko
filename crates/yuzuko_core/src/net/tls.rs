@@ -17,6 +17,7 @@ use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::{ClientConfig, RootCertStore, StreamOwned};
 use yuzuko_macros::op;
 
+use crate::event_loop::jobs::{Pace, Step};
 use crate::net::endpoint::Target;
 use crate::op::{FromV8, Js, OpError, OpException, ToV8, wrap_instance};
 
@@ -75,12 +76,28 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
   mutex.lock().unwrap_or_else(|error| error.into_inner())
 }
 
-struct FlagGuard<'a>(&'a AtomicBool);
+struct HoldRead(Arc<Shared>);
 
-impl Drop for FlagGuard<'_> {
+impl Drop for HoldRead {
   fn drop(&mut self) {
-    self.0.store(false, Ordering::Release);
+    self.0.reading.store(false, Ordering::Release);
   }
+}
+
+struct HoldWrite(Arc<Shared>);
+
+impl Drop for HoldWrite {
+  fn drop(&mut self) {
+    self.0.writing.store(false, Ordering::Release);
+  }
+}
+
+struct ReadIo {
+  buf: Vec<u8>,
+}
+
+struct WriteIo {
+  offset: usize,
 }
 
 struct Parts {
@@ -140,15 +157,16 @@ impl TlsConn {
       return crate::net::tcp::rejected(scope, BUSY_READ);
     }
     let shared = Arc::clone(&self.shared);
-    let settled = settle(
-      scope,
-      crate::net::tcp::Fail::Read,
-      move || {
-        let _guard = FlagGuard(&shared.reading);
-        read_tls(&shared, length)
-      },
-      Finish::Read(dest),
-    );
+    let hold = HoldRead(Arc::clone(&shared));
+    let io = Mutex::new(ReadIo { buf: Vec::new() });
+    let step: Step<Result<Deliver, crate::net::tcp::Fail>> =
+      Arc::new(move || {
+        let _busy = &hold;
+        let mut io = lock(&io);
+        read_tls_once(&shared, length, &mut io)
+      });
+    let settled =
+      pace(scope, crate::net::tcp::Fail::Read, step, Finish::Read(dest));
     if settled.is_err() {
       self.shared.reading.store(false, Ordering::Release);
     }
@@ -176,15 +194,19 @@ impl TlsConn {
       return crate::net::tcp::rejected(scope, BUSY_WRITE);
     }
     let shared = Arc::clone(&self.shared);
-    let settled = settle(
-      scope,
-      crate::net::tcp::Fail::Write,
-      move || {
-        let _guard = FlagGuard(&shared.writing);
-        write_tls(&shared, &bytes).map(Deliver::Count)
-      },
-      Finish::Count,
-    );
+    let hold = HoldWrite(Arc::clone(&shared));
+    let io = Mutex::new(WriteIo { offset: 0 });
+    let step: Step<Result<Deliver, crate::net::tcp::Fail>> =
+      Arc::new(move || {
+        let _busy = &hold;
+        let mut io = lock(&io);
+        match write_tls_once(&shared, &bytes, &mut io) {
+          Pace::Ready(result) => Pace::Ready(result.map(Deliver::Count)),
+          Pace::Later => Pace::Later,
+        }
+      });
+    let settled =
+      pace(scope, crate::net::tcp::Fail::Write, step, Finish::Count);
     if settled.is_err() {
       self.shared.writing.store(false, Ordering::Release);
     }
@@ -450,6 +472,11 @@ fn handshake(
   name: ServerName<'static>,
   ders: Vec<CertificateDer<'static>>,
 ) -> Result<StreamOwned<ClientConnection, TcpStream>, crate::net::tcp::Fail> {
+  // The TCP socket is non-blocking so idle reads do not hold a pool thread.
+  // The handshake itself still blocks until it finishes or fails.
+  if tcp.set_nonblocking(false).is_err() {
+    return Err(crate::net::tcp::Fail::Handshake);
+  }
   let _ = tcp.set_read_timeout(None);
   let _ = tcp.set_write_timeout(None);
   install_provider();
@@ -482,9 +509,7 @@ fn handshake(
       Err(error) => return Err(handshake_fail(error)),
     }
   }
-  if tcp.set_read_timeout(Some(IO_WAIT)).is_err()
-    || tcp.set_write_timeout(Some(IO_WAIT)).is_err()
-  {
+  if tcp.set_nonblocking(true).is_err() {
     return Err(crate::net::tcp::Fail::Handshake);
   }
   let _ = tcp.set_nodelay(true);
@@ -509,9 +534,9 @@ fn install_provider() {
   let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
 
-/// Runs one attempt on the stream while holding its lock. The socket has a
-/// 50 ms timeout, so a read waiting for data holds the lock for at most that
-/// long, and a write on another thread runs between two read attempts.
+/// Runs one attempt on the stream while holding its lock. The socket is
+/// non-blocking, so a waiting read releases the lock and the pool thread.
+/// A write on another thread runs before the next read attempt.
 fn attempt<R>(
   shared: &Shared,
   body: impl FnOnce(&mut StreamOwned<ClientConnection, TcpStream>) -> R,
@@ -526,89 +551,103 @@ fn attempt<R>(
   Ok(body(stream))
 }
 
-fn read_tls(
+fn read_tls_once(
   shared: &Shared,
   max: usize,
-) -> Result<Deliver, crate::net::tcp::Fail> {
-  let mut buf = vec![0u8; max];
+  io: &mut ReadIo,
+) -> Pace<Result<Deliver, crate::net::tcp::Fail>> {
+  if io.buf.len() != max {
+    io.buf.resize(max, 0);
+  }
   loop {
-    match attempt(shared, |stream| stream.read(&mut buf))? {
-      Ok(0) if shared.is_closed() => return Err(crate::net::tcp::Fail::Closed),
-      Ok(0) => return Ok(Deliver::Eof),
-      Ok(_) if shared.is_closed() => return Err(crate::net::tcp::Fail::Closed),
+    let read = match attempt(shared, |stream| stream.read(&mut io.buf)) {
+      Ok(read) => read,
+      Err(fail) => return Pace::Ready(Err(fail)),
+    };
+    match read {
+      Ok(0) if shared.is_closed() => {
+        return Pace::Ready(Err(crate::net::tcp::Fail::Closed));
+      }
+      Ok(0) => return Pace::Ready(Ok(Deliver::Eof)),
+      Ok(_) if shared.is_closed() => {
+        return Pace::Ready(Err(crate::net::tcp::Fail::Closed));
+      }
       Ok(count) => {
-        buf.truncate(count);
-        return Ok(Deliver::Bytes(buf));
+        io.buf.truncate(count);
+        return Pace::Ready(Ok(Deliver::Bytes(std::mem::take(&mut io.buf))));
       }
       Err(error) if crate::net::endpoint::is_io_retry(error.kind()) => {
         if shared.is_closed() {
-          return Err(crate::net::tcp::Fail::Closed);
+          return Pace::Ready(Err(crate::net::tcp::Fail::Closed));
         }
-        if error.kind() == ErrorKind::WouldBlock {
-          std::thread::sleep(IO_WAIT);
+        if error.kind() == ErrorKind::Interrupted {
+          continue;
         }
-        // Let a waiting write take the lock before the next read attempt.
-        if shared.writing.load(Ordering::Acquire) {
-          std::thread::sleep(Duration::from_millis(1));
-        }
+        // The lock is released with this return, so a waiting write can run
+        // before the next poll.
+        return Pace::Later;
       }
       Err(_) if shared.is_closed() => {
-        return Err(crate::net::tcp::Fail::Closed);
+        return Pace::Ready(Err(crate::net::tcp::Fail::Closed));
       }
       Err(error) => {
-        return Err(crate::net::tcp::io_fail(
+        return Pace::Ready(Err(crate::net::tcp::io_fail(
           error,
           crate::net::tcp::Fail::Read,
-        ));
+        )));
       }
     }
   }
 }
 
-fn write_tls(
+fn write_tls_once(
   shared: &Shared,
   bytes: &[u8],
-) -> Result<usize, crate::net::tcp::Fail> {
-  let mut offset = 0;
+  io: &mut WriteIo,
+) -> Pace<Result<usize, crate::net::tcp::Fail>> {
   loop {
-    let step = attempt(shared, |stream| {
-      if offset == bytes.len() {
+    let step = match attempt(shared, |stream| {
+      if io.offset == bytes.len() {
         stream.flush().map(|()| None)
       } else {
-        stream.write(&bytes[offset..]).map(Some)
+        stream.write(&bytes[io.offset..]).map(Some)
       }
-    })?;
+    }) {
+      Ok(step) => step,
+      Err(fail) => return Pace::Ready(Err(fail)),
+    };
     match step {
-      Ok(None) => return Ok(offset),
+      Ok(None) => return Pace::Ready(Ok(io.offset)),
       Ok(Some(0)) if shared.is_closed() => {
-        return Err(crate::net::tcp::Fail::Closed);
+        return Pace::Ready(Err(crate::net::tcp::Fail::Closed));
       }
       Ok(Some(0)) => {
-        return Err(crate::net::tcp::Fail::Class {
+        return Pace::Ready(Err(crate::net::tcp::Fail::Class {
           class: crate::net::error::Class::WriteZero,
           code: None,
-        });
+        }));
       }
       Ok(Some(_)) if shared.is_closed() => {
-        return Err(crate::net::tcp::Fail::Closed);
+        return Pace::Ready(Err(crate::net::tcp::Fail::Closed));
       }
-      Ok(Some(count)) => offset += count,
+      Ok(Some(count)) => io.offset += count,
       Err(error) if crate::net::endpoint::is_io_retry(error.kind()) => {
         if shared.is_closed() {
-          return Err(crate::net::tcp::Fail::Closed);
+          return Pace::Ready(Err(crate::net::tcp::Fail::Closed));
         }
-        if error.kind() == ErrorKind::WouldBlock {
-          std::thread::sleep(IO_WAIT);
+        if error.kind() == ErrorKind::Interrupted {
+          continue;
         }
+        return Pace::Later;
       }
       Err(_) if shared.is_closed() => {
-        return Err(crate::net::tcp::Fail::Closed);
+        return Pace::Ready(Err(crate::net::tcp::Fail::Closed));
       }
       Err(error) => {
-        return Err(crate::net::tcp::io_fail(
+        return Pace::Ready(Err(crate::net::tcp::io_fail(
           error,
           crate::net::tcp::Fail::Write,
-        ));
+        )));
       }
     }
   }
@@ -683,6 +722,24 @@ fn settle(
     NO_PROMISE,
     panicked,
     work,
+    finish,
+    apply,
+    crate::net::tcp::fail_value,
+  )
+}
+
+fn pace(
+  scope: &mut v8::PinScope,
+  panicked: crate::net::tcp::Fail,
+  step: Step<Result<Deliver, crate::net::tcp::Fail>>,
+  finish: Finish,
+) -> Result<Js, OpError> {
+  crate::event_loop::jobs::settle_paced(
+    scope,
+    NO_PROMISE,
+    panicked,
+    IO_WAIT,
+    step,
     finish,
     apply,
     crate::net::tcp::fail_value,

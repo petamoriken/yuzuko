@@ -109,7 +109,7 @@ fn file_drag() {
 #[test]
 #[cfg(all(feature = "http", feature = "tcp"))]
 fn http() {
-  simple("net/http_test.ts", 3);
+  simple("net/http_test.ts", 4);
 }
 
 #[test]
@@ -163,7 +163,7 @@ fn signal() {
 #[test]
 #[cfg(feature = "tcp")]
 fn tcp() {
-  simple("net/tcp_test.ts", 2);
+  simple("net/tcp_test.ts", 3);
 }
 
 #[test]

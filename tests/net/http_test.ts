@@ -555,3 +555,50 @@ Yuzuko.test("a malformed request rejects Http", async () => {
     await pending.then(() => undefined, () => undefined);
   }
 });
+
+Yuzuko.test("a client that does not read leaves the host pool free", async () => {
+  const open: Array<{ close(): void }> = [];
+  const inflight: Promise<unknown>[] = [];
+  try {
+    await deadline(
+      (async () => {
+        const server = Yuzuko.listenHttp({ hostname: "127.0.0.1", port: 0 });
+        open.push(server);
+        const request = new TextEncoder().encode(
+          "GET /hold HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        );
+        const body = new Uint8Array(1_048_576);
+        for (let index = 0; index < 8; index += 1) {
+          const pending = server.accept();
+          inflight.push(pending);
+          const client = await Yuzuko.connectTcp({
+            hostname: "127.0.0.1",
+            port: server.addr.port!,
+          });
+          open.push(client);
+          await client.write(request);
+          const accepted = await pending;
+          inflight.push(accepted.respond(body));
+        }
+
+        const pending = server.accept();
+        inflight.push(pending);
+        const fetching = fetch(`http://127.0.0.1:${server.addr.port}/probe`);
+        inflight.push(fetching);
+        const accepted = await pending;
+        await accepted.respond("ok");
+        const response = await fetching;
+        assert(response.status === 200, `status ${response.status}`);
+        assert(await response.text() === "ok", "probe body");
+      })(),
+      "pool",
+    );
+  } finally {
+    for (const server of open) {
+      closeQuiet(server);
+    }
+    await Promise.all(
+      inflight.map((promise) => promise.then(() => undefined, () => undefined)),
+    );
+  }
+});

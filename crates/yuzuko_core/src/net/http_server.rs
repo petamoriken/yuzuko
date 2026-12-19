@@ -2,9 +2,10 @@
 //!
 //! The `http` feature installs `listenHttp`, `HttpServer`, and `HttpRequest`
 //! on the main realm and on a dedicated worker. `accept` and `respond` run
-//! on a background thread and settle on that realm's event loop. A short
-//! timeout lets `close` finish a waiting accept when dropping the listening
-//! socket does not wake the duplicate descriptor.
+//! on the host pool and settle on that realm's event loop. An accept or a
+//! response write that would block returns the pool thread and polls again
+//! after [`IO_WAIT`]. A client that sends nothing still rejects `accept`
+//! after [`REQUEST_WAIT`].
 
 use std::cell::RefCell;
 use std::io::{self, ErrorKind, Read, Write};
@@ -15,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use yuzuko_macros::op;
 
+use crate::event_loop::jobs::{Pace, Step};
 use crate::op::{FromV8, Js, New, OpError, OpException, ToV8, wrap_instance};
 
 const MAX_HEAD: usize = 65_536;
@@ -143,12 +145,37 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
   mutex.lock().unwrap_or_else(|error| error.into_inner())
 }
 
-struct FlagGuard<'a>(&'a AtomicBool);
+struct HoldAccept(Arc<ServerShared>);
 
-impl Drop for FlagGuard<'_> {
+impl Drop for HoldAccept {
   fn drop(&mut self) {
-    self.0.store(false, Ordering::Release);
+    self.0.accepting.store(false, Ordering::Release);
   }
+}
+
+struct HoldRespond(Arc<RequestShared>);
+
+impl Drop for HoldRespond {
+  fn drop(&mut self) {
+    self.0.responding.store(false, Ordering::Release);
+  }
+}
+
+struct AcceptIo {
+  wait: Duration,
+  deadline: Option<Instant>,
+  stream: Option<TcpStream>,
+  buf: Vec<u8>,
+}
+
+struct RespondIo {
+  stream: Option<TcpStream>,
+  bytes: Vec<u8>,
+  offset: usize,
+  status: u16,
+  content_type: String,
+  extra: Vec<(String, String)>,
+  body: Vec<u8>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -264,158 +291,192 @@ fn finish_http(listener: StdListener) -> io::Result<Arc<ServerShared>> {
 }
 
 fn configure(stream: &TcpStream) -> io::Result<()> {
-  stream.set_nonblocking(false)?;
-  stream.set_read_timeout(Some(IO_WAIT))?;
-  stream.set_write_timeout(Some(IO_WAIT))?;
+  stream.set_nonblocking(true)?;
   let _ = stream.set_nodelay(true);
   Ok(())
 }
 
+#[cfg(test)]
 fn accept_request(shared: &ServerShared) -> Result<RequestParts, Fail> {
   accept_request_within(shared, REQUEST_WAIT)
 }
 
+#[cfg(test)]
 fn accept_request_within(
   shared: &ServerShared,
   wait: Duration,
 ) -> Result<RequestParts, Fail> {
-  if shared.is_closed() {
-    return Err(Fail::Closed);
+  let mut io = AcceptIo {
+    wait,
+    deadline: None,
+    stream: None,
+    buf: Vec::new(),
+  };
+  loop {
+    match accept_once(shared, &mut io) {
+      Pace::Ready(result) => return result,
+      Pace::Later => std::thread::sleep(IO_WAIT),
+    }
   }
+}
+
+fn accept_once(
+  shared: &ServerShared,
+  io: &mut AcceptIo,
+) -> Pace<Result<RequestParts, Fail>> {
+  if shared.is_closed() {
+    return Pace::Ready(Err(Fail::Closed));
+  }
+  if io.stream.is_none() {
+    match take_connection(shared) {
+      Pace::Later => return Pace::Later,
+      Pace::Ready(Err(fail)) => return Pace::Ready(Err(fail)),
+      Pace::Ready(Ok(stream)) => {
+        if let Err(error) = configure(&stream) {
+          return Pace::Ready(Err(io_fail(error, Fail::Accept)));
+        }
+        io.deadline = Some(Instant::now() + io.wait);
+        io.stream = Some(stream);
+      }
+    }
+  }
+  read_accepted(shared, io)
+}
+
+fn take_connection(shared: &ServerShared) -> Pace<Result<TcpStream, Fail>> {
   let listener = {
     let slot = lock(&shared.listener);
     let Some(listener) = slot.as_ref() else {
-      return Err(Fail::Closed);
+      return Pace::Ready(Err(Fail::Closed));
     };
     // Windows does not carry non-blocking mode to a duplicated socket, and a
     // blocking accept would not see `close`.
-    let clone = listener
-      .try_clone()
-      .map_err(|error| io_fail(error, Fail::Accept))?;
-    clone
-      .set_nonblocking(true)
-      .map_err(|error| io_fail(error, Fail::Accept))?;
+    let clone = match listener.try_clone() {
+      Ok(clone) => clone,
+      Err(error) => return Pace::Ready(Err(io_fail(error, Fail::Accept))),
+    };
+    if let Err(error) = clone.set_nonblocking(true) {
+      return Pace::Ready(Err(io_fail(error, Fail::Accept)));
+    }
     clone
   };
-  let mut stream = loop {
+  loop {
     if shared.is_closed() {
-      return Err(Fail::Closed);
+      return Pace::Ready(Err(Fail::Closed));
     }
     match listener.accept() {
       Ok((stream, _peer)) => {
         if shared.is_closed() {
-          return Err(Fail::Closed);
+          return Pace::Ready(Err(Fail::Closed));
         }
-        break stream;
+        return Pace::Ready(Ok(stream));
       }
       Err(error) if crate::net::endpoint::is_accept_retry(error.kind()) => {
         if shared.is_closed() {
-          return Err(Fail::Closed);
+          return Pace::Ready(Err(Fail::Closed));
         }
-        std::thread::sleep(IO_WAIT);
+        if error.kind() == ErrorKind::Interrupted {
+          continue;
+        }
+        return Pace::Later;
       }
-      Err(_) if shared.is_closed() => return Err(Fail::Closed),
-      Err(error) => return Err(io_fail(error, Fail::Accept)),
-    }
-  };
-  configure(&stream).map_err(|error| io_fail(error, Fail::Accept))?;
-  let deadline = Instant::now() + wait;
-  let parsed = read_request(&mut stream, &shared.closed, deadline)?;
-  Ok(RequestParts {
-    stream,
-    method: parsed.method,
-    url: parsed.url,
-    body: parsed.body,
-    version: parsed.version,
-    traceparent: parsed.traceparent,
-    tracestate: parsed.tracestate,
-    received: Instant::now(),
-    server: shared.bound,
-  })
-}
-
-struct Incoming {
-  method: String,
-  url: String,
-  body: Vec<u8>,
-  version: String,
-  traceparent: Option<String>,
-  tracestate: Option<String>,
-}
-
-fn read_request(
-  stream: &mut TcpStream,
-  closed: &AtomicBool,
-  deadline: Instant,
-) -> Result<Incoming, Fail> {
-  let mut buf = Vec::new();
-  let mut head: Option<(Head, usize)> = None;
-  loop {
-    if closed.load(Ordering::Acquire) {
-      return Err(Fail::Closed);
-    }
-    if head.is_none() {
-      head = parse_head(&buf)?;
-    }
-    if let Some((parsed, start)) = &head {
-      let (start, length) = (*start, parsed.content_length);
-      if buf.len() >= start + length {
-        let (owned, _) = head.take().ok_or(Fail::Request)?;
-        return Ok(Incoming {
-          method: owned.method,
-          url: owned.url,
-          body: buf[start..start + length].to_vec(),
-          version: owned.version,
-          traceparent: owned.traceparent,
-          tracestate: owned.tracestate,
-        });
-      }
-    }
-    if std::time::Instant::now() >= deadline {
-      return Err(Fail::Request);
-    }
-    let count = read_some(stream, &mut buf, closed, deadline)?;
-    if count == 0 {
-      return Err(if closed.load(Ordering::Acquire) {
-        Fail::Closed
-      } else {
-        Fail::Request
-      });
+      Err(_) if shared.is_closed() => return Pace::Ready(Err(Fail::Closed)),
+      Err(error) => return Pace::Ready(Err(io_fail(error, Fail::Accept))),
     }
   }
 }
 
-fn read_some(
-  stream: &mut TcpStream,
-  buf: &mut Vec<u8>,
+fn read_accepted(
+  shared: &ServerShared,
+  io: &mut AcceptIo,
+) -> Pace<Result<RequestParts, Fail>> {
+  let Some(deadline) = io.deadline else {
+    return Pace::Ready(Err(Fail::Request));
+  };
+  loop {
+    if shared.is_closed() {
+      return Pace::Ready(Err(Fail::Closed));
+    }
+    let head = match parse_head(&io.buf) {
+      Ok(head) => head,
+      Err(fail) => return Pace::Ready(Err(fail)),
+    };
+    if let Some((owned, start)) = head {
+      let length = owned.content_length;
+      if io.buf.len() >= start + length {
+        let body = io.buf[start..start + length].to_vec();
+        let Some(stream) = io.stream.take() else {
+          return Pace::Ready(Err(Fail::Request));
+        };
+        return Pace::Ready(Ok(RequestParts {
+          stream,
+          method: owned.method,
+          url: owned.url,
+          body,
+          version: owned.version,
+          traceparent: owned.traceparent,
+          tracestate: owned.tracestate,
+          received: Instant::now(),
+          server: shared.bound,
+        }));
+      }
+    }
+    if Instant::now() >= deadline {
+      return Pace::Ready(Err(Fail::Request));
+    }
+    match read_chunk(io, &shared.closed, deadline) {
+      Pace::Later => return Pace::Later,
+      Pace::Ready(Err(fail)) => return Pace::Ready(Err(fail)),
+      Pace::Ready(Ok(0)) => {
+        return Pace::Ready(Err(if shared.is_closed() {
+          Fail::Closed
+        } else {
+          Fail::Request
+        }));
+      }
+      Pace::Ready(Ok(_)) => {}
+    }
+  }
+}
+
+fn read_chunk(
+  io: &mut AcceptIo,
   closed: &AtomicBool,
   deadline: Instant,
-) -> Result<usize, Fail> {
+) -> Pace<Result<usize, Fail>> {
+  let Some(stream) = io.stream.as_mut() else {
+    return Pace::Ready(Err(Fail::Request));
+  };
   let mut chunk = [0u8; 8192];
   loop {
     if closed.load(Ordering::Acquire) {
-      return Err(Fail::Closed);
+      return Pace::Ready(Err(Fail::Closed));
     }
     match stream.read(&mut chunk) {
-      Ok(0) if closed.load(Ordering::Acquire) => return Err(Fail::Closed),
-      Ok(0) => return Ok(0),
+      Ok(0) if closed.load(Ordering::Acquire) => {
+        return Pace::Ready(Err(Fail::Closed));
+      }
+      Ok(0) => return Pace::Ready(Ok(0)),
       Ok(count) => {
-        buf.extend_from_slice(&chunk[..count]);
-        return Ok(count);
+        io.buf.extend_from_slice(&chunk[..count]);
+        return Pace::Ready(Ok(count));
       }
       Err(error) if crate::net::endpoint::is_io_retry(error.kind()) => {
         if closed.load(Ordering::Acquire) {
-          return Err(Fail::Closed);
+          return Pace::Ready(Err(Fail::Closed));
         }
         if Instant::now() >= deadline {
-          return Err(Fail::Request);
+          return Pace::Ready(Err(Fail::Request));
         }
-        if error.kind() == ErrorKind::WouldBlock {
-          std::thread::sleep(IO_WAIT);
+        if error.kind() == ErrorKind::Interrupted {
+          continue;
         }
+        return Pace::Later;
       }
-      Err(_) if closed.load(Ordering::Acquire) => return Err(Fail::Closed),
-      Err(error) => return Err(io_fail(error, Fail::Request)),
+      Err(_) if closed.load(Ordering::Acquire) => {
+        return Pace::Ready(Err(Fail::Closed));
+      }
+      Err(error) => return Pace::Ready(Err(io_fail(error, Fail::Request))),
     }
   }
 }
@@ -760,48 +821,7 @@ fn reason(status: u16) -> &'static str {
   }
 }
 
-fn send_response(
-  stream: &mut TcpStream,
-  closed: &AtomicBool,
-  status: u16,
-  content_type: &str,
-  extra: &[(String, String)],
-  body: &[u8],
-) -> Result<(), Fail> {
-  let bytes = response_message(status, content_type, extra, body);
-  write_all(stream, &bytes, closed)?;
-  let _ = stream.shutdown(Shutdown::Both);
-  Ok(())
-}
-
-fn write_all(
-  stream: &mut TcpStream,
-  bytes: &[u8],
-  closed: &AtomicBool,
-) -> Result<(), Fail> {
-  let mut offset = 0;
-  while offset < bytes.len() {
-    if closed.load(Ordering::Acquire) {
-      return Err(Fail::Closed);
-    }
-    match stream.write(&bytes[offset..]) {
-      Ok(0) => return Err(Fail::Zero),
-      Ok(count) => offset += count,
-      Err(error) if crate::net::endpoint::is_io_retry(error.kind()) => {
-        if closed.load(Ordering::Acquire) {
-          return Err(Fail::Closed);
-        }
-        if error.kind() == ErrorKind::WouldBlock {
-          std::thread::sleep(IO_WAIT);
-        }
-      }
-      Err(_) if closed.load(Ordering::Acquire) => return Err(Fail::Closed),
-      Err(error) => return Err(io_fail(error, Fail::Write)),
-    }
-  }
-  Ok(())
-}
-
+#[cfg(test)]
 fn write_shared(
   shared: &RequestShared,
   status: u16,
@@ -809,26 +829,89 @@ fn write_shared(
   extra: &[(String, String)],
   body: &[u8],
 ) -> Result<(), Fail> {
-  if shared.is_closed() {
-    return Err(Fail::Closed);
+  let mut io = RespondIo {
+    stream: None,
+    bytes: Vec::new(),
+    offset: 0,
+    status,
+    content_type: content_type.to_string(),
+    extra: extra.to_vec(),
+    body: body.to_vec(),
+  };
+  loop {
+    match respond_step(shared, &mut io) {
+      Pace::Ready(result) => return result,
+      Pace::Later => std::thread::sleep(IO_WAIT),
+    }
   }
-  let mut stream = {
+}
+
+fn respond_step(
+  shared: &RequestShared,
+  io: &mut RespondIo,
+) -> Pace<Result<(), Fail>> {
+  if shared.is_closed() {
+    return Pace::Ready(Err(Fail::Closed));
+  }
+  if io.stream.is_none() {
     let slot = lock(&shared.stream);
     let Some(stream) = slot.as_ref() else {
-      return Err(Fail::Closed);
+      return Pace::Ready(Err(Fail::Closed));
     };
-    stream
-      .try_clone()
-      .map_err(|error| io_fail(error, Fail::Write))?
+    // Windows does not carry non-blocking mode to a duplicated socket.
+    let stream = match stream.try_clone() {
+      Ok(stream) => stream,
+      Err(error) => return Pace::Ready(Err(io_fail(error, Fail::Write))),
+    };
+    if let Err(error) = stream.set_nonblocking(true) {
+      return Pace::Ready(Err(io_fail(error, Fail::Write)));
+    }
+    io.bytes =
+      response_message(io.status, &io.content_type, &io.extra, &io.body);
+    io.stream = Some(stream);
+  }
+  let Some(stream) = io.stream.as_mut() else {
+    return Pace::Ready(Err(Fail::Closed));
   };
-  send_response(
-    &mut stream,
-    &shared.closed,
-    status,
-    content_type,
-    extra,
-    body,
-  )
+  match write_some(stream, &io.bytes, &mut io.offset, &shared.closed) {
+    Pace::Later => Pace::Later,
+    Pace::Ready(Err(fail)) => Pace::Ready(Err(fail)),
+    Pace::Ready(Ok(())) => {
+      let _ = stream.shutdown(Shutdown::Both);
+      Pace::Ready(Ok(()))
+    }
+  }
+}
+
+fn write_some(
+  stream: &mut TcpStream,
+  bytes: &[u8],
+  offset: &mut usize,
+  closed: &AtomicBool,
+) -> Pace<Result<(), Fail>> {
+  while *offset < bytes.len() {
+    if closed.load(Ordering::Acquire) {
+      return Pace::Ready(Err(Fail::Closed));
+    }
+    match stream.write(&bytes[*offset..]) {
+      Ok(0) => return Pace::Ready(Err(Fail::Zero)),
+      Ok(count) => *offset += count,
+      Err(error) if crate::net::endpoint::is_io_retry(error.kind()) => {
+        if closed.load(Ordering::Acquire) {
+          return Pace::Ready(Err(Fail::Closed));
+        }
+        if error.kind() == ErrorKind::Interrupted {
+          continue;
+        }
+        return Pace::Later;
+      }
+      Err(_) if closed.load(Ordering::Acquire) => {
+        return Pace::Ready(Err(Fail::Closed));
+      }
+      Err(error) => return Pace::Ready(Err(io_fail(error, Fail::Write))),
+    }
+  }
+  Pace::Ready(Ok(()))
 }
 
 pub struct Server {
@@ -895,14 +978,30 @@ impl Server {
       return rejected(scope, BUSY_ACCEPT);
     }
     let shared = Arc::clone(&self.shared);
-    let settled = settle(
+    let hold = HoldAccept(Arc::clone(&shared));
+    let io = Mutex::new(AcceptIo {
+      wait: REQUEST_WAIT,
+      deadline: None,
+      stream: None,
+      buf: Vec::new(),
+    });
+    let step: Step<Result<Deliver, Fail>> = Arc::new(move || {
+      let _busy = &hold;
+      let mut io = lock(&io);
+      match accept_once(&shared, &mut io) {
+        Pace::Ready(result) => Pace::Ready(result.map(Deliver::Request)),
+        Pace::Later => Pace::Later,
+      }
+    });
+    let settled = crate::event_loop::jobs::settle_paced(
       scope,
+      NO_PROMISE,
       Fail::Request,
-      move || {
-        let _guard = FlagGuard(&shared.accepting);
-        accept_request(&shared).map(Deliver::Request)
-      },
+      IO_WAIT,
+      step,
       Finish::Request,
+      apply,
+      fail_value,
     );
     if settled.is_err() {
       self.shared.accepting.store(false, Ordering::Release);
@@ -1164,17 +1263,6 @@ fn request_value<'s>(
   Ok(object.into())
 }
 
-fn settle(
-  scope: &mut v8::PinScope,
-  panicked: Fail,
-  work: impl FnOnce() -> Result<Deliver, Fail> + Send + 'static,
-  finish: Finish,
-) -> Result<Js, OpError> {
-  crate::event_loop::jobs::settle(
-    scope, NO_PROMISE, panicked, work, finish, apply, fail_value,
-  )
-}
-
 fn apply<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   finish: Finish,
@@ -1201,37 +1289,49 @@ fn settle_respond(
   let promise_global = v8::Global::new(scope, promise_value);
   let resolver_global = v8::Global::new(scope, resolver);
   let flag = Arc::clone(&shared);
-  crate::event_loop::jobs::spawn(
-    move || write_shared(&shared, status, &content_type, &extra, &body),
-    move |scope, result| {
-      flag.responding.store(false, Ordering::Release);
-      let resolver = v8::Local::new(scope, &resolver_global);
-      let outcome = match result {
-        Ok(value) => value,
-        Err(()) => {
-          let _ = flag.mark_closed();
-          Err(Fail::Write)
-        }
-      };
-      match outcome {
-        Ok(()) => {
-          flag.sent.store(true, Ordering::Release);
-          {
-            let mut slot = lock(&flag.stream);
-            slot.take();
-          }
-          let _ = resolver.resolve(scope, v8::undefined(scope).into());
-        }
-        Err(fail) => {
-          if !matches!(fail, Fail::Closed) {
-            let _ = flag.mark_closed();
-          }
-          let error = fail_value(scope, &fail);
-          let _ = resolver.reject(scope, error);
-        }
+  let hold = HoldRespond(Arc::clone(&shared));
+  let io = Mutex::new(RespondIo {
+    stream: None,
+    bytes: Vec::new(),
+    offset: 0,
+    status,
+    content_type,
+    extra,
+    body,
+  });
+  let step: Step<Result<(), Fail>> = Arc::new(move || {
+    let _busy = &hold;
+    let mut io = lock(&io);
+    respond_step(&shared, &mut io)
+  });
+  crate::event_loop::jobs::drive(IO_WAIT, step, move |scope, result| {
+    flag.responding.store(false, Ordering::Release);
+    let resolver = v8::Local::new(scope, &resolver_global);
+    let outcome = match result {
+      Ok(value) => value,
+      Err(()) => {
+        let _ = flag.mark_closed();
+        Err(Fail::Write)
       }
-    },
-  );
+    };
+    match outcome {
+      Ok(()) => {
+        flag.sent.store(true, Ordering::Release);
+        {
+          let mut slot = lock(&flag.stream);
+          slot.take();
+        }
+        let _ = resolver.resolve(scope, v8::undefined(scope).into());
+      }
+      Err(fail) => {
+        if !matches!(fail, Fail::Closed) {
+          let _ = flag.mark_closed();
+        }
+        let error = fail_value(scope, &fail);
+        let _ = resolver.reject(scope, error);
+      }
+    }
+  });
   Ok(Js(promise_global))
 }
 
@@ -1548,6 +1648,51 @@ mod tests {
       .expect("accept did not finish");
     assert!(matches!(result, Err(Fail::Closed)));
     assert!(server.mark_closed());
+  }
+
+  #[test]
+  fn a_client_that_does_not_read_does_not_block_the_write() {
+    let server = bind_http("127.0.0.1:0".parse().unwrap()).unwrap();
+    let port = server.bound.port();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let client = std::thread::spawn(move || {
+      let mut stream =
+        std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+      stream
+        .write_all(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+        .unwrap();
+      let _ = release_rx.recv();
+    });
+    let parts = accept_request(&server).unwrap();
+    let shared = request_shared(parts);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+      let mut io = super::RespondIo {
+        stream: None,
+        bytes: Vec::new(),
+        offset: 0,
+        status: 200,
+        content_type: TEXT_TYPE.to_string(),
+        extra: Vec::new(),
+        body: vec![1u8; 1024 * 1024],
+      };
+      let started = std::time::Instant::now();
+      let pace = super::respond_step(&shared, &mut io);
+      let _ = tx.send((
+        matches!(pace, super::Pace::Ready(Err(_))),
+        started.elapsed(),
+      ));
+    });
+    let (failed, elapsed) = rx
+      .recv_timeout(Duration::from_secs(2))
+      .expect("a response write blocked");
+    assert!(!failed, "response write failed");
+    assert!(
+      elapsed < Duration::from_secs(2),
+      "response write took {elapsed:?}"
+    );
+    let _ = release_tx.send(());
+    client.join().unwrap();
   }
 
   #[test]

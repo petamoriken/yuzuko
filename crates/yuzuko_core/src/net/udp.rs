@@ -1,19 +1,20 @@
 //! Optional `Yuzuko` UDP datagrams.
 //!
 //! The `udp` feature installs `listenDatagram` and `Datagram` on the main
-//! realm and on a dedicated worker. `send` and `receive` run on a background
-//! thread and settle on that realm's event loop. A short read timeout lets
-//! `close` finish a waiting receive when `shutdown` does not wake it.
+//! realm and on a dedicated worker. `send` and `receive` run on the host
+//! pool and settle on that realm's event loop. A receive that has no datagram
+//! yet returns the pool thread and polls again after [`RECV_WAIT`].
 
 use std::cell::RefCell;
 use std::io::{self, ErrorKind};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use yuzuko_macros::op;
 
+use crate::event_loop::jobs::{Pace, Step};
 use crate::op::{Js, New, OpError, OpException, ToV8};
 
 const MAX_DATAGRAM: usize = 65507;
@@ -75,7 +76,7 @@ impl Shared {
 }
 
 /// Wakes a blocked `recv`. An unconnected UDP socket may refuse the call.
-/// The read timeout still finishes the receive.
+/// The next poll still sees `close` when shutdown does not wake the socket.
 fn wake_recv(socket: &UdpSocket) {
   #[cfg(unix)]
   {
@@ -98,9 +99,9 @@ fn wake_recv(socket: &UdpSocket) {
   }
 }
 
-struct ReceiveGuard<'a>(&'a Shared);
+struct HoldReceive(Arc<Shared>);
 
-impl Drop for ReceiveGuard<'_> {
+impl Drop for HoldReceive {
   fn drop(&mut self) {
     self.0.receiving.store(false, Ordering::Release);
   }
@@ -197,7 +198,7 @@ fn bind_udp_reuse(addr: SocketAddr) -> io::Result<Arc<Shared>> {
 }
 
 fn finish_udp(socket: UdpSocket) -> io::Result<Arc<Shared>> {
-  socket.set_read_timeout(Some(RECV_WAIT))?;
+  socket.set_nonblocking(true)?;
   let bound = socket.local_addr()?;
   let shared = Arc::new(Shared {
     socket,
@@ -210,29 +211,68 @@ fn finish_udp(socket: UdpSocket) -> io::Result<Arc<Shared>> {
   Ok(shared)
 }
 
+#[cfg(test)]
 fn send_datagram(
   shared: &Shared,
   bytes: &[u8],
   dest: SocketAddr,
 ) -> Result<usize, Fail> {
-  if shared.is_closed() {
-    return Err(Fail::Closed);
-  }
-  match shared.socket.send_to(bytes, dest) {
-    Ok(count) => Ok(count),
-    Err(_) if shared.is_closed() => Err(Fail::Closed),
-    Err(error) => Err(io_fail(error, Fail::Send)),
+  loop {
+    match send_datagram_once(shared, bytes, dest) {
+      Pace::Ready(result) => return result,
+      Pace::Later => std::thread::sleep(RECV_WAIT),
+    }
   }
 }
 
-fn send_connected(shared: &Shared, bytes: &[u8]) -> Result<usize, Fail> {
-  if shared.is_closed() {
-    return Err(Fail::Closed);
+fn send_datagram_once(
+  shared: &Shared,
+  bytes: &[u8],
+  dest: SocketAddr,
+) -> Pace<Result<usize, Fail>> {
+  loop {
+    if shared.is_closed() {
+      return Pace::Ready(Err(Fail::Closed));
+    }
+    match shared.socket.send_to(bytes, dest) {
+      Ok(count) => return Pace::Ready(Ok(count)),
+      Err(error) if crate::net::endpoint::is_io_retry(error.kind()) => {
+        if shared.is_closed() {
+          return Pace::Ready(Err(Fail::Closed));
+        }
+        if error.kind() == ErrorKind::Interrupted {
+          continue;
+        }
+        return Pace::Later;
+      }
+      Err(_) if shared.is_closed() => return Pace::Ready(Err(Fail::Closed)),
+      Err(error) => return Pace::Ready(Err(io_fail(error, Fail::Send))),
+    }
   }
-  match shared.socket.send(bytes) {
-    Ok(count) => Ok(count),
-    Err(_) if shared.is_closed() => Err(Fail::Closed),
-    Err(error) => Err(io_fail(error, Fail::Send)),
+}
+
+fn send_connected_once(
+  shared: &Shared,
+  bytes: &[u8],
+) -> Pace<Result<usize, Fail>> {
+  loop {
+    if shared.is_closed() {
+      return Pace::Ready(Err(Fail::Closed));
+    }
+    match shared.socket.send(bytes) {
+      Ok(count) => return Pace::Ready(Ok(count)),
+      Err(error) if crate::net::endpoint::is_io_retry(error.kind()) => {
+        if shared.is_closed() {
+          return Pace::Ready(Err(Fail::Closed));
+        }
+        if error.kind() == ErrorKind::Interrupted {
+          continue;
+        }
+        return Pace::Later;
+      }
+      Err(_) if shared.is_closed() => return Pace::Ready(Err(Fail::Closed)),
+      Err(error) => return Pace::Ready(Err(io_fail(error, Fail::Send))),
+    }
   }
 }
 
@@ -274,38 +314,48 @@ fn send_addr(
   }
 }
 
+#[cfg(test)]
 fn recv_datagram(shared: &Shared) -> Result<Packet, Fail> {
-  if shared.is_closed() {
-    return Err(Fail::Closed);
-  }
   let mut buf = vec![0u8; RECV_CAP];
   loop {
-    if shared.is_closed() {
-      return Err(Fail::Closed);
+    match recv_once(shared, &mut buf) {
+      Pace::Ready(result) => return result,
+      Pace::Later => std::thread::sleep(RECV_WAIT),
     }
-    match shared.socket.recv_from(&mut buf) {
+  }
+}
+
+fn recv_once(shared: &Shared, buf: &mut [u8]) -> Pace<Result<Packet, Fail>> {
+  loop {
+    if shared.is_closed() {
+      return Pace::Ready(Err(Fail::Closed));
+    }
+    match shared.socket.recv_from(buf) {
       Ok((count, addr)) => {
         let count = count.min(buf.len());
-        return Ok(Packet {
+        return Pace::Ready(Ok(Packet {
           bytes: buf[..count].to_vec(),
           hostname: addr.ip().to_string(),
           port: addr.port(),
-        });
+        }));
       }
+      Err(error) if error.kind() == ErrorKind::Interrupted => continue,
       Err(error) if crate::net::endpoint::is_io_retry(error.kind()) => {
-        continue;
+        if shared.is_closed() {
+          return Pace::Ready(Err(Fail::Closed));
+        }
+        return Pace::Later;
       }
       // Windows reports an ICMP unreachable as a connection reset. UDP has
       // no connection, so the receive keeps waiting.
       Err(error) if error.kind() == ErrorKind::ConnectionReset => {
         if shared.is_closed() {
-          return Err(Fail::Closed);
+          return Pace::Ready(Err(Fail::Closed));
         }
-        std::thread::sleep(RECV_WAIT);
-        continue;
+        return Pace::Later;
       }
-      Err(_) if shared.is_closed() => return Err(Fail::Closed),
-      Err(_) => return Err(Fail::Receive),
+      Err(_) if shared.is_closed() => return Pace::Ready(Err(Fail::Closed)),
+      Err(_) => return Pace::Ready(Err(Fail::Receive)),
     }
   }
 }
@@ -364,9 +414,12 @@ impl Datagram {
         ));
       }
       let shared = Arc::clone(&self.shared);
-      return settle(scope, Fail::Send, move || {
-        send_connected(&shared, &bytes).map(Deliver::Count)
-      });
+      let step: Step<Result<Deliver, Fail>> =
+        Arc::new(move || match send_connected_once(&shared, &bytes) {
+          Pace::Ready(result) => Pace::Ready(result.map(Deliver::Count)),
+          Pace::Later => Pace::Later,
+        });
+      return pace(scope, Fail::Send, step);
     };
     let target = crate::net::endpoint::destination(
       scope,
@@ -387,10 +440,24 @@ impl Datagram {
     }
     let shared = Arc::clone(&self.shared);
     let ipv4 = self.shared.bound.is_ipv4();
-    settle(scope, Fail::Send, move || {
-      let dest = send_addr(&target, ipv4)?;
-      send_datagram(&shared, &bytes, dest).map(Deliver::Count)
-    })
+    let dest = Mutex::new(None);
+    let step: Step<Result<Deliver, Fail>> = Arc::new(move || {
+      let mut dest = lock(&dest);
+      if dest.is_none() {
+        match send_addr(&target, ipv4) {
+          Ok(addr) => *dest = Some(addr),
+          Err(fail) => return Pace::Ready(Err(fail)),
+        }
+      }
+      let Some(addr) = *dest else {
+        return Pace::Ready(Err(Fail::Send));
+      };
+      match send_datagram_once(&shared, &bytes, addr) {
+        Pace::Ready(result) => Pace::Ready(result.map(Deliver::Count)),
+        Pace::Later => Pace::Later,
+      }
+    });
+    pace(scope, Fail::Send, step)
   }
 
   fn connect(
@@ -485,10 +552,17 @@ impl Datagram {
       return rejected(scope, BUSY);
     }
     let shared = Arc::clone(&self.shared);
-    let settled = settle(scope, Fail::Receive, move || {
-      let _guard = ReceiveGuard(&shared);
-      recv_datagram(&shared).map(Deliver::Packet)
+    let hold = HoldReceive(Arc::clone(&shared));
+    let buf = Mutex::new(vec![0u8; RECV_CAP]);
+    let step: Step<Result<Deliver, Fail>> = Arc::new(move || {
+      let _busy = &hold;
+      let mut buf = lock(&buf);
+      match recv_once(&shared, &mut buf) {
+        Pace::Ready(result) => Pace::Ready(result.map(Deliver::Packet)),
+        Pace::Later => Pace::Later,
+      }
     });
+    let settled = pace(scope, Fail::Receive, step);
     if settled.is_err() {
       self.shared.receiving.store(false, Ordering::Release);
     }
@@ -609,6 +683,10 @@ enum Deliver {
   Ready,
 }
 
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+  mutex.lock().unwrap_or_else(|error| error.into_inner())
+}
+
 fn settle(
   scope: &mut v8::PinScope,
   panicked: Fail,
@@ -619,6 +697,23 @@ fn settle(
     NO_PROMISE,
     panicked,
     work,
+    (),
+    apply,
+    fail_value,
+  )
+}
+
+fn pace(
+  scope: &mut v8::PinScope,
+  panicked: Fail,
+  step: Step<Result<Deliver, Fail>>,
+) -> Result<Js, OpError> {
+  crate::event_loop::jobs::settle_paced(
+    scope,
+    NO_PROMISE,
+    panicked,
+    RECV_WAIT,
+    step,
     (),
     apply,
     fail_value,

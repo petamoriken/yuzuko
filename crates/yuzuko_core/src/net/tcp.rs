@@ -2,9 +2,10 @@
 //!
 //! The `tcp` feature installs `listenTcp`, `connectTcp`, `TcpListener`, and
 //! `TcpConn` on the main realm and on a dedicated worker. `accept`,
-//! `connect`, `read`, and `write` run on a background thread and settle on
-//! that realm's event loop. A short timeout lets `close` finish a waiting
-//! call when dropping the socket does not wake the duplicate descriptor.
+//! `connect`, `read`, and `write` run on the host pool and settle on that
+//! realm's event loop. A read, write, or accept that would block returns the
+//! pool thread and polls again after [`IO_WAIT`]. `connect` still blocks its
+//! pool thread until the operating system finishes it.
 
 use std::cell::RefCell;
 use std::io::{self, ErrorKind, Read, Write};
@@ -15,6 +16,7 @@ use std::time::Duration;
 
 use yuzuko_macros::op;
 
+use crate::event_loop::jobs::{Pace, Step};
 use crate::op::{Js, New, OpError, OpException, ToV8, wrap_instance};
 
 const MAX_BUFFER: usize = 2_147_483_647;
@@ -107,12 +109,44 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
   mutex.lock().unwrap_or_else(|error| error.into_inner())
 }
 
-struct FlagGuard<'a>(&'a AtomicBool);
+/// Clears `reading` when the paced read is dropped, including when the
+/// realm goes away before the promise settles.
+struct HoldRead(Arc<ConnShared>);
 
-impl Drop for FlagGuard<'_> {
+impl Drop for HoldRead {
   fn drop(&mut self) {
-    self.0.store(false, Ordering::Release);
+    self.0.reading.store(false, Ordering::Release);
   }
+}
+
+struct HoldWrite(Arc<ConnShared>);
+
+impl Drop for HoldWrite {
+  fn drop(&mut self) {
+    self.0.writing.store(false, Ordering::Release);
+  }
+}
+
+struct HoldAccept(Arc<ListenerShared>);
+
+impl Drop for HoldAccept {
+  fn drop(&mut self) {
+    self.0.accepting.store(false, Ordering::Release);
+  }
+}
+
+struct ReadIo {
+  stream: Option<TcpStream>,
+  buf: Vec<u8>,
+}
+
+struct WriteIo {
+  stream: Option<TcpStream>,
+  offset: usize,
+}
+
+struct AcceptIo {
+  listener: Option<StdListener>,
 }
 
 pub(crate) struct ConnParts {
@@ -262,53 +296,81 @@ fn finish_tcp(listener: StdListener) -> io::Result<Arc<ListenerShared>> {
 }
 
 fn configure(stream: &TcpStream) -> io::Result<()> {
-  stream.set_nonblocking(false)?;
-  stream.set_read_timeout(Some(IO_WAIT))?;
-  stream.set_write_timeout(Some(IO_WAIT))?;
+  // A blocking read with a timeout holds a pool thread for the whole wait.
+  // `WouldBlock` returns immediately so the waiter can poll off the pool.
+  stream.set_nonblocking(true)?;
   let _ = stream.set_nodelay(true);
   Ok(())
 }
 
+#[cfg(test)]
 fn accept_conn(shared: &ListenerShared) -> Result<ConnParts, Fail> {
-  if shared.is_closed() {
-    return Err(Fail::Closed);
+  let mut io = AcceptIo { listener: None };
+  loop {
+    match accept_once(shared, &mut io) {
+      Pace::Ready(result) => return result,
+      Pace::Later => std::thread::sleep(IO_WAIT),
+    }
   }
-  let listener = {
+}
+
+fn accept_once(
+  shared: &ListenerShared,
+  io: &mut AcceptIo,
+) -> Pace<Result<ConnParts, Fail>> {
+  if shared.is_closed() {
+    return Pace::Ready(Err(Fail::Closed));
+  }
+  if io.listener.is_none() {
     let slot = lock(&shared.listener);
     let Some(listener) = slot.as_ref() else {
-      return Err(Fail::Closed);
+      return Pace::Ready(Err(Fail::Closed));
     };
     // Windows does not carry non-blocking mode to a duplicated socket, and a
     // blocking accept would not see `close`.
-    let clone = listener.try_clone().map_err(|_| Fail::Accept)?;
-    clone.set_nonblocking(true).map_err(|_| Fail::Accept)?;
-    clone
+    let Ok(clone) = listener.try_clone() else {
+      return Pace::Ready(Err(Fail::Accept));
+    };
+    if clone.set_nonblocking(true).is_err() {
+      return Pace::Ready(Err(Fail::Accept));
+    }
+    io.listener = Some(clone);
+  }
+  let Some(listener) = io.listener.as_ref() else {
+    return Pace::Ready(Err(Fail::Accept));
   };
   loop {
     if shared.is_closed() {
-      return Err(Fail::Closed);
+      return Pace::Ready(Err(Fail::Closed));
     }
     match listener.accept() {
       Ok((stream, peer)) => {
         if shared.is_closed() {
-          return Err(Fail::Closed);
+          return Pace::Ready(Err(Fail::Closed));
         }
-        configure(&stream).map_err(|_| Fail::Accept)?;
-        let local = stream.local_addr().map_err(|_| Fail::Accept)?;
-        return Ok(ConnParts {
+        if configure(&stream).is_err() {
+          return Pace::Ready(Err(Fail::Accept));
+        }
+        let Ok(local) = stream.local_addr() else {
+          return Pace::Ready(Err(Fail::Accept));
+        };
+        return Pace::Ready(Ok(ConnParts {
           stream,
           local,
           remote: peer,
-        });
+        }));
       }
       Err(error) if crate::net::endpoint::is_accept_retry(error.kind()) => {
         if shared.is_closed() {
-          return Err(Fail::Closed);
+          return Pace::Ready(Err(Fail::Closed));
         }
-        std::thread::sleep(IO_WAIT);
+        if error.kind() == ErrorKind::Interrupted {
+          continue;
+        }
+        return Pace::Later;
       }
-      Err(_) if shared.is_closed() => return Err(Fail::Closed),
-      Err(error) => return Err(io_fail(error, Fail::Accept)),
+      Err(_) if shared.is_closed() => return Pace::Ready(Err(Fail::Closed)),
+      Err(error) => return Pace::Ready(Err(io_fail(error, Fail::Accept))),
     }
   }
 }
@@ -355,91 +417,143 @@ pub(crate) fn connect_target(
   Err(last)
 }
 
+#[cfg(test)]
 fn read_conn(shared: &ConnShared, max: usize) -> Result<Deliver, Fail> {
-  if shared.is_closed() {
-    return Err(Fail::Closed);
-  }
-  let mut stream = {
-    let slot = lock(&shared.stream);
-    let Some(stream) = slot.as_ref() else {
-      return Err(Fail::Closed);
-    };
-    stream.try_clone().map_err(|_| Fail::Read)?
+  let mut io = ReadIo {
+    stream: None,
+    buf: Vec::new(),
   };
-  let mut buf = vec![0u8; max];
   loop {
-    if shared.is_closed() {
-      return Err(Fail::Closed);
-    }
-    match stream.read(&mut buf) {
-      Ok(0) if shared.is_closed() => return Err(Fail::Closed),
-      Ok(0) => return Ok(Deliver::Eof),
-      Ok(count) if shared.is_closed() => {
-        let _ = count;
-        return Err(Fail::Closed);
-      }
-      Ok(count) => {
-        buf.truncate(count);
-        return Ok(Deliver::Bytes(buf));
-      }
-      Err(error) if crate::net::endpoint::is_io_retry(error.kind()) => {
-        if shared.is_closed() {
-          return Err(Fail::Closed);
-        }
-        if error.kind() == ErrorKind::WouldBlock {
-          std::thread::sleep(IO_WAIT);
-        }
-      }
-      Err(_) if shared.is_closed() => return Err(Fail::Closed),
-      Err(error) => return Err(io_fail(error, Fail::Read)),
+    match read_once(shared, max, &mut io) {
+      Pace::Ready(result) => return result,
+      Pace::Later => std::thread::sleep(IO_WAIT),
     }
   }
 }
 
-fn write_conn(shared: &ConnShared, bytes: &[u8]) -> Result<usize, Fail> {
+fn read_once(
+  shared: &ConnShared,
+  max: usize,
+  io: &mut ReadIo,
+) -> Pace<Result<Deliver, Fail>> {
   if shared.is_closed() {
-    return Err(Fail::Closed);
+    return Pace::Ready(Err(Fail::Closed));
   }
-  let mut stream = {
+  if io.stream.is_none() {
     let slot = lock(&shared.stream);
     let Some(stream) = slot.as_ref() else {
-      return Err(Fail::Closed);
+      return Pace::Ready(Err(Fail::Closed));
     };
-    stream
-      .try_clone()
-      .map_err(|error| io_fail(error, Fail::Write))?
-  };
-  let mut offset = 0;
-  while offset < bytes.len() {
-    if shared.is_closed() {
-      return Err(Fail::Closed);
+    // Windows does not carry non-blocking mode to a duplicated socket.
+    let Ok(stream) = stream.try_clone() else {
+      return Pace::Ready(Err(Fail::Read));
+    };
+    if stream.set_nonblocking(true).is_err() {
+      return Pace::Ready(Err(Fail::Read));
     }
-    match stream.write(&bytes[offset..]) {
-      Ok(0) if shared.is_closed() => return Err(Fail::Closed),
-      Ok(0) => {
-        return Err(Fail::Class {
-          class: crate::net::error::Class::WriteZero,
-          code: None,
-        });
+    io.stream = Some(stream);
+  }
+  if io.buf.len() != max {
+    io.buf.resize(max, 0);
+  }
+  let Some(stream) = io.stream.as_mut() else {
+    return Pace::Ready(Err(Fail::Read));
+  };
+  loop {
+    if shared.is_closed() {
+      return Pace::Ready(Err(Fail::Closed));
+    }
+    match stream.read(&mut io.buf) {
+      Ok(0) if shared.is_closed() => return Pace::Ready(Err(Fail::Closed)),
+      Ok(0) => return Pace::Ready(Ok(Deliver::Eof)),
+      Ok(_) if shared.is_closed() => return Pace::Ready(Err(Fail::Closed)),
+      Ok(count) => {
+        io.buf.truncate(count);
+        return Pace::Ready(Ok(Deliver::Bytes(std::mem::take(&mut io.buf))));
       }
-      Ok(count) if shared.is_closed() => {
-        let _ = count;
-        return Err(Fail::Closed);
-      }
-      Ok(count) => offset += count,
       Err(error) if crate::net::endpoint::is_io_retry(error.kind()) => {
         if shared.is_closed() {
-          return Err(Fail::Closed);
+          return Pace::Ready(Err(Fail::Closed));
         }
-        if error.kind() == ErrorKind::WouldBlock {
-          std::thread::sleep(IO_WAIT);
+        if error.kind() == ErrorKind::Interrupted {
+          continue;
         }
+        return Pace::Later;
       }
-      Err(_) if shared.is_closed() => return Err(Fail::Closed),
-      Err(error) => return Err(io_fail(error, Fail::Write)),
+      Err(_) if shared.is_closed() => return Pace::Ready(Err(Fail::Closed)),
+      Err(error) => return Pace::Ready(Err(io_fail(error, Fail::Read))),
     }
   }
-  Ok(offset)
+}
+
+#[cfg(test)]
+fn write_conn(shared: &ConnShared, bytes: &[u8]) -> Result<usize, Fail> {
+  let mut io = WriteIo {
+    stream: None,
+    offset: 0,
+  };
+  loop {
+    match write_once(shared, bytes, &mut io) {
+      Pace::Ready(result) => return result,
+      Pace::Later => std::thread::sleep(IO_WAIT),
+    }
+  }
+}
+
+fn write_once(
+  shared: &ConnShared,
+  bytes: &[u8],
+  io: &mut WriteIo,
+) -> Pace<Result<usize, Fail>> {
+  if shared.is_closed() {
+    return Pace::Ready(Err(Fail::Closed));
+  }
+  if io.stream.is_none() {
+    let slot = lock(&shared.stream);
+    let Some(stream) = slot.as_ref() else {
+      return Pace::Ready(Err(Fail::Closed));
+    };
+    // Windows does not carry non-blocking mode to a duplicated socket.
+    let stream = match stream.try_clone() {
+      Ok(stream) => stream,
+      Err(error) => return Pace::Ready(Err(io_fail(error, Fail::Write))),
+    };
+    if let Err(error) = stream.set_nonblocking(true) {
+      return Pace::Ready(Err(io_fail(error, Fail::Write)));
+    }
+    io.stream = Some(stream);
+  }
+  let Some(stream) = io.stream.as_mut() else {
+    return Pace::Ready(Err(Fail::Write));
+  };
+  while io.offset < bytes.len() {
+    if shared.is_closed() {
+      return Pace::Ready(Err(Fail::Closed));
+    }
+    match stream.write(&bytes[io.offset..]) {
+      Ok(0) if shared.is_closed() => return Pace::Ready(Err(Fail::Closed)),
+      Ok(0) => {
+        return Pace::Ready(Err(Fail::Class {
+          class: crate::net::error::Class::WriteZero,
+          code: None,
+        }));
+      }
+      Ok(_) if shared.is_closed() => return Pace::Ready(Err(Fail::Closed)),
+      Ok(count) => io.offset += count,
+      Err(error) if crate::net::endpoint::is_io_retry(error.kind()) => {
+        if shared.is_closed() {
+          return Pace::Ready(Err(Fail::Closed));
+        }
+        if error.kind() == ErrorKind::Interrupted {
+          continue;
+        }
+        return Pace::Later;
+      }
+      Err(_) if shared.is_closed() => return Pace::Ready(Err(Fail::Closed)),
+      Err(error) => return Pace::Ready(Err(io_fail(error, Fail::Write))),
+    }
+  }
+  Pace::Ready(Ok(io.offset))
 }
 
 pub struct Listener {
@@ -538,15 +652,17 @@ impl Listener {
       return rejected(scope, BUSY_ACCEPT);
     }
     let shared = Arc::clone(&self.shared);
-    let settled = settle(
-      scope,
-      Fail::Accept,
-      move || {
-        let _guard = FlagGuard(&shared.accepting);
-        accept_conn(&shared).map(Deliver::Conn)
-      },
-      Finish::Conn,
-    );
+    let hold = HoldAccept(Arc::clone(&shared));
+    let io = Mutex::new(AcceptIo { listener: None });
+    let step: Step<Result<Deliver, Fail>> = Arc::new(move || {
+      let _busy = &hold;
+      let mut io = lock(&io);
+      match accept_once(&shared, &mut io) {
+        Pace::Ready(result) => Pace::Ready(result.map(Deliver::Conn)),
+        Pace::Later => Pace::Later,
+      }
+    });
+    let settled = pace(scope, Fail::Accept, step, Finish::Conn);
     if settled.is_err() {
       self.shared.accepting.store(false, Ordering::Release);
     }
@@ -595,15 +711,17 @@ impl TcpConn {
       return rejected(scope, BUSY_READ);
     }
     let shared = Arc::clone(&self.shared);
-    let settled = settle(
-      scope,
-      Fail::Read,
-      move || {
-        let _guard = FlagGuard(&shared.reading);
-        read_conn(&shared, length)
-      },
-      Finish::Read(dest),
-    );
+    let hold = HoldRead(Arc::clone(&shared));
+    let io = Mutex::new(ReadIo {
+      stream: None,
+      buf: Vec::new(),
+    });
+    let step: Step<Result<Deliver, Fail>> = Arc::new(move || {
+      let _busy = &hold;
+      let mut io = lock(&io);
+      read_once(&shared, length, &mut io)
+    });
+    let settled = pace(scope, Fail::Read, step, Finish::Read(dest));
     if settled.is_err() {
       self.shared.reading.store(false, Ordering::Release);
     }
@@ -631,15 +749,20 @@ impl TcpConn {
       return rejected(scope, BUSY_WRITE);
     }
     let shared = Arc::clone(&self.shared);
-    let settled = settle(
-      scope,
-      Fail::Write,
-      move || {
-        let _guard = FlagGuard(&shared.writing);
-        write_conn(&shared, &bytes).map(Deliver::Count)
-      },
-      Finish::Count,
-    );
+    let hold = HoldWrite(Arc::clone(&shared));
+    let io = Mutex::new(WriteIo {
+      stream: None,
+      offset: 0,
+    });
+    let step: Step<Result<Deliver, Fail>> = Arc::new(move || {
+      let _busy = &hold;
+      let mut io = lock(&io);
+      match write_once(&shared, &bytes, &mut io) {
+        Pace::Ready(result) => Pace::Ready(result.map(Deliver::Count)),
+        Pace::Later => Pace::Later,
+      }
+    });
+    let settled = pace(scope, Fail::Write, step, Finish::Count);
     if settled.is_err() {
       self.shared.writing.store(false, Ordering::Release);
     }
@@ -939,6 +1062,17 @@ fn settle(
   )
 }
 
+fn pace(
+  scope: &mut v8::PinScope,
+  panicked: Fail,
+  step: Step<Result<Deliver, Fail>>,
+  finish: Finish,
+) -> Result<Js, OpError> {
+  crate::event_loop::jobs::settle_paced(
+    scope, NO_PROMISE, panicked, IO_WAIT, step, finish, apply, fail_value,
+  )
+}
+
 pub(crate) fn resolved_count(
   scope: &mut v8::PinScope,
   count: usize,
@@ -1083,6 +1217,71 @@ mod tests {
     assert!(matches!(read, Err(Fail::Closed)));
     assert!(matches!(write_conn(&shared, &[1]), Err(Fail::Closed)));
     assert!(shared.mark_closed());
+  }
+
+  #[test]
+  fn a_silent_peer_does_not_block_read_or_write() {
+    let listener = bind_tcp("127.0.0.1:0".parse().unwrap()).unwrap();
+    let port = listener.bound.port();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let client = std::thread::spawn(move || {
+      let _stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+      let _ = release_rx.recv();
+    });
+    let conn = accept_conn(&listener).unwrap();
+    let shared = std::sync::Arc::new(super::ConnShared {
+      stream: std::sync::Mutex::new(Some(conn.stream)),
+      local: conn.local,
+      remote: conn.remote,
+      closed: std::sync::atomic::AtomicBool::new(false),
+      reading: std::sync::atomic::AtomicBool::new(false),
+      writing: std::sync::atomic::AtomicBool::new(false),
+    });
+    let (tx, rx) = std::sync::mpsc::channel();
+    let reading = std::sync::Arc::clone(&shared);
+    std::thread::spawn(move || {
+      let mut io = super::ReadIo {
+        stream: None,
+        buf: Vec::new(),
+      };
+      let started = std::time::Instant::now();
+      let pace = super::read_once(&reading, 8, &mut io);
+      let _ = tx.send((matches!(pace, super::Pace::Later), started.elapsed()));
+    });
+    let (later, elapsed) = rx
+      .recv_timeout(Duration::from_secs(2))
+      .expect("a silent read blocked");
+    assert!(later, "silent read finished");
+    assert!(
+      elapsed < Duration::from_millis(200),
+      "silent read took {elapsed:?}"
+    );
+
+    let payload = vec![7u8; 4 * 1024 * 1024];
+    let (tx, rx) = std::sync::mpsc::channel();
+    let writing = std::sync::Arc::clone(&shared);
+    std::thread::spawn(move || {
+      let mut io = super::WriteIo {
+        stream: None,
+        offset: 0,
+      };
+      let started = std::time::Instant::now();
+      let pace = super::write_once(&writing, &payload, &mut io);
+      let _ = tx.send((
+        matches!(pace, super::Pace::Ready(Err(_))),
+        started.elapsed(),
+      ));
+    });
+    let (failed, elapsed) = rx
+      .recv_timeout(Duration::from_secs(2))
+      .expect("a full write blocked");
+    assert!(!failed, "write failed");
+    assert!(
+      elapsed < Duration::from_secs(2),
+      "full write took {elapsed:?}"
+    );
+    let _ = release_tx.send(());
+    client.join().unwrap();
   }
 
   #[test]

@@ -566,3 +566,56 @@ Yuzuko.test("TCP arguments and close use the socket", async () => {
     );
   }
 });
+
+Yuzuko.test("waiting reads leave the host pool free", async () => {
+  const open: Array<{ close(): void }> = [];
+  const inflight: Promise<unknown>[] = [];
+  try {
+    await deadline(
+      (async () => {
+        const held = Yuzuko.listenTcp({ hostname: "127.0.0.1", port: 0 });
+        open.push(held);
+        const silent: Conn[] = [];
+        for (let index = 0; index < 8; index += 1) {
+          const accepted = held.accept();
+          inflight.push(accepted);
+          const client = await Yuzuko.connectTcp({
+            hostname: "127.0.0.1",
+            port: held.addr.port!,
+          });
+          open.push(client);
+          const server = await accepted;
+          open.push(server);
+          silent.push(server);
+        }
+        for (const conn of silent) {
+          inflight.push(conn.read(new Uint8Array(8)));
+        }
+
+        const probe = Yuzuko.listenTcp({ hostname: "127.0.0.1", port: 0 });
+        open.push(probe);
+        const accepted = probe.accept();
+        inflight.push(accepted);
+        const client = await Yuzuko.connectTcp({
+          hostname: "127.0.0.1",
+          port: probe.addr.port!,
+        });
+        open.push(client);
+        const server = await accepted;
+        open.push(server);
+        const payload = new Uint8Array([1, 2, 3]);
+        assert(await client.write(payload) === 3, "probe write");
+        const got = await readExact(server, 3);
+        assert(sameBytes(got, payload), `probe ${got.join(",")}`);
+      })(),
+      "pool",
+    );
+  } finally {
+    for (const socket of open) {
+      closeQuiet(socket);
+    }
+    await Promise.all(
+      inflight.map((promise) => promise.then(() => undefined, () => undefined)),
+    );
+  }
+});

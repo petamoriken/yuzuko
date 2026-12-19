@@ -122,6 +122,110 @@ pub(crate) fn settle<T: Send + 'static, F: Send + 'static, D: 'static>(
   Ok(crate::op::Js(promise_global))
 }
 
+/// One non-blocking attempt. [`Pace::Later`] means the pool thread is free
+/// while the caller waits.
+#[cfg(any(feature = "tcp", feature = "udp", feature = "http"))]
+pub(crate) enum Pace<T> {
+  Ready(T),
+  Later,
+}
+
+#[cfg(any(feature = "tcp", feature = "udp", feature = "http"))]
+pub(crate) type Step<T> = Arc<dyn Fn() -> Pace<T> + Send + Sync>;
+
+/// Runs `step` on the host pool. [`Pace::Later`] waits `delay` on a host
+/// timer and runs `step` again. The pool thread does not sleep during that
+/// wait, so an idle socket cannot occupy one of the [`POOL_SIZE`] workers.
+///
+/// `step` is dropped before `finish` runs. A busy flag owned by `step` is
+/// therefore clear before promise reactions run.
+#[cfg(any(feature = "tcp", feature = "udp", feature = "http"))]
+pub(crate) fn drive<T: Send + 'static>(
+  delay: std::time::Duration,
+  step: Step<T>,
+  finish: impl FnOnce(&mut v8::PinScope, Result<T, ()>) + 'static,
+) {
+  drive_step(delay, step, finish);
+}
+
+#[cfg(any(feature = "tcp", feature = "udp", feature = "http"))]
+fn drive_step<T, Finish>(
+  delay: std::time::Duration,
+  step: Step<T>,
+  finish: Finish,
+) where
+  T: Send + 'static,
+  Finish: FnOnce(&mut v8::PinScope, Result<T, ()>) + 'static,
+{
+  let worker = Arc::clone(&step);
+  spawn(
+    move || worker(),
+    move |scope, result| match result {
+      Ok(Pace::Ready(value)) => {
+        drop(step);
+        finish(scope, Ok(value));
+      }
+      Err(()) => {
+        drop(step);
+        finish(scope, Err(()));
+      }
+      Ok(Pace::Later) => {
+        super::timers::schedule_host(delay, move |_scope| {
+          drive_step(delay, step, finish);
+        });
+      }
+    },
+  );
+}
+
+/// Like [`settle`], but [`Pace::Later`] from `step` polls again after `delay`
+/// without holding a pool thread. The promise settles once.
+#[cfg(any(feature = "tcp", feature = "udp", feature = "http"))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn settle_paced<T: Send + 'static, F: Send + 'static, D: 'static>(
+  scope: &mut v8::PinScope,
+  no_promise: &'static str,
+  panicked: F,
+  delay: std::time::Duration,
+  step: Step<Result<T, F>>,
+  data: D,
+  apply: for<'s> fn(
+    &mut v8::PinScope<'s, '_>,
+    D,
+    T,
+  ) -> Result<v8::Local<'s, v8::Value>, F>,
+  reject: for<'s> fn(&mut v8::PinScope<'s, '_>, &F) -> v8::Local<'s, v8::Value>,
+) -> Result<crate::op::Js, crate::op::OpError> {
+  let Some(resolver) = v8::PromiseResolver::new(scope) else {
+    return Err(crate::op::OpError::type_(no_promise));
+  };
+  let promise = resolver.get_promise(scope);
+  let promise_value: v8::Local<v8::Value> = promise.into();
+  let promise_global = v8::Global::new(scope, promise_value);
+  let resolver_global = v8::Global::new(scope, resolver);
+  drive(delay, step, move |scope, result| {
+    let resolver = v8::Local::new(scope, &resolver_global);
+    let outcome = match result {
+      Ok(value) => value,
+      Err(()) => Err(panicked),
+    };
+    let mapped = match outcome {
+      Ok(value) => apply(scope, data, value),
+      Err(fail) => Err(fail),
+    };
+    match mapped {
+      Ok(value) => {
+        let _ = resolver.resolve(scope, value);
+      }
+      Err(fail) => {
+        let error = reject(scope, &fail);
+        let _ = resolver.reject(scope, error);
+      }
+    }
+  });
+  Ok(crate::op::Js(promise_global))
+}
+
 /// Registers `finish` and keeps the event loop awake until `notify`.
 ///
 /// The worker that produces the result calls `notify` from any thread.
