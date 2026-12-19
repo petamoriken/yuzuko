@@ -1029,6 +1029,14 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   // Metal cannot bind a dynamically indexed vector element to an out
   // parameter, so such an argument goes through a temporary.
   let tokens = copy_dynamic_out_arguments(&tokens, input.plan);
+  // FXC rejects a store through a dynamically indexed vector or matrix
+  // component: `array reference cannot be used as an l-value`. A constant
+  // component is a swizzle and stays as it is.
+  let (tokens, component_helpers) = if language.essl3 {
+    lower_dynamic_component_stores(&tokens)
+  } else {
+    (tokens, String::new())
+  };
   // naga rejects `int` of a bool. The value is 1 or 0.
   let tokens = lower_int_from_bool(&tokens, input.plan);
   // A one-argument matrix constructor repeats a vector as every column.
@@ -1062,6 +1070,9 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   }
   if !vector_helpers.is_empty() {
     source.push_str(&vector_helpers);
+  }
+  if !component_helpers.is_empty() {
+    source.push_str(&component_helpers);
   }
   if mat2_vec4 {
     source.push_str(MAT2_FROM_VEC4);
@@ -23452,6 +23463,803 @@ fn lower_vector_swizzle_index_stores(tokens: &[Tok]) -> (Vec<Tok>, String) {
   (out, helpers.join(""))
 }
 
+#[derive(Clone, Copy)]
+enum CompKind {
+  Vector(VectorTy),
+  Matrix { columns: u8, rows: u8 },
+}
+
+#[derive(Clone, Copy)]
+struct CompBase {
+  kind: CompKind,
+  /// Array brackets on the type and on the name. A component use has one
+  /// more bracket, and a matrix component has two.
+  array_dims: u8,
+  /// Length of a one-dimensional array declared with a literal size.
+  /// The helper takes the array, so the element index is an argument.
+  array_len: Option<u32>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CompOp {
+  Set,
+  Add,
+  Sub,
+  Mul,
+  Div,
+  Rem,
+  PreInc,
+  PreDec,
+  PostInc,
+  PostDec,
+}
+
+/// An assignment whose right-hand side is still open. `ternary` counts
+/// unmatched `?` in that side, so `v[i] = c ? a : b` keeps the colon and
+/// `c ? v[i] = a : b` closes before it.
+struct CompRhs {
+  depth: i32,
+  ternary: i32,
+}
+
+fn component_kind(name: &str) -> Option<CompKind> {
+  match classify_type(name)? {
+    TypeKind::Vector { scalar, size } => {
+      Some(CompKind::Vector(VectorTy { scalar, size }))
+    }
+    TypeKind::Matrix { columns, rows } => {
+      Some(CompKind::Matrix { columns, rows })
+    }
+    _ => None,
+  }
+}
+
+fn component_scalar(kind: CompKind) -> Scalar {
+  match kind {
+    CompKind::Vector(ty) => ty.scalar,
+    CompKind::Matrix { .. } => Scalar::Float,
+  }
+}
+
+/// `const`, `uniform`, and a plain `in` are not stores. `out` and `inout`
+/// are. Qualifiers sit in front of the type, and `layout(...)` may too.
+fn component_writable(tokens: &[Tok], type_at: usize) -> bool {
+  let mut at = prev_significant(tokens, type_at);
+  let mut saw_in = false;
+  let mut saw_out = false;
+  let mut rejected = false;
+  while let Some(prev) = at {
+    match &tokens[prev] {
+      Tok::Ident(name) if is_type_qualifier(name) => {
+        match name.as_str() {
+          "const" | "uniform" | "buffer" | "attribute" | "varying" => {
+            rejected = true;
+          }
+          "in" => saw_in = true,
+          "out" => saw_out = true,
+          "inout" => {
+            saw_in = true;
+            saw_out = true;
+          }
+          _ => {}
+        }
+        at = prev_significant(tokens, prev);
+      }
+      Tok::Sym(')') => {
+        let Some(open) = matching_open(tokens, prev) else {
+          break;
+        };
+        let Some(layout) = prev_significant(tokens, open) else {
+          break;
+        };
+        if !matches!(&tokens[layout], Tok::Ident(word) if word == "layout") {
+          break;
+        }
+        at = prev_significant(tokens, layout);
+      }
+      _ => break,
+    }
+  }
+  !rejected && !(saw_in && !saw_out)
+}
+
+fn literal_array_len(tokens: &[Tok], open: usize, close: usize) -> Option<u32> {
+  let mut number = None;
+  for token in &tokens[open + 1..close] {
+    if matches!(token, Tok::Space(_)) {
+      continue;
+    }
+    if number.is_some() {
+      return None;
+    }
+    let Tok::Num(text) = token else {
+      return None;
+    };
+    if is_float_literal(text) {
+      return None;
+    }
+    number = Some(text.as_str());
+  }
+  number?.parse().ok()
+}
+
+fn remember_component(
+  name: &str,
+  kind: CompKind,
+  lens: &[Option<u32>],
+  depth: i32,
+  scopes: &mut [HashMap<String, CompBase>],
+  pending: &mut HashMap<String, CompBase>,
+) {
+  let array_len = if lens.len() == 1 { lens[0] } else { None };
+  let base = CompBase {
+    kind,
+    array_dims: u8::try_from(lens.len()).unwrap_or(u8::MAX),
+    array_len,
+  };
+  if depth == 0 {
+    if let Some(scope) = scopes.last_mut() {
+      scope.insert(name.to_string(), base);
+    }
+  } else {
+    pending.insert(name.to_string(), base);
+  }
+}
+
+/// Records `vec4 v`, `vec4 v[2]`, and `vec4[2] v`. A constructor and a
+/// function declarator are not variables. Names in parentheses wait for
+/// the next block, which is where a parameter becomes visible.
+fn note_component_declarators(
+  tokens: &[Tok],
+  at: usize,
+  depth: i32,
+  scopes: &mut [HashMap<String, CompBase>],
+  pending: &mut HashMap<String, CompBase>,
+) {
+  let Tok::Ident(type_name) = &tokens[at] else {
+    return;
+  };
+  let Some(kind) = component_kind(type_name) else {
+    return;
+  };
+  if prev_significant(tokens, at)
+    .is_some_and(|prev| matches!(tokens[prev], Tok::Sym('.')))
+  {
+    return;
+  }
+  if !component_writable(tokens, at) {
+    return;
+  }
+  let mut pos = at + 1;
+  let mut type_lens = Vec::new();
+  let name_from = loop {
+    let Some(next) = next_significant(tokens, pos) else {
+      return;
+    };
+    if !matches!(tokens[next], Tok::Sym('[')) {
+      break next;
+    }
+    let Some(close) = bracket_close(tokens, next) else {
+      return;
+    };
+    type_lens.push(literal_array_len(tokens, next, close));
+    pos = close + 1;
+  };
+  if matches!(tokens.get(name_from), Some(Tok::Sym('('))) {
+    return;
+  }
+  let mut cursor = name_from;
+  let mut first = true;
+  loop {
+    let Some(name_at) = next_significant(tokens, cursor) else {
+      return;
+    };
+    let Tok::Ident(name) = &tokens[name_at] else {
+      return;
+    };
+    if !first && classify_type(name).is_some() {
+      return;
+    }
+    first = false;
+    let mut lens = type_lens.clone();
+    let mut j = name_at + 1;
+    loop {
+      let Some(next) = next_significant(tokens, j) else {
+        remember_component(name, kind, &lens, depth, scopes, pending);
+        return;
+      };
+      match &tokens[next] {
+        Tok::Sym('[') => {
+          let Some(close) = bracket_close(tokens, next) else {
+            return;
+          };
+          lens.push(literal_array_len(tokens, next, close));
+          j = close + 1;
+        }
+        Tok::Sym('(') => return,
+        Tok::Sym('=') => {
+          remember_component(name, kind, &lens, depth, scopes, pending);
+          let sep = skip_to_list_sep(tokens, next + 1);
+          if matches!(tokens.get(sep), Some(Tok::Sym(','))) {
+            cursor = sep + 1;
+            break;
+          }
+          return;
+        }
+        Tok::Sym(',') => {
+          remember_component(name, kind, &lens, depth, scopes, pending);
+          cursor = next + 1;
+          break;
+        }
+        _ => {
+          remember_component(name, kind, &lens, depth, scopes, pending);
+          return;
+        }
+      }
+    }
+  }
+}
+
+fn lookup_component(
+  scopes: &[HashMap<String, CompBase>],
+  pending: &HashMap<String, CompBase>,
+  name: &str,
+) -> Option<CompBase> {
+  pending.get(name).copied().or_else(|| {
+    scopes
+      .iter()
+      .rev()
+      .find_map(|scope| scope.get(name).copied())
+  })
+}
+
+/// One non-float number, optionally signed. `1.0` is not an index FXC
+/// folds, but a single numeric token is still a constant component.
+fn constant_component(tokens: &[Tok], open: usize, close: usize) -> bool {
+  let mut parts = Vec::new();
+  for token in &tokens[open + 1..close] {
+    if !matches!(token, Tok::Space(_)) {
+      parts.push(token);
+    }
+  }
+  let numeric = match parts.as_slice() {
+    [Tok::Num(text)] => text.as_str(),
+    [Tok::Sym('+' | '-'), Tok::Num(text)] => text.as_str(),
+    _ => return false,
+  };
+  !is_float_literal(numeric)
+}
+
+struct CompAccess {
+  /// Exclusive end of the base, at the `[` of the column or component.
+  base_end: usize,
+  indexes: Vec<(usize, usize)>,
+  /// One past the component `]`.
+  end: usize,
+}
+
+fn component_access(
+  tokens: &[Tok],
+  name_at: usize,
+  base: CompBase,
+) -> Option<CompAccess> {
+  let mut brackets = Vec::new();
+  let mut pos = name_at + 1;
+  while let Some(next) = next_significant(tokens, pos) {
+    if !matches!(tokens[next], Tok::Sym('[')) {
+      break;
+    }
+    let close = bracket_close(tokens, next)?;
+    if next_significant(tokens, next + 1)? == close {
+      return None;
+    }
+    brackets.push((next, close));
+    pos = close + 1;
+  }
+  let need = match base.kind {
+    CompKind::Vector(_) => base.array_dims as usize + 1,
+    CompKind::Matrix { .. } => base.array_dims as usize + 2,
+  };
+  if brackets.len() != need {
+    return None;
+  }
+  let (comp_open, comp_close) = brackets[need - 1];
+  let dynamic = match base.kind {
+    CompKind::Vector(_) => !constant_component(tokens, comp_open, comp_close),
+    CompKind::Matrix { .. } => {
+      let (col_open, col_close) = brackets[need - 2];
+      !constant_component(tokens, col_open, col_close)
+        || !constant_component(tokens, comp_open, comp_close)
+    }
+  };
+  if !dynamic {
+    return None;
+  }
+  // A sized array is passed whole. The element index stays an argument, so
+  // `V[func()][i]++` runs `func` once and stores through `v[at].y`.
+  let (base_end, indexes) = if base.array_len.is_some() {
+    (brackets[0].0, brackets)
+  } else {
+    match base.kind {
+      CompKind::Vector(_) => (comp_open, vec![(comp_open, comp_close)]),
+      CompKind::Matrix { .. } => {
+        let (col_open, col_close) = brackets[need - 2];
+        (
+          col_open,
+          vec![(col_open, col_close), (comp_open, comp_close)],
+        )
+      }
+    }
+  };
+  Some(CompAccess {
+    base_end,
+    indexes,
+    end: comp_close + 1,
+  })
+}
+
+fn compound_op(symbol: char) -> Option<CompOp> {
+  Some(match symbol {
+    '+' => CompOp::Add,
+    '-' => CompOp::Sub,
+    '*' => CompOp::Mul,
+    '/' => CompOp::Div,
+    '%' => CompOp::Rem,
+    _ => return None,
+  })
+}
+
+/// The store after a component `]`. `+=` has no space. `==` is a compare.
+fn op_after_component(tokens: &[Tok], end: usize) -> Option<(CompOp, usize)> {
+  let next = next_significant(tokens, end)?;
+  match tokens.get(next)? {
+    Tok::Sym('=') => {
+      if next_significant(tokens, next + 1)
+        .is_some_and(|at| matches!(tokens[at], Tok::Sym('=')))
+      {
+        return None;
+      }
+      Some((CompOp::Set, next + 1))
+    }
+    Tok::Sym(symbol @ ('+' | '-' | '*' | '/' | '%')) => {
+      if matches!(tokens.get(next + 1), Some(Tok::Sym('='))) {
+        return Some((compound_op(*symbol)?, next + 2));
+      }
+      if matches!(symbol, '+' | '-')
+        && matches!(tokens.get(next + 1), Some(Tok::Sym(second)) if second == symbol)
+      {
+        let op = if *symbol == '+' {
+          CompOp::PostInc
+        } else {
+          CompOp::PostDec
+        };
+        return Some((op, next + 2));
+      }
+      None
+    }
+    _ => None,
+  }
+}
+
+fn takes_component_value(op: CompOp) -> bool {
+  matches!(
+    op,
+    CompOp::Set
+      | CompOp::Add
+      | CompOp::Sub
+      | CompOp::Mul
+      | CompOp::Div
+      | CompOp::Rem
+  )
+}
+
+fn component_op_supported(kind: CompKind, op: CompOp) -> bool {
+  let scalar = component_scalar(kind);
+  match op {
+    CompOp::Rem => matches!(scalar, Scalar::Int | Scalar::Uint),
+    CompOp::Set => true,
+    _ => scalar != Scalar::Bool,
+  }
+}
+
+fn component_op_word(op: CompOp) -> &'static str {
+  match op {
+    CompOp::Set => "set",
+    CompOp::Add => "add",
+    CompOp::Sub => "sub",
+    CompOp::Mul => "mul",
+    CompOp::Div => "div",
+    CompOp::Rem => "rem",
+    CompOp::PreInc => "pre",
+    CompOp::PreDec => "pred",
+    CompOp::PostInc => "post",
+    CompOp::PostDec => "postd",
+  }
+}
+
+fn component_helper_name(
+  kind: CompKind,
+  op: CompOp,
+  array_len: Option<u32>,
+) -> String {
+  let word = component_op_word(op);
+  let array = array_len.map(|len| format!("_{len}")).unwrap_or_default();
+  match kind {
+    CompKind::Vector(ty) => {
+      let tag = match ty.scalar {
+        Scalar::Float => "f",
+        Scalar::Int => "i",
+        Scalar::Uint => "u",
+        Scalar::Bool => "b",
+      };
+      let stem = if array_len.is_some() {
+        "yz_acomp"
+      } else {
+        "yz_comp"
+      };
+      format!("{stem}_{word}_{tag}{}{array}", ty.size)
+    }
+    CompKind::Matrix { columns, rows } => {
+      let stem = if array_len.is_some() {
+        "yz_amcomp"
+      } else {
+        "yz_mcomp"
+      };
+      format!("{stem}_{word}_f_{columns}_{rows}{array}")
+    }
+  }
+}
+
+fn component_one(scalar: Scalar) -> &'static str {
+  match scalar {
+    Scalar::Float => "1.0",
+    Scalar::Int => "1",
+    Scalar::Uint => "1u",
+    Scalar::Bool => "0",
+  }
+}
+
+fn component_zero(scalar: Scalar) -> &'static str {
+  match scalar {
+    Scalar::Float => "0.0",
+    Scalar::Int => "0",
+    Scalar::Uint => "0u",
+    Scalar::Bool => "false",
+  }
+}
+
+fn component_store(place: &str, op: CompOp, scalar: Scalar) -> String {
+  let one = component_one(scalar);
+  match op {
+    CompOp::Set => format!("{place} = x;"),
+    CompOp::Add => format!("n = {place} + x; {place} = n;"),
+    CompOp::Sub => format!("n = {place} - x; {place} = n;"),
+    CompOp::Mul => format!("n = {place} * x; {place} = n;"),
+    CompOp::Div => format!("n = {place} / x; {place} = n;"),
+    CompOp::Rem => format!("n = {place} % x; {place} = n;"),
+    CompOp::PreInc => format!("n = {place} + {one}; {place} = n;"),
+    CompOp::PreDec => format!("n = {place} - {one}; {place} = n;"),
+    CompOp::PostInc => format!("o = {place}; {place} = o + {one};"),
+    CompOp::PostDec => format!("o = {place}; {place} = o - {one};"),
+  }
+}
+
+fn component_arm(index: u8, len: u8, var: &str, store: &str) -> String {
+  if index == 0 {
+    format!("if ({var} == {index}) {{ {store} }}")
+  } else if index + 1 == len {
+    format!(" else {{ {store} }}")
+  } else {
+    format!(" else if ({var} == {index}) {{ {store} }}")
+  }
+}
+
+/// Parameters, the initialized temporary, and the value the expression
+/// returns. A post-increment returns the old component.
+fn component_signature(
+  op: CompOp,
+  scalar: Scalar,
+) -> (String, String, &'static str) {
+  let value = scalar_glsl(scalar);
+  let zero = component_zero(scalar);
+  match op {
+    CompOp::Set => (format!(", {value} x"), String::new(), "x"),
+    CompOp::PostInc | CompOp::PostDec => {
+      (String::new(), format!("{value} o = {zero}; "), "o")
+    }
+    CompOp::PreInc | CompOp::PreDec => {
+      (String::new(), format!("{value} n = {zero}; "), "n")
+    }
+    _ => (format!(", {value} x"), format!("{value} n = {zero}; "), "n"),
+  }
+}
+
+fn component_helper(
+  kind: CompKind,
+  op: CompOp,
+  array_len: Option<u32>,
+) -> (String, String) {
+  let name = component_helper_name(kind, op, array_len);
+  let scalar = component_scalar(kind);
+  let (params, prelude, ret) = component_signature(op, scalar);
+  let at = if array_len.is_some() { "[at]" } else { "" };
+  let body = match kind {
+    CompKind::Vector(ty) => {
+      let mut arms = String::new();
+      for index in 0..ty.size {
+        let letter = ['x', 'y', 'z', 'w'][index as usize];
+        let store = component_store(&format!("v{at}.{letter}"), op, scalar);
+        arms.push_str(&component_arm(index, ty.size, "i", &store));
+      }
+      let value = scalar_glsl(scalar);
+      let vec_ty = vector_glsl(ty);
+      let header = match array_len {
+        Some(len) => format!(
+          "{value} {name}(inout {vec_ty} v[{len}], int at, int i{params})"
+        ),
+        None => format!("{value} {name}(inout {vec_ty} v, int i{params})"),
+      };
+      format!("{header} {{ {prelude}{arms} return {ret}; }}\n")
+    }
+    CompKind::Matrix { columns, rows } => {
+      let mut arms = String::new();
+      for col in 0..columns {
+        let mut inner = String::new();
+        for row in 0..rows {
+          let store =
+            component_store(&format!("m{at}[{col}][{row}]"), op, scalar);
+          inner.push_str(&component_arm(row, rows, "r", &store));
+        }
+        arms.push_str(&component_arm(col, columns, "c", &inner));
+      }
+      let header = match array_len {
+        Some(len) => format!(
+          "float {name}(inout mat{columns}x{rows} m[{len}], int at, int c, int r{params})"
+        ),
+        None => format!(
+          "float {name}(inout mat{columns}x{rows} m, int c, int r{params})"
+        ),
+      };
+      format!("{header} {{ {prelude}{arms} return {ret}; }}\n")
+    }
+  };
+  (name, body)
+}
+
+fn component_call(
+  tokens: &[Tok],
+  name_at: usize,
+  access: &CompAccess,
+  helper: &str,
+  takes_value: bool,
+) -> Vec<Tok> {
+  let mut out = vec![Tok::Ident(helper.to_string()), Tok::Sym('(')];
+  out.extend(tokens[name_at..access.base_end].iter().cloned());
+  for &(open, close) in &access.indexes {
+    out.push(Tok::Sym(','));
+    out.push(Tok::Space(" ".to_string()));
+    out.push(Tok::Ident("int".to_string()));
+    out.push(Tok::Sym('('));
+    out.extend(tokens[open + 1..close].iter().cloned());
+    out.push(Tok::Sym(')'));
+  }
+  if takes_value {
+    out.push(Tok::Sym(','));
+    out.push(Tok::Space(" ".to_string()));
+  } else {
+    out.push(Tok::Sym(')'));
+  }
+  out
+}
+
+fn rewrite_component(
+  tokens: &[Tok],
+  name_at: usize,
+  forced: Option<CompOp>,
+  depth: i32,
+  scopes: &[HashMap<String, CompBase>],
+  pending: &HashMap<String, CompBase>,
+) -> Option<SwizzleEdit> {
+  let Tok::Ident(name) = &tokens[name_at] else {
+    return None;
+  };
+  if prev_significant(tokens, name_at)
+    .is_some_and(|prev| matches!(tokens[prev], Tok::Sym('.')))
+  {
+    return None;
+  }
+  let base = lookup_component(scopes, pending, name)?;
+  let access = component_access(tokens, name_at, base)?;
+  let (op, next) = match forced {
+    Some(op) => (op, access.end),
+    None => op_after_component(tokens, access.end)?,
+  };
+  if !component_op_supported(base.kind, op) {
+    return None;
+  }
+  let takes_value = takes_component_value(op);
+  let (helper_name, helper) = component_helper(base.kind, op, base.array_len);
+  Some(SwizzleEdit {
+    tokens: component_call(tokens, name_at, &access, &helper_name, takes_value),
+    next,
+    rhs_depth: takes_value.then_some(depth),
+    helper: Some((helper_name, helper)),
+  })
+}
+
+/// `++` or `--` before a component. A preceding adjacent `+` or `-` keeps
+/// the longer operator, so `+++v[i]` stays three pluses.
+fn prefix_component(
+  tokens: &[Tok],
+  at: usize,
+  depth: i32,
+  scopes: &[HashMap<String, CompBase>],
+  pending: &HashMap<String, CompBase>,
+) -> Option<SwizzleEdit> {
+  let symbol = match tokens.get(at) {
+    Some(Tok::Sym(symbol @ ('+' | '-'))) => *symbol,
+    _ => return None,
+  };
+  if !adjacent_repeat(tokens, at, symbol) {
+    return None;
+  }
+  if at > 0
+    && matches!(tokens.get(at - 1), Some(Tok::Sym(prev)) if *prev == symbol)
+  {
+    return None;
+  }
+  if !component_prefix_context(tokens, at) {
+    return None;
+  }
+  let name_at = next_significant(tokens, at + 2)?;
+  let op = if symbol == '+' {
+    CompOp::PreInc
+  } else {
+    CompOp::PreDec
+  };
+  rewrite_component(tokens, name_at, Some(op), depth, scopes, pending)
+}
+
+fn component_prefix_context(tokens: &[Tok], at: usize) -> bool {
+  let Some(prev) = prev_significant(tokens, at) else {
+    return true;
+  };
+  match &tokens[prev] {
+    Tok::Num(_) | Tok::Sym(')' | ']') => false,
+    Tok::Ident(name) => matches!(
+      name.as_str(),
+      "return"
+        | "if"
+        | "else"
+        | "while"
+        | "for"
+        | "do"
+        | "switch"
+        | "case"
+        | "discard"
+    ),
+    _ => true,
+  }
+}
+
+fn close_component_calls(
+  token: &Tok,
+  depth: i32,
+  pending: &mut Vec<CompRhs>,
+  out: &mut Vec<Tok>,
+) {
+  match token {
+    Tok::Sym('?') => {
+      if let Some(open) = pending.last_mut()
+        && open.depth == depth
+      {
+        open.ternary += 1;
+      }
+    }
+    Tok::Sym(':') => {
+      while let Some(&CompRhs {
+        depth: open_depth,
+        ternary,
+      }) = pending.last()
+      {
+        if open_depth != depth {
+          break;
+        }
+        if ternary > 0 {
+          if let Some(open) = pending.last_mut() {
+            open.ternary -= 1;
+          }
+          break;
+        }
+        out.push(Tok::Sym(')'));
+        pending.pop();
+      }
+    }
+    Tok::Sym(',' | ')' | ';') => {
+      while pending.last().is_some_and(|open| open.depth == depth) {
+        out.push(Tok::Sym(')'));
+        pending.pop();
+      }
+    }
+    _ => {}
+  }
+}
+
+/// `v[i] =`, `m[c][r] +=`, and `++` / `--` on those components. FXC rejects
+/// a store through a dynamic component (`array reference cannot be used as
+/// an l-value`). A constant component is a swizzle and stays. The index is
+/// copied once into the call, including `V[func()][i]++`.
+fn lower_dynamic_component_stores(tokens: &[Tok]) -> (Vec<Tok>, String) {
+  let mut out = Vec::new();
+  let mut pending_rhs = Vec::new();
+  let mut depth = 0i32;
+  let mut macros = builtin_macros();
+  let mut conds = Vec::new();
+  let mut helpers = Vec::new();
+  let mut seen = HashSet::new();
+  let mut scopes = vec![HashMap::new()];
+  let mut pending = HashMap::new();
+  let mut i = 0;
+  while i < tokens.len() {
+    if let Tok::Line(text) = &tokens[i] {
+      let _ = apply_directive(text, &mut macros, &mut conds);
+      out.push(tokens[i].clone());
+      i += 1;
+      continue;
+    }
+    if !cond_live(&conds) {
+      out.push(tokens[i].clone());
+      i += 1;
+      continue;
+    }
+    close_component_calls(&tokens[i], depth, &mut pending_rhs, &mut out);
+    if matches!(&tokens[i], Tok::Ident(_)) {
+      note_component_declarators(tokens, i, depth, &mut scopes, &mut pending);
+    }
+    let edit = if matches!(tokens[i], Tok::Sym('+' | '-')) {
+      prefix_component(tokens, i, depth, &scopes, &pending)
+    } else if matches!(tokens[i], Tok::Ident(_)) {
+      rewrite_component(tokens, i, None, depth, &scopes, &pending)
+    } else {
+      None
+    };
+    if let Some(edit) = edit {
+      if let Some((name, helper)) = edit.helper
+        && seen.insert(name.clone())
+      {
+        helpers.push((name, helper));
+      }
+      if let Some(rhs_depth) = edit.rhs_depth {
+        pending_rhs.push(CompRhs {
+          depth: rhs_depth,
+          ternary: 0,
+        });
+      }
+      out.extend(edit.tokens);
+      i = edit.next;
+      continue;
+    }
+    match &tokens[i] {
+      Tok::Sym('(') => depth += 1,
+      Tok::Sym(')') => depth -= 1,
+      Tok::Sym('{') => {
+        scopes.push(std::mem::take(&mut pending));
+      }
+      Tok::Sym('}') => {
+        if scopes.len() > 1 {
+          scopes.pop();
+        }
+      }
+      Tok::Sym(';') if depth == 0 => pending.clear(),
+      _ => {}
+    }
+    out.push(tokens[i].clone());
+    i += 1;
+  }
+  helpers.sort_by(|left, right| left.0.cmp(&right.0));
+  (out, helpers.into_iter().map(|(_, body)| body).collect())
+}
+
 struct LogicalOp {
   start: usize,
   end: usize,
@@ -35614,11 +36422,143 @@ void main() {
       compiled.contains("int yz_dyn_at0 = int(u_zero + 3)"),
       "{compiled}"
     );
+    assert!(compiled.contains("yz_comp_set_f4"), "{compiled}");
+    assert!(compiled.contains("v[yz_dyn_at1]"), "{compiled}");
+    assert!(!compiled.contains("] = yz_dyn_value"), "{compiled}");
+    assert!(compiled.contains("foo(v[1]);"), "{compiled}");
+  }
+
+  #[test]
+  fn dynamic_component_stores_use_static_swizzles() {
+    let caps = ShaderCaps::default();
+    let stayed = "\
+#version 300 es
+precision highp float;
+out vec4 o;
+uniform int u_zero;
+void main() {
+  mat2 m = mat2(0.0);
+  float f = m[u_zero + 1][u_zero + 1];
+  vec4 v = vec4(1.0);
+  v[0]++;
+  float g = v[u_zero + 1];
+  o = vec4(f, g, v.x, 1.0);
+}
+";
+    let compiled = compile_shader(stayed, Stage::Fragment, true, caps)
+      .expect("reads and a constant component stay");
+    assert!(!compiled.contains("yz_comp_"), "{compiled}");
+    assert!(!compiled.contains("yz_mcomp_"), "{compiled}");
+
+    let stored = "\
+#version 300 es
+precision highp float;
+out vec4 o;
+uniform int u_zero;
+void main() {
+  vec4 v = vec4(1.0, 2.0, 3.0, 4.0);
+  v[u_zero + 1] = 5.0;
+  o = (u_zero == 0) ? v : vec4(v[u_zero + 1] = 5.0);
+  float f = u_zero == 0 ? v[u_zero] = 1.0 : 2.0;
+  o += vec4(f);
+}
+";
+    let compiled = compile_shader(stored, Stage::Fragment, true, caps)
+      .expect("vector store");
+    assert!(compiled.contains("yz_comp_set_f4"), "{compiled}");
     assert!(
-      compiled.contains("v[yz_dyn_at1] = yz_dyn_value1;"),
+      compiled.contains("if (i == 0) { v.x = x; }")
+        && compiled.contains("else { v.w = x; }"),
       "{compiled}"
     );
-    assert!(compiled.contains("foo(v[1]);"), "{compiled}");
+    assert!(!compiled.contains("v[u_zero + 1] ="), "{compiled}");
+    assert!(!compiled.contains("v[u_zero] ="), "{compiled}");
+    assert!(
+      compiled.contains("yz_comp_set_f4(v, int(u_zero),"),
+      "{compiled}"
+    );
+
+    let indexed = "\
+#version 300 es
+precision highp float;
+out vec4 o;
+uniform int u_zero;
+int sideEffectCounter = 0;
+int func() {
+  sideEffectCounter++;
+  return sideEffectCounter > 1 ? 1 : 0;
+}
+void main() {
+  vec4[2] V;
+  V[0] = vec4(1.0);
+  V[1] = vec4(3.0);
+  for (int n = 0; n < 1; V[func()][u_zero + 1]++) {
+    break;
+  }
+  vec4 W[2];
+  W[func()][u_zero + 1]++;
+  o = V[0] + W[0];
+}
+";
+    let compiled = compile_shader(indexed, Stage::Fragment, true, caps)
+      .expect("array component post-increment");
+    let compiled = strip_renames(&compiled);
+    assert_eq!(
+      compiled.matches("func()").count(),
+      3,
+      "definition plus two calls, each index once: {compiled}"
+    );
+    assert!(compiled.contains("yz_acomp_post_f4_2"), "{compiled}");
+    assert!(compiled.contains("v[at].y = o + 1.0"), "{compiled}");
+    assert!(!compiled.contains("][u_zero + 1]++"), "{compiled}");
+
+    let matrix = "\
+#version 300 es
+precision highp float;
+out vec4 o;
+uniform int u_zero;
+void main() {
+  mat2 m = mat2(0.0);
+  m[u_zero + 1][u_zero + 1] = float(u_zero + 1);
+  o = vec4(m[1][1], 0.0, 0.0, 1.0);
+}
+";
+    let compiled =
+      compile_shader(matrix, Stage::Fragment, true, caps).expect("matrix");
+    assert!(compiled.contains("yz_mcomp_set_f_2_2"), "{compiled}");
+    assert!(compiled.contains("m[0][0] = x"), "{compiled}");
+    assert!(compiled.contains("m[1][1] = x"), "{compiled}");
+    assert!(!compiled.contains("m[u_zero"), "{compiled}");
+
+    let uint_index = "\
+#version 300 es
+precision highp float;
+out vec4 o;
+uniform uint u_zero;
+void main() {
+  vec4 v = vec4(1.0);
+  v[u_zero] = 5.0;
+  ivec4 iv = ivec4(1);
+  iv[u_zero + 1u] = 2;
+  o = v + vec4(iv);
+}
+";
+    let compiled = compile_shader(uint_index, Stage::Fragment, true, caps)
+      .expect("uint index and ivec store");
+    assert!(compiled.contains("yz_comp_set_f4"), "{compiled}");
+    assert!(compiled.contains("yz_comp_set_i4"), "{compiled}");
+
+    let output = "\
+#version 300 es
+precision highp float;
+out vec4 o;
+uniform int i;
+void main() {
+  o[i] = 1.0;
+}
+";
+    compile_shader(output, Stage::Fragment, true, caps)
+      .expect("a dynamic store of a fragment output");
   }
 
   #[test]
