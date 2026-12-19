@@ -178,7 +178,7 @@
       ]
     },
     {
-      "reason": "bufferData and bufferSubData copy a BufferSource. They do not accept a SharedArrayBuffer, and WebGL 2 does not take a source element offset.",
+      "reason": "bufferData and bufferSubData copy a BufferSource. They do not accept a SharedArrayBuffer. WebGL 2 srcOffset and length count elements of an ArrayBufferView. An ArrayBuffer ignores those arguments, and a WebGL 1 context ignores them.",
       "mismatches": [
         "WebGL2RenderingContext.bufferData",
         "WebGL2RenderingContext.bufferSubData",

@@ -19953,19 +19953,35 @@ interface WebGLRenderingContextBase {
   bufferData(target: number, size: number, usage: number): void;
   /**
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/bufferData)
+   *
+   * On a WebGL 2 context, `srcOffset` and `length` count elements of an
+   * `ArrayBufferView`. A missing or zero `length` reads through the end of the
+   * view. An offset past the view, or a length past the end, records
+   * `INVALID_VALUE`. An `ArrayBuffer` ignores `srcOffset` and `length`. A
+   * WebGL 1 context ignores them.
    */
   bufferData(
     target: number,
     data: ArrayBufferView | ArrayBuffer | null,
     usage: number,
+    srcOffset?: number,
+    length?: number,
   ): void;
   /**
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/bufferSubData)
+   *
+   * On a WebGL 2 context, `srcOffset` and `length` count elements of an
+   * `ArrayBufferView`. A missing or zero `length` reads through the end of the
+   * view. An offset past the view, or a length past the end, records
+   * `INVALID_VALUE`. An `ArrayBuffer` ignores `srcOffset` and `length`. A
+   * WebGL 1 context ignores them.
    */
   bufferSubData(
     target: number,
     offset: number,
     data: ArrayBufferView | ArrayBuffer,
+    srcOffset?: number,
+    length?: number,
   ): void;
   /**
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/createShader)
