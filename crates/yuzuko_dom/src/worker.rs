@@ -832,13 +832,16 @@ impl Worker {
     message: v8::Local<v8::Value>,
     transfer: Option<v8::Local<v8::Value>>,
   ) -> Result<(), OpError> {
-    if !agent_alive(self.id) {
-      return Ok(());
-    }
     let transfer = transfer.unwrap_or_else(|| v8::undefined(scope).into());
     let message = rooted(scope, message);
     let transfer = rooted(scope, transfer);
+    // HTML runs structured clone before the worker's liveness is consulted.
+    // A terminated worker still detaches the transfer list, then the message
+    // is dropped.
     let (parcel, ports) = prepare_message(scope, message, transfer, self.id)?;
+    if !agent_alive(self.id) {
+      return Ok(());
+    }
     post_inbound(
       self.id,
       Inbound::Script {

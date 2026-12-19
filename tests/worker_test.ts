@@ -135,6 +135,22 @@ Yuzuko.test("workers run while the owner is busy", () => {
   assert(later[0] === 0, "terminated");
 });
 
+Yuzuko.test("postMessage to a terminated worker still detaches transfers", () => {
+  const worker = new Worker("data:text/javascript,");
+  worker.terminate();
+  const buffer = new ArrayBuffer(8);
+  worker.postMessage(buffer, [buffer]);
+  assert(buffer.byteLength === 0, "detached");
+
+  const bad = thrown(() => worker.postMessage(globalThis));
+  assert(bad.name === "DataCloneError", bad.name + ": " + bad.message);
+
+  const channel = new MessageChannel();
+  worker.postMessage(channel.port1, [channel.port1]);
+  const again = thrown(() => channel.port1.postMessage(0, [channel.port1]));
+  assert(again.name === "DataCloneError", again.name);
+});
+
 Yuzuko.test("postMessage transfers buffers, ports, and canvases", async () => {
   const worker = new Worker(script("classic.js"));
 
