@@ -429,6 +429,9 @@ pub(crate) struct GpuQuery {
   pub(crate) result: u64,
   pub(crate) active: bool,
   pub(crate) available: bool,
+  /// Ended in the current task. The result becomes available once control
+  /// returns to the event loop.
+  pub(crate) held: bool,
   /// `isQuery` stays false until the first successful begin.
   pub(crate) begun: bool,
 }
@@ -440,6 +443,7 @@ impl GpuQuery {
       result: 0,
       active: false,
       available: false,
+      held: false,
       begun: false,
     }
   }
@@ -546,7 +550,9 @@ pub struct State {
   pub(crate) sampler_units:
     [Option<SamplerKey>; crate::texture::NAMED_TEXTURE_UNITS],
   /// Every entry is a fence that is already signaled.
-  pub(crate) syncs: SlotMap<SyncKey, ()>,
+  /// Whether each sync is signaled. A sync is signaled once control returns
+  /// to the event loop.
+  pub(crate) syncs: SlotMap<SyncKey, bool>,
   pub(crate) queries: SlotMap<QueryKey, GpuQuery>,
   pub(crate) occlusion: Option<QueryKey>,
   pub(crate) occlusion_conservative: Option<QueryKey>,

@@ -22,6 +22,13 @@ function equal(actual: number[], expected: number[], label: string): void {
   assert(actual.join() === expected.join(), `${label} ${actual.join()}`);
 }
 
+/// Returns to the event loop until `done` holds, at most 200 times.
+async function returnToEventLoop(done: () => boolean): Promise<void> {
+  for (let attempt = 0; attempt < 200 && !done(); attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 1));
+  }
+}
+
 function link(
   gl: WebGLRenderingContext,
   vertex: string,
@@ -3789,7 +3796,7 @@ Yuzuko.test("WebGL2 unsigned uniforms, range draws, and block queries", () => {
   equal(read(gl, 1, 1), [0, 0, 255, 255], "block draw");
 });
 
-Yuzuko.test("samplers, syncs, clearBuffer, and fragment outputs", () => {
+Yuzuko.test("samplers, syncs, clearBuffer, and fragment outputs", async () => {
   const gl = new OffscreenCanvas(2, 2).getContext("webgl2", {
     depth: true,
     stencil: true,
@@ -3965,6 +3972,14 @@ Yuzuko.test("samplers, syncs, clearBuffer, and fragment outputs", () => {
 
   const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
   assert(sync && gl.isSync(sync), "sync");
+  assert(gl.clientWaitSync(sync, 0, 0) === gl.TIMEOUT_EXPIRED, "unsignaled");
+  assert(
+    gl.getSyncParameter(sync, gl.SYNC_STATUS) === gl.UNSIGNALED,
+    "status before",
+  );
+  await returnToEventLoop(() =>
+    gl.getSyncParameter(sync, gl.SYNC_STATUS) === gl.SIGNALED
+  );
   assert(gl.clientWaitSync(sync, 0, 0) === gl.ALREADY_SIGNALED, "signaled");
   assert(gl.getParameter(gl.MAX_CLIENT_WAIT_TIMEOUT_WEBGL) === 0, "max wait");
   assert(gl.clientWaitSync(sync, 0, 1) === gl.WAIT_FAILED, "long wait");
@@ -4038,7 +4053,7 @@ Yuzuko.test("transform feedback captures arrays, matrices, and struct fields", (
   assert(gl.getError() === gl.NO_ERROR, "error");
 });
 
-Yuzuko.test("queries, transform feedback, and compressed 3D", () => {
+Yuzuko.test("queries, transform feedback, and compressed 3D", async () => {
   const gl = new OffscreenCanvas(4, 4).getContext("webgl2");
   assert(gl, "context");
   assert(
@@ -4119,20 +4134,28 @@ Yuzuko.test("queries, transform feedback, and compressed 3D", () => {
     gl.getQuery(gl.ANY_SAMPLES_PASSED, gl.CURRENT_QUERY) === null,
     "ended",
   );
+  // A result is available once control returns to the event loop.
+  assert(
+    gl.getQueryParameter(passed, gl.QUERY_RESULT_AVAILABLE) === false,
+    "held",
+  );
+  await returnToEventLoop(() =>
+    gl.getQueryParameter(passed, gl.QUERY_RESULT_AVAILABLE) === true
+  );
   assert(
     gl.getQueryParameter(passed, gl.QUERY_RESULT_AVAILABLE) === true,
     "available",
   );
-  assert(gl.getQueryParameter(passed, gl.QUERY_RESULT) === true, "samples");
+  assert(gl.getQueryParameter(passed, gl.QUERY_RESULT) === 1, "samples");
   assert(
-    gl.getQueryParameter(conservative, gl.QUERY_RESULT) === true,
+    gl.getQueryParameter(conservative, gl.QUERY_RESULT) === 1,
     "conservative",
   );
   const empty = gl.createQuery();
   assert(empty, "empty query");
   gl.beginQuery(gl.ANY_SAMPLES_PASSED, empty);
   gl.endQuery(gl.ANY_SAMPLES_PASSED);
-  assert(gl.getQueryParameter(empty, gl.QUERY_RESULT) === false, "no samples");
+  assert(gl.getQueryParameter(empty, gl.QUERY_RESULT) === 0, "no samples");
   gl.deleteQuery(passed);
   assert(!gl.isQuery(passed), "deleted query");
 

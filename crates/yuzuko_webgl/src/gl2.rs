@@ -27,6 +27,8 @@ const COMPARE_REF_TO_TEXTURE: u32 = 0x884E;
 
 const SYNC_GPU_COMMANDS_COMPLETE: u32 = 0x9117;
 const ALREADY_SIGNALED: u32 = 0x911A;
+const TIMEOUT_EXPIRED: u32 = 0x911B;
+const UNSIGNALED: u32 = 0x9118;
 const OBJECT_TYPE: u32 = 0x9112;
 const SYNC_CONDITION: u32 = 0x9113;
 const SYNC_STATUS: u32 = 0x9114;
@@ -223,7 +225,7 @@ impl Engine {
       self.set_error(INVALID_VALUE);
       return 0;
     }
-    self.draw.syncs.insert(()).data().as_ffi()
+    self.draw.syncs.insert(false).data().as_ffi()
   }
 
   pub fn client_wait_sync(
@@ -247,7 +249,11 @@ impl Engine {
       self.set_error(INVALID_OPERATION);
       return WAIT_FAILED;
     }
-    ALREADY_SIGNALED
+    if self.sync_signaled(sync) {
+      ALREADY_SIGNALED
+    } else {
+      TIMEOUT_EXPIRED
+    }
   }
 
   pub fn wait_sync(&mut self, sync: u64, flags: u32, timeout: f64) {
@@ -278,7 +284,8 @@ impl Engine {
     }
     Some(match pname {
       OBJECT_TYPE => SYNC_FENCE,
-      SYNC_STATUS => SIGNALED,
+      SYNC_STATUS if self.sync_signaled(sync) => SIGNALED,
+      SYNC_STATUS => UNSIGNALED,
       SYNC_CONDITION => SYNC_GPU_COMMANDS_COMPLETE,
       SYNC_FLAGS => 0,
       _ => {
@@ -286,6 +293,29 @@ impl Engine {
         return None;
       }
     })
+  }
+
+  fn sync_signaled(&self, sync: u64) -> bool {
+    self
+      .draw
+      .syncs
+      .get(draw::key::<SyncKey>(sync))
+      .copied()
+      .unwrap_or(false)
+  }
+
+  /// WebGL 2 §5.30 and §5.31: runs once control returns to the event loop.
+  /// Every sync is signaled, and every ended query is available.
+  pub fn release_task_results(&mut self) {
+    for signaled in self.draw.syncs.values_mut() {
+      *signaled = true;
+    }
+    for query in self.draw.queries.values_mut() {
+      if query.held {
+        query.held = false;
+        query.available = true;
+      }
+    }
   }
 
   fn live_sync(&self, sync: u64) -> bool {

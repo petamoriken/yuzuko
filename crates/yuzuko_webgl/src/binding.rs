@@ -3607,13 +3607,15 @@ pub(crate) fn fence_sync(
   condition: u32,
   flags: u32,
 ) -> Js {
-  publish(
+  let sync = publish(
     scope,
     id,
     KIND_SYNC,
     |engine| engine.fence_sync(condition, flags),
     |key| WebGLSync::new(id, key),
-  )
+  );
+  release_after_task(id);
+  sync
 }
 
 pub(crate) fn client_wait_sync(
@@ -3825,6 +3827,26 @@ pub(crate) fn begin_query(
 
 pub(crate) fn end_query(id: u64, target: u32) {
   let _ = host::with_engine(id, |engine| engine.end_query(target));
+  release_after_task(id);
+}
+
+thread_local! {
+  /// Contexts with a release task already queued.
+  static RELEASE_QUEUED: std::cell::RefCell<std::collections::HashSet<u64>> =
+    std::cell::RefCell::new(std::collections::HashSet::new());
+}
+
+/// Queues a task that signals this context's syncs and makes its ended
+/// queries available. The task runs after the current one, so neither
+/// changes before control returns to the event loop.
+fn release_after_task(id: u64) {
+  if !RELEASE_QUEUED.with(|queued| queued.borrow_mut().insert(id)) {
+    return;
+  }
+  yuzuko_core::enqueue(move |_scope| {
+    RELEASE_QUEUED.with(|queued| queued.borrow_mut().remove(&id));
+    let _ = host::with_engine(id, |engine| engine.release_task_results());
+  });
 }
 
 pub(crate) fn get_query(

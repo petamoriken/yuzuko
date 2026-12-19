@@ -82,6 +82,7 @@ impl Engine {
     stored.result = 0;
     stored.active = true;
     stored.available = false;
+    stored.held = false;
     stored.begun = true;
     self.set_query_slot(target, Some(key));
   }
@@ -102,7 +103,7 @@ impl Engine {
     self.set_query_slot(target, None);
     if let Some(stored) = self.draw.queries.get_mut(key) {
       stored.active = false;
-      stored.available = true;
+      stored.held = true;
     }
   }
 
@@ -143,10 +144,12 @@ impl Engine {
     if pname == QUERY_RESULT_AVAILABLE {
       return QueryRead::Bool(stored.available && !stored.active);
     }
+    // WebGL 2 §5.31: QUERY_RESULT is a GLuint. An occlusion query reports
+    // 1 when any sample passed.
     if stored.target == Some(TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN) {
       QueryRead::Uint(u32::try_from(stored.result).unwrap_or(u32::MAX))
     } else {
-      QueryRead::Bool(stored.result > 0)
+      QueryRead::Uint(u32::from(stored.result > 0))
     }
   }
 

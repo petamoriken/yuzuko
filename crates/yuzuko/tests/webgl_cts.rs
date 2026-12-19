@@ -464,6 +464,7 @@ const ENROLLED: &[&str] = &[
   "conformance2/state/gl-get-calls.html",
   "conformance2/state/gl-object-get-calls.html",
   "conformance2/samplers/samplers.html",
+  "conformance2/sync/sync-webgl-specific.html",
   "conformance2/uniforms/gl-uniform-arrays-sub-source.html",
   "conformance2/uniforms/incompatible-texture-type-for-sampler.html",
   "conformance2/uniforms/query-uniform-blocks-after-shader-detach.html",
@@ -482,6 +483,9 @@ const ENROLLED: &[&str] = &[
   "conformance2/textures/misc/tex-base-level-bug.html",
   "conformance2/textures/misc/tex-mipmap-levels.html",
   "conformance2/extensions/webgl-stencil-texturing.html",
+  "conformance2/query/occlusion-query.html",
+  "conformance2/query/occlusion-query-scissor.html",
+  "conformance2/query/query.html",
 ];
 
 const PLATFORMS: [Platform; 3] =
