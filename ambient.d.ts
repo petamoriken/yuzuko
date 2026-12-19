@@ -78,6 +78,14 @@ declare namespace Yuzuko {
     function mediaListCount(window: Window): number;
 
     /**
+     * The number of `MessagePort` objects this realm still tracks.
+     *
+     * A port script has dropped is removed once it has no `message` or
+     * `messageerror` listener and no queued message or message error.
+     */
+    function messagePortCount(): number;
+
+    /**
      * The number of `AccessibleNode` objects whose weak handles this realm
      * still holds.
      */

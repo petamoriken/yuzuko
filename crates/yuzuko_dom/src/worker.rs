@@ -172,8 +172,8 @@ fn deliver_port(
   ports: &[u64],
 ) {
   match received_message(scope, parcel, ports) {
-    Some(queued) => receive_port_message(port, queued),
-    None => fail_port_message(port),
+    Some(queued) => receive_port_message(scope, port, queued),
+    None => fail_port_message(scope, port),
   }
 }
 

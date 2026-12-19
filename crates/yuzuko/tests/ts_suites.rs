@@ -179,6 +179,17 @@ fn udp() {
 
 #[test]
 #[cfg(feature = "window")]
+fn message_ports_are_collected() {
+  run(Suite {
+    file: "message/message_port_test.ts",
+    flags: ALL,
+    env: &[("YUZUKO_TEST_INPUT", "1")],
+    passed: 3,
+  });
+}
+
+#[test]
+#[cfg(feature = "window")]
 fn wake_lock() {
   run(Suite {
     file: "window/wake_lock_test.ts",

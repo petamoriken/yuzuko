@@ -24,6 +24,9 @@ pub fn install(scope: &mut v8::PinScope) {
   let count = v8::Function::new(scope, media_list_count).expect("count");
   let name = v8::String::new(scope, "mediaListCount").unwrap();
   api.set(scope, name.into(), count.into());
+  let ports = v8::Function::new(scope, message_port_count).expect("ports");
+  let name = v8::String::new(scope, "messagePortCount").unwrap();
+  api.set(scope, name.into(), ports.into());
   #[cfg(feature = "accessibility")]
   {
     let nodes = v8::Function::new(scope, accessible_node_count).expect("nodes");
@@ -93,6 +96,17 @@ fn collect_garbage(
   _ret: v8::ReturnValue,
 ) {
   scope.low_memory_notification();
+}
+
+/// `MessagePort` objects this realm still tracks.
+fn message_port_count(
+  _scope: &mut v8::PinScope,
+  _args: v8::FunctionCallbackArguments,
+  mut ret: v8::ReturnValue,
+) {
+  let count =
+    u32::try_from(yuzuko_dom::message_port_count()).unwrap_or(u32::MAX);
+  ret.set_uint32(count);
 }
 
 /// The `MediaQueryList`s `window` still holds and that are still alive.

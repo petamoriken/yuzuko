@@ -30,7 +30,15 @@ struct PortState {
   peer: Option<u64>,
   started: bool,
   closed: bool,
-  wrapper: Option<v8::Global<v8::Object>>,
+  /// Does not keep the wrapper alive. The finalizer drops this state when
+  /// the wrapper is collected.
+  wrapper: Option<v8::Weak<v8::Object>>,
+  /// Roots the wrapper while a `message` or `messageerror` listener is
+  /// registered, while a started port still has a queued message or message
+  /// error, or while a same-agent move has not been read back yet.
+  keep: Option<v8::Global<v8::Object>>,
+  /// `keep` is only the same-agent move. Cleared once that port is read.
+  anchored: bool,
   /// Deserialization failures waiting for `deliver`.
   failures: u32,
   queue: VecDeque<Queued>,
@@ -116,6 +124,170 @@ pub(crate) fn clear() {
   EARLY_FAILURES.with(|slot| slot.borrow_mut().clear());
   READ_PORTS.with(|slot| slot.borrow_mut().clear());
   CAPTURE_PORTS.with(|cell| cell.set(false));
+  // A port published to another agent keeps that agent's entry.
+  if let Some(agent) = yuzuko_core::try_agent_id() {
+    PORT_AGENT
+      .lock()
+      .expect("port agents")
+      .retain(|_, owner| *owner != agent);
+  }
+}
+
+/// Ports this realm still tracks. Collected wrappers are removed.
+pub fn message_port_count() -> usize {
+  PORTS.with(|slot| slot.borrow().len())
+}
+
+fn remember_port(
+  scope: &mut v8::PinScope,
+  id: u64,
+  wrapper: v8::Local<v8::Object>,
+) {
+  let unit: &mut v8::PinScope<'_, '_, ()> = &mut *scope;
+  let isolate: &mut v8::Isolate = &mut *unit;
+  let weak = v8::Weak::with_guaranteed_finalizer(
+    isolate,
+    wrapper,
+    Box::new(move || release_collected_port(id)),
+  );
+  PORTS.with(|slot| {
+    if let Some(state) = slot.borrow_mut().get_mut(&id) {
+      state.wrapper = Some(weak);
+    }
+  });
+}
+
+fn release_collected_port(id: u64) {
+  let peer = PORTS
+    .with(|slot| slot.borrow_mut().remove(&id).and_then(|state| state.peer));
+  if let Some(peer) = peer {
+    PORTS.with(|slot| {
+      let mut ports = slot.borrow_mut();
+      if let Some(state) = ports.get_mut(&peer)
+        && state.peer == Some(id)
+      {
+        state.peer = None;
+      }
+    });
+  }
+  // A cross-agent move reuses this id and points `PORT_AGENT` at the
+  // destination. The source wrapper's finalizer must leave that entry.
+  if let Some(agent) = yuzuko_core::try_agent_id() {
+    let mut agents = PORT_AGENT.lock().expect("port agents");
+    if agents.get(&id).copied() == Some(agent) {
+      agents.remove(&id);
+    }
+  }
+  MOVED_PORTS.with(|slot| {
+    slot
+      .borrow_mut()
+      .retain(|old, new| *old != id && *new != id);
+  });
+}
+
+fn port_local<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  id: u64,
+) -> Option<v8::Local<'s, v8::Object>> {
+  let weak = PORTS.with(|slot| {
+    slot
+      .borrow()
+      .get(&id)
+      .and_then(|state| state.wrapper.clone())
+  })?;
+  let view: &v8::PinScope<'s, '_, ()> = scope;
+  weak.to_local(view)
+}
+
+fn port_global(
+  scope: &mut v8::PinScope,
+  id: u64,
+) -> Option<v8::Global<v8::Object>> {
+  port_local(scope, id).map(|local| v8::Global::new(scope, local))
+}
+
+fn port_listens(
+  scope: &mut v8::PinScope,
+  object: v8::Local<v8::Object>,
+) -> bool {
+  let Some(port) =
+    (unsafe { yuzuko_core::op::host_ref::<MessagePort>(scope, object) })
+  else {
+    return false;
+  };
+  let target = &port.get().base;
+  target.listens_for("message") || target.listens_for("messageerror")
+}
+
+/// A `message` or `messageerror` listener, or a started queue, keeps the port
+/// after script drops its reference. Otherwise the weak handle can collect it.
+fn refresh_keep(scope: &mut v8::PinScope, id: u64) {
+  let (closed, anchored, queued, has_keep, weak) = PORTS.with(|slot| {
+    let ports = slot.borrow();
+    let Some(state) = ports.get(&id) else {
+      return (true, false, false, false, None);
+    };
+    let queued =
+      state.started && (!state.queue.is_empty() || state.failures > 0);
+    (
+      state.closed,
+      state.anchored,
+      queued,
+      state.keep.is_some(),
+      state.wrapper.clone(),
+    )
+  });
+  let local = weak.as_ref().and_then(|weak| {
+    let view: &v8::PinScope<'_, '_, ()> = scope;
+    weak.to_local(view)
+  });
+  let listening =
+    !closed && local.is_some_and(|object| port_listens(scope, object));
+  let needs = anchored || listening || (!closed && queued);
+  if needs && has_keep {
+    return;
+  }
+  if !needs {
+    PORTS.with(|slot| {
+      if let Some(state) = slot.borrow_mut().get_mut(&id) {
+        state.keep = None;
+      }
+    });
+    return;
+  }
+  let Some(local) = local else {
+    return;
+  };
+  let global = v8::Global::new(scope, local);
+  PORTS.with(|slot| {
+    if let Some(state) = slot.borrow_mut().get_mut(&id)
+      && state.keep.is_none()
+    {
+      state.keep = Some(global);
+    }
+  });
+}
+
+fn release_anchor(scope: &mut v8::PinScope, id: u64) {
+  PORTS.with(|slot| {
+    if let Some(state) = slot.borrow_mut().get_mut(&id) {
+      state.anchored = false;
+    }
+  });
+  refresh_keep(scope, id);
+}
+
+/// `addEventListener` / `removeEventListener` for `message` or `messageerror`.
+pub(crate) fn note_port_listeners(
+  scope: &mut v8::PinScope,
+  object: v8::Local<v8::Object>,
+) {
+  let Some(port) =
+    (unsafe { yuzuko_core::op::host_ref::<MessagePort>(scope, object) })
+  else {
+    return;
+  };
+  refresh_keep(scope, port.get().id);
 }
 
 pub(crate) fn message_event_for<'s>(
@@ -246,14 +418,14 @@ pub(crate) fn receive_transferred_port(
   // A same-agent transfer writes the source id. The moved port is the new one.
   let id =
     MOVED_PORTS.with(|slot| slot.borrow().get(&id).copied().unwrap_or(id));
-  PORTS
-    .with(|slot| {
-      slot
-        .borrow()
-        .get(&id)
-        .and_then(|state| state.wrapper.clone())
-    })
-    .ok_or(())
+  let global = port_global(scope, id).ok_or(())?;
+  PORTS.with(|slot| {
+    if let Some(state) = slot.borrow_mut().get_mut(&id) {
+      state.anchored = false;
+    }
+  });
+  refresh_keep(scope, id);
+  Ok(global)
 }
 
 fn write_port_clone(
@@ -328,6 +500,8 @@ fn move_port_cross(scope: &mut v8::PinScope, old_id: u64) -> Result<u64, ()> {
     }
     let peer = state.peer.take().ok_or(())?;
     state.closed = true;
+    state.anchored = false;
+    state.keep = None;
     state.queue.clear();
     Ok((Some(peer), state.started))
   })?;
@@ -399,6 +573,8 @@ fn install_moved_port(
         started: false,
         closed: false,
         wrapper: None,
+        keep: None,
+        anchored: false,
         failures,
         queue,
       },
@@ -415,16 +591,11 @@ fn install_moved_port(
       },
     )
   };
-  let stored = v8::Global::new(scope, wrapper);
-  PORTS.with(|slot| {
-    if let Some(state) = slot.borrow_mut().get_mut(&ticket.id) {
-      state.wrapper = Some(v8::Global::clone(&stored));
-    }
-  });
+  remember_port(scope, ticket.id, wrapper);
   if ticket.started {
-    start_port(ticket.id);
+    start_port(scope, ticket.id);
   }
-  stored
+  v8::Global::new(scope, wrapper)
 }
 
 /// Deserializes a parcel posted to a port and installs the ports its
@@ -450,7 +621,11 @@ pub(crate) fn received_message(
   })
 }
 
-pub(crate) fn receive_port_message(id: u64, queued: Queued) {
+pub(crate) fn receive_port_message(
+  scope: &mut v8::PinScope,
+  id: u64,
+  queued: Queued,
+) {
   let started = PORTS.with(|slot| {
     let mut ports = slot.borrow_mut();
     let state = ports.get_mut(&id)?;
@@ -466,12 +641,15 @@ pub(crate) fn receive_port_message(id: u64, queued: Queued) {
         slot.borrow_mut().entry(id).or_default().push(queued);
       });
     }
-    Some(true) => schedule(id),
+    Some(true) => {
+      refresh_keep(scope, id);
+      schedule(id);
+    }
     Some(false) => {}
   }
 }
 
-pub(crate) fn fail_port_message(id: u64) {
+pub(crate) fn fail_port_message(scope: &mut v8::PinScope, id: u64) {
   let started = PORTS.with(|slot| {
     let mut ports = slot.borrow_mut();
     let state = ports.get_mut(&id)?;
@@ -490,7 +668,10 @@ pub(crate) fn fail_port_message(id: u64) {
         *count = next;
       });
     }
-    Some(true) => schedule(id),
+    Some(true) => {
+      refresh_keep(scope, id);
+      schedule(id);
+    }
     Some(false) => {}
   }
 }
@@ -509,6 +690,8 @@ fn moved_port(scope: &mut v8::PinScope, old_id: u64) -> Result<u64, ()> {
     }
     let peer = state.peer.take().ok_or(())?;
     state.closed = true;
+    state.anchored = false;
+    state.keep = None;
     let queue = std::mem::take(&mut state.queue);
     let failures = state.failures;
     state.failures = 0;
@@ -529,6 +712,8 @@ fn moved_port(scope: &mut v8::PinScope, old_id: u64) -> Result<u64, ()> {
         started: false,
         closed: false,
         wrapper: None,
+        keep: None,
+        anchored: false,
         failures,
         queue,
       },
@@ -545,11 +730,14 @@ fn moved_port(scope: &mut v8::PinScope, old_id: u64) -> Result<u64, ()> {
       },
     )
   };
+  remember_port(scope, new_id, wrapper);
   PORTS.with(|slot| {
     if let Some(state) = slot.borrow_mut().get_mut(&new_id) {
-      state.wrapper = Some(v8::Global::new(scope, wrapper));
+      state.anchored = true;
+      state.keep = Some(v8::Global::new(scope, wrapper));
     }
   });
+  yuzuko_core::enqueue(move |scope| release_anchor(scope, new_id));
   MOVED_PORTS.with(|slot| slot.borrow_mut().insert(old_id, new_id));
   Ok(new_id)
 }
@@ -670,13 +858,14 @@ impl MessagePort {
       state.started
     });
     if started {
+      refresh_keep(scope, peer);
       schedule(peer);
     }
     Ok(())
   }
 
-  fn start(&self, _scope: &mut v8::PinScope) {
-    start_port(self.id);
+  fn start(&self, scope: &mut v8::PinScope) {
+    start_port(scope, self.id);
   }
 
   fn close(&self) {
@@ -684,6 +873,8 @@ impl MessagePort {
       let mut ports = slot.borrow_mut();
       let state = ports.get_mut(&self.id)?;
       state.closed = true;
+      state.anchored = false;
+      state.keep = None;
       state.peer.take()
     });
     if let Some(peer) = peer {
@@ -1089,7 +1280,7 @@ pub(crate) fn note_message_handler(
   object: v8::Local<v8::Object>,
   type_name: &str,
 ) {
-  if type_name != "message" {
+  if type_name != "message" && type_name != "messageerror" {
     return;
   }
   let Some(host) =
@@ -1097,22 +1288,32 @@ pub(crate) fn note_message_handler(
   else {
     return;
   };
-  start_port(host.get().id);
+  let id = host.get().id;
+  if type_name == "message" {
+    start_port(scope, id);
+  } else {
+    refresh_keep(scope, id);
+  }
 }
 
-fn start_port(id: u64) {
-  let started = PORTS.with(|slot| {
+fn start_port(scope: &mut v8::PinScope, id: u64) {
+  let schedule_now = PORTS.with(|slot| {
     let mut ports = slot.borrow_mut();
     let Some(state) = ports.get_mut(&id) else {
       return false;
     };
-    if state.closed || state.started {
+    if state.closed {
+      return false;
+    }
+    let pending = !state.queue.is_empty() || state.failures > 0;
+    if state.started {
       return false;
     }
     state.started = true;
-    !state.queue.is_empty() || state.failures > 0
+    pending
   });
-  if started {
+  refresh_keep(scope, id);
+  if schedule_now {
     schedule(id);
   }
 }
@@ -1138,6 +1339,8 @@ fn entangled<'s>(
         started: false,
         closed: false,
         wrapper: None,
+        keep: None,
+        anchored: false,
         failures: 0,
         queue: VecDeque::new(),
       },
@@ -1149,6 +1352,8 @@ fn entangled<'s>(
         started: false,
         closed: false,
         wrapper: None,
+        keep: None,
+        anchored: false,
         failures: 0,
         queue: VecDeque::new(),
       },
@@ -1174,15 +1379,8 @@ fn entangled<'s>(
       },
     )
   };
-  PORTS.with(|slot| {
-    let mut ports = slot.borrow_mut();
-    if let Some(state) = ports.get_mut(&first_id) {
-      state.wrapper = Some(v8::Global::new(scope, first));
-    }
-    if let Some(state) = ports.get_mut(&second_id) {
-      state.wrapper = Some(v8::Global::new(scope, second));
-    }
-  });
+  remember_port(scope, first_id, first);
+  remember_port(scope, second_id, second);
   (first, second)
 }
 
@@ -1204,27 +1402,20 @@ fn deliver(scope: &mut v8::PinScope, id: u64) {
     state.failures = 0;
     (pending, failures)
   });
-  let wrapper = PORTS.with(|slot| {
-    slot
-      .borrow()
-      .get(&id)
-      .and_then(|state| state.wrapper.clone())
-  });
-  let Some(wrapper) = wrapper else {
+  let Some(wrapper) = port_local(scope, id) else {
     return;
   };
   for queued in pending {
-    let target = v8::Local::new(scope, &wrapper);
     adopt_shared_buffers(scope, id, &queued.data);
     let event =
       message_event(scope, "message", &queued.data, &queued.ports, "");
-    let _ = target::dispatch(scope, target, event);
+    let _ = target::dispatch(scope, wrapper, event);
   }
   for _ in 0..failures {
-    let target = v8::Local::new(scope, &wrapper);
     let event = message_error_event(scope);
-    let _ = target::dispatch(scope, target, event);
+    let _ = target::dispatch(scope, wrapper, event);
   }
+  refresh_keep(scope, id);
 }
 
 /// `instanceof SharedArrayBuffer` walks the receiver realm's prototype.
@@ -1236,16 +1427,9 @@ fn adopt_shared_buffers(
   id: u64,
   data: &v8::Global<v8::Value>,
 ) {
-  let wrapper = PORTS.with(|slot| {
-    slot
-      .borrow()
-      .get(&id)
-      .and_then(|state| state.wrapper.clone())
-  });
-  let Some(wrapper) = wrapper else {
+  let Some(wrapper) = port_local(scope, id) else {
     return;
   };
-  let wrapper = v8::Local::new(scope, wrapper);
   let Some(host) =
     (unsafe { yuzuko_core::op::host_ref::<MessagePort>(scope, wrapper) })
   else {

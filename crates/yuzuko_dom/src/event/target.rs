@@ -499,6 +499,9 @@ pub(crate) fn remove_listener(
     if type_name == "abort" {
       abort::sync_observers(scope, target);
     }
+    if type_name == "message" || type_name == "messageerror" {
+      crate::message::note_port_listeners(scope, target);
+    }
     return Ok(());
   }
   if util::is_global(scope, target) {
@@ -647,6 +650,9 @@ fn attach(
     }
     if type_name == "abort" {
       abort::sync_observers(scope, target);
+    }
+    if type_name == "message" || type_name == "messageerror" {
+      crate::message::note_port_listeners(scope, target);
     }
     return Ok(());
   }

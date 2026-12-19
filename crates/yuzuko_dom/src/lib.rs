@@ -39,6 +39,7 @@ pub use event::{
 };
 pub use geom::{DomMatrix, Matrix, read_canvas_transform};
 pub use message::entangled_ports;
+pub use message::message_port_count;
 
 use std::sync::Once;
 
