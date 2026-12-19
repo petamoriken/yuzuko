@@ -24,6 +24,7 @@ mod query;
 mod texformat;
 mod texture;
 mod unpack;
+mod varying;
 
 use std::sync::Once;
 

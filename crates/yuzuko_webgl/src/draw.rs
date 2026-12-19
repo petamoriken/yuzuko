@@ -1267,14 +1267,30 @@ impl Engine {
       self.fail_link(program_key, &message);
       return;
     }
-    let vs_ir = match glsl::parse_naga(&vs_source, Stage::Vertex) {
+    // A point list takes one inter-stage location, so every draw leaves
+    // one free.
+    let budget = self
+      .device
+      .limits()
+      .max_inter_stage_shader_variables
+      .saturating_sub(1);
+    let (render_vs, render_fs) =
+      match crate::varying::pack(&vs_source, &fs_source, budget) {
+        Ok(Some(packed)) => packed,
+        Ok(None) => (vs_source.clone(), fs_source.clone()),
+        Err(error) => {
+          self.fail_link(program_key, &error);
+          return;
+        }
+      };
+    let vs_ir = match glsl::parse_naga(&render_vs, Stage::Vertex) {
       Ok(module) => module,
       Err(error) => {
         self.fail_link(program_key, &error);
         return;
       }
     };
-    let fs_ir = match glsl::parse_naga(&fs_source, Stage::Fragment) {
+    let fs_ir = match glsl::parse_naga(&render_fs, Stage::Fragment) {
       Ok(module) => module,
       Err(error) => {
         self.fail_link(program_key, &error);
@@ -1324,8 +1340,8 @@ impl Engine {
         source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(fs_ir)),
       })
     });
-    let fs_no_depth = if fs_source.contains("gl_FragDepth") {
-      let flat = glsl::discard_frag_depth(&fs_source);
+    let fs_no_depth = if render_fs.contains("gl_FragDepth") {
+      let flat = glsl::discard_frag_depth(&render_fs);
       let ir = match glsl::parse_naga(&flat, Stage::Fragment) {
         Ok(module) => module,
         Err(error) => {

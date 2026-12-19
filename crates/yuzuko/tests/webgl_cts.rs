@@ -461,6 +461,7 @@ const ENROLLED: &[&str] = &[
   "conformance2/renderbuffers/framebuffer-object-attachment.html",
   "conformance2/renderbuffers/framebuffer-test.html",
   "conformance2/state/gl-getstring.html",
+  "conformance2/state/gl-get-calls.html",
   "conformance2/state/gl-object-get-calls.html",
   "conformance2/samplers/samplers.html",
   "conformance2/uniforms/gl-uniform-arrays-sub-source.html",

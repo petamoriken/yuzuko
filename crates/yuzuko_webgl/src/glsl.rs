@@ -1539,7 +1539,11 @@ fn is_ident_continue(byte: u8) -> bool {
   byte.is_ascii_alphanumeric() || byte == b'_'
 }
 
-const MAX_VARYING_VECTORS: u32 = 8;
+/// `MAX_VARYING_VECTORS`: 8 on WebGL 1 and 15, the OpenGL ES 3.0 minimum,
+/// on WebGL 2.
+pub(crate) fn max_varying_vectors(webgl2: bool) -> u32 {
+  if webgl2 { 15 } else { 8 }
+}
 
 struct VaryingSlot {
   columns: u32,
@@ -1579,10 +1583,11 @@ fn directive_macros(
 }
 
 /// GLSL ES 1.00 appendix A, section 7, with the WebGL rule that a `mat2`
-/// occupies two complete rows. `MAX_VARYING_VECTORS` is 8.
+/// occupies two complete rows, against `max_varying_vectors`.
 fn reject_varying_packing(
   fragment: &str,
   caps: ShaderCaps,
+  webgl2: bool,
 ) -> Result<(), String> {
   let tokens = tokenize(fragment)?;
   let mut macros = directive_macros(&tokens, caps);
@@ -1612,7 +1617,7 @@ fn reject_varying_packing(
     }
     i += 1;
   }
-  if pack_varyings(&slots) {
+  if pack_slots(&slots, max_varying_vectors(webgl2) as usize) {
     Ok(())
   } else {
     Err("varyings exceed MAX_VARYING_VECTORS".to_string())
@@ -1767,10 +1772,6 @@ fn varying_element_shape(ty: &TypeKind) -> Option<(u32, u32)> {
     }
     TypeKind::Sampler(_) | TypeKind::Struct => None,
   }
-}
-
-fn pack_varyings(slots: &[VaryingSlot]) -> bool {
-  pack_slots(slots, MAX_VARYING_VECTORS as usize)
 }
 
 const MAX_UNIFORM_VECTORS: u32 = 256;
@@ -2030,7 +2031,7 @@ fn link_sources_unguarded(
       return Err(format!("varying {name} is declared with two types"));
     }
   }
-  reject_varying_packing(fragment, fragment_caps)?;
+  reject_varying_packing(fragment, fragment_caps, webgl2)?;
   reject_uniform_packing(vertex, false, vertex_caps)?;
   reject_uniform_packing(fragment, false, fragment_caps)?;
   parse_naga(&vs.source, Stage::Vertex)?;

@@ -3297,7 +3297,7 @@ fn parameter_limit(
     0x8B4C => number!(snap.max_vertex_textures),
     0x8B4D => number!(snap.max_combined_textures),
     0x8DFB | 0x8DFD => number!(256),
-    0x8DFC => number!(8),
+    0x8DFC => number!(crate::glsl::max_varying_vectors(webgl2)),
     0x8B4A | 0x8B49 => number!(1024),
     0x0D52..=0x0D57 => {
       number!(snap.draw_bits[(pname - 0x0D52) as usize].max(0) as u32)
@@ -3348,8 +3348,10 @@ fn parameter_limit(
     // Draw calls take any count; these are advisory.
     0x80E8 | 0x80E9 if webgl2 => number!(i32::MAX as u32),
     0x9111 | 0x9247 if webgl2 => number!(0),
-    // Eight varying vectors, below the ES 3.0 minimum of 15.
-    0x8B4B | 0x9122 | 0x9125 if webgl2 => number!(32),
+    // Four components for each varying vector, and gl_Position beside
+    // them on the vertex side.
+    0x8B4B | 0x9125 if webgl2 => number!(60),
+    0x9122 if webgl2 => number!(64),
     0x8904 if webgl2 => js_i32(scope, -8),
     0x8905 if webgl2 => js_i32(scope, 7),
     0x8A30 if webgl2 => number!(16384),

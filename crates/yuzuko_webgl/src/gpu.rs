@@ -299,6 +299,9 @@ fn device_limits(adapter: &wgpu::Adapter) -> wgpu::Limits {
     supported.max_texture_dimension_1d.min(4096);
   wanted.max_texture_dimension_2d =
     supported.max_texture_dimension_2d.min(4096);
+  // Varyings past these locations are packed into fewer of them.
+  wanted.max_inter_stage_shader_variables =
+    supported.max_inter_stage_shader_variables;
   // WebGL 2 reads 12 uniform blocks per stage, and the default uniforms
   // and the integer sampler state take two more.
   wanted.max_uniform_buffers_per_shader_stage =

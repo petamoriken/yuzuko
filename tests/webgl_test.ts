@@ -5671,3 +5671,77 @@ Yuzuko.test("WebGL 2 reports the ES 3.0 uniform block limits", () => {
   gl.bindBufferBase(gl.UNIFORM_BUFFER, 24, buffer);
   assert(gl.getError() === gl.INVALID_VALUE, "base 24");
 });
+
+Yuzuko.test("varyings past the device's locations are packed", () => {
+  for (const [version, count] of [["webgl", 32], ["webgl2", 60]] as const) {
+    const canvas = new OffscreenCanvas(1, 1);
+    const gl = version === "webgl"
+      ? canvas.getContext("webgl")
+      : canvas.getContext("webgl2");
+    assert(gl, version);
+    const declarations = Array.from(
+      { length: count },
+      (_, index) => `varying float v${index};`,
+    ).join("\n");
+    const writes = Array.from(
+      { length: count },
+      (_, index) => `v${index} = ${index}.0;`,
+    ).join(" ");
+    const sum = Array.from({ length: count }, (_, index) => `v${index}`)
+      .join(" + ");
+    const program = link(
+      gl,
+      `${declarations}\nvoid main() { ${writes} gl_Position = vec4(0, 0, 0, 1); gl_PointSize = 1.0; }`,
+      `precision highp float;\n${declarations}\nvoid main() { gl_FragColor = vec4((${sum}) / 2000.0); }`,
+    );
+    gl.useProgram(program);
+    gl.drawArrays(gl.POINTS, 0, 1);
+    assert(gl.getError() === gl.NO_ERROR, `${version} draw`);
+    const pixel = new Uint8Array(4);
+    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+    const expected = Math.round((count * (count - 1)) / 2 / 2000 * 255);
+    const red = pixel[0] ?? 0;
+    assert(Math.abs(red - expected) <= 1, `${version} ${red} ${expected}`);
+  }
+  const gl = new OffscreenCanvas(1, 1).getContext("webgl2");
+  assert(gl, "context");
+  assert(gl.getParameter(gl.MAX_VARYING_VECTORS) === 15, "vectors");
+  assert(gl.getParameter(gl.MAX_VARYING_COMPONENTS) === 60, "components");
+  const integers = Array.from(
+    { length: 20 },
+    (_, index) => `flat out int i${index};`,
+  ).join("\n");
+  const floats = Array.from(
+    { length: 20 },
+    (_, index) => `out float f${index};`,
+  ).join("\n");
+  const program = link(
+    gl,
+    `#version 300 es\n${integers}\n${floats}\nout mat2 m;\nvoid main() { ${
+      Array.from({ length: 20 }, (_, i) => `i${i} = ${i}; f${i} = 0.5;`)
+        .join(" ")
+    } m = mat2(1.0, 2.0, 3.0, 4.0); gl_Position = vec4(0, 0, 0, 1); gl_PointSize = 1.0; }`,
+    `#version 300 es\nprecision highp float;\n${
+      integers.replaceAll("out", "in")
+    }\n${
+      floats.replaceAll("out", "in")
+    }\nin mat2 m;\nout ivec4 o;\nvoid main() { o = ivec4(i19 + i7, int(f3 * 4.0), int(m[1][0]), int(m[0][1])); }`,
+  );
+  const texture = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32I, 1, 1);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, gl.createFramebuffer());
+  gl.framebufferTexture2D(
+    gl.FRAMEBUFFER,
+    gl.COLOR_ATTACHMENT0,
+    gl.TEXTURE_2D,
+    texture,
+    0,
+  );
+  gl.useProgram(program);
+  gl.drawArrays(gl.POINTS, 0, 1);
+  assert(gl.getError() === gl.NO_ERROR, "mixed draw");
+  const pixel = new Int32Array(4);
+  gl.readPixels(0, 0, 1, 1, gl.RGBA_INTEGER, gl.INT, pixel);
+  equal([...pixel], [26, 2, 3, 2], "mixed");
+});
