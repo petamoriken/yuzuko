@@ -816,7 +816,14 @@ fn tail(text: &str, lines: usize) -> String {
 fn load_page(file: &Path, key: &str) -> Result<Page, String> {
   let html = fs::read_to_string(file)
     .map_err(|error| format!("read {}: {error}", file.display()))?;
-  let html = html.trim_start_matches('\u{feff}');
+  // HTML replaces CR LF and CR with LF before parsing. A shader's first
+  // line is then `#version 300 es`, which is what the conformance harness
+  // compares against when it picks the default vertex shader.
+  let html = html
+    .trim_start_matches('\u{feff}')
+    .replace("\r\n", "\n")
+    .replace('\r', "\n");
+  let html = html.as_str();
   let base = file.parent().ok_or("html has no directory")?;
   let mut title = String::new();
   let mut canvases = Vec::new();
@@ -1762,6 +1769,27 @@ void main() { gl_Position = a; }
     assert!(page.nodes[0].text.contains("gl_Position"));
     assert!(!page.source.contains("gl_Position"));
     assert!(page.source.contains("var inline"));
+    let _ = fs::remove_dir_all(&dir);
+  }
+
+  #[test]
+  fn a_shader_script_loses_carriage_returns() {
+    let dir = std::env::temp_dir()
+      .join(format!("yuzuko-webgl-crlf-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let html = "\u{feff}<script id=\"f\" type=\"x-shader/x-fragment\">#version 300 es\r\nvoid main() {\r}\n</script>\r\n<script>var inline = 1;\r\n</script>\n";
+    let file = dir.join("case.html");
+    fs::write(&file, html).unwrap();
+    let page = load_page(&file, "conformance2/glsl3/case.html").unwrap();
+    assert_eq!(page.nodes.len(), 1);
+    assert!(!page.nodes[0].text.contains('\r'), "{}", page.nodes[0].text);
+    assert_eq!(
+      page.nodes[0].text.split('\n').next(),
+      Some("#version 300 es")
+    );
+    assert!(!page.source.contains('\r'), "{}", page.source);
+    assert!(page.source.contains("var inline = 1;\n"));
     let _ = fs::remove_dir_all(&dir);
   }
 
