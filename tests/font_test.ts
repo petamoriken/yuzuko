@@ -476,3 +476,23 @@ Yuzuko.test("queryLocalFonts returns sorted FontData", async () => {
     `local(${JSON.stringify(sample.postscriptName.toUpperCase())})`,
   );
 });
+
+Yuzuko.test("FontFace load ignores a replaced fetch", async () => {
+  let calls = 0;
+  const replaced = globalThis.fetch;
+  globalThis.fetch = () => {
+    calls += 1;
+    return Promise.reject(new Error("replaced"));
+  };
+  try {
+    const face = new FontFace(
+      "YuzukoCaptured",
+      new URL("YuzukoTest.ttf", fonts).href,
+    );
+    const loaded = await face.load();
+    assert(loaded.status === "loaded", loaded.status);
+    assert(calls === 0, `replaced fetch ${calls}`);
+  } finally {
+    globalThis.fetch = replaced;
+  }
+});

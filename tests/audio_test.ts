@@ -1766,6 +1766,27 @@ Yuzuko.test("an AudioWorklet constructor ignores replaced intrinsics", async () 
   }
 });
 
+Yuzuko.test("AudioWorklet addModule ignores a replaced fetch", async () => {
+  let calls = 0;
+  const replaced = globalThis.fetch;
+  globalThis.fetch = () => {
+    calls += 1;
+    return Promise.reject(new Error("replaced"));
+  };
+  const context = new AudioContext();
+  try {
+    const script = new URL(
+      "./fixtures/audio/module-processor.js",
+      import.meta.url,
+    );
+    await context.audioWorklet.addModule(script.href);
+    assert(calls === 0, `replaced fetch ${calls}`);
+  } finally {
+    globalThis.fetch = replaced;
+    await context.close();
+  }
+});
+
 Yuzuko.test("AudioWorklet addModule evaluates a module", async () => {
   const context = new AudioContext();
   try {

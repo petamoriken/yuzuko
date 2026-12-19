@@ -2574,10 +2574,10 @@ fn call_fetch<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   url: &str,
 ) -> Result<v8::Local<'s, v8::Promise>, ()> {
+  // Captured before user code. A later `globalThis.fetch` is not the loader.
+  let function =
+    yuzuko_core::intrinsics::intrinsic_function(scope, "fetch").ok_or(())?;
   let global = scope.get_current_context().global(scope);
-  let key = v8::String::new(scope, "fetch").ok_or(())?;
-  let value = global.get(scope, key.into()).ok_or(())?;
-  let function = v8::Local::<v8::Function>::try_from(value).map_err(|_| ())?;
   let argument = v8::String::new(scope, url).ok_or(())?;
   let result = function
     .call(scope, global.into(), &[argument.into()])

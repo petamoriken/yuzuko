@@ -1293,16 +1293,13 @@ fn start_fetch(
       },
     );
   });
+  // Captured before user code. A later `globalThis.fetch` is not the loader.
+  let Some(fetch) = yuzuko_core::intrinsics::intrinsic_function(scope, "fetch")
+  else {
+    fail_job(scope, id, "NetworkError", "fetch is unavailable");
+    return;
+  };
   let global = scope.get_current_context().global(scope);
-  let key = v8::String::new(scope, "fetch").unwrap();
-  let Some(fetch) = global.get(scope, key.into()) else {
-    fail_job(scope, id, "NetworkError", "fetch is unavailable");
-    return;
-  };
-  let Ok(fetch) = v8::Local::<v8::Function>::try_from(fetch) else {
-    fail_job(scope, id, "NetworkError", "fetch is unavailable");
-    return;
-  };
   let url = v8::String::new(scope, url).unwrap();
   let Some(result) = fetch.call(scope, global.into(), &[url.into()]) else {
     fail_job(scope, id, "NetworkError", "The font could not be fetched");

@@ -14805,9 +14805,10 @@ interface FontFaceDescriptors {
  * usable font face.
  *
  * A string source is a CSS `src` list or one URL. `format()` accepts `woff2`,
- * `woff`, `truetype`, and `opentype`. `local()` matches an installed font by
- * PostScript, full, family, or typographic family name. CSS `@font-face` is not
- * implemented.
+ * `woff`, `truetype`, and `opentype`. `url()` uses the `fetch` captured when
+ * the realm started. Replacing `globalThis.fetch` does not change the load.
+ * `local()` matches an installed font by PostScript, full, family, or
+ * typographic family name. CSS `@font-face` is not implemented.
  *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/FontFace)
  */
@@ -23430,9 +23431,11 @@ interface AudioWorklet extends EventTarget {
   readonly port: MessagePort;
 
   /**
-   * Evaluates the fetched source as a module script. `import.meta.url` is
-   * that URL. A static import is fetched the same way. A URL already
-   * evaluated in this context resolves without running the module again.
+   * Evaluates the fetched source as a module script. The load uses the
+   * `fetch` captured when the realm started. Replacing `globalThis.fetch`
+   * does not change it. `import.meta.url` is that URL. A static import is
+   * fetched the same way. A URL already evaluated in this context resolves
+   * without running the module again.
    * Dynamic `import()`, `import.defer()`, and `import.source()` reject.
    * Top-level await rejects this promise. `options` are ignored.
    *
