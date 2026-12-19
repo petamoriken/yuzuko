@@ -1380,7 +1380,11 @@ impl Engine {
       if image.depth || !self.color_renderable(image.format) {
         return FRAMEBUFFER_INCOMPLETE_ATTACHMENT;
       }
-      if color_format.is_some_and(|format| format != image.format) {
+      // `WEBGL_draw_buffers` attachments share one format. WebGL 2 mixes
+      // formats.
+      if self.version < 2
+        && color_format.is_some_and(|format| format != image.format)
+      {
         return FRAMEBUFFER_UNSUPPORTED;
       }
       color_format = Some(image.format);

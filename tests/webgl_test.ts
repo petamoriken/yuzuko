@@ -5505,3 +5505,43 @@ Yuzuko.test("RASTERIZER_DISCARD draws without the fragment outputs", () => {
   gl.drawArrays(gl.POINTS, 0, 1);
   assert(gl.getError() === gl.NO_ERROR, "discard");
 });
+
+Yuzuko.test("WebGL 2 draws to color attachments of different formats", () => {
+  const gl = new OffscreenCanvas(1, 1).getContext("webgl2");
+  assert(gl, "context");
+  gl.bindFramebuffer(gl.FRAMEBUFFER, gl.createFramebuffer());
+  const formats = [gl.RGBA8, gl.RGBA32I];
+  formats.forEach((format, index) => {
+    const renderbuffer = gl.createRenderbuffer();
+    gl.bindRenderbuffer(gl.RENDERBUFFER, renderbuffer);
+    gl.renderbufferStorage(gl.RENDERBUFFER, format, 1, 1);
+    gl.framebufferRenderbuffer(
+      gl.FRAMEBUFFER,
+      gl.COLOR_ATTACHMENT0 + index,
+      gl.RENDERBUFFER,
+      renderbuffer,
+    );
+  });
+  gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+  assert(
+    gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE,
+    "complete",
+  );
+  // `clear` with an integer draw buffer is an error; clearBuffer is not.
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  assert(gl.getError() === gl.INVALID_OPERATION, "clear");
+  gl.useProgram(
+    link(
+      gl,
+      "#version 300 es\nvoid main() { gl_Position = vec4(0, 0, 0, 1); gl_PointSize = 1.0; }",
+      "#version 300 es\nprecision mediump float;\nlayout(location = 0) out vec4 c;\nlayout(location = 1) out ivec4 i;\nvoid main() { c = vec4(0, 1, 0, 1); i = ivec4(-7, 8, 9, 10); }",
+    ),
+  );
+  gl.drawArrays(gl.POINTS, 0, 1);
+  assert(gl.getError() === gl.NO_ERROR, "draw");
+  equal(read(gl, 1, 1), [0, 255, 0, 255], "normalized buffer");
+  gl.readBuffer(gl.COLOR_ATTACHMENT1);
+  const integer = new Int32Array(4);
+  gl.readPixels(0, 0, 1, 1, gl.RGBA_INTEGER, gl.INT, integer);
+  equal([...integer], [-7, 8, 9, 10], "integer buffer");
+});

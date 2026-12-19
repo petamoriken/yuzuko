@@ -357,7 +357,8 @@ struct PipeKey {
   has_depth: bool,
   has_stencil: bool,
   colors: u8,
-  format: u8,
+  /// Color format tag of each draw buffer.
+  formats: [u8; 4],
   depth_format: u8,
   stencil: StencilKey,
   /// wgpu sample count of the draw framebuffer, 1 or 4.
@@ -3055,10 +3056,23 @@ impl Engine {
     } else {
       fs_depth
     };
-    let format = crate::engine::color_format_tag(
+    // Each draw buffer keeps its own format. A `NONE` buffer takes the
+    // first attached format for the target the pass discards.
+    let first = crate::engine::color_format_tag(
       crate::engine::pass_color_format(&images),
     );
-    if self.draw.blend.enabled && format == 3 && !self.caps.float_blend {
+    let mut formats = [first; 4];
+    for (slot, color) in images.colors.iter().enumerate().take(4) {
+      if let Some(color) = color {
+        formats[slot] = crate::engine::color_format_tag(color.format);
+      }
+    }
+    let float32 = images
+      .colors
+      .iter()
+      .flatten()
+      .any(|color| crate::engine::color_format_tag(color.format) == 3);
+    if self.draw.blend.enabled && float32 && !self.caps.float_blend {
       self.set_error(INVALID_OPERATION);
       return;
     }
@@ -3129,7 +3143,7 @@ impl Engine {
       has_depth: images.depth.is_some(),
       has_stencil: images.stencil,
       colors: color_targets,
-      format,
+      formats,
       depth_format: images.depth_format,
       stencil,
       samples: images.samples,
@@ -3243,12 +3257,15 @@ impl Engine {
     // A draw buffer of `NONE`, and a depth-only framebuffer, still has a
     // fragment output. The pass targets a texture that is dropped after submit.
     let samples = images.samples.max(1);
-    let discard_format = crate::engine::color_format_from_tag(key.format);
     let discard_colors = images
       .colors
       .iter()
-      .filter(|color| color.is_none())
-      .map(|_| {
+      .enumerate()
+      .filter(|(_, color)| color.is_none())
+      .map(|(slot, _)| {
+        let discard_format = crate::engine::color_format_from_tag(
+          key.formats.get(slot).copied().unwrap_or(key.formats[0]),
+        );
         device.create_texture(&wgpu::TextureDescriptor {
           label: Some("yuzuko-webgl-discard-color"),
           size: wgpu::Extent3d {
@@ -4025,14 +4042,16 @@ impl Engine {
       },
     });
     let mut targets = Vec::new();
-    let format = crate::engine::color_format_from_tag(key.format);
-    // An integer target is not blended. OpenGL ES 3.0 §4.1.7.
-    let blend = if crate::engine::integer_sample(format) {
-      None
-    } else {
-      blend
-    };
-    for _ in 0..key.colors.max(1) {
+    for slot in 0..key.colors.max(1) as usize {
+      let format = crate::engine::color_format_from_tag(
+        key.formats.get(slot).copied().unwrap_or(key.formats[0]),
+      );
+      // An integer target is not blended. OpenGL ES 3.0 §4.1.7.
+      let blend = if crate::engine::integer_sample(format) {
+        None
+      } else {
+        blend
+      };
       targets.push(Some(wgpu::ColorTargetState {
         format,
         blend,
