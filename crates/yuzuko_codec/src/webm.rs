@@ -6,10 +6,11 @@
 //! walk so a later `TimestampScale` still applies. A block header is read
 //! without its frame bytes.
 
-use crate::source::RangeRead;
+use std::collections::{HashMap, HashSet};
 
 use crate::media::{Media, Track};
 use crate::mp4::Sample;
+use crate::source::RangeRead;
 use crate::video::av1::codec_string;
 
 const MAX_SAMPLES: u32 = 2_000_000;
@@ -216,7 +217,7 @@ fn parse_segment(
   let mut at = segment.data;
   let mut scale = None;
   let mut tracks = Vec::new();
-  let mut numbers = Vec::new();
+  let mut numbers = HashSet::new();
   let mut have_video = false;
   let mut have_audio = false;
   let mut clusters = Vec::new();
@@ -258,8 +259,12 @@ fn parse_segment(
     return Err(NO_TRACK.into());
   }
   let scale = scale.unwrap_or(DEFAULT_SCALE);
+  let mut by_number = HashMap::with_capacity(tracks.len());
+  for (index, track) in tracks.iter().enumerate() {
+    by_number.insert(track.number, index);
+  }
   for (start, end) in clusters {
-    parse_cluster(input, start, end, scale, &mut tracks)?;
+    parse_cluster(input, start, end, scale, &mut tracks, &by_number)?;
   }
   let mut video = None;
   let mut audio = None;
@@ -290,7 +295,7 @@ fn read_tracks(
   input: &dyn RangeRead,
   tracks_element: &Element,
   tracks: &mut Vec<BuiltTrack>,
-  numbers: &mut Vec<u64>,
+  numbers: &mut HashSet<u64>,
   have_video: &mut bool,
   have_audio: &mut bool,
 ) -> Result<(), ReadFault> {
@@ -300,11 +305,10 @@ fn read_tracks(
     let element = read_element(input, at, end)?;
     if element.id == TRACK_ENTRY {
       let entry = parse_entry(input, &element)?;
-      if let Some(number) = entry.number {
-        if numbers.contains(&number) {
-          return Err(INVALID.into());
-        }
-        numbers.push(number);
+      if let Some(number) = entry.number
+        && !numbers.insert(number)
+      {
+        return Err(INVALID.into());
       }
       if let Some(parsed) = entry.track {
         let keep = if parsed.video {
@@ -513,6 +517,7 @@ fn parse_cluster(
   end: usize,
   scale: u64,
   tracks: &mut [BuiltTrack],
+  by_number: &HashMap<u64, usize>,
 ) -> Result<(), ReadFault> {
   let mut at = start;
   let mut cluster_ticks = 0u64;
@@ -531,6 +536,7 @@ fn parse_cluster(
           split_block_at(input, element.data, body_len)?;
         push_sample(
           tracks,
+          by_number,
           Clock {
             cluster_ticks,
             scale,
@@ -545,9 +551,14 @@ fn parse_cluster(
           },
         )?;
       }
-      BLOCK_GROUP => {
-        parse_block_group(input, &element, cluster_ticks, scale, tracks)?
-      }
+      BLOCK_GROUP => parse_block_group(
+        input,
+        &element,
+        cluster_ticks,
+        scale,
+        tracks,
+        by_number,
+      )?,
       _ => {}
     }
     at = advance(at, element.end)?;
@@ -561,6 +572,7 @@ fn parse_block_group(
   cluster_ticks: u64,
   scale: u64,
   tracks: &mut [BuiltTrack],
+  by_number: &HashMap<u64, usize>,
 ) -> Result<(), ReadFault> {
   let end = group.end.ok_or(INVALID)?;
   let mut at = group.data;
@@ -593,6 +605,7 @@ fn parse_block_group(
   };
   push_sample(
     tracks,
+    by_number,
     Clock {
       cluster_ticks,
       scale,
@@ -725,14 +738,14 @@ struct Piece {
 
 fn push_sample(
   tracks: &mut [BuiltTrack],
+  by_number: &HashMap<u64, usize>,
   clock: Clock,
   piece: Piece,
 ) -> Result<(), Error> {
-  let Some(track) =
-    tracks.iter_mut().find(|track| track.number == piece.number)
-  else {
+  let Some(&slot) = by_number.get(&piece.number) else {
     return Ok(());
   };
+  let track = &mut tracks[slot];
   track.count = track.count.checked_add(1).ok_or(TOO_MANY)?;
   if track.count > MAX_SAMPLES {
     return Err(TOO_MANY);
@@ -1226,6 +1239,39 @@ mod tests {
     ]);
     let video = parse(&file).expect("webm").video.expect("video");
     assert_eq!(video.coded_width, 8);
+    assert_eq!(video.samples.len(), 1);
+    assert_eq!(video.samples[0].bytes(&file), [5]);
+  }
+
+  #[test]
+  fn rejects_a_repeated_track_number() {
+    let first = master(
+      &[0xAE],
+      &[uint(&[0xD7], 4), uint(&[0x83], 1), text(&[0x86], "V_VP9")],
+    );
+    let again = master(&[0xAE], &[uint(&[0xD7], 4)]);
+    let file = webm(&[master(
+      &[0x16, 0x54, 0xAE, 0x6B],
+      &[first, again, av1_track(8, 1)],
+    )]);
+    assert_eq!(message(&file), INVALID.message);
+  }
+
+  #[test]
+  fn finds_a_sample_after_many_track_numbers() {
+    let mut entries = Vec::new();
+    for number in 2..64 {
+      entries.push(master(&[0xAE], &[uint(&[0xD7], number)]));
+    }
+    entries.push(av1_track(8, 90));
+    let file = webm(&[
+      master(&[0x16, 0x54, 0xAE, 0x6B], &entries),
+      master(
+        &[0x1F, 0x43, 0xB6, 0x75],
+        &[simple_block(90, 0, 0x80, &[5])],
+      ),
+    ]);
+    let video = parse(&file).expect("webm").video.expect("video");
     assert_eq!(video.samples.len(), 1);
     assert_eq!(video.samples[0].bytes(&file), [5]);
   }
