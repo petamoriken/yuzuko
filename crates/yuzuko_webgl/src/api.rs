@@ -1588,19 +1588,16 @@ context_impl!(WebGL2RenderingContext, "WebGL2RenderingContext", true, {
   }
 
   fn vertex_attrib_i4i(&self, index: u32, x: i32, y: i32, z: i32, w: i32) {
-    binding::vertex_attrib_4f(
+    binding::vertex_attrib_i4(
       self.id,
       index,
-      [x as f32, y as f32, z as f32, w as f32],
+      [x as u32, y as u32, z as u32, w as u32],
+      true,
     );
   }
 
   fn vertex_attrib_i4ui(&self, index: u32, x: u32, y: u32, z: u32, w: u32) {
-    binding::vertex_attrib_4f(
-      self.id,
-      index,
-      [x as f32, y as f32, z as f32, w as f32],
-    );
+    binding::vertex_attrib_i4(self.id, index, [x, y, z, w], false);
   }
 
   fn vertex_attrib_i4iv(
@@ -1609,7 +1606,7 @@ context_impl!(WebGL2RenderingContext, "WebGL2RenderingContext", true, {
     index: u32,
     values: v8::Local<v8::Value>,
   ) -> Result<(), OpError> {
-    binding::vertex_attrib_fv(scope, self.id, index, 4, values)
+    binding::vertex_attrib_iv(scope, self.id, index, values, true)
   }
 
   fn vertex_attrib_i4uiv(
@@ -1618,7 +1615,7 @@ context_impl!(WebGL2RenderingContext, "WebGL2RenderingContext", true, {
     index: u32,
     values: v8::Local<v8::Value>,
   ) -> Result<(), OpError> {
-    binding::vertex_attrib_fv(scope, self.id, index, 4, values)
+    binding::vertex_attrib_iv(scope, self.id, index, values, false)
   }
 
   fn get_uniform_block_index(

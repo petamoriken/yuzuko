@@ -5571,3 +5571,47 @@ Yuzuko.test("a draw needs a large enough buffer for each uniform block", () => {
   gl.bindBufferRange(gl.UNIFORM_BUFFER, 0, buffer, 0, 31);
   assert(draw() === gl.INVALID_OPERATION, "range too small");
 });
+
+Yuzuko.test("generic integer attributes keep their type and bits", () => {
+  const gl = new OffscreenCanvas(1, 1).getContext("webgl2");
+  assert(gl, "context");
+  const program = link(
+    gl,
+    "#version 300 es\nin ivec4 p;\nflat out ivec4 v;\nvoid main() { v = p; gl_Position = vec4(0, 0, 0, 1); gl_PointSize = 1.0; }",
+    "#version 300 es\nprecision highp float;\nflat in ivec4 v;\nout ivec4 o;\nvoid main() { o = v; }",
+  );
+  gl.useProgram(program);
+  const location = gl.getAttribLocation(program, "p");
+  const texture = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32I, 1, 1);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, gl.createFramebuffer());
+  gl.framebufferTexture2D(
+    gl.FRAMEBUFFER,
+    gl.COLOR_ATTACHMENT0,
+    gl.TEXTURE_2D,
+    texture,
+    0,
+  );
+  // A float generic value does not match an ivec4 input.
+  gl.drawArrays(gl.POINTS, 0, 1);
+  assert(gl.getError() === gl.INVALID_OPERATION, "float value");
+  // 2^24 + 1 does not survive a float.
+  gl.vertexAttribI4i(location, 16777217, -3, 0, 7);
+  const current = gl.getVertexAttrib(location, gl.CURRENT_VERTEX_ATTRIB);
+  assert(current instanceof Int32Array, "Int32Array");
+  equal([...current], [16777217, -3, 0, 7], "current");
+  gl.drawArrays(gl.POINTS, 0, 1);
+  assert(gl.getError() === gl.NO_ERROR, "draw");
+  const pixel = new Int32Array(4);
+  gl.readPixels(0, 0, 1, 1, gl.RGBA_INTEGER, gl.INT, pixel);
+  equal([...pixel], [16777217, -3, 0, 7], "drawn");
+  gl.vertexAttribI4uiv(location, new Uint32Array([1, 2, 3, 4]));
+  assert(
+    gl.getVertexAttrib(location, gl.CURRENT_VERTEX_ATTRIB)
+      instanceof Uint32Array,
+    "Uint32Array",
+  );
+  gl.drawArrays(gl.POINTS, 0, 1);
+  assert(gl.getError() === gl.INVALID_OPERATION, "unsigned value");
+});

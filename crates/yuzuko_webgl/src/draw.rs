@@ -123,6 +123,9 @@ struct Linked {
   instance_id: bool,
   /// Desktop GLSL 450 vertex shader, after the point-sprite rewrite.
   vs_source: String,
+  /// Locations of inputs the vertex shader declares and does not read.
+  /// Their attribute type is not checked.
+  inactive_inputs: Vec<u32>,
   feedback: crate::feedback::Resolved,
   /// Byte offsets of `gl_DepthRange.near`, `.far`, and `.diff` in `shadow`.
   depth_range: Vec<(u32, DepthField)>,
@@ -207,7 +210,30 @@ pub enum AttribValue {
   Flag(bool),
   Number(i32),
   Buffer(u64),
-  Current([f32; 4]),
+  Current(CurrentAttrib),
+}
+
+/// The type a generic attribute value was set with, and the type an
+/// attribute pointer or a shader input reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AttribClass {
+  Float,
+  Int,
+  Uint,
+}
+
+/// A generic attribute value: four components as bits of `class`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CurrentAttrib {
+  pub bits: [u32; 4],
+  pub class: AttribClass,
+}
+
+impl CurrentAttrib {
+  const DEFAULT: Self = Self {
+    bits: [0, 0, 0, 0x3F80_0000],
+    class: AttribClass::Float,
+  };
 }
 
 #[derive(Clone)]
@@ -496,7 +522,7 @@ pub struct State {
   /// `readBuffer` source for the default framebuffer. `BACK` until changed.
   pub(crate) default_read_buffer: u32,
   /// Generic attribute values. They stay when a vertex array is bound.
-  current: [[f32; 4]; MAX_ATTRIBS],
+  current: [CurrentAttrib; MAX_ATTRIBS],
   pub(crate) renderbuffer: Option<crate::fbo::RboKey>,
   program: Option<ProgramKey>,
   blend: Blend,
@@ -567,7 +593,7 @@ impl State {
       read_fbo: None,
       default_draw_buffer: 0x0405,
       default_read_buffer: 0x0405,
-      current: [[0.0, 0.0, 0.0, 1.0]; MAX_ATTRIBS],
+      current: [CurrentAttrib::DEFAULT; MAX_ATTRIBS],
       renderbuffer: None,
       program: None,
       blend: Blend::default(),
@@ -1373,6 +1399,12 @@ impl Engine {
       shadow: vec![0; span as usize],
       dirty: false,
       uniforms,
+      inactive_inputs: vs_rewritten
+        .inputs
+        .iter()
+        .filter(|input| identifier_count(&vs_source, &input.name) == 1)
+        .map(|input| input.location)
+        .collect(),
       inputs: vs_rewritten.inputs,
       frag_outputs: fs_rewritten.outputs,
       plan,
@@ -1792,7 +1824,26 @@ impl Engine {
       self.set_error(INVALID_VALUE);
       return;
     }
-    self.draw.current[index as usize] = values;
+    self.draw.current[index as usize] = CurrentAttrib {
+      bits: values.map(f32::to_bits),
+      class: AttribClass::Float,
+    };
+  }
+
+  /// `vertexAttribI4i` and `vertexAttribI4ui`, and their array forms.
+  pub fn vertex_attrib_i4(&mut self, index: u32, bits: [u32; 4], signed: bool) {
+    if index as usize >= MAX_ATTRIBS {
+      self.set_error(INVALID_VALUE);
+      return;
+    }
+    self.draw.current[index as usize] = CurrentAttrib {
+      bits,
+      class: if signed {
+        AttribClass::Int
+      } else {
+        AttribClass::Uint
+      },
+    };
   }
 
   /// Any `GLuint` divisor is stored. An instanced draw fetches
@@ -2873,6 +2924,7 @@ impl Engine {
     let fragment_mask = linked.draw_mask;
     let vertex_id = linked.vertex_id;
     let vs_source = linked.vs_source.clone();
+    let inactive_inputs = linked.inactive_inputs.clone();
     let feedback = linked.feedback.clone();
     let dirty = linked.dirty;
     if dirty
@@ -2937,6 +2989,24 @@ impl Engine {
       }
       let shader_components = components(&input.type_name);
       let integer_shader = integer_attribute(&input.type_name);
+      // WebGL 2 §5.13: the pointer or the generic value must have the
+      // input's type: float, signed integer, or unsigned integer.
+      let source_class = if !attrib.enabled {
+        current[location].class
+      } else if !attrib.integer {
+        AttribClass::Float
+      } else if matches!(attrib.type_, 0x1400 | 0x1402 | 0x1404) {
+        AttribClass::Int
+      } else {
+        AttribClass::Uint
+      };
+      if self.version >= 2
+        && source_class != shader_class(&input.type_name)
+        && !inactive_inputs.contains(&input.location)
+      {
+        self.set_error(INVALID_OPERATION);
+        return;
+      }
       // A `FLOAT` attribute read by a float input is copied as bytes. This is
       // the common case, and a draw of a large mesh spends its time here.
       // Vertices read in order are uploaded once and reused until the buffer
@@ -3017,19 +3087,24 @@ impl Engine {
           }
           continue;
         }
-        let value = if !attrib.enabled {
-          current[location]
-        } else {
-          fetch(
-            bytes.unwrap_or(&[]),
-            attrib.offset,
-            attrib.stride,
-            source,
-            attrib.size,
-            attrib.type_,
-            attrib.normalized,
-          )
-        };
+        // A generic value is uploaded as the bits it was set with, which
+        // the check above matched to the input's type.
+        if !attrib.enabled {
+          for component in current[location].bits.iter().take(shader_components)
+          {
+            data.extend(component.to_le_bytes());
+          }
+          continue;
+        }
+        let value = fetch(
+          bytes.unwrap_or(&[]),
+          attrib.offset,
+          attrib.stride,
+          source,
+          attrib.size,
+          attrib.type_,
+          attrib.normalized,
+        );
         for component in value.iter().take(shader_components) {
           data.extend(component.to_le_bytes());
         }
@@ -5161,6 +5236,29 @@ fn uniform_index(uniforms: &[Uni], name: &str) -> u32 {
 
 fn block_index_of(uni: &Uni) -> i32 {
   uni.block.map_or(-1, |block| block as i32)
+}
+
+/// How many times `name` appears as a whole identifier in `source`. An
+/// input that appears only in its declaration is not read.
+fn identifier_count(source: &str, name: &str) -> usize {
+  let ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+  let bytes = source.as_bytes();
+  source
+    .match_indices(name)
+    .filter(|(at, _)| {
+      let before = at.checked_sub(1).map(|index| bytes[index]);
+      let after = bytes.get(at + name.len()).copied();
+      !before.is_some_and(ident) && !after.is_some_and(ident)
+    })
+    .count()
+}
+
+fn shader_class(type_name: &str) -> AttribClass {
+  match type_name {
+    "int" | "ivec2" | "ivec3" | "ivec4" => AttribClass::Int,
+    "uint" | "uvec2" | "uvec3" | "uvec4" => AttribClass::Uint,
+    _ => AttribClass::Float,
+  }
 }
 
 fn integer_attribute(type_name: &str) -> bool {

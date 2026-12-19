@@ -32,6 +32,7 @@
   "conformance2/renderbuffers/framebuffer-object-attachment.html": true,
   "conformance2/renderbuffers/framebuffer-test.html": true,
   "conformance2/renderbuffers/framebuffer-texture-layer.html": true,
+  "conformance2/rendering/attrib-type-match.html": true,
   "conformance2/rendering/blitframebuffer-filter-srgb.html": true,
   "conformance2/rendering/blitframebuffer-outside-readbuffer.html": true,
   "conformance2/rendering/blitframebuffer-scissor-enabled.html": true,

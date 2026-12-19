@@ -4319,7 +4319,9 @@ mod tests {
     assert_eq!(engine.error(), 0);
     assert!(matches!(
       engine.vertex_attrib(0, 0x8626),
-      Ok(AttribValue::Current([0.0, 1.0, 2.0, 3.0]))
+      Ok(AttribValue::Current(current))
+        if current.bits == [0.0f32, 1.0, 2.0, 3.0].map(f32::to_bits)
+          && current.class == crate::draw::AttribClass::Float
     ));
   }
 

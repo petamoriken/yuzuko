@@ -873,7 +873,15 @@ pub(crate) fn get_vertex_attrib(
     Some(Ok(AttribValue::Buffer(key))) => {
       binding_object(scope, id, KIND_BUFFER, key)
     }
-    Some(Ok(AttribValue::Current(values))) => js_f32s(scope, &values),
+    Some(Ok(AttribValue::Current(current))) => match current.class {
+      crate::draw::AttribClass::Float => {
+        js_f32s(scope, &current.bits.map(f32::from_bits))
+      }
+      crate::draw::AttribClass::Int => {
+        js_i32s(scope, &current.bits.map(|bits| bits as i32))
+      }
+      crate::draw::AttribClass::Uint => js_u32s(scope, &current.bits),
+    },
     _ => Js::null(scope),
   }
 }
@@ -921,6 +929,46 @@ pub(crate) fn vertex_attrib_fv(
     padded[slot] = component;
   }
   vertex_attrib_4f(id, index, padded);
+  Ok(())
+}
+
+pub(crate) fn vertex_attrib_i4(
+  id: u64,
+  index: u32,
+  bits: [u32; 4],
+  signed: bool,
+) {
+  let _ = host::with_engine(id, |engine| {
+    engine.vertex_attrib_i4(index, bits, signed)
+  });
+}
+
+/// `vertexAttribI4iv` and `vertexAttribI4uiv`: a typed array or a sequence
+/// of at least four integers.
+pub(crate) fn vertex_attrib_iv(
+  scope: &mut v8::PinScope,
+  id: u64,
+  index: u32,
+  value: v8::Local<v8::Value>,
+  signed: bool,
+) -> Result<(), OpError> {
+  let object = v8::Local::<v8::Object>::try_from(value)
+    .map_err(|_| OpError::type_("The attribute value is not a sequence"))?;
+  let length = sequence_length(scope, object)?;
+  if length < 4 {
+    gl_error(id, INVALID_VALUE);
+    return Ok(());
+  }
+  let mut bits = [0u32; 4];
+  for (at, slot) in bits.iter_mut().enumerate() {
+    let item = index_value(scope, object, at as u32)?;
+    *slot = if signed {
+      i32::from_v8(scope, item)? as u32
+    } else {
+      u32::from_v8(scope, item)?
+    };
+  }
+  vertex_attrib_i4(id, index, bits, signed);
   Ok(())
 }
 
