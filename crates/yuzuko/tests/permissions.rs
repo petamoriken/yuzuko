@@ -2082,6 +2082,84 @@ console.log(await probe(bounce));
   );
 }
 
+#[cfg(feature = "udp")]
+#[test]
+fn join_multicast_checks_the_net_permission() {
+  let dir = scratch("multicast");
+  write(
+    &dir.join("main.ts"),
+    r#"const socket = Yuzuko.listenDatagram({ hostname: "127.0.0.1", port: 0 });
+try {
+  try {
+    socket.joinMulticast("192.0.2.1");
+    console.log("bad joined");
+  } catch (error) {
+    console.log("bad " + error.name + ":" + error.message);
+  }
+  try {
+    socket.joinMulticast("224.0.0.1");
+    console.log("join ok");
+  } catch (error) {
+    console.log("join " + error.name + ":" + error.message);
+  }
+  try {
+    socket.leaveMulticast("224.0.0.1");
+    console.log("leave ok");
+  } catch (error) {
+    console.log("leave " + error.name);
+  }
+} finally {
+  socket.close();
+}
+"#,
+  );
+  let denied = run(
+    &dir,
+    &["run", "--no-prompt", "--allow-net=127.0.0.1", "main.ts"],
+  );
+  assert_eq!(denied.status.code(), Some(0), "{}", text(&denied.stderr));
+  let stdout = text(&denied.stdout);
+  assert!(
+    stdout.contains(
+      "bad TypeError:The address must be a multicast address."
+    ),
+    "{stdout}"
+  );
+  assert!(
+    stdout.contains("join NotCapable:")
+      && stdout.contains("224.0.0.1")
+      && stdout.contains("--allow-net"),
+    "{stdout}"
+  );
+  assert!(
+    stdout.contains("leave ok") || stdout.contains("leave Error"),
+    "{stdout}"
+  );
+  assert!(!stdout.contains("leave NotCapable"), "{stdout}");
+
+  let allowed = run(
+    &dir,
+    &[
+      "run",
+      "--no-prompt",
+      "--allow-net=127.0.0.1,224.0.0.1",
+      "main.ts",
+    ],
+  );
+  assert_eq!(
+    allowed.status.code(),
+    Some(0),
+    "{}",
+    text(&allowed.stderr)
+  );
+  let stdout = text(&allowed.stdout);
+  assert!(
+    stdout.contains("join ok") || stdout.contains("join Error:"),
+    "{stdout}"
+  );
+  assert!(!stdout.contains("NotCapable"), "{stdout}");
+}
+
 #[cfg(feature = "child")]
 #[test]
 fn spawn_requires_the_whole_environment_and_a_path_grant() {

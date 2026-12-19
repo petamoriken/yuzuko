@@ -780,6 +780,9 @@ fn multicast(
     return Err(OpError::type_(FAMILY));
   }
   let membership = read_membership(scope, group, iface)?;
+  if join {
+    crate::permissions::check_net_host(&group.to_string())?;
+  }
   if shared.is_closed() {
     return Err(crate::errors::exception(scope, "BadResource", CLOSED));
   }

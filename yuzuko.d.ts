@@ -4113,9 +4113,10 @@ declare namespace Yuzuko {
    * Installed on the main realm and on a dedicated worker when the runtime
    * is built with the `udp` feature, which is enabled by default. Absent from
    * an `AudioWorklet` processor realm. A build that does not enable `udp`
-   * leaves `Datagram` and {@link listenDatagram} absent. `listenDatagram`
-   * and `send` throw {@link errors.NotCapable} when
-   * {@link permissions} does not grant the address.
+   * leaves `Datagram` and {@link listenDatagram} absent. `listenDatagram`,
+   * `send`, and `joinMulticast` throw {@link errors.NotCapable} when
+   * {@link permissions} does not grant the address. `joinMulticast` checks
+   * the group address with no port. `leaveMulticast` does not check again.
    *
    * `send`, `connect`, and `receive` run the operating-system call on a
    * background thread. A bad argument throws {@link TypeError} before a
@@ -4224,6 +4225,8 @@ declare namespace Yuzuko {
      * the group family differs. `The network interface must be an address.`
      * for an IPv4 group. `The network interface must be an index.` for an
      * IPv6 group.
+     * @throws {@link errors.NotCapable} when {@link permissions} does not
+     * grant the group address. The check names that address and no port.
      * @throws {@link errors.BadResource} `The socket is closed.` when the
      * socket is already closed.
      * @throws {@link Error} `The multicast group could not be joined.` when
@@ -4233,10 +4236,11 @@ declare namespace Yuzuko {
 
     /**
      * Leaves `address`. The arguments match {@link Datagram.joinMulticast}.
+     * This call does not check the net permission.
      *
      * @throws {@link Error} `The multicast group could not be left.` when
-     * the operating system refuses. The other failures match
-     * {@link Datagram.joinMulticast}.
+     * the operating system refuses. A bad address or a closed socket
+     * matches {@link Datagram.joinMulticast}.
      */
     leaveMulticast(address: string, networkInterface?: string | number): void;
 
