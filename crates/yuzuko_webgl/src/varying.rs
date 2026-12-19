@@ -4,7 +4,7 @@
 //! own location. GLSL ES counts varyings by its packing rules, so a program
 //! within `MAX_VARYING_VECTORS` can still need more locations than the
 //! device has. When it does, the varyings become private globals. The vertex
-//! shader copies them into `yz_pack_N` outputs after `main` returns, and
+//! shader copies them into `_yzk_pack_N` outputs after `main` returns, and
 //! the fragment shader copies them back before `main` runs.
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -304,7 +304,7 @@ pub(crate) fn pack(
   let swizzle = |slot: &Slot, components: u32| -> String {
     let start = slot.offset as usize;
     format!(
-      "yz_pack_{}.{}",
+      "_yzk_pack_{}.{}",
       slot.carrier,
       &"xyzw"[start..start + components as usize]
     )
@@ -329,7 +329,7 @@ pub(crate) fn pack(
           format!("{} ", words.join(" "))
         };
         format!(
-          "layout(location = {index}) {prefix}{direction} {} yz_pack_{index};\n",
+          "layout(location = {index}) {prefix}{direction} {} _yzk_pack_{index};\n",
           key.1.carrier()
         )
       })
@@ -428,7 +428,7 @@ fn wrap_main(source: &str, before: &str, after: &str) -> Option<String> {
     let end_ok = bytes.get(index + 4).is_none_or(|byte| !ident(*byte));
     if start_ok && end_ok {
       out.push_str(&source[at..index]);
-      out.push_str("yz_packed_main");
+      out.push_str("_yzk_packed_main");
       at = index + 4;
       found = true;
     }
@@ -438,7 +438,7 @@ fn wrap_main(source: &str, before: &str, after: &str) -> Option<String> {
   }
   out.push_str(&source[at..]);
   out.push_str(&format!(
-    "\nvoid main() {{\n{before}  yz_packed_main();\n{after}}}\n"
+    "\nvoid main() {{\n{before}  _yzk_packed_main();\n{after}}}\n"
   ));
   Some(out)
 }
@@ -485,19 +485,19 @@ mod tests {
     let (vertex, fragment) =
       pack(&vertex, &fragment, 4).expect("packs").expect("needed");
     assert!(
-      vertex.contains("layout(location = 0) out vec4 yz_pack_0;"),
+      vertex.contains("layout(location = 0) out vec4 _yzk_pack_0;"),
       "{vertex}"
     );
     assert!(
-      vertex.contains("layout(location = 1) out vec4 yz_pack_1;"),
+      vertex.contains("layout(location = 1) out vec4 _yzk_pack_1;"),
       "{vertex}"
     );
-    assert!(!vertex.contains("yz_pack_2"), "{vertex}");
+    assert!(!vertex.contains("_yzk_pack_2"), "{vertex}");
     assert!(vertex.contains("float v5;"), "{vertex}");
-    assert!(vertex.contains("yz_pack_1.y = v5;"), "{vertex}");
-    assert!(fragment.contains("v5 = yz_pack_1.y;"), "{fragment}");
+    assert!(vertex.contains("_yzk_pack_1.y = v5;"), "{vertex}");
+    assert!(fragment.contains("v5 = _yzk_pack_1.y;"), "{fragment}");
     assert!(
-      fragment.contains("layout(location = 1) in vec4 yz_pack_1;"),
+      fragment.contains("layout(location = 1) in vec4 _yzk_pack_1;"),
       "{fragment}"
     );
   }
@@ -510,10 +510,10 @@ mod tests {
       pack(vertex, fragment, 4).expect("packs").expect("needed");
     assert!(vertex.contains("flat out ivec4"), "{vertex}");
     assert!(vertex.contains("flat out vec4"), "{vertex}");
-    assert!(vertex.contains("yz_pack_0.xy = m[0];"), "{vertex}");
-    assert!(vertex.contains("yz_pack_0.zw = m[1];"), "{vertex}");
-    assert!(fragment.contains("m[1] = yz_pack_0.zw;"), "{fragment}");
-    assert!(fragment.contains("i = yz_pack_1.x;"), "{fragment}");
+    assert!(vertex.contains("_yzk_pack_0.xy = m[0];"), "{vertex}");
+    assert!(vertex.contains("_yzk_pack_0.zw = m[1];"), "{vertex}");
+    assert!(fragment.contains("m[1] = _yzk_pack_0.zw;"), "{fragment}");
+    assert!(fragment.contains("i = _yzk_pack_1.x;"), "{fragment}");
   }
 
   #[test]
@@ -544,8 +544,8 @@ mod tests {
     let (vertex, fragment) =
       pack(&vertex, fragment, 2).expect("packs").expect("needed");
     assert!(vertex.contains("vec4 v0;"), "{vertex}");
-    assert!(!vertex.contains("yz_pack_1"), "{vertex}");
-    assert!(vertex.contains("yz_pack_0.xyzw = v5;"), "{vertex}");
-    assert!(fragment.contains("v5 = yz_pack_0.xyzw;"), "{fragment}");
+    assert!(!vertex.contains("_yzk_pack_1"), "{vertex}");
+    assert!(vertex.contains("_yzk_pack_0.xyzw = v5;"), "{vertex}");
+    assert!(fragment.contains("v5 = _yzk_pack_0.xyzw;"), "{fragment}");
   }
 }

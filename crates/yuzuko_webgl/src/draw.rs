@@ -4529,7 +4529,7 @@ impl Engine {
     stored.gpu.clone().map(|sampler| (state, sampler))
   }
 
-  /// `yz_int_state`: two vec4s per integer sampler, at its slot.
+  /// `_yzk_int_state`: two vec4s per integer sampler, at its slot.
   fn integer_state_buffer(
     &mut self,
     device: &wgpu::Device,
@@ -6665,7 +6665,7 @@ fn expand_matrix_attributes(inputs: &[IoVar]) -> Vec<IoVar> {
     };
     for column in 0..columns {
       out.push(IoVar {
-        name: format!("{}_yz_c{column}", input.name),
+        name: format!("{}_yzk_c{column}", input.name),
         location: input.location + column,
         elements: 1,
         type_name: column_type.to_string(),

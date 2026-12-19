@@ -3103,7 +3103,7 @@ mod tests {
       "#version 300 es\nin vec2 a_pos;\nout float v_id;\nvoid main(){ v_id = float(gl_VertexID); gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
       "#version 300 es\nprecision mediump float;\nin float v_id;\nout vec4 o;\nvoid main(){ o = vec4(v_id / 5.0, 0.0, 0.0, 1.0); }\n",
     );
-    assert_eq!(engine.attrib_location(program, "yz_vertex_id"), -1);
+    assert_eq!(engine.attrib_location(program, "_yzk_vertex_id"), -1);
     assert_eq!(engine.program_parameter(program, 0x8B89), Some(2));
     let builtin = engine.active_info(program, 1, false).expect("gl_VertexID");
     assert_eq!(builtin.name, "gl_VertexID");

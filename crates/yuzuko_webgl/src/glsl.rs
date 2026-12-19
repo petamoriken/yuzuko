@@ -184,7 +184,7 @@ pub struct SamplerUniform {
   /// Base of the texture and sampler names in the translated source.
   pub stem: String,
   /// Index of an integer sampler's wrap and level-of-detail state in
-  /// `yz_int_state`. Zero for other samplers.
+  /// `_yzk_int_state`. Zero for other samplers.
   pub int_slot: u32,
 }
 
@@ -747,7 +747,7 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   let lowered =
     rewrite_integer_texture(&lowered, input.stage == Stage::Fragment);
   let needs_integer_coord = lowered.iter().any(
-    |token| matches!(token, Tok::Ident(name) if name.starts_with("yz_int_")),
+    |token| matches!(token, Tok::Ident(name) if name.starts_with("_yzk_int_")),
   );
   let lowered = if input.strip_unmatched {
     strip_unmatched_inputs(&lowered, input.varying_locations)?
@@ -762,14 +762,14 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   // The engine still reports `gl_VertexID` as an active attribute.
   let uses_vertex_id = lowered
     .iter()
-    .any(|token| matches!(token, Tok::Ident(name) if name == "yz_vertex_id"));
+    .any(|token| matches!(token, Tok::Ident(name) if name == "_yzk_vertex_id"));
   let lowered = if uses_vertex_id {
     let mut declared = vec![
       Tok::Ident("in".to_string()),
       Tok::Space(" ".to_string()),
       Tok::Ident("int".to_string()),
       Tok::Space(" ".to_string()),
-      Tok::Ident("yz_vertex_id".to_string()),
+      Tok::Ident("_yzk_vertex_id".to_string()),
       Tok::Sym(';'),
       Tok::Space("\n".to_string()),
     ];
@@ -796,7 +796,7 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   let inputs = inputs
     .into_iter()
     .filter(|var| {
-      if var.name == "yz_vertex_id" {
+      if var.name == "_yzk_vertex_id" {
         vertex_id = Some(var.location);
         false
       } else {
@@ -829,12 +829,12 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
         for column in 0..matrix.columns {
           if matrix.array.is_some() {
             stores.push_str(&format!(
-              "  {}_yz_c{column}[{element}] = {}[{element}][{column}];\n",
+              "  {}_yzk_c{column}[{element}] = {}[{element}][{column}];\n",
               matrix.name, matrix.name
             ));
           } else {
             stores.push_str(&format!(
-              "  {}_yz_c{column} = {}[{column}];\n",
+              "  {}_yzk_c{column} = {}[{column}];\n",
               matrix.name, matrix.name
             ));
           }
@@ -849,7 +849,7 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
     inject_before_exits(
       &mut tokens,
       input.caps.draw_buffers,
-      "\n  yz_frag_data_1 = yz_frag_color;\n  yz_frag_data_2 = yz_frag_color;\n  yz_frag_data_3 = yz_frag_color;\n",
+      "\n  _yzk_frag_data_1 = _yzk_frag_color;\n  _yzk_frag_data_2 = _yzk_frag_color;\n  _yzk_frag_data_3 = _yzk_frag_color;\n",
     );
   } else if input.stage == Stage::Fragment
     && !frag_color
@@ -862,7 +862,7 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
     inject_main_start(
       &mut tokens,
       input.caps.draw_buffers,
-      "\n  yz_frag_unused = vec4(0.0);\n",
+      "\n  _yzk_frag_unused = vec4(0.0);\n",
     );
   }
   let mut source = String::from("#version 450\n");
@@ -879,15 +879,15 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
     source.push_str("#define GL_EXT_frag_depth 1\n");
   }
   if input.stage == Stage::Fragment && frag_color && !frag_data_array {
-    source.push_str("layout(location = 0) out vec4 yz_frag_color;\n");
+    source.push_str("layout(location = 0) out vec4 _yzk_frag_color;\n");
   }
   if input.stage == Stage::Fragment && frag_data_array {
     for slot in 0..4u32 {
       source.push_str(&format!(
-        "layout(location = {slot}) out vec4 yz_frag_data_{slot};\n"
+        "layout(location = {slot}) out vec4 _yzk_frag_data_{slot};\n"
       ));
       outputs.push(IoVar {
-        name: format!("yz_frag_data_{slot}"),
+        name: format!("_yzk_frag_data_{slot}"),
         location: slot,
         elements: 1,
         type_name: "vec4".to_string(),
@@ -895,7 +895,7 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
     }
     // A function other than `main` may write `gl_FragData[i]`, so the
     // array is a global.
-    source.push_str("vec4 yz_frag_data_local[4];\n");
+    source.push_str("vec4 _yzk_frag_data_local[4];\n");
   } else if input.stage == Stage::Fragment {
     let extra = if broadcast { 0b1110u8 } else { frag_data_mask };
     for slot in 1..4u32 {
@@ -903,10 +903,10 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
         continue;
       }
       source.push_str(&format!(
-        "layout(location = {slot}) out vec4 yz_frag_data_{slot};\n"
+        "layout(location = {slot}) out vec4 _yzk_frag_data_{slot};\n"
       ));
       outputs.push(IoVar {
-        name: format!("yz_frag_data_{slot}"),
+        name: format!("_yzk_frag_data_{slot}"),
         location: slot,
         elements: 1,
         type_name: "vec4".to_string(),
@@ -919,7 +919,7 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
     && frag_data_mask == 0
     && outputs.is_empty()
   {
-    source.push_str("layout(location = 0) out vec4 yz_frag_unused;\n");
+    source.push_str("layout(location = 0) out vec4 _yzk_frag_unused;\n");
   }
   let stored = stored_bool_structs(input.plan);
   let compared = compared_structs(input.plan, &compared);
@@ -941,7 +941,7 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   if needs_overflow {
     // Squaring `1e37` overflows f32. A direct infinite literal does not
     // compile, and a multiplied pair of literals is folded first.
-    source.push_str("float yz_overflow(float x) { return x * x; }\n");
+    source.push_str("float _yzk_overflow(float x) { return x * x; }\n");
     append_overflow_helpers(&mut source, overflow_ops);
   }
   if needs_modf {
@@ -956,7 +956,7 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
       .count()
       .max(1);
     source.push_str(&format!(
-      "layout(set = 0, binding = {}, std140) uniform yz_int_state_block {{ vec4 yz_int_state[{}]; }};\n",
+      "layout(set = 0, binding = {}, std140) uniform _yzk_int_state_block {{ vec4 _yzk_int_state[{}]; }};\n",
       input.plan.int_state_binding.unwrap_or(0),
       slots * 2
     ));
@@ -1474,13 +1474,13 @@ pub(crate) fn discard_frag_depth(source: &str) -> String {
     .map(|body| ("#version 450\n", body))
     .unwrap_or(("", source));
   let mut out = String::from(head);
-  out.push_str("float yz_frag_depth;\n");
-  out.push_str(&body.replace("gl_FragDepth", "yz_frag_depth"));
+  out.push_str("float _yzk_frag_depth;\n");
+  out.push_str(&body.replace("gl_FragDepth", "_yzk_frag_depth"));
   out
 }
 
 /// The variable `lower_point_sprites` writes in place of `gl_PointSize`.
-pub(crate) const POINT_SIZE_DECLARATION: &str = "float yz_point_size = 1.0;";
+pub(crate) const POINT_SIZE_DECLARATION: &str = "float _yzk_point_size = 1.0;";
 
 /// Clip-space adjustment `inject_clip_z` writes. `gl_Position.w` is still
 /// the clip w after it.
@@ -1528,7 +1528,7 @@ pub(crate) fn lower_point_sprites(source: &str) -> String {
         out.push_str("(vec2(0.5, 0.5))");
       } else if ident == "gl_PointSize" {
         point_size = true;
-        out.push_str("yz_point_size");
+        out.push_str("_yzk_point_size");
       } else {
         out.push_str(ident);
       }
@@ -1566,14 +1566,14 @@ pub(crate) fn lower_frag_coord_w(
   let vertex = insert_after_version(
     vertex,
     &format!(
-      "layout(location = {location}) noperspective out float yz_frag_coord_w;"
+      "layout(location = {location}) noperspective out float _yzk_frag_coord_w;"
     ),
   );
   let vertex = insert_frag_coord_writes(&vertex);
   let fragment = insert_after_version(
     &rewrite_frag_coord_w(fragment),
     &format!(
-      "layout(location = {location}) noperspective in float yz_frag_coord_w;"
+      "layout(location = {location}) noperspective in float _yzk_frag_coord_w;"
     ),
   );
   (vertex, fragment)
@@ -1598,7 +1598,7 @@ fn insert_frag_coord_writes(vertex: &str) -> String {
       for _ in 0..indent {
         out.push(' ');
       }
-      out.push_str("yz_frag_coord_w = 1.0 / gl_Position.w;\n");
+      out.push_str("_yzk_frag_coord_w = 1.0 / gl_Position.w;\n");
     }
   }
   out
@@ -1641,7 +1641,7 @@ fn rewrite_frag_coord_w(source: &str) -> String {
           }
           Some(_) => out.push_str("gl_FragCoord"),
           None => out.push_str(
-            "vec4(gl_FragCoord.x, gl_FragCoord.y, gl_FragCoord.z, yz_frag_coord_w)",
+            "vec4(gl_FragCoord.x, gl_FragCoord.y, gl_FragCoord.z, _yzk_frag_coord_w)",
           ),
         }
       } else {
@@ -1690,7 +1690,7 @@ fn swizzle_expr(swizzle: &str) -> String {
   let parts: Vec<&str> = swizzle
     .chars()
     .map(|ch| match ch {
-      'w' | 'a' => "yz_frag_coord_w",
+      'w' | 'a' => "_yzk_frag_coord_w",
       'y' | 'g' => "gl_FragCoord.y",
       'z' | 'b' => "gl_FragCoord.z",
       _ => "gl_FragCoord.x",
@@ -2403,7 +2403,7 @@ fn name_deep_expressions(module: &mut naga::Module) {
         function
           .named_expressions
           .entry(handle)
-          .or_insert_with(|| format!("yz_deep_{}", handle.index()));
+          .or_insert_with(|| format!("_yzk_deep_{}", handle.index()));
         level = 1;
       }
       depth.push(level);
@@ -2599,7 +2599,7 @@ const KEEP_TYPES: [&str; 21] = [
   "mat3x2", "mat3x4", "mat4x2", "mat4x3",
 ];
 
-/// `a / b` becomes `a / yz_keep(b)` in every function body. A local
+/// `a / b` becomes `a / _yzk_keep(b)` in every function body. A local
 /// constant that is not an integer stops being `const`, since its
 /// initializer now calls a function. An integer constant and an array size
 /// keep their division, which naga folds.
@@ -2649,7 +2649,7 @@ fn keep_divisors(source: &str) -> Option<String> {
       {
         out.push(Tok::Sym('/'));
         out.push(Tok::Space(" ".to_string()));
-        out.push(Tok::Ident("yz_keep".to_string()));
+        out.push(Tok::Ident("_yzk_keep".to_string()));
         out.push(Tok::Sym('('));
         out.extend(tokens[start..end].iter().cloned());
         out.push(Tok::Sym(')'));
@@ -2667,7 +2667,7 @@ fn keep_divisors(source: &str) -> Option<String> {
   }
   let helpers = KEEP_TYPES
     .iter()
-    .map(|ty| format!("{ty} yz_keep({ty} x) {{ return x; }}\n"))
+    .map(|ty| format!("{ty} _yzk_keep({ty} x) {{ return x; }}\n"))
     .collect::<String>();
   let text = emit_tokens(&out);
   // The helpers follow the directives at the top.
@@ -2825,7 +2825,7 @@ pub fn type_enum(type_name: &str) -> Option<u32> {
 fn emit_default_block(plan: &Plan) -> String {
   let binding = plan.default_binding.unwrap_or(0);
   let mut body = format!(
-    "layout(std140, set = 0, binding = {binding}) uniform yz_default_uniforms {{\n"
+    "layout(std140, set = 0, binding = {binding}) uniform _yzk_default_uniforms {{\n"
   );
   for member in &plan.members {
     // naga rejects a matrix with two rows in a std140 block. Each column
@@ -2852,7 +2852,7 @@ fn emit_default_block(plan: &Plan) -> String {
     let type_name = if member.ty == TypeKind::Struct
       && stored_bool_structs(plan).contains(&member.type_name)
     {
-      stored_name = format!("yz_std_{}", member.type_name);
+      stored_name = format!("_yzk_std_{}", member.type_name);
       stored_name.as_str()
     } else {
       host_shareable_type(&member.type_name)
@@ -2894,7 +2894,7 @@ fn two_row_array_loaders(plan: &Plan) -> String {
 }
 
 fn two_row_loader(name: &str) -> String {
-  format!("yz_load_{name}")
+  format!("_yzk_load_{name}")
 }
 
 fn host_shareable_type(type_name: &str) -> &str {
@@ -2929,7 +2929,7 @@ fn compared_structs(plan: &Plan, used: &HashSet<String>) -> HashSet<String> {
   all
 }
 
-/// `bool yz_eq_<name>(S a, S b)`, which compares each field. naga has no
+/// `bool _yzk_eq_<name>(S a, S b)`, which compares each field. naga has no
 /// struct equality.
 fn struct_equality_source(def: &StructDef) -> String {
   let mut terms = Vec::new();
@@ -2951,7 +2951,7 @@ fn struct_equality_source(def: &StructDef) -> String {
         continue;
       }
       let term = match classify_type(&field.type_name) {
-        None => format!("yz_eq_{}(a.{read}, b.{read})", field.type_name),
+        None => format!("_yzk_eq_{}(a.{read}, b.{read})", field.type_name),
         Some(TypeKind::Vector { .. }) => {
           format!("all(equal(a.{read}, b.{read}))")
         }
@@ -2970,7 +2970,7 @@ fn struct_equality_source(def: &StructDef) -> String {
     terms.push("true".to_string());
   }
   format!(
-    "bool yz_eq_{name}({name} a, {name} b) {{ return {}; }}\n",
+    "bool _yzk_eq_{name}({name} a, {name} b) {{ return {}; }}\n",
     terms.join(" && "),
     name = def.name,
   )
@@ -3047,11 +3047,11 @@ fn struct_operand_after(
 /// An array operand of `==` or `!=`: its element type and length.
 type ArrayOperand = (String, u32);
 
-/// `bool yz_aeq_<type>_<count>(a, b)` compares each element.
+/// `bool _yzk_aeq_<type>_<count>(a, b)` compares each element.
 fn array_equality_source(type_name: &str, count: u32) -> String {
   let terms: Vec<String> = (0..count)
     .map(|at| match classify_type(type_name) {
-      None => format!("yz_eq_{type_name}(a[{at}], b[{at}])"),
+      None => format!("_yzk_eq_{type_name}(a[{at}], b[{at}])"),
       Some(TypeKind::Vector { .. }) => format!("all(equal(a[{at}], b[{at}]))"),
       Some(TypeKind::Matrix { columns, .. }) => (0..columns)
         .map(|column| {
@@ -3063,7 +3063,7 @@ fn array_equality_source(type_name: &str, count: u32) -> String {
     })
     .collect();
   format!(
-    "bool yz_aeq_{type_name}_{count}({type_name} a[{count}], {type_name} b[{count}]) {{ return {}; }}\n",
+    "bool _yzk_aeq_{type_name}_{count}({type_name} a[{count}], {type_name} b[{count}]) {{ return {}; }}\n",
     if terms.is_empty() {
       "true".to_string()
     } else {
@@ -3241,8 +3241,8 @@ fn array_operand_at(
     .then(|| (member.type_name.clone(), member.count))
 }
 
-/// `a == b` and `a != b` of structs call `yz_eq_<name>`, and of arrays
-/// call `yz_aeq_<type>_<length>`.
+/// `a == b` and `a != b` of structs call `_yzk_eq_<name>`, and of arrays
+/// call `_yzk_aeq_<type>_<length>`.
 fn lower_struct_equality(
   tokens: Vec<Tok>,
   plan: &Plan,
@@ -3287,7 +3287,7 @@ fn lower_struct_equality(
       if classify_type(&left.0).is_none() {
         used.insert(left.0.clone());
       }
-      let helper = format!("yz_aeq_{}_{}", left.0, left.1);
+      let helper = format!("_yzk_aeq_{}_{}", left.0, left.1);
       if !arrays.contains(&left) {
         arrays.push(left);
       }
@@ -3305,7 +3305,7 @@ fn lower_struct_equality(
         struct_operand_after(&tokens, first, &declared, plan)
       && left == right
     {
-      edits.push((start, index, first, end, negate, format!("yz_eq_{left}")));
+      edits.push((start, index, first, end, negate, format!("_yzk_eq_{left}")));
       used.insert(left);
       index = end;
       continue;
@@ -3859,7 +3859,7 @@ fn struct_field_types(source: &str) -> Vec<FieldType> {
 
 /// Structs a default uniform stores with a boolean field, directly or in a
 /// nested struct. `bool` is not host-shareable, so the block holds a copy
-/// named `yz_std_<name>` with integer fields. An array of scalars or
+/// named `_yzk_std_<name>` with integer fields. An array of scalars or
 /// 2-component vectors is copied too: Metal lays one out tightly inside a
 /// struct, so the copy holds each element in a `vec4` slot.
 fn stored_bool_structs(plan: &Plan) -> HashSet<String> {
@@ -3905,14 +3905,14 @@ fn stored_bool_structs(plan: &Plan) -> HashSet<String> {
   stored
 }
 
-/// The declared type of a field of a struct, or of its `yz_std_` copy that
+/// The declared type of a field of a struct, or of its `_yzk_std_` copy that
 /// a uniform stores.
 pub(crate) fn declared_field_type(
   plan: &Plan,
   struct_name: &str,
   field: &str,
 ) -> Option<TypeKind> {
-  let name = struct_name.strip_prefix("yz_std_").unwrap_or(struct_name);
+  let name = struct_name.strip_prefix("_yzk_std_").unwrap_or(struct_name);
   let def = plan.structs.iter().find(|def| def.name == name)?;
   let found = struct_field_types(&def.source)
     .into_iter()
@@ -3930,11 +3930,11 @@ fn narrow_array_field(
   Some((std140_array_slot(ty)?, std140_array_swizzle(ty)?))
 }
 
-/// `yz_std_<name>` and the `yz_load_<name>` function that rebuilds the
+/// `_yzk_std_<name>` and the `_yzk_load_<name>` function that rebuilds the
 /// user's struct from it.
 fn stored_struct_source(def: &StructDef, stored: &HashSet<String>) -> String {
   let fields = struct_field_types(&def.source);
-  let mut source = format!("struct yz_std_{} {{", def.name);
+  let mut source = format!("struct _yzk_std_{} {{", def.name);
   let mut values = Vec::new();
   let mut helpers = String::new();
   for field in &fields {
@@ -3942,7 +3942,7 @@ fn stored_struct_source(def: &StructDef, stored: &HashSet<String>) -> String {
     let type_name = if let Some((slot, _)) = narrow {
       slot.to_string()
     } else if stored.contains(&field.type_name) {
-      format!("yz_std_{}", field.type_name)
+      format!("_yzk_std_{}", field.type_name)
     } else {
       host_shareable_type(&field.type_name).to_string()
     };
@@ -3954,7 +3954,7 @@ fn stored_struct_source(def: &StructDef, stored: &HashSet<String>) -> String {
         None => read,
       };
       if stored.contains(&field.type_name) {
-        format!("yz_load_{}({read})", field.type_name)
+        format!("_yzk_load_{}({read})", field.type_name)
       } else {
         match bool_type_size(&field.type_name) {
           Some(1) => format!("({read} != 0)"),
@@ -3969,7 +3969,7 @@ fn stored_struct_source(def: &StructDef, stored: &HashSet<String>) -> String {
       let elements: Vec<String> =
         (0..count).map(|at| load(format!("s[{at}]"))).collect();
       helpers.push_str(&format!(
-        "{ty}[{count}] yz_slots_{name}_{field}({slot} s[{count}]) {{ return {ty}[{count}]({}); }}\n",
+        "{ty}[{count}] _yzk_slots_{name}_{field}({slot} s[{count}]) {{ return {ty}[{count}]({}); }}\n",
         elements.join(", "),
         ty = field.type_name,
         name = def.name,
@@ -3996,7 +3996,7 @@ fn stored_struct_source(def: &StructDef, stored: &HashSet<String>) -> String {
     }
   }
   source.push_str(&format!(
-    " }};\n{name} yz_load_{name}(yz_std_{name} v) {{ {name} r; {} return r; }}\n",
+    " }};\n{name} _yzk_load_{name}(_yzk_std_{name} v) {{ {name} r; {} return r; }}\n",
     values.join(" "),
     name = def.name,
   ));
@@ -4079,7 +4079,7 @@ enum BlockStore {
   },
   /// A boolean of this size held as an integer.
   Bool(u8),
-  /// A struct held as its `yz_std_` copy.
+  /// A struct held as its `_yzk_std_` copy.
   Struct,
 }
 
@@ -4201,7 +4201,7 @@ fn block_member_storage(
       array(member.count)
     ),
     Some(BlockStore::Struct) => format!(
-      "yz_std_{} {}{}",
+      "_yzk_std_{} {}{}",
       member.type_name,
       member.name,
       array(member.count)
@@ -4218,7 +4218,7 @@ fn block_member_storage(
 }
 
 fn block_column_loader(block: &str, member: &str) -> String {
-  format!("yz_columns_{block}_{member}")
+  format!("_yzk_columns_{block}_{member}")
 }
 
 /// One function per array of two-row matrices in a uniform block. It
@@ -4447,7 +4447,9 @@ impl BlockRewrite<'_> {
         },
         BlockStore::Bool(1) => format!("({value} != 0)"),
         BlockStore::Bool(size) => format!("notEqual({value}, ivec{size}(0))"),
-        BlockStore::Struct => format!("yz_load_{}({value})", member.type_name),
+        BlockStore::Struct => {
+          format!("_yzk_load_{}({value})", member.type_name)
+        }
       }
     };
     let text = match (&index, member.count) {
@@ -4627,7 +4629,7 @@ fn glsl_ident(name: &str) -> String {
 
 fn sampler_stems(sampler: &SamplerUniform) -> (String, String) {
   let stem = &sampler.stem;
-  (format!("{stem}_yz_tex"), format!("{stem}_yz_samp"))
+  (format!("{stem}_yzk_tex"), format!("{stem}_yzk_samp"))
 }
 
 /// `u[1]` and a sampler named `u_1` both read as `u_1`. A stem two samplers
@@ -4674,7 +4676,7 @@ fn emit_sampler(sampler: &SamplerUniform) -> String {
   );
   if sampler.kind.integer() {
     source.push_str(&format!(
-      "const int {}_yz_slot = {};\n",
+      "const int {}_yzk_slot = {};\n",
       sampler.stem, sampler.int_slot
     ));
   }
@@ -4684,91 +4686,91 @@ fn emit_sampler(sampler: &SamplerUniform) -> String {
 /// Unary minus by overload. An unsigned value subtracts from zero, which
 /// wraps modulo 2^32, and a matrix is scaled by -1.
 const NEGATE_HELPERS: &str = "\
-float yz_neg(float v) { return -v; }
-vec2 yz_neg(vec2 v) { return -v; }
-vec3 yz_neg(vec3 v) { return -v; }
-vec4 yz_neg(vec4 v) { return -v; }
-int yz_neg(int v) { return -v; }
-ivec2 yz_neg(ivec2 v) { return -v; }
-ivec3 yz_neg(ivec3 v) { return -v; }
-ivec4 yz_neg(ivec4 v) { return -v; }
-uint yz_neg(uint v) { return 0u - v; }
-uvec2 yz_neg(uvec2 v) { return uvec2(0u) - v; }
-uvec3 yz_neg(uvec3 v) { return uvec3(0u) - v; }
-uvec4 yz_neg(uvec4 v) { return uvec4(0u) - v; }
-mat2 yz_neg(mat2 v) { return v * -1.0; }
-mat3 yz_neg(mat3 v) { return v * -1.0; }
-mat4 yz_neg(mat4 v) { return v * -1.0; }
-mat2x3 yz_neg(mat2x3 v) { return v * -1.0; }
-mat2x4 yz_neg(mat2x4 v) { return v * -1.0; }
-mat3x2 yz_neg(mat3x2 v) { return v * -1.0; }
-mat3x4 yz_neg(mat3x4 v) { return v * -1.0; }
-mat4x2 yz_neg(mat4x2 v) { return v * -1.0; }
-mat4x3 yz_neg(mat4x3 v) { return v * -1.0; }
+float _yzk_neg(float v) { return -v; }
+vec2 _yzk_neg(vec2 v) { return -v; }
+vec3 _yzk_neg(vec3 v) { return -v; }
+vec4 _yzk_neg(vec4 v) { return -v; }
+int _yzk_neg(int v) { return -v; }
+ivec2 _yzk_neg(ivec2 v) { return -v; }
+ivec3 _yzk_neg(ivec3 v) { return -v; }
+ivec4 _yzk_neg(ivec4 v) { return -v; }
+uint _yzk_neg(uint v) { return 0u - v; }
+uvec2 _yzk_neg(uvec2 v) { return uvec2(0u) - v; }
+uvec3 _yzk_neg(uvec3 v) { return uvec3(0u) - v; }
+uvec4 _yzk_neg(uvec4 v) { return uvec4(0u) - v; }
+mat2 _yzk_neg(mat2 v) { return v * -1.0; }
+mat3 _yzk_neg(mat3 v) { return v * -1.0; }
+mat4 _yzk_neg(mat4 v) { return v * -1.0; }
+mat2x3 _yzk_neg(mat2x3 v) { return v * -1.0; }
+mat2x4 _yzk_neg(mat2x4 v) { return v * -1.0; }
+mat3x2 _yzk_neg(mat3x2 v) { return v * -1.0; }
+mat3x4 _yzk_neg(mat3x4 v) { return v * -1.0; }
+mat4x2 _yzk_neg(mat4x2 v) { return v * -1.0; }
+mat4x3 _yzk_neg(mat4x3 v) { return v * -1.0; }
 ";
 
 /// `modf` is not in naga's desktop GLSL. The helper truncates toward zero.
 const MODF_HELPERS: &str = "\
-float yz_modf(float x, out float ip) { ip = x < 0.0 ? ceil(x) : floor(x); return x - ip; }
-vec2 yz_modf(vec2 x, out vec2 ip) { ip = mix(ceil(x), floor(x), step(vec2(0.0), x)); return x - ip; }
-vec3 yz_modf(vec3 x, out vec3 ip) { ip = mix(ceil(x), floor(x), step(vec3(0.0), x)); return x - ip; }
-vec4 yz_modf(vec4 x, out vec4 ip) { ip = mix(ceil(x), floor(x), step(vec4(0.0), x)); return x - ip; }
+float _yzk_modf(float x, out float ip) { ip = x < 0.0 ? ceil(x) : floor(x); return x - ip; }
+vec2 _yzk_modf(vec2 x, out vec2 ip) { ip = mix(ceil(x), floor(x), step(vec2(0.0), x)); return x - ip; }
+vec3 _yzk_modf(vec3 x, out vec3 ip) { ip = mix(ceil(x), floor(x), step(vec3(0.0), x)); return x - ip; }
+vec4 _yzk_modf(vec4 x, out vec4 ip) { ip = mix(ceil(x), floor(x), step(vec4(0.0), x)); return x - ip; }
 ";
 
 /// naga has no component-wise matrix multiply. Each column is a vector.
 const MATRIX_COMP_HELPERS: &str = "\
-mat2 yz_matrixCompMult(mat2 a, mat2 b) { return mat2(a[0] * b[0], a[1] * b[1]); }
-mat3 yz_matrixCompMult(mat3 a, mat3 b) { return mat3(a[0] * b[0], a[1] * b[1], a[2] * b[2]); }
-mat4 yz_matrixCompMult(mat4 a, mat4 b) { return mat4(a[0] * b[0], a[1] * b[1], a[2] * b[2], a[3] * b[3]); }
-mat2x3 yz_matrixCompMult(mat2x3 a, mat2x3 b) { return mat2x3(a[0] * b[0], a[1] * b[1]); }
-mat2x4 yz_matrixCompMult(mat2x4 a, mat2x4 b) { return mat2x4(a[0] * b[0], a[1] * b[1]); }
-mat3x2 yz_matrixCompMult(mat3x2 a, mat3x2 b) { return mat3x2(a[0] * b[0], a[1] * b[1], a[2] * b[2]); }
-mat3x4 yz_matrixCompMult(mat3x4 a, mat3x4 b) { return mat3x4(a[0] * b[0], a[1] * b[1], a[2] * b[2]); }
-mat4x2 yz_matrixCompMult(mat4x2 a, mat4x2 b) { return mat4x2(a[0] * b[0], a[1] * b[1], a[2] * b[2], a[3] * b[3]); }
-mat4x3 yz_matrixCompMult(mat4x3 a, mat4x3 b) { return mat4x3(a[0] * b[0], a[1] * b[1], a[2] * b[2], a[3] * b[3]); }
+mat2 _yzk_matrixCompMult(mat2 a, mat2 b) { return mat2(a[0] * b[0], a[1] * b[1]); }
+mat3 _yzk_matrixCompMult(mat3 a, mat3 b) { return mat3(a[0] * b[0], a[1] * b[1], a[2] * b[2]); }
+mat4 _yzk_matrixCompMult(mat4 a, mat4 b) { return mat4(a[0] * b[0], a[1] * b[1], a[2] * b[2], a[3] * b[3]); }
+mat2x3 _yzk_matrixCompMult(mat2x3 a, mat2x3 b) { return mat2x3(a[0] * b[0], a[1] * b[1]); }
+mat2x4 _yzk_matrixCompMult(mat2x4 a, mat2x4 b) { return mat2x4(a[0] * b[0], a[1] * b[1]); }
+mat3x2 _yzk_matrixCompMult(mat3x2 a, mat3x2 b) { return mat3x2(a[0] * b[0], a[1] * b[1], a[2] * b[2]); }
+mat3x4 _yzk_matrixCompMult(mat3x4 a, mat3x4 b) { return mat3x4(a[0] * b[0], a[1] * b[1], a[2] * b[2]); }
+mat4x2 _yzk_matrixCompMult(mat4x2 a, mat4x2 b) { return mat4x2(a[0] * b[0], a[1] * b[1], a[2] * b[2], a[3] * b[3]); }
+mat4x3 _yzk_matrixCompMult(mat4x3 a, mat4x3 b) { return mat4x3(a[0] * b[0], a[1] * b[1], a[2] * b[2], a[3] * b[3]); }
 ";
 
 /// naga lays every struct out as std140 and rejects a matrix with two rows.
 /// The field is that many `vec4` columns. The helpers convert at the use.
 const STRUCT_MAT2_HELPERS: &str = "\
-vec4[2] yz_pack_mat2(mat2 m) { return vec4[2](vec4(m[0], 0.0, 0.0), vec4(m[1], 0.0, 0.0)); }
-mat2 yz_unpack_mat2(vec4 c[2]) { return mat2(c[0].xy, c[1].xy); }
+vec4[2] _yzk_pack_mat2(mat2 m) { return vec4[2](vec4(m[0], 0.0, 0.0), vec4(m[1], 0.0, 0.0)); }
+mat2 _yzk_unpack_mat2(vec4 c[2]) { return mat2(c[0].xy, c[1].xy); }
 ";
 
 const STRUCT_MAT3X2_HELPERS: &str = "\
-vec4[3] yz_pack_mat3x2(mat3x2 m) { return vec4[3](vec4(m[0], 0.0, 0.0), vec4(m[1], 0.0, 0.0), vec4(m[2], 0.0, 0.0)); }
-mat3x2 yz_unpack_mat3x2(vec4 c[3]) { return mat3x2(c[0].xy, c[1].xy, c[2].xy); }
+vec4[3] _yzk_pack_mat3x2(mat3x2 m) { return vec4[3](vec4(m[0], 0.0, 0.0), vec4(m[1], 0.0, 0.0), vec4(m[2], 0.0, 0.0)); }
+mat3x2 _yzk_unpack_mat3x2(vec4 c[3]) { return mat3x2(c[0].xy, c[1].xy, c[2].xy); }
 ";
 
 const STRUCT_MAT4X2_HELPERS: &str = "\
-vec4[4] yz_pack_mat4x2(mat4x2 m) { return vec4[4](vec4(m[0], 0.0, 0.0), vec4(m[1], 0.0, 0.0), vec4(m[2], 0.0, 0.0), vec4(m[3], 0.0, 0.0)); }
-mat4x2 yz_unpack_mat4x2(vec4 c[4]) { return mat4x2(c[0].xy, c[1].xy, c[2].xy, c[3].xy); }
+vec4[4] _yzk_pack_mat4x2(mat4x2 m) { return vec4[4](vec4(m[0], 0.0, 0.0), vec4(m[1], 0.0, 0.0), vec4(m[2], 0.0, 0.0), vec4(m[3], 0.0, 0.0)); }
+mat4x2 _yzk_unpack_mat4x2(vec4 c[4]) { return mat4x2(c[0].xy, c[1].xy, c[2].xy, c[3].xy); }
 ";
 
 /// One `vec4` fills a `mat2` in column order. The helper evaluates the
 /// vector once and builds the two columns naga accepts.
 const MAT2_FROM_VEC4: &str = "\
-mat2 yz_mat2_from_vec4(vec4 v) { return mat2(v.xy, v.zw); }
+mat2 _yzk_mat2_from_vec4(vec4 v) { return mat2(v.xy, v.zw); }
 ";
 
 const SCALAR_DOT: &str = "\
-float yz_dot_scalar(float a, float b) { return a * b; }
+float _yzk_dot_scalar(float a, float b) { return a * b; }
 ";
 
 const SCALAR_NORMALIZE: &str = "\
-float yz_normalize_scalar(float x) { return x / abs(x); }
+float _yzk_normalize_scalar(float x) { return x / abs(x); }
 ";
 
 const SCALAR_FACEFORWARD: &str = "\
-float yz_faceforward_scalar(float n, float i, float nref) { return nref * i < 0.0 ? n : -n; }
+float _yzk_faceforward_scalar(float n, float i, float nref) { return nref * i < 0.0 ? n : -n; }
 ";
 
 const SCALAR_REFLECT: &str = "\
-float yz_reflect_scalar(float i, float n) { return i - 2.0 * n * i * n; }
+float _yzk_reflect_scalar(float i, float n) { return i - 2.0 * n * i * n; }
 ";
 
 const SCALAR_REFRACT: &str = "\
-float yz_refract_scalar(float i, float n, float eta) { float d = n * i; float k = 1.0 - eta * eta * (1.0 - d * d); return k < 0.0 ? 0.0 : eta * i - (eta * d + sqrt(k)) * n; }
+float _yzk_refract_scalar(float i, float n, float eta) { float d = n * i; float k = 1.0 - eta * eta * (1.0 - d * d); return k < 0.0 ? 0.0 : eta * i - (eta * d + sqrt(k)) * n; }
 ";
 
 /// A user function parameter. `sampler` is set when naga must receive the
@@ -4846,7 +4848,7 @@ fn lifted_sampler_param(
   field_array: bool,
   field_element: u32,
 ) -> String {
-  let mut name = format!("yz_{param}");
+  let mut name = format!("_yzk_{param}");
   if array {
     name.push('_');
     name.push_str(&element.to_string());
@@ -5654,7 +5656,7 @@ fn rename_sampler_overloads(
     for (at, types) in signatures.iter().enumerate() {
       if types.iter().any(|ty| opaque_parameter(ty, plan)) {
         renamed
-          .insert((name.clone(), types.clone()), format!("yz_ov{at}_{name}"));
+          .insert((name.clone(), types.clone()), format!("_yzk_ov{at}_{name}"));
       }
     }
   }
@@ -5875,10 +5877,10 @@ fn split_sampler_parameters(
       };
       out.push(Tok::Ident(kind.ctor_name().to_string()));
       out.push(Tok::Sym('('));
-      out.push(Tok::Ident(format!("{stem}_yz_tex")));
+      out.push(Tok::Ident(format!("{stem}_yzk_tex")));
       out.push(Tok::Sym(','));
       out.push(Tok::Space(" ".to_string()));
-      out.push(Tok::Ident(format!("{stem}_yz_samp")));
+      out.push(Tok::Ident(format!("{stem}_yzk_samp")));
       out.push(Tok::Sym(')'));
       i = next;
       continue;
@@ -6147,18 +6149,18 @@ fn emit_split_params(out: &mut Vec<Tok>, tokens: &[Tok], head: &ParsedFn) {
         }
         out.push(Tok::Ident(kind.image_type_name().to_string()));
         out.push(Tok::Space(" ".to_string()));
-        out.push(Tok::Ident(format!("{stem}_yz_tex")));
+        out.push(Tok::Ident(format!("{stem}_yzk_tex")));
         out.push(Tok::Sym(','));
         out.push(Tok::Space(" ".to_string()));
         out.push(Tok::Ident(kind.sampler_type_name().to_string()));
         out.push(Tok::Space(" ".to_string()));
-        out.push(Tok::Ident(format!("{stem}_yz_samp")));
+        out.push(Tok::Ident(format!("{stem}_yzk_samp")));
         if kind.integer() {
           out.push(Tok::Sym(','));
           out.push(Tok::Space(" ".to_string()));
           out.push(Tok::Ident("int".to_string()));
           out.push(Tok::Space(" ".to_string()));
-          out.push(Tok::Ident(format!("{stem}_yz_slot")));
+          out.push(Tok::Ident(format!("{stem}_yzk_slot")));
         }
       }
     } else {
@@ -6313,18 +6315,18 @@ fn split_sampler_expr(
 }
 
 /// The texture and sampler a sampler argument becomes. An integer sampler
-/// also passes its slot in `yz_int_state`.
+/// also passes its slot in `_yzk_int_state`.
 fn sampler_pair(name: &str, kind: SamplerKind) -> Vec<Tok> {
   let mut out = vec![
-    Tok::Ident(format!("{name}_yz_tex")),
+    Tok::Ident(format!("{name}_yzk_tex")),
     Tok::Sym(','),
     Tok::Space(" ".to_string()),
-    Tok::Ident(format!("{name}_yz_samp")),
+    Tok::Ident(format!("{name}_yzk_samp")),
   ];
   if kind.integer() {
     out.push(Tok::Sym(','));
     out.push(Tok::Space(" ".to_string()));
-    out.push(Tok::Ident(format!("{name}_yz_slot")));
+    out.push(Tok::Ident(format!("{name}_yzk_slot")));
   }
   out
 }
@@ -9157,7 +9159,7 @@ fn extract_with(
       // `struct { ... } variable`.
       out.push(tokens[i].clone());
       out.push(Tok::Space(" ".to_string()));
-      out.push(Tok::Ident(format!("yz_anon_{anon_struct}")));
+      out.push(Tok::Ident(format!("_yzk_anon_{anon_struct}")));
       anon_struct += 1;
       i += 1;
       continue;
@@ -9566,7 +9568,7 @@ fn strip_struct_samplers(
     body.push(Tok::Space(" ".to_string()));
     body.push(Tok::Ident("float".to_string()));
     body.push(Tok::Space(" ".to_string()));
-    body.push(Tok::Ident("yz_unused".to_string()));
+    body.push(Tok::Ident("_yzk_unused".to_string()));
     body.push(Tok::Sym(';'));
   }
   let mut out = tokens[..=open].to_vec();
@@ -9589,8 +9591,8 @@ fn has_array_field(def: &StructDef) -> bool {
 }
 
 /// naga lays an array field out with a std140 stride, so it is not the
-/// type of an array value. `yz_make_<S>` builds the struct, `yz_get_<S>_<f>`
-/// reads the field as a value, and `yz_set_<S>_<f>` assigns one, each by
+/// type of an array value. `_yzk_make_<S>` builds the struct, `_yzk_get_<S>_<f>`
+/// reads the field as a value, and `_yzk_set_<S>_<f>` assigns one, each by
 /// element.
 fn struct_array_helpers(def: &StructDef) -> String {
   if !has_array_field(def) {
@@ -9627,15 +9629,15 @@ fn struct_array_helpers(def: &StructDef) -> String {
     };
     stores.push(copy("r", &format!("p{index}")));
     source.push_str(&format!(
-      "{ty}[{count}] yz_get_{name}_{f}({name} v) {{ return {ty}[{count}]({reads}); }}\n"
+      "{ty}[{count}] _yzk_get_{name}_{f}({name} v) {{ return {ty}[{count}]({reads}); }}\n"
     ));
     source.push_str(&format!(
-      "{ty}[{count}] yz_set_{name}_{f}(inout {name} v, {ty} x[{count}]) {{ {} return x; }}\n",
+      "{ty}[{count}] _yzk_set_{name}_{f}(inout {name} v, {ty} x[{count}]) {{ {} return x; }}\n",
       copy("v", "x")
     ));
   }
   source.push_str(&format!(
-    "{name} yz_make_{name}({}) {{ {name} r; {} return r; }}\n",
+    "{name} _yzk_make_{name}({}) {{ {name} r; {} return r; }}\n",
     params.join(", "),
     stores.join(" ")
   ));
@@ -9666,17 +9668,17 @@ fn struct_matrix_helpers(plan: &Plan) -> String {
 
 fn pack_name(columns: u8) -> &'static str {
   match columns {
-    3 => "yz_pack_mat3x2",
-    4 => "yz_pack_mat4x2",
-    _ => "yz_pack_mat2",
+    3 => "_yzk_pack_mat3x2",
+    4 => "_yzk_pack_mat4x2",
+    _ => "_yzk_pack_mat2",
   }
 }
 
 fn unpack_name(columns: u8) -> &'static str {
   match columns {
-    3 => "yz_unpack_mat3x2",
-    4 => "yz_unpack_mat4x2",
-    _ => "yz_unpack_mat2",
+    3 => "_yzk_unpack_mat3x2",
+    4 => "_yzk_unpack_mat4x2",
+    _ => "_yzk_unpack_mat2",
   }
 }
 
@@ -10401,7 +10403,7 @@ fn split_struct_varying_declarators(tokens: &[Tok], plan: &Plan) -> Vec<Tok> {
 /// rejects a matrix in an interface. Every struct varying also took
 /// location 0 next to the other varyings. GLSL ES 3.00 allows only
 /// scalars, vectors, and matrices in one, so each field becomes its own
-/// varying `yz_<v>_<f>`. `v.f` names that varying, a whole read builds
+/// varying `_yzk_<v>_<f>`. `v.f` names that varying, a whole read builds
 /// the struct, and `v = value;` assigns each field.
 fn flatten_struct_varyings(
   tokens: &[Tok],
@@ -10447,7 +10449,7 @@ fn flatten_struct_varyings(
         out.push(Tok::Space(" ".to_string()));
         out.push(Tok::Ident(type_name.clone()));
         out.push(Tok::Space(" ".to_string()));
-        out.push(Tok::Ident(format!("yz_{}_{field}", varying.name)));
+        out.push(Tok::Ident(format!("_yzk_{}_{field}", varying.name)));
         if let Some(count) = count {
           out.push(Tok::Sym('['));
           out.push(Tok::Num(count.to_string()));
@@ -10476,7 +10478,7 @@ fn flatten_struct_varyings(
       && let Tok::Ident(field) = &tokens[field_at]
       && varying.fields.iter().any(|(_, name, _)| name == field)
     {
-      out.push(Tok::Ident(format!("yz_{}_{field}", varying.name)));
+      out.push(Tok::Ident(format!("_yzk_{}_{field}", varying.name)));
       index = field_at + 1;
       continue;
     }
@@ -10489,13 +10491,13 @@ fn flatten_struct_varyings(
     {
       let stop = expression_end(tokens, op + 1, tokens.len());
       if matches!(tokens.get(stop), Some(Tok::Sym(';'))) {
-        let value = format!("yz_{}_value", varying.name);
+        let value = format!("_yzk_{}_value", varying.name);
         let mut text = format!("{{ {} {value} = ", varying.type_name);
         text.push_str(&emit_tokens(&tokens[op + 1..stop]));
         text.push(';');
         for (_, field, _) in &varying.fields {
           text.push_str(&format!(
-            " yz_{}_{field} = {value}.{field};",
+            " _yzk_{}_{field} = {value}.{field};",
             varying.name
           ));
         }
@@ -10513,7 +10515,7 @@ fn flatten_struct_varyings(
         out.push(Tok::Sym(','));
         out.push(Tok::Space(" ".to_string()));
       }
-      out.push(Tok::Ident(format!("yz_{}_{field}", varying.name)));
+      out.push(Tok::Ident(format!("_yzk_{}_{field}", varying.name)));
     }
     out.push(Tok::Sym(')'));
     index += 1;
@@ -10756,7 +10758,7 @@ fn packed_field_arg(
 
 /// A two-row matrix field and an array field are stored in another type,
 /// so neither can be an `out` or `inout` argument. A call that passes one
-/// goes through `yz_out_<n>`, defined before the calling function. It takes
+/// goes through `_yzk_out_<n>`, defined before the calling function. It takes
 /// the struct `inout`, copies the field to a local, calls the function, and
 /// copies the local back.
 fn wrap_packed_out_arguments(
@@ -10855,7 +10857,7 @@ fn wrap_call(
   if packed.iter().all(Option::is_none) {
     return Ok(None);
   }
-  let name = format!("yz_out_{number}");
+  let name = format!("_yzk_out_{number}");
   let return_type = emit_tokens(&tokens[callee.start..callee.name_at]);
   let void = return_type.trim() == "void";
   let mut params = Vec::new();
@@ -10891,7 +10893,7 @@ fn wrap_call(
         let field = &arg.field;
         let owner = shared.unwrap_or(index);
         if shared.is_none() {
-          params.push(format!("inout {} yz_v{index}", arg.struct_name));
+          params.push(format!("inout {} _yzk_v{index}", arg.struct_name));
         }
         let suffix = if field.columns == 0 {
           format!("[{}]", field.count)
@@ -10899,11 +10901,12 @@ fn wrap_call(
           String::new()
         };
         copies_in.push(format!(
-          "{} yz_t{index}{suffix} = yz_v{owner}.{};",
+          "{} _yzk_t{index}{suffix} = _yzk_v{owner}.{};",
           field.type_name, field.name
         ));
-        copies_out.push(format!("yz_v{owner}.{} = yz_t{index};", field.name));
-        call_args.push(format!("yz_t{index}"));
+        copies_out
+          .push(format!("_yzk_v{owner}.{} = _yzk_t{index};", field.name));
+        call_args.push(format!("_yzk_t{index}"));
         if shared.is_none() {
           replacement.extend_from_slice(&tokens[arg.base.0..arg.base.1]);
         }
@@ -10913,10 +10916,10 @@ fn wrap_call(
         if let Some(name_at) = declaration.iter().rposition(
           |token| matches!(token, Tok::Ident(word) if *word == param.3),
         ) {
-          declaration[name_at] = Tok::Ident(format!("yz_a{index}"));
+          declaration[name_at] = Tok::Ident(format!("_yzk_a{index}"));
         }
         params.push(emit_tokens(&declaration));
-        call_args.push(format!("yz_a{index}"));
+        call_args.push(format!("_yzk_a{index}"));
         replacement.extend_from_slice(&tokens[first..stop]);
       }
     }
@@ -10927,8 +10930,8 @@ fn wrap_call(
     (format!("{call};"), String::new())
   } else {
     (
-      format!("{return_type} yz_r = {call};"),
-      " return yz_r;".to_string(),
+      format!("{return_type} _yzk_r = {call};"),
+      " return _yzk_r;".to_string(),
     )
   };
   let source = format!(
@@ -11059,7 +11062,7 @@ impl MatrixFields<'_> {
     // two-row matrix itself.
     let make = pack && has_array_field(def);
     if make {
-      out.push(Tok::Ident(format!("yz_make_{name}")));
+      out.push(Tok::Ident(format!("_yzk_make_{name}")));
     } else {
       out.push(Tok::Ident(name.clone()));
     }
@@ -11199,8 +11202,8 @@ impl MatrixFields<'_> {
     }
   }
 
-  /// An array field read or assigned whole goes through `yz_get_` or
-  /// `yz_set_`. An element, `.length()`, or a field of an element keeps
+  /// An array field read or assigned whole goes through `_yzk_get_` or
+  /// `_yzk_set_`. An element, `.length()`, or a field of an element keeps
   /// the access. `base` is the struct.
   fn array_use(
     &self,
@@ -11225,7 +11228,7 @@ impl MatrixFields<'_> {
     });
     if let Some(op) = assign {
       let stop = expression_end(tokens, op + 1, end);
-      out.push(Tok::Ident(format!("yz_set_{struct_name}_{field}")));
+      out.push(Tok::Ident(format!("_yzk_set_{struct_name}_{field}")));
       out.push(Tok::Sym('('));
       out.extend(base);
       out.push(Tok::Sym(','));
@@ -11234,7 +11237,7 @@ impl MatrixFields<'_> {
       out.push(Tok::Sym(')'));
       return Ok(stop);
     }
-    out.push(Tok::Ident(format!("yz_get_{struct_name}_{field}")));
+    out.push(Tok::Ident(format!("_yzk_get_{struct_name}_{field}")));
     out.push(Tok::Sym('('));
     out.extend(base);
     out.push(Tok::Sym(')'));
@@ -12190,7 +12193,7 @@ fn parse_uniform_struct(
   if !matches!(tokens[next], Tok::Sym('{')) {
     return parse_struct(tokens, struct_at, macros);
   }
-  let name = format!("yz_anon_{anon_struct}");
+  let name = format!("_yzk_anon_{anon_struct}");
   *anon_struct += 1;
   let mut synthetic = Vec::with_capacity(tokens.len() - next + 3);
   synthetic.push(tokens[struct_at].clone());
@@ -12393,7 +12396,7 @@ struct LoweredSyntax {
   frag_data_mask: u8,
   needs_modf: bool,
   needs_matrix_comp: bool,
-  /// A unary minus of an operand whose type is not known calls `yz_neg`.
+  /// A unary minus of an operand whose type is not known calls `_yzk_neg`.
   needs_negate: bool,
 }
 
@@ -14638,7 +14641,7 @@ fn lower_uint_negation(tokens: Vec<Tok>, plan: &Plan) -> (Vec<Tok>, bool) {
       && !in_constant_statement(&tokens, index)
     {
       negate = true;
-      out.push(Tok::Ident("yz_neg".to_string()));
+      out.push(Tok::Ident("_yzk_neg".to_string()));
       out.push(Tok::Sym('('));
       closes.push(end);
       index = start;
@@ -15169,7 +15172,7 @@ fn lower_syntax(
     .collect();
   let mut needs_matrix_comp = false;
   // `#define gl_FragColor pc_fragColor` already names the draw buffer.
-  // Rewriting the identifier and adding `yz_frag_color` would declare two
+  // Rewriting the identifier and adding `_yzk_frag_color` would declare two
   // outputs at location 0.
   let frag_alias = frag_color_alias(&tokens);
   let dynamic = stage == Stage::Fragment
@@ -15325,14 +15328,14 @@ fn lower_syntax(
       } else if dynamic {
         wrote_frag_color = true;
         frag_data_array = true;
-        out.push(Tok::Ident("yz_frag_data_local".to_string()));
+        out.push(Tok::Ident("_yzk_frag_data_local".to_string()));
         out.push(Tok::Sym('['));
         out.push(Tok::Num("0".to_string()));
         out.push(Tok::Sym(']'));
       } else {
         frag_color = true;
         wrote_frag_color = true;
-        out.push(Tok::Ident("yz_frag_color".to_string()));
+        out.push(Tok::Ident("_yzk_frag_color".to_string()));
       }
       i += 1;
       continue;
@@ -15352,7 +15355,7 @@ fn lower_syntax(
         StoredRead::Bool(1) => out.extend(wrap_not_zero(span)),
         StoredRead::Bool(size) => out.extend(not_equal_span(span, size)),
         StoredRead::Struct(name) => {
-          out.push(Tok::Ident(format!("yz_load_{name}")));
+          out.push(Tok::Ident(format!("_yzk_load_{name}")));
           out.push(Tok::Sym('('));
           out.extend(span.iter().cloned());
           out.push(Tok::Sym(')'));
@@ -15373,7 +15376,7 @@ fn lower_syntax(
     if name == "gl_FragData" && dynamic {
       frag_data = true;
       frag_data_array = true;
-      out.push(Tok::Ident("yz_frag_data_local".to_string()));
+      out.push(Tok::Ident("_yzk_frag_data_local".to_string()));
       i += 1;
       continue;
     }
@@ -15386,11 +15389,11 @@ fn lower_syntax(
           out.push(Tok::Ident(alias.clone()));
         } else {
           frag_color = true;
-          out.push(Tok::Ident("yz_frag_color".to_string()));
+          out.push(Tok::Ident("_yzk_frag_color".to_string()));
         }
       } else {
         frag_data_mask |= 1u8 << slot;
-        out.push(Tok::Ident(format!("yz_frag_data_{slot}")));
+        out.push(Tok::Ident(format!("_yzk_frag_data_{slot}")));
       }
       i = close + 1;
       continue;
@@ -15403,7 +15406,7 @@ fn lower_syntax(
           "gl_VertexID requires a GLSL ES 3.00 vertex shader".to_string(),
         );
       }
-      out.push(Tok::Ident("yz_vertex_id".to_string()));
+      out.push(Tok::Ident("_yzk_vertex_id".to_string()));
       i += 1;
       continue;
     }
@@ -15423,11 +15426,11 @@ fn lower_syntax(
       let helper = match name.as_str() {
         "modf" => {
           needs_modf = true;
-          Some("yz_modf")
+          Some("_yzk_modf")
         }
         "matrixCompMult" => {
           needs_matrix_comp = true;
-          Some("yz_matrixCompMult")
+          Some("_yzk_matrixCompMult")
         }
         _ => None,
       };
@@ -15444,7 +15447,7 @@ fn lower_syntax(
       && next_significant(&tokens, i + 1)
         .is_some_and(|at| matches!(tokens[at], Tok::Sym('(')))
     {
-      out.push(Tok::Ident(format!("yz_user_{name}")));
+      out.push(Tok::Ident(format!("_yzk_user_{name}")));
       i += 1;
       continue;
     }
@@ -16099,16 +16102,16 @@ fn integer_cube_size_at(
 /// The helpers that turn a `texture` coordinate into a texel index and a
 /// level.
 const INTEGER_COORD_HELPERS: &str = "\
-int yz_int_wrap(int i, int n, float mode) {
+int _yzk_int_wrap(int i, int n, float mode) {
   if (mode == 1.0) { return ((i % n) + n) % n; }
   if (mode == 2.0) { int m = ((i % (2 * n)) + 2 * n) % (2 * n) - n; return (n - 1) - (m >= 0 ? m : -(1 + m)); }
   return clamp(i, 0, n - 1);
 }
-int yz_int_texel(float c, int n, float mode) { return yz_int_wrap(int(clamp(floor(c * float(n)), -1073741824.0, 1073741824.0)), n, mode); }
-ivec2 yz_int_coord(vec2 c, ivec2 size, int slot) { vec4 w = yz_int_state[slot * 2]; return ivec2(yz_int_texel(c.x, size.x, w.x), yz_int_texel(c.y, size.y, w.y)); }
-ivec3 yz_int_coord(vec3 c, ivec3 size, int slot) { vec4 w = yz_int_state[slot * 2]; return ivec3(yz_int_texel(c.x, size.x, w.x), yz_int_texel(c.y, size.y, w.y), yz_int_texel(c.z, size.z, w.z)); }
-ivec3 yz_int_layer(vec3 c, ivec3 size, int slot) { return ivec3(yz_int_coord(c.xy, size.xy, slot), int(clamp(floor(c.z + 0.5), 0.0, float(size.z - 1)))); }
-vec3 yz_int_face(vec3 d) {
+int _yzk_int_texel(float c, int n, float mode) { return _yzk_int_wrap(int(clamp(floor(c * float(n)), -1073741824.0, 1073741824.0)), n, mode); }
+ivec2 _yzk_int_coord(vec2 c, ivec2 size, int slot) { vec4 w = _yzk_int_state[slot * 2]; return ivec2(_yzk_int_texel(c.x, size.x, w.x), _yzk_int_texel(c.y, size.y, w.y)); }
+ivec3 _yzk_int_coord(vec3 c, ivec3 size, int slot) { vec4 w = _yzk_int_state[slot * 2]; return ivec3(_yzk_int_texel(c.x, size.x, w.x), _yzk_int_texel(c.y, size.y, w.y), _yzk_int_texel(c.z, size.z, w.z)); }
+ivec3 _yzk_int_layer(vec3 c, ivec3 size, int slot) { return ivec3(_yzk_int_coord(c.xy, size.xy, slot), int(clamp(floor(c.z + 0.5), 0.0, float(size.z - 1)))); }
+vec3 _yzk_int_face(vec3 d) {
   vec3 a = abs(d);
   float face; float sc; float tc; float ma;
   if (a.x >= a.y && a.x >= a.z) { ma = a.x; face = d.x >= 0.0 ? 0.0 : 1.0; sc = d.x >= 0.0 ? -d.z : d.z; tc = -d.y; }
@@ -16116,9 +16119,9 @@ vec3 yz_int_face(vec3 d) {
   else { ma = a.z; face = d.z >= 0.0 ? 4.0 : 5.0; sc = d.z >= 0.0 ? d.x : -d.x; tc = -d.y; }
   return vec3(vec2(sc, tc) / (2.0 * ma) + 0.5, face);
 }
-ivec3 yz_int_cube(vec3 d, ivec3 size, int slot) { vec3 f = yz_int_face(d); return ivec3(clamp(ivec2(floor(f.xy * vec2(size.xy))), ivec2(0), size.xy - 1), int(f.z)); }
-int yz_int_level(float lambda, int levels, int slot) {
-  vec4 lod = yz_int_state[slot * 2 + 1];
+ivec3 _yzk_int_cube(vec3 d, ivec3 size, int slot) { vec3 f = _yzk_int_face(d); return ivec3(clamp(ivec2(floor(f.xy * vec2(size.xy))), ivec2(0), size.xy - 1), int(f.z)); }
+int _yzk_int_level(float lambda, int levels, int slot) {
+  vec4 lod = _yzk_int_state[slot * 2 + 1];
   float l = clamp(lambda, lod.x, lod.y);
   return l <= 0.5 ? 0 : clamp(int(ceil(min(l, 1000.0) + 0.5)) - 1, 0, levels - 1);
 }
@@ -16126,8 +16129,8 @@ int yz_int_level(float lambda, int levels, int slot) {
 
 /// The fragment helpers that estimate the level of detail.
 const INTEGER_LAMBDA_HELPERS: &str = "\
-float yz_int_lambda(vec2 t) { return log2(max(length(dFdx(t)), length(dFdy(t)))); }
-float yz_int_lambda(vec3 t) { return log2(max(length(dFdx(t)), length(dFdy(t)))); }
+float _yzk_int_lambda(vec2 t) { return log2(max(length(dFdx(t)), length(dFdy(t)))); }
+float _yzk_int_lambda(vec3 t) { return log2(max(length(dFdx(t)), length(dFdy(t)))); }
 ";
 
 /// The index helper, and the coordinate in texels whose derivatives give the
@@ -16136,17 +16139,17 @@ float yz_int_lambda(vec3 t) { return log2(max(length(dFdx(t)), length(dFdy(t))))
 fn integer_ctor(name: &str) -> Option<(&'static str, &'static str)> {
   Some(match name {
     "isampler2D" | "usampler2D" => {
-      ("yz_int_coord", "({c}) * vec2(textureSize({s}, 0))")
+      ("_yzk_int_coord", "({c}) * vec2(textureSize({s}, 0))")
     }
     "isampler3D" | "usampler3D" => {
-      ("yz_int_coord", "({c}) * vec3(textureSize({s}, 0))")
+      ("_yzk_int_coord", "({c}) * vec3(textureSize({s}, 0))")
     }
     "isampler2DArray" | "usampler2DArray" => {
-      ("yz_int_layer", "({c}).xy * vec2(textureSize({s}, 0).xy)")
+      ("_yzk_int_layer", "({c}).xy * vec2(textureSize({s}, 0).xy)")
     }
     "isamplerCube" | "usamplerCube" => (
-      "yz_int_cube",
-      "yz_int_face({c}).xy * vec2(textureSize({s}, 0).xy)",
+      "_yzk_int_cube",
+      "_yzk_int_face({c}).xy * vec2(textureSize({s}, 0).xy)",
     ),
     _ => return None,
   })
@@ -16192,28 +16195,28 @@ fn integer_texture_at(
   };
   let sampler = text(&args[0]);
   let coord = text(&args[1]);
-  // The combined sampler names its texture `<stem>_yz_tex`. The stem's
-  // `_yz_slot` indexes the wrap and level-of-detail state.
+  // The combined sampler names its texture `<stem>_yzk_tex`. The stem's
+  // `_yzk_slot` indexes the wrap and level-of-detail state.
   let stem = args[0].iter().find_map(|token| match token {
-    Tok::Ident(name) => name.strip_suffix("_yz_tex"),
+    Tok::Ident(name) => name.strip_suffix("_yzk_tex"),
     _ => None,
   })?;
-  let slot = format!("{stem}_yz_slot");
+  let slot = format!("{stem}_yzk_slot");
   let levels = format!("textureQueryLevels({sampler}), {slot}");
   let level = if explicit {
-    format!("yz_int_level(float({}), {levels})", text(&args[2]))
+    format!("_yzk_int_level(float({}), {levels})", text(&args[2]))
   } else if fragment {
     let lambda = format!(
-      "yz_int_lambda({})",
+      "_yzk_int_lambda({})",
       scaled.replace("{c}", &coord).replace("{s}", &sampler)
     );
     let lambda = match args.get(2) {
       Some(bias) => format!("{lambda} + float({})", text(bias)),
       None => lambda,
     };
-    format!("yz_int_level({lambda}, {levels})")
+    format!("_yzk_int_level({lambda}, {levels})")
   } else {
-    format!("yz_int_level(0.0, {levels})")
+    format!("_yzk_int_level(0.0, {levels})")
   };
   let source = format!(
     "texelFetch({sampler}, {helper}({coord}, textureSize({sampler}, {level}), {slot}), {level})"
@@ -16514,7 +16517,7 @@ fn matrix_io_edit(
       replacement.push(Tok::Space(" ".to_string()));
       replacement.push(Tok::Ident(column_type.to_string()));
       replacement.push(Tok::Space(" ".to_string()));
-      replacement.push(Tok::Ident(format!("{name}_yz_c{column}")));
+      replacement.push(Tok::Ident(format!("{name}_yzk_c{column}")));
       if let Some(count) = array {
         replacement.push(Tok::Sym('['));
         replacement.push(Tok::Num(count.to_string()));
@@ -16589,7 +16592,7 @@ fn replace_matrix_uses(tokens: &[Tok], groups: &[SplitMatrix]) -> Vec<Tok> {
         out.push(Tok::Sym(','));
         out.push(Tok::Space(" ".to_string()));
       }
-      out.push(Tok::Ident(format!("{}_yz_c{column}", group.name)));
+      out.push(Tok::Ident(format!("{}_yzk_c{column}", group.name)));
       if let Some((start, end)) = index {
         out.push(Tok::Sym('['));
         out.extend(tokens[start..end].iter().cloned());
@@ -16652,7 +16655,7 @@ fn matrix_column<'a>(
 ) -> Option<(&'a SplitMatrix, u32)> {
   for group in groups {
     for column in 0..group.columns {
-      if name == format!("{}_yz_c{column}", group.name) {
+      if name == format!("{}_yzk_c{column}", group.name) {
         return Some((group, column));
       }
     }
@@ -16720,7 +16723,7 @@ fn drop_parameter_qualifier(name: &str, tokens: &[Tok], index: usize) -> bool {
 }
 
 /// Drops a fragment `in` that nothing reads when the vertex does not write
-/// it. A matrix varying written as `name_yz_cN` still counts as `name`.
+/// it. A matrix varying written as `name_yzk_cN` still counts as `name`.
 /// A read of an unmatched name stays, so the link still reports it.
 fn strip_unmatched_inputs(
   tokens: &[Tok],
@@ -16774,13 +16777,13 @@ fn live_ident_counts(tokens: &[Tok]) -> Result<HashMap<String, u32>, String> {
   Ok(counts)
 }
 
-/// A vertex matrix varying is already `name_yz_cN` when the fragment is
+/// A vertex matrix varying is already `name_yzk_cN` when the fragment is
 /// stripped. Those columns are still that varying.
 fn vertex_writes_varying(name: &str, varyings: &HashMap<String, u32>) -> bool {
   if varyings.contains_key(name) {
     return true;
   }
-  let prefix = format!("{name}_yz_c");
+  let prefix = format!("{name}_yzk_c");
   varyings.keys().any(|key| {
     key.strip_prefix(&prefix).is_some_and(|rest| {
       !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_digit())
@@ -16914,12 +16917,12 @@ fn apply_edits(tokens: &[Tok], edits: &[(usize, usize, Vec<Tok>)]) -> Vec<Tok> {
 }
 
 /// `bindAttribLocation` names the matrix. The vertex input was already split
-/// into `name_yz_cN` columns, which occupy that location and the next ones.
+/// into `name_yzk_cN` columns, which occupy that location and the next ones.
 fn matrix_column_location(
   name: &str,
   locations: &HashMap<String, u32>,
 ) -> Option<u32> {
-  let (base, column) = name.rsplit_once("_yz_c")?;
+  let (base, column) = name.rsplit_once("_yzk_c")?;
   let column = column.parse::<u32>().ok()?;
   locations.get(base).copied()?.checked_add(column)
 }
@@ -16940,7 +16943,7 @@ fn insert_locations(
   // spaces. A vertex `out` may use location 0 while an attribute also does.
   let mut used_in: HashSet<u32> = HashSet::new();
   let mut used_out: HashSet<u32> = HashSet::new();
-  // `yz_vertex_id` is declared first, but a bound attribute may also want
+  // `_yzk_vertex_id` is declared first, but a bound attribute may also want
   // location 0. Claim it after every other input.
   let mut deferred_vertex_id: Option<usize> = None;
   let mut depth = 0i32;
@@ -17042,7 +17045,9 @@ fn insert_locations(
           } else {
             None
           };
-          if var_name == "yz_vertex_id" && base.is_none() && preferred.is_none()
+          if var_name == "_yzk_vertex_id"
+            && base.is_none()
+            && preferred.is_none()
           {
             deferred_vertex_id = Some(start);
             let Some(sep) = next_significant(tokens, cursor) else {
@@ -17125,7 +17130,7 @@ fn insert_locations(
     let used = if input { &mut used_in } else { &mut used_out };
     let name = pending[index].var.name.clone();
     let column = (input && stage == Stage::Vertex)
-      .then(|| name.rsplit_once("_yz_c"))
+      .then(|| name.rsplit_once("_yzk_c"))
       .flatten()
       .and_then(|(base, column)| {
         Some((base.to_string(), column.parse::<u32>().ok()?))
@@ -17142,7 +17147,7 @@ fn insert_locations(
           .iter()
           .filter(|item| {
             item.input
-              && item.var.name.rsplit_once("_yz_c").is_some_and(
+              && item.var.name.rsplit_once("_yzk_c").is_some_and(
                 |(other, column)| {
                   other == base && column.parse::<u32>().is_ok()
                 },
@@ -17173,7 +17178,7 @@ fn insert_locations(
     let location = allocate_run(&mut used_in, 1)?;
     inserts.insert(start, location);
     inputs.push(IoVar {
-      name: "yz_vertex_id".to_string(),
+      name: "_yzk_vertex_id".to_string(),
       location,
       elements: 1,
       type_name: "int".to_string(),
@@ -17446,7 +17451,7 @@ fn inject_frag_data_array(tokens: &mut Vec<Tok>, draw_buffers: bool) {
   inject_before_exits(
     tokens,
     draw_buffers,
-    "\n  yz_frag_data_0 = yz_frag_data_local[0];\n  yz_frag_data_1 = yz_frag_data_local[1];\n  yz_frag_data_2 = yz_frag_data_local[2];\n  yz_frag_data_3 = yz_frag_data_local[3];\n",
+    "\n  _yzk_frag_data_0 = _yzk_frag_data_local[0];\n  _yzk_frag_data_1 = _yzk_frag_data_local[1];\n  _yzk_frag_data_2 = _yzk_frag_data_local[2];\n  _yzk_frag_data_3 = _yzk_frag_data_local[3];\n",
   );
 }
 
@@ -17610,7 +17615,7 @@ fn splice_lines(source: &str) -> std::borrow::Cow<'_, str> {
 
 /// The uniform that carries `gl_DepthRange`. The program reports its fields
 /// as `gl_DepthRange.near`, `.far`, and `.diff`, and a draw writes them.
-pub(crate) const DEPTH_RANGE_UNIFORM: &str = "yz_DepthRange";
+pub(crate) const DEPTH_RANGE_UNIFORM: &str = "_yzk_DepthRange";
 
 /// naga has no `gl_DepthRange`. A shader that names it, or the type
 /// `gl_DepthRangeParameters`, reads a struct uniform declared after the
@@ -17619,7 +17624,7 @@ fn declare_depth_range(
   source: &str,
 ) -> Result<std::borrow::Cow<'_, str>, String> {
   use std::borrow::Cow;
-  if !source.contains("gl_DepthRange") && !source.contains("yz_DepthRange") {
+  if !source.contains("gl_DepthRange") && !source.contains("_yzk_DepthRange") {
     return Ok(Cow::Borrowed(source));
   }
   let Ok(tokens) = tokenize(source) else {
@@ -17628,7 +17633,7 @@ fn declare_depth_range(
   // The reserved-name check later exempts these names, so a shader that
   // writes one is rejected here.
   if let Some(Tok::Ident(name)) = tokens.iter().find(|token| {
-    matches!(token, Tok::Ident(word) if word.starts_with("yz_DepthRange"))
+    matches!(token, Tok::Ident(word) if word.starts_with("_yzk_DepthRange"))
   }) {
     return Err(format!("reserved identifier {name}"));
   }
@@ -17642,7 +17647,7 @@ fn declare_depth_range(
       }
       Tok::Ident(word) if word == "gl_DepthRangeParameters" => {
         used = true;
-        Tok::Ident("yz_DepthRangeParameters".to_string())
+        Tok::Ident("_yzk_DepthRangeParameters".to_string())
       }
       other => other,
     })
@@ -17651,7 +17656,7 @@ fn declare_depth_range(
     return Ok(Cow::Borrowed(source));
   }
   let declaration = format!(
-    "struct yz_DepthRangeParameters {{ highp float near; highp float far; highp float diff; }};\nuniform yz_DepthRangeParameters {DEPTH_RANGE_UNIFORM};\n"
+    "struct _yzk_DepthRangeParameters {{ highp float near; highp float far; highp float diff; }};\nuniform _yzk_DepthRangeParameters {DEPTH_RANGE_UNIFORM};\n"
   );
   let text = emit_tokens(&renamed);
   // After `#version`, which must stay the first line.
@@ -17670,8 +17675,8 @@ fn declare_depth_range(
 }
 
 /// The prefix of a block that `split_block_arrays` makes for one element.
-/// Element `k` of block `B` is `yz_blk{k}_B`.
-pub(crate) const BLOCK_ELEMENT_PREFIX: &str = "yz_blk";
+/// Element `k` of block `B` is `_yzk_blk{k}_B`.
+pub(crate) const BLOCK_ELEMENT_PREFIX: &str = "_yzk_blk";
 
 /// The block name and element a split block reports, as `("B", k)`.
 pub(crate) fn block_element(name: &str) -> Option<(&str, u32)> {
@@ -17681,7 +17686,7 @@ pub(crate) fn block_element(name: &str) -> Option<(&str, u32)> {
 }
 
 /// naga has no uniform block arrays. `uniform B { ... } I[2];` becomes one
-/// block per element, `yz_blk0_B` with instance `yz_blk0_I`, and so on.
+/// block per element, `_yzk_blk0_B` with instance `_yzk_blk0_I`, and so on.
 /// `I[k]` with an integer literal `k` in range names element `k`. Any other
 /// use of `I` is left for the later checks to reject.
 fn split_block_arrays(
@@ -18627,9 +18632,9 @@ enum StoredRead {
   /// the size of a boolean element.
   Slot(&'static str, Option<u8>),
   /// A whole array field held in `vec4` slots, rebuilt by
-  /// `yz_slots_<struct>_<field>`.
+  /// `_yzk_slots_<struct>_<field>`.
   Slots(String),
-  /// A struct value, rebuilt by `yz_load_<name>`.
+  /// A struct value, rebuilt by `_yzk_load_<name>`.
   Struct(String),
 }
 
@@ -18685,7 +18690,7 @@ fn stored_struct_read(
           break;
         };
         field_slot = narrow_array_field(&found).map(|(_, swizzle)| {
-          (swizzle, format!("yz_slots_{}_{}", def.name, found.name))
+          (swizzle, format!("_yzk_slots_{}_{}", def.name, found.name))
         });
         type_name = found.type_name;
         array = found.count.is_some();
@@ -18809,11 +18814,45 @@ struct Declarations {
 /// `for` scope, and whether the scope is a body of fields.
 type ResolveScope = (HashMap<String, (String, usize)>, Option<usize>, bool);
 
+/// A branch the preprocessor deletes is whitespace for name resolution.
+/// Three.js writes both signatures of one function as `#ifdef`,
+/// `void name(...) {`, `#else`, the other signature, and `#endif`, and the
+/// body follows. A brace in the deleted arm must not open a scope: that
+/// parameter would stay visible, and a later use of the same name would be
+/// renamed to a declaration naga never sees.
+fn hide_inactive_branches(tokens: &[Tok]) -> Vec<Tok> {
+  let mut macros = builtin_macros();
+  let mut conds = Vec::new();
+  let mut out = Vec::with_capacity(tokens.len());
+  for token in tokens {
+    if let Tok::Line(text) = token {
+      if apply_directive(text, &mut macros, &mut conds).is_err() {
+        return tokens.to_vec();
+      }
+      out.push(Tok::Space(String::new()));
+      continue;
+    }
+    if cond_live(&conds) {
+      out.push(token.clone());
+    } else {
+      out.push(Tok::Space(String::new()));
+    }
+  }
+  out
+}
+
 /// Resolves each variable use to its declaration by scope. A name enters
 /// scope after its declarator, so the initializer of `float u = u;` reads
 /// the outer `u`. A parameter is in scope in its function body, and a
 /// `for` initializer through the loop.
 fn resolve_declarations(tokens: &[Tok], structs: &[StructDef]) -> Declarations {
+  let hidden;
+  let tokens = if tokens.iter().any(|token| matches!(token, Tok::Line(_))) {
+    hidden = hide_inactive_branches(tokens);
+    hidden.as_slice()
+  } else {
+    tokens
+  };
   let mut uses: Vec<Option<Declared>> = vec![None; tokens.len()];
   let mut functions = HashMap::new();
   let mut struct_names: HashSet<String> =
@@ -19161,7 +19200,7 @@ fn desktop_keyword(word: &str, essl3: bool) -> bool {
 }
 
 /// Renames a variable or function whose name is a [`desktop_keyword`] to
-/// `yz_kw_<name>`. A uniform, an attribute, a varying, and a block keep
+/// `_yzk_kw_<name>`. A uniform, an attribute, a varying, and a block keep
 /// their names, because the program reports them. A struct and its fields
 /// keep theirs, because the struct is written from its definition.
 fn rename_desktop_keywords(
@@ -19256,7 +19295,7 @@ fn rename_desktop_keywords(
         && next_significant(tokens, index + 1)
           .is_some_and(|at| matches!(tokens[at], Tok::Sym('('))))
     {
-      out.push(Tok::Ident(format!("yz_kw_{word}")));
+      out.push(Tok::Ident(format!("_yzk_kw_{word}")));
       continue;
     }
     out.push(token.clone());
@@ -19264,6 +19303,9 @@ fn rename_desktop_keywords(
   out
 }
 
+/// A shadowed local or parameter becomes `_yzk_<id>_<name>`. The id keeps it
+/// apart from other generated names such as `_yzk_v0`. The shader cannot
+/// declare `_yzk_`, so this name cannot capture one of those.
 fn rename_shadowed_locals(tokens: &[Tok], plan: &Plan) -> Vec<Tok> {
   let declared = resolve_declarations(tokens, &plan.structs);
   let mut ids: HashMap<&str, HashSet<usize>> = HashMap::new();
@@ -19287,7 +19329,7 @@ fn rename_shadowed_locals(tokens: &[Tok], plan: &Plan) -> Vec<Tok> {
           && (ids.get(name.as_str()).is_some_and(|ids| ids.len() > 1)
             || uniforms.contains(name.as_str())) =>
       {
-        Tok::Ident(format!("yz_v{}_{name}", found.id))
+        Tok::Ident(format!("_yzk_{}_{name}", found.id))
       }
       _ => token.clone(),
     })
@@ -21677,10 +21719,10 @@ fn prev_significant(tokens: &[Tok], index: usize) -> Option<usize> {
   None
 }
 
-/// The rewrite names its own variables and functions with `yz_`. A shader
-/// identifier with that prefix would capture or shadow one of them, so it
-/// fails to compile. A preprocessor branch that is not taken is not checked.
-/// Every condition is already `#if 0` or `#if 1` here.
+/// The rewrite names its own variables and functions with `_yzk_`. A shader
+/// identifier with that prefix would capture one of them, so it fails to
+/// compile. A preprocessor branch that is not taken is not checked. Every
+/// condition is already `#if 0` or `#if 1` here.
 fn reject_implementation_names(tokens: &[Tok]) -> Result<(), String> {
   let mut macros = HashMap::new();
   let mut conds = Vec::new();
@@ -21688,8 +21730,8 @@ fn reject_implementation_names(tokens: &[Tok]) -> Result<(), String> {
     match token {
       Tok::Line(text) => apply_directive(text, &mut macros, &mut conds)?,
       Tok::Ident(text)
-        if text.starts_with("yz_")
-          && !text.starts_with("yz_DepthRange")
+        if text.starts_with("_yzk_")
+          && !text.starts_with("_yzk_DepthRange")
           && !text.starts_with(BLOCK_ELEMENT_PREFIX)
           && cond_live(&conds) =>
       {
@@ -21921,7 +21963,7 @@ fn expand_infinite_float_literals(tokens: Vec<Tok>) -> (Vec<Tok>, bool) {
     };
     if infinite_float_literal(text) {
       overflow = true;
-      out.push(Tok::Ident("yz_overflow".to_string()));
+      out.push(Tok::Ident("_yzk_overflow".to_string()));
       out.push(Tok::Sym('('));
       out.push(Tok::Num("1e37".to_string()));
       out.push(Tok::Sym(')'));
@@ -21978,10 +22020,10 @@ enum OverflowKind {
 impl OverflowKind {
   fn name(self) -> &'static str {
     match self {
-      Self::InfSub => "yz_inf_sub",
-      Self::InfAdd => "yz_inf_add",
-      Self::NinfAdd => "yz_ninf_add",
-      Self::NinfSub => "yz_ninf_sub",
+      Self::InfSub => "_yzk_inf_sub",
+      Self::InfAdd => "_yzk_inf_add",
+      Self::NinfAdd => "_yzk_ninf_add",
+      Self::NinfSub => "_yzk_ninf_sub",
     }
   }
 
@@ -22023,7 +22065,7 @@ fn append_overflow_kind(source: &mut String, kind: OverflowKind) {
   let sign = if kind.negative() { "-" } else { "" };
   let op = kind.op();
   source.push_str(&format!(
-    "float {name}(float b) {{ float a = {sign}yz_overflow(1e37); if (b == b) return a; return a {op} b; }}\n"
+    "float {name}(float b) {{ float a = {sign}_yzk_overflow(1e37); if (b == b) return a; return a {op} b; }}\n"
   ));
   for (ty, finite) in [
     ("vec2", "b.x == b.x && b.y == b.y"),
@@ -22034,7 +22076,7 @@ fn append_overflow_kind(source: &mut String, kind: OverflowKind) {
     ),
   ] {
     source.push_str(&format!(
-      "{ty} {name}({ty} b) {{ {ty} a = {sign}{ty}(yz_overflow(1e37)); if ({finite}) return a; return a {op} b; }}\n"
+      "{ty} {name}({ty} b) {{ {ty} a = {sign}{ty}(_yzk_overflow(1e37)); if ({finite}) return a; return a {op} b; }}\n"
     ));
   }
   source.push_str(&format!(
@@ -22137,7 +22179,7 @@ fn overflow_call_span(tokens: &[Tok], index: usize) -> Option<usize> {
   let Tok::Ident(name) = &tokens[index] else {
     return None;
   };
-  if name != "yz_overflow" {
+  if name != "_yzk_overflow" {
     return None;
   }
   let open = next_significant(tokens, index + 1)?;
@@ -22613,7 +22655,7 @@ fn swizzle_letters(comps: &[u32]) -> String {
 
 fn swizzle_name(op: SwizzleOp, rows: u8, comps: &[u32]) -> String {
   format!(
-    "yz_sw_{}{}_v{rows}_{}",
+    "_yzk_sw_{}{}_v{rows}_{}",
     op.word(),
     comps.len(),
     swizzle_letters(comps)
@@ -22746,7 +22788,7 @@ fn rewrite_assign(
 
 fn read_name(rows: u8, comps: &[u32]) -> String {
   format!(
-    "yz_sw_get{}_v{rows}_{}",
+    "_yzk_sw_get{}_v{rows}_{}",
     comps.len(),
     swizzle_letters(comps)
   )
@@ -23231,7 +23273,7 @@ fn vector_index_name(ty: VectorTy, comps: &[u32]) -> String {
     Scalar::Uint => "u",
     Scalar::Bool => "b",
   };
-  format!("yz_vidx_set{tag}_v{}_{}", ty.size, swizzle_letters(comps))
+  format!("_yzk_vidx_set{tag}_v{}_{}", ty.size, swizzle_letters(comps))
 }
 
 fn vector_glsl(ty: VectorTy) -> String {
@@ -23893,17 +23935,17 @@ fn component_helper_name(
         Scalar::Bool => "b",
       };
       let stem = if array_len.is_some() {
-        "yz_acomp"
+        "_yzk_acomp"
       } else {
-        "yz_comp"
+        "_yzk_comp"
       };
       format!("{stem}_{word}_{tag}{}{array}", ty.size)
     }
     CompKind::Matrix { columns, rows } => {
       let stem = if array_len.is_some() {
-        "yz_amcomp"
+        "_yzk_amcomp"
       } else {
-        "yz_mcomp"
+        "_yzk_mcomp"
       };
       format!("{stem}_{word}_f_{columns}_{rows}{array}")
     }
@@ -24433,7 +24475,7 @@ fn int_constructor_name(tokens: &[Tok], index: usize) -> bool {
 fn copy_dynamic_out_arguments(tokens: &[Tok], plan: &Plan) -> Vec<Tok> {
   let mut outs: HashMap<String, Vec<usize>> = HashMap::new();
   outs.insert("modf".to_string(), vec![1]);
-  outs.insert("yz_modf".to_string(), vec![1]);
+  outs.insert("_yzk_modf".to_string(), vec![1]);
   let mut depth = 0i32;
   for (at, token) in tokens.iter().enumerate() {
     match token {
@@ -24539,8 +24581,8 @@ fn copy_dynamic_out_arguments(tokens: &[Tok], plan: &Plan) -> Vec<Tok> {
         let Tok::Ident(var) = &tokens[var_at] else {
           continue;
         };
-        let at_name = format!("yz_dyn_at{temp}");
-        let value_name = format!("yz_dyn_value{temp}");
+        let at_name = format!("_yzk_dyn_at{temp}");
+        let value_name = format!("_yzk_dyn_value{temp}");
         temp += 1;
         let code = |text: String| tokenize(&text).unwrap_or_default();
         prologue.extend(code(format!("int {at_name} = int(")));
@@ -24833,7 +24875,7 @@ fn name_prototype_parameters(tokens: &[Tok]) -> Vec<Tok> {
         }
         for (position, param) in parsed.params.iter().enumerate() {
           if param.name.is_empty() {
-            inserts.push((param.end, format!("yz_unnamed{position}")));
+            inserts.push((param.end, format!("_yzk_unnamed{position}")));
           }
         }
       }
@@ -25828,7 +25870,7 @@ fn wide_matrix_helper(
   if let Some(name) = helpers.get(&key) {
     return name.clone();
   }
-  let name = format!("yz_mat_ctor_{}", helpers.len());
+  let name = format!("_yzk_mat_ctor_{}", helpers.len());
   source.push_str(matrix);
   source.push(' ');
   source.push_str(&name);
@@ -25877,7 +25919,7 @@ fn lower_mat2_from_vec4(tokens: &[Tok]) -> (Vec<Tok>, bool) {
       && expr_is_vec4(&tokens[open + 1..close], &names)
     {
       used = true;
-      out.push(Tok::Ident("yz_mat2_from_vec4".to_string()));
+      out.push(Tok::Ident("_yzk_mat2_from_vec4".to_string()));
       out.extend_from_slice(&tokens[index + 1..=close]);
       index = close + 1;
       continue;
@@ -26295,11 +26337,13 @@ enum GeomKind {
 
 fn geometry_kind(name: &str) -> Option<(GeomKind, &'static str, usize)> {
   match name {
-    "dot" => Some((GeomKind::Dot, "yz_dot_scalar", 2)),
-    "normalize" => Some((GeomKind::Normalize, "yz_normalize_scalar", 1)),
-    "faceforward" => Some((GeomKind::FaceForward, "yz_faceforward_scalar", 3)),
-    "reflect" => Some((GeomKind::Reflect, "yz_reflect_scalar", 2)),
-    "refract" => Some((GeomKind::Refract, "yz_refract_scalar", 3)),
+    "dot" => Some((GeomKind::Dot, "_yzk_dot_scalar", 2)),
+    "normalize" => Some((GeomKind::Normalize, "_yzk_normalize_scalar", 1)),
+    "faceforward" => {
+      Some((GeomKind::FaceForward, "_yzk_faceforward_scalar", 3))
+    }
+    "reflect" => Some((GeomKind::Reflect, "_yzk_reflect_scalar", 2)),
+    "refract" => Some((GeomKind::Refract, "_yzk_refract_scalar", 3)),
     _ => None,
   }
 }
@@ -26407,11 +26451,11 @@ fn scalar_call(
   };
   if matches!(
     name,
-    "yz_dot_scalar"
-      | "yz_normalize_scalar"
-      | "yz_faceforward_scalar"
-      | "yz_reflect_scalar"
-      | "yz_refract_scalar"
+    "_yzk_dot_scalar"
+      | "_yzk_normalize_scalar"
+      | "_yzk_faceforward_scalar"
+      | "_yzk_reflect_scalar"
+      | "_yzk_refract_scalar"
   ) {
     return true;
   }
@@ -27164,7 +27208,7 @@ fn overload_ident(
     .join("_");
   let mut name = format!("{function}_{suffix}");
   if ident_unavailable(&name, used) {
-    name = format!("yz_{name}");
+    name = format!("_yzk_{name}");
   }
   while ident_unavailable(&name, used) {
     name.push('_');
@@ -27648,7 +27692,7 @@ fn emit_const_or_temp(
 }
 
 fn next_temp(temps: &mut u32) -> String {
-  let temp = format!("yz_arith_{temps}");
+  let temp = format!("_yzk_arith_{temps}");
   *temps += 1;
   temp
 }
@@ -27835,7 +27879,7 @@ fn value_type(tokens: &[Tok], name_at: usize, name: &str) -> Option<String> {
 
 fn builtin_value_type(name: &str) -> Option<&'static str> {
   match name {
-    "gl_Position" | "gl_FragColor" | "gl_FragCoord" | "yz_frag_color" => {
+    "gl_Position" | "gl_FragColor" | "gl_FragCoord" | "_yzk_frag_color" => {
       Some("vec4")
     }
     "gl_PointCoord" => Some("vec2"),
@@ -28420,19 +28464,23 @@ fn emit_tokens(tokens: &[Tok]) -> String {
 mod tests {
   use super::*;
 
-  /// Removes the `yz_v{id}_` prefix that `rename_shadowed_locals` adds.
+  /// Removes the `_yzk_{id}_` prefix that `rename_shadowed_locals` adds.
   fn strip_renames(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(at) = rest.find("yz_v") {
+    const PREFIX: &str = "_yzk_";
+    while let Some(at) = rest.find(PREFIX) {
       let (head, tail) = rest.split_at(at);
       out.push_str(head);
-      let digits = tail[4..].bytes().take_while(u8::is_ascii_digit).count();
-      if digits > 0 && tail[4 + digits..].starts_with('_') {
-        rest = &tail[4 + digits + 1..];
+      let digits = tail[PREFIX.len()..]
+        .bytes()
+        .take_while(u8::is_ascii_digit)
+        .count();
+      if digits > 0 && tail[PREFIX.len() + digits..].starts_with('_') {
+        rest = &tail[PREFIX.len() + digits + 1..];
       } else {
-        out.push_str("yz_v");
-        rest = &tail[4..];
+        out.push_str(PREFIX);
+        rest = &tail[PREFIX.len()..];
       }
     }
     out.push_str(rest);
@@ -28470,9 +28518,9 @@ mod tests {
     assert!(vertex.source.contains("int isOrthographic"));
     assert!(vertex.source.contains("(isOrthographic != 0)"));
     assert!(!vertex.source.contains("bool isOrthographic"));
-    assert!(!vertex.source.contains("morphTexture_yz_tex"));
+    assert!(!vertex.source.contains("morphTexture_yzk_tex"));
     assert!(vertex.source.contains("#ifdef USE_INSTANCING_MORPH"));
-    assert!(!fragment.source.contains("yz_frag_color"));
+    assert!(!fragment.source.contains("_yzk_frag_color"));
     assert!(fragment.source.contains("pc_fragColor"));
     assert!(
       fragment
@@ -28547,14 +28595,14 @@ mod tests {
       &HashMap::new(),
     )
     .unwrap_or_else(|error| panic!("{error}"));
-    assert!(vertex.source.contains("in int yz_vertex_id"));
-    assert!(vertex.source.contains("pick(yz_vertex_id)"));
+    assert!(vertex.source.contains("in int _yzk_vertex_id"));
+    assert!(vertex.source.contains("pick(_yzk_vertex_id)"));
     assert!(!vertex.source.contains("gl_VertexIndex"));
     assert!(vertex.source.contains("int(gl_InstanceIndex)"));
     assert!(!vertex.source.contains("pick(gl_VertexIndex)"));
     assert!(vertex.vertex_id.is_some());
     assert!(vertex.instance_id);
-    assert!(vertex.inputs.iter().all(|var| var.name != "yz_vertex_id"));
+    assert!(vertex.inputs.iter().all(|var| var.name != "_yzk_vertex_id"));
   }
 
   #[test]
@@ -28609,10 +28657,10 @@ mod tests {
         .contains("mat3x2(uThin[0].xy, uThin[1].xy, uThin[2].xy)")
     );
     assert!(vertex.source.contains("vec4 uArr[4]"));
-    assert!(vertex.source.contains("yz_load_uArr(int(1))"));
+    assert!(vertex.source.contains("_yzk_load_uArr(int(1))"));
     assert!(
       vertex.source.contains(
-        "mat2 yz_load_uArr(int i) { return mat2(uArr[i * 2 + 0].xy, uArr[i * 2 + 1].xy); }"
+        "mat2 _yzk_load_uArr(int i) { return mat2(uArr[i * 2 + 0].xy, uArr[i * 2 + 1].xy); }"
       )
     );
     assert!(!vertex.source.contains("uniform mat2"));
@@ -28623,12 +28671,12 @@ mod tests {
     let vertex = "attribute vec4 a;\nvarying mat4 v;\nvoid main(){ v = mat4(1.0); gl_Position = a + v[0]; }\n";
     let fragment = "precision mediump float;\nvarying mat4 v;\nvoid main(){ gl_FragColor = v[0]; }\n";
     let (vertex, fragment) = compile_pair(vertex, fragment);
-    assert!(vertex.source.contains("out vec4 v_yz_c0"));
-    assert!(vertex.source.contains("v_yz_c0 = v[0]"));
+    assert!(vertex.source.contains("out vec4 v_yzk_c0"));
+    assert!(vertex.source.contains("v_yzk_c0 = v[0]"));
     assert!(
       fragment
         .source
-        .contains("mat4(v_yz_c0, v_yz_c1, v_yz_c2, v_yz_c3)")
+        .contains("mat4(v_yzk_c0, v_yzk_c1, v_yzk_c2, v_yzk_c3)")
     );
   }
 
@@ -28643,13 +28691,13 @@ mod tests {
       "precision mediump float;\nvarying mat4 v[2];\nvoid main(){ gl_FragColor = v[1][0]; }\n",
     )
     .expect("mat4 array of 2");
-    assert!(vertex.source.contains("out vec4 v_yz_c0[2]"));
-    assert!(vertex.source.contains("v_yz_c0[0] = v[0][0]"));
-    assert!(vertex.source.contains("v_yz_c3[1] = v[1][3]"));
+    assert!(vertex.source.contains("out vec4 v_yzk_c0[2]"));
+    assert!(vertex.source.contains("v_yzk_c0[0] = v[0][0]"));
+    assert!(vertex.source.contains("v_yzk_c3[1] = v[1][3]"));
     assert!(
       fragment
         .source
-        .contains("mat4(v_yz_c0[1], v_yz_c1[1], v_yz_c2[1], v_yz_c3[1])")
+        .contains("mat4(v_yzk_c0[1], v_yzk_c1[1], v_yzk_c2[1], v_yzk_c3[1])")
     );
     link(
       "attribute vec4 a;\nvarying mat2 v[4];\nvoid main(){ v[0] = mat2(1.0); v[3] = mat2(1.0); gl_Position = a; }\n",
@@ -29255,7 +29303,7 @@ void main() {
       caps,
     )
     .expect("float unary plus");
-    assert!(compiled.contains("yz_frag_color"), "{compiled}");
+    assert!(compiled.contains("_yzk_frag_color"), "{compiled}");
   }
 
   #[test]
@@ -29433,7 +29481,7 @@ void main() {
       &HashMap::new(),
     )
     .unwrap_or_else(|error| panic!("{error}"));
-    assert!(!fragment.source.contains("yz_frag_color"));
+    assert!(!fragment.source.contains("_yzk_frag_color"));
     assert!(
       fragment
         .source
@@ -29458,10 +29506,10 @@ void main() {
       &HashMap::new(),
     )
     .unwrap_or_else(|error| panic!("{error}"));
-    assert!(vertex.source.contains("instanceMatrix_yz_c0"));
-    assert!(vertex.source.contains("instanceMatrix_yz_c3"));
+    assert!(vertex.source.contains("instanceMatrix_yzk_c0"));
+    assert!(vertex.source.contains("instanceMatrix_yzk_c3"));
     assert!(vertex.source.contains(
-      "mat4(instanceMatrix_yz_c0, instanceMatrix_yz_c1, instanceMatrix_yz_c2, instanceMatrix_yz_c3)"
+      "mat4(instanceMatrix_yzk_c0, instanceMatrix_yzk_c1, instanceMatrix_yzk_c2, instanceMatrix_yzk_c3)"
     ));
     assert!(!vertex.source.contains("in mat4"));
     assert_eq!(vertex.inputs.len(), 2);
@@ -29561,17 +29609,17 @@ void main() {
     assert!(
       fragment
         .source
-        .contains("texture2D depths_yz_tex, sampler depths_yz_samp")
+        .contains("texture2D depths_yzk_tex, sampler depths_yzk_samp")
     );
     assert!(
       fragment
         .source
-        .contains("sampler2D(depths_yz_tex, depths_yz_samp)")
+        .contains("sampler2D(depths_yzk_tex, depths_yzk_samp)")
     );
     assert!(
-      fragment
-        .source
-        .contains("directionalShadowMap_yz_tex, directionalShadowMap_yz_samp")
+      fragment.source.contains(
+        "directionalShadowMap_yzk_tex, directionalShadowMap_yzk_samp"
+      )
     );
     assert!(!fragment.source.contains("sampler2D depths"));
   }
@@ -29583,97 +29631,97 @@ void main() {
       (
         "sampler2D",
         "texture(uniform0, vec2(0,0)).x",
-        "sampler2D(uniform0_yz_tex, uniform0_yz_samp)",
-        "uniform texture2D uniform0_yz_tex",
-        "uniform sampler uniform0_yz_samp",
+        "sampler2D(uniform0_yzk_tex, uniform0_yzk_samp)",
+        "uniform texture2D uniform0_yzk_tex",
+        "uniform sampler uniform0_yzk_samp",
         0x8B5E,
       ),
       (
         "sampler2DShadow",
         "texture(uniform0, vec3(0,1,0))",
-        "sampler2DShadow(uniform0_yz_tex, uniform0_yz_samp)",
-        "uniform texture2D uniform0_yz_tex",
-        "uniform samplerShadow uniform0_yz_samp",
+        "sampler2DShadow(uniform0_yzk_tex, uniform0_yzk_samp)",
+        "uniform texture2D uniform0_yzk_tex",
+        "uniform samplerShadow uniform0_yzk_samp",
         0x8B62,
       ),
       (
         "samplerCubeShadow",
         "texture(uniform0, vec4(0,1,0,0))",
-        "samplerCubeShadow(uniform0_yz_tex, uniform0_yz_samp)",
-        "uniform textureCube uniform0_yz_tex",
-        "uniform samplerShadow uniform0_yz_samp",
+        "samplerCubeShadow(uniform0_yzk_tex, uniform0_yzk_samp)",
+        "uniform textureCube uniform0_yzk_tex",
+        "uniform samplerShadow uniform0_yzk_samp",
         0x8DC5,
       ),
       (
         "sampler2DArrayShadow",
         "texture(uniform0, vec4(0,1,0,0))",
-        "sampler2DArrayShadow(uniform0_yz_tex, uniform0_yz_samp)",
-        "uniform texture2DArray uniform0_yz_tex",
-        "uniform samplerShadow uniform0_yz_samp",
+        "sampler2DArrayShadow(uniform0_yzk_tex, uniform0_yzk_samp)",
+        "uniform texture2DArray uniform0_yzk_tex",
+        "uniform samplerShadow uniform0_yzk_samp",
         0x8DC4,
       ),
       (
         "isampler2D",
         "texture(uniform0, vec2(0,0)).x",
-        "texelFetch(isampler2D(uniform0_yz_tex, uniform0_yz_samp), yz_int_coord(",
-        "uniform itexture2D uniform0_yz_tex",
-        "uniform sampler uniform0_yz_samp",
+        "texelFetch(isampler2D(uniform0_yzk_tex, uniform0_yzk_samp), _yzk_int_coord(",
+        "uniform itexture2D uniform0_yzk_tex",
+        "uniform sampler uniform0_yzk_samp",
         0x8DCA,
       ),
       (
         "isamplerCube",
         "texture(uniform0, vec3(0,1,0)).x",
-        "texelFetch(isampler2DArray(uniform0_yz_tex, uniform0_yz_samp), yz_int_cube(",
-        "uniform itexture2DArray uniform0_yz_tex",
-        "uniform sampler uniform0_yz_samp",
+        "texelFetch(isampler2DArray(uniform0_yzk_tex, uniform0_yzk_samp), _yzk_int_cube(",
+        "uniform itexture2DArray uniform0_yzk_tex",
+        "uniform sampler uniform0_yzk_samp",
         0x8DCC,
       ),
       (
         "isampler3D",
         "texture(uniform0, vec3(0,1,0)).x",
-        "texelFetch(isampler3D(uniform0_yz_tex, uniform0_yz_samp), yz_int_coord(",
-        "uniform itexture3D uniform0_yz_tex",
-        "uniform sampler uniform0_yz_samp",
+        "texelFetch(isampler3D(uniform0_yzk_tex, uniform0_yzk_samp), _yzk_int_coord(",
+        "uniform itexture3D uniform0_yzk_tex",
+        "uniform sampler uniform0_yzk_samp",
         0x8DCB,
       ),
       (
         "isampler2DArray",
         "texture(uniform0, vec3(0,1,0)).x",
-        "texelFetch(isampler2DArray(uniform0_yz_tex, uniform0_yz_samp), yz_int_layer(",
-        "uniform itexture2DArray uniform0_yz_tex",
-        "uniform sampler uniform0_yz_samp",
+        "texelFetch(isampler2DArray(uniform0_yzk_tex, uniform0_yzk_samp), _yzk_int_layer(",
+        "uniform itexture2DArray uniform0_yzk_tex",
+        "uniform sampler uniform0_yzk_samp",
         0x8DCF,
       ),
       (
         "usampler2D",
         "texture(uniform0, vec2(0,0)).x",
-        "texelFetch(usampler2D(uniform0_yz_tex, uniform0_yz_samp), yz_int_coord(",
-        "uniform utexture2D uniform0_yz_tex",
-        "uniform sampler uniform0_yz_samp",
+        "texelFetch(usampler2D(uniform0_yzk_tex, uniform0_yzk_samp), _yzk_int_coord(",
+        "uniform utexture2D uniform0_yzk_tex",
+        "uniform sampler uniform0_yzk_samp",
         0x8DD2,
       ),
       (
         "usamplerCube",
         "texture(uniform0, vec3(0,1,0)).x",
-        "texelFetch(usampler2DArray(uniform0_yz_tex, uniform0_yz_samp), yz_int_cube(",
-        "uniform utexture2DArray uniform0_yz_tex",
-        "uniform sampler uniform0_yz_samp",
+        "texelFetch(usampler2DArray(uniform0_yzk_tex, uniform0_yzk_samp), _yzk_int_cube(",
+        "uniform utexture2DArray uniform0_yzk_tex",
+        "uniform sampler uniform0_yzk_samp",
         0x8DD4,
       ),
       (
         "usampler3D",
         "texture(uniform0, vec3(0,1,0)).x",
-        "texelFetch(usampler3D(uniform0_yz_tex, uniform0_yz_samp), yz_int_coord(",
-        "uniform utexture3D uniform0_yz_tex",
-        "uniform sampler uniform0_yz_samp",
+        "texelFetch(usampler3D(uniform0_yzk_tex, uniform0_yzk_samp), _yzk_int_coord(",
+        "uniform utexture3D uniform0_yzk_tex",
+        "uniform sampler uniform0_yzk_samp",
         0x8DD3,
       ),
       (
         "usampler2DArray",
         "texture(uniform0, vec3(0,1,0)).x",
-        "texelFetch(usampler2DArray(uniform0_yz_tex, uniform0_yz_samp), yz_int_layer(",
-        "uniform utexture2DArray uniform0_yz_tex",
-        "uniform sampler uniform0_yz_samp",
+        "texelFetch(usampler2DArray(uniform0_yzk_tex, uniform0_yzk_samp), _yzk_int_layer(",
+        "uniform utexture2DArray uniform0_yzk_tex",
+        "uniform sampler uniform0_yzk_samp",
         0x8DD7,
       ),
     ];
@@ -29739,17 +29787,17 @@ void main() {
     assert!(
       rewritten
         .source
-        .contains("texture2D tex_yz_tex, samplerShadow tex_yz_samp")
+        .contains("texture2D tex_yzk_tex, samplerShadow tex_yzk_samp")
     );
     assert!(
       rewritten
         .source
-        .contains("sampler2DShadow(tex_yz_tex, tex_yz_samp)")
+        .contains("sampler2DShadow(tex_yzk_tex, tex_yzk_samp)")
     );
     assert!(
       rewritten
         .source
-        .contains("sampleShadow(uniform0_yz_tex, uniform0_yz_samp)")
+        .contains("sampleShadow(uniform0_yzk_tex, uniform0_yzk_samp)")
     );
     let passed_int = "#version 300 es\nprecision mediump float;\nuniform mediump isampler2D uniform0;\nuniform mediump isamplerCube cube0;\nint sampleTex(mediump isampler2D tex) {\n  return texture(tex, vec2(0.5, -0.25)).x;\n}\nint sampleCube(mediump isamplerCube tex) {\n  return texture(tex, vec3(0.0)).x;\n}\nout vec4 myFragColor;\nvoid main() {\n  myFragColor = vec4(float(sampleTex(uniform0) + sampleCube(cube0)));\n}\n";
     let (_, rewritten, _) = link_sources(
@@ -29766,27 +29814,27 @@ void main() {
       ..rewritten
     };
     assert!(rewritten.source.contains(
-      "texelFetch(isampler2D(tex_yz_tex, tex_yz_samp), yz_int_coord("
+      "texelFetch(isampler2D(tex_yzk_tex, tex_yzk_samp), _yzk_int_coord("
     ));
     // An integer cube parameter is a six-layer array, and a fragment
     // `texture` picks the level from the derivatives.
     assert!(rewritten.source.contains(
-      "texelFetch(isampler2DArray(tex_yz_tex, tex_yz_samp), yz_int_cube("
+      "texelFetch(isampler2DArray(tex_yzk_tex, tex_yzk_samp), _yzk_int_cube("
     ));
-    assert!(rewritten.source.contains("itexture2DArray tex_yz_tex"));
-    assert!(rewritten.source.contains("yz_int_level(yz_int_lambda("));
+    assert!(rewritten.source.contains("itexture2DArray tex_yzk_tex"));
+    assert!(rewritten.source.contains("_yzk_int_level(_yzk_int_lambda("));
     assert!(rewritten.source.contains(
-      "sampleTex(uniform0_yz_tex, uniform0_yz_samp, uniform0_yz_slot)"
+      "sampleTex(uniform0_yzk_tex, uniform0_yzk_samp, uniform0_yzk_slot)"
     ));
     assert!(
       rewritten
         .source
-        .contains("sampleCube(cube0_yz_tex, cube0_yz_samp, cube0_yz_slot)")
+        .contains("sampleCube(cube0_yzk_tex, cube0_yzk_samp, cube0_yzk_slot)")
     );
     assert!(
       rewritten
         .source
-        .contains("uniform itexture2DArray cube0_yz_tex")
+        .contains("uniform itexture2DArray cube0_yzk_tex")
     );
     assert!(!rewritten.source.contains("texture(isampler"));
   }
@@ -29808,9 +29856,9 @@ void main() {
     assert!(
       fragment
         .source
-        .contains("texture2D tex_yz_tex, sampler tex_yz_samp")
+        .contains("texture2D tex_yzk_tex, sampler tex_yzk_samp")
     );
-    assert!(fragment.source.contains("map_yz_tex, map_yz_samp"));
+    assert!(fragment.source.contains("map_yzk_tex, map_yzk_samp"));
     assert!(fragment.source.contains("sampler2D envMap"));
   }
 
@@ -29945,15 +29993,15 @@ void main() { gl_FragColor = vec4(gl_FragCoord.w); }
       lower_frag_coord_w(&vertex.source, &fragment.source);
     assert!(
       vertex.contains(
-        "layout(location = 0) noperspective out float yz_frag_coord_w;"
+        "layout(location = 0) noperspective out float _yzk_frag_coord_w;"
       ),
       "{vertex}"
     );
-    assert!(vertex.contains("yz_frag_coord_w = 1.0 / gl_Position.w;"));
+    assert!(vertex.contains("_yzk_frag_coord_w = 1.0 / gl_Position.w;"));
     assert!(fragment.contains(
-      "layout(location = 0) noperspective in float yz_frag_coord_w;"
+      "layout(location = 0) noperspective in float _yzk_frag_coord_w;"
     ));
-    assert!(fragment.contains("vec4(yz_frag_coord_w)"));
+    assert!(fragment.contains("vec4(_yzk_frag_coord_w)"));
     assert!(!fragment.contains("gl_FragCoord.w"));
     parse_naga(&vertex, Stage::Vertex).expect("vertex");
     parse_naga(&fragment, Stage::Fragment).expect("fragment");
@@ -29999,9 +30047,9 @@ void main() {
         .contains("gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5;")
     );
     assert!(!vs.source.contains("attribute"));
-    assert!(fs.source.contains("yz_frag_color = u_color"));
+    assert!(fs.source.contains("_yzk_frag_color = u_color"));
     assert!(fs.source.contains(
-      "layout(std140, set = 0, binding = 0) uniform yz_default_uniforms"
+      "layout(std140, set = 0, binding = 0) uniform _yzk_default_uniforms"
     ));
     assert!(fs.source.contains("vec4 u_color;"));
     assert!(!fs.source.contains("gl_FragColor"));
@@ -30014,8 +30062,8 @@ void main() {
       "attribute vec4 a_pos;\nvoid main() {\n  gl_Position = a_pos;\n}\n";
     let fragment = "precision mediump float;\nuniform vec4 u_color;\nvoid main() {\n  gl_FragData[0] = u_color;\n}\n";
     let (_, fs) = compile_pair(vertex, fragment);
-    assert!(fs.source.contains("yz_frag_color = u_color"));
-    assert!(fs.source.contains("out vec4 yz_frag_color"));
+    assert!(fs.source.contains("_yzk_frag_color = u_color"));
+    assert!(fs.source.contains("out vec4 _yzk_frag_color"));
     assert!(!fs.source.contains("gl_FragData"));
   }
 
@@ -30033,12 +30081,12 @@ void main() {
       &HashMap::new(),
     )
     .unwrap_or_else(|error| panic!("{error}"));
-    assert!(fs.source.contains("yz_frag_color = vec4(1.0)"));
+    assert!(fs.source.contains("_yzk_frag_color = vec4(1.0)"));
     assert!(
       fs.source
-        .contains("layout(location = 1) out vec4 yz_frag_data_1;")
+        .contains("layout(location = 1) out vec4 _yzk_frag_data_1;")
     );
-    assert!(fs.source.contains("yz_frag_data_1 = vec4(0.0)"));
+    assert!(fs.source.contains("_yzk_frag_data_1 = vec4(0.0)"));
     assert!(!fs.source.contains("gl_FragData"));
     assert_eq!(
       fs.outputs.iter().map(|output| output.location).max(),
@@ -30068,7 +30116,7 @@ void main() {
     let hidden = "precision mediump float;\nvoid main() {\n#if 0\n  gl_FragData[0] = vec4(1.0);\n#endif\n  gl_FragColor = vec4(0.0, 1.0, 0.0, 1.0);\n}\n";
     let compiled = fragment(hidden, false, caps).expect("dead assignment");
     assert!(
-      compiled.contains("yz_frag_color = vec4(0.0, 1.0, 0.0, 1.0)"),
+      compiled.contains("_yzk_frag_color = vec4(0.0, 1.0, 0.0, 1.0)"),
       "{compiled}"
     );
   }
@@ -30103,10 +30151,10 @@ void main() {
     let (_, fs) = compile_pair(vertex, fragment);
     assert!(
       fs.source
-        .contains("texture(sampler2D(u_tex_yz_tex, u_tex_yz_samp), v_uv)")
+        .contains("texture(sampler2D(u_tex_yzk_tex, u_tex_yzk_samp), v_uv)")
     );
-    assert!(fs.source.contains("uniform texture2D u_tex_yz_tex"));
-    assert!(fs.source.contains("uniform sampler u_tex_yz_samp"));
+    assert!(fs.source.contains("uniform texture2D u_tex_yzk_tex"));
+    assert!(fs.source.contains("uniform sampler u_tex_yzk_samp"));
   }
 
   #[test]
@@ -30158,7 +30206,7 @@ void main() {
     assert_eq!(fragment.source.matches("struct Light").count(), 1);
     assert!(fragment.source.contains("Light lights[1]"));
     let struct_at = fragment.source.find("struct Light").unwrap();
-    let block_at = fragment.source.find("yz_default_uniforms").unwrap();
+    let block_at = fragment.source.find("_yzk_default_uniforms").unwrap();
     assert!(struct_at < block_at);
     let followed = "struct S { float a; };\nuniform S u;\nuniform float f;\nvoid main() { gl_Position = vec4(u.a + f); }\n";
     compile_shader(followed, Stage::Vertex, false, ShaderCaps::default())
@@ -30204,8 +30252,8 @@ void main() {
     let vertex = "attribute vec4 a;\nvoid main(){ gl_Position = a; }\n";
     let fragment = "precision mediump float;\nvoid main(){ float ip; float f = modf(1.5, ip); gl_FragColor = vec4(f); }\n";
     let (_, fs) = compile_pair(vertex, fragment);
-    assert!(fs.source.contains("float yz_modf(float"));
-    assert!(fs.source.contains("yz_modf(1.5, ip)"));
+    assert!(fs.source.contains("float _yzk_modf(float"));
+    assert!(fs.source.contains("_yzk_modf(1.5, ip)"));
     assert!(!fs.source.contains(" modf("));
   }
 
@@ -30223,11 +30271,11 @@ void main() {
     )
     .unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(plan.samplers.len(), 2);
-    assert!(fs.source.contains("uTextures_0_yz_tex"));
-    assert!(fs.source.contains("uTextures_1_yz_tex"));
-    assert!(!fs.source.contains("uTextures_yz_tex"));
+    assert!(fs.source.contains("uTextures_0_yzk_tex"));
+    assert!(fs.source.contains("uTextures_1_yzk_tex"));
+    assert!(!fs.source.contains("uTextures_yzk_tex"));
     assert!(fs.source.contains(
-      "texture(sampler2D(uTextures_0_yz_tex, uTextures_0_yz_samp), v_uv)"
+      "texture(sampler2D(uTextures_0_yzk_tex, uTextures_0_yzk_samp), v_uv)"
     ));
   }
 
@@ -30394,30 +30442,33 @@ void main() {
       !source.contains("am[4],"),
       "a combined array declarator is split: {source}"
     );
-    assert!(source.contains("yz_sw_set1_v4_x(m[3], 1.0)"), "{source}");
+    assert!(source.contains("_yzk_sw_set1_v4_x(m[3], 1.0)"), "{source}");
     assert!(
       source.contains(
-        "yz_sw_set2_v4_wx(m[3], yz_sw_set2_v4_zx(m1[2], yz_sw_get2_v4_yx(m2[1])))"
+        "_yzk_sw_set2_v4_wx(m[3], _yzk_sw_set2_v4_zx(m1[2], _yzk_sw_get2_v4_yx(m2[1])))"
       ),
       "{source}"
     );
     assert!(
       source.contains(
-        "yz_sw_add2_v4_wx(m[3], yz_sw_add2_v4_zx(m1[2], yz_sw_get2_v4_yx(m2[1])))"
+        "_yzk_sw_add2_v4_wx(m[3], _yzk_sw_add2_v4_zx(m1[2], _yzk_sw_get2_v4_yx(m2[1])))"
       ),
       "{source}"
     );
     assert!(
       source.contains(
-        "yz_sw_set2_v4_wx(am[3][3], yz_sw_set2_v4_zx(am1[2][2], yz_sw_get2_v4_yx(am2[1][1])))"
+        "_yzk_sw_set2_v4_wx(am[3][3], _yzk_sw_set2_v4_zx(am1[2][2], _yzk_sw_get2_v4_yx(am2[1][1])))"
       ),
       "{source}"
     );
-    assert!(source.contains("yz_sw_pre2_v4_yx(am2[1][1])"), "{source}");
-    assert!(source.contains("yz_sw_post2_v4_yx(am2[1][1])"), "{source}");
+    assert!(source.contains("_yzk_sw_pre2_v4_yx(am2[1][1])"), "{source}");
+    assert!(
+      source.contains("_yzk_sw_post2_v4_yx(am2[1][1])"),
+      "{source}"
+    );
     assert!(
       source.contains(
-        "vec4(yz_sw_get1_v4_z(am[3][3]), yz_sw_get1_v4_w(m[3]), v.w, f)"
+        "vec4(_yzk_sw_get1_v4_z(am[3][3]), _yzk_sw_get1_v4_w(m[3]), v.w, f)"
       ),
       "{source}"
     );
@@ -30554,10 +30605,10 @@ void main() {
     let compiled = fragment(source, false, ShaderCaps::default())
       .expect("invariant builtins");
     assert!(
-      compiled.contains("yz_frag_color = vec4(0.0, 1.0, 0.0, 1.0)"),
+      compiled.contains("_yzk_frag_color = vec4(0.0, 1.0, 0.0, 1.0)"),
       "{compiled}"
     );
-    assert!(compiled.contains("out vec4 yz_frag_color"), "{compiled}");
+    assert!(compiled.contains("out vec4 _yzk_frag_color"), "{compiled}");
     assert!(!compiled.contains("gl_FragData"), "{compiled}");
     assert!(!compiled.contains("invariant"), "{compiled}");
     fragment(
@@ -31231,8 +31282,8 @@ void main() { gl_Position = vec4(1.0); }
         .any(|member| member.name == "tint" && member.count == 2)
     );
     assert!(fragment.source.contains("clamp("));
-    assert!(fragment.source.contains("yz_frag_color"));
-    assert!(fragment.source.contains("u_tex_yz_tex"));
+    assert!(fragment.source.contains("_yzk_frag_color"));
+    assert!(fragment.source.contains("u_tex_yzk_tex"));
     assert!(fragment.inputs.iter().any(|input| input.name == "v_uv"));
   }
 
@@ -31247,7 +31298,10 @@ void main() { gl_FragColor = vec4(0.0); }
 ";
     let compiled =
       fragment(source, false, ShaderCaps::default()).expect("tricky macro");
-    assert!(compiled.contains("yz_frag_color = vec4(0.0)"), "{compiled}");
+    assert!(
+      compiled.contains("_yzk_frag_color = vec4(0.0)"),
+      "{compiled}"
+    );
     assert!(!compiled.contains("unbalanced"), "{compiled}");
   }
 
@@ -31257,7 +31311,7 @@ void main() { gl_FragColor = vec4(0.0); }
     let fragment = "#ifdef GL_ES\n#define in varying\n#endif\nprecision mediump float;\nin vec3 vColor;\nvoid main(){ gl_FragColor = vec4(vColor, 1.0); }\n";
     let (_, fragment) = compile_pair(vertex, fragment);
     assert!(fragment.inputs.iter().any(|input| input.name == "vColor"));
-    assert!(fragment.source.contains("yz_frag_color"));
+    assert!(fragment.source.contains("_yzk_frag_color"));
   }
 
   #[test]
@@ -31371,6 +31425,45 @@ void main() { gl_FragColor = vec4(0.0); }
         .contains("layout(location = 3) in vec4 a_pos")
     );
     assert_eq!(rewritten.inputs[0].location, 3);
+  }
+
+  #[test]
+  fn roughness_local_keeps_one_name_with_its_uniform() {
+    let body = "\
+precision highp float;
+out vec4 fragColor;
+uniform float roughness;
+struct PhysicalMaterial { float roughness; };
+#ifdef USE_IRIDESCENCE
+void computeA(const in float roughness) {
+#else
+void computeB(const in float roughness) {
+#endif
+  float x = roughness;
+}
+void main() {
+  PhysicalMaterial material;
+  material.roughness = 0.5;
+  float roughnessFactor = roughness;
+  float roughness = material.roughness;
+  fragColor = vec4(roughnessFactor, roughness, material.roughness, 1.0);
+}
+";
+    for source in [
+      format!("#version 300 es\n{body}"),
+      format!("#version 300 es\n#define USE_IRIDESCENCE\n{body}"),
+    ] {
+      let compiled =
+        compile_shader(&source, Stage::Fragment, true, ShaderCaps::default())
+          .unwrap_or_else(|error| panic!("{error}\n{source}"));
+      assert!(
+        compiled.contains("roughnessFactor = roughness"),
+        "{compiled}"
+      );
+      assert!(compiled.contains("material.roughness"), "{compiled}");
+      assert!(compiled.contains("_yzk_"), "{compiled}");
+      assert!(!compiled.contains("_yzk_v"), "{compiled}");
+    }
   }
 
   #[test]
@@ -31740,8 +31833,8 @@ void main() { gl_FragColor = vec4(0.0); }
     assert!(compiled.contains("gl_FragDepth = 0.2"));
     assert!(!compiled.contains("gl_FragDepthEXT"));
     let flat = discard_frag_depth(&compiled);
-    assert!(flat.contains("float yz_frag_depth;"));
-    assert!(flat.contains("yz_frag_depth = 0.2"));
+    assert!(flat.contains("float _yzk_frag_depth;"));
+    assert!(flat.contains("_yzk_frag_depth = 0.2"));
     assert!(!flat.contains("gl_FragDepth"));
     parse_naga(&flat, Stage::Fragment).expect("flat depth");
     let error = compile_shader(
@@ -32157,11 +32250,11 @@ void main() { gl_FragColor = vec4(0.0); }
     let off =
       fragment(disabled, false, ShaderCaps::default()).expect("macro off");
     assert!(!off.contains("#define GL_EXT_draw_buffers 1"));
-    assert!(off.contains("yz_frag_color"));
+    assert!(off.contains("_yzk_frag_color"));
     let enabled = "#ifdef GL_EXT_draw_buffers\n#if GL_EXT_draw_buffers == 1\n#define CODE\n#else\n#define CODE this_code_is_bad_it_should_have_compiled\n#endif\n#else\n#define CODE this_code_is_bad_it_should_have_compiled\n#endif\nCODE\nprecision mediump float;\nvoid main() { gl_FragColor = vec4(0.0); }\n";
     let on = fragment(enabled, false, draw_caps(4)).expect("macro on");
     assert!(on.contains("#define GL_EXT_draw_buffers 1"));
-    assert!(on.contains("yz_frag_color"));
+    assert!(on.contains("_yzk_frag_color"));
   }
 
   #[test]
@@ -32172,7 +32265,7 @@ void main() { gl_FragColor = vec4(0.0); }
     assert!(off.contains("#error"), "{off}");
     let on = fragment(source, false, caps_on()).expect("macro on");
     assert!(on.contains("#define GL_OES_standard_derivatives 1"));
-    assert!(on.contains("yz_frag_color"));
+    assert!(on.contains("_yzk_frag_color"));
     assert!(!on.contains("no GL_OES_standard_derivatives"));
   }
 
@@ -32188,7 +32281,7 @@ void main() { gl_FragColor = vec4(0.0); }
     };
     let on = fragment(source, false, caps).expect("macro on");
     assert!(on.contains("#define GL_EXT_shader_texture_lod 1"));
-    assert!(on.contains("yz_frag_color"));
+    assert!(on.contains("_yzk_frag_color"));
     assert!(!on.contains("no GL_EXT_shader_texture_lod"));
     let bare = "precision mediump float;\nuniform sampler2D u_tex;\nvoid main(){ gl_FragColor = texture2DLodEXT(u_tex, vec2(0.0), 0.0); }\n";
     let error = fragment(bare, false, caps).expect_err("pragma");
@@ -32210,7 +32303,7 @@ void main() { gl_FragColor = vec4(0.0); }
     };
     let on = fragment(source, false, caps).expect("macro on");
     assert!(on.contains("#define GL_EXT_frag_depth 1"));
-    assert!(on.contains("yz_frag_color"));
+    assert!(on.contains("_yzk_frag_color"));
     assert!(!on.contains("no GL_EXT_frag_depth"));
     let bare = "precision mediump float;\nvoid main(){ gl_FragColor = vec4(0.0); gl_FragDepthEXT = 0.0; }\n";
     let error = fragment(bare, false, caps).expect_err("pragma");
@@ -32245,9 +32338,15 @@ void main() { gl_FragColor = vec4(0.0); }
       &HashMap::new(),
     )
     .unwrap_or_else(|error| panic!("{error}"));
-    assert!(fs.source.contains("yz_frag_data_local"));
-    assert!(fs.source.contains("yz_frag_data_0 = yz_frag_data_local[0]"));
-    assert!(fs.source.contains("yz_frag_data_3 = yz_frag_data_local[3]"));
+    assert!(fs.source.contains("_yzk_frag_data_local"));
+    assert!(
+      fs.source
+        .contains("_yzk_frag_data_0 = _yzk_frag_data_local[0]")
+    );
+    assert!(
+      fs.source
+        .contains("_yzk_frag_data_3 = _yzk_frag_data_local[3]")
+    );
     assert!(!fs.source.contains("gl_FragData"));
     assert_eq!(fs.draw_mask, 0b1111);
   }
@@ -32266,8 +32365,8 @@ void main() { gl_FragColor = vec4(0.0); }
       &HashMap::new(),
     )
     .unwrap_or_else(|error| panic!("{error}"));
-    assert!(fs.source.contains("yz_frag_color"));
-    assert!(!fs.source.contains("yz_frag_data_1"));
+    assert!(fs.source.contains("_yzk_frag_color"));
+    assert!(!fs.source.contains("_yzk_frag_data_1"));
     assert_eq!(fs.draw_mask, 0b0001);
     let extended = "#extension GL_EXT_draw_buffers : require\nprecision mediump float;\nvoid main() { gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0); }\n";
     let (_, fs, _) = link_sources(
@@ -32279,8 +32378,8 @@ void main() { gl_FragColor = vec4(0.0); }
       &HashMap::new(),
     )
     .unwrap_or_else(|error| panic!("{error}"));
-    assert!(fs.source.contains("yz_frag_data_1 = yz_frag_color"));
-    assert!(fs.source.contains("yz_frag_data_3 = yz_frag_color"));
+    assert!(fs.source.contains("_yzk_frag_data_1 = _yzk_frag_color"));
+    assert!(fs.source.contains("_yzk_frag_data_3 = _yzk_frag_color"));
     assert_eq!(fs.draw_mask, 0b1111);
   }
 
@@ -33331,17 +33430,17 @@ void main() {
     let compiled =
       compile_shader(source, Stage::Fragment, true, ShaderCaps::default())
         .expect("essl3 texture builtins");
-    assert!(compiled.contains("textureSize(sampler2D(u_yz_tex, u_yz_samp)"));
-    assert!(compiled.contains("texelFetch(sampler2D(u_yz_tex, u_yz_samp)"));
+    assert!(compiled.contains("textureSize(sampler2D(u_yzk_tex, u_yzk_samp)"));
+    assert!(compiled.contains("texelFetch(sampler2D(u_yzk_tex, u_yzk_samp)"));
     assert!(
-      compiled.contains("texelFetchOffset(sampler2D(u_yz_tex, u_yz_samp)")
+      compiled.contains("texelFetchOffset(sampler2D(u_yzk_tex, u_yzk_samp)")
     );
     assert!(
-      compiled.contains("textureGradOffset(sampler2D(u_yz_tex, u_yz_samp)")
+      compiled.contains("textureGradOffset(sampler2D(u_yzk_tex, u_yzk_samp)")
     );
-    assert!(compiled.contains("sampler3D(vol_yz_tex, vol_yz_samp)"));
-    assert!(compiled.contains("samplerCube(cube_yz_tex, cube_yz_samp)"));
-    assert!(compiled.contains("sampler2DArray(arr_yz_tex, arr_yz_samp)"));
+    assert!(compiled.contains("sampler3D(vol_yzk_tex, vol_yzk_samp)"));
+    assert!(compiled.contains("samplerCube(cube_yzk_tex, cube_yzk_samp)"));
+    assert!(compiled.contains("sampler2DArray(arr_yzk_tex, arr_yzk_samp)"));
   }
 
   #[test]
@@ -33350,8 +33449,12 @@ void main() {
     let compiled =
       compile_shader(source, Stage::Fragment, true, ShaderCaps::default())
         .expect("sampler array texelFetch");
-    assert!(compiled.contains("texelFetch(sampler2D(u_0_yz_tex, u_0_yz_samp)"));
-    assert!(compiled.contains("texelFetch(sampler2D(u_1_yz_tex, u_1_yz_samp)"));
+    assert!(
+      compiled.contains("texelFetch(sampler2D(u_0_yzk_tex, u_0_yzk_samp)")
+    );
+    assert!(
+      compiled.contains("texelFetch(sampler2D(u_1_yzk_tex, u_1_yzk_samp)")
+    );
   }
 
   #[test]
@@ -33422,7 +33525,7 @@ void main() {
     let compiled =
       compile_shader(matrix, Stage::Fragment, true, ShaderCaps::default())
         .expect("matrixCompMult");
-    assert!(compiled.contains("yz_matrixCompMult"));
+    assert!(compiled.contains("_yzk_matrixCompMult"));
   }
 
   #[test]
@@ -33439,9 +33542,9 @@ void main() {
     let compiled =
       compile_shader(source, Stage::Vertex, false, ShaderCaps::default())
         .expect("1E100");
-    assert!(compiled.contains("yz_overflow(1e37)"), "{compiled}");
+    assert!(compiled.contains("_yzk_overflow(1e37)"), "{compiled}");
     assert!(
-      compiled.contains("float yz_overflow(float x) { return x * x; }"),
+      compiled.contains("float _yzk_overflow(float x) { return x * x; }"),
       "{compiled}"
     );
     assert!(!compiled.contains("1E100"));
@@ -33449,18 +33552,18 @@ void main() {
     let compiled =
       compile_shader(negative, Stage::Vertex, false, ShaderCaps::default())
         .expect("-1E100");
-    assert!(compiled.contains("-yz_overflow(1e37)"), "{compiled}");
-    assert!(!compiled.contains("yz_inf_sub"), "{compiled}");
+    assert!(compiled.contains("-_yzk_overflow(1e37)"), "{compiled}");
+    assert!(!compiled.contains("_yzk_inf_sub"), "{compiled}");
     let arithmetic = "#version 300 es\nprecision highp float;\nuniform float u;\nuniform vec2 v;\nout vec4 o;\nvoid main() {\n  float f = 1.0e2048 - u;\n  float g = -1.0e2048 + u;\n  float h = 1.0e2048 + u;\n  float k = -1.0e2048 - u;\n  float n = 1.0e2048 - 1;\n  vec2 w = 1.0e2048 - v * 2.0;\n  o = vec4(f, g, h, k);\n  o.xy += w;\n}\n";
     let compiled =
       compile_shader(arithmetic, Stage::Fragment, true, ShaderCaps::default())
         .expect("1.0e2048 - u");
-    assert!(compiled.contains("yz_inf_sub(u)"), "{compiled}");
-    assert!(compiled.contains("yz_ninf_add(u)"), "{compiled}");
-    assert!(compiled.contains("yz_inf_add(u)"), "{compiled}");
-    assert!(compiled.contains("yz_ninf_sub(u)"), "{compiled}");
-    assert!(compiled.contains("yz_inf_sub(1)"), "{compiled}");
-    assert!(compiled.contains("yz_inf_sub(v * 2.0)"), "{compiled}");
+    assert!(compiled.contains("_yzk_inf_sub(u)"), "{compiled}");
+    assert!(compiled.contains("_yzk_ninf_add(u)"), "{compiled}");
+    assert!(compiled.contains("_yzk_inf_add(u)"), "{compiled}");
+    assert!(compiled.contains("_yzk_ninf_sub(u)"), "{compiled}");
+    assert!(compiled.contains("_yzk_inf_sub(1)"), "{compiled}");
+    assert!(compiled.contains("_yzk_inf_sub(v * 2.0)"), "{compiled}");
     assert!(compiled.contains("if (b == b) return a;"), "{compiled}");
     assert!(
       compiled.contains("if (b.x == b.x && b.y == b.y) return a;"),
@@ -33544,7 +33647,7 @@ void main() {
     let compiled = compile_shader(source, Stage::Fragment, true, caps)
       .expect("swizzle index");
     assert!(
-      compiled.contains("yz_vidx_setf_v3_zyx(v,(i), v[i])"),
+      compiled.contains("_yzk_vidx_setf_v3_zyx(v,(i), v[i])"),
       "{compiled}"
     );
     assert!(
@@ -33571,8 +33674,8 @@ void main() {
 ";
     let compiled =
       compile_shader(scoped, Stage::Fragment, true, caps).expect("scoped");
-    assert!(compiled.contains("yz_vidx_setf_v2_yx"), "{compiled}");
-    assert!(compiled.contains("yz_vidx_setf_v3_zyx"), "{compiled}");
+    assert!(compiled.contains("_yzk_vidx_setf_v2_yx"), "{compiled}");
+    assert!(compiled.contains("_yzk_vidx_setf_v3_zyx"), "{compiled}");
     let stayed = "\
 #version 300 es
 precision highp float;
@@ -33586,7 +33689,7 @@ void main() {
     let compiled =
       compile_shader(stayed, Stage::Fragment, true, caps).expect("static");
     assert!(compiled.contains("v.zy"), "{compiled}");
-    assert!(!compiled.contains("yz_vidx_"), "{compiled}");
+    assert!(!compiled.contains("_yzk_vidx_"), "{compiled}");
   }
 
   #[test]
@@ -33610,9 +33713,9 @@ void main()
 ";
     let compiled =
       compile_shader(source, Stage::Fragment, true, caps).expect("struct bool");
-    assert!(compiled.contains("struct yz_std_S"), "{compiled}");
+    assert!(compiled.contains("struct _yzk_std_S"), "{compiled}");
     assert!(compiled.contains(" int b;"), "{compiled}");
-    assert!(compiled.contains("yz_std_S uni;"), "{compiled}");
+    assert!(compiled.contains("_yzk_std_S uni;"), "{compiled}");
     assert!(compiled.contains("uni.b != 0"), "{compiled}");
     let local = "\
 #version 300 es
@@ -33764,9 +33867,9 @@ void main() {
 ";
     let compiled = compile_shader(fragment, Stage::Fragment, false, caps)
       .expect("mat2 vec4");
-    assert!(compiled.contains("yz_mat2_from_vec4( cos("), "{compiled}");
+    assert!(compiled.contains("_yzk_mat2_from_vec4( cos("), "{compiled}");
     assert!(
-      compiled.contains("mat2 yz_mat2_from_vec4(vec4 v)"),
+      compiled.contains("mat2 _yzk_mat2_from_vec4(vec4 v)"),
       "{compiled}"
     );
     assert!(!compiled.contains(") * mat2("), "{compiled}");
@@ -33783,10 +33886,10 @@ void main() {
     let compiled = compile_shader(difference, Stage::Fragment, false, caps)
       .expect("mat2 of a vec4 difference");
     assert!(
-      compiled.contains("yz_mat2_from_vec4(v1 - v2)"),
+      compiled.contains("_yzk_mat2_from_vec4(v1 - v2)"),
       "{compiled}"
     );
-    assert!(compiled.contains("yz_mat2_from_vec4(v1)"), "{compiled}");
+    assert!(compiled.contains("_yzk_mat2_from_vec4(v1)"), "{compiled}");
     let called = "\
 precision mediump float;
 vec4 f(vec4 a) { return a; }
@@ -33802,9 +33905,9 @@ void main() {
 ";
     let compiled = compile_shader(called, Stage::Fragment, false, caps)
       .expect("mat2 of a vec4 function");
-    assert!(compiled.contains("yz_mat2_from_vec4(f(v))"), "{compiled}");
-    assert!(!compiled.contains("yz_mat2_from_vec4(s)"), "{compiled}");
-    assert!(!compiled.contains("yz_mat2_from_vec4(g("), "{compiled}");
+    assert!(compiled.contains("_yzk_mat2_from_vec4(f(v))"), "{compiled}");
+    assert!(!compiled.contains("_yzk_mat2_from_vec4(s)"), "{compiled}");
+    assert!(!compiled.contains("_yzk_mat2_from_vec4(g("), "{compiled}");
     let stayed = "\
 precision mediump float;
 void main() {
@@ -33816,7 +33919,7 @@ void main() {
 ";
     let compiled =
       compile_shader(stayed, Stage::Fragment, false, caps).expect("other mat2");
-    assert!(!compiled.contains("yz_mat2_from_vec4"), "{compiled}");
+    assert!(!compiled.contains("_yzk_mat2_from_vec4"), "{compiled}");
     assert!(compiled.contains("mat2(v.xy, v.zw)"), "{compiled}");
     assert!(compiled.contains("mat2(1.0)"), "{compiled}");
   }
@@ -33851,12 +33954,12 @@ void main()
       .expect("mat2 consumes the vec4 up to the filled column");
     let compiled = strip_renames(&compiled);
     assert!(
-      compiled.contains("yz_mat_ctor_0(i++, vec4(i++))"),
+      compiled.contains("_yzk_mat_ctor_0(i++, vec4(i++))"),
       "{compiled}"
     );
     assert!(
       compiled.contains(
-        "mat2 yz_mat_ctor_0(int a0, vec4 a1) { return mat2(a0, a1.xyz); }"
+        "mat2 _yzk_mat_ctor_0(int a0, vec4 a1) { return mat2(a0, a1.xyz); }"
       ),
       "{compiled}"
     );
@@ -33875,7 +33978,7 @@ void main() {
     let compiled =
       compile_shader(exact, Stage::Fragment, false, caps).expect("exact mat4");
     let compiled = strip_renames(&compiled);
-    assert!(!compiled.contains("yz_mat_ctor_"), "{compiled}");
+    assert!(!compiled.contains("_yzk_mat_ctor_"), "{compiled}");
     let extra = "\
 precision mediump float;
 void main() {
@@ -33976,8 +34079,8 @@ void main() {
 ";
     let compiled =
       compile_shader(vertex, Stage::Vertex, false, caps).expect("scalar dot");
-    assert!(compiled.contains("yz_dot_scalar"), "{compiled}");
-    assert!(compiled.contains("yz_normalize_scalar"), "{compiled}");
+    assert!(compiled.contains("_yzk_dot_scalar"), "{compiled}");
+    assert!(compiled.contains("_yzk_normalize_scalar"), "{compiled}");
     assert!(compiled.contains("dot(color.xy, color.zw)"), "{compiled}");
     let forward = "\
 attribute vec4 aPosition;
@@ -33994,9 +34097,9 @@ void main() {
 ";
     let compiled = compile_shader(forward, Stage::Vertex, false, caps)
       .expect("scalar faceforward");
-    assert!(compiled.contains("yz_faceforward_scalar"), "{compiled}");
-    assert!(compiled.contains("yz_reflect_scalar"), "{compiled}");
-    assert!(compiled.contains("yz_refract_scalar"), "{compiled}");
+    assert!(compiled.contains("_yzk_faceforward_scalar"), "{compiled}");
+    assert!(compiled.contains("_yzk_reflect_scalar"), "{compiled}");
+    assert!(compiled.contains("_yzk_refract_scalar"), "{compiled}");
     assert!(
       compiled.contains("faceforward(color.xy, color.yz, color.zw)"),
       "{compiled}"
@@ -34166,7 +34269,7 @@ void main() {
     let source = compile_shader(fragment, Stage::Fragment, false, caps)
       .unwrap_or_else(|error| panic!("{error}"));
     assert!(source.contains("texture(sampler2D("), "{source}");
-    assert!(source.contains("green_d_source_yz_tex"), "{source}");
+    assert!(source.contains("green_d_source_yzk_tex"), "{source}");
     assert!(!source.contains("sampler2D source"), "{source}");
 
     let array = "\
@@ -34194,7 +34297,7 @@ void main() {
     );
     let source = compile_shader(array, Stage::Fragment, false, caps)
       .unwrap_or_else(|error| panic!("{error}"));
-    assert!(source.contains("green_0_d_source_yz_tex"), "{source}");
+    assert!(source.contains("green_0_d_source_yzk_tex"), "{source}");
 
     let field_array = "\
 precision mediump float;
@@ -34215,7 +34318,7 @@ void main() {
     }));
     let source = compile_shader(field_array, Stage::Fragment, false, caps)
       .unwrap_or_else(|error| panic!("{error}"));
-    assert!(source.contains("uni_d_sam_0_yz_tex"), "{source}");
+    assert!(source.contains("uni_d_sam_0_yzk_tex"), "{source}");
     assert!(source.contains("texture(sampler2D("), "{source}");
   }
 
@@ -34242,7 +34345,7 @@ void main(void) {
       link_sources(vertex, construct, false, caps, caps, &HashMap::new())
         .unwrap_or_else(|error| panic!("{error}"));
     assert!(fragment.source.contains("vec4 rotation[2]"), "{fragment:?}");
-    assert!(fragment.source.contains("yz_pack_mat2"), "{fragment:?}");
+    assert!(fragment.source.contains("_yzk_pack_mat2"), "{fragment:?}");
     assert!(!fragment.source.contains("mat2 rotation"), "{fragment:?}");
 
     let read = "\
@@ -34260,8 +34363,8 @@ void main(void) {
       link_sources(vertex, read, false, caps, caps, &HashMap::new())
         .unwrap_or_else(|error| panic!("{error}"));
     assert!(fragment.source.contains("vec4 a[2]"), "{fragment:?}");
-    assert!(fragment.source.contains("yz_unpack_mat2"), "{fragment:?}");
-    assert!(fragment.source.contains("yz_pack_mat2"), "{fragment:?}");
+    assert!(fragment.source.contains("_yzk_unpack_mat2"), "{fragment:?}");
+    assert!(fragment.source.contains("_yzk_pack_mat2"), "{fragment:?}");
   }
 
   #[test]
@@ -34473,7 +34576,7 @@ void main() {
     let compiled = strip_renames(&compiled);
     let body = compiled
       .lines()
-      .filter(|line| !line.contains(" yz_neg(") || !line.contains(" v)"))
+      .filter(|line| !line.contains(" _yzk_neg(") || !line.contains(" v)"))
       .collect::<Vec<_>>()
       .join("\n");
     assert!(body.contains("-u_two"), "{compiled}");
@@ -34742,7 +34845,9 @@ void main() {
       vertex.source
     );
     assert!(
-      fragment.source.contains("yz_frag_data_3 = yz_frag_color"),
+      fragment
+        .source
+        .contains("_yzk_frag_data_3 = _yzk_frag_color"),
       "{}",
       fragment.source
     );
@@ -34909,14 +35014,14 @@ void main() {
         compile_shader(&source, Stage::Fragment, false, ShaderCaps::default())
           .unwrap_or_else(|error| panic!("{error}"));
       let body = compiled.rsplit("void main()").next().unwrap_or_default();
-      assert!(!body.contains("yz_inf_"), "{body}");
-      assert!(!body.contains("yz_ninf_"), "{body}");
+      assert!(!body.contains("_yzk_inf_"), "{body}");
+      assert!(!body.contains("_yzk_ninf_"), "{body}");
     }
     let sum = "precision mediump float;\nuniform float u;\nvoid main() { float x = u - 1e40 + u; gl_FragColor = vec4(x); }\n";
     let compiled =
       compile_shader(sum, Stage::Fragment, false, ShaderCaps::default())
         .unwrap_or_else(|error| panic!("{error}"));
-    assert!(compiled.contains("yz_inf_add(u)"), "{compiled}");
+    assert!(compiled.contains("_yzk_inf_add(u)"), "{compiled}");
   }
 
   #[test]
@@ -34968,12 +35073,12 @@ void main() {
     assert!(
       matrix
         .source
-        .contains("layout(location = 2) in vec2 m_yz_c0")
+        .contains("layout(location = 2) in vec2 m_yzk_c0")
     );
     assert!(
       matrix
         .source
-        .contains("layout(location = 3) in vec2 m_yz_c1")
+        .contains("layout(location = 3) in vec2 m_yzk_c1")
     );
     let several = link(
       "attribute vec4 a, b;\nvarying vec4 v;\nvoid main() { v = a; gl_Position = b; }\n",
@@ -35024,13 +35129,13 @@ void main() {
       "float x;\nfloat y;\ny = x = {};\no = vec4(x, y, 0.0, 1.0);",
       terms("u")
     ));
-    assert!(chained.contains("y=x=yz_arith_"), "{chained}");
+    assert!(chained.contains("y=x=_yzk_arith_"), "{chained}");
     // A function that reads the target sees its old value.
     let called = compile(format!(
       "g_value = 5.0;\ng_value = u + read() + {};\no = vec4(g_value);",
       terms("u")
     ));
-    assert!(called.contains("g_value=yz_arith_"), "{called}");
+    assert!(called.contains("g_value=_yzk_arith_"), "{called}");
     assert!(!called.contains("g_value=g_value+"), "{called}");
     // A shift binds more loosely than the sum, so nothing is regrouped.
     let shifted = compile(format!(
@@ -35041,19 +35146,31 @@ void main() {
   }
 
   #[test]
-  fn a_yz_identifier_is_reserved() {
+  fn an_yzk_identifier_is_reserved() {
     for source in [
-      "precision mediump float;\nvec4 yz_frag_color;\nvoid main() { gl_FragColor = vec4(1.0); }\n",
-      "precision mediump float;\nvoid main() { float yz_arith_0 = 1.0; gl_FragColor = vec4(yz_arith_0); }\n",
-      "precision mediump float;\n#define COLOR yz_frag_color\nvoid main() { vec4 COLOR = vec4(1.0); gl_FragColor = COLOR; }\n",
+      "precision mediump float;\nvec4 _yzk_frag_color;\nvoid main() { gl_FragColor = vec4(1.0); }\n",
+      "precision mediump float;\nvoid main() { float _yzk_arith_0 = 1.0; gl_FragColor = vec4(_yzk_arith_0); }\n",
+      "precision mediump float;\n#define COLOR _yzk_frag_color\nvoid main() { vec4 COLOR = vec4(1.0); gl_FragColor = COLOR; }\n",
     ] {
       let error =
         compile_shader(source, Stage::Fragment, false, ShaderCaps::default())
           .expect_err(source);
-      assert!(error.contains("reserved identifier yz_"), "{error}");
+      assert!(error.contains("reserved identifier _yzk_"), "{error}");
     }
-    let skipped = "precision mediump float;\n#if 0\nvec4 yz_frag_color;\n#endif\nvoid main() {\n  struct { float a; } anonymous;\n  anonymous.a = 1.0;\n  gl_FragColor = vec4(anonymous.a);\n}\n";
+    for source in [
+      "precision mediump float;\nvoid main() { float _yzk_roughness = 1.0; gl_FragColor = vec4(_yzk_roughness); }\n",
+      "precision mediump float;\n#define COLOR _yzk_color\nvoid main() { vec4 COLOR = vec4(1.0); gl_FragColor = COLOR; }\n",
+    ] {
+      let error =
+        compile_shader(source, Stage::Fragment, false, ShaderCaps::default())
+          .expect_err(source);
+      assert!(error.contains("reserved identifier _yzk_"), "{error}");
+    }
+    let skipped = "precision mediump float;\n#if 0\nvec4 _yzk_frag_color;\n#endif\nvoid main() {\n  struct { float a; } anonymous;\n  anonymous.a = 1.0;\n  gl_FragColor = vec4(anonymous.a);\n}\n";
     compile_shader(skipped, Stage::Fragment, false, ShaderCaps::default())
+      .unwrap_or_else(|error| panic!("{error}"));
+    let skipped_yzk = "precision mediump float;\n#if 0\nfloat _yzk_roughness;\n#endif\nvoid main() { gl_FragColor = vec4(1.0); }\n";
+    compile_shader(skipped_yzk, Stage::Fragment, false, ShaderCaps::default())
       .unwrap_or_else(|error| panic!("{error}"));
   }
 
@@ -35083,7 +35200,7 @@ void main() {
       compile_shader(vertex, Stage::Vertex, true, ShaderCaps::default())
         .unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(compiled.matches("i++").count(), 1, "{compiled}");
-    assert!(compiled.contains("yz_load_m(int(i++))"), "{compiled}");
+    assert!(compiled.contains("_yzk_load_m(int(i++))"), "{compiled}");
   }
 
   #[test]
@@ -35104,7 +35221,7 @@ void main() {
     assert!(
       !fragment
         .source
-        .contains("sampler2D(u_1_yz_tex, u_1_yz_samp)"),
+        .contains("sampler2D(u_1_yzk_tex, u_1_yzk_samp)"),
       "{}",
       fragment.source
     );
@@ -35204,13 +35321,13 @@ void main() {
     .unwrap_or_else(|error| panic!("{error}"));
     for source in [&vertex.source, &fragment.source] {
       assert!(
-        source.contains("flat out vec2 m_yz_c1")
-          || source.contains("flat in vec2 m_yz_c1"),
+        source.contains("flat out vec2 m_yzk_c1")
+          || source.contains("flat in vec2 m_yzk_c1"),
         "{source}"
       );
       assert!(
-        source.contains("centroid out vec3 n_yz_c2")
-          || source.contains("centroid in vec3 n_yz_c2"),
+        source.contains("centroid out vec3 n_yzk_c2")
+          || source.contains("centroid in vec3 n_yzk_c2"),
         "{source}"
       );
     }
@@ -35222,12 +35339,12 @@ void main() {
     let lowered = lower_point_sprites(vertex);
     assert!(
       lowered.contains(
-        "if (p.x > 0.0) yz_point_size = float(i++);\n  gl_Position = p;"
+        "if (p.x > 0.0) _yzk_point_size = float(i++);\n  gl_Position = p;"
       ),
       "{lowered}"
     );
     assert!(
-      lowered.starts_with("#version 450\nfloat yz_point_size = 1.0;\n"),
+      lowered.starts_with("#version 450\nfloat _yzk_point_size = 1.0;\n"),
       "{lowered}"
     );
     parse_naga_stage(&lowered, naga::ShaderStage::Vertex)
@@ -35275,15 +35392,15 @@ void main() {
       ),
       (
         "precision mediump float;\nstruct A { mat2 m; };\nvoid main() { A s = A(mat2(1.0)); s.m = mat2(2.0); gl_FragColor = vec4(s.m[0], s.m[1]); }\n",
-        "s.m = yz_pack_mat2(mat2(2.0))",
+        "s.m = _yzk_pack_mat2(mat2(2.0))",
       ),
       (
         "precision mediump float;\nstruct A { mat2 m; };\nvoid main() { A s = A(mat2(1.0)); s.m *= 2.0; gl_FragColor = vec4(s.m[0], s.m[1]); }\n",
-        "s.m = yz_pack_mat2(yz_unpack_mat2(s.m) * ( 2.0))",
+        "s.m = _yzk_pack_mat2(_yzk_unpack_mat2(s.m) * ( 2.0))",
       ),
       (
         "precision mediump float;\nstruct A { mat2 m; };\nA make() { return A(mat2(3.0)); }\nvoid main() { gl_FragColor = vec4(make().m * vec2(1.0), 0.0, 1.0); }\n",
-        "yz_unpack_mat2(make().m)",
+        "_yzk_unpack_mat2(make().m)",
       ),
       (
         "precision mediump float;\nstruct A { mat2 m; };\nvoid main() { A s = A(mat2(1.0)); s.m[1] = vec2(5.0); s.m[0].y += 1.0; gl_FragColor = vec4(s.m[0], s.m[1]); }\n",
@@ -35291,7 +35408,7 @@ void main() {
       ),
       (
         "precision mediump float;\nstruct A { mat2 m; };\nvec2 f(A a) { return a.m * vec2(1.0); }\nvoid main() { gl_FragColor = vec4(f(A(mat2(1.0))), 0.0, 1.0); }\n",
-        "yz_unpack_mat2(a.m)",
+        "_yzk_unpack_mat2(a.m)",
       ),
     ];
     for (fragment, expected) in cases {
@@ -35412,7 +35529,7 @@ void main() {
         &HashMap::new(),
       )
       .unwrap_or_else(|error| panic!("{fragment}: {error}"));
-      assert!(linked.source.contains("yz_load_S("), "{}", linked.source);
+      assert!(linked.source.contains("_yzk_load_S("), "{}", linked.source);
     }
   }
 
@@ -35498,7 +35615,7 @@ void main() {
       let compiled =
         compile_shader(source, Stage::Fragment, essl3, ShaderCaps::default())
           .unwrap_or_else(|error| panic!("{source}: {error}"));
-      assert!(compiled.contains("yz_user_texture"), "{compiled}");
+      assert!(compiled.contains("_yzk_user_texture"), "{compiled}");
     }
   }
 
@@ -35667,7 +35784,7 @@ void main() {
       let compiled = compile_shader(&source, Stage::Fragment, essl3, caps)
         .unwrap_or_else(|error| panic!("{source}: {error}"));
       if source.contains("==") {
-        assert!(compiled.contains("yz_eq_S("), "{compiled}");
+        assert!(compiled.contains("_yzk_eq_S("), "{compiled}");
       }
     }
   }
@@ -35733,7 +35850,7 @@ void main() {
         format!("precision mediump float;\nuniform float u;\n{body}\n");
       let compiled = compile_shader(&source, Stage::Fragment, false, caps)
         .unwrap_or_else(|error| panic!("{body}: {error}"));
-      assert!(compiled.contains("yz_mat_ctor_"), "{compiled}");
+      assert!(compiled.contains("_yzk_mat_ctor_"), "{compiled}");
     }
   }
 
@@ -35786,7 +35903,7 @@ void main() {
     ] {
       let compiled = compile_shader(source, Stage::Fragment, webgl2, caps)
         .unwrap_or_else(|error| panic!("{source}: {error}"));
-      assert!(compiled.contains("yz_kw_buffer"), "{compiled}");
+      assert!(compiled.contains("_yzk_kw_buffer"), "{compiled}");
     }
     // The program reports a uniform by its name, which is kept.
     let uniform = "precision mediump float;\nuniform float sample;\nvoid main() { gl_FragColor = vec4(sample); }\n";
@@ -35891,9 +36008,9 @@ void main() {
     let compiled =
       compile_shader(source, Stage::Fragment, false, ShaderCaps::default())
         .unwrap_or_else(|error| panic!("{error}"));
-    assert!(compiled.contains("yz_dot_scalar(u, -u)"), "{compiled}");
+    assert!(compiled.contains("_yzk_dot_scalar(u, -u)"), "{compiled}");
     assert!(compiled.contains("normalize(v)"), "{compiled}");
-    assert!(!compiled.contains("yz_normalize_scalar(v)"), "{compiled}");
+    assert!(!compiled.contains("_yzk_normalize_scalar(v)"), "{compiled}");
   }
 
   #[test]
@@ -35906,12 +36023,12 @@ void main() {
     let compiled = compile_shader(source, Stage::Fragment, false, caps)
       .unwrap_or_else(|error| panic!("{error}"));
     let global = compiled
-      .find("vec4 yz_frag_data_local[4];")
+      .find("vec4 _yzk_frag_data_local[4];")
       .expect("global");
     let main = compiled.find("void main").expect("main");
     assert!(global < main, "{compiled}");
     assert!(
-      compiled.contains("yz_frag_data_3 = yz_frag_data_local[3]"),
+      compiled.contains("_yzk_frag_data_3 = _yzk_frag_data_local[3]"),
       "{compiled}"
     );
   }
@@ -35962,7 +36079,7 @@ void main() {
       );
       let compiled = compile_shader(&source, Stage::Fragment, true, caps)
         .unwrap_or_else(|error| panic!("{body}: {error}"));
-      assert!(compiled.contains("yz_aeq_"), "{compiled}");
+      assert!(compiled.contains("_yzk_aeq_"), "{compiled}");
     }
   }
 
@@ -35976,9 +36093,9 @@ void main() {
     let compiled = compile_shader(&vertex, Stage::Vertex, false, caps)
       .unwrap_or_else(|error| panic!("{error}"));
     let flat = normalize_ws(&compiled);
-    assert!(flat.contains("mat4 yz_arith_0 = m ;"), "{compiled}");
+    assert!(flat.contains("mat4 _yzk_arith_0 = m ;"), "{compiled}");
     assert!(
-      flat.contains("vec4 yz_arith_17 = yz_arith_16 * p;"),
+      flat.contains("vec4 _yzk_arith_17 = _yzk_arith_16 * p;"),
       "{compiled}"
     );
     let scalars = vec!["u"; 17].join(" * ");
@@ -36110,11 +36227,11 @@ void main() {
       link_sources(vertex, fragment, true, caps, caps, &HashMap::new())
         .unwrap_or_else(|error| panic!("{error}"));
     let flat = normalize_ws(&linked.source);
-    assert!(flat.contains("yz_make_S("), "{}", linked.source);
-    assert!(flat.contains("yz_get_S_a(s)"), "{}", linked.source);
-    assert!(flat.contains("yz_set_S_list(s,"), "{}", linked.source);
+    assert!(flat.contains("_yzk_make_S("), "{}", linked.source);
+    assert!(flat.contains("_yzk_get_S_a(s)"), "{}", linked.source);
+    assert!(flat.contains("_yzk_set_S_list(s,"), "{}", linked.source);
     // The uniform stores each float in a `vec4` slot.
-    assert!(flat.contains("yz_slots_S_a(u.a)"), "{}", linked.source);
+    assert!(flat.contains("_yzk_slots_S_a(u.a)"), "{}", linked.source);
   }
 
   #[test]
@@ -36127,7 +36244,7 @@ void main() {
         .unwrap_or_else(|error| panic!("{error}"));
     let flat = normalize_ws(&linked.source);
     assert!(
-      flat.contains("struct yz_std_S { vec4 a[2]; vec4 b[2]; ivec4 c[2]; }"),
+      flat.contains("struct _yzk_std_S { vec4 a[2]; vec4 b[2]; ivec4 c[2]; }"),
       "{}",
       linked.source
     );
@@ -36142,7 +36259,7 @@ void main() {
     let fragment = "precision mediump float;\nstruct S { mat2 m; };\nvoid h(S x, inout vec2 v) { mat2 t = x.m; v = t[0]; }\nvoid main() { S s = S(mat2(1.0)); vec2 v; h(s, v); gl_FragColor = vec4(v, 0.0, 1.0); }\n";
     let compiled = compile_shader(fragment, Stage::Fragment, false, caps)
       .unwrap_or_else(|error| panic!("{error}"));
-    assert!(compiled.contains("yz_unpack_mat2(x.m)"), "{compiled}");
+    assert!(compiled.contains("_yzk_unpack_mat2(x.m)"), "{compiled}");
   }
 
   #[test]
@@ -36153,11 +36270,14 @@ void main() {
       .unwrap_or_else(|error| panic!("{error}"));
     let flat = normalize_ws(&compiled);
     assert!(
-      flat.contains("float yz_out_0(float yz_a0, inout S yz_v1)"),
+      flat.contains("float _yzk_out_0(float _yzk_a0, inout S _yzk_v1)"),
       "{compiled}"
     );
-    assert!(flat.contains("yz_set_S_a(yz_v1, yz_t2);"), "{compiled}");
-    assert!(flat.contains("2.0 * yz_out_0(1.0, s)"), "{compiled}");
+    assert!(
+      flat.contains("_yzk_set_S_a(_yzk_v1, _yzk_t2);"),
+      "{compiled}"
+    );
+    assert!(flat.contains("2.0 * _yzk_out_0(1.0, s)"), "{compiled}");
   }
 
   #[test]
@@ -36179,7 +36299,7 @@ void main() {
     let outputs = names(&vs.outputs);
     let inputs = names(&fs.inputs);
     assert!(
-      outputs.iter().any(|(name, _)| name == "yz_v_a"),
+      outputs.iter().any(|(name, _)| name == "_yzk_v_a"),
       "{outputs:?}"
     );
     assert_eq!(outputs, inputs);
@@ -36216,7 +36336,7 @@ void main() {
     let compiled = compile_shader(fragment, Stage::Fragment, false, caps)
       .unwrap_or_else(|error| panic!("{error}"));
     assert!(compiled.contains("((2.0) * (3.0))"), "{compiled}");
-    assert!(compiled.contains("yz_dot_scalar(x"), "{compiled}");
+    assert!(compiled.contains("_yzk_dot_scalar(x"), "{compiled}");
     assert!(compiled.contains("((1.0) * (1.0))"), "{compiled}");
   }
 
@@ -36315,7 +36435,7 @@ void main() {
     let compiled = compile_shader(fragment, Stage::Fragment, true, caps)
       .unwrap_or_else(|error| panic!("{error}"));
     let flat = normalize_ws(&compiled);
-    assert!(flat.contains("yz_slots_S_a(u[next()].a)"), "{compiled}");
+    assert!(flat.contains("_yzk_slots_S_a(u[next()].a)"), "{compiled}");
     assert!(flat.matches("next()").count() == 1 + 1, "{compiled}");
     assert!(
       flat.contains("bool[2]((s[0].x != 0), (s[1].x != 0))"),
@@ -36405,10 +36525,13 @@ void main() {
       .unwrap_or_else(|error| panic!("{error}"));
     let compiled = strip_renames(&compiled);
     assert!(
-      compiled.contains("yz_aeq_int_2(make() , int[2](1, 1))"),
+      compiled.contains("_yzk_aeq_int_2(make() , int[2](1, 1))"),
       "{compiled}"
     );
-    assert!(compiled.contains("!yz_aeq_int_2(a , make())"), "{compiled}");
+    assert!(
+      compiled.contains("!_yzk_aeq_int_2(a , make())"),
+      "{compiled}"
+    );
   }
 
   #[test]
@@ -36419,12 +36542,12 @@ void main() {
       .unwrap_or_else(|error| panic!("{error}"));
     let compiled = strip_renames(&compiled);
     assert!(
-      compiled.contains("int yz_dyn_at0 = int(u_zero + 3)"),
+      compiled.contains("int _yzk_dyn_at0 = int(u_zero + 3)"),
       "{compiled}"
     );
-    assert!(compiled.contains("yz_comp_set_f4"), "{compiled}");
-    assert!(compiled.contains("v[yz_dyn_at1]"), "{compiled}");
-    assert!(!compiled.contains("] = yz_dyn_value"), "{compiled}");
+    assert!(compiled.contains("_yzk_comp_set_f4"), "{compiled}");
+    assert!(compiled.contains("v[_yzk_dyn_at1]"), "{compiled}");
+    assert!(!compiled.contains("] = _yzk_dyn_value"), "{compiled}");
     assert!(compiled.contains("foo(v[1]);"), "{compiled}");
   }
 
@@ -36447,8 +36570,8 @@ void main() {
 ";
     let compiled = compile_shader(stayed, Stage::Fragment, true, caps)
       .expect("reads and a constant component stay");
-    assert!(!compiled.contains("yz_comp_"), "{compiled}");
-    assert!(!compiled.contains("yz_mcomp_"), "{compiled}");
+    assert!(!compiled.contains("_yzk_comp_"), "{compiled}");
+    assert!(!compiled.contains("_yzk_mcomp_"), "{compiled}");
 
     let stored = "\
 #version 300 es
@@ -36465,7 +36588,7 @@ void main() {
 ";
     let compiled = compile_shader(stored, Stage::Fragment, true, caps)
       .expect("vector store");
-    assert!(compiled.contains("yz_comp_set_f4"), "{compiled}");
+    assert!(compiled.contains("_yzk_comp_set_f4"), "{compiled}");
     assert!(
       compiled.contains("if (i == 0) { v.x = x; }")
         && compiled.contains("else { v.w = x; }"),
@@ -36474,7 +36597,7 @@ void main() {
     assert!(!compiled.contains("v[u_zero + 1] ="), "{compiled}");
     assert!(!compiled.contains("v[u_zero] ="), "{compiled}");
     assert!(
-      compiled.contains("yz_comp_set_f4(v, int(u_zero),"),
+      compiled.contains("_yzk_comp_set_f4(v, int(u_zero),"),
       "{compiled}"
     );
 
@@ -36508,7 +36631,7 @@ void main() {
       3,
       "definition plus two calls, each index once: {compiled}"
     );
-    assert!(compiled.contains("yz_acomp_post_f4_2"), "{compiled}");
+    assert!(compiled.contains("_yzk_acomp_post_f4_2"), "{compiled}");
     assert!(compiled.contains("v[at].y = o + 1.0"), "{compiled}");
     assert!(!compiled.contains("][u_zero + 1]++"), "{compiled}");
 
@@ -36525,7 +36648,7 @@ void main() {
 ";
     let compiled =
       compile_shader(matrix, Stage::Fragment, true, caps).expect("matrix");
-    assert!(compiled.contains("yz_mcomp_set_f_2_2"), "{compiled}");
+    assert!(compiled.contains("_yzk_mcomp_set_f_2_2"), "{compiled}");
     assert!(compiled.contains("m[0][0] = x"), "{compiled}");
     assert!(compiled.contains("m[1][1] = x"), "{compiled}");
     assert!(!compiled.contains("m[u_zero"), "{compiled}");
@@ -36545,8 +36668,8 @@ void main() {
 ";
     let compiled = compile_shader(uint_index, Stage::Fragment, true, caps)
       .expect("uint index and ivec store");
-    assert!(compiled.contains("yz_comp_set_f4"), "{compiled}");
-    assert!(compiled.contains("yz_comp_set_i4"), "{compiled}");
+    assert!(compiled.contains("_yzk_comp_set_f4"), "{compiled}");
+    assert!(compiled.contains("_yzk_comp_set_i4"), "{compiled}");
 
     let output = "\
 #version 300 es
@@ -36632,7 +36755,7 @@ void main() {
       caps,
     )
     .unwrap_or_else(|error| panic!("{error}"));
-    assert!(compiled.contains("yz_blk1_B"), "{compiled}");
+    assert!(compiled.contains("_yzk_blk1_B"), "{compiled}");
     for body in [
       "o = b.v;",
       "o = v;",
@@ -36643,7 +36766,7 @@ void main() {
       compile_shader(&array(body), Stage::Fragment, true, caps)
         .expect_err(body);
     }
-    let reserved = "#version 300 es\nprecision mediump float;\nout vec4 o;\nvoid main() { float yz_blk0_x = 1.0; o = vec4(yz_blk0_x); }\n";
+    let reserved = "#version 300 es\nprecision mediump float;\nout vec4 o;\nvoid main() { float _yzk_blk0_x = 1.0; o = vec4(_yzk_blk0_x); }\n";
     compile_shader(reserved, Stage::Fragment, true, caps)
       .expect_err("reserved");
     // Members of blocks without an instance name share the global scope.
@@ -36707,7 +36830,7 @@ void main() {
       .unwrap_or_else(|error| panic!("{error}"));
     let compiled = strip_renames(&compiled);
     assert!(
-      compiled.contains("vec4 g(float yz_unnamed0);"),
+      compiled.contains("vec4 g(float _yzk_unnamed0);"),
       "{compiled}"
     );
     assert!(compiled.contains("v[6];"), "{compiled}");
@@ -36719,11 +36842,11 @@ void main() {
     let fragment = "precision mediump float;\nvoid main() {\n  gl_DepthRangeParameters r = gl_DepthRange;\n  gl_FragColor = vec4(gl_DepthRange.near, gl_DepthRange.far, r.diff, 1.0);\n}\n";
     let compiled = compile_shader(fragment, Stage::Fragment, false, caps)
       .unwrap_or_else(|error| panic!("{error}"));
-    assert!(compiled.contains("yz_DepthRange"), "{compiled}");
+    assert!(compiled.contains("_yzk_DepthRange"), "{compiled}");
     let essl3 = "#version 300 es\nprecision mediump float;\nout vec4 o;\nvoid main() { o = vec4(gl_DepthRange.diff); }\n";
     compile_shader(essl3, Stage::Fragment, true, caps)
       .unwrap_or_else(|error| panic!("{error}"));
-    let named = "precision mediump float;\nfloat yz_DepthRange = 1.0;\nvoid main() { gl_FragColor = vec4(yz_DepthRange); }\n";
+    let named = "precision mediump float;\nfloat _yzk_DepthRange = 1.0;\nvoid main() { gl_FragColor = vec4(_yzk_DepthRange); }\n";
     let error = compile_shader(named, Stage::Fragment, false, caps)
       .expect_err("a reserved name");
     assert!(error.contains("reserved identifier"), "{error}");

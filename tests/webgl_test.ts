@@ -1491,7 +1491,7 @@ Yuzuko.test("gl_VertexID is the element index", () => {
     "#version 300 es\nin vec2 a_pos;\nout float v_id;\nvoid main(){ v_id = float(gl_VertexID); gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
     "#version 300 es\nprecision mediump float;\nin float v_id;\nout vec4 o;\nvoid main(){ o = vec4(v_id / 5.0, 0.0, 0.0, 1.0); }\n",
   );
-  assert(gl.getAttribLocation(program, "yz_vertex_id") === -1, "hidden");
+  assert(gl.getAttribLocation(program, "_yzk_vertex_id") === -1, "hidden");
   assert(gl.getProgramParameter(program, gl.ACTIVE_ATTRIBUTES) === 2, "count");
   const builtin = gl.getActiveAttrib(program, 1);
   assert(

@@ -13,7 +13,7 @@ const SEPARATE_COMPONENTS: u32 = 16;
 #[derive(Clone, Debug)]
 pub(crate) enum FeedbackSlot {
   /// `exprs` read each captured element in the vertex shader. A struct
-  /// varying's field `v.k` is the output `yz_v_k`.
+  /// varying's field `v.k` is the output `_yzk_v_k`.
   Value {
     name: String,
     type_name: String,
@@ -183,23 +183,23 @@ pub(crate) fn build_capture(
     return Err("the vertex shader has no clip adjustment".to_string());
   }
   body = body.replace(marker, &format!("{capture}{marker}"));
-  body = body.replace("gl_Position", "yz_position");
-  body = body.replace("gl_PointSize", "yz_point_size");
-  body = body.replace("gl_InstanceID", "yz_instance_id");
+  body = body.replace("gl_Position", "_yzk_position");
+  body = body.replace("gl_PointSize", "_yzk_point_size");
+  body = body.replace("gl_InstanceID", "_yzk_instance_id");
   let loads = load_block(&inputs, job.attributes, job.assembled)?;
   body = insert_main_prefix(
     &body,
     &format!(
-      "uint yz_id = gl_GlobalInvocationID.x;\n  if (yz_id >= {}u) {{ return; }}\n  yz_vertex = yz_id % {}u;\n  yz_instance_id = int(yz_id / {}u);\n{loads}",
+      "uint _yzk_id = gl_GlobalInvocationID.x;\n  if (_yzk_id >= {}u) {{ return; }}\n  _yzk_vertex = _yzk_id % {}u;\n  _yzk_instance_id = int(_yzk_id / {}u);\n{loads}",
       job.written, job.assembled, job.assembled
     ),
   )?;
   let mut attributes = Vec::new();
   let mut header = String::from(
-    "#version 450\nlayout(local_size_x = 64) in;\nvec4 yz_position;\nfloat yz_point_size;\nuint yz_vertex;\nint yz_instance_id;\n",
+    "#version 450\nlayout(local_size_x = 64) in;\nvec4 _yzk_position;\nfloat _yzk_point_size;\nuint _yzk_vertex;\nint _yzk_instance_id;\n",
   );
   header.push_str(
-    "float yz_f(uint bits) { return uintBitsToFloat(bits); }\nint yz_i(uint bits) { return floatBitsToInt(yz_f(bits)); }\n",
+    "float _yzk_f(uint bits) { return uintBitsToFloat(bits); }\nint _yzk_i(uint bits) { return floatBitsToInt(_yzk_f(bits)); }\n",
   );
   for decl in inputs.iter().chain(outputs.iter()) {
     header.push_str(&format!("{} {};\n", decl.type_name, decl.name));
@@ -213,7 +213,7 @@ pub(crate) fn build_capture(
       .ok_or_else(|| format!("attribute {} has no data", decl.name))?;
     let padded = pad_std430(&attr.bytes, &decl.type_name)?;
     header.push_str(&format!(
-      "layout(std430, set = {}, binding = {binding}) readonly buffer YzAttr{binding} {{ uint words[]; }} yz_attr_{binding};\n",
+      "layout(std430, set = {}, binding = {binding}) readonly buffer YzAttr{binding} {{ uint words[]; }} _yzk_attr_{binding};\n",
       job.capture_set
     ));
     attributes.push(AttrBuffer {
@@ -229,7 +229,7 @@ pub(crate) fn build_capture(
     }
     let bytes = job.written as usize * components as usize * 4;
     header.push_str(&format!(
-      "layout(std430, set = {}, binding = {binding}) buffer YzOut{index} {{ uint words[]; }} yz_out_{index};\n",
+      "layout(std430, set = {}, binding = {binding}) buffer YzOut{index} {{ uint words[]; }} _yzk_out_{index};\n",
       job.capture_set
     ));
     outputs_plan.push(OutputPlan { binding, bytes });
@@ -473,9 +473,9 @@ fn load_block(
       .find(|attr| attr.location == decl.location)
       .ok_or_else(|| format!("attribute {} has no data", decl.name))?;
     let index = if attr.per_instance {
-      "uint(yz_instance_id)"
+      "uint(_yzk_instance_id)"
     } else {
-      "yz_vertex"
+      "_yzk_vertex"
     };
     body.push_str("  ");
     body.push_str(&decl.name);
@@ -492,13 +492,13 @@ fn load_expr(
   index: &str,
 ) -> Result<String, String> {
   let words = std430_words(type_name)?;
-  let buffer = format!("yz_attr_{binding}.words");
+  let buffer = format!("_yzk_attr_{binding}.words");
   let base = format!("{index} * {words}u");
   Ok(match type_name {
-    "float" => format!("yz_f({buffer}[{base}])"),
-    "int" => format!("yz_i({buffer}[{base}])"),
+    "float" => format!("_yzk_f({buffer}[{base}])"),
+    "int" => format!("_yzk_i({buffer}[{base}])"),
     "uint" => format!("{buffer}[{base}]"),
-    "bool" => format!("yz_f({buffer}[{base}]) != 0.0"),
+    "bool" => format!("_yzk_f({buffer}[{base}]) != 0.0"),
     "vec2" | "vec3" | "vec4" | "ivec2" | "ivec3" | "ivec4" | "uvec2"
     | "uvec3" | "uvec4" => vector_load(type_name, &buffer, &base, words)?,
     _ => {
@@ -514,11 +514,11 @@ fn vector_load(
   _words: u32,
 ) -> Result<String, String> {
   let scalar = if type_name.starts_with('i') {
-    "yz_i"
+    "_yzk_i"
   } else if type_name.starts_with('u') {
     ""
   } else {
-    "yz_f"
+    "_yzk_f"
   };
   let count = match type_name {
     "vec2" | "ivec2" | "uvec2" => 2,
@@ -559,7 +559,7 @@ fn capture_block(resolved: &Resolved) -> Result<String, String> {
         let stride = resolved.buffers.get(buffer).copied().unwrap_or(0);
         for expr in exprs {
           lines.push(format!(
-            "yz_out_{buffer}.words[yz_id * {stride}u + {component}u] = {expr};"
+            "_yzk_out_{buffer}.words[_yzk_id * {stride}u + {component}u] = {expr};"
           ));
           component += 1;
         }
@@ -719,7 +719,9 @@ fn varying_type(name: &str, outputs: &[IoVar]) -> Result<Captured, String> {
   }
   // `v.k` names a field of a struct varying, which is its own output.
   let path = match name.split_once('.') {
-    Some((base, field)) if !field.contains('.') => format!("yz_{base}_{field}"),
+    Some((base, field)) if !field.contains('.') => {
+      format!("_yzk_{base}_{field}")
+    }
     Some(_) => return Err(missing()),
     None => name.to_string(),
   };
@@ -736,11 +738,11 @@ fn varying_type(name: &str, outputs: &[IoVar]) -> Result<Captured, String> {
     if let Some(output) = outputs.iter().find(|output| output.name == root) {
       (output.type_name.clone(), output.elements.max(1))
     } else {
-      // A matrix output is its columns, `m_yz_c0` and on. The shader
+      // A matrix output is its columns, `m_yzk_c0` and on. The shader
       // keeps the matrix itself under its name.
       let columns: Vec<&IoVar> = (0..4)
         .map_while(|column| {
-          let wanted = format!("{root}_yz_c{column}");
+          let wanted = format!("{root}_yzk_c{column}");
           outputs.iter().find(|output| output.name == wanted)
         })
         .collect();
@@ -917,7 +919,7 @@ mod tests {
       .unwrap_or_else(|| panic!("{}", built.source));
     let flipped = built
       .source
-      .find("yz_position.y = -yz_position.y")
+      .find("_yzk_position.y = -_yzk_position.y")
       .unwrap_or_else(|| panic!("{}", built.source));
     assert!(stored < flipped, "{}", built.source);
     glsl::parse_naga_stage(&built.source, naga::ShaderStage::Compute)
@@ -959,7 +961,7 @@ mod tests {
     })
     .unwrap_or_else(|error| panic!("{error}\n{lowered}"));
     assert_eq!(
-      built.source.matches("float yz_point_size").count(),
+      built.source.matches("float _yzk_point_size").count(),
       1,
       "{}",
       built.source
@@ -986,7 +988,7 @@ mod tests {
     let (vertex_lowered, _) =
       glsl::lower_frag_coord_w(&vertex_lowered, &fragment_lowered);
     assert!(
-      vertex_lowered.contains("noperspective out float yz_frag_coord_w;"),
+      vertex_lowered.contains("noperspective out float _yzk_frag_coord_w;"),
       "{vertex_lowered}"
     );
     let resolved = resolve(&["captured".to_string()], true, &vertex.outputs)
@@ -1010,14 +1012,14 @@ mod tests {
     })
     .unwrap_or_else(|error| panic!("{error}\n{vertex_lowered}"));
     assert!(
-      built.source.contains("float yz_frag_coord_w;"),
+      built.source.contains("float _yzk_frag_coord_w;"),
       "{}",
       built.source
     );
     assert!(
       built
         .source
-        .contains("yz_frag_coord_w = 1.0 / yz_position.w;"),
+        .contains("_yzk_frag_coord_w = 1.0 / _yzk_position.w;"),
       "{}",
       built.source
     );
@@ -1027,7 +1029,7 @@ mod tests {
       .unwrap_or_else(|| panic!("{}", built.source));
     let reciprocal = built
       .source
-      .find("yz_frag_coord_w = 1.0 / yz_position.w;")
+      .find("_yzk_frag_coord_w = 1.0 / _yzk_position.w;")
       .unwrap_or_else(|| panic!("{}", built.source));
     assert!(stored < reciprocal, "{}", built.source);
     glsl::parse_naga_stage(&built.source, naga::ShaderStage::Compute)
