@@ -230,15 +230,22 @@ impl Engine {
     &mut self,
     sync: u64,
     flags: u32,
-    _timeout: f64,
+    timeout: f64,
   ) -> u32 {
+    const WAIT_FAILED: u32 = 0x911D;
     if !self.live_sync(sync) {
       self.set_error(INVALID_VALUE);
-      return 0;
+      return WAIT_FAILED;
     }
     if flags != 0 && flags != 1 {
       self.set_error(INVALID_VALUE);
-      return 0;
+      return WAIT_FAILED;
+    }
+    // WebGL 2 §5.30: a timeout above MAX_CLIENT_WAIT_TIMEOUT_WEBGL, which
+    // is 0, does not wait.
+    if timeout > 0.0 {
+      self.set_error(INVALID_OPERATION);
+      return WAIT_FAILED;
     }
     ALREADY_SIGNALED
   }

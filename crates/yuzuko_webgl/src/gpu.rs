@@ -299,6 +299,10 @@ fn device_limits(adapter: &wgpu::Adapter) -> wgpu::Limits {
     supported.max_texture_dimension_1d.min(4096);
   wanted.max_texture_dimension_2d =
     supported.max_texture_dimension_2d.min(4096);
+  // WebGL 2 reads 12 uniform blocks per stage, and the default uniforms
+  // and the integer sampler state take two more.
+  wanted.max_uniform_buffers_per_shader_stage =
+    supported.max_uniform_buffers_per_shader_stage;
   // Transform feedback reruns the vertex shader as a compute shader that
   // writes storage buffers. The WebGL 2 defaults leave those limits at 0,
   // so the capture pipeline cannot be created.

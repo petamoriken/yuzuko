@@ -7,6 +7,8 @@ use slotmap::{Key, KeyData, SlotMap, new_key_type};
 use crate::engine::Engine;
 use crate::glsl::{self, IoVar, Plan, Stage};
 
+/// Indexed `UNIFORM_BUFFER` binding points, the ES 3.0 minimum.
+pub(crate) const MAX_UNIFORM_BUFFER_BINDINGS: u32 = 24;
 const INVALID_ENUM: u32 = 0x0500;
 const INVALID_VALUE: u32 = 0x0501;
 const INVALID_OPERATION: u32 = 0x0502;
@@ -586,7 +588,7 @@ impl State {
       uniform_buffer: None,
       copy_read: None,
       copy_write: None,
-      indexed_uniforms: vec![None; 8],
+      indexed_uniforms: vec![None; MAX_UNIFORM_BUFFER_BINDINGS as usize],
       framebuffers: SlotMap::with_key(),
       renderbuffers: SlotMap::with_key(),
       draw_fbo: None,
@@ -1280,8 +1282,16 @@ impl Engine {
       }
     };
     let (span, uniforms, block_info) = reflect(&vs_ir, &fs_ir, &plan);
+    // ES 3.0 §2.12.6: each stage reads at most MAX_*_UNIFORM_BLOCKS.
+    let max_blocks = self.max_uniform_blocks() as usize;
+    if block_info.iter().filter(|info| info.vertex).count() > max_blocks
+      || block_info.iter().filter(|info| info.fragment).count() > max_blocks
+    {
+      self.fail_link(program_key, "too many uniform blocks in one stage");
+      return;
+    }
     let device = self.device.clone();
-    let layout_entries = layout_entries(&plan);
+    let layout_entries = layout_entries(&plan, &block_info);
     let layout = if layout_entries.is_empty() {
       None
     } else {
@@ -2226,6 +2236,10 @@ impl Engine {
       self.set_error(INVALID_VALUE);
       return;
     };
+    if binding >= MAX_UNIFORM_BUFFER_BINDINGS {
+      self.set_error(INVALID_VALUE);
+      return;
+    }
     *slot = binding;
   }
 
@@ -2277,7 +2291,7 @@ impl Engine {
       self.set_error(INVALID_ENUM);
       return IndexedParameter::Missing;
     }
-    if index >= 8 {
+    if index >= MAX_UNIFORM_BUFFER_BINDINGS {
       self.set_error(INVALID_VALUE);
       return IndexedParameter::Missing;
     }
@@ -2539,7 +2553,10 @@ impl Engine {
       self.set_error(INVALID_ENUM);
       return;
     }
-    if index >= 8 || offset < 0 || (size < 0 && size != -1) {
+    if index >= MAX_UNIFORM_BUFFER_BINDINGS
+      || offset < 0
+      || (size < 0 && size != -1)
+    {
       self.set_error(INVALID_VALUE);
       return;
     }
@@ -2578,6 +2595,18 @@ impl Engine {
 
   /// WebGL 2 §5.24: each active uniform block reads a bound buffer range
   /// at least as large as its data size.
+  /// `MAX_VERTEX_UNIFORM_BLOCKS` and `MAX_FRAGMENT_UNIFORM_BLOCKS`: 12, or
+  /// fewer when the device holds fewer uniform buffers per stage. The
+  /// default uniforms and the integer sampler state take two.
+  pub(crate) fn max_uniform_blocks(&self) -> u32 {
+    self
+      .device
+      .limits()
+      .max_uniform_buffers_per_shader_stage
+      .saturating_sub(2)
+      .min(12)
+  }
+
   fn uniform_blocks_backed(&self, bindings: &[u32], sizes: &[u32]) -> bool {
     bindings.iter().zip(sizes).all(|(point, size)| {
       if *size == 0 {
@@ -6367,7 +6396,7 @@ fn sampler_stages(sampler: &glsl::SamplerUniform) -> wgpu::ShaderStages {
 }
 
 fn compute_layout_entries(plan: &Plan) -> Vec<wgpu::BindGroupLayoutEntry> {
-  layout_entries(plan)
+  layout_entries(plan, &[])
     .into_iter()
     .map(|mut entry| {
       entry.visibility = wgpu::ShaderStages::COMPUTE;
@@ -6399,7 +6428,12 @@ struct CaptureDraw<'a> {
   fetched: &'a [Fetched],
 }
 
-fn layout_entries(plan: &Plan) -> Vec<wgpu::BindGroupLayoutEntry> {
+/// `blocks` gives the stages each uniform block is read in. A block that is
+/// not listed is visible to both.
+fn layout_entries(
+  plan: &Plan,
+  blocks: &[BlockInfo],
+) -> Vec<wgpu::BindGroupLayoutEntry> {
   let mut entries = Vec::new();
   if let Some(binding) = plan.default_binding {
     entries.push(uniform_entry(binding));
@@ -6427,8 +6461,19 @@ fn layout_entries(plan: &Plan) -> Vec<wgpu::BindGroupLayoutEntry> {
       count: None,
     });
   }
-  for block in &plan.blocks {
-    entries.push(uniform_entry(block.wgpu_binding));
+  for (index, block) in plan.blocks.iter().enumerate() {
+    let mut entry = uniform_entry(block.wgpu_binding);
+    // Only the stages that read a block count against their limit.
+    if let Some(info) = blocks.get(index) {
+      entry.visibility = wgpu::ShaderStages::NONE;
+      if info.vertex {
+        entry.visibility |= wgpu::ShaderStages::VERTEX;
+      }
+      if info.fragment {
+        entry.visibility |= wgpu::ShaderStages::FRAGMENT;
+      }
+    }
+    entries.push(entry);
   }
   entries
 }

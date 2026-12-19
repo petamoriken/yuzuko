@@ -3212,6 +3212,7 @@ struct Snap {
   read_framebuffer: u64,
   renderbuffer: u64,
   draw_bits: [i32; 6],
+  max_uniform_blocks: u32,
 }
 
 fn snapshot(id: u64) -> Option<Snap> {
@@ -3245,6 +3246,7 @@ fn snapshot(id: u64) -> Option<Snap> {
     mipmap_hint: engine.mipmap_hint,
     read_integer: engine.read_integer(),
     draw_bits: engine.draw_bits(),
+    max_uniform_blocks: engine.max_uniform_blocks(),
     derivative_hint: engine.derivative_hint,
     derivatives: engine.caps.standard_derivatives,
     polygon_factor: engine.polygon_factor,
@@ -3335,7 +3337,19 @@ fn parameter_limit(
     0x86A3 => js_u32s(scope, &snap.compressed_formats),
     0x8073 | 0x88FF if webgl2 => number!(256),
     0x8824 | 0x8CDF if snap.draw_buffers => number!(snap.max_color_attachments),
-    0x8A2F | 0x8A2B | 0x8A2D | 0x8A2E if webgl2 => number!(8),
+    0x8A2F if webgl2 => number!(crate::draw::MAX_UNIFORM_BUFFER_BINDINGS),
+    0x8A2B | 0x8A2D if webgl2 => number!(snap.max_uniform_blocks),
+    0x8A2E if webgl2 => number!(snap.max_uniform_blocks * 2),
+    // `MAX_*_UNIFORM_COMPONENTS` plus the blocks at `MAX_UNIFORM_BLOCK_SIZE`.
+    0x8A31 | 0x8A33 if webgl2 => js_f64(
+      scope,
+      1024.0 + f64::from(snap.max_uniform_blocks) * 16384.0 / 4.0,
+    ),
+    // Draw calls take any count; these are advisory.
+    0x80E8 | 0x80E9 if webgl2 => number!(i32::MAX as u32),
+    0x9111 | 0x9247 if webgl2 => number!(0),
+    // Eight varying vectors, below the ES 3.0 minimum of 15.
+    0x8B4B | 0x9122 | 0x9125 if webgl2 => number!(32),
     0x8904 if webgl2 => js_i32(scope, -8),
     0x8905 if webgl2 => js_i32(scope, 7),
     0x8A30 if webgl2 => number!(16384),

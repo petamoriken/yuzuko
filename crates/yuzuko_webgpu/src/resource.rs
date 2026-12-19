@@ -1387,6 +1387,8 @@ pub struct GpuBindGroupLayout {
   sample_facts: GroupSampleFacts,
   /// Sampled textures visible to vertex, fragment, and compute.
   sampled_stages: [u32; 3],
+  /// Uniform buffers visible to vertex, fragment, and compute.
+  uniform_stages: [u32; 3],
   label: ObjectLabel,
 }
 
@@ -1565,6 +1567,7 @@ impl GpuRenderPipeline {
       texture_bindings: Vec::new(),
       sample_facts: GroupSampleFacts::default(),
       sampled_stages: [0, 0, 0],
+      uniform_stages: [0, 0, 0],
       label: ObjectLabel::new(None),
     })
   }
@@ -1621,6 +1624,7 @@ impl GpuComputePipeline {
       texture_bindings: Vec::new(),
       sample_facts: GroupSampleFacts::default(),
       sampled_stages: [0, 0, 0],
+      uniform_stages: [0, 0, 0],
       label: ObjectLabel::new(None),
     })
   }
@@ -2372,10 +2376,17 @@ pub fn create_bind_group_layout(
     entries.clear();
   }
   let sampled_stages = sampled_stage_counts(&entries);
-  if stage_counts_exceed(device_id, sampled_stages) {
+  if stage_counts_exceed(device_id, SAMPLED_LIMIT, sampled_stages) {
     crate::state::report_validation(
       device_id,
       "The number of sampled textures exceeds maxSampledTexturesPerShaderStage",
+    );
+  }
+  let uniform_stages = uniform_stage_counts(&entries);
+  if stage_counts_exceed(device_id, UNIFORM_LIMIT, uniform_stages) {
+    crate::state::report_validation(
+      device_id,
+      "The number of uniform buffers exceeds maxUniformBuffersPerShaderStage",
     );
   }
   let label = optional_label(scope, object)?;
@@ -2398,6 +2409,7 @@ pub fn create_bind_group_layout(
     texture_bindings: texture_bindings_of(&entries),
     sample_facts: sample_facts_of(&entries),
     sampled_stages,
+    uniform_stages,
     label: ObjectLabel::new(label),
   }))
 }
@@ -2459,15 +2471,25 @@ pub fn create_pipeline_layout(
     );
   }
   let mut sampled_stages = [0u32; 3];
+  let mut uniform_stages = [0u32; 3];
   for layout in layouts.iter().flatten() {
-    for (index, count) in layout.sampled_stages.iter().enumerate() {
-      sampled_stages[index] = sampled_stages[index].saturating_add(*count);
+    for index in 0..3 {
+      sampled_stages[index] =
+        sampled_stages[index].saturating_add(layout.sampled_stages[index]);
+      uniform_stages[index] =
+        uniform_stages[index].saturating_add(layout.uniform_stages[index]);
     }
   }
-  if stage_counts_exceed(device_id, sampled_stages) {
+  if stage_counts_exceed(device_id, SAMPLED_LIMIT, sampled_stages) {
     crate::state::report_validation(
       device_id,
       "The number of sampled textures exceeds maxSampledTexturesPerShaderStage",
+    );
+  }
+  if stage_counts_exceed(device_id, UNIFORM_LIMIT, uniform_stages) {
+    crate::state::report_validation(
+      device_id,
+      "The number of uniform buffers exceeds maxUniformBuffersPerShaderStage",
     );
   }
   let groups = layouts
@@ -2876,6 +2898,25 @@ pub fn create_render_pipeline(
       "The number of sampled textures exceeds maxSampledTexturesPerShaderStage",
     );
   }
+  let uniform_invalid = shader_uniform_buffers_exceed(
+    device_id,
+    &module.source,
+    entry.as_deref(),
+    naga::ShaderStage::Vertex,
+  ) || fragment.as_ref().is_some_and(|stage| {
+    shader_uniform_buffers_exceed(
+      device_id,
+      &stage.source,
+      stage.entry.as_deref(),
+      naga::ShaderStage::Fragment,
+    )
+  });
+  if uniform_invalid {
+    crate::state::report_validation(
+      device_id,
+      "The number of uniform buffers exceeds maxUniformBuffersPerShaderStage",
+    );
+  }
   let group_invalid = bind_group_index_exceeds(
     device_id,
     &module.source,
@@ -2908,6 +2949,7 @@ pub fn create_render_pipeline(
     || sample_invalid
     || stage_invalid
     || sampled_invalid
+    || uniform_invalid
     || group_invalid
     || bytes_invalid
   {
@@ -3046,6 +3088,18 @@ pub fn create_compute_pipeline(
       "The number of sampled textures exceeds maxSampledTexturesPerShaderStage",
     );
   }
+  let uniform_invalid = shader_uniform_buffers_exceed(
+    device_id,
+    &module.source,
+    entry.as_deref(),
+    naga::ShaderStage::Compute,
+  );
+  if uniform_invalid {
+    crate::state::report_validation(
+      device_id,
+      "The number of uniform buffers exceeds maxUniformBuffersPerShaderStage",
+    );
+  }
   let group_invalid = bind_group_index_exceeds(
     device_id,
     &module.source,
@@ -3058,28 +3112,32 @@ pub fn create_compute_pipeline(
       "The bind group index exceeds maxBindGroups",
     );
   }
-  let pipeline =
-    if sample_invalid || storage_invalid || sampled_invalid || group_invalid {
-      None
-    } else {
-      Some(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-        || {
-          handle.device.create_compute_pipeline(
-            &wgpu::ComputePipelineDescriptor {
-              label: label.as_deref(),
-              layout: explicit.as_ref().map(GpuPipelineLayout::layout),
-              module: module.module(),
-              entry_point: entry.as_deref(),
-              compilation_options: wgpu::PipelineCompilationOptions {
-                constants: &pairs,
-                ..Default::default()
-              },
-              cache: None,
+  let pipeline = if sample_invalid
+    || storage_invalid
+    || sampled_invalid
+    || uniform_invalid
+    || group_invalid
+  {
+    None
+  } else {
+    Some(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+      || {
+        handle.device.create_compute_pipeline(
+          &wgpu::ComputePipelineDescriptor {
+            label: label.as_deref(),
+            layout: explicit.as_ref().map(GpuPipelineLayout::layout),
+            module: module.module(),
+            entry_point: entry.as_deref(),
+            compilation_options: wgpu::PipelineCompilationOptions {
+              constants: &pairs,
+              ..Default::default()
             },
-          )
-        },
-      )))
-    };
+            cache: None,
+          },
+        )
+      },
+    )))
+  };
   let (pipeline, immediate_size) = match pipeline {
     Some(Ok(pipeline)) => (
       pipeline,
@@ -4439,11 +4497,36 @@ fn bind_group_index_exceeds(
   })
 }
 
+const SAMPLED_LIMIT: &str = "maxSampledTexturesPerShaderStage";
+const UNIFORM_LIMIT: &str = "maxUniformBuffersPerShaderStage";
+
 /// Sampled textures visible to vertex, fragment, and compute.
 fn sampled_stage_counts(entries: &[wgpu::BindGroupLayoutEntry]) -> [u32; 3] {
+  stage_counts(entries, |ty| {
+    matches!(ty, wgpu::BindingType::Texture { .. })
+  })
+}
+
+/// Uniform buffers visible to vertex, fragment, and compute.
+fn uniform_stage_counts(entries: &[wgpu::BindGroupLayoutEntry]) -> [u32; 3] {
+  stage_counts(entries, |ty| {
+    matches!(
+      ty,
+      wgpu::BindingType::Buffer {
+        ty: wgpu::BufferBindingType::Uniform,
+        ..
+      }
+    )
+  })
+}
+
+fn stage_counts(
+  entries: &[wgpu::BindGroupLayoutEntry],
+  counted: impl Fn(&wgpu::BindingType) -> bool,
+) -> [u32; 3] {
   let mut counts = [0u32; 3];
   for entry in entries {
-    if !matches!(entry.ty, wgpu::BindingType::Texture { .. }) {
+    if !counted(&entry.ty) {
       continue;
     }
     if entry.visibility.contains(wgpu::ShaderStages::VERTEX) {
@@ -4459,11 +4542,8 @@ fn sampled_stage_counts(entries: &[wgpu::BindGroupLayoutEntry]) -> [u32; 3] {
   counts
 }
 
-fn stage_counts_exceed(device_id: u64, counts: [u32; 3]) -> bool {
-  let Ok(limit) = crate::device::reported_limit_named(
-    device_id,
-    "maxSampledTexturesPerShaderStage",
-  ) else {
+fn stage_counts_exceed(device_id: u64, name: &str, counts: [u32; 3]) -> bool {
+  let Ok(limit) = crate::device::reported_limit_named(device_id, name) else {
     return false;
   };
   counts.iter().any(|count| *count > limit)
@@ -4479,26 +4559,59 @@ fn shader_sampled_textures_exceed(
   entry: Option<&str>,
   stage: naga::ShaderStage,
 ) -> bool {
-  let Ok(limit) = crate::device::reported_limit_named(
-    device_id,
-    "maxSampledTexturesPerShaderStage",
-  ) else {
+  let Ok(limit) = crate::device::reported_limit_named(device_id, SAMPLED_LIMIT)
+  else {
     return false;
   };
-  let source = admit_subgroup_enable(source);
-  let Ok(module) = naga::front::wgsl::parse_str(source.as_ref()) else {
+  let Some((module, used)) = stage_globals(source, entry, stage) else {
     return false;
   };
-  let FragmentEntry::One(function) = stage_entry(&module, stage, entry) else {
-    return false;
-  };
-  let mut seen = Vec::new();
-  let mut used = Vec::new();
-  workgroup_globals_used(&module, function, &mut seen, &mut used);
   let Some(total) = sampled_texture_total(&module, &used) else {
     return false;
   };
   total > limit
+}
+
+/// Uniform buffers statically used by the entry point must fit in
+/// `maxUniformBuffersPerShaderStage`. A parse failure leaves the check to
+/// wgpu.
+fn shader_uniform_buffers_exceed(
+  device_id: u64,
+  source: &str,
+  entry: Option<&str>,
+  stage: naga::ShaderStage,
+) -> bool {
+  let Ok(limit) = crate::device::reported_limit_named(device_id, UNIFORM_LIMIT)
+  else {
+    return false;
+  };
+  let Some((module, used)) = stage_globals(source, entry, stage) else {
+    return false;
+  };
+  let total = used
+    .iter()
+    .filter(|handle| {
+      module.global_variables[**handle].space == naga::AddressSpace::Uniform
+    })
+    .count();
+  total > limit as usize
+}
+
+/// The module and the globals one entry point statically uses.
+fn stage_globals(
+  source: &str,
+  entry: Option<&str>,
+  stage: naga::ShaderStage,
+) -> Option<(naga::Module, Vec<naga::Handle<naga::GlobalVariable>>)> {
+  let source = admit_subgroup_enable(source);
+  let module = naga::front::wgsl::parse_str(source.as_ref()).ok()?;
+  let FragmentEntry::One(function) = stage_entry(&module, stage, entry) else {
+    return None;
+  };
+  let mut seen = Vec::new();
+  let mut used = Vec::new();
+  workgroup_globals_used(&module, function, &mut seen, &mut used);
+  Some((module, used))
 }
 
 fn sampled_texture_total(
@@ -6892,6 +7005,7 @@ fn host_layout(
     texture_bindings: host.get().texture_bindings.clone(),
     sample_facts: host.get().sample_facts.clone(),
     sampled_stages: host.get().sampled_stages,
+    uniform_stages: host.get().uniform_stages,
     label: ObjectLabel::new(None),
   })
 }

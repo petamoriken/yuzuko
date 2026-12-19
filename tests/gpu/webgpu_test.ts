@@ -8912,3 +8912,42 @@ Yuzuko.test("a resource from another device invalidates the encoder", async () =
   device.destroy();
   other.destroy();
 });
+
+Yuzuko.test("uniform buffers per stage stop at the device limit", async () => {
+  const adapter = await adapterOrSkip();
+  if (!adapter) return;
+  const device = await adapter.requestDevice();
+  const limit = device.limits.maxUniformBuffersPerShaderStage;
+  const entries = (count: number): GPUBindGroupLayoutEntry[] =>
+    Array.from({ length: count }, (_, binding) => ({
+      binding,
+      visibility: GPUShaderStage.FRAGMENT,
+      buffer: { type: "uniform" as const },
+    }));
+  device.pushErrorScope("validation");
+  const fits = device.createBindGroupLayout({ entries: entries(limit) });
+  assert(await device.popErrorScope() === null, "at the limit");
+  device.pushErrorScope("validation");
+  device.createBindGroupLayout({ entries: entries(limit + 1) });
+  assert(await device.popErrorScope() !== null, "over the limit");
+  device.pushErrorScope("validation");
+  device.createPipelineLayout({ bindGroupLayouts: [fits, fits] });
+  assert(await device.popErrorScope() !== null, "pipeline layout");
+  const declarations = Array.from(
+    { length: limit + 1 },
+    (_, index) => `@group(0) @binding(${index}) var<uniform> u${index}: vec4f;`,
+  ).join("\n");
+  const sum = Array.from({ length: limit + 1 }, (_, index) => `u${index}`)
+    .join(" + ");
+  const module = device.createShaderModule({
+    code:
+      `${declarations}\n@compute @workgroup_size(1) fn main() { _ = ${sum}; }`,
+  });
+  device.pushErrorScope("validation");
+  device.createComputePipeline({
+    layout: "auto",
+    compute: { module, entryPoint: "main" },
+  });
+  assert(await device.popErrorScope() !== null, "auto layout");
+  device.destroy();
+});

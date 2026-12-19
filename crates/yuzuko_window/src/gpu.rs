@@ -133,6 +133,10 @@ pub(crate) fn instance_descriptor() -> wgpu::InstanceDescriptor {
 /// `TEXTURE0` through `TEXTURE31`. WebGL does not advertise a higher count.
 const WEBGL_TEXTURE_UNITS: u32 = 32;
 
+/// WebGL 2's 12 uniform blocks per stage, plus the default uniforms and the
+/// integer sampler state a WebGL context binds beside them.
+const WEBGL_UNIFORM_BUFFERS: u32 = 14;
+
 /// The limits requested for the process device: wgpu's defaults when the
 /// adapter supports them, otherwise everything the adapter offers. A
 /// downlevel adapter, such as a GL driver with two color attachments, would
@@ -263,7 +267,9 @@ fn request_with(
   let textures_same = raised.max_sampled_textures_per_shader_stage
     == limits.max_sampled_textures_per_shader_stage
     && raised.max_samplers_per_shader_stage
-      == limits.max_samplers_per_shader_stage;
+      == limits.max_samplers_per_shader_stage
+    && raised.max_uniform_buffers_per_shader_stage
+      == limits.max_uniform_buffers_per_shader_stage;
   let bytes_same = raised.max_color_attachment_bytes_per_sample
     == limits.max_color_attachment_bytes_per_sample;
   match request_device_raw(adapter, features, raised.clone()) {
@@ -274,7 +280,8 @@ fn request_with(
 }
 
 /// Raises sampled-texture and sampler counts so a WebGL context on this
-/// device can bind every named unit. The process device is also the WebGPU
+/// device can bind every named unit, and uniform buffers to 14 for WebGL 2's
+/// uniform blocks. The process device is also the WebGPU
 /// adapter, so the request stops at 32. A D3D12 or lavapipe adapter can
 /// report far more, and the CTS then builds one binding for every advertised
 /// sampler or sampled texture. A count already above 32 is lowered. A device
@@ -297,6 +304,10 @@ fn raise_stage_bindings(
   raised.max_samplers_per_shader_stage = raised
     .max_samplers_per_shader_stage
     .max(supported.max_samplers_per_shader_stage);
+  raised.max_uniform_buffers_per_shader_stage =
+    raised.max_uniform_buffers_per_shader_stage.max(
+      WEBGL_UNIFORM_BUFFERS.min(supported.max_uniform_buffers_per_shader_stage),
+    );
   cap_stage_bindings(&mut raised);
   if raised.check_limits(supported) {
     raised
@@ -566,6 +577,7 @@ mod tests {
   use super::PresentRequest;
   use super::PresentTarget;
   use super::WEBGL_TEXTURE_UNITS;
+  use super::WEBGL_UNIFORM_BUFFERS;
   use super::choose_present;
   use super::raise_stage_bindings;
 
@@ -685,9 +697,14 @@ mod tests {
     let supported = wgpu::Limits {
       max_sampled_textures_per_shader_stage: 1_000_000,
       max_samplers_per_shader_stage: 2048,
+      max_uniform_buffers_per_shader_stage: 31,
       ..wgpu::Limits::default()
     };
     let raised = raise_stage_bindings(wgpu::Limits::default(), &supported);
+    assert_eq!(
+      raised.max_uniform_buffers_per_shader_stage,
+      WEBGL_UNIFORM_BUFFERS
+    );
     assert_eq!(
       raised.max_sampled_textures_per_shader_stage,
       WEBGL_TEXTURE_UNITS
@@ -707,6 +724,7 @@ mod tests {
       ..wgpu::Limits::default()
     };
     let kept = raise_stage_bindings(narrow.clone(), &narrow);
+    assert_eq!(kept.max_uniform_buffers_per_shader_stage, 12);
     assert_eq!(kept.max_sampled_textures_per_shader_stage, 8);
     assert_eq!(kept.max_samplers_per_shader_stage, 8);
   }

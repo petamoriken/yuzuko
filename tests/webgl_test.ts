@@ -3779,7 +3779,10 @@ Yuzuko.test("WebGL2 unsigned uniforms, range draws, and block queries", () => {
   gl.bufferData(gl.UNIFORM_BUFFER, new Uint8Array(16), gl.STATIC_DRAW);
   gl.bindBufferBase(gl.UNIFORM_BUFFER, 1, base);
   assert(gl.getIndexedParameter(gl.UNIFORM_BUFFER_SIZE, 1) === 16, "base size");
-  assert(gl.getIndexedParameter(gl.UNIFORM_BUFFER_BINDING, 8) === null, "slot");
+  assert(
+    gl.getIndexedParameter(gl.UNIFORM_BUFFER_BINDING, 24) === null,
+    "slot",
+  );
   assert(gl.getError() === gl.INVALID_VALUE, "slot error");
   bindTriangle(gl, block);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -3963,6 +3966,9 @@ Yuzuko.test("samplers, syncs, clearBuffer, and fragment outputs", () => {
   const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
   assert(sync && gl.isSync(sync), "sync");
   assert(gl.clientWaitSync(sync, 0, 0) === gl.ALREADY_SIGNALED, "signaled");
+  assert(gl.getParameter(gl.MAX_CLIENT_WAIT_TIMEOUT_WEBGL) === 0, "max wait");
+  assert(gl.clientWaitSync(sync, 0, 1) === gl.WAIT_FAILED, "long wait");
+  assert(gl.getError() === gl.INVALID_OPERATION, "long wait error");
   gl.waitSync(sync, 0, gl.TIMEOUT_IGNORED);
   assert(gl.getSyncParameter(sync, gl.SYNC_STATUS) === gl.SIGNALED, "status");
   assert(gl.fenceSync(gl.SYNC_FENCE, 0) === null, "condition");
@@ -5614,4 +5620,54 @@ Yuzuko.test("generic integer attributes keep their type and bits", () => {
   );
   gl.drawArrays(gl.POINTS, 0, 1);
   assert(gl.getError() === gl.INVALID_OPERATION, "unsigned value");
+});
+
+Yuzuko.test("WebGL 2 reports the ES 3.0 uniform block limits", () => {
+  const gl = new OffscreenCanvas(1, 1).getContext("webgl2");
+  assert(gl, "context");
+  assert(gl.getParameter(gl.MAX_UNIFORM_BUFFER_BINDINGS) === 24, "bindings");
+  assert(gl.getParameter(gl.MAX_VERTEX_UNIFORM_BLOCKS) >= 12, "vertex");
+  assert(gl.getParameter(gl.MAX_FRAGMENT_UNIFORM_BLOCKS) >= 12, "fragment");
+  assert(gl.getParameter(gl.MAX_COMBINED_UNIFORM_BLOCKS) >= 24, "combined");
+  assert(gl.getParameter(gl.MAX_ELEMENTS_INDICES) > 0, "indices");
+  assert(gl.getParameter(gl.MAX_SERVER_WAIT_TIMEOUT) === 0, "server wait");
+  assert(gl.getError() === gl.NO_ERROR, "queries");
+  const blocks = Array.from(
+    { length: 12 },
+    (_, index) => `uniform B${index} { vec4 v${index}; };`,
+  ).join("\n");
+  const sum = Array.from({ length: 12 }, (_, index) => `v${index}`).join(" + ");
+  const program = link(
+    gl,
+    `#version 300 es\nvoid main() { gl_Position = vec4(0, 0, 0, 1); gl_PointSize = 1.0; }`,
+    `#version 300 es\nprecision highp float;\n${blocks}\nout vec4 o;\nvoid main() { o = ${sum}; }`,
+  );
+  assert(
+    gl.getProgramParameter(program, gl.ACTIVE_UNIFORM_BLOCKS) === 12,
+    "12",
+  );
+  const buffer = gl.createBuffer();
+  gl.bindBuffer(gl.UNIFORM_BUFFER, buffer);
+  gl.bufferData(
+    gl.UNIFORM_BUFFER,
+    new Float32Array(Array.from({ length: 12 * 64 }, () => 1 / 64)),
+    gl.STATIC_DRAW,
+  );
+  const alignment = gl.getParameter(gl.UNIFORM_BUFFER_OFFSET_ALIGNMENT);
+  for (let index = 0; index < 12; index++) {
+    gl.uniformBlockBinding(program, index, index + 12);
+    gl.bindBufferRange(gl.UNIFORM_BUFFER, index + 12, buffer, 0, 16);
+  }
+  assert(alignment > 0, "alignment");
+  gl.useProgram(program);
+  gl.drawArrays(gl.POINTS, 0, 1);
+  assert(gl.getError() === gl.NO_ERROR, "draw");
+  const pixel = new Uint8Array(4);
+  gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+  const red = pixel[0] ?? 0;
+  assert(red >= 46 && red <= 50, `sum ${red}`);
+  gl.uniformBlockBinding(program, 0, 24);
+  assert(gl.getError() === gl.INVALID_VALUE, "binding 24");
+  gl.bindBufferBase(gl.UNIFORM_BUFFER, 24, buffer);
+  assert(gl.getError() === gl.INVALID_VALUE, "base 24");
 });
