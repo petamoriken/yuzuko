@@ -217,21 +217,21 @@ Yuzuko.test("a uniform block reads booleans, two-row matrices, and float arrays"
     "#version 300 es\nin vec2 a_pos;\nvoid main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
     "#version 300 es\nprecision highp float;\nstruct C { bool f; };\n"
       + "uniform Data { float a[2]; mat2 m; bool b; C c; } U;\nout vec4 o;\n"
-      + "void main(){ o = vec4(U.a[1], U.m[1][0], U.b ? 1.0 : 0.0, U.c.f ? 1.0 : 0.5); }\n",
+      + "void main(){ o = vec4(U.a[1], U.m[1][0], U.b ? 1.0 : 0.0, U.c.f ? 1.0 : 0.375); }\n",
   );
   bindTriangle(gl, program);
   // a[0] at 0, a[1] at 16, m at 32 and 48, b at 64, c.f at 80.
   const data = new ArrayBuffer(96);
   const floats = new Float32Array(data);
   floats[4] = 0.25;
-  floats[12] = 0.5;
+  floats[12] = 0.625;
   new Int32Array(data)[16] = 1;
   const buffer = gl.createBuffer();
   gl.bindBuffer(gl.UNIFORM_BUFFER, buffer);
   gl.bufferData(gl.UNIFORM_BUFFER, data, gl.STATIC_DRAW);
   gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, buffer);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
-  equal(read(gl, 1, 1), [64, 128, 255, 128], "pixel");
+  equal(read(gl, 1, 1), [64, 159, 255, 96], "pixel");
   const indices = gl.getUniformIndices(program, ["Data.m", "Data.c.f"]);
   assert(indices instanceof Uint32Array, "indices");
   const types = gl.getActiveUniforms(program, [...indices], gl.UNIFORM_TYPE);
@@ -256,7 +256,7 @@ Yuzuko.test("a row-major uniform block member is read by rows", () => {
     0,
     0,
     0,
-    0.5,
+    0.625,
     0,
     0,
     0,
@@ -267,7 +267,7 @@ Yuzuko.test("a row-major uniform block member is read by rows", () => {
     0,
     0,
     0,
-    0.5,
+    0.375,
     0,
     0,
     0,
@@ -277,7 +277,7 @@ Yuzuko.test("a row-major uniform block member is read by rows", () => {
   gl.bufferData(gl.UNIFORM_BUFFER, data, gl.STATIC_DRAW);
   gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, buffer);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
-  equal(read(gl, 1, 1), [64, 128, 191, 128], "pixel");
+  equal(read(gl, 1, 1), [64, 159, 191, 96], "pixel");
   const indices = gl.getUniformIndices(program, ["m", "c"]);
   assert(indices instanceof Uint32Array, "indices");
   const rows = gl.getActiveUniforms(
