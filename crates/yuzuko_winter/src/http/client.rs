@@ -174,8 +174,9 @@ pub fn read_get(url: &str) -> Result<Fetched, HttpFailure> {
     "follow".to_string(),
     Arc::clone(&cancel),
   )?;
-  let body = collect_notes(&response.body).map_err(HttpFailure::Network)?;
+  let collected = collect_notes(&response.body);
   response.body.stop();
+  let body = collected.map_err(HttpFailure::Network)?;
   Ok((response.status, response.headers, body))
 }
 
@@ -183,7 +184,15 @@ fn collect_notes(body: &HttpBody) -> Result<Vec<u8>, String> {
   let mut output = Vec::new();
   loop {
     match body.wait_note(Duration::from_secs(15)) {
-      Some(BodyNote::Chunk(bytes)) => output.extend(bytes),
+      Some(BodyNote::Chunk(bytes)) => {
+        // `importScripts` keeps the whole body. The same ceiling as the
+        // buffered HTTP/1 reader stops a server from filling memory.
+        let next = output.len().saturating_add(bytes.len());
+        if next > BUFFERED_BODY_LIMIT {
+          return Err("The response body is too large".to_string());
+        }
+        output.extend(bytes);
+      }
       Some(BodyNote::End) => return Ok(output),
       Some(BodyNote::Failed(message)) => return Err(message),
       None => {
@@ -1877,4 +1886,28 @@ async fn take_bytes(
     pending.extend_from_slice(&read_buf[..read]);
   }
   Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn an_import_script_body_stops_at_the_buffer_limit() {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let body = HttpBody::new(Arc::clone(&cancel));
+    body.emit(BodyNote::Chunk(vec![1; BUFFERED_BODY_LIMIT]));
+    body.emit(BodyNote::Chunk(vec![2]));
+    body.emit(BodyNote::End);
+    let error = collect_notes(&body).expect_err("over the limit");
+    assert_eq!(error, "The response body is too large");
+    body.stop();
+    assert!(cancel.load(Ordering::Relaxed));
+
+    let body = HttpBody::new(Arc::new(AtomicBool::new(false)));
+    body.emit(BodyNote::Chunk(vec![1; BUFFERED_BODY_LIMIT]));
+    body.emit(BodyNote::End);
+    let bytes = collect_notes(&body).expect("at the limit");
+    assert_eq!(bytes.len(), BUFFERED_BODY_LIMIT);
+  }
 }
