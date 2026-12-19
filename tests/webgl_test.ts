@@ -5545,3 +5545,29 @@ Yuzuko.test("WebGL 2 draws to color attachments of different formats", () => {
   gl.readPixels(0, 0, 1, 1, gl.RGBA_INTEGER, gl.INT, integer);
   equal([...integer], [-7, 8, 9, 10], "integer buffer");
 });
+
+Yuzuko.test("a draw needs a large enough buffer for each uniform block", () => {
+  const gl = new OffscreenCanvas(1, 1).getContext("webgl2");
+  assert(gl, "context");
+  gl.useProgram(
+    link(
+      gl,
+      "#version 300 es\nvoid main() { gl_Position = vec4(0, 0, 0, 1); gl_PointSize = 1.0; }",
+      "#version 300 es\nprecision mediump float;\nuniform Block { vec4 a; vec4 b; };\nout vec4 o;\nvoid main() { o = a + b; }",
+    ),
+  );
+  const draw = () => {
+    gl.drawArrays(gl.POINTS, 0, 1);
+    return gl.getError();
+  };
+  assert(draw() === gl.INVALID_OPERATION, "no buffer");
+  const buffer = gl.createBuffer();
+  gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, buffer);
+  assert(draw() === gl.INVALID_OPERATION, "no data store");
+  gl.bufferData(gl.UNIFORM_BUFFER, 16, gl.DYNAMIC_DRAW);
+  assert(draw() === gl.INVALID_OPERATION, "too small");
+  gl.bufferData(gl.UNIFORM_BUFFER, 32, gl.DYNAMIC_DRAW);
+  assert(draw() === gl.NO_ERROR, "large enough");
+  gl.bindBufferRange(gl.UNIFORM_BUFFER, 0, buffer, 0, 31);
+  assert(draw() === gl.INVALID_OPERATION, "range too small");
+});

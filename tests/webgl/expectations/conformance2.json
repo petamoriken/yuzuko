@@ -47,6 +47,7 @@
   "conformance2/rendering/framebuffer-texture-level1.html": true,
   "conformance2/rendering/framebuffer-unsupported.html": true,
   "conformance2/rendering/fs-color-type-mismatch-color-buffer-type.html": true,
+  "conformance2/rendering/uniform-block-buffer-size.html": true,
   "conformance2/samplers/samplers.html": true,
   "conformance2/state/gl-getstring.html": true,
   "conformance2/state/gl-object-get-calls.html": true,

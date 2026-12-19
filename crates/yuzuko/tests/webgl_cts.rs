@@ -455,6 +455,7 @@ const ENROLLED: &[&str] = &[
   "conformance2/rendering/clear-func-buffer-type-match.html",
   "conformance2/rendering/draw-buffers.html",
   "conformance2/rendering/draw-with-integer-texture-base-level.html",
+  "conformance2/rendering/uniform-block-buffer-size.html",
   "conformance2/renderbuffers/framebuffer-texture-layer.html",
   "conformance2/renderbuffers/framebuffer-object-attachment.html",
   "conformance2/renderbuffers/framebuffer-test.html",

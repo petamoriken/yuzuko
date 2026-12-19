@@ -2525,6 +2525,33 @@ impl Engine {
     }
   }
 
+  /// WebGL 2 §5.24: each active uniform block reads a bound buffer range
+  /// at least as large as its data size.
+  fn uniform_blocks_backed(&self, bindings: &[u32], sizes: &[u32]) -> bool {
+    bindings.iter().zip(sizes).all(|(point, size)| {
+      if *size == 0 {
+        return true;
+      }
+      let Some(Some(indexed)) = self.draw.indexed_uniforms.get(*point as usize)
+      else {
+        return false;
+      };
+      let stored = self
+        .draw
+        .buffers
+        .get(indexed.buffer)
+        .map(|buffer| {
+          buffer.bytes.len().saturating_sub(indexed.offset as usize)
+        })
+        .unwrap_or(0);
+      let available = match indexed.size {
+        Some(range) => stored.min(range as usize),
+        None => stored,
+      };
+      available >= *size as usize
+    })
+  }
+
   fn uniform_gpu(
     &self,
     device: &wgpu::Device,
@@ -2840,6 +2867,8 @@ impl Engine {
     let plan = linked.plan.clone();
     let sampler_units = linked.sampler_units.clone();
     let block_bindings = linked.block_bindings.clone();
+    let block_sizes: Vec<u32> =
+      linked.block_info.iter().map(|info| info.size).collect();
     let color_targets = linked.color_targets;
     let fragment_mask = linked.draw_mask;
     let vertex_id = linked.vertex_id;
@@ -3152,6 +3181,7 @@ impl Engine {
     };
     if !self.sampler_units_ok(&plan, &sampler_units)
       || !self.sampler_types_ok(&plan, &sampler_units)
+      || !self.uniform_blocks_backed(&block_bindings, &block_sizes)
     {
       self.set_error(INVALID_OPERATION);
       return;
