@@ -137,10 +137,10 @@ fn stage_local(
       style.fit,
       style.rendering,
     ) {
-      let texture = engine.color.clone()?;
+      let texture = engine.present_color()?;
       return Some(Staged::Blit { texture });
     }
-    let mut pixels = engine.copy_default_color()?;
+    let mut pixels = engine.copy_present_color()?;
     let (pixels, width, height) = prepare_presented_rgba(
       &mut pixels,
       PresentedSource {
@@ -283,7 +283,7 @@ pub(crate) fn presented(id: u64) {
   });
   host::with_engine(id, |engine| {
     if !engine.attrs.preserve_drawing_buffer {
-      engine.discard_drawing_buffer();
+      engine.discard_presented();
     }
   });
   if let Some(ack) = ack {

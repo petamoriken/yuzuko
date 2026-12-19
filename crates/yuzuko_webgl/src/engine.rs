@@ -167,6 +167,12 @@ pub struct Engine {
   color_dirty: bool,
   /// Generations copied to the owning window. A present ack names one of them.
   present_serial: u64,
+  /// The drawing buffer was cleared after a present and nothing has drawn into
+  /// it since. A present then shows `shown`, the frame already on screen.
+  frame_shown: bool,
+  /// The color texture the window last presented. The drawing buffer draws
+  /// into `color`, a second texture, so the presented frame stays intact.
+  shown: Option<wgpu::Texture>,
   pub(crate) device: wgpu::Device,
   /// Reach it through `queue()`, which submits the recorded draws first.
   gpu_queue: wgpu::Queue,
@@ -310,6 +316,8 @@ impl Engine {
       forgotten: Vec::new(),
       color_dirty: false,
       present_serial: 0,
+      frame_shown: false,
+      shown: None,
       device: gpu.device,
       gpu_queue: gpu.queue,
       pending: None,
@@ -383,6 +391,7 @@ impl Engine {
     }
     self.width = width;
     self.height = height;
+    self.frame_shown = false;
     // A canvas resize reallocates the drawing buffer. The viewport and the
     // scissor box are context state and stay as the caller set them.
     self.allocate_targets(true);
@@ -462,10 +471,34 @@ impl Engine {
     }
   }
 
+  /// Clears the drawing buffer after the window presented it. The presented
+  /// texture is kept as `shown` and the drawing buffer moves to the other one,
+  /// so a later present before the next draw still shows that frame.
+  pub(crate) fn discard_presented(&mut self) {
+    // A present of the frame already shown leaves both textures alone.
+    if self.frame_shown {
+      return;
+    }
+    let Some(color) = self.color.take() else {
+      return;
+    };
+    let next = match self.shown.take() {
+      Some(spare) if spare.size() == color.size() => spare,
+      _ => self.create_color_texture(),
+    };
+    self.color_view =
+      Some(next.create_view(&wgpu::TextureViewDescriptor::default()));
+    self.color = Some(next);
+    self.shown = Some(color);
+    self.frame_shown = true;
+    self.clear_load(self.depth.is_some());
+  }
+
   /// Clears color, and depth and stencil when the drawing buffer has them.
   ///
-  /// This is the `preserveDrawingBuffer: false` discard. It does not mark the
-  /// canvas dirty: the present that just finished already showed the texels.
+  /// This is the `preserveDrawingBuffer: false` discard of a canvas whose
+  /// frame a worker copied. It does not mark the canvas dirty: the window
+  /// already showed those texels.
   pub(crate) fn discard_drawing_buffer(&mut self) {
     if self.color.is_none() {
       return;
@@ -477,6 +510,26 @@ impl Engine {
   /// not read the bound read framebuffer.
   pub(crate) fn copy_default_color(&mut self) -> Option<Vec<u8>> {
     let texture = self.color.clone()?;
+    self.read_whole_color(texture)
+  }
+
+  /// The texture a present shows: the drawing buffer, or the frame already on
+  /// screen when the drawing buffer was cleared after it.
+  pub(crate) fn present_color(&self) -> Option<wgpu::Texture> {
+    if self.frame_shown {
+      self.shown.clone()
+    } else {
+      self.color.clone()
+    }
+  }
+
+  /// Copies `present_color`, straight from the texture, top row first.
+  pub(crate) fn copy_present_color(&mut self) -> Option<Vec<u8>> {
+    let texture = self.present_color()?;
+    self.read_whole_color(texture)
+  }
+
+  fn read_whole_color(&mut self, texture: wgpu::Texture) -> Option<Vec<u8>> {
     let width = self.width;
     let height = self.height;
     if width == 0 || height == 0 {
@@ -553,6 +606,7 @@ impl Engine {
 
   fn mark_default_color(&mut self) {
     self.color_dirty = true;
+    self.frame_shown = false;
     if self.canvas_id != 0 {
       yuzuko_window::note_canvas_draw(self.canvas_id);
     }
@@ -1832,15 +1886,8 @@ impl Engine {
     self.copy_color_rect(source, x, y, width, height)
   }
 
-  fn allocate_targets(&mut self, reset: bool) {
-    self.color = None;
-    self.color_view = None;
-    self.depth = None;
-    self.depth_view = None;
-    if self.width == 0 || self.height == 0 {
-      return;
-    }
-    let color = self.device.create_texture(&wgpu::TextureDescriptor {
+  fn create_color_texture(&self) -> wgpu::Texture {
+    self.device.create_texture(&wgpu::TextureDescriptor {
       label: Some("yuzuko-webgl-color"),
       size: wgpu::Extent3d {
         width: self.width,
@@ -1856,7 +1903,20 @@ impl Engine {
         | wgpu::TextureUsages::COPY_DST
         | wgpu::TextureUsages::TEXTURE_BINDING,
       view_formats: &[],
-    });
+    })
+  }
+
+  fn allocate_targets(&mut self, reset: bool) {
+    self.color = None;
+    self.color_view = None;
+    self.shown = None;
+    self.frame_shown = false;
+    self.depth = None;
+    self.depth_view = None;
+    if self.width == 0 || self.height == 0 {
+      return;
+    }
+    let color = self.create_color_texture();
     let color_view = color.create_view(&wgpu::TextureViewDescriptor::default());
     let depth_format = if self.attrs.stencil {
       wgpu::TextureFormat::Depth24PlusStencil8

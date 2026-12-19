@@ -49,9 +49,12 @@ if (!gl || !offscreenGl) {
       offscreenGl.UNSIGNED_BYTE,
       offscreenSamples,
     );
+    // Frame 2 draws nothing. Its present must keep the red frame on screen
+    // instead of the cleared drawing buffer.
     const swap = pixel(view);
     if (
-      samples[0] === 0 && samples[1] === 0 && samples[2] === 0
+      frame >= 3
+      && samples[0] === 0 && samples[1] === 0 && samples[2] === 0
       && samples[3] === 0 && swap === "255,0,0,255"
       && offscreenSamples[2] === 255
     ) {
