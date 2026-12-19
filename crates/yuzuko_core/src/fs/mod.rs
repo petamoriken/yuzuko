@@ -306,7 +306,22 @@ fn duplicate_stdio(_slot: StdSlot) -> Option<std::fs::File> {
 fn install_streams(scope: &mut v8::PinScope) {
   let source = v8::String::new(scope, STREAMS).expect("file streams");
   let script = v8::Script::compile(scope, source, None).expect("file streams");
-  script.run(scope).expect("file streams");
+  let value = script.run(scope).expect("file streams");
+  let function =
+    v8::Local::<v8::Function>::try_from(value).expect("file streams");
+  let check = v8::Function::new(scope, is_fs_file).expect("file brand");
+  let global = scope.get_current_context().global(scope);
+  function
+    .call(scope, global.into(), &[check.into()])
+    .expect("file streams");
+}
+
+fn is_fs_file(
+  scope: &mut v8::PinScope,
+  args: v8::FunctionCallbackArguments,
+  mut ret: v8::ReturnValue,
+) {
+  ret.set_bool(crate::brand::of::<file::FsFile>(scope, args.get(0)));
 }
 
 fn class_prototype<'s>(
@@ -340,10 +355,11 @@ fn global_symbol<'s>(
 
 /// `readable` and `writable` stay in JavaScript so this crate does not depend
 /// on the stream implementation. The script closes over `FsFile` and the
-/// intrinsics those getters call later. The brand check uses the captured
-/// `Object.prototype.isPrototypeOf`, so replacing those globals or
-/// `Symbol.hasInstance` does not change it. A pull reads at most 16384 bytes.
-const STREAMS: &str = r#"(function () {
+/// intrinsics those getters call later. The file brand check is the host
+/// function passed in. It reads the private symbol, so
+/// `Object.prototype.isPrototypeOf` and `Symbol.hasInstance` are not
+/// consulted. A pull reads at most 16384 bytes.
+const STREAMS: &str = r#"(function (isFsFile) {
   "use strict";
   const reflectApply = Reflect.apply;
   const isPrototypeOf = Object.prototype.isPrototypeOf;
@@ -383,7 +399,7 @@ const STREAMS: &str = r#"(function () {
   }
 
   function requireFile(value) {
-    if (!isInstance(proto, value)) {
+    if (!isFsFile(value)) {
       throw new TypeErrorCtor("illegal invocation");
     }
     return value;
@@ -488,4 +504,4 @@ const STREAMS: &str = r#"(function () {
       return stream;
     },
   });
-})()"#;
+})"#;

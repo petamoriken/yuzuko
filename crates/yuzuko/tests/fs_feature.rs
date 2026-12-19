@@ -409,6 +409,7 @@ const savedWritable = WritableStream;
 const savedArrayBuffer = ArrayBuffer;
 const savedShared = SharedArrayBuffer;
 const savedIsView = ArrayBuffer.isView;
+const savedIsPrototypeOf = Object.prototype.isPrototypeOf;
 const savedRead = savedFile.prototype.read;
 const savedWrite = savedFile.prototype.write;
 const controllerProto = ReadableStreamDefaultController.prototype;
@@ -459,6 +460,26 @@ try {
   savedFile.prototype.write = function write() { throw new savedTypeError("poison write"); };
   controllerProto.enqueue = function enqueue() { throw new savedTypeError("poison enqueue"); };
   controllerProto.close = function close() { throw new savedTypeError("poison close"); };
+  Object.prototype.isPrototypeOf = function isPrototypeOf() {
+    throw new savedTypeError("poison prototype");
+  };
+  let prototypeIgnored = false;
+  try {
+    prototypeIgnored = writableGet.call(brandFile) !== undefined;
+  } catch (error) {
+    prototypeIgnored = false;
+  }
+  Object.prototype.isPrototypeOf = savedIsPrototypeOf;
+  check(prototypeIgnored, "writable ignores isPrototypeOf");
+  const fake = Object.create(savedFile.prototype);
+  let fakeRejected = false;
+  try {
+    writableGet.call(fake);
+  } catch (error) {
+    fakeRejected = error instanceof savedTypeError
+      && error.message === "illegal invocation";
+  }
+  check(fakeRejected, "writable prototype is not the brand");
   delete globalThis.Yuzuko;
   const replacedWritable = writableGet.call(brandFile);
   check(savedWritable.prototype.isPrototypeOf(replacedWritable), "writable after poison");
@@ -514,6 +535,7 @@ try {
   if (bufferDescriptor) Object.defineProperty(globalThis, "ArrayBuffer", bufferDescriptor);
   if (sharedDescriptor) Object.defineProperty(globalThis, "SharedArrayBuffer", sharedDescriptor);
   ArrayBuffer.isView = savedIsView;
+  Object.prototype.isPrototypeOf = savedIsPrototypeOf;
   savedFile.prototype.read = savedRead;
   savedFile.prototype.write = savedWrite;
   controllerProto.enqueue = savedEnqueue;
