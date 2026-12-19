@@ -128,6 +128,23 @@ Yuzuko.test("urlencoded bodies percent-decode before UTF-8", async () => {
   }
 });
 
+Yuzuko.test("FormData.forEach rejects a name past the string limit", () => {
+  const form = new FormData();
+  // U+00FF is one UTF-16 unit and two UTF-8 bytes. The character count stays
+  // under V8's limit, and the UTF-8 copy does not.
+  const name = "\u00ff".repeat((1 << 28) + 1);
+  form.append(name, "x");
+  let message = "";
+  try {
+    form.forEach(() => {
+      throw new Error("callback");
+    });
+  } catch (error) {
+    message = error instanceof RangeError ? error.message : String(error);
+  }
+  assert(message === "Invalid string length", message);
+});
+
 Yuzuko.test("append can be called again from a value's toString", () => {
   const form = new FormData();
   form.append("a", {

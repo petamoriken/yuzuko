@@ -85,16 +85,20 @@ impl FormData {
     self.entries.borrow_mut().retain(|entry| entry.name != name);
   }
 
-  fn get(&self, scope: &mut v8::PinScope, name: String) -> Js {
+  fn get(&self, scope: &mut v8::PinScope, name: String) -> Result<Js, OpError> {
     let entries = self.entries.borrow();
     let Some(entry) = entries.iter().find(|entry| entry.name == name) else {
       let value: v8::Local<v8::Value> = v8::null(scope).into();
-      return Js(v8::Global::new(scope, value));
+      return Ok(Js(v8::Global::new(scope, value)));
     };
     part_value(scope, &entry.value)
   }
 
-  fn get_all(&self, scope: &mut v8::PinScope, name: String) -> Js {
+  fn get_all(
+    &self,
+    scope: &mut v8::PinScope,
+    name: String,
+  ) -> Result<Js, OpError> {
     let entries = self.entries.borrow();
     let matched = entries
       .iter()
@@ -102,12 +106,12 @@ impl FormData {
       .collect::<Vec<_>>();
     let array = v8::Array::new(scope, matched.len() as i32);
     for (index, entry) in matched.iter().enumerate() {
-      let value = part_value(scope, &entry.value);
+      let value = part_value(scope, &entry.value)?;
       let local = v8::Local::new(scope, &value.0);
       yuzuko_core::define_element(scope, array.into(), index as u32, local);
     }
     let value: v8::Local<v8::Value> = array.into();
-    Js(v8::Global::new(scope, value))
+    Ok(Js(v8::Global::new(scope, value)))
   }
 
   fn has(&self, name: String) -> bool {
@@ -149,9 +153,9 @@ impl FormData {
       .map(|entry| (entry.name.clone(), part_owned(&entry.value)))
       .collect::<Vec<_>>();
     for (name, part) in snapshot {
-      let value = part_value(scope, &part);
+      let value = part_value(scope, &part)?;
       let value = v8::Local::new(scope, &value.0);
-      let key = v8::String::new(scope, &name).unwrap();
+      let key = v8_string(scope, &name)?;
       let returned = {
         v8::tc_scope!(let tc, scope);
         callback.call(tc, this, &[value, key.into(), form])
@@ -219,18 +223,15 @@ impl FormIter {
     }
     let value = match entry {
       Some((name, part)) => match self.kind {
-        IterKind::Keys => {
-          let text = v8::String::new(scope, &name).unwrap();
-          text.into()
-        }
+        IterKind::Keys => v8_string(scope, &name)?.into(),
         IterKind::Values => {
-          let value = part_value(scope, &part);
+          let value = part_value(scope, &part)?;
           v8::Local::new(scope, &value.0)
         }
         IterKind::Entries => {
           let array = v8::Array::new(scope, 2);
-          let key = v8::String::new(scope, &name).unwrap();
-          let item = part_value(scope, &part);
+          let key = v8_string(scope, &name)?;
+          let item = part_value(scope, &part)?;
           let item = v8::Local::new(scope, &item.0);
           yuzuko_core::define_element(scope, array.into(), 0, key.into());
           yuzuko_core::define_element(scope, array.into(), 1, item);
@@ -331,12 +332,12 @@ fn part_owned(part: &Part) -> Part {
   }
 }
 
-fn part_value(scope: &mut v8::PinScope, part: &Part) -> Js {
+fn part_value(scope: &mut v8::PinScope, part: &Part) -> Result<Js, OpError> {
   match part {
     Part::Text(text) => {
-      let text = v8::String::new(scope, text).unwrap();
+      let text = v8_string(scope, text)?;
       let value: v8::Local<v8::Value> = text.into();
-      Js(v8::Global::new(scope, value))
+      Ok(Js(v8::Global::new(scope, value)))
     }
     Part::File {
       bytes,
@@ -350,9 +351,21 @@ fn part_value(scope: &mut v8::PinScope, part: &Part) -> Js {
         )
       };
       let value: v8::Local<v8::Value> = file.into();
-      Js(v8::Global::new(scope, value))
+      Ok(Js(v8::Global::new(scope, value)))
     }
   }
+}
+
+/// A V8 string, or `RangeError` when `text` is past V8's byte limit.
+///
+/// `String::new` returns `None` in that case. Unwrapping it inside `forEach`
+/// or an iterator step aborts the process.
+fn v8_string<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  text: &str,
+) -> Result<v8::Local<'s, v8::String>, OpError> {
+  v8::String::new(scope, text)
+    .ok_or_else(|| OpError::range("Invalid string length"))
 }
 
 #[cfg_attr(not(feature = "fetch"), allow(dead_code))]
