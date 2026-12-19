@@ -1514,12 +1514,17 @@ impl Engine {
     format: u32,
     type_: u32,
   ) -> Result<Vec<u8>, ()> {
-    Ok(self.read_window(x, y, width, height, format, type_)?.pixels)
+    Ok(
+      self
+        .read_window(x, y, width, height, format, type_, None)?
+        .pixels,
+    )
   }
 
   /// Packed RGBA8 for `readPixels`, plus the texels that lie inside the
   /// framebuffer. Outside texels in `pixels` are 0. A copy still rejects a
   /// rectangle that is not entirely inside.
+  #[allow(clippy::too_many_arguments)]
   pub(crate) fn read_window(
     &mut self,
     x: i32,
@@ -1528,6 +1533,7 @@ impl Engine {
     height: i32,
     format: u32,
     type_: u32,
+    byte_limit: Option<usize>,
   ) -> Result<ReadWindow, ()> {
     const RGBA_INTEGER: u32 = 0x8D99;
     const INT: u32 = 0x1404;
@@ -1567,11 +1573,14 @@ impl Engine {
         inside_height: 0,
       });
     }
-    let read = self.read_color(x, y, width, height, true, integer)?;
+    let read =
+      self.read_color(x, y, width, height, true, integer, byte_limit)?;
+    // `width` and `height` are non-negative here, and `pixel_bytes` is 4 or 16.
+    let row_bytes = u64::from(width as u32) * u64::from(pixel_bytes);
     Ok(ReadWindow {
       pixels: pack_rows(
         &read.pixels,
-        width as u32 * pixel_bytes,
+        row_bytes,
         height as u32,
         self.pack_alignment,
       ),
@@ -1599,7 +1608,7 @@ impl Engine {
       return Err(());
     }
     self
-      .read_color(x, y, width, height, false, None)
+      .read_color(x, y, width, height, false, None, None)
       .map(|read| read.pixels)
   }
 
@@ -1616,6 +1625,7 @@ impl Engine {
 
   /// `zero_outside` stores 0 for a texel past the framebuffer and does not
   /// record an error. Otherwise that rectangle is `INVALID_OPERATION`.
+  #[allow(clippy::too_many_arguments)]
   fn read_color(
     &mut self,
     x: i32,
@@ -1624,6 +1634,7 @@ impl Engine {
     height: i32,
     zero_outside: bool,
     integer: Option<bool>,
+    byte_limit: Option<usize>,
   ) -> Result<TightRead, ()> {
     let Some(images) = self.read_images() else {
       return Err(());
@@ -1702,6 +1713,27 @@ impl Engine {
       self.set_error(INVALID_VALUE);
       return Err(());
     };
+    // Packed size is known before a pixel buffer exists. A product that does
+    // not fit in a `Vec`, or that is larger than the caller's view, is
+    // `INVALID_OPERATION`. Allocating that rectangle first aborts the process.
+    if width > 0 && height > 0 {
+      let row_bytes = u64::from(width as u32) * u64::from(out_bytes as u32);
+      let needed = if zero_outside {
+        packed_span(row_bytes, height as u32, self.pack_alignment)
+      } else {
+        row_bytes
+          .checked_mul(u64::from(height as u32))
+          .and_then(fits_alloc)
+      };
+      let Some(needed) = needed else {
+        self.set_error(INVALID_OPERATION);
+        return Err(());
+      };
+      if byte_limit.is_some_and(|limit| needed > limit) {
+        self.set_error(INVALID_OPERATION);
+        return Err(());
+      }
+    }
     let source = ColorCopy {
       texture,
       mip_level,
@@ -1733,7 +1765,11 @@ impl Engine {
     let iy0 = y.clamp(0, fb_h);
     let ix1 = x1.clamp(0, fb_w);
     let iy1 = y1.clamp(0, fb_h);
-    let mut pixels = vec![0u8; width as usize * height as usize * out_bytes];
+    let Some(len) = tight_len(width, height, out_bytes) else {
+      self.set_error(INVALID_OPERATION);
+      return Err(());
+    };
+    let mut pixels = vec![0u8; len];
     if ix0 >= ix1 || iy0 >= iy1 {
       return Ok(TightRead {
         pixels,
@@ -2394,24 +2430,78 @@ fn widen_integer(
 /// `row_bytes` is one tight row of the result.
 fn pack_rows(
   tight: &[u8],
-  row_bytes: u32,
+  row_bytes: u64,
   height: u32,
   alignment: u32,
 ) -> Vec<u8> {
-  let row = row_bytes as usize;
-  let stride = (row as u32).div_ceil(alignment.max(1)) * alignment.max(1);
-  if stride as usize == row || height == 0 {
+  let Some(bytes) = packed_span(row_bytes, height, alignment) else {
+    return tight.to_vec();
+  };
+  let Some(row) = usize::try_from(row_bytes).ok() else {
+    return tight.to_vec();
+  };
+  let stride = align_up_u64(row_bytes, u64::from(alignment.max(1)))
+    .and_then(|stride| usize::try_from(stride).ok())
+    .unwrap_or(row);
+  if stride == row || height == 0 {
     return tight.to_vec();
   }
   // The last row is not padded. `readPixels` sizes the buffer that way.
-  let bytes = stride as usize * (height as usize - 1) + row;
   let mut out = vec![0u8; bytes];
   for row_index in 0..height as usize {
     let from = row_index * row;
-    let to = row_index * stride as usize;
+    let to = row_index * stride;
+    if from + row > tight.len() || to + row > out.len() {
+      return tight.to_vec();
+    }
     out[to..to + row].copy_from_slice(&tight[from..from + row]);
   }
   out
+}
+
+/// Bytes of a `readPixels` result. Every row but the last is padded to
+/// `alignment`. `None` when that length does not fit in a `Vec`.
+fn packed_span(row_bytes: u64, height: u32, alignment: u32) -> Option<usize> {
+  if height == 0 || row_bytes == 0 {
+    return Some(0);
+  }
+  let stride = align_up_u64(row_bytes, u64::from(alignment.max(1)))?;
+  let bytes = if stride == row_bytes {
+    row_bytes.checked_mul(u64::from(height))?
+  } else {
+    stride
+      .checked_mul(u64::from(height - 1))?
+      .checked_add(row_bytes)?
+  };
+  fits_alloc(bytes)
+}
+
+fn align_up_u64(value: u64, alignment: u64) -> Option<u64> {
+  if alignment <= 1 {
+    return Some(value);
+  }
+  let remainder = value % alignment;
+  if remainder == 0 {
+    Some(value)
+  } else {
+    value.checked_add(alignment - remainder)
+  }
+}
+
+fn fits_alloc(bytes: u64) -> Option<usize> {
+  let len = usize::try_from(bytes).ok()?;
+  isize::try_from(len).ok()?;
+  Some(len)
+}
+
+fn tight_len(width: i32, height: i32, out_bytes: usize) -> Option<usize> {
+  if width <= 0 || height <= 0 {
+    return Some(0);
+  }
+  u64::from(width as u32)
+    .checked_mul(u64::from(height as u32))?
+    .checked_mul(u64::try_from(out_bytes).ok()?)
+    .and_then(fits_alloc)
 }
 
 const SCISSOR_TEST: u32 = 0x0C11;
@@ -3649,6 +3739,15 @@ mod tests {
   }
 
   #[test]
+  fn packed_span_rejects_a_product_past_isize() {
+    assert!(packed_span(u64::from(0x7fffffffu32) * 4, 0x7fffffff, 4).is_none());
+    assert!(packed_span(1 << 62, 2, 1).is_none());
+    assert_eq!(packed_span(4, 2, 8), Some(12));
+    assert_eq!(packed_span(4, 0, 4), Some(0));
+    assert_eq!(packed_span(0, 4, 4), Some(0));
+  }
+
+  #[test]
   fn read_outside_the_framebuffer_is_not_an_error() {
     let mut engine = Engine::create(1, 4, 4, Attrs::default()).expect("gpu");
     let _texture = attach_color(&mut engine, 2, 2);
@@ -3672,6 +3771,28 @@ mod tests {
       inside.chunks(4).all(|pixel| pixel == [0, 0, 255, 255]),
       "inside {inside:?}"
     );
+    assert_eq!(engine.error(), 0);
+  }
+
+  #[test]
+  fn read_of_an_unbounded_rectangle_is_invalid_operation() {
+    let mut engine = Engine::create(1, 4, 4, Attrs::default()).expect("gpu");
+    assert!(
+      engine
+        .read_rgba(-1, -1, 0x7fffffff, 0x7fffffff, RGBA, UNSIGNED_BYTE)
+        .is_err()
+    );
+    assert_eq!(engine.error(), INVALID_OPERATION);
+    assert!(
+      engine
+        .read_window(0, 0, 2, 2, RGBA, UNSIGNED_BYTE, Some(4))
+        .is_err()
+    );
+    assert_eq!(engine.error(), INVALID_OPERATION);
+    let pixels = engine
+      .read_rgba(0, 0, 1, 1, RGBA, UNSIGNED_BYTE)
+      .expect("small read");
+    assert_eq!(pixels.len(), 4);
     assert_eq!(engine.error(), 0);
   }
 

@@ -2395,7 +2395,7 @@ pub(crate) fn read_pixels(
   let copied = host::with_engine(id, |engine| {
     let align = engine.pack_alignment.max(1) as usize;
     engine
-      .read_window(x, y, width, height, format, type_)
+      .read_window(x, y, width, height, format, type_, Some(view.byte_length()))
       .map(|window| (window, align))
   });
   let Some(Ok((window, align))) = copied else {
