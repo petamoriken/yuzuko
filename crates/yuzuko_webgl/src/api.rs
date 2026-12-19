@@ -254,7 +254,7 @@ macro_rules! context_impl {
         scope: &mut v8::PinScope,
         args: &v8::FunctionCallbackArguments,
       ) -> Result<(), OpError> {
-        binding::buffer_sub_data(scope, self.id, args)
+        binding::buffer_sub_data(scope, self.id, $webgl2, args)
       }
 
       fn create_shader(&self, scope: &mut v8::PinScope, type_: u32) -> Js {

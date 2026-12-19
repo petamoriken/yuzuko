@@ -226,7 +226,11 @@ pub(crate) fn buffer_data(
     gl_error(id, INVALID_VALUE);
     return Ok(());
   } else if host::is_buffer_source(scope, source) {
-    host::copy_source(scope, source)?
+    let bytes = host::copy_source(scope, source)?;
+    match view_element_range(scope, id, webgl2, source, bytes, 3, args)? {
+      Some(bytes) => bytes,
+      None => return Ok(()),
+    }
   } else {
     let number = f64::from_v8(scope, source)?;
     if number.is_nan() {
@@ -257,6 +261,7 @@ pub(crate) fn buffer_data(
 pub(crate) fn buffer_sub_data(
   scope: &mut v8::PinScope,
   id: u64,
+  webgl2: bool,
   args: &v8::FunctionCallbackArguments,
 ) -> Result<(), OpError> {
   let target = u32::from_v8(scope, args.get(0))?;
@@ -266,10 +271,57 @@ pub(crate) fn buffer_sub_data(
     return Err(OpError::type_("Expected a BufferSource"));
   }
   let bytes = host::copy_source(scope, source)?;
+  let Some(bytes) =
+    view_element_range(scope, id, webgl2, source, bytes, 3, args)?
+  else {
+    return Ok(());
+  };
   let _ = host::with_engine(id, |engine| {
     engine.buffer_sub_data(target, offset, &bytes);
   });
   Ok(())
+}
+
+/// The bytes a WebGL 2 view overload uploads.
+///
+/// `srcOffset` and `length` count elements. A missing or zero `length` reads
+/// through the end of the view. A bare `ArrayBuffer` keeps the 3-argument
+/// overload, and WebGL 1 ignores the extra arguments. `None` means
+/// `INVALID_VALUE` was already recorded.
+fn view_element_range(
+  scope: &mut v8::PinScope,
+  id: u64,
+  webgl2: bool,
+  source: v8::Local<v8::Value>,
+  mut bytes: Vec<u8>,
+  offset_index: i32,
+  args: &v8::FunctionCallbackArguments,
+) -> Result<Option<Vec<u8>>, OpError> {
+  if !webgl2
+    || args.length() <= offset_index
+    || v8::Local::<v8::ArrayBufferView>::try_from(source).is_err()
+  {
+    return Ok(Some(bytes));
+  }
+  let element = element_size(source);
+  let count = bytes.len() / element;
+  let offset = optional_u32(scope, args, offset_index)?.unwrap_or(0) as usize;
+  let length =
+    optional_u32(scope, args, offset_index + 1)?.unwrap_or(0) as usize;
+  if offset > count {
+    gl_error(id, INVALID_VALUE);
+    return Ok(None);
+  }
+  let length = if length == 0 { count - offset } else { length };
+  let Some(end) = offset.checked_add(length).filter(|end| *end <= count) else {
+    gl_error(id, INVALID_VALUE);
+    return Ok(None);
+  };
+  let start = offset * element;
+  let end = end * element;
+  bytes.truncate(end);
+  bytes.drain(..start);
+  Ok(Some(bytes))
 }
 
 pub(crate) fn create_shader(

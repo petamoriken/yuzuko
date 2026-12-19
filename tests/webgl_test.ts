@@ -3621,6 +3621,40 @@ Yuzuko.test("webgl interface objects match the IDL shape", () => {
   assert(!("compressedTexImage3D" in gl), "webgl1 compressed 3d");
 });
 
+Yuzuko.test("WebGL 2 buffer uploads honor srcOffset and length", () => {
+  const gl = new OffscreenCanvas(1, 1).getContext("webgl2");
+  assert(gl, "context");
+  const buffer = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+  const data = new Float32Array([1, 2, 3, 4, 5, 6]);
+  gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW, 2, 3);
+  const out = new Float32Array(3);
+  gl.getBufferSubData(gl.ARRAY_BUFFER, 0, out);
+  equal([...out], [3, 4, 5], "bufferData range");
+  gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW, 4);
+  const tail = new Float32Array(2);
+  gl.getBufferSubData(gl.ARRAY_BUFFER, 0, tail);
+  equal([...tail], [5, 6], "bufferData to the end");
+  gl.bufferSubData(gl.ARRAY_BUFFER, 4, data, 0, 1);
+  gl.getBufferSubData(gl.ARRAY_BUFFER, 0, tail);
+  equal([...tail], [5, 1], "bufferSubData range");
+  const raw = new Uint8Array([9, 8, 7, 6]).buffer;
+  gl.bufferData(gl.ARRAY_BUFFER, raw, gl.STATIC_DRAW, 1, 1);
+  const whole = new Uint8Array(4);
+  gl.getBufferSubData(gl.ARRAY_BUFFER, 0, whole);
+  equal([...whole], [9, 8, 7, 6], "array buffer keeps every byte");
+  gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW, 6, 1);
+  assert(gl.getError() === gl.INVALID_VALUE, "offset past the end");
+  gl.bufferSubData(gl.ARRAY_BUFFER, 0, data, 4, 3);
+  assert(gl.getError() === gl.INVALID_VALUE, "length past the end");
+  const webgl = new OffscreenCanvas(1, 1).getContext("webgl");
+  assert(webgl, "webgl");
+  const wide = webgl.createBuffer();
+  webgl.bindBuffer(webgl.ARRAY_BUFFER, wide);
+  webgl.bufferData(webgl.ARRAY_BUFFER, data, webgl.STATIC_DRAW, 100);
+  assert(webgl.getError() === webgl.NO_ERROR, "webgl1 ignores srcOffset");
+});
+
 Yuzuko.test("drawingBufferStorage resizes and buffer copies stay on three targets", () => {
   const canvas = new OffscreenCanvas(2, 2);
   const gl = canvas.getContext("webgl2");
