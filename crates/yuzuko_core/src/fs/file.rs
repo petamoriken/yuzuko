@@ -39,9 +39,9 @@ impl FsFile {
   /// Duplicates this descriptor for demux.
   ///
   /// On Unix the duplicate shares the file offset, so a regular file is
-  /// only read with `pread`. On Windows a regular file is reopened, because
-  /// a duplicated handle shares the file pointer. A pipe is read through
-  /// EOF on that shared offset.
+  /// only read with `pread`. On Windows a regular file is reopened with the
+  /// read access that handle already has, because a duplicated handle shares
+  /// the file pointer. A pipe is read through EOF on that shared offset.
   pub(super) fn duplicate_for_demux(
     &self,
   ) -> Result<crate::demux_file::DemuxSource, FsError> {

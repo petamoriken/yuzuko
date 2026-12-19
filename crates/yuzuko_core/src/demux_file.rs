@@ -4,8 +4,8 @@
 //! caller left it. On Unix the duplicate shares that offset and `pread` does
 //! not move it. On Windows a duplicated handle shares the file pointer, and
 //! both `seek` and `seek_read` move it, so the demuxer reopens the file. That
-//! handle has its own pointer. A pipe is not reopened; reading it moves the
-//! shared offset.
+//! handle has its own pointer and only the read access the original handle
+//! already has. A pipe is not reopened; reading it moves the shared offset.
 
 use std::io::{self, Read};
 use std::sync::Arc;
@@ -127,16 +127,24 @@ fn reopen(file: std::fs::File) -> io::Result<std::fs::File> {
     GetLastError, HANDLE, INVALID_HANDLE_VALUE,
   };
   use windows_sys::Win32::Storage::FileSystem::{
-    FILE_GENERIC_READ, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    ReOpenFile,
+    FILE_GENERIC_READ, FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, ReOpenFile,
   };
   // `try_clone` is `DuplicateHandle`. Both handles are one file object, so
   // a seek on either moves the caller's offset. `ReOpenFile` is a new file
-  // object.
+  // object. It must not be asked for read access the original handle lacks:
+  // `FILE_GENERIC_READ` would let a write-only handle read the file.
+  let granted = granted_access(&file)?;
+  let desired = granted & FILE_GENERIC_READ;
+  if desired & FILE_READ_DATA == 0 {
+    return Err(io::Error::from_raw_os_error(
+      windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED as i32,
+    ));
+  }
   let handle = unsafe {
     ReOpenFile(
       file.as_raw_handle() as HANDLE,
-      FILE_GENERIC_READ,
+      desired,
       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
       0,
     )
@@ -149,6 +157,32 @@ fn reopen(file: std::fs::File) -> io::Result<std::fs::File> {
   let owned = unsafe { OwnedHandle::from_raw_handle(handle as _) };
   drop(file);
   Ok(std::fs::File::from(owned))
+}
+
+/// Access mask granted to this handle. `FileAccessInformation` is class 8.
+#[cfg(windows)]
+fn granted_access(file: &std::fs::File) -> io::Result<u32> {
+  use std::os::windows::io::AsRawHandle;
+  use windows_sys::Wdk::Storage::FileSystem::{
+    FILE_ACCESS_INFORMATION, FileAccessInformation, NtQueryInformationFile,
+  };
+  use windows_sys::Win32::Foundation::HANDLE;
+  use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+  let mut info = FILE_ACCESS_INFORMATION::default();
+  let mut status = IO_STATUS_BLOCK::default();
+  let result = unsafe {
+    NtQueryInformationFile(
+      file.as_raw_handle() as HANDLE,
+      &mut status,
+      (&mut info as *mut FILE_ACCESS_INFORMATION).cast(),
+      std::mem::size_of::<FILE_ACCESS_INFORMATION>() as u32,
+      FileAccessInformation,
+    )
+  };
+  if result < 0 {
+    return Err(io::Error::other("the file access could not be read"));
+  }
+  Ok(info.AccessFlags)
 }
 
 /// Reads a non-file descriptor through EOF. The shared offset moves.
@@ -182,6 +216,24 @@ mod tests {
     assert_eq!(original.stream_position().unwrap(), 3);
     let err = media.read_exact_at(8, &mut buf).unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+    let _ = std::fs::remove_file(&path);
+  }
+
+  #[cfg(windows)]
+  #[test]
+  fn a_write_only_handle_cannot_be_read() {
+    let path = std::env::temp_dir()
+      .join(format!("yuzuko-demux-write-only-{}", std::process::id()));
+    std::fs::write(&path, b"secret-bytes").unwrap();
+    let write_only =
+      std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+    let denied = MediaFile::new(write_only, 12).unwrap_err();
+    assert_eq!(denied.kind(), io::ErrorKind::PermissionDenied);
+    let readable = std::fs::File::open(&path).unwrap();
+    let media = MediaFile::new(readable, 12).unwrap();
+    let mut buf = [0u8; 6];
+    media.read_exact_at(0, &mut buf).unwrap();
+    assert_eq!(&buf, b"secret");
     let _ = std::fs::remove_file(&path);
   }
 }
