@@ -58,39 +58,64 @@ pub fn unpack_image(
   if width == 0 || height == 0 || depth == 0 {
     return Err(UnpackError::Size);
   }
-  let row_pixels = if row_length == 0 { width } else { row_length };
-  let image_rows = if image_height == 0 {
+  let row_pixels = u64::from(if row_length == 0 { width } else { row_length });
+  let image_rows = u64::from(if image_height == 0 {
     height
   } else {
     image_height
-  };
-  let row_stride =
-    align_up(row_pixels.saturating_mul(bytes_per_pixel), alignment);
-  let image_stride = row_stride.saturating_mul(image_rows);
-  let origin = skip_images.saturating_mul(image_stride)
-    + skip_rows.saturating_mul(row_stride)
-    + skip_pixels.saturating_mul(bytes_per_pixel);
-  let need = origin.saturating_add(
-    depth.saturating_sub(1).saturating_mul(image_stride)
-      + height.saturating_sub(1).saturating_mul(row_stride)
-      + width.saturating_mul(bytes_per_pixel),
-  );
-  if src.len() < need as usize {
+  });
+  let bpp = u64::from(bytes_per_pixel);
+  // A wrapping sum used to make `need` smaller than the source, and the
+  // copy below then panicked on a slice past that source.
+  let row_stride = align_up_u64(mul(row_pixels, bpp)?, u64::from(alignment))?;
+  let image_stride = mul(row_stride, image_rows)?;
+  let origin = add(
+    add(
+      mul(u64::from(skip_images), image_stride)?,
+      mul(u64::from(skip_rows), row_stride)?,
+    )?,
+    mul(u64::from(skip_pixels), bpp)?,
+  )?;
+  let tail = add(
+    add(
+      mul(u64::from(depth - 1), image_stride)?,
+      mul(u64::from(height - 1), row_stride)?,
+    )?,
+    mul(u64::from(width), bpp)?,
+  )?;
+  let need = add(origin, tail)?;
+  if need > src.len() as u64 {
     return Err(UnpackError::ShortBuffer);
   }
-  let tight_row = width as usize * bytes_per_pixel as usize;
-  let mut out = vec![0u8; tight_row * height as usize * depth as usize];
+  let tight_row_u = mul(u64::from(width), bpp)?;
+  let out_len = mul(mul(tight_row_u, u64::from(height))?, u64::from(depth))?;
+  let (out_len, tight_row) = fit_vec(out_len, tight_row_u)?;
+  let tight_row_u = u64::try_from(tight_row).map_err(|_| UnpackError::Size)?;
+  let mut out = vec![0u8; out_len];
   for slice in 0..depth {
     for row in 0..height {
       let src_row = if flip_y { height - 1 - row } else { row };
-      let src_at = origin + slice * image_stride + src_row * row_stride;
-      let dst_row = slice * height + row;
-      let dst_at = dst_row as usize * tight_row;
-      let from = src_at as usize;
-      out[dst_at..dst_at + tight_row]
-        .copy_from_slice(&src[from..from + tight_row]);
+      let src_at = add(
+        add(origin, mul(u64::from(slice), image_stride)?)?,
+        mul(u64::from(src_row), row_stride)?,
+      )?;
+      let dst_at = mul(
+        add(mul(u64::from(slice), u64::from(height))?, u64::from(row))?,
+        tight_row_u,
+      )?;
+      let from = fit_index(src_at)?;
+      let dst = fit_index(dst_at)?;
+      let src_end = from.checked_add(tight_row).ok_or(UnpackError::Size)?;
+      let dst_end = dst.checked_add(tight_row).ok_or(UnpackError::Size)?;
+      if src_end > src.len() {
+        return Err(UnpackError::ShortBuffer);
+      }
+      if dst_end > out.len() {
+        return Err(UnpackError::Size);
+      }
+      out[dst..dst_end].copy_from_slice(&src[from..src_end]);
       if premultiply && bytes_per_pixel == 4 {
-        premultiply_row(&mut out[dst_at..dst_at + tight_row]);
+        premultiply_row(&mut out[dst..dst_end]);
       }
     }
   }
@@ -109,23 +134,71 @@ pub fn pad_rows(
   if width == 0 || height == 0 || depth == 0 || bytes_per_pixel == 0 {
     return None;
   }
-  let tight_row = width as usize * bytes_per_pixel as usize;
-  let stride = align_up(tight_row as u32, ROW_BYTES_ALIGNMENT);
-  let rows = height as usize * depth as usize;
-  if tight.len() < tight_row * rows {
+  let tight_row = u64::from(width).checked_mul(u64::from(bytes_per_pixel))?;
+  let stride = align_up_u64(tight_row, u64::from(ROW_BYTES_ALIGNMENT)).ok()?;
+  let stride_u32 = u32::try_from(stride).ok()?;
+  let rows = u64::from(height).checked_mul(u64::from(depth))?;
+  let tight_bytes = tight_row.checked_mul(rows)?;
+  if (tight.len() as u64) < tight_bytes {
     return None;
   }
-  let mut padded = vec![0u8; stride as usize * rows];
-  for row in 0..rows {
-    let from = row * tight_row;
-    let to = row * stride as usize;
-    padded[to..to + tight_row].copy_from_slice(&tight[from..from + tight_row]);
+  let padded_len = usize::try_from(stride.checked_mul(rows)?).ok()?;
+  if isize::try_from(padded_len).is_err() {
+    return None;
   }
-  Some((padded, stride))
+  let tight_row = usize::try_from(tight_row).ok()?;
+  let stride_usize = stride_u32 as usize;
+  let rows = usize::try_from(rows).ok()?;
+  let mut padded = vec![0u8; padded_len];
+  for row in 0..rows {
+    let from = row.checked_mul(tight_row)?;
+    let to = row.checked_mul(stride_usize)?;
+    let src_end = from.checked_add(tight_row)?;
+    let dst_end = to.checked_add(tight_row)?;
+    if src_end > tight.len() || dst_end > padded.len() {
+      return None;
+    }
+    padded[to..dst_end].copy_from_slice(&tight[from..src_end]);
+  }
+  Some((padded, stride_u32))
 }
 
-fn align_up(value: u32, alignment: u32) -> u32 {
-  value.div_ceil(alignment) * alignment
+fn mul(left: u64, right: u64) -> Result<u64, UnpackError> {
+  left.checked_mul(right).ok_or(UnpackError::Size)
+}
+
+fn add(left: u64, right: u64) -> Result<u64, UnpackError> {
+  left.checked_add(right).ok_or(UnpackError::Size)
+}
+
+fn align_up_u64(value: u64, alignment: u64) -> Result<u64, UnpackError> {
+  if alignment == 0 {
+    return Err(UnpackError::Alignment);
+  }
+  let remainder = value % alignment;
+  if remainder == 0 {
+    Ok(value)
+  } else {
+    value
+      .checked_add(alignment - remainder)
+      .ok_or(UnpackError::Size)
+  }
+}
+
+fn fit_vec(
+  out_len: u64,
+  tight_row: u64,
+) -> Result<(usize, usize), UnpackError> {
+  let out_len = usize::try_from(out_len).map_err(|_| UnpackError::Size)?;
+  let tight_row = usize::try_from(tight_row).map_err(|_| UnpackError::Size)?;
+  if isize::try_from(out_len).is_err() {
+    return Err(UnpackError::Size);
+  }
+  Ok((out_len, tight_row))
+}
+
+fn fit_index(value: u64) -> Result<usize, UnpackError> {
+  usize::try_from(value).map_err(|_| UnpackError::Size)
 }
 
 fn premultiply_row(row: &mut [u8]) {
@@ -215,6 +288,20 @@ mod tests {
     assert_eq!(padded.len(), 256);
     assert_eq!(&padded[..8], &tight);
     assert!(padded[8..].iter().all(|byte| *byte == 0));
+  }
+
+  #[test]
+  fn huge_row_length_is_rejected() {
+    let mut request = request(1, 2, 1, 1, false);
+    request.row_length = u32::MAX;
+    let err = unpack_image(&[0, 0, 0, 0], request).unwrap_err();
+    assert_eq!(err, UnpackError::ShortBuffer);
+    request.row_length = 0x8000_0000;
+    request.image_height = 0x8000_0000;
+    request.depth = 2;
+    request.alignment = 4;
+    let err = unpack_image(&[0, 0, 0, 0], request).unwrap_err();
+    assert!(matches!(err, UnpackError::Size | UnpackError::ShortBuffer));
   }
 
   #[test]
