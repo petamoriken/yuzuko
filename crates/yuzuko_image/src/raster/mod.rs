@@ -337,7 +337,7 @@ pub fn crop_resize(
         }
         ResizeQuality::Triangle => triangle_sample(
           raster,
-          Triangle {
+          &Triangle {
             origin_x,
             origin_y,
             crop_w,
@@ -583,7 +583,26 @@ struct Triangle {
 
 fn triangle_sample(
   raster: &Raster,
-  window: Triangle,
+  window: &Triangle,
+  x: u32,
+  y: u32,
+) -> [f32; 4] {
+  let x_kernel = kernel_range(x, window.dest_w, window.crop_w);
+  let y_kernel = kernel_range(y, window.dest_h, window.crop_h);
+  // A crop of 2^31 resized to one pixel used to store one weight per tap.
+  let span = x_kernel
+    .1
+    .saturating_sub(x_kernel.0)
+    .max(y_kernel.1.saturating_sub(y_kernel.0));
+  if span <= 4096 {
+    return triangle_sample_table(raster, window, x, y);
+  }
+  triangle_sample_wide(raster, window, x_kernel, y_kernel)
+}
+
+fn triangle_sample_table(
+  raster: &Raster,
+  window: &Triangle,
   x: u32,
   y: u32,
 ) -> [f32; 4] {
@@ -600,6 +619,90 @@ fn triangle_sample(
     }
   }
   acc
+}
+
+fn triangle_sample_wide(
+  raster: &Raster,
+  window: &Triangle,
+  x_kernel: (i64, i64, f64, f64),
+  y_kernel: (i64, i64, f64, f64),
+) -> [f32; 4] {
+  let (x0, x1, x_center, x_support) = x_kernel;
+  let (y0, y1, y_center, y_support) = y_kernel;
+  let sum_x = tent_sum(x0, x1, x_center, x_support);
+  let sum_y = tent_sum(y0, y1, y_center, y_support);
+  if sum_x == 0.0 || sum_y == 0.0 {
+    return [0.0; 4];
+  }
+  // Taps outside the bitmap are 0 and stay in the tent sum.
+  let sx0 = x0.max(-window.origin_x);
+  let sx1 = x1.min(i64::from(raster.width) - 1 - window.origin_x);
+  let sy0 = y0.max(-window.origin_y);
+  let sy1 = y1.min(i64::from(raster.height) - 1 - window.origin_y);
+  if sx0 > sx1 || sy0 > sy1 {
+    return [0.0; 4];
+  }
+  let mut acc = [0.0; 4];
+  for sy in sy0..=sy1 {
+    let wy = tent_weight(sy, y_center, y_support) / sum_y;
+    for sx in sx0..=sx1 {
+      let wx = tent_weight(sx, x_center, x_support) / sum_x;
+      let weight = (wy * wx) as f32;
+      let sample = raster.sample(window.origin_x + sx, window.origin_y + sy);
+      for channel in 0..4 {
+        acc[channel] += sample[channel] * weight;
+      }
+    }
+  }
+  acc
+}
+
+/// Inclusive source indices whose tent weight is positive, plus the center
+/// and support used to compute those weights.
+fn kernel_range(
+  dest: u32,
+  dest_len: u32,
+  src_len: u32,
+) -> (i64, i64, f64, f64) {
+  let scale = f64::from(src_len) / f64::from(dest_len);
+  let support = scale.max(1.0);
+  let center = (f64::from(dest) + 0.5) * scale - 0.5;
+  let lo = (center - support).floor() as i64 + 1;
+  let hi = (center + support).ceil() as i64 - 1;
+  (lo, hi, center, support)
+}
+
+fn tent_weight(index: i64, center: f64, support: f64) -> f64 {
+  let distance = (index as f64 - center).abs() / support;
+  if distance < 1.0 { 1.0 - distance } else { 0.0 }
+}
+
+/// Sum of tent weights on `lo..=hi`. The terms are an arithmetic series on
+/// each side of `center`.
+fn tent_sum(lo: i64, hi: i64, center: f64, support: f64) -> f64 {
+  if lo > hi {
+    return 0.0;
+  }
+  let split = center.floor() as i64;
+  let mut sum = 0.0;
+  let left_end = split.min(hi);
+  if lo <= left_end {
+    let count = (left_end - lo + 1) as f64;
+    let offset = support - center;
+    sum += (index_sum(lo, left_end) + count * offset) / support;
+  }
+  let right_start = (split + 1).max(lo);
+  if right_start <= hi {
+    let count = (hi - right_start + 1) as f64;
+    let offset = support + center;
+    sum += (count * offset - index_sum(right_start, hi)) / support;
+  }
+  sum
+}
+
+fn index_sum(first: i64, last: i64) -> f64 {
+  let count = (last - first + 1) as f64;
+  count * (first as f64 + last as f64) * 0.5
 }
 
 fn triangle_weights(dest: u32, dest_len: u32, src_len: u32) -> Vec<(i64, f64)> {
@@ -865,6 +968,87 @@ mod tests {
       crop_resize(&raster, None, Some(1), Some(1), ResizeQuality::Triangle)
         .unwrap();
     assert_ne!(nearest.bytes, triangle.bytes);
+  }
+
+  #[test]
+  fn tent_sum_matches_the_weight_loop() {
+    let cases = [(0u32, 1u32, 2u32), (0, 1, 64), (2, 5, 300), (1, 3, 2000)];
+    for (dest, dest_len, src_len) in cases {
+      let (lo, hi, center, support) = kernel_range(dest, dest_len, src_len);
+      let mut naive = 0.0;
+      if lo <= hi {
+        for index in lo..=hi {
+          naive += tent_weight(index, center, support);
+        }
+      }
+      let closed = tent_sum(lo, hi, center, support);
+      assert!(
+        (naive - closed).abs() <= 1e-6 * naive.max(1.0),
+        "dest {dest} {dest_len}x{src_len}: {naive} vs {closed}"
+      );
+      let weights = triangle_weights(dest, dest_len, src_len);
+      assert_eq!(weights.len() as i64, (hi - lo + 1).max(0));
+    }
+  }
+
+  #[test]
+  fn wide_triangle_matches_the_table_on_a_small_crop() {
+    let mut bytes = Vec::new();
+    for y in 0..4u8 {
+      for x in 0..4u8 {
+        bytes.extend([x * 40, y * 40, 20, 255]);
+      }
+    }
+    let raster = Raster::from_rgba8(4, 4, ColorSpace::Srgb, &bytes).unwrap();
+    let window = Triangle {
+      origin_x: -2,
+      origin_y: 1,
+      crop_w: 64,
+      crop_h: 40,
+      dest_w: 3,
+      dest_h: 2,
+    };
+    for y in 0..window.dest_h {
+      for x in 0..window.dest_w {
+        let table = triangle_sample_table(&raster, &window, x, y);
+        let wide = triangle_sample_wide(
+          &raster,
+          &window,
+          kernel_range(x, window.dest_w, window.crop_w),
+          kernel_range(y, window.dest_h, window.crop_h),
+        );
+        for channel in 0..4 {
+          assert!(
+            (table[channel] - wide[channel]).abs() < 1e-2,
+            "pixel {x},{y} channel {channel}: {table:?} vs {wide:?}"
+          );
+        }
+      }
+    }
+  }
+
+  #[test]
+  fn huge_crop_resized_to_one_pixel_stays_finite() {
+    let raster =
+      Raster::from_rgba8(1, 1, ColorSpace::Srgb, &[255, 0, 0, 255]).unwrap();
+    let resized = crop_resize(
+      &raster,
+      Some(Crop {
+        sx: 0,
+        sy: 0,
+        sw: i32::MAX,
+        sh: i32::MAX,
+      }),
+      Some(1),
+      Some(1),
+      ResizeQuality::Triangle,
+    )
+    .unwrap();
+    assert_eq!((resized.width, resized.height), (1, 1));
+    let pixel = resized.pixel_u8(0, 0);
+    assert!(pixel.iter().all(|channel| *channel < 255));
+    assert_eq!(pixel[1], 0);
+    assert_eq!(pixel[2], 0);
   }
 
   #[test]
