@@ -1827,6 +1827,11 @@ impl Engine {
       format,
       type_,
     } = encoding;
+    // WebGL 2 has no `HALF_FLOAT_OES`. The enum is rejected before the
+    // sized format table, which would report `INVALID_OPERATION`.
+    if self.version >= 2 && type_ == HALF_FLOAT_OES {
+      return Err(INVALID_ENUM);
+    }
     if self.version >= 2
       && let Some(sized) = crate::texformat::sized_color(internal)
     {
