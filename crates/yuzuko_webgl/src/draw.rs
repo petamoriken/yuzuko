@@ -393,8 +393,6 @@ pub(crate) struct GpuSampler {
   pub(crate) compare_func: u32,
   pub(crate) max_anisotropy: f32,
   pub(crate) gpu: Option<wgpu::Sampler>,
-  /// `isSampler` stays false until the first successful bind.
-  pub(crate) bound: bool,
 }
 
 pub(crate) struct GpuQuery {
@@ -465,7 +463,6 @@ impl GpuSampler {
       compare_func: 0x0203,
       max_anisotropy: 1.0,
       gpu: None,
-      bound: false,
     }
   }
 }
@@ -3152,8 +3149,10 @@ impl Engine {
       self.set_error(INVALID_OPERATION);
       return;
     }
-    // A color mask that disables every channel does not write a draw buffer.
-    if self.color_mask != [false; 4]
+    // A color mask that disables every channel does not write a draw buffer,
+    // and `RASTERIZER_DISCARD` writes none.
+    if !self.draw.rasterizer_discard
+      && self.color_mask != [false; 4]
       && self.active_draw_mask() & !fragment_mask != 0
     {
       self.set_error(INVALID_OPERATION);

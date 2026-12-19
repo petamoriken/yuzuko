@@ -3632,10 +3632,9 @@ mod tests {
 
     let mut engine = Engine::create(2, 1, 1, Attrs::default()).expect("gpu");
     let sampler = engine.create_sampler();
-    assert!(!engine.has_sampler(sampler));
+    assert!(engine.has_sampler(sampler));
     engine.set_sampler_parameter(sampler, 0x84FE, 1.5);
     assert_eq!(engine.error(), INVALID_ENUM);
-    assert!(!engine.has_sampler(sampler));
 
     engine.caps.anisotropic = true;
     engine.set_sampler_parameter(sampler, 0x84FE, 1.5);
@@ -3646,7 +3645,6 @@ mod tests {
         _ => panic!("anisotropy query failed, err {}", engine.error()),
       };
     assert!((read(&mut engine) - 1.5).abs() < 1e-6);
-    assert!(!engine.has_sampler(sampler));
     engine.bind_sampler(0, sampler);
     assert!(engine.has_sampler(sampler));
     assert!((read(&mut engine) - 1.5).abs() < 1e-6);

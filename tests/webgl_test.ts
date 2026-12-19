@@ -3819,14 +3819,14 @@ Yuzuko.test("samplers, syncs, clearBuffer, and fragment outputs", () => {
   gl.drawArrays(gl.TRIANGLES, 0, 3);
   equal(read(gl, 1, 1), [0, 0, 0, 255], "incomplete");
   const sampler = gl.createSampler();
-  assert(sampler && !gl.isSampler(sampler), "unbound sampler");
+  assert(sampler && gl.isSampler(sampler), "unbound sampler");
   gl.samplerParameteri(sampler, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
   assert(gl.getError() === gl.NO_ERROR, "unbound sampler parameter");
   assert(
     gl.getSamplerParameter(sampler, gl.TEXTURE_MIN_FILTER) === gl.NEAREST,
     "unbound min filter",
   );
-  assert(!gl.isSampler(sampler), "parameter does not bind");
+  assert(gl.isSampler(sampler), "after parameter");
   gl.bindSampler(0, sampler);
   assert(gl.isSampler(sampler), "sampler");
   gl.samplerParameteri(sampler, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
@@ -4493,7 +4493,8 @@ Yuzuko.test("a generated name is not an object until it is bound", () => {
   const gl2 = new OffscreenCanvas(1, 1).getContext("webgl2");
   assert(gl2, "webgl2");
   const sampler = gl2.createSampler();
-  assert(sampler && !gl2.isSampler(sampler), "unbound sampler");
+  // A sampler is an object from creation, unlike a query.
+  assert(sampler && gl2.isSampler(sampler), "unbound sampler");
   gl2.bindSampler(0, sampler);
   assert(gl2.isSampler(sampler), "sampler");
   const query = gl2.createQuery();
@@ -5470,4 +5471,37 @@ Yuzuko.test("WebGL 1 depth, stencil, and depth-stencil are three points", () => 
   attach(gl.STENCIL_ATTACHMENT, depth);
   gl.readPixels(0, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
   assert(gl.getError() === gl.INVALID_FRAMEBUFFER_OPERATION, "empty read");
+});
+
+Yuzuko.test("RASTERIZER_DISCARD draws without the fragment outputs", () => {
+  const gl = new OffscreenCanvas(1, 1).getContext("webgl2");
+  assert(gl, "context");
+  const framebuffer = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+  for (const index of [0, 1]) {
+    const texture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, 1, 1);
+    gl.framebufferTexture2D(
+      gl.FRAMEBUFFER,
+      gl.COLOR_ATTACHMENT0 + index,
+      gl.TEXTURE_2D,
+      texture,
+      0,
+    );
+  }
+  gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+  gl.useProgram(
+    link(
+      gl,
+      "void main() { gl_Position = vec4(0, 0, 0, 1); gl_PointSize = 1.0; }",
+      "precision mediump float; void main() { gl_FragColor = vec4(1); }",
+    ),
+  );
+  // gl_FragColor writes draw buffer 0 only.
+  gl.drawArrays(gl.POINTS, 0, 1);
+  assert(gl.getError() === gl.INVALID_OPERATION, "missing output");
+  gl.enable(gl.RASTERIZER_DISCARD);
+  gl.drawArrays(gl.POINTS, 0, 1);
+  assert(gl.getError() === gl.NO_ERROR, "discard");
 });

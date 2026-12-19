@@ -57,11 +57,10 @@ impl Engine {
       return;
     }
     let key = draw::key::<SamplerKey>(sampler);
-    let Some(stored) = self.draw.samplers.get_mut(key) else {
+    if !self.draw.samplers.contains_key(key) {
       self.set_error(INVALID_OPERATION);
       return;
-    };
-    stored.bound = true;
+    }
     self.draw.sampler_units[unit] = Some(key);
   }
 
@@ -81,11 +80,7 @@ impl Engine {
   }
 
   pub fn has_sampler(&self, sampler: u64) -> bool {
-    self
-      .draw
-      .samplers
-      .get(draw::key(sampler))
-      .is_some_and(|stored| stored.bound)
+    self.draw.samplers.get(draw::key(sampler)).is_some()
   }
 
   pub fn bound_sampler_key(&self) -> u64 {
