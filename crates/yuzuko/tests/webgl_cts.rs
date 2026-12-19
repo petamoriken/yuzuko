@@ -761,7 +761,10 @@ fn run_page(workspace: &Path, file: &Path, key: &str) -> bool {
   let status = loop {
     match child.try_wait() {
       Ok(Some(status)) => break status,
-      Ok(None) if started.elapsed() > Duration::from_secs(20) => {
+      // The sync page calls readPixels 20000 times before it yields, and
+      // the array-buffer texture page uploads every typed-array case. The
+      // GitHub macOS runner does not finish either within 20 seconds.
+      Ok(None) if started.elapsed() > Duration::from_secs(180) => {
         let _ = child.kill();
         let _ = child.wait();
         let _ = stdout_thread.join();
