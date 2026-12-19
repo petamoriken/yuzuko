@@ -740,9 +740,91 @@ static CANVAS_TICKETS: LazyLock<Mutex<HashMap<u64, CanvasTicket>>> =
   LazyLock::new(|| Mutex::new(HashMap::new()));
 static NEXT_TICKET: AtomicU64 = AtomicU64::new(1);
 
+struct PendingCanvas {
+  ticket: u64,
+  canvas_id: u64,
+  object: v8::Global<v8::Object>,
+}
+
+thread_local! {
+  /// Canvases recorded by the current serialize. Each stays attached until
+  /// that serialize's transfer frame is applied.
+  static CANVAS_FRAMES: RefCell<Vec<Vec<PendingCanvas>>> =
+    const { RefCell::new(Vec::new()) };
+}
+
 pub fn register_transfer() {
   yuzuko_core::add_host_clone(write_canvas, read_canvas);
   yuzuko_core::add_host_transfer(probe_canvas);
+  yuzuko_core::add_transfer_frames(
+    begin_canvas_frame,
+    precheck_canvas_frame,
+    apply_canvas_frame,
+    abandon_canvas_frame,
+  );
+}
+
+fn begin_canvas_frame() {
+  CANVAS_FRAMES.with(|slot| slot.borrow_mut().push(Vec::new()));
+}
+
+fn abandon_canvas_frame() {
+  CANVAS_FRAMES.with(|slot| {
+    slot.borrow_mut().pop();
+  });
+}
+
+fn precheck_canvas_frame(scope: &mut v8::PinScope) -> bool {
+  let objects = CANVAS_FRAMES.with(|slot| {
+    slot
+      .borrow()
+      .last()
+      .map(|frame| {
+        frame
+          .iter()
+          .map(|pending| v8::Global::clone(&pending.object))
+          .collect::<Vec<_>>()
+      })
+      .unwrap_or_default()
+  });
+  objects
+    .into_iter()
+    .all(|object| canvas_still_attached(scope, object))
+}
+
+fn apply_canvas_frame(scope: &mut v8::PinScope) -> bool {
+  let pending =
+    CANVAS_FRAMES.with(|slot| slot.borrow_mut().pop().unwrap_or_default());
+  for item in pending {
+    let object = v8::Local::new(scope, &item.object);
+    let Some(canvas) =
+      (unsafe { yuzuko_core::op::host_ref::<OffscreenCanvas>(scope, object) })
+    else {
+      return false;
+    };
+    if canvas.get().is_detached() {
+      return false;
+    }
+    let ticket = canvas.get().detach_for_transfer();
+    CANVAS_TICKETS
+      .lock()
+      .expect("canvas transfer")
+      .insert(item.ticket, ticket);
+  }
+  true
+}
+
+fn canvas_still_attached(
+  scope: &mut v8::PinScope,
+  object: v8::Global<v8::Object>,
+) -> bool {
+  let object = v8::Local::new(scope, object);
+  let Some(canvas) =
+    (unsafe { yuzuko_core::op::host_ref::<OffscreenCanvas>(scope, object) })
+  else {
+    return false;
+  };
+  !canvas.get().is_detached()
 }
 
 fn probe_canvas(
@@ -785,14 +867,31 @@ fn write_canvas(
     yuzuko_core::reject_clone(scope);
     return yuzuko_core::WriteResult::Failed;
   }
-  let ticket = canvas.get().detach_for_transfer();
-  let id = NEXT_TICKET.fetch_add(1, Ordering::Relaxed);
-  CANVAS_TICKETS
-    .lock()
-    .expect("canvas transfer")
-    .insert(id, ticket);
+  let canvas_id = canvas.get().id();
+  // The ticket id is reserved here. The canvas stays attached, and keeps a
+  // window placeholder, until the transfer frame applies.
+  let ticket = CANVAS_FRAMES.with(|slot| {
+    let mut frames = slot.borrow_mut();
+    let frame = frames.last_mut()?;
+    if let Some(pending) =
+      frame.iter().find(|pending| pending.canvas_id == canvas_id)
+    {
+      return Some(pending.ticket);
+    }
+    let ticket = NEXT_TICKET.fetch_add(1, Ordering::Relaxed);
+    frame.push(PendingCanvas {
+      ticket,
+      canvas_id,
+      object: v8::Global::new(scope, object),
+    });
+    Some(ticket)
+  });
+  let Some(ticket) = ticket else {
+    yuzuko_core::reject_clone(scope);
+    return yuzuko_core::WriteResult::Failed;
+  };
   helper.write_uint32(TAG_CANVAS);
-  helper.write_uint64(id);
+  helper.write_uint64(ticket);
   yuzuko_core::WriteResult::Wrote
 }
 

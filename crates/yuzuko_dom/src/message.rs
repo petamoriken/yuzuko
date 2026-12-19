@@ -111,6 +111,7 @@ fn next_port_id() -> u64 {
 pub(crate) fn clear() {
   PORTS.with(|slot| slot.borrow_mut().clear());
   MOVED_PORTS.with(|slot| slot.borrow_mut().clear());
+  PORT_FRAMES.with(|slot| slot.borrow_mut().clear());
   EARLY_PORTS.with(|slot| slot.borrow_mut().clear());
   EARLY_FAILURES.with(|slot| slot.borrow_mut().clear());
   READ_PORTS.with(|slot| slot.borrow_mut().clear());
@@ -130,11 +131,57 @@ const TAG_PORT: u32 = 12;
 
 thread_local! {
   static MOVED_PORTS: RefCell<HashMap<u64, u64>> = RefCell::new(HashMap::new());
+  /// Source ids recorded by the current serialize. The port stays entangled
+  /// until that serialize's transfer frame is applied.
+  static PORT_FRAMES: RefCell<Vec<Vec<u64>>> = const { RefCell::new(Vec::new()) };
 }
 
 pub(crate) fn register_clone() {
   yuzuko_core::add_host_clone(write_port_clone, read_port_clone);
   yuzuko_core::add_host_transfer(probe_port);
+  yuzuko_core::add_transfer_frames(
+    begin_port_frame,
+    precheck_port_frame,
+    apply_port_frame,
+    abandon_port_frame,
+  );
+}
+
+fn begin_port_frame() {
+  PORT_FRAMES.with(|slot| slot.borrow_mut().push(Vec::new()));
+}
+
+fn abandon_port_frame() {
+  PORT_FRAMES.with(|slot| {
+    slot.borrow_mut().pop();
+  });
+}
+
+fn precheck_port_frame(_scope: &mut v8::PinScope) -> bool {
+  let ids =
+    PORT_FRAMES.with(|slot| slot.borrow().last().cloned().unwrap_or_default());
+  ids.into_iter().all(port_can_move)
+}
+
+fn apply_port_frame(scope: &mut v8::PinScope) -> bool {
+  let ids =
+    PORT_FRAMES.with(|slot| slot.borrow_mut().pop().unwrap_or_default());
+  let mut ok = true;
+  for id in ids {
+    if transfer_port_id(scope, id).is_err() {
+      ok = false;
+    }
+  }
+  ok
+}
+
+fn port_can_move(id: u64) -> bool {
+  PORTS.with(|slot| {
+    slot
+      .borrow()
+      .get(&id)
+      .is_some_and(|state| !state.closed && state.peer.is_some())
+  })
 }
 
 fn probe_port(
@@ -173,6 +220,10 @@ pub(crate) fn transfer_port(
     };
     port.get().id
   };
+  transfer_port_id(scope, id)
+}
+
+fn transfer_port_id(scope: &mut v8::PinScope, id: u64) -> Result<u64, ()> {
   if yuzuko_core::cross_agent() {
     move_port_cross(scope, id)
   } else {
@@ -192,6 +243,9 @@ pub(crate) fn receive_transferred_port(
   if let Some(ticket) = PORT_MOVES.lock().expect("port moves").remove(&id) {
     return Ok(install_moved_port(scope, ticket));
   }
+  // A same-agent transfer writes the source id. The moved port is the new one.
+  let id =
+    MOVED_PORTS.with(|slot| slot.borrow().get(&id).copied().unwrap_or(id));
   PORTS
     .with(|slot| {
       slot
@@ -217,15 +271,31 @@ fn write_port_clone(
     yuzuko_core::reject_clone(scope);
     return yuzuko_core::WriteResult::Failed;
   }
-  let new_id = match transfer_port(scope, object) {
-    Ok(id) => id,
-    Err(()) => {
-      yuzuko_core::reject_clone(scope);
-      return yuzuko_core::WriteResult::Failed;
-    }
+  let id = unsafe { yuzuko_core::op::host_ref::<MessagePort>(scope, object) }
+    .map(|port| port.get().id)
+    .filter(|id| port_can_move(*id));
+  let Some(id) = id else {
+    yuzuko_core::reject_clone(scope);
+    return yuzuko_core::WriteResult::Failed;
   };
+  // The wire keeps this source id. The port stays entangled until the
+  // transfer frame applies, so a later clone failure does not neuter it.
+  let recorded = PORT_FRAMES.with(|slot| {
+    let mut frames = slot.borrow_mut();
+    let Some(frame) = frames.last_mut() else {
+      return false;
+    };
+    if !frame.contains(&id) {
+      frame.push(id);
+    }
+    true
+  });
+  if !recorded {
+    yuzuko_core::reject_clone(scope);
+    return yuzuko_core::WriteResult::Failed;
+  }
   helper.write_uint32(TAG_PORT);
-  helper.write_uint64(new_id);
+  helper.write_uint64(id);
   yuzuko_core::WriteResult::Wrote
 }
 

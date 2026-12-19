@@ -390,6 +390,7 @@ pub fn clone_into_context<'s>(
   destination: v8::Local<v8::Context>,
 ) -> Result<v8::Local<'s, v8::Value>, ClonePhase> {
   let session = clone::CloneSession::enter();
+  let mut host_transfers = clone::HostTransferGuard::enter();
   let bytes = {
     v8::tc_scope!(let tc, scope);
     let serializer = v8::ValueSerializer::new(tc, Box::new(CloneHost));
@@ -397,6 +398,11 @@ pub fn clone_into_context<'s>(
     let context = tc.get_current_context();
     if serializer.write_value(context, value).is_none() {
       promote_shared_array_buffer_error!(tc);
+      Err(ClonePhase::Serialize(
+        tc.exception().map(|thrown| v8::Global::new(tc, thrown)),
+      ))
+    } else if !host_transfers.commit(tc) {
+      clone::reject_clone(tc);
       Err(ClonePhase::Serialize(
         tc.exception().map(|thrown| v8::Global::new(tc, thrown)),
       ))
@@ -467,6 +473,7 @@ pub fn clone_value_with_buffers<'s>(
   // Finish outside this block. `ReadHostObject` rejects JavaScript, and the
   // deserializer has to be gone before a finisher runs.
   let session = clone::CloneSession::enter();
+  let mut host_transfers = clone::HostTransferGuard::enter();
   let cloned = {
     v8::tc_scope!(let tc, scope);
     let serializer = v8::ValueSerializer::new(tc, Box::new(CloneHost));
@@ -479,6 +486,9 @@ pub fn clone_value_with_buffers<'s>(
           promote_shared_array_buffer_error!(tc);
           Err(tc.exception().map(|thrown| v8::Global::new(tc, thrown)))
         } else if !transfers_still_attached(tc, buffers) {
+          Err(tc.exception().map(|thrown| v8::Global::new(tc, thrown)))
+        } else if !host_transfers.commit(tc) {
+          clone::reject_clone(tc);
           Err(tc.exception().map(|thrown| v8::Global::new(tc, thrown)))
         } else {
           let bytes = serializer.release();

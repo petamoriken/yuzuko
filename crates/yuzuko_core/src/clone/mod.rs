@@ -648,6 +648,99 @@ pub fn add_host_detach(detach: HostDetachFn) {
   DETACHERS.lock().expect("clone detachers").push(detach);
 }
 
+/// One transferable kind that moves only after `write_value` succeeds.
+///
+/// `apply` and `abandon` each remove exactly the frame `begin` opened.
+#[derive(Clone, Copy)]
+struct TransferFrames {
+  begin: fn(),
+  precheck: fn(&mut v8::PinScope) -> bool,
+  apply: fn(&mut v8::PinScope) -> bool,
+  abandon: fn(),
+}
+
+static TRANSFER_FRAMES: Mutex<Vec<TransferFrames>> = Mutex::new(Vec::new());
+
+/// Registers the begin, check, apply, and abandon steps for one transferable.
+///
+/// `begin` opens a frame. `precheck` sees that frame and does not remove it.
+/// `apply` removes it, moves the objects, and returns false when a move
+/// fails. `abandon` removes it and leaves the objects where they were.
+pub fn add_transfer_frames(
+  begin: fn(),
+  precheck: fn(&mut v8::PinScope) -> bool,
+  apply: fn(&mut v8::PinScope) -> bool,
+  abandon: fn(),
+) {
+  TRANSFER_FRAMES
+    .lock()
+    .expect("transfer frames")
+    .push(TransferFrames {
+      begin,
+      precheck,
+      apply,
+      abandon,
+    });
+}
+
+fn transfer_frames() -> Vec<TransferFrames> {
+  TRANSFER_FRAMES.lock().expect("transfer frames").clone()
+}
+
+/// Holds transfer frames for one serialize.
+///
+/// [`Self::commit`] moves every recorded object. Dropping the guard before
+/// that leaves those objects where they were.
+#[must_use]
+pub struct HostTransferGuard {
+  active: bool,
+}
+
+impl HostTransferGuard {
+  pub fn enter() -> Self {
+    for frame in transfer_frames() {
+      (frame.begin)();
+    }
+    Self { active: true }
+  }
+
+  /// Moves every object recorded in this serialize.
+  ///
+  /// Returns false when one of them can no longer move. A failed check
+  /// moves nothing. A move that fails after that check has already moved
+  /// the earlier objects of that kind; the remaining kinds stay put.
+  /// Dropping the guard before this runs discards every frame.
+  pub fn commit(&mut self, scope: &mut v8::PinScope) -> bool {
+    let frames = transfer_frames();
+    for frame in &frames {
+      if !(frame.precheck)(scope) {
+        return false;
+      }
+    }
+    let mut ok = true;
+    for frame in &frames {
+      if ok {
+        ok = (frame.apply)(scope);
+      } else {
+        (frame.abandon)();
+      }
+    }
+    self.active = false;
+    ok
+  }
+}
+
+impl Drop for HostTransferGuard {
+  fn drop(&mut self) {
+    if !self.active {
+      return;
+    }
+    for frame in transfer_frames() {
+      (frame.abandon)();
+    }
+  }
+}
+
 fn probes() -> Vec<TransferProbeFn> {
   PROBES.lock().expect("clone probes").clone()
 }
@@ -673,7 +766,8 @@ pub fn host_transfer_status(
 /// Closes transferred `ImageBitmap`, `AudioData`, and `VideoFrame` values.
 ///
 /// Call this after serialization succeeds and before the transfer list is
-/// restored. `MessagePort` and `OffscreenCanvas` move inside their writers.
+/// restored. `MessagePort` and `OffscreenCanvas` move in
+/// [`HostTransferGuard::commit`], after `write_value` has succeeded.
 pub fn detach_structured_transfers(scope: &mut v8::PinScope) {
   let objects = STRUCTURED_TRANSFER.with(|slot| slot.borrow().clone());
   let detachers = detachers();

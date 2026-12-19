@@ -264,6 +264,7 @@ pub fn serialize_parcel(
   clone::set_structured_transfer(objects.to_vec());
   let pipes = PipeFrame::open();
   let resources = ResourceGuard::open();
+  let mut host_transfers = clone::HostTransferGuard::enter();
   let shared = Rc::new(RefCell::new(Vec::new()));
   let wasm = Rc::new(RefCell::new(Vec::new()));
   let moved = {
@@ -295,6 +296,10 @@ pub fn serialize_parcel(
       return Err(tc.exception().map(|thrown| v8::Global::new(tc, thrown)));
     }
     if !crate::globals::transfers_still_attached(tc, buffers) {
+      return Err(tc.exception().map(|thrown| v8::Global::new(tc, thrown)));
+    }
+    if !host_transfers.commit(tc) {
+      clone::reject_clone(tc);
       return Err(tc.exception().map(|thrown| v8::Global::new(tc, thrown)));
     }
     let bytes = serializer.release();

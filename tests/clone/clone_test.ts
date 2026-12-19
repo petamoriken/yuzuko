@@ -410,6 +410,67 @@ Yuzuko.test("structuredClone transfers a port and a canvas", async () => {
   }
 });
 
+Yuzuko.test(
+  "a failed clone leaves a transferred port and canvas usable",
+  async () => {
+    const channel = new MessageChannel();
+    const canvas = new OffscreenCanvas(4, 5);
+    const context = canvas.getContext("2d");
+    if (context === null) {
+      throw new Error("context");
+    }
+    if (
+      cloneError(() =>
+        structuredClone(
+          { port: channel.port1, canvas, bad: globalThis },
+          { transfer: [channel.port1, canvas] },
+        )
+      ) !== "DataCloneError"
+    ) {
+      throw new Error("clone");
+    }
+    if (canvas.width !== 4 || canvas.height !== 5) {
+      throw new Error("canvas");
+    }
+    context.fillRect(0, 0, 1, 1);
+    const received = new Promise((resolve) => {
+      channel.port2.onmessage = (event) => resolve(event.data);
+    });
+    channel.port1.postMessage("still");
+    if (await received !== "still") {
+      throw new Error("port");
+    }
+
+    const posted = new MessageChannel();
+    const postedCanvas = new OffscreenCanvas(6, 7);
+    const postedContext = postedCanvas.getContext("2d");
+    if (postedContext === null) {
+      throw new Error("posted context");
+    }
+    const postedFailure = cloneFailure(() => {
+      postMessage(
+        { port: posted.port1, canvas: postedCanvas, bad: globalThis },
+        "*",
+        [posted.port1, postedCanvas],
+      );
+    });
+    if (postedFailure.name !== "DataCloneError") {
+      throw new Error("post " + postedFailure.name);
+    }
+    if (postedCanvas.width !== 6 || postedCanvas.height !== 7) {
+      throw new Error("posted canvas");
+    }
+    postedContext.fillRect(0, 0, 1, 1);
+    const postedReceived = new Promise((resolve) => {
+      posted.port2.onmessage = (event) => resolve(event.data);
+    });
+    posted.port1.postMessage("posted");
+    if (await postedReceived !== "posted") {
+      throw new Error("posted port");
+    }
+  },
+);
+
 Yuzuko.test("a transfer list rejects values that cannot move", async () => {
   const blob = new Blob(["ab"]);
   if (

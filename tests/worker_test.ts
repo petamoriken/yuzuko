@@ -922,6 +922,37 @@ Yuzuko.test("worker URLs, decoding, and parse errors", async () => {
   closer.terminate();
 });
 
+Yuzuko.test(
+  "a failed worker post leaves a port and a window canvas usable",
+  async () => {
+    const worker = new Worker(script("echo.js"));
+    const channel = new MessageChannel();
+    const window = new Yuzuko.Window({ width: 8, height: 8, title: "keep" });
+    const canvas = window.surface.transferControlToOffscreen();
+    const context = canvas.getContext("2d");
+    assert(context, "context");
+    const error = thrown(() => {
+      worker.postMessage(
+        { port: channel.port1, canvas, bad: globalThis },
+        [channel.port1, canvas],
+      );
+    });
+    worker.terminate();
+    assert(error.name === "DataCloneError", error.name + ": " + error.message);
+    assert(canvas.width === 8 && canvas.height === 8, "canvas stays");
+    context.fillStyle = "#00ff00";
+    context.fillRect(0, 0, 1, 1);
+    const green = context.getImageData(0, 0, 1, 1).data;
+    assert(green[1] === 255, `green ${green[1]}`);
+    const received = new Promise((resolve) => {
+      channel.port2.onmessage = (event) => resolve(event.data);
+    });
+    channel.port1.postMessage("still");
+    assert(await received === "still", "port");
+    window.close();
+  },
+);
+
 Yuzuko.test("a worker transfer detached during serialization throws", () => {
   const worker = new Worker(script("echo.js"));
   const buffer = new ArrayBuffer(8);
