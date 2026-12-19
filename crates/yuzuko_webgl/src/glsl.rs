@@ -63,6 +63,12 @@ impl SamplerKind {
     Self { dim, class }
   }
 
+  /// An `isampler*` or `usampler*`, which the shader reads with
+  /// `texelFetch` and its own wrap.
+  pub fn integer(self) -> bool {
+    matches!(self.class, SamplerClass::Int | SamplerClass::Uint)
+  }
+
   fn image_type_name(self) -> &'static str {
     match (self.class, self.dim) {
       (SamplerClass::Int, SamplerDim::D2) => "itexture2D",
@@ -177,6 +183,9 @@ pub struct SamplerUniform {
   pub fragment: bool,
   /// Base of the texture and sampler names in the translated source.
   pub stem: String,
+  /// Index of an integer sampler's wrap and level-of-detail state in
+  /// `yz_int_state`. Zero for other samplers.
+  pub int_slot: u32,
 }
 
 /// A sampler declared as a field. Desktop GLSL has no opaque struct member,
@@ -245,6 +254,9 @@ pub struct Plan {
   /// Each struct of both stages by name, the vertex stage's first.
   pub structs: Vec<StructDef>,
   pub default_binding: Option<u32>,
+  /// The uniform block of integer sampler state, when the program has an
+  /// integer sampler.
+  pub int_state_binding: Option<u32>,
   /// The structs each stage is written with: its own, then the struct
   /// types of the other stage's uniforms, which the shared uniform block
   /// stores. A struct that only one stage uses may differ between stages.
@@ -492,10 +504,18 @@ fn prepare_with(
         sampler_binding,
         vertex,
         fragment,
+        int_slot: 0,
       });
     }
   }
   disambiguate_sampler_stems(&mut sampler_uniforms);
+  let mut int_slots = 0u32;
+  for sampler in sampler_uniforms.iter_mut() {
+    if sampler.kind.integer() {
+      sampler.int_slot = int_slots;
+      int_slots += 1;
+    }
+  }
   let samplers = sampler_uniforms;
   let blocks = blocks
     .into_iter()
@@ -511,12 +531,18 @@ fn prepare_with(
       }
     })
     .collect();
+  let int_state_binding = (int_slots > 0).then(|| {
+    let binding = next;
+    next += 1;
+    binding
+  });
   Ok(Plan {
     members,
     samplers,
     blocks,
     structs,
     default_binding,
+    int_state_binding,
     stage_structs: [vertex_structs, fragment_structs],
   })
 }
@@ -922,6 +948,18 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
     source.push_str(MODF_HELPERS);
   }
   if needs_integer_coord {
+    let slots = input
+      .plan
+      .samplers
+      .iter()
+      .filter(|sampler| sampler.kind.integer())
+      .count()
+      .max(1);
+    source.push_str(&format!(
+      "layout(set = 0, binding = {}, std140) uniform yz_int_state_block {{ vec4 yz_int_state[{}]; }};\n",
+      input.plan.int_state_binding.unwrap_or(0),
+      slots * 2
+    ));
     source.push_str(INTEGER_COORD_HELPERS);
     if input.stage == Stage::Fragment {
       source.push_str(INTEGER_LAMBDA_HELPERS);
@@ -4320,11 +4358,18 @@ fn emit_sampler(sampler: &SamplerUniform) -> String {
   let image = sampler.kind.image_type_name();
   let sampler_ty = sampler.kind.sampler_type_name();
   let (tex_name, samp_name) = sampler_stems(sampler);
-  format!(
+  let mut source = format!(
     "layout(set = 0, binding = {tex}) uniform {image} {tex_name};\nlayout(set = 0, binding = {samp}) uniform {sampler_ty} {samp_name};\n",
     tex = sampler.texture_binding,
     samp = sampler.sampler_binding,
-  )
+  );
+  if sampler.kind.integer() {
+    source.push_str(&format!(
+      "const int {}_yz_slot = {};\n",
+      sampler.stem, sampler.int_slot
+    ));
+  }
+  source
 }
 
 /// Unary minus by overload. An unsigned value subtracts from zero, which
@@ -5799,6 +5844,13 @@ fn emit_split_params(out: &mut Vec<Tok>, tokens: &[Tok], head: &ParsedFn) {
         out.push(Tok::Ident(kind.sampler_type_name().to_string()));
         out.push(Tok::Space(" ".to_string()));
         out.push(Tok::Ident(format!("{stem}_yz_samp")));
+        if kind.integer() {
+          out.push(Tok::Sym(','));
+          out.push(Tok::Space(" ".to_string()));
+          out.push(Tok::Ident("int".to_string()));
+          out.push(Tok::Space(" ".to_string()));
+          out.push(Tok::Ident(format!("{stem}_yz_slot")));
+        }
       }
     } else {
       out.extend(tokens[param.start..param.end].iter().cloned());
@@ -5890,10 +5942,12 @@ fn split_sampler_array(
   let arg = strip_wrapping_parens(arg);
   let name = whole_ident(arg).ok_or_else(error)?;
   let mut stems = Vec::new();
-  if let Some((_, Some(length))) = locals.get(name) {
+  let kind;
+  if let Some((local, Some(length))) = locals.get(name) {
     if *length != count {
       return Err(error());
     }
+    kind = *local;
     stems.extend((0..count).map(|at| format!("{name}_{at}")));
   } else {
     let elements: Vec<&SamplerUniform> = plan
@@ -5904,6 +5958,7 @@ fn split_sampler_array(
     if elements.len() != count as usize {
       return Err(error());
     }
+    kind = elements[0].kind;
     stems.extend(elements.iter().map(|sampler| sampler.stem.clone()));
   }
   let mut out = Vec::new();
@@ -5912,7 +5967,7 @@ fn split_sampler_array(
       out.push(Tok::Sym(','));
       out.push(Tok::Space(" ".to_string()));
     }
-    out.extend(sampler_pair(stem));
+    out.extend(sampler_pair(stem, kind));
   }
   Ok(out)
 }
@@ -5929,38 +5984,40 @@ fn split_sampler_expr(
     .collect::<Vec<_>>();
   if let Some(Tok::Ident(name)) = significant.first().map(|token| &**token)
     && significant.len() == 1
-    && matches!(locals.get(name), Some((_, None)))
+    && let Some((kind, None)) = locals.get(name)
   {
-    return Ok(sampler_pair(name));
+    return Ok(sampler_pair(name, *kind));
   }
   if let Some(name_at) = next_significant(arg, 0)
     && let Tok::Ident(name) = &arg[name_at]
-    && let Some((_, Some(count))) = locals.get(name)
+    && let Some((kind, Some(count))) = locals.get(name)
   {
     let (element, end) = constant_sampler_index(arg, name_at, *count)?;
     if next_significant(arg, end).is_none() {
-      return Ok(sampler_pair(&format!("{name}_{element}")));
+      return Ok(sampler_pair(&format!("{name}_{element}"), *kind));
     }
   }
   if let Some(sampler) = sampler_from_arg(arg, plan)? {
-    let (tex_name, samp_name) = sampler_stems(sampler);
-    return Ok(vec![
-      Tok::Ident(tex_name),
-      Tok::Sym(','),
-      Tok::Space(" ".to_string()),
-      Tok::Ident(samp_name),
-    ]);
+    return Ok(sampler_pair(&sampler.stem, sampler.kind));
   }
   Err("a sampler argument must be a uniform or a sampler parameter".to_string())
 }
 
-fn sampler_pair(name: &str) -> Vec<Tok> {
-  vec![
+/// The texture and sampler a sampler argument becomes. An integer sampler
+/// also passes its slot in `yz_int_state`.
+fn sampler_pair(name: &str, kind: SamplerKind) -> Vec<Tok> {
+  let mut out = vec![
     Tok::Ident(format!("{name}_yz_tex")),
     Tok::Sym(','),
     Tok::Space(" ".to_string()),
     Tok::Ident(format!("{name}_yz_samp")),
-  ]
+  ];
+  if kind.integer() {
+    out.push(Tok::Sym(','));
+    out.push(Tok::Space(" ".to_string()));
+    out.push(Tok::Ident(format!("{name}_yz_slot")));
+  }
+  out
 }
 
 fn prev_is_member(tokens: &[Tok], index: usize) -> bool {
@@ -15733,9 +15790,15 @@ fn integer_cube_size_at(
 /// The helpers that turn a `texture` coordinate into a texel index and a
 /// level.
 const INTEGER_COORD_HELPERS: &str = "\
-ivec2 yz_int_coord(vec2 c, ivec2 size) { return ivec2(clamp(floor(c * vec2(size)), vec2(0.0), vec2(size - 1))); }
-ivec3 yz_int_coord(vec3 c, ivec3 size) { return ivec3(clamp(floor(c * vec3(size)), vec3(0.0), vec3(size - 1))); }
-ivec3 yz_int_layer(vec3 c, ivec3 size) { return ivec3(yz_int_coord(c.xy, size.xy), int(clamp(floor(c.z + 0.5), 0.0, float(size.z - 1)))); }
+int yz_int_wrap(int i, int n, float mode) {
+  if (mode == 1.0) { return ((i % n) + n) % n; }
+  if (mode == 2.0) { int m = ((i % (2 * n)) + 2 * n) % (2 * n) - n; return (n - 1) - (m >= 0 ? m : -(1 + m)); }
+  return clamp(i, 0, n - 1);
+}
+int yz_int_texel(float c, int n, float mode) { return yz_int_wrap(int(clamp(floor(c * float(n)), -1073741824.0, 1073741824.0)), n, mode); }
+ivec2 yz_int_coord(vec2 c, ivec2 size, int slot) { vec4 w = yz_int_state[slot * 2]; return ivec2(yz_int_texel(c.x, size.x, w.x), yz_int_texel(c.y, size.y, w.y)); }
+ivec3 yz_int_coord(vec3 c, ivec3 size, int slot) { vec4 w = yz_int_state[slot * 2]; return ivec3(yz_int_texel(c.x, size.x, w.x), yz_int_texel(c.y, size.y, w.y), yz_int_texel(c.z, size.z, w.z)); }
+ivec3 yz_int_layer(vec3 c, ivec3 size, int slot) { return ivec3(yz_int_coord(c.xy, size.xy, slot), int(clamp(floor(c.z + 0.5), 0.0, float(size.z - 1)))); }
 vec3 yz_int_face(vec3 d) {
   vec3 a = abs(d);
   float face; float sc; float tc; float ma;
@@ -15744,8 +15807,12 @@ vec3 yz_int_face(vec3 d) {
   else { ma = a.z; face = d.z >= 0.0 ? 4.0 : 5.0; sc = d.z >= 0.0 ? d.x : -d.x; tc = -d.y; }
   return vec3(vec2(sc, tc) / (2.0 * ma) + 0.5, face);
 }
-ivec3 yz_int_cube(vec3 d, ivec3 size) { vec3 f = yz_int_face(d); return ivec3(yz_int_coord(f.xy, size.xy), int(f.z)); }
-int yz_int_level(float lambda, int levels) { return lambda <= 0.5 ? 0 : clamp(int(ceil(lambda + 0.5)) - 1, 0, levels - 1); }
+ivec3 yz_int_cube(vec3 d, ivec3 size, int slot) { vec3 f = yz_int_face(d); return ivec3(clamp(ivec2(floor(f.xy * vec2(size.xy))), ivec2(0), size.xy - 1), int(f.z)); }
+int yz_int_level(float lambda, int levels, int slot) {
+  vec4 lod = yz_int_state[slot * 2 + 1];
+  float l = clamp(lambda, lod.x, lod.y);
+  return l <= 0.5 ? 0 : clamp(int(ceil(min(l, 1000.0) + 0.5)) - 1, 0, levels - 1);
+}
 ";
 
 /// The fragment helpers that estimate the level of detail.
@@ -15816,7 +15883,14 @@ fn integer_texture_at(
   };
   let sampler = text(&args[0]);
   let coord = text(&args[1]);
-  let levels = format!("textureQueryLevels({sampler})");
+  // The combined sampler names its texture `<stem>_yz_tex`. The stem's
+  // `_yz_slot` indexes the wrap and level-of-detail state.
+  let stem = args[0].iter().find_map(|token| match token {
+    Tok::Ident(name) => name.strip_suffix("_yz_tex"),
+    _ => None,
+  })?;
+  let slot = format!("{stem}_yz_slot");
+  let levels = format!("textureQueryLevels({sampler}), {slot}");
   let level = if explicit {
     format!("yz_int_level(float({}), {levels})", text(&args[2]))
   } else if fragment {
@@ -15830,10 +15904,10 @@ fn integer_texture_at(
     };
     format!("yz_int_level({lambda}, {levels})")
   } else {
-    "0".to_string()
+    format!("yz_int_level(0.0, {levels})")
   };
   let source = format!(
-    "texelFetch({sampler}, {helper}({coord}, textureSize({sampler}, {level})), {level})"
+    "texelFetch({sampler}, {helper}({coord}, textureSize({sampler}, {level}), {slot}), {level})"
   );
   let rewritten = rename_integer_cube(tokenize(&source).ok()?);
   Some((rewritten, end))
@@ -28595,15 +28669,13 @@ void main() {
     ));
     assert!(rewritten.source.contains("itexture2DArray tex_yz_tex"));
     assert!(rewritten.source.contains("yz_int_level(yz_int_lambda("));
+    assert!(rewritten.source.contains(
+      "sampleTex(uniform0_yz_tex, uniform0_yz_samp, uniform0_yz_slot)"
+    ));
     assert!(
       rewritten
         .source
-        .contains("sampleTex(uniform0_yz_tex, uniform0_yz_samp)")
-    );
-    assert!(
-      rewritten
-        .source
-        .contains("sampleCube(cube0_yz_tex, cube0_yz_samp)")
+        .contains("sampleCube(cube0_yz_tex, cube0_yz_samp, cube0_yz_slot)")
     );
     assert!(
       rewritten

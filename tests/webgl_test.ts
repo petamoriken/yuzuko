@@ -5287,3 +5287,82 @@ Yuzuko.test("a depth 2D-array layer is a depth attachment", () => {
   );
   assert(gl.getError() === gl.NO_ERROR, "error");
 });
+
+Yuzuko.test("an integer sampler wraps and clamps its level of detail", () => {
+  const gl = new OffscreenCanvas(1, 1).getContext("webgl2");
+  assert(gl, "context");
+  gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+  gl.texStorage2D(gl.TEXTURE_2D, 2, gl.R8UI, 4, 1);
+  // Level 0 holds 1, 2, 3, 4 across; level 1 holds 50, 60.
+  gl.texSubImage2D(
+    gl.TEXTURE_2D,
+    0,
+    0,
+    0,
+    4,
+    1,
+    gl.RED_INTEGER,
+    gl.UNSIGNED_BYTE,
+    new Uint8Array([1, 2, 3, 4]),
+  );
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  gl.texSubImage2D(
+    gl.TEXTURE_2D,
+    1,
+    0,
+    0,
+    2,
+    1,
+    gl.RED_INTEGER,
+    gl.UNSIGNED_BYTE,
+    new Uint8Array([50, 60]),
+  );
+  gl.texParameteri(
+    gl.TEXTURE_2D,
+    gl.TEXTURE_MIN_FILTER,
+    gl.NEAREST_MIPMAP_NEAREST,
+  );
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  assert(gl.getError() === gl.NO_ERROR, "setup");
+  const vertex =
+    "#version 300 es\nvoid main() { gl_Position = vec4(0, 0, 0, 1); gl_PointSize = 1.0; }";
+  const sample = (u: string, lod: string) => {
+    gl.useProgram(
+      link(
+        gl,
+        vertex,
+        `#version 300 es\nprecision mediump float;\nuniform highp usampler2D t;\nout vec4 o;\nvoid main() { o = vec4(textureLod(t, vec2(${u}, 0.5), ${lod})) / 255.0; }`,
+      ),
+    );
+    gl.drawArrays(gl.POINTS, 0, 1);
+    return read(gl, 1, 1)[0];
+  };
+  // REPEAT is the default: 1.375 reads texel 1.
+  assert(sample("1.375", "0.0") === 2, "repeat");
+  assert(sample("-0.125", "0.0") === 4, "repeat negative");
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.MIRRORED_REPEAT);
+  assert(sample("1.125", "0.0") === 4, "mirrored");
+  assert(sample("-0.125", "0.0") === 1, "mirrored negative");
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  assert(sample("1.375", "0.0") === 4, "clamp");
+  // TEXTURE_MIN_LOD raises the level, and TEXTURE_MAX_LOD lowers it.
+  gl.texParameterf(gl.TEXTURE_2D, gl.TEXTURE_MIN_LOD, 1.0);
+  assert(sample("0.25", "0.0") === 50, "min lod");
+  gl.texParameterf(gl.TEXTURE_2D, gl.TEXTURE_MIN_LOD, -1000);
+  gl.texParameterf(gl.TEXTURE_2D, gl.TEXTURE_MAX_LOD, 0.0);
+  assert(sample("0.25", "1.0") === 2, "max lod");
+  // A bound sampler object replaces the texture's state.
+  const sampler = gl.createSampler();
+  gl.samplerParameteri(
+    sampler,
+    gl.TEXTURE_MIN_FILTER,
+    gl.NEAREST_MIPMAP_NEAREST,
+  );
+  gl.samplerParameteri(sampler, gl.TEXTURE_WRAP_S, gl.REPEAT);
+  gl.bindSampler(0, sampler);
+  // Its default LINEAR magnification leaves an integer texture incomplete.
+  assert(sample("1.375", "1.0") === 0, "linear sampler object");
+  gl.samplerParameteri(sampler, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  assert(sample("1.375", "1.0") === 50, "sampler object");
+  assert(gl.getError() === gl.NO_ERROR, "error");
+});

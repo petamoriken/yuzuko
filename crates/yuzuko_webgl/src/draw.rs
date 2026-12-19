@@ -4147,6 +4147,12 @@ impl Engine {
       block_buffers.push(self.uniform_gpu(device, point));
     }
     let sampled = self.sampled_pair(device, plan, sampler_units);
+    let int_state = plan.int_state_binding.map(|binding| {
+      (
+        binding,
+        self.integer_state_buffer(device, plan, sampler_units),
+      )
+    });
     for (index, sampler) in plan.samplers.iter().enumerate() {
       let Some((view, gpu_sampler)) = sampled.get(index) else {
         continue;
@@ -4158,6 +4164,12 @@ impl Engine {
       entries.push(wgpu::BindGroupEntry {
         binding: sampler.sampler_binding,
         resource: wgpu::BindingResource::Sampler(gpu_sampler),
+      });
+    }
+    if let Some((binding, buffer)) = &int_state {
+      entries.push(wgpu::BindGroupEntry {
+        binding: *binding,
+        resource: buffer.as_entire_binding(),
       });
     }
     for (block, buffer) in plan.blocks.iter().zip(&block_buffers) {
@@ -4253,6 +4265,9 @@ impl Engine {
         mag_filter: stored.mag_filter,
         wrap_s: stored.wrap_s,
         wrap_t: stored.wrap_t,
+        wrap_r: stored.wrap_r,
+        min_lod: stored.min_lod,
+        max_lod: stored.max_lod,
       });
       if !texture.is_complete(
         self.version,
@@ -4334,8 +4349,55 @@ impl Engine {
       mag_filter: stored.mag_filter,
       wrap_s: stored.wrap_s,
       wrap_t: stored.wrap_t,
+      wrap_r: stored.wrap_r,
+      min_lod: stored.min_lod,
+      max_lod: stored.max_lod,
     };
     stored.gpu.clone().map(|sampler| (state, sampler))
+  }
+
+  /// `yz_int_state`: two vec4s per integer sampler, at its slot.
+  fn integer_state_buffer(
+    &mut self,
+    device: &wgpu::Device,
+    plan: &Plan,
+    sampler_units: &[i32],
+  ) -> wgpu::Buffer {
+    use wgpu::util::DeviceExt;
+    let count = plan
+      .samplers
+      .iter()
+      .filter(|sampler| sampler.kind.integer())
+      .count()
+      .max(1);
+    let mut state = vec![0f32; count * 8];
+    for (index, sampler) in plan.samplers.iter().enumerate() {
+      if !sampler.kind.integer() {
+        continue;
+      }
+      let unit = sampler_units.get(index).copied().unwrap_or(0).max(0) as usize;
+      let bound = self.sampler_for_unit(unit).map(|(sample, _)| sample);
+      let slot = crate::texture::sampler_slot(sampler.kind);
+      let values = self
+        .draw
+        .units
+        .get(unit)
+        .and_then(|unit| unit.bound[slot])
+        .and_then(|key| self.draw.textures.get(key))
+        .map(|texture| texture.integer_state(bound))
+        .unwrap_or([0.0, 0.0, 0.0, 0.0, -1000.0, 1000.0, 0.0, 0.0]);
+      let at = sampler.int_slot as usize * 8;
+      if let Some(target) = state.get_mut(at..at + 8) {
+        target.copy_from_slice(&values);
+      }
+    }
+    let bytes: Vec<u8> =
+      state.iter().flat_map(|value| value.to_le_bytes()).collect();
+    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+      label: Some("yuzuko-webgl-int-state"),
+      contents: &bytes,
+      usage: wgpu::BufferUsages::UNIFORM,
+    })
   }
 
   fn sampled_pair(
@@ -6194,6 +6256,9 @@ struct CaptureDraw<'a> {
 fn layout_entries(plan: &Plan) -> Vec<wgpu::BindGroupLayoutEntry> {
   let mut entries = Vec::new();
   if let Some(binding) = plan.default_binding {
+    entries.push(uniform_entry(binding));
+  }
+  if let Some(binding) = plan.int_state_binding {
     entries.push(uniform_entry(binding));
   }
   for sampler in &plan.samplers {

@@ -679,6 +679,50 @@ impl Texture {
   /// The view an integer sampler reads. A min filter without mipmaps reads
   /// only the base level, so the view holds only that level and the
   /// shader's level choice stays there.
+  /// The wrap modes and level-of-detail range an integer sampler applies in
+  /// the shader: `(s, t, r, 0)` as 0 clamp, 1 repeat, 2 mirrored repeat,
+  /// then `(min_lod, max_lod, 0, 0)`. A bound sampler object overrides them.
+  pub(crate) fn integer_state(&self, sample: Option<SampleState>) -> [f32; 8] {
+    let code = |mode: u32| match mode {
+      REPEAT => 1.0,
+      MIRRORED_REPEAT => 2.0,
+      _ => 0.0,
+    };
+    let (wrap_s, wrap_t, wrap_r, min_lod, max_lod) = match sample {
+      Some(state) => (
+        state.wrap_s,
+        state.wrap_t,
+        state.wrap_r,
+        state.min_lod,
+        state.max_lod,
+      ),
+      None => (
+        self.wrap_s,
+        self.wrap_t,
+        self.wrap_r,
+        self.min_lod,
+        self.max_lod,
+      ),
+    };
+    // A NaN bound reads as the default, and GLSL `clamp` needs min <= max.
+    let min_lod = if min_lod.is_nan() { -1000.0 } else { min_lod };
+    let max_lod = if max_lod.is_nan() {
+      1000.0
+    } else {
+      max_lod.max(min_lod)
+    };
+    [
+      code(wrap_s),
+      code(wrap_t),
+      code(wrap_r),
+      0.0,
+      min_lod,
+      max_lod,
+      0.0,
+      0.0,
+    ]
+  }
+
   pub(crate) fn integer_view(
     &self,
     sample: Option<SampleState>,
@@ -3754,6 +3798,9 @@ pub(crate) struct SampleState {
   pub mag_filter: u32,
   pub wrap_s: u32,
   pub wrap_t: u32,
+  pub wrap_r: u32,
+  pub min_lod: f32,
+  pub max_lod: f32,
 }
 
 #[allow(clippy::too_many_arguments)]
