@@ -2050,7 +2050,8 @@ impl Engine {
   }
 
   /// Textures attached to the draw framebuffer. The default framebuffer has none.
-  pub(crate) fn draw_attachment_textures(&self) -> [Option<TexKey>; 6] {
+  /// The textures and levels the draw framebuffer attaches.
+  pub(crate) fn draw_attachment_textures(&self) -> [Option<(TexKey, u32)>; 6] {
     let mut found = [None; 6];
     let Some(framebuffer) = self
       .draw
@@ -2065,13 +2066,13 @@ impl Engine {
       .into_iter()
       .chain([framebuffer.depth, framebuffer.stencil])
     {
-      let Some(Attachment::Texture { texture, .. }) = attachment else {
+      let Some(Attachment::Texture { texture, level, .. }) = attachment else {
         continue;
       };
-      if found[..count].contains(&Some(texture)) {
+      if found[..count].contains(&Some((texture, level))) {
         continue;
       }
-      found[count] = Some(texture);
+      found[count] = Some((texture, level));
       count += 1;
     }
     found
@@ -2099,6 +2100,9 @@ impl Engine {
         layer,
       } => {
         let stored = self.draw.textures.get(*texture)?;
+        if !stored.level_attachable(self.version, *level) {
+          return None;
+        }
         let image = if stored.target_cube() {
           stored.attachment_cube(*level, *layer)?
         } else if stored.layered() {
@@ -2114,7 +2118,7 @@ impl Engine {
           height: image.height,
           depth: image.depth,
           stencil: image.stencil,
-          mip_level: *level,
+          mip_level: image.mip_level,
           layer: *layer,
           samples: 0,
           alpha: stored.color_alpha(),

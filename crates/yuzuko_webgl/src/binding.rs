@@ -947,6 +947,13 @@ pub(crate) fn sample_coverage(id: u64, value: f64, invert: bool) {
 }
 
 pub(crate) fn tex_parameterf(id: u64, target: u32, pname: u32, param: f64) {
+  // `TEXTURE_MIN_LOD` and `TEXTURE_MAX_LOD` take a float.
+  if pname == 0x813A || pname == 0x813B {
+    let _ = host::with_engine(id, |engine| {
+      engine.tex_parameter_lod(target, pname, param as f32)
+    });
+    return;
+  }
   if pname == 0x84FE {
     let _ = host::with_engine(id, |engine| {
       if !engine.caps.anisotropic {
@@ -2998,6 +3005,7 @@ pub(crate) fn get_tex_parameter(
   match host::with_engine(id, |engine| engine.tex_parameter(target, pname)) {
     Some(Some(TexParameter::Int(value))) => js_u32(scope, value),
     Some(Some(TexParameter::Float(value))) => js_f64(scope, f64::from(value)),
+    Some(Some(TexParameter::Bool(value))) => js_bool(scope, value),
     _ => Js::null(scope),
   }
 }

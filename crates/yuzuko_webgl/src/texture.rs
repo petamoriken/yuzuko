@@ -101,6 +101,12 @@ const DEPTH32F_STENCIL8: u32 = 0x8CAD;
 const FLOAT_32_UNSIGNED_INT_24_8_REV: u32 = 0x8DAD;
 const TEXTURE_MAX_ANISOTROPY_EXT: u32 = 0x84FE;
 const TEXTURE_COMPARE_MODE: u32 = 0x884C;
+const TEXTURE_MIN_LOD: u32 = 0x813A;
+const TEXTURE_MAX_LOD: u32 = 0x813B;
+const TEXTURE_BASE_LEVEL: u32 = 0x813C;
+const TEXTURE_MAX_LEVEL: u32 = 0x813D;
+const TEXTURE_IMMUTABLE_FORMAT: u32 = 0x912F;
+const TEXTURE_IMMUTABLE_LEVELS: u32 = 0x82DF;
 const TEXTURE_COMPARE_FUNC: u32 = 0x884D;
 const COMPARE_REF_TO_TEXTURE: u32 = 0x884E;
 /// Initial `TEXTURE_COMPARE_FUNC`. OpenGL ES 3.0 table 6.10.
@@ -226,6 +232,8 @@ impl PixelView {
 pub(crate) struct TextureLevel {
   pub texture: wgpu::Texture,
   pub view: wgpu::TextureView,
+  /// The GPU mip that holds this level.
+  pub mip_level: u32,
   pub width: u32,
   pub height: u32,
   pub depth: bool,
@@ -321,7 +329,18 @@ pub struct Texture {
   /// `NONE` until `COMPARE_REF_TO_TEXTURE`. WebGL 1 rejects the pname.
   compare_mode: u32,
   compare_func: u32,
+  /// `TEXTURE_BASE_LEVEL` and `TEXTURE_MAX_LEVEL` as set. An immutable
+  /// texture clamps them to its levels when it samples.
+  base_level: u32,
+  max_level: u32,
+  /// `TEXTURE_MIN_LOD` and `TEXTURE_MAX_LOD`. A bound sampler object
+  /// overrides them.
+  min_lod: f32,
+  max_lod: f32,
   immutable: bool,
+  /// The level that GPU mip 0 holds. It is the first defined level, or the
+  /// base level when the chain from the first defined level does not reach it.
+  gpu_base: u32,
   pub(crate) view: Option<wgpu::TextureView>,
   pub(crate) sampler: Option<wgpu::Sampler>,
   gpu: Option<wgpu::Texture>,
@@ -350,7 +369,12 @@ impl Texture {
       anisotropy: 1.0,
       compare_mode: 0,
       compare_func: LEQUAL,
+      base_level: 0,
+      max_level: 1000,
+      min_lod: -1000.0,
+      max_lod: 1000.0,
       immutable: false,
+      gpu_base: 0,
       view: None,
       sampler: None,
       gpu: None,
@@ -405,8 +429,9 @@ impl Texture {
         return None;
       }
       let gpu = self.depth_gpu.as_ref()?;
+      let mip = self.gpu_mip(gpu, level)?;
       let view = gpu.create_view(&wgpu::TextureViewDescriptor {
-        base_mip_level: level,
+        base_mip_level: mip,
         mip_level_count: Some(1),
         dimension: Some(wgpu::TextureViewDimension::D2),
         ..Default::default()
@@ -414,6 +439,7 @@ impl Texture {
       return Some(TextureLevel {
         texture: gpu.clone(),
         view,
+        mip_level: mip,
         width: image.width,
         height: image.height,
         depth: true,
@@ -426,8 +452,9 @@ impl Texture {
       });
     }
     let gpu = self.gpu.as_ref()?;
+    let mip = self.gpu_mip(gpu, level)?;
     let view = gpu.create_view(&wgpu::TextureViewDescriptor {
-      base_mip_level: level,
+      base_mip_level: mip,
       mip_level_count: Some(1),
       dimension: Some(if self.target == TEXTURE_CUBE_MAP {
         wgpu::TextureViewDimension::D2Array
@@ -439,6 +466,7 @@ impl Texture {
     Some(TextureLevel {
       texture: gpu.clone(),
       view,
+      mip_level: mip,
       width: image.width,
       height: image.height,
       depth: false,
@@ -470,8 +498,9 @@ impl Texture {
       return None;
     }
     let gpu = self.gpu.as_ref()?;
+    let mip = self.gpu_mip(gpu, level)?;
     let view = gpu.create_view(&wgpu::TextureViewDescriptor {
-      base_mip_level: level,
+      base_mip_level: mip,
       mip_level_count: Some(1),
       base_array_layer: face,
       array_layer_count: Some(1),
@@ -481,6 +510,7 @@ impl Texture {
     Some(TextureLevel {
       texture: gpu.clone(),
       view,
+      mip_level: mip,
       width: image.width,
       height: image.height,
       depth: false,
@@ -541,8 +571,9 @@ impl Texture {
       return None;
     }
     let gpu = self.gpu.as_ref()?;
+    let mip = self.gpu_mip(gpu, level)?;
     let view = gpu.create_view(&wgpu::TextureViewDescriptor {
-      base_mip_level: level,
+      base_mip_level: mip,
       mip_level_count: Some(1),
       base_array_layer: layer,
       array_layer_count: Some(1),
@@ -552,6 +583,7 @@ impl Texture {
     Some(TextureLevel {
       texture: gpu.clone(),
       view,
+      mip_level: mip,
       width: image.width,
       height: image.height,
       depth: false,
@@ -576,6 +608,48 @@ impl Texture {
     self.compare_mode
   }
 
+  /// The GPU mip that holds `level`, when the GPU texture has it.
+  fn gpu_mip(&self, gpu: &wgpu::Texture, level: u32) -> Option<u32> {
+    let mip = level.checked_sub(self.gpu_base)?;
+    (mip < gpu.mip_level_count()).then_some(mip)
+  }
+
+  /// The levels sampling uses. ES 3.0 §3.8.10 clamps an immutable
+  /// texture's base to its last level, and its max between the base and that
+  /// level.
+  fn sampled_levels(&self) -> (u32, u32) {
+    if self.immutable {
+      let last = (self.levels.len() as u32).saturating_sub(1);
+      let base = self.base_level.min(last);
+      (base, self.max_level.clamp(base, last))
+    } else {
+      (self.base_level, self.max_level)
+    }
+  }
+
+  /// The view a sampler reads, from the base level through the max level
+  /// or the last GPU mip. `None` when the GPU texture lacks the base level.
+  fn sample_view(&self) -> Option<wgpu::TextureView> {
+    let gpu = self.gpu.as_ref()?;
+    let (base, max) = self.sampled_levels();
+    let first = self.gpu_mip(gpu, base)?;
+    let last = max
+      .saturating_sub(self.gpu_base)
+      .clamp(first, gpu.mip_level_count() - 1);
+    let dimension = match self.target {
+      TEXTURE_CUBE_MAP => wgpu::TextureViewDimension::Cube,
+      TEXTURE_3D => wgpu::TextureViewDimension::D3,
+      TEXTURE_2D_ARRAY => wgpu::TextureViewDimension::D2Array,
+      _ => wgpu::TextureViewDimension::D2,
+    };
+    Some(gpu.create_view(&wgpu::TextureViewDescriptor {
+      dimension: Some(dimension),
+      base_mip_level: first,
+      mip_level_count: Some(last - first + 1),
+      ..Default::default()
+    }))
+  }
+
   pub(crate) fn is_complete(
     &self,
     version: u8,
@@ -583,7 +657,11 @@ impl Texture {
     float_linear: bool,
     sample: Option<SampleState>,
   ) -> bool {
-    let Some(base) = self.levels.first().and_then(|level| level.as_ref())
+    let (base_level, max_level) = self.sampled_levels();
+    let Some(base) = self
+      .levels
+      .get(base_level as usize)
+      .and_then(|level| level.as_ref())
     else {
       return false;
     };
@@ -644,36 +722,104 @@ impl Texture {
     if !mipmapped {
       return true;
     }
-    let mut width = base.width;
-    let mut height = base.height;
-    let mut depth = if self.target == TEXTURE_3D {
-      base.depth
-    } else {
-      1
+    // The levels a mipmapped sampler reads have to be on the GPU.
+    let Some(top) = self.mipmap_top(base_level, max_level) else {
+      return false;
     };
-    let mut level = 0u32;
-    loop {
-      if self
+    let Some(gpu) = self.gpu.as_ref() else {
+      return false;
+    };
+    self.mipmap_complete(base_level, max_level)
+      && self.gpu_mip(gpu, base_level).is_some()
+      && self.gpu_mip(gpu, top).is_some()
+  }
+
+  /// `q` of ES 3.0 §3.8.10: the last level a mipmapped sampler reads, which
+  /// is the 1×1 level of the base image or the max level. `None` when the
+  /// base image is missing or empty.
+  fn mipmap_top(&self, base_level: u32, max_level: u32) -> Option<u32> {
+    let base = self.levels.get(base_level as usize)?.as_ref()?;
+    let span = if self.target == TEXTURE_3D {
+      base.width.max(base.height).max(base.depth)
+    } else {
+      base.width.max(base.height)
+    };
+    if span == 0 || base.height == 0 || base.depth == 0 {
+      return None;
+    }
+    Some(base_level.saturating_add(span.ilog2()).min(max_level))
+  }
+
+  /// ES 3.0 §3.8.13: the base is no higher than the max, and every level
+  /// from the base through `q` is defined with half the size of the one
+  /// before. A cube defines all six faces of each.
+  fn mipmap_complete(&self, base_level: u32, max_level: u32) -> bool {
+    if base_level > max_level {
+      return false;
+    }
+    let Some(top) = self.mipmap_top(base_level, max_level) else {
+      return false;
+    };
+    let Some(base) = self
+      .levels
+      .get(base_level as usize)
+      .and_then(|level| level.as_ref())
+    else {
+      return false;
+    };
+    (base_level..=top).all(|level| {
+      let shift = level - base_level;
+      let Some(image) = self
         .levels
         .get(level as usize)
         .and_then(|item| item.as_ref())
-        .is_none()
-      {
+      else {
         return false;
-      }
-      if width == 1 && height == 1 && depth == 1 {
-        return true;
-      }
-      width = (width / 2).max(1);
-      height = (height / 2).max(1);
-      if self.target == TEXTURE_3D {
-        depth = (depth / 2).max(1);
-      }
-      level += 1;
-      if level > 16 {
-        return false;
-      }
+      };
+      let depth = if self.target == TEXTURE_3D {
+        (base.depth >> shift).max(1)
+      } else {
+        base.depth
+      };
+      image.width == (base.width >> shift).max(1)
+        && image.height == (base.height >> shift).max(1)
+        && image.depth == depth
+        && image.faces == base.faces
+    })
+  }
+
+  /// ES 3.0 §4.4.4.2: a level of a mutable texture attaches only inside
+  /// `[level_base, q]`, and a level other than the base needs a
+  /// mipmap-complete texture. WebGL 1 has no such rule.
+  pub(crate) fn level_attachable(&self, version: u8, level: u32) -> bool {
+    if version < 2 || self.immutable {
+      return true;
     }
+    let (base, max) = self.sampled_levels();
+    let Some(top) = self.mipmap_top(base, max) else {
+      return false;
+    };
+    (base..=top).contains(&level)
+      && (level == base || self.mipmap_complete(base, max))
+  }
+
+  /// ES 3.0 §4.4.3.2: whether a draw that samples this complete texture
+  /// reads `level`. A filter without mipmaps reads only the base level.
+  pub(crate) fn samples_level(
+    &self,
+    level: u32,
+    sample: Option<SampleState>,
+  ) -> bool {
+    let min_filter = sample
+      .map(|state| state.min_filter)
+      .unwrap_or(self.min_filter);
+    let (base, max) = self.sampled_levels();
+    let top = if uses_mipmap(min_filter) {
+      self.mipmap_top(base, max).unwrap_or(base)
+    } else {
+      base
+    };
+    (base..=top).contains(&level)
   }
 }
 
@@ -798,8 +944,16 @@ impl Engine {
       self.tex_parameter_anisotropy(target, f64::from(param));
       return;
     }
+    if matches!(pname, TEXTURE_MIN_LOD | TEXTURE_MAX_LOD) {
+      self.tex_parameter_lod(target, pname, param as f32);
+      return;
+    }
     let value = param as u32;
     let webgl2 = self.version >= 2;
+    if webgl2 && matches!(pname, TEXTURE_BASE_LEVEL | TEXTURE_MAX_LEVEL) {
+      self.tex_parameter_level(key, pname, param);
+      return;
+    }
     let valid = match pname {
       TEXTURE_MIN_FILTER => uses_known_min(value),
       TEXTURE_MAG_FILTER => matches!(value, NEAREST | LINEAR),
@@ -831,6 +985,68 @@ impl Engine {
     }
     if texture.view.is_some() {
       texture.sampler = Some(make_sampler(&device, texture));
+    }
+  }
+
+  /// `TEXTURE_MIN_LOD` and `TEXTURE_MAX_LOD` keep the float. WebGL 1
+  /// rejects them.
+  pub fn tex_parameter_lod(&mut self, target: u32, pname: u32, param: f32) {
+    let Some(key) = self.bound_key(target) else {
+      return;
+    };
+    if self.version < 2 {
+      self.set_error(INVALID_ENUM);
+      return;
+    }
+    let device = self.device.clone();
+    let Some(texture) = self.draw.textures.get_mut(key) else {
+      self.set_error(INVALID_OPERATION);
+      return;
+    };
+    if pname == TEXTURE_MIN_LOD {
+      texture.min_lod = param;
+    } else {
+      texture.max_lod = param;
+    }
+    if texture.view.is_some() {
+      texture.sampler = Some(make_sampler(&device, texture));
+    }
+  }
+
+  /// `TEXTURE_BASE_LEVEL` and `TEXTURE_MAX_LEVEL`. A negative level is
+  /// `INVALID_VALUE`. The sample view follows the new range. A base level
+  /// that the GPU texture does not hold rebuilds it from that level.
+  fn tex_parameter_level(&mut self, key: TexKey, pname: u32, param: i32) {
+    let Ok(level) = u32::try_from(param) else {
+      self.set_error(INVALID_VALUE);
+      return;
+    };
+    let device = self.device.clone();
+    let queue = self.queue.clone();
+    let Some(texture) = self.draw.textures.get_mut(key) else {
+      self.set_error(INVALID_OPERATION);
+      return;
+    };
+    if pname == TEXTURE_BASE_LEVEL {
+      texture.base_level = level;
+    } else {
+      texture.max_level = level;
+    }
+    let Some(gpu) = texture.gpu.clone() else {
+      if texture.levels.iter().any(Option::is_some) {
+        rebuild(&device, &queue, texture);
+      }
+      return;
+    };
+    let (base, _) = texture.sampled_levels();
+    let defined = texture
+      .levels
+      .get(base as usize)
+      .is_some_and(Option::is_some);
+    if defined && texture.gpu_mip(&gpu, base).is_none() {
+      rebuild(&device, &queue, texture);
+    } else {
+      texture.view = texture.sample_view();
     }
   }
 
@@ -878,9 +1094,26 @@ impl Engine {
         texture.anisotropy,
         texture.compare_mode,
         texture.compare_func,
+        texture.base_level,
+        texture.max_level,
+        texture.min_lod,
+        texture.max_lod,
+        texture.immutable,
+        if texture.immutable {
+          texture.levels.len() as u32
+        } else {
+          0
+        },
       )
     };
+    let webgl2 = self.version >= 2;
     match pname {
+      TEXTURE_BASE_LEVEL if webgl2 => Some(TexParameter::Int(stored.8)),
+      TEXTURE_MAX_LEVEL if webgl2 => Some(TexParameter::Int(stored.9)),
+      TEXTURE_MIN_LOD if webgl2 => Some(TexParameter::Float(stored.10)),
+      TEXTURE_MAX_LOD if webgl2 => Some(TexParameter::Float(stored.11)),
+      TEXTURE_IMMUTABLE_FORMAT if webgl2 => Some(TexParameter::Bool(stored.12)),
+      TEXTURE_IMMUTABLE_LEVELS if webgl2 => Some(TexParameter::Int(stored.13)),
       TEXTURE_MIN_FILTER => Some(TexParameter::Int(stored.0)),
       TEXTURE_MAG_FILTER => Some(TexParameter::Int(stored.1)),
       TEXTURE_WRAP_S => Some(TexParameter::Int(stored.2)),
@@ -1374,14 +1607,20 @@ impl Engine {
     let version = self.version;
     let device = self.device.clone();
     let queue = self.queue.clone();
+    let float_linear =
+      self.caps.texture_float_linear && self.float32_filterable;
     let Some(texture) = self.draw.textures.get_mut(key) else {
       self.set_error(INVALID_OPERATION);
       return;
     };
+    // ES 3.0 §3.8.11: the chain starts at the base level and stops at the
+    // max level.
+    let (base_level, max_level) = texture.sampled_levels();
     let Some(base) = texture
       .levels
-      .first()
+      .get(base_level as usize)
       .and_then(|level| level.as_ref())
+      .filter(|level| level.width > 0 && level.height > 0 && level.depth > 0)
       .cloned()
     else {
       self.set_error(INVALID_OPERATION);
@@ -1402,11 +1641,15 @@ impl Engine {
     }
     // `RGB9_E5` is not color-renderable. The float downsample also cannot
     // pack a shared-exponent word, so it would store zeros. An integer image
-    // is not filterable.
+    // is not filterable. ES 3.0 §3.8.11 also needs a filterable image, and
+    // a 32-bit float image is filterable only with `OES_texture_float_linear`.
     if texture.texel.is_compressed()
       || texture.texel.is_depth()
       || texture.texel.is_integer()
       || matches!(texture.texel, TexelKind::Rgb9e5)
+      || (version >= 2
+        && texture.texel == TexelKind::Rgba32Float
+        && !float_linear)
     {
       self.set_error(INVALID_OPERATION);
       return;
@@ -1414,17 +1657,21 @@ impl Engine {
     // A render to this texture lives on the GPU. The CPU copy is still the
     // allocation, so the chain has to start from the rendered base level.
     let mut base = base;
-    if let Some(gpu) = texture.gpu.clone() {
+    if let Some(gpu) = texture.gpu.clone()
+      && let Some(mip) = texture.gpu_mip(&gpu, base_level)
+    {
       pull_rendered_base(
         &device,
         &queue,
         &gpu,
+        mip,
         &mut base,
         texture.texel.bytes(),
       );
     }
     let mut chain = vec![base];
-    while chain.len() < 17 {
+    let room = max_level.saturating_sub(base_level).min(16) as usize + 1;
+    while chain.len() < room {
       let prev = chain.last().unwrap();
       let done = prev.width == 1
         && prev.height == 1
@@ -1434,13 +1681,13 @@ impl Engine {
       }
       chain.push(downsample(prev, texture.target, texture.texel));
     }
-    // GLES replaces level 0 through the 1×1 level. A level past that stays,
-    // so a later larger base can sample it again.
-    let mut levels: Vec<Option<Level>> = chain.into_iter().map(Some).collect();
-    if texture.levels.len() > levels.len() {
-      levels.extend_from_slice(&texture.levels[levels.len()..]);
+    // GLES replaces the base level through the 1×1 level or the max level.
+    // The other levels stay, so a later base can sample them again.
+    let start = base_level as usize;
+    grow_levels(&mut texture.levels, start + chain.len() - 1);
+    for (offset, level) in chain.into_iter().enumerate() {
+      texture.levels[start + offset] = Some(level);
     }
-    texture.levels = levels;
     rebuild(&device, &queue, texture);
   }
 
@@ -1856,25 +2103,22 @@ impl Engine {
         || sub
         || (texture.internal == encoding.internal
           && crate::texformat::sized_color(encoding.internal).is_some());
-      // `texImage` that replaces the only image of a 2D, 3D, or 2D-array
-      // texture may change its format. Depth and compressed images keep
-      // theirs.
-      let only_image = !sub
-        && face.is_none()
+      // `texImage` of a mutable color texture may change its format. The
+      // texture stores one format, so the levels in the old one are
+      // dropped. Depth and compressed images keep theirs.
+      let changed = !same_transfer || texture.texel != kind;
+      let replaces = !sub
         && !texture.immutable
         && !texture.texel.is_depth()
         && !texture.texel.is_compressed()
-        && !kind.is_depth()
-        && texture
-          .levels
-          .iter()
-          .enumerate()
-          .all(|(index, image)| index == level as usize || image.is_none());
-      let fresh = texture.format == 0
-        || (only_image && (!same_transfer || texture.texel != kind));
-      if !fresh && (!same_transfer || texture.texel != kind) {
+        && !kind.is_depth();
+      let fresh = texture.format == 0 || (replaces && changed);
+      if !fresh && changed {
         self.set_error(INVALID_OPERATION);
         return;
+      }
+      if fresh && texture.format != 0 {
+        texture.levels.iter_mut().for_each(|level| *level = None);
       }
       if fresh {
         texture.format = encoding.format;
@@ -3254,43 +3498,61 @@ fn grow_levels(levels: &mut Vec<Option<Level>>, index: usize) {
   }
 }
 
-fn rebuild(device: &wgpu::Device, queue: &wgpu::Queue, texture: &mut Texture) {
-  let Some(base) = texture.levels.first().and_then(|level| level.as_ref())
+/// How many levels from `anchor` the GPU texture holds: each fits the
+/// anchor's mip chain, and wgpu's limit for that size is not passed.
+fn gpu_chain(texture: &Texture, anchor: usize) -> usize {
+  let Some(base) = texture.levels.get(anchor).and_then(|level| level.as_ref())
   else {
-    release_gpu(texture);
-    return;
+    return 0;
   };
   if base.width == 0 || base.height == 0 || base.depth == 0 {
-    release_gpu(texture);
-    return;
+    return 0;
   }
-  let base_width = base.width;
-  let base_height = base.height;
-  let base_depth = base.depth;
   let target = texture.target;
   // A mip larger than this base is incomplete. Uploading it overruns the
   // wgpu mip and panics, so the chain stops at the last fitting level.
-  let count = texture
-    .levels
+  let count = texture.levels[anchor..]
     .iter()
     .enumerate()
     .take_while(|(index, image)| {
       image.as_ref().is_some_and(|image| {
-        mip_fits(target, base_width, base_height, base_depth, *index, image)
+        mip_fits(target, base.width, base.height, base.depth, *index, image)
       })
     })
     .count();
   // wgpu allows one mip on a 1×1 texture. A defined higher level stays on
   // the CPU; the call has already returned `NO_ERROR`.
-  let count =
-    count.min(
-      storage_level_limit(target, base_width, base_height, base_depth) as usize,
-    );
+  count.min(
+    storage_level_limit(target, base.width, base.height, base.depth) as usize,
+  )
+}
+
+fn rebuild(device: &wgpu::Device, queue: &wgpu::Queue, texture: &mut Texture) {
+  // GPU mip 0 is the first defined level. When that chain does not reach
+  // the base level, it starts at the base level, so the image a sampler
+  // reads is on the GPU.
+  let Some(first) = texture.levels.iter().position(|level| {
+    level.as_ref().is_some_and(|image| {
+      image.width > 0 && image.height > 0 && image.depth > 0
+    })
+  }) else {
+    release_gpu(texture);
+    return;
+  };
+  let mut anchor = first;
+  let mut count = gpu_chain(texture, first);
+  let (base_level, _) = texture.sampled_levels();
+  let base_level = base_level as usize;
+  if base_level >= anchor + count && gpu_chain(texture, base_level) > 0 {
+    anchor = base_level;
+    count = gpu_chain(texture, base_level);
+  }
   if count == 0 {
     release_gpu(texture);
     return;
   }
-  let Some(base) = texture.levels.first().and_then(|level| level.as_ref())
+  texture.gpu_base = anchor as u32;
+  let Some(base) = texture.levels.get(anchor).and_then(|level| level.as_ref())
   else {
     release_gpu(texture);
     return;
@@ -3330,7 +3592,8 @@ fn rebuild(device: &wgpu::Device, queue: &wgpu::Queue, texture: &mut Texture) {
     usage,
     view_formats: &[],
   });
-  for (level, image) in texture.levels.iter().take(count).enumerate() {
+  for (level, image) in texture.levels[anchor..].iter().take(count).enumerate()
+  {
     let Some(image) = image.as_ref() else {
       continue;
     };
@@ -3374,19 +3637,9 @@ fn rebuild(device: &wgpu::Device, queue: &wgpu::Queue, texture: &mut Texture) {
   }
   texture.depth_gpu = depth_attachment_texture(device, texture, count as u32);
   texture.sample_stale = false;
-  let dimension = match texture.target {
-    TEXTURE_CUBE_MAP => wgpu::TextureViewDimension::Cube,
-    TEXTURE_3D => wgpu::TextureViewDimension::D3,
-    TEXTURE_2D_ARRAY => wgpu::TextureViewDimension::D2Array,
-    _ => wgpu::TextureViewDimension::D2,
-  };
-  texture.view = Some(gpu.create_view(&wgpu::TextureViewDescriptor {
-    dimension: Some(dimension),
-    mip_level_count: Some(count as u32),
-    ..Default::default()
-  }));
-  texture.sampler = Some(make_sampler(device, texture));
   texture.gpu = Some(gpu);
+  texture.view = texture.sample_view();
+  texture.sampler = Some(make_sampler(device, texture));
 }
 
 fn make_sampler(device: &wgpu::Device, texture: &Texture) -> wgpu::Sampler {
@@ -3400,8 +3653,8 @@ fn make_sampler(device: &wgpu::Device, texture: &Texture) -> wgpu::Sampler {
     texture.wrap_t,
     texture.wrap_r,
     texture.anisotropy.round().clamp(1.0, 16.0) as u32,
-    0.0,
-    32.0,
+    texture.min_lod,
+    texture.max_lod,
     None,
   )
 }
@@ -3409,6 +3662,7 @@ fn make_sampler(device: &wgpu::Device, texture: &Texture) -> wgpu::Sampler {
 pub(crate) enum TexParameter {
   Int(u32),
   Float(f32),
+  Bool(bool),
 }
 
 /// Min and mag filters and the S and T wrap modes that decide completeness.
@@ -3436,8 +3690,17 @@ pub(crate) fn sampling_sampler(
   // `NEAREST` and `LINEAR` sample level 0. A lod range would still select
   // another mip.
   let (min_lod, max_lod) = if uses_mipmap(min_filter) {
-    let min_lod = min_lod.clamp(0.0, 32.0);
-    let max_lod = max_lod.clamp(min_lod, 32.0);
+    // A NaN from `texParameterf` reads as the default range.
+    let min_lod = if min_lod.is_nan() {
+      0.0
+    } else {
+      min_lod.clamp(0.0, 32.0)
+    };
+    let max_lod = if max_lod.is_nan() {
+      32.0
+    } else {
+      max_lod.clamp(min_lod, 32.0)
+    };
     (min_lod, max_lod)
   } else {
     (0.0, 0.0)
@@ -3482,12 +3745,13 @@ pub(crate) fn sampling_sampler(
   })
 }
 
-/// Copies mip 0 into `level` when that image was rendered after the upload.
+/// Copies GPU `mip` into `level` when that image was rendered after the upload.
 /// A failed read leaves the CPU texels in place.
 fn pull_rendered_base(
   device: &wgpu::Device,
   queue: &wgpu::Queue,
   gpu: &wgpu::Texture,
+  mip: u32,
   level: &mut Level,
   bytes: u32,
 ) {
@@ -3514,7 +3778,7 @@ fn pull_rendered_base(
   encoder.copy_texture_to_buffer(
     wgpu::TexelCopyTextureInfo {
       texture: gpu,
-      mip_level: 0,
+      mip_level: mip,
       origin: wgpu::Origin3d::ZERO,
       aspect: wgpu::TextureAspect::All,
     },
@@ -3977,7 +4241,7 @@ fn depth_attachment_texture(
   if texture.target != TEXTURE_2D || mips == 0 {
     return None;
   }
-  let base = texture.levels.first()?.as_ref()?;
+  let base = texture.levels.get(texture.gpu_base as usize)?.as_ref()?;
   if base.width == 0 || base.height == 0 {
     return None;
   }
@@ -4233,30 +4497,20 @@ impl Engine {
     }
     let sample_tex = texture.gpu.clone()?;
     let depth_tex = texture.depth_gpu.clone()?;
-    let count = texture
-      .levels
-      .iter()
-      .take_while(|level| level.is_some())
-      .count();
+    let count = sample_tex.mip_level_count() as usize;
     let tag = if stencil { 3 } else { 2 };
     let mut mips = Vec::new();
-    for (level, image) in texture.levels.iter().take(count).enumerate() {
+    let held = texture.levels.iter().skip(texture.gpu_base as usize);
+    for (mip, image) in held.take(count).enumerate() {
       let image = image.as_ref()?;
       if image.width == 0 || image.height == 0 {
         continue;
       }
+      let mip = mip as u32;
       mips.push(DepthMip {
-        sample: mip_view(&sample_tex, level as u32, wgpu::TextureAspect::All),
-        depth_attach: mip_view(
-          &depth_tex,
-          level as u32,
-          wgpu::TextureAspect::All,
-        ),
-        depth_sample: mip_view(
-          &depth_tex,
-          level as u32,
-          wgpu::TextureAspect::DepthOnly,
-        ),
+        sample: mip_view(&sample_tex, mip, wgpu::TextureAspect::All),
+        depth_attach: mip_view(&depth_tex, mip, wgpu::TextureAspect::All),
+        depth_sample: mip_view(&depth_tex, mip, wgpu::TextureAspect::DepthOnly),
         width: image.width,
         height: image.height,
         tag,

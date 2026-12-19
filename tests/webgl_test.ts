@@ -4936,3 +4936,149 @@ Yuzuko.test("texture pixels must use the view type that type names", () => {
   gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, 1, 1);
   assert(gl.getError() === gl.INVALID_OPERATION, "texStorage2D twice");
 });
+
+Yuzuko.test("texture base and max levels choose the sampled levels", () => {
+  const gl = new OffscreenCanvas(1, 1).getContext("webgl2");
+  assert(gl, "context");
+  const vertex =
+    "#version 300 es\nvoid main() { gl_Position = vec4(0, 0, 0, 1); gl_PointSize = 1.0; }";
+  const sample = (type: string, scale: string) => {
+    gl.useProgram(
+      link(
+        gl,
+        vertex,
+        `#version 300 es\nprecision mediump float;\nuniform highp ${type} t;\nout vec4 o;\nvoid main() { o = vec4(texture(t, vec2(0.5))) * ${scale}; }`,
+      ),
+    );
+    gl.drawArrays(gl.POINTS, 0, 1);
+    const pixel = new Uint8Array(4);
+    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+    assert(gl.getError() === gl.NO_ERROR, `${type} error`);
+    return Array.from(pixel).join(",");
+  };
+  const fill = (level: number, size: number, rgba: number[]) => {
+    gl.texImage2D(
+      gl.TEXTURE_2D,
+      level,
+      gl.RGBA8,
+      size,
+      size,
+      0,
+      gl.RGBA,
+      gl.UNSIGNED_BYTE,
+      new Uint8Array(size * size * 4).map((_, index) => rgba[index % 4] ?? 0),
+    );
+  };
+  const texture = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  // Level 0 stays undefined.
+  fill(1, 2, [255, 0, 0, 255]);
+  fill(2, 1, [0, 255, 0, 255]);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  assert(sample("sampler2D", "1.0") === "0,0,0,255", "missing level 0");
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_BASE_LEVEL, 1);
+  assert(sample("sampler2D", "1.0") === "255,0,0,255", "base level 1");
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_BASE_LEVEL, 2);
+  assert(sample("sampler2D", "1.0") === "0,255,0,255", "base level 2");
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_BASE_LEVEL, 1);
+  gl.texParameteri(
+    gl.TEXTURE_2D,
+    gl.TEXTURE_MIN_FILTER,
+    gl.NEAREST_MIPMAP_NEAREST,
+  );
+  // Levels 1 and 2 are a complete chain.
+  assert(sample("sampler2D", "1.0") === "255,0,0,255", "mipmapped");
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, 0);
+  assert(sample("sampler2D", "1.0") === "0,0,0,255", "base above max");
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, -1);
+  assert(gl.getError() === gl.INVALID_VALUE, "negative level");
+  gl.texParameterf(gl.TEXTURE_2D, gl.TEXTURE_MIN_LOD, 1.5);
+  assert(gl.getError() === gl.NO_ERROR, "texParameterf MIN_LOD");
+  assert(
+    gl.getTexParameter(gl.TEXTURE_2D, gl.TEXTURE_BASE_LEVEL) === 1,
+    "BASE",
+  );
+  assert(gl.getTexParameter(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL) === 0, "MAX");
+  assert(gl.getTexParameter(gl.TEXTURE_2D, gl.TEXTURE_MIN_LOD) === 1.5, "MIN");
+  assert(
+    gl.getTexParameter(gl.TEXTURE_2D, gl.TEXTURE_MAX_LOD) === 1000,
+    "MAX_LOD",
+  );
+  assert(
+    gl.getTexParameter(gl.TEXTURE_2D, gl.TEXTURE_IMMUTABLE_FORMAT) === false,
+    "mutable",
+  );
+  // A mutable level attaches only from the base level through q.
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, 1000);
+  const framebuffer = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+  gl.framebufferTexture2D(
+    gl.FRAMEBUFFER,
+    gl.COLOR_ATTACHMENT0,
+    gl.TEXTURE_2D,
+    texture,
+    2,
+  );
+  assert(
+    gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE,
+    "level 2",
+  );
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_BASE_LEVEL, 0);
+  assert(
+    gl.checkFramebufferStatus(gl.FRAMEBUFFER)
+      === gl.FRAMEBUFFER_INCOMPLETE_ATTACHMENT,
+    "level outside the chain",
+  );
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  // texImage may change the format of a texture with several levels.
+  gl.texImage2D(
+    gl.TEXTURE_2D,
+    1,
+    gl.RGBA8UI,
+    1,
+    1,
+    0,
+    gl.RGBA_INTEGER,
+    gl.UNSIGNED_BYTE,
+    new Uint8Array([7, 8, 9, 255]),
+  );
+  assert(gl.getError() === gl.NO_ERROR, "format change");
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_BASE_LEVEL, 1);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  assert(sample("usampler2D", "1.0 / 255.0") === "7,8,9,255", "integer base");
+  // generateMipmap starts at the base level, and an empty one fails.
+  const empty = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, empty);
+  gl.texImage2D(
+    gl.TEXTURE_2D,
+    0,
+    gl.RGBA8,
+    0,
+    0,
+    0,
+    gl.RGBA,
+    gl.UNSIGNED_BYTE,
+    null,
+  );
+  gl.generateMipmap(gl.TEXTURE_2D);
+  assert(gl.getError() === gl.INVALID_OPERATION, "empty base");
+  gl.texStorage2D(gl.TEXTURE_2D, 3, gl.RGBA8, 4, 4);
+  assert(
+    gl.getTexParameter(gl.TEXTURE_2D, gl.TEXTURE_IMMUTABLE_FORMAT) === true,
+    "immutable",
+  );
+  assert(
+    gl.getTexParameter(gl.TEXTURE_2D, gl.TEXTURE_IMMUTABLE_LEVELS) === 3,
+    "immutable levels",
+  );
+  // An immutable texture clamps a large base level to its last level.
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_BASE_LEVEL, 99);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  assert(gl.getError() === gl.NO_ERROR, "clamped base");
+  const legacy = new OffscreenCanvas(1, 1).getContext("webgl");
+  assert(legacy, "webgl");
+  legacy.bindTexture(legacy.TEXTURE_2D, legacy.createTexture());
+  legacy.texParameteri(legacy.TEXTURE_2D, 0x813c, 1);
+  assert(legacy.getError() === legacy.INVALID_ENUM, "WebGL 1 BASE_LEVEL");
+});

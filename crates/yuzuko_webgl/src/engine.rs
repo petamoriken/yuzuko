@@ -4774,6 +4774,10 @@ mod tests {
     webgl2.bind_framebuffer(0x8D40, framebuffer);
     webgl2.framebuffer_texture_2d(0x8D40, 0x8CE0, 0x0DE1, texture, 1);
     assert_eq!(webgl2.error(), 0);
+    // ES 3.0 §4.4.4.2: a level other than the base needs a mipmap-complete
+    // texture.
+    assert_eq!(webgl2.check_framebuffer_status(0x8D40), 0x8CD6);
+    webgl2.tex_image_2d(0x0DE1, 2, [1, 1], RGBA, &[0u8; 4]);
     assert_eq!(webgl2.check_framebuffer_status(0x8D40), 0x8CD5);
     webgl2.hint(0x8B8B, 0x1101);
     assert_eq!(webgl2.error(), 0);

@@ -4197,20 +4197,23 @@ impl Engine {
       else {
         continue;
       };
-      if !attached.contains(&Some(texture_key)) {
-        continue;
-      }
       let sample = self.sampler_for_unit(unit).map(|(state, _)| state);
-      let complete =
-        self.draw.textures.get(texture_key).is_some_and(|texture| {
-          texture.is_complete(
-            self.version,
-            self.caps.texture_half_float_linear,
-            self.caps.texture_float_linear && self.float32_filterable,
-            sample,
-          )
-        });
-      if complete {
+      let Some(texture) = self.draw.textures.get(texture_key) else {
+        continue;
+      };
+      // ES 3.0 §4.4.3.2: the loop exists only when a complete texture
+      // samples an attached level.
+      let reads_attached = attached.iter().flatten().any(|(key, level)| {
+        *key == texture_key && texture.samples_level(*level, sample)
+      });
+      if reads_attached
+        && texture.is_complete(
+          self.version,
+          self.caps.texture_half_float_linear,
+          self.caps.texture_float_linear && self.float32_filterable,
+          sample,
+        )
+      {
         return true;
       }
     }
