@@ -417,6 +417,35 @@ impl Texture {
     }
   }
 
+  /// One layer of a depth mip as a framebuffer attachment. A 2D image is
+  /// layer 0, a cube face is its layer, and so is a 2D-array layer.
+  fn depth_level(&self, level: u32, layer: u32) -> Option<TextureLevel> {
+    let TexelKind::Depth { stencil } = self.texel else {
+      return None;
+    };
+    let image = self.levels.get(level as usize)?.as_ref()?;
+    if image.width == 0 || image.height == 0 || layer >= image.depth {
+      return None;
+    }
+    let gpu = self.depth_gpu.as_ref()?;
+    let mip = self.gpu_mip(gpu, level)?;
+    Some(TextureLevel {
+      texture: gpu.clone(),
+      view: layer_view(gpu, mip, layer, wgpu::TextureAspect::All),
+      mip_level: mip,
+      depth_slice: None,
+      width: image.width,
+      height: image.height,
+      depth: true,
+      stencil,
+      format: if stencil {
+        wgpu::TextureFormat::Depth32FloatStencil8
+      } else {
+        wgpu::TextureFormat::Depth32Float
+      },
+    })
+  }
+
   /// One mip as a framebuffer attachment. Depth textures attach the depth image.
   pub(crate) fn attachment(&self, level: u32) -> Option<TextureLevel> {
     if self.target == TEXTURE_3D || self.target == TEXTURE_2D_ARRAY {
@@ -426,33 +455,8 @@ impl Texture {
     if image.width == 0 || image.height == 0 {
       return None;
     }
-    if let TexelKind::Depth { stencil } = self.texel {
-      if self.target != TEXTURE_2D {
-        return None;
-      }
-      let gpu = self.depth_gpu.as_ref()?;
-      let mip = self.gpu_mip(gpu, level)?;
-      let view = gpu.create_view(&wgpu::TextureViewDescriptor {
-        base_mip_level: mip,
-        mip_level_count: Some(1),
-        dimension: Some(wgpu::TextureViewDimension::D2),
-        ..Default::default()
-      });
-      return Some(TextureLevel {
-        texture: gpu.clone(),
-        view,
-        mip_level: mip,
-        depth_slice: None,
-        width: image.width,
-        height: image.height,
-        depth: true,
-        stencil,
-        format: if stencil {
-          wgpu::TextureFormat::Depth32FloatStencil8
-        } else {
-          wgpu::TextureFormat::Depth32Float
-        },
-      });
+    if self.texel.is_depth() {
+      return self.depth_level(level, 0);
     }
     let gpu = self.gpu.as_ref()?;
     let mip = self.gpu_mip(gpu, level)?;
@@ -491,10 +495,21 @@ impl Texture {
   ) -> Option<TextureLevel> {
     if self.target != TEXTURE_CUBE_MAP
       || face >= 6
-      || self.texel.is_depth()
       || self.texel.is_compressed()
     {
       return None;
+    }
+    if self.texel.is_depth() {
+      let defined = self
+        .levels
+        .get(level as usize)?
+        .as_ref()
+        .is_some_and(|image| image.faces & (1u8 << face) != 0);
+      return if defined {
+        self.depth_level(level, face)
+      } else {
+        None
+      };
     }
     let image = self.levels.get(level as usize)?.as_ref()?;
     if image.width == 0 || image.height == 0 || image.faces & (1u8 << face) == 0
@@ -531,8 +546,7 @@ impl Texture {
 
   /// Whether one color layer of this image may be attached.
   ///
-  /// A texture that is not a 2D array, including a 3D texture, and a depth
-  /// image, are `INVALID_OPERATION`. A defined level whose depth does not
+  /// A texture that is not a 2D array or a 3D texture is `INVALID_OPERATION`. A defined level whose depth does not
   /// include `layer` is `INVALID_VALUE`. An undefined level inside the mip
   /// limit is stored and fails completeness later.
   pub(crate) fn layer_attachment(
@@ -542,7 +556,7 @@ impl Texture {
   ) -> Result<(), u32> {
     const INVALID_VALUE: u32 = 0x0501;
     const INVALID_OPERATION: u32 = 0x0502;
-    if !self.layered() || self.texel.is_depth() {
+    if !self.layered() {
       return Err(INVALID_OPERATION);
     }
     if let Some(depth) = self
@@ -567,8 +581,11 @@ impl Texture {
     level: u32,
     layer: u32,
   ) -> Option<TextureLevel> {
-    if !self.layered() || self.texel.is_depth() || self.texel.is_compressed() {
+    if !self.layered() || self.texel.is_compressed() {
       return None;
+    }
+    if self.texel.is_depth() {
+      return self.depth_level(level, layer);
     }
     let image = self.levels.get(level as usize)?.as_ref()?;
     if image.width == 0 || image.height == 0 || layer >= image.depth {
@@ -4303,7 +4320,7 @@ fn depth_attachment_texture(
   let TexelKind::Depth { stencil } = texture.texel else {
     return None;
   };
-  if texture.target != TEXTURE_2D || mips == 0 {
+  if texture.target == TEXTURE_3D || mips == 0 {
     return None;
   }
   let base = texture.levels.get(texture.gpu_base as usize)?.as_ref()?;
@@ -4320,7 +4337,7 @@ fn depth_attachment_texture(
     size: wgpu::Extent3d {
       width: base.width,
       height: base.height,
-      depth_or_array_layers: 1,
+      depth_or_array_layers: base.depth.max(1),
     },
     mip_level_count: mips,
     sample_count: 1,
@@ -4557,9 +4574,6 @@ impl Engine {
     let TexelKind::Depth { stencil } = texture.texel else {
       return None;
     };
-    if texture.target != TEXTURE_2D {
-      return None;
-    }
     let sample_tex = texture.gpu.clone()?;
     let depth_tex = texture.depth_gpu.clone()?;
     let count = sample_tex.mip_level_count() as usize;
@@ -4572,14 +4586,18 @@ impl Engine {
         continue;
       }
       let mip = mip as u32;
-      mips.push(DepthMip {
-        sample: mip_view(&sample_tex, mip, wgpu::TextureAspect::All),
-        depth_attach: mip_view(&depth_tex, mip, wgpu::TextureAspect::All),
-        depth_sample: mip_view(&depth_tex, mip, wgpu::TextureAspect::DepthOnly),
-        width: image.width,
-        height: image.height,
-        tag,
-      });
+      // Each cube face and array layer is its own image.
+      for layer in 0..image.depth {
+        use wgpu::TextureAspect::{All, DepthOnly};
+        mips.push(DepthMip {
+          sample: layer_view(&sample_tex, mip, layer, All),
+          depth_attach: layer_view(&depth_tex, mip, layer, All),
+          depth_sample: layer_view(&depth_tex, mip, layer, DepthOnly),
+          width: image.width,
+          height: image.height,
+          tag,
+        });
+      }
     }
     if mips.is_empty() { None } else { Some(mips) }
   }
@@ -4849,14 +4867,18 @@ impl Engine {
   }
 }
 
-fn mip_view(
+/// A 2D view of one layer of one mip.
+fn layer_view(
   texture: &wgpu::Texture,
-  level: u32,
+  mip: u32,
+  layer: u32,
   aspect: wgpu::TextureAspect,
 ) -> wgpu::TextureView {
   texture.create_view(&wgpu::TextureViewDescriptor {
-    base_mip_level: level,
+    base_mip_level: mip,
     mip_level_count: Some(1),
+    base_array_layer: layer,
+    array_layer_count: Some(1),
     dimension: Some(wgpu::TextureViewDimension::D2),
     aspect,
     ..Default::default()

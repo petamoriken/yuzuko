@@ -67,35 +67,6 @@ fn attachment_list(framebuffer: &Framebuffer) -> [Option<Attachment>; 6] {
   ]
 }
 
-fn same_attachment(
-  left: Option<Attachment>,
-  right: Option<Attachment>,
-) -> bool {
-  match (left, right) {
-    (
-      Some(Attachment::Texture {
-        texture: left_texture,
-        level: left_level,
-        layer: left_layer,
-      }),
-      Some(Attachment::Texture {
-        texture: right_texture,
-        level: right_level,
-        layer: right_layer,
-      }),
-    ) => {
-      left_texture == right_texture
-        && left_level == right_level
-        && left_layer == right_layer
-    }
-    (
-      Some(Attachment::Renderbuffer(left)),
-      Some(Attachment::Renderbuffer(right)),
-    ) => left == right,
-    _ => false,
-  }
-}
-
 fn renderbuffer_color_sized(format: u32) -> u32 {
   match format {
     RGBA4 | RGB5_A1 | RGB565 | RGB8 | RGBA8 | SRGB8_ALPHA8 | RGBA16F
@@ -916,7 +887,16 @@ impl Engine {
           Some(Ok(framebuffer.colors[index]))
         }
       } else if attachment == DEPTH_STENCIL_ATTACHMENT {
-        if same_attachment(framebuffer.depth, framebuffer.stencil) {
+        // ES 3.0 §6.1.13: only different objects are an error. Two layers
+        // of one texture report that texture.
+        let object = |attachment: Option<Attachment>| {
+          attachment.map(|attachment| {
+            let (kind, id, _, _) = attachment_image(attachment);
+            (kind, id)
+          })
+        };
+        let depth = object(framebuffer.depth);
+        if depth.is_some() && depth == object(framebuffer.stencil) {
           Some(Ok(framebuffer.depth))
         } else {
           None
@@ -1199,6 +1179,14 @@ impl Engine {
       }
       color_format = Some(image.format);
       resolved.push((image.width, image.height, image.samples));
+    }
+    // WebGL 2 §5.14.3: depth and stencil attachments, when both are
+    // present, are the same image.
+    if self.version >= 2
+      && let (Some(depth), Some(stencil)) = (depth, stencil)
+      && attachment_image(depth) != attachment_image(stencil)
+    {
+      return FRAMEBUFFER_UNSUPPORTED;
     }
     for attachment in depth.iter().chain(stencil.iter()) {
       let Some(image) = self.resolve(attachment) else {

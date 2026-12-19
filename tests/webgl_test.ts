@@ -5182,3 +5182,108 @@ Yuzuko.test("an integer cube reads the face and level a direction picks", () => 
   gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
   assert(sample(faces[0] ?? "", "1.0") === 1, "NEAREST");
 });
+
+Yuzuko.test("a depth 2D-array layer is a depth attachment", () => {
+  const gl = new OffscreenCanvas(1, 1).getContext("webgl2");
+  assert(gl, "context");
+  const color = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, color);
+  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, 1, 1);
+  const depth = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D_ARRAY, depth);
+  gl.texImage3D(
+    gl.TEXTURE_2D_ARRAY,
+    0,
+    gl.DEPTH_COMPONENT32F,
+    1,
+    1,
+    2,
+    0,
+    gl.DEPTH_COMPONENT,
+    gl.FLOAT,
+    null,
+  );
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  const framebuffer = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+  gl.framebufferTexture2D(
+    gl.FRAMEBUFFER,
+    gl.COLOR_ATTACHMENT0,
+    gl.TEXTURE_2D,
+    color,
+    0,
+  );
+  gl.framebufferTextureLayer(
+    gl.FRAMEBUFFER,
+    gl.DEPTH_ATTACHMENT,
+    depth,
+    0,
+    1,
+  );
+  assert(gl.getError() === gl.NO_ERROR, "attach");
+  assert(
+    gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE,
+    "complete",
+  );
+  gl.clearDepth(0.5);
+  gl.clear(gl.DEPTH_BUFFER_BIT);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  // Only layer 1 holds the cleared depth.
+  const sample = (layer: number) => {
+    gl.useProgram(
+      link(
+        gl,
+        "#version 300 es\nvoid main() { gl_Position = vec4(0, 0, 0, 1); gl_PointSize = 1.0; }",
+        `#version 300 es\nprecision mediump float;\nuniform mediump sampler2DArray t;\nout vec4 o;\nvoid main() { o = texture(t, vec3(0.5, 0.5, ${layer}.0)); }`,
+      ),
+    );
+    gl.drawArrays(gl.POINTS, 0, 1);
+    return read(gl, 1, 1)[0] ?? -1;
+  };
+  assert(Math.abs(sample(1) - 128) <= 1, "layer 1");
+  assert(sample(0) === 0, "layer 0");
+  // Depth and stencil attachments of different images are unsupported.
+  const stencil = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D_ARRAY, stencil);
+  gl.texImage3D(
+    gl.TEXTURE_2D_ARRAY,
+    0,
+    gl.DEPTH24_STENCIL8,
+    1,
+    1,
+    2,
+    0,
+    gl.DEPTH_STENCIL,
+    gl.UNSIGNED_INT_24_8,
+    null,
+  );
+  gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+  gl.framebufferTextureLayer(
+    gl.FRAMEBUFFER,
+    gl.DEPTH_ATTACHMENT,
+    stencil,
+    0,
+    0,
+  );
+  gl.framebufferTextureLayer(
+    gl.FRAMEBUFFER,
+    gl.STENCIL_ATTACHMENT,
+    stencil,
+    0,
+    1,
+  );
+  assert(
+    gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_UNSUPPORTED,
+    "different layers",
+  );
+  assert(
+    gl.getFramebufferAttachmentParameter(
+      gl.FRAMEBUFFER,
+      gl.DEPTH_STENCIL_ATTACHMENT,
+      gl.FRAMEBUFFER_ATTACHMENT_OBJECT_NAME,
+    ) === stencil,
+    "same object",
+  );
+  assert(gl.getError() === gl.NO_ERROR, "error");
+});
