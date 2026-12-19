@@ -88,6 +88,9 @@ pub struct Timer {
   /// is stored even when the value is `undefined`, so a timer scheduled
   /// outside a span does not observe a span that is active when it fires.
   pub continuation: Option<v8::Global<v8::Value>>,
+  /// HTML timer nesting level of the task that runs this timer: one more
+  /// than the level of the task that scheduled it.
+  pub nesting: u32,
 }
 
 /// Which global this isolate is hosting.
@@ -136,7 +139,10 @@ pub struct HostState {
   pub timers: Vec<Timer>,
   pub timer_generation: HashMap<i32, u32>,
   pub next_timer_id: i32,
+  /// Timer nesting level of the running task, or 0 outside a timer task.
   pub timer_nesting: u32,
+  /// A timer ran since the last completed job.
+  pub timer_ran_last: bool,
   /// Ids that must not keep the event loop alive.
   ///
   /// A timer is referenced unless its id is in this set. `fire` removes the
@@ -219,6 +225,7 @@ impl HostState {
       timer_generation: HashMap::new(),
       next_timer_id: 0,
       timer_nesting: 0,
+      timer_ran_last: false,
       timer_unref: HashSet::new(),
       firing_timers: HashSet::new(),
       time_origin,

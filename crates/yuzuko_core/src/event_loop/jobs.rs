@@ -217,6 +217,7 @@ pub fn poll(scope: &mut v8::PinScope) -> bool {
   let Some((id, value)) = host::queue().pop_job() else {
     return false;
   };
+  host::with_mut(|state| state.timer_ran_last = false);
   let callback = CALLBACKS.with(|callbacks| callbacks.borrow_mut().remove(&id));
   if let Some(callback) = callback {
     let ptr = scope as *mut v8::PinScope as *mut ();

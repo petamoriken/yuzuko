@@ -91,6 +91,11 @@ pub fn next_wait() -> Option<Duration> {
 }
 
 pub fn poll_due() -> Option<Timer> {
+  // Timers do not starve completed jobs. A chain of zero-delay timers that
+  // waits on a job's result would otherwise never let the job run.
+  if host::with(|state| state.timer_ran_last) && host::queue().jobs_ready() {
+    return None;
+  }
   take_due(|_| true)
 }
 
@@ -134,9 +139,12 @@ pub fn fire(scope: &mut v8::PinScope, mut timer: Timer) {
     scope.set_continuation_preserved_embedder_data(value);
     previous
   });
-  host::with_mut(|state| {
-    state.timer_nesting += 1;
+  // HTML §8.6: the callback runs at the timer's nesting level. A timer
+  // scheduled from the microtask checkpoint after it does not inherit it.
+  let outer = host::with_mut(|state| {
     state.firing_timers.insert(timer.id);
+    state.timer_ran_last = true;
+    std::mem::replace(&mut state.timer_nesting, timer.nesting)
   });
   {
     v8::tc_scope!(let tc, scope);
@@ -203,15 +211,16 @@ pub fn fire(scope: &mut v8::PinScope, mut timer: Timer) {
     let value = v8::Local::new(scope, previous);
     scope.set_continuation_preserved_embedder_data(value);
   }
-  let nesting = host::with(|state| state.timer_nesting);
   host::with_mut(|state| {
     state.firing_timers.remove(&timer.id);
-    state.timer_nesting = state.timer_nesting.saturating_sub(1);
+    state.timer_nesting = outer;
     let current = state.timer_generation.get(&timer.id).copied().unwrap_or(0);
     if let Some(repeat_ms) = timer.repeat_ms
       && current == timer.generation
     {
-      let delay = clamp_delay(repeat_ms, nesting);
+      // Each repeat is scheduled from the previous one's task.
+      let delay = clamp_delay(repeat_ms, timer.nesting);
+      timer.nesting = timer.nesting.saturating_add(1);
       timer.when = Instant::now() + duration_from_ms(delay);
       state.timers.push(timer);
     } else {
@@ -312,6 +321,7 @@ pub fn schedule_host(
       args: Vec::new(),
       owner: None,
       continuation: None,
+      nesting: state.timer_nesting.saturating_add(1),
     });
     id
   })
@@ -405,6 +415,7 @@ pub fn schedule_rejection_flush() {
       args: Vec::new(),
       owner: None,
       continuation: None,
+      nesting: state.timer_nesting.saturating_add(1),
     });
   });
 }
@@ -477,6 +488,7 @@ fn enqueue_function(
       args,
       owner,
       continuation,
+      nesting: state.timer_nesting.saturating_add(1),
     });
   });
 }
@@ -515,6 +527,7 @@ fn schedule(
       args: extra,
       owner,
       continuation,
+      nesting: state.timer_nesting.saturating_add(1),
     });
     id
   });

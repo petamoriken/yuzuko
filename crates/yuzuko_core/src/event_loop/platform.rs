@@ -115,6 +115,12 @@ impl TaskQueue {
     jobs.urgent.pop_front().or_else(|| jobs.ready.pop_front())
   }
 
+  /// A completed job is waiting to run.
+  pub fn jobs_ready(&self) -> bool {
+    let jobs = self.jobs.lock().expect("job queue");
+    !jobs.urgent.is_empty() || !jobs.ready.is_empty()
+  }
+
   pub fn jobs_pending(&self) -> bool {
     let jobs = self.jobs.lock().expect("job queue");
     self.job_count.load(Ordering::SeqCst) > 0
