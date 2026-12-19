@@ -472,6 +472,65 @@ Yuzuko.test("buffer writes and disabled attributes reach the next draw", () => {
   assert(gl.getError() === gl.NO_ERROR, "error");
 });
 
+Yuzuko.test("draws before a read keep their own uniforms and indices", () => {
+  const gl = new OffscreenCanvas(4, 1).getContext("webgl");
+  assert(gl, "context");
+  const program = link(
+    gl,
+    "attribute vec2 a_pos;\nattribute vec4 a_color;\nvarying vec4 v_color;\n"
+      + "void main(){ v_color = a_color; gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+    "precision mediump float;\nuniform vec4 u_tint;\nvarying vec4 v_color;\n"
+      + "void main(){ gl_FragColor = v_color + u_tint; }\n",
+  );
+  const positions = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, positions);
+  gl.bufferData(
+    gl.ARRAY_BUFFER,
+    new Float32Array([...TRIANGLE, ...TRIANGLE]),
+    gl.STATIC_DRAW,
+  );
+  const position = gl.getAttribLocation(program, "a_pos");
+  gl.vertexAttribPointer(position, 2, gl.FLOAT, false, 0, 0);
+  gl.enableVertexAttribArray(position);
+  const colors = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, colors);
+  gl.bufferData(
+    gl.ARRAY_BUFFER,
+    new Float32Array([
+      ...Array(3).fill([1, 0, 0, 1]).flat(),
+      ...Array(3).fill([0, 1, 0, 1]).flat(),
+    ]),
+    gl.STATIC_DRAW,
+  );
+  const color = gl.getAttribLocation(program, "a_color");
+  gl.vertexAttribPointer(color, 4, gl.FLOAT, false, 0, 0);
+  gl.enableVertexAttribArray(color);
+  const tint = gl.getUniformLocation(program, "u_tint");
+  const indices = gl.createBuffer();
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indices);
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, bytes([0, 1, 2]), gl.DYNAMIC_DRAW);
+  gl.enable(gl.SCISSOR_TEST);
+  // No call between these draws reads the drawing buffer.
+  const steps: [number, number[], number[]][] = [
+    [0, [0, 0, 0, 0], [0, 1, 2]],
+    [1, [0, 0, 1, 0], [0, 1, 2]],
+    [2, [0, 0, 0, 0], [3, 4, 5]],
+    [3, [0, 0, 1, 0], [3, 4, 5]],
+  ];
+  for (const [x, value, elements] of steps) {
+    gl.scissor(x, 0, 1, 1);
+    gl.uniform4fv(tint, value);
+    gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER, 0, bytes(elements));
+    gl.drawElements(gl.TRIANGLES, 3, gl.UNSIGNED_BYTE, 0);
+  }
+  equal(
+    read(gl, 4, 1),
+    [255, 0, 0, 255, 255, 0, 255, 255, 0, 255, 0, 255, 0, 255, 255, 255],
+    "each draw",
+  );
+  assert(gl.getError() === gl.NO_ERROR, "error");
+});
+
 Yuzuko.test("drawElements keeps clip Z of -1 and 1", () => {
   const gl = new OffscreenCanvas(1, 1).getContext("webgl");
   assert(gl, "context");

@@ -1149,7 +1149,7 @@ impl Engine {
       return;
     };
     let device = self.device.clone();
-    let queue = self.queue.clone();
+    let queue = self.queue();
     let Some(texture) = self.draw.textures.get_mut(key) else {
       self.set_error(INVALID_OPERATION);
       return;
@@ -1733,7 +1733,7 @@ impl Engine {
     };
     let version = self.version;
     let device = self.device.clone();
-    let queue = self.queue.clone();
+    let queue = self.queue();
     let float_linear =
       self.caps.texture_float_linear && self.float32_filterable;
     let Some(texture) = self.draw.textures.get_mut(key) else {
@@ -2221,7 +2221,7 @@ impl Engine {
       }
     };
     let device = self.device.clone();
-    let queue = self.queue.clone();
+    let queue = self.queue();
     let sync_depth = {
       let Some(texture) = self.draw.textures.get_mut(key) else {
         self.set_error(INVALID_OPERATION);
@@ -2377,7 +2377,7 @@ impl Engine {
     }
     let bytes = kind.bytes() as usize;
     let device = self.device.clone();
-    let queue = self.queue.clone();
+    let queue = self.queue();
     let Some(texture) = self.draw.textures.get_mut(key) else {
       self.set_error(INVALID_OPERATION);
       return;
@@ -2484,7 +2484,7 @@ impl Engine {
       return;
     }
     let device = self.device.clone();
-    let queue = self.queue.clone();
+    let queue = self.queue();
     let Some(texture) = self.draw.textures.get_mut(key) else {
       self.set_error(INVALID_OPERATION);
       return;
@@ -2685,7 +2685,7 @@ impl Engine {
       return;
     };
     let device = self.device.clone();
-    let queue = self.queue.clone();
+    let queue = self.queue();
     let Some(texture) = self.draw.textures.get_mut(key) else {
       self.set_error(INVALID_OPERATION);
       return;
@@ -2774,7 +2774,7 @@ impl Engine {
       return;
     }
     let device = self.device.clone();
-    let queue = self.queue.clone();
+    let queue = self.queue();
     let Some(texture) = self.draw.textures.get_mut(key) else {
       self.set_error(INVALID_OPERATION);
       return;
@@ -4734,7 +4734,7 @@ impl Engine {
       pass.set_scissor_rect(0, 0, mip.width, mip.height);
       pass.draw(0..3, 0..1);
     }
-    self.queue.submit([encoder.finish()]);
+    self.queue().submit([encoder.finish()]);
     crate::gpu::poll(&self.device);
   }
 
@@ -4790,7 +4790,7 @@ impl Engine {
       pass.set_scissor_rect(0, 0, mip.width, mip.height);
       pass.draw(0..3, 0..1);
     }
-    self.queue.submit([encoder.finish()]);
+    self.queue().submit([encoder.finish()]);
     crate::gpu::poll(&self.device);
   }
 

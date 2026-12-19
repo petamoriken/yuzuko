@@ -8,6 +8,8 @@ use crate::gpu::{self, Gpu};
 pub const COLOR_BUFFER_BIT: u32 = 0x00004000;
 pub const DEPTH_BUFFER_BIT: u32 = 0x00000100;
 pub const STENCIL_BUFFER_BIT: u32 = 0x00000400;
+/// Draws recorded into one command buffer before it is submitted.
+const DRAW_BATCH: u32 = 256;
 const NO_ERROR: u32 = 0;
 const INVALID_ENUM: u32 = 0x0500;
 const INVALID_VALUE: u32 = 0x0501;
@@ -166,7 +168,15 @@ pub struct Engine {
   /// Generations copied to the owning window. A present ack names one of them.
   present_serial: u64,
   pub(crate) device: wgpu::Device,
-  pub(crate) queue: wgpu::Queue,
+  /// Reach it through `queue()`, which submits the recorded draws first.
+  gpu_queue: wgpu::Queue,
+  /// Draws recorded since the last submit. Every other submit, queue write,
+  /// and device wait submits these first, so the GPU still runs commands
+  /// in call order.
+  pending: Option<wgpu::CommandEncoder>,
+  pending_draws: u32,
+  /// The last submit of recorded draws. The next one waits for it.
+  last_batch: Option<wgpu::SubmissionIndex>,
   pub(crate) color: Option<wgpu::Texture>,
   pub(crate) color_view: Option<wgpu::TextureView>,
   pub(crate) depth: Option<wgpu::Texture>,
@@ -301,7 +311,10 @@ impl Engine {
       color_dirty: false,
       present_serial: 0,
       device: gpu.device,
-      queue: gpu.queue,
+      gpu_queue: gpu.queue,
+      pending: None,
+      pending_draws: 0,
+      last_batch: None,
       color: None,
       color_view: None,
       depth: None,
@@ -392,6 +405,63 @@ impl Engine {
     self.forgotten.push((kind, id));
   }
 
+  /// The queue, after the recorded draws are submitted, so a write or a submit
+  /// through it runs after them.
+  pub(crate) fn queue(&mut self) -> wgpu::Queue {
+    self.flush_draws();
+    self.gpu_queue.clone()
+  }
+
+  /// The encoder that records draws until the next submit.
+  pub(crate) fn pending_encoder(&mut self) -> &mut wgpu::CommandEncoder {
+    let device = &self.device;
+    self.pending.get_or_insert_with(|| {
+      device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("yuzuko-webgl-draws"),
+      })
+    })
+  }
+
+  /// The encoder for the next draw. Give it back with `record_draw`.
+  pub(crate) fn take_encoder(&mut self) -> wgpu::CommandEncoder {
+    match self.pending.take() {
+      Some(encoder) => encoder,
+      None => {
+        self
+          .device
+          .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("yuzuko-webgl-draws"),
+          })
+      }
+    }
+  }
+
+  /// Keeps an encoder that recorded one more draw, and submits once a batch
+  /// is full.
+  pub(crate) fn record_draw(&mut self, encoder: wgpu::CommandEncoder) {
+    self.pending = Some(encoder);
+    self.pending_draws += 1;
+    if self.pending_draws >= DRAW_BATCH {
+      self.flush_draws();
+    }
+  }
+
+  /// Submits the recorded draws. The CPU then waits for the batch before, so
+  /// it records at most one batch ahead of the GPU.
+  pub(crate) fn flush_draws(&mut self) {
+    let Some(encoder) = self.pending.take() else {
+      return;
+    };
+    self.pending_draws = 0;
+    let index = self.gpu_queue.submit([encoder.finish()]);
+    if let Some(previous) = self.last_batch.replace(index) {
+      let _ = self.device.poll(wgpu::PollType::Wait {
+        submission_index: Some(previous),
+        timeout: None,
+      });
+    }
+  }
+
   /// Clears color, and depth and stencil when the drawing buffer has them.
   ///
   /// This is the `preserveDrawingBuffer: false` discard. It does not mark the
@@ -438,7 +508,7 @@ impl Engine {
       },
       texture.size(),
     );
-    self.queue.submit([encoder.finish()]);
+    self.queue().submit([encoder.finish()]);
     let slice = buffer.slice(..);
     let (sender, receiver) = std::sync::mpsc::channel();
     slice.map_async(wgpu::MapMode::Read, move |result| {
@@ -1310,7 +1380,7 @@ impl Engine {
       _ => 1,
     };
     bytes[16..20].copy_from_slice(&depth.to_le_bytes());
-    self.queue.write_buffer(&self.clear_buffer, 0, &bytes);
+    self.queue().write_buffer(&self.clear_buffer, 0, &bytes);
     let key = ClearKey {
       colors: shader,
       mask,
@@ -1369,7 +1439,7 @@ impl Engine {
       }
       pass.draw(0..3, 0..1);
     }
-    self.queue.submit([encoder.finish()]);
+    self.queue().submit([encoder.finish()]);
     gpu::poll(&self.device);
     if color_bit && drawing_buffer {
       self.note_default_framebuffer();
@@ -1709,7 +1779,7 @@ impl Engine {
         depth_or_array_layers: 1,
       },
     );
-    self.queue.submit([encoder.finish()]);
+    self.queue().submit([encoder.finish()]);
     let slice = buffer.slice(..);
     let (sender, receiver) = std::sync::mpsc::channel();
     slice.map_async(wgpu::MapMode::Read, move |result| {
@@ -1863,7 +1933,7 @@ impl Engine {
         multiview_mask: None,
       });
     }
-    self.queue.submit([encoder.finish()]);
+    self.queue().submit([encoder.finish()]);
     gpu::poll(&self.device);
   }
 

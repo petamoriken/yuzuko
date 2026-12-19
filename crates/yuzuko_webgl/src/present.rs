@@ -120,6 +120,8 @@ fn stage_local(
   target: PresentTarget,
 ) -> Option<Staged> {
   host::with_engine(id, |engine| {
+    // The window blits or copies the drawing buffer after the recorded draws.
+    engine.flush_draws();
     let style = canvas_style(id);
     let source_width = engine.width;
     let source_height = engine.height;

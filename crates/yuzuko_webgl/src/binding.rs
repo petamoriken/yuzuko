@@ -137,7 +137,10 @@ pub(crate) fn color_mask(
 }
 
 pub(crate) fn finish(id: u64) {
-  let _ = host::with_engine(id, |engine| crate::gpu::poll(&engine.device));
+  let _ = host::with_engine(id, |engine| {
+    engine.flush_draws();
+    crate::gpu::poll(&engine.device);
+  });
 }
 
 pub(crate) fn flush(id: u64) {

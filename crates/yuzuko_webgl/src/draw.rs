@@ -1,6 +1,7 @@
 //! Draw state. Setters stay on the CPU until `draw_arrays` or `draw_elements`.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use slotmap::{Key, KeyData, SlotMap, new_key_type};
 
@@ -110,8 +111,10 @@ struct Linked {
   dirty: bool,
   uniforms: Vec<Uni>,
   inputs: Vec<IoVar>,
+  /// `inputs` with each matrix split into its columns, as a draw reads them.
+  attrib_inputs: Rc<[IoVar]>,
   frag_outputs: Vec<IoVar>,
-  plan: Plan,
+  plan: Rc<Plan>,
   sampler_units: Vec<i32>,
   block_bindings: Vec<u32>,
   /// Data size and stages of each uniform block.
@@ -124,11 +127,11 @@ struct Linked {
   /// The vertex shader uses `gl_InstanceID`.
   instance_id: bool,
   /// Desktop GLSL 450 vertex shader, after the point-sprite rewrite.
-  vs_source: String,
+  vs_source: Rc<str>,
   /// Locations of inputs the vertex shader declares and does not read.
   /// Their attribute type is not checked.
-  inactive_inputs: Vec<u32>,
-  feedback: crate::feedback::Resolved,
+  inactive_inputs: Rc<[u32]>,
+  feedback: Rc<crate::feedback::Resolved>,
   /// Byte offsets of `gl_DepthRange.near`, `.far`, and `.diff` in `shadow`.
   depth_range: Vec<(u32, DepthField)>,
 }
@@ -1432,9 +1435,10 @@ impl Engine {
         .filter(|input| identifier_count(&vs_source, &input.name) == 1)
         .map(|input| input.location)
         .collect(),
+      attrib_inputs: expand_matrix_attributes(&vs_rewritten.inputs).into(),
       inputs: vs_rewritten.inputs,
       frag_outputs: fs_rewritten.outputs,
-      plan,
+      plan: Rc::new(plan),
       sampler_units,
       block_bindings,
       block_info,
@@ -1442,8 +1446,8 @@ impl Engine {
       draw_mask: fs_rewritten.draw_mask,
       vertex_id: vs_rewritten.vertex_id,
       instance_id: vs_rewritten.instance_id,
-      vs_source,
-      feedback,
+      vs_source: vs_source.into(),
+      feedback: Rc::new(feedback),
       depth_range,
     });
   }
@@ -1912,7 +1916,7 @@ impl Engine {
     }
     let indices: Vec<u32> =
       (first as u32..first as u32 + count as u32).collect();
-    self.draw_assembled(mode, indices, instances as u32);
+    self.draw_assembled(mode, indices, instances as u32, None);
   }
 
   pub fn draw_elements(
@@ -2016,7 +2020,16 @@ impl Engine {
       };
       indices.push(value);
     }
-    self.draw_assembled(mode, indices, instances as u32);
+    self.draw_assembled(
+      mode,
+      indices,
+      instances as u32,
+      Some(ElementRead {
+        buffer: buffer_key,
+        offset: offset as u64,
+        type_,
+      }),
+    );
   }
 
   pub fn multi_draw(&mut self, call: MultiDraw) {
@@ -2923,7 +2936,14 @@ impl Engine {
     record.validated = record.link_ok;
   }
 
-  fn draw_assembled(&mut self, mode: u32, indices: Vec<u32>, instances: u32) {
+  /// `elements` is the element buffer range `indices` came from.
+  fn draw_assembled(
+    &mut self,
+    mode: u32,
+    indices: Vec<u32>,
+    instances: u32,
+    elements: Option<ElementRead>,
+  ) {
     let Some(assembled) = assemble(mode, &indices) else {
       self.set_error(INVALID_ENUM);
       return;
@@ -2970,7 +2990,7 @@ impl Engine {
       self.set_error(INVALID_OPERATION);
       return;
     };
-    let inputs = expand_matrix_attributes(&linked.inputs);
+    let inputs = linked.attrib_inputs.clone();
     let vs = linked.vs.clone();
     let fs_depth = linked.fs.clone();
     let fs_flat = linked.fs_no_depth.clone();
@@ -2998,19 +3018,42 @@ impl Engine {
           .and_then(|program| program.linked.as_mut()),
       )
     {
-      self.queue.write_buffer(&buffer, 0, &record.shadow);
+      // The copy is recorded with the draws, so a draw recorded earlier keeps
+      // the values it was made with.
       record.dirty = false;
+      let staging = (!record.shadow.is_empty()).then(|| {
+        upload_bytes(&self.device, &record.shadow, wgpu::BufferUsages::COPY_SRC)
+      });
+      if let Some(staging) = staging {
+        let size = staging.size();
+        self
+          .pending_encoder()
+          .copy_buffer_to_buffer(&staging, 0, &buffer, 0, size);
+      }
     }
     // The stencil side and transform feedback read the fetched vertices.
     let keep_data =
       self.draw.stencil_test || self.active_feedback_key().is_some();
-    // The first element when this draw reads `first..first + n` in order.
-    let in_order = assembled.first().copied().filter(|&first| {
-      assembled
-        .iter()
-        .enumerate()
-        .all(|(at, &index)| index == first.wrapping_add(at as u32))
-    });
+    // Indices read from an element buffer, or `first..first + n` when this
+    // draw reads its vertices in order.
+    let order = match elements {
+      Some(read) => Some(VertexOrder::Elements {
+        buffer: read.buffer,
+        offset: read.offset,
+        type_: read.type_,
+        mode,
+      }),
+      None => assembled
+        .first()
+        .copied()
+        .filter(|&first| {
+          assembled
+            .iter()
+            .enumerate()
+            .all(|(at, &index)| index == first.wrapping_add(at as u32))
+        })
+        .map(|first| VertexOrder::Range { first }),
+    };
     let attribs = self.draw.vao.attribs;
     let current = self.draw.current;
     // An enabled attribute with no buffer fails the draw even when the
@@ -3025,7 +3068,7 @@ impl Engine {
     }
     let mut steps = [255u8; MAX_ATTRIBS];
     let mut fetched = Vec::new();
-    for input in &inputs {
+    for input in inputs.iter() {
       let location = input.location as usize;
       if location >= MAX_ATTRIBS {
         self.set_error(INVALID_OPERATION);
@@ -3070,18 +3113,18 @@ impl Engine {
       }
       // A `FLOAT` attribute read by a float input is copied as bytes. This is
       // the common case, and a draw of a large mesh spends its time here.
-      // Vertices read in order are uploaded once and reused until the buffer
-      // changes, unless this draw also reads them on the CPU.
+      // Vertices read in order or through an element buffer are uploaded once
+      // and reused until either buffer changes, unless this draw also reads
+      // them on the CPU.
       if attrib.enabled && attrib.type_ == FLOAT && !integer_shader {
-        let cache_key = match (instanced || keep_data, in_order, attrib.buffer)
-        {
-          (false, Some(first), Some(buffer)) => Some(VertexCacheKey {
+        let cache_key = match (instanced || keep_data, order, attrib.buffer) {
+          (false, Some(order), Some(buffer)) => Some(VertexCacheKey {
             buffer,
             offset: attrib.offset,
             stride: attrib.stride,
             size: attrib.size,
             components: shader_components,
-            first,
+            order,
             count,
           }),
           _ => None,
@@ -3465,10 +3508,7 @@ impl Engine {
     } else {
       None
     };
-    let mut encoder =
-      device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("yuzuko-webgl-draw"),
-      });
+    let mut encoder = self.take_encoder();
     {
       let depth = images.depth.as_ref().map(|view| {
         wgpu::RenderPassDepthStencilAttachment {
@@ -3572,15 +3612,14 @@ impl Engine {
       resolve_buffer = Some(resolve);
       read_buffer = Some(read);
     }
-    self.queue.submit([encoder.finish()]);
+    self.record_draw(encoder);
     if self.draw.draw_fbo.is_none() {
       self.note_default_framebuffer();
     }
     if let Some(read) = &read_buffer {
+      self.flush_draws();
       let samples = crate::query::map_sample_count(&self.device, read);
       self.record_occlusion_samples(samples.unwrap_or(0));
-    } else {
-      crate::gpu::poll(&self.device);
     }
     drop(resolve_buffer);
     if wrote_depth {
@@ -3700,18 +3739,15 @@ impl Engine {
       (Some(layout), Some(group)) => Some((layout, group)),
       _ => None,
     };
-    let captured = match crate::feedback::execute(
-      draw.device,
-      &self.queue,
-      &built,
-      uniforms,
-    ) {
-      Ok(captured) => captured,
-      Err(_) => {
-        self.set_error(INVALID_OPERATION);
-        return false;
-      }
-    };
+    let queue = self.queue();
+    let captured =
+      match crate::feedback::execute(draw.device, &queue, &built, uniforms) {
+        Ok(captured) => captured,
+        Err(_) => {
+          self.set_error(INVALID_OPERATION);
+          return false;
+        }
+      };
     self.write_captured(feedback_key, draw.resolved, &captured);
     self.add_primitives_written(fit / primitive);
     true
@@ -4715,14 +4751,9 @@ impl Engine {
       glsl::SamplerClass::Uint => wgpu::TextureFormat::R32Uint,
       glsl::SamplerClass::Float => wgpu::TextureFormat::Rgba8Unorm,
     };
-    let view = solid_view(
-      device,
-      &self.queue,
-      dimension,
-      layers,
-      view_dimension,
-      format,
-    );
+    let queue = self.queue();
+    let view =
+      solid_view(device, &queue, dimension, layers, view_dimension, format);
     let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
       label: Some("yuzuko-webgl-sampler-kind"),
       address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -4747,10 +4778,11 @@ impl Engine {
 
   fn extras(&mut self, device: &wgpu::Device) -> &Extras {
     if self.draw.extras.is_none() {
+      let queue = self.queue();
       self.draw.extras = Some(Extras {
         cube: solid_view(
           device,
-          &self.queue,
+          &queue,
           wgpu::TextureDimension::D2,
           6,
           wgpu::TextureViewDimension::Cube,
@@ -4758,7 +4790,7 @@ impl Engine {
         ),
         d3: solid_view(
           device,
-          &self.queue,
+          &queue,
           wgpu::TextureDimension::D3,
           1,
           wgpu::TextureViewDimension::D3,
@@ -4766,7 +4798,7 @@ impl Engine {
         ),
         array: solid_view(
           device,
-          &self.queue,
+          &queue,
           wgpu::TextureDimension::D2,
           1,
           wgpu::TextureViewDimension::D2Array,
@@ -5422,7 +5454,7 @@ struct Fetched {
   uploaded: Option<wgpu::Buffer>,
 }
 
-/// One `FLOAT` attribute read for the vertices `first..first + count` in order.
+/// One `FLOAT` attribute read for `count` assembled vertices.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct VertexCacheKey {
   buffer: BufferKey,
@@ -5430,8 +5462,30 @@ struct VertexCacheKey {
   stride: i32,
   size: i32,
   components: usize,
-  first: u32,
+  order: VertexOrder,
   count: u32,
+}
+
+/// Which vertices a draw reads, in the order it reads them.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum VertexOrder {
+  /// `first..first + count`.
+  Range { first: u32 },
+  /// The indices at `offset` in an element buffer, assembled for `mode`.
+  Elements {
+    buffer: BufferKey,
+    offset: u64,
+    type_: u32,
+    mode: u32,
+  },
+}
+
+/// The element buffer range a `drawElements` call read its indices from.
+#[derive(Clone, Copy)]
+struct ElementRead {
+  buffer: BufferKey,
+  offset: u64,
+  type_: u32,
 }
 
 /// Converted vertex data that later draws reuse while the WebGL buffer is
@@ -5467,7 +5521,11 @@ impl VertexCache {
     }
     let mut freed = 0;
     self.entries.retain(|key, stored| {
-      let keep = key.buffer != buffer;
+      let keep = key.buffer != buffer
+        && !matches!(
+          key.order,
+          VertexOrder::Elements { buffer: elements, .. } if elements == buffer
+        );
       if !keep {
         freed += stored.size();
       }
@@ -5480,10 +5538,24 @@ impl VertexCache {
 /// A buffer for `data`, mapped at creation. Every component is 4 bytes, so
 /// the data fills it.
 fn upload_vertices(device: &wgpu::Device, data: &[u8]) -> wgpu::Buffer {
+  upload_bytes(
+    device,
+    data,
+    wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+  )
+}
+
+/// A buffer that holds `data`, which is not empty and is a multiple of four
+/// bytes long.
+fn upload_bytes(
+  device: &wgpu::Device,
+  data: &[u8],
+  usage: wgpu::BufferUsages,
+) -> wgpu::Buffer {
   let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-    label: Some("yuzuko-webgl-attrib"),
+    label: Some("yuzuko-webgl-upload"),
     size: data.len() as u64,
-    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+    usage,
     mapped_at_creation: true,
   });
   buffer

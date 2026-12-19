@@ -721,7 +721,7 @@ impl Engine {
         occlusion_query_set: None,
         multiview_mask: None,
       });
-      self.queue.submit([encoder.finish()]);
+      self.queue().submit([encoder.finish()]);
     }
     let Some(renderbuffer) = self.draw.renderbuffers.get_mut(key) else {
       return;
@@ -1913,7 +1913,7 @@ impl Engine {
   }
 
   fn write_texture_rgba(
-    &self,
+    &mut self,
     dest: &BlitImage,
     x: u32,
     y: u32,
@@ -1939,7 +1939,7 @@ impl Engine {
       let to = row * stride as usize;
       padded[to..to + tight].copy_from_slice(&pixels[from..from + tight]);
     }
-    self.queue.write_texture(
+    self.queue().write_texture(
       wgpu::TexelCopyTextureInfo {
         texture: &dest.texture,
         mip_level: dest.mip_level,
@@ -2067,7 +2067,7 @@ impl Engine {
         multiview_mask: None,
       });
     }
-    self.queue.submit([encoder.finish()]);
+    self.queue().submit([encoder.finish()]);
     crate::gpu::poll(&self.device);
   }
 
@@ -2128,7 +2128,7 @@ impl Engine {
         },
       );
     }
-    self.queue.submit([encoder.finish()]);
+    self.queue().submit([encoder.finish()]);
     crate::gpu::poll(&self.device);
   }
 
