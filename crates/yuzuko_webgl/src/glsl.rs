@@ -66,11 +66,12 @@ impl SamplerKind {
   fn image_type_name(self) -> &'static str {
     match (self.class, self.dim) {
       (SamplerClass::Int, SamplerDim::D2) => "itexture2D",
-      (SamplerClass::Int, SamplerDim::Cube) => "itextureCube",
+      // An integer cube is a six-layer array; see `rename_integer_cube`.
+      (SamplerClass::Int, SamplerDim::Cube) => "itexture2DArray",
       (SamplerClass::Int, SamplerDim::D3) => "itexture3D",
       (SamplerClass::Int, SamplerDim::D2Array) => "itexture2DArray",
       (SamplerClass::Uint, SamplerDim::D2) => "utexture2D",
-      (SamplerClass::Uint, SamplerDim::Cube) => "utextureCube",
+      (SamplerClass::Uint, SamplerDim::Cube) => "utexture2DArray",
       (SamplerClass::Uint, SamplerDim::D3) => "utexture3D",
       (SamplerClass::Uint, SamplerDim::D2Array) => "utexture2DArray",
       (_, SamplerDim::D2) => "texture2D",
@@ -717,10 +718,11 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   let needs_negate = lowered.needs_negate;
   let lowered = relax_parameter_qualifiers(lowered.tokens);
   let lowered = split_sampler_parameters(&lowered, input.plan)?;
-  let lowered = rewrite_integer_texture(&lowered);
-  let needs_integer_coord = lowered.iter().any(|token| {
-    matches!(token, Tok::Ident(name) if name == "yz_int_coord" || name == "yz_int_layer")
-  });
+  let lowered =
+    rewrite_integer_texture(&lowered, input.stage == Stage::Fragment);
+  let needs_integer_coord = lowered.iter().any(
+    |token| matches!(token, Tok::Ident(name) if name.starts_with("yz_int_")),
+  );
   let lowered = if input.strip_unmatched {
     strip_unmatched_inputs(&lowered, input.varying_locations)?
   } else {
@@ -921,6 +923,9 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   }
   if needs_integer_coord {
     source.push_str(INTEGER_COORD_HELPERS);
+    if input.stage == Stage::Fragment {
+      source.push_str(INTEGER_LAMBDA_HELPERS);
+    }
   }
   if needs_matrix_comp {
     source.push_str(MATRIX_COMP_HELPERS);
@@ -15635,16 +15640,29 @@ fn frag_data_slot(tokens: &[Tok], index: usize) -> Option<(usize, u32)> {
   Some((close, slot))
 }
 
-/// `texture` on `isampler*` / `usampler*` becomes `texelFetch` at mip 0,
-/// because the shader compiler samples only float images. The coordinate is
-/// scaled by the image size and clamped to the edge. An array layer is
-/// rounded and clamped. An integer cube becomes `ivec4(0)` or `uvec4(0)`, so
-/// a following `.x` still type-checks.
-fn rewrite_integer_texture(tokens: &[Tok]) -> Vec<Tok> {
+/// `texture` and `textureLod` on `isampler*` / `usampler*` become
+/// `texelFetch`, because the shader compiler samples only float images. The
+/// coordinate is scaled by the size of the chosen level and clamped to the
+/// edge. An array layer is rounded and clamped. An integer cube picks the
+/// face and the coordinate on it as OpenGL ES 3.0 table 3.21 does, and reads
+/// that layer of a six-layer array. The level follows the
+/// `NEAREST_MIPMAP_NEAREST` rule of §3.8.11 from `textureLod`'s lod, or in a
+/// fragment shader from the derivatives of the scaled coordinate plus any
+/// bias. A vertex shader's `texture` reads the base level. The bound view
+/// holds only the base level when the min filter has no mipmaps.
+fn rewrite_integer_texture(tokens: &[Tok], fragment: bool) -> Vec<Tok> {
   let mut out = Vec::with_capacity(tokens.len());
   let mut index = 0;
   while index < tokens.len() {
-    if let Some((rewritten, end)) = integer_texture_at(tokens, index) {
+    if let Some((rewritten, end)) = integer_texture_at(tokens, index, fragment)
+    {
+      out.extend(rewritten);
+      index = end;
+      continue;
+    }
+    if let Some((rewritten, end)) =
+      integer_cube_size_at(tokens, index, fragment)
+    {
       out.extend(rewritten);
       index = end;
       continue;
@@ -15652,31 +15670,108 @@ fn rewrite_integer_texture(tokens: &[Tok]) -> Vec<Tok> {
     out.push(tokens[index].clone());
     index += 1;
   }
-  out
+  rename_integer_cube(out)
 }
 
-enum IntegerFetch {
-  Texel(&'static str),
-  Zero(&'static str),
+/// An integer cube is bound as a six-layer 2D array, because the shader
+/// compiler reads integer images only with `texelFetch`, which has no cube
+/// form. The combined constructor names that array.
+fn rename_integer_cube(mut tokens: Vec<Tok>) -> Vec<Tok> {
+  for at in 0..tokens.len() {
+    let Tok::Ident(name) = &tokens[at] else {
+      continue;
+    };
+    let renamed = match name.as_str() {
+      "isamplerCube" => "isampler2DArray",
+      "usamplerCube" => "usampler2DArray",
+      _ => continue,
+    };
+    let call = next_significant(&tokens, at + 1)
+      .is_some_and(|next| matches!(tokens[next], Tok::Sym('(')));
+    if call {
+      tokens[at] = Tok::Ident(renamed.to_string());
+    }
+  }
+  tokens
 }
 
-/// The helpers that turn a `texture` coordinate into a texel index.
+/// `textureSize` of an integer cube reads the width and height of the
+/// six-layer array.
+fn integer_cube_size_at(
+  tokens: &[Tok],
+  index: usize,
+  fragment: bool,
+) -> Option<(Vec<Tok>, usize)> {
+  let Tok::Ident(name) = &tokens[index] else {
+    return None;
+  };
+  if name != "textureSize" {
+    return None;
+  }
+  let open = next_significant(tokens, index + 1)?;
+  if !matches!(tokens[open], Tok::Sym('(')) {
+    return None;
+  }
+  let (args, end) = split_call_args(tokens, open).ok()?;
+  let first = args.first()?;
+  if !matches!(leading_ident(first)?, "isamplerCube" | "usamplerCube") {
+    return None;
+  }
+  let mut out = vec![Tok::Ident("textureSize".to_string()), Tok::Sym('(')];
+  for (at, arg) in args.iter().enumerate() {
+    if at > 0 {
+      out.push(Tok::Sym(','));
+    }
+    out.extend(rewrite_integer_texture(arg, fragment));
+  }
+  out.push(Tok::Sym(')'));
+  out.push(Tok::Sym('.'));
+  out.push(Tok::Ident("xy".to_string()));
+  Some((out, end))
+}
+
+/// The helpers that turn a `texture` coordinate into a texel index and a
+/// level.
 const INTEGER_COORD_HELPERS: &str = "\
 ivec2 yz_int_coord(vec2 c, ivec2 size) { return ivec2(clamp(floor(c * vec2(size)), vec2(0.0), vec2(size - 1))); }
 ivec3 yz_int_coord(vec3 c, ivec3 size) { return ivec3(clamp(floor(c * vec3(size)), vec3(0.0), vec3(size - 1))); }
 ivec3 yz_int_layer(vec3 c, ivec3 size) { return ivec3(yz_int_coord(c.xy, size.xy), int(clamp(floor(c.z + 0.5), 0.0, float(size.z - 1)))); }
+vec3 yz_int_face(vec3 d) {
+  vec3 a = abs(d);
+  float face; float sc; float tc; float ma;
+  if (a.x >= a.y && a.x >= a.z) { ma = a.x; face = d.x >= 0.0 ? 0.0 : 1.0; sc = d.x >= 0.0 ? -d.z : d.z; tc = -d.y; }
+  else if (a.y >= a.z) { ma = a.y; face = d.y >= 0.0 ? 2.0 : 3.0; sc = d.x; tc = d.y >= 0.0 ? d.z : -d.z; }
+  else { ma = a.z; face = d.z >= 0.0 ? 4.0 : 5.0; sc = d.z >= 0.0 ? d.x : -d.x; tc = -d.y; }
+  return vec3(vec2(sc, tc) / (2.0 * ma) + 0.5, face);
+}
+ivec3 yz_int_cube(vec3 d, ivec3 size) { vec3 f = yz_int_face(d); return ivec3(yz_int_coord(f.xy, size.xy), int(f.z)); }
+int yz_int_level(float lambda, int levels) { return lambda <= 0.5 ? 0 : clamp(int(ceil(lambda + 0.5)) - 1, 0, levels - 1); }
 ";
 
-fn integer_ctor(name: &str) -> Option<IntegerFetch> {
+/// The fragment helpers that estimate the level of detail.
+const INTEGER_LAMBDA_HELPERS: &str = "\
+float yz_int_lambda(vec2 t) { return log2(max(length(dFdx(t)), length(dFdy(t)))); }
+float yz_int_lambda(vec3 t) { return log2(max(length(dFdx(t)), length(dFdy(t)))); }
+";
+
+/// The index helper, and the coordinate in texels whose derivatives give the
+/// level, for each integer sampler type. `{c}` is the coordinate and `{s}`
+/// the sampler.
+fn integer_ctor(name: &str) -> Option<(&'static str, &'static str)> {
   Some(match name {
-    "isampler2D" | "usampler2D" | "isampler3D" | "usampler3D" => {
-      IntegerFetch::Texel("yz_int_coord")
+    "isampler2D" | "usampler2D" => {
+      ("yz_int_coord", "({c}) * vec2(textureSize({s}, 0))")
+    }
+    "isampler3D" | "usampler3D" => {
+      ("yz_int_coord", "({c}) * vec3(textureSize({s}, 0))")
     }
     "isampler2DArray" | "usampler2DArray" => {
-      IntegerFetch::Texel("yz_int_layer")
+      ("yz_int_layer", "({c}).xy * vec2(textureSize({s}, 0).xy)")
     }
-    "isamplerCube" => IntegerFetch::Zero("ivec4"),
-    "usamplerCube" => IntegerFetch::Zero("uvec4"),
+    "isamplerCube" | "usamplerCube" => (
+      "yz_int_cube",
+      "yz_int_face({c}).xy * vec2(textureSize({s}, 0).xy)",
+    ),
     _ => return None,
   })
 }
@@ -15695,62 +15790,53 @@ fn leading_ident(tokens: &[Tok]) -> Option<&str> {
 fn integer_texture_at(
   tokens: &[Tok],
   index: usize,
+  fragment: bool,
 ) -> Option<(Vec<Tok>, usize)> {
   let Tok::Ident(name) = &tokens[index] else {
     return None;
   };
-  if name != "texture" {
-    return None;
-  }
+  let explicit = match name.as_str() {
+    "texture" => false,
+    "textureLod" => true,
+    _ => return None,
+  };
   let open = next_significant(tokens, index + 1)?;
   if !matches!(tokens[open], Tok::Sym('(')) {
     return None;
   }
   let (args, end) = split_call_args(tokens, open).ok()?;
-  if args.len() < 2 {
+  if args.len() < 2 || (explicit && args.len() != 3) {
     return None;
   }
-  let kind = integer_ctor(leading_ident(&args[0])?)?;
-  Some((integer_sample_tokens(kind, &args[0], &args[1]), end))
-}
-
-fn integer_sample_tokens(
-  kind: IntegerFetch,
-  sampler: &[Tok],
-  coord: &[Tok],
-) -> Vec<Tok> {
-  match kind {
-    IntegerFetch::Zero(name) => vec![
-      Tok::Ident(name.to_string()),
-      Tok::Sym('('),
-      Tok::Num("0".to_string()),
-      Tok::Sym(')'),
-    ],
-    IntegerFetch::Texel(helper) => {
-      let mut out = vec![Tok::Ident("texelFetch".to_string()), Tok::Sym('(')];
-      out.extend(sampler.iter().cloned());
-      out.push(Tok::Sym(','));
-      out.push(Tok::Space(" ".to_string()));
-      out.push(Tok::Ident(helper.to_string()));
-      out.push(Tok::Sym('('));
-      out.extend(rewrite_integer_texture(coord));
-      out.push(Tok::Sym(','));
-      out.push(Tok::Space(" ".to_string()));
-      out.push(Tok::Ident("textureSize".to_string()));
-      out.push(Tok::Sym('('));
-      out.extend(sampler.iter().cloned());
-      out.push(Tok::Sym(','));
-      out.push(Tok::Space(" ".to_string()));
-      out.push(Tok::Num("0".to_string()));
-      out.push(Tok::Sym(')'));
-      out.push(Tok::Sym(')'));
-      out.push(Tok::Sym(','));
-      out.push(Tok::Space(" ".to_string()));
-      out.push(Tok::Num("0".to_string()));
-      out.push(Tok::Sym(')'));
-      out
-    }
-  }
+  let (helper, scaled) = integer_ctor(leading_ident(&args[0])?)?;
+  let text = |arg: &[Tok]| {
+    emit_tokens(&rewrite_integer_texture(arg, fragment))
+      .trim()
+      .to_string()
+  };
+  let sampler = text(&args[0]);
+  let coord = text(&args[1]);
+  let levels = format!("textureQueryLevels({sampler})");
+  let level = if explicit {
+    format!("yz_int_level(float({}), {levels})", text(&args[2]))
+  } else if fragment {
+    let lambda = format!(
+      "yz_int_lambda({})",
+      scaled.replace("{c}", &coord).replace("{s}", &sampler)
+    );
+    let lambda = match args.get(2) {
+      Some(bias) => format!("{lambda} + float({})", text(bias)),
+      None => lambda,
+    };
+    format!("yz_int_level({lambda}, {levels})")
+  } else {
+    "0".to_string()
+  };
+  let source = format!(
+    "texelFetch({sampler}, {helper}({coord}, textureSize({sampler}, {level})), {level})"
+  );
+  let rewritten = rename_integer_cube(tokenize(&source).ok()?);
+  Some((rewritten, end))
 }
 
 fn rewrite_call(
@@ -28357,8 +28443,8 @@ void main() {
       (
         "isamplerCube",
         "texture(uniform0, vec3(0,1,0)).x",
-        "ivec4(0)",
-        "uniform itextureCube uniform0_yz_tex",
+        "texelFetch(isampler2DArray(uniform0_yz_tex, uniform0_yz_samp), yz_int_cube(",
+        "uniform itexture2DArray uniform0_yz_tex",
         "uniform sampler uniform0_yz_samp",
         0x8DCC,
       ),
@@ -28389,8 +28475,8 @@ void main() {
       (
         "usamplerCube",
         "texture(uniform0, vec3(0,1,0)).x",
-        "uvec4(0)",
-        "uniform utextureCube uniform0_yz_tex",
+        "texelFetch(usampler2DArray(uniform0_yz_tex, uniform0_yz_samp), yz_int_cube(",
+        "uniform utexture2DArray uniform0_yz_tex",
         "uniform sampler uniform0_yz_samp",
         0x8DD4,
       ),
@@ -28502,7 +28588,13 @@ void main() {
     assert!(rewritten.source.contains(
       "texelFetch(isampler2D(tex_yz_tex, tex_yz_samp), yz_int_coord("
     ));
-    assert!(rewritten.source.contains("ivec4(0)"));
+    // An integer cube parameter is a six-layer array, and a fragment
+    // `texture` picks the level from the derivatives.
+    assert!(rewritten.source.contains(
+      "texelFetch(isampler2DArray(tex_yz_tex, tex_yz_samp), yz_int_cube("
+    ));
+    assert!(rewritten.source.contains("itexture2DArray tex_yz_tex"));
+    assert!(rewritten.source.contains("yz_int_level(yz_int_lambda("));
     assert!(
       rewritten
         .source
@@ -28516,7 +28608,7 @@ void main() {
     assert!(
       rewritten
         .source
-        .contains("uniform itextureCube cube0_yz_tex")
+        .contains("uniform itexture2DArray cube0_yz_tex")
     );
     assert!(!rewritten.source.contains("texture(isampler"));
   }

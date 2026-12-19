@@ -459,6 +459,8 @@ const ENROLLED: &[&str] = &[
   "conformance2/textures/misc/generate-mipmap-with-large-base-level.html",
   "conformance2/textures/misc/gl-get-tex-parameter.html",
   "conformance2/textures/misc/immutable-tex-render-feedback.html",
+  "conformance2/textures/misc/integer-cubemap-specification-order-bug.html",
+  "conformance2/textures/misc/integer-cubemap-texture-sampling.html",
   "conformance2/textures/misc/tex-3d-mipmap-levels-intel-bug.html",
   "conformance2/textures/misc/tex-base-level-bug.html",
   "conformance2/textures/misc/tex-mipmap-levels.html",

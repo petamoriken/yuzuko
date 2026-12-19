@@ -5082,3 +5082,65 @@ Yuzuko.test("texture base and max levels choose the sampled levels", () => {
   legacy.texParameteri(legacy.TEXTURE_2D, 0x813c, 1);
   assert(legacy.getError() === legacy.INVALID_ENUM, "WebGL 1 BASE_LEVEL");
 });
+
+Yuzuko.test("an integer cube reads the face and level a direction picks", () => {
+  const gl = new OffscreenCanvas(1, 1).getContext("webgl2");
+  assert(gl, "context");
+  gl.bindTexture(gl.TEXTURE_CUBE_MAP, gl.createTexture());
+  gl.texStorage2D(gl.TEXTURE_CUBE_MAP, 2, gl.RGBA8UI, 2, 2);
+  for (let face = 0; face < 6; face += 1) {
+    for (let level = 0; level < 2; level += 1) {
+      const size = 2 >> level;
+      const value = level * 10 + face + 1;
+      gl.texSubImage2D(
+        gl.TEXTURE_CUBE_MAP_POSITIVE_X + face,
+        level,
+        0,
+        0,
+        size,
+        size,
+        gl.RGBA_INTEGER,
+        gl.UNSIGNED_BYTE,
+        new Uint8Array(size * size * 4).fill(value),
+      );
+    }
+  }
+  gl.texParameteri(
+    gl.TEXTURE_CUBE_MAP,
+    gl.TEXTURE_MIN_FILTER,
+    gl.NEAREST_MIPMAP_NEAREST,
+  );
+  gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  assert(gl.getError() === gl.NO_ERROR, "setup");
+  const vertex =
+    "#version 300 es\nvoid main() { gl_Position = vec4(0, 0, 0, 1); gl_PointSize = 1.0; }";
+  const sample = (direction: string, lod: string) => {
+    gl.useProgram(
+      link(
+        gl,
+        vertex,
+        `#version 300 es\nprecision mediump float;\nuniform highp usamplerCube t;\nout vec4 o;\nvoid main() { o = vec4(textureLod(t, ${direction}, ${lod})) / 255.0 + vec4(textureSize(t, 0).x == 2 ? 0.0 : 1.0); }`,
+      ),
+    );
+    gl.drawArrays(gl.POINTS, 0, 1);
+    const pixel = new Uint8Array(4);
+    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+    assert(gl.getError() === gl.NO_ERROR, `${direction} error`);
+    return pixel[0];
+  };
+  const faces = [
+    "vec3(1, 0.1, 0.2)",
+    "vec3(-1, 0.1, 0.2)",
+    "vec3(0.1, 1, 0.2)",
+    "vec3(0.1, -1, 0.2)",
+    "vec3(0.1, 0.2, 1)",
+    "vec3(0.1, 0.2, -1)",
+  ];
+  faces.forEach((direction, face) => {
+    assert(sample(direction, "0.0") === face + 1, `face ${face}`);
+    assert(sample(direction, "1.0") === face + 11, `face ${face} level 1`);
+  });
+  // A min filter without mipmaps reads only the base level.
+  gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  assert(sample(faces[0] ?? "", "1.0") === 1, "NEAREST");
+});

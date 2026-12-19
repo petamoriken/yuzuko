@@ -41,6 +41,8 @@
   "conformance2/textures/misc/generate-mipmap-with-large-base-level.html": true,
   "conformance2/textures/misc/gl-get-tex-parameter.html": true,
   "conformance2/textures/misc/immutable-tex-render-feedback.html": true,
+  "conformance2/textures/misc/integer-cubemap-specification-order-bug.html": true,
+  "conformance2/textures/misc/integer-cubemap-texture-sampling.html": true,
   "conformance2/textures/misc/tex-3d-mipmap-levels-intel-bug.html": true,
   "conformance2/textures/misc/tex-3d-size-limit.html": true,
   "conformance2/textures/misc/tex-base-level-bug.html": true,

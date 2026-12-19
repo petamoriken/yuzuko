@@ -627,16 +627,45 @@ impl Texture {
     }
   }
 
+  /// The view an integer sampler reads. A min filter without mipmaps reads
+  /// only the base level, so the view holds only that level and the
+  /// shader's level choice stays there.
+  pub(crate) fn integer_view(
+    &self,
+    sample: Option<SampleState>,
+  ) -> Option<wgpu::TextureView> {
+    let view = self.view.clone()?;
+    let min_filter = sample
+      .map(|state| state.min_filter)
+      .unwrap_or(self.min_filter);
+    if uses_mipmap(min_filter) {
+      return Some(view);
+    }
+    self.sample_view_levels(true)
+  }
+
   /// The view a sampler reads, from the base level through the max level
   /// or the last GPU mip. `None` when the GPU texture lacks the base level.
   fn sample_view(&self) -> Option<wgpu::TextureView> {
+    self.sample_view_levels(false)
+  }
+
+  fn sample_view_levels(&self, base_only: bool) -> Option<wgpu::TextureView> {
     let gpu = self.gpu.as_ref()?;
     let (base, max) = self.sampled_levels();
     let first = self.gpu_mip(gpu, base)?;
-    let last = max
-      .saturating_sub(self.gpu_base)
-      .clamp(first, gpu.mip_level_count() - 1);
+    let last = if base_only {
+      first
+    } else {
+      max
+        .saturating_sub(self.gpu_base)
+        .clamp(first, gpu.mip_level_count() - 1)
+    };
     let dimension = match self.target {
+      // The shader reads an integer cube as a six-layer array.
+      TEXTURE_CUBE_MAP if self.texel.is_integer() => {
+        wgpu::TextureViewDimension::D2Array
+      }
       TEXTURE_CUBE_MAP => wgpu::TextureViewDimension::Cube,
       TEXTURE_3D => wgpu::TextureViewDimension::D3,
       TEXTURE_2D_ARRAY => wgpu::TextureViewDimension::D2Array,
@@ -2252,6 +2281,10 @@ impl Engine {
     {
       self.set_error(INVALID_VALUE);
       return;
+    }
+    // A cube level holds its six faces as layers.
+    if texture.target == TEXTURE_CUBE_MAP {
+      depth = 6;
     }
     let mut chain = Vec::new();
     for _ in 0..levels {

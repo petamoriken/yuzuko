@@ -4348,15 +4348,10 @@ impl Engine {
     for (index, sampler) in plan.samplers.iter().enumerate() {
       // A shadow binding rejects the stored RGBA16F sample, and this call
       // has no error scope. An integer image is read with `texelFetch`, so
-      // its binding takes the placeholder's nearest sampler. An integer cube
-      // is not read.
-      let integer = matches!(
-        sampler.kind.class,
-        glsl::SamplerClass::Int | glsl::SamplerClass::Uint
-      );
-      if sampler.kind.class == glsl::SamplerClass::Shadow
-        || (integer && sampler.kind.dim == glsl::SamplerDim::Cube)
-      {
+      // its binding takes the placeholder's nearest sampler. Its texture
+      // view of an integer cube is a six-layer array.
+      let integer = integer_class(sampler.kind.class);
+      if sampler.kind.class == glsl::SamplerClass::Shadow {
         resolved.push((sampler.kind, None));
         continue;
       }
@@ -4379,10 +4374,11 @@ impl Engine {
         if texture.texel_is_integer() != integer {
           return None;
         }
-        let view = texture.view.clone()?;
         if integer {
+          let view = texture.integer_view(bound.as_ref().map(|item| item.0))?;
           return Some((view, None));
         }
+        let view = texture.view.clone()?;
         let sampler = bound
           .as_ref()
           .map(|item| item.1.clone())
@@ -4453,11 +4449,9 @@ impl Engine {
         1,
         wgpu::TextureViewDimension::D2,
       ),
-      glsl::SamplerDim::Cube => (
-        wgpu::TextureDimension::D2,
-        6,
-        wgpu::TextureViewDimension::Cube,
-      ),
+      glsl::SamplerDim::Cube => {
+        (wgpu::TextureDimension::D2, 6, view_dimension(kind))
+      }
       glsl::SamplerDim::D3 => (
         wgpu::TextureDimension::D3,
         1,
@@ -6264,9 +6258,17 @@ fn binding_sample(
   }
 }
 
+fn integer_class(class: glsl::SamplerClass) -> bool {
+  matches!(class, glsl::SamplerClass::Int | glsl::SamplerClass::Uint)
+}
+
 fn view_dimension(kind: glsl::SamplerKind) -> wgpu::TextureViewDimension {
   match kind.dim {
     glsl::SamplerDim::D2 => wgpu::TextureViewDimension::D2,
+    // The shader reads an integer cube as a six-layer array.
+    glsl::SamplerDim::Cube if integer_class(kind.class) => {
+      wgpu::TextureViewDimension::D2Array
+    }
     glsl::SamplerDim::Cube => wgpu::TextureViewDimension::Cube,
     glsl::SamplerDim::D3 => wgpu::TextureViewDimension::D3,
     glsl::SamplerDim::D2Array => wgpu::TextureViewDimension::D2Array,
