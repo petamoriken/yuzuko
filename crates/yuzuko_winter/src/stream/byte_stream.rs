@@ -1975,9 +1975,23 @@ fn transfer_buffer<'s>(
   }
   // Hold the store across detach. Detach drops the JavaScript view and does
   // not free a store that still has a reference, so the new buffer keeps the
-  // bytes, `resizable`, and `maxByteLength`.
+  // bytes, `resizable`, and `maxByteLength`. A detach key makes `detach`
+  // fail and leaves a V8 exception. Publishing the store anyway would share
+  // those bytes with the buffer that is still attached.
   let store = buffer.get_backing_store();
-  let _ = buffer.detach(None);
+  let moved = {
+    v8::tc_scope!(let scope, scope);
+    let detached = buffer.detach(None);
+    let moved =
+      detached == Some(true) && buffer.was_detached() && !scope.has_caught();
+    if scope.has_caught() {
+      scope.reset();
+    }
+    moved
+  };
+  if !moved {
+    return Err(OpError::type_("The buffer cannot be transferred"));
+  }
   Ok(v8::ArrayBuffer::with_backing_store(scope, &store))
 }
 
