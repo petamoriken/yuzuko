@@ -39,9 +39,19 @@
   "conformance2/rendering/blitframebuffer-filter-srgb.html": true,
   "conformance2/rendering/blitframebuffer-outside-readbuffer.html": true,
   "conformance2/rendering/blitframebuffer-scissor-enabled.html": true,
-  "conformance2/rendering/blitframebuffer-srgb-and-linear-drawbuffers.html": true,
+  "conformance2/rendering/blitframebuffer-srgb-and-linear-drawbuffers.html": {
+    "ignore": {
+      "reason": "lavapipe reports two color attachments, so MAX_DRAW_BUFFERS and MAX_COLOR_ATTACHMENTS are 2.",
+      "os": ["linux"]
+    }
+  },
   "conformance2/rendering/clear-func-buffer-type-match.html": true,
-  "conformance2/rendering/draw-buffers.html": true,
+  "conformance2/rendering/draw-buffers.html": {
+    "ignore": {
+      "reason": "lavapipe reports two color attachments, so MAX_DRAW_BUFFERS and MAX_COLOR_ATTACHMENTS are 2.",
+      "os": ["linux"]
+    }
+  },
   "conformance2/rendering/draw-with-integer-texture-base-level.html": true,
   "conformance2/rendering/framebuffer-completeness-unaffected.html": true,
   "conformance2/rendering/framebuffer-mismatched-attachment-targets.html": true,
@@ -53,7 +63,12 @@
   "conformance2/rendering/fs-color-type-mismatch-color-buffer-type.html": true,
   "conformance2/rendering/uniform-block-buffer-size.html": true,
   "conformance2/samplers/samplers.html": true,
-  "conformance2/state/gl-get-calls.html": true,
+  "conformance2/state/gl-get-calls.html": {
+    "ignore": {
+      "reason": "lavapipe reports two color attachments, so MAX_DRAW_BUFFERS and MAX_COLOR_ATTACHMENTS are 2.",
+      "os": ["linux"]
+    }
+  },
   "conformance2/state/gl-getstring.html": true,
   "conformance2/state/gl-object-get-calls.html": true,
   "conformance2/sync/sync-webgl-specific.html": true,
