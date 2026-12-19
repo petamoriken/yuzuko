@@ -60,7 +60,10 @@ Yuzuko.test(
         channel.port1.start();
         const onMessage = (event: MessageEvent) => {
           clearTimeout(timer);
-          event.currentTarget?.removeEventListener("message", onMessage);
+          const target = event.currentTarget;
+          if (target instanceof MessagePort) {
+            target.removeEventListener("message", onMessage);
+          }
           resolve(String(event.data));
         };
         channel.port1.addEventListener("message", onMessage);
