@@ -234,6 +234,8 @@ pub(crate) struct TextureLevel {
   pub view: wgpu::TextureView,
   /// The GPU mip that holds this level.
   pub mip_level: u32,
+  /// The slice a render pass writes when the view is a 3D texture.
+  pub depth_slice: Option<u32>,
   pub width: u32,
   pub height: u32,
   pub depth: bool,
@@ -440,6 +442,7 @@ impl Texture {
         texture: gpu.clone(),
         view,
         mip_level: mip,
+        depth_slice: None,
         width: image.width,
         height: image.height,
         depth: true,
@@ -467,6 +470,7 @@ impl Texture {
       texture: gpu.clone(),
       view,
       mip_level: mip,
+      depth_slice: None,
       width: image.width,
       height: image.height,
       depth: false,
@@ -511,6 +515,7 @@ impl Texture {
       texture: gpu.clone(),
       view,
       mip_level: mip,
+      depth_slice: None,
       width: image.width,
       height: image.height,
       depth: false,
@@ -519,10 +524,9 @@ impl Texture {
     })
   }
 
-  /// `TEXTURE_2D_ARRAY`. A 2D or 3D image is not a layer attachment.
-  /// wgpu cannot make a 2D view of a 3D texture.
+  /// `TEXTURE_2D_ARRAY` and `TEXTURE_3D` attach one layer or slice.
   pub(crate) fn layered(&self) -> bool {
-    self.target == TEXTURE_2D_ARRAY
+    self.target == TEXTURE_2D_ARRAY || self.target == TEXTURE_3D
   }
 
   /// Whether one color layer of this image may be attached.
@@ -572,6 +576,27 @@ impl Texture {
     }
     let gpu = self.gpu.as_ref()?;
     let mip = self.gpu_mip(gpu, level)?;
+    // wgpu has no 2D view of a 3D texture. A render pass writes one slice
+    // of a 3D view instead.
+    if self.target == TEXTURE_3D {
+      let view = gpu.create_view(&wgpu::TextureViewDescriptor {
+        base_mip_level: mip,
+        mip_level_count: Some(1),
+        dimension: Some(wgpu::TextureViewDimension::D3),
+        ..Default::default()
+      });
+      return Some(TextureLevel {
+        texture: gpu.clone(),
+        view,
+        mip_level: mip,
+        depth_slice: Some(layer),
+        width: image.width,
+        height: image.height,
+        depth: false,
+        stencil: false,
+        format: self.texel.gpu(),
+      });
+    }
     let view = gpu.create_view(&wgpu::TextureViewDescriptor {
       base_mip_level: mip,
       mip_level_count: Some(1),
@@ -584,6 +609,7 @@ impl Texture {
       texture: gpu.clone(),
       view,
       mip_level: mip,
+      depth_slice: None,
       width: image.width,
       height: image.height,
       depth: false,
@@ -596,6 +622,12 @@ impl Texture {
   /// integer, or depth. Compressed and normalized formats read as float.
   pub(crate) fn sample_class(&self) -> TextureClass {
     texture_class(self.internal, self.format, self.type_)
+  }
+
+  /// Whether the image is a normalized format stored as binary16, as
+  /// `RGB10_A2` is, so `readPixels` reads it as unsigned bytes.
+  pub(crate) fn normalized_half(&self) -> bool {
+    self.internal == 0x8059 && self.texel == TexelKind::Rgba16Float
   }
 
   /// Whether the stored image is an unnormalized integer format.

@@ -1340,7 +1340,7 @@ impl Engine {
     {
       let attachment = selected.map(|color| wgpu::RenderPassColorAttachment {
         view: &color.view,
-        depth_slice: None,
+        depth_slice: color.depth_slice,
         resolve_target: None,
         ops: wgpu::Operations {
           load: wgpu::LoadOp::Load,
@@ -1506,10 +1506,12 @@ impl Engine {
       return Err(());
     };
     let readable = match (integer, color.format.sample_type(None, None)) {
-      (None, _) => matches!(
-        color.format,
-        wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb
-      ),
+      (None, _) => {
+        matches!(
+          color.format,
+          wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb
+        ) || color.normalized_half
+      }
       (Some(signed), Some(wgpu::TextureSampleType::Sint)) => signed,
       (Some(signed), Some(wgpu::TextureSampleType::Uint)) => !signed,
       _ => false,
@@ -1524,6 +1526,16 @@ impl Engine {
     let widen = |stored: Vec<u8>| {
       let mut pixels = match integer {
         Some(signed) => widen_integer(&stored, color.format, signed),
+        // A normalized image stored as binary16 reads as unsigned bytes.
+        None if color.normalized_half => stored
+          .as_chunks::<2>()
+          .0
+          .iter()
+          .map(|half| {
+            let value = half::f16::from_le_bytes(*half).to_f32();
+            (value.clamp(0.0, 1.0) * 255.0).round() as u8
+          })
+          .collect(),
         None => stored,
       };
       // A channel the format lacks reads as 0, and a missing alpha as 1.

@@ -3559,6 +3559,21 @@ Yuzuko.test("a 2D-array texture layer attaches and the other layer stays", () =>
     gl.UNSIGNED_BYTE,
     bytes([255, 0, 0, 255, 0, 0, 255, 255]),
   );
+  // A 3D texture attaches one slice.
+  gl.framebufferTextureLayer(
+    gl.FRAMEBUFFER,
+    gl.COLOR_ATTACHMENT0,
+    volume,
+    0,
+    1,
+  );
+  assert(
+    gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE,
+    "3d complete",
+  );
+  gl.clearColor(1, 1, 0, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  equal(read(gl, 1, 1), [255, 255, 0, 255], "3d slice 1");
   gl.framebufferTextureLayer(
     gl.FRAMEBUFFER,
     gl.COLOR_ATTACHMENT0,
@@ -3566,7 +3581,30 @@ Yuzuko.test("a 2D-array texture layer attaches and the other layer stays", () =>
     0,
     0,
   );
-  assert(gl.getError() === gl.INVALID_OPERATION, "3d layer");
+  equal(read(gl, 1, 1), [255, 0, 0, 255], "3d slice 0");
+  gl.framebufferTextureLayer(
+    gl.FRAMEBUFFER,
+    gl.COLOR_ATTACHMENT0,
+    volume,
+    0,
+    2,
+  );
+  assert(gl.getError() === gl.INVALID_VALUE, "3d slice past depth");
+  // RGB10_A2 reads as unsigned bytes.
+  const packed = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, packed);
+  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGB10_A2, 1, 1);
+  gl.framebufferTexture2D(
+    gl.FRAMEBUFFER,
+    gl.COLOR_ATTACHMENT0,
+    gl.TEXTURE_2D,
+    packed,
+    0,
+  );
+  gl.clearColor(0.75, 0.5, 0.25, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  equal(read(gl, 1, 1), [191, 128, 64, 255], "RGB10_A2");
+  assert(gl.getError() === gl.NO_ERROR, "RGB10_A2 error");
   gl.framebufferTextureLayer(
     gl.FRAMEBUFFER,
     gl.COLOR_ATTACHMENT0,

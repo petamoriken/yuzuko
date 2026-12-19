@@ -197,6 +197,10 @@ pub(crate) struct ColorTarget {
   pub mip_level: u32,
   /// 3D depth slice or array layer. The canvas and a 2D image are 0.
   pub layer: u32,
+  /// The slice a render pass writes when `view` is a 3D view.
+  pub depth_slice: Option<u32>,
+  /// A normalized format stored as binary16, such as `RGB10_A2`.
+  pub normalized_half: bool,
   pub format: wgpu::TextureFormat,
   /// `false` for a drawing buffer created with `alpha: false` and for an
   /// attachment whose format has no alpha channel. The stored alpha stays 1.
@@ -1250,6 +1254,8 @@ impl Engine {
           texture,
           mip_level: 0,
           layer: 0,
+          depth_slice: None,
+          normalized_half: false,
           format: wgpu::TextureFormat::Rgba8Unorm,
           alpha: self.attrs.alpha,
           channels: 4,
@@ -1317,6 +1323,8 @@ impl Engine {
         texture: image.texture?,
         mip_level: image.mip_level,
         layer: image.layer,
+        depth_slice: image.depth_slice,
+        normalized_half: image.normalized_half,
         format: image.format,
         alpha: image.alpha,
         channels: image.channels,
@@ -2120,6 +2128,8 @@ impl Engine {
           stencil: image.stencil,
           mip_level: image.mip_level,
           layer: *layer,
+          depth_slice: image.depth_slice,
+          normalized_half: stored.normalized_half(),
           samples: 0,
           alpha: stored.color_alpha(),
           channels: stored.color_channels(),
@@ -2142,6 +2152,8 @@ impl Engine {
           stencil: renderbuffer.stencil,
           mip_level: 0,
           layer: 0,
+          depth_slice: None,
+          normalized_half: false,
           samples: renderbuffer.samples,
           alpha: renderbuffer_has_alpha(renderbuffer.format),
           channels: match crate::texformat::sized_color(renderbuffer.format) {
@@ -2221,6 +2233,8 @@ struct Resolved {
   stencil: bool,
   mip_level: u32,
   layer: u32,
+  depth_slice: Option<u32>,
+  normalized_half: bool,
   /// OpenGL sample count. Textures and single-sample renderbuffers are 0.
   samples: u32,
   alpha: bool,

@@ -3306,16 +3306,16 @@ impl Engine {
         .colors
         .iter()
         .map(|color| {
-          let view = if let Some(color) = color.as_ref() {
-            &color.view
+          let (view, depth_slice) = if let Some(color) = color.as_ref() {
+            (&color.view, color.depth_slice)
           } else {
             let view = discard_views.get(discard_at)?;
             discard_at += 1;
-            view
+            (view, None)
           };
           Some(wgpu::RenderPassColorAttachment {
             view,
-            depth_slice: None,
+            depth_slice,
             resolve_target: None,
             ops: wgpu::Operations {
               load: wgpu::LoadOp::Load,
