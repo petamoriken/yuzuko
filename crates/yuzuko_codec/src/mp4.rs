@@ -1666,6 +1666,29 @@ fn apply_trun(
     return Err(OUTSIDE);
   }
   let mut at = u64::try_from(position).map_err(|_| OUTSIDE)?;
+  // An unknown track is not stored. A constant sample size is one range
+  // check. Walking `count` with no per-sample bytes is unbounded in a
+  // small file: each run may name MAX_SAMPLES.
+  if slot.is_none() && flags & TRUN_SIZE == 0 {
+    let record = trun_record_bytes(flags);
+    let need = u64::from(count)
+      .checked_mul(u64::from(record))
+      .ok_or(INVALID)?;
+    if cursor.remaining().len() as u64 != need {
+      return Err(INVALID);
+    }
+    if count == 0 {
+      return Ok(at);
+    }
+    let size = u64::from(head.size);
+    let last = at
+      .checked_add(u64::from(count - 1).checked_mul(size).ok_or(OUTSIDE)?)
+      .ok_or(OUTSIDE)?;
+    located(file_len, last, head.size)?;
+    return at
+      .checked_add(u64::from(count).checked_mul(size).ok_or(OUTSIDE)?)
+      .ok_or(OUTSIDE);
+  }
   for index in 0..count {
     let duration = if flags & TRUN_DURATION != 0 {
       cursor.u32()?
@@ -1712,6 +1735,23 @@ fn apply_trun(
     return Err(INVALID);
   }
   Ok(at)
+}
+
+fn trun_record_bytes(flags: u32) -> u32 {
+  let mut bytes = 0;
+  if flags & TRUN_DURATION != 0 {
+    bytes += 4;
+  }
+  if flags & TRUN_SIZE != 0 {
+    bytes += 4;
+  }
+  if flags & TRUN_FLAGS != 0 {
+    bytes += 4;
+  }
+  if flags & TRUN_COMPOSITION != 0 {
+    bytes += 4;
+  }
+  bytes
 }
 
 fn located(file_len: usize, offset: u64, size: u32) -> Result<(), Error> {
@@ -2628,6 +2668,62 @@ mod tests {
     let mut body = id.to_be_bytes().to_vec();
     body.extend_from_slice(&base.to_be_bytes());
     full_flags(b"tfhd", 0, 0x000001 | flags, &body)
+  }
+
+  #[test]
+  fn unknown_track_run_skips_a_huge_sample_count() {
+    let key = [0u8, 0, 0, 1, 0x65];
+    let mdat = box4(b"mdat", &key);
+    let mut runs = Vec::new();
+    for _ in 0..64 {
+      runs.extend(box4(
+        b"traf",
+        &concat([
+          tfhd_at(9, 8, 0),
+          full_flags(b"trun", 0, 0, &words(&[super::MAX_SAMPLES])),
+        ]),
+      ));
+    }
+    runs.extend(box4(
+      b"traf",
+      &concat([
+        tfhd_at(1, 8, 0),
+        full_flags(b"trun", 0, 0x000200, &words(&[1, key.len() as u32])),
+      ]),
+    ));
+    let moov = box4(
+      b"moov",
+      &concat([
+        empty_identified(1, None),
+        box4(b"mvex", &trex_box(1, 1, 40, 0, 0)),
+      ]),
+    );
+    let bytes = concat([mdat, moov, box4(b"moof", &runs)]);
+    let movie = ok(&bytes);
+    assert_eq!(movie.video[0].samples.len(), 1);
+    assert_eq!(movie.video[0].samples[0].bytes(&bytes), &key);
+
+    let outside = {
+      let trun = full_flags(b"trun", 0, 0, &words(&[10]));
+      let moov = box4(
+        b"moov",
+        &concat([
+          empty_identified(1, None),
+          box4(
+            b"mvex",
+            &concat([
+              trex_box(1, 1, 40, 0, 0),
+              trex_box(9, 1, 0, 1_000_000, 0),
+            ]),
+          ),
+        ]),
+      );
+      concat([
+        moov,
+        box4(b"moof", &box4(b"traf", &concat([tfhd_at(9, 0, 0), trun]))),
+      ])
+    };
+    assert_eq!(msg(&outside), OUTSIDE);
   }
 
   #[test]
