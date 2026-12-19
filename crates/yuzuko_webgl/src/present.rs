@@ -57,6 +57,10 @@ thread_local! {
 
 static ACKS: Mutex<Vec<PresentAck>> = Mutex::new(Vec::new());
 
+fn lock_acks() -> std::sync::MutexGuard<'static, Vec<PresentAck>> {
+  ACKS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 struct CachedBlit {
   device: wgpu::Device,
   format: wgpu::TextureFormat,
@@ -281,7 +285,7 @@ pub(crate) fn presented(id: u64) {
     }
   });
   if let Some(ack) = ack {
-    ACKS.lock().expect("webgl present acks").push(ack);
+    lock_acks().push(ack);
   }
 }
 
@@ -301,7 +305,7 @@ pub(crate) fn forget(id: u64) {
 }
 
 pub(crate) fn apply_present_acks() {
-  let acks = std::mem::take(&mut *ACKS.lock().expect("webgl present acks"));
+  let acks = std::mem::take(&mut *lock_acks());
   for ack in acks {
     host::with_engine(ack.source_id, |engine| {
       engine.discard_if_presented(ack.generation);

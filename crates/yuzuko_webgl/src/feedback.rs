@@ -78,7 +78,7 @@ pub(crate) fn resolve(
   outputs: &[IoVar],
 ) -> Result<Resolved, String> {
   let mut slots = Vec::new();
-  let mut buffers = Vec::new();
+  let mut buffers: Vec<u32> = Vec::new();
   if interleaved {
     buffers.push(0);
   }
@@ -90,7 +90,10 @@ pub(crate) fn resolve(
             .to_string(),
         );
       }
-      *buffers.last_mut().unwrap() += skip;
+      let Some(used) = buffers.last_mut() else {
+        return Err("transform feedback has no buffer".to_string());
+      };
+      *used = used.saturating_add(skip);
       slots.push(FeedbackSlot::Skip(skip));
       continue;
     }
@@ -110,13 +113,22 @@ pub(crate) fn resolve(
       exprs,
     } = varying_type(name, outputs)?;
     if interleaved {
-      let total = buffers.last().copied().unwrap_or(0) + components;
+      let Some(total) =
+        buffers.last().copied().unwrap_or(0).checked_add(components)
+      else {
+        return Err(
+          "the interleaved varyings exceed 64 components".to_string(),
+        );
+      };
       if total > INTERLEAVED_LIMIT {
         return Err(
           "the interleaved varyings exceed 64 components".to_string(),
         );
       }
-      *buffers.last_mut().unwrap() = total;
+      let Some(used) = buffers.last_mut() else {
+        return Err("transform feedback has no buffer".to_string());
+      };
+      *used = total;
     } else {
       if buffers.len() >= SEPARATE_ATTRIBS {
         return Err(
@@ -854,12 +866,9 @@ fn map_bytes(
   slice.map_async(wgpu::MapMode::Read, move |result| {
     let _ = sender.send(result);
   });
-  crate::gpu::poll(device);
-  receiver
-    .recv()
-    .ok()
-    .and_then(|result| result.ok())
-    .ok_or_else(|| "the capture read did not map".to_string())?;
+  if !crate::gpu::wait_mapped(device, &receiver) {
+    return Err("the capture read did not map".to_string());
+  }
   let view = slice
     .get_mapped_range()
     .map_err(|_| "the capture read is not mapped".to_string())?;

@@ -130,7 +130,7 @@ pub(crate) fn take_error(id: u64, reported: &Cell<bool>) -> u32 {
       slot.lost_reported = true;
       return Some(CONTEXT_LOST_WEBGL);
     }
-    Some(slot.engine.as_mut().unwrap().error())
+    slot.engine.as_mut().map(|engine| engine.error())
   });
   match found {
     Some(error) => error,

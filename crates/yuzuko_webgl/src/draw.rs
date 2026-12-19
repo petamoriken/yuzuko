@@ -1128,13 +1128,9 @@ impl Engine {
       self.set_error(INVALID_OPERATION);
       return;
     }
-    self
-      .draw
-      .programs
-      .get_mut(program_key)
-      .unwrap()
-      .shaders
-      .push(shader_key);
+    if let Some(record) = self.draw.programs.get_mut(program_key) {
+      record.shaders.push(shader_key);
+    }
   }
 
   pub fn detach_shader(&mut self, program: u64, shader: u64) {
@@ -1993,19 +1989,30 @@ impl Engine {
       return;
     };
     let start = offset as usize;
-    let bytes = count as usize * type_size;
-    if start.saturating_add(bytes) > buffer.bytes.len() {
+    let Some(bytes) = (count as usize).checked_mul(type_size) else {
+      self.set_error(INVALID_OPERATION);
+      return;
+    };
+    let Some(end) = start.checked_add(bytes) else {
+      self.set_error(INVALID_OPERATION);
+      return;
+    };
+    if end > buffer.bytes.len() {
       self.set_error(INVALID_OPERATION);
       return;
     }
     let mut indices = Vec::with_capacity(count as usize);
     for index in 0..count as usize {
-      let at = start + index * type_size;
-      let value = match type_size {
-        1 => buffer.bytes[at] as u32,
-        2 => u16::from_le_bytes(buffer.bytes[at..at + 2].try_into().unwrap())
-          as u32,
-        _ => u32::from_le_bytes(buffer.bytes[at..at + 4].try_into().unwrap()),
+      let Some(at) = index
+        .checked_mul(type_size)
+        .and_then(|offset| start.checked_add(offset))
+      else {
+        self.set_error(INVALID_OPERATION);
+        return;
+      };
+      let Some(value) = read_element(&buffer.bytes, at, type_size) else {
+        self.set_error(INVALID_OPERATION);
+        return;
       };
       indices.push(value);
     }
@@ -2680,11 +2687,12 @@ impl Engine {
       usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
       mapped_at_creation: true,
     });
-    buffer
-      .slice(..)
-      .get_mapped_range_mut()
-      .unwrap()
-      .copy_from_slice(&data);
+    {
+      let Ok(mut mapped) = buffer.slice(..).get_mapped_range_mut() else {
+        return None;
+      };
+      mapped.copy_from_slice(&data);
+    }
     buffer.unmap();
     Some(buffer)
   }
@@ -2877,11 +2885,14 @@ impl Engine {
       self.set_error(INVALID_OPERATION);
       return UniformRead::Invalid;
     };
-    if program.generation != location.generation || program.linked.is_none() {
+    if program.generation != location.generation {
       self.set_error(INVALID_OPERATION);
       return UniformRead::Invalid;
     }
-    let linked = program.linked.as_ref().unwrap();
+    let Some(linked) = program.linked.as_ref() else {
+      self.set_error(INVALID_OPERATION);
+      return UniformRead::Invalid;
+    };
     let Some(uni) = linked
       .uniforms
       .get(location.index as usize)
@@ -5622,6 +5633,25 @@ fn read_uniform_at(
       }
     }
     UniKind::Sampler { .. } => UniformRead::Invalid,
+  }
+}
+
+fn read_element(bytes: &[u8], at: usize, type_size: usize) -> Option<u32> {
+  let end = at.checked_add(type_size)?;
+  let chunk = bytes.get(at..end)?;
+  match type_size {
+    1 => chunk.first().copied().map(u32::from),
+    2 => {
+      let mut word = [0u8; 2];
+      word.copy_from_slice(chunk);
+      Some(u32::from(u16::from_le_bytes(word)))
+    }
+    4 => {
+      let mut word = [0u8; 4];
+      word.copy_from_slice(chunk);
+      Some(u32::from_le_bytes(word))
+    }
+    _ => None,
   }
 }
 

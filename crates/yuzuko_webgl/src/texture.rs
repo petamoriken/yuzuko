@@ -1799,14 +1799,17 @@ impl Engine {
     let mut chain = vec![base];
     let room = max_level.saturating_sub(base_level).min(16) as usize + 1;
     while chain.len() < room {
-      let prev = chain.last().unwrap();
+      let Some(prev) = chain.last() else {
+        break;
+      };
       let done = prev.width == 1
         && prev.height == 1
         && (texture.target != TEXTURE_3D || prev.depth == 1);
       if done {
         break;
       }
-      chain.push(downsample(prev, texture.target, texture.texel));
+      let next = downsample(prev, texture.target, texture.texel);
+      chain.push(next);
     }
     // GLES replaces the base level through the 1×1 level or the max level.
     // The other levels stay, so a later base can sample them again.
@@ -2277,9 +2280,12 @@ impl Engine {
         };
         let z = face.map(|face| face as u32).unwrap_or(offset[2] as u32);
         let layers = if face.is_some() { 1 } else { depth };
-        if offset[0] as u32 + width > existing.width
-          || offset[1] as u32 + height > existing.height
-          || z + layers > existing.depth
+        let x1 = (offset[0] as u32).checked_add(width);
+        let y1 = (offset[1] as u32).checked_add(height);
+        let z1 = z.checked_add(layers);
+        if x1.is_none_or(|end| end > existing.width)
+          || y1.is_none_or(|end| end > existing.height)
+          || z1.is_none_or(|end| end > existing.depth)
         {
           self.set_error(INVALID_VALUE);
           return;
@@ -2293,7 +2299,14 @@ impl Engine {
         );
       } else if let Some(face) = face {
         ensure_cube(texture, index, width, height);
-        let existing = texture.levels[index].as_mut().unwrap();
+        let Some(existing) = texture
+          .levels
+          .get_mut(index)
+          .and_then(|level| level.as_mut())
+        else {
+          self.set_error(INVALID_OPERATION);
+          return;
+        };
         blit(
           existing,
           [0, 0, face as u32],
@@ -2491,13 +2504,20 @@ impl Engine {
     }
     let mut chain = Vec::new();
     for _ in 0..levels {
-      let slice =
-        crate::compressed::image_bytes(format, width, height).unwrap_or(0);
+      let Some(slice) = crate::compressed::image_bytes(format, width, height)
+      else {
+        self.set_error(INVALID_VALUE);
+        return;
+      };
+      let Some(bytes) = slice.checked_mul(depth as usize) else {
+        self.set_error(INVALID_VALUE);
+        return;
+      };
       chain.push(Some(Level {
         width,
         height,
         depth,
-        rgba: vec![0u8; slice * depth as usize],
+        rgba: vec![0u8; bytes],
         faces: 1,
       }));
       width = (width / 2).max(1);
@@ -2738,7 +2758,11 @@ impl Engine {
       self.set_error(INVALID_VALUE);
       return;
     };
-    if data.len() != slice * layers as usize {
+    let Some(expected) = slice.checked_mul(layers as usize) else {
+      self.set_error(INVALID_VALUE);
+      return;
+    };
+    if data.len() != expected {
       self.set_error(INVALID_VALUE);
       return;
     }
@@ -3941,13 +3965,7 @@ fn pull_rendered_base(
   slice.map_async(wgpu::MapMode::Read, move |result| {
     let _ = sender.send(result);
   });
-  crate::gpu::poll(device);
-  if receiver
-    .recv()
-    .ok()
-    .and_then(|result| result.ok())
-    .is_none()
-  {
+  if !crate::gpu::wait_mapped(device, &receiver) {
     return;
   }
   let Ok(view) = slice.get_mapped_range() else {
@@ -4532,7 +4550,13 @@ fn store_compressed_level(
       faces: 0,
     });
   }
-  let existing = texture.levels[index].as_mut().unwrap();
+  let Some(existing) = texture
+    .levels
+    .get_mut(index)
+    .and_then(|level| level.as_mut())
+  else {
+    return;
+  };
   let start = face * face_bytes;
   existing.rgba[start..start + face_bytes].copy_from_slice(upload.data);
   existing.faces |= 1 << face;

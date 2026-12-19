@@ -156,7 +156,7 @@ pub(crate) fn image_bytes(
   }
   let blocks_x = (width as usize).div_ceil(block_width as usize);
   let blocks_y = (height as usize).div_ceil(block_height as usize);
-  Some(blocks_x * blocks_y * block)
+  blocks_x.checked_mul(blocks_y)?.checked_mul(block)
 }
 
 /// A subimage origin is block-aligned. The far edge may stop at the image.
@@ -167,11 +167,15 @@ pub(crate) fn sub_image_aligned(
   image: [u32; 2],
 ) -> bool {
   let (block_width, block_height) = format.block_dimensions();
+  if block_width == 0 || block_height == 0 {
+    return false;
+  }
   let x_ok = origin[0].is_multiple_of(block_width)
-    && (size[0].is_multiple_of(block_width) || origin[0] + size[0] == image[0]);
+    && (size[0].is_multiple_of(block_width)
+      || origin[0].checked_add(size[0]) == Some(image[0]));
   let y_ok = origin[1].is_multiple_of(block_height)
     && (size[1].is_multiple_of(block_height)
-      || origin[1] + size[1] == image[1]);
+      || origin[1].checked_add(size[1]) == Some(image[1]));
   x_ok && y_ok
 }
 
@@ -190,4 +194,31 @@ pub(crate) fn block_grid(
     height.div_ceil(block_height),
     block,
   ))
+}
+
+#[cfg(test)]
+mod tests {
+  use super::{image_bytes, sub_image_aligned};
+
+  #[test]
+  fn image_bytes_rejects_a_product_that_does_not_fit() {
+    let format = wgpu::TextureFormat::Bc7RgbaUnorm;
+    assert_eq!(image_bytes(format, 4, 4), Some(16));
+    assert_eq!(image_bytes(format, u32::MAX, u32::MAX), None);
+  }
+
+  #[test]
+  fn sub_image_aligned_rejects_a_wrapping_edge() {
+    let format = wgpu::TextureFormat::Bc1RgbaUnorm;
+    // 4294967292 is a multiple of the 4-texel block. Adding 5 wraps to 1.
+    assert!(!sub_image_aligned(
+      format,
+      [4_294_967_292, 0],
+      [5, 4],
+      [1, 4],
+    ));
+    assert!(sub_image_aligned(format, [4, 0], [2, 4], [6, 4]));
+    assert!(sub_image_aligned(format, [0, 0], [4, 4], [8, 8]));
+    assert!(!sub_image_aligned(format, [1, 0], [4, 4], [8, 8]));
+  }
 }

@@ -444,8 +444,9 @@ impl Engine {
     slice.map_async(wgpu::MapMode::Read, move |result| {
       let _ = sender.send(result);
     });
-    gpu::poll(&self.device);
-    receiver.recv().ok()?.ok()?;
+    if !gpu::wait_mapped(&self.device, &receiver) {
+      return None;
+    }
     let view = slice.get_mapped_range().ok()?;
     let mut pixels = vec![0u8; tight * height as usize];
     for row in 0..height as usize {
@@ -1714,13 +1715,7 @@ impl Engine {
     slice.map_async(wgpu::MapMode::Read, move |result| {
       let _ = sender.send(result);
     });
-    gpu::poll(&self.device);
-    if receiver
-      .recv()
-      .ok()
-      .and_then(|result| result.ok())
-      .is_none()
-    {
+    if !gpu::wait_mapped(&self.device, &receiver) {
       self.set_error(INVALID_OPERATION);
       return Err(());
     }
@@ -1826,6 +1821,19 @@ impl Engine {
   }
 
   fn clear_load(&mut self, depth: bool) {
+    let alpha = if self.attrs.alpha { 0.0 } else { 1.0 };
+    let stencil = self.has_stencil();
+    let Some(color_view) = self.color_view.as_ref() else {
+      return;
+    };
+    let depth_att = if depth {
+      depth_attachment(self.depth_view.as_ref(), false, stencil)
+    } else {
+      None
+    };
+    if depth && depth_att.is_none() {
+      return;
+    }
     let mut encoder =
       self
         .device
@@ -1833,12 +1841,6 @@ impl Engine {
           label: Some("yuzuko-webgl-init"),
         });
     {
-      let color_view = self.color_view.as_ref().unwrap();
-      let depth_view = self.depth_view.as_ref();
-      let alpha = if self.attrs.alpha { 0.0 } else { 1.0 };
-      let depth_att = depth.then(|| {
-        depth_attachment(depth_view, false, self.has_stencil()).unwrap()
-      });
       let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("yuzuko-webgl-init"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {

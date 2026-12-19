@@ -6,6 +6,7 @@
 //! A dedicated worker keeps a separate device.
 
 use std::cell::RefCell;
+use std::time::Duration;
 
 pub struct Gpu {
   pub device: wgpu::Device,
@@ -154,7 +155,7 @@ fn create() -> Result<Gpu, String> {
   Ok(finish(&adapter, device, queue, true))
 }
 
-/// `swallow` installs the handler that drops an uncaptured error. The process
+/// `swallow` installs the handler that logs an uncaptured error. The process
 /// device already has a forwarder, and a second handler would replace it.
 fn finish(
   adapter: &wgpu::Adapter,
@@ -165,8 +166,17 @@ fn finish(
   if swallow {
     // `create_render_pipeline` reports an HLSL builtin as an internal error.
     // The default handler aborts the process. A scope records the GL error.
-    // This handler covers a call that pushed no scope.
-    device.on_uncaptured_error(std::sync::Arc::new(|_error: wgpu::Error| {}));
+    // This handler covers a call that pushed no scope: it keeps the process
+    // alive and leaves a trace for a validation, out-of-memory, or internal
+    // error that no scope captured.
+    device.on_uncaptured_error(std::sync::Arc::new(|error: wgpu::Error| {
+      let kind = match &error {
+        wgpu::Error::OutOfMemory { .. } => "out of memory",
+        wgpu::Error::Validation { .. } => "validation",
+        wgpu::Error::Internal { .. } => "internal",
+      };
+      eprintln!("yuzuko: uncaptured WebGL error ({kind}): {error}");
+    }));
   }
   let info = adapter.get_info();
   let point_sprites = info.backend != wgpu::Backend::Dx12;
@@ -329,9 +339,32 @@ fn device_limits(adapter: &wgpu::Adapter) -> wgpu::Limits {
   }
 }
 
-pub fn poll(device: &wgpu::Device) {
-  let _ = device.poll(wgpu::PollType::Wait {
-    submission_index: None,
-    timeout: None,
-  });
+/// How long a WebGL thread waits for a device submission or a buffer map.
+pub const DEVICE_WAIT: Duration = Duration::from_secs(5);
+
+/// `true` when queued work finished. A timeout or a poll error is `false`.
+pub fn poll(device: &wgpu::Device) -> bool {
+  matches!(
+    device.poll(wgpu::PollType::Wait {
+      submission_index: None,
+      timeout: Some(DEVICE_WAIT),
+    }),
+    Ok(status) if status.wait_finished(),
+  )
+}
+
+/// `true` when `map_async` completed. The thread does not wait past
+/// [`DEVICE_WAIT`] for the device, then again for the callback.
+pub fn wait_mapped(
+  device: &wgpu::Device,
+  receiver: &std::sync::mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
+) -> bool {
+  if !poll(device) {
+    return false;
+  }
+  receiver
+    .recv_timeout(DEVICE_WAIT)
+    .ok()
+    .and_then(|result| result.ok())
+    .is_some()
 }

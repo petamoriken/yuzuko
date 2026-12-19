@@ -1856,11 +1856,25 @@ impl Engine {
           source.height,
         )?);
       }
-      let pixels = source_pixels.as_ref().expect("source");
-      let x0 = hits.iter().map(|hit| hit.0).min().expect("hit");
-      let y0 = hits.iter().map(|hit| hit.1).min().expect("hit");
-      let x1 = hits.iter().map(|hit| hit.0).max().expect("hit") + 1;
-      let y1 = hits.iter().map(|hit| hit.1).max().expect("hit") + 1;
+      let Some(pixels) = source_pixels.as_ref() else {
+        return Err(());
+      };
+      let Some(x0) = hits.iter().map(|hit| hit.0).min() else {
+        continue;
+      };
+      let Some(y0) = hits.iter().map(|hit| hit.1).min() else {
+        continue;
+      };
+      let Some(x_max) = hits.iter().map(|hit| hit.0).max() else {
+        continue;
+      };
+      let Some(y_max) = hits.iter().map(|hit| hit.1).max() else {
+        continue;
+      };
+      let (Some(x1), Some(y1)) = (x_max.checked_add(1), y_max.checked_add(1))
+      else {
+        continue;
+      };
       let width = x1 - x0;
       let height = y1 - y0;
       let mut rect = self.read_texture_rgba(

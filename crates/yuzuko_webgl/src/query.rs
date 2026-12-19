@@ -214,6 +214,9 @@ fn query_target(target: u32) -> bool {
 }
 
 /// Eight little-endian sample bytes from a resolved occlusion query.
+///
+/// `None` when the map does not finish. `QUERY_RESULT_AVAILABLE` does not
+/// call this; it reads the flag set when the event loop turns.
 pub(crate) fn map_sample_count(
   device: &wgpu::Device,
   buffer: &wgpu::Buffer,
@@ -223,8 +226,9 @@ pub(crate) fn map_sample_count(
   slice.map_async(wgpu::MapMode::Read, move |result| {
     let _ = sender.send(result);
   });
-  crate::gpu::poll(device);
-  receiver.recv().ok().and_then(|result| result.ok())?;
+  if !crate::gpu::wait_mapped(device, &receiver) {
+    return None;
+  }
   let view = slice.get_mapped_range().ok()?;
   let mut bytes = [0u8; 8];
   let take = view.len().min(8);
