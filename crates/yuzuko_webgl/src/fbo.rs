@@ -67,6 +67,16 @@ fn attachment_list(framebuffer: &Framebuffer) -> [Option<Attachment>; 6] {
   ]
 }
 
+/// Both points hold the same renderbuffer or texture image.
+fn same_object(left: Option<Attachment>, right: Option<Attachment>) -> bool {
+  match (left, right) {
+    (Some(left), Some(right)) => {
+      attachment_image(left) == attachment_image(right)
+    }
+    _ => false,
+  }
+}
+
 fn renderbuffer_color_sized(format: u32) -> u32 {
   match format {
     RGBA4 | RGB5_A1 | RGB565 | RGB8 | RGBA8 | SRGB8_ALPHA8 | RGBA16F
@@ -108,10 +118,23 @@ pub struct Framebuffer {
   colors: [Option<Attachment>; 4],
   depth: Option<Attachment>,
   stencil: Option<Attachment>,
+  /// WebGL 1 §6.6: `DEPTH_ATTACHMENT`, `STENCIL_ATTACHMENT`, and
+  /// `DEPTH_STENCIL_ATTACHMENT` are three points. `depth` and `stencil` are
+  /// the images they give. WebGL 2 leaves these empty.
+  points: [Option<Attachment>; 3],
   draw_buffers: [u32; 4],
   read_buffer: u32,
   /// `isFramebuffer` stays false until the first successful bind.
   bound: bool,
+}
+
+impl Framebuffer {
+  /// `depth` and `stencil` from the WebGL 1 points.
+  fn sync_points(&mut self) {
+    let [depth, stencil, both] = self.points;
+    self.depth = both.or(depth);
+    self.stencil = both.or(stencil);
+  }
 }
 
 impl Default for Framebuffer {
@@ -120,6 +143,7 @@ impl Default for Framebuffer {
       colors: [None, None, None, None],
       depth: None,
       stencil: None,
+      points: [None; 3],
       draw_buffers: [COLOR_ATTACHMENT0, NONE, NONE, NONE],
       read_buffer: COLOR_ATTACHMENT0,
       bound: false,
@@ -321,6 +345,12 @@ impl Engine {
       let expected = if face.is_some() { 0x8513 } else { 0x0DE1 };
       if bound_target != expected {
         self.set_error(INVALID_OPERATION);
+        return;
+      }
+      // ES 3.0 §4.4.2.4: a level past log2 of `MAX_TEXTURE_SIZE` or
+      // `MAX_CUBE_MAP_TEXTURE_SIZE`, both 4096.
+      if level > 12 {
+        self.set_error(INVALID_VALUE);
         return;
       }
       Some(Attachment::Texture {
@@ -662,7 +692,41 @@ impl Engine {
       usage,
       view_formats: &[],
     });
-    renderbuffer.view = Some(texture.create_view(&Default::default()));
+    let view = texture.create_view(&Default::default());
+    // WebGL 1 §4.1: a new depth buffer holds 1.0 and a stencil buffer 0.
+    // wgpu zeroes the depth.
+    if depth {
+      let mut encoder = device.create_command_encoder(&Default::default());
+      encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("yuzuko-webgl-renderbuffer-init"),
+        color_attachments: &[],
+        depth_stencil_attachment: Some(
+          wgpu::RenderPassDepthStencilAttachment {
+            view: &view,
+            depth_ops: gpu_format.has_depth_aspect().then_some(
+              wgpu::Operations {
+                load: wgpu::LoadOp::Clear(1.0),
+                store: wgpu::StoreOp::Store,
+              },
+            ),
+            stencil_ops: gpu_format.has_stencil_aspect().then_some(
+              wgpu::Operations {
+                load: wgpu::LoadOp::Clear(0),
+                store: wgpu::StoreOp::Store,
+              },
+            ),
+          },
+        ),
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+      });
+      self.queue.submit([encoder.finish()]);
+    }
+    let Some(renderbuffer) = self.draw.renderbuffers.get_mut(key) else {
+      return;
+    };
+    renderbuffer.view = Some(view);
     renderbuffer.texture = Some(texture);
   }
 
@@ -850,6 +914,10 @@ impl Engine {
       BACK => self.color.is_some(),
       DEPTH_ATTACHMENT => self.attrs.depth,
       STENCIL_ATTACHMENT => self.attrs.stencil,
+      // ES 3.0 §6.1.13: the default framebuffer names only these.
+      _ if self.version >= 2 => {
+        return self.attachment_error(INVALID_ENUM);
+      }
       _ => {
         self.set_error(INVALID_OPERATION);
         return AttachmentQuery::Error;
@@ -861,6 +929,27 @@ impl Engine {
       0x8CD2..=0x8CD4 => {
         self.set_error(INVALID_OPERATION);
         AttachmentQuery::Error
+      }
+      _ if self.format_pname(pname) => {
+        if !present {
+          return self.attachment_error(INVALID_OPERATION);
+        }
+        // The drawing buffer is RGBA8, or RGB8 without `alpha`, and its
+        // depth and stencil are 24 and 8 bits.
+        let bits = crate::texformat::FormatBits {
+          sizes: match attachment {
+            BACK => [8, 8, 8, if self.attrs.alpha { 8 } else { 0 }, 0, 0],
+            DEPTH_ATTACHMENT => [0, 0, 0, 0, 24, 0],
+            _ => [0, 0, 0, 0, 0, 8],
+          },
+          component_type: if attachment == STENCIL_ATTACHMENT {
+            0x1405
+          } else {
+            0x8C17
+          },
+          srgb: false,
+        };
+        self.format_value(bits, attachment, pname)
       }
       _ => {
         self.set_error(INVALID_ENUM);
@@ -895,8 +984,8 @@ impl Engine {
             (kind, id)
           })
         };
-        let depth = object(framebuffer.depth);
-        if depth.is_some() && depth == object(framebuffer.stencil) {
+        // Neither point with an image is `NONE`.
+        if object(framebuffer.depth) == object(framebuffer.stencil) {
           Some(Ok(framebuffer.depth))
         } else {
           None
@@ -910,7 +999,7 @@ impl Engine {
       }
     };
     match looked {
-      Some(Ok(stored)) => self.attachment_value(stored, pname),
+      Some(Ok(stored)) => self.attachment_value(stored, attachment, pname),
       Some(Err(())) => self.attachment_error(INVALID_ENUM),
       None => self.attachment_error(INVALID_OPERATION),
     }
@@ -921,12 +1010,99 @@ impl Engine {
     AttachmentQuery::Error
   }
 
+  /// `RED_BITS`, `GREEN_BITS`, `BLUE_BITS`, `ALPHA_BITS`, `DEPTH_BITS`, and
+  /// `STENCIL_BITS` of the draw framebuffer. A user framebuffer reports its
+  /// first color attachment and its depth and stencil attachments.
+  pub(crate) fn draw_bits(&self) -> [i32; 6] {
+    let Some(fbo) = self.draw.draw_fbo else {
+      return [
+        8,
+        8,
+        8,
+        if self.attrs.alpha { 8 } else { 0 },
+        if self.attrs.depth { 24 } else { 0 },
+        if self.attrs.stencil { 8 } else { 0 },
+      ];
+    };
+    let Some(framebuffer) = self.draw.framebuffers.get(fbo) else {
+      return [0; 6];
+    };
+    let sizes = |attachment: Option<Attachment>| {
+      attachment
+        .and_then(|attachment| self.attachment_bits(attachment))
+        .map(|bits| bits.sizes)
+        .unwrap_or([0; 6])
+    };
+    let color = sizes(framebuffer.colors[0]);
+    let depth = sizes(framebuffer.depth);
+    let stencil = sizes(framebuffer.stencil);
+    [color[0], color[1], color[2], color[3], depth[4], stencil[5]]
+  }
+
+  /// `FRAMEBUFFER_ATTACHMENT_COLOR_ENCODING` through
+  /// `FRAMEBUFFER_ATTACHMENT_STENCIL_SIZE`, where this context accepts it.
+  fn format_pname(&self, pname: u32) -> bool {
+    match pname {
+      0x8210..=0x8217 if self.version >= 2 => true,
+      0x8210 => self.caps.srgb,
+      0x8211 => {
+        self.caps.color_buffer_half_float || self.caps.color_buffer_float
+      }
+      _ => false,
+    }
+  }
+
+  fn format_value(
+    &mut self,
+    bits: crate::texformat::FormatBits,
+    attachment: u32,
+    pname: u32,
+  ) -> AttachmentQuery {
+    match pname {
+      0x8210 => AttachmentQuery::Int(if bits.srgb { 0x8C40 } else { 0x2601 }),
+      // ES 3.0 §6.1.13: the two images may differ in type.
+      0x8211 if attachment == DEPTH_STENCIL_ATTACHMENT => {
+        self.attachment_error(INVALID_OPERATION)
+      }
+      0x8211 if attachment == STENCIL_ATTACHMENT => {
+        AttachmentQuery::Int(0x1405)
+      }
+      0x8211 => AttachmentQuery::Int(bits.component_type as i32),
+      _ => {
+        let index = (pname - 0x8212) as usize;
+        AttachmentQuery::Int(bits.sizes.get(index).copied().unwrap_or(0))
+      }
+    }
+  }
+
+  fn attachment_bits(
+    &self,
+    stored: Attachment,
+  ) -> Option<crate::texformat::FormatBits> {
+    let internal = match stored {
+      Attachment::Texture { texture, .. } => {
+        self.draw.textures.get(texture)?.internal_format()
+      }
+      Attachment::Renderbuffer(key) => self.draw.renderbuffers.get(key)?.format,
+    };
+    crate::texformat::format_bits(internal)
+  }
+
   fn attachment_value(
     &mut self,
     stored: Option<Attachment>,
+    attachment: u32,
     pname: u32,
   ) -> AttachmentQuery {
     let Some(stored) = stored else {
+      // WebGL 2 reports every name but the object's type and name as
+      // `INVALID_OPERATION` while the point has no image, before it checks
+      // the name.
+      if self.format_pname(pname)
+        || (self.version >= 2 && !matches!(pname, 0x8CD0 | 0x8CD1))
+      {
+        return self.attachment_error(INVALID_OPERATION);
+      }
       return match pname {
         0x8CD0 => AttachmentQuery::Int(0),
         // WebGL 1 rejects the name query. WebGL 2 returns null.
@@ -982,6 +1158,16 @@ impl Engine {
           AttachmentQuery::Error
         }
       },
+      _ if self.format_pname(pname) => {
+        let bits = self.attachment_bits(stored).unwrap_or(
+          crate::texformat::FormatBits {
+            sizes: [0; 6],
+            component_type: 0,
+            srgb: false,
+          },
+        );
+        self.format_value(bits, attachment, pname)
+      }
       _ => {
         self.set_error(INVALID_ENUM);
         AttachmentQuery::Error
@@ -1135,16 +1321,36 @@ impl Engine {
         self.set_error(INVALID_OPERATION);
         return;
       };
-      match attachment {
-        DEPTH_ATTACHMENT => framebuffer.depth = stored,
-        STENCIL_ATTACHMENT => framebuffer.stencil = stored,
-        _ => {
-          framebuffer.depth = stored;
-          framebuffer.stencil = stored;
+      if self.version < 2 {
+        let index = match attachment {
+          DEPTH_ATTACHMENT => 0,
+          STENCIL_ATTACHMENT => 1,
+          _ => 2,
+        };
+        framebuffer.points[index] = stored;
+        framebuffer.sync_points();
+      } else {
+        match attachment {
+          DEPTH_ATTACHMENT => framebuffer.depth = stored,
+          STENCIL_ATTACHMENT => framebuffer.stencil = stored,
+          _ => {
+            framebuffer.depth = stored;
+            framebuffer.stencil = stored;
+          }
         }
       }
     }
     self.reap_deleted_attachments();
+  }
+
+  /// Records `INVALID_FRAMEBUFFER_OPERATION` and returns false when the
+  /// read framebuffer is incomplete.
+  pub(crate) fn read_framebuffer_complete(&mut self) -> bool {
+    if self.status_of(self.draw.read_fbo) == FRAMEBUFFER_COMPLETE {
+      return true;
+    }
+    self.set_error(INVALID_FRAMEBUFFER_OPERATION);
+    false
   }
 
   fn status_of(&self, fbo: Option<FbKey>) -> u32 {
@@ -1188,11 +1394,49 @@ impl Engine {
     {
       return FRAMEBUFFER_UNSUPPORTED;
     }
-    for attachment in depth.iter().chain(stencil.iter()) {
+    // WebGL 1 §6.6: more than one of the three points is unsupported.
+    if self.version < 2
+      && let Some(points) = self
+        .draw
+        .framebuffers
+        .get(fbo)
+        .map(|framebuffer| framebuffer.points)
+      && points.iter().flatten().count() > 1
+    {
+      return FRAMEBUFFER_UNSUPPORTED;
+    }
+    // WebGL 1 §6.6: a `DEPTH_STENCIL` renderbuffer is complete only at
+    // `DEPTH_STENCIL_ATTACHMENT`, which holds it at both points.
+    if self.version < 2 {
+      let packed = |attachment: &Option<Attachment>| match attachment {
+        Some(Attachment::Renderbuffer(key)) => self
+          .draw
+          .renderbuffers
+          .get(*key)
+          .is_some_and(|stored| stored.format == DEPTH_STENCIL),
+        _ => false,
+      };
+      if (packed(&depth) || packed(&stencil)) && !same_object(depth, stencil) {
+        return FRAMEBUFFER_INCOMPLETE_ATTACHMENT;
+      }
+    }
+    // The depth point needs depth bits and the stencil point stencil bits:
+    // `STENCIL_INDEX8` at the depth point is incomplete.
+    let points = depth
+      .iter()
+      .map(|item| (item, 4))
+      .chain(stencil.iter().map(|item| (item, 5)));
+    for (attachment, component) in points {
       let Some(image) = self.resolve(attachment) else {
         return FRAMEBUFFER_INCOMPLETE_ATTACHMENT;
       };
       if !image.depth {
+        return FRAMEBUFFER_INCOMPLETE_ATTACHMENT;
+      }
+      if self
+        .attachment_bits(*attachment)
+        .is_some_and(|bits| bits.sizes[component] == 0)
+      {
         return FRAMEBUFFER_INCOMPLETE_ATTACHMENT;
       }
       resolved.push((image.width, image.height, image.samples));
@@ -1986,6 +2230,18 @@ impl Engine {
       }
       if framebuffer.stencil.is_some_and(&remove) {
         framebuffer.stencil = None;
+      }
+      if framebuffer
+        .points
+        .iter()
+        .any(|point| point.is_some_and(&remove))
+      {
+        for point in &mut framebuffer.points {
+          if point.is_some_and(&remove) {
+            *point = None;
+          }
+        }
+        framebuffer.sync_points();
       }
     }
   }

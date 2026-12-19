@@ -29,6 +29,8 @@
   "conformance2/glsl3/vector-dynamic-indexing-nv-driver-bug.html": true,
   "conformance2/glsl3/vector-dynamic-indexing-swizzled-lvalue.html": true,
   "conformance2/glsl3/vector-dynamic-indexing.html": true,
+  "conformance2/renderbuffers/framebuffer-object-attachment.html": true,
+  "conformance2/renderbuffers/framebuffer-test.html": true,
   "conformance2/renderbuffers/framebuffer-texture-layer.html": true,
   "conformance2/rendering/blitframebuffer-filter-srgb.html": true,
   "conformance2/rendering/blitframebuffer-outside-readbuffer.html": true,

@@ -10,7 +10,7 @@ use crate::draw::{
   ActiveInfo, FixedState, IndexedParameter, MultiDraw, StencilFace,
   UniformQuery, UniformRead,
 };
-use crate::engine::{Attrs, Engine, ReadWindow};
+use crate::engine::{Engine, ReadWindow};
 use crate::fbo::AttachmentQuery;
 use crate::gl2::SamplerValue;
 use crate::host::{self, ObjectRef};
@@ -3110,7 +3110,6 @@ pub(crate) fn get_parameter(
 }
 
 struct Snap {
-  attrs: Attrs,
   viewport: [i32; 4],
   scissor: [i32; 4],
   scissor_test: bool,
@@ -3164,11 +3163,11 @@ struct Snap {
   framebuffer: u64,
   read_framebuffer: u64,
   renderbuffer: u64,
+  draw_bits: [i32; 6],
 }
 
 fn snapshot(id: u64) -> Option<Snap> {
   host::with_engine(id, |engine| Snap {
-    attrs: engine.attrs(),
     viewport: engine.viewport,
     scissor: engine.scissor_box,
     scissor_test: engine.scissor_test,
@@ -3197,6 +3196,7 @@ fn snapshot(id: u64) -> Option<Snap> {
     depth_range: engine.depth_range,
     mipmap_hint: engine.mipmap_hint,
     read_integer: engine.read_integer(),
+    draw_bits: engine.draw_bits(),
     derivative_hint: engine.derivative_hint,
     derivatives: engine.caps.standard_derivatives,
     polygon_factor: engine.polygon_factor,
@@ -3249,10 +3249,9 @@ fn parameter_limit(
     0x8DFB | 0x8DFD => number!(256),
     0x8DFC => number!(8),
     0x8B4A | 0x8B49 => number!(1024),
-    0x0D52..=0x0D54 => number!(8),
-    0x0D55 => number!(if snap.attrs.alpha { 8 } else { 0 }),
-    0x0D56 => number!(if snap.attrs.depth { 24 } else { 0 }),
-    0x0D57 => number!(if snap.attrs.stencil { 8 } else { 0 }),
+    0x0D52..=0x0D57 => {
+      number!(snap.draw_bits[(pname - 0x0D52) as usize].max(0) as u32)
+    }
     0x0D50 => number!(4),
     0x1F02 => js_str(
       scope,

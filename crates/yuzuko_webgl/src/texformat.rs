@@ -570,3 +570,114 @@ mod tests {
     assert_eq!(&texel[..3], &[1.0, 1.0, 1.0]);
   }
 }
+
+/// Bits of each component, the component type, and whether the encoding is
+/// sRGB, of a sized internal format (ES 3.0 Tables 3.13 and 3.14).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FormatBits {
+  /// Red, green, blue, alpha, depth, and stencil.
+  pub sizes: [i32; 6],
+  /// `FLOAT`, `INT`, `UNSIGNED_INT`, `SIGNED_NORMALIZED`, or
+  /// `UNSIGNED_NORMALIZED`. Zero without color or depth.
+  pub component_type: u32,
+  pub srgb: bool,
+}
+
+pub(crate) fn format_bits(internal: u32) -> Option<FormatBits> {
+  const FLOAT: u32 = 0x1406;
+  const INT: u32 = 0x1404;
+  const UINT: u32 = 0x1405;
+  const SNORM: u32 = 0x8F9C;
+  const UNORM: u32 = 0x8C17;
+  let color = |r, g, b, a, component_type| FormatBits {
+    sizes: [r, g, b, a, 0, 0],
+    component_type,
+    srgb: false,
+  };
+  let depth = |d, s, component_type| FormatBits {
+    sizes: [0, 0, 0, 0, d, s],
+    component_type,
+    srgb: false,
+  };
+  Some(match internal {
+    // Unsized formats store eight bits per channel.
+    0x1907 => color(8, 8, 8, 0, UNORM),
+    0x1908 => color(8, 8, 8, 8, UNORM),
+    0x1909 => color(0, 0, 0, 0, UNORM),
+    0x190A => color(0, 0, 0, 8, UNORM),
+    0x1906 => color(0, 0, 0, 8, UNORM),
+    0x8C40 => FormatBits {
+      srgb: true,
+      ..color(8, 8, 8, 0, UNORM)
+    },
+    0x8C42 => FormatBits {
+      srgb: true,
+      ..color(8, 8, 8, 8, UNORM)
+    },
+    0x8229 => color(8, 0, 0, 0, UNORM),
+    0x8F94 => color(8, 0, 0, 0, SNORM),
+    0x822D => color(16, 0, 0, 0, FLOAT),
+    0x822E => color(32, 0, 0, 0, FLOAT),
+    0x8232 => color(8, 0, 0, 0, UINT),
+    0x8231 => color(8, 0, 0, 0, INT),
+    0x8234 => color(16, 0, 0, 0, UINT),
+    0x8233 => color(16, 0, 0, 0, INT),
+    0x8236 => color(32, 0, 0, 0, UINT),
+    0x8235 => color(32, 0, 0, 0, INT),
+    0x822B => color(8, 8, 0, 0, UNORM),
+    0x8F95 => color(8, 8, 0, 0, SNORM),
+    0x822F => color(16, 16, 0, 0, FLOAT),
+    0x8230 => color(32, 32, 0, 0, FLOAT),
+    0x8238 => color(8, 8, 0, 0, UINT),
+    0x8237 => color(8, 8, 0, 0, INT),
+    0x823A => color(16, 16, 0, 0, UINT),
+    0x8239 => color(16, 16, 0, 0, INT),
+    0x823C => color(32, 32, 0, 0, UINT),
+    0x823B => color(32, 32, 0, 0, INT),
+    0x8051 => color(8, 8, 8, 0, UNORM),
+    0x8C41 => FormatBits {
+      srgb: true,
+      ..color(8, 8, 8, 0, UNORM)
+    },
+    0x8D62 => color(5, 6, 5, 0, UNORM),
+    0x8F96 => color(8, 8, 8, 0, SNORM),
+    0x8C3A => color(11, 11, 10, 0, FLOAT),
+    0x8C3D => color(9, 9, 9, 0, FLOAT),
+    0x881B => color(16, 16, 16, 0, FLOAT),
+    0x8815 => color(32, 32, 32, 0, FLOAT),
+    0x8D7D => color(8, 8, 8, 0, UINT),
+    0x8D8F => color(8, 8, 8, 0, INT),
+    0x8D77 => color(16, 16, 16, 0, UINT),
+    0x8D89 => color(16, 16, 16, 0, INT),
+    0x8D71 => color(32, 32, 32, 0, UINT),
+    0x8D83 => color(32, 32, 32, 0, INT),
+    0x8058 => color(8, 8, 8, 8, UNORM),
+    0x8C43 => FormatBits {
+      srgb: true,
+      ..color(8, 8, 8, 8, UNORM)
+    },
+    0x8F97 => color(8, 8, 8, 8, SNORM),
+    0x8057 => color(5, 5, 5, 1, UNORM),
+    0x8056 => color(4, 4, 4, 4, UNORM),
+    0x8059 => color(10, 10, 10, 2, UNORM),
+    0x881A => color(16, 16, 16, 16, FLOAT),
+    0x8814 => color(32, 32, 32, 32, FLOAT),
+    0x8D7C => color(8, 8, 8, 8, UINT),
+    0x8D8E => color(8, 8, 8, 8, INT),
+    0x906F => color(10, 10, 10, 2, UINT),
+    0x8D76 => color(16, 16, 16, 16, UINT),
+    0x8D88 => color(16, 16, 16, 16, INT),
+    0x8D70 => color(32, 32, 32, 32, UINT),
+    0x8D82 => color(32, 32, 32, 32, INT),
+    0x81A5 => depth(16, 0, UNORM),
+    0x81A6 => depth(24, 0, UNORM),
+    0x8CAC => depth(32, 0, FLOAT),
+    0x88F0 => depth(24, 8, UNORM),
+    0x8CAD => depth(32, 8, FLOAT),
+    0x8D48 => depth(0, 8, 0),
+    // `DEPTH_COMPONENT` and `DEPTH_STENCIL` as unsized texture formats.
+    0x1902 => depth(16, 0, UNORM),
+    0x84F9 => depth(24, 8, UNORM),
+    _ => return None,
+  })
+}

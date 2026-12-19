@@ -5366,3 +5366,108 @@ Yuzuko.test("an integer sampler wraps and clamps its level of detail", () => {
   assert(sample("1.375", "1.0") === 50, "sampler object");
   assert(gl.getError() === gl.NO_ERROR, "error");
 });
+
+Yuzuko.test("WebGL 2 reports attachment formats and draw framebuffer bits", () => {
+  const gl = new OffscreenCanvas(1, 1).getContext("webgl2");
+  assert(gl, "context");
+  const query = (attachment: number, pname: number) =>
+    gl.getFramebufferAttachmentParameter(gl.FRAMEBUFFER, attachment, pname);
+  // The default framebuffer names BACK, DEPTH, and STENCIL only.
+  query(gl.COLOR_ATTACHMENT0, gl.FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE);
+  assert(gl.getError() === gl.INVALID_ENUM, "default color attachment");
+  assert(query(gl.BACK, gl.FRAMEBUFFER_ATTACHMENT_RED_SIZE) === 8, "back red");
+  const framebuffer = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+  query(gl.COLOR_ATTACHMENT0, gl.FRAMEBUFFER_ATTACHMENT_RED_SIZE);
+  assert(gl.getError() === gl.INVALID_OPERATION, "no image");
+  const texture = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.SRGB8_ALPHA8, 1, 1);
+  gl.framebufferTexture2D(
+    gl.FRAMEBUFFER,
+    gl.COLOR_ATTACHMENT0,
+    gl.TEXTURE_2D,
+    texture,
+    0,
+  );
+  const depth = gl.createRenderbuffer();
+  gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
+  gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT16, 1, 1);
+  gl.framebufferRenderbuffer(
+    gl.FRAMEBUFFER,
+    gl.DEPTH_ATTACHMENT,
+    gl.RENDERBUFFER,
+    depth,
+  );
+  assert(
+    query(gl.COLOR_ATTACHMENT0, gl.FRAMEBUFFER_ATTACHMENT_COLOR_ENCODING)
+      === gl.SRGB,
+    "encoding",
+  );
+  assert(
+    query(gl.COLOR_ATTACHMENT0, gl.FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE)
+      === gl.UNSIGNED_NORMALIZED,
+    "component type",
+  );
+  assert(
+    query(gl.DEPTH_ATTACHMENT, gl.FRAMEBUFFER_ATTACHMENT_DEPTH_SIZE) === 16,
+    "depth size",
+  );
+  assert(gl.getParameter(gl.ALPHA_BITS) === 8, "alpha bits");
+  assert(gl.getParameter(gl.DEPTH_BITS) === 16, "depth bits");
+  assert(gl.getParameter(gl.STENCIL_BITS) === 0, "stencil bits");
+  // A level past log2(MAX_TEXTURE_SIZE) is out of range.
+  gl.framebufferTexture2D(
+    gl.FRAMEBUFFER,
+    gl.COLOR_ATTACHMENT0,
+    gl.TEXTURE_2D,
+    texture,
+    13,
+  );
+  assert(gl.getError() === gl.INVALID_VALUE, "level range");
+});
+
+Yuzuko.test("WebGL 1 depth, stencil, and depth-stencil are three points", () => {
+  const gl = new OffscreenCanvas(1, 1).getContext("webgl");
+  assert(gl, "context");
+  const renderbuffer = (format: number) => {
+    const made = gl.createRenderbuffer();
+    gl.bindRenderbuffer(gl.RENDERBUFFER, made);
+    gl.renderbufferStorage(gl.RENDERBUFFER, format, 1, 1);
+    return made;
+  };
+  const color = renderbuffer(gl.RGBA4);
+  const depth = renderbuffer(gl.DEPTH_COMPONENT16);
+  const packed = renderbuffer(gl.DEPTH_STENCIL);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, gl.createFramebuffer());
+  gl.framebufferRenderbuffer(
+    gl.FRAMEBUFFER,
+    gl.COLOR_ATTACHMENT0,
+    gl.RENDERBUFFER,
+    color,
+  );
+  const attach = (point: number, buffer: WebGLRenderbuffer | null) =>
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, point, gl.RENDERBUFFER, buffer);
+  const status = () => gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+  attach(gl.DEPTH_ATTACHMENT, packed);
+  assert(status() === gl.FRAMEBUFFER_INCOMPLETE_ATTACHMENT, "packed at depth");
+  attach(gl.DEPTH_ATTACHMENT, depth);
+  // A new depth buffer holds 1.0, so a draw at depth 0.5 passes LESS.
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.enable(gl.DEPTH_TEST);
+  link(
+    gl,
+    "attribute vec4 p; void main() { gl_Position = vec4(0, 0, 0, 1); gl_PointSize = 1.0; }",
+    "precision mediump float; void main() { gl_FragColor = vec4(0, 1, 0, 1); }",
+  );
+  gl.drawArrays(gl.POINTS, 0, 1);
+  equal(read(gl, 1, 1), [0, 255, 0, 255], "new depth buffer");
+  attach(gl.DEPTH_STENCIL_ATTACHMENT, packed);
+  assert(status() === gl.FRAMEBUFFER_UNSUPPORTED, "two points");
+  attach(gl.DEPTH_STENCIL_ATTACHMENT, null);
+  assert(status() === gl.FRAMEBUFFER_COMPLETE, "depth restored");
+  // An empty read still checks the framebuffer.
+  attach(gl.STENCIL_ATTACHMENT, depth);
+  gl.readPixels(0, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+  assert(gl.getError() === gl.INVALID_FRAMEBUFFER_OPERATION, "empty read");
+});

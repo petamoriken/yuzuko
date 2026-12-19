@@ -1428,6 +1428,10 @@ impl Engine {
       return Err(());
     }
     if width == 0 || height == 0 {
+      // An empty rectangle still reads from an incomplete framebuffer.
+      if !self.read_framebuffer_complete() {
+        return Err(());
+      }
       return Ok(ReadWindow {
         pixels: Vec::new(),
         pixel_bytes,

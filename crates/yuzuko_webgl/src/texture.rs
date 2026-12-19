@@ -405,6 +405,11 @@ impl Texture {
     }
   }
 
+  /// The internal format the images were defined with.
+  pub(crate) fn internal_format(&self) -> u32 {
+    self.internal
+  }
+
   /// Sized color format of this image. An unsized definition is `RGBA8`,
   /// except `RGB` and `SRGB_EXT`, which are `RGB8`.
   pub(crate) fn sized_color(&self) -> u32 {
