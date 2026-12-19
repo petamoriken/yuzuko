@@ -1,7 +1,9 @@
 //! `Yuzuko.FsFile`. The descriptor is shared with background operations.
 //!
-//! Closing waits for an in-flight operation on this file, then restores a
-//! raw terminal and drops the descriptor. The file mutex is taken before the
+//! A read, write, or seek clones the descriptor and does not hold the file
+//! mutex, so `close` can finish while that call is blocked. `close` still
+//! waits for an in-flight lock or terminal change, then restores a raw
+//! terminal and drops the descriptor. The file mutex is taken before the
 //! terminal mutex. Dropping the last handle closes it when the caller did not.
 
 use std::fs::File;
@@ -17,6 +19,9 @@ use crate::op::{Js, OpError};
 
 pub struct FsFile {
   inner: Arc<Mutex<Option<File>>>,
+  /// Orders reads, writes, and seeks. Those calls share a kernel offset, and
+  /// `close` does not take this mutex.
+  order: Arc<Mutex<()>>,
   terminal: Mutex<io::TerminalState>,
 }
 
@@ -32,6 +37,7 @@ impl FsFile {
   pub(super) fn from_std(file: File) -> Self {
     Self {
       inner: Arc::new(Mutex::new(Some(file))),
+      order: Arc::new(Mutex::new(())),
       terminal: Mutex::new(io::TerminalState::new()),
     }
   }
@@ -45,12 +51,7 @@ impl FsFile {
   pub(super) fn duplicate_for_demux(
     &self,
   ) -> Result<crate::demux_file::DemuxSource, FsError> {
-    let mut guard =
-      self.inner.lock().unwrap_or_else(|error| error.into_inner());
-    let Some(file) = guard.as_mut() else {
-      return Err(FsError::closed());
-    };
-    let mut dup = file.try_clone().map_err(FsError::io)?;
+    let mut dup = clone_open(&self.inner)?;
     let meta = dup.metadata().map_err(FsError::io)?;
     if meta.is_file() {
       return Ok(crate::demux_file::DemuxSource::Random(
@@ -89,6 +90,21 @@ impl FsFile {
   ) -> Result<T, FsError> {
     lock_map(&self.inner, body)
   }
+
+  fn ordered<T>(
+    &self,
+    body: impl FnOnce(&mut File) -> Result<T, FsError>,
+  ) -> Result<T, FsError> {
+    run_ordered(&self.inner, &self.order, body)
+  }
+
+  fn detached<T>(
+    &self,
+    body: impl FnOnce(&mut File) -> Result<T, FsError>,
+  ) -> Result<T, FsError> {
+    let mut file = clone_open(&self.inner)?;
+    body(&mut file)
+  }
 }
 
 fn lock_map<T>(
@@ -102,6 +118,28 @@ fn lock_map<T>(
   body(file)
 }
 
+fn clone_open(inner: &Mutex<Option<File>>) -> Result<File, FsError> {
+  let guard = inner.lock().unwrap_or_else(|error| error.into_inner());
+  let Some(file) = guard.as_ref() else {
+    return Err(FsError::closed());
+  };
+  file.try_clone().map_err(FsError::io)
+}
+
+/// Clones the descriptor, then runs `body` without holding the file mutex.
+///
+/// The order mutex keeps a shared kernel offset stable across reads, writes,
+/// and seeks. `close` does not take it.
+fn run_ordered<T>(
+  inner: &Mutex<Option<File>>,
+  order: &Mutex<()>,
+  body: impl FnOnce(&mut File) -> Result<T, FsError>,
+) -> Result<T, FsError> {
+  let mut file = clone_open(inner)?;
+  let _order = order.lock().unwrap_or_else(|error| error.into_inner());
+  body(&mut file)
+}
+
 struct ReadPayload {
   bytes: Vec<u8>,
   requested: usize,
@@ -109,9 +147,10 @@ struct ReadPayload {
 
 fn read_shared(
   inner: &Mutex<Option<File>>,
+  order: &Mutex<()>,
   requested: usize,
 ) -> Result<ReadPayload, FsError> {
-  lock_map(inner, |file| {
+  run_ordered(inner, order, |file| {
     let bytes = io::read_at(file, requested)?;
     Ok(ReadPayload { bytes, requested })
   })
@@ -127,9 +166,10 @@ impl FsFile {
   ) -> Result<Js, OpError> {
     let (view, requested) = read_view(scope, buffer)?;
     let inner = Arc::clone(&self.inner);
+    let order = Arc::clone(&self.order);
     settle!(
       scope,
-      move || read_shared(&inner, requested),
+      move || read_shared(&inner, &order, requested),
       move |scope, resolver, result| {
         super::complete(scope, resolver, result, |scope, read: ReadPayload| {
           let view = v8::Local::new(scope, &view);
@@ -149,7 +189,7 @@ impl FsFile {
     buffer: v8::Local<v8::Value>,
   ) -> Result<Option<u32>, OpError> {
     let (view, requested) = read_view(scope, buffer)?;
-    let read = self.with_file(|file| io::read_at(file, requested));
+    let read = self.ordered(|file| io::read_at(file, requested));
     let read = super::ready(scope, read)?;
     let view = v8::Local::new(scope, view);
     let written = value::write_view(scope, view, &read);
@@ -165,9 +205,10 @@ impl FsFile {
   ) -> Result<Js, OpError> {
     let bytes = write_bytes(scope, data)?;
     let inner = Arc::clone(&self.inner);
+    let order = Arc::clone(&self.order);
     settle!(
       scope,
-      move || { lock_map(&inner, |file| io::write_at(file, &bytes)) },
+      move || run_ordered(&inner, &order, |file| io::write_at(file, &bytes)),
       |scope, resolver, result| {
         super::complete(scope, resolver, result, |scope, count| {
           value::number_value(scope, count as f64)
@@ -182,7 +223,7 @@ impl FsFile {
     data: v8::Local<v8::Value>,
   ) -> Result<u32, OpError> {
     let bytes = write_bytes(scope, data)?;
-    let count = self.with_file(|file| io::write_at(file, &bytes));
+    let count = self.ordered(|file| io::write_at(file, &bytes));
     let count = super::ready(scope, count)?;
     Ok(u32::try_from(count).unwrap_or(u32::MAX))
   }
@@ -196,9 +237,10 @@ impl FsFile {
   ) -> Result<Js, OpError> {
     let from = super::ready(scope, io::seek_from(offset, whence))?;
     let inner = Arc::clone(&self.inner);
+    let order = Arc::clone(&self.order);
     settle!(
       scope,
-      move || lock_map(&inner, |file| io::seek_file(file, from)),
+      move || run_ordered(&inner, &order, |file| io::seek_file(file, from)),
       |scope, resolver, result| {
         super::complete(scope, resolver, result, |scope, position| {
           value::number_value(scope, position as f64)
@@ -215,7 +257,7 @@ impl FsFile {
   ) -> Result<f64, OpError> {
     let from = super::ready(scope, io::seek_from(offset, whence))?;
     let position =
-      super::ready(scope, self.with_file(|file| io::seek_file(file, from)))?;
+      super::ready(scope, self.ordered(|file| io::seek_file(file, from)))?;
     Ok(position as f64)
   }
 
@@ -224,7 +266,10 @@ impl FsFile {
     let inner = Arc::clone(&self.inner);
     settle!(
       scope,
-      move || lock_map(&inner, |file| io::stat_file(file)),
+      move || {
+        let file = clone_open(&inner)?;
+        io::stat_file(&file)
+      },
       |scope, resolver, result| {
         super::complete(scope, resolver, result, |scope, info| {
           value::info_value(scope, &info)
@@ -234,7 +279,7 @@ impl FsFile {
   }
 
   fn stat_sync(&self, scope: &mut v8::PinScope) -> Result<Js, OpError> {
-    let info = self.with_file(|file| io::stat_file(file));
+    let info = self.detached(|file| io::stat_file(file));
     let info = super::ready(scope, info)?;
     let value = value::info_value(scope, &info);
     let value = super::ready(scope, value)?;
@@ -251,7 +296,10 @@ impl FsFile {
     let inner = Arc::clone(&self.inner);
     settle!(
       scope,
-      move || lock_map(&inner, |file| io::truncate_file(file, len)),
+      move || {
+        let mut file = clone_open(&inner)?;
+        io::truncate_file(&mut file, len)
+      },
       |scope, resolver, result| {
         super::complete(scope, resolver, result, value::undefined_value)
       }
@@ -264,7 +312,7 @@ impl FsFile {
     len: Option<f64>,
   ) -> Result<(), OpError> {
     let len = super::ready(scope, io::byte_length(len.unwrap_or(0.0)))?;
-    super::ready(scope, self.with_file(|file| io::truncate_file(file, len)))
+    super::ready(scope, self.detached(|file| io::truncate_file(file, len)))
   }
 
   #[promise]
@@ -273,7 +321,7 @@ impl FsFile {
   }
 
   fn sync_sync(&self, scope: &mut v8::PinScope) -> Result<(), OpError> {
-    super::ready(scope, self.with_file(|file| io::sync_file(file, false)))
+    super::ready(scope, self.detached(|file| io::sync_file(file, false)))
   }
 
   #[promise]
@@ -282,7 +330,7 @@ impl FsFile {
   }
 
   fn sync_data_sync(&self, scope: &mut v8::PinScope) -> Result<(), OpError> {
-    super::ready(scope, self.with_file(|file| io::sync_file(file, true)))
+    super::ready(scope, self.detached(|file| io::sync_file(file, true)))
   }
 
   fn close(&self, scope: &mut v8::PinScope) -> Result<(), OpError> {
@@ -373,7 +421,10 @@ impl FsFile {
     let inner = Arc::clone(&self.inner);
     settle!(
       scope,
-      move || lock_map(&inner, |file| io::utime_file(file, atime, mtime)),
+      move || {
+        let file = clone_open(&inner)?;
+        io::utime_file(&file, atime, mtime)
+      },
       |scope, resolver, result| {
         super::complete(scope, resolver, result, value::undefined_value)
       }
@@ -389,12 +440,12 @@ impl FsFile {
     let (atime, mtime) = utime_times(scope, atime, mtime)?;
     super::ready(
       scope,
-      self.with_file(|file| io::utime_file(file, atime, mtime)),
+      self.detached(|file| io::utime_file(file, atime, mtime)),
     )
   }
 
   fn is_terminal(&self, scope: &mut v8::PinScope) -> Result<bool, OpError> {
-    super::ready(scope, self.with_file(|file| io::is_terminal(file)))
+    super::ready(scope, self.detached(|file| io::is_terminal(file)))
   }
 
   fn set_raw(
@@ -432,7 +483,10 @@ impl FsFile {
     let inner = Arc::clone(&self.inner);
     settle!(
       scope,
-      move || lock_map(&inner, |file| io::sync_file(file, data_only)),
+      move || {
+        let file = clone_open(&inner)?;
+        io::sync_file(&file, data_only)
+      },
       |scope, resolver, result| {
         super::complete(scope, resolver, result, value::undefined_value)
       }
@@ -572,7 +626,55 @@ pub(super) fn open_demux_file(
 
 #[cfg(test)]
 mod tests {
+  use std::sync::TryLockError;
+
   use super::*;
+
+  fn mutex_held<T>(mutex: &Mutex<T>) -> bool {
+    matches!(mutex.try_lock(), Err(TryLockError::WouldBlock))
+  }
+
+  fn file_from_pipe(reader: std::io::PipeReader) -> std::fs::File {
+    let dup = reader.try_clone().expect("dup");
+    #[cfg(unix)]
+    {
+      use std::os::fd::{FromRawFd, IntoRawFd};
+      unsafe { std::fs::File::from_raw_fd(dup.into_raw_fd()) }
+    }
+    #[cfg(not(unix))]
+    {
+      use std::os::windows::io::{FromRawHandle, IntoRawHandle};
+      unsafe { std::fs::File::from_raw_handle(dup.into_raw_handle()) }
+    }
+  }
+
+  #[test]
+  fn close_does_not_wait_for_a_blocked_read() {
+    let (reader, writer) = std::io::pipe().expect("pipe");
+    let host = FsFile::from_std(file_from_pipe(reader));
+    let inner = Arc::clone(&host.inner);
+    let order = Arc::clone(&host.order);
+    let worker = std::thread::spawn(move || read_shared(&inner, &order, 8));
+    let deadline =
+      std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while !mutex_held(&host.order) || mutex_held(&host.inner) {
+      if std::time::Instant::now() >= deadline {
+        drop(writer);
+        let _ = worker.join();
+        panic!("the read did not block off the file mutex");
+      }
+      std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let started = std::time::Instant::now();
+    host.close_now().expect("close");
+    assert!(
+      started.elapsed() < std::time::Duration::from_millis(500),
+      "close waited {:?}",
+      started.elapsed()
+    );
+    drop(writer);
+    assert!(worker.join().expect("read thread").is_ok());
+  }
 
   fn scratch(name: &str) -> std::path::PathBuf {
     std::env::temp_dir()
