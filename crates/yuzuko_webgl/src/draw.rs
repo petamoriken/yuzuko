@@ -13,6 +13,10 @@ pub(crate) const MAX_UNIFORM_BUFFER_BINDINGS: u32 = 24;
 const INVALID_ENUM: u32 = 0x0500;
 const INVALID_VALUE: u32 = 0x0501;
 const INVALID_OPERATION: u32 = 0x0502;
+const OUT_OF_MEMORY: u32 = 0x0505;
+/// `drawArrays` builds an index list before the draw, and `assemble` may
+/// expand it. A larger count records `OUT_OF_MEMORY` instead of allocating.
+const MAX_DRAW_VERTICES: u32 = 16_777_216;
 
 pub const ARRAY_BUFFER: u32 = 0x8892;
 pub const ELEMENT_ARRAY_BUFFER: u32 = 0x8893;
@@ -1914,8 +1918,46 @@ impl Engine {
     if count == 0 || instances == 0 {
       return;
     }
-    let indices: Vec<u32> =
-      (first as u32..first as u32 + count as u32).collect();
+    // Mode and program are checked before the index list exists. Building
+    // `first..first + count` first tries to allocate the whole range.
+    if !matches!(mode, 0x0000..=0x0006) {
+      self.set_error(INVALID_ENUM);
+      return;
+    }
+    let Some(program_key) = self.draw.program else {
+      self.set_error(INVALID_OPERATION);
+      return;
+    };
+    let Some(program) = self.draw.programs.get(program_key) else {
+      self.set_error(INVALID_OPERATION);
+      return;
+    };
+    if !program.link_ok {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    if self
+      .draw
+      .vao
+      .attribs
+      .iter()
+      .any(|attrib| attrib.enabled && attrib.buffer.is_none())
+    {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    if count as u32 > MAX_DRAW_VERTICES || instances as u32 > MAX_DRAW_VERTICES
+    {
+      self.set_error(OUT_OF_MEMORY);
+      return;
+    }
+    let mut indices = Vec::new();
+    if indices.try_reserve_exact(count as usize).is_err() {
+      self.set_error(OUT_OF_MEMORY);
+      return;
+    }
+    let end = first as u32 + count as u32;
+    indices.extend(first as u32..end);
     self.draw_assembled(mode, indices, instances as u32, None);
   }
 
@@ -3134,7 +3176,11 @@ impl Engine {
         let uploaded = if cached.is_some() {
           cached
         } else {
-          data.reserve(count as usize * shader_components * 4);
+          if !try_reserve_vertices(&mut data, count as usize, shader_components)
+          {
+            self.set_error(OUT_OF_MEMORY);
+            return;
+          }
           copy_float_attribute(
             &mut data,
             bytes.unwrap_or(&[]),
@@ -3170,7 +3216,11 @@ impl Engine {
         });
         continue;
       }
-      let mut data = Vec::with_capacity(count as usize * shader_components * 4);
+      let mut data = Vec::new();
+      if !try_reserve_vertices(&mut data, count as usize, shader_components) {
+        self.set_error(OUT_OF_MEMORY);
+        return;
+      }
       for slot in 0..count {
         let source = if instanced {
           slot / attrib.divisor.max(1)
@@ -3232,7 +3282,11 @@ impl Engine {
         return;
       }
       // `assembled` is the element index, or `first + i` for drawArrays.
-      let mut data = Vec::with_capacity(assembled.len() * 4);
+      let mut data = Vec::new();
+      if !try_reserve_vertices(&mut data, assembled.len(), 1) {
+        self.set_error(OUT_OF_MEMORY);
+        return;
+      }
       for index in &assembled {
         data.extend((*index as i32).to_le_bytes());
       }
@@ -6759,6 +6813,18 @@ fn solid_view(
     dimension: Some(view_dimension),
     ..Default::default()
   })
+}
+
+fn try_reserve_vertices(
+  data: &mut Vec<u8>,
+  count: usize,
+  components: usize,
+) -> bool {
+  count
+    .checked_mul(components)
+    .and_then(|bytes| bytes.checked_mul(4))
+    .filter(|bytes| isize::try_from(*bytes).is_ok())
+    .is_some_and(|bytes| data.try_reserve(bytes).is_ok())
 }
 
 fn assemble(mode: u32, indices: &[u32]) -> Option<Vec<u32>> {

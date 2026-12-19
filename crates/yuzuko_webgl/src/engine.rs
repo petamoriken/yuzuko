@@ -2744,6 +2744,49 @@ mod tests {
   }
 
   #[test]
+  fn draw_arrays_rejects_a_huge_count_before_allocating() {
+    let mut engine = Engine::create(1, 2, 2, Attrs::default()).expect("gpu");
+    engine.draw_arrays(0xFFFF, 0, 0x7fffffff);
+    assert_eq!(engine.error(), INVALID_ENUM);
+    engine.draw_arrays(4, 0, 0x7fffffff);
+    assert_eq!(engine.error(), INVALID_OPERATION);
+    engine.draw_arrays(4, -1, 3);
+    assert_eq!(engine.error(), INVALID_VALUE);
+
+    let buffer = engine.create_buffer();
+    engine.bind_buffer(0x8892, buffer);
+    engine.buffer_data(0x8892, &f32_bytes(&[-1.0, -1.0, 3.0, -1.0, -1.0, 3.0]));
+    let vertex = engine.create_shader(0x8B31);
+    engine.shader_source(
+      vertex,
+      "attribute vec2 a_pos;\nvoid main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
+    );
+    engine.compile_shader(vertex);
+    let fragment = engine.create_shader(0x8B30);
+    engine.shader_source(
+      fragment,
+      "precision mediump float;\nvoid main(){ gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0); }\n",
+    );
+    engine.compile_shader(fragment);
+    let program = engine.create_program();
+    engine.attach_shader(program, vertex);
+    engine.attach_shader(program, fragment);
+    engine.link_program(program);
+    assert!(
+      engine.program_linked(program),
+      "{}",
+      engine.program_log(program)
+    );
+    engine.use_program(program);
+    engine.vertex_attrib_pointer(0, 2, 0x1406, false, 0, 0);
+    engine.enable_vertex_attrib(0);
+    engine.draw_arrays(4, 0, 0x7fffffff);
+    assert_eq!(engine.error(), 0x0505);
+    engine.draw_arrays(4, 0, 3);
+    assert_eq!(engine.error(), 0, "a small draw still runs");
+  }
+
+  #[test]
   fn zero_drawing_buffer_draws_without_a_framebuffer_error() {
     let mut engine = Engine::create(1, 2, 2, Attrs::default()).expect("gpu");
     let buffer = engine.create_buffer();
