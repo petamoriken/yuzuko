@@ -2120,9 +2120,7 @@ try {
   assert_eq!(denied.status.code(), Some(0), "{}", text(&denied.stderr));
   let stdout = text(&denied.stdout);
   assert!(
-    stdout.contains(
-      "bad TypeError:The address must be a multicast address."
-    ),
+    stdout.contains("bad TypeError:The address must be a multicast address."),
     "{stdout}"
   );
   assert!(
@@ -2146,12 +2144,7 @@ try {
       "main.ts",
     ],
   );
-  assert_eq!(
-    allowed.status.code(),
-    Some(0),
-    "{}",
-    text(&allowed.stderr)
-  );
+  assert_eq!(allowed.status.code(), Some(0), "{}", text(&allowed.stderr));
   let stdout = text(&allowed.stdout);
   assert!(
     stdout.contains("join ok") || stdout.contains("join Error:"),

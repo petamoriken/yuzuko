@@ -50,10 +50,8 @@ fn skip_gpu_resolves_a_null_adapter() {
 
 #[test]
 fn a_mapped_range_is_not_enqueued_into_a_byte_stream() {
-  let output = yuzuko(
-    &["test", "-A", "tests/gpu/mapped_stream_test.ts"],
-    false,
-  );
+  let output =
+    yuzuko(&["test", "-A", "tests/gpu/mapped_stream_test.ts"], false);
   let stdout = text(&output.stdout);
   let stderr = text(&output.stderr);
   assert!(output.status.success(), "{stdout}\n{stderr}");
