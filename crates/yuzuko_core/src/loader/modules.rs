@@ -950,6 +950,11 @@ fn locate(
 }
 
 fn split_fragment(specifier: &str) -> (&str, Option<&str>) {
+  // A package import is `#name`. That `#` is the name, not a URL fragment.
+  // Splitting it would resolve an empty specifier.
+  if specifier.starts_with('#') {
+    return (specifier, None);
+  }
   match specifier.split_once('#') {
     Some((bare, fragment)) => (bare, Some(fragment)),
     None => (specifier, None),
@@ -3018,6 +3023,61 @@ mod evaluation_tests {
       assert!(!error.message.contains("sk_live"), "{}", error.message);
     }
     let _ = fs::remove_dir_all(dir);
+  }
+}
+
+#[cfg(test)]
+mod package_import_tests {
+  use std::fs;
+  use std::path::PathBuf;
+  use std::sync::atomic::{AtomicU64, Ordering};
+
+  use super::{file_url, resolver, split_fragment, url_with_fragment};
+
+  struct TempDir(PathBuf);
+
+  impl Drop for TempDir {
+    fn drop(&mut self) {
+      let _ = fs::remove_dir_all(&self.0);
+    }
+  }
+
+  #[test]
+  fn a_package_import_keeps_its_hash() {
+    assert_eq!(split_fragment("#x"), ("#x", None));
+    assert_eq!(
+      split_fragment("./mod.js#section"),
+      ("./mod.js", Some("section"))
+    );
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir()
+      .join(format!("yuzuko-import-{}-{id}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let _dir = TempDir(dir.clone());
+    fs::write(
+      dir.join("package.json"),
+      "{\"imports\":{\"#x\":\"./mod.js\"}}",
+    )
+    .unwrap();
+    fs::write(dir.join("mod.js"), "export const value = 1;\n").unwrap();
+    let referrer = dir.join("main.js");
+    fs::write(&referrer, "import '#x';\n").unwrap();
+
+    let (bare, fragment) = split_fragment("#x");
+    let resolved = resolver().resolve_file(&referrer, bare).expect("#x");
+    assert_eq!(
+      resolved.path().canonicalize().unwrap(),
+      dir.join("mod.js").canonicalize().unwrap()
+    );
+    assert!(fragment.is_none());
+
+    let (bare, fragment) = split_fragment("./mod.js#section");
+    let resolved = resolver().resolve_file(&referrer, bare).expect("relative");
+    let url =
+      url_with_fragment(&file_url(resolved.path()).unwrap(), fragment).unwrap();
+    assert!(url.ends_with("mod.js#section"), "{url}");
   }
 }
 
