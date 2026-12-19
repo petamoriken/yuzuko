@@ -967,4 +967,70 @@ mod tests {
     glsl::parse_naga_stage(&built.source, naga::ShaderStage::Compute)
       .unwrap_or_else(|error| panic!("{error}\n{}", built.source));
   }
+
+  #[test]
+  fn capture_keeps_a_frag_coord_w_varying() {
+    let vertex = "#version 300 es\nin vec2 a_pos;\nout float captured;\nvoid main() {\n  captured = a_pos.x;\n  gl_Position = vec4(a_pos, 0.0, 1.0);\n}\n";
+    let fragment = "#version 300 es\nprecision mediump float;\nout vec4 o;\nvoid main() { o = vec4(gl_FragCoord.w); }\n";
+    let (vertex, fragment, _) = glsl::link_sources(
+      vertex,
+      fragment,
+      true,
+      glsl::ShaderCaps::default(),
+      glsl::ShaderCaps::default(),
+      &HashMap::new(),
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    let vertex_lowered = glsl::lower_point_sprites(&vertex.source);
+    let fragment_lowered = glsl::lower_point_sprites(&fragment.source);
+    let (vertex_lowered, _) =
+      glsl::lower_frag_coord_w(&vertex_lowered, &fragment_lowered);
+    assert!(
+      vertex_lowered.contains("noperspective out float yz_frag_coord_w;"),
+      "{vertex_lowered}"
+    );
+    let resolved = resolve(&["captured".to_string()], true, &vertex.outputs)
+      .unwrap_or_else(|error| panic!("{error}"));
+    let input = vertex
+      .inputs
+      .iter()
+      .find(|input| input.name == "a_pos")
+      .unwrap();
+    let built = build_capture(CaptureJob {
+      source: &vertex_lowered,
+      attributes: &[CaptureAttr {
+        location: input.location,
+        per_instance: false,
+        bytes: [0u8; 8].to_vec(),
+      }],
+      resolved: &resolved,
+      assembled: 1,
+      written: 1,
+      capture_set: 0,
+    })
+    .unwrap_or_else(|error| panic!("{error}\n{vertex_lowered}"));
+    assert!(
+      built.source.contains("float yz_frag_coord_w;"),
+      "{}",
+      built.source
+    );
+    assert!(
+      built
+        .source
+        .contains("yz_frag_coord_w = 1.0 / yz_position.w;"),
+      "{}",
+      built.source
+    );
+    let stored = built
+      .source
+      .find("floatBitsToUint(captured)")
+      .unwrap_or_else(|| panic!("{}", built.source));
+    let reciprocal = built
+      .source
+      .find("yz_frag_coord_w = 1.0 / yz_position.w;")
+      .unwrap_or_else(|| panic!("{}", built.source));
+    assert!(stored < reciprocal, "{}", built.source);
+    glsl::parse_naga_stage(&built.source, naga::ShaderStage::Compute)
+      .unwrap_or_else(|error| panic!("{error}\n{}", built.source));
+  }
 }

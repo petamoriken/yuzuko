@@ -1471,6 +1471,11 @@ pub(crate) fn discard_frag_depth(source: &str) -> String {
 /// The variable `lower_point_sprites` writes in place of `gl_PointSize`.
 pub(crate) const POINT_SIZE_DECLARATION: &str = "float yz_point_size = 1.0;";
 
+/// Clip-space adjustment `inject_clip_z` writes. `gl_Position.w` is still
+/// the clip w after it.
+const CLIP_W_MARKER: &str =
+  "gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5;";
+
 /// Direct3D 12 cannot emit these builtins. The advertised point size is 1,
 /// so the only fragment coordinate is the center of that pixel. A write to
 /// `gl_PointSize` goes to a private variable, which keeps the statement and
@@ -1529,6 +1534,298 @@ pub(crate) fn lower_point_sprites(source: &str) -> String {
     Some(body) => format!("#version 450\n{POINT_SIZE_DECLARATION}\n{body}"),
     None => format!("{POINT_SIZE_DECLARATION}\n{out}"),
   }
+}
+
+/// Direct3D 12's pixel `SV_Position.w` is 1, not `1 / clip.w`.
+///
+/// The vertex shader writes that reciprocal after the clip adjustment, and
+/// the fragment shader reads it with `noperspective` interpolation, which
+/// is how `gl_FragCoord.w` is defined. `gl_FragCoord.xyz` stay on the
+/// builtin. Shaders that do not read the w component are unchanged.
+pub(crate) fn lower_frag_coord_w(
+  vertex: &str,
+  fragment: &str,
+) -> (String, String) {
+  if !fragment_reads_frag_coord_w(fragment) || !vertex.contains(CLIP_W_MARKER) {
+    return (vertex.to_string(), fragment.to_string());
+  }
+  let Some(location) = next_varying_location(vertex, fragment) else {
+    return (vertex.to_string(), fragment.to_string());
+  };
+  let vertex = insert_after_version(
+    vertex,
+    &format!(
+      "layout(location = {location}) noperspective out float yz_frag_coord_w;"
+    ),
+  );
+  let vertex = insert_frag_coord_writes(&vertex);
+  let fragment = insert_after_version(
+    &rewrite_frag_coord_w(fragment),
+    &format!(
+      "layout(location = {location}) noperspective in float yz_frag_coord_w;"
+    ),
+  );
+  (vertex, fragment)
+}
+
+fn insert_after_version(source: &str, declaration: &str) -> String {
+  match source.strip_prefix("#version 450\n") {
+    Some(body) => format!("#version 450\n{declaration}\n{body}"),
+    None => format!("{declaration}\n{source}"),
+  }
+}
+
+fn insert_frag_coord_writes(vertex: &str) -> String {
+  let mut out = String::with_capacity(vertex.len() + 64);
+  for line in vertex.split_inclusive('\n') {
+    let indent = line.find(CLIP_W_MARKER).unwrap_or(0);
+    out.push_str(line);
+    if line.contains(CLIP_W_MARKER) {
+      if !line.ends_with('\n') {
+        out.push('\n');
+      }
+      for _ in 0..indent {
+        out.push(' ');
+      }
+      out.push_str("yz_frag_coord_w = 1.0 / gl_Position.w;\n");
+    }
+  }
+  out
+}
+
+fn reads_w(swizzle: &str) -> bool {
+  swizzle.contains('w') || swizzle.contains('a')
+}
+
+fn fragment_reads_frag_coord_w(source: &str) -> bool {
+  scan_frag_coord(source, |use_kind| match use_kind {
+    FragCoordUse::Component(text) => reads_w(text),
+    FragCoordUse::Value => true,
+  })
+}
+
+fn rewrite_frag_coord_w(source: &str) -> String {
+  let bytes = source.as_bytes();
+  let mut out = String::with_capacity(source.len());
+  let mut index = 0;
+  while index < bytes.len() {
+    if let Some(end) = skip_comment(source, index) {
+      out.push_str(&source[index..end]);
+      index = end;
+      continue;
+    }
+    if is_ident_start(bytes[index])
+      && (index == 0 || !is_ident_continue(bytes[index - 1]))
+    {
+      let start = index;
+      index += 1;
+      while index < bytes.len() && is_ident_continue(bytes[index]) {
+        index += 1;
+      }
+      if &source[start..index] == "gl_FragCoord" {
+        match frag_coord_use(source, index) {
+          Some((swizzle, end)) if reads_w(swizzle) => {
+            out.push_str(&swizzle_expr(swizzle));
+            index = end;
+          }
+          Some(_) => out.push_str("gl_FragCoord"),
+          None => out.push_str(
+            "vec4(gl_FragCoord.x, gl_FragCoord.y, gl_FragCoord.z, yz_frag_coord_w)",
+          ),
+        }
+      } else {
+        out.push_str(&source[start..index]);
+      }
+      continue;
+    }
+    let ch = source[index..].chars().next().unwrap();
+    out.push(ch);
+    index += ch.len_utf8();
+  }
+  out
+}
+
+enum FragCoordUse<'a> {
+  /// `.xyzw` or `.rgba` immediately after the name.
+  Component(&'a str),
+  /// The whole vector, including a subscript.
+  Value,
+}
+
+fn frag_coord_use(source: &str, mut index: usize) -> Option<(&str, usize)> {
+  let bytes = source.as_bytes();
+  while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+    index += 1;
+  }
+  if bytes.get(index) != Some(&b'.') {
+    return None;
+  }
+  index += 1;
+  while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+    index += 1;
+  }
+  let start = index;
+  while index < bytes.len() && is_swizzle_char(bytes[index]) {
+    index += 1;
+  }
+  if start == index || (index < bytes.len() && is_ident_continue(bytes[index]))
+  {
+    return None;
+  }
+  Some((&source[start..index], index))
+}
+
+fn swizzle_expr(swizzle: &str) -> String {
+  let parts: Vec<&str> = swizzle
+    .chars()
+    .map(|ch| match ch {
+      'w' | 'a' => "yz_frag_coord_w",
+      'y' | 'g' => "gl_FragCoord.y",
+      'z' | 'b' => "gl_FragCoord.z",
+      _ => "gl_FragCoord.x",
+    })
+    .collect();
+  match parts.as_slice() {
+    [one] => (*one).to_string(),
+    many => format!("vec{}({})", many.len(), many.join(", ")),
+  }
+}
+
+fn scan_frag_coord(
+  source: &str,
+  mut found: impl FnMut(FragCoordUse<'_>) -> bool,
+) -> bool {
+  let bytes = source.as_bytes();
+  let mut index = 0;
+  while index < bytes.len() {
+    if let Some(end) = skip_comment(source, index) {
+      index = end;
+      continue;
+    }
+    if is_ident_start(bytes[index])
+      && (index == 0 || !is_ident_continue(bytes[index - 1]))
+    {
+      let start = index;
+      index += 1;
+      while index < bytes.len() && is_ident_continue(bytes[index]) {
+        index += 1;
+      }
+      if &source[start..index] == "gl_FragCoord" {
+        let use_kind = match frag_coord_use(source, index) {
+          Some((swizzle, end)) => {
+            index = end;
+            FragCoordUse::Component(swizzle)
+          }
+          None => FragCoordUse::Value,
+        };
+        if found(use_kind) {
+          return true;
+        }
+      }
+      continue;
+    }
+    index += source[index..].chars().next().unwrap().len_utf8();
+  }
+  false
+}
+
+fn skip_comment(source: &str, index: usize) -> Option<usize> {
+  let bytes = source.as_bytes();
+  if bytes.get(index) == Some(&b'/') && bytes.get(index + 1) == Some(&b'/') {
+    return Some(
+      source[index..]
+        .find('\n')
+        .map(|offset| index + offset + 1)
+        .unwrap_or(source.len()),
+    );
+  }
+  if bytes.get(index) == Some(&b'/') && bytes.get(index + 1) == Some(&b'*') {
+    return Some(
+      source[index + 2..]
+        .find("*/")
+        .map(|offset| index + 2 + offset + 2)
+        .unwrap_or(source.len()),
+    );
+  }
+  None
+}
+
+fn is_swizzle_char(byte: u8) -> bool {
+  matches!(byte, b'x' | b'y' | b'z' | b'w' | b'r' | b'g' | b'b' | b'a')
+}
+
+/// The next free varying location, past every vertex output and fragment input.
+fn next_varying_location(vertex: &str, fragment: &str) -> Option<u32> {
+  let mut next = 0u32;
+  for (source, direction) in [(vertex, "out"), (fragment, "in")] {
+    next = next.max(varying_location_end(source, direction)?);
+  }
+  Some(next)
+}
+
+fn varying_location_end(source: &str, direction: &str) -> Option<u32> {
+  let mut next = 0u32;
+  let mut from = 0;
+  while let Some(offset) = source[from..].find("layout(location") {
+    let start = from + offset;
+    let end = start + source[start..].find(';')?;
+    from = end + 1;
+    let text = &source[start..end];
+    let rest = text.strip_prefix("layout(location")?.trim_start();
+    let rest = rest.strip_prefix('=')?.trim_start();
+    let close = rest.find(')')?;
+    let location: u32 = rest[..close].trim().parse().ok()?;
+    let mut words = rest[close + 1..].split_whitespace();
+    let mut dir = None;
+    let mut type_name = None;
+    let mut declarator = None;
+    for word in words.by_ref() {
+      if matches!(
+        word,
+        "flat"
+          | "smooth"
+          | "noperspective"
+          | "centroid"
+          | "sample"
+          | "invariant"
+          | "highp"
+          | "mediump"
+          | "lowp"
+          | "precise"
+      ) {
+        continue;
+      }
+      if dir.is_none() {
+        if word == "in" || word == "out" {
+          dir = Some(word);
+          continue;
+        }
+        return None;
+      }
+      if type_name.is_none() {
+        type_name = Some(word);
+        continue;
+      }
+      declarator = Some(word);
+      break;
+    }
+    if dir != Some(direction) {
+      continue;
+    }
+    let type_name = type_name?;
+    let elements = declarator
+      .and_then(|name| name.split_once('['))
+      .and_then(|(_, size)| size.trim_end_matches(']').parse::<u32>().ok())
+      .unwrap_or(1);
+    let columns = match type_name {
+      "mat2" | "mat2x2" | "mat2x3" | "mat2x4" => 2u32,
+      "mat3" | "mat3x2" | "mat3x3" | "mat3x4" => 3,
+      "mat4" | "mat4x2" | "mat4x3" | "mat4x4" => 4,
+      _ => 1,
+    };
+    next = next.max(location.saturating_add(columns.saturating_mul(elements)));
+  }
+  Some(next)
 }
 
 fn is_ident_start(byte: u8) -> bool {
@@ -28826,6 +29123,58 @@ void main() {
         .source
         .contains("layout(location = 0) in vec4 value")
     );
+  }
+
+  #[test]
+  fn direct3d_reads_frag_coord_w_from_a_varying() {
+    let vertex = "attribute vec4 a;\nvoid main() { gl_Position = a; }\n";
+    let fragment = "\
+precision mediump float;
+void main() { gl_FragColor = vec4(gl_FragCoord.w); }
+";
+    let (vertex, fragment) = compile_pair(vertex, fragment);
+    let (vertex, fragment) =
+      lower_frag_coord_w(&vertex.source, &fragment.source);
+    assert!(
+      vertex.contains(
+        "layout(location = 0) noperspective out float yz_frag_coord_w;"
+      ),
+      "{vertex}"
+    );
+    assert!(vertex.contains("yz_frag_coord_w = 1.0 / gl_Position.w;"));
+    assert!(fragment.contains(
+      "layout(location = 0) noperspective in float yz_frag_coord_w;"
+    ));
+    assert!(fragment.contains("vec4(yz_frag_coord_w)"));
+    assert!(!fragment.contains("gl_FragCoord.w"));
+    parse_naga(&vertex, Stage::Vertex).expect("vertex");
+    parse_naga(&fragment, Stage::Fragment).expect("fragment");
+
+    let xy = "\
+precision mediump float;
+void main() { gl_FragColor = vec4(gl_FragCoord.xy, 0.0, 1.0); }
+";
+    let (vertex, fragment) =
+      compile_pair("attribute vec4 a;\nvoid main() { gl_Position = a; }\n", xy);
+    let (lowered_vertex, lowered_fragment) =
+      lower_frag_coord_w(&vertex.source, &fragment.source);
+    assert_eq!(lowered_vertex, vertex.source);
+    assert_eq!(lowered_fragment, fragment.source);
+
+    let commented = "\
+precision mediump float;
+void main() {
+  // gl_FragCoord.w
+  gl_FragColor = vec4(1.0);
+}
+";
+    let (vertex, fragment) = compile_pair(
+      "attribute vec4 a;\nvoid main() { gl_Position = a; }\n",
+      commented,
+    );
+    let (lowered_vertex, _) =
+      lower_frag_coord_w(&vertex.source, &fragment.source);
+    assert_eq!(lowered_vertex, vertex.source);
   }
 
   #[test]

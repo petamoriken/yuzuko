@@ -1253,10 +1253,9 @@ impl Engine {
     let (vs_source, fs_source) = if self.point_sprites {
       (vs_rewritten.source.clone(), fs_rewritten.source.clone())
     } else {
-      (
-        glsl::lower_point_sprites(&vs_rewritten.source),
-        glsl::lower_point_sprites(&fs_rewritten.source),
-      )
+      let vertex = glsl::lower_point_sprites(&vs_rewritten.source);
+      let fragment = glsl::lower_point_sprites(&fs_rewritten.source);
+      glsl::lower_frag_coord_w(&vertex, &fragment)
     };
     if let Some(location) = vs_rewritten.vertex_id
       && location >= self.max_vertex_attribs
