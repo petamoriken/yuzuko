@@ -456,7 +456,8 @@ impl Engine {
   }
 
   /// Submits the recorded draws. The CPU then waits for the batch before, so
-  /// it records at most one batch ahead of the GPU.
+  /// it records at most one batch ahead of the GPU. The wait stops after
+  /// `DEVICE_WAIT`, the same cap as every other device poll.
   pub(crate) fn flush_draws(&mut self) {
     let Some(encoder) = self.pending.take() else {
       return;
@@ -466,7 +467,7 @@ impl Engine {
     if let Some(previous) = self.last_batch.replace(index) {
       let _ = self.device.poll(wgpu::PollType::Wait {
         submission_index: Some(previous),
-        timeout: None,
+        timeout: Some(crate::gpu::DEVICE_WAIT),
       });
     }
   }
