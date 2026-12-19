@@ -347,6 +347,9 @@ pub struct Texture {
   pub(crate) sampler: Option<wgpu::Sampler>,
   gpu: Option<wgpu::Texture>,
   depth_gpu: Option<wgpu::Texture>,
+  /// The depth view and comparison sampler a shadow sampler reads, kept while
+  /// the state in its key is unchanged.
+  shadow: Option<(ShadowKey, wgpu::TextureView, wgpu::Sampler)>,
   /// The depth attachment was written after the RGBA16F sample image.
   sample_stale: bool,
   /// Set by `deleteTexture`. `isTexture` is false. The image stays while
@@ -381,6 +384,7 @@ impl Texture {
       sampler: None,
       gpu: None,
       depth_gpu: None,
+      shadow: None,
       sample_stale: false,
       deleted: false,
     }
@@ -660,6 +664,60 @@ impl Texture {
   /// `TEXTURE_COMPARE_MODE`. A bound sampler object overrides it.
   pub(crate) fn compare_mode(&self) -> u32 {
     self.compare_mode
+  }
+
+  /// The depth image and a comparison sampler for a shadow sampler. The view
+  /// holds the sampled levels of the depth attachment, so it reads what a draw
+  /// or an upload last stored. `None` when the texture has no depth image.
+  pub(crate) fn shadow_pair(
+    &mut self,
+    device: &wgpu::Device,
+  ) -> Option<(wgpu::TextureView, wgpu::Sampler)> {
+    let gpu = self.depth_gpu.as_ref()?;
+    let (base, max) = self.sampled_levels();
+    let key = ShadowKey {
+      levels: (base, max),
+      filters: (self.min_filter, self.mag_filter),
+      wraps: (self.wrap_s, self.wrap_t, self.wrap_r),
+      lods: (self.min_lod.to_bits(), self.max_lod.to_bits()),
+      compare_func: self.compare_func,
+    };
+    if let Some((stored, view, sampler)) = &self.shadow
+      && *stored == key
+    {
+      return Some((view.clone(), sampler.clone()));
+    }
+    let first = self.gpu_mip(gpu, base)?;
+    let last = max
+      .saturating_sub(self.gpu_base)
+      .clamp(first, gpu.mip_level_count() - 1);
+    let dimension = match self.target {
+      TEXTURE_CUBE_MAP => wgpu::TextureViewDimension::Cube,
+      TEXTURE_2D_ARRAY => wgpu::TextureViewDimension::D2Array,
+      _ => wgpu::TextureViewDimension::D2,
+    };
+    let view = gpu.create_view(&wgpu::TextureViewDescriptor {
+      label: Some("yuzuko-webgl-shadow"),
+      dimension: Some(dimension),
+      aspect: wgpu::TextureAspect::DepthOnly,
+      base_mip_level: first,
+      mip_level_count: Some(last - first + 1),
+      ..Default::default()
+    });
+    let sampler = sampling_sampler(
+      device,
+      self.min_filter,
+      self.mag_filter,
+      self.wrap_s,
+      self.wrap_t,
+      self.wrap_r,
+      1,
+      self.min_lod,
+      self.max_lod,
+      crate::draw::compare(self.compare_func),
+    );
+    self.shadow = Some((key, view.clone(), sampler.clone()));
+    Some((view, sampler))
   }
 
   /// The GPU mip that holds `level`, when the GPU texture has it.
@@ -3796,6 +3854,7 @@ fn rebuild(device: &wgpu::Device, queue: &wgpu::Queue, texture: &mut Texture) {
     );
   }
   texture.depth_gpu = depth_attachment_texture(device, texture, count as u32);
+  texture.shadow = None;
   texture.sample_stale = false;
   texture.gpu = Some(gpu);
   texture.view = texture.sample_view();
@@ -3835,6 +3894,16 @@ pub(crate) struct SampleState {
   pub wrap_r: u32,
   pub min_lod: f32,
   pub max_lod: f32,
+}
+
+/// The texture state a cached shadow view and sampler were made from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ShadowKey {
+  levels: (u32, u32),
+  filters: (u32, u32),
+  wraps: (u32, u32, u32),
+  lods: (u32, u32),
+  compare_func: u32,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4382,6 +4451,7 @@ fn release_gpu(texture: &mut Texture) {
   texture.view = None;
   texture.sampler = None;
   texture.depth_gpu = None;
+  texture.shadow = None;
   texture.sample_stale = false;
 }
 

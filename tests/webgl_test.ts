@@ -531,6 +531,130 @@ Yuzuko.test("draws before a read keep their own uniforms and indices", () => {
   assert(gl.getError() === gl.NO_ERROR, "error");
 });
 
+Yuzuko.test("a shadow sampler compares against the bound depth texture", () => {
+  const gl = new OffscreenCanvas(2, 1).getContext("webgl2");
+  assert(gl, "context");
+  const vertex = "#version 300 es\nin vec2 a_pos;\n"
+    + "void main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }\n";
+  const flat = link(
+    gl,
+    vertex,
+    "#version 300 es\nprecision mediump float;\n"
+      + "uniform mediump sampler2DShadow u;\nout vec4 o;\n"
+      + "void main(){ o = vec4(texture(u, vec3(gl_FragCoord.x / 2.0, 0.5, 0.5)), 0, 0, 1); }\n",
+  );
+  bindTriangle(gl, flat);
+  const compare = (target: number, func: number): void => {
+    gl.texParameteri(target, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(target, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(
+      target,
+      gl.TEXTURE_COMPARE_MODE,
+      gl.COMPARE_REF_TO_TEXTURE,
+    );
+    gl.texParameteri(target, gl.TEXTURE_COMPARE_FUNC, func);
+  };
+  const lit = [0, 0, 0, 255, 255, 0, 0, 255];
+  const shadowed = [255, 0, 0, 255, 0, 0, 0, 255];
+
+  const uploaded = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, uploaded);
+  gl.texImage2D(
+    gl.TEXTURE_2D,
+    0,
+    gl.DEPTH_COMPONENT32F,
+    2,
+    1,
+    0,
+    gl.DEPTH_COMPONENT,
+    gl.FLOAT,
+    new Float32Array([0.25, 0.75]),
+  );
+  compare(gl.TEXTURE_2D, gl.LEQUAL);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  equal(read(gl, 2, 1), lit, "uploaded LEQUAL");
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_FUNC, gl.GREATER);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  equal(read(gl, 2, 1), shadowed, "uploaded GREATER");
+  const sampler = gl.createSampler();
+  gl.samplerParameteri(sampler, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.samplerParameteri(sampler, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.samplerParameteri(
+    sampler,
+    gl.TEXTURE_COMPARE_MODE,
+    gl.COMPARE_REF_TO_TEXTURE,
+  );
+  gl.samplerParameteri(sampler, gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL);
+  gl.bindSampler(0, sampler);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  equal(read(gl, 2, 1), lit, "sampler object LEQUAL");
+  gl.bindSampler(0, null);
+
+  // A depth attachment written by clears is what the lookup reads.
+  const drawn = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, drawn);
+  gl.texImage2D(
+    gl.TEXTURE_2D,
+    0,
+    gl.DEPTH_COMPONENT32F,
+    2,
+    1,
+    0,
+    gl.DEPTH_COMPONENT,
+    gl.FLOAT,
+    null,
+  );
+  compare(gl.TEXTURE_2D, gl.LEQUAL);
+  const framebuffer = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+  gl.framebufferTexture2D(
+    gl.FRAMEBUFFER,
+    gl.DEPTH_ATTACHMENT,
+    gl.TEXTURE_2D,
+    drawn,
+    0,
+  );
+  gl.clearDepth(0.25);
+  gl.clear(gl.DEPTH_BUFFER_BIT);
+  gl.enable(gl.SCISSOR_TEST);
+  gl.scissor(1, 0, 1, 1);
+  gl.clearDepth(0.75);
+  gl.clear(gl.DEPTH_BUFFER_BIT);
+  gl.disable(gl.SCISSOR_TEST);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  equal(read(gl, 2, 1), lit, "drawn LEQUAL");
+
+  const cube = link(
+    gl,
+    vertex,
+    "#version 300 es\nprecision mediump float;\n"
+      + "uniform mediump samplerCubeShadow u;\nout vec4 o;\n"
+      + "void main(){ vec3 d = gl_FragCoord.x < 1.0 ? vec3(1, 0, 0) : vec3(0, 1, 0);\n"
+      + "  o = vec4(texture(u, vec4(d, 0.5)), 0, 0, 1); }\n",
+  );
+  bindTriangle(gl, cube);
+  const faces = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_CUBE_MAP, faces);
+  for (let face = 0; face < 6; face += 1) {
+    gl.texImage2D(
+      gl.TEXTURE_CUBE_MAP_POSITIVE_X + face,
+      0,
+      gl.DEPTH_COMPONENT32F,
+      1,
+      1,
+      0,
+      gl.DEPTH_COMPONENT,
+      gl.FLOAT,
+      new Float32Array([face === 0 ? 0.25 : 0.75]),
+    );
+  }
+  compare(gl.TEXTURE_CUBE_MAP, gl.LEQUAL);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  equal(read(gl, 2, 1), lit, "cube LEQUAL");
+  assert(gl.getError() === gl.NO_ERROR, "error");
+});
+
 Yuzuko.test("drawElements keeps clip Z of -1 and 1", () => {
   const gl = new OffscreenCanvas(1, 1).getContext("webgl");
   assert(gl, "context");

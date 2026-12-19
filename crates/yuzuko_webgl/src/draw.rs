@@ -4628,20 +4628,39 @@ impl Engine {
   ) -> Vec<(wgpu::TextureView, wgpu::Sampler)> {
     let mut resolved = Vec::with_capacity(plan.samplers.len());
     for (index, sampler) in plan.samplers.iter().enumerate() {
-      // A shadow binding rejects the stored RGBA16F sample, and this call
-      // has no error scope. An integer image is read with `texelFetch`, so
-      // its binding takes the placeholder's nearest sampler. Its texture
-      // view of an integer cube is a six-layer array.
+      // An integer image is read with `texelFetch`, so its binding takes the
+      // placeholder's nearest sampler. Its texture view of an integer cube is
+      // a six-layer array.
       let integer = integer_class(sampler.kind.class);
-      if sampler.kind.class == glsl::SamplerClass::Shadow {
-        resolved.push((sampler.kind, None));
-        continue;
-      }
       let unit = sampler_units.get(index).copied().unwrap_or(0).max(0) as usize;
       let bound = self.sampler_for_unit(unit);
       let slot = crate::texture::sampler_slot(sampler.kind);
       let texture_key =
         self.draw.units.get(unit).and_then(|unit| unit.bound[slot]);
+      // A shadow sampler reads the depth attachment, not the RGBA16F sample,
+      // through a comparison sampler. `sampler_types_ok` rejected a draw
+      // whose texture or sampler object does not compare.
+      if sampler.kind.class == glsl::SamplerClass::Shadow {
+        let found = texture_key.and_then(|texture_key| {
+          let half_linear = self.caps.texture_half_float_linear;
+          let float_linear =
+            self.caps.texture_float_linear && self.float32_filterable;
+          let texture = self.draw.textures.get_mut(texture_key)?;
+          if !texture.is_complete(
+            self.version,
+            half_linear,
+            float_linear,
+            bound.as_ref().map(|item| item.0),
+          ) {
+            return None;
+          }
+          let (view, own) = texture.shadow_pair(device)?;
+          let sampler = bound.as_ref().map_or(own, |item| item.1.clone());
+          Some((view, Some(sampler)))
+        });
+        resolved.push((sampler.kind, found));
+        continue;
+      }
       let found = texture_key.and_then(|texture_key| {
         let texture = self.draw.textures.get(texture_key)?;
         if !texture.is_complete(
