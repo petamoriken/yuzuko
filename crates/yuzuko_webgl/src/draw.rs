@@ -6590,6 +6590,7 @@ fn solid_view(
   view_dimension: wgpu::TextureViewDimension,
   format: wgpu::TextureFormat,
 ) -> wgpu::TextureView {
+  let depth = format.is_depth_stencil_format();
   let texture = device.create_texture(&wgpu::TextureDescriptor {
     label: Some("yuzuko-webgl-placeholder"),
     size: wgpu::Extent3d {
@@ -6601,9 +6602,52 @@ fn solid_view(
     sample_count: 1,
     dimension,
     format,
-    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+    usage: if depth {
+      wgpu::TextureUsages::TEXTURE_BINDING
+        | wgpu::TextureUsages::RENDER_ATTACHMENT
+    } else {
+      wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST
+    },
     view_formats: &[],
   });
+  if depth {
+    // A depth texture cannot be a copy destination. Every layer is cleared
+    // to depth 1, so a shadow lookup with a reference in [0, 1] passes.
+    let mut encoder =
+      device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("yuzuko-webgl-placeholder"),
+      });
+    for layer in 0..layers {
+      let view = texture.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2),
+        base_array_layer: layer,
+        array_layer_count: Some(1),
+        ..Default::default()
+      });
+      encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("yuzuko-webgl-placeholder"),
+        color_attachments: &[],
+        depth_stencil_attachment: Some(
+          wgpu::RenderPassDepthStencilAttachment {
+            view: &view,
+            depth_ops: Some(wgpu::Operations {
+              load: wgpu::LoadOp::Clear(1.0),
+              store: wgpu::StoreOp::Store,
+            }),
+            stencil_ops: None,
+          },
+        ),
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+      });
+    }
+    queue.submit([encoder.finish()]);
+    return texture.create_view(&wgpu::TextureViewDescriptor {
+      dimension: Some(view_dimension),
+      ..Default::default()
+    });
+  }
   let mut data = vec![0u8; 256 * layers as usize];
   if format == wgpu::TextureFormat::Rgba8Unorm {
     for layer in 0..layers as usize {

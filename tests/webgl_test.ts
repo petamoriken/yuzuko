@@ -3899,7 +3899,7 @@ Yuzuko.test("samplers, syncs, clearBuffer, and fragment outputs", async () => {
   const shadowDraw = link(
     gl,
     "#version 300 es\nin vec2 a_pos;\nvoid main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
-    "#version 300 es\nprecision mediump float;\nuniform mediump sampler2DShadow u;\nout vec4 o;\nvoid main(){ o = vec4(0, texture(u, vec3(0,1,0)), 0, 1); }\n",
+    "#version 300 es\nprecision mediump float;\nuniform mediump sampler2DShadow u;\nout vec4 o;\nvoid main(){ o = vec4(0, texture(u, vec3(0,1,0.75)), 0, 1); }\n",
   );
   bindTriangle(gl, shadowDraw);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
