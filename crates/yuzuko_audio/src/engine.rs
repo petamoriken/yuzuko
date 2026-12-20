@@ -161,6 +161,10 @@ pub struct Play {
   entered_loop: bool,
   /// Playhead, in buffer frames, after the offset clamps.
   loop_origin: f64,
+  /// Context frames from the requested start to the first rendered sample.
+  /// Applied once to a buffer playhead. Zero when the start is already a sample,
+  /// or when a late start was pulled forward to the sample being rendered.
+  start_lead: f64,
 }
 
 impl Play {
@@ -175,6 +179,7 @@ impl Play {
       cued: false,
       entered_loop: false,
       loop_origin: 0.0,
+      start_lead: 0.0,
     }
   }
 }
@@ -2115,18 +2120,21 @@ pub fn source_start(
   }
   let context_id =
     context_of(id).ok_or_else(|| Fault::type_("Invalid AudioNode"))?;
-  let (rate, start_frame, realtime, running) = CONTEXTS.with(|contexts| {
-    let contexts = contexts.borrow();
-    let Some(context) = contexts.get(&context_id) else {
-      return Err(Fault::type_("Invalid AudioContext"));
-    };
-    Ok((
-      context.sample_rate,
-      scheduled_frame(context, when),
-      context.realtime,
-      context.state == RunState::Running,
-    ))
-  })?;
+  let (rate, start_frame, start_lead, realtime, running) =
+    CONTEXTS.with(|contexts| {
+      let contexts = contexts.borrow();
+      let Some(context) = contexts.get(&context_id) else {
+        return Err(Fault::type_("Invalid AudioContext"));
+      };
+      let (start_frame, start_lead) = scheduled_start(context, when);
+      Ok((
+        context.sample_rate,
+        start_frame,
+        start_lead,
+        context.realtime,
+        context.state == RunState::Running,
+      ))
+    })?;
   let (buffer_id, buffer_rate) = NODES.with(|nodes| {
     let nodes = nodes.borrow();
     let Some(node) = nodes.get(&id) else {
@@ -2170,7 +2178,7 @@ pub fn source_start(
             "The source has already been started",
           ));
         }
-        arm_play(play, start_frame, duration, rate);
+        arm_play(play, start_frame, start_lead, duration, rate);
         if buffer_id.is_none() {
           *slot = Some(Arc::new(Vec::new()));
           node.pending_ended = true;
@@ -2191,7 +2199,7 @@ pub fn source_start(
             "The source has already been started",
           ));
         }
-        arm_play(play, start_frame, duration, rate);
+        arm_play(play, start_frame, start_lead, duration, rate);
       }
       _ => {
         return Err(Fault::type_(
@@ -2226,11 +2234,13 @@ pub fn source_start(
 fn arm_play(
   play: &mut Play,
   start_frame: u64,
+  start_lead: f64,
   duration: Option<f64>,
   rate: f64,
 ) {
   play.started = true;
   play.start_frame = start_frame;
+  play.start_lead = start_lead;
   play.duration = duration.map(|duration| duration * rate);
   play.played = 0.0;
 }
@@ -2285,9 +2295,33 @@ fn play_mut(kind: &mut Kind) -> Option<&mut Play> {
   }
 }
 
-fn frame_at(time: f64, rate: f64) -> u64 {
-  let frame = (time * rate).round();
-  if frame <= 0.0 { 0 } else { frame as u64 }
+/// Context-frame position of `time`, snapping a near-integer.
+///
+/// `time` is often `frame / rate`. That round trip can miss an integer by a
+/// few ulps, and those times are sample boundaries. A real fraction stays.
+fn sample_frame(time: f64, rate: f64) -> f64 {
+  let frame = time * rate;
+  if !frame.is_finite() || frame <= 0.0 {
+    return 0.0;
+  }
+  let rounded = frame.round();
+  let tolerance = rounded.max(1.0) * (10.0 * f64::EPSILON);
+  if (frame - rounded).abs() <= tolerance {
+    rounded
+  } else {
+    frame
+  }
+}
+
+fn ceil_frame(exact: f64) -> u64 {
+  let frame = exact.ceil();
+  if !frame.is_finite() || frame <= 0.0 {
+    0
+  } else if frame >= u64::MAX as f64 {
+    u64::MAX
+  } else {
+    frame as u64
+  }
 }
 
 /// A `currentTime` on the sample clock.
@@ -2300,6 +2334,13 @@ fn frame_at(time: f64, rate: f64) -> u64 {
 /// `start(currentTime)` plays on the sample being rendered. Offline time is
 /// already that position.
 fn scheduled_frame(context: &ContextRecord, when: f64) -> u64 {
+  scheduled_start(context, when).0
+}
+
+/// The first rendered sample at or after `when`, and the fractional wait
+/// before it. A start that has already passed begins on the sample being
+/// rendered, with no wait.
+fn scheduled_start(context: &ContextRecord, when: f64) -> (u64, f64) {
   let rendered = if context.sample_rate == 0.0 {
     0.0
   } else {
@@ -2311,7 +2352,15 @@ fn scheduled_frame(context: &ContextRecord, when: f64) -> u64 {
     context.clock.seconds(),
     rendered,
   );
-  frame_at(mapped, context.sample_rate).max(context.frame)
+  let exact = sample_frame(mapped, context.sample_rate);
+  let natural = ceil_frame(exact);
+  let frame = natural.max(context.frame);
+  let lead = if frame == natural {
+    (exact.ceil() - exact).max(0.0)
+  } else {
+    0.0
+  };
+  (frame, lead)
 }
 
 /// Maps `when` onto the render clock.
@@ -3816,6 +3865,12 @@ fn render_buffer_source(
         buffer_rate,
         length,
       );
+      apply_start_lead(&mut play, speed, buffer_rate, context_rate);
+    }
+    // The fractional wait counts toward `duration` before this sample.
+    if duration_done(&play) {
+      stop = true;
+      continue;
     }
     let (region_start, region_end) = if looped {
       loop_bounds(loop_start, loop_end, buffer_rate, length)
@@ -3880,6 +3935,23 @@ fn cue_playhead(
   play.cued = true;
 }
 
+/// Move the playhead across the unrendered fraction after the requested start.
+fn apply_start_lead(
+  play: &mut Play,
+  speed: f64,
+  buffer_rate: f64,
+  context_rate: f64,
+) {
+  let lead = play.start_lead;
+  play.start_lead = 0.0;
+  if lead <= 0.0 || !speed.is_finite() || context_rate <= 0.0 {
+    return;
+  }
+  let advance = lead * speed;
+  play.played += advance;
+  play.position += advance * buffer_rate / context_rate;
+}
+
 /// Loop points are seconds. A negative `loopEnd`, or a positive `loopStart`
 /// at or after a positive `loopEnd`, uses the whole buffer. `loopEnd` of 0
 /// plays through the end. A negative `loopStart` is 0.
@@ -3936,27 +4008,39 @@ fn enter_loop(play: &mut Play, start: f64, end: f64) {
 }
 
 fn interpolate(data: &[f32], position: f64, wrap: Option<(f64, f64)>) -> f32 {
-  if data.is_empty() || position < 0.0 {
+  if data.is_empty() || !position.is_finite() || position < 0.0 {
     return 0.0;
   }
   let index = position.floor() as usize;
   if index >= data.len() {
     return 0.0;
   }
-  let next = match wrap {
-    Some((start, end)) if index as f64 + 1.0 >= end => {
-      data.get(start.floor() as usize).copied().unwrap_or(0.0)
-    }
-    _ => {
-      if index + 1 < data.len() {
-        data[index + 1]
-      } else {
-        0.0
-      }
-    }
-  };
-  let fraction = (position - index as f64) as f32;
-  data[index] + (next - data[index]) * fraction
+  let fraction = position - index as f64;
+  if fraction == 0.0 {
+    return data[index];
+  }
+  if let Some((start, end)) = wrap
+    && index as f64 + 1.0 >= end
+  {
+    let next = data.get(start.floor() as usize).copied().unwrap_or(0.0);
+    return lerp(data[index], next, fraction);
+  }
+  if index + 1 < data.len() {
+    return lerp(data[index], data[index + 1], fraction);
+  }
+  // The sample after the last one continues the slope of the last two.
+  if index >= 1 {
+    let previous = f64::from(data[index - 1]);
+    let last = f64::from(data[index]);
+    return (last + (last - previous) * fraction) as f32;
+  }
+  data[index]
+}
+
+fn lerp(left: f32, right: f32, fraction: f64) -> f32 {
+  let left = f64::from(left);
+  let right = f64::from(right);
+  (left + (right - left) * fraction) as f32
 }
 
 fn playing(play: &Play, frame: u64) -> bool {
@@ -7282,5 +7366,29 @@ mod tests {
     near(super::map_scheduled_when(true, 0.200, 0.200, 0.300), 0.200);
     // Offline time is already the render clock.
     near(super::map_scheduled_when(false, 0.256, 0.180, 0.100), 0.256);
+  }
+
+  #[test]
+  fn a_fractional_start_waits_for_the_next_sample() {
+    let rate = 32768.0;
+    let exact = super::sample_frame(33.1 / rate, rate);
+    near(exact, 33.1);
+    assert_eq!(super::ceil_frame(exact), 34);
+    assert!((exact.ceil() - exact - 0.9).abs() < 1e-9);
+
+    // `frame / rate * rate` can miss an integer. That time stays on the sample.
+    let boundary = super::sample_frame(180.0 / 48000.0, 48000.0);
+    assert_eq!(boundary, 180.0);
+    assert_eq!(super::ceil_frame(boundary), 180);
+  }
+
+  #[test]
+  fn the_sample_after_the_buffer_continues_the_last_slope() {
+    let data = [0.0f32, 1.0, 3.0];
+    let mid = super::interpolate(&data, 1.5, None);
+    assert!((mid - 2.0).abs() < 1e-6);
+    let extended = super::interpolate(&data, 2.5, None);
+    assert!((extended - 4.0).abs() < 1e-6);
+    assert_eq!(super::interpolate(&data, 2.0, None), 3.0);
   }
 }
