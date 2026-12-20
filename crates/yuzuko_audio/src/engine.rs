@@ -410,8 +410,8 @@ pub enum Kind {
     gain: u64,
   },
   Iir {
-    feedforward: Vec<f32>,
-    feedback: Vec<f32>,
+    feedforward: Vec<f64>,
+    feedback: Vec<f64>,
   },
   WaveShaper {
     oversample: u8,
@@ -6697,8 +6697,8 @@ fn render_biquad(
 fn render_iir(
   scope: &mut v8::PinScope,
   id: u64,
-  feedforward: &[f32],
-  feedback: &[f32],
+  feedforward: &[f64],
+  feedback: &[f64],
   origin: u64,
   quantum: usize,
   cache: &mut RenderCache,

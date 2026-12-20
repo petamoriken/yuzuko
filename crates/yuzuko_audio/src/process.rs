@@ -42,10 +42,12 @@ pub struct BiquadMemory {
   pub y2: f32,
 }
 
+/// Delay line kept in f64. Rounding either the coefficients or this state to
+/// f32 drops a cascaded biquad below the IIR time-domain SNR threshold.
 #[derive(Clone, Debug)]
 pub struct IirMemory {
-  pub x: Vec<f32>,
-  pub y: Vec<f32>,
+  pub x: Vec<f64>,
+  pub y: Vec<f64>,
 }
 
 #[derive(Clone, Debug)]
@@ -324,7 +326,7 @@ pub fn biquad_response_at(
 pub fn normalize_iir(
   mut feedforward: Vec<f64>,
   mut feedback: Vec<f64>,
-) -> Result<(Vec<f32>, Vec<f32>), IirError> {
+) -> Result<(Vec<f64>, Vec<f64>), IirError> {
   if !(1..=20).contains(&feedforward.len())
     || !(1..=20).contains(&feedback.len())
   {
@@ -343,18 +345,14 @@ pub fn normalize_iir(
   for coef in &mut feedback {
     *coef /= scale;
   }
-  let narrow = |coef: f64| coef as f32;
-  Ok((
-    feedforward.into_iter().map(narrow).collect(),
-    feedback.into_iter().map(narrow).collect(),
-  ))
+  Ok((feedforward, feedback))
 }
 
 #[allow(clippy::needless_range_loop)]
 pub fn iir_block(
   input: &[Vec<f32>],
-  feedforward: &[f32],
-  feedback: &[f32],
+  feedforward: &[f64],
+  feedback: &[f64],
   memory: &mut Vec<IirMemory>,
 ) -> Vec<Vec<f32>> {
   let quantum = block_len(input, 0);
@@ -378,8 +376,8 @@ pub fn iir_block(
 }
 
 pub fn iir_response_at(
-  feedforward: &[f32],
-  feedback: &[f32],
+  feedforward: &[f64],
+  feedback: &[f64],
   rate: f64,
   probe: f64,
 ) -> (f32, f32) {
@@ -393,13 +391,13 @@ pub fn iir_response_at(
   let mut den_im = 0.0;
   for (index, coef) in feedforward.iter().enumerate() {
     let angle = omega * index as f64;
-    num_re += f64::from(*coef) * angle.cos();
-    num_im -= f64::from(*coef) * angle.sin();
+    num_re += *coef * angle.cos();
+    num_im -= *coef * angle.sin();
   }
   for (index, coef) in feedback.iter().enumerate() {
     let angle = omega * index as f64;
-    den_re += f64::from(*coef) * angle.cos();
-    den_im -= f64::from(*coef) * angle.sin();
+    den_re += *coef * angle.cos();
+    den_im -= *coef * angle.sin();
   }
   complex_response(num_re, num_im, den_re, den_im)
 }
@@ -1526,14 +1524,14 @@ fn complex_response(
   (magnitude as f32, imag.atan2(real) as f32)
 }
 
-fn empty_iir(feedforward: &[f32], feedback: &[f32]) -> IirMemory {
+fn empty_iir(feedforward: &[f64], feedback: &[f64]) -> IirMemory {
   IirMemory {
     x: vec![0.0; feedforward.len().saturating_sub(1)],
     y: vec![0.0; feedback.len().saturating_sub(1)],
   }
 }
 
-fn fit_iir(memory: &mut IirMemory, feedforward: &[f32], feedback: &[f32]) {
+fn fit_iir(memory: &mut IirMemory, feedforward: &[f64], feedback: &[f64]) {
   let x_len = feedforward.len().saturating_sub(1);
   let y_len = feedback.len().saturating_sub(1);
   if memory.x.len() != x_len {
@@ -1546,30 +1544,28 @@ fn fit_iir(memory: &mut IirMemory, feedforward: &[f32], feedback: &[f32]) {
 
 fn iir_sample(
   sample: f32,
-  feedforward: &[f32],
-  feedback: &[f32],
+  feedforward: &[f64],
+  feedback: &[f64],
   memory: &mut IirMemory,
 ) -> f32 {
   let mut value =
-    f64::from(feedforward.first().copied().unwrap_or(0.0)) * f64::from(sample);
+    feedforward.first().copied().unwrap_or(0.0) * f64::from(sample);
   for (index, coef) in feedforward.iter().skip(1).enumerate() {
-    value +=
-      f64::from(*coef) * f64::from(memory.x.get(index).copied().unwrap_or(0.0));
+    value += *coef * memory.x.get(index).copied().unwrap_or(0.0);
   }
   for (index, coef) in feedback.iter().skip(1).enumerate() {
-    value -=
-      f64::from(*coef) * f64::from(memory.y.get(index).copied().unwrap_or(0.0));
+    value -= *coef * memory.y.get(index).copied().unwrap_or(0.0);
   }
-  let y = if value.is_finite() { value as f32 } else { 0.0 };
+  let stored = if value.is_finite() { value } else { 0.0 };
   if !memory.x.is_empty() {
     memory.x.rotate_right(1);
-    memory.x[0] = sample;
+    memory.x[0] = f64::from(sample);
   }
   if !memory.y.is_empty() {
     memory.y.rotate_right(1);
-    memory.y[0] = y;
+    memory.y[0] = stored;
   }
-  y
+  stored as f32
 }
 
 fn shape_oversampled(
@@ -2300,6 +2296,15 @@ mod tests {
     let (scaled_b, scaled_a) = normalize_iir(scaled_b, scaled_a).unwrap();
     assert_eq!(direct_b, scaled_b);
     assert_eq!(direct_a, scaled_a);
+    // The feedback sample stays f64 so a cascaded-biquad 4th-order IIR stays
+    // inside the WPT SNR. Narrowing either the coefficient or the delay line
+    // to f32 misses that threshold. The rendered sample is still f32.
+    let (_, pole) = normalize_iir(vec![1.0], vec![1.0, 0.9]).unwrap();
+    assert_eq!(pole[1], 0.9);
+    let mut memory = Vec::new();
+    let output =
+      iir_block(&[vec![1.0, 0.0, 0.0, 0.0]], &[1.0], &pole, &mut memory);
+    assert_eq!(output[0][2], (-0.9 * -0.9) as f32);
   }
 
   #[test]
