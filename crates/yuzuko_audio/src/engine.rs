@@ -6486,6 +6486,10 @@ fn cloned_kind(id: u64) -> Option<Kind> {
   NODES.with(|nodes| nodes.borrow().get(&id).map(|node| node.kind.clone()))
 }
 
+pub fn is_destination(id: u64) -> bool {
+  matches!(cloned_kind(id), Some(Kind::Destination))
+}
+
 fn take_tail(id: u64) -> Option<Tail> {
   TAILS.with(|tails| tails.borrow_mut().remove(&id))
 }

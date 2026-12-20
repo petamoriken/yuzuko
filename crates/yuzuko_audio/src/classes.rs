@@ -679,6 +679,9 @@ impl AudioNode {
 
   #[getter]
   fn number_of_outputs(&self) -> u32 {
+    if engine::is_destination(self.id) {
+      return 1;
+    }
     engine::node_info(self.id)
       .map(|info| info.outputs)
       .unwrap_or(0)

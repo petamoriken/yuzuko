@@ -23212,6 +23212,9 @@ interface AudioNode extends EventTarget {
    * returns the number of outputs coming out of the node. Destination nodes —
    * like AudioDestinationNode — have a value of 0 for this attribute.
    *
+   * `AudioDestinationNode.numberOfOutputs` is 1. Connecting an output of the
+   * destination throws `IndexSizeError`.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioNode/numberOfOutputs)
    */
   readonly numberOfOutputs: number;

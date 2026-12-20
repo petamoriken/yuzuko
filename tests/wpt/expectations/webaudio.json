@@ -155,11 +155,7 @@
       "Call a constructor from iframe page and then destroy the iframe"
     ]
   },
-  "webaudio/the-audio-api/the-audionode-interface/audionode.html": {
-    "expectedFailures": [
-      "Basic tests for AudioNode API."
-    ]
-  },
+  "webaudio/the-audio-api/the-audionode-interface/audionode.html": true,
   "webaudio/the-audio-api/the-audionode-interface/channel-mode-interp-basic.html": true,
   "webaudio/the-audio-api/the-audionode-interface/different-contexts.html": true,
   "webaudio/the-audio-api/the-audioparam-interface/adding-events.html": true,
