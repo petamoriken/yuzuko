@@ -142,15 +142,22 @@ fn defer_os_pump(timeout: Option<Duration>) -> bool {
   let Some(timeout) = timeout else {
     return false;
   };
-  // The display link fires on the main run loop. Sleeping outside
-  // NSApplication would miss the refresh that starts the cycle.
-  if cfg!(target_os = "macos") && inbox::awaiting_display_refresh() {
+  if !cfg!(target_os = "macos") {
     return false;
   }
-  // Other platforms honor a short pump timeout. macOS turns it into the
-  // next refresh after a drawable has been presented, so a wait that is
-  // only the rest of this frame sleeps outside NSApplication.
-  cfg!(target_os = "macos")
-    && inbox::next_frame_wait()
-      .is_some_and(|frame| timeout <= frame.saturating_add(REFRESH_WAIT))
+  // The display link fires on the main run loop. Sleeping outside
+  // NSApplication would miss the refresh that starts the cycle.
+  if inbox::awaiting_display_refresh() {
+    return false;
+  }
+  // A short timeout is the next timer, not a frame. `pump_app_events`
+  // waits for the next refresh instead, so a 1 ms timer lands about 8 ms
+  // later and fails the nesting test that expects a delay under 4 ms.
+  if timeout <= Duration::from_millis(5) {
+    return true;
+  }
+  // macOS also turns the rest of a frame into the next refresh after a
+  // drawable has been presented. That wait sleeps outside NSApplication.
+  inbox::next_frame_wait()
+    .is_some_and(|frame| timeout <= frame.saturating_add(REFRESH_WAIT))
 }
