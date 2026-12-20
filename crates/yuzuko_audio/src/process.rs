@@ -821,17 +821,41 @@ pub fn convolver_activity(
   (true, remain.saturating_sub(quantum))
 }
 
+/// Right-channel memory for a one-channel impulse response.
+///
+/// `mode` is 0 until a second channel starts, 1 when that channel is
+/// convolved directly, and 2 when it is fed the difference from the left
+/// channel. The counters are samples of output and history still to run.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MonoConvolve {
+  pub mode: u8,
+  pub right_output: u32,
+  pub right_history: u32,
+  pub left_output: u32,
+}
+
 pub fn convolve_block(
   input: &[Vec<f32>],
   kernels: &[Vec<f32>],
   history: &mut Vec<Vec<f32>>,
+  mono: &mut MonoConvolve,
+  speakers: bool,
+  active: bool,
   quantum: usize,
 ) -> Vec<Vec<f32>> {
   if kernels.is_empty() {
     return vec![vec![0.0; quantum]; input.len().max(1)];
   }
   match kernels.len() {
-    1 => convolve_each(input, &kernels[0], history, quantum),
+    1 => convolve_mono_response(
+      input,
+      &kernels[0],
+      history,
+      mono,
+      speakers,
+      active,
+      quantum,
+    ),
     2 => {
       let stereo = input.len() >= 2;
       prepare_paths(history, 2);
@@ -1620,27 +1644,109 @@ fn wrap_azimuth(azimuth: f64) -> f64 {
   azimuth
 }
 
+/// One-channel impulse. A later right channel stays linear with up-mixing.
+///
+/// For `speakers`, the right convolver is fed `right - left`, so an empty
+/// history already matches a mono signal that was copied to both channels.
+/// The right output is the left convolution plus that difference. For
+/// `discrete`, the right channel is convolved on its own.
 #[allow(clippy::needless_range_loop)]
-fn convolve_each(
+fn convolve_mono_response(
   input: &[Vec<f32>],
   kernel: &[f32],
   history: &mut Vec<Vec<f32>>,
+  mono: &mut MonoConvolve,
+  speakers: bool,
+  active: bool,
   quantum: usize,
 ) -> Vec<Vec<f32>> {
-  let channels = input.len().max(1);
-  prepare_paths(history, channels);
-  for slot in history.iter_mut() {
-    prepare_kernel(slot, kernel.len());
+  let kernel_len = kernel.len();
+  if kernel_len == 0 {
+    return vec![vec![0.0; quantum]; input.len().max(1)];
   }
-  let mut output = vec![vec![0.0; quantum]; channels];
-  for channel in 0..channels {
-    for index in 0..quantum {
-      let sample = channel_sample(input, channel, index);
-      output[channel][index] =
-        convolve_sample(sample, kernel, &mut history[channel]);
+  if history.is_empty() {
+    history.push(Vec::new());
+  }
+  prepare_kernel(&mut history[0], kernel_len);
+  let mut left = vec![0.0; quantum];
+  let mut right = vec![0.0; quantum];
+  let mut emit_any_right = false;
+  for index in 0..quantum {
+    let sample_l = channel_sample(input, 0, index);
+    let stereo = input.len() >= 2;
+    let mut right_in = 0.0;
+    let mut feed_right = false;
+    if active && stereo {
+      let sample_r = channel_sample(input, 1, index);
+      if mono.right_history == 0 {
+        mono.mode = if mono.left_output == 0 || !speakers {
+          1
+        } else {
+          2
+        };
+      }
+      mono.right_output = kernel_len as u32;
+      mono.right_history = kernel_len as u32;
+      right_in = if mono.mode == 2 {
+        sample_r - sample_l
+      } else {
+        sample_r
+      };
+      feed_right = true;
+    } else if mono.mode != 0 && mono.right_history > 0 {
+      let difference = mono.mode == 2;
+      if difference == speakers {
+        right_in = 0.0;
+      } else if difference {
+        right_in = -sample_l;
+        if active {
+          mono.right_history = kernel_len as u32;
+        }
+      } else {
+        right_in = sample_l;
+        if active {
+          mono.right_history = kernel_len as u32;
+        }
+      }
+      feed_right = true;
+    }
+    let left_out = convolve_sample(sample_l, kernel, &mut history[0]);
+    left[index] = left_out;
+    if feed_right {
+      if history.len() < 2 {
+        history.push(Vec::new());
+      }
+      prepare_kernel(&mut history[1], kernel_len);
+      let right_out = convolve_sample(right_in, kernel, &mut history[1]);
+      if mono.right_output > 0 {
+        right[index] = if mono.mode == 2 {
+          left_out + right_out
+        } else {
+          right_out
+        };
+        emit_any_right = true;
+        mono.right_output -= 1;
+      } else if speakers {
+        right[index] = left_out;
+      }
+      if mono.right_history > 0 {
+        mono.right_history -= 1;
+      }
+    } else if speakers {
+      right[index] = left_out;
+    }
+    if active {
+      mono.left_output = kernel_len as u32;
+    }
+    if mono.left_output > 0 {
+      mono.left_output -= 1;
     }
   }
-  output
+  if emit_any_right {
+    vec![left, right]
+  } else {
+    vec![left]
+  }
 }
 
 fn prepare_paths(history: &mut Vec<Vec<f32>>, paths: usize) {
@@ -2210,11 +2316,71 @@ mod tests {
   #[test]
   fn convolver_reproduces_a_short_impulse_response() {
     let mut history = Vec::new();
-    let output =
-      convolve_block(&impulse(4), &[vec![1.0, 0.0, 0.5]], &mut history, 4);
+    let mut mono = super::MonoConvolve::default();
+    let output = convolve_block(
+      &impulse(4),
+      &[vec![1.0, 0.0, 0.5]],
+      &mut history,
+      &mut mono,
+      true,
+      true,
+      4,
+    );
     near(output[0][0], 1.0);
     near(output[0][1], 0.0);
     near(output[0][2], 0.5);
+    assert_eq!(output.len(), 1);
+  }
+
+  #[test]
+  fn mono_convolver_upmix_matches_separate_channels() {
+    let kernel = vec![0.5, 0.0, 0.0, 0.5];
+    let quantum = 4;
+    // Mono, then stereo, then mono. The right channel of the mix is the
+    // delayed signal; the left channel also carries the mono source.
+    let blocks = [
+      (vec![vec![1.0, 0.0, -1.0, 0.5]], true),
+      (
+        vec![vec![0.25, 0.5, -0.5, 1.0], vec![0.0, -1.0, 0.5, 0.25]],
+        true,
+      ),
+      (vec![vec![0.0, 1.0, 0.0, -1.0]], true),
+      (vec![vec![0.0; 4]], false),
+    ];
+    let mut history = Vec::new();
+    let mut mono = super::MonoConvolve::default();
+    let mut actual = Vec::new();
+    for (block, active) in &blocks {
+      actual.push(convolve_block(
+        block,
+        std::slice::from_ref(&kernel),
+        &mut history,
+        &mut mono,
+        true,
+        *active,
+        quantum,
+      ));
+    }
+    let mut left_hist = Vec::new();
+    let mut diff_hist = Vec::new();
+    super::prepare_kernel(&mut left_hist, kernel.len());
+    super::prepare_kernel(&mut diff_hist, kernel.len());
+    for (block_index, (block, _)) in blocks.iter().enumerate() {
+      let got = &actual[block_index];
+      for index in 0..quantum {
+        let sample_l = block[0][index];
+        let stereo = block.len() == 2;
+        let sample_r = if stereo { block[1][index] } else { sample_l };
+        let left = super::convolve_sample(sample_l, &kernel, &mut left_hist);
+        let diff =
+          super::convolve_sample(sample_r - sample_l, &kernel, &mut diff_hist);
+        let right = left + diff;
+        near(got[0][index], left);
+        if got.len() == 2 {
+          near(got[1][index], right);
+        }
+      }
+    }
   }
 
   #[test]

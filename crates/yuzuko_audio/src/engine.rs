@@ -462,6 +462,7 @@ enum Tail {
   Convolver {
     kernels: Vec<Vec<f32>>,
     history: Vec<Vec<f32>>,
+    mono: process::MonoConvolve,
     scale: f32,
     /// Frames of impulse response left after the input stops.
     remain: u64,
@@ -6892,6 +6893,7 @@ fn render_convolver(
   let Some(Tail::Convolver {
     kernels,
     mut history,
+    mut mono,
     scale,
     remain,
   }) = take_tail(id)
@@ -6905,9 +6907,21 @@ fn render_convolver(
   let kernel = kernels.iter().map(Vec::len).max().unwrap_or(0) as u64;
   let (active, remain) =
     process::convolver_activity(input_active, remain, kernel, quantum as u64);
+  let speakers = NODES.with(|nodes| {
+    nodes.borrow().get(&id).is_some_and(|node| {
+      matches!(node.interpretation, Interpretation::Speakers)
+    })
+  });
   let block = if active {
-    let mut block =
-      process::convolve_block(&mixed, &kernels, &mut history, quantum);
+    let mut block = process::convolve_block(
+      &mixed,
+      &kernels,
+      &mut history,
+      &mut mono,
+      speakers,
+      input_active,
+      quantum,
+    );
     for channel in &mut block {
       for sample in channel.iter_mut() {
         *sample *= scale;
@@ -6922,6 +6936,7 @@ fn render_convolver(
     Tail::Convolver {
       kernels,
       history,
+      mono,
       scale,
       remain,
     },
@@ -7364,6 +7379,7 @@ pub fn set_convolver_buffer(
     Tail::Convolver {
       kernels,
       history: Vec::new(),
+      mono: process::MonoConvolve::default(),
       scale,
       remain: 0,
     },
