@@ -881,7 +881,13 @@ pub fn convolve_block(
       let mut right = vec![0.0; quantum];
       for index in 0..quantum {
         let inl = channel_sample(input, 0, index);
-        let inr = channel_sample(input, 1, index);
+        let inr = if input.len() >= 2 {
+          channel_sample(input, 1, index)
+        } else if speakers {
+          inl
+        } else {
+          0.0
+        };
         left[index] = convolve_sample(inl, &kernels[0], &mut history[0])
           + convolve_sample(inr, &kernels[2], &mut history[2]);
         right[index] = convolve_sample(inl, &kernels[1], &mut history[1])
@@ -2379,6 +2385,36 @@ mod tests {
         }
       }
     }
+  }
+
+  #[test]
+  fn four_channel_kernel_copies_a_mono_input() {
+    let kernels = vec![
+      vec![0.0, 1.0, 0.0, 0.0],
+      vec![0.0, 0.0, 1.0, 0.0],
+      vec![0.0, 0.0, 0.0, 1.0],
+      vec![1.0, 0.0, 0.0, 0.0],
+    ];
+    let mut history = Vec::new();
+    let mut mono = super::MonoConvolve::default();
+    let output = convolve_block(
+      &[vec![1.0, 1.0, 1.0, 1.0]],
+      &kernels,
+      &mut history,
+      &mut mono,
+      true,
+      true,
+      4,
+    );
+    assert_eq!(output.len(), 2);
+    near(output[0][0], 0.0);
+    near(output[0][1], 1.0);
+    near(output[0][2], 1.0);
+    near(output[0][3], 2.0);
+    near(output[1][0], 1.0);
+    near(output[1][1], 1.0);
+    near(output[1][2], 2.0);
+    near(output[1][3], 2.0);
   }
 
   #[test]
