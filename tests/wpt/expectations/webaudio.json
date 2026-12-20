@@ -113,13 +113,7 @@
       "Interpolation of AudioBuffers to context sample rate"
     ]
   },
-  "webaudio/the-audio-api/the-audiobuffersourcenode-interface/ctor-audiobuffersource.html": {
-    "expectedFailures": [
-      "# AUDIT TASK RUNNER FINISHED: 1 out of 5 tasks were failed.",
-      "< [constructor options] 1 out of 7 assertions were failed.",
-      "X node2.buffer === buffer is not equal to true. Got false."
-    ]
-  },
+  "webaudio/the-audio-api/the-audiobuffersourcenode-interface/ctor-audiobuffersource.html": true,
   "webaudio/the-audio-api/the-audiobuffersourcenode-interface/looped-constant-buffer.html": true,
   "webaudio/the-audio-api/the-audiobuffersourcenode-interface/note-grain-on-play.html": true,
   "webaudio/the-audio-api/the-audiobuffersourcenode-interface/note-grain-on-timing.html": true,

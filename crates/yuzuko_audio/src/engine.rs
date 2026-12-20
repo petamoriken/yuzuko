@@ -494,6 +494,10 @@ thread_local! {
     RefCell::new(HashMap::new());
   static CONVOLVER_BUFFERS: RefCell<HashMap<u64, v8::Global<v8::Object>>> =
     RefCell::new(HashMap::new());
+  /// The `AudioBuffer` object assigned to an `AudioBufferSourceNode`.
+  /// The getter returns this object.
+  static SOURCE_BUFFERS: RefCell<HashMap<u64, v8::Global<v8::Object>>> =
+    RefCell::new(HashMap::new());
   /// Nodes on a cycle that has no `DelayNode`. Their output for this quantum
   /// is silence, including the forward path, not only the back edge.
   static MUTED: RefCell<HashSet<u64>> = RefCell::new(HashSet::new());
@@ -517,6 +521,7 @@ pub fn clear() {
   CURVES.with(|slot| slot.borrow_mut().clear());
   LISTENERS.with(|slot| slot.borrow_mut().clear());
   CONVOLVER_BUFFERS.with(|slot| slot.borrow_mut().clear());
+  SOURCE_BUFFERS.with(|slot| slot.borrow_mut().clear());
   MUTED.with(|slot| slot.borrow_mut().clear());
   MODULE_URL.with(|slot| slot.borrow_mut().clear());
   LINKING.with(|slot| slot.set(0));
@@ -2391,13 +2396,22 @@ pub fn set_source_buffer(
   })
 }
 
-pub fn source_buffer(id: u64) -> Option<Option<u64>> {
-  NODES.with(|nodes| {
-    nodes.borrow().get(&id).and_then(|node| match &node.kind {
-      Kind::Buffer { buffer, .. } => Some(*buffer),
-      _ => None,
-    })
-  })
+pub fn remember_source_buffer(id: u64, object: Option<v8::Global<v8::Object>>) {
+  SOURCE_BUFFERS.with(|buffers| {
+    let mut buffers = buffers.borrow_mut();
+    match object {
+      Some(object) => {
+        buffers.insert(id, object);
+      }
+      None => {
+        buffers.remove(&id);
+      }
+    }
+  });
+}
+
+pub fn source_buffer_object(id: u64) -> Option<v8::Global<v8::Object>> {
+  SOURCE_BUFFERS.with(|buffers| buffers.borrow().get(&id).cloned())
 }
 
 pub fn set_loop(id: u64, looped: bool, start: Option<f64>, end: Option<f64>) {

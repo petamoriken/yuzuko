@@ -1259,7 +1259,8 @@ fn build_buffer_source(
   let detune_id = make_param(scope, context, detune, 0.0, min, max, false);
   engine::set_k_rate_only(rate_id);
   engine::set_k_rate_only(detune_id);
-  let buffer = source_buffer_option(scope, options)?;
+  let stored = source_buffer_option(scope, options)?;
+  let buffer = stored.as_ref().map(|(buffer, _)| *buffer);
   let looped = option_bool(scope, options, "loop")?;
   let loop_start = option_number(scope, options, "loopStart")?.unwrap_or(0.0);
   let loop_end = option_number(scope, options, "loopEnd")?.unwrap_or(0.0);
@@ -1279,6 +1280,9 @@ fn build_buffer_source(
       loop_end,
     },
   );
+  if let Some((_, object)) = stored {
+    engine::remember_source_buffer(id, Some(object));
+  }
   Ok(AudioBufferSourceNode {
     base: AudioScheduledSourceNode {
       base: AudioNode {
@@ -1311,7 +1315,7 @@ pub(crate) fn option_bool(
 fn source_buffer_option(
   scope: &mut v8::PinScope,
   options: v8::Local<v8::Value>,
-) -> Result<Option<u64>, OpError> {
+) -> Result<Option<(u64, v8::Global<v8::Object>)>, OpError> {
   if !options.is_object() || options.is_null() {
     return Ok(None);
   }
@@ -1324,7 +1328,10 @@ fn source_buffer_option(
   if raw.is_null() {
     return Ok(None);
   }
-  buffer_id(scope, raw).map(Some)
+  let id = buffer_id(scope, raw)?;
+  let buffer = v8::Local::<v8::Object>::try_from(raw)
+    .map_err(|_| OpError::type_("The buffer is not an AudioBuffer"))?;
+  Ok(Some((id, v8::Global::new(scope, buffer))))
 }
 
 pub(crate) fn buffer_id(
@@ -1365,14 +1372,9 @@ impl AudioBufferSourceNode {
 
   #[getter]
   fn buffer(&self, scope: &mut v8::PinScope) -> Js {
-    match engine::source_buffer(self.base.base.id) {
-      Some(Some(id)) => {
-        let object =
-          unsafe { yuzuko_core::op::wrap_instance(scope, AudioBuffer { id }) };
-        object_js(scope, v8::Global::new(scope, object))
-      }
-      _ => Js::null(scope),
-    }
+    engine::source_buffer_object(self.base.base.id)
+      .map(|object| object_js(scope, object))
+      .unwrap_or_else(|| Js::null(scope))
   }
 
   #[setter]
@@ -1381,13 +1383,18 @@ impl AudioBufferSourceNode {
     scope: &mut v8::PinScope,
     value: v8::Local<v8::Value>,
   ) -> Result<(), OpError> {
-    let buffer = if value.is_null() {
-      None
-    } else {
-      Some(buffer_id(scope, value)?)
-    };
-    engine::set_source_buffer(scope, self.base.base.id, buffer)
-      .map_err(op_fault)
+    let id = self.base.base.id;
+    if value.is_null() {
+      engine::set_source_buffer(scope, id, None).map_err(op_fault)?;
+      engine::remember_source_buffer(id, None);
+      return Ok(());
+    }
+    let buffer = buffer_id(scope, value)?;
+    engine::set_source_buffer(scope, id, Some(buffer)).map_err(op_fault)?;
+    let object = v8::Local::<v8::Object>::try_from(value)
+      .map_err(|_| OpError::type_("The buffer is not an AudioBuffer"))?;
+    engine::remember_source_buffer(id, Some(v8::Global::new(scope, object)));
+    Ok(())
   }
 
   #[getter]
