@@ -804,6 +804,23 @@ pub fn resample_linear(input: &[f32], from: f64, to: f64) -> Vec<f32> {
   output
 }
 
+/// The impulse response keeps a convolver active for `kernel` frames after
+/// its input stops. An active input refreshes that tail.
+pub fn convolver_activity(
+  input_active: bool,
+  remain: u64,
+  kernel: u64,
+  quantum: u64,
+) -> (bool, u64) {
+  if input_active {
+    return (true, kernel);
+  }
+  if remain == 0 || quantum == 0 {
+    return (false, 0);
+  }
+  (true, remain.saturating_sub(quantum))
+}
+
 pub fn convolve_block(
   input: &[Vec<f32>],
   kernels: &[Vec<f32>],
@@ -1757,10 +1774,10 @@ mod tests {
     HrtfState, IirError, IirMemory, ShapeState, analyser_process,
     analyser_reset, automatic_makeup_linear, azimuth_elevation, biquad_block,
     biquad_response_at, blackman, byte_time_sample, compress_block,
-    compression_curve, cone_gain_of, convolve_block, db_to_lin, delay_block,
-    distance_gain, downmix_mono, fft_magnitudes, hrtf_block, iir_block,
-    mix_speakers, normalize_iir, panner_block, shape_block, shape_sample,
-    stereo_pan_block, time_domain,
+    compression_curve, cone_gain_of, convolve_block, convolver_activity,
+    db_to_lin, delay_block, distance_gain, downmix_mono, fft_magnitudes,
+    hrtf_block, iir_block, mix_speakers, normalize_iir, panner_block,
+    shape_block, shape_sample, stereo_pan_block, time_domain,
   };
 
   fn near(actual: f32, expected: f32) {
@@ -2198,6 +2215,24 @@ mod tests {
     near(output[0][0], 1.0);
     near(output[0][1], 0.0);
     near(output[0][2], 0.5);
+  }
+
+  #[test]
+  fn convolver_tail_lasts_for_the_impulse_length() {
+    let quantum = 128u64;
+    let kernel = 150u64;
+    let (active, remain) = convolver_activity(true, 0, kernel, quantum);
+    assert!(active);
+    assert_eq!(remain, kernel);
+    let (active, remain) = convolver_activity(false, remain, kernel, quantum);
+    assert!(active);
+    assert_eq!(remain, kernel - quantum);
+    let (active, remain) = convolver_activity(false, remain, kernel, quantum);
+    assert!(active);
+    assert_eq!(remain, 0);
+    let (active, remain) = convolver_activity(false, remain, kernel, quantum);
+    assert!(!active);
+    assert_eq!(remain, 0);
   }
 
   #[test]

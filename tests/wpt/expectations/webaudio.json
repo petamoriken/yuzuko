@@ -57,11 +57,7 @@
     "ignore": "The file is not a testharness document."
   },
   "webaudio/the-audio-api/the-audiobuffer-interface/ctor-audiobuffer.html": true,
-  "webaudio/the-audio-api/the-audiobuffersourcenode-interface/active-processing.https.html": {
-    "expectedFailures": [
-      "Verify input channel count change after AudioBufferSourceNode stops"
-    ]
-  },
+  "webaudio/the-audio-api/the-audiobuffersourcenode-interface/active-processing.https.html": true,
   "webaudio/the-audio-api/the-audiobuffersourcenode-interface/audiobuffersource-basic.html": true,
   "webaudio/the-audio-api/the-audiobuffersourcenode-interface/audiobuffersource-channels.html": true,
   "webaudio/the-audio-api/the-audiobuffersourcenode-interface/audiobuffersource-duration-loop-playbackrate.html": true,
@@ -414,7 +410,7 @@
       "X Modulation: Output from frequency setter matches setValueAtTime output is not true. Got false."
     ]
   },
-  "webaudio/the-audio-api/the-channelmergernode-interface/active-processing.https.html": false,
+  "webaudio/the-audio-api/the-channelmergernode-interface/active-processing.https.html": true,
   "webaudio/the-audio-api/the-channelmergernode-interface/audiochannelmerger-basic.html": true,
   "webaudio/the-audio-api/the-channelmergernode-interface/audiochannelmerger-disconnect.html": true,
   "webaudio/the-audio-api/the-channelmergernode-interface/audiochannelmerger-input-non-default.html": true,
@@ -428,7 +424,7 @@
   "webaudio/the-audio-api/the-constantsourcenode-interface/constant-source-output.html": true,
   "webaudio/the-audio-api/the-constantsourcenode-interface/ctor-constantsource.html": true,
   "webaudio/the-audio-api/the-constantsourcenode-interface/test-constantsourcenode.html": true,
-  "webaudio/the-audio-api/the-convolvernode-interface/active-processing.https.html": false,
+  "webaudio/the-audio-api/the-convolvernode-interface/active-processing.https.html": true,
   "webaudio/the-audio-api/the-convolvernode-interface/convolution-mono-mono.html": {
     "expectedFailures": [
       "# AUDIT TASK RUNNER FINISHED: 1 out of 1 tasks were failed.",

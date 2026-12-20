@@ -305,6 +305,8 @@ enum Tail {
     kernels: Vec<Vec<f32>>,
     history: Vec<Vec<f32>>,
     scale: f32,
+    /// Frames of impulse response left after the input stops.
+    remain: u64,
   },
   Compressor(process::CompressorState),
   Hrtf(process::HrtfState),
@@ -3355,7 +3357,7 @@ fn pull_output(
           mark_pending(id);
           ended.push(id);
         }
-        one(silent_block(quantum))
+        one(inactive_block())
       } else {
         let context_rate =
           context_of(id).and_then(context_rate).unwrap_or(48000.0);
@@ -3538,6 +3540,13 @@ fn one(block: Block) -> Vec<Block> {
 
 fn silent_block(quantum: usize) -> Block {
   vec![vec![0.0; quantum]]
+}
+
+/// No channel is published when the node is not actively processing.
+/// `mix_inputs` turns that into one silent channel. An `AudioWorklet`
+/// input keeps the empty array.
+fn inactive_block() -> Block {
+  Vec::new()
 }
 
 fn cached_output(outputs: &[Block], output: u32, quantum: usize) -> Block {
@@ -3765,14 +3774,19 @@ fn render_constant(
 ) -> (Vec<Vec<f32>>, Play, bool) {
   let mut channel = vec![0.0; quantum];
   let mut stop = false;
+  let mut active = false;
   for (index, sample) in channel.iter_mut().enumerate() {
     let frame = origin + index as u64;
     if playing(&play, frame) {
       *sample = offset.get(index).copied().unwrap_or(0.0) as f32;
       play.played += 1.0;
+      active = true;
     } else if stopped(&play, frame) {
       stop = true;
     }
+  }
+  if !active {
+    return (inactive_block(), play, stop);
   }
   (vec![channel], play, stop)
 }
@@ -3788,6 +3802,7 @@ fn render_oscillator(
 ) -> (Vec<Vec<f32>>, Play, bool) {
   let mut channel = vec![0.0; quantum];
   let mut stop = false;
+  let mut active = false;
   let limit = nyquist(rate);
   for (index, sample) in channel.iter_mut().enumerate() {
     let frame = origin + index as u64;
@@ -3797,6 +3812,7 @@ fn render_oscillator(
       }
       continue;
     }
+    active = true;
     let freq = frequency.get(index).copied().unwrap_or(0.0);
     let cents = detune.get(index).copied().unwrap_or(0.0);
     let computed = freq * 2f64.powf(cents / 1200.0);
@@ -3806,6 +3822,9 @@ fn render_oscillator(
       wave_sample(wave, computed, rate, frame)
     };
     play.played += 1.0;
+  }
+  if !active {
+    return (inactive_block(), play, stop);
   }
   (vec![channel], play, stop)
 }
@@ -3866,17 +3885,17 @@ fn render_buffer_source(
   let starts_later =
     !play.started || origin.saturating_add(quantum as u64) <= play.start_frame;
   if starts_later {
-    return (vec![vec![0.0; quantum]], play, false);
+    return (inactive_block(), play, false);
   }
   if duration_done(&play) || play.stop_frame.is_some_and(|stop| origin >= stop)
   {
-    return (vec![vec![0.0; quantum]], play, true);
+    return (inactive_block(), play, true);
   }
   let Some((buffer_rate, channels)) = pcm else {
-    return (vec![vec![0.0; quantum]], play, false);
+    return (inactive_block(), play, false);
   };
   if channels.is_empty() {
-    return (vec![vec![0.0; quantum]], play, false);
+    return (inactive_block(), play, false);
   }
   let mut output = vec![vec![0.0; quantum]; channels.len()];
   let length = channels[0].len() as f64;
@@ -3950,8 +3969,7 @@ fn render_buffer_source(
     }
   }
   if !active {
-    // Not playing for any frame of this quantum: one channel of silence.
-    return (vec![vec![0.0; quantum]], play, stop);
+    return (inactive_block(), play, stop);
   }
   (output, play, stop)
 }
@@ -6412,28 +6430,43 @@ fn render_convolver(
   stack: &mut Vec<u64>,
   ended: &mut Vec<u64>,
 ) -> Block {
+  let input_active = inputs_active(id, origin, quantum);
   let mixed = mix_inputs(scope, id, 0, origin, quantum, cache, stack, ended);
   let Some(Tail::Convolver {
     kernels,
     mut history,
     scale,
+    remain,
   }) = take_tail(id)
   else {
-    return vec![vec![0.0; quantum]; mixed.len().max(1)];
+    return if input_active {
+      vec![vec![0.0; quantum]; mixed.len().max(1)]
+    } else {
+      inactive_block()
+    };
   };
-  let mut block =
-    process::convolve_block(&mixed, &kernels, &mut history, quantum);
-  for channel in &mut block {
-    for sample in channel.iter_mut() {
-      *sample *= scale;
+  let kernel = kernels.iter().map(Vec::len).max().unwrap_or(0) as u64;
+  let (active, remain) =
+    process::convolver_activity(input_active, remain, kernel, quantum as u64);
+  let block = if active {
+    let mut block =
+      process::convolve_block(&mixed, &kernels, &mut history, quantum);
+    for channel in &mut block {
+      for sample in channel.iter_mut() {
+        *sample *= scale;
+      }
     }
-  }
+    block
+  } else {
+    inactive_block()
+  };
   put_tail(
     id,
     Tail::Convolver {
       kernels,
       history,
       scale,
+      remain,
     },
   );
   block
@@ -6523,10 +6556,16 @@ fn render_merger(
   ended: &mut Vec<u64>,
 ) -> Block {
   let inputs = node_info(id).map(|info| info.inputs).unwrap_or(1);
+  // Pull every input even when none is playing, so a source still reaches
+  // `ended`. The channel count is the input count only while one is active.
+  let active = inputs_active(id, origin, quantum);
   let mut output = Vec::with_capacity(inputs as usize);
   for input in 0..inputs {
     let mixed =
       mix_inputs(scope, id, input, origin, quantum, cache, stack, ended);
+    if !active {
+      continue;
+    }
     output.push(
       mixed
         .into_iter()
@@ -6534,8 +6573,8 @@ fn render_merger(
         .unwrap_or_else(|| vec![0.0; quantum]),
     );
   }
-  if output.is_empty() {
-    output.push(vec![0.0; quantum]);
+  if !active || output.is_empty() {
+    return inactive_block();
   }
   output
 }
@@ -6869,6 +6908,7 @@ pub fn set_convolver_buffer(
       kernels,
       history: Vec::new(),
       scale,
+      remain: 0,
     },
   );
   Ok(())
@@ -7498,5 +7538,82 @@ mod tests {
     let extended = super::interpolate(&data, 2.5, None);
     assert!((extended - 4.0).abs() < 1e-6);
     assert_eq!(super::interpolate(&data, 2.0, None), 3.0);
+  }
+
+  fn started(stop: Option<u64>) -> super::Play {
+    super::Play {
+      started: true,
+      start_frame: 0,
+      stop_frame: stop,
+      position: 0.0,
+      played: 0.0,
+      duration: None,
+      cued: false,
+      entered_loop: false,
+      loop_origin: 0.0,
+      start_lead: 0.0,
+    }
+  }
+
+  #[test]
+  fn a_source_that_is_not_playing_outputs_no_channels() {
+    let stopped = super::render_oscillator(
+      started(Some(0)),
+      &super::Wave::Sine,
+      &[440.0; 128],
+      &[0.0; 128],
+      48000.0,
+      0,
+      128,
+    );
+    assert!(stopped.0.is_empty());
+    let playing = super::render_oscillator(
+      started(None),
+      &super::Wave::Sine,
+      &[440.0; 128],
+      &[0.0; 128],
+      48000.0,
+      0,
+      128,
+    );
+    assert_eq!(playing.0.len(), 1);
+
+    let idle = super::render_constant(super::Play::idle(), &[1.0; 128], 0, 128);
+    assert!(idle.0.is_empty());
+    let held = super::render_constant(started(None), &[1.0; 128], 0, 128);
+    assert_eq!(held.0.len(), 1);
+    assert_eq!(held.0[0][0], 1.0);
+
+    let pcm = vec![vec![0.25; 131]; 7];
+    let rate = &[1.0; 128];
+    let detune = &[0.0; 128];
+    let (block, _, stop) = super::render_buffer_source(
+      started(Some(0)),
+      Some((8000.0, pcm.as_slice())),
+      rate,
+      detune,
+      8000.0,
+      false,
+      0.0,
+      0.0,
+      0,
+      128,
+    );
+    assert!(block.is_empty());
+    assert!(stop);
+    let (block, _, _) = super::render_buffer_source(
+      started(None),
+      Some((8000.0, pcm.as_slice())),
+      rate,
+      detune,
+      8000.0,
+      false,
+      0.0,
+      0.0,
+      0,
+      128,
+    );
+    assert_eq!(block.len(), 7);
+    assert_eq!(block[0][0], 0.25);
   }
 }
