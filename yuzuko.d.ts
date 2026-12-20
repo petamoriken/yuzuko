@@ -24130,9 +24130,7 @@ interface PannerNode extends AudioNode {
    * enumerated value determining which spatialization algorithm to use to
    * position the audio in 3D space.
    *
-   * `"equalpower"` or `"HRTF"`.
-   *
-   * @throws {@link TypeError} When the value is not a supported model.
+   * `"equalpower"` or `"HRTF"`. Assigning another value leaves the previous one.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PannerNode/panningModel)
    */
@@ -24204,6 +24202,9 @@ interface PannerNode extends AudioNode {
    * The **`distanceModel`** property of the PannerNode interface is an
    * enumerated value determining which algorithm to use to reduce the volume of
    * the audio source as it moves away from the listener.
+   *
+   * Assigning a value other than `"linear"`, `"inverse"`, or `"exponential"`
+   * leaves the previous one.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PannerNode/distanceModel)
    */

@@ -444,11 +444,7 @@
   "webaudio/the-audio-api/the-pannernode-interface/panner-non-finite-distance-params.html": true,
   "webaudio/the-audio-api/the-pannernode-interface/panner-orientation-cone-gain-changes.html": true,
   "webaudio/the-audio-api/the-pannernode-interface/panner-rolloff-clamping.html": true,
-  "webaudio/the-audio-api/the-pannernode-interface/pannernode-basic.window.js": {
-    "expectedFailures": [
-      "Test the PannerNode interface"
-    ]
-  },
+  "webaudio/the-audio-api/the-pannernode-interface/pannernode-basic.window.js": true,
   "webaudio/the-audio-api/the-pannernode-interface/pannernode-setposition-throws.html": true,
   "webaudio/the-audio-api/the-pannernode-interface/test-pannernode-automation.html": true,
   "webaudio/the-audio-api/the-periodicwave-interface/createPeriodicWaveInfiniteValuesThrows.html": true,

@@ -7398,7 +7398,7 @@ pub fn set_panning_model(id: u64, model: &str) -> Result<(), Fault> {
   let parsed = match model {
     "equalpower" => PanningModel::EqualPower,
     "HRTF" => PanningModel::Hrtf,
-    _ => return Err(Fault::type_("The panning model is invalid")),
+    _ => return Ok(()),
   };
   let changed = with_kind(id, |kind| {
     let Kind::Panner { model, .. } = kind else {
@@ -7487,7 +7487,7 @@ pub fn set_distance_model(id: u64, model: &str) -> Result<(), Fault> {
     "linear" => DistanceModel::Linear,
     "inverse" => DistanceModel::Inverse,
     "exponential" => DistanceModel::Exponential,
-    _ => return Err(Fault::type_("The distance model is invalid")),
+    _ => return Ok(()),
   };
   with_kind(id, |kind| {
     let Kind::Panner { distance: slot, .. } = kind else {

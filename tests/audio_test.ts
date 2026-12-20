@@ -1354,10 +1354,8 @@ Yuzuko.test("equalpower panning follows the listener", async () => {
   assert(panner.panningModel === "HRTF", "assigned HRTF");
   panner.panningModel = "equalpower";
   assert(panner.panningModel === "equalpower", "restored model");
-  assertName(() => {
-    // @ts-expect-error room is not a PanningModelType.
-    panner.panningModel = "room";
-  }, "TypeError");
+  // @ts-expect-error room is not a PanningModelType.
+  panner.panningModel = "room";
   assert(panner.panningModel === "equalpower", "invalid model stays");
   assertName(() => {
     panner.refDistance = -1;
