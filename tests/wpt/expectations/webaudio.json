@@ -587,11 +587,7 @@
       "IIR filter equivalent to biquad has matching frequency response"
     ]
   },
-  "webaudio/the-audio-api/the-iirfilternode-interface/iirfilter-normalization-precision.html": {
-    "expectedFailures": [
-      "IIR coefficient normalization stays precise when feedback[0] is not exactly representable as a float"
-    ]
-  },
+  "webaudio/the-audio-api/the-iirfilternode-interface/iirfilter-normalization-precision.html": true,
   "webaudio/the-audio-api/the-iirfilternode-interface/iirfilter.html": {
     "expectedFailures": [
       "# AUDIT TASK RUNNER FINISHED: 6 out of 13 tasks were failed.",

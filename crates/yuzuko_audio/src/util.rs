@@ -147,25 +147,47 @@ pub fn read_f32_sequence(
     }
     return Ok(samples);
   }
+  Ok(
+    read_f64_sequence(scope, value)?
+      .into_iter()
+      .map(|number| number as f32)
+      .collect(),
+  )
+}
+
+/// A Web IDL `sequence<double>`. A `Float32Array` promotes each sample.
+pub fn read_f64_sequence(
+  scope: &mut v8::PinScope,
+  value: v8::Local<v8::Value>,
+) -> Result<Vec<f64>, OpError> {
+  if value.is_null_or_undefined() {
+    return Ok(Vec::new());
+  }
+  if let Ok(view) = v8::Local::<v8::Float32Array>::try_from(value) {
+    let samples = read_f32_view(scope, view);
+    if samples.iter().any(|sample| !sample.is_finite()) {
+      return Err(OpError::type_("The coefficient is not finite"));
+    }
+    return Ok(samples.into_iter().map(f64::from).collect());
+  }
   if let Ok(array) = v8::Local::<v8::Array>::try_from(value) {
     let mut samples = Vec::with_capacity(array.length() as usize);
     for index in 0..array.length() {
       let item = array.get_index(scope, index).ok_or_else(|| {
         OpError::type_("The coefficient list is not a sequence")
       })?;
-      let number = finite_number(scope, item)?;
-      samples.push(number as f32);
+      samples.push(finite_number(scope, item)?);
     }
     return Ok(samples);
   }
-  read_iterable_f32(scope, value)
+  read_iterable_f64(scope, value)
 }
 
 /// Web IDL sequence conversion. A `Float64Array` is not a JavaScript `Array`.
-fn read_iterable_f32(
+fn read_iterable_f64(
   scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
-) -> Result<Vec<f32>, OpError> {
+) -> Result<Vec<f64>, OpError> {
   let object = v8::Local::<v8::Object>::try_from(value)
     .map_err(|_| OpError::type_("The coefficient list is not a sequence"))?;
   let symbol = v8::Symbol::get_iterator(scope);
@@ -206,6 +228,6 @@ fn read_iterable_f32(
     let Some(item) = step.get(scope, value_key.into()) else {
       return Err(OpError::type_("The coefficient list is not a sequence"));
     };
-    samples.push(finite_number(scope, item)? as f32);
+    samples.push(finite_number(scope, item)?);
   }
 }

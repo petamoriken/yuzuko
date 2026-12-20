@@ -635,11 +635,11 @@ unsafe impl v8::cppgc::GarbageCollected for IIRFilterNode {
 fn coefficient_list(
   scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
-) -> Result<Vec<f32>, OpError> {
+) -> Result<Vec<f64>, OpError> {
   if value.is_null_or_undefined() {
     return Err(OpError::type_("The coefficient list is required"));
   }
-  util::read_f32_sequence(scope, value)
+  util::read_f64_sequence(scope, value)
 }
 
 pub(crate) fn build_iir(

@@ -252,8 +252,8 @@ pub fn biquad_response_at(
 }
 
 pub fn normalize_iir(
-  mut feedforward: Vec<f32>,
-  mut feedback: Vec<f32>,
+  mut feedforward: Vec<f64>,
+  mut feedback: Vec<f64>,
 ) -> Result<(Vec<f32>, Vec<f32>), IirError> {
   if !(1..=20).contains(&feedforward.len())
     || !(1..=20).contains(&feedback.len())
@@ -273,7 +273,11 @@ pub fn normalize_iir(
   for coef in &mut feedback {
     *coef /= scale;
   }
-  Ok((feedforward, feedback))
+  let narrow = |coef: f64| coef as f32;
+  Ok((
+    feedforward.into_iter().map(narrow).collect(),
+    feedback.into_iter().map(narrow).collect(),
+  ))
 }
 
 #[allow(clippy::needless_range_loop)]
@@ -2046,6 +2050,21 @@ mod tests {
       normalize_iir(vec![1.0; 21], vec![1.0]),
       Err(IirError::Length)
     ));
+  }
+
+  #[test]
+  fn iir_normalizes_a_scaled_feedback_in_f64() {
+    let cosine = std::f64::consts::FRAC_PI_4.cos();
+    let feedforward = [1.0, 0.0, -1.0];
+    let feedback = [1.0, -2.0 * 0.9995 * cosine, 0.9995 * 0.9995];
+    let (direct_b, direct_a) =
+      normalize_iir(feedforward.to_vec(), feedback.to_vec()).unwrap();
+    let scaled_b: Vec<f64> =
+      feedforward.iter().map(|coef| coef / 10.0).collect();
+    let scaled_a: Vec<f64> = feedback.iter().map(|coef| coef / 10.0).collect();
+    let (scaled_b, scaled_a) = normalize_iir(scaled_b, scaled_a).unwrap();
+    assert_eq!(direct_b, scaled_b);
+    assert_eq!(direct_a, scaled_a);
   }
 
   #[test]
