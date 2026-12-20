@@ -163,139 +163,35 @@
   "webaudio/the-audio-api/the-audionode-interface/channel-mode-interp-basic.html": true,
   "webaudio/the-audio-api/the-audionode-interface/different-contexts.html": true,
   "webaudio/the-audio-api/the-audioparam-interface/adding-events.html": true,
-  "webaudio/the-audio-api/the-audioparam-interface/audioparam-cancel-and-hold.html": {
-    "expectedFailures": [
-      "# AUDIT TASK RUNNER FINISHED: 3 out of 17 tasks were failed.",
-      "< [cancel setValueCurve now] 1 out of 1 assertions were failed.",
-      "< [cancelTime] 2 out of 3 assertions were failed.",
-      "< [post cancel: Exponential] 1 out of 4 assertions were failed.",
-      "X After cancelling current setValueCurve event starting now, output: Expected 0.5 for all values but found 12000 unexpected values: \n\tIndex\tActual\n\t[12000]\t-1\n\t[12001]\t-1\n\t[12002]\t-1\n\t[12003]\t-1\n\t...and 11996 more errors.",
-      "X Post exponentialRamp(2, 0.375) does not equal [0.5102040767669678,0.510320246219635,0.510436475276947,0.510552704334259,0.510668933391571,0.5107852220535278,0.5109015107154846,0.5110178589820862,0.5111342668533325,0.5112506151199341,0.5113670229911804,0.5114834904670715,0.5115999579429626,0.5117164254188538,0.5118329524993896,0.5119495391845703...] with an element-wise tolerance of {\"absoluteThreshold\":0,\"relativeThreshold\":0}.\n\tIndex\tActual\t\t\tExpected\t\tAbsError\t\tRelError\t\tTest threshold\n\t[6]\t5.1090157032012939e-1\t5.1090151071548462e-1\t5.9604644775390625e-8\t1.1666562639816462e-7\t0.0000000000000000e+0\n\t[16]\t5.1206612586975098e-1\t5.1206606626510620e-1\t5.9604644775390625e-8\t1.1640030203550372e-7\t0.0000000000000000e+0\n\t[29]\t5.1358401775360107e-1\t5.1358395814895630e-1\t5.9604644775390625e-8\t1.1605628219038592e-7\t0.0000000000000000e+0\n\t[35]\t5.1428610086441040e-1\t5.1428604125976563e-1\t5.9604644775390625e-8\t1.1589784671072639e-7\t0.0000000000000000e+0\n\t[62]\t5.1745736598968506e-1\t5.1745730638504028e-1\t5.9604644775390625e-8\t1.1518756048066848e-7\t0.0000000000000000e+0\n\t...and 313 more errors.\n\tMax AbsError of 1.1920928955078125e-7 at index of 2957.\n\t[2957]\t1.0003111362457275e+0\t1.0003110170364380e+0\t1.1920928955078125e-7\t1.1917222495854892e-7\t0.0000000000000000e+0\n\tMax RelError of 1.1917222495854892e-7 at index of 2957.\n\t[2957]\t1.0003111362457275e+0\t1.0003110170364380e+0\t1.1920928955078125e-7\t1.1917222495854892e-7\t0.0000000000000000e+0\n",
-      "X cancelAndHoldAtTime(Infinity) threw \"RangeError\" instead of EcmaScript error TypeError.",
-      "X cancelAndHoldAtTime(NaN) threw \"RangeError\" instead of EcmaScript error TypeError."
-    ]
-  },
+  "webaudio/the-audio-api/the-audioparam-interface/audioparam-cancel-and-hold.html": true,
   "webaudio/the-audio-api/the-audioparam-interface/audioparam-close.html": true,
   "webaudio/the-audio-api/the-audioparam-interface/audioparam-connect-audioratesignal.html": true,
   "webaudio/the-audio-api/the-audioparam-interface/audioparam-default-value.window.js": true,
-  "webaudio/the-audio-api/the-audioparam-interface/audioparam-exceptional-values.html": {
-    "expectedFailures": [
-      "# AUDIT TASK RUNNER FINISHED: 3 out of 6 tasks were failed.",
-      "< [special cases 2] 1 out of 3 assertions were failed.",
-      "< [test setValueCurve] 3 out of 5 assertions were failed.",
-      "< [test time] 12 out of 15 assertions were failed.",
-      "X gain.gain.exponentialRampToValueAtTime(1,-Infinity) threw \"RangeError\" instead of EcmaScript error TypeError.",
-      "X gain.gain.exponentialRampToValueAtTime(1,Infinity) threw \"RangeError\" instead of EcmaScript error TypeError.",
-      "X gain.gain.exponentialRampToValueAtTime(1,NaN) threw \"RangeError\" instead of EcmaScript error TypeError.",
-      "X gain.gain.exponentialRampToValueAtTime(1e-100,1) threw \"InvalidStateError\" instead of EcmaScript error RangeError.",
-      "X gain.gain.linearRampToValueAtTime(1,-Infinity) threw \"RangeError\" instead of EcmaScript error TypeError.",
-      "X gain.gain.linearRampToValueAtTime(1,Infinity) threw \"RangeError\" instead of EcmaScript error TypeError.",
-      "X gain.gain.linearRampToValueAtTime(1,NaN) threw \"RangeError\" instead of EcmaScript error TypeError.",
-      "X gain.gain.setTargetAtTime(1,-Infinity,1) threw \"RangeError\" instead of EcmaScript error TypeError.",
-      "X gain.gain.setTargetAtTime(1,Infinity,1) threw \"RangeError\" instead of EcmaScript error TypeError.",
-      "X gain.gain.setTargetAtTime(1,NaN,1) threw \"RangeError\" instead of EcmaScript error TypeError.",
-      "X gain.gain.setValueAtTime(1,-Infinity) threw \"RangeError\" instead of EcmaScript error TypeError.",
-      "X gain.gain.setValueAtTime(1,Infinity) threw \"RangeError\" instead of EcmaScript error TypeError.",
-      "X gain.gain.setValueAtTime(1,NaN) threw \"RangeError\" instead of EcmaScript error TypeError.",
-      "X gain.gain.setValueCurveAtTime([0,0,0],-Infinity,1) threw \"RangeError\" instead of EcmaScript error TypeError.",
-      "X gain.gain.setValueCurveAtTime([0,0,0],Infinity,1) threw \"RangeError\" instead of EcmaScript error TypeError.",
-      "X gain.gain.setValueCurveAtTime([0,0,0],NaN,1) threw \"RangeError\" instead of EcmaScript error TypeError."
-    ]
-  },
+  "webaudio/the-audio-api/the-audioparam-interface/audioparam-exceptional-values.html": true,
   "webaudio/the-audio-api/the-audioparam-interface/audioparam-exponentialRampToValueAtTime.html": true,
   "webaudio/the-audio-api/the-audioparam-interface/audioparam-large-endtime.html": true,
   "webaudio/the-audio-api/the-audioparam-interface/audioparam-linearRampToValueAtTime.html": true,
-  "webaudio/the-audio-api/the-audioparam-interface/audioparam-method-chaining.html": {
-    "expectedFailures": [
-      "AudioParam: Each method returns the same object to allow chaining"
-    ]
-  },
+  "webaudio/the-audio-api/the-audioparam-interface/audioparam-method-chaining.html": true,
   "webaudio/the-audio-api/the-audioparam-interface/audioparam-nominal-range.html": {
     "ignore": "The runner has no media element or MediaStream audio node."
   },
   "webaudio/the-audio-api/the-audioparam-interface/audioparam-setTargetAtTime.html": true,
   "webaudio/the-audio-api/the-audioparam-interface/audioparam-setValueAtTime.html": true,
-  "webaudio/the-audio-api/the-audioparam-interface/audioparam-setValueCurve-exceptions.html": {
-    "expectedFailures": [
-      "# AUDIT TASK RUNNER FINISHED: 5 out of 7 tasks were failed.",
-      "< [automations] 7 out of 13 assertions were failed.",
-      "< [curve overlap] 7 out of 8 assertions were failed.",
-      "< [setValueCurve] 4 out of 6 assertions were failed.",
-      "< [start-end] 1 out of 9 assertions were failed.",
-      "< [value setter] 1 out of 2 assertions were failed.",
-      "X exponentialRampToValueAtTime(1, 0.0075) incorrectly threw RangeError: \"The exponential ramp values must be positive\".",
-      "X exponentialRampToValueAtTime(1, 0.018750000000000003) threw \"RangeError\" instead of NotSupportedError.",
-      "X exponentialRampToValueAtTime(1, 0.025) incorrectly threw InvalidStateError: \"A ramp needs an earlier event\".",
-      "X g.gain.setValueAtTime(1.0, 15) incorrectly threw InvalidStateError: \"The time is inside a value curve\".",
-      "X g.gain.setValueCurveAtTime([1,2,3], 10, 10) did not throw an exception.",
-      "X g.gain.setValueCurveAtTime([1,2,3], 2.5, 10) threw \"InvalidStateError\" instead of NotSupportedError.",
-      "X g.gain.setValueCurveAtTime([1,2,3], 4, 11) threw \"InvalidStateError\" instead of NotSupportedError.",
-      "X g.gain.setValueCurveAtTime([1,2,3], 5, 5) did not throw an exception.",
-      "X g.gain.setValueCurveAtTime([1,2,3], 6, 9) threw \"InvalidStateError\" instead of NotSupportedError.",
-      "X linearRampToValueAtTime(1, 0.0125) incorrectly threw InvalidStateError: \"A ramp needs an earlier event\".",
-      "X linearRampToValueAtTime(1, 0.018750000000000003) threw \"InvalidStateError\" instead of NotSupportedError.",
-      "X second g.gain.setValueCurveAtTime([1,2,3], 5, 10) did not throw an exception.",
-      "X setTargetAtTime(1, 0.018750000000000003, 1) threw \"InvalidStateError\" instead of NotSupportedError.",
-      "X setValueAtTime(1, 0.018750000000000003) threw \"InvalidStateError\" instead of NotSupportedError.",
-      "X setValueCurveAtTime(curve, 0.00625, 0.01) did not throw an exception.",
-      "X setValueCurveAtTime(curve, 0.018750000000000003, 0.01) did not throw an exception.",
-      "X setValueCurveAtTime(curve, 0.03125, 0.01) threw \"InvalidStateError\" instead of NotSupportedError.",
-      "X setValueCurveAtTime(curve, 0.031415926535897934, 0.01) threw \"InvalidStateError\" instead of NotSupportedError.",
-      "X setValueCurveAtTime(curve, 0.043750000000000004, 0.01) threw \"InvalidStateError\" instead of NotSupportedError.",
-      "X value setter did not throw an exception."
-    ]
-  },
+  "webaudio/the-audio-api/the-audioparam-interface/audioparam-setValueCurve-exceptions.html": true,
   "webaudio/the-audio-api/the-audioparam-interface/audioparam-setValueCurveAtTime.html": true,
   "webaudio/the-audio-api/the-audioparam-interface/audioparam-summingjunction.html": true,
-  "webaudio/the-audio-api/the-audioparam-interface/audioparam-zero-duration-ramp.html": {
-    "expectedFailures": [
-      "Zero-duration exponentialRampToValueAtTime at frame 546 renders finite values",
-      "Zero-duration exponentialRampToValueAtTime at frame 546.25 renders finite values",
-      "Zero-duration exponentialRampToValueAtTime at frame 546.5 renders finite values",
-      "Zero-duration exponentialRampToValueAtTime at frame 546.75 renders finite values",
-      "Zero-duration linearRampToValueAtTime at frame 546 renders finite values",
-      "Zero-duration linearRampToValueAtTime at frame 546.25 renders finite values",
-      "Zero-duration linearRampToValueAtTime at frame 546.5 renders finite values",
-      "Zero-duration linearRampToValueAtTime at frame 546.75 renders finite values"
-    ]
-  },
+  "webaudio/the-audio-api/the-audioparam-interface/audioparam-zero-duration-ramp.html": true,
   "webaudio/the-audio-api/the-audioparam-interface/automation-rate.html": true,
-  "webaudio/the-audio-api/the-audioparam-interface/cancel-scheduled-values.html": {
-    "expectedFailures": [
-      "cancel-time: handle cancelTime values",
-      "cancel1: cancel setValueCurve"
-    ]
-  },
-  "webaudio/the-audio-api/the-audioparam-interface/event-insertion.html": {
-    "expectedFailures": [
-      "# AUDIT TASK RUNNER FINISHED: 2 out of 6 tasks were failed.",
-      "< [Multiple exponential ramps at the same time] 1 out of 6 assertions were failed.",
-      "< [Multiple linear ramps at the same time] 1 out of 6 assertions were failed.",
-      "X Multiple exponential ramps: Output at frame 63 is not close to 1.978456026387951 within a relative error of 5.3924e-7 (RelErr=3.875830371457587). Got 9.646615982055664.",
-      "X Multiple linear ramps: Output at frame 63 is not close to 1.984375 within a relative error of 0 (RelErr=3.968503937007874). Got 9.859375."
-    ]
-  },
-  "webaudio/the-audio-api/the-audioparam-interface/exponentialRamp-special-cases.html": {
-    "expectedFailures": [
-      "v0 and v1 have opposite signs",
-      "v0 is zero"
-    ]
-  },
+  "webaudio/the-audio-api/the-audioparam-interface/cancel-scheduled-values.html": true,
+  "webaudio/the-audio-api/the-audioparam-interface/event-insertion.html": true,
+  "webaudio/the-audio-api/the-audioparam-interface/exponentialRamp-special-cases.html": true,
   "webaudio/the-audio-api/the-audioparam-interface/k-rate-audiobuffersource-connections.html": true,
   "webaudio/the-audio-api/the-audioparam-interface/k-rate-audioworklet-connections.https.html": true,
   "webaudio/the-audio-api/the-audioparam-interface/k-rate-audioworklet.https.html": true,
   "webaudio/the-audio-api/the-audioparam-interface/k-rate-biquad-connection.html": true,
   "webaudio/the-audio-api/the-audioparam-interface/k-rate-biquad.html": true,
-  "webaudio/the-audio-api/the-audioparam-interface/k-rate-connections.html": {
-    "expectedFailures": [
-      "Gain - k-rate GainNode.gain"
-    ]
-  },
-  "webaudio/the-audio-api/the-audioparam-interface/k-rate-constant-source.html": {
-    "expectedFailures": [
-      "Executing \"ConstantSource.offset\""
-    ]
-  },
+  "webaudio/the-audio-api/the-audioparam-interface/k-rate-connections.html": true,
+  "webaudio/the-audio-api/the-audioparam-interface/k-rate-constant-source.html": true,
   "webaudio/the-audio-api/the-audioparam-interface/k-rate-delay-connections.html": true,
   "webaudio/the-audio-api/the-audioparam-interface/k-rate-delay.html": true,
   "webaudio/the-audio-api/the-audioparam-interface/k-rate-dynamics-compressor-connections.html": true,
@@ -307,14 +203,10 @@
   "webaudio/the-audio-api/the-audioparam-interface/k-rate-stereo-panner.html": true,
   "webaudio/the-audio-api/the-audioparam-interface/moderate-exponentialRamp.html": true,
   "webaudio/the-audio-api/the-audioparam-interface/nan-param.html": true,
-  "webaudio/the-audio-api/the-audioparam-interface/retrospective-exponentialRampToValueAtTime.html": false,
-  "webaudio/the-audio-api/the-audioparam-interface/retrospective-linearRampToValueAtTime.html": false,
+  "webaudio/the-audio-api/the-audioparam-interface/retrospective-exponentialRampToValueAtTime.html": true,
+  "webaudio/the-audio-api/the-audioparam-interface/retrospective-linearRampToValueAtTime.html": true,
   "webaudio/the-audio-api/the-audioparam-interface/retrospective-setTargetAtTime.html": true,
-  "webaudio/the-audio-api/the-audioparam-interface/retrospective-setValueAtTime.html": {
-    "expectedFailures": [
-      "Test setValueAtTime with startTime in the past"
-    ]
-  },
+  "webaudio/the-audio-api/the-audioparam-interface/retrospective-setValueAtTime.html": true,
   "webaudio/the-audio-api/the-audioparam-interface/retrospective-setValueCurveAtTime.html": true,
   "webaudio/the-audio-api/the-audioparam-interface/set-target-conv.html": true,
   "webaudio/the-audio-api/the-audioparam-interface/setTargetAtTime-after-event-within-block.html": true,
@@ -400,14 +292,7 @@
   "webaudio/the-audio-api/the-biquadfilternode-interface/biquadfilter-rendersizehint.https.html": true,
   "webaudio/the-audio-api/the-biquadfilternode-interface/biquadfilternode-basic.html": true,
   "webaudio/the-audio-api/the-biquadfilternode-interface/ctor-biquadfilter.html": true,
-  "webaudio/the-audio-api/the-biquadfilternode-interface/no-dezippering.html": {
-    "expectedFailures": [
-      "# AUDIT TASK RUNNER FINISHED: 1 out of 6 tasks were failed.",
-      "< [Test 5] 2 out of 5 assertions were failed.",
-      "X Modulation: Output from frequency setter does not equal [0,0.16886091232299805,0.33485111594200134,0.4932894706726074,0.6396634578704834,0.7697455883026123,0.8797038793563843,0.9662029147148132,1.0264945030212402,1.058496356010437,1.0608563423156738,1.0330026149749756,0.9751766324043274,0.8884506821632385,0.7747265100479126,0.6367160081863403...] with an element-wise tolerance of {\"absoluteThreshold\":0,\"relativeThreshold\":0}.\n\tIndex\tActual\t\t\tExpected\t\tAbsError\t\tRelError\t\tTest threshold\n\t[1025]\t-1.6804531216621399e-1\t-1.6797018051147461e-1\t7.5131654739379883e-5\t4.4729162349294125e-4\t0.0000000000000000e+0\n\t[1026]\t-3.3153104782104492e-1\t-3.3130693435668945e-1\t2.2411346435546875e-4\t6.7645268213488462e-4\t0.0000000000000000e+0\n\t[1027]\t-4.8591348528862000e-1\t-4.8547017574310303e-1\t4.4330954551696777e-4\t9.1315505599988606e-4\t0.0000000000000000e+0\n\t[1028]\t-6.2689465284347534e-1\t-6.2616783380508423e-1\t7.2681903839111328e-4\t1.1607415762230932e-3\t0.0000000000000000e+0\n\t[1029]\t-7.5053811073303223e-1\t-7.4947166442871094e-1\t1.0664463043212891e-3\t1.4229307856944717e-3\t0.0000000000000000e+0\n\t...and 512 more errors.\n\tMax AbsError of 2.5487542152404785e-3 at index of 1327.\n\t[1327]\t-7.7150225639343262e-1\t-7.6895350217819214e-1\t2.5487542152404785e-3\t3.3145752090610122e-3\t0.0000000000000000e+0\n\tMax RelError of 2.8416515434423162e-1 at index of 1899.\n\t[1899]\t-3.2439385540783405e-3\t-4.5316857285797596e-3\t1.2877471745014191e-3\t2.8416515434423162e-1\t0.0000000000000000e+0\n",
-      "X Modulation: Output from frequency setter matches setValueAtTime output is not true. Got false."
-    ]
-  },
+  "webaudio/the-audio-api/the-biquadfilternode-interface/no-dezippering.html": true,
   "webaudio/the-audio-api/the-channelmergernode-interface/active-processing.https.html": true,
   "webaudio/the-audio-api/the-channelmergernode-interface/audiochannelmerger-basic.html": true,
   "webaudio/the-audio-api/the-channelmergernode-interface/audiochannelmerger-disconnect.html": true,
@@ -577,11 +462,7 @@
     "ignore": "The file is not a testharness document."
   },
   "webaudio/the-audio-api/the-oscillatornode-interface/ctor-oscillator.html": true,
-  "webaudio/the-audio-api/the-oscillatornode-interface/detune-limiting.html": {
-    "expectedFailures": [
-      "Oscillator with detune automation becomes silent above Nyquist"
-    ]
-  },
+  "webaudio/the-audio-api/the-oscillatornode-interface/detune-limiting.html": true,
   "webaudio/the-audio-api/the-oscillatornode-interface/detune-overflow.html": true,
   "webaudio/the-audio-api/the-oscillatornode-interface/osc-basic-waveform.html": true,
   "webaudio/the-audio-api/the-oscillatornode-interface/oscillator-onended-not-connected.html": true,

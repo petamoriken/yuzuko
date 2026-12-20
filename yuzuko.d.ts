@@ -22938,7 +22938,7 @@ interface AudioBufferOptions {
  *
  * Reading `value` returns the timeline at `currentTime` and does not include
  * samples connected to the parameter. `NaN` is ignored. A ramp with no earlier
- * event throws `InvalidStateError`.
+ * event inserts `setValueAtTime` of the current value at `currentTime`.
  *
  * @throws {@link TypeError} Illegal constructor.
  *
@@ -22951,6 +22951,11 @@ interface AudioParam {
    * AudioParam.defaultValue.
    *
    * The computed value at `currentTime`. Audio-rate inputs are not included.
+   * Assigning a finite number schedules it at `currentTime`, including a
+   * number outside the nominal range.
+   *
+   * @throws {@link DOMException} `NotSupportedError` when `currentTime` is
+   * inside a value curve, including at the curve's start.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioParam/value)
    */
@@ -23000,6 +23005,11 @@ interface AudioParam {
    * against AudioContext.currentTime. The new value is given in the value
    * parameter.
    *
+   * @throws {@link TypeError} When `value` or `startTime` is not finite.
+   * @throws {@link DOMException} `RangeError` when `startTime` is negative.
+   * @throws {@link DOMException} `NotSupportedError` when `startTime` is inside
+   * a value curve.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioParam/setValueAtTime)
    */
   setValueAtTime(value: number, startTime: number): AudioParam;
@@ -23011,8 +23021,13 @@ interface AudioParam {
    * linear ramp to the new value given in the value parameter, and reaches the
    * new value at the time given in the endTime parameter.
    *
-   * Throws `InvalidStateError` when no event is strictly earlier than
-   * `endTime`.
+   * A ramp with no earlier event inserts `setValueAtTime` of the current value
+   * at `currentTime`.
+   *
+   * @throws {@link TypeError} When `value` or `endTime` is not finite.
+   * @throws {@link DOMException} `RangeError` when `endTime` is negative.
+   * @throws {@link DOMException} `NotSupportedError` when `endTime` is inside a
+   * value curve.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioParam/linearRampToValueAtTime)
    */
@@ -23025,8 +23040,15 @@ interface AudioParam {
    * exponential ramp to the new value given in the value parameter, and reaches
    * the new value at the time given in the endTime parameter.
    *
-   * Throws `RangeError` when `value` is not positive or the previous value is
-   * not positive, and `InvalidStateError` when no event is strictly earlier.
+   * Throws `RangeError` when the target rounds to 0. A start value of 0, or
+   * values with opposite signs, holds the start until `endTime`. A ramp with no
+   * earlier event inserts `setValueAtTime` of the current value at
+   * `currentTime`.
+   *
+   * @throws {@link TypeError} When `value` or `endTime` is not finite.
+   * @throws {@link DOMException} `RangeError` when `endTime` is negative.
+   * @throws {@link DOMException} `NotSupportedError` when `endTime` is inside a
+   * value curve.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioParam/exponentialRampToValueAtTime)
    */
@@ -23037,7 +23059,15 @@ interface AudioParam {
    * the start of a gradual change to the AudioParam value. This is useful for
    * decay or release portions of ADSR envelopes.
    *
-   * Throws `RangeError` when `timeConstant` is not positive.
+   * A `timeConstant` of 0 jumps to the target. A negative `timeConstant` throws
+   * `RangeError`.
+   *
+   * @throws {@link TypeError} When `target`, `startTime`, or `timeConstant` is
+   * not finite.
+   * @throws {@link DOMException} `RangeError` when `startTime` or
+   * `timeConstant` is negative.
+   * @throws {@link DOMException} `NotSupportedError` when `startTime` is inside
+   * a value curve.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioParam/setTargetAtTime)
    */
@@ -23052,9 +23082,14 @@ interface AudioParam {
    * schedules the parameter's value to change following a curve defined by a
    * list of values.
    *
-   * Throws `InvalidStateError` when `values` has fewer than two samples or the
-   * curve overlaps an event. Throws `RangeError` when `duration` is not
-   * positive.
+   * Throws `InvalidStateError` when `values` has fewer than two samples. Throws
+   * `RangeError` when `duration` is not positive.
+   *
+   * @throws {@link TypeError} When a curve sample, `startTime`, or `duration`
+   * is not finite.
+   * @throws {@link DOMException} `RangeError` when `startTime` is negative.
+   * @throws {@link DOMException} `NotSupportedError` when the curve overlaps an
+   * event.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioParam/setValueCurveAtTime)
    */
@@ -23068,7 +23103,11 @@ interface AudioParam {
    * The **`cancelScheduledValues()`** method of the AudioParam Interface
    * cancels all scheduled future changes to the AudioParam.
    *
-   * Removes events at or after `cancelTime`. An in-progress curve stays.
+   * Removes events at or after `cancelTime`, including a curve that is still
+   * running.
+   *
+   * @throws {@link TypeError} When `cancelTime` is not finite.
+   * @throws {@link DOMException} `RangeError` when `cancelTime` is negative.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioParam/cancelScheduledValues)
    */
@@ -23080,7 +23119,11 @@ interface AudioParam {
    * given time until further changes are made using other methods.
    *
    * Holds the value at `cancelTime`. A following ramp is shortened to that
-   * time.
+   * time. A curve or `setTargetAtTime` that starts at `cancelTime` is removed
+   * first.
+   *
+   * @throws {@link TypeError} When `cancelTime` is not finite.
+   * @throws {@link DOMException} `RangeError` when `cancelTime` is negative.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioParam/cancelAndHoldAtTime)
    */

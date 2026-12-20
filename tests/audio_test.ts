@@ -804,22 +804,26 @@ Yuzuko.test("an AudioParam input sums output 0 into the parameter", async () => 
   assertClose(channel[127]!, 0.25, "param input end");
 });
 
-Yuzuko.test("automation methods reject an incomplete schedule", () => {
+Yuzuko.test("automation methods follow the timeline rules", () => {
   const context = new OfflineAudioContext(1, 8, 48000);
   const gain = context.createGain().gain;
-  assertName(
-    () => gain.linearRampToValueAtTime(1, 1),
-    "InvalidStateError",
-  );
-  gain.setValueAtTime(1, 0);
+  // A ramp with no earlier event inserts the current value.
+  gain.linearRampToValueAtTime(1, 1);
   assertName(
     () => gain.exponentialRampToValueAtTime(0, 1),
     "RangeError",
   );
-  assertName(() => gain.setTargetAtTime(1, 0, 0), "RangeError");
+  gain.setTargetAtTime(1, 0, 0);
+  assertName(() => gain.setTargetAtTime(1, 0, -1), "RangeError");
+  assertTypeError(() => gain.setValueAtTime(1, Number.NaN), "non-finite time");
   assertName(
     () => gain.setValueCurveAtTime(new Float32Array([1]), 0, 1),
     "InvalidStateError",
+  );
+  gain.setValueCurveAtTime(new Float32Array([0, 1]), 2, 1);
+  assertName(
+    () => gain.setValueAtTime(0, 2.5),
+    "NotSupportedError",
   );
 });
 
@@ -1720,7 +1724,7 @@ Yuzuko.test("automation events insert in sorted order without a rescan", () => {
   for (let i = 0; i < 20000; i++) {
     param.setValueAtTime(i, (i * 7919) % 20000 / 1000);
   }
-  // The same time and kind replaces, and a curve still rejects a later time.
+  // A later event at the same time stays. A time inside a curve is rejected.
   param.setValueAtTime(1, 0);
   param.setValueCurveAtTime(new Float32Array([0, 1]), 30, 1);
   let inside = "";
@@ -1729,7 +1733,7 @@ Yuzuko.test("automation events insert in sorted order without a rescan", () => {
   } catch (error) {
     inside = (error as Error).name;
   }
-  assert(inside === "InvalidStateError", inside);
+  assert(inside === "NotSupportedError", inside);
   const elapsed = performance.now() - started;
   assert(elapsed < 10_000, `took ${elapsed} ms`);
 });

@@ -1032,8 +1032,16 @@ pub fn set_param_value(id: u64, value: f64) -> Result<(), Fault> {
   let context = param_context(id)?;
   let time = context_time(context).unwrap_or(0.0);
   with_param(id, |param| {
-    let value = clamp_param(value, param.min, param.max);
-    reject_inside_curve(&param.events, time)?;
+    // Assigning `value` is `setValueAtTime` at `currentTime`. A finite value
+    // outside the nominal range stays on the timeline so an audio-rate input
+    // is offset before the sum is clamped. A curve that starts at that
+    // instant is already running.
+    let value = if value.is_finite() {
+      value
+    } else {
+      clamp_param(value, param.min, param.max)
+    };
+    reject_inside_curve(&param.events, time, true)?;
     param.value = value;
     insert_event(
       &mut param.events,
@@ -1052,11 +1060,10 @@ fn automation_time(id: u64, time: f64) -> Result<f64, Fault> {
 }
 
 pub fn set_value_at_time(id: u64, value: f64, time: f64) -> Result<(), Fault> {
-  ensure_unlocked(id)?;
-  let time = check_time(time)?;
+  let time = automation_time(id, time)?;
   let value = check_finite(value)?;
   with_param(id, |param| {
-    reject_inside_curve(&param.events, time)?;
+    reject_inside_curve(&param.events, time, false)?;
     insert_event(
       &mut param.events,
       AutomationEvent {
@@ -1076,8 +1083,8 @@ pub fn linear_ramp_to_value_at_time(
   let time = automation_time(id, time)?;
   let value = check_finite(value)?;
   with_param(id, |param| {
-    require_earlier(&param.events, time)?;
-    reject_inside_curve(&param.events, time)?;
+    reject_inside_curve(&param.events, time, false)?;
+    insert_ramp_anchor(param, time);
     insert_event(
       &mut param.events,
       AutomationEvent {
@@ -1096,15 +1103,14 @@ pub fn exponential_ramp_to_value_at_time(
 ) -> Result<(), Fault> {
   let time = automation_time(id, time)?;
   let value = check_finite(value)?;
-  if value <= 0.0 {
-    return Err(Fault::range("The exponential ramp value must be positive"));
-  }
   with_param(id, |param| {
-    let previous = ramp_start(&param.events, time)?;
-    if previous <= 0.0 {
-      return Err(Fault::range("The exponential ramp values must be positive"));
+    reject_inside_curve(&param.events, time, false)?;
+    // Web IDL `float` rounds before the zero check, so 1e-100 is 0.
+    // A negative target stays; the ramp holds until `time` and then jumps.
+    if value as f32 == 0.0 {
+      return Err(Fault::range("The exponential ramp value must not be 0"));
     }
-    reject_inside_curve(&param.events, time)?;
+    insert_ramp_anchor(param, time);
     insert_event(
       &mut param.events,
       AutomationEvent {
@@ -1127,11 +1133,11 @@ pub fn set_target_at_time(
   if !time_constant.is_finite() {
     return Err(Fault::type_("The value is not finite"));
   }
-  if time_constant <= 0.0 {
+  if time_constant < 0.0 {
     return Err(Fault::range("The time constant must be positive"));
   }
   with_param(id, |param| {
-    reject_inside_curve(&param.events, time)?;
+    reject_inside_curve(&param.events, time, false)?;
     let start_value = value_at(param.value, &param.events, time);
     insert_event(
       &mut param.events,
@@ -1164,22 +1170,14 @@ pub fn set_value_curve_at_time(
   if values.iter().any(|sample| !sample.is_finite()) {
     return Err(Fault::type_("The value is not finite"));
   }
-  if !duration.is_finite() || duration <= 0.0 {
+  if !duration.is_finite() {
+    return Err(Fault::type_("The duration is not finite"));
+  }
+  if duration <= 0.0 {
     return Err(Fault::range("The duration must be positive"));
   }
   with_param(id, |param| {
-    let after = param.events.partition_point(|event| event.time <= time);
-    if param
-      .events
-      .get(after)
-      .is_some_and(|event| event.time < time + duration)
-    {
-      return Err(Fault::dom(
-        "InvalidStateError",
-        "The curve overlaps an event",
-      ));
-    }
-    reject_inside_curve(&param.events, time)?;
+    reject_curve_overlap(&param.events, time, duration)?;
     insert_event(
       &mut param.events,
       AutomationEvent {
@@ -1194,7 +1192,17 @@ pub fn set_value_curve_at_time(
 pub fn cancel_scheduled_values(id: u64, time: f64) -> Result<(), Fault> {
   let time = automation_time(id, time)?;
   with_param(id, |param| {
-    param.events.retain(|event| event.time < time);
+    // A curve that started earlier and is still running is removed too.
+    if let Some(index) = param.events.iter().position(|event| {
+      event.time >= time
+        || matches!(
+          &event.kind,
+          EventKind::SetValueCurve { duration, .. }
+            if event.time + *duration > time
+        )
+    }) {
+      param.events.truncate(index);
+    }
     Ok(())
   })
 }
@@ -1263,8 +1271,10 @@ fn with_param(
 }
 
 fn check_time(time: f64) -> Result<f64, Fault> {
-  if !time.is_finite() || time.is_sign_negative() {
-    Err(Fault::range("The time is negative or not finite"))
+  if !time.is_finite() {
+    Err(Fault::type_("The time is not finite"))
+  } else if time.is_sign_negative() {
+    Err(Fault::range("The time is negative"))
   } else {
     Ok(time)
   }
@@ -1284,38 +1294,39 @@ fn clamp_past(id: u64, time: f64) -> Result<f64, Fault> {
   Ok(if time < now { now } else { time })
 }
 
-fn require_earlier(events: &[AutomationEvent], time: f64) -> Result<(), Fault> {
-  if events.iter().any(|event| event.time < time) {
-    Ok(())
-  } else {
-    Err(Fault::dom(
-      "InvalidStateError",
-      "A ramp needs an earlier event",
-    ))
+/// A ramp with no strictly earlier event is preceded by `setValueAtTime` of
+/// the intrinsic value at `currentTime`.
+fn insert_ramp_anchor(param: &mut ParamRecord, end: f64) {
+  if param.events.iter().any(|event| event.time < end) {
+    return;
   }
+  let now = context_time(param.context).unwrap_or(0.0).min(end);
+  insert_event(
+    &mut param.events,
+    AutomationEvent {
+      time: now,
+      kind: EventKind::SetValue { value: param.value },
+    },
+  );
 }
 
 fn reject_inside_curve(
   events: &[AutomationEvent],
   time: f64,
+  include_start: bool,
 ) -> Result<(), Fault> {
-  // `events` is sorted by time, and no event starts inside a value curve.
-  // A curve that holds `time` is therefore at the latest time before it.
-  let before = events.partition_point(|event| event.time < time);
-  let Some(latest) = before.checked_sub(1).map(|index| events[index].time)
-  else {
-    return Ok(());
-  };
-  for event in events[..before].iter().rev() {
-    if event.time != latest {
-      break;
-    }
+  for event in events {
     let EventKind::SetValueCurve { duration, .. } = &event.kind else {
       continue;
     };
-    if time > event.time && time < event.time + duration {
+    let started = if include_start {
+      time >= event.time
+    } else {
+      time > event.time
+    };
+    if started && time < event.time + duration {
       return Err(Fault::dom(
-        "InvalidStateError",
+        "NotSupportedError",
         "The time is inside a value curve",
       ));
     }
@@ -1323,29 +1334,34 @@ fn reject_inside_curve(
   Ok(())
 }
 
-fn insert_event(events: &mut Vec<AutomationEvent>, event: AutomationEvent) {
-  // `events` is sorted by time. A later call replaces an event only when
-  // the time and the kind match. `setValueAtTime` and a ramp may share an
-  // end time, and both stay.
-  let start = events.partition_point(|found| found.time < event.time);
-  let end = events.partition_point(|found| found.time <= event.time);
-  if let Some(offset) = events[start..end].iter().position(|found| {
-    std::mem::discriminant(&found.kind) == std::mem::discriminant(&event.kind)
-  }) {
-    events[start + offset] = event;
-    return;
+fn reject_curve_overlap(
+  events: &[AutomationEvent],
+  time: f64,
+  duration: f64,
+) -> Result<(), Fault> {
+  let end = time + duration;
+  for event in events {
+    let overlaps = match &event.kind {
+      EventKind::SetValueCurve {
+        duration: existing, ..
+      } => time < event.time + existing && event.time < end,
+      _ => event.time > time && event.time < end,
+    };
+    if overlaps {
+      return Err(Fault::dom(
+        "NotSupportedError",
+        "The curve overlaps an event",
+      ));
+    }
   }
-  events.insert(end, event);
+  Ok(())
 }
 
-fn ramp_start(events: &[AutomationEvent], end: f64) -> Result<f64, Fault> {
-  let Some(index) = events.iter().rposition(|event| event.time < end) else {
-    return Err(Fault::dom(
-      "InvalidStateError",
-      "A ramp needs an earlier event",
-    ));
-  };
-  Ok(event_anchor(&events[index]))
+fn insert_event(events: &mut Vec<AutomationEvent>, event: AutomationEvent) {
+  // Same-time events stay in call order. A ramp approaches the first event
+  // at its end time, and the value at that time is the last event.
+  let end = events.partition_point(|found| found.time <= event.time);
+  events.insert(end, event);
 }
 
 fn event_anchor(event: &AutomationEvent) -> f64 {
@@ -1361,6 +1377,14 @@ fn event_anchor(event: &AutomationEvent) -> f64 {
 }
 
 fn hold_at(events: &mut Vec<AutomationEvent>, intrinsic: f64, time: f64) {
+  // A curve or setTarget that starts at the hold time has not run.
+  events.retain(|event| {
+    event.time != time
+      || !matches!(
+        event.kind,
+        EventKind::SetTarget { .. } | EventKind::SetValueCurve { .. }
+      )
+  });
   let next = events.iter().position(|event| event.time > time);
   let next_is_ramp = next.is_some_and(|index| {
     matches!(
@@ -1380,59 +1404,28 @@ fn hold_at(events: &mut Vec<AutomationEvent>, intrinsic: f64, time: f64) {
     }
     events.retain(|event| event.time <= time);
     sort_events(events);
+    // The held sample is the single-precision value. A later ramp starts
+    // from that, matching `setValueAtTime` of the rounded automation.
+    insert_event(
+      events,
+      AutomationEvent {
+        time,
+        kind: EventKind::SetValue {
+          value: f64::from(value as f32),
+        },
+      },
+    );
     return;
   }
-  enum Active {
-    Target,
-    Curve { start: f64, duration: f64 },
-    Other,
-  }
-  let current = events.iter().rposition(|event| event.time <= time);
-  let active = current
-    .map(|index| match &events[index].kind {
-      EventKind::SetTarget { .. } => Active::Target,
-      EventKind::SetValueCurve { duration, .. } => Active::Curve {
-        start: events[index].time,
-        duration: *duration,
-      },
-      _ => Active::Other,
-    })
-    .unwrap_or(Active::Other);
-  match active {
-    Active::Target => {
-      let value = value_at(intrinsic, events, time);
-      events.retain(|event| event.time <= time);
-      insert_event(
-        events,
-        AutomationEvent {
-          time,
-          kind: EventKind::SetValue { value },
-        },
-      );
-    }
-    Active::Curve { start, duration } if time <= start + duration => {
-      let value = value_at(intrinsic, events, time);
-      events.retain(|event| event.time <= time);
-      insert_event(
-        events,
-        AutomationEvent {
-          time,
-          kind: EventKind::SetValue { value },
-        },
-      );
-    }
-    Active::Curve { .. } | Active::Other => {
-      let value = value_at(intrinsic, events, time);
-      events.retain(|event| event.time <= time);
-      insert_event(
-        events,
-        AutomationEvent {
-          time,
-          kind: EventKind::SetValue { value },
-        },
-      );
-    }
-  }
+  let value = value_at(intrinsic, events, time);
+  events.retain(|event| event.time <= time);
+  insert_event(
+    events,
+    AutomationEvent {
+      time,
+      kind: EventKind::SetValue { value },
+    },
+  );
 }
 
 fn sort_events(events: &mut [AutomationEvent]) {
@@ -1511,7 +1504,9 @@ fn value_at(intrinsic: f64, events: &[AutomationEvent], time: f64) -> f64 {
     return match next.kind {
       EventKind::LinearRamp { value } => start + (value - start) * portion,
       EventKind::ExponentialRamp { value } => {
-        if start <= 0.0 || value <= 0.0 {
+        // Opposite signs, or a zero start, hold the start value until the
+        // end time. The event's own value applies at that time.
+        if start == 0.0 || start.signum() != value.signum() {
           start
         } else {
           start * (value / start).powf(portion)
@@ -7869,31 +7864,39 @@ mod tests {
   }
 
   #[test]
-  fn automation_rejects_a_ramp_without_an_anchor_and_a_non_positive_exponential()
-   {
+  fn a_ramp_without_an_earlier_event_inserts_the_current_value() {
     super::clear();
     param(7);
+    linear_ramp_to_value_at_time(7, 3.0, 1.0).unwrap();
+    near(sample(7, 0.0), 1.0);
+    near(sample(7, 1.0), 3.0);
     assert_eq!(
-      fault_name(linear_ramp_to_value_at_time(7, 1.0, 1.0)),
+      fault_name(exponential_ramp_to_value_at_time(7, 0.0, 2.0)),
+      "RangeError"
+    );
+    assert_eq!(
+      fault_name(exponential_ramp_to_value_at_time(7, 1e-100, 2.0)),
+      "RangeError"
+    );
+    set_value_at_time(7, 2.0, 1.0).unwrap();
+    exponential_ramp_to_value_at_time(7, -3.0, 2.0).unwrap();
+    near(sample(7, 1.5), 2.0);
+    near(sample(7, 2.0), -3.0);
+    set_target_at_time(7, 1.0, 2.5, 0.0).unwrap();
+    near(sample(7, 2.5), 1.0);
+    assert_eq!(fault_name(set_value_at_time(7, 1.0, f64::NAN)), "TypeError");
+    assert_eq!(
+      fault_name(set_value_curve_at_time(7, vec![1.0], 3.0, 1.0)),
       "InvalidStateError"
     );
-    set_value_at_time(7, 1.0, 0.0).unwrap();
+    set_value_curve_at_time(7, vec![0.0, 1.0], 4.0, 1.0).unwrap();
     assert_eq!(
-      fault_name(exponential_ramp_to_value_at_time(7, 0.0, 1.0)),
-      "RangeError"
-    );
-    set_value_at_time(7, 0.0, 0.25).unwrap();
-    assert_eq!(
-      fault_name(exponential_ramp_to_value_at_time(7, 1.0, 1.0)),
-      "RangeError"
+      fault_name(set_value_curve_at_time(7, vec![0.0, 1.0], 4.0, 1.0)),
+      "NotSupportedError"
     );
     assert_eq!(
-      fault_name(set_target_at_time(7, 1.0, 0.5, 0.0)),
-      "RangeError"
-    );
-    assert_eq!(
-      fault_name(set_value_curve_at_time(7, vec![1.0], 2.0, 1.0)),
-      "InvalidStateError"
+      fault_name(set_value_at_time(7, 1.0, 4.5)),
+      "NotSupportedError"
     );
   }
 
@@ -7906,6 +7909,18 @@ mod tests {
     set_param_value(8, 0.25).unwrap();
     cancel_scheduled_values(8, 0.0).unwrap();
     near(sample(8, 0.0), 0.25);
+  }
+
+  #[test]
+  fn a_value_outside_the_nominal_range_stays_on_the_timeline() {
+    super::clear();
+    insert_param(9, 1, 350.0, 350.0, 0.0, 1000.0, true);
+    set_param_value(9, -10.0).unwrap();
+    // The event keeps -10. The getter clamps to minValue.
+    near(sample(9, 0.0), -10.0);
+    near(super::param_view(9).expect("param").value, 0.0);
+    set_value_at_time(9, -10.0, 1.0).unwrap();
+    near(sample(9, 1.0), -10.0);
   }
 
   #[test]
