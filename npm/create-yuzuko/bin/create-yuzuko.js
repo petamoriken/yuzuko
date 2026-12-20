@@ -279,10 +279,21 @@ export function run(args, options = {}) {
   }
 }
 
-if (
-  process.argv[1]
-  && import.meta.url === pathToFileURL(process.argv[1]).href
-) {
+// npm create symlinks this file. The link path is not import.meta.url, and
+// on macOS the link can use /var while the module URL uses /private/var.
+function invokedDirectly() {
+  const invoked = process.argv[1];
+  if (!invoked) {
+    return false;
+  }
+  try {
+    return import.meta.url === pathToFileURL(fs.realpathSync(invoked)).href;
+  } catch {
+    return false;
+  }
+}
+
+if (invokedDirectly()) {
   const result = run(process.argv.slice(2));
   if (result.stdout) process.stdout.write(result.stdout);
   if (result.stderr) process.stderr.write(result.stderr);

@@ -247,6 +247,26 @@ test("initializes the current directory or the named directory", () => {
   }
 });
 
+test("runs when the command path is a symlink", () => {
+  const parent = temporaryDirectory();
+  try {
+    const link = path.join(parent, "create-yuzuko");
+    fs.symlinkSync(script, link);
+    const result = spawnSync(process.execPath, [link, "my-app"], {
+      cwd: parent,
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /cd my-app/);
+    assert.equal(
+      fs.existsSync(path.join(parent, "my-app", "main.ts")),
+      true,
+    );
+  } finally {
+    fs.rmSync(parent, { recursive: true, force: true });
+  }
+});
+
 test("the command uses the workspace version", () => {
   const parent = temporaryDirectory();
   try {
