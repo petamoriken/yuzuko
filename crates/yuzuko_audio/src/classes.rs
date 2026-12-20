@@ -2119,6 +2119,24 @@ impl AudioContext {
     Js(v8::Global::new(scope, value))
   }
 
+  #[getter]
+  fn playback_stats(&self, scope: &mut v8::PinScope) -> Js {
+    if let Some(object) = engine::playback_stats_object(self.base.id) {
+      return object_js(scope, object);
+    }
+    let object = unsafe {
+      yuzuko_core::op::wrap_instance(
+        scope,
+        AudioPlaybackStats {
+          context: self.base.id,
+        },
+      )
+    };
+    let global = v8::Global::new(scope, object);
+    engine::store_playback_stats(self.base.id, global.clone());
+    object_js(scope, global)
+  }
+
   #[promise]
   fn suspend(&self, scope: &mut v8::PinScope) -> Js {
     promise_of(scope, |scope, resolver| {
@@ -2189,6 +2207,93 @@ impl AudioContext {
         Err(fault) => fault.reject(scope, resolver),
       }
     })
+  }
+}
+
+#[repr(C)]
+pub struct AudioPlaybackStats {
+  context: u64,
+}
+
+unsafe impl v8::cppgc::GarbageCollected for AudioPlaybackStats {
+  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
+
+  fn get_name(&self) -> &'static std::ffi::CStr {
+    c"AudioPlaybackStats"
+  }
+}
+
+fn playback_stat(scope: &mut v8::PinScope, id: u64) -> engine::PlaybackNumbers {
+  engine::playback_numbers(scope, id)
+}
+
+fn data_number(
+  scope: &mut v8::PinScope,
+  object: v8::Local<v8::Object>,
+  name: &str,
+  value: f64,
+) {
+  let key = v8::String::new(scope, name).unwrap();
+  let _ = object.create_data_property(
+    scope,
+    key.into(),
+    v8::Number::new(scope, value).into(),
+  );
+}
+
+#[op]
+impl AudioPlaybackStats {
+  #[getter]
+  fn total_duration(&self, scope: &mut v8::PinScope) -> f64 {
+    playback_stat(scope, self.context).total_duration
+  }
+
+  #[getter]
+  fn underrun_duration(&self, scope: &mut v8::PinScope) -> f64 {
+    playback_stat(scope, self.context).underrun_duration
+  }
+
+  #[getter]
+  fn underrun_events(&self, scope: &mut v8::PinScope) -> u32 {
+    playback_stat(scope, self.context).underrun_events
+  }
+
+  #[getter]
+  fn minimum_latency(&self, scope: &mut v8::PinScope) -> f64 {
+    playback_stat(scope, self.context).minimum_latency
+  }
+
+  #[getter]
+  fn maximum_latency(&self, scope: &mut v8::PinScope) -> f64 {
+    playback_stat(scope, self.context).maximum_latency
+  }
+
+  #[getter]
+  fn average_latency(&self, scope: &mut v8::PinScope) -> f64 {
+    playback_stat(scope, self.context).average_latency
+  }
+
+  fn reset_latency(&self) {
+    engine::reset_playback_latency(self.context);
+  }
+
+  #[rename("toJSON")]
+  fn to_json(&self, scope: &mut v8::PinScope) -> Js {
+    let numbers = playback_stat(scope, self.context);
+    let object = v8::Object::new(scope);
+    data_number(scope, object, "totalDuration", numbers.total_duration);
+    data_number(scope, object, "underrunDuration", numbers.underrun_duration);
+    data_number(
+      scope,
+      object,
+      "underrunEvents",
+      f64::from(numbers.underrun_events),
+    );
+    data_number(scope, object, "minimumLatency", numbers.minimum_latency);
+    data_number(scope, object, "maximumLatency", numbers.maximum_latency);
+    data_number(scope, object, "averageLatency", numbers.average_latency);
+    let value: v8::Local<v8::Value> = object.into();
+    Js(v8::Global::new(scope, value))
   }
 }
 
@@ -3063,6 +3168,7 @@ pub fn install(scope: &mut v8::PinScope) {
     base_context,
     &["statechange"],
   );
+  AudioPlaybackStats::install(scope);
   AudioContext::install(scope);
   OfflineAudioCompletionEvent::install(scope);
   OfflineAudioContext::install(scope);

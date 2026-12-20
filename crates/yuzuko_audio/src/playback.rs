@@ -7,7 +7,7 @@
 //! `audio-underrun` with the count of device frames that were silence
 //! because the ring was empty.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -107,11 +107,34 @@ struct Device {
   low: usize,
 }
 
+/// Silence the device callback played. The callback only updates these
+/// atomics. `playbackStats` reads them on the isolate thread.
+struct UnderrunMeter {
+  frames: AtomicU64,
+  events: AtomicU64,
+  rate: AtomicU32,
+  /// The previous callback ended inside an underrun. A continuous run is
+  /// one event.
+  in_run: AtomicBool,
+}
+
+impl UnderrunMeter {
+  fn new() -> Self {
+    Self {
+      frames: AtomicU64::new(0),
+      events: AtomicU64::new(0),
+      rate: AtomicU32::new(0),
+      in_run: AtomicBool::new(false),
+    }
+  }
+}
+
 struct Play {
   device: Option<Device>,
   latency: f64,
   resampler: Resampler,
   timer: Option<i32>,
+  meter: Arc<UnderrunMeter>,
 }
 
 std::thread_local! {
@@ -133,14 +156,34 @@ pub(crate) fn output_latency(id: u64) -> f64 {
   })
 }
 
+/// Device silence since `ensure`, in seconds, and the number of continuous
+/// runs. `None` before playback starts and after `stop`.
+pub(crate) fn underrun_stats(id: u64) -> Option<(f64, u32)> {
+  PLAY.with(|slot| {
+    let plays = slot.borrow();
+    let play = plays.get(&id)?;
+    let frames = play.meter.frames.load(Ordering::Relaxed);
+    let events = play.meter.events.load(Ordering::Relaxed);
+    let rate = play.meter.rate.load(Ordering::Relaxed);
+    let duration = if rate == 0 {
+      0.0
+    } else {
+      frames as f64 / f64::from(rate)
+    };
+    let events = u32::try_from(events).unwrap_or(u32::MAX);
+    Some((duration, events))
+  })
+}
+
 pub(crate) fn ensure(id: u64, rate: f64, quantum: u32, sink: Option<&str>) {
   PLAY.with(|slot| {
     let mut plays = slot.borrow_mut();
     if plays.contains_key(&id) {
       return;
     }
+    let meter = Arc::new(UnderrunMeter::new());
     let device = match sink {
-      Some(name) if !timer_only() => open_device(rate, quantum, name),
+      Some(name) if !timer_only() => open_device(rate, quantum, name, &meter),
       _ => None,
     };
     let latency = if device.is_some() {
@@ -155,6 +198,7 @@ pub(crate) fn ensure(id: u64, rate: f64, quantum: u32, sink: Option<&str>) {
         latency,
         resampler: Resampler::new(),
         timer: None,
+        meter,
       },
     );
   });
@@ -368,6 +412,21 @@ fn note_underrun(frames: usize) {
   UNDERRUN_FRAMES.fetch_add(frames as u64, Ordering::Relaxed);
 }
 
+fn record_underrun(meter: &UnderrunMeter, frames: usize) {
+  if frames == 0 {
+    return;
+  }
+  note_underrun(frames);
+  meter.frames.fetch_add(frames as u64, Ordering::Relaxed);
+  if !meter.in_run.swap(true, Ordering::Relaxed) {
+    meter.events.fetch_add(1, Ordering::Relaxed);
+  }
+}
+
+fn end_underrun(meter: &UnderrunMeter) {
+  meter.in_run.store(false, Ordering::Relaxed);
+}
+
 /// Prints silence frames when `YUZUKO_AUDIO_UNDERRUN` is set.
 ///
 /// The device callback must not print. The isolate calls this from the pump.
@@ -452,14 +511,24 @@ fn select_output(host: &cpal::Host, sink: &str) -> Option<cpal::Device> {
   host.default_output_device().filter(named)
 }
 
-fn open_device(rate: f64, quantum: u32, sink: &str) -> Option<Device> {
+fn open_device(
+  rate: f64,
+  quantum: u32,
+  sink: &str,
+  meter: &Arc<UnderrunMeter>,
+) -> Option<Device> {
   let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-    try_open(rate, quantum, sink)
+    try_open(rate, quantum, sink, meter)
   }));
   opened.unwrap_or_default()
 }
 
-fn try_open(rate: f64, quantum: u32, sink: &str) -> Option<Device> {
+fn try_open(
+  rate: f64,
+  quantum: u32,
+  sink: &str,
+  meter: &Arc<UnderrunMeter>,
+) -> Option<Device> {
   let host = cpal::default_host();
   let device = select_output(&host, sink)?;
   let hz = rate.round().clamp(1.0, 1_000_000.0) as u32;
@@ -468,9 +537,14 @@ fn try_open(rate: f64, quantum: u32, sink: &str) -> Option<Device> {
     sample_rate: hz,
     buffer_size: cpal::BufferSize::Default,
   };
-  if let Some(opened) =
-    build(&device, preferred, cpal::SampleFormat::F32, rate, quantum)
-  {
+  if let Some(opened) = build(
+    &device,
+    preferred,
+    cpal::SampleFormat::F32,
+    rate,
+    quantum,
+    meter,
+  ) {
     return Some(opened);
   }
   let supported = device.default_output_config().ok()?;
@@ -479,7 +553,7 @@ fn try_open(rate: f64, quantum: u32, sink: &str) -> Option<Device> {
   }
   let format = supported.sample_format();
   let config: cpal::StreamConfig = supported.into();
-  build(&device, config, format, rate, quantum)
+  build(&device, config, format, rate, quantum, meter)
 }
 
 fn build(
@@ -488,6 +562,7 @@ fn build(
   format: cpal::SampleFormat,
   context_rate: f64,
   quantum: u32,
+  meter: &Arc<UnderrunMeter>,
 ) -> Option<Device> {
   if !convertible(format) || config.channels == 0 {
     return None;
@@ -507,6 +582,8 @@ fn build(
   let wake_cb = Arc::clone(&wake);
   let wake_err = Arc::clone(&wake);
   let failed_cb = Arc::clone(&failed);
+  let meter_cb = Arc::clone(meter);
+  meter.rate.store(rate, Ordering::Relaxed);
   let mut frame = vec![0.0f32; channels];
   let stream = device
     .build_output_stream_raw(
@@ -515,7 +592,7 @@ fn build(
       move |data, _| {
         let below = {
           let mut ring = lock_ring(&ring_cb);
-          write_output(data, &mut ring, &mut frame, low)
+          write_output(data, &mut ring, &mut frame, low, &meter_cb)
         };
         if below {
           notify(&wake_cb);
@@ -563,6 +640,7 @@ fn write_output(
   ring: &mut Ring,
   frame: &mut [f32],
   low: usize,
+  meter: &UnderrunMeter,
 ) -> bool {
   let channels = ring.channels;
   if channels == 0 || frame.len() < channels {
@@ -575,20 +653,30 @@ fn write_output(
     return ring.filled < low;
   }
   let wrote = match data.sample_format() {
-    cpal::SampleFormat::F32 => write_typed(data, ring, frame, |sample| sample),
-    cpal::SampleFormat::F64 => {
-      write_typed(data, ring, frame, |sample| f64::from(clamp_unit(sample)))
+    cpal::SampleFormat::F32 => {
+      write_typed(data, ring, frame, meter, |sample| sample)
     }
-    cpal::SampleFormat::I16 => write_typed(data, ring, frame, |sample| {
-      (clamp_unit(sample) * f32::from(i16::MAX)) as i16
-    }),
-    cpal::SampleFormat::I32 => write_typed(data, ring, frame, |sample| {
-      (f64::from(clamp_unit(sample)) * f64::from(i32::MAX)) as i32
-    }),
-    cpal::SampleFormat::U16 => write_typed(data, ring, frame, |sample| {
-      ((clamp_unit(sample) * 0.5 + 0.5) * f32::from(u16::MAX)) as u16
-    }),
-    cpal::SampleFormat::U8 => write_typed(data, ring, frame, |sample| {
+    cpal::SampleFormat::F64 => {
+      write_typed(data, ring, frame, meter, |sample| {
+        f64::from(clamp_unit(sample))
+      })
+    }
+    cpal::SampleFormat::I16 => {
+      write_typed(data, ring, frame, meter, |sample| {
+        (clamp_unit(sample) * f32::from(i16::MAX)) as i16
+      })
+    }
+    cpal::SampleFormat::I32 => {
+      write_typed(data, ring, frame, meter, |sample| {
+        (f64::from(clamp_unit(sample)) * f64::from(i32::MAX)) as i32
+      })
+    }
+    cpal::SampleFormat::U16 => {
+      write_typed(data, ring, frame, meter, |sample| {
+        ((clamp_unit(sample) * 0.5 + 0.5) * f32::from(u16::MAX)) as u16
+      })
+    }
+    cpal::SampleFormat::U8 => write_typed(data, ring, frame, meter, |sample| {
       ((clamp_unit(sample) * 0.5 + 0.5) * f32::from(u8::MAX)) as u8
     }),
     _ => false,
@@ -603,6 +691,7 @@ fn write_typed<T, F>(
   data: &mut cpal::Data,
   ring: &mut Ring,
   frame: &mut [f32],
+  meter: &UnderrunMeter,
   convert: F,
 ) -> bool
 where
@@ -614,6 +703,7 @@ where
   };
   let channels = ring.channels;
   let mut index = 0;
+  let mut missed = false;
   while index + channels <= out.len() {
     if ring.pop_frame(frame) {
       for channel in 0..channels {
@@ -621,13 +711,17 @@ where
       }
     } else {
       let rest = out.len() - index;
-      note_underrun(rest / channels);
+      record_underrun(meter, rest / channels);
+      missed = true;
       for sample in &mut out[index..] {
         *sample = T::EQUILIBRIUM;
       }
       break;
     }
     index += channels;
+  }
+  if !missed {
+    end_underrun(meter);
   }
   true
 }
@@ -848,5 +942,20 @@ mod tests {
       assert!(seen.insert(name.clone()), "duplicate {name}");
       assert!(super::sink_available(name), "unavailable {name}");
     }
+  }
+
+  #[test]
+  fn a_continuous_underrun_is_one_event() {
+    let meter = super::UnderrunMeter::new();
+    super::record_underrun(&meter, 10);
+    super::record_underrun(&meter, 5);
+    assert_eq!(meter.events.load(super::Ordering::Relaxed), 1);
+    assert_eq!(meter.frames.load(super::Ordering::Relaxed), 15);
+    super::end_underrun(&meter);
+    super::record_underrun(&meter, 0);
+    assert_eq!(meter.events.load(super::Ordering::Relaxed), 1);
+    super::record_underrun(&meter, 3);
+    assert_eq!(meter.events.load(super::Ordering::Relaxed), 2);
+    assert_eq!(meter.frames.load(super::Ordering::Relaxed), 18);
   }
 }

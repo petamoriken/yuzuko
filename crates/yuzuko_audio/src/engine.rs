@@ -59,6 +59,164 @@ impl MediaClock {
   }
 }
 
+/// A snapshot is published at most once a second. The first second stays
+/// at zero, which is the value at construction.
+const PUBLISH_AFTER: Duration = Duration::from_secs(1);
+
+/// Numbers `AudioPlaybackStats` exposes. One task shares one snapshot.
+struct PlaybackStats {
+  parked: f64,
+  since: Option<Instant>,
+  published_at: Instant,
+  total: f64,
+  underrun: f64,
+  events: u32,
+  minimum: f64,
+  maximum: f64,
+  average: f64,
+  lat_min: f64,
+  lat_max: f64,
+  lat_sum: f64,
+  lat_count: u64,
+  held_underrun: f64,
+  held_events: u32,
+  /// Set after a read in this task. A microtask clears it, so the next
+  /// turn can publish again. A busy loop in the same task does not.
+  fresh: bool,
+}
+
+#[derive(Clone, Copy)]
+pub struct PlaybackNumbers {
+  pub total_duration: f64,
+  pub underrun_duration: f64,
+  pub underrun_events: u32,
+  pub minimum_latency: f64,
+  pub maximum_latency: f64,
+  pub average_latency: f64,
+}
+
+impl PlaybackStats {
+  fn new(now: Instant, running: bool) -> Self {
+    Self {
+      parked: 0.0,
+      since: running.then_some(now),
+      published_at: now,
+      total: 0.0,
+      underrun: 0.0,
+      events: 0,
+      minimum: 0.0,
+      maximum: 0.0,
+      average: 0.0,
+      lat_min: 0.0,
+      lat_max: 0.0,
+      lat_sum: 0.0,
+      lat_count: 0,
+      held_underrun: 0.0,
+      held_events: 0,
+      fresh: false,
+    }
+  }
+
+  fn start(&mut self, now: Instant) {
+    if self.since.is_none() {
+      self.since = Some(now);
+    }
+  }
+
+  fn park(&mut self, now: Instant) {
+    if let Some(since) = self.since.take() {
+      self.parked += now.saturating_duration_since(since).as_secs_f64();
+    }
+  }
+
+  fn running(&self, now: Instant) -> f64 {
+    let extra = self
+      .since
+      .map(|since| now.saturating_duration_since(since).as_secs_f64())
+      .unwrap_or(0.0);
+    self.parked + extra
+  }
+
+  fn hold_underrun(&mut self, measured: Option<(f64, u32)>) {
+    if let Some((duration, events)) = measured {
+      self.held_underrun = duration.max(0.0);
+      self.held_events = events;
+    }
+  }
+
+  /// Returns whether this read should arm the microtask that clears `fresh`.
+  fn consider(
+    &mut self,
+    now: Instant,
+    latency: f64,
+    measured: Option<(f64, u32)>,
+  ) -> bool {
+    if self.fresh {
+      return false;
+    }
+    self.fresh = true;
+    self.hold_underrun(measured);
+    if now.saturating_duration_since(self.published_at) < PUBLISH_AFTER {
+      return true;
+    }
+    let total = self.running(now);
+    self.observe_latency(latency);
+    self.total = total;
+    self.underrun = self.held_underrun.min(total).max(0.0);
+    self.events = self.held_events;
+    self.published_at = now;
+    true
+  }
+
+  fn observe_latency(&mut self, latency: f64) {
+    let latency = if latency.is_finite() {
+      latency.max(0.0)
+    } else {
+      0.0
+    };
+    if self.lat_count == 0 {
+      self.lat_min = latency;
+      self.lat_max = latency;
+      self.lat_sum = latency;
+      self.lat_count = 1;
+    } else {
+      self.lat_min = self.lat_min.min(latency);
+      self.lat_max = self.lat_max.max(latency);
+      self.lat_sum += latency;
+      self.lat_count += 1;
+    }
+    self.minimum = self.lat_min;
+    self.maximum = self.lat_max;
+    self.average = self.lat_sum / self.lat_count as f64;
+  }
+
+  fn reset_latency(&mut self, latency: f64) {
+    let latency = if latency.is_finite() {
+      latency.max(0.0)
+    } else {
+      0.0
+    };
+    self.lat_min = latency;
+    self.lat_max = latency;
+    self.lat_sum = latency;
+    self.lat_count = 1;
+    self.minimum = latency;
+    self.maximum = latency;
+    self.average = latency;
+  }
+
+  fn numbers(&self) -> PlaybackNumbers {
+    PlaybackNumbers {
+      total_duration: self.total,
+      underrun_duration: self.underrun,
+      underrun_events: self.events,
+      minimum_latency: self.minimum,
+      maximum_latency: self.maximum,
+      average_latency: self.average,
+    }
+  }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ChannelMode {
   Max,
@@ -478,6 +636,9 @@ struct ContextRecord {
   // and `close` park it on `frame / sample_rate`.
   clock_started: bool,
   clock: MediaClock,
+  /// Wall time spent `"running"`, published at most once a second.
+  stats: PlaybackStats,
+  stats_object: Option<v8::Global<v8::Object>>,
   // Bumped on suspend and close so a listen dropped with the device cannot
   // schedule another quantum.
   generation: u64,
@@ -513,6 +674,9 @@ struct WaveRecord {
 thread_local! {
   static NEXT: Cell<u64> = const { Cell::new(1) };
   static DRIVING: Cell<u64> = const { Cell::new(0) };
+  /// Contexts whose playback-stats task flag a queued microtask will clear.
+  static STATS_RELEASE: RefCell<VecDeque<u64>> =
+    const { RefCell::new(VecDeque::new()) };
   static CONTEXTS: RefCell<HashMap<u64, ContextRecord>> =
     RefCell::new(HashMap::new());
   static NODES: RefCell<HashMap<u64, NodeRecord>> = RefCell::new(HashMap::new());
@@ -558,6 +722,7 @@ pub fn clear() {
   MODULE_URL.with(|slot| slot.borrow_mut().clear());
   LINKING.with(|slot| slot.set(0));
   DRIVING.with(|slot| slot.set(0));
+  STATS_RELEASE.with(|slot| slot.borrow_mut().clear());
 }
 
 pub fn alloc() -> u64 {
@@ -1676,6 +1841,8 @@ pub fn register_context(
         worklet: None,
         clock_started: false,
         clock: MediaClock::new(),
+        stats: PlaybackStats::new(Instant::now(), realtime),
+        stats_object: None,
         generation: 0,
         pump_queued: false,
         sink,
@@ -1771,6 +1938,101 @@ pub fn base_latency(id: u64) -> Option<f64> {
 
 pub fn output_latency(id: u64) -> f64 {
   playback::output_latency(id)
+}
+
+pub fn playback_stats_object(id: u64) -> Option<v8::Global<v8::Object>> {
+  CONTEXTS.with(|contexts| {
+    contexts
+      .borrow()
+      .get(&id)
+      .and_then(|context| context.stats_object.clone())
+  })
+}
+
+pub fn store_playback_stats(id: u64, object: v8::Global<v8::Object>) {
+  CONTEXTS.with(|contexts| {
+    if let Some(context) = contexts.borrow_mut().get_mut(&id) {
+      context.stats_object = Some(object);
+    }
+  });
+}
+
+pub fn playback_numbers(scope: &mut v8::PinScope, id: u64) -> PlaybackNumbers {
+  touch_playback_stats(scope, id);
+  CONTEXTS.with(|contexts| {
+    contexts
+      .borrow()
+      .get(&id)
+      .map(|context| context.stats.numbers())
+      .unwrap_or(PlaybackNumbers {
+        total_duration: 0.0,
+        underrun_duration: 0.0,
+        underrun_events: 0,
+        minimum_latency: 0.0,
+        maximum_latency: 0.0,
+        average_latency: 0.0,
+      })
+  })
+}
+
+pub fn reset_playback_latency(id: u64) {
+  let latency = playback::output_latency(id);
+  CONTEXTS.with(|contexts| {
+    if let Some(context) = contexts.borrow_mut().get_mut(&id) {
+      context.stats.reset_latency(latency);
+    }
+  });
+}
+
+fn touch_playback_stats(scope: &mut v8::PinScope, id: u64) {
+  let fresh = CONTEXTS.with(|contexts| {
+    contexts
+      .borrow()
+      .get(&id)
+      .is_some_and(|context| context.realtime && context.stats.fresh)
+  });
+  if fresh {
+    return;
+  }
+  let Some(function) = v8::Function::new(scope, release_playback_task) else {
+    return;
+  };
+  let arm = CONTEXTS.with(|contexts| {
+    let mut contexts = contexts.borrow_mut();
+    let Some(context) = contexts.get_mut(&id) else {
+      return false;
+    };
+    if !context.realtime {
+      return false;
+    }
+    let now = Instant::now();
+    context.stats.consider(
+      now,
+      playback::output_latency(id),
+      playback::underrun_stats(id),
+    )
+  });
+  if !arm {
+    return;
+  }
+  STATS_RELEASE.with(|queue| queue.borrow_mut().push_back(id));
+  scope.enqueue_microtask(function);
+}
+
+fn release_playback_task(
+  _scope: &mut v8::PinScope,
+  _args: v8::FunctionCallbackArguments,
+  mut _return: v8::ReturnValue,
+) {
+  let id = STATS_RELEASE.with(|queue| queue.borrow_mut().pop_front());
+  let Some(id) = id else {
+    return;
+  };
+  CONTEXTS.with(|contexts| {
+    if let Some(context) = contexts.borrow_mut().get_mut(&id) {
+      context.stats.fresh = false;
+    }
+  });
 }
 
 pub fn destination_object(id: u64) -> Option<v8::Global<v8::Object>> {
@@ -2657,6 +2919,7 @@ pub fn suspend_realtime(
     context.state = RunState::Suspended;
     let rendered = rendered_seconds(context);
     context.clock.park(rendered);
+    context.stats.park(Instant::now());
     context.generation = context.generation.wrapping_add(1);
     context.pump_queued = false;
     playback::pause(id);
@@ -2679,6 +2942,7 @@ pub fn resume_realtime(scope: &mut v8::PinScope, id: u64) -> Result<(), Fault> {
     if context.clock_started {
       context.clock.start();
     }
+    context.stats.start(Instant::now());
     playback::resume(id);
     Ok(true)
   })?;
@@ -2703,6 +2967,9 @@ pub fn close_context(scope: &mut v8::PinScope, id: u64) -> Result<(), Fault> {
     context.state = RunState::Closed;
     let rendered = rendered_seconds(context);
     context.clock.park(rendered);
+    let now = Instant::now();
+    context.stats.park(now);
+    context.stats.hold_underrun(playback::underrun_stats(id));
     context.generation = context.generation.wrapping_add(1);
     context.pump_queued = false;
     playback::stop(id);
@@ -7835,5 +8102,75 @@ mod tests {
       232
     );
     assert!(super::chunk_frames(Some(300), quantum, Some(1000), 1000).is_err());
+  }
+
+  #[test]
+  fn playback_stats_publish_once_a_second_and_once_a_task() {
+    use std::time::Duration;
+
+    let start = super::Instant::now();
+    let mut stats = super::PlaybackStats::new(start, true);
+    assert!(stats.consider(start, 0.0, None));
+    assert_eq!(stats.total, 0.0);
+    assert!(!stats.consider(start + Duration::from_millis(1500), 0.1, None));
+    assert_eq!(stats.total, 0.0);
+    stats.fresh = false;
+    assert!(stats.consider(start + Duration::from_millis(500), 0.1, None));
+    assert_eq!(stats.total, 0.0);
+    stats.fresh = false;
+    assert!(stats.consider(
+      start + Duration::from_millis(1500),
+      0.1,
+      Some((5.0, 3)),
+    ));
+    assert!((stats.total - 1.5).abs() < 1e-6);
+    assert!((stats.underrun - 1.5).abs() < 1e-6);
+    assert_eq!(stats.events, 3);
+    assert_eq!(stats.minimum, 0.1);
+    assert_eq!(stats.maximum, 0.1);
+    assert!((stats.average - 0.1).abs() < 1e-9);
+    let published = stats.total;
+    assert!(!stats.consider(
+      start + Duration::from_millis(3000),
+      0.2,
+      Some((0.2, 1)),
+    ));
+    assert_eq!(stats.total, published);
+    stats.fresh = false;
+    assert!(stats.consider(
+      start + Duration::from_millis(3000),
+      0.2,
+      Some((0.2, 1)),
+    ));
+    assert!((stats.total - 3.0).abs() < 1e-6);
+    assert!(stats.total > published);
+    assert_eq!(stats.minimum, 0.1);
+    assert_eq!(stats.maximum, 0.2);
+    assert!((stats.average - 0.15).abs() < 1e-9);
+    assert!((stats.underrun - 0.2).abs() < 1e-9);
+    assert_eq!(stats.events, 1);
+    stats.reset_latency(0.05);
+    assert!((stats.total - 3.0).abs() < 1e-6);
+    assert_eq!(stats.underrun, 0.2);
+    assert_eq!(stats.minimum, 0.05);
+    assert_eq!(stats.maximum, 0.05);
+    assert!((stats.average - 0.05).abs() < 1e-9);
+    assert!(stats.fresh);
+  }
+
+  #[test]
+  fn playback_stats_park_while_suspended() {
+    use std::time::Duration;
+
+    let start = super::Instant::now();
+    let mut stats = super::PlaybackStats::new(start, true);
+    stats.park(start + Duration::from_millis(400));
+    assert!(stats.consider(start + Duration::from_secs(2), 0.0, None));
+    assert!((stats.total - 0.4).abs() < 1e-6);
+    stats.fresh = false;
+    let resume = start + Duration::from_secs(2);
+    stats.start(resume);
+    assert!(stats.consider(resume + Duration::from_millis(1500), 0.0, None));
+    assert!((stats.total - 1.9).abs() < 1e-6);
   }
 }

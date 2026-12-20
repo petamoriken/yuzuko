@@ -102,9 +102,7 @@
   "webaudio/the-audio-api/the-audiocontext-interface/audiocontext-not-fully-active.html": {
     "ignore": "The file needs a document."
   },
-  "webaudio/the-audio-api/the-audiocontext-interface/audiocontext-playbackstats.html": {
-    "ignore": "The runner has no playbackStats."
-  },
+  "webaudio/the-audio-api/the-audiocontext-interface/audiocontext-playbackstats.html": true,
   "webaudio/the-audio-api/the-audiocontext-interface/audiocontext-rendersizehint.html": true,
   "webaudio/the-audio-api/the-audiocontext-interface/audiocontext-sinkid-constructor.https.html": {
     "ignore": "The runner has no setSinkId."

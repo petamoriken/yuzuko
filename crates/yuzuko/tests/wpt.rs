@@ -462,10 +462,10 @@ fn classify(path: &Path, key: &str) -> Option<Kind> {
 }
 
 /// The file needs a media element, a `MediaStream`, `ScriptProcessorNode`,
-/// or a permissions policy. `playbackStats` is absent. Sink-id pages stay
-/// skipped because they need `enumerateDevices`. The main global has no
-/// `requestAnimationFrame`. Processing nodes, `AudioParam` automation,
-/// `AudioListener`, and `getOutputTimestamp` are part of the runtime and
+/// or a permissions policy. Sink-id pages stay skipped because they need
+/// `enumerateDevices`. The main global has no `requestAnimationFrame`.
+/// Processing nodes, `AudioParam` automation, `AudioListener`,
+/// `playbackStats`, and `getOutputTimestamp` are part of the runtime and
 /// are not skipped here.
 fn webaudio_ignored(path: &Path, key: &str, name: &str) -> bool {
   webaudio_skip_reason(path, key, name).is_some()
@@ -503,9 +503,6 @@ fn webaudio_skip_reason(
   if lower.contains("sinkid") {
     return Some("The runner has no setSinkId.");
   }
-  if lower.contains("playbackstats") {
-    return Some("The runner has no playbackStats.");
-  }
   if key.ends_with("/historical.html") {
     return Some("The runner does not implement historical Web Audio names.");
   }
@@ -525,7 +522,6 @@ fn webaudio_skip_reason(
     "createMediaStreamDestination",
     "createMediaStreamSource",
     "createScriptProcessor",
-    "playbackStats",
     "setSinkId",
   ];
   if NEEDLES.iter().any(|needle| source.contains(needle)) {

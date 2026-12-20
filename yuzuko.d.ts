@@ -22506,6 +22506,91 @@ interface AudioTimestamp {
 }
 
 /**
+ * Playback counters for an `AudioContext`.
+ *
+ * `totalDuration` is the time the context has been `"running"`, from
+ * construction. It stays 0 for the first second. Reads in one task see one
+ * snapshot. The next task can see a newer value once another second has
+ * passed. `underrunDuration` and `underrunEvents` stay 0 while a timer
+ * advances playback. `resetLatency()` sets the three latency fields to the
+ * current `outputLatency` and leaves the durations unchanged.
+ *
+ * @throws {@link TypeError} `new AudioPlaybackStats()` throws.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioPlaybackStats)
+ */
+interface AudioPlaybackStats {
+  /**
+   * Seconds the context has been `"running"`.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioPlaybackStats/totalDuration)
+   */
+  readonly totalDuration: number;
+
+  /**
+   * Seconds of silence the output device played because its buffer was empty.
+   * This does not exceed `totalDuration`.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioPlaybackStats/underrunDuration)
+   */
+  readonly underrunDuration: number;
+
+  /**
+   * Continuous runs of that silence.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioPlaybackStats/underrunEvents)
+   */
+  readonly underrunEvents: number;
+
+  /**
+   * Lowest `outputLatency` since construction or the last `resetLatency()`.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioPlaybackStats/minimumLatency)
+   */
+  readonly minimumLatency: number;
+
+  /**
+   * Highest `outputLatency` since construction or the last `resetLatency()`.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioPlaybackStats/maximumLatency)
+   */
+  readonly maximumLatency: number;
+
+  /**
+   * Mean `outputLatency` since construction or the last `resetLatency()`.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioPlaybackStats/averageLatency)
+   */
+  readonly averageLatency: number;
+
+  /**
+   * Sets `minimumLatency`, `maximumLatency`, and `averageLatency` to the
+   * current `outputLatency`.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioPlaybackStats/resetLatency)
+   */
+  resetLatency(): void;
+
+  /**
+   * A new object with the six counters.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioPlaybackStats/toJSON)
+   */
+  toJSON(): {
+    totalDuration: number;
+    underrunDuration: number;
+    underrunEvents: number;
+    minimumLatency: number;
+    maximumLatency: number;
+    averageLatency: number;
+  };
+}
+declare var AudioPlaybackStats: {
+  prototype: AudioPlaybackStats;
+  new(): AudioPlaybackStats;
+};
+
+/**
  * The **`AudioContext`** interface represents an audio-processing graph built
  * from audio modules linked together, each represented by an AudioNode.
  *
@@ -22554,6 +22639,17 @@ interface AudioContext extends BaseAudioContext {
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioContext/sinkId)
    */
   readonly sinkId: string | AudioSinkInfo;
+
+  /**
+   * The **`playbackStats`** read-only property of the AudioContext interface
+   * returns an AudioPlaybackStats object containing information about the
+   * audio playback of this context.
+   *
+   * Each read returns the same object.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioContext/playbackStats)
+   */
+  readonly playbackStats: AudioPlaybackStats;
 
   /**
    * `""` is the default device and `{ type: "none" }` selects no device. A device

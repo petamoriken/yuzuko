@@ -636,6 +636,7 @@ Yuzuko.test(
       "AudioScheduledSourceNode",
       "BaseAudioContext",
       "AudioWorklet",
+      "AudioPlaybackStats",
     ];
     for (const name of names) {
       // @ts-expect-error the name is a runtime global, not a typed binding.
