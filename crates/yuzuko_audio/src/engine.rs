@@ -155,6 +155,12 @@ pub struct Play {
   position: f64,
   played: f64,
   duration: Option<f64>,
+  /// The offset clamps have been applied to the first audible frame.
+  cued: bool,
+  /// The playhead has entered the loop and wrapping is active.
+  entered_loop: bool,
+  /// Playhead, in buffer frames, after the offset clamps.
+  loop_origin: f64,
 }
 
 impl Play {
@@ -166,6 +172,9 @@ impl Play {
       position: 0.0,
       played: 0.0,
       duration: None,
+      cued: false,
+      entered_loop: false,
+      loop_origin: 0.0,
     }
   }
 }
@@ -3797,13 +3806,40 @@ fn render_buffer_source(
       }
       continue;
     }
-    if !looped && (play.position < 0.0 || play.position >= length) {
+    if !play.cued {
+      cue_playhead(
+        &mut play,
+        speed,
+        looped,
+        loop_start,
+        loop_end,
+        buffer_rate,
+        length,
+      );
+    }
+    let (region_start, region_end) = if looped {
+      loop_bounds(loop_start, loop_end, buffer_rate, length)
+    } else {
+      play.entered_loop = false;
+      (0.0, length)
+    };
+    if looped {
+      enter_loop(&mut play, region_start, region_end);
+    }
+    let outside = play.position < 0.0 || play.position >= length;
+    if !looped && outside && (speed >= 0.0 || play.position < 0.0) {
       stop = true;
       continue;
     }
     active = true;
-    for (channel, data) in output.iter_mut().zip(channels.iter()) {
-      channel[index] = interpolate(data, play.position);
+    if !outside {
+      for (channel, data) in output.iter_mut().zip(channels.iter()) {
+        channel[index] = interpolate(
+          data,
+          play.position,
+          play.entered_loop.then_some((region_start, region_end)),
+        );
+      }
     }
     play.position += step;
     // `duration` is context frames of buffer content. The computed playback
@@ -3814,19 +3850,6 @@ fn render_buffer_source(
     if duration_done(&play) {
       stop = true;
     }
-    if looped {
-      let start = (loop_start * buffer_rate).max(0.0);
-      let end = if loop_end > 0.0 {
-        loop_end * buffer_rate
-      } else {
-        length
-      };
-      let end = if end <= start { length } else { end };
-      let span = (end - start).max(1.0);
-      if play.position >= end || play.position < start {
-        play.position = start + (play.position - start).rem_euclid(span);
-      }
-    }
   }
   if !active {
     // Not playing for any frame of this quantum: one channel of silence.
@@ -3835,7 +3858,84 @@ fn render_buffer_source(
   (output, play, stop)
 }
 
-fn interpolate(data: &[f32], position: f64) -> f32 {
+fn cue_playhead(
+  play: &mut Play,
+  speed: f64,
+  looped: bool,
+  loop_start: f64,
+  loop_end: f64,
+  buffer_rate: f64,
+  frames: f64,
+) {
+  play.position = play.position.clamp(0.0, frames);
+  if looped {
+    let (start, end) = loop_bounds(loop_start, loop_end, buffer_rate, frames);
+    if speed >= 0.0 && play.position >= end {
+      play.position = end;
+    } else if speed < 0.0 && play.position < start {
+      play.position = start;
+    }
+  }
+  play.loop_origin = play.position;
+  play.cued = true;
+}
+
+/// Loop points are seconds. A negative `loopEnd`, or a positive `loopStart`
+/// at or after a positive `loopEnd`, uses the whole buffer. `loopEnd` of 0
+/// plays through the end. A negative `loopStart` is 0.
+fn loop_bounds(
+  loop_start: f64,
+  loop_end: f64,
+  buffer_rate: f64,
+  frames: f64,
+) -> (f64, f64) {
+  let seconds = if buffer_rate == 0.0 {
+    0.0
+  } else {
+    frames / buffer_rate
+  };
+  if loop_end < 0.0
+    || (loop_start >= 0.0 && loop_end > 0.0 && loop_start >= loop_end)
+  {
+    return (0.0, frames);
+  }
+  let start = if loop_start < 0.0 {
+    0.0
+  } else {
+    (loop_start * buffer_rate).clamp(0.0, frames)
+  };
+  let end = if loop_end <= 0.0 || loop_end > seconds {
+    frames
+  } else {
+    loop_end * buffer_rate
+  };
+  if start >= end {
+    (0.0, frames)
+  } else {
+    (start, end)
+  }
+}
+
+fn enter_loop(play: &mut Play, start: f64, end: f64) {
+  if !play.entered_loop {
+    let origin = play.loop_origin;
+    let reached_from_before = origin < end && play.position >= start;
+    let reached_from_after = origin >= end && play.position < end;
+    if reached_from_before || reached_from_after {
+      play.entered_loop = true;
+    }
+  }
+  if !play.entered_loop {
+    return;
+  }
+  let span = end - start;
+  if span <= 0.0 {
+    return;
+  }
+  play.position = start + (play.position - start).rem_euclid(span);
+}
+
+fn interpolate(data: &[f32], position: f64, wrap: Option<(f64, f64)>) -> f32 {
   if data.is_empty() || position < 0.0 {
     return 0.0;
   }
@@ -3843,10 +3943,17 @@ fn interpolate(data: &[f32], position: f64) -> f32 {
   if index >= data.len() {
     return 0.0;
   }
-  let next = if index + 1 < data.len() {
-    data[index + 1]
-  } else {
-    0.0
+  let next = match wrap {
+    Some((start, end)) if index as f64 + 1.0 >= end => {
+      data.get(start.floor() as usize).copied().unwrap_or(0.0)
+    }
+    _ => {
+      if index + 1 < data.len() {
+        data[index + 1]
+      } else {
+        0.0
+      }
+    }
   };
   let fraction = (position - index as f64) as f32;
   data[index] + (next - data[index]) * fraction

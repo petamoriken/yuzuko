@@ -64,11 +64,7 @@
   },
   "webaudio/the-audio-api/the-audiobuffersourcenode-interface/audiobuffersource-basic.html": true,
   "webaudio/the-audio-api/the-audiobuffersourcenode-interface/audiobuffersource-channels.html": true,
-  "webaudio/the-audio-api/the-audiobuffersourcenode-interface/audiobuffersource-duration-loop-playbackrate.html": {
-    "expectedFailures": [
-      "loop and playbackRate 0.5 with duration 2.0"
-    ]
-  },
+  "webaudio/the-audio-api/the-audiobuffersourcenode-interface/audiobuffersource-duration-loop-playbackrate.html": true,
   "webaudio/the-audio-api/the-audiobuffersourcenode-interface/audiobuffersource-duration-loop.html": true,
   "webaudio/the-audio-api/the-audiobuffersourcenode-interface/audiobuffersource-ended.html": true,
   "webaudio/the-audio-api/the-audiobuffersourcenode-interface/audiobuffersource-grain.html": true,
@@ -82,17 +78,7 @@
   "webaudio/the-audio-api/the-audiobuffersourcenode-interface/audiobuffersource-one-sample-loop.html": true,
   "webaudio/the-audio-api/the-audiobuffersourcenode-interface/audiobuffersource-output-channel-count.html": true,
   "webaudio/the-audio-api/the-audiobuffersourcenode-interface/audiobuffersource-playbackrate-dynamic-direction.html": true,
-  "webaudio/the-audio-api/the-audiobuffersourcenode-interface/audiobuffersource-playbackrate-negative.html": {
-    "expectedFailures": [
-      "AudioBufferSourceNode clamps offset to loopStart for playbackRate < 0",
-      "AudioBufferSourceNode enters loop backwards from offset > loopEnd",
-      "AudioBufferSourceNode handles offset exactly at duration with negative rate",
-      "AudioBufferSourceNode handles out-of-bounds start offset correctly",
-      "AudioBufferSourceNode loops backwards using clamped loopStart when loopStart < 0",
-      "AudioBufferSourceNode loops backwards using entire buffer when loopEnd < 0",
-      "AudioBufferSourceNode loops backwards using entire buffer when loopStart > loopEnd"
-    ]
-  },
+  "webaudio/the-audio-api/the-audiobuffersourcenode-interface/audiobuffersource-playbackrate-negative.html": true,
   "webaudio/the-audio-api/the-audiobuffersourcenode-interface/audiobuffersource-playbackrate-zero.html": {
     "expectedFailures": [
       "Subsample start with playbackRate 0 should produce sample-and-hold from exact start frame"
