@@ -23,6 +23,15 @@ Web-standard and WinterTC APIs are properties of `globalThis`. APIs that belong 
 
 A published build includes windows and input, Canvas 2D, WebGPU, WebGL, images, fonts, Web Audio, H.264, AV1, AAC, Opus, and Vorbis decoding, fetch, WebSocket, WebTransport, files, datagrams, TCP, an HTTP server, signals, child processes, foreign functions, and an accessibility tree. Workers and `Intl` are in every build.
 
+## New project
+
+```sh
+npm create yuzuko
+npm create yuzuko my-app
+```
+
+`create-yuzuko` writes `package.json`, `tsconfig.json`, `main.ts`, `main_test.ts`, and `src/window.ts`. `src/window.ts` opens a window. `main.ts` prepares its 2d context and draws one frame with `requestAnimationFrame`. A directory argument creates that directory. `npm install` installs `@yuzuko/cli`, `@yuzuko/types`, and TypeScript 7.1.2. `npm start` runs `main.ts`. `npm run dev` runs it with `--watch-hmr`. Saving `main.ts` redraws and leaves the window in place. `npm test` runs `Yuzuko.test`. `npm run check` typechecks the project. An existing project file, or a `src` path that is not a directory, is left in place.
+
 ## Install
 
 ```sh

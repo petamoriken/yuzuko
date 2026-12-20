@@ -448,6 +448,10 @@ jobs:
         if: matrix.task == 'fmt'
         run: node --test npm/cli/bin/yuzuko.test.js
 
+      - name: create-yuzuko package
+        if: matrix.task == 'fmt'
+        run: node --test npm/create-yuzuko/bin/create-yuzuko.test.js
+
       - name: Cache Cargo
         if: matrix.task == 'clippy'
         uses: Swatinem/rust-cache@v2

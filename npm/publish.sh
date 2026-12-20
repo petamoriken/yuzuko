@@ -55,3 +55,4 @@ for dir in npm/platforms/*; do
 done
 (cd npm/types && publish)
 (cd npm/cli && publish)
+(cd npm/create-yuzuko && publish)

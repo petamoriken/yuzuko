@@ -1,0 +1,24 @@
+{
+  "name": "create-yuzuko",
+  "description": "Create a Yuzuko project",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "create-yuzuko": "bin/create-yuzuko.js"
+  },
+  "files": [
+    "bin/create-yuzuko.js",
+    "README.md"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/petamoriken/yuzuko.git",
+    "directory": "npm/create-yuzuko"
+  }
+}

@@ -77,5 +77,27 @@ if (types.name !== "@yuzuko/types" || types.types !== "yuzuko.d.ts") {
   process.exit(1);
 }
 
+const create = readPackage(root, "npm/create-yuzuko/package.json");
+if (create.name !== "create-yuzuko") {
+  console.error("npm/create-yuzuko package name is not create-yuzuko");
+  process.exit(1);
+}
+if (create.type !== "module") {
+  console.error("create-yuzuko must be an ES module package");
+  process.exit(1);
+}
+if (create.scripts) {
+  console.error("create-yuzuko must not run an install script");
+  process.exit(1);
+}
+if (create.engines?.node !== ">=22") {
+  console.error("create-yuzuko must require Node.js 22 or newer");
+  process.exit(1);
+}
+if (create.bin?.["create-yuzuko"] !== "bin/create-yuzuko.js") {
+  console.error("create-yuzuko bin must be bin/create-yuzuko.js");
+  process.exit(1);
+}
+
 writeVersions(root);
 process.stdout.write(`${version}\n`);

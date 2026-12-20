@@ -20,6 +20,7 @@ export function packageRelativePaths(root) {
     ...platformDirs.map((dir) => `npm/platforms/${dir}/package.json`),
     "npm/types/package.json",
     "npm/cli/package.json",
+    "npm/create-yuzuko/package.json",
   ];
 }
 
