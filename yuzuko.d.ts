@@ -23462,8 +23462,9 @@ interface PeriodicWaveOptions extends PeriodicWaveConstraints {
  *
  * Loads worklet processors.
  *
- * The processor realm has {@link WorkletPerformance} and a replaceable
- * `performance`.
+ * The processor realm has `Event`, {@link WorkletPerformance}, and a
+ * replaceable `performance`. `new Event(type).timeStamp` is
+ * `performance.now()`.
  *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioWorklet)
  */

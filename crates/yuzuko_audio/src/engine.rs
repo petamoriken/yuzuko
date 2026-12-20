@@ -4054,6 +4054,7 @@ pub fn ensure_worklet(scope: &mut v8::PinScope, id: u64) -> Result<(), Fault> {
     yuzuko_core::delete_object_prototype_proto(scope);
     yuzuko_core::delete_intl_v8_break_iterator(scope);
     install_worklet_host(scope, id);
+    yuzuko_dom::Event::install(scope);
     install_worklet_performance(scope)
       .map_err(|message| Fault::type_(&message))?;
     let global = scope.get_current_context().global(scope);
