@@ -278,9 +278,10 @@ fn compile_path<'a>(
   // `type` selects a raw module, including `{ type: "json" }` on a file
   // that is then parsed as a script. JavaScript and WebAssembly evaluation
   // imports stay ungated when every resolved form is that kind of file.
-  // Text, bytes, and json of a file in a recorded module graph are part
-  // of the program. `{ type: "json" }` on a non-json file is included:
-  // that file is already in the graph, and it is then parsed as a script.
+  // Text, bytes, and json of a recorded graph file are part of the
+  // program when that file is inside the entry's directory. A non-json
+  // file imported as json is included: it is already in the graph, and
+  // it is then parsed as a script.
   let graph =
     matches!(attributes, Some("text" | "bytes" | "json")) && graph_allows(path);
   let granted = matches!(attributes, Some("text" | "bytes" | "json")) && !graph;
@@ -356,7 +357,7 @@ struct ModuleRead {
   kind: Option<EvalKind>,
   /// A text, bytes, or json file in a recorded module graph. The opened
   /// file is read without a read check only when it is still one of those
-  /// files.
+  /// files and inside the entry's directory.
   graph: bool,
 }
 
@@ -2004,15 +2005,18 @@ pub fn file_url(path: &Path) -> Result<String, RuntimeError> {
 
 /// Files whose text, bytes, and json imports are part of the program.
 ///
-/// `entry` is the program entry. `workers` are module workers that have
-/// been recorded. `paths` holds the canonical files in those graphs.
-/// `generation` increases when the roots change, so a walk that is still
-/// running does not publish over a newer set. The walk stays outside the
-/// lock. `paths` is empty when no policy is installed, because that
-/// process does not check read.
+/// `entry` is the program entry. `root` is that entry's directory.
+/// `workers` are module workers that have been recorded. `paths` holds
+/// the canonical files in those graphs. A recorded file is exempt only
+/// while it is inside `root`, so a symlink whose target is outside that
+/// directory stays a read check. `generation` increases when the roots
+/// change, so a walk that is still running does not publish over a newer
+/// set. The walk stays outside the lock. `paths` is empty when no policy
+/// is installed, because that process does not check read.
 struct GraphAllow {
   generation: u64,
   entry: Option<PathBuf>,
+  root: Option<PathBuf>,
   workers: Vec<PathBuf>,
   paths: HashSet<PathBuf>,
 }
@@ -2022,6 +2026,7 @@ impl GraphAllow {
     Self {
       generation: 0,
       entry: None,
+      root: None,
       workers: Vec::new(),
       paths: HashSet::new(),
     }
@@ -2049,10 +2054,12 @@ pub(crate) fn note_program_entry(path: &Path) {
     return;
   }
   let entry = graph_key(path);
+  let root = entry.parent().map(Path::to_path_buf);
   {
     let mut allow = graph_lock();
     let slot = allow.get_or_insert_with(GraphAllow::empty);
     slot.entry = Some(entry);
+    slot.root = root;
     slot.generation = slot.generation.wrapping_add(1);
   }
   rebuild_graph();
@@ -2132,9 +2139,26 @@ fn graph_key(path: &Path) -> PathBuf {
 
 fn graph_allows(path: &Path) -> bool {
   let key = graph_key(path);
-  graph_lock()
-    .as_ref()
-    .is_some_and(|allow| allow.paths.contains(&key))
+  graph_lock().as_ref().is_some_and(|allow| {
+    allow.paths.contains(&key)
+      && allow
+        .root
+        .as_ref()
+        .is_some_and(|root| path_within(root, &key))
+  })
+}
+
+/// `child` is strictly inside `root`. Comparison is by path component, so
+/// a directory does not contain a sibling whose name only starts with the
+/// directory name.
+fn path_within(root: &Path, child: &Path) -> bool {
+  let mut child = child.components();
+  for component in root.components() {
+    if child.next() != Some(component) {
+      return false;
+    }
+  }
+  child.next().is_some()
 }
 
 /// Files in the module graph of `entry`, including `entry`.
@@ -3320,6 +3344,60 @@ import("./missing-dynamic.js", { with: { type: "text" } });
     assert!(allows("worker.json"));
     assert!(!allows("entry.txt"));
     assert!(!allows("computed.txt"));
+    #[cfg(unix)]
+    {
+      let outside = scratch();
+      write(&outside.0, "secret.txt", "OUTSIDE\n");
+      std::os::unix::fs::symlink(
+        outside.0.join("secret.txt"),
+        root.join("outside.txt"),
+      )
+      .unwrap();
+      std::os::unix::fs::symlink(
+        root.join("inside.txt"),
+        root.join("alias.txt"),
+      )
+      .unwrap();
+      write(root, "inside.txt", "in\n");
+      write(
+        root,
+        "link.ts",
+        "import \"./outside.txt\" with { type: \"text\" };\n\
+         import \"./alias.txt\" with { type: \"text\" };\n\
+         import \"./inside.txt\" with { type: \"text\" };\n",
+      );
+      super::note_program_entry(&root.join("link.ts"));
+      assert!(allows("inside.txt"));
+      assert!(allows("alias.txt"));
+      assert!(!allows("outside.txt"));
+      assert!(!super::graph_allows(&outside.0.join("secret.txt")));
+      assert!(allows("worker.txt"));
+
+      // `proj2` starts with the directory name `proj`. A component prefix
+      // does not treat that sibling as inside the entry directory.
+      let base = scratch();
+      let proj = base.0.join("proj");
+      let proj2 = base.0.join("proj2");
+      fs::create_dir_all(&proj).unwrap();
+      fs::create_dir_all(&proj2).unwrap();
+      write(&proj2, "secret.txt", "OUT\n");
+      std::os::unix::fs::symlink(
+        proj2.join("secret.txt"),
+        proj.join("link.txt"),
+      )
+      .unwrap();
+      write(
+        &proj,
+        "entry.ts",
+        "import \"./link.txt\" with { type: \"text\" };\n\
+         import \"./note.txt\" with { type: \"text\" };\n",
+      );
+      write(&proj, "note.txt", "n\n");
+      super::note_program_entry(&proj.join("entry.ts"));
+      assert!(super::graph_allows(&proj.join("note.txt")));
+      assert!(!super::graph_allows(&proj.join("link.txt")));
+      assert!(!super::graph_allows(&proj2.join("secret.txt")));
+    }
     fs::write(&marker, b"ok").unwrap();
   }
 }

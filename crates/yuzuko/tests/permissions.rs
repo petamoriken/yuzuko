@@ -2871,6 +2871,9 @@ await probe("direct", async () => text(Yuzuko.spawn("./tool")));
   let _ = fs::remove_dir_all(&dir);
 }
 
+/// A non-script file is not evaluated. Every probe of `ident.env` uses one
+/// computed specifier. A concrete import would record the file, and a text
+/// import of that recorded file would skip the read check.
 #[test]
 fn a_non_script_import_is_not_evaluated() {
   let dir = scratch("eval-import");
@@ -2943,9 +2946,10 @@ async function probe(label, run) {{
   }}
 }}
 await probe("read", () => Yuzuko.readTextFile("ident.env"));
-await probe("text", () => import("./ident.env", {{ with: {{ type: "text" }} }}));
-await probe("css", () => import("./ident.env", {{ with: {{ type: "css" }} }}));
-await probe("ident", () => import("./ident.env"));
+const identText = "./ident.env";
+await probe("text", () => import(identText, {{ with: {{ type: "text" }} }}));
+await probe("css", () => import(identText, {{ with: {{ type: "css" }} }}));
+await probe("ident", () => import(identText));
 await probe("export", () => import("./export.txt"));
 await probe("json-case", () => import("./credentials.JSON"));
 await probe("abs", () => import({url_literal}));
