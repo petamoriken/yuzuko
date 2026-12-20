@@ -7348,6 +7348,18 @@ pub fn set_convolver_buffer(
     return Ok(());
   };
   let (rate, channels) = buffer_channels(scope, buffer)?;
+  // One detached channel acquires as silence for every channel.
+  if (0..channels.len() as u32)
+    .any(|index| view_is_detached(scope, buffer, index))
+  {
+    TAILS.with(|tails| {
+      let mut tails = tails.borrow_mut();
+      if matches!(tails.get(&id), Some(Tail::Convolver { .. })) {
+        tails.remove(&id);
+      }
+    });
+    return Ok(());
+  }
   if !matches!(channels.len(), 1 | 2 | 4) {
     return Err(Fault::dom(
       "NotSupportedError",
