@@ -11,6 +11,7 @@ mod media;
 mod native;
 mod navigator;
 mod png_rgba;
+mod screen;
 mod session;
 mod shell;
 mod surface;

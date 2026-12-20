@@ -2212,6 +2212,15 @@ declare namespace Yuzuko {
     /** This window's scale factor. */
     readonly devicePixelRatio: number;
 
+    /**
+     * The monitor this window is on.
+     *
+     * The same {@link Screen} on every read. Lengths update when the window
+     * moves to another monitor. A headless window and a closed window report
+     * `0` for the four lengths and `24` for both depths.
+     */
+    readonly screen: Screen;
+
     /** Client origin on the X axis, in CSS pixels. Same value as `screenLeft` and `innerX`. */
     readonly screenX: number;
 
@@ -8434,6 +8443,69 @@ interface Keyboard extends EventTarget {
 declare var Keyboard: {
   prototype: Keyboard;
   new(): Keyboard;
+};
+
+/**
+ * The **`Screen`** interface represents a screen, usually the one on which the current window is being rendered, and is obtained using window.screen.
+ *
+ * `Yuzuko.Window.screen` returns this window's screen. There is no global
+ * `screen` binding. Lengths are CSS pixels. `colorDepth` and `pixelDepth` are
+ * the same number. A headless window, a closed window, and a window whose
+ * monitor cannot be read report `0` for `width`, `height`, `availWidth`, and
+ * `availHeight`, and `24` for both depths. On Linux the available size is the
+ * full screen.
+ *
+ * @throws {@link TypeError} Illegal constructor.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Screen)
+ */
+interface Screen {
+  /**
+   * The read-only Screen interface's **`availHeight`** property returns the height, in CSS pixels, of the space available for Web content on the screen. Since Screen is exposed on the Window interface's window.screen property, you access availHeight using window.screen.availHeight.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Screen/availHeight)
+   */
+  readonly availHeight: number;
+
+  /**
+   * The **`Screen.availWidth`** property returns the amount of horizontal space (in CSS pixels) available to the window.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Screen/availWidth)
+   */
+  readonly availWidth: number;
+
+  /**
+   * The **`Screen.colorDepth`** read-only property returns the color depth of the screen. Per the CSSOM, some implementations return 24 for compatibility reasons. See the browser compatibility section for those that don't.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Screen/colorDepth)
+   */
+  readonly colorDepth: number;
+
+  /**
+   * The **`Screen.height`** read-only property returns the height of the screen in CSS pixels.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Screen/height)
+   */
+  readonly height: number;
+
+  /**
+   * Returns the bit depth of the screen. Per the CSSOM, some implementations return 24 for compatibility reasons. See the browser compatibility section for those that don't.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Screen/pixelDepth)
+   */
+  readonly pixelDepth: number;
+
+  /**
+   * The **`Screen.width`** read-only property returns the width of the screen in CSS pixels.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Screen/width)
+   */
+  readonly width: number;
+}
+
+declare var Screen: {
+  prototype: Screen;
+  new(): Screen;
 };
 
 /**

@@ -52,6 +52,12 @@
       ]
     },
     {
+      "reason": "Screen Orientation is not implemented.",
+      "members": [
+        "Screen.orientation"
+      ]
+    },
+    {
       "reason": "WebTransport.datagrams is the Yuzuko WebTransportDatagrams pair, not WebTransportDatagramDuplexStream.",
       "mismatches": [
         "WebTransport.datagrams"

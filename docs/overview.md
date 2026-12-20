@@ -12,7 +12,7 @@ This page introduces the surfaces. Normative behavior is [spec.md](spec.md). Int
 
 `globalThis` is the execution realm. It inherits from `EventTarget`. `self` is that same object. `window` is absent. `onerror` and `onunhandledrejection` are delivered there. Pointer and key events go to the window that received them.
 
-A dedicated worker runs on its own thread, in its own isolate. It receives the JavaScript runtime and the feature surfaces that are not tied to an OS window: fetch, sockets, files, datagrams, TCP, the HTTP server, signals, child processes, foreign functions, Web Audio, WebCodecs, images, Canvas 2D on an `OffscreenCanvas`, fonts, WebGPU, and WebGL. It has `requestAnimationFrame` and `cancelAnimationFrame`. It does not have `requestIdleCallback`, `Yuzuko.Window`, the application menu, tray, dock, dialog labels, clipboard, gamepad, screen Wake Lock, or the accessibility nodes.
+A dedicated worker runs on its own thread, in its own isolate. It receives the JavaScript runtime and the feature surfaces that are not tied to an OS window: fetch, sockets, files, datagrams, TCP, the HTTP server, signals, child processes, foreign functions, Web Audio, WebCodecs, images, Canvas 2D on an `OffscreenCanvas`, fonts, WebGPU, and WebGL. It has `requestAnimationFrame` and `cancelAnimationFrame`. It does not have `requestIdleCallback`, `Yuzuko.Window`, `Screen`, the application menu, tray, dock, dialog labels, clipboard, gamepad, screen Wake Lock, or the accessibility nodes.
 
 An `AudioWorklet` processor realm has `Intl`, `AudioWorkletProcessor`, the processor `port`, `WorkletPerformance`, and a replaceable `performance`. `Yuzuko` and the feature surfaces are not installed there.
 
@@ -58,7 +58,7 @@ Feature: `window`.
 
 Pointer events target the surface and propagate through the window. `pointerrawupdate` reports each move from the operating system, including while the pointer is locked. Keyboard, IME composition, wheel, focus, blur, resize, and close target the window. IME stays off until `setImeAllowed(true)`. Focus and blur are `FocusEvent`s. `requestPointerLock` and `requestFullscreen` belong to the surface. `matchMedia` follows that window's CSS size, `devicePixelRatio`, and a Media Queries Level 4 subset. `navigator.keyboard.lock` on the main global reserves keys for the focused window.
 
-`requestAnimationFrame` on a window runs at the refresh rate of the monitor that window is on. A Canvas 2D or `bitmaprenderer` change is also presented on the next event-loop turn. `surface.visibilityState` is `"visible"` or `"hidden"`, and `visibilitychange` fires on the surface.
+`screen` on a `Yuzuko.Window` is the monitor that window is on. `Screen` is a main-global interface and has no constructor. `requestAnimationFrame` on a window runs at the refresh rate of the monitor that window is on. A Canvas 2D or `bitmaprenderer` change is also presented on the next event-loop turn. `surface.visibilityState` is `"visible"` or `"hidden"`, and `visibilitychange` fires on the surface.
 
 The window can move, resize, show, hide, and stay above other windows. `alert`, `confirm`, `prompt`, and `pickFiles` are modal dialogs for that window. `Yuzuko.setDialogLabels`, on the main realm, replaces the button labels the runtime draws. `dragenter`, `dragover`, `dragleave`, and `drop` on `window.surface` carry dropped files as a `DataTransfer`. Reading a dropped `File` does not check read permission. Wayland does not report those drops.
 

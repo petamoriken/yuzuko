@@ -394,6 +394,7 @@ pub struct Window {
   id: u64,
   canvas_id: Cell<u64>,
   surface: RefCell<Option<v8::TracedReference<v8::Object>>>,
+  screen_object: RefCell<Option<v8::TracedReference<v8::Object>>>,
   title: RefCell<String>,
   cursor: RefCell<String>,
   resizable: Cell<bool>,
@@ -435,6 +436,11 @@ unsafe impl v8::cppgc::GarbageCollected for Window {
       && let Some(surface) = surface.as_ref()
     {
       visitor.trace(surface);
+    }
+    if let Ok(screen) = self.screen_object.try_borrow()
+      && let Some(screen) = screen.as_ref()
+    {
+      visitor.trace(screen);
     }
     if let Ok(frames) = self.frames.try_borrow() {
       for frame in frames.iter() {
@@ -494,6 +500,14 @@ fn drop_window_listeners(
 impl Window {
   pub(crate) fn id(&self) -> u64 {
     self.id
+  }
+
+  fn cached_screen(&self, scope: &mut v8::PinScope) -> Option<Js> {
+    let stored = self.screen_object.borrow();
+    let reference = stored.as_ref()?;
+    let value = traced_local(scope, reference)?;
+    let value: v8::Local<v8::Value> = value.into();
+    Some(Js(v8::Global::new(scope, value)))
   }
 
   /// Drops callbacks a re-evaluated module left on an open window.
@@ -1160,6 +1174,7 @@ impl Window {
       id,
       canvas_id: Cell::new(0),
       surface: RefCell::new(None),
+      screen_object: RefCell::new(None),
       title: RefCell::new(options.title),
       cursor: RefCell::new("default".to_string()),
       resizable: Cell::new(options.resizable),
@@ -1304,6 +1319,22 @@ impl Window {
   #[getter]
   fn device_pixel_ratio(&self) -> f64 {
     self.css_scale()
+  }
+
+  #[getter]
+  fn screen(&self, scope: &mut v8::PinScope) -> Js {
+    if let Some(value) = self.cached_screen(scope) {
+      return value;
+    }
+    let object = unsafe {
+      yuzuko_core::op::wrap_instance(
+        scope,
+        crate::screen::Screen::for_window(self.id),
+      )
+    };
+    *self.screen_object.borrow_mut() = Some(traced(scope, object));
+    let value: v8::Local<v8::Value> = object.into();
+    Js(v8::Global::new(scope, value))
   }
 
   #[getter]
@@ -2191,7 +2222,8 @@ fn publish(
 
 pub fn install(scope: &mut v8::PinScope) {
   // `install` defines accessors and also publishes the constructor on
-  // `globalThis`. Neither class is a global `Window`.
+  // `globalThis`. Neither class is a global `Window`. `Screen` stays global.
+  crate::screen::install(scope);
   crate::media::install(scope);
   publish(scope, WindowSurface::install, "WindowSurface");
   crate::surface::handlers::install_surface(scope);
