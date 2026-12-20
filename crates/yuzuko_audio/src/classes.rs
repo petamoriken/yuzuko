@@ -2,7 +2,6 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::time::Duration;
 
 use yuzuko_core::op::{Js, New, OpError};
 use yuzuko_dom::EventTarget;
@@ -10,9 +9,8 @@ use yuzuko_macros::op;
 
 use crate::decode::{self, DecodeFailure};
 use crate::engine::{
-  self, AudioSink, ConstructError, Constructed, DriveResult, EvalError, Fault,
-  Kind, ModuleStep, NodeShell, Play, ProcessorConfig, RenderHint, Wave,
-  WorkletParam,
+  self, AudioSink, ConstructError, Constructed, EvalError, Fault, Kind,
+  ModuleStep, NodeShell, Play, ProcessorConfig, RenderHint, Wave, WorkletParam,
 };
 use crate::util;
 
@@ -2269,18 +2267,19 @@ impl OfflineAudioCompletionEvent {
   }
 }
 
-/// Dispatches `complete`, then resolves `startRendering` with the same
-/// `AudioBuffer`. `resume` resolves `undefined`.
-fn queue_offline_completion(
+/// Dispatches `complete` for a finite context, then resolves the slice with
+/// the same `AudioBuffer`. The handler runs before the promise reaction.
+pub(crate) fn settle_offline_chunk(
+  scope: &mut v8::PinScope,
   context: u64,
   buffer: u64,
-  buffer_resolver: Option<v8::Global<v8::PromiseResolver>>,
-  void_resolver: Option<v8::Global<v8::PromiseResolver>>,
+  resolver: v8::Global<v8::PromiseResolver>,
+  complete: bool,
 ) {
-  yuzuko_core::schedule_host(Duration::ZERO, move |scope| {
-    let rendered = unsafe {
-      yuzuko_core::op::wrap_instance(scope, AudioBuffer { id: buffer })
-    };
+  let rendered = unsafe {
+    yuzuko_core::op::wrap_instance(scope, AudioBuffer { id: buffer })
+  };
+  if complete {
     let event = OfflineAudioCompletionEvent {
       base: yuzuko_dom::Event::new("complete", false, false, false, true),
       rendered: RefCell::new(yuzuko_core::op::traced(scope, rendered)),
@@ -2291,14 +2290,9 @@ fn queue_offline_completion(
       let target = v8::Local::new(scope, target);
       let _ = yuzuko_dom::dispatch(scope, target, event_object);
     }
-    if let Some(resolver) = buffer_resolver {
-      let resolver = v8::Local::new(scope, resolver);
-      resolver.resolve(scope, rendered.into());
-    }
-    if let Some(resolver) = void_resolver {
-      resolve_undefined(scope, v8::Local::new(scope, resolver));
-    }
-  });
+  }
+  let resolver = v8::Local::new(scope, resolver);
+  resolver.resolve(scope, rendered.into());
 }
 
 #[repr(C)]
@@ -2415,22 +2409,36 @@ impl OfflineAudioContext {
   }
 
   #[promise]
-  fn start_rendering(&self, scope: &mut v8::PinScope) -> Js {
+  fn start_rendering(
+    &self,
+    scope: &mut v8::PinScope,
+    args: &v8::FunctionCallbackArguments,
+  ) -> Js {
     let id = self.base.id;
+    let argument = if args.length() == 0 {
+      None
+    } else {
+      Some(args.get(0))
+    };
     promise_of(scope, move |scope, resolver| {
-      match engine::start_offline(scope, id) {
-        Ok(DriveResult::Done(buffer)) => {
-          queue_offline_completion(
-            id,
-            buffer,
-            Some(v8::Global::new(scope, resolver)),
-            None,
-          );
-        }
-        Ok(DriveResult::Suspended) => {
-          engine::set_rendering(id, v8::Global::new(scope, resolver));
-        }
-        Err(fault) => fault.reject(scope, resolver),
+      let requested = match argument {
+        None => None,
+        Some(value) if value.is_null_or_undefined() => None,
+        Some(value) => match as_u32(scope, value) {
+          Ok(frames) => Some(u64::from(frames)),
+          Err(error) => {
+            Fault::from(error).reject(scope, resolver);
+            return;
+          }
+        },
+      };
+      if let Err(fault) = engine::accept_offline_slice(
+        scope,
+        id,
+        requested,
+        v8::Global::new(scope, resolver),
+      ) {
+        fault.reject(scope, resolver);
       }
     })
   }
@@ -2462,15 +2470,18 @@ impl OfflineAudioContext {
     let id = self.base.id;
     promise_of(scope, move |scope, resolver| {
       match engine::resume_offline(scope, id) {
-        Ok(DriveResult::Done(buffer)) => {
-          queue_offline_completion(
-            id,
-            buffer,
-            engine::take_rendering(id),
-            Some(v8::Global::new(scope, resolver)),
-          );
-        }
-        Ok(DriveResult::Suspended) => resolve_undefined(scope, resolver),
+        Ok(()) => resolve_undefined(scope, resolver),
+        Err(fault) => fault.reject(scope, resolver),
+      }
+    })
+  }
+
+  #[promise]
+  fn close(&self, scope: &mut v8::PinScope) -> Js {
+    let id = self.base.id;
+    promise_of(scope, move |scope, resolver| {
+      match engine::close_context(scope, id) {
+        Ok(()) => resolve_undefined(scope, resolver),
         Err(fault) => fault.reject(scope, resolver),
       }
     })

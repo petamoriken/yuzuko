@@ -439,21 +439,37 @@ struct ModuleLoad {
   fresh: HashSet<String>,
 }
 
+/// One `startRendering` slice. `channels` is the buffer that promise resolves
+/// with. `filled` is how many frames of it have been rendered.
+struct OfflineChunk {
+  frames: u64,
+  filled: u64,
+  channels: Vec<Vec<f32>>,
+  resolver: v8::Global<v8::PromiseResolver>,
+}
+
 struct ContextRecord {
   sample_rate: f64,
   quantum: u32,
   realtime: bool,
   state: RunState,
-  #[allow(dead_code)]
   channels: u32,
   length: Option<u32>,
   frame: u64,
   rendered: u64,
-  output: Vec<Vec<f32>>,
+  /// Frames accepted by `startRendering`. A finite context rejects once this
+  /// reaches `length`, before those frames have been rendered.
+  committed: u64,
+  /// Slices in call order. The pump fills the front slice.
+  chunks: VecDeque<OfflineChunk>,
+  /// A `suspend` has paused the pump. Another `startRendering` queues a slice
+  /// and waits for `resume`.
+  suspended_render: bool,
+  /// A pump task is queued or on the stack.
+  offline_pump: bool,
   destination: u64,
   destination_object: v8::Global<v8::Object>,
   suspends: Vec<SuspendPoint>,
-  rendering: Option<v8::Global<v8::PromiseResolver>>,
   render_called: bool,
   object: Option<v8::Global<v8::Object>>,
   worklet: Option<WorkletRecord>,
@@ -1632,12 +1648,6 @@ pub fn register_context(
   sink: AudioSink,
   owner: Option<String>,
 ) {
-  let output = if realtime {
-    Vec::new()
-  } else {
-    let frames = length.unwrap_or(0) as usize;
-    vec![vec![0.0; frames]; channels as usize]
-  };
   CONTEXTS.with(|contexts| {
     contexts.borrow_mut().insert(
       id,
@@ -1654,11 +1664,13 @@ pub fn register_context(
         length,
         frame: 0,
         rendered: 0,
-        output,
+        committed: 0,
+        chunks: VecDeque::new(),
+        suspended_render: false,
+        offline_pump: false,
         destination,
         destination_object,
         suspends: Vec::new(),
-        rendering: None,
         render_called: false,
         object: None,
         worklet: None,
@@ -2675,10 +2687,16 @@ pub fn resume_realtime(scope: &mut v8::PinScope, id: u64) -> Result<(), Fault> {
 }
 
 pub fn close_context(scope: &mut v8::PinScope, id: u64) -> Result<(), Fault> {
+  let realtime = CONTEXTS.with(|contexts| {
+    contexts.borrow().get(&id).map(|context| context.realtime)
+  });
+  let Some(realtime) = realtime else {
+    return Err(Fault::type_("Invalid AudioContext"));
+  };
+  if !realtime {
+    return close_offline(scope, id);
+  }
   transition(scope, id, |context| {
-    if !context.realtime {
-      return Err(Fault::type_("OfflineAudioContext has no close"));
-    }
     if context.state == RunState::Closed {
       return Err(Fault::dom("InvalidStateError", "The context is closed"));
     }
@@ -2723,50 +2741,92 @@ fn fire_state(scope: &mut v8::PinScope, id: u64) {
   }
 }
 
-pub enum DriveResult {
-  Done(u64),
-  Suspended,
-}
-
-pub fn start_offline(
-  scope: &mut v8::PinScope,
-  id: u64,
-) -> Result<DriveResult, Fault> {
-  {
-    let guard = CONTEXTS.with(|contexts| {
-      let mut contexts = contexts.borrow_mut();
-      let Some(context) = contexts.get_mut(&id) else {
-        return Err(Fault::type_("Invalid AudioContext"));
-      };
-      if context.realtime {
-        return Err(Fault::type_("AudioContext has no startRendering"));
-      }
-      if context.render_called || context.state == RunState::Closed {
-        return Err(Fault::dom(
-          "InvalidStateError",
-          "Rendering has already started",
-        ));
-      }
-      if context.length.is_none() {
-        return Err(Fault::dom(
-          "InvalidStateError",
-          "The offline context has no length",
-        ));
-      }
-      context.render_called = true;
-      context.state = RunState::Running;
-      Ok(())
-    });
-    guard?;
+/// Frames one `startRendering` call commits.
+///
+/// A requested count rounds up to the render quantum, then trims to the
+/// frames still inside a finite `length`. Omitting the count commits the
+/// remaining length, or one quantum when `length` is null.
+fn chunk_frames(
+  requested: Option<u64>,
+  quantum: u64,
+  length: Option<u32>,
+  committed: u64,
+) -> Result<u64, Fault> {
+  let quantum = quantum.max(1);
+  if let Some(length) = length {
+    let length = u64::from(length);
+    if committed >= length {
+      return Err(Fault::dom(
+        "InvalidStateError",
+        "The render length is already committed",
+      ));
+    }
+    let remaining = length - committed;
+    let frames = match requested {
+      None => remaining,
+      Some(count) => count
+        .div_ceil(quantum)
+        .saturating_mul(quantum)
+        .min(remaining),
+    };
+    return Ok(frames);
   }
-  fire_state(scope, id);
-  drive(scope, id)
+  Ok(match requested {
+    None => quantum,
+    Some(count) => count.div_ceil(quantum).saturating_mul(quantum),
+  })
 }
 
-pub fn resume_offline(
+pub fn accept_offline_slice(
   scope: &mut v8::PinScope,
   id: u64,
-) -> Result<DriveResult, Fault> {
+  requested: Option<u64>,
+  resolver: v8::Global<v8::PromiseResolver>,
+) -> Result<(), Fault> {
+  let mut slot = Some(resolver);
+  let became_running = CONTEXTS.with(|contexts| {
+    let mut contexts = contexts.borrow_mut();
+    let Some(context) = contexts.get_mut(&id) else {
+      return Err(Fault::type_("Invalid AudioContext"));
+    };
+    if context.realtime {
+      return Err(Fault::type_("AudioContext has no startRendering"));
+    }
+    if context.state == RunState::Closed {
+      return Err(Fault::dom("InvalidStateError", "The context is closed"));
+    }
+    let frames = chunk_frames(
+      requested,
+      u64::from(context.quantum),
+      context.length,
+      context.committed,
+    )?;
+    let Some(resolver) = slot.take() else {
+      return Err(Fault::type_("Invalid AudioContext"));
+    };
+    let width = context.channels.max(1) as usize;
+    context.committed = context.committed.saturating_add(frames);
+    context.render_called = true;
+    context.chunks.push_back(OfflineChunk {
+      frames,
+      filled: 0,
+      channels: vec![vec![0.0; frames as usize]; width],
+      resolver,
+    });
+    if context.state == RunState::Suspended && !context.suspended_render {
+      context.state = RunState::Running;
+      return Ok(true);
+    }
+    Ok(false)
+  })?;
+  if became_running {
+    fire_state(scope, id);
+  }
+  schedule_offline_pump(id);
+  Ok(())
+}
+
+pub fn resume_offline(scope: &mut v8::PinScope, id: u64) -> Result<(), Fault> {
   CONTEXTS.with(|contexts| {
     let mut contexts = contexts.borrow_mut();
     let Some(context) = contexts.get_mut(&id) else {
@@ -2778,6 +2838,9 @@ pub fn resume_offline(
         "The offline context is not suspended",
       ));
     }
+    if context.state == RunState::Closed {
+      return Err(Fault::dom("InvalidStateError", "The context is closed"));
+    }
     if context.state != RunState::Suspended {
       return Err(Fault::dom(
         "InvalidStateError",
@@ -2785,10 +2848,44 @@ pub fn resume_offline(
       ));
     }
     context.state = RunState::Running;
+    context.suspended_render = false;
     Ok(())
   })?;
   fire_state(scope, id);
-  drive(scope, id)
+  schedule_offline_pump(id);
+  Ok(())
+}
+
+fn close_offline(scope: &mut v8::PinScope, id: u64) -> Result<(), Fault> {
+  let (chunks, suspends) = CONTEXTS.with(|contexts| {
+    let mut contexts = contexts.borrow_mut();
+    let Some(context) = contexts.get_mut(&id) else {
+      return Err(Fault::type_("Invalid AudioContext"));
+    };
+    if context.state == RunState::Closed {
+      return Err(Fault::dom("InvalidStateError", "The context is closed"));
+    }
+    context.state = RunState::Closed;
+    context.generation = context.generation.wrapping_add(1);
+    context.offline_pump = false;
+    context.suspended_render = false;
+    Ok((
+      context.chunks.drain(..).collect::<Vec<_>>(),
+      std::mem::take(&mut context.suspends),
+    ))
+  })?;
+  fire_state(scope, id);
+  for chunk in chunks {
+    let resolver = v8::Local::new(scope, chunk.resolver);
+    Fault::dom("AbortError", "The offline context was closed")
+      .reject(scope, resolver);
+  }
+  for point in suspends {
+    let resolver = v8::Local::new(scope, point.resolver);
+    Fault::dom("InvalidStateError", "The context is closed")
+      .reject(scope, resolver);
+  }
+  Ok(())
 }
 
 pub fn suspend_frame(id: u64, time: f64) -> Result<u64, Fault> {
@@ -2849,96 +2946,188 @@ pub fn push_suspend(
   });
 }
 
-pub fn set_rendering(id: u64, resolver: v8::Global<v8::PromiseResolver>) {
-  CONTEXTS.with(|contexts| {
-    if let Some(context) = contexts.borrow_mut().get_mut(&id) {
-      context.rendering = Some(resolver);
-    }
-  });
+enum OfflineStep {
+  Idle,
+  Finish,
+  Suspend,
+  Render { quantum: u32, frame: u64, need: u64 },
 }
 
-pub fn take_rendering(id: u64) -> Option<v8::Global<v8::PromiseResolver>> {
+fn schedule_offline_pump(id: u64) {
+  let generation = CONTEXTS.with(|contexts| {
+    let mut contexts = contexts.borrow_mut();
+    let context = contexts.get_mut(&id)?;
+    if context.state != RunState::Running
+      || context.chunks.is_empty()
+      || context.offline_pump
+      || DRIVING.with(|driving| driving.get()) == id
+    {
+      return None;
+    }
+    context.offline_pump = true;
+    Some(context.generation)
+  });
+  let Some(generation) = generation else {
+    return;
+  };
+  yuzuko_core::enqueue(move |scope| pump_offline(scope, id, generation));
+}
+
+fn offline_current(id: u64, generation: u64) -> bool {
   CONTEXTS.with(|contexts| {
-    contexts
-      .borrow_mut()
-      .get_mut(&id)
-      .and_then(|context| context.rendering.take())
+    contexts.borrow().get(&id).is_some_and(|context| {
+      context.generation == generation && context.state == RunState::Running
+    })
   })
 }
 
-fn drive(scope: &mut v8::PinScope, id: u64) -> Result<DriveResult, Fault> {
+fn next_offline_step(id: u64) -> OfflineStep {
+  CONTEXTS.with(|contexts| {
+    let contexts = contexts.borrow();
+    let Some(context) = contexts.get(&id) else {
+      return OfflineStep::Idle;
+    };
+    let Some(chunk) = context.chunks.front() else {
+      return OfflineStep::Idle;
+    };
+    if chunk.filled >= chunk.frames {
+      return OfflineStep::Finish;
+    }
+    let due = context
+      .suspends
+      .first()
+      .is_some_and(|point| point.frame <= context.frame);
+    if due {
+      return OfflineStep::Suspend;
+    }
+    let quantum = context.quantum.max(1);
+    let need = (chunk.frames - chunk.filled).min(u64::from(quantum));
+    OfflineStep::Render {
+      quantum,
+      frame: context.frame,
+      need,
+    }
+  })
+}
+
+fn pump_offline(scope: &mut v8::PinScope, id: u64, generation: u64) {
+  if !offline_current(id, generation) {
+    return;
+  }
   if DRIVING.with(|driving| driving.get()) == id {
-    return Ok(DriveResult::Suspended);
+    return;
   }
   DRIVING.with(|driving| driving.set(id));
-  let result = drive_loop(scope, id);
+  loop {
+    if !offline_current(id, generation) {
+      break;
+    }
+    match next_offline_step(id) {
+      OfflineStep::Idle => break,
+      OfflineStep::Suspend => {
+        suspend_now(scope, id);
+        break;
+      }
+      OfflineStep::Finish => finish_offline_chunk(scope, id),
+      OfflineStep::Render {
+        quantum,
+        frame,
+        need,
+      } => {
+        let block = render_destination(scope, id, frame, quantum as usize);
+        if !offline_current(id, generation) {
+          break;
+        }
+        store_offline_quantum(id, quantum, need, block);
+        publish_worklet_time(scope, id);
+        // `onended` stays a task. Audit calls `test()` from that handler,
+        // and that throws while a test step is active.
+        queue_ended();
+      }
+    }
+  }
   DRIVING.with(|driving| driving.set(0));
-  result
+  CONTEXTS.with(|contexts| {
+    if let Some(context) = contexts.borrow_mut().get_mut(&id)
+      && context.generation == generation
+    {
+      context.offline_pump = false;
+    }
+  });
+  schedule_offline_pump(id);
 }
 
-fn drive_loop(scope: &mut v8::PinScope, id: u64) -> Result<DriveResult, Fault> {
-  loop {
-    let (quantum, length, frame, rendered, suspend_due) = CONTEXTS
-      .with(|contexts| {
-        let contexts = contexts.borrow();
-        let context = contexts.get(&id)?;
-        let due = context
-          .suspends
-          .first()
-          .is_some_and(|point| point.frame <= context.frame);
-        Some((
-          context.quantum,
-          context.length.unwrap_or(0),
-          context.frame,
-          context.rendered,
-          due,
-        ))
-      })
-      .ok_or_else(|| Fault::type_("Invalid AudioContext"))?;
-    if rendered >= u64::from(length) {
-      return Ok(DriveResult::Done(finish_buffer(scope, id)?));
+fn store_offline_quantum(
+  id: u64,
+  quantum: u32,
+  need: u64,
+  block: Vec<Vec<f32>>,
+) {
+  CONTEXTS.with(|contexts| {
+    let mut contexts = contexts.borrow_mut();
+    let Some(context) = contexts.get_mut(&id) else {
+      return;
+    };
+    if context.state != RunState::Running {
+      return;
     }
-    if suspend_due {
-      suspend_now(scope, id);
-      return Ok(DriveResult::Suspended);
+    let Some(chunk) = context.chunks.front_mut() else {
+      return;
+    };
+    let filled = chunk.filled as usize;
+    let count = need as usize;
+    for (index, channel) in block.iter().enumerate() {
+      let Some(stored) = chunk.channels.get_mut(index) else {
+        continue;
+      };
+      let end = (filled + count).min(stored.len());
+      let copy = end - filled;
+      if copy > 0 && channel.len() >= copy {
+        stored[filled..end].copy_from_slice(&channel[..copy]);
+      }
     }
-    let need = (u64::from(length) - rendered).min(u64::from(quantum)) as usize;
-    let block = render_destination(scope, id, frame, quantum as usize);
+    chunk.filled = chunk.filled.saturating_add(need);
+    context.rendered = context.rendered.saturating_add(need);
+    context.frame = context.frame.saturating_add(u64::from(quantum));
+  });
+}
+
+fn finish_offline_chunk(scope: &mut v8::PinScope, id: u64) {
+  let Some((rate, channels, resolver, complete)) = CONTEXTS.with(|contexts| {
+    let mut contexts = contexts.borrow_mut();
+    let context = contexts.get_mut(&id)?;
+    let chunk = context.chunks.pop_front()?;
+    Some((
+      context.sample_rate,
+      chunk.channels,
+      chunk.resolver,
+      context.length.is_some(),
+    ))
+  }) else {
+    return;
+  };
+  let buffer = alloc();
+  insert_buffer(buffer, rate, channels);
+  crate::classes::settle_offline_chunk(scope, id, buffer, resolver, complete);
+  let close = CONTEXTS.with(|contexts| {
+    contexts.borrow().get(&id).is_some_and(|context| {
+      context.state != RunState::Closed
+        && context.chunks.is_empty()
+        && context
+          .length
+          .is_some_and(|length| context.rendered >= u64::from(length))
+    })
+  });
+  if close {
     CONTEXTS.with(|contexts| {
-      if let Some(context) = contexts.borrow_mut().get_mut(&id) {
-        for (index, channel) in block.iter().enumerate() {
-          if let Some(stored) = context.output.get_mut(index) {
-            let end = (rendered as usize + need).min(stored.len());
-            let count = end - rendered as usize;
-            if count > 0 && channel.len() >= count {
-              stored[rendered as usize..end].copy_from_slice(&channel[..count]);
-            }
-          }
-        }
-        context.rendered = rendered + need as u64;
-        context.frame = frame + u64::from(quantum);
+      if let Some(context) = contexts.borrow_mut().get_mut(&id)
+        && context.state != RunState::Closed
+      {
+        context.state = RunState::Closed;
       }
     });
-    publish_worklet_time(scope, id);
-    // User listeners must not run inside `startRendering`. Audit calls
-    // `test()` from `onended`, and that throws while a test step is active.
-    queue_ended();
+    fire_state(scope, id);
   }
-}
-
-fn finish_buffer(scope: &mut v8::PinScope, id: u64) -> Result<u64, Fault> {
-  let (rate, output) = CONTEXTS
-    .with(|contexts| {
-      let mut contexts = contexts.borrow_mut();
-      let context = contexts.get_mut(&id)?;
-      context.state = RunState::Closed;
-      Some((context.sample_rate, std::mem::take(&mut context.output)))
-    })
-    .ok_or_else(|| Fault::type_("Invalid AudioContext"))?;
-  fire_state(scope, id);
-  let buffer = alloc();
-  insert_buffer(buffer, rate, output);
-  Ok(buffer)
 }
 
 fn suspend_now(scope: &mut v8::PinScope, id: u64) {
@@ -2946,6 +3135,7 @@ fn suspend_now(scope: &mut v8::PinScope, id: u64) {
     let mut contexts = contexts.borrow_mut();
     let context = contexts.get_mut(&id)?;
     context.state = RunState::Suspended;
+    context.suspended_render = true;
     if context.suspends.is_empty() {
       None
     } else {
@@ -7615,5 +7805,35 @@ mod tests {
     );
     assert_eq!(block.len(), 7);
     assert_eq!(block[0][0], 0.25);
+  }
+
+  #[test]
+  fn offline_chunks_round_up_and_then_trim() {
+    let quantum = 256;
+    assert_eq!(
+      super::chunk_frames(None, quantum, Some(1000), 0).unwrap(),
+      1000
+    );
+    assert_eq!(
+      super::chunk_frames(None, quantum, None, 0).unwrap(),
+      quantum
+    );
+    assert_eq!(
+      super::chunk_frames(Some(300), quantum, None, 0).unwrap(),
+      512
+    );
+    assert_eq!(
+      super::chunk_frames(Some(300), quantum, Some(1000), 0).unwrap(),
+      512
+    );
+    assert_eq!(
+      super::chunk_frames(Some(300), quantum, Some(1000), 512).unwrap(),
+      488
+    );
+    assert_eq!(
+      super::chunk_frames(Some(256), quantum, Some(1000), 768).unwrap(),
+      232
+    );
+    assert!(super::chunk_frames(Some(300), quantum, Some(1000), 1000).is_err());
   }
 }

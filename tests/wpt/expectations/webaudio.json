@@ -561,7 +561,7 @@
   "webaudio/the-audio-api/the-offlineaudiocontext-interface/ctor-offlineaudiocontext.html": true,
   "webaudio/the-audio-api/the-offlineaudiocontext-interface/current-time-block-size.html": true,
   "webaudio/the-audio-api/the-offlineaudiocontext-interface/decodeAudioData-oversized-resample.html": true,
-  "webaudio/the-audio-api/the-offlineaudiocontext-interface/offlineaudiocontext-close.html": false,
+  "webaudio/the-audio-api/the-offlineaudiocontext-interface/offlineaudiocontext-close.html": true,
   "webaudio/the-audio-api/the-offlineaudiocontext-interface/offlineaudiocontext-closed-on-unload.html": {
     "ignore": "The file needs a document."
   },
@@ -569,7 +569,7 @@
     "ignore": "The file needs a document."
   },
   "webaudio/the-audio-api/the-offlineaudiocontext-interface/offlineaudiocontext-incremental-rendering-data-integrity.html": true,
-  "webaudio/the-audio-api/the-offlineaudiocontext-interface/offlineaudiocontext-incremental-rendering.html": false,
+  "webaudio/the-audio-api/the-offlineaudiocontext-interface/offlineaudiocontext-incremental-rendering.html": true,
   "webaudio/the-audio-api/the-offlineaudiocontext-interface/offlineaudiocontext-rendersizehint.html": true,
   "webaudio/the-audio-api/the-offlineaudiocontext-interface/offlineaudiocontext-suspend-rendersizehint.https.html": true,
   "webaudio/the-audio-api/the-offlineaudiocontext-interface/startrendering-after-discard.html": {

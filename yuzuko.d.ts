@@ -22191,7 +22191,7 @@ interface AudioContextOptions {
  */
 interface OfflineAudioContextOptions {
   numberOfChannels?: number;
-  length: number;
+  length?: number | null;
   sampleRate: number;
   renderSizeHint?: AudioRenderSizeHint;
 }
@@ -22617,10 +22617,9 @@ declare var AudioContext: {
  * events that occur when the processing of an OfflineAudioContext is
  * terminated. The complete event uses this interface.
  *
- * Fired when an {@link OfflineAudioContext} finishes rendering.
+ * Fired when a slice finishes and `length` is not null.
  * `renderedBuffer` is the same `AudioBuffer` the `startRendering` promise
- * receives. A zero-delay task dispatches the event before that promise
- * resolves.
+ * receives. The event is dispatched before that promise resolves.
  *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/OfflineAudioCompletionEvent)
  */
@@ -22654,8 +22653,12 @@ interface OfflineAudioCompletionEventInit extends EventInit {
  * render the audio to the device hardware; instead, it generates it, as fast as
  * it can, and outputs the result to an AudioBuffer.
  *
- * `startRendering` renders on the calling stack. A zero-delay task then
- * dispatches `complete` and resolves with the same buffer.
+ * `startRendering(numberOfFrames)` commits that many frames, rounded up to
+ * the render quantum and then trimmed so a finite `length` is not passed.
+ * Omitting it commits the remaining length, or one quantum when `length` is
+ * null. Rendering runs on a queued task. When `length` is not null, each
+ * finished slice dispatches `complete` and resolves with the same buffer.
+ * After the slice that reaches `length` resolves, the context closes.
  *
  * @throws {@link DOMException} `NotSupportedError` for the same channel,
  * length, rate, and `renderSizeHint` limits as {@link
@@ -22668,9 +22671,11 @@ interface OfflineAudioContext extends BaseAudioContext {
    * The **`length`** property of the OfflineAudioContext interface returns an
    * integer representing the size of the buffer in sample-frames.
    *
+   * `null` when the constructor was given no length. Rendering does not change it.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/OfflineAudioContext/length)
    */
-  readonly length: number;
+  readonly length: number | null;
 
   /**
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/OfflineAudioContext/complete_event)
@@ -22684,9 +22689,15 @@ interface OfflineAudioContext extends BaseAudioContext {
    * starts rendering the audio graph, taking into account the current
    * connections and the current scheduled changes.
    *
+   * `numberOfFrames` commits that many frames, rounded up to the render
+   * quantum and then trimmed to the frames still inside `length`. Omitting
+   * it commits the remaining length, or one quantum when `length` is null.
+   * A call that would pass an already-committed finite length rejects
+   * `InvalidStateError`.
+   *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/OfflineAudioContext/startRendering)
    */
-  startRendering(): Promise<AudioBuffer>;
+  startRendering(numberOfFrames?: number): Promise<AudioBuffer>;
 
   /**
    * The **`suspend()`** method of the OfflineAudioContext interface schedules a
@@ -22709,6 +22720,13 @@ interface OfflineAudioContext extends BaseAudioContext {
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/OfflineAudioContext/resume)
    */
   resume(): Promise<void>;
+
+  /**
+   * Closes the context. A second call rejects `InvalidStateError`. An
+   * unresolved `startRendering` rejects `AbortError`. An unreached `suspend`
+   * rejects `InvalidStateError`. `complete` is not dispatched.
+   */
+  close(): Promise<void>;
 }
 declare var OfflineAudioContext: {
   prototype: OfflineAudioContext;
