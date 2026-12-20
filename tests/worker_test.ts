@@ -355,7 +355,7 @@ Yuzuko.test("fonts, windows, and WebGPU stay on their thread", async () => {
     transfer = error instanceof DOMException ? error.name : "";
   }
   assert(transfer === "DataCloneError", transfer);
-  assert(window.clientWidth === 32, "window stays");
+  assert(window.innerWidth === 32, "window stays");
   assert(window.surface.width === 32, "surface stays");
   window.close();
 

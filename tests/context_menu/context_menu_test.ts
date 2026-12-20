@@ -74,19 +74,31 @@ Yuzuko.test("a context menu clicks its window", () => {
       "event.action = 'nope'; return event.action;",
     ) as (event: Yuzuko.MenuClickEvent) => string;
     assert(classicAction(menuEvent) === "ctx.save", "classic action");
-    const width = window.clientWidth;
+    const width = window.innerWidth;
     const widthError = thrown(() => {
-      // @ts-expect-error clientWidth is readonly.
-      window.clientWidth = width + 1;
+      // @ts-expect-error innerWidth is readonly.
+      window.innerWidth = width + 1;
     });
     assert(errorName(widthError) === "TypeError", errorName(widthError));
-    assert(window.clientWidth === width, "width unchanged");
+    assert(window.innerWidth === width, "width unchanged");
     assert(!Object.isFrozen(window), "window not frozen");
     const classicWidth = new Function(
       "window",
-      "window.clientWidth = 1; return window.clientWidth;",
+      "window.innerWidth = 1; return window.innerWidth;",
     ) as (window: Yuzuko.Window) => number;
     assert(classicWidth(window) === width, "classic width");
+    const outer = window.outerWidth;
+    const outerError = thrown(() => {
+      // @ts-expect-error outerWidth is readonly.
+      window.outerWidth = outer + 1;
+    });
+    assert(errorName(outerError) === "TypeError", errorName(outerError));
+    assert(window.outerWidth === outer, "outer unchanged");
+    const classicOuter = new Function(
+      "window",
+      "window.outerWidth = 1; return window.outerWidth;",
+    ) as (window: Yuzuko.Window) => number;
+    assert(classicOuter(window) === outer, "classic outer");
 
     let error = thrown(() => {
       Yuzuko.__test.inject(window, [{ kind: "menu", action: "missing" }]);

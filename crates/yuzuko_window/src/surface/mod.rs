@@ -772,6 +772,20 @@ impl Window {
       .unwrap_or_else(|| (self.css_width.get(), self.css_height.get()))
   }
 
+  /// Frame size in CSS pixels. A closed window has no frame. Without an OS
+  /// window the frame is the viewport.
+  fn frame_css(&self) -> (f64, f64) {
+    if !inbox::contains(self.id) {
+      return (0.0, 0.0);
+    }
+    let (width, height) = self.client_css();
+    let Some((extra_width, extra_height)) = native::frame_chrome(self.id)
+    else {
+      return (width, height);
+    };
+    (width + extra_width, height + extra_height)
+  }
+
   fn resize_client(
     &self,
     scope: &mut v8::PinScope,
@@ -1301,19 +1315,23 @@ impl Window {
   }
 
   #[getter]
-  fn client_width(&self) -> f64 {
-    self
-      .inbox_size()
-      .map(|size| size.css_width)
-      .unwrap_or_else(|| self.css_width.get())
+  fn inner_width(&self) -> f64 {
+    self.client_css().0
   }
 
   #[getter]
-  fn client_height(&self) -> f64 {
-    self
-      .inbox_size()
-      .map(|size| size.css_height)
-      .unwrap_or_else(|| self.css_height.get())
+  fn inner_height(&self) -> f64 {
+    self.client_css().1
+  }
+
+  #[getter]
+  fn outer_width(&self) -> f64 {
+    self.frame_css().0
+  }
+
+  #[getter]
+  fn outer_height(&self) -> f64 {
+    self.frame_css().1
   }
 
   #[getter]

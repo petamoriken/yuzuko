@@ -517,6 +517,14 @@ pub fn frame_origin(id: u64) -> Option<FrameOrigin> {
   with_window(id, origin_of).flatten()
 }
 
+/// Title bar and borders, in CSS pixels.
+///
+/// `None` when this id has no OS window. The pair is the frame size minus the
+/// viewport, so a later viewport change can keep the same chrome.
+pub fn frame_chrome(id: u64) -> Option<(f64, f64)> {
+  with_window(id, chrome_of).flatten()
+}
+
 /// Returns true after a live window pump.
 pub fn move_outer(id: u64, x: f64, y: f64) -> bool {
   let found = with_window(id, |window| {
@@ -588,12 +596,7 @@ fn pump_if_idle() -> bool {
 }
 
 fn origin_of(window: &Window) -> Option<FrameOrigin> {
-  let scale = window.scale_factor();
-  let scale = if scale.is_finite() && scale > 0.0 {
-    scale
-  } else {
-    1.0
-  };
+  let scale = positive_scale(window.scale_factor());
   let outer = window.outer_position().ok()?.to_logical::<f64>(scale);
   let inner = window.inner_position().ok()?.to_logical::<f64>(scale);
   Some(FrameOrigin {
@@ -602,6 +605,27 @@ fn origin_of(window: &Window) -> Option<FrameOrigin> {
     inner_x: inner.x,
     inner_y: inner.y,
   })
+}
+
+fn chrome_of(window: &Window) -> Option<(f64, f64)> {
+  let scale = positive_scale(window.scale_factor());
+  let outer = window.outer_size().to_logical::<f64>(scale);
+  let inner = window.inner_size().to_logical::<f64>(scale);
+  let width = outer.width - inner.width;
+  let height = outer.height - inner.height;
+  if width.is_finite() && height.is_finite() {
+    Some((width, height))
+  } else {
+    None
+  }
+}
+
+fn positive_scale(scale: f64) -> f64 {
+  if scale.is_finite() && scale > 0.0 {
+    scale
+  } else {
+    1.0
+  }
 }
 
 fn chrome_attributes(

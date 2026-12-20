@@ -7,8 +7,8 @@ const window = new Yuzuko.Window({
 });
 
 const ctx = window.surface.getContext("2d")!;
-const width = window.clientWidth;
-const height = window.clientHeight;
+const width = window.innerWidth;
+const height = window.innerHeight;
 
 ctx.setTransform(window.devicePixelRatio, 0, 0, window.devicePixelRatio, 0, 0);
 ctx.fillStyle = "#141820";

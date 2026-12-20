@@ -65,7 +65,7 @@ test("writes the starter files", () => {
   );
   assert.match(
     files["main.ts"],
-    /paint\(context, window\.clientWidth, window\.clientHeight\)/,
+    /paint\(context, window\.innerWidth, window\.innerHeight\)/,
   );
   assert.match(files["main.ts"], /fillText\("Hello, Yuzuko!"/);
   assert.doesNotMatch(files["main.ts"], /new Yuzuko\.Window/);

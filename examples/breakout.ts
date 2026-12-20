@@ -6,8 +6,8 @@ const window = new Yuzuko.Window({
 
 const ctx = window.surface.getContext("2d")!;
 
-const width = window.clientWidth;
-const height = window.clientHeight;
+const width = window.innerWidth;
+const height = window.innerHeight;
 
 const PADDLE_W = 96;
 const PADDLE_H = 12;

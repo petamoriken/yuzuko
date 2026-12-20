@@ -311,7 +311,7 @@ win.addEventListener("pointerdown", (e) => {
 });
 
 win.addEventListener("compositionupdate", (e) => {
-  win.setCompositionCaret(24, win.clientHeight - 32, 200, 24);
+  win.setCompositionCaret(24, win.innerHeight - 32, 200, 24);
 });
 
 const tools = new Yuzuko.Window({ title: "tools", width: 400, height: 600 });
@@ -319,13 +319,14 @@ const tools = new Yuzuko.Window({ title: "tools", width: 400, height: 600 });
 
 The `fillRect` above is presented on the next turn of the event loop. `requestAnimationFrame` is how a later frame draws again.
 
-`Window` extends `EventTarget`, not `OffscreenCanvas`. `win.surface` is a `Yuzuko.WindowSurface`. It is not an `OffscreenCanvas` and cannot be transferred to a worker. It has the same drawing methods as `OffscreenCanvas`: `width`, `height`, `getContext`, `convertToBlob`, and `transferToImageBitmap`. `transferControlToOffscreen()` returns an `OffscreenCanvas` that presents in that window. Calling it again, or calling it after `getContext`, throws `InvalidStateError`. After it returns, drawing methods on the surface throw `InvalidStateError`. The returned canvas is what a worker receives. The constructor `width` and `height` are CSS pixels and default to 1280×720 when omitted. `x` and `y` are the frame's initial origin in CSS pixels. When both are omitted the window is centered on the primary monitor, or placed at `0, 0` when that monitor does not exist. If only one of `x` or `y` is set, the other is `0`. `resizable` defaults to `false` and can be assigned after creation. `decorations` and `active` are creation-only and default to `true`. `transparent` defaults to `false` and is creation-only. It asks the OS to composite the window's alpha. Unpainted pixels and the area outside the fitted bitmap are clear instead of black. `visible` defaults to `true`; `false` creates the window hidden. `maximized` defaults to `false`. `minWidth`, `minHeight`, `maxWidth`, and `maxHeight` limit the client size. An omitted edge is unset. Setting only one maximum uses 100000 CSS pixels for the other edge when telling the OS. `resizeTo` and `resizeBy` clamp into those limits. The initial `width` and `height` are clamped the same way. There is no `reload`. The constructor `title` is the initial OS title. `WindowSurface.title` reads and writes that title. `Window` has no `title` attribute.
+`Window` extends `EventTarget`, not `OffscreenCanvas`. `win.surface` is a `Yuzuko.WindowSurface`. It is not an `OffscreenCanvas` and cannot be transferred to a worker. It has the same drawing methods as `OffscreenCanvas`: `width`, `height`, `getContext`, `convertToBlob`, and `transferToImageBitmap`. `transferControlToOffscreen()` returns an `OffscreenCanvas` that presents in that window. Calling it again, or calling it after `getContext`, throws `InvalidStateError`. After it returns, drawing methods on the surface throw `InvalidStateError`. The returned canvas is what a worker receives. The constructor `width` and `height` are the viewport in CSS pixels, `innerWidth` and `innerHeight`, and default to 1280×720 when omitted. `x` and `y` are the frame's initial origin in CSS pixels. When both are omitted the window is centered on the primary monitor, or placed at `0, 0` when that monitor does not exist. If only one of `x` or `y` is set, the other is `0`. `resizable` defaults to `false` and can be assigned after creation. `decorations` and `active` are creation-only and default to `true`. `transparent` defaults to `false` and is creation-only. It asks the OS to composite the window's alpha. Unpainted pixels and the area outside the fitted bitmap are clear instead of black. `visible` defaults to `true`; `false` creates the window hidden. `maximized` defaults to `false`. `minWidth`, `minHeight`, `maxWidth`, and `maxHeight` limit the viewport. An omitted edge is unset. Setting only one maximum uses 100000 CSS pixels for the other edge when telling the OS. `resizeTo` and `resizeBy` clamp into those limits. The initial `width` and `height` are clamped the same way. There is no `reload`. The constructor `title` is the initial OS title. `WindowSurface.title` reads and writes that title. `Window` has no `title` attribute.
 
 | Member | Meaning |
 | --- | --- |
 | `surface` | The `WindowSurface` drawn inside this window. Its bitmap does not follow later window resizes |
 | `resizable` | Whether the OS window can be resized. The default is `false`. Assigning it updates the live window |
-| `clientWidth` / `clientHeight` | Window client size in CSS pixels |
+| `innerWidth` / `innerHeight` | Viewport size in CSS pixels. The constructor `width` and `height` set this size |
+| `outerWidth` / `outerHeight` | Frame size in CSS pixels, including the title bar and borders. A headless window reports the viewport. A closed window reports 0 |
 | `devicePixelRatio` | That window's winit scale factor |
 | `screen` | The `Screen` for the monitor this window is on. The same object on every read |
 | `surface.title` | OS window title. The constructor `title` sets the initial value. The default is `"yuzuko"` |
@@ -339,11 +340,11 @@ The `fillRect` above is presented on the next turn of the event loop. `requestAn
 | `active` | Whether the window is focused when it opens. Set only in the constructor. The default is `true` |
 | `maximized` | Whether the window opens maximized. Not fullscreen. The default is `false` |
 | `transparent` | Composite the window's alpha. Set only in the constructor. The default is `false` |
-| `minWidth` / `minHeight` | Minimum client size in CSS pixels. Unset when omitted |
-| `maxWidth` / `maxHeight` | Maximum client size in CSS pixels. Unset when omitted |
+| `minWidth` / `minHeight` | Minimum viewport size in CSS pixels. Unset when omitted |
+| `maxWidth` / `maxHeight` | Maximum viewport size in CSS pixels. Unset when omitted |
 | `requestAnimationFrame` / `cancelAnimationFrame` | Runs before this window's rendering update, at the refresh rate of the monitor that window is on. A Canvas 2D or `bitmaprenderer` change is presented on the next event-loop turn without this callback. After the window is closed, `requestAnimationFrame` returns `0` and does not queue a callback |
-| `resizeTo(width, height)` | Sets the client size in CSS pixels, clamped to `minWidth` / `maxWidth` and `minHeight` / `maxHeight`. Does not resize `surface` |
-| `resizeBy(x, y)` | Adds CSS pixels to the client size, with the same clamp. Does not resize `surface` |
+| `resizeTo(width, height)` | Sets the viewport size in CSS pixels, clamped to `minWidth` / `maxWidth` and `minHeight` / `maxHeight`. Does not resize `surface` |
+| `resizeBy(x, y)` | Adds CSS pixels to the viewport size, with the same clamp. Does not resize `surface` |
 | `moveTo(x, y)` / `moveBy(x, y)` | Move the frame in CSS pixels. Positive `y` is downward |
 | `show()` / `hide()` | Show or hide the OS window |
 | `focus()` | Focus this window |
@@ -366,7 +367,7 @@ The `fillRect` above is presented on the next turn of the event loop. `requestAn
 
 `WindowSurface.imageRendering` is `"auto"` by default. `"smooth"`, `"crisp-edges"`, and `"pixelated"` are the other values. Matching is case-insensitive. Any other value is ignored. `"auto"` and `"smooth"` sample bilinearly. `"crisp-edges"` samples the nearest pixel. `"pixelated"` scales to the nearest integer multiple with nearest-neighbor, then samples bilinearly to the final size. `"optimizeQuality"` is `"smooth"` and `"optimizeSpeed"` is `"pixelated"`. The property does not change a bitmap that is already the size of its fitted rectangle.
 
-`WindowSurface.visibilityState` is `"visible"` or `"hidden"`. It is a getter with no setter. In strict mode, assigning it throws `TypeError` and leaves the value unchanged. A classic script continues with the value unchanged. `clientWidth`, `clientHeight`, `devicePixelRatio`, `screen`, the screen and frame origins, `visible`, `decorations`, `active`, `transparent`, `maximized`, and the minimum and maximum sizes are the same kind of accessor on `Window`. `resizable`, `alwaysOnTop`, and `cursor` stay writable. `width`, `height`, `title`, `objectFit`, and `imageRendering` stay writable. A new surface is `"visible"`. `visibilitychange` fires on the surface when the value changes. It does not bubble and cannot be cancelled. The state follows whether that OS window is on screen: minimized, hidden, or fully covered is `"hidden"`. Losing focus does not hide the surface. Closing the window sets `"hidden"` and fires `visibilitychange` when the surface was visible. `requestAnimationFrame` keeps running while the surface is hidden.
+`WindowSurface.visibilityState` is `"visible"` or `"hidden"`. It is a getter with no setter. In strict mode, assigning it throws `TypeError` and leaves the value unchanged. A classic script continues with the value unchanged. `innerWidth`, `innerHeight`, `outerWidth`, `outerHeight`, `devicePixelRatio`, `screen`, the screen and frame origins, `visible`, `decorations`, `active`, `transparent`, `maximized`, and the minimum and maximum sizes are the same kind of accessor on `Window`. `resizable`, `alwaysOnTop`, and `cursor` stay writable. `width`, `height`, `title`, `objectFit`, and `imageRendering` stay writable. A new surface is `"visible"`. `visibilitychange` fires on the surface when the value changes. It does not bubble and cannot be cancelled. The state follows whether that OS window is on screen: minimized, hidden, or fully covered is `"hidden"`. Losing focus does not hide the surface. Closing the window sets `"hidden"` and fires `visibilitychange` when the surface was visible. `requestAnimationFrame` keeps running while the surface is hidden.
 
 `new OffscreenCanvas(w, h)` is a buffer with no window. `width` and `height` on an `OffscreenCanvas`, and the same attributes on a `WindowSurface`, are `[EnforceRange] unsigned long long`. A finite value is truncated toward zero. A non-finite value, or a value outside 0 through `2^53 - 1`, throws `TypeError`. Assigning either attribute reallocates that bitmap. On a `WindowSurface` the assignment does not change the window's CSS size. The initial surface bitmap is device pixels: `round(cssWidth * devicePixelRatio)` by `round(cssHeight * devicePixelRatio)`. On a 2x display a 1280×720 window starts with a 2560×1440 surface. `clientX`, `clientY`, `pageX`, `pageY`, `offsetX`, and `offsetY` are CSS pixels from the window's top-left, with `y` growing downward.
 
@@ -514,7 +515,7 @@ Windows installs a low-level keyboard hook while a lock is held and a window is 
 
 Linux calls `XGrabKeyboard` on an X11 window only when the list is empty, and only while that window is focused. A partial list does not grab. Wayland does not grab, so compositor shortcuts stay with the compositor. A failed grab still resolves `lock()`.
 
-Focus changes dispatch `focus` and `blur` as `FocusEvent`s on that `Yuzuko.Window`. They do not bubble or cancel, and `relatedTarget` is null. `WindowSurface` does not receive them. Resize and scale-factor changes dispatch `resize` on the window. Size is read from `clientWidth` and `clientHeight`.
+Focus changes dispatch `focus` and `blur` as `FocusEvent`s on that `Yuzuko.Window`. They do not bubble or cancel, and `relatedTarget` is null. `WindowSurface` does not receive them. Resize and scale-factor changes dispatch `resize` on the window. Size is read from `innerWidth` and `innerHeight`.
 
 ## Gamepad
 
@@ -890,7 +891,7 @@ The returned promise settles on a queued task. The snapshot is the published tre
 
 `ensureUpToDate()` has length 0. It returns a promise that resolves `undefined` after replacing that window's snapshot. Calling it on a value that is not a `ComputedAccessibleNode` rejects `TypeError` with `illegal invocation`. A closed window rejects `InvalidStateError` with `The window is closed.` A node that has left the tree keeps its object. After the next snapshot, its string and boolean properties are `null`, `focusable` is `false`, and its links are `null`. Property reads keep the previous snapshot until `ensureUpToDate()` or another `getComputedAccessibleNode()` for that window replaces it.
 
-The synthetic window node is in the snapshot. It is not an `AccessibleNode`. Its `role` is `"window"`, its `name` is the window title, including `""`, and its offsets are the client size in CSS pixels at `0`, `0`. Its `parent` and `offsetParent` are `null`. The author root's computed `parent` is that window node. Before a root is attached, the window node has no children.
+The synthetic window node is in the snapshot. It is not an `AccessibleNode`. Its `role` is `"window"`, its `name` is the window title, including `""`, and its offsets are the viewport in CSS pixels at `0`, `0`. Its `parent` and `offsetParent` are `null`. The author root's computed `parent` is that window node. Before a root is attached, the window node has no children.
 
 `role` is the published token, not the authored string. `generic`, `none`, `presentation`, an omitted role, and `""` are `"generic"`. `img` is `"image"`. `directory` is `"list"`. An unknown token is `"unknown"`. `textbox` stays `"textbox"`. `multiline` is `true` only when that text box is published as a multiline text input, and `null` otherwise. `name`, `description`, `roleDescription`, and `valueText` are the published strings, or `null` when omitted. An empty string stays `""`.
 

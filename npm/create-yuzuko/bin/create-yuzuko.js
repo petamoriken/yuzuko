@@ -39,7 +39,7 @@ export function paint(
 }
 
 window.requestAnimationFrame(() => {
-  paint(context, window.clientWidth, window.clientHeight);
+  paint(context, window.innerWidth, window.innerHeight);
 });
 `;
 

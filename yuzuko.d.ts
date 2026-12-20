@@ -2177,7 +2177,7 @@ declare namespace Yuzuko {
    * const win = new Yuzuko.Window({ title: "yuzuko", width: 1280, height: 720 });
    * const ctx = win.surface.getContext("2d")!;
    * ctx.fillStyle = "black";
-   * ctx.fillRect(0, 0, win.clientWidth, win.clientHeight);
+   * ctx.fillRect(0, 0, win.innerWidth, win.innerHeight);
    * ```
    */
   class Window extends EventTarget {
@@ -2203,11 +2203,25 @@ declare namespace Yuzuko {
      */
     resizable: boolean;
 
-    /** Client width in CSS pixels. */
-    readonly clientWidth: number;
+    /** Viewport width in CSS pixels. */
+    readonly innerWidth: number;
 
-    /** Client height in CSS pixels. */
-    readonly clientHeight: number;
+    /** Viewport height in CSS pixels. */
+    readonly innerHeight: number;
+
+    /**
+     * Frame width in CSS pixels, including the title bar and borders.
+     *
+     * A headless window reports the viewport width. A closed window reports `0`.
+     */
+    readonly outerWidth: number;
+
+    /**
+     * Frame height in CSS pixels, including the title bar and borders.
+     *
+     * A headless window reports the viewport height. A closed window reports `0`.
+     */
+    readonly outerHeight: number;
 
     /** This window's scale factor. */
     readonly devicePixelRatio: number;
@@ -2293,16 +2307,16 @@ declare namespace Yuzuko {
      */
     readonly transparent: boolean;
 
-    /** Minimum client width in CSS pixels, or `undefined` when unset. */
+    /** Minimum viewport width in CSS pixels, or `undefined` when unset. */
     readonly minWidth: number | undefined;
 
-    /** Minimum client height in CSS pixels, or `undefined` when unset. */
+    /** Minimum viewport height in CSS pixels, or `undefined` when unset. */
     readonly minHeight: number | undefined;
 
-    /** Maximum client width in CSS pixels, or `undefined` when unset. */
+    /** Maximum viewport width in CSS pixels, or `undefined` when unset. */
     readonly maxWidth: number | undefined;
 
-    /** Maximum client height in CSS pixels, or `undefined` when unset. */
+    /** Maximum viewport height in CSS pixels, or `undefined` when unset. */
     readonly maxHeight: number | undefined;
 
     /**
@@ -2376,7 +2390,7 @@ declare namespace Yuzuko {
     cancelAnimationFrame(handle: number): void;
 
     /**
-     * Sets the client size in CSS pixels.
+     * Sets the viewport size in CSS pixels.
      *
      * The size is clamped to the minimum and maximum. `surface` is not resized.
      *
@@ -2385,7 +2399,7 @@ declare namespace Yuzuko {
     resizeTo(width: number, height: number): void;
 
     /**
-     * Adds CSS pixels to the client size, with the same clamp as {@link Window.resizeTo}.
+     * Adds CSS pixels to the viewport size, with the same clamp as {@link Window.resizeTo}.
      *
      * @throws {@link DOMException} `InvalidStateError` when the window is closed.
      */

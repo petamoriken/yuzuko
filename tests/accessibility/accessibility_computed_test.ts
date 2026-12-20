@@ -210,14 +210,14 @@ Yuzuko.test("the computed tree is the published snapshot", async () => {
     assert(chrome.nextSibling === null, "chrome next");
     assert(chrome.offsetLeft === "0px", "chrome left");
     assert(chrome.offsetTop === "0px", "chrome top");
-    assert(window.clientWidth === 200, `clientWidth ${window.clientWidth}`);
-    assert(window.clientHeight === 100, `clientHeight ${window.clientHeight}`);
+    assert(window.innerWidth === 200, `innerWidth ${window.innerWidth}`);
+    assert(window.innerHeight === 100, `innerHeight ${window.innerHeight}`);
     assert(
-      chrome.offsetWidth === `${window.clientWidth}px`,
+      chrome.offsetWidth === `${window.innerWidth}px`,
       chrome.offsetWidth ?? "missing width",
     );
     assert(
-      chrome.offsetHeight === `${window.clientHeight}px`,
+      chrome.offsetHeight === `${window.innerHeight}px`,
       chrome.offsetHeight ?? "missing height",
     );
     assert(chrome.focusable === false, "chrome focusable");

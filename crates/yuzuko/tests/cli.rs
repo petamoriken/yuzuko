@@ -1260,7 +1260,7 @@ setTimeout(() => {
   setTimeout(() => {
     const moved = ctx.currentTime > t0 ? 1 : 0;
     console.log(
-      `hold ${lives} ${stamp} ${win.visible} ${win.clientWidth} ${ctx.state} ${previousWin()} ${orphan.visible} ${previousCtx()} ${fresh.state} ${moved}`,
+      `hold ${lives} ${stamp} ${win.visible} ${win.innerWidth} ${ctx.state} ${previousWin()} ${orphan.visible} ${previousCtx()} ${fresh.state} ${moved}`,
     );
   }, 200);
 }, 0);
@@ -1299,7 +1299,7 @@ setTimeout(() => {
   setTimeout(() => {
     const moved = ctx.currentTime > t0 ? 1 : 0;
     console.log(
-      `shell ${builtCount()} ${lives} ${stamp} ${win.visible} ${win.clientWidth} ${ctx.state} ${moved}`,
+      `shell ${builtCount()} ${lives} ${stamp} ${win.visible} ${win.innerWidth} ${ctx.state} ${moved}`,
     );
   }, 200);
 }, 0);

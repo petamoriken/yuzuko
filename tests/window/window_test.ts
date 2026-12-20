@@ -98,12 +98,20 @@ Yuzuko.test("OffscreenCanvas is a buffer and Window has a surface", () => {
       typeof window.title === "undefined",
       "no window title",
     );
-    assert(window.clientWidth === 200 && window.clientHeight === 100, "client");
+    assert(window.innerWidth === 200 && window.innerHeight === 100, "viewport");
+    assert(
+      !("clientWidth" in window) && !("clientHeight" in window),
+      "no client size",
+    );
+    assert(
+      window.outerWidth === 200 && window.outerHeight === 100,
+      "headless frame",
+    );
     assert(
       window.surface.width
-          === Math.round(window.clientWidth * window.devicePixelRatio)
+          === Math.round(window.innerWidth * window.devicePixelRatio)
         && window.surface.height
-          === Math.round(window.clientHeight * window.devicePixelRatio),
+          === Math.round(window.innerHeight * window.devicePixelRatio),
       "physical bitmap",
     );
     const ctx = window.surface.getContext("2d");
@@ -118,8 +126,12 @@ Yuzuko.test("OffscreenCanvas is a buffer and Window has a surface", () => {
     assert(window.cursor === "crosshair", "cursor case");
     window.resizeTo(180, 90);
     assert(
-      window.clientWidth === 180 && window.clientHeight === 90,
+      window.innerWidth === 180 && window.innerHeight === 90,
       "resizeTo",
+    );
+    assert(
+      window.outerWidth === 180 && window.outerHeight === 90,
+      "headless frame resize",
     );
     assert(
       window.surface.width === 200 && window.surface.height === 100,
@@ -922,6 +934,15 @@ Yuzuko.test("window geometry follows the frame and the client", () => {
       plain.innerX === plain.screenX && plain.innerY === plain.screenY,
       "inner",
     );
+    assert(
+      plain.innerWidth === 200 && plain.innerHeight === 100,
+      "viewport",
+    );
+    assert(
+      plain.outerWidth === plain.innerWidth
+        && plain.outerHeight === plain.innerHeight,
+      "headless frame",
+    );
     assert(plain.visible === true, "visible");
     assert(plain.alwaysOnTop === false, "alwaysOnTop default");
     assert(plain.decorations === true, "decorations default");
@@ -934,6 +955,11 @@ Yuzuko.test("window geometry follows the frame and the client", () => {
     try {
       assert(bare.decorations === false, "no decorations");
       assert(bare.transparent === true, "transparent");
+      assert(
+        bare.outerWidth === bare.innerWidth
+          && bare.outerHeight === bare.innerHeight,
+        "bare frame",
+      );
     } finally {
       bare.close();
     }
@@ -977,7 +1003,7 @@ Yuzuko.test("window geometry follows the frame and the client", () => {
     assert(window.outerX === 15 && window.outerY === 16, "moveBy");
     window.resizeBy(8, -10);
     assert(
-      window.clientWidth === 208 && window.clientHeight === 90,
+      window.innerWidth === 208 && window.innerHeight === 90,
       "resizeBy",
     );
     assert(
@@ -1027,7 +1053,7 @@ Yuzuko.test("window geometry follows the frame and the client", () => {
       assert(limited.visible === false, "starts hidden");
       assert(limited.maximized === true, "maximized");
       assert(
-        limited.clientWidth === 80 && limited.clientHeight === 40,
+        limited.innerWidth === 80 && limited.innerHeight === 40,
         "opened inside min",
       );
       assert(limited.minWidth === 80 && limited.minHeight === 40, "min");
@@ -1038,12 +1064,12 @@ Yuzuko.test("window geometry follows the frame and the client", () => {
       );
       limited.resizeTo(10, 500);
       assert(
-        limited.clientWidth === 80 && limited.clientHeight === 300,
+        limited.innerWidth === 80 && limited.innerHeight === 300,
         "clamped",
       );
       limited.resizeBy(1000, -1000);
       assert(
-        limited.clientWidth === 400 && limited.clientHeight === 40,
+        limited.innerWidth === 400 && limited.innerHeight === 40,
         "clamped by",
       );
       limited.show();
@@ -1059,7 +1085,7 @@ Yuzuko.test("window geometry follows the frame and the client", () => {
       );
       wide.resizeTo(10, 10);
       assert(
-        wide.clientWidth === 60 && wide.clientHeight === 10,
+        wide.innerWidth === 60 && wide.innerHeight === 10,
         "width floor",
       );
     } finally {
@@ -1085,6 +1111,11 @@ Yuzuko.test("window geometry follows the frame and the client", () => {
   }
   assert(closed, "closed move");
   assert(window.screenX === 0 && window.outerY === 0, "closed origin");
+  assert(
+    window.innerWidth === 208 && window.innerHeight === 90,
+    "closed viewport",
+  );
+  assert(window.outerWidth === 0 && window.outerHeight === 0, "closed frame");
   assert(window.visible === false, "closed visible");
 });
 

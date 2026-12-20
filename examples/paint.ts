@@ -119,8 +119,8 @@ window.addEventListener("keydown", (event) => {
 window.requestAnimationFrame(function frame() {
   window.requestAnimationFrame(frame);
 
-  const width = window.clientWidth;
-  const height = window.clientHeight;
+  const width = window.innerWidth;
+  const height = window.innerHeight;
 
   ctx.reset();
   ctx.setTransform(

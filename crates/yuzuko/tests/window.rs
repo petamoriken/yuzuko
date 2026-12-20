@@ -211,6 +211,22 @@ fn opens_an_os_window() {
   let stdout = text(&output.stdout);
   let mut lines = stdout.lines();
   assert_eq!(lines.next(), Some("320x200"), "{stdout}");
+  let frame = lines.next().unwrap_or("");
+  let mut frame_parts = frame.split('x');
+  let outer_w: f64 = frame_parts.next().unwrap_or("").parse().unwrap_or(-1.0);
+  let outer_h: f64 = frame_parts.next().unwrap_or("").parse().unwrap_or(-1.0);
+  assert!(outer_w + 0.5 >= 320.0 && outer_h + 0.5 >= 200.0, "{stdout}");
+  // A decorated window is taller than its viewport by the title bar.
+  #[cfg(any(target_os = "macos", target_os = "windows"))]
+  assert!(outer_h > 208.0, "title bar\n{stdout}");
+  let bare = lines.next().unwrap_or("");
+  let mut bare_parts = bare.split(',');
+  let bare_w: f64 = bare_parts.next().unwrap_or("").parse().unwrap_or(99.0);
+  let bare_h: f64 = bare_parts.next().unwrap_or("").parse().unwrap_or(99.0);
+  assert!(
+    bare_w.abs() < 1.5 && bare_h.abs() < 1.5,
+    "undecorated frame\n{stdout}"
+  );
   let surface = lines.next().unwrap_or("");
   let physical = lines.next().unwrap_or("");
   assert_eq!(surface, physical, "{stdout}");
@@ -230,6 +246,14 @@ fn opens_an_os_window() {
   assert_eq!(lines.next(), Some("false"), "{stdout}");
   assert_eq!(lines.next(), Some("true"), "{stdout}");
   assert_eq!(lines.next(), Some("330x180"), "{stdout}");
+  let grown = lines.next().unwrap_or("");
+  let mut grown_parts = grown.split(',');
+  let grown_w: f64 = grown_parts.next().unwrap_or("").parse().unwrap_or(99.0);
+  let grown_h: f64 = grown_parts.next().unwrap_or("").parse().unwrap_or(99.0);
+  assert!(
+    (grown_w - 10.0).abs() < 1.5 && (grown_h + 20.0).abs() < 1.5,
+    "frame follows the viewport\n{stdout}"
+  );
   assert!(stdout.contains("window-closed\n"), "{stdout}");
 }
 
