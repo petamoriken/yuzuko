@@ -3806,7 +3806,11 @@ fn render_buffer_source(
       channel[index] = interpolate(data, play.position);
     }
     play.position += step;
-    play.played += 1.0;
+    // `duration` is context frames of buffer content. The computed playback
+    // rate, including detune, advances that budget.
+    if speed.is_finite() {
+      play.played += speed;
+    }
     if duration_done(&play) {
       stop = true;
     }
