@@ -240,6 +240,7 @@ pub fn run_file_sandboxed(
       if let Some(sandbox) = &sandbox {
         host::set_sandbox_dir(sandbox);
       }
+      modules::note_program_entry(&path);
       let module = modules::compile_entry(scope, &path)?;
       let module = v8::Local::new(scope, module);
       let value = instantiate_and_evaluate(scope, module)?;
@@ -426,6 +427,7 @@ fn run_entry(
   scope: &mut v8::PinScope,
   path: &Path,
 ) -> Result<(), RuntimeError> {
+  modules::note_program_entry(path);
   let module = modules::compile_entry(scope, path)?;
   let module = v8::Local::new(scope, module);
   let value = instantiate_and_evaluate(scope, module)?;
@@ -438,6 +440,7 @@ fn reload_entry(
   changed: &Path,
   clear_screen: bool,
 ) -> Result<(), RuntimeError> {
+  modules::note_program_entry(entry);
   let plan = modules::plan_reload(scope, changed, entry);
   let previous = host::module_generation();
   let next = previous + 1;
@@ -1045,6 +1048,10 @@ pub(crate) fn run_worker_isolate(
         let path = loaded.path.ok_or_else(|| {
           RuntimeError::message("A module worker needs a file path".to_string())
         })?;
+        // Record this worker's graph before it evaluates. Files it imports
+        // are then part of the program, including files the entry never
+        // imports. The worker script itself was already a read check.
+        modules::note_worker_entry(&path);
         let module = modules::compile_entry(scope, &path)?;
         let module = v8::Local::new(scope, module);
         match instantiate_and_evaluate(scope, module) {
@@ -1300,6 +1307,7 @@ fn run_test_file(
     |_| {},
     |scope| {
       host::set_file_root(path);
+      modules::note_program_entry(path);
       let module = modules::compile_entry(scope, path)?;
       let module = v8::Local::new(scope, module);
       let value = instantiate_and_evaluate(scope, module)?;

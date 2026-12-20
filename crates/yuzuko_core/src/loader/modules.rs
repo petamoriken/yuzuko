@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Mutex;
 use std::time::SystemTime;
 
 use oxc_resolver::{
@@ -277,7 +278,12 @@ fn compile_path<'a>(
   // `type` selects a raw module, including `{ type: "json" }` on a file
   // that is then parsed as a script. JavaScript and WebAssembly evaluation
   // imports stay ungated when every resolved form is that kind of file.
-  let granted = matches!(attributes, Some("text" | "bytes" | "json"));
+  // Text, bytes, and json of a file in a recorded module graph are part
+  // of the program. `{ type: "json" }` on a non-json file is included:
+  // that file is already in the graph, and it is then parsed as a script.
+  let graph =
+    matches!(attributes, Some("text" | "bytes" | "json")) && graph_allows(path);
+  let granted = matches!(attributes, Some("text" | "bytes" | "json")) && !graph;
   if granted {
     permit_module_read(gate)?;
   }
@@ -287,8 +293,9 @@ fn compile_path<'a>(
   // `type` wins over the extension, so `file.wasm` with `{ type: "text" }`
   // is the file text and `file.json` with `{ type: "bytes" }` is the raw bytes.
   let raw = ModuleRead {
-    granted: true,
+    granted: !graph,
     kind: None,
+    graph,
   };
   if kind == ModuleRecordKind::Text {
     let bytes = read_module(path, gate, raw)?;
@@ -317,6 +324,7 @@ fn compile_path<'a>(
     ModuleRead {
       granted,
       kind: Some(eval),
+      graph,
     },
   )?;
   match eval {
@@ -346,6 +354,10 @@ struct ModuleRead {
   granted: bool,
   /// An ungated evaluation import needs the file to be this kind.
   kind: Option<EvalKind>,
+  /// A text, bytes, or json file in a recorded module graph. The opened
+  /// file is read without a read check only when it is still one of those
+  /// files.
+  graph: bool,
 }
 
 /// Opens `path` once, checks the opened file, and reads it from that
@@ -372,7 +384,15 @@ fn read_module(
       _ => {}
     }
   }
-  if check.granted && !open {
+  // A graph file is exempt only while the descriptor still names that file.
+  // A symlink swapped onto another file falls through to the read check.
+  let graph_file = check.graph
+    && real
+      .as_ref()
+      .ok()
+      .is_some_and(|opened| graph_allows(opened));
+  let needs_grant = !open && ((check.graph && !graph_file) || check.granted);
+  if needs_grant {
     let real = real.as_ref().map_err(|_| denied())?;
     match crate::permissions::path_is_granted(false, real) {
       Ok(true) => {}
@@ -877,6 +897,7 @@ fn load_source<'a>(
         let check = ModuleRead {
           granted: false,
           kind: Some(EvalKind::Wasm),
+          graph: false,
         };
         let bytes = read_module(&path, &path, check)?;
         crate::loader::wasm_module::source_object(scope, &url, &bytes)
@@ -1981,6 +2002,141 @@ pub fn file_url(path: &Path) -> Result<String, RuntimeError> {
     })
 }
 
+/// Files whose text, bytes, and json imports are part of the program.
+///
+/// `entry` is the program entry. `workers` are module workers that have
+/// been recorded. `paths` holds the canonical files in those graphs.
+/// `generation` increases when the roots change, so a walk that is still
+/// running does not publish over a newer set. The walk stays outside the
+/// lock. `paths` is empty when no policy is installed, because that
+/// process does not check read.
+struct GraphAllow {
+  generation: u64,
+  entry: Option<PathBuf>,
+  workers: Vec<PathBuf>,
+  paths: HashSet<PathBuf>,
+}
+
+impl GraphAllow {
+  fn empty() -> Self {
+    Self {
+      generation: 0,
+      entry: None,
+      workers: Vec::new(),
+      paths: HashSet::new(),
+    }
+  }
+}
+
+static GRAPH_ALLOW: Mutex<Option<GraphAllow>> = Mutex::new(None);
+
+fn graph_lock() -> std::sync::MutexGuard<'static, Option<GraphAllow>> {
+  GRAPH_ALLOW
+    .lock()
+    .unwrap_or_else(|error| error.into_inner())
+}
+
+/// Records the module graph of the program entry `path`.
+///
+/// Call this before the entry evaluates. Text, bytes, and json imports of
+/// those files then skip the read check. A later call, including a hot
+/// reload, records the entry again and keeps every module worker already
+/// recorded. The walk matches [`module_graph`] and keeps files it could
+/// resolve when another edge cannot.
+pub(crate) fn note_program_entry(path: &Path) {
+  if crate::permissions::permissions_are_open() {
+    *graph_lock() = Some(GraphAllow::empty());
+    return;
+  }
+  let entry = graph_key(path);
+  {
+    let mut allow = graph_lock();
+    let slot = allow.get_or_insert_with(GraphAllow::empty);
+    slot.entry = Some(entry);
+    slot.generation = slot.generation.wrapping_add(1);
+  }
+  rebuild_graph();
+}
+
+/// Records the module graph of a module worker before that worker evaluates.
+///
+/// The worker's files are added to the files already recorded. A file
+/// imported only from the worker then skips the read check. Noting the
+/// entry again does not drop these files.
+pub(crate) fn note_worker_entry(path: &Path) {
+  if crate::permissions::permissions_are_open() {
+    return;
+  }
+  let worker = graph_key(path);
+  {
+    let mut allow = graph_lock();
+    let slot = allow.get_or_insert_with(GraphAllow::empty);
+    if !slot.workers.contains(&worker) {
+      slot.workers.push(worker);
+    }
+    slot.generation = slot.generation.wrapping_add(1);
+  }
+  rebuild_graph();
+}
+
+/// Publishes the graphs for the roots currently stored.
+///
+/// The filesystem walk runs outside the lock. When a worker starts, or the
+/// entry is noted again, during that walk, the generation no longer matches
+/// and this walks the newer roots instead of publishing the stale set.
+fn rebuild_graph() {
+  loop {
+    let (entry, workers, seen) = {
+      let allow = graph_lock();
+      let Some(slot) = allow.as_ref() else {
+        return;
+      };
+      (slot.entry.clone(), slot.workers.clone(), slot.generation)
+    };
+    let mut paths = HashSet::new();
+    if let Some(entry) = &entry {
+      paths.extend(program_graph_keys(entry));
+    }
+    for worker in &workers {
+      paths.extend(program_graph_keys(worker));
+    }
+    let mut allow = graph_lock();
+    let Some(slot) = allow.as_mut() else {
+      return;
+    };
+    if slot.generation != seen {
+      continue;
+    }
+    slot.paths = paths;
+    return;
+  }
+}
+
+fn program_graph_keys(entry: &Path) -> HashSet<PathBuf> {
+  collect_module_graph(entry, false)
+    .unwrap_or_default()
+    .into_iter()
+    .map(|path| graph_key(&path))
+    .collect()
+}
+
+/// The canonical file `path` names now. A missing file keeps its absolute
+/// spelling, so a path that was not there at startup does not match a key
+/// recorded for a different file.
+fn graph_key(path: &Path) -> PathBuf {
+  if let Ok(canonical) = canonicalize(path) {
+    return canonical;
+  }
+  absolute(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn graph_allows(path: &Path) -> bool {
+  let key = graph_key(path);
+  graph_lock()
+    .as_ref()
+    .is_some_and(|allow| allow.paths.contains(&key))
+}
+
 /// Files in the module graph of `entry`, including `entry`.
 ///
 /// Static imports and re-exports are followed, including `import defer`
@@ -1994,6 +2150,15 @@ pub fn file_url(path: &Path) -> Result<String, RuntimeError> {
 /// `.toString()`. A dynamic specifier that does not resolve is left out.
 /// A computed specifier and a `Worker` URL are left out.
 pub fn module_graph(entry: &Path) -> Result<Vec<PathBuf>, RuntimeError> {
+  collect_module_graph(entry, true)
+}
+
+/// `strict` reports a static import that does not resolve. The permission
+/// walk passes `false` so one missing edge does not drop the other files.
+fn collect_module_graph(
+  entry: &Path,
+  strict: bool,
+) -> Result<Vec<PathBuf>, RuntimeError> {
   let entry = absolute(entry)?;
   let resolver = resolver();
   let mut pending = vec![(entry, true)];
@@ -2011,10 +2176,22 @@ pub fn module_graph(entry: &Path) -> Result<Vec<PathBuf>, RuntimeError> {
     if !matches!(extension, "js" | "mjs" | "cjs" | "ts" | "mts") {
       continue;
     }
-    let source = fs::read_to_string(&path).map_err(|error| {
-      RuntimeError::message(format!("{}: {error}", path.display()))
-    })?;
-    for edge in graph::edges(&path, &source)? {
+    let source = match fs::read_to_string(&path) {
+      Ok(source) => source,
+      Err(error) if strict => {
+        return Err(RuntimeError::message(format!(
+          "{}: {error}",
+          path.display()
+        )));
+      }
+      Err(_) => continue,
+    };
+    let edges = match graph::edges(&path, &source) {
+      Ok(edges) => edges,
+      Err(error) if strict => return Err(error),
+      Err(_) => continue,
+    };
+    for edge in edges {
       match resolve_with(&resolver, &path, &edge.specifier) {
         Ok(resolved) => {
           if edge.dynamic && !resolved.is_file() {
@@ -2022,7 +2199,7 @@ pub fn module_graph(entry: &Path) -> Result<Vec<PathBuf>, RuntimeError> {
           }
           pending.push((resolved, edge.parse));
         }
-        Err(_) if edge.dynamic => {}
+        Err(_) if edge.dynamic || !strict => {}
         Err(error) => return Err(error),
       }
     }
@@ -2955,6 +3132,195 @@ import("./missing-dynamic.js", { with: { type: "text" } });
     );
     let error = module_graph(&dir.0.join("entry.ts")).unwrap_err();
     assert!(error.to_string().contains("missing.ts"), "{error}");
+  }
+
+  #[test]
+  fn a_lenient_graph_keeps_text_when_a_static_import_is_missing() {
+    let dir = scratch();
+    write(
+      &dir.0,
+      "entry.ts",
+      "import \"./note.txt\" with { type: \"text\" };\n\
+       import \"./missing.ts\";\n",
+    );
+    write(&dir.0, "note.txt", "hi\n");
+    let files =
+      super::collect_module_graph(&dir.0.join("entry.ts"), false).unwrap();
+    let mut names: Vec<_> = files
+      .iter()
+      .map(|path| path.file_name().unwrap().to_str().unwrap().to_string())
+      .collect();
+    names.sort();
+    assert_eq!(names, ["entry.ts", "note.txt"]);
+  }
+
+  /// The graph records the file the symlink named at startup. Opening the
+  /// link after it points somewhere else is a read check.
+  #[cfg(unix)]
+  #[test]
+  fn graph_text_read_rejects_a_swapped_symlink() {
+    if std::env::var_os("YUZUKO_GRAPH_SWAP").is_some() {
+      graph_text_swap_child();
+      return;
+    }
+    let marker = std::env::temp_dir().join(format!(
+      "yuzuko-graph-swap-{}-{}",
+      std::process::id(),
+      std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos()
+    ));
+    let _ = fs::remove_file(&marker);
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+      .env("YUZUKO_GRAPH_SWAP", &marker)
+      .args([
+        "--exact",
+        "loader::modules::graph_tests::graph_text_read_rejects_a_swapped_symlink",
+        "--test-threads",
+        "1",
+      ])
+      .status()
+      .unwrap();
+    assert!(status.success(), "{status}");
+    assert!(marker.is_file(), "the swap child did not run");
+    let _ = fs::remove_file(&marker);
+  }
+
+  #[cfg(unix)]
+  fn graph_text_swap_child() {
+    let marker = std::env::var_os("YUZUKO_GRAPH_SWAP").unwrap();
+    let dir = scratch();
+    let root = &dir.0;
+    let inside = root.join("inside.txt");
+    let secret = root.join("secret.txt");
+    fs::write(&inside, b"INSIDE").unwrap();
+    fs::write(&secret, b"OUTSIDE").unwrap();
+    let link = root.join("link.txt");
+    std::os::unix::fs::symlink(&inside, &link).unwrap();
+    let inside_json = root.join("inside.json");
+    let secret_json = root.join("secret.json");
+    fs::write(&inside_json, b"{\"ok\":true}").unwrap();
+    fs::write(&secret_json, b"{\"leak\":\"OUTSIDE\"}").unwrap();
+    let json_link = root.join("link.json");
+    std::os::unix::fs::symlink(&inside_json, &json_link).unwrap();
+    write(
+      root,
+      "entry.ts",
+      "import value from \"./link.txt\" with { type: \"text\" };\n\
+       import data from \"./link.json\" with { type: \"json\" };\n\
+       console.log(value);\n",
+    );
+    let spec = crate::permissions::PermissionSpec::default();
+    crate::permissions::install_permissions(&spec, root).unwrap();
+    super::note_program_entry(&root.join("entry.ts"));
+    let check = super::ModuleRead {
+      granted: false,
+      kind: None,
+      graph: true,
+    };
+    let bytes = super::read_module(&link, &link, check).unwrap();
+    assert_eq!(bytes, b"INSIDE");
+    fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&secret, &link).unwrap();
+    let error = super::read_module(&link, &link, check).unwrap_err();
+    assert_eq!(error.dom_name.as_deref(), Some("NotCapable"));
+    assert!(!error.message.contains("OUTSIDE"), "{}", error.message);
+    let json_check = super::ModuleRead {
+      granted: false,
+      kind: Some(super::EvalKind::Json),
+      graph: true,
+    };
+    let bytes = super::read_module(&json_link, &json_link, json_check).unwrap();
+    assert_eq!(bytes, b"{\"ok\":true}");
+    fs::remove_file(&json_link).unwrap();
+    std::os::unix::fs::symlink(&secret_json, &json_link).unwrap();
+    let error =
+      super::read_module(&json_link, &json_link, json_check).unwrap_err();
+    assert_eq!(error.dom_name.as_deref(), Some("NotCapable"));
+    assert!(!error.message.contains("OUTSIDE"), "{}", error.message);
+    fs::write(&marker, b"ok").unwrap();
+  }
+
+  /// Replacing the entry graph keeps module workers already recorded and
+  /// drops files that belonged only to the previous entry.
+  #[test]
+  fn a_worker_graph_survives_replacing_the_entry() {
+    if std::env::var_os("YUZUKO_GRAPH_KEEP").is_some() {
+      worker_graph_child();
+      return;
+    }
+    let marker = std::env::temp_dir().join(format!(
+      "yuzuko-graph-keep-{}-{}",
+      std::process::id(),
+      std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos()
+    ));
+    let _ = fs::remove_file(&marker);
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+      .env("YUZUKO_GRAPH_KEEP", &marker)
+      .args([
+        "--exact",
+        "loader::modules::graph_tests::a_worker_graph_survives_replacing_the_entry",
+        "--test-threads",
+        "1",
+      ])
+      .status()
+      .unwrap();
+    assert!(status.success(), "{status}");
+    assert!(marker.is_file(), "the worker-graph child did not run");
+    let _ = fs::remove_file(&marker);
+  }
+
+  fn worker_graph_child() {
+    let marker = std::env::var_os("YUZUKO_GRAPH_KEEP").unwrap();
+    let dir = scratch();
+    let root = &dir.0;
+    write(
+      root,
+      "entry.ts",
+      "import \"./entry.txt\" with { type: \"text\" };\n",
+    );
+    write(root, "entry.txt", "entry\n");
+    write(
+      root,
+      "worker.ts",
+      "import \"./worker.txt\" with { type: \"text\" };\n\
+       import data from \"./worker.json\" with { type: \"json\" };\n\
+       const name = \"./computed.txt\";\n\
+       import(name, { with: { type: \"text\" } });\n",
+    );
+    write(root, "worker.txt", "worker\n");
+    write(root, "worker.json", "{}\n");
+    write(root, "computed.txt", "computed\n");
+    write(
+      root,
+      "next.ts",
+      "import \"./next.txt\" with { type: \"text\" };\n",
+    );
+    write(root, "next.txt", "next\n");
+    let spec = crate::permissions::PermissionSpec::default();
+    crate::permissions::install_permissions(&spec, root).unwrap();
+    let allows = |name: &str| super::graph_allows(&root.join(name));
+    super::note_program_entry(&root.join("entry.ts"));
+    assert!(allows("entry.txt"));
+    assert!(!allows("worker.txt"));
+    super::note_worker_entry(&root.join("worker.ts"));
+    assert!(allows("entry.txt"));
+    assert!(allows("worker.txt"));
+    assert!(allows("worker.json"));
+    assert!(!allows("computed.txt"));
+    super::note_worker_entry(&root.join("worker.ts"));
+    assert!(allows("worker.txt"));
+    super::note_program_entry(&root.join("next.ts"));
+    assert!(allows("next.txt"));
+    assert!(allows("worker.txt"));
+    assert!(allows("worker.json"));
+    assert!(!allows("entry.txt"));
+    assert!(!allows("computed.txt"));
+    fs::write(&marker, b"ok").unwrap();
   }
 }
 

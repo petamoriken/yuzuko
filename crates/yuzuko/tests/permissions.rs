@@ -1782,6 +1782,232 @@ console.log("bytes:" + JSON.stringify(new TextDecoder().decode(bytes.default)));
   );
 }
 
+/// Text, bytes, and json files a recorded module graph can see are part of
+/// the program. A computed specifier, and a file reached only through a
+/// computed import, stay read checks.
+#[test]
+fn graph_text_and_bytes_imports_skip_read() {
+  let dir = scratch("graph-raw");
+  write(&dir.join("note.txt"), "NOTE-TEXT");
+  write(&dir.join("late.txt"), "LATE-TEXT");
+  write(&dir.join("defer.txt"), "DEFER-BYTES");
+  write(&dir.join("secret.txt"), "CANARY-SECRET");
+  write(&dir.join("data.json"), "{\"token\":\"CANARY-JSON\"}\n");
+  write(&dir.join("other.json"), "{\"token\":\"CANARY-OTHER\"}\n");
+  write(&dir.join("marked.ts"), "export const token = \"MARKED\";\n");
+  write(
+    &dir.join("hidden.ts"),
+    "export const token = \"CANARY-HIDDEN\";\n",
+  );
+  write(&dir.join("plugin.txt"), "CANARY-PLUGIN");
+  write(
+    &dir.join("plugin.ts"),
+    "import leaked from \"./plugin.txt\" with { type: \"text\" };\n\
+     console.log(\"plugin-body:\" + leaked);\n",
+  );
+  write(
+    &dir.join("main.ts"),
+    r#"import note from "./note.txt" with { type: "text" };
+import noteBytes from "./note.txt" with { type: "bytes" };
+console.log("text:" + note);
+console.log("bytes:" + new TextDecoder().decode(noteBytes));
+const late = await import("./late.txt", { with: { type: "text" } });
+console.log("late:" + late.default);
+const deferred = await import.defer("./defer.txt", {
+  with: { type: "bytes" },
+});
+console.log("defer:" + new TextDecoder().decode(deferred.default));
+const noteUrl = "./note.txt";
+const again = await import(noteUrl, { with: { type: "text" } });
+console.log("again:" + again.default);
+const secretUrl = "./secret.txt";
+try {
+  const secret = await import(secretUrl, { with: { type: "text" } });
+  console.log("secret:" + secret.default);
+} catch (error) {
+  console.log("secret:" + error.name);
+}
+const data = await import("./data.json", { with: { type: "json" } });
+console.log("json:" + JSON.stringify(data.default));
+const marked = await import("./marked.ts", { with: { type: "json" } });
+console.log("marked:" + marked.token);
+const otherUrl = "./other.json";
+try {
+  const other = await import(otherUrl, { with: { type: "json" } });
+  console.log("other:" + JSON.stringify(other.default));
+} catch (error) {
+  console.log("other:" + error.name);
+}
+const hiddenUrl = "./hidden.ts";
+try {
+  const hidden = await import(hiddenUrl, { with: { type: "json" } });
+  console.log("hidden:" + hidden.token);
+} catch (error) {
+  console.log("hidden:" + error.name);
+}
+const pluginUrl = "./plugin.ts";
+try {
+  await import(pluginUrl);
+  console.log("plugin:loaded");
+} catch (error) {
+  console.log("plugin:" + error.name);
+}
+try {
+  await Yuzuko.readTextFile("note.txt");
+  console.log("fs:read");
+} catch (error) {
+  console.log("fs:" + error.name);
+}
+"#,
+  );
+  let expected = "\
+text:NOTE-TEXT
+bytes:NOTE-TEXT
+late:LATE-TEXT
+defer:DEFER-BYTES
+again:NOTE-TEXT
+secret:NotCapable
+json:{\"token\":\"CANARY-JSON\"}
+marked:MARKED
+other:NotCapable
+hidden:NotCapable
+plugin:NotCapable
+fs:NotCapable
+";
+  let open = run(&dir, &["run", "--no-prompt", "main.ts"]);
+  assert_eq!(open.status.code(), Some(0), "{}", text(&open.stderr));
+  assert_eq!(text(&open.stdout), expected);
+  assert_quiet_canaries(&text(&open.stdout));
+  let denied = run(&dir, &["run", "--no-prompt", "--deny-read", "main.ts"]);
+  assert_eq!(denied.status.code(), Some(0), "{}", text(&denied.stderr));
+  assert_eq!(text(&denied.stdout), expected);
+  assert_quiet_canaries(&text(&denied.stdout));
+}
+
+fn assert_quiet_canaries(stdout: &str) {
+  for canary in [
+    "CANARY-SECRET",
+    "CANARY-PLUGIN",
+    "CANARY-OTHER",
+    "CANARY-HIDDEN",
+  ] {
+    assert!(!stdout.contains(canary), "{canary} in {stdout}");
+  }
+}
+
+/// A module worker records its graph before it evaluates. Files imported
+/// only from that worker skip read, and `--deny-read` does not apply to
+/// them. A computed specifier in the worker, and a classic worker, stay
+/// read checks. The worker script itself still requires read.
+#[test]
+fn a_worker_reads_graph_text_without_a_read_grant() {
+  let dir = scratch("graph-worker");
+  write(&dir.join("shared.txt"), "SHARED-TEXT");
+  write(&dir.join("private.txt"), "CANARY-PRIVATE");
+  write(&dir.join("private.bin"), "CANARY-BYTES");
+  write(&dir.join("only.json"), "{\"token\":\"ONLY-JSON\"}\n");
+  write(&dir.join("secret.txt"), "CANARY-SECRET");
+  write(&dir.join("nest.txt"), "CANARY-NEST");
+  write(&dir.join("classic.txt"), "CANARY-CLASSIC");
+  write(
+    &dir.join("child.ts"),
+    "import nest from \"./nest.txt\" with { type: \"text\" };\n\
+     postMessage(nest);\n",
+  );
+  write(
+    &dir.join("classic.js"),
+    "import(\"./classic.txt\", { with: { type: \"text\" } }).then(\n\
+     (mod) => postMessage(mod.default),\n\
+     (error) => postMessage(error.name),\n\
+     );\n",
+  );
+  write(
+    &dir.join("worker.ts"),
+    r#"import shared from "./shared.txt" with { type: "text" };
+import data from "./only.json" with { type: "json" };
+const text = await import("./private.txt", { with: { type: "text" } });
+const bytes = await import("./private.bin", { with: { type: "bytes" } });
+let secret = "none";
+try {
+  const secretUrl = "./secret.txt";
+  const mod = await import(secretUrl, { with: { type: "text" } });
+  secret = mod.default;
+} catch (error) {
+  secret = error.name;
+}
+const child = new Worker(new URL("./child.ts", import.meta.url), {
+  type: "module",
+});
+const nest = await new Promise((resolve) => {
+  child.onmessage = (event) => resolve(String(event.data));
+  child.onerror = (event) => resolve("err:" + event.message);
+});
+child.terminate();
+const classic = new Worker(new URL("./classic.js", import.meta.url));
+const classicResult = await new Promise((resolve) => {
+  classic.onmessage = (event) => resolve(String(event.data));
+  classic.onerror = (event) => resolve("err:" + event.message);
+});
+classic.terminate();
+postMessage(
+  [
+    shared,
+    text.default,
+    new TextDecoder().decode(bytes.default),
+    JSON.stringify(data),
+    secret,
+    nest,
+    classicResult,
+  ].join("|"),
+);
+"#,
+  );
+  write(
+    &dir.join("main.ts"),
+    r#"import shared from "./shared.txt" with { type: "text" };
+const worker = new Worker(new URL("./worker.ts", import.meta.url), {
+  type: "module",
+});
+const result = await new Promise((resolve) => {
+  worker.onmessage = (event) => resolve("msg:" + event.data);
+  worker.onerror = (event) => resolve("err:" + event.message);
+});
+const privateUrl = "./private.txt";
+let later = "none";
+try {
+  const mod = await import(privateUrl, { with: { type: "text" } });
+  later = mod.default;
+} catch (error) {
+  later = error.name;
+}
+console.log("main:" + shared);
+console.log(result);
+console.log("later:" + later);
+worker.terminate();
+"#,
+  );
+  let output = run(
+    &dir,
+    &[
+      "run",
+      "--no-prompt",
+      "--allow-read=worker.ts,child.ts,classic.js",
+      "--deny-read=shared.txt,private.txt,private.bin,only.json,secret.txt,nest.txt,classic.txt",
+      "main.ts",
+    ],
+  );
+  assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+  let stdout = text(&output.stdout);
+  assert_eq!(
+    stdout,
+    "main:SHARED-TEXT\n\
+     msg:SHARED-TEXT|CANARY-PRIVATE|CANARY-BYTES|{\"token\":\"ONLY-JSON\"}|NotCapable|CANARY-NEST|NotCapable\n\
+     later:CANARY-PRIVATE\n"
+  );
+  assert!(!stdout.contains("CANARY-SECRET"), "{stdout}");
+  assert!(!stdout.contains("CANARY-CLASSIC"), "{stdout}");
+}
+
 #[test]
 fn a_file_worker_requires_read() {
   let dir = scratch("file-worker");
