@@ -1260,6 +1260,47 @@ fn sort_events(events: &mut [AutomationEvent]) {
   });
 }
 
+/// A linear ramp rendered into audio is `v1 + (v2 - v1) * x` in single
+/// precision. The multiply happens before the add, which is the same order
+/// as a `ConstantSource` offset added to the parameter's intrinsic value.
+fn linear_rendered(events: &[AutomationEvent], time: f64) -> Option<f64> {
+  if events.is_empty() || time < events[0].time {
+    return None;
+  }
+  let mut index = 0;
+  for (cursor, event) in events.iter().enumerate() {
+    if event.time <= time {
+      index = cursor;
+    } else {
+      break;
+    }
+  }
+  let event = &events[index];
+  let next = events.get(index + 1)?;
+  if next.time <= event.time {
+    return None;
+  }
+  let EventKind::LinearRamp { value } = next.kind else {
+    return None;
+  };
+  let start = event_anchor(event);
+  let portion =
+    ((time - event.time) / (next.time - event.time)).clamp(0.0, 1.0);
+  let v1 = start as f32;
+  let delta = value as f32 - v1;
+  let x = portion as f32;
+  Some(f64::from(v1 + delta * x))
+}
+
+fn rendered_value(
+  intrinsic: f64,
+  events: &[AutomationEvent],
+  time: f64,
+) -> f64 {
+  linear_rendered(events, time)
+    .unwrap_or_else(|| value_at(intrinsic, events, time))
+}
+
 fn value_at(intrinsic: f64, events: &[AutomationEvent], time: f64) -> f64 {
   if events.is_empty() || time < events[0].time {
     return intrinsic;
@@ -1345,7 +1386,9 @@ fn apply_param(
   if sum.is_nan() {
     sum = default;
   }
-  clamp_param(sum, min, max)
+  // A connected input is a float sample. Round the rendered value the same
+  // way so a direct automation matches that input.
+  f64::from(clamp_param(sum, min, max) as f32)
 }
 
 pub fn insert_buffer(id: u64, rate: f64, channels: Vec<Vec<f32>>) {
@@ -3577,7 +3620,7 @@ fn timeline_samples(
       } else {
         (origin + index as u64) as f64 / rate
       };
-      curve.push(value_at(param.value, &param.events, time));
+      curve.push(rendered_value(param.value, &param.events, time));
     }
     (param.a_rate, param.min, param.max, param.default, curve)
   })
@@ -7366,6 +7409,68 @@ mod tests {
     near(super::map_scheduled_when(true, 0.200, 0.200, 0.300), 0.200);
     // Offline time is already the render clock.
     near(super::map_scheduled_when(false, 0.256, 0.180, 0.100), 0.256);
+  }
+
+  #[test]
+  fn a_rendered_param_matches_a_float_sample() {
+    let value = super::apply_param(0.0, 0.1, 0.0, -1.0e9, 1.0e9);
+    assert_eq!(value, f64::from(0.1f32));
+    let audio = f64::from(0.1f32);
+    let summed = super::apply_param(1.0, audio, 0.0, -1.0e9, 1.0e9);
+    assert_eq!(summed, f64::from((1.0 + audio) as f32));
+  }
+
+  #[test]
+  fn a_linear_ramp_matches_a_connected_float() {
+    // At 0.32 of the ramp, `f64(1 + t)` and `f64(1 + f32(t))` diverge.
+    let time = 0.08;
+    let end = 0.25;
+    let reference = super::rendered_value(
+      1.0,
+      &[
+        super::AutomationEvent {
+          time: 0.0,
+          kind: super::EventKind::SetValue { value: 1.0 },
+        },
+        super::AutomationEvent {
+          time: end,
+          kind: super::EventKind::LinearRamp { value: 2.0 },
+        },
+      ],
+      time,
+    );
+    let offset = super::rendered_value(
+      0.0,
+      &[
+        super::AutomationEvent {
+          time: 0.0,
+          kind: super::EventKind::SetValue { value: 0.0 },
+        },
+        super::AutomationEvent {
+          time: end,
+          kind: super::EventKind::LinearRamp { value: 1.0 },
+        },
+      ],
+      time,
+    );
+    let connected =
+      super::apply_param(1.0, offset, 1.0, f32::MIN as f64, f32::MAX as f64);
+    assert_eq!(reference, connected);
+    let wide = super::value_at(
+      1.0,
+      &[
+        super::AutomationEvent {
+          time: 0.0,
+          kind: super::EventKind::SetValue { value: 1.0 },
+        },
+        super::AutomationEvent {
+          time: end,
+          kind: super::EventKind::LinearRamp { value: 2.0 },
+        },
+      ],
+      time,
+    );
+    assert_ne!(f64::from(wide as f32), reference);
   }
 
   #[test]
