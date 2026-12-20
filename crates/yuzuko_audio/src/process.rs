@@ -51,6 +51,9 @@ pub struct IirMemory {
 #[derive(Clone, Debug)]
 pub struct DelayState {
   pub lines: Vec<Vec<f32>>,
+  /// Channel count stored at each frame. A frame that has not been written is
+  /// one silent channel, which is what a later read of that frame outputs.
+  pub counts: Vec<u8>,
   pub write: usize,
 }
 
@@ -107,36 +110,31 @@ pub fn delay_block(
 ) -> Vec<Vec<f32>> {
   let quantum = block_len(input, delay.len());
   let channels = input.len().max(1);
-  let width = frames.max(2);
-  if state.lines.len() != channels
-    || state.lines.first().is_some_and(|line| line.len() != width)
-  {
-    state.lines = vec![vec![0.0; width]; channels];
-    state.write = 0;
-  }
-  let mut output = vec![vec![0.0; quantum]; channels];
-  let limit = (width - 2) as f64;
+  ensure_delay(state, channels, frames);
+  let width = state.counts.len();
+  let limit = width.saturating_sub(2) as f64;
   let floor = min_samples.max(0.0);
+  let mut output = Vec::new();
   for index in 0..quantum {
-    let samples = delay.get(index).copied().unwrap_or(0.0);
-    let delay_samples = if samples.is_finite() {
-      samples.clamp(floor, limit)
-    } else {
-      floor.clamp(0.0, limit)
-    };
     let write = state.write % width;
-    for channel in 0..channels {
-      let sample = channel_sample(input, channel, index);
-      let line = &mut state.lines[channel];
-      line[write] = sample;
-      let position = (write as f64 - delay_samples).rem_euclid(width as f64);
-      let base = position.floor() as usize % width;
-      let fraction = (position - base as f64) as f32;
-      let next = (base + 1) % width;
-      output[channel][index] =
-        line[base] * (1.0 - fraction) + line[next] * fraction;
+    for channel in 0..state.lines.len() {
+      state.lines[channel][write] = channel_sample(input, channel, index);
     }
+    state.counts[write] = channels.min(u8::MAX as usize) as u8;
+    let delay_samples =
+      clamp_delay(delay.get(index).copied().unwrap_or(0.0), floor, limit);
+    // Read before later frames in this quantum overwrite the line.
+    record_tap(
+      state,
+      delay_tap(state, write as f64, delay_samples),
+      &mut output,
+      index,
+      quantum,
+    );
     state.write = (write + 1) % width;
+  }
+  if output.is_empty() {
+    output.push(vec![0.0; quantum]);
   }
   output
 }
@@ -152,54 +150,126 @@ pub fn delay_read_past(
   min_samples: f64,
   quantum: usize,
 ) -> Vec<Vec<f32>> {
-  let channels = state.lines.len().max(1);
-  let mut output = vec![vec![0.0; quantum]; channels];
-  if state.lines.is_empty() {
-    return output;
+  if state.counts.is_empty() {
+    return vec![vec![0.0; quantum]];
   }
-  let width = state.lines[0].len().max(2);
-  let limit = (width.saturating_sub(2)) as f64;
+  let width = state.counts.len();
+  let limit = width.saturating_sub(2) as f64;
   let floor = min_samples.max(0.0);
+  let mut output = Vec::new();
   for index in 0..quantum {
-    let samples = delay.get(index).copied().unwrap_or(0.0);
-    let delay_samples = if samples.is_finite() {
-      samples.clamp(floor, limit)
-    } else {
-      floor.clamp(0.0, limit)
-    };
+    let delay_samples =
+      clamp_delay(delay.get(index).copied().unwrap_or(0.0), floor, limit);
     let cursor = state.write as f64 + index as f64;
-    for channel in 0..channels {
-      let line = &state.lines[channel];
-      let position = (cursor - delay_samples).rem_euclid(width as f64);
-      let base = position.floor() as usize % width;
-      let fraction = (position - base as f64) as f32;
-      let next = (base + 1) % width;
-      output[channel][index] =
-        line[base] * (1.0 - fraction) + line[next] * fraction;
-    }
+    record_tap(
+      state,
+      delay_tap(state, cursor, delay_samples),
+      &mut output,
+      index,
+      quantum,
+    );
+  }
+  if output.is_empty() {
+    output.push(vec![0.0; quantum]);
   }
   output
 }
 
-/// Append `input` to the delay line. The line is resized to `frames` when the
-/// channel count or capacity does not match, which drops history.
+/// Append `input` to the delay line. A longer input adds channels and keeps
+/// the samples already stored. A change of `frames` replaces the line.
 pub fn delay_commit(state: &mut DelayState, input: &[Vec<f32>], frames: usize) {
   let quantum = input.first().map(|channel| channel.len()).unwrap_or(0);
   let channels = input.len().max(1);
-  let width = frames.max(2);
-  if state.lines.len() != channels
-    || state.lines.first().is_some_and(|line| line.len() != width)
-  {
-    state.lines = vec![vec![0.0; width]; channels];
-    state.write = 0;
-  }
+  ensure_delay(state, channels, frames);
+  let width = state.counts.len().max(1);
+  let stored = channels.min(u8::MAX as usize) as u8;
   for index in 0..quantum {
     let write = state.write % width;
-    for (channel, line) in state.lines.iter_mut().enumerate() {
-      line[write] = channel_sample(input, channel, index);
+    for channel in 0..state.lines.len() {
+      state.lines[channel][write] = channel_sample(input, channel, index);
     }
+    state.counts[write] = stored;
     state.write = (write + 1) % width;
   }
+}
+
+fn ensure_delay(state: &mut DelayState, channels: usize, frames: usize) {
+  let width = frames.max(2);
+  let channels = channels.max(1);
+  if state.counts.len() != width {
+    state.lines = vec![vec![0.0; width]; channels];
+    state.counts = vec![1; width];
+    state.write = 0;
+    return;
+  }
+  if state.lines.len() < channels {
+    state.lines.resize_with(channels, || vec![0.0; width]);
+  }
+}
+
+fn clamp_delay(samples: f64, floor: f64, limit: f64) -> f64 {
+  if samples.is_finite() {
+    samples.clamp(floor, limit)
+  } else {
+    floor.clamp(0.0, limit)
+  }
+}
+
+struct DelayTap {
+  base: usize,
+  next: usize,
+  fraction: f32,
+  count: usize,
+}
+
+fn delay_tap(state: &DelayState, cursor: f64, delay_samples: f64) -> DelayTap {
+  let width = state.counts.len().max(1);
+  let position = (cursor - delay_samples).rem_euclid(width as f64);
+  let base = position.floor() as usize % width;
+  let fraction = (position - base as f64) as f32;
+  let next = (base + 1) % width;
+  let count = if fraction == 0.0 {
+    state.counts[base] as usize
+  } else {
+    state.counts[base].max(state.counts[next]) as usize
+  }
+  .max(1);
+  DelayTap {
+    base,
+    next,
+    fraction,
+    count,
+  }
+}
+
+#[allow(clippy::needless_range_loop)]
+fn record_tap(
+  state: &DelayState,
+  tap: DelayTap,
+  output: &mut Vec<Vec<f32>>,
+  index: usize,
+  quantum: usize,
+) {
+  while output.len() < tap.count {
+    output.push(vec![0.0; quantum]);
+  }
+  for channel in 0..tap.count {
+    let left = delay_stored(state, channel, tap.base);
+    let right = delay_stored(state, channel, tap.next);
+    output[channel][index] = left * (1.0 - tap.fraction) + right * tap.fraction;
+  }
+}
+
+fn delay_stored(state: &DelayState, channel: usize, index: usize) -> f32 {
+  if channel >= state.counts.get(index).copied().unwrap_or(1) as usize {
+    return 0.0;
+  }
+  state
+    .lines
+    .get(channel)
+    .and_then(|line| line.get(index))
+    .copied()
+    .unwrap_or(0.0)
 }
 
 #[allow(clippy::needless_range_loop, clippy::too_many_arguments)]
@@ -1708,6 +1778,7 @@ mod tests {
     let input = impulse(16);
     let mut state = DelayState {
       lines: Vec::new(),
+      counts: Vec::new(),
       write: 0,
     };
     let same = delay_block(&input, &[0.0; 16], 32, 0.0, &mut state);
@@ -1715,11 +1786,52 @@ mod tests {
     near(same[0][1], 0.0);
     let mut state = DelayState {
       lines: Vec::new(),
+      counts: Vec::new(),
       write: 0,
     };
     let delayed = delay_block(&input, &[10.0; 16], 32, 0.0, &mut state);
     near(delayed[0][9], 0.0);
     near(delayed[0][10], 1.0);
+  }
+
+  #[test]
+  fn delay_output_uses_the_channel_count_from_the_past() {
+    let mut state = DelayState {
+      lines: Vec::new(),
+      counts: Vec::new(),
+      write: 0,
+    };
+    let mono = vec![vec![0.25; 4]];
+    let unread = delay_block(&mono, &[4.0; 4], 32, 0.0, &mut state);
+    assert_eq!(unread.len(), 1);
+    assert!(unread[0].iter().all(|sample| *sample == 0.0));
+
+    let stereo = vec![vec![0.125; 4], vec![0.5; 4]];
+    let still_mono = delay_block(&stereo, &[4.0; 4], 32, 0.0, &mut state);
+    assert_eq!(still_mono.len(), 1);
+    assert!(still_mono[0].iter().all(|sample| *sample == 0.25));
+
+    let heard = delay_block(&stereo, &[4.0; 4], 32, 0.0, &mut state);
+    assert_eq!(heard.len(), 2);
+    near(heard[1][0], 0.5);
+
+    let jumped = delay_block(&stereo, &[20.0; 4], 32, 0.0, &mut state);
+    assert_eq!(jumped.len(), 1);
+    assert!(jumped[0].iter().all(|sample| *sample == 0.0));
+  }
+
+  #[test]
+  fn a_long_delay_stays_silent_on_the_first_frame() {
+    let mut state = DelayState {
+      lines: Vec::new(),
+      counts: Vec::new(),
+      write: 0,
+    };
+    let input = vec![vec![1.0; 128]];
+    let delay = vec![44100.4; 128];
+    let output = delay_block(&input, &delay, 44103, 0.0, &mut state);
+    assert_eq!(output[0][0], 0.0);
+    assert!(output[0].iter().all(|sample| *sample == 0.0));
   }
 
   #[test]

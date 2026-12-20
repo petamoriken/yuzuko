@@ -6100,6 +6100,7 @@ fn render_delay(
     Some(Tail::Delay(state)) => state,
     _ => process::DelayState {
       lines: Vec::new(),
+      counts: Vec::new(),
       write: 0,
     },
   };
@@ -6132,6 +6133,7 @@ fn render_delay_in_cycle(
     Some(Tail::Delay(state)) => state,
     _ => process::DelayState {
       lines: Vec::new(),
+      counts: Vec::new(),
       write: 0,
     },
   };
@@ -6144,6 +6146,7 @@ fn render_delay_in_cycle(
     Some(Tail::Delay(state)) => state,
     _ => process::DelayState {
       lines: Vec::new(),
+      counts: Vec::new(),
       write: 0,
     },
   };
