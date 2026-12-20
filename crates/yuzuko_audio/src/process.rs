@@ -2,10 +2,9 @@
 //!
 //! A few steps differ from the Web Audio specification and are recorded in
 //! `docs/deviations.md`: the compressor has no look-ahead and its detector
-//! settles in one sample, shelf filters treat `Q` as slope, convolution
-//! resamples linearly, waveshaper oversampling is a causal average, and
-//! HRTF panning is an azimuth delay rather than a head-related impulse
-//! response.
+//! settles in one sample, convolution resamples linearly, waveshaper
+//! oversampling is a causal average, and HRTF panning is an azimuth delay
+//! rather than a head-related impulse response.
 
 use std::f64::consts::PI;
 
@@ -1300,8 +1299,8 @@ fn biquad_coeffs(
   rate: f64,
 ) -> [f64; 5] {
   // Lowpass and highpass use sin(ω) / (2 * 10^(Q/20)). Frequency 0, Nyquist,
-  // and Q <= 0 for the other types use the reference limits. Shelf filters
-  // still take Q as the slope.
+  // and Q <= 0 for the other types use the reference limits. A shelf uses
+  // slope 1 and does not read Q.
   let nyquist = if rate.is_finite() && rate > 0.0 {
     rate / 2.0
   } else {
@@ -1386,13 +1385,7 @@ fn biquad_coeffs(
     }
     BiquadKind::Lowshelf | BiquadKind::Highshelf => {
       let a = 10f64.powf(gain_db / 40.0);
-      let slope = if q.is_finite() {
-        q.abs().max(1e-6)
-      } else {
-        1e-6
-      };
-      let inside = (a + 1.0 / a) * (1.0 / slope - 1.0) + 2.0;
-      let shelf_alpha = sin / 2.0 * inside.max(0.0).sqrt();
+      let shelf_alpha = sin * 0.5 * 2.0_f64.sqrt();
       let a_sqrt = a.sqrt();
       if kind == BiquadKind::Lowshelf {
         normalize_biquad(

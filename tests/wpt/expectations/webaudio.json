@@ -271,21 +271,9 @@
   "webaudio/the-audio-api/the-biquadfilternode-interface/biquad-basic.html": true,
   "webaudio/the-audio-api/the-biquadfilternode-interface/biquad-getFrequencyResponse.html": true,
   "webaudio/the-audio-api/the-biquadfilternode-interface/biquad-highpass.html": true,
-  "webaudio/the-audio-api/the-biquadfilternode-interface/biquad-highshelf.html": {
-    "expectedFailures": [
-      "# AUDIT TASK RUNNER FINISHED: 1 out of 1 tasks were failed.",
-      "< [test] 1 out of 3 assertions were failed.",
-      "X Max error in Highshelf filter response is not less than or equal to 6.2577e-8. Got 1.8302973508834839."
-    ]
-  },
+  "webaudio/the-audio-api/the-biquadfilternode-interface/biquad-highshelf.html": true,
   "webaudio/the-audio-api/the-biquadfilternode-interface/biquad-lowpass.html": true,
-  "webaudio/the-audio-api/the-biquadfilternode-interface/biquad-lowshelf.html": {
-    "expectedFailures": [
-      "# AUDIT TASK RUNNER FINISHED: 1 out of 1 tasks were failed.",
-      "< [test] 1 out of 3 assertions were failed.",
-      "X Max error in Lowshelf filter response is not less than or equal to 3.8349e-8. Got 1.225079894065857."
-    ]
-  },
+  "webaudio/the-audio-api/the-biquadfilternode-interface/biquad-lowshelf.html": true,
   "webaudio/the-audio-api/the-biquadfilternode-interface/biquad-notch.html": true,
   "webaudio/the-audio-api/the-biquadfilternode-interface/biquad-peaking.html": true,
   "webaudio/the-audio-api/the-biquadfilternode-interface/biquad-tail.html": true,
