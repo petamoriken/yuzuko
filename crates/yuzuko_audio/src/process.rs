@@ -615,6 +615,7 @@ pub fn distance_gain(
       }
     }
     DistanceModel::Linear => {
+      let rolloff = rolloff.clamp(0.0, 1.0);
       if max_distance <= ref_distance {
         if distance <= ref_distance { 1.0 } else { 0.0 }
       } else {
