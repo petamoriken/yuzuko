@@ -5913,9 +5913,14 @@ declare namespace Yuzuko {
    * `moof` placed before `moov`.
    *
    * A WebM or Matroska file, `DocType` `webm` or `matroska`, returns the
-   * first `V_AV1` track and the first `A_OPUS` or `A_VORBIS` track. VP8,
-   * VP9, and H.264 in Matroska are omitted. `V_AV1` `CodecPrivate` is an
-   * `av1C`. Opus without a sampling frequency uses 48000 Hz. Another audio
+   * first `V_VP9` or `V_AV1` track and the first `A_OPUS` or `A_VORBIS`
+   * track. VP8 and H.264 in Matroska are omitted. A `V_VP9` track's
+   * `codec` is `vp09` with two-digit profile, level, bit depth, and
+   * chroma. `description` is an 8-byte `vpcC`. An empty `CodecPrivate`
+   * is profile 0, level 10, 8-bit, and 4:2:0, unless the first key
+   * sample's header names another profile this runtime accepts.
+   * `V_AV1` `CodecPrivate` is an `av1C`. Opus without a sampling
+   * frequency uses 48000 Hz. Another audio
    * track without one uses 8000 Hz. A block without a duration uses the
    * gap to the next sample. Laced blocks are rejected.
    *
@@ -5944,8 +5949,8 @@ declare namespace Yuzuko {
    * missing. `The AAC track has no AudioSpecificConfig` when `esds` has
    * none. `The MP4 track has too many samples` when one track declares more
    * than 2,000,000 samples. `The MP4 file is not a valid container` for any
-   * other malformed MP4 file. `The WebM file has no AV1, Opus, or Vorbis
-   * track` when no supported WebM track is present. `The WebM AV1 track has
+   * other malformed MP4 file. `The WebM file has no VP9, AV1, Opus, or
+   * Vorbis track` when no supported WebM track is present. `The WebM AV1 track has
    * no av1C` when that record is missing. `The WebM Opus track has no
    * CodecPrivate` when that element is missing. `The WebM Vorbis track has
    * no CodecPrivate` when that element is missing. `Laced WebM blocks are
@@ -8379,10 +8384,10 @@ interface Navigator {
   readonly wakeLock: WakeLock;
 
   /**
-   * Keyboard lock for the focused window. Main global only. Absent without the
-   * `window` feature, and absent on a dedicated worker. A headless process records
-   * the reservation and does not change operating-system shortcuts. There is no
-   * permission prompt. `getLayoutMap` is absent.
+   * Keyboard lock and layout map. Main global only. Absent without the
+   * `window` feature, and absent on a dedicated worker. A headless process
+   * records a lock and does not change operating-system shortcuts. There is
+   * no permission prompt. `getLayoutMap` does not require a focused window.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Navigator/keyboard)
    */
@@ -8419,8 +8424,10 @@ declare var navigator: Navigator;
 
 /**
  * `lock` reserves UI Events `code` values for the focused window. An omitted
- * list reserves every key. `getLayoutMap` and `layoutchange` are absent. A
- * headless process does not change operating-system shortcuts.
+ * list reserves every key. `getLayoutMap` returns the unmodified layout.
+ * `layoutchange` fires when that layout's identity changes after one identity
+ * has been observed. A headless process does not change operating-system
+ * shortcuts.
  *
  * @throws {@link TypeError} Illegal constructor. Use {@link Navigator.keyboard}.
  *
@@ -8452,11 +8459,85 @@ interface Keyboard extends EventTarget {
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Keyboard/unlock)
    */
   unlock(): void;
+
+  /**
+   * Returns the current layout as a readonly map of UI Events `code` values
+   * to unmodified `key` values.
+   *
+   * Named keys keep their UI Events key values. `Enter` and `NumpadEnter`
+   * are `"Enter"`. `Space` is `" "`. A dead writing key is `"Dead"`. Writing
+   * keys come from the operating-system layout with no modifiers. A key that
+   * layout does not translate uses the US QWERTY character. If the layout
+   * cannot be read, every writing key uses that US map. The promise settles
+   * in the same turn. There is no secure-context gate.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Keyboard/getLayoutMap)
+   */
+  getLayoutMap(): Promise<KeyboardLayoutMap>;
+
+  /**
+   * Fires when the layout identity changes after one identity has been
+   * observed. The event does not bubble. The first observation does not fire.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Keyboard/layoutchange_event)
+   */
+  onlayoutchange: ((this: Keyboard, ev: Event) => any) | null;
 }
 
 declare var Keyboard: {
   prototype: Keyboard;
   new(): Keyboard;
+};
+
+/**
+ * Readonly map of UI Events `code` values to unmodified `key` values.
+ *
+ * `get` of a missing code returns `undefined`. A dead writing key is
+ * `"Dead"`. Codes this runtime does not translate are absent. Main global
+ * only, with the `window` feature. Absent on a dedicated worker.
+ *
+ * @throws {@link TypeError} Illegal constructor. Use
+ * {@link Keyboard.getLayoutMap}.
+ * @throws {@link TypeError} When a method's `this` is not a
+ * `KeyboardLayoutMap`.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/KeyboardLayoutMap)
+ */
+interface KeyboardLayoutMap {
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/KeyboardLayoutMap/size) */
+  readonly size: number;
+
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/KeyboardLayoutMap/get) */
+  get(key: string): string | undefined;
+
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/KeyboardLayoutMap/has) */
+  has(key: string): boolean;
+
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/KeyboardLayoutMap/forEach) */
+  forEach(
+    callbackfn: (
+      value: string,
+      key: string,
+      map: KeyboardLayoutMap,
+    ) => void,
+    thisArg?: any,
+  ): void;
+
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/KeyboardLayoutMap/entries) */
+  entries(): IterableIterator<[string, string]>;
+
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/KeyboardLayoutMap/keys) */
+  keys(): IterableIterator<string>;
+
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/KeyboardLayoutMap/values) */
+  values(): IterableIterator<string>;
+
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/KeyboardLayoutMap) */
+  [Symbol.iterator](): IterableIterator<[string, string]>;
+}
+declare var KeyboardLayoutMap: {
+  prototype: KeyboardLayoutMap;
+  new(): KeyboardLayoutMap;
 };
 
 /**
@@ -25556,9 +25637,10 @@ interface EncodedAudioChunkInit {
  * The **`AudioDecoder`** interface of the WebCodecs API decodes chunks of audio.
  * Available only in secure contexts.
  *
- * Decodes AAC (`mp4a.40.2`, `mp4a.40.5`, `mp4a.40.29`, `mp4a.67`, and a bare
- * `mp4a`), Opus (`opus`, one or two channels), and Vorbis (`vorbis`). Other
- * codecs, including `flac` and `mp3`, are not decoded. `AudioEncoder` is absent.
+ * Decodes AAC (`mp4a`, `mp4a.40.2`, `mp4a.40.02`, `mp4a.40.5`, `mp4a.40.05`,
+ * `mp4a.40.29`, and `mp4a.67`) on Darwin and Windows, Opus (`opus`, one or two
+ * channels), and Vorbis (`vorbis`). Linux does not decode AAC. Other codecs,
+ * including `flac` and `mp3`, are not decoded. `AudioEncoder` is absent.
  *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioDecoder)
  */
@@ -25596,9 +25678,11 @@ interface AudioDecoder extends EventTarget {
    * The **`configure()`** method of the AudioDecoder interface enqueues a control
    * message to configure the audio decoder for decoding chunks.
    *
-   * An omitted AAC `description` is ADTS. An omitted Opus `description` is a raw
-   * packet. An unsupported codec closes the decoder and reports
-   * `NotSupportedError` to `error` without throwing.
+   * An omitted AAC `description` is ADTS. A present AAC `description` is an
+   * AudioSpecificConfig, and the chunks are raw frames. An omitted Opus
+   * `description` is a raw packet. An unsupported codec, and every AAC
+   * configuration on Linux, closes the decoder and reports `NotSupportedError`
+   * to `error` without throwing.
    *
    * @throws {@link TypeError} when `config` is missing a required member,
    * `codec` is empty, `description` is detached, or `sampleRate` or
@@ -25655,8 +25739,9 @@ declare var AudioDecoder: {
   prototype: AudioDecoder;
   new(init: AudioDecoderInit): AudioDecoder;
   /**
-   * `supported` is true for an accepted AAC string, for `opus` (including more
-   * than two channels), and for `vorbis` even when `description` is omitted.
+   * `supported` is true for an accepted AAC string on Darwin and Windows, and
+   * false for every AAC string on Linux. It is true for `opus` (including more
+   * than two channels) and for `vorbis` even when `description` is omitted.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioDecoder/isConfigSupported)
    */

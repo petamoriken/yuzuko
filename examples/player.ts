@@ -349,12 +349,13 @@ async function main(): Promise<void> {
   });
   audioDecoder.configure(audioConfig);
 
-  if (
-    videoDecoder.state !== "configured"
-    || audioDecoder.state !== "configured"
-  ) {
+  if (videoDecoder.state !== "configured") {
     note = "A decoder rejected the configuration.";
     return;
+  }
+  if (audioDecoder.state !== "configured") {
+    audioDecoder.close();
+    audioDecoder = null;
   }
   note = "";
 }

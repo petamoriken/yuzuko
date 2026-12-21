@@ -108,6 +108,7 @@ fn run_ready(
   if gamepad::poll(scope) {
     did = true;
   }
+  input::keyboard::poll(scope);
   for id in inbox::ids() {
     if inbox::has_input(id) {
       input::flush(scope, id);

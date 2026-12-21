@@ -1,10 +1,10 @@
 //! WebM and Matroska samples for `Yuzuko.demux`.
 //!
-//! The subset is unlaced `V_AV1`, `A_OPUS`, and `A_VORBIS`. An unknown-size
-//! `Segment` runs to the end of the input. An unknown-size `Cluster` ends
-//! at the next segment-level element. Clusters are parsed after the segment
-//! walk so a later `TimestampScale` still applies. A block header is read
-//! without its frame bytes.
+//! The subset is unlaced `V_VP9`, `V_AV1`, `A_OPUS`, and `A_VORBIS`. An
+//! unknown-size `Segment` runs to the end of the input. An unknown-size
+//! `Cluster` ends at the next segment-level element. Clusters are parsed
+//! after the segment walk so a later `TimestampScale` still applies.
+//! A block header is read without its frame bytes.
 
 use std::collections::{HashMap, HashSet};
 
@@ -54,8 +54,11 @@ const INVALID: Error = Error {
   message: "The WebM file is not a valid container",
 };
 const NO_TRACK: Error = Error {
-  message: "The WebM file has no AV1, Opus, or Vorbis track",
+  message: "The WebM file has no VP9, AV1, Opus, or Vorbis track",
 };
+
+/// Bytes of a key sample read when `V_VP9` has no `CodecPrivate`.
+const VP9_HEADER_PROBE: usize = 1024;
 const NO_AV1C: Error = Error {
   message: "The WebM AV1 track has no av1C",
 };
@@ -127,6 +130,7 @@ struct ParsedTrack {
   coded_height: u32,
   sample_rate: u32,
   channels: u32,
+  infer_vp9: bool,
 }
 
 struct Entry {
@@ -146,6 +150,7 @@ struct BuiltTrack {
   channels: u32,
   count: u32,
   samples: Vec<RawSample>,
+  infer_vp9: bool,
 }
 
 pub(crate) fn is_ebml(bytes: &[u8]) -> bool {
@@ -266,6 +271,11 @@ fn parse_segment(
   for (start, end) in clusters {
     parse_cluster(input, start, end, scale, &mut tracks, &by_number)?;
   }
+  for track in &mut tracks {
+    if track.keep && track.infer_vp9 {
+      infer_vp9_keyframe(input, track)?;
+    }
+  }
   let mut video = None;
   let mut audio = None;
   for track in tracks {
@@ -333,6 +343,7 @@ fn read_tracks(
           channels: parsed.channels,
           count: 0,
           samples: Vec::new(),
+          infer_vp9: parsed.infer_vp9,
         });
       }
     }
@@ -407,12 +418,15 @@ fn parse_entry(
   };
   let private = private.unwrap_or_default();
   let track = match (codec_id.as_str(), track_type) {
+    ("V_VP9", Some(1)) => Some(vp9_track(number, private, width, height)?),
     ("V_AV1", Some(1)) => Some(av1_track(number, private, width, height)?),
     ("A_OPUS", Some(2)) => Some(opus_track(number, private, rate, channels)?),
     ("A_VORBIS", Some(2)) => {
       Some(vorbis_track(number, private, rate, channels)?)
     }
-    ("V_AV1" | "A_OPUS" | "A_VORBIS", _) => return Err(INVALID.into()),
+    ("V_VP9" | "V_AV1" | "A_OPUS" | "A_VORBIS", _) => {
+      return Err(INVALID.into());
+    }
     _ => None,
   };
   Ok(Entry {
@@ -651,7 +665,122 @@ fn av1_track(
     coded_height,
     sample_rate: 0,
     channels: 0,
+    infer_vp9: false,
   })
+}
+
+fn vp9_track(
+  number: u64,
+  private: Vec<u8>,
+  width: Option<u32>,
+  height: Option<u32>,
+) -> Result<ParsedTrack, Error> {
+  let (Some(coded_width), Some(coded_height)) = (width, height) else {
+    return Err(INVALID);
+  };
+  if coded_width == 0 || coded_height == 0 {
+    return Err(INVALID);
+  }
+  let features = vp9_features(&private)?;
+  let profile = features.profile.unwrap_or(0);
+  let level = features.level.unwrap_or(10);
+  let bit_depth = features.bit_depth.unwrap_or(8);
+  let chroma = features.chroma.unwrap_or(0);
+  let Some((codec, description)) =
+    crate::video::vp9::vpc_config(profile, level, bit_depth, chroma)
+  else {
+    return Err(INVALID);
+  };
+  Ok(ParsedTrack {
+    number,
+    video: true,
+    codec,
+    description,
+    coded_width,
+    coded_height,
+    sample_rate: 0,
+    channels: 0,
+    infer_vp9: private.is_empty(),
+  })
+}
+
+/// WebM VP9 feature metadata. Id 1 is the profile, 2 the level, 3 the bit
+/// depth, and 4 the chroma subsampling. Each field is an id, a length, and
+/// that many value bytes. An unknown id is skipped.
+fn vp9_features(bytes: &[u8]) -> Result<Vp9Features, Error> {
+  let mut features = Vp9Features::default();
+  let mut at = 0;
+  while at < bytes.len() {
+    if bytes.len() - at < 2 {
+      return Err(INVALID);
+    }
+    let id = bytes[at];
+    let len = usize::from(bytes[at + 1]);
+    at += 2;
+    let end = at.checked_add(len).ok_or(INVALID)?;
+    if end > bytes.len() {
+      return Err(INVALID);
+    }
+    if matches!(id, 1..=4) {
+      if len != 1 || feature_set(&features, id) {
+        return Err(INVALID);
+      }
+      let value = bytes[at];
+      match id {
+        1 => features.profile = Some(value),
+        2 => features.level = Some(value),
+        3 => features.bit_depth = Some(value),
+        _ => features.chroma = Some(value),
+      }
+    }
+    at = end;
+  }
+  Ok(features)
+}
+
+fn feature_set(features: &Vp9Features, id: u8) -> bool {
+  match id {
+    1 => features.profile.is_some(),
+    2 => features.level.is_some(),
+    3 => features.bit_depth.is_some(),
+    _ => features.chroma.is_some(),
+  }
+}
+
+#[derive(Default)]
+struct Vp9Features {
+  profile: Option<u8>,
+  level: Option<u8>,
+  bit_depth: Option<u8>,
+  chroma: Option<u8>,
+}
+
+fn infer_vp9_keyframe(
+  input: &dyn RangeRead,
+  track: &mut BuiltTrack,
+) -> Result<(), ReadFault> {
+  let Some(sample) = track.samples.iter().find(|sample| sample.key) else {
+    return Ok(());
+  };
+  if sample.size == 0 {
+    return Ok(());
+  }
+  let take = sample.size.min(VP9_HEADER_PROBE);
+  let mut bytes = vec![0u8; take];
+  input.copy_at(sample.offset, &mut bytes)?;
+  let Some((profile, bit_depth, chroma)) =
+    crate::video::vp9::keyframe_features(&bytes)
+  else {
+    return Ok(());
+  };
+  let Some((codec, description)) =
+    crate::video::vp9::vpc_config(profile, 10, bit_depth, chroma)
+  else {
+    return Ok(());
+  };
+  track.codec = codec;
+  track.description = description;
+  Ok(())
 }
 
 fn opus_track(
@@ -672,6 +801,7 @@ fn opus_track(
     coded_height: 0,
     sample_rate: sample_rate(rate, 48_000)?,
     channels: channel_count(channels)?,
+    infer_vp9: false,
   })
 }
 
@@ -693,6 +823,7 @@ fn vorbis_track(
     coded_height: 0,
     sample_rate: sample_rate(rate, 8_000)?,
     channels: channel_count(channels)?,
+    infer_vp9: false,
   })
 }
 
@@ -1082,6 +1213,22 @@ mod tests {
     master(&[0x1A, 0x45, 0xDF, 0xA3], &[text(&[0x42, 0x82], doctype)])
   }
 
+  fn vp9_element(width: u32, number: u64, private: &[u8]) -> Vec<u8> {
+    let mut children = vec![
+      uint(&[0xD7], number),
+      uint(&[0x83], 1),
+      text(&[0x86], "V_VP9"),
+    ];
+    if !private.is_empty() {
+      children.push(element(&[0x63, 0xA2], private));
+    }
+    children.push(master(
+      &[0xE0],
+      &[uint(&[0xB0], u64::from(width)), uint(&[0xBA], 16)],
+    ));
+    master(&[0xAE], &children)
+  }
+
   fn av1_track(width: u32, number: u64) -> Vec<u8> {
     master(
       &[0xAE],
@@ -1222,13 +1369,13 @@ mod tests {
   }
 
   #[test]
-  fn skips_vp9_and_keeps_the_later_av1_track() {
-    let vp9 = master(
+  fn skips_vp8_and_keeps_the_later_av1_track() {
+    let vp8 = master(
       &[0xAE],
-      &[uint(&[0xD7], 7), uint(&[0x83], 1), text(&[0x86], "V_VP9")],
+      &[uint(&[0xD7], 7), uint(&[0x83], 1), text(&[0x86], "V_VP8")],
     );
     let file = webm(&[
-      master(&[0x16, 0x54, 0xAE, 0x6B], &[vp9, av1_track(8, 3)]),
+      master(&[0x16, 0x54, 0xAE, 0x6B], &[vp8, av1_track(8, 3)]),
       master(
         &[0x1F, 0x43, 0xB6, 0x75],
         &[
@@ -1247,7 +1394,7 @@ mod tests {
   fn rejects_a_repeated_track_number() {
     let first = master(
       &[0xAE],
-      &[uint(&[0xD7], 4), uint(&[0x83], 1), text(&[0x86], "V_VP9")],
+      &[uint(&[0xD7], 4), uint(&[0x83], 1), text(&[0x86], "V_VP8")],
     );
     let again = master(&[0xAE], &[uint(&[0xD7], 4)]);
     let file = webm(&[master(
@@ -1277,17 +1424,17 @@ mod tests {
   }
 
   #[test]
-  fn rejects_a_laced_block_and_a_vp9_only_file() {
+  fn rejects_a_laced_block_and_a_vp8_only_file() {
     let laced = webm(&[
       master(&[0x16, 0x54, 0xAE, 0x6B], &[av1_track(16, 1)]),
       master(&[0x1F, 0x43, 0xB6, 0x75], &[simple_block(1, 0, 0x02, &[1])]),
     ]);
     assert_eq!(message(&laced), LACED.message);
-    let vp9 = master(
+    let vp8 = master(
       &[0xAE],
-      &[uint(&[0xD7], 1), uint(&[0x83], 1), text(&[0x86], "V_VP9")],
+      &[uint(&[0xD7], 1), uint(&[0x83], 1), text(&[0x86], "V_VP8")],
     );
-    let only = webm(&[master(&[0x16, 0x54, 0xAE, 0x6B], &[vp9])]);
+    let only = webm(&[master(&[0x16, 0x54, 0xAE, 0x6B], &[vp8])]);
     assert_eq!(message(&only), NO_TRACK.message);
     let wrong = {
       let mut file = header("WebM");
@@ -1330,5 +1477,163 @@ mod tests {
     assert_eq!(indexed.samples, parsed.samples);
     assert_eq!(indexed.samples[0].bytes(&file), payload);
     assert!(file.len() - counted.read() > payload.len() / 2);
+  }
+
+  #[test]
+  fn reads_vp9_feature_metadata() {
+    let private = [1, 1, 2, 2, 1, 31, 3, 1, 10, 4, 1, 0, 0x7F, 1, 9];
+    let file = webm(&[
+      master(
+        &[0x16, 0x54, 0xAE, 0x6B],
+        &[vp9_element(32, 1, &private), av1_track(8, 2)],
+      ),
+      master(
+        &[0x1F, 0x43, 0xB6, 0x75],
+        &[
+          simple_block(1, 0, 0x80, &[4, 5]),
+          simple_block(2, 0, 0x80, &[6]),
+        ],
+      ),
+    ]);
+    let video = parse(&file).expect("webm").video.expect("video");
+    assert_eq!(video.codec, "vp09.02.31.10.00");
+    assert_eq!(video.coded_width, 32);
+    assert_eq!(video.coded_height, 16);
+    assert_eq!(video.description, [2, 31, 0xA0, 1, 1, 1, 0, 0]);
+    assert_eq!(video.samples.len(), 1);
+    assert_eq!(video.samples[0].bytes(&file), [4, 5]);
+  }
+
+  #[test]
+  fn reads_vp9_profile_from_the_first_keyframe() {
+    let header = profile2_keyframe();
+    let file = webm(&[
+      master(&[0x16, 0x54, 0xAE, 0x6B], &[vp9_element(16, 1, &[])]),
+      master(
+        &[0x1F, 0x43, 0xB6, 0x75],
+        &[
+          simple_block(1, 0, 0x00, &[1]),
+          simple_block(1, 10, 0x80, &header),
+        ],
+      ),
+    ]);
+    let video = parse(&file).expect("webm").video.expect("video");
+    assert_eq!(video.codec, "vp09.02.10.10.00");
+    assert_eq!(video.description, [2, 10, 0xA0, 1, 1, 1, 0, 0]);
+    let empty = webm(&[master(
+      &[0x16, 0x54, 0xAE, 0x6B],
+      &[vp9_element(16, 1, &[])],
+    )]);
+    let bare = parse(&empty).expect("webm").video.expect("video");
+    assert_eq!(bare.codec, "vp09.00.10.08.00");
+    assert_eq!(bare.description, [0, 10, 0x80, 1, 1, 1, 0, 0]);
+  }
+
+  #[test]
+  fn keeps_vp9_codec_private_ahead_of_the_keyframe() {
+    let private = [1, 1, 0, 2, 1, 10, 3, 1, 8, 4, 1, 0];
+    let file = webm(&[
+      master(&[0x16, 0x54, 0xAE, 0x6B], &[vp9_element(16, 1, &private)]),
+      master(
+        &[0x1F, 0x43, 0xB6, 0x75],
+        &[simple_block(1, 0, 0x80, &profile2_keyframe())],
+      ),
+    ]);
+    let video = parse(&file).expect("webm").video.expect("video");
+    assert_eq!(video.codec, "vp09.00.10.08.00");
+  }
+
+  #[test]
+  fn rejects_a_malformed_vp9_track() {
+    let no_size = master(
+      &[0xAE],
+      &[uint(&[0xD7], 1), uint(&[0x83], 1), text(&[0x86], "V_VP9")],
+    );
+    let missing_size = webm(&[master(&[0x16, 0x54, 0xAE, 0x6B], &[no_size])]);
+    assert_eq!(message(&missing_size), INVALID.message);
+    let audio = master(
+      &[0xAE],
+      &[
+        uint(&[0xD7], 1),
+        uint(&[0x83], 2),
+        text(&[0x86], "V_VP9"),
+        master(&[0xE0], &[uint(&[0xB0], 16), uint(&[0xBA], 16)]),
+      ],
+    );
+    let wrong_type = webm(&[master(&[0x16, 0x54, 0xAE, 0x6B], &[audio])]);
+    assert_eq!(message(&wrong_type), INVALID.message);
+    let truncated = vp9_element(16, 1, &[1]);
+    let bad_private = webm(&[master(&[0x16, 0x54, 0xAE, 0x6B], &[truncated])]);
+    assert_eq!(message(&bad_private), INVALID.message);
+    let wide = vp9_element(16, 1, &[1, 2, 0, 0]);
+    let bad_length = webm(&[master(&[0x16, 0x54, 0xAE, 0x6B], &[wide])]);
+    assert_eq!(message(&bad_length), INVALID.message);
+    let twice = vp9_element(16, 1, &[1, 1, 0, 1, 1, 0]);
+    let repeated = webm(&[master(&[0x16, 0x54, 0xAE, 0x6B], &[twice])]);
+    assert_eq!(message(&repeated), INVALID.message);
+    let deep = vp9_element(16, 1, &[1, 1, 0, 3, 1, 10]);
+    let mismatch = webm(&[master(&[0x16, 0x54, 0xAE, 0x6B], &[deep])]);
+    assert_eq!(message(&mismatch), INVALID.message);
+  }
+
+  /// Profile 2, 10-bit, 4:2:0, 16×16 keyframe header.
+  fn profile2_keyframe() -> Vec<u8> {
+    let mut bits = Bits::default();
+    bits.put(2, 2);
+    bits.put(0, 1);
+    bits.put(1, 1);
+    bits.put(0, 1);
+    bits.put(0, 1);
+    bits.put(1, 1);
+    bits.put(1, 1);
+    bits.put(0x498342, 24);
+    bits.put(0, 1);
+    bits.put(2, 3);
+    bits.put(0, 1);
+    bits.put(15, 16);
+    bits.put(15, 16);
+    bits.put(0, 1);
+    bits.put(0, 2);
+    bits.put(0, 6);
+    bits.put(0, 3);
+    bits.put(0, 1);
+    bits.put(1, 8);
+    bits.put(0, 1);
+    bits.put(0, 1);
+    bits.put(0, 1);
+    bits.put(0, 1);
+    bits.put(0, 1);
+    bits.put(0, 16);
+    bits.finish()
+  }
+
+  #[derive(Default)]
+  struct Bits {
+    bytes: Vec<u8>,
+    acc: u32,
+    n: u8,
+  }
+
+  impl Bits {
+    fn put(&mut self, value: u32, width: u32) {
+      for shift in (0..width).rev() {
+        let bit = (value >> shift) & 1;
+        self.acc = (self.acc << 1) | bit;
+        self.n += 1;
+        if self.n == 8 {
+          self.bytes.push(self.acc as u8);
+          self.acc = 0;
+          self.n = 0;
+        }
+      }
+    }
+
+    fn finish(mut self) -> Vec<u8> {
+      if self.n > 0 {
+        self.acc <<= u32::from(8 - self.n);
+        self.bytes.push(self.acc as u8);
+      }
+      self.bytes
+    }
   }
 }

@@ -280,6 +280,60 @@ fn synthesized_vpc(parsed: &CodecString) -> Vec<u8> {
   vec![parsed.profile, parsed.level, packed, 1, 1, 1, 0, 0]
 }
 
+/// `vp09.PP.LL.BB.CC` and the 8-byte `vpcC` a demuxed VP9 track reports.
+/// Colour is BT.709, the range bit is limited, and there is no
+/// initialization data. An illegal profile, level, bit depth, or chroma
+/// combination is `None`.
+pub(crate) fn vpc_config(
+  profile: u8,
+  level: u8,
+  bit_depth: u8,
+  chroma: u8,
+) -> Option<(String, Vec<u8>)> {
+  if profile > 3
+    || chroma > 3
+    || !known_level(level)
+    || !profile_allows(profile, bit_depth, Some(chroma))
+  {
+    return None;
+  }
+  let codec =
+    format!("vp09.{profile:02}.{level:02}.{bit_depth:02}.{chroma:02}");
+  let parsed = CodecString {
+    profile,
+    level,
+    bit_depth,
+    chroma: Some(chroma),
+  };
+  Some((codec, synthesized_vpc(&parsed)))
+}
+
+/// Profile, bit depth, and chroma of a keyframe uncompressed header.
+/// `00` is 4:2:0, `02` is 4:2:2, and `03` is 4:4:4. A header that does
+/// not parse, or that this runtime would reject, is `None`.
+pub(crate) fn keyframe_features(bytes: &[u8]) -> Option<(u8, u8, u8)> {
+  let mut reader = BitReader::new(bytes);
+  let header = parse_uncompressed_header(&mut reader, &[(0, 0); 8]).ok()?;
+  if !header.key_frame || header.show_existing_frame || !header.sized {
+    return None;
+  }
+  let profile = u8::try_from(header.profile).ok()?;
+  let bit_depth = u8::try_from(header.bit_depth).ok()?;
+  let chroma = match (header.subsampling_x, header.subsampling_y) {
+    (1, 1) => 0,
+    (1, 0) => 2,
+    (0, 0) => 3,
+    _ => return None,
+  };
+  if header.color_space == CS_RGB && chroma != 3 {
+    return None;
+  }
+  if !profile_allows(profile, bit_depth, Some(chroma)) {
+    return None;
+  }
+  Some((profile, bit_depth, chroma))
+}
+
 fn known_level(level: u8) -> bool {
   matches!(
     level,

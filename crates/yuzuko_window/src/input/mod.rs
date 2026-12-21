@@ -3,6 +3,7 @@
 pub(crate) mod gamepad;
 pub(crate) mod keyboard;
 pub(crate) mod keys;
+pub(crate) mod layout;
 pub(crate) mod touch;
 
 use std::cell::RefCell;

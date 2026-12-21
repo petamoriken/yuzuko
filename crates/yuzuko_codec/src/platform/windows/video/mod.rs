@@ -1,7 +1,6 @@
-//! Windows Media Foundation hardware H.264.
+//! Windows Media Foundation hardware video.
 //!
-//! This module is compiled only for Windows and is the only place in the
-//! codec crate that calls the `windows` crate. `backend` uses the same
+//! This module is compiled only for Windows. `backend` uses the same
 //! `Session` shape as VideoToolbox and VA-API.
 //!
 //! Windows ships the H.264 decoder as one Media Foundation transform that
@@ -34,31 +33,21 @@ use std::ptr::{from_mut, from_ref, null_mut};
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
 use windows::Win32::Graphics::Direct3D11::{
-  D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_DECODER_PROFILE_AV1_VLD_PROFILE0,
-  D3D11_DECODER_PROFILE_H264_VLD_NOFGT,
-  D3D11_DECODER_PROFILE_VP9_VLD_10BIT_PROFILE2,
-  D3D11_DECODER_PROFILE_VP9_VLD_PROFILE0, D3D11_SDK_VERSION, D3D11CreateDevice,
+  D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice,
   ID3D11Device, ID3D11Multithread, ID3D11VideoDevice,
 };
 use windows::Win32::Media::MediaFoundation::{
   IMF2DBuffer2, IMFActivate, IMFDXGIBuffer, IMFDXGIDeviceManager,
   IMFMediaBuffer, IMFMediaType, IMFSample, IMFTransform,
-  MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE, MF_LOW_LATENCY,
-  MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE,
-  MF_MT_MPEG_SEQUENCE_HEADER, MF_MT_SUBTYPE, MF_SA_D3D11_AWARE, MF_VERSION,
-  MF2DBuffer_LockFlags_Read, MFCreateDXGIDeviceManager, MFCreateMediaType,
-  MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Video, MFSTARTUP_NOSOCKET,
-  MFStartup, MFT_CATEGORY_VIDEO_DECODER, MFT_ENUM_FLAG_SYNCMFT,
-  MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
-  MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_MESSAGE_SET_D3D_MANAGER,
+  MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE,
+  MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_SIZE, MF_MT_SUBTYPE, MF_SA_D3D11_AWARE,
+  MF2DBuffer_LockFlags_Read, MFCreateDXGIDeviceManager, MFMediaType_Video,
+  MFT_CATEGORY_VIDEO_DECODER, MFT_ENUM_FLAG_SYNCMFT, MFT_MESSAGE_COMMAND_DRAIN,
   MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
-  MFT_REGISTER_TYPE_INFO, MFTEnumEx, MFVideoFormat_ARGB32, MFVideoFormat_AV1,
-  MFVideoFormat_H264, MFVideoFormat_NV12, MFVideoFormat_P010,
-  MFVideoFormat_RGB32, MFVideoFormat_VP90,
+  MFT_REGISTER_TYPE_INFO, MFTEnumEx, MFVideoFormat_ARGB32, MFVideoFormat_NV12,
+  MFVideoFormat_P010, MFVideoFormat_RGB32,
 };
-use windows::Win32::System::Com::{
-  COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree,
-};
+use windows::Win32::System::Com::CoTaskMemFree;
 use windows::core::{GUID, Interface};
 use yuzuko_image::{ColorSpace, Raster};
 
@@ -66,25 +55,35 @@ use crate::error::DecodeError;
 use crate::video::color;
 use crate::video::h264;
 
+use super::sample::{output_sample, sample_with_bytes, startup, take_sample};
+
+mod av1;
+mod avc;
+mod vp9;
+
+pub use av1::{open_av1, supports_av1};
+pub use avc::{open_avc, supports_avc};
+pub use vp9::{open_vp9, supports_vp9};
+
 pub struct Session {
-  transform: IMFTransform,
+  pub(super) transform: IMFTransform,
   /// Kept alive for the transform, which decodes into this device.
-  _device: ID3D11Device,
-  _manager: IMFDXGIDeviceManager,
-  origin_x: u32,
-  origin_y: u32,
-  visible_width: u32,
-  visible_height: u32,
-  coded_width: u32,
-  coded_height: u32,
-  elementary: Elementary,
+  pub(super) _device: ID3D11Device,
+  pub(super) _manager: IMFDXGIDeviceManager,
+  pub(super) origin_x: u32,
+  pub(super) origin_y: u32,
+  pub(super) visible_width: u32,
+  pub(super) visible_height: u32,
+  pub(super) coded_width: u32,
+  pub(super) coded_height: u32,
+  pub(super) elementary: Elementary,
   /// Prefer P010 when the bitstream is 10-bit. The picture is still unorm8.
-  ten_bit: bool,
+  pub(super) ten_bit: bool,
   /// The matrix and range the latest signaled color selects.
-  yuv: color::Yuv,
+  pub(super) yuv: color::Yuv,
 }
 
-enum Elementary {
+pub(super) enum Elementary {
   /// Annex B parameter sets, prepended to each IDR.
   Avc(Vec<u8>),
   /// One temporal unit of OBUs. Nothing is prepended.
@@ -93,24 +92,8 @@ enum Elementary {
   Vp9,
 }
 
-pub fn supports_avc() -> bool {
-  hardware_count(&MFVideoFormat_H264)
-    && gpu_device(D3D11_DECODER_PROFILE_H264_VLD_NOFGT).is_ok()
-}
-
-pub fn supports_av1() -> bool {
-  hardware_count(&MFVideoFormat_AV1)
-    && gpu_device(D3D11_DECODER_PROFILE_AV1_VLD_PROFILE0).is_ok()
-}
-
-pub fn supports_vp9() -> bool {
-  hardware_count(&MFVideoFormat_VP90)
-    && (gpu_device(D3D11_DECODER_PROFILE_VP9_VLD_PROFILE0).is_ok()
-      || gpu_device(D3D11_DECODER_PROFILE_VP9_VLD_10BIT_PROFILE2).is_ok())
-}
-
 /// A Direct3D 11 device whose video decoder offers `profile`.
-fn gpu_device(profile: GUID) -> Result<ID3D11Device, DecodeError> {
+pub(super) fn gpu_device(profile: GUID) -> Result<ID3D11Device, DecodeError> {
   let mut device = None;
   unsafe {
     D3D11CreateDevice(
@@ -147,7 +130,7 @@ fn gpu_device(profile: GUID) -> Result<ID3D11Device, DecodeError> {
   Ok(device)
 }
 
-fn device_manager(
+pub(super) fn device_manager(
   device: &ID3D11Device,
 ) -> Result<IMFDXGIDeviceManager, DecodeError> {
   let mut token = 0u32;
@@ -158,238 +141,6 @@ fn device_manager(
   unsafe { manager.ResetDevice(device, token) }
     .map_err(|_| DecodeError::Unsupported)?;
   Ok(manager)
-}
-
-pub fn open_avc(
-  description: &[u8],
-  width: u32,
-  height: u32,
-) -> Result<Session, DecodeError> {
-  if !hardware_count(&MFVideoFormat_H264) {
-    return Err(DecodeError::Unsupported);
-  }
-  let sets = h264::Sets::parse_avcc(description)?;
-  let sps = sets.primary_sps()?;
-  let (coded_width, coded_height) = sps.coded_size();
-  let (origin_x, origin_y, visible_width, visible_height) = sps.visible_rect();
-  if coded_width == 0
-    || coded_height == 0
-    || visible_width == 0
-    || visible_height == 0
-  {
-    return Err(DecodeError::Rejected);
-  }
-  if width != 0
-    && height != 0
-    && (width, height) != (coded_width, coded_height)
-    && (width, height) != (visible_width, visible_height)
-  {
-    return Err(DecodeError::Rejected);
-  }
-  let header = h264::annex_b_header(description)?;
-  let device = gpu_device(D3D11_DECODER_PROFILE_H264_VLD_NOFGT)?;
-  let manager = device_manager(&device)?;
-  let transform = activate_hardware(&MFVideoFormat_H264)?;
-  unsafe {
-    let attributes = transform
-      .GetAttributes()
-      .map_err(|_| DecodeError::Unsupported)?;
-    if attributes.GetUINT32(&MF_SA_D3D11_AWARE).unwrap_or(0) == 0 {
-      return Err(DecodeError::Unsupported);
-    }
-    // One access unit in, one picture out, without waiting for a drain.
-    let _ = attributes.SetUINT32(&MF_LOW_LATENCY, 1);
-    transform
-      .ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, manager.as_raw() as usize)
-      .map_err(|_| DecodeError::Unsupported)?;
-    let input: IMFMediaType =
-      MFCreateMediaType().map_err(|_| DecodeError::Rejected)?;
-    input
-      .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
-      .map_err(|_| DecodeError::Rejected)?;
-    input
-      .SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)
-      .map_err(|_| DecodeError::Rejected)?;
-    input
-      .SetUINT64(&MF_MT_FRAME_SIZE, pack_size(coded_width, coded_height))
-      .map_err(|_| DecodeError::Rejected)?;
-    input
-      .SetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &header)
-      .map_err(|_| DecodeError::Rejected)?;
-    transform
-      .SetInputType(0, &input, 0)
-      .map_err(|_| DecodeError::Unsupported)?;
-  }
-  let mut session = Session {
-    transform,
-    _device: device,
-    _manager: manager,
-    origin_x,
-    origin_y,
-    visible_width,
-    visible_height,
-    coded_width,
-    coded_height,
-    elementary: Elementary::Avc(header),
-    ten_bit: false,
-    yuv: color::Yuv::BT601_LIMITED,
-  };
-  session.bind_output()?;
-  unsafe {
-    session
-      .transform
-      .ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)
-      .map_err(|_| DecodeError::Rejected)?;
-    let _ = session
-      .transform
-      .ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
-  }
-  Ok(session)
-}
-
-pub fn open_av1(
-  description: &[u8],
-  width: u32,
-  height: u32,
-) -> Result<Session, DecodeError> {
-  if width == 0 || height == 0 {
-    return Err(DecodeError::Rejected);
-  }
-  let Some(obus) = crate::video::av1::config_obus(description) else {
-    return Err(DecodeError::Rejected);
-  };
-  if obus.is_empty() || !hardware_count(&MFVideoFormat_AV1) {
-    return Err(DecodeError::Unsupported);
-  }
-  let ten_bit = match crate::video::av1::hardware_bit_depth(description) {
-    Some(10) => true,
-    Some(8) => false,
-    _ => return Err(DecodeError::Unsupported),
-  };
-  let device = gpu_device(D3D11_DECODER_PROFILE_AV1_VLD_PROFILE0)?;
-  let manager = device_manager(&device)?;
-  let transform = activate_aware(&MFVideoFormat_AV1)?;
-  unsafe {
-    let attributes = transform
-      .GetAttributes()
-      .map_err(|_| DecodeError::Unsupported)?;
-    let _ = attributes.SetUINT32(&MF_LOW_LATENCY, 1);
-    transform
-      .ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, manager.as_raw() as usize)
-      .map_err(|_| DecodeError::Unsupported)?;
-    let input: IMFMediaType =
-      MFCreateMediaType().map_err(|_| DecodeError::Rejected)?;
-    input
-      .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
-      .map_err(|_| DecodeError::Rejected)?;
-    input
-      .SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_AV1)
-      .map_err(|_| DecodeError::Rejected)?;
-    input
-      .SetUINT64(&MF_MT_FRAME_SIZE, pack_size(width, height))
-      .map_err(|_| DecodeError::Rejected)?;
-    input
-      .SetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, obus)
-      .map_err(|_| DecodeError::Rejected)?;
-    transform
-      .SetInputType(0, &input, 0)
-      .map_err(|_| DecodeError::Unsupported)?;
-  }
-  let mut session = Session {
-    transform,
-    _device: device,
-    _manager: manager,
-    origin_x: 0,
-    origin_y: 0,
-    visible_width: width,
-    visible_height: height,
-    coded_width: width,
-    coded_height: height,
-    elementary: Elementary::Av1,
-    ten_bit,
-    yuv: crate::video::av1_obu::sequence_color(obus)
-      .unwrap_or(color::Yuv::BT709_LIMITED),
-  };
-  session.bind_output()?;
-  unsafe {
-    session
-      .transform
-      .ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)
-      .map_err(|_| DecodeError::Rejected)?;
-    let _ = session
-      .transform
-      .ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
-  }
-  Ok(session)
-}
-
-pub fn open_vp9(
-  description: &[u8],
-  width: u32,
-  height: u32,
-) -> Result<Session, DecodeError> {
-  if width == 0 || height == 0 || description.is_empty() {
-    return Err(DecodeError::Rejected);
-  }
-  if !hardware_count(&MFVideoFormat_VP90) {
-    return Err(DecodeError::Unsupported);
-  }
-  let (profile, ten_bit) = vp9_decoder(description)?;
-  let device = gpu_device(profile)?;
-  let manager = device_manager(&device)?;
-  let transform = activate_aware(&MFVideoFormat_VP90)?;
-  unsafe {
-    let attributes = transform
-      .GetAttributes()
-      .map_err(|_| DecodeError::Unsupported)?;
-    let _ = attributes.SetUINT32(&MF_LOW_LATENCY, 1);
-    transform
-      .ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, manager.as_raw() as usize)
-      .map_err(|_| DecodeError::Unsupported)?;
-    let input: IMFMediaType =
-      MFCreateMediaType().map_err(|_| DecodeError::Rejected)?;
-    input
-      .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
-      .map_err(|_| DecodeError::Rejected)?;
-    input
-      .SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_VP90)
-      .map_err(|_| DecodeError::Rejected)?;
-    input
-      .SetUINT64(&MF_MT_FRAME_SIZE, pack_size(width, height))
-      .map_err(|_| DecodeError::Rejected)?;
-    input
-      .SetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, description)
-      .map_err(|_| DecodeError::Rejected)?;
-    transform
-      .SetInputType(0, &input, 0)
-      .map_err(|_| DecodeError::Unsupported)?;
-  }
-  let mut session = Session {
-    transform,
-    _device: device,
-    _manager: manager,
-    origin_x: 0,
-    origin_y: 0,
-    visible_width: width,
-    visible_height: height,
-    coded_width: width,
-    coded_height: height,
-    elementary: Elementary::Vp9,
-    ten_bit,
-    // A key frame signals the colour. Until then it is studio BT.709.
-    yuv: color::Yuv::BT709_LIMITED,
-  };
-  session.bind_output()?;
-  unsafe {
-    session
-      .transform
-      .ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)
-      .map_err(|_| DecodeError::Rejected)?;
-    let _ = session
-      .transform
-      .ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
-  }
-  Ok(session)
 }
 
 impl Session {
@@ -488,7 +239,7 @@ impl Session {
     Err(DecodeError::Rejected)
   }
 
-  fn bind_output(&mut self) -> Result<(), DecodeError> {
+  pub(super) fn bind_output(&mut self) -> Result<(), DecodeError> {
     let chosen = choose_output(&self.transform, self.ten_bit)?;
     unsafe {
       chosen
@@ -577,11 +328,13 @@ impl Drop for Activates {
   }
 }
 
-fn hardware_count(subtype_id: &GUID) -> bool {
+pub(super) fn hardware_count(subtype_id: &GUID) -> bool {
   enumerate(subtype_id).is_ok()
 }
 
-fn activate_hardware(subtype_id: &GUID) -> Result<IMFTransform, DecodeError> {
+pub(super) fn activate_hardware(
+  subtype_id: &GUID,
+) -> Result<IMFTransform, DecodeError> {
   let found = enumerate(subtype_id)?;
   let activate =
     unsafe { (*found.list).clone() }.ok_or(DecodeError::Unsupported)?;
@@ -591,7 +344,9 @@ fn activate_hardware(subtype_id: &GUID) -> Result<IMFTransform, DecodeError> {
 
 /// The first synchronous transform that advertises a Direct3D 11 device
 /// manager. A software transform that is not D3D11-aware is skipped.
-fn activate_aware(subtype_id: &GUID) -> Result<IMFTransform, DecodeError> {
+pub(super) fn activate_aware(
+  subtype_id: &GUID,
+) -> Result<IMFTransform, DecodeError> {
   let found = enumerate(subtype_id)?;
   let slots =
     unsafe { std::slice::from_raw_parts(found.list, found.count as usize) };
@@ -692,72 +447,6 @@ fn choose_output(
     return Ok(kind);
   }
   fallback.ok_or(DecodeError::Rejected)
-}
-
-/// `VP9_VLD_PROFILE0` for 8-bit 4:2:0, or `VP9_VLD_10BIT_PROFILE2` for
-/// 10-bit 4:2:0. The bool is true when the output should prefer P010.
-fn vp9_decoder(description: &[u8]) -> Result<(GUID, bool), DecodeError> {
-  let (profile, bit_depth) = crate::video::vp9::hardware_record(description)
-    .ok_or(DecodeError::Unsupported)?;
-  let guid = match (profile, bit_depth) {
-    (0, 8) => D3D11_DECODER_PROFILE_VP9_VLD_PROFILE0,
-    (2, 10) => D3D11_DECODER_PROFILE_VP9_VLD_10BIT_PROFILE2,
-    _ => return Err(DecodeError::Unsupported),
-  };
-  Ok((guid, bit_depth == 10))
-}
-
-fn output_sample(size: u32) -> Result<IMFSample, DecodeError> {
-  unsafe {
-    let sample = MFCreateSample().map_err(|_| DecodeError::Rejected)?;
-    let buffer =
-      MFCreateMemoryBuffer(size).map_err(|_| DecodeError::Rejected)?;
-    buffer
-      .SetCurrentLength(size)
-      .map_err(|_| DecodeError::Rejected)?;
-    sample
-      .AddBuffer(&buffer)
-      .map_err(|_| DecodeError::Rejected)?;
-    Ok(sample)
-  }
-}
-
-fn sample_with_bytes(bytes: &[u8]) -> Result<IMFSample, DecodeError> {
-  let len = u32::try_from(bytes.len()).map_err(|_| DecodeError::Rejected)?;
-  unsafe {
-    let sample = MFCreateSample().map_err(|_| DecodeError::Rejected)?;
-    let buffer =
-      MFCreateMemoryBuffer(len).map_err(|_| DecodeError::Rejected)?;
-    let mut data = null_mut();
-    let mut max_length = 0u32;
-    let mut current = 0u32;
-    buffer
-      .Lock(
-        &mut data,
-        Some(from_mut(&mut max_length)),
-        Some(from_mut(&mut current)),
-      )
-      .map_err(|_| DecodeError::Rejected)?;
-    if data.is_null() || max_length < len {
-      let _ = buffer.Unlock();
-      return Err(DecodeError::Rejected);
-    }
-    std::ptr::copy_nonoverlapping(bytes.as_ptr(), data, bytes.len());
-    buffer.Unlock().map_err(|_| DecodeError::Rejected)?;
-    buffer
-      .SetCurrentLength(len)
-      .map_err(|_| DecodeError::Rejected)?;
-    sample
-      .AddBuffer(&buffer)
-      .map_err(|_| DecodeError::Rejected)?;
-    Ok(sample)
-  }
-}
-
-fn take_sample(buffer: &mut MFT_OUTPUT_DATA_BUFFER) -> Option<IMFSample> {
-  let sample = unsafe { ManuallyDrop::take(&mut buffer.pSample) };
-  let _events = unsafe { ManuallyDrop::take(&mut buffer.pEvents) };
-  sample
 }
 
 fn rgba_2d(
@@ -999,15 +688,7 @@ fn output_size(
   }
 }
 
-fn startup() {
-  static STARTED: std::sync::Once = std::sync::Once::new();
-  STARTED.call_once(|| unsafe {
-    let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-    let _ = MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET);
-  });
-}
-
-fn pack_size(width: u32, height: u32) -> u64 {
+pub(super) fn pack_size(width: u32, height: u32) -> u64 {
   (u64::from(width) << 32) | u64::from(height)
 }
 

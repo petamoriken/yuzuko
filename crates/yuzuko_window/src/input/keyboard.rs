@@ -41,10 +41,22 @@ std::thread_local! {
   }) };
   static KEYBOARD: RefCell<Option<v8::Global<v8::Object>>> =
     const { RefCell::new(None) };
+  static LAYOUT_ID: RefCell<Option<String>> = const { RefCell::new(None) };
 }
+
+const NO_MAP: &str = "The layout map is not available";
 
 pub(crate) fn install(scope: &mut v8::PinScope) {
   Keyboard::install(scope);
+  let constructor = Keyboard::template(scope)
+    .get_function(scope)
+    .expect("Keyboard");
+  yuzuko_dom::define_prototype_event_handlers(
+    scope,
+    constructor,
+    &["layoutchange"],
+  );
+  yuzuko_core::install_readonly_value_map(scope, "KeyboardLayoutMap");
 }
 
 pub(crate) fn instance(scope: &mut v8::PinScope) -> Js {
@@ -76,6 +88,37 @@ pub(crate) fn instance(scope: &mut v8::PinScope) -> Js {
 pub(crate) fn clear() {
   release_lock();
   KEYBOARD.with(|slot| *slot.borrow_mut() = None);
+  LAYOUT_ID.with(|slot| *slot.borrow_mut() = None);
+  super::layout::clear();
+}
+
+/// Fires `layoutchange` when the layout identity changes after the first one.
+///
+/// The first observation is stored and does not fire. Nothing is recorded
+/// until `navigator.keyboard` exists.
+pub(crate) fn poll(scope: &mut v8::PinScope) {
+  let target = KEYBOARD.with(|slot| {
+    slot
+      .borrow()
+      .as_ref()
+      .map(|value| v8::Local::new(scope, value))
+  });
+  let Some(target) = target else {
+    return;
+  };
+  let id = super::layout::current_id();
+  let fire = LAYOUT_ID.with(|slot| {
+    let mut stored = slot.borrow_mut();
+    if stored.as_deref() == Some(id.as_str()) {
+      return false;
+    }
+    let first = stored.is_none();
+    *stored = Some(id);
+    !first
+  });
+  if fire {
+    yuzuko_dom::dispatch_trusted_event(scope, target, "layoutchange");
+  }
 }
 
 pub(crate) fn unlock() {
@@ -211,7 +254,7 @@ fn suppresses_symbolic(codes: &[String]) -> bool {
 
 /// Windows virtual-key code for a UI Events `code`, when one exists.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-fn virtual_key(code: &str) -> Option<u16> {
+pub(crate) fn virtual_key(code: &str) -> Option<u16> {
   if let Some(rest) = code.strip_prefix("Key")
     && rest.len() == 1
     && let Some(letter) = rest.chars().next()
@@ -366,6 +409,23 @@ impl Keyboard {
     let _ = self;
     release_lock();
   }
+
+  #[promise]
+  #[length(0)]
+  fn get_layout_map(&self, scope: &mut v8::PinScope) -> Js {
+    let _ = self;
+    let mut values = Vec::new();
+    for (code, key) in super::layout::entries() {
+      let Some(text) = v8::String::new(scope, &key) else {
+        return reject(scope, OpError::type_(NO_MAP));
+      };
+      values.push((code, v8::Local::<v8::Value>::from(text)));
+    }
+    match yuzuko_core::readonly_value_map(scope, "KeyboardLayoutMap", values) {
+      Some(map) => resolve_value(scope, map.into()),
+      None => reject(scope, OpError::type_(NO_MAP)),
+    }
+  }
 }
 
 fn read_codes(
@@ -508,9 +568,13 @@ fn reject(scope: &mut v8::PinScope, error: OpError) -> Js {
 }
 
 fn resolve(scope: &mut v8::PinScope) -> Js {
+  resolve_value(scope, v8::undefined(scope).into())
+}
+
+fn resolve_value(scope: &mut v8::PinScope, value: v8::Local<v8::Value>) -> Js {
   let resolver = v8::PromiseResolver::new(scope).unwrap();
   let promise = resolver.get_promise(scope);
-  resolver.resolve(scope, v8::undefined(scope).into());
+  resolver.resolve(scope, value);
   let promise: v8::Local<v8::Value> = promise.into();
   Js(v8::Global::new(scope, promise))
 }

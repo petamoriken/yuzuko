@@ -6,7 +6,7 @@
 
 use std::ptr::null_mut;
 
-use super::va_types::{
+use super::types::{
   VaDecPictureParameterBufferAV1, VaFilmGrainStructAV1,
   VaSegmentationStructAV1, VaSliceParameterBufferAV1, VaWarpedMotionParamsAV1,
 };

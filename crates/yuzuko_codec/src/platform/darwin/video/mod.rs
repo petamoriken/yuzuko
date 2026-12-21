@@ -17,50 +17,24 @@ use yuzuko_image::{ColorSpace, Raster};
 use crate::error::DecodeError;
 use crate::video::color::packed_to_rgba;
 
+mod av1;
+mod avc;
+mod vp9;
+
+pub use av1::{open_av1, supports_av1};
+pub use avc::{open_avc, supports_avc};
+pub use vp9::{open_vp9, supports_vp9};
+
 const BGRA: u32 = fourcc(b"BGRA");
 const RGBA: u32 = fourcc(b"RGBA");
-const AVC1: u32 = fourcc(b"avc1");
-const AV01: u32 = fourcc(b"av01");
-const VP09: u32 = fourcc(b"vp09");
 /// `kCFStringEncodingUTF8`.
 const UTF8: u32 = 0x0800_0100;
 
-const fn fourcc(text: &[u8; 4]) -> u32 {
+pub(super) const fn fourcc(text: &[u8; 4]) -> u32 {
   u32::from_be_bytes(*text)
 }
 
-pub fn supports_avc() -> bool {
-  supports(AVC1)
-}
-
-pub fn supports_av1() -> bool {
-  supports(AV01)
-}
-
-pub fn supports_vp9() -> bool {
-  register_vp9();
-  supports(VP09)
-}
-
-/// Opt in to the VP9 decoder. VideoToolbox leaves it unregistered until
-/// this call, so `VTIsHardwareDecodeSupported` is false before it.
-fn register_vp9() {
-  static REGISTER: std::sync::Once = std::sync::Once::new();
-  REGISTER.call_once(|| unsafe {
-    // `RTLD_DEFAULT`. The symbol exists from macOS 11 and is absent before.
-    let symbol = c"VTRegisterSupplementalVideoDecoderIfAvailable";
-    let function = dlsym((-2isize) as *mut c_void, symbol.as_ptr());
-    if function.is_null() {
-      return;
-    }
-    type Register = unsafe extern "C" fn(u32);
-    // `dlsym` returns an untyped code pointer.
-    let register = std::mem::transmute::<*mut c_void, Register>(function);
-    register(VP09);
-  });
-}
-
-fn supports(codec: u32) -> bool {
+pub(super) fn supports(codec: u32) -> bool {
   unsafe { VTIsHardwareDecodeSupported(codec) != 0 }
 }
 
@@ -276,61 +250,7 @@ impl Drop for Owned {
   }
 }
 
-pub fn open_avc(description: &[u8]) -> Result<Session, DecodeError> {
-  if !supports_avc() {
-    return Err(DecodeError::Unsupported);
-  }
-  let sets = crate::video::h264::avcc_nals(description)?;
-  let pointers: Vec<*const u8> = sets.iter().map(|set| set.as_ptr()).collect();
-  let sizes: Vec<usize> = sets.iter().map(Vec::len).collect();
-  let mut format = null_mut();
-  let status = unsafe {
-    CMVideoFormatDescriptionCreateFromH264ParameterSets(
-      null(),
-      sets.len(),
-      pointers.as_ptr(),
-      sizes.as_ptr(),
-      4,
-      &mut format,
-    )
-  };
-  if status != 0 || format.is_null() {
-    release(format);
-    return Err(hardware_status(status));
-  }
-  open_format(format, null_mut(), false)
-}
-
-pub fn open_av1(
-  description: &[u8],
-  width: u32,
-  height: u32,
-) -> Result<Session, DecodeError> {
-  if !supports_av1() {
-    return Err(DecodeError::Unsupported);
-  }
-  let format = extension_format(AV01, c"av1C", description, width, height)?;
-  open_format(format, null_mut(), true)
-}
-
-pub fn open_vp9(
-  description: &[u8],
-  width: u32,
-  height: u32,
-) -> Result<Session, DecodeError> {
-  if !supports_vp9() {
-    return Err(DecodeError::Unsupported);
-  }
-  // VideoToolbox wants the `vpcC` FullBox, version 1 and flags 0, not the
-  // bare VPCodecConfigurationRecord that WebCodecs passes as `description`.
-  let mut boxed = Vec::with_capacity(description.len().saturating_add(4));
-  boxed.extend_from_slice(&[1, 0, 0, 0]);
-  boxed.extend_from_slice(description);
-  let format = extension_format(VP09, c"vpcC", &boxed, width, height)?;
-  open_format(format, null_mut(), true)
-}
-
-fn extension_format(
+pub(super) fn extension_format(
   codec: u32,
   atom: &std::ffi::CStr,
   description: &[u8],
@@ -420,7 +340,7 @@ fn cf_string(text: &std::ffi::CStr) -> Result<*mut c_void, DecodeError> {
   }
 }
 
-fn open_format(
+pub(super) fn open_format(
   format: *mut c_void,
   extensions: *mut c_void,
   allow_empty: bool,
@@ -525,7 +445,7 @@ fn destination_buffer() -> Result<(*mut c_void, *mut c_void), DecodeError> {
   Ok((destination, number))
 }
 
-fn hardware_status(status: i32) -> DecodeError {
+pub(super) fn hardware_status(status: i32) -> DecodeError {
   if status == 0 {
     DecodeError::Rejected
   } else {
@@ -601,7 +521,7 @@ fn cm_time(value: i64, timescale: i32) -> CmTime {
   }
 }
 
-fn release(value: *mut c_void) {
+pub(super) fn release(value: *mut c_void) {
   if !value.is_null() {
     unsafe { CFRelease(value) }
   }
@@ -680,7 +600,7 @@ unsafe extern "C" {
     format: *mut *mut c_void,
   ) -> i32;
 
-  fn CMVideoFormatDescriptionCreateFromH264ParameterSets(
+  pub(super) fn CMVideoFormatDescriptionCreateFromH264ParameterSets(
     allocator: *const c_void,
     count: usize,
     pointers: *const *const u8,
@@ -740,8 +660,10 @@ unsafe extern "C" {
     session: *mut c_void,
   ) -> i32;
   fn VTIsHardwareDecodeSupported(codec: u32) -> u8;
-  fn dlsym(handle: *mut c_void, symbol: *const std::ffi::c_char)
-  -> *mut c_void;
+  pub(super) fn dlsym(
+    handle: *mut c_void,
+    symbol: *const std::ffi::c_char,
+  ) -> *mut c_void;
 
   fn CVPixelBufferLockBaseAddress(buffer: *mut c_void, flags: u32) -> i32;
   fn CVPixelBufferUnlockBaseAddress(buffer: *mut c_void, flags: u32) -> i32;
@@ -750,21 +672,4 @@ unsafe extern "C" {
   fn CVPixelBufferGetBytesPerRow(buffer: *mut c_void) -> usize;
   fn CVPixelBufferGetPixelFormatType(buffer: *mut c_void) -> u32;
   fn CVPixelBufferGetBaseAddress(buffer: *mut c_void) -> *mut c_void;
-}
-
-#[cfg(test)]
-mod tests {
-  use super::*;
-
-  #[test]
-  fn interlaced_mbaff_session_is_rejected() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-      .join("../../tests/wpt/suite/webcodecs/h264_interlaced.mp4");
-    let file = std::fs::read(&path).expect("interlaced");
-    let Err(error) = open_avc(&file[7501..7548]) else {
-      panic!("session opened");
-    };
-    eprintln!("interlaced configure {error:?}");
-    assert!(matches!(error, DecodeError::Hardware(-12911)), "{error:?}");
-  }
 }

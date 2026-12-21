@@ -1413,10 +1413,13 @@ Yuzuko.test("HRTF delays one ear of a side click", async () => {
 });
 
 async function takeAudioData(): Promise<AudioData> {
-  const root = new URL("./fixtures/webcodecs/", import.meta.url);
-  const load = async (name: string) =>
-    new Uint8Array(await (await fetch(new URL(name, root))).arrayBuffer());
-  const packets = await load("aac.frames");
+  const file = new Uint8Array(
+    await (
+      await fetch(
+        new URL("./wpt/suite/webcodecs/sfx-opus.ogg", import.meta.url),
+      )
+    ).arrayBuffer(),
+  );
   const parts: AudioData[] = [];
   let failed = "";
   const decoder = new AudioDecoder({
@@ -1428,40 +1431,24 @@ async function takeAudioData(): Promise<AudioData> {
     },
   });
   decoder.configure({
-    codec: "mp4a.40.2",
-    description: await load("aac.asc"),
+    codec: "opus",
+    description: file.subarray(28, 47),
     sampleRate: 48000,
     numberOfChannels: 1,
   });
-  const view = new DataView(
-    packets.buffer,
-    packets.byteOffset,
-    packets.byteLength,
+  decoder.decode(
+    new EncodedAudioChunk({
+      type: "key",
+      timestamp: 0,
+      data: file.subarray(185, 635),
+    }),
   );
-  let offset = 0;
-  let timestamp = 0;
-  while (offset + 4 <= packets.byteLength) {
-    const length = view.getUint32(offset);
-    offset += 4;
-    decoder.decode(
-      new EncodedAudioChunk({
-        type: "key",
-        timestamp,
-        data: packets.subarray(offset, offset + length),
-      }),
-    );
-    offset += length;
-    timestamp += 20_000;
-  }
   await decoder.flush();
   assert(failed === "", failed);
   decoder.close();
-  assert(parts.length > 0, "no audio");
+  assert(parts.length === 1, `audio ${parts.length}`);
   const first = parts[0]!;
   assert(first.numberOfFrames > 0, "empty audio");
-  for (const extra of parts.slice(1)) {
-    extra.close();
-  }
   return first;
 }
 

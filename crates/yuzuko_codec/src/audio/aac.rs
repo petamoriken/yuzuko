@@ -1,20 +1,18 @@
-//! AAC-LC decode. A present description is one raw frame plus an
-//! AudioSpecificConfig. An empty description is ADTS: the first header
-//! builds that config, and every header is removed before the frame.
-
-use std::panic::{AssertUnwindSafe, catch_unwind};
-
-use symphonia::core::codecs::audio::AudioCodecParameters;
-use symphonia::core::codecs::audio::AudioDecoder;
-use symphonia::core::codecs::audio::AudioDecoderOptions;
-use symphonia::core::codecs::audio::well_known::CODEC_ID_AAC;
-use symphonia::core::packet::Packet;
-use symphonia::core::units::Duration;
-use symphonia::core::units::Timestamp;
+//! Platform AAC decode.
+//!
+//! A present description is an AudioSpecificConfig, and each chunk is one
+//! raw frame. An empty description is ADTS: the first header builds that
+//! config, and every header is removed before the frame. Darwin decodes
+//! with AudioToolbox. Windows decodes with the Media Foundation AAC
+//! transform. Linux has no platform AAC decoder, so opening fails. No AAC
+//! implementation is linked into this crate.
 
 use crate::error::DecodeError;
 
 use super::Pcm;
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use crate::platform::AacSession;
 
 const RATES: [u32; 13] = [
   96_000, 88_200, 64_000, 48_000, 44_100, 32_000, 24_000, 22_050, 16_000,
@@ -22,10 +20,11 @@ const RATES: [u32; 13] = [
 ];
 
 pub struct AacDecoder {
-  decoder: Option<Box<dyn AudioDecoder>>,
-  /// Empty description: every chunk starts with an ADTS header.
+  #[cfg(any(target_os = "macos", target_os = "windows"))]
+  session: Option<AacSession>,
+  #[cfg(any(target_os = "macos", target_os = "windows"))]
   adts: bool,
-  /// Configured count, used when an ADTS header leaves the channel index 0.
+  #[cfg(any(target_os = "macos", target_os = "windows"))]
   channels: u32,
 }
 
@@ -35,28 +34,30 @@ impl AacDecoder {
     sample_rate: u32,
     channel_count: u32,
   ) -> Result<Self, DecodeError> {
-    if sample_rate == 0 || channel_count == 0 {
-      return Err(DecodeError::Rejected);
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+      let _ = (description, sample_rate, channel_count);
+      return Err(DecodeError::Unsupported);
     }
-    if description.is_empty() {
-      return Ok(Self {
-        decoder: None,
-        adts: true,
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+      if sample_rate == 0 || channel_count == 0 {
+        return Err(DecodeError::Rejected);
+      }
+      if description.is_empty() {
+        return Ok(Self {
+          session: None,
+          adts: true,
+          channels: channel_count,
+        });
+      }
+      let session = AacSession::open(description, sample_rate, channel_count)?;
+      Ok(Self {
+        session: Some(session),
+        adts: false,
         channels: channel_count,
-      });
+      })
     }
-    let opened = catch_unwind(AssertUnwindSafe(|| {
-      open_inner(description, sample_rate, channel_count)
-    }));
-    let decoder = match opened {
-      Ok(result) => result?,
-      Err(_) => return Err(DecodeError::Panic),
-    };
-    Ok(Self {
-      decoder: Some(decoder),
-      adts: false,
-      channels: channel_count,
-    })
   }
 
   pub fn decode(
@@ -64,94 +65,41 @@ impl AacDecoder {
     bytes: &[u8],
     timestamp: f64,
   ) -> Result<Pcm, DecodeError> {
-    let payload = if self.adts {
-      let (asc, payload, rate, channels) = split_adts(bytes)?;
-      if self.decoder.is_none() {
-        let channels = if channels == 0 {
-          self.channels
-        } else {
-          channels
-        };
-        let opened =
-          catch_unwind(AssertUnwindSafe(|| open_inner(&asc, rate, channels)));
-        self.decoder = Some(match opened {
-          Ok(result) => result?,
-          Err(_) => return Err(DecodeError::Panic),
-        });
-        self.channels = channels;
-      }
-      payload
-    } else if bytes.is_empty() {
-      return Err(DecodeError::Rejected);
-    } else {
-      bytes.to_vec()
-    };
-    let Some(decoder) = self.decoder.as_mut() else {
-      return Err(DecodeError::Rejected);
-    };
-    match catch_unwind(AssertUnwindSafe(|| {
-      decode_frame(decoder, &payload, timestamp)
-    })) {
-      Ok(result) => result,
-      Err(_) => Err(DecodeError::Panic),
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+      let _ = (bytes, timestamp);
+      return Err(DecodeError::Unsupported);
+    }
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+      let payload = if self.adts {
+        let (asc, payload, rate, channels) = split_adts(bytes)?;
+        if self.session.is_none() {
+          let channels = if channels == 0 {
+            self.channels
+          } else {
+            channels
+          };
+          self.session = Some(AacSession::open(&asc, rate, channels)?);
+          self.channels = channels;
+        }
+        payload
+      } else if bytes.is_empty() {
+        return Err(DecodeError::Rejected);
+      } else {
+        bytes.to_vec()
+      };
+      let Some(session) = self.session.as_mut() else {
+        return Err(DecodeError::Rejected);
+      };
+      let (rate, channels) = session.decode(&payload)?;
+      Ok(Pcm {
+        rate,
+        channels,
+        timestamp,
+      })
     }
   }
-}
-
-fn open_inner(
-  description: &[u8],
-  sample_rate: u32,
-  channel_count: u32,
-) -> Result<Box<dyn AudioDecoder>, DecodeError> {
-  let mut params = AudioCodecParameters::new();
-  params
-    .for_codec(CODEC_ID_AAC)
-    .with_sample_rate(sample_rate)
-    .with_extra_data(description.to_vec().into_boxed_slice());
-  if let Some(channels) = channel_mask(channel_count) {
-    params.with_channels(channels);
-  }
-  symphonia::default::get_codecs()
-    .make_audio_decoder(&params, &AudioDecoderOptions::default())
-    .map_err(|_| DecodeError::Rejected)
-}
-
-fn channel_mask(count: u32) -> Option<symphonia::core::audio::Channels> {
-  use symphonia::core::audio::layouts::CHANNEL_LAYOUT_MONO;
-  use symphonia::core::audio::layouts::CHANNEL_LAYOUT_STEREO;
-  match count {
-    1 => Some(CHANNEL_LAYOUT_MONO),
-    2 => Some(CHANNEL_LAYOUT_STEREO),
-    _ => None,
-  }
-}
-
-fn decode_frame(
-  decoder: &mut Box<dyn AudioDecoder>,
-  bytes: &[u8],
-  timestamp: f64,
-) -> Result<Pcm, DecodeError> {
-  if bytes.is_empty() {
-    return Err(DecodeError::Rejected);
-  }
-  let packet =
-    Packet::new(0, Timestamp::ZERO, Duration::new(1024), bytes.to_vec());
-  let decoded = decoder.decode(&packet).map_err(|_| DecodeError::Rejected)?;
-  let channels = decoded.spec().channels().count();
-  let mut samples = Vec::<f32>::new();
-  decoded.copy_to_vec_interleaved(&mut samples);
-  if channels == 0 || samples.is_empty() {
-    return Err(DecodeError::Rejected);
-  }
-  let mut planar = vec![Vec::new(); channels];
-  for (index, sample) in samples.into_iter().enumerate() {
-    planar[index % channels].push(sample);
-  }
-  Ok(Pcm {
-    rate: f64::from(decoded.spec().rate()),
-    channels: planar,
-    timestamp,
-  })
 }
 
 /// One ADTS frame. `blocks` other than 0 is rejected: the WPT file stores
@@ -186,4 +134,23 @@ fn split_adts(
   let bits = (aot << 11) | (u16::from(freq) << 7) | ((channel as u16) << 3);
   let asc = vec![(bits >> 8) as u8, (bits & 0xff) as u8];
   Ok((asc, payload, RATES[usize::from(freq)], channel))
+}
+
+#[cfg(test)]
+mod tests {
+  use super::split_adts;
+
+  #[test]
+  fn adts_header_builds_the_config() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+      .join("../../tests/wpt/suite/webcodecs/sfx.adts");
+    let file = std::fs::read(path).expect("sfx.adts");
+    let (asc, payload, rate, channels) =
+      split_adts(&file[..248]).expect("header");
+    assert_eq!(rate, 48_000);
+    assert_eq!(channels, 1);
+    assert_eq!(asc, vec![0x11, 0x88]);
+    assert!(!payload.is_empty());
+    assert!(split_adts(&[0xff, 0xf0]).is_err());
+  }
 }

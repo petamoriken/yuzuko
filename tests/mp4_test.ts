@@ -17,7 +17,8 @@ const NEGATIVE = "The time is negative";
 const OUT_OF_RANGE = "The time is out of range";
 const WEBM_INVALID = "The WebM file is not a valid container";
 const WEBM_LACED = "Laced WebM blocks are not supported";
-const WEBM_NO_TRACK = "The WebM file has no AV1, Opus, or Vorbis track";
+const WEBM_NO_TRACK =
+  "The WebM file has no VP9, AV1, Opus, or Vorbis track";
 const WEBM_NO_AV1C = "The WebM AV1 track has no av1C";
 
 function thrown(run: () => unknown): unknown {
@@ -548,10 +549,10 @@ function webmFile(doctype: string, children: Uint8Array[]): Uint8Array {
 }
 
 Yuzuko.test("demux reads AV1 and Opus from WebM", async () => {
-  const vp9 = master(Uint8Array.of(0xae), [
+  const vp8 = master(Uint8Array.of(0xae), [
     ebmlUint(Uint8Array.of(0xd7), 7),
     ebmlUint(Uint8Array.of(0x83), 1),
-    textElement(Uint8Array.of(0x86), "V_VP9"),
+    textElement(Uint8Array.of(0x86), "V_VP8"),
   ]);
   const opus = master(Uint8Array.of(0xae), [
     ebmlUint(Uint8Array.of(0xd7), 2),
@@ -567,7 +568,7 @@ Yuzuko.test("demux reads AV1 and Opus from WebM", async () => {
   ]);
   const file = webmFile("webm", [
     master(Uint8Array.of(0x16, 0x54, 0xae, 0x6b), [
-      vp9,
+      vp8,
       av1Track(16, 1),
       av1Track(32, 3),
       opus,
@@ -632,10 +633,10 @@ Yuzuko.test("demux reads AV1 and Opus from WebM", async () => {
     ]),
   ]);
   throws(() => Yuzuko.demux(laced), "EncodingError", WEBM_LACED);
-  const onlyVp9 = webmFile("webm", [
-    master(Uint8Array.of(0x16, 0x54, 0xae, 0x6b), [vp9]),
+  const onlyVp8 = webmFile("webm", [
+    master(Uint8Array.of(0x16, 0x54, 0xae, 0x6b), [vp8]),
   ]);
-  throws(() => Yuzuko.demux(onlyVp9), "EncodingError", WEBM_NO_TRACK);
+  throws(() => Yuzuko.demux(onlyVp8), "EncodingError", WEBM_NO_TRACK);
   throws(
     () => Yuzuko.demux(webmFile("WebM", [])),
     "EncodingError",
@@ -660,6 +661,66 @@ Yuzuko.test("demux reads AV1 and Opus from WebM", async () => {
     "EncodingError",
     WEBM_NO_AV1C,
   );
+});
+
+Yuzuko.test("demux reads VP9 from WebM", async () => {
+  const vp9 = master(Uint8Array.of(0xae), [
+    ebmlUint(Uint8Array.of(0xd7), 1),
+    ebmlUint(Uint8Array.of(0x83), 1),
+    textElement(Uint8Array.of(0x86), "V_VP9"),
+    element(
+      Uint8Array.of(0x63, 0xa2),
+      Uint8Array.of(1, 1, 2, 2, 1, 31, 3, 1, 10, 4, 1, 0),
+    ),
+    master(Uint8Array.of(0xe0), [
+      ebmlUint(Uint8Array.of(0xb0), 32),
+      ebmlUint(Uint8Array.of(0xba), 16),
+    ]),
+  ]);
+  const file = webmFile("matroska", [
+    master(Uint8Array.of(0x16, 0x54, 0xae, 0x6b), [vp9, av1Track(8, 2)]),
+    master(Uint8Array.of(0x1f, 0x43, 0xb6, 0x75), [
+      simpleBlock(1, 0, 0x80, Uint8Array.of(4, 5)),
+      simpleBlock(2, 0, 0x80, Uint8Array.of(6)),
+    ]),
+  ]);
+  const demuxer = Yuzuko.demux(file);
+  const video = demuxer.getDecoderConfig("video");
+  assert(video.codec === "vp09.02.31.10.00", video.codec);
+  assert(video.codedWidth === 32 && video.codedHeight === 16, "size");
+  assert(
+    [...descriptionBytes(video.description)].join() === "2,31,160,1,1,1,0,0",
+    "vpcC",
+  );
+  const chunks = await readChunks(demuxer.read("video"));
+  assert(chunks.length === 1, "samples");
+  assert(chunks[0]!.type === "key", "key");
+  assert(bytes(chunks[0]!).join() === "4,5", "vp9 bytes");
+  const empty = webmFile("webm", [
+    master(Uint8Array.of(0x16, 0x54, 0xae, 0x6b), [
+      master(Uint8Array.of(0xae), [
+        ebmlUint(Uint8Array.of(0xd7), 1),
+        ebmlUint(Uint8Array.of(0x83), 1),
+        textElement(Uint8Array.of(0x86), "V_VP9"),
+        master(Uint8Array.of(0xe0), [
+          ebmlUint(Uint8Array.of(0xb0), 16),
+          ebmlUint(Uint8Array.of(0xba), 16),
+        ]),
+      ]),
+    ]),
+  ]);
+  const bare = Yuzuko.demux(empty).getDecoderConfig("video");
+  assert(bare.codec === "vp09.00.10.08.00", bare.codec);
+  const unsized = webmFile("webm", [
+    master(Uint8Array.of(0x16, 0x54, 0xae, 0x6b), [
+      master(Uint8Array.of(0xae), [
+        ebmlUint(Uint8Array.of(0xd7), 1),
+        ebmlUint(Uint8Array.of(0x83), 1),
+        textElement(Uint8Array.of(0x86), "V_VP9"),
+      ]),
+    ]),
+  ]);
+  throws(() => Yuzuko.demux(unsized), "EncodingError", WEBM_INVALID);
 });
 
 Yuzuko.test("a dedicated worker can demux", async () => {

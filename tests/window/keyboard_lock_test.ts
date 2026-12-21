@@ -211,3 +211,52 @@ Yuzuko.test("a dedicated worker has no keyboard lock", async () => {
   assert(probe.keyboard === false, "worker navigator.keyboard");
   assert(probe.Keyboard === false, "worker Keyboard");
 });
+
+Yuzuko.test("keyboard.getLayoutMap returns the unmodified layout", async () => {
+  assert(Keyboard.prototype.getLayoutMap.length === 0, "length");
+  assert(navigator.keyboard.onlayoutchange === null, "no handler");
+  let seen = 0;
+  navigator.keyboard.onlayoutchange = () => {
+    seen += 1;
+  };
+  assert(
+    typeof navigator.keyboard.onlayoutchange === "function",
+    "assigned",
+  );
+  navigator.keyboard.onlayoutchange = null;
+  assert(navigator.keyboard.onlayoutchange === null, "cleared");
+  assert(seen === 0, "assign does not fire");
+
+  let illegal = "";
+  try {
+    new KeyboardLayoutMap();
+  } catch (error) {
+    illegal = error instanceof TypeError ? error.message : "";
+  }
+  assert(illegal === "Illegal constructor", illegal);
+
+  const map = await navigator.keyboard.getLayoutMap();
+  assert(map instanceof KeyboardLayoutMap, "KeyboardLayoutMap");
+  assert(map.size > 20, `size ${map.size}`);
+  assert(map.get("Enter") === "Enter", `Enter ${map.get("Enter")}`);
+  assert(map.get("NumpadEnter") === "Enter", "NumpadEnter");
+  assert(map.get("ShiftLeft") === "Shift", "ShiftLeft");
+  assert(map.get("ShiftRight") === "Shift", "ShiftRight");
+  assert(map.get("Space") === " ", `Space ${JSON.stringify(map.get("Space"))}`);
+  assert(map.has("Enter") === true, "has Enter");
+  assert(map.get("Nope") === undefined, "missing");
+  const letter = map.get("KeyA");
+  assert(typeof letter === "string" && letter.length > 0, `KeyA ${letter}`);
+  let pairs = 0;
+  for (const [code, key] of map) {
+    assert(typeof code === "string" && code.length > 0, "code");
+    assert(typeof key === "string" && key.length > 0, "key");
+    pairs += 1;
+  }
+  assert(pairs === map.size, "iterator");
+
+  const again = await navigator.keyboard.getLayoutMap();
+  assert(again !== map, "new map");
+  assert(again.get("KeyA") === letter, "same letter");
+  assert(again.size === map.size, "same size");
+});

@@ -78,7 +78,7 @@ impl AudioBackend {
 }
 
 /// `mp4a`, the MPEG-4 AAC object types Chrome accepts, and MPEG-2 AAC-LC.
-pub(crate) fn aac_supported(codec: &str) -> bool {
+pub(crate) fn aac_string(codec: &str) -> bool {
   matches!(
     codec,
     "mp4a"
@@ -91,9 +91,14 @@ pub(crate) fn aac_supported(codec: &str) -> bool {
   )
 }
 
+/// Those strings decode only where the platform AAC decoder exists.
+pub(crate) fn aac_supported(codec: &str) -> bool {
+  aac_string(codec) && cfg!(any(target_os = "macos", target_os = "windows"))
+}
+
 #[cfg(test)]
 mod tests {
-  use super::{AudioBackend, AudioCodec, aac_supported};
+  use super::{AudioBackend, AudioCodec, aac_string, aac_supported};
 
   fn read(name: &str) -> Vec<u8> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -104,11 +109,22 @@ mod tests {
 
   #[test]
   fn aac_strings_match_chrome() {
-    assert!(aac_supported("mp4a"));
-    assert!(aac_supported("mp4a.40.2"));
-    assert!(aac_supported("mp4a.40.02"));
-    assert!(aac_supported("mp4a.67"));
+    let present = cfg!(any(target_os = "macos", target_os = "windows"));
+    for codec in [
+      "mp4a",
+      "mp4a.40.2",
+      "mp4a.40.02",
+      "mp4a.40.5",
+      "mp4a.40.05",
+      "mp4a.40.29",
+      "mp4a.67",
+    ] {
+      assert!(aac_string(codec), "{codec}");
+      assert_eq!(aac_supported(codec), present, "{codec}");
+    }
+    assert!(!aac_string("mp4a.FF.9"));
     assert!(!aac_supported("mp4a.FF.9"));
+    assert!(!aac_string("mp4a.69"));
     assert!(!aac_supported("mp4a.69"));
     assert!(!aac_supported("opus"));
   }
@@ -151,6 +167,7 @@ mod tests {
     assert!(stereo.is_ok());
   }
 
+  #[cfg(any(target_os = "macos", target_os = "windows"))]
   #[test]
   fn adts_aac_decodes_without_a_description() {
     let file = read("sfx.adts");
@@ -162,6 +179,69 @@ mod tests {
     assert_eq!(pcm.channels.len(), 1);
     assert!(!pcm.channels[0].is_empty());
     assert_eq!(pcm.timestamp, -42.0);
+  }
+
+  #[cfg(any(target_os = "macos", target_os = "windows"))]
+  #[test]
+  fn fixture_aac_frames_decode() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+      .join("../../tests/fixtures/webcodecs");
+    let asc = std::fs::read(root.join("aac.asc")).expect("asc");
+    let blob = std::fs::read(root.join("aac.frames")).expect("frames");
+    let mut decoder =
+      AudioBackend::open(AudioCodec::Aac, &asc, 48_000, 1).expect("open");
+    let mut offset = 0usize;
+    let mut index = 0usize;
+    while offset + 4 <= blob.len() {
+      let length =
+        u32::from_be_bytes(blob[offset..offset + 4].try_into().unwrap())
+          as usize;
+      offset += 4;
+      let frame = &blob[offset..offset + length];
+      offset += length;
+      let pcm = decoder.decode(frame, 0.0).expect("decode").expect("pcm");
+      assert_eq!(pcm.rate, 48_000.0);
+      assert_eq!(pcm.channels.len(), 1);
+      assert_eq!(pcm.channels[0].len(), 1024);
+      index += 1;
+    }
+    assert_eq!(index, 15);
+  }
+
+  #[cfg(any(target_os = "macos", target_os = "windows"))]
+  #[test]
+  fn raw_aac_uses_the_audio_specific_config() {
+    let file = read("sfx.adts");
+    let frame = &file[..248];
+    let mut decoder =
+      AudioBackend::open(AudioCodec::Aac, &[0x11, 0x88], 48_000, 1)
+        .expect("open");
+    let pcm = decoder
+      .decode(&frame[7..], 7.0)
+      .expect("decode")
+      .expect("pcm");
+    assert_eq!(pcm.rate, 48_000.0);
+    assert_eq!(pcm.channels.len(), 1);
+    assert!(!pcm.channels[0].is_empty());
+    assert_eq!(pcm.timestamp, 7.0);
+  }
+
+  #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+  #[test]
+  fn linux_does_not_decode_aac() {
+    assert!(aac_string("mp4a.40.2"));
+    assert!(!aac_supported("mp4a.40.2"));
+    assert!(AudioBackend::open(AudioCodec::Aac, &[], 48_000, 1).is_err());
+    assert!(
+      AudioBackend::open(AudioCodec::Aac, &[0x11, 0x88], 48_000, 1).is_err()
+    );
+  }
+
+  #[test]
+  fn a_short_garbage_opus_packet_is_rejected() {
+    let mut decoder =
+      AudioBackend::open(AudioCodec::Opus, &[], 48_000, 1).expect("open");
+    assert!(decoder.decode(&[0xff, 0xff, 0xff, 0xff], 0.0).is_err());
   }
 
   fn ogg_packets(bytes: &[u8]) -> Vec<Vec<u8>> {

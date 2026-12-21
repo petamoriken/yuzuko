@@ -294,6 +294,10 @@ async function decodeAudio(
 }
 
 async function takeAudioData(): Promise<AudioData> {
+  const response = await fetch(
+    new URL("./wpt/suite/webcodecs/sfx-opus.ogg", import.meta.url),
+  );
+  const file = new Uint8Array(await response.arrayBuffer());
   const parts: AudioData[] = [];
   let failed = "";
   const decoder = new AudioDecoder({
@@ -305,28 +309,25 @@ async function takeAudioData(): Promise<AudioData> {
     },
   });
   decoder.configure({
-    codec: "mp4a.40.2",
-    description: await bytes("aac.asc"),
+    codec: "opus",
+    description: file.subarray(28, 47),
     sampleRate: 48000,
     numberOfChannels: 1,
   });
-  let timestamp = 0;
-  for (const packet of framesOf(await bytes("aac.frames"))) {
-    decoder.decode(
-      new EncodedAudioChunk({ type: "key", timestamp, data: packet }),
-    );
-    timestamp += 20_000;
-  }
+  decoder.decode(
+    new EncodedAudioChunk({
+      type: "key",
+      timestamp: 0,
+      data: file.subarray(185, 635),
+    }),
+  );
   assert(parts.length === 0, "output during decode");
   await decoder.flush();
   assert(failed === "", failed);
   decoder.close();
-  assert(parts.length > 0, "no audio");
+  assert(parts.length > 0, `audio ${parts.length}`);
   const first = parts[0]!;
   assert(first.numberOfFrames > 0, "empty audio");
-  for (const extra of parts.slice(1)) {
-    extra.close();
-  }
   return first;
 }
 
@@ -991,8 +992,7 @@ Yuzuko.test("AudioDecoder error runs after decode returns", async () => {
     },
   });
   decoder.configure({
-    codec: "mp4a.40.2",
-    description: await bytes("aac.asc"),
+    codec: "opus",
     sampleRate: 48000,
     numberOfChannels: 1,
   });
@@ -1000,7 +1000,7 @@ Yuzuko.test("AudioDecoder error runs after decode returns", async () => {
     new EncodedAudioChunk({
       type: "key",
       timestamp: 0,
-      data: new Uint8Array(),
+      data: new Uint8Array([0xff, 0xff, 0xff, 0xff]),
     }),
   );
   assert(errors === 0, "error during decode");
@@ -1013,15 +1013,19 @@ Yuzuko.test("AudioDecoder error runs after decode returns", async () => {
   assert(name === "EncodingError", name);
 });
 
-Yuzuko.test("AAC samples fill an AudioBuffer", async () => {
-  const samples = await decodeAudio(
-    "mp4a.40.2",
-    await bytes("aac.asc"),
-    await bytes("aac.frames"),
-    48000,
-    1,
-  );
-  assertTone(samples, 48000, "aac");
+Yuzuko.test({
+  name: "AAC samples fill an AudioBuffer",
+  ignore: Yuzuko.build.os === "linux",
+  async fn() {
+    const samples = await decodeAudio(
+      "mp4a.40.2",
+      await bytes("aac.asc"),
+      await bytes("aac.frames"),
+      48000,
+      1,
+    );
+    assertTone(samples, 48000, "aac");
+  },
 });
 
 Yuzuko.test("VideoFrame and AudioData clone and transfer", async () => {
@@ -2026,7 +2030,7 @@ Yuzuko.test("isConfigSupported and encoded chunks", async () => {
     sampleRate: 48000,
     numberOfChannels: 2,
   });
-  assert(aac.supported === true, "mp4a");
+  assert(aac.supported === (Yuzuko.build.os !== "linux"), "mp4a");
   assert(aac.config?.codec === "mp4a.40.2", "mp4a codec");
   assert(aac.config?.sampleRate === 48000, "sampleRate");
   assert(aac.config?.numberOfChannels === 2, "channels");

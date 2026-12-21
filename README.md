@@ -21,7 +21,7 @@ Startup opens no window. `new Yuzuko.Window()` opens one. Drawing happens on `wi
 
 Web-standard and WinterTC APIs are properties of `globalThis`. APIs that belong to this runtime are properties of `Yuzuko`. [docs/overview.md](docs/overview.md) introduces each surface. Behavior is specified in [docs/spec.md](docs/spec.md). Differences from the web platform are listed in [docs/deviations.md](docs/deviations.md).
 
-A published build includes windows and input, Canvas 2D, WebGPU, WebGL, images, fonts, Web Audio, H.264, AV1, AAC, Opus, and Vorbis decoding, fetch, WebSocket, WebTransport, files, datagrams, TCP, an HTTP server, signals, child processes, foreign functions, and an accessibility tree. Workers and `Intl` are in every build.
+A published build includes windows and input, Canvas 2D, WebGPU, WebGL, images, fonts, Web Audio, H.264, AV1, Opus, and Vorbis decoding, AAC decoding on Darwin and Windows, fetch, WebSocket, WebTransport, files, datagrams, TCP, an HTTP server, signals, child processes, foreign functions, and an accessibility tree. Workers and `Intl` are in every build.
 
 ## New project
 
@@ -80,7 +80,7 @@ yuzuko run examples/webgl.ts
 yuzuko run --allow-read=examples/assets/bipbop-av1.mp4 examples/player.ts
 ```
 
-`hello.ts` draws a title. `breakout.ts` is a paddle game: the pointer or the arrow keys move the paddle, and a click or Space serves. `paint.ts` draws with the pointer. `clock.ts` draws the time. `webgl.ts` draws a lit cube. Drag turns it. `player.ts` plays an AV1 picture and AAC audio from the 960×540 sample in [video_av1_samples](https://github.com/SPBTV/video_av1_samples). The read grant names that file. Each animation frame decodes a short stretch ahead of an `AudioContext` clock. One decoded slice plays through its own `AudioBufferSourceNode`, and `VideoDecoder` presents the frame at that time. A slice that has already ended is not played.
+`hello.ts` draws a title. `breakout.ts` is a paddle game: the pointer or the arrow keys move the paddle, and a click or Space serves. `paint.ts` draws with the pointer. `clock.ts` draws the time. `webgl.ts` draws a lit cube. Drag turns it. `player.ts` plays an AV1 picture and, on Darwin and Windows, AAC audio from the 960×540 sample in [video_av1_samples](https://github.com/SPBTV/video_av1_samples). The read grant names that file. Each animation frame decodes a short stretch ahead of an `AudioContext` clock. One decoded slice plays through its own `AudioBufferSourceNode`, and `VideoDecoder` presents the frame at that time. A slice that has already ended is not played.
 
 ## Permissions
 

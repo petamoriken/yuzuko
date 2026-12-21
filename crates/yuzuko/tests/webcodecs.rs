@@ -19,9 +19,15 @@ fn webcodecs_passes_under_yuzuko_test() {
   assert_eq!(output.status.code(), Some(0), "{stdout}\n{stderr}");
   // Without a hardware H.264 decoder, the five picture tests are ignored.
   // The VP9 tests and the AV1 tests run on every host. macOS always has a
-  // VideoToolbox H.264 decoder.
+  // VideoToolbox H.264 decoder. Linux has no platform AAC decoder, so the
+  // AAC sample test is ignored there.
   let summary = if cfg!(target_os = "macos") {
     vec!["ok | 31 passed | 0 failed | 0 ignored"]
+  } else if cfg!(target_os = "linux") {
+    vec![
+      "ok | 30 passed | 0 failed | 1 ignored",
+      "ok | 25 passed | 0 failed | 6 ignored",
+    ]
   } else {
     vec![
       "ok | 31 passed | 0 failed | 0 ignored",

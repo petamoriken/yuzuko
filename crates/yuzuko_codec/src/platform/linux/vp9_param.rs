@@ -8,7 +8,7 @@
 
 use rusty_vp9::{BitReader, FrameHeader, parse_uncompressed_header};
 
-use super::va_types::{
+use super::types::{
   VaDecPictureParameterBufferVP9, VaSegmentParameterVP9,
   VaSliceParameterBufferVP9,
 };
