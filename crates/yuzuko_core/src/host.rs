@@ -264,6 +264,20 @@ pub fn with<T>(f: impl FnOnce(&HostState) -> T) -> T {
   })
 }
 
+/// Time origin of the realm on this thread.
+///
+/// `None` when the thread has not entered a realm. A unit test can read the
+/// performance clock without one.
+#[inline]
+pub(crate) fn try_clock() -> Option<(Instant, f64)> {
+  STATE.with(|slot| {
+    slot
+      .borrow()
+      .as_ref()
+      .map(|state| (state.time_origin, state.time_origin_ms))
+  })
+}
+
 #[inline]
 pub fn with_mut<T>(f: impl FnOnce(&mut HostState) -> T) -> T {
   STATE.with(|slot| {

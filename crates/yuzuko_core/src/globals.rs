@@ -184,22 +184,34 @@ fn install_performance(
 }
 
 pub fn performance_now_ms() -> f64 {
-  host::with(|state| state.time_origin.elapsed().as_secs_f64() * 1000.0)
+  let (origin, _) = performance_clock();
+  origin.elapsed().as_secs_f64() * 1000.0
 }
 
 /// `instant` on the `performance.now()` timeline. An instant before the time
 /// origin is `0`.
 pub fn performance_ms_at(instant: std::time::Instant) -> f64 {
-  host::with(|state| {
-    instant
-      .saturating_duration_since(state.time_origin)
-      .as_secs_f64()
-      * 1000.0
-  })
+  let (origin, _) = performance_clock();
+  instant.saturating_duration_since(origin).as_secs_f64() * 1000.0
 }
 
 pub fn time_origin_ms() -> f64 {
-  host::with(|state| state.time_origin_ms)
+  performance_clock().1
+}
+
+/// The realm origin when this thread has entered one.
+///
+/// A thread with no realm shares one process origin. `XMLHttpRequest` unit
+/// tests read the clock before any realm exists, and the two reads in one
+/// test still move forward together.
+fn performance_clock() -> (std::time::Instant, f64) {
+  host::try_clock().unwrap_or_else(fallback_clock)
+}
+
+fn fallback_clock() -> (std::time::Instant, f64) {
+  static CLOCK: std::sync::OnceLock<(std::time::Instant, f64)> =
+    std::sync::OnceLock::new();
+  *CLOCK.get_or_init(host::time_origin)
 }
 
 #[op]
