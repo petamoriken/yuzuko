@@ -3,7 +3,7 @@
     "ignore": "The runner does not implement historical Web Audio names."
   },
   "webaudio/idlharness.https.window.js": {
-    "ignore": "The runner has no media element or MediaStream audio node."
+    "ignore": "The runner has no MediaStreamTrackAudioSourceNode."
   },
   "webaudio/the-audio-api/media-playback-while-not-visible-permission-policy/interrupt-when-created-hidden.tentative.sub.html": {
     "ignore": "The runner does not apply .sub. substitutions."
@@ -144,7 +144,7 @@
   },
   "webaudio/the-audio-api/the-audionode-interface/audionode-channel-rules.html": true,
   "webaudio/the-audio-api/the-audionode-interface/audionode-connect-method-chaining.html": {
-    "ignore": "The runner has no media element or MediaStream audio node."
+    "ignore": "The file needs a document."
   },
   "webaudio/the-audio-api/the-audionode-interface/audionode-connect-order.html": true,
   "webaudio/the-audio-api/the-audionode-interface/audionode-connect-return-value.html": true,
