@@ -1,9 +1,10 @@
 //! One HTTP/3 request on a fresh QUIC connection.
 //!
-//! Discovery is the `Alt-Svc` cache. A failure to connect, or a 10 second
-//! wait for response headers, drops that cache entry so the caller can use
-//! the HTTP/2 or HTTP/1.1 client. The body is read after that budget. The
-//! connection is not reused for another fetch.
+//! Discovery is an `Alt-Svc` cache entry, or a DNS HTTPS / SVCB record when
+//! that cache is empty. A failure to connect, or a 10 second wait for
+//! response headers, drops that entry so the caller can use the HTTP/2 or
+//! HTTP/1.1 client. The body is read after that budget. The connection is
+//! not reused for another fetch.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -45,6 +46,15 @@ pub(super) async fn attempt(
   mut attempt: Attempt<'_>,
 ) -> Result<Step, HttpFailure> {
   if alt_svc::lookup(attempt.url).is_none() {
+    if attempt.cancel.load(Ordering::Relaxed) {
+      return Err(HttpFailure::Abort);
+    }
+    super::super::https_rr::prepare(attempt.url).await;
+    if attempt.cancel.load(Ordering::Relaxed) {
+      return Err(HttpFailure::Abort);
+    }
+  }
+  if quic_target(attempt.url).is_none() {
     return Ok(Step::Skip);
   }
   let mut allow_421_retry = true;
@@ -69,7 +79,11 @@ pub(super) async fn attempt(
         return Err(HttpFailure::Denied { name, message });
       }
       Ok(Err(HttpFailure::Network(_))) | Err(_) => {
-        alt_svc::invalidate(attempt.url);
+        if alt_svc::lookup(attempt.url).is_some() {
+          alt_svc::invalidate(attempt.url);
+        } else {
+          super::super::https_rr::break_endpoint(attempt.url);
+        }
         return Ok(Step::Skip);
       }
     }
@@ -99,10 +113,10 @@ async fn response_head(
   attempt: &Attempt<'_>,
   allow_421_retry: bool,
 ) -> Result<Head, HttpFailure> {
-  let Some((host, port)) = alt_svc::lookup(attempt.url) else {
+  let Some(target) = quic_target(attempt.url) else {
     return Err(HttpFailure::Network("no HTTP/3 alternative".to_string()));
   };
-  let opened = open(attempt, &host, port).await?;
+  let opened = open(attempt, &target.host, target.port, &target.hints).await?;
   alt_svc::observe(attempt.url, opened.response.headers());
   if opened.response.status().as_u16() == 421 && allow_421_retry {
     drop(opened);
@@ -123,10 +137,57 @@ async fn finish_head(
   Ok(Step::Delivered)
 }
 
+fn quic_target(url: &str) -> Option<super::super::https_rr::Target> {
+  if let Some((host, port)) = alt_svc::lookup(url) {
+    return Some(super::super::https_rr::Target {
+      host,
+      port,
+      hints: Vec::new(),
+    });
+  }
+  super::super::https_rr::lookup(url)
+}
+
+async fn dial_addrs(
+  host: &str,
+  port: u16,
+  hints: &[std::net::SocketAddr],
+) -> Result<Vec<std::net::SocketAddr>, HttpFailure> {
+  let resolved = match super::net_guard::checked_addrs(host, port).await {
+    Ok(addrs) => addrs,
+    Err(HttpFailure::Type(message)) => return Err(HttpFailure::Type(message)),
+    Err(HttpFailure::Abort) => return Err(HttpFailure::Abort),
+    Err(HttpFailure::Denied { name, message }) if hints.is_empty() => {
+      return Err(HttpFailure::Denied { name, message });
+    }
+    Err(HttpFailure::Denied { .. } | HttpFailure::Network(_)) => Vec::new(),
+  };
+  if hints.is_empty() {
+    return Ok(resolved);
+  }
+  let extra = hints
+    .iter()
+    .copied()
+    .filter(|hint| !resolved.contains(hint))
+    .collect::<Vec<_>>();
+  let mut addrs = resolved;
+  match yuzuko_core::retain_resolved_addresses(extra) {
+    Ok(kept) => addrs.extend(kept),
+    Err(_) if addrs.is_empty() => {
+      return Err(HttpFailure::Network(
+        "The HTTP/3 alternative is not allowed".to_string(),
+      ));
+    }
+    Err(_) => {}
+  }
+  Ok(addrs)
+}
+
 async fn open(
   attempt: &Attempt<'_>,
   host: &str,
   port: u16,
+  hints: &[std::net::SocketAddr],
 ) -> Result<Opened, HttpFailure> {
   if yuzuko_core::check_net(host, port).is_err() {
     // `lookup` already applied this check. It runs again after that call
@@ -146,7 +207,7 @@ async fn open(
       "The HTTP/3 server name is invalid".to_string(),
     ));
   }
-  let addrs = super::net_guard::checked_addrs(host, port).await?;
+  let addrs = dial_addrs(host, port, hints).await?;
   let Some(addr) = addrs.into_iter().next() else {
     return Err(HttpFailure::Network(
       "HTTP/3 address lookup failed".to_string(),

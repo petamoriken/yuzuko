@@ -2,13 +2,16 @@
 //!
 //! `"A"` and `"AAAA"` stay on `getaddrinfo`. Every other type asks the
 //! system resolver and parses the answer. The wire parser does not follow a
-//! `CNAME` into another type.
+//! `CNAME` into another type. HTTPS (65) and SVCB (64) are service bindings
+//! for the HTTP client. Their alias chain is followed by the caller.
 
 #[cfg(unix)]
 use std::sync::Mutex;
 
 #[cfg(any(unix, test))]
 const CLASS_IN: u16 = 1;
+#[cfg(unix)]
+const HOST_NOT_FOUND: i32 = 1;
 #[cfg(unix)]
 const NO_DATA: i32 = 4;
 #[cfg(any(unix, test))]
@@ -93,6 +96,36 @@ pub(crate) struct CaaRecord {
   pub value: String,
 }
 
+/// HTTPS is DNS type 65. SVCB is DNS type 64.
+pub const SERVICE_HTTPS: u16 = 65;
+/// SVCB, used for an `https` URL whose port is not 443.
+pub const SERVICE_SVCB: u16 = 64;
+
+/// One HTTPS or SVCB record. An empty [`ServiceBinding::target`] is not
+/// produced: a root target name is the owner name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServiceBinding {
+  pub priority: u16,
+  /// Domain to query or dial, without a trailing dot.
+  pub target: String,
+  pub ttl: u32,
+  pub params: Vec<ServiceParam>,
+}
+
+/// A service parameter this parser understands.
+/// Any other key is [`ServiceParam::Other`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ServiceParam {
+  Alpn(Vec<String>),
+  NoDefaultAlpn,
+  Port(u16),
+  Ipv4(Vec<std::net::Ipv4Addr>),
+  Ipv6(Vec<std::net::Ipv6Addr>),
+  /// Keys the client must understand. The value does not include key 0.
+  Mandatory(Vec<u16>),
+  Other(u16),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct NaptrRecord {
   pub order: u16,
@@ -146,6 +179,68 @@ pub(crate) fn lookup(host: &str, kind: Kind) -> Result<Typed, ()> {
     let _ = (host, kind);
     Err(())
   }
+}
+
+/// HTTPS or SVCB records for `host`.
+///
+/// An empty vector is a name that has no records of that type, including
+/// `NXDOMAIN`. A resolver failure is `Err`. Alias targets are not queried
+/// again here. The error carries no extra detail: the caller only chooses
+/// between a cached miss and trying again later.
+#[allow(clippy::result_unit_err)]
+pub fn lookup_service(
+  host: &str,
+  qtype: u16,
+) -> Result<Vec<ServiceBinding>, ()> {
+  #[cfg(unix)]
+  {
+    let packet = unix_service(host, qtype)?;
+    if packet.is_empty() {
+      return Ok(Vec::new());
+    }
+    parse_service_message(&packet, qtype)
+  }
+  #[cfg(windows)]
+  {
+    windows_service(host, qtype)
+  }
+  #[cfg(not(any(unix, windows)))]
+  {
+    let _ = (host, qtype);
+    Err(())
+  }
+}
+
+fn accept_binding(
+  out: &mut Vec<ServiceBinding>,
+  owner: &str,
+  priority: u16,
+  target: &str,
+  ttl: u32,
+  params: Vec<ServiceParam>,
+) {
+  let owner = owner.trim_end_matches('.').to_string();
+  let target = target.trim_end_matches('.');
+  let target = if target.is_empty() || target == "." {
+    owner.clone()
+  } else {
+    target.to_string()
+  };
+  if target.is_empty() || owner.is_empty() {
+    return;
+  }
+  // AliasMode cannot carry parameters or point at itself.
+  if priority == 0
+    && (!params.is_empty() || target.eq_ignore_ascii_case(&owner))
+  {
+    return;
+  }
+  out.push(ServiceBinding {
+    priority,
+    target,
+    ttl,
+    params,
+  });
 }
 
 #[cfg(any(unix, test))]
@@ -401,6 +496,194 @@ fn skip_name(message: &[u8], pos: usize) -> Result<usize, ()> {
   Ok(end)
 }
 
+/// Answer records of `qtype`. A malformed record is skipped. `NXDOMAIN` is
+/// an empty list. Any other response code is an error.
+#[cfg(any(unix, test))]
+fn parse_service_message(
+  message: &[u8],
+  qtype: u16,
+) -> Result<Vec<ServiceBinding>, ()> {
+  if message.len() < 12 {
+    return Err(());
+  }
+  let rcode = u16_at(message, 2)? & 0x000f;
+  if rcode == 3 {
+    return Ok(Vec::new());
+  }
+  if rcode != 0 {
+    return Err(());
+  }
+  let questions = u16_at(message, 4)? as usize;
+  let answers = u16_at(message, 6)? as usize;
+  let mut pos = 12;
+  for _ in 0..questions {
+    pos = skip_name(message, pos)?;
+    pos = pos.checked_add(4).ok_or(())?;
+    if pos > message.len() {
+      return Err(());
+    }
+  }
+  let mut found = Vec::new();
+  for _ in 0..answers {
+    let (owner, next) = read_name(message, pos)?;
+    pos = next;
+    if pos.checked_add(10).ok_or(())? > message.len() {
+      return Err(());
+    }
+    let typ = u16_at(message, pos)?;
+    let class = u16_at(message, pos + 2)?;
+    let ttl = u32_at(message, pos + 4)?;
+    let rdlen = u16_at(message, pos + 8)? as usize;
+    let rdata = pos + 10;
+    let end = rdata.checked_add(rdlen).ok_or(())?;
+    if end > message.len() {
+      return Err(());
+    }
+    if typ == qtype
+      && class == CLASS_IN
+      && let Ok((priority, target, params)) = read_service(message, rdata, end)
+    {
+      accept_binding(&mut found, &owner, priority, &target, ttl, params);
+    }
+    pos = end;
+  }
+  Ok(found)
+}
+
+#[cfg(any(unix, test))]
+fn read_service(
+  message: &[u8],
+  start: usize,
+  end: usize,
+) -> Result<(u16, String, Vec<ServiceParam>), ()> {
+  if start + 2 > end {
+    return Err(());
+  }
+  let priority = u16_at(message, start)?;
+  let (target, pos) = read_name(message, start + 2)?;
+  if pos > end {
+    return Err(());
+  }
+  let params = parse_params(&message[pos..end])?;
+  Ok((priority, target, params))
+}
+
+#[cfg(any(unix, test))]
+fn parse_params(value: &[u8]) -> Result<Vec<ServiceParam>, ()> {
+  let mut params = Vec::new();
+  let mut at = 0;
+  let mut last: Option<u16> = None;
+  while at < value.len() {
+    if at + 4 > value.len() {
+      return Err(());
+    }
+    let key = u16::from_be_bytes([value[at], value[at + 1]]);
+    let len = u16::from_be_bytes([value[at + 2], value[at + 3]]) as usize;
+    if last.is_some_and(|prev| key <= prev) {
+      return Err(());
+    }
+    last = Some(key);
+    at += 4;
+    let stop = at.checked_add(len).ok_or(())?;
+    if stop > value.len() {
+      return Err(());
+    }
+    params.push(decode_param(key, &value[at..stop])?);
+    at = stop;
+  }
+  Ok(params)
+}
+
+#[cfg(any(unix, test))]
+fn decode_param(key: u16, value: &[u8]) -> Result<ServiceParam, ()> {
+  Ok(match key {
+    0 => ServiceParam::Mandatory(read_mandatory(value)?),
+    1 => ServiceParam::Alpn(read_alpn(value)?),
+    2 => {
+      if !value.is_empty() {
+        return Err(());
+      }
+      ServiceParam::NoDefaultAlpn
+    }
+    3 => {
+      if value.len() != 2 {
+        return Err(());
+      }
+      ServiceParam::Port(u16::from_be_bytes([value[0], value[1]]))
+    }
+    4 => ServiceParam::Ipv4(read_ipv4(value)?),
+    6 => ServiceParam::Ipv6(read_ipv6(value)?),
+    other => ServiceParam::Other(other),
+  })
+}
+
+#[cfg(any(unix, test))]
+fn read_mandatory(value: &[u8]) -> Result<Vec<u16>, ()> {
+  if !value.len().is_multiple_of(2) {
+    return Err(());
+  }
+  let mut keys = Vec::new();
+  let mut last: Option<u16> = None;
+  for chunk in value.chunks(2) {
+    let key = u16::from_be_bytes([chunk[0], chunk[1]]);
+    if key == 0 || last.is_some_and(|prev| key <= prev) {
+      return Err(());
+    }
+    last = Some(key);
+    keys.push(key);
+  }
+  Ok(keys)
+}
+
+#[cfg(any(unix, test))]
+fn read_alpn(value: &[u8]) -> Result<Vec<String>, ()> {
+  let mut ids = Vec::new();
+  let mut at = 0;
+  while at < value.len() {
+    let len = value[at] as usize;
+    let start = at + 1;
+    let stop = start.checked_add(len).ok_or(())?;
+    if stop > value.len() {
+      return Err(());
+    }
+    ids.push(String::from_utf8_lossy(&value[start..stop]).into_owned());
+    at = stop;
+  }
+  Ok(ids)
+}
+
+#[cfg(any(unix, test))]
+fn read_ipv4(value: &[u8]) -> Result<Vec<std::net::Ipv4Addr>, ()> {
+  if !value.len().is_multiple_of(4) {
+    return Err(());
+  }
+  Ok(
+    value
+      .chunks(4)
+      .map(|chunk| {
+        std::net::Ipv4Addr::new(chunk[0], chunk[1], chunk[2], chunk[3])
+      })
+      .collect(),
+  )
+}
+
+#[cfg(any(unix, test))]
+fn read_ipv6(value: &[u8]) -> Result<Vec<std::net::Ipv6Addr>, ()> {
+  if !value.len().is_multiple_of(16) {
+    return Err(());
+  }
+  Ok(
+    value
+      .chunks(16)
+      .map(|chunk| {
+        let mut octets = [0u8; 16];
+        octets.copy_from_slice(chunk);
+        std::net::Ipv6Addr::from(octets)
+      })
+      .collect(),
+  )
+}
+
 #[cfg(unix)]
 fn unix_query(host: &str, qtype: u16) -> Result<Vec<u8>, ()> {
   let Ok(name) = std::ffi::CString::new(host) else {
@@ -430,6 +713,16 @@ fn unix_query(host: &str, qtype: u16) -> Result<Vec<u8>, ()> {
   }
   buf.truncate(len);
   Ok(buf)
+}
+
+#[cfg(unix)]
+fn unix_service(host: &str, qtype: u16) -> Result<Vec<u8>, ()> {
+  match unix_query(host, qtype) {
+    Ok(packet) => Ok(packet),
+    // `NXDOMAIN` has no HTTPS record. A timeout or a server failure does.
+    Err(()) if h_errno_value() == HOST_NOT_FOUND => Ok(Vec::new()),
+    Err(()) => Err(()),
+  }
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -541,6 +834,215 @@ fn windows_query(host: &str, kind: Kind) -> Result<Typed, ()> {
 }
 
 #[cfg(windows)]
+fn windows_service(host: &str, qtype: u16) -> Result<Vec<ServiceBinding>, ()> {
+  use std::ffi::CString;
+
+  use windows_sys::Win32::NetworkManagement::Dns::{
+    DNS_QUERY_STANDARD, DNS_RECORDA, DnsFree, DnsFreeRecordList, DnsQuery_A,
+  };
+
+  const DNS_INFO_NO_RECORDS: u32 = 9501;
+  const DNS_ERROR_RCODE_NAME_ERROR: u32 = 9003;
+  let Ok(name) = CString::new(host) else {
+    return Err(());
+  };
+  let mut head: *mut DNS_RECORDA = std::ptr::null_mut();
+  let status = unsafe {
+    DnsQuery_A(
+      name.as_ptr() as windows_sys::core::PCSTR,
+      qtype,
+      DNS_QUERY_STANDARD,
+      std::ptr::null_mut(),
+      &mut head,
+      std::ptr::null_mut(),
+    )
+  };
+  if status == DNS_INFO_NO_RECORDS || status == DNS_ERROR_RCODE_NAME_ERROR {
+    if !head.is_null() {
+      unsafe { DnsFree(head.cast(), DnsFreeRecordList) };
+    }
+    return Ok(Vec::new());
+  }
+  if status != 0 || head.is_null() {
+    if !head.is_null() {
+      unsafe { DnsFree(head.cast(), DnsFreeRecordList) };
+    }
+    return Err(());
+  }
+  let mut found = Vec::new();
+  let mut record = head;
+  while !record.is_null() {
+    let current = unsafe { &*record };
+    let section = unsafe { current.Flags.DW } & 0b11;
+    if section == 1 && current.wType == qtype {
+      if let Some(binding) = windows_binding(current) {
+        found.push(binding);
+      }
+    }
+    record = current.pNext;
+  }
+  unsafe { DnsFree(head.cast(), DnsFreeRecordList) };
+  Ok(found)
+}
+
+#[cfg(windows)]
+fn windows_binding(
+  record: &windows_sys::Win32::NetworkManagement::Dns::DNS_RECORDA,
+) -> Option<ServiceBinding> {
+  let owner = dns_text(record.pName);
+  let data = unsafe { record.Data.SVCB };
+  let target = if data.pszTargetName.is_null() {
+    String::new()
+  } else {
+    dns_text(data.pszTargetName)
+  };
+  let params = windows_params(&data).ok()?;
+  let mut out = Vec::new();
+  accept_binding(
+    &mut out,
+    &owner,
+    data.wSvcPriority,
+    &target,
+    record.dwTtl,
+    params,
+  );
+  out.pop()
+}
+
+#[cfg(windows)]
+fn windows_params(
+  data: &windows_sys::Win32::NetworkManagement::Dns::DNS_SVCB_DATA,
+) -> Result<Vec<ServiceParam>, ()> {
+  if data.cSvcParams == 0 {
+    return Ok(Vec::new());
+  }
+  if data.pSvcParams.is_null() {
+    return Err(());
+  }
+  let mut params = Vec::new();
+  let mut last: Option<u16> = None;
+  for index in 0..data.cSvcParams as usize {
+    let param = unsafe { &*data.pSvcParams.add(index) };
+    if last.is_some_and(|prev| param.wSvcParamKey <= prev) {
+      return Err(());
+    }
+    last = Some(param.wSvcParamKey);
+    params.push(windows_param(param)?);
+  }
+  Ok(params)
+}
+
+#[cfg(windows)]
+fn windows_param(
+  param: &windows_sys::Win32::NetworkManagement::Dns::DNS_SVCB_PARAM,
+) -> Result<ServiceParam, ()> {
+  Ok(match param.wSvcParamKey {
+    0 => {
+      let mandatory = unsafe { param.Anonymous.pMandatory };
+      if mandatory.is_null() {
+        return Err(());
+      }
+      let mandatory = unsafe { &*mandatory };
+      ServiceParam::Mandatory(windows_mandatory(mandatory)?)
+    }
+    1 => {
+      let alpn = unsafe { param.Anonymous.pAlpn };
+      if alpn.is_null() {
+        return Err(());
+      }
+      ServiceParam::Alpn(windows_alpn(unsafe { &*alpn })?)
+    }
+    2 => ServiceParam::NoDefaultAlpn,
+    3 => ServiceParam::Port(unsafe { param.Anonymous.wPort }),
+    4 => {
+      let hints = unsafe { param.Anonymous.pIpv4Hints };
+      if hints.is_null() {
+        return Err(());
+      }
+      ServiceParam::Ipv4(windows_ipv4(unsafe { &*hints })?)
+    }
+    6 => {
+      let hints = unsafe { param.Anonymous.pIpv6Hints };
+      if hints.is_null() {
+        return Err(());
+      }
+      ServiceParam::Ipv6(windows_ipv6(unsafe { &*hints })?)
+    }
+    other => ServiceParam::Other(other),
+  })
+}
+
+#[cfg(windows)]
+fn windows_mandatory(
+  mandatory: &windows_sys::Win32::NetworkManagement::Dns::DNS_SVCB_PARAM_MANDATORY,
+) -> Result<Vec<u16>, ()> {
+  let mut keys = Vec::new();
+  let mut last: Option<u16> = None;
+  let base = mandatory.rgwMandatoryKeys.as_ptr();
+  for index in 0..mandatory.cMandatoryKeys as usize {
+    let key = unsafe { *base.add(index) };
+    if key == 0 || last.is_some_and(|prev| key <= prev) {
+      return Err(());
+    }
+    last = Some(key);
+    keys.push(key);
+  }
+  Ok(keys)
+}
+
+#[cfg(windows)]
+fn windows_alpn(
+  alpn: &windows_sys::Win32::NetworkManagement::Dns::DNS_SVCB_PARAM_ALPN,
+) -> Result<Vec<String>, ()> {
+  let mut ids = Vec::new();
+  let base = alpn.rgIds.as_ptr();
+  for index in 0..alpn.cIds as usize {
+    let id = unsafe { &*base.add(index) };
+    if id.pbId.is_null() && id.cBytes > 0 {
+      return Err(());
+    }
+    let bytes = if id.cBytes == 0 {
+      &[]
+    } else {
+      unsafe { std::slice::from_raw_parts(id.pbId, id.cBytes as usize) }
+    };
+    ids.push(String::from_utf8_lossy(bytes).into_owned());
+  }
+  Ok(ids)
+}
+
+#[cfg(windows)]
+fn windows_ipv4(
+  hints: &windows_sys::Win32::NetworkManagement::Dns::DNS_SVCB_PARAM_IPV4,
+) -> Result<Vec<std::net::Ipv4Addr>, ()> {
+  let mut addrs = Vec::new();
+  let base = hints.rgIps.as_ptr();
+  for index in 0..hints.cIps as usize {
+    // The address is stored in network order. On little-endian that is the
+    // in-memory byte order of the `u32`.
+    let raw = unsafe { *base.add(index) };
+    let bytes = raw.to_ne_bytes();
+    addrs.push(std::net::Ipv4Addr::new(
+      bytes[0], bytes[1], bytes[2], bytes[3],
+    ));
+  }
+  Ok(addrs)
+}
+
+#[cfg(windows)]
+fn windows_ipv6(
+  hints: &windows_sys::Win32::NetworkManagement::Dns::DNS_SVCB_PARAM_IPV6,
+) -> Result<Vec<std::net::Ipv6Addr>, ()> {
+  let mut addrs = Vec::new();
+  let base = hints.rgIps.as_ptr();
+  for index in 0..hints.cIps as usize {
+    let bytes = unsafe { (*base.add(index)).IP6Byte };
+    addrs.push(std::net::Ipv6Addr::from(bytes));
+  }
+  Ok(addrs)
+}
+
+#[cfg(windows)]
 fn windows_push(
   found: &mut Typed,
   record: &windows_sys::Win32::NetworkManagement::Dns::DNS_RECORDA,
@@ -647,7 +1149,10 @@ fn lossy_c(pointer: windows_sys::core::PSTR) -> String {
 
 #[cfg(test)]
 mod tests {
-  use super::{Kind, Typed, parse_message};
+  use super::{
+    Kind, SERVICE_HTTPS, ServiceParam, Typed, parse_message,
+    parse_service_message,
+  };
   #[cfg(windows)]
   use windows_sys::Win32::NetworkManagement::Dns::DNS_RECORDA;
 
@@ -754,6 +1259,88 @@ mod tests {
     assert_eq!(rows[0].target, "example");
   }
 
+  fn https_packet(rdata: &[u8], answers: u16) -> Vec<u8> {
+    let mut packet = vec![
+      0x00, 0x01, 0x81, 0x80, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    ];
+    packet.extend_from_slice(&[2, b'h', b'3']);
+    packet.extend_from_slice(&[7]);
+    packet.extend_from_slice(b"invalid");
+    packet.push(0);
+    packet.extend_from_slice(&[0x00, 0x41, 0x00, 0x01]);
+    packet[6] = (answers >> 8) as u8;
+    packet[7] = answers as u8;
+    if answers == 0 {
+      return packet;
+    }
+    // The question name starts at offset 12.
+    packet.extend_from_slice(&[
+      0xC0, 0x0C, 0x00, 0x41, 0x00, 0x01, 0x00, 0x00, 0x00, 0x3c,
+    ]);
+    packet.extend_from_slice(&(rdata.len() as u16).to_be_bytes());
+    packet.extend_from_slice(rdata);
+    packet
+  }
+
+  #[test]
+  fn https_record_keeps_alpn_port_hints_and_a_root_target() {
+    let mut rdata = vec![0x00, 0x01, 0x00];
+    // alpn = h3
+    rdata.extend_from_slice(&[0x00, 0x01, 0x00, 0x03, 0x02, b'h', b'3']);
+    // port 443
+    rdata.extend_from_slice(&[0x00, 0x03, 0x00, 0x02, 0x01, 0xbb]);
+    // ipv4 127.0.0.1 and ipv6 ::1
+    rdata.extend_from_slice(&[
+      0x00, 0x04, 0x00, 0x04, 127, 0, 0, 1, 0x00, 0x06, 0x00, 0x10, 0, 0, 0, 0,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+    ]);
+    let parsed = parse_service_message(&https_packet(&rdata, 1), SERVICE_HTTPS)
+      .expect("https");
+    assert_eq!(parsed.len(), 1);
+    assert_eq!(parsed[0].priority, 1);
+    assert_eq!(parsed[0].target, "h3.invalid");
+    assert_eq!(parsed[0].ttl, 60);
+    assert_eq!(
+      parsed[0].params,
+      vec![
+        ServiceParam::Alpn(vec!["h3".to_string()]),
+        ServiceParam::Port(443),
+        ServiceParam::Ipv4(vec![std::net::Ipv4Addr::LOCALHOST]),
+        ServiceParam::Ipv6(vec![std::net::Ipv6Addr::LOCALHOST]),
+      ]
+    );
+  }
+
+  #[test]
+  fn https_record_drops_an_unsorted_parameter_and_keeps_an_alias() {
+    let unsorted = vec![
+      0x00, 0x01, 0x00, 0x00, 0x03, 0x00, 0x02, 0x01, 0xbb, 0x00, 0x01, 0x00,
+      0x03, 0x02, b'h', b'3',
+    ];
+    let parsed =
+      parse_service_message(&https_packet(&unsorted, 1), SERVICE_HTTPS)
+        .expect("unsorted");
+    assert!(parsed.is_empty());
+
+    let mut alias = vec![0x00, 0x00];
+    alias.extend_from_slice(&[5]);
+    alias.extend_from_slice(b"alias");
+    alias.extend_from_slice(&[7]);
+    alias.extend_from_slice(b"invalid");
+    alias.push(0);
+    let parsed = parse_service_message(&https_packet(&alias, 1), SERVICE_HTTPS)
+      .expect("alias");
+    assert_eq!(parsed.len(), 1);
+    assert_eq!(parsed[0].priority, 0);
+    assert_eq!(parsed[0].target, "alias.invalid");
+    assert!(parsed[0].params.is_empty());
+
+    let mut nx = https_packet(&[], 0);
+    nx[3] = 0x83;
+    let parsed = parse_service_message(&nx, SERVICE_HTTPS).expect("nxdomain");
+    assert!(parsed.is_empty());
+  }
+
   /// A `DNS_RECORDA` followed by `extra` bytes, as `DnsQuery_A` lays out a
   /// record whose data runs past the union.
   #[cfg(windows)]
@@ -820,6 +1407,63 @@ mod tests {
         "second".to_string(),
         "third".to_string(),
       ]])
+    );
+  }
+
+  #[cfg(windows)]
+  #[test]
+  fn windows_svcb_reads_alpn_port_and_ipv4() {
+    use windows_sys::Win32::NetworkManagement::Dns::{
+      DNS_SVCB_DATA, DNS_SVCB_PARAM, DNS_SVCB_PARAM_ALPN,
+      DNS_SVCB_PARAM_ALPN_ID, DNS_SVCB_PARAM_IPV4,
+    };
+
+    let mut id = *b"h3";
+    let alpn = DNS_SVCB_PARAM_ALPN {
+      cIds: 1,
+      rgIds: [DNS_SVCB_PARAM_ALPN_ID {
+        cBytes: 2,
+        pbId: id.as_mut_ptr(),
+      }],
+    };
+    let hints = DNS_SVCB_PARAM_IPV4 {
+      cIps: 1,
+      rgIps: [u32::from_ne_bytes([127, 0, 0, 1])],
+    };
+    let mut params: [DNS_SVCB_PARAM; 3] = unsafe { std::mem::zeroed() };
+    unsafe {
+      params[0].wSvcParamKey = 1;
+      params[0].Anonymous.pAlpn = (&raw const alpn).cast_mut();
+      params[1].wSvcParamKey = 3;
+      params[1].Anonymous.wPort = 443;
+      params[2].wSvcParamKey = 4;
+      params[2].Anonymous.pIpv4Hints = (&raw const hints).cast_mut();
+    }
+    let owner = c"h3.invalid";
+    let target = c".";
+    let (_buffer, record) = windows_record(0);
+    unsafe {
+      (*record).wType = 65;
+      (*record).dwTtl = 30;
+      (*record).pName = owner.as_ptr().cast_mut().cast();
+      (*record).Data.SVCB = DNS_SVCB_DATA {
+        wSvcPriority: 1,
+        pszTargetName: target.as_ptr().cast_mut().cast(),
+        cSvcParams: 3,
+        pSvcParams: params.as_mut_ptr(),
+      };
+    }
+    let binding = super::windows_binding(unsafe { &*record }).expect("svcb");
+    assert_eq!(binding.priority, 1);
+    assert_eq!(binding.target, "h3.invalid");
+    assert_eq!(binding.ttl, 30);
+    assert_eq!(
+      binding.params,
+      vec![
+        ServiceParam::Alpn(vec!["h3".to_string()]),
+        ServiceParam::Port(443),
+        ServiceParam::Ipv4(vec![std::net::Ipv4Addr::LOCALHOST]),
+      ]
     );
   }
 }

@@ -1,4 +1,5 @@
-//! Loopback checks for cleartext HTTP/1.1, TLS HTTP/2, and Alt-Svc HTTP/3.
+//! Loopback checks for cleartext HTTP/1.1, TLS HTTP/2, Alt-Svc HTTP/3, and
+//! DNS HTTPS records.
 //!
 //! Each server runs on its own thread. `perform` blocks the caller, so the
 //! server cannot share that runtime. A stuck accept times out so the thread
@@ -47,6 +48,10 @@ fn install_provider() {
 }
 
 fn material() -> Material {
+  material_for(&["127.0.0.1"])
+}
+
+fn material_for(names: &[&str]) -> Material {
   install_provider();
   let ca_key = rcgen::KeyPair::generate().expect("ca key");
   let mut ca_params =
@@ -63,16 +68,21 @@ fn material() -> Material {
   let issuer = rcgen::Issuer::from_params(&ca_params, &ca_key);
 
   let leaf_key = rcgen::KeyPair::generate().expect("leaf key");
-  let mut leaf_params =
-    rcgen::CertificateParams::new(vec!["127.0.0.1".to_string()])
-      .expect("leaf params");
+  let mut leaf_params = rcgen::CertificateParams::new(
+    names
+      .iter()
+      .map(|name| (*name).to_string())
+      .collect::<Vec<_>>(),
+  )
+  .expect("leaf params");
   leaf_params.is_ca = rcgen::IsCa::NoCa;
   leaf_params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
   leaf_params.extended_key_usages =
     vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
-  leaf_params
-    .distinguished_name
-    .push(rcgen::DnType::CommonName, "127.0.0.1");
+  leaf_params.distinguished_name.push(
+    rcgen::DnType::CommonName,
+    names.first().copied().unwrap_or("127.0.0.1"),
+  );
   let leaf = leaf_params.signed_by(&leaf_key, &issuer).expect("leaf");
 
   let mut roots = rustls::RootCertStore::empty();
@@ -478,6 +488,41 @@ fn https_http3_follows_alt_svc() {
   assert_eq!(second.status, 200);
   assert_eq!(read_body(&second), b"from-h3");
   second.body.stop();
+}
+
+/// Drops the HTTPS-record install and the process-wide cache entry.
+struct ClearHttps(&'static str, &'static str);
+
+impl Drop for ClearHttps {
+  fn drop(&mut self) {
+    super::https_rr::clear_test(self.0, self.1);
+  }
+}
+
+#[test]
+fn https_http3_follows_https_rr() {
+  let prepared = material_for(&["h3.invalid"]);
+  let roots = prepared.roots.clone();
+  let udp = spawn_server(move |port_tx| serve_h3(prepared.identity(), port_tx));
+  let _clear = ClearHttps("https://h3.invalid/", "h3.invalid");
+  super::https_rr::install_test(
+    "h3.invalid",
+    yuzuko_core::SERVICE_HTTPS,
+    vec![yuzuko_core::ServiceBinding {
+      priority: 1,
+      target: "h3.invalid".to_string(),
+      ttl: 60,
+      params: vec![
+        yuzuko_core::ServiceParam::Alpn(vec!["h3".to_string()]),
+        yuzuko_core::ServiceParam::Port(udp),
+        yuzuko_core::ServiceParam::Ipv4(vec![std::net::Ipv4Addr::LOCALHOST]),
+      ],
+    }],
+  );
+  let response = fetch("https://h3.invalid/", Some(roots));
+  assert_eq!(response.status, 200);
+  assert_eq!(read_body(&response), b"from-h3");
+  response.body.stop();
 }
 
 #[test]

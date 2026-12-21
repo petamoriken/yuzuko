@@ -118,7 +118,7 @@ Feature: `codec`. It enables `image` and `window`.
 
 Feature: `fetch`.
 
-`fetch`, `Headers`, `Request`, `Response`, `caches`, `XMLHttpRequest`, and `EventSource` load `file:`, `blob:`, `data:`, `http:`, and `https:`. A `file:` URL stays under the entry module's directory. `https:` negotiates HTTP/2 and uses HTTP/3 on a later request to that origin after an `Alt-Svc` `h3` advertisement whose host and port are granted. `http:` stays HTTP/1.1. The client follows the unrestricted WinterTC fetch posture in the spec. `EventSource` reads an `http:` or `https:` event stream.
+`fetch`, `Headers`, `Request`, `Response`, `caches`, `XMLHttpRequest`, and `EventSource` load `file:`, `blob:`, `data:`, `http:`, and `https:`. A `file:` URL stays under the entry module's directory. `https:` uses HTTP/3 when a DNS HTTPS record offers `h3`, and on a later request after an `Alt-Svc` `h3` advertisement, when that target's host and port are granted. `http:` stays HTTP/1.1. The client follows the unrestricted WinterTC fetch posture in the spec. `EventSource` reads an `http:` or `https:` event stream.
 
 ## Sockets
 

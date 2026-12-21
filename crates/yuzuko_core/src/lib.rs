@@ -19,6 +19,10 @@ mod js;
 mod loader;
 mod navigator;
 mod net;
+#[cfg(any(feature = "tcp", feature = "udp", feature = "dns"))]
+pub use net::dns_query::{
+  SERVICE_HTTPS, SERVICE_SVCB, ServiceBinding, ServiceParam, lookup_service,
+};
 pub mod op;
 pub mod percent;
 mod permissions;

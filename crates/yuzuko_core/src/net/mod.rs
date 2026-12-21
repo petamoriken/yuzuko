@@ -4,7 +4,7 @@
 pub(crate) mod bind;
 #[cfg(any(feature = "tcp", feature = "udp"))]
 pub(crate) mod dns;
-#[cfg(any(feature = "tcp", feature = "udp"))]
+#[cfg(any(feature = "tcp", feature = "udp", feature = "dns"))]
 pub(crate) mod dns_query;
 #[cfg(any(feature = "tcp", feature = "udp", feature = "http"))]
 pub(crate) mod endpoint;

@@ -21,6 +21,7 @@ fetch = [
   "dep:rustls",
   "dep:webpki-roots",
   "dep:tower-service",
+  "yuzuko_core/dns",
 ]
 socket = [
   "dep:quinn",
