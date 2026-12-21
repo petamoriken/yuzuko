@@ -16,9 +16,9 @@ pub fn encode(
   if raster.premultiplied {
     yuzuko_image::unpremultiply(&mut raster);
   }
-  // PNG can carry Display P3. JPEG and WebP stay sRGB.
-  let keep_p3 = !matches!(mime, "image/jpeg" | "image/webp")
-    && raster.color_space == ColorSpace::DisplayP3;
+  // PNG can carry Display P3. JPEG, WebP, and JPEG XL stay sRGB.
+  let keep_p3 =
+    mime == "image/png" && raster.color_space == ColorSpace::DisplayP3;
   if !keep_p3 {
     convert_color_space(&mut raster, ColorSpace::Srgb);
   }
@@ -28,6 +28,7 @@ pub fn encode(
   match mime {
     "image/jpeg" => encode_jpeg(&raster, quality),
     "image/webp" => encode_webp(&raster),
+    "image/jxl" => encode_jxl(&raster, quality),
     _ => encode_png(&raster),
   }
 }
@@ -98,6 +99,20 @@ fn encode_jpeg(raster: &Raster, quality: f32) -> Result<Vec<u8>, String> {
   Ok(bytes)
 }
 
+/// `quality` is the canvas range 0..=1. 1 is lossless. A lower value is
+/// jxlite's near-lossless scale. Fully transparent pixels are stored with
+/// RGB cleared. The encoder is pure Rust and does not link `libjxl`.
+fn encode_jxl(raster: &Raster, quality: f32) -> Result<Vec<u8>, String> {
+  let quality = (quality.clamp(0.0, 1.0) * 100.0).clamp(0.0, 100.0);
+  let image = jxlite::Image::rgba8(&raster.bytes, raster.width, raster.height);
+  let encoded = if quality >= 99.5 {
+    image.encode()
+  } else {
+    image.quality(quality).encode()
+  };
+  encoded.map_err(|error| error.to_string())
+}
+
 fn encode_webp(raster: &Raster) -> Result<Vec<u8>, String> {
   let mut bytes = Vec::new();
   image_webp::WebPEncoder::new(&mut bytes)
@@ -130,5 +145,28 @@ mod tests {
     assert_eq!(decoded.color_space, ColorSpace::DisplayP3);
     assert_eq!(decoded.format, SampleFormat::Unorm8);
     assert_eq!(decoded.pixel_u8(0, 0), [102, 0, 0, 255]);
+  }
+
+  #[test]
+  fn jpeg_xl_round_trips_an_opaque_pixel() {
+    let raster =
+      Raster::from_rgba8(1, 1, ColorSpace::Srgb, &[17, 34, 51, 255]).unwrap();
+    let bytes = encode(&raster, "image/jxl", 1.0).unwrap();
+    assert!(
+      bytes.starts_with(&[0xff, 0x0a])
+        || bytes.windows(4).any(|w| w == b"jxl ")
+    );
+    let decoded = decode_image(&bytes, true).unwrap().raster;
+    assert_eq!(decoded.color_space, ColorSpace::Srgb);
+    assert_eq!(decoded.pixel_u8(0, 0), [17, 34, 51, 255]);
+  }
+
+  #[test]
+  fn jpeg_xl_clears_rgb_under_a_transparent_pixel() {
+    let raster =
+      Raster::from_rgba8(1, 1, ColorSpace::Srgb, &[17, 34, 51, 0]).unwrap();
+    let bytes = encode(&raster, "image/jxl", 1.0).unwrap();
+    let decoded = decode_image(&bytes, true).unwrap().raster;
+    assert_eq!(decoded.pixel_u8(0, 0), [0, 0, 0, 0]);
   }
 }

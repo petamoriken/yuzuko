@@ -3588,6 +3588,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "jxlite"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d8a23cd419ea273a45144353dc331d4f9b84a2314a4adc90c9d6c0634f9d9a84"
+
+[[package]]
 name = "kamadak-exif"
 version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9272,6 +9278,7 @@ dependencies = [
  "half",
  "image-webp",
  "jpeg-encoder",
+ "jxlite",
  "kurbo",
  "parley",
  "png",

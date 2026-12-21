@@ -33,3 +33,4 @@ yuzuko_winter.workspace = true
 usvg = "0.51.0"
 svgtypes = "0.16.2"
 data-url.workspace = true
+jxlite = "0.4.0"

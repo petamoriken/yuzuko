@@ -320,7 +320,11 @@ fn blob_options(
   };
   if let Some(kind) = dictionary(scope, object, "type")? {
     let text = kind.to_rust_string_lossy(scope).to_ascii_lowercase();
-    if text == "image/jpeg" || text == "image/webp" || text == "image/png" {
+    if text == "image/jpeg"
+      || text == "image/webp"
+      || text == "image/png"
+      || text == "image/jxl"
+    {
       mime = text;
     }
   }

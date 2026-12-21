@@ -283,7 +283,7 @@ Yuzuko.test("drawImage copies an ImageBitmap", async () => {
   assert(pixel(ctx, 0, 0).join() === "0,0,0,0", "untouched");
 });
 
-Yuzuko.test("convertToBlob encodes png, jpeg, and webp", async () => {
+Yuzuko.test("convertToBlob encodes png, jpeg, webp, and jpeg xl", async () => {
   const canvas = new OffscreenCanvas(2, 2);
   const ctx = canvas.getContext("2d")!;
   ctx.fillStyle = "#112233";
@@ -305,6 +305,18 @@ Yuzuko.test("convertToBlob encodes png, jpeg, and webp", async () => {
       && webp[3] === 0x46,
     "webp",
   );
+  const jxl = new Uint8Array(
+    await (await canvas.convertToBlob({ type: "image/jxl", quality: 1 }))
+      .arrayBuffer(),
+  );
+  const codestream = jxl[0] === 0xff && jxl[1] === 0x0a;
+  const container = jxl.length >= 12 && jxl[4] === 0x66 && jxl[5] === 0x74
+    && jxl[6] === 0x79 && jxl[7] === 0x70;
+  assert(codestream || container, "jxl");
+  const bitmap = await createImageBitmap(new Blob([jxl], { type: "image/jxl" }));
+  const view = new OffscreenCanvas(2, 2).getContext("2d")!;
+  view.drawImage(bitmap, 0, 0);
+  assert(pixel(view, 0, 0).join() === "17,34,51,255", "jxl pixel");
 });
 
 Yuzuko.test("a 2d context is not lost", () => {

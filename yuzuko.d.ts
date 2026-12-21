@@ -3015,13 +3015,15 @@ declare namespace Yuzuko {
     transferToImageBitmap(): ImageBitmap;
 
     /**
-     * Encodes the bitmap as PNG, JPEG, or WebP.
+     * Encodes the bitmap as PNG, JPEG, WebP, or JPEG XL.
      *
      * WebP encoding is lossless, so `quality` does not change those bytes.
-     * JPEG XL encoding is not available.
+     * JPEG XL `quality` 1 is lossless. A lower `quality` is near-lossless on
+     * the color channels, and alpha stays exact. A fully transparent pixel is
+     * stored with RGB cleared. The file is sRGB.
      *
-     * @param options - `type` is `image/png`, `image/jpeg`, or `image/webp`.
-     * `quality` is from 0 to 1.
+     * @param options - `type` is `image/png`, `image/jpeg`, `image/webp`, or
+     * `image/jxl`. `quality` is from 0 to 1.
      * @throws {@link DOMException} `InvalidStateError` when control was transferred.
      * An open layer rejects `InvalidStateError`.
      *
@@ -15348,12 +15350,12 @@ declare function queryLocalFonts(options?: QueryOptions): Promise<FontData[]>;
  */
 interface ImageEncodeOptions {
   /**
-   * `image/png`, `image/jpeg`, or `image/webp`. WebP is lossless, so `quality`
-   * does not change those bytes.
+   * `image/png`, `image/jpeg`, `image/webp`, or `image/jxl`. WebP is lossless,
+   * so `quality` does not change those bytes. JPEG XL `quality` 1 is lossless.
    */
   type?: string;
   /**
-   * From 0 to 1. Used by JPEG.
+   * From 0 to 1. Used by JPEG and JPEG XL.
    */
   quality?: number;
 }
@@ -15495,6 +15497,11 @@ interface OffscreenCanvas extends EventTarget {
   /**
    * The **`OffscreenCanvas.convertToBlob()`** method creates a Blob object
    * representing the image contained in the canvas.
+   *
+   * `type` `image/jxl` encodes JPEG XL. `quality` 1 is lossless. A lower
+   * `quality` is near-lossless on the color channels, and alpha stays exact.
+   * A fully transparent pixel is stored with RGB cleared. The file is sRGB.
+   * WebP encoding is lossless, so `quality` does not change those bytes.
    *
    * @throws {@link DOMException} `InvalidStateError` when the canvas is
    * detached. An open layer rejects `InvalidStateError`.
