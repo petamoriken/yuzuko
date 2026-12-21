@@ -828,9 +828,6 @@
   },
   "workers/worker-performance.worker.js": {
     "expectedFailures": [
-      "Resource timing seems to work in workers",
-      "performance.clearResourceTimings in workers",
-      "performance.setResourceTimingBufferSize in workers",
       "There are no navigation type performance entries in workers"
     ]
   },
