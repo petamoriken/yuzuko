@@ -817,7 +817,7 @@ mod win {
         &mut required,
         ptr::null_mut(),
       );
-      if required < 8 || required > 4096 {
+      if !(8..=4096).contains(&required) {
         return None;
       }
       let mut buffer = vec![0u8; required as usize];
