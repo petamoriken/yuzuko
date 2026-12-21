@@ -13,6 +13,7 @@ use super::api::{
 };
 use super::session::{Kind, Session};
 use crate::error::DecodeError;
+use crate::video::color;
 
 use super::types::{VaDecPictureParameterBufferAV1, VaSliceParameterBufferAV1};
 

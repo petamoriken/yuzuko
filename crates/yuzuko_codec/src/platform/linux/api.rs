@@ -110,7 +110,7 @@ unsafe impl Sync for Api {}
 pub(super) struct BufferList<'a> {
   api: &'a Api,
   display: *mut c_void,
-  ids: Vec<u32>,
+  pub(super) ids: Vec<u32>,
 }
 
 impl<'a> BufferList<'a> {
