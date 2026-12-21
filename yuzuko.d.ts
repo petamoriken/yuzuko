@@ -4872,10 +4872,21 @@ declare namespace Yuzuko {
      * `true` is rejected on Windows.
      */
     reusePort?: boolean;
+
+    /**
+     * PEM certificate chain and private key for the listener.
+     *
+     * Omitted, `null`, and `undefined` listen in cleartext. `cert` is the
+     * chain and `key` is the private key. The first certificate is the leaf.
+     * The listener offers TLS 1.3 and TLS 1.2. ALPN offers `h2`, then
+     * `http/1.1`. Negotiated `h2` serves one HTTP/2 request. Any other result
+     * serves one HTTP/1 request. The server span's `url.scheme` is `https`.
+     */
+    tls?: { cert: string; key: string } | null;
   }
 
   /**
-   * An HTTP/1 server.
+   * An HTTP server.
    *
    * Installed on the main realm and on a dedicated worker when the runtime
    * is built with the `http` feature, which is enabled by default. Absent
@@ -4883,7 +4894,8 @@ declare namespace Yuzuko {
    * `http` leaves this class and {@link listenHttp} absent. The feature does
    * not enable `tcp` or `fetch`. {@link listenHttp} throws
    * {@link errors.NotCapable} when {@link permissions} does not
-   * grant the address. There is no TLS and no HTTP/2.
+   * grant the address. Cleartext HTTP/2 is the connection preface. `tls`
+   * serves HTTP/2 when ALPN selects `h2`, and HTTP/1 otherwise.
    */
   class HttpServer {
     private constructor();
@@ -4900,7 +4912,7 @@ declare namespace Yuzuko {
     readonly addr: HttpAddr;
 
     /**
-     * Accepts the next HTTP/1 request.
+     * Accepts the next request.
      *
      * At most one accept waits. The promise rejects {@link errors.BadResource}
      * with `The socket is closed.` when the server is closed, including when
@@ -4908,7 +4920,8 @@ declare namespace Yuzuko {
      * {@link errors.Busy} with `An accept is already waiting.` when another
      * accept is waiting. A header block longer than 65536 bytes, or a body longer
      * than 1048576 bytes, rejects {@link Error} with
-     * `The request is too large.` A malformed request, or a request that has
+     * `The request is too large.` A malformed request, a failed TLS handshake,
+     * a malformed HTTP/2 preface, or a request that has
      * not fully arrived 10 seconds after its connection was accepted, rejects
      * {@link errors.Http} with `The request could not be read.` An
      * operating-system failure while accepting the connection rejects that
@@ -4938,7 +4951,8 @@ declare namespace Yuzuko {
   /**
    * One HTTP request on a connection accepted by {@link HttpServer}.
    *
-   * `respond` writes one HTTP/1.1 response and closes the connection.
+   * `respond` writes one HTTP/1.1 response on an HTTP/1 connection, and one
+   * HTTP/2 response on HTTP/2, then closes the connection.
    * A bad argument throws {@link TypeError} before a promise is returned.
    */
   class HttpRequest {
@@ -4963,8 +4977,9 @@ declare namespace Yuzuko {
     /**
      * The request body.
      *
-     * Each read returns a new `Uint8Array`. An absent `Content-Length` is
-     * empty.
+     * Each read returns a new `Uint8Array`. On HTTP/1, an absent
+     * `Content-Length` is empty. On HTTP/2, a missing `content-length` reads
+     * until the stream ends.
      *
      * @throws {@link TypeError} `illegal invocation` when the receiver is not
      * an `HttpRequest`.
@@ -4985,6 +5000,8 @@ declare namespace Yuzuko {
      * {@link errors.WriteZero} with `The response could not be written.`
      * A listed socket failure rejects that class. Any other failed write
      * rejects {@link Error} with `The response could not be written.`
+     * An HTTP/2 response does not send `connection`. It sends one response
+     * and then closes.
      *
      * @param body - Response payload. A view sends only its own bytes.
      * @param status - HTTP status from 200 through 599. A `204` or `304`
@@ -5017,7 +5034,7 @@ declare namespace Yuzuko {
   }
 
   /**
-   * Binds an HTTP/1 server.
+   * Binds an HTTP server.
    *
    * An omitted argument, `null`, or `undefined` binds `127.0.0.1` and an
    * ephemeral port. `hostname` defaults to `"127.0.0.1"`. `localhost` means
@@ -5032,7 +5049,12 @@ declare namespace Yuzuko {
    * `The hostname must be an IP address or "localhost".` when the hostname
    * is not. `The port must be an integer from 0 through 65535.` when the
    * port is not. `reusePort must be a boolean.` when `reusePort` is not a
-   * boolean primitive.
+   * boolean primitive. `tls must be an object.` when `tls` is present and is
+   * not an object. `The certificate must be PEM.` when `cert` is missing,
+   * not a string, or contains no PEM certificate. `The private key must be
+   * PEM.` when `key` is missing, not a string, or not PEM. `The certificate
+   * could not be read.` when a certificate block does not parse or the key
+   * does not match the leaf.
    * @throws {@link errors.NotSupported} On Windows,
    * `Windows cannot reuse a listening port.` when `reusePort` is `true`.
    * @throws {@link Error} `The socket could not bind.` when the operating

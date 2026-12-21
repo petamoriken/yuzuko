@@ -20,6 +20,10 @@ oxc_str.workspace = true
 oxc_transformer.workspace = true
 libc.workspace = true
 rustls = { workspace = true, optional = true }
+h2 = { version = "0.4.21", optional = true }
+http = { version = "1.6", optional = true }
+bytes = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true, default-features = false, features = ["io-util"] }
 unicode-width = "0.2"
 webpki-roots = { workspace = true, optional = true }
 url.workspace = true
@@ -38,7 +42,10 @@ default = ["fs"]
 fs = []
 udp = []
 tcp = ["dep:rustls", "dep:webpki-roots"]
-http = ["dep:httparse"]
+http = ["dep:httparse", "dep:rustls", "dep:h2", "dep:http", "dep:bytes", "dep:tokio"]
 signal = []
 child = []
 ffi = []
+
+[dev-dependencies]
+rcgen.workspace = true

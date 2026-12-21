@@ -150,7 +150,7 @@ Feature: `tcp`.
 
 Feature: `http`.
 
-`Yuzuko.listenHttp` returns a `Yuzuko.HttpServer` for HTTP/1.0 and HTTP/1.1. `accept` resolves a `Yuzuko.HttpRequest` with `method`, `url`, and `body`. `respond` writes one HTTP/1.1 response, including caller headers, and closes that connection. `reusePort: true` sets `SO_REUSEPORT` before the bind on macOS and Linux. This feature does not install the HTTP client or the TCP types.
+`Yuzuko.listenHttp` returns a `Yuzuko.HttpServer` for HTTP/1.0, HTTP/1.1, and HTTP/2. `tls` is a PEM certificate chain and private key. ALPN `h2`, and a cleartext connection preface, each carry one HTTP/2 request. `accept` resolves a `Yuzuko.HttpRequest` with `method`, `url`, and `body`. `respond` writes that response, including caller headers, and closes that connection. `reusePort: true` sets `SO_REUSEPORT` before the bind on macOS and Linux. This feature does not install the HTTP client or the TCP types.
 
 ## Signals
 

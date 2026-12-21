@@ -9321,7 +9321,10 @@ dependencies = [
 name = "yuzuko_core"
 version = "0.5.1"
 dependencies = [
+ "bytes",
  "data-url",
+ "h2",
+ "http",
  "httparse",
  "icu_normalizer",
  "libc",
@@ -9336,7 +9339,9 @@ dependencies = [
  "oxc_str",
  "oxc_transformer",
  "percent-encoding",
+ "rcgen",
  "rustls",
+ "tokio",
  "unicode-width",
  "url",
  "v8",

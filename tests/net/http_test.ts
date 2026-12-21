@@ -602,3 +602,42 @@ Yuzuko.test("a client that does not read leaves the host pool free", async () =>
     );
   }
 });
+
+Yuzuko.test("tls options are PEM strings", () => {
+  const TLS_OBJECT = "tls must be an object.";
+  const TLS_CERT = "The certificate must be PEM.";
+  const TLS_KEY = "The private key must be PEM.";
+  const TLS_READ = "The certificate could not be read.";
+  function typeMessage(value: Yuzuko.ListenHttpOptions): string {
+    try {
+      const server = Yuzuko.listenHttp(value);
+      closeQuiet(server);
+      return "";
+    } catch (error) {
+      return error instanceof TypeError ? error.message : "other";
+    }
+  }
+  assert(typeMessage({ tls: 1 as never }) === TLS_OBJECT, "tls type");
+  assert(typeMessage({ tls: {} as never }) === TLS_CERT, "missing cert");
+  assert(
+    typeMessage({ tls: { cert: "abc", key: 1 as never } }) === TLS_KEY,
+    "key type",
+  );
+  assert(
+    typeMessage({
+      tls: {
+        cert: "-----BEGIN CERTIFICATE-----\n!!!!\n-----END CERTIFICATE-----",
+        key: "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----",
+      },
+    }) === TLS_READ,
+    "bad pem",
+  );
+  const server = Yuzuko.listenHttp({
+    hostname: "127.0.0.1",
+    port: 0,
+    tls: null,
+  });
+  assert(server.addr.hostname === "127.0.0.1", "tls null hostname");
+  assert(server.addr.port !== 0, "tls null port");
+  server.close();
+});

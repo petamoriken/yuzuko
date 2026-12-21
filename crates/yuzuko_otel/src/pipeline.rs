@@ -76,6 +76,7 @@ struct LiveSpan {
 #[derive(Clone)]
 struct ServerMeta {
   method: String,
+  scheme: String,
   version: String,
   address: String,
   port: u16,
@@ -313,6 +314,7 @@ pub fn begin_server(call: ServerCall) -> Option<ServerSpan> {
     } = server_parent(&call);
     let (address, port) = (call.server.ip().to_string(), call.server.port());
     let (path, query) = split_target(&call.target);
+    let scheme = call.scheme.clone();
     let mut attributes = vec![
       (
         String::from("http.request.method"),
@@ -320,9 +322,9 @@ pub fn begin_server(call: ServerCall) -> Option<ServerSpan> {
       ),
       (
         String::from("url.full"),
-        Attr::Str(server_full(call.server, &call.target)),
+        Attr::Str(server_full(&scheme, call.server, &call.target)),
       ),
-      (String::from("url.scheme"), Attr::Str(String::from("http"))),
+      (String::from("url.scheme"), Attr::Str(scheme.clone())),
       (String::from("url.path"), Attr::Str(path)),
       (
         String::from("network.protocol.version"),
@@ -339,7 +341,7 @@ pub fn begin_server(call: ServerCall) -> Option<ServerSpan> {
       },
       KeyValue {
         key: String::from("url.scheme"),
-        value: Attr::Str(String::from("http")),
+        value: Attr::Str(scheme.clone()),
       },
       KeyValue {
         key: String::from("server.address"),
@@ -366,6 +368,7 @@ pub fn begin_server(call: ServerCall) -> Option<ServerSpan> {
         scope_version: VERSION.to_string(),
         server: Some(ServerMeta {
           method: call.method,
+          scheme,
           version: call.version,
           address,
           port,
@@ -405,7 +408,7 @@ pub fn end_server(end: ServerEnd) {
         },
         KeyValue {
           key: String::from("url.scheme"),
-          value: Attr::Str(String::from("http")),
+          value: Attr::Str(meta.scheme.clone()),
         },
         KeyValue {
           key: String::from("network.protocol.version"),
@@ -889,10 +892,10 @@ fn server_parent(call: &ServerCall) -> RemoteParent {
   }
 }
 
-fn server_full(addr: SocketAddr, target: &str) -> String {
+fn server_full(scheme: &str, addr: SocketAddr, target: &str) -> String {
   match addr.ip() {
-    IpAddr::V4(ip) => format!("http://{ip}:{}{target}", addr.port()),
-    IpAddr::V6(ip) => format!("http://[{ip}]:{}{target}", addr.port()),
+    IpAddr::V4(ip) => format!("{scheme}://{ip}:{}{target}", addr.port()),
+    IpAddr::V6(ip) => format!("{scheme}://[{ip}]:{}{target}", addr.port()),
   }
 }
 
@@ -1733,11 +1736,12 @@ mod tests {
   fn server_url_brackets_ipv6() {
     let v4: std::net::SocketAddr = "127.0.0.1:8080".parse().unwrap();
     assert_eq!(
-      server_full(v4, "/hello?x=1"),
+      server_full("http", v4, "/hello?x=1"),
       "http://127.0.0.1:8080/hello?x=1"
     );
     let v6: std::net::SocketAddr = "[::1]:9".parse().unwrap();
-    assert_eq!(server_full(v6, "/"), "http://[::1]:9/");
+    assert_eq!(server_full("http", v6, "/"), "http://[::1]:9/");
+    assert_eq!(server_full("https", v6, "/"), "https://[::1]:9/");
     assert_eq!(
       split_target("/hello?x=1"),
       ("/hello".to_string(), Some("x=1".to_string()))

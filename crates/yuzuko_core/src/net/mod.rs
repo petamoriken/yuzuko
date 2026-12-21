@@ -11,6 +11,8 @@ pub(crate) mod endpoint;
 pub(crate) mod error;
 #[cfg(feature = "http")]
 pub(crate) mod http_server;
+#[cfg(feature = "http")]
+pub(crate) mod http_tunnel;
 #[cfg(feature = "tcp")]
 pub(crate) mod tcp;
 #[cfg(feature = "tcp")]

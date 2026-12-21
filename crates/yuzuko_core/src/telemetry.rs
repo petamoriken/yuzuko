@@ -53,6 +53,7 @@ pub struct ServerCall {
   pub method: String,
   pub target: String,
   pub version: String,
+  pub scheme: String,
   pub body_len: usize,
   pub received: Instant,
   pub server: SocketAddr,
