@@ -1209,7 +1209,7 @@ impl VideoDecoder {
         ),
       ),
       #[cfg(target_os = "windows")]
-      DecodeError::Platform(_code) => (
+      DecodeError::Platform(_code, _step) => (
         "EncodingError",
         "The frame could not be decoded".to_string(),
       ),
@@ -3139,7 +3139,7 @@ fn config_exception(error: DecodeError) -> (&'static str, String) {
       ),
     ),
     #[cfg(target_os = "windows")]
-    DecodeError::Platform(_code) => (
+    DecodeError::Platform(_code, _step) => (
       "NotSupportedError",
       "The codec configuration is not supported".to_string(),
     ),
