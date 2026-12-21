@@ -2,23 +2,23 @@
 //!
 //! `CLSID_CMSAACDecMFT` is the operating system's AAC transform. This module
 //! does not link an AAC implementation. A missing transform fails the open.
-//! The input is raw AAC. The user-data blob is the 12-byte header that
-//! follows `WAVEFORMATEX` in `HEAACWAVEINFO`, then the AudioSpecificConfig.
-//! Output is float when the transform offers it, and otherwise 16-bit PCM.
+//! The input is raw AAC. The media type is a `HEAACWAVEINFO`: payload type
+//! 0, profile 0xFE, then the AudioSpecificConfig. Output is float when the
+//! transform offers it, and otherwise 16-bit PCM.
 
 use std::mem::ManuallyDrop;
 use std::ptr::{from_mut, null_mut};
 
+use windows::Win32::Media::Audio::WAVEFORMATEX;
 use windows::Win32::Media::MediaFoundation::{
   IMFMediaBuffer, IMFMediaType, IMFSample, IMFTransform, MF_E_BUFFERTOOSMALL,
   MF_E_NOTACCEPTING, MF_E_TRANSFORM_NEED_MORE_INPUT,
-  MF_E_TRANSFORM_STREAM_CHANGE, MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION,
-  MF_MT_AAC_PAYLOAD_TYPE, MF_MT_AUDIO_AVG_BYTES_PER_SECOND,
-  MF_MT_AUDIO_BITS_PER_SAMPLE, MF_MT_AUDIO_BLOCK_ALIGNMENT,
-  MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_COMPRESSED,
-  MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_MT_USER_DATA, MFAudioFormat_AAC,
-  MFAudioFormat_Float, MFAudioFormat_PCM, MFCreateAlignedMemoryBuffer,
-  MFCreateMediaType, MFCreateSample, MFMediaType_Audio, MFT_INPUT_STREAM_INFO,
+  MF_E_TRANSFORM_STREAM_CHANGE, MF_LOW_LATENCY,
+  MF_MT_AUDIO_AVG_BYTES_PER_SECOND, MF_MT_AUDIO_BITS_PER_SAMPLE,
+  MF_MT_AUDIO_BLOCK_ALIGNMENT, MF_MT_AUDIO_NUM_CHANNELS,
+  MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_SUBTYPE, MFAudioFormat_Float,
+  MFAudioFormat_PCM, MFCreateAlignedMemoryBuffer, MFCreateMediaType,
+  MFCreateSample, MFInitMediaTypeFromWaveFormatEx, MFT_INPUT_STREAM_INFO,
   MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
   MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
 };
@@ -65,6 +65,10 @@ impl AacSession {
     let transform: IMFTransform =
       unsafe { CoCreateInstance(&AAC_DECODER, None, CLSCTX_INPROC_SERVER) }
         .map_err(|_| DecodeError::Unsupported)?;
+    // One input should produce one output. The transform may ignore this.
+    if let Ok(attributes) = unsafe { transform.GetAttributes() } {
+      let _ = unsafe { attributes.SetUINT32(&MF_LOW_LATENCY, 1) };
+    }
     let (float, rate, channels, input_align, input_size) =
       bind(&transform, description, sample_rate, channel_count)?;
     unsafe {
@@ -250,44 +254,16 @@ fn bind(
   unsafe {
     let input =
       MFCreateMediaType().map_err(|error| platform(STEP_INPUT_TYPE, error))?;
-    input
-      .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)
-      .map_err(|error| platform(STEP_INPUT_TYPE, error))?;
-    input
-      .SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_AAC)
-      .map_err(|error| platform(STEP_INPUT_TYPE, error))?;
-    input
-      .SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, sample_rate)
-      .map_err(|error| platform(STEP_INPUT_TYPE, error))?;
-    input
-      .SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, channel_count)
-      .map_err(|error| platform(STEP_INPUT_TYPE, error))?;
-    input
-      .SetUINT32(&MF_MT_AAC_PAYLOAD_TYPE, 0)
-      .map_err(|error| platform(STEP_INPUT_TYPE, error))?;
-    // Compressed AAC is one byte per block. The profile lives both in the
-    // user-data blob and in this attribute.
-    input
-      .SetUINT32(&MF_MT_COMPRESSED, 1)
-      .map_err(|error| platform(STEP_INPUT_TYPE, error))?;
-    input
-      .SetUINT32(&MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION, 0xfe)
-      .map_err(|error| platform(STEP_INPUT_TYPE, error))?;
-    input
-      .SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 1)
-      .map_err(|error| platform(STEP_INPUT_TYPE, error))?;
-    input
-      .SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)
-      .map_err(|error| platform(STEP_INPUT_TYPE, error))?;
-    input
-      .SetUINT32(
-        &MF_MT_AUDIO_AVG_BYTES_PER_SECOND,
-        sample_rate.saturating_mul(channel_count).saturating_mul(2),
-      )
-      .map_err(|error| platform(STEP_INPUT_TYPE, error))?;
-    input
-      .SetBlob(&MF_MT_USER_DATA, &user_data(description))
-      .map_err(|error| platform(STEP_INPUT_TYPE, error))?;
+    let format = heaac_wave_format(description, sample_rate, channel_count)?;
+    let len = u32::try_from(format.len()).map_err(|_| DecodeError::Rejected)?;
+    // A hand-built attribute set was accepted and then produced no PCM.
+    // This is the wave format the transform parses a raw frame from.
+    MFInitMediaTypeFromWaveFormatEx(
+      &input,
+      format.as_ptr().cast::<WAVEFORMATEX>(),
+      len,
+    )
+    .map_err(|error| platform(STEP_INPUT_TYPE, error))?;
     // A missing transform fails at creation. A rejected type is the
     // HRESULT from the transform.
     transform
@@ -428,13 +404,16 @@ fn frame_hns(description: &[u8], sample_rate: u32) -> i64 {
 }
 
 /// Alignment is `cbAlignment - 1`, which is what
-/// `MFCreateAlignedMemoryBuffer` takes. The current length stays 0 so the
-/// transform can report how many bytes it wrote.
+/// `MFCreateAlignedMemoryBuffer` takes. The current length is that
+/// allocated size. Leaving it at zero produced no PCM.
 fn output_sample(size: u32, align: u32) -> Result<IMFSample, DecodeError> {
   unsafe {
     let sample =
       MFCreateSample().map_err(|error| platform(STEP_OUTPUT, error))?;
     let buffer = MFCreateAlignedMemoryBuffer(size, align)
+      .map_err(|error| platform(STEP_OUTPUT, error))?;
+    buffer
+      .SetCurrentLength(size)
       .map_err(|error| platform(STEP_OUTPUT, error))?;
     sample
       .AddBuffer(&buffer)
@@ -484,12 +463,33 @@ fn input_sample(
   }
 }
 
-/// Twelve bytes, then the AudioSpecificConfig. Payload type 0 is raw AAC.
-fn user_data(description: &[u8]) -> Vec<u8> {
-  let mut blob = vec![0u8; 12 + description.len()];
-  blob[2] = 0xfe;
-  blob[12..].copy_from_slice(description);
-  blob
+/// `WAVEFORMATEX` followed by the 12-byte `HEAACWAVEINFO` tail and the
+/// AudioSpecificConfig. Tag `0x1610` is `WAVE_FORMAT_MPEG_HEAAC`. The
+/// tail is payload type 0, profile 0xFE, and three zero fields.
+fn heaac_wave_format(
+  description: &[u8],
+  sample_rate: u32,
+  channel_count: u32,
+) -> Result<Vec<u8>, DecodeError> {
+  let channels =
+    u16::try_from(channel_count).map_err(|_| DecodeError::Rejected)?;
+  let extra = 12usize.saturating_add(description.len());
+  let cb_size = u16::try_from(extra).map_err(|_| DecodeError::Rejected)?;
+  let mut bytes = Vec::with_capacity(18usize.saturating_add(extra));
+  bytes.extend_from_slice(&0x1610u16.to_le_bytes());
+  bytes.extend_from_slice(&channels.to_le_bytes());
+  bytes.extend_from_slice(&sample_rate.to_le_bytes());
+  bytes.extend_from_slice(&0u32.to_le_bytes());
+  bytes.extend_from_slice(&1u16.to_le_bytes());
+  bytes.extend_from_slice(&0u16.to_le_bytes());
+  bytes.extend_from_slice(&cb_size.to_le_bytes());
+  bytes.extend_from_slice(&0u16.to_le_bytes());
+  bytes.extend_from_slice(&0x00feu16.to_le_bytes());
+  bytes.extend_from_slice(&0u16.to_le_bytes());
+  bytes.extend_from_slice(&0u16.to_le_bytes());
+  bytes.extend_from_slice(&0u32.to_le_bytes());
+  bytes.extend_from_slice(description);
+  Ok(bytes)
 }
 
 fn read_sample(
