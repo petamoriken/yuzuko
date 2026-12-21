@@ -18,6 +18,9 @@ const FORMAT_INFO: u32 = fourcc(b"fmti");
 const COOKIE: u32 = fourcc(b"dmgc");
 /// `kAudioConverterCurrentOutputStreamDescription`.
 const OUTPUT_DESC: u32 = fourcc(b"acod");
+/// Input callback status: this packet is consumed, and more input is not
+/// an end of stream. `noErr` with zero packets would end it.
+const NEED_MORE: i32 = -12345;
 
 const fn fourcc(text: &[u8; 4]) -> u32 {
   u32::from_be_bytes(*text)
@@ -68,6 +71,7 @@ pub(crate) struct AacSession {
   converter: *mut c_void,
   rate: f64,
   channels: usize,
+  frames_per_packet: usize,
 }
 
 impl Drop for AacSession {
@@ -136,6 +140,7 @@ impl AacSession {
       converter,
       rate: f64::from(sample_rate),
       channels: channel_count as usize,
+      frames_per_packet: input.frames_per_packet as usize,
     };
     let cookie_bytes = magic_cookie(description);
     let cookie_size =
@@ -169,12 +174,6 @@ impl AacSession {
     if frame.is_empty() || self.converter.is_null() || self.channels == 0 {
       return Err(DecodeError::Rejected);
     }
-    // Returning no packets from the input callback ends the stream. The next
-    // frame has to start from that state again.
-    let reset = unsafe { AudioConverterReset(self.converter) };
-    if reset != 0 {
-      return Err(DecodeError::Rejected);
-    }
     let size = u32::try_from(frame.len()).map_err(|_| DecodeError::Rejected)?;
     let mut input = Input {
       data: frame.as_ptr(),
@@ -187,9 +186,10 @@ impl AacSession {
         size: 0,
       },
     };
-    // One AAC frame is at most 2048 PCM frames. 4096 leaves room for a
-    // decoder that emits the frame and a remainder.
-    let capacity = 4096usize
+    // Ask for one access unit. A larger request makes the converter pull
+    // another packet, and the callback then stops the fill.
+    let limit = self.frames_per_packet.clamp(1, 4096);
+    let capacity = limit
       .checked_mul(self.channels)
       .ok_or(DecodeError::Rejected)?;
     let mut samples = vec![0f32; capacity];
@@ -203,7 +203,8 @@ impl AacSession {
         data: samples.as_mut_ptr().cast(),
       }],
     };
-    let mut packets = 4096u32;
+    let mut packets =
+      u32::try_from(limit).map_err(|_| DecodeError::Rejected)?;
     let status = unsafe {
       AudioConverterFillComplexBuffer(
         self.converter,
@@ -215,7 +216,11 @@ impl AacSession {
       )
     };
     let produced = packets as usize;
-    if status != 0 || produced == 0 || produced > 4096 {
+    // `NEED_MORE` means this packet is consumed and the next one is not
+    // here yet. Samples already written stay valid. Resetting here would
+    // drop the MDCT overlap and click at every frame.
+    if (status != 0 && status != NEED_MORE) || produced == 0 || produced > limit
+    {
       return Err(DecodeError::Rejected);
     }
     let mut planar = vec![Vec::with_capacity(produced); self.channels];
@@ -355,8 +360,18 @@ unsafe extern "C" fn input_proc(
   }
   let input = unsafe { &mut *user.cast::<Input>() };
   if input.used || input.data.is_null() || input.size == 0 {
-    unsafe { *io_packets = 0 };
-    return 0;
+    // Zero packets and `noErr` ends the stream (QA1317). An error leaves
+    // the converter open, so the next frame keeps the overlap.
+    unsafe {
+      *io_packets = 0;
+      if !io_data.is_null() {
+        let list = &mut *io_data;
+        list.count = 1;
+        list.buffers[0].size = 0;
+        list.buffers[0].data = null_mut();
+      }
+    }
+    return NEED_MORE;
   }
   input.used = true;
   input.packet = Packet {
@@ -390,7 +405,6 @@ unsafe extern "C" {
     converter: *mut *mut c_void,
   ) -> i32;
   fn AudioConverterDispose(converter: *mut c_void) -> i32;
-  fn AudioConverterReset(converter: *mut c_void) -> i32;
   fn AudioConverterSetProperty(
     converter: *mut c_void,
     property: u32,

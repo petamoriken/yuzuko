@@ -192,6 +192,7 @@ mod tests {
       AudioBackend::open(AudioCodec::Aac, &asc, 48_000, 1).expect("open");
     let mut offset = 0usize;
     let mut index = 0usize;
+    let mut joined = Vec::new();
     while offset + 4 <= blob.len() {
       let length =
         u32::from_be_bytes(blob[offset..offset + 4].try_into().unwrap())
@@ -203,9 +204,26 @@ mod tests {
       assert_eq!(pcm.rate, 48_000.0);
       assert_eq!(pcm.channels.len(), 1);
       assert_eq!(pcm.channels[0].len(), 1024);
+      joined.extend_from_slice(&pcm.channels[0]);
       index += 1;
     }
     assert_eq!(index, 15);
+    // The fixture is a 440 Hz tone. Resetting the platform decoder between
+    // packets drops the MDCT overlap, so the samples on either side of a
+    // 1024-frame boundary no longer follow that tone.
+    let mut boundary = 0.0f32;
+    let mut interior = 0.0f32;
+    for frame in 1..index {
+      let at = frame * 1024;
+      boundary = boundary.max((joined[at] - joined[at - 1]).abs());
+      for pair in joined[at + 64..at + 1024 - 64].windows(2) {
+        interior = interior.max((pair[1] - pair[0]).abs());
+      }
+    }
+    assert!(
+      boundary <= interior * 1.5 + 0.01,
+      "boundary {boundary} interior {interior}"
+    );
   }
 
   #[cfg(any(target_os = "macos", target_os = "windows"))]
