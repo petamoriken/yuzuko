@@ -19,8 +19,9 @@ use windows::Win32::Media::MediaFoundation::{
   MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_SUBTYPE, MFAudioFormat_Float,
   MFAudioFormat_PCM, MFCreateAlignedMemoryBuffer, MFCreateMediaType,
   MFCreateSample, MFInitMediaTypeFromWaveFormatEx, MFT_INPUT_STREAM_INFO,
-  MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
-  MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
+  MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
+  MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER,
+  MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
 };
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::core::GUID;
@@ -100,8 +101,7 @@ impl AacSession {
     }
     let sample = input_sample(frame, self.input_align, self.input_size)?;
     let duration = self.frame_hns;
-    // A sample with no time or duration is rejected. Draining here would
-    // drop the MDCT overlap and click on the next frame.
+    // A sample with no time or duration is rejected.
     unsafe {
       sample
         .SetSampleTime(self.next_time)
@@ -114,31 +114,52 @@ impl AacSession {
     self.next_time = self.next_time.saturating_add(duration);
     let mut planar = vec![Vec::new(); self.channels];
     if let Some(chunk) = pending {
-      if planar.len() != chunk.len() {
-        planar = vec![Vec::new(); chunk.len()];
-      }
-      append(&mut planar, &chunk)?;
+      self.store(&mut planar, chunk)?;
     }
-    for _ in 0..4 {
-      match self.pull()? {
-        Some(chunk) => {
-          // A stream change can report the real channel count on the
-          // first output, before any sample has been stored.
-          if planar.len() != chunk.len()
-            && planar.iter().all(|row| row.is_empty())
-          {
-            planar = vec![Vec::new(); chunk.len()];
-          }
-          append(&mut planar, &chunk)?;
-        }
-        None => break,
+    self.collect(&mut planar)?;
+    if planar.first().is_none_or(|channel| channel.is_empty()) {
+      // This frame is complete, and the transform still asked for more
+      // input. Drain releases it. Streaming then starts again so the
+      // next frame can be submitted. No flush is sent.
+      unsafe {
+        self
+          .transform
+          .ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0)
+          .map_err(|error| platform(STEP_DRAIN, error))?;
+      }
+      self.collect(&mut planar)?;
+      unsafe {
+        self
+          .transform
+          .ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)
+          .map_err(|error| platform(STEP_MESSAGE, error))?;
       }
     }
     if planar.first().is_none_or(|channel| channel.is_empty()) {
-      // Every pull asked for another input, so this frame produced no PCM.
       return Err(DecodeError::Platform(0, STEP_EMPTY_NEED));
     }
     Ok((self.rate, planar))
+  }
+
+  fn store(
+    &mut self,
+    planar: &mut Vec<Vec<f32>>,
+    chunk: Vec<Vec<f32>>,
+  ) -> Result<(), DecodeError> {
+    if planar.len() != chunk.len() && planar.iter().all(|row| row.is_empty()) {
+      *planar = vec![Vec::new(); chunk.len()];
+    }
+    append(planar, &chunk)
+  }
+
+  fn collect(&mut self, planar: &mut Vec<Vec<f32>>) -> Result<(), DecodeError> {
+    for _ in 0..4 {
+      match self.pull()? {
+        Some(chunk) => self.store(planar, chunk)?,
+        None => break,
+      }
+    }
+    Ok(())
   }
 
   /// `MF_E_NOTACCEPTING` means an output is already waiting. Collect it,
@@ -388,6 +409,8 @@ const STEP_EMPTY_NULL: i32 = 8;
 const STEP_EMPTY_ZERO: i32 = 9;
 /// The transform asked for another input before any PCM.
 const STEP_EMPTY_NEED: i32 = 10;
+/// `MFT_MESSAGE_COMMAND_DRAIN`.
+const STEP_DRAIN: i32 = 13;
 /// Four `ProcessOutput` attempts produced no PCM.
 const STEP_EMPTY_LOOP: i32 = 11;
 
