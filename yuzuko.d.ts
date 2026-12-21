@@ -7920,6 +7920,10 @@ type PerformanceEntryList = PerformanceEntry[];
  * `PerformanceTiming` attribute name is a valid mark name. Measuring with that
  * name throws `TypeError`.
  *
+ * `fetch` and `XMLHttpRequest` record resource timing. The first timeline read
+ * records one navigation entry. Trusted input events record event timing.
+ * `Performance.navigation` and `Performance.timing` are absent.
+ *
  * @throws {@link TypeError} Illegal constructor.
  *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Performance)
@@ -7945,6 +7949,23 @@ interface Performance extends EventTarget {
   readonly timeOrigin: DOMHighResTimeStamp;
 
   /**
+   * The read-only **`performance.eventCounts`** property is an EventCounts map containing the number of events which have been dispatched per event type since the page was loaded.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Performance/eventCounts)
+   */
+  readonly eventCounts: EventCounts;
+
+  /**
+   * The read-only **`performance.interactionCount`** property represents the number of real-user interactions that have occurred on the page since it was loaded.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Performance/interactionCount)
+   */
+  readonly interactionCount: number;
+
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Performance/resourcetimingbufferfull_event) */
+  onresourcetimingbufferfull: ((this: Performance, ev: Event) => any) | null;
+
+  /**
    * The **`toJSON()`** method of the Performance interface returns a
    * JSON-serializable plain object representing the Performance object.
    *
@@ -7967,6 +7988,15 @@ interface Performance extends EventTarget {
   clearMeasures(measureName?: string): void;
 
   /**
+   * The **`clearResourceTimings()`** method removes all performance entries with an entryType of "resource" from the browser's performance timeline and sets the size of the performance resource data buffer to zero.
+   *
+   * The call does not change the buffer size.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Performance/clearResourceTimings)
+   */
+  clearResourceTimings(): void;
+
+  /**
    * The **`getEntries()`** method returns an array of all PerformanceEntry objects currently present in the performance timeline.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Performance/getEntries)
@@ -7980,6 +8010,7 @@ interface Performance extends EventTarget {
    */
   getEntriesByName(name: string, type: "mark"): PerformanceMark[];
   getEntriesByName(name: string, type: "measure"): PerformanceMeasure[];
+  getEntriesByName(name: string, type: "resource"): PerformanceResourceTiming[];
   getEntriesByName(name: string, type?: string): PerformanceEntryList;
 
   /**
@@ -7989,6 +8020,7 @@ interface Performance extends EventTarget {
    */
   getEntriesByType(type: "mark"): PerformanceMark[];
   getEntriesByType(type: "measure"): PerformanceMeasure[];
+  getEntriesByType(type: "resource"): PerformanceResourceTiming[];
   getEntriesByType(type: string): PerformanceEntryList;
 
   /**
@@ -8008,6 +8040,13 @@ interface Performance extends EventTarget {
     startOrMeasureOptions?: string | PerformanceMeasureOptions,
     endMark?: string,
   ): PerformanceMeasure;
+
+  /**
+   * The **`setResourceTimingBufferSize()`** method sets the desired size of the browser's resource timing buffer which stores the "resource" performance entries.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Performance/setResourceTimingBufferSize)
+   */
+  setResourceTimingBufferSize(maxSize: number): void;
 }
 declare var Performance: {
   prototype: Performance;
@@ -8053,6 +8092,14 @@ interface PerformanceMeasureOptions {
 
 interface PerformanceObserverInit {
   buffered?: boolean;
+  /**
+   * Minimum `duration`, in milliseconds, for an `"event"` observer. The default
+   * is 104. `0` records every considered event. A negative or non-finite value
+   * throws {@link TypeError}. The field is ignored unless `type` is `"event"`.
+   *
+   * @defaultValue 104
+   */
+  durationThreshold?: number;
   entryTypes?: string[];
   type?: string;
 }
@@ -8168,6 +8215,375 @@ declare var PerformanceMeasure: {
 };
 
 /**
+ * The **`PerformanceResourceTiming`** interface enables retrieval and analysis of detailed network timing data regarding the loading of an application's resources. An application can use the timing metrics to determine, for example, the length of time it takes to fetch a specific resource, such as an XMLHttpRequest, <SVG>, image, or script.
+ *
+ * `fetch` and `XMLHttpRequest` add an entry when the body ends. DNS, connection, TLS, redirect, worker, and interim timestamps are 0. `requestStart` equals `fetchStart`. When `Content-Length` is present, `encodedBodySize` and `transferSize` are that length. Otherwise they equal `decodedBodySize`. `serverTiming` is one frozen empty array.
+ *
+ * @throws {@link TypeError} Illegal constructor.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PerformanceResourceTiming)
+ */
+interface PerformanceResourceTiming extends PerformanceEntry {
+  /**
+   * The **`connectEnd`** read-only property returns the timestamp immediately after the browser finishes establishing the connection to the server to retrieve the resource. The timestamp value includes the time interval to establish the transport connection, as well as other time intervals such as TLS handshake and SOCKS authentication.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PerformanceResourceTiming/connectEnd)
+   */
+  readonly connectEnd: DOMHighResTimeStamp;
+  /**
+   * The **`connectStart`** read-only property returns the timestamp immediately before the user agent starts establishing the connection to the server to retrieve the resource.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PerformanceResourceTiming/connectStart)
+   */
+  readonly connectStart: DOMHighResTimeStamp;
+  /**
+   * The **`contentType`** read-only property of the PerformanceResourceTiming interface is a string indicating the content type of the fetched resource, formatted as a MIME type and subtype separated by a forward slash.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PerformanceResourceTiming/contentType)
+   */
+  readonly contentType: string;
+  /**
+   * The **`decodedBodySize`** read-only property returns the size (in octets) received from the fetch (HTTP or cache) of the message body after removing any applied content encoding (like gzip or Brotli).
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PerformanceResourceTiming/decodedBodySize)
+   */
+  readonly decodedBodySize: number;
+  /**
+   * The **`deliveryType`** read-only property is a string indicating how the resource was delivered — for example from the cache or from a navigational prefetch.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PerformanceResourceTiming/deliveryType)
+   */
+  readonly deliveryType: string;
+  /**
+   * The **`domainLookupEnd`** read-only property returns the timestamp immediately after the browser finishes the domain-name lookup for the resource.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PerformanceResourceTiming/domainLookupEnd)
+   */
+  readonly domainLookupEnd: DOMHighResTimeStamp;
+  /**
+   * The **`domainLookupStart`** read-only property returns the timestamp immediately before the browser starts the domain name lookup for the resource.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PerformanceResourceTiming/domainLookupStart)
+   */
+  readonly domainLookupStart: DOMHighResTimeStamp;
+  /**
+   * The **`encodedBodySize`** read-only property represents the size (in octets) received from the fetch (HTTP or cache) of the payload body before removing any applied content encodings (like gzip or Brotli).
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PerformanceResourceTiming/encodedBodySize)
+   */
+  readonly encodedBodySize: number;
+  /**
+   * The **`fetchStart`** read-only property represents a timestamp immediately before the browser starts to fetch the resource.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PerformanceResourceTiming/fetchStart)
+   */
+  readonly fetchStart: DOMHighResTimeStamp;
+  /**
+   * The **`finalResponseHeadersStart`** read-only property returns a timestamp immediately after the browser receives the first byte of the final document response (for example, 200 OK) from the server.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PerformanceResourceTiming/finalResponseHeadersStart)
+   */
+  readonly finalResponseHeadersStart: DOMHighResTimeStamp;
+  /**
+   * The **`firstInterimResponseStart`** read-only property returns a timestamp immediately after the browser receives the first byte of the interim 1xx response (for example, 100 Continue or 103 Early Hints) from the server.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PerformanceResourceTiming/firstInterimResponseStart)
+   */
+  readonly firstInterimResponseStart: DOMHighResTimeStamp;
+  /**
+   * The **`initiatorType`** read-only property is a string representing web platform feature that initiated the resource load.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PerformanceResourceTiming/initiatorType)
+   */
+  readonly initiatorType: string;
+  /**
+   * The **`nextHopProtocol`** read-only property is a string representing the network protocol used to fetch the resource, as identified by the ALPN Protocol ID (RFC7301).
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PerformanceResourceTiming/nextHopProtocol)
+   */
+  readonly nextHopProtocol: string;
+  /**
+   * The **`redirectEnd`** read-only property returns a timestamp immediately after receiving the last byte of the response of the last redirect.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PerformanceResourceTiming/redirectEnd)
+   */
+  readonly redirectEnd: DOMHighResTimeStamp;
+  /**
+   * The **`redirectStart`** read-only property returns a timestamp representing the start time of the fetch which that initiates the redirect.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PerformanceResourceTiming/redirectStart)
+   */
+  readonly redirectStart: DOMHighResTimeStamp;
+  /**
+   * The **`requestStart`** read-only property returns a timestamp of the time immediately before the browser starts requesting the resource from the server, cache, or local resource. If the transport connection fails and the browser retries the request, the value returned will be the start of the retry request.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PerformanceResourceTiming/requestStart)
+   */
+  readonly requestStart: DOMHighResTimeStamp;
+  /**
+   * The value is `"non-blocking"`. There is no document to block on.
+   */
+  readonly renderBlockingStatus: string;
+  /**
+   * The **`responseEnd`** read-only property returns a timestamp immediately after the browser receives the last byte of the resource or immediately before the transport connection is closed, whichever comes first.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PerformanceResourceTiming/responseEnd)
+   */
+  readonly responseEnd: DOMHighResTimeStamp;
+  /**
+   * The **`responseStart`** read-only property returns a timestamp immediately after the browser receives the first byte of the response from the server, cache, or local resource.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PerformanceResourceTiming/responseStart)
+   */
+  readonly responseStart: DOMHighResTimeStamp;
+  /**
+   * The **`responseStatus`** read-only property represents the HTTP response status code returned when fetching the resource.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PerformanceResourceTiming/responseStatus)
+   */
+  readonly responseStatus: number;
+  /**
+   * The **`secureConnectionStart`** read-only property returns a timestamp immediately before the browser starts the handshake process to secure the current connection. If a secure connection is not used, the property returns zero.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PerformanceResourceTiming/secureConnectionStart)
+   */
+  readonly secureConnectionStart: DOMHighResTimeStamp;
+  /**
+   * The **`serverTiming`** read-only property returns an array of PerformanceServerTiming entries containing server timing metrics.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PerformanceResourceTiming/serverTiming)
+   */
+  readonly serverTiming: ReadonlyArray<PerformanceServerTiming>;
+  /**
+   * The **`transferSize`** read-only property represents the size (in octets) of the fetched resource. This is the size of the response body plus a fixed value that stands in for the size of the response headers.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PerformanceResourceTiming/transferSize)
+   */
+  readonly transferSize: number;
+  readonly workerCacheLookupStart: DOMHighResTimeStamp;
+  readonly workerRouterEvaluationStart: DOMHighResTimeStamp;
+  /**
+   * The **`workerStart`** read-only property of the PerformanceResourceTiming interface returns a DOMHighResTimeStamp immediately before dispatching the FetchEvent if a Service Worker thread is already running, or immediately before starting the Service Worker thread if it is not already running. If the resource is not intercepted by a Service Worker the property will always return 0.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PerformanceResourceTiming/workerStart)
+   */
+  readonly workerStart: DOMHighResTimeStamp;
+  /**
+   * The **`toJSON()`** method of the PerformanceResourceTiming interface returns a JSON-serializable plain object representing the PerformanceResourceTiming object.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PerformanceResourceTiming/toJSON)
+   */
+  toJSON(): any;
+}
+
+declare var PerformanceResourceTiming: {
+  prototype: PerformanceResourceTiming;
+  new(): PerformanceResourceTiming;
+};
+
+type NavigationTimingType = "back_forward" | "navigate" | "reload";
+
+/**
+ * The **`PerformanceNavigationTiming`** interface provides methods and properties to store and retrieve metrics regarding the browser's document navigation events. For example, this interface can be used to determine how much time it takes to load or unload a document.
+ *
+ * One entry is created the first time the timeline is read. `startTime` and `duration` are 0. `type` is `"navigate"`. `redirectCount` is 0.
+ *
+ * @throws {@link TypeError} Illegal constructor.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PerformanceNavigationTiming)
+ */
+interface PerformanceNavigationTiming extends PerformanceResourceTiming {
+  /**
+   * The **`domComplete`** read-only property returns a DOMHighResTimeStamp representing the time immediately before the user agent sets the document's readyState to "complete".
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PerformanceNavigationTiming/domComplete)
+   */
+  readonly domComplete: DOMHighResTimeStamp;
+  /**
+   * The **`domContentLoadedEventEnd`** read-only property returns a DOMHighResTimeStamp representing the time immediately after the current document's DOMContentLoaded event handler completes.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PerformanceNavigationTiming/domContentLoadedEventEnd)
+   */
+  readonly domContentLoadedEventEnd: DOMHighResTimeStamp;
+  /**
+   * The **`domContentLoadedEventStart`** read-only property returns a DOMHighResTimeStamp representing the time immediately before the current document's DOMContentLoaded event handler starts.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PerformanceNavigationTiming/domContentLoadedEventStart)
+   */
+  readonly domContentLoadedEventStart: DOMHighResTimeStamp;
+  /**
+   * The **`domInteractive`** read-only property returns a DOMHighResTimeStamp representing the time immediately before the user agent sets the document's readyState to "interactive".
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PerformanceNavigationTiming/domInteractive)
+   */
+  readonly domInteractive: DOMHighResTimeStamp;
+  /**
+   * The **`loadEventEnd`** read-only property returns a DOMHighResTimeStamp representing the time immediately after the current document's load event handler completes.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PerformanceNavigationTiming/loadEventEnd)
+   */
+  readonly loadEventEnd: DOMHighResTimeStamp;
+  /**
+   * The **`loadEventStart`** read-only property returns a DOMHighResTimeStamp representing the time immediately before the current document's load event handler starts.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PerformanceNavigationTiming/loadEventStart)
+   */
+  readonly loadEventStart: DOMHighResTimeStamp;
+  /**
+   * The **`redirectCount`** read-only property returns a number representing the number of redirects since the last non-redirect navigation in the current browsing context.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PerformanceNavigationTiming/redirectCount)
+   */
+  readonly redirectCount: number;
+  /**
+   * The **`type`** read-only property returns the type of navigation.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PerformanceNavigationTiming/type)
+   */
+  readonly type: NavigationTimingType;
+  /**
+   * The **`unloadEventEnd`** read-only property returns a DOMHighResTimeStamp representing the time immediately after the previous document's unload event handler completes.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PerformanceNavigationTiming/unloadEventEnd)
+   */
+  readonly unloadEventEnd: DOMHighResTimeStamp;
+  /**
+   * The **`unloadEventStart`** read-only property returns a DOMHighResTimeStamp representing the time immediately before the previous document's unload event handler starts.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PerformanceNavigationTiming/unloadEventStart)
+   */
+  readonly unloadEventStart: DOMHighResTimeStamp;
+  /**
+   * The **`toJSON()`** method of the PerformanceNavigationTiming interface returns a JSON-serializable plain object representing the PerformanceNavigationTiming object.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PerformanceNavigationTiming/toJSON)
+   */
+  toJSON(): any;
+}
+
+declare var PerformanceNavigationTiming: {
+  prototype: PerformanceNavigationTiming;
+  new(): PerformanceNavigationTiming;
+};
+
+/**
+ * The **`PerformanceEventTiming`** interface of the Event Timing API provides insights into the latency of certain event types triggered by user interaction.
+ *
+ * `startTime` equals `processingStart`. `interactionId` is a positive integer for `pointerdown`, `keydown`, and `click`, and 0 for the other considered types.
+ *
+ * @throws {@link TypeError} Illegal constructor.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PerformanceEventTiming)
+ */
+interface PerformanceEventTiming extends PerformanceEntry {
+  /**
+   * The read-only **`cancelable`** property returns the associated event's cancelable property, indicating whether the event can be canceled.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PerformanceEventTiming/cancelable)
+   */
+  readonly cancelable: boolean;
+  /**
+   * The read-only **`interactionId`** property of the PerformanceEventTiming interface returns an ID that uniquely identifies a user interaction which triggered a series of associated events.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PerformanceEventTiming/interactionId)
+   */
+  readonly interactionId: number;
+  /**
+   * The read-only **`processingEnd`** property returns the time the last event handler finished executing.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PerformanceEventTiming/processingEnd)
+   */
+  readonly processingEnd: DOMHighResTimeStamp;
+  /**
+   * The read-only **`processingStart`** property returns the time at which event dispatch started. This is when event handlers are about to be executed.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PerformanceEventTiming/processingStart)
+   */
+  readonly processingStart: DOMHighResTimeStamp;
+  /**
+   * The read-only **`target`** property returns the associated event's last target which is the node onto which the event was last dispatched.
+   *
+   * The value is null.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PerformanceEventTiming/target)
+   */
+  readonly target: null;
+  /**
+   * The **`toJSON()`** method of the PerformanceEventTiming interface returns a JSON-serializable plain object representing the PerformanceEventTiming object.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PerformanceEventTiming/toJSON)
+   */
+  toJSON(): any;
+}
+
+declare var PerformanceEventTiming: {
+  prototype: PerformanceEventTiming;
+  new(): PerformanceEventTiming;
+};
+
+/**
+ * The **`PerformanceServerTiming`** interface surfaces server metrics that are sent with the response in the Server-Timing HTTP header.
+ *
+ * No `Server-Timing` header is read. A resource entry's `serverTiming` array is frozen and empty.
+ *
+ * @throws {@link TypeError} Illegal constructor.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PerformanceServerTiming)
+ */
+interface PerformanceServerTiming {
+  /**
+   * The **`description`** read-only property returns a string value of the server-specified metric description, or an empty string.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PerformanceServerTiming/description)
+   */
+  readonly description: string;
+  /**
+   * The **`duration`** read-only property returns a double that contains the server-specified metric duration (usually in milliseconds), or the value 0.0.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PerformanceServerTiming/duration)
+   */
+  readonly duration: DOMHighResTimeStamp;
+  /**
+   * The **`name`** read-only property returns a string value of the server-specified metric name.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PerformanceServerTiming/name)
+   */
+  readonly name: string;
+  /**
+   * The **`toJSON()`** method of the PerformanceServerTiming interface returns a JSON-serializable plain object representing the PerformanceServerTiming object.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PerformanceServerTiming/toJSON)
+   */
+  toJSON(): any;
+}
+
+declare var PerformanceServerTiming: {
+  prototype: PerformanceServerTiming;
+  new(): PerformanceServerTiming;
+};
+
+/**
+ * The **`EventCounts`** interface of the Performance API provides the number of events that have been dispatched for each event type.
+ *
+ * `forEach` and the iterators walk a snapshot. A missing type reads as absent.
+ *
+ * @throws {@link TypeError} Illegal constructor.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/EventCounts)
+ */
+interface EventCounts extends ReadonlyMap<string, number> {
+  forEach(
+    callbackfn: (value: number, key: string, parent: EventCounts) => void,
+    thisArg?: any,
+  ): void;
+}
+
+declare var EventCounts: {
+  prototype: EventCounts;
+  new(): EventCounts;
+};
+
+/**
  * The **`PerformanceObserverEntryList`** interface is a list of performance events that were explicitly observed via the observe() method.
  *
  * @throws {@link TypeError} Illegal constructor.
@@ -8189,6 +8605,7 @@ interface PerformanceObserverEntryList {
    */
   getEntriesByName(name: string, type: "mark"): PerformanceMark[];
   getEntriesByName(name: string, type: "measure"): PerformanceMeasure[];
+  getEntriesByName(name: string, type: "resource"): PerformanceResourceTiming[];
   getEntriesByName(name: string, type?: string): PerformanceEntryList;
 
   /**
@@ -8198,6 +8615,7 @@ interface PerformanceObserverEntryList {
    */
   getEntriesByType(type: "mark"): PerformanceMark[];
   getEntriesByType(type: "measure"): PerformanceMeasure[];
+  getEntriesByType(type: "resource"): PerformanceResourceTiming[];
   getEntriesByType(type: string): PerformanceEntryList;
 }
 declare var PerformanceObserverEntryList: {
@@ -8208,7 +8626,7 @@ declare var PerformanceObserverEntryList: {
 /**
  * The **`PerformanceObserver`** interface is used to observe performance measurement events and be notified of new performance entries as they are recorded in the browser's performance timeline.
  *
- * `supportedEntryTypes` is a frozen array of `"mark"` and `"measure"`. An unknown type is ignored and does not throw.
+ * `supportedEntryTypes` is a frozen array of `"event"`, `"mark"`, `"measure"`, `"navigation"`, and `"resource"`. An unknown type is ignored and does not throw.
  *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PerformanceObserver)
  */
@@ -8241,7 +8659,7 @@ declare var PerformanceObserver: {
   /**
    * The static **`supportedEntryTypes`** read-only property of the PerformanceObserver interface returns an array of the entryType values supported by the user agent.
    *
-   * The array is frozen and is the same object on each read. The values are `"mark"` and `"measure"`.
+   * The array is frozen and is the same object on each read. The values are `"event"`, `"mark"`, `"measure"`, `"navigation"`, and `"resource"`.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PerformanceObserver/supportedEntryTypes_static)
    */

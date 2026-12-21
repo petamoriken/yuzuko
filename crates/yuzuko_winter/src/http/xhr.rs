@@ -38,6 +38,20 @@ const UNSENT: u8 = 0;
 const OPENED: u8 = 1;
 const DONE: u8 = 4;
 
+/// Resource timing for a `load` that received a response.
+#[derive(Debug)]
+pub struct XhrResource {
+  pub name: String,
+  pub fetch_start: f64,
+  pub response_start: f64,
+  pub response_end: f64,
+  pub protocol: String,
+  pub status: u16,
+  pub content_type: String,
+  pub decoded_body_size: u64,
+  pub encoded_body_size: u64,
+}
+
 /// Counts for the terminal `load` or `error` event queued after `send`.
 #[derive(Debug)]
 pub struct XhrProgress {
@@ -45,6 +59,7 @@ pub struct XhrProgress {
   pub length_computable: bool,
   pub loaded: f64,
   pub total: f64,
+  pub resource: Option<XhrResource>,
 }
 
 fn progress_note(type_name: &'static str, bytes: usize) -> XhrProgress {
@@ -55,6 +70,7 @@ fn progress_note(type_name: &'static str, bytes: usize) -> XhrProgress {
     length_computable: success && bytes != 0,
     loaded: total,
     total,
+    resource: None,
   }
 }
 
@@ -340,8 +356,9 @@ impl XhrState {
   fn load(&self, body: &[u8]) -> Result<XhrProgress, OpError> {
     let url = self.url.borrow().clone();
     yuzuko_core::authorize_url(&url)?;
+    let fetch_start = yuzuko_core::performance_now_ms();
     if url.scheme() == "data" {
-      return Ok(finish_data(self, &url));
+      return Ok(finish_data(self, &url, fetch_start));
     }
     let method = self.method.borrow().clone();
     let mut headers = self.headers.borrow().clone();
@@ -357,9 +374,29 @@ impl XhrState {
       Arc::clone(&cancel),
     ) {
       Ok(response) => {
+        let response_start = yuzuko_core::performance_now_ms();
         match collect_body(&response.body, self.deadline(), &cancel) {
           Ok(body) => {
-            let note = progress_note("load", body.len());
+            let response_end = yuzuko_core::performance_now_ms();
+            let decoded = body.len() as u64;
+            let content_type = response
+              .headers
+              .iter()
+              .find(|(name, _)| name == "content-type")
+              .and_then(|(_, value)| crate::mime_essence(value))
+              .unwrap_or_default();
+            let mut note = progress_note("load", body.len());
+            note.resource = Some(XhrResource {
+              name: response.url.clone(),
+              fetch_start,
+              response_start,
+              response_end,
+              protocol: response.protocol.clone(),
+              status: response.status,
+              content_type,
+              decoded_body_size: decoded,
+              encoded_body_size: response.encoded_body_size.unwrap_or(decoded),
+            });
             *self.response_body.borrow_mut() = body;
             *self.response_headers.borrow_mut() = response.headers;
             self.status_code.set(response.status);
@@ -756,10 +793,27 @@ fn decode_xhr_text(
   encoding.decode(bytes).0.into_owned()
 }
 
-fn finish_data(xhr: &XhrState, url: &url::Url) -> XhrProgress {
+fn finish_data(
+  xhr: &XhrState,
+  url: &url::Url,
+  fetch_start: f64,
+) -> XhrProgress {
   match crate::text::mime::data_url(url) {
     Some((bytes, mime)) => {
-      let note = progress_note("load", bytes.len());
+      let now = yuzuko_core::performance_now_ms();
+      let decoded = bytes.len() as u64;
+      let mut note = progress_note("load", bytes.len());
+      note.resource = Some(XhrResource {
+        name: url.to_string(),
+        fetch_start,
+        response_start: now,
+        response_end: now,
+        protocol: String::new(),
+        status: 200,
+        content_type: crate::mime_essence(&mime).unwrap_or_default(),
+        decoded_body_size: decoded,
+        encoded_body_size: decoded,
+      });
       *xhr.response_body.borrow_mut() = bytes;
       *xhr.response_headers.borrow_mut() =
         vec![("content-type".to_string(), mime)];

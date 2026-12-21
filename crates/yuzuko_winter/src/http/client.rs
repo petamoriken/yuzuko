@@ -11,7 +11,7 @@ mod h3;
 mod net_guard;
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -27,6 +27,10 @@ pub struct HttpResponse {
   pub headers: Vec<(String, String)>,
   pub body: HttpBody,
   pub null_body: bool,
+  /// `http/1.0`, `http/1.1`, `h2`, `h3`, or empty when the exchange has none.
+  pub protocol: String,
+  /// `Content-Length` before content decoding, when the header agrees.
+  pub encoded_body_size: Option<u64>,
 }
 
 pub enum BodyNote {
@@ -40,7 +44,10 @@ type BodyWake = Arc<dyn Fn() + Send + Sync>;
 /// Unread chunks a body producer may queue before it waits.
 const BODY_NOTES_AHEAD: usize = 8;
 
+static NEXT_BODY: AtomicU64 = AtomicU64::new(1);
+
 pub struct HttpBody {
+  id: u64,
   notes: Arc<Mutex<VecDeque<BodyNote>>>,
   wake: Arc<Mutex<Option<BodyWake>>>,
   cancel: Arc<AtomicBool>,
@@ -50,11 +57,16 @@ pub struct HttpBody {
 impl HttpBody {
   fn new(cancel: Arc<AtomicBool>) -> Self {
     Self {
+      id: NEXT_BODY.fetch_add(1, Ordering::Relaxed),
       notes: Arc::new(Mutex::new(VecDeque::new())),
       wake: Arc::new(Mutex::new(None)),
       cancel,
       ready: Arc::new(Condvar::new()),
     }
+  }
+
+  pub fn id(&self) -> u64 {
+    self.id
   }
 
   pub fn poll(&self) -> Option<BodyNote> {
@@ -119,6 +131,7 @@ impl HttpBody {
 impl Clone for HttpBody {
   fn clone(&self) -> Self {
     Self {
+      id: self.id,
       notes: Arc::clone(&self.notes),
       wake: Arc::clone(&self.wake),
       cancel: Arc::clone(&self.cancel),
@@ -450,7 +463,8 @@ async fn deliver(
     .canonical_reason()
     .unwrap_or("")
     .to_string();
-  let headers = response
+  let protocol = protocol_name(response.version()).to_string();
+  let mut headers: Vec<(String, String)> = response
     .headers()
     .iter()
     .map(|(name, value)| {
@@ -460,10 +474,10 @@ async fn deliver(
       )
     })
     .collect();
+  let encoded_body_size = list_content_length(&headers);
   let incoming = response.into_body();
   let body = HttpBody::new(cancel);
   let null_body = is_null_body(method, status);
-  let mut headers = headers;
   let decoder = if null_body {
     None
   } else {
@@ -478,6 +492,8 @@ async fn deliver(
       headers,
       body: body.clone(),
       null_body,
+      protocol,
+      encoded_body_size,
     }))
     .is_err()
   {
@@ -707,6 +723,7 @@ struct RawHttp {
   status_text: String,
   headers: Vec<(String, String)>,
   body: Vec<u8>,
+  protocol: String,
 }
 
 /// `http` crate header values reject bytes outside tab and 0x20..=0x7E
@@ -815,8 +832,16 @@ fn deliver_buffered(
   cancel: Arc<AtomicBool>,
   sender: &std::sync::mpsc::Sender<Result<HttpResponse, HttpFailure>>,
 ) -> Result<(), HttpFailure> {
-  let null_body = is_null_body(method, raw.status);
-  let mut headers = raw.headers;
+  let RawHttp {
+    status,
+    status_text,
+    headers,
+    body: raw_body,
+    protocol,
+  } = raw;
+  let encoded_body_size = list_content_length(&headers);
+  let null_body = is_null_body(method, status);
+  let mut headers = headers;
   let decoder = if null_body {
     None
   } else {
@@ -826,7 +851,7 @@ fn deliver_buffered(
   if null_body {
     body.emit(BodyNote::End);
   } else if let Some(mut decoder) = decoder {
-    match decoder.finish(&raw.body) {
+    match decoder.finish(&raw_body) {
       Ok(bytes) => {
         if !bytes.is_empty() {
           body.emit(BodyNote::Chunk(bytes));
@@ -836,20 +861,22 @@ fn deliver_buffered(
       Err(message) => body.emit(BodyNote::Failed(message)),
     }
   } else {
-    if !raw.body.is_empty() {
-      body.emit(BodyNote::Chunk(raw.body));
+    if !raw_body.is_empty() {
+      body.emit(BodyNote::Chunk(raw_body));
     }
     body.emit(BodyNote::End);
   }
   sender
     .send(Ok(HttpResponse {
-      status: raw.status,
-      status_text: raw.status_text,
+      status,
+      status_text,
       url,
       redirected,
       headers,
       body,
       null_body,
+      protocol,
+      encoded_body_size,
     }))
     .map_err(|_| HttpFailure::Network("The fetch was dropped".to_string()))
 }
@@ -1153,6 +1180,7 @@ async fn deliver_raw(
   cancel: Arc<AtomicBool>,
   sender: &std::sync::mpsc::Sender<Result<HttpResponse, HttpFailure>>,
 ) -> Result<(), HttpFailure> {
+  let encoded_body_size = list_content_length(&raw.headers);
   let null_body = is_null_body(method, raw.status);
   let transport = raw.headers.clone();
   let mut headers = raw.headers;
@@ -1174,6 +1202,8 @@ async fn deliver_raw(
       headers: headers.clone(),
       body: body.clone(),
       null_body,
+      protocol: raw.protocol,
+      encoded_body_size,
     }))
     .map_err(|_| HttpFailure::Network("The fetch was dropped".to_string()))?;
   if null_body {
@@ -1377,6 +1407,49 @@ async fn forward_chunked(
       return Ok(());
     }
   }
+}
+
+fn protocol_name(version: hyper::Version) -> &'static str {
+  if version == hyper::Version::HTTP_09 || version == hyper::Version::HTTP_10 {
+    "http/1.0"
+  } else if version == hyper::Version::HTTP_11 {
+    "http/1.1"
+  } else if version == hyper::Version::HTTP_2 {
+    "h2"
+  } else if version == hyper::Version::HTTP_3 {
+    "h3"
+  } else {
+    ""
+  }
+}
+
+fn raw_protocol(version: &str) -> &'static str {
+  match version {
+    "HTTP/1.0" | "HTTP/0.9" => "http/1.0",
+    "HTTP/2" | "HTTP/2.0" => "h2",
+    "HTTP/3" | "HTTP/3.0" => "h3",
+    _ => "http/1.1",
+  }
+}
+
+/// The agreed `Content-Length`, or `None` when the values disagree or do not
+/// parse. Called before content decoding removes the header.
+fn list_content_length(headers: &[(String, String)]) -> Option<u64> {
+  let mut found = None;
+  for (name, value) in headers {
+    if name != "content-length" {
+      continue;
+    }
+    let Ok(parsed) = value.trim().parse::<u64>() else {
+      return None;
+    };
+    match found {
+      None => found = Some(parsed),
+      Some(previous) if previous != parsed => return None,
+      Some(_) => {}
+    }
+  }
+  found
 }
 
 fn agreed_content_length(headers: &[(String, String)]) -> Option<usize> {
@@ -1609,7 +1682,7 @@ fn parse_raw_headers(bytes: &[u8]) -> Result<RawHttp, HttpFailure> {
   };
   let status_line = latin1_string(status_line);
   let mut parts = status_line.splitn(3, ' ');
-  let _version = parts.next();
+  let version = parts.next().unwrap_or("");
   let code = parts
     .next()
     .and_then(|text| text.parse::<u16>().ok())
@@ -1645,6 +1718,7 @@ fn parse_raw_headers(bytes: &[u8]) -> Result<RawHttp, HttpFailure> {
     status_text,
     headers,
     body: Vec::new(),
+    protocol: raw_protocol(version).to_string(),
   })
 }
 

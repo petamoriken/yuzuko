@@ -25,11 +25,7 @@
       "getEntriesByName() sorts the paint entry by startTime"
     ]
   },
-  "performance-timeline/getEntriesByName-type.html": {
-    "expectedFailures": [
-      "getEntriesByName() does not return the navigation entry for other types"
-    ]
-  },
+  "performance-timeline/getEntriesByName-type.html": true,
   "performance-timeline/idlharness.any.js": true,
   "performance-timeline/multiple-buffered-flag-observers.any.js": true,
   "performance-timeline/navigation-id-detached-frame.tentative.html": {

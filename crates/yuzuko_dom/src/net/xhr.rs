@@ -253,6 +253,33 @@ fn optional_string(
   FromV8::from_v8(scope, value).map(Some)
 }
 
+fn record_xhr_resource(
+  scope: &mut v8::PinScope,
+  note: &yuzuko_winter::XhrProgress,
+) {
+  if note.type_name != "load" {
+    return;
+  }
+  let Some(resource) = &note.resource else {
+    return;
+  };
+  yuzuko_core::resource_timing::report(
+    scope,
+    &yuzuko_core::resource_timing::ResourceSample {
+      name: resource.name.clone(),
+      initiator_type: "xmlhttprequest",
+      fetch_start: resource.fetch_start,
+      response_start: resource.response_start,
+      response_end: resource.response_end,
+      protocol: resource.protocol.clone(),
+      status: resource.status,
+      content_type: resource.content_type.clone(),
+      decoded_body_size: resource.decoded_body_size,
+      encoded_body_size: resource.encoded_body_size,
+    },
+  );
+}
+
 /// Synchronous success. No `loadstart` and no `progress`. `open` during
 /// `readystatechange` bumps the generation and stops the rest. `abort` of a
 /// finished request does not, so `load` and `loadend` still run.
@@ -262,6 +289,7 @@ fn settle_sync(
   generation: u64,
   note: &yuzuko_winter::XhrProgress,
 ) {
+  record_xhr_resource(scope, note);
   dispatch_readystatechange(scope, object);
   if !still_current(scope, object, generation) {
     return;
@@ -303,6 +331,7 @@ fn settle(
   let Some(note) = note else {
     return;
   };
+  record_xhr_resource(scope, &note);
   dispatch_readystatechange(scope, object);
   if !still_current(scope, object, generation) {
     return;

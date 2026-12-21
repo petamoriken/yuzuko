@@ -1,4 +1,5 @@
 //! `performance` is an `EventTarget`. User timing records marks and measures.
+//! Resource, navigation, and event entries live in `timing`.
 //!
 //! `queue a PerformanceEntry` already appends to the timeline buffer. `mark`
 //! and `measure` call it once. An empty observer buffer does not stop later
@@ -66,6 +67,42 @@ impl Performance {
     js_value(scope, object.into())
   }
 
+  #[getter]
+  fn event_counts(&self, scope: &mut v8::PinScope) -> Js {
+    let _ = self;
+    let existing = TIMELINE.with(|slot| slot.borrow().counts_object.clone());
+    let Some(existing) = existing else {
+      return js_value(scope, v8::undefined(scope).into());
+    };
+    js_value(scope, v8::Local::new(scope, existing).into())
+  }
+
+  #[getter]
+  fn interaction_count(&self) -> f64 {
+    let _ = self;
+    TIMELINE.with(|slot| slot.borrow().interaction_count as f64)
+  }
+
+  fn clear_resource_timings(&self) {
+    let _ = self;
+    clear_resources();
+  }
+
+  #[length(1)]
+  fn set_resource_timing_buffer_size(
+    &self,
+    scope: &mut v8::PinScope,
+    args: &v8::FunctionCallbackArguments,
+  ) -> Result<(), OpError> {
+    let _ = self;
+    if args.length() < 1 {
+      return Err(OpError::type_("The buffer size is missing."));
+    }
+    let number = try_number(scope, args.get(0))?;
+    set_resource_limit(yuzuko_core::modulo_u32(number));
+    Ok(())
+  }
+
   #[length(1)]
   fn mark(
     &self,
@@ -77,7 +114,7 @@ impl Performance {
     let name = mark.base.name.clone();
     let start_time = mark.base.start_time;
     let object = unsafe { yuzuko_core::op::wrap_instance(scope, mark) };
-    queue_entry(scope, object, &name, "mark", start_time);
+    queue_entry(scope, object, &name, "mark", start_time, 0.0);
     Ok(js_value(scope, object.into()))
   }
 
@@ -100,8 +137,9 @@ impl Performance {
     let measure = PerformanceMeasure::build(scope, args)?;
     let name = measure.base.name.clone();
     let start_time = measure.base.start_time;
+    let duration = measure.base.duration;
     let object = unsafe { yuzuko_core::op::wrap_instance(scope, measure) };
-    queue_entry(scope, object, &name, "measure", start_time);
+    queue_entry(scope, object, &name, "measure", start_time, duration);
     Ok(js_value(scope, object.into()))
   }
 
@@ -154,13 +192,13 @@ impl Performance {
 }
 
 #[repr(C)]
-struct PerformanceEntry {
-  id: u64,
-  navigation_id: u64,
-  name: String,
-  entry_type: String,
-  start_time: f64,
-  duration: f64,
+pub(crate) struct PerformanceEntry {
+  pub(crate) id: u64,
+  pub(crate) navigation_id: u64,
+  pub(crate) name: String,
+  pub(crate) entry_type: String,
+  pub(crate) start_time: f64,
+  pub(crate) duration: f64,
 }
 
 unsafe impl v8::cppgc::GarbageCollected for PerformanceEntry {
@@ -362,6 +400,7 @@ impl PerformanceObserverEntryList {
 struct SingleOption {
   entry_type: String,
   buffered: bool,
+  duration_threshold: f64,
 }
 
 enum ObserverOptions {
@@ -445,6 +484,11 @@ impl PerformanceObserver {
         "The observe options cannot set entryTypes with another option.",
       ));
     }
+    let duration_threshold = duration_threshold_of(
+      scope,
+      options.duration_threshold,
+      entry_types.is_none() && type_name.as_deref() == Some("event"),
+    )?;
     let mode = self.mode.get();
     if mode == MODE_UNDEFINED {
       self.mode.set(if entry_types.is_some() {
@@ -460,6 +504,7 @@ impl PerformanceObserver {
         "PerformanceObserver cannot change its observe mode.",
       ));
     }
+    crate::timing::ensure_navigation(scope);
     self.dropped.set(true);
     if let Some(entry_types) = entry_types {
       let supported = entry_types
@@ -487,10 +532,12 @@ impl PerformanceObserver {
             list.iter_mut().find(|item| item.entry_type == entry_type)
           {
             existing.buffered = buffered;
+            existing.duration_threshold = duration_threshold;
           } else {
             list.push(SingleOption {
               entry_type: entry_type.clone(),
               buffered,
+              duration_threshold,
             });
           }
         }
@@ -498,6 +545,7 @@ impl PerformanceObserver {
           *stored = ObserverOptions::Single(vec![SingleOption {
             entry_type: entry_type.clone(),
             buffered,
+            duration_threshold,
           }]);
         }
       }
@@ -617,15 +665,34 @@ impl PerformanceMeasure {
 }
 
 impl PerformanceObserver {
-  fn wants(&self, entry_type: &str) -> bool {
+  fn wants(&self, entry_type: &str, duration: f64) -> bool {
     match &*self.options.borrow() {
       ObserverOptions::Empty => false,
       ObserverOptions::Multiple(types) => {
         types.iter().any(|item| item == entry_type)
+          && (entry_type != "event" || duration >= 104.0)
       }
-      ObserverOptions::Single(options) => {
-        options.iter().any(|item| item.entry_type == entry_type)
+      ObserverOptions::Single(options) => options.iter().any(|item| {
+        item.entry_type == entry_type
+          && (entry_type != "event" || duration >= item.duration_threshold)
+      }),
+    }
+  }
+
+  fn event_threshold(&self) -> Option<f64> {
+    match &*self.options.borrow() {
+      ObserverOptions::Empty => None,
+      ObserverOptions::Multiple(types) => {
+        if types.iter().any(|item| item == "event") {
+          Some(104.0)
+        } else {
+          None
+        }
       }
+      ObserverOptions::Single(options) => options
+        .iter()
+        .find(|item| item.entry_type == "event")
+        .map(|item| item.duration_threshold),
     }
   }
 }
@@ -635,6 +702,7 @@ struct ObserveArgs<'s> {
   type_name: Option<v8::Local<'s, v8::Value>>,
   buffered: bool,
   buffered_present: bool,
+  duration_threshold: Option<v8::Local<'s, v8::Value>>,
 }
 
 enum MeasureInput {
@@ -688,6 +756,15 @@ struct Timeline {
   queued: bool,
   generation: u64,
   supported: Option<v8::Global<v8::Array>>,
+  navigation: bool,
+  resource_limit: u32,
+  resource_full: bool,
+  event_counts: Vec<(String, u64)>,
+  interaction_count: u64,
+  next_interaction: u32,
+  counts_object: Option<v8::Global<v8::Object>>,
+  array_values: Option<v8::Global<v8::Function>>,
+  performance: Option<v8::Global<v8::Object>>,
 }
 
 impl Timeline {
@@ -699,6 +776,15 @@ impl Timeline {
       queued: false,
       generation: 0,
       supported: None,
+      navigation: false,
+      resource_limit: 250,
+      resource_full: false,
+      event_counts: Vec::new(),
+      interaction_count: 0,
+      next_interaction: 1,
+      counts_object: None,
+      array_values: None,
+      performance: None,
     }
   }
 }
@@ -711,6 +797,7 @@ pub(crate) fn install(scope: &mut v8::PinScope) {
   PerformanceEntry::install(scope);
   PerformanceMark::install(scope);
   PerformanceMeasure::install(scope);
+  crate::timing::install(scope);
   PerformanceObserverEntryList::install(scope);
   PerformanceObserver::install(scope);
   install_supported_entry_types(scope);
@@ -725,6 +812,29 @@ pub(crate) fn install(scope: &mut v8::PinScope) {
   };
   let global = scope.get_current_context().global(scope);
   global.set(scope, key(scope, "performance").into(), object.into());
+  let constructor = Performance::template(scope)
+    .get_function(scope)
+    .expect("Performance");
+  crate::event::target::define_prototype_event_handlers(
+    scope,
+    constructor,
+    &["resourcetimingbufferfull"],
+  );
+  let (counts, values) = crate::timing::finish(scope);
+  TIMELINE.with(|slot| {
+    let mut timeline = slot.borrow_mut();
+    timeline.performance = Some(v8::Global::new(scope, object));
+    timeline.counts_object = Some(counts);
+    timeline.array_values = Some(values);
+  });
+  yuzuko_core::resource_timing::set_reporter(report_resource);
+}
+
+fn report_resource(
+  scope: &mut v8::PinScope,
+  sample: &yuzuko_core::resource_timing::ResourceSample,
+) {
+  crate::timing::record_resource(scope, sample);
 }
 
 pub(crate) fn clear() {
@@ -769,11 +879,17 @@ fn supported_entry_types(
     ret.set(array.into());
     return;
   }
-  let array = v8::Array::new(scope, 2);
-  let mark = v8::String::new(scope, "mark").unwrap();
-  let measure = v8::String::new(scope, "measure").unwrap();
-  yuzuko_core::define_element(scope, array.into(), 0, mark.into());
-  yuzuko_core::define_element(scope, array.into(), 1, measure.into());
+  let names = ["event", "mark", "measure", "navigation", "resource"];
+  let array = v8::Array::new(scope, names.len() as i32);
+  for (index, name) in names.iter().enumerate() {
+    let value = v8::String::new(scope, name).unwrap();
+    yuzuko_core::define_element(
+      scope,
+      array.into(),
+      index as u32,
+      value.into(),
+    );
+  }
   let _ = array.set_integrity_level(scope, v8::IntegrityLevel::Frozen);
   TIMELINE.with(|slot| {
     slot.borrow_mut().supported = Some(v8::Global::new(scope, array));
@@ -781,7 +897,7 @@ fn supported_entry_types(
   ret.set(array.into());
 }
 
-fn new_entry(
+pub(crate) fn new_entry(
   name: String,
   entry_type: &str,
   start_time: f64,
@@ -805,19 +921,27 @@ fn next_entry_id() -> u64 {
   })
 }
 
-fn queue_entry(
+pub(crate) fn queue_entry(
   scope: &mut v8::PinScope,
   object: v8::Local<v8::Object>,
   name: &str,
   entry_type: &str,
   start_time: f64,
+  duration: f64,
 ) {
+  if entry_type == "event" && duration < event_store_threshold(scope) {
+    return;
+  }
+  if entry_type == "resource" && !admit_resource() {
+    fire_resource_full(scope);
+    return;
+  }
   let observers = TIMELINE.with(|slot| slot.borrow().observers.clone());
   let mut interested = Vec::new();
   for global in &observers {
     let local = v8::Local::new(scope, global);
     let wants = unsafe { host_ref::<PerformanceObserver>(scope, local) }
-      .is_some_and(|host| host.get().wants(entry_type));
+      .is_some_and(|host| host.get().wants(entry_type, duration));
     if wants {
       interested.push(global.clone());
     }
@@ -1023,6 +1147,7 @@ fn timeline_entries(
   entry_type: Option<&str>,
   name: Option<&str>,
 ) -> Js {
+  crate::timing::ensure_navigation(scope);
   let mut entries = TIMELINE.with(|slot| {
     let timeline = slot.borrow();
     let mut entries = Vec::new();
@@ -1144,7 +1269,10 @@ fn is_timing_name(name: &str) -> bool {
 }
 
 fn is_supported(entry_type: &str) -> bool {
-  entry_type == "mark" || entry_type == "measure"
+  matches!(
+    entry_type,
+    "event" | "mark" | "measure" | "navigation" | "resource"
+  )
 }
 
 fn name_to_timestamp(name: &str) -> Result<f64, OpError> {
@@ -1281,6 +1409,7 @@ fn observe_options<'s>(
       type_name: None,
       buffered: false,
       buffered_present: false,
+      duration_threshold: None,
     });
   }
   let value = args.get(0);
@@ -1290,6 +1419,7 @@ fn observe_options<'s>(
       type_name: None,
       buffered: false,
       buffered_present: false,
+      duration_threshold: None,
     });
   }
   if !value.is_object() {
@@ -1303,11 +1433,13 @@ fn observe_options<'s>(
   let buffered = buffered_value
     .map(|value| value.boolean_value(scope))
     .unwrap_or(false);
+  let duration_threshold = object_member(scope, object, "durationThreshold")?;
   Ok(ObserveArgs {
     entry_types,
     type_name,
     buffered,
     buffered_present: buffered_value.is_some(),
+    duration_threshold,
   })
 }
 
@@ -1507,41 +1639,217 @@ fn entry_json(
   detail: Option<v8::Local<v8::Value>>,
 ) -> Js {
   let object = v8::Object::new(scope);
-  let id = v8::Number::new(scope, entry.id as f64);
-  let _ =
-    object.create_data_property(scope, key(scope, "id").into(), id.into());
-  let name = v8::String::new(scope, &entry.name).unwrap();
-  let _ =
-    object.create_data_property(scope, key(scope, "name").into(), name.into());
-  let entry_type = v8::String::new(scope, &entry.entry_type).unwrap();
-  let _ = object.create_data_property(
-    scope,
-    key(scope, "entryType").into(),
-    entry_type.into(),
-  );
-  let start_time = v8::Number::new(scope, entry.start_time);
-  let _ = object.create_data_property(
-    scope,
-    key(scope, "startTime").into(),
-    start_time.into(),
-  );
-  let duration = v8::Number::new(scope, entry.duration);
-  let _ = object.create_data_property(
-    scope,
-    key(scope, "duration").into(),
-    duration.into(),
-  );
-  let navigation_id = v8::Number::new(scope, entry.navigation_id as f64);
-  let _ = object.create_data_property(
-    scope,
-    key(scope, "navigationId").into(),
-    navigation_id.into(),
-  );
+  fill_entry(scope, object, entry);
   if let Some(detail) = detail {
-    let _ =
-      object.create_data_property(scope, key(scope, "detail").into(), detail);
+    data_value(scope, object, "detail", detail);
   }
   js_value(scope, object.into())
+}
+
+pub(crate) fn fill_entry(
+  scope: &mut v8::PinScope,
+  object: v8::Local<v8::Object>,
+  entry: &PerformanceEntry,
+) {
+  data_number(scope, object, "id", entry.id as f64);
+  data_string(scope, object, "name", &entry.name);
+  data_string(scope, object, "entryType", &entry.entry_type);
+  data_number(scope, object, "startTime", entry.start_time);
+  data_number(scope, object, "duration", entry.duration);
+  data_number(scope, object, "navigationId", entry.navigation_id as f64);
+}
+
+pub(crate) fn data_number(
+  scope: &mut v8::PinScope,
+  object: v8::Local<v8::Object>,
+  name: &str,
+  value: f64,
+) {
+  let number = v8::Number::new(scope, value);
+  data_value(scope, object, name, number.into());
+}
+
+pub(crate) fn data_string(
+  scope: &mut v8::PinScope,
+  object: v8::Local<v8::Object>,
+  name: &str,
+  value: &str,
+) {
+  let text = v8::String::new(scope, value).unwrap();
+  data_value(scope, object, name, text.into());
+}
+
+pub(crate) fn data_bool(
+  scope: &mut v8::PinScope,
+  object: v8::Local<v8::Object>,
+  name: &str,
+  value: bool,
+) {
+  data_value(scope, object, name, v8::Boolean::new(scope, value).into());
+}
+
+pub(crate) fn data_value(
+  scope: &mut v8::PinScope,
+  object: v8::Local<v8::Object>,
+  name: &str,
+  value: v8::Local<v8::Value>,
+) {
+  let _ = object.create_data_property(scope, key(scope, name).into(), value);
+}
+
+fn duration_threshold_of(
+  scope: &mut v8::PinScope,
+  value: Option<v8::Local<v8::Value>>,
+  enforce: bool,
+) -> Result<f64, OpError> {
+  if !enforce {
+    return Ok(104.0);
+  }
+  let Some(value) = value else {
+    return Ok(104.0);
+  };
+  let number = try_number(scope, value)?;
+  if !number.is_finite() || number < 0.0 {
+    return Err(OpError::type_("The duration threshold is negative."));
+  }
+  Ok(number)
+}
+
+fn resource_count(timeline: &Timeline) -> usize {
+  timeline
+    .buffers
+    .iter()
+    .find(|(kind, _)| kind == "resource")
+    .map(|(_, entries)| entries.len())
+    .unwrap_or(0)
+}
+
+pub(crate) fn admit_resource() -> bool {
+  TIMELINE.with(|slot| {
+    let timeline = slot.borrow();
+    resource_count(&timeline) < timeline.resource_limit as usize
+  })
+}
+
+pub(crate) fn fire_resource_full(scope: &mut v8::PinScope) {
+  let object = TIMELINE.with(|slot| {
+    let mut timeline = slot.borrow_mut();
+    if timeline.resource_full {
+      return None;
+    }
+    timeline.resource_full = true;
+    timeline.performance.clone()
+  });
+  let Some(object) = object else {
+    return;
+  };
+  let object = v8::Local::new(scope, object);
+  crate::dispatch_trusted_event(scope, object, "resourcetimingbufferfull");
+}
+
+fn clear_resources() {
+  TIMELINE.with(|slot| {
+    let mut timeline = slot.borrow_mut();
+    if let Some((_, entries)) = timeline
+      .buffers
+      .iter_mut()
+      .find(|(kind, _)| kind == "resource")
+    {
+      entries.clear();
+    }
+    timeline.resource_full = false;
+  });
+}
+
+fn set_resource_limit(limit: u32) {
+  TIMELINE.with(|slot| {
+    let mut timeline = slot.borrow_mut();
+    timeline.resource_limit = limit;
+    if resource_count(&timeline) < limit as usize {
+      timeline.resource_full = false;
+    }
+  });
+}
+
+pub(crate) fn navigation_pending() -> bool {
+  TIMELINE.with(|slot| !slot.borrow().navigation)
+}
+
+pub(crate) fn mark_navigation() {
+  TIMELINE.with(|slot| slot.borrow_mut().navigation = true);
+}
+
+pub(crate) fn increment_event_count(type_name: &str) {
+  TIMELINE.with(|slot| {
+    let mut timeline = slot.borrow_mut();
+    if let Some((_, count)) = timeline
+      .event_counts
+      .iter_mut()
+      .find(|(name, _)| name == type_name)
+    {
+      *count = count.saturating_add(1);
+    } else {
+      timeline.event_counts.push((type_name.to_string(), 1));
+    }
+  });
+}
+
+pub(crate) fn event_count(type_name: &str) -> Option<u64> {
+  TIMELINE.with(|slot| {
+    slot
+      .borrow()
+      .event_counts
+      .iter()
+      .find(|(name, _)| name == type_name)
+      .map(|(_, count)| *count)
+  })
+}
+
+pub(crate) fn event_count_len() -> usize {
+  TIMELINE.with(|slot| slot.borrow().event_counts.len())
+}
+
+pub(crate) fn event_count_snapshot() -> Vec<(String, u64)> {
+  TIMELINE.with(|slot| slot.borrow().event_counts.clone())
+}
+
+pub(crate) fn take_interaction() -> u32 {
+  TIMELINE.with(|slot| {
+    let mut timeline = slot.borrow_mut();
+    let id = timeline.next_interaction;
+    timeline.next_interaction = timeline.next_interaction.saturating_add(1);
+    timeline.interaction_count = timeline.interaction_count.saturating_add(1);
+    id
+  })
+}
+
+pub(crate) fn event_store_threshold(scope: &mut v8::PinScope) -> f64 {
+  let observers = TIMELINE.with(|slot| slot.borrow().observers.clone());
+  let mut minimum: Option<f64> = None;
+  for global in observers {
+    let local = v8::Local::new(scope, &global);
+    let Some(host) = (unsafe { host_ref::<PerformanceObserver>(scope, local) })
+    else {
+      continue;
+    };
+    let Some(threshold) = host.get().event_threshold() else {
+      continue;
+    };
+    minimum = Some(minimum.map_or(threshold, |current| current.min(threshold)));
+  }
+  minimum.unwrap_or(104.0)
+}
+
+pub(crate) fn array_values<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+) -> Option<v8::Local<'s, v8::Function>> {
+  TIMELINE.with(|slot| {
+    slot
+      .borrow()
+      .array_values
+      .as_ref()
+      .map(|values| v8::Local::new(scope, values))
+  })
 }
 
 fn object_array(

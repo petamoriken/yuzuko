@@ -33,9 +33,26 @@ struct AbortWatch {
   signal: v8::Global<v8::Object>,
 }
 
+struct PendingResource {
+  name: String,
+  fetch_start: f64,
+  response_start: f64,
+  protocol: String,
+  status: u16,
+  content_type: String,
+  decoded: u64,
+  encoded: Option<u64>,
+}
+
 thread_local! {
   static ABORT_FLAGS: RefCell<HashMap<u64, AbortWatch>> =
     RefCell::new(HashMap::new());
+  static PENDING_RESOURCES: RefCell<HashMap<u64, PendingResource>> =
+    RefCell::new(HashMap::new());
+}
+
+pub(crate) fn clear_pending_resources() {
+  PENDING_RESOURCES.with(|pending| pending.borrow_mut().clear());
 }
 
 static NEXT_ABORT: AtomicU64 = AtomicU64::new(1);
@@ -573,6 +590,8 @@ impl Response {
     scope: &mut v8::PinScope,
     response: crate::http::HttpResponse,
     abort_id: Option<u64>,
+    fetch_start: f64,
+    response_start: f64,
   ) -> Result<Response, OpError> {
     let mime = response
       .headers
@@ -580,6 +599,7 @@ impl Response {
       .find(|(name, _)| name == "content-type")
       .map(|(_, value)| value.clone())
       .unwrap_or_default();
+    let content_type = crate::mime_essence(&mime).unwrap_or_default();
     let headers = unsafe {
       yuzuko_core::op::wrap_instance(
         scope,
@@ -589,6 +609,21 @@ impl Response {
     let null_body = response.null_body;
     if null_body {
       response.body.stop();
+      let now = yuzuko_core::performance_now_ms();
+      report_fetch(
+        scope,
+        ReportedFetch {
+          name: response.url.clone(),
+          fetch_start,
+          response_start: now,
+          response_end: now,
+          protocol: response.protocol.clone(),
+          status: response.status,
+          content_type: content_type.clone(),
+          decoded: 0,
+          encoded: response.encoded_body_size.unwrap_or(0),
+        },
+      );
       return Ok(Response {
         status: response.status,
         status_text: response.status_text,
@@ -608,6 +643,19 @@ impl Response {
     if let Some(abort_id) = abort_id {
       bind_abort_stream(abort_id, stream_id);
     }
+    remember_resource(
+      response.body.id(),
+      PendingResource {
+        name: response.url.clone(),
+        fetch_start,
+        response_start,
+        protocol: response.protocol.clone(),
+        status: response.status,
+        content_type,
+        decoded: 0,
+        encoded: response.encoded_body_size,
+      },
+    );
     arm_http_body(stream_id, response.body);
     let response = Response {
       status: response.status,
@@ -1896,13 +1944,15 @@ fn pump_http_body(
   stream: u64,
   body: crate::http::HttpBody,
 ) {
+  let id = body.id();
   loop {
     if !crate::stream::byte_stream_open(stream) {
       body.stop();
+      finish_pending(scope, id);
       return;
     }
     // A full stream waits for its reader. The producer then waits too,
-    // because notes stay queued.
+    // because notes stay queued. Pausing does not finish the resource entry.
     if crate::stream::byte_stream_queued(stream) >= PUMP_QUEUE_LIMIT {
       let paused = PausedBody {
         stream,
@@ -1916,16 +1966,20 @@ fn pump_http_body(
     };
     match note {
       crate::http::BodyNote::Chunk(bytes) => {
+        add_pending_bytes(id, bytes.len() as u64);
         if !crate::stream::push_byte_chunk(scope, stream, bytes) {
           body.stop();
+          finish_pending(scope, id);
           return;
         }
       }
       crate::http::BodyNote::End => {
+        finish_pending(scope, id);
         crate::stream::finish_byte_stream(scope, stream);
         return;
       }
       crate::http::BodyNote::Failed(message) => {
+        finish_pending(scope, id);
         let message = v8::String::new(scope, &message).unwrap();
         let error = v8::Exception::type_error(scope, message);
         crate::stream::error_byte_stream(scope, stream, error);
@@ -1935,9 +1989,98 @@ fn pump_http_body(
   }
   if !crate::stream::byte_stream_open(stream) {
     body.stop();
+    finish_pending(scope, id);
     return;
   }
   arm_http_body(stream, body);
+}
+
+fn remember_resource(id: u64, pending: PendingResource) {
+  PENDING_RESOURCES.with(|resources| {
+    resources.borrow_mut().insert(id, pending);
+  });
+}
+
+fn add_pending_bytes(id: u64, bytes: u64) {
+  PENDING_RESOURCES.with(|resources| {
+    if let Some(pending) = resources.borrow_mut().get_mut(&id) {
+      pending.decoded = pending.decoded.saturating_add(bytes);
+    }
+  });
+}
+
+fn finish_pending(scope: &mut v8::PinScope, id: u64) {
+  let Some(pending) =
+    PENDING_RESOURCES.with(|resources| resources.borrow_mut().remove(&id))
+  else {
+    return;
+  };
+  let encoded = pending.encoded.unwrap_or(pending.decoded);
+  report_fetch(
+    scope,
+    ReportedFetch {
+      name: pending.name,
+      fetch_start: pending.fetch_start,
+      response_start: pending.response_start,
+      response_end: yuzuko_core::performance_now_ms(),
+      protocol: pending.protocol,
+      status: pending.status,
+      content_type: pending.content_type,
+      decoded: pending.decoded,
+      encoded,
+    },
+  );
+}
+
+struct ReportedFetch {
+  name: String,
+  fetch_start: f64,
+  response_start: f64,
+  response_end: f64,
+  protocol: String,
+  status: u16,
+  content_type: String,
+  decoded: u64,
+  encoded: u64,
+}
+
+fn report_fetch(scope: &mut v8::PinScope, reported: ReportedFetch) {
+  yuzuko_core::resource_timing::report(
+    scope,
+    &yuzuko_core::resource_timing::ResourceSample {
+      name: reported.name,
+      initiator_type: "fetch",
+      fetch_start: reported.fetch_start,
+      response_start: reported.response_start,
+      response_end: reported.response_end,
+      protocol: reported.protocol,
+      status: reported.status,
+      content_type: reported.content_type,
+      decoded_body_size: reported.decoded,
+      encoded_body_size: reported.encoded,
+    },
+  );
+}
+
+fn report_loaded(scope: &mut v8::PinScope, loaded: &Loaded, fetch_start: f64) {
+  let now = yuzuko_core::performance_now_ms();
+  let decoded = loaded.source.size();
+  let encoded = loaded.content_length.unwrap_or(decoded);
+  let content_type = crate::mime_essence(&loaded.mime).unwrap_or_default();
+  report_fetch(
+    scope,
+    ReportedFetch {
+      name: loaded.url.clone(),
+      fetch_start,
+      response_start: now,
+      response_end: now,
+      protocol: String::new(),
+      status: loaded.status,
+      content_type,
+      decoded,
+      encoded,
+    },
+  );
 }
 
 fn http_property<'s>(
@@ -1971,6 +2114,7 @@ fn promise_http<'s>(
   + Send
   + 'static,
 ) -> v8::Local<'s, v8::Value> {
+  let fetch_start = yuzuko_core::performance_now_ms();
   let resolver = v8::PromiseResolver::new(scope).unwrap();
   let promise = resolver.get_promise(scope);
   let resolver = v8::Global::new(scope, resolver);
@@ -1985,7 +2129,14 @@ fn promise_http<'s>(
     }
     match result {
       Ok(Ok(response)) => {
-        match Response::from_http(scope, response, abort_id) {
+        let response_start = yuzuko_core::performance_now_ms();
+        match Response::from_http(
+          scope,
+          response,
+          abort_id,
+          fetch_start,
+          response_start,
+        ) {
           Ok(response) => {
             let object =
               unsafe { yuzuko_core::op::wrap_instance(scope, response) };
@@ -2305,20 +2456,24 @@ fn promise_task<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   work: impl FnOnce() -> Result<Loaded, Reject> + Send + 'static,
 ) -> v8::Local<'s, v8::Value> {
+  let fetch_start = yuzuko_core::performance_now_ms();
   let resolver = v8::PromiseResolver::new(scope).unwrap();
   let promise = resolver.get_promise(scope);
   let resolver = v8::Global::new(scope, resolver);
   yuzuko_core::spawn(work, move |scope, result| {
     let resolver = v8::Local::new(scope, resolver);
     match result {
-      Ok(Ok(loaded)) => match Response::from_loaded(scope, loaded) {
-        Ok(response) => {
-          let object =
-            unsafe { yuzuko_core::op::wrap_instance(scope, response) };
-          resolver.resolve(scope, object.into());
-        }
-        Err(error) => reject_op(scope, resolver, error),
-      },
+      Ok(Ok(loaded)) => {
+        report_loaded(scope, &loaded, fetch_start);
+        match Response::from_loaded(scope, loaded) {
+          Ok(response) => {
+            let object =
+              unsafe { yuzuko_core::op::wrap_instance(scope, response) };
+            resolver.resolve(scope, object.into());
+          }
+          Err(error) => reject_op(scope, resolver, error),
+        };
+      }
       Ok(Err(error)) => reject_value(scope, resolver, error),
       Err(()) => reject_type(scope, resolver, "fetch failed"),
     }

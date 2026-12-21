@@ -327,6 +327,7 @@ async fn deliver(
     .collect::<Vec<_>>();
   let body = HttpBody::new(Arc::clone(attempt.cancel));
   let null_body = super::is_null_body(attempt.method, status);
+  let encoded_body_size = super::list_content_length(&headers);
   let decoder = if null_body {
     None
   } else {
@@ -342,6 +343,8 @@ async fn deliver(
       headers,
       body: body.clone(),
       null_body,
+      protocol: "h3".to_string(),
+      encoded_body_size,
     }))
     .is_err()
   {

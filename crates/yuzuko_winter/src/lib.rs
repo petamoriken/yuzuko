@@ -58,7 +58,7 @@ pub use http::webtransport::{
 };
 #[cfg(feature = "fetch")]
 pub use http::xhr::{
-  XhrBody, XhrProgress, XhrSend, XhrState, extract_xhr_body,
+  XhrBody, XhrProgress, XhrResource, XhrSend, XhrState, extract_xhr_body,
 };
 #[cfg(feature = "fetch")]
 pub use http::{BodyNote, HttpBody, HttpFailure, perform, read_get};
@@ -80,6 +80,8 @@ pub fn register() {
     yuzuko_core::set_blob_script_loader(blob::read_blob_worker_script);
     #[cfg(feature = "fetch")]
     yuzuko_core::on_realm_drop(http::cache::clear);
+    #[cfg(feature = "fetch")]
+    yuzuko_core::on_realm_drop(http::fetch::clear_pending_resources);
     yuzuko_core::on_realm_drop(stream::clear);
     blob::register_clone();
     crypto::register_clone();

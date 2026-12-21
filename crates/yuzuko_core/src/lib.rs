@@ -23,6 +23,7 @@ pub mod op;
 pub mod percent;
 mod permissions;
 mod repl;
+pub mod resource_timing;
 mod runtime;
 mod sys;
 pub mod telemetry;

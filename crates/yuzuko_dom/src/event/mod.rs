@@ -433,6 +433,20 @@ pub(crate) fn event_type(
   with_event(scope, object, |event| event.type_name.borrow().clone())
 }
 
+pub(crate) fn is_trusted(
+  scope: &mut v8::PinScope,
+  object: v8::Local<v8::Object>,
+) -> bool {
+  with_event(scope, object, |event| event.trusted.get()).unwrap_or(false)
+}
+
+pub(crate) fn is_cancelable(
+  scope: &mut v8::PinScope,
+  object: v8::Local<v8::Object>,
+) -> bool {
+  with_event(scope, object, |event| event.cancelable.get()).unwrap_or(false)
+}
+
 pub(crate) fn is_immediate(
   scope: &mut v8::PinScope,
   object: v8::Local<v8::Object>,

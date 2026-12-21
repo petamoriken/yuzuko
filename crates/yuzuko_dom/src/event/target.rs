@@ -541,6 +541,7 @@ pub fn dispatch_path(
   }
   event::begin_dispatch(scope, event, target);
   event::set_path(scope, event, path);
+  let started = yuzuko_core::performance_now_ms();
   for ancestor in path.iter().skip(1).rev() {
     if event::is_stopped(scope, event) {
       break;
@@ -559,6 +560,12 @@ pub fn dispatch_path(
     }
   }
   event::finish_dispatch(scope, event);
+  crate::timing::note_event(
+    scope,
+    event,
+    started,
+    yuzuko_core::performance_now_ms(),
+  );
   Ok(!event::was_prevented(scope, event))
 }
 

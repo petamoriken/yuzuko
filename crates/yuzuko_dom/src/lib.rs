@@ -15,6 +15,7 @@ mod message;
 mod net;
 mod performance;
 mod stream_transfer;
+mod timing;
 mod util;
 mod worker;
 
