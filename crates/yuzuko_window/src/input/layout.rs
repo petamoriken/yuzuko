@@ -767,7 +767,6 @@ mod os {
 #[cfg(target_os = "linux")]
 mod os {
   use std::ffi::CStr;
-  use std::ffi::c_char;
   use std::ffi::c_int;
   use std::ffi::c_void;
 
