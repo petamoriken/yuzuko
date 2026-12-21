@@ -118,13 +118,13 @@ Feature: `codec`. It enables `image` and `window`.
 
 Feature: `fetch`.
 
-`fetch`, `Headers`, `Request`, `Response`, `caches`, `XMLHttpRequest`, and `EventSource` load `file:`, `blob:`, `data:`, `http:`, and `https:`. A `file:` URL stays under the entry module's directory. `https:` uses HTTP/3 when a DNS HTTPS record offers `h3`, and on a later request after an `Alt-Svc` `h3` advertisement, when that target's host and port are granted. `http:` stays HTTP/1.1. The client follows the unrestricted WinterTC fetch posture in the spec. `EventSource` reads an `http:` or `https:` event stream.
+`fetch`, `Headers`, `Request`, `Response`, `caches`, `XMLHttpRequest`, and `EventSource` load `file:`, `blob:`, `data:`, `http:`, and `https:`. A `file:` URL stays under the entry module's directory. `https:` uses HTTP/3 when a DNS HTTPS record offers `h3`, and on a later request after an `Alt-Svc` `h3` advertisement, when that target's host and port are granted. An earlier permitted address that does not connect is skipped. `ech` from that record is offered when the runtime can use it. A record that offers `h2` moves the TCP connection to that target. HTTP/3 requests share one QUIC connection, including with `WebTransport`. `http:` stays HTTP/1.1. The client follows the unrestricted WinterTC fetch posture in the spec. `EventSource` reads an `http:` or `https:` event stream.
 
 ## Sockets
 
 Feature: `socket`.
 
-`WebSocket` and `WebSocketStream` open `ws:` and `wss:`. The constructor accepts `targetAddressSpace` of `loopback`, `local`, or `public`, and the connected address has to fall in that space. `WebTransport` opens an `https` session on its own QUIC connection, with datagrams and unidirectional and bidirectional streams. `WebSocketStream` exposes the socket as streams. Binary `WebSocketStream` chunks are `Uint8Array` values.
+`WebSocket` and `WebSocketStream` open `ws:` and `wss:`. The constructor accepts `targetAddressSpace` of `loopback`, `local`, or `public`, and the connected address has to fall in that space. `WebTransport` opens an `https` session on the shared HTTP/3 connection, with datagrams and unidirectional and bidirectional streams. `WebSocketStream` exposes the socket as streams. Binary `WebSocketStream` chunks are `Uint8Array` values.
 
 ## Files
 

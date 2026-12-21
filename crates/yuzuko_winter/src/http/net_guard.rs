@@ -35,7 +35,7 @@ impl std::fmt::Display for NetDenied {
 
 impl std::error::Error for NetDenied {}
 
-fn denied_io(name: String, message: String) -> std::io::Error {
+pub(super) fn denied_io(name: String, message: String) -> std::io::Error {
   std::io::Error::new(
     std::io::ErrorKind::PermissionDenied,
     NetDenied { name, message },
@@ -121,7 +121,7 @@ async fn connect_addrs(
   connected.map_err(|error| HttpFailure::Network(error.to_string()))
 }
 
-async fn connect_sequence(
+pub(super) async fn connect_sequence(
   addrs: Vec<SocketAddr>,
 ) -> Result<TcpStream, std::io::Error> {
   let mut last = None;

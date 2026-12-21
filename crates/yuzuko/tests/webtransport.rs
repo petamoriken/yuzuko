@@ -1,8 +1,15 @@
 //! Loopback WebTransport session. The server thread has its own runtime so
 //! the V8 pump is not the task that accepts the QUIC connection.
+//!
+//! The three sessions use the same certificate hash, so they share one QUIC
+//! connection. This server demuxes every CONNECT, datagram, and stream on
+//! that connection.
 
+use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::Duration;
+
+use tokio::io::AsyncRead;
 
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use sha2::{Digest, Sha256};
@@ -246,15 +253,33 @@ async fn serve(
   key: PrivateKeyDer<'static>,
   port_tx: mpsc::Sender<u16>,
 ) {
-  let mut server = web_transport_quinn::ServerBuilder::new()
-    .with_addr(std::net::SocketAddr::from((
-      std::net::Ipv4Addr::LOCALHOST,
-      0,
-    )))
-    .with_certificate(chain, key)
-    .expect("server");
+  let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+  let mut config = rustls::ServerConfig::builder_with_provider(provider)
+    .with_protocol_versions(&[&rustls::version::TLS13])
+    .expect("tls versions")
+    .with_no_client_auth()
+    .with_single_cert(chain, key)
+    .expect("certificate");
+  config.alpn_protocols = vec![b"h3".to_vec()];
+  let quic =
+    web_transport_quinn::quinn::crypto::rustls::QuicServerConfig::try_from(
+      config,
+    )
+    .expect("quic config");
+  let mut server = web_transport_quinn::quinn::ServerConfig::with_crypto(
+    std::sync::Arc::new(quic),
+  );
+  let mut transport = web_transport_quinn::quinn::TransportConfig::default();
+  transport.datagram_receive_buffer_size(Some(1024 * 1024));
+  transport.datagram_send_buffer_size(1024 * 1024);
+  server.transport_config(std::sync::Arc::new(transport));
+  let endpoint = web_transport_quinn::quinn::Endpoint::server(
+    server,
+    std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0)),
+  )
+  .expect("endpoint");
   port_tx
-    .send(server.local_addr().expect("local addr").port())
+    .send(endpoint.local_addr().expect("local addr").port())
     .expect("port");
   let mut tasks = Vec::new();
   let mut first = true;
@@ -265,64 +290,152 @@ async fn serve(
       Duration::from_secs(2)
     };
     first = false;
-    let accepted = tokio::time::timeout(wait, server.accept()).await;
-    let Ok(Some(request)) = accepted else {
+    let accepted = tokio::time::timeout(wait, endpoint.accept()).await;
+    let Ok(Some(incoming)) = accepted else {
       break;
     };
-    tasks.push(tokio::spawn(echo_session(request)));
+    tasks.push(tokio::spawn(async move {
+      if let Ok(connection) = incoming.await {
+        serve_connection(connection).await;
+      }
+    }));
   }
   for task in tasks {
     let _ = task.await;
   }
 }
 
-async fn echo_session(request: web_transport_quinn::Request) {
-  let session = match request.ok().await {
-    Ok(session) => session,
+async fn serve_connection(conn: web_transport_quinn::quinn::Connection) {
+  let mut settings = web_transport_quinn::proto::Settings::default();
+  settings.enable_webtransport(16);
+  let mut control = match conn.open_uni().await {
+    Ok(control) => control,
     Err(_) => return,
   };
-  let datagrams = tokio::spawn({
-    let session = session.clone();
-    async move {
-      loop {
-        let Ok(bytes) = session.read_datagram().await else {
-          return;
-        };
-        if session.send_datagram(bytes).is_err() {
-          return;
-        }
+  if settings.write(&mut control).await.is_err() {
+    return;
+  }
+  loop {
+    let mut uni = match conn.accept_uni().await {
+      Ok(uni) => uni,
+      Err(_) => return,
+    };
+    match web_transport_quinn::proto::Settings::read(&mut uni).await {
+      Ok(_) => break,
+      Err(web_transport_quinn::proto::SettingsError::UnexpectedStreamType(
+        _,
+      )) => {}
+      Err(_) => return,
+    }
+  }
+  let echoed = conn.clone();
+  let datagrams = tokio::spawn(async move {
+    loop {
+      let Ok(bytes) = echoed.read_datagram().await else {
+        return;
+      };
+      if echoed.send_datagram(bytes).is_err() {
+        return;
       }
     }
   });
-  let streams = tokio::spawn({
-    let session = session.clone();
-    async move {
-      loop {
-        let Ok((mut send, mut recv)) = session.accept_bi().await else {
-          return;
-        };
-        tokio::spawn(async move {
-          let mut collected = Vec::new();
-          let mut buf = [0u8; 2048];
-          loop {
-            match recv.read(&mut buf).await {
-              Ok(Some(read)) if read > 0 => {
-                collected.extend_from_slice(&buf[..read]);
-              }
-              Ok(Some(_)) => {}
-              Ok(None) => break,
-              Err(_) => return,
-            }
-          }
-          if send.write_all(&collected).await.is_err() {
-            return;
-          }
-          let _ = send.finish();
-        });
+  // CONNECT streams stay open so the sessions are not reset.
+  let mut sessions = vec![control];
+  loop {
+    let accepted =
+      tokio::time::timeout(Duration::from_secs(12), conn.accept_bi()).await;
+    let Ok(Ok((mut send, mut recv))) = accepted else {
+      break;
+    };
+    let Ok(kind) = web_transport_quinn::proto::VarInt::read(&mut recv).await
+    else {
+      continue;
+    };
+    if kind.into_inner() == 0x01 {
+      let mut prefix = Vec::new();
+      kind.encode(&mut prefix);
+      let mut replay = Replay {
+        prefix: bytes::Bytes::from(prefix),
+        inner: recv,
+      };
+      if web_transport_quinn::proto::ConnectRequest::read(&mut replay)
+        .await
+        .is_err()
+      {
+        continue;
       }
+      let response = web_transport_quinn::proto::ConnectResponse::OK;
+      if response.write(&mut send).await.is_err() {
+        continue;
+      }
+      sessions.push(send);
+      hold_recv(replay.inner);
+      continue;
     }
-  });
-  let _ = session.closed().await;
+    if kind.into_inner() == 0x41 {
+      if web_transport_quinn::proto::VarInt::read(&mut recv)
+        .await
+        .is_err()
+      {
+        continue;
+      }
+      tokio::spawn(echo_stream(send, recv));
+    }
+  }
   datagrams.abort();
-  streams.abort();
+}
+
+fn hold_recv(recv: web_transport_quinn::quinn::RecvStream) {
+  tokio::spawn(async move {
+    let mut recv = recv;
+    let mut buf = [0u8; 1024];
+    loop {
+      match recv.read(&mut buf).await {
+        Ok(Some(_)) => {}
+        _ => return,
+      }
+    }
+  });
+}
+
+async fn echo_stream(
+  mut send: web_transport_quinn::quinn::SendStream,
+  mut recv: web_transport_quinn::quinn::RecvStream,
+) {
+  let mut collected = Vec::new();
+  let mut buf = [0u8; 2048];
+  loop {
+    match recv.read(&mut buf).await {
+      Ok(Some(read)) if read > 0 => collected.extend_from_slice(&buf[..read]),
+      Ok(Some(_)) => {}
+      Ok(None) => break,
+      Err(_) => return,
+    }
+  }
+  if send.write_all(&collected).await.is_err() {
+    return;
+  }
+  let _ = send.finish();
+}
+
+struct Replay<S> {
+  prefix: bytes::Bytes,
+  inner: S,
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for Replay<S> {
+  fn poll_read(
+    self: std::pin::Pin<&mut Self>,
+    cx: &mut std::task::Context<'_>,
+    buf: &mut tokio::io::ReadBuf<'_>,
+  ) -> std::task::Poll<std::io::Result<()>> {
+    let this = self.get_mut();
+    if !this.prefix.is_empty() {
+      let size = buf.remaining().min(this.prefix.len());
+      buf.put_slice(&this.prefix[..size]);
+      let _ = this.prefix.split_to(size);
+      return std::task::Poll::Ready(Ok(()));
+    }
+    std::pin::Pin::new(&mut this.inner).poll_read(cx, buf)
+  }
 }

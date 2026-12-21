@@ -27,6 +27,49 @@ pub(super) async fn checked_addrs(
   yuzuko_core::retain_resolved_addresses(addrs).map_err(from_op)
 }
 
+/// `checked_addrs`, then any hints the policy still allows.
+///
+/// A denied lookup with no hints is `Denied`. When hints exist, a denied or
+/// failed lookup does not discard a hint that the policy allows. An empty
+/// result after that filter is `Network`.
+pub(super) async fn permitted(
+  host: &str,
+  port: u16,
+  hints: &[SocketAddr],
+) -> Result<Vec<SocketAddr>, ResolveFailure> {
+  let resolved = match checked_addrs(host, port).await {
+    Ok(addrs) => addrs,
+    Err(ResolveFailure::Type(message)) => {
+      return Err(ResolveFailure::Type(message));
+    }
+    Err(ResolveFailure::Denied { name, message }) if hints.is_empty() => {
+      return Err(ResolveFailure::Denied { name, message });
+    }
+    Err(ResolveFailure::Denied { .. } | ResolveFailure::Network(_)) => {
+      Vec::new()
+    }
+  };
+  if hints.is_empty() {
+    return Ok(resolved);
+  }
+  let extra = hints
+    .iter()
+    .copied()
+    .filter(|hint| !resolved.contains(hint))
+    .collect::<Vec<_>>();
+  let mut addrs = resolved;
+  match yuzuko_core::retain_resolved_addresses(extra) {
+    Ok(kept) => addrs.extend(kept),
+    Err(_) if addrs.is_empty() => {
+      return Err(ResolveFailure::Network(
+        "The address is not allowed".to_string(),
+      ));
+    }
+    Err(_) => {}
+  }
+  Ok(addrs)
+}
+
 fn from_op(error: OpError) -> ResolveFailure {
   match error {
     OpError::Dom { name, message } => ResolveFailure::Denied { name, message },

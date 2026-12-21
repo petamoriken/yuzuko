@@ -11,13 +11,19 @@ mod h3;
 mod net_guard;
 
 use std::collections::VecDeque;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use http_body_util::BodyExt;
+use hyper::Uri;
 use hyper_util::client::legacy::Client;
-use hyper_util::rt::TokioExecutor;
+use hyper_util::rt::{TokioExecutor, TokioIo};
+use tokio::net::TcpStream;
+use tower_service::Service;
 
 pub struct HttpResponse {
   pub status: u16,
@@ -55,7 +61,7 @@ pub struct HttpBody {
 }
 
 impl HttpBody {
-  fn new(cancel: Arc<AtomicBool>) -> Self {
+  pub(super) fn new(cancel: Arc<AtomicBool>) -> Self {
     Self {
       id: NEXT_BODY.fetch_add(1, Ordering::Relaxed),
       notes: Arc::new(Mutex::new(VecDeque::new())),
@@ -141,7 +147,7 @@ impl Clone for HttpBody {
 }
 
 impl HttpBody {
-  fn emit(&self, note: BodyNote) {
+  pub(super) fn emit(&self, note: BodyNote) {
     self.notes.lock().expect("http body").push_back(note);
     self.ready.notify_all();
     let wake = self.wake.lock().expect("http body wake").clone();
@@ -307,7 +313,7 @@ async fn exchange(
     return Ok(());
   }
   super::install_tls();
-  let connector = https_connector(roots.as_deref());
+  let connector = https_connector(roots.clone());
   let client = Client::builder(TokioExecutor::new()).build(connector);
   loop {
     if cancel.load(Ordering::Relaxed) {
@@ -656,7 +662,14 @@ fn drop_cross_origin_credentials(
   });
 }
 
-fn https_connector(
+fn https_connector(roots: Option<Arc<rustls::RootCertStore>>) -> Retarget {
+  Retarget {
+    inner: plain_https_connector(roots.as_deref()),
+    roots,
+  }
+}
+
+fn plain_https_connector(
   roots: Option<&rustls::RootCertStore>,
 ) -> hyper_rustls::HttpsConnector<net_guard::GuardedHttp> {
   let builder = hyper_rustls::HttpsConnectorBuilder::new();
@@ -677,6 +690,163 @@ fn https_connector(
     .enable_http1()
     .enable_http2()
     .wrap_connector(net_guard::GuardedHttp)
+}
+
+type HttpsStream = hyper_rustls::MaybeHttpsStream<TokioIo<TcpStream>>;
+type ConnectError = Box<dyn std::error::Error + Send + Sync>;
+
+/// Dials the URL host unless an HTTPS or SVCB record moves the TCP target.
+#[derive(Clone)]
+struct Retarget {
+  inner: hyper_rustls::HttpsConnector<net_guard::GuardedHttp>,
+  roots: Option<Arc<rustls::RootCertStore>>,
+}
+
+impl Service<Uri> for Retarget {
+  type Response = HttpsStream;
+  type Error = ConnectError;
+  type Future =
+    Pin<Box<dyn Future<Output = Result<HttpsStream, ConnectError>> + Send>>;
+
+  fn poll_ready(
+    &mut self,
+    _context: &mut Context<'_>,
+  ) -> Poll<Result<(), Self::Error>> {
+    Poll::Ready(Ok(()))
+  }
+
+  fn call(&mut self, uri: Uri) -> Self::Future {
+    let mut inner = self.inner.clone();
+    let roots = self.roots.clone();
+    Box::pin(async move {
+      if let Some(target) = tcp_retarget(&uri) {
+        return dial_retarget(&uri, &target, roots.as_deref()).await;
+      }
+      inner.call(uri).await
+    })
+  }
+}
+
+/// A record that only repeats the URL host, port, and default ALPN keeps
+/// the ordinary connector. Anything else is dialed from the record.
+fn tcp_retarget(uri: &Uri) -> Option<super::https_rr::Target> {
+  if uri.scheme_str() != Some("https") {
+    return None;
+  }
+  let target = super::https_rr::lookup_tcp(&uri.to_string())?;
+  let (host, port) = uri_host_port(uri).ok()?;
+  let same_host = target.host.eq_ignore_ascii_case(&host);
+  let default_alpn = target.tcp_alpn.len() == 2
+    && target.tcp_alpn[0] == "h2"
+    && target.tcp_alpn[1] == "http/1.1";
+  if same_host
+    && target.port == port
+    && target.hints.is_empty()
+    && target.ech.is_empty()
+    && default_alpn
+  {
+    return None;
+  }
+  Some(target)
+}
+
+async fn dial_retarget(
+  uri: &Uri,
+  target: &super::https_rr::Target,
+  roots: Option<&rustls::RootCertStore>,
+) -> Result<HttpsStream, ConnectError> {
+  let (host, _) = uri_host_port(uri).map_err(io_error)?;
+  let addrs =
+    super::resolve::permitted(&target.host, target.port, &target.hints)
+      .await
+      .map_err(resolve_io)?;
+  if addrs.is_empty() {
+    return Err(io_error("The address lookup returned no usable address"));
+  }
+  let stream = net_guard::connect_sequence(addrs).await?;
+  // The certificate name and `:authority` stay the URL host.
+  let name = rustls::pki_types::ServerName::try_from(host)
+    .map_err(|error| io_error(error.to_string()))?;
+  let config = tcp_tls_config(roots, &target.tcp_alpn, &target.ech)?;
+  let tls = tokio_rustls::TlsConnector::from(Arc::new(config))
+    .connect(name, TokioIo::new(TokioIo::new(stream)))
+    .await
+    .map_err(|error| io_error(error.to_string()))?;
+  Ok(hyper_rustls::MaybeHttpsStream::Https(TokioIo::new(tls)))
+}
+
+fn tcp_tls_config(
+  roots: Option<&rustls::RootCertStore>,
+  alpn: &[String],
+  ech: &[u8],
+) -> Result<rustls::ClientConfig, ConnectError> {
+  let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+  let builder = rustls::ClientConfig::builder_with_provider(provider);
+  let builder = if ech.is_empty() {
+    builder
+      .with_safe_default_protocol_versions()
+      .map_err(|error| io_error(error.to_string()))?
+  } else {
+    let list = rustls::pki_types::EchConfigListBytes::from(ech);
+    let config = rustls::client::EchConfig::new(
+      list,
+      rustls::crypto::aws_lc_rs::hpke::ALL_SUPPORTED_SUITES,
+    )
+    .map_err(|error| io_error(error.to_string()))?;
+    // `with_ech` selects TLS 1.3. A second version list is rejected.
+    builder
+      .with_ech(rustls::client::EchMode::from(config))
+      .map_err(|error| io_error(error.to_string()))?
+  };
+  let mut crypto = if let Some(roots) = roots {
+    builder
+      .with_root_certificates(roots.clone())
+      .with_no_client_auth()
+  } else {
+    builder
+      .with_root_certificates(rustls::RootCertStore {
+        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+      })
+      .with_no_client_auth()
+  };
+  crypto.alpn_protocols =
+    alpn.iter().map(|id| id.as_bytes().to_vec()).collect();
+  Ok(crypto)
+}
+
+fn uri_host_port(uri: &Uri) -> Result<(String, u16), String> {
+  let host = uri
+    .host()
+    .ok_or_else(|| "The URL has no host".to_string())?;
+  let host = host
+    .strip_prefix('[')
+    .and_then(|rest| rest.strip_suffix(']'))
+    .unwrap_or(host)
+    .to_string();
+  let port = uri
+    .port_u16()
+    .unwrap_or(if uri.scheme_str() == Some("https") {
+      443
+    } else {
+      80
+    });
+  Ok((host, port))
+}
+
+fn resolve_io(error: super::resolve::ResolveFailure) -> std::io::Error {
+  match error {
+    super::resolve::ResolveFailure::Denied { name, message } => {
+      net_guard::denied_io(name, message)
+    }
+    super::resolve::ResolveFailure::Type(message)
+    | super::resolve::ResolveFailure::Network(message) => {
+      std::io::Error::other(message)
+    }
+  }
+}
+
+fn io_error(message: impl Into<String>) -> ConnectError {
+  std::io::Error::other(message.into()).into()
 }
 
 /// One wire header per name, using the first spelling. `set-cookie` stays

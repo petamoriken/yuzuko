@@ -116,8 +116,25 @@ where
 }
 
 fn fetch(url: &str, roots: Option<rustls::RootCertStore>) -> HttpResponse {
+  match fetch_outcome(url, roots) {
+    Ok(response) => response,
+    Err(super::HttpFailure::Abort) => panic!("the fetch was aborted"),
+    Err(
+      super::HttpFailure::Type(message)
+      | super::HttpFailure::Network(message)
+      | super::HttpFailure::Denied { message, .. },
+    ) => {
+      panic!("{message}");
+    }
+  }
+}
+
+fn fetch_outcome(
+  url: &str,
+  roots: Option<rustls::RootCertStore>,
+) -> Result<HttpResponse, super::HttpFailure> {
   let cancel = Arc::new(AtomicBool::new(false));
-  let result = if let Some(roots) = roots {
+  if let Some(roots) = roots {
     perform_with_roots(
       "GET".to_string(),
       url.to_string(),
@@ -136,17 +153,6 @@ fn fetch(url: &str, roots: Option<rustls::RootCertStore>) -> HttpResponse {
       "follow".to_string(),
       cancel,
     )
-  };
-  match result {
-    Ok(response) => response,
-    Err(super::HttpFailure::Abort) => panic!("the fetch was aborted"),
-    Err(
-      super::HttpFailure::Type(message)
-      | super::HttpFailure::Network(message)
-      | super::HttpFailure::Denied { message, .. },
-    ) => {
-      panic!("{message}");
-    }
   }
 }
 
@@ -547,4 +553,392 @@ fn an_unread_https_body_stops_receiving() {
   // HTTP/2 flow-control window stops the server.
   assert!(queued <= 9, "{queued} chunks queued");
   assert_eq!(first, second, "the server kept sending");
+}
+
+fn install_https(name: &str, params: Vec<yuzuko_core::ServiceParam>) {
+  super::https_rr::install_test(
+    name,
+    yuzuko_core::SERVICE_HTTPS,
+    vec![yuzuko_core::ServiceBinding {
+      priority: 1,
+      target: name.to_string(),
+      ttl: 60,
+      params,
+    }],
+  );
+}
+
+/// Counts QUIC handshakes and answers both GET and WebTransport CONNECT.
+async fn serve_h3_counted(
+  identity: Identity,
+  accepts: Arc<std::sync::atomic::AtomicUsize>,
+  port_tx: mpsc::Sender<u16>,
+) {
+  let config = tls_server(identity, vec![b"h3".to_vec()], false);
+  let quic = quinn::crypto::rustls::QuicServerConfig::try_from(config)
+    .expect("quic server config");
+  let server = quinn::ServerConfig::with_crypto(Arc::new(quic));
+  let endpoint = quinn::Endpoint::server(
+    server,
+    std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+  )
+  .expect("quic endpoint");
+  port_tx
+    .send(endpoint.local_addr().expect("local addr").port())
+    .expect("port");
+  let mut first = true;
+  loop {
+    let wait = if first {
+      Duration::from_secs(15)
+    } else {
+      Duration::from_secs(8)
+    };
+    first = false;
+    let accepted = tokio::time::timeout(wait, endpoint.accept()).await;
+    let Ok(Some(incoming)) = accepted else {
+      break;
+    };
+    let Ok(connection) = incoming.await else {
+      continue;
+    };
+    accepts.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    tokio::spawn(async move {
+      let mut builder = h3::server::builder();
+      builder
+        .enable_datagram(true)
+        .enable_extended_connect(true)
+        .enable_webtransport(true)
+        .max_webtransport_sessions(16);
+      let mut connection = match builder
+        .build::<_, bytes::Bytes>(h3_quinn::Connection::new(connection))
+        .await
+      {
+        Ok(connection) => connection,
+        Err(_) => return,
+      };
+      loop {
+        let accepted =
+          tokio::time::timeout(Duration::from_secs(8), connection.accept())
+            .await;
+        let Ok(Ok(Some(resolver))) = accepted else {
+          break;
+        };
+        tokio::spawn(async move {
+          let Ok((request, mut stream)) = resolver.resolve_request().await
+          else {
+            return;
+          };
+          let connect = request.method() == hyper::Method::CONNECT;
+          let Ok(response) = hyper::Response::builder().status(200).body(())
+          else {
+            return;
+          };
+          if stream.send_response(response).await.is_err() {
+            return;
+          }
+          if connect {
+            // The session stays up. Finishing this stream closes it.
+            std::future::pending::<()>().await;
+          }
+          if stream
+            .send_data(bytes::Bytes::from_static(b"from-h3"))
+            .await
+            .is_err()
+          {
+            return;
+          }
+          let _ = stream.finish().await;
+        });
+      }
+    });
+  }
+}
+
+#[test]
+fn two_fetches_share_one_http3_connection() {
+  let prepared = material_for(&["h3-pool.invalid"]);
+  let roots = prepared.roots.clone();
+  let accepts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+  let counted = Arc::clone(&accepts);
+  let udp = spawn_server(move |port_tx| {
+    serve_h3_counted(prepared.identity(), counted, port_tx)
+  });
+  let url = "https://h3-pool.invalid/";
+  let _clear = ClearHttps(url, "h3-pool.invalid");
+  install_https(
+    "h3-pool.invalid",
+    vec![
+      yuzuko_core::ServiceParam::Alpn(vec!["h3".to_string()]),
+      yuzuko_core::ServiceParam::Port(udp),
+      yuzuko_core::ServiceParam::Ipv4(vec![Ipv4Addr::LOCALHOST]),
+    ],
+  );
+  let first = fetch(url, Some(roots.clone()));
+  assert_eq!(read_body(&first), b"from-h3");
+  first.body.stop();
+  let second = fetch(url, Some(roots));
+  assert_eq!(read_body(&second), b"from-h3");
+  second.body.stop();
+  assert_eq!(
+    accepts.load(std::sync::atomic::Ordering::Relaxed),
+    1,
+    "each fetch opened its own QUIC connection"
+  );
+}
+
+#[test]
+fn http3_uses_the_next_address_when_the_first_fails() {
+  let prepared = material_for(&["h3-fail.invalid"]);
+  let roots = prepared.roots.clone();
+  let udp = spawn_server(move |port_tx| serve_h3(prepared.identity(), port_tx));
+  let url = "https://h3-fail.invalid/";
+  let _clear = ClearHttps(url, "h3-fail.invalid");
+  install_https(
+    "h3-fail.invalid",
+    vec![
+      yuzuko_core::ServiceParam::Alpn(vec!["h3".to_string()]),
+      yuzuko_core::ServiceParam::Port(udp),
+      yuzuko_core::ServiceParam::Ipv6(vec![std::net::Ipv6Addr::LOCALHOST]),
+      yuzuko_core::ServiceParam::Ipv4(vec![Ipv4Addr::LOCALHOST]),
+    ],
+  );
+  let response = fetch(url, Some(roots));
+  assert_eq!(read_body(&response), b"from-h3");
+  response.body.stop();
+}
+
+#[test]
+fn an_h2_https_record_retargets_tcp() {
+  let prepared = material_for(&["h2-tcp.invalid"]);
+  let roots = prepared.roots.clone();
+  let port = spawn_server(move |port_tx| {
+    serve_h2(prepared.identity(), b"from-h2", None, port_tx)
+  });
+  let url = "https://h2-tcp.invalid/";
+  let _clear = ClearHttps(url, "h2-tcp.invalid");
+  install_https(
+    "h2-tcp.invalid",
+    vec![
+      yuzuko_core::ServiceParam::Alpn(vec!["h2".to_string()]),
+      yuzuko_core::ServiceParam::Port(port),
+      yuzuko_core::ServiceParam::Ipv4(vec![Ipv4Addr::LOCALHOST]),
+    ],
+  );
+  let response = fetch(url, Some(roots));
+  assert_eq!(read_body(&response), b"from-h2");
+  response.body.stop();
+}
+
+async fn serve_ech_hello(
+  found: Arc<std::sync::atomic::AtomicBool>,
+  port_tx: mpsc::Sender<u16>,
+) {
+  let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+    .await
+    .expect("bind");
+  port_tx
+    .send(listener.local_addr().expect("local addr").port())
+    .expect("port");
+  let accepted =
+    tokio::time::timeout(Duration::from_secs(15), listener.accept()).await;
+  let Ok(Ok((mut stream, _))) = accepted else {
+    return;
+  };
+  use tokio::io::AsyncReadExt;
+  let mut received = Vec::new();
+  let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+  while received.len() < 5
+    || received.len()
+      < 5 + u16::from_be_bytes([received[3], received[4]]) as usize
+  {
+    let remaining =
+      deadline.saturating_duration_since(tokio::time::Instant::now());
+    if remaining.is_zero() || received.len() > 16 * 1024 {
+      break;
+    }
+    let mut buf = [0u8; 2048];
+    match tokio::time::timeout(remaining, stream.read(&mut buf)).await {
+      Ok(Ok(0)) | Ok(Err(_)) | Err(_) => break,
+      Ok(Ok(read)) => received.extend_from_slice(&buf[..read]),
+    }
+  }
+  found.store(
+    client_hello_has_ech(&received),
+    std::sync::atomic::Ordering::Relaxed,
+  );
+}
+
+fn client_hello_has_ech(bytes: &[u8]) -> bool {
+  if bytes.len() < 5 || bytes[0] != 0x16 {
+    return false;
+  }
+  let record_len = u16::from_be_bytes([bytes[3], bytes[4]]) as usize;
+  let Some(record) =
+    bytes.get(5..5 + record_len.min(bytes.len().saturating_sub(5)))
+  else {
+    return false;
+  };
+  if record.first() != Some(&0x01) || record.len() < 4 {
+    return false;
+  }
+  let mut body = &record[4..];
+  if body.len() < 35 {
+    return false;
+  }
+  body = &body[34..];
+  let sid_len = body[0] as usize;
+  body = body.get(1..).unwrap_or_default();
+  if body.len() < sid_len + 2 {
+    return false;
+  }
+  body = &body[sid_len..];
+  let suites = u16::from_be_bytes([body[0], body[1]]) as usize;
+  body = &body[2..];
+  if body.len() < suites + 1 {
+    return false;
+  }
+  body = &body[suites..];
+  let methods = body[0] as usize;
+  body = &body[1..];
+  if body.len() < methods + 2 {
+    return false;
+  }
+  body = &body[methods..];
+  let ext_len = u16::from_be_bytes([body[0], body[1]]) as usize;
+  let Some(extensions) =
+    body.get(2..2 + ext_len.min(body.len().saturating_sub(2)))
+  else {
+    return false;
+  };
+  let mut index = 0;
+  while index + 4 <= extensions.len() {
+    let kind = u16::from_be_bytes([extensions[index], extensions[index + 1]]);
+    let len = u16::from_be_bytes([extensions[index + 2], extensions[index + 3]])
+      as usize;
+    if kind == 0xfe0d {
+      return true;
+    }
+    index = index.saturating_add(4).saturating_add(len);
+  }
+  false
+}
+
+#[test]
+fn ech_is_offered_on_the_tcp_handshake() {
+  let found = Arc::new(std::sync::atomic::AtomicBool::new(false));
+  let seen = Arc::clone(&found);
+  let port = spawn_server(move |port_tx| serve_ech_hello(seen, port_tx));
+  let url = "https://ech-hello.invalid/";
+  let _clear = ClearHttps(url, "ech-hello.invalid");
+  install_https(
+    "ech-hello.invalid",
+    vec![
+      yuzuko_core::ServiceParam::Alpn(vec!["h2".to_string()]),
+      yuzuko_core::ServiceParam::Port(port),
+      yuzuko_core::ServiceParam::Ipv4(vec![Ipv4Addr::LOCALHOST]),
+      yuzuko_core::ServiceParam::Ech(super::https_rr::ech_config_list()),
+    ],
+  );
+  let outcome = fetch_outcome(url, None);
+  assert!(outcome.is_err(), "the raw listener completed TLS");
+  assert!(
+    found.load(std::sync::atomic::Ordering::Relaxed),
+    "ClientHello omitted the ECH extension"
+  );
+}
+
+#[cfg(feature = "socket")]
+fn wait_webtransport_ready(connection: &super::webtransport::Connection) {
+  let deadline = std::time::Instant::now() + Duration::from_secs(8);
+  loop {
+    match connection.notes.poll() {
+      Some(super::webtransport::Note::Ready { .. }) => return,
+      Some(super::webtransport::Note::Closed { message, .. }) => {
+        panic!("{message}");
+      }
+      Some(_) => {}
+      None => {
+        if std::time::Instant::now() >= deadline {
+          panic!("webtransport ready timed out");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+      }
+    }
+  }
+}
+
+#[cfg(feature = "socket")]
+fn open_webtransport(url: &str, roots: rustls::RootCertStore) {
+  let connection = super::webtransport::connect(
+    url::Url::parse(url).expect("url"),
+    super::webtransport::Options {
+      congestion: super::webtransport::Congestion::Default,
+      hashes: Vec::new(),
+      hashes_only: false,
+      require_unreliable: false,
+      roots: Some(Arc::new(roots)),
+    },
+  );
+  wait_webtransport_ready(&connection);
+}
+
+#[cfg(feature = "socket")]
+fn share_fetch_and_webtransport(name: &'static str, webtransport_first: bool) {
+  let prepared = material_for(&[name]);
+  let roots = prepared.roots.clone();
+  let accepts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+  let counted = Arc::clone(&accepts);
+  let udp = spawn_server(move |port_tx| {
+    serve_h3_counted(prepared.identity(), counted, port_tx)
+  });
+  let url = format!("https://{name}/");
+  // `clear_test` keeps the name, which is a static in the call below.
+  let _clear = ClearHttpsLeak(name);
+  install_https(
+    name,
+    vec![
+      yuzuko_core::ServiceParam::Alpn(vec!["h3".to_string()]),
+      yuzuko_core::ServiceParam::Port(udp),
+      yuzuko_core::ServiceParam::Ipv4(vec![Ipv4Addr::LOCALHOST]),
+    ],
+  );
+  if webtransport_first {
+    open_webtransport(&url, roots.clone());
+    let response = fetch(&url, Some(roots));
+    assert_eq!(read_body(&response), b"from-h3");
+    response.body.stop();
+  } else {
+    let response = fetch(&url, Some(roots.clone()));
+    assert_eq!(read_body(&response), b"from-h3");
+    response.body.stop();
+    open_webtransport(&url, roots);
+  }
+  assert_eq!(
+    accepts.load(std::sync::atomic::Ordering::Relaxed),
+    1,
+    "fetch and WebTransport opened separate QUIC connections"
+  );
+}
+
+/// The cache key is the name. The URL is rebuilt so the guard can be dropped.
+#[cfg(feature = "socket")]
+struct ClearHttpsLeak(&'static str);
+
+#[cfg(feature = "socket")]
+impl Drop for ClearHttpsLeak {
+  fn drop(&mut self) {
+    super::https_rr::clear_test(&format!("https://{}/", self.0), self.0);
+  }
+}
+
+#[cfg(feature = "socket")]
+#[test]
+fn fetch_then_webtransport_share_one_connection() {
+  share_fetch_and_webtransport("wt.invalid", false);
+}
+
+#[cfg(feature = "socket")]
+#[test]
+fn webtransport_then_fetch_share_one_connection() {
+  share_fetch_and_webtransport("wt2.invalid", true);
 }

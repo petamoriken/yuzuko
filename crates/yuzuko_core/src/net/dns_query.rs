@@ -121,6 +121,9 @@ pub enum ServiceParam {
   Port(u16),
   Ipv4(Vec<std::net::Ipv4Addr>),
   Ipv6(Vec<std::net::Ipv6Addr>),
+  /// ECHConfigList bytes from SvcParam key 5. The caller decides whether
+  /// rustls can use them.
+  Ech(Vec<u8>),
   /// Keys the client must understand. The value does not include key 0.
   Mandatory(Vec<u16>),
   Other(u16),
@@ -612,6 +615,7 @@ fn decode_param(key: u16, value: &[u8]) -> Result<ServiceParam, ()> {
       ServiceParam::Port(u16::from_be_bytes([value[0], value[1]]))
     }
     4 => ServiceParam::Ipv4(read_ipv4(value)?),
+    5 => ServiceParam::Ech(value.to_vec()),
     6 => ServiceParam::Ipv6(read_ipv6(value)?),
     other => ServiceParam::Other(other),
   })
@@ -961,6 +965,23 @@ fn windows_param(
       }
       ServiceParam::Ipv4(windows_ipv4(unsafe { &*hints })?)
     }
+    5 => {
+      let unknown = unsafe { param.Anonymous.pUnknown };
+      if unknown.is_null() {
+        return Err(());
+      }
+      let unknown = unsafe { &*unknown };
+      let len = usize::from(unknown.cBytes);
+      // `pbSvcParamValue` is a flexible array. A zero length does not read it.
+      let bytes = if len == 0 {
+        &[]
+      } else {
+        unsafe {
+          std::slice::from_raw_parts(unknown.pbSvcParamValue.as_ptr(), len)
+        }
+      };
+      ServiceParam::Ech(bytes.to_vec())
+    }
     6 => {
       let hints = unsafe { param.Anonymous.pIpv6Hints };
       if hints.is_null() {
@@ -1291,8 +1312,8 @@ mod tests {
     rdata.extend_from_slice(&[0x00, 0x03, 0x00, 0x02, 0x01, 0xbb]);
     // ipv4 127.0.0.1 and ipv6 ::1
     rdata.extend_from_slice(&[
-      0x00, 0x04, 0x00, 0x04, 127, 0, 0, 1, 0x00, 0x06, 0x00, 0x10, 0, 0, 0, 0,
-      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+      0x00, 0x04, 0x00, 0x04, 127, 0, 0, 1, 0x00, 0x05, 0x00, 0x02, 0x01, 0x02,
+      0x00, 0x06, 0x00, 0x10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
     ]);
     let parsed = parse_service_message(&https_packet(&rdata, 1), SERVICE_HTTPS)
       .expect("https");
@@ -1306,6 +1327,7 @@ mod tests {
         ServiceParam::Alpn(vec!["h3".to_string()]),
         ServiceParam::Port(443),
         ServiceParam::Ipv4(vec![std::net::Ipv4Addr::LOCALHOST]),
+        ServiceParam::Ech(vec![1, 2]),
         ServiceParam::Ipv6(vec![std::net::Ipv6Addr::LOCALHOST]),
       ]
     );
@@ -1430,7 +1452,11 @@ mod tests {
       cIps: 1,
       rgIps: [u32::from_ne_bytes([127, 0, 0, 1])],
     };
-    let mut params: [DNS_SVCB_PARAM; 3] = unsafe { std::mem::zeroed() };
+    let mut unknown = windows_sys::Win32::NetworkManagement::Dns::DNS_SVCB_PARAM_UNKNOWN {
+      cBytes: 1,
+      pbSvcParamValue: [0xab],
+    };
+    let mut params: [DNS_SVCB_PARAM; 4] = unsafe { std::mem::zeroed() };
     unsafe {
       params[0].wSvcParamKey = 1;
       params[0].Anonymous.pAlpn = (&raw const alpn).cast_mut();
@@ -1438,6 +1464,8 @@ mod tests {
       params[1].Anonymous.wPort = 443;
       params[2].wSvcParamKey = 4;
       params[2].Anonymous.pIpv4Hints = (&raw const hints).cast_mut();
+      params[3].wSvcParamKey = 5;
+      params[3].Anonymous.pUnknown = (&raw mut unknown).cast();
     }
     let owner = c"h3.invalid";
     let target = c".";
@@ -1449,7 +1477,7 @@ mod tests {
       (*record).Data.SVCB = DNS_SVCB_DATA {
         wSvcPriority: 1,
         pszTargetName: target.as_ptr().cast_mut().cast(),
-        cSvcParams: 3,
+        cSvcParams: 4,
         pSvcParams: params.as_mut_ptr(),
       };
     }
@@ -1463,6 +1491,7 @@ mod tests {
         ServiceParam::Alpn(vec!["h3".to_string()]),
         ServiceParam::Port(443),
         ServiceParam::Ipv4(vec![std::net::Ipv4Addr::LOCALHOST]),
+        ServiceParam::Ech(vec![0xab]),
       ]
     );
   }

@@ -17,6 +17,8 @@ mod client;
 #[cfg(feature = "fetch")]
 mod content_coding;
 #[cfg(feature = "fetch")]
+mod h3_pool;
+#[cfg(feature = "fetch")]
 mod https_rr;
 #[cfg(feature = "fetch")]
 mod request;
