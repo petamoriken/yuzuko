@@ -131,7 +131,8 @@ impl AacSession {
       }
     }
     if planar.first().is_none_or(|channel| channel.is_empty()) {
-      return Err(DecodeError::Rejected);
+      // Every pull asked for another input, so this frame produced no PCM.
+      return Err(DecodeError::Platform(0, STEP_EMPTY_NEED));
     }
     Ok((self.rate, planar))
   }
@@ -156,8 +157,10 @@ impl AacSession {
   }
 
   fn pull(&mut self) -> Result<Option<Vec<Vec<f32>>>, DecodeError> {
-    // `cbSize` can be one PCM sample. One AAC frame is 1024 or 2048.
-    let mut size = self.output_bytes();
+    // Use the size the transform names. A larger buffer produced no PCM
+    // while its current length stayed 0, and `E_FAIL` when that length
+    // was the capacity. Grow only after `MF_E_BUFFERTOOSMALL`.
+    let mut size = 0u32;
     for _ in 0..4 {
       let info = unsafe { self.transform.GetOutputStreamInfo(0) }
         .map_err(|error| platform(STEP_OUTPUT, error))?;
@@ -165,8 +168,14 @@ impl AacSession {
       let provides =
         info.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32) != 0;
       if !provides {
+        if size == 0 {
+          size = if info.cbSize > 0 {
+            info.cbSize
+          } else {
+            self.output_bytes()
+          };
+        }
         let align = info.cbAlignment.saturating_sub(1);
-        size = size.max(info.cbSize).max(1);
         buffer.pSample = ManuallyDrop::new(Some(output_sample(size, align)?));
       }
       let mut output = [buffer];
@@ -179,8 +188,14 @@ impl AacSession {
       let sample = take_sample(&mut output[0]);
       match result {
         Ok(()) => {
-          let sample = sample.ok_or(DecodeError::Rejected)?;
-          return read_sample(&sample, self.float, self.channels).map(Some);
+          let Some(sample) = sample else {
+            return Err(DecodeError::Platform(0, STEP_EMPTY_NULL));
+          };
+          let chunk = read_sample(&sample, self.float, self.channels)?;
+          if chunk.first().is_none_or(|row| row.is_empty()) {
+            return Err(DecodeError::Platform(0, STEP_EMPTY_ZERO));
+          }
+          return Ok(Some(chunk));
         }
         Err(error) if error.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => {
           return Ok(None);
@@ -194,7 +209,7 @@ impl AacSession {
         Err(error) => return Err(platform(STEP_OUTPUT, error)),
       }
     }
-    Err(DecodeError::Rejected)
+    Err(DecodeError::Platform(0, STEP_EMPTY_LOOP))
   }
 
   fn output_bytes(&self) -> u32 {
@@ -391,6 +406,14 @@ const STEP_OUTPUT: i32 = 4;
 const STEP_INPUT_TYPE: i32 = 5;
 const STEP_OUTPUT_TYPE: i32 = 6;
 const STEP_INPUT_SAMPLE: i32 = 7;
+/// `ProcessOutput` succeeded and left the sample null.
+const STEP_EMPTY_NULL: i32 = 8;
+/// `ProcessOutput` succeeded and wrote no PCM.
+const STEP_EMPTY_ZERO: i32 = 9;
+/// The transform asked for another input before any PCM.
+const STEP_EMPTY_NEED: i32 = 10;
+/// Four `ProcessOutput` attempts produced no PCM.
+const STEP_EMPTY_LOOP: i32 = 11;
 
 fn platform(step: i32, error: windows::core::Error) -> DecodeError {
   DecodeError::Platform(error.code().0, step)

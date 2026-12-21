@@ -11,8 +11,9 @@ pub enum DecodeError {
   #[cfg(target_os = "macos")]
   Hardware(i32),
   /// Media Foundation rejected the configuration or a frame. The first
-  /// value is the HRESULT. The second value identifies the call that
-  /// returned it. Other platforms do not construct this variant.
+  /// value is the HRESULT. Zero means the transform returned no PCM.
+  /// The second value identifies the call. Other platforms do not
+  /// construct this variant.
   #[cfg(target_os = "windows")]
   Platform(i32, i32),
   /// A decoder panicked on the bytes.
