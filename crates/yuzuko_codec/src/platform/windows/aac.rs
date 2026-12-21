@@ -404,16 +404,14 @@ fn frame_hns(description: &[u8], sample_rate: u32) -> i64 {
 }
 
 /// Alignment is `cbAlignment - 1`, which is what
-/// `MFCreateAlignedMemoryBuffer` takes. The current length is that
-/// allocated size. Leaving it at zero produced no PCM.
+/// `MFCreateAlignedMemoryBuffer` takes. The current length stays 0.
+/// Setting it to the allocated size made `ProcessOutput` return
+/// `E_FAIL`.
 fn output_sample(size: u32, align: u32) -> Result<IMFSample, DecodeError> {
   unsafe {
     let sample =
       MFCreateSample().map_err(|error| platform(STEP_OUTPUT, error))?;
     let buffer = MFCreateAlignedMemoryBuffer(size, align)
-      .map_err(|error| platform(STEP_OUTPUT, error))?;
-    buffer
-      .SetCurrentLength(size)
       .map_err(|error| platform(STEP_OUTPUT, error))?;
     sample
       .AddBuffer(&buffer)
