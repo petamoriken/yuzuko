@@ -14,6 +14,7 @@ use super::Pcm;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use crate::platform::AacSession;
 
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 const RATES: [u32; 13] = [
   96_000, 88_200, 64_000, 48_000, 44_100, 32_000, 24_000, 22_050, 16_000,
   12_000, 11_025, 8_000, 7_350,
@@ -37,7 +38,7 @@ impl AacDecoder {
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
       let _ = (description, sample_rate, channel_count);
-      return Err(DecodeError::Unsupported);
+      Err(DecodeError::Unsupported)
     }
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
@@ -68,7 +69,7 @@ impl AacDecoder {
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
       let _ = (bytes, timestamp);
-      return Err(DecodeError::Unsupported);
+      Err(DecodeError::Unsupported)
     }
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
@@ -104,6 +105,7 @@ impl AacDecoder {
 
 /// One ADTS frame. `blocks` other than 0 is rejected: the WPT file stores
 /// one raw frame per header.
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 fn split_adts(
   bytes: &[u8],
 ) -> Result<(Vec<u8>, Vec<u8>, u32, u32), DecodeError> {
