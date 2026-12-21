@@ -12,14 +12,13 @@ use std::ptr::{from_mut, null_mut};
 use windows::Win32::Media::MediaFoundation::{
   IMFMediaBuffer, IMFMediaType, IMFSample, IMFTransform,
   MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE, MF_LOW_LATENCY,
-  MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION, MF_MT_AAC_PAYLOAD_TYPE,
-  MF_MT_AUDIO_AVG_BYTES_PER_SECOND, MF_MT_AUDIO_BITS_PER_SAMPLE,
-  MF_MT_AUDIO_BLOCK_ALIGNMENT, MF_MT_AUDIO_NUM_CHANNELS,
-  MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE,
-  MF_MT_USER_DATA, MFAudioFormat_AAC, MFAudioFormat_Float, MFAudioFormat_PCM,
-  MFCreateMediaType, MFMediaType_Audio, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
-  MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER,
-  MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
+  MF_MT_AAC_PAYLOAD_TYPE, MF_MT_AUDIO_AVG_BYTES_PER_SECOND,
+  MF_MT_AUDIO_BITS_PER_SAMPLE, MF_MT_AUDIO_BLOCK_ALIGNMENT,
+  MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_MAJOR_TYPE,
+  MF_MT_SUBTYPE, MF_MT_USER_DATA, MFAudioFormat_AAC, MFAudioFormat_Float,
+  MFAudioFormat_PCM, MFCreateMediaType, MFMediaType_Audio,
+  MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
+  MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
 };
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::core::GUID;
@@ -37,6 +36,10 @@ pub(crate) struct AacSession {
   rate: f64,
   channels: usize,
   float: bool,
+  /// Next input time, in 100-nanosecond units.
+  next_time: i64,
+  /// One AAC frame, in 100-nanosecond units.
+  frame_hns: i64,
 }
 
 impl AacSession {
@@ -71,6 +74,8 @@ impl AacSession {
       rate: f64::from(rate),
       channels: channels as usize,
       float,
+      next_time: 0,
+      frame_hns: frame_hns(description, rate),
     })
   }
 
@@ -82,12 +87,22 @@ impl AacSession {
       return Err(DecodeError::Rejected);
     }
     let sample = sample_with_bytes(frame)?;
+    let duration = self.frame_hns;
+    // A sample with no time or duration is rejected. Draining here would
+    // drop the MDCT overlap and click on the next frame.
     unsafe {
+      sample
+        .SetSampleTime(self.next_time)
+        .map_err(|_| DecodeError::Rejected)?;
+      sample
+        .SetSampleDuration(duration)
+        .map_err(|_| DecodeError::Rejected)?;
       self
         .transform
         .ProcessInput(0, &sample, 0)
         .map_err(|_| DecodeError::Rejected)?;
     }
+    self.next_time = self.next_time.saturating_add(duration);
     let mut planar = vec![Vec::new(); self.channels];
     for _ in 0..4 {
       match self.pull()? {
@@ -115,7 +130,11 @@ impl AacSession {
         } else {
           info.cbSize
         };
-        buffer.pSample = ManuallyDrop::new(Some(output_sample(size)?));
+        let sample = output_sample(size)?;
+        if let Ok(media) = unsafe { sample.GetBufferByIndex(0) } {
+          let _ = unsafe { media.SetCurrentLength(0) };
+        }
+        buffer.pSample = ManuallyDrop::new(Some(sample));
       }
       let mut output = [buffer];
       let mut status = 0u32;
@@ -192,16 +211,7 @@ fn bind(
       .SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, channel_count)
       .map_err(|_| DecodeError::Rejected)?;
     input
-      .SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)
-      .map_err(|_| DecodeError::Rejected)?;
-    input
-      .SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 1)
-      .map_err(|_| DecodeError::Rejected)?;
-    input
       .SetUINT32(&MF_MT_AAC_PAYLOAD_TYPE, 0)
-      .map_err(|_| DecodeError::Rejected)?;
-    input
-      .SetUINT32(&MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION, 0xfe)
       .map_err(|_| DecodeError::Rejected)?;
     input
       .SetBlob(&MF_MT_USER_DATA, &user_data(description))
@@ -270,6 +280,14 @@ fn bind(
       .map_err(|_| DecodeError::Rejected)?;
   }
   Ok((float, rate, channels))
+}
+
+/// One frame in 100-nanosecond units. HE-AAC and HE-AAC v2 use 2048 samples.
+fn frame_hns(description: &[u8], sample_rate: u32) -> i64 {
+  let aot = description.first().copied().unwrap_or(0) >> 3;
+  let samples: i64 = if aot == 5 || aot == 29 { 2048 } else { 1024 };
+  let rate = i64::from(sample_rate.max(1));
+  samples.saturating_mul(10_000_000) / rate
 }
 
 /// Twelve bytes, then the AudioSpecificConfig. Payload type 0 is raw AAC.
