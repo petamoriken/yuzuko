@@ -61,6 +61,8 @@ declare namespace Yuzuko {
 
     /**
      * Replaces the gamepad snapshot used by `yuzuko test`.
+     * `pose`, `touches`, `hand`, and `triggerRumble` set that snapshot.
+     * An omitted field on `update` stays as it was.
      */
     function gamepad(devices: unknown): void;
 

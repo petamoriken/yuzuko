@@ -277,3 +277,127 @@ Yuzuko.test("dual-rumble completes, preempts, and resets", async () => {
     disconnectAll();
   }
 });
+
+Yuzuko.test("pose, hand, touches, and trigger-rumble", async () => {
+  disconnectAll();
+  Yuzuko.__test.gamepad({
+    type: "connect",
+    id: "Sense",
+    hand: "left",
+    vibration: true,
+    triggerRumble: true,
+    pose: {
+      orientation: [0, 0, 0, 1],
+      angularVelocity: [0, 1, 0],
+      linearAcceleration: [0, 0, 8],
+      angularAcceleration: [1, 0, 0],
+    },
+    touches: [{
+      touchId: 3,
+      position: [0.5, -0.25],
+      surface: [1920, 1080],
+    }],
+  });
+  const pad = connected()[0];
+  assert(pad !== undefined, "pad");
+  const pose = pad.pose;
+  try {
+    assert(pad.hand === "left", "hand");
+    assert(pose !== null, "pose");
+    assert(pad.pose === pose, "same pose");
+    assert(pose.hasOrientation === true, "hasOrientation");
+    assert(pose.hasPosition === false, "hasPosition");
+    assert(
+      pose.position === null && pose.linearVelocity === null,
+      "no position",
+    );
+    assert(pose.orientation?.[3] === 1, "quat");
+    assert(pose.angularVelocity?.[1] === 1, "gyro");
+    assert(pose.linearAcceleration?.[2] === 8, "accel");
+    assert(pose.angularAcceleration?.[0] === 1, "alpha");
+    assert(pad.touches.length === 1, "one touch");
+    const touch = pad.touches[0]!;
+    assert(touch.touchId === 3, "touchId");
+    assert(touch.surfaceId === 0, "surfaceId");
+    assert(touch.position[0] === 0.5 && touch.position[1] === -0.25, "point");
+    assert(touch.surfaceDimensions instanceof DOMRectReadOnly, "rect");
+    assert(touch.surfaceDimensions.width === 1920, "width");
+    assert(touch.surfaceDimensions.height === 1080, "height");
+    const effects = pad.vibrationActuator.effects;
+    assert(effects.length === 2, "two effects");
+    assert(
+      effects[0] === "dual-rumble" && effects[1] === "trigger-rumble",
+      "order",
+    );
+    assert(
+      Object.isFrozen(effects) && effects === pad.vibrationActuator.effects,
+      "frozen",
+    );
+    assert(
+      (await pad.vibrationActuator.playEffect("trigger-rumble", {
+        duration: 20,
+        leftTrigger: 0.5,
+        rightTrigger: 0.25,
+      })) === "complete",
+      "trigger complete",
+    );
+    assert(
+      (await rejectionName(() =>
+        pad.vibrationActuator.playEffect("trigger-rumble", { leftTrigger: 2 })
+      )) === "TypeError",
+      "trigger magnitude",
+    );
+
+    Yuzuko.__test.gamepad({ type: "update", index: pad.index, touches: [] });
+    assert(read<number>(pad.touches.length) === 0, "touches cleared");
+    assert(pad.hand === "left", "hand kept");
+    assert(pad.pose === pose, "pose kept");
+
+    Yuzuko.__test.gamepad({
+      type: "update",
+      index: pad.index,
+      pose: null,
+      hand: "right",
+    });
+    assert(pad.pose === null, "pose cleared");
+    assert(read<GamepadHand>(pad.hand) === "right", "hand updated");
+    assert(
+      read<boolean>(pose.hasOrientation) === false,
+      "old orientation flag",
+    );
+    assert(pose.orientation === null, "old orientation");
+
+    Yuzuko.__test.gamepad({
+      type: "connect",
+      id: "Trigger",
+      triggerRumble: true,
+    });
+    const only = connected().find((item) => item.id === "Trigger");
+    assert(only !== undefined, "trigger pad");
+    assert(
+      only.vibrationActuator.effects.length === 1
+        && only.vibrationActuator.effects[0] === "trigger-rumble",
+      "only trigger",
+    );
+    assert(
+      only.pose === null && only.touches.length === 0 && only.hand === "",
+      "defaults",
+    );
+    assert(
+      (await rejectionName(() =>
+        only.vibrationActuator.playEffect("dual-rumble")
+      ))
+        === "NotSupportedError",
+      "no dual",
+    );
+    let constructed = "";
+    try {
+      new GamepadTouch();
+    } catch (error) {
+      constructed = error instanceof TypeError ? error.name : "";
+    }
+    assert(constructed === "TypeError", "touch constructor");
+  } finally {
+    disconnectAll();
+  }
+});

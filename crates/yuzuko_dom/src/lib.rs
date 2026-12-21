@@ -38,7 +38,7 @@ pub use event::ui::{
 pub use event::{
   Event, define_is_trusted, dispatch_custom_on_path, dispatch_on_path,
 };
-pub use geom::{DomMatrix, Matrix, read_canvas_transform};
+pub use geom::{DomMatrix, Matrix, dom_rect_readonly, read_canvas_transform};
 pub use message::entangled_ports;
 pub use message::message_port_count;
 

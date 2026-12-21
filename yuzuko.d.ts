@@ -8853,8 +8853,9 @@ interface Navigator {
    * objects, one for each gamepad connected to the device.
    *
    * Connected gamepads. Empty slots are `null`. There is no secure-context
-   * gate, permissions policy, or document. `touches` stays empty, `pose` is
-   * null, and `hand` is `""`.
+   * gate, permissions policy, or document. `pose` is null until a motion
+   * sample. `touches` stays empty until a touch report. `hand` is `"left"`
+   * or `"right"` for a Joy-Con and `""` otherwise.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Navigator/getGamepads)
    */
@@ -28310,7 +28311,9 @@ interface Gamepad {
   readonly buttons: readonly GamepadButton[];
 
   /**
-   * Always empty.
+   * Empty until a touch report. A DualShock 4 or DualSense contact is
+   * normalized to [-1, 1]. `surfaceDimensions` is the surface size in pixels,
+   * 1920 by 942 or 1920 by 1080.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Gamepad/touches)
    */
@@ -28326,7 +28329,7 @@ interface Gamepad {
   readonly vibrationActuator: GamepadHapticActuator;
 
   /**
-   * Always `""`.
+   * `"left"` or `"right"` for a Joy-Con of that side. Otherwise `""`.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Gamepad/hand)
    */
@@ -28336,7 +28339,8 @@ interface Gamepad {
   readonly hapticActuators: readonly GamepadHapticActuator[];
 
   /**
-   * Always null. No pose is reported.
+   * Null until a motion sample. The same object is returned while that sample
+   * exists. A physical pad reports no position.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Gamepad/pose)
    */
@@ -28396,7 +28400,8 @@ declare var GamepadButton: {
  * (if available), most commonly vibration hardware.
  *
  * Haptic actuator for one gamepad. `effects` contains `"dual-rumble"` when the
- * device can play that effect.
+ * device can play that effect, and `"trigger-rumble"` when it can play that
+ * effect.
  *
  * @throws {@link TypeError} Illegal constructor.
  *
@@ -28404,8 +28409,9 @@ declare var GamepadButton: {
  */
 interface GamepadHapticActuator {
   /**
-   * `"dual-rumble"` when the device can play it. Otherwise empty. The same frozen
-   * array is returned for the life of the actuator.
+   * `"dual-rumble"` when the device can play it, then `"trigger-rumble"` when
+   * that device can play it. The same frozen array is returned for the life of
+   * the actuator.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GamepadHapticActuator/effects)
    */
@@ -28415,10 +28421,11 @@ interface GamepadHapticActuator {
    * The **`playEffect()`** method of the GamepadHapticActuator interface causes
    * the hardware to play a specific vibration effect.
    *
-   * Plays `"dual-rumble"` when that type is listed in `effects`.
-   * `trigger-rumble` rejects `NotSupportedError`. The sum of `duration` and
-   * `startDelay` is capped at 5000 ms. The promise resolves `"complete"` or
-   * `"preempted"`.
+   * Plays a type listed in `effects`. `"dual-rumble"` drives the low-frequency
+   * and high-frequency motors. `"trigger-rumble"` drives the left and right
+   * trigger motors and does not send those magnitudes to the dual-rumble
+   * motors. The sum of `duration` and `startDelay` is capped at 5000 ms. The
+   * promise resolves `"complete"` or `"preempted"`.
    *
    * @throws {@link DOMException} `InvalidStateError` when the gamepad is
    * disconnected.
@@ -28464,7 +28471,10 @@ interface GamepadEffectParameters {
 }
 
 /**
- * A pose that reports nothing. Every vector is null and both flags are false.
+ * Orientation, angular velocity, and linear acceleration from a motion sample.
+ * `hasPosition` is false on a physical pad, and `position` and
+ * `linearVelocity` are null. Angular acceleration is present after a second
+ * sample. A held pose reads nulls after the sample is cleared.
  *
  * @throws {@link TypeError} Illegal constructor.
  *
@@ -28476,13 +28486,25 @@ declare class GamepadPose {
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GamepadPose/hasOrientation) */
   readonly hasOrientation: boolean;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GamepadPose/hasPosition) */
+  /**
+   * False on a physical pad.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GamepadPose/hasPosition)
+   */
   readonly hasPosition: boolean;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GamepadPose/position) */
+  /**
+   * Null on a physical pad.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GamepadPose/position)
+   */
   readonly position: Float32Array<ArrayBuffer> | null;
 
-  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GamepadPose/linearVelocity) */
+  /**
+   * Null on a physical pad.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GamepadPose/linearVelocity)
+   */
   readonly linearVelocity: Float32Array<ArrayBuffer> | null;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GamepadPose/linearAcceleration) */
@@ -28499,16 +28521,31 @@ declare class GamepadPose {
 }
 
 /**
- * Declared for {@link Gamepad.touches}, which stays empty.
+ * One contact from a touch report. `position` is normalized to [-1, 1].
+ * `surfaceDimensions` is the surface size in pixels, or null when the report
+ * has no surface.
+ *
+ * @throws {@link TypeError} Illegal constructor.
  *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/GamepadTouch)
  */
 interface GamepadTouch {
-  touchId: number;
-  surfaceId: number;
-  position: Float32Array<ArrayBuffer>;
-  surfaceDimensions: DOMRectReadOnly | null;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GamepadTouch/touchId) */
+  readonly touchId: number;
+
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GamepadTouch/surfaceId) */
+  readonly surfaceId: number;
+
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GamepadTouch/position) */
+  readonly position: Float32Array<ArrayBuffer>;
+
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/GamepadTouch/surfaceDimensions) */
+  readonly surfaceDimensions: DOMRectReadOnly | null;
 }
+declare var GamepadTouch: {
+  prototype: GamepadTouch;
+  new(): GamepadTouch;
+};
 
 /**
  * The **`GamepadEvent`** interface of the Gamepad API contains references to

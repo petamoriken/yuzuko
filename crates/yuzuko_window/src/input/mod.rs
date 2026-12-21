@@ -1,9 +1,11 @@
 //! Turns queued OS and test input into DOM events on one surface.
 
 pub(crate) mod gamepad;
+mod hid_pad;
 pub(crate) mod keyboard;
 pub(crate) mod keys;
 pub(crate) mod layout;
+mod sense;
 pub(crate) mod touch;
 
 use std::cell::RefCell;

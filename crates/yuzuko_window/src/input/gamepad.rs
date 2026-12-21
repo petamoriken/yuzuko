@@ -1,7 +1,12 @@
 //! `gamepadconnected` / `gamepaddisconnected` on `globalThis`, and the list
 //! `navigator.getGamepads()` returns. Already-connected devices are exposed
 //! without waiting for a button press. Dual-rumble plays when the device
-//! supports force feedback.
+//! supports force feedback. Trigger-rumble plays when that pad's trigger
+//! motors accept an output report. Pose and touches stay empty until a
+//! sample arrives.
+
+use super::hid_pad;
+use super::sense;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -87,10 +92,26 @@ struct Pad {
   axes: Vec<f64>,
   readings: Vec<ButtonReading>,
   dual_rumble: bool,
+  trigger_rumble: bool,
   gilrs_id: Option<gilrs::GamepadId>,
+  vendor: Option<u16>,
+  product: Option<u16>,
+  kind: sense::Kind,
+  hand: String,
+  pose: Option<sense::Pose>,
+  pose_object: Option<v8::Global<v8::Object>>,
+  touches: Vec<sense::Touch>,
+  touch_objects: Vec<v8::Global<v8::Object>>,
+  motion: sense::Filter,
+  device: Option<hid_pad::Device>,
   play_seq: u64,
   playing: Option<Playing>,
-  effect: Option<Effect>,
+  motor: Option<Motor>,
+}
+
+enum Motor {
+  Gilrs(Box<Effect>),
+  Trigger,
 }
 
 struct Store {
@@ -129,9 +150,7 @@ pub fn clear() {
       if let Some(playing) = pad.playing.take() {
         timers.push(playing.timer);
       }
-      if let Some(effect) = pad.effect.take() {
-        let _ = effect.stop();
-      }
+      stop_motor(pad);
     }
     *store = Store {
       slots: Vec::new(),
@@ -162,7 +181,9 @@ pub fn poll(scope: &mut v8::PinScope) -> bool {
   let Some(snaps) = read_devices() else {
     return false;
   };
-  apply_snapshots(scope, snaps)
+  let fired = apply_snapshots(scope, snaps);
+  refresh_hid(scope);
+  fired
 }
 
 pub fn install(scope: &mut v8::PinScope) {
@@ -171,6 +192,7 @@ pub fn install(scope: &mut v8::PinScope) {
   GamepadButton::install(scope);
   GamepadHapticActuator::install(scope);
   GamepadPose::install(scope);
+  GamepadTouch::install(scope);
   GamepadEvent::install(scope);
   let global = scope.get_current_context().global(scope);
   yuzuko_dom::define_event_handlers(
@@ -231,17 +253,52 @@ fn apply_test(
           );
         }
       }
-      // Test pads have no gilrs device. `vibration: true` lists dual-rumble
-      // and runs the promise state machine without a motor.
+      // Test pads have no gilrs device. `vibration` and `triggerRumble`
+      // list those effects and run the promise state machine without a motor.
       let dual_rumble =
         object_flag(scope, record, "vibration").unwrap_or(false);
-      connect_pad(scope, id, mapping, axes, readings, dual_rumble, None);
+      let trigger_rumble =
+        object_flag(scope, record, "triggerRumble").unwrap_or(false);
+      let hand = match hand_field(scope, record)? {
+        Field::Value(hand) => hand,
+        Field::Absent | Field::Clear => String::new(),
+      };
+      let pose = match pose_field(scope, record)? {
+        Field::Value(pose) => Some(pose),
+        Field::Absent | Field::Clear => None,
+      };
+      let touches = match touches_field(scope, record)? {
+        Field::Value(touches) => touches,
+        Field::Absent | Field::Clear => Vec::new(),
+      };
+      connect_pad(
+        scope,
+        Arrival {
+          id,
+          mapping,
+          axes,
+          readings,
+          dual_rumble,
+          trigger_rumble,
+          gilrs_id: None,
+          vendor: None,
+          product: None,
+          kind: sense::Kind::Plain,
+          hand,
+          pose,
+          touches,
+          device: None,
+        },
+      );
       Ok(())
     }
     "update" => {
       let index = object_index(scope, record)?;
       let axes = object_numbers(scope, record, "axes")?;
       let readings = object_buttons(scope, record, "buttons")?;
+      let hand = hand_field(scope, record)?;
+      let pose = pose_field(scope, record)?;
+      let touches = touches_field(scope, record)?;
       let token = token_at(index)
         .ok_or_else(|| OpError::type_("The gamepad index is not connected"))?;
       STORE.with(|slot| {
@@ -255,9 +312,23 @@ fn apply_test(
         if !readings.is_empty() {
           pad.readings = readings;
         }
+        if let Field::Value(hand) = hand {
+          pad.hand = hand;
+        }
+        match pose {
+          Field::Absent => {}
+          Field::Clear => pad.pose = None,
+          Field::Value(pose) => pad.pose = Some(pose),
+        }
+        match touches {
+          Field::Absent => {}
+          Field::Clear => pad.touches.clear(),
+          Field::Value(touches) => pad.touches = touches,
+        }
         pad.timestamp = yuzuko_core::performance_now_ms();
       });
       refresh_buttons(scope, token);
+      sync_views(scope, token);
       Ok(())
     }
     "disconnect" => {
@@ -280,6 +351,8 @@ struct Snapshot {
   axes: Vec<f64>,
   readings: Vec<ButtonReading>,
   dual_rumble: bool,
+  vendor: Option<u16>,
+  product: Option<u16>,
 }
 
 fn read_devices() -> Option<Vec<Snapshot>> {
@@ -365,6 +438,8 @@ fn snapshot(pad: &gilrs::Gamepad) -> Snapshot {
     axes,
     readings,
     dual_rumble: pad.is_ff_supported(),
+    vendor: pad.vendor_id(),
+    product: pad.product_id(),
   }
 }
 
@@ -412,17 +487,46 @@ fn apply_snapshots(scope: &mut v8::PinScope, snaps: Vec<Snapshot>) -> bool {
     if let Some(token) = existing {
       fired |= update_from_snapshot(scope, token, &snap);
     } else {
+      let gid = snap.gid;
+      let kind = match (snap.vendor, snap.product) {
+        (Some(vendor), Some(product)) => sense::kind(vendor, product),
+        _ => sense::Kind::Plain,
+      };
+      let hand = match (snap.vendor, snap.product) {
+        (Some(vendor), Some(product)) => {
+          sense::hand(vendor, product).to_string()
+        }
+        _ => String::new(),
+      };
+      let device = match (snap.vendor, snap.product) {
+        (Some(vendor), Some(product)) if sense::reads_hid(kind) => {
+          hid_pad::Device::open(vendor, product, hid_index(vendor, product))
+        }
+        _ => None,
+      };
+      let trigger_rumble = kind == sense::Kind::DualSense
+        && device.as_ref().is_some_and(|device| device.can_write());
       let token = connect_pad(
         scope,
-        snap.id.clone(),
-        snap.mapping.clone(),
-        snap.axes.clone(),
-        snap.readings.clone(),
-        snap.dual_rumble,
-        Some(snap.gid),
+        Arrival {
+          id: snap.id,
+          mapping: snap.mapping,
+          axes: snap.axes,
+          readings: snap.readings,
+          dual_rumble: snap.dual_rumble,
+          trigger_rumble,
+          gilrs_id: Some(gid),
+          vendor: snap.vendor,
+          product: snap.product,
+          kind,
+          hand,
+          pose: None,
+          touches: Vec::new(),
+          device,
+        },
       );
       STORE.with(|slot| {
-        slot.borrow_mut().gilrs_ids.insert(snap.gid, token);
+        slot.borrow_mut().gilrs_ids.insert(gid, token);
       });
       fired = true;
     }
@@ -454,15 +558,24 @@ fn update_from_snapshot(
   false
 }
 
-fn connect_pad(
-  scope: &mut v8::PinScope,
+struct Arrival {
   id: String,
   mapping: String,
   axes: Vec<f64>,
   readings: Vec<ButtonReading>,
   dual_rumble: bool,
+  trigger_rumble: bool,
   gilrs_id: Option<gilrs::GamepadId>,
-) -> u64 {
+  vendor: Option<u16>,
+  product: Option<u16>,
+  kind: sense::Kind,
+  hand: String,
+  pose: Option<sense::Pose>,
+  touches: Vec<sense::Touch>,
+  device: Option<hid_pad::Device>,
+}
+
+fn connect_pad(scope: &mut v8::PinScope, arrival: Arrival) -> u64 {
   let (token, index) = STORE.with(|slot| {
     let mut store = slot.borrow_mut();
     let token = store.next;
@@ -480,8 +593,8 @@ fn connect_pad(
   let gamepad =
     unsafe { yuzuko_core::op::wrap_instance(scope, Gamepad { token }) };
   let object = v8::Global::new(scope, gamepad);
-  let mut buttons = Vec::with_capacity(readings.len());
-  for index in 0..readings.len() {
+  let mut buttons = Vec::with_capacity(arrival.readings.len());
+  for index in 0..arrival.readings.len() {
     let button = unsafe {
       yuzuko_core::op::wrap_instance(
         scope,
@@ -496,7 +609,8 @@ fn connect_pad(
   let actuator = unsafe {
     yuzuko_core::op::wrap_instance(scope, GamepadHapticActuator { token })
   };
-  let effect_list = effect_names(scope, dual_rumble);
+  let effect_list =
+    effect_names(scope, arrival.dual_rumble, arrival.trigger_rumble);
   STORE.with(|slot| {
     slot.borrow_mut().pads.insert(
       token,
@@ -505,24 +619,138 @@ fn connect_pad(
         buttons,
         actuator: Some(v8::Global::new(scope, actuator)),
         effect_list,
-        id,
+        id: arrival.id,
         index: index as i32,
         connected: true,
         exposed: true,
         timestamp: yuzuko_core::performance_now_ms(),
-        mapping,
-        axes,
-        readings,
-        dual_rumble,
-        gilrs_id,
+        mapping: arrival.mapping,
+        axes: arrival.axes,
+        readings: arrival.readings,
+        dual_rumble: arrival.dual_rumble,
+        trigger_rumble: arrival.trigger_rumble,
+        gilrs_id: arrival.gilrs_id,
+        vendor: arrival.vendor,
+        product: arrival.product,
+        kind: arrival.kind,
+        hand: arrival.hand,
+        pose: arrival.pose,
+        pose_object: None,
+        touches: arrival.touches,
+        touch_objects: Vec::new(),
+        motion: sense::Filter::new(),
+        device: arrival.device,
         play_seq: 0,
         playing: None,
-        effect: None,
+        motor: None,
       },
     );
   });
+  sync_views(scope, token);
   fire(scope, "gamepadconnected", token);
   token
+}
+
+/// How many already-connected pads of this id hold a HID device. The next
+/// open uses that ordinal so two pads of one product follow path order.
+fn hid_index(vendor: u16, product: u16) -> u32 {
+  let count = STORE.with(|slot| {
+    slot
+      .borrow()
+      .pads
+      .values()
+      .filter(|pad| {
+        pad.connected
+          && pad.device.is_some()
+          && pad.vendor == Some(vendor)
+          && pad.product == Some(product)
+      })
+      .count()
+  });
+  u32::try_from(count).unwrap_or(u32::MAX)
+}
+
+fn refresh_hid(scope: &mut v8::PinScope) {
+  let tokens = STORE.with(|slot| {
+    slot
+      .borrow()
+      .pads
+      .iter()
+      .filter(|(_, pad)| pad.connected && pad.device.is_some())
+      .map(|(token, _)| *token)
+      .collect::<Vec<_>>()
+  });
+  for token in tokens {
+    let changed = STORE.with(|slot| {
+      let mut store = slot.borrow_mut();
+      let pad = store.pads.get_mut(&token)?;
+      let kind = pad.kind;
+      let bytes = pad.device.as_mut()?.poll_report()?;
+      let report = sense::parse(kind, &bytes)?;
+      let pose = pad.motion.push(report.motion, std::time::Instant::now());
+      let touches = report.touches;
+      let changed = pad.pose.as_ref() != Some(&pose) || pad.touches != touches;
+      if changed {
+        pad.pose = Some(pose);
+        pad.touches = touches;
+        pad.timestamp = yuzuko_core::performance_now_ms();
+      }
+      Some(changed)
+    });
+    if changed == Some(true) {
+      sync_views(scope, token);
+    }
+  }
+}
+
+fn sync_views(scope: &mut v8::PinScope, token: u64) {
+  let (need_pose, drop_pose, touch_count) = STORE.with(|slot| {
+    let store = slot.borrow();
+    let Some(pad) = store.pads.get(&token) else {
+      return (false, false, None);
+    };
+    let need_pose = pad.pose.is_some() && pad.pose_object.is_none();
+    let drop_pose = pad.pose.is_none() && pad.pose_object.is_some();
+    let touch_count = (pad.touch_objects.len() != pad.touches.len())
+      .then_some(pad.touches.len());
+    (need_pose, drop_pose, touch_count)
+  });
+  let pose_object = need_pose.then(|| {
+    let object =
+      unsafe { yuzuko_core::op::wrap_instance(scope, GamepadPose { token }) };
+    v8::Global::new(scope, object)
+  });
+  let touch_objects = touch_count.map(|count| {
+    let mut objects = Vec::with_capacity(count);
+    for index in 0..count {
+      let object = unsafe {
+        yuzuko_core::op::wrap_instance(
+          scope,
+          GamepadTouch {
+            token,
+            index: index as u32,
+          },
+        )
+      };
+      objects.push(v8::Global::new(scope, object));
+    }
+    objects
+  });
+  STORE.with(|slot| {
+    let mut store = slot.borrow_mut();
+    let Some(pad) = store.pads.get_mut(&token) else {
+      return;
+    };
+    if drop_pose {
+      pad.pose_object = None;
+    }
+    if let Some(object) = pose_object {
+      pad.pose_object = Some(object);
+    }
+    if let Some(objects) = touch_objects {
+      pad.touch_objects = objects;
+    }
+  });
 }
 
 fn disconnect_pad(scope: &mut v8::PinScope, token: u64) -> bool {
@@ -536,6 +764,7 @@ fn disconnect_pad(scope: &mut v8::PinScope, token: u64) -> bool {
       return false;
     }
     pad.connected = false;
+    pad.device = None;
     pad.timestamp = yuzuko_core::performance_now_ms();
     pad.exposed
   });
@@ -783,6 +1012,233 @@ fn object_flag(
   Some(value.boolean_value(scope))
 }
 
+enum Field<T> {
+  Absent,
+  Clear,
+  Value(T),
+}
+
+fn named<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  object: v8::Local<'_, v8::Object>,
+  name: &str,
+) -> Option<v8::Local<'s, v8::Value>> {
+  object.get(scope, v8::String::new(scope, name).unwrap().into())
+}
+
+fn hand_field(
+  scope: &mut v8::PinScope,
+  object: v8::Local<v8::Object>,
+) -> Result<Field<String>, OpError> {
+  let Some(value) = named(scope, object, "hand") else {
+    return Ok(Field::Absent);
+  };
+  if value.is_undefined() {
+    return Ok(Field::Absent);
+  }
+  if !value.is_string() {
+    return Err(OpError::type_("The gamepad hand is invalid"));
+  }
+  let Some(text) = value.to_string(scope) else {
+    return Err(OpError::type_("The gamepad hand is invalid"));
+  };
+  let text = text.to_rust_string_lossy(scope);
+  match text.as_str() {
+    "" | "left" | "right" => Ok(Field::Value(text)),
+    _ => Err(OpError::type_("The gamepad hand is invalid")),
+  }
+}
+
+fn pose_field(
+  scope: &mut v8::PinScope,
+  object: v8::Local<v8::Object>,
+) -> Result<Field<sense::Pose>, OpError> {
+  let Some(value) = named(scope, object, "pose") else {
+    return Ok(Field::Absent);
+  };
+  if value.is_undefined() {
+    return Ok(Field::Absent);
+  }
+  if value.is_null() {
+    return Ok(Field::Clear);
+  }
+  if !value.is_object() || value.is_array() {
+    return Err(OpError::type_("The gamepad pose is invalid"));
+  }
+  let Ok(record) = v8::Local::<v8::Object>::try_from(value) else {
+    return Err(OpError::type_("The gamepad pose is invalid"));
+  };
+  Ok(Field::Value(parse_pose(scope, record)?))
+}
+
+fn parse_pose(
+  scope: &mut v8::PinScope,
+  object: v8::Local<v8::Object>,
+) -> Result<sense::Pose, OpError> {
+  let orientation =
+    vector_field(scope, object, "orientation", "The gamepad pose is invalid")?;
+  let position =
+    vector_field(scope, object, "position", "The gamepad pose is invalid")?;
+  let angular_velocity = vector_field(
+    scope,
+    object,
+    "angularVelocity",
+    "The gamepad pose is invalid",
+  )?;
+  let linear_velocity = vector_field(
+    scope,
+    object,
+    "linearVelocity",
+    "The gamepad pose is invalid",
+  )?;
+  let angular_acceleration = vector_field(
+    scope,
+    object,
+    "angularAcceleration",
+    "The gamepad pose is invalid",
+  )?;
+  let linear_acceleration = vector_field(
+    scope,
+    object,
+    "linearAcceleration",
+    "The gamepad pose is invalid",
+  )?;
+  Ok(sense::Pose {
+    has_orientation: object_flag(scope, object, "hasOrientation")
+      .unwrap_or(orientation.is_some()),
+    has_position: object_flag(scope, object, "hasPosition")
+      .unwrap_or(position.is_some()),
+    orientation,
+    position,
+    angular_velocity,
+    linear_velocity,
+    angular_acceleration,
+    linear_acceleration,
+  })
+}
+
+fn touches_field(
+  scope: &mut v8::PinScope,
+  object: v8::Local<v8::Object>,
+) -> Result<Field<Vec<sense::Touch>>, OpError> {
+  let Some(value) = named(scope, object, "touches") else {
+    return Ok(Field::Absent);
+  };
+  if value.is_undefined() {
+    return Ok(Field::Absent);
+  }
+  if value.is_null() {
+    return Ok(Field::Clear);
+  }
+  let Ok(list) = v8::Local::<v8::Array>::try_from(value) else {
+    return Err(OpError::type_("The gamepad touch is invalid"));
+  };
+  if list.length() == 0 {
+    return Ok(Field::Clear);
+  }
+  let mut touches = Vec::with_capacity(list.length() as usize);
+  for index in 0..list.length() {
+    let Some(item) = list.get_index(scope, index) else {
+      return Err(OpError::type_("The gamepad touch is invalid"));
+    };
+    if !item.is_object() || item.is_array() {
+      return Err(OpError::type_("The gamepad touch is invalid"));
+    }
+    let Ok(record) = v8::Local::<v8::Object>::try_from(item) else {
+      return Err(OpError::type_("The gamepad touch is invalid"));
+    };
+    touches.push(parse_touch(scope, record)?);
+  }
+  Ok(Field::Value(touches))
+}
+
+fn parse_touch(
+  scope: &mut v8::PinScope,
+  object: v8::Local<v8::Object>,
+) -> Result<sense::Touch, OpError> {
+  let touch_id =
+    whole_number(scope, object, "touchId", "The gamepad touch is invalid")?
+      .unwrap_or(0);
+  let surface_id =
+    whole_number(scope, object, "surfaceId", "The gamepad touch is invalid")?
+      .unwrap_or(0);
+  let position =
+    vector_field(scope, object, "position", "The gamepad touch is invalid")?;
+  let Some([x, y]) = position else {
+    return Err(OpError::type_("The gamepad touch is invalid"));
+  };
+  let surface =
+    vector_field(scope, object, "surface", "The gamepad touch is invalid")?;
+  let (width, height, has_surface) = match surface {
+    Some([width, height]) => (width, height, true),
+    None => (0.0, 0.0, false),
+  };
+  Ok(sense::Touch {
+    touch_id,
+    surface_id,
+    x,
+    y,
+    width,
+    height,
+    has_surface,
+  })
+}
+
+fn vector_field<const N: usize>(
+  scope: &mut v8::PinScope,
+  object: v8::Local<v8::Object>,
+  name: &str,
+  message: &'static str,
+) -> Result<Option<[f32; N]>, OpError> {
+  let Some(value) = named(scope, object, name) else {
+    return Ok(None);
+  };
+  if value.is_undefined() || value.is_null() {
+    return Ok(None);
+  }
+  let Ok(list) = v8::Local::<v8::Array>::try_from(value) else {
+    return Err(OpError::type_(message));
+  };
+  if list.length() != N as u32 {
+    return Err(OpError::type_(message));
+  }
+  let mut out = [0.0f32; N];
+  for (index, slot) in out.iter_mut().enumerate() {
+    let Some(item) = list.get_index(scope, index as u32) else {
+      return Err(OpError::type_(message));
+    };
+    let Some(number) = item.number_value(scope) else {
+      return Err(OpError::type_(message));
+    };
+    if !number.is_finite() {
+      return Err(OpError::type_(message));
+    }
+    *slot = number as f32;
+  }
+  Ok(Some(out))
+}
+
+fn whole_number(
+  scope: &mut v8::PinScope,
+  object: v8::Local<v8::Object>,
+  name: &str,
+  message: &'static str,
+) -> Result<Option<u32>, OpError> {
+  let Some(value) = named(scope, object, name) else {
+    return Ok(None);
+  };
+  if value.is_undefined() || value.is_null() {
+    return Ok(None);
+  }
+  let Some(number) = value.number_value(scope) else {
+    return Err(OpError::type_(message));
+  };
+  if !number.is_finite() || number < 0.0 || number > f64::from(u32::MAX) {
+    return Err(OpError::type_(message));
+  }
+  Ok(Some(number.trunc() as u32))
+}
+
 fn frozen_strings<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   values: &[&str],
@@ -799,8 +1255,14 @@ fn frozen_strings<'s>(
 fn effect_names(
   scope: &mut v8::PinScope,
   dual_rumble: bool,
+  trigger_rumble: bool,
 ) -> v8::Global<v8::Value> {
-  let names: &[&str] = if dual_rumble { &["dual-rumble"] } else { &[] };
+  let names: &[&str] = match (dual_rumble, trigger_rumble) {
+    (true, true) => &["dual-rumble", "trigger-rumble"],
+    (true, false) => &["dual-rumble"],
+    (false, true) => &["trigger-rumble"],
+    (false, false) => &[],
+  };
   let array = frozen_strings(scope, names);
   let value: v8::Local<v8::Value> = array.into();
   v8::Global::new(scope, value)
@@ -973,7 +1435,15 @@ impl Gamepad {
 
   #[getter]
   fn touches(&self, scope: &mut v8::PinScope) -> Js {
-    let array = frozen_objects(scope, &[]);
+    let touches = STORE.with(|slot| {
+      slot
+        .borrow()
+        .pads
+        .get(&self.token)
+        .map(|pad| pad.touch_objects.clone())
+        .unwrap_or_default()
+    });
+    let array = frozen_objects(scope, &touches);
     js_array(scope, array)
   }
 
@@ -995,7 +1465,14 @@ impl Gamepad {
 
   #[getter]
   fn hand(&self) -> String {
-    String::new()
+    STORE.with(|slot| {
+      slot
+        .borrow()
+        .pads
+        .get(&self.token)
+        .map(|pad| pad.hand.clone())
+        .unwrap_or_default()
+    })
   }
 
   #[getter]
@@ -1014,8 +1491,19 @@ impl Gamepad {
 
   #[getter]
   fn pose(&self, scope: &mut v8::PinScope) -> Js {
-    let _ = self;
-    js_null(scope)
+    let pose = STORE.with(|slot| {
+      slot.borrow().pads.get(&self.token).and_then(|pad| {
+        pad.pose?;
+        pad
+          .pose_object
+          .as_ref()
+          .map(|object| v8::Local::new(scope, object))
+      })
+    });
+    match pose {
+      Some(pose) => js_object(scope, pose),
+      None => js_null(scope),
+    }
   }
 }
 
@@ -1078,6 +1566,8 @@ struct EffectParams {
   duration_ms: u64,
   strong: f64,
   weak: f64,
+  left_trigger: f64,
+  right_trigger: f64,
 }
 
 fn disconnected(scope: &mut v8::PinScope) -> Js {
@@ -1188,6 +1678,8 @@ fn effect_parameters(
       duration_ms: 0,
       strong: 0.0,
       weak: 0.0,
+      left_trigger: 0.0,
+      right_trigger: 0.0,
     });
   };
   let Ok(object) = v8::Local::<v8::Object>::try_from(value) else {
@@ -1198,15 +1690,21 @@ fn effect_parameters(
   let strong =
     dictionary_unit(scope, object, "strongMagnitude")?.unwrap_or(0.0);
   let weak = dictionary_unit(scope, object, "weakMagnitude")?.unwrap_or(0.0);
-  if kind == EffectKind::Trigger {
-    let _ = dictionary_unit(scope, object, "leftTrigger")?.unwrap_or(0.0);
-    let _ = dictionary_unit(scope, object, "rightTrigger")?.unwrap_or(0.0);
-  }
+  let (left_trigger, right_trigger) = if kind == EffectKind::Trigger {
+    (
+      dictionary_unit(scope, object, "leftTrigger")?.unwrap_or(0.0),
+      dictionary_unit(scope, object, "rightTrigger")?.unwrap_or(0.0),
+    )
+  } else {
+    (0.0, 0.0)
+  };
   Ok(EffectParams {
     delay_ms,
     duration_ms,
     strong,
     weak,
+    left_trigger,
+    right_trigger,
   })
 }
 
@@ -1252,15 +1750,15 @@ fn dictionary_number(
 }
 
 fn effect_supported(token: u64, kind: EffectKind) -> bool {
-  if kind != EffectKind::Dual {
-    return false;
-  }
   STORE.with(|slot| {
     slot
       .borrow()
       .pads
       .get(&token)
-      .is_some_and(|pad| pad.dual_rumble)
+      .is_some_and(|pad| match kind {
+        EffectKind::Dual => pad.dual_rumble,
+        EffectKind::Trigger => pad.trigger_rumble,
+      })
   })
 }
 
@@ -1284,15 +1782,23 @@ fn start_effect(
   let (delay_ms, duration_ms) =
     clamp_effect(params.delay_ms, params.duration_ms);
   let (resolver, promise) = open_promise(scope);
-  let uploaded = start_motors(
-    token,
-    motor_magnitude(params.strong),
-    motor_magnitude(params.weak),
-    delay_ms as u32,
-    duration_ms as u32,
-  );
-  let effect = match uploaded {
-    Ok(effect) => effect,
+  let uploaded = match kind {
+    EffectKind::Dual => start_motors(
+      token,
+      motor_magnitude(params.strong),
+      motor_magnitude(params.weak),
+      delay_ms as u32,
+      duration_ms as u32,
+    ),
+    EffectKind::Trigger => start_triggers(
+      token,
+      params.left_trigger,
+      params.right_trigger,
+      duration_ms as u32,
+    ),
+  };
+  let motor = match uploaded {
+    Ok(motor) => motor,
     Err(()) => {
       reject_resolver(
         scope,
@@ -1304,7 +1810,7 @@ fn start_effect(
     }
   };
   let Some(generation) = next_generation(token) else {
-    if let Some(effect) = effect {
+    if let Some(Motor::Gilrs(effect)) = motor {
       let _ = effect.stop();
     }
     reject_resolver(
@@ -1319,7 +1825,7 @@ fn start_effect(
     Duration::from_millis(delay_ms + duration_ms),
     move |scope| complete_playing(scope, token, generation),
   );
-  if !store_playing(token, generation, resolver.clone(), timer, effect) {
+  if !store_playing(token, generation, resolver.clone(), timer, motor) {
     yuzuko_core::cancel_host(timer);
     reject_resolver(
       scope,
@@ -1345,12 +1851,12 @@ fn store_playing(
   generation: u64,
   resolver: v8::Global<v8::PromiseResolver>,
   timer: i32,
-  effect: Option<Effect>,
+  motor: Option<Motor>,
 ) -> bool {
   STORE.with(|slot| {
     let mut store = slot.borrow_mut();
     let Some(pad) = store.pads.get_mut(&token) else {
-      if let Some(effect) = effect {
+      if let Some(Motor::Gilrs(effect)) = motor {
         let _ = effect.stop();
       }
       return false;
@@ -1360,7 +1866,7 @@ fn store_playing(
       resolver,
       timer,
     });
-    pad.effect = effect;
+    pad.motor = motor;
     true
   })
 }
@@ -1377,41 +1883,91 @@ fn complete_playing(scope: &mut v8::PinScope, token: u64, generation: u64) {
       return None;
     }
     let playing = pad.playing.take()?;
-    let effect = pad.effect.take();
-    Some((playing.resolver, effect))
+    stop_motor(pad);
+    Some(playing.resolver)
   });
-  let Some((resolver, effect)) = taken else {
+  let Some(resolver) = taken else {
     return;
   };
-  if let Some(effect) = effect {
-    let _ = effect.stop();
-  }
   resolve_resolver(scope, resolver, "complete");
 }
 
 fn preempt_playing(token: u64) {
-  let Some((resolver, timer, effect)) = take_playing(token) else {
+  let Some((resolver, timer)) = take_playing(token) else {
     return;
   };
   yuzuko_core::cancel_host(timer);
-  if let Some(effect) = effect {
-    let _ = effect.stop();
-  }
   yuzuko_core::enqueue(move |scope| {
     resolve_resolver(scope, resolver, "preempted");
   });
 }
 
-fn take_playing(
-  token: u64,
-) -> Option<(v8::Global<v8::PromiseResolver>, i32, Option<Effect>)> {
+fn take_playing(token: u64) -> Option<(v8::Global<v8::PromiseResolver>, i32)> {
   STORE.with(|slot| {
     let mut store = slot.borrow_mut();
     let pad = store.pads.get_mut(&token)?;
     let playing = pad.playing.take()?;
-    let effect = pad.effect.take();
-    Some((playing.resolver, playing.timer, effect))
+    stop_motor(pad);
+    Some((playing.resolver, playing.timer))
   })
+}
+
+fn stop_motor(pad: &mut Pad) {
+  match pad.motor.take() {
+    Some(Motor::Gilrs(effect)) => {
+      let _ = effect.stop();
+    }
+    Some(Motor::Trigger) => {
+      let Some(device) = pad.device.as_mut() else {
+        return;
+      };
+      let seq = device.next_seq();
+      let report = sense::trigger_report(device.bus(), 0.0, 0.0, seq);
+      let _ = device.write_report(&report);
+    }
+    None => {}
+  }
+}
+
+/// A missing device is a test pad: the promise still settles, and no report
+/// is written. Trigger magnitudes stay off the dual-rumble motors.
+fn start_triggers(
+  token: u64,
+  left: f64,
+  right: f64,
+  duration_ms: u32,
+) -> Result<Option<Motor>, ()> {
+  if duration_ms == 0 || (left == 0.0 && right == 0.0) {
+    return Ok(None);
+  }
+  enum Wrote {
+    Missing,
+    Idle,
+    Sent,
+    Failed,
+  }
+  let wrote = STORE.with(|slot| {
+    let mut store = slot.borrow_mut();
+    let Some(pad) = store.pads.get_mut(&token) else {
+      return Wrote::Missing;
+    };
+    let Some(device) = pad.device.as_mut() else {
+      return Wrote::Idle;
+    };
+    let seq = device.next_seq();
+    let bus = device.bus();
+    let report = sense::trigger_report(bus, left as f32, right as f32, seq);
+    if device.write_report(&report) {
+      Wrote::Sent
+    } else {
+      Wrote::Failed
+    }
+  });
+  match wrote {
+    Wrote::Missing | Wrote::Failed => Err(()),
+    Wrote::Idle => Ok(None),
+    Wrote::Sent => Ok(Some(Motor::Trigger)),
+  }
 }
 
 /// `EffectBuilder` repeats forever unless `Repeat::For` is set. A
@@ -1423,7 +1979,7 @@ fn start_motors(
   weak: u16,
   delay_ms: u32,
   duration_ms: u32,
-) -> Result<Option<Effect>, ()> {
+) -> Result<Option<Motor>, ()> {
   if duration_ms == 0 || (strong == 0 && weak == 0) {
     return Ok(None);
   }
@@ -1463,7 +2019,7 @@ fn start_motors(
       .finish(gilrs)
       .map_err(|_| ())?;
     effect.play().map_err(|_| ())?;
-    Ok(Some(effect))
+    Ok(Some(Motor::Gilrs(Box::new(effect))))
   })
 }
 
@@ -1543,7 +2099,9 @@ impl GamepadHapticActuator {
   }
 }
 
-pub struct GamepadPose;
+pub struct GamepadPose {
+  token: u64,
+}
 
 unsafe impl v8::cppgc::GarbageCollected for GamepadPose {
   fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
@@ -1562,49 +2120,157 @@ impl GamepadPose {
 
   #[getter]
   fn has_orientation(&self) -> bool {
-    false
+    pose_sample(self.token).is_some_and(|pose| pose.has_orientation)
   }
 
   #[getter]
   fn has_position(&self) -> bool {
-    false
+    pose_sample(self.token).is_some_and(|pose| pose.has_position)
   }
 
   #[getter]
   fn position(&self, scope: &mut v8::PinScope) -> Js {
-    let _ = self;
-    js_null(scope)
+    js_vec3(
+      scope,
+      pose_sample(self.token).and_then(|pose| pose.position),
+    )
   }
 
   #[getter]
   fn linear_velocity(&self, scope: &mut v8::PinScope) -> Js {
-    let _ = self;
-    js_null(scope)
+    js_vec3(
+      scope,
+      pose_sample(self.token).and_then(|pose| pose.linear_velocity),
+    )
   }
 
   #[getter]
   fn linear_acceleration(&self, scope: &mut v8::PinScope) -> Js {
-    let _ = self;
-    js_null(scope)
+    js_vec3(
+      scope,
+      pose_sample(self.token).and_then(|pose| pose.linear_acceleration),
+    )
   }
 
   #[getter]
   fn orientation(&self, scope: &mut v8::PinScope) -> Js {
-    let _ = self;
-    js_null(scope)
+    match pose_sample(self.token).and_then(|pose| pose.orientation) {
+      Some(values) => js_f32(scope, &values),
+      None => js_null(scope),
+    }
   }
 
   #[getter]
   fn angular_velocity(&self, scope: &mut v8::PinScope) -> Js {
-    let _ = self;
-    js_null(scope)
+    js_vec3(
+      scope,
+      pose_sample(self.token).and_then(|pose| pose.angular_velocity),
+    )
   }
 
   #[getter]
   fn angular_acceleration(&self, scope: &mut v8::PinScope) -> Js {
-    let _ = self;
-    js_null(scope)
+    js_vec3(
+      scope,
+      pose_sample(self.token).and_then(|pose| pose.angular_acceleration),
+    )
   }
+}
+
+fn pose_sample(token: u64) -> Option<sense::Pose> {
+  STORE.with(|slot| slot.borrow().pads.get(&token).and_then(|pad| pad.pose))
+}
+
+fn js_vec3(scope: &mut v8::PinScope, values: Option<[f32; 3]>) -> Js {
+  match values {
+    Some(values) => js_f32(scope, &values),
+    None => js_null(scope),
+  }
+}
+
+fn js_f32(scope: &mut v8::PinScope, values: &[f32]) -> Js {
+  let mut bytes = Vec::with_capacity(values.len() * 4);
+  for value in values {
+    bytes.extend_from_slice(&value.to_le_bytes());
+  }
+  match yuzuko_core::float32_array(scope, bytes) {
+    Some(array) => {
+      let value: v8::Local<v8::Value> = array.into();
+      Js(v8::Global::new(scope, value))
+    }
+    None => js_null(scope),
+  }
+}
+
+pub struct GamepadTouch {
+  token: u64,
+  index: u32,
+}
+
+unsafe impl v8::cppgc::GarbageCollected for GamepadTouch {
+  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
+
+  fn get_name(&self) -> &'static std::ffi::CStr {
+    c"GamepadTouch"
+  }
+}
+
+#[op]
+impl GamepadTouch {
+  #[constructor]
+  fn new() -> Result<Self, OpError> {
+    Err(OpError::type_("Illegal constructor"))
+  }
+
+  #[getter]
+  fn touch_id(&self) -> u32 {
+    touch_at(self.token, self.index)
+      .map(|touch| touch.touch_id)
+      .unwrap_or(0)
+  }
+
+  #[getter]
+  fn surface_id(&self) -> u32 {
+    touch_at(self.token, self.index)
+      .map(|touch| touch.surface_id)
+      .unwrap_or(0)
+  }
+
+  #[getter]
+  fn position(&self, scope: &mut v8::PinScope) -> Js {
+    match touch_at(self.token, self.index) {
+      Some(touch) => js_f32(scope, &[touch.x, touch.y]),
+      None => js_f32(scope, &[0.0, 0.0]),
+    }
+  }
+
+  #[getter]
+  fn surface_dimensions(&self, scope: &mut v8::PinScope) -> Js {
+    let Some(touch) = touch_at(self.token, self.index) else {
+      return js_null(scope);
+    };
+    if !touch.has_surface {
+      return js_null(scope);
+    }
+    let rect = yuzuko_dom::dom_rect_readonly(
+      scope,
+      0.0,
+      0.0,
+      f64::from(touch.width),
+      f64::from(touch.height),
+    );
+    js_object(scope, rect)
+  }
+}
+
+fn touch_at(token: u64, index: u32) -> Option<sense::Touch> {
+  STORE.with(|slot| {
+    slot
+      .borrow()
+      .pads
+      .get(&token)
+      .and_then(|pad| pad.touches.get(index as usize).copied())
+  })
 }
 
 #[repr(C)]

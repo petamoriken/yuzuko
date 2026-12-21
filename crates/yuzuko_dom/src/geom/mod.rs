@@ -6,6 +6,21 @@ mod matrix;
 
 pub use matrix::{DomMatrix, Matrix, read_canvas_transform};
 
+pub fn dom_rect_readonly<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  x: f64,
+  y: f64,
+  width: f64,
+  height: f64,
+) -> v8::Local<'s, v8::Object> {
+  unsafe {
+    yuzuko_core::op::wrap_instance(
+      scope,
+      geometry::DomRectReadOnly::at(x, y, width, height),
+    )
+  }
+}
+
 pub(crate) fn register_clone() {
   geometry::register_clone();
   matrix::register_clone();
