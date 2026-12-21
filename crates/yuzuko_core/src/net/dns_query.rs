@@ -878,10 +878,11 @@ fn windows_service(host: &str, qtype: u16) -> Result<Vec<ServiceBinding>, ()> {
   while !record.is_null() {
     let current = unsafe { &*record };
     let section = unsafe { current.Flags.DW } & 0b11;
-    if section == 1 && current.wType == qtype {
-      if let Some(binding) = windows_binding(current) {
-        found.push(binding);
-      }
+    if section == 1
+      && current.wType == qtype
+      && let Some(binding) = windows_binding(current)
+    {
+      found.push(binding);
     }
     record = current.pNext;
   }
@@ -1458,16 +1459,14 @@ mod tests {
         pbSvcParamValue: [0xab],
       };
     let mut params: [DNS_SVCB_PARAM; 4] = unsafe { std::mem::zeroed() };
-    unsafe {
-      params[0].wSvcParamKey = 1;
-      params[0].Anonymous.pAlpn = (&raw const alpn).cast_mut();
-      params[1].wSvcParamKey = 3;
-      params[1].Anonymous.wPort = 443;
-      params[2].wSvcParamKey = 4;
-      params[2].Anonymous.pIpv4Hints = (&raw const hints).cast_mut();
-      params[3].wSvcParamKey = 5;
-      params[3].Anonymous.pUnknown = (&raw mut unknown).cast();
-    }
+    params[0].wSvcParamKey = 1;
+    params[0].Anonymous.pAlpn = (&raw const alpn).cast_mut();
+    params[1].wSvcParamKey = 3;
+    params[1].Anonymous.wPort = 443;
+    params[2].wSvcParamKey = 4;
+    params[2].Anonymous.pIpv4Hints = (&raw const hints).cast_mut();
+    params[3].wSvcParamKey = 5;
+    params[3].Anonymous.pUnknown = (&raw mut unknown).cast();
     let owner = c"h3.invalid";
     let target = c".";
     let (_buffer, record) = windows_record(0);
