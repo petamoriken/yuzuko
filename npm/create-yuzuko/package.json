@@ -8,6 +8,7 @@
   },
   "files": [
     "bin/create-yuzuko.js",
+    "templates",
     "README.md"
   ],
   "publishConfig": {

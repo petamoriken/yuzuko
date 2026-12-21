@@ -25,8 +25,7 @@
     "noUnusedLocals": true,
     "noUnusedParameters": true,
     "isolatedModules": true,
-    "esModuleInterop": true,
     "skipLibCheck": true
   },
-  "exclude": ["node_modules", "target", "tools", "tests/wpt", "tests/webgpu/suite", "tests/webgl/suite"]
+  "exclude": ["node_modules", "target", "tools", "npm", "tests/wpt", "tests/webgpu/suite", "tests/webgl/suite"]
 }

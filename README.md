@@ -28,9 +28,10 @@ A published build includes windows and input, Canvas 2D, WebGPU, WebGL, images, 
 ```sh
 npm create yuzuko
 npm create yuzuko my-app
+npm create yuzuko my-app -- --template webgl
 ```
 
-`create-yuzuko` writes `package.json`, `tsconfig.json`, `main.ts`, `main_test.ts`, and `src/window.ts`. `src/window.ts` opens a window. `main.ts` prepares its 2d context and draws one frame with `requestAnimationFrame`. A directory argument creates that directory. `npm install` installs `@yuzuko/cli`, `@yuzuko/types`, and TypeScript 7.1.2. `npm start` runs `main.ts`. `npm run dev` runs it with `--watch-hmr`. Saving `main.ts` redraws and leaves the window in place. `npm test` runs `Yuzuko.test`. `npm run check` typechecks the project. An existing project file, or a `src` path that is not a directory, is left in place.
+`create-yuzuko` asks for a project name and a template when the terminal can ask. The templates are Canvas 2D (`canvas-2d`), WebGL (`webgl`), and WebGPU (`webgpu`). `--template` selects one without asking. Without a question, the command uses the current directory and Canvas 2D. Each template writes `package.json`, `tsconfig.json`, `main.ts`, `main_test.ts`, and `src/window.ts`. The WebGL and WebGPU templates also write shader source and `src/triangle.ts`. `src/window.ts` opens a window. `main.ts` draws one frame with `requestAnimationFrame`. Canvas 2D prepares a 2d context. WebGL and WebGPU load the shader with `{ type: "text" }`, prepare the draw before that frame, and the frame clears the surface and draws a white triangle. A directory argument creates that directory. `npm install` installs `@yuzuko/cli`, `@yuzuko/types`, and TypeScript 7.1.2. `npm start` runs `main.ts`. `npm run dev` runs it with `--watch-hmr`. Saving `main.ts` redraws and leaves the window in place. `npm test` runs `Yuzuko.test`. `npm run check` typechecks the project. An existing project file, or a `src` path that is not a directory, is left in place.
 
 ## Install
 

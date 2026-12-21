@@ -2,109 +2,27 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import readline from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-export const PROJECT_FILES = [
-  "package.json",
-  "tsconfig.json",
-  "main.ts",
-  "main_test.ts",
-  "src/window.ts",
+export const TEMPLATES = [
+  { id: "canvas-2d", title: "Canvas 2D" },
+  { id: "webgl", title: "WebGL" },
+  { id: "webgpu", title: "WebGPU" },
 ];
 
-const TYPESCRIPT_VERSION = "7.1.2";
+export const DEFAULT_DIRECTORY = "yuzuko-app";
 
-const MAIN_TS = `// src/window.ts creates the window. Saving this file keeps it.
-import { window } from "./src/window.ts";
+const DEFAULT_TEMPLATE = "canvas-2d";
 
-const context = window.surface.getContext("2d");
-if (context === null) {
-  throw new Error("The 2d context is unavailable.");
-}
-const ratio = window.devicePixelRatio;
-context.setTransform(ratio, 0, 0, ratio, 0, 0);
-
-export function paint(
-  ctx: OffscreenCanvasRenderingContext2D,
-  width: number,
-  height: number,
-): void {
-  ctx.fillStyle = "#141820";
-  ctx.fillRect(0, 0, width, height);
-  ctx.fillStyle = "#f4f0e6";
-  ctx.font = "64px sans-serif";
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText("Hello, Yuzuko!", width / 2, height / 2);
+export class PromptCancelled extends Error {
+  constructor() {
+    super("Operation cancelled.");
+    this.name = "PromptCancelled";
+  }
 }
 
-window.requestAnimationFrame(() => {
-  paint(context, window.innerWidth, window.innerHeight);
-});
-`;
-
-const WINDOW_TS = `export const window = new Yuzuko.Window({
-  title: "Yuzuko",
-  width: 720,
-  height: 420,
-});
-
-window.addEventListener("keydown", (event) => {
-  if (event.code === "Escape") {
-    window.close();
-  }
-});
-`;
-
-const MAIN_TEST_TS = `import { window } from "./src/window.ts";
-import { paint } from "./main.ts";
-
-// Importing main.ts opens the window. Close it so the test run can finish.
-window.close();
-
-Yuzuko.test("paint", () => {
-  const canvas = new OffscreenCanvas(720, 420);
-  const ctx = canvas.getContext("2d");
-  if (ctx === null) {
-    throw new Error("The 2d context is unavailable.");
-  }
-  paint(ctx, canvas.width, canvas.height);
-  const pixel = ctx.getImageData(0, 0, 1, 1).data;
-  const [red, green, blue, alpha] = pixel;
-  if (red !== 20 || green !== 24 || blue !== 32 || alpha !== 255) {
-    throw new Error("background");
-  }
-});
-`;
-
-const TSCONFIG = {
-  compilerOptions: {
-    lib: ["ESNext"],
-    target: "ESNext",
-    module: "ESNext",
-    moduleResolution: "bundler",
-    moduleDetection: "force",
-    allowImportingTsExtensions: true,
-    noEmit: true,
-    types: ["@yuzuko/types"],
-    strict: true,
-    allowUnusedLabels: false,
-    allowUnreachableCode: false,
-    exactOptionalPropertyTypes: true,
-    noFallthroughCasesInSwitch: true,
-    noImplicitOverride: true,
-    noImplicitReturns: true,
-    noPropertyAccessFromIndexSignature: true,
-    noUncheckedIndexedAccess: true,
-    noUncheckedSideEffectImports: true,
-    noUnusedLocals: true,
-    noUnusedParameters: true,
-    verbatimModuleSyntax: true,
-    isolatedModules: true,
-    skipLibCheck: true,
-  },
-  include: ["main.ts", "main_test.ts", "src"],
-};
+class UsageError extends Error {}
 
 export function packageName(directoryName) {
   let name = directoryName
@@ -126,31 +44,68 @@ export function dependencyRange(version) {
   return `^${version}`;
 }
 
-export function projectFiles(name, version) {
+function packageDirectory() {
+  return path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+}
+
+function templateIds() {
+  return TEMPLATES.map((template) => template.id).join(", ");
+}
+
+function templateRoot(id) {
+  if (!TEMPLATES.some((template) => template.id === id)) {
+    throw new Error(`Unknown template "${id}". Templates: ${templateIds()}.`);
+  }
+  const root = path.join(packageDirectory(), "templates", id);
+  if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) {
+    throw new Error(`The ${id} template is missing.`);
+  }
+  return root;
+}
+
+function listFiles(root, relative = "") {
+  const entries = fs.readdirSync(path.join(root, relative), {
+    withFileTypes: true,
+  });
+  const files = [];
+  for (const entry of entries) {
+    // Finder writes .DS_Store beside the templates.
+    if (entry.name.startsWith(".")) continue;
+    const name = relative === "" ? entry.name : `${relative}/${entry.name}`;
+    if (entry.isDirectory()) {
+      files.push(...listFiles(root, name));
+    } else if (entry.isFile()) {
+      files.push(name);
+    }
+  }
+  return files;
+}
+
+function renderManifest(text, name, version) {
+  const manifest = JSON.parse(text);
+  manifest.name = name;
   const range = dependencyRange(version);
-  const manifest = {
-    name,
-    private: true,
-    type: "module",
-    scripts: {
-      start: "yuzuko run main.ts",
-      dev: "yuzuko run --watch-hmr main.ts",
-      test: "yuzuko test",
-      check: "tsc",
-    },
-    devDependencies: {
-      "@yuzuko/cli": range,
-      "@yuzuko/types": range,
-      typescript: TYPESCRIPT_VERSION,
-    },
-  };
-  return {
-    "package.json": `${JSON.stringify(manifest, null, 2)}\n`,
-    "tsconfig.json": `${JSON.stringify(TSCONFIG, null, 2)}\n`,
-    "main.ts": MAIN_TS,
-    "main_test.ts": MAIN_TEST_TS,
-    "src/window.ts": WINDOW_TS,
-  };
+  if (manifest.devDependencies == null) {
+    throw new Error("The template package.json has no devDependencies.");
+  }
+  manifest.devDependencies["@yuzuko/cli"] = range;
+  manifest.devDependencies["@yuzuko/types"] = range;
+  return `${JSON.stringify(manifest, null, 2)}\n`;
+}
+
+export function projectFiles(name, version, template = DEFAULT_TEMPLATE) {
+  const root = templateRoot(template);
+  const files = {};
+  for (const relative of listFiles(root).sort()) {
+    const text = fs.readFileSync(path.join(root, relative), "utf8");
+    files[relative] = relative === "package.json"
+      ? renderManifest(text, name, version)
+      : text;
+  }
+  if (files["package.json"] == null) {
+    throw new Error(`The ${template} template has no package.json.`);
+  }
+  return files;
 }
 
 export function runtimeVersion(packageJsonText, cargoText) {
@@ -167,10 +122,6 @@ export function runtimeVersion(packageJsonText, cargoText) {
   throw new Error("create-yuzuko has no version.");
 }
 
-function packageDirectory() {
-  return path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-}
-
 // Repository package.json leaves version unset until publish.
 function readInstalledVersion() {
   const root = packageDirectory();
@@ -182,13 +133,20 @@ function readInstalledVersion() {
   return runtimeVersion(packageJson, cargoText);
 }
 
-export function occupiedFiles(directory) {
-  const found = PROJECT_FILES.filter((name) =>
-    fs.existsSync(path.join(directory, name))
-  );
-  const src = path.join(directory, "src");
-  if (fs.existsSync(src) && !fs.statSync(src).isDirectory()) {
-    found.push("src");
+export function occupiedFiles(directory, relativePaths) {
+  const found = [];
+  for (const relative of relativePaths) {
+    const parts = relative.split("/");
+    let current = directory;
+    for (let index = 0; index < parts.length; index += 1) {
+      current = path.join(current, parts[index]);
+      if (!fs.existsSync(current)) break;
+      const last = index === parts.length - 1;
+      if (last || !fs.statSync(current).isDirectory()) {
+        found.push(parts.slice(0, index + 1).join("/"));
+        break;
+      }
+    }
   }
   return found;
 }
@@ -198,18 +156,29 @@ export function commandPath(relative) {
   return `"${relative.replaceAll("\"", "\\\"")}"`;
 }
 
-export function createProject(directory, version) {
+function formatDirectory(value) {
+  const trimmed = value.trim().replace(/\/+$/u, "");
+  return trimmed === "" ? "." : trimmed;
+}
+
+export function createProject(
+  directory,
+  version,
+  template = DEFAULT_TEMPLATE,
+) {
   const root = path.resolve(directory);
   if (fs.existsSync(root) && !fs.statSync(root).isDirectory()) {
     throw new Error(`${root} is not a directory.`);
   }
-  const occupied = fs.existsSync(root) ? occupiedFiles(root) : [];
+  const name = packageName(path.basename(root));
+  const files = projectFiles(name, version, template);
+  const occupied = fs.existsSync(root)
+    ? occupiedFiles(root, Object.keys(files))
+    : [];
   if (occupied.length > 0) {
-    const lines = occupied.map((name) => `  ${name}`).join("\n");
+    const lines = occupied.map((file) => `  ${file}`).join("\n");
     throw new Error(`Refusing to overwrite:\n${lines}`);
   }
-  const name = packageName(path.basename(root));
-  const files = projectFiles(name, version);
   fs.mkdirSync(root, { recursive: true });
   for (const [file, contents] of Object.entries(files)) {
     const target = path.join(root, file);
@@ -217,21 +186,39 @@ export function createProject(directory, version) {
     // wx fails when the name appears between the check and this write.
     fs.writeFileSync(target, contents, { flag: "wx" });
   }
-  return { directory: root, name };
+  return { directory: root, name, template };
 }
 
 export function usage() {
-  return `create-yuzuko [directory]
+  const names = TEMPLATES.map((template) =>
+    `  ${template.id.padEnd(12)} ${template.title}`
+  ).join("\n");
+  return `create-yuzuko [directory] [--template <name>]
 
-Write package.json, tsconfig.json, main.ts, main_test.ts, and
-src/window.ts.
+Create a Yuzuko project.
+When the terminal can ask, a missing directory or template is asked for.
+The project name defaults to ${DEFAULT_DIRECTORY}. "." is the current directory.
+
+Options:
+  -t, --template <name>  template to write
+  --interactive          ask even when standard input is not a terminal
+  --no-interactive       skip the questions
+  -h, --help             show this help
+
+Templates:
+${names}
+
+A missing directory is the current directory when the command does not ask.
+A missing template is ${DEFAULT_TEMPLATE} when the command does not ask.
 npm create yuzuko runs this command.
 `;
 }
 
-export function startedMessage(directory, cwd) {
+export function startedMessage(directory, cwd, templateTitle = "Canvas 2D") {
   const lines = [
     "Project initialized",
+    "",
+    `Template: ${templateTitle}`,
     "",
     "Run these commands to get started",
     "",
@@ -256,24 +243,204 @@ export function startedMessage(directory, cwd) {
   return lines.join("\n");
 }
 
-export function run(args, options = {}) {
-  const cwd = options.cwd ?? process.cwd();
-  if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
-    return { code: 0, stdout: usage(), stderr: "" };
+export function parseArgs(args) {
+  if (args.includes("--help") || args.includes("-h")) {
+    return { help: true };
   }
-  if (args.length > 1 || (args[0]?.startsWith("-") ?? false)) {
+  let directory;
+  let template;
+  let interactive;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === "--interactive") {
+      interactive = true;
+      continue;
+    }
+    if (arg === "--no-interactive") {
+      interactive = false;
+      continue;
+    }
+    if (arg === "--template" || arg === "-t") {
+      const value = args[index + 1];
+      if (value == null || value.startsWith("-")) {
+        throw new UsageError("missing template");
+      }
+      template = value;
+      index += 1;
+      continue;
+    }
+    if (arg.startsWith("--template=")) {
+      const value = arg.slice("--template=".length);
+      if (value === "") throw new UsageError("missing template");
+      template = value;
+      continue;
+    }
+    if (arg.startsWith("-")) throw new UsageError(arg);
+    if (directory != null) throw new UsageError("extra");
+    directory = arg;
+  }
+  return { help: false, directory, template, interactive };
+}
+
+function templateTitle(id) {
+  return TEMPLATES.find((template) => template.id === id)?.title ?? id;
+}
+
+export function promptText({ message, defaultValue, input, output }) {
+  const stdin = input ?? process.stdin;
+  const stdout = output ?? process.stdout;
+  const rl = readline.createInterface({
+    input: stdin,
+    output: stdout,
+    terminal: Boolean(stdin.isTTY),
+  });
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (settle, value) => {
+      if (settled) return;
+      settled = true;
+      rl.close();
+      settle(value);
+    };
+    rl.on("SIGINT", () => {
+      finish(reject, new PromptCancelled());
+    });
+    rl.question(`${message} (${defaultValue}): `, (answer) => {
+      const value = answer.trim();
+      finish(resolve, value === "" ? defaultValue : value);
+    });
+  });
+}
+
+export function promptSelect({ message, choices, input, output }) {
+  const stdin = input ?? process.stdin;
+  const stdout = output ?? process.stdout;
+  if (typeof stdin.setRawMode !== "function") {
+    return Promise.reject(
+      new Error("The template prompt needs a terminal."),
+    );
+  }
+  readline.emitKeypressEvents(stdin);
+  try {
+    stdin.setRawMode(true);
+  } catch {
+    return Promise.reject(new Error("The template prompt needs a terminal."));
+  }
+  stdin.resume();
+  let index = 0;
+  let first = true;
+  const lineCount = choices.length + 1;
+  const render = () => {
+    if (!first) stdout.write(`\u001b[${lineCount}A`);
+    first = false;
+    const lines = [
+      message,
+      ...choices.map((choice, choiceIndex) =>
+        `${choiceIndex === index ? ">" : " "} ${choice.title}`
+      ),
+    ];
+    stdout.write(`${lines.join("\n")}\n`);
+  };
+  render();
+  return new Promise((resolve, reject) => {
+    const done = (error, value) => {
+      stdin.off("keypress", onKey);
+      stdin.setRawMode(false);
+      stdin.pause();
+      if (error) reject(error);
+      else resolve(value);
+    };
+    const onKey = (_text, key) => {
+      if (key?.name === "up") {
+        index = (index + choices.length - 1) % choices.length;
+        render();
+        return;
+      }
+      if (key?.name === "down") {
+        index = (index + 1) % choices.length;
+        render();
+        return;
+      }
+      if (key?.name === "return" || key?.name === "enter") {
+        done(null, choices[index]);
+        return;
+      }
+      if ((key?.ctrl && key?.name === "c") || key?.name === "escape") {
+        done(new PromptCancelled());
+      }
+    };
+    stdin.on("keypress", onKey);
+  });
+}
+
+async function chooseMissing({ directory, template, input, output }) {
+  let chosenDirectory = directory;
+  let chosenTemplate = template;
+  if (chosenDirectory == null) {
+    chosenDirectory = await promptText({
+      message: "Project name",
+      defaultValue: DEFAULT_DIRECTORY,
+      input,
+      output,
+    });
+  }
+  if (chosenTemplate == null) {
+    const selected = await promptSelect({
+      message: "Select a template",
+      choices: TEMPLATES,
+      input,
+      output,
+    });
+    chosenTemplate = selected.id;
+  }
+  return { directory: chosenDirectory, template: chosenTemplate };
+}
+
+export async function run(args, options = {}) {
+  const cwd = options.cwd ?? process.cwd();
+  let parsed;
+  try {
+    parsed = parseArgs(args);
+  } catch {
     return { code: 1, stdout: "", stderr: usage() };
   }
-  const directory = path.resolve(cwd, args[0] ?? ".");
-  const version = options.version ?? readInstalledVersion();
+  if (parsed.help) {
+    return { code: 0, stdout: usage(), stderr: "" };
+  }
+  const input = options.input ?? process.stdin;
+  const output = options.output ?? process.stdout;
+  const interactive = parsed.interactive ?? options.interactive
+    ?? Boolean(input.isTTY);
   try {
-    const created = createProject(directory, version);
+    let directory = parsed.directory;
+    let template = parsed.template;
+    if (interactive && (directory == null || template == null)) {
+      const choose = options.choose ?? chooseMissing;
+      const chosen = await choose({ directory, template, input, output });
+      directory = chosen.directory;
+      template = chosen.template;
+    }
+    directory = formatDirectory(directory ?? ".");
+    template ??= DEFAULT_TEMPLATE;
+    const version = options.version ?? readInstalledVersion();
+    const created = createProject(
+      path.resolve(cwd, directory),
+      version,
+      template,
+    );
     return {
       code: 0,
-      stdout: startedMessage(created.directory, cwd),
+      stdout: startedMessage(
+        created.directory,
+        cwd,
+        templateTitle(created.template),
+      ),
       stderr: "",
     };
   } catch (error) {
+    if (error instanceof PromptCancelled) {
+      return { code: 1, stdout: "", stderr: "Operation cancelled.\n" };
+    }
     const message = error instanceof Error ? error.message : String(error);
     return { code: 1, stdout: "", stderr: `${message}\n` };
   }
@@ -294,7 +461,7 @@ function invokedDirectly() {
 }
 
 if (invokedDirectly()) {
-  const result = run(process.argv.slice(2));
+  const result = await run(process.argv.slice(2));
   if (result.stdout) process.stdout.write(result.stdout);
   if (result.stderr) process.stderr.write(result.stderr);
   process.exit(result.code);

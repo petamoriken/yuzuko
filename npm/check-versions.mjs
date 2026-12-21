@@ -98,6 +98,10 @@ if (create.bin?.["create-yuzuko"] !== "bin/create-yuzuko.js") {
   console.error("create-yuzuko bin must be bin/create-yuzuko.js");
   process.exit(1);
 }
+if (!create.files?.includes("templates")) {
+  console.error("create-yuzuko must publish the templates directory");
+  process.exit(1);
+}
 
 writeVersions(root);
 process.stdout.write(`${version}\n`);
