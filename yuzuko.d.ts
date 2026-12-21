@@ -2602,7 +2602,8 @@ declare namespace Yuzuko {
      * `TypeError` before the window is checked. A closed window throws
      * `InvalidStateError` before `menu` is checked. The popup is synchronous.
      * A selection dispatches `menuclick` on this window before the method
-     * returns. On Linux the call throws `NotSupportedError`.
+     * returns. On Linux the popup is a GTK menu, placed at the client point
+     * when the window reports a screen position and at the pointer otherwise.
      *
      * @param menu - The menu to show.
      * @param x - Horizontal CSS pixels from the client origin.
@@ -2611,7 +2612,9 @@ declare namespace Yuzuko {
      * not a {@link Menu}.
      * @throws {@link DOMException} `NotSupportedError` when the process is
      * headless, including `YUZUKO_HEADLESS=1` and `yuzuko test`.
-     * @throws {@link DOMException} `NotSupportedError` on Linux.
+     * @throws {@link DOMException} `NotSupportedError` on Linux when GTK cannot
+     * start, with `GTK could not start.`, or when the popup has no window,
+     * with `This window system has no GTK window to host a context menu.`
      * @throws {@link DOMException} `InvalidStateError` when the window is closed.
      */
     showContextMenu(menu: Menu, x: number, y: number): void;
@@ -3203,15 +3206,18 @@ declare namespace Yuzuko {
    * Installs `menu` as the application menu.
    *
    * macOS uses the application menu. Windows attaches the same menu to the
-   * focused window. A selection dispatches `menuclick` on `Yuzuko`. The event
-   * is an {@link Event} with an `action` string. A window context menu is
-   * {@link Window.setContextMenu}.
+   * focused window. Linux installs a GTK menu bar in a utility window, placed
+   * at the focused window's outer origin when that window reports a screen
+   * position. A headless process, including `yuzuko test`, stores the menu
+   * and does not open that window. A selection dispatches `menuclick` on
+   * `Yuzuko`. The event is an {@link Event} with an `action` string. A window
+   * context menu is {@link Window.setContextMenu}.
    *
    * @param menu - The menu to install. Its top level must be submenus.
    * @throws {@link TypeError} When `menu` is not a {@link Menu}, or its top
    * level is not submenus.
-   * @throws {@link DOMException} `NotSupportedError` on Linux. The menu bar
-   * cannot be installed.
+   * @throws {@link DOMException} `NotSupportedError` on Linux when GTK cannot
+   * start, with `GTK could not start.`
    */
   function setMenu(menu: Menu): void;
 

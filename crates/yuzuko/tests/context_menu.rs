@@ -29,7 +29,7 @@ fn context_menu_click_passes_under_yuzuko_test() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn show_context_menu_needs_a_gtk_window() {
+fn linux_menu_installs() {
   let mut child = Command::new(env!("CARGO_BIN_EXE_yuzuko"))
     .current_dir(workspace())
     .args(["run", "tests/context_menu/context_menu_linux.ts"])
@@ -54,9 +54,5 @@ fn show_context_menu_needs_a_gtk_window() {
   let stdout = String::from_utf8_lossy(&output.stdout);
   let stderr = String::from_utf8_lossy(&output.stderr);
   assert!(status.success(), "{stdout}\n{stderr}");
-  assert_eq!(
-    stdout,
-    "NotSupportedError\nThis window system has no GTK window to host a context menu.\n",
-    "{stderr}"
-  );
+  assert_eq!(stdout, "installed\n", "{stderr}");
 }

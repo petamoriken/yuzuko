@@ -3,10 +3,10 @@
 //! A selection dispatches `menuclick` on the owner. The application menu's
 //! owner is `Yuzuko`. A context menu's owner is that window. macOS installs
 //! the application menu on `NSApp`. Windows attaches it to the focused
-//! window. Linux has no GTK window to host a bar or a context menu, so
-//! `setMenu` and `showContextMenu` throw. `setContextMenu` only stores the
-//! menu the right-click default action shows. `showContextMenu` shows the
-//! menu it is given and does not replace that stored menu.
+//! window. Linux puts a GTK menu bar in a utility window and pops a context
+//! menu from GTK. `setContextMenu` only stores the menu the right-click
+//! default action shows. `showContextMenu` shows the menu it is given and
+//! does not replace that stored menu.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -82,6 +82,11 @@ pub fn install(scope: &mut v8::PinScope) {
 }
 
 pub fn clear() {
+  #[cfg(target_os = "linux")]
+  {
+    let menu = BAR.with(|slot| slot.borrow().clone());
+    super::menu_linux::clear(menu.as_ref());
+  }
   clear_routes(MenuOwner::Application);
   BAR.with(|slot| slot.borrow_mut().take());
   let ids =
@@ -114,8 +119,7 @@ pub(crate) fn clear_context(id: u64) {
 }
 
 /// Pops the menu stored by `setContextMenu`. A click is dispatched before
-/// this returns. Linux has no GTK window to host the popup.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+/// this returns.
 pub(crate) fn show_context(
   scope: &mut v8::PinScope,
   id: u64,
@@ -209,7 +213,6 @@ fn route_id(id: &str) -> Option<(MenuOwner, String)> {
 }
 
 pub fn sync_focus(id: u64) {
-  let _ = id;
   #[cfg(target_os = "windows")]
   {
     let Some(menu) = BAR.with(|slot| slot.borrow().clone()) else {
@@ -217,6 +220,10 @@ pub fn sync_focus(id: u64) {
     };
     let _ = present_windows(&menu);
   }
+  #[cfg(target_os = "linux")]
+  super::menu_linux::place(id);
+  #[cfg(not(target_os = "linux"))]
+  let _ = id;
 }
 
 /// Native clicks become inbox events. `frame::drive` flushes them.
@@ -432,7 +439,15 @@ fn present_context(
   {
     show_context_windows(menu, id, x, y)
   }
-  #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+  #[cfg(target_os = "linux")]
+  {
+    super::menu_linux::show_context(menu, id, x, y)
+  }
+  #[cfg(not(any(
+    target_os = "macos",
+    target_os = "windows",
+    target_os = "linux"
+  )))]
   {
     let _ = (menu, id, x, y);
     Err(
@@ -516,7 +531,16 @@ fn present(menu: &muda::Menu) -> Result<(), String> {
   {
     present_windows(menu)
   }
-  #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+  #[cfg(target_os = "linux")]
+  {
+    let previous = BAR.with(|slot| slot.borrow().clone());
+    super::menu_linux::install(menu, previous.as_ref(), target_window())
+  }
+  #[cfg(not(any(
+    target_os = "macos",
+    target_os = "windows",
+    target_os = "linux"
+  )))]
   {
     let _ = menu;
     Err("This window system has no GTK window to host the menu bar".to_string())

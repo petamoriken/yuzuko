@@ -5,6 +5,8 @@ pub(crate) mod dialog;
 pub(crate) mod dock;
 pub(crate) mod drag;
 pub(crate) mod menu;
+#[cfg(target_os = "linux")]
+mod menu_linux;
 pub(crate) mod tray;
 
 /// GTK for the Linux dialogs and the AppIndicator tray. winit does not run a

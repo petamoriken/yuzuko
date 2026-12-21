@@ -62,7 +62,7 @@ Pointer events target the surface and propagate through the window. `pointerrawu
 
 The window can move, resize, show, hide, and stay above other windows. `innerWidth` and `innerHeight` are the viewport in CSS pixels. `outerWidth` and `outerHeight` include the title bar and borders. `alert`, `confirm`, `prompt`, and `pickFiles` are modal dialogs for that window. `Yuzuko.setDialogLabels`, on the main realm, replaces the button labels the runtime draws. `dragenter`, `dragover`, `dragleave`, and `drop` on `window.surface` carry dropped files as a `DataTransfer`. Reading a dropped `File` does not check read permission. Wayland does not report those drops.
 
-`Yuzuko.Menu` and `Yuzuko.setMenu` install one application menu. A selection dispatches `menuclick`. On Linux, winit exposes no GTK window, so `setMenu` throws `NotSupportedError`. `setContextMenu` stores the menu a context click shows. `showContextMenu` opens a menu at a client point.
+`Yuzuko.Menu` and `Yuzuko.setMenu` install one application menu. A selection dispatches `menuclick`. On Linux, `setMenu` installs a GTK menu bar and `showContextMenu` opens a GTK popup. `setContextMenu` stores the menu a context click shows. `showContextMenu` opens a menu at a client point.
 
 On the main global, `navigator.getGamepads()` reports connected gamepads. `playEffect("dual-rumble")` runs when that device can play force feedback. `navigator.clipboard` reads and writes the clipboard types `ClipboardItem.supports` accepts, after a recent pointer or key press on the focused window. `navigator.wakeLock.request("screen")` asks the operating system to keep the display awake.
 
