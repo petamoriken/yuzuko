@@ -23259,6 +23259,39 @@ interface AudioContext extends BaseAudioContext {
   setSinkId(sinkId: string | AudioSinkOptions): Promise<void>;
 
   /**
+   * The **`createMediaStreamDestination()`** method of the AudioContext
+   * Interface is used to create a new MediaStreamAudioDestinationNode object
+   * associated with a WebRTC MediaStream representing an audio stream, which
+   * may be stored in a local file or sent to another computer.
+   *
+   * The stream has one audio track. `channelCount` is 2.
+   * `channelCountMode` is `"explicit"`.
+   *
+   * @throws {@link DOMException} `NotSupportedError` when `channelCountMode`
+   * is `"max"`, or when `channelCount` is outside 1 through 32.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioContext/createMediaStreamDestination)
+   */
+  createMediaStreamDestination(): MediaStreamAudioDestinationNode;
+
+  /**
+   * The **`createMediaStreamSource()`** method of the AudioContext Interface
+   * is used to create a new MediaStreamAudioSourceNode object, given a media
+   * stream (say, from a MediaDevices.getUserMedia instance), the audio from
+   * which can then be played and manipulated.
+   *
+   * The node reads the audio track whose `id` sorts first. `removeTrack`
+   * leaves that read in place. `stop()` and `enabled` false make later quanta
+   * silent.
+   *
+   * @throws {@link DOMException} `InvalidStateError` when `mediaStream` has
+   * no audio track.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/AudioContext/createMediaStreamSource)
+   */
+  createMediaStreamSource(mediaStream: MediaStream): MediaStreamAudioSourceNode;
+
+  /**
    * The **`suspend()`** method of the AudioContext Interface suspends the
    * progression of time in the audio context, temporarily halting audio
    * hardware access and reducing CPU/battery usage in the process — this is
@@ -23299,6 +23332,290 @@ declare var AudioContext: {
   prototype: AudioContext;
   new(contextOptions?: AudioContextOptions): AudioContext;
 };
+
+/**
+ * The **`MediaStream`** interface of the Media Capture and Streams API
+ * represents a stream of media content. A stream consists of several tracks,
+ * such as video or audio tracks. Each track is specified as an instance of
+ * MediaStreamTrack.
+ *
+ * There is no `getUserMedia`. A stream is built with this constructor,
+ * `clone()`, or `MediaStreamAudioDestinationNode.stream`. `addtrack` and
+ * `removetrack` are not dispatched.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MediaStream)
+ */
+interface MediaStream extends EventTarget {
+  /**
+   * The **`active`** read-only property of the MediaStream interface returns a
+   * Boolean value which is true if the stream is currently active; otherwise,
+   * it returns false. A stream is considered active if at least one of its
+   * MediaStreamTracks does not have its property MediaStreamTrack.readyState
+   * set to ended. Once every track has ended, the stream's active property
+   * becomes false.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MediaStream/active)
+   */
+  readonly active: boolean;
+
+  /**
+   * The **`id`** read-only property of the MediaStream interface is a string
+   * containing 36 characters denoting a unique identifier (GUID) for the
+   * object.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MediaStream/id)
+   */
+  readonly id: string;
+
+  /**
+   * The **`addTrack()`** method of the MediaStream interface adds a new track
+   * to the stream. The track is specified as a parameter of type
+   * MediaStreamTrack.
+   *
+   * Adding a track that is already in the stream does nothing.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MediaStream/addTrack)
+   */
+  addTrack(track: MediaStreamTrack): void;
+
+  /**
+   * The **`clone()`** method of the MediaStream interface creates a duplicate
+   * of the MediaStream. This new MediaStream object has a new unique id and
+   * contains clones of every MediaStreamTrack contained by the MediaStream on
+   * which clone() was called.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MediaStream/clone)
+   */
+  clone(): MediaStream;
+
+  /**
+   * The **`getAudioTracks()`** method of the MediaStream interface returns a
+   * sequence that represents all the MediaStreamTrack objects in this
+   * stream's track set where MediaStreamTrack.kind is audio.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MediaStream/getAudioTracks)
+   */
+  getAudioTracks(): MediaStreamTrack[];
+
+  /**
+   * The **`getTrackById()`** method of the MediaStream interface returns a
+   * MediaStreamTrack object representing the track with the specified ID
+   * string. If there is no track with the specified ID, this method returns
+   * null.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MediaStream/getTrackById)
+   */
+  getTrackById(trackId: string): MediaStreamTrack | null;
+
+  /**
+   * The **`getTracks()`** method of the MediaStream interface returns a
+   * sequence that represents all the MediaStreamTrack objects in this
+   * stream's track set, regardless of MediaStreamTrack.kind.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MediaStream/getTracks)
+   */
+  getTracks(): MediaStreamTrack[];
+
+  /**
+   * The **`getVideoTracks()`** method of the MediaStream interface returns a
+   * sequence of MediaStreamTrack objects representing the video tracks in
+   * this stream.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MediaStream/getVideoTracks)
+   */
+  getVideoTracks(): MediaStreamTrack[];
+
+  /**
+   * The **`removeTrack()`** method of the MediaStream interface removes a
+   * MediaStreamTrack from a stream.
+   *
+   * A `MediaStreamAudioSourceNode` that already reads the track keeps reading
+   * it.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MediaStream/removeTrack)
+   */
+  removeTrack(track: MediaStreamTrack): void;
+}
+declare var MediaStream: {
+  prototype: MediaStream;
+  new(): MediaStream;
+  new(stream: MediaStream): MediaStream;
+  new(tracks: MediaStreamTrack[]): MediaStream;
+};
+
+/**
+ * The **`MediaStreamAudioDestinationNode`** interface represents an audio
+ * destination consisting of a WebRTC MediaStream with a single
+ * AudioMediaStreamTrack, which can be used in a similar way to a MediaStream
+ * obtained from navigator.mediaDevices.getUserMedia().
+ *
+ * One input and no outputs. `channelCount` starts at 2 and
+ * `channelCountMode` is `"explicit"`.
+ *
+ * @throws {@link DOMException} `NotSupportedError` when `channelCountMode`
+ * is `"max"`, or when `channelCount` is outside 1 through 32.
+ * @throws {@link TypeError} When `context` is missing or not an
+ * `AudioContext`, or when `options` is not an object.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MediaStreamAudioDestinationNode)
+ */
+interface MediaStreamAudioDestinationNode extends AudioNode {
+  /**
+   * The **`stream`** property of the AudioContext interface represents a
+   * MediaStream containing a single audio MediaStreamTrack with the same
+   * number of channels as the node itself.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MediaStreamAudioDestinationNode/stream)
+   */
+  readonly stream: MediaStream;
+}
+declare var MediaStreamAudioDestinationNode: {
+  prototype: MediaStreamAudioDestinationNode;
+  new(
+    context: AudioContext,
+    options?: AudioNodeOptions,
+  ): MediaStreamAudioDestinationNode;
+};
+
+/**
+ * The **`MediaStreamAudioSourceNode`** interface is a type of AudioNode which
+ * operates as an audio source whose media is received from a MediaStream
+ * obtained using the WebRTC or Media Capture and Streams APIs.
+ *
+ * No inputs and one output. The output is the audio track whose `id` sorts
+ * first, at this context's sample rate.
+ *
+ * @throws {@link DOMException} `InvalidStateError` when `mediaStream` has no
+ * audio track.
+ * @throws {@link TypeError} When `context` is not an `AudioContext`, or when
+ * `mediaStream` is missing.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MediaStreamAudioSourceNode)
+ */
+interface MediaStreamAudioSourceNode extends AudioNode {
+  /**
+   * The MediaStreamAudioSourceNode interface's read-only **`mediaStream`**
+   * property indicates the MediaStream that contains the audio track from
+   * which the node is receiving audio.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MediaStreamAudioSourceNode/mediaStream)
+   */
+  readonly mediaStream: MediaStream;
+}
+declare var MediaStreamAudioSourceNode: {
+  prototype: MediaStreamAudioSourceNode;
+  new(
+    context: AudioContext,
+    options: MediaStreamAudioSourceOptions,
+  ): MediaStreamAudioSourceNode;
+};
+
+interface MediaStreamAudioSourceOptions {
+  mediaStream: MediaStream;
+}
+
+/**
+ * The **`MediaStreamTrack`** interface of the Media Capture and Streams API
+ * represents a single media track within a stream; typically, these are audio
+ * or video tracks, but other track types may exist as well.
+ *
+ * Tracks from this runtime are audio. `kind` is `"audio"`. `label` is `""`.
+ * `muted` is false. `new MediaStreamTrack()` throws `TypeError`. `stop()`
+ * does not dispatch `ended`.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MediaStreamTrack)
+ */
+interface MediaStreamTrack extends EventTarget {
+  /**
+   * The **`contentHint`** property of the MediaStreamTrack interface is a
+   * string that hints at the type of content the track contains. Allowable
+   * values depend on the value of the MediaStreamTrack.kind property.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MediaStreamTrack/contentHint)
+   */
+  contentHint: string;
+
+  /**
+   * The **`enabled`** property of the MediaStreamTrack interface is a Boolean
+   * value which is true if the track is allowed to render the source stream
+   * or false if it is not. This can be used to intentionally mute a track.
+   *
+   * `false` makes a `MediaStreamAudioSourceNode` output silence.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MediaStreamTrack/enabled)
+   */
+  enabled: boolean;
+
+  /**
+   * The **`id`** read-only property of the MediaStreamTrack interface returns
+   * a string containing a unique identifier (GUID) for the track, which is
+   * generated by the user agent.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MediaStreamTrack/id)
+   */
+  readonly id: string;
+
+  /**
+   * The **`kind`** read-only property of the MediaStreamTrack interface
+   * returns a string set to "audio" if the track is an audio track and to
+   * "video" if it is a video track. It doesn't change if the track is
+   * disassociated from its source.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MediaStreamTrack/kind)
+   */
+  readonly kind: string;
+
+  /**
+   * The **`label`** read-only property of the MediaStreamTrack interface
+   * returns a string containing a user agent-assigned label that identifies
+   * the track source, as in "internal microphone".
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MediaStreamTrack/label)
+   */
+  readonly label: string;
+
+  /**
+   * The **`muted`** read-only property of the MediaStreamTrack interface
+   * returns a boolean value indicating whether or not the track is currently
+   * unable to provide media output.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MediaStreamTrack/muted)
+   */
+  readonly muted: boolean;
+
+  /**
+   * The **`readyState`** read-only property of the MediaStreamTrack interface
+   * returns an enumerated value giving the status of the track.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MediaStreamTrack/readyState)
+   */
+  readonly readyState: MediaStreamTrackState;
+
+  /**
+   * The **`clone()`** method of the MediaStreamTrack interface creates a
+   * duplicate of the MediaStreamTrack. This new MediaStreamTrack object is
+   * identical except for its unique id.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MediaStreamTrack/clone)
+   */
+  clone(): MediaStreamTrack;
+
+  /**
+   * The **`stop()`** method of the MediaStreamTrack interface stops the track.
+   *
+   * Later quanta read by a `MediaStreamAudioSourceNode` are silent.
+   * `readyState` becomes `"ended"`.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MediaStreamTrack/stop)
+   */
+  stop(): void;
+}
+declare var MediaStreamTrack: {
+  prototype: MediaStreamTrack;
+  new(): MediaStreamTrack;
+};
+
+type MediaStreamTrackState = "ended" | "live";
 
 /**
  * The Web Audio API **`OfflineAudioCompletionEvent`** interface represents

@@ -1762,6 +1762,34 @@ impl BaseAudioContext {
     Ok(New(build_oscillator(scope, self.id, options)?))
   }
 
+  fn create_media_stream_destination(
+    &self,
+    scope: &mut v8::PinScope,
+    args: &v8::FunctionCallbackArguments,
+  ) -> Result<New<crate::nodes::MediaStreamAudioDestinationNode>, OpError> {
+    let options = if args.length() > 0 {
+      args.get(0)
+    } else {
+      v8::undefined(scope).into()
+    };
+    Ok(New(crate::nodes::build_media_stream_destination(
+      scope, self.id, options,
+    )?))
+  }
+
+  #[length(1)]
+  fn create_media_stream_source(
+    &self,
+    scope: &mut v8::PinScope,
+    args: &v8::FunctionCallbackArguments,
+  ) -> Result<New<crate::nodes::MediaStreamAudioSourceNode>, OpError> {
+    let stream = crate::stream::require_stream(scope, args.get(0))?;
+    let options = v8::undefined(scope).into();
+    Ok(New(crate::nodes::build_media_stream_source(
+      scope, self.id, stream, options,
+    )?))
+  }
+
   #[length(2)]
   fn create_periodic_wave(
     &self,

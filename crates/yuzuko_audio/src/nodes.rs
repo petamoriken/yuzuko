@@ -1,8 +1,9 @@
 //! Processing nodes and the context listener.
 //!
-//! `MediaElementAudioSourceNode`, `MediaStreamAudioSourceNode`,
-//! `MediaStreamAudioDestinationNode`, and `ScriptProcessorNode` stay absent.
+//! `MediaElementAudioSourceNode` and `ScriptProcessorNode` stay absent.
 //! `"HRTF"` delays the far ear. It is not a head-related impulse response.
+
+use std::sync::Arc;
 
 use yuzuko_core::op::{Js, OpError};
 use yuzuko_dom::EventTarget;
@@ -15,6 +16,7 @@ use crate::classes::{
 };
 use crate::engine::{self, Kind};
 use crate::process::{self, BiquadKind, DistanceModel, PanningModel};
+use crate::stream::{self, StreamInner};
 use crate::util;
 
 fn node(id: u64) -> AudioNode {
@@ -1846,7 +1848,154 @@ impl ChannelSplitterNode {
   }
 }
 
+fn reject_max_mode(mode: &str) -> Result<(), OpError> {
+  if mode == "max" {
+    return Err(OpError::dom(
+      "NotSupportedError",
+      "The channel count mode is not supported",
+    ));
+  }
+  Ok(())
+}
+
+pub(crate) fn build_media_stream_destination(
+  scope: &mut v8::PinScope,
+  context: u64,
+  options: v8::Local<v8::Value>,
+) -> Result<MediaStreamAudioDestinationNode, OpError> {
+  let opts = node_options(scope, options, 2, "explicit", "speakers")?;
+  reject_max_mode(opts.mode)?;
+  let (track, stream) = stream::destination_pair();
+  let id = engine::alloc();
+  engine::insert_node(
+    id,
+    shell(context, &opts, 1, 0),
+    Kind::StreamOut { track },
+  );
+  Ok(MediaStreamAudioDestinationNode {
+    base: node(id),
+    stream,
+  })
+}
+
+#[repr(C)]
+pub struct MediaStreamAudioDestinationNode {
+  pub base: AudioNode,
+  stream: Arc<StreamInner>,
+}
+
+unsafe impl v8::cppgc::GarbageCollected for MediaStreamAudioDestinationNode {
+  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
+    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
+  }
+
+  fn get_name(&self) -> &'static std::ffi::CStr {
+    c"MediaStreamAudioDestinationNode"
+  }
+}
+
+#[op(inherit = AudioNode)]
+impl MediaStreamAudioDestinationNode {
+  #[constructor]
+  #[length(1)]
+  fn new(
+    scope: &mut v8::PinScope,
+    args: &v8::FunctionCallbackArguments,
+  ) -> Result<MediaStreamAudioDestinationNode, OpError> {
+    let context = require_context(scope, args.get(0))?;
+    let options = if args.length() > 1 {
+      args.get(1)
+    } else {
+      v8::undefined(scope).into()
+    };
+    build_media_stream_destination(scope, context, options)
+  }
+
+  #[construct_hook]
+  fn finish(&self, scope: &mut v8::PinScope, object: v8::Local<v8::Object>) {
+    remember(scope, self.base.id, object);
+  }
+
+  #[getter]
+  fn stream(&self, scope: &mut v8::PinScope) -> Js {
+    let object = stream::publish_stream(scope, &self.stream);
+    let value: v8::Local<v8::Value> = object.into();
+    Js(v8::Global::new(scope, value))
+  }
+}
+
+pub(crate) fn build_media_stream_source(
+  scope: &mut v8::PinScope,
+  context: u64,
+  stream: Arc<StreamInner>,
+  options: v8::Local<v8::Value>,
+) -> Result<MediaStreamAudioSourceNode, OpError> {
+  let reader = stream::audio_reader(&stream)?;
+  let opts = node_options(scope, options, 2, "max", "speakers")?;
+  let id = engine::alloc();
+  engine::insert_node(
+    id,
+    shell(context, &opts, 0, 1),
+    Kind::StreamIn { reader },
+  );
+  Ok(MediaStreamAudioSourceNode {
+    base: node(id),
+    stream,
+  })
+}
+
+#[repr(C)]
+pub struct MediaStreamAudioSourceNode {
+  pub base: AudioNode,
+  stream: Arc<StreamInner>,
+}
+
+unsafe impl v8::cppgc::GarbageCollected for MediaStreamAudioSourceNode {
+  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
+    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
+  }
+
+  fn get_name(&self) -> &'static std::ffi::CStr {
+    c"MediaStreamAudioSourceNode"
+  }
+}
+
+#[op(inherit = AudioNode)]
+impl MediaStreamAudioSourceNode {
+  #[constructor]
+  #[length(2)]
+  fn new(
+    scope: &mut v8::PinScope,
+    args: &v8::FunctionCallbackArguments,
+  ) -> Result<MediaStreamAudioSourceNode, OpError> {
+    let context = require_context(scope, args.get(0))?;
+    let options = args.get(1);
+    if !options.is_object() {
+      return Err(OpError::type_("AudioNode options are not an object"));
+    }
+    let object = v8::Local::<v8::Object>::try_from(options)
+      .map_err(|_| OpError::type_("AudioNode options are not an object"))?;
+    let media = util::member(scope, object, "mediaStream")?
+      .ok_or_else(|| OpError::type_("The media stream is missing"))?;
+    let stream = stream::require_stream(scope, media)?;
+    build_media_stream_source(scope, context, stream, options)
+  }
+
+  #[construct_hook]
+  fn finish(&self, scope: &mut v8::PinScope, object: v8::Local<v8::Object>) {
+    remember(scope, self.base.id, object);
+  }
+
+  #[getter]
+  fn media_stream(&self, scope: &mut v8::PinScope) -> Js {
+    let object = stream::publish_stream(scope, &self.stream);
+    let value: v8::Local<v8::Value> = object.into();
+    Js(v8::Global::new(scope, value))
+  }
+}
+
 pub(crate) fn install(scope: &mut v8::PinScope) {
+  stream::install(scope);
   AudioListener::install(scope);
   DelayNode::install(scope);
   BiquadFilterNode::install(scope);
@@ -1859,4 +2008,6 @@ pub(crate) fn install(scope: &mut v8::PinScope) {
   AnalyserNode::install(scope);
   ChannelMergerNode::install(scope);
   ChannelSplitterNode::install(scope);
+  MediaStreamAudioDestinationNode::install(scope);
+  MediaStreamAudioSourceNode::install(scope);
 }

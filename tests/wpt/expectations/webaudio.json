@@ -372,21 +372,15 @@
   "webaudio/the-audio-api/the-mediaelementaudiosourcenode-interface/setSinkId-with-MediaElementAudioSourceNode.https.html": {
     "ignore": "The runner has no media element audio source."
   },
-  "webaudio/the-audio-api/the-mediastreamaudiodestinationnode-interface/closed-audiocontext-construction.html": {
-    "ignore": "The runner has no MediaStreamAudioDestinationNode."
-  },
-  "webaudio/the-audio-api/the-mediastreamaudiodestinationnode-interface/ctor-mediastreamaudiodestination.html": {
-    "ignore": "The runner has no MediaStreamAudioDestinationNode."
-  },
+  "webaudio/the-audio-api/the-mediastreamaudiodestinationnode-interface/closed-audiocontext-construction.html": true,
+  "webaudio/the-audio-api/the-mediastreamaudiodestinationnode-interface/ctor-mediastreamaudiodestination.html": true,
   "webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-ctor.html": {
-    "ignore": "The runner has no MediaStreamAudioSourceNode."
+    "ignore": "The file needs a document."
   },
   "webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-from-context-with-different-rate.https.html": {
-    "ignore": "The runner has no MediaStreamAudioSourceNode."
+    "ignore": "The runner has no MediaStreamTrackAudioSourceNode."
   },
-  "webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-routing.html": {
-    "ignore": "The runner has no MediaStreamAudioSourceNode."
-  },
+  "webaudio/the-audio-api/the-mediastreamaudiosourcenode-interface/mediastreamaudiosourcenode-routing.html": true,
   "webaudio/the-audio-api/the-offlineaudiocontext-interface/ctor-offlineaudiocontext.html": true,
   "webaudio/the-audio-api/the-offlineaudiocontext-interface/current-time-block-size.html": true,
   "webaudio/the-audio-api/the-offlineaudiocontext-interface/decodeAudioData-oversized-resample.html": true,

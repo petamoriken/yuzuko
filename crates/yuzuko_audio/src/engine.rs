@@ -11,6 +11,7 @@ use yuzuko_core::op::{Js, OpError, OpException};
 
 use crate::playback::{self, Pace};
 use crate::process::{self, BiquadKind, DistanceModel, PanningModel};
+use crate::stream::{Reader, Track};
 use crate::util::{self, f32_array, f32_to_bytes};
 
 const MAX_CHANNELS: u32 = 32;
@@ -451,6 +452,14 @@ pub enum Kind {
   },
   Merger,
   Splitter,
+  /// One input, no outputs. The mixed block is written to the track pipe.
+  StreamOut {
+    track: Arc<Track>,
+  },
+  /// No inputs, one output. Samples come from the track captured at construction.
+  StreamIn {
+    reader: Arc<Reader>,
+  },
 }
 
 enum Tail {
@@ -2133,7 +2142,10 @@ pub fn set_channel_mode(id: u64, mode: &str) -> Result<(), Fault> {
           "The channel count mode cannot be changed",
         ));
       }
-      if stereo_limited(&node.kind) && mode == ChannelMode::Max {
+      if (stereo_limited(&node.kind)
+        || matches!(node.kind, Kind::StreamOut { .. }))
+        && mode == ChannelMode::Max
+      {
         return Err(Fault::dom(
           "NotSupportedError",
           "The channel count mode is not supported",
@@ -3974,6 +3986,22 @@ fn pull_output(
     )),
     Kind::Splitter => {
       render_splitter(scope, id, origin, quantum, cache, stack, ended)
+    }
+    Kind::StreamOut { track } => {
+      let mixed =
+        mix_inputs(scope, id, 0, origin, quantum, cache, stack, ended);
+      let rate = context_of(id).and_then(context_rate).unwrap_or(48_000.0);
+      let block = if node_muted(id) {
+        vec![vec![0.0; quantum]; mixed.len().max(1)]
+      } else {
+        mixed
+      };
+      track.write(rate, &block);
+      Vec::new()
+    }
+    Kind::StreamIn { reader } => {
+      let rate = context_of(id).and_then(context_rate).unwrap_or(48_000.0);
+      one(reader.read(rate, quantum))
     }
   };
   stack.pop();

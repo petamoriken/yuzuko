@@ -7,6 +7,7 @@ mod hardware;
 mod nodes;
 mod playback;
 mod process;
+mod stream;
 mod util;
 
 use std::collections::HashSet;
@@ -77,6 +78,7 @@ fn output_devices_value<'s>(
 }
 
 fn shutdown() {
+  stream::clear();
   engine::clear();
   classes::clear();
 }

@@ -40,12 +40,24 @@
       ]
     },
     {
-      "reason": "Media-element and media-stream sources and ScriptProcessorNode are not implemented.",
+      "reason": "Media-element sources and ScriptProcessorNode are not implemented.",
       "members": [
         "AudioContext.createMediaElementSource",
-        "AudioContext.createMediaStreamDestination",
-        "AudioContext.createMediaStreamSource",
         "BaseAudioContext.createScriptProcessor"
+      ]
+    },
+    {
+      "reason": "MediaStream has no capture constraints and does not dispatch track events.",
+      "members": [
+        "MediaStream.onaddtrack",
+        "MediaStream.onremovetrack",
+        "MediaStreamTrack.applyConstraints",
+        "MediaStreamTrack.getCapabilities",
+        "MediaStreamTrack.getConstraints",
+        "MediaStreamTrack.getSettings",
+        "MediaStreamTrack.onended",
+        "MediaStreamTrack.onmute",
+        "MediaStreamTrack.onunmute"
       ]
     },
     {

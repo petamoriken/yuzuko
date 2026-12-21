@@ -1981,3 +1981,142 @@ Yuzuko.test(
     }
   },
 );
+
+function assertDom(run: () => unknown, name: string): void {
+  try {
+    run();
+  } catch (error) {
+    assert(error instanceof DOMException, String(error));
+    assert((error as DOMException).name === name, (error as DOMException).name);
+    return;
+  }
+  throw new Error(`${name} was not thrown`);
+}
+
+Yuzuko.test("MediaStream audio nodes use an explicit destination", () => {
+  const context = new OfflineAudioContext(1, 128, 48000);
+  const offline = context as unknown as AudioContext;
+  assertDom(() => {
+    offline.createMediaStreamSource(new MediaStream());
+  }, "InvalidStateError");
+  assertDom(() => {
+    new MediaStreamAudioSourceNode(offline, { mediaStream: new MediaStream() });
+  }, "InvalidStateError");
+  assertDom(() => {
+    new MediaStreamAudioDestinationNode(offline, { channelCountMode: "max" });
+  }, "NotSupportedError");
+  const Destination = MediaStreamAudioDestinationNode as unknown as new(
+    ...args: unknown[]
+  ) => MediaStreamAudioDestinationNode;
+  assertTypeError(() => {
+    new Destination();
+  }, "missing context");
+  const node = new MediaStreamAudioDestinationNode(offline, {
+    channelCount: 7,
+  });
+  assert(node.numberOfInputs === 1, "inputs");
+  assert(node.numberOfOutputs === 0, "outputs");
+  assert(node.channelCount === 7, "count");
+  assert(node.channelCountMode === "explicit", "mode");
+  assert(node.channelInterpretation === "speakers", "interpretation");
+  assertDom(() => {
+    node.channelCountMode = "max";
+  }, "NotSupportedError");
+  assert(node.channelCountMode === "explicit", "mode stays");
+  const track = node.stream.getAudioTracks()[0];
+  assert(track !== undefined, "track");
+  assert(track === node.stream.getAudioTracks()[0], "same track");
+  assert(track!.kind === "audio", "kind");
+  assert(node.stream.getVideoTracks().length === 0, "video");
+  const activeBeforeStop: boolean = node.stream.active;
+  assert(activeBeforeStop, "active");
+  assert(node.stream.id.length === 36, "stream id");
+  assert(track!.id.length === 36, "track id");
+  assertTypeError(() => {
+    new MediaStreamTrack();
+  }, "track constructor");
+  const cloned = new MediaStream(node.stream);
+  assert(cloned.id !== node.stream.id, "cloned stream");
+  assert(cloned.getAudioTracks()[0]!.id !== track!.id, "cloned track");
+  track!.stop();
+  assert(track!.readyState === "ended", "ended");
+  const activeAfterStop: boolean = node.stream.active;
+  assert(activeAfterStop === false, "inactive");
+});
+
+Yuzuko.test("a MediaStream source hears the destination track", async () => {
+  const quantum = 128;
+  const context = new OfflineAudioContext(1, quantum * 4, 48000);
+  assert(context.renderQuantumSize === quantum, "quantum");
+  const offline = context as unknown as AudioContext;
+  const first = new MediaStreamAudioDestinationNode(offline, {
+    channelCount: 1,
+  });
+  const second = new MediaStreamAudioDestinationNode(offline, {
+    channelCount: 1,
+  });
+  const low = new ConstantSourceNode(context, { offset: 0.2 });
+  const high = new ConstantSourceNode(context, { offset: 0.8 });
+  low.connect(first);
+  high.connect(second);
+  low.start();
+  high.start();
+  const lowTrack = first.stream.getAudioTracks()[0]!;
+  const highTrack = second.stream.getAudioTracks()[0]!;
+  assert(lowTrack.id < highTrack.id, "id order");
+  const stream = new MediaStream();
+  stream.addTrack(highTrack);
+  stream.addTrack(lowTrack);
+  stream.addTrack(lowTrack);
+  assert(stream.getTracks().length === 2, "duplicate add");
+  const source = new MediaStreamAudioSourceNode(offline, {
+    mediaStream: stream,
+  });
+  assert(source.mediaStream === stream, "mediaStream");
+  source.connect(context.destination);
+  stream.removeTrack(lowTrack);
+  assert(stream.getTrackById(lowTrack.id) === null, "removed");
+  const rendered = await context.startRendering();
+  const samples = rendered.getChannelData(0);
+  assertClose(samples[0]!, 0, "first quantum");
+  assertClose(samples[quantum]!, 0.2, "smallest track");
+  assertClose(samples[samples.length - 1]!, 0.2, "still routed");
+
+  const silenced = new OfflineAudioContext(1, quantum * 2, 48000);
+  const silencedOffline = silenced as unknown as AudioContext;
+  const destination = new MediaStreamAudioDestinationNode(silencedOffline, {
+    channelCount: 1,
+  });
+  const tone = new ConstantSourceNode(silenced, { offset: 0.5 });
+  tone.connect(destination);
+  tone.start();
+  const stopped = destination.stream.getAudioTracks()[0]!;
+  const fromStop = new MediaStreamAudioSourceNode(silencedOffline, {
+    mediaStream: destination.stream,
+  });
+  fromStop.connect(silenced.destination);
+  stopped.stop();
+  const quiet = await silenced.startRendering();
+  const quietSamples = quiet.getChannelData(0);
+  for (let index = 0; index < quietSamples.length; index += 1) {
+    assertClose(quietSamples[index]!, 0, `stopped ${index}`);
+  }
+
+  const muted = new OfflineAudioContext(1, quantum * 2, 48000);
+  const mutedOffline = muted as unknown as AudioContext;
+  const muteDest = new MediaStreamAudioDestinationNode(mutedOffline, {
+    channelCount: 1,
+  });
+  const muteTone = new ConstantSourceNode(muted, { offset: 0.5 });
+  muteTone.connect(muteDest);
+  muteTone.start();
+  const muteTrack = muteDest.stream.getAudioTracks()[0]!;
+  muteTrack.enabled = false;
+  const muteSource = new MediaStreamAudioSourceNode(mutedOffline, {
+    mediaStream: muteDest.stream,
+  });
+  muteSource.connect(muted.destination);
+  const muteRendered = await muted.startRendering();
+  const muteSamples = muteRendered.getChannelData(0);
+  assertClose(muteSamples[muteSamples.length - 1]!, 0, "disabled");
+});

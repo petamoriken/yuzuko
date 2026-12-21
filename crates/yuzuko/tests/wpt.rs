@@ -461,12 +461,11 @@ fn classify(path: &Path, key: &str) -> Option<Kind> {
   None
 }
 
-/// The file needs a media element, a `MediaStream`, `ScriptProcessorNode`,
-/// or a permissions policy. Sink-id pages stay skipped because they need
-/// `enumerateDevices`. The main global has no `requestAnimationFrame`.
-/// Processing nodes, `AudioParam` automation, `AudioListener`,
-/// `playbackStats`, and `getOutputTimestamp` are part of the runtime and
-/// are not skipped here.
+/// The file needs a media element, `MediaStreamTrackAudioSourceNode`,
+/// `ScriptProcessorNode`, or a permissions policy. Sink-id pages stay
+/// skipped because they need `enumerateDevices`. The main global has no
+/// `requestAnimationFrame`. `MediaStreamAudioSourceNode` and
+/// `MediaStreamAudioDestinationNode` are part of the runtime.
 fn webaudio_ignored(path: &Path, key: &str, name: &str) -> bool {
   webaudio_skip_reason(path, key, name).is_some()
 }
@@ -486,12 +485,6 @@ fn webaudio_skip_reason(
   }
   if key.contains("/the-mediaelementaudiosourcenode-interface/") {
     return Some("The runner has no media element audio source.");
-  }
-  if key.contains("/the-mediastreamaudiodestinationnode-interface/") {
-    return Some("The runner has no MediaStreamAudioDestinationNode.");
-  }
-  if key.contains("/the-mediastreamaudiosourcenode-interface/") {
-    return Some("The runner has no MediaStreamAudioSourceNode.");
   }
   if key.contains("/the-scriptprocessornode-interface/") {
     return Some("The runner has no ScriptProcessorNode.");
@@ -513,14 +506,15 @@ fn webaudio_skip_reason(
   if !name.contains("worker") && source.contains("requestAnimationFrame") {
     return Some("The main global has no requestAnimationFrame.");
   }
+  if source.contains("MediaStreamTrackAudioSourceNode")
+    || source.contains("createMediaStreamTrackSource")
+  {
+    return Some("The runner has no MediaStreamTrackAudioSourceNode.");
+  }
   const NEEDLES: &[&str] = &[
     "MediaElementAudioSourceNode",
-    "MediaStreamAudioDestinationNode",
-    "MediaStreamAudioSourceNode",
     "ScriptProcessorNode",
     "createMediaElementSource",
-    "createMediaStreamDestination",
-    "createMediaStreamSource",
     "createScriptProcessor",
     "setSinkId",
   ];

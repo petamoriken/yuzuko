@@ -104,7 +104,7 @@ Feature: `webgl`. It enables `window`.
 
 Feature: `audio`.
 
-`AudioContext` and `OfflineAudioContext` are on `globalThis`. `decodeAudioData` decodes WAV, FLAC, MP3, Ogg Vorbis, and Ogg Opus in Rust. The graph includes buffer, oscillator, and constant sources, gain, delay, biquad and IIR filters, a wave shaper, stereo and spatial panners, a convolver, a compressor, an analyser, channel split and merge, and `AudioWorklet`. `Yuzuko.audioOutputDevices()` lists the host output names that `sinkId` accepts. `AudioWorklet.addModule` loads the processor with `fetch`.
+`AudioContext` and `OfflineAudioContext` are on `globalThis`. `decodeAudioData` decodes WAV, FLAC, MP3, Ogg Vorbis, and Ogg Opus in Rust. The graph includes buffer, oscillator, and constant sources, gain, delay, biquad and IIR filters, a wave shaper, stereo and spatial panners, a convolver, a compressor, an analyser, channel split and merge, `AudioWorklet`, `MediaStreamAudioSourceNode`, and `MediaStreamAudioDestinationNode`. `Yuzuko.audioOutputDevices()` lists the host output names that `sinkId` accepts. `AudioWorklet.addModule` loads the processor with `fetch`.
 
 ## Pictures and video
 
