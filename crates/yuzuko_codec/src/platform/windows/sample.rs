@@ -12,10 +12,23 @@ use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use crate::error::DecodeError;
 
 pub(super) fn startup() {
+  // Media Foundation is process-wide. COM is per thread, and the AAC
+  // transform is called from whichever test thread opened it.
   static STARTED: std::sync::Once = std::sync::Once::new();
   STARTED.call_once(|| unsafe {
-    let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     let _ = MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET);
+  });
+  thread_local! {
+    static COM: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+  }
+  COM.with(|ready| {
+    if ready.get() {
+      return;
+    }
+    unsafe {
+      let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    }
+    ready.set(true);
   });
 }
 

@@ -10,6 +10,10 @@ pub enum DecodeError {
   /// OSStatus. Other platforms do not construct this variant.
   #[cfg(target_os = "macos")]
   Hardware(i32),
+  /// Media Foundation rejected the configuration or a frame. The value is
+  /// the HRESULT. Other platforms do not construct this variant.
+  #[cfg(target_os = "windows")]
+  Platform(i32),
   /// A decoder panicked on the bytes.
   Panic,
 }

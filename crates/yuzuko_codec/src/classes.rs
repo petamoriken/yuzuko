@@ -1208,6 +1208,11 @@ impl VideoDecoder {
           "The frame could not be decoded (VideoToolbox status {status})"
         ),
       ),
+      #[cfg(target_os = "windows")]
+      DecodeError::Platform(_code) => (
+        "EncodingError",
+        "The frame could not be decoded".to_string(),
+      ),
     };
     let Ok(value) = dom_value(scope, name, &message) else {
       self.stop_pump();
@@ -3132,6 +3137,11 @@ fn config_exception(error: DecodeError) -> (&'static str, String) {
       format!(
         "The codec configuration is not supported (VideoToolbox status {status})"
       ),
+    ),
+    #[cfg(target_os = "windows")]
+    DecodeError::Platform(_code) => (
+      "NotSupportedError",
+      "The codec configuration is not supported".to_string(),
     ),
     DecodeError::Unsupported | DecodeError::Rejected => (
       "NotSupportedError",

@@ -10,22 +10,24 @@ use std::mem::ManuallyDrop;
 use std::ptr::{from_mut, null_mut};
 
 use windows::Win32::Media::MediaFoundation::{
-  IMFMediaBuffer, IMFMediaType, IMFSample, IMFTransform,
-  MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE, MF_LOW_LATENCY,
-  MF_MT_AAC_PAYLOAD_TYPE, MF_MT_AUDIO_AVG_BYTES_PER_SECOND,
-  MF_MT_AUDIO_BITS_PER_SAMPLE, MF_MT_AUDIO_BLOCK_ALIGNMENT,
-  MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_MAJOR_TYPE,
-  MF_MT_SUBTYPE, MF_MT_USER_DATA, MFAudioFormat_AAC, MFAudioFormat_Float,
-  MFAudioFormat_PCM, MFCreateMediaType, MFMediaType_Audio,
-  MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
-  MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
+  IMFMediaBuffer, IMFMediaType, IMFSample, IMFTransform, MF_E_BUFFERTOOSMALL,
+  MF_E_NOTACCEPTING, MF_E_TRANSFORM_NEED_MORE_INPUT,
+  MF_E_TRANSFORM_STREAM_CHANGE, MF_MT_AAC_PAYLOAD_TYPE,
+  MF_MT_AUDIO_AVG_BYTES_PER_SECOND, MF_MT_AUDIO_BITS_PER_SAMPLE,
+  MF_MT_AUDIO_BLOCK_ALIGNMENT, MF_MT_AUDIO_NUM_CHANNELS,
+  MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE,
+  MF_MT_USER_DATA, MFAudioFormat_AAC, MFAudioFormat_Float, MFAudioFormat_PCM,
+  MFCreateAlignedMemoryBuffer, MFCreateMediaType, MFCreateSample,
+  MFMediaType_Audio, MFT_INPUT_STREAM_INFO, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
+  MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER,
+  MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
 };
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::core::GUID;
 
 use crate::error::DecodeError;
 
-use super::sample::{output_sample, sample_with_bytes, startup, take_sample};
+use super::sample::{startup, take_sample};
 
 /// `CLSID_CMSAACDecMFT`.
 const AAC_DECODER: GUID =
@@ -36,6 +38,10 @@ pub(crate) struct AacSession {
   rate: f64,
   channels: usize,
   float: bool,
+  /// `MFT_INPUT_STREAM_INFO::cbAlignment`. Zero means the default alignment.
+  input_align: u32,
+  /// `MFT_INPUT_STREAM_INFO::cbSize`. The input buffer is at least this long.
+  input_size: u32,
   /// Next input time, in 100-nanosecond units.
   next_time: i64,
   /// One AAC frame, in 100-nanosecond units.
@@ -59,21 +65,23 @@ impl AacSession {
     let transform: IMFTransform =
       unsafe { CoCreateInstance(&AAC_DECODER, None, CLSCTX_INPROC_SERVER) }
         .map_err(|_| DecodeError::Unsupported)?;
-    let (float, rate, channels) =
+    let (float, rate, channels, input_align, input_size) =
       bind(&transform, description, sample_rate, channel_count)?;
     unsafe {
       transform
         .ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)
-        .map_err(|_| DecodeError::Rejected)?;
+        .map_err(platform)?;
       transform
         .ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)
-        .map_err(|_| DecodeError::Rejected)?;
+        .map_err(platform)?;
     }
     Ok(Self {
       transform,
       rate: f64::from(rate),
       channels: channels as usize,
       float,
+      input_align,
+      input_size,
       next_time: 0,
       frame_hns: frame_hns(description, rate),
     })
@@ -86,27 +94,35 @@ impl AacSession {
     if frame.is_empty() || self.channels == 0 {
       return Err(DecodeError::Rejected);
     }
-    let sample = sample_with_bytes(frame)?;
+    let sample = input_sample(frame, self.input_align, self.input_size)?;
     let duration = self.frame_hns;
     // A sample with no time or duration is rejected. Draining here would
     // drop the MDCT overlap and click on the next frame.
     unsafe {
-      sample
-        .SetSampleTime(self.next_time)
-        .map_err(|_| DecodeError::Rejected)?;
-      sample
-        .SetSampleDuration(duration)
-        .map_err(|_| DecodeError::Rejected)?;
-      self
-        .transform
-        .ProcessInput(0, &sample, 0)
-        .map_err(|_| DecodeError::Rejected)?;
+      sample.SetSampleTime(self.next_time).map_err(platform)?;
+      sample.SetSampleDuration(duration).map_err(platform)?;
     }
+    let pending = self.submit(&sample)?;
     self.next_time = self.next_time.saturating_add(duration);
     let mut planar = vec![Vec::new(); self.channels];
+    if let Some(chunk) = pending {
+      if planar.len() != chunk.len() {
+        planar = vec![Vec::new(); chunk.len()];
+      }
+      append(&mut planar, &chunk)?;
+    }
     for _ in 0..4 {
       match self.pull()? {
-        Some(chunk) => append(&mut planar, &chunk)?,
+        Some(chunk) => {
+          // A stream change can report the real channel count on the
+          // first output, before any sample has been stored.
+          if planar.len() != chunk.len()
+            && planar.iter().all(|row| row.is_empty())
+          {
+            planar = vec![Vec::new(); chunk.len()];
+          }
+          append(&mut planar, &chunk)?;
+        }
         None => break,
       }
     }
@@ -116,25 +132,37 @@ impl AacSession {
     Ok((self.rate, planar))
   }
 
+  /// `MF_E_NOTACCEPTING` means an output is already waiting. Collect it,
+  /// then submit this frame.
+  fn submit(
+    &mut self,
+    sample: &IMFSample,
+  ) -> Result<Option<Vec<Vec<f32>>>, DecodeError> {
+    let first = unsafe { self.transform.ProcessInput(0, sample, 0) };
+    if let Err(error) = first {
+      if error.code() != MF_E_NOTACCEPTING {
+        return Err(platform(error));
+      }
+      let pending = self.pull()?;
+      unsafe { self.transform.ProcessInput(0, sample, 0) }.map_err(platform)?;
+      return Ok(pending);
+    }
+    Ok(None)
+  }
+
   fn pull(&mut self) -> Result<Option<Vec<Vec<f32>>>, DecodeError> {
-    for _ in 0..3 {
-      let info = unsafe { self.transform.GetOutputStreamInfo(0) }
-        .map_err(|_| DecodeError::Rejected)?;
+    // `cbSize` can be one PCM sample. One AAC frame is 1024 or 2048.
+    let mut size = self.output_bytes();
+    for _ in 0..4 {
+      let info =
+        unsafe { self.transform.GetOutputStreamInfo(0) }.map_err(platform)?;
       let mut buffer = MFT_OUTPUT_DATA_BUFFER::default();
       let provides =
         info.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32) != 0;
       if !provides {
-        let size = if info.cbSize == 0 {
-          u32::try_from(self.channels.saturating_mul(4 * 4096))
-            .unwrap_or(u32::MAX)
-        } else {
-          info.cbSize
-        };
-        let sample = output_sample(size)?;
-        if let Ok(media) = unsafe { sample.GetBufferByIndex(0) } {
-          let _ = unsafe { media.SetCurrentLength(0) };
-        }
-        buffer.pSample = ManuallyDrop::new(Some(sample));
+        let align = info.cbAlignment.saturating_sub(1);
+        size = size.max(info.cbSize).max(1);
+        buffer.pSample = ManuallyDrop::new(Some(output_sample(size, align)?));
       }
       let mut output = [buffer];
       let mut status = 0u32;
@@ -155,34 +183,40 @@ impl AacSession {
         Err(error) if error.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
           self.rebind()?;
         }
-        Err(_) => return Err(DecodeError::Rejected),
+        Err(error) if error.code() == MF_E_BUFFERTOOSMALL => {
+          size = size.saturating_mul(2).max(size.saturating_add(4096));
+        }
+        Err(error) => return Err(platform(error)),
       }
     }
     Err(DecodeError::Rejected)
   }
 
+  fn output_bytes(&self) -> u32 {
+    let width = if self.float { 4usize } else { 2 };
+    u32::try_from(self.channels.saturating_mul(width).saturating_mul(2048))
+      .unwrap_or(u32::MAX)
+  }
+
   fn rebind(&mut self) -> Result<(), DecodeError> {
-    let kind = unsafe { self.transform.GetOutputAvailableType(0, 0) }
-      .map_err(|_| DecodeError::Rejected)?;
-    let subtype = unsafe { kind.GetGUID(&MF_MT_SUBTYPE) }
-      .map_err(|_| DecodeError::Rejected)?;
-    self.float = subtype == MFAudioFormat_Float;
-    if let Ok(rate) = unsafe { kind.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND) }
-      && rate > 0
-    {
-      self.rate = f64::from(rate);
-    }
-    if let Ok(channels) = unsafe { kind.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS) }
-      && (1..=32).contains(&channels)
-    {
-      self.channels = channels as usize;
-    }
+    let (kind, float) = choose_output(&self.transform)?;
     unsafe {
       self
         .transform
         .SetOutputType(0, &kind, 0)
-        .map_err(|_| DecodeError::Rejected)?;
+        .map_err(platform)?;
     }
+    let current =
+      unsafe { self.transform.GetOutputCurrentType(0) }.unwrap_or(kind);
+    let (float, rate, channels) = describe(
+      &current,
+      float,
+      self.rate as u32,
+      u32::try_from(self.channels).unwrap_or(0),
+    )?;
+    self.float = float;
+    self.rate = f64::from(rate);
+    self.channels = channels as usize;
     Ok(())
   }
 }
@@ -192,34 +226,68 @@ fn bind(
   description: &[u8],
   sample_rate: u32,
   channel_count: u32,
-) -> Result<(bool, u32, u32), DecodeError> {
+) -> Result<(bool, u32, u32, u32, u32), DecodeError> {
   unsafe {
-    if let Ok(attributes) = transform.GetAttributes() {
-      let _ = attributes.SetUINT32(&MF_LOW_LATENCY, 1);
-    }
-    let input = MFCreateMediaType().map_err(|_| DecodeError::Rejected)?;
+    let input = MFCreateMediaType().map_err(platform)?;
     input
       .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)
-      .map_err(|_| DecodeError::Rejected)?;
+      .map_err(platform)?;
     input
       .SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_AAC)
-      .map_err(|_| DecodeError::Rejected)?;
+      .map_err(platform)?;
     input
       .SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, sample_rate)
-      .map_err(|_| DecodeError::Rejected)?;
+      .map_err(platform)?;
     input
       .SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, channel_count)
-      .map_err(|_| DecodeError::Rejected)?;
+      .map_err(platform)?;
     input
       .SetUINT32(&MF_MT_AAC_PAYLOAD_TYPE, 0)
-      .map_err(|_| DecodeError::Rejected)?;
+      .map_err(platform)?;
     input
       .SetBlob(&MF_MT_USER_DATA, &user_data(description))
-      .map_err(|_| DecodeError::Rejected)?;
-    transform
-      .SetInputType(0, &input, 0)
-      .map_err(|_| DecodeError::Unsupported)?;
+      .map_err(platform)?;
+    // A missing transform fails at creation. A rejected type is the
+    // HRESULT from the transform.
+    transform.SetInputType(0, &input, 0).map_err(platform)?;
   }
+  let (kind, float) = choose_output(transform)?;
+  // Keep a rate or channel count the transform already chose. Filling a
+  // zero is what lets the first SetOutputType succeed.
+  let rate = positive(&kind, &MF_MT_AUDIO_SAMPLES_PER_SECOND, sample_rate);
+  let channels = positive(&kind, &MF_MT_AUDIO_NUM_CHANNELS, channel_count);
+  if channels == 0 || channels > 32 || rate == 0 {
+    return Err(DecodeError::Rejected);
+  }
+  let bits = if float { 32 } else { 16 };
+  let block = channels.saturating_mul(bits / 8);
+  unsafe {
+    fill_if_absent(&kind, &MF_MT_AUDIO_SAMPLES_PER_SECOND, rate)?;
+    fill_if_absent(&kind, &MF_MT_AUDIO_NUM_CHANNELS, channels)?;
+    fill_if_absent(&kind, &MF_MT_AUDIO_BITS_PER_SAMPLE, bits)?;
+    fill_if_absent(&kind, &MF_MT_AUDIO_BLOCK_ALIGNMENT, block)?;
+    fill_if_absent(
+      &kind,
+      &MF_MT_AUDIO_AVG_BYTES_PER_SECOND,
+      rate.saturating_mul(block),
+    )?;
+    transform.SetOutputType(0, &kind, 0).map_err(platform)?;
+  }
+  let current = unsafe { transform.GetOutputCurrentType(0) }.unwrap_or(kind);
+  let (float, rate, channels) = describe(&current, float, rate, channels)?;
+  let mut info = MFT_INPUT_STREAM_INFO::default();
+  let (align, input_size) = unsafe {
+    transform
+      .GetInputStreamInfo(0, from_mut(&mut info))
+      .map(|()| (info.cbAlignment, info.cbSize))
+      .unwrap_or((0, 0))
+  };
+  Ok((float, rate, channels, align, input_size))
+}
+
+fn choose_output(
+  transform: &IMFTransform,
+) -> Result<(IMFMediaType, bool), DecodeError> {
   let mut chosen: Option<(IMFMediaType, bool)> = None;
   for index in 0..8 {
     let Ok(kind) = (unsafe { transform.GetOutputAvailableType(0, index) })
@@ -240,46 +308,51 @@ fn bind(
       break;
     }
   }
-  let (kind, float) = chosen.ok_or(DecodeError::Rejected)?;
-  let rate = unsafe { kind.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND) }
-    .unwrap_or(sample_rate);
-  let channels = unsafe { kind.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS) }
-    .unwrap_or(channel_count);
-  let rate = if rate == 0 { sample_rate } else { rate };
-  let channels = if channels == 0 {
-    channel_count
+  chosen.ok_or(DecodeError::Rejected)
+}
+
+fn positive(kind: &IMFMediaType, key: &GUID, fallback: u32) -> u32 {
+  match unsafe { kind.GetUINT32(key) } {
+    Ok(value) if value > 0 => value,
+    _ => fallback,
+  }
+}
+
+fn fill_if_absent(
+  kind: &IMFMediaType,
+  key: &GUID,
+  value: u32,
+) -> Result<(), DecodeError> {
+  if value > 0 && unsafe { kind.GetUINT32(key) }.unwrap_or(0) == 0 {
+    unsafe { kind.SetUINT32(key, value) }.map_err(platform)?;
+  }
+  Ok(())
+}
+
+fn describe(
+  kind: &IMFMediaType,
+  float_hint: bool,
+  rate: u32,
+  channels: u32,
+) -> Result<(bool, u32, u32), DecodeError> {
+  let subtype = unsafe { kind.GetGUID(&MF_MT_SUBTYPE) }.map_err(platform)?;
+  let float = if subtype == MFAudioFormat_Float {
+    true
+  } else if subtype == MFAudioFormat_PCM {
+    false
   } else {
-    channels
+    float_hint
   };
-  if channels == 0 || channels > 32 {
+  let rate = positive(kind, &MF_MT_AUDIO_SAMPLES_PER_SECOND, rate);
+  let channels = positive(kind, &MF_MT_AUDIO_NUM_CHANNELS, channels);
+  if rate == 0 || channels == 0 || channels > 32 {
     return Err(DecodeError::Rejected);
   }
-  let bits = if float { 32 } else { 16 };
-  let block = channels.saturating_mul(bits / 8);
-  unsafe {
-    kind
-      .SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, rate)
-      .map_err(|_| DecodeError::Rejected)?;
-    kind
-      .SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, channels)
-      .map_err(|_| DecodeError::Rejected)?;
-    kind
-      .SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, bits)
-      .map_err(|_| DecodeError::Rejected)?;
-    kind
-      .SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, block)
-      .map_err(|_| DecodeError::Rejected)?;
-    kind
-      .SetUINT32(
-        &MF_MT_AUDIO_AVG_BYTES_PER_SECOND,
-        rate.saturating_mul(block),
-      )
-      .map_err(|_| DecodeError::Rejected)?;
-    transform
-      .SetOutputType(0, &kind, 0)
-      .map_err(|_| DecodeError::Rejected)?;
-  }
   Ok((float, rate, channels))
+}
+
+fn platform(error: windows::core::Error) -> DecodeError {
+  DecodeError::Platform(error.code().0)
 }
 
 /// One frame in 100-nanosecond units. HE-AAC and HE-AAC v2 use 2048 samples.
@@ -288,6 +361,53 @@ fn frame_hns(description: &[u8], sample_rate: u32) -> i64 {
   let samples: i64 = if aot == 5 || aot == 29 { 2048 } else { 1024 };
   let rate = i64::from(sample_rate.max(1));
   samples.saturating_mul(10_000_000) / rate
+}
+
+/// Alignment is `cbAlignment - 1`, which is what
+/// `MFCreateAlignedMemoryBuffer` takes. The current length is the capacity.
+/// `ProcessOutput` replaces it with the number of bytes written.
+fn output_sample(size: u32, align: u32) -> Result<IMFSample, DecodeError> {
+  unsafe {
+    let sample = MFCreateSample().map_err(platform)?;
+    let buffer = MFCreateAlignedMemoryBuffer(size, align).map_err(platform)?;
+    buffer.SetCurrentLength(size).map_err(platform)?;
+    sample.AddBuffer(&buffer).map_err(platform)?;
+    Ok(sample)
+  }
+}
+
+fn input_sample(
+  bytes: &[u8],
+  align: u32,
+  min_size: u32,
+) -> Result<IMFSample, DecodeError> {
+  let len = u32::try_from(bytes.len()).map_err(|_| DecodeError::Rejected)?;
+  let align = align.saturating_sub(1);
+  let capacity = len.max(min_size).max(1);
+  unsafe {
+    let sample = MFCreateSample().map_err(platform)?;
+    let buffer =
+      MFCreateAlignedMemoryBuffer(capacity, align).map_err(platform)?;
+    let mut data = null_mut();
+    let mut max_length = 0u32;
+    let mut current = 0u32;
+    buffer
+      .Lock(
+        &mut data,
+        Some(from_mut(&mut max_length)),
+        Some(from_mut(&mut current)),
+      )
+      .map_err(platform)?;
+    if data.is_null() || max_length < len {
+      let _ = buffer.Unlock();
+      return Err(DecodeError::Rejected);
+    }
+    std::ptr::copy_nonoverlapping(bytes.as_ptr(), data, bytes.len());
+    buffer.Unlock().map_err(platform)?;
+    buffer.SetCurrentLength(len).map_err(platform)?;
+    sample.AddBuffer(&buffer).map_err(platform)?;
+    Ok(sample)
+  }
 }
 
 /// Twelve bytes, then the AudioSpecificConfig. Payload type 0 is raw AAC.
