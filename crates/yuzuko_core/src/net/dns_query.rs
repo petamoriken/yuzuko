@@ -1452,10 +1452,11 @@ mod tests {
       cIps: 1,
       rgIps: [u32::from_ne_bytes([127, 0, 0, 1])],
     };
-    let mut unknown = windows_sys::Win32::NetworkManagement::Dns::DNS_SVCB_PARAM_UNKNOWN {
-      cBytes: 1,
-      pbSvcParamValue: [0xab],
-    };
+    let mut unknown =
+      windows_sys::Win32::NetworkManagement::Dns::DNS_SVCB_PARAM_UNKNOWN {
+        cBytes: 1,
+        pbSvcParamValue: [0xab],
+      };
     let mut params: [DNS_SVCB_PARAM; 4] = unsafe { std::mem::zeroed() };
     unsafe {
       params[0].wSvcParamKey = 1;

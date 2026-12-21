@@ -17,8 +17,7 @@ const NEGATIVE = "The time is negative";
 const OUT_OF_RANGE = "The time is out of range";
 const WEBM_INVALID = "The WebM file is not a valid container";
 const WEBM_LACED = "Laced WebM blocks are not supported";
-const WEBM_NO_TRACK =
-  "The WebM file has no VP9, AV1, Opus, or Vorbis track";
+const WEBM_NO_TRACK = "The WebM file has no VP9, AV1, Opus, or Vorbis track";
 const WEBM_NO_AV1C = "The WebM AV1 track has no av1C";
 
 function thrown(run: () => unknown): unknown {

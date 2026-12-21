@@ -313,7 +313,9 @@ Yuzuko.test("convertToBlob encodes png, jpeg, webp, and jpeg xl", async () => {
   const container = jxl.length >= 12 && jxl[4] === 0x66 && jxl[5] === 0x74
     && jxl[6] === 0x79 && jxl[7] === 0x70;
   assert(codestream || container, "jxl");
-  const bitmap = await createImageBitmap(new Blob([jxl], { type: "image/jxl" }));
+  const bitmap = await createImageBitmap(
+    new Blob([jxl], { type: "image/jxl" }),
+  );
   const view = new OffscreenCanvas(2, 2).getContext("2d")!;
   view.drawImage(bitmap, 0, 0);
   assert(pixel(view, 0, 0).join() === "17,34,51,255", "jxl pixel");
