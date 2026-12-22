@@ -18,7 +18,6 @@ use crate::js;
 use crate::label::ObjectLabel;
 use crate::resource::{self, GpuBuffer, GpuTexture};
 use crate::state::{self, Handle};
-use crate::wait;
 
 pub struct Gpu {
   language_features: RefCell<Option<v8::TracedReference<v8::Object>>>,
@@ -701,7 +700,7 @@ impl GpuQueue {
       .queue
       .on_submitted_work_done(move || called.store(true, Ordering::SeqCst));
     let id = self.device_id;
-    wait::after_gpu(
+    yuzuko_window::after_gpu(
       handle.device.clone(),
       move || done.load(Ordering::SeqCst) || state::device_is_lost(id),
       move |scope| {

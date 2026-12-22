@@ -691,8 +691,7 @@ impl Blob {
 
 /// The bytes of a `Blob` or `File`, unread, with the type it is sent with.
 /// `None` when `value` is neither.
-#[cfg_attr(not(feature = "fetch"), allow(dead_code))]
-pub(crate) fn blob_body(
+pub fn blob_body(
   scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
 ) -> Option<(BlobSource, String)> {
@@ -700,22 +699,6 @@ pub(crate) fn blob_body(
   let host = unsafe { host_ref::<Blob>(scope, object) }?;
   let blob = host.get();
   Some((blob.source.clone(), blob.wire_type.clone()))
-}
-
-/// Bytes and type of a `Blob` or `File`, or `None` when `value` is neither.
-pub fn blob_parts(
-  scope: &mut v8::PinScope,
-  value: v8::Local<v8::Value>,
-) -> Result<Option<(Vec<u8>, String)>, OpError> {
-  let Ok(object) = v8::Local::<v8::Object>::try_from(value) else {
-    return Ok(None);
-  };
-  let Some(host) = (unsafe { host_ref::<Blob>(scope, object) }) else {
-    return Ok(None);
-  };
-  let blob = host.get();
-  let (bytes, _) = blob.snapshot()?;
-  Ok(Some((bytes, blob.wire_type.clone())))
 }
 
 unsafe impl v8::cppgc::GarbageCollected for Blob {

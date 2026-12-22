@@ -7,6 +7,7 @@ mod canvas;
 mod gpu;
 mod identity;
 mod input;
+mod later;
 mod media;
 mod native;
 mod navigator;
@@ -19,6 +20,7 @@ mod test_api;
 mod util;
 #[cfg(target_os = "windows")]
 mod vblank;
+mod wait;
 
 use std::sync::Once;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -62,13 +64,14 @@ fn test_inject_enabled() -> bool {
 }
 
 pub use canvas::{
-  CanvasHooks, CanvasSnapshot, ContextKind, GpuCanvasImage, OffscreenCanvas,
-  WebGlHooks, WebGpuHooks, canvas_layers_open, install_canvas_hooks,
-  install_presented_bitmap, install_webgl_hooks, install_webgpu_hooks,
-  offscreen_bitmap, offscreen_canvas, present_canvas, present_webgl,
-  present_webgpu, reset_canvas_bitmap, snapshot_canvas, stage_webgl,
-  webgl_canvas_image, webgl_present_request, webgl_presented,
-  webgpu_canvas_image, webgpu_present_request,
+  CanvasHooks, CanvasSnapshot, ContextKind, GpuCanvasImage, GpuCanvasLater,
+  OffscreenCanvas, WebGlHooks, WebGpuHooks, canvas_layers_open,
+  install_canvas_hooks, install_presented_bitmap, install_webgl_hooks,
+  install_webgpu_hooks, offscreen_bitmap, offscreen_canvas, present_canvas,
+  present_webgl, present_webgpu, reset_canvas_bitmap, snapshot_canvas,
+  snapshot_canvas_later, stage_webgl, webgl_canvas_image, webgl_canvas_later,
+  webgl_present_request, webgl_presented, webgpu_canvas_image,
+  webgpu_canvas_later, webgpu_present_request,
 };
 pub use gpu::{
   DetachedGpu, PresentRequest, PresentTarget, create_detached_device,
@@ -76,6 +79,7 @@ pub use gpu::{
   set_uncaptured_hook, with_device, with_gpu,
 };
 pub use identity::set_app_identity;
+pub use later::Later;
 pub use native::{canvas_is_transparent, request_redraw};
 pub use session::headless;
 pub use surface::fit::{
@@ -87,6 +91,7 @@ pub use surface::{
   default_title, note_canvas_draw, set_default_title, set_remote_gl_copy,
   set_remote_gl_deliver, set_remote_gl_prepare,
 };
+pub use wait::after_gpu;
 
 fn install(scope: &mut v8::PinScope) {
   canvas::install(scope);

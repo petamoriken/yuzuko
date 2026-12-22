@@ -64,6 +64,37 @@ Yuzuko.test("convertToBlob encodes off the thread", async () => {
   assert(context.getImageData(0, 0, 1, 1).data[0] === 255, "pixel");
 });
 
+Yuzuko.test("createImageBitmap rasterizes and resizes off the thread", async () => {
+  const canvas = new OffscreenCanvas(1024, 1024);
+  const context = canvas.getContext("2d")!;
+  context.fillStyle = "red";
+  context.fillRect(0, 0, 1024, 1024);
+  let bitmap: ImageBitmap | undefined;
+  assert(
+    await timerRunsBefore(async () => {
+      const pending = createImageBitmap(canvas);
+      context.clearRect(0, 0, 1024, 1024);
+      bitmap = await pending;
+    }),
+    "canvas",
+  );
+  context.drawImage(bitmap!, 0, 0);
+  const pixel = context.getImageData(0, 0, 1, 1).data;
+  assert(pixel[0] === 255 && pixel[3] === 255, "snapshot");
+
+  const data = new ImageData(1024, 1024);
+  assert(
+    await timerRunsBefore(async () => {
+      bitmap = await createImageBitmap(data, {
+        resizeWidth: 2048,
+        resizeQuality: "high",
+      });
+    }),
+    "resize",
+  );
+  assert(bitmap!.width === 2048 && bitmap!.height === 2048, "size");
+});
+
 Yuzuko.test("crypto.subtle computes off the thread", async () => {
   const password = await crypto.subtle.importKey(
     "raw",

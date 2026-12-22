@@ -181,6 +181,60 @@ Yuzuko.test("bodies made from a dropped file read it when consumed", async () =>
   });
 });
 
+Yuzuko.test("a clipboard item reads a dropped file when it is used", async () => {
+  await withDroppedFile(async (file) => {
+    const window = new Yuzuko.Window({ width: 80, height: 60, title: "clip" });
+    try {
+      Yuzuko.__test.inject(window, [
+        { kind: "focus" },
+        { kind: "pointer", type: "pointerdown", x: 4, y: 6, button: 0 },
+        { kind: "pointer", type: "pointerup", x: 4, y: 6, button: 0 },
+      ]);
+      const part = file.slice(0, 16, "text/plain");
+      const item = new ClipboardItem({ "text/plain": part });
+      const blob = await item.getType("text/plain");
+      assert(await blob.text() === "abcdefghijklmnop", "getType");
+      await navigator.clipboard.write([item]);
+      const text = await navigator.clipboard.readText();
+      assert(text === "abcdefghijklmnop", text);
+    } finally {
+      window.close();
+    }
+  });
+});
+
+Yuzuko.test("createImageBitmap reads a dropped image off the thread", async () => {
+  const root = Yuzuko.makeTempDirSync({ prefix: "yuzuko-image-" });
+  const path = `${root}${Yuzuko.build.os === "windows" ? "\\" : "/"}a.png`;
+  const canvas = new OffscreenCanvas(64, 32);
+  const context = canvas.getContext("2d")!;
+  context.fillStyle = "#f00";
+  context.fillRect(0, 0, 64, 32);
+  const encoded = await canvas.convertToBlob();
+  Yuzuko.writeFileSync(path, await encoded.bytes());
+  const window = new Yuzuko.Window({ width: 80, height: 60, title: "image" });
+  try {
+    let file: File | undefined;
+    window.addEventListener("drop", (event) => {
+      event.preventDefault();
+      file = event.dataTransfer?.files[0];
+    });
+    Yuzuko.__test.inject(window, [{ kind: "filedrop", paths: [path] }]);
+    const dropped = file!;
+    const bitmap = await timerFirst(() => createImageBitmap(dropped));
+    assert(bitmap.width === 64 && bitmap.height === 32, `${bitmap.width}`);
+    Yuzuko.removeSync(path);
+    const failed = await createImageBitmap(dropped).then(
+      () => "",
+      (error) => (error as DOMException).name,
+    );
+    assert(failed === "NotReadableError", failed);
+  } finally {
+    window.close();
+    Yuzuko.removeSync(root, { recursive: true });
+  }
+});
+
 /** Accepts one connection and returns the bytes of each request it reads. */
 async function receive(
   conn: Yuzuko.TcpConn,

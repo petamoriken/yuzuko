@@ -57,7 +57,7 @@ fn build() {
 #[test]
 #[cfg(feature = "canvas")]
 fn offload() {
-  simple("runtime/offload_test.ts", 5);
+  simple("runtime/offload_test.ts", 6);
 }
 
 #[test]
@@ -118,7 +118,7 @@ fn file_body() {
     file: "window/file_body_test.ts",
     flags: ALL,
     env: &[("YUZUKO_TEST_INPUT", "1")],
-    passed: 7,
+    passed: 9,
   });
 }
 

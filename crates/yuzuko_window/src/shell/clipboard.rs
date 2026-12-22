@@ -238,6 +238,7 @@ fn part_text(part: &Representation) -> String {
   match &part.part {
     Part::Text(text) => text.clone(),
     Part::Bytes { bytes, .. } => String::from_utf8_lossy(bytes).into_owned(),
+    Part::File { .. } => unreachable!("the clipboard stores read parts"),
   }
 }
 
@@ -245,7 +246,23 @@ fn part_bytes(part: &Representation) -> Vec<u8> {
   match &part.part {
     Part::Text(text) => text.as_bytes().to_vec(),
     Part::Bytes { bytes, .. } => bytes.clone(),
+    Part::File { .. } => unreachable!("the clipboard stores read parts"),
   }
+}
+
+/// Reads the file-backed parts. Runs on a job pool thread.
+fn read_files(
+  mut parts: Vec<Representation>,
+) -> std::io::Result<Vec<Representation>> {
+  for part in &mut parts {
+    if let Part::File { source, type_ } = &part.part {
+      part.part = Part::Bytes {
+        bytes: source.read_all()?,
+        type_: type_.clone(),
+      };
+    }
+  }
+  Ok(parts)
 }
 
 fn cached_plain() -> Option<String> {
@@ -280,7 +297,16 @@ fn plain_part(name: &str, part: Part) -> Representation {
 #[derive(Clone)]
 enum Part {
   Text(String),
-  Bytes { bytes: Vec<u8>, type_: String },
+  Bytes {
+    bytes: Vec<u8>,
+    type_: String,
+  },
+  /// A file-backed `Blob`, read on the job pool when the bytes are used. Only
+  /// a `ClipboardItem` holds one; the clipboard stores [`Part::Bytes`].
+  File {
+    source: yuzuko_winter::BlobSource,
+    type_: String,
+  },
 }
 
 /// One constructor entry. `label` is the `types` string, including `web `.
@@ -356,6 +382,22 @@ impl ClipboardItem {
     let Some(parsed) = clipboard_type(&type_name) else {
       return reject(scope, "TypeError", "The clipboard type is not valid");
     };
+    let file = self
+      .parts
+      .borrow()
+      .iter()
+      .find_map(|part| match &part.part {
+        Part::File { source, type_ }
+          if part.custom == parsed.custom
+            && part.serialized == parsed.serialized =>
+        {
+          Some((source.clone(), type_.clone()))
+        }
+        _ => None,
+      });
+    if let Some((source, blob_type)) = file {
+      return read_type(scope, source, blob_type);
+    }
     let found = self.parts.borrow().iter().find_map(|part| {
       if part.custom != parsed.custom || part.serialized != parsed.serialized {
         return None;
@@ -363,6 +405,7 @@ impl ClipboardItem {
       Some(match &part.part {
         Part::Text(text) => (text.as_bytes().to_vec(), part.label.clone()),
         Part::Bytes { bytes, type_ } => (bytes.clone(), type_.clone()),
+        Part::File { .. } => return None,
       })
     });
     let Some((bytes, blob_type)) = found else {
@@ -425,6 +468,7 @@ impl Clipboard {
     if let Err(error) = require_gesture(scope) {
       return error;
     }
+    supersede_writes();
     if let Err(message) = store_text(data) {
       return reject(scope, "NotAllowedError", &message);
     }
@@ -491,11 +535,100 @@ impl Clipboard {
         "The clipboard type is not supported",
       );
     }
+    let sequence = supersede_writes();
+    if kept
+      .iter()
+      .any(|part| matches!(part.part, Part::File { .. }))
+    {
+      return write_later(scope, kept, sequence);
+    }
     if let Err(message) = store_parts(kept) {
       return reject(scope, "NotAllowedError", &message);
     }
     announce(scope);
     resolve(scope, v8::undefined(scope).into())
+  }
+}
+
+thread_local! {
+  /// Counts `write` and `writeText` calls, so a write that is still reading
+  /// files does not replace the data of a later call.
+  static WRITES: Cell<u64> = const { Cell::new(0) };
+}
+
+fn supersede_writes() -> u64 {
+  let sequence = WRITES.get() + 1;
+  WRITES.set(sequence);
+  sequence
+}
+
+fn read_type(
+  scope: &mut v8::PinScope,
+  source: yuzuko_winter::BlobSource,
+  blob_type: String,
+) -> Js {
+  let offloaded = yuzuko_core::offload(
+    scope,
+    move || source.read_all(),
+    move |scope, resolver, result| match result {
+      Ok(Ok(bytes)) => {
+        let blob = yuzuko_winter::new_script_blob(scope, bytes, &blob_type);
+        let _ = resolver.resolve(scope, blob.into());
+      }
+      Ok(Err(_)) | Err(()) => reject_unreadable(scope, resolver),
+    },
+  );
+  offloaded.unwrap_or_else(|_| {
+    reject(scope, "NotReadableError", "The blob could not be read")
+  })
+}
+
+fn write_later(
+  scope: &mut v8::PinScope,
+  parts: Vec<Representation>,
+  sequence: u64,
+) -> Js {
+  let offloaded = yuzuko_core::offload(
+    scope,
+    move || read_files(parts),
+    move |scope, resolver, result| {
+      let Ok(Ok(parts)) = result else {
+        reject_unreadable(scope, resolver);
+        return;
+      };
+      if WRITES.get() == sequence {
+        if let Err(message) = store_parts(parts) {
+          reject_pending(scope, resolver, "NotAllowedError", &message);
+          return;
+        }
+        announce(scope);
+      }
+      let value = v8::undefined(scope).into();
+      let _ = resolver.resolve(scope, value);
+    },
+  );
+  offloaded.unwrap_or_else(|_| {
+    reject(scope, "NotReadableError", "The blob could not be read")
+  })
+}
+
+fn reject_unreadable(
+  scope: &mut v8::PinScope,
+  resolver: v8::Local<v8::PromiseResolver>,
+) {
+  let message = "The blob could not be read";
+  reject_pending(scope, resolver, "NotReadableError", message);
+}
+
+fn reject_pending(
+  scope: &mut v8::PinScope,
+  resolver: v8::Local<v8::PromiseResolver>,
+  name: &str,
+  message: &str,
+) {
+  if let Some(error) = yuzuko_core::op::new_dom_exception(scope, name, message)
+  {
+    let _ = resolver.reject(scope, error.into());
   }
 }
 
@@ -1150,12 +1283,15 @@ fn read_part(
     let text = yuzuko_core::rust_string_or(scope, value, "");
     return Ok(Part::Text(text));
   }
-  match yuzuko_winter::snapshot_blob(scope, value) {
-    Ok((bytes, type_)) => Ok(Part::Bytes { bytes, type_ }),
-    Err(_) => Err(OpError::type_(
-      "ClipboardItem data must be a string or a Blob",
-    )),
+  let invalid =
+    || OpError::type_("ClipboardItem data must be a string or a Blob");
+  let (source, type_) =
+    yuzuko_winter::blob_source(scope, value).map_err(|_| invalid())?;
+  if source.is_file() {
+    return Ok(Part::File { source, type_ });
   }
+  let bytes = source.read_all().map_err(|_| invalid())?;
+  Ok(Part::Bytes { bytes, type_ })
 }
 
 fn presentation_style(

@@ -1,5 +1,6 @@
 //! `OffscreenCanvas`. Drawing contexts are installed by `yuzuko_canvas`.
 
+use crate::later::Later;
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -48,6 +49,13 @@ pub enum GpuCanvasImage {
   Unavailable,
 }
 
+/// Like [`GpuCanvasImage`], with the pixels produced after the call returns.
+pub enum GpuCanvasLater {
+  Absent,
+  Unavailable,
+  Later(Later<Option<CanvasSnapshot>>),
+}
+
 pub type GetContextFn = fn(
   &mut v8::PinScope,
   &OffscreenCanvas,
@@ -69,6 +77,8 @@ pub struct CanvasHooks {
     fn(&mut v8::PinScope, u64) -> Result<Js, OpError>,
   pub resized: fn(u64, f64, f64),
   pub snapshot: fn(u64) -> Option<CanvasSnapshot>,
+  /// The pixels `snapshot` returns, rasterized and read back after the call.
+  pub snapshot_later: fn(u64) -> Option<Later<Option<CanvasSnapshot>>>,
   /// A 2D context on this canvas has a `beginLayer` that is still open.
   pub layers_open: fn(u64) -> bool,
   /// The canvas encoding, read without rasterizing. `None` when this canvas
@@ -133,6 +143,7 @@ pub struct WebGpuHooks {
   /// The current drawing buffer, straight alpha, in the canvas color space.
   /// `Unavailable` when the bitmap cannot be copied.
   pub image: fn(u64) -> GpuCanvasImage,
+  pub image_later: fn(u64) -> GpuCanvasLater,
 }
 
 fn webgpu_hooks() -> Option<&'static WebGpuHooks> {
@@ -169,6 +180,7 @@ pub struct WebGlHooks {
   /// The current drawing buffer, straight alpha, top row first.
   /// `Absent` when this id is not a WebGL context.
   pub image: fn(u64) -> GpuCanvasImage,
+  pub image_later: fn(u64) -> GpuCanvasLater,
 }
 
 fn webgl_hooks() -> Option<&'static WebGlHooks> {
@@ -229,6 +241,26 @@ pub(crate) fn webgpu_after_frame(id: u64) {
 
 pub fn snapshot_canvas(id: u64) -> Option<CanvasSnapshot> {
   canvas_hooks().and_then(|hooks| (hooks.snapshot)(id))
+}
+
+/// The bitmap of this canvas, produced after the call. Later drawing does not
+/// change it.
+pub fn snapshot_canvas_later(id: u64) -> Option<Later<Option<CanvasSnapshot>>> {
+  canvas_hooks().and_then(|hooks| (hooks.snapshot_later)(id))
+}
+
+/// The WebGPU drawing buffer of this canvas, produced after the call.
+pub fn webgpu_canvas_later(id: u64) -> GpuCanvasLater {
+  webgpu_hooks()
+    .map(|hooks| (hooks.image_later)(id))
+    .unwrap_or(GpuCanvasLater::Absent)
+}
+
+/// The WebGL drawing buffer of this canvas, produced after the call.
+pub fn webgl_canvas_later(id: u64) -> GpuCanvasLater {
+  webgl_hooks()
+    .map(|hooks| (hooks.image_later)(id))
+    .unwrap_or(GpuCanvasLater::Absent)
 }
 
 /// The WebGPU drawing buffer for this canvas, when its context is WebGPU.

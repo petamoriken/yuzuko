@@ -11,7 +11,6 @@ mod js;
 mod label;
 mod resource;
 mod state;
-mod wait;
 mod worker_device;
 
 use std::sync::Once;
@@ -29,6 +28,7 @@ pub fn register() {
       resized: canvas::resized,
       dispose: canvas::dispose,
       image: canvas::image,
+      image_later: canvas::image_later,
     });
     yuzuko_core::add_extension(&device::install);
     yuzuko_core::on_realm_drop(shutdown);

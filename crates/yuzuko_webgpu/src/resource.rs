@@ -14,7 +14,6 @@ use yuzuko_macros::op;
 use crate::js;
 use crate::label::ObjectLabel;
 use crate::state::Handle;
-use crate::wait;
 
 struct MappedView {
   /// Offset from the start of the buffer.
@@ -300,7 +299,7 @@ impl GpuBuffer {
     match self.start_map() {
       Some((device, done)) => {
         let lost = Arc::clone(&self.lost);
-        wait::after_gpu(
+        yuzuko_window::after_gpu(
           device,
           move || done.get().is_some() || lost.load(Ordering::SeqCst),
           finish,

@@ -12,6 +12,8 @@ use yuzuko_image::ColorSpace;
 use yuzuko_image::SampleFormat;
 use yuzuko_window::CanvasSnapshot;
 use yuzuko_window::ContextKind;
+use yuzuko_window::GpuCanvasLater;
+use yuzuko_window::Later;
 use yuzuko_window::OffscreenCanvas;
 use yuzuko_window::PresentRequest;
 use yuzuko_window::PresentTarget;
@@ -34,6 +36,7 @@ pub fn register() {
       transfer_to_image_bitmap,
       resized: record::resized,
       snapshot,
+      snapshot_later,
       layers_open: record::layers_open,
       present_request,
       stage,
@@ -285,39 +288,79 @@ fn convert_to_blob(
     ));
   }
   let (mime, quality) = blob_options(scope, options)?;
-  let Some(raster) = snapshot_raster(id) else {
+  // The drawing is captured here, so later drawing does not change the file.
+  let Some(later) = raster_later(id) else {
     return Ok(reject(
       scope,
       "InvalidStateError",
       "The canvas has no pixels",
     ));
   };
-  if raster.width == 0 || raster.height == 0 {
-    return Ok(reject(
-      scope,
-      "InvalidStateError",
-      "The canvas has no pixels",
-    ));
-  }
-  // The pixels are copied above, so later drawing does not change the file.
+  let Some(resolver) = v8::PromiseResolver::new(scope) else {
+    return Err(OpError::type_("Promise failed"));
+  };
+  let promise: v8::Local<v8::Value> = resolver.get_promise(scope).into();
+  let promise = v8::Global::new(scope, promise);
+  let resolver = v8::Global::new(scope, resolver);
   let kind = mime.clone();
-  yuzuko_core::offload(
-    scope,
-    move || encode::encode(&raster, &kind, quality),
-    move |scope, resolver, result| match result {
-      Ok(Ok(bytes)) => {
-        let blob = yuzuko_winter::new_blob(scope, bytes, &mime);
-        let _ = resolver.resolve(scope, blob.into());
+  later
+    .map(move |raster| match raster {
+      Some(raster) if raster.width != 0 && raster.height != 0 => {
+        Ok(encode::encode(&raster, &kind, quality))
       }
-      Ok(Err(message)) => {
-        reject_with(scope, resolver, "EncodingError", &message);
+      _ => Err(()),
+    })
+    .run(move |scope, result| {
+      let resolver = v8::Local::new(scope, &resolver);
+      match result {
+        Ok(Ok(Ok(bytes))) => {
+          let blob = yuzuko_winter::new_blob(scope, bytes, &mime);
+          let _ = resolver.resolve(scope, blob.into());
+        }
+        Ok(Ok(Err(message))) => {
+          reject_with(scope, resolver, "EncodingError", &message);
+        }
+        Ok(Err(())) => {
+          let message = "The canvas has no pixels";
+          reject_with(scope, resolver, "InvalidStateError", message);
+        }
+        Err(()) => {
+          let message = "The image could not be encoded";
+          reject_with(scope, resolver, "EncodingError", message);
+        }
       }
-      Err(()) => {
-        let message = "The image could not be encoded";
-        reject_with(scope, resolver, "EncodingError", message);
+    });
+  Ok(Js(promise))
+}
+
+fn snapshot_later(id: u64) -> Option<Later<Option<CanvasSnapshot>>> {
+  Some(raster_later(id)?.map(|raster| raster.map(snapshot_of)))
+}
+
+/// The pixels [`snapshot_raster`] returns, produced after the call.
+fn raster_later(id: u64) -> Option<Later<Option<yuzuko_image::Raster>>> {
+  for later in [
+    yuzuko_window::webgpu_canvas_later,
+    yuzuko_window::webgl_canvas_later,
+  ] {
+    match later(id) {
+      GpuCanvasLater::Absent => {}
+      GpuCanvasLater::Unavailable => return None,
+      GpuCanvasLater::Later(later) => {
+        return Some(
+          later.map(|snapshot| snapshot.and_then(raster_from_snapshot)),
+        );
       }
-    },
-  )
+    }
+  }
+  if let Some(later) =
+    record::with_drawing(id, |drawing| replay::rasterize_later(drawing))
+  {
+    return later;
+  }
+  // A bitmap context holds its pixels already.
+  let raster = snapshot_raster(id)?;
+  Some(Later::new(move || Some(raster)))
 }
 
 fn blob_options(
@@ -403,13 +446,17 @@ fn raster_from_snapshot(
 }
 
 fn snapshot(id: u64) -> Option<CanvasSnapshot> {
-  snapshot_raster(id).map(|raster| CanvasSnapshot {
+  snapshot_raster(id).map(snapshot_of)
+}
+
+fn snapshot_of(raster: yuzuko_image::Raster) -> CanvasSnapshot {
+  CanvasSnapshot {
     width: raster.width,
     height: raster.height,
     display_p3: raster.color_space == ColorSpace::DisplayP3,
     float16: raster.format == SampleFormat::Float16,
     bytes: raster.bytes,
-  })
+  }
 }
 
 fn snapshot_raster(id: u64) -> Option<yuzuko_image::Raster> {

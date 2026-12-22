@@ -4760,15 +4760,7 @@ fn webgl_drawing_texels(id: u64) -> Option<CanvasTexels> {
       .copy_default_color()
       .filter(|pixels| pixels.len() == len)
       .unwrap_or_else(|| vec![0u8; len]);
-    flip_rows(&mut bytes, width);
-    if opaque {
-      for pixel in bytes.as_chunks_mut::<4>().0 {
-        pixel[3] = 255;
-      }
-    }
-    if premul {
-      unpremultiply_rgba8(&mut bytes);
-    }
+    top_first_straight(&mut bytes, width, opaque, premul);
     CanvasTexels {
       width,
       height,
@@ -4776,6 +4768,63 @@ fn webgl_drawing_texels(id: u64) -> Option<CanvasTexels> {
       bytes,
     }
   })
+}
+
+/// Turns the stored color rows into a top-first, straight-alpha bitmap.
+fn top_first_straight(
+  bytes: &mut [u8],
+  width: u32,
+  opaque: bool,
+  premul: bool,
+) {
+  flip_rows(bytes, width);
+  if opaque {
+    for pixel in bytes.as_chunks_mut::<4>().0 {
+      pixel[3] = 255;
+    }
+  }
+  if premul {
+    unpremultiply_rgba8(bytes);
+  }
+}
+
+/// [`canvas_image`] with the color texture read back after the call returns.
+pub(crate) fn canvas_later(id: u64) -> yuzuko_window::GpuCanvasLater {
+  use yuzuko_window::{CanvasSnapshot, GpuCanvasLater, Later};
+  let later = host::with_engine(id, |engine| {
+    let (width, height) = engine.drawing_size();
+    if !yuzuko_image::within_limits(width, height) {
+      return None;
+    }
+    let display_p3 = engine.drawing_buffer_color_space == ColorSpace::DisplayP3;
+    let premul = engine.attrs.premultiplied_alpha;
+    let opaque = !engine.attrs.alpha;
+    let len = (width as usize).saturating_mul(height as usize) * 4;
+    let finish = move |pixels: Option<Vec<u8>>| {
+      let mut bytes = pixels
+        .filter(|pixels| pixels.len() == len)
+        .unwrap_or_else(|| vec![0u8; len]);
+      top_first_straight(&mut bytes, width, opaque, premul);
+      Some(CanvasSnapshot {
+        width,
+        height,
+        display_p3,
+        float16: false,
+        bytes,
+      })
+    };
+    Some(match engine.default_color() {
+      Some((device, queue, texture)) if len > 0 => {
+        Later::read_texture(&device, &queue, &texture, 4, finish)
+      }
+      _ => Later::new(move || finish(None)),
+    })
+  });
+  match later {
+    Some(Some(later)) => GpuCanvasLater::Later(later),
+    Some(None) => GpuCanvasLater::Unavailable,
+    None => GpuCanvasLater::Absent,
+  }
 }
 
 /// Swaps rows so the last stored row becomes row 0.

@@ -545,6 +545,14 @@ impl Engine {
     self.read_whole_color(texture)
   }
 
+  /// The device, queue, and texture [`Self::copy_default_color`] copies.
+  pub(crate) fn default_color(
+    &mut self,
+  ) -> Option<(wgpu::Device, wgpu::Queue, wgpu::Texture)> {
+    let texture = self.color.clone()?;
+    Some((self.device.clone(), self.queue().clone(), texture))
+  }
+
   /// The texture a present shows: the drawing buffer, or the frame already on
   /// screen when the drawing buffer was cleared after it.
   pub(crate) fn present_color(&self) -> Option<wgpu::Texture> {

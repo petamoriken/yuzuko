@@ -17,10 +17,10 @@ use yuzuko_image::{FramePixels, frame_pixels};
 use yuzuko_macros::op;
 use yuzuko_window::CanvasSnapshot;
 use yuzuko_window::ContextKind;
-use yuzuko_window::GpuCanvasImage;
 use yuzuko_window::OffscreenCanvas;
 use yuzuko_window::PresentRequest;
 use yuzuko_window::PresentTarget;
+use yuzuko_window::{GpuCanvasImage, GpuCanvasLater, Later};
 
 use crate::js;
 use crate::resource::{self, GpuTexture};
@@ -974,7 +974,78 @@ enum ImagePlan {
 /// Straight unorm8 pixels in the canvas color space. `Absent` is not a WebGPU
 /// context. `Unavailable` is a bitmap this runtime will not allocate.
 pub fn image(id: u64) -> GpuCanvasImage {
-  let plan = CANVASES.with(|canvases| {
+  match image_plan(id) {
+    ImagePlan::Absent => GpuCanvasImage::Absent,
+    ImagePlan::Unavailable => GpuCanvasImage::Unavailable,
+    ImagePlan::Blank {
+      width,
+      height,
+      display_p3,
+    } => blank_image(width, height, display_p3),
+    ImagePlan::Copy {
+      device_id,
+      alpha_opaque,
+      display_p3,
+      texture,
+    } => copy_image(device_id, &texture, alpha_opaque, display_p3),
+  }
+}
+
+/// [`image`] with the texture read back after the call returns.
+pub fn image_later(id: u64) -> GpuCanvasLater {
+  match image_plan(id) {
+    ImagePlan::Absent => GpuCanvasLater::Absent,
+    ImagePlan::Unavailable => GpuCanvasLater::Unavailable,
+    ImagePlan::Blank {
+      width,
+      height,
+      display_p3,
+    } => match blank_image(width, height, display_p3) {
+      GpuCanvasImage::Ready(snapshot) => {
+        GpuCanvasLater::Later(Later::new(move || Some(snapshot)))
+      }
+      _ => GpuCanvasLater::Unavailable,
+    },
+    ImagePlan::Copy {
+      device_id,
+      alpha_opaque,
+      display_p3,
+      texture,
+    } => {
+      let Ok(handle) = state::handle(device_id) else {
+        return GpuCanvasLater::Unavailable;
+      };
+      let (width, height) = (texture.size().width, texture.size().height);
+      let format = texture.format();
+      let Some(pixel) = texel_size(format) else {
+        return GpuCanvasLater::Unavailable;
+      };
+      if !yuzuko_image::within_limits(width, height) {
+        return GpuCanvasLater::Unavailable;
+      }
+      GpuCanvasLater::Later(Later::read_texture(
+        &handle.device,
+        &handle.queue,
+        &texture,
+        pixel,
+        move |texels| {
+          let bytes =
+            straight_unorm8(&texels?, format, width, height, alpha_opaque)?;
+          Some(CanvasSnapshot {
+            width,
+            height,
+            display_p3,
+            float16: false,
+            bytes,
+          })
+        },
+      ))
+    }
+  }
+}
+
+fn image_plan(id: u64) -> ImagePlan {
+  CANVASES.with(|canvases| {
     let canvases = canvases.borrow();
     let Some(slot) = canvases.get(&id) else {
       return ImagePlan::Absent;
@@ -1011,22 +1082,7 @@ pub fn image(id: u64) -> GpuCanvasImage {
         display_p3,
       },
     }
-  });
-  match plan {
-    ImagePlan::Absent => GpuCanvasImage::Absent,
-    ImagePlan::Unavailable => GpuCanvasImage::Unavailable,
-    ImagePlan::Blank {
-      width,
-      height,
-      display_p3,
-    } => blank_image(width, height, display_p3),
-    ImagePlan::Copy {
-      device_id,
-      alpha_opaque,
-      display_p3,
-      texture,
-    } => copy_image(device_id, &texture, alpha_opaque, display_p3),
-  }
+  })
 }
 
 fn blank_image(width: u32, height: u32, display_p3: bool) -> GpuCanvasImage {

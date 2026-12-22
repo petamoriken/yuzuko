@@ -5,7 +5,8 @@ use std::sync::Arc;
 use yuzuko_core::op::OpError;
 use yuzuko_core::op::host_ref;
 use yuzuko_core::op::wrap_instance;
-use yuzuko_winter::blob_parts;
+use yuzuko_window::Later;
+use yuzuko_winter::{BlobSource, blob_body};
 
 use crate::bitmap::ImageBitmap;
 use crate::data::ImageData;
@@ -89,21 +90,13 @@ fn create_bitmap_promise<'s>(
     );
   }
   let source = args.get(0);
-  match blob_parts(scope, source) {
-    Ok(Some((bytes, _))) => return spawn_blob(scope, bytes, parsed),
-    Ok(None) => {}
-    Err(_) => {
-      return reject_dom(
-        scope,
-        "NotReadableError",
-        "The blob could not be read",
-      );
-    }
+  if let Some((blob, _)) = blob_body(scope, source) {
+    return read_blob(scope, blob, parsed);
   }
   if let Some(body) = bitmap_source(scope, source) {
     return match body {
       Ok(BitmapBody::Raster(raster)) => {
-        enqueue_raster(scope, raster, parsed, false)
+        spawn_raster(scope, Later::new(move || Ok(raster)), parsed)
       }
       Ok(BitmapBody::Picture(picture)) => {
         enqueue_picture(scope, picture, parsed)
@@ -134,13 +127,13 @@ fn create_bitmap_promise<'s>(
       );
     }
     return match canvas_raster(id, width, height) {
-      Ok(raster) => enqueue_raster(scope, raster, parsed, false),
+      Ok(later) => spawn_raster(scope, later, parsed),
       Err(message) => reject_dom(scope, "InvalidStateError", &message),
     };
   }
   match frame_pixels(scope, source) {
     FramePixels::Ready(raster) => {
-      return enqueue_raster(scope, raster, parsed, false);
+      return spawn_raster(scope, Later::new(move || Ok(raster)), parsed);
     }
     FramePixels::Closed => {
       return reject_dom(scope, "InvalidStateError", "The frame is closed");
@@ -284,93 +277,150 @@ fn read_options(
   Ok(options)
 }
 
-fn spawn_blob<'s>(
+/// A file-backed blob is read on the job pool before it is decoded.
+fn read_blob<'s>(
   scope: &mut v8::PinScope<'s, '_>,
-  bytes: Vec<u8>,
+  blob: BlobSource,
   parsed: Parsed,
 ) -> v8::Local<'s, v8::Value> {
+  let (resolver, promise) = pending_promise(scope);
+  if !blob.is_file() {
+    match blob.read_all() {
+      Ok(bytes) => decode_bytes(scope, resolver, bytes, parsed),
+      Err(_) => reject_unreadable(scope, resolver),
+    }
+    return promise;
+  }
+  yuzuko_core::spawn(
+    move || blob.read_all(),
+    move |scope, result| match result {
+      Ok(Ok(bytes)) => decode_bytes(scope, resolver, bytes, parsed),
+      Ok(Err(_)) | Err(()) => reject_unreadable(scope, resolver),
+    },
+  );
+  promise
+}
+
+fn reject_unreadable(
+  scope: &mut v8::PinScope,
+  resolver: v8::Global<v8::PromiseResolver>,
+) {
+  let resolver = v8::Local::new(scope, resolver);
+  reject_local(
+    scope,
+    resolver,
+    Reject::Dom(
+      "NotReadableError".to_string(),
+      "The blob could not be read".to_string(),
+    ),
+  );
+}
+
+fn pending_promise<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+) -> (v8::Global<v8::PromiseResolver>, v8::Local<'s, v8::Value>) {
+  let resolver = v8::PromiseResolver::new(scope).unwrap();
+  let promise = resolver.get_promise(scope);
+  (v8::Global::new(scope, resolver), promise.into())
+}
+
+fn decode_bytes(
+  scope: &mut v8::PinScope,
+  resolver: v8::Global<v8::PromiseResolver>,
+  bytes: Vec<u8>,
+  parsed: Parsed,
+) {
   if !decode::has_raster_signature(&bytes)
     && crate::vector::looks_like_svg(&bytes)
   {
-    return spawn_svg(scope, bytes, parsed);
+    decode_svg_later(scope, resolver, bytes, parsed);
+    return;
   }
-  let resolver = v8::PromiseResolver::new(scope).unwrap();
-  let promise = resolver.get_promise(scope);
-  let resolver = v8::Global::new(scope, resolver);
   let options = parsed.options;
   let crop = parsed.crop;
   let to_srgb = options.to_srgb;
-  yuzuko_core::spawn(
-    move || decode_blob(bytes, crop, options, to_srgb),
-    move |scope, result| {
-      let resolver = v8::Local::new(scope, resolver);
-      match result {
-        Ok(Ok(raster)) => {
-          let bitmap =
-            unsafe { wrap_instance(scope, ImageBitmap::from_raster(raster)) };
-          resolver.resolve(scope, bitmap.into());
-        }
-        Ok(Err(message)) => reject_local(
-          scope,
-          resolver,
-          Reject::Dom("InvalidStateError".to_string(), message),
-        ),
-        Err(()) => reject_local(
-          scope,
-          resolver,
-          Reject::Dom(
-            "InvalidStateError".to_string(),
-            "The source image could not be decoded".to_string(),
-          ),
-        ),
-      }
-    },
+  settle_raster(
+    resolver,
+    Later::new(move || decode_blob(bytes, crop, options, to_srgb)),
   );
-  promise.into()
 }
 
-fn spawn_svg<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
+/// Resolves with the bitmap of `later`, or rejects with its message.
+fn settle_raster(
+  resolver: v8::Global<v8::PromiseResolver>,
+  later: Later<Result<Raster, String>>,
+) {
+  later.run(move |scope, result| {
+    let resolver = v8::Local::new(scope, resolver);
+    match result {
+      Ok(Ok(raster)) => {
+        let bitmap =
+          unsafe { wrap_instance(scope, ImageBitmap::from_raster(raster)) };
+        resolver.resolve(scope, bitmap.into());
+      }
+      Ok(Err(message)) => reject_local(
+        scope,
+        resolver,
+        Reject::Dom("InvalidStateError".to_string(), message),
+      ),
+      Err(()) => reject_local(
+        scope,
+        resolver,
+        Reject::Dom(
+          "InvalidStateError".to_string(),
+          "The source image could not be decoded".to_string(),
+        ),
+      ),
+    }
+  });
+}
+
+fn decode_svg_later(
+  scope: &mut v8::PinScope,
+  resolver: v8::Global<v8::PromiseResolver>,
   bytes: Vec<u8>,
   parsed: Parsed,
-) -> v8::Local<'s, v8::Value> {
+) {
   let fonts = if svg_use_loaded_fonts(scope) {
     crate::vector::loaded_svg_fonts()
   } else {
     Vec::new()
   };
-  let resolver = v8::PromiseResolver::new(scope).unwrap();
-  let promise = resolver.get_promise(scope);
-  let resolver = v8::Global::new(scope, resolver);
   let options = parsed.options;
   let crop = parsed.crop;
-  yuzuko_core::spawn(
-    move || decode_svg_blob(bytes, fonts, crop, &options),
-    move |scope, result| {
-      let resolver = v8::Local::new(scope, resolver);
-      match result {
-        Ok(Ok(picture)) => {
-          let bitmap =
-            unsafe { wrap_instance(scope, ImageBitmap::from_picture(picture)) };
-          resolver.resolve(scope, bitmap.into());
-        }
-        Ok(Err(message)) => reject_local(
-          scope,
-          resolver,
-          Reject::Dom("InvalidStateError".to_string(), message),
-        ),
-        Err(()) => reject_local(
-          scope,
-          resolver,
-          Reject::Dom(
-            "InvalidStateError".to_string(),
-            "The source image could not be decoded".to_string(),
-          ),
-        ),
+  settle_picture(resolver, move || {
+    decode_svg_blob(bytes, fonts, crop, &options)
+  });
+}
+
+/// Resolves with the vector bitmap `work` makes on the job pool.
+fn settle_picture(
+  resolver: v8::Global<v8::PromiseResolver>,
+  work: impl FnOnce() -> Result<VectorPicture, String> + Send + 'static,
+) {
+  yuzuko_core::spawn(work, move |scope, result| {
+    let resolver = v8::Local::new(scope, resolver);
+    match result {
+      Ok(Ok(picture)) => {
+        let bitmap =
+          unsafe { wrap_instance(scope, ImageBitmap::from_picture(picture)) };
+        resolver.resolve(scope, bitmap.into());
       }
-    },
-  );
-  promise.into()
+      Ok(Err(message)) => reject_local(
+        scope,
+        resolver,
+        Reject::Dom("InvalidStateError".to_string(), message),
+      ),
+      Err(()) => reject_local(
+        scope,
+        resolver,
+        Reject::Dom(
+          "InvalidStateError".to_string(),
+          "The source image could not be decoded".to_string(),
+        ),
+      ),
+    }
+  });
 }
 
 fn svg_use_loaded_fonts(scope: &mut v8::PinScope) -> bool {
@@ -449,33 +499,20 @@ fn decode_blob(
   })
 }
 
-fn enqueue_raster<'s>(
+/// Crops, resizes, and converts the pixels of `later` on the job pool.
+fn spawn_raster<'s>(
   scope: &mut v8::PinScope<'s, '_>,
-  raster: Raster,
+  later: Later<Result<Raster, String>>,
   parsed: Parsed,
-  from_blob: bool,
 ) -> v8::Local<'s, v8::Value> {
-  let resolver = v8::PromiseResolver::new(scope).unwrap();
-  let promise = resolver.get_promise(scope);
-  let resolver = v8::Global::new(scope, resolver);
-  yuzuko_core::enqueue(move |scope| {
-    let resolver = v8::Local::new(scope, resolver);
-    match apply_bitmap_options(
-      raster,
-      1,
-      from_blob,
-      parsed.crop,
-      &parsed.options,
-    ) {
-      Ok(raster) => {
-        let bitmap =
-          unsafe { wrap_instance(scope, ImageBitmap::from_raster(raster)) };
-        resolver.resolve(scope, bitmap.into());
-      }
-      Err(error) => reject_local(scope, resolver, pixel_reject(error)),
-    }
-  });
-  promise.into()
+  let (resolver, promise) = pending_promise(scope);
+  settle_raster(resolver, later.map(move |raster| adjust(raster?, &parsed)));
+  promise
+}
+
+fn adjust(raster: Raster, parsed: &Parsed) -> Result<Raster, String> {
+  apply_bitmap_options(raster, 1, false, parsed.crop, &parsed.options)
+    .map_err(pixel_message)
 }
 
 fn enqueue_picture<'s>(
@@ -483,56 +520,41 @@ fn enqueue_picture<'s>(
   picture: Arc<VectorPicture>,
   parsed: Parsed,
 ) -> v8::Local<'s, v8::Value> {
-  let resolver = v8::PromiseResolver::new(scope).unwrap();
-  let promise = resolver.get_promise(scope);
-  let resolver = v8::Global::new(scope, resolver);
-  yuzuko_core::enqueue(move |scope| {
-    let resolver = v8::Local::new(scope, resolver);
-    match picture.prepare(
-      !parsed.options.from_image,
-      parsed.crop,
-      parsed.options.resize_width,
-      parsed.options.resize_height,
-    ) {
-      Ok(picture) => {
-        let bitmap =
-          unsafe { wrap_instance(scope, ImageBitmap::from_picture(picture)) };
-        resolver.resolve(scope, bitmap.into());
-      }
-      Err(error) => reject_local(scope, resolver, pixel_reject(error)),
-    }
+  let (resolver, promise) = pending_promise(scope);
+  settle_picture(resolver, move || {
+    picture
+      .prepare(
+        !parsed.options.from_image,
+        parsed.crop,
+        parsed.options.resize_width,
+        parsed.options.resize_height,
+      )
+      .map_err(pixel_message)
   });
-  promise.into()
+  promise
 }
 
+/// `ImageData` is copied in a later task, so a buffer detached right after the
+/// call is reported.
 fn enqueue_data<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   object: v8::Global<v8::Object>,
   parsed: Parsed,
 ) -> v8::Local<'s, v8::Value> {
-  let resolver = v8::PromiseResolver::new(scope).unwrap();
-  let promise = resolver.get_promise(scope);
-  let resolver = v8::Global::new(scope, resolver);
+  let (resolver, promise) = pending_promise(scope);
   yuzuko_core::enqueue(move |scope| {
-    let resolver = v8::Local::new(scope, resolver);
     let object = v8::Local::new(scope, object);
-    let raster = match snapshot_data(scope, object) {
-      Ok(raster) => raster,
-      Err(error) => {
-        reject_local(scope, resolver, error);
-        return;
-      }
-    };
-    match apply_bitmap_options(raster, 1, false, parsed.crop, &parsed.options) {
+    match snapshot_data(scope, object) {
       Ok(raster) => {
-        let bitmap =
-          unsafe { wrap_instance(scope, ImageBitmap::from_raster(raster)) };
-        resolver.resolve(scope, bitmap.into());
+        settle_raster(resolver, Later::new(move || adjust(raster, &parsed)))
       }
-      Err(error) => reject_local(scope, resolver, pixel_reject(error)),
+      Err(error) => {
+        let resolver = v8::Local::new(scope, resolver);
+        reject_local(scope, resolver, error);
+      }
     }
   });
-  promise.into()
+  promise
 }
 
 fn apply_bitmap_options(
@@ -563,23 +585,35 @@ fn apply_bitmap_options(
   Ok(raster)
 }
 
-fn canvas_raster(id: u64, width: f64, height: f64) -> Result<Raster, String> {
+/// The canvas bitmap, rasterized after the call. A canvas with no context is
+/// transparent black.
+fn canvas_raster(
+  id: u64,
+  width: f64,
+  height: f64,
+) -> Result<Later<Result<Raster, String>>, String> {
   if width == 0.0 || height == 0.0 {
     return Err("The canvas has no pixels".to_string());
   }
   if !width.is_finite() || !height.is_finite() || width < 0.0 || height < 0.0 {
     return Err("The canvas has no pixels".to_string());
   }
-  if let Some(snapshot) = yuzuko_window::snapshot_canvas(id) {
-    return raster_from_snapshot(snapshot);
-  }
   let width = width as u32;
   let height = height as u32;
-  if !within_limits(width, height) {
-    return Err("The image is too large".to_string());
-  }
-  Raster::new(width, height, ColorSpace::Srgb, SampleFormat::Unorm8)
-    .map_err(|_| "The image is too large".to_string())
+  let blank = move || {
+    if !within_limits(width, height) {
+      return Err("The image is too large".to_string());
+    }
+    Raster::new(width, height, ColorSpace::Srgb, SampleFormat::Unorm8)
+      .map_err(|_| "The image is too large".to_string())
+  };
+  Ok(match yuzuko_window::snapshot_canvas_later(id) {
+    Some(later) => later.map(move |snapshot| match snapshot {
+      Some(snapshot) => raster_from_snapshot(snapshot),
+      None => blank(),
+    }),
+    None => Later::new(blank),
+  })
 }
 
 fn raster_from_snapshot(
@@ -668,14 +702,6 @@ enum Reject {
   Range(String),
   Dom(String, String),
   Thrown(yuzuko_core::op::OpError),
-}
-
-fn pixel_reject(error: PixelError) -> Reject {
-  let message = match error {
-    PixelError::TooLarge => "The image is too large",
-    PixelError::Empty => "The source image could not be decoded",
-  };
-  Reject::Dom("InvalidStateError".to_string(), message.to_string())
 }
 
 fn member_string(

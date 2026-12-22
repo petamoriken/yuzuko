@@ -35,12 +35,14 @@ use yuzuko_image::within_limits;
 use crate::paint::color::ColorSyntax;
 use crate::paint::color::CssColor;
 use crate::paint::composite;
+use crate::paint::record::Attrs;
 use crate::paint::record::Brush as Paint;
 use crate::paint::record::Command;
 use crate::paint::record::Drawing;
 use crate::paint::record::ImageBuf;
 use crate::paint::record::SampleQuality;
 use crate::paint::shade::Shade;
+use yuzuko_window::Later;
 
 static BACKEND: OnceLock<Backend> = OnceLock::new();
 
@@ -158,21 +160,79 @@ pub fn rasterize(drawing: &Drawing) -> Option<Raster> {
   if drawing.attrs.vello_target() {
     let premul =
       render_premul(&drawing.commands, drawing.width, drawing.height)?;
-    let mut raster = Raster::from_rgba8(
+    return straight_raster(
+      premul,
       drawing.width,
       drawing.height,
-      ColorSpace::Srgb,
-      &premul,
-    )
-    .ok()?;
-    raster.premultiplied = true;
-    if !drawing.attrs.alpha {
-      force_opaque(&mut raster);
-    }
-    unpremultiply(&mut raster);
-    return Some(raster);
+      drawing.attrs,
+    );
   }
-  rasterize_backing(drawing)
+  rasterize_backing(&Bitmap::of(drawing), &drawing.commands, render_premul)
+}
+
+/// [`rasterize`] for a result wanted after the call returns. The commands are
+/// copied now. A GPU render is submitted here and read back later; any other
+/// drawing is replayed on the job pool with the CPU renderer.
+pub fn rasterize_later(drawing: &Drawing) -> Option<Later<Option<Raster>>> {
+  if !within_limits(drawing.width, drawing.height) {
+    return None;
+  }
+  let bitmap = Bitmap::of(drawing);
+  let Bitmap {
+    width,
+    height,
+    attrs,
+  } = bitmap;
+  if attrs.vello_target()
+    && let Some(texture) = render_texture(&drawing.commands, width, height)
+  {
+    return yuzuko_window::with_device(|device, queue| {
+      Later::read_texture(device, queue, &texture, 4, move |premul| {
+        straight_raster(premul?, width, height, attrs)
+      })
+    });
+  }
+  let commands = drawing.commands.clone();
+  Some(Later::new(move || {
+    if attrs.vello_target() {
+      let premul = render_premul_cpu(&commands, width, height)?;
+      return straight_raster(premul, width, height, attrs);
+    }
+    rasterize_backing(&bitmap, &commands, render_premul_cpu)
+  }))
+}
+
+#[derive(Clone, Copy)]
+struct Bitmap {
+  width: u32,
+  height: u32,
+  attrs: Attrs,
+}
+
+impl Bitmap {
+  fn of(drawing: &Drawing) -> Self {
+    Self {
+      width: drawing.width,
+      height: drawing.height,
+      attrs: drawing.attrs,
+    }
+  }
+}
+
+fn straight_raster(
+  premul: Vec<u8>,
+  width: u32,
+  height: u32,
+  attrs: Attrs,
+) -> Option<Raster> {
+  let mut raster =
+    Raster::from_rgba8(width, height, ColorSpace::Srgb, &premul).ok()?;
+  raster.premultiplied = true;
+  if !attrs.alpha {
+    force_opaque(&mut raster);
+  }
+  unpremultiply(&mut raster);
+  Some(raster)
 }
 
 fn force_opaque(raster: &mut Raster) {
@@ -185,7 +245,13 @@ fn force_opaque(raster: &mut Raster) {
   }
 }
 
-fn rasterize_backing(drawing: &Drawing) -> Option<Raster> {
+type Render = fn(&[Command], u32, u32) -> Option<Vec<u8>>;
+
+fn rasterize_backing(
+  drawing: &Bitmap,
+  commands: &[Command],
+  render: Render,
+) -> Option<Raster> {
   let mut image = Raster::new(
     drawing.width,
     drawing.height,
@@ -194,14 +260,14 @@ fn rasterize_backing(drawing: &Drawing) -> Option<Raster> {
   )
   .ok()?;
   let mut batch = Vec::new();
-  for command in &drawing.commands {
+  for command in commands {
     match command {
       Command::Put {
         image: source,
         dx,
         dy,
       } => {
-        paint_batch(&mut image, &batch, drawing);
+        paint_batch(&mut image, &batch, drawing, render);
         batch.clear();
         put_direct(&mut image, source, *dx, *dy);
       }
@@ -210,7 +276,7 @@ fn rasterize_backing(drawing: &Drawing) -> Option<Raster> {
         transform,
         clips,
       } => {
-        paint_batch(&mut image, &batch, drawing);
+        paint_batch(&mut image, &batch, drawing, render);
         batch.clear();
         clear_direct(&mut image, *rect, *transform, clips);
       }
@@ -218,7 +284,7 @@ fn rasterize_backing(drawing: &Drawing) -> Option<Raster> {
         if image.format == SampleFormat::Float16
           && is_opaque_solid_rect(other) =>
       {
-        paint_batch(&mut image, &batch, drawing);
+        paint_batch(&mut image, &batch, drawing, render);
         batch.clear();
         paint_opaque_solid_rect(&mut image, other);
       }
@@ -226,13 +292,13 @@ fn rasterize_backing(drawing: &Drawing) -> Option<Raster> {
         if native_wide_blit(&image, source) =>
       {
         if let Some((dx, dy)) = wide_blit_offset(command) {
-          paint_batch(&mut image, &batch, drawing);
+          paint_batch(&mut image, &batch, drawing, render);
           batch.clear();
           draw_native(&mut image, source, dx, dy);
         } else {
           let converted = premul_wide_command(command);
           if composite::needs_isolated(&converted) {
-            paint_batch(&mut image, &batch, drawing);
+            paint_batch(&mut image, &batch, drawing, render);
             batch.clear();
             paint_isolated(&mut image, &converted);
           } else {
@@ -241,25 +307,30 @@ fn rasterize_backing(drawing: &Drawing) -> Option<Raster> {
         }
       }
       other if composite::needs_isolated(other) => {
-        paint_batch(&mut image, &batch, drawing);
+        paint_batch(&mut image, &batch, drawing, render);
         batch.clear();
         paint_isolated(&mut image, other);
       }
       other => batch.push(other.clone()),
     }
   }
-  paint_batch(&mut image, &batch, drawing);
+  paint_batch(&mut image, &batch, drawing, render);
   if !drawing.attrs.alpha {
     force_opaque(&mut image);
   }
   Some(image)
 }
 
-fn paint_batch(image: &mut Raster, batch: &[Command], drawing: &Drawing) {
+fn paint_batch(
+  image: &mut Raster,
+  batch: &[Command],
+  drawing: &Bitmap,
+  render: Render,
+) {
   if batch.is_empty() {
     return;
   }
-  let Some(premul) = render_premul(batch, drawing.width, drawing.height) else {
+  let Some(premul) = render(batch, drawing.width, drawing.height) else {
     return;
   };
   let mut layer = Raster::from_rgba8(
@@ -729,6 +800,21 @@ pub fn render_premul(
       .or_else(|| render_plain(commands, width, height)),
     Backend::Cpu => render_plain(commands, width, height),
   }
+}
+
+/// [`render_premul`] without the GPU renderer, for a job pool thread.
+fn render_premul_cpu(
+  commands: &[Command],
+  width: u32,
+  height: u32,
+) -> Option<Vec<u8>> {
+  if !within_limits(width, height) {
+    return None;
+  }
+  if commands.iter().any(composite::needs_isolated) {
+    return render_isolated(commands, width, height);
+  }
+  render_plain(commands, width, height)
 }
 
 fn render_isolated(

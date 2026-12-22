@@ -27,7 +27,7 @@ thread_local! {
 ///
 /// Waits finish in the order they were added, so a promise for earlier work
 /// settles before a promise for later work.
-pub(crate) fn after_gpu(
+pub fn after_gpu(
   device: wgpu::Device,
   ready: impl Fn() -> bool + 'static,
   finish: impl FnOnce(&mut v8::PinScope) + 'static,

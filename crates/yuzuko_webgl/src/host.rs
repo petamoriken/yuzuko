@@ -46,6 +46,7 @@ pub(crate) fn ensure_hooks() {
     discard_staged: crate::present::discard_staged,
     presented: crate::present::presented,
     image: crate::binding::canvas_image,
+    image_later: crate::binding::canvas_later,
   });
   yuzuko_window::set_remote_gl_prepare(crate::present::apply_present_acks);
   yuzuko_window::set_remote_gl_copy(crate::present::copy_worker_frame);
