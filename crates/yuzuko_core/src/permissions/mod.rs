@@ -3554,10 +3554,13 @@ mod tests {
 
   #[test]
   fn a_path_run_rule_matches_that_path_only() {
+    // A grant is compared with the name on disk, and an installation may
+    // spell `C:\Windows` as `C:\WINDOWS`.
     let path = if cfg!(windows) {
-      r"C:\Windows\System32\cmd.exe"
+      let real = std::fs::canonicalize(r"C:\Windows\System32\cmd.exe").unwrap();
+      strip_verbatim(real).display().to_string()
     } else {
-      "/usr/bin/git"
+      "/usr/bin/git".to_string()
     };
     let mut spec = PermissionSpec::default();
     spec.allow("run", Some(vec![path.to_string()])).unwrap();

@@ -3036,10 +3036,10 @@ mod tests {
     values[6] = 1.0;
     values[18] = 1.0;
     engine.uniform_f(matrix, 1, &values);
-    engine.uniform_f(alpha, 1, &[0.5]);
+    engine.uniform_f(alpha, 1, &[0.2]);
     engine.draw_arrays(4, 0, 3);
     let pixel = engine.read_rgba(0, 0, 1, 1, RGBA, UNSIGNED_BYTE).unwrap();
-    assert_eq!(pixel, vec![255, 255, 255, 128], "err {}", engine.error());
+    assert_eq!(pixel, vec![255, 255, 255, 51], "err {}", engine.error());
   }
 
   #[test]
