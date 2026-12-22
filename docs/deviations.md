@@ -2011,6 +2011,8 @@ A `v128` global export is `undefined` after evaluation. A JavaScript source-text
 - A file that is not JavaScript, TypeScript, JSON, or WebAssembly is not evaluated as a script.
 - A symlink is evaluated only when the canonical target is that same kind of module.
 - `node:` does not resolve.
+- `import()` of a graph that is already loaded evaluates it before the call returns. HTML evaluates it in a later task.
+- Dynamic imports complete in the order they were called, not the order their files arrive.
 - `import source` of JavaScript or TypeScript returns a `ModuleSource`.
 - `import(moduleSource)` does not evaluate that source: V8 converts the specifier to a string before the host callback.
 - `new Worker(moduleSource)` runs the module.

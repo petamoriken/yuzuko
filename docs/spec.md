@@ -5596,6 +5596,12 @@ A parse error, a link error, or a missing module fails the importer immediately.
 
 JSON still requires `with { type: "json" }`. The text is parsed when the deferred namespace is observed. Text and bytes still require `with { type: "text" }` and `with { type: "bytes" }`. The string or `Uint8Array` is created when that namespace is observed. `import.defer(specifier, { with })` accepts the same import attributes as `import()`. Dedicated workers use this same loader.
 
+### Loading a dynamic import
+
+`import()`, `import.defer()`, and `import.source()` read the files of the graph they load, and erase TypeScript, without blocking the event loop. The runtime resolves, checks, and compiles each module on the realm's thread, and evaluates the graph there once all of it is loaded. Calls complete in the order they were made, so a later call does not evaluate before an earlier one.
+
+A call whose graph is already loaded, with no earlier call waiting, evaluates before the call returns. The entry's static graph is read before the entry evaluates, on the realm's thread.
+
 TypeScript source (`.ts`, `.mts`) is parsed with oxc and passed through oxc's TypeScript transform before V8 compiles the module. The transform erases types, interfaces, type aliases, type-only imports and exports, assertions, `satisfies`, and generics. It also rewrites runtime TypeScript syntax that erasure cannot delete: `enum`, `namespace`, and parameter properties. JavaScript syntax is not downleveled. The JSX transform is off, and `.tsx` fails to load.
 
 A type-only import is gone before V8 resolves specifiers, so its target is not fetched. Import specifiers that remain are left unchanged. oxc does not rewrite `.ts` extensions to `.js` in the output. The host resolver sees the original specifier.

@@ -128,6 +128,8 @@ pub struct HostState {
   /// that task removes the entry and no event is fired.
   pub deferred_rejections: HashMap<i32, DeferredRejection>,
   pub deferred_imports: HashMap<i32, DeferredImport>,
+  /// Dynamic imports whose files are still being read.
+  pub(crate) dynamic_imports: crate::loader::modules::dynamic::Queue,
   /// Next id for [`DeferredImport`]. `0` is skipped.
   pub next_deferred_import: i32,
   pub rejection_notify_queued: bool,
@@ -214,6 +216,7 @@ impl HostState {
       unhandled: HashMap::new(),
       deferred_rejections: HashMap::new(),
       deferred_imports: HashMap::new(),
+      dynamic_imports: Default::default(),
       next_deferred_import: 1,
       rejection_notify_queued: false,
       capture_log: false,

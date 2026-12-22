@@ -1,5 +1,7 @@
 //! Module graph: oxc resolution, TypeScript erasure, and V8 module records.
 
+pub(crate) mod dynamic;
+
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -264,6 +266,76 @@ fn compile_path<'a>(
   url: &str,
   attributes: Option<&str>,
 ) -> Result<v8::Local<'a, v8::Module>, RuntimeError> {
+  match plan_module(scope, path, label, url, attributes)? {
+    Plan::Module(module) => Ok(module),
+    Plan::Read(pending) => {
+      let content = read_content(*pending)?;
+      finish_module(scope, content)
+    }
+  }
+}
+
+/// How a load starts.
+enum Plan<'a> {
+  /// The module map already has it.
+  Module(v8::Local<'a, v8::Module>),
+  Read(Box<PendingRead>),
+}
+
+/// An opened module file that passed its checks and has not been read.
+struct PendingRead {
+  file: fs::File,
+  path: PathBuf,
+  url: String,
+  form: Form,
+}
+
+/// What the module is made from.
+enum Form {
+  Text,
+  Bytes,
+  Wasm,
+  Json,
+  /// With the file's time and length, and the code erased from it before,
+  /// when they still match.
+  Script {
+    stamp: (SystemTime, u64),
+    erased: Option<String>,
+  },
+}
+
+/// A module file that has been read and needs only the realm.
+struct Content {
+  path: PathBuf,
+  url: String,
+  data: Data,
+}
+
+enum Data {
+  Text(Vec<u8>),
+  Bytes(Vec<u8>),
+  Wasm(Vec<u8>),
+  Json(String),
+  Script {
+    stamp: (SystemTime, u64),
+    code: String,
+  },
+}
+
+impl Content {
+  fn url(&self) -> &str {
+    &self.url
+  }
+}
+
+/// Checks a load and opens its file, without reading it.
+fn plan_module<'a>(
+  scope: &mut v8::PinScope<'a, '_>,
+  path: &Path,
+  label: &Path,
+  url: &str,
+  attributes: Option<&str>,
+) -> Result<Plan<'a>, RuntimeError> {
   // Note before the read so a file that fails to compile is still watched.
   crate::watch::note(path);
   // `label` is the path the importer named. The resolver may already have
@@ -289,7 +361,7 @@ fn compile_path<'a>(
     permit_module_read(gate)?;
   }
   if let Some(existing) = existing_module(scope, url, kind) {
-    return Ok(existing);
+    return Ok(Plan::Module(existing));
   }
   // `type` wins over the extension, so `file.wasm` with `{ type: "text" }`
   // is the file text and `file.json` with `{ type: "bytes" }` is the raw bytes.
@@ -298,13 +370,19 @@ fn compile_path<'a>(
     kind: None,
     graph,
   };
+  let pending = |file, form| {
+    Ok(Plan::Read(Box::new(PendingRead {
+      file,
+      path: path.to_path_buf(),
+      url: url.to_string(),
+      form,
+    })))
+  };
   if kind == ModuleRecordKind::Text {
-    let bytes = read_module(path, gate, raw)?;
-    return synthetic_text(scope, url, path, bytes);
+    return pending(open_module(path, gate, raw)?, Form::Text);
   }
   if kind == ModuleRecordKind::Bytes {
-    let bytes = read_module(path, gate, raw)?;
-    return synthetic_bytes(scope, url, path, bytes);
+    return pending(open_module(path, gate, raw)?, Form::Bytes);
   }
   // `{ type: "json" }` on a non-json file is a script after the read check.
   // A `.wasm` file stays WebAssembly. A declaration file is not executed.
@@ -312,14 +390,16 @@ fn compile_path<'a>(
     if file_forms(gate).iter().any(|form| is_declaration(form)) {
       return Err(declaration_error(gate));
     }
-    let bytes = read_module(path, gate, raw)?;
-    if extension == "wasm" {
-      return compile_wasm(scope, url, path, bytes);
-    }
-    return compile_script(scope, url, path, bytes);
+    let file = open_module(path, gate, raw)?;
+    let form = if extension == "wasm" {
+      Form::Wasm
+    } else {
+      script_form(path, &file)?
+    };
+    return pending(file, form);
   }
   let eval = evaluation_kind(gate)?;
-  let bytes = read_module(
+  let file = open_module(
     path,
     gate,
     ModuleRead {
@@ -328,8 +408,8 @@ fn compile_path<'a>(
       graph,
     },
   )?;
-  match eval {
-    EvalKind::Wasm => compile_wasm(scope, url, path, bytes),
+  let form = match eval {
+    EvalKind::Wasm => Form::Wasm,
     EvalKind::Json => {
       if attributes != Some("json") {
         return Err(RuntimeError::message(format!(
@@ -337,12 +417,77 @@ fn compile_path<'a>(
           gate.display()
         )));
       }
-      let text = String::from_utf8(bytes).map_err(|_| {
-        RuntimeError::message(format!("{} is not valid UTF-8", path.display()))
-      })?;
-      synthetic_json(scope, url, path, &text)
+      Form::Json
     }
-    EvalKind::Script => compile_script(scope, url, path, bytes),
+    EvalKind::Script => script_form(path, &file)?,
+  };
+  pending(file, form)
+}
+
+fn script_form(path: &Path, file: &fs::File) -> Result<Form, RuntimeError> {
+  let meta = file.metadata().map_err(|error| read_error(path, error))?;
+  let stamp = (
+    meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+    meta.len(),
+  );
+  let erased = host::with(|state| {
+    state.strip_cache.get(path).and_then(|(time, size, code)| {
+      ((*time, *size) == stamp).then(|| code.clone())
+    })
+  });
+  Ok(Form::Script { stamp, erased })
+}
+
+/// Reads an opened module and erases TypeScript. Any thread can run it.
+fn read_content(pending: PendingRead) -> Result<Content, RuntimeError> {
+  let PendingRead {
+    file,
+    path,
+    url,
+    form,
+  } = pending;
+  let bytes = read_opened(&path, file)?;
+  let utf8 = |bytes| {
+    String::from_utf8(bytes).map_err(|_| {
+      RuntimeError::message(format!("{} is not valid UTF-8", path.display()))
+    })
+  };
+  let data = match form {
+    Form::Text => Data::Text(bytes),
+    Form::Bytes => Data::Bytes(bytes),
+    Form::Wasm => Data::Wasm(bytes),
+    Form::Json => Data::Json(utf8(bytes)?),
+    Form::Script { stamp, erased } => {
+      let source = utf8(bytes)?;
+      let code = match erased {
+        Some(code) => code,
+        None => prepare_source(&path, &source)?,
+      };
+      Data::Script { stamp, code }
+    }
+  };
+  Ok(Content { path, url, data })
+}
+
+/// Makes the module of a read file and adds it to the module map.
+fn finish_module<'a>(
+  scope: &mut v8::PinScope<'a, '_>,
+  content: Content,
+) -> Result<v8::Local<'a, v8::Module>, RuntimeError> {
+  let Content { path, url, data } = content;
+  match data {
+    Data::Text(bytes) => synthetic_text(scope, &url, &path, bytes),
+    Data::Bytes(bytes) => synthetic_bytes(scope, &url, &path, bytes),
+    Data::Wasm(bytes) => compile_wasm(scope, &url, &path, bytes),
+    Data::Json(text) => synthetic_json(scope, &url, &path, &text),
+    Data::Script { stamp, code } => {
+      host::with_mut(|state| {
+        state
+          .strip_cache
+          .insert(path.clone(), (stamp.0, stamp.1, code.clone()));
+      });
+      compile_prepared(scope, &url, &path, &code)
+    }
   }
 }
 
@@ -361,18 +506,30 @@ struct ModuleRead {
   graph: bool,
 }
 
-/// Opens `path` once, checks the opened file, and reads it from that
+fn read_error(path: &Path, error: std::io::Error) -> RuntimeError {
+  RuntimeError::message(format!("{}: {error}", path.display()))
+}
+
+fn read_opened(
+  path: &Path,
+  mut file: fs::File,
+) -> Result<Vec<u8>, RuntimeError> {
+  use std::io::Read;
+  let mut bytes = Vec::new();
+  file
+    .read_to_end(&mut bytes)
+    .map_err(|error| read_error(path, error))?;
+  Ok(bytes)
+}
+
+/// Opens `path` once and checks the opened file, which is read from that
 /// descriptor. `gate` is the path the importer named, used in errors.
-fn read_module(
+fn open_module(
   path: &Path,
   gate: &Path,
   check: ModuleRead,
-) -> Result<Vec<u8>, RuntimeError> {
-  use std::io::Read;
-  let read_error = |err: std::io::Error| {
-    RuntimeError::message(format!("{}: {err}", path.display()))
-  };
-  let mut file = fs::File::open(path).map_err(read_error)?;
+) -> Result<fs::File, RuntimeError> {
+  let file = fs::File::open(path).map_err(|error| read_error(path, error))?;
   let open = crate::permissions::permissions_are_open();
   let real = crate::sys::opened_path::opened_path(&file);
   let denied = || op_error(crate::permissions::path_not_allowed(false, gate));
@@ -401,9 +558,16 @@ fn read_module(
       Err(error) => return Err(op_error(error)),
     }
   }
-  let mut bytes = Vec::new();
-  file.read_to_end(&mut bytes).map_err(read_error)?;
-  Ok(bytes)
+  Ok(file)
+}
+
+/// [`open_module`] and the read, on this thread.
+fn read_module(
+  path: &Path,
+  gate: &Path,
+  check: ModuleRead,
+) -> Result<Vec<u8>, RuntimeError> {
+  read_opened(path, open_module(path, gate, check)?)
 }
 
 fn compile_wasm<'a>(
@@ -414,19 +578,6 @@ fn compile_wasm<'a>(
 ) -> Result<v8::Local<'a, v8::Module>, RuntimeError> {
   let source = crate::loader::wasm_module::wrapper_source(scope, url, &bytes)?;
   compile_prepared(scope, url, path, &source)
-}
-
-fn compile_script<'a>(
-  scope: &mut v8::PinScope<'a, '_>,
-  url: &str,
-  path: &Path,
-  bytes: Vec<u8>,
-) -> Result<v8::Local<'a, v8::Module>, RuntimeError> {
-  let source = String::from_utf8(bytes).map_err(|_| {
-    RuntimeError::message(format!("{} is not valid UTF-8", path.display()))
-  })?;
-  let code = cached_source(path, &source)?;
-  compile_prepared(scope, url, path, &code)
 }
 
 /// An evaluation import may read only when the lexical path and the
@@ -1504,28 +1655,6 @@ fn thrown_text(
     .unwrap_or_else(|| crate::js::rust_string_or(scope, exception, fallback))
 }
 
-fn cached_source(path: &Path, source: &str) -> Result<String, RuntimeError> {
-  let meta = fs::metadata(path).map_err(|error| {
-    RuntimeError::message(format!("{}: {error}", path.display()))
-  })?;
-  let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-  let len = meta.len();
-  if let Some(code) = host::with(|state| {
-    state.strip_cache.get(path).and_then(|(time, size, code)| {
-      (*time == modified && *size == len).then(|| code.clone())
-    })
-  }) {
-    return Ok(code);
-  }
-  let code = prepare_source(path, source)?;
-  host::with_mut(|state| {
-    state
-      .strip_cache
-      .insert(path.to_path_buf(), (modified, len, code.clone()));
-  });
-  Ok(code)
-}
-
 fn swallow_rejection(
   _scope: &mut v8::PinScope,
   _args: v8::FunctionCallbackArguments,
@@ -1558,22 +1687,113 @@ fn import_type(
   None
 }
 
-pub fn dynamic_import<'s>(
+/// Which of the three dynamic imports a call is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+  Evaluation,
+  Source,
+  Defer,
+}
+
+fn begin_import<'s>(
   scope: &mut v8::PinScope<'s, '_>,
+  phase: Phase,
   resource_name: v8::Local<'s, v8::Value>,
   specifier: v8::Local<'s, v8::String>,
   import_attributes: v8::Local<'s, v8::FixedArray>,
 ) -> Option<v8::Local<'s, v8::Promise>> {
   let resolver = v8::PromiseResolver::new(scope)?;
   let promise = resolver.get_promise(scope);
-  let spec = specifier.to_rust_string_lossy(scope);
+  let specifier = specifier.to_rust_string_lossy(scope);
   let referrer = resource_name.to_rust_string_lossy(scope);
   let attribute = import_type(scope, import_attributes);
-  let referrer_path =
-    url_to_path(&referrer).or_else(|_| absolute(Path::new(&referrer)));
-  let loaded = referrer_path.and_then(|path| {
-    resolve_and_compile(scope, &path, &spec, attribute.as_deref())
-  });
+  match url_to_path(&referrer).or_else(|_| absolute(Path::new(&referrer))) {
+    Ok(referrer) => {
+      let call = dynamic::Call {
+        phase,
+        resolver: v8::Global::new(scope, resolver),
+        referrer,
+        specifier,
+        attribute,
+      };
+      dynamic::start(scope, call);
+    }
+    Err(error) => reject_load(scope, resolver, &error),
+  }
+  Some(promise)
+}
+
+pub fn dynamic_import<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  resource_name: v8::Local<'s, v8::Value>,
+  specifier: v8::Local<'s, v8::String>,
+  import_attributes: v8::Local<'s, v8::FixedArray>,
+) -> Option<v8::Local<'s, v8::Promise>> {
+  let phase = Phase::Evaluation;
+  begin_import(scope, phase, resource_name, specifier, import_attributes)
+}
+
+pub fn dynamic_import_source<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  resource_name: v8::Local<'s, v8::Value>,
+  specifier: v8::Local<'s, v8::String>,
+  import_attributes: v8::Local<'s, v8::FixedArray>,
+) -> Option<v8::Local<'s, v8::Promise>> {
+  let phase = Phase::Source;
+  begin_import(scope, phase, resource_name, specifier, import_attributes)
+}
+
+/// `import.defer()`. Link the graph and evaluate asynchronous dependencies.
+/// The returned promise fulfills with the deferred namespace. The module body
+/// stays unevaluated until that namespace is observed.
+pub fn dynamic_import_defer<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  resource_name: v8::Local<'s, v8::Value>,
+  specifier: v8::Local<'s, v8::String>,
+  import_attributes: v8::Local<'s, v8::FixedArray>,
+) -> Option<v8::Local<'s, v8::Promise>> {
+  let phase = Phase::Defer;
+  begin_import(scope, phase, resource_name, specifier, import_attributes)
+}
+
+/// Loads what the graph load left, and settles the call.
+fn complete(scope: &mut v8::PinScope, call: dynamic::Call) {
+  v8::scope!(let scope, scope);
+  let dynamic::Call {
+    phase,
+    resolver,
+    referrer,
+    specifier,
+    attribute,
+  } = call;
+  let resolver = v8::Local::new(scope, &resolver);
+  let attribute = attribute.as_deref();
+  match phase {
+    Phase::Evaluation => {
+      complete_import(scope, resolver, &referrer, &specifier, attribute);
+    }
+    Phase::Source => {
+      match load_source(scope, &referrer, &specifier, attribute) {
+        Ok(module) => {
+          resolver.resolve(scope, module.into());
+        }
+        Err(error) => reject_load(scope, resolver, &error),
+      }
+    }
+    Phase::Defer => {
+      complete_defer(scope, resolver, &referrer, &specifier, attribute);
+    }
+  }
+}
+
+fn complete_import(
+  scope: &mut v8::PinScope,
+  resolver: v8::Local<v8::PromiseResolver>,
+  referrer: &Path,
+  specifier: &str,
+  attribute: Option<&str>,
+) {
+  let loaded = resolve_and_compile(scope, referrer, specifier, attribute);
   match loaded {
     Ok(module) => match run_module(scope, module) {
       Ok(ModuleRun::Thrown(thrown)) => {
@@ -1608,70 +1828,32 @@ pub fn dynamic_import<'s>(
       reject_load(scope, resolver, &error);
     }
   }
-  Some(promise)
 }
 
-pub fn dynamic_import_source<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  resource_name: v8::Local<'s, v8::Value>,
-  specifier: v8::Local<'s, v8::String>,
-  import_attributes: v8::Local<'s, v8::FixedArray>,
-) -> Option<v8::Local<'s, v8::Promise>> {
-  let resolver = v8::PromiseResolver::new(scope)?;
-  let promise = resolver.get_promise(scope);
-  let spec = specifier.to_rust_string_lossy(scope);
-  let referrer = resource_name.to_rust_string_lossy(scope);
-  let attribute = import_type(scope, import_attributes);
-  let referrer_path =
-    url_to_path(&referrer).or_else(|_| absolute(Path::new(&referrer)));
-  let loaded = referrer_path
-    .and_then(|path| load_source(scope, &path, &spec, attribute.as_deref()));
-  match loaded {
-    Ok(module) => {
-      resolver.resolve(scope, module.into());
-    }
-    Err(error) => {
-      reject_load(scope, resolver, &error);
-    }
-  }
-  Some(promise)
-}
-
-/// `import.defer()`. Link the graph and evaluate asynchronous dependencies.
-/// The returned promise fulfills with the deferred namespace. The module body
-/// stays unevaluated until that namespace is observed.
-pub fn dynamic_import_defer<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  resource_name: v8::Local<'s, v8::Value>,
-  specifier: v8::Local<'s, v8::String>,
-  import_attributes: v8::Local<'s, v8::FixedArray>,
-) -> Option<v8::Local<'s, v8::Promise>> {
-  let resolver = v8::PromiseResolver::new(scope)?;
-  let promise = resolver.get_promise(scope);
-  let spec = specifier.to_rust_string_lossy(scope);
-  let referrer = resource_name.to_rust_string_lossy(scope);
-  let attribute = import_type(scope, import_attributes);
-  let referrer_path =
-    url_to_path(&referrer).or_else(|_| absolute(Path::new(&referrer)));
-  let loaded = referrer_path.and_then(|path| {
-    resolve_and_compile(scope, &path, &spec, attribute.as_deref())
-  });
+fn complete_defer(
+  scope: &mut v8::PinScope,
+  resolver: v8::Local<v8::PromiseResolver>,
+  referrer: &Path,
+  specifier: &str,
+  attribute: Option<&str>,
+) {
+  let loaded = resolve_and_compile(scope, referrer, specifier, attribute);
   let module = match loaded {
     Ok(module) => module,
     Err(error) => {
       reject_load(scope, resolver, &error);
-      return Some(promise);
+      return;
     }
   };
   if let Err(fail) = link_module(scope, module) {
     reject_defer(scope, resolver, fail);
-    return Some(promise);
+    return;
   }
   let evaluation = match defer_evaluation(scope, module) {
     Ok(value) => value,
     Err(fail) => {
       reject_defer(scope, resolver, fail);
-      return Some(promise);
+      return;
     }
   };
   let evaluation = v8::Local::new(scope, evaluation);
@@ -1682,7 +1864,7 @@ pub fn dynamic_import_defer<'s>(
       "import.defer did not return a promise",
       true,
     );
-    return Some(promise);
+    return;
   };
   match inner.state() {
     v8::PromiseState::Rejected => {
@@ -1695,7 +1877,6 @@ pub fn dynamic_import_defer<'s>(
       watch_deferred_import(scope, resolver, module, inner);
     }
   }
-  Some(promise)
 }
 
 enum DeferFail {

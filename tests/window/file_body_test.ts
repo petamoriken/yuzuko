@@ -7,7 +7,8 @@ function assert(condition: unknown, message: string): asserts condition {
   }
 }
 
-const SIZE = 1024 * 1024;
+// Large enough that reading it outlasts a turn of the event loop.
+const SIZE = 8 * 1024 * 1024;
 
 function pattern(length: number): Uint8Array<ArrayBuffer> {
   const bytes = new Uint8Array(length);

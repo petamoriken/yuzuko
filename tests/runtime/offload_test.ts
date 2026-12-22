@@ -133,29 +133,20 @@ function assert(value: unknown, message: string): asserts value {
   }
 }
 
-Yuzuko.test("a file: body is read off the thread", async () => {
+Yuzuko.test("a file: body is read and streamed", async () => {
   const url = new URL("./offload_test.ts", import.meta.url);
   const source = await (await fetch(url)).text();
   assert(source.startsWith("// Heavy work"), "text");
 
   const whole = await fetch(url);
-  let text = "";
-  assert(
-    await timerRunsBefore(async () => text = await whole.text()),
-    "text timer",
-  );
+  const text = await whole.text();
   assert(text === source && whole.bodyUsed, "whole");
 
   const streamed = await fetch(url);
   let length = 0;
-  assert(
-    await timerRunsBefore(async () => {
-      for await (const chunk of streamed.body!) {
-        length += chunk.length;
-      }
-    }),
-    "stream timer",
-  );
+  for await (const chunk of streamed.body!) {
+    length += chunk.length;
+  }
   assert(length === new TextEncoder().encode(source).length, `${length}`);
 
   // Reading the whole body after `body` was taken still works.
@@ -165,4 +156,85 @@ Yuzuko.test("a file: body is read off the thread", async () => {
   const cloned = await fetch(url);
   const copy = cloned.clone();
   assert((await cloned.text()) === (await copy.text()), "clone");
+});
+
+Yuzuko.test("import() reads and transforms files off the thread", async () => {
+  const root = Yuzuko.makeTempDirSync({ prefix: "yuzuko-import-" });
+  const separator = Yuzuko.build.os === "windows" ? "\\" : "/";
+  const write = (name: string, text: string) => {
+    Yuzuko.writeTextFileSync(`${root}${separator}${name}`, text);
+  };
+  const url = (name: string) => {
+    const path = `${root}${separator}${name}`.replaceAll("\\", "/");
+    return new URL(`file://${path.startsWith("/") ? "" : "/"}${path}`).href;
+  };
+  const record = `(globalThis as { order?: string[] }).order`;
+  try {
+    write(
+      "first.ts",
+      `import { b } from "./dep.ts";\nimport data from "./data.json" with { type: "json" };\n`
+        + `import text from "./data.json" with { type: "text" };\n`
+        + `${record}!.push("first");\nexport const value: number = b + data.n + text.length;`,
+    );
+    write(
+      "dep.ts",
+      `import { c } from "./leaf.ts";\n${record}!.push("dep");\nexport const b: number = c;`,
+    );
+    write("leaf.ts", `${record}!.push("leaf");\nexport const c: number = 1;`);
+    write("data.json", `{"n":2}`);
+    write("second.ts", `${record}!.push("second");`);
+    write("bad.ts", `import "./broken.ts";\n${record}!.push("bad");`);
+    write("broken.ts", "const = 1;");
+    write("throws.ts", `throw new RangeError("boom");`);
+    write("deferred.ts", `${record}!.push("deferred");\nexport const d = 4;`);
+
+    // Enough TypeScript that erasing it outlasts a turn of the event loop.
+    const filler = Array.from(
+      { length: 5000 },
+      (_, index) => `function f${index}(x: number): number { return x; }`,
+    );
+    write("slow.ts", `${filler.join("\n")}\nexport const s: number = 1;`);
+
+    assert(
+      await timerRunsBefore(() => import(url("slow.ts"))),
+      "timer",
+    );
+
+    const order: string[] = [];
+    Object.assign(globalThis, { order });
+
+    const first = import(url("first.ts"));
+    const second = import(url("second.ts"));
+    assert(order.length === 0, "evaluated in the call");
+    const [{ value }] = await Promise.all([first, second]);
+    assert(value === 1 + 2 + 7, `${value}`);
+    assert(order.join() === "leaf,dep,first,second", order.join());
+
+    const again = await import(url("first.ts"));
+    assert(again === await import(url("first.ts")), "same namespace");
+
+    const failure = async (name: string) => {
+      try {
+        await import(url(name));
+      } catch (error) {
+        return error as Error;
+      }
+      throw new Error(`${name} loaded`);
+    };
+    const missing = failure("missing.ts");
+    const broken = failure("bad.ts");
+    const thrown = failure("throws.ts");
+    assert((await missing) instanceof TypeError, "missing");
+    const syntax = await broken;
+    assert(syntax instanceof TypeError, "syntax");
+    assert(syntax.message.includes("broken.ts"), syntax.message);
+    assert((await thrown) instanceof RangeError, "thrown");
+    assert(!order.includes("bad"), "bad was evaluated");
+
+    const namespace = await import.defer(url("deferred.ts"));
+    assert(!order.includes("deferred"), "evaluated early");
+    assert(namespace.d === 4 && order.includes("deferred"), "defer");
+  } finally {
+    Yuzuko.removeSync(root, { recursive: true });
+  }
 });

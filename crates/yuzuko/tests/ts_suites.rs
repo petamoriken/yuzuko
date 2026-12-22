@@ -57,7 +57,7 @@ fn build() {
 #[test]
 #[cfg(feature = "canvas")]
 fn offload() {
-  simple("runtime/offload_test.ts", 4);
+  simple("runtime/offload_test.ts", 5);
 }
 
 #[test]

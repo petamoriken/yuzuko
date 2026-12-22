@@ -556,6 +556,7 @@ fn quiesce_for_reload(scope: &mut v8::PinScope) {
     state.unhandled.clear();
     state.deferred_rejections.clear();
     state.deferred_imports.clear();
+    state.dynamic_imports.clear();
     state.rejection_notify_queued = false;
   });
   crate::extensions::reload();
