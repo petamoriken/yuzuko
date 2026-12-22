@@ -1666,6 +1666,43 @@ impl Engine {
     Ok(packed)
   }
 
+  /// `false` recorded `INVALID_ENUM` for a value that is never a `readPixels`
+  /// format or type. An unreadable combination of the others is a later
+  /// `INVALID_OPERATION`.
+  pub(crate) fn read_enums(&mut self, format: u32, type_: u32) -> bool {
+    // ALPHA, RGB, RGBA, RED, RG, and the integer formats.
+    let format_ok = matches!(
+      format,
+      0x1906
+        | 0x1907
+        | 0x1908
+        | 0x1903
+        | 0x8227
+        | 0x8228
+        | 0x8D94
+        | 0x8D98
+        | 0x8D99
+    );
+    // Every color type. The depth and stencil types are not among them.
+    let type_ok = matches!(
+      type_,
+      0x1400
+        ..=0x1406
+          | 0x140B
+          | 0x8D61
+          | 0x8033
+          | 0x8034
+          | 0x8363
+          | 0x8368
+          | 0x8C3B
+          | 0x8C3E
+    );
+    if !(format_ok && type_ok) {
+      self.set_error(INVALID_ENUM);
+    }
+    format_ok && type_ok
+  }
+
   /// The checks every `readPixels` makes. `Some(Some(signed))` reads an
   /// integer buffer, and `None` recorded an error.
   fn read_kind(
@@ -1678,6 +1715,9 @@ impl Engine {
     const RGBA_INTEGER: u32 = 0x8D99;
     const INT: u32 = 0x1404;
     const UNSIGNED_INT: u32 = 0x1405;
+    if !self.read_enums(format, type_) {
+      return None;
+    }
     // `RGBA` with `UNSIGNED_BYTE` reads a normalized buffer, and
     // `RGBA_INTEGER` with `INT` or `UNSIGNED_INT` an integer buffer of that
     // signedness. OpenGL ES 3.0 §4.3.1.

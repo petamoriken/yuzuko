@@ -2442,9 +2442,17 @@ pub(crate) fn read_pixels(
     gl_error(id, INVALID_OPERATION);
     return Ok(());
   }
+  if pixels.is_null_or_undefined() {
+    gl_error(id, INVALID_VALUE);
+    return Ok(());
+  }
   let Ok(view) = v8::Local::<v8::ArrayBufferView>::try_from(pixels) else {
     return Err(OpError::type_("readPixels expected a Uint8Array"));
   };
+  let known = host::with_engine(id, |engine| engine.read_enums(format, type_));
+  if known != Some(true) {
+    return Ok(());
+  }
   // WebGL 2 §3.7.10: the view type follows `type`.
   const INT: u32 = 0x1404;
   const UNSIGNED_INT: u32 = 0x1405;

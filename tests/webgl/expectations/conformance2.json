@@ -37,6 +37,7 @@
   "conformance2/query/occlusion-query.html": true,
   "conformance2/query/query.html": true,
   "conformance2/reading/read-pixels-from-rgb8-into-pbo-bug.html": true,
+  "conformance2/reading/read-pixels-into-pixel-pack-buffer.html": true,
   "conformance2/reading/read-pixels-pack-parameters.html": true,
   "conformance2/renderbuffers/framebuffer-object-attachment.html": true,
   "conformance2/renderbuffers/framebuffer-test.html": true,
