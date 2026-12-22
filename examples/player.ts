@@ -38,6 +38,7 @@ let origin = 0;
 let started = false;
 // End of the last scheduled slice, in media seconds.
 let audioEnd = -1;
+let silentOrigin: number | null = null;
 let prepared: ImageBitmap | null = null;
 let lastFrameAt = 0;
 
@@ -92,6 +93,9 @@ function resumeClock(): void {
 }
 
 function mediaTime(): number {
+  if (silentOrigin !== null) {
+    return (performance.now() - silentOrigin) / 1000;
+  }
   if (!started || !clock) {
     return 0;
   }
@@ -310,6 +314,13 @@ async function main(): Promise<void> {
     return;
   }
 
+  // Linux has no AAC decoder. The picture then plays without sound, and an
+  // AudioContext clock stays at 0 until a source starts.
+  const audible = (await AudioDecoder.isConfigSupported(audioConfig)).supported;
+  if (closed) {
+    return;
+  }
+
   videoDecoder = new VideoDecoder({
     output: (frame) => {
       if (closed) {
@@ -317,6 +328,9 @@ async function main(): Promise<void> {
         return;
       }
       waiting.push(frame);
+      if (!audible) {
+        silentOrigin ??= performance.now() - frame.timestamp / 1000;
+      }
       resumeClock();
     },
     error: (error) => {
@@ -326,72 +340,70 @@ async function main(): Promise<void> {
   });
   videoDecoder.configure(videoConfig);
 
-  audioDecoder = new AudioDecoder({
-    output: (data) => {
-      using disposer = new DisposableStack();
-      disposer.defer(() => data.close());
+  if (audible) {
+    audioDecoder = new AudioDecoder({
+      output: (data) => {
+        using disposer = new DisposableStack();
+        disposer.defer(() => data.close());
 
-      const context = clock;
-      if (!context || closed || data.sampleRate === 0) {
-        return;
-      }
+        const context = clock;
+        if (!context || closed || data.sampleRate === 0) {
+          return;
+        }
 
-      const at = Math.max(0, seconds(data.timestamp));
-      const duration = data.numberOfFrames / data.sampleRate;
-      const placed = placeSlice(at, duration);
-      if (!placed) {
-        return;
-      }
-      if (!started) {
-        started = true;
-        origin = context.currentTime - placed.start;
-      }
-      const when = origin + placed.start;
-      const now = context.currentTime;
-      if (when + duration - placed.skip <= now) {
-        return;
-      }
+        const at = Math.max(0, seconds(data.timestamp));
+        const duration = data.numberOfFrames / data.sampleRate;
+        const placed = placeSlice(at, duration);
+        if (!placed) {
+          return;
+        }
+        if (!started) {
+          started = true;
+          origin = context.currentTime - placed.start;
+        }
+        const when = origin + placed.start;
+        const now = context.currentTime;
+        if (when + duration - placed.skip <= now) {
+          return;
+        }
 
-      const buffer = new AudioBuffer({
-        length: data.numberOfFrames,
-        numberOfChannels: data.numberOfChannels,
-        sampleRate: data.sampleRate,
-      });
-      for (let channel = 0; channel < data.numberOfChannels; channel++) {
-        const samples = new Float32Array(data.numberOfFrames);
-        data.copyTo(samples, { planeIndex: channel });
-        buffer.copyToChannel(samples, channel);
-      }
-      let startAt = when;
-      let offset = placed.skip;
-      if (when < now) {
-        offset += now - when;
-        startAt = now;
-      }
-      if (offset >= duration) {
-        return;
-      }
+        const buffer = new AudioBuffer({
+          length: data.numberOfFrames,
+          numberOfChannels: data.numberOfChannels,
+          sampleRate: data.sampleRate,
+        });
+        for (let channel = 0; channel < data.numberOfChannels; channel++) {
+          const samples = new Float32Array(data.numberOfFrames);
+          data.copyTo(samples, { planeIndex: channel });
+          buffer.copyToChannel(samples, channel);
+        }
+        let startAt = when;
+        let offset = placed.skip;
+        if (when < now) {
+          offset += now - when;
+          startAt = now;
+        }
+        if (offset >= duration) {
+          return;
+        }
 
-      const source = new AudioBufferSourceNode(context, { buffer });
-      source.connect(context.destination);
-      source.onended = () => {
-        source.disconnect();
-      };
-      source.start(startAt, offset);
-    },
-    error: (error) => {
-      note = error.message;
-    },
-  });
-  audioDecoder.configure(audioConfig);
+        const source = new AudioBufferSourceNode(context, { buffer });
+        source.connect(context.destination);
+        source.onended = () => {
+          source.disconnect();
+        };
+        source.start(startAt, offset);
+      },
+      error: (error) => {
+        note = error.message;
+      },
+    });
+    audioDecoder.configure(audioConfig);
+  }
 
   if (videoDecoder.state !== "configured") {
     note = "A decoder rejected the configuration.";
     return;
-  }
-  if (audioDecoder.state !== "configured") {
-    audioDecoder.close();
-    audioDecoder = null;
   }
   note = "";
 }
