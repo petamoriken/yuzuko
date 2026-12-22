@@ -452,4 +452,54 @@ mod tests {
       AudioBackend::open(AudioCodec::Vorbis, &[1, 2, 3, 4], rate, 1).is_err()
     );
   }
+
+  /// `examples/player.ts` plays this 32 kHz mono AAC-LC file one packet at a
+  /// time. Resetting the platform converter between packets clicks on the
+  /// 1024-frame boundaries inside each beep.
+  #[cfg(any(target_os = "macos", target_os = "windows"))]
+  #[test]
+  fn bipbop_aac_stays_continuous() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+      .join("../../examples/assets/bipbop-av1.mp4");
+    let file = std::fs::read(&path).expect("bipbop");
+    let movie = crate::mp4::parse(&file).expect("mp4");
+    let audio = movie.audio.first().expect("audio track");
+    assert_eq!(audio.samples.len(), 470);
+    let mut decoder = AudioBackend::open(
+      AudioCodec::Aac,
+      &audio.description,
+      audio.sample_rate,
+      audio.channels,
+    )
+    .expect("open");
+    let mut joined = Vec::new();
+    for (index, sample) in audio.samples.iter().enumerate() {
+      let pcm = decoder
+        .decode(sample.bytes(&file), sample.timestamp as f64)
+        .expect("decode")
+        .expect("pcm");
+      assert_eq!(pcm.rate, 32_000.0, "frame {index}");
+      assert_eq!(pcm.channels.len(), 1, "frame {index}");
+      assert_eq!(pcm.channels[0].len(), 1024, "frame {index}");
+      joined.extend_from_slice(&pcm.channels[0]);
+    }
+    let mut boundary = 0.0f32;
+    let mut interior = 0.0f32;
+    let mut worst_at = 0usize;
+    for frame in 1..audio.samples.len() {
+      let at = frame * 1024;
+      let step = (joined[at] - joined[at - 1]).abs();
+      if step > boundary {
+        boundary = step;
+        worst_at = at;
+      }
+      for pair in joined[at + 64..at + 1024 - 64].windows(2) {
+        interior = interior.max((pair[1] - pair[0]).abs());
+      }
+    }
+    assert!(
+      boundary <= interior * 1.5 + 0.01,
+      "boundary {boundary} interior {interior} at {worst_at}"
+    );
+  }
 }
