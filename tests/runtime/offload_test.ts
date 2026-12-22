@@ -103,6 +103,7 @@ Yuzuko.test("crypto.subtle computes off the thread", async () => {
     false,
     ["deriveBits", "deriveKey"],
   );
+  const aes256 = { name: "AES-GCM", length: 256 };
   const pbkdf2 = {
     name: "PBKDF2",
     hash: "SHA-256",
@@ -125,7 +126,7 @@ Yuzuko.test("crypto.subtle computes off the thread", async () => {
           crypto.subtle.deriveKey(
             pbkdf2,
             password,
-            { name: "AES-GCM", length: 256 },
+            aes256,
             false,
             ["encrypt"],
           ),
@@ -137,11 +138,12 @@ Yuzuko.test("crypto.subtle computes off the thread", async () => {
     assert(await timerRunsBefore(work), name);
   }
 
+  const aes128 = { name: "AES-GCM", length: 128 };
   const key = await crypto.subtle.generateKey(
-    { name: "AES-GCM", length: 128 },
+    aes128,
     false,
     ["encrypt", "decrypt"],
-  );
+  ) as CryptoKey;
   const gcm = { name: "AES-GCM", iv: new Uint8Array(12) };
   const data = bytes.slice();
   const pending = crypto.subtle.encrypt(gcm, key, data);
