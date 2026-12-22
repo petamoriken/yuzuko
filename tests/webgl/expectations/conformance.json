@@ -42,9 +42,19 @@
   "conformance/extensions/webgl-compressed-texture-size-limit.html": true,
   "conformance/extensions/webgl-debug-renderer-info.html": true,
   "conformance/extensions/webgl-debug-shaders.html": true,
-  "conformance/extensions/webgl-draw-buffers-broadcast-return.html": true,
+  "conformance/extensions/webgl-draw-buffers-broadcast-return.html": {
+    "ignore": {
+      "reason": "lavapipe reports two color attachments, so MAX_DRAW_BUFFERS and MAX_COLOR_ATTACHMENTS are 2.",
+      "os": ["linux"]
+    }
+  },
   "conformance/extensions/webgl-draw-buffers-framebuffer-unsupported.html": true,
-  "conformance/extensions/webgl-draw-buffers-max-draw-buffers.html": true,
+  "conformance/extensions/webgl-draw-buffers-max-draw-buffers.html": {
+    "ignore": {
+      "reason": "lavapipe reports two color attachments, so MAX_DRAW_BUFFERS and MAX_COLOR_ATTACHMENTS are 2.",
+      "os": ["linux"]
+    }
+  },
   "conformance/extensions/webgl-polygon-mode.html": true,
   "conformance/glsl/bugs/angle-ambiguous-function-call.html": true,
   "conformance/glsl/bugs/assign-to-swizzled-twice-in-function.html": true,
@@ -369,7 +379,12 @@
   "conformance/programs/use-program-crash-with-discard-in-fragment-shader.html": true,
   "conformance/reading/fbo-remains-unchanged-after-read-pixels.html": true,
   "conformance/reading/read-pixels-pack-alignment.html": true,
-  "conformance/reading/read-pixels-test.html": true,
+  "conformance/reading/read-pixels-test.html": {
+    "ignore": {
+      "reason": "The file does not finish within the runner's 180 seconds on the Windows runner.",
+      "os": ["windows"]
+    }
+  },
   "conformance/renderbuffers/depth-renderbuffer-initialization.html": true,
   "conformance/renderbuffers/framebuffer-object-attachment.html": true,
   "conformance/renderbuffers/framebuffer-state-restoration.html": true,

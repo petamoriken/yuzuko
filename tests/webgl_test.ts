@@ -2874,17 +2874,21 @@ ${long}  o = vec4(0.0, sum > 1.0 ? 1.0 : 0.0, 0.0, 1.0);
   // The link keeps the shaders as they were.
   gl.shaderSource(fragment, "broken");
   gl.compileShader(fragment);
-  const done = () =>
+  const linked = () =>
     gl.getProgramParameter(program, parallel.COMPLETION_STATUS_KHR) === true;
-  assert(!done(), "linking");
-  for (let attempt = 0; attempt < 6000 && !done(); attempt++) {
+  // The later compile is its own job, so it may finish after the link.
+  const compiled = () =>
+    gl.getShaderParameter(fragment, parallel.COMPLETION_STATUS_KHR) === true;
+  assert(!linked(), "linking");
+  for (
+    let attempt = 0;
+    attempt < 6000 && !(linked() && compiled());
+    attempt++
+  ) {
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
-  assert(done(), "linked");
-  assert(
-    gl.getShaderParameter(fragment, parallel.COMPLETION_STATUS_KHR) === true,
-    "compiled",
-  );
+  assert(linked(), "linked");
+  assert(compiled(), "compiled");
   assert(gl.getProgramParameter(program, gl.LINK_STATUS) === true, "status");
   assert(gl.getShaderParameter(fragment, gl.COMPILE_STATUS) === false, "new");
   gl.useProgram(program);
