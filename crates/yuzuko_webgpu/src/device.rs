@@ -7,7 +7,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use yuzuko_core::op::{Js, New, OpError, OpException};
 use yuzuko_dom::{Event, EventTarget, define_is_trusted, dispatch};
@@ -18,6 +18,7 @@ use crate::js;
 use crate::label::ObjectLabel;
 use crate::resource::{self, GpuBuffer, GpuTexture};
 use crate::state::{self, Handle};
+use crate::wait;
 
 pub struct Gpu {
   language_features: RefCell<Option<v8::TracedReference<v8::Object>>>,
@@ -689,15 +690,27 @@ impl GpuQueue {
       Ok(handle) => handle,
       Err(error) => return js::promise_rejected(scope, error),
     };
-    // The callback runs on the polling thread, before `poll` returns.
-    // Resolve after the wait even when it did not run, so the promise
-    // cannot stay pending.
-    handle.queue.on_submitted_work_done(|| {});
-    let _ = handle.device.poll(wgpu::PollType::Wait {
-      submission_index: None,
-      timeout: Some(std::time::Duration::from_secs(5)),
-    });
-    js::resolved_promise(scope, v8::undefined(scope).into())
+    let Some(resolver) = v8::PromiseResolver::new(scope) else {
+      return js::promise_rejected(scope, OpError::type_("Promise failed"));
+    };
+    let promise: v8::Local<v8::Value> = resolver.get_promise(scope).into();
+    let resolver = v8::Global::new(scope, resolver);
+    let done = Arc::new(AtomicBool::new(false));
+    let called = Arc::clone(&done);
+    handle
+      .queue
+      .on_submitted_work_done(move || called.store(true, Ordering::SeqCst));
+    let id = self.device_id;
+    wait::after_gpu(
+      handle.device.clone(),
+      move || done.load(Ordering::SeqCst) || state::device_is_lost(id),
+      move |scope| {
+        let resolver = v8::Local::new(scope, &resolver);
+        let value: v8::Local<v8::Value> = v8::undefined(scope).into();
+        resolver.resolve(scope, value);
+      },
+    );
+    Js(v8::Global::new(scope, promise))
   }
 }
 
@@ -1252,12 +1265,6 @@ fn repush_displaced(
 /// later pop resolves `null`, and they stop capturing errors for the shared
 /// device.
 fn release_shared_scopes(id: u64) {
-  if let Ok(device) = state::wgpu_device(id) {
-    let _ = device.poll(wgpu::PollType::Wait {
-      submission_index: None,
-      timeout: Some(std::time::Duration::from_secs(5)),
-    });
-  }
   while state::has_device_guard(id) {
     let Ok(mut popped) = state::release_top_guard(id) else {
       break;
@@ -1291,11 +1298,8 @@ fn finish_scope(id: u64) -> Result<Option<ScopeFailure>, OpError> {
   let Some(guard) = guard else {
     return Ok(None);
   };
-  let device = state::wgpu_device(id)?;
-  let _ = device.poll(wgpu::PollType::Wait {
-    submission_index: None,
-    timeout: Some(std::time::Duration::from_secs(5)),
-  });
+  // wgpu reports an error from the call that made it, so the scope holds every
+  // error without a wait for the GPU.
   // Newer scopes from other devices sit above this one on the single wgpu
   // stack. Pop them first, keep the error on that device, and push the scope
   // again after this one is gone.
@@ -1373,9 +1377,9 @@ enum AsyncPipeline {
   Render,
 }
 
-/// Push a validation scope, create the pipeline, and pop that scope.
-/// The promise is already settled. A validation or internal error from the
-/// scope rejects `GPUPipelineError`. `TypeError` rejects the original error.
+/// Creates a pipeline and resolves with it. The arguments are read and checked
+/// in the call, and wgpu compiles on the job pool. A validation or internal
+/// error rejects `GPUPipelineError`. `TypeError` rejects the original error.
 fn async_pipeline(
   scope: &mut v8::PinScope,
   id: u64,
@@ -1393,56 +1397,128 @@ fn async_pipeline(
       Err(error) => return js::promise_rejected(scope, error),
     }
   };
-  let guard = handle
-    .device
-    .push_error_scope(wgpu::ErrorFilter::Validation);
-  if let Err(error) = state::push_scope(id, guard, state::ScopeKind::Validation)
-  {
-    return js::promise_rejected(scope, error);
+  match kind {
+    AsyncPipeline::Compute => compile_async(scope, id, &handle, |scope| {
+      resource::prepare_compute_pipeline(scope, id, &handle, descriptor)
+    }),
+    AsyncPipeline::Render => compile_async(scope, id, &handle, |scope| {
+      resource::prepare_render_pipeline(scope, id, &handle, descriptor)
+    }),
   }
-  let created = match kind {
-    AsyncPipeline::Compute => resource::create_compute_pipeline(
-      scope, id, &handle, descriptor,
-    )
-    .map(|New(pipeline)| {
-      let object = unsafe { yuzuko_core::op::wrap_instance(scope, pipeline) };
-      v8::Local::<v8::Value>::from(object)
-    }),
-    AsyncPipeline::Render => resource::create_render_pipeline(
-      scope, id, &handle, descriptor,
-    )
-    .map(|New(pipeline)| {
-      let object = unsafe { yuzuko_core::op::wrap_instance(scope, pipeline) };
-      object.into()
-    }),
+}
+
+/// Runs `body` in a validation scope of this device, for the host checks that
+/// report to it.
+fn scoped<T>(
+  id: u64,
+  device: &wgpu::Device,
+  body: impl FnOnce() -> T,
+) -> Result<(T, Option<ScopeFailure>), OpError> {
+  let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
+  state::push_scope(id, guard, state::ScopeKind::Validation)?;
+  let value = body();
+  Ok((value, finish_scope(id)?))
+}
+
+fn compile_async<W, G>(
+  scope: &mut v8::PinScope,
+  id: u64,
+  handle: &Handle,
+  prepare: impl FnOnce(
+    &mut v8::PinScope,
+  ) -> Result<resource::Prepared<W, G>, OpError>,
+) -> Js
+where
+  W: Send + 'static,
+  G: v8::cppgc::GarbageCollected + 'static,
+  New<G>: 'static,
+{
+  let (prepared, checked) = match scoped(id, &handle.device, || prepare(scope))
+  {
+    Ok(outcome) => outcome,
+    Err(error) => return js::promise_rejected(scope, error),
   };
-  let failure = match finish_scope(id) {
-    Ok(failure) => failure,
-    Err(error) => {
-      if let Err(created) = created
-        && !is_operation_error(&created)
-      {
-        return js::promise_rejected(scope, created);
-      }
-      return js::promise_rejected(scope, error);
-    }
+  let prepared = match prepared {
+    Ok(prepared) => prepared,
+    Err(error) => return js::promise_rejected(scope, error),
   };
-  match created {
-    Err(error) if !is_operation_error(&error) => {
+  let resource::Prepared { compile, finish } = prepared;
+  let device = handle.device.clone();
+  let finishing = device.clone();
+  let promise = yuzuko_core::offload(
+    scope,
+    move || compile.map(|compile| compile_scoped(&device, compile)),
+    move |scope, resolver, result| {
+      let (compiled, failed) = match result {
+        Ok(Some((compiled, error))) => {
+          (Some(compiled), error.map(failure_from_wgpu))
+        }
+        Ok(None) => (None, None),
+        Err(()) => (Some(Err(Box::new(()) as _)), None),
+      };
+      let outcome = scoped(id, &finishing, || finish(compiled));
+      let outcome = outcome.map(|(created, late)| {
+        let failed = checked.or(failed).or(late);
+        // A lost device resolves with the pipeline.
+        (created, failed.filter(|_| !state::device_is_lost(id)))
+      });
+      settle_pipeline(scope, resolver, outcome);
+    },
+  );
+  match promise {
+    Ok(promise) => promise,
+    Err(error) => js::promise_rejected(scope, error),
+  }
+}
+
+/// Compiles with error scopes of the calling pool thread.
+fn compile_scoped<W>(
+  device: &wgpu::Device,
+  compile: Box<dyn FnOnce() -> W + Send>,
+) -> (std::thread::Result<W>, Option<wgpu::Error>) {
+  let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+  let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+  let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+  let compiled =
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(compile));
+  let validation = pollster::block_on(validation.pop());
+  let internal = pollster::block_on(internal.pop());
+  let memory = pollster::block_on(memory.pop());
+  (compiled, validation.or(internal).or(memory))
+}
+
+/// The created pipeline and the error its scopes caught.
+type PipelineOutcome<G> =
+  Result<(Result<New<G>, OpError>, Option<ScopeFailure>), OpError>;
+
+fn settle_pipeline<G>(
+  scope: &mut v8::PinScope,
+  resolver: v8::Local<v8::PromiseResolver>,
+  outcome: PipelineOutcome<G>,
+) where
+  G: v8::cppgc::GarbageCollected + 'static,
+{
+  let settled = match outcome {
+    Err(error) => js::promise_rejected(scope, error),
+    Ok((Err(error), _)) if !is_operation_error(&error) => {
       js::promise_rejected(scope, error)
     }
-    Err(error) => {
+    Ok((Err(error), failure)) => {
       let (message, reason) = pipeline_rejection(&error, failure.as_ref());
       reject_pipeline(scope, &message, reason)
     }
-    Ok(value) => match failure {
-      Some(failure) => {
-        let message = failure.message().to_string();
-        reject_pipeline(scope, &message, failure.reason())
-      }
-      None => js::resolved_promise(scope, value),
-    },
-  }
+    Ok((Ok(_), Some(failure))) => {
+      reject_pipeline(scope, failure.message(), failure.reason())
+    }
+    Ok((Ok(New(pipeline)), None)) => {
+      let object = unsafe { yuzuko_core::op::wrap_instance(scope, pipeline) };
+      let _ = resolver.resolve(scope, object.into());
+      return;
+    }
+  };
+  // Adopts the rejected promise.
+  let settled = v8::Local::new(scope, &settled.0);
+  let _ = resolver.resolve(scope, settled);
 }
 
 fn is_operation_error(error: &OpError) -> bool {

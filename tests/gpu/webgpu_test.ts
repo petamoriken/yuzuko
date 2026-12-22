@@ -8981,3 +8981,49 @@ Yuzuko.test("mapAsync rejects READ and WRITE together", async () => {
   }
   device.destroy();
 });
+
+Yuzuko.test("GPU waits leave the event loop running", async () => {
+  const adapter = await adapterOrSkip();
+  if (!adapter) {
+    return;
+  }
+  const device = await adapter.requestDevice();
+  const buffer = device.createBuffer({
+    size: 8,
+    usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+  });
+  const module = device.createShaderModule({
+    code: "@compute @workgroup_size(1) fn main() {}",
+  });
+  let pipelineSettled = false;
+  const pipeline = device.createComputePipelineAsync({
+    layout: "auto",
+    compute: { module },
+  }).then((created) => {
+    pipelineSettled = true;
+    return created;
+  });
+  await Promise.resolve();
+  assert(!pipelineSettled, "the pipeline compiles off the thread");
+  assert((await pipeline) instanceof GPUComputePipeline, "pipeline");
+  const order: string[] = [];
+  let taskRan = false;
+  setTimeout(() => taskRan = true, 0);
+  const mapped = buffer.mapAsync(GPUMapMode.READ).then(() => order.push("map"));
+  const done = device.queue.onSubmittedWorkDone().then(() =>
+    order.push("done")
+  );
+  assert(order.length === 0 && !taskRan, "nothing settled in the call");
+  await Promise.all([mapped, done]);
+  assert(order.join() === "map,done", order.join());
+  buffer.unmap();
+
+  const aborted = buffer.mapAsync(GPUMapMode.READ).then(
+    () => "mapped",
+    errorName,
+  );
+  buffer.unmap();
+  assert(await aborted === "AbortError", "unmap rejects a pending map");
+  await buffer.mapAsync(GPUMapMode.READ);
+  device.destroy();
+});

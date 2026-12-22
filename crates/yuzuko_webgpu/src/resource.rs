@@ -5,8 +5,8 @@
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use yuzuko_core::op::{Js, New, OpError};
 use yuzuko_macros::op;
@@ -14,6 +14,7 @@ use yuzuko_macros::op;
 use crate::js;
 use crate::label::ObjectLabel;
 use crate::state::Handle;
+use crate::wait;
 
 struct MappedView {
   /// Offset from the start of the buffer.
@@ -36,8 +37,17 @@ struct Mapped {
 }
 
 enum PendingAction {
-  Map { offset: u64, size: u64, mode: u32 },
-  Reject { name: &'static str, message: String },
+  Map {
+    offset: u64,
+    size: u64,
+    mode: u32,
+    /// Set by wgpu when it was asked to map, to whether the mapping worked.
+    done: Option<Arc<OnceLock<bool>>>,
+  },
+  Reject {
+    name: &'static str,
+    message: String,
+  },
 }
 
 struct PendingMap {
@@ -252,6 +262,7 @@ impl GpuBuffer {
       .map_generation
       .set(self.map_generation.get().wrapping_add(1));
     if let Some(pending) = pending {
+      self.cancel_map(&pending.action);
       let resolver = v8::Local::new(scope, &pending.resolver);
       js::reject(
         scope,
@@ -278,14 +289,25 @@ impl GpuBuffer {
     });
     self.map_in_use.store(true, Ordering::SeqCst);
     let object = v8::Global::new(scope, object);
-    // A macrotask, not a microtask. `mapState` stays `"pending"` until the
-    // caller's `queueMicrotask` has run.
-    yuzuko_core::enqueue(move |scope| {
+    let finish = move |scope: &mut v8::PinScope| {
       let local = v8::Local::new(scope, &object);
       if let Some(buffer) = host_buffer(scope, local.into()) {
         buffer.finish_pending(scope, generation);
       }
-    });
+    };
+    // A macrotask, not a microtask. `mapState` stays `"pending"` until the
+    // caller's `queueMicrotask` has run.
+    match self.start_map() {
+      Some((device, done)) => {
+        let lost = Arc::clone(&self.lost);
+        wait::after_gpu(
+          device,
+          move || done.get().is_some() || lost.load(Ordering::SeqCst),
+          finish,
+        );
+      }
+      None => yuzuko_core::enqueue(finish),
+    }
     let promise: v8::Local<v8::Value> = promise.into();
     Js(v8::Global::new(scope, promise))
   }
@@ -305,9 +327,12 @@ impl GpuBuffer {
       PendingAction::Reject { name, message } => {
         Some(OpError::dom(name, message))
       }
-      PendingAction::Map { offset, size, mode } => {
-        self.perform_map(offset, size, mode).err()
-      }
+      PendingAction::Map {
+        offset,
+        size,
+        mode,
+        done,
+      } => self.perform_map(offset, size, mode, done.as_deref()).err(),
     };
     let resolver = v8::Local::new(scope, &pending.resolver);
     match error {
@@ -322,11 +347,58 @@ impl GpuBuffer {
     }
   }
 
+  /// Asks wgpu to map the pending range. `None` when there is nothing to wait
+  /// for, and [`Self::perform_map`] then reports why.
+  fn start_map(&self) -> Option<(wgpu::Device, Arc<OnceLock<bool>>)> {
+    let mut pending = self.pending.borrow_mut();
+    let PendingAction::Map {
+      offset,
+      size,
+      mode,
+      done,
+    } = &mut pending.as_mut()?.action
+    else {
+      return None;
+    };
+    if *size == 0 || self.destroyed.get() {
+      return None;
+    }
+    let buffer = self.buffer.borrow().clone()?;
+    let handle = device_of(&self.lost).ok()?;
+    let host_mode = if (*mode & MAP_READ_BIT) != 0 {
+      wgpu::MapMode::Read
+    } else {
+      wgpu::MapMode::Write
+    };
+    // `writeBuffer` stays in the queue until a submit. Mapping has to see it.
+    handle.queue.submit([]);
+    let mapped = Arc::new(OnceLock::new());
+    *done = Some(Arc::clone(&mapped));
+    let called = Arc::clone(&mapped);
+    buffer.slice(*offset..*offset + *size).map_async(
+      host_mode,
+      move |result| {
+        let _ = called.set(result.is_ok());
+      },
+    );
+    Some((handle.device.clone(), mapped))
+  }
+
+  /// Cancels a mapping wgpu was asked for and has not handed out.
+  fn cancel_map(&self, action: &PendingAction) {
+    if matches!(action, PendingAction::Map { done: Some(_), .. })
+      && let Some(buffer) = self.buffer.borrow().as_ref()
+    {
+      buffer.unmap();
+    }
+  }
+
   fn perform_map(
     &self,
     offset: u64,
     size: u64,
     mode: u32,
+    done: Option<&OnceLock<bool>>,
   ) -> Result<(), OpError> {
     if self.lost.load(Ordering::SeqCst) {
       return Err(OpError::dom("AbortError", "The GPU device is lost"));
@@ -349,42 +421,25 @@ impl GpuBuffer {
       return Err(OpError::dom("AbortError", "The buffer was destroyed"));
     };
     let end = offset + size;
-    let host_mode = if (mode & MAP_READ_BIT) != 0 {
-      wgpu::MapMode::Read
-    } else {
-      wgpu::MapMode::Write
-    };
-    let handle = device_of(&self.lost)?;
-    // `writeBuffer` stays in the queue until a submit. Mapping has to see it.
-    handle.queue.submit([]);
-    let (send, recv) = std::sync::mpsc::channel();
-    buffer
-      .slice(offset..end)
-      .map_async(host_mode, move |result| {
-        let _ = send.send(result);
-      });
-    poll_device(&handle.device);
-    match recv.recv_timeout(std::time::Duration::from_secs(5)) {
-      Ok(Ok(())) => {
-        let bytes = match buffer.slice(offset..end).get_mapped_range() {
-          Ok(view) => view.to_vec(),
-          Err(_) => {
-            buffer.unmap();
-            return Err(self.fail_map("mapAsync failed"));
-          }
-        };
-        *self.mapped.borrow_mut() = Some(Mapped {
-          offset,
-          size,
-          mode,
-          bytes,
-          views: Vec::new(),
-          gpu_mapped: true,
-        });
-        Ok(())
-      }
-      _ => Err(self.fail_map("mapAsync failed")),
+    if done.and_then(OnceLock::get) != Some(&true) {
+      return Err(self.fail_map("mapAsync failed"));
     }
+    let bytes = match buffer.slice(offset..end).get_mapped_range() {
+      Ok(view) => view.to_vec(),
+      Err(_) => {
+        buffer.unmap();
+        return Err(self.fail_map("mapAsync failed"));
+      }
+    };
+    *self.mapped.borrow_mut() = Some(Mapped {
+      offset,
+      size,
+      mode,
+      bytes,
+      views: Vec::new(),
+      gpu_mapped: true,
+    });
+    Ok(())
   }
 }
 
@@ -454,7 +509,12 @@ impl GpuBuffer {
       }
     } else {
       match self.map_request(mode, offset, size) {
-        Ok((offset, size)) => PendingAction::Map { offset, size, mode },
+        Ok((offset, size)) => PendingAction::Map {
+          offset,
+          size,
+          mode,
+          done: None,
+        },
         Err(message) => PendingAction::Reject {
           name: "OperationError",
           message: message.to_string(),
@@ -2684,12 +2744,34 @@ fn stand_in_compute_pipeline(
   Some(pipeline)
 }
 
-pub fn create_render_pipeline(
+/// A pipeline whose arguments have been read and checked. `compile` holds only
+/// wgpu values, so it may run on the job pool. It is `None` when a check
+/// already failed. `finish` runs on the device's thread.
+pub(crate) struct Prepared<W, G> {
+  pub(crate) compile: Option<Box<dyn FnOnce() -> W + Send>>,
+  pub(crate) finish: Finish<W, G>,
+}
+
+/// Takes `None` when `compile` did not run, and `Err` when it panicked.
+pub(crate) type Finish<W, G> =
+  Box<dyn FnOnce(Option<std::thread::Result<W>>) -> Result<New<G>, OpError>>;
+
+impl<W, G> Prepared<W, G> {
+  /// Compiles on the calling thread.
+  pub(crate) fn run(self) -> Result<New<G>, OpError> {
+    let compiled = self.compile.map(|compile| {
+      std::panic::catch_unwind(std::panic::AssertUnwindSafe(compile))
+    });
+    (self.finish)(compiled)
+  }
+}
+
+pub(crate) fn prepare_render_pipeline(
   scope: &mut v8::PinScope,
   device_id: u64,
   handle: &Handle,
   descriptor: v8::Local<v8::Value>,
-) -> Result<New<GpuRenderPipeline>, OpError> {
+) -> Result<Prepared<wgpu::RenderPipeline, GpuRenderPipeline>, OpError> {
   let object = js::object(scope, descriptor).ok_or_else(|| {
     OpError::type_("createRenderPipeline requires a descriptor")
   })?;
@@ -2703,47 +2785,13 @@ pub fn create_render_pipeline(
     .map(|value| js::string(scope, value))
     .transpose()?;
   let vertex_constants = pipeline_constants(scope, vertex)?;
-  let vertex_pairs = constant_pairs(&vertex_constants);
   let attribute_sets = vertex_attributes(scope, vertex)?;
-  let layouts = attribute_sets
-    .iter()
-    .map(|set| {
-      set.as_ref().map(|set| wgpu::VertexBufferLayout {
-        array_stride: set.stride,
-        step_mode: set.step,
-        attributes: &set.attributes,
-      })
-    })
-    .collect::<Vec<_>>();
   let features = handle.device.features();
   let fragment = fragment_state(scope, object, features)?;
-  let fragment_pairs = match &fragment {
-    Some(stage) => constant_pairs(&stage.constants),
-    None => Vec::new(),
-  };
   let targets = fragment
     .as_ref()
     .map(|stage| stage.targets.clone())
     .unwrap_or_default();
-  let target_refs = targets
-    .iter()
-    .map(|target| {
-      target.as_ref().map(|target| wgpu::ColorTargetState {
-        format: target.format,
-        blend: target.blend,
-        write_mask: target.write_mask,
-      })
-    })
-    .collect::<Vec<_>>();
-  let fragment_state = fragment.as_ref().map(|stage| wgpu::FragmentState {
-    module: &stage.module,
-    entry_point: stage.entry.as_deref(),
-    compilation_options: wgpu::PipelineCompilationOptions {
-      constants: &fragment_pairs,
-      ..Default::default()
-    },
-    targets: &target_refs,
-  });
   let primitive = primitive_state(scope, object, features)?;
   let depth_stencil = depth_stencil_state(scope, object, features)?;
   let (mut multisample, count_invalid) = multisample_state(scope, object)?;
@@ -2944,85 +2992,127 @@ pub fn create_render_pipeline(
       "The color attachment bytes exceed maxColorAttachmentBytesPerSample",
     );
   }
-  let pipeline = if mask_invalid
+  let invalid = mask_invalid
     || output_invalid
     || sample_invalid
     || stage_invalid
     || sampled_invalid
     || uniform_invalid
     || group_invalid
-    || bytes_invalid
-  {
-    None
-  } else {
-    Some(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-      || {
-        handle
-          .device
-          .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: label.as_deref(),
-            layout: explicit.as_ref().map(GpuPipelineLayout::layout),
-            vertex: wgpu::VertexState {
-              module: module.module(),
-              entry_point: entry.as_deref(),
-              compilation_options: wgpu::PipelineCompilationOptions {
-                constants: &vertex_pairs,
-                ..Default::default()
-              },
-              buffers: &layouts,
-            },
-            primitive,
-            depth_stencil: depth_stencil.clone(),
-            multisample,
-            fragment: fragment_state,
-            multiview_mask: None,
-            cache: None,
+    || bytes_invalid;
+  let steps = vertex_steps(&attribute_sets);
+  let immediate_size = explicit.as_ref().map(GpuPipelineLayout::immediate_size);
+  let compile = (!invalid).then(|| {
+    let device = handle.device.clone();
+    let vertex_module = module.module().clone();
+    let layout = explicit.as_ref().map(|layout| layout.layout().clone());
+    let label = label.clone();
+    Box::new(move || {
+      let layouts = attribute_sets
+        .iter()
+        .map(|set| {
+          set.as_ref().map(|set| wgpu::VertexBufferLayout {
+            array_stride: set.stride,
+            step_mode: set.step,
+            attributes: &set.attributes,
           })
-      },
-    )))
-  };
-  let (pipeline, steps, immediate_size) = match pipeline {
-    Some(Ok(pipeline)) => (
-      pipeline,
-      vertex_steps(&attribute_sets),
-      explicit.as_ref().map(GpuPipelineLayout::immediate_size),
-    ),
-    other => {
-      // The device rejected the descriptor, the write mask had a bit
-      // outside the four color channels, the fragment output does not
-      // match a color target, a depth texture uses a filtering sampler, a
-      // vertex output type does not match the fragment input at the same
-      // location, or a used binding group is past maxBindGroups. WebGPU
-      // still returns a pipeline. Those host checks already recorded their
-      // own error.
-      if other.is_some() {
-        crate::state::report_validation(
-          device_id,
-          "The render pipeline is invalid",
-        );
-      }
-      let pipeline =
-        stand_in_render_pipeline(&handle.device).ok_or_else(|| {
+        })
+        .collect::<Vec<_>>();
+      let vertex_pairs = constant_pairs(&vertex_constants);
+      let fragment_pairs = match &fragment {
+        Some(stage) => constant_pairs(&stage.constants),
+        None => Vec::new(),
+      };
+      let target_refs = targets
+        .iter()
+        .map(|target| {
+          target.as_ref().map(|target| wgpu::ColorTargetState {
+            format: target.format,
+            blend: target.blend,
+            write_mask: target.write_mask,
+          })
+        })
+        .collect::<Vec<_>>();
+      let fragment_state = fragment.as_ref().map(|stage| wgpu::FragmentState {
+        module: &stage.module,
+        entry_point: stage.entry.as_deref(),
+        compilation_options: wgpu::PipelineCompilationOptions {
+          constants: &fragment_pairs,
+          ..Default::default()
+        },
+        targets: &target_refs,
+      });
+      device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: label.as_deref(),
+        layout: layout.as_ref(),
+        vertex: wgpu::VertexState {
+          module: &vertex_module,
+          entry_point: entry.as_deref(),
+          compilation_options: wgpu::PipelineCompilationOptions {
+            constants: &vertex_pairs,
+            ..Default::default()
+          },
+          buffers: &layouts,
+        },
+        primitive,
+        depth_stencil,
+        multisample,
+        fragment: fragment_state,
+        multiview_mask: None,
+        cache: None,
+      })
+    }) as Box<dyn FnOnce() -> wgpu::RenderPipeline + Send>
+  });
+  let device = handle.device.clone();
+  let finish = Box::new(move |pipeline| {
+    let (pipeline, steps, immediate_size) = match pipeline {
+      Some(Ok(pipeline)) => (pipeline, steps, immediate_size),
+      other => {
+        // The device rejected the descriptor, the write mask had a bit
+        // outside the four color channels, the fragment output does not
+        // match a color target, a depth texture uses a filtering sampler, a
+        // vertex output type does not match the fragment input at the same
+        // location, or a used binding group is past maxBindGroups. WebGPU
+        // still returns a pipeline. Those host checks already recorded their
+        // own error.
+        if other.is_some() {
+          crate::state::report_validation(
+            device_id,
+            "The render pipeline is invalid",
+          );
+        }
+        let pipeline = stand_in_render_pipeline(&device).ok_or_else(|| {
           OpError::dom("OperationError", "The render pipeline is invalid")
         })?;
-      (pipeline, Arc::from([]), Some(0))
-    }
-  };
-  Ok(New(GpuRenderPipeline {
-    pipeline,
-    steps,
-    immediate_size,
-    device_id,
-    label: ObjectLabel::new(label),
-  }))
+        (pipeline, Arc::from([]), Some(0))
+      }
+    };
+    Ok(New(GpuRenderPipeline {
+      pipeline,
+      steps,
+      immediate_size,
+      device_id,
+      label: ObjectLabel::new(label),
+    }))
+  });
+  Ok(Prepared { compile, finish })
 }
 
-pub fn create_compute_pipeline(
+pub fn create_render_pipeline(
   scope: &mut v8::PinScope,
   device_id: u64,
   handle: &Handle,
   descriptor: v8::Local<v8::Value>,
-) -> Result<New<GpuComputePipeline>, OpError> {
+) -> Result<New<GpuRenderPipeline>, OpError> {
+  prepare_render_pipeline(scope, device_id, handle, descriptor)?.run()
+}
+
+pub(crate) fn prepare_compute_pipeline(
+  scope: &mut v8::PinScope,
+  device_id: u64,
+  handle: &Handle,
+  descriptor: v8::Local<v8::Value>,
+) -> Result<Prepared<wgpu::ComputePipeline, GpuComputePipeline>, OpError> {
   let object = js::object(scope, descriptor).ok_or_else(|| {
     OpError::type_("createComputePipeline requires a descriptor")
   })?;
@@ -3036,7 +3126,6 @@ pub fn create_compute_pipeline(
     .map(|value| js::string(scope, value))
     .transpose()?;
   let constants = pipeline_constants(scope, compute)?;
-  let pairs = constant_pairs(&constants);
   let label = optional_label(scope, object)?;
   let explicit = explicit_layout(scope, object)?;
   if module.device_id != device_id
@@ -3112,61 +3201,70 @@ pub fn create_compute_pipeline(
       "The bind group index exceeds maxBindGroups",
     );
   }
-  let pipeline = if sample_invalid
+  let invalid = sample_invalid
     || storage_invalid
     || sampled_invalid
     || uniform_invalid
-    || group_invalid
-  {
-    None
-  } else {
-    Some(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-      || {
-        handle.device.create_compute_pipeline(
-          &wgpu::ComputePipelineDescriptor {
-            label: label.as_deref(),
-            layout: explicit.as_ref().map(GpuPipelineLayout::layout),
-            module: module.module(),
-            entry_point: entry.as_deref(),
-            compilation_options: wgpu::PipelineCompilationOptions {
-              constants: &pairs,
-              ..Default::default()
-            },
-            cache: None,
-          },
-        )
-      },
-    )))
-  };
-  let (pipeline, immediate_size) = match pipeline {
-    Some(Ok(pipeline)) => (
-      pipeline,
-      explicit.as_ref().map(GpuPipelineLayout::immediate_size),
-    ),
-    other => {
-      // A depth texture paired with a filtering sampler, workgroup storage
-      // past the reported limit, too many sampled textures, or a used
-      // binding group past maxBindGroups, already recorded its own error.
-      // WebGPU still returns a pipeline.
-      if other.is_some() {
-        crate::state::report_validation(
-          device_id,
-          "The compute pipeline is invalid",
-        );
-      }
-      let pipeline =
-        stand_in_compute_pipeline(&handle.device).ok_or_else(|| {
+    || group_invalid;
+  let immediate_size = explicit.as_ref().map(GpuPipelineLayout::immediate_size);
+  let compile = (!invalid).then(|| {
+    let device = handle.device.clone();
+    let module = module.module().clone();
+    let layout = explicit.as_ref().map(|layout| layout.layout().clone());
+    let label = label.clone();
+    Box::new(move || {
+      let pairs = constant_pairs(&constants);
+      device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: label.as_deref(),
+        layout: layout.as_ref(),
+        module: &module,
+        entry_point: entry.as_deref(),
+        compilation_options: wgpu::PipelineCompilationOptions {
+          constants: &pairs,
+          ..Default::default()
+        },
+        cache: None,
+      })
+    }) as Box<dyn FnOnce() -> wgpu::ComputePipeline + Send>
+  });
+  let device = handle.device.clone();
+  let finish = Box::new(move |pipeline| {
+    let (pipeline, immediate_size) = match pipeline {
+      Some(Ok(pipeline)) => (pipeline, immediate_size),
+      other => {
+        // A depth texture paired with a filtering sampler, workgroup storage
+        // past the reported limit, too many sampled textures, or a used
+        // binding group past maxBindGroups, already recorded its own error.
+        // WebGPU still returns a pipeline.
+        if other.is_some() {
+          crate::state::report_validation(
+            device_id,
+            "The compute pipeline is invalid",
+          );
+        }
+        let pipeline = stand_in_compute_pipeline(&device).ok_or_else(|| {
           OpError::dom("OperationError", "The compute pipeline is invalid")
         })?;
-      (pipeline, Some(0))
-    }
-  };
-  Ok(New(GpuComputePipeline {
-    pipeline,
-    immediate_size,
-    device_id,
-    label: ObjectLabel::new(label),
-  }))
+        (pipeline, Some(0))
+      }
+    };
+    Ok(New(GpuComputePipeline {
+      pipeline,
+      immediate_size,
+      device_id,
+      label: ObjectLabel::new(label),
+    }))
+  });
+  Ok(Prepared { compile, finish })
+}
+
+pub fn create_compute_pipeline(
+  scope: &mut v8::PinScope,
+  device_id: u64,
+  handle: &Handle,
+  descriptor: v8::Local<v8::Value>,
+) -> Result<New<GpuComputePipeline>, OpError> {
+  prepare_compute_pipeline(scope, device_id, handle, descriptor)?.run()
 }
 
 pub fn create_query_set(
@@ -7122,13 +7220,6 @@ fn device_of(lost: &AtomicBool) -> Result<Handle, OpError> {
     queue,
     lost: Arc::new(AtomicBool::new(false)),
   })
-}
-
-fn poll_device(device: &wgpu::Device) {
-  let _ = device.poll(wgpu::PollType::Wait {
-    submission_index: None,
-    timeout: Some(std::time::Duration::from_secs(5)),
-  });
 }
 
 /// A core device lists `subgroups` when the process device can run subgroup

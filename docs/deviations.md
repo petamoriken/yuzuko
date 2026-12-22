@@ -113,7 +113,7 @@ When one registered observer's buffer is empty, later observers in the same task
 
 - A dedicated worker runs on its own thread and enters only its own V8 isolate.
 - winit stays on the main thread.
-- wgpu stays on the thread that created the device.
+- A wgpu device is used from the thread that created it. Pipelines may compile on the host pool.
 - Other background work posts completions to a task queue and does not call V8.
 
 ### Permissions
@@ -740,8 +740,7 @@ IME is disabled by default. `setImeAllowed` and `setCompositionCaret` are `Windo
 - `writeTimestamp` on a destroyed query set records an index one past the end for the same reason.
 - An index outside the set is a validation error.
 - The inside-encoder and inside-pass timestamp capabilities are wgpu features and are not listed in `GPUDevice.features`.
-- `createComputePipelineAsync` and `createRenderPipelineAsync` settle on the calling thread and reject `GPUPipelineError`.
-- `onSubmittedWorkDone` polls on the calling thread and the promise is already settled.
+- `onSubmittedWorkDone` and `mapAsync` resolve from a poll about every millisecond, on the thread that created the device.
 - A lost device resolves `undefined`.
 - `copyBufferToTexture` copies into the requested mip, origin, and extent.
 - A `"timestamp"` query set throws `NotSupportedError` when `timestamp-query` is not enabled.

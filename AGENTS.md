@@ -32,7 +32,7 @@ A window is `new Yuzuko.Window()`. It is an `EventTarget`. Drawing happens on `w
 
 `window.surface.visibilityState` is `"visible"` or `"hidden"`, and `visibilitychange` fires on the surface. OS focus dispatches `focus` and `blur` as `FocusEvent`s on the window. Pointer events target `window.surface` and propagate through the window. `window.matchMedia` tracks that window's CSS size, `devicePixelRatio`, and a Media Queries Level 4 subset.
 
-A dedicated worker runs on its own thread and enters only its own V8 isolate. winit stays on the main thread. wgpu stays on the thread that created the device. Post other background completions to a task queue and wake that realm's event loop.
+A dedicated worker runs on its own thread and enters only its own V8 isolate. winit stays on the main thread. A device is used from the thread that created it. Compiling a pipeline is the exception: it may run on the job pool, which pushes and pops its own error scopes there. Post other background completions to a task queue and wake that realm's event loop.
 
 ## How to proceed
 

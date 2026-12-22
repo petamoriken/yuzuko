@@ -2044,7 +2044,7 @@ A source `origin` plus `copySize` past the source, including a depth greater tha
 
 `premultipliedAlpha` true stores premultiplied texels, and false stores straight texels.
 
-wgpu stays on the thread that created the device. The process device stays on the thread that presents windows. A dedicated worker's WebGL context and `navigator.gpu` each create a device on that worker's thread. `YUZUKO_SKIP_GPU=1` makes `requestAdapter` resolve `null`.
+A device is used from the thread that created it, except that pipelines may compile on the host pool. The process device stays on the thread that presents windows. A dedicated worker's WebGL context and `navigator.gpu` each create a device on that worker's thread. `YUZUKO_SKIP_GPU=1` makes `requestAdapter` resolve `null`.
 
 The WebGPU surface is:
 
@@ -2219,9 +2219,11 @@ Calling `finish` again, calling `end` again, or calling `finish` while a pass is
 
 #### Asynchronous pipeline creation and submitted work
 
-`createComputePipelineAsync` and `createRenderPipelineAsync` return a promise that is already settled. Compilation runs on the calling thread. A pipeline validation error rejects `GPUPipelineError` with reason `"validation"`.
+`createComputePipelineAsync` and `createRenderPipelineAsync` read and check the descriptor in the call, compile on the host pool, and settle their promise on the calling thread. A pipeline validation error rejects `GPUPipelineError` with reason `"validation"`.
 
-`GPUQueue.onSubmittedWorkDone` returns a promise that is already settled and resolves `undefined` after the calling thread polls submitted work. A lost device resolves `undefined`.
+`GPUQueue.onSubmittedWorkDone` returns a promise that resolves `undefined` after the submitted work has run. A lost device resolves `undefined`.
+
+`mapAsync` and `onSubmittedWorkDone` do not block the calling thread. That thread polls the GPU about every millisecond while one of these promises is pending, and the promises settle in the order of the calls. A call that fails validation rejects in a later task and does not wait for earlier ones.
 
 #### Encoder copies
 
@@ -6799,7 +6801,7 @@ main thread
                           wgpu Device
 ```
 
-The main realm's isolate stays on the main thread. A dedicated worker runs on its own thread and enters only its own isolate. winit stays on the main thread. wgpu stays on the thread that created the device. Other background completions are posted to a task queue and wake that realm's event loop. Only the main thread touches winit.
+The main realm's isolate stays on the main thread. A dedicated worker runs on its own thread and enters only its own isolate. winit stays on the main thread. A wgpu device is used from the thread that created it, except that pipelines may compile on the host pool. Other background completions are posted to a task queue and wake that realm's event loop. Only the main thread touches winit.
 
 There is one V8 platform per process. Posting a foreground task always hits the waker. Timer delays do not spawn an OS thread per timer.
 

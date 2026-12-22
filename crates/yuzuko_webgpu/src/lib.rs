@@ -11,6 +11,7 @@ mod js;
 mod label;
 mod resource;
 mod state;
+mod wait;
 mod worker_device;
 
 use std::sync::Once;
