@@ -181,6 +181,8 @@ pub struct Engine {
   /// in call order.
   pending: Option<wgpu::CommandEncoder>,
   pending_draws: u32,
+  /// Draws `flush` submitted since the last wait for the GPU.
+  unwaited_draws: u32,
   /// The last submit of recorded draws. The next one waits for it.
   last_batch: Option<wgpu::SubmissionIndex>,
   pub(crate) color: Option<wgpu::Texture>,
@@ -434,6 +436,7 @@ impl Engine {
       gpu_queue: gpu.queue,
       pending: None,
       pending_draws: 0,
+      unwaited_draws: 0,
       last_batch: None,
       color: None,
       color_view: None,
@@ -570,6 +573,22 @@ impl Engine {
     }
   }
 
+  /// `flush`: submits the recorded draws without waiting for them. A loop
+  /// that flushes every few draws still waits once per batch of them.
+  pub(crate) fn submit_draws(&mut self) {
+    let draws = self.unwaited_draws + self.pending_draws;
+    if draws >= DRAW_BATCH {
+      self.flush_draws();
+      return;
+    }
+    let Some(encoder) = self.pending.take() else {
+      return;
+    };
+    self.pending_draws = 0;
+    self.unwaited_draws = draws;
+    self.gpu_queue.submit([encoder.finish()]);
+  }
+
   /// Submits the recorded draws. The CPU then waits for the batch before, so
   /// it records at most one batch ahead of the GPU. The wait stops after
   /// `DEVICE_WAIT`, the same cap as every other device poll.
@@ -578,6 +597,7 @@ impl Engine {
       return;
     };
     self.pending_draws = 0;
+    self.unwaited_draws = 0;
     let index = self.gpu_queue.submit([encoder.finish()]);
     if let Some(previous) = self.last_batch.replace(index) {
       let _ = self.device.poll(wgpu::PollType::Wait {
@@ -4081,6 +4101,25 @@ mod tests {
     assert_eq!(span(0, 4, 4), Some(0));
     let skipped = PackLayout::new(2, 2, 4, 5, 1, 1, 8).expect("layout");
     assert_eq!(skipped.span(2), 24 + 4 + 24 + 8);
+  }
+
+  #[test]
+  fn flush_submits_and_keeps_a_batch_bound() {
+    let mut engine = Engine::create(1, 2, 2, Attrs::default()).expect("gpu");
+    let record = |engine: &mut Engine| {
+      let encoder = engine.take_encoder();
+      engine.record_draw(encoder);
+      engine.submit_draws();
+      assert!(engine.pending.is_none());
+    };
+    for draws in 1..DRAW_BATCH {
+      record(&mut engine);
+      assert_eq!(engine.unwaited_draws, draws);
+      assert!(engine.last_batch.is_none());
+    }
+    record(&mut engine);
+    assert_eq!(engine.unwaited_draws, 0);
+    assert!(engine.last_batch.is_some());
   }
 
   #[test]

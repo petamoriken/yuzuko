@@ -2435,6 +2435,8 @@ The drawing buffer is at most 4096 on a side, and at most the device texture lim
 
 A `viewport` width or height above `MAX_VIEWPORT_DIMS` is clamped to that limit. A negative width or height records `INVALID_VALUE`. A framebuffer object with an attachment of zero width or height is `FRAMEBUFFER_INCOMPLETE_ATTACHMENT`, and `clear` or a draw of it records `INVALID_FRAMEBUFFER_OPERATION`. State setters update CPU state until `clear` or a draw.
 
+`finish` waits for the GPU. `flush` submits the recorded draws and returns, except that a program which flushes many draws still waits when it is two batches ahead of the GPU.
+
 #### WebGL context attributes
 
 `getContext` reads `WebGLContextAttributes` before it chooses the kind, so a throwing getter propagates and does not create a context.

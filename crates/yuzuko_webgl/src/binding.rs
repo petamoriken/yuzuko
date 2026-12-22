@@ -144,7 +144,7 @@ pub(crate) fn finish(id: u64) {
 }
 
 pub(crate) fn flush(id: u64) {
-  finish(id);
+  let _ = host::with_engine(id, |engine| engine.submit_draws());
 }
 
 pub(crate) fn create_buffer(scope: &mut v8::PinScope, id: u64) -> Js {

@@ -993,7 +993,6 @@ IME is disabled by default. `setImeAllowed` and `setCompositionCaret` are `Windo
 - `webglcontextlost` and `webglcontextrestored` run on the calling stack.
 - A listener that does not cancel `webglcontextlost` is followed by `webglcontextrestored` before `loseContext` returns.
 - `getShaderInfoLog` and `getProgramInfoLog` return an empty string when the object is missing or invalid.
-- `flush` polls the device the way `finish` does.
 - A device poll waits at most 5 seconds.
 - A `readPixels` map that does not finish records `INVALID_OPERATION`.
 - An occlusion-query resolve that does not finish adds no samples.
