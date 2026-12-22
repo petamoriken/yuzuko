@@ -57,7 +57,7 @@ fn build() {
 #[test]
 #[cfg(feature = "canvas")]
 fn offload() {
-  simple("runtime/offload_test.ts", 3);
+  simple("runtime/offload_test.ts", 4);
 }
 
 #[test]
@@ -103,6 +103,23 @@ fn defer_static() {
 #[cfg(all(feature = "ffi", feature = "child", feature = "fs"))]
 fn ffi() {
   simple("ffi/ffi_test.ts", 3);
+}
+
+#[test]
+#[cfg(all(
+  feature = "window",
+  feature = "fs",
+  feature = "fetch",
+  feature = "socket",
+  feature = "tcp"
+))]
+fn file_body() {
+  run(Suite {
+    file: "window/file_body_test.ts",
+    flags: ALL,
+    env: &[("YUZUKO_TEST_INPUT", "1")],
+    passed: 7,
+  });
 }
 
 #[test]

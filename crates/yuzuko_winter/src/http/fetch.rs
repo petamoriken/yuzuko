@@ -823,6 +823,9 @@ impl Response {
     }
     let body = if stream_id == 0 {
       match self.body.borrow().clone() {
+        Some(source) if source.is_file() => {
+          CachedBody::Pending(read_for_cache(scope, source)?)
+        }
         Some(source) => {
           let bytes = source
             .read_all()
@@ -848,6 +851,33 @@ impl Response {
       body,
     })
   }
+}
+
+/// A promise for the bytes of a file-backed body, read on the pool.
+fn read_for_cache(
+  scope: &mut v8::PinScope,
+  source: crate::blob::BlobSource,
+) -> Result<v8::Global<v8::Promise>, OpError> {
+  let promise = yuzuko_core::offload(
+    scope,
+    move || source.read_all(),
+    |scope, resolver, result| match result {
+      Ok(Ok(bytes)) => {
+        let view = js_buffers::uint8_array(scope, bytes);
+        resolver.resolve(scope, view.into());
+      }
+      Ok(Err(_)) | Err(()) => {
+        let message =
+          v8::String::new(scope, "The body could not be read").unwrap();
+        let error = v8::Exception::type_error(scope, message);
+        resolver.reject(scope, error);
+      }
+    },
+  )?;
+  let local = v8::Local::new(scope, &promise.0);
+  let local = v8::Local::<v8::Promise>::try_from(local)
+    .map_err(|_| OpError::type_("Promise failed"))?;
+  Ok(v8::Global::new(scope, local))
 }
 
 struct ResponsePromise(v8::Global<v8::Promise>);
@@ -884,8 +914,8 @@ impl Response {
       ));
     }
     let (bytes, default_type, stream) = match extracted {
-      Some(Extracted::Bytes(bytes, default_type)) => {
-        (Some(bytes), default_type, None)
+      Some(Extracted::Source(source, default_type)) => {
+        (Some(source), default_type, None)
       }
       Some(Extracted::Stream(object, default_type)) => {
         (None, default_type, Some(object))
@@ -917,7 +947,7 @@ impl Response {
       mime,
       redirected: false,
       kind: "default",
-      body: RefCell::new(bytes.map(crate::blob::BlobSource::from_vec)),
+      body: RefCell::new(bytes),
       stream: RefCell::new(None),
       stream_id: Cell::new(0),
       consumed: Cell::new(false),
@@ -1577,14 +1607,25 @@ fn traced_http<'s>(
   let cancel = Arc::clone(&request.cancel);
   let abort_id = request.abort_id;
   promise_http(scope, abort_id, Arc::clone(&cancel), move || {
-    let result = crate::http::perform(
-      request.method,
-      request.url,
-      request.headers,
-      request.body,
-      request.redirect,
-      cancel,
-    );
+    // A file-backed body is read here, on the pool.
+    let result = request
+      .body
+      .read_all()
+      .map_err(|_| {
+        crate::http::HttpFailure::Type(
+          "The request body could not be read".to_string(),
+        )
+      })
+      .and_then(|body| {
+        crate::http::perform(
+          request.method,
+          request.url,
+          request.headers,
+          body,
+          request.redirect,
+          cancel,
+        )
+      });
     if let Some(token) = token {
       match &result {
         Ok(response) => yuzuko_core::telemetry::end_client(
@@ -1631,7 +1672,7 @@ struct HttpInit {
   method: String,
   url: String,
   headers: Vec<(String, String)>,
-  body: Vec<u8>,
+  body: crate::blob::BlobSource,
   redirect: String,
   cancel: Arc<AtomicBool>,
   abort_reason: Option<Reject>,
@@ -1649,7 +1690,7 @@ fn read_http_init(
     method: "GET".to_string(),
     url: url.to_string(),
     headers: Vec::new(),
-    body: Vec::new(),
+    body: from_bytes(Vec::new()),
     redirect: "follow".to_string(),
     cancel: cancel.clone(),
     abort_reason: None,
@@ -1705,7 +1746,7 @@ fn read_http_init(
         OpError::Thrown(_) => "The body is invalid".to_string(),
       })
     })? {
-      Some(Extracted::Bytes(bytes, _)) => request.body = bytes,
+      Some(Extracted::Source(source, _)) => request.body = source,
       Some(Extracted::Stream(stream, _)) => {
         request.request_stream = Some(stream);
       }
@@ -2649,7 +2690,8 @@ fn url_string(
 }
 
 pub(crate) enum Extracted {
-  Bytes(Vec<u8>, Option<String>),
+  /// The bytes, which a file-backed `Blob` has not read yet.
+  Source(crate::blob::BlobSource, Option<String>),
   Stream(v8::Global<v8::Object>, Option<String>),
 }
 
@@ -2694,6 +2736,10 @@ fn response_init(
   Ok((status, status_text, headers))
 }
 
+fn from_bytes(bytes: Vec<u8>) -> crate::blob::BlobSource {
+  crate::blob::BlobSource::from_vec(bytes)
+}
+
 pub(crate) fn extract_body(
   scope: &mut v8::PinScope,
   body: Option<v8::Local<v8::Value>>,
@@ -2706,21 +2752,21 @@ pub(crate) fn extract_body(
       yuzuko_core::op::host_ref::<crate::http::form::FormData>(scope, object)
     }
   {
-    let (bytes, mime) = crate::http::form::encode(form.get());
-    return Ok(Some(Extracted::Bytes(bytes, Some(mime))));
+    let (source, mime) = crate::http::form::encode(form.get());
+    return Ok(Some(Extracted::Source(source, Some(mime))));
   }
-  if let Some((bytes, mime)) = crate::blob::blob_parts(scope, body)? {
+  if let Some((source, mime)) = crate::blob::blob_body(scope, body) {
     let mime = (!mime.is_empty()).then_some(mime);
-    return Ok(Some(Extracted::Bytes(bytes, mime)));
+    return Ok(Some(Extracted::Source(source, mime)));
   }
   if let Some(bytes) = crate::js_buffers::buffer_source(scope, body)? {
-    return Ok(Some(Extracted::Bytes(bytes, None)));
+    return Ok(Some(Extracted::Source(from_bytes(bytes), None)));
   }
   if let Ok(object) = v8::Local::<v8::Object>::try_from(body) {
     if string_tag(scope, object).as_deref() == Some("URLSearchParams") {
       let text = yuzuko_core::rust_string_or(scope, object.into(), "");
-      return Ok(Some(Extracted::Bytes(
-        text.into_bytes(),
+      return Ok(Some(Extracted::Source(
+        from_bytes(text.into_bytes()),
         Some("application/x-www-form-urlencoded;charset=UTF-8".to_string()),
       )));
     }
@@ -2745,8 +2791,8 @@ pub(crate) fn extract_body(
     }
   };
   match text {
-    Ok(text) => Ok(Some(Extracted::Bytes(
-      text.into_bytes(),
+    Ok(text) => Ok(Some(Extracted::Source(
+      from_bytes(text.into_bytes()),
       Some("text/plain;charset=UTF-8".to_string()),
     ))),
     Err(Some(thrown)) => Err(OpError::Thrown(Box::new(thrown))),

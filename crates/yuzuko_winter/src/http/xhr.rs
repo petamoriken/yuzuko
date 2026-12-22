@@ -15,6 +15,7 @@
 //! MIME type has a charset, then a BOM sniff. An XML charset prescan is not
 //! done.
 
+use crate::blob::BlobSource;
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -102,7 +103,7 @@ pub struct XhrState {
 
 /// Bytes `send` transmits, plus the `Content-Type` extracted from the value.
 pub struct XhrBody {
-  bytes: Vec<u8>,
+  bytes: BlobSource,
   content_type: Option<String>,
   /// A string or `URLSearchParams` rewrites a non-UTF-8 author charset.
   rewrite_charset: bool,
@@ -263,7 +264,9 @@ impl XhrState {
         body.rewrite_charset,
       );
     }
-    let bytes = body.map(|body| body.bytes).unwrap_or_default();
+    let bytes = body
+      .map(|body| body.bytes)
+      .unwrap_or_else(|| BlobSource::from_vec(Vec::new()));
     let url = self.url.borrow().clone();
     yuzuko_core::authorize_url(&url)?;
     let started = Instant::now();
@@ -682,7 +685,7 @@ pub fn extract_xhr_body(
         rewrite_charset: false,
       }));
     }
-    if let Some((bytes, mime)) = crate::blob::blob_parts(scope, body)? {
+    if let Some((bytes, mime)) = crate::blob::blob_body(scope, body) {
       return Ok(Some(XhrBody {
         bytes,
         content_type: (!mime.is_empty()).then_some(mime),
@@ -693,7 +696,7 @@ pub fn extract_xhr_body(
       unsafe { host_ref::<crate::url::UrlSearchParams>(scope, object) }
     {
       return Ok(Some(XhrBody {
-        bytes: params.get().serialized().into_bytes(),
+        bytes: BlobSource::from_vec(params.get().serialized().into_bytes()),
         content_type: Some(
           "application/x-www-form-urlencoded;charset=UTF-8".to_string(),
         ),
@@ -711,7 +714,7 @@ pub fn extract_xhr_body(
   }
   if let Some(bytes) = crate::js_buffers::buffer_source(scope, body)? {
     return Ok(Some(XhrBody {
-      bytes,
+      bytes: BlobSource::from_vec(bytes),
       content_type: None,
       rewrite_charset: false,
     }));
@@ -732,7 +735,7 @@ pub fn extract_xhr_body(
   };
   match text {
     Ok(text) => Ok(Some(XhrBody {
-      bytes: text.into_bytes(),
+      bytes: BlobSource::from_vec(text.into_bytes()),
       content_type: Some("text/plain;charset=UTF-8".to_string()),
       rewrite_charset: true,
     })),
@@ -850,7 +853,7 @@ pub struct XhrRequest {
   method: String,
   url: String,
   headers: Vec<(String, String)>,
-  body: Vec<u8>,
+  body: BlobSource,
   timeout: Arc<AtomicU32>,
   cancel: Arc<AtomicBool>,
   started: Instant,
@@ -894,11 +897,18 @@ impl XhrRequest {
   pub fn run(self) -> XhrOutcome {
     let _guard = TimeoutGuard::arm(&self.timeout, self.started, &self.cancel);
     let since_send = || self.started.elapsed().as_secs_f64() * 1000.0;
+    // A file-backed body is read here, off the realm thread when the request
+    // is asynchronous.
+    let Ok(body) = self.body.read_all() else {
+      return XhrOutcome(Outcome::Failed(HttpFailure::Type(
+        "The request body could not be read".to_string(),
+      )));
+    };
     let response = match crate::http::perform(
       self.method,
       self.url,
       self.headers,
-      self.body,
+      body,
       "follow".to_string(),
       Arc::clone(&self.cancel),
     ) {
@@ -1064,7 +1074,7 @@ mod tests {
 
   fn text_body(bytes: &str, rewrite: bool) -> super::XhrBody {
     super::XhrBody {
-      bytes: bytes.as_bytes().to_vec(),
+      bytes: crate::blob::BlobSource::from_vec(bytes.as_bytes().to_vec()),
       content_type: Some("text/plain;charset=UTF-8".to_string()),
       rewrite_charset: rewrite,
     }
@@ -1343,7 +1353,7 @@ mod tests {
       .unwrap();
     xhr
       .send(Some(super::XhrBody {
-        bytes: b"png".to_vec(),
+        bytes: crate::blob::BlobSource::from_vec(b"png".to_vec()),
         content_type: Some("image/png".to_string()),
         rewrite_charset: false,
       }))
@@ -1353,7 +1363,7 @@ mod tests {
     open_async(&xhr, "POST", "data:,");
     xhr
       .send(Some(super::XhrBody {
-        bytes: b"png".to_vec(),
+        bytes: crate::blob::BlobSource::from_vec(b"png".to_vec()),
         content_type: Some("image/png".to_string()),
         rewrite_charset: false,
       }))
@@ -1363,7 +1373,7 @@ mod tests {
     open_async(&xhr, "POST", "data:,");
     xhr
       .send(Some(super::XhrBody {
-        bytes: b"bin".to_vec(),
+        bytes: crate::blob::BlobSource::from_vec(b"bin".to_vec()),
         content_type: None,
         rewrite_charset: false,
       }))

@@ -21,6 +21,7 @@ use yuzuko_macros::op;
 use crate::js_buffers;
 
 mod byte_stream;
+mod file;
 mod transfer;
 
 pub use byte_stream::{
@@ -64,15 +65,8 @@ struct ReadableState {
   pull_fn: Option<v8::Global<v8::Function>>,
   cancel_fn: Option<v8::Global<v8::Function>>,
   size_fn: Option<v8::Global<v8::Function>>,
-  /// Bytes still on disk or in shared chunks. Pull reads the next piece.
-  native: Option<NativeBody>,
   /// Writable side when this readable is the readable side of a transform.
   paired: Option<u64>,
-}
-
-struct NativeBody {
-  source: crate::blob::BlobSource,
-  cursor: u64,
 }
 
 struct ReaderState {
@@ -427,6 +421,7 @@ pub fn clear() {
   TEXT_GATES.with(|slot| slot.borrow_mut().clear());
   TEXT_READABLE.with(|slot| slot.borrow_mut().clear());
   byte_stream::clear();
+  file::clear();
   transfer::clear();
 }
 
@@ -696,7 +691,6 @@ impl ReadableStream {
           pull_fn: pull,
           cancel_fn: cancel,
           size_fn,
-          native: None,
           paired: None,
         },
       );
@@ -816,7 +810,6 @@ fn empty_readable(
         pull_fn: None,
         cancel_fn,
         size_fn: None,
-        native: None,
         paired: None,
       },
     );
@@ -826,35 +819,61 @@ fn empty_readable(
   Ok(v8::Global::new(scope, object))
 }
 
+/// A byte stream over `source`. Bytes on disk are read by the job pool as
+/// the stream is read.
 pub fn stream_from_source(
   scope: &mut v8::PinScope,
   source: crate::blob::BlobSource,
 ) -> v8::Global<v8::Object> {
-  let mut cursor = 0u64;
-  let mut bytes = Vec::new();
-  loop {
-    match source.read_next(cursor, 64 * 1024) {
-      Ok(Some(chunk)) => {
-        cursor += chunk.len() as u64;
-        bytes.extend_from_slice(&chunk);
-        if cursor >= source.size() {
-          break;
-        }
-      }
-      Ok(None) => break,
-      Err(error) => {
-        let id = byte_stream::new_push_stream();
-        let error = crate::blob::exception_for_read(
-          scope,
-          error,
-          "The blob could not be read",
-        );
-        byte_stream::fail(scope, id, error);
-        return wrap_stream(scope, id);
-      }
-    }
+  if source.is_file() && source.size() > 0 {
+    let id = file::open(source);
+    return wrap_stream(scope, id);
   }
+  // Bytes in memory cannot fail to read.
+  let bytes = source.read_all().unwrap_or_default();
   stream_from_bytes(scope, bytes)
+}
+
+/// The source of a file stream that nothing has read, for a caller that
+/// reads it itself. The stream is left disturbed and closed.
+#[cfg_attr(not(feature = "fetch"), allow(dead_code))]
+pub(crate) fn take_file_source(
+  scope: &mut v8::PinScope,
+  id: u64,
+) -> Option<crate::blob::BlobSource> {
+  let source = file::take(id)?;
+  byte_stream::finish(scope, id);
+  Some(source)
+}
+
+/// A value stream with the UTF-8 decoding of a source on disk.
+pub(crate) fn text_stream_from_file(
+  scope: &mut v8::PinScope,
+  source: crate::blob::BlobSource,
+) -> v8::Global<v8::Object> {
+  let (id, object) = open_value_stream(scope);
+  yuzuko_core::spawn(
+    move || {
+      source
+        .read_all()
+        .map(|bytes| crate::blob::decode_utf8(&bytes))
+    },
+    move |scope, result| match result {
+      Ok(Ok(text)) => {
+        if !text.is_empty()
+          && let Some(value) = v8::String::new(scope, &text)
+        {
+          let _ = enqueue_chunk(scope, id, value.into(), None);
+        }
+        let _ = close_stream(scope, id);
+      }
+      Ok(Err(_)) | Err(()) => {
+        let error = type_error(scope, "The blob could not be read");
+        let _ = error_stream(scope, id, error);
+      }
+    },
+  );
+  object
 }
 
 #[cfg_attr(not(feature = "fetch"), allow(dead_code))]
@@ -1086,7 +1105,6 @@ fn open_value_stream(
         pull_fn: None,
         cancel_fn: None,
         size_fn: None,
-        native: None,
         paired: None,
       },
     );
@@ -1165,9 +1183,7 @@ pub fn read_stream_bytes(
         state.reader.is_some(),
         state.pull_fn.is_none()
           && state.phase != Phase::Errored
-          && (state.phase == Phase::Closed
-            || state.close_requested
-            || state.native.is_some()),
+          && (state.phase == Phase::Closed || state.close_requested),
       )
     })
   });
@@ -1176,6 +1192,9 @@ pub fn read_stream_bytes(
   };
   if locked {
     return Err(OpError::type_("Body has already been used"));
+  }
+  if let Some(source) = file::take(id) {
+    return Ok(StreamBody::Pending(file::read_whole(scope, id, source)?));
   }
   if buffered {
     // Copy without a read promise. A poisoned `Object.prototype.then` must
@@ -1349,18 +1368,15 @@ pub fn consume_buffered(
   if usable != Some(true) {
     return Err(OpError::type_("Body has already been used"));
   }
-  let (chunks, native) = READS.with(|slot| {
+  let chunks = READS.with(|slot| {
     let mut states = slot.borrow_mut();
     let Some(state) = states.get_mut(&id) else {
-      return (Vec::new(), None);
+      return Vec::new();
     };
     state.disturbed = true;
     state.phase = Phase::Closed;
     state.close_requested = true;
-    (
-      state.queue.drain(..).collect::<Vec<_>>(),
-      state.native.take(),
-    )
+    state.queue.drain(..).collect::<Vec<_>>()
   });
   let mut output = Vec::new();
   for chunk in chunks {
@@ -1373,23 +1389,6 @@ pub fn consume_buffered(
     }
     if let Some(bytes) = js_buffers::buffer_source(scope, value)? {
       output.extend(bytes);
-    }
-  }
-  if let Some(native) = native {
-    let mut cursor = native.cursor;
-    loop {
-      let next =
-        native
-          .source
-          .read_next(cursor, 64 * 1024)
-          .map_err(|error| {
-            crate::blob::failure_for_read(error, "The body could not be read")
-          })?;
-      let Some(chunk) = next else {
-        break;
-      };
-      cursor += chunk.len() as u64;
-      output.extend_from_slice(&chunk);
     }
   }
   Ok(output)
@@ -2067,7 +2066,6 @@ fn linked_pair(
         pull_fn: None,
         cancel_fn: None,
         size_fn: None,
-        native: None,
         paired: None,
       },
     );
@@ -2703,10 +2701,6 @@ fn mark_started(scope: &mut v8::PinScope, id: u64) {
 }
 
 fn pull_if_needed(scope: &mut v8::PinScope, id: u64) {
-  if native_ready(id) {
-    pull_native(scope, id);
-    return;
-  }
   if text_writable(id).is_some() {
     text_pull(scope, id);
     return;
@@ -2770,76 +2764,6 @@ fn pull_if_needed(scope: &mut v8::PinScope, id: u64) {
       let _ = error_stream(scope, id, thrown);
     }
   }
-}
-
-fn native_ready(id: u64) -> bool {
-  READS.with(|slot| {
-    slot.borrow().get(&id).is_some_and(|state| {
-      state.native.is_some()
-        && state.started
-        && state.phase == Phase::Readable
-        && !state.close_requested
-        && state.high_water - state.queued > 0.0
-    })
-  })
-}
-
-fn pull_native(scope: &mut v8::PinScope, id: u64) {
-  let step = READS.with(|slot| {
-    let mut states = slot.borrow_mut();
-    let Some(state) = states.get_mut(&id) else {
-      return NativeStep::Idle;
-    };
-    if !state.started
-      || state.phase != Phase::Readable
-      || state.close_requested
-      || state.high_water - state.queued <= 0.0
-    {
-      return NativeStep::Idle;
-    }
-    let Some(native) = state.native.as_mut() else {
-      return NativeStep::Idle;
-    };
-    match native.source.read_next(native.cursor, 64 * 1024) {
-      Ok(Some(chunk)) => {
-        native.cursor += chunk.len() as u64;
-        let done = native.cursor >= native.source.size();
-        NativeStep::Chunk(chunk, done)
-      }
-      Ok(None) => NativeStep::End,
-      Err(error) => NativeStep::Error(error),
-    }
-  });
-  match step {
-    NativeStep::Idle => {}
-    NativeStep::End => {
-      let _ = close_stream(scope, id);
-    }
-    NativeStep::Error(error) => {
-      let error = crate::blob::exception_for_read(
-        scope,
-        error,
-        "The blob could not be read",
-      );
-      let _ = error_stream(scope, id, error);
-    }
-    NativeStep::Chunk(chunk, done) => {
-      let view = js_buffers::uint8_array(scope, chunk.to_vec());
-      if enqueue_chunk(scope, id, view.into(), None).is_err() {
-        return;
-      }
-      if done {
-        let _ = close_stream(scope, id);
-      }
-    }
-  }
-}
-
-enum NativeStep {
-  Idle,
-  End,
-  Error(std::io::Error),
-  Chunk(::bytes::Bytes, bool),
 }
 
 fn on_pull_settled(

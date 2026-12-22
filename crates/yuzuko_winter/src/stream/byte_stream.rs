@@ -119,6 +119,11 @@ pub(super) fn resume_on_pull(id: u64, resume: Resume) {
   RESUMES.with(|slot| slot.borrow_mut().insert(id, resume));
 }
 
+pub(super) fn forget_resume(id: u64) {
+  let resume = RESUMES.with(|slot| slot.borrow_mut().remove(&id));
+  drop(resume);
+}
+
 /// Runs the resume registered for `id`, if any. The map is not borrowed
 /// while it runs.
 pub(super) fn run_resume(id: u64) {
@@ -157,7 +162,6 @@ pub(super) fn new_push_stream() -> u64 {
         pull_fn: None,
         cancel_fn: None,
         size_fn: None,
-        native: None,
         paired: None,
       },
     );
@@ -257,7 +261,6 @@ pub(super) fn construct(
         pull_fn: pull,
         cancel_fn: cancel,
         size_fn: None,
-        native: None,
         paired: None,
       },
     );
@@ -652,7 +655,6 @@ fn empty_branch(
         pull_fn: None,
         cancel_fn: Some(v8::Global::new(scope, cancel)),
         size_fn: None,
-        native: None,
         paired: None,
       },
     );

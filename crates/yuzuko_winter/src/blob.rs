@@ -334,9 +334,17 @@ const STREAM_CHUNK: usize = 64 * 1024;
 /// Shared blob storage. Chunks share their allocation. A file span keeps the
 /// path and length and does not read the file.
 #[derive(Clone)]
-pub(crate) struct BlobSource {
+pub struct BlobSource {
   inner: Arc<SourceInner>,
   size: u64,
+}
+
+impl std::fmt::Debug for BlobSource {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("BlobSource")
+      .field("size", &self.size)
+      .finish()
+  }
 }
 
 #[derive(Clone)]
@@ -402,11 +410,20 @@ impl BlobSource {
     }
   }
 
-  pub(crate) fn size(&self) -> u64 {
+  pub fn size(&self) -> u64 {
     self.size
   }
 
-  pub(crate) fn read_all(&self) -> std::io::Result<Vec<u8>> {
+  /// Whether reading takes file I/O.
+  pub fn is_file(&self) -> bool {
+    match &*self.inner {
+      SourceInner::Chunks(_) => false,
+      SourceInner::File { .. } => true,
+      SourceInner::Parts(parts) => parts.iter().any(Self::is_file),
+    }
+  }
+
+  pub fn read_all(&self) -> std::io::Result<Vec<u8>> {
     let mut out = Vec::new();
     let mut cursor = 0u64;
     while let Some(chunk) = self.read_next(cursor, STREAM_CHUNK)? {
@@ -553,28 +570,6 @@ pub(crate) fn failure_for_read(
   OpError::type_(fallback)
 }
 
-pub(crate) fn exception_for_read<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  error: std::io::Error,
-  fallback: &str,
-) -> v8::Local<'s, v8::Value> {
-  match failure_for_read(error, fallback) {
-    OpError::Dom { name, message } => {
-      yuzuko_core::op::new_dom_exception(scope, &name, &message)
-        .map(v8::Local::<v8::Value>::from)
-        .unwrap_or_else(|| {
-          let text = v8::String::new(scope, &message).unwrap();
-          v8::Exception::type_error(scope, text)
-        })
-    }
-    OpError::Type(message) | OpError::Range(message) => {
-      let text = v8::String::new(scope, &message).unwrap();
-      v8::Exception::type_error(scope, text)
-    }
-    OpError::Thrown(value) => v8::Local::new(scope, *value),
-  }
-}
-
 fn read_file(
   file: &mut std::fs::File,
   offset: u64,
@@ -662,16 +657,22 @@ impl Blob {
 }
 
 impl File {
-  pub(crate) fn form_parts(
-    &self,
-  ) -> Result<(Vec<u8>, String, String), OpError> {
-    let (bytes, mime) = self.base.snapshot()?;
-    Ok((bytes, mime, self.name.clone()))
+  #[cfg_attr(not(feature = "fetch"), allow(dead_code))]
+  pub(crate) fn form_source(&self) -> (BlobSource, String, String) {
+    (
+      self.base.source.clone(),
+      self.base.mime.clone(),
+      self.name.clone(),
+    )
   }
 
-  pub(crate) fn from_owned(bytes: Vec<u8>, mime: String, name: String) -> Self {
+  pub(crate) fn from_source(
+    source: BlobSource,
+    mime: String,
+    name: String,
+  ) -> Self {
     Self {
-      base: Blob::from_parts(bytes, mime),
+      base: Blob::from_source(source, mime),
       name,
       last_modified: 0.0,
     }
@@ -680,6 +681,25 @@ impl File {
   pub fn media_type(&self) -> String {
     self.base.mime.clone()
   }
+}
+
+impl Blob {
+  pub(crate) fn source_and_type(&self) -> (BlobSource, String) {
+    (self.source.clone(), self.mime.clone())
+  }
+}
+
+/// The bytes of a `Blob` or `File`, unread, with the type it is sent with.
+/// `None` when `value` is neither.
+#[cfg_attr(not(feature = "fetch"), allow(dead_code))]
+pub(crate) fn blob_body(
+  scope: &mut v8::PinScope,
+  value: v8::Local<v8::Value>,
+) -> Option<(BlobSource, String)> {
+  let object = v8::Local::<v8::Object>::try_from(value).ok()?;
+  let host = unsafe { host_ref::<Blob>(scope, object) }?;
+  let blob = host.get();
+  Some((blob.source.clone(), blob.wire_type.clone()))
 }
 
 /// Bytes and type of a `Blob` or `File`, or `None` when `value` is neither.
@@ -775,12 +795,14 @@ impl Blob {
   /// File API `textStream`: UTF-8, ignoring the type's charset.
   #[rename("textStream")]
   fn text_stream(&self, scope: &mut v8::PinScope) -> Result<Js, OpError> {
-    let bytes = self
-      .source
-      .read_all()
-      .map_err(|error| failure_for_read(error, "The blob could not be read"))?;
-    let text = decode_utf8(&bytes);
-    let object = crate::stream::stream_from_text(scope, &text);
+    let object = if self.source.is_file() {
+      crate::stream::text_stream_from_file(scope, self.source.clone())
+    } else {
+      let bytes = self.source.read_all().map_err(|error| {
+        failure_for_read(error, "The blob could not be read")
+      })?;
+      crate::stream::stream_from_text(scope, &decode_utf8(&bytes))
+    };
     let object = v8::Local::new(scope, &object);
     let value: v8::Local<v8::Value> = object.into();
     Ok(Js(v8::Global::new(scope, value)))
@@ -1295,8 +1317,39 @@ fn queue_owned(
   blob: &Blob,
   kind: ReadKind,
 ) -> ReadPromise {
+  if blob.source.is_file() {
+    return read_off_thread(scope, blob.source.clone(), kind);
+  }
   match blob.snapshot() {
     Ok((bytes, _)) => queue_read(scope, bytes, kind),
+    Err(error) => reject_read(scope, error),
+  }
+}
+
+fn read_off_thread(
+  scope: &mut v8::PinScope,
+  source: BlobSource,
+  kind: ReadKind,
+) -> ReadPromise {
+  let promise = yuzuko_core::offload(
+    scope,
+    move || source.read_all(),
+    move |scope, resolver, result| match result {
+      Ok(Ok(bytes)) => settle_read(scope, resolver, bytes, kind),
+      Ok(Err(_)) | Err(()) => {
+        let message =
+          v8::String::new(scope, "The blob could not be read").unwrap();
+        let error = v8::Exception::type_error(scope, message);
+        resolver.reject(scope, error);
+      }
+    },
+  );
+  match promise {
+    Ok(promise) => {
+      let local = v8::Local::new(scope, &promise.0);
+      let local = v8::Local::<v8::Promise>::try_from(local).unwrap();
+      ReadPromise(v8::Global::new(scope, local))
+    }
     Err(error) => reject_read(scope, error),
   }
 }
@@ -1358,9 +1411,18 @@ fn finish_read(
     return;
   };
   let resolver = v8::Local::new(scope, &job.resolver);
-  let value: v8::Local<v8::Value> = match job.kind {
+  settle_read(scope, resolver, job.bytes, job.kind);
+}
+
+fn settle_read(
+  scope: &mut v8::PinScope,
+  resolver: v8::Local<v8::PromiseResolver>,
+  bytes: Vec<u8>,
+  kind: ReadKind,
+) {
+  let value: v8::Local<v8::Value> = match kind {
     ReadKind::Text => {
-      let text = decode_utf8(&job.bytes);
+      let text = decode_utf8(&bytes);
       match yuzuko_core::op::string_or_range_error(scope, &text) {
         Ok(text) => text.into(),
         Err(error) => {
@@ -1369,8 +1431,8 @@ fn finish_read(
         }
       }
     }
-    ReadKind::Buffer => js_buffers::array_buffer(scope, job.bytes).into(),
-    ReadKind::Bytes => js_buffers::uint8_array(scope, job.bytes).into(),
+    ReadKind::Buffer => js_buffers::array_buffer(scope, bytes).into(),
+    ReadKind::Bytes => js_buffers::uint8_array(scope, bytes).into(),
   };
   resolver.resolve(scope, value);
 }
@@ -1506,6 +1568,18 @@ pub fn snapshot_blob(
   let host = unsafe { host_ref::<Blob>(scope, object) }
     .ok_or_else(|| OpError::type_("FileReader requires a Blob"))?;
   host.get().snapshot()
+}
+
+/// Bytes, unread, and type of a `Blob` or `File` argument.
+pub fn blob_source(
+  scope: &mut v8::PinScope,
+  value: v8::Local<v8::Value>,
+) -> Result<(BlobSource, String), OpError> {
+  let object = v8::Local::<v8::Object>::try_from(value)
+    .map_err(|_| OpError::type_("FileReader requires a Blob"))?;
+  let host = unsafe { host_ref::<Blob>(scope, object) }
+    .ok_or_else(|| OpError::type_("FileReader requires a Blob"))?;
+  Ok(host.get().source_and_type())
 }
 
 /// `readAsText`: an explicit label wins, then the type's charset, then a BOM.

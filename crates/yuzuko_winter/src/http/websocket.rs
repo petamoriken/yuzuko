@@ -3,6 +3,7 @@
 //! The handshake is HTTP/1.1. Client frames are masked. Extension bits are
 //! rejected, so `extensions` stays empty. `wss:` uses the webpki root set.
 
+use crate::blob::BlobSource;
 use std::collections::VecDeque;
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -21,7 +22,13 @@ const MAX_MESSAGE: usize = 16 * 1024 * 1024;
 pub enum Command {
   Text(String),
   Binary(Vec<u8>),
-  Close { code: Option<u16>, reason: String },
+  /// A binary message whose bytes the connection thread reads, so a
+  /// file-backed `Blob` keeps its place among the messages.
+  Blob(BlobSource),
+  Close {
+    code: Option<u16>,
+    reason: String,
+  },
   Abort,
 }
 
@@ -658,6 +665,12 @@ async fn drive<S: AsyncRead + AsyncWrite + Unpin>(
             write_data(&mut stream, 0x2, &bytes).await?;
             notes.push(Note::Flushed(len));
           }
+          Some(Command::Blob(source)) => {
+            let bytes = source.read_all().map_err(|_| ())?;
+            let len = bytes.len() as u64;
+            write_data(&mut stream, 0x2, &bytes).await?;
+            notes.push(Note::Flushed(len));
+          }
           Some(Command::Close { code, reason }) => {
             write_close(&mut stream, code, &reason).await?;
             sent_close = true;
@@ -989,7 +1002,7 @@ where
         continue;
       }
       if let Some(command) = later.pop_front() {
-        outgoing = Some(outgoing_from(command));
+        outgoing = Some(outgoing_from(command)?);
         continue;
       }
     }
@@ -1047,7 +1060,7 @@ where
 fn accept_command(command: Option<Command>) -> Result<Outgoing, ()> {
   match command {
     Some(Command::Abort) | None => Err(()),
-    Some(command) => Ok(outgoing_from(command)),
+    Some(command) => outgoing_from(command),
   }
 }
 
@@ -1066,8 +1079,14 @@ fn finish_out(
   }
 }
 
-fn outgoing_from(command: Command) -> Outgoing {
-  match command {
+fn outgoing_from(command: Command) -> Result<Outgoing, ()> {
+  let command = match command {
+    Command::Blob(source) => {
+      Command::Binary(source.read_all().map_err(|_| ())?)
+    }
+    other => other,
+  };
+  Ok(match command {
     Command::Text(text) => Outgoing {
       frame: encode_client_frame(0x1, text.as_bytes(), true, random_mask()),
       sent: 0,
@@ -1086,8 +1105,9 @@ fn outgoing_from(command: Command) -> Outgoing {
       sent: 0,
       kind: OutKind::Close,
     },
+    Command::Blob(_) => unreachable!("a blob was read above"),
     Command::Abort => unreachable!("abort ends the session"),
-  }
+  })
 }
 
 fn close_frame(code: Option<u16>, reason: &str) -> Vec<u8> {

@@ -14,9 +14,9 @@ mod util;
 use std::sync::Once;
 
 pub use blob::{
-  Blob, BlobUrlLease, File, binary_string, blob_parts, data_url,
-  decode_blob_text, file_from_path, lease_blob_url, new_blob, new_script_blob,
-  path_media_type, snapshot_blob,
+  Blob, BlobSource, BlobUrlLease, File, binary_string, blob_parts, blob_source,
+  data_url, decode_blob_text, file_from_path, lease_blob_url, new_blob,
+  new_script_blob, path_media_type, snapshot_blob,
 };
 pub use js_buffers::{array_buffer, buffer_source};
 

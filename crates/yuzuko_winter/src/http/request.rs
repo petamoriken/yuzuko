@@ -12,18 +12,20 @@ use yuzuko_core::op::traced_local;
 use yuzuko_macros::op;
 
 use crate::blob::Blob;
+use crate::blob::BlobSource;
 use crate::http::fetch::Extracted;
 use crate::http::fetch::Headers;
 use crate::http::fetch::extract_body;
 use crate::http::fetch::read_header_init;
 use crate::js_buffers;
+use crate::stream::StreamBody;
 use crate::util::{reject, resolve, string_value};
 
 pub struct Prepared {
   pub method: String,
   pub url: String,
   pub headers: Vec<(String, String)>,
-  pub body: Vec<u8>,
+  pub body: BlobSource,
   pub redirect: String,
   pub signal: Option<v8::Global<v8::Object>>,
 }
@@ -34,7 +36,7 @@ pub struct Request {
   redirect: String,
   cache: String,
   headers: RefCell<Option<v8::TracedReference<v8::Object>>>,
-  body: RefCell<Option<Vec<u8>>>,
+  body: RefCell<Option<BlobSource>>,
   stream: RefCell<Option<v8::TracedReference<v8::Object>>>,
   stream_id: Cell<u64>,
   consumed: Cell<bool>,
@@ -133,11 +135,11 @@ impl Request {
       let value: v8::Local<v8::Value> = object.into();
       return Js(v8::Global::new(scope, value));
     }
-    let Some(bytes) = self.body.borrow().clone() else {
+    let Some(source) = self.body.borrow().clone() else {
       let value: v8::Local<v8::Value> = v8::null(scope).into();
       return Js(v8::Global::new(scope, value));
     };
-    let object = crate::stream::stream_from_bytes(scope, bytes);
+    let object = crate::stream::stream_from_source(scope, source);
     self.cache_stream(scope, object.clone());
     let local = v8::Local::new(scope, &object);
     let value: v8::Local<v8::Value> = local.into();
@@ -192,48 +194,25 @@ impl Request {
 
   #[promise]
   fn text(&self, scope: &mut v8::PinScope) -> Js {
-    let stream_id = self.stream_id.get();
-    if stream_id != 0 && !self.consumed.get() {
-      return match crate::stream::read_stream_bytes(scope, stream_id) {
-        Ok(crate::stream::StreamBody::Ready(bytes)) => {
-          self.consumed.set(true);
-          resolve_text(scope, bytes)
-        }
-        Ok(crate::stream::StreamBody::Pending(promise)) => {
-          self.consumed.set(true);
-          follow_request_text(scope, promise)
-        }
-        Err(error) => reject(scope, error),
-      };
-    }
-    match self.take_body(scope) {
-      Ok(bytes) => resolve_text(scope, bytes),
-      Err(error) => reject(scope, error),
-    }
+    self.consume(scope, resolve_text)
   }
 
   #[promise]
   fn array_buffer(&self, scope: &mut v8::PinScope) -> Js {
-    match self.take_body(scope) {
-      Ok(bytes) => {
-        let buffer = js_buffers::array_buffer(scope, bytes);
-        let value: v8::Local<v8::Value> = buffer.into();
-        resolve(scope, value)
-      }
-      Err(error) => reject(scope, error),
-    }
+    self.consume(scope, |scope, bytes| {
+      let buffer = js_buffers::array_buffer(scope, bytes);
+      let value: v8::Local<v8::Value> = buffer.into();
+      resolve(scope, value)
+    })
   }
 
   #[promise]
   fn bytes(&self, scope: &mut v8::PinScope) -> Js {
-    match self.take_body(scope) {
-      Ok(bytes) => {
-        let view = js_buffers::uint8_array(scope, bytes);
-        let value: v8::Local<v8::Value> = view.into();
-        resolve(scope, value)
-      }
-      Err(error) => reject(scope, error),
-    }
+    self.consume(scope, |scope, bytes| {
+      let view = js_buffers::uint8_array(scope, bytes);
+      let value: v8::Local<v8::Value> = view.into();
+      resolve(scope, value)
+    })
   }
 
   #[promise]
@@ -242,33 +221,27 @@ impl Request {
       &header_pairs(scope, &self.headers),
       "content-type",
     );
-    match self.take_body(scope) {
-      Ok(bytes) => {
-        let blob = unsafe {
-          yuzuko_core::op::wrap_instance(scope, Blob::from_parts(bytes, mime))
-        };
-        let value: v8::Local<v8::Value> = blob.into();
-        resolve(scope, value)
-      }
-      Err(error) => reject(scope, error),
-    }
+    self.consume(scope, move |scope, bytes| {
+      let blob = unsafe {
+        yuzuko_core::op::wrap_instance(scope, Blob::from_parts(bytes, mime))
+      };
+      let value: v8::Local<v8::Value> = blob.into();
+      resolve(scope, value)
+    })
   }
 
   #[promise]
   fn json(&self, scope: &mut v8::PinScope) -> Js {
-    match self.take_body(scope) {
-      Ok(bytes) => {
-        let text = crate::blob::decode_utf8(&bytes);
-        let Some(source) = v8::String::new(scope, &text) else {
-          return reject(scope, OpError::type_("JSON text is too large"));
-        };
-        match v8::json::parse(scope, source) {
-          Some(value) => resolve(scope, value),
-          None => reject_syntax(scope),
-        }
+    self.consume(scope, |scope, bytes| {
+      let text = crate::blob::decode_utf8(&bytes);
+      let Some(source) = v8::String::new(scope, &text) else {
+        return reject(scope, OpError::type_("JSON text is too large"));
+      };
+      match v8::json::parse(scope, source) {
+        Some(value) => resolve(scope, value),
+        None => reject_syntax(scope),
       }
-      Err(error) => reject(scope, error),
-    }
+    })
   }
 
   #[rename("textStream")]
@@ -305,17 +278,16 @@ impl Request {
     {
       return reject(scope, OpError::type_("The multipart body is incomplete"));
     }
-    match self.take_body(scope) {
-      Ok(bytes) => match crate::http::form::parse(&mime, &bytes) {
+    self.consume(scope, move |scope, bytes| {
+      match crate::http::form::parse(&mime, &bytes) {
         Ok(form) => {
           let object = crate::http::form::wrap(scope, form);
           let value: v8::Local<v8::Value> = object.into();
           resolve(scope, value)
         }
         Err(error) => reject(scope, error),
-      },
-      Err(error) => reject(scope, error),
-    }
+      }
+    })
   }
 }
 
@@ -353,29 +325,71 @@ impl Request {
     self.consumed.get() || crate::stream::is_disturbed(self.stream_id.get())
   }
 
-  fn take_body(&self, scope: &mut v8::PinScope) -> Result<Vec<u8>, OpError> {
-    if self.consumed.get() || crate::stream::is_disturbed(self.stream_id.get())
-    {
+  fn take_body(&self, scope: &mut v8::PinScope) -> Result<StreamBody, OpError> {
+    if self.body_is_used() {
       return Err(OpError::type_("Body has already been used"));
     }
-    let stream_id = self.stream_id.get();
-    if stream_id != 0 {
-      let bytes = match crate::stream::read_stream_bytes(scope, stream_id)? {
-        crate::stream::StreamBody::Ready(bytes) => bytes,
-        crate::stream::StreamBody::Pending(_) => {
-          return Err(OpError::type_("The body is not buffered"));
+    if self.stream_id.get() == 0 {
+      let file = self.body.borrow().as_ref().map(BlobSource::is_file);
+      match file {
+        // A null body reads as empty and stays undisturbed.
+        None => return Ok(StreamBody::Ready(Vec::new())),
+        Some(false) => {
+          self.consumed.set(true);
+          let source = self.body.borrow_mut().take();
+          let bytes = source.map(|source| source.read_all());
+          // Bytes in memory cannot fail to read.
+          return Ok(StreamBody::Ready(
+            bytes.and_then(Result::ok).unwrap_or_default(),
+          ));
         }
-      };
-      self.consumed.set(true);
-      return Ok(bytes);
+        Some(true) => {
+          if let Some(source) = self.body.borrow_mut().take() {
+            let object = crate::stream::stream_from_source(scope, source);
+            self.cache_stream(scope, object);
+          }
+        }
+      }
     }
-    // A null body reads as empty and stays undisturbed.
-    if self.body.borrow().is_none() {
-      return Ok(Vec::new());
-    }
-    let bytes = self.body.borrow_mut().take().unwrap_or_default();
+    let body = crate::stream::read_stream_bytes(scope, self.stream_id.get())?;
     self.consumed.set(true);
-    Ok(bytes)
+    Ok(body)
+  }
+
+  /// The body `fetch` sends. Bytes on disk stay unread.
+  fn outgoing_body(
+    &self,
+    scope: &mut v8::PinScope,
+  ) -> Result<BlobSource, OpError> {
+    let id = self.stream_id.get();
+    if id == 0 {
+      if self.body.borrow().is_some() {
+        self.consumed.set(true);
+      }
+      let source = self.body.borrow_mut().take();
+      return Ok(source.unwrap_or_else(|| BlobSource::from_vec(Vec::new())));
+    }
+    if let Some(source) = crate::stream::take_file_source(scope, id) {
+      self.consumed.set(true);
+      return Ok(source);
+    }
+    match self.take_body(scope)? {
+      StreamBody::Ready(bytes) => Ok(BlobSource::from_vec(bytes)),
+      StreamBody::Pending(_) => Err(OpError::type_("The body is not buffered")),
+    }
+  }
+
+  /// Settles a body method with `finish` once the bytes are here.
+  fn consume(
+    &self,
+    scope: &mut v8::PinScope,
+    finish: impl FnOnce(&mut v8::PinScope, Vec<u8>) -> Js + 'static,
+  ) -> Js {
+    match self.take_body(scope) {
+      Ok(StreamBody::Ready(bytes)) => finish(scope, bytes),
+      Ok(StreamBody::Pending(promise)) => follow_body(scope, promise, finish),
+      Err(error) => reject(scope, error),
+    }
   }
 }
 
@@ -447,13 +461,7 @@ pub fn prepare_fetch(
   {
     ensure_default_headers(&mut headers);
   }
-  let body = if built.request.body.borrow().is_none()
-    && built.request.stream_id.get() == 0
-  {
-    Vec::new()
-  } else {
-    built.request.take_body(scope)?
-  };
+  let body = built.request.outgoing_body(scope)?;
   Ok(Prepared {
     method: built.request.method,
     url: built.request.url,
@@ -567,8 +575,8 @@ fn build(
       return Err(OpError::type_("Body has already been used"));
     }
     took_source_body = true;
-    if let Some(bytes) = source.body.clone() {
-      Some(Extracted::Bytes(bytes, None))
+    if let Some(body) = source.body.clone() {
+      Some(Extracted::Source(body, None))
     } else {
       stream_body = source.stream.clone();
       None
@@ -577,7 +585,7 @@ fn build(
     None
   };
   let (bytes, content_type) = match extracted {
-    Some(Extracted::Bytes(bytes, mime)) => (Some(bytes), mime),
+    Some(Extracted::Source(body, mime)) => (Some(body), mime),
     Some(Extracted::Stream(object, mime)) => {
       if duplex.as_deref() != Some("half") {
         return Err(OpError::type_("A streamed body requires duplex \"half\""));
@@ -637,7 +645,7 @@ struct SourceSnap {
   has_body: bool,
   body_used: bool,
   locked: bool,
-  body: Option<Vec<u8>>,
+  body: Option<BlobSource>,
   stream: Option<v8::Global<v8::Object>>,
   headers: Vec<(String, String)>,
   signal: Option<v8::Global<v8::Object>>,
@@ -910,9 +918,10 @@ fn traced_or_undefined(
   Js(v8::Global::new(scope, value))
 }
 
-fn follow_request_text(
+fn follow_body(
   scope: &mut v8::PinScope,
   promise: v8::Global<v8::Promise>,
+  finish: impl FnOnce(&mut v8::PinScope, Vec<u8>) -> Js + 'static,
 ) -> Js {
   let resolver = v8::PromiseResolver::new(scope).unwrap();
   let outer = resolver.get_promise(scope);
@@ -921,11 +930,9 @@ fn follow_request_text(
     let resolver = v8::Local::new(scope, &stored);
     match result {
       Ok(bytes) => {
-        let text = crate::blob::decode_utf8(&bytes);
-        match yuzuko_core::op::string_or_range_error(scope, &text) {
-          Ok(text) => resolver.resolve(scope, text.into()),
-          Err(error) => resolver.reject(scope, error),
-        };
+        let settled = finish(scope, bytes);
+        let settled = v8::Local::new(scope, &settled.0);
+        resolver.resolve(scope, settled);
       }
       Err(error) => {
         let error = v8::Local::new(scope, &error);

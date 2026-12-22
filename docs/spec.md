@@ -1786,6 +1786,21 @@ The limits are 16384 pixels on the longer edge and 100 million pixels in total. 
 
 `fetch` loads `file:`, `blob:`, `data:`, `http:`, and `https:`. A `file:` URL must stay under the entry module's directory. The response keeps one opened file. Before reading any bytes, the runtime checks that descriptor’s path against both the entry directory and read permission. `AbortSignal` cancels the fetch. A blob URL `Range` answers `206` or a network error.
 
+### File-backed bodies
+
+The body of a `file:` response, and a dropped or pasted `File`, stay on disk until something reads them. A `Blob`, `FormData`, `Request`, or `Response` made from such a file does not read it when it is made. The file is read without blocking the event loop.
+
+- `text()`, `arrayBuffer()`, `bytes()`, and the other body methods resolve after the read.
+- `stream()` and `body` read at most 65536 bytes each time the stream is pulled.
+- `textStream()` of a `Blob` delivers the whole text as one chunk.
+- `FileReader` stays `LOADING` until the bytes arrive, then dispatches its events.
+- `fetch`, asynchronous `XMLHttpRequest`, and `Cache.put` read the body in the background.
+- `WebSocket.send` counts the size in `bufferedAmount` at once and sends the messages in call order.
+
+A file that cannot be read rejects the method or errors the stream with `TypeError`. `FileReader` dispatches `error` with `NotReadableError`, then `loadend`. `fetch` rejects, and a `WebSocket` whose message cannot be read fails the connection.
+
+`structuredClone`, `postMessage`, `FileReaderSync`, synchronous `XMLHttpRequest`, `createImageBitmap`, and a clipboard write read the file inside the call.
+
 `http:` and `https:` follow redirects. Each hop is checked with the same permission before the next connection, and a denied hop rejects the fetch with `NotCapable`.
 
 A hop to another origin, including `https:` to `http:`, removes `Authorization`, `Cookie`, `Proxy-Authorization`, and `Host` from the request. The next request sends `Host` for the redirect URL. A same-origin hop keeps the caller's headers, including `Host`.

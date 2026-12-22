@@ -11,12 +11,13 @@ use yuzuko_core::op::traced_local;
 use yuzuko_macros::op;
 
 use crate::blob::Blob;
+use crate::blob::BlobSource;
 use crate::blob::File;
 
 enum Part {
   Text(String),
   File {
-    bytes: Vec<u8>,
+    source: BlobSource,
     mime: String,
     filename: String,
   },
@@ -297,17 +298,17 @@ fn read_part(
 ) -> Result<Part, OpError> {
   if let Ok(object) = v8::Local::<v8::Object>::try_from(value) {
     if let Some(file) = unsafe { host_ref::<File>(scope, object) } {
-      let (bytes, mime, name) = file.get().form_parts()?;
+      let (source, mime, name) = file.get().form_source();
       return Ok(Part::File {
-        bytes,
+        source,
         mime,
         filename: filename.unwrap_or(name),
       });
     }
     if let Some(blob) = unsafe { host_ref::<Blob>(scope, object) } {
-      let (bytes, mime) = blob.get().snapshot()?;
+      let (source, mime) = blob.get().source_and_type();
       return Ok(Part::File {
-        bytes,
+        source,
         mime,
         filename: filename.unwrap_or_else(|| "blob".to_string()),
       });
@@ -321,11 +322,11 @@ fn part_owned(part: &Part) -> Part {
   match part {
     Part::Text(text) => Part::Text(text.clone()),
     Part::File {
-      bytes,
+      source,
       mime,
       filename,
     } => Part::File {
-      bytes: bytes.clone(),
+      source: source.clone(),
       mime: mime.clone(),
       filename: filename.clone(),
     },
@@ -340,14 +341,14 @@ fn part_value(scope: &mut v8::PinScope, part: &Part) -> Result<Js, OpError> {
       Ok(Js(v8::Global::new(scope, value)))
     }
     Part::File {
-      bytes,
+      source,
       mime,
       filename,
     } => {
       let file = unsafe {
         yuzuko_core::op::wrap_instance(
           scope,
-          File::from_owned(bytes.clone(), mime.clone(), filename.clone()),
+          File::from_source(source.clone(), mime.clone(), filename.clone()),
         )
       };
       let value: v8::Local<v8::Value> = file.into();
@@ -369,10 +370,10 @@ fn v8_string<'s>(
 }
 
 #[cfg_attr(not(feature = "fetch"), allow(dead_code))]
-pub fn encode(form: &FormData) -> (Vec<u8>, String) {
+pub(crate) fn encode(form: &FormData) -> (BlobSource, String) {
   if form.entries.borrow().is_empty() {
     return (
-      Vec::new(),
+      BlobSource::from_vec(Vec::new()),
       "multipart/form-data; boundary=yuzuko".to_string(),
     );
   }
@@ -382,6 +383,8 @@ pub fn encode(form: &FormData) -> (Vec<u8>, String) {
     .iter()
     .map(|byte| format!("{byte:02x}"))
     .collect::<String>();
+  // File parts stay unread, between the text around them.
+  let mut pieces = Vec::new();
   let mut body = Vec::new();
   for entry in form.entries.borrow().iter() {
     body.extend_from_slice(b"--");
@@ -395,7 +398,7 @@ pub fn encode(form: &FormData) -> (Vec<u8>, String) {
         body.extend_from_slice(crlf(text).as_bytes());
       }
       Part::File {
-        bytes,
+        source,
         mime,
         filename,
       } => {
@@ -408,7 +411,8 @@ pub fn encode(form: &FormData) -> (Vec<u8>, String) {
           body.extend_from_slice(mime.as_bytes());
         }
         body.extend_from_slice(b"\r\n\r\n");
-        body.extend_from_slice(bytes);
+        pieces.push(BlobSource::from_vec(std::mem::take(&mut body)));
+        pieces.push(source.clone());
       }
     }
     body.extend_from_slice(b"\r\n");
@@ -416,7 +420,11 @@ pub fn encode(form: &FormData) -> (Vec<u8>, String) {
   body.extend_from_slice(b"--");
   body.extend_from_slice(boundary.as_bytes());
   body.extend_from_slice(b"--\r\n");
-  (body, format!("multipart/form-data; boundary={boundary}"))
+  pieces.push(BlobSource::from_vec(body));
+  (
+    BlobSource::from_list(pieces),
+    format!("multipart/form-data; boundary={boundary}"),
+  )
 }
 
 /// HTML's multipart/form-data encoding replaces a lone CR or LF in a name
@@ -559,7 +567,7 @@ fn parse_multipart(mime: &str, body: &[u8]) -> Result<Vec<Entry>, OpError> {
       entries.push(Entry {
         name,
         value: Part::File {
-          bytes: content.to_vec(),
+          source: BlobSource::from_vec(content.to_vec()),
           mime,
           filename,
         },

@@ -183,28 +183,94 @@ impl FileReader {
         "FileReader is already loading.",
       ));
     }
-    let (bytes, mime) = yuzuko_winter::snapshot_blob(scope, blob)?;
+    let (source, mime) = yuzuko_winter::blob_source(scope, blob)?;
     let generation = self.generation.get().wrapping_add(1);
     self.generation.set(generation);
     self.state.set(LOADING);
     *self.result.borrow_mut() = None;
     *self.error.borrow_mut() = None;
-    let empty = bytes.is_empty();
-    self.total.set(bytes.len() as u64);
+    self.total.set(source.size());
     self.loaded.set(0);
-    *self.pending.borrow_mut() = Some(Pending {
-      bytes,
+    *self.pending.borrow_mut() = None;
+    let pending = Pending {
+      bytes: Vec::new(),
       mime,
       encoding,
       kind,
-    });
+    };
+    if !source.is_file() {
+      let bytes = source
+        .read_all()
+        .map_err(|_| OpError::type_("The blob could not be read"))?;
+      self.deliver(this, scope, generation, Pending { bytes, ..pending });
+      return Ok(());
+    }
+    let this = v8::Global::new(scope, this);
+    yuzuko_core::spawn(
+      move || source.read_all(),
+      move |scope, result| {
+        let this = v8::Local::new(scope, &this);
+        let Some(reader) = (unsafe { host_ref::<FileReader>(scope, this) })
+        else {
+          return;
+        };
+        let reader = reader.get();
+        if reader.generation.get() != generation
+          || reader.state.get() != LOADING
+        {
+          return;
+        }
+        match result {
+          Ok(Ok(bytes)) => {
+            let pending = Pending { bytes, ..pending };
+            reader.deliver(this, scope, generation, pending);
+          }
+          Ok(Err(_)) | Err(()) => reader.fail(this, scope, generation),
+        }
+      },
+    );
+    Ok(())
+  }
+
+  /// Queues the events of a read whose bytes are here.
+  fn deliver(
+    &self,
+    this: v8::Local<v8::Object>,
+    scope: &mut v8::PinScope,
+    generation: u32,
+    pending: Pending,
+  ) {
+    let empty = pending.bytes.is_empty();
+    self.total.set(pending.bytes.len() as u64);
+    *self.pending.borrow_mut() = Some(pending);
     queue_step(scope, this, STEP_START, generation);
     if !empty {
       queue_step(scope, this, STEP_PROGRESS, generation);
     }
     queue_step(scope, this, STEP_LOAD, generation);
     queue_step(scope, this, STEP_END, generation);
-    Ok(())
+  }
+
+  fn fail(
+    &self,
+    this: v8::Local<v8::Object>,
+    scope: &mut v8::PinScope,
+    generation: u32,
+  ) {
+    self.state.set(DONE);
+    if let Some(error) = yuzuko_core::op::new_dom_exception(
+      scope,
+      "NotReadableError",
+      "The blob could not be read.",
+    ) {
+      let error: v8::Local<v8::Value> = error.into();
+      *self.error.borrow_mut() = Some(traced(scope, error));
+    }
+    dispatch_read_progress(scope, this, self, "error");
+    // A read started from the error listener owns the following loadend.
+    if self.generation.get() == generation && self.state.get() == DONE {
+      dispatch_read_progress(scope, this, self, "loadend");
+    }
   }
 }
 

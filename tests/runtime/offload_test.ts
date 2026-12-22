@@ -132,3 +132,37 @@ function assert(value: unknown, message: string): asserts value {
     throw new Error(message);
   }
 }
+
+Yuzuko.test("a file: body is read off the thread", async () => {
+  const url = new URL("./offload_test.ts", import.meta.url);
+  const source = await (await fetch(url)).text();
+  assert(source.startsWith("// Heavy work"), "text");
+
+  const whole = await fetch(url);
+  let text = "";
+  assert(
+    await timerRunsBefore(async () => text = await whole.text()),
+    "text timer",
+  );
+  assert(text === source && whole.bodyUsed, "whole");
+
+  const streamed = await fetch(url);
+  let length = 0;
+  assert(
+    await timerRunsBefore(async () => {
+      for await (const chunk of streamed.body!) {
+        length += chunk.length;
+      }
+    }),
+    "stream timer",
+  );
+  assert(length === new TextEncoder().encode(source).length, `${length}`);
+
+  // Reading the whole body after `body` was taken still works.
+  const taken = await fetch(url);
+  assert(taken.body !== null, "body");
+  assert((await taken.text()) === source && taken.body.locked, "taken");
+  const cloned = await fetch(url);
+  const copy = cloned.clone();
+  assert((await cloned.text()) === (await copy.text()), "clone");
+});

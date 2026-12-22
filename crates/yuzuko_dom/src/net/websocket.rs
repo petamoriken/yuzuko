@@ -13,8 +13,8 @@ use yuzuko_winter::{
   AddressSpace, Blob, WebSocketCommand as Command,
   WebSocketConnection as Connection, WebSocketNote as Note,
   WebSocketNoteQueue as NoteQueue, abort_web_sockets as abort_all,
-  array_buffer, buffer_source, connect_web_socket as connect, entry_origin,
-  is_bad_port, new_blob, snapshot_blob, valid_protocol,
+  array_buffer, blob_source, buffer_source, connect_web_socket as connect,
+  entry_origin, is_bad_port, new_blob, valid_protocol,
 };
 
 use super::common::{
@@ -230,8 +230,17 @@ impl WebSocket {
     if let Ok(object) = v8::Local::<v8::Object>::try_from(value)
       && unsafe { host_ref::<Blob>(scope, object) }.is_some()
     {
-      let (bytes, _) = snapshot_blob(scope, value)?;
-      self.queue_binary(bytes);
+      let (source, _) = blob_source(scope, value)?;
+      if source.is_file() {
+        let len = source.size();
+        self.buffered.set(self.buffered.get().saturating_add(len));
+        self.command(Command::Blob(source));
+      } else {
+        let bytes = source
+          .read_all()
+          .map_err(|_| OpError::type_("The blob could not be read"))?;
+        self.queue_binary(bytes);
+      }
       return Ok(());
     }
     let text = yuzuko_core::rust_string(scope, value);

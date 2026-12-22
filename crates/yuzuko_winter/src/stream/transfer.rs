@@ -382,7 +382,6 @@ pub fn prepare_cross_readable(
         pull_fn: None,
         cancel_fn: None,
         size_fn: Some(size_fn),
-        native: None,
         paired: None,
       },
     );
