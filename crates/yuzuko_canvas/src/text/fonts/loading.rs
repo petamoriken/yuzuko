@@ -1,9 +1,10 @@
 //! `FontFaceSet` `check`, `load`, `ready`, and loading events.
 //!
-//! Byte loads finish in the turn that requested them. The specification
-//! queues `loading`, `loadingdone`, and `loadingerror` as tasks. This
-//! runtime fires those events in that same turn, before the face promise
-//! settles. `ready` fulfills before `loadingdone`.
+//! A source is decoded on the job pool, so a face stays `"loading"` until a
+//! later task. The specification queues `loading`, `loadingdone`, and
+//! `loadingerror` as tasks. This runtime fires them in the turn that changes
+//! the status, before the face promise settles. `ready` fulfills before
+//! `loadingdone`.
 
 use std::cell::RefCell;
 use std::collections::HashMap;

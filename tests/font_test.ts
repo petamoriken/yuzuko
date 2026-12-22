@@ -496,3 +496,32 @@ Yuzuko.test("FontFace load ignores a replaced fetch", async () => {
     globalThis.fetch = replaced;
   }
 });
+
+Yuzuko.test("font loading and listing leave the event loop running", async () => {
+  async function timerFirst<T>(work: () => Promise<T>): Promise<T> {
+    let fired = false;
+    setTimeout(() => fired = true, 0);
+    const value = await work();
+    assert(fired, "the call blocked the event loop");
+    return value;
+  }
+  // The first system font scan and a large file read both take longer than a
+  // turn of the event loop.
+  const fonts = await timerFirst(() => queryLocalFonts());
+  let largest: Blob | undefined;
+  for (const font of fonts.slice(0, 20)) {
+    const blob = await font.blob();
+    if (largest === undefined || blob.size > largest.size) {
+      largest = blob;
+    }
+  }
+  assert(largest === undefined || largest.size > 0, "blob");
+  const bytes = await (await fetch(
+    new URL("./fonts/YuzukoTest.ttf", import.meta.url),
+  )).arrayBuffer();
+  const face = new FontFace("YuzukoOffThread", bytes);
+  const loading = face.load();
+  assert(face.status === "loading", face.status);
+  await loading;
+  assert(String(face.status) === "loaded", face.status);
+});

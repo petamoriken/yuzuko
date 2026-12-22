@@ -3057,6 +3057,8 @@ A source is an `ArrayBuffer` or a string. A string that contains `url(` or `loca
 
 `url()` loads through the `fetch` captured when the realm started. Replacing `globalThis.fetch` does not change that load. A build without the `fetch` feature has no `fetch`, and a URL source fails. A string with neither `url(` nor `local(`, and with no space, tab, newline, or comma, is one URL.
 
+`load()` reads, decompresses, and checks each source on a background thread, including a `local()` source and the system font scan it needs. The face stays `"loading"` until that finishes.
+
 #### Font formats and local matching
 
 Formats are TTF, OTF, WOFF, and WOFF2. A WOFF2 file may use the `glyf`, `loca`, and `hmtx` transforms. A WOFF or WOFF2 file whose tables declare more than 134217728 bytes in total is rejected before decompression, and a table that inflates past its declared length is rejected without inflating the rest. A WOFF2 file is also rejected when its tables declare more than 100 times its own size, or when it is not padded to a 4-byte boundary after the compressed data, as the reference decoder does.
@@ -3086,11 +3088,11 @@ The generic families, such as `serif` and `monospace`, still draw. A `font` valu
 
 CSS `@font-face` is not implemented.
 
-`queryLocalFonts()` is on `globalThis` in the main realm and in a dedicated worker. It resolves to the installed fonts this runtime can read, sorted by PostScript name. Each entry is a `FontData` with `postscriptName`, `fullName`, `family`, and `style`. There is no permission prompt.
+`queryLocalFonts()` is on `globalThis` in the main realm and in a dedicated worker. It resolves to the installed fonts this runtime can read, sorted by PostScript name. Each entry is a `FontData` with `postscriptName`, `fullName`, `family`, and `style`. There is no permission prompt. The system fonts are scanned once for the process, on a background thread, by the first `local()` load or `queryLocalFonts()` call.
 
 Those strings prefer the `en-US` name, then `en`, then the first localization. `family` is name ID 1, or name ID 16 when that is missing. `style` is name ID 2, or name ID 17 when that is missing, then `Regular`. A missing full name uses the family, or the family and style when the style is not `Regular`.
 
-A face with no valid PostScript name is omitted. A valid name is 1 to 63 characters from U+0021 through U+007E, excluding `[](){}<>/%`. `blob()` resolves to a `Blob` of that font file with an empty type.
+A face with no valid PostScript name is omitted. A valid name is 1 to 63 characters from U+0021 through U+007E, excluding `[](){}<>/%`. `blob()` reads that font file on a background thread and resolves to a `Blob` of it with an empty type.
 
 The `postscriptNames` option of `queryLocalFonts()` keeps only exact PostScript name matches. An empty list resolves to an empty array. A `null` or `undefined` options argument counts as omitted. Any other non-object argument, or a `postscriptNames` value that is not an array, throws `TypeError`.
 

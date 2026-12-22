@@ -22,6 +22,8 @@ use skrifa::MetadataProvider;
 use unicode_segmentation::UnicodeSegmentation;
 
 use fontique::Blob;
+use fontique::Collection;
+use fontique::CollectionOptions;
 use fontique::FamilyId;
 use fontique::FontInfoOverride;
 use fontique::FontStyle;
@@ -121,7 +123,8 @@ pub fn loaded_face_bytes() -> Vec<(String, Vec<u8>)> {
   TEXT.with(|slot| slot.borrow().loaded.clone())
 }
 
-/// Whether `bytes` are a font fontique can register under `family`.
+/// Whether `bytes` are a font fontique can register under `family`. The
+/// check uses its own collection, so a job pool thread can run it.
 pub fn font_is_usable(family: &str, bytes: &[u8]) -> bool {
   // An empty CSS family is still a loadable face. fontique needs a name.
   let family = if family.is_empty() {
@@ -129,22 +132,18 @@ pub fn font_is_usable(family: &str, bytes: &[u8]) -> bool {
   } else {
     family
   };
-  TEXT.with(|slot| {
-    let mut env = slot.borrow_mut();
-    let before = env.registered.len();
-    register_one(&mut env, family, bytes);
-    let added = env.registered.len() > before;
-    while env.registered.len() > before {
-      let registered = env.registered.pop().unwrap();
-      env.fonts.collection.unregister_font(
-        registered.family,
-        registered.width,
-        registered.style,
-        registered.weight,
-      );
-    }
-    added
-  })
+  let mut collection = Collection::new(CollectionOptions {
+    shared: false,
+    system_fonts: false,
+  });
+  let data: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new(bytes.to_vec());
+  let info = FontInfoOverride {
+    family_name: Some(family),
+    ..FontInfoOverride::default()
+  };
+  !collection
+    .register_fonts(Blob::new(data), Some(info))
+    .is_empty()
 }
 
 fn register_one(env: &mut TextEnv, family: &str, bytes: &[u8]) {

@@ -105,6 +105,13 @@ unsafe impl v8::cppgc::GarbageCollected for FontFace {
   }
 }
 
+/// What one font source turned out to hold.
+enum Decoded {
+  Missing,
+  Invalid,
+  Font(Vec<u8>),
+}
+
 #[op]
 impl FontFace {
   #[constructor]
@@ -290,7 +297,8 @@ impl FontFace {
   fn start(&self, scope: &mut v8::PinScope) -> Result<(), (String, String)> {
     match &self.source {
       Source::Bytes(bytes) => {
-        self.finish_bytes(scope, bytes.clone());
+        let bytes = bytes.clone();
+        self.decode_later(scope, move || Some(bytes));
         Ok(())
       }
       Source::Css(css) => {
@@ -314,25 +322,53 @@ impl FontFace {
     }
   }
 
-  fn finish_bytes(&self, scope: &mut v8::PinScope, bytes: Vec<u8>) {
-    if !self.try_accept(scope, bytes) {
-      self.drive(scope);
-    }
+  /// Decodes and checks a font source on the job pool. `read` returns `None`
+  /// when the source does not exist, which moves on to the next one.
+  fn decode_later(
+    &self,
+    scope: &mut v8::PinScope,
+    read: impl FnOnce() -> Option<Vec<u8>> + Send + 'static,
+  ) {
+    let Some(object) = self.face_object(scope) else {
+      self.fail(scope, "NetworkError", "The font could not be loaded");
+      return;
+    };
+    let object = v8::Global::new(scope, object);
+    let family = self.family_raw.clone();
+    yuzuko_core::spawn(
+      move || match read() {
+        None => Decoded::Missing,
+        Some(bytes) => match decode_sfnt(&bytes) {
+          Ok(sfnt) if text::font_is_usable(&family, &sfnt) => {
+            Decoded::Font(sfnt)
+          }
+          _ => Decoded::Invalid,
+        },
+      },
+      move |scope, result| {
+        let object = v8::Local::new(scope, &object);
+        let Some(face) = (unsafe { host_ref::<FontFace>(scope, object) })
+        else {
+          return;
+        };
+        face
+          .get()
+          .finish_decode(scope, result.unwrap_or(Decoded::Invalid));
+      },
+    );
   }
 
-  /// `true` when this source settled the face. A decode miss with sources
-  /// left returns `false` so the caller can try the next one.
-  fn try_accept(&self, scope: &mut v8::PinScope, bytes: Vec<u8>) -> bool {
-    let sfnt = match decode_sfnt(&bytes) {
-      Ok(sfnt) if text::font_is_usable(&self.family_raw, &sfnt) => Some(sfnt),
-      _ => None,
-    };
-    let Some(sfnt) = sfnt else {
-      if self.pending.borrow().is_empty() {
+  fn finish_decode(&self, scope: &mut v8::PinScope, decoded: Decoded) {
+    let sfnt = match decoded {
+      Decoded::Font(sfnt) => sfnt,
+      Decoded::Invalid if self.pending.borrow().is_empty() => {
         self.fail(scope, "SyntaxError", "The font data is invalid");
-        return true;
+        return;
       }
-      return false;
+      Decoded::Invalid | Decoded::Missing => {
+        self.drive(scope);
+        return;
+      }
     };
     *self.sfnt.borrow_mut() = Some(sfnt);
     self.pending.borrow_mut().clear();
@@ -342,7 +378,6 @@ impl FontFace {
     }
     self.resolve(scope);
     sync_set(scope);
-    true
   }
 
   fn drive(&self, scope: &mut v8::PinScope) {
@@ -353,12 +388,15 @@ impl FontFace {
       };
       match item {
         src_list::Item::Local(name) => {
-          let Some(bytes) = self.local_bytes(&name) else {
-            continue;
-          };
-          if self.try_accept(scope, bytes) {
-            return;
-          }
+          let descriptors = self.descriptors.borrow();
+          let style = descriptors.style.clone();
+          let weight = descriptors.weight.clone();
+          let width = descriptors.width.clone();
+          drop(descriptors);
+          self.decode_later(scope, move || {
+            local::bytes_for_local(&name, &style, &weight, &width)
+          });
+          return;
         }
         src_list::Item::Url { url, formats } => {
           let usable = match &formats {
@@ -388,15 +426,6 @@ impl FontFace {
     } else {
       Some(pending.remove(0))
     }
-  }
-
-  fn local_bytes(&self, name: &str) -> Option<Vec<u8>> {
-    let descriptors = self.descriptors.borrow();
-    let style = descriptors.style.clone();
-    let weight = descriptors.weight.clone();
-    let width = descriptors.width.clone();
-    drop(descriptors);
-    local::bytes_for_local(name, &style, &weight, &width)
   }
 
   fn fail_fetch(&self, scope: &mut v8::PinScope, name: &str, message: &str) {
@@ -1388,7 +1417,7 @@ fn bytes_fulfilled(
   let Some(face) = (unsafe { host_ref::<FontFace>(scope, object) }) else {
     return;
   };
-  face.get().finish_bytes(scope, bytes);
+  face.get().decode_later(scope, move || Some(bytes));
 }
 
 fn fetch_rejected(

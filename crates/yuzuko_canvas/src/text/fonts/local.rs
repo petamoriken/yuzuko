@@ -3,9 +3,9 @@
 //! The catalog is the system collection fontique can see. Faces registered
 //! through `FontFace` are not part of it. Name strings prefer `en-US`.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 use fontique::FontInfo;
 use fontique::FontStyle;
@@ -32,9 +32,8 @@ struct FaceRecord {
   info: FontInfo,
 }
 
-std::thread_local! {
-  static CATALOG: RefCell<Option<Vec<FaceRecord>>> = const { RefCell::new(None) };
-}
+/// Built once for the process, on the job pool thread that asks first.
+static CATALOG: OnceLock<Vec<FaceRecord>> = OnceLock::new();
 
 struct Names {
   postscript: String,
@@ -60,13 +59,7 @@ pub(super) fn bytes_for_local(
 }
 
 fn with_catalog<T>(body: impl FnOnce(&[FaceRecord]) -> T) -> T {
-  CATALOG.with(|slot| {
-    let mut slot = slot.borrow_mut();
-    if slot.is_none() {
-      *slot = Some(build_catalog());
-    }
-    body(slot.as_deref().unwrap_or(&[]))
-  })
+  body(CATALOG.get_or_init(build_catalog))
 }
 
 fn build_catalog() -> Vec<FaceRecord> {
@@ -475,31 +468,25 @@ impl FontData {
   }
 
   #[promise]
-  fn blob(&self, scope: &mut v8::PinScope) -> Js {
-    let resolver = v8::PromiseResolver::new(scope).unwrap();
-    let promise = resolver.get_promise(scope);
-    match file_bytes(&self.info) {
-      Some(bytes) => {
-        let blob = yuzuko_winter::new_blob(scope, bytes, "");
-        resolver.resolve(scope, blob.into());
-      }
-      None => {
-        let error = new_dom_exception(
-          scope,
-          "NotReadableError",
-          "The font data could not be read",
-        )
-        .map(v8::Local::<v8::Value>::from)
-        .unwrap_or_else(|| {
-          let message =
-            v8::String::new(scope, "The font data could not be read").unwrap();
-          v8::Exception::type_error(scope, message)
-        });
-        resolver.reject(scope, error);
-      }
-    }
-    let value: v8::Local<v8::Value> = promise.into();
-    Js(v8::Global::new(scope, value))
+  fn blob(&self, scope: &mut v8::PinScope) -> Result<Js, OpError> {
+    let info = self.info.clone();
+    yuzuko_core::offload(
+      scope,
+      move || file_bytes(&info),
+      |scope, resolver, result| {
+        if let Ok(Some(bytes)) = result {
+          let blob = yuzuko_winter::new_blob(scope, bytes, "");
+          let _ = resolver.resolve(scope, blob.into());
+          return;
+        }
+        let message = "The font data could not be read";
+        if let Some(error) =
+          new_dom_exception(scope, "NotReadableError", message)
+        {
+          let _ = resolver.reject(scope, error.into());
+        }
+      },
+    )
   }
 }
 
@@ -530,10 +517,18 @@ fn query_local_fonts(
       return;
     }
   };
-  let array = font_array(scope, filter.as_deref());
-  let resolver = v8::PromiseResolver::new(scope).unwrap();
-  resolver.resolve(scope, array.into());
-  ret.set(resolver.get_promise(scope).into());
+  // The first call scans the system fonts.
+  let promise = yuzuko_core::offload(
+    scope,
+    move || matching_fonts(filter.as_deref()),
+    |scope, resolver, result| {
+      let array = font_array(scope, result.unwrap_or_default());
+      let _ = resolver.resolve(scope, array.into());
+    },
+  );
+  if let Ok(promise) = promise {
+    ret.set(v8::Local::new(scope, &promise.0));
+  }
 }
 
 enum FilterError {
@@ -580,10 +575,7 @@ fn read_filter(
   Ok(Some(names))
 }
 
-fn font_array<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  filter: Option<&[String]>,
-) -> v8::Local<'s, v8::Array> {
+fn matching_fonts(filter: Option<&[String]>) -> Vec<FontData> {
   let mut selected = Vec::new();
   with_catalog(|faces| {
     for face in faces {
@@ -606,6 +598,13 @@ fn font_array<'s>(
   });
   selected
     .sort_by(|left, right| left.postscript_name.cmp(&right.postscript_name));
+  selected
+}
+
+fn font_array<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  selected: Vec<FontData>,
+) -> v8::Local<'s, v8::Array> {
   let array = v8::Array::new(scope, selected.len() as i32);
   for (index, data) in selected.into_iter().enumerate() {
     let object = unsafe { yuzuko_core::op::wrap_instance(scope, data) };
