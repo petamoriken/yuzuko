@@ -3108,7 +3108,7 @@ An `AudioBufferSourceNode` plays that buffer. `GainNode`, `OscillatorNode`, and 
 
 #### Offline audio rendering
 
-`OfflineAudioContext.startRendering(numberOfFrames)` commits that many frames, rounded up to the render quantum and then trimmed so the slices of a finite `length` add up to that length. Omitting `numberOfFrames` commits the remaining length, or one quantum when `length` is null. A call that would pass an already-committed finite length rejects `InvalidStateError`. Rendering runs on a queued task.
+`OfflineAudioContext.startRendering(numberOfFrames)` commits that many frames, rounded up to the render quantum and then trimmed so the slices of a finite `length` add up to that length. Omitting `numberOfFrames` commits the remaining length, or one quantum when `length` is null. A call that would pass an already-committed finite length rejects `InvalidStateError`. Rendering runs on queued tasks on the realm's thread. One task renders for about 8 ms and then queues the next, so timers, events, and `AudioWorklet` messages are delivered during a long render, and a change to the graph made then applies to the quanta that follow.
 
 When `length` is not null, each finished slice dispatches a trusted, non-bubbling `complete` event and resolves the promise with the same `AudioBuffer`. The event is an `OfflineAudioCompletionEvent`, `renderedBuffer` is that buffer, and `oncomplete` is the handler. After the slice that reaches `length` resolves, the context closes.
 

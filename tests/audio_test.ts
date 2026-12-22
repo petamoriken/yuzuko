@@ -2120,3 +2120,20 @@ Yuzuko.test("a MediaStream source hears the destination track", async () => {
   const muteSamples = muteRendered.getChannelData(0);
   assertClose(muteSamples[muteSamples.length - 1]!, 0, "disabled");
 });
+
+Yuzuko.test("a long offline render lets timers run", async () => {
+  const context = new OfflineAudioContext(1, 48000 * 30, 48000);
+  const oscillator = new OscillatorNode(context);
+  const filter = new BiquadFilterNode(context);
+  oscillator.connect(filter).connect(context.destination);
+  oscillator.start();
+  let fired = false;
+  setTimeout(() => fired = true, 0);
+  const buffer = await context.startRendering();
+  if (!fired) {
+    throw new Error("the render blocked the event loop");
+  }
+  if (buffer.length !== 48000 * 30) {
+    throw new Error(`length ${buffer.length}`);
+  }
+});

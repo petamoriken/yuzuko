@@ -64,6 +64,9 @@ impl MediaClock {
 /// at zero, which is the value at construction.
 const PUBLISH_AFTER: Duration = Duration::from_secs(1);
 
+/// How long an offline render runs before it lets other tasks run.
+const OFFLINE_SLICE: Duration = Duration::from_millis(8);
+
 /// Numbers `AudioPlaybackStats` exposes. One task shares one snapshot.
 struct PlaybackStats {
   parked: f64,
@@ -3293,6 +3296,8 @@ fn pump_offline(scope: &mut v8::PinScope, id: u64, generation: u64) {
     return;
   }
   DRIVING.with(|driving| driving.set(id));
+  let started = Instant::now();
+  // A long render takes several tasks, so the event loop keeps running.
   loop {
     if !offline_current(id, generation) {
       break;
@@ -3318,6 +3323,9 @@ fn pump_offline(scope: &mut v8::PinScope, id: u64, generation: u64) {
         // `onended` stays a task. Audit calls `test()` from that handler,
         // and that throws while a test step is active.
         queue_ended();
+        if started.elapsed() >= OFFLINE_SLICE {
+          break;
+        }
       }
     }
   }
