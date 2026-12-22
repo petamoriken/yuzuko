@@ -13134,16 +13134,21 @@ fn is_assignment(tokens: &[Tok], index: usize) -> bool {
 fn builtin_constant(name: &str) -> bool {
   name == "gl_DepthRange"
     || name == "gl_MaxDrawBuffers"
-    || essl1_builtin_limit(name).is_some()
+    || builtin_limit(name, false).is_some()
+    || builtin_limit(name, true).is_some()
 }
 
-/// GLSL ES 1.00 implementation constants. The integers are the values
-/// `getParameter` reports for the matching limit. naga has no `gl_Max*`
+/// Implementation constants of the shader's language. The integers are the
+/// values `getParameter` reports for the matching limit. naga has no `gl_Max*`
 /// variables, so a live use is replaced with the integer.
-fn essl1_builtin_limit(name: &str) -> Option<u32> {
+fn builtin_limit(name: &str, essl3: bool) -> Option<u32> {
   Some(match name {
     "gl_MaxVertexUniformVectors" | "gl_MaxFragmentUniformVectors" => 256,
-    "gl_MaxVaryingVectors" => 8,
+    "gl_MaxVaryingVectors" if !essl3 => 8,
+    // `MAX_VERTEX_OUTPUT_COMPONENTS` and `MAX_FRAGMENT_INPUT_COMPONENTS`
+    // in vectors of four.
+    "gl_MaxVertexOutputVectors" if essl3 => 16,
+    "gl_MaxFragmentInputVectors" if essl3 => 15,
     "gl_MaxVertexAttribs" => vertex_attrib_limit(),
     "gl_MaxTextureImageUnits" => texture_unit_limits().0,
     "gl_MaxVertexTextureImageUnits" => texture_unit_limits().1,
@@ -15588,9 +15593,7 @@ fn lower_syntax(
       i += 1;
       continue;
     }
-    if !language.essl3
-      && let Some(value) = essl1_builtin_limit(name)
-    {
+    if let Some(value) = builtin_limit(name, language.essl3) {
       out.push(with_span(&tokens[i], Tok::Num(value.to_string(), 0..0)));
       i += 1;
       continue;

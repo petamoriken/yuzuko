@@ -5985,3 +5985,52 @@ Yuzuko.test("varyings past the device's locations are packed", () => {
   gl.readPixels(0, 0, 1, 1, gl.RGBA_INTEGER, gl.INT, pixel);
   equal([...pixel], [26, 2, 3, 2], "mixed");
 });
+
+Yuzuko.test({
+  name: "an ES 3.00 shader reads the gl_Max* built-in constants",
+  fn: () => {
+    const gl = new OffscreenCanvas(1, 1).getContext("webgl2");
+    assert(gl, "context");
+    const limit = (name: number): number => gl.getParameter(name) as number;
+    const constants: [string, number][] = [
+      ["gl_MaxVertexAttribs", limit(gl.MAX_VERTEX_ATTRIBS)],
+      ["gl_MaxVertexUniformVectors", limit(gl.MAX_VERTEX_UNIFORM_VECTORS)],
+      ["gl_MaxVertexOutputVectors", limit(gl.MAX_VERTEX_OUTPUT_COMPONENTS) / 4],
+      [
+        "gl_MaxFragmentInputVectors",
+        limit(gl.MAX_FRAGMENT_INPUT_COMPONENTS) / 4,
+      ],
+      [
+        "gl_MaxVertexTextureImageUnits",
+        limit(gl.MAX_VERTEX_TEXTURE_IMAGE_UNITS),
+      ],
+      [
+        "gl_MaxCombinedTextureImageUnits",
+        limit(gl.MAX_COMBINED_TEXTURE_IMAGE_UNITS),
+      ],
+      ["gl_MaxTextureImageUnits", limit(gl.MAX_TEXTURE_IMAGE_UNITS)],
+      ["gl_MaxFragmentUniformVectors", limit(gl.MAX_FRAGMENT_UNIFORM_VECTORS)],
+      ["gl_MaxDrawBuffers", limit(gl.MAX_DRAW_BUFFERS)],
+    ];
+    const failures: string[] = [];
+    for (const [name, expected] of constants) {
+      const shader = gl.createShader(gl.FRAGMENT_SHADER);
+      assert(shader, "shader");
+      gl.shaderSource(
+        shader,
+        `#version 300 es
+precision mediump float;
+out vec4 color;
+void main() {
+  color = ${name} == ${expected} ? vec4(0, 1, 0, 1) : vec4(1, 0, 0, 1);
+}
+`,
+      );
+      gl.compileShader(shader);
+      if (gl.getShaderParameter(shader, gl.COMPILE_STATUS) !== true) {
+        failures.push(`${name}: ${gl.getShaderInfoLog(shader)?.trim()}`);
+      }
+    }
+    assert(failures.length === 0, `\n${failures.join("\n")}`);
+  },
+});
