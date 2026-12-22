@@ -2836,6 +2836,77 @@ Yuzuko.test("compressed and depth textures sample after the extension", () => {
   assert(gl2.getError() === gl2.INVALID_ENUM, "compare bad");
 });
 
+Yuzuko.test("compile and link finish without a blocking call", async () => {
+  const gl = new OffscreenCanvas(1, 1).getContext("webgl2");
+  assert(gl, "webgl2");
+  const parallel = gl.getExtension("KHR_parallel_shader_compile");
+  assert(parallel, "parallel");
+  const shader = (type: number, source: string) => {
+    const created = gl.createShader(type);
+    assert(created, "shader");
+    gl.shaderSource(created, source);
+    gl.compileShader(created);
+    return created;
+  };
+  // Long enough that the compiler is still busy when the calls return.
+  const long = "  sum += 0.001;\n".repeat(2000);
+  const vertex = shader(
+    gl.VERTEX_SHADER,
+    "#version 300 es\nvoid main(){ gl_Position = vec4(0.0, 0.0, 0.0, 1.0); gl_PointSize = 1.0; }\n",
+  );
+  const fragment = shader(
+    gl.FRAGMENT_SHADER,
+    `#version 300 es
+precision mediump float;
+uniform float u_value;
+out vec4 o;
+void main(){
+  float sum = u_value;
+${long}  o = vec4(0.0, sum > 1.0 ? 1.0 : 0.0, 0.0, 1.0);
+}
+`,
+  );
+  const program = gl.createProgram();
+  assert(program, "program");
+  gl.attachShader(program, vertex);
+  gl.attachShader(program, fragment);
+  gl.linkProgram(program);
+  // The link keeps the shaders as they were.
+  gl.shaderSource(fragment, "broken");
+  gl.compileShader(fragment);
+  const done = () =>
+    gl.getProgramParameter(program, parallel.COMPLETION_STATUS_KHR) === true;
+  assert(!done(), "linking");
+  for (let attempt = 0; attempt < 6000 && !done(); attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert(done(), "linked");
+  assert(
+    gl.getShaderParameter(fragment, parallel.COMPLETION_STATUS_KHR) === true,
+    "compiled",
+  );
+  assert(gl.getProgramParameter(program, gl.LINK_STATUS) === true, "status");
+  assert(gl.getShaderParameter(fragment, gl.COMPILE_STATUS) === false, "new");
+  gl.useProgram(program);
+  gl.uniform1f(gl.getUniformLocation(program, "u_value"), 0);
+  gl.drawArrays(gl.POINTS, 0, 1);
+  const pixel = new Uint8Array(4);
+  gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+  equal([...pixel], [0, 255, 0, 255], "drawn");
+
+  // Linking the program in use replaces its executable before the call
+  // returns.
+  const location = gl.getUniformLocation(program, "u_value");
+  gl.linkProgram(program);
+  gl.drawArrays(gl.POINTS, 0, 1);
+  assert(gl.getError() === gl.INVALID_OPERATION, "failed relink");
+  gl.uniform1f(location, 0);
+  assert(gl.getError() === gl.INVALID_OPERATION, "stale location");
+  assert(gl.getProgramParameter(program, gl.LINK_STATUS) === false, "relink");
+  assert(gl.getProgramInfoLog(program) !== "", "log");
+  assert(gl.getError() === gl.NO_ERROR, "no other error");
+});
+
 Yuzuko.test("debug shaders, multi-draw, and completion status", () => {
   const gl = new OffscreenCanvas(1, 1).getContext("webgl");
   assert(gl, "context");
@@ -2848,7 +2919,7 @@ Yuzuko.test("debug shaders, multi-draw, and completion status", () => {
   assert(parallel.COMPLETION_STATUS_KHR === 0x91b1, "completion const");
   assert(
     gl.getShaderParameter(shader, parallel.COMPLETION_STATUS_KHR) === true,
-    "shader complete",
+    "nothing to compile",
   );
   const empty = gl.createProgram();
   assert(empty, "empty");

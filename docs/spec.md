@@ -2967,7 +2967,8 @@ On WebGL 2, `getExtension` of `ANGLE_instanced_arrays`, `EXT_blend_minmax`, `EXT
 #### WebGL extension behavior
 
 - `WEBGL_debug_shaders` returns the desktop GLSL 450 source from the last successful compile.
-- `COMPLETION_STATUS_KHR` is true because compile and link finish before the call returns.
+- `compileShader` and `linkProgram` return before the compiler has finished, with or without the extension. A call that reads a result, such as `getShaderParameter(COMPILE_STATUS)` or `useProgram`, waits for it, and `linkProgram` of the program in use waits.
+- `COMPLETION_STATUS_KHR` is false until the compiler has finished, and reading it does not wait. The first draw with a program can still compile its pipeline.
 - `WEBGL_multi_draw` repeats the matching draw.
 - `MAX_TEXTURE_MAX_ANISOTROPY_EXT` is 16 when that extension is enabled.
 

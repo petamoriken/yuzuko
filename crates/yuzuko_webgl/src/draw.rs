@@ -15,6 +15,10 @@ const INVALID_ENUM: u32 = 0x0500;
 const INVALID_VALUE: u32 = 0x0501;
 const INVALID_OPERATION: u32 = 0x0502;
 const OUT_OF_MEMORY: u32 = 0x0505;
+const DELETE_STATUS: u32 = 0x8B80;
+const COMPILE_STATUS: u32 = 0x8B81;
+const ATTACHED_SHADERS: u32 = 0x8B85;
+const COMPLETION_STATUS_KHR: u32 = 0x91B1;
 /// `drawArrays` builds an index list before the draw, and `assemble` may
 /// expand it. A larger count records `OUT_OF_MEMORY` instead of allocating.
 const MAX_DRAW_VERTICES: u32 = 16_777_216;
@@ -80,9 +84,64 @@ struct Shader {
   /// GLSL ES source of that compile. `linkProgram` uses it after a later
   /// `shaderSource`.
   compiled_source: String,
+  /// The last `compileShader`, until something reads its result.
+  pending: Option<PendingCompile>,
   /// `deleteShader` has run. An attached shader stays until it is detached.
   deleted: bool,
 }
+
+struct PendingCompile {
+  job: glsl::Job<String>,
+  source: String,
+}
+
+/// A shader as it was at `linkProgram`.
+struct LinkShader {
+  stage: Stage,
+  caps: glsl::ShaderCaps,
+  /// GLSL ES source of the last successful compile.
+  source: String,
+  compiled: bool,
+  /// A compile the link waits for, which then replaces `compiled`.
+  job: Option<glsl::Job<String>>,
+}
+
+/// What `linkProgram` reads from the context when it is called.
+struct LinkInput {
+  shaders: Vec<LinkShader>,
+  bindings: HashMap<String, u32>,
+  feedback: Option<FeedbackRequest>,
+  webgl2: bool,
+  point_sprites: bool,
+  max_vertex_attribs: u32,
+  max_fragment_textures: u32,
+  max_vertex_textures: u32,
+  max_combined_textures: u32,
+  varying_budget: u32,
+  max_blocks: usize,
+}
+
+/// The part of a link the compiler thread makes. The device objects are
+/// created from it on the context's thread.
+struct LinkedSource {
+  vs_ir: naga::Module,
+  fs_ir: naga::Module,
+  flat_ir: Option<naga::Module>,
+  span: u32,
+  uniforms: Vec<Uni>,
+  depth_range: Vec<(u32, DepthField)>,
+  block_info: Vec<BlockInfo>,
+  plan: Plan,
+  color_targets: u8,
+  vertex: glsl::Rewritten,
+  vs_source: String,
+  outputs: Vec<IoVar>,
+  draw_mask: u8,
+  feedback: crate::feedback::Resolved,
+}
+
+/// A link that no call has read yet. The result is taken once.
+type LinkJob = glsl::Job<std::sync::Mutex<Option<Box<LinkedSource>>>>;
 
 #[derive(Clone)]
 struct FeedbackRequest {
@@ -99,6 +158,8 @@ struct Program {
   log: String,
   generation: u32,
   linked: Option<Linked>,
+  /// The last `linkProgram`, until something reads its result.
+  pending: Option<LinkJob>,
   /// Varyings recorded before link. Absent until `transformFeedbackVaryings`.
   feedback: Option<FeedbackRequest>,
   /// `deleteProgram` has run. The current program stays until another is used.
@@ -1074,6 +1135,7 @@ impl Engine {
         caps: glsl::ShaderCaps::default(),
         translated: String::new(),
         compiled_source: String::new(),
+        pending: None,
         deleted: false,
       })
       .data()
@@ -1108,21 +1170,37 @@ impl Engine {
     let stage = record.stage;
     let webgl2 = self.version >= 2;
     let caps = self.shader_caps();
-    let compiled = glsl::compile_shader(&source, stage, webgl2, caps);
+    let job = {
+      let source = source.clone();
+      glsl::Job::spawn(move || {
+        glsl::compile_shader(&source, stage, webgl2, caps)
+      })
+    };
     let Some(record) = self.draw.shaders.get_mut(key(shader)) else {
       return;
     };
     record.caps = caps;
-    match compiled {
+    record.pending = Some(PendingCompile { job, source });
+  }
+
+  /// Waits for the last compile of `shader` and records its result.
+  fn settle_shader(&mut self, shader: u64) {
+    let Some(record) = self.draw.shaders.get_mut(key(shader)) else {
+      return;
+    };
+    let Some(PendingCompile { job, source }) = record.pending.take() else {
+      return;
+    };
+    match job.wait() {
       Ok(translated) => {
         record.compiled = true;
         record.log.clear();
-        record.translated = translated;
+        record.translated = translated.clone();
         record.compiled_source = source;
       }
       Err(error) => {
         record.compiled = false;
-        record.log = error;
+        record.log = error.clone();
         record.translated.clear();
         record.compiled_source.clear();
       }
@@ -1140,7 +1218,8 @@ impl Engine {
   }
 
   #[cfg(test)]
-  pub fn shader_compiled(&self, shader: u64) -> bool {
+  pub fn shader_compiled(&mut self, shader: u64) -> bool {
+    self.settle_shader(shader);
     self
       .draw
       .shaders
@@ -1148,7 +1227,8 @@ impl Engine {
       .is_some_and(|shader| shader.compiled)
   }
 
-  pub fn shader_log(&self, shader: u64) -> String {
+  pub fn shader_log(&mut self, shader: u64) -> String {
+    self.settle_shader(shader);
     self
       .draw
       .shaders
@@ -1169,6 +1249,7 @@ impl Engine {
         log: String::new(),
         generation: 0,
         linked: None,
+        pending: None,
         feedback: None,
         deleted: false,
       })
@@ -1253,132 +1334,97 @@ impl Engine {
       self.set_error(INVALID_OPERATION);
       return;
     }
-    let shaders = record.shaders.clone();
-    let bindings = record.attrib_bindings.clone();
-    let mut vertex = None;
-    let mut fragment = None;
-    let mut vertex_caps = glsl::ShaderCaps::default();
-    let mut fragment_caps = glsl::ShaderCaps::default();
-    for shader in shaders {
-      let captured = self.draw.shaders.get(shader).map(|record| {
-        (
-          record.compiled,
-          record.stage,
-          record.caps,
-          record.compiled_source.clone(),
-        )
-      });
-      let Some((compiled, stage, caps, source)) = captured else {
-        continue;
-      };
-      if !compiled {
-        self.fail_link(program_key, "a shader has not been compiled");
-        return;
-      }
-      match stage {
-        Stage::Vertex if vertex.is_none() => {
-          vertex = Some(source);
-          vertex_caps = caps;
+    let shaders = record
+      .shaders
+      .iter()
+      .filter_map(|shader| self.draw.shaders.get(*shader))
+      .map(|record| {
+        let pending = record.pending.as_ref();
+        LinkShader {
+          stage: record.stage,
+          caps: record.caps,
+          source: pending
+            .map_or(&record.compiled_source, |pending| &pending.source)
+            .clone(),
+          compiled: record.compiled,
+          job: pending.map(|pending| pending.job.clone()),
         }
-        Stage::Fragment if fragment.is_none() => {
-          fragment = Some(source);
-          fragment_caps = caps;
-        }
-        _ => {
-          self.fail_link(
-            program_key,
-            "the program needs one vertex and one fragment shader",
-          );
-          return;
-        }
-      }
+      })
+      .collect();
+    let input = LinkInput {
+      shaders,
+      bindings: record.attrib_bindings.clone(),
+      feedback: record.feedback.clone(),
+      webgl2: self.version >= 2,
+      point_sprites: self.point_sprites,
+      max_vertex_attribs: self.max_vertex_attribs,
+      max_fragment_textures: self.max_fragment_textures,
+      max_vertex_textures: self.max_vertex_textures,
+      max_combined_textures: self.max_combined_textures,
+      // A point list takes one inter-stage location, so every draw leaves
+      // one free.
+      varying_budget: self
+        .device
+        .limits()
+        .max_inter_stage_shader_variables
+        .saturating_sub(1),
+      // ES 3.0 §2.12.6: each stage reads at most MAX_*_UNIFORM_BLOCKS.
+      max_blocks: self.max_uniform_blocks() as usize,
+    };
+    let job = glsl::Job::spawn(move || {
+      link_source(input)
+        .map(|linked| std::sync::Mutex::new(Some(Box::new(linked))))
+    });
+    if let Some(record) = self.draw.programs.get_mut(program_key) {
+      record.pending = Some(job);
     }
-    let (Some(vertex), Some(fragment)) = (vertex, fragment) else {
-      self.fail_link(
-        program_key,
-        "the program needs one vertex and one fragment shader",
-      );
+    // A draw and a uniform setter use the current program's executable, so
+    // its link is finished now.
+    if self.draw.program == Some(program_key) {
+      self.settle_program(program);
+    }
+  }
+
+  /// Waits for the last link of `program` and records its result.
+  fn settle_program(&mut self, program: u64) {
+    let program_key = key::<ProgramKey>(program);
+    let Some(job) = self
+      .draw
+      .programs
+      .get_mut(program_key)
+      .and_then(|record| record.pending.take())
+    else {
       return;
     };
-    let webgl2 = self.version >= 2;
-    let linked = match glsl::link_sources(
-      &vertex,
-      &fragment,
-      webgl2,
-      vertex_caps,
-      fragment_caps,
-      &bindings,
-    ) {
-      Ok(linked) => linked,
-      Err(error) => {
-        self.fail_link(program_key, &error);
-        return;
-      }
-    };
-    let (vs_rewritten, fs_rewritten, plan) = linked;
-    // naga's HLSL backend rejects these builtins. The query range is
-    // [1, 1], so a one-pixel point's fragment coordinate is the center.
-    let (vs_source, fs_source) = if self.point_sprites {
-      (vs_rewritten.source.clone(), fs_rewritten.source.clone())
-    } else {
-      let vertex = glsl::lower_point_sprites(&vs_rewritten.source);
-      let fragment = glsl::lower_point_sprites(&fs_rewritten.source);
-      glsl::lower_frag_coord_w(&vertex, &fragment)
-    };
-    if let Some(location) = vs_rewritten.vertex_id
-      && location >= self.max_vertex_attribs
-    {
-      self.fail_link(program_key, "gl_VertexID exceeds MAX_VERTEX_ATTRIBS");
-      return;
-    }
-    if let Some(message) = texture_unit_link_error(
-      &plan,
-      self.max_fragment_textures,
-      self.max_vertex_textures,
-      self.max_combined_textures,
-    ) {
-      self.fail_link(program_key, &message);
-      return;
-    }
-    // A point list takes one inter-stage location, so every draw leaves
-    // one free.
-    let budget = self
-      .device
-      .limits()
-      .max_inter_stage_shader_variables
-      .saturating_sub(1);
-    let (render_vs, render_fs) =
-      match crate::varying::pack(&vs_source, &fs_source, budget) {
-        Ok(Some(packed)) => packed,
-        Ok(None) => (vs_source.clone(), fs_source.clone()),
-        Err(error) => {
-          self.fail_link(program_key, &error);
-          return;
+    match job.wait() {
+      Ok(linked) => {
+        let linked = linked.lock().ok().and_then(|mut slot| slot.take());
+        if let Some(linked) = linked {
+          self.finish_link(program_key, *linked);
         }
-      };
-    let vs_ir = match glsl::parse_naga(&render_vs, Stage::Vertex) {
-      Ok(module) => module,
-      Err(error) => {
-        self.fail_link(program_key, &error);
-        return;
       }
-    };
-    let fs_ir = match glsl::parse_naga(&render_fs, Stage::Fragment) {
-      Ok(module) => module,
-      Err(error) => {
-        self.fail_link(program_key, &error);
-        return;
-      }
-    };
-    let (span, uniforms, block_info) = reflect(&vs_ir, &fs_ir, &plan);
-    // ES 3.0 §2.12.6: each stage reads at most MAX_*_UNIFORM_BLOCKS.
-    let max_blocks = self.max_uniform_blocks() as usize;
-    if block_info.iter().filter(|info| info.vertex).count() > max_blocks
-      || block_info.iter().filter(|info| info.fragment).count() > max_blocks
-    {
-      self.fail_link(program_key, "too many uniform blocks in one stage");
-      return;
+      Err(error) => self.fail_link(program_key, error),
     }
+  }
+
+  /// Creates the device objects of a link.
+  fn finish_link(&mut self, program_key: ProgramKey, linked: LinkedSource) {
+    let LinkedSource {
+      vs_ir,
+      fs_ir,
+      flat_ir,
+      span,
+      uniforms,
+      depth_range,
+      block_info,
+      plan,
+      color_targets,
+      vertex,
+      vs_source,
+      outputs,
+      draw_mask,
+      feedback,
+    } = linked;
     let device = self.device.clone();
     let layout_entries = layout_entries(&plan, &block_info);
     let layout = if layout_entries.is_empty() {
@@ -1413,75 +1459,20 @@ impl Engine {
         source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(fs_ir)),
       })
     });
-    let fs_no_depth = if render_fs.contains("gl_FragDepth") {
-      let flat = glsl::discard_frag_depth(&render_fs);
-      let ir = match glsl::parse_naga(&flat, Stage::Fragment) {
-        Ok(module) => module,
-        Err(error) => {
-          self.fail_link(program_key, &error);
-          return;
-        }
-      };
-      Some(glsl::on_shader_stack(|| {
+    let fs_no_depth = flat_ir.map(|ir| {
+      glsl::on_shader_stack(|| {
         device.create_shader_module(wgpu::ShaderModuleDescriptor {
           label: Some("yuzuko-webgl-fragment-no-depth"),
           source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(ir)),
         })
-      }))
-    } else {
-      None
-    };
+      })
+    });
     let sampler_units = vec![0; plan.samplers.len()];
     let block_bindings = plan
       .blocks
       .iter()
       .map(|block| block.default_gl_binding)
       .collect();
-    let color_targets = fs_rewritten
-      .outputs
-      .iter()
-      .map(|output| output.location.saturating_add(output.elements.max(1)))
-      .max()
-      .unwrap_or(1)
-      .min(4) as u8;
-    let request = self
-      .draw
-      .programs
-      .get(program_key)
-      .and_then(|program| program.feedback.clone());
-    let feedback = if let Some(request) = request {
-      match crate::feedback::resolve(
-        &request.names,
-        request.interleaved,
-        &vs_rewritten.outputs,
-      ) {
-        Ok(resolved) => resolved,
-        Err(error) => {
-          self.fail_link(program_key, &error);
-          return;
-        }
-      }
-    } else {
-      crate::feedback::Resolved::empty()
-    };
-    // The hidden uniform that carries `gl_DepthRange` is reported by its
-    // built-in name. It has no location, and a draw writes it.
-    let mut uniforms = uniforms;
-    let mut depth_range = Vec::new();
-    let hidden = format!("{}.", glsl::DEPTH_RANGE_UNIFORM);
-    for uni in &mut uniforms {
-      let Some(field) = uni.name.strip_prefix(&hidden) else {
-        continue;
-      };
-      let which = match field {
-        "near" => DepthField::Near,
-        "far" => DepthField::Far,
-        _ => DepthField::Diff,
-      };
-      depth_range.push((uni.offset, which));
-      uni.name = format!("gl_DepthRange.{field}");
-      uni.located = false;
-    }
     let Some(record) = self.draw.programs.get_mut(program_key) else {
       return;
     };
@@ -1498,23 +1489,23 @@ impl Engine {
       shadow: vec![0; span as usize],
       dirty: false,
       uniforms,
-      inactive_inputs: vs_rewritten
+      inactive_inputs: vertex
         .inputs
         .iter()
         .filter(|input| identifier_count(&vs_source, &input.name) == 1)
         .map(|input| input.location)
         .collect(),
-      attrib_inputs: expand_matrix_attributes(&vs_rewritten.inputs).into(),
-      inputs: vs_rewritten.inputs,
-      frag_outputs: fs_rewritten.outputs,
+      attrib_inputs: expand_matrix_attributes(&vertex.inputs).into(),
+      inputs: vertex.inputs,
+      frag_outputs: outputs,
       plan: Rc::new(plan),
       sampler_units,
       block_bindings,
       block_info,
       color_targets,
-      draw_mask: fs_rewritten.draw_mask,
-      vertex_id: vs_rewritten.vertex_id,
-      instance_id: vs_rewritten.instance_id,
+      draw_mask,
+      vertex_id: vertex.vertex_id,
+      instance_id: vertex.instance_id,
       vs_source: vs_source.into(),
       feedback: Rc::new(feedback),
       depth_range,
@@ -1522,7 +1513,8 @@ impl Engine {
   }
 
   #[cfg(test)]
-  pub fn program_linked(&self, program: u64) -> bool {
+  pub fn program_linked(&mut self, program: u64) -> bool {
+    self.settle_program(program);
     self
       .draw
       .programs
@@ -1531,11 +1523,17 @@ impl Engine {
   }
 
   #[cfg(test)]
-  pub fn active_uniform(&self, program: u64, index: u32) -> Option<ActiveInfo> {
+  pub fn active_uniform(
+    &mut self,
+    program: u64,
+    index: u32,
+  ) -> Option<ActiveInfo> {
+    self.settle_program(program);
     lookup_active(&self.draw, program, index, true).ok()
   }
 
-  pub fn program_log(&self, program: u64) -> String {
+  pub fn program_log(&mut self, program: u64) -> String {
+    self.settle_program(program);
     self
       .draw
       .programs
@@ -1545,6 +1543,7 @@ impl Engine {
   }
 
   pub fn use_program(&mut self, program: u64) {
+    self.settle_program(program);
     let next = if program == 0 {
       None
     } else {
@@ -1578,6 +1577,7 @@ impl Engine {
   }
 
   pub fn attrib_location(&mut self, program: u64, name: &str) -> i32 {
+    self.settle_program(program);
     // A name past the identifier limit, or a character GLSL cannot spell,
     // is `INVALID_VALUE` before the program is examined.
     if name.chars().count() > glsl::identifier_limit(self.version >= 2)
@@ -1610,6 +1610,7 @@ impl Engine {
   /// that element exists. A missing program and an unlinked program are
   /// `INVALID_OPERATION`.
   pub fn frag_data_location(&mut self, program: u64, name: &str) -> i32 {
+    self.settle_program(program);
     let found = {
       let Some(record) = self.draw.programs.get(key(program)) else {
         self.set_error(INVALID_OPERATION);
@@ -1632,6 +1633,7 @@ impl Engine {
   }
 
   pub fn uniform_location(&mut self, program: u64, name: &str) -> u64 {
+    self.settle_program(program);
     if uniform_name_rejected(name, self.version >= 2) {
       self.set_error(INVALID_VALUE);
       return 0;
@@ -2344,6 +2346,7 @@ impl Engine {
   }
 
   pub fn uniform_block_index(&mut self, program: u64, name: &str) -> u32 {
+    self.settle_program(program);
     if self.version < 2 {
       self.set_error(INVALID_OPERATION);
       return 0xFFFF_FFFF;
@@ -2370,6 +2373,7 @@ impl Engine {
     index: u32,
     binding: u32,
   ) {
+    self.settle_program(program);
     if self.version < 2 {
       self.set_error(INVALID_OPERATION);
       return;
@@ -2665,6 +2669,7 @@ impl Engine {
   }
 
   fn linked_program(&mut self, program: u64) -> Option<&Linked> {
+    self.settle_program(program);
     let present = self
       .draw
       .programs
@@ -2995,6 +3000,7 @@ impl Engine {
   }
 
   pub fn read_uniform(&mut self, program: u64, location: u64) -> UniformRead {
+    self.settle_program(program);
     let Some(location) = self.location(location) else {
       self.set_error(INVALID_OPERATION);
       return UniformRead::Invalid;
@@ -3038,6 +3044,7 @@ impl Engine {
   }
 
   pub fn validate_program(&mut self, program: u64) {
+    self.settle_program(program);
     let Some(record) = self.draw.programs.get_mut(key(program)) else {
       self.set_error(INVALID_OPERATION);
       return;
@@ -5171,6 +5178,18 @@ impl Engine {
   }
 
   pub fn shader_parameter(&mut self, shader: u64, pname: u32) -> Option<i32> {
+    if pname == COMPLETION_STATUS_KHR {
+      let done = self.draw.shaders.get(key(shader)).map(|shader| {
+        shader
+          .pending
+          .as_ref()
+          .is_none_or(|pending| pending.job.done())
+      });
+      return self.completion_status(done);
+    }
+    if pname == COMPILE_STATUS {
+      self.settle_shader(shader);
+    }
     let (compiled, stage, deleted) = {
       let Some(shader) = self.draw.shaders.get(key(shader)) else {
         self.set_error(INVALID_OPERATION);
@@ -5185,7 +5204,6 @@ impl Engine {
         glsl::Stage::Vertex => VERTEX_SHADER,
         glsl::Stage::Fragment => FRAGMENT_SHADER,
       } as i32),
-      0x91B1 => self.completion_status(),
       _ => {
         self.set_error(INVALID_ENUM);
         None
@@ -5208,6 +5226,18 @@ impl Engine {
   }
 
   pub fn program_parameter(&mut self, program: u64, pname: u32) -> Option<i32> {
+    if pname == COMPLETION_STATUS_KHR {
+      let done = self
+        .draw
+        .programs
+        .get(key(program))
+        .map(|program| program.pending.as_ref().is_none_or(LinkJob::done));
+      return self.completion_status(done);
+    }
+    // These do not depend on the link.
+    if !matches!(pname, DELETE_STATUS | ATTACHED_SHADERS) {
+      self.settle_program(program);
+    }
     let (
       linked,
       deleted,
@@ -5277,7 +5307,6 @@ impl Engine {
       }
       0x8C83 if self.version >= 2 => Some(varyings),
       0x8C7F if self.version >= 2 => Some(feedback_mode),
-      0x91B1 => self.completion_status(),
       _ => {
         self.set_error(INVALID_ENUM);
         None
@@ -5285,13 +5314,17 @@ impl Engine {
     }
   }
 
-  fn completion_status(&mut self) -> Option<i32> {
-    if self.caps.parallel_compile {
-      Some(1)
-    } else {
+  /// `done` is `None` when the object is not one of this context's.
+  fn completion_status(&mut self, done: Option<bool>) -> Option<i32> {
+    let Some(done) = done else {
+      self.set_error(INVALID_OPERATION);
+      return None;
+    };
+    if !self.caps.parallel_compile {
       self.set_error(INVALID_ENUM);
-      None
+      return None;
     }
+    Some(i32::from(done))
   }
 
   pub fn active_info(
@@ -5300,6 +5333,7 @@ impl Engine {
     index: u32,
     uniform: bool,
   ) -> Option<ActiveInfo> {
+    self.settle_program(program);
     let found = lookup_active(&self.draw, program, index, uniform);
     match found {
       Ok(info) => Some(info),
@@ -5377,6 +5411,143 @@ fn detach_buffer(vao: &mut Vao, key: BufferKey) {
 fn vao_uses(vao: &Vao, key: BufferKey) -> bool {
   vao.element == Some(key)
     || vao.attribs.iter().any(|attrib| attrib.buffer == Some(key))
+}
+
+/// Everything of a link that needs no device.
+fn link_source(input: LinkInput) -> Result<LinkedSource, String> {
+  let mut vertex = None;
+  let mut fragment = None;
+  let mut vertex_caps = glsl::ShaderCaps::default();
+  let mut fragment_caps = glsl::ShaderCaps::default();
+  for shader in input.shaders {
+    let LinkShader {
+      stage,
+      caps,
+      source,
+      compiled,
+      job,
+    } = shader;
+    if !job.map_or(compiled, |job| job.wait().is_ok()) {
+      return Err("a shader has not been compiled".to_string());
+    }
+    match stage {
+      Stage::Vertex if vertex.is_none() => {
+        vertex = Some(source);
+        vertex_caps = caps;
+      }
+      Stage::Fragment if fragment.is_none() => {
+        fragment = Some(source);
+        fragment_caps = caps;
+      }
+      _ => {
+        return Err(
+          "the program needs one vertex and one fragment shader".to_string(),
+        );
+      }
+    }
+  }
+  let (Some(vertex), Some(fragment)) = (vertex, fragment) else {
+    return Err(
+      "the program needs one vertex and one fragment shader".to_string(),
+    );
+  };
+  let (vs_rewritten, fs_rewritten, plan) = glsl::link_sources(
+    &vertex,
+    &fragment,
+    input.webgl2,
+    vertex_caps,
+    fragment_caps,
+    &input.bindings,
+  )?;
+  // naga's HLSL backend rejects these builtins. The query range is
+  // [1, 1], so a one-pixel point's fragment coordinate is the center.
+  let (vs_source, fs_source) = if input.point_sprites {
+    (vs_rewritten.source.clone(), fs_rewritten.source.clone())
+  } else {
+    let vertex = glsl::lower_point_sprites(&vs_rewritten.source);
+    let fragment = glsl::lower_point_sprites(&fs_rewritten.source);
+    glsl::lower_frag_coord_w(&vertex, &fragment)
+  };
+  if let Some(location) = vs_rewritten.vertex_id
+    && location >= input.max_vertex_attribs
+  {
+    return Err("gl_VertexID exceeds MAX_VERTEX_ATTRIBS".to_string());
+  }
+  if let Some(message) = texture_unit_link_error(
+    &plan,
+    input.max_fragment_textures,
+    input.max_vertex_textures,
+    input.max_combined_textures,
+  ) {
+    return Err(message);
+  }
+  let (render_vs, render_fs) =
+    crate::varying::pack(&vs_source, &fs_source, input.varying_budget)?
+      .unwrap_or_else(|| (vs_source.clone(), fs_source.clone()));
+  let vs_ir = glsl::parse_naga(&render_vs, Stage::Vertex)?;
+  let fs_ir = glsl::parse_naga(&render_fs, Stage::Fragment)?;
+  let (span, uniforms, block_info) = reflect(&vs_ir, &fs_ir, &plan);
+  let max_blocks = input.max_blocks;
+  if block_info.iter().filter(|info| info.vertex).count() > max_blocks
+    || block_info.iter().filter(|info| info.fragment).count() > max_blocks
+  {
+    return Err("too many uniform blocks in one stage".to_string());
+  }
+  let flat_ir = if render_fs.contains("gl_FragDepth") {
+    let flat = glsl::discard_frag_depth(&render_fs);
+    Some(glsl::parse_naga(&flat, Stage::Fragment)?)
+  } else {
+    None
+  };
+  let color_targets = fs_rewritten
+    .outputs
+    .iter()
+    .map(|output| output.location.saturating_add(output.elements.max(1)))
+    .max()
+    .unwrap_or(1)
+    .min(4) as u8;
+  let feedback = match &input.feedback {
+    Some(request) => crate::feedback::resolve(
+      &request.names,
+      request.interleaved,
+      &vs_rewritten.outputs,
+    )?,
+    None => crate::feedback::Resolved::empty(),
+  };
+  // The hidden uniform that carries `gl_DepthRange` is reported by its
+  // built-in name. It has no location, and a draw writes it.
+  let mut uniforms = uniforms;
+  let mut depth_range = Vec::new();
+  let hidden = format!("{}.", glsl::DEPTH_RANGE_UNIFORM);
+  for uni in &mut uniforms {
+    let Some(field) = uni.name.strip_prefix(&hidden) else {
+      continue;
+    };
+    let which = match field {
+      "near" => DepthField::Near,
+      "far" => DepthField::Far,
+      _ => DepthField::Diff,
+    };
+    depth_range.push((uni.offset, which));
+    uni.name = format!("gl_DepthRange.{field}");
+    uni.located = false;
+  }
+  Ok(LinkedSource {
+    vs_ir,
+    fs_ir,
+    flat_ir,
+    span,
+    uniforms,
+    depth_range,
+    block_info,
+    plan,
+    color_targets,
+    draw_mask: fs_rewritten.draw_mask,
+    outputs: fs_rewritten.outputs,
+    vertex: vs_rewritten,
+    vs_source,
+    feedback,
+  })
 }
 
 fn lookup_active(

@@ -1338,6 +1338,81 @@ thread_local! {
     const { std::cell::Cell::new(None) };
 }
 
+type Task = Box<dyn FnOnce() + Send>;
+
+thread_local! {
+  /// The thread that compiles and links for this JavaScript thread. It runs
+  /// one task at a time, in the order they were sent, so a link finds its
+  /// compiles finished. `None` when it could not start.
+  static COMPILER: std::cell::OnceCell<Option<std::sync::mpsc::Sender<Task>>> =
+    const { std::cell::OnceCell::new() };
+}
+
+/// A result the compiler thread produces.
+pub(crate) struct Job<T>(
+  std::sync::Arc<std::sync::OnceLock<Result<T, String>>>,
+);
+
+impl<T> Clone for Job<T> {
+  fn clone(&self) -> Self {
+    Self(self.0.clone())
+  }
+}
+
+impl<T: Send + Sync + 'static> Job<T> {
+  /// Runs `work` on the compiler thread, with the limits of the calling
+  /// thread's device.
+  pub(crate) fn spawn(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+  ) -> Self {
+    let job = Self(Default::default());
+    let done = job.0.clone();
+    let limits = device_limits();
+    let task: Task = Box::new(move || {
+      COMPILER_LIMITS.with(|slot| slot.set(Some(limits)));
+      let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
+        .unwrap_or_else(|_| Err("the shader compiler panicked".to_string()));
+      let _ = done.set(result);
+    });
+    let sent = COMPILER.with(|compiler| {
+      compiler
+        .get_or_init(start_compiler)
+        .as_ref()
+        .is_some_and(|sender| sender.send(task).is_ok())
+    });
+    if !sent {
+      let _ = job
+        .0
+        .set(Err("the shader compiler could not start".to_string()));
+    }
+    job
+  }
+
+  /// `true` when [`Self::wait`] does not block.
+  pub(crate) fn done(&self) -> bool {
+    self.0.get().is_some()
+  }
+
+  pub(crate) fn wait(&self) -> &Result<T, String> {
+    self.0.wait()
+  }
+}
+
+fn start_compiler() -> Option<std::sync::mpsc::Sender<Task>> {
+  let (sender, tasks) = std::sync::mpsc::channel::<Task>();
+  std::thread::Builder::new()
+    .name("yuzuko-glsl".to_string())
+    .stack_size(COMPILER_STACK)
+    .spawn(move || {
+      ON_COMPILER_STACK.with(|flag| flag.set(true));
+      for task in tasks {
+        task();
+      }
+    })
+    .ok()?;
+  Some(sender)
+}
+
 /// Runs `run` on a thread whose stack holds `MAX_NESTING` levels, unless
 /// the caller is already on one.
 fn on_compiler_stack<T: Send>(
