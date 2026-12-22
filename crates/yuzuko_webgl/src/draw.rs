@@ -7,6 +7,7 @@ use slotmap::{Key, KeyData, SlotMap, new_key_type};
 
 use crate::engine::{Engine, PackLayout, TightRead};
 use crate::glsl::{self, IoVar, Plan, Stage};
+use crate::query::SampleCount;
 
 /// Indexed `UNIFORM_BUFFER` binding points, the ES 3.0 minimum.
 pub(crate) const MAX_UNIFORM_BUFFER_BINDINGS: u32 = 24;
@@ -440,6 +441,8 @@ pub(crate) struct GpuQuery {
   /// Ended in the current task. The result becomes available once control
   /// returns to the event loop.
   pub(crate) held: bool,
+  /// Occlusion counts of draws the GPU has not reported yet.
+  pub(crate) pending: Vec<Rc<SampleCount>>,
   /// `isQuery` stays false until the first successful begin.
   pub(crate) begun: bool,
 }
@@ -452,6 +455,7 @@ impl GpuQuery {
       active: false,
       available: false,
       held: false,
+      pending: Vec::new(),
       begun: false,
     }
   }
@@ -3709,36 +3713,16 @@ impl Engine {
         pass.end_occlusion_query();
       }
     }
-    let mut resolve_buffer = None;
-    let mut read_buffer = None;
-    if let Some(set) = &occlusion {
-      let resolve = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("yuzuko-webgl-occlusion"),
-        size: 256,
-        usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
-        mapped_at_creation: false,
-      });
-      let read = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("yuzuko-webgl-occlusion-read"),
-        size: 256,
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-      });
-      encoder.resolve_query_set(set, 0..1, &resolve, 0);
-      encoder.copy_buffer_to_buffer(&resolve, 0, &read, 0, 256);
-      resolve_buffer = Some(resolve);
-      read_buffer = Some(read);
-    }
+    let count = occlusion
+      .as_ref()
+      .map(|set| crate::query::resolve_occlusion(&device, &mut encoder, set));
     self.record_draw(encoder);
     if self.draw.draw_fbo.is_none() {
       self.note_default_framebuffer();
     }
-    if let Some(read) = &read_buffer {
-      self.flush_draws();
-      let samples = crate::query::map_sample_count(&self.device, read);
-      self.record_occlusion_samples(samples.unwrap_or(0));
+    if let Some(count) = count {
+      self.record_occlusion_samples(count);
     }
-    drop(resolve_buffer);
     if wrote_depth {
       self.note_depth_sampled_stale(depth_texture);
     }

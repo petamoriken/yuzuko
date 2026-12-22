@@ -333,11 +333,17 @@ impl Engine {
     for sync in self.draw.syncs.values_mut() {
       sync.released = true;
     }
+    let mut counting = false;
     for query in self.draw.queries.values_mut() {
       if query.held {
         query.held = false;
         query.available = true;
+        counting |= !query.pending.is_empty();
       }
+    }
+    // The counts of an ended query map once its draws are submitted.
+    if counting {
+      self.submit_draws();
     }
   }
 

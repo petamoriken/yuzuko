@@ -1,8 +1,13 @@
 //! Occlusion queries and the primitive count written by transform feedback.
 //!
 //! `QueryType::Occlusion` is a core wgpu query. One draw allocates a fresh
-//! set, resolves that index, and folds the sample count into every active
-//! occlusion query. The primitive query is a CPU count from the capture.
+//! set and resolves that index into a buffer that maps once the draw is
+//! submitted. Every active occlusion query keeps that count and folds it
+//! into its result when the map has finished. The primitive query is a CPU
+//! count from the capture.
+
+use std::rc::Rc;
+use std::sync::{Arc, OnceLock};
 
 use slotmap::Key;
 
@@ -80,6 +85,7 @@ impl Engine {
     };
     stored.target = Some(target);
     stored.result = 0;
+    stored.pending.clear();
     stored.active = true;
     stored.available = false;
     stored.held = false;
@@ -142,8 +148,21 @@ impl Engine {
       return QueryRead::Missing;
     }
     if pname == QUERY_RESULT_AVAILABLE {
-      return QueryRead::Bool(stored.available && !stored.active);
+      if !stored.available || stored.active {
+        return QueryRead::Bool(false);
+      }
+      return QueryRead::Bool(self.poll_query(key));
     }
+    // A result read before it is available waits for the GPU. A count above
+    // zero already decides an occlusion result.
+    if stored.result == 0 && !self.poll_query(key) {
+      self.flush_draws();
+      crate::gpu::poll(&self.device);
+      self.poll_query(key);
+    }
+    let Some(stored) = self.draw.queries.get(key) else {
+      return QueryRead::Missing;
+    };
     // WebGL 2 §5.31: QUERY_RESULT is a GLuint. An occlusion query reports
     // 1 when any sample passed.
     if stored.target == Some(TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN) {
@@ -153,15 +172,35 @@ impl Engine {
     }
   }
 
-  pub(crate) fn record_occlusion_samples(&mut self, samples: u64) {
+  pub(crate) fn record_occlusion_samples(&mut self, count: SampleCount) {
+    let count = Rc::new(count);
     for slot in [self.draw.occlusion, self.draw.occlusion_conservative] {
       let Some(key) = slot else {
         continue;
       };
       if let Some(query) = self.draw.queries.get_mut(key) {
-        query.result |= samples;
+        // Folding the finished counts keeps a long query from growing.
+        fold_counts(query);
+        query.pending.push(Rc::clone(&count));
       }
     }
+  }
+
+  /// Submits the draws `key` waits for, and folds the counts the GPU has
+  /// reported. `true` when none is left. This does not wait.
+  fn poll_query(&mut self, key: QueryKey) -> bool {
+    let waiting = |query: &GpuQuery| !query.pending.is_empty();
+    if !self.draw.queries.get(key).is_some_and(waiting) {
+      return true;
+    }
+    self.submit_draws();
+    // A failed poll means the device is lost, and the counts report that.
+    let _ = self.device.poll(wgpu::PollType::Poll);
+    let Some(query) = self.draw.queries.get_mut(key) else {
+      return true;
+    };
+    fold_counts(query);
+    query.pending.is_empty()
   }
 
   pub(crate) fn add_primitives_written(&mut self, count: u32) {
@@ -213,29 +252,69 @@ fn query_target(target: u32) -> bool {
   )
 }
 
-/// Eight little-endian sample bytes from a resolved occlusion query.
-///
-/// `None` when the map does not finish. `QUERY_RESULT_AVAILABLE` does not
-/// call this; it reads the flag set when the event loop turns.
-pub(crate) fn map_sample_count(
-  device: &wgpu::Device,
-  buffer: &wgpu::Buffer,
-) -> Option<u64> {
-  let slice = buffer.slice(..);
-  let (sender, receiver) = std::sync::mpsc::channel();
-  slice.map_async(wgpu::MapMode::Read, move |result| {
-    let _ = sender.send(result);
-  });
-  if !crate::gpu::wait_mapped(device, &receiver) {
-    return None;
+/// The sample count of one draw, mapped once the draw has run.
+pub(crate) struct SampleCount {
+  buffer: wgpu::Buffer,
+  mapped: Arc<OnceLock<bool>>,
+}
+
+impl SampleCount {
+  /// `None` while the GPU has not finished. A failed map counts no samples.
+  fn get(&self) -> Option<u64> {
+    if !*self.mapped.get()? {
+      return Some(0);
+    }
+    let Ok(view) = self.buffer.slice(..).get_mapped_range() else {
+      return Some(0);
+    };
+    let mut bytes = [0u8; 8];
+    bytes.copy_from_slice(&view[..8]);
+    Some(u64::from_le_bytes(bytes))
   }
-  let view = slice.get_mapped_range().ok()?;
-  let mut bytes = [0u8; 8];
-  let take = view.len().min(8);
-  bytes[..take].copy_from_slice(&view[..take]);
-  drop(view);
-  buffer.unmap();
-  Some(u64::from_le_bytes(bytes))
+}
+
+fn fold_counts(query: &mut GpuQuery) {
+  query.pending.retain(|count| match count.get() {
+    Some(samples) => {
+      query.result |= samples;
+      false
+    }
+    None => true,
+  });
+}
+
+/// Records the resolve of index 0 of `set`, and maps the count when the
+/// encoder is submitted.
+pub(crate) fn resolve_occlusion(
+  device: &wgpu::Device,
+  encoder: &mut wgpu::CommandEncoder,
+  set: &wgpu::QuerySet,
+) -> SampleCount {
+  let resolve = device.create_buffer(&wgpu::BufferDescriptor {
+    label: Some("yuzuko-webgl-occlusion"),
+    size: 8,
+    usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+    mapped_at_creation: false,
+  });
+  let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+    label: Some("yuzuko-webgl-occlusion-read"),
+    size: 8,
+    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+    mapped_at_creation: false,
+  });
+  encoder.resolve_query_set(set, 0..1, &resolve, 0);
+  encoder.copy_buffer_to_buffer(&resolve, 0, &buffer, 0, 8);
+  let mapped = Arc::new(OnceLock::new());
+  let report = Arc::clone(&mapped);
+  encoder.map_buffer_on_submit(
+    &buffer,
+    wgpu::MapMode::Read,
+    ..,
+    move |result| {
+      let _ = report.set(result.is_ok());
+    },
+  );
+  SampleCount { buffer, mapped }
 }
 
 /// `pname` passed to `getQuery`. Anything else is `INVALID_ENUM`.

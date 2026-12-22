@@ -2873,7 +2873,7 @@ Drawing commands are submitted before `fenceSync` returns. The sync is `SIGNALED
 
 `beginQuery` and `endQuery` accept `ANY_SAMPLES_PASSED`, `ANY_SAMPLES_PASSED_CONSERVATIVE`, and `TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN`. Both occlusion targets may be active together. A draw that rasterizes records one occlusion sample count and combines it into every active occlusion query. `QUERY_RESULT` of an occlusion query is 1 when that count is greater than zero and 0 otherwise. The conservative target uses the same count.
 
-`QUERY_RESULT_AVAILABLE` of an ended query stays false until control returns to the event loop. `QUERY_RESULT` can be read as soon as `endQuery` returns. `QUERY_RESULT` while the query is active is `INVALID_OPERATION`.
+`QUERY_RESULT_AVAILABLE` of an ended query stays false until control returns to the event loop, and an occlusion query also stays unavailable until the GPU has finished its draws. A draw, `endQuery`, and `QUERY_RESULT_AVAILABLE` do not wait for the GPU. `QUERY_RESULT` can be read as soon as `endQuery` returns, and a read before the result is available waits. `QUERY_RESULT` while the query is active is `INVALID_OPERATION`.
 
 `TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN` counts primitives the active transform feedback captured, and stays 0 when transform feedback is not capturing. `getQuery` with `CURRENT_QUERY` returns the active query, or null.
 

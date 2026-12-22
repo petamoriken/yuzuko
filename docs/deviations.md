@@ -995,7 +995,7 @@ IME is disabled by default. `setImeAllowed` and `setCompositionCaret` are `Windo
 - `getShaderInfoLog` and `getProgramInfoLog` return an empty string when the object is missing or invalid.
 - A device poll waits at most 5 seconds.
 - A `readPixels` map that does not finish records `INVALID_OPERATION`.
-- An occlusion-query resolve that does not finish adds no samples.
+- An occlusion-query resolve that does not finish, which only a `QUERY_RESULT` read before the result is available waits for, adds no samples.
 - A transform-feedback readback that does not finish records `INVALID_OPERATION` on the draw.
 - `getQueryParameter` of `QUERY_RESULT_AVAILABLE` does not poll the device.
 - `copyTexImage2D` into a half-float, float, depth, or compressed texture is `INVALID_OPERATION`, and so are `copyTexSubImage2D` and `copyTexSubImage3D`.

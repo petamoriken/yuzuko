@@ -4368,6 +4368,29 @@ Yuzuko.test("queries, transform feedback, and compressed 3D", async () => {
     gl.getQueryParameter(conservative, gl.QUERY_RESULT) === 1,
     "conservative",
   );
+  // A query keeps the samples of every draw, and a second begin drops them.
+  const reused = gl.createQuery();
+  assert(reused, "reused query");
+  gl.enable(gl.SCISSOR_TEST);
+  gl.beginQuery(gl.ANY_SAMPLES_PASSED, reused);
+  for (let draw = 0; draw < 200; draw++) {
+    // Only the first draw covers any sample.
+    gl.scissor(0, 0, draw === 0 ? 4 : 0, 4);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+  gl.endQuery(gl.ANY_SAMPLES_PASSED);
+  await returnToEventLoop(() =>
+    gl.getQueryParameter(reused, gl.QUERY_RESULT_AVAILABLE) === true
+  );
+  assert(gl.getQueryParameter(reused, gl.QUERY_RESULT) === 1, "many draws");
+  gl.beginQuery(gl.ANY_SAMPLES_PASSED, reused);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  gl.endQuery(gl.ANY_SAMPLES_PASSED);
+  await returnToEventLoop(() =>
+    gl.getQueryParameter(reused, gl.QUERY_RESULT_AVAILABLE) === true
+  );
+  assert(gl.getQueryParameter(reused, gl.QUERY_RESULT) === 0, "begun again");
+  gl.disable(gl.SCISSOR_TEST);
   const empty = gl.createQuery();
   assert(empty, "empty query");
   gl.beginQuery(gl.ANY_SAMPLES_PASSED, empty);
