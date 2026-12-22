@@ -1,5 +1,7 @@
 //! `VideoFrame` constructors, `allocationSize`, and `copyTo`.
 
+use std::sync::Arc;
+
 use yuzuko_core::op::{Js, OpError, host_ref};
 use yuzuko_image::{ColorSpace, ImageBitmap, Raster, SampleFormat};
 use yuzuko_window::{CanvasSnapshot, OffscreenCanvas, snapshot_canvas};
@@ -80,37 +82,154 @@ pub(crate) fn allocation_size(
 ) -> Result<f64, OpError> {
   // `allocationSize(options)` has no destination, so the dictionary is argument 0.
   let options = copy_options(scope, args, 0)?;
-  let data = frame.snapshot().ok_or_else(closed_frame)?;
+  let data = frame.share().ok_or_else(closed_frame)?;
   let (rect, format, layout) = copy_target(&data, &options)?;
   let (size, _) = allocation(format, rect, layout)
     .map_err(|error| layout_error(error, false))?;
   Ok(size as f64)
 }
 
+/// One plane of a finished copy: where its rows are in the tight buffer, and
+/// where the caller's layout puts them.
+struct PlaneRows {
+  from: usize,
+  to: usize,
+  stride: usize,
+  row_bytes: usize,
+  rows: usize,
+}
+
+struct CopyPlan {
+  data: Arc<FrameData>,
+  rect: RectF64,
+  format: PixelFormat,
+  dest_color: Option<ColorSpace>,
+  size: u64,
+  layouts: Vec<PlaneLayoutOut>,
+}
+
+/// The conversion and the copy out of the frame run on the job pool. The rows
+/// are written into the destination when the promise resolves.
 pub(crate) fn copy_to(
   scope: &mut v8::PinScope,
   frame: &VideoFrame,
   args: &v8::FunctionCallbackArguments,
 ) -> Result<Js, OpError> {
-  let outcome = (|| {
+  let plan = (|| {
     // `copyTo(destination, options)` keeps the dictionary in argument 1.
     let options = copy_options(scope, args, 1)?;
-    let data = frame.snapshot().ok_or_else(closed_frame)?;
+    let data = frame.share().ok_or_else(closed_frame)?;
     let (rect, format, layout) = copy_target(&data, &options)?;
     let (size, layouts) = allocation(format, rect, layout)
       .map_err(|error| layout_error(error, false))?;
-    let yuv = yuv_conversion(&data.color);
+    if format != data.format && !format.is_rgb() {
+      return Err(layout_error(LayoutError::Format, false));
+    }
+    with_destination(scope, args.get(0), size, |_| Ok(()))?;
     let dest_color = rgb_destination_color(options.format, options.color_space);
-    // Write sample bytes only, so stride padding already in the destination
-    // stays as the caller left it.
-    with_destination(scope, args.get(0), size, |dest| {
-      write_copy(&data, rect, format, layout, yuv, dest_color, dest)
-        .map(|_| ())
-        .map_err(|error| layout_error(error, false))
-    })?;
-    Ok(layouts)
+    Ok(CopyPlan {
+      data,
+      rect,
+      format,
+      dest_color,
+      size,
+      layouts,
+    })
   })();
-  settle(scope, outcome)
+  let plan = match plan {
+    Ok(plan) => plan,
+    Err(error) => return settle(scope, Err(error)),
+  };
+  let destination = v8::Global::new(scope, args.get(0));
+  let CopyPlan {
+    data,
+    rect,
+    format,
+    dest_color,
+    size,
+    layouts,
+  } = plan;
+  yuzuko_core::offload(
+    scope,
+    move || {
+      tight_copy(&data, rect, format, dest_color, &layouts)
+        .map(|(bytes, rows)| (bytes, rows, layouts))
+    },
+    move |scope, resolver, result| {
+      let outcome = match result {
+        Ok(Ok((bytes, rows, layouts))) => {
+          let destination = v8::Local::new(scope, &destination);
+          // Write sample bytes only, so stride padding already in the
+          // destination stays as the caller left it.
+          with_destination(scope, destination, size, |dest| {
+            write_rows(&bytes, &rows, dest)
+          })
+          .map(|()| layouts)
+        }
+        Ok(Err(error)) => Err(layout_error(error, false)),
+        Err(()) => Err(OpError::dom(
+          "EncodingError",
+          "The frame could not be copied",
+        )),
+      };
+      match outcome {
+        Ok(layouts) => {
+          let value = layout_array(scope, &layouts);
+          let _ = resolver.resolve(scope, value);
+        }
+        Err(error) => {
+          let rejected = exception_value(scope, error);
+          let _ = resolver.reject(scope, rejected);
+        }
+      }
+    },
+  )
+}
+
+/// Copies the frame into a buffer with no gaps.
+fn tight_copy(
+  data: &FrameData,
+  rect: RectF64,
+  format: PixelFormat,
+  dest_color: Option<ColorSpace>,
+  layouts: &[PlaneLayoutOut],
+) -> Result<(Vec<u8>, Vec<PlaneRows>), LayoutError> {
+  let (size, tight) = allocation(format, rect, None)?;
+  let size = usize::try_from(size).map_err(|_| LayoutError::Overflow)?;
+  let mut bytes = vec![0; size];
+  let yuv = yuv_conversion(&data.color);
+  write_copy(data, rect, format, None, yuv, dest_color, &mut bytes)?;
+  let mut rows = Vec::with_capacity(tight.len());
+  for (index, (from, to)) in tight.iter().zip(layouts).enumerate() {
+    let end = tight.get(index + 1).map_or(size as u64, |next| next.offset);
+    let row_bytes = from.stride as usize;
+    rows.push(PlaneRows {
+      from: from.offset as usize,
+      to: to.offset as usize,
+      stride: to.stride as usize,
+      row_bytes,
+      rows: (end - from.offset) as usize / row_bytes.max(1),
+    });
+  }
+  Ok((bytes, rows))
+}
+
+fn write_rows(
+  bytes: &[u8],
+  planes: &[PlaneRows],
+  dest: &mut [u8],
+) -> Result<(), OpError> {
+  for plane in planes {
+    for row in 0..plane.rows {
+      let from = plane.from + row * plane.row_bytes;
+      let to = plane.to + row * plane.stride;
+      let slot = dest
+        .get_mut(to..to + plane.row_bytes)
+        .ok_or_else(|| OpError::type_("The destination is too small"))?;
+      slot.copy_from_slice(&bytes[from..from + plane.row_bytes]);
+    }
+  }
+  Ok(())
 }
 
 pub(crate) fn visible_rect(scope: &mut v8::PinScope, frame: &VideoFrame) -> Js {

@@ -3533,7 +3533,7 @@ A buffer constructor keeps the visible rectangle and places it at the origin, so
 
 #### VideoFrame copying and color conversion
 
-`allocationSize` returns the byte size of a `copyTo`. `copyTo` returns a promise of plane layouts and writes sample bytes into the destination, leaving bytes outside each sample row untouched. A call on a value that is not the frame, or with no destination, rejects `TypeError`.
+`allocationSize` returns the byte size of a `copyTo`. `copyTo` returns a promise of plane layouts and writes sample bytes into the destination, leaving bytes outside each sample row untouched. The frame is converted on a background thread, and the destination is written when the promise resolves, so a destination that is detached by then rejects `TypeError`. A call on a value that is not the frame, or with no destination, rejects `TypeError`.
 
 An RGB `format` in the copy options converts samples into `colorSpace`, which defaults to `srgb`. A YUV frame reaches RGB through its own `colorSpace`: matrix `bt470bg` or `smpte170m` uses BT.601, `rgb` reads the Y plane as G, the U plane as B, and the V plane as R, and any other matrix, including null, uses BT.709. `fullRange` true is full range, and false or null is limited range.
 
@@ -3877,7 +3877,7 @@ Deselecting the track makes `decode()` reject `InvalidStateError`. Selecting ano
 
 Decoding uses the same pure-Rust decoders as `createImageBitmap`, on a background thread, and a panic becomes `EncodingError`. `colorSpaceConversion` `"default"` and `"none"` both keep an sRGB or Display P3 source.
 
-`desiredWidth` and `desiredHeight` scale every frame. One of them preserves aspect ratio.
+`desiredWidth` and `desiredHeight` scale every frame, on the decoding thread. One of them preserves aspect ratio.
 
 `preferAnimation` true selects the first animated track. False or omitted selects the first track that is not animated. A file with one track keeps that track.
 

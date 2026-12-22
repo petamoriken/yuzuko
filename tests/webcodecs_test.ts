@@ -629,6 +629,33 @@ function assertSamePixels(
   }
 }
 
+Yuzuko.test("copyTo converts off the thread", async () => {
+  const size = 1024;
+  const data = new Uint8Array(size * size * 3 / 2).fill(128);
+  const frame = new VideoFrame(data, {
+    format: "I420",
+    codedWidth: size,
+    codedHeight: size,
+    timestamp: 0,
+  });
+  // Eight spare bytes end each row, which the copy leaves alone.
+  const stride = size * 4 + 8;
+  const copied = new Uint8Array(stride * size).fill(7);
+  let fired = false;
+  setTimeout(() => fired = true, 0);
+  const pending = frame.copyTo(copied, {
+    format: "RGBA",
+    layout: [{ offset: 0, stride }],
+  });
+  frame.close();
+  const layouts = await pending;
+  assert(fired, "the call blocked the event loop");
+  assert(layouts[0]!.stride === stride, `${layouts[0]!.stride}`);
+  assert(copied[3] === 255, "pixel");
+  assert(copied[size * 4] === 7 && copied[stride - 1] === 7, "padding");
+  assert(copied[stride * size - 9] === 255, "last pixel");
+});
+
 Yuzuko.test("copyTo RGBA converts with the frame's matrix", async () => {
   // Studio-swing red under BT.709 is Y 63, U 102, V 240. Under BT.601 it is
   // Y 81, U 90, V 240. Each frame returns red only through its own matrix.

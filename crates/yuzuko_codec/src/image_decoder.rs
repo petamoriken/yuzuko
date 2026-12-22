@@ -343,8 +343,15 @@ impl ImageDecoder {
     let to_srgb = self.to_srgb;
     let generation = self.generation.get();
     let handle = v8::Global::new(scope, object);
+    let (width, height) = (self.desired_width, self.desired_height);
     yuzuko_core::spawn(
-      move || decode_album(bytes, to_srgb),
+      move || {
+        let mut album = decode_album(bytes, to_srgb)?;
+        for track in &mut album.tracks {
+          scale_sequence(track, width, height)?;
+        }
+        Ok(album)
+      },
       move |scope, result| {
         let object = v8::Local::new(scope, handle);
         let Some(host) = (unsafe { host_ref::<ImageDecoder>(scope, object) })
@@ -367,16 +374,7 @@ impl ImageDecoder {
       return;
     }
     match result {
-      Ok(Ok(mut album)) => {
-        for track in &mut album.tracks {
-          if let Err(message) =
-            scale_sequence(track, self.desired_width, self.desired_height)
-          {
-            self.fail("EncodingError", &message);
-            self.settle_metadata(scope);
-            return;
-          }
-        }
+      Ok(Ok(album)) => {
         let preferred = preferred_track(self.prefer_animation, &album.tracks);
         if self.selected.get() {
           self.selected_index.set(preferred);
