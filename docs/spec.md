@@ -2018,7 +2018,7 @@ Named fonts are resolved by `FontFace`. CSS `@font-face` is not implemented.
 
 #### Canvas image encoding
 
-`convertToBlob` captures the drawing when it is called, so later drawing does not change the file. The bitmap is rasterized, read back from the GPU, and encoded while the event loop keeps running. `createImageBitmap` of a canvas does the same, and `createImageBitmap` crops, resizes, and converts pixels on a background thread.
+`convertToBlob` captures the drawing when it is called, so later drawing does not change the file. The bitmap is rasterized, read back from the GPU, and encoded while the event loop keeps running. `createImageBitmap` of a canvas does the same, and `createImageBitmap` crops, resizes, and converts pixels on a background thread. On the GPU renderer, a float16 or Display P3 2D canvas is replayed with the CPU renderer for these two calls, so its antialiasing can differ from `getImageData`.
 
 `convertToBlob` produces `image/png`, `image/jpeg`, `image/webp`, and `image/jxl`. A Display P3 canvas PNG stores the unorm8 samples and a `cICP` chunk with primaries 12, transfer 13, matrix 0, and full range. JPEG, WebP, and JPEG XL store sRGB.
 
