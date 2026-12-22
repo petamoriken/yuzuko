@@ -9,7 +9,7 @@ Implementation contract for Yuzuko. The product spec is `docs/spec.md`. Intentio
 - `getContext` returns a context only for `"2d"`, `"webgl"`, `"webgl2"`, `"webgpu"`, and `"bitmaprenderer"`. `"webgl"` and `"webgl2"` are present when the runtime is built with `webgl`, and return `null` otherwise.
 - An unimplemented web API must not succeed as a no-op. An unimplemented method throws `NotSupportedError`. An unimplemented global is absent.
 - Do not panic on user input or file bytes. Catch a decoder panic with `catch_unwind` and throw `InvalidStateError`.
-- Record behavior that differs from a specification in `docs/deviations.md` in the same change. Add the row to the table for that area.
+- Record behavior that differs from a specification in `docs/deviations.md` in the same change. Add an entry under the section for that area.
 
 ## Where APIs live
 
@@ -54,6 +54,7 @@ A Yuzuko difference is a later paragraph, or a `@throws`, `@param`, `@defaultVal
 AGENTS.md                 implementation contract
 docs/overview.md          feature introduction; not a specification
 docs/spec.md              product spec
+docs/development.md       building and testing the runtime
 docs/deviations.md        divergences from the web platform
 yuzuko.d.ts               TypeScript surface
 ambient.d.ts              test and example types, including Yuzuko.__test
@@ -89,6 +90,8 @@ tests/webgl/expectations/
 Feature crates depend on `yuzuko_core`. `yuzuko_core` does not depend on winit or wgpu. The binary calls each crate's `install`. The runtime crates are `yuzuko`, `yuzuko_core`, `yuzuko_dom`, `yuzuko_winter`, `yuzuko_window`, `yuzuko_image`, `yuzuko_canvas`, `yuzuko_webgpu`, `yuzuko_webgl`, `yuzuko_audio`, `yuzuko_codec`, and `yuzuko_otel`. `yuzuko_macros` is the binding macro and is not a runtime crate.
 
 Identifiers, comments, commit messages, JavaScript exception messages, and docs are English.
+
+People read `docs/` too. Keep one topic in a paragraph of at most four sentences. Put parallel facts, such as methods or error cases, in a list with one item per line. Add a subheading, unique within the file, where a section changes topic. In `docs/deviations.md`, each entry is a `###` heading under its area, not a table row. The table of observed operating-system differences is the exception.
 
 ## Bindings
 
