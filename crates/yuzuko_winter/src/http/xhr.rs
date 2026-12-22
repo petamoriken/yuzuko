@@ -357,8 +357,8 @@ impl XhrState {
       failed,
       mut resource,
     } = *response;
-    resource.response_start = resource.fetch_start + resource.response_start;
-    resource.response_end = resource.fetch_start + resource.response_end;
+    resource.response_start += resource.fetch_start;
+    resource.response_end += resource.fetch_start;
     let mut note = if failed {
       progress_note("error", 0)
     } else {
