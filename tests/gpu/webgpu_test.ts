@@ -8951,3 +8951,33 @@ Yuzuko.test("uniform buffers per stage stop at the device limit", async () => {
   assert(await device.popErrorScope() !== null, "auto layout");
   device.destroy();
 });
+
+Yuzuko.test("mapAsync rejects READ and WRITE together", async () => {
+  const adapter = await adapterOrSkip();
+  if (!adapter) {
+    return;
+  }
+  const device = await adapter.requestDevice();
+  const buffer = device.createBuffer({
+    size: 8,
+    usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+  });
+  const writable = device.createBuffer({
+    size: 8,
+    usage: GPUBufferUsage.MAP_WRITE | GPUBufferUsage.COPY_SRC,
+  });
+  for (const target of [buffer, writable]) {
+    device.pushErrorScope("validation");
+    let rejected = "";
+    try {
+      await target.mapAsync(GPUMapMode.READ | GPUMapMode.WRITE);
+    } catch (caught) {
+      rejected = errorName(caught);
+    }
+    assert(rejected === "OperationError", `rejected ${rejected}`);
+    const error = await device.popErrorScope();
+    assert(error instanceof GPUValidationError, "validation error");
+    assert(target.mapState === "unmapped", target.mapState);
+  }
+  device.destroy();
+});
