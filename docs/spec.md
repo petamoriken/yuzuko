@@ -431,7 +431,7 @@ For each window:
 4. When that frame ran, or the canvas changed as described above, update that surface. For WebGPU, follow "update the rendering of a WebGPU canvas": expire the current texture and present. For Canvas 2D, rasterize the recorded commands and present. For `bitmaprenderer`, present the transferred bitmap. For WebGL and WebGL 2, present the drawing buffer, then clear it when `preserveDrawingBuffer` is false. A later present before anything draws into the cleared buffer, such as an OS redraw or an animation frame that did not draw, shows the frame that was presented, not the cleared buffer.
 5. If another animation frame is queued, request a redraw of that window.
 
-A timer that is already due runs before that frame. A task queued on this realm does not. An `AudioContext` that is playing refills its output on that kind of task, a few milliseconds at a time. The next refill waits while a frame is already due, so the refill cannot skip the window. When less than 20 ms of output is buffered, that refill runs before other tasks queued on the realm. A due timer and a due animation frame still run first.
+A timer that is already due runs before that frame. A task queued on this realm does not. An `AudioContext` that is playing refills its output on that kind of task, a few milliseconds at a time. The next refill waits while a frame is already due, so the refill cannot skip the window. The refill starts when less than 80 ms of output is buffered, and it fills 100 ms. When less than 20 ms of output is buffered, that refill runs before other tasks queued on the realm. A due timer and a due animation frame still run first.
 
 When only timers or idle callbacks remain, the event loop sleeps until the next timer or idle deadline.
 

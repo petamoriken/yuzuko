@@ -14,6 +14,10 @@ use std::time::Duration;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
 const HIGH_SECONDS: f64 = 0.1;
+/// The device asks for a refill below this level. The graph renders on the
+/// isolate thread, which a video keyframe and the next frame can hold for
+/// about 60 ms, so most of the ring is still full when the request is made.
+const REFILL_SECONDS: f64 = 0.08;
 const LOW_SECONDS: f64 = 0.02;
 const OUTPUT_LATENCY: f64 = HIGH_SECONDS;
 
@@ -104,6 +108,7 @@ struct Device {
   channels: usize,
   rate: u32,
   high: usize,
+  refill: usize,
   low: usize,
 }
 
@@ -342,10 +347,10 @@ pub(crate) fn arm_listen(id: u64, listen: yuzuko_core::Listen) {
       Arc::clone(&device.wake),
       Arc::clone(&device.ring),
       Arc::clone(&device.failed),
-      device.low,
+      device.refill,
     ))
   });
-  let Some((wake, ring, failed, low)) = slot else {
+  let Some((wake, ring, failed, refill)) = slot else {
     drop(listen);
     return;
   };
@@ -353,7 +358,7 @@ pub(crate) fn arm_listen(id: u64, listen: yuzuko_core::Listen) {
     let mut slot = lock_wake(&wake);
     *slot = Some(listen);
   }
-  let below = lock_ring(&ring).filled < low;
+  let below = lock_ring(&ring).filled < refill;
   if below || failed.load(Ordering::SeqCst) {
     notify(&wake);
   }
@@ -571,6 +576,7 @@ fn build(
   let rate = config.sample_rate;
   let high = frames_for(rate, HIGH_SECONDS).max(1);
   let low = frames_for(rate, LOW_SECONDS).clamp(1, high);
+  let refill = frames_for(rate, REFILL_SECONDS).clamp(low, high);
   let quantum_out = ((f64::from(quantum) * f64::from(rate) / context_rate)
     .ceil() as usize)
     .saturating_add(8);
@@ -592,7 +598,7 @@ fn build(
       move |data, _| {
         let below = {
           let mut ring = lock_ring(&ring_cb);
-          write_output(data, &mut ring, &mut frame, low, &meter_cb)
+          write_output(data, &mut ring, &mut frame, refill, &meter_cb)
         };
         if below {
           notify(&wake_cb);
@@ -615,6 +621,7 @@ fn build(
     channels,
     rate,
     high,
+    refill,
     low,
   })
 }
@@ -639,18 +646,18 @@ fn write_output(
   data: &mut cpal::Data,
   ring: &mut Ring,
   frame: &mut [f32],
-  low: usize,
+  refill: usize,
   meter: &UnderrunMeter,
 ) -> bool {
   let channels = ring.channels;
   if channels == 0 || frame.len() < channels {
     data.bytes_mut().fill(0);
-    return ring.filled < low;
+    return ring.filled < refill;
   }
   let frames = data.len() / channels;
   if frames == 0 {
     data.bytes_mut().fill(0);
-    return ring.filled < low;
+    return ring.filled < refill;
   }
   let wrote = match data.sample_format() {
     cpal::SampleFormat::F32 => {
@@ -684,7 +691,7 @@ fn write_output(
   if !wrote {
     data.bytes_mut().fill(0);
   }
-  ring.filled < low
+  ring.filled < refill
 }
 
 fn write_typed<T, F>(
@@ -864,6 +871,35 @@ fn resample(
 #[cfg(test)]
 mod tests {
   use super::{Resampler, Ring, mix, resample};
+
+  #[test]
+  fn the_device_asks_for_a_refill_with_80_ms_left() {
+    let rate = 48_000;
+    let refill = super::frames_for(rate, super::REFILL_SECONDS);
+    let mut ring = Ring::new(super::frames_for(rate, super::HIGH_SECONDS), 1);
+    ring.push(&vec![0.5; ring.capacity]);
+    let meter = super::UnderrunMeter::new();
+    let mut samples = vec![0.0f32; 480];
+    let mut callbacks = 0;
+    loop {
+      callbacks += 1;
+      let mut data = unsafe {
+        cpal::Data::from_parts(
+          samples.as_mut_ptr().cast(),
+          samples.len(),
+          cpal::SampleFormat::F32,
+        )
+      };
+      let mut frame = [0.0];
+      if super::write_output(&mut data, &mut ring, &mut frame, refill, &meter) {
+        break;
+      }
+    }
+    // Each callback takes 10 ms of the 100 ms ring.
+    assert_eq!(callbacks, 3);
+    assert_eq!(ring.filled, super::frames_for(rate, 0.07));
+    assert_eq!(meter.events.load(super::Ordering::Relaxed), 0);
+  }
 
   #[test]
   fn ring_keeps_frames_in_order() {
