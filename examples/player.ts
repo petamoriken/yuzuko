@@ -36,6 +36,8 @@ let waiting: VideoFrame[] = [];
 let clock: AudioContext | null = null;
 let origin = 0;
 let started = false;
+// End of the last scheduled slice, in media seconds.
+let audioEnd = -1;
 let prepared: ImageBitmap | null = null;
 let lastFrameAt = 0;
 
@@ -59,6 +61,28 @@ function message(error: unknown): string {
 
 function seconds(timestamp: number): number {
   return timestamp / 1_000_000;
+}
+
+// Container timestamps step by whole milliseconds, and codec delay makes
+// the first packet shorter than the step to the next one. A slice that
+// lands within 30 ms of the previous end continues from that end.
+function placeSlice(
+  at: number,
+  duration: number,
+): { start: number; skip: number } | null {
+  let start = at;
+  let skip = 0;
+  if (audioEnd >= 0 && Math.abs(at - audioEnd) < 0.03) {
+    if (at < audioEnd) {
+      skip = audioEnd - at;
+    }
+    start = audioEnd;
+  }
+  if (skip >= duration) {
+    return null;
+  }
+  audioEnd = start + duration - skip;
+  return { start, skip };
 }
 
 function resumeClock(): void {
@@ -274,7 +298,12 @@ async function main(): Promise<void> {
     return;
   }
 
-  clock = new AudioContext({ sampleRate: audioConfig.sampleRate });
+  // 48000 Hz is the Opus playback rate. The container rate is not: an Opus
+  // track can say 24000 while every packet decodes at 48000. Opening the
+  // context at that container rate underruns a 48000 Hz device and steps
+  // through those packets two samples at a time. Other PCM rates are
+  // resampled.
+  clock = new AudioContext({ sampleRate: 48_000 });
   await clock.suspend();
   if (closed) {
     void clock.close().catch(() => {});
@@ -309,13 +338,17 @@ async function main(): Promise<void> {
 
       const at = Math.max(0, seconds(data.timestamp));
       const duration = data.numberOfFrames / data.sampleRate;
+      const placed = placeSlice(at, duration);
+      if (!placed) {
+        return;
+      }
       if (!started) {
         started = true;
-        origin = context.currentTime - at;
+        origin = context.currentTime - placed.start;
       }
-      const when = origin + at;
+      const when = origin + placed.start;
       const now = context.currentTime;
-      if (when + duration <= now) {
+      if (when + duration - placed.skip <= now) {
         return;
       }
 
@@ -330,10 +363,13 @@ async function main(): Promise<void> {
         buffer.copyToChannel(samples, channel);
       }
       let startAt = when;
-      let offset = 0;
+      let offset = placed.skip;
       if (when < now) {
-        offset = now - when;
+        offset += now - when;
         startAt = now;
+      }
+      if (offset >= duration) {
+        return;
       }
 
       const source = new AudioBufferSourceNode(context, { buffer });
