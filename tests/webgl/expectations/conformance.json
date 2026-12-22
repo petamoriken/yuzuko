@@ -344,6 +344,7 @@
   "conformance/programs/program-infolog.html": true,
   "conformance/programs/use-program-crash-with-discard-in-fragment-shader.html": true,
   "conformance/reading/fbo-remains-unchanged-after-read-pixels.html": true,
+  "conformance/reading/read-pixels-pack-alignment.html": true,
   "conformance/renderbuffers/depth-renderbuffer-initialization.html": true,
   "conformance/renderbuffers/framebuffer-object-attachment.html": true,
   "conformance/renderbuffers/framebuffer-state-restoration.html": true,

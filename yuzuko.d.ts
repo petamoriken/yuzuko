@@ -21911,6 +21911,34 @@ interface WebGL2RenderingContext extends WebGLRenderingContextBase {
     size: number,
   ): void;
   /**
+   * Row 0 is the bottom of the WebGL framebuffer.
+   *
+   * `UNSIGNED_BYTE` writes a `Uint8Array` or `Uint8ClampedArray`. On WebGL 2,
+   * an integer color buffer is read with `RGBA_INTEGER` into an `Int32Array`
+   * with `INT`, or into a `Uint32Array` with `UNSIGNED_INT`.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/readPixels)
+   */
+  readPixels(
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+    format: number,
+    type: number,
+    dstData: Uint8Array | Uint8ClampedArray | Int32Array | Uint32Array,
+    dstOffset?: number,
+  ): void;
+  readPixels(
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+    format: number,
+    type: number,
+    offset: number,
+  ): void;
+  /**
    * Copies bytes from the bound `ARRAY_BUFFER`, `ELEMENT_ARRAY_BUFFER`, `UNIFORM_BUFFER`, `COPY_READ_BUFFER`, or `COPY_WRITE_BUFFER` into an `ArrayBufferView`. Any other target is `INVALID_ENUM`.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/getBufferSubData)

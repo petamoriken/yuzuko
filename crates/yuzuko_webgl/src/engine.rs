@@ -196,6 +196,9 @@ pub struct Engine {
   pub(crate) scissor_box: [i32; 4],
   pub(crate) scissor_test: bool,
   pub(crate) pack_alignment: u32,
+  pub(crate) pack_row_length: u32,
+  pub(crate) pack_skip_pixels: u32,
+  pub(crate) pack_skip_rows: u32,
   /// `UNPACK_COLORSPACE_CONVERSION_WEBGL`. `0` is `NONE`.
   pub(crate) unpack_colorspace: u32,
   /// The `ArrayBufferView` of the upload in progress. `None` for null pixels
@@ -247,11 +250,90 @@ pub struct Engine {
   readback: Option<wgpu::Buffer>,
 }
 
-/// Packed RGBA8 from `readPixels`. `inside_*` is the source rectangle that
-/// lies on the framebuffer, in pixels of the request. A zero size means every
+/// Where `readPixels` puts its rows, from the `PACK_*` store parameters.
+#[derive(Clone, Copy)]
+pub(crate) struct PackLayout {
+  /// Bytes before the first texel.
+  skip: usize,
+  /// Bytes from one row to the next.
+  stride: usize,
+  /// Bytes of one row of the request.
+  row: usize,
+}
+
+impl PackLayout {
+  /// `None` when [`Self::span`] would not fit in a `Vec`.
+  fn new(
+    width: u32,
+    height: u32,
+    pixel_bytes: u32,
+    row_length: u32,
+    skip_pixels: u32,
+    skip_rows: u32,
+    alignment: u32,
+  ) -> Option<Self> {
+    let pixel = u64::from(pixel_bytes);
+    let row = u64::from(width).checked_mul(pixel)?;
+    let pixels_per_row = if row_length > 0 { row_length } else { width };
+    let stride = align_up_u64(
+      u64::from(pixels_per_row).checked_mul(pixel)?,
+      u64::from(alignment.max(1)),
+    )?;
+    // An empty rectangle writes nothing, whatever it skips.
+    let (skip, span) = if row == 0 || height == 0 {
+      (0, 0)
+    } else {
+      let skip = u64::from(skip_rows)
+        .checked_mul(stride)?
+        .checked_add(u64::from(skip_pixels).checked_mul(pixel)?)?;
+      // The last row is not padded. `readPixels` sizes the buffer that way.
+      let span = stride
+        .checked_mul(u64::from(height - 1))?
+        .checked_add(row)?
+        .checked_add(skip)?;
+      (skip, span)
+    };
+    fits_alloc(span)?;
+    Some(Self {
+      skip: usize::try_from(skip).ok()?,
+      stride: fits_alloc(stride)?,
+      row: fits_alloc(row)?,
+    })
+  }
+
+  /// Bytes from the destination offset to the end of the last row.
+  pub(crate) fn span(&self, height: u32) -> usize {
+    if height == 0 || self.row == 0 {
+      return 0;
+    }
+    self.skip + self.stride * (height as usize - 1) + self.row
+  }
+
+  /// Destination offset and source range of each row of `inside`, a rectangle
+  /// of the request in pixels.
+  pub(crate) fn rows(
+    self,
+    inside: [u32; 4],
+    pixel_bytes: usize,
+  ) -> impl Iterator<Item = (usize, std::ops::Range<usize>)> {
+    let [x, y, width, height] = inside.map(|value| value as usize);
+    let at = x * pixel_bytes;
+    let len = width * pixel_bytes;
+    let rows = if len == 0 { 0 } else { height };
+    (y..y + rows).map(move |row| {
+      let from = row * self.row + at;
+      (self.skip + row * self.stride + at, from..from + len)
+    })
+  }
+}
+
+/// RGBA8 from `readPixels`. `inside_*` is the source rectangle that lies on
+/// the framebuffer, in pixels of the request. A zero size means every
 /// requested texel was outside.
 pub(crate) struct ReadWindow {
+  /// The whole request, tightly packed.
   pub pixels: Vec<u8>,
+  pub layout: PackLayout,
   /// 4 for `UNSIGNED_BYTE`, and 16 for four 32-bit integer channels.
   pub pixel_bytes: u32,
   pub inside_x: u32,
@@ -294,9 +376,8 @@ pub(crate) struct PackRead {
   buffer: crate::draw::BufferKey,
   offset: usize,
   plan: ReadPlan,
-  width: usize,
+  layout: PackLayout,
   pixel_bytes: usize,
-  alignment: u32,
 }
 
 pub(crate) struct ColorCopy {
@@ -367,6 +448,9 @@ impl Engine {
       scissor_box: [0, 0, width as i32, height as i32],
       scissor_test: false,
       pack_alignment: 4,
+      pack_row_length: 0,
+      pack_skip_pixels: 0,
+      pack_skip_rows: 0,
       unpack_colorspace: 0x9244,
       pixel_view: None,
       unpack_color_space: ColorSpace::Srgb,
@@ -1553,11 +1637,13 @@ impl Engine {
     format: u32,
     type_: u32,
   ) -> Result<Vec<u8>, ()> {
-    Ok(
-      self
-        .read_window(x, y, width, height, format, type_, None)?
-        .pixels,
-    )
+    let window = self.read_window(x, y, width, height, format, type_, None)?;
+    let mut packed = vec![0; window.layout.span(height as u32)];
+    let whole = [0, 0, width as u32, height as u32];
+    for (to, from) in window.layout.rows(whole, window.pixel_bytes as usize) {
+      packed[to..to + from.len()].copy_from_slice(&window.pixels[from]);
+    }
+    Ok(packed)
   }
 
   /// The checks every `readPixels` makes. `Some(Some(signed))` reads an
@@ -1592,10 +1678,39 @@ impl Engine {
       self.set_error(INVALID_VALUE);
       return None;
     }
+    // WebGL 2 §5.36: the skipped pixels and the rectangle fit in one row.
+    let per_row = match self.pack_row_length {
+      0 => width as u32,
+      length => length,
+    };
+    if u64::from(self.pack_skip_pixels) + u64::from(width as u32)
+      > u64::from(per_row)
+    {
+      self.set_error(INVALID_OPERATION);
+      return None;
+    }
     Some(integer)
   }
 
-  /// Packed RGBA8 for `readPixels`, plus the texels that lie inside the
+  /// The `PACK_*` layout of a request. `None` when it is past any buffer.
+  fn pack_layout(
+    &self,
+    width: u32,
+    height: u32,
+    pixel_bytes: u32,
+  ) -> Option<PackLayout> {
+    PackLayout::new(
+      width,
+      height,
+      pixel_bytes,
+      self.pack_row_length,
+      self.pack_skip_pixels,
+      self.pack_skip_rows,
+      self.pack_alignment,
+    )
+  }
+
+  /// RGBA8 for `readPixels`, plus the texels that lie inside the
   /// framebuffer. Outside texels in `pixels` are 0. A copy still rejects a
   /// rectangle that is not entirely inside.
   #[allow(clippy::too_many_arguments)]
@@ -1620,6 +1735,11 @@ impl Engine {
       }
       return Ok(ReadWindow {
         pixels: Vec::new(),
+        layout: PackLayout {
+          skip: 0,
+          stride: 0,
+          row: 0,
+        },
         pixel_bytes,
         inside_x: 0,
         inside_y: 0,
@@ -1629,15 +1749,17 @@ impl Engine {
     }
     let read =
       self.read_color(x, y, width, height, true, integer, byte_limit)?;
-    // `width` and `height` are non-negative here, and `pixel_bytes` is 4 or 16.
-    let row_bytes = u64::from(width as u32) * u64::from(pixel_bytes);
+    // `width` and `height` are non-negative here, and the read checked that
+    // the layout fits.
+    let Some(layout) =
+      self.pack_layout(width as u32, height as u32, pixel_bytes)
+    else {
+      self.set_error(INVALID_OPERATION);
+      return Err(());
+    };
     Ok(ReadWindow {
-      pixels: pack_rows(
-        &read.pixels,
-        row_bytes,
-        height as u32,
-        self.pack_alignment,
-      ),
+      pixels: read.pixels,
+      layout,
       pixel_bytes,
       inside_x: read.inside_x,
       inside_y: read.inside_y,
@@ -1803,7 +1925,9 @@ impl Engine {
     if width > 0 && height > 0 {
       let row_bytes = u64::from(width as u32) * u64::from(out_bytes as u32);
       let needed = if zero_outside {
-        packed_span(row_bytes, height as u32, self.pack_alignment)
+        self
+          .pack_layout(width as u32, height as u32, out_bytes as u32)
+          .map(|layout| layout.span(height as u32))
       } else {
         row_bytes
           .checked_mul(u64::from(height as u32))
@@ -1938,19 +2062,25 @@ impl Engine {
       }
       return;
     }
+    let pixel_bytes: u32 = if integer.is_some() { 16 } else { 4 };
     let limit = Some(len - offset);
     let Ok(plan) =
       self.plan_color_read(x, y, width, height, true, integer, limit)
     else {
       return;
     };
+    let Some(layout) =
+      self.pack_layout(width as u32, height as u32, pixel_bytes)
+    else {
+      self.set_error(INVALID_OPERATION);
+      return;
+    };
     self.draw.pack_reads.push(PackRead {
       buffer,
       offset,
       plan,
-      width: width as usize,
-      pixel_bytes: if integer.is_some() { 16 } else { 4 },
-      alignment: self.pack_alignment,
+      layout,
+      pixel_bytes: pixel_bytes as usize,
     });
   }
 
@@ -1971,9 +2101,8 @@ impl Engine {
         read.buffer,
         read.offset,
         &tight,
-        read.width,
+        read.layout,
         read.pixel_bytes,
-        read.alignment,
       );
     }
   }
@@ -2631,55 +2760,6 @@ fn widen_integer(
     out.extend_from_slice(&value.to_le_bytes());
   }
   out
-}
-
-/// `row_bytes` is one tight row of the result.
-fn pack_rows(
-  tight: &[u8],
-  row_bytes: u64,
-  height: u32,
-  alignment: u32,
-) -> Vec<u8> {
-  let Some(bytes) = packed_span(row_bytes, height, alignment) else {
-    return tight.to_vec();
-  };
-  let Some(row) = usize::try_from(row_bytes).ok() else {
-    return tight.to_vec();
-  };
-  let stride = align_up_u64(row_bytes, u64::from(alignment.max(1)))
-    .and_then(|stride| usize::try_from(stride).ok())
-    .unwrap_or(row);
-  if stride == row || height == 0 {
-    return tight.to_vec();
-  }
-  // The last row is not padded. `readPixels` sizes the buffer that way.
-  let mut out = vec![0u8; bytes];
-  for row_index in 0..height as usize {
-    let from = row_index * row;
-    let to = row_index * stride;
-    if from + row > tight.len() || to + row > out.len() {
-      return tight.to_vec();
-    }
-    out[to..to + row].copy_from_slice(&tight[from..from + row]);
-  }
-  out
-}
-
-/// Bytes of a `readPixels` result. Every row but the last is padded to
-/// `alignment`. `None` when that length does not fit in a `Vec`.
-fn packed_span(row_bytes: u64, height: u32, alignment: u32) -> Option<usize> {
-  if height == 0 || row_bytes == 0 {
-    return Some(0);
-  }
-  let stride = align_up_u64(row_bytes, u64::from(alignment.max(1)))?;
-  let bytes = if stride == row_bytes {
-    row_bytes.checked_mul(u64::from(height))?
-  } else {
-    stride
-      .checked_mul(u64::from(height - 1))?
-      .checked_add(row_bytes)?
-  };
-  fits_alloc(bytes)
 }
 
 fn align_up_u64(value: u64, alignment: u64) -> Option<u64> {
@@ -3988,12 +4068,19 @@ mod tests {
   }
 
   #[test]
-  fn packed_span_rejects_a_product_past_isize() {
-    assert!(packed_span(u64::from(0x7fffffffu32) * 4, 0x7fffffff, 4).is_none());
-    assert!(packed_span(1 << 62, 2, 1).is_none());
-    assert_eq!(packed_span(4, 2, 8), Some(12));
-    assert_eq!(packed_span(4, 0, 4), Some(0));
-    assert_eq!(packed_span(0, 4, 4), Some(0));
+  fn pack_layout_rejects_a_product_past_isize() {
+    let max = 0x7fffffff;
+    assert!(PackLayout::new(max, max, 4, 0, 0, 0, 4).is_none());
+    assert!(PackLayout::new(1, 1, 16, max, 0, max, 4).is_none());
+    let span = |width, height, alignment| {
+      PackLayout::new(width, height, 4, 0, 0, 0, alignment)
+        .map(|layout| layout.span(height))
+    };
+    assert_eq!(span(1, 2, 8), Some(12));
+    assert_eq!(span(1, 0, 4), Some(0));
+    assert_eq!(span(0, 4, 4), Some(0));
+    let skipped = PackLayout::new(2, 2, 4, 5, 1, 1, 8).expect("layout");
+    assert_eq!(skipped.span(2), 24 + 4 + 24 + 8);
   }
 
   #[test]

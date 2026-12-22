@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use slotmap::{Key, KeyData, SlotMap, new_key_type};
 
-use crate::engine::Engine;
+use crate::engine::{Engine, PackLayout, TightRead};
 use crate::glsl::{self, IoVar, Plan, Stage};
 
 /// Indexed `UNIFORM_BUFFER` binding points, the ES 3.0 minimum.
@@ -1006,31 +1006,30 @@ impl Engine {
     found
   }
 
-  /// Writes the texels of `read` that were inside the framebuffer, packed by
-  /// `alignment`, at `offset`.
+  /// Writes the texels of `read` that were inside the framebuffer, laid out
+  /// by `layout`, at `offset`.
   pub(crate) fn write_pack_read(
     &mut self,
     buffer: BufferKey,
     offset: usize,
-    read: &crate::engine::TightRead,
-    width: usize,
+    read: &TightRead,
+    layout: PackLayout,
     pixel_bytes: usize,
-    alignment: u32,
   ) {
     let Some(stored) = self.draw.buffers.get_mut(buffer) else {
       return;
     };
-    let row = width * pixel_bytes;
-    let stride = row.next_multiple_of(alignment.max(1) as usize);
-    let at_x = read.inside_x as usize * pixel_bytes;
-    let span = read.inside_width as usize * pixel_bytes;
-    for index in 0..read.inside_height as usize {
-      let y = read.inside_y as usize + index;
-      let from = y * row + at_x;
-      let to = offset + y * stride + at_x;
+    let inside = [
+      read.inside_x,
+      read.inside_y,
+      read.inside_width,
+      read.inside_height,
+    ];
+    for (at, from) in layout.rows(inside, pixel_bytes) {
+      let to = offset + at;
       if let (Some(target), Some(source)) = (
-        stored.bytes.get_mut(to..to + span),
-        read.pixels.get(from..from + span),
+        stored.bytes.get_mut(to..to + from.len()),
+        read.pixels.get(from),
       ) {
         target.copy_from_slice(source);
       }

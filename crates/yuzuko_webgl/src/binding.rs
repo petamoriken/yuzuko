@@ -10,7 +10,7 @@ use crate::draw::{
   ActiveInfo, FixedState, IndexedParameter, MultiDraw, StencilFace,
   UniformQuery, UniformRead,
 };
-use crate::engine::{Engine, ReadWindow};
+use crate::engine::Engine;
 use crate::fbo::AttachmentQuery;
 use crate::gl2::SamplerValue;
 use crate::host::{self, ObjectRef};
@@ -2460,64 +2460,38 @@ pub(crate) fn read_pixels(
     gl_error(id, INVALID_OPERATION);
     return Ok(());
   }
+  // WebGL 2 has a `dstOffset`, in elements of the view.
+  let dst_offset = if pack_bound.is_some() && !args.get(7).is_undefined() {
+    unsigned_offset(Some(f64::from_v8(scope, args.get(7))?))?
+  } else {
+    0
+  };
+  let (elements, element_size) = view_elements(pixels, &view);
+  if dst_offset > elements {
+    gl_error(id, INVALID_VALUE);
+    return Ok(());
+  }
+  let offset = dst_offset * element_size;
+  let limit = view.byte_length().saturating_sub(offset);
   let copied = host::with_engine(id, |engine| {
-    let align = engine.pack_alignment.max(1) as usize;
-    engine
-      .read_window(x, y, width, height, format, type_, Some(view.byte_length()))
-      .map(|window| (window, align))
+    engine.read_window(x, y, width, height, format, type_, Some(limit))
   });
-  let Some(Ok((window, align))) = copied else {
+  let Some(Ok(window)) = copied else {
     return Ok(());
   };
   if width <= 0 || height <= 0 {
     return Ok(());
   }
-  // `read_window` already applied `PACK_ALIGNMENT`. Packing those rows
-  // again reads the next row from the padding.
-  if window.pixels.len() > view.byte_length() {
-    gl_error(id, INVALID_OPERATION);
-    return Ok(());
-  }
-  let full = window.inside_x == 0
-    && window.inside_y == 0
-    && window.inside_width == width as u32
-    && window.inside_height == height as u32;
-  if full {
-    return host::write_bytes(scope, view, &window.pixels);
-  }
   // A texel outside the framebuffer is not written. The view still has to
   // be large enough for the whole rectangle.
-  if window.inside_width == 0 || window.inside_height == 0 {
-    return Ok(());
-  }
-  write_inside(scope, id, view, &window, width as usize, align)
-}
-
-/// Copy only the texels that were inside the framebuffer. `window.pixels`
-/// is already packed for the full request, and the view uses that stride.
-fn write_inside(
-  scope: &mut v8::PinScope,
-  id: u64,
-  view: v8::Local<v8::ArrayBufferView>,
-  window: &ReadWindow,
-  width: usize,
-  align: usize,
-) -> Result<(), OpError> {
-  let align = align.max(1);
-  let texel = window.pixel_bytes as usize;
-  let row = width.saturating_mul(texel);
-  let stride = row.div_ceil(align) * align;
-  let ix = window.inside_x as usize;
-  let iy = window.inside_y as usize;
-  let len = window.inside_width as usize * texel;
-  for row_i in 0..window.inside_height as usize {
-    let at = (iy + row_i) * stride + ix * texel;
-    let end = at.saturating_add(len);
-    if end > window.pixels.len() || end > view.byte_length() {
-      gl_error(id, INVALID_OPERATION);
-      return Ok(());
-    }
-    host::write_bytes_at(scope, view, at, &window.pixels[at..end])?;
+  let inside = [
+    window.inside_x,
+    window.inside_y,
+    window.inside_width,
+    window.inside_height,
+  ];
+  for (at, from) in window.layout.rows(inside, window.pixel_bytes as usize) {
+    host::write_bytes_at(scope, view, offset + at, &window.pixels[from])?;
   }
   Ok(())
 }
@@ -3238,6 +3212,9 @@ struct Snap {
   color_mask: [bool; 4],
   depth_mask: bool,
   pack_alignment: u32,
+  pack_row_length: u32,
+  pack_skip_pixels: u32,
+  pack_skip_rows: u32,
   unpack_colorspace: u32,
   flip_y: bool,
   premultiply: bool,
@@ -3297,6 +3274,9 @@ fn snapshot(id: u64) -> Option<Snap> {
     color_mask: engine.color_mask,
     depth_mask: engine.depth_mask,
     pack_alignment: engine.pack_alignment,
+    pack_row_length: engine.pack_row_length,
+    pack_skip_pixels: engine.pack_skip_pixels,
+    pack_skip_rows: engine.pack_skip_rows,
     unpack_colorspace: engine.unpack_colorspace,
     flip_y: engine.draw.flip_y,
     premultiply: engine.draw.premultiply,
@@ -3533,6 +3513,9 @@ fn parameter_state(
       number!(snap.draw_buffer.get(index).copied().unwrap_or(0))
     }
     0x0C02 if webgl2 => number!(snap.read_buffer),
+    0x0D02 if webgl2 => number!(snap.pack_row_length),
+    0x0D03 if webgl2 => number!(snap.pack_skip_rows),
+    0x0D04 if webgl2 => number!(snap.pack_skip_pixels),
     0x0CF2 if webgl2 => number!(snap.unpack_row_length),
     0x0CF3 if webgl2 => number!(snap.unpack_skip_rows),
     0x0CF4 if webgl2 => number!(snap.unpack_skip_pixels),

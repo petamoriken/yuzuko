@@ -1113,8 +1113,14 @@ impl Engine {
         self.set_unpack_u32(param, |draw| &mut draw.unpack_skip_images)
       }
       PACK_ROW_LENGTH | PACK_SKIP_PIXELS | PACK_SKIP_ROWS => {
-        if param < 0 {
+        let Ok(value) = u32::try_from(param) else {
           self.set_error(INVALID_VALUE);
+          return;
+        };
+        match pname {
+          PACK_ROW_LENGTH => self.pack_row_length = value,
+          PACK_SKIP_PIXELS => self.pack_skip_pixels = value,
+          _ => self.pack_skip_rows = value,
         }
       }
       _ => self.set_error(INVALID_ENUM),

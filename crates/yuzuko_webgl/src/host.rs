@@ -521,40 +521,6 @@ fn copy_shared(
   Ok(bytes)
 }
 
-pub(crate) fn write_bytes(
-  scope: &mut v8::PinScope,
-  view: v8::Local<v8::ArrayBufferView>,
-  bytes: &[u8],
-) -> Result<(), OpError> {
-  if view
-    .buffer(scope)
-    .is_none_or(|buffer| buffer.was_detached())
-  {
-    return Err(OpError::type_("The buffer is detached"));
-  }
-  if bytes.len() > view.byte_length() {
-    return Err(OpError::type_("The buffer is too small"));
-  }
-  if bytes.is_empty() {
-    return Ok(());
-  }
-  let data = view.data();
-  if data.is_null() {
-    return Err(OpError::type_("The buffer is detached"));
-  }
-  // Safety: `bytes.len()` is within the view. `data()` includes the view's
-  // byte offset, and `view` keeps the store alive.
-  unsafe {
-    std::ptr::copy_nonoverlapping(
-      bytes.as_ptr(),
-      data.cast::<u8>(),
-      bytes.len(),
-    );
-  }
-  Ok(())
-}
-
-/// Write `bytes` at `byte_offset` inside the view. An empty copy writes nothing.
 pub(crate) fn write_bytes_at(
   scope: &mut v8::PinScope,
   view: v8::Local<v8::ArrayBufferView>,

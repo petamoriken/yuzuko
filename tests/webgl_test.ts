@@ -6035,6 +6035,61 @@ void main() {
   },
 });
 
+Yuzuko.test("readPixels follows the pack store parameters", () => {
+  const gl = new OffscreenCanvas(2, 2).getContext("webgl2");
+  assert(gl, "webgl2");
+  gl.clearColor(0, 1, 0, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.pixelStorei(gl.PACK_ROW_LENGTH, 3);
+  gl.pixelStorei(gl.PACK_SKIP_PIXELS, 1);
+  gl.pixelStorei(gl.PACK_SKIP_ROWS, 1);
+  equal(
+    [
+      gl.getParameter(gl.PACK_ROW_LENGTH),
+      gl.getParameter(gl.PACK_SKIP_PIXELS),
+      gl.getParameter(gl.PACK_SKIP_ROWS),
+    ],
+    [3, 1, 1],
+    "parameters",
+  );
+  // One skipped row of 12 bytes and one pixel, then two rows of 8.
+  const green = [0, 255, 0, 255];
+  const zero = [0, 0, 0, 0];
+  const rows = [
+    ...zero,
+    ...zero,
+    ...zero,
+    ...zero,
+    ...green,
+    ...green,
+    ...zero,
+    ...green,
+    ...green,
+  ];
+  const view = new Uint8Array(40);
+  gl.readPixels(0, 0, 2, 2, gl.RGBA, gl.UNSIGNED_BYTE, view, 4);
+  assert(gl.getError() === gl.NO_ERROR, "view");
+  equal([...view], [...zero, ...rows], "view bytes");
+
+  gl.readPixels(0, 0, 2, 2, gl.RGBA, gl.UNSIGNED_BYTE, view, 8);
+  assert(gl.getError() === gl.INVALID_OPERATION, "too small past dstOffset");
+  gl.readPixels(0, 0, 2, 2, gl.RGBA, gl.UNSIGNED_BYTE, view, 41);
+  assert(gl.getError() === gl.INVALID_VALUE, "dstOffset past the view");
+
+  const buffer = gl.createBuffer();
+  gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buffer);
+  gl.bufferData(gl.PIXEL_PACK_BUFFER, 36, gl.STREAM_READ);
+  gl.readPixels(0, 0, 2, 2, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+  assert(gl.getError() === gl.NO_ERROR, "buffer");
+  const out = new Uint8Array(36);
+  gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, out);
+  equal([...out], rows, "buffer bytes");
+
+  gl.pixelStorei(gl.PACK_SKIP_PIXELS, 2);
+  gl.readPixels(0, 0, 2, 2, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+  assert(gl.getError() === gl.INVALID_OPERATION, "past the row length");
+});
+
 Yuzuko.test("readPixels fills a pixel pack buffer after a fence", async () => {
   const gl = new OffscreenCanvas(2, 2).getContext("webgl2");
   assert(gl, "webgl2");
