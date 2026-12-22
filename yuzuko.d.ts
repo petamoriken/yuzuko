@@ -4007,12 +4007,12 @@ declare namespace Yuzuko {
    * promise is fulfilled in the same turn.
    *
    * `query` of a name with no detail is `"granted"` only when that kind is
-   * allowed as a whole. `revoke` of a kind hides the base allow and clears
-   * session grants. A sticky deny from `--deny-*` or from `false` in
-   * `yuzuko.json` stays `"denied"`. `revoke` of one resource stores a
-   * session deny for that resource. On a process that has not installed a
-   * policy, `query` and `request` report `"granted"`, and `revoke` installs
-   * an allow-all policy with prompts off before it applies.
+   * allowed as a whole. `revoke` of a kind drops every grant of that kind.
+   * `revoke` of one resource drops each listed grant that covers it. A
+   * narrower grant stays, and a grant of the whole kind is not narrowed. A
+   * denial stays `"denied"`. On a process that has not installed a policy,
+   * `query` and `request` report `"granted"`, and `revoke` installs an
+   * allow-all policy with prompts off before it applies.
    *
    * A denied operation throws {@link errors.NotCapable}. The value is an `Error`, not a `DOMException`. A
    * scoped message is
@@ -4055,19 +4055,19 @@ declare namespace Yuzuko {
     requestSync(descriptor: PermissionDescriptor): PermissionStatus;
 
     /**
-     * Drops a session grant for `descriptor`.
+     * Drops grants for `descriptor` and reports its state afterwards.
      *
-     * A descriptor with no detail hides the base allow for that kind.
-     * A descriptor with a detail stores a session deny for that resource.
-     * A sticky deny stays denied.
+     * A descriptor with no detail drops every grant of that kind. A
+     * descriptor with a detail drops each listed grant that covers it. A
+     * grant of the whole kind is not narrowed. A denial stays denied.
      *
      * @throws {@link TypeError} for a `descriptor` that {@link Permissions.query}
      * rejects.
      */
-    revoke(descriptor: PermissionDescriptor): Promise<void>;
+    revoke(descriptor: PermissionDescriptor): Promise<PermissionStatus>;
 
     /** Synchronous {@link Permissions.revoke}. */
-    revokeSync(descriptor: PermissionDescriptor): void;
+    revokeSync(descriptor: PermissionDescriptor): PermissionStatus;
   }
 
   /** The process permission policy. See {@link Permissions}. */

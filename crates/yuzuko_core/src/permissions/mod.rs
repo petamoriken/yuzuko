@@ -557,33 +557,51 @@ impl Sandbox {
     }
   }
 
+  /// Drop grants. A denial, from a rule or from a prompt, stays.
+  ///
+  /// Without a resource this drops every grant of the kind. With one it drops
+  /// each listed grant that covers the resource, so a narrower grant and a
+  /// grant of the whole kind are left alone.
   fn revoke(&mut self, kind: Kind, detail: &Detail) -> Result<(), OpError> {
     let gate = &mut self.gates[kind as usize];
     match detail {
       Detail::Any => {
         gate.revoked = true;
         gate.session_allow_all = false;
-        gate.session_deny_all = false;
         gate.session_allow_paths.clear();
-        gate.session_deny_paths.clear();
         gate.session_allow_nets.clear();
-        gate.session_deny_nets.clear();
         gate.session_allow_names.clear();
-        gate.session_deny_names.clear();
-        Ok(())
       }
       Detail::Path(path) => {
-        record_session_paths(gate, path, PathLink::Follow, false)
+        drop_path_grants(gate, path, PathLink::Follow)?;
       }
       Detail::Entry(path) | Detail::Tree(path) => {
-        record_session_paths(gate, path, PathLink::Entry, false)
+        drop_path_grants(gate, path, PathLink::Entry)?;
       }
       Detail::Net { host, port } => {
-        record_session_net(gate, host, *port, false);
-        Ok(())
+        for form in host_forms(host) {
+          let covers = |rule: &NetRule| match port {
+            Some(port) => net_covers(rule, &form, *port),
+            None => net_host_hit(std::slice::from_ref(rule), &form),
+          };
+          gate.allow_nets.retain(|rule| !covers(rule));
+          gate.session_allow_nets.retain(|rule| !covers(rule));
+        }
       }
-      Detail::Name(name) => record_session_name(gate, kind, name, false),
+      Detail::Name(name) => {
+        let stored = session_name(kind, name)?;
+        let covers = |rule: &String| {
+          [name, &stored].iter().any(|name| match kind {
+            Kind::Env => env_covers(rule, name),
+            Kind::Run => run_covers(rule, name),
+            _ => false,
+          })
+        };
+        gate.allow_names.retain(|rule| !covers(rule));
+        gate.session_allow_names.retain(|rule| !covers(rule));
+      }
     }
+    Ok(())
   }
 
   fn grant_path(&mut self, kind: Kind, path: &Path) -> Result<(), OpError> {
@@ -1724,6 +1742,22 @@ fn session_candidates(
   let mut found = vec![lexical.clone()];
   push_canonical(&mut found, &lexical, link);
   Ok(found)
+}
+
+fn drop_path_grants(
+  gate: &mut Gate,
+  path: &Path,
+  link: PathLink,
+) -> Result<(), OpError> {
+  let candidates = session_candidates(path, link)?;
+  let covers = |grant: &PathBuf| {
+    candidates
+      .iter()
+      .any(|candidate| path_covers_with(grant, candidate, Fold::Exact))
+  };
+  gate.allow_paths.retain(|grant| !covers(grant));
+  gate.session_allow_paths.retain(|grant| !covers(grant));
+  Ok(())
 }
 
 fn record_session_paths(
@@ -2875,24 +2909,27 @@ fn revoke(
   args: v8::FunctionCallbackArguments,
   mut ret: v8::ReturnValue,
 ) {
-  if let Err(error) = descriptor(scope, args.get(0))
-    .and_then(|desc| revoke_detail(desc.kind, &desc.detail).map(|_| ()))
+  match descriptor(scope, args.get(0))
+    .and_then(|desc| revoke_detail(desc.kind, &desc.detail))
   {
-    error.throw(scope);
-    return;
+    Ok(state) => {
+      let object = state_object(scope, state);
+      ret.set(resolved(scope, object.into()));
+    }
+    Err(error) => error.throw(scope),
   }
-  ret.set(resolved(scope, v8::undefined(scope).into()));
 }
 
 fn revoke_sync(
   scope: &mut v8::PinScope,
   args: v8::FunctionCallbackArguments,
-  mut _ret: v8::ReturnValue,
+  mut ret: v8::ReturnValue,
 ) {
-  if let Err(error) = descriptor(scope, args.get(0))
-    .and_then(|desc| revoke_detail(desc.kind, &desc.detail).map(|_| ()))
+  match descriptor(scope, args.get(0))
+    .and_then(|desc| revoke_detail(desc.kind, &desc.detail))
   {
-    error.throw(scope);
+    Ok(state) => ret.set(state_object(scope, state).into()),
+    Err(error) => error.throw(scope),
   }
 }
 
@@ -3807,7 +3844,7 @@ mod tests {
         sandbox
           .classify(Kind::Run, &Detail::Name("./tool".to_string()))
           .unwrap(),
-        State::Denied
+        State::Prompt
       );
     }
     {
@@ -3871,6 +3908,96 @@ mod tests {
       );
     }
     let _ = std::fs::remove_dir_all(&root);
+  }
+
+  fn scoped(kind: &str, values: &[&str]) -> Sandbox {
+    let mut spec = PermissionSpec::default();
+    spec
+      .allow(kind, Some(values.iter().map(|v| v.to_string()).collect()))
+      .unwrap();
+    Sandbox::compile(&spec, &std::env::temp_dir()).unwrap()
+  }
+
+  fn env(name: &str) -> Detail {
+    Detail::Name(name.to_string())
+  }
+
+  fn net(host: &str, port: Option<u16>) -> Detail {
+    Detail::Net {
+      host: host.to_string(),
+      port,
+    }
+  }
+
+  // The expected states are the ones Deno 2.9 reports.
+  #[test]
+  fn revoke_of_one_grant_returns_it_to_prompt() {
+    let mut sandbox = scoped("env", &["FOO", "BAR"]);
+    sandbox.revoke(Kind::Env, &env("FOO")).unwrap();
+    let state = |name| sandbox.classify(Kind::Env, &env(name)).unwrap();
+    assert_eq!(state("FOO"), State::Prompt);
+    assert_eq!(state("BAR"), State::Granted);
+  }
+
+  #[test]
+  fn revoke_removes_the_grant_that_covers_the_resource() {
+    let mut sandbox = scoped("env", &["FOO*"]);
+    sandbox.revoke(Kind::Env, &env("FOOBAR")).unwrap();
+    assert_eq!(
+      sandbox.classify(Kind::Env, &env("FOO")).unwrap(),
+      State::Prompt
+    );
+
+    let mut sandbox = scoped("net", &["example.com"]);
+    sandbox
+      .revoke(Kind::Net, &net("example.com", Some(443)))
+      .unwrap();
+    assert_eq!(
+      sandbox
+        .classify(Kind::Net, &net("example.com", None))
+        .unwrap(),
+      State::Prompt
+    );
+  }
+
+  #[test]
+  fn revoke_keeps_a_grant_narrower_than_the_resource() {
+    let mut sandbox = scoped("net", &["example.com:443"]);
+    sandbox
+      .revoke(Kind::Net, &net("example.com", None))
+      .unwrap();
+    assert_eq!(
+      sandbox
+        .classify(Kind::Net, &net("example.com", Some(443)))
+        .unwrap(),
+      State::Granted
+    );
+  }
+
+  #[test]
+  fn revoke_of_one_resource_does_not_narrow_a_whole_grant() {
+    let spec = PermissionSpec::allow_all();
+    let mut sandbox = Sandbox::compile(&spec, Path::new("/")).unwrap();
+    sandbox.revoke(Kind::Env, &env("FOO")).unwrap();
+    assert_eq!(
+      sandbox.classify(Kind::Env, &env("FOO")).unwrap(),
+      State::Granted
+    );
+  }
+
+  #[test]
+  fn revoke_does_not_clear_a_prompt_denial() {
+    for detail in [env("FOO"), Detail::Any] {
+      let mut sandbox = scoped("env", &["BAR"]);
+      sandbox
+        .remember(Kind::Env, &env("FOO"), Answer::Deny)
+        .unwrap();
+      sandbox.revoke(Kind::Env, &detail).unwrap();
+      assert_eq!(
+        sandbox.classify(Kind::Env, &env("FOO")).unwrap(),
+        State::Denied
+      );
+    }
   }
 
   #[test]
