@@ -4600,7 +4600,7 @@ Its `href` is the getter captured from `URL.prototype` when the realm is install
 
 For a packaged app, the process current directory is the directory from which the user launched the app. `Yuzuko.chdir` may name a directory inside the bundle and does not modify the bundle. A write through a `file:` URL under `import.meta.url` is inside the bundle and fails. A save file is an absolute path outside the bundle.
 
-A synchronous call blocks the calling thread, including the main event loop. An asynchronous call runs the operating-system call on the process-wide host pool of 8 threads and settles the promise on that realm's event loop. A bad argument throws `TypeError` before the call. An operating-system failure rejects the promise, or throws from the synchronous form.
+A synchronous call blocks the calling thread, including the main event loop. An asynchronous call runs the operating-system call on the process-wide host pool and settles the promise on that realm's event loop. A bad argument throws `TypeError` before the call. An operating-system failure rejects the promise, or throws from the synchronous form.
 
 ### File-system functions
 
@@ -4697,7 +4697,7 @@ The path form follows the final symlink. `FsFile.utime` uses the open descriptor
 
 `lock` and `lockSync` take an optional exclusive flag. An omitted or `undefined` flag is a shared lock. A present value uses `ToBoolean`, so `null` is shared. A conversion that throws rejects or throws `The lock mode could not be read.` The lock is advisory and covers the whole file.
 
-The asynchronous form waits on a background thread. `tryLock` and `tryLockSync` return a boolean and do not wait.
+The asynchronous form waits on a background thread, and the other methods of the file do not wait with it. A `close` during that wait does not wait either; the `lock` rejects once the operating system grants the lock, which is then released. `tryLock` and `tryLockSync` return a boolean and do not wait.
 
 A closed file throws `BadResource` with `The file is closed.` On Unix the lock is per process, so a second lock in the same process succeeds. On Windows a lock is per handle. Unlocking a file that is not locked succeeds on Unix. On Windows that unlock throws a plain `Error`.
 
@@ -6803,11 +6803,11 @@ The main realm's isolate stays on the main thread. A dedicated worker runs on it
 
 There is one V8 platform per process. Posting a foreground task always hits the waker. Timer delays do not spawn an OS thread per timer.
 
-Asynchronous file, socket, DNS, TLS, child-process, and HTTP server calls share one process-wide pool of 8 threads. Waiting for a child to exit runs on its own thread and does not hold a pool thread, so a write to that child's standard input can run while the child is still alive.
+Asynchronous file, socket, DNS, TLS, child-process, and HTTP server calls share one process-wide pool of up to 512 threads. The pool starts a thread when none is idle, and an idle thread exits after 10 seconds. Waiting for a child to exit runs on its own thread and does not hold a pool thread, so a write to that child's standard input can run while the child is still alive.
 
 A TCP or TLS read, write, or accept, an HTTP accept or response write, or a datagram send or receive that has nothing to do yet returns its pool thread and tries again about 50 ms later. That wait does not occupy a pool thread, so other file, DNS, and socket work still runs.
 
-A connect, a TLS handshake, a DNS lookup, a file call, and any other call that blocks in the operating system holds its pool thread until it returns. Further calls wait until a pool thread is free. The promise still settles on that realm's event loop. A call the pool cannot accept rejects, and its work does not run.
+A connect, a TLS handshake, a DNS lookup, a file call, and any other call that blocks in the operating system holds its pool thread until it returns. Further calls wait only while 512 threads are busy. The promise still settles on that realm's event loop. A call the pool cannot accept rejects, and its work does not run.
 
 `watchFs`, workers, and image decoding keep their own threads.
 

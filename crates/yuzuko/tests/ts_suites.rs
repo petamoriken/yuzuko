@@ -56,6 +56,12 @@ fn build() {
 
 #[test]
 #[cfg(feature = "fs")]
+fn job_pool() {
+  simple("runtime/job_pool_test.ts", 2);
+}
+
+#[test]
+#[cfg(feature = "fs")]
 fn frozen_records() {
   simple("runtime/frozen_records_test.ts", 5);
 }

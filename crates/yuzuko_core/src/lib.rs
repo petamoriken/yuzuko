@@ -77,7 +77,8 @@ pub use event_loop::idle::{
   set_idle_hooks,
 };
 pub use event_loop::jobs::{
-  Listen, enqueue, enqueue_preferred, listen, pending as jobs_pending, spawn,
+  Listen, enqueue, enqueue_preferred, listen, offload, pending as jobs_pending,
+  spawn,
 };
 pub use event_loop::timers::{
   cancel_host, referenced_timeouts, schedule_animation_callback,

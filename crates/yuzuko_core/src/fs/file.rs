@@ -118,6 +118,20 @@ fn lock_map<T>(
   body(file)
 }
 
+/// Waits for the lock on a clone of the descriptor, which shares the lock.
+///
+/// The file mutex is not held during the wait, so the other methods of this
+/// file do not wait with it. When `close` runs first, dropping the clone
+/// releases the lock.
+fn lock_waiting(
+  inner: &Mutex<Option<File>>,
+  exclusive: bool,
+) -> Result<(), FsError> {
+  let file = clone_open(inner)?;
+  io::lock_file(&file, exclusive)?;
+  clone_open(inner).map(drop)
+}
+
 fn clone_open(inner: &Mutex<Option<File>>) -> Result<File, FsError> {
   let guard = inner.lock().unwrap_or_else(|error| error.into_inner());
   let Some(file) = guard.as_ref() else {
@@ -347,7 +361,7 @@ impl FsFile {
     let inner = Arc::clone(&self.inner);
     settle!(
       scope,
-      move || lock_map(&inner, |file| io::lock_file(file, exclusive)),
+      move || lock_waiting(&inner, exclusive),
       |scope, resolver, result| {
         super::complete(scope, resolver, result, value::undefined_value)
       }
