@@ -3750,7 +3750,7 @@ A packet that does not decode reports `EncodingError` and closes the decoder. An
 
 `vp8`, `flac`, `mp3`, and every other codec string are not supported.
 
-An unsupported configuration does not throw from `configure`. The decoder's `state` becomes `"closed"` before `configure` returns, and `error` is called with `NotSupportedError` as a microtask. `flush` called in that turn rejects with the same `NotSupportedError`.
+An unsupported configuration does not throw from `configure`. When the codec string or the configuration is one the runtime never accepts, the decoder's `state` becomes `"closed"` before `configure` returns, and `error` is called with `NotSupportedError` as a microtask. A configuration that only opening the codec can reject leaves the `state` `"configured"` until a later task, which closes the decoder and calls `error` with `NotSupportedError`. Either way a `flush` called in the same turn as `configure` rejects with that error.
 
 An empty codec, a missing required member, a detached `description`, or a zero `codedWidth`, `codedHeight`, `displayAspectWidth`, `displayAspectHeight`, `sampleRate`, or `numberOfChannels` throws `TypeError` from `configure`.
 
@@ -3780,9 +3780,9 @@ A key chunk is required after construction, `configure`, `reset`, and `flush`. `
 
 `decode` of a delta chunk then throws `DataError` and leaves the decoder configured. The check uses the chunk's `type` and does not inspect the bitstream.
 
-Queued chunks start in a microtask. That turn runs for a few milliseconds and then continues on a later turn, so an animation frame and audio rendering can run between chunks.
+Each configured decoder has its own thread, which opens the codec, decodes, and flushes, so the event loop keeps running. Queued chunks start in a microtask, and are decoded one at a time in order. `reset`, `close`, and `configure` do not wait for the chunk being decoded, and drop its result.
 
-`output` is called as each picture is produced. A script that assigns `output` before the first microtask sees each picture that turn produces. A picture that is still queued arrives on a later turn. A sample the hardware decoder rejects closes the decoder, calls `error` with `EncodingError`, and rejects an in-flight `flush` with that same error.
+`output` is called as each picture is produced, in a later task than the `decode` that queued its chunk. A sample the hardware decoder rejects closes the decoder, calls `error` with `EncodingError`, and rejects an in-flight `flush` with that same error.
 
 `flush` returns a promise that settles after the queued chunks have been processed. When the decoder is not configured, including when it is closed, `flush` does not throw: the promise rejects `InvalidStateError`. `reset` and `close` reject an in-flight `flush` with `AbortError`, drop queued chunks, and set `decodeQueueSize` to 0. `configure` does that same reset before opening the new configuration.
 
@@ -3792,7 +3792,7 @@ Queued chunks start in a microtask. That turn runs for a few milliseconds and th
 
 It decreases when a chunk is taken for decoding, and that decrease dispatches a trusted `dequeue` event. The event does not bubble and is not cancelable. `ondequeue` is the handler for that event. `reset`, `close`, and `configure` that drop a non-empty queue set the size to 0 and dispatch one event.
 
-`output` and `error` run on the turn that decodes the chunk. That turn starts as a microtask, and a queue that outlasts a few milliseconds continues on a later turn.
+`configure`, `decode`, and `flush` use the decoder's own thread as `VideoDecoder` does. `output` and `error` run in a later task than the `decode` that queued the chunk.
 
 `flush` returns a promise that settles after the queued chunks have been processed. When the decoder is not configured, including when it is closed by `close()`, `flush` rejects `InvalidStateError` and does not throw. `reset` and `close` reject an in-flight `flush` with `AbortError`. `AudioDecoder` does not throw `DataError`.
 

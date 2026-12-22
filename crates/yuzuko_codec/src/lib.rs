@@ -14,6 +14,7 @@ mod source;
 mod store;
 mod video;
 mod webm;
+mod worker;
 
 use std::sync::Once;
 

@@ -6,11 +6,7 @@
   "webcodecs/audio-data.any.js": true,
   "webcodecs/audio-data.crossOriginIsolated.https.any.js": true,
   "webcodecs/audio-decoder.crossOriginIsolated.https.any.js": true,
-  "webcodecs/audio-decoder.https.any.js": {
-    "expectedFailures": [
-      "reset() aborts in-flight failing configure() and allows reconfiguration"
-    ]
-  },
+  "webcodecs/audio-decoder.https.any.js": true,
   "webcodecs/audio-encoder-aac-description.html": {
     "ignore": "AudioEncoder and VideoEncoder are absent."
   },

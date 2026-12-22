@@ -2,9 +2,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use yuzuko_core::op::{
   Js, New, OpError, host_ref, new_dom_exception, traced, traced_local,
@@ -24,6 +22,7 @@ use crate::video::backend::{
 use crate::video::layout::{
   FrameColor, FrameData, frame_from_av1, frame_from_raster, frame_from_vp9,
 };
+use crate::worker::Worker;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum State {
@@ -589,29 +588,9 @@ struct StoredError {
   message: String,
 }
 
-/// One decoder turn. A hardware frame is already most of this. The rest of
-/// the queue waits so an animation frame and the audio pump can run.
-const PUMP_BUDGET: Duration = Duration::from_millis(4);
-
-enum PumpStep {
-  Run,
-  Yield,
-  Done,
-}
-
 struct ScheduledPump {
   object: v8::Global<v8::Object>,
   generation: u64,
-}
-
-fn pump_step(started: Instant, pending: bool) -> PumpStep {
-  if !pending {
-    PumpStep::Done
-  } else if started.elapsed() >= PUMP_BUDGET {
-    PumpStep::Yield
-  } else {
-    PumpStep::Run
-  }
 }
 
 #[repr(C)]
@@ -620,7 +599,8 @@ pub struct VideoDecoder {
   state: Cell<State>,
   output: RefCell<Option<v8::TracedReference<v8::Function>>>,
   error: RefCell<Option<v8::TracedReference<v8::Function>>>,
-  backend: RefCell<Option<VideoBackend>>,
+  /// The thread that holds the codec session of this configuration.
+  worker: RefCell<Option<Worker<VideoBackend>>>,
   /// Timestamp and duration of each decoded chunk whose frame has not come
   /// out yet. A hardware decoder may hold a frame until `flush`, and it
   /// outputs frames in presentation order, so each frame takes the earliest.
@@ -636,9 +616,8 @@ pub struct VideoDecoder {
   generation: Cell<u64>,
   /// A microtask or a job is already going to drain the queue.
   scheduled: Cell<bool>,
-  /// Token of the job that continues a queue the last turn did not finish.
-  /// Zero means that job was dropped or has started.
-  continuation: Cell<u64>,
+  /// A call is running on the worker. The next message waits for it.
+  busy: Cell<bool>,
   close_error: RefCell<Option<StoredError>>,
   /// `VideoDecoderConfig.rotation`, applied to each output frame.
   rotation: Cell<u16>,
@@ -682,7 +661,7 @@ impl VideoDecoder {
       state: Cell::new(State::Unconfigured),
       output: RefCell::new(Some(traced(scope, output))),
       error: RefCell::new(Some(traced(scope, error))),
-      backend: RefCell::new(None),
+      worker: RefCell::new(None),
       pending: RefCell::new(Vec::new()),
       queue: RefCell::new(VecDeque::new()),
       queue_size: Cell::new(0),
@@ -691,7 +670,7 @@ impl VideoDecoder {
       flush_ids: Cell::new(0),
       generation: Cell::new(0),
       scheduled: Cell::new(false),
-      continuation: Cell::new(0),
+      busy: Cell::new(false),
       close_error: RefCell::new(None),
       rotation: Cell::new(0),
       flip: Cell::new(false),
@@ -739,7 +718,7 @@ impl VideoDecoder {
     }
     self.close_error.borrow_mut().take();
     self.key_required.set(true);
-    *self.backend.borrow_mut() = None;
+    *self.worker.borrow_mut() = None;
     let Some(config) = video_open_config(&checked) else {
       self.reject_config(
         scope,
@@ -748,25 +727,32 @@ impl VideoDecoder {
       );
       return Ok(());
     };
-    let opened = catch_unwind(AssertUnwindSafe(|| VideoBackend::open(config)));
-    match opened {
-      Ok(Ok(backend)) => {
-        *self.backend.borrow_mut() = Some(backend);
-        self.rotation.set(checked.rotation);
-        self.flip.set(checked.flip);
-        self.state.set(State::Configured);
-        Ok(())
-      }
-      Ok(Err(DecodeError::Panic)) | Err(_) => {
-        self.reset_backend();
-        Err(panicked())
-      }
-      Ok(Err(error)) => {
-        let (name, message) = config_exception(error);
-        self.reject_config(scope, name, message);
-        Ok(())
-      }
-    }
+    let Some(worker) = Worker::<VideoBackend>::start() else {
+      return Err(panicked());
+    };
+    self.rotation.set(checked.rotation);
+    self.flip.set(checked.flip);
+    self.state.set(State::Configured);
+    // The session opens on the worker. Later calls wait behind it.
+    self.busy.set(true);
+    self.scheduled.set(true);
+    let generation = self.generation.get();
+    let object = v8::Global::new(scope, this);
+    worker.call(
+      move |backend| {
+        VideoBackend::open(config).map(|open| {
+          *backend = Some(open);
+        })
+      },
+      move |scope, result| {
+        let object = v8::Local::new(scope, &object);
+        if let Some(host) = unsafe { host_ref::<VideoDecoder>(scope, object) } {
+          host.get().opened(scope, object, generation, result);
+        }
+      },
+    );
+    *self.worker.borrow_mut() = Some(worker);
+    Ok(())
   }
 
   fn decode(
@@ -885,7 +871,7 @@ impl VideoDecoder {
 
   fn reset_backend(&self) {
     self.pending.borrow_mut().clear();
-    *self.backend.borrow_mut() = None;
+    *self.worker.borrow_mut() = None;
     if self.state.get() != State::Closed {
       self.state.set(State::Unconfigured);
     }
@@ -893,7 +879,7 @@ impl VideoDecoder {
 
   fn shutdown(&self) {
     self.pending.borrow_mut().clear();
-    *self.backend.borrow_mut() = None;
+    *self.worker.borrow_mut() = None;
     self.state.set(State::Closed);
   }
 
@@ -930,28 +916,11 @@ impl VideoDecoder {
     scope.enqueue_microtask(function);
   }
 
+  /// Forgets the call that is running. Its result belongs to an older
+  /// generation and is ignored.
   fn stop_pump(&self) {
-    // The queued job cannot be cancelled. Clearing the token makes it return
-    // without draining, and a later `decode` may schedule a new pump.
-    self.continuation.set(0);
+    self.busy.set(false);
     self.scheduled.set(false);
-  }
-
-  /// Keep `scheduled` set so `decode` from `output` does not start a second
-  /// pump. The continuation is a job, so a due animation frame runs before
-  /// it. A host timer would run before that frame and before the audio refill.
-  fn arm_continuation(
-    &self,
-    scope: &mut v8::PinScope,
-    this: v8::Local<v8::Object>,
-    generation: u64,
-  ) {
-    let token = self.continuation.get().wrapping_add(1).max(1);
-    self.continuation.set(token);
-    let object = v8::Global::new(scope, this);
-    yuzuko_core::enqueue(move |scope| {
-      resume_video(scope, object, generation, token);
-    });
   }
 
   /// Drop queued chunks and reject every in-flight `flush` with `AbortError`.
@@ -993,28 +962,17 @@ impl VideoDecoder {
     yuzuko_dom::dispatch_trusted_event(scope, this, "dequeue");
   }
 
+  /// Sends the next queued message to the worker. Its result continues the
+  /// queue, so outputs keep the order of the chunks.
   fn process(&self, scope: &mut v8::PinScope, this: v8::Local<v8::Object>) {
     let generation = self.generation.get();
-    let started = Instant::now();
-    loop {
+    while !self.busy.get() {
       if self.generation.get() != generation {
         return;
       }
       if self.state.get() == State::Closed {
         self.stop_pump();
         return;
-      }
-      let step = pump_step(started, !self.queue.borrow().is_empty());
-      match step {
-        PumpStep::Done => {
-          self.scheduled.set(false);
-          return;
-        }
-        PumpStep::Yield => {
-          self.arm_continuation(scope, this, generation);
-          return;
-        }
-        PumpStep::Run => {}
       }
       let message = self.queue.borrow_mut().pop_front();
       let Some(message) = message else {
@@ -1029,77 +987,126 @@ impl VideoDecoder {
           {
             return;
           }
-          if !self.decode_chunk(scope, this, chunk) {
-            return;
-          }
+          let bytes = chunk.bytes.to_vec();
+          let timing = Some((chunk.timestamp, chunk.duration));
+          self.call(scope, this, timing, None, move |backend| {
+            backend.decode(&bytes)
+          });
         }
         VideoControl::Flush(id) => {
-          if !self.finish_flush(scope, this, id) {
-            return;
+          if self.flush_live(id) {
+            self.call(scope, this, None, Some(id), VideoBackend::flush);
           }
         }
       }
     }
   }
 
-  /// `false` stops the pump. A decode error has already closed the decoder.
-  fn decode_chunk(
+  fn call(
     &self,
     scope: &mut v8::PinScope,
     this: v8::Local<v8::Object>,
-    chunk: QueuedVideoChunk,
-  ) -> bool {
-    match self.pull_decode(&chunk.bytes) {
-      Ok(frames) => {
-        self
-          .pending
-          .borrow_mut()
-          .push((chunk.timestamp, chunk.duration));
-        for picture in frames {
-          let (timestamp, duration) = self.next_timing();
-          if !self.emit_now(scope, this, picture, timestamp, duration) {
-            return false;
-          }
+    timing: Option<(f64, Option<f64>)>,
+    flush: Option<u64>,
+    work: impl FnOnce(&mut VideoBackend) -> Result<Vec<Picture>, DecodeError>
+    + Send
+    + 'static,
+  ) {
+    let worker = self.worker.borrow();
+    let Some(worker) = worker.as_ref() else {
+      return;
+    };
+    self.busy.set(true);
+    let generation = self.generation.get();
+    let object = v8::Global::new(scope, this);
+    worker.call(
+      move |backend| match backend.as_mut() {
+        Some(backend) => work(backend),
+        None => Err(DecodeError::Rejected),
+      },
+      move |scope, result| {
+        let object = v8::Local::new(scope, &object);
+        if let Some(host) = unsafe { host_ref::<VideoDecoder>(scope, object) } {
+          let result = result.unwrap_or(Err(DecodeError::Panic));
+          host
+            .get()
+            .finished(scope, object, generation, timing, flush, result);
         }
-        true
+      },
+    );
+  }
+
+  fn opened(
+    &self,
+    scope: &mut v8::PinScope,
+    this: v8::Local<v8::Object>,
+    generation: u64,
+    result: Option<Result<(), DecodeError>>,
+  ) {
+    if self.generation.get() != generation {
+      return;
+    }
+    self.busy.set(false);
+    match result.unwrap_or(Err(DecodeError::Panic)) {
+      Ok(()) => self.process(scope, this),
+      Err(DecodeError::Panic) => {
+        self.fail_decode(scope, this, &DecodeError::Panic);
       }
       Err(error) => {
-        self.fail_decode(scope, this, &error);
-        false
+        let (name, message) = config_exception(error);
+        match dom_value(scope, name, &message) {
+          Ok(value) => {
+            let value = v8::Global::new(scope, value);
+            self.fail_closed(scope, value, Some(this));
+          }
+          Err(_) => {
+            self.stop_pump();
+            self.shutdown();
+          }
+        }
       }
     }
   }
 
-  /// `false` stops the pump, including when `reset` ran inside `output`.
-  fn finish_flush(
+  /// A decode or a flush came back from the worker.
+  fn finished(
     &self,
     scope: &mut v8::PinScope,
     this: v8::Local<v8::Object>,
-    id: u64,
-  ) -> bool {
-    if !self.flush_live(id) {
-      return true;
+    generation: u64,
+    timing: Option<(f64, Option<f64>)>,
+    flush: Option<u64>,
+    result: Result<Vec<Picture>, DecodeError>,
+  ) {
+    if self.generation.get() != generation {
+      return;
     }
-    let generation = self.generation.get();
-    let frames = match self.pull_flush() {
+    self.busy.set(false);
+    let frames = match result {
       Ok(frames) => frames,
       Err(error) => {
         self.fail_decode(scope, this, &error);
-        return false;
+        return;
       }
     };
+    if let Some(timing) = timing {
+      self.pending.borrow_mut().push(timing);
+    }
     for picture in frames {
       let (timestamp, duration) = self.next_timing();
       if !self.emit_now(scope, this, picture, timestamp, duration) {
-        return false;
+        // `reset` in `output` leaves a queue that its own pump drains.
+        return;
       }
     }
-    if self.generation.get() != generation || !self.flush_live(id) {
-      return false;
+    if let Some(id) = flush {
+      if !self.flush_live(id) {
+        return;
+      }
+      self.pending.borrow_mut().clear();
+      self.resolve_flush(scope, id);
     }
-    self.pending.borrow_mut().clear();
-    self.resolve_flush(scope, id);
-    true
+    self.process(scope, this);
   }
 
   fn flush_live(&self, id: u64) -> bool {
@@ -1122,28 +1129,6 @@ impl VideoDecoder {
     };
     let value: v8::Local<v8::Value> = v8::undefined(scope).into();
     resolver.resolve(scope, value);
-  }
-
-  fn pull_decode(&self, bytes: &[u8]) -> Result<Vec<Picture>, DecodeError> {
-    let mut guard = self.backend.borrow_mut();
-    let Some(backend) = guard.as_mut() else {
-      return Err(DecodeError::Rejected);
-    };
-    match catch_unwind(AssertUnwindSafe(|| backend.decode(bytes))) {
-      Ok(result) => result,
-      Err(_) => Err(DecodeError::Panic),
-    }
-  }
-
-  fn pull_flush(&self) -> Result<Vec<Picture>, DecodeError> {
-    let mut guard = self.backend.borrow_mut();
-    let Some(backend) = guard.as_mut() else {
-      return Err(DecodeError::Rejected);
-    };
-    match catch_unwind(AssertUnwindSafe(|| backend.flush())) {
-      Ok(result) => result,
-      Err(_) => Err(DecodeError::Panic),
-    }
   }
 
   /// Calls `output` now, so `reset` inside it can drop the rest of the queue.
@@ -1282,28 +1267,6 @@ fn pump_video(
   };
   let decoder = host.get();
   if decoder.generation.get() != pump.generation {
-    return;
-  }
-  decoder.process(scope, object);
-}
-
-fn resume_video(
-  scope: &mut v8::PinScope,
-  object: v8::Global<v8::Object>,
-  generation: u64,
-  token: u64,
-) {
-  let object = v8::Local::new(scope, &object);
-  let Some(host) = (unsafe { host_ref::<VideoDecoder>(scope, object) }) else {
-    return;
-  };
-  let decoder = host.get();
-  // `reset` or `close` dropped this continuation. Do not drain the new queue.
-  if decoder.continuation.get() != token {
-    return;
-  }
-  decoder.continuation.set(0);
-  if decoder.generation.get() != generation {
     return;
   }
   decoder.process(scope, object);
@@ -1601,7 +1564,8 @@ pub struct AudioDecoder {
   state: Cell<State>,
   output: RefCell<Option<v8::TracedReference<v8::Function>>>,
   error: RefCell<Option<v8::TracedReference<v8::Function>>>,
-  backend: RefCell<Option<AudioBackend>>,
+  /// The thread that holds the codec of this configuration.
+  worker: RefCell<Option<Worker<AudioBackend>>>,
   queue: RefCell<VecDeque<AudioControl>>,
   queue_size: Cell<u32>,
   flushes: RefCell<VecDeque<FlushWait>>,
@@ -1609,9 +1573,8 @@ pub struct AudioDecoder {
   generation: Cell<u64>,
   /// A microtask or a job is already going to drain the queue.
   scheduled: Cell<bool>,
-  /// Token of the job that continues a queue the last turn did not finish.
-  /// Zero means that job was dropped or has started.
-  continuation: Cell<u64>,
+  /// A call is running on the worker. The next message waits for it.
+  busy: Cell<bool>,
   close_error: RefCell<Option<StoredError>>,
 }
 
@@ -1651,14 +1614,14 @@ impl AudioDecoder {
       state: Cell::new(State::Unconfigured),
       output: RefCell::new(Some(traced(scope, output))),
       error: RefCell::new(Some(traced(scope, error))),
-      backend: RefCell::new(None),
+      worker: RefCell::new(None),
       queue: RefCell::new(VecDeque::new()),
       queue_size: Cell::new(0),
       flushes: RefCell::new(VecDeque::new()),
       flush_ids: Cell::new(0),
       generation: Cell::new(0),
       scheduled: Cell::new(false),
-      continuation: Cell::new(0),
+      busy: Cell::new(false),
       close_error: RefCell::new(None),
     })
   }
@@ -1703,7 +1666,7 @@ impl AudioDecoder {
       return Err(decoder_closed());
     }
     self.close_error.borrow_mut().take();
-    *self.backend.borrow_mut() = None;
+    *self.worker.borrow_mut() = None;
     let Some(codec) = audio_codec(&checked.codec) else {
       self.reject_config(
         scope,
@@ -1713,25 +1676,31 @@ impl AudioDecoder {
       return Ok(());
     };
     let description = checked.description.clone().unwrap_or_default();
-    let opened = catch_unwind(AssertUnwindSafe(|| {
-      AudioBackend::open(codec, &description, checked.rate, checked.channels)
-    }));
-    match opened {
-      Ok(Ok(backend)) => {
-        *self.backend.borrow_mut() = Some(backend);
-        self.state.set(State::Configured);
-        Ok(())
-      }
-      Ok(Err(DecodeError::Panic)) | Err(_) => {
-        self.reset_backend();
-        Err(panicked())
-      }
-      Ok(Err(error)) => {
-        let (name, message) = config_exception(error);
-        self.reject_config(scope, name, message);
-        Ok(())
-      }
-    }
+    let Some(worker) = Worker::<AudioBackend>::start() else {
+      return Err(panicked());
+    };
+    self.state.set(State::Configured);
+    // The codec opens on the worker. Later calls wait behind it.
+    self.busy.set(true);
+    self.scheduled.set(true);
+    let generation = self.generation.get();
+    let object = v8::Global::new(scope, this);
+    let (rate, channels) = (checked.rate, checked.channels);
+    worker.call(
+      move |backend| {
+        AudioBackend::open(codec, &description, rate, channels).map(|open| {
+          *backend = Some(open);
+        })
+      },
+      move |scope, result| {
+        let object = v8::Local::new(scope, &object);
+        if let Some(host) = unsafe { host_ref::<AudioDecoder>(scope, object) } {
+          host.get().opened(scope, object, generation, result);
+        }
+      },
+    );
+    *self.worker.borrow_mut() = Some(worker);
+    Ok(())
   }
 
   fn decode(
@@ -1824,14 +1793,14 @@ impl AudioDecoder {
   }
 
   fn reset_backend(&self) {
-    *self.backend.borrow_mut() = None;
+    *self.worker.borrow_mut() = None;
     if self.state.get() != State::Closed {
       self.state.set(State::Unconfigured);
     }
   }
 
   fn shutdown(&self) {
-    *self.backend.borrow_mut() = None;
+    *self.worker.borrow_mut() = None;
     self.state.set(State::Closed);
   }
 
@@ -1866,28 +1835,11 @@ impl AudioDecoder {
     scope.enqueue_microtask(function);
   }
 
+  /// Forgets the call that is running. Its result belongs to an older
+  /// generation and is ignored.
   fn stop_pump(&self) {
-    // The queued job cannot be cancelled. Clearing the token makes it return
-    // without draining, and a later `decode` may schedule a new pump.
-    self.continuation.set(0);
+    self.busy.set(false);
     self.scheduled.set(false);
-  }
-
-  /// Keep `scheduled` set so `decode` from `output` does not start a second
-  /// pump. The continuation is a job, so a due animation frame runs before
-  /// it. A host timer would run before that frame and before the audio refill.
-  fn arm_continuation(
-    &self,
-    scope: &mut v8::PinScope,
-    this: v8::Local<v8::Object>,
-    generation: u64,
-  ) {
-    let token = self.continuation.get().wrapping_add(1).max(1);
-    self.continuation.set(token);
-    let object = v8::Global::new(scope, this);
-    yuzuko_core::enqueue(move |scope| {
-      resume_audio(scope, object, generation, token);
-    });
   }
 
   fn abort_work(&self, scope: &mut v8::PinScope, this: v8::Local<v8::Object>) {
@@ -1927,28 +1879,17 @@ impl AudioDecoder {
     yuzuko_dom::dispatch_trusted_event(scope, this, "dequeue");
   }
 
+  /// Sends the next queued message to the worker. Its result continues the
+  /// queue, so outputs keep the order of the chunks.
   fn process(&self, scope: &mut v8::PinScope, this: v8::Local<v8::Object>) {
     let generation = self.generation.get();
-    let started = Instant::now();
-    loop {
+    while !self.busy.get() {
       if self.generation.get() != generation {
         return;
       }
       if self.state.get() == State::Closed {
         self.stop_pump();
         return;
-      }
-      let step = pump_step(started, !self.queue.borrow().is_empty());
-      match step {
-        PumpStep::Done => {
-          self.scheduled.set(false);
-          return;
-        }
-        PumpStep::Yield => {
-          self.arm_continuation(scope, this, generation);
-          return;
-        }
-        PumpStep::Run => {}
       }
       let message = self.queue.borrow_mut().pop_front();
       let Some(message) = message else {
@@ -1963,60 +1904,117 @@ impl AudioDecoder {
           {
             return;
           }
-          if !self.decode_chunk(scope, this, chunk) {
-            return;
-          }
+          let bytes = chunk.bytes.to_vec();
+          let timestamp = chunk.timestamp;
+          self.call(scope, this, None, move |backend| {
+            backend.decode(&bytes, timestamp)
+          });
         }
         AudioControl::Flush(id) => {
-          if !self.finish_flush(scope, this, id) {
-            return;
+          if self.flush_live(id) {
+            self.call(scope, this, Some(id), AudioBackend::flush);
           }
         }
       }
     }
   }
 
-  /// `false` stops the pump. A decode error has already closed the decoder.
-  fn decode_chunk(
+  fn call(
     &self,
     scope: &mut v8::PinScope,
     this: v8::Local<v8::Object>,
-    chunk: QueuedAudioChunk,
-  ) -> bool {
-    match self.pull_decode(&chunk.bytes, chunk.timestamp) {
-      Ok(Some(pcm)) => self.emit_now(scope, this, pcm),
-      Ok(None) => true,
+    flush: Option<u64>,
+    work: impl FnOnce(
+      &mut AudioBackend,
+    ) -> Result<Option<crate::audio::Pcm>, DecodeError>
+    + Send
+    + 'static,
+  ) {
+    let worker = self.worker.borrow();
+    let Some(worker) = worker.as_ref() else {
+      return;
+    };
+    self.busy.set(true);
+    let generation = self.generation.get();
+    let object = v8::Global::new(scope, this);
+    worker.call(
+      move |backend| match backend.as_mut() {
+        Some(backend) => work(backend),
+        None => Err(DecodeError::Rejected),
+      },
+      move |scope, result| {
+        let object = v8::Local::new(scope, &object);
+        if let Some(host) = unsafe { host_ref::<AudioDecoder>(scope, object) } {
+          let result = result.unwrap_or(Err(DecodeError::Panic));
+          host
+            .get()
+            .finished(scope, object, generation, flush, result);
+        }
+      },
+    );
+  }
+
+  fn opened(
+    &self,
+    scope: &mut v8::PinScope,
+    this: v8::Local<v8::Object>,
+    generation: u64,
+    result: Option<Result<(), DecodeError>>,
+  ) {
+    if self.generation.get() != generation {
+      return;
+    }
+    self.busy.set(false);
+    match result.unwrap_or(Err(DecodeError::Panic)) {
+      Ok(()) => self.process(scope, this),
+      Err(DecodeError::Panic) => {
+        self.fail_decode(scope, this, &DecodeError::Panic);
+      }
       Err(error) => {
-        self.fail_decode(scope, this, &error);
-        false
+        let (name, message) = config_exception(error);
+        match dom_value(scope, name, &message) {
+          Ok(value) => {
+            let value = v8::Global::new(scope, value);
+            self.fail_closed(scope, value, Some(this));
+          }
+          Err(_) => {
+            self.stop_pump();
+            self.shutdown();
+          }
+        }
       }
     }
   }
 
-  /// `false` stops the pump, including when `reset` ran inside `output`.
-  fn finish_flush(
+  /// A decode or a flush came back from the worker.
+  fn finished(
     &self,
     scope: &mut v8::PinScope,
     this: v8::Local<v8::Object>,
-    id: u64,
-  ) -> bool {
-    if !self.flush_live(id) {
-      return true;
+    generation: u64,
+    flush: Option<u64>,
+    result: Result<Option<crate::audio::Pcm>, DecodeError>,
+  ) {
+    if self.generation.get() != generation {
+      return;
     }
-    match self.pull_flush() {
+    self.busy.set(false);
+    match result {
       Ok(Some(pcm)) => {
         if !self.emit_now(scope, this, pcm) {
-          return false;
+          return;
         }
       }
       Ok(None) => {}
       Err(error) => {
         self.fail_decode(scope, this, &error);
-        return false;
+        return;
       }
     }
-    self.resolve_flush(scope, id);
-    true
+    if let Some(id) = flush {
+      self.resolve_flush(scope, id);
+    }
+    self.process(scope, this);
   }
 
   fn flush_live(&self, id: u64) -> bool {
@@ -2039,32 +2037,6 @@ impl AudioDecoder {
     };
     let value: v8::Local<v8::Value> = v8::undefined(scope).into();
     resolver.resolve(scope, value);
-  }
-
-  fn pull_decode(
-    &self,
-    bytes: &[u8],
-    timestamp: f64,
-  ) -> Result<Option<crate::audio::Pcm>, DecodeError> {
-    let mut guard = self.backend.borrow_mut();
-    let Some(backend) = guard.as_mut() else {
-      return Err(DecodeError::Rejected);
-    };
-    match catch_unwind(AssertUnwindSafe(|| backend.decode(bytes, timestamp))) {
-      Ok(result) => result,
-      Err(_) => Err(DecodeError::Panic),
-    }
-  }
-
-  fn pull_flush(&self) -> Result<Option<crate::audio::Pcm>, DecodeError> {
-    let mut guard = self.backend.borrow_mut();
-    let Some(backend) = guard.as_mut() else {
-      return Ok(None);
-    };
-    match catch_unwind(AssertUnwindSafe(|| backend.flush())) {
-      Ok(result) => result,
-      Err(_) => Err(DecodeError::Panic),
-    }
   }
 
   /// Calls `output` now, so `reset` inside it can reject an in-flight flush.
@@ -2186,27 +2158,6 @@ fn pump_audio(
   };
   let decoder = host.get();
   if decoder.generation.get() != pump.generation {
-    return;
-  }
-  decoder.process(scope, object);
-}
-
-fn resume_audio(
-  scope: &mut v8::PinScope,
-  object: v8::Global<v8::Object>,
-  generation: u64,
-  token: u64,
-) {
-  let object = v8::Local::new(scope, &object);
-  let Some(host) = (unsafe { host_ref::<AudioDecoder>(scope, object) }) else {
-    return;
-  };
-  let decoder = host.get();
-  if decoder.continuation.get() != token {
-    return;
-  }
-  decoder.continuation.set(0);
-  if decoder.generation.get() != generation {
     return;
   }
   decoder.process(scope, object);

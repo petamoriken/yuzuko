@@ -81,7 +81,8 @@ async function probeHardwareAvc(): Promise<boolean> {
       codedWidth: 64,
       codedHeight: 64,
     });
-    await Promise.resolve();
+    // The session opens off the thread. `flush` waits for it.
+    await decoder.flush().catch(() => {});
     if (decoder.state === "configured") {
       return true;
     }
@@ -841,8 +842,8 @@ Yuzuko.test("a rejected avc1 config yields no VideoFrame", async () => {
     codedHeight: 64,
     description: bad,
   });
-  assert(decoder.state === "closed", decoder.state);
   await assertThrows(() => decoder.flush(), "NotSupportedError");
+  assert(String(decoder.state) === "closed", decoder.state);
   assert(seen === "NotSupportedError", seen);
   assert(frames.length === 0, "hardware reject produced a frame");
 });
@@ -919,7 +920,7 @@ Yuzuko.test({
     );
     assert(errors === 0, "error during decode");
     assert(decoder.state === "configured", decoder.state);
-    await Promise.resolve();
+    await decoder.flush().catch(() => {});
     let errorCount: number = errors;
     assert(errorCount === 1, `errors ${errors}`);
     assert(name === "EncodingError", name);
@@ -1032,7 +1033,7 @@ Yuzuko.test("AudioDecoder error runs after decode returns", async () => {
   );
   assert(errors === 0, "error during decode");
   assert(decoder.state === "configured", decoder.state);
-  await Promise.resolve();
+  await decoder.flush().catch(() => {});
   let state: string = decoder.state;
   assert(state === "closed", decoder.state);
   let errorCount: number = errors;
@@ -2496,7 +2497,7 @@ Yuzuko.test("AV1 prefers the hardware decoder when it accepts the frame", async 
   }
 });
 
-Yuzuko.test("VideoDecoder yields while frames are still queued", async () => {
+Yuzuko.test("VideoDecoder decodes off the thread", async () => {
   const response = await fetch(
     new URL("./fixtures/media/red-av1-256.mp4", import.meta.url),
   );
@@ -2504,9 +2505,7 @@ Yuzuko.test("VideoDecoder yields while frames are still queued", async () => {
   const track = await demuxedVideo(file);
   const key = track.chunks.find((chunk) => chunk.type === "key");
   assert(key !== undefined, "key");
-  // A dev build decodes this frame in well under the 4 ms pump budget, so
-  // eight copies finish on the first turn.
-  const copies = 64;
+  const copies = 16;
   const frames: VideoFrame[] = [];
   let failed = "";
   const decoder = new VideoDecoder({
@@ -2528,16 +2527,11 @@ Yuzuko.test("VideoDecoder yields while frames are still queued", async () => {
     decoder.decode(key!);
   }
   let early = -1;
-  await new Promise((resolve) => {
-    queueMicrotask(() => {
-      early = frames.length;
-      resolve(undefined);
-    });
-  });
+  setTimeout(() => early = frames.length, 0);
   await decoder.flush();
   assert(failed === "", failed);
   assert(frames.length === copies, `frames ${frames.length}`);
-  assert(early > 0 && early < copies, `first turn ${early}`);
+  assert(early >= 0 && early < copies, `timer after ${early}`);
   for (const frame of frames) {
     frame.close();
   }
@@ -2952,7 +2946,7 @@ Yuzuko.test("Opus pre-skip moves only a negative timestamp", async () => {
     sampleRate: 48000,
     numberOfChannels: 16,
   });
-  assert(wide.state === "closed", wide.state);
   await assertThrows(() => wide.flush(), "NotSupportedError");
+  assert(String(wide.state) === "closed", wide.state);
   assert(seen === "NotSupportedError", seen);
 });
