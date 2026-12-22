@@ -1,7 +1,7 @@
 //! Vorbis packet decode for `AudioDecoder`.
 //!
-//! `description` is Xiph extradata: lace values size every header except the
-//! last, and the remaining bytes are that header. The identification header's
+//! `description` holds the three Vorbis headers, in any of the layouts
+//! `xiph_headers` reads. The identification header's
 //! channel count and sample rate replace the configured values. One chunk is
 //! one audio packet. The first packet after open or `reset_overlap` primes
 //! the window and produces no audio. The next packet that produces samples
@@ -148,58 +148,137 @@ fn open_headers(
   Ok((ident, setup))
 }
 
-/// Three Vorbis headers packed as Xiph extradata.
+/// Three Vorbis headers from one `description`.
 ///
-/// The first byte is the number of lace values. A lace of 255 continues a
-/// packet. Those laces size every header except the last, and the remaining
-/// bytes are that last header. A lace table that already sizes every byte is
-/// accepted as those packets. The packets are identification (`0x01`),
-/// comment (`0x03`), and setup (`0x05`).
+/// Muxers disagree about this layout, so three are read, and the first that
+/// yields an identification (`0x01`), comment (`0x03`), and setup (`0x05`)
+/// header wins.
 fn xiph_headers(description: &[u8]) -> Result<[Vec<u8>; 3], DecodeError> {
-  if description.is_empty() {
-    return Err(DecodeError::Unsupported);
-  }
-  let count = usize::from(description[0]);
-  let Some(rest) = description.get(1..) else {
-    return Err(DecodeError::Unsupported);
-  };
-  if rest.len() < count {
-    return Err(DecodeError::Unsupported);
-  }
-  let (laces, payload) = rest.split_at(count);
-  let mut packets = Vec::new();
-  let mut offset = 0usize;
-  let mut index = 0usize;
-  while index < laces.len() {
-    let mut size = 0usize;
-    loop {
-      let lace = usize::from(laces[index]);
-      index += 1;
-      size = size.saturating_add(lace);
-      if lace != 255 {
-        break;
-      }
-      if index == laces.len() {
-        return Err(DecodeError::Unsupported);
-      }
+  [counted_packets, counted_laces, length_prefixed]
+    .iter()
+    .filter_map(|layout| layout(description))
+    .find(|[ident, comment, setup]| {
+      ident.first() == Some(&0x01)
+        && comment.first() == Some(&0x03)
+        && setup.first() == Some(&0x05)
+    })
+    .ok_or(DecodeError::Unsupported)
+}
+
+/// One Xiph-laced size. A lace of 255 continues it.
+fn laced_size(bytes: &mut &[u8]) -> Option<usize> {
+  let mut size = 0usize;
+  loop {
+    let (&lace, rest) = bytes.split_first()?;
+    *bytes = rest;
+    size = size.checked_add(usize::from(lace))?;
+    if lace != 255 {
+      return Some(size);
     }
-    let end = offset.checked_add(size).ok_or(DecodeError::Unsupported)?;
-    let packet = payload.get(offset..end).ok_or(DecodeError::Unsupported)?;
-    packets.push(packet.to_vec());
-    offset = end;
   }
-  if offset < payload.len() {
-    packets.push(payload[offset..].to_vec());
+}
+
+fn take(bytes: &mut &[u8], size: usize) -> Option<Vec<u8>> {
+  let (packet, rest) = bytes.split_at_checked(size)?;
+  *bytes = rest;
+  Some(packet.to_vec())
+}
+
+/// Matroska `CodecPrivate`: the packet count minus one, the laced sizes of the
+/// first two headers, then the three headers.
+fn counted_packets(description: &[u8]) -> Option<[Vec<u8>; 3]> {
+  let mut bytes = description.strip_prefix(&[2])?;
+  let first = laced_size(&mut bytes)?;
+  let second = laced_size(&mut bytes)?;
+  let ident = take(&mut bytes, first)?;
+  let comment = take(&mut bytes, second)?;
+  Some([ident, comment, bytes.to_vec()])
+}
+
+/// The number of lace bytes, then that many laces. They size every header, or
+/// every header except the last.
+fn counted_laces(description: &[u8]) -> Option<[Vec<u8>; 3]> {
+  let (&count, rest) = description.split_first()?;
+  let (mut laces, mut payload) = rest.split_at_checked(usize::from(count))?;
+  let mut packets = Vec::new();
+  while !laces.is_empty() {
+    let size = laced_size(&mut laces)?;
+    packets.push(take(&mut payload, size)?);
   }
-  let [ident, comment, setup] = match <[Vec<u8>; 3]>::try_from(packets) {
-    Ok(packets) => packets,
-    Err(_) => return Err(DecodeError::Unsupported),
+  if !payload.is_empty() {
+    packets.push(payload.to_vec());
+  }
+  packets.try_into().ok()
+}
+
+/// Each header behind its big-endian 16-bit length, as FFmpeg also accepts.
+fn length_prefixed(description: &[u8]) -> Option<[Vec<u8>; 3]> {
+  let mut bytes = description;
+  let mut packet = || {
+    let (length, rest) = bytes.split_first_chunk::<2>()?;
+    bytes = rest;
+    take(&mut bytes, usize::from(u16::from_be_bytes(*length)))
   };
-  if ident.first() != Some(&0x01)
-    || comment.first() != Some(&0x03)
-    || setup.first() != Some(&0x05)
-  {
-    return Err(DecodeError::Unsupported);
+  let packets = [packet()?, packet()?, packet()?];
+  bytes.is_empty().then_some(packets)
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  const PRIVATE: &[u8] =
+    include_bytes!("../../../../tests/fixtures/webcodecs/vorbis.private");
+
+  /// Standard Xiph extradata, as in Matroska `CodecPrivate`: the packet count
+  /// minus one (2), the Xiph-laced sizes of the first two headers, then the
+  /// three headers.
+  fn extradata(headers: &[Vec<u8>; 3]) -> Vec<u8> {
+    let mut out = vec![2];
+    for header in &headers[..2] {
+      out.extend(std::iter::repeat_n(255, header.len() / 255));
+      out.push((header.len() % 255) as u8);
+    }
+    for header in headers {
+      out.extend_from_slice(header);
+    }
+    out
   }
-  Ok([ident, comment, setup])
+
+  /// A comment header with one user comment of `length` bytes.
+  fn comment_header(length: usize) -> Vec<u8> {
+    let mut out = b"\x03vorbis".to_vec();
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&1u32.to_le_bytes());
+    let mut comment = b"TITLE=".to_vec();
+    comment.resize(length, b'a');
+    out.extend_from_slice(&(length as u32).to_le_bytes());
+    out.extend_from_slice(&comment);
+    out.push(1);
+    out
+  }
+
+  #[test]
+  fn xiph_extradata_with_a_header_of_255_bytes_or_more_opens() {
+    let mut headers = xiph_headers(PRIVATE).expect("fixture");
+    headers[1] = comment_header(16);
+    VorbisStream::open(&extradata(&headers), 48_000, 2).expect("short comment");
+    headers[1] = comment_header(300);
+    let description = extradata(&headers);
+    assert_eq!(description[0], 2);
+    let opened = VorbisStream::open(&description, 48_000, 2);
+    assert!(opened.is_ok(), "long comment: {:?}", opened.err());
+  }
+
+  #[test]
+  fn length_prefixed_headers_open() {
+    let headers = xiph_headers(PRIVATE).expect("fixture");
+    let mut description = Vec::new();
+    for header in &headers {
+      let length = u16::try_from(header.len()).expect("length");
+      description.extend(length.to_be_bytes());
+      description.extend(header);
+    }
+    assert!(VorbisStream::open(&description, 48_000, 2).is_ok());
+  }
 }
