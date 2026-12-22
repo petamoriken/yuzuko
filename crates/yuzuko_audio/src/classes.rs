@@ -1666,12 +1666,12 @@ impl BaseAudioContext {
     let success = callback_at(scope, args, 1);
     let failure = callback_at(scope, args, 2);
     if buffer.was_detached() {
-      return Ok(settle_decode(
-        scope,
-        Ok(DecodeSettle::Clone),
-        success,
-        failure,
-      ));
+      let Some(resolver) = v8::PromiseResolver::new(scope) else {
+        return Err(OpError::type_("Promise failed"));
+      };
+      let promise: v8::Local<v8::Value> = resolver.get_promise(scope).into();
+      settle_decode(scope, resolver, Ok(DecodeSettle::Clone), success, failure);
+      return Ok(Js(v8::Global::new(scope, promise)));
     }
     let length = buffer.byte_length();
     let mut bytes = vec![0u8; length];
@@ -1687,12 +1687,18 @@ impl BaseAudioContext {
       }
     }
     let _ = buffer.detach(None);
-    let decoded = match decode::decode(&bytes) {
-      Ok(pcm) => DecodeSettle::Buffer(buffer_from_pcm(pcm)?),
-      Err(DecodeFailure::Panic) => DecodeSettle::Invalid,
-      Err(DecodeFailure::Encoding) => DecodeSettle::Encoding,
-    };
-    Ok(settle_decode(scope, Ok(decoded), success, failure))
+    yuzuko_core::offload(
+      scope,
+      move || decode::decode(&bytes),
+      move |scope, resolver, result| {
+        let decoded = match result {
+          Ok(Ok(pcm)) => buffer_from_pcm(pcm).map(DecodeSettle::Buffer),
+          Ok(Err(DecodeFailure::Encoding)) => Ok(DecodeSettle::Encoding),
+          Ok(Err(DecodeFailure::Panic)) | Err(()) => Ok(DecodeSettle::Invalid),
+        };
+        settle_decode(scope, resolver, decoded, success, failure);
+      },
+    )
   }
 
   #[length(3)]
@@ -2021,12 +2027,11 @@ fn call_callback(
 
 fn settle_decode(
   scope: &mut v8::PinScope,
+  resolver: v8::Local<v8::PromiseResolver>,
   decoded: Result<DecodeSettle, OpError>,
   success: Option<v8::Global<v8::Function>>,
   failure: Option<v8::Global<v8::Function>>,
-) -> Js {
-  let resolver = v8::PromiseResolver::new(scope).unwrap();
-  let promise = resolver.get_promise(scope);
+) {
   match decoded {
     Ok(DecodeSettle::Buffer(id)) => {
       let object =
@@ -2050,8 +2055,6 @@ fn settle_decode(
       resolver.reject(scope, error);
     }
   }
-  let promise: v8::Local<v8::Value> = promise.into();
-  Js(v8::Global::new(scope, promise))
 }
 
 #[repr(C)]

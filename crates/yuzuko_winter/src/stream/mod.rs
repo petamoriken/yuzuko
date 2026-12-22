@@ -5604,17 +5604,94 @@ fn codec_sink<'s>(
       }
     }
   };
-  let produced = WRITES.with(|slot| {
+  let inline = WRITES.with(|slot| {
     let mut states = slot.borrow_mut();
     let state = states.get_mut(&stream)?;
     let Sink::Codec { codec, .. } = &mut state.sink else {
       return None;
     };
-    Some(codec_write(codec, &input, finish))
+    let limit = codec_inline_limit(codec);
+    if input.len() <= limit {
+      return Some(Ok(codec_write(codec, &input, finish)));
+    }
+    let empty = Box::new(Codec::BrotliFinished(Vec::new()));
+    Some(Err(std::mem::replace(codec, empty)))
   });
-  let Some(output) = produced else {
-    return Err(OpError::type_("The stream is closed"));
-  };
+  match inline {
+    None => Err(OpError::type_("The stream is closed")),
+    Some(Ok(output)) => {
+      emit_codec(scope, readable, output, finish)?;
+      Ok(v8::undefined(scope).into())
+    }
+    Some(Err(codec)) => {
+      codec_offload(scope, stream, readable, codec, input, finish)
+    }
+  }
+}
+
+/// The most input bytes one write gives a codec on the calling thread. A
+/// larger write runs on the host pool. Compressed input expands, so its
+/// limit is smaller.
+fn codec_inline_limit(codec: &Codec) -> usize {
+  match codec {
+    Codec::GzipDec(_)
+    | Codec::ZlibDec(_)
+    | Codec::RawDec(_)
+    | Codec::BrotliDec(_) => 4 * 1024,
+    _ => 64 * 1024,
+  }
+}
+
+fn codec_offload<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  stream: u64,
+  readable: u64,
+  mut codec: Box<Codec>,
+  input: Vec<u8>,
+  finish: bool,
+) -> Result<v8::Local<'s, v8::Value>, OpError> {
+  let promise = yuzuko_core::offload(
+    scope,
+    move || {
+      let output = codec_write(&mut codec, &input, finish);
+      (codec, output)
+    },
+    move |scope, resolver, result| {
+      let outcome = match result {
+        Ok((codec, output)) => {
+          // An abort may have removed the stream during the write.
+          WRITES.with(|slot| {
+            if let Some(state) = slot.borrow_mut().get_mut(&stream)
+              && let Sink::Codec { codec: slot, .. } = &mut state.sink
+            {
+              *slot = codec;
+            }
+          });
+          emit_codec(scope, readable, output, finish)
+        }
+        Err(()) => Err(OpError::type_("The compressed data is not valid")),
+      };
+      match outcome {
+        Ok(()) => {
+          let value: v8::Local<v8::Value> = v8::undefined(scope).into();
+          resolver.resolve(scope, value);
+        }
+        Err(error) => {
+          let thrown = error_value(scope, &error);
+          resolver.reject(scope, thrown);
+        }
+      }
+    },
+  )?;
+  Ok(v8::Local::new(scope, &promise.0))
+}
+
+fn emit_codec(
+  scope: &mut v8::PinScope,
+  readable: u64,
+  output: Produced,
+  finish: bool,
+) -> Result<(), OpError> {
   for chunk in output.chunks {
     let view = js_buffers::uint8_array(scope, chunk);
     enqueue_chunk(scope, readable, view.into(), None)?;
@@ -5627,7 +5704,7 @@ fn codec_sink<'s>(
   if finish {
     let _ = close_stream(scope, readable);
   }
-  Ok(v8::undefined(scope).into())
+  Ok(())
 }
 
 /// Input bytes a codec consumes before its output is drained. A deflate

@@ -55,6 +55,12 @@ fn build() {
 }
 
 #[test]
+#[cfg(feature = "canvas")]
+fn offload() {
+  simple("runtime/offload_test.ts", 3);
+}
+
+#[test]
 #[cfg(feature = "fs")]
 fn job_pool() {
   simple("runtime/job_pool_test.ts", 2);

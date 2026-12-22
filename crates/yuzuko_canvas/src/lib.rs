@@ -299,10 +299,25 @@ fn convert_to_blob(
       "The canvas has no pixels",
     ));
   }
-  match encode::encode(&raster, &mime, quality) {
-    Ok(bytes) => Ok(resolve_blob(scope, bytes, &mime)),
-    Err(message) => Ok(reject(scope, "EncodingError", &message)),
-  }
+  // The pixels are copied above, so later drawing does not change the file.
+  let kind = mime.clone();
+  yuzuko_core::offload(
+    scope,
+    move || encode::encode(&raster, &kind, quality),
+    move |scope, resolver, result| match result {
+      Ok(Ok(bytes)) => {
+        let blob = yuzuko_winter::new_blob(scope, bytes, &mime);
+        let _ = resolver.resolve(scope, blob.into());
+      }
+      Ok(Err(message)) => {
+        reject_with(scope, resolver, "EncodingError", &message);
+      }
+      Err(()) => {
+        let message = "The image could not be encoded";
+        reject_with(scope, resolver, "EncodingError", message);
+      }
+    },
+  )
 }
 
 fn blob_options(
@@ -789,30 +804,26 @@ fn expand_encoded(bytes: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
   Some(raster.bytes)
 }
 
-fn resolve_blob(scope: &mut v8::PinScope, bytes: Vec<u8>, mime: &str) -> Js {
-  let Some(resolver) = v8::PromiseResolver::new(scope) else {
-    return Js::null(scope);
-  };
-  let promise = resolver.get_promise(scope);
-  let blob = yuzuko_winter::new_blob(scope, bytes, mime);
-  let blob_value: v8::Local<v8::Value> = blob.into();
-  let _ = resolver.resolve(scope, blob_value);
-  let promise_value: v8::Local<v8::Value> = promise.into();
-  Js(v8::Global::new(scope, promise_value))
-}
-
 fn reject(scope: &mut v8::PinScope, name: &str, message: &str) -> Js {
   let Some(resolver) = v8::PromiseResolver::new(scope) else {
     return Js::null(scope);
   };
   let promise = resolver.get_promise(scope);
-  if let Some(error) = yuzuko_core::op::new_dom_exception(scope, name, message)
-  {
-    let error_value: v8::Local<v8::Value> = error.into();
-    let _ = resolver.reject(scope, error_value);
-  }
+  reject_with(scope, resolver, name, message);
   let promise_value: v8::Local<v8::Value> = promise.into();
   Js(v8::Global::new(scope, promise_value))
+}
+
+fn reject_with(
+  scope: &mut v8::PinScope,
+  resolver: v8::Local<v8::PromiseResolver>,
+  name: &str,
+  message: &str,
+) {
+  if let Some(error) = yuzuko_core::op::new_dom_exception(scope, name, message)
+  {
+    let _ = resolver.reject(scope, error.into());
+  }
 }
 
 #[cfg(test)]

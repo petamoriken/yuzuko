@@ -2,6 +2,7 @@
 //! Argon2, ML-KEM, ML-DSA, SLH-DSA-SHA2-128f, the hybrid KEMs, and
 //! `SubtleCrypto.supports`.
 
+use super::task::{self, Task};
 use v8::Local;
 use yuzuko_core::op::OpError;
 
@@ -168,14 +169,20 @@ pub(crate) fn digest(
   algorithm: Local<v8::Value>,
   name: &str,
   data: Local<v8::Value>,
-) -> Result<Vec<u8>, OpError> {
+) -> Result<Task<Vec<u8>>, OpError> {
   if is_shake(name) {
     let length = shake_length(scope, algorithm)?;
     let bytes = buffer(scope, data)?;
-    return modern::shake(name, &bytes, length).map_err(modern_error);
+    let name = name.to_string();
+    return task::run(task::large(&bytes), move || {
+      modern::shake(&name, &bytes, length).map_err(modern_error)
+    });
   }
   let bytes = buffer(scope, data)?;
-  modern::sha3(name, &bytes).map_err(modern_error)
+  let name = name.to_string();
+  task::run(task::large(&bytes), move || {
+    modern::sha3(&name, &bytes).map_err(modern_error)
+  })
 }
 
 fn shake_length(
@@ -205,12 +212,14 @@ pub(super) fn generate(
   algorithm: Local<v8::Value>,
   extractable: bool,
   usages: &[String],
-) -> Result<Generated, OpError> {
+) -> Result<Task<Generated>, OpError> {
   if is_chacha(name) {
-    return generate_chacha(scope, algorithm, extractable, usages);
+    return generate_chacha(scope, algorithm, extractable, usages)
+      .map(Task::Done);
   }
   if is_kmac(name) {
-    return generate_kmac(scope, name, algorithm, extractable, usages);
+    return generate_kmac(scope, name, algorithm, extractable, usages)
+      .map(Task::Done);
   }
   if is_argon(name) {
     reject_unknown_usages(name, usages)?;
@@ -294,7 +303,7 @@ fn generate_pair(
   name: &str,
   extractable: bool,
   usages: &[String],
-) -> Result<Generated, OpError> {
+) -> Result<Task<Generated>, OpError> {
   reject_unknown_usages(name, usages)?;
   reject_empty_usages(name, usages)?;
   let (public_allowed, private_allowed) = usage_sets(name);
@@ -303,22 +312,31 @@ fn generate_pair(
     return Err(OpError::dom("SyntaxError", "The key usage is invalid"));
   }
   let public_usages = filter_usages(usages, public_allowed);
-  let (private_bytes, public_bytes) = if modern::is_slh(name) {
-    modern::slh_generate().map_err(modern_error)?
-  } else {
-    let seed_len = modern::seed_len(name).ok_or_else(|| {
-      OpError::dom("NotSupportedError", "The key algorithm is not supported")
-    })?;
-    let seed = random_bytes((seed_len as u32) * 8)?;
-    let public = public_material(name, &seed)?;
-    (seed, public)
-  };
-  let public = asym_key("public", name, true, public_usages, public_bytes);
-  let private =
-    asym_key("private", name, extractable, private_usages, private_bytes);
-  Ok(Generated::Pair {
-    public: Box::new(public),
-    private: Box::new(private),
+  let name = name.to_string();
+  let algorithm = name.clone();
+  task::run(true, move || {
+    let name = algorithm.as_str();
+    let (private_bytes, public_bytes) = if modern::is_slh(name) {
+      modern::slh_generate().map_err(modern_error)?
+    } else {
+      let seed_len = modern::seed_len(name).ok_or_else(|| {
+        OpError::dom("NotSupportedError", "The key algorithm is not supported")
+      })?;
+      let seed = random_bytes((seed_len as u32) * 8)?;
+      let public = public_material(name, &seed)?;
+      (seed, public)
+    };
+    Ok((private_bytes, public_bytes))
+  })?
+  .and_then(move |(private_bytes, public_bytes)| {
+    let name = name.as_str();
+    let public = asym_key("public", name, true, public_usages, public_bytes);
+    let private =
+      asym_key("private", name, extractable, private_usages, private_bytes);
+    Ok(Generated::Pair {
+      public: Box::new(public),
+      private: Box::new(private),
+    })
   })
 }
 
@@ -727,14 +745,17 @@ pub(crate) fn sign(
   algorithm: Local<v8::Value>,
   key: Local<v8::Value>,
   data: Local<v8::Value>,
-) -> Result<Vec<u8>, OpError> {
+) -> Result<Task<Vec<u8>>, OpError> {
   if is_kmac(name) {
     let length = shake_length(scope, algorithm)?;
     let custom = optional_algorithm_bytes(scope, algorithm, "customization")?;
     let key = mac_key(scope, name, key, "sign")?;
     let data = buffer(scope, data)?;
-    return modern::kmac(name, &key.bytes, &data, length, &custom)
-      .map_err(modern_error);
+    let name = name.to_string();
+    return task::run(task::large(&data), move || {
+      modern::kmac(&name, &key.bytes, &data, length, &custom)
+        .map_err(modern_error)
+    });
   }
   let context = optional_algorithm_bytes(scope, algorithm, "context")?;
   let key = load_key(scope, key)?;
@@ -748,16 +769,23 @@ pub(crate) fn sign(
     ));
   }
   let data = buffer(scope, data)?;
-  if modern::is_mldsa(name) {
-    modern::mldsa_sign(name, &key.bytes, &data, &context).map_err(modern_error)
-  } else if modern::is_slh(name) {
-    modern::slh_sign(&key.bytes, &data, &context).map_err(modern_error)
-  } else {
-    Err(OpError::dom(
-      "NotSupportedError",
-      "The signing algorithm is not supported",
-    ))
-  }
+  // An SLH-DSA signature takes long for any input.
+  let name = name.to_string();
+  let pool = modern::is_slh(&name) || task::large(&data);
+  task::run(pool, move || {
+    let name = name.as_str();
+    if modern::is_mldsa(name) {
+      modern::mldsa_sign(name, &key.bytes, &data, &context)
+        .map_err(modern_error)
+    } else if modern::is_slh(name) {
+      modern::slh_sign(&key.bytes, &data, &context).map_err(modern_error)
+    } else {
+      Err(OpError::dom(
+        "NotSupportedError",
+        "The signing algorithm is not supported",
+      ))
+    }
+  })
 }
 
 pub(crate) fn verify(
@@ -767,16 +795,19 @@ pub(crate) fn verify(
   key: Local<v8::Value>,
   signature: Local<v8::Value>,
   data: Local<v8::Value>,
-) -> Result<bool, OpError> {
+) -> Result<Task<bool>, OpError> {
   if is_kmac(name) {
     let length = shake_length(scope, algorithm)?;
     let custom = optional_algorithm_bytes(scope, algorithm, "customization")?;
     let key = mac_key(scope, name, key, "verify")?;
     let signature = buffer(scope, signature)?;
     let data = buffer(scope, data)?;
-    let expected = modern::kmac(name, &key.bytes, &data, length, &custom)
-      .map_err(modern_error)?;
-    return Ok(constant_time_eq(&expected, &signature));
+    let name = name.to_string();
+    return task::run(task::large(&data), move || {
+      let expected = modern::kmac(&name, &key.bytes, &data, length, &custom)
+        .map_err(modern_error)?;
+      Ok(constant_time_eq(&expected, &signature))
+    });
   }
   let context = optional_algorithm_bytes(scope, algorithm, "context")?;
   let key = load_key(scope, key)?;
@@ -791,18 +822,22 @@ pub(crate) fn verify(
   }
   let signature = buffer(scope, signature)?;
   let data = buffer(scope, data)?;
-  if modern::is_mldsa(name) {
-    modern::mldsa_verify(name, &key.bytes, &data, &signature, &context)
-      .map_err(modern_error)
-  } else if modern::is_slh(name) {
-    modern::slh_verify(&key.bytes, &data, &signature, &context)
-      .map_err(modern_error)
-  } else {
-    Err(OpError::dom(
-      "NotSupportedError",
-      "The signing algorithm is not supported",
-    ))
-  }
+  let name = name.to_string();
+  task::run(task::large(&data), move || {
+    let name = name.as_str();
+    if modern::is_mldsa(name) {
+      modern::mldsa_verify(name, &key.bytes, &data, &signature, &context)
+        .map_err(modern_error)
+    } else if modern::is_slh(name) {
+      modern::slh_verify(&key.bytes, &data, &signature, &context)
+        .map_err(modern_error)
+    } else {
+      Err(OpError::dom(
+        "NotSupportedError",
+        "The signing algorithm is not supported",
+      ))
+    }
+  })
 }
 
 fn mac_key(
@@ -837,7 +872,7 @@ pub(crate) fn encrypt(
   key: Local<v8::Value>,
   data: Local<v8::Value>,
   encrypting: bool,
-) -> Result<Vec<u8>, OpError> {
+) -> Result<Task<Vec<u8>>, OpError> {
   let prepared = prepare_aead(scope, name, algorithm)?;
   let key = load_key(scope, key)?;
   let usage = if encrypting { "encrypt" } else { "decrypt" };
@@ -848,7 +883,10 @@ pub(crate) fn encrypt(
     ));
   }
   let data = buffer(scope, data)?;
-  aead_with(name, &key.bytes, &prepared, &data, encrypting)
+  let name = name.to_string();
+  task::run(task::large(&data), move || {
+    aead_with(&name, &key.bytes, &prepared, &data, encrypting)
+  })
 }
 
 pub(crate) fn aead_crypt(
@@ -933,7 +971,7 @@ pub(crate) fn argon_bits(
   algorithm: Local<v8::Value>,
   password: &[u8],
   bits: u32,
-) -> Result<Vec<u8>, OpError> {
+) -> Result<Task<Vec<u8>>, OpError> {
   let memory = required_number(scope, algorithm, "memory")?;
   let passes = required_number(scope, algorithm, "passes")?;
   let parallelism = required_number(scope, algorithm, "parallelism")?;
@@ -958,18 +996,22 @@ pub(crate) fn argon_bits(
       "The Argon2 memory is larger than 2 GiB",
     ));
   }
-  modern::argon2(&modern::ArgonInput {
-    algorithm: name,
-    password,
-    salt: &salt,
-    secret: &secret,
-    associated: &associated,
-    memory,
-    passes,
-    parallelism,
-    output_len: (bits / 8) as usize,
+  let name = name.to_string();
+  let password = password.to_vec();
+  task::run(true, move || {
+    modern::argon2(&modern::ArgonInput {
+      algorithm: &name,
+      password: &password,
+      salt: &salt,
+      secret: &secret,
+      associated: &associated,
+      memory,
+      passes,
+      parallelism,
+      output_len: (bits / 8) as usize,
+    })
+    .map_err(modern_error)
   })
-  .map_err(modern_error)
 }
 
 fn required_number(

@@ -11,8 +11,10 @@ pub(crate) mod modern;
 pub(crate) mod modern_api;
 pub(crate) mod okp_key;
 pub(crate) mod rsa_key;
+mod task;
 
 use std::cell::RefCell;
+use task::Task;
 
 use aes_gcm::AesGcm;
 use aes_gcm::KeyInit;
@@ -343,10 +345,8 @@ impl SubtleCrypto {
     data: v8::Local<v8::Value>,
   ) -> Js {
     let _ = self;
-    match digest_bytes(scope, algorithm, data) {
-      Ok(bytes) => resolve_bytes(scope, bytes),
-      Err(error) => reject(scope, error),
-    }
+    let task = digest_bytes(scope, algorithm, data);
+    Task::settle(task, scope, resolve_bytes, reject)
   }
 
   #[promise]
@@ -358,13 +358,8 @@ impl SubtleCrypto {
     usages: v8::Local<v8::Value>,
   ) -> Js {
     let _ = self;
-    match generate_key(scope, algorithm, extractable, usages) {
-      Ok(Generated::Secret(key)) => resolve_key(scope, *key),
-      Ok(Generated::Pair { public, private }) => {
-        resolve_pair(scope, *public, *private)
-      }
-      Err(error) => reject(scope, error),
-    }
+    let task = generate_key(scope, algorithm, extractable, usages);
+    Task::settle(task, scope, resolve_generated, reject)
   }
 
   #[promise]
@@ -477,10 +472,8 @@ impl SubtleCrypto {
     data: v8::Local<v8::Value>,
   ) -> Js {
     let _ = self;
-    match sign_bytes(scope, algorithm, key, data) {
-      Ok(bytes) => resolve_bytes(scope, bytes),
-      Err(error) => reject(scope, error),
-    }
+    let task = sign_bytes(scope, algorithm, key, data);
+    Task::settle(task, scope, resolve_bytes, reject)
   }
 
   #[promise]
@@ -493,10 +486,8 @@ impl SubtleCrypto {
     data: v8::Local<v8::Value>,
   ) -> Js {
     let _ = self;
-    match verify_bytes(scope, algorithm, key, signature, data) {
-      Ok(valid) => resolve_bool(scope, valid),
-      Err(error) => reject(scope, error),
-    }
+    let task = verify_bytes(scope, algorithm, key, signature, data);
+    Task::settle(task, scope, resolve_bool, reject)
   }
 
   #[promise]
@@ -508,10 +499,8 @@ impl SubtleCrypto {
     data: v8::Local<v8::Value>,
   ) -> Js {
     let _ = self;
-    match crypt_bytes(scope, algorithm, key, data, true) {
-      Ok(bytes) => resolve_bytes(scope, bytes),
-      Err(error) => reject(scope, error),
-    }
+    let task = crypt_bytes(scope, algorithm, key, data, true);
+    Task::settle(task, scope, resolve_bytes, reject)
   }
 
   #[promise]
@@ -523,10 +512,8 @@ impl SubtleCrypto {
     data: v8::Local<v8::Value>,
   ) -> Js {
     let _ = self;
-    match crypt_bytes(scope, algorithm, key, data, false) {
-      Ok(bytes) => resolve_bytes(scope, bytes),
-      Err(error) => reject(scope, error),
-    }
+    let task = crypt_bytes(scope, algorithm, key, data, false);
+    Task::settle(task, scope, resolve_bytes, reject)
   }
 
   #[promise]
@@ -539,10 +526,8 @@ impl SubtleCrypto {
     length: v8::Local<v8::Value>,
   ) -> Js {
     let _ = self;
-    match derive_bits(scope, algorithm, key, length) {
-      Ok(bytes) => resolve_bytes(scope, bytes),
-      Err(error) => reject(scope, error),
-    }
+    let task = derive_bits(scope, algorithm, key, length);
+    Task::settle(task, scope, resolve_bytes, reject)
   }
 
   #[promise]
@@ -556,10 +541,8 @@ impl SubtleCrypto {
     usages: v8::Local<v8::Value>,
   ) -> Js {
     let _ = self;
-    match derive_key(scope, algorithm, base, derived, extractable, usages) {
-      Ok(key) => resolve_key(scope, key),
-      Err(error) => reject(scope, error),
-    }
+    let task = derive_key(scope, algorithm, base, derived, extractable, usages);
+    Task::settle(task, scope, resolve_key, reject)
   }
 
   #[promise]
@@ -697,23 +680,25 @@ fn digest_bytes(
   scope: &mut v8::PinScope,
   algorithm: v8::Local<v8::Value>,
   data: v8::Local<v8::Value>,
-) -> Result<Vec<u8>, OpError> {
+) -> Result<Task<Vec<u8>>, OpError> {
   let name = algorithm_name(scope, algorithm)?;
   if modern_api::is_sha3(&name) || modern_api::is_shake(&name) {
     return modern_api::digest(scope, algorithm, &name, data);
   }
   let bytes = buffer(scope, data)?;
-  Ok(match name.as_str() {
-    "SHA-1" => Sha1::digest(&bytes).to_vec(),
-    "SHA-256" => Sha256::digest(&bytes).to_vec(),
-    "SHA-384" => Sha384::digest(&bytes).to_vec(),
-    "SHA-512" => Sha512::digest(&bytes).to_vec(),
-    _ => {
-      return Err(OpError::dom(
-        "NotSupportedError",
-        "The digest algorithm is not supported",
-      ));
-    }
+  task::run(task::large(&bytes), move || {
+    Ok(match name.as_str() {
+      "SHA-1" => Sha1::digest(&bytes).to_vec(),
+      "SHA-256" => Sha256::digest(&bytes).to_vec(),
+      "SHA-384" => Sha384::digest(&bytes).to_vec(),
+      "SHA-512" => Sha512::digest(&bytes).to_vec(),
+      _ => {
+        return Err(OpError::dom(
+          "NotSupportedError",
+          "The digest algorithm is not supported",
+        ));
+      }
+    })
   })
 }
 
@@ -722,7 +707,7 @@ fn generate_key(
   algorithm: v8::Local<v8::Value>,
   extractable: bool,
   usages: v8::Local<v8::Value>,
-) -> Result<Generated, OpError> {
+) -> Result<Task<Generated>, OpError> {
   let name = algorithm_name(scope, algorithm)?;
   let usages = normalize_usages(read_usages(scope, usages)?);
   match name.as_str() {
@@ -742,34 +727,34 @@ fn generate_key(
       let length = hmac_generate_length(scope, algorithm, &hash)?;
       reject_empty_usages(&name, &usages)?;
       let bytes = random_bytes(length)?;
-      Ok(Generated::Secret(Box::new(secret_key(
+      Ok(Task::Done(Generated::Secret(Box::new(secret_key(
         "HMAC",
         extractable,
         Some(hash),
         length,
         usages,
         bytes,
-      ))))
+      )))))
     }
     "AES-GCM" | "AES-CBC" | "AES-CTR" | "AES-KW" | "AES-OCB" => {
       reject_unknown_usages(&name, &usages)?;
       let length = aes_generate_length(scope, algorithm)?;
       reject_empty_usages(&name, &usages)?;
       let bytes = random_bytes(length)?;
-      Ok(Generated::Secret(Box::new(secret_key(
+      Ok(Task::Done(Generated::Secret(Box::new(secret_key(
         name,
         extractable,
         None,
         length,
         usages,
         bytes,
-      ))))
+      )))))
     }
     "ECDH" | "ECDSA" => {
-      generate_ec(scope, &name, algorithm, extractable, &usages)
+      generate_ec(scope, &name, algorithm, extractable, &usages).map(Task::Done)
     }
     "Ed25519" | "Ed448" | "X25519" | "X448" => {
-      generate_okp(&name, extractable, &usages)
+      generate_okp(&name, extractable, &usages).map(Task::Done)
     }
     "RSASSA-PKCS1-v1_5" | "RSA-PSS" | "RSA-OAEP" => {
       generate_rsa(scope, &name, algorithm, extractable, &usages)
@@ -1739,7 +1724,7 @@ fn sign_bytes(
   algorithm: v8::Local<v8::Value>,
   key: v8::Local<v8::Value>,
   data: v8::Local<v8::Value>,
-) -> Result<Vec<u8>, OpError> {
+) -> Result<Task<Vec<u8>>, OpError> {
   let name = algorithm_name(scope, algorithm)?;
   if modern_api::is_kmac(&name)
     || modern::is_mldsa(&name)
@@ -1771,7 +1756,7 @@ fn verify_bytes(
   key: v8::Local<v8::Value>,
   signature: v8::Local<v8::Value>,
   data: v8::Local<v8::Value>,
-) -> Result<bool, OpError> {
+) -> Result<Task<bool>, OpError> {
   let name = algorithm_name(scope, algorithm)?;
   if modern_api::is_kmac(&name)
     || modern::is_mldsa(&name)
@@ -1803,7 +1788,7 @@ fn crypt_bytes(
   key: v8::Local<v8::Value>,
   data: v8::Local<v8::Value>,
   encrypting: bool,
-) -> Result<Vec<u8>, OpError> {
+) -> Result<Task<Vec<u8>>, OpError> {
   let name = algorithm_name(scope, algorithm)?;
   if modern_api::is_ocb(&name) || modern_api::is_chacha(&name) {
     return modern_api::encrypt(scope, &name, algorithm, key, data, encrypting);
@@ -1815,7 +1800,7 @@ fn crypt_bytes(
     let usage = if encrypting { "encrypt" } else { "decrypt" };
     let (key, label) = rsa_oaep_key(scope, algorithm, key, usage)?;
     let data = buffer(scope, data)?;
-    return oaep_crypt(&key, &label, &data, encrypting);
+    return oaep_crypt(&key, &label, &data, encrypting).map(Task::Done);
   }
   Err(OpError::dom(
     "NotSupportedError",
@@ -1829,7 +1814,7 @@ fn hmac_for_key(
   key: v8::Local<v8::Value>,
   data: v8::Local<v8::Value>,
   signing: bool,
-) -> Result<Vec<u8>, OpError> {
+) -> Result<Task<Vec<u8>>, OpError> {
   let name = algorithm_name(scope, algorithm)?;
   if name != "HMAC" {
     return Err(OpError::dom(
@@ -1847,7 +1832,9 @@ fn hmac_for_key(
   }
   let hash = key.hash.unwrap_or_else(|| "SHA-256".to_string());
   let data = buffer(scope, data)?;
-  hmac_bytes(&hash, &key.bytes, &data)
+  task::run(task::large(&data), move || {
+    hmac_bytes(&hash, &key.bytes, &data)
+  })
 }
 
 fn verify_mac(
@@ -1856,17 +1843,19 @@ fn verify_mac(
   key: v8::Local<v8::Value>,
   signature: v8::Local<v8::Value>,
   data: v8::Local<v8::Value>,
-) -> Result<bool, OpError> {
+) -> Result<Task<bool>, OpError> {
   let expected = hmac_for_key(scope, algorithm, key, data, false)?;
   let signature = buffer(scope, signature)?;
-  Ok(
-    expected.len() == signature.len()
-      && expected
-        .iter()
-        .zip(signature.iter())
-        .fold(0u8, |acc, (left, right)| acc | (left ^ right))
-        == 0,
-  )
+  expected.and_then(move |expected| {
+    Ok(
+      expected.len() == signature.len()
+        && expected
+          .iter()
+          .zip(signature.iter())
+          .fold(0u8, |acc, (left, right)| acc | (left ^ right))
+          == 0,
+    )
+  })
 }
 
 fn aes_gcm(
@@ -1875,7 +1864,7 @@ fn aes_gcm(
   key: v8::Local<v8::Value>,
   data: v8::Local<v8::Value>,
   encrypting: bool,
-) -> Result<Vec<u8>, OpError> {
+) -> Result<Task<Vec<u8>>, OpError> {
   let name = algorithm_name(scope, algorithm)?;
   if !is_aes(&name) {
     return Err(OpError::dom(
@@ -1898,6 +1887,7 @@ fn aes_gcm(
     ));
   }
   let data = buffer(scope, data)?;
+  let pool = task::large(&data);
   match name.as_str() {
     "AES-GCM" => {
       let tag_bits = match algorithm_number(scope, algorithm, "tagLength") {
@@ -1916,11 +1906,13 @@ fn aes_gcm(
       let iv = algorithm_bytes(scope, algorithm, "iv")?;
       let additional =
         optional_algorithm_bytes(scope, algorithm, "additionalData")?;
-      gcm_crypt(&key.bytes, &iv, &additional, &data, encrypting, tag_bits)
+      task::run(pool, move || {
+        gcm_crypt(&key.bytes, &iv, &additional, &data, encrypting, tag_bits)
+      })
     }
     "AES-CBC" => {
       let iv = algorithm_bytes(scope, algorithm, "iv")?;
-      cbc_crypt(&key.bytes, &iv, &data, encrypting)
+      task::run(pool, move || cbc_crypt(&key.bytes, &iv, &data, encrypting))
     }
     "AES-CTR" => {
       let counter = algorithm_bytes(scope, algorithm, "counter")?;
@@ -1934,7 +1926,7 @@ fn aes_gcm(
           "The AES-CTR counter length is invalid",
         ));
       }
-      ctr_crypt(&key.bytes, &counter, length, &data)
+      task::run(pool, move || ctr_crypt(&key.bytes, &counter, length, &data))
     }
     _ => unreachable!(),
   }
@@ -2355,7 +2347,7 @@ fn derive_bits(
   algorithm: v8::Local<v8::Value>,
   key: v8::Local<v8::Value>,
   length: v8::Local<v8::Value>,
-) -> Result<Vec<u8>, OpError> {
+) -> Result<Task<Vec<u8>>, OpError> {
   let bits = derive_length(scope, length)?;
   derive_bits_len(scope, algorithm, key, bits, "deriveBits")
 }
@@ -2366,7 +2358,7 @@ fn derive_bits_len(
   key: v8::Local<v8::Value>,
   bits: Option<u32>,
   required_usage: &str,
-) -> Result<Vec<u8>, OpError> {
+) -> Result<Task<Vec<u8>>, OpError> {
   let name = algorithm_name(scope, algorithm)?;
   let key = load_key(scope, key)?;
   // An unrecognized name is NotSupportedError. Comparing it with the key
@@ -2390,10 +2382,10 @@ fn derive_bits_len(
     ));
   }
   if name == "ECDH" {
-    return derive_ecdh(scope, algorithm, &key, bits);
+    return derive_ecdh(scope, algorithm, &key, bits).map(Task::Done);
   }
   if name == "X25519" || name == "X448" {
-    return derive_x25519(scope, algorithm, &key, bits);
+    return derive_x25519(scope, algorithm, &key, bits).map(Task::Done);
   }
   let Some(bits) = bits else {
     return Err(OpError::dom("OperationError", "The length is null"));
@@ -2405,7 +2397,7 @@ fn derive_bits_len(
     ));
   }
   if bits == 0 {
-    return Ok(Vec::new());
+    return Ok(Task::Done(Vec::new()));
   }
   if modern_api::is_argon(&name) {
     return modern_api::argon_bits(scope, &name, algorithm, &key.bytes, bits);
@@ -2425,7 +2417,12 @@ fn derive_bits_len(
           "PBKDF2 requires a non-zero iteration count",
         ));
       }
-      pbkdf2_fill(&hash, &key.bytes, &salt, iterations, &mut output)?;
+      // Each output block repeats every iteration.
+      let work = u64::from(iterations) * u64::from(bits.div_ceil(160));
+      return task::run(work > 1000, move || {
+        pbkdf2_fill(&hash, &key.bytes, &salt, iterations, &mut output)?;
+        Ok(output)
+      });
     }
     "HKDF" => {
       // HkdfParams members are read in IDL order and are all required.
@@ -2441,7 +2438,7 @@ fn derive_bits_len(
       ));
     }
   }
-  Ok(output)
+  Ok(Task::Done(output))
 }
 
 fn derive_ecdh(
@@ -2519,7 +2516,7 @@ fn derive_key(
   derived: v8::Local<v8::Value>,
   extractable: bool,
   usages: v8::Local<v8::Value>,
-) -> Result<CryptoKey, OpError> {
+) -> Result<Task<CryptoKey>, OpError> {
   let name = algorithm_name(scope, derived)?;
   let usages = normalize_usages(read_usages(scope, usages)?);
   if name != "HMAC" && !is_aes_key(&name) {
@@ -2540,16 +2537,19 @@ fn derive_key(
   };
   let bytes =
     derive_bits_len(scope, algorithm, base, Some(bit_length), "deriveKey")?;
-  // Usages are checked when the derived bits are imported.
-  check_usages(&name, &usages)?;
-  Ok(secret_key(
-    name,
-    extractable,
-    hash,
-    bit_length,
-    usages,
-    bytes,
-  ))
+  let name = name.to_string();
+  bytes.and_then(move |bytes| {
+    // Usages are checked when the derived bits are imported.
+    check_usages(&name, &usages)?;
+    Ok(secret_key(
+      &name,
+      extractable,
+      hash,
+      bit_length,
+      usages,
+      bytes,
+    ))
+  })
 }
 
 fn pbkdf2_fill(
@@ -3100,6 +3100,15 @@ fn buffer(
     .ok_or_else(|| OpError::type_("The value is not a BufferSource"))
 }
 
+fn resolve_generated(scope: &mut v8::PinScope, generated: Generated) -> Js {
+  match generated {
+    Generated::Secret(key) => resolve_key(scope, *key),
+    Generated::Pair { public, private } => {
+      resolve_pair(scope, *public, *private)
+    }
+  }
+}
+
 fn resolve_bytes(scope: &mut v8::PinScope, bytes: Vec<u8>) -> Js {
   let buffer = js_buffers::array_buffer(scope, bytes);
   let value: v8::Local<v8::Value> = buffer.into();
@@ -3432,7 +3441,7 @@ fn ec_sign(
   algorithm: v8::Local<v8::Value>,
   key: v8::Local<v8::Value>,
   data: v8::Local<v8::Value>,
-) -> Result<Vec<u8>, OpError> {
+) -> Result<Task<Vec<u8>>, OpError> {
   let hash = required_digest(scope, algorithm)?;
   let key = load_key(scope, key)?;
   if key.algorithm != "ECDSA"
@@ -3445,9 +3454,11 @@ fn ec_sign(
     ));
   }
   let data = buffer(scope, data)?;
-  let digest = hash_data(&hash, &data)?;
-  let curve = key.curve.as_deref().unwrap_or("");
-  crate::crypto::ec_key::sign(curve, &key.bytes, &digest).map_err(ec_error)
+  task::run(task::large(&data), move || {
+    let digest = hash_data(&hash, &data)?;
+    let curve = key.curve.as_deref().unwrap_or("");
+    crate::crypto::ec_key::sign(curve, &key.bytes, &digest).map_err(ec_error)
+  })
 }
 
 fn ec_verify(
@@ -3456,7 +3467,7 @@ fn ec_verify(
   key: v8::Local<v8::Value>,
   signature: v8::Local<v8::Value>,
   data: v8::Local<v8::Value>,
-) -> Result<bool, OpError> {
+) -> Result<Task<bool>, OpError> {
   let hash = required_digest(scope, algorithm)?;
   let key = load_key(scope, key)?;
   if key.algorithm != "ECDSA"
@@ -3470,10 +3481,12 @@ fn ec_verify(
   }
   let signature = buffer(scope, signature)?;
   let data = buffer(scope, data)?;
-  let digest = hash_data(&hash, &data)?;
-  let curve = key.curve.as_deref().unwrap_or("");
-  crate::crypto::ec_key::verify(curve, &key.bytes, &digest, &signature)
-    .map_err(ec_error)
+  task::run(task::large(&data), move || {
+    let digest = hash_data(&hash, &data)?;
+    let curve = key.curve.as_deref().unwrap_or("");
+    crate::crypto::ec_key::verify(curve, &key.bytes, &digest, &signature)
+      .map_err(ec_error)
+  })
 }
 
 fn member_key(
@@ -3736,7 +3749,7 @@ fn ed25519_sign(
   scope: &mut v8::PinScope,
   key: v8::Local<v8::Value>,
   data: v8::Local<v8::Value>,
-) -> Result<Vec<u8>, OpError> {
+) -> Result<Task<Vec<u8>>, OpError> {
   let key = load_key(scope, key)?;
   if (key.algorithm != "Ed25519" && key.algorithm != "Ed448")
     || key.kind != "private"
@@ -3748,11 +3761,13 @@ fn ed25519_sign(
     ));
   }
   let data = buffer(scope, data)?;
-  if key.algorithm == "Ed448" {
-    crate::crypto::okp_key::sign_ed448(&key.bytes, &data).map_err(okp_error)
-  } else {
-    crate::crypto::okp_key::sign(&key.bytes, &data).map_err(okp_error)
-  }
+  task::run(task::large(&data), move || {
+    if key.algorithm == "Ed448" {
+      crate::crypto::okp_key::sign_ed448(&key.bytes, &data).map_err(okp_error)
+    } else {
+      crate::crypto::okp_key::sign(&key.bytes, &data).map_err(okp_error)
+    }
+  })
 }
 
 fn ed25519_verify(
@@ -3760,7 +3775,7 @@ fn ed25519_verify(
   key: v8::Local<v8::Value>,
   signature: v8::Local<v8::Value>,
   data: v8::Local<v8::Value>,
-) -> Result<bool, OpError> {
+) -> Result<Task<bool>, OpError> {
   let key = load_key(scope, key)?;
   if (key.algorithm != "Ed25519" && key.algorithm != "Ed448")
     || key.kind != "public"
@@ -3773,13 +3788,15 @@ fn ed25519_verify(
   }
   let signature = buffer(scope, signature)?;
   let data = buffer(scope, data)?;
-  if key.algorithm == "Ed448" {
-    crate::crypto::okp_key::verify_ed448(&key.bytes, &data, &signature)
-      .map_err(okp_error)
-  } else {
-    crate::crypto::okp_key::verify(&key.bytes, &data, &signature)
-      .map_err(okp_error)
-  }
+  task::run(task::large(&data), move || {
+    if key.algorithm == "Ed448" {
+      crate::crypto::okp_key::verify_ed448(&key.bytes, &data, &signature)
+        .map_err(okp_error)
+    } else {
+      crate::crypto::okp_key::verify(&key.bytes, &data, &signature)
+        .map_err(okp_error)
+    }
+  })
 }
 
 fn okp_crypto_key(
@@ -3900,7 +3917,7 @@ fn generate_rsa(
   algorithm: v8::Local<v8::Value>,
   extractable: bool,
   usages: &[String],
-) -> Result<Generated, OpError> {
+) -> Result<Task<Generated>, OpError> {
   let hash = required_digest(scope, algorithm)?;
   reject_unknown_usages(name, usages)?;
   let modulus = required_modulus(scope, algorithm)?;
@@ -3919,31 +3936,36 @@ fn generate_rsa(
     return Err(OpError::dom("SyntaxError", "The key usage is invalid"));
   }
   let public_usages = filter_usages(usages, public_allowed);
-  let (pkcs8, spki, parts) =
-    crate::crypto::rsa_key::generate(modulus, &exponent).map_err(rsa_error)?;
-  let private = rsa_crypto_key(
-    "private",
-    name,
-    extractable,
-    hash.clone(),
-    parts.modulus_length,
-    parts.public_exponent.clone(),
-    private_usages,
-    pkcs8,
-  );
-  let public = rsa_crypto_key(
-    "public",
-    name,
-    true,
-    hash,
-    parts.modulus_length,
-    parts.public_exponent,
-    public_usages,
-    spki,
-  );
-  Ok(Generated::Pair {
-    public: Box::new(public),
-    private: Box::new(private),
+  let name = name.to_string();
+  task::run(true, move || {
+    crate::crypto::rsa_key::generate(modulus, &exponent).map_err(rsa_error)
+  })?
+  .and_then(move |(pkcs8, spki, parts)| {
+    let name = name.as_str();
+    let private = rsa_crypto_key(
+      "private",
+      name,
+      extractable,
+      hash.clone(),
+      parts.modulus_length,
+      parts.public_exponent.clone(),
+      private_usages,
+      pkcs8,
+    );
+    let public = rsa_crypto_key(
+      "public",
+      name,
+      true,
+      hash,
+      parts.modulus_length,
+      parts.public_exponent,
+      public_usages,
+      spki,
+    );
+    Ok(Generated::Pair {
+      public: Box::new(public),
+      private: Box::new(private),
+    })
   })
 }
 
@@ -4088,7 +4110,7 @@ fn rsa_sign(
   algorithm: v8::Local<v8::Value>,
   key: v8::Local<v8::Value>,
   data: v8::Local<v8::Value>,
-) -> Result<Vec<u8>, OpError> {
+) -> Result<Task<Vec<u8>>, OpError> {
   let salt = if name == "RSA-PSS" {
     Some(pss_salt(scope, algorithm)?)
   } else {
@@ -4105,13 +4127,15 @@ fn rsa_sign(
     ));
   }
   let data = buffer(scope, data)?;
-  let hash = key.hash.as_deref().unwrap_or("");
-  let signed = if let Some(salt) = salt {
-    crate::crypto::rsa_key::sign_pss(&key.bytes, hash, salt as usize, &data)
-  } else {
-    crate::crypto::rsa_key::sign_pkcs1(&key.bytes, hash, &data)
-  };
-  signed.map_err(rsa_error)
+  task::run(task::large(&data), move || {
+    let hash = key.hash.as_deref().unwrap_or("");
+    let signed = if let Some(salt) = salt {
+      crate::crypto::rsa_key::sign_pss(&key.bytes, hash, salt as usize, &data)
+    } else {
+      crate::crypto::rsa_key::sign_pkcs1(&key.bytes, hash, &data)
+    };
+    signed.map_err(rsa_error)
+  })
 }
 
 fn rsa_verify(
@@ -4121,7 +4145,7 @@ fn rsa_verify(
   key: v8::Local<v8::Value>,
   signature: v8::Local<v8::Value>,
   data: v8::Local<v8::Value>,
-) -> Result<bool, OpError> {
+) -> Result<Task<bool>, OpError> {
   let salt = if name == "RSA-PSS" {
     Some(pss_salt(scope, algorithm)?)
   } else {
@@ -4139,19 +4163,21 @@ fn rsa_verify(
   }
   let signature = buffer(scope, signature)?;
   let data = buffer(scope, data)?;
-  let hash = key.hash.as_deref().unwrap_or("");
-  let valid = if let Some(salt) = salt {
-    crate::crypto::rsa_key::verify_pss(
-      &key.bytes,
-      hash,
-      salt as usize,
-      &data,
-      &signature,
-    )
-  } else {
-    crate::crypto::rsa_key::verify_pkcs1(&key.bytes, hash, &data, &signature)
-  };
-  valid.map_err(rsa_error)
+  task::run(task::large(&data), move || {
+    let hash = key.hash.as_deref().unwrap_or("");
+    let valid = if let Some(salt) = salt {
+      crate::crypto::rsa_key::verify_pss(
+        &key.bytes,
+        hash,
+        salt as usize,
+        &data,
+        &signature,
+      )
+    } else {
+      crate::crypto::rsa_key::verify_pkcs1(&key.bytes, hash, &data, &signature)
+    };
+    valid.map_err(rsa_error)
+  })
 }
 
 fn rsa_oaep_key(
