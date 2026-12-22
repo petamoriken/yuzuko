@@ -1925,7 +1925,7 @@ pub fn context_time(id: u64) -> Option<f64> {
     if context.realtime {
       Some(context.clock.seconds())
     } else {
-      Some(context.frame as f64 / context.sample_rate)
+      Some(rendered_seconds(context))
     }
   })
 }
@@ -2910,7 +2910,19 @@ pub fn set_periodic_wave(node: u64, wave: u64) -> Result<(), Fault> {
 }
 
 fn rendered_seconds(context: &ContextRecord) -> f64 {
-  context.frame as f64 / context.sample_rate
+  frame_seconds(context.frame, context.sample_rate)
+}
+
+/// The time of `frame`. A script that multiplies it by the sample rate and
+/// rounds down gets `frame` back, which the plain quotient does not always
+/// give: it can multiply back to just under the frame.
+fn frame_seconds(frame: u64, sample_rate: f64) -> f64 {
+  let seconds = frame as f64 / sample_rate;
+  if seconds * sample_rate < frame as f64 {
+    seconds.next_up()
+  } else {
+    seconds
+  }
 }
 
 pub fn suspend_realtime(
@@ -6452,7 +6464,7 @@ fn publish_worklet_time(scope: &mut v8::PinScope, id: u64) {
         (
           worklet.context.clone(),
           context.frame,
-          context.frame as f64 / context.sample_rate,
+          rendered_seconds(context),
           context.sample_rate,
           context.quantum,
         )
@@ -7828,6 +7840,17 @@ pub fn compressor_reduction(id: u64) -> f32 {
 
 #[cfg(test)]
 mod tests {
+  #[test]
+  fn a_frame_time_multiplies_back_to_its_frame() {
+    for rate in [8000.0, 44100.0, 48000.0, 96000.0] {
+      for quanta in 0..100_000_u64 {
+        let frame = quanta * 128;
+        let seconds = super::frame_seconds(frame, rate);
+        assert_eq!((seconds * rate).floor(), frame as f64, "{frame} {rate}");
+      }
+    }
+  }
+
   use super::{
     Fault, cancel_and_hold_at_time, cancel_scheduled_values,
     exponential_ramp_to_value_at_time, insert_param,

@@ -3115,7 +3115,7 @@ An `AudioBufferSourceNode` plays that buffer. `GainNode`, `OscillatorNode`, and 
 
 When `length` is not null, each finished slice dispatches a trusted, non-bubbling `complete` event and resolves the promise with the same `AudioBuffer`. The event is an `OfflineAudioCompletionEvent`, `renderedBuffer` is that buffer, and `oncomplete` is the handler. After the slice that reaches `length` resolves, the context closes.
 
-`suspend` rounds the time up to a render quantum boundary and pauses the next quantum of an active render at that frame, including when the previous slice ended on that frame. `currentTime` is that frame. `resume` continues the same slice, and its promise resolves before the slice finishes.
+`suspend` rounds the time up to a render quantum boundary and pauses the next quantum of an active render at that frame, including when the previous slice ended on that frame. `currentTime` is that frame. A `currentTime` that names a frame multiplies by the sample rate to at least that frame, so rounding the product down gives the frame. `resume` continues the same slice, and its promise resolves before the slice finishes.
 
 - `close()` closes the context.
 - A second `close()` rejects `InvalidStateError`.
