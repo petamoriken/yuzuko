@@ -230,7 +230,7 @@ fn wake_lock() {
     file: "window/wake_lock_test.ts",
     flags: ALL,
     env: &[("YUZUKO_TEST_WAKE_LOCK", wake_lock_state())],
-    passed: 2,
+    passed: 3,
   });
 }
 

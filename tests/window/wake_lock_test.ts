@@ -173,3 +173,30 @@ Yuzuko.test("a dedicated worker has no screen wake lock", async () => {
   assert(probe.wakeLock === false, "worker navigator.wakeLock");
   assert(probe.WakeLock === false, "worker WakeLock");
 });
+
+Yuzuko.test("concurrent wake lock requests share one result", async () => {
+  const window = new Yuzuko.Window({ width: 64, height: 64, title: "wake" });
+  try {
+    const results = await Promise.allSettled([
+      navigator.wakeLock.request(),
+      navigator.wakeLock.request(),
+    ]);
+    if (Yuzuko.env.get("YUZUKO_TEST_WAKE_LOCK") === "refused") {
+      assert(
+        results.every((result) => result.status === "rejected"),
+        "refused",
+      );
+      return;
+    }
+    const [first, second] = results.map((result) => {
+      assert(result.status === "fulfilled", "granted");
+      return result.value;
+    });
+    assert(first !== second, "two sentinels");
+    await first!.release();
+    assert(first!.released && !second!.released, "one released");
+    await second!.release();
+  } finally {
+    window.close();
+  }
+});

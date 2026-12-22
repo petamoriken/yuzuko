@@ -1615,7 +1615,7 @@ The runtime asks the operating system to keep the display awake while at least o
 
 When the process ends without releasing, including on a crash or `SIGKILL`, the pipe closes, `cat` exits, and `systemd-inhibit` drops the lock. Both programs are the first of `/usr/bin` and `/bin` that has them, not a `PATH` search, and the child starts with an empty environment except `PATH=/usr/bin:/bin`, so neither a `PATH` nor a loader variable set by script reaches it. Without them `request()` rejects as a refused request.
 
-`systemd-inhibit` starts `cat` only after logind grants the lock, so `request()` writes one byte to the pipe and waits until `cat` echoes it. When `systemd-inhibit` exits first, for example because logind is not running, as in a container or WSL without systemd, or when the echo does not arrive within 5 seconds, the lock is refused and that child is killed. If the operating system refuses the request, `request()` rejects `NotAllowedError` with `The platform refused the screen wake lock`.
+`systemd-inhibit` starts `cat` only after logind grants the lock, so `request()` writes one byte to the pipe and waits until `cat` echoes it. When `systemd-inhibit` exits first, for example because logind is not running, as in a container or WSL without systemd, or when the echo does not arrive within 5 seconds, the lock is refused and that child is killed. That wait is on a background thread, and requests made during it share its result. If the operating system refuses the request, `request()` rejects `NotAllowedError` with `The platform refused the screen wake lock`.
 
 There is no permission prompt and no document. Hiding a window does not release a sentinel. `new WakeLock()` and `new WakeLockSentinel()` throw `TypeError` with `Illegal constructor`.
 

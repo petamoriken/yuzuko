@@ -16,15 +16,25 @@ use crate::util::{js_object, reject, resolve};
 const INVALID_TYPE: &str = "The wake lock type is invalid";
 const REFUSED: &str = "The platform refused the screen wake lock";
 
+/// Linux waits for logind, so the platform assertion is taken on the job pool.
+/// `SetThreadExecutionState` on Windows belongs to the thread that calls it.
+const ACQUIRE_OFF_THREAD: bool = !cfg!(windows);
+
 struct ScreenLock {
   count: usize,
   hold: Option<platform::Hold>,
+  /// Requests that wait for the assertion a job is taking.
+  waiting: Vec<v8::Global<v8::PromiseResolver>>,
+  /// Bumps when the realm goes away, so a late job result is dropped.
+  epoch: u64,
 }
 
 std::thread_local! {
   static SCREEN: RefCell<ScreenLock> = const { RefCell::new(ScreenLock {
     count: 0,
     hold: None,
+    waiting: Vec::new(),
+    epoch: 0,
   }) };
   static WAKE_LOCK: RefCell<Option<v8::Global<v8::Object>>> =
     const { RefCell::new(None) };
@@ -62,6 +72,8 @@ pub fn clear() {
     let mut screen = slot.borrow_mut();
     screen.count = 0;
     screen.hold = None;
+    screen.waiting.clear();
+    screen.epoch += 1;
   });
   WAKE_LOCK.with(|slot| *slot.borrow_mut() = None);
 }
@@ -114,15 +126,74 @@ impl WakeLock {
     if type_name != "screen" {
       return reject(scope, "TypeError", INVALID_TYPE);
     }
+    if ACQUIRE_OFF_THREAD && SCREEN.with(|slot| slot.borrow().hold.is_none()) {
+      return request_later(scope);
+    }
     if acquire_hold().is_err() {
       return reject(scope, "NotAllowedError", REFUSED);
     }
-    let sentinel = WakeLockSentinel {
-      base: EventTarget::new(),
-      released: Cell::new(false),
-    };
-    let object = unsafe { yuzuko_core::op::wrap_instance(scope, sentinel) };
+    let object = new_sentinel(scope);
     resolve(scope, object.into())
+  }
+}
+
+fn new_sentinel<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+) -> v8::Local<'s, v8::Object> {
+  let sentinel = WakeLockSentinel {
+    base: EventTarget::new(),
+    released: Cell::new(false),
+  };
+  unsafe { yuzuko_core::op::wrap_instance(scope, sentinel) }
+}
+
+/// Waits for the platform assertion, which one job takes for every request
+/// made meanwhile.
+fn request_later(scope: &mut v8::PinScope) -> Js {
+  let Some(resolver) = v8::PromiseResolver::new(scope) else {
+    return reject(scope, "NotAllowedError", REFUSED);
+  };
+  let promise: v8::Local<v8::Value> = resolver.get_promise(scope).into();
+  let resolver = v8::Global::new(scope, resolver);
+  let (first, epoch) = SCREEN.with(|slot| {
+    let mut screen = slot.borrow_mut();
+    screen.waiting.push(resolver);
+    (screen.waiting.len() == 1, screen.epoch)
+  });
+  if first {
+    yuzuko_core::spawn(platform::Hold::acquire, move |scope, result| {
+      granted(scope, epoch, result.ok().and_then(Result::ok));
+    });
+  }
+  Js(v8::Global::new(scope, promise))
+}
+
+fn granted(scope: &mut v8::PinScope, epoch: u64, hold: Option<platform::Hold>) {
+  let refused = hold.is_none();
+  let waiting = SCREEN.with(|slot| {
+    let mut screen = slot.borrow_mut();
+    if screen.epoch != epoch {
+      return Vec::new();
+    }
+    let waiting = std::mem::take(&mut screen.waiting);
+    if hold.is_some() {
+      screen.count = waiting.len();
+      screen.hold = hold;
+    }
+    waiting
+  });
+  for resolver in waiting {
+    let resolver = v8::Local::new(scope, resolver);
+    if refused {
+      let error =
+        yuzuko_core::op::new_dom_exception(scope, "NotAllowedError", REFUSED);
+      if let Some(error) = error {
+        let _ = resolver.reject(scope, error.into());
+      }
+    } else {
+      let object = new_sentinel(scope);
+      let _ = resolver.resolve(scope, object.into());
+    }
   }
 }
 
