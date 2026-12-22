@@ -6227,3 +6227,28 @@ Yuzuko.test("readPixels fills a pixel pack buffer after a fence", async () => {
   assert(gl.getError() === gl.INVALID_OPERATION, "an offset without a buffer");
   gl.deleteSync(sync);
 });
+
+Yuzuko.test("completion status is true on a lost context", () => {
+  const gl = new OffscreenCanvas(1, 1).getContext("webgl");
+  assert(gl, "context");
+  const parallel = gl.getExtension("KHR_parallel_shader_compile");
+  assert(parallel, "parallel");
+  const lose = gl.getExtension("WEBGL_lose_context");
+  assert(lose, "lose");
+  const shader = gl.createShader(gl.FRAGMENT_SHADER);
+  const program = gl.createProgram();
+  assert(shader && program, "objects");
+  gl.canvas.addEventListener("webglcontextlost", (event) => {
+    event.preventDefault();
+  });
+  lose.loseContext();
+  assert(
+    gl.getShaderParameter(shader, parallel.COMPLETION_STATUS_KHR) === true,
+    "shader",
+  );
+  assert(
+    gl.getProgramParameter(program, parallel.COMPLETION_STATUS_KHR) === true,
+    "program",
+  );
+  assert(gl.getShaderParameter(shader, gl.COMPILE_STATUS) === null, "other");
+});

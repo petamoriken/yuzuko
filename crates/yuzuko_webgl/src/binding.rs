@@ -374,6 +374,11 @@ pub(crate) fn shader_parameter(
   shader: v8::Local<v8::Value>,
   pname: u32,
 ) -> Result<Js, OpError> {
+  // KHR_parallel_shader_compile: nothing is pending on a lost context,
+  // whose objects are no longer this context's.
+  if pname == 0x91B1 && !shader.is_null_or_undefined() && host::is_lost(id) {
+    return Ok(js_bool(scope, true));
+  }
   let Some(shader) =
     required::<WebGLShader>(scope, id, shader, "Expected a WebGLShader")?
   else {
@@ -568,6 +573,11 @@ pub(crate) fn program_parameter(
   program: v8::Local<v8::Value>,
   pname: u32,
 ) -> Result<Js, OpError> {
+  // KHR_parallel_shader_compile: nothing is pending on a lost context,
+  // whose objects are no longer this context's.
+  if pname == 0x91B1 && !program.is_null_or_undefined() && host::is_lost(id) {
+    return Ok(js_bool(scope, true));
+  }
   let Some(program) =
     required::<WebGLProgram>(scope, id, program, "Expected a WebGLProgram")?
   else {

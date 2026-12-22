@@ -1347,9 +1347,13 @@ globalThis.window = globalThis;
 globalThis.location = location;
 globalThis.parent = globalThis;
 
+// A page that animates can request frames forever, so the runner ends it.
+let animated = false;
 if (typeof requestAnimationFrame !== "function") {
-  globalThis.requestAnimationFrame = (callback) =>
-    setTimeout(() => callback(performance.now()), 0);
+  globalThis.requestAnimationFrame = (callback) => {
+    animated = true;
+    return setTimeout(() => callback(performance.now()), 0);
+  };
   globalThis.cancelAnimationFrame = (id) => clearTimeout(id);
 }
 
@@ -1460,6 +1464,17 @@ try {
       setTimeout(resolve, 0);
     });
   }
+  // `finishTest` takes the post script. An animated page may still be
+  // waiting on the GPU.
+  const deadline = performance.now() + 120_000;
+  while (
+    animated && typeof globalThis.__yuzukoTestPost === "function" &&
+    performance.now() < deadline
+  ) {
+    await new Promise((resolve) => {
+      setTimeout(resolve, 10);
+    });
+  }
   const results = globalThis.RESULTS;
   if (results && typeof results.pass === "number") {
     reported = { pass: results.pass, fail: results.fail };
@@ -1481,6 +1496,7 @@ if (reported.fail) {
   if (detail) console.warn(detail);
 }
 console.log("YUZUKO_WEBGL_CTS " + JSON.stringify(reported));
+if (animated) Yuzuko.exit(0);
 "#;
 
 fn page_location(key: &str) -> (String, String) {

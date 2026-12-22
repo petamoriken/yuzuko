@@ -189,6 +189,10 @@ pub(crate) fn note_enabled(id: u64, name: &'static str) {
 /// A listener that does not cancel the event is followed by
 /// `webglcontextrestored` on that same stack. A second loss while the context
 /// is already lost does nothing.
+pub(crate) fn is_lost(id: u64) -> bool {
+  SLOTS.with(|slots| slots.borrow().get(&id).is_some_and(|slot| slot.lost))
+}
+
 pub(crate) fn lose_context(
   scope: &mut v8::PinScope,
   id: u64,
