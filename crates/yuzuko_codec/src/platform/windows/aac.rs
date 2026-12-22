@@ -19,13 +19,14 @@ use windows::Win32::Media::MediaFoundation::{
   MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_SUBTYPE, MFAudioFormat_Float,
   MFAudioFormat_PCM, MFCreateAlignedMemoryBuffer, MFCreateMediaType,
   MFCreateSample, MFInitMediaTypeFromWaveFormatEx, MFT_INPUT_STREAM_INFO,
-  MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
-  MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER,
-  MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
+  MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_COMMAND_FLUSH,
+  MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
+  MFT_MESSAGE_TYPE, MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
 };
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::core::GUID;
 
+use crate::audio::PlanarPcm;
 use crate::error::DecodeError;
 
 use super::sample::{startup, take_sample};
@@ -66,7 +67,7 @@ impl AacSession {
     let transform: IMFTransform =
       unsafe { CoCreateInstance(&AAC_DECODER, None, CLSCTX_INPROC_SERVER) }
         .map_err(|_| DecodeError::Unsupported)?;
-    // One input should produce one output. The transform may ignore this.
+    // The transform may ignore this and hold one frame.
     if let Ok(attributes) = unsafe { transform.GetAttributes() } {
       let _ = unsafe { attributes.SetUINT32(&MF_LOW_LATENCY, 1) };
     }
@@ -92,10 +93,13 @@ impl AacSession {
     })
   }
 
+  /// The transform holds one frame: the PCM of a frame is returned with the
+  /// next one, and `flush` returns the last. Draining after each frame would
+  /// reset the overlap that joins two frames.
   pub(crate) fn decode(
     &mut self,
     frame: &[u8],
-  ) -> Result<(f64, Vec<Vec<f32>>), DecodeError> {
+  ) -> Result<Option<PlanarPcm>, DecodeError> {
     if frame.is_empty() || self.channels == 0 {
       return Err(DecodeError::Rejected);
     }
@@ -117,28 +121,33 @@ impl AacSession {
       self.store(&mut planar, chunk)?;
     }
     self.collect(&mut planar)?;
-    if planar.first().is_none_or(|channel| channel.is_empty()) {
-      // This frame is complete, and the transform still asked for more
-      // input. Drain releases it. Streaming then starts again so the
-      // next frame can be submitted. No flush is sent.
-      unsafe {
-        self
-          .transform
-          .ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0)
-          .map_err(|error| platform(STEP_DRAIN, error))?;
-      }
-      self.collect(&mut planar)?;
-      unsafe {
-        self
-          .transform
-          .ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)
-          .map_err(|error| platform(STEP_MESSAGE, error))?;
-      }
-    }
-    if planar.first().is_none_or(|channel| channel.is_empty()) {
-      return Err(DecodeError::Platform(0, STEP_EMPTY_NEED));
-    }
-    Ok((self.rate, planar))
+    Ok(self.produced(planar))
+  }
+
+  /// Returns the frame the transform still holds. The next frame starts a new
+  /// stream.
+  pub(crate) fn flush(&mut self) -> Result<Option<PlanarPcm>, DecodeError> {
+    let mut planar = vec![Vec::new(); self.channels];
+    self.message(MFT_MESSAGE_COMMAND_DRAIN, STEP_DRAIN)?;
+    self.collect(&mut planar)?;
+    self.message(MFT_MESSAGE_COMMAND_FLUSH, STEP_DRAIN)?;
+    self.message(MFT_MESSAGE_NOTIFY_START_OF_STREAM, STEP_MESSAGE)?;
+    self.next_time = 0;
+    Ok(self.produced(planar))
+  }
+
+  fn message(
+    &self,
+    message: MFT_MESSAGE_TYPE,
+    step: i32,
+  ) -> Result<(), DecodeError> {
+    unsafe { self.transform.ProcessMessage(message, 0) }
+      .map_err(|error| platform(step, error))
+  }
+
+  fn produced(&self, planar: Vec<Vec<f32>>) -> Option<PlanarPcm> {
+    let empty = planar.first().is_none_or(|channel| channel.is_empty());
+    (!empty).then_some((self.rate, planar))
   }
 
   fn store(
@@ -407,8 +416,6 @@ const STEP_INPUT_SAMPLE: i32 = 7;
 const STEP_EMPTY_NULL: i32 = 8;
 /// `ProcessOutput` succeeded and wrote no PCM.
 const STEP_EMPTY_ZERO: i32 = 9;
-/// The transform asked for another input before any PCM.
-const STEP_EMPTY_NEED: i32 = 10;
 /// `MFT_MESSAGE_COMMAND_DRAIN`.
 const STEP_DRAIN: i32 = 13;
 /// Four `ProcessOutput` attempts produced no PCM.

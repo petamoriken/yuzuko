@@ -1025,6 +1025,43 @@ Yuzuko.test({
       1,
     );
     assertTone(samples, 48000, "aac");
+
+    const seen: number[] = [];
+    const decoder = new AudioDecoder({
+      output: (data) => {
+        seen.push(data.timestamp, data.numberOfFrames);
+        data.close();
+      },
+      error: (error) => {
+        throw error;
+      },
+    });
+    decoder.configure({
+      codec: "mp4a.40.2",
+      description: await bytes("aac.asc"),
+      sampleRate: 48000,
+      numberOfChannels: 1,
+    });
+    const packets = framesOf(await bytes("aac.frames"));
+    for (let round = 0; round < 2; round++) {
+      seen.length = 0;
+      for (let index = 0; index < 3; index++) {
+        decoder.decode(
+          new EncodedAudioChunk({
+            type: "key",
+            timestamp: 500 + index * 21_333,
+            data: packets[index]!,
+          }),
+        );
+      }
+      await decoder.flush();
+      // `flush` outputs the last frame, and the decoder starts again after it.
+      assert(
+        seen.join() === "500,1024,21833,1024,43166,1024",
+        `round ${round}: ${seen.join()}`,
+      );
+    }
+    decoder.close();
   },
 });
 

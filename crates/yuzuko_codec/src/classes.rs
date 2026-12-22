@@ -1968,12 +1968,7 @@ impl AudioDecoder {
           }
         }
         AudioControl::Flush(id) => {
-          if self.flush_live(id)
-            && let Some(backend) = self.backend.borrow_mut().as_mut()
-          {
-            backend.flush();
-          }
-          if !self.finish_flush(scope, id) {
+          if !self.finish_flush(scope, this, id) {
             return;
           }
         }
@@ -1999,10 +1994,28 @@ impl AudioDecoder {
   }
 
   /// `false` stops the pump, including when `reset` ran inside `output`.
-  fn finish_flush(&self, scope: &mut v8::PinScope, id: u64) -> bool {
-    if self.flush_live(id) {
-      self.resolve_flush(scope, id);
+  fn finish_flush(
+    &self,
+    scope: &mut v8::PinScope,
+    this: v8::Local<v8::Object>,
+    id: u64,
+  ) -> bool {
+    if !self.flush_live(id) {
+      return true;
     }
+    match self.pull_flush() {
+      Ok(Some(pcm)) => {
+        if !self.emit_now(scope, this, pcm) {
+          return false;
+        }
+      }
+      Ok(None) => {}
+      Err(error) => {
+        self.fail_decode(scope, this, &error);
+        return false;
+      }
+    }
+    self.resolve_flush(scope, id);
     true
   }
 
@@ -2038,6 +2051,17 @@ impl AudioDecoder {
       return Err(DecodeError::Rejected);
     };
     match catch_unwind(AssertUnwindSafe(|| backend.decode(bytes, timestamp))) {
+      Ok(result) => result,
+      Err(_) => Err(DecodeError::Panic),
+    }
+  }
+
+  fn pull_flush(&self) -> Result<Option<crate::audio::Pcm>, DecodeError> {
+    let mut guard = self.backend.borrow_mut();
+    let Some(backend) = guard.as_mut() else {
+      return Ok(None);
+    };
+    match catch_unwind(AssertUnwindSafe(|| backend.flush())) {
       Ok(result) => result,
       Err(_) => Err(DecodeError::Panic),
     }

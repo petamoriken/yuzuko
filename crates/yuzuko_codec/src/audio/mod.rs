@@ -18,6 +18,10 @@ pub enum AudioCodec {
   Vorbis,
 }
 
+/// The sample rate and one buffer per channel from a platform decoder.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(crate) type PlanarPcm = (f64, Vec<Vec<f32>>);
+
 pub struct Pcm {
   pub rate: f64,
   pub channels: Vec<Vec<f32>>,
@@ -63,16 +67,22 @@ impl AudioBackend {
     timestamp: f64,
   ) -> Result<Option<Pcm>, DecodeError> {
     match &mut self.inner {
-      Inner::Aac(decoder) => decoder.decode(bytes, timestamp).map(Some),
+      Inner::Aac(decoder) => decoder.decode(bytes, timestamp),
       Inner::Opus(decoder) => decoder.decode(bytes, timestamp),
       Inner::Vorbis(decoder) => decoder.decode(bytes, timestamp),
     }
   }
 
-  /// Vorbis `flush` clears the overlap window. AAC and Opus keep their state.
-  pub fn flush(&mut self) {
-    if let Inner::Vorbis(decoder) = &mut self.inner {
-      decoder.reset_overlap();
+  /// AAC returns the frame the platform decoder still holds. Vorbis clears
+  /// the overlap window. Opus keeps its state.
+  pub fn flush(&mut self) -> Result<Option<Pcm>, DecodeError> {
+    match &mut self.inner {
+      Inner::Aac(decoder) => decoder.flush(),
+      Inner::Opus(_) => Ok(None),
+      Inner::Vorbis(decoder) => {
+        decoder.reset_overlap();
+        Ok(None)
+      }
     }
   }
 }
@@ -167,6 +177,47 @@ mod tests {
     assert!(stereo.is_ok());
   }
 
+  /// Every PCM block of `frames`, including one that waits for `flush`. Frame
+  /// `n` has the timestamp `n`.
+  #[cfg(any(target_os = "macos", target_os = "windows"))]
+  fn stream(decoder: &mut AudioBackend, frames: &[&[u8]]) -> Vec<super::Pcm> {
+    let mut blocks = Vec::new();
+    for (index, frame) in frames.iter().enumerate() {
+      blocks.extend(decoder.decode(frame, index as f64).expect("decode"));
+    }
+    blocks.extend(decoder.flush().expect("flush"));
+    blocks
+  }
+
+  #[cfg(any(target_os = "macos", target_os = "windows"))]
+  fn only(
+    decoder: &mut AudioBackend,
+    frame: &[u8],
+    timestamp: f64,
+  ) -> super::Pcm {
+    let decoded = decoder.decode(frame, timestamp).expect("decode");
+    let held = decoder.flush().expect("flush");
+    assert!(decoded.is_none() || held.is_none(), "one frame");
+    decoded.or(held).expect("pcm")
+  }
+
+  /// The AudioSpecificConfig and the frames of a 440 Hz tone.
+  #[cfg(any(target_os = "macos", target_os = "windows"))]
+  fn tone() -> (Vec<u8>, Vec<Vec<u8>>) {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+      .join("../../tests/fixtures/webcodecs");
+    let asc = std::fs::read(root.join("aac.asc")).expect("asc");
+    let blob = std::fs::read(root.join("aac.frames")).expect("frames");
+    let mut frames = Vec::new();
+    let mut rest = blob.as_slice();
+    while let Some((length, tail)) = rest.split_first_chunk::<4>() {
+      let (frame, tail) = tail.split_at(u32::from_be_bytes(*length) as usize);
+      frames.push(frame.to_vec());
+      rest = tail;
+    }
+    (asc, frames)
+  }
+
   #[cfg(any(target_os = "macos", target_os = "windows"))]
   #[test]
   fn adts_aac_decodes_without_a_description() {
@@ -174,7 +225,7 @@ mod tests {
     let mut decoder =
       AudioBackend::open(AudioCodec::Aac, &[], 48_000, 1).expect("open");
     let frame = &file[..248];
-    let pcm = decoder.decode(frame, -42.0).expect("decode").expect("pcm");
+    let pcm = only(&mut decoder, frame, -42.0);
     assert_eq!(pcm.rate, 48_000.0);
     assert_eq!(pcm.channels.len(), 1);
     assert!(!pcm.channels[0].is_empty());
@@ -184,30 +235,21 @@ mod tests {
   #[cfg(any(target_os = "macos", target_os = "windows"))]
   #[test]
   fn fixture_aac_frames_decode() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-      .join("../../tests/fixtures/webcodecs");
-    let asc = std::fs::read(root.join("aac.asc")).expect("asc");
-    let blob = std::fs::read(root.join("aac.frames")).expect("frames");
+    let (asc, frames) = tone();
+    let frames: Vec<&[u8]> = frames.iter().map(Vec::as_slice).collect();
     let mut decoder =
       AudioBackend::open(AudioCodec::Aac, &asc, 48_000, 1).expect("open");
-    let mut offset = 0usize;
-    let mut index = 0usize;
+    let blocks = stream(&mut decoder, &frames);
+    let index = blocks.len();
+    assert_eq!(index, 15);
     let mut joined = Vec::new();
-    while offset + 4 <= blob.len() {
-      let length =
-        u32::from_be_bytes(blob[offset..offset + 4].try_into().unwrap())
-          as usize;
-      offset += 4;
-      let frame = &blob[offset..offset + length];
-      offset += length;
-      let pcm = decoder.decode(frame, 0.0).expect("decode").expect("pcm");
+    for (at, pcm) in blocks.iter().enumerate() {
       assert_eq!(pcm.rate, 48_000.0);
       assert_eq!(pcm.channels.len(), 1);
       assert_eq!(pcm.channels[0].len(), 1024);
+      assert_eq!(pcm.timestamp, at as f64);
       joined.extend_from_slice(&pcm.channels[0]);
-      index += 1;
     }
-    assert_eq!(index, 15);
     // The fixture is a 440 Hz tone. Resetting the platform decoder between
     // packets drops the MDCT overlap, so the samples on either side of a
     // 1024-frame boundary no longer follow that tone.
@@ -226,6 +268,38 @@ mod tests {
     );
   }
 
+  /// The transform holds one frame. Its PCM keeps the timestamp of that frame,
+  /// so a changed frame first changes the block with its own timestamp, and a
+  /// stream that is flushed starts again from a clean overlap.
+  #[cfg(target_os = "windows")]
+  #[test]
+  fn aac_pcm_belongs_to_the_frame_with_its_timestamp() {
+    let (asc, frames) = tone();
+    let mut changed = frames.clone();
+    changed[6] = frames[0].clone();
+    let mut decoder =
+      AudioBackend::open(AudioCodec::Aac, &asc, 48_000, 1).expect("open");
+    let mut run = |frames: &[Vec<u8>]| {
+      let frames: Vec<&[u8]> = frames.iter().map(Vec::as_slice).collect();
+      stream(&mut decoder, &frames)
+    };
+    let first = run(&frames);
+    let other = run(&changed);
+    let again = run(&frames);
+    let apart = |left: &super::Pcm, right: &super::Pcm| {
+      let pairs = left.channels[0].iter().zip(&right.channels[0]);
+      pairs.fold(0.0f32, |most, (a, b)| most.max((a - b).abs()))
+    };
+    let differs = first
+      .iter()
+      .zip(&other)
+      .position(|(a, b)| apart(a, b) > 1e-3);
+    assert_eq!(differs, Some(6));
+    for (left, right) in first.iter().zip(&again) {
+      assert!(apart(left, right) < 1e-4, "frame {}", left.timestamp);
+    }
+  }
+
   #[cfg(any(target_os = "macos", target_os = "windows"))]
   #[test]
   fn raw_aac_uses_the_audio_specific_config() {
@@ -234,10 +308,7 @@ mod tests {
     let mut decoder =
       AudioBackend::open(AudioCodec::Aac, &[0x11, 0x88], 48_000, 1)
         .expect("open");
-    let pcm = decoder
-      .decode(&frame[7..], 7.0)
-      .expect("decode")
-      .expect("pcm");
+    let pcm = only(&mut decoder, &frame[7..], 7.0);
     assert_eq!(pcm.rate, 48_000.0);
     assert_eq!(pcm.channels.len(), 1);
     assert!(!pcm.channels[0].is_empty());
@@ -428,7 +499,7 @@ mod tests {
       }
     }
     assert!(saw_later);
-    positive.flush();
+    assert!(positive.flush().expect("flush").is_none());
     assert!(
       positive
         .decode(&packets[3], 7.0)
@@ -455,7 +526,8 @@ mod tests {
 
   /// `examples/player.ts` plays this 32 kHz mono AAC-LC file one packet at a
   /// time. Resetting the platform converter between packets clicks on the
-  /// 1024-frame boundaries inside each beep.
+  /// 1024-frame boundaries inside each beep. Windows may hold one frame until
+  /// `flush`.
   #[cfg(any(target_os = "macos", target_os = "windows"))]
   #[test]
   fn bipbop_aac_stays_continuous() {
@@ -473,20 +545,32 @@ mod tests {
     )
     .expect("open");
     let mut joined = Vec::new();
-    for (index, sample) in audio.samples.iter().enumerate() {
-      let pcm = decoder
+    let mut count = 0usize;
+    for sample in &audio.samples {
+      let Some(pcm) = decoder
         .decode(sample.bytes(&file), sample.timestamp as f64)
         .expect("decode")
-        .expect("pcm");
-      assert_eq!(pcm.rate, 32_000.0, "frame {index}");
-      assert_eq!(pcm.channels.len(), 1, "frame {index}");
-      assert_eq!(pcm.channels[0].len(), 1024, "frame {index}");
+      else {
+        continue;
+      };
+      assert_eq!(pcm.rate, 32_000.0, "frame {count}");
+      assert_eq!(pcm.channels.len(), 1, "frame {count}");
+      assert_eq!(pcm.channels[0].len(), 1024, "frame {count}");
       joined.extend_from_slice(&pcm.channels[0]);
+      count += 1;
     }
+    if let Some(pcm) = decoder.flush().expect("flush") {
+      assert_eq!(pcm.rate, 32_000.0, "frame {count}");
+      assert_eq!(pcm.channels.len(), 1, "frame {count}");
+      assert_eq!(pcm.channels[0].len(), 1024, "frame {count}");
+      joined.extend_from_slice(&pcm.channels[0]);
+      count += 1;
+    }
+    assert_eq!(count, audio.samples.len());
     let mut boundary = 0.0f32;
     let mut interior = 0.0f32;
     let mut worst_at = 0usize;
-    for frame in 1..audio.samples.len() {
+    for frame in 1..count {
       let at = frame * 1024;
       let step = (joined[at] - joined[at - 1]).abs();
       if step > boundary {

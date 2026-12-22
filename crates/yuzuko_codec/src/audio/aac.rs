@@ -7,6 +7,11 @@
 //! transform. Linux has no platform AAC decoder, so opening fails. No AAC
 //! implementation is linked into this crate.
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use std::collections::VecDeque;
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use super::PlanarPcm;
 use crate::error::DecodeError;
 
 use super::Pcm;
@@ -27,6 +32,9 @@ pub struct AacDecoder {
   adts: bool,
   #[cfg(any(target_os = "macos", target_os = "windows"))]
   channels: u32,
+  /// Timestamps of the frames the platform decoder has not returned.
+  #[cfg(any(target_os = "macos", target_os = "windows"))]
+  pending: VecDeque<f64>,
 }
 
 impl AacDecoder {
@@ -50,6 +58,7 @@ impl AacDecoder {
           session: None,
           adts: true,
           channels: channel_count,
+          pending: VecDeque::new(),
         });
       }
       let session = AacSession::open(description, sample_rate, channel_count)?;
@@ -57,15 +66,18 @@ impl AacDecoder {
         session: Some(session),
         adts: false,
         channels: channel_count,
+        pending: VecDeque::new(),
       })
     }
   }
 
+  /// `None` when the platform decoder holds the frame. The PCM of a held frame
+  /// is returned later with that frame's own timestamp.
   pub fn decode(
     &mut self,
     bytes: &[u8],
     timestamp: f64,
-  ) -> Result<Pcm, DecodeError> {
+  ) -> Result<Option<Pcm>, DecodeError> {
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
       let _ = (bytes, timestamp);
@@ -93,13 +105,42 @@ impl AacDecoder {
       let Some(session) = self.session.as_mut() else {
         return Err(DecodeError::Rejected);
       };
-      let (rate, channels) = session.decode(&payload)?;
-      Ok(Pcm {
-        rate,
-        channels,
-        timestamp,
-      })
+      self.pending.push_back(timestamp);
+      let produced = session.decode(&payload)?;
+      Ok(self.stamp(produced))
     }
+  }
+
+  /// Returns the frame the platform decoder still holds.
+  pub fn flush(&mut self) -> Result<Option<Pcm>, DecodeError> {
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+      Ok(None)
+    }
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+      let Some(session) = self.session.as_mut() else {
+        return Ok(None);
+      };
+      if self.pending.is_empty() {
+        return Ok(None);
+      }
+      let produced = session.flush()?;
+      let pcm = self.stamp(produced);
+      self.pending.clear();
+      Ok(pcm)
+    }
+  }
+
+  #[cfg(any(target_os = "macos", target_os = "windows"))]
+  fn stamp(&mut self, produced: Option<PlanarPcm>) -> Option<Pcm> {
+    let (rate, channels) = produced?;
+    let timestamp = self.pending.pop_front()?;
+    Some(Pcm {
+      rate,
+      channels,
+      timestamp,
+    })
   }
 }
 

@@ -8,6 +8,7 @@
 use std::ffi::c_void;
 use std::ptr::null_mut;
 
+use crate::audio::PlanarPcm;
 use crate::error::DecodeError;
 
 const PCM: u32 = fourcc(b"lpcm");
@@ -170,7 +171,7 @@ impl AacSession {
   pub(crate) fn decode(
     &mut self,
     frame: &[u8],
-  ) -> Result<(f64, Vec<Vec<f32>>), DecodeError> {
+  ) -> Result<Option<PlanarPcm>, DecodeError> {
     if frame.is_empty() || self.converter.is_null() || self.channels == 0 {
       return Err(DecodeError::Rejected);
     }
@@ -229,7 +230,12 @@ impl AacSession {
         planar[channel].push(samples[frame_index * self.channels + channel]);
       }
     }
-    Ok((self.rate, planar))
+    Ok(Some((self.rate, planar)))
+  }
+
+  /// `decode` returned every frame, so nothing is held.
+  pub(crate) fn flush(&mut self) -> Result<Option<PlanarPcm>, DecodeError> {
+    Ok(None)
   }
 }
 
