@@ -6034,3 +6034,43 @@ void main() {
     assert(failures.length === 0, `\n${failures.join("\n")}`);
   },
 });
+
+Yuzuko.test("readPixels fills a pixel pack buffer after a fence", async () => {
+  const gl = new OffscreenCanvas(2, 2).getContext("webgl2");
+  assert(gl, "webgl2");
+  gl.clearColor(0, 1, 0, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  const buffer = gl.createBuffer();
+  gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buffer);
+  assert(
+    gl.getParameter(gl.PIXEL_PACK_BUFFER_BINDING) === buffer,
+    "binding",
+  );
+  gl.bufferData(gl.PIXEL_PACK_BUFFER, 20, gl.STREAM_READ);
+
+  gl.readPixels(0, 0, 2, 2, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(16));
+  assert(gl.getError() === gl.INVALID_OPERATION, "a view with a pack buffer");
+  gl.readPixels(0, 0, 2, 2, gl.RGBA, gl.UNSIGNED_BYTE, 8);
+  assert(gl.getError() === gl.INVALID_OPERATION, "past the end");
+
+  gl.readPixels(0, 0, 2, 2, gl.RGBA, gl.UNSIGNED_BYTE, 4);
+  assert(gl.getError() === gl.NO_ERROR, "read");
+  // A later clear does not change the pixels already read.
+  gl.clearColor(1, 0, 0, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+  assert(sync, "sync");
+  await returnToEventLoop(() =>
+    gl.getSyncParameter(sync, gl.SYNC_STATUS) === gl.SIGNALED
+  );
+  assert(gl.clientWaitSync(sync, 0, 0) === gl.ALREADY_SIGNALED, "signaled");
+  const out = new Uint8Array(20);
+  gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, out);
+  const green = [0, 255, 0, 255];
+  equal([...out], [0, 0, 0, 0, ...green, ...green, ...green, ...green], "pbo");
+
+  gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+  gl.readPixels(0, 0, 2, 2, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+  assert(gl.getError() === gl.INVALID_OPERATION, "an offset without a buffer");
+  gl.deleteSync(sync);
+});

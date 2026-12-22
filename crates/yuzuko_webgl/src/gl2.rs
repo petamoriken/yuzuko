@@ -5,6 +5,8 @@
 //! min filter, mag filter, and wrap while the sampler is bound.
 
 use slotmap::Key;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::draw::{self, GpuSampler, SamplerKey, SyncKey};
 use crate::engine::Engine;
@@ -26,6 +28,13 @@ const TEXTURE_MAX_ANISOTROPY_EXT: u32 = 0x84FE;
 const COMPARE_REF_TO_TEXTURE: u32 = 0x884E;
 
 const SYNC_GPU_COMMANDS_COMPLETE: u32 = 0x9117;
+pub(crate) struct Sync {
+  /// Control has returned to the event loop since the fence.
+  released: bool,
+  /// Set by wgpu when the work before the fence has run.
+  done: Arc<AtomicBool>,
+}
+
 const ALREADY_SIGNALED: u32 = 0x911A;
 const TIMEOUT_EXPIRED: u32 = 0x911B;
 const UNSIGNALED: u32 = 0x9118;
@@ -225,7 +234,16 @@ impl Engine {
       self.set_error(INVALID_VALUE);
       return 0;
     }
-    self.draw.syncs.insert(false).data().as_ffi()
+    let done = Arc::new(AtomicBool::new(false));
+    let called = Arc::clone(&done);
+    self
+      .queue()
+      .on_submitted_work_done(move || called.store(true, Ordering::Release));
+    let sync = Sync {
+      released: false,
+      done,
+    };
+    self.draw.syncs.insert(sync).data().as_ffi()
   }
 
   pub fn client_wait_sync(
@@ -295,20 +313,25 @@ impl Engine {
     })
   }
 
+  /// Signaled once control has returned to the event loop and the GPU has
+  /// finished the commands before the fence. This does not wait.
   fn sync_signaled(&self, sync: u64) -> bool {
-    self
-      .draw
-      .syncs
-      .get(draw::key::<SyncKey>(sync))
-      .copied()
-      .unwrap_or(false)
+    let Some(sync) = self.draw.syncs.get(draw::key::<SyncKey>(sync)) else {
+      return false;
+    };
+    if !sync.released {
+      return false;
+    }
+    // A failed poll means the device is lost, and nothing more will run.
+    self.device.poll(wgpu::PollType::Poll).is_err()
+      || sync.done.load(Ordering::Acquire)
   }
 
   /// WebGL 2 §5.30 and §5.31: runs once control returns to the event loop.
-  /// Every sync is signaled, and every ended query is available.
+  /// A sync may then signal, and every ended query is available.
   pub fn release_task_results(&mut self) {
-    for signaled in self.draw.syncs.values_mut() {
-      *signaled = true;
+    for sync in self.draw.syncs.values_mut() {
+      sync.released = true;
     }
     for query in self.draw.queries.values_mut() {
       if query.held {

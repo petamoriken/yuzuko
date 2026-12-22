@@ -260,12 +260,43 @@ pub(crate) struct ReadWindow {
   pub inside_height: u32,
 }
 
-struct TightRead {
-  pixels: Vec<u8>,
-  inside_x: u32,
-  inside_y: u32,
-  inside_width: u32,
-  inside_height: u32,
+pub(crate) struct TightRead {
+  pub(crate) pixels: Vec<u8>,
+  pub(crate) inside_x: u32,
+  pub(crate) inside_y: u32,
+  pub(crate) inside_width: u32,
+  pub(crate) inside_height: u32,
+}
+
+/// A color copy the GPU was asked for and the CPU has not read yet.
+struct PendingCopy {
+  buffer: wgpu::Buffer,
+  mapped: std::sync::mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
+  /// Bytes of one row without padding, and with it.
+  tight: usize,
+  stride: usize,
+  height: usize,
+  /// The canvas has no alpha, so its alpha reads as 1.
+  opaque: bool,
+}
+
+/// Places the bytes of a [`PendingCopy`] in the requested rectangle.
+type Place = Box<dyn FnOnce(Vec<u8>) -> TightRead>;
+
+struct ReadPlan {
+  /// `None` when no texel of the rectangle is inside the framebuffer.
+  copy: Option<PendingCopy>,
+  place: Place,
+}
+
+/// A `readPixels` into a pixel pack buffer that has not been written yet.
+pub(crate) struct PackRead {
+  buffer: crate::draw::BufferKey,
+  offset: usize,
+  plan: ReadPlan,
+  width: usize,
+  pixel_bytes: usize,
+  alignment: u32,
 }
 
 pub(crate) struct ColorCopy {
@@ -1521,6 +1552,41 @@ impl Engine {
     )
   }
 
+  /// The checks every `readPixels` makes. `Some(Some(signed))` reads an
+  /// integer buffer, and `None` recorded an error.
+  fn read_kind(
+    &mut self,
+    format: u32,
+    type_: u32,
+    width: i32,
+    height: i32,
+  ) -> Option<Option<bool>> {
+    const RGBA_INTEGER: u32 = 0x8D99;
+    const INT: u32 = 0x1404;
+    const UNSIGNED_INT: u32 = 0x1405;
+    // `RGBA` with `UNSIGNED_BYTE` reads a normalized buffer, and
+    // `RGBA_INTEGER` with `INT` or `UNSIGNED_INT` an integer buffer of that
+    // signedness. OpenGL ES 3.0 §4.3.1.
+    let integer = match (format, type_) {
+      (RGBA, UNSIGNED_BYTE) => None,
+      (RGBA_INTEGER, INT) if self.version >= 2 => Some(true),
+      (RGBA_INTEGER, UNSIGNED_INT) if self.version >= 2 => Some(false),
+      _ => {
+        self.set_error(INVALID_OPERATION);
+        return None;
+      }
+    };
+    if self.version >= 2 && self.read_source() == 0 {
+      self.set_error(INVALID_OPERATION);
+      return None;
+    }
+    if width < 0 || height < 0 {
+      self.set_error(INVALID_VALUE);
+      return None;
+    }
+    Some(integer)
+  }
+
   /// Packed RGBA8 for `readPixels`, plus the texels that lie inside the
   /// framebuffer. Outside texels in `pixels` are 0. A copy still rejects a
   /// rectangle that is not entirely inside.
@@ -1535,30 +1601,10 @@ impl Engine {
     type_: u32,
     byte_limit: Option<usize>,
   ) -> Result<ReadWindow, ()> {
-    const RGBA_INTEGER: u32 = 0x8D99;
-    const INT: u32 = 0x1404;
-    const UNSIGNED_INT: u32 = 0x1405;
-    // `RGBA` with `UNSIGNED_BYTE` reads a normalized buffer, and
-    // `RGBA_INTEGER` with `INT` or `UNSIGNED_INT` an integer buffer of that
-    // signedness. OpenGL ES 3.0 §4.3.1.
-    let integer = match (format, type_) {
-      (RGBA, UNSIGNED_BYTE) => None,
-      (RGBA_INTEGER, INT) if self.version >= 2 => Some(true),
-      (RGBA_INTEGER, UNSIGNED_INT) if self.version >= 2 => Some(false),
-      _ => {
-        self.set_error(INVALID_OPERATION);
-        return Err(());
-      }
+    let Some(integer) = self.read_kind(format, type_, width, height) else {
+      return Err(());
     };
     let pixel_bytes = if integer.is_some() { 16 } else { 4 };
-    if self.version >= 2 && self.read_source() == 0 {
-      self.set_error(INVALID_OPERATION);
-      return Err(());
-    }
-    if width < 0 || height < 0 {
-      self.set_error(INVALID_VALUE);
-      return Err(());
-    }
     if width == 0 || height == 0 {
       // An empty rectangle still reads from an incomplete framebuffer.
       if !self.read_framebuffer_complete() {
@@ -1636,6 +1682,34 @@ impl Engine {
     integer: Option<bool>,
     byte_limit: Option<usize>,
   ) -> Result<TightRead, ()> {
+    let ReadPlan { copy, place } = self.plan_color_read(
+      x,
+      y,
+      width,
+      height,
+      zero_outside,
+      integer,
+      byte_limit,
+    )?;
+    let stored = match copy {
+      Some(copy) => self.finish_copy(copy)?,
+      None => Vec::new(),
+    };
+    Ok(place(stored))
+  }
+
+  /// Checks a read and submits its copy.
+  #[allow(clippy::too_many_arguments)]
+  fn plan_color_read(
+    &mut self,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    zero_outside: bool,
+    integer: Option<bool>,
+    byte_limit: Option<usize>,
+  ) -> Result<ReadPlan, ()> {
     let Some(images) = self.read_images() else {
       return Err(());
     };
@@ -1664,11 +1738,13 @@ impl Engine {
     // An integer read returns four 32-bit channels per pixel.
     let out_bytes = if integer.is_some() { 16 } else { 4 };
     let channels = usize::from(color.channels);
-    let widen = |stored: Vec<u8>| {
+    let format = color.format;
+    let normalized_half = color.normalized_half;
+    let widen = move |stored: Vec<u8>| {
       let mut pixels = match integer {
-        Some(signed) => widen_integer(&stored, color.format, signed),
+        Some(signed) => widen_integer(&stored, format, signed),
         // A normalized image stored as binary16 reads as unsigned bytes.
-        None if color.normalized_half => stored
+        None if normalized_half => stored
           .as_chunks::<2>()
           .0
           .iter()
@@ -1742,19 +1818,22 @@ impl Engine {
     };
     let covers = x >= 0 && y >= 0 && x1 <= fb_w && y1 <= fb_h;
     if covers {
-      let pixels = widen(self.copy_color_rect(
+      let copy = self.submit_color_copy(
         source,
         x as u32,
         y as u32,
         width as u32,
         height as u32,
-      )?);
-      return Ok(TightRead {
-        pixels,
-        inside_x: 0,
-        inside_y: 0,
-        inside_width: width as u32,
-        inside_height: height as u32,
+      );
+      return Ok(ReadPlan {
+        copy: Some(copy),
+        place: Box::new(move |stored| TightRead {
+          pixels: widen(stored),
+          inside_x: 0,
+          inside_y: 0,
+          inside_width: width as u32,
+          inside_height: height as u32,
+        }),
       });
     }
     if !zero_outside {
@@ -1769,41 +1848,126 @@ impl Engine {
       self.set_error(INVALID_OPERATION);
       return Err(());
     };
-    let mut pixels = vec![0u8; len];
     if ix0 >= ix1 || iy0 >= iy1 {
-      return Ok(TightRead {
-        pixels,
-        inside_x: 0,
-        inside_y: 0,
-        inside_width: 0,
-        inside_height: 0,
+      return Ok(ReadPlan {
+        copy: None,
+        place: Box::new(move |_| TightRead {
+          pixels: vec![0u8; len],
+          inside_x: 0,
+          inside_y: 0,
+          inside_width: 0,
+          inside_height: 0,
+        }),
       });
     }
-    let src = widen(self.copy_color_rect(
+    let copy = self.submit_color_copy(
       source,
       ix0 as u32,
       iy0 as u32,
       (ix1 - ix0) as u32,
       (iy1 - iy0) as u32,
-    )?);
+    );
     let dst_x = (ix0 - x) as usize;
     let dst_y = (iy0 - y) as usize;
     let src_w = (ix1 - ix0) as usize;
     let src_h = (iy1 - iy0) as usize;
     let row = width as usize * out_bytes;
     let span = src_w * out_bytes;
-    for row_i in 0..src_h {
-      let from = row_i * span;
-      let to = (dst_y + row_i) * row + dst_x * out_bytes;
-      pixels[to..to + span].copy_from_slice(&src[from..from + span]);
-    }
-    Ok(TightRead {
-      pixels,
-      inside_x: dst_x as u32,
-      inside_y: dst_y as u32,
-      inside_width: src_w as u32,
-      inside_height: src_h as u32,
+    Ok(ReadPlan {
+      copy: Some(copy),
+      place: Box::new(move |stored| {
+        let src = widen(stored);
+        let mut pixels = vec![0u8; len];
+        for row_i in 0..src_h {
+          let from = row_i * span;
+          let to = (dst_y + row_i) * row + dst_x * out_bytes;
+          pixels[to..to + span].copy_from_slice(&src[from..from + span]);
+        }
+        TightRead {
+          pixels,
+          inside_x: dst_x as u32,
+          inside_y: dst_y as u32,
+          inside_width: src_w as u32,
+          inside_height: src_h as u32,
+        }
+      }),
     })
+  }
+
+  /// `readPixels` into the pixel pack buffer at `offset`. The copy is
+  /// submitted here, and the buffer is written by [`Self::settle_pack_reads`].
+  #[allow(clippy::too_many_arguments)]
+  pub(crate) fn read_pixels_to_buffer(
+    &mut self,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    format: u32,
+    type_: u32,
+    offset: i64,
+  ) {
+    let Some(integer) = self.read_kind(format, type_, width, height) else {
+      return;
+    };
+    let type_size = if integer.is_some() { 4 } else { 1 };
+    if offset < 0 {
+      self.set_error(INVALID_VALUE);
+      return;
+    }
+    let Some((buffer, len)) = self.pack_target() else {
+      return;
+    };
+    let offset = offset as u64;
+    if !offset.is_multiple_of(type_size) || offset > len as u64 {
+      self.set_error(INVALID_OPERATION);
+      return;
+    }
+    let offset = offset as usize;
+    if width == 0 || height == 0 {
+      if !self.read_framebuffer_complete() {
+        self.set_error(INVALID_FRAMEBUFFER_OPERATION);
+      }
+      return;
+    }
+    let limit = Some(len - offset);
+    let Ok(plan) =
+      self.plan_color_read(x, y, width, height, true, integer, limit)
+    else {
+      return;
+    };
+    self.draw.pack_reads.push(PackRead {
+      buffer,
+      offset,
+      plan,
+      width: width as usize,
+      pixel_bytes: if integer.is_some() { 16 } else { 4 },
+      alignment: self.pack_alignment,
+    });
+  }
+
+  /// Writes every pending `readPixels` into its buffer. A caller that reads
+  /// or changes buffer bytes does this first, and waits here for a copy the
+  /// GPU has not finished.
+  pub(crate) fn settle_pack_reads(&mut self) {
+    for read in std::mem::take(&mut self.draw.pack_reads) {
+      let stored = match read.plan.copy {
+        Some(copy) => match self.finish_copy(copy) {
+          Ok(stored) => stored,
+          Err(()) => continue,
+        },
+        None => Vec::new(),
+      };
+      let tight = (read.plan.place)(stored);
+      self.write_pack_read(
+        read.buffer,
+        read.offset,
+        &tight,
+        read.width,
+        read.pixel_bytes,
+        read.alignment,
+      );
+    }
   }
 
   /// Tight RGBA8 of a rectangle that lies inside the color image.
@@ -1816,23 +1980,33 @@ impl Engine {
     width: u32,
     height: u32,
   ) -> Result<Vec<u8>, ()> {
+    let copy = self.submit_color_copy(source, x, y, width, height);
+    self.finish_copy(copy)
+  }
+
+  /// Submits the copy of a rectangle that lies inside the color image.
+  fn submit_color_copy(
+    &mut self,
+    source: ColorCopy,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+  ) -> PendingCopy {
     let texel =
       source.texture.format().block_copy_size(None).unwrap_or(4) as usize;
     let tight = width as usize * texel;
     let stride = (tight as u32).div_ceil(256) * 256;
     let needed = stride as u64 * height as u64;
-    let buffer = match self.readback.clone() {
+    // A pending copy owns its buffer, and `finish_copy` keeps it for reuse.
+    let buffer = match self.readback.take() {
       Some(buffer) if buffer.size() >= needed => buffer,
-      _ => {
-        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-          label: Some("yuzuko-webgl-read"),
-          size: needed,
-          usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-          mapped_at_creation: false,
-        });
-        self.readback = Some(buffer.clone());
-        buffer
-      }
+      _ => self.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("yuzuko-webgl-read"),
+        size: needed,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+      }),
     };
     let mut encoder =
       self
@@ -1871,15 +2045,42 @@ impl Engine {
       },
     );
     self.queue().submit([encoder.finish()]);
-    let slice = buffer.slice(..);
-    let (sender, receiver) = std::sync::mpsc::channel();
-    slice.map_async(wgpu::MapMode::Read, move |result| {
-      let _ = sender.send(result);
-    });
-    if !gpu::wait_mapped(&self.device, &receiver) {
+    let (sender, mapped) = std::sync::mpsc::channel();
+    buffer
+      .slice(..)
+      .map_async(wgpu::MapMode::Read, move |result| {
+        let _ = sender.send(result);
+      });
+    PendingCopy {
+      buffer,
+      mapped,
+      tight,
+      stride: stride as usize,
+      height: height as usize,
+      opaque: !self.attrs.alpha && self.draw.read_fbo.is_none() && texel == 4,
+    }
+  }
+
+  fn finish_copy(&mut self, copy: PendingCopy) -> Result<Vec<u8>, ()> {
+    let PendingCopy {
+      buffer,
+      mapped,
+      tight,
+      stride,
+      height,
+      opaque,
+    } = copy;
+    // A copy the GPU already finished is read without a wait.
+    let _ = self.device.poll(wgpu::PollType::Poll);
+    let ready = match mapped.try_recv() {
+      Ok(result) => result.is_ok(),
+      Err(_) => gpu::wait_mapped(&self.device, &mapped),
+    };
+    if !ready {
       self.set_error(INVALID_OPERATION);
       return Err(());
     }
+    let slice = buffer.slice(..);
     let mut pixels = {
       let view = match slice.get_mapped_range() {
         Ok(view) => view,
@@ -1889,21 +2090,18 @@ impl Engine {
           return Err(());
         }
       };
-      let mut pixels = vec![0u8; tight * height as usize];
-      for row in 0..height as usize {
-        let src_row = if ROW0_IS_TOP {
-          height as usize - 1 - row
-        } else {
-          row
-        };
-        let from = src_row * stride as usize;
+      let mut pixels = vec![0u8; tight * height];
+      for row in 0..height {
+        let src_row = if ROW0_IS_TOP { height - 1 - row } else { row };
+        let from = src_row * stride;
         let to = row * tight;
         pixels[to..to + tight].copy_from_slice(&view[from..from + tight]);
       }
       pixels
     };
     buffer.unmap();
-    if !self.attrs.alpha && self.draw.read_fbo.is_none() && texel == 4 {
+    self.readback = Some(buffer);
+    if opaque {
       for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel[3] = 255;
       }

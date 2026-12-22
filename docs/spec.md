@@ -2839,9 +2839,13 @@ For the `clearBuffer*` methods, `alpha: false` stores 1 in the drawing buffer's 
 
 `getFragDataLocation` returns the location of a user-defined fragment output. A missing name returns -1. For `getFragDataLocation`, `name` and `name[0]` are the first element. `name[i]` is that location plus `i` when `i` is inside the array, and an index past the array returns -1. A name that starts with `gl_` returns -1 and records no error.
 
+#### Pixel pack buffers
+
+A WebGL 2 context binds `PIXEL_PACK_BUFFER`. While one is bound, `readPixels` takes a byte offset into it, returns without waiting for the GPU, and records `INVALID_OPERATION` for a view. The bytes are in the buffer when the buffer is next read or changed, and a draw, `getBufferSubData`, or a buffer upload that comes first waits for them.
+
 #### Sync objects, samplers, and queries
 
-Drawing commands are submitted before `fenceSync` returns, but the sync stays `UNSIGNALED` until control returns to the event loop: until then `clientWaitSync` with a timeout of 0 returns `TIMEOUT_EXPIRED`, and afterwards it returns `ALREADY_SIGNALED`. `MAX_CLIENT_WAIT_TIMEOUT_WEBGL` is 0, so a positive timeout records `INVALID_OPERATION` and returns `WAIT_FAILED`. `waitSync` returns without waiting, and its timeout must be `TIMEOUT_IGNORED`.
+Drawing commands are submitted before `fenceSync` returns. The sync is `SIGNALED` once control has returned to the event loop and the GPU has finished those commands: until then `clientWaitSync` with a timeout of 0 returns `TIMEOUT_EXPIRED`, and afterwards it returns `ALREADY_SIGNALED`. `MAX_CLIENT_WAIT_TIMEOUT_WEBGL` is 0, so a positive timeout records `INVALID_OPERATION` and returns `WAIT_FAILED`. `waitSync` returns without waiting, and its timeout must be `TIMEOUT_IGNORED`.
 
 `samplerParameteri`, `samplerParameterf`, and `getSamplerParameter` accept a sampler before `bindSampler`. `isSampler` is true from `createSampler` until `deleteSampler`. A bound sampler replaces the texture's min filter, mag filter, and wrap for that draw, including completeness.
 

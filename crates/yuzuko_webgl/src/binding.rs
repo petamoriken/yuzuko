@@ -2426,6 +2426,22 @@ pub(crate) fn read_pixels(
   let format = u32::from_v8(scope, args.get(4))?;
   let type_ = u32::from_v8(scope, args.get(5))?;
   let pixels = args.get(6);
+  let pack_bound = host::with_engine(id, |engine| {
+    (engine.version >= 2).then(|| engine.pixel_pack_binding() != 0)
+  })
+  .flatten();
+  // WebGL 2 reads into the bound pixel pack buffer at a byte offset.
+  if pack_bound.is_some() && pixels.is_number() {
+    let offset = gl_size(f64::from_v8(scope, pixels)?)?;
+    let _ = host::with_engine(id, |engine| {
+      engine.read_pixels_to_buffer(x, y, width, height, format, type_, offset);
+    });
+    return Ok(());
+  }
+  if pack_bound == Some(true) {
+    gl_error(id, INVALID_OPERATION);
+    return Ok(());
+  }
   let Ok(view) = v8::Local::<v8::ArrayBufferView>::try_from(pixels) else {
     return Err(OpError::type_("readPixels expected a Uint8Array"));
   };
@@ -3540,7 +3556,12 @@ fn parameter_state(
           .unwrap_or(0);
       name!(KIND_BUFFER, key)
     }
-    0x88ED | 0x88EF if webgl2 => Js::null(scope),
+    0x88ED if webgl2 => {
+      let key = host::with_engine(id, |engine| engine.pixel_pack_binding())
+        .unwrap_or(0);
+      name!(KIND_BUFFER, key)
+    }
+    0x88EF if webgl2 => Js::null(scope),
     0x8C8F if webgl2 => {
       let key =
         host::with_engine(id, |engine| engine.feedback_buffer_binding())

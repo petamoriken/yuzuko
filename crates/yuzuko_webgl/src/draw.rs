@@ -21,6 +21,7 @@ const MAX_DRAW_VERTICES: u32 = 16_777_216;
 pub const ARRAY_BUFFER: u32 = 0x8892;
 pub const ELEMENT_ARRAY_BUFFER: u32 = 0x8893;
 pub const COPY_READ_BUFFER: u32 = 0x8F36;
+pub const PIXEL_PACK_BUFFER: u32 = 0x88EB;
 pub const COPY_WRITE_BUFFER: u32 = 0x8F37;
 pub const UNIFORM_BUFFER: u32 = 0x8A11;
 pub const FLOAT: u32 = 0x1406;
@@ -42,7 +43,7 @@ const SEPARATE_ATTRIBS: u32 = 0x8C8D;
 const TRANSFORM_FEEDBACK: u32 = 0x8E22;
 
 new_key_type! {
-  struct BufferKey;
+  pub(crate) struct BufferKey;
   struct ShaderKey;
   struct ProgramKey;
   struct LocationKey;
@@ -559,7 +560,10 @@ pub struct State {
   /// Every entry is a fence that is already signaled.
   /// Whether each sync is signaled. A sync is signaled once control returns
   /// to the event loop.
-  pub(crate) syncs: SlotMap<SyncKey, bool>,
+  pub(crate) syncs: SlotMap<SyncKey, crate::gl2::Sync>,
+  /// `PIXEL_PACK_BUFFER`.
+  pack_buffer: Option<BufferKey>,
+  pub(crate) pack_reads: Vec<crate::engine::PackRead>,
   pub(crate) queries: SlotMap<QueryKey, GpuQuery>,
   pub(crate) occlusion: Option<QueryKey>,
   pub(crate) occlusion_conservative: Option<QueryKey>,
@@ -630,6 +634,8 @@ impl State {
       samplers: SlotMap::with_key(),
       sampler_units: [None; crate::texture::NAMED_TEXTURE_UNITS],
       syncs: SlotMap::with_key(),
+      pack_buffer: None,
+      pack_reads: Vec::new(),
       queries: SlotMap::with_key(),
       occlusion: None,
       occlusion_conservative: None,
@@ -727,6 +733,7 @@ impl Engine {
       TRANSFORM_FEEDBACK_BUFFER => self.draw.generic_tf_buffer = key,
       COPY_READ_BUFFER => self.draw.copy_read = key,
       COPY_WRITE_BUFFER => self.draw.copy_write = key,
+      PIXEL_PACK_BUFFER => self.draw.pack_buffer = key,
       _ => self.set_error(INVALID_ENUM),
     }
   }
@@ -737,7 +744,8 @@ impl Engine {
       UNIFORM_BUFFER
       | TRANSFORM_FEEDBACK_BUFFER
       | COPY_READ_BUFFER
-      | COPY_WRITE_BUFFER => self.version >= 2,
+      | COPY_WRITE_BUFFER
+      | PIXEL_PACK_BUFFER => self.version >= 2,
       _ => false,
     }
   }
@@ -781,6 +789,7 @@ impl Engine {
   }
 
   pub fn buffer_data_usage(&mut self, target: u32, data: &[u8], usage: u32) {
+    self.settle_pack_reads();
     let Some(buffer_key) = self.buffer_key(target) else {
       self.set_error(INVALID_OPERATION);
       return;
@@ -821,6 +830,7 @@ impl Engine {
   }
 
   pub fn buffer_sub_data(&mut self, target: u32, offset: i32, data: &[u8]) {
+    self.settle_pack_reads();
     if offset < 0 {
       self.set_error(INVALID_VALUE);
       return;
@@ -858,6 +868,7 @@ impl Engine {
     write_offset: i64,
     size: i64,
   ) {
+    self.settle_pack_reads();
     if !self.buffer_target_ok(read_target)
       || !self.buffer_target_ok(write_target)
     {
@@ -943,6 +954,7 @@ impl Engine {
     src_offset: i64,
     byte_len: usize,
   ) -> Option<Vec<u8>> {
+    self.settle_pack_reads();
     if !self.buffer_target_ok(target) {
       self.set_error(INVALID_ENUM);
       return None;
@@ -977,6 +989,55 @@ impl Engine {
     Some(buffer.bytes[start..end].to_vec())
   }
 
+  pub(crate) fn pixel_pack_binding(&self) -> u64 {
+    self.draw.pack_buffer.map_or(0, |key| key.data().as_ffi())
+  }
+
+  /// The bound pixel pack buffer and its length. `None` recorded an error.
+  pub(crate) fn pack_target(&mut self) -> Option<(BufferKey, usize)> {
+    let found = self.draw.pack_buffer.and_then(|key| {
+      let buffer = self.draw.buffers.get(key)?;
+      Some((key, buffer.bytes.len()))
+    });
+    if found.is_none_or(|(key, _)| self.feedback_buffer_locked(key)) {
+      self.set_error(INVALID_OPERATION);
+      return None;
+    }
+    found
+  }
+
+  /// Writes the texels of `read` that were inside the framebuffer, packed by
+  /// `alignment`, at `offset`.
+  pub(crate) fn write_pack_read(
+    &mut self,
+    buffer: BufferKey,
+    offset: usize,
+    read: &crate::engine::TightRead,
+    width: usize,
+    pixel_bytes: usize,
+    alignment: u32,
+  ) {
+    let Some(stored) = self.draw.buffers.get_mut(buffer) else {
+      return;
+    };
+    let row = width * pixel_bytes;
+    let stride = row.next_multiple_of(alignment.max(1) as usize);
+    let at_x = read.inside_x as usize * pixel_bytes;
+    let span = read.inside_width as usize * pixel_bytes;
+    for index in 0..read.inside_height as usize {
+      let y = read.inside_y as usize + index;
+      let from = y * row + at_x;
+      let to = offset + y * stride + at_x;
+      if let (Some(target), Some(source)) = (
+        stored.bytes.get_mut(to..to + span),
+        read.pixels.get(from..from + span),
+      ) {
+        target.copy_from_slice(source);
+      }
+    }
+    self.draw.vertex_cache.forget(buffer);
+  }
+
   fn buffer_key(&self, target: u32) -> Option<BufferKey> {
     match target {
       ARRAY_BUFFER => self.draw.array_buffer,
@@ -985,6 +1046,7 @@ impl Engine {
       TRANSFORM_FEEDBACK_BUFFER => self.draw.generic_tf_buffer,
       COPY_READ_BUFFER => self.draw.copy_read,
       COPY_WRITE_BUFFER => self.draw.copy_write,
+      PIXEL_PACK_BUFFER => self.draw.pack_buffer,
       _ => None,
     }
   }
@@ -1907,6 +1969,7 @@ impl Engine {
     count: i32,
     instances: i32,
   ) {
+    self.settle_pack_reads();
     if !self.caps.instanced && instances != 1 {
       self.set_error(INVALID_OPERATION);
       return;
@@ -1997,6 +2060,7 @@ impl Engine {
     offset: i64,
     instances: i32,
   ) {
+    self.settle_pack_reads();
     if !self.caps.instanced && instances != 1 {
       self.set_error(INVALID_OPERATION);
       return;
@@ -4976,6 +5040,9 @@ impl Engine {
     }
     if self.draw.copy_write == Some(key) {
       self.draw.copy_write = None;
+    }
+    if self.draw.pack_buffer == Some(key) {
+      self.draw.pack_buffer = None;
     }
     for slot in &mut self.draw.indexed_uniforms {
       if slot.as_ref().is_some_and(|item| item.buffer == key) {
