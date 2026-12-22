@@ -593,10 +593,10 @@ fn array_json(values: impl Iterator<Item = Attr>) -> Value {
 
 fn span_json(span: &SpanOut) -> Value {
   let mut map = Map::new();
-  map.insert("traceId".to_string(), Value::String(b64(&span.trace_id)));
-  map.insert("spanId".to_string(), Value::String(b64(&span.span_id)));
+  map.insert("traceId".to_string(), Value::String(hex(&span.trace_id)));
+  map.insert("spanId".to_string(), Value::String(hex(&span.span_id)));
   if let Some(parent) = span.parent_span_id {
-    map.insert("parentSpanId".to_string(), Value::String(b64(&parent)));
+    map.insert("parentSpanId".to_string(), Value::String(hex(&parent)));
   }
   if !span.tracestate.is_empty() {
     map.insert(
@@ -605,10 +605,7 @@ fn span_json(span: &SpanOut) -> Value {
     );
   }
   map.insert("name".to_string(), Value::String(span.name.clone()));
-  map.insert(
-    "kind".to_string(),
-    Value::String(span_kind_name(span.kind).to_string()),
-  );
+  map.insert("kind".to_string(), json!(span_kind(span.kind)));
   map.insert(
     "startTimeUnixNano".to_string(),
     Value::String(span.start_unix_nano.to_string()),
@@ -640,10 +637,7 @@ fn span_json(span: &SpanOut) -> Value {
   }
   if span.status_code != 0 || !span.status_message.is_empty() {
     let mut status = Map::new();
-    status.insert(
-      "code".to_string(),
-      Value::String(status_name(span.status_code).to_string()),
-    );
+    status.insert("code".to_string(), json!(status_code(span.status_code)));
     if !span.status_message.is_empty() {
       status.insert(
         "message".to_string(),
@@ -665,8 +659,8 @@ fn event_json(event: &EventOut) -> Value {
 
 fn link_json(link: &LinkOut) -> Value {
   json!({
-    "traceId": b64(&link.trace_id),
-    "spanId": b64(&link.span_id),
+    "traceId": hex(&link.trace_id),
+    "spanId": hex(&link.span_id),
     "attributes": attrs_json(&link.attributes),
   })
 }
@@ -682,10 +676,7 @@ fn log_json(log: &LogOut) -> Value {
     Value::String(log.time_unix_nano.to_string()),
   );
   if log.severity_number != 0 {
-    map.insert(
-      "severityNumber".to_string(),
-      Value::String(severity_name(log.severity_number).to_string()),
-    );
+    map.insert("severityNumber".to_string(), json!(log.severity_number));
   }
   if !log.severity_text.is_empty() {
     map.insert(
@@ -695,10 +686,10 @@ fn log_json(log: &LogOut) -> Value {
   }
   map.insert("body".to_string(), any_json(&Attr::Str(log.body.clone())));
   if let Some(trace) = log.trace_id {
-    map.insert("traceId".to_string(), Value::String(b64(&trace)));
+    map.insert("traceId".to_string(), Value::String(hex(&trace)));
   }
   if let Some(span) = log.span_id {
-    map.insert("spanId".to_string(), Value::String(b64(&span)));
+    map.insert("spanId".to_string(), Value::String(hex(&span)));
   }
   if !log.attributes.is_empty() {
     map.insert("attributes".to_string(), attrs_json(&log.attributes));
@@ -730,7 +721,7 @@ fn metric_json(metric: &MetricOut) -> Value {
         "sum".to_string(),
         json!({
           "dataPoints": metric.points.iter().map(number_json).collect::<Vec<_>>(),
-          "aggregationTemporality": "AGGREGATION_TEMPORALITY_CUMULATIVE",
+          "aggregationTemporality": CUMULATIVE,
           "isMonotonic": metric.kind == MetricKind::Counter,
         }),
       );
@@ -740,7 +731,7 @@ fn metric_json(metric: &MetricOut) -> Value {
         "histogram".to_string(),
         json!({
           "dataPoints": metric.points.iter().map(histogram_json).collect::<Vec<_>>(),
-          "aggregationTemporality": "AGGREGATION_TEMPORALITY_CUMULATIVE",
+          "aggregationTemporality": CUMULATIVE,
         }),
       );
     }
@@ -777,69 +768,21 @@ fn histogram_json(point: &PointOut) -> Value {
   })
 }
 
-fn span_kind_name(kind: i32) -> &'static str {
-  match kind {
-    2 => "SPAN_KIND_SERVER",
-    3 => "SPAN_KIND_CLIENT",
-    4 => "SPAN_KIND_PRODUCER",
-    5 => "SPAN_KIND_CONSUMER",
-    _ => "SPAN_KIND_INTERNAL",
-  }
+/// `AGGREGATION_TEMPORALITY_CUMULATIVE`. OTLP/JSON writes enums as integers.
+const CUMULATIVE: i32 = 2;
+
+/// An unknown kind is internal.
+fn span_kind(kind: i32) -> i32 {
+  if (2..=5).contains(&kind) { kind } else { 1 }
 }
 
-fn status_name(code: i32) -> &'static str {
-  match code {
-    1 => "STATUS_CODE_OK",
-    2 => "STATUS_CODE_ERROR",
-    _ => "STATUS_CODE_UNSET",
-  }
+/// An unknown status code is unset.
+fn status_code(code: i32) -> i32 {
+  if (1..=2).contains(&code) { code } else { 0 }
 }
 
-fn severity_name(number: i32) -> String {
-  let name = match number {
-    1 => "SEVERITY_NUMBER_TRACE",
-    5 => "SEVERITY_NUMBER_DEBUG",
-    9 => "SEVERITY_NUMBER_INFO",
-    13 => "SEVERITY_NUMBER_WARN",
-    17 => "SEVERITY_NUMBER_ERROR",
-    21 => "SEVERITY_NUMBER_FATAL",
-    _ => return number.to_string(),
-  };
-  name.to_string()
-}
-
-pub fn b64(bytes: &[u8]) -> String {
-  const ALPHA: &[u8] =
-    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  let mut out = String::new();
-  let mut index = 0;
-  while index + 3 <= bytes.len() {
-    let n = ((bytes[index] as u32) << 16)
-      | ((bytes[index + 1] as u32) << 8)
-      | bytes[index + 2] as u32;
-    out.push(ALPHA[((n >> 18) & 63) as usize] as char);
-    out.push(ALPHA[((n >> 12) & 63) as usize] as char);
-    out.push(ALPHA[((n >> 6) & 63) as usize] as char);
-    out.push(ALPHA[(n & 63) as usize] as char);
-    index += 3;
-  }
-  if index < bytes.len() {
-    let left = bytes.len() - index;
-    let mut n = (bytes[index] as u32) << 16;
-    if left == 2 {
-      n |= (bytes[index + 1] as u32) << 8;
-    }
-    out.push(ALPHA[((n >> 18) & 63) as usize] as char);
-    out.push(ALPHA[((n >> 12) & 63) as usize] as char);
-    if left == 2 {
-      out.push(ALPHA[((n >> 6) & 63) as usize] as char);
-      out.push('=');
-    } else {
-      out.push('=');
-      out.push('=');
-    }
-  }
-  out
+fn hex(bytes: &[u8]) -> String {
+  bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 #[cfg(test)]
@@ -877,40 +820,104 @@ mod tests {
     assert!(bytes.windows(4).any(|window| window == b"work"));
   }
 
+  /// OTLP/JSON, "JSON Protobuf Encoding": `traceId` and `spanId` are
+  /// case-insensitive hex strings, not base64.
   #[test]
-  fn json_trace_id_is_standard_base64() {
-    let trace_id = [0x11; 16];
+  fn otlp_json_ids_are_hex() {
+    let (span, log, _) = otlp_json_samples();
+    let span = &span["resourceSpans"][0]["scopeSpans"][0]["spans"][0];
+    let log = &log["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0];
+    let ids = [
+      &span["traceId"],
+      &span["spanId"],
+      &span["parentSpanId"],
+      &span["links"][0]["traceId"],
+      &span["links"][0]["spanId"],
+      &log["traceId"],
+      &log["spanId"],
+    ]
+    .map(|id| id.as_str().unwrap().to_ascii_lowercase());
+    let trace = "ab".repeat(16);
+    let id = "cd".repeat(8);
+    assert_eq!(
+      ids,
+      [&trace, &id, &id, &trace, &id, &trace, &id].map(String::clone)
+    );
+  }
+
+  /// The same section: enum values MUST be integers, never names.
+  #[test]
+  fn otlp_json_enums_are_integers() {
+    let (span, log, metric) = otlp_json_samples();
+    let span = &span["resourceSpans"][0]["scopeSpans"][0]["spans"][0];
+    let log = &log["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0];
+    let sum =
+      &metric["resourceMetrics"][0]["scopeMetrics"][0]["metrics"][0]["sum"];
+    assert_eq!(
+      json!([
+        span["kind"],
+        span["status"]["code"],
+        log["severityNumber"],
+        sum["aggregationTemporality"],
+      ]),
+      json!([3, 2, 9, 2])
+    );
+  }
+
+  fn otlp_json_samples() -> (Value, Value, Value) {
+    let trace_id = [0xab; 16];
+    let span_id = [0xcd; 8];
     let span = SpanOut {
       trace_id,
-      span_id: [0x22; 8],
-      parent_span_id: None,
+      span_id,
+      parent_span_id: Some(span_id),
       tracestate: String::new(),
       name: "work".to_string(),
       kind: 3,
-      start_unix_nano: 5,
-      end_unix_nano: 9,
+      start_unix_nano: 1,
+      end_unix_nano: 2,
       attributes: Vec::new(),
       dropped_attributes: 0,
       events: Vec::new(),
       dropped_events: 0,
-      links: Vec::new(),
+      links: vec![LinkOut {
+        trace_id,
+        span_id,
+        tracestate: String::new(),
+        attributes: Vec::new(),
+        dropped_attributes: 0,
+      }],
       dropped_links: 0,
-      status_code: 0,
+      status_code: 2,
       status_message: String::new(),
       scope_name: "yuzuko".to_string(),
       scope_version: String::new(),
     };
-    let value = json_traces(&[], std::slice::from_ref(&span));
-    let trace =
-      value["resourceSpans"][0]["scopeSpans"][0]["spans"][0]["traceId"]
-        .as_str()
-        .unwrap();
-    assert_eq!(trace.len(), 24);
-    assert!(trace.ends_with("=="));
-    assert_eq!(trace, b64(&trace_id));
-    assert_eq!(
-      value["resourceSpans"][0]["scopeSpans"][0]["spans"][0]["kind"],
-      "SPAN_KIND_CLIENT"
-    );
+    let log = LogOut {
+      time_unix_nano: 1,
+      severity_number: 9,
+      severity_text: String::new(),
+      body: "line".to_string(),
+      attributes: Vec::new(),
+      dropped_attributes: 0,
+      trace_id: Some(trace_id),
+      span_id: Some(span_id),
+      scope_name: "yuzuko".to_string(),
+      scope_version: String::new(),
+    };
+    let metric = MetricOut {
+      name: "requests".to_string(),
+      description: String::new(),
+      unit: String::new(),
+      kind: MetricKind::Counter,
+      scope_name: "yuzuko".to_string(),
+      scope_version: String::new(),
+      points: Vec::new(),
+    };
+    (
+      json_traces(&[], &[span]),
+      json_logs(&[], &[log]),
+      json_metrics(&[], &[metric]),
+    )
   }
 }

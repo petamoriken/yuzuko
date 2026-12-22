@@ -571,8 +571,11 @@ fn otlp_json_posts_traces_and_metrics() {
     .find(|item| item.path == "/v1/metrics")
     .expect("metrics");
   let trace_id = json_field(&traces.body, "traceId").expect("traceId");
-  assert_eq!(trace_id.len(), 24, "{trace_id}");
-  assert!(trace_id.ends_with("=="), "{trace_id}");
+  assert_eq!(trace_id.len(), 32, "{trace_id}");
+  assert!(
+    trace_id.bytes().all(|byte| byte.is_ascii_hexdigit()),
+    "{trace_id}"
+  );
   assert_eq!(
     traces.body.matches("\"1577934245006007008\"").count(),
     4,
