@@ -147,6 +147,12 @@ fn progress() {
 }
 
 #[test]
+#[cfg(all(feature = "fetch", feature = "tcp"))]
+fn xhr_body() {
+  simple("net/xhr_body_test.ts", 6);
+}
+
+#[test]
 #[cfg(feature = "audio")]
 fn proto() {
   simple("proto_test.ts", 2);

@@ -355,20 +355,11 @@
   },
   "FileAPI/url/url-with-xhr.any.js": {
     "expectedFailures": [
-      "Appending a path should cause XHR to fail",
-      "Appending a query string should cause XHR to fail",
       "Blob URLs can be used in XHR",
       "Only exact matches should revoke URLs, using XHR",
       "Revoke blob URL after open(), will fetch",
-      "XHR of a revoked URL should fail",
       "XHR should return Content-Type from Blob",
-      "XHR with a fragment should succeed",
-      "XHR with method \"CUSTOM\" should fail",
-      "XHR with method \"DELETE\" should fail",
-      "XHR with method \"HEAD\" should fail",
-      "XHR with method \"OPTIONS\" should fail",
-      "XHR with method \"POST\" should fail",
-      "XHR with method \"PUT\" should fail"
+      "XHR with a fragment should succeed"
     ]
   },
   "FileAPI/url/url_createobjecturl_file-manual.html": {

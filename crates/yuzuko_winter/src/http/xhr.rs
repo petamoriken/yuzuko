@@ -6,9 +6,9 @@
 //! Forbidden request headers stay allowed under the fetch posture.
 //! `CONNECT`, `TRACE`, and `TRACK` throw `SecurityError`. `open` parses the
 //! URL and stores a username and password when the URL has a host. An
-//! asynchronous `send` collects the body on this thread and leaves the state
-//! `OPENED` with `send()` invoked. The caller publishes `DONE` from a later
-//! task. A synchronous `send` publishes `DONE` before it returns. A
+//! asynchronous `send` leaves the state `OPENED` with `send()` invoked. A
+//! network request is returned as an [`XhrRequest`] that the caller runs on
+//! another thread, and the caller publishes `DONE` from a later task. A synchronous `send` publishes `DONE` before it returns. A
 //! synchronous failure throws and does not dispatch. `responseText` uses the
 //! legacy decode
 //! hook: the `Content-Type` charset, replaced by `overrideMimeType` when that
@@ -19,6 +19,7 @@ use std::cell::Cell;
 use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU32;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::thread::JoinHandle;
@@ -79,7 +80,10 @@ pub struct XhrState {
   sent: Cell<bool>,
   /// Bumped when `open`, `abort`, or a late `timeout` drops the queued task.
   generation: Cell<u64>,
-  timeout: Cell<u32>,
+  /// Shared with a running request, so a new value bounds it.
+  timeout: Arc<AtomicU32>,
+  /// Stops the request that is running on another thread.
+  cancel: RefCell<Option<Arc<AtomicBool>>>,
   /// `open(..., false)`. A synchronous `send` settles before it returns.
   synchronous: Cell<bool>,
   started: Cell<Option<Instant>>,
@@ -107,7 +111,11 @@ pub struct XhrBody {
 /// What the caller does after `send` has collected the response.
 #[derive(Debug)]
 pub enum XhrSend {
-  /// Asynchronous. Queue a task that publishes this generation.
+  /// Asynchronous network request. Run it on another thread, pass the
+  /// outcome to [`XhrState::receive`], then publish this generation.
+  Load(u64, Box<XhrRequest>),
+  /// Asynchronous and already loaded. Queue a task that publishes this
+  /// generation.
   Queued(u64),
   /// Synchronous. `readyState` is already `DONE`. Dispatch these events.
   Finished(u64, XhrProgress),
@@ -119,7 +127,8 @@ impl XhrState {
       state: Cell::new(UNSENT),
       sent: Cell::new(false),
       generation: Cell::new(0),
-      timeout: Cell::new(0),
+      timeout: Arc::new(AtomicU32::new(0)),
+      cancel: RefCell::new(None),
       synchronous: Cell::new(false),
       started: Cell::new(None),
       pending: RefCell::new(None),
@@ -139,14 +148,14 @@ impl XhrState {
   }
 
   pub fn timeout(&self) -> u32 {
-    self.timeout.get()
+    self.timeout.load(Ordering::Relaxed)
   }
 
   /// Stores `timeout`. When `send()` has been invoked and the new value has
   /// already elapsed, settles the request as `timeout` and returns true.
   /// The caller dispatches `readystatechange`, `timeout`, and `loadend`.
   pub fn set_timeout(&self, value: u32) -> bool {
-    self.timeout.set(value);
+    self.timeout.store(value, Ordering::Relaxed);
     if value == 0 || self.state.get() != OPENED || !self.sent.get() {
       return false;
     }
@@ -232,10 +241,11 @@ impl XhrState {
     Ok(())
   }
 
-  /// Loads the response on this thread. An asynchronous request stays
-  /// `OPENED` and hides the response until the caller publishes `DONE`.
-  /// A synchronous request publishes `DONE` here, or throws `NetworkError`
-  /// or `TimeoutError` without an event.
+  /// A synchronous request loads on this thread and publishes `DONE` here, or
+  /// throws `NetworkError` or `TimeoutError` without an event. An
+  /// asynchronous request stays `OPENED` and hides the response until the
+  /// caller publishes `DONE`. A permission denial of the request URL throws
+  /// from both.
   pub fn send(&self, body: Option<XhrBody>) -> Result<XhrSend, OpError> {
     if self.state.get() != OPENED || self.sent.get() {
       return Err(OpError::dom("InvalidStateError", "The request is not open"));
@@ -254,29 +264,116 @@ impl XhrState {
       );
     }
     let bytes = body.map(|body| body.bytes).unwrap_or_default();
+    let url = self.url.borrow().clone();
+    yuzuko_core::authorize_url(&url)?;
+    let started = Instant::now();
     self.sent.set(true);
-    self.started.set(Some(Instant::now()));
+    self.started.set(Some(started));
     let generation = self.generation.get();
-    match self.load(&bytes) {
-      Ok(note) => {
-        let note = if self.deadline_exceeded() {
-          self.clear_response();
-          progress_note("timeout", 0)
-        } else {
-          note
-        };
-        if self.synchronous.get() {
-          return self.finish_sync(generation, note);
-        }
-        *self.pending.borrow_mut() = Some(note);
-        Ok(XhrSend::Queued(generation))
+    let fetch_start = yuzuko_core::performance_now_ms();
+    if url.scheme() == "data" {
+      let note = finish_data(self, &url, fetch_start);
+      if self.synchronous.get() {
+        return self.finish_sync(generation, note);
       }
+      *self.pending.borrow_mut() = Some(note);
+      return Ok(XhrSend::Queued(generation));
+    }
+    let mut headers = self.headers.borrow().clone();
+    attach_authorization(&mut headers, &url);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let request = XhrRequest {
+      method,
+      url: without_credentials(&url),
+      headers,
+      body: bytes,
+      timeout: Arc::clone(&self.timeout),
+      cancel: Arc::clone(&cancel),
+      started,
+      fetch_start,
+    };
+    if !self.synchronous.get() {
+      *self.cancel.borrow_mut() = Some(cancel);
+      return Ok(XhrSend::Load(generation, Box::new(request)));
+    }
+    match self.settle_outcome(request.run()) {
+      Ok(note) => self.finish_sync(generation, note),
       Err(error) => {
         self.sent.set(false);
         self.started.set(None);
         Err(error)
       }
     }
+  }
+
+  /// Stores what an asynchronous request loaded. A request that `open`,
+  /// `abort`, or a timeout already dropped is ignored.
+  pub fn receive(&self, generation: u64, outcome: XhrOutcome) {
+    if self.generation.get() != generation || !self.sent.get() {
+      return;
+    }
+    self.cancel.borrow_mut().take();
+    // A redirect the permissions deny cannot throw from a finished `send`.
+    let note = self.settle_outcome(outcome).unwrap_or_else(|_| {
+      self.clear_response();
+      progress_note("error", 0)
+    });
+    *self.pending.borrow_mut() = Some(note);
+  }
+
+  /// Ends a request whose thread produced nothing as a network error.
+  pub fn fail(&self, generation: u64) {
+    if self.generation.get() == generation && self.sent.get() {
+      self.clear_response();
+      *self.pending.borrow_mut() = Some(progress_note("error", 0));
+    }
+  }
+
+  /// Moves a response into this state and returns its terminal event.
+  fn settle_outcome(
+    &self,
+    outcome: XhrOutcome,
+  ) -> Result<XhrProgress, OpError> {
+    let response = match outcome.0 {
+      Outcome::Response(response) => response,
+      Outcome::Timeout => {
+        self.clear_response();
+        return Ok(progress_note("timeout", 0));
+      }
+      Outcome::Failed(HttpFailure::Abort | HttpFailure::Network(_)) => {
+        self.clear_response();
+        return Ok(progress_note("error", 0));
+      }
+      Outcome::Failed(HttpFailure::Type(message)) => {
+        return Err(OpError::type_(message));
+      }
+      Outcome::Failed(HttpFailure::Denied { name, message }) => {
+        return Err(OpError::dom(name, message));
+      }
+    };
+    let LoadedResponse {
+      head,
+      body,
+      failed,
+      mut resource,
+    } = *response;
+    resource.response_start = resource.fetch_start + resource.response_start;
+    resource.response_end = resource.fetch_start + resource.response_end;
+    let mut note = if failed {
+      progress_note("error", 0)
+    } else {
+      progress_note("load", body.len())
+    };
+    note.resource = Some(resource);
+    if failed {
+      self.clear_response();
+    } else {
+      *self.response_body.borrow_mut() = body;
+      *self.response_headers.borrow_mut() = head.headers;
+      self.status_code.set(head.status);
+      *self.status_text.borrow_mut() = head.status_text;
+    }
+    Ok(note)
   }
 
   fn finish_sync(
@@ -353,94 +450,6 @@ impl XhrState {
     }
   }
 
-  fn load(&self, body: &[u8]) -> Result<XhrProgress, OpError> {
-    let url = self.url.borrow().clone();
-    yuzuko_core::authorize_url(&url)?;
-    let fetch_start = yuzuko_core::performance_now_ms();
-    if url.scheme() == "data" {
-      return Ok(finish_data(self, &url, fetch_start));
-    }
-    let method = self.method.borrow().clone();
-    let mut headers = self.headers.borrow().clone();
-    attach_authorization(&mut headers, &url);
-    let cancel = Arc::new(AtomicBool::new(false));
-    let _guard = TimeoutGuard::arm(self.timeout.get(), &cancel);
-    match crate::http::perform(
-      method,
-      without_credentials(&url),
-      headers,
-      body.to_vec(),
-      "follow".to_string(),
-      Arc::clone(&cancel),
-    ) {
-      Ok(response) => {
-        let response_start = yuzuko_core::performance_now_ms();
-        match collect_body(&response.body, self.deadline(), &cancel) {
-          Ok(body) => {
-            let response_end = yuzuko_core::performance_now_ms();
-            let decoded = body.len() as u64;
-            let content_type = response
-              .headers
-              .iter()
-              .find(|(name, _)| name == "content-type")
-              .and_then(|(_, value)| crate::mime_essence(value))
-              .unwrap_or_default();
-            let mut note = progress_note("load", body.len());
-            note.resource = Some(XhrResource {
-              name: response.url.clone(),
-              fetch_start,
-              response_start,
-              response_end,
-              protocol: response.protocol.clone(),
-              status: response.status,
-              content_type,
-              decoded_body_size: decoded,
-              encoded_body_size: response.encoded_body_size.unwrap_or(decoded),
-            });
-            *self.response_body.borrow_mut() = body;
-            *self.response_headers.borrow_mut() = response.headers;
-            self.status_code.set(response.status);
-            *self.status_text.borrow_mut() = response.status_text;
-            Ok(note)
-          }
-          Err(()) => {
-            self.clear_response();
-            Ok(progress_note("timeout", 0))
-          }
-        }
-      }
-      Err(HttpFailure::Abort) if self.timeout.get() != 0 => {
-        self.clear_response();
-        Ok(progress_note("timeout", 0))
-      }
-      Err(HttpFailure::Abort | HttpFailure::Network(_)) => {
-        self.clear_response();
-        Ok(progress_note("error", 0))
-      }
-      Err(HttpFailure::Type(message)) => Err(OpError::type_(message)),
-      Err(HttpFailure::Denied { name, message }) => {
-        Err(OpError::dom(name, message))
-      }
-    }
-  }
-
-  fn deadline(&self) -> Option<Instant> {
-    let limit = self.timeout.get();
-    if limit == 0 {
-      return None;
-    }
-    self
-      .started
-      .get()
-      .map(|started| started + Duration::from_millis(u64::from(limit)))
-  }
-
-  fn deadline_exceeded(&self) -> bool {
-    self
-      .deadline()
-      .is_some_and(|deadline| Instant::now() >= deadline)
-  }
-
   fn fail_request(&self) {
     self.clear_response();
     self.sent.set(false);
@@ -448,7 +457,11 @@ impl XhrState {
     self.state.set(DONE);
   }
 
+  /// Drops the current request and stops it if it is still loading.
   fn bump(&self) {
+    if let Some(cancel) = self.cancel.borrow_mut().take() {
+      cancel.store(true, Ordering::Relaxed);
+    }
     self.generation.set(self.generation.get().wrapping_add(1));
   }
 
@@ -831,56 +844,169 @@ fn finish_data(
   }
 }
 
-/// `Err` means the XHR timeout elapsed. The five-second cap still returns
-/// the bytes collected so far when no timeout is set.
+/// A network request. It holds no script state, so it can run on any thread.
+#[derive(Debug)]
+pub struct XhrRequest {
+  method: String,
+  url: String,
+  headers: Vec<(String, String)>,
+  body: Vec<u8>,
+  timeout: Arc<AtomicU32>,
+  cancel: Arc<AtomicBool>,
+  started: Instant,
+  fetch_start: f64,
+}
+
+/// What [`XhrRequest::run`] loaded.
+pub struct XhrOutcome(Outcome);
+
+enum Outcome {
+  Response(Box<LoadedResponse>),
+  Timeout,
+  Failed(HttpFailure),
+}
+
+struct LoadedResponse {
+  head: ResponseHead,
+  body: Vec<u8>,
+  /// The transfer failed after the headers.
+  failed: bool,
+  /// `response_start` and `response_end` are milliseconds since the send.
+  resource: XhrResource,
+}
+
+struct ResponseHead {
+  status: u16,
+  status_text: String,
+  headers: Vec<(String, String)>,
+}
+
+/// Why a body did not reach its end.
+enum BodyStop {
+  Timeout,
+  /// Holds the bytes read before the failure.
+  Failed(Vec<u8>),
+}
+
+impl XhrRequest {
+  /// Blocks until the response ends, the XHR timeout elapses, or the request
+  /// is cancelled.
+  pub fn run(self) -> XhrOutcome {
+    let _guard = TimeoutGuard::arm(&self.timeout, self.started, &self.cancel);
+    let since_send = || self.started.elapsed().as_secs_f64() * 1000.0;
+    let response = match crate::http::perform(
+      self.method,
+      self.url,
+      self.headers,
+      self.body,
+      "follow".to_string(),
+      Arc::clone(&self.cancel),
+    ) {
+      Ok(response) => response,
+      Err(HttpFailure::Abort) if timed_out(&self.timeout, self.started) => {
+        return XhrOutcome(Outcome::Timeout);
+      }
+      Err(failure) => return XhrOutcome(Outcome::Failed(failure)),
+    };
+    let response_start = since_send();
+    let (body, failed) = match collect_body(
+      &response.body,
+      &self.timeout,
+      self.started,
+      &self.cancel,
+    ) {
+      Ok(body) => (body, false),
+      Err(BodyStop::Failed(body)) => (body, true),
+      Err(BodyStop::Timeout) => return XhrOutcome(Outcome::Timeout),
+    };
+    if timed_out(&self.timeout, self.started) {
+      return XhrOutcome(Outcome::Timeout);
+    }
+    let decoded = body.len() as u64;
+    let content_type = response
+      .headers
+      .iter()
+      .find(|(name, _)| name == "content-type")
+      .and_then(|(_, value)| crate::mime_essence(value))
+      .unwrap_or_default();
+    XhrOutcome(Outcome::Response(Box::new(LoadedResponse {
+      resource: XhrResource {
+        name: response.url,
+        fetch_start: self.fetch_start,
+        response_start,
+        response_end: since_send(),
+        protocol: response.protocol,
+        status: response.status,
+        content_type,
+        decoded_body_size: decoded,
+        encoded_body_size: response.encoded_body_size.unwrap_or(decoded),
+      },
+      head: ResponseHead {
+        status: response.status,
+        status_text: response.status_text,
+        headers: response.headers,
+      },
+      body,
+      failed,
+    })))
+  }
+}
+
+fn timed_out(timeout: &AtomicU32, started: Instant) -> bool {
+  let limit = timeout.load(Ordering::Relaxed);
+  limit != 0 && started.elapsed() >= Duration::from_millis(u64::from(limit))
+}
+
+/// Waits for the whole body. Only the XHR timeout and `cancel` end the wait
+/// early.
 fn collect_body(
   body: &crate::http::HttpBody,
-  deadline: Option<Instant>,
+  timeout: &AtomicU32,
+  started: Instant,
   cancel: &AtomicBool,
-) -> Result<Vec<u8>, ()> {
-  let start = Instant::now();
+) -> Result<Vec<u8>, BodyStop> {
   let mut output = Vec::new();
   loop {
-    if cancel.load(Ordering::Relaxed)
-      || deadline.is_some_and(|limit| Instant::now() >= limit)
-    {
+    if timed_out(timeout, started) {
       cancel.store(true, Ordering::Relaxed);
+    }
+    if cancel.load(Ordering::Relaxed) {
       body.stop();
-      return Err(());
+      return Err(BodyStop::Timeout);
     }
     match body.poll() {
-      Some(BodyNote::End) | Some(BodyNote::Failed(_)) => return Ok(output),
+      Some(BodyNote::End) => return Ok(output),
+      Some(BodyNote::Failed(_)) => return Err(BodyStop::Failed(output)),
       Some(BodyNote::Chunk(bytes)) => output.extend(bytes),
-      None => {
-        if start.elapsed() > Duration::from_secs(5) {
-          return Ok(output);
-        }
-        std::thread::sleep(Duration::from_millis(1));
-      }
+      None => std::thread::sleep(Duration::from_millis(1)),
     }
   }
 }
 
-/// Sets `cancel` if `timeout_ms` elapses before `send` finishes the fetch.
+/// Sets `cancel` when the XHR timeout elapses while the headers are awaited.
 struct TimeoutGuard {
   stop: Option<mpsc::Sender<()>>,
   worker: Option<JoinHandle<()>>,
 }
 
 impl TimeoutGuard {
-  fn arm(timeout_ms: u32, cancel: &Arc<AtomicBool>) -> Self {
-    if timeout_ms == 0 {
-      return Self {
-        stop: None,
-        worker: None,
-      };
-    }
+  fn arm(
+    timeout: &Arc<AtomicU32>,
+    started: Instant,
+    cancel: &Arc<AtomicBool>,
+  ) -> Self {
     let (sender, receiver) = mpsc::channel();
+    let timeout = Arc::clone(timeout);
     let cancel = Arc::clone(cancel);
-    let limit = Duration::from_millis(u64::from(timeout_ms));
     let worker = std::thread::spawn(move || {
-      if receiver.recv_timeout(limit).is_err() {
-        cancel.store(true, Ordering::Relaxed);
+      // `timeout` can be set after `send`, so it is read again each turn.
+      while receiver.recv_timeout(Duration::from_millis(10))
+        == Err(mpsc::RecvTimeoutError::Timeout)
+      {
+        if timed_out(&timeout, started) {
+          cancel.store(true, Ordering::Relaxed);
+          return;
+        }
       }
     });
     Self {
@@ -919,7 +1045,7 @@ mod tests {
   fn queued(xhr: &super::XhrState) -> u64 {
     match xhr.send(None).unwrap() {
       super::XhrSend::Queued(generation) => generation,
-      super::XhrSend::Finished(_, _) => panic!("synchronous send"),
+      _ => panic!("expected a queued send"),
     }
   }
 
@@ -1254,7 +1380,7 @@ mod tests {
       .unwrap();
     let generation = match xhr.send(Some(text_body("nope", true))).unwrap() {
       super::XhrSend::Queued(generation) => generation,
-      super::XhrSend::Finished(_, _) => panic!("synchronous send"),
+      _ => panic!("expected a queued send"),
     };
     assert_eq!(xhr.headers.borrow()[0].1, "text/plain;charset=iso-8859-1");
     xhr.publish(generation).unwrap();
@@ -1269,7 +1395,7 @@ mod tests {
     assert_eq!(xhr.method.borrow().as_str(), "POST");
     let generation = match xhr.send(Some(text_body("sent", true))).unwrap() {
       super::XhrSend::Queued(generation) => generation,
-      super::XhrSend::Finished(_, _) => panic!("synchronous send"),
+      _ => panic!("expected a queued send"),
     };
     xhr.publish(generation).unwrap();
     assert_eq!(xhr.response_text(), "hi");
@@ -1290,7 +1416,7 @@ mod tests {
         assert_eq!(xhr.ready_state(), 4);
         assert_eq!(xhr.response_text(), "hi");
       }
-      super::XhrSend::Queued(_) => panic!("queued"),
+      _ => panic!("expected a finished send"),
     }
 
     assert!(

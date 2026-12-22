@@ -14,6 +14,7 @@ use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Condvar, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -253,6 +254,11 @@ fn drive(
 ) -> Result<HttpResponse, HttpFailure> {
   let headers = combine_request_headers(headers);
   let (sender, receiver) = std::sync::mpsc::channel();
+  // Set when the caller stops waiting for the headers. Dropping the exchange
+  // then closes its connection.
+  let abandoned = Arc::new(AtomicBool::new(false));
+  let gave_up = Arc::clone(&abandoned);
+  let caller_cancel = Arc::clone(&cancel);
   std::thread::spawn(move || {
     let runtime = match tokio::runtime::Builder::new_current_thread()
       .enable_all()
@@ -264,23 +270,47 @@ fn drive(
         return;
       }
     };
-    let outcome = runtime.block_on(exchange(
-      method,
-      url,
-      headers,
-      body,
-      redirect,
-      cancel,
-      sender.clone(),
-      roots,
-    ));
+    let outcome = runtime.block_on(async {
+      let exchange = exchange(
+        method,
+        url,
+        headers,
+        body,
+        redirect,
+        cancel,
+        sender.clone(),
+        roots,
+      );
+      tokio::select! {
+        outcome = exchange => outcome,
+        () = until_set(&gave_up) => Err(HttpFailure::Abort),
+      }
+    });
     if let Err(error) = outcome {
       let _ = sender.send(Err(error));
     }
   });
-  receiver.recv().unwrap_or_else(|_| {
-    Err(HttpFailure::Network("The connection failed".to_string()))
-  })
+  // A read of the headers does not watch `cancel`, so this thread does.
+  loop {
+    match receiver.recv_timeout(Duration::from_millis(10)) {
+      Ok(response) => return response,
+      Err(RecvTimeoutError::Timeout) => {
+        if caller_cancel.load(Ordering::Relaxed) {
+          abandoned.store(true, Ordering::Relaxed);
+          return Err(HttpFailure::Abort);
+        }
+      }
+      Err(RecvTimeoutError::Disconnected) => {
+        return Err(HttpFailure::Network("The connection failed".to_string()));
+      }
+    }
+  }
+}
+
+async fn until_set(flag: &AtomicBool) {
+  while !flag.load(Ordering::Relaxed) {
+    tokio::time::sleep(Duration::from_millis(10)).await;
+  }
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -98,6 +98,25 @@ impl XMLHttpRequest {
     };
     let sent = self.inner.borrow().send(extracted)?;
     match sent {
+      XhrSend::Load(generation, request) => {
+        let object = v8::Global::new(scope, object);
+        let loaded = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let result = std::sync::Arc::clone(&loaded);
+        // Keeps the event loop awake until the loading thread is done.
+        let done = yuzuko_core::listen(move |scope| {
+          let object = v8::Local::new(scope, &object);
+          let outcome = result.lock().ok().and_then(|mut slot| slot.take());
+          receive(scope, object, generation, outcome);
+          settle(scope, object, generation);
+        });
+        std::thread::spawn(move || {
+          let outcome = request.run();
+          if let Ok(mut slot) = loaded.lock() {
+            *slot = Some(outcome);
+          }
+          done.notify();
+        });
+      }
       XhrSend::Queued(generation) => {
         let object = v8::Global::new(scope, object);
         yuzuko_core::enqueue(move |scope| {
@@ -313,6 +332,24 @@ fn settle_sync(
     note.loaded,
     note.total,
   );
+}
+
+fn receive(
+  scope: &mut v8::PinScope,
+  object: v8::Local<v8::Object>,
+  generation: u64,
+  outcome: Option<yuzuko_winter::XhrOutcome>,
+) {
+  let Some(xhr) =
+    (unsafe { yuzuko_core::op::host_ref::<XMLHttpRequest>(scope, object) })
+  else {
+    return;
+  };
+  // A thread that panicked leaves no outcome.
+  match outcome {
+    Some(outcome) => xhr.get().inner.borrow().receive(generation, outcome),
+    None => xhr.get().inner.borrow().fail(generation),
+  }
 }
 
 fn settle(

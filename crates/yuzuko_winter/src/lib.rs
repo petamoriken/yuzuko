@@ -58,7 +58,8 @@ pub use http::webtransport::{
 };
 #[cfg(feature = "fetch")]
 pub use http::xhr::{
-  XhrBody, XhrProgress, XhrResource, XhrSend, XhrState, extract_xhr_body,
+  XhrBody, XhrOutcome, XhrProgress, XhrRequest, XhrResource, XhrSend, XhrState,
+  extract_xhr_body,
 };
 #[cfg(feature = "fetch")]
 pub use http::{BodyNote, HttpBody, HttpFailure, perform, read_get};
