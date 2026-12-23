@@ -3,12 +3,12 @@ const win = new Yuzuko.Window({
   width: 240,
   height: 120,
 });
-const opened = win.pickFiles({
+const opened = await win.pickFiles({
   multiple: false,
   filters: [{ name: "Text", extensions: ["txt", "md"] }],
 });
 console.log(opened === null ? "open-cancel" : "open-picked");
-const saved = win.pickFiles({
+const saved = await win.pickFiles({
   mode: "save",
   suggestedName: "note.txt",
   filters: [{ name: "Text", extensions: ["txt"] }],
