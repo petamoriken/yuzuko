@@ -13,7 +13,7 @@ use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use super::{
-  EvalKind, Phase, Plan, complete, evaluation_kind, existing_module,
+  Content, EvalKind, Phase, Plan, complete, evaluation_kind, existing_module,
   finish_module, lexical_request, locate, module_kind, plan_module,
   read_content, request_type,
 };
@@ -185,19 +185,52 @@ fn request(
       if with_call(id, |_| ()).is_none() {
         return;
       }
-      if let Ok(Ok(content)) = result {
-        // Another load may have compiled it in the meantime.
-        let module = existing_module(scope, content.url(), kind)
-          .map(Ok)
-          .unwrap_or_else(|| finish_module(scope, content));
-        if follow && let Ok(module) = module {
-          walk(scope, id, module);
-        }
-      }
-      with_call(id, |call| call.reads -= 1);
-      drain(scope);
+      let Ok(Ok(content)) = result else {
+        read_done(scope, id);
+        return;
+      };
+      let url = content.url().to_string();
+      let Some(bytes) = content.wasm() else {
+        take_content(scope, id, content, kind, follow);
+        return;
+      };
+      let bytes = bytes.to_vec();
+      crate::loader::wasm_module::compile_ahead(
+        scope,
+        &url,
+        &bytes,
+        move |scope| {
+          // The realm was reloaded while the module compiled.
+          if with_call(id, |_| ()).is_some() {
+            take_content(scope, id, content, kind, follow);
+          }
+        },
+      );
     },
   );
+}
+
+/// Makes the module of a read file, and loads what it requests.
+fn take_content(
+  scope: &mut v8::PinScope,
+  id: u64,
+  content: Content,
+  kind: ModuleRecordKind,
+  follow: bool,
+) {
+  // Another load may have compiled it in the meantime.
+  let module = existing_module(scope, content.url(), kind)
+    .map(Ok)
+    .unwrap_or_else(|| finish_module(scope, content));
+  if follow && let Ok(module) = module {
+    walk(scope, id, module);
+  }
+  read_done(scope, id);
+}
+
+fn read_done(scope: &mut v8::PinScope, id: u64) {
+  with_call(id, |call| call.reads -= 1);
+  drain(scope);
 }
 
 /// Loads what `module` requests.

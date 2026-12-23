@@ -228,10 +228,28 @@ Yuzuko.test("import() reads and transforms files off the thread", async () => {
     );
     write("slow.ts", `${filler.join("\n")}\nexport const s: number = 1;`);
 
+    // A module large enough to compile ahead of the import: `f` returns 42,
+    // and a custom section fills it out.
+    const head = [
+      ...[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+      ...[0x01, 0x05, 0x01, 0x60, 0x00, 0x01, 0x7f],
+      ...[0x03, 0x02, 0x01, 0x00],
+      ...[0x07, 0x05, 0x01, 0x01, 0x66, 0x00, 0x00],
+      ...[0x0a, 0x06, 0x01, 0x04, 0x00, 0x41, 0x2a, 0x0b],
+      // A custom section of 100000 bytes named "p".
+      ...[0x00, 0xa0, 0x8d, 0x06, 0x01, 0x70],
+    ];
+    const large = new Uint8Array(head.length + 100000 - 2);
+    large.set(head);
+    Yuzuko.writeFileSync(`${root}${separator}large.wasm`, large);
+
     assert(
       await timerRunsBefore(() => import(url("slow.ts"))),
       "timer",
     );
+
+    const wasm = await import(url("large.wasm"));
+    assert(wasm.f() === 42, "large wasm");
 
     const order: string[] = [];
     Object.assign(globalThis, { order });

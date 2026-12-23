@@ -438,6 +438,16 @@ fn script_form(path: &Path, file: &fs::File) -> Result<Form, RuntimeError> {
   Ok(Form::Script { stamp, erased })
 }
 
+impl Content {
+  /// The bytes of a WebAssembly module.
+  fn wasm(&self) -> Option<&[u8]> {
+    match &self.data {
+      Data::Wasm(bytes) => Some(bytes),
+      _ => None,
+    }
+  }
+}
+
 /// Reads an opened module and erases TypeScript. Any thread can run it.
 fn read_content(pending: PendingRead) -> Result<Content, RuntimeError> {
   let PendingRead {

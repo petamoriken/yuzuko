@@ -5610,7 +5610,7 @@ JSON still requires `with { type: "json" }`. The text is parsed when the deferre
 
 ### Loading a dynamic import
 
-`import()`, `import.defer()`, and `import.source()` read the files of the graph they load, and erase TypeScript, without blocking the event loop. The runtime resolves, checks, and compiles each module on the realm's thread, and evaluates the graph there once all of it is loaded. Calls complete in the order they were made, so a later call does not evaluate before an earlier one.
+`import()`, `import.defer()`, and `import.source()` read the files of the graph they load, and erase TypeScript, without blocking the event loop. The runtime resolves, checks, and compiles each module on the realm's thread, and evaluates the graph there once all of it is loaded. A WebAssembly module of more than 65536 bytes that `import()` or `import.defer()` evaluates is compiled without blocking the event loop, unless it names a `wasm:js-string` or `wasm:js/string-constants` import. Calls complete in the order they were made, so a later call does not evaluate before an earlier one.
 
 A call whose graph is already loaded, with no earlier call waiting, evaluates before the call returns. The entry's static graph is read before the entry evaluates, on the realm's thread.
 

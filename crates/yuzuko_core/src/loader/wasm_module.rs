@@ -10,6 +10,9 @@
 //! `WasmModuleObject::compile` has no options argument, so those bytes go
 //! through the `WebAssembly.Module` constructor instead.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use crate::RuntimeError;
 use crate::host;
 use crate::loader::modules::exception_text;
@@ -210,6 +213,52 @@ fn uint8_array<'a>(
   bytes: &[u8],
 ) -> Option<v8::Local<'a, v8::Uint8Array>> {
   crate::js::uint8_array(scope, bytes.to_vec())
+}
+
+/// Modules past this many bytes are compiled before their `import()` needs
+/// them.
+const LARGE: usize = 64 * 1024;
+
+/// Compiles a large module without holding the realm thread, keeps it for
+/// [`compile_cached`], and then runs `done`.
+///
+/// `done` runs in the call when there is nothing to compile ahead. A module
+/// that does not compile is left out, so the caller compiles it again and
+/// reports the error.
+pub(crate) fn compile_ahead(
+  scope: &mut v8::PinScope,
+  url: &str,
+  bytes: &[u8],
+  done: impl FnOnce(&mut v8::PinScope) + 'static,
+) {
+  let key = host::source_cache_key(url);
+  if bytes.len() <= LARGE
+    || needs_compile_time_imports(bytes)
+    || cached(scope, &key).is_some()
+  {
+    done(scope);
+    return;
+  }
+  let compiled: Rc<RefCell<Option<v8::Global<v8::Object>>>> = Rc::default();
+  let output = Rc::clone(&compiled);
+  let listen = crate::listen(move |scope| {
+    if let Some(module) = compiled.borrow_mut().take() {
+      host::with_mut(|state| {
+        state.wasm_modules.insert(key.clone(), module);
+      });
+    }
+    done(scope);
+  });
+  let mut compilation = v8::WasmModuleCompilation::new();
+  compilation.set_url(url);
+  compilation.on_bytes_received(bytes);
+  compilation.finish(scope, None, move |isolate, result| {
+    if let Ok(module) = result {
+      let module: v8::Local<v8::Object> = module.into();
+      *output.borrow_mut() = Some(v8::Global::new(isolate, module));
+    }
+    listen.notify();
+  });
 }
 
 fn cached<'a>(
