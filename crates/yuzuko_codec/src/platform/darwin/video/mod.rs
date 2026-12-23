@@ -127,6 +127,10 @@ pub struct Session {
   next: usize,
 }
 
+// SAFETY: VideoToolbox sessions and the Core Foundation objects held here may
+// be used from any thread, and `&mut self` keeps the use to one at a time.
+unsafe impl Send for Session {}
+
 impl Session {
   /// Decodes `sample` and waits for its picture.
   pub fn decode(&mut self, sample: &[u8]) -> Result<Vec<Raster>, DecodeError> {
@@ -218,17 +222,9 @@ impl Session {
     Ok(())
   }
 
-  /// Every submitted sample has reported by the time the next call is made, so
-  /// this has nothing to wait for and no picture to add.
+  /// Every submitted sample has reported by the time the next call is made, and
+  /// frames are not reordered, so there is nothing to wait for or to add.
   pub fn flush(&mut self) -> Result<Vec<Raster>, DecodeError> {
-    if !self.slot.allow_empty || self.session.is_null() {
-      return Ok(Vec::new());
-    }
-    let status =
-      unsafe { VTDecompressionSessionWaitForAsynchronousFrames(self.session) };
-    if status != 0 {
-      return Err(hardware_status(status));
-    }
     Ok(Vec::new())
   }
 }
