@@ -22,7 +22,7 @@ use crate::video::backend::{
 use crate::video::layout::{
   FrameColor, FrameData, frame_from_av1, frame_from_raster, frame_from_vp9,
 };
-use crate::worker::{Done, Worker};
+use crate::worker::Worker;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum State {
@@ -593,9 +593,6 @@ struct ScheduledPump {
   generation: u64,
 }
 
-/// What one video decode or flush produced.
-type Decoded = Result<Vec<Picture>, DecodeError>;
-
 #[repr(C)]
 pub struct VideoDecoder {
   base: EventTarget,
@@ -992,15 +989,13 @@ impl VideoDecoder {
           }
           let bytes = chunk.bytes.to_vec();
           let timing = Some((chunk.timestamp, chunk.duration));
-          self.call(scope, this, timing, None, move |backend, done| {
-            backend.submit(&bytes, done);
+          self.call(scope, this, timing, None, move |backend| {
+            backend.decode(&bytes)
           });
         }
         VideoControl::Flush(id) => {
           if self.flush_live(id) {
-            self.call(scope, this, None, Some(id), |backend, done| {
-              done(backend.flush());
-            });
+            self.call(scope, this, None, Some(id), VideoBackend::flush);
           }
         }
       }
@@ -1013,7 +1008,9 @@ impl VideoDecoder {
     this: v8::Local<v8::Object>,
     timing: Option<(f64, Option<f64>)>,
     flush: Option<u64>,
-    work: impl FnOnce(&mut VideoBackend, Done<Decoded>) + Send + 'static,
+    work: impl FnOnce(&mut VideoBackend) -> Result<Vec<Picture>, DecodeError>
+    + Send
+    + 'static,
   ) {
     let worker = self.worker.borrow();
     let Some(worker) = worker.as_ref() else {
@@ -1022,10 +1019,10 @@ impl VideoDecoder {
     self.busy.set(true);
     let generation = self.generation.get();
     let object = v8::Global::new(scope, this);
-    worker.call_later(
-      move |backend, done| match backend.as_mut() {
-        Some(backend) => work(backend, done),
-        None => done(Err(DecodeError::Rejected)),
+    worker.call(
+      move |backend| match backend.as_mut() {
+        Some(backend) => work(backend),
+        None => Err(DecodeError::Rejected),
       },
       move |scope, result| {
         let object = v8::Local::new(scope, &object);
