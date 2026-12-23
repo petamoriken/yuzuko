@@ -93,6 +93,7 @@ impl<B: 'static> Worker<B> {
   }
 }
 
+#[cfg(target_os = "macos")]
 impl<B: Send + 'static> Worker<B> {
   /// Opens the session with `open`, then runs `finish`. Creating a
   /// VideoToolbox session takes long enough that a worker without a thread
@@ -128,5 +129,20 @@ impl<B: Send + 'static> Worker<B> {
         *output.lock().unwrap_or_else(PoisonError::into_inner) = value;
         listen.notify();
       });
+  }
+}
+
+/// Elsewhere every worker has a thread, which opens the session it keeps.
+#[cfg(not(target_os = "macos"))]
+impl<B: 'static> Worker<B> {
+  pub(crate) fn open<E: Send + 'static>(
+    &self,
+    open: impl FnOnce() -> Result<B, E> + Send + 'static,
+    finish: impl FnOnce(&mut v8::PinScope, Option<Result<(), E>>) + 'static,
+  ) {
+    self.call(
+      move |backend| open().map(|open| *backend = Some(open)),
+      finish,
+    );
   }
 }
