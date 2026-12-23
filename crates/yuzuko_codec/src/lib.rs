@@ -1,6 +1,15 @@
 //! WebCodecs decoders. H.264 stays on the platform hardware decoder.
 //! AV1 uses that hardware decoder when it accepts the configuration.
 
+// DIAG: diagnosis branch only.
+pub(crate) fn diag(message: std::fmt::Arguments<'_>) {
+  let time = std::time::SystemTime::now()
+    .duration_since(std::time::UNIX_EPOCH)
+    .map(|d| d.as_millis() % 1_000_000)
+    .unwrap_or(0);
+  eprintln!("DIAG t={time} {:?} {message}", std::thread::current().id());
+}
+
 mod audio;
 mod classes;
 mod clone;

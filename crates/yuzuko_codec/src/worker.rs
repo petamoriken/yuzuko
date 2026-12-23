@@ -4,9 +4,10 @@
 //! decoder owns a thread, and the session is opened, used, and dropped there.
 //! Dropping the [`Worker`] ends the thread after the call it is running.
 //!
-//! A VideoToolbox decoder has no thread of its own: VideoToolbox runs its own
-//! threads, and its sessions are used from the realm thread. The work runs in
-//! the call, and `finish` still runs in a later task. A software video decoder
+//! A video decoder on macOS has no thread of its own: VideoToolbox runs its
+//! own threads, and its sessions are used from the realm thread. The work runs
+//! in the call, a hardware decode reports from VideoToolbox's thread, and
+//! `finish` runs in a later task. A software video decoder
 //! on macOS has a thread like any other.
 
 #[cfg(target_os = "macos")]
@@ -17,6 +18,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 /// Room for the software decoders, which recurse deeper than a job does.
 const STACK: usize = 8 * 1024 * 1024;
+
+/// Takes the result of one call.
+pub(crate) type Done<R> = Box<dyn FnOnce(R) + Send>;
 
 type Job<B> = Box<dyn FnOnce(&mut Option<B>) + Send>;
 
@@ -56,16 +60,40 @@ impl<B: 'static> Worker<B> {
     work: impl FnOnce(&mut Option<B>) -> R + Send + 'static,
     finish: impl FnOnce(&mut v8::PinScope, Option<R>) + 'static,
   ) {
+    self.call_later(|backend, done: Done<R>| done(work(backend)), finish);
+  }
+
+  /// Like [`Worker::call`], where `work` hands its result to `done`, now or
+  /// later from any thread. `finish` gets `None` when `done` is dropped.
+  pub(crate) fn call_later<R: Send + 'static>(
+    &self,
+    work: impl FnOnce(&mut Option<B>, Done<R>) + Send + 'static,
+    finish: impl FnOnce(&mut v8::PinScope, Option<R>) + 'static,
+  ) {
+    static CALLS: std::sync::atomic::AtomicUsize =
+      std::sync::atomic::AtomicUsize::new(0);
+    let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    crate::diag(format_args!("call {call} start"));
     let result = Arc::new(Mutex::new(None));
     let output = Arc::clone(&result);
     let listen = yuzuko_core::listen(move |scope| {
       let value = result.lock().unwrap_or_else(PoisonError::into_inner).take();
+      crate::diag(format_args!(
+        "call {call} finish has_value={}",
+        value.is_some()
+      ));
       finish(scope, value);
+      crate::diag(format_args!("call {call} finished"));
     });
     let job = move |backend: &mut Option<B>| {
-      let value = catch_unwind(AssertUnwindSafe(|| work(backend))).ok();
-      *output.lock().unwrap_or_else(PoisonError::into_inner) = value;
-      listen.notify();
+      let done: Done<R> = Box::new(move |value| {
+        *output.lock().unwrap_or_else(PoisonError::into_inner) = Some(value);
+        crate::diag(format_args!("call {call} notify"));
+        listen.notify();
+      });
+      // A panic drops `done`.
+      let _ = catch_unwind(AssertUnwindSafe(|| work(backend, done)));
+      crate::diag(format_args!("call {call} work returned"));
     };
     match self {
       // A job that is never run drops `listen`, which still calls `finish`.
