@@ -81,7 +81,7 @@ async function probeHardwareAvc(): Promise<boolean> {
       codedWidth: 64,
       codedHeight: 64,
     });
-    // The session opens off the thread. `flush` waits for it.
+    // The session opens after `configure`. `flush` waits for it.
     await decoder.flush().catch(() => {});
     if (decoder.state === "configured") {
       return true;
