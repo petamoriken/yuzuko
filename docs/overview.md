@@ -115,7 +115,7 @@ Keyboard, IME composition, wheel, focus, blur, resize, and close target the wind
 
 The window can move, resize, show, hide, and stay above other windows. `innerWidth` and `innerHeight` are the viewport in CSS pixels. `outerWidth` and `outerHeight` include the title bar and borders.
 
-`alert`, `confirm`, `prompt`, and `pickFiles` are modal dialogs for that window. `Yuzuko.setDialogLabels`, on the main realm, replaces the button labels the runtime draws.
+`alert`, `confirm`, `prompt`, and `pickFiles` are modal dialogs for that window. `pickFiles` returns a promise, and the event loop keeps running while its dialog is open. `Yuzuko.setDialogLabels`, on the main realm, replaces the button labels the runtime draws.
 
 `dragenter`, `dragover`, `dragleave`, and `drop` on `window.surface` carry dropped files as a `DataTransfer`. Wayland does not report file drops. Reading a dropped `File` does not check read permission.
 
