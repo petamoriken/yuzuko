@@ -3584,6 +3584,13 @@ fn pump_quantum(
     release_pump(id, generation);
     return false;
   };
+  // The clock does not move until the output is open.
+  if !playback::ensure(id, rate, quantum, sink.as_deref()) {
+    playback::await_open(id, generation, || {
+      yuzuko_core::listen(move |scope| pump(scope, id, generation))
+    });
+    return false;
+  }
   let block = render_destination(scope, id, frame, quantum as usize);
   if !playback_active(id, generation) {
     release_pump(id, generation);
@@ -3602,6 +3609,7 @@ fn pump_quantum(
     release_pump(id, generation);
     return false;
   }
+  // A stop in a callback removed the device. The next turn opens it again.
   playback::ensure(id, rate, quantum, sink.as_deref());
   let pace = playback::submit(id, &block, quantum as usize, rate);
   if !playback_active(id, generation) {

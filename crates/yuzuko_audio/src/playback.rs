@@ -134,8 +134,18 @@ impl UnderrunMeter {
   }
 }
 
+/// A device that its own thread is opening.
+#[derive(Default)]
+struct Opening {
+  /// What the thread opened. `None` until it is done.
+  device: Option<Option<Device>>,
+  /// The pump that waits for it, and the generation it renders.
+  waiting: Option<(u64, yuzuko_core::Listen)>,
+}
+
 struct Play {
   device: Option<Device>,
+  opening: Option<Arc<Mutex<Opening>>>,
   latency: f64,
   resampler: Resampler,
   timer: Option<i32>,
@@ -180,33 +190,124 @@ pub(crate) fn underrun_stats(id: u64) -> Option<(f64, u32)> {
   })
 }
 
-pub(crate) fn ensure(id: u64, rate: f64, quantum: u32, sink: Option<&str>) {
+/// Starts playback of the context. `false` while the device is being opened:
+/// the graph does not render until [`await_open`] wakes the pump.
+pub(crate) fn ensure(
+  id: u64,
+  rate: f64,
+  quantum: u32,
+  sink: Option<&str>,
+) -> bool {
   PLAY.with(|slot| {
     let mut plays = slot.borrow_mut();
-    if plays.contains_key(&id) {
-      return;
+    if let Some(play) = plays.get_mut(&id) {
+      return finish_open(play);
     }
     let meter = Arc::new(UnderrunMeter::new());
-    let device = match sink {
-      Some(name) if !timer_only() => open_device(rate, quantum, name, &meter),
+    let opening = match sink {
+      Some(name) if !timer_only() => {
+        open_later(rate, quantum, name.to_string(), Arc::clone(&meter))
+      }
       _ => None,
     };
-    let latency = if device.is_some() {
-      OUTPUT_LATENCY
-    } else {
-      0.0
-    };
+    let ready = opening.is_none();
     plays.insert(
       id,
       Play {
-        device,
-        latency,
+        device: None,
+        opening,
+        latency: 0.0,
         resampler: Resampler::new(),
         timer: None,
         meter,
       },
     );
-  });
+    ready
+  })
+}
+
+/// Takes the device when its thread is done with it.
+fn finish_open(play: &mut Play) -> bool {
+  let Some(opening) = &play.opening else {
+    return true;
+  };
+  let Some(device) = lock_opening(opening).device.take() else {
+    return false;
+  };
+  play.latency = if device.is_some() {
+    OUTPUT_LATENCY
+  } else {
+    0.0
+  };
+  play.device = device;
+  play.opening = None;
+  true
+}
+
+/// Opening a device takes tens of milliseconds, and more over Bluetooth.
+fn open_later(
+  rate: f64,
+  quantum: u32,
+  sink: String,
+  meter: Arc<UnderrunMeter>,
+) -> Option<Arc<Mutex<Opening>>> {
+  let opening = Arc::new(Mutex::new(Opening::default()));
+  let output = Arc::clone(&opening);
+  std::thread::Builder::new()
+    .name("yuzuko-audio-open".to_string())
+    .spawn(move || {
+      let device = open_device(rate, quantum, &sink, &meter);
+      let waiting = {
+        let mut opening = lock_opening(&output);
+        opening.device = Some(device);
+        opening.waiting.take()
+      };
+      if let Some((_, listen)) = waiting {
+        listen.notify();
+      }
+    })
+    .ok()?;
+  Some(opening)
+}
+
+/// Runs the listen that `make` returns once the device is open. A pump of
+/// `generation` that already waits stays. One of an older generation is
+/// replaced, and finds that it is stale.
+pub(crate) fn await_open(
+  id: u64,
+  generation: u64,
+  make: impl FnOnce() -> yuzuko_core::Listen,
+) {
+  let opening = PLAY
+    .with(|slot| slot.borrow().get(&id).and_then(|play| play.opening.clone()));
+  let Some(opening) = opening else {
+    return;
+  };
+  if lock_opening(&opening)
+    .waiting
+    .as_ref()
+    .is_some_and(|(waiting, _)| *waiting == generation)
+  {
+    return;
+  }
+  let listen = make();
+  let previous = {
+    let mut opening = lock_opening(&opening);
+    if opening.device.is_some() {
+      drop(opening);
+      listen.notify();
+      return;
+    }
+    opening.waiting.replace((generation, listen))
+  };
+  // Dropping a listen runs it, so this is outside the lock.
+  drop(previous);
+}
+
+fn lock_opening(
+  opening: &Mutex<Opening>,
+) -> std::sync::MutexGuard<'_, Opening> {
+  opening.lock().unwrap_or_else(|error| error.into_inner())
 }
 
 pub(crate) fn submit(

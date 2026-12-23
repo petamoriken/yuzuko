@@ -3137,7 +3137,7 @@ Rendering continues after every source has ended. A context that has started pla
 
 The first playback turn opens the output device named by a string `sinkId`, including the default device when `sinkId` is `""`, and fills a 100 ms playback buffer. Later turns keep that buffer filled, including while the REPL waits for the next key. When `sinkId` is `{ type: "none" }`, that turn does not open a device. The device callback only copies that buffer.
 
-`outputLatency` is 100 ms while the device is open. The context requests `f32` stereo at its `sampleRate` when the device accepts that configuration. A different device rate or channel count is reached by linear resampling on the isolate thread. A non-`f32` device is converted in the callback.
+The device is opened on its own thread. The graph does not render and `currentTime` does not advance until it is open, so the event loop keeps running and no audio is lost. `outputLatency` is 100 ms while the device is open. The context requests `f32` stereo at its `sampleRate` when the device accepts that configuration. A different device rate or channel count is reached by linear resampling on the isolate thread. A non-`f32` device is converted in the callback.
 
 - When the device cannot be opened, a timer advances one quantum at a time and `outputLatency` is 0.
 - `suspend` pauses the device and the clock.
