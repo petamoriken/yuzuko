@@ -59,6 +59,9 @@ if (typeof assert_implements_optional === "function") {
 "#;
 
 const COMPLETION: &str = r#"
+add_result_callback(function(test) {
+  console.log("DIAG subtest " + test.status + " " + test.name);
+});
 add_completion_callback(function(tests, status) {
   var results = [];
   for (var i = 0; i < tests.length; i++) {
@@ -848,7 +851,14 @@ fn execute_query(
       Some(error) => Outcome::Error(error),
       None => match run.value {
         Some(json) => parse_report(&json),
-        None => Outcome::Error("harness did not finish".to_string()),
+        None => {
+          // DIAG: where every thread is while the file is stuck.
+          eprintln!("DIAG did not finish: {}", path.display());
+          let _ = std::process::Command::new("/usr/bin/sample")
+            .args([&std::process::id().to_string(), "2", "-mayDie"])
+            .status();
+          Outcome::Error("harness did not finish".to_string())
+        }
       },
     },
     Err(error) => Outcome::Error(error.message),

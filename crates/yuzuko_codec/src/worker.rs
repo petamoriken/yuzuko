@@ -36,6 +36,7 @@ impl<B: 'static> Worker<B> {
   /// Runs `work` on the decoder thread, then `finish` on the realm thread.
   /// `finish` gets `None` when `work` panicked or could not run. The event
   /// loop stays alive until then.
+  #[track_caller]
   pub(crate) fn call<R: Send + 'static>(
     &self,
     work: impl FnOnce(&mut Option<B>) -> R + Send + 'static,
@@ -47,9 +48,13 @@ impl<B: 'static> Worker<B> {
       let value = result.lock().unwrap_or_else(PoisonError::into_inner).take();
       finish(scope, value);
     });
+    let at = std::panic::Location::caller();
     // A job that is never run drops `listen`, which still calls `finish`.
     let _ = self.jobs.send(Box::new(move |backend| {
+      let id = std::thread::current().id();
+      eprintln!("DIAG job start {id:?} {}:{}", at.file(), at.line());
       let value = catch_unwind(AssertUnwindSafe(|| work(backend))).ok();
+      eprintln!("DIAG job end {id:?} {}:{}", at.file(), at.line());
       *output.lock().unwrap_or_else(PoisonError::into_inner) = value;
       listen.notify();
     }));
