@@ -2225,7 +2225,7 @@ async function demuxedVideo(file: Uint8Array): Promise<{
   codedHeight: number;
   chunks: EncodedVideoChunk[];
 }> {
-  const demuxer = Yuzuko.demux(file);
+  const demuxer = await Yuzuko.demux(file);
   const config = demuxer.getDecoderConfig("video");
   assert(config.description !== undefined, "description");
   assert(config.codedWidth !== undefined, "codedWidth");

@@ -281,7 +281,7 @@ async function main(): Promise<void> {
     return;
   }
 
-  const demuxer = Yuzuko.demux(bytes);
+  const demuxer = await Yuzuko.demux(bytes);
   const videoConfig = demuxer.getDecoderConfig("video");
   const audioConfig = demuxer.getDecoderConfig("audio");
   for await (const chunk of demuxer.read("video")) {

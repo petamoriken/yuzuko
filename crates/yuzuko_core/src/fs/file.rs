@@ -47,11 +47,11 @@ impl FsFile {
   /// On Unix the duplicate shares the file offset, so a regular file is
   /// only read with `pread`. On Windows a regular file is reopened with the
   /// read access that handle already has, because a duplicated handle shares
-  /// the file pointer. A pipe is read through EOF on that shared offset.
+  /// the file pointer. The caller reads a pipe, on that shared offset.
   pub(super) fn duplicate_for_demux(
     &self,
   ) -> Result<crate::demux_file::DemuxSource, FsError> {
-    let mut dup = clone_open(&self.inner)?;
+    let dup = clone_open(&self.inner)?;
     let meta = dup.metadata().map_err(FsError::io)?;
     if meta.is_file() {
       return Ok(crate::demux_file::DemuxSource::Random(
@@ -62,9 +62,7 @@ impl FsFile {
     if meta.is_dir() {
       return Err(FsError::directory());
     }
-    let bytes =
-      crate::demux_file::read_to_end(&mut dup).map_err(FsError::io)?;
-    Ok(crate::demux_file::DemuxSource::Sequential(bytes))
+    Ok(crate::demux_file::DemuxSource::Sequential(dup))
   }
 
   pub(super) fn close_now(&self) -> Result<(), FsError> {

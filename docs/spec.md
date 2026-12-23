@@ -3392,7 +3392,7 @@ An MP4 whose first `mdat` or `moof` precedes `moov`, and a descriptor that is no
 
 #### Demuxer methods
 
-The call is synchronous and returns a `Yuzuko.Demuxer`. `new Yuzuko.Demuxer()` throws `TypeError` with `Illegal constructor`. The constructor is not on `globalThis`.
+`demux` returns a promise for a `Yuzuko.Demuxer`. The call copies the buffer, or duplicates the descriptor of the file. The container, a pipe, and a file that is copied entirely are then read on the host pool, so the event loop keeps running. An error rejects the promise, including the `TypeError` of a bad argument. `new Yuzuko.Demuxer()` throws `TypeError` with `Illegal constructor`. The constructor is not on `globalThis`.
 
 A file whose first four bytes are the EBML header is read as WebM. Any other bytes are read as MP4. A failed WebM parse is not read again as MP4.
 
@@ -3492,12 +3492,14 @@ There is no presentation clock and no frame is decoded. The caller passes a chun
 
 #### Demuxer errors
 
+`demux` rejects with each error here. A method of the demuxer throws it.
+
 Input errors:
 
-- A value that is not a `BufferSource`, and not a branded `FsFile` when `fs` is enabled, throws `TypeError` with `The media data is not a BufferSource`.
-- A detached buffer throws `TypeError` with `The media data is detached`.
-- An empty buffer or an empty file throws `EncodingError` with `The media data is empty`.
-- A closed file throws `BadResource` with `The file is closed.` A directory throws `IsADirectory` with `The path is a directory.` A failure while building the demuxer, or while copying a sample into its chunk, throws `EncodingError` with `The media samples could not be returned`.
+- A value that is not a `BufferSource`, and not a branded `FsFile` when `fs` is enabled, is a `TypeError` with `The media data is not a BufferSource`.
+- A detached buffer is a `TypeError` with `The media data is detached`.
+- An empty buffer or an empty file is an `EncodingError` with `The media data is empty`.
+- A closed file is `BadResource` with `The file is closed.` A directory is `IsADirectory` with `The path is a directory.` A failure while building the demuxer, or while copying a sample into its chunk, is an `EncodingError` with `The media samples could not be returned`.
 
 MP4 errors:
 

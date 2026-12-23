@@ -5958,6 +5958,9 @@ declare namespace Yuzuko {
    * runtime when `fs` is enabled. A view contributes its own bytes. A
    * buffer is copied, so a later change to that buffer does not change a
    * chunk.
+   * The buffer is copied in the call, and the container is read and indexed
+   * without blocking the event loop. Every error below rejects the promise.
+   *
    * @throws {@link TypeError} `The media data is not a BufferSource` when
    * `data` is missing, not a buffer source, and not an {@link FsFile}
    * created by this runtime.
@@ -5991,7 +5994,7 @@ declare namespace Yuzuko {
    * be built. `InvalidStateError` `The MP4 parser panicked` or
    * `The WebM parser panicked` when that parser panics.
    */
-  function demux(data: AllowSharedBufferSource | FsFile): Demuxer;
+  function demux(data: AllowSharedBufferSource | FsFile): Promise<Demuxer>;
 
   /**
    * Packaged application version.

@@ -36,6 +36,22 @@ function throws(run: () => unknown, name: string, message: string): void {
   assert(error.message === message, error.message);
 }
 
+async function rejects(
+  run: () => Promise<unknown>,
+  name: string,
+  message: string,
+): Promise<void> {
+  const error = await run().then(
+    () => {
+      throw new Error("expected a rejection");
+    },
+    (error: unknown) => error,
+  );
+  assert(error instanceof Error, "error");
+  assert(error.name === name, error.name);
+  assert(error.message === message, error.message);
+}
+
 async function readChunks<T>(stream: ReadableStream<T>): Promise<T[]> {
   const reader = stream.getReader();
   const chunks: T[] = [];
@@ -66,7 +82,7 @@ function descriptionBytes(
   return description;
 }
 
-Yuzuko.test("demux is installed on Yuzuko", () => {
+Yuzuko.test("demux is installed on Yuzuko", async () => {
   assert(Yuzuko.demux.length === 1, "demux length");
   assert(Yuzuko.Demuxer.prototype.getDecoderConfig.length === 1, "config");
   assert(Yuzuko.Demuxer.prototype.seek.length === 2, "seek length");
@@ -92,7 +108,7 @@ Yuzuko.test("demux is installed on Yuzuko", () => {
 Yuzuko.test("demux reads a progressive MP4 file", async () => {
   const encoded = await progressive();
   const source = encoded.slice();
-  const demuxer = Yuzuko.demux(source);
+  const demuxer = await Yuzuko.demux(source);
   assert(demuxer instanceof Yuzuko.Demuxer, "demuxer");
 
   const video = demuxer.getDecoderConfig("video");
@@ -156,13 +172,15 @@ Yuzuko.test("demux reads a progressive MP4 file", async () => {
   const wrapped = new Uint8Array(encoded.byteLength + 4);
   wrapped.set(encoded, 4);
   const view = new DataView(wrapped.buffer, 4, encoded.byteLength);
-  const fromView = Yuzuko.demux(view);
+  const fromView = await Yuzuko.demux(view);
   const viewAudio = await readChunks(fromView.read("audio"));
   assert(viewAudio[2]!.timestamp === 46439, "dataview");
 
   const shared = new SharedArrayBuffer(encoded.byteLength);
   new Uint8Array(shared).set(encoded);
-  const fromShared = await readChunks(Yuzuko.demux(shared).read("video"));
+  const fromShared = await readChunks(
+    (await Yuzuko.demux(shared)).read("video"),
+  );
   assert(fromShared.length === 2, "shared");
 
   const named = { toString: () => "audio" };
@@ -181,25 +199,27 @@ Yuzuko.test("demux reads a progressive MP4 file", async () => {
   assert(hooked instanceof TypeError && hooked.message === "hook", "thrown");
 
   // @ts-expect-error demux requires a buffer.
-  throws(() => Yuzuko.demux(), "TypeError", NOT_BUFFER);
+  await rejects(() => Yuzuko.demux(), "TypeError", NOT_BUFFER);
   // @ts-expect-error null is not a buffer.
-  throws(() => Yuzuko.demux(null), "TypeError", NOT_BUFFER);
+  await rejects(() => Yuzuko.demux(null), "TypeError", NOT_BUFFER);
   // @ts-expect-error a number is not a buffer.
-  throws(() => Yuzuko.demux(1), "TypeError", NOT_BUFFER);
+  await rejects(() => Yuzuko.demux(1), "TypeError", NOT_BUFFER);
   // @ts-expect-error a string is not a buffer.
-  throws(() => Yuzuko.demux("mp4"), "TypeError", NOT_BUFFER);
-  const empty = thrown(() => Yuzuko.demux(new Uint8Array()));
+  await rejects(() => Yuzuko.demux("mp4"), "TypeError", NOT_BUFFER);
+  const empty = await Yuzuko.demux(new Uint8Array()).catch(
+    (error: unknown) => error,
+  );
   assert(empty instanceof DOMException, "empty type");
-  throws(() => Yuzuko.demux(new Uint8Array()), "EncodingError", EMPTY);
-  throws(
+  await rejects(() => Yuzuko.demux(new Uint8Array()), "EncodingError", EMPTY);
+  await rejects(
     () => Yuzuko.demux(new Uint8Array([0, 0, 0, 1])),
     "EncodingError",
     INVALID,
   );
   const copy = encoded.slice();
   structuredClone(copy.buffer, { transfer: [copy.buffer] });
-  throws(() => Yuzuko.demux(copy), "TypeError", DETACHED);
-  throws(
+  await rejects(() => Yuzuko.demux(copy), "TypeError", DETACHED);
+  await rejects(
     () => Yuzuko.demux(Uint8Array.of(0x1a, 0x45, 0xdf, 0xa3)),
     "EncodingError",
     WEBM_INVALID,
@@ -207,7 +227,7 @@ Yuzuko.test("demux reads a progressive MP4 file", async () => {
 });
 
 Yuzuko.test("demux seek and read select samples by time", async () => {
-  const demuxer = Yuzuko.demux(await progressive());
+  const demuxer = await Yuzuko.demux(await progressive());
   // @ts-expect-error seek requires a time.
   throws(() => demuxer.seek("video"), "TypeError", "Not enough arguments");
   // @ts-expect-error getDecoderConfig requires a type.
@@ -415,14 +435,14 @@ function fragmentedMovie(): {
 }
 
 Yuzuko.test("demux reads samples from a fragmented MP4 file", async () => {
-  throws(
+  await rejects(
     () => Yuzuko.demux(box("moof", new Uint8Array())),
     "EncodingError",
     NO_MOVIE,
   );
   const { moov, moof, media } = fragmentedMovie();
   const file = concat(moov, moof, box("mdat", media));
-  const demuxer = Yuzuko.demux(file);
+  const demuxer = await Yuzuko.demux(file);
   const chunks = await readChunks(demuxer.read("video"));
   assert(chunks.length === 2, "samples");
   assert(chunks[1]!.type === "delta", "delta");
@@ -435,13 +455,15 @@ Yuzuko.test("demux reads samples from a fragmented MP4 file", async () => {
   assert(demuxer.seek("video", 0) !== demuxer.seek("video", 0), "new seek");
 
   const early = concat(moof, box("mdat", media), moov);
-  const earlyChunks = await readChunks(Yuzuko.demux(early).read("video"));
+  const earlyChunks = await readChunks(
+    (await Yuzuko.demux(early)).read("video"),
+  );
   assert(bytes(earlyChunks[0]!).join() === "0,0,0,1,101", "early key");
   assert(bytes(earlyChunks[1]!).join() === "0,0,0,1,65", "early delta");
 });
 
 Yuzuko.test("an empty track can be configured and read", async () => {
-  const demuxer = Yuzuko.demux(box("moov", emptyVideo(1)));
+  const demuxer = await Yuzuko.demux(box("moov", emptyVideo(1)));
   const video = demuxer.getDecoderConfig("video");
   assert(video.codec === "avc1.42E01E", video.codec);
   assert(video.codedWidth === 16 && video.codedHeight === 32, "size");
@@ -585,7 +607,7 @@ Yuzuko.test("demux reads AV1 and Opus from WebM", async () => {
       simpleBlock(2, 0, 0x80, Uint8Array.of(9)),
     ]),
   ]);
-  const demuxer = Yuzuko.demux(file);
+  const demuxer = await Yuzuko.demux(file);
   const video = demuxer.getDecoderConfig("video");
   assert(video.codec === "av01.0.00M.08", video.codec);
   assert(video.codedWidth === 16 && video.codedHeight === 16, "size");
@@ -622,7 +644,9 @@ Yuzuko.test("demux reads AV1 and Opus from WebM", async () => {
       simpleBlock(1, 0, 0x80, Uint8Array.of(5)),
     ]),
   ]);
-  const matroskaVideo = Yuzuko.demux(matroska).getDecoderConfig("video");
+  const matroskaVideo = (await Yuzuko.demux(matroska)).getDecoderConfig(
+    "video",
+  );
   assert(matroskaVideo.codedWidth === 8, "matroska");
 
   const laced = webmFile("webm", [
@@ -631,12 +655,12 @@ Yuzuko.test("demux reads AV1 and Opus from WebM", async () => {
       simpleBlock(1, 0, 0x02, Uint8Array.of(1)),
     ]),
   ]);
-  throws(() => Yuzuko.demux(laced), "EncodingError", WEBM_LACED);
+  await rejects(() => Yuzuko.demux(laced), "EncodingError", WEBM_LACED);
   const onlyVp8 = webmFile("webm", [
     master(Uint8Array.of(0x16, 0x54, 0xae, 0x6b), [vp8]),
   ]);
-  throws(() => Yuzuko.demux(onlyVp8), "EncodingError", WEBM_NO_TRACK);
-  throws(
+  await rejects(() => Yuzuko.demux(onlyVp8), "EncodingError", WEBM_NO_TRACK);
+  await rejects(
     () => Yuzuko.demux(webmFile("WebM", [])),
     "EncodingError",
     WEBM_INVALID,
@@ -650,7 +674,7 @@ Yuzuko.test("demux reads AV1 and Opus from WebM", async () => {
       ebmlUint(Uint8Array.of(0xba), 16),
     ]),
   ]);
-  throws(
+  await rejects(
     () =>
       Yuzuko.demux(
         webmFile("webm", [
@@ -683,7 +707,7 @@ Yuzuko.test("demux reads VP9 from WebM", async () => {
       simpleBlock(2, 0, 0x80, Uint8Array.of(6)),
     ]),
   ]);
-  const demuxer = Yuzuko.demux(file);
+  const demuxer = await Yuzuko.demux(file);
   const video = demuxer.getDecoderConfig("video");
   assert(video.codec === "vp09.02.31.10.00", video.codec);
   assert(video.codedWidth === 32 && video.codedHeight === 16, "size");
@@ -708,7 +732,7 @@ Yuzuko.test("demux reads VP9 from WebM", async () => {
       ]),
     ]),
   ]);
-  const bare = Yuzuko.demux(empty).getDecoderConfig("video");
+  const bare = (await Yuzuko.demux(empty)).getDecoderConfig("video");
   assert(bare.codec === "vp09.00.10.08.00", bare.codec);
   const unsized = webmFile("webm", [
     master(Uint8Array.of(0x16, 0x54, 0xae, 0x6b), [
@@ -719,7 +743,7 @@ Yuzuko.test("demux reads VP9 from WebM", async () => {
       ]),
     ]),
   ]);
-  throws(() => Yuzuko.demux(unsized), "EncodingError", WEBM_INVALID);
+  await rejects(() => Yuzuko.demux(unsized), "EncodingError", WEBM_INVALID);
 });
 
 Yuzuko.test("a dedicated worker can demux", async () => {
@@ -842,18 +866,20 @@ Yuzuko.test("demux reads a branded file without calling its methods", async () =
   try {
     const progressiveBytes = await progressive();
     const progressiveFile = open(progressiveBytes);
-    const progressiveDemux = Yuzuko.demux(progressiveFile);
+    const progressiveDemux = await Yuzuko.demux(progressiveFile);
     assert(position(progressiveFile) === 3, "progressive position");
     assert(
       (await sampleLines(progressiveDemux)).join("\n")
-        === (await sampleLines(Yuzuko.demux(progressiveBytes))).join("\n"),
+        === (await sampleLines(await Yuzuko.demux(progressiveBytes))).join(
+          "\n",
+        ),
       "progressive samples",
     );
 
     const { moov, moof, media } = fragmentedMovie();
     const early = concat(moof, box("mdat", media), moov);
     const earlyFile = open(early, true);
-    const earlyDemux = Yuzuko.demux(earlyFile);
+    const earlyDemux = await Yuzuko.demux(earlyFile);
     assert(position(earlyFile) === 3, "fallback position");
     savedSeek.call(earlyFile, moof.length + 8, Yuzuko.SeekMode.Start);
     assert(
@@ -871,17 +897,17 @@ Yuzuko.test("demux reads a branded file without calling its methods", async () =
     const fast = concat(moov, moof, box("mdat", media));
     const fastFile = open(fast);
     Object.setPrototypeOf(fastFile, null);
-    const fastDemux = Yuzuko.demux(fastFile);
+    const fastDemux = await Yuzuko.demux(fastFile);
     assert(position(fastFile) === 3, "fast position");
     assert(
       (await sampleLines(fastDemux)).join("\n")
-        === (await sampleLines(Yuzuko.demux(fast))).join("\n"),
+        === (await sampleLines(await Yuzuko.demux(fast))).join("\n"),
       "fast samples",
     );
 
     const streamFile = open(fast, true);
     Object.setPrototypeOf(streamFile, null);
-    const stream = Yuzuko.demux(streamFile);
+    const stream = await Yuzuko.demux(streamFile);
     assert(position(streamFile) === 3, "stream position");
     savedSeek.call(
       streamFile,
@@ -918,12 +944,12 @@ Yuzuko.test("demux reads a branded file without calling its methods", async () =
       ]),
     ]);
     const webmFileHandle = open(webm);
-    const webmDemux = Yuzuko.demux(webmFileHandle);
+    const webmDemux = await Yuzuko.demux(webmFileHandle);
     assert(position(webmFileHandle) === 3, "webm position");
     savedClose.call(webmFileHandle);
     assert(
       (await sampleLines(webmDemux)).join("\n")
-        === (await sampleLines(Yuzuko.demux(webm))).join("\n"),
+        === (await sampleLines(await Yuzuko.demux(webm))).join("\n"),
       "webm samples",
     );
   } finally {
@@ -941,7 +967,7 @@ Yuzuko.test("demux reads a branded file without calling its methods", async () =
   }
 });
 
-Yuzuko.test("demux rejects a file that is not a branded FsFile", () => {
+Yuzuko.test("demux rejects a file that is not a branded FsFile", async () => {
   const fake = {
     read() {
       throw new Error("read");
@@ -962,12 +988,12 @@ Yuzuko.test("demux rejects a file that is not a branded FsFile", () => {
       throw new Error("statSync");
     },
   };
-  throws(
+  await rejects(
     () => Yuzuko.demux(fake as unknown as Yuzuko.FsFile),
     "TypeError",
     NOT_BUFFER,
   );
-  throws(
+  await rejects(
     () =>
       Yuzuko.demux(
         Object.create(Yuzuko.FsFile.prototype) as Yuzuko.FsFile,
@@ -982,7 +1008,7 @@ Yuzuko.test("demux rejects a file that is not a branded FsFile", () => {
     value: () => true,
   });
   try {
-    throws(
+    await rejects(
       () => Yuzuko.demux({} as Yuzuko.FsFile),
       "TypeError",
       NOT_BUFFER,
@@ -1002,10 +1028,14 @@ Yuzuko.test("demux rejects a file that is not a branded FsFile", () => {
     Yuzuko.writeFileSync(closedPath, Uint8Array.of(1));
     const closed = Yuzuko.openSync(closedPath);
     closed.close();
-    throws(() => Yuzuko.demux(closed), "BadResource", "The file is closed.");
+    await rejects(
+      () => Yuzuko.demux(closed),
+      "BadResource",
+      "The file is closed.",
+    );
     const empty = Yuzuko.openSync(emptyPath);
     try {
-      throws(() => Yuzuko.demux(empty), "EncodingError", EMPTY);
+      await rejects(() => Yuzuko.demux(empty), "EncodingError", EMPTY);
     } finally {
       empty.close();
     }
@@ -1020,7 +1050,7 @@ Yuzuko.test("demux rejects a file that is not a branded FsFile", () => {
     if (opened) {
       const directory = opened;
       try {
-        throws(
+        await rejects(
           () => Yuzuko.demux(directory),
           "IsADirectory",
           "The path is a directory.",

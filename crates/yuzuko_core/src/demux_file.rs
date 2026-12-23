@@ -7,16 +7,17 @@
 //! handle has its own pointer and only the read access the original handle
 //! already has. A pipe is not reopened; reading it moves the shared offset.
 
-use std::io::{self, Read};
+use std::io;
 use std::sync::Arc;
 
-/// Bytes already read from a descriptor that cannot be seeked.
+/// What `Yuzuko.demux` reads from a duplicated descriptor.
 #[derive(Debug)]
 pub enum DemuxSource {
   /// A regular file. Sample bytes stay on disk until a read asks for them.
   Random(MediaFile),
-  /// The bytes from the current position through EOF.
-  Sequential(Vec<u8>),
+  /// A descriptor that cannot be seeked. It is read from the current
+  /// position through EOF, which moves the shared offset.
+  Sequential(std::fs::File),
 }
 
 /// The demuxer's descriptor and the length captured when it was opened.
@@ -183,13 +184,6 @@ fn granted_access(file: &std::fs::File) -> io::Result<u32> {
     return Err(io::Error::other("the file access could not be read"));
   }
   Ok(info.AccessFlags)
-}
-
-/// Reads a non-file descriptor through EOF. The shared offset moves.
-pub(crate) fn read_to_end(file: &mut std::fs::File) -> io::Result<Vec<u8>> {
-  let mut bytes = Vec::new();
-  file.read_to_end(&mut bytes)?;
-  Ok(bytes)
 }
 
 #[cfg(test)]

@@ -4,10 +4,12 @@
 //! Matroska file, stays on disk: the index is built from ranged reads, and
 //! one sample is copied when `seek` or a `read` pull asks for it. Any other
 //! file is copied once and then read the same way as a buffer.
+//! The index is built on the job pool.
 //! `getDecoderConfig` does not copy a sample. `read` returns a stream whose
 //! high water mark is 0, so that copy waits for the pull.
 
 use std::cell::Cell;
+use std::io::Read;
 use std::panic::AssertUnwindSafe;
 
 use yuzuko_core::op::{
@@ -34,20 +36,35 @@ fn demux(
   args: v8::FunctionCallbackArguments,
   mut ret: v8::ReturnValue,
 ) {
-  match demux_value(scope, args.get(0)) {
-    Ok(value) => ret.set(value),
-    Err(error) => OpException::throw(error, scope),
-  }
+  let promise = match input(scope, args.get(0)) {
+    Ok(input) => demux_later(scope, input),
+    Err(error) => Err(error),
+  };
+  let promise = match promise {
+    Ok(promise) => v8::Local::new(scope, &promise.0),
+    Err(error) => {
+      let Some(resolver) = v8::PromiseResolver::new(scope) else {
+        return OpException::throw(error, scope);
+      };
+      reject(scope, resolver, error);
+      resolver.get_promise(scope).into()
+    }
+  };
+  ret.set(promise);
 }
 
-fn demux_value<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  value: v8::Local<'_, v8::Value>,
-) -> Result<v8::Local<'s, v8::Value>, OpError> {
-  match yuzuko_core::open_demux_file(scope, value) {
-    Ok(Some(source)) => return demux_source(scope, source),
-    Ok(None) => {}
-    Err(error) => return Err(error),
+/// The media of one call, taken from the argument before it returns.
+enum Input {
+  Bytes(Vec<u8>),
+  File(yuzuko_core::DemuxSource),
+}
+
+fn input(
+  scope: &mut v8::PinScope,
+  value: v8::Local<v8::Value>,
+) -> Result<Input, OpError> {
+  if let Some(source) = yuzuko_core::open_demux_file(scope, value)? {
+    return Ok(Input::File(source));
   }
   if crate::classes::detached_buffer(scope, value) {
     return Err(OpError::type_("The media data is detached"));
@@ -55,39 +72,102 @@ fn demux_value<'s>(
   let Some(bytes) = yuzuko_winter::buffer_source(scope, value)? else {
     return Err(OpError::type_("The media data is not a BufferSource"));
   };
-  demux_memory(scope, bytes)
+  Ok(Input::Bytes(bytes))
 }
 
-fn demux_source<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  source: yuzuko_core::DemuxSource,
-) -> Result<v8::Local<'s, v8::Value>, OpError> {
-  match source {
-    yuzuko_core::DemuxSource::Sequential(bytes) => demux_memory(scope, bytes),
-    yuzuko_core::DemuxSource::Random(file) => demux_random(scope, file),
+/// The container index, made on the job pool.
+struct Opened {
+  media: Media,
+  data: Data,
+}
+
+enum Data {
+  Memory(Vec<u8>),
+  File(yuzuko_core::MediaFile),
+}
+
+/// [`OpError`] without the variant that holds a V8 value, so it can cross
+/// threads.
+enum Fault {
+  Type(String),
+  Dom(String, String),
+}
+
+impl Fault {
+  fn new(error: OpError) -> Self {
+    match error {
+      OpError::Type(message) | OpError::Range(message) => Self::Type(message),
+      OpError::Dom { name, message } => Self::Dom(name, message),
+      OpError::Thrown(_) => Self::Type(COPY_FAILED.to_string()),
+    }
+  }
+
+  fn into_error(self) -> OpError {
+    match self {
+      Self::Type(message) => OpError::Type(message),
+      Self::Dom(name, message) => OpError::Dom { name, message },
+    }
   }
 }
 
-fn demux_memory<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  bytes: Vec<u8>,
-) -> Result<v8::Local<'s, v8::Value>, OpError> {
+fn demux_later(scope: &mut v8::PinScope, input: Input) -> Result<Js, OpError> {
+  yuzuko_core::offload(
+    scope,
+    move || open_media(input).map_err(Fault::new),
+    |scope, resolver, result| {
+      let built = match result {
+        Ok(Ok(opened)) => build(scope, opened),
+        Ok(Err(fault)) => Err(fault.into_error()),
+        Err(()) => Err(copy_failed()),
+      };
+      match built {
+        Ok(demuxer) => {
+          resolver.resolve(scope, demuxer.into());
+        }
+        Err(error) => reject(scope, resolver, error),
+      }
+    },
+  )
+}
+
+fn reject(
+  scope: &mut v8::PinScope,
+  resolver: v8::Local<v8::PromiseResolver>,
+  error: OpError,
+) {
+  v8::tc_scope!(let caught, scope);
+  OpException::throw(error, caught);
+  if let Some(exception) = caught.exception() {
+    caught.reset();
+    resolver.reject(caught, exception);
+  }
+}
+
+/// Reads and indexes `input`. Any thread can run it.
+fn open_media(input: Input) -> Result<Opened, OpError> {
+  match input {
+    Input::Bytes(bytes) => open_memory(bytes),
+    Input::File(yuzuko_core::DemuxSource::Sequential(mut file)) => {
+      let mut bytes = Vec::new();
+      file.read_to_end(&mut bytes).map_err(|_| copy_failed())?;
+      open_memory(bytes)
+    }
+    Input::File(yuzuko_core::DemuxSource::Random(file)) => open_random(file),
+  }
+}
+
+fn open_memory(bytes: Vec<u8>) -> Result<Opened, OpError> {
   if bytes.is_empty() {
     return Err(OpError::dom("EncodingError", "The media data is empty"));
   }
   let media = parse_container(&bytes)?;
-  let Some(bytes) = yuzuko_core::uint8_array(scope, bytes) else {
-    return Err(copy_failed());
-  };
-  let file = traced(scope, bytes);
-  let demuxer = build_demuxer(scope, Store::Memory(file), media)?;
-  Ok(demuxer.into())
+  Ok(Opened {
+    media,
+    data: Data::Memory(bytes),
+  })
 }
 
-fn demux_random<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  file: yuzuko_core::MediaFile,
-) -> Result<v8::Local<'s, v8::Value>, OpError> {
+fn open_random(file: yuzuko_core::MediaFile) -> Result<Opened, OpError> {
   if file.is_empty() {
     return Err(OpError::dom("EncodingError", "The media data is empty"));
   }
@@ -99,13 +179,29 @@ fn demux_random<'s>(
   match index_random(&input)? {
     Indexed::Fallback => {
       let bytes = file.read_all().map_err(|_| copy_failed())?;
-      demux_memory(scope, bytes)
+      open_memory(bytes)
     }
-    Indexed::Media(media) => {
-      let demuxer = build_demuxer(scope, Store::File(file), media)?;
-      Ok(demuxer.into())
-    }
+    Indexed::Media(media) => Ok(Opened {
+      media,
+      data: Data::File(file),
+    }),
   }
+}
+
+fn build<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  opened: Opened,
+) -> Result<v8::Local<'s, v8::Object>, OpError> {
+  let store = match opened.data {
+    Data::Memory(bytes) => {
+      let Some(bytes) = yuzuko_core::uint8_array(scope, bytes) else {
+        return Err(copy_failed());
+      };
+      Store::Memory(traced(scope, bytes))
+    }
+    Data::File(file) => Store::File(file),
+  };
+  build_demuxer(scope, store, opened.media)
 }
 
 enum Indexed {
