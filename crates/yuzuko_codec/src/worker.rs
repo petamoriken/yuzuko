@@ -4,10 +4,12 @@
 //! decoder owns a thread, and the session is opened, used, and dropped there.
 //! Dropping the [`Worker`] ends the thread after the call it is running.
 //!
-//! A video decoder on macOS has no thread of its own: VideoToolbox runs its
-//! own threads, and its sessions are used from the realm thread. The work runs
-//! in the call, and `finish` still runs in a later task.
+//! A VideoToolbox decoder has no thread of its own: VideoToolbox runs its own
+//! threads, and its sessions are used from the realm thread. The work runs in
+//! the call, and `finish` still runs in a later task. A software video decoder
+//! on macOS has a thread like any other.
 
+#[cfg(target_os = "macos")]
 use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc;
@@ -20,17 +22,15 @@ type Job<B> = Box<dyn FnOnce(&mut Option<B>) + Send>;
 
 pub(crate) enum Worker<B> {
   Thread(mpsc::Sender<Job<B>>),
+  #[cfg(target_os = "macos")]
   Inline(RefCell<Option<B>>),
 }
 
 impl<B: 'static> Worker<B> {
-  /// The worker of a video decoder.
-  pub(crate) fn video() -> Option<Self> {
-    if cfg!(target_os = "macos") {
-      Some(Self::Inline(RefCell::new(None)))
-    } else {
-      Self::start()
-    }
+  /// A worker that runs on the calling thread, holding `backend`.
+  #[cfg(target_os = "macos")]
+  pub(crate) fn inline(backend: Option<B>) -> Self {
+    Self::Inline(RefCell::new(backend))
   }
 
   pub(crate) fn start() -> Option<Self> {
@@ -70,6 +70,7 @@ impl<B: 'static> Worker<B> {
     match self {
       // A job that is never run drops `listen`, which still calls `finish`.
       Self::Thread(jobs) => drop(jobs.send(Box::new(job))),
+      #[cfg(target_os = "macos")]
       Self::Inline(backend) => job(&mut backend.borrow_mut()),
     }
   }

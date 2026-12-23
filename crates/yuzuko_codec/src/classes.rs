@@ -642,6 +642,45 @@ unsafe impl v8::cppgc::GarbageCollected for VideoDecoder {
   }
 }
 
+/// The job that finishes opening a video decoder on its worker.
+type OpenVideo =
+  Box<dyn FnOnce(&mut Option<VideoBackend>) -> Result<(), DecodeError> + Send>;
+
+/// Opens the backend of `config` on the worker.
+fn open_on_worker(
+  open: impl FnOnce() -> Result<VideoBackend, DecodeError> + Send + 'static,
+) -> OpenVideo {
+  Box::new(move |backend| {
+    open().map(|open| {
+      *backend = Some(open);
+    })
+  })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn open_video(
+  config: VideoConfig,
+) -> Option<(Worker<VideoBackend>, OpenVideo)> {
+  let open = open_on_worker(move || VideoBackend::open(config));
+  Some((Worker::start()?, open))
+}
+
+/// A VideoToolbox session opens in the call and stays on this thread. A
+/// software decoder gets a thread.
+#[cfg(target_os = "macos")]
+fn open_video(
+  config: VideoConfig,
+) -> Option<(Worker<VideoBackend>, OpenVideo)> {
+  Some(match VideoBackend::open_platform(&config) {
+    Ok(Some(backend)) => (Worker::inline(Some(backend)), Box::new(|_| Ok(()))),
+    Ok(None) => (
+      Worker::start()?,
+      open_on_worker(move || VideoBackend::open_software(&config)),
+    ),
+    Err(error) => (Worker::inline(None), Box::new(move |_| Err(error))),
+  })
+}
+
 thread_local! {
   static VIDEO_PUMPS: RefCell<VecDeque<ScheduledPump>> =
     const { RefCell::new(VecDeque::new()) };
@@ -727,7 +766,7 @@ impl VideoDecoder {
       );
       return Ok(());
     };
-    let Some(worker) = Worker::<VideoBackend>::video() else {
+    let Some((worker, open)) = open_video(config) else {
       return Err(panicked());
     };
     self.rotation.set(checked.rotation);
@@ -738,19 +777,12 @@ impl VideoDecoder {
     self.scheduled.set(true);
     let generation = self.generation.get();
     let object = v8::Global::new(scope, this);
-    worker.call(
-      move |backend| {
-        VideoBackend::open(config).map(|open| {
-          *backend = Some(open);
-        })
-      },
-      move |scope, result| {
-        let object = v8::Local::new(scope, &object);
-        if let Some(host) = unsafe { host_ref::<VideoDecoder>(scope, object) } {
-          host.get().opened(scope, object, generation, result);
-        }
-      },
-    );
+    worker.call(open, move |scope, result| {
+      let object = v8::Local::new(scope, &object);
+      if let Some(host) = unsafe { host_ref::<VideoDecoder>(scope, object) } {
+        host.get().opened(scope, object, generation, result);
+      }
+    });
     *self.worker.borrow_mut() = Some(worker);
     Ok(())
   }
@@ -3143,4 +3175,29 @@ pub(crate) fn closed_frame() -> OpError {
 
 fn closed_data() -> OpError {
   OpError::dom("InvalidStateError", "The audio data is closed")
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod open_video_tests {
+  use super::open_video;
+  use crate::video::backend::{Acceleration, Codec, VideoConfig};
+  use crate::worker::Worker;
+
+  #[test]
+  fn a_software_decoder_gets_a_thread() {
+    for (codec, codec_string) in
+      [(Codec::Av1, ""), (Codec::Vp9, "vp09.00.10.08")]
+    {
+      let (worker, _) = open_video(VideoConfig {
+        codec,
+        description: Vec::new(),
+        width: 64,
+        height: 64,
+        acceleration: Acceleration::PreferSoftware,
+        codec_string: codec_string.to_string(),
+      })
+      .expect("worker");
+      assert!(matches!(worker, Worker::Thread(_)), "{codec:?}");
+    }
+  }
 }

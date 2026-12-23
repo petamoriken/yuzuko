@@ -72,12 +72,24 @@ enum VideoInner {
 }
 
 impl VideoBackend {
+  #[cfg(any(not(target_os = "macos"), test))]
   pub fn open(config: VideoConfig) -> Result<Self, DecodeError> {
+    match Self::open_platform(&config)? {
+      Some(backend) => Ok(backend),
+      None => Self::open_software(&config),
+    }
+  }
+
+  /// The platform decoder of `config`, or nothing when a software decoder
+  /// takes it.
+  pub fn open_platform(
+    config: &VideoConfig,
+  ) -> Result<Option<Self>, DecodeError> {
     if config.codec == Codec::Av1 {
-      return open_av1(config);
+      return open_hardware_av1(config);
     }
     if config.codec == Codec::Vp9 {
-      return open_vp9(config);
+      return open_hardware_vp9(config);
     }
     if config.codec != Codec::Avc {
       return Err(DecodeError::Unsupported);
@@ -88,21 +100,43 @@ impl VideoBackend {
     // opens from the first access unit that contains SPS and PPS, and
     // that decode fails when the platform has no H.264 decoder.
     if config.description.is_empty() {
-      return Ok(Self {
+      return Ok(Some(Self {
         inner: VideoInner::Deferred,
         annex_b: true,
         width,
         height,
-      });
+      }));
     }
     if !supports_hardware_avc() {
       return Err(DecodeError::Unsupported);
     }
-    Ok(Self {
+    Ok(Some(Self {
       inner: hardware_avc_session(&config.description, width, height)?,
       annex_b: false,
       width,
       height,
+    }))
+  }
+
+  /// The software decoder of a configuration [`Self::open_platform`] left.
+  pub fn open_software(config: &VideoConfig) -> Result<Self, DecodeError> {
+    let inner = if config.codec == Codec::Av1 {
+      let mut session =
+        yuzuko_image::rav1d::Rav1dSession::open().map_err(map_av1)?;
+      if let Some(obus) = crate::video::av1::config_obus(&config.description)
+        && !obus.is_empty()
+      {
+        session.send(obus).map_err(map_av1)?;
+      }
+      VideoInner::Rav1d(session)
+    } else {
+      VideoInner::Vp9(crate::video::vp9::Vp9Session::open())
+    };
+    Ok(Self {
+      inner,
+      annex_b: false,
+      width: config.width,
+      height: config.height,
     })
   }
 
@@ -176,35 +210,23 @@ impl VideoBackend {
   }
 }
 
-fn open_av1(config: VideoConfig) -> Result<VideoBackend, DecodeError> {
+fn open_hardware_av1(
+  config: &VideoConfig,
+) -> Result<Option<VideoBackend>, DecodeError> {
   if !crate::video::av1::description_supported(
     (!config.description.is_empty()).then_some(config.description.as_slice()),
   ) {
     return Err(DecodeError::Unsupported);
   }
-  if config.acceleration != Acceleration::PreferSoftware
-    && let Some(inner) = hardware_av1(&config)
-  {
-    return Ok(VideoBackend {
-      inner,
-      annex_b: false,
-      width: config.width,
-      height: config.height,
-    });
+  if config.acceleration == Acceleration::PreferSoftware {
+    return Ok(None);
   }
-  let mut session =
-    yuzuko_image::rav1d::Rav1dSession::open().map_err(map_av1)?;
-  if let Some(obus) = crate::video::av1::config_obus(&config.description)
-    && !obus.is_empty()
-  {
-    session.send(obus).map_err(map_av1)?;
-  }
-  Ok(VideoBackend {
-    inner: VideoInner::Rav1d(session),
+  Ok(hardware_av1(config).map(|inner| VideoBackend {
+    inner,
     annex_b: false,
     width: config.width,
     height: config.height,
-  })
+  }))
 }
 
 /// A hardware session, or nothing when this target cannot decode the
@@ -236,28 +258,23 @@ fn hardware_av1(_config: &VideoConfig) -> Option<VideoInner> {
   None
 }
 
-fn open_vp9(config: VideoConfig) -> Result<VideoBackend, DecodeError> {
+fn open_hardware_vp9(
+  config: &VideoConfig,
+) -> Result<Option<VideoBackend>, DecodeError> {
   if !config.description.is_empty()
     && !crate::video::vp9::record_supported(&config.description)
   {
     return Err(DecodeError::Unsupported);
   }
-  if config.acceleration != Acceleration::PreferSoftware
-    && let Some(inner) = hardware_vp9(&config)
-  {
-    return Ok(VideoBackend {
-      inner,
-      annex_b: false,
-      width: config.width,
-      height: config.height,
-    });
+  if config.acceleration == Acceleration::PreferSoftware {
+    return Ok(None);
   }
-  Ok(VideoBackend {
-    inner: VideoInner::Vp9(crate::video::vp9::Vp9Session::open()),
+  Ok(hardware_vp9(config).map(|inner| VideoBackend {
+    inner,
     annex_b: false,
     width: config.width,
     height: config.height,
-  })
+  }))
 }
 
 /// A hardware session, or nothing when this target cannot decode the

@@ -3785,7 +3785,7 @@ A key chunk is required after construction, `configure`, `reset`, and `flush`. `
 
 Each configured decoder has its own thread, which opens the codec, decodes, and flushes, so the event loop keeps running. Queued chunks start in a microtask, and are decoded one at a time in order. `reset`, `close`, and `configure` do not wait for the chunk being decoded, and drop its result.
 
-On macOS a `VideoDecoder` has no thread of its own, because VideoToolbox runs its own. Opening, decoding, and flushing run on the realm's thread, which waits for them, and their results still arrive in a later task.
+On macOS a `VideoDecoder` that VideoToolbox decodes has no thread of its own, because VideoToolbox runs its own. Opening, decoding, and flushing run on the realm's thread, which waits for them, and their results still arrive in a later task. A decoder that rav1d or rusty_vp9 decodes has its own thread, as on the other targets.
 
 `output` is called as each picture is produced, in a later task than the `decode` that queued its chunk. A sample the hardware decoder rejects closes the decoder, calls `error` with `EncodingError`, and rejects an in-flight `flush` with that same error.
 
