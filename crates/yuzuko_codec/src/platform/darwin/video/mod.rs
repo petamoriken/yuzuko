@@ -240,17 +240,37 @@ impl Session {
   }
 }
 
+/// A session with no decode left in flight, to be invalidated.
+struct Invalidated(*mut c_void);
+
+// SAFETY: VideoToolbox sessions may be used from any thread, and this is the
+// only owner.
+unsafe impl Send for Invalidated {}
+
+impl Invalidated {
+  fn close(self) {
+    crate::diag(format_args!("vt {:p} close invalidate", self.0));
+    unsafe { VTDecompressionSessionInvalidate(self.0) };
+    crate::diag(format_args!("vt {:p} close release", self.0));
+    release(self.0);
+    crate::diag(format_args!("vt {:p} closed", self.0));
+  }
+}
+
 impl Drop for Session {
   fn drop(&mut self) {
     if !self.session.is_null() {
       // No callback runs after this, so the slot can be freed.
       crate::diag(format_args!("vt {:p} drop wait", self.session));
       unsafe { VTDecompressionSessionWaitForAsynchronousFrames(self.session) };
-      crate::diag(format_args!("vt {:p} drop invalidate", self.session));
-      unsafe { VTDecompressionSessionInvalidate(self.session) };
-      crate::diag(format_args!("vt {:p} drop release", self.session));
-      release(self.session);
-      crate::diag(format_args!("vt {:p} dropped", self.session));
+      // `Invalidate` can block for two seconds after an asynchronous decode on
+      // the macOS runner, so it does not run here.
+      let session = Invalidated(self.session);
+      let spawned = std::thread::Builder::new()
+        .name("yuzuko-codec-close".to_string())
+        .spawn(move || session.close());
+      // A thread that does not start drops the closure, which leaks.
+      drop(spawned);
       self.session = null_mut();
     }
     release(self.format);
