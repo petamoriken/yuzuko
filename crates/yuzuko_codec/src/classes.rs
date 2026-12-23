@@ -727,7 +727,7 @@ impl VideoDecoder {
       );
       return Ok(());
     };
-    let Some(worker) = Worker::<VideoBackend>::start() else {
+    let Some(worker) = Worker::<VideoBackend>::video() else {
       return Err(panicked());
     };
     self.rotation.set(checked.rotation);

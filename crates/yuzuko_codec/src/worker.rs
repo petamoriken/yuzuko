@@ -3,7 +3,12 @@
 //! A platform session stays on the thread that opened it, so each configured
 //! decoder owns a thread, and the session is opened, used, and dropped there.
 //! Dropping the [`Worker`] ends the thread after the call it is running.
+//!
+//! A video decoder on macOS has no thread of its own: VideoToolbox runs its
+//! own threads, and its sessions are used from the realm thread. The work runs
+//! in the call, and `finish` still runs in a later task.
 
+use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -13,11 +18,21 @@ const STACK: usize = 8 * 1024 * 1024;
 
 type Job<B> = Box<dyn FnOnce(&mut Option<B>) + Send>;
 
-pub(crate) struct Worker<B> {
-  jobs: mpsc::Sender<Job<B>>,
+pub(crate) enum Worker<B> {
+  Thread(mpsc::Sender<Job<B>>),
+  Inline(RefCell<Option<B>>),
 }
 
 impl<B: 'static> Worker<B> {
+  /// The worker of a video decoder.
+  pub(crate) fn video() -> Option<Self> {
+    if cfg!(target_os = "macos") {
+      Some(Self::Inline(RefCell::new(None)))
+    } else {
+      Self::start()
+    }
+  }
+
   pub(crate) fn start() -> Option<Self> {
     let (jobs, queued) = mpsc::channel::<Job<B>>();
     std::thread::Builder::new()
@@ -30,10 +45,10 @@ impl<B: 'static> Worker<B> {
         }
       })
       .ok()?;
-    Some(Self { jobs })
+    Some(Self::Thread(jobs))
   }
 
-  /// Runs `work` on the decoder thread, then `finish` on the realm thread.
+  /// Runs `work` where the session lives, then `finish` on the realm thread.
   /// `finish` gets `None` when `work` panicked or could not run. The event
   /// loop stays alive until then.
   pub(crate) fn call<R: Send + 'static>(
@@ -47,11 +62,15 @@ impl<B: 'static> Worker<B> {
       let value = result.lock().unwrap_or_else(PoisonError::into_inner).take();
       finish(scope, value);
     });
-    // A job that is never run drops `listen`, which still calls `finish`.
-    let _ = self.jobs.send(Box::new(move |backend| {
+    let job = move |backend: &mut Option<B>| {
       let value = catch_unwind(AssertUnwindSafe(|| work(backend))).ok();
       *output.lock().unwrap_or_else(PoisonError::into_inner) = value;
       listen.notify();
-    }));
+    };
+    match self {
+      // A job that is never run drops `listen`, which still calls `finish`.
+      Self::Thread(jobs) => drop(jobs.send(Box::new(job))),
+      Self::Inline(backend) => job(&mut backend.borrow_mut()),
+    }
   }
 }
