@@ -271,3 +271,75 @@ Yuzuko.test("import() reads and transforms files off the thread", async () => {
     Yuzuko.removeSync(root, { recursive: true });
   }
 });
+
+Yuzuko.test("RSA operations run off the thread", async () => {
+  const usages: KeyUsage[] = ["encrypt", "decrypt", "wrapKey", "unwrapKey"];
+  const parameters = {
+    name: "RSA-OAEP",
+    modulusLength: 2048,
+    publicExponent: new Uint8Array([1, 0, 1]),
+    hash: "SHA-256",
+  };
+  const pair = await crypto.subtle.generateKey(
+    parameters,
+    false,
+    usages,
+  ) as CryptoKeyPair;
+  const oaep = { name: "RSA-OAEP" };
+  const data = new Uint8Array([1, 2, 3, 4]);
+  const sealed = await crypto.subtle.encrypt(oaep, pair.publicKey, data);
+  assert(
+    await timerRunsBefore(() =>
+      crypto.subtle.decrypt(oaep, pair.privateKey, sealed)
+    ),
+    "decrypt",
+  );
+
+  const aes128 = { name: "AES-GCM", length: 128 };
+  const secret = await crypto.subtle.generateKey(
+    aes128,
+    true,
+    ["encrypt"],
+  ) as CryptoKey;
+  const raw = new Uint8Array(await crypto.subtle.exportKey("raw", secret));
+  for (const format of ["raw", "jwk"] as const) {
+    const wrapped = await crypto.subtle.wrapKey(
+      format,
+      secret,
+      pair.publicKey,
+      oaep,
+    );
+    const algorithm = { name: "AES-GCM" };
+    const uses: KeyUsage[] = ["encrypt"];
+    const pending = crypto.subtle.unwrapKey(
+      format,
+      wrapped,
+      pair.privateKey,
+      oaep,
+      algorithm,
+      true,
+      uses,
+    );
+    // Both are read in the call.
+    algorithm.name = "HMAC";
+    uses.push("sign");
+    const unwrapped = await pending;
+    assert(unwrapped.algorithm.name === "AES-GCM", format);
+    assert(unwrapped.usages.join() === "encrypt", unwrapped.usages.join());
+    const exported = new Uint8Array(
+      await crypto.subtle.exportKey("raw", unwrapped),
+    );
+    assert(exported.join() === raw.join(), format);
+  }
+
+  const failed = await crypto.subtle.unwrapKey(
+    "raw",
+    new Uint8Array(256),
+    pair.privateKey,
+    oaep,
+    "AES-GCM",
+    false,
+    ["encrypt"],
+  ).then(() => "resolved", (error: Error) => error.name);
+  assert(failed === "OperationError", failed);
+});

@@ -428,10 +428,8 @@ impl SubtleCrypto {
     algorithm: v8::Local<v8::Value>,
   ) -> Js {
     let _ = self;
-    match wrap_key(scope, &format, key, wrapping_key, algorithm) {
-      Ok(bytes) => resolve_bytes(scope, bytes),
-      Err(error) => reject(scope, error),
-    }
+    let task = wrap_key(scope, &format, key, wrapping_key, algorithm);
+    Task::settle(task, scope, resolve_bytes, reject)
   }
 
   #[allow(clippy::too_many_arguments)]
@@ -458,7 +456,7 @@ impl SubtleCrypto {
       extractable,
       usages,
     ) {
-      Ok(key) => resolve_key(scope, key),
+      Ok(promise) => promise,
       Err(error) => reject(scope, error),
     }
   }
@@ -1417,16 +1415,18 @@ fn wrap_key(
   key: v8::Local<v8::Value>,
   wrapping_key: v8::Local<v8::Value>,
   algorithm: v8::Local<v8::Value>,
-) -> Result<Vec<u8>, OpError> {
+) -> Result<Task<Vec<u8>>, OpError> {
   let wrap_name = algorithm_name(scope, algorithm)?;
   let plaintext = export_plaintext(scope, format, key)?;
   if wrap_name == "RSA-OAEP" {
     let (wrapping, label) =
       rsa_oaep_key(scope, algorithm, wrapping_key, "wrapKey")?;
-    return oaep_crypt(&wrapping, &label, &plaintext, true);
+    return task::run(true, move || {
+      oaep_crypt(&wrapping, &label, &plaintext, true)
+    });
   }
   let wrapping = wrapping_bytes(scope, wrapping_key, &wrap_name, "wrapKey")?;
-  cipher_bytes(scope, algorithm, &wrapping, &plaintext, true)
+  cipher_bytes(scope, algorithm, &wrapping, &plaintext, true).map(Task::Done)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1439,36 +1439,124 @@ fn unwrap_key(
   unwrapped_algorithm: v8::Local<v8::Value>,
   extractable: bool,
   usages: v8::Local<v8::Value>,
-) -> Result<CryptoKey, OpError> {
+) -> Result<Js, OpError> {
   let wrap_name = algorithm_name(scope, unwrap_algorithm)?;
   let wrapped = buffer(scope, wrapped)?;
-  let plaintext = if wrap_name == "RSA-OAEP" {
+  if wrap_name == "RSA-OAEP" {
     let (unwrapping, label) =
       rsa_oaep_key(scope, unwrap_algorithm, unwrapping_key, "unwrapKey")?;
-    oaep_crypt(&unwrapping, &label, &wrapped, false)?
-  } else {
-    let unwrapping =
-      wrapping_bytes(scope, unwrapping_key, &wrap_name, "unwrapKey")?;
-    cipher_bytes(scope, unwrap_algorithm, &unwrapping, &wrapped, false)?
-  };
-  let key_data = if format.eq_ignore_ascii_case("jwk") {
-    let text = String::from_utf8(plaintext)
-      .map_err(|_| OpError::dom("DataError", "The wrapped JWK is invalid"))?;
-    let source = v8::String::new(scope, &text)
-      .ok_or_else(|| OpError::dom("DataError", "The wrapped JWK is invalid"))?;
-    v8::json::parse(scope, source)
-      .ok_or_else(|| OpError::dom("DataError", "The wrapped JWK is invalid"))?
-  } else {
-    js_buffers::uint8_array(scope, plaintext).into()
-  };
-  import_key(
+    // The import runs after this call returns, so it reads copies.
+    let algorithm = copy_import_algorithm(scope, unwrapped_algorithm)?;
+    let algorithm = v8::Global::new(scope, algorithm);
+    let usages = copy_usages(scope, usages)?;
+    let usages = v8::Global::new(scope, usages);
+    let format = format.to_string();
+    let task = task::run(true, move || {
+      oaep_crypt(&unwrapping, &label, &wrapped, false)
+    });
+    let import = move |scope: &mut v8::PinScope, plaintext: Vec<u8>| {
+      let algorithm = v8::Local::new(scope, &algorithm);
+      let usages = v8::Local::new(scope, &usages);
+      match import_unwrapped(
+        scope,
+        &format,
+        plaintext,
+        algorithm,
+        extractable,
+        usages,
+      ) {
+        Ok(key) => resolve_key(scope, key),
+        Err(error) => reject(scope, error),
+      }
+    };
+    return Ok(Task::settle(task, scope, import, reject));
+  }
+  let unwrapping =
+    wrapping_bytes(scope, unwrapping_key, &wrap_name, "unwrapKey")?;
+  let plaintext =
+    cipher_bytes(scope, unwrap_algorithm, &unwrapping, &wrapped, false)?;
+  let key = import_unwrapped(
     scope,
     format,
-    key_data,
+    plaintext,
     unwrapped_algorithm,
     extractable,
     usages,
-  )
+  )?;
+  Ok(resolve_key(scope, key))
+}
+
+/// The members of an import algorithm that `import_key` reads, on an object
+/// with no prototype.
+fn copy_import_algorithm<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  algorithm: v8::Local<v8::Value>,
+) -> Result<v8::Local<'s, v8::Value>, OpError> {
+  let name = algorithm_name(scope, algorithm)?;
+  let hash = algorithm_hash(scope, algorithm)?;
+  let length = algorithm_number(scope, algorithm, "length");
+  let curve = match v8::Local::<v8::Object>::try_from(algorithm) {
+    Ok(object) => optional_string(scope, object, "namedCurve")?,
+    Err(_) => None,
+  };
+  let null = v8::null(scope).into();
+  let copy = v8::Object::with_prototype_and_properties(scope, null, &[], &[]);
+  let mut members: Vec<(&str, v8::Local<v8::Value>)> = Vec::new();
+  for (key, value) in
+    [("name", Some(name)), ("hash", hash), ("namedCurve", curve)]
+  {
+    if let Some(value) = value
+      && let Some(value) = v8::String::new(scope, &value)
+    {
+      members.push((key, value.into()));
+    }
+  }
+  if let Some(length) = length {
+    members.push(("length", v8::Number::new(scope, length).into()));
+  }
+  for (key, value) in members {
+    if let Some(key) = v8::String::new(scope, key) {
+      copy.create_data_property(scope, key.into(), value);
+    }
+  }
+  Ok(copy.into())
+}
+
+fn copy_usages<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  usages: v8::Local<v8::Value>,
+) -> Result<v8::Local<'s, v8::Value>, OpError> {
+  let usages = read_usages(scope, usages)?;
+  let items = usages
+    .iter()
+    .filter_map(|usage| v8::String::new(scope, usage))
+    .map(Into::into)
+    .collect::<Vec<v8::Local<v8::Value>>>();
+  Ok(v8::Array::new_with_elements(scope, &items).into())
+}
+
+fn import_unwrapped(
+  scope: &mut v8::PinScope,
+  format: &str,
+  plaintext: Vec<u8>,
+  algorithm: v8::Local<v8::Value>,
+  extractable: bool,
+  usages: v8::Local<v8::Value>,
+) -> Result<CryptoKey, OpError> {
+  let key_data = if format.eq_ignore_ascii_case("jwk") {
+    let invalid = || OpError::dom("DataError", "The wrapped JWK is invalid");
+    let text = String::from_utf8(plaintext).map_err(|_| invalid())?;
+    let source = v8::String::new(scope, &text).ok_or_else(invalid)?;
+    v8::tc_scope!(let caught, scope);
+    let parsed = v8::json::parse(caught, source).ok_or_else(invalid)?;
+    v8::Global::new(caught, parsed)
+  } else {
+    let bytes: v8::Local<v8::Value> =
+      js_buffers::uint8_array(scope, plaintext).into();
+    v8::Global::new(scope, bytes)
+  };
+  let key_data = v8::Local::new(scope, &key_data);
+  import_key(scope, format, key_data, algorithm, extractable, usages)
 }
 
 fn wrapping_bytes(
@@ -1800,7 +1888,9 @@ fn crypt_bytes(
     let usage = if encrypting { "encrypt" } else { "decrypt" };
     let (key, label) = rsa_oaep_key(scope, algorithm, key, usage)?;
     let data = buffer(scope, data)?;
-    return oaep_crypt(&key, &label, &data, encrypting).map(Task::Done);
+    return task::run(true, move || {
+      oaep_crypt(&key, &label, &data, encrypting)
+    });
   }
   Err(OpError::dom(
     "NotSupportedError",
@@ -4127,7 +4217,7 @@ fn rsa_sign(
     ));
   }
   let data = buffer(scope, data)?;
-  task::run(task::large(&data), move || {
+  task::run(true, move || {
     let hash = key.hash.as_deref().unwrap_or("");
     let signed = if let Some(salt) = salt {
       crate::crypto::rsa_key::sign_pss(&key.bytes, hash, salt as usize, &data)
@@ -4163,7 +4253,7 @@ fn rsa_verify(
   }
   let signature = buffer(scope, signature)?;
   let data = buffer(scope, data)?;
-  task::run(task::large(&data), move || {
+  task::run(true, move || {
     let hash = key.hash.as_deref().unwrap_or("");
     let valid = if let Some(salt) = salt {
       crate::crypto::rsa_key::verify_pss(

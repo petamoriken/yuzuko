@@ -85,7 +85,7 @@ impl<T: 'static> Task<T> {
   pub(crate) fn settle(
     task: Result<Self, OpError>,
     scope: &mut v8::PinScope,
-    resolve: fn(&mut v8::PinScope, T) -> Js,
+    resolve: impl FnOnce(&mut v8::PinScope, T) -> Js + 'static,
     reject: fn(&mut v8::PinScope, OpError) -> Js,
   ) -> Js {
     let compute = match task {

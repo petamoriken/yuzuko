@@ -4066,7 +4066,7 @@ The realm includes:
 
   `SubtleCrypto.supports` reports whether an operation is implemented. `getPublicKey` derives a public key from a private key.
 
-  A `subtle` method reads its arguments and copies their bytes in the call. The host pool computes Argon2, PBKDF2 past 1000 block iterations, RSA, ML-DSA, ML-KEM, and SLH-DSA key generation, SLH-DSA signatures, and any digest, signature, verification, or AES or ChaCha20-Poly1305 encryption of more than 65536 bytes. The other work runs in the call.
+  A `subtle` method reads its arguments and copies their bytes in the call. The host pool computes Argon2, PBKDF2 past 1000 block iterations, RSA, ML-DSA, ML-KEM, and SLH-DSA key generation, SLH-DSA signatures, every RSA signature, verification, encryption, and decryption (including the RSA-OAEP step of `wrapKey` and `unwrapKey`), and any digest, signature, verification, or AES or ChaCha20-Poly1305 encryption of more than 65536 bytes. The other work runs in the call.
 - `MessageChannel`, `MessagePort`, `MessageEvent`. `MessagePort.postMessage` delivers a `MessageEvent` whose `ports` lists the `MessagePort`s in the transfer list, in that list's order. In the same realm each is the sender's object, as for `postMessage` on the main global. In another agent each is that agent's port, still entangled.
 - `caches`, when the runtime is built with the `fetch` feature
 - ECMA-402 `Intl`, as specified under Internationalization
