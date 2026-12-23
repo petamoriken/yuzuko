@@ -741,8 +741,12 @@ impl VideoDecoder {
     self.scheduled.set(true);
     let generation = self.generation.get();
     let object = v8::Global::new(scope, this);
-    worker.open(
-      move || VideoBackend::open(config),
+    worker.call(
+      move |backend| {
+        VideoBackend::open(config).map(|open| {
+          *backend = Some(open);
+        })
+      },
       move |scope, result| {
         let object = v8::Local::new(scope, &object);
         if let Some(host) = unsafe { host_ref::<VideoDecoder>(scope, object) } {

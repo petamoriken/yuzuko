@@ -131,10 +131,6 @@ pub struct Rav1dSession {
   ctx: Option<Dav1dContext>,
 }
 
-// SAFETY: a dav1d context is not tied to the thread that opened it, and every
-// call on it takes `&mut self`.
-unsafe impl Send for Rav1dSession {}
-
 impl Rav1dSession {
   pub fn open() -> Result<Self, Av1Error> {
     unsafe {
