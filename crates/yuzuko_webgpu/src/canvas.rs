@@ -11,7 +11,6 @@ use yuzuko_image::ColorSpace;
 use yuzuko_image::Raster;
 use yuzuko_image::SampleFormat;
 use yuzuko_image::convert_color_space;
-use yuzuko_image::premultiply;
 use yuzuko_image::unpremultiply;
 use yuzuko_image::{FramePixels, frame_pixels};
 use yuzuko_macros::op;
@@ -22,6 +21,7 @@ use yuzuko_window::PresentRequest;
 use yuzuko_window::PresentTarget;
 use yuzuko_window::{GpuCanvasImage, GpuCanvasLater, Later};
 
+use crate::fit::{self, Fit};
 use crate::js;
 use crate::resource::{self, GpuTexture};
 use crate::state::{self, Handle};
@@ -505,53 +505,9 @@ enum StagedGpu {
     opaque: bool,
   },
   Fitted {
-    pixels: Vec<u8>,
-    width: u32,
-    height: u32,
+    texture: wgpu::Texture,
+    fit: Fit,
   },
-}
-
-/// Fitting and a Display P3 to sRGB conversion read texels back.
-///
-/// A same-size sRGB canvas, including `alphaMode: "opaque"`, is blitted.
-/// Reading an opaque canvas back on every frame stalls the next refresh.
-fn present_reads_back(fitted: bool, needs_srgb: bool) -> bool {
-  fitted || needs_srgb
-}
-
-/// Converts a Display P3 readback when the swapchain fell back to sRGB, and
-/// forces alpha to 1 for `alphaMode: "opaque"`.
-///
-/// `"premultiplied"` texels are unpremultiplied for the color conversion and
-/// premultiplied again. `"opaque"` stores straight color and ignores alpha.
-pub(crate) fn prepare_presented_rgba(
-  pixels: &mut Vec<u8>,
-  width: u32,
-  height: u32,
-  color_space: ColorSpace,
-  target: PresentTarget,
-  alpha_opaque: bool,
-) {
-  if target == PresentTarget::SrgbUnorm8
-    && color_space == ColorSpace::DisplayP3
-    && let Ok(mut raster) =
-      Raster::from_rgba8(width, height, ColorSpace::DisplayP3, pixels)
-  {
-    if !alpha_opaque {
-      raster.premultiplied = true;
-      unpremultiply(&mut raster);
-    }
-    convert_color_space(&mut raster, ColorSpace::Srgb);
-    if !alpha_opaque {
-      premultiply(&mut raster);
-    }
-    *pixels = raster.bytes;
-  }
-  if alpha_opaque {
-    for pixel in pixels.as_chunks_mut::<4>().0 {
-      pixel[3] = 255;
-    }
-  }
 }
 
 thread_local! {
@@ -571,8 +527,8 @@ pub fn present_request(id: u64) -> Option<PresentRequest> {
 }
 
 pub fn stage(
-  device: &wgpu::Device,
-  queue: &wgpu::Queue,
+  _device: &wgpu::Device,
+  _queue: &wgpu::Queue,
   id: u64,
   target_width: u32,
   target_height: u32,
@@ -599,60 +555,38 @@ pub fn stage(
     return false;
   };
   let style = yuzuko_window::canvas_style(id);
-  let source_width = texture.size().width;
-  let source_height = texture.size().height;
-  let fitted = target_width != 0
-    && target_height != 0
-    && (source_width != target_width || source_height != target_height)
-    && !(style.fit == yuzuko_window::ObjectFit::Fill
-      && yuzuko_window::rendering_is_smooth(style.rendering));
-  let needs_srgb =
-    color_space == ColorSpace::DisplayP3 && target == PresentTarget::SrgbUnorm8;
-  let staged = if present_reads_back(fitted, needs_srgb) {
-    read_rgba(device, queue, &texture).map(|mut pixels| {
-      prepare_presented_rgba(
-        &mut pixels,
-        source_width,
-        source_height,
-        color_space,
-        target,
-        alpha_opaque,
-      );
-      if !fitted {
-        return StagedGpu::Fitted {
-          pixels,
-          width: source_width,
-          height: source_height,
-        };
-      }
-      let pad = if yuzuko_window::canvas_is_transparent(id) {
-        0
-      } else {
-        255
-      };
-      let pixels = yuzuko_window::composite_pad(
-        &pixels,
-        source_width,
-        source_height,
-        target_width,
-        target_height,
-        style.fit,
-        style.rendering,
-        pad,
-      );
-      StagedGpu::Fitted {
-        pixels,
-        width: target_width,
-        height: target_height,
-      }
-    })
+  let source = (texture.size().width, texture.size().height);
+  let target_size = if target_width == 0 || target_height == 0 {
+    source
   } else {
-    None
+    (target_width, target_height)
   };
-  let staged = staged.unwrap_or(StagedGpu::Blit {
-    texture,
-    opaque: alpha_opaque,
-  });
+  let to_srgb =
+    color_space == ColorSpace::DisplayP3 && target == PresentTarget::SrgbUnorm8;
+  // A same-size sRGB canvas, including `alphaMode: "opaque"`, is blitted.
+  let staged = if source != target_size || to_srgb {
+    StagedGpu::Fitted {
+      texture,
+      fit: Fit {
+        source,
+        target: target_size,
+        fit: style.fit,
+        rendering: style.rendering,
+        to_srgb,
+        opaque: alpha_opaque,
+        pad_alpha: if yuzuko_window::canvas_is_transparent(id) {
+          0
+        } else {
+          255
+        },
+      },
+    }
+  } else {
+    StagedGpu::Blit {
+      texture,
+      opaque: alpha_opaque,
+    }
+  };
   STAGED.with(|slot| *slot.borrow_mut() = Some((id, staged)));
   true
 }
@@ -686,135 +620,12 @@ pub fn present(
         blit_canvas(device, queue, &view, target, format);
       }
     }
-    StagedGpu::Fitted {
-      pixels,
-      width,
-      height,
-    } => {
-      blit_rgba(device, queue, target, format, &pixels, width, height);
+    StagedGpu::Fitted { texture, fit } => {
+      let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+      fit::draw(device, queue, &view, target, format, &fit);
     }
   }
   true
-}
-
-fn read_rgba(
-  device: &wgpu::Device,
-  queue: &wgpu::Queue,
-  texture: &wgpu::Texture,
-) -> Option<Vec<u8>> {
-  let width = texture.size().width;
-  let height = texture.size().height;
-  if width == 0 || height == 0 {
-    return None;
-  }
-  let swap = match texture.format() {
-    wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb => {
-      false
-    }
-    wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb => {
-      true
-    }
-    _ => return None,
-  };
-  let tight = width as usize * 4;
-  let stride = tight.div_ceil(256) * 256;
-  let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-    label: Some("yuzuko-surface-read"),
-    size: (stride * height as usize) as u64,
-    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-    mapped_at_creation: false,
-  });
-  let mut encoder =
-    device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-      label: Some("yuzuko-surface-read"),
-    });
-  encoder.copy_texture_to_buffer(
-    texture.as_image_copy(),
-    wgpu::TexelCopyBufferInfo {
-      buffer: &buffer,
-      layout: wgpu::TexelCopyBufferLayout {
-        offset: 0,
-        bytes_per_row: Some(stride as u32),
-        rows_per_image: Some(height),
-      },
-    },
-    texture.size(),
-  );
-  queue.submit([encoder.finish()]);
-  let slice = buffer.slice(..);
-  let (sender, receiver) = std::sync::mpsc::channel();
-  slice.map_async(wgpu::MapMode::Read, move |result| {
-    let _ = sender.send(result);
-  });
-  let _ = device.poll(wgpu::PollType::Wait {
-    submission_index: None,
-    timeout: None,
-  });
-  receiver.recv().ok()?.ok()?;
-  let view = slice.get_mapped_range().ok()?;
-  let mut pixels = vec![0u8; tight * height as usize];
-  for row in 0..height as usize {
-    let from = row * stride;
-    let to = row * tight;
-    pixels[to..to + tight].copy_from_slice(&view[from..from + tight]);
-  }
-  drop(view);
-  buffer.unmap();
-  if swap {
-    for pixel in pixels.as_chunks_mut::<4>().0 {
-      pixel.swap(0, 2);
-    }
-  }
-  Some(pixels)
-}
-
-fn blit_rgba(
-  device: &wgpu::Device,
-  queue: &wgpu::Queue,
-  target: &wgpu::TextureView,
-  format: wgpu::TextureFormat,
-  pixels: &[u8],
-  width: u32,
-  height: u32,
-) {
-  if width == 0
-    || height == 0
-    || pixels.len() < width as usize * height as usize * 4
-  {
-    return;
-  }
-  let texture = device.create_texture(&wgpu::TextureDescriptor {
-    label: Some("yuzuko-surface-fit"),
-    size: wgpu::Extent3d {
-      width,
-      height,
-      depth_or_array_layers: 1,
-    },
-    mip_level_count: 1,
-    sample_count: 1,
-    dimension: wgpu::TextureDimension::D2,
-    format: wgpu::TextureFormat::Rgba8Unorm,
-    usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
-    view_formats: &[],
-  });
-  queue.write_texture(
-    texture.as_image_copy(),
-    pixels,
-    wgpu::TexelCopyBufferLayout {
-      offset: 0,
-      bytes_per_row: Some(width * 4),
-      rows_per_image: Some(height),
-    },
-    texture.size(),
-  );
-  let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-  let blitter = wgpu::util::TextureBlitter::new(device, format);
-  let mut encoder =
-    device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-      label: Some("yuzuko-surface-fit"),
-    });
-  blitter.copy(device, &mut encoder, &view, target);
-  queue.submit([encoder.finish()]);
 }
 
 fn blit_canvas(
@@ -1956,18 +1767,20 @@ fn swap_red_blue(bytes: &mut [u8]) {
 
 #[cfg(test)]
 mod tests {
+  use super::Fit;
   use super::blit_opaque;
   use super::byte_to_unorm;
   use super::encode_texels;
-  use super::prepare_presented_rgba;
-  use super::present_reads_back;
-  use super::read_rgba;
+  use super::fit;
   use super::straight_unorm8;
   use super::unsigned_float_bits;
   use yuzuko_image::ColorSpace;
   use yuzuko_image::Raster;
   use yuzuko_image::convert_color_space;
-  use yuzuko_window::PresentTarget;
+  use yuzuko_image::premultiply;
+  use yuzuko_image::unpremultiply;
+  use yuzuko_window::ImageRendering;
+  use yuzuko_window::ObjectFit;
 
   #[test]
   fn external_image_texels_keep_unorm8_channels() {
@@ -2057,75 +1870,190 @@ mod tests {
     assert_eq!(wide, vec![0xff, 0, 0, 0x66]);
   }
 
-  #[test]
-  fn opaque_present_forces_alpha_and_srgb_fallback_converts() {
-    let mut stored = vec![1, 2, 3, 4];
-    prepare_presented_rgba(
-      &mut stored,
-      1,
-      1,
-      ColorSpace::Srgb,
-      PresentTarget::SrgbUnorm8,
-      false,
-    );
-    assert_eq!(stored, vec![1, 2, 3, 4]);
+  /// What the shader must draw, computed on the CPU.
+  fn expected(texels: &[u8], fit: &Fit) -> Vec<u8> {
+    let mut texels = texels.to_vec();
+    if fit.to_srgb {
+      let (width, height) = fit.source;
+      let mut raster =
+        Raster::from_rgba8(width, height, ColorSpace::DisplayP3, &texels)
+          .unwrap();
+      if !fit.opaque {
+        raster.premultiplied = true;
+        unpremultiply(&mut raster);
+      }
+      convert_color_space(&mut raster, ColorSpace::Srgb);
+      if !fit.opaque {
+        premultiply(&mut raster);
+      }
+      texels = raster.bytes;
+    }
+    if fit.opaque {
+      for pixel in texels.as_chunks_mut::<4>().0 {
+        pixel[3] = 255;
+      }
+    }
+    yuzuko_window::composite_pad(
+      &texels,
+      fit.source.0,
+      fit.source.1,
+      fit.target.0,
+      fit.target.1,
+      fit.fit,
+      fit.rendering,
+      fit.pad_alpha,
+    )
+  }
 
-    let mut opaque = vec![1, 2, 3, 4];
-    prepare_presented_rgba(
-      &mut opaque,
-      1,
-      1,
-      ColorSpace::Srgb,
-      PresentTarget::SrgbUnorm8,
-      true,
-    );
-    assert_eq!(opaque, vec![1, 2, 3, 255]);
-
-    let mut wide = vec![128, 40, 20, 128];
-    prepare_presented_rgba(
-      &mut wide,
-      1,
-      1,
-      ColorSpace::DisplayP3,
-      PresentTarget::SrgbUnorm8,
-      true,
-    );
-    assert_eq!(wide[3], 255);
-    assert_ne!(&wide[..3], &[128, 40, 20]);
-
-    let mut kept = vec![128, 40, 20, 64];
-    prepare_presented_rgba(
-      &mut kept,
-      1,
-      1,
-      ColorSpace::DisplayP3,
-      PresentTarget::DisplayP3Unorm8,
-      false,
-    );
-    assert_eq!(kept, vec![128, 40, 20, 64]);
-
-    let mut premul = vec![100, 0, 0, 200];
-    prepare_presented_rgba(
-      &mut premul,
-      1,
-      1,
-      ColorSpace::DisplayP3,
-      PresentTarget::SrgbUnorm8,
-      false,
-    );
-    assert_eq!(premul[3], 200);
-    let mut straight =
-      Raster::from_rgba8(1, 1, ColorSpace::DisplayP3, &[100, 0, 0, 200])
-        .unwrap();
-    convert_color_space(&mut straight, ColorSpace::Srgb);
-    assert_ne!(&premul[..3], &straight.bytes[..3]);
+  fn texture(
+    device: &wgpu::Device,
+    (width, height): (u32, u32),
+    usage: wgpu::TextureUsages,
+  ) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+      label: Some("fit-test"),
+      size: wgpu::Extent3d {
+        width,
+        height,
+        depth_or_array_layers: 1,
+      },
+      mip_level_count: 1,
+      sample_count: 1,
+      dimension: wgpu::TextureDimension::D2,
+      format: wgpu::TextureFormat::Rgba8Unorm,
+      usage,
+      view_formats: &[],
+    })
   }
 
   #[test]
-  fn same_size_srgb_does_not_read_back() {
-    assert!(!present_reads_back(false, false));
-    assert!(present_reads_back(true, false));
-    assert!(present_reads_back(false, true));
+  fn fitted_present_matches_the_cpu_composite() {
+    let Some((device, queue)) = present_device() else {
+      return;
+    };
+    let size = (7u32, 5u32);
+    let texels: Vec<u8> = (0..size.0 * size.1)
+      .flat_map(|index| {
+        let alpha = 255 - (index * 3 % 160) as u8;
+        let channel =
+          |step: u32| ((index * step % 256) * u32::from(alpha) / 255) as u8;
+        [channel(37), channel(91), channel(151), alpha]
+      })
+      .collect();
+    let source = texture(
+      &device,
+      size,
+      wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+    );
+    queue.write_texture(
+      source.as_image_copy(),
+      &texels,
+      wgpu::TexelCopyBufferLayout {
+        offset: 0,
+        bytes_per_row: Some(size.0 * 4),
+        rows_per_image: Some(size.1),
+      },
+      source.size(),
+    );
+    let fits = [
+      ObjectFit::None,
+      ObjectFit::Contain,
+      ObjectFit::Cover,
+      ObjectFit::Fill,
+      ObjectFit::ScaleDown,
+    ];
+    let renderings = [
+      ImageRendering::Smooth,
+      ImageRendering::CrispEdges,
+      ImageRendering::Pixelated,
+    ];
+    for target_size in [(20u32, 12u32), (4, 9), (14, 10), (7, 5)] {
+      for fit in fits {
+        for rendering in renderings {
+          for (to_srgb, opaque, pad_alpha) in
+            [(false, false, 255), (true, false, 0), (true, true, 255)]
+          {
+            let fit = Fit {
+              source: size,
+              target: target_size,
+              fit,
+              rendering,
+              to_srgb,
+              opaque,
+              pad_alpha,
+            };
+            let target = texture(
+              &device,
+              target_size,
+              wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC,
+            );
+            fit::draw(
+              &device,
+              &queue,
+              &source.create_view(&wgpu::TextureViewDescriptor::default()),
+              &target.create_view(&wgpu::TextureViewDescriptor::default()),
+              wgpu::TextureFormat::Rgba8Unorm,
+              &fit,
+            );
+            let drawn = read_rgba(&device, &queue, &target).expect("readback");
+            let wanted = expected(&texels, &fit);
+            // The CPU rounds after each step, and the shader once.
+            let slack = if to_srgb { 3 } else { 1 };
+            let worst =
+              drawn.iter().zip(&wanted).map(|(a, b)| a.abs_diff(*b)).max();
+            assert!(
+              drawn.len() == wanted.len() && worst <= Some(slack),
+              "{:?} {rendering:?} {target_size:?} {to_srgb} {opaque}: {worst:?}",
+              fit.fit,
+            );
+          }
+        }
+      }
+    }
+  }
+
+  fn read_rgba(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+  ) -> Option<Vec<u8>> {
+    let width = texture.size().width;
+    let height = texture.size().height;
+    let tight = width as usize * 4;
+    let stride = tight.div_ceil(256) * 256;
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+      label: Some("fit-test-read"),
+      size: (stride * height as usize) as u64,
+      usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+      mapped_at_creation: false,
+    });
+    let mut encoder =
+      device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    encoder.copy_texture_to_buffer(
+      texture.as_image_copy(),
+      wgpu::TexelCopyBufferInfo {
+        buffer: &buffer,
+        layout: wgpu::TexelCopyBufferLayout {
+          offset: 0,
+          bytes_per_row: Some(stride as u32),
+          rows_per_image: Some(height),
+        },
+      },
+      texture.size(),
+    );
+    queue.submit([encoder.finish()]);
+    let slice = buffer.slice(..);
+    slice.map_async(wgpu::MapMode::Read, |_| {});
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    let view = slice.get_mapped_range().ok()?;
+    let mut pixels = vec![0u8; tight * height as usize];
+    for row in 0..height as usize {
+      let from = row * stride;
+      pixels[row * tight..(row + 1) * tight]
+        .copy_from_slice(&view[from..from + tight]);
+    }
+    Some(pixels)
   }
 
   #[test]

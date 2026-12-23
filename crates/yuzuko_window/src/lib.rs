@@ -83,8 +83,8 @@ pub use later::Later;
 pub use native::{canvas_is_transparent, request_redraw};
 pub use session::headless;
 pub use surface::fit::{
-  ImageRendering, ObjectFit, PresentStyle, composite, composite_pad,
-  rendering_is_smooth,
+  ImageRendering, ObjectFit, PresentStyle, composite, composite_pad, dest_rect,
+  integer_factor, rendering_is_smooth,
 };
 pub use surface::{
   RemoteGlFrame, canvas_needs_present, canvas_style, clear_canvas_present,

@@ -7,6 +7,7 @@
 mod canvas;
 mod device;
 mod encoder;
+mod fit;
 mod js;
 mod label;
 mod resource;

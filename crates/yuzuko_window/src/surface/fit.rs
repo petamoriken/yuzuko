@@ -366,7 +366,8 @@ fn lerp_f32(left: f32, right: f32, t: f64) -> f32 {
   left * (1.0 - t) + right * t
 }
 
-fn integer_factor(source: u32, dest: u32) -> u32 {
+/// The whole multiple `pixelated` scales by before it samples bilinearly.
+pub fn integer_factor(source: u32, dest: u32) -> u32 {
   if source == 0 || dest <= source {
     return 1;
   }
