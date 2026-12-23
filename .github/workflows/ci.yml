@@ -28,6 +28,69 @@ jobs:
         with:
           shared-key: yuzuko
           save-if: false
+      - name: Restore the V8 static library
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Cargo 1.100 puts each unit at target/<profile>/build/<package>/<hash>.
+          # rusty_v8 walks three parents from OUT_DIR and writes the static
+          # library to target/<profile>/build/gn_out. Older cargo used
+          # target/<profile>/{.fingerprint,deps,build} and
+          # target/<profile>/gn_out. rust-cache keeps build, .fingerprint, and
+          # deps, then drops gn_out because that directory is not a package. A
+          # restored v8 rlib fails to link with "could not find native static
+          # library rusty_v8" unless those outputs are removed so the build
+          # script downloads the archive again.
+          shopt -s nullglob
+
+          archive_present() {
+            [ -e "$1/librusty_v8.a" ] || [ -e "$1/rusty_v8.lib" ]
+          }
+
+          consider() {
+            local profile="$1"
+            local path
+            local found
+
+            if [ ! -d "${profile}build" ] && [ ! -d "${profile}.fingerprint" ]; then
+              return 0
+            fi
+
+            if [ -d "${profile}build/v8" ] && ! archive_present "${profile}build/gn_out/obj"; then
+              echo "rusty_v8 archive missing in ${profile}; discarding cached v8 outputs"
+              echo "  ${profile}build/v8"
+              rm -rf "${profile}build/v8"
+            fi
+
+            if archive_present "${profile}gn_out/obj"; then
+              return 0
+            fi
+
+            found=0
+            for path in \
+              "${profile}.fingerprint"/v8-* \
+              "${profile}build"/v8-* \
+              "${profile}deps"/libv8-* \
+              "${profile}deps"/v8-*
+            do
+              if [ -e "$path" ]; then
+                if [ "$found" -eq 0 ]; then
+                  echo "rusty_v8 archive missing in ${profile}; discarding cached v8 outputs"
+                  found=1
+                fi
+                echo "  $path"
+                rm -rf "$path"
+              fi
+            done
+          }
+
+          for profile in target/*/; do
+            consider "$profile"
+            for nested in "${profile}"*/; do
+              consider "$nested"
+            done
+          done
+
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
