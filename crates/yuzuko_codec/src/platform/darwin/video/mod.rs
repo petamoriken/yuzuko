@@ -9,8 +9,11 @@
 //! at 8-bit 4:2:0 or profile 2 at 10-bit 4:2:0. The picture is 8-bit BGRA.
 //! That symbol is absent before macOS 11. A rejected session uses rusty_vp9.
 
+use std::collections::HashMap;
 use std::ffi::c_void;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::{null, null_mut};
+use std::sync::{Mutex, PoisonError, mpsc};
 
 use yuzuko_image::{ColorSpace, Raster};
 
@@ -29,6 +32,10 @@ const BGRA: u32 = fourcc(b"BGRA");
 const RGBA: u32 = fourcc(b"RGBA");
 /// `kCFStringEncodingUTF8`.
 const UTF8: u32 = 0x0800_0100;
+
+/// `kVTDecodeFrame_EnableAsynchronousDecompression`. A hint: the decoder may
+/// still decode in the call.
+const ASYNCHRONOUS: u32 = 1;
 
 pub(super) const fn fourcc(text: &[u8; 4]) -> u32 {
   u32::from_be_bytes(*text)
@@ -72,9 +79,25 @@ struct Timing {
   decode: CmTime,
 }
 
+/// What a decode reports to, once.
+pub type Done = Box<dyn FnOnce(Result<Vec<Raster>, DecodeError>) + Send>;
+
+/// What the output callback reads. VideoToolbox calls it on its own threads,
+/// or on the caller's when it decodes synchronously.
 struct Slot {
-  images: Vec<*mut c_void>,
-  status: i32,
+  /// Decodes in flight, keyed by the frame's source reference.
+  pending: Mutex<HashMap<usize, Done>>,
+  allow_empty: bool,
+}
+
+impl Slot {
+  fn take(&self, id: usize) -> Option<Done> {
+    self
+      .pending
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .remove(&id)
+  }
 }
 
 #[repr(C)]
@@ -101,18 +124,44 @@ pub struct Session {
   pixel_format: *mut c_void,
   extensions: *mut c_void,
   slot: Box<Slot>,
-  /// AV1 may produce no picture for a temporal unit that only carries a
-  /// sequence header. H.264 still requires one picture.
-  allow_empty: bool,
+  next: usize,
 }
 
 impl Session {
+  /// Decodes `sample` and waits for its picture.
   pub fn decode(&mut self, sample: &[u8]) -> Result<Vec<Raster>, DecodeError> {
-    if sample.is_empty() || self.session.is_null() {
-      return Err(DecodeError::Rejected);
+    let (sender, receiver) = mpsc::channel();
+    self.submit(
+      sample,
+      Box::new(move |result| {
+        let _ = sender.send(result);
+      }),
+    );
+    receiver.recv().unwrap_or(Err(DecodeError::Rejected))
+  }
+
+  /// Starts decoding `sample` and calls `done` with its picture, which may
+  /// happen before this returns.
+  pub fn submit(&mut self, sample: &[u8], done: Done) {
+    if let Err((error, done)) = self.try_submit(sample, done)
+      && let Some(done) = done
+    {
+      done(Err(error));
     }
-    self.clear_slot();
-    let block = Owned(block_buffer(sample)?);
+  }
+
+  fn try_submit(
+    &mut self,
+    sample: &[u8],
+    done: Done,
+  ) -> Result<(), (DecodeError, Option<Done>)> {
+    if sample.is_empty() || self.session.is_null() {
+      return Err((DecodeError::Rejected, Some(done)));
+    }
+    let block = match block_buffer(sample) {
+      Ok(block) => Owned(block),
+      Err(error) => return Err((error, Some(done))),
+    };
     let timing = Timing {
       duration: cm_time(1, 30),
       presentation: cm_time(0, 30),
@@ -143,93 +192,52 @@ impl Session {
     };
     let sample_buffer = Owned(sample_buffer);
     if status != 0 || sample_buffer.0.is_null() {
-      return Err(hardware_status(status));
+      return Err((hardware_status(status), Some(done)));
     }
+    self.next = self.next.wrapping_add(1);
+    let id = self.next;
+    self
+      .slot
+      .pending
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .insert(id, done);
     let status = unsafe {
       VTDecompressionSessionDecodeFrame(
         self.session,
         sample_buffer.0,
-        0,
-        null_mut(),
+        ASYNCHRONOUS,
+        std::ptr::without_provenance_mut(id),
         null_mut(),
       )
     };
-    if status != 0 || self.slot.status != 0 {
-      let code = if status != 0 {
-        status
-      } else {
-        self.slot.status
-      };
-      self.clear_slot();
-      return Err(hardware_status(code));
+    if status != 0 {
+      // The callback may already have reported this frame.
+      return Err((hardware_status(status), self.slot.take(id)));
     }
-    self.take_frames()
+    Ok(())
   }
 
+  /// Every submitted sample has reported by the time the next call is made, so
+  /// this has nothing to wait for and no picture to add.
   pub fn flush(&mut self) -> Result<Vec<Raster>, DecodeError> {
-    if !self.allow_empty || self.session.is_null() {
+    if !self.slot.allow_empty || self.session.is_null() {
       return Ok(Vec::new());
     }
-    self.slot.status = 0;
     let status =
       unsafe { VTDecompressionSessionWaitForAsynchronousFrames(self.session) };
-    if status != 0 || self.slot.status != 0 {
-      let code = if status != 0 {
-        status
-      } else {
-        self.slot.status
-      };
-      self.clear_slot();
-      return Err(hardware_status(code));
+    if status != 0 {
+      return Err(hardware_status(status));
     }
-    self.take_frames()
-  }
-
-  fn clear_slot(&mut self) {
-    self.slot.status = 0;
-    for image in self.slot.images.drain(..) {
-      release(image);
-    }
-  }
-
-  fn take_frames(&mut self) -> Result<Vec<Raster>, DecodeError> {
-    let images: Vec<*mut c_void> = std::mem::take(&mut self.slot.images);
-    if images.is_empty() {
-      if self.allow_empty {
-        return Ok(Vec::new());
-      }
-      return Err(DecodeError::Rejected);
-    }
-    if !self.allow_empty && images.len() != 1 {
-      for image in images {
-        release(image);
-      }
-      return Err(DecodeError::Rejected);
-    }
-    let mut frames = Vec::with_capacity(images.len());
-    let mut failed = None;
-    for image in images {
-      if failed.is_none() {
-        match copy_image(image) {
-          Ok(frame) => frames.push(frame),
-          Err(error) => failed = Some(error),
-        }
-      }
-      release(image);
-    }
-    match failed {
-      Some(error) => Err(error),
-      None => Ok(frames),
-    }
+    Ok(Vec::new())
   }
 }
 
 impl Drop for Session {
   fn drop(&mut self) {
-    for image in self.slot.images.drain(..) {
-      release(image);
-    }
     if !self.session.is_null() {
+      // No callback runs after this, so the slot can be freed.
+      unsafe { VTDecompressionSessionWaitForAsynchronousFrames(self.session) };
       unsafe { VTDecompressionSessionInvalidate(self.session) };
       release(self.session);
       self.session = null_mut();
@@ -355,13 +363,15 @@ pub(super) fn open_format(
       return Err(error);
     }
   };
-  let mut slot = Box::new(Slot {
-    images: Vec::new(),
-    status: 0,
+  let slot = Box::new(Slot {
+    pending: Mutex::new(HashMap::new()),
+    allow_empty,
   });
   let record = CallbackRecord {
     callback: Some(output_cb),
-    refcon: std::ptr::from_mut::<Slot>(slot.as_mut()).cast::<c_void>(),
+    refcon: std::ptr::from_ref::<Slot>(slot.as_ref())
+      .cast_mut()
+      .cast::<c_void>(),
   };
   let mut session = null_mut();
   let status = unsafe {
@@ -391,7 +401,7 @@ pub(super) fn open_format(
     pixel_format,
     extensions,
     slot,
-    allow_empty,
+    next: 0,
   })
 }
 
@@ -529,7 +539,7 @@ pub(super) fn release(value: *mut c_void) {
 
 unsafe extern "C" fn output_cb(
   refcon: *mut c_void,
-  _source: *mut c_void,
+  source: *mut c_void,
   status: i32,
   _flags: u32,
   image: *mut c_void,
@@ -539,15 +549,22 @@ unsafe extern "C" fn output_cb(
   if refcon.is_null() {
     return;
   }
-  unsafe {
-    let slot = &mut *refcon.cast::<Slot>();
-    slot.status = status;
-    if image.is_null() {
-      return;
-    }
-    CFRetain(image);
-    slot.images.push(image);
-  }
+  let slot = unsafe { &*refcon.cast::<Slot>() };
+  let Some(done) = slot.take(source.addr()) else {
+    return;
+  };
+  // A panic must not unwind into VideoToolbox.
+  let _ = catch_unwind(AssertUnwindSafe(|| {
+    done(if status != 0 {
+      Err(hardware_status(status))
+    } else if !image.is_null() {
+      copy_image(image).map(|frame| vec![frame])
+    } else if slot.allow_empty {
+      Ok(Vec::new())
+    } else {
+      Err(DecodeError::Rejected)
+    });
+  }));
 }
 
 #[allow(clippy::duplicated_attributes)]
@@ -566,7 +583,6 @@ unsafe extern "C" {
     *const c_void;
 
   fn CFRelease(value: *const c_void);
-  fn CFRetain(value: *const c_void) -> *const c_void;
   fn CFDictionaryCreate(
     allocator: *const c_void,
     keys: *const *const c_void,

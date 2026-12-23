@@ -6,6 +6,8 @@
 //! session opens, and rusty_vp9 otherwise. `prefer-software` keeps VP9
 //! on rusty_vp9.
 
+use std::borrow::Cow;
+
 use yuzuko_image::Raster;
 
 use crate::error::DecodeError;
@@ -106,22 +108,26 @@ impl VideoBackend {
     })
   }
 
-  pub fn decode(&mut self, bytes: &[u8]) -> Result<Vec<Picture>, DecodeError> {
-    let converted = if self.annex_b {
-      Some(crate::video::h264::annex_b_access_unit(bytes)?)
-    } else {
-      None
-    };
-    if let Some(unit) = &converted
-      && matches!(self.inner, VideoInner::Deferred)
-    {
+  /// The sample the session takes for `bytes`. An Annex B stream is converted,
+  /// and its first parameter sets open a deferred session.
+  fn sample<'a>(
+    &mut self,
+    bytes: &'a [u8],
+  ) -> Result<Cow<'a, [u8]>, DecodeError> {
+    if !self.annex_b {
+      return Ok(Cow::Borrowed(bytes));
+    }
+    let unit = crate::video::h264::annex_b_access_unit(bytes)?;
+    if matches!(self.inner, VideoInner::Deferred) {
       let avcc = unit.avcc.as_deref().ok_or(DecodeError::Rejected)?;
       self.inner = hardware_avc_session(avcc, self.width, self.height)?;
     }
-    let sample = match &converted {
-      Some(unit) => unit.sample.as_slice(),
-      None => bytes,
-    };
+    Ok(Cow::Owned(unit.sample))
+  }
+
+  pub fn decode(&mut self, bytes: &[u8]) -> Result<Vec<Picture>, DecodeError> {
+    let sample = self.sample(bytes)?;
+    let sample: &[u8] = &sample;
     match &mut self.inner {
       #[cfg(any(
         target_os = "macos",
@@ -146,6 +152,37 @@ impl VideoBackend {
       )))]
       VideoInner::Missing => Err(DecodeError::Unsupported),
     }
+  }
+
+  /// Like [`Self::decode`], reporting to `done`. A VideoToolbox session
+  /// reports from its own thread, possibly after this returns. Every other
+  /// decoder reports before it returns.
+  pub fn submit(
+    &mut self,
+    bytes: &[u8],
+    done: impl FnOnce(Result<Vec<Picture>, DecodeError>) + Send + 'static,
+  ) {
+    #[cfg(target_os = "macos")]
+    if matches!(self.inner, VideoInner::Hardware(_)) {
+      let sample = match self.sample(bytes) {
+        Ok(sample) => sample,
+        Err(error) => return done(Err(error)),
+      };
+      if let VideoInner::Hardware(session) = &mut self.inner {
+        session.submit(
+          &sample,
+          Box::new(move |result| {
+            done(
+              result.map(|frames| {
+                frames.into_iter().map(Picture::Raster).collect()
+              }),
+            );
+          }),
+        );
+      }
+      return;
+    }
+    done(self.decode(bytes));
   }
 
   pub fn flush(&mut self) -> Result<Vec<Picture>, DecodeError> {
@@ -376,6 +413,23 @@ mod tests {
   };
   use crate::mp4::{Sample, parse};
   use yuzuko_image::Raster;
+
+  #[cfg(target_os = "macos")]
+  #[test]
+  fn every_submitted_sample_reports_before_the_session_is_gone() {
+    let (mut backend, bytes, samples, _) =
+      open_track("red-av1-256.mp4", Acceleration::NoPreference);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    for _ in 0..16 {
+      let sender = sender.clone();
+      backend.submit(samples[0].bytes(&bytes), move |result| {
+        let _ = sender.send(result.map(|frames| frames.len()));
+      });
+    }
+    drop(backend);
+    drop(sender);
+    assert_eq!(receiver.iter().count(), 16);
+  }
 
   fn open_track(
     name: &str,

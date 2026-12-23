@@ -6,7 +6,8 @@
 //!
 //! A video decoder on macOS has no thread of its own: VideoToolbox runs its
 //! own threads, and its sessions are used from the realm thread. The work runs
-//! in the call, and `finish` still runs in a later task.
+//! in the call, a hardware decode reports from VideoToolbox's thread, and
+//! `finish` runs in a later task.
 
 use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -15,6 +16,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 /// Room for the software decoders, which recurse deeper than a job does.
 const STACK: usize = 8 * 1024 * 1024;
+
+/// Takes the result of one call.
+pub(crate) type Done<R> = Box<dyn FnOnce(R) + Send>;
 
 type Job<B> = Box<dyn FnOnce(&mut Option<B>) + Send>;
 
@@ -56,6 +60,16 @@ impl<B: 'static> Worker<B> {
     work: impl FnOnce(&mut Option<B>) -> R + Send + 'static,
     finish: impl FnOnce(&mut v8::PinScope, Option<R>) + 'static,
   ) {
+    self.call_later(|backend, done: Done<R>| done(work(backend)), finish);
+  }
+
+  /// Like [`Worker::call`], where `work` hands its result to `done`, now or
+  /// later from any thread. `finish` gets `None` when `done` is dropped.
+  pub(crate) fn call_later<R: Send + 'static>(
+    &self,
+    work: impl FnOnce(&mut Option<B>, Done<R>) + Send + 'static,
+    finish: impl FnOnce(&mut v8::PinScope, Option<R>) + 'static,
+  ) {
     let result = Arc::new(Mutex::new(None));
     let output = Arc::clone(&result);
     let listen = yuzuko_core::listen(move |scope| {
@@ -63,9 +77,12 @@ impl<B: 'static> Worker<B> {
       finish(scope, value);
     });
     let job = move |backend: &mut Option<B>| {
-      let value = catch_unwind(AssertUnwindSafe(|| work(backend))).ok();
-      *output.lock().unwrap_or_else(PoisonError::into_inner) = value;
-      listen.notify();
+      let done: Done<R> = Box::new(move |value| {
+        *output.lock().unwrap_or_else(PoisonError::into_inner) = Some(value);
+        listen.notify();
+      });
+      // A panic drops `done`.
+      let _ = catch_unwind(AssertUnwindSafe(|| work(backend, done)));
     };
     match self {
       // A job that is never run drops `listen`, which still calls `finish`.
