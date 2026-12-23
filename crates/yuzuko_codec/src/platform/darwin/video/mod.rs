@@ -226,6 +226,8 @@ impl Session {
 
 impl Drop for Session {
   fn drop(&mut self) {
+    crate::worker::diag(format_args!("session drop"));
+    let _done = DiagDrop;
     for image in self.slot.images.drain(..) {
       release(image);
     }
@@ -364,6 +366,7 @@ pub(super) fn open_format(
     refcon: std::ptr::from_mut::<Slot>(slot.as_mut()).cast::<c_void>(),
   };
   let mut session = null_mut();
+  crate::worker::diag(format_args!("create begin"));
   let status = unsafe {
     VTDecompressionSessionCreate(
       null(),
@@ -374,6 +377,7 @@ pub(super) fn open_format(
       &mut session,
     )
   };
+  crate::worker::diag(format_args!("create end {status}"));
   if status != 0 || session.is_null() {
     release(format);
     release(extensions);
@@ -672,4 +676,11 @@ unsafe extern "C" {
   fn CVPixelBufferGetBytesPerRow(buffer: *mut c_void) -> usize;
   fn CVPixelBufferGetPixelFormatType(buffer: *mut c_void) -> u32;
   fn CVPixelBufferGetBaseAddress(buffer: *mut c_void) -> *mut c_void;
+}
+
+struct DiagDrop;
+impl Drop for DiagDrop {
+  fn drop(&mut self) {
+    crate::worker::diag(format_args!("session dropped"));
+  }
 }

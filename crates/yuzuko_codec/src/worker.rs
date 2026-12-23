@@ -9,6 +9,14 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// Room for the software decoders, which recurse deeper than a job does.
+pub(crate) fn diag(text: std::fmt::Arguments) {
+  let ms = std::time::SystemTime::now()
+    .duration_since(std::time::UNIX_EPOCH)
+    .map(|d| d.as_millis() % 1_000_000)
+    .unwrap_or(0);
+  eprintln!("DIAG t={ms} {:?} {text}", std::thread::current().id());
+}
+
 const STACK: usize = 8 * 1024 * 1024;
 
 type Job<B> = Box<dyn FnOnce(&mut Option<B>) + Send>;
@@ -52,9 +60,9 @@ impl<B: 'static> Worker<B> {
     // A job that is never run drops `listen`, which still calls `finish`.
     let _ = self.jobs.send(Box::new(move |backend| {
       let id = std::thread::current().id();
-      eprintln!("DIAG job start {id:?} {}:{}", at.file(), at.line());
+      diag(format_args!("job start {id:?} {}", at.line()));
       let value = catch_unwind(AssertUnwindSafe(|| work(backend))).ok();
-      eprintln!("DIAG job end {id:?} {}:{}", at.file(), at.line());
+      diag(format_args!("job end {id:?} {}", at.line()));
       *output.lock().unwrap_or_else(PoisonError::into_inner) = value;
       listen.notify();
     }));
