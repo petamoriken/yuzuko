@@ -2552,12 +2552,13 @@ declare namespace Yuzuko {
     prompt(message?: any, defaultValue?: string): string | null;
 
     /**
-     * Shows a native modal open, save, or directory dialog.
+     * Shows a native open, save, or directory dialog. The event loop keeps
+     * running while it is open, and every error below rejects the promise.
      *
      * `mode` defaults to `"open"`. `"save"` asks for one file name.
      * `"directory"` selects one directory and can create one. Each of those,
-     * and `"open"` with `multiple: false`, returns a one-element array.
-     * Cancelling, or accepting an empty selection, returns `null`.
+     * and `"open"` with `multiple: false`, resolves a one-element array.
+     * Cancelling, or accepting an empty selection, resolves `null`.
      * `filters` selects extensions for `"open"` and `"save"`. An extension
      * has no leading dot. `*` means every file and may be its own filter
      * beside other filters. macOS unites every extension into one
@@ -2579,7 +2580,7 @@ declare namespace Yuzuko {
      * headless, including `YUZUKO_HEADLESS=1` and `yuzuko test`.
      * @throws {@link DOMException} `InvalidStateError` when the window is closed.
      */
-    pickFiles(options?: FilePickerOptions): string[] | null;
+    pickFiles(options?: FilePickerOptions): Promise<string[] | null>;
 
     /**
      * Stores the menu an uncancelled `contextmenu` shows.

@@ -377,25 +377,44 @@ fn edit_text(edit: windows_sys::Win32::Foundation::HWND) -> String {
   String::from_utf16_lossy(&buffer[..written as usize])
 }
 
-pub(super) fn pick_files(
+/// Shows the dialog on its own thread, so the owner's thread keeps running.
+pub(super) fn pick(
   parent: windows_sys::Win32::Foundation::HWND,
-  title: &str,
-  multiple: bool,
-  filters: &[super::FileFilter],
-) -> Result<Option<Vec<String>>, String> {
-  pick(parent, title, None, filters, true, multiple)
+  title: String,
+  picker: super::Picker,
+  done: super::Done,
+) {
+  use windows_sys::Win32::System::Ole::{OleInitialize, OleUninitialize};
+  let owner = parent as isize;
+  // A thread that does not start drops `done`, which answers the call.
+  let _ = std::thread::Builder::new()
+    .name("yuzuko-dialog".to_string())
+    .spawn(move || {
+      let owner = owner as windows_sys::Win32::Foundation::HWND;
+      // The folder browser and shell extensions need OLE on this thread.
+      let initialized = unsafe { OleInitialize(std::ptr::null()) } >= 0;
+      let picked = match picker {
+        super::Picker::Open { multiple, filters } => {
+          common_dialog(owner, &title, None, &filters, true, multiple)
+        }
+        super::Picker::Save { suggested, filters } => common_dialog(
+          owner,
+          &title,
+          suggested.as_deref(),
+          &filters,
+          false,
+          false,
+        ),
+        super::Picker::Directory => browse_folder(owner, &title),
+      };
+      if initialized {
+        unsafe { OleUninitialize() };
+      }
+      done(picked);
+    });
 }
 
-pub(super) fn pick_save(
-  parent: windows_sys::Win32::Foundation::HWND,
-  title: &str,
-  suggested: Option<&str>,
-  filters: &[super::FileFilter],
-) -> Result<Option<Vec<String>>, String> {
-  pick(parent, title, suggested, filters, false, false)
-}
-
-fn pick(
+fn common_dialog(
   parent: windows_sys::Win32::Foundation::HWND,
   title: &str,
   suggested: Option<&str>,
@@ -518,7 +537,7 @@ fn chosen_paths(buffer: &[u16], multiple: bool) -> Vec<std::path::PathBuf> {
     .collect()
 }
 
-pub(super) fn pick_directory(
+fn browse_folder(
   parent: windows_sys::Win32::Foundation::HWND,
   title: &str,
 ) -> Result<Option<Vec<String>>, String> {
@@ -554,8 +573,7 @@ pub(super) fn pick_directory(
     lParam: caption.as_ptr() as LPARAM,
     ..BROWSEINFOW::default()
   };
-  // `BIF_NEWDIALOGSTYLE` needs OLE on this thread. winit called
-  // `OleInitialize` when it created the window. Do not initialize again.
+  // `BIF_NEWDIALOGSTYLE` needs OLE on this thread.
   let pidl = unsafe { SHBrowseForFolderW(&info) };
   if pidl.is_null() {
     return Ok(None);

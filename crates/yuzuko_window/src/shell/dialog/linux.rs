@@ -82,26 +82,25 @@ fn message_dialog(title: &str, message: &str) -> gtk::MessageDialog {
     .build()
 }
 
-pub(super) fn pick_files(
-  title: &str,
-  multiple: bool,
-  filters: &[super::FileFilter],
-) -> Result<Option<Vec<String>>, String> {
-  choose(title, false, multiple, None, filters, false)
-}
-
-pub(super) fn pick_save(
-  title: &str,
-  suggested: Option<&str>,
-  filters: &[super::FileFilter],
-) -> Result<Option<Vec<String>>, String> {
-  choose(title, true, false, suggested, filters, false)
-}
-
-pub(super) fn pick_directory(
-  title: &str,
-) -> Result<Option<Vec<String>>, String> {
-  choose(title, false, false, None, &[], true)
+pub(super) fn pick(title: &str, picker: super::Picker, done: super::Done) {
+  let (save, multiple, suggested, filters, directory) = match picker {
+    super::Picker::Open { multiple, filters } => {
+      (false, multiple, None, filters, false)
+    }
+    super::Picker::Save { suggested, filters } => {
+      (true, false, suggested, filters, false)
+    }
+    super::Picker::Directory => (false, false, None, Vec::new(), true),
+  };
+  choose(
+    title,
+    save,
+    multiple,
+    suggested.as_deref(),
+    &filters,
+    directory,
+    done,
+  );
 }
 
 /// GTK 3 file chooser. It is not parented to the winit window, same as alert.
@@ -112,9 +111,12 @@ fn choose(
   suggested: Option<&str>,
   filters: &[super::FileFilter],
   directory: bool,
-) -> Result<Option<Vec<String>>, String> {
+  done: super::Done,
+) {
   use gtk::prelude::*;
-  crate::shell::gtk_loop::ready()?;
+  if let Err(error) = crate::shell::gtk_loop::ready() {
+    return done(Err(error));
+  }
   let action = if directory {
     gtk::FileChooserAction::SelectFolder
   } else if save {
@@ -152,22 +154,28 @@ fn choose(
     }
   }
   add_filters(&dialog, filters);
-  dialog.show_all();
-  let response = dialog.run();
-  let paths = if response == gtk::ResponseType::Accept {
-    let picked = if multiple {
-      dialog.filenames()
-    } else {
-      dialog.filename().into_iter().collect::<Vec<_>>()
+  // The window pump runs GTK's events, so the answer arrives as a signal.
+  let done = std::cell::RefCell::new(Some(done));
+  dialog.connect_response(move |dialog, response| {
+    let Some(done) = done.borrow_mut().take() else {
+      return;
     };
-    let paths: Vec<String> =
-      picked.into_iter().map(crate::util::absolute_path).collect();
-    if paths.is_empty() { None } else { Some(paths) }
-  } else {
-    None
-  };
-  dismiss(&dialog);
-  Ok(paths)
+    let paths = if response == gtk::ResponseType::Accept {
+      let picked = if multiple {
+        dialog.filenames()
+      } else {
+        dialog.filename().into_iter().collect::<Vec<_>>()
+      };
+      let paths: Vec<String> =
+        picked.into_iter().map(crate::util::absolute_path).collect();
+      if paths.is_empty() { None } else { Some(paths) }
+    } else {
+      None
+    };
+    dismiss(dialog);
+    done(Ok(paths));
+  });
+  dialog.show_all();
 }
 
 /// GTK keeps a hidden toplevel alive. `close` would emit another delete response.

@@ -969,7 +969,7 @@ The constructor `title` is the initial OS title. `WindowSurface.title` reads and
 | `alert(message)` | Shows a modal dialog with one accept button. The label starts as OK. The message is `ToString`. Blocks until the user dismisses it |
 | `confirm(message)` | Shows a modal dialog with accept and cancel buttons. The labels start as OK and Cancel. Returns `true` for the accept button |
 | `prompt(message, defaultValue)` | Shows a modal dialog with a text field and accept and cancel buttons. The labels start as OK and Cancel. Returns the entered string, or `null` when cancelled. An omitted `defaultValue` is `""` |
-| `pickFiles(options)` | Shows a modal open, save, or directory dialog. Returns absolute paths, or `null` when cancelled |
+| `pickFiles(options)` | Shows an open, save, or directory dialog. Resolves absolute paths, or `null` when cancelled |
 | `setContextMenu(menu)` | Stores the menu an uncancelled context click shows. `null` clears it. Does not pop a menu |
 | `showContextMenu(menu, x, y)` | Shows `menu` at CSS pixels in the client area. Does not replace `setContextMenu` |
 | `setImeAllowed(allowed)` | IME for this window. The default is `false` |
@@ -1093,7 +1093,7 @@ Linux alert and confirm do not use GTK's stock button text. Windows alert and co
 
 ### File picker
 
-`pickFiles(options)` blocks until the native dialog returns, the same way `alert` does. Omitted `options`, or `undefined`, uses the defaults. `null`, a string, or any other non-object throws `TypeError` before the window is checked. A closed window throws `InvalidStateError`. A headless process, including `yuzuko test` and `YUZUKO_HEADLESS=1`, throws `NotSupportedError`. There is no `pickSaveFile`, no `pickDirectory`, and no File System Access API.
+`pickFiles(options)` returns a promise and the event loop keeps running while the native dialog is open. `alert`, `confirm`, and `prompt` block, as on the web; this does not. Every error below rejects the promise, including the `TypeError` of a bad option. The dialog is not attached to the window. Omitted `options`, or `undefined`, uses the defaults. `null`, a string, or any other non-object throws `TypeError` before the window is checked. A closed window rejects `InvalidStateError`. A headless process, including `yuzuko test` and `YUZUKO_HEADLESS=1`, throws `NotSupportedError`. There is no `pickSaveFile`, no `pickDirectory`, and no File System Access API.
 
 `mode` is `"open"`, `"save"`, or `"directory"`. An omitted `mode` is `"open"`. Any other value throws `TypeError`. `"open"` selects existing files. `"save"` asks for one file name. `"directory"` selects one directory and can create a directory. `multiple` applies only to `"open"`. `filters` applies to `"open"` and `"save"`. `suggestedName` applies only to `"save"`. A field that does not apply throws `TypeError`. Unknown properties are ignored.
 
@@ -1107,7 +1107,7 @@ An empty `extensions`, a missing `extensions`, or a value that is not an array t
 
 `suggestedName` is a file name for `"save"`. An empty name, `/`, `\`, or NUL throws `TypeError`. `.` is allowed.
 
-`"open"` with `multiple: false`, `"save"`, and `"directory"` each return an array of one path. Cancelling, or accepting an empty selection, returns `null`.
+`"open"` with `multiple: false`, `"save"`, and `"directory"` each resolve an array of one path. Cancelling, or accepting an empty selection, resolves `null`.
 
 Each returned path receives a session read grant. `"save"` and `"directory"` also receive a session write grant. A sticky deny of that path stores nothing. The paths are absolute and are not canonicalized.
 
@@ -1635,7 +1635,7 @@ The Linux utility window is placed at the focused window's outer origin when tha
 
 ## Context menu
 
-`setContextMenu(menu)` stores a `Yuzuko.Menu` on that window. The menu may contain top-level actions. `null` clears it and does not show a menu. A value that is not a `Menu` or `null` throws `TypeError` before the window is checked. A closed window throws `InvalidStateError`. The call works in a headless process. It does not pop a menu.
+`setContextMenu(menu)` stores a `Yuzuko.Menu` on that window. The menu may contain top-level actions. `null` clears it and does not show a menu. A value that is not a `Menu` or `null` throws `TypeError` before the window is checked. A closed window rejects `InvalidStateError`. The call works in a headless process. It does not pop a menu.
 
 `showContextMenu(menu, x, y)` shows that menu at `x` and `y` CSS pixels from the client origin. It does not replace the menu stored by `setContextMenu`.
 

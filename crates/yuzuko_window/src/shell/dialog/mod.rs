@@ -224,88 +224,31 @@ fn parse_suggested(
   }
 }
 
-pub(crate) fn pick_files(
-  id: u64,
-  title: &str,
-  multiple: bool,
-  filters: &[FileFilter],
-) -> Result<Option<Vec<String>>, String> {
-  #[cfg(target_os = "macos")]
-  {
-    let parent = macos::parent(id)?;
-    macos::pick_files(parent.as_deref(), title, multiple, filters)
-  }
-  #[cfg(target_os = "windows")]
-  {
-    let parent = windows::parent(id)?;
-    windows::pick_files(parent, title, multiple, filters)
-  }
-  #[cfg(target_os = "linux")]
-  {
-    let _ = id;
-    linux::pick_files(title, multiple, filters)
-  }
-  #[cfg(not(any(
-    target_os = "macos",
-    target_os = "windows",
-    target_os = "linux"
-  )))]
-  {
-    let _ = (id, title, multiple, filters);
-    Err("This system has no dialog.".to_string())
-  }
-}
+/// The paths of a file dialog, or nothing when it was cancelled.
+pub(crate) type Picked = Result<Option<Vec<String>>, String>;
 
-pub(crate) fn pick_save_file(
-  id: u64,
-  title: &str,
-  suggested: Option<&str>,
-  filters: &[FileFilter],
-) -> Result<Option<Vec<String>>, String> {
-  #[cfg(target_os = "macos")]
-  {
-    let parent = macos::parent(id)?;
-    macos::pick_save(parent.as_deref(), title, suggested, filters)
-  }
-  #[cfg(target_os = "windows")]
-  {
-    let parent = windows::parent(id)?;
-    windows::pick_save(parent, title, suggested, filters)
-  }
-  #[cfg(target_os = "linux")]
-  {
-    let _ = id;
-    linux::pick_save(title, suggested, filters)
-  }
-  #[cfg(not(any(
-    target_os = "macos",
-    target_os = "windows",
-    target_os = "linux"
-  )))]
-  {
-    let _ = (id, title, suggested, filters);
-    Err("This system has no dialog.".to_string())
-  }
-}
+/// Takes the answer of a file dialog, on the thread that has it. A dropped
+/// `Done` is a dialog that did not answer.
+pub(crate) type Done = Box<dyn FnOnce(Picked) + Send>;
 
-pub(crate) fn pick_directory(
-  id: u64,
-  title: &str,
-) -> Result<Option<Vec<String>>, String> {
+/// Shows the dialog of `picker` and returns while it is open.
+pub(crate) fn pick(id: u64, title: &str, picker: Picker, done: Done) {
   #[cfg(target_os = "macos")]
   {
-    let parent = macos::parent(id)?;
-    macos::pick_directory(parent.as_deref(), title)
+    let _ = id;
+    macos::pick(title, picker, done);
   }
   #[cfg(target_os = "windows")]
   {
-    let parent = windows::parent(id)?;
-    windows::pick_directory(parent, title)
+    match windows::parent(id) {
+      Ok(parent) => windows::pick(parent, title.to_string(), picker, done),
+      Err(error) => done(Err(error)),
+    }
   }
   #[cfg(target_os = "linux")]
   {
     let _ = id;
-    linux::pick_directory(title)
+    linux::pick(title, picker, done);
   }
   #[cfg(not(any(
     target_os = "macos",
@@ -313,8 +256,8 @@ pub(crate) fn pick_directory(
     target_os = "linux"
   )))]
   {
-    let _ = (id, title);
-    Err("This system has no dialog.".to_string())
+    let _ = (id, title, picker);
+    done(Err("This system has no dialog.".to_string()));
   }
 }
 

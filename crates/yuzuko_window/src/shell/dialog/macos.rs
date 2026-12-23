@@ -81,103 +81,82 @@ pub(super) fn present(
   Ok(super::Answer::Ok)
 }
 
-pub(super) fn pick_files(
-  parent: Option<&objc2_app_kit::NSWindow>,
-  title: &str,
-  multiple: bool,
-  filters: &[super::FileFilter],
-) -> Result<Option<Vec<String>>, String> {
-  open_panel(parent, title, true, false, multiple, filters)
-}
-
-pub(super) fn pick_directory(
-  parent: Option<&objc2_app_kit::NSWindow>,
-  title: &str,
-) -> Result<Option<Vec<String>>, String> {
-  open_panel(parent, title, false, true, false, &[])
-}
-
-fn open_panel(
-  parent: Option<&objc2_app_kit::NSWindow>,
-  title: &str,
-  files: bool,
-  directories: bool,
-  multiple: bool,
-  filters: &[super::FileFilter],
-) -> Result<Option<Vec<String>>, String> {
+pub(super) fn pick(title: &str, picker: super::Picker, done: super::Done) {
   use objc2::ClassType;
   use objc2::MainThreadMarker;
-  use objc2_app_kit::{NSModalResponseOK, NSOpenPanel};
+  use objc2_app_kit::{NSOpenPanel, NSSavePanel};
   let Some(mtm) = MainThreadMarker::new() else {
-    return Err("Dialogs run on the main thread.".to_string());
+    return done(Err("Dialogs run on the main thread.".to_string()));
   };
-  // The owner is retained by the caller for the modal call, matching
-  // `NSAlert`. AppKit does not take it as a parent of `runModal`.
-  let _ = parent;
+  let (multiple, filters, directories) = match picker {
+    super::Picker::Open { multiple, filters } => (multiple, filters, false),
+    super::Picker::Directory => (false, Vec::new(), true),
+    super::Picker::Save { suggested, filters } => {
+      let panel = NSSavePanel::savePanel(mtm);
+      configure_panel(&panel, title, suggested.as_deref(), &filters);
+      let chosen = panel.clone();
+      return begin(&panel, done, move || {
+        let path = chosen.URL().and_then(|url| url.path());
+        path
+          .map(|path| {
+            vec![crate::util::absolute_path(std::path::PathBuf::from(
+              path.to_string(),
+            ))]
+          })
+          .into_iter()
+          .flatten()
+          .collect()
+      });
+    }
+  };
   let panel = NSOpenPanel::openPanel(mtm);
-  panel.setCanChooseFiles(files);
+  panel.setCanChooseFiles(!directories);
   panel.setCanChooseDirectories(directories);
   panel.setAllowsMultipleSelection(multiple);
   let save = panel.as_super();
   if directories {
     save.setCanCreateDirectories(true);
   }
-  configure_panel(save, title, None, filters);
-  let response = save.runModal();
-  if response < 0 {
-    return Err("The file dialog failed.".to_string());
-  }
-  if response != NSModalResponseOK {
-    return Ok(None);
-  }
-  let urls = panel.URLs();
-  let mut paths = Vec::new();
-  for index in 0..urls.count() {
-    let url = urls.objectAtIndex(index);
-    let Some(path) = url.path() else {
-      continue;
-    };
-    paths.push(crate::util::absolute_path(std::path::PathBuf::from(
-      path.to_string(),
-    )));
-  }
-  if paths.is_empty() {
-    Ok(None)
-  } else {
-    Ok(Some(paths))
-  }
+  configure_panel(save, title, None, &filters);
+  let chosen = panel.clone();
+  begin(save, done, move || {
+    let urls = chosen.URLs();
+    let mut paths = Vec::new();
+    for index in 0..urls.count() {
+      let url = urls.objectAtIndex(index);
+      let Some(path) = url.path() else {
+        continue;
+      };
+      paths.push(crate::util::absolute_path(std::path::PathBuf::from(
+        path.to_string(),
+      )));
+    }
+    paths
+  });
 }
 
-pub(super) fn pick_save(
-  parent: Option<&objc2_app_kit::NSWindow>,
-  title: &str,
-  suggested: Option<&str>,
-  filters: &[super::FileFilter],
-) -> Result<Option<Vec<String>>, String> {
-  use objc2::MainThreadMarker;
-  use objc2_app_kit::{NSModalResponseOK, NSSavePanel};
-  let Some(mtm) = MainThreadMarker::new() else {
-    return Err("Dialogs run on the main thread.".to_string());
-  };
-  let _ = parent;
-  let panel = NSSavePanel::savePanel(mtm);
-  configure_panel(&panel, title, suggested, filters);
-  let response = panel.runModal();
-  if response < 0 {
-    return Err("The file dialog failed.".to_string());
-  }
-  if response != NSModalResponseOK {
-    return Ok(None);
-  }
-  let Some(url) = panel.URL() else {
-    return Ok(None);
-  };
-  let Some(path) = url.path() else {
-    return Ok(None);
-  };
-  Ok(Some(vec![crate::util::absolute_path(
-    std::path::PathBuf::from(path.to_string()),
-  )]))
+/// Shows `panel` without a modal loop. The winit loop runs its events, and the
+/// handler answers `done`.
+fn begin(
+  panel: &objc2_app_kit::NSSavePanel,
+  done: super::Done,
+  paths: impl Fn() -> Vec<String> + 'static,
+) {
+  use objc2_app_kit::{NSModalResponse, NSModalResponseOK};
+  let done = std::cell::RefCell::new(Some(done));
+  let handler = block2::RcBlock::new(move |response: NSModalResponse| {
+    let Some(done) = done.borrow_mut().take() else {
+      return;
+    };
+    done(if response < 0 {
+      Err("The file dialog failed.".to_string())
+    } else if response != NSModalResponseOK {
+      Ok(None)
+    } else {
+      Ok(Some(paths()).filter(|paths| !paths.is_empty()))
+    });
+  });
+  panel.beginWithCompletionHandler(&handler);
 }
 
 fn configure_panel(

@@ -8,7 +8,7 @@ pub(crate) mod inbox;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
 use yuzuko_core::op::{Js, OpError, host_ref, traced, traced_local};
@@ -754,6 +754,44 @@ impl Window {
     } else {
       Err(OpError::dom("InvalidStateError", "The surface is closed."))
     }
+  }
+
+  fn show_picker(
+    &self,
+    scope: &mut v8::PinScope,
+    options: Option<v8::Local<v8::Value>>,
+  ) -> Result<Js, OpError> {
+    let picker = crate::shell::dialog::parse_picker(scope, options)?;
+    self.require_dialog()?;
+    let title = self.title.borrow().clone();
+    let grant_write = matches!(
+      picker,
+      crate::shell::dialog::Picker::Save { .. }
+        | crate::shell::dialog::Picker::Directory
+    );
+    let Some(resolver) = v8::PromiseResolver::new(scope) else {
+      return Err(OpError::type_("Promise is unavailable"));
+    };
+    let promise: v8::Local<v8::Value> = resolver.get_promise(scope).into();
+    let promise = v8::Global::new(scope, promise);
+    let resolver = v8::Global::new(scope, resolver);
+    let answer = Arc::new(Mutex::new(None));
+    let output = Arc::clone(&answer);
+    let listen = yuzuko_core::listen(move |scope| {
+      let picked = answer.lock().unwrap_or_else(PoisonError::into_inner).take();
+      let resolver = v8::Local::new(scope, &resolver);
+      settle_picked(scope, resolver, picked, grant_write);
+    });
+    crate::shell::dialog::pick(
+      self.id,
+      &title,
+      picker,
+      Box::new(move |picked| {
+        *output.lock().unwrap_or_else(PoisonError::into_inner) = Some(picked);
+        listen.notify();
+      }),
+    );
+    Ok(Js(promise))
   }
 
   fn require_dialog(&self) -> Result<(), OpError> {
@@ -1652,46 +1690,24 @@ impl Window {
     }
   }
 
+  #[promise]
   fn pick_files(
     &self,
     scope: &mut v8::PinScope,
     options: Option<v8::Local<v8::Value>>,
-  ) -> Result<Js, OpError> {
-    let picker = crate::shell::dialog::parse_picker(scope, options)?;
-    self.require_dialog()?;
-    let title = self.title.borrow().clone();
-    let grant_write = matches!(
-      picker,
-      crate::shell::dialog::Picker::Save { .. }
-        | crate::shell::dialog::Picker::Directory
-    );
-    let picked = match picker {
-      crate::shell::dialog::Picker::Open { multiple, filters } => {
-        crate::shell::dialog::pick_files(self.id, &title, multiple, &filters)
-      }
-      crate::shell::dialog::Picker::Save { suggested, filters } => {
-        crate::shell::dialog::pick_save_file(
-          self.id,
-          &title,
-          suggested.as_deref(),
-          &filters,
-        )
-      }
-      crate::shell::dialog::Picker::Directory => {
-        crate::shell::dialog::pick_directory(self.id, &title)
+  ) -> Js {
+    v8::tc_scope!(let caught, scope);
+    match self.show_picker(caught, options) {
+      Ok(promise) => promise,
+      Err(error) => {
+        let Some(resolver) = v8::PromiseResolver::new(caught) else {
+          return Js::null(caught);
+        };
+        let promise: v8::Local<v8::Value> = resolver.get_promise(caught).into();
+        reject_picked(caught, resolver, error);
+        Js(v8::Global::new(caught, promise))
       }
     }
-    .map_err(dialog_unsupported)?;
-    if let Some(paths) = picked.as_ref() {
-      for path in paths {
-        let path = std::path::Path::new(path);
-        yuzuko_core::grant_read(path);
-        if grant_write {
-          yuzuko_core::grant_write(path);
-        }
-      }
-    }
-    path_list(scope, picked)
   }
 
   fn set_context_menu(
@@ -1932,6 +1948,53 @@ pub(crate) fn dispatch_touch_on_window(
     yuzuko_dom::dispatch_touch_through(scope, surface, &[window], fired)
   } else {
     yuzuko_dom::dispatch_touch(scope, window, fired)
+  }
+}
+
+/// Grants the chosen paths and settles the promise of `pickFiles`.
+fn settle_picked(
+  scope: &mut v8::PinScope,
+  resolver: v8::Local<v8::PromiseResolver>,
+  picked: Option<crate::shell::dialog::Picked>,
+  grant_write: bool,
+) {
+  let picked = picked
+    .unwrap_or_else(|| Err("The file dialog failed.".to_string()))
+    .map_err(dialog_unsupported)
+    .and_then(|picked| {
+      for path in picked.iter().flatten() {
+        let path = std::path::Path::new(path);
+        yuzuko_core::grant_read(path);
+        if grant_write {
+          yuzuko_core::grant_write(path);
+        }
+      }
+      path_list(scope, picked)
+    });
+  match picked {
+    Ok(paths) => {
+      let paths = v8::Local::new(scope, &paths.0);
+      resolver.resolve(scope, paths);
+    }
+    Err(error) => {
+      v8::tc_scope!(let caught, scope);
+      reject_picked(caught, resolver, error);
+    }
+  }
+}
+
+fn reject_picked(
+  scope: &mut v8::PinnedRef<v8::TryCatch<v8::HandleScope>>,
+  resolver: v8::Local<v8::PromiseResolver>,
+  error: OpError,
+) {
+  // A hook of the options may have thrown already.
+  if !scope.has_caught() {
+    yuzuko_core::op::OpException::throw(error, scope);
+  }
+  if let Some(exception) = scope.exception() {
+    scope.reset();
+    resolver.reject(scope, exception);
   }
 }
 

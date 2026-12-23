@@ -62,6 +62,12 @@ function thrown(run: () => void): unknown {
   }
 }
 
+async function rejected(run: () => Promise<unknown>): Promise<unknown> {
+  // The call itself does not throw.
+  const promise = run();
+  return await promise.then(() => undefined, (error: unknown) => error);
+}
+
 function errorName(error: unknown): string {
   if (error instanceof DOMException || error instanceof Error) {
     return error.name;
@@ -75,7 +81,7 @@ function errorMessage(error: unknown): string {
 
 Yuzuko.test(
   "dialog labels and file picker options are checked before the dialog",
-  () => {
+  async () => {
     assert(typeof Yuzuko.setDialogLabels === "function", "setDialogLabels");
     assert(Yuzuko.setDialogLabels.length === 0, "setDialogLabels length");
 
@@ -199,9 +205,9 @@ Yuzuko.test(
       "no pickDirectory",
     );
 
-    error = thrown(() => {
+    error = await rejected(() => {
       // @ts-expect-error null is not file picker options.
-      win.pickFiles(null);
+      return win.pickFiles(null);
     });
     assert(errorName(error) === "TypeError", errorName(error));
     assert(
@@ -209,17 +215,17 @@ Yuzuko.test(
       errorMessage(error),
     );
 
-    error = thrown(() => {
+    error = await rejected(() => {
       // @ts-expect-error multiple must be a boolean.
-      win.pickFiles({ multiple: 1 });
+      return win.pickFiles({ multiple: 1 });
     });
     assert(
       errorMessage(error) === "multiple must be a boolean.",
       errorMessage(error),
     );
 
-    error = thrown(() => {
-      win.pickFiles({
+    error = await rejected(() => {
+      return win.pickFiles({
         // @ts-expect-error multiple must be a boolean.
         get multiple() {
           throw new TypeError("multiple getter");
@@ -229,17 +235,17 @@ Yuzuko.test(
     assert(error instanceof TypeError, errorName(error));
     assert(errorMessage(error) === "multiple getter", errorMessage(error));
 
-    error = thrown(() => {
+    error = await rejected(() => {
       // @ts-expect-error filters must be an array.
-      win.pickFiles({ filters: { extensions: ["txt"] } });
+      return win.pickFiles({ filters: { extensions: ["txt"] } });
     });
     assert(
       errorMessage(error) === "filters must be an array.",
       errorMessage(error),
     );
 
-    error = thrown(() => {
-      win.pickFiles({
+    error = await rejected(() => {
+      return win.pickFiles({
         // @ts-expect-error filters must be an array.
         get filters() {
           throw new TypeError("filters getter");
@@ -249,75 +255,75 @@ Yuzuko.test(
     assert(error instanceof TypeError, errorName(error));
     assert(errorMessage(error) === "filters getter", errorMessage(error));
 
-    error = thrown(() => {
+    error = await rejected(() => {
       // @ts-expect-error A file filter must be an object.
-      win.pickFiles({ filters: ["txt"] });
+      return win.pickFiles({ filters: ["txt"] });
     });
     assert(
       errorMessage(error) === "A file filter must be an object.",
       errorMessage(error),
     );
 
-    error = thrown(() => {
+    error = await rejected(() => {
       // @ts-expect-error extensions is required.
-      win.pickFiles({ filters: [{ name: "Text" }] });
+      return win.pickFiles({ filters: [{ name: "Text" }] });
     });
     assert(
       errorMessage(error) === "extensions must be an array of extensions.",
       errorMessage(error),
     );
 
-    error = thrown(() => {
-      win.pickFiles({ filters: [{ extensions: [] }] });
+    error = await rejected(() => {
+      return win.pickFiles({ filters: [{ extensions: [] }] });
     });
     assert(
       errorMessage(error) === "extensions must be an array of extensions.",
       errorMessage(error),
     );
 
-    error = thrown(() => {
+    error = await rejected(() => {
       // @ts-expect-error extensions must be an array.
-      win.pickFiles({ filters: [{ extensions: "txt" }] });
+      return win.pickFiles({ filters: [{ extensions: "txt" }] });
     });
     assert(
       errorMessage(error) === "extensions must be an array of extensions.",
       errorMessage(error),
     );
 
-    error = thrown(() => {
-      win.pickFiles({ filters: [{ extensions: ["a/b"] }] });
+    error = await rejected(() => {
+      return win.pickFiles({ filters: [{ extensions: ["a/b"] }] });
     });
     assert(
       errorMessage(error) === "A file extension has no separator.",
       errorMessage(error),
     );
 
-    error = thrown(() => {
-      win.pickFiles({ filters: [{ extensions: ["a*"] }] });
+    error = await rejected(() => {
+      return win.pickFiles({ filters: [{ extensions: ["a*"] }] });
     });
     assert(
       errorMessage(error) === "A file extension has no separator.",
       errorMessage(error),
     );
 
-    error = thrown(() => {
-      win.pickFiles({ mode: "save", suggestedName: "" });
+    error = await rejected(() => {
+      return win.pickFiles({ mode: "save", suggestedName: "" });
     });
     assert(
       errorMessage(error) === "suggestedName must be a file name.",
       errorMessage(error),
     );
 
-    error = thrown(() => {
-      win.pickFiles({ mode: "save", suggestedName: "a/b.txt" });
+    error = await rejected(() => {
+      return win.pickFiles({ mode: "save", suggestedName: "a/b.txt" });
     });
     assert(
       errorMessage(error) === "suggestedName must be a file name.",
       errorMessage(error),
     );
 
-    error = thrown(() => {
-      win.pickFiles({
+    error = await rejected(() => {
+      return win.pickFiles({
         mode: "save",
         // @ts-expect-error suggestedName must be a string.
         suggestedName: {
@@ -330,8 +336,8 @@ Yuzuko.test(
     assert(error instanceof TypeError, errorName(error));
     assert(errorMessage(error) === "name hook", errorMessage(error));
 
-    error = thrown(() => {
-      win.pickFiles({
+    error = await rejected(() => {
+      return win.pickFiles({
         mode: "save",
         filters: [{ name: "Text\0", extensions: ["txt"] }],
       });
@@ -341,8 +347,8 @@ Yuzuko.test(
       errorMessage(error),
     );
 
-    error = thrown(() => {
-      win.pickFiles({
+    error = await rejected(() => {
+      return win.pickFiles({
         filters: [
           {
             // @ts-expect-error A filter name must be a string.
@@ -359,8 +365,8 @@ Yuzuko.test(
     assert(error instanceof TypeError, errorName(error));
     assert(errorMessage(error) === "filter name", errorMessage(error));
 
-    error = thrown(() => {
-      win.pickFiles({ filters: [{ extensions: ["*"] }] });
+    error = await rejected(() => {
+      return win.pickFiles({ filters: [{ extensions: ["*"] }] });
     });
     assert(errorName(error) === "NotSupportedError", errorName(error));
     assert(
@@ -368,46 +374,46 @@ Yuzuko.test(
       errorMessage(error),
     );
 
-    error = thrown(() => {
-      win.pickFiles({
+    error = await rejected(() => {
+      return win.pickFiles({
         filters: [{ extensions: ["txt"] }, { extensions: ["*"] }],
       });
     });
     assert(errorName(error) === "NotSupportedError", errorName(error));
 
-    error = thrown(() => {
-      win.pickFiles({ filters: [{ extensions: ["txt", "*"] }] });
+    error = await rejected(() => {
+      return win.pickFiles({ filters: [{ extensions: ["txt", "*"] }] });
     });
     assert(errorName(error) === "NotSupportedError", errorName(error));
 
     const inherited = Object.create({
       filters: [{ name: "Text", extensions: ["txt", "md"] }],
     });
-    error = thrown(() => {
-      win.pickFiles(inherited);
+    error = await rejected(() => {
+      return win.pickFiles(inherited);
     });
     assert(errorName(error) === "NotSupportedError", errorName(error));
 
-    error = thrown(() => {
-      win.pickFiles({
+    error = await rejected(() => {
+      return win.pickFiles({
         multiple: false,
         filters: [{ name: "Text", extensions: ["txt", "md"] }],
       });
     });
     assert(errorName(error) === "NotSupportedError", errorName(error));
 
-    error = thrown(() => {
-      win.pickFiles({ mode: "save", suggestedName: "note.txt" });
+    error = await rejected(() => {
+      return win.pickFiles({ mode: "save", suggestedName: "note.txt" });
     });
     assert(errorName(error) === "NotSupportedError", errorMessage(error));
 
-    error = thrown(() => {
-      win.pickFiles({ mode: "save", suggestedName: "." });
+    error = await rejected(() => {
+      return win.pickFiles({ mode: "save", suggestedName: "." });
     });
     assert(errorName(error) === "NotSupportedError", errorMessage(error));
 
-    error = thrown(() => {
-      win.pickFiles({
+    error = await rejected(() => {
+      return win.pickFiles({
         // @ts-expect-error mode must be a dialog kind.
         get mode() {
           throw new TypeError("mode getter");
@@ -417,9 +423,9 @@ Yuzuko.test(
     assert(error instanceof TypeError, errorName(error));
     assert(errorMessage(error) === "mode getter", errorMessage(error));
 
-    error = thrown(() => {
+    error = await rejected(() => {
       // @ts-expect-error mode and multiple are not file picker options.
-      win.pickFiles({ mode: "nope", multiple: 1 });
+      return win.pickFiles({ mode: "nope", multiple: 1 });
     });
     assert(
       errorMessage(error)
@@ -427,9 +433,9 @@ Yuzuko.test(
       errorMessage(error),
     );
 
-    error = thrown(() => {
+    error = await rejected(() => {
       // @ts-expect-error mode must be a dialog kind.
-      win.pickFiles({ mode: 1 });
+      return win.pickFiles({ mode: 1 });
     });
     assert(
       errorMessage(error)
@@ -437,24 +443,24 @@ Yuzuko.test(
       errorMessage(error),
     );
 
-    error = thrown(() => {
-      win.pickFiles({ mode: "open", suggestedName: "note.txt" });
+    error = await rejected(() => {
+      return win.pickFiles({ mode: "open", suggestedName: "note.txt" });
     });
     assert(
       errorMessage(error) === "suggestedName applies only to a save dialog.",
       errorMessage(error),
     );
 
-    error = thrown(() => {
-      win.pickFiles({ mode: "save", multiple: false });
+    error = await rejected(() => {
+      return win.pickFiles({ mode: "save", multiple: false });
     });
     assert(
       errorMessage(error) === "multiple applies only to an open dialog.",
       errorMessage(error),
     );
 
-    error = thrown(() => {
-      win.pickFiles({
+    error = await rejected(() => {
+      return win.pickFiles({
         mode: "directory",
         multiple: true,
         filters: [{ extensions: ["txt"] }],
@@ -465,8 +471,8 @@ Yuzuko.test(
       errorMessage(error),
     );
 
-    error = thrown(() => {
-      win.pickFiles({
+    error = await rejected(() => {
+      return win.pickFiles({
         mode: "directory",
         filters: [{ extensions: ["txt"] }],
       });
@@ -476,8 +482,8 @@ Yuzuko.test(
       errorMessage(error),
     );
 
-    error = thrown(() => {
-      win.pickFiles({
+    error = await rejected(() => {
+      return win.pickFiles({
         mode: "directory",
         // @ts-expect-error filters must be an array.
         get filters() {
@@ -488,16 +494,16 @@ Yuzuko.test(
     assert(error instanceof TypeError, errorName(error));
     assert(errorMessage(error) === "directory filters", errorMessage(error));
 
-    error = thrown(() => {
-      win.pickFiles({ mode: "directory", suggestedName: "docs" });
+    error = await rejected(() => {
+      return win.pickFiles({ mode: "directory", suggestedName: "docs" });
     });
     assert(
       errorMessage(error) === "suggestedName applies only to a save dialog.",
       errorMessage(error),
     );
 
-    error = thrown(() => {
-      win.pickFiles({
+    error = await rejected(() => {
+      return win.pickFiles({
         mode: "directory",
         // @ts-expect-error title is not a file picker option.
         get title() {
@@ -511,19 +517,19 @@ Yuzuko.test(
       errorMessage(error),
     );
 
-    error = thrown(() => {
-      win.pickFiles({ mode: "directory" });
+    error = await rejected(() => {
+      return win.pickFiles({ mode: "directory" });
     });
     assert(errorName(error) === "NotSupportedError", errorMessage(error));
 
-    error = thrown(() => {
-      win.pickFiles({ mode: "open" });
+    error = await rejected(() => {
+      return win.pickFiles({ mode: "open" });
     });
     assert(errorName(error) === "NotSupportedError", errorMessage(error));
 
     win.close();
-    error = thrown(() => {
-      win.pickFiles();
+    error = await rejected(() => {
+      return win.pickFiles();
     });
     assert(
       errorName(error) === "InvalidStateError",
@@ -534,9 +540,9 @@ Yuzuko.test(
       errorMessage(error),
     );
 
-    error = thrown(() => {
+    error = await rejected(() => {
       // @ts-expect-error null is not file picker options.
-      win.pickFiles(null);
+      return win.pickFiles(null);
     });
     assert(
       errorName(error) === "TypeError",
@@ -547,9 +553,9 @@ Yuzuko.test(
       errorMessage(error),
     );
 
-    error = thrown(() => {
+    error = await rejected(() => {
       // @ts-expect-error filters must be an array.
-      win.pickFiles({ filters: "txt" });
+      return win.pickFiles({ filters: "txt" });
     });
     assert(
       errorName(error) === "TypeError",
@@ -560,16 +566,16 @@ Yuzuko.test(
       errorMessage(error),
     );
 
-    error = thrown(() => {
-      win.pickFiles({ mode: "save", suggestedName: "a\\b" });
+    error = await rejected(() => {
+      return win.pickFiles({ mode: "save", suggestedName: "a\\b" });
     });
     assert(
       errorMessage(error) === "suggestedName must be a file name.",
       errorMessage(error),
     );
 
-    error = thrown(() => {
-      win.pickFiles({ mode: "directory" });
+    error = await rejected(() => {
+      return win.pickFiles({ mode: "directory" });
     });
     assert(
       errorName(error) === "InvalidStateError",
@@ -580,17 +586,17 @@ Yuzuko.test(
       errorMessage(error),
     );
 
-    error = thrown(() => {
-      win.pickFiles({ mode: "directory", multiple: false });
+    error = await rejected(() => {
+      return win.pickFiles({ mode: "directory", multiple: false });
     });
     assert(
       errorMessage(error) === "multiple applies only to an open dialog.",
       errorMessage(error),
     );
 
-    error = thrown(() => {
+    error = await rejected(() => {
       // @ts-expect-error mode must be a dialog kind.
-      win.pickFiles({ mode: "nope" });
+      return win.pickFiles({ mode: "nope" });
     });
     assert(
       errorMessage(error)
