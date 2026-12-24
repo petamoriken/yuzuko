@@ -164,7 +164,7 @@ fn report_error(
     &fields,
     crate::telemetry::LogSource::Runtime,
   );
-  eprintln!("{line}");
+  crate::runtime::print_line(true, &line);
 }
 
 fn install_performance(

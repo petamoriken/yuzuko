@@ -5635,6 +5635,8 @@ Parse and transform failures reject module evaluation with the source path and s
 
 `console` prints with one inspector. `log`, `info`, `debug`, `warn`, `error`, `trace`, `assert`, `dir`, `dirxml`, `table`, `group`, `groupCollapsed`, and the values after a `timeLog` label use it. `time`, `timeEnd`, `count`, `countReset`, and the `timeLog` label still use `ToString`. A throwing label conversion is rethrown.
 
+A line is dropped when standard output or standard error does not accept it, as when the reader of a pipe has exited. The program continues.
+
 `console.group()` with no arguments prints `console.group`.
 
 `console.timeStamp(label)` prints `timeStamp @ {milliseconds} ms` when the label is omitted, and `timeStamp: {label} @ {milliseconds} ms` when it is present. The milliseconds are `performance.now()`, printed with three digits after the decimal point. Further arguments are ignored. The label uses `ToString`, and a throw is rethrown.

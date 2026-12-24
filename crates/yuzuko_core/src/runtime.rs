@@ -1269,7 +1269,7 @@ pub fn run_tests(
 ) -> Result<i32, RuntimeError> {
   let files = collect_tests(paths);
   if files.is_empty() {
-    println!("ok | 0 passed | 0 failed | 0 ignored");
+    print_line(false, "ok | 0 passed | 0 failed | 0 ignored");
     return Ok(0);
   }
   let mut passed = 0;
@@ -1283,9 +1283,15 @@ pub fn run_tests(
     ignored += outcome.ignored;
     only_seen |= outcome.only_seen;
   }
-  println!("ok | {passed} passed | {failed} failed | {ignored} ignored");
+  print_line(
+    false,
+    &format!("ok | {passed} passed | {failed} failed | {ignored} ignored"),
+  );
   if only_seen {
-    eprintln!("error: Test failed because the \"only\" option was used");
+    print_line(
+      true,
+      "error: Test failed because the \"only\" option was used",
+    );
     return Ok(1);
   }
   Ok(if failed == 0 { 0 } else { 1 })
@@ -1332,13 +1338,13 @@ fn run_test_file(
         match execute_test(scope, &test) {
           Ok(()) => {
             passed += 1;
-            println!("ok | {}", test.name);
+            print_line(false, &format!("ok | {}", test.name));
           }
           Err(error) if error.exit_code.is_some() => return Err(error),
           Err(error) => {
             failed += 1;
-            println!("failed | {}", test.name);
-            eprintln!("{}", error.message);
+            print_line(false, &format!("failed | {}", test.name));
+            print_line(true, &error.message);
           }
         }
       }
@@ -2944,14 +2950,20 @@ fn emit_with(
   if EDITOR_LINE.with(|flag| flag.get())
     && !EDITOR_BROKE.with(|flag| flag.get())
   {
-    println!();
+    print_line(false, "");
     EDITOR_BROKE.with(|flag| flag.set(true));
   }
-  if stderr {
-    eprintln!("{line}");
+  print_line(stderr, &line);
+}
+
+/// Prints one line. A line the stream does not accept is dropped: `println!`
+/// panics there, and a program loses its reader in `yuzuko run main.ts | head`.
+pub(crate) fn print_line(stderr: bool, line: &str) {
+  let _ = if stderr {
+    writeln!(std::io::stderr().lock(), "{line}")
   } else {
-    println!("{line}");
-  }
+    writeln!(std::io::stdout().lock(), "{line}")
+  };
 }
 
 fn console_emit(

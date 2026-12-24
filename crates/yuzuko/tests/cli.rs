@@ -830,6 +830,37 @@ fn test_records_empty_args_and_exit_skips_the_summary() {
 }
 
 #[test]
+fn console_continues_after_the_reader_of_a_pipe_exits() {
+  let dir = scratch("closed-pipe");
+  fs::write(
+    dir.join("main.ts"),
+    r#"console.log("first");
+await new Promise((resolve) => setTimeout(resolve, 300));
+for (let index = 0; index < 100; index += 1) console.log("lost", index);
+console.error("still running");
+Yuzuko.exit(7);
+"#,
+  )
+  .unwrap();
+  let mut child = Command::new(env!("CARGO_BIN_EXE_yuzuko"))
+    .current_dir(&dir)
+    .args(["run", "main.ts"])
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .expect("spawn yuzuko");
+  let mut first = [0; 5];
+  let mut stdout = child.stdout.take().unwrap();
+  stdout.read_exact(&mut first).unwrap();
+  assert_eq!(&first, b"first");
+  drop(stdout);
+  let output = child.wait_with_output().unwrap();
+  let stderr = text(&output.stderr);
+  assert!(stderr.contains("still running"), "{stderr}");
+  assert_eq!(output.status.code(), Some(7), "{stderr}");
+}
+
+#[test]
 fn console_inspects_url_headers_and_search_params() {
   let output = yuzuko(&["run", "tests/console/console_inspect.js"]);
   assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
