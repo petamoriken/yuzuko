@@ -8,6 +8,10 @@
   "urlpattern/urlpattern-empty-regexp-group.html": true,
   "urlpattern/urlpattern-generate.tentative.any.js": true,
   "urlpattern/urlpattern-hasregexpgroups.any.js": true,
+  "urlpattern/urlpattern-should-match-percent-encoded-username-and-password.html": true,
+  "urlpattern/urlpattern-worker-shutdown-crash.html": {
+    "ignore": "The file is not a testharness document."
+  },
   "urlpattern/urlpattern.any.js": true,
   "urlpattern/urlpattern.https.any.js": true
 }

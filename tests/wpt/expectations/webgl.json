@@ -1,4 +1,5 @@
 {
+  "webgl/attached-shaders-after-delete.html": true,
   "webgl/basic-unused-context-crash.html": {
     "ignore": "The file is not a testharness document."
   },
@@ -9,6 +10,7 @@
   "webgl/clearBufferfv-presents-drawing-buffer.html": {
     "ignore": "The file is not a testharness document."
   },
+  "webgl/clientWaitSync-unsignaled.html": true,
   "webgl/compressed-tex-sub-image-2d-without-base-image.html": true,
   "webgl/compressedTexImage2D.html": true,
   "webgl/compressedTexSubImage2D.html": true,
@@ -28,6 +30,9 @@
       "WebGL2RenderingContext includes WebGL2RenderingContextOverloads: member names are unique",
       "WebGLRenderingContext includes WebGLRenderingContextOverloads: member names are unique"
     ]
+  },
+  "webgl/resize-larger-than-usize-crash.html": {
+    "ignore": "The file is not a testharness document."
   },
   "webgl/stencilMaskSeparate-front-and-back.html": true,
   "webgl/texImage-half-float-type.html": true,

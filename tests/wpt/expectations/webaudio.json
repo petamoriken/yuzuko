@@ -5,6 +5,9 @@
   "webaudio/idlharness.https.window.js": {
     "ignore": "The runner has no MediaStreamTrackAudioSourceNode."
   },
+  "webaudio/the-audio-api/media-playback-while-not-visible-permission-policy/audioworklet-addmodule-while-interrupted.tentative.https.html": {
+    "ignore": "The runner has no media playback permission policy."
+  },
   "webaudio/the-audio-api/media-playback-while-not-visible-permission-policy/interrupt-when-created-hidden.tentative.sub.html": {
     "ignore": "The runner does not apply .sub. substitutions."
   },
@@ -113,6 +116,7 @@
   "webaudio/the-audio-api/the-audiocontext-interface/audiocontext-sinkid-state-change.https.html": {
     "ignore": "The runner has no setSinkId."
   },
+  "webaudio/the-audio-api/the-audiocontext-interface/audiocontext-state-after-creation-suspend-resume.html": false,
   "webaudio/the-audio-api/the-audiocontext-interface/audiocontext-state-change-after-close.http.window.js": false,
   "webaudio/the-audio-api/the-audiocontext-interface/audiocontext-suspend-resume-close.html": {
     "ignore": "The runner has no media element or MediaStream audio node."
@@ -424,6 +428,14 @@
   "webaudio/the-audio-api/the-pannernode-interface/panner-distance-clamping.html": true,
   "webaudio/the-audio-api/the-pannernode-interface/panner-equalpower-stereo.html": true,
   "webaudio/the-audio-api/the-pannernode-interface/panner-equalpower.html": true,
+  "webaudio/the-audio-api/the-pannernode-interface/panner-hrtf-automation.window.js": {
+    "expectedFailures": [
+      "AudioListener automation with HRTF panner behaves as k-rate",
+      "HRTF panner defers mid-quantum setValueAtTime to the next quantum",
+      "HRTF panner restores final direction after round-trip automation",
+      "PannerNode HRTF position automation behaves as k-rate"
+    ]
+  },
   "webaudio/the-audio-api/the-pannernode-interface/panner-hrtf-negative-elevation.html": {
     "expectedFailures": [
       "# AUDIT TASK RUNNER FINISHED: 1 out of 1 tasks were failed.",

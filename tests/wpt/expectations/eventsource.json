@@ -95,6 +95,7 @@
   "eventsource/format-newlines.any.js": true,
   "eventsource/format-null-character.any.js": true,
   "eventsource/format-utf-8.any.js": true,
+  "eventsource/last-event-id-reset.any.js": true,
   "eventsource/request-accept.any.js": true,
   "eventsource/request-cache-control.any.js": false,
   "eventsource/request-credentials.window.js": false,

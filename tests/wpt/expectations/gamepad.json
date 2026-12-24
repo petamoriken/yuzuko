@@ -21,11 +21,6 @@
     "ignore": "The file needs a document."
   },
   "gamepad/getgamepads-polling-manual.html": false,
-  "gamepad/idlharness-extensions.https.window.js": {
-    "expectedFailures": [
-      "idl_test setup"
-    ]
-  },
   "gamepad/idlharness-manual.html": {
     "expectedFailures": [
       "idl_test setup"

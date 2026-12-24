@@ -610,32 +610,42 @@
     "expectedFailures": [
       "Redirect 301: cors to another cors (preflight after redirection failure case)",
       "Redirect 301: cors to another cors (preflight after redirection success case)",
+      "Redirect 301: cors to another cors (preflight after redirection uses the redirect-tainted origin)",
       "Redirect 301: cors to same origin (preflight after redirection failure case)",
       "Redirect 301: cors to same origin (preflight after redirection success case)",
+      "Redirect 301: cors to same origin (preflight after redirection uses the redirect-tainted origin)",
       "Redirect 301: same origin to cors (preflight after redirection failure case)",
       "Redirect 301: same origin to cors (preflight after redirection success case)",
       "Redirect 302: cors to another cors (preflight after redirection failure case)",
       "Redirect 302: cors to another cors (preflight after redirection success case)",
+      "Redirect 302: cors to another cors (preflight after redirection uses the redirect-tainted origin)",
       "Redirect 302: cors to same origin (preflight after redirection failure case)",
       "Redirect 302: cors to same origin (preflight after redirection success case)",
+      "Redirect 302: cors to same origin (preflight after redirection uses the redirect-tainted origin)",
       "Redirect 302: same origin to cors (preflight after redirection failure case)",
       "Redirect 302: same origin to cors (preflight after redirection success case)",
       "Redirect 303: cors to another cors (preflight after redirection failure case)",
       "Redirect 303: cors to another cors (preflight after redirection success case)",
+      "Redirect 303: cors to another cors (preflight after redirection uses the redirect-tainted origin)",
       "Redirect 303: cors to same origin (preflight after redirection failure case)",
       "Redirect 303: cors to same origin (preflight after redirection success case)",
+      "Redirect 303: cors to same origin (preflight after redirection uses the redirect-tainted origin)",
       "Redirect 303: same origin to cors (preflight after redirection failure case)",
       "Redirect 303: same origin to cors (preflight after redirection success case)",
       "Redirect 307: cors to another cors (preflight after redirection failure case)",
       "Redirect 307: cors to another cors (preflight after redirection success case)",
+      "Redirect 307: cors to another cors (preflight after redirection uses the redirect-tainted origin)",
       "Redirect 307: cors to same origin (preflight after redirection failure case)",
       "Redirect 307: cors to same origin (preflight after redirection success case)",
+      "Redirect 307: cors to same origin (preflight after redirection uses the redirect-tainted origin)",
       "Redirect 307: same origin to cors (preflight after redirection failure case)",
       "Redirect 307: same origin to cors (preflight after redirection success case)",
       "Redirect 308: cors to another cors (preflight after redirection failure case)",
       "Redirect 308: cors to another cors (preflight after redirection success case)",
+      "Redirect 308: cors to another cors (preflight after redirection uses the redirect-tainted origin)",
       "Redirect 308: cors to same origin (preflight after redirection failure case)",
       "Redirect 308: cors to same origin (preflight after redirection success case)",
+      "Redirect 308: cors to same origin (preflight after redirection uses the redirect-tainted origin)",
       "Redirect 308: same origin to cors (preflight after redirection failure case)",
       "Redirect 308: same origin to cors (preflight after redirection success case)"
     ]
@@ -1279,6 +1289,9 @@
     ]
   },
   "fetch/api/request/request-clone-readable-stream-body.any.js": true,
+  "fetch/api/request/request-clone-stream-body-crash.html": {
+    "ignore": "The file is not a testharness document."
+  },
   "fetch/api/request/request-clone.sub.html": {
     "ignore": "The runner does not apply .sub. substitutions."
   },
@@ -1425,8 +1438,6 @@
   "fetch/api/response/response-consume-stream.any.js": true,
   "fetch/api/response/response-consume.html": {
     "expectedFailures": [
-      "Consume response's body: from FormData to blob",
-      "Consume response's body: from URLSearchParams to blob",
       "Consume response's body: from multipart form data blob to formData"
     ]
   },
@@ -1741,7 +1752,6 @@
       "fetch(): combined response Content-Type: text/html;\" \" text/plain",
       "fetch(): combined response Content-Type: text/html;charset=gbk text/html;x=\",text/plain",
       "fetch(): combined response Content-Type: text/html;charset=gbk text/plain text/html",
-      "fetch(): combined response Content-Type: text/html;x=\" text/plain",
       "fetch(): combined response Content-Type: text/plain ",
       "fetch(): combined response Content-Type: text/plain */*",
       "fetch(): combined response Content-Type: text/plain */*;charset=gbk",
@@ -2064,6 +2074,11 @@
   },
   "fetch/fetch-later/policies/csp-allowed.https.window.js": false,
   "fetch/fetch-later/policies/csp-blocked.https.window.js": false,
+  "fetch/fetch-later/policies/csp-redirect-to-blocked-should-report-document-url.https.window.js": {
+    "expectedFailures": [
+      "A fetchLater() request whose redirect connect-src blocks should report the document's URL as documentURI"
+    ]
+  },
   "fetch/fetch-later/policies/csp-redirect-to-blocked.https.window.js": false,
   "fetch/fetch-later/quota/accumulated-oversized-payload.https.window.js": {
     "expectedFailures": [
@@ -2662,6 +2677,9 @@
     "ignore": "The runner does not apply .sub. substitutions."
   },
   "fetch/metadata/report.https.sub.html.sub.headers": {
+    "ignore": "The runner does not apply .sub. substitutions."
+  },
+  "fetch/metadata/same-site-different-port.https.sub.html": {
     "ignore": "The runner does not apply .sub. substitutions."
   },
   "fetch/metadata/serviceworker-accessors.https.sub.html": {

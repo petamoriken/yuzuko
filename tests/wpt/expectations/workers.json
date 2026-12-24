@@ -5,6 +5,12 @@
   "workers/SharedWorker-constructor.html": {
     "ignore": "The runner has no shared worker or service worker."
   },
+  "workers/SharedWorker-creator-gone-broadcastchannel.https.window.js": {
+    "ignore": "The runner has no shared worker or service worker."
+  },
+  "workers/SharedWorker-creator-gone-storage.https.window.js": {
+    "ignore": "The runner has no shared worker or service worker."
+  },
   "workers/SharedWorker-detach-frame-in-error-event.html": {
     "ignore": "The runner has no shared worker or service worker."
   },
@@ -298,6 +304,12 @@
       "Create a dedicated worker in a data url frame"
     ]
   },
+  "workers/dedicated-worker-in-shared-worker-inflight.https.window.js": {
+    "ignore": "The runner has no shared worker or service worker."
+  },
+  "workers/dedicated-worker-in-shared-worker-messaging.https.window.js": {
+    "ignore": "The runner has no shared worker or service worker."
+  },
   "workers/dedicated-worker-in-shared-worker-tree-teardown.https.window.js": {
     "ignore": "The runner has no shared worker or service worker."
   },
@@ -516,6 +528,16 @@
       "Same-origin top-level module script loading with \"same-origin\" referrer policy"
     ]
   },
+  "workers/modules/dedicated-worker-import-scripts.any.js": {
+    "expectedFailures": [
+      "importScripts() from a dynamically imported module in a classic worker",
+      "importScripts() from a setTimeout() string in a module worker",
+      "importScripts() with a valid URL in a classic worker",
+      "importScripts() with a valid URL in a module worker",
+      "importScripts() with an invalid URL in a module worker",
+      "importScripts() without arguments in a module worker"
+    ]
+  },
   "workers/modules/dedicated-worker-import.any.js": {
     "expectedFailures": [
       "Dynamic import and then static import.",
@@ -603,6 +625,7 @@
   "workers/opaque-origin.html": {
     "ignore": "The file needs a layout element."
   },
+  "workers/postMessage-ports.window.js": true,
   "workers/postMessage_block.https.html": true,
   "workers/same-origin-check.sub.html": {
     "ignore": "The runner does not apply .sub. substitutions."
@@ -764,6 +787,9 @@
     "ignore": "The file needs a layout element."
   },
   "workers/shared-worker-from-blob-url.window.js": {
+    "ignore": "The runner has no shared worker or service worker."
+  },
+  "workers/shared-worker-identity.window.js": {
     "ignore": "The runner has no shared worker or service worker."
   },
   "workers/shared-worker-in-data-url-context.window.js": {

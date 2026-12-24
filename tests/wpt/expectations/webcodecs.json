@@ -29,7 +29,8 @@
   "webcodecs/audioDecoder-pcm-output.https.any.js": true,
   "webcodecs/audioDecoder-reconfigure.https.any.js": {
     "expectedFailures": [
-      "Test configure() between decode() calls outputs the audio decoded with the previous configuration"
+      "Test configure() between decode() calls outputs the audio decoded with the previous configuration",
+      "Test configure() with an unsupported codec outputs the audio decoded with the previous configuration"
     ]
   },
   "webcodecs/chunk-serialization.any.js": true,
@@ -252,7 +253,8 @@
   },
   "webcodecs/videoDecoder-reconfigure.https.any.js": {
     "expectedFailures": [
-      "Test configure() between decode() calls outputs the frames decoded with the previous configuration"
+      "Test configure() between decode() calls outputs the frames decoded with the previous configuration",
+      "Test configure() with an unsupported codec outputs the frames decoded with the previous configuration"
     ],
     "ignore": {
       "reason": "Reconfigure does not finish within the file deadline.",
@@ -261,6 +263,11 @@
         "windows"
       ]
     }
+  },
+  "webcodecs/videoDecoder-resolution-change.https.any.js": {
+    "expectedFailures": [
+      "Test decoding across key frames that change the resolution"
+    ]
   },
   "webcodecs/videoFrame-alpha-discard.any.js": true,
   "webcodecs/videoFrame-alpha-discard.window.js": {
@@ -351,6 +358,7 @@
   "webcodecs/videoFrame-imageBitmap-crop.any.js": true,
   "webcodecs/videoFrame-metadata-rtpTimestamp.https.html": true,
   "webcodecs/videoFrame-odd-size.any.js": true,
+  "webcodecs/videoFrame-orientation-createPattern.any.js": true,
   "webcodecs/videoFrame-orientation-drawImage.any.js": true,
   "webcodecs/videoFrame-orientation-imageBitmap.any.js": true,
   "webcodecs/videoFrame-orientation-webgl-i420.window.js": {

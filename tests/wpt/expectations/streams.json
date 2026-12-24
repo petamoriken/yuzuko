@@ -100,6 +100,7 @@
   "streams/transferable/gc-crash.html": {
     "ignore": "The file is not a testharness document."
   },
+  "streams/transferable/locked-stream.any.js": true,
   "streams/transferable/readable-stream.html": true,
   "streams/transferable/reason.html": true,
   "streams/transferable/service-worker.https.html": {

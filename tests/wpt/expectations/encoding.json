@@ -216865,11 +216865,15 @@
     "ignore": "The file needs a document."
   },
   "encoding/replacement-encodings.any.js": true,
+  "encoding/sharedarraybuffer-chunk-boundaries.https.html": true,
   "encoding/sharedarraybuffer.https.html": true,
   "encoding/single-byte-decoder-iframe.window.js": {
     "ignore": "The file needs a document."
   },
   "encoding/single-byte-decoder.any.js": true,
+  "encoding/single-byte-encode-form.html": {
+    "ignore": "The file needs a document."
+  },
   "encoding/sniffing.html": {
     "ignore": "The file needs a document."
   },

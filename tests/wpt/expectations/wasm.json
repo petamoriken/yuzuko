@@ -5,6 +5,8 @@
   "wasm/jsapi/constructor/multi-value.any.js": true,
   "wasm/jsapi/constructor/toStringTag.any.js": true,
   "wasm/jsapi/constructor/validate.any.js": true,
+  "wasm/jsapi/custom-descriptors/configure-all.tentative.any.js": false,
+  "wasm/jsapi/custom-descriptors/prototype.tentative.any.js": false,
   "wasm/jsapi/esm-integration/exports.tentative.any.js": true,
   "wasm/jsapi/esm-integration/global-exports-live-bindings.tentative.any.js": true,
   "wasm/jsapi/esm-integration/global-exports.tentative.any.js": true,
@@ -27,11 +29,7 @@
   "wasm/jsapi/esm-integration/wasm-import-wasm-export.tentative.any.js": true,
   "wasm/jsapi/exception/basic.tentative.any.js": true,
   "wasm/jsapi/exception/constructor.tentative.any.js": true,
-  "wasm/jsapi/exception/getArg.tentative.any.js": {
-    "expectedFailures": [
-      "Getting out-of-range argument"
-    ]
-  },
+  "wasm/jsapi/exception/getArg.tentative.any.js": true,
   "wasm/jsapi/exception/identity.tentative.any.js": true,
   "wasm/jsapi/exception/is.tentative.any.js": true,
   "wasm/jsapi/exception/toString.tentative.any.js": true,
@@ -77,7 +75,20 @@
     "ignore": "The file needs a document."
   },
   "wasm/jsapi/gc/casts.tentative.any.js": true,
-  "wasm/jsapi/gc/exported-object.tentative.any.js": true,
+  "wasm/jsapi/gc/exported-object.tentative.any.js": {
+    "expectedFailures": [
+      "JSON.stringify",
+      "Reflect.set with receiver",
+      "defineProperty",
+      "delete (non-strict mode)",
+      "delete (strict mode)",
+      "freezing",
+      "preventExtensions",
+      "property assignment (non-strict mode)",
+      "sealing",
+      "setPrototypeOf"
+    ]
+  },
   "wasm/jsapi/gc/i31.tentative.any.js": true,
   "wasm/jsapi/global/constructor.any.js": true,
   "wasm/jsapi/global/toString.any.js": true,

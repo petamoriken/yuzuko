@@ -88,6 +88,22 @@
   "dom/events/Event-dispatch-other-document.html": {
     "ignore": "The file needs a document."
   },
+  "dom/events/Event-dispatch-propagation-stopped-non-node.html": {
+    "expectedFailures": [
+      "cancelBubble = true before dispatchEvent() on EventTarget should keep its listeners from running",
+      "cancelBubble = true before dispatchEvent() on MessagePort should keep its listeners from running",
+      "cancelBubble = true before dispatchEvent() on OffscreenCanvas should keep its listeners from running",
+      "cancelBubble = true before dispatchEvent() on Window should keep its listeners from running",
+      "stopImmediatePropagation() before dispatchEvent() on EventTarget should keep its listeners from running",
+      "stopImmediatePropagation() before dispatchEvent() on MessagePort should keep its listeners from running",
+      "stopImmediatePropagation() before dispatchEvent() on OffscreenCanvas should keep its listeners from running",
+      "stopImmediatePropagation() before dispatchEvent() on Window should keep its listeners from running",
+      "stopPropagation() before dispatchEvent() on EventTarget should keep its listeners from running",
+      "stopPropagation() before dispatchEvent() on MessagePort should keep its listeners from running",
+      "stopPropagation() before dispatchEvent() on OffscreenCanvas should keep its listeners from running",
+      "stopPropagation() before dispatchEvent() on Window should keep its listeners from running"
+    ]
+  },
   "dom/events/Event-dispatch-propagation-stopped.html": {
     "ignore": "The file needs a document."
   },
@@ -486,6 +502,9 @@
     "ignore": "The file needs a document."
   },
   "dom/events/scrolling/scrollend-event-fired-for-scrollIntoView.html": {
+    "ignore": "The file needs a document."
+  },
+  "dom/events/scrolling/scrollend-event-fired-once-for-interrupted-smooth-scroll.html": {
     "ignore": "The file needs a document."
   },
   "dom/events/scrolling/scrollend-event-fired-to-document.html": {

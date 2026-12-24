@@ -33,6 +33,9 @@
   "imagebitmap-renderingcontext/transferFromImageBitmap-detached.html": {
     "ignore": "The file needs a document."
   },
+  "imagebitmap-renderingcontext/transferFromImageBitmap-exif-orientation.sub.html": {
+    "ignore": "The runner does not apply .sub. substitutions."
+  },
   "imagebitmap-renderingcontext/transferFromImageBitmap-null-offscreen.html": {
     "ignore": "The file needs a document."
   },

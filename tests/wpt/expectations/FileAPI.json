@@ -62,6 +62,7 @@
   },
   "FileAPI/blob/Blob-constructor-endings.any.js": true,
   "FileAPI/blob/Blob-constructor-endings.html": true,
+  "FileAPI/blob/Blob-constructor-large-part.tentative.window.js": true,
   "FileAPI/blob/Blob-constructor.any.js": true,
   "FileAPI/blob/Blob-in-worker.worker.js": true,
   "FileAPI/blob/Blob-newobject.any.js": true,
@@ -283,6 +284,12 @@
   "FileAPI/reading-data-section/FileReader-event-handler-attributes.any.js": true,
   "FileAPI/reading-data-section/FileReader-multiple-reads.any.js": true,
   "FileAPI/reading-data-section/filereader_abort.any.js": true,
+  "FileAPI/reading-data-section/filereader_detach_in_event.window.js": {
+    "expectedFailures": [
+      "Detaching iframe synchronously in loadstart does not crash",
+      "Detaching iframe synchronously in progress does not crash"
+    ]
+  },
   "FileAPI/reading-data-section/filereader_error.any.js": true,
   "FileAPI/reading-data-section/filereader_events.any.js": true,
   "FileAPI/reading-data-section/filereader_file-manual.html": {

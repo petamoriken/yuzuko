@@ -61,6 +61,16 @@
   "css/css-font-loading/fontface-size-adjust-descriptor.html": {
     "ignore": "The file is not a testharness document."
   },
+  "css/css-font-loading/fontface-unicode-range-serialization.tentative.html": {
+    "expectedFailures": [
+      "All hex letter digits should be uppercase",
+      "Codepoint hex digits are ASCII case-insensitive",
+      "Lowercase hex input should serialize as uppercase",
+      "Mixed numeric and hex letters should uppercase the letters",
+      "Setting unicodeRange after construction should serialize as uppercase",
+      "Wildcard range should serialize as interval with uppercase hex"
+    ]
+  },
   "css/css-font-loading/fontface-width.html": true,
   "css/css-font-loading/fontfaceset-check-error-status.html": {
     "ignore": "The file needs a document."
@@ -141,6 +151,7 @@
   "css/geometry/DOMMatrix-invert-preserves-2d.html": true,
   "css/geometry/DOMMatrix-invertSelf.html": true,
   "css/geometry/DOMMatrix-newobject.html": true,
+  "css/geometry/DOMMatrix-setMatrixValue.html": true,
   "css/geometry/DOMMatrix-stringifier.html": {
     "expectedFailures": [
       "WebKitCSSMatrix stringifier: -Infinity (2d)",
