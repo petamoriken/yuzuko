@@ -197,6 +197,19 @@ impl FontFace {
     self.descriptors.borrow().unicode_range.clone()
   }
 
+  #[setter]
+  fn unicode_range(&self, value: String) -> Result<(), OpError> {
+    if !loading::valid_unicode_range(&value) {
+      return Err(OpError::dom(
+        "SyntaxError",
+        "The font unicode range is invalid",
+      ));
+    }
+    self.descriptors.borrow_mut().unicode_range =
+      loading::serialize_unicode_range(&value);
+    Ok(())
+  }
+
   #[getter]
   fn feature_settings(&self) -> String {
     self.descriptors.borrow().feature_settings.clone()
@@ -1053,7 +1066,7 @@ fn read_descriptors(
     descriptors.width = width;
   }
   if let Some(value) = own_string(scope, object, "unicodeRange") {
-    descriptors.unicode_range = value;
+    descriptors.unicode_range = loading::serialize_unicode_range(&value);
   }
   if let Some(value) = own_string(scope, object, "featureSettings") {
     descriptors.feature_settings = value;

@@ -3066,6 +3066,8 @@ A source is an `ArrayBuffer` or a string. A string that contains `url(` or `loca
 
 `load()` reads, decompresses, and checks each source on a background thread, including a `local()` source and the system font scan it needs. The face stays `"loading"` until that finishes.
 
+`unicodeRange` serializes with uppercase hex digits, and a wildcard range as its interval. Assigning a value that is not a list of ranges throws `SyntaxError`.
+
 #### Font formats and local matching
 
 Formats are TTF, OTF, WOFF, and WOFF2. A WOFF2 file may use the `glyf`, `loca`, and `hmtx` transforms. A WOFF or WOFF2 file whose tables declare more than 134217728 bytes in total is rejected before decompression, and a table that inflates past its declared length is rejected without inflating the rest. A WOFF2 file is also rejected when its tables declare more than 100 times its own size, or when it is not padded to a 4-byte boundary after the compressed data, as the reference decoder does.

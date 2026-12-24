@@ -1036,6 +1036,30 @@ fn range_covers(range: &str, text: &str) -> bool {
   })
 }
 
+pub(super) fn valid_unicode_range(range: &str) -> bool {
+  range
+    .split(',')
+    .all(|piece| unicode_span(piece.trim()).is_some())
+}
+
+/// Uppercase hex, and a wildcard written as its interval. A piece that is
+/// not a range keeps its text, in uppercase.
+pub(super) fn serialize_unicode_range(range: &str) -> String {
+  let pieces: Vec<String> = range
+    .split(',')
+    .map(|piece| {
+      let piece = piece.trim();
+      match unicode_span(piece) {
+        Some((start, end)) if piece.contains('?') => {
+          format!("U+{start:X}-{end:X}")
+        }
+        _ => piece.to_ascii_uppercase(),
+      }
+    })
+    .collect();
+  pieces.join(", ")
+}
+
 fn unicode_spans(range: &str) -> Vec<(u32, u32)> {
   range
     .split(',')
