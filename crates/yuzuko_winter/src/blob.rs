@@ -680,13 +680,20 @@ impl File {
     )
   }
 
-  pub(crate) fn from_source(
+  /// A file of a parsed multipart body. `type` keeps the part's header as
+  /// the `File` constructor would, without serializing it again.
+  pub(crate) fn from_part(
     source: BlobSource,
-    mime: String,
+    mime: &str,
     name: String,
   ) -> Self {
+    let mime = crate::text::mime::file_type(mime);
     Self {
-      base: Blob::from_source(source, mime),
+      base: Blob {
+        source,
+        wire_type: mime.clone(),
+        mime,
+      },
       name,
       last_modified: 0.0,
     }

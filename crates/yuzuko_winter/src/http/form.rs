@@ -348,7 +348,7 @@ fn part_value(scope: &mut v8::PinScope, part: &Part) -> Result<Js, OpError> {
       let file = unsafe {
         yuzuko_core::op::wrap_instance(
           scope,
-          File::from_source(source.clone(), mime.clone(), filename.clone()),
+          File::from_part(source.clone(), mime, filename.clone()),
         )
       };
       let value: v8::Local<v8::Value> = file.into();
@@ -562,8 +562,8 @@ fn parse_multipart(mime: &str, body: &[u8]) -> Result<Vec<Entry>, OpError> {
     let name = disposition_param(disposition, "name").unwrap_or_default();
     if let Some(filename) = disposition_param(disposition, "filename") {
       let mime = header_value(&headers, "content-type")
-        .map(str::to_string)
-        .unwrap_or_default();
+        .unwrap_or("text/plain")
+        .to_string();
       entries.push(Entry {
         name,
         value: Part::File {
