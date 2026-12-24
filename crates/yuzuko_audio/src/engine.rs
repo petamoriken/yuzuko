@@ -657,6 +657,10 @@ struct ContextRecord {
   generation: u64,
   pump_queued: bool,
   sink: AudioSink,
+  /// Numbers `setSinkId` calls, and the call `sink` came from. A lookup that
+  /// finishes after a later call's does not replace that call's sink.
+  sink_requested: u64,
+  sink_applied: u64,
   /// Module-map generation that constructed this context.
   graph_generation: u64,
   /// `file:` URL of the script that constructed this context.
@@ -1854,6 +1858,8 @@ pub fn register_context(
         generation: 0,
         pump_queued: false,
         sink,
+        sink_requested: 0,
+        sink_applied: 0,
         graph_generation: yuzuko_core::module_generation(),
         owner,
       },
@@ -7499,10 +7505,12 @@ pub fn known_sink(sink: &AudioSink) -> Result<(), Fault> {
   }
 }
 
-pub fn set_audio_sink(id: u64, sink: AudioSink) -> Result<(), Fault> {
-  let open = CONTEXTS.with(|contexts| {
-    let contexts = contexts.borrow();
-    let Some(context) = contexts.get(&id) else {
+/// Accepts a `setSinkId` call on an open realtime context and numbers it for
+/// [`apply_sink`].
+pub fn request_sink(id: u64) -> Result<u64, Fault> {
+  CONTEXTS.with(|contexts| {
+    let mut contexts = contexts.borrow_mut();
+    let Some(context) = contexts.get_mut(&id) else {
       return Err(Fault::type_("Invalid AudioContext"));
     };
     if !context.realtime {
@@ -7511,10 +7519,14 @@ pub fn set_audio_sink(id: u64, sink: AudioSink) -> Result<(), Fault> {
     if context.state == RunState::Closed {
       return Err(Fault::dom("InvalidStateError", "The context is closed"));
     }
-    Ok(())
-  });
-  open?;
-  known_sink(&sink)?;
+    context.sink_requested += 1;
+    Ok(context.sink_requested)
+  })
+}
+
+/// Selects the sink of the call numbered `request`, unless a later call has
+/// already selected one.
+pub fn apply_sink(id: u64, request: u64, sink: AudioSink) -> Result<(), Fault> {
   CONTEXTS.with(|contexts| {
     let mut contexts = contexts.borrow_mut();
     let Some(context) = contexts.get_mut(&id) else {
@@ -7523,7 +7535,10 @@ pub fn set_audio_sink(id: u64, sink: AudioSink) -> Result<(), Fault> {
     if context.state == RunState::Closed {
       return Err(Fault::dom("InvalidStateError", "The context is closed"));
     }
-    context.sink = sink;
+    if request > context.sink_applied {
+      context.sink = sink;
+      context.sink_applied = request;
+    }
     Ok(())
   })
 }

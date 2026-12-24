@@ -4317,13 +4317,13 @@ declare namespace Yuzuko {
    * `""`, the default device, is not included. An empty host name is
    * omitted, and a repeated name is listed once. On Linux, the ALSA
    * `default` PCM is listed by its own name even though ALSA does not
-   * enumerate it. The call is synchronous and returns a new array.
+   * enumerate it. Each call resolves a new frozen array.
    *
-   * @throws {@link DOMException} `NotSupportedError`
+   * @throws {@link DOMException} Rejects with `NotSupportedError`
    * `The audio outputs could not be listed` when the operating system
    * cannot list output devices.
    */
-  function audioOutputDevices(): string[];
+  function audioOutputDevices(): Promise<readonly string[]>;
 
   /**
    * Binds a UDP socket.

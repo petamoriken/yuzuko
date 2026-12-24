@@ -2234,13 +2234,58 @@ impl AudioContext {
       parse_sink(scope, args.get(0))
     };
     let id = self.base.id;
-    promise_of(scope, move |scope, resolver| {
-      let settled = parsed.and_then(|sink| engine::set_audio_sink(id, sink));
-      match settled {
-        Ok(()) => resolve_undefined(scope, resolver),
-        Err(fault) => fault.reject(scope, resolver),
+    let requested =
+      parsed.and_then(|sink| Ok((engine::request_sink(id)?, sink)));
+    match requested {
+      // Only a named device has to be looked up in the host's list.
+      Ok((request, AudioSink::Device(name))) if !name.is_empty() => {
+        set_named_sink(scope, id, request, name)
       }
+      requested => promise_of(scope, move |scope, resolver| {
+        let settled = requested
+          .and_then(|(request, sink)| engine::apply_sink(id, request, sink));
+        settle_sink(scope, resolver, settled);
+      }),
+    }
+  }
+}
+
+/// Looks `name` up on the job pool, then selects it.
+fn set_named_sink(
+  scope: &mut v8::PinScope,
+  id: u64,
+  request: u64,
+  name: String,
+) -> Js {
+  let offloaded = yuzuko_core::offload(
+    scope,
+    move || (crate::playback::sink_available(&name), name),
+    move |scope, resolver, result| {
+      let settled = match result {
+        Ok((true, name)) => {
+          engine::apply_sink(id, request, AudioSink::Device(name))
+        }
+        _ => Err(Fault::dom("NotFoundError", "The audio sink was not found")),
+      };
+      settle_sink(scope, resolver, settled);
+    },
+  );
+  offloaded.unwrap_or_else(|_| {
+    promise_of(scope, |scope, resolver| {
+      let fault = Fault::type_("Promise failed");
+      fault.reject(scope, resolver);
     })
+  })
+}
+
+fn settle_sink(
+  scope: &mut v8::PinScope,
+  resolver: v8::Local<v8::PromiseResolver>,
+  settled: Result<(), Fault>,
+) {
+  match settled {
+    Ok(()) => resolve_undefined(scope, resolver),
+    Err(fault) => fault.reject(scope, resolver),
   }
 }
 

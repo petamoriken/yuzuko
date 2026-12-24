@@ -829,7 +829,9 @@ Yuzuko.test("automation methods follow the timeline rules", () => {
 
 Yuzuko.test("audioOutputDevices lists sink names", async () => {
   assert(Yuzuko.audioOutputDevices.length === 0, "length");
-  const names = Yuzuko.audioOutputDevices();
+  const listing = Yuzuko.audioOutputDevices();
+  assert(listing instanceof Promise, "returns a promise");
+  const names = await listing;
   assert(Array.isArray(names), "array");
   assert(Object.isFrozen(names), "frozen");
   const listed = names.length;
@@ -849,9 +851,10 @@ Yuzuko.test("audioOutputDevices lists sink names", async () => {
       await context.close();
     }
   }
-  assert(Yuzuko.audioOutputDevices() !== names, "fresh array");
+  assert((await Yuzuko.audioOutputDevices()) !== names, "fresh array");
   const worker = new Worker(
     new URL("./workers/audio_outputs.js", import.meta.url).href,
+    { type: "module" },
   );
   const probe = await new Promise<{ fn: boolean; names: string[] }>(
     (resolve, reject) => {
@@ -866,6 +869,27 @@ Yuzuko.test("audioOutputDevices lists sink names", async () => {
   worker.terminate();
   assert(probe.fn, "worker function");
   assert(probe.names.join("\0") === names.join("\0"), "worker names");
+});
+
+Yuzuko.test("a later setSinkId wins over a device still looked up", async () => {
+  const name = (await Yuzuko.audioOutputDevices())[0];
+  if (name === undefined) {
+    return;
+  }
+  const context = new AudioContext({ sinkId: "" });
+  try {
+    const named = context.setSinkId(name);
+    const none = context.setSinkId({ type: "none" });
+    await Promise.all([named, none]);
+    assert(sinkType(context.sinkId) === "none", "the later call");
+    await context.setSinkId(name);
+    assert(context.sinkId === name, "a named device");
+    const pending = context.setSinkId(name);
+    await context.close();
+    await assertRejected(pending, "InvalidStateError");
+  } finally {
+    await context.close().catch(() => {});
+  }
 });
 
 Yuzuko.test("sinkId names an output device", async () => {

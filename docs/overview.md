@@ -197,7 +197,7 @@ Feature: `audio`.
 
 The graph includes buffer, oscillator, and constant sources, gain, delay, biquad and IIR filters, a wave shaper, stereo and spatial panners, a convolver, a compressor, an analyser, channel split and merge, `AudioWorklet`, `MediaStreamAudioSourceNode`, and `MediaStreamAudioDestinationNode`.
 
-`Yuzuko.audioOutputDevices()` lists the host output names that `sinkId` accepts. `AudioWorklet.addModule` loads the processor with `fetch`.
+`Yuzuko.audioOutputDevices()` returns a promise for the host output names that `sinkId` accepts. `AudioWorklet.addModule` loads the processor with `fetch`.
 
 ## Pictures and video
 

@@ -3243,7 +3243,8 @@ When every a-rate sample in the quantum is equal, the block passed to `process` 
 - An unknown name throws `NotFoundError` when the context is constructed.
 - A `type` other than `"none"` throws `TypeError` from the constructor.
 
-- `setSinkId` returns a promise.
+- `setSinkId` returns a promise. A device name is looked up off the realm thread, and `sinkId` changes when the promise resolves.
+- A call that finishes after a later one has selected a sink resolves and keeps the later sink.
 - `setSinkId("")` selects the default device.
 - `setSinkId({ type: "none" })` selects no device, and the same call again resolves.
 - An unknown device string rejects `NotFoundError` and leaves the previous sink.
@@ -3254,11 +3255,11 @@ A context that has already opened a device keeps that device; `setSinkId` change
 
 #### Audio output device listing
 
-`Yuzuko.audioOutputDevices()` is installed with the `audio` feature on the main global and in a dedicated worker, and it is absent from an `AudioWorklet` processor realm. It returns a new frozen array of host output-device names. `push` and other mutations throw `TypeError`.
+`Yuzuko.audioOutputDevices()` is installed with the `audio` feature on the main global and in a dedicated worker, and it is absent from an `AudioWorklet` processor realm. It returns a promise for a new frozen array of host output-device names. `push` and other mutations throw `TypeError`.
 
 Each name can be passed to `sinkId` or `setSinkId`. `""` is not included. An empty name from the host is omitted, and a repeated name is listed once. The default output device is listed by its own name even when the host enumeration leaves it out, as ALSA does with its `default` PCM.
 
-The call is synchronous. A failure to list the devices throws `NotSupportedError` with `The audio outputs could not be listed`.
+The devices are listed off the realm thread. A failure to list them rejects with `NotSupportedError` with `The audio outputs could not be listed`.
 
 #### Processing, listener, and panner nodes
 

@@ -33,44 +33,64 @@ fn install(scope: &mut v8::PinScope) {
 
 use yuzuko_core::define_function as define_fn;
 
+/// Lists the outputs on the job pool.
 fn audio_output_devices(
   scope: &mut v8::PinScope,
   _args: v8::FunctionCallbackArguments,
   mut ret: v8::ReturnValue,
 ) {
-  match output_devices_value(scope) {
-    Ok(value) => ret.set(value.into()),
+  let offloaded = yuzuko_core::offload(
+    scope,
+    playback::output_device_names,
+    |scope, resolver, result| {
+      let value = match result {
+        Ok(Ok(names)) => output_devices_value(scope, names),
+        _ => Err(unlisted()),
+      };
+      match value {
+        Ok(array) => {
+          let _ = resolver.resolve(scope, array.into());
+        }
+        Err(error) => {
+          let error = yuzuko_core::exception_value(
+            scope,
+            error,
+            yuzuko_core::DomFallback::Error,
+            yuzuko_core::StringFailure::Unwrap,
+          );
+          let _ = resolver.reject(scope, error);
+        }
+      }
+    },
+  );
+  match offloaded {
+    Ok(promise) => {
+      let promise = v8::Local::new(scope, promise.0);
+      ret.set(promise);
+    }
     Err(error) => OpException::throw(error, scope),
   }
 }
 
+fn unlisted() -> OpError {
+  OpError::dom("NotSupportedError", "The audio outputs could not be listed")
+}
+
 fn output_devices_value<'s>(
   scope: &mut v8::PinScope<'s, '_>,
+  names: Vec<String>,
 ) -> Result<v8::Local<'s, v8::Array>, OpError> {
-  let names = playback::output_device_names().map_err(|_| {
-    OpError::dom("NotSupportedError", "The audio outputs could not be listed")
-  })?;
-  let length = i32::try_from(names.len()).map_err(|_| {
-    OpError::dom("NotSupportedError", "The audio outputs could not be listed")
-  })?;
+  let length = i32::try_from(names.len()).map_err(|_| unlisted())?;
   let array = v8::Array::new(scope, length);
   for (index, name) in names.into_iter().enumerate() {
     let Some(text) = v8::String::new(scope, &name) else {
-      return Err(OpError::dom(
-        "NotSupportedError",
-        "The audio outputs could not be listed",
-      ));
+      return Err(unlisted());
     };
-    let index = u32::try_from(index).map_err(|_| {
-      OpError::dom("NotSupportedError", "The audio outputs could not be listed")
-    })?;
+    let index = u32::try_from(index).map_err(|_| unlisted())?;
     if yuzuko_core::define_element(scope, array.into(), index, text.into())
       != Some(true)
     {
-      return Err(OpError::dom(
-        "NotSupportedError",
-        "The audio outputs could not be listed",
-      ));
+      return Err(unlisted());
     }
   }
   yuzuko_core::freeze(scope, array.into());

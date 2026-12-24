@@ -1415,7 +1415,7 @@ IME is disabled by default. `setImeAllowed` and `setCompositionCaret` are `Windo
 - Assigning an unrecognized `BiquadFilterNode` `type` or `WaveShaperNode` `oversample` leaves the previous value.
 - Web IDL would throw `TypeError` for those assignments.
 - A constructor dictionary still throws `TypeError`.
-- `Yuzuko.audioOutputDevices` lists the host output names `sinkId` accepts, plus the default output device's name when the host does not enumerate it (the ALSA `default` PCM on Linux).
+- `Yuzuko.audioOutputDevices` returns a promise for the host output names `sinkId` accepts, plus the default output device's name when the host does not enumerate it (the ALSA `default` PCM on Linux).
 - `MessagePort.postMessage` shares a `SharedArrayBuffer` with a same-agent peer even when the page is not cross-origin isolated.
 - `structuredClone` and `processorOptions` still reject it.
 - `MediaStreamAudioSourceNode` and `MediaStreamAudioDestinationNode` share a pipe of planar `f32` samples.
