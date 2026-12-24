@@ -3,6 +3,7 @@
 
 use std::cell::Cell;
 use std::cell::RefCell;
+use std::sync::Arc;
 
 use yuzuko_core::op::Js;
 use yuzuko_core::op::OpError;
@@ -13,11 +14,13 @@ use yuzuko_macros::op;
 
 use crate::blob::Blob;
 use crate::blob::BlobSource;
+use crate::blob::BlobUrlLease;
 use crate::http::fetch::Extracted;
 use crate::http::fetch::Headers;
 use crate::http::fetch::extract_body;
 use crate::http::fetch::read_header_init;
 use crate::js_buffers;
+use crate::lease_blob_url;
 use crate::stream::StreamBody;
 use crate::util::{reject, resolve, string_value};
 
@@ -28,6 +31,8 @@ pub struct Prepared {
   pub body: BlobSource,
   pub redirect: String,
   pub signal: Option<v8::Global<v8::Object>>,
+  /// Keeps the bytes of a `blob:` URL from the time the request was made.
+  pub blob: Option<Arc<BlobUrlLease>>,
 }
 
 pub struct Request {
@@ -42,6 +47,7 @@ pub struct Request {
   consumed: Cell<bool>,
   mime: String,
   signal: RefCell<Option<v8::TracedReference<v8::Object>>>,
+  blob: Option<Arc<BlobUrlLease>>,
 }
 
 unsafe impl v8::cppgc::GarbageCollected for Request {
@@ -178,6 +184,7 @@ impl Request {
       consumed: Cell::new(false),
       mime: self.mime.clone(),
       signal: RefCell::new(None),
+      blob: self.blob.clone(),
     };
     let object = unsafe { yuzuko_core::op::wrap_instance(scope, request) };
     let host = unsafe { host_ref::<Request>(scope, object) }.unwrap();
@@ -469,6 +476,7 @@ pub fn prepare_fetch(
     body,
     redirect: built.request.redirect,
     signal,
+    blob: built.request.blob,
   })
 }
 
@@ -604,6 +612,11 @@ fn build(
   };
   let signal = request_signal(scope, init_object, source.as_ref())?;
   let (header_object, mime) = guarded_headers(scope, pairs, content_type)?;
+  let blob = match source.as_ref() {
+    Some(source) => source.blob.clone(),
+    None if url.starts_with("blob:") => lease_blob_url(&url).map(Arc::new),
+    None => None,
+  };
   let request = Request {
     method,
     url,
@@ -619,6 +632,7 @@ fn build(
     consumed: Cell::new(false),
     mime,
     signal: RefCell::new(Some(traced(scope, v8::Local::new(scope, &signal)))),
+    blob,
   };
   if let Some(stream) = stream_body {
     request.cache_stream(scope, stream);
@@ -649,6 +663,7 @@ struct SourceSnap {
   stream: Option<v8::Global<v8::Object>>,
   headers: Vec<(String, String)>,
   signal: Option<v8::Global<v8::Object>>,
+  blob: Option<Arc<BlobUrlLease>>,
 }
 
 fn snapshot_source(
@@ -681,6 +696,7 @@ fn snapshot_source(
     }),
     headers,
     signal,
+    blob: request.blob.clone(),
   }))
 }
 

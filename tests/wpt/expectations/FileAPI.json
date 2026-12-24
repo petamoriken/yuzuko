@@ -340,25 +340,12 @@
       "Reloading a blob URL succeeds."
     ]
   },
-  "FileAPI/url/url-with-fetch.any.js": {
-    "expectedFailures": [
-      "Revoke blob URL after creating Request, then clone Request, will fetch",
-      "Revoke blob URL after creating Request, will fetch",
-      "fetch with a fragment should succeed",
-      "fetch with method \"CUSTOM\" should fail",
-      "fetch with method \"DELETE\" should fail",
-      "fetch with method \"HEAD\" should fail",
-      "fetch with method \"OPTIONS\" should fail",
-      "fetch with method \"POST\" should fail",
-      "fetch with method \"PUT\" should fail"
-    ]
-  },
+  "FileAPI/url/url-with-fetch.any.js": true,
   "FileAPI/url/url-with-xhr.any.js": {
     "expectedFailures": [
       "Blob URLs can be used in XHR",
       "Only exact matches should revoke URLs, using XHR",
       "Revoke blob URL after open(), will fetch",
-      "XHR should return Content-Type from Blob",
       "XHR with a fragment should succeed"
     ]
   },

@@ -79,6 +79,7 @@ static BLOB_URL_COUNTER: AtomicU64 = AtomicU64::new(1);
 ///
 /// `revokeObjectURL` hides the URL from new lookups immediately. This lease
 /// keeps the bytes until the use ends, then drops a revoked entry.
+#[derive(Debug)]
 pub struct BlobUrlLease {
   url: String,
 }
@@ -89,6 +90,17 @@ impl BlobUrlLease {
     urls
       .get(&self.url)
       .map(|entry| (entry.source.clone(), entry.mime.clone()))
+  }
+}
+
+/// The `Content-Type` a `data:` or live `blob:` URL carries. `None` when the
+/// URL has another scheme or names nothing.
+pub fn local_url_type(url: &str) -> Option<String> {
+  let parsed = url::Url::parse(url).ok()?;
+  match parsed.scheme() {
+    "data" => crate::text::mime::data_url(&parsed).map(|(_, mime)| mime),
+    "blob" => lease_blob_url(url)?.source().map(|(_, mime)| mime),
+    _ => None,
   }
 }
 
@@ -130,9 +142,11 @@ pub fn create_object_url(
   Ok(url)
 }
 
-/// Resolve `url` for a new use. A revoked URL does not lease.
+/// Resolve `url` for a new use. A revoked URL does not lease. A fragment is
+/// not part of the lookup; `revokeObjectURL` still wants the exact URL.
 pub fn lease_blob_url(url: &str) -> Option<BlobUrlLease> {
   let key = blob_url_key(url)?;
+  let key = key.split('#').next().unwrap_or_default().to_string();
   let mut urls = BLOB_URLS.lock().expect("blob urls");
   let entry = urls.get_mut(&key)?;
   if entry.revoked {

@@ -190,12 +190,17 @@ impl TextDecoder {
     }
     self.do_not_flush.set(stream);
     if self.fatal {
-      return fatal_decode(
+      let decoded = fatal_decode(
         &mut self.decoder.borrow_mut(),
         &mut self.pending.borrow_mut(),
         &bytes,
         stream,
       );
+      // An error ends the stream, so the next call starts over.
+      if decoded.is_err() {
+        self.do_not_flush.set(false);
+      }
+      return decoded;
     }
     let mut output = String::new();
     // `decode_to_string` writes into the string's spare capacity.

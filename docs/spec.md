@@ -3985,7 +3985,7 @@ A worker URL whose host is `127.0.0.1`, `localhost`, or `web-platform.test` is t
 
 A missing grant does not run the script, and the owner's error event message is `NotCapable: Requires read access to "<path>", run again with the --allow-read flag`. The constructor does not throw that exception.
 
-`importScripts` loads `file:`, `data:`, and `blob:` the same way. A `file:` `importScripts` load requires the same read and throws `NotCapable`. `data:` and `blob:` scripts are not a read check.
+`importScripts` loads `file:`, `data:`, and `blob:` the same way. A `data:` or `blob:` script whose MIME type is not JavaScript throws `NetworkError`. A `file:` `importScripts` load requires the same read and throws `NotCapable`. `data:` and `blob:` scripts are not a read check.
 
 An `http:` or `https:` `importScripts` argument is fetched, and each redirect is checked again before the next connection. A denied hop throws `NotCapable`.
 

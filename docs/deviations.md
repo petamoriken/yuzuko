@@ -1239,7 +1239,6 @@ IME is disabled by default. `setImeAllowed` and `setCompositionCaret` are `Windo
 - A synchronous network error throws `NetworkError` and a synchronous timeout throws `TimeoutError`, with no event.
 - This realm is not a `Window`, so a synchronous request does not throw `InvalidAccessError`.
 - An XML response with no charset is decoded as UTF-8, with no encoding prescan.
-- A `blob:` URL is not loaded. A synchronous `send` throws, and an asynchronous one dispatches `error`.
 
 ### Fetch posture
 

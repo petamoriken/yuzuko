@@ -328,6 +328,20 @@ fn import_scripts(
         return;
       }
     };
+    // A `data:` or `blob:` script needs a JavaScript MIME type, as a
+    // fetched one does. An unknown blob URL fails in the load below.
+    if (url.starts_with("data:") || url.starts_with("blob:"))
+      && let Some(mime) = yuzuko_winter::local_url_type(&url)
+      && !yuzuko_winter::is_javascript_mime(&mime)
+    {
+      throw_script(
+        scope,
+        ScriptError::Network(format!(
+          "The worker script MIME type is not JavaScript: {mime}"
+        )),
+      );
+      return;
+    }
     let captured = if url.starts_with("blob:") {
       Some(
         load_worker_source(&url, sandbox.as_deref())

@@ -22,7 +22,6 @@ use yuzuko_macros::op;
 
 use crate::blob::Blob;
 use crate::js_buffers;
-use crate::lease_blob_url;
 use crate::stream::StreamBody;
 use crate::util::iterator_result;
 
@@ -57,14 +56,14 @@ pub(crate) fn clear_pending_resources() {
 
 static NEXT_ABORT: AtomicU64 = AtomicU64::new(1);
 
-struct Loaded {
-  source: crate::blob::BlobSource,
-  mime: String,
+pub(super) struct Loaded {
+  pub(super) source: crate::blob::BlobSource,
+  pub(super) mime: String,
   url: String,
-  status: u16,
-  status_text: &'static str,
+  pub(super) status: u16,
+  pub(super) status_text: &'static str,
   content_length: Option<u64>,
-  content_range: Option<String>,
+  pub(super) content_range: Option<String>,
   /// Range responses include `Content-Type` even when the blob type is empty.
   force_type: bool,
 }
@@ -1490,11 +1489,10 @@ fn start_fetch<'s>(
     "http" | "https" => spawn_http(scope, url, args),
     "file" => spawn_file(scope, url),
     "blob" => {
-      let headers = match blob_init_headers(scope, args) {
-        Ok(headers) => headers,
-        Err(error) => return rejected(scope, error),
-      };
-      load_blob(scope, &url, &headers)
+      match crate::http::request::prepare_fetch(scope, args.get(0), init) {
+        Ok(request) => dispatch_prepared(scope, request),
+        Err(error) => rejected(scope, op_to_reject(error)),
+      }
     }
     "data" => spawn_data(scope, url),
     // `about:` is a network error for fetch. The fetch tests expect TypeError.
@@ -1504,30 +1502,6 @@ fn start_fetch<'s>(
     ),
     _ => unsupported_scheme(scope),
   }
-}
-
-fn blob_init_headers(
-  scope: &mut v8::PinScope,
-  args: &v8::FunctionCallbackArguments,
-) -> Result<Vec<(String, String)>, Reject> {
-  if args.length() < 2 {
-    return Ok(Vec::new());
-  }
-  let init = args.get(1);
-  if init.is_null_or_undefined() {
-    return Ok(Vec::new());
-  }
-  let Ok(object) = v8::Local::<v8::Object>::try_from(init) else {
-    return Ok(Vec::new());
-  };
-  let Some(headers) = http_property(scope, object, "headers")? else {
-    return Ok(Vec::new());
-  };
-  read_header_init(scope, Some(headers)).map_err(|error| match error {
-    OpError::Type(message) | OpError::Range(message) => Reject::Type(message),
-    OpError::Dom { message, .. } => Reject::Type(message),
-    OpError::Thrown(_) => Reject::Type("The headers are invalid".to_string()),
-  })
 }
 
 fn unsupported_scheme<'s>(
@@ -2235,33 +2209,34 @@ fn spawn_file<'s>(
 fn load_blob<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   url: &url::Url,
-  headers: &[(String, String)],
+  prepared: &crate::http::request::Prepared,
 ) -> v8::Local<'s, v8::Value> {
-  let href = url.to_string();
-  let Some(lease) = lease_blob_url(&href) else {
+  // Only `GET` reads a blob URL.
+  if prepared.method != "GET" {
+    return rejected(scope, Reject::Type("Failed to fetch".to_string()));
+  }
+  let Some((source, mime)) =
+    prepared.blob.as_ref().and_then(|lease| lease.source())
+  else {
     return rejected(
       scope,
       Reject::Type("The blob URL is unknown".to_string()),
     );
   };
-  let Some((source, mime)) = lease.source() else {
-    return rejected(
-      scope,
-      Reject::Type("The blob URL is unknown".to_string()),
-    );
-  };
-  drop(lease);
-  let loaded = match ranged_blob(source, mime, href, headers) {
-    Ok(loaded) => loaded,
-    Err(()) => {
-      return rejected(scope, Reject::Type("Failed to fetch".to_string()));
-    }
-  };
+  let mut url = url.clone();
+  url.set_fragment(None);
+  let loaded =
+    match ranged_blob(source, mime, url.to_string(), &prepared.headers) {
+      Ok(loaded) => loaded,
+      Err(()) => {
+        return rejected(scope, Reject::Type("Failed to fetch".to_string()));
+      }
+    };
   promise_task(scope, move || Ok(loaded))
 }
 
 /// `Err` is a network error from an unsatisfiable or unparsable `Range`.
-fn ranged_blob(
+pub(super) fn ranged_blob(
   source: crate::blob::BlobSource,
   mime: String,
   url: String,
@@ -2573,7 +2548,7 @@ fn dispatch_prepared<'s>(
   match url.scheme() {
     "http" | "https" => spawn_prepared_http(scope, prepared, url),
     "file" => spawn_file(scope, url),
-    "blob" => load_blob(scope, &url, &prepared.headers),
+    "blob" => load_blob(scope, &url, &prepared),
     "data" => spawn_data(scope, url),
     _ => unsupported_scheme(scope),
   }

@@ -16,6 +16,9 @@
 //! done.
 
 use crate::blob::BlobSource;
+use crate::blob::BlobUrlLease;
+use crate::http::fetch::ranged_blob;
+use crate::lease_blob_url;
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -93,6 +96,8 @@ pub struct XhrState {
   status_code: Cell<u16>,
   method: RefCell<String>,
   url: RefCell<url::Url>,
+  /// Keeps the bytes of a `blob:` URL from `open`.
+  blob: RefCell<Option<Arc<BlobUrlLease>>>,
   status_text: RefCell<String>,
   headers: RefCell<Vec<(String, String)>>,
   response_headers: RefCell<Vec<(String, String)>>,
@@ -136,6 +141,7 @@ impl XhrState {
       status_code: Cell::new(0),
       method: RefCell::new("GET".to_string()),
       url: RefCell::new(url::Url::parse("data:,").expect("data url")),
+      blob: RefCell::new(None),
       status_text: RefCell::new(String::new()),
       headers: RefCell::new(Vec::new()),
       response_headers: RefCell::new(Vec::new()),
@@ -195,6 +201,9 @@ impl XhrState {
     let mut url = parse_xhr_url(url)?;
     apply_userinfo(&mut url, username, password);
     *self.method.borrow_mut() = method;
+    *self.blob.borrow_mut() = (url.scheme() == "blob")
+      .then(|| lease_blob_url(url.as_str()).map(Arc::new))
+      .flatten();
     *self.url.borrow_mut() = url;
     self.headers.borrow_mut().clear();
     self.sent.set(false);
@@ -285,7 +294,9 @@ impl XhrState {
     let mut headers = self.headers.borrow().clone();
     attach_authorization(&mut headers, &url);
     let cancel = Arc::new(AtomicBool::new(false));
+    let blob = (url.scheme() == "blob").then(|| self.blob.borrow().clone());
     let request = XhrRequest {
+      blob,
       method,
       url: without_credentials(&url),
       headers,
@@ -858,6 +869,9 @@ pub struct XhrRequest {
   cancel: Arc<AtomicBool>,
   started: Instant,
   fetch_start: f64,
+  /// Set for a `blob:` URL, which is read here rather than over the network.
+  /// The inner value is absent when `open` found no such URL.
+  blob: Option<Option<Arc<BlobUrlLease>>>,
 }
 
 /// What [`XhrRequest::run`] loaded.
@@ -892,9 +906,63 @@ enum BodyStop {
 }
 
 impl XhrRequest {
+  /// Reads a `blob:` URL. Only `GET` reads one.
+  fn run_blob(self, lease: Option<&BlobUrlLease>) -> XhrOutcome {
+    let failed = || {
+      XhrOutcome(Outcome::Failed(HttpFailure::Network(
+        "The blob URL could not be read".to_string(),
+      )))
+    };
+    if self.method != "GET" {
+      return failed();
+    }
+    let Some((source, mime)) = lease.and_then(BlobUrlLease::source) else {
+      return failed();
+    };
+    let Ok(loaded) = ranged_blob(source, mime, self.url.clone(), &self.headers)
+    else {
+      return failed();
+    };
+    let Ok(body) = loaded.source.read_all() else {
+      return failed();
+    };
+    let elapsed = self.started.elapsed().as_secs_f64() * 1000.0;
+    let decoded = body.len() as u64;
+    let mut headers = vec![("content-length".to_string(), decoded.to_string())];
+    if !loaded.mime.is_empty() || loaded.content_range.is_some() {
+      headers.push(("content-type".to_string(), loaded.mime.clone()));
+    }
+    if let Some(range) = loaded.content_range {
+      headers.push(("content-range".to_string(), range));
+    }
+    XhrOutcome(Outcome::Response(Box::new(LoadedResponse {
+      resource: XhrResource {
+        name: self.url,
+        fetch_start: self.fetch_start,
+        response_start: elapsed,
+        response_end: elapsed,
+        protocol: String::new(),
+        status: loaded.status,
+        content_type: crate::mime_essence(&loaded.mime).unwrap_or_default(),
+        decoded_body_size: decoded,
+        encoded_body_size: decoded,
+      },
+      head: ResponseHead {
+        status: loaded.status,
+        status_text: loaded.status_text.to_string(),
+        headers,
+      },
+      body,
+      failed: false,
+    })))
+  }
+
   /// Blocks until the response ends, the XHR timeout elapses, or the request
   /// is cancelled.
-  pub fn run(self) -> XhrOutcome {
+  pub fn run(mut self) -> XhrOutcome {
+    if let Some(lease) = self.blob.take() {
+      return self.run_blob(lease.as_deref());
+    }
     let _guard = TimeoutGuard::arm(&self.timeout, self.started, &self.cancel);
     let since_send = || self.started.elapsed().as_secs_f64() * 1000.0;
     // A file-backed body is read here, off the realm thread when the request

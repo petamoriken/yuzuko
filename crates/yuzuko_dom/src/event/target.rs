@@ -731,11 +731,19 @@ fn call_listener(
       if let Ok(function) = v8::Local::<v8::Function>::try_from(callback) {
         function.call(tc, target.into(), &[event.into()]).is_some()
       } else if let Ok(object) = v8::Local::<v8::Object>::try_from(callback) {
-        object
-          .get(tc, key(tc, "handleEvent").into())
-          .and_then(|method| v8::Local::<v8::Function>::try_from(method).ok())
-          .and_then(|method| method.call(tc, object.into(), &[event.into()]))
-          .is_some()
+        match object.get(tc, key(tc, "handleEvent").into()) {
+          Some(method) => match v8::Local::<v8::Function>::try_from(method) {
+            Ok(method) => {
+              method.call(tc, object.into(), &[event.into()]).is_some()
+            }
+            Err(_) => {
+              yuzuko_core::throw_type(tc, "handleEvent is not a function");
+              false
+            }
+          },
+          // The getter threw.
+          None => false,
+        }
       } else {
         true
       };
