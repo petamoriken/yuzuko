@@ -14153,8 +14153,7 @@ interface EncapsulatedKey {
  * low-level cryptographic functions. Available only in secure contexts.
  *
  * An operation rejects `NotSupportedError` when the algorithm, hash, curve, or
- * key format is not implemented. HKDF, PBKDF2, Argon2, cSHAKE, TurboSHAKE, and
- * KangarooTwelve are not implemented.
+ * key format is not implemented.
  *
  * @throws {@link TypeError} Illegal constructor.
  *
@@ -14170,8 +14169,11 @@ interface SubtleCrypto {
    *
    * @throws {@link DOMException} `NotSupportedError` when the digest is not
    * SHA-1, SHA-256, SHA-384, SHA-512, SHA3-256, SHA3-384, SHA3-512, SHAKE128,
-   * or SHAKE256. SHAKE requires `outputLength`. cSHAKE, TurboSHAKE, and
-   * KangarooTwelve throw `NotSupportedError`.
+   * SHAKE256, cSHAKE128, cSHAKE256, TurboSHAKE128, TurboSHAKE256, KT128, or
+   * KT256, and for a cSHAKE `outputLength` that is not a multiple of 8. SHAKE,
+   * cSHAKE, TurboSHAKE, and KangarooTwelve require `outputLength` in bits.
+   * cSHAKE takes `functionName` and `customization`, TurboSHAKE takes
+   * `domainSeparation`, and KangarooTwelve takes `customization`.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/SubtleCrypto/digest)
    */

@@ -41,6 +41,7 @@ use super::reject_unknown_usages;
 use super::rsa_crypto_key;
 use super::rsa_error;
 use super::secret_key;
+use super::xof;
 use crate::util::string_value;
 
 fn modern_error(error: modern::ModernError) -> OpError {
@@ -53,6 +54,19 @@ pub(crate) fn is_sha3(name: &str) -> bool {
 
 pub(crate) fn is_shake(name: &str) -> bool {
   matches!(name, "SHAKE128" | "SHAKE256")
+}
+
+/// A digest with a caller-chosen output length beyond SHAKE.
+pub(crate) fn is_xof(name: &str) -> bool {
+  matches!(
+    name,
+    "cSHAKE128"
+      | "cSHAKE256"
+      | "TurboSHAKE128"
+      | "TurboSHAKE256"
+      | "KT128"
+      | "KT256"
+  )
 }
 
 pub(crate) fn is_kmac(name: &str) -> bool {
@@ -89,6 +103,12 @@ pub(crate) fn canonical(lower: &str) -> Option<&'static str> {
     "sha3-512" => "SHA3-512",
     "shake128" => "SHAKE128",
     "shake256" => "SHAKE256",
+    "cshake128" => "cSHAKE128",
+    "cshake256" => "cSHAKE256",
+    "turboshake128" => "TurboSHAKE128",
+    "turboshake256" => "TurboSHAKE256",
+    "kt128" => "KT128",
+    "kt256" => "KT256",
     "kmac128" => "KMAC128",
     "kmac256" => "KMAC256",
     "aes-ocb" => "AES-OCB",
@@ -178,11 +198,107 @@ pub(crate) fn digest(
       modern::shake(&name, &bytes, length).map_err(modern_error)
     });
   }
+  if is_xof(name) {
+    return xof_digest(scope, algorithm, name, data);
+  }
   let bytes = buffer(scope, data)?;
   let name = name.to_string();
   task::run(task::large(&bytes), move || {
     modern::sha3(&name, &bytes).map_err(modern_error)
   })
+}
+
+enum Xof {
+  CShake {
+    function_name: Vec<u8>,
+    customization: Vec<u8>,
+  },
+  Turbo {
+    domain: u8,
+  },
+  Kangaroo {
+    customization: Vec<u8>,
+  },
+}
+
+/// Reads the members of `CShakeParams`, `TurboShakeParams`, or
+/// `KangarooTwelveParams`, and returns them with the output length in bytes.
+fn xof_params(
+  scope: &mut v8::PinScope,
+  algorithm: Local<v8::Value>,
+  name: &str,
+) -> Result<(Xof, usize), OpError> {
+  if name.starts_with("cSHAKE") {
+    let customization =
+      optional_algorithm_bytes(scope, algorithm, "customization")?;
+    let function_name =
+      optional_algorithm_bytes(scope, algorithm, "functionName")?;
+    let bits = output_bits(scope, algorithm)?;
+    if !bits.is_multiple_of(8) {
+      return Err(OpError::dom(
+        "NotSupportedError",
+        "The output length is not a multiple of 8",
+      ));
+    }
+    let params = Xof::CShake {
+      function_name,
+      customization,
+    };
+    return Ok((params, (bits / 8) as usize));
+  }
+  if name.starts_with("TurboSHAKE") {
+    let domain = match algorithm_number(scope, algorithm, "domainSeparation") {
+      Some(number) => enforce_octet(number, "domainSeparation")?,
+      None => 0x1f,
+    };
+    let length = shake_length(scope, algorithm)?;
+    let domain = u8::try_from(domain)
+      .ok()
+      .filter(|domain| (0x01..=0x7f).contains(domain))
+      .ok_or_else(|| {
+        OpError::dom("OperationError", "The domain separation is invalid")
+      })?;
+    return Ok((Xof::Turbo { domain }, length));
+  }
+  let customization =
+    optional_algorithm_bytes(scope, algorithm, "customization")?;
+  let length = shake_length(scope, algorithm)?;
+  Ok((Xof::Kangaroo { customization }, length))
+}
+
+fn xof_digest(
+  scope: &mut v8::PinScope,
+  algorithm: Local<v8::Value>,
+  name: &str,
+  data: Local<v8::Value>,
+) -> Result<Task<Vec<u8>>, OpError> {
+  let (params, length) = xof_params(scope, algorithm, name)?;
+  let bytes = buffer(scope, data)?;
+  let bits = if name.ends_with("128") { 128 } else { 256 };
+  // A short input can still ask for a long output.
+  let large = task::large(&bytes) || length > 64 * 1024;
+  task::run(large, move || {
+    Ok(match params {
+      Xof::CShake {
+        function_name,
+        customization,
+      } => xof::cshake(bits, &bytes, &function_name, &customization, length),
+      Xof::Turbo { domain } => xof::turboshake(bits, &bytes, domain, length),
+      Xof::Kangaroo { customization } => {
+        xof::kangaroo_twelve(bits, &bytes, &customization, length)
+      }
+    })
+  })
+}
+
+fn output_bits(
+  scope: &mut v8::PinScope,
+  algorithm: Local<v8::Value>,
+) -> Result<u32, OpError> {
+  let Some(number) = algorithm_number(scope, algorithm, "outputLength") else {
+    return Err(OpError::type_("outputLength is required"));
+  };
+  enforce_unsigned_long(number, "outputLength")
 }
 
 fn shake_length(
@@ -1373,6 +1489,7 @@ fn is_digest(name: &str) -> bool {
   matches!(name, "SHA-1" | "SHA-256" | "SHA-384" | "SHA-512")
     || is_sha3(name)
     || is_shake(name)
+    || is_xof(name)
 }
 
 fn can_generate(name: &str) -> bool {
@@ -1588,6 +1705,12 @@ fn present_fields_ok(
   if is_shake(name)
     && let Some(number) = algorithm_number(scope, algorithm, "outputLength")
     && output_bytes(number).is_err()
+  {
+    return false;
+  }
+  if is_xof(name)
+    && member_present(scope, algorithm, "outputLength")
+    && xof_params(scope, algorithm, name).is_err()
   {
     return false;
   }

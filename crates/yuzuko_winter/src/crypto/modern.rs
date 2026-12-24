@@ -50,8 +50,9 @@ fn random(len: usize) -> Result<Vec<u8>, ModernError> {
   Ok(bytes)
 }
 
-fn permute(state: &mut [u64; 25]) {
-  keccak::Keccak::new().with_f1600(|permute| permute(state));
+/// The last `ROUNDS` rounds of Keccak-f[1600].
+fn permute<const ROUNDS: usize>(state: &mut [u64; 25]) {
+  keccak::Keccak::new().with_p1600::<ROUNDS>(|permute| permute(state));
 }
 
 fn xor_byte(state: &mut [u64; 25], index: usize, byte: u8) {
@@ -62,14 +63,19 @@ fn xor_byte(state: &mut [u64; 25], index: usize, byte: u8) {
 
 /// Keccak sponge. `delim` is the domain byte (SHA-3 `0x06`, SHAKE `0x1f`,
 /// cSHAKE `0x04`). The rate is in bytes.
-fn sponge(rate: usize, delim: u8, input: &[u8], out_len: usize) -> Vec<u8> {
+pub(super) fn sponge<const ROUNDS: usize>(
+  rate: usize,
+  delim: u8,
+  input: &[u8],
+  out_len: usize,
+) -> Vec<u8> {
   let mut state = [0u64; 25];
   let mut offset = 0;
   while offset + rate <= input.len() {
     for index in 0..rate {
       xor_byte(&mut state, index, input[offset + index]);
     }
-    permute(&mut state);
+    permute::<ROUNDS>(&mut state);
     offset += rate;
   }
   let rest = &input[offset..];
@@ -80,7 +86,7 @@ fn sponge(rate: usize, delim: u8, input: &[u8], out_len: usize) -> Vec<u8> {
   // block already ends on the last rate byte.
   xor_byte(&mut state, rest.len(), delim);
   xor_byte(&mut state, rate - 1, 0x80);
-  permute(&mut state);
+  permute::<ROUNDS>(&mut state);
 
   let mut out = vec![0u8; out_len];
   let mut produced = 0;
@@ -93,7 +99,7 @@ fn sponge(rate: usize, delim: u8, input: &[u8], out_len: usize) -> Vec<u8> {
     }
     produced += take;
     if produced < out_len {
-      permute(&mut state);
+      permute::<ROUNDS>(&mut state);
     }
   }
   out
@@ -129,7 +135,7 @@ pub(crate) fn shake(
       ));
     }
   };
-  Ok(sponge(rate, 0x1f, data, out_len))
+  Ok(sponge::<24>(rate, 0x1f, data, out_len))
 }
 
 fn left_encode(value: usize) -> Vec<u8> {
@@ -160,13 +166,13 @@ fn right_encode(value: usize) -> Vec<u8> {
   out
 }
 
-fn encode_string(bytes: &[u8]) -> Vec<u8> {
+pub(super) fn encode_string(bytes: &[u8]) -> Vec<u8> {
   let mut out = left_encode(bytes.len().saturating_mul(8));
   out.extend_from_slice(bytes);
   out
 }
 
-fn bytepad(encoded: &[u8], width: usize) -> Vec<u8> {
+pub(super) fn bytepad(encoded: &[u8], width: usize) -> Vec<u8> {
   let mut out = left_encode(width);
   out.extend_from_slice(encoded);
   let remainder = out.len() % width;
@@ -202,7 +208,7 @@ pub(crate) fn kmac(
   input.extend(bytepad(&encode_string(key), rate));
   input.extend_from_slice(data);
   input.extend(right_encode(out_len.saturating_mul(8)));
-  Ok(sponge(rate, 0x04, &input, out_len))
+  Ok(sponge::<24>(rate, 0x04, &input, out_len))
 }
 
 macro_rules! ocb_go {
@@ -1120,7 +1126,7 @@ fn expand(spec: &HybridSpec, seed: &[u8]) -> Result<Expanded, ModernError> {
   if seed.len() != 32 {
     return Err(ModernError::Data("The hybrid seed must be 32 bytes"));
   }
-  let full = sponge(136, 0x1f, seed, 64 + spec.nseed_t);
+  let full = sponge::<24>(136, 0x1f, seed, 64 + spec.nseed_t);
   let mut pq = [0u8; 64];
   pq.copy_from_slice(&full[..64]);
   let (trad, ek_t) = traditional(spec, &full[64..])?;

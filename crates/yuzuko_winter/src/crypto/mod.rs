@@ -1,8 +1,8 @@
 //! `crypto` and `SubtleCrypto` for digest, HMAC, AES-GCM, AES-CBC, AES-CTR,
 //! AES-KW, AES-OCB, ChaCha20-Poly1305, HKDF, PBKDF2, Argon2, KMAC,
 //! RSASSA-PKCS1-v1_5, RSA-PSS, RSA-OAEP, ECDSA, ECDH, Ed25519, Ed448, X25519,
-//! X448, ML-KEM, ML-DSA, SLH-DSA-SHA2-128f, and the hybrid KEMs. SHA-3 and
-//! SHAKE are digests. cSHAKE, TurboSHAKE, and KangarooTwelve stay unsupported.
+//! X448, ML-KEM, ML-DSA, SLH-DSA-SHA2-128f, and the hybrid KEMs. SHA-3, SHAKE,
+//! cSHAKE, TurboSHAKE, and KangarooTwelve are digests.
 
 #![allow(clippy::too_many_arguments)]
 
@@ -12,6 +12,7 @@ pub(crate) mod modern_api;
 pub(crate) mod okp_key;
 pub(crate) mod rsa_key;
 mod task;
+mod xof;
 
 use std::cell::RefCell;
 use task::Task;
@@ -680,7 +681,10 @@ fn digest_bytes(
   data: v8::Local<v8::Value>,
 ) -> Result<Task<Vec<u8>>, OpError> {
   let name = algorithm_name(scope, algorithm)?;
-  if modern_api::is_sha3(&name) || modern_api::is_shake(&name) {
+  if modern_api::is_sha3(&name)
+    || modern_api::is_shake(&name)
+    || modern_api::is_xof(&name)
+  {
     return modern_api::digest(scope, algorithm, &name, data);
   }
   let bytes = buffer(scope, data)?;

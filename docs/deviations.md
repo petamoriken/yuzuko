@@ -1947,8 +1947,9 @@ There is no cron instrumentation, no gRPC exporter, and no HTTP/2 export. `telem
 
 ### SubtleCrypto algorithms
 
-- SHA3-256, SHA3-384, SHA3-512, SHAKE128, SHAKE256, KMAC128, KMAC256, Argon2d, Argon2i, Argon2id, AES-OCB, ChaCha20-Poly1305, ML-KEM-512, ML-KEM-768, ML-KEM-1024, ML-DSA-44, ML-DSA-65, ML-DSA-87, SLH-DSA-SHA2-128f, MLKEM768-P256, MLKEM768-X25519, and MLKEM1024-P384 are implemented, as are Ed448 and X448.
-- cSHAKE128, cSHAKE256, TurboSHAKE128, TurboSHAKE256, KangarooTwelve, and every SLH-DSA parameter set other than SLH-DSA-SHA2-128f throw `NotSupportedError`.
+- SHA3-256, SHA3-384, SHA3-512, SHAKE128, SHAKE256, cSHAKE128, cSHAKE256, TurboSHAKE128, TurboSHAKE256, KT128, KT256, KMAC128, KMAC256, Argon2d, Argon2i, Argon2id, AES-OCB, ChaCha20-Poly1305, ML-KEM-512, ML-KEM-768, ML-KEM-1024, ML-DSA-44, ML-DSA-65, ML-DSA-87, SLH-DSA-SHA2-128f, MLKEM768-P256, MLKEM768-X25519, and MLKEM1024-P384 are implemented, as are Ed448 and X448.
+- cSHAKE throws `NotSupportedError` for an `outputLength` that is not a multiple of 8.
+- Every SLH-DSA parameter set other than SLH-DSA-SHA2-128f throw `NotSupportedError`.
 - AES-OCB throws `OperationError` for a nonce shorter than 6 bytes and for a 16-byte nonce.
 - Argon2 throws `OperationError` when associated data is longer than 32 bytes, the salt is shorter than 8 bytes, or `memory` is more than 2097152 KiB (2 GiB).
 - `SubtleCrypto.supports` returns false for an unknown algorithm or operation and does not throw `NotSupportedError`.

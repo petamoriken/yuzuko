@@ -4063,7 +4063,7 @@ The realm includes:
 - `URLPattern`
 - `Crypto`, `CryptoKey`, `SubtleCrypto`, and `crypto`.
 
-  - Digests are SHA-1, SHA-256, SHA-384, SHA-512, SHA3-256, SHA3-384, SHA3-512, SHAKE128, and SHAKE256.
+  - Digests are SHA-1, SHA-256, SHA-384, SHA-512, SHA3-256, SHA3-384, SHA3-512, SHAKE128, SHAKE256, cSHAKE128, cSHAKE256, TurboSHAKE128, TurboSHAKE256, KT128, and KT256.
   - Signatures are HMAC, KMAC128, KMAC256, RSASSA-PKCS1-v1_5, RSA-PSS, ECDSA, Ed25519, Ed448, ML-DSA-44, ML-DSA-65, ML-DSA-87, and SLH-DSA-SHA2-128f.
   - Encryption and wrapping are RSA-OAEP, AES-GCM, AES-CBC, AES-CTR, AES-KW, AES-OCB, and ChaCha20-Poly1305.
   - Derivation is HKDF, PBKDF2, Argon2d, Argon2i, Argon2id, ECDH, X25519, and X448.
