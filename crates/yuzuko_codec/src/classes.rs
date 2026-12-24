@@ -1585,9 +1585,20 @@ struct QueuedAudioChunk {
   timestamp: f64,
 }
 
+/// A configuration that `configure` checked.
+struct AudioSetup {
+  codec: Option<AudioCodec>,
+  description: Vec<u8>,
+  rate: u32,
+  channels: u32,
+}
+
 enum AudioControl {
   Decode(QueuedAudioChunk),
   Flush(u64),
+  /// Outputs what the codec still holds before another one replaces it.
+  Drain,
+  Configure(AudioSetup),
 }
 
 #[repr(C)]
@@ -1692,6 +1703,23 @@ impl AudioDecoder {
   ) -> Result<(), OpError> {
     self.ensure_open()?;
     let checked = check_audio(scope, config)?;
+    // A getter of the config may have closed the decoder.
+    self.ensure_open()?;
+    let setup = AudioSetup {
+      codec: audio_codec(&checked.codec),
+      description: checked.description.clone().unwrap_or_default(),
+      rate: checked.rate,
+      channels: checked.channels,
+    };
+    // A configured decoder finishes the queued work first. `reset` drops it.
+    if self.state.get() == State::Configured {
+      let mut queue = self.queue.borrow_mut();
+      queue.push_back(AudioControl::Drain);
+      queue.push_back(AudioControl::Configure(setup));
+      drop(queue);
+      self.schedule(scope, this);
+      return Ok(());
+    }
     self.generation.set(self.generation.get().wrapping_add(1));
     self.abort_work(scope, this);
     if self.state.get() == State::Closed {
@@ -1699,7 +1727,7 @@ impl AudioDecoder {
     }
     self.close_error.borrow_mut().take();
     *self.worker.borrow_mut() = None;
-    let Some(codec) = audio_codec(&checked.codec) else {
+    let Some(codec) = setup.codec else {
       self.reject_config(
         scope,
         "NotSupportedError",
@@ -1707,31 +1735,10 @@ impl AudioDecoder {
       );
       return Ok(());
     };
-    let description = checked.description.clone().unwrap_or_default();
-    let Some(worker) = Worker::<AudioBackend>::start() else {
+    if !self.open(scope, this, codec, setup) {
       return Err(panicked());
-    };
+    }
     self.state.set(State::Configured);
-    // The codec opens on the worker. Later calls wait behind it.
-    self.busy.set(true);
-    self.scheduled.set(true);
-    let generation = self.generation.get();
-    let object = v8::Global::new(scope, this);
-    let (rate, channels) = (checked.rate, checked.channels);
-    worker.call(
-      move |backend| {
-        AudioBackend::open(codec, &description, rate, channels).map(|open| {
-          *backend = Some(open);
-        })
-      },
-      move |scope, result| {
-        let object = v8::Local::new(scope, &object);
-        if let Some(host) = unsafe { host_ref::<AudioDecoder>(scope, object) } {
-          host.get().opened(scope, object, generation, result);
-        }
-      },
-    );
-    *self.worker.borrow_mut() = Some(worker);
     Ok(())
   }
 
@@ -1850,6 +1857,45 @@ impl AudioDecoder {
     queue_config_error(scope, &self.error, name, &message);
   }
 
+  /// Opens `codec` on a new worker, and later messages wait behind it.
+  /// `false` when the thread could not start.
+  fn open(
+    &self,
+    scope: &mut v8::PinScope,
+    this: v8::Local<v8::Object>,
+    codec: AudioCodec,
+    setup: AudioSetup,
+  ) -> bool {
+    let Some(worker) = Worker::<AudioBackend>::start() else {
+      return false;
+    };
+    self.busy.set(true);
+    self.scheduled.set(true);
+    let generation = self.generation.get();
+    let object = v8::Global::new(scope, this);
+    worker.call(
+      move |backend| {
+        AudioBackend::open(
+          codec,
+          &setup.description,
+          setup.rate,
+          setup.channels,
+        )
+        .map(|open| {
+          *backend = Some(open);
+        })
+      },
+      move |scope, result| {
+        let object = v8::Local::new(scope, &object);
+        if let Some(host) = unsafe { host_ref::<AudioDecoder>(scope, object) } {
+          host.get().opened(scope, object, generation, result);
+        }
+      },
+    );
+    *self.worker.borrow_mut() = Some(worker);
+    true
+  }
+
   fn schedule(&self, scope: &mut v8::PinScope, this: v8::Local<v8::Object>) {
     if self.scheduled.get() {
       return;
@@ -1945,6 +1991,32 @@ impl AudioDecoder {
         AudioControl::Flush(id) => {
           if self.flush_live(id) {
             self.call(scope, this, Some(id), AudioBackend::flush);
+          }
+        }
+        AudioControl::Drain => {
+          self.call(scope, this, None, AudioBackend::flush);
+        }
+        AudioControl::Configure(setup) => {
+          let codec = setup.codec;
+          let failure = match codec {
+            Some(codec) => (!self.open(scope, this, codec, setup))
+              .then_some(("InvalidStateError", "The decoder panicked")),
+            None => Some((
+              "NotSupportedError",
+              "The codec configuration is not supported",
+            )),
+          };
+          if let Some((name, message)) = failure {
+            match dom_value(scope, name, message) {
+              Ok(value) => {
+                let value = v8::Global::new(scope, value);
+                self.fail_closed(scope, value, Some(this));
+              }
+              Err(_) => {
+                self.stop_pump();
+                self.shutdown();
+              }
+            }
           }
         }
       }

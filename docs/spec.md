@@ -3806,7 +3806,9 @@ On macOS a `VideoDecoder` that VideoToolbox decodes has no thread of its own, be
 
 `AudioDecoder` is an `EventTarget`. `decode` enqueues the chunk and returns before the decoder runs. `decodeQueueSize` is the number of enqueued chunks.
 
-It decreases when a chunk is taken for decoding, and that decrease dispatches a trusted `dequeue` event. The event does not bubble and is not cancelable. `ondequeue` is the handler for that event. `reset`, `close`, and `configure` that drop a non-empty queue set the size to 0 and dispatch one event.
+It decreases when a chunk is taken for decoding, and that decrease dispatches a trusted `dequeue` event. The event does not bubble and is not cancelable. `ondequeue` is the handler for that event. `reset` and `close` that drop a non-empty queue set the size to 0 and dispatch one event.
+
+`configure` on a configured decoder keeps the queue. The chunks and flushes queued before it finish with the previous configuration, including any audio that decoder still holds, and then the new configuration opens. `reset` and `close` drop a configuration that is still waiting. An unsupported codec in a waiting configuration closes the decoder when its turn comes, and `error` receives `NotSupportedError`.
 
 `configure`, `decode`, and `flush` use the decoder's own thread as `VideoDecoder` does. `output` and `error` run in a later task than the `decode` that queued the chunk.
 

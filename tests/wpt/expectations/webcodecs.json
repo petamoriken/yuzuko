@@ -27,12 +27,7 @@
   },
   "webcodecs/audioDecoder-codec-specific.https.any.js": true,
   "webcodecs/audioDecoder-pcm-output.https.any.js": true,
-  "webcodecs/audioDecoder-reconfigure.https.any.js": {
-    "expectedFailures": [
-      "Test configure() between decode() calls outputs the audio decoded with the previous configuration",
-      "Test configure() with an unsupported codec outputs the audio decoded with the previous configuration"
-    ]
-  },
+  "webcodecs/audioDecoder-reconfigure.https.any.js": true,
   "webcodecs/chunk-serialization.any.js": true,
   "webcodecs/encoded-audio-chunk.any.js": true,
   "webcodecs/encoded-audio-chunk.crossOriginIsolated.https.any.js": true,

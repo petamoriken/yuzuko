@@ -1607,7 +1607,8 @@ IME is disabled by default. `setImeAllowed` and `setCompositionCaret` are `Windo
 - Each decrease of `decodeQueueSize` dispatches one trusted `dequeue` event immediately.
 - The event does not bubble and is not cancelable.
 - `ondequeue` and `addEventListener("dequeue")` observe it.
-- Dropping a non-empty queue from `reset`, `close`, or `configure` dispatches one event after the size becomes 0.
+- Dropping a non-empty queue from `reset` or `close`, or from `VideoDecoder.configure`, dispatches one event after the size becomes 0.
+- `VideoDecoder.configure` drops queued chunks. The specification queues the configuration behind them, as `AudioDecoder.configure` here does.
 - The platform queues one coalesced `dequeue` task instead.
 - A delta chunk while a key chunk is required throws `DataError`.
 - `flush` sets that requirement synchronously, before its promise settles, and chunks already queued stay queued.
