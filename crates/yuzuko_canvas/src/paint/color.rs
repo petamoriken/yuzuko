@@ -88,6 +88,7 @@ fn needs_modern_parser(text: &str) -> bool {
   let lower = text.to_ascii_lowercase();
   lower.contains("calc(")
     || lower.contains("color-mix(")
+    || lower.contains("light-dark(")
     || has_ident(&lower, "from")
     || polar_function(&lower)
 }

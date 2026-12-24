@@ -39,6 +39,7 @@ pub(crate) fn parse_tree(
         // `lch()` and `oklch()` stay here. The `color` crate maps LCH
         // `100%` chroma to 125, and CSS Color 4 maps it to 150.
         if name == "color-mix"
+          || name == "light-dark"
           || name == "lch"
           || name == "oklch"
           || body_is_custom(inner)
@@ -108,6 +109,9 @@ fn parse_custom(
 ) -> Result<(DynamicColor, bool), ParseError<()>> {
   if name == "color-mix" {
     return parse_mix(parser);
+  }
+  if name == "light-dark" {
+    return parse_light_dark(parser);
   }
   if parser
     .try_parse(|inner| inner.expect_ident_matching("from"))
@@ -492,6 +496,17 @@ fn finish(
     flags: Flags::from_missing(missing),
     components,
   })
+}
+
+/// A canvas has no color scheme of its own, so the light color is used.
+fn parse_light_dark(
+  parser: &mut Parser<'_>,
+) -> Result<(DynamicColor, bool), ParseError<()>> {
+  let light = parse_tree(parser)?;
+  parser.expect_comma()?;
+  parse_tree(parser)?;
+  parser.expect_exhausted()?;
+  Ok(light)
 }
 
 fn parse_mix(

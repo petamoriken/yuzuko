@@ -878,6 +878,7 @@ IME is disabled by default. `setImeAllowed` and `setCompositionCaret` are `Windo
 - `hwb()`, `lab()`, `lch()`, `oklab()`, `oklch()`, and `color-mix()` convert to sRGB and serialize as `color(srgb ...)`, so the function name is not round-tripped.
 - `color(display-p3 ...)` still round-trips.
 - `color(srgb-linear ...)` is encoded and serialized as `color(srgb ...)`.
+- `light-dark()` always uses the light color.
 - Relative colors (`from` an origin color, then components) are computed in the destination space and serialize the same way.
 - `lch()` percentage chroma uses 150 as `100%`.
 - `color-mix()` accepts `srgb`, `srgb-linear`, `display-p3`, `lab`, `oklab`, `lch`, `oklch`, `hsl`, `hwb`, `xyz`, `xyz-d50`, and `xyz-d65`.

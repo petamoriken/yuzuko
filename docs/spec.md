@@ -1862,7 +1862,9 @@ A `display-p3` or `float16` context has its own backing store, owned by the runt
 
 `putImageData` and a `drawImage` whose source already matches the destination write that store and keep the samples. An opaque axis-aligned solid `fillRect` on a float16 store is written in that store's color space at float16 precision, so a `color(display-p3 ...)` fill can produce encoded components outside 0..1. Other path fills, strokes, text, and gradients are painted in sRGB unorm8 and then converted into the store, so those paints lose chroma outside sRGB and precision beyond 8 bits.
 
-`fillStyle` and `strokeStyle` accept the existing sRGB forms plus `color(srgb ...)`, `color(srgb-linear ...)`, `color(display-p3 ...)`, `color(xyz ...)`, `color(xyz-d50 ...)`, `color(xyz-d65 ...)`, `hwb()`, `lab()`, `lch()`, `oklab()`, `oklch()`, and `color-mix()`, with or without alpha.
+`fillStyle` and `strokeStyle` accept the existing sRGB forms plus `color(srgb ...)`, `color(srgb-linear ...)`, `color(display-p3 ...)`, `color(xyz ...)`, `color(xyz-d50 ...)`, `color(xyz-d65 ...)`, `hwb()`, `lab()`, `lch()`, `oklab()`, `oklch()`, `color-mix()`, and `light-dark()`, with or without alpha.
+
+`light-dark()` takes two colors and uses the first one, because a canvas has no color scheme. The getter returns that color.
 
 `rgb()`, `hsl()`, `hwb()`, `lab()`, `lch()`, `oklab()`, `oklch()`, and `color()` also accept relative color syntax. The origin follows `from`, and `color()` then names the destination space. A component may be a number, a percentage, an angle, `none`, `calc()`, or a channel keyword of the destination space. The computed color serializes like any other color in that space.
 

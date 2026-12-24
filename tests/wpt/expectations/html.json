@@ -987,18 +987,10 @@
   "html/canvas/offscreen/fill-and-stroke-styles/2d.fillStyle.invalidtype.worker.js": true,
   "html/canvas/offscreen/fill-and-stroke-styles/2d.fillStyle.lightdark.dependent.html": true,
   "html/canvas/offscreen/fill-and-stroke-styles/2d.fillStyle.lightdark.dependent.worker.js": true,
-  "html/canvas/offscreen/fill-and-stroke-styles/2d.fillStyle.lightdark.html": {
-    "expectedFailures": [
-      "light-dark() works as color input"
-    ]
-  },
+  "html/canvas/offscreen/fill-and-stroke-styles/2d.fillStyle.lightdark.html": true,
   "html/canvas/offscreen/fill-and-stroke-styles/2d.fillStyle.lightdark.invalid.html": true,
   "html/canvas/offscreen/fill-and-stroke-styles/2d.fillStyle.lightdark.invalid.worker.js": true,
-  "html/canvas/offscreen/fill-and-stroke-styles/2d.fillStyle.lightdark.worker.js": {
-    "expectedFailures": [
-      "light-dark() works as color input"
-    ]
-  },
+  "html/canvas/offscreen/fill-and-stroke-styles/2d.fillStyle.lightdark.worker.js": true,
   "html/canvas/offscreen/fill-and-stroke-styles/2d.fillStyle.parse.css-color-4-hsl-1.html": true,
   "html/canvas/offscreen/fill-and-stroke-styles/2d.fillStyle.parse.css-color-4-hsl-1.worker.js": true,
   "html/canvas/offscreen/fill-and-stroke-styles/2d.fillStyle.parse.css-color-4-hsl-2.html": true,
@@ -1335,18 +1327,10 @@
   "html/canvas/offscreen/fill-and-stroke-styles/2d.gradient.interpolate.zerosize.strokeRect.worker.js": true,
   "html/canvas/offscreen/fill-and-stroke-styles/2d.gradient.interpolate.zerosize.strokeText.html": true,
   "html/canvas/offscreen/fill-and-stroke-styles/2d.gradient.interpolate.zerosize.strokeText.worker.js": true,
-  "html/canvas/offscreen/fill-and-stroke-styles/2d.gradient.lightdark.html": {
-    "expectedFailures": [
-      "light-dark() works as CanvasGradient color input"
-    ]
-  },
+  "html/canvas/offscreen/fill-and-stroke-styles/2d.gradient.lightdark.html": true,
   "html/canvas/offscreen/fill-and-stroke-styles/2d.gradient.lightdark.invalid.html": true,
   "html/canvas/offscreen/fill-and-stroke-styles/2d.gradient.lightdark.invalid.worker.js": true,
-  "html/canvas/offscreen/fill-and-stroke-styles/2d.gradient.lightdark.worker.js": {
-    "expectedFailures": [
-      "light-dark() works as CanvasGradient color input"
-    ]
-  },
+  "html/canvas/offscreen/fill-and-stroke-styles/2d.gradient.lightdark.worker.js": true,
   "html/canvas/offscreen/fill-and-stroke-styles/2d.gradient.linear.nonfinite.html": true,
   "html/canvas/offscreen/fill-and-stroke-styles/2d.gradient.linear.nonfinite.worker.js": true,
   "html/canvas/offscreen/fill-and-stroke-styles/2d.gradient.linear.transform.1.html": true,
@@ -1517,16 +1501,8 @@
   "html/canvas/offscreen/fill-and-stroke-styles/2d.strokeStyle.colormix.html": true,
   "html/canvas/offscreen/fill-and-stroke-styles/2d.strokeStyle.default.html": true,
   "html/canvas/offscreen/fill-and-stroke-styles/2d.strokeStyle.default.worker.js": true,
-  "html/canvas/offscreen/fill-and-stroke-styles/2d.strokeStyle.lightdark.html": {
-    "expectedFailures": [
-      "light-dark() works as color input"
-    ]
-  },
-  "html/canvas/offscreen/fill-and-stroke-styles/2d.strokeStyle.lightdark.worker.js": {
-    "expectedFailures": [
-      "light-dark() works as color input"
-    ]
-  },
+  "html/canvas/offscreen/fill-and-stroke-styles/2d.strokeStyle.lightdark.html": true,
+  "html/canvas/offscreen/fill-and-stroke-styles/2d.strokeStyle.lightdark.worker.js": true,
   "html/canvas/offscreen/fill-and-stroke-styles/2d.strokeStyle.relativecolor.html": true,
   "html/canvas/offscreen/fill-and-stroke-styles/2d.strokeStyle.relativecolor.worker.js": true,
   "html/canvas/offscreen/filters/2d.filter.canvasFilterObject.blur.exceptions.tentative.html": {
