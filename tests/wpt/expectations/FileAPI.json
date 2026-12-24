@@ -341,14 +341,7 @@
     ]
   },
   "FileAPI/url/url-with-fetch.any.js": true,
-  "FileAPI/url/url-with-xhr.any.js": {
-    "expectedFailures": [
-      "Blob URLs can be used in XHR",
-      "Only exact matches should revoke URLs, using XHR",
-      "Revoke blob URL after open(), will fetch",
-      "XHR with a fragment should succeed"
-    ]
-  },
+  "FileAPI/url/url-with-xhr.any.js": true,
   "FileAPI/url/url_createobjecturl_file-manual.html": {
     "ignore": "The file needs a document."
   },

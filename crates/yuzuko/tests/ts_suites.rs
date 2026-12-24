@@ -178,7 +178,7 @@ fn progress() {
 #[test]
 #[cfg(all(feature = "fetch", feature = "tcp"))]
 fn xhr_body() {
-  simple("net/xhr_body_test.ts", 6);
+  simple("net/xhr_body_test.ts", 7);
 }
 
 #[test]

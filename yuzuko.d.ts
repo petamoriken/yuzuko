@@ -12924,21 +12924,28 @@ declare var CacheStorage: {
  */
 declare var caches: CacheStorage;
 
+type XMLHttpRequestResponseType =
+  | ""
+  | "arraybuffer"
+  | "blob"
+  | "document"
+  | "json"
+  | "text";
+
 /**
  * **`XMLHttpRequest`** (XHR) objects are used to interact with servers. You can
  * retrieve data from a URL without having to do a full page refresh. This
  * enables a Web page to update just part of a page without disrupting what the
  * user is doing.
  *
- * `send` loads `http:`, `https:`, and `data:`. An asynchronous completion
+ * `send` loads `http:`, `https:`, `data:`, and `blob:`. An asynchronous completion
  * task sets `readyState` to `DONE` and dispatches `readystatechange`,
  * `loadstart`, `progress` when the body is not empty, `load`, `error`, or
  * `timeout`, and `loadend`. A listener assigned after `send()` returns still
  * runs. `send(body)` accepts `null`, a string, a `Blob`, a `BufferSource`,
  * `FormData`, or `URLSearchParams`. A synchronous `send` finishes inside the
  * call and does not dispatch `loadstart` or `progress`.
- * `response`, `responseType`, `responseURL`, `responseXML`, `upload`, and
- * `withCredentials` are absent.
+ * `responseURL`, `responseXML`, `upload`, and `withCredentials` are absent.
  *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/XMLHttpRequest)
  */
@@ -13063,8 +13070,32 @@ interface XMLHttpRequest extends EventTarget {
   readonly statusText: string;
 
   /**
+   * The **`response`** read-only property of the XMLHttpRequest interface returns the response's body content as an ArrayBuffer, a Blob, a Document, a JavaScript Object, or a string, depending on the value of the request's responseType property.
+   *
+   * There is no `Document`. For a `responseType` other than `""` and `"text"`,
+   * it is `null` until a load is done and after a failure.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/XMLHttpRequest/response)
+   */
+  readonly response: any;
+
+  /**
+   * The XMLHttpRequest property **`responseType`** is an enumerated string value specifying the type of data contained in the response.
+   *
+   * `"document"` is ignored.
+   *
+   * @throws {@link DOMException} `InvalidStateError` when the request is done.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/XMLHttpRequest/responseType)
+   */
+  responseType: XMLHttpRequestResponseType;
+
+  /**
    * The read-only XMLHttpRequest property **`responseText`** returns the text
    * received from a server following a request being sent.
+   *
+   * @throws {@link DOMException} `InvalidStateError` when `responseType` is
+   * not `""` or `"text"`.
    *
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/XMLHttpRequest/responseText)
    */

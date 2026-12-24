@@ -104,6 +104,21 @@ pub struct XhrState {
   response_body: RefCell<Vec<u8>>,
   /// Parsed override MIME type. `open` does not clear it.
   override_mime: RefCell<Option<crate::text::mime::Mime>>,
+  /// `responseType`. `open` does not clear it.
+  response_type: Cell<&'static str>,
+}
+
+/// What the `response` getter builds. The caller keeps the object it makes, so
+/// later reads of the same request return it again.
+pub enum XhrResponseValue {
+  Null,
+  /// For a `responseType` of `""` or `"text"`, which is not kept.
+  Text(String),
+  ArrayBuffer(Vec<u8>),
+  /// The bytes and the blob type.
+  Blob(Vec<u8>, String),
+  /// The body to parse as JSON.
+  Json(String),
 }
 
 /// Bytes `send` transmits, plus the `Content-Type` extracted from the value.
@@ -147,6 +162,7 @@ impl XhrState {
       response_headers: RefCell::new(Vec::new()),
       response_body: RefCell::new(Vec::new()),
       override_mime: RefCell::new(None),
+      response_type: Cell::new(""),
     }
   }
 
@@ -525,6 +541,62 @@ impl XhrState {
       &self.response_headers.borrow(),
       self.override_mime.borrow().as_ref(),
     )
+  }
+
+  /// Which `send` a `response` object belongs to.
+  pub fn generation(&self) -> u64 {
+    self.generation.get()
+  }
+
+  pub fn response_type(&self) -> &'static str {
+    self.response_type.get()
+  }
+
+  /// A value outside the enumeration is ignored, and so is `"document"`,
+  /// which only a `Window` accepts.
+  pub fn set_response_type(&self, value: &str) -> Result<(), OpError> {
+    let value = match value {
+      "" => "",
+      "arraybuffer" => "arraybuffer",
+      "blob" => "blob",
+      "json" => "json",
+      "text" => "text",
+      _ => return Ok(()),
+    };
+    if self.state.get() == DONE {
+      return Err(OpError::dom("InvalidStateError", "The request is done"));
+    }
+    self.response_type.set(value);
+    Ok(())
+  }
+
+  pub fn response(&self) -> XhrResponseValue {
+    let kind = self.response_type.get();
+    if matches!(kind, "" | "text") {
+      return XhrResponseValue::Text(self.response_text());
+    }
+    // A failed request has no status.
+    if self.state.get() != DONE || self.status_code.get() == 0 {
+      return XhrResponseValue::Null;
+    }
+    let body = self.response_body.borrow();
+    match kind {
+      "arraybuffer" => XhrResponseValue::ArrayBuffer(body.clone()),
+      "blob" => {
+        let mime = self
+          .override_mime
+          .borrow()
+          .clone()
+          .unwrap_or_else(|| response_mime(&self.response_headers.borrow()));
+        XhrResponseValue::Blob(
+          body.clone(),
+          crate::text::mime::serialize(&mime),
+        )
+      }
+      _ => {
+        XhrResponseValue::Json(encoding_rs::UTF_8.decode(&body).0.into_owned())
+      }
+    }
   }
 
   pub fn all_response_headers(&self) -> String {

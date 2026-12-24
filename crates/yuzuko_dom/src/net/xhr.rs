@@ -5,9 +5,9 @@
 
 use std::cell::RefCell;
 
-use yuzuko_core::op::{FromV8, Js, OpError};
+use yuzuko_core::op::{FromV8, Js, OpError, traced, traced_local};
 use yuzuko_macros::op;
-use yuzuko_winter::{XhrSend, XhrState, extract_xhr_body};
+use yuzuko_winter::{XhrResponseValue, XhrSend, XhrState, extract_xhr_body};
 
 use super::common::define_constant;
 use crate::event::dispatch_progress;
@@ -17,11 +17,18 @@ use crate::event::target::EventTarget;
 pub struct XMLHttpRequest {
   base: EventTarget,
   inner: RefCell<XhrState>,
+  /// The object `response` returned, and the `send` it came from.
+  response: RefCell<Option<(u64, v8::TracedReference<v8::Value>)>>,
 }
 
 unsafe impl v8::cppgc::GarbageCollected for XMLHttpRequest {
   fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
     v8::cppgc::GarbageCollected::trace(&self.base, visitor);
+    if let Ok(response) = self.response.try_borrow()
+      && let Some((_, value)) = response.as_ref()
+    {
+      visitor.trace(value);
+    }
   }
 
   fn get_name(&self) -> &'static std::ffi::CStr {
@@ -36,6 +43,7 @@ impl XMLHttpRequest {
     Self {
       base: EventTarget::new(),
       inner: RefCell::new(XhrState::new()),
+      response: RefCell::new(None),
     }
   }
 
@@ -213,8 +221,49 @@ impl XMLHttpRequest {
 
   #[getter]
   #[rename("responseText")]
-  fn response_text(&self) -> String {
-    self.inner.borrow().response_text()
+  fn response_text(&self) -> Result<String, OpError> {
+    let inner = self.inner.borrow();
+    if !matches!(inner.response_type(), "" | "text") {
+      return Err(OpError::dom(
+        "InvalidStateError",
+        "The response is not text",
+      ));
+    }
+    Ok(inner.response_text())
+  }
+
+  #[getter]
+  #[rename("responseType")]
+  fn response_type(&self) -> String {
+    self.inner.borrow().response_type().to_string()
+  }
+
+  #[setter]
+  #[rename("responseType")]
+  fn response_type(&self, value: String) -> Result<(), OpError> {
+    self.inner.borrow().set_response_type(&value)
+  }
+
+  #[getter]
+  fn response(&self, scope: &mut v8::PinScope) -> Js {
+    let (generation, data) = {
+      let inner = self.inner.borrow();
+      (inner.generation(), inner.response())
+    };
+    let keeps =
+      !matches!(data, XhrResponseValue::Null | XhrResponseValue::Text(_));
+    if keeps
+      && let Some((stored, value)) = self.response.borrow().as_ref()
+      && *stored == generation
+      && let Some(value) = traced_local(scope, value)
+    {
+      return Js(v8::Global::new(scope, value));
+    }
+    let value = response_object(scope, data);
+    if keeps {
+      *self.response.borrow_mut() = Some((generation, traced(scope, value)));
+    }
+    Js(v8::Global::new(scope, value))
   }
 }
 
@@ -254,6 +303,38 @@ pub(crate) fn install(scope: &mut v8::PinScope) {
   ] {
     define_constant(scope, constructor, name, value);
     define_constant(scope, prototype, name, value);
+  }
+}
+
+fn response_object<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  data: XhrResponseValue,
+) -> v8::Local<'s, v8::Value> {
+  match data {
+    XhrResponseValue::Null => v8::null(scope).into(),
+    XhrResponseValue::Text(text) => match v8::String::new(scope, &text) {
+      Some(text) => text.into(),
+      // Longer than a JavaScript string can be.
+      None => v8::String::empty(scope).into(),
+    },
+    XhrResponseValue::ArrayBuffer(bytes) => {
+      yuzuko_winter::array_buffer(scope, bytes).into()
+    }
+    XhrResponseValue::Blob(bytes, mime) => {
+      yuzuko_winter::new_script_blob(scope, bytes, &mime).into()
+    }
+    XhrResponseValue::Json(text) => {
+      let Some(text) = v8::String::new(scope, &text) else {
+        return v8::null(scope).into();
+      };
+      // A body that is not JSON reads as `null`, without an exception.
+      v8::tc_scope!(let tc, scope);
+      let parsed = v8::json::parse(tc, text);
+      match parsed {
+        Some(value) => v8::Local::new(tc, value),
+        None => v8::null(tc).into(),
+      }
+    }
   }
 }
 

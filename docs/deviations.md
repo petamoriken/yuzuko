@@ -1216,8 +1216,9 @@ IME is disabled by default. `setImeAllowed` and `setCompositionCaret` are `Windo
 - The living standard applies that deadline only while the fetch is still running.
 - A fetch that finishes inside the timeout still loads when the task runs later.
 - The request does not enter `HEADERS_RECEIVED` or `LOADING`.
-- `response`, `responseType`, `responseXML`, and upload progress are absent.
-- `blob:` and `file:` are not loaded.
+- `responseURL`, `responseXML`, `withCredentials`, and upload progress are absent.
+- `responseType` ignores `"document"`.
+- `file:` is not loaded.
 - `open(method, url, async, username, password)` parses the URL at `open`.
 - An omitted `async` is true and an explicit `undefined` is false.
 - `CONNECT`, `TRACE`, and `TRACK` throw `SecurityError`.

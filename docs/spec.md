@@ -4131,7 +4131,7 @@ A blob read from a `Request` or `Response` stores the serialized MIME type of it
 
 #### XMLHttpRequest open
 
-`XMLHttpRequest`, installed with `fetch`, exposes `open`, `setRequestHeader`, `send`, `abort`, `overrideMimeType`, `getResponseHeader`, `getAllResponseHeaders`, `status`, `statusText`, `responseText`, `readyState`, and `timeout`. `UNSENT`, `OPENED`, `HEADERS_RECEIVED`, `LOADING`, and `DONE` are 0, 1, 2, 3, and 4 on the constructor and the prototype. `readyState` is `UNSENT` until `open`.
+`XMLHttpRequest`, installed with `fetch`, exposes `open`, `setRequestHeader`, `send`, `abort`, `overrideMimeType`, `getResponseHeader`, `getAllResponseHeaders`, `status`, `statusText`, `response`, `responseType`, `responseText`, `readyState`, and `timeout`. `UNSENT`, `OPENED`, `HEADERS_RECEIVED`, `LOADING`, and `DONE` are 0, 1, 2, 3, and 4 on the constructor and the prototype. `readyState` is `UNSENT` until `open`.
 
 `open(method, url)` is `open(method, url, true, null, null)`. `open` parses the URL. An invalid method or URL throws `SyntaxError`. `CONNECT`, `TRACE`, and `TRACK` throw `SecurityError`.
 
@@ -4152,7 +4152,7 @@ A non-null `username` or `password` is written onto the URL when that URL has a 
 
 Those types are written only when the author did not set `Content-Type`. A string or `URLSearchParams` whose author `Content-Type` names a charset other than UTF-8 is rewritten to UTF-8. Any other platform object throws `TypeError` and does not send.
 
-`send` loads `http:`, `https:`, and `data:`. A `data:` response is that URL's payload. The request body is not echoed.
+`send` loads `http:`, `https:`, `data:`, and `blob:`. A `data:` response is that URL's payload. The request body is not echoed.
 
 An asynchronous `send` collects the response before returning. `readyState` stays `OPENED`, and `status`, `statusText`, headers, and `responseText` stay empty, until one queued task settles the request. That task sets `readyState` to `DONE`, dispatches `readystatechange`, then `loadstart`, then `progress` when the body length is not 0, then `load`, `error`, or `timeout`, then `loadend`.
 
@@ -4196,6 +4196,10 @@ The request does not enter `HEADERS_RECEIVED` or `LOADING`. Calling `open` again
 A load sets `loaded` and `total` to the body length, and `lengthComputable` is true only when that length is not 0. An error leaves `loaded`, `total`, and `lengthComputable` at their zero values.
 
 `responseText` is empty until the response is done. The charset comes from the response `Content-Type`. A `charset` parameter on the MIME type passed to `overrideMimeType` replaces it, and `open` does not clear that override. A label that does not name an encoding, and a missing charset, decode as UTF-8.
+
+`responseType` is `""`, `"arraybuffer"`, `"blob"`, `"json"`, or `"text"`. Any other value, including `"document"`, is ignored, and assigning one of these once the request is done throws `InvalidStateError`. `responseText` throws `InvalidStateError` unless the type is `""` or `"text"`.
+
+For the other types `response` is `null` until a load is done, and after a failure. Each read returns the same object. A `"blob"` takes the response MIME type or the override, and `text/xml` when there is none. A `"json"` body is decoded as UTF-8 and reads as `null` when it does not parse.
 
 The replacement encoding stays in force when the label maps to it. A leading UTF-8, UTF-16LE, or UTF-16BE byte order mark selects that encoding and is omitted from the text. `overrideMimeType` throws `InvalidStateError` once the response is done.
 
