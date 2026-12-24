@@ -1958,7 +1958,7 @@ Level A is the following list. Extending past it updates this list and `docs/dev
 
   `fontKerning` is `"auto"`, `"normal"`, or `"none"` and defaults to `"auto"`. `"none"` disables the kern feature.
 
-  `fontStretch` is one of the nine CSS stretch keywords and defaults to `"normal"`.
+  `fontStretch` is one of the nine CSS stretch keywords and defaults to `"normal"`. A `font` value that names a stretch keyword, or `normal`, sets it. Another `font` value leaves it unchanged.
 
   `fontVariantCaps` is `"normal"`, `"small-caps"`, `"all-small-caps"`, `"petite-caps"`, `"all-petite-caps"`, `"unicase"`, or `"titling-caps"` and defaults to `"normal"`. Those keywords select `smcp`, `c2sc`, `pcap`, `c2pc`, `unic`, and `titl`.
 

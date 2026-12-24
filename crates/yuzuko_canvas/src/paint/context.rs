@@ -2019,6 +2019,9 @@ impl Context2D {
       return Ok(());
     };
     self.update(|drawing| {
+      if let Some(stretch) = font.stretch {
+        drawing.state.font_stretch = stretch;
+      }
       drawing.state.font = font;
       Ok(())
     })

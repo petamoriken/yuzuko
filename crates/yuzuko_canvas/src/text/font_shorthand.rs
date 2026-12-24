@@ -2,6 +2,7 @@
 
 use crate::paint::record::Family;
 use crate::paint::record::FontDesc;
+use crate::paint::record::FontStretch;
 
 use super::intern_family;
 use super::ready_family;
@@ -40,7 +41,8 @@ pub fn parse_font(input: &str) -> Option<FontDesc> {
   let mut saw_style = false;
   let mut saw_variant = false;
   let mut saw_weight = false;
-  let mut saw_stretch = false;
+  let mut stretch = None;
+  let mut saw_normal = false;
 
   let size = loop {
     let token = tokens.get(p)?;
@@ -58,7 +60,10 @@ pub fn parse_font(input: &str) -> Option<FontDesc> {
         p += 1;
       }
       Token::Ident(name) => match name.to_ascii_lowercase().as_str() {
-        "normal" => p += 1,
+        "normal" => {
+          saw_normal = true;
+          p += 1;
+        }
         "italic" | "oblique" => {
           if saw_style {
             return None;
@@ -97,10 +102,10 @@ pub fn parse_font(input: &str) -> Option<FontDesc> {
         "ultra-condensed" | "extra-condensed" | "condensed"
         | "semi-condensed" | "semi-expanded" | "expanded"
         | "extra-expanded" | "ultra-expanded" => {
-          if saw_stretch {
+          if stretch.is_some() {
             return None;
           }
-          saw_stretch = true;
+          stretch = FontStretch::parse(&name.to_ascii_lowercase());
           p += 1;
         }
         _ => return None,
@@ -165,6 +170,7 @@ pub fn parse_font(input: &str) -> Option<FontDesc> {
     weight,
     italic,
     small_caps,
+    stretch: stretch.or(saw_normal.then_some(FontStretch::Normal)),
     family,
     css,
   })

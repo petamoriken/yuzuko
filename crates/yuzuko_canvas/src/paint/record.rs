@@ -386,6 +386,8 @@ pub struct FontDesc {
   pub italic: bool,
   /// `small-caps` in the font shorthand. Selects the `smcp` feature.
   pub small_caps: bool,
+  /// The width the shorthand names. `None` leaves `fontStretch` as it is.
+  pub stretch: Option<FontStretch>,
   pub family: Family,
   /// Canonical shorthand, including `small-caps` and every family.
   pub css: String,
@@ -412,6 +414,7 @@ impl Default for FontDesc {
       weight: 400,
       italic: false,
       small_caps: false,
+      stretch: None,
       family: Family::Sans,
       css: "10px sans-serif".to_string(),
     }

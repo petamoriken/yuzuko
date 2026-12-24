@@ -3537,16 +3537,8 @@
   "html/canvas/offscreen/text/2d.text.drawing.style.fontKerning.with.uppercase.html": true,
   "html/canvas/offscreen/text/2d.text.drawing.style.fontKerning.with.uppercase.worker.js": true,
   "html/canvas/offscreen/text/2d.text.drawing.style.fontKerning.worker.js": true,
-  "html/canvas/offscreen/text/2d.text.drawing.style.fontStretch.change.font.tentative.html": {
-    "expectedFailures": [
-      "Testing that setting font updates fontStretch"
-    ]
-  },
-  "html/canvas/offscreen/text/2d.text.drawing.style.fontStretch.change.font.tentative.worker.js": {
-    "expectedFailures": [
-      "Testing that setting font updates fontStretch"
-    ]
-  },
+  "html/canvas/offscreen/text/2d.text.drawing.style.fontStretch.change.font.tentative.html": true,
+  "html/canvas/offscreen/text/2d.text.drawing.style.fontStretch.change.font.tentative.worker.js": true,
   "html/canvas/offscreen/text/2d.text.drawing.style.fontStretch.settings.html": true,
   "html/canvas/offscreen/text/2d.text.drawing.style.fontStretch.settings.worker.js": true,
   "html/canvas/offscreen/text/2d.text.drawing.style.fontVariant.settings.html": true,
