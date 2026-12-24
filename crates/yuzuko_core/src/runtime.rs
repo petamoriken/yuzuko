@@ -1332,7 +1332,7 @@ fn run_test_file(
         }
         if test.ignore || (only_seen && !test.only) {
           ignored += 1;
-          println!("ignored | {}", test.name);
+          print_line(false, &format!("ignored | {}", test.name));
           continue;
         }
         match execute_test(scope, &test) {
