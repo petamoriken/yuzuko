@@ -112,71 +112,62 @@ impl Url {
 
   #[getter]
   fn origin(&self) -> String {
-    self.shared.borrow().origin().ascii_serialization()
+    url::quirks::origin(&self.shared.borrow()).to_string()
   }
 
   #[getter]
   fn protocol(&self) -> String {
-    format!("{}:", self.shared.borrow().scheme())
+    url::quirks::protocol(&self.shared.borrow()).to_string()
   }
 
   #[setter]
   fn protocol(&self, value: String) {
-    let value = strip_url_space(&value);
-    let scheme = value.trim_end_matches(':');
-    let _ = self.shared.borrow_mut().set_scheme(scheme);
+    let _ = url::quirks::set_protocol(&mut self.shared.borrow_mut(), &value);
   }
 
   #[getter]
   fn username(&self) -> String {
-    self.shared.borrow().username().to_string()
+    url::quirks::username(&self.shared.borrow()).to_string()
   }
 
   #[setter]
   fn username(&self, value: String) {
-    let _ = self.shared.borrow_mut().set_username(&value);
+    let _ = url::quirks::set_username(&mut self.shared.borrow_mut(), &value);
   }
 
   #[getter]
   fn password(&self) -> String {
-    self.shared.borrow().password().unwrap_or("").to_string()
+    url::quirks::password(&self.shared.borrow()).to_string()
   }
 
   #[setter]
   fn password(&self, value: String) {
-    let _ = self.shared.borrow_mut().set_password(Some(&value));
+    let _ = url::quirks::set_password(&mut self.shared.borrow_mut(), &value);
   }
 
   #[getter]
   fn host(&self) -> String {
-    host_text(&self.shared.borrow())
+    url::quirks::host(&self.shared.borrow()).to_string()
   }
 
   #[setter]
   fn host(&self, value: String) {
-    let value = strip_url_space(&value);
-    let _ = apply_host(&mut self.shared.borrow_mut(), &value, true);
+    let _ = url::quirks::set_host(&mut self.shared.borrow_mut(), &value);
   }
 
   #[getter]
   fn hostname(&self) -> String {
-    self.shared.borrow().host_str().unwrap_or("").to_string()
+    url::quirks::hostname(&self.shared.borrow()).to_string()
   }
 
   #[setter]
   fn hostname(&self, value: String) {
-    let value = strip_url_space(&value);
-    let _ = apply_host(&mut self.shared.borrow_mut(), &value, false);
+    let _ = url::quirks::set_hostname(&mut self.shared.borrow_mut(), &value);
   }
 
   #[getter]
   fn port(&self) -> String {
-    self
-      .shared
-      .borrow()
-      .port()
-      .map(|port| port.to_string())
-      .unwrap_or_default()
+    url::quirks::port(&self.shared.borrow()).to_string()
   }
 
   #[setter]
@@ -186,61 +177,43 @@ impl Url {
 
   #[getter]
   fn pathname(&self) -> String {
-    self.shared.borrow().path().to_string()
+    url::quirks::pathname(&self.shared.borrow()).to_string()
   }
 
   #[setter]
   fn pathname(&self, value: String) {
-    let value = strip_url_space(&value);
-    self.shared.borrow_mut().set_path(&value);
+    let mut url = self.shared.borrow_mut();
+    // `quirks` leaves the path of a non-special URL with a host when the value
+    // is empty, which the standard erases. An empty host is still an authority.
+    let special = matches!(
+      url.scheme(),
+      "ftp" | "file" | "http" | "https" | "ws" | "wss"
+    );
+    if value.is_empty() && !special && url.has_authority() {
+      url.set_path("");
+      return;
+    }
+    url::quirks::set_pathname(&mut url, &value);
   }
 
   #[getter]
   fn search(&self) -> String {
-    self
-      .shared
-      .borrow()
-      .query()
-      .map(|query| format!("?{query}"))
-      .unwrap_or_default()
+    url::quirks::search(&self.shared.borrow()).to_string()
   }
 
   #[setter]
   fn search(&self, value: String) {
-    let mut url = self.shared.borrow_mut();
-    if value.is_empty() {
-      url.set_query(None);
-      return;
-    }
-    let stripped = strip_url_space(&value);
-    let query = stripped.strip_prefix('?').unwrap_or(&stripped);
-    if query.is_empty() {
-      url.set_query(None);
-    } else {
-      url.set_query(Some(query));
-    }
+    url::quirks::set_search(&mut self.shared.borrow_mut(), &value);
   }
 
   #[getter]
   fn hash(&self) -> String {
-    self
-      .shared
-      .borrow()
-      .fragment()
-      .map(|fragment| format!("#{fragment}"))
-      .unwrap_or_default()
+    url::quirks::hash(&self.shared.borrow()).to_string()
   }
 
   #[setter]
   fn hash(&self, value: String) {
-    let mut url = self.shared.borrow_mut();
-    if value.is_empty() {
-      url.set_fragment(None);
-      return;
-    }
-    let stripped = strip_url_space(&value);
-    let fragment = stripped.strip_prefix('#').unwrap_or(&stripped);
-    url.set_fragment(Some(fragment));
+    url::quirks::set_hash(&mut self.shared.borrow_mut(), &value);
   }
 
   #[getter]
@@ -552,50 +525,6 @@ fn repair_opaque_space(parsed: url::Url) -> url::Url {
   repaired.push_str("%20");
   repaired.push_str(&text[index..]);
   url::Url::parse(&repaired).unwrap_or(parsed)
-}
-
-fn host_text(url: &url::Url) -> String {
-  match (url.host_str(), url.port()) {
-    (Some(host), Some(port)) => format!("{host}:{port}"),
-    (Some(host), None) => host.to_string(),
-    _ => String::new(),
-  }
-}
-
-fn apply_host(url: &mut url::Url, value: &str, with_port: bool) -> bool {
-  if value.is_empty() {
-    return url.set_host(None).is_ok();
-  }
-  if with_port {
-    if let Some(rest) = value.strip_prefix('[')
-      && let Some((host, port)) = rest.split_once("]:")
-    {
-      if url.set_host(Some(&format!("[{host}]"))).is_err() {
-        return false;
-      }
-      return set_port_text(url, port);
-    }
-    if let Some((host, port)) = value.rsplit_once(':')
-      && !host.is_empty()
-      && !port.contains(':')
-    {
-      if url.set_host(Some(host)).is_err() {
-        return false;
-      }
-      return set_port_text(url, port);
-    }
-  }
-  url.set_host(Some(value)).is_ok()
-}
-
-fn set_port_text(url: &mut url::Url, port: &str) -> bool {
-  if port.is_empty() {
-    url.set_port(None).is_ok()
-  } else if let Ok(port) = port.parse::<u16>() {
-    url.set_port(Some(port)).is_ok()
-  } else {
-    false
-  }
 }
 
 fn parse_pairs(query: &str) -> Vec<(String, String)> {
