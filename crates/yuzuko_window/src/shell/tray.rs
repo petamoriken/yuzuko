@@ -400,9 +400,8 @@ fn template_flag(
 fn copy_bytes(value: v8::Local<v8::Value>) -> Result<Vec<u8>, OpError> {
   if let Ok(view) = v8::Local::<v8::ArrayBufferView>::try_from(value) {
     let length = view.byte_length();
-    let mut bytes = vec![0; length];
-    let copied = view.copy_contents(&mut bytes);
-    if copied != length {
+    let bytes = yuzuko_core::view_bytes(view);
+    if bytes.len() != length {
       return Err(OpError::type_("The tray icon bytes could not be read."));
     }
     return Ok(bytes);

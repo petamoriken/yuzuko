@@ -650,6 +650,38 @@ pub(crate) fn copy_buffer_source(
   Err(crate::op::OpError::type_(limits.not_source))
 }
 
+/// Copies the bytes of `view` into `dest` and returns how many were written.
+///
+/// `ArrayBufferView::copy_contents` panics for a length above `i32::MAX`.
+fn copy_view_contents(
+  view: v8::Local<v8::ArrayBufferView>,
+  dest: &mut [std::mem::MaybeUninit<u8>],
+) -> usize {
+  if i32::try_from(dest.len()).is_ok() {
+    return view.copy_contents_uninit(dest);
+  }
+  let length = view.byte_length().min(dest.len());
+  let data = view.data().cast::<u8>();
+  if length == 0 || data.is_null() {
+    return 0;
+  }
+  // SAFETY: `data` points at `byte_length` bytes of the view, and `dest` is a
+  // separate Rust allocation of at least `length` bytes.
+  unsafe {
+    std::ptr::copy_nonoverlapping(data, dest.as_mut_ptr().cast::<u8>(), length);
+  }
+  length
+}
+
+/// [`copy_view_contents`] into a new vector.
+pub fn view_bytes(view: v8::Local<v8::ArrayBufferView>) -> Vec<u8> {
+  let mut bytes = Vec::with_capacity(view.byte_length());
+  let written = copy_view_contents(view, bytes.spare_capacity_mut());
+  // SAFETY: `copy_view_contents` initialized the first `written` bytes.
+  unsafe { bytes.set_len(written) };
+  bytes
+}
+
 #[cfg_attr(
   not(any(
     feature = "fs",
@@ -679,13 +711,9 @@ fn copy_view(
   if length == 0 {
     return Ok(Vec::new());
   }
-  let mut bytes = vec![0u8; length];
-  let written = view.copy_contents(&mut bytes);
-  if written != length {
-    if matches!(limits.short_copy, ShortCopy::Error) {
-      return Err(crate::op::OpError::type_(limits.detached));
-    }
-    bytes.truncate(written);
+  let bytes = view_bytes(view);
+  if bytes.len() != length && matches!(limits.short_copy, ShortCopy::Error) {
+    return Err(crate::op::OpError::type_(limits.detached));
   }
   Ok(bytes)
 }

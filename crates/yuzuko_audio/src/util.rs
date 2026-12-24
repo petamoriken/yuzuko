@@ -48,10 +48,7 @@ pub fn read_f32_view(
   _scope: &mut v8::PinScope,
   view: v8::Local<v8::Float32Array>,
 ) -> Vec<f32> {
-  let mut bytes = vec![0u8; view.byte_length()];
-  let written = view.copy_contents(&mut bytes);
-  bytes.truncate(written);
-  bytes_to_f32(&bytes)
+  bytes_to_f32(&yuzuko_core::view_bytes(view.into()))
 }
 
 pub fn f32_to_bytes(samples: &[f32]) -> Vec<u8> {

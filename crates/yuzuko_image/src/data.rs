@@ -129,8 +129,7 @@ impl ImageData {
     {
       return Err(invalid("ImageData data is detached"));
     }
-    let mut bytes = vec![0; view.byte_length()];
-    view.copy_contents(&mut bytes);
+    let bytes = yuzuko_core::view_bytes(view);
     raster_from_bytes(
       self.width,
       self.height,

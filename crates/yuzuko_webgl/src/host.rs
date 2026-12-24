@@ -461,8 +461,8 @@ fn copy_view(
   if length > MAX_BUFFER {
     return Err(OpError::type_("The buffer is too large"));
   }
-  let mut bytes = vec![0u8; length];
-  if length > 0 && view.copy_contents(&mut bytes) != length {
+  let bytes = yuzuko_core::view_bytes(view);
+  if bytes.len() != length {
     return Err(OpError::type_("The buffer is detached"));
   }
   Ok(bytes)

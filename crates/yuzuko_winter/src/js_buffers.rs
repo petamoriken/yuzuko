@@ -35,14 +35,7 @@ pub fn buffer_source(
     {
       return Ok(Some(Vec::new()));
     }
-    let length = view.byte_length();
-    let mut bytes = Vec::with_capacity(length);
-    // `copy_contents_uninit` initializes the prefix it reports.
-    let written = view
-      .copy_contents_uninit(bytes.spare_capacity_mut())
-      .min(length);
-    unsafe { bytes.set_len(written) };
-    return Ok(Some(bytes));
+    return Ok(Some(yuzuko_core::view_bytes(view)));
   }
   if let Ok(buffer) = v8::Local::<v8::ArrayBuffer>::try_from(value) {
     if buffer.was_detached() {
