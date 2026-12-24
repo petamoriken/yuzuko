@@ -2275,6 +2275,50 @@ mod tests {
   }
 
   #[test]
+  fn gpu_draws_a_conic_gradient_and_a_high_quality_image() {
+    if !gpu_on_this_thread() {
+      return;
+    }
+    let mut conic = fill(
+      0.0,
+      0.0,
+      4.0,
+      4.0,
+      color(0.0, 0.0, 0.0),
+      Shade::source_over(),
+    );
+    if let Command::Fill { brush, .. } = &mut conic {
+      *brush = Brush::Conic {
+        start: 0.0,
+        center: (2.0, 2.0),
+        stops: Arc::from([
+          (0.0, color(0.0, 1.0, 0.0)),
+          (1.0, color(0.0, 1.0, 0.0)),
+        ]),
+      };
+    }
+    assert!(super::render_texture(&[conic], 4, 4).is_some());
+
+    let image = Command::Image {
+      image: Arc::new(crate::paint::record::ImageBuf {
+        width: 4,
+        height: 4,
+        display_p3: false,
+        float16: false,
+        premultiplied: true,
+        bytes: [0, 0, 255, 255].repeat(16),
+      }),
+      transform: Affine::IDENTITY,
+      alpha: 1.0,
+      quality: SampleQuality::High,
+      shade: Shade::source_over(),
+      filter: crate::paint::record::empty_filter(),
+      clips: Arc::from([]),
+    };
+    assert!(super::render_texture(&[image], 4, 4).is_some());
+  }
+
+  #[test]
   fn gpu_plain_source_over_clear_and_image() {
     if !gpu_on_this_thread() {
       return;
