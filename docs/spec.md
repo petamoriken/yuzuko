@@ -3271,7 +3271,7 @@ The devices are listed off the realm thread. A failure to list them rejects with
 
 A `DelayNode` in a cycle delays by at least one render quantum, and that quantum's output comes from samples already in the delay line. The output channel count is the channel count of the delayed input. History that has not been written is one silent channel.
 
-`BaseAudioContext.listener` is the `AudioListener` a `PannerNode` spatializes against. `panningModel` `"equalpower"` uses equal-power gains. `"HRTF"` downmixes to mono, applies the distance and cone gain, and writes stereo with an azimuth-dependent delay on the far ear and a lower far-ear gain.
+`BaseAudioContext.listener` is the `AudioListener` a `PannerNode` spatializes against. `panningModel` `"equalpower"` uses equal-power gains. `"HRTF"` downmixes to mono, applies the distance and cone gain, and writes stereo with an azimuth-dependent delay on the far ear and a lower far-ear gain. It reads the panner and listener positions and orientations once per render quantum.
 
 With `"HRTF"`, a one-sample click from a source on one side of the listener peaks on different frames in the two output channels. The delay carries across render quanta.
 

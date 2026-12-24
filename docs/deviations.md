@@ -1399,6 +1399,7 @@ IME is disabled by default. `setImeAllowed` and `setCompositionCaret` are `Windo
 - There is no `mediaDevices.enumerateDevices`.
 - `panningModel` `"HRTF"` delays the far ear by an azimuth-dependent number of samples and lowers its gain.
 - It does not convolve a head-related impulse response, so the result does not match a browser HRIR catalog.
+- It reads the panner and listener positions and orientations once per render quantum, even when a parameter is `"a-rate"`.
 - `WaveShaperNode` oversampling linearly interpolates, shapes, and averages back down; it does not use the specification's half-band filter.
 - `DynamicsCompressorNode` does not add look-ahead delay.
 - Its soft knee is a cubic Hermite that matches value and slope at the threshold and at the end of the knee, and the region above the knee continues that slope from the threshold.

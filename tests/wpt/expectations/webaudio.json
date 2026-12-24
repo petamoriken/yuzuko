@@ -428,14 +428,7 @@
   "webaudio/the-audio-api/the-pannernode-interface/panner-distance-clamping.html": true,
   "webaudio/the-audio-api/the-pannernode-interface/panner-equalpower-stereo.html": true,
   "webaudio/the-audio-api/the-pannernode-interface/panner-equalpower.html": true,
-  "webaudio/the-audio-api/the-pannernode-interface/panner-hrtf-automation.window.js": {
-    "expectedFailures": [
-      "AudioListener automation with HRTF panner behaves as k-rate",
-      "HRTF panner defers mid-quantum setValueAtTime to the next quantum",
-      "HRTF panner restores final direction after round-trip automation",
-      "PannerNode HRTF position automation behaves as k-rate"
-    ]
-  },
+  "webaudio/the-audio-api/the-pannernode-interface/panner-hrtf-automation.window.js": true,
   "webaudio/the-audio-api/the-pannernode-interface/panner-hrtf-negative-elevation.html": {
     "expectedFailures": [
       "# AUDIT TASK RUNNER FINISHED: 1 out of 1 tasks were failed.",

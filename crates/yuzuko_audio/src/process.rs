@@ -629,25 +629,26 @@ pub fn hrtf_block(
   let mut left = vec![0.0; quantum];
   let mut right = vec![0.0; quantum];
   let keep = HRTF_DELAY_SAMPLES + 1;
+  // HRTF reads every position parameter once per render quantum.
+  let source = sample_vec(source_position, 0);
+  let orientation = sample_vec(source_orientation, 0);
+  let listener = sample_vec(listener_position, 0);
+  let forward = sample_vec(listener_forward, 0);
+  let up = sample_vec(listener_up, 0);
+  let (azimuth, _elevation) = azimuth_elevation(source, listener, forward, up);
+  let distance = length(sub(source, listener));
+  let spatial =
+    distance_gain(model, distance, ref_distance, max_distance, rolloff)
+      * cone_gain_of(
+        orientation,
+        source,
+        listener,
+        cone_inner,
+        cone_outer,
+        cone_gain,
+      );
+  let (delay_l, delay_r, gain_l, gain_r) = hrtf_ears(azimuth);
   for index in 0..quantum {
-    let source = sample_vec(source_position, index);
-    let orientation = sample_vec(source_orientation, index);
-    let listener = sample_vec(listener_position, index);
-    let forward = sample_vec(listener_forward, index);
-    let up = sample_vec(listener_up, index);
-    let (azimuth, _elevation) =
-      azimuth_elevation(source, listener, forward, up);
-    let distance = length(sub(source, listener));
-    let spatial =
-      distance_gain(model, distance, ref_distance, max_distance, rolloff)
-        * cone_gain_of(
-          orientation,
-          source,
-          listener,
-          cone_inner,
-          cone_outer,
-          cone_gain,
-        );
     let inl = channel_sample(input, 0, index);
     let inr = if stereo {
       channel_sample(input, 1, index)
@@ -660,7 +661,6 @@ pub fn hrtf_block(
       let extra = state.history.len() - keep;
       state.history.drain(0..extra);
     }
-    let (delay_l, delay_r, gain_l, gain_r) = hrtf_ears(azimuth);
     left[index] = delayed(&state.history, delay_l) * gain_l;
     right[index] = delayed(&state.history, delay_r) * gain_r;
   }
