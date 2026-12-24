@@ -185,11 +185,7 @@
   "wasm/webapi/empty-body.any.js": true,
   "wasm/webapi/esm-integration/execute-start.tentative.html": false,
   "wasm/webapi/esm-integration/exported-names.tentative.html": false,
-  "wasm/webapi/esm-integration/importscripts-wasm-mime.tentative.any.js": {
-    "expectedFailures": [
-      "importScripts() rejects application/wasm"
-    ]
-  },
+  "wasm/webapi/esm-integration/importscripts-wasm-mime.tentative.any.js": true,
   "wasm/webapi/esm-integration/invalid-bytecode.tentative.html": false,
   "wasm/webapi/esm-integration/js-wasm-cycle-errors.tentative.html": false,
   "wasm/webapi/esm-integration/js-wasm-cycle.tentative.html": false,

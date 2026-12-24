@@ -77,14 +77,16 @@ Yuzuko.test("SHA-3 and SHAKE match the published empty digests", async () => {
       === "46b9dd2b0ba88d13233b3feb743eeb243fcd52ea62b81b82b50c27646ed5762f",
     hex(shake256),
   );
-  await assertDom(
-    () => subtle.digest("cSHAKE128", empty),
-    "NotSupportedError",
-  );
-  await assertDom(
-    () => subtle.digest("TurboSHAKE128", empty),
-    "NotSupportedError",
-  );
+  // With no function name and no customization, cSHAKE is SHAKE.
+  const cshakeParams = { name: "cSHAKE128", outputLength: 256 };
+  const cshake = await subtle.digest(cshakeParams, empty);
+  assert(hex(cshake) === hex(shake128), hex(cshake));
+  for (const name of ["TurboSHAKE128", "TurboSHAKE256", "KT128", "KT256"]) {
+    const params = { name, outputLength: 256 };
+    const digest = await subtle.digest(params, empty);
+    assert(digest.byteLength === 32, name);
+  }
+  // The name of the family is not an algorithm name.
   await assertDom(
     () => subtle.digest("KangarooTwelve", empty),
     "NotSupportedError",
@@ -424,7 +426,7 @@ Yuzuko.test("SubtleCrypto.supports accepts implemented suites and rejects the re
   assert(SubtleCrypto.supports("digest", "SHA-256") === true, "SHA-256");
   assert(SubtleCrypto.supports("digest", "SHA3-256") === true, "SHA3-256");
   assert(SubtleCrypto.supports("digest", "SHAKE128") === true, "SHAKE128");
-  assert(SubtleCrypto.supports("digest", "cSHAKE128") === false, "cSHAKE128");
+  assert(SubtleCrypto.supports("digest", "cSHAKE128") === true, "cSHAKE128");
   assert(
     SubtleCrypto.supports("digest", "no-such-algorithm") === false,
     "unknown",
