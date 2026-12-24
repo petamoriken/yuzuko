@@ -703,9 +703,9 @@ fn plain_https_connector(
   roots: Option<&rustls::RootCertStore>,
 ) -> hyper_rustls::HttpsConnector<net_guard::GuardedHttp> {
   let builder = hyper_rustls::HttpsConnectorBuilder::new();
+  // ALPN stays empty here. `enable_http2` writes `h2` and `http/1.1`.
+  let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
   let builder = if let Some(roots) = roots {
-    // ALPN stays empty here. `enable_http2` writes `h2` and `http/1.1`.
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let config = rustls::ClientConfig::builder_with_provider(provider)
       .with_safe_default_protocol_versions()
       .expect("protocol versions")
@@ -713,7 +713,9 @@ fn plain_https_connector(
       .with_no_client_auth();
     builder.with_tls_config(config)
   } else {
-    builder.with_webpki_roots()
+    builder
+      .with_provider_and_webpki_roots(provider)
+      .expect("protocol versions")
   };
   builder
     .https_or_http()
