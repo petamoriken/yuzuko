@@ -272,6 +272,7 @@ fn paint_stroke(
     };
     path.apply_affine(inverse);
   }
+  let path = path::prune_zero_length(&path);
   let stroke = drawing.state.stroke_for(&path);
   let alpha = drawing.state.alpha;
   let filter = drawing.state.paint_filter(drawing.width, drawing.height);

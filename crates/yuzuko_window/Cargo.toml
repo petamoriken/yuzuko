@@ -12,10 +12,10 @@ accessibility = ["dep:accesskit", "dep:accesskit_winit"]
 accesskit = { version = "0.25", optional = true }
 accesskit_winit = { version = "0.34", optional = true }
 gilrs = "0.11"
-muda = "0.21"
+muda = "0.22"
 png.workspace = true
 pollster.workspace = true
-tray-icon = "0.26"
+tray-icon = "0.29"
 v8.workspace = true
 wgpu.workspace = true
 winit = "0.30"
@@ -33,7 +33,7 @@ windows = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Dx
 windows-sys = { workspace = true, features = ["Win32_Devices_DeviceAndDriverInstallation", "Win32_Devices_HumanInterfaceDevice", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_DataExchange", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Ole", "Win32_System_Power", "Win32_System_Registry", "Win32_UI_Accessibility", "Win32_UI_Controls", "Win32_UI_Controls_Dialogs", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-gtk = "0.18"
+gtk = "0.19"
 xkbcommon-dl = { version = "0.4.2", features = ["x11"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

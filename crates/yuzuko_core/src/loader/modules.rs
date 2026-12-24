@@ -2471,8 +2471,8 @@ mod graph {
     BinaryOperator, CallExpression, ExportAllDeclaration,
     ExportFromDeclaration, Expression, ImportAttributeKey, ImportDeclaration,
     ImportExpression, ImportOrExportKind, NewExpression, ObjectPropertyKind,
-    PropertyKey, PropertyKind, StaticMemberExpression, StringLiteral,
-    TemplateLiteral, WithClause, WithClauseKeyword,
+    PropertyKey, StaticMemberExpression, StringLiteral, TemplateLiteral,
+    WithClause, WithClauseKeyword,
   };
   use oxc_ast_visit::Visit;
   use oxc_ast_visit::walk::{
@@ -2634,13 +2634,18 @@ mod graph {
       return None;
     };
     for property in &object.properties {
-      let ObjectPropertyKind::ObjectProperty(property) = property else {
-        return None;
+      // A method, getter, or setter has a name and no value to return.
+      let (property_key, data) = match property {
+        ObjectPropertyKind::ObjectProperty(property) => {
+          (&property.key, Some(property))
+        }
+        ObjectPropertyKind::MethodProperty(method) => (&method.key, None),
+        ObjectPropertyKind::SpreadProperty(_) => return None,
       };
-      if property.key.is_computed() {
+      if property_key.is_computed() {
         return None;
       }
-      let key = match &property.key {
+      let key = match property_key {
         PropertyKey::StaticIdentifier(ident) => ident.name.as_str(),
         PropertyKey::StaticStringLiteral(literal) => {
           match literal.value.as_str() {
@@ -2653,10 +2658,8 @@ mod graph {
       if key != name {
         continue;
       }
-      if property.method
-        || property.shorthand
-        || property.kind != PropertyKind::Init
-      {
+      let property = data?;
+      if property.shorthand {
         return None;
       }
       return Some(peel(&property.value));

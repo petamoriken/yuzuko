@@ -32,7 +32,8 @@ impl OpusStream {
       u32::from(head.pre_skip)
     };
     Ok(Self {
-      decoder: OpusDecoder::new(channels as usize),
+      decoder: OpusDecoder::try_with_rate(48_000, channels as usize)
+        .map_err(|_| DecodeError::Unsupported)?,
       channels: channels as usize,
       skip,
     })

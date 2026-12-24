@@ -364,7 +364,9 @@ async fn serve_connection(conn: web_transport_quinn::quinn::Connection) {
       {
         continue;
       }
-      let response = web_transport_quinn::proto::ConnectResponse::OK;
+      let response = web_transport_quinn::proto::ConnectResponse::new(
+        web_transport_quinn::http::StatusCode::OK,
+      );
       if response.write(&mut send).await.is_err() {
         continue;
       }

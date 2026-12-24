@@ -424,8 +424,10 @@ fn bound_names(pattern: &BindingPattern<'_>, names: &mut Vec<String>) {
       }
     }
     BindingPattern::ArrayPattern(pattern) => {
-      for element in pattern.elements.iter().flatten() {
-        bound_names(element, names);
+      for element in &pattern.elements {
+        if let Some(element) = element.as_binding_pattern() {
+          bound_names(element, names);
+        }
       }
       if let Some(rest) = &pattern.rest {
         bound_names(&rest.argument, names);

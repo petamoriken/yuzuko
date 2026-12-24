@@ -7,6 +7,7 @@ use kurbo::Arc;
 use kurbo::BezPath;
 use kurbo::ParamCurve;
 use kurbo::ParamCurveNearest;
+use kurbo::PathEl;
 use kurbo::Point;
 use kurbo::Shape;
 use kurbo::Vec2;
@@ -482,6 +483,45 @@ pub fn non_finite(path: &BezPath) -> bool {
   })
 }
 
+/// `path` without its zero-length segments, which a canvas removes before
+/// stroking. A subpath left with no segment is dropped, so it gets no caps.
+pub fn prune_zero_length(path: &BezPath) -> BezPath {
+  let mut out = BezPath::new();
+  let mut start = Point::ZERO;
+  let mut current = Point::ZERO;
+  let mut open = false;
+  for element in path.elements() {
+    let (end, degenerate) = match *element {
+      PathEl::MoveTo(point) => {
+        (start, current, open) = (point, point, false);
+        continue;
+      }
+      PathEl::ClosePath => {
+        if open {
+          out.close_path();
+        }
+        (current, open) = (start, false);
+        continue;
+      }
+      PathEl::LineTo(end) => (end, end == current),
+      PathEl::QuadTo(a, end) => (end, a == current && end == current),
+      PathEl::CurveTo(a, b, end) => {
+        (end, a == current && b == current && end == current)
+      }
+    };
+    if degenerate {
+      continue;
+    }
+    if !open {
+      out.move_to(current);
+      open = true;
+    }
+    out.push(*element);
+    current = end;
+  }
+  out
+}
+
 pub fn hit_stroke(
   path: &BezPath,
   transform: Affine,
@@ -495,7 +535,7 @@ pub fn hit_stroke(
   let inverse = transform.inverse();
   let point = inverse * Point::new(x, y);
   let outline = kurbo::stroke(
-    path.elements().iter().copied(),
+    prune_zero_length(path).elements().iter().copied(),
     stroke,
     &kurbo::StrokeOpts::default(),
     0.25,

@@ -189,10 +189,9 @@ fn lex_line(line: &str) -> Vec<Lexed> {
 
 fn lex_incomplete(allocator: &Allocator, line: &str) -> Vec<Lexed> {
   // The lexer lifetime is branded, so the token walk stays inside `scope`.
+  let source = oxc_parser::Source::from_str(line, SourceType::ts(), allocator);
   oxc_parser::lexer::Lexer::scope(
-    allocator,
-    line,
-    SourceType::ts(),
+    source,
     oxc_parser::config::TokensLexerConfig,
     |mut lexer| {
       let mut out = Vec::new();
