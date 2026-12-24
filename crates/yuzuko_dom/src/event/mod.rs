@@ -527,6 +527,8 @@ pub(crate) fn finish_dispatch(
     event.path.borrow_mut().clear();
     event.dispatching.set(false);
     event.passive.set(false);
+    event.stopped.set(false);
+    event.immediate.set(false);
   });
 }
 

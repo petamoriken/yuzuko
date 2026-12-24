@@ -1326,6 +1326,8 @@ It does not change `buttons`, `movementX`, `movementY`, or `isTrusted`. `view` m
 
 `Event.cancelBubble` is true after `stopPropagation()`. Setting it to true stops propagation for later targets. Setting it to false does nothing.
 
+The end of a dispatch clears the stop flags, so the same event can be dispatched again.
+
 `MouseEventInit`, `KeyboardEventInit`, and `TouchEventInit` accept `modifierAltGraph`, `modifierCapsLock`, `modifierFn`, `modifierFnLock`, `modifierHyper`, `modifierNumLock`, `modifierScrollLock`, `modifierSuper`, `modifierSymbol`, and `modifierSymbolLock`. `getModifierState` on a mouse, pointer, wheel, drag, or keyboard event reports those names. A host event leaves every lock key false.
 
 ### DragEvent and WheelEvent construction

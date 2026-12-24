@@ -188,13 +188,12 @@ Yuzuko.test("initUIEvent writes the UI fields only", () => {
     assert(event.detail === 4, "noop detail");
   });
   target.dispatchEvent(event);
-  assert(event.cancelBubble === true, "stopped");
+  assert(event.cancelBubble === false, "stop cleared after dispatch");
   assert(event.defaultPrevented === true, "prevented");
   assert(event.target === target, "target");
   event.initUIEvent("b", false, false, null, 1);
   assert(event.type === "b", "after type");
   assert(event.detail === 1, "after detail");
-  assert(event.cancelBubble === true, "stop kept");
   assert(event.defaultPrevented === true, "prevent kept");
   assert(event.target === target, "target kept");
   assert(event.isTrusted === false, "trust kept");

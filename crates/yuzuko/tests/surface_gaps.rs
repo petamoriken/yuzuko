@@ -51,15 +51,15 @@ const SCRIPT: &str = r#"
   target.addEventListener("go", () => {
     seen.push("a");
     bubble.cancelBubble = true;
+    bubble.cancelBubble = false;
+    assert(bubble.cancelBubble === true, "false does not clear stop");
   });
   target.addEventListener("go", () => {
     seen.push("b");
   });
   target.dispatchEvent(bubble);
   assert(seen.join(",") === "a,b", "same target " + seen);
-  assert(bubble.cancelBubble === true, "cancelBubble getter");
-  bubble.cancelBubble = false;
-  assert(bubble.cancelBubble === true, "false does not clear stop");
+  assert(bubble.cancelBubble === false, "dispatch clears the stop");
 
   if (typeof File === "function") {
     assert(new File([], "a").webkitRelativePath === "", "webkitRelativePath");
