@@ -1500,6 +1500,8 @@ Two controllers with the same vendor and product follow device-path order. Motio
 
 `navigator.clipboard` has `writeText`, `readText`, and `write`. `write` accepts every representation `ClipboardItem.supports` accepts. Reads and writes succeed only after a pointer or key press on the focused `Window`. The same calls reject with `NotAllowedError` without that action, and when the window is not focused. There is no permission prompt. `copy`, `cut`, and `paste` are dispatched on that surface.
 
+`write` reads the files of an item and decodes its `image/png` off the realm thread, and updates the clipboard when that finishes. A `write` or `writeText` called before then keeps its own data on the clipboard.
+
 `new ClipboardItem(items)` stores every entry whose key parses as a MIME type. A key that starts with `web ` is a custom format, and the suffix must parse as a MIME type. Parameters are kept.
 
 - A malformed key throws `TypeError` with `The clipboard type is not valid`.

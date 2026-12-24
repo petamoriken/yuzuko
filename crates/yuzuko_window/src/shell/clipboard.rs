@@ -149,41 +149,50 @@ fn require_gesture(scope: &mut v8::PinScope) -> Result<(), Js> {
 
 fn store_text(text: String) -> Result<(), String> {
   let part = plain_part(TEXT, Part::Text(text));
-  publish_parts(std::slice::from_ref(&part))?;
+  publish_parts(std::slice::from_ref(&part), None)?;
   CONTENTS.with(|slot| {
     slot.borrow_mut().parts = vec![part];
   });
   Ok(())
 }
 
-fn store_parts(parts: Vec<Representation>) -> Result<(), String> {
-  publish_parts(&parts)?;
+fn store_parts(
+  parts: Vec<Representation>,
+  image: Option<Image>,
+) -> Result<(), String> {
+  publish_parts(&parts, image)?;
   CONTENTS.with(|slot| {
     slot.borrow_mut().parts = parts;
   });
   Ok(())
 }
 
-fn publish_parts(parts: &[Representation]) -> Result<(), String> {
+/// The decoded `image/png` of a write: straight RGBA8, width, and height.
+type Image = (Vec<u8>, u32, u32);
+
+/// `image` is `None` when there is no `image/png` part or it does not decode.
+fn publish_parts(
+  parts: &[Representation],
+  image: Option<Image>,
+) -> Result<(), String> {
   #[cfg(target_os = "macos")]
   {
-    publish_macos(parts)
+    publish_macos(parts, image.is_some())
   }
   #[cfg(not(target_os = "macos"))]
   {
-    publish_arboard(parts)
+    publish_arboard(parts, image)
   }
 }
 
 #[cfg(not(target_os = "macos"))]
-fn publish_arboard(parts: &[Representation]) -> Result<(), String> {
+fn publish_arboard(
+  parts: &[Representation],
+  image: Option<Image>,
+) -> Result<(), String> {
   let text = parts.iter().find(|part| part.label == TEXT).map(part_text);
   let html = parts.iter().find(|part| part.label == HTML).map(part_text);
-  let png = parts.iter().find(|part| part.label == PNG).map(part_bytes);
-  let png_ok = png
-    .as_ref()
-    .is_some_and(|bytes| crate::png_rgba::decode(bytes).is_some());
-  if let Some(html) = html.filter(|_| !png_ok) {
+  if let Some(html) = html.filter(|_| image.is_none()) {
     return with_board(|board| {
       board
         .set_html(html, text)
@@ -193,8 +202,8 @@ fn publish_arboard(parts: &[Representation]) -> Result<(), String> {
   if let Some(text) = text {
     publish_text(&text)?;
   }
-  if png_ok && let Some(bytes) = png {
-    publish_png(&bytes)?;
+  if let Some(image) = image {
+    publish_image(image)?;
   }
   Ok(())
 }
@@ -205,10 +214,7 @@ fn publish_text(text: &str) -> Result<(), String> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn publish_png(bytes: &[u8]) -> Result<(), String> {
-  let Some((rgba, width, height)) = crate::png_rgba::decode(bytes) else {
-    return Ok(());
-  };
+fn publish_image((rgba, width, height): Image) -> Result<(), String> {
   with_board(|board| {
     board
       .set_image(arboard::ImageData {
@@ -250,7 +256,19 @@ fn part_bytes(part: &Representation) -> Vec<u8> {
   }
 }
 
-/// Reads the file-backed parts. Runs on a job pool thread.
+/// Reads the file-backed parts and decodes `image/png`. Runs on a job pool
+/// thread.
+fn prepare(
+  parts: Vec<Representation>,
+) -> std::io::Result<(Vec<Representation>, Option<Image>)> {
+  let parts = read_files(parts)?;
+  let image = parts
+    .iter()
+    .find(|part| part.label == PNG)
+    .and_then(|part| crate::png_rgba::decode(&part_bytes(part)));
+  Ok((parts, image))
+}
+
 fn read_files(
   mut parts: Vec<Representation>,
 ) -> std::io::Result<Vec<Representation>> {
@@ -538,11 +556,11 @@ impl Clipboard {
     let sequence = supersede_writes();
     if kept
       .iter()
-      .any(|part| matches!(part.part, Part::File { .. }))
+      .any(|part| part.label == PNG || matches!(part.part, Part::File { .. }))
     {
       return write_later(scope, kept, sequence);
     }
-    if let Err(message) = store_parts(kept) {
+    if let Err(message) = store_parts(kept, None) {
       return reject(scope, "NotAllowedError", &message);
     }
     announce(scope);
@@ -551,8 +569,8 @@ impl Clipboard {
 }
 
 thread_local! {
-  /// Counts `write` and `writeText` calls, so a write that is still reading
-  /// files does not replace the data of a later call.
+  /// Counts `write` and `writeText` calls, so a write that is still being
+  /// prepared does not replace the data of a later call.
   static WRITES: Cell<u64> = const { Cell::new(0) };
 }
 
@@ -590,14 +608,14 @@ fn write_later(
 ) -> Js {
   let offloaded = yuzuko_core::offload(
     scope,
-    move || read_files(parts),
+    move || prepare(parts),
     move |scope, resolver, result| {
-      let Ok(Ok(parts)) = result else {
+      let Ok(Ok((parts, image))) = result else {
         reject_unreadable(scope, resolver);
         return;
       };
       if WRITES.get() == sequence {
-        if let Err(message) = store_parts(parts) {
+        if let Err(message) = store_parts(parts, image) {
           reject_pending(scope, resolver, "NotAllowedError", &message);
           return;
         }
@@ -1740,10 +1758,10 @@ struct MacStep {
 /// One pasteboard transaction. An undecodable PNG stays in the cache and is
 /// not published. `text/uri-list` also sets the first URI as a URL.
 #[cfg(target_os = "macos")]
-fn publish_macos(parts: &[Representation]) -> Result<(), String> {
+fn publish_macos(parts: &[Representation], png_ok: bool) -> Result<(), String> {
   use objc2_foundation::NSString;
 
-  let steps = macos_steps(parts);
+  let steps = macos_steps(parts, png_ok);
   if steps.is_empty() {
     return Ok(());
   }
@@ -1770,7 +1788,7 @@ fn publish_macos(parts: &[Representation]) -> Result<(), String> {
 }
 
 #[cfg(target_os = "macos")]
-fn macos_steps(parts: &[Representation]) -> Vec<MacStep> {
+fn macos_steps(parts: &[Representation], png_ok: bool) -> Vec<MacStep> {
   use objc2_app_kit::{
     NSPasteboardTypeHTML, NSPasteboardTypePNG, NSPasteboardTypeString,
     NSPasteboardTypeURL,
@@ -1792,11 +1810,10 @@ fn macos_steps(parts: &[Representation]) -> Vec<MacStep> {
         body: MacBody::Text(part_text(part)),
       }),
       PNG => {
-        let bytes = part_bytes(part);
-        if crate::png_rgba::decode(&bytes).is_some() {
+        if png_ok {
           steps.push(MacStep {
             type_name: png.clone(),
-            body: MacBody::Bytes(bytes),
+            body: MacBody::Bytes(part_bytes(part)),
           });
         }
       }

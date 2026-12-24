@@ -97,6 +97,16 @@ Yuzuko.test("clipboard round-trips text and PNG from a focused user action", asy
     );
     assert(bytesEqual(png, PNG), "png bytes");
 
+    // An image is still being decoded when the next call is made.
+    gesture(window);
+    const earlier = navigator.clipboard.write([
+      new ClipboardItem({ "image/png": blob }),
+    ]);
+    await navigator.clipboard.writeText("later text");
+    await earlier;
+    const latest = await navigator.clipboard.readText();
+    assert(latest === "later text", latest);
+
     gesture(window);
     Yuzuko.__test.inject(window, [
       { kind: "key", type: "keydown", key: "c", code: "KeyC", metaKey: true },
