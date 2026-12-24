@@ -1357,7 +1357,7 @@ IME is disabled by default. `setImeAllowed` and `setCompositionCaret` are `Windo
 - Offline rendering keeps the rendered `AudioBuffer` as the signal.
 - `startRendering` rounds a chunk up to the render quantum and then trims it so the slices of a finite length add up to that length.
 - The draft rounds after trimming, which would return a final buffer longer than `length`.
-- Realtime `currentTime` stays 0 until a source starts or an `AudioWorkletNode` is created.
+- Realtime `currentTime` stays 0 until a source starts or an `AudioWorkletNode` is created, and then until the output device is open.
 - While the context is running it increases with elapsed time, including between playback turns, and it does not step by the playback buffer.
 - `start` and `stop` on `AudioScheduledSourceNode` use that clock.
 - A `when` later than `currentTime` stays on that clock, so slices scheduled while the render head is paused still meet.

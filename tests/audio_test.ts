@@ -369,6 +369,34 @@ Yuzuko.test("AudioWorklet process uses the render quantum", async () => {
   }
 });
 
+/** The clock starts once the output device is open. */
+async function clockStarted(context: AudioContext): Promise<void> {
+  const limit = performance.now() + 5000;
+  while (context.currentTime === 0 && performance.now() < limit) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
+Yuzuko.test(
+  "start does not move currentTime before the output opens",
+  async () => {
+    const context = new AudioContext();
+    try {
+      const source = new ConstantSourceNode(context, { offset: 0 });
+      source.connect(context.destination);
+      source.start();
+      // The output opens on a later task.
+      const until = performance.now() + 20;
+      while (performance.now() < until);
+      assert(context.currentTime === 0, `opening ${context.currentTime}`);
+      await clockStarted(context);
+      assert(context.currentTime > 0, "the clock starts");
+    } finally {
+      await context.close();
+    }
+  },
+);
+
 Yuzuko.test("realtime currentTime advances until close", async () => {
   const context = new AudioContext();
   try {
@@ -376,7 +404,7 @@ Yuzuko.test("realtime currentTime advances until close", async () => {
     const source = new ConstantSourceNode(context, { offset: 0 });
     source.connect(context.destination);
     source.start();
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await clockStarted(context);
     const first = context.currentTime;
     assert(first > 0, `currentTime after start ${first}`);
     const latency = context.outputLatency;
@@ -400,7 +428,7 @@ Yuzuko.test(
       const source = new ConstantSourceNode(context, { offset: 0 });
       source.connect(context.destination);
       source.start();
-      await new Promise((resolve) => setTimeout(resolve, 80));
+      await clockStarted(context);
       let previous = context.currentTime;
       let wall = performance.now();
       let samples = 0;
@@ -439,7 +467,7 @@ Yuzuko.test("suspend freezes the realtime clock until resume", async () => {
     await new Promise((resolve) => setTimeout(resolve, 80));
     assert(context.currentTime === 0, "stays 0 while suspended");
     await context.resume();
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await clockStarted(context);
     const started = context.currentTime;
     assert(started > 0, `resumed ${started}`);
     await context.suspend();
@@ -463,7 +491,7 @@ Yuzuko.test("suspend parks currentTime on a rendered quantum", async () => {
     const source = new ConstantSourceNode(context, { offset: 0 });
     source.connect(context.destination);
     source.start();
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await clockStarted(context);
     await context.suspend();
     const parked = context.currentTime;
     const samples = Math.round(parked * context.sampleRate);

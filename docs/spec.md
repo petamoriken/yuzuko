@@ -3127,7 +3127,7 @@ A buffer through gain `0.5` renders at half amplitude. `OfflineAudioContext` kee
 
 #### Realtime audio clock
 
-A realtime `AudioContext` keeps `currentTime` at 0 until a source starts or an `AudioWorkletNode` is created. If the node is created while the context is `"suspended"`, the clock is armed and `resume` starts rendering. Once a source has started, a `"running"` context renders on the isolate thread until `suspend` or `close`. A source started while suspended renders after `resume`.
+A realtime `AudioContext` keeps `currentTime` at 0 until a source starts or an `AudioWorkletNode` is created, and then until its output is open. If the node is created while the context is `"suspended"`, the clock is armed and `resume` starts rendering. Once a source has started, a `"running"` context renders on the isolate thread until `suspend` or `close`. A source started while suspended renders after `resume`.
 
 While the output device is open, a playback turn renders quanta until the 100 ms buffer is full, yielding so other tasks can run. The timer fallback still renders one quantum per turn.
 

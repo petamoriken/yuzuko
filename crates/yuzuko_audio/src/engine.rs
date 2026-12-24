@@ -645,8 +645,9 @@ struct ContextRecord {
   object: Option<v8::Global<v8::Object>>,
   worklet: Option<WorkletRecord>,
   // Realtime `currentTime` stays 0 until a source starts or a worklet node
-  // is created. While running it increases with elapsed time. `suspend`
-  // and `close` park it on `frame / sample_rate`.
+  // is created, and then until the output is open. While running it
+  // increases with elapsed time. `suspend` and `close` park it on
+  // `frame / sample_rate`.
   clock_started: bool,
   clock: MediaClock,
   /// Wall time spent `"running"`, published at most once a second.
@@ -2555,9 +2556,6 @@ pub fn source_start(
     CONTEXTS.with(|contexts| {
       if let Some(context) = contexts.borrow_mut().get_mut(&context_id) {
         context.clock_started = true;
-        if context.state == RunState::Running {
-          context.clock.start();
-        }
       }
     });
     if running {
@@ -2968,7 +2966,7 @@ pub fn resume_realtime(scope: &mut v8::PinScope, id: u64) -> Result<(), Fault> {
       return Err(Fault::dom("InvalidStateError", "The context is closed"));
     }
     context.state = RunState::Running;
-    if context.clock_started {
+    if context.clock_started && playback::is_open(id) {
       context.clock.start();
     }
     context.stats.start(Instant::now());
@@ -3590,13 +3588,19 @@ fn pump_quantum(
     release_pump(id, generation);
     return false;
   };
-  // The clock does not move until the output is open.
   if !playback::ensure(id, rate, quantum, sink.as_deref()) {
     playback::await_open(id, generation, || {
       yuzuko_core::listen(move |scope| pump(scope, id, generation))
     });
     return false;
   }
+  // `currentTime` starts here, once the output is open. A clock that ran
+  // while the device was opening would stay ahead of the audio.
+  CONTEXTS.with(|contexts| {
+    if let Some(context) = contexts.borrow_mut().get_mut(&id) {
+      context.clock.start();
+    }
+  });
   let block = render_destination(scope, id, frame, quantum as usize);
   if !playback_active(id, generation) {
     release_pump(id, generation);
@@ -5941,9 +5945,6 @@ pub fn arm_worklet_clock(scope: &mut v8::PinScope, id: u64) {
       return false;
     }
     context.clock_started = true;
-    if context.state == RunState::Running {
-      context.clock.start();
-    }
     true
   });
   if realtime {

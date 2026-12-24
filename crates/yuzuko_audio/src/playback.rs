@@ -226,6 +226,16 @@ pub(crate) fn ensure(
   })
 }
 
+/// Whether playback of the context has started, on a device or on the timer.
+pub(crate) fn is_open(id: u64) -> bool {
+  PLAY.with(|slot| {
+    slot
+      .borrow()
+      .get(&id)
+      .is_some_and(|play| play.opening.is_none())
+  })
+}
+
 /// Takes the device when its thread is done with it.
 fn finish_open(play: &mut Play) -> bool {
   let Some(opening) = &play.opening else {
