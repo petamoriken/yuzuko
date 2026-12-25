@@ -122,27 +122,24 @@ pub fn bytes_to_f32(bytes: &[u8]) -> Vec<f32> {
   samples
 }
 
-/// `value` is a sequence or a Float32Array of finite floats.
+const NOT_SEQUENCE: &str = "The value is not a sequence";
+
+/// A Web IDL `sequence<float>`.
 pub fn read_f32_sequence(
   scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
 ) -> Result<Vec<f32>, OpError> {
-  if value.is_null_or_undefined() {
-    return Ok(Vec::new());
-  }
-  if let Ok(view) = v8::Local::<v8::Float32Array>::try_from(value) {
-    let samples = read_f32_view(scope, view);
-    if samples.iter().any(|sample| !sample.is_finite()) {
-      return Err(OpError::type_("The coefficient is not finite"));
-    }
-    return Ok(samples);
-  }
-  Ok(
-    read_f64_sequence(scope, value)?
-      .into_iter()
-      .map(|number| number as f32)
-      .collect(),
-  )
+  read_f64_sequence(scope, value)?
+    .into_iter()
+    .map(|number| {
+      let sample = number as f32;
+      // A double above the `float` range rounds to infinity.
+      sample
+        .is_finite()
+        .then_some(sample)
+        .ok_or_else(|| OpError::type_("The value is not finite"))
+    })
+    .collect()
 }
 
 /// A Web IDL `sequence<double>`. A `Float32Array` promotes each sample.
@@ -150,74 +147,34 @@ pub fn read_f64_sequence(
   scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
 ) -> Result<Vec<f64>, OpError> {
-  if value.is_null_or_undefined() {
-    return Ok(Vec::new());
-  }
   if let Ok(view) = v8::Local::<v8::Float32Array>::try_from(value) {
     let samples = read_f32_view(scope, view);
     if samples.iter().any(|sample| !sample.is_finite()) {
-      return Err(OpError::type_("The coefficient is not finite"));
+      return Err(OpError::type_("The value is not finite"));
     }
     return Ok(samples.into_iter().map(f64::from).collect());
   }
-  if let Ok(array) = v8::Local::<v8::Array>::try_from(value) {
-    let mut samples = Vec::with_capacity(array.length() as usize);
-    for index in 0..array.length() {
-      let item = array.get_index(scope, index).ok_or_else(|| {
-        OpError::type_("The coefficient list is not a sequence")
-      })?;
-      samples.push(finite_number(scope, item)?);
-    }
-    return Ok(samples);
-  }
-  read_iterable_f64(scope, value)
+  read_sequence(scope, value, NOT_SEQUENCE, finite_number)
 }
 
-/// Web IDL sequence conversion. A `Float64Array` is not a JavaScript `Array`.
-fn read_iterable_f64(
-  scope: &mut v8::PinScope,
+/// Web IDL sequence conversion. `convert` runs on each item before the next
+/// one is read. `not_sequence` is the `TypeError` message.
+pub fn read_sequence<'s, 'i, T>(
+  scope: &mut v8::PinScope<'s, 'i>,
   value: v8::Local<v8::Value>,
-) -> Result<Vec<f64>, OpError> {
+  not_sequence: &'static str,
+  mut convert: impl FnMut(
+    &mut v8::PinScope<'s, 'i>,
+    v8::Local<'s, v8::Value>,
+  ) -> Result<T, OpError>,
+) -> Result<Vec<T>, OpError> {
   let object = v8::Local::<v8::Object>::try_from(value)
-    .map_err(|_| OpError::type_("The coefficient list is not a sequence"))?;
-  let symbol = v8::Symbol::get_iterator(scope);
-  let Some(next) = object
-    .get(scope, symbol.into())
-    .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
-  else {
-    return Err(OpError::type_("The coefficient list is not a sequence"));
-  };
-  let Some(iterator) = next
-    .call(scope, object.into(), &[])
-    .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-  else {
-    return Err(OpError::type_("The coefficient list is not a sequence"));
-  };
-  let next_key = v8::String::new(scope, "next").unwrap();
-  let done_key = v8::String::new(scope, "done").unwrap();
-  let value_key = v8::String::new(scope, "value").unwrap();
-  let mut samples = Vec::new();
-  loop {
-    if samples.len() > 1024 {
-      return Err(OpError::type_("The coefficient list is not a sequence"));
-    }
-    let Some(step) = iterator
-      .get(scope, next_key.into())
-      .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
-      .and_then(|step| step.call(scope, iterator.into(), &[]))
-      .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    else {
-      return Err(OpError::type_("The coefficient list is not a sequence"));
-    };
-    let done = step
-      .get(scope, done_key.into())
-      .is_some_and(|value| value.boolean_value(scope));
-    if done {
-      return Ok(samples);
-    }
-    let Some(item) = step.get(scope, value_key.into()) else {
-      return Err(OpError::type_("The coefficient list is not a sequence"));
-    };
-    samples.push(finite_number(scope, item)?);
+    .map_err(|_| OpError::type_(not_sequence))?;
+  let iterator =
+    yuzuko_core::SequenceIterator::open(scope, object, not_sequence)?;
+  let mut items = Vec::new();
+  while let Some(item) = iterator.next(scope)? {
+    items.push(convert(scope, item)?);
   }
+  Ok(items)
 }

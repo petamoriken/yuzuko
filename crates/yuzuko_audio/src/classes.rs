@@ -470,33 +470,6 @@ fn to_f64(
   yuzuko_core::op::FromV8::from_v8(scope, value)
 }
 
-pub(crate) fn curve_values(
-  scope: &mut v8::PinScope,
-  value: v8::Local<v8::Value>,
-) -> Result<Vec<f32>, OpError> {
-  if let Ok(view) = v8::Local::<v8::Float32Array>::try_from(value) {
-    let samples = util::read_f32_view(scope, view);
-    if samples.iter().any(|sample| !sample.is_finite()) {
-      return Err(OpError::type_("The value is not finite"));
-    }
-    return Ok(samples);
-  }
-  let array = v8::Local::<v8::Array>::try_from(value)
-    .map_err(|_| OpError::type_("The curve is not a sequence"))?;
-  let mut samples = Vec::with_capacity(array.length() as usize);
-  for index in 0..array.length() {
-    let item = array
-      .get_index(scope, index)
-      .ok_or_else(|| OpError::type_("The curve is not a sequence"))?;
-    let number = to_f64(scope, item)?;
-    if !number.is_finite() {
-      return Err(OpError::type_("The value is not finite"));
-    }
-    samples.push(number as f32);
-  }
-  Ok(samples)
-}
-
 fn idl_float(value: f64) -> f64 {
   f64::from(value as f32)
 }
@@ -613,7 +586,7 @@ impl AudioParam {
     scope: &mut v8::PinScope,
     args: &v8::FunctionCallbackArguments,
   ) -> Result<Js, OpError> {
-    let values = curve_values(scope, args.get(0))?;
+    let values = util::read_f32_sequence(scope, args.get(0))?;
     let time = to_f64(scope, args.get(1))?;
     let duration = to_f64(scope, args.get(2))?;
     engine::set_value_curve_at_time(self.id, values, time, duration)
@@ -3181,27 +3154,23 @@ fn worklet_counts(
       outputs = as_u32(scope, value)?;
     }
     if let Some(value) = util::member(scope, object, "outputChannelCount")? {
-      let list = v8::Local::<v8::Array>::try_from(value)
-        .map_err(|_| OpError::type_("outputChannelCount is not a sequence"))?;
-      if list.length() != outputs {
+      let channels = util::read_sequence(
+        scope,
+        value,
+        "outputChannelCount is not a sequence",
+        |scope, item| as_u32(scope, item),
+      )?;
+      if channels.len() != outputs as usize {
         return Err(OpError::dom(
           "IndexSizeError",
           "outputChannelCount does not match numberOfOutputs",
         ));
       }
-      let mut channels = Vec::new();
-      for index in 0..list.length() {
-        let item = list.get_index(scope, index).ok_or_else(|| {
-          OpError::type_("outputChannelCount is not a sequence")
-        })?;
-        let count = as_u32(scope, item)?;
-        if count == 0 || count > 32 {
-          return Err(OpError::dom(
-            "NotSupportedError",
-            "The output channel count is not supported",
-          ));
-        }
-        channels.push(count);
+      if channels.iter().any(|count| !(1..=32).contains(count)) {
+        return Err(OpError::dom(
+          "NotSupportedError",
+          "The output channel count is not supported",
+        ));
       }
       return Ok((inputs, outputs, channels, true));
     }

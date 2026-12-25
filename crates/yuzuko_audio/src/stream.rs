@@ -398,16 +398,12 @@ fn sequence(
   scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
 ) -> Result<Vec<Arc<Track>>, OpError> {
-  let array = v8::Local::<v8::Array>::try_from(value)
-    .map_err(|_| OpError::type_("The tracks are not an array"))?;
-  let mut tracks = Vec::new();
-  for index in 0..array.length() {
-    let element = array
-      .get_index(scope, index)
-      .ok_or_else(|| OpError::type_("The track is not a MediaStreamTrack"))?;
-    tracks.push(track_arc(scope, element)?);
-  }
-  Ok(tracks)
+  crate::util::read_sequence(
+    scope,
+    value,
+    "The tracks are not a sequence",
+    |scope, item| track_arc(scope, item),
+  )
 }
 
 #[repr(C)]

@@ -5039,7 +5039,12 @@ fn parse_descriptors(
   if value.is_null_or_undefined() {
     return Ok(Vec::new());
   }
-  let items = descriptor_items(scope, value)?;
+  let items = util::read_sequence(
+    scope,
+    value,
+    "parameterDescriptors is not iterable",
+    |_, item| Ok(item),
+  )?;
   let mut templates: Vec<ParamTemplate> = Vec::new();
   let (min_default, max_default) = float_limits();
   for item in items {
@@ -5099,56 +5104,6 @@ fn parse_descriptors(
     });
   }
   Ok(templates)
-}
-
-fn descriptor_items<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  value: v8::Local<v8::Value>,
-) -> Result<Vec<v8::Local<'s, v8::Value>>, Fault> {
-  let object = v8::Local::<v8::Object>::try_from(value)
-    .map_err(|_| Fault::type_("parameterDescriptors is not iterable"))?;
-  let symbol = v8::Symbol::get_iterator(scope);
-  let Some(next) = object.get(scope, symbol.into()) else {
-    return Err(Fault::type_("parameterDescriptors is not iterable"));
-  };
-  if next.is_null_or_undefined() {
-    return Err(Fault::type_("parameterDescriptors is not iterable"));
-  }
-  let next = v8::Local::<v8::Function>::try_from(next)
-    .map_err(|_| Fault::type_("parameterDescriptors is not iterable"))?;
-  let Some(iterator) = next
-    .call(scope, object.into(), &[])
-    .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-  else {
-    return Err(Fault::type_("parameterDescriptors is not iterable"));
-  };
-  let next_key = v8::String::new(scope, "next").unwrap();
-  let done_key = v8::String::new(scope, "done").unwrap();
-  let value_key = v8::String::new(scope, "value").unwrap();
-  let mut items = Vec::new();
-  loop {
-    if items.len() > 1024 {
-      return Err(Fault::type_("parameterDescriptors is not iterable"));
-    }
-    let Some(step) = iterator
-      .get(scope, next_key.into())
-      .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
-      .and_then(|step| step.call(scope, iterator.into(), &[]))
-      .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    else {
-      return Err(Fault::type_("parameterDescriptors is not iterable"));
-    };
-    let done = step
-      .get(scope, done_key.into())
-      .is_some_and(|value| value.boolean_value(scope));
-    if done {
-      return Ok(items);
-    }
-    let Some(item) = step.get(scope, value_key.into()) else {
-      return Err(Fault::type_("parameterDescriptors is not iterable"));
-    };
-    items.push(item);
-  }
 }
 
 fn host_take_port(

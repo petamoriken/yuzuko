@@ -317,20 +317,9 @@ impl Cache {
     scope: &mut v8::PinScope,
     requests: v8::Local<v8::Value>,
   ) -> Js {
-    if !requests.is_array() {
-      return reject(scope, "Cache.addAll requires an array");
-    }
-    let Ok(array) = v8::Local::<v8::Array>::try_from(requests) else {
-      return reject(scope, "Cache.addAll requires an array");
-    };
-    let mut values = Vec::with_capacity(array.length() as usize);
-    for index in 0..array.length() {
-      let Some(value) = array.get_index(scope, index) else {
-        return reject(scope, "Cache.addAll requires an array");
-      };
-      values.push(value);
-    }
-    match self.add_requests(scope, &values) {
+    let outcome = request_sequence(scope, requests)
+      .and_then(|values| self.add_requests(scope, &values));
+    match outcome {
       Ok(outcome) => outcome,
       Err(error) => reject_op(scope, error),
     }
@@ -1393,6 +1382,22 @@ fn watch(
   let _ = promise.then2(scope, fulfilled, rejected);
 }
 
+fn request_sequence<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  value: v8::Local<v8::Value>,
+) -> Result<Vec<v8::Local<'s, v8::Value>>, OpError> {
+  const NOT_SEQUENCE: &str = "Cache.addAll requires a sequence";
+  let object = v8::Local::<v8::Object>::try_from(value)
+    .map_err(|_| OpError::type_(NOT_SEQUENCE))?;
+  let iterator =
+    yuzuko_core::SequenceIterator::open(scope, object, NOT_SEQUENCE)?;
+  let mut values = Vec::new();
+  while let Some(value) = iterator.next(scope)? {
+    values.push(value);
+  }
+  Ok(values)
+}
+
 fn promise_pair(
   scope: &mut v8::PinScope,
 ) -> (v8::Global<v8::PromiseResolver>, Js) {
@@ -1477,15 +1482,6 @@ fn new_get_request<'s>(
   };
   let url = v8::String::new(scope, url).ok_or(())?;
   ctor.new_instance(scope, &[url.into()]).ok_or(())
-}
-
-fn reject(scope: &mut v8::PinScope, message: &str) -> Js {
-  let resolver = v8::PromiseResolver::new(scope).unwrap();
-  let promise = resolver.get_promise(scope);
-  let message = v8::String::new(scope, message).unwrap();
-  let error = v8::Exception::type_error(scope, message);
-  resolver.reject(scope, error);
-  Js::new(scope, promise)
 }
 
 fn reject_op(scope: &mut v8::PinScope, error: OpError) -> Js {

@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+use yuzuko_core::SequenceIterator;
 use yuzuko_core::op::Js;
 use yuzuko_core::op::New;
 use yuzuko_core::op::OpError;
@@ -1468,7 +1469,7 @@ fn start_fetch<'s>(
       };
     return dispatch_prepared(scope, request);
   }
-  let input = match url_string(scope, args.get(0)) {
+  let input = match js_string(scope, args.get(0)) {
     Ok(input) => input,
     Err(error) => return rejected(scope, error),
   };
@@ -1476,25 +1477,26 @@ fn start_fetch<'s>(
     Ok(url) => url,
     Err(error) => return rejected(scope, error),
   };
-  if let Err(error) = yuzuko_core::authorize_url(&url) {
-    return rejected(scope, op_to_reject(error));
-  }
   match url.scheme() {
-    "http" | "https" => spawn_http(scope, url, args),
-    "file" => spawn_file(scope, url),
-    "blob" => {
-      match crate::http::request::prepare_fetch(scope, args.get(0), init) {
-        Ok(request) => dispatch_prepared(scope, request),
-        Err(error) => rejected(scope, op_to_reject(error)),
+    "http" | "https" => {
+      if let Err(error) = yuzuko_core::authorize_url(&url) {
+        return rejected(scope, op_to_reject(error));
       }
+      spawn_http(scope, url, args)
     }
-    "data" => spawn_data(scope, url),
     // `about:` is a network error for fetch. The fetch tests expect TypeError.
     "about" => rejected(
       scope,
       Reject::Type("The URL scheme is not supported".to_string()),
     ),
-    _ => unsupported_scheme(scope),
+    // `init` converts for every scheme, so an exception it throws rejects.
+    _ => {
+      let input = v8::String::new(scope, url.as_str()).unwrap();
+      match crate::http::request::prepare_fetch(scope, input.into(), init) {
+        Ok(request) => dispatch_prepared(scope, request),
+        Err(error) => rejected(scope, op_to_reject(error)),
+      }
+    }
   }
 }
 
@@ -1696,24 +1698,12 @@ fn read_http_init(
     .map_err(op_to_reject)?;
   if let Some(headers) = http_property(scope, object, "headers")? {
     request.headers =
-      read_header_init(scope, Some(headers)).map_err(|error| {
-        Reject::Type(match error {
-          OpError::Type(message) | OpError::Range(message) => message,
-          OpError::Dom { message, .. } => message,
-          OpError::Thrown(_) => "The headers are invalid".to_string(),
-        })
-      })?;
+      read_header_init(scope, Some(headers)).map_err(op_to_reject)?;
   }
   let mut saw_body = false;
   if let Some(body) = http_property(scope, object, "body")? {
     saw_body = true;
-    match extract_body(scope, Some(body)).map_err(|error| {
-      Reject::Type(match error {
-        OpError::Type(message) | OpError::Range(message) => message,
-        OpError::Dom { message, .. } => message,
-        OpError::Thrown(_) => "The body is invalid".to_string(),
-      })
-    })? {
+    match extract_body(scope, Some(body)).map_err(op_to_reject)? {
       Some(Extracted::Source(source, _)) => request.body = source,
       Some(Extracted::Stream(stream, _)) => {
         request.request_stream = Some(stream);
@@ -2097,22 +2087,14 @@ fn http_property<'s>(
   object: v8::Local<v8::Object>,
   name: &str,
 ) -> Result<Option<v8::Local<'s, v8::Value>>, Reject> {
-  let key = v8::String::new(scope, name).unwrap();
-  match object.get(scope, key.into()) {
-    Some(value) if !value.is_undefined() => Ok(Some(value)),
-    Some(_) => Ok(None),
-    None => Err(Reject::Type("The request init is invalid".to_string())),
-  }
+  yuzuko_core::dictionary_member(scope, object, name).map_err(op_to_reject)
 }
 
 fn js_string(
   scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
 ) -> Result<String, Reject> {
-  value
-    .to_string(scope)
-    .map(|text| text.to_rust_string_lossy(scope))
-    .ok_or_else(|| Reject::Type("The request init is invalid".to_string()))
+  yuzuko_core::to_string(scope, value).map_err(op_to_reject)
 }
 
 fn promise_http<'s>(
@@ -2644,20 +2626,6 @@ fn reject_syntax(
   resolver.reject(scope, v8::Exception::syntax_error(scope, message));
 }
 
-fn url_string(
-  scope: &mut v8::PinScope,
-  value: v8::Local<v8::Value>,
-) -> Result<String, Reject> {
-  let captured = {
-    v8::tc_scope!(let tc, scope);
-    match value.to_string(tc) {
-      Some(text) => Ok(text.to_rust_string_lossy(tc)),
-      None => Err(()),
-    }
-  };
-  captured.map_err(|()| Reject::Type("The URL is invalid".to_string()))
-}
-
 pub(crate) enum Extracted {
   /// The bytes, which a file-backed `Blob` has not read yet.
   Source(crate::blob::BlobSource, Option<String>),
@@ -2677,7 +2645,7 @@ fn response_init(
     .map_err(|_| OpError::type_("Response init is not an object"))?;
   let status = match yuzuko_core::dictionary_member(scope, object, "status")? {
     Some(value) => {
-      let number = value.number_value(scope).unwrap_or(f64::NAN);
+      let number = yuzuko_core::to_number(scope, value)?;
       if !number.is_finite() || !(200.0..=599.0).contains(&number) {
         return Err(OpError::range("The status is invalid"));
       }
@@ -2688,7 +2656,7 @@ fn response_init(
   let status_text =
     match yuzuko_core::dictionary_member(scope, object, "statusText")? {
       Some(value) => {
-        let text = yuzuko_core::rust_string_or(scope, value, "");
+        let text = latin1_string(scope, value)?;
         if text.chars().any(|ch| {
           let code = u32::from(ch);
           code == 0 || code == 0x0A || code == 0x0D || code > 0xFF
@@ -2734,8 +2702,10 @@ pub(crate) fn extract_body(
     return Ok(Some(Extracted::Source(from_bytes(bytes), None)));
   }
   if let Ok(object) = v8::Local::<v8::Object>::try_from(body) {
-    if string_tag(scope, object).as_deref() == Some("URLSearchParams") {
-      let text = yuzuko_core::rust_string_or(scope, object.into(), "");
+    if let Some(params) = unsafe {
+      yuzuko_core::op::host_ref::<crate::url::UrlSearchParams>(scope, object)
+    } {
+      let text = params.get().serialized();
       return Ok(Some(Extracted::Source(
         from_bytes(text.into_bytes()),
         Some("application/x-www-form-urlencoded;charset=UTF-8".to_string()),
@@ -2771,17 +2741,6 @@ pub(crate) fn extract_body(
   }
 }
 
-fn string_tag(
-  scope: &mut v8::PinScope,
-  object: v8::Local<v8::Object>,
-) -> Option<String> {
-  let symbol = v8::Symbol::get_to_string_tag(scope);
-  let value = object.get(scope, symbol.into())?;
-  value
-    .to_string(scope)
-    .map(|text| text.to_rust_string_lossy(scope))
-}
-
 pub(crate) fn read_header_init(
   scope: &mut v8::PinScope,
   init: Option<v8::Local<v8::Value>>,
@@ -2799,19 +2758,10 @@ pub(crate) fn read_header_init(
     .map_err(|_| OpError::type_("Headers initialization is not an object"))?;
   // HeadersInit is a sequence when @@iterator is present, including a Headers
   // object whose iterator was replaced.
-  if has_iterator(scope, object)? {
-    return read_header_pairs(scope, object);
+  if let Some(method) = yuzuko_core::iterator_method(scope, object)? {
+    return read_header_pairs(scope, object, method);
   }
   read_header_record(scope, object)
-}
-
-fn has_iterator(
-  scope: &mut v8::PinScope,
-  object: v8::Local<v8::Object>,
-) -> Result<bool, OpError> {
-  let symbol = v8::Symbol::get_iterator(scope);
-  let value = yuzuko_core::get_property(scope, object, symbol.into())?;
-  Ok(v8::Local::<v8::Function>::try_from(value).is_ok())
 }
 
 fn latin1_string(
@@ -2858,64 +2808,38 @@ fn realm_method<'s>(
   Ok((object, function))
 }
 
+/// `sequence<sequence<ByteString>>`, then the pair checks of "fill a Headers".
 fn read_header_pairs(
   scope: &mut v8::PinScope,
   object: v8::Local<v8::Object>,
+  method: v8::Local<v8::Function>,
 ) -> Result<Vec<(String, String)>, OpError> {
-  let symbol = v8::Symbol::get_iterator(scope);
-  let next = object
-    .get(scope, symbol.into())
-    .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
-    .ok_or_else(|| OpError::type_("Headers initialization is not iterable"))?;
-  let iterator = next
-    .call(scope, object.into(), &[])
-    .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    .ok_or_else(|| OpError::type_("Headers initialization is not iterable"))?;
-  let step_key = v8::String::new(scope, "next").unwrap();
-  let mut pairs = Vec::new();
-  for _ in 0..10_000 {
-    let step = iterator
-      .get(scope, step_key.into())
-      .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
-      .and_then(|step| step.call(scope, iterator.into(), &[]))
-      .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-      .ok_or_else(|| {
-        OpError::type_("Headers initialization is not iterable")
-      })?;
-    let done_key = v8::String::new(scope, "done").unwrap();
-    let done = step
-      .get(scope, done_key.into())
-      .is_some_and(|value| value.boolean_value(scope));
-    if done {
-      return Ok(pairs);
+  const NOT_ITERABLE: &str = "Headers initialization is not iterable";
+  const NOT_PAIR: &str = "A header pair is required";
+  let iterator =
+    SequenceIterator::from_method(scope, object, method, NOT_ITERABLE)?;
+  let mut items = Vec::new();
+  while let Some(item) = iterator.next(scope)? {
+    let pair = v8::Local::<v8::Object>::try_from(item)
+      .map_err(|_| OpError::type_(NOT_PAIR))?;
+    let strings = SequenceIterator::open(scope, pair, NOT_PAIR)?;
+    let mut pair = Vec::new();
+    while let Some(value) = strings.next(scope)? {
+      pair.push(latin1_string(scope, value)?);
     }
-    let value_key = v8::String::new(scope, "value").unwrap();
-    let value = step
-      .get(scope, value_key.into())
-      .ok_or_else(|| OpError::type_("A header pair is required"))?;
-    let pair = v8::Local::<v8::Object>::try_from(value)
-      .map_err(|_| OpError::type_("A header pair is required"))?;
-    let length_key = v8::String::new(scope, "length").unwrap();
-    let length = pair
-      .get(scope, length_key.into())
-      .and_then(|value| value.number_value(scope))
-      .unwrap_or(-1.0);
-    if length != 2.0 {
-      return Err(OpError::type_("A header pair must have two items"));
-    }
-    let name = pair
-      .get_index(scope, 0)
-      .ok_or_else(|| OpError::type_("A header pair is required"))?;
-    let header_value = pair
-      .get_index(scope, 1)
-      .ok_or_else(|| OpError::type_("A header pair is required"))?;
-    let name = yuzuko_core::rust_string_or(scope, name, "");
-    let header_value = yuzuko_core::rust_string_or(scope, header_value, "");
-    // Keep the caller’s spelling. `append` byte-lowercases the stored name.
-    let _ = normalize_header(&name)?;
-    pairs.push((name, normalize_value(&header_value)?));
+    items.push(pair);
   }
-  Err(OpError::type_("Headers initialization is too large"))
+  items
+    .into_iter()
+    .map(|pair| {
+      let Ok([name, value]) = <[String; 2]>::try_from(pair) else {
+        return Err(OpError::type_("A header pair must have two items"));
+      };
+      // Keep the caller’s spelling. `append` byte-lowercases the stored name.
+      let _ = normalize_header(&name)?;
+      Ok((name, normalize_value(&value)?))
+    })
+    .collect()
 }
 
 fn read_header_record(

@@ -10,9 +10,8 @@ use yuzuko_dom::EventTarget;
 use yuzuko_macros::op;
 
 use crate::classes::{
-  AudioNode, NodeOpts, as_u32, buffer_id, curve_values, make_param,
-  node_options, op_fault, option_bool, option_number, param_js, remember,
-  require_context, shell,
+  AudioNode, NodeOpts, as_u32, buffer_id, make_param, node_options, op_fault,
+  option_bool, option_number, param_js, remember, require_context, shell,
 };
 use crate::engine::{self, Kind};
 use crate::process::{self, BiquadKind, DistanceModel, PanningModel};
@@ -782,7 +781,7 @@ fn optional_curve(
   if raw.is_null() {
     return Ok(None);
   }
-  let values = curve_values(scope, raw)?;
+  let values = util::read_f32_sequence(scope, raw)?;
   if values.len() < 2 {
     return Err(OpError::dom(
       "InvalidStateError",
@@ -872,7 +871,7 @@ impl WaveShaperNode {
     if value.is_null() {
       return engine::set_wave_curve(self.base.id, None).map_err(op_fault);
     }
-    let values = curve_values(scope, value)?;
+    let values = util::read_f32_sequence(scope, value)?;
     engine::set_wave_curve(self.base.id, Some(values)).map_err(op_fault)
   }
 

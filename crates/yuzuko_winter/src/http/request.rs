@@ -494,7 +494,8 @@ fn build(
     .map(|request| request.method.clone())
     .unwrap_or_else(|| "GET".to_string());
   if let Some(object) = init_object
-    && let Some(value) = property(scope, object, "method")?
+    && let Some(value) =
+      yuzuko_core::dictionary_member(scope, object, "method")?
   {
     method = string_value(scope, value)?;
   }
@@ -515,21 +516,29 @@ fn build(
     .unwrap_or_else(|| "no-store".to_string());
   let mut duplex = None;
   if let Some(object) = init_object {
-    if let Some(value) = property(scope, object, "redirect")? {
+    if let Some(value) =
+      yuzuko_core::dictionary_member(scope, object, "redirect")?
+    {
       redirect = string_value(scope, value)?;
     }
-    if let Some(value) = property(scope, object, "cache")? {
+    if let Some(value) = yuzuko_core::dictionary_member(scope, object, "cache")?
+    {
       cache = string_value(scope, value)?;
     }
-    if let Some(value) = property(scope, object, "window")?
+    if let Some(value) =
+      yuzuko_core::dictionary_member(scope, object, "window")?
       && !value.is_null()
     {
       return Err(OpError::type_("Window can only be null"));
     }
-    if let Some(value) = property(scope, object, "priority")? {
+    if let Some(value) =
+      yuzuko_core::dictionary_member(scope, object, "priority")?
+    {
       validate_priority(&string_value(scope, value)?)?;
     }
-    if let Some(value) = property(scope, object, "integrity")? {
+    if let Some(value) =
+      yuzuko_core::dictionary_member(scope, object, "integrity")?
+    {
       let integrity = string_value(scope, value)?;
       if !integrity.is_empty() {
         return Err(OpError::dom(
@@ -538,7 +547,9 @@ fn build(
         ));
       }
     }
-    if let Some(value) = property(scope, object, "duplex")? {
+    if let Some(value) =
+      yuzuko_core::dictionary_member(scope, object, "duplex")?
+    {
       let text = string_value(scope, value)?;
       if text != "half" {
         return Err(OpError::type_("The duplex mode is invalid"));
@@ -548,7 +559,7 @@ fn build(
   }
   validate_enums(&cache, &redirect)?;
   let init_headers = match init_object {
-    Some(object) => property(scope, object, "headers")?,
+    Some(object) => yuzuko_core::dictionary_member(scope, object, "headers")?,
     None => None,
   };
   let pairs = if let Some(value) = init_headers {
@@ -559,7 +570,7 @@ fn build(
     Vec::new()
   };
   let init_body = match init_object {
-    Some(object) => property(scope, object, "body")?
+    Some(object) => yuzuko_core::dictionary_member(scope, object, "body")?
       .filter(|value| !value.is_null_or_undefined()),
     None => None,
   };
@@ -739,7 +750,8 @@ fn request_signal(
   source: Option<&SourceSnap>,
 ) -> Result<v8::Global<v8::Object>, OpError> {
   let parent = if let Some(object) = init
-    && let Some(value) = property(scope, object, "signal")?
+    && let Some(value) =
+      yuzuko_core::dictionary_member(scope, object, "signal")?
   {
     if value.is_null() {
       None
@@ -902,19 +914,6 @@ fn header_pairs(
   unsafe { host_ref::<Headers>(scope, object) }
     .map(|headers| headers.get().snapshot())
     .unwrap_or_default()
-}
-
-fn property<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  object: v8::Local<v8::Object>,
-  name: &str,
-) -> Result<Option<v8::Local<'s, v8::Value>>, OpError> {
-  let key = v8::String::new(scope, name).unwrap();
-  match object.get(scope, key.into()) {
-    Some(value) if !value.is_undefined() => Ok(Some(value)),
-    Some(_) => Ok(None),
-    None => Err(OpError::type_("The request init is invalid")),
-  }
 }
 
 fn traced_or_undefined(

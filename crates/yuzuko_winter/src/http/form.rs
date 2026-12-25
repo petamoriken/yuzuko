@@ -311,7 +311,7 @@ fn read_part(
       });
     }
   }
-  let text = yuzuko_core::rust_string_or(scope, value, "");
+  let text = yuzuko_core::to_string(scope, value)?;
   Ok(Part::Text(text))
 }
 

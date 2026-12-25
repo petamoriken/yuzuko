@@ -1976,13 +1976,8 @@ fn resolve_device_limits(
     reject_unknown_limits(scope, requested, &table)?;
     for (index, (name, advertised, lower_is_better)) in table.iter().enumerate()
     {
-      let Some(key) = v8::String::new(scope, name) else {
+      if !js::has_own(scope, requested, name)? {
         continue;
-      };
-      match requested.has_own_property(scope, key.into()) {
-        Some(true) => {}
-        Some(false) => continue,
-        None => return Err(OpError::type_("requiredLimits is not readable")),
       }
       let Some(value) = js::get(scope, requested, name)? else {
         continue;
@@ -2687,53 +2682,16 @@ fn feature_sequence(
   scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
 ) -> Result<Vec<String>, OpError> {
-  let Some(object) = value.to_object(scope) else {
-    return Err(OpError::type_("requiredFeatures must be a sequence"));
-  };
-  let symbol = v8::Symbol::get_iterator(scope);
-  let Some(method) = object.get(scope, symbol.into()) else {
-    return Err(OpError::type_("requiredFeatures must be a sequence"));
-  };
-  let Ok(method) = v8::Local::<v8::Function>::try_from(method) else {
-    return Err(OpError::type_("requiredFeatures must be a sequence"));
-  };
-  let Some(iterator) = method.call(scope, object.into(), &[]) else {
-    return Err(OpError::type_("requiredFeatures must be a sequence"));
-  };
-  let Ok(iterator) = v8::Local::<v8::Object>::try_from(iterator) else {
-    return Err(OpError::type_("requiredFeatures must be a sequence"));
-  };
-  let next_key = v8::String::new(scope, "next").unwrap();
-  let done_key = v8::String::new(scope, "done").unwrap();
-  let value_key = v8::String::new(scope, "value").unwrap();
+  const NOT_SEQUENCE: &str = "requiredFeatures must be a sequence";
+  let object = v8::Local::<v8::Object>::try_from(value)
+    .map_err(|_| OpError::type_(NOT_SEQUENCE))?;
+  let iterator =
+    yuzuko_core::SequenceIterator::open(scope, object, NOT_SEQUENCE)?;
   let mut names = Vec::new();
-  loop {
-    let Some(next) = iterator.get(scope, next_key.into()) else {
-      return Err(OpError::type_("requiredFeatures must be a sequence"));
-    };
-    let Ok(next) = v8::Local::<v8::Function>::try_from(next) else {
-      return Err(OpError::type_("requiredFeatures must be a sequence"));
-    };
-    let Some(step) = next.call(scope, iterator.into(), &[]) else {
-      return Err(OpError::type_("requiredFeatures must be a sequence"));
-    };
-    let Ok(step) = v8::Local::<v8::Object>::try_from(step) else {
-      return Err(OpError::type_("requiredFeatures must be a sequence"));
-    };
-    let done = step
-      .get(scope, done_key.into())
-      .is_some_and(|done| done.boolean_value(scope));
-    if done {
-      return Ok(names);
-    }
-    if names.len() == 1024 {
-      return Err(OpError::type_("requiredFeatures must be a sequence"));
-    }
-    let Some(item) = step.get(scope, value_key.into()) else {
-      return Err(OpError::type_("requiredFeatures must be a sequence"));
-    };
+  while let Some(item) = iterator.next(scope)? {
     names.push(yuzuko_core::to_string(scope, item)?);
   }
+  Ok(names)
 }
 
 pub(crate) fn dispatch_uncaptured(

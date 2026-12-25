@@ -354,3 +354,247 @@ Yuzuko.test("sequence conversion reads next once and rethrows", () => {
   }
   assert(caught === thrown, "next exception");
 });
+
+const thrown = new Error("user exception");
+
+function fail(): never {
+  throw thrown;
+}
+
+/** Iterables that throw at each step of the iterator protocol. */
+function failingIterables(): [string, unknown][] {
+  const step = (result: unknown) => ({
+    [Symbol.iterator]: () => ({ next: () => result }),
+  });
+  return [
+    ["@@iterator getter", {
+      get [Symbol.iterator]() {
+        return fail();
+      },
+    }],
+    ["@@iterator call", { [Symbol.iterator]: fail }],
+    ["next getter", {
+      [Symbol.iterator]: () => ({
+        get next() {
+          return fail();
+        },
+      }),
+    }],
+    ["next call", { [Symbol.iterator]: () => ({ next: fail }) }],
+    [
+      "done getter",
+      step({
+        get done() {
+          return fail();
+        },
+      }),
+    ],
+    [
+      "value getter",
+      step({
+        done: false,
+        get value() {
+          return fail();
+        },
+      }),
+    ],
+  ];
+}
+
+const failingString = { toString: fail };
+const failingNumber = { valueOf: fail };
+
+async function assertRethrows(
+  label: string,
+  convert: () => unknown,
+): Promise<void> {
+  let caught: unknown;
+  try {
+    await convert();
+  } catch (error) {
+    caught = error;
+  }
+  assert(caught === thrown, `${label}: ${String(caught)}`);
+}
+
+function getter(name: string): object {
+  return Object.defineProperty({}, name, { get: fail, enumerable: true });
+}
+
+Yuzuko.test("fetch conversions rethrow user exceptions", async () => {
+  const headers = (init: unknown) => new Headers(init as HeadersInit);
+  for (const [step, value] of failingIterables()) {
+    await assertRethrows(`Headers ${step}`, () => headers(value));
+    await assertRethrows(`Headers pair ${step}`, () => headers([value]));
+    await assertRethrows(
+      `fetch headers ${step}`,
+      () =>
+        fetch("https://example.invalid/", { headers: value as HeadersInit }),
+    );
+  }
+  await assertRethrows("name", () => headers([[failingString, "a"]]));
+  await assertRethrows("value", () => headers([["a", failingString]]));
+
+  const request = (init: unknown) =>
+    new Request("https://example.com/", init as RequestInit);
+  const send = (init: unknown, url = "https://example.invalid/") =>
+    fetch(url, init as RequestInit);
+  for (
+    const name of [
+      "method",
+      "headers",
+      "body",
+      "redirect",
+      "cache",
+      "priority",
+      "signal",
+    ]
+  ) {
+    await assertRethrows(`Request ${name}`, () => request(getter(name)));
+    // The promise rejects. `fetch` itself does not throw.
+    const promise = send(getter(name));
+    await assertRethrows(`fetch ${name}`, () => promise);
+    await assertRethrows(`data: ${name}`, () => send(getter(name), "data:,"));
+  }
+  await assertRethrows(
+    "URL",
+    () => fetch(failingString as unknown as string),
+  );
+  await assertRethrows("method", () => send({ method: failingString }));
+  await assertRethrows(
+    "body",
+    () => send({ method: "POST", body: failingString }),
+  );
+
+  const response = (init: unknown) => new Response(null, init as ResponseInit);
+  await assertRethrows("status", () => response({ status: failingNumber }));
+  await assertRethrows(
+    "statusText",
+    () => response({ statusText: failingString }),
+  );
+  await assertRethrows(
+    "FormData",
+    () => new FormData().append("a", failingString as unknown as string),
+  );
+});
+
+Yuzuko.test("header pairs convert as sequences of ByteString", () => {
+  const pair = new Set(["a", "b"]);
+  const headers = new Headers([pair] as unknown as HeadersInit);
+  assert(headers.get("a") === "b", "a Set is a pair");
+  const invalid: unknown[] = [
+    [{ 0: "a", 1: "b", length: 2 }],
+    [["a"]],
+    [["a", "b", "c"]],
+    [["a", "\u0100"]],
+    { [Symbol.iterator]: 1 },
+  ];
+  for (const [index, init] of invalid.entries()) {
+    let caught: unknown;
+    try {
+      new Headers(init as HeadersInit);
+    } catch (error) {
+      caught = error;
+    }
+    assert(caught instanceof TypeError, `invalid ${index}`);
+  }
+});
+
+Yuzuko.test("audio conversions rethrow user exceptions", async () => {
+  const context = new OfflineAudioContext(1, 128, 44100);
+  const floats = (value: unknown) =>
+    value as number[] & Float32Array<ArrayBuffer>;
+  const param = () => context.createGain().gain;
+  const failing = failingIterables();
+  failing.push(["item valueOf", [failingNumber]]);
+  for (const [step, value] of failing) {
+    await assertRethrows(
+      `createIIRFilter ${step}`,
+      () => context.createIIRFilter(floats(value), [1]),
+    );
+    await assertRethrows(
+      `createPeriodicWave ${step}`,
+      () => context.createPeriodicWave(floats(value), new Float32Array(2)),
+    );
+    await assertRethrows(
+      `setValueCurveAtTime ${step}`,
+      () => param().setValueCurveAtTime(floats(value), 0, 1),
+    );
+  }
+  for (const [step, value] of failingIterables()) {
+    await assertRethrows(
+      `MediaStream ${step}`,
+      () => new MediaStream(value as MediaStreamTrack[]),
+    );
+  }
+  // An iterable that is not an array converts.
+  param().setValueCurveAtTime(floats(new Set([0, 1])), 0, 1);
+  const wave = context.createPeriodicWave(
+    floats(new Set([0, 1])),
+    floats(new Float64Array(2)),
+  );
+  assert(wave instanceof PeriodicWave, "iterable coefficients");
+
+  // `addModule` rejects when an assertion in the module fails.
+  const module = `
+    const thrown = new Error("user exception");
+    const fail = () => { throw thrown; };
+    const lists = [
+      { [Symbol.iterator]: fail },
+      { [Symbol.iterator]: () => ({ next: fail }) },
+      { [Symbol.iterator]: () => ({ next: () => ({ get done() { fail(); } }) }) },
+      [{ get name() { fail(); } }],
+    ];
+    for (const [index, list] of lists.entries()) {
+      let caught;
+      try {
+        registerProcessor("p" + index, class extends AudioWorkletProcessor {
+          static get parameterDescriptors() { return list; }
+        });
+      } catch (error) {
+        caught = error;
+      }
+      if (caught !== thrown) throw new Error(index + ": " + caught);
+    }`;
+  await context.audioWorklet.addModule(
+    `data:text/javascript,${encodeURIComponent(module)}`,
+  );
+});
+
+Yuzuko.test("WebGPU conversions rethrow user exceptions", async () => {
+  const adapter = await navigator.gpu.requestAdapter();
+  assert(adapter !== null, "adapter");
+  for (const [step, value] of failingIterables()) {
+    const requiredFeatures = value as GPUFeatureName[];
+    // The promise rejects. `requestDevice` itself does not throw.
+    const promise = adapter.requestDevice({ requiredFeatures });
+    await assertRethrows(`requiredFeatures ${step}`, () => promise);
+  }
+  const limits = new Proxy({}, { getOwnPropertyDescriptor: fail });
+  const promise = adapter.requestDevice({ requiredLimits: limits });
+  await assertRethrows("requiredLimits", () => promise);
+
+  const device = await adapter.requestDevice({
+    // An iterable that is not an array converts.
+    requiredFeatures: new Set() as unknown as GPUFeatureName[],
+  });
+  const view = device.createTexture({
+    size: [1, 1],
+    format: "depth24plus",
+    usage: GPUTextureUsage.RENDER_ATTACHMENT,
+  }).createView();
+  await assertRethrows(
+    "depthClearValue",
+    () =>
+      device.createCommandEncoder().beginRenderPass({
+        colorAttachments: [],
+        depthStencilAttachment: {
+          view,
+          depthLoadOp: "clear",
+          depthStoreOp: "store",
+          depthClearValue: failingNumber as unknown as number,
+        },
+      }),
+  );
+  device.destroy();
+});

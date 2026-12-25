@@ -3978,40 +3978,15 @@ fn depth_clear_value(
   scope: &mut v8::PinScope,
   attachment: v8::Local<v8::Object>,
 ) -> Result<Option<f32>, OpError> {
-  if own_undefined(scope, attachment, "depthClearValue")? {
-    return Ok(None);
-  }
   let Some(value) = js::get(scope, attachment, "depthClearValue")? else {
-    return Ok(Some(0.0));
+    let owns = js::has_own(scope, attachment, "depthClearValue")?;
+    return Ok((!owns).then_some(0.0));
   };
-  let Some(number) = value.number_value(scope) else {
-    return Ok(None);
-  };
+  let number = yuzuko_core::to_number(scope, value)?;
   if !number.is_finite() || !(0.0..=1.0).contains(&number) {
     return Ok(None);
   }
   Ok(Some(number as f32))
-}
-
-fn own_undefined(
-  scope: &mut v8::PinScope,
-  object: v8::Local<v8::Object>,
-  name: &str,
-) -> Result<bool, OpError> {
-  v8::tc_scope!(let tc, scope);
-  let Some(key) = v8::String::new(tc, name) else {
-    return Err(OpError::type_("The provided value is not readable"));
-  };
-  let owns = object
-    .has_own_property(tc, key.into())
-    .ok_or_else(|| OpError::type_("The provided value is not readable"))?;
-  if !owns {
-    return Ok(false);
-  }
-  match object.get(tc, key.into()) {
-    Some(value) => Ok(value.is_undefined()),
-    None => Err(OpError::type_("The provided value is not readable")),
-  }
 }
 
 fn bundle_attachment_invalid(
@@ -4151,11 +4126,11 @@ fn sequence_color(
     return Err(OpError::type_(invalid));
   }
   Ok(wgpu::Color {
-    r: indexed_channel(scope, object, 0, invalid)?,
-    g: indexed_channel(scope, object, 1, invalid)?,
-    b: indexed_channel(scope, object, 2, invalid)?,
+    r: indexed_channel(scope, object, 0)?,
+    g: indexed_channel(scope, object, 1)?,
+    b: indexed_channel(scope, object, 2)?,
     a: if length == 4 {
-      indexed_channel(scope, object, 3, invalid)?
+      indexed_channel(scope, object, 3)?
     } else {
       1.0
     },
@@ -4166,11 +4141,8 @@ fn indexed_channel(
   scope: &mut v8::PinScope,
   object: v8::Local<v8::Object>,
   index: u32,
-  invalid: &str,
 ) -> Result<f64, OpError> {
-  let value = object
-    .get_index(scope, index)
-    .ok_or_else(|| OpError::type_(invalid))?;
+  let value = js::read_index(scope, object, index)?;
   js::finite_number(scope, value)
 }
 

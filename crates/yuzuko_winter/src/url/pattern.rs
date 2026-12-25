@@ -651,14 +651,9 @@ fn read_groups(
     let key = names
       .get_index(scope, index)
       .ok_or_else(|| OpError::type_("The URL pattern groups are invalid"))?;
-    let group_value = object
-      .get(scope, key)
-      .ok_or_else(|| OpError::type_("The URL pattern groups are invalid"))?;
-    let name = yuzuko_core::rust_string_or(scope, key, "");
-    let text = group_value
-      .to_string(scope)
-      .map(|text| text.to_rust_string_lossy(scope))
-      .ok_or_else(|| OpError::type_("The URL pattern groups are invalid"))?;
+    let group_value = yuzuko_core::get_property(scope, object, key)?;
+    let name = yuzuko_core::to_string(scope, key)?;
+    let text = yuzuko_core::to_string(scope, group_value)?;
     groups.insert(name, text);
   }
   Ok(groups)

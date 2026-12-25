@@ -1131,7 +1131,7 @@ fn endings_option(
   if value.is_undefined() {
     return Ok(Endings::Transparent);
   }
-  let text = js_buffers::string_or_empty(scope, value);
+  let text = yuzuko_core::to_string(scope, value)?;
   match text.as_str() {
     "transparent" => Ok(Endings::Transparent),
     "native" => Ok(Endings::Native),

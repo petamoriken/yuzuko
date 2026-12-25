@@ -82,11 +82,3 @@ fn copied_bytes(src: *const u8, len: usize) -> Vec<u8> {
   }
   bytes
 }
-
-#[inline]
-pub fn string_or_empty(
-  scope: &v8::PinScope,
-  value: v8::Local<v8::Value>,
-) -> String {
-  yuzuko_core::rust_string_or(scope, value, "")
-}

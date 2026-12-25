@@ -59,6 +59,23 @@ pub fn try_get(
   }
 }
 
+/// `HasOwnProperty(object, name)`. A throwing proxy trap is returned.
+pub fn has_own(
+  scope: &mut v8::PinScope,
+  object: v8::Local<v8::Object>,
+  name: &str,
+) -> Result<bool, OpError> {
+  v8::tc_scope!(let tc, scope);
+  let key = v8::String::new(tc, name).unwrap();
+  match object.has_own_property(tc, key.into()) {
+    Some(owns) => Ok(owns),
+    None => Err(match tc.exception() {
+      Some(thrown) => OpError::thrown(tc, thrown),
+      None => OpError::type_("The provided value is not readable"),
+    }),
+  }
+}
+
 pub fn finite_number(
   scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
