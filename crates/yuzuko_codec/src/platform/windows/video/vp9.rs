@@ -5,7 +5,6 @@ use super::{
   hardware_count, pack_size,
 };
 use crate::error::DecodeError;
-use crate::video::color;
 use windows::core::Interface;
 
 use windows::Win32::Graphics::Direct3D11::{

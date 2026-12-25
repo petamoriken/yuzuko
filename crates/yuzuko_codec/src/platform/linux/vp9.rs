@@ -14,8 +14,6 @@ use super::api::{
 use super::session::{Kind, Session};
 use crate::error::DecodeError;
 
-use crate::video::color;
-
 /// `VAProfileVP9Profile0`.
 const VP9_PROFILE0: i32 = 19;
 /// `VAProfileVP9Profile2`. 10-bit 4:2:0.
