@@ -23,7 +23,7 @@ use yuzuko_dom::define_is_trusted;
 use yuzuko_macros::op;
 
 use crate::activation;
-use crate::util::{array_item, reject, resolve};
+use crate::util::{reject, resolve};
 
 const TEXT: &str = "text/plain";
 const HTML: &str = "text/html";
@@ -1220,7 +1220,9 @@ fn read_clipboard_data(
   let Ok(object) = v8::Local::<v8::Object>::try_from(init) else {
     return Ok(None);
   };
-  let Some(value) = dict_field(scope, object, "clipboardData")? else {
+  let Some(value) =
+    yuzuko_core::dictionary_member(scope, object, "clipboardData")?
+  else {
     return Ok(None);
   };
   if value.is_null() {
@@ -1563,53 +1565,16 @@ fn parse_change_init(
   let Ok(object) = v8::Local::<v8::Object>::try_from(init) else {
     return Ok((Vec::new(), ChangeId::zero()));
   };
-  let types = match dict_field(scope, object, "types")? {
+  let types = match yuzuko_core::dictionary_member(scope, object, "types")? {
     Some(value) => read_type_list(scope, value)?,
     None => Vec::new(),
   };
-  let change_id = match dict_field(scope, object, "changeId")? {
-    Some(value) => read_change_id(scope, value)?,
-    None => ChangeId::zero(),
-  };
+  let change_id =
+    match yuzuko_core::dictionary_member(scope, object, "changeId")? {
+      Some(value) => read_change_id(scope, value)?,
+      None => ChangeId::zero(),
+    };
   Ok((types, change_id))
-}
-
-fn dict_field<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  object: v8::Local<'_, v8::Object>,
-  name: &str,
-) -> Result<Option<v8::Local<'s, v8::Value>>, OpError> {
-  let Some(key) = v8::String::new(scope, name) else {
-    return Err(OpError::type_(
-      "ClipboardChangeEvent types must be a sequence.",
-    ));
-  };
-  let captured = {
-    v8::tc_scope!(let tc, scope);
-    let object = yuzuko_core::op::root(tc, object);
-    match object.get(tc, key.into()) {
-      Some(value) => Ok(v8::Global::new(tc, value)),
-      None => {
-        let exception =
-          tc.exception().unwrap_or_else(|| v8::undefined(tc).into());
-        Err(v8::Global::new(tc, exception))
-      }
-    }
-  };
-  match captured {
-    Ok(global) => {
-      let value = v8::Local::new(scope, global);
-      if value.is_undefined() {
-        Ok(None)
-      } else {
-        Ok(Some(value))
-      }
-    }
-    Err(exception) => {
-      let exception = v8::Local::new(scope, exception);
-      Err(OpError::thrown(scope, exception))
-    }
-  }
 }
 
 fn read_type_list(
@@ -1623,8 +1588,8 @@ fn read_type_list(
   };
   let mut types = Vec::new();
   for index in 0..list.length() {
-    let item = array_item(scope, list, index)?;
-    types.push(crate::util::js_string(scope, item)?);
+    let item = yuzuko_core::op::get_index(scope, list.into(), index)?;
+    types.push(yuzuko_core::to_string(scope, item)?);
   }
   Ok(types)
 }

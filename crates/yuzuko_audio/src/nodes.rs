@@ -67,7 +67,7 @@ fn member_choice(
   let Some(raw) = option_member(scope, options, name)? else {
     return Ok(None);
   };
-  parse(util::rust_string(scope, raw)?.as_str())
+  parse(yuzuko_core::to_string(scope, raw)?.as_str())
     .map(Some)
     .ok_or_else(|| OpError::type_(invalid))
 }
@@ -501,7 +501,7 @@ pub(crate) fn build_biquad(
 ) -> Result<BiquadFilterNode, OpError> {
   let opts = node_options(scope, options, 2, "max", "speakers")?;
   let kind = match option_member(scope, options, "type")? {
-    Some(value) => biquad_kind(&util::rust_string(scope, value)?)?,
+    Some(value) => biquad_kind(&yuzuko_core::to_string(scope, value)?)?,
     None => BiquadKind::Lowpass,
   };
   let rate = engine::context_rate(context).unwrap_or(48000.0);
@@ -814,7 +814,7 @@ pub(crate) fn build_wave_shaper(
 ) -> Result<WaveShaperNode, OpError> {
   let opts = node_options(scope, options, 2, "max", "speakers")?;
   let oversample = match option_member(scope, options, "oversample")? {
-    Some(value) => oversample_factor(&util::rust_string(scope, value)?)?,
+    Some(value) => oversample_factor(&yuzuko_core::to_string(scope, value)?)?,
     None => 1,
   };
   let curve = optional_curve(scope, options)?;
@@ -998,11 +998,11 @@ pub(crate) fn build_panner(
   options: v8::Local<v8::Value>,
 ) -> Result<PannerNode, OpError> {
   let model = match option_member(scope, options, "panningModel")? {
-    Some(value) => parse_panning_model(&util::rust_string(scope, value)?)?,
+    Some(value) => parse_panning_model(&yuzuko_core::to_string(scope, value)?)?,
     None => PanningModel::EqualPower,
   };
   let distance = match option_member(scope, options, "distanceModel")? {
-    Some(value) => distance_model(&util::rust_string(scope, value)?)?,
+    Some(value) => distance_model(&yuzuko_core::to_string(scope, value)?)?,
     None => DistanceModel::Inverse,
   };
   let ref_distance =
@@ -1361,7 +1361,7 @@ fn makeup_option(
     return Ok(Makeup::Automatic);
   };
   if raw.is_string() {
-    return match util::rust_string(scope, raw)?.as_str() {
+    return match yuzuko_core::to_string(scope, raw)?.as_str() {
       "automatic" => Ok(Makeup::Automatic),
       _ => Err(OpError::type_("The makeup gain is invalid")),
     };

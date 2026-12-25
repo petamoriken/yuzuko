@@ -39,22 +39,6 @@ pub fn get<'a>(
   })
 }
 
-/// WebIDL `DOMString`. `null` converts to `"null"`. A throw from `toString`
-/// is returned as the error.
-pub fn string(
-  scope: &mut v8::PinScope,
-  value: v8::Local<v8::Value>,
-) -> Result<String, OpError> {
-  v8::tc_scope!(let tc, scope);
-  let Some(text) = value.to_string(tc) else {
-    return Err(match tc.exception() {
-      Some(thrown) => OpError::thrown(tc, thrown),
-      None => OpError::type_("The provided value is not a string"),
-    });
-  };
-  Ok(text.to_rust_string_lossy(tc))
-}
-
 /// Own property get. `undefined` is absent. A throwing getter is returned.
 pub fn try_get(
   scope: &mut v8::PinScope,

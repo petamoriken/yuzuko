@@ -6,7 +6,7 @@ use crate::audio::samples::{
   AudioSamples, BuildError, CopyError, CopyRequest, parse_format,
 };
 use crate::classes::{
-  bytes_from_source, detach_buffers, dictionary, idl_string, long_long, member,
+  bytes_from_source, detach_buffers, dictionary, long_long, member,
   source_byte_len, transfer_buffers, unsigned,
 };
 
@@ -68,7 +68,7 @@ pub(crate) fn copy_request(
   };
   let format = match member(scope, object, "format")? {
     Some(value) => {
-      let name = idl_string(scope, value)?;
+      let name = yuzuko_core::to_string(scope, value)?;
       let Some(parsed) = parse_format(&name) else {
         return Err(OpError::type_("The format is invalid"));
       };
@@ -185,7 +185,7 @@ fn required_string(
   let Some(value) = member(scope, object, name)? else {
     return Err(OpError::type_(format!("{name} is required")));
   };
-  idl_string(scope, value)
+  yuzuko_core::to_string(scope, value)
 }
 
 fn build_error(error: BuildError) -> OpError {

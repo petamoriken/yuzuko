@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use yuzuko_core::call_method;
 use yuzuko_core::define_data;
 use yuzuko_core::op::{HostRef, Js, OpError, host_ref, traced, traced_local};
+use yuzuko_core::op::{reject_traced, trace_slot};
 use yuzuko_macros::op;
 use yuzuko_winter::{
   ByteWait, WebTransportCommand as Command,
@@ -26,8 +27,8 @@ use yuzuko_winter::{
 
 use super::common::{
   self, dictionary_member, invalid_state, mark_handled, promise_slot,
-  reject_moved, reject_slot, resolve_moved, resolve_slot, resolved_promise,
-  resolver_pair, trace_slot, uint8_array, unacceptable_buffer,
+  reject_slot, resolve_moved, resolve_slot, resolved_promise, resolver_pair,
+  uint8_array, unacceptable_buffer,
 };
 use crate::util::key;
 
@@ -37,10 +38,6 @@ const CLOSING: u8 = 2;
 const SETTLED: u8 = 3;
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
-
-struct Live {
-  object: v8::Global<v8::Object>,
-}
 
 #[derive(Default)]
 struct StreamSlot {
@@ -59,7 +56,7 @@ struct PendingOpen {
 }
 
 thread_local! {
-  static LIVE: RefCell<Vec<(u64, Live)>> = const { RefCell::new(Vec::new()) };
+  static LIVE: common::LiveObjects = const { common::LiveObjects::new() };
 }
 
 pub struct WebTransport {
@@ -161,14 +158,7 @@ impl WebTransport {
     *self.ready_promise.borrow_mut() = Some(traced(scope, ready_promise));
     *self.closed.borrow_mut() = Some(traced(scope, closed));
     *self.closed_promise.borrow_mut() = Some(traced(scope, closed_promise));
-    LIVE.with(|slot| {
-      slot.borrow_mut().push((
-        self.id,
-        Live {
-          object: v8::Global::new(scope, object),
-        },
-      ));
-    });
+    LIVE.with(|live| live.insert(scope, self.id, object, ()));
     if let Some(datagrams) =
       make_datagrams(scope, self.id, self.datagram_bytes.get())
     {
@@ -377,7 +367,7 @@ pub(crate) fn install(scope: &mut v8::PinScope) {
 
 pub(crate) fn clear() {
   abort_web_transports();
-  LIVE.with(|slot| slot.borrow_mut().clear());
+  LIVE.with(|live| live.clear());
 }
 
 fn arm(id: u64, notes: NoteQueue) {
@@ -580,7 +570,7 @@ fn on_datagram_sent(
   };
   if let Some(message) = failed {
     let error = session_error(scope, &message);
-    reject_moved(scope, resolver, error);
+    reject_traced(scope, resolver, error);
   } else {
     let value = v8::undefined(scope).into();
     resolve_moved(scope, resolver, value);
@@ -604,7 +594,7 @@ fn on_outgoing(
   };
   if pending.bidirectional != bidirectional {
     let error = session_error(scope, "The stream failed");
-    reject_moved(scope, pending.resolver, error);
+    reject_traced(scope, pending.resolver, error);
     return;
   }
   {
@@ -620,12 +610,12 @@ fn on_outgoing(
   let value = if bidirectional {
     let Some(readable) = make_stream_readable(scope, session, id) else {
       let error = session_error(scope, "The stream failed");
-      reject_moved(scope, pending.resolver, error);
+      reject_traced(scope, pending.resolver, error);
       return;
     };
     let Some(writable) = make_stream_writable(scope, session, id) else {
       let error = session_error(scope, "The stream failed");
-      reject_moved(scope, pending.resolver, error);
+      reject_traced(scope, pending.resolver, error);
       return;
     };
     let info = v8::Object::new(scope);
@@ -635,7 +625,7 @@ fn on_outgoing(
   } else {
     let Some(writable) = make_stream_writable(scope, session, id) else {
       let error = session_error(scope, "The stream failed");
-      reject_moved(scope, pending.resolver, error);
+      reject_traced(scope, pending.resolver, error);
       return;
     };
     writable.into()
@@ -765,7 +755,7 @@ fn on_stream_error(
   let error = stream_error(scope, &message, code);
   let error = yuzuko_core::op::root(scope, error);
   if let Some(pending) = pending {
-    reject_moved(scope, pending.resolver, error);
+    reject_traced(scope, pending.resolver, error);
     return;
   }
   let taken = {
@@ -787,10 +777,10 @@ fn on_stream_error(
   error_side(scope, taken.read.as_ref(), error);
   error_side(scope, taken.write.as_ref(), error);
   if let Some(resolver) = taken.write_resolver {
-    reject_moved(scope, resolver, error);
+    reject_traced(scope, resolver, error);
   }
   if let Some(resolver) = taken.close_resolver {
-    reject_moved(scope, resolver, error);
+    reject_traced(scope, resolver, error);
   }
 }
 
@@ -840,7 +830,7 @@ fn on_wrote(
   };
   if let Some((code, message)) = failed {
     let error = stream_error(scope, &message, code);
-    reject_moved(scope, resolver, error);
+    reject_traced(scope, resolver, error);
   } else {
     let value = v8::undefined(scope).into();
     resolve_moved(scope, resolver, value);
@@ -879,19 +869,19 @@ fn cleanup(
   let incoming_uni = transport.incoming_uni_controller.borrow_mut().take();
   let error = yuzuko_core::op::root(scope, error);
   for open in opens.into_values() {
-    reject_moved(scope, open.resolver, error);
+    reject_traced(scope, open.resolver, error);
   }
   for resolver in writes {
-    reject_moved(scope, resolver, error);
+    reject_traced(scope, resolver, error);
   }
   for (_, slot) in streams {
     error_side(scope, slot.read.as_ref(), error);
     error_side(scope, slot.write.as_ref(), error);
     if let Some(resolver) = slot.write_resolver {
-      reject_moved(scope, resolver, error);
+      reject_traced(scope, resolver, error);
     }
     if let Some(resolver) = slot.close_resolver {
-      reject_moved(scope, resolver, error);
+      reject_traced(scope, resolver, error);
     }
   }
   error_side(scope, datagram_read.as_ref(), error);
@@ -1444,7 +1434,7 @@ fn on_stream_abort(
   };
   if let Some(resolver) = resolver {
     let error = stream_error(scope, "The stream was reset", Some(code));
-    reject_moved(scope, resolver, error);
+    reject_traced(scope, resolver, error);
   }
   if let Some(transport) = live_host(scope, session) {
     transport.get().command(Command::Reset { id: stream, code });
@@ -1905,13 +1895,7 @@ fn live_object<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   id: u64,
 ) -> Option<v8::Local<'s, v8::Object>> {
-  LIVE.with(|slot| {
-    slot
-      .borrow()
-      .iter()
-      .find(|(stored, _)| *stored == id)
-      .map(|(_, live)| v8::Local::new(scope, &live.object))
-  })
+  LIVE.with(|live| live.object(scope, id))
 }
 
 fn callback_ids(

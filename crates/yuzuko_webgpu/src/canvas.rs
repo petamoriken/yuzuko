@@ -134,7 +134,7 @@ impl GpuCanvasContext {
     let device_global = v8::Global::new(scope, device_object);
     let features = state::handle(device_id)?.device.features();
     let format_name = js::get(scope, object, "format")?
-      .map(|value| js::string(scope, value))
+      .map(|value| yuzuko_core::to_string(scope, value))
       .transpose()?
       .ok_or_else(|| {
         OpError::type_("GPUCanvasConfiguration.format is required")
@@ -146,7 +146,7 @@ impl GpuCanvasContext {
     let usage = js::field_u32(scope, object, "usage")?
       .unwrap_or(wgpu::TextureUsages::RENDER_ATTACHMENT.bits());
     let alpha = js::get(scope, object, "alphaMode")?
-      .map(|value| js::string(scope, value))
+      .map(|value| yuzuko_core::to_string(scope, value))
       .transpose()?
       .unwrap_or_else(|| "opaque".to_string());
     let alpha_opaque = match alpha.as_str() {
@@ -157,7 +157,7 @@ impl GpuCanvasContext {
       }
     };
     let color_space = js::get(scope, object, "colorSpace")?
-      .map(|value| js::string(scope, value))
+      .map(|value| yuzuko_core::to_string(scope, value))
       .transpose()?
       .unwrap_or_else(|| "srgb".to_string());
     let color_space = ColorSpace::from_name(&color_space)
@@ -188,7 +188,7 @@ impl GpuCanvasContext {
         .map_err(|_| OpError::type_("viewFormats must be an array"))?;
       for index in 0..array.length() {
         let item = js::read_index(scope, array, index)?;
-        let name = js::string(scope, item)?;
+        let name = yuzuko_core::to_string(scope, item)?;
         let format = resource::texture_format(&name)?;
         view_formats.push(resource::require_texture_format(features, format)?);
       }
@@ -397,7 +397,7 @@ fn require_tone_mapping(
   let Some(mode) = js::get(scope, mapping, "mode")? else {
     return Ok(());
   };
-  let mode = js::string(scope, mode)?;
+  let mode = yuzuko_core::to_string(scope, mode)?;
   match mode.as_str() {
     "standard" => Ok(()),
     "extended" => {
@@ -1125,7 +1125,7 @@ pub fn copy_external_image(
     .and_then(|value| resource::host_texture(scope, value))
     .ok_or_else(|| OpError::type_("The destination is not a GPUTexture"))?;
   let color_space = js::get(scope, destination, "colorSpace")?
-    .map(|value| js::string(scope, value))
+    .map(|value| yuzuko_core::to_string(scope, value))
     .transpose()?
     .unwrap_or_else(|| "srgb".to_string());
   let color_space = ColorSpace::from_name(&color_space)
@@ -1274,7 +1274,7 @@ pub fn import_external_texture(
   let source = js::get(scope, object, "source")?
     .ok_or_else(|| OpError::type_("The external texture source is required"))?;
   let color_space = js::get(scope, object, "colorSpace")?
-    .map(|value| js::string(scope, value))
+    .map(|value| yuzuko_core::to_string(scope, value))
     .transpose()?
     .unwrap_or_else(|| "srgb".to_string());
   let color_space = ColorSpace::from_name(&color_space).ok_or_else(|| {

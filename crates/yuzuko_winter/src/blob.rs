@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use yuzuko_core::SequenceIterator;
 use yuzuko_core::op::{Js, New, OpError, host_ref};
 use yuzuko_macros::op;
 
@@ -1236,7 +1237,8 @@ fn options_type(
   let Some(object) = options_dictionary(value)? else {
     return Ok(String::new());
   };
-  let type_value = call_get(scope, object, key(scope, "type").into())?;
+  let type_value =
+    yuzuko_core::get_property(scope, object, key(scope, "type").into())?;
   if type_value.is_undefined() {
     return Ok(String::new());
   }
@@ -1258,8 +1260,11 @@ fn file_options(
   let Ok(object) = v8::Local::<v8::Object>::try_from(value) else {
     return Ok((mime, now));
   };
-  let modified_value =
-    call_get(scope, object, key(scope, "lastModified").into())?;
+  let modified_value = yuzuko_core::get_property(
+    scope,
+    object,
+    key(scope, "lastModified").into(),
+  )?;
   if modified_value.is_undefined() {
     return Ok((mime, now));
   }
@@ -1438,68 +1443,12 @@ fn for_each(
 ) -> Result<(), OpError> {
   let object = v8::Local::<v8::Object>::try_from(value)
     .map_err(|_| OpError::type_("Blob parts must be an object"))?;
-  let symbol = v8::Symbol::get_iterator(scope);
-  let method = call_get(scope, object, symbol.into())?;
-  let method = v8::Local::<v8::Function>::try_from(method)
-    .map_err(|_| OpError::type_("Blob parts must be iterable"))?;
-  let iterator = call_function(scope, method, object.into(), &[])?;
-  let iterator = v8::Local::<v8::Object>::try_from(iterator)
-    .map_err(|_| OpError::type_("Blob parts iterator is not an object"))?;
-  loop {
-    let next_key = key(scope, "next");
-    let next = call_get(scope, iterator, next_key.into())?;
-    let next = v8::Local::<v8::Function>::try_from(next)
-      .map_err(|_| OpError::type_("Blob parts iterator has no next"))?;
-    let step = call_function(scope, next, iterator.into(), &[])?;
-    let step = v8::Local::<v8::Object>::try_from(step).map_err(|_| {
-      OpError::type_("Blob parts iterator result is not an object")
-    })?;
-    let done_key = key(scope, "done");
-    let done = call_get(scope, step, done_key.into())?;
-    if done.boolean_value(scope) {
-      return Ok(());
-    }
-    let value_key = key(scope, "value");
-    let item = call_get(scope, step, value_key.into())?;
+  let iterator =
+    SequenceIterator::open(scope, object, "Blob parts must be iterable")?;
+  while let Some(item) = iterator.next(scope)? {
     visit(scope, item)?;
   }
-}
-
-fn call_get<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  object: v8::Local<v8::Object>,
-  property: v8::Local<v8::Value>,
-) -> Result<v8::Local<'s, v8::Value>, OpError> {
-  let captured = {
-    v8::tc_scope!(let tc, scope);
-    match object.get(tc, property) {
-      Some(value) => Ok(v8::Global::new(tc, value)),
-      None => Err(yuzuko_core::op::caught_exception(tc)),
-    }
-  };
-  match captured {
-    Ok(value) => Ok(v8::Local::new(scope, value)),
-    Err(exception) => Err(yuzuko_core::op::rethrow_exception(scope, exception)),
-  }
-}
-
-fn call_function<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  function: v8::Local<v8::Function>,
-  receiver: v8::Local<v8::Value>,
-  args: &[v8::Local<v8::Value>],
-) -> Result<v8::Local<'s, v8::Value>, OpError> {
-  let captured = {
-    v8::tc_scope!(let tc, scope);
-    match function.call(tc, receiver, args) {
-      Some(value) => Ok(v8::Global::new(tc, value)),
-      None => Err(yuzuko_core::op::caught_exception(tc)),
-    }
-  };
-  match captured {
-    Ok(value) => Ok(v8::Local::new(scope, value)),
-    Err(exception) => Err(yuzuko_core::op::rethrow_exception(scope, exception)),
-  }
+  Ok(())
 }
 
 fn key<'s>(

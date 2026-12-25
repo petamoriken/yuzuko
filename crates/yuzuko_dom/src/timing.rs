@@ -14,7 +14,7 @@ use yuzuko_core::{
 use yuzuko_macros::op;
 
 use crate::performance::{self, PerformanceEntry, fill_entry, new_entry};
-use crate::util::{self, key};
+use crate::util::key;
 
 const EVENT_TYPES: &[&str] = &[
   "click",
@@ -787,7 +787,7 @@ fn count_key(
   if args.length() < 1 {
     return Err(OpError::type_("The event type is missing."));
   }
-  util::try_string(scope, args.get(0))
+  yuzuko_core::to_string(scope, args.get(0))
 }
 
 fn count_iterator(

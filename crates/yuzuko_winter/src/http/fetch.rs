@@ -2675,7 +2675,7 @@ fn response_init(
   };
   let object = v8::Local::<v8::Object>::try_from(init)
     .map_err(|_| OpError::type_("Response init is not an object"))?;
-  let status = match init_property(scope, object, "status")? {
+  let status = match yuzuko_core::dictionary_member(scope, object, "status")? {
     Some(value) => {
       let number = value.number_value(scope).unwrap_or(f64::NAN);
       if !number.is_finite() || !(200.0..=599.0).contains(&number) {
@@ -2685,20 +2685,22 @@ fn response_init(
     }
     None => 200,
   };
-  let status_text = match init_property(scope, object, "statusText")? {
-    Some(value) => {
-      let text = yuzuko_core::rust_string_or(scope, value, "");
-      if text.chars().any(|ch| {
-        let code = u32::from(ch);
-        code == 0 || code == 0x0A || code == 0x0D || code > 0xFF
-      }) {
-        return Err(OpError::type_("The status text is invalid"));
+  let status_text =
+    match yuzuko_core::dictionary_member(scope, object, "statusText")? {
+      Some(value) => {
+        let text = yuzuko_core::rust_string_or(scope, value, "");
+        if text.chars().any(|ch| {
+          let code = u32::from(ch);
+          code == 0 || code == 0x0A || code == 0x0D || code > 0xFF
+        }) {
+          return Err(OpError::type_("The status text is invalid"));
+        }
+        text
       }
-      text
-    }
-    None => String::new(),
-  };
-  let headers = match init_property(scope, object, "headers")? {
+      None => String::new(),
+    };
+  let headers = match yuzuko_core::dictionary_member(scope, object, "headers")?
+  {
     Some(value) => read_header_init(scope, Some(value))?,
     None => Vec::new(),
   };
@@ -2780,33 +2782,6 @@ fn string_tag(
     .map(|text| text.to_rust_string_lossy(scope))
 }
 
-fn init_property<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  object: v8::Local<v8::Object>,
-  name: &str,
-) -> Result<Option<v8::Local<'s, v8::Value>>, OpError> {
-  let found = {
-    v8::tc_scope!(let tc, scope);
-    let key = v8::String::new(tc, name).unwrap();
-    match object.get(tc, key.into()) {
-      Some(value) => Ok(v8::Global::new(tc, value)),
-      None => Err(tc.exception().map(|value| v8::Global::new(tc, value))),
-    }
-  };
-  match found {
-    Ok(value) => {
-      let value = v8::Local::new(scope, value);
-      if value.is_undefined() {
-        Ok(None)
-      } else {
-        Ok(Some(value))
-      }
-    }
-    Err(Some(thrown)) => Err(OpError::Thrown(Box::new(thrown))),
-    Err(None) => Err(OpError::type_("The property access failed")),
-  }
-}
-
 pub(crate) fn read_header_init(
   scope: &mut v8::PinScope,
   init: Option<v8::Local<v8::Value>>,
@@ -2835,63 +2810,8 @@ fn has_iterator(
   object: v8::Local<v8::Object>,
 ) -> Result<bool, OpError> {
   let symbol = v8::Symbol::get_iterator(scope);
-  let value = js_get(scope, object, symbol.into())?;
+  let value = yuzuko_core::get_property(scope, object, symbol.into())?;
   Ok(v8::Local::<v8::Function>::try_from(value).is_ok())
-}
-
-fn js_get<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  object: v8::Local<v8::Object>,
-  key: v8::Local<v8::Value>,
-) -> Result<v8::Local<'s, v8::Value>, OpError> {
-  let object = v8::Global::new(scope, object);
-  let key = v8::Global::new(scope, key);
-  let captured = {
-    v8::tc_scope!(let tc, scope);
-    let object = v8::Local::new(tc, &object);
-    let key = v8::Local::new(tc, &key);
-    match object.get(tc, key) {
-      Some(value) => Ok(v8::Global::new(tc, value)),
-      None => Err(tc.exception().map(|value| v8::Global::new(tc, value))),
-    }
-  };
-  match captured {
-    Ok(value) => Ok(v8::Local::new(scope, value)),
-    Err(Some(thrown)) => Err(OpError::Thrown(Box::new(thrown))),
-    Err(None) => Err(OpError::type_("The property access failed")),
-  }
-}
-
-fn call_js<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  function: v8::Local<v8::Function>,
-  receiver: v8::Local<v8::Value>,
-  args: &[v8::Local<v8::Value>],
-) -> Result<v8::Local<'s, v8::Value>, OpError> {
-  let function = v8::Global::new(scope, function);
-  let receiver = v8::Global::new(scope, receiver);
-  let args = args
-    .iter()
-    .map(|value| v8::Global::new(scope, *value))
-    .collect::<Vec<_>>();
-  let captured = {
-    v8::tc_scope!(let tc, scope);
-    let function = v8::Local::new(tc, &function);
-    let receiver = v8::Local::new(tc, &receiver);
-    let args = args
-      .iter()
-      .map(|value| v8::Local::new(tc, value))
-      .collect::<Vec<_>>();
-    match function.call(tc, receiver, &args) {
-      Some(value) => Ok(v8::Global::new(tc, value)),
-      None => Err(tc.exception().map(|value| v8::Global::new(tc, value))),
-    }
-  };
-  match captured {
-    Ok(value) => Ok(v8::Local::new(scope, value)),
-    Err(Some(thrown)) => Err(OpError::Thrown(Box::new(thrown))),
-    Err(None) => Err(OpError::type_("The operation failed")),
-  }
 }
 
 fn latin1_string(
@@ -3005,7 +2925,12 @@ fn read_header_record(
   // Web IDL record conversion: OwnPropertyKeys, then GetOwnProperty, then
   // ByteString(key) before Get, skipping non-enumerable keys.
   let (reflect, own_keys) = realm_method(scope, "Reflect", "ownKeys")?;
-  let keys_value = call_js(scope, own_keys, reflect.into(), &[object.into()])?;
+  let keys_value = yuzuko_core::call_function(
+    scope,
+    own_keys,
+    reflect.into(),
+    &[object.into()],
+  )?;
   let keys = v8::Local::<v8::Array>::try_from(keys_value)
     .map_err(|_| OpError::type_("Reflect.ownKeys did not return an array"))?;
   let (object_ctor, get_descriptor) =
@@ -3015,7 +2940,7 @@ fn read_header_record(
     let key = keys
       .get_index(scope, index)
       .ok_or_else(|| OpError::type_("A header name is required"))?;
-    let descriptor = call_js(
+    let descriptor = yuzuko_core::call_function(
       scope,
       get_descriptor,
       object_ctor.into(),
@@ -3025,7 +2950,7 @@ fn read_header_record(
       continue;
     }
     let name = latin1_string(scope, key)?;
-    let value = js_get(scope, object, key)?;
+    let value = yuzuko_core::get_property(scope, object, key)?;
     let value = latin1_string(scope, value)?;
     let _ = normalize_header(&name)?;
     pairs.push((name, normalize_value(&value)?));
@@ -3040,7 +2965,7 @@ fn descriptor_enumerable(
   let object = v8::Local::<v8::Object>::try_from(descriptor)
     .map_err(|_| OpError::type_("The property descriptor is invalid"))?;
   let key = v8::String::new(scope, "enumerable").unwrap();
-  let value = js_get(scope, object, key.into())?;
+  let value = yuzuko_core::get_property(scope, object, key.into())?;
   Ok(value.boolean_value(scope))
 }
 

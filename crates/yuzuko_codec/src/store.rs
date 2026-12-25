@@ -144,10 +144,10 @@ impl ByteStore {
   }
 }
 
-impl ByteShare {
+impl Clone for ByteShare {
   /// Another handle. `Owned` clones the `Arc`. A backing store clones its
   /// `shared_ptr`. Neither copies sample bytes.
-  pub(crate) fn share_again(&self) -> Self {
+  fn clone(&self) -> Self {
     match self {
       Self::Owned(bytes) => Self::Owned(Arc::clone(bytes)),
       Self::Shared { store, offset, len } => Self::Shared {
@@ -157,8 +157,10 @@ impl ByteShare {
       },
     }
   }
+}
 
-  #[cfg(test)]
+#[cfg(test)]
+impl ByteShare {
   pub(crate) fn as_ptr(&self) -> *const u8 {
     match self {
       Self::Owned(bytes) => bytes.as_ptr(),

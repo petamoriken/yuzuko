@@ -17,7 +17,7 @@ use yuzuko_image::{
 use yuzuko_macros::op;
 use yuzuko_winter::buffer_source;
 
-use crate::classes::{VideoFrame, detach_transfer_list, idl_string};
+use crate::classes::{VideoFrame, detach_transfer_list};
 
 pub struct ImageDecoder {
   mime: String,
@@ -1443,7 +1443,7 @@ fn color_space_conversion(
   let Some(value) = member(scope, init, "colorSpaceConversion")? else {
     return Ok(true);
   };
-  match idl_string(scope, value)?.as_str() {
+  match yuzuko_core::to_string(scope, value)?.as_str() {
     "default" => Ok(true),
     "none" => Ok(false),
     _ => Err(OpError::type_("colorSpaceConversion is not supported")),
@@ -1556,5 +1556,5 @@ fn required_string(
   let Some(value) = member(scope, object, name)? else {
     return Err(OpError::type_(format!("{name} is required")));
   };
-  idl_string(scope, value)
+  yuzuko_core::to_string(scope, value)
 }

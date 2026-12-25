@@ -7,7 +7,7 @@
 
 use std::cell::RefCell;
 
-use yuzuko_core::op::FromV8;
+use yuzuko_core::SequenceIterator;
 use yuzuko_core::op::Js;
 use yuzuko_core::op::OpError;
 use yuzuko_dom::EventTarget;
@@ -438,123 +438,16 @@ fn read_codes(
   if !value.is_object() && !value.is_string() {
     return Err(OpError::type_(NOT_SEQUENCE));
   }
-  let object = to_object(scope, value)?;
-  let symbol = v8::Symbol::get_iterator(scope);
-  let method = get_value(scope, object, symbol.into())?;
-  let Ok(method) = v8::Local::<v8::Function>::try_from(method) else {
-    return Err(OpError::type_(NOT_SEQUENCE));
-  };
-  let iterator = call(scope, method, object.into(), &[])?;
-  let Ok(iterator) = v8::Local::<v8::Object>::try_from(iterator) else {
-    return Err(OpError::type_(NOT_SEQUENCE));
-  };
+  let object = yuzuko_core::to_object(scope, value)?;
+  let iterator = SequenceIterator::open(scope, object, NOT_SEQUENCE)?;
   let mut codes = Vec::new();
-  loop {
-    let next = get_name(scope, iterator, "next")?;
-    let Ok(next) = v8::Local::<v8::Function>::try_from(next) else {
-      return Err(OpError::type_(NOT_SEQUENCE));
-    };
-    let step = call(scope, next, iterator.into(), &[])?;
-    let Ok(step) = v8::Local::<v8::Object>::try_from(step) else {
-      return Err(OpError::type_(NOT_SEQUENCE));
-    };
-    let done = get_name(scope, step, "done")?;
-    if done.boolean_value(scope) {
-      return Ok(codes);
-    }
+  while let Some(item) = iterator.next(scope)? {
     if codes.len() == MAX_CODES {
       return Err(OpError::type_(TOO_LONG));
     }
-    let item = get_name(scope, step, "value")?;
-    codes.push(String::from_v8(scope, item)?);
+    codes.push(yuzuko_core::to_string(scope, item)?);
   }
-}
-
-enum Grab<T> {
-  Value(T),
-  Thrown(v8::Global<v8::Value>),
-  Missing,
-}
-
-fn to_object<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  value: v8::Local<v8::Value>,
-) -> Result<v8::Local<'s, v8::Object>, OpError> {
-  let captured = {
-    v8::tc_scope!(let tc, scope);
-    match value.to_object(tc) {
-      Some(object) => Grab::Value(v8::Global::new(tc, object)),
-      None => match tc.exception() {
-        Some(exception) => Grab::Thrown(v8::Global::new(tc, exception)),
-        None => Grab::Missing,
-      },
-    }
-  };
-  match captured {
-    Grab::Value(object) => Ok(v8::Local::new(scope, object)),
-    Grab::Thrown(exception) => {
-      Err(OpError::thrown(scope, v8::Local::new(scope, exception)))
-    }
-    Grab::Missing => Err(OpError::type_(NOT_SEQUENCE)),
-  }
-}
-
-fn get_name<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  object: v8::Local<v8::Object>,
-  name: &str,
-) -> Result<v8::Local<'s, v8::Value>, OpError> {
-  let key = v8::String::new(scope, name).unwrap();
-  get_value(scope, object, key.into())
-}
-
-fn get_value<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  object: v8::Local<v8::Object>,
-  key: v8::Local<v8::Value>,
-) -> Result<v8::Local<'s, v8::Value>, OpError> {
-  let captured = {
-    v8::tc_scope!(let tc, scope);
-    match object.get(tc, key) {
-      Some(value) => Grab::Value(v8::Global::new(tc, value)),
-      None => match tc.exception() {
-        Some(exception) => Grab::Thrown(v8::Global::new(tc, exception)),
-        None => Grab::Missing,
-      },
-    }
-  };
-  match captured {
-    Grab::Value(value) => Ok(v8::Local::new(scope, value)),
-    Grab::Thrown(exception) => {
-      Err(OpError::thrown(scope, v8::Local::new(scope, exception)))
-    }
-    Grab::Missing => Err(OpError::type_(NOT_SEQUENCE)),
-  }
-}
-
-fn call<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  function: v8::Local<v8::Function>,
-  receiver: v8::Local<v8::Value>,
-  args: &[v8::Local<v8::Value>],
-) -> Result<v8::Local<'s, v8::Value>, OpError> {
-  let captured = {
-    v8::tc_scope!(let tc, scope);
-    match function.call(tc, receiver, args) {
-      Some(value) => Grab::Value(v8::Global::new(tc, value)),
-      None => match tc.exception() {
-        Some(exception) => Grab::Thrown(v8::Global::new(tc, exception)),
-        None => Grab::Missing,
-      },
-    }
-  };
-  match captured {
-    Grab::Value(value) => Ok(v8::Local::new(scope, value)),
-    Grab::Thrown(exception) => {
-      Err(OpError::thrown(scope, v8::Local::new(scope, exception)))
-    }
-    Grab::Missing => Err(OpError::type_(NOT_SEQUENCE)),
-  }
+  Ok(codes)
 }
 
 fn reject(scope: &mut v8::PinScope, error: OpError) -> Js {

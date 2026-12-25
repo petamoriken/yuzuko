@@ -9,13 +9,14 @@ use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 use std::time::Duration;
 
+use yuzuko_core::SequenceIterator;
 use yuzuko_core::op::{Js, OpError, host_ref, traced, traced_local};
 use yuzuko_core::{define_data, define_data_number, define_data_string};
 use yuzuko_macros::op;
 
 use crate::event::report::report_error;
 use crate::event::target::EventTarget;
-use crate::util::{self, key};
+use crate::util::key;
 
 macro_rules! pending_exception {
   ($scope:expr) => {{
@@ -168,7 +169,7 @@ impl Performance {
     if args.length() < 1 {
       return Err(OpError::type_("The entry type is missing."));
     }
-    let entry_type = util::try_string(scope, args.get(0))?;
+    let entry_type = yuzuko_core::to_string(scope, args.get(0))?;
     Ok(timeline_entries(scope, Some(entry_type.as_str()), None))
   }
 
@@ -182,7 +183,7 @@ impl Performance {
     if args.length() < 1 {
       return Err(OpError::type_("The entry name is missing."));
     }
-    let name = util::try_string(scope, args.get(0))?;
+    let name = yuzuko_core::to_string(scope, args.get(0))?;
     let entry_type = optional_string(scope, args, 1)?;
     Ok(timeline_entries(
       scope,
@@ -369,7 +370,7 @@ impl PerformanceObserverEntryList {
     if args.length() < 1 {
       return Err(OpError::type_("The entry type is missing."));
     }
-    let entry_type = util::try_string(scope, args.get(0))?;
+    let entry_type = yuzuko_core::to_string(scope, args.get(0))?;
     Ok(list_entries(
       scope,
       &self.entries,
@@ -387,7 +388,7 @@ impl PerformanceObserverEntryList {
     if args.length() < 1 {
       return Err(OpError::type_("The entry name is missing."));
     }
-    let name = util::try_string(scope, args.get(0))?;
+    let name = yuzuko_core::to_string(scope, args.get(0))?;
     let entry_type = optional_string(scope, args, 1)?;
     Ok(list_entries(
       scope,
@@ -469,7 +470,7 @@ impl PerformanceObserver {
       None => None,
     };
     let type_name = match &options.type_name {
-      Some(value) => Some(util::try_string(scope, *value)?),
+      Some(value) => Some(yuzuko_core::to_string(scope, *value)?),
       None => None,
     };
     let buffered = options.buffered;
@@ -1124,7 +1125,7 @@ fn clear_type(
   let name = if args.length() < 1 || args.get(0).is_undefined() {
     None
   } else {
-    Some(util::try_string(scope, args.get(0))?)
+    Some(yuzuko_core::to_string(scope, args.get(0))?)
   };
   TIMELINE.with(|slot| {
     let mut timeline = slot.borrow_mut();
@@ -1312,7 +1313,9 @@ fn mark_start_time(
   let Some(options) = options else {
     return Ok(yuzuko_core::performance_now_ms());
   };
-  let Some(value) = object_member(scope, options, "startTime")? else {
+  let Some(value) =
+    yuzuko_core::dictionary_member(scope, options, "startTime")?
+  else {
     return Ok(yuzuko_core::performance_now_ms());
   };
   timestamp_value(try_number(scope, value)?)
@@ -1322,7 +1325,8 @@ fn member_detail(
   scope: &mut v8::PinScope,
   options: v8::Local<v8::Object>,
 ) -> Result<Option<v8::TracedReference<v8::Value>>, OpError> {
-  let Some(value) = object_member(scope, options, "detail")? else {
+  let Some(value) = yuzuko_core::dictionary_member(scope, options, "detail")?
+  else {
     return Ok(None);
   };
   clone_detail(scope, value)
@@ -1361,26 +1365,27 @@ fn measure_input(
       .map_err(|_| OpError::type_("The measure options are not an object."))?;
     return Ok(MeasureInput::Options(v8::Global::new(scope, object)));
   }
-  Ok(MeasureInput::Name(util::try_string(scope, value)?))
+  Ok(MeasureInput::Name(yuzuko_core::to_string(scope, value)?))
 }
 
 fn read_measure_members(
   scope: &mut v8::PinScope,
   object: v8::Local<v8::Object>,
 ) -> Result<MeasureMembers, OpError> {
-  let start = match object_member(scope, object, "start")? {
+  let start = match yuzuko_core::dictionary_member(scope, object, "start")? {
     Some(value) => Some(mark_ref(scope, value)?),
     None => None,
   };
-  let end = match object_member(scope, object, "end")? {
+  let end = match yuzuko_core::dictionary_member(scope, object, "end")? {
     Some(value) => Some(mark_ref(scope, value)?),
     None => None,
   };
-  let duration = match object_member(scope, object, "duration")? {
-    Some(value) => Some(try_number(scope, value)?),
-    None => None,
-  };
-  let detail = object_member(scope, object, "detail")?
+  let duration =
+    match yuzuko_core::dictionary_member(scope, object, "duration")? {
+      Some(value) => Some(try_number(scope, value)?),
+      None => None,
+    };
+  let detail = yuzuko_core::dictionary_member(scope, object, "detail")?
     .map(|value| v8::Global::new(scope, value));
   Ok(MeasureMembers {
     start,
@@ -1397,7 +1402,7 @@ fn mark_ref(
   if value.is_number() {
     return Ok(MarkRef::Time(try_number(scope, value)?));
   }
-  Ok(MarkRef::Name(util::try_string(scope, value)?))
+  Ok(MarkRef::Name(yuzuko_core::to_string(scope, value)?))
 }
 
 fn observe_options<'s>(
@@ -1428,13 +1433,16 @@ fn observe_options<'s>(
   }
   let object = v8::Local::<v8::Object>::try_from(value)
     .map_err(|_| OpError::type_("The observe options are not an object."))?;
-  let entry_types = object_member(scope, object, "entryTypes")?;
-  let type_name = object_member(scope, object, "type")?;
-  let buffered_value = object_member(scope, object, "buffered")?;
+  let entry_types =
+    yuzuko_core::dictionary_member(scope, object, "entryTypes")?;
+  let type_name = yuzuko_core::dictionary_member(scope, object, "type")?;
+  let buffered_value =
+    yuzuko_core::dictionary_member(scope, object, "buffered")?;
   let buffered = buffered_value
     .map(|value| value.boolean_value(scope))
     .unwrap_or(false);
-  let duration_threshold = object_member(scope, object, "durationThreshold")?;
+  let duration_threshold =
+    yuzuko_core::dictionary_member(scope, object, "durationThreshold")?;
   Ok(ObserveArgs {
     entry_types,
     type_name,
@@ -1453,28 +1461,13 @@ fn entry_type_sequence(
   }
   let object = v8::Local::<v8::Object>::try_from(value)
     .map_err(|_| OpError::type_("entryTypes is not a sequence."))?;
-  let symbol = v8::Symbol::get_iterator(scope);
-  let method = call_get(scope, object, symbol.into())?;
-  let method = v8::Local::<v8::Function>::try_from(method)
-    .map_err(|_| OpError::type_("entryTypes is not a sequence."))?;
-  let iterator = call_function(scope, method, object.into(), &[])?;
-  let iterator = v8::Local::<v8::Object>::try_from(iterator)
-    .map_err(|_| OpError::type_("entryTypes is not a sequence."))?;
+  let iterator =
+    SequenceIterator::open(scope, object, "entryTypes is not a sequence.")?;
   let mut types = Vec::new();
-  loop {
-    let next = call_get(scope, iterator, key(scope, "next").into())?;
-    let next = v8::Local::<v8::Function>::try_from(next)
-      .map_err(|_| OpError::type_("entryTypes is not a sequence."))?;
-    let step = call_function(scope, next, iterator.into(), &[])?;
-    let step = v8::Local::<v8::Object>::try_from(step)
-      .map_err(|_| OpError::type_("entryTypes is not a sequence."))?;
-    let done = call_get(scope, step, key(scope, "done").into())?;
-    if done.boolean_value(scope) {
-      return Ok(types);
-    }
-    let item = call_get(scope, step, key(scope, "value").into())?;
-    types.push(util::try_string(scope, item)?);
+  while let Some(item) = iterator.next(scope)? {
+    types.push(yuzuko_core::to_string(scope, item)?);
   }
+  Ok(types)
 }
 
 fn dictionary_arg<'s>(
@@ -1506,7 +1499,7 @@ fn required_string(
   if args.length() <= index {
     return Err(OpError::type_(message));
   }
-  util::try_string(scope, args.get(index))
+  yuzuko_core::to_string(scope, args.get(index))
 }
 
 fn given_string(
@@ -1521,7 +1514,7 @@ fn given_string(
   if value.is_undefined() {
     return Ok(None);
   }
-  Ok(Some(util::try_string(scope, value)?))
+  Ok(Some(yuzuko_core::to_string(scope, value)?))
 }
 
 fn optional_string(
@@ -1530,29 +1523,6 @@ fn optional_string(
   index: i32,
 ) -> Result<Option<String>, OpError> {
   given_string(scope, args, index)
-}
-
-fn object_member<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  object: v8::Local<v8::Object>,
-  name: &str,
-) -> Result<Option<v8::Local<'s, v8::Value>>, OpError> {
-  let property = key(scope, name);
-  let captured = {
-    v8::tc_scope!(let tc, scope);
-    match object.get(tc, property.into()) {
-      None => Err(pending_exception!(tc)),
-      Some(value) if value.is_undefined() => Ok(None),
-      Some(value) => Ok(Some(v8::Global::new(tc, value))),
-    }
-  };
-  match captured {
-    Ok(None) => Ok(None),
-    Ok(Some(value)) => Ok(Some(v8::Local::new(scope, value))),
-    Err(exception) => {
-      Err(OpError::thrown(scope, v8::Local::new(scope, exception)))
-    }
-  }
 }
 
 fn try_number(
@@ -1568,47 +1538,6 @@ fn try_number(
   };
   match captured {
     Ok(number) => Ok(number),
-    Err(exception) => {
-      Err(OpError::thrown(scope, v8::Local::new(scope, exception)))
-    }
-  }
-}
-
-fn call_get<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  object: v8::Local<v8::Object>,
-  property: v8::Local<v8::Value>,
-) -> Result<v8::Local<'s, v8::Value>, OpError> {
-  let captured = {
-    v8::tc_scope!(let tc, scope);
-    match object.get(tc, property) {
-      Some(value) => Ok(v8::Global::new(tc, value)),
-      None => Err(pending_exception!(tc)),
-    }
-  };
-  match captured {
-    Ok(value) => Ok(v8::Local::new(scope, value)),
-    Err(exception) => {
-      Err(OpError::thrown(scope, v8::Local::new(scope, exception)))
-    }
-  }
-}
-
-fn call_function<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  function: v8::Local<v8::Function>,
-  receiver: v8::Local<v8::Value>,
-  args: &[v8::Local<v8::Value>],
-) -> Result<v8::Local<'s, v8::Value>, OpError> {
-  let captured = {
-    v8::tc_scope!(let tc, scope);
-    match function.call(tc, receiver, args) {
-      Some(value) => Ok(v8::Global::new(tc, value)),
-      None => Err(pending_exception!(tc)),
-    }
-  };
-  match captured {
-    Ok(value) => Ok(v8::Local::new(scope, value)),
     Err(exception) => {
       Err(OpError::thrown(scope, v8::Local::new(scope, exception)))
     }

@@ -462,25 +462,8 @@ fn optional_string(
   if value.is_undefined() || value.is_null() {
     return Ok(None);
   }
-  let text = to_string(scope, value)?;
+  let text = yuzuko_core::to_string(scope, value)?;
   Ok(Some(text))
-}
-
-fn to_string(
-  scope: &mut v8::PinScope,
-  value: v8::Local<v8::Value>,
-) -> Result<String, OpError> {
-  let captured = {
-    v8::tc_scope!(let tc, scope);
-    match value.to_string(tc) {
-      Some(text) => Ok(text.to_rust_string_lossy(tc)),
-      None => Err(yuzuko_core::op::caught_exception(tc)),
-    }
-  };
-  match captured {
-    Ok(text) => Ok(text),
-    Err(exception) => Err(yuzuko_core::op::rethrow_exception(scope, exception)),
-  }
 }
 
 fn to_uint32(

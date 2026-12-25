@@ -67,12 +67,12 @@ fn parse_sink(
     if !kind.is_string() {
       return Err(Fault::type_("The audio sink type is invalid"));
     }
-    return match util::rust_string(scope, kind)?.as_str() {
+    return match yuzuko_core::to_string(scope, kind)?.as_str() {
       "none" => Ok(AudioSink::None),
       _ => Err(Fault::type_("The audio sink type is invalid")),
     };
   }
-  Ok(AudioSink::Device(util::rust_string(scope, value)?))
+  Ok(AudioSink::Device(yuzuko_core::to_string(scope, value)?))
 }
 
 fn require_sink(
@@ -144,7 +144,7 @@ fn parse_hint(
     return Ok(RenderHint::Frames(size));
   }
   if value.is_string() {
-    return match util::rust_string(scope, value)?.as_str() {
+    return match yuzuko_core::to_string(scope, value)?.as_str() {
       "default" => Ok(RenderHint::Default),
       "hardware" => Ok(RenderHint::Hardware),
       _ => Err(OpError::type_("renderSizeHint is not supported")),
@@ -167,7 +167,7 @@ fn check_latency(
     return Ok(());
   }
   if value.is_string() {
-    return match util::rust_string(scope, value)?.as_str() {
+    return match yuzuko_core::to_string(scope, value)?.as_str() {
       "interactive" | "balanced" | "playback" => Ok(()),
       _ => Err(OpError::type_("latencyHint is invalid")),
     };
@@ -214,7 +214,7 @@ pub(crate) fn node_options(
     count = next;
   }
   if let Some(raw) = util::member(scope, object, "channelCountMode")? {
-    mode = match util::rust_string(scope, raw)?.as_str() {
+    mode = match yuzuko_core::to_string(scope, raw)?.as_str() {
       "max" => "max",
       "clamped-max" => "clamped-max",
       "explicit" => "explicit",
@@ -222,7 +222,7 @@ pub(crate) fn node_options(
     };
   }
   if let Some(raw) = util::member(scope, object, "channelInterpretation")? {
-    interpretation = match util::rust_string(scope, raw)?.as_str() {
+    interpretation = match yuzuko_core::to_string(scope, raw)?.as_str() {
       "speakers" => "speakers",
       "discrete" => "discrete",
       _ => {
@@ -1156,7 +1156,7 @@ fn oscillator_wave(
   }
   let name = match object {
     Some(object) => match util::member(scope, object, "type")? {
-      Some(value) => util::rust_string(scope, value)?,
+      Some(value) => yuzuko_core::to_string(scope, value)?,
       None => "sine".to_string(),
     },
     None => "sine".to_string(),
@@ -2736,7 +2736,7 @@ impl AudioWorklet {
     scope: &mut v8::PinScope,
     args: &v8::FunctionCallbackArguments,
   ) -> Js {
-    let url = match util::rust_string(scope, args.get(0)) {
+    let url = match yuzuko_core::to_string(scope, args.get(0)) {
       Ok(url) => url,
       Err(error) => {
         return promise_of(scope, move |scope, resolver| {
@@ -2852,7 +2852,7 @@ fn module_text(
   let Some(job) = take_job(id) else {
     return;
   };
-  let source = match util::rust_string(scope, args.get(0)) {
+  let source = match yuzuko_core::to_string(scope, args.get(0)) {
     Ok(source) => source,
     Err(error) => {
       engine::abandon_load(scope, job.context, &job.root);
@@ -3016,7 +3016,7 @@ impl AudioWorkletNode {
     args: &v8::FunctionCallbackArguments,
   ) -> Result<AudioWorkletNode, OpError> {
     let context = require_context(scope, args.get(0))?;
-    let name = util::rust_string(scope, args.get(1))?;
+    let name = yuzuko_core::to_string(scope, args.get(1))?;
     if name.is_empty() {
       return Err(OpError::dom(
         "NotSupportedError",

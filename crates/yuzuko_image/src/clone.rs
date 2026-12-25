@@ -1,13 +1,8 @@
 //! Structured clone for `ImageBitmap` and `ImageData`.
 
-use std::cell::RefCell;
-use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::LazyLock;
-use std::sync::Mutex;
-use std::sync::atomic::AtomicU64;
-use std::sync::atomic::Ordering;
 
+use yuzuko_core::Parked;
 use yuzuko_core::op::host_ref;
 use yuzuko_core::op::wrap_instance;
 
@@ -23,106 +18,14 @@ const TAG_BITMAP: u32 = 14;
 const TAG_IMAGE_DATA: u32 = 15;
 
 pub(crate) fn register() {
-  yuzuko_core::add_resource_frame_hooks(begin_seen, end_seen);
   yuzuko_core::add_host_clone(write_bitmap, read_bitmap);
   yuzuko_core::add_host_clone(write_image_data, read_image_data);
   yuzuko_core::add_host_transfer(probe_bitmap);
   yuzuko_core::add_host_detach(detach_bitmap);
 }
 
-/// Pixel allocations parked for a transfer.
-///
-/// The source keeps its `Arc` until detach, so a failed clone still shows
-/// the bitmap. The reader clones that `Arc`. The id stays until the clone
-/// frame or the cross-agent parcel drops it.
-static BITMAP_MOVES: LazyLock<Mutex<HashMap<u64, Arc<Raster>>>> =
-  LazyLock::new(|| Mutex::new(HashMap::new()));
-static PICTURE_MOVES: LazyLock<Mutex<HashMap<u64, Arc<VectorPicture>>>> =
-  LazyLock::new(|| Mutex::new(HashMap::new()));
-static NEXT_BITMAP: AtomicU64 = AtomicU64::new(1);
-
-thread_local! {
-  static SEEN: RefCell<Vec<HashMap<usize, u64>>> = const { RefCell::new(Vec::new()) };
-}
-
-fn begin_seen() {
-  SEEN.with(|slot| slot.borrow_mut().push(HashMap::new()));
-}
-
-fn end_seen() {
-  SEEN.with(|slot| {
-    slot.borrow_mut().pop();
-  });
-}
-
-fn park_bitmap(key: usize, raster: Arc<Raster>) -> u64 {
-  if let Some(id) = seen_id(key) {
-    return id;
-  }
-  let id = NEXT_BITMAP.fetch_add(1, Ordering::Relaxed);
-  BITMAP_MOVES
-    .lock()
-    .expect("bitmap move")
-    .insert(id, Arc::clone(&raster));
-  let release_id = id;
-  yuzuko_core::note_resource_release(Box::new(move || {
-    BITMAP_MOVES
-      .lock()
-      .expect("bitmap move")
-      .remove(&release_id);
-  }));
-  remember(key, id);
-  id
-}
-
-fn recall_bitmap(id: u64) -> Option<Arc<Raster>> {
-  BITMAP_MOVES.lock().expect("bitmap move").get(&id).cloned()
-}
-
-fn park_picture(key: usize, picture: Arc<VectorPicture>) -> u64 {
-  if let Some(id) = seen_id(key) {
-    return id;
-  }
-  let id = NEXT_BITMAP.fetch_add(1, Ordering::Relaxed);
-  PICTURE_MOVES
-    .lock()
-    .expect("picture move")
-    .insert(id, Arc::clone(&picture));
-  let release_id = id;
-  yuzuko_core::note_resource_release(Box::new(move || {
-    PICTURE_MOVES
-      .lock()
-      .expect("picture move")
-      .remove(&release_id);
-  }));
-  remember(key, id);
-  id
-}
-
-fn recall_picture(id: u64) -> Option<Arc<VectorPicture>> {
-  PICTURE_MOVES
-    .lock()
-    .expect("picture move")
-    .get(&id)
-    .cloned()
-}
-
-fn seen_id(key: usize) -> Option<u64> {
-  SEEN.with(|slot| {
-    slot
-      .borrow()
-      .last()
-      .and_then(|seen| seen.get(&key).copied())
-  })
-}
-
-fn remember(key: usize, id: u64) {
-  SEEN.with(|slot| {
-    if let Some(seen) = slot.borrow_mut().last_mut() {
-      seen.insert(key, id);
-    }
-  });
-}
+static BITMAPS: Parked<Arc<Raster>> = Parked::new();
+static PICTURES: Parked<Arc<VectorPicture>> = Parked::new();
 
 pub fn write_raster(helper: &dyn v8::ValueSerializerHelper, raster: &Raster) {
   helper.write_uint32(raster.width);
@@ -186,10 +89,9 @@ fn write_bitmap(
     return yuzuko_core::WriteResult::Failed;
   }
   helper.write_uint32(TAG_BITMAP);
-  let key = std::ptr::from_ref(bitmap) as usize;
   if yuzuko_core::is_structured_transfer(scope, object) {
     if let Some(picture) = bitmap.picture() {
-      let id = park_picture(key, picture);
+      let id = PICTURES.park(bitmap, picture);
       helper.write_uint32(3);
       helper.write_uint64(id);
       return yuzuko_core::WriteResult::Wrote;
@@ -198,7 +100,7 @@ fn write_bitmap(
       yuzuko_core::reject_clone(scope);
       return yuzuko_core::WriteResult::Failed;
     };
-    let id = park_bitmap(key, raster);
+    let id = BITMAPS.park(bitmap, raster);
     helper.write_uint32(1);
     helper.write_uint64(id);
     return yuzuko_core::WriteResult::Wrote;
@@ -236,7 +138,7 @@ fn read_bitmap(
       yuzuko_core::reject_clone(scope);
       return yuzuko_core::ReadResult::Failed;
     }
-    let Some(raster) = recall_bitmap(id) else {
+    let Some(raster) = BITMAPS.recall(id) else {
       yuzuko_core::reject_clone(scope);
       return yuzuko_core::ReadResult::Failed;
     };
@@ -259,7 +161,7 @@ fn read_bitmap(
       yuzuko_core::reject_clone(scope);
       return yuzuko_core::ReadResult::Failed;
     }
-    let Some(picture) = recall_picture(id) else {
+    let Some(picture) = PICTURES.recall(id) else {
       yuzuko_core::reject_clone(scope);
       return yuzuko_core::ReadResult::Failed;
     };
@@ -472,10 +374,7 @@ fn byte_length(width: u32, height: u32, format: SampleFormat) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
-  use super::begin_seen;
-  use super::end_seen;
-  use super::park_bitmap;
-  use super::recall_bitmap;
+  use super::BITMAPS;
   use crate::bitmap::ImageBitmap;
   use crate::raster::ColorSpace;
   use crate::raster::Raster;
@@ -499,12 +398,10 @@ mod tests {
     assert_ne!(copied.bytes.as_ptr(), ptr);
     assert_eq!(copied.bytes[0], 9);
 
-    begin_seen();
     yuzuko_core::begin_resource_frame();
-    let key = std::ptr::from_ref(&bitmap) as usize;
-    let id = park_bitmap(key, Arc::clone(&shared));
-    assert_eq!(park_bitmap(key, Arc::clone(&shared)), id);
-    let taken = recall_bitmap(id).unwrap();
+    let id = BITMAPS.park(&bitmap, Arc::clone(&shared));
+    assert_eq!(BITMAPS.park(&bitmap, Arc::clone(&shared)), id);
+    let taken = BITMAPS.recall(id).unwrap();
     assert!(Arc::ptr_eq(&shared, &taken));
     assert_eq!(taken.bytes.as_ptr(), ptr);
     assert_eq!(Arc::strong_count(&taken), 4);
@@ -512,7 +409,6 @@ mod tests {
     bitmap.neuter();
     assert!(bitmap.share_raster().is_none());
     yuzuko_core::end_resource_frame(true);
-    end_seen();
     assert_eq!(Arc::strong_count(&taken), 1);
     assert_eq!(taken.bytes.as_ptr(), ptr);
     assert_eq!(taken.bytes[0], 9);
@@ -523,10 +419,9 @@ mod tests {
     let (bitmap, ptr) = red_bitmap();
     let shared = bitmap.share_raster().unwrap();
     yuzuko_core::begin_resource_frame();
-    let id =
-      park_bitmap(std::ptr::from_ref(&bitmap) as usize, Arc::clone(&shared));
+    let id = BITMAPS.park(&bitmap, Arc::clone(&shared));
     yuzuko_core::end_resource_frame(true);
-    assert!(recall_bitmap(id).is_none());
+    assert!(BITMAPS.recall(id).is_none());
     assert!(!bitmap.is_detached());
     assert_eq!(Arc::strong_count(&shared), 2);
     let still = bitmap.share_raster().unwrap();

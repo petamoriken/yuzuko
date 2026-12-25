@@ -4984,7 +4984,7 @@ fn register_from_js(
       "registerProcessor requires a name and a constructor",
     ));
   }
-  let name = util::rust_string(scope, args.get(0))?;
+  let name = yuzuko_core::to_string(scope, args.get(0))?;
   if name.is_empty() {
     return Err(Fault::dom(
       "NotSupportedError",
@@ -5046,7 +5046,7 @@ fn parse_descriptors(
     let object = v8::Local::<v8::Object>::try_from(item)
       .map_err(|_| Fault::type_("A parameter descriptor is not an object"))?;
     let name = match util::member(scope, object, "name")? {
-      Some(value) => util::rust_string(scope, value)?,
+      Some(value) => yuzuko_core::to_string(scope, value)?,
       None => String::new(),
     };
     if name.is_empty() {
@@ -5080,7 +5080,7 @@ fn parse_descriptors(
       ));
     }
     let rate = match util::member(scope, object, "automationRate")? {
-      Some(value) => util::rust_string(scope, value)?,
+      Some(value) => yuzuko_core::to_string(scope, value)?,
       None => "a-rate".to_string(),
     };
     let a_rate = match rate.as_str() {
@@ -6365,7 +6365,7 @@ fn exception_name(
   let Ok(Some(value)) = util::member(scope, object, "name") else {
     return String::new();
   };
-  util::rust_string(scope, value).unwrap_or_default()
+  yuzuko_core::to_string(scope, value).unwrap_or_default()
 }
 
 fn fault_from_trycatch(

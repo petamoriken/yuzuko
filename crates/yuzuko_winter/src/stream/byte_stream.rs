@@ -19,7 +19,6 @@ use super::error_value;
 use super::finish_close;
 use super::object_value;
 use super::pop_request;
-use super::property;
 use super::read_result;
 use super::read_strategy;
 use super::rejected;
@@ -746,7 +745,7 @@ fn strategy_defines_size(
     return Ok(false);
   };
   let object = object_value(scope, strategy)?;
-  match property(scope, object, "size")? {
+  match yuzuko_core::dictionary_member(scope, object, "size")? {
     Some(value) => Ok(!value.is_undefined()),
     None => Ok(false),
   }
@@ -760,7 +759,9 @@ fn auto_allocate(
     return Ok(None);
   };
   let object = object_value(scope, source)?;
-  let Some(value) = property(scope, object, "autoAllocateChunkSize")? else {
+  let Some(value) =
+    yuzuko_core::dictionary_member(scope, object, "autoAllocateChunkSize")?
+  else {
     return Ok(None);
   };
   if value.is_undefined() {
@@ -2582,7 +2583,7 @@ fn read_min<'s>(
     return Err(OpError::type_("The read options are not an object"));
   }
   let object = object_value(scope, options)?;
-  let Some(min) = property(scope, object, "min")? else {
+  let Some(min) = yuzuko_core::dictionary_member(scope, object, "min")? else {
     return Ok(1);
   };
   if min.is_undefined() {

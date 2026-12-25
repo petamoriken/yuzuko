@@ -1,13 +1,8 @@
 //! Structured clone for WebCodecs frames, samples, and encoded chunks.
 
-use std::cell::RefCell;
-use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::LazyLock;
-use std::sync::Mutex;
-use std::sync::atomic::AtomicU64;
-use std::sync::atomic::Ordering;
 
+use yuzuko_core::Parked;
 use yuzuko_core::ReadResult;
 use yuzuko_core::TransferStatus;
 use yuzuko_core::WriteResult;
@@ -41,7 +36,6 @@ const MAX_CHUNK_BYTES: usize = 64 * 1024 * 1024;
 const MAX_PLANE_BYTES: usize = 400_000_000;
 
 pub(crate) fn register() {
-  yuzuko_core::add_resource_frame_hooks(begin_seen, end_seen);
   yuzuko_core::add_host_clone(write_audio, read_audio);
   yuzuko_core::add_host_clone(write_frame, read_frame);
   yuzuko_core::add_host_clone(write_audio_chunk, read_audio_chunk);
@@ -52,95 +46,9 @@ pub(crate) fn register() {
   yuzuko_core::add_host_detach(detach_frame);
 }
 
-/// Sample allocations parked for a transfer. See the bitmap map.
-static AUDIO_MOVES: LazyLock<Mutex<HashMap<u64, SharedAudio>>> =
-  LazyLock::new(|| Mutex::new(HashMap::new()));
-static NEXT_AUDIO: AtomicU64 = AtomicU64::new(1);
-/// Frame allocations parked for a transfer. The `Arc` is the planes and the
-/// display raster. The source drops its handle only after the clone succeeds.
-static FRAME_MOVES: LazyLock<Mutex<HashMap<u64, Arc<FrameData>>>> =
-  LazyLock::new(|| Mutex::new(HashMap::new()));
-static NEXT_FRAME: AtomicU64 = AtomicU64::new(1);
-
-thread_local! {
-  static SEEN: RefCell<Vec<HashMap<usize, u64>>> = const { RefCell::new(Vec::new()) };
-}
-
-fn begin_seen() {
-  SEEN.with(|slot| slot.borrow_mut().push(HashMap::new()));
-}
-
-fn end_seen() {
-  SEEN.with(|slot| {
-    slot.borrow_mut().pop();
-  });
-}
-
-fn seen_id(key: usize) -> Option<u64> {
-  SEEN.with(|slot| {
-    slot
-      .borrow()
-      .last()
-      .and_then(|seen| seen.get(&key).copied())
-  })
-}
-
-fn remember(key: usize, id: u64) {
-  SEEN.with(|slot| {
-    if let Some(seen) = slot.borrow_mut().last_mut() {
-      seen.insert(key, id);
-    }
-  });
-}
-
-fn park_audio(key: usize, audio: SharedAudio) -> u64 {
-  if let Some(id) = seen_id(key) {
-    return id;
-  }
-  let id = NEXT_AUDIO.fetch_add(1, Ordering::Relaxed);
-  AUDIO_MOVES.lock().expect("audio move").insert(id, audio);
-  let release_id = id;
-  yuzuko_core::note_resource_release(Box::new(move || {
-    AUDIO_MOVES.lock().expect("audio move").remove(&release_id);
-  }));
-  remember(key, id);
-  id
-}
-
-fn recall_audio(id: u64) -> Option<SharedAudio> {
-  let map = AUDIO_MOVES.lock().expect("audio move");
-  let audio = map.get(&id)?;
-  Some(SharedAudio {
-    kind: audio.kind,
-    planar: audio.planar,
-    channels: audio.channels,
-    frames: audio.frames,
-    rate: audio.rate,
-    timestamp: audio.timestamp,
-    bytes: audio.bytes.share_again(),
-  })
-}
-
-fn park_frame(key: usize, data: Arc<FrameData>) -> u64 {
-  if let Some(id) = seen_id(key) {
-    return id;
-  }
-  let id = NEXT_FRAME.fetch_add(1, Ordering::Relaxed);
-  FRAME_MOVES
-    .lock()
-    .expect("frame move")
-    .insert(id, Arc::clone(&data));
-  let release_id = id;
-  yuzuko_core::note_resource_release(Box::new(move || {
-    FRAME_MOVES.lock().expect("frame move").remove(&release_id);
-  }));
-  remember(key, id);
-  id
-}
-
-fn recall_frame(id: u64) -> Option<Arc<FrameData>> {
-  FRAME_MOVES.lock().expect("frame move").get(&id).cloned()
-}
+static AUDIO: Parked<SharedAudio> = Parked::new();
+/// The `Arc` is the planes and the display raster.
+static FRAMES: Parked<Arc<FrameData>> = Parked::new();
 
 fn write_audio(
   scope: &mut v8::PinScope,
@@ -162,7 +70,7 @@ fn write_audio(
       reject_clone(scope);
       return WriteResult::Failed;
     }
-    let id = park_audio(std::ptr::from_ref(audio) as usize, payload);
+    let id = AUDIO.park(audio, payload);
     helper.write_uint32(TAG_AUDIO);
     helper.write_uint32(1);
     helper.write_uint64(id);
@@ -208,7 +116,7 @@ fn read_audio(
       reject_clone(scope);
       return ReadResult::Failed;
     }
-    let Some(payload) = recall_audio(id) else {
+    let Some(payload) = AUDIO.recall(id) else {
       reject_clone(scope);
       return ReadResult::Failed;
     };
@@ -283,7 +191,7 @@ fn write_frame(
       reject_clone(scope);
       return WriteResult::Failed;
     }
-    let id = park_frame(std::ptr::from_ref(frame) as usize, data);
+    let id = FRAMES.park(frame, data);
     helper.write_uint32(TAG_FRAME);
     helper.write_uint32(1);
     write_timing(helper, frame.timestamp_us(), frame.duration_us());
@@ -378,7 +286,7 @@ fn read_frame(
       reject_clone(scope);
       return ReadResult::Failed;
     }
-    let Some(data) = recall_frame(id) else {
+    let Some(data) = FRAMES.recall(id) else {
       reject_clone(scope);
       return ReadResult::Failed;
     };
@@ -748,12 +656,8 @@ fn read_limited(
 
 #[cfg(test)]
 mod tests {
-  use super::begin_seen;
-  use super::end_seen;
-  use super::park_audio;
-  use super::park_frame;
-  use super::recall_audio;
-  use super::recall_frame;
+  use super::AUDIO;
+  use super::FRAMES;
   use crate::audio::samples::AudioSamples;
   use crate::audio::samples::SampleKind;
   use crate::classes::AudioData;
@@ -794,19 +698,16 @@ mod tests {
     assert_eq!(copied.planes[0][0], 9);
     assert_eq!(copied.raster.bytes[0], 9);
 
-    begin_seen();
     yuzuko_core::begin_resource_frame();
-    let key = std::ptr::from_ref(&frame) as usize;
-    let id = park_frame(key, Arc::clone(&shared));
-    assert_eq!(park_frame(key, Arc::clone(&shared)), id);
-    let taken = recall_frame(id).unwrap();
+    let id = FRAMES.park(&frame, Arc::clone(&shared));
+    assert_eq!(FRAMES.park(&frame, Arc::clone(&shared)), id);
+    let taken = FRAMES.recall(id).unwrap();
     assert!(Arc::ptr_eq(&shared, &taken));
     assert_eq!(Arc::strong_count(&taken), 4);
     drop(shared);
     frame.neuter();
     assert!(frame.share().is_none());
     yuzuko_core::end_resource_frame(true);
-    end_seen();
     assert_eq!(Arc::strong_count(&taken), 1);
     assert_eq!(taken.planes[0].as_ptr(), plane);
     assert_eq!(taken.raster.bytes.as_ptr(), pixels);
@@ -819,10 +720,9 @@ mod tests {
     let (frame, plane, pixels) = red_frame();
     let shared = frame.share().unwrap();
     yuzuko_core::begin_resource_frame();
-    let id =
-      park_frame(std::ptr::from_ref(&frame) as usize, Arc::clone(&shared));
+    let id = FRAMES.park(&frame, Arc::clone(&shared));
     yuzuko_core::end_resource_frame(true);
-    assert!(recall_frame(id).is_none());
+    assert!(FRAMES.recall(id).is_none());
     assert!(!frame.is_closed());
     assert_eq!(Arc::strong_count(&shared), 2);
     let still = frame.share().unwrap();
@@ -854,19 +754,16 @@ mod tests {
     assert_ne!(copied.bytes.as_slice().as_ptr(), ptr);
     assert_eq!(&copied.bytes[..], &[1, 2, 3, 4]);
 
-    begin_seen();
     yuzuko_core::begin_resource_frame();
-    let key = std::ptr::from_ref(&data) as usize;
-    let id = park_audio(key, data.share_payload().unwrap());
-    assert_eq!(park_audio(key, data.share_payload().unwrap()), id);
-    let taken = recall_audio(id).unwrap();
+    let id = AUDIO.park(&data, data.share_payload().unwrap());
+    assert_eq!(AUDIO.park(&data, data.share_payload().unwrap()), id);
+    let taken = AUDIO.recall(id).unwrap();
     assert_eq!(taken.bytes.as_ptr(), ptr);
     assert_eq!(taken.timestamp, 5.0);
     assert_eq!(Arc::strong_count(owned(&taken.bytes)), 3);
     data.neuter();
     assert!(data.share_payload().is_none());
     yuzuko_core::end_resource_frame(true);
-    end_seen();
     assert_eq!(Arc::strong_count(owned(&taken.bytes)), 1);
     assert_eq!(owned(&taken.bytes).as_slice(), &[1, 2, 3, 4]);
   }
@@ -876,12 +773,9 @@ mod tests {
     let (data, ptr) = pcm(&[7, 8], 9.0);
     let kept = data.share_payload().unwrap();
     yuzuko_core::begin_resource_frame();
-    let id = park_audio(
-      std::ptr::from_ref(&data) as usize,
-      data.share_payload().unwrap(),
-    );
+    let id = AUDIO.park(&data, data.share_payload().unwrap());
     yuzuko_core::end_resource_frame(true);
-    assert!(recall_audio(id).is_none());
+    assert!(AUDIO.recall(id).is_none());
     assert!(!data.is_closed());
     assert_eq!(kept.bytes.as_ptr(), ptr);
     assert_eq!(kept.timestamp, 9.0);

@@ -58,13 +58,8 @@ struct Tagged {
   note: SourceNote,
 }
 
-struct Live {
-  object: v8::Global<v8::Object>,
-  notes: Arc<SourceQueue>,
-}
-
 thread_local! {
-  static LIVE: RefCell<Vec<(u64, Live)>> = const { RefCell::new(Vec::new()) };
+  static LIVE: common::LiveObjects<Arc<SourceQueue>> = const { common::LiveObjects::new() };
 }
 
 enum SourceNote {
@@ -216,7 +211,7 @@ pub(crate) fn install(scope: &mut v8::PinScope) {
 }
 
 pub(crate) fn clear() {
-  LIVE.with(|slot| slot.borrow_mut().clear());
+  LIVE.with(|live| live.clear());
 }
 
 /// The host is checked again on every connection, including a reconnect.
@@ -409,26 +404,12 @@ fn with_credentials(
 }
 
 fn remember(scope: &mut v8::PinScope, id: u64, object: v8::Local<v8::Object>) {
-  LIVE.with(|slot| {
-    slot.borrow_mut().push((
-      id,
-      Live {
-        object: v8::Global::new(scope, object),
-        notes: Arc::new(SourceQueue::new()),
-      },
-    ));
-  });
+  LIVE
+    .with(|live| live.insert(scope, id, object, Arc::new(SourceQueue::new())));
 }
 
 fn notes_for(id: u64) -> Arc<SourceQueue> {
-  LIVE.with(|slot| {
-    slot
-      .borrow()
-      .iter()
-      .find(|(stored, _)| *stored == id)
-      .map(|(_, live)| Arc::clone(&live.notes))
-      .unwrap_or_else(|| Arc::new(SourceQueue::new()))
-  })
+  live_notes(id).unwrap_or_else(|| Arc::new(SourceQueue::new()))
 }
 
 fn arm(id: u64) {
@@ -441,13 +422,7 @@ fn arm(id: u64) {
 }
 
 fn live_notes(id: u64) -> Option<Arc<SourceQueue>> {
-  LIVE.with(|slot| {
-    slot
-      .borrow()
-      .iter()
-      .find(|(stored, _)| *stored == id)
-      .map(|(_, live)| Arc::clone(&live.notes))
-  })
+  LIVE.with(|live| live.state(id))
 }
 
 fn pump(scope: &mut v8::PinScope, id: u64) {
@@ -526,7 +501,7 @@ fn pump(scope: &mut v8::PinScope, id: u64) {
 
 /// A closed source dispatches nothing more, so the realm stops holding it.
 fn forget(id: u64) {
-  LIVE.with(|slot| slot.borrow_mut().retain(|(stored, _)| *stored != id));
+  LIVE.with(|live| live.remove(id));
 }
 
 fn schedule_reconnect(id: u64, delay: u64) {
@@ -560,11 +535,5 @@ fn live_object<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   id: u64,
 ) -> Option<v8::Local<'s, v8::Object>> {
-  LIVE.with(|slot| {
-    slot
-      .borrow()
-      .iter()
-      .find(|(stored, _)| *stored == id)
-      .map(|(_, live)| v8::Local::new(scope, &live.object))
-  })
+  LIVE.with(|live| live.object(scope, id))
 }

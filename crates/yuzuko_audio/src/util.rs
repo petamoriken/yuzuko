@@ -10,13 +10,6 @@ pub fn member<'s>(
   yuzuko_core::dictionary_member(scope, object, name)
 }
 
-pub fn rust_string(
-  scope: &mut v8::PinScope,
-  value: v8::Local<v8::Value>,
-) -> Result<String, OpError> {
-  yuzuko_core::op::FromV8::from_v8(scope, value)
-}
-
 pub fn finite_number(
   scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,

@@ -45,21 +45,12 @@ pub struct FileReader {
 unsafe impl v8::cppgc::GarbageCollected for FileReader {
   fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
     v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-    trace_slot(visitor, &self.result);
-    trace_slot(visitor, &self.error);
+    yuzuko_core::op::trace_slot(&self.result, visitor);
+    yuzuko_core::op::trace_slot(&self.error, visitor);
   }
 
   fn get_name(&self) -> &'static std::ffi::CStr {
     c"FileReader"
-  }
-}
-
-fn trace_slot(
-  visitor: &mut v8::cppgc::Visitor,
-  slot: &RefCell<Option<v8::TracedReference<v8::Value>>>,
-) {
-  if let Ok(slot) = slot.try_borrow() {
-    visitor.trace(&*slot);
   }
 }
 

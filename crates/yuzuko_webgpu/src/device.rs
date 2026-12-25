@@ -25,7 +25,7 @@ pub struct Gpu {
 
 unsafe impl v8::cppgc::GarbageCollected for Gpu {
   fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    trace_slot(&self.language_features, visitor);
+    yuzuko_core::op::trace_slot(&self.language_features, visitor);
   }
 
   fn get_name(&self) -> &'static std::ffi::CStr {
@@ -101,9 +101,9 @@ pub struct GpuAdapter {
 
 unsafe impl v8::cppgc::GarbageCollected for GpuAdapter {
   fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    trace_slot(&self.features, visitor);
-    trace_slot(&self.limits, visitor);
-    trace_slot(&self.info, visitor);
+    yuzuko_core::op::trace_slot(&self.features, visitor);
+    yuzuko_core::op::trace_slot(&self.limits, visitor);
+    yuzuko_core::op::trace_slot(&self.info, visitor);
   }
 
   fn get_name(&self) -> &'static std::ffi::CStr {
@@ -636,7 +636,7 @@ impl GpuQueue {
     let mip_level = js::field_u32(scope, destination, "mipLevel")?.unwrap_or(0);
     let origin = encoder::copy_origin(scope, destination)?;
     let aspect = match js::get(scope, destination, "aspect")?
-      .map(|value| js::string(scope, value))
+      .map(|value| yuzuko_core::to_string(scope, value))
       .transpose()?
       .as_deref()
     {
@@ -1125,7 +1125,7 @@ fn open_device(
   };
   if let Some(object) = object {
     device_label = js::get(scope, object, "label")?
-      .map(|value| js::string(scope, value))
+      .map(|value| yuzuko_core::to_string(scope, value))
       .transpose()?;
     queue_label = queue_label_of(scope, object)?;
   }
@@ -1803,7 +1803,7 @@ fn adapter_choice(
   let mut level = FeatureLevel::Core;
   if let Some(value) = js::try_get(scope, object, "featureLevel")? {
     let value = v8::Local::new(scope, value);
-    match js::string(scope, value)?.as_str() {
+    match yuzuko_core::to_string(scope, value)?.as_str() {
       "core" => {}
       "compatibility" => level = FeatureLevel::Compatibility,
       _ => return Err(OpError::type_("The feature level is invalid")),
@@ -1850,7 +1850,7 @@ fn queue_label_of(
     return Ok(None);
   };
   let label = v8::Local::new(scope, label);
-  Ok(Some(js::string(scope, label)?))
+  Ok(Some(yuzuko_core::to_string(scope, label)?))
 }
 
 fn dictionary<'a>(
@@ -2091,7 +2091,7 @@ fn reject_unknown_limits(
   let names = v8::Local::new(scope, names);
   for index in 0..names.length() {
     let key = js::read_index(scope, names, index)?;
-    let name = js::string(scope, key)?;
+    let name = yuzuko_core::to_string(scope, key)?;
     if table.iter().any(|(known, _, _)| *known == name) {
       continue;
     }
@@ -2683,17 +2683,6 @@ fn remember_js(
   Js::new(scope, object)
 }
 
-fn trace_slot(
-  slot: &RefCell<Option<v8::TracedReference<v8::Object>>>,
-  visitor: &mut v8::cppgc::Visitor,
-) {
-  if let Ok(slot) = slot.try_borrow()
-    && let Some(reference) = slot.as_ref()
-  {
-    visitor.trace(reference);
-  }
-}
-
 fn feature_sequence(
   scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
@@ -2743,7 +2732,7 @@ fn feature_sequence(
     let Some(item) = step.get(scope, value_key.into()) else {
       return Err(OpError::type_("requiredFeatures must be a sequence"));
     };
-    names.push(js::string(scope, item)?);
+    names.push(yuzuko_core::to_string(scope, item)?);
   }
 }
 

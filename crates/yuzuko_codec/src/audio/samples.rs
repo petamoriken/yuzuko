@@ -77,6 +77,7 @@ pub(crate) struct AudioSamples {
 ///
 /// This is what a structured-clone transfer parks. `Owned` bytes are an
 /// `Arc`. A V8 backing store moves as [`crate::store::ByteShare`].
+#[derive(Clone)]
 pub(crate) struct SharedAudio {
   pub kind: SampleKind,
   pub planar: bool,

@@ -15,6 +15,7 @@ mod globals;
 mod host;
 mod inspect;
 pub mod intrinsics;
+mod iterate;
 mod js;
 mod loader;
 mod navigator;
@@ -60,15 +61,14 @@ pub fn open_demux_file(
 }
 pub use clone::{
   AllowSharedArrayBufferClone, CloneDiscardFn, CloneEnterFn, CloneFinisher,
-  HostTransferGuard, ReadResult, StructuredTransferGuard, TransferKind,
+  HostTransferGuard, Parked, ReadResult, StructuredTransferGuard, TransferKind,
   TransferList, TransferReject, TransferStatus, WriteResult,
   add_array_buffer_transfer_block, add_clone_discard, add_clone_enter,
   add_clone_finisher, add_host_clone, add_host_detach, add_host_transfer,
-  add_pipe_frame_hooks, add_resource_frame_hooks, add_transfer_frames,
-  begin_resource_frame, blob_realm, clear_structured_transfer,
-  collect_transfers, cross_agent, cross_target, detach_structured_transfers,
-  end_resource_frame, is_structured_transfer, mark_blob_realm,
-  note_resource_release, read_bytes, read_text, reject_clone, set_cross_agent,
+  add_pipe_frame_hooks, add_transfer_frames, begin_resource_frame, blob_realm,
+  clear_structured_transfer, collect_transfers, cross_agent, cross_target,
+  detach_structured_transfers, end_resource_frame, is_structured_transfer,
+  mark_blob_realm, read_bytes, read_text, reject_clone, set_cross_agent,
   set_structured_transfer, write_bytes, write_text,
 };
 pub use event_loop::idle::{
@@ -102,15 +102,17 @@ pub use host::{
   try_is_dedicated_worker,
 };
 pub use inspect::{InspectFields, register_inspect};
+pub use iterate::{SequenceIterator, call_function, iterator_method};
 pub use js::{
   DomFallback, StringFailure, array_buffer, call_method, caller_module_url,
   define_data, define_data_bool, define_data_number, define_data_string,
   define_element, define_function, define_function_key, define_readonly,
   dictionary_member, enforce_range_i32, enforce_range_i64, enforce_range_u32,
   enforce_range_u64, exception_value, finite_number, float32_array,
-  float64_array, freeze, global, modulo_i64, modulo_u32, modulo_u64, namespace,
-  rust_string, rust_string_or, set_function, set_value, throw_type, to_number,
-  try_define_function, uint8_array, uint8_clamped_array, view_bytes, wtf16_or,
+  float64_array, freeze, get_property, global, modulo_i64, modulo_u32,
+  modulo_u64, namespace, rust_string, rust_string_or, set_function, set_value,
+  throw_type, to_number, to_object, to_string, try_define_function,
+  uint8_array, uint8_clamped_array, view_bytes, wtf16_or,
 };
 pub use loader::module_source::url_of as module_source_url;
 pub use loader::modules::{canonicalize, file_url, module_graph};

@@ -3687,7 +3687,7 @@ fn color_targets(
     let invalid =
       view.invalid || resolve.as_ref().is_some_and(|target| target.invalid);
     let load = js::get(scope, attachment, "loadOp")?
-      .map(|value| js::string(scope, value))
+      .map(|value| yuzuko_core::to_string(scope, value))
       .transpose()?
       .unwrap_or_else(|| "load".to_string());
     let clear = if load == "clear" {
@@ -3697,7 +3697,7 @@ fn color_targets(
       None
     };
     let store = js::get(scope, attachment, "storeOp")?
-      .map(|value| js::string(scope, value))
+      .map(|value| yuzuko_core::to_string(scope, value))
       .transpose()?
       .as_deref()
       != Some("discard");
@@ -3831,10 +3831,10 @@ fn aspect_ops<T: Copy>(
   let read_only = js::get(scope, attachment, &read_only_name)?
     .is_some_and(|value| value.boolean_value(scope));
   let load = js::get(scope, attachment, &load_name)?
-    .map(|value| js::string(scope, value))
+    .map(|value| yuzuko_core::to_string(scope, value))
     .transpose()?;
   let store = js::get(scope, attachment, &store_name)?
-    .map(|value| js::string(scope, value))
+    .map(|value| yuzuko_core::to_string(scope, value))
     .transpose()?;
   let load = match load.as_deref() {
     None => None,
@@ -4072,7 +4072,7 @@ fn bundle_color_formats(
       formats.push(None);
       continue;
     }
-    let name = js::string(scope, value)?;
+    let name = yuzuko_core::to_string(scope, value)?;
     let format = resource::texture_format(&name)?;
     formats.push(Some(resource::require_texture_format(features, format)?));
   }
@@ -4090,7 +4090,7 @@ fn bundle_depth(
   if value.is_null_or_undefined() {
     return Ok(None);
   }
-  let name = js::string(scope, value)?;
+  let name = yuzuko_core::to_string(scope, value)?;
   let format = resource::require_texture_format(
     features,
     resource::texture_format(&name)?,
@@ -4287,7 +4287,7 @@ fn copy_aspect(
   copy: v8::Local<v8::Object>,
 ) -> Result<wgpu::TextureAspect, OpError> {
   match js::get(scope, copy, "aspect")?
-    .map(|value| js::string(scope, value))
+    .map(|value| yuzuko_core::to_string(scope, value))
     .transpose()?
     .as_deref()
   {

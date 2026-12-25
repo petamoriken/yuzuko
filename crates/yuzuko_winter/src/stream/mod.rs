@@ -2132,13 +2132,14 @@ fn reader_mode(
     return Err(OpError::type_("The reader options are not an object"));
   }
   let object = object_value(scope, options)?;
-  let Some(mode) = property(scope, object, "mode")? else {
+  let Some(mode) = yuzuko_core::dictionary_member(scope, object, "mode")?
+  else {
     return Ok(ReaderMode::Default);
   };
   if mode.is_undefined() {
     return Ok(ReaderMode::Default);
   }
-  let text = try_string(scope, mode)?;
+  let text = yuzuko_core::to_string(scope, mode)?;
   if text == "byob" {
     return Ok(ReaderMode::Byob);
   }
@@ -4205,7 +4206,7 @@ fn reject_transform_type(
     return Ok(());
   };
   let object = object_value(scope, transformer)?;
-  if property(scope, object, name)?.is_some() {
+  if yuzuko_core::dictionary_member(scope, object, name)?.is_some() {
     return Err(OpError::range(format!("Invalid {name} specified")));
   }
   Ok(())
@@ -6031,13 +6032,14 @@ fn read_strategy(
   let object = object_value(scope, strategy)?;
   // `unrestricted double` accepts NaN. A size that is not a function throws
   // TypeError while the dictionary is converted, before the NaN check.
-  let high_water = match property(scope, object, "highWaterMark")? {
-    Some(value) => value
-      .number_value(scope)
-      .ok_or_else(|| OpError::type_("highWaterMark is not a number"))?,
-    None => default_hwm,
-  };
-  let size = match property(scope, object, "size")? {
+  let high_water =
+    match yuzuko_core::dictionary_member(scope, object, "highWaterMark")? {
+      Some(value) => value
+        .number_value(scope)
+        .ok_or_else(|| OpError::type_("highWaterMark is not a number"))?,
+      None => default_hwm,
+    };
+  let size = match yuzuko_core::dictionary_member(scope, object, "size")? {
     Some(value) => {
       let function = v8::Local::<v8::Function>::try_from(value)
         .map_err(|_| OpError::type_("The strategy size is not a function"))?;
@@ -6059,7 +6061,7 @@ fn sink_type_present(
     return Ok(false);
   };
   let object = object_value(scope, sink)?;
-  Ok(property(scope, object, "type")?.is_some())
+  Ok(yuzuko_core::dictionary_member(scope, object, "type")?.is_some())
 }
 
 fn strategy_high_water(
@@ -6068,7 +6070,7 @@ fn strategy_high_water(
   required: bool,
 ) -> Result<f64, OpError> {
   let object = object_value(scope, init)?;
-  match property(scope, object, "highWaterMark")? {
+  match yuzuko_core::dictionary_member(scope, object, "highWaterMark")? {
     Some(value) => unrestricted_double(scope, value),
     None if required => Err(OpError::type_("highWaterMark is required")),
     None => Ok(DEFAULT_HWM),
@@ -6107,10 +6109,11 @@ fn source_kind(
     return Ok(SourceKind::Default);
   };
   let object = object_value(scope, source)?;
-  let Some(value) = property(scope, object, "type")? else {
+  let Some(value) = yuzuko_core::dictionary_member(scope, object, "type")?
+  else {
     return Ok(SourceKind::Default);
   };
-  let text = try_string(scope, value)?;
+  let text = yuzuko_core::to_string(scope, value)?;
   match text.as_str() {
     "bytes" => Ok(SourceKind::Bytes),
     "owning" => Ok(SourceKind::Owning),
@@ -6142,7 +6145,9 @@ fn enqueue_transfers(
     });
   };
   let object = object_value(scope, options)?;
-  let Some(transfer) = property(scope, object, "transfer")? else {
+  let Some(transfer) =
+    yuzuko_core::dictionary_member(scope, object, "transfer")?
+  else {
     return Ok(EnqueueTransfer {
       buffers: Vec::new(),
       hosts: Vec::new(),
@@ -6208,27 +6213,6 @@ fn clone_for_owning<'s>(
   Ok(cloned)
 }
 
-fn try_string(
-  scope: &mut v8::PinScope,
-  value: v8::Local<v8::Value>,
-) -> Result<String, OpError> {
-  let captured = {
-    v8::tc_scope!(let tc, scope);
-    match value.to_string(tc) {
-      Some(text) => Ok(text.to_rust_string_lossy(tc)),
-      None => {
-        let thrown = tc.exception().map(|thrown| v8::Global::new(tc, thrown));
-        Err(thrown)
-      }
-    }
-  };
-  match captured {
-    Ok(text) => Ok(text),
-    Err(Some(thrown)) => Err(OpError::Thrown(Box::new(thrown))),
-    Err(None) => Err(OpError::type_("ToString failed")),
-  }
-}
-
 fn sink_methods(
   scope: &mut v8::PinScope,
   sink: Option<v8::Local<v8::Value>>,
@@ -6268,7 +6252,7 @@ fn method(
   object: v8::Local<v8::Object>,
   name: &str,
 ) -> Result<Option<v8::Global<v8::Function>>, OpError> {
-  let Some(value) = property(scope, object, name)? else {
+  let Some(value) = yuzuko_core::dictionary_member(scope, object, name)? else {
     return Ok(None);
   };
   if value.is_undefined() {
@@ -6350,36 +6334,6 @@ fn object_value<'s>(
   let object = v8::Local::<v8::Object>::try_from(value)
     .map_err(|_| OpError::type_("The provided value is not an object"))?;
   Ok(yuzuko_core::op::root(scope, object))
-}
-
-fn property<'a>(
-  scope: &mut v8::PinScope<'a, '_>,
-  object: v8::Local<v8::Object>,
-  name: &str,
-) -> Result<Option<v8::Local<'a, v8::Value>>, OpError> {
-  let found = {
-    v8::tc_scope!(let tc, scope);
-    let key = v8::String::new(tc, name).unwrap();
-    match object.get(tc, key.into()) {
-      Some(value) => Ok(v8::Global::new(tc, value)),
-      None => {
-        let thrown = tc.exception().map(|value| v8::Global::new(tc, value));
-        Err(thrown)
-      }
-    }
-  };
-  match found {
-    Ok(value) => {
-      let value = v8::Local::new(scope, value);
-      if value.is_undefined() {
-        Ok(None)
-      } else {
-        Ok(Some(value))
-      }
-    }
-    Err(Some(thrown)) => Err(OpError::Thrown(Box::new(thrown))),
-    Err(None) => Err(OpError::type_("The property access failed")),
-  }
 }
 
 fn call_method<'s>(
@@ -6976,7 +6930,7 @@ fn option_bool(
   };
   let object = v8::Local::<v8::Object>::try_from(options)
     .map_err(|_| OpError::type_("The options are not an object"))?;
-  match property(scope, object, name)? {
+  match yuzuko_core::dictionary_member(scope, object, name)? {
     Some(value) => Ok(value.boolean_value(scope)),
     None => Ok(false),
   }
@@ -7482,7 +7436,7 @@ fn pipe_flags<'s>(
   let prevent_abort = pipe_flag(scope, object, "preventAbort")?;
   let prevent_cancel = pipe_flag(scope, object, "preventCancel")?;
   let prevent_close = pipe_flag(scope, object, "preventClose")?;
-  let signal = match property(scope, object, "signal")? {
+  let signal = match yuzuko_core::dictionary_member(scope, object, "signal")? {
     Some(signal) if !signal.is_undefined() => {
       Some(abort_signal(scope, signal)?)
     }
@@ -7522,7 +7476,7 @@ fn pipe_flag(
   name: &str,
 ) -> Result<bool, OpError> {
   Ok(
-    property(scope, object, name)?
+    yuzuko_core::dictionary_member(scope, object, name)?
       .is_some_and(|value| value.boolean_value(scope)),
   )
 }
@@ -8202,7 +8156,7 @@ fn pipe_abort_listener(
     return;
   };
   let signal = v8::Local::new(scope, &signal);
-  let reason = match property(scope, signal, "reason") {
+  let reason = match yuzuko_core::dictionary_member(scope, signal, "reason") {
     Ok(Some(reason)) => reason,
     Ok(None) => v8::undefined(scope).into(),
     Err(error) => error_value(scope, &error),
@@ -8320,10 +8274,10 @@ fn pipe_transform<'s>(
   transform: v8::Local<v8::Value>,
 ) -> Result<(Js, v8::Local<'s, v8::Value>), OpError> {
   let object = object_value(scope, transform)?;
-  let readable = property(scope, object, "readable")?
+  let readable = yuzuko_core::dictionary_member(scope, object, "readable")?
     .ok_or_else(|| OpError::type_("pipeThrough requires a readable"))?;
   stream_id(scope, readable)?;
-  let writable = property(scope, object, "writable")?
+  let writable = yuzuko_core::dictionary_member(scope, object, "writable")?
     .ok_or_else(|| OpError::type_("pipeThrough requires a writable"))?;
   writable_id(scope, writable)?;
   Ok((Js(v8::Global::new(scope, readable)), writable))
@@ -8714,7 +8668,9 @@ fn read_prevent_cancel_option(
     return Err(OpError::type_("The iterator options are not an object"));
   }
   let object = object_value(scope, options)?;
-  let Some(value) = property(scope, object, "preventCancel")? else {
+  let Some(value) =
+    yuzuko_core::dictionary_member(scope, object, "preventCancel")?
+  else {
     return Ok(false);
   };
   Ok(value.boolean_value(scope))

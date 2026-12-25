@@ -6,6 +6,7 @@ pub(crate) mod pattern;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use yuzuko_core::SequenceIterator;
 use yuzuko_core::op::{
   Js, New, OpError, OpException, host_ref, traced, traced_local, wrap_instance,
 };
@@ -273,12 +274,12 @@ impl UrlSearchParams {
     // Primitives, including null, use the string parser. Objects use the
     // Web IDL union: iterable, then record.
     if !init.is_object() {
-      let text = usv_string(scope, init)?;
+      let text = yuzuko_core::to_string(scope, init)?;
       return Ok(UrlSearchParams::from_pairs(parse_pairs(query_text(&text))));
     }
     let object = v8::Local::<v8::Object>::try_from(init)
       .map_err(|_| OpError::type_("URLSearchParams init is not an object"))?;
-    if let Some(method) = iterator_method(scope, object)? {
+    if let Some(method) = yuzuko_core::iterator_method(scope, object)? {
       return Ok(UrlSearchParams::from_pairs(read_sequence(
         scope, object, method,
       )?));
@@ -577,44 +578,17 @@ fn query_text(text: &str) -> &str {
   text.strip_prefix('?').unwrap_or(text)
 }
 
-fn usv_string(
-  scope: &mut v8::PinScope,
-  value: v8::Local<v8::Value>,
-) -> Result<String, OpError> {
-  let captured = {
-    v8::tc_scope!(let tc, scope);
-    match value.to_string(tc) {
-      Some(text) => Capture::Value(text.to_rust_string_lossy(tc)),
-      None => Capture::Thrown(exception_global(tc)),
-    }
-  };
-  finish(scope, captured)
-}
-
-fn iterator_method<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  object: v8::Local<v8::Object>,
-) -> Result<Option<v8::Local<'s, v8::Function>>, OpError> {
-  let key = v8::Symbol::get_iterator(scope).into();
-  let value = js_get(scope, object, key)?;
-  let value = v8::Local::new(scope, value);
-  if value.is_null() || value.is_undefined() {
-    return Ok(None);
-  }
-  v8::Local::<v8::Function>::try_from(value)
-    .map(Some)
-    .map_err(|_| OpError::type_("@@iterator is not callable"))
-}
+const NOT_ITERABLE: &str = "URLSearchParams sequence is not iterable";
 
 fn read_sequence(
   scope: &mut v8::PinScope,
   object: v8::Local<v8::Object>,
   method: v8::Local<v8::Function>,
 ) -> Result<Vec<(String, String)>, OpError> {
-  let iter = open_iterator(scope, object.into(), method)?;
+  let iterator =
+    SequenceIterator::from_method(scope, object, method, NOT_ITERABLE)?;
   let mut pairs = Vec::new();
-  while let Some(item) = iter_next(scope, &iter)? {
-    let item = v8::Local::new(scope, item);
+  while let Some(item) = iterator.next(scope)? {
     let mut values = read_usv_sequence(scope, item)?;
     if values.len() != 2 {
       return Err(OpError::type_(
@@ -635,16 +609,16 @@ fn read_usv_sequence(
   let object = v8::Local::<v8::Object>::try_from(value).map_err(|_| {
     OpError::type_("URLSearchParams sequence element is not iterable")
   })?;
-  let Some(method) = iterator_method(scope, object)? else {
+  let Some(method) = yuzuko_core::iterator_method(scope, object)? else {
     return Err(OpError::type_(
       "URLSearchParams sequence element is not iterable",
     ));
   };
-  let iter = open_iterator(scope, object.into(), method)?;
+  let iterator =
+    SequenceIterator::from_method(scope, object, method, NOT_ITERABLE)?;
   let mut values = Vec::new();
-  while let Some(item) = iter_next(scope, &iter)? {
-    let item = v8::Local::new(scope, item);
-    values.push(usv_string(scope, item)?);
+  while let Some(item) = iterator.next(scope)? {
+    values.push(yuzuko_core::to_string(scope, item)?);
   }
   Ok(values)
 }
@@ -673,10 +647,9 @@ fn read_record(
     let Some(key) = names.get_index(scope, index) else {
       return Err(OpError::type_("failed to read a record key"));
     };
-    let name = usv_string(scope, key)?;
-    let value = js_get(scope, object, key)?;
-    let value = v8::Local::new(scope, value);
-    let value = usv_string(scope, value)?;
+    let name = yuzuko_core::to_string(scope, key)?;
+    let value = yuzuko_core::get_property(scope, object, key)?;
+    let value = yuzuko_core::to_string(scope, value)?;
     if let Some((_, existing)) = pairs.iter_mut().find(|(key, _)| key == &name)
     {
       *existing = value;
@@ -685,82 +658,6 @@ fn read_record(
     }
   }
   Ok(pairs)
-}
-
-struct JsIter {
-  iterator: v8::Global<v8::Object>,
-  next: v8::Global<v8::Function>,
-}
-
-fn open_iterator(
-  scope: &mut v8::PinScope,
-  target: v8::Local<v8::Value>,
-  method: v8::Local<v8::Function>,
-) -> Result<JsIter, OpError> {
-  let iterator = call(scope, method, target, &[])?;
-  let iterator = v8::Local::new(scope, iterator);
-  let iterator = v8::Local::<v8::Object>::try_from(iterator)
-    .map_err(|_| OpError::type_("iterator is not an object"))?;
-  let next_key = v8::String::new(scope, "next").unwrap().into();
-  let next = js_get(scope, iterator, next_key)?;
-  let next = v8::Local::new(scope, next);
-  let next = v8::Local::<v8::Function>::try_from(next)
-    .map_err(|_| OpError::type_("iterator next is not a function"))?;
-  Ok(JsIter {
-    iterator: v8::Global::new(scope, iterator),
-    next: v8::Global::new(scope, next),
-  })
-}
-
-fn iter_next(
-  scope: &mut v8::PinScope,
-  iter: &JsIter,
-) -> Result<Option<v8::Global<v8::Value>>, OpError> {
-  let iterator = v8::Local::new(scope, &iter.iterator);
-  let next = v8::Local::new(scope, &iter.next);
-  let result = call(scope, next, iterator.into(), &[])?;
-  let result = v8::Local::new(scope, result);
-  let result = v8::Local::<v8::Object>::try_from(result)
-    .map_err(|_| OpError::type_("iterator result is not an object"))?;
-  let done_key = v8::String::new(scope, "done").unwrap().into();
-  let done = js_get(scope, result, done_key)?;
-  let done = v8::Local::new(scope, done);
-  if done.boolean_value(scope) {
-    return Ok(None);
-  }
-  let value_key = v8::String::new(scope, "value").unwrap().into();
-  Ok(Some(js_get(scope, result, value_key)?))
-}
-
-fn call(
-  scope: &mut v8::PinScope,
-  function: v8::Local<v8::Function>,
-  receiver: v8::Local<v8::Value>,
-  args: &[v8::Local<v8::Value>],
-) -> Result<v8::Global<v8::Value>, OpError> {
-  let captured = {
-    v8::tc_scope!(let tc, scope);
-    match function.call(tc, receiver, args) {
-      Some(value) => Capture::Value(v8::Global::new(tc, value)),
-      None => Capture::Thrown(exception_global(tc)),
-    }
-  };
-  finish(scope, captured)
-}
-
-fn js_get(
-  scope: &mut v8::PinScope,
-  object: v8::Local<v8::Object>,
-  key: v8::Local<v8::Value>,
-) -> Result<v8::Global<v8::Value>, OpError> {
-  let captured = {
-    v8::tc_scope!(let tc, scope);
-    match object.get(tc, key) {
-      Some(value) => Capture::Value(v8::Global::new(tc, value)),
-      None => Capture::Thrown(exception_global(tc)),
-    }
-  };
-  finish(scope, captured)
 }
 
 enum Capture<T> {

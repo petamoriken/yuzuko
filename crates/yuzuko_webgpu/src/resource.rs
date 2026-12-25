@@ -2775,7 +2775,7 @@ pub(crate) fn prepare_render_pipeline(
     })?;
   let module = shader_of(scope, vertex)?;
   let entry = js::get(scope, vertex, "entryPoint")?
-    .map(|value| js::string(scope, value))
+    .map(|value| yuzuko_core::to_string(scope, value))
     .transpose()?;
   let vertex_constants = pipeline_constants(scope, vertex)?;
   let attribute_sets = vertex_attributes(scope, vertex)?;
@@ -3116,7 +3116,7 @@ pub(crate) fn prepare_compute_pipeline(
     })?;
   let module = shader_of(scope, compute)?;
   let entry = js::get(scope, compute, "entryPoint")?
-    .map(|value| js::string(scope, value))
+    .map(|value| yuzuko_core::to_string(scope, value))
     .transpose()?;
   let constants = pipeline_constants(scope, compute)?;
   let label = optional_label(scope, object)?;
@@ -3845,7 +3845,7 @@ fn vertex_attributes(
     })?;
     let stride = js::required_u64(scope, layout, "arrayStride")?;
     let step = match js::get(scope, layout, "stepMode")?
-      .map(|value| js::string(scope, value))
+      .map(|value| yuzuko_core::to_string(scope, value))
       .transpose()?
       .as_deref()
     {
@@ -3994,7 +3994,7 @@ fn blend_component(
     OpError::type_(format!("GPUBlendState.{name} must be an object"))
   })?;
   let operation = match js::get(scope, object, "operation")?
-    .map(|value| js::string(scope, value))
+    .map(|value| yuzuko_core::to_string(scope, value))
     .transpose()?
     .as_deref()
   {
@@ -4020,7 +4020,7 @@ fn blend_factor(
   source: bool,
 ) -> Result<wgpu::BlendFactor, OpError> {
   let text = js::get(scope, component, name)?
-    .map(|value| js::string(scope, value))
+    .map(|value| yuzuko_core::to_string(scope, value))
     .transpose()?;
   let factor = match text.as_deref() {
     None if source => wgpu::BlendFactor::One,
@@ -4067,7 +4067,7 @@ fn fragment_state(
     .ok_or_else(|| OpError::type_("GPUFragmentState must be an object"))?;
   let module = shader_of(scope, fragment)?;
   let entry = js::get(scope, fragment, "entryPoint")?
-    .map(|value| js::string(scope, value))
+    .map(|value| yuzuko_core::to_string(scope, value))
     .transpose()?;
   let constants = pipeline_constants(scope, fragment)?;
   let list = array_of(scope, fragment, "targets")?;
@@ -5080,7 +5080,7 @@ fn optional_enum(
     return Ok(None);
   };
   match js::get(scope, object, name)? {
-    Some(value) => Ok(Some(js::string(scope, value)?)),
+    Some(value) => Ok(Some(yuzuko_core::to_string(scope, value)?)),
     None => Ok(None),
   }
 }
@@ -5179,7 +5179,7 @@ fn depth_stencil_state(
   } else {
     match js::get(scope, object, "depthCompare")? {
       Some(value) if !value.is_null_or_undefined() => {
-        let name = js::string(scope, value)?;
+        let name = yuzuko_core::to_string(scope, value)?;
         if name != "always" {
           return Err(OpError::type_("The texture format has no depth aspect"));
         }
@@ -5257,7 +5257,7 @@ fn named_compare(
   scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
 ) -> Result<wgpu::CompareFunction, OpError> {
-  match js::string(scope, value)?.as_str() {
+  match yuzuko_core::to_string(scope, value)?.as_str() {
     "never" => Ok(wgpu::CompareFunction::Never),
     "less" => Ok(wgpu::CompareFunction::Less),
     "equal" => Ok(wgpu::CompareFunction::Equal),
@@ -5277,7 +5277,7 @@ fn compare_function(
   default: wgpu::CompareFunction,
 ) -> Result<wgpu::CompareFunction, OpError> {
   match js::get(scope, object, name)?
-    .map(|value| js::string(scope, value))
+    .map(|value| yuzuko_core::to_string(scope, value))
     .transpose()?
     .as_deref()
   {
@@ -5326,7 +5326,7 @@ fn stencil_op(
   name: &str,
 ) -> Result<wgpu::StencilOperation, OpError> {
   match js::get(scope, object, name)?
-    .map(|value| js::string(scope, value))
+    .map(|value| yuzuko_core::to_string(scope, value))
     .transpose()?
     .as_deref()
   {
@@ -5389,7 +5389,7 @@ fn buffer_binding(
   object: v8::Local<v8::Object>,
 ) -> Result<wgpu::BindingType, OpError> {
   let ty = match js::get(scope, object, "type")?
-    .map(|value| js::string(scope, value))
+    .map(|value| yuzuko_core::to_string(scope, value))
     .transpose()?
     .as_deref()
   {
@@ -5417,7 +5417,7 @@ fn sampler_binding(
   object: v8::Local<v8::Object>,
 ) -> Result<wgpu::SamplerBindingType, OpError> {
   match js::get(scope, object, "type")?
-    .map(|value| js::string(scope, value))
+    .map(|value| yuzuko_core::to_string(scope, value))
     .transpose()?
     .as_deref()
   {
@@ -5433,7 +5433,7 @@ fn texture_binding(
   object: v8::Local<v8::Object>,
 ) -> Result<wgpu::BindingType, OpError> {
   let sample_type = match js::get(scope, object, "sampleType")?
-    .map(|value| js::string(scope, value))
+    .map(|value| yuzuko_core::to_string(scope, value))
     .transpose()?
     .as_deref()
   {
@@ -5460,7 +5460,7 @@ fn storage_binding(
   features: wgpu::Features,
 ) -> Result<wgpu::BindingType, OpError> {
   let access = js::get(scope, object, "access")?
-    .map(|value| js::string(scope, value))
+    .map(|value| yuzuko_core::to_string(scope, value))
     .transpose()?;
   let access = match access.as_deref() {
     None | Some("write-only") => wgpu::StorageTextureAccess::WriteOnly,
@@ -5494,7 +5494,7 @@ fn view_dimension(
   object: v8::Local<v8::Object>,
 ) -> Result<wgpu::TextureViewDimension, OpError> {
   match js::get(scope, object, "viewDimension")?
-    .map(|value| js::string(scope, value))
+    .map(|value| yuzuko_core::to_string(scope, value))
     .transpose()?
     .as_deref()
   {
@@ -5533,7 +5533,7 @@ fn texture_binding_view_dimension(
   object: v8::Local<v8::Object>,
 ) -> Result<Option<wgpu::TextureViewDimension>, OpError> {
   match js::get(scope, object, "textureBindingViewDimension")?
-    .map(|value| js::string(scope, value))
+    .map(|value| yuzuko_core::to_string(scope, value))
     .transpose()?
     .as_deref()
   {
@@ -5612,14 +5612,14 @@ fn texture_view_parts(
   if let Some(swizzle) = js::get(scope, object, "swizzle")?
     && !swizzle.is_null()
   {
-    let text = js::string(scope, swizzle)?;
+    let text = yuzuko_core::to_string(scope, swizzle)?;
     if text != "rgba" {
       return Err(js::unsupported("GPUTextureViewDescriptor.swizzle"));
     }
   }
   let usage = js::field_u32(scope, object, "usage")?;
   let format = match js::get(scope, object, "format")?
-    .map(|value| js::string(scope, value))
+    .map(|value| yuzuko_core::to_string(scope, value))
     .transpose()?
     .as_deref()
   {
@@ -5627,7 +5627,7 @@ fn texture_view_parts(
     Some(name) => Some(texture_format(name)?),
   };
   let dimension = match js::get(scope, object, "dimension")?
-    .map(|value| js::string(scope, value))
+    .map(|value| yuzuko_core::to_string(scope, value))
     .transpose()?
     .as_deref()
   {
@@ -5635,7 +5635,7 @@ fn texture_view_parts(
     Some(name) => Some(texture_view_dimension(name)?),
   };
   let aspect = match js::get(scope, object, "aspect")?
-    .map(|value| js::string(scope, value))
+    .map(|value| yuzuko_core::to_string(scope, value))
     .transpose()?
     .as_deref()
   {
@@ -5820,7 +5820,7 @@ fn view_format_list(
   let mut formats = Vec::with_capacity(array.length() as usize);
   for index in 0..array.length() {
     let item = js::read_index(scope, array, index)?;
-    let name = js::string(scope, item)?;
+    let name = yuzuko_core::to_string(scope, item)?;
     formats.push(require_texture_format(features, texture_format(&name)?)?);
   }
   Ok(formats)
@@ -5833,7 +5833,7 @@ fn explicit_layout(
   let Some(layout) = js::get(scope, descriptor, "layout")? else {
     return Ok(None);
   };
-  if layout.is_null() || js::string(scope, layout)? == "auto" {
+  if layout.is_null() || yuzuko_core::to_string(scope, layout)? == "auto" {
     return Ok(None);
   }
   host_pipeline_layout(scope, layout).map(Some)
@@ -5892,7 +5892,7 @@ fn texture_dimension(
   object: v8::Local<v8::Object>,
 ) -> Result<wgpu::TextureDimension, OpError> {
   match js::get(scope, object, "dimension")?
-    .map(|value| js::string(scope, value))
+    .map(|value| yuzuko_core::to_string(scope, value))
     .transpose()?
     .as_deref()
   {
@@ -6604,7 +6604,7 @@ fn sampler_string(
     return Ok(None);
   };
   js::get(scope, object, name)?
-    .map(|value| js::string(scope, value))
+    .map(|value| yuzuko_core::to_string(scope, value))
     .transpose()
 }
 
@@ -6823,7 +6823,7 @@ pub(crate) fn optional_label(
   object: v8::Local<v8::Object>,
 ) -> Result<Option<String>, OpError> {
   js::get(scope, object, "label")?
-    .map(|value| js::string(scope, value))
+    .map(|value| yuzuko_core::to_string(scope, value))
     .transpose()
 }
 
@@ -6833,7 +6833,7 @@ fn required_string(
   name: &str,
 ) -> Result<String, OpError> {
   js::get(scope, object, name)?
-    .map(|value| js::string(scope, value))
+    .map(|value| yuzuko_core::to_string(scope, value))
     .transpose()?
     .ok_or_else(|| OpError::type_(format!("{name} is required")))
 }
@@ -6856,7 +6856,7 @@ fn check_compilation_hints(
       OpError::type_("A compilation hint entryPoint is required")
     })?;
     let entry = v8::Local::new(scope, entry);
-    let _entry = js::string(scope, entry)?;
+    let _entry = yuzuko_core::to_string(scope, entry)?;
     let Some(layout) = js::try_get(scope, hint, "layout")? else {
       continue;
     };
@@ -6865,7 +6865,7 @@ fn check_compilation_hints(
       return Err(OpError::type_("A compilation hint layout is invalid"));
     }
     if layout.is_string() {
-      if js::string(scope, layout)? != "auto" {
+      if yuzuko_core::to_string(scope, layout)? != "auto" {
         return Err(OpError::type_("A compilation hint layout is invalid"));
       }
     } else if host_pipeline_layout(scope, layout).is_err() {
@@ -6909,7 +6909,7 @@ fn pipeline_constants(
   let mut constants = Vec::new();
   for index in 0..names.length() {
     let key = js::read_index(scope, names, index)?;
-    let name = js::string(scope, key)?;
+    let name = yuzuko_core::to_string(scope, key)?;
     let number = {
       v8::tc_scope!(let tc, scope);
       let value = match record.get(tc, key) {

@@ -789,17 +789,7 @@ fn to_rust_string(
   scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
 ) -> Result<String, Reject> {
-  let captured = {
-    v8::tc_scope!(let tc, scope);
-    match value.to_string(tc) {
-      Some(text) => Ok(text.to_rust_string_lossy(tc)),
-      None => Err(yuzuko_core::op::caught_exception(tc)),
-    }
-  };
-  match captured {
-    Ok(text) => Ok(text),
-    Err(exception) => Err(Reject::Thrown(rethrow(scope, exception))),
-  }
+  yuzuko_core::to_string(scope, value).map_err(Reject::Thrown)
 }
 
 fn rethrow(

@@ -13,8 +13,6 @@ mod windows;
 
 use yuzuko_core::op::{OpError, OpException};
 
-use crate::util::{array_item, js_string};
-
 pub(crate) fn install(scope: &mut v8::PinScope) {
   let yuzuko = crate::shell::menu::yuzuko_object(scope);
   let function = v8::Function::new(scope, set_dialog_labels).unwrap();
@@ -123,8 +121,8 @@ pub(crate) fn parse_picker(
       filters: Vec::new(),
     });
   };
-  let mode = match get_field(scope, object, "mode")? {
-    Some(value) if value.is_string() => js_string(scope, value)?,
+  let mode = match yuzuko_core::dictionary_member(scope, object, "mode")? {
+    Some(value) if value.is_string() => yuzuko_core::to_string(scope, value)?,
     Some(_) => {
       return Err(OpError::type_(
         "mode must be \"open\", \"save\", or \"directory\".",
@@ -190,7 +188,7 @@ fn reject_present(
   name: &str,
   message: &str,
 ) -> Result<(), OpError> {
-  if get_field(scope, object, name)?.is_some() {
+  if yuzuko_core::dictionary_member(scope, object, name)?.is_some() {
     Err(OpError::type_(message))
   } else {
     Ok(())
@@ -201,7 +199,7 @@ fn parse_multiple(
   scope: &mut v8::PinScope,
   object: v8::Local<v8::Object>,
 ) -> Result<bool, OpError> {
-  match get_field(scope, object, "multiple")? {
+  match yuzuko_core::dictionary_member(scope, object, "multiple")? {
     Some(value) if value.is_boolean() => Ok(value.is_true()),
     Some(_) => Err(OpError::type_("multiple must be a boolean.")),
     None => Ok(false),
@@ -212,9 +210,9 @@ fn parse_suggested(
   scope: &mut v8::PinScope,
   object: v8::Local<v8::Object>,
 ) -> Result<Option<String>, OpError> {
-  match get_field(scope, object, "suggestedName")? {
+  match yuzuko_core::dictionary_member(scope, object, "suggestedName")? {
     Some(value) => {
-      let name = js_string(scope, value)?;
+      let name = yuzuko_core::to_string(scope, value)?;
       if name.is_empty() || name.contains(['/', '\\', '\0']) {
         return Err(OpError::type_("suggestedName must be a file name."));
       }
@@ -281,47 +279,12 @@ fn options_object<'s>(
     .map_err(|_| OpError::type_("The file picker options must be an object."))
 }
 
-fn get_field<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  object: v8::Local<'_, v8::Object>,
-  name: &str,
-) -> Result<Option<v8::Local<'s, v8::Value>>, OpError> {
-  let Some(key) = v8::String::new(scope, name) else {
-    return Err(OpError::type_("The file picker options must be an object."));
-  };
-  let captured = {
-    v8::tc_scope!(let tc, scope);
-    let object = yuzuko_core::op::root(tc, object);
-    match object.get(tc, key.into()) {
-      Some(value) => Ok(v8::Global::new(tc, value)),
-      None => {
-        let exception =
-          tc.exception().unwrap_or_else(|| v8::undefined(tc).into());
-        Err(v8::Global::new(tc, exception))
-      }
-    }
-  };
-  match captured {
-    Ok(global) => {
-      let value = v8::Local::new(scope, global);
-      if value.is_undefined() {
-        Ok(None)
-      } else {
-        Ok(Some(value))
-      }
-    }
-    Err(exception) => {
-      let exception = v8::Local::new(scope, exception);
-      Err(OpError::thrown(scope, exception))
-    }
-  }
-}
-
 fn parse_filters(
   scope: &mut v8::PinScope,
   object: v8::Local<v8::Object>,
 ) -> Result<Vec<FileFilter>, OpError> {
-  let Some(value) = get_field(scope, object, "filters")? else {
+  let Some(value) = yuzuko_core::dictionary_member(scope, object, "filters")?
+  else {
     return Ok(Vec::new());
   };
   let Ok(list) = v8::Local::<v8::Array>::try_from(value) else {
@@ -329,7 +292,7 @@ fn parse_filters(
   };
   let mut filters = Vec::new();
   for index in 0..list.length() {
-    let item = array_item(scope, list, index)?;
+    let item = yuzuko_core::op::get_index(scope, list.into(), index)?;
     filters.push(parse_filter(scope, item)?);
   }
   Ok(filters)
@@ -345,14 +308,16 @@ fn parse_filter(
   let Ok(object) = v8::Local::<v8::Object>::try_from(value) else {
     return Err(OpError::type_("A file filter must be an object."));
   };
-  let name = match get_field(scope, object, "name")? {
-    Some(text) => js_string(scope, text)?,
+  let name = match yuzuko_core::dictionary_member(scope, object, "name")? {
+    Some(text) => yuzuko_core::to_string(scope, text)?,
     None => String::new(),
   };
   if name.contains('\0') {
     return Err(OpError::type_("A file filter name must be text."));
   }
-  let Some(extensions_value) = get_field(scope, object, "extensions")? else {
+  let Some(extensions_value) =
+    yuzuko_core::dictionary_member(scope, object, "extensions")?
+  else {
     return Err(OpError::type_("extensions must be an array of extensions."));
   };
   let Ok(list) = v8::Local::<v8::Array>::try_from(extensions_value) else {
@@ -364,8 +329,8 @@ fn parse_filter(
   let mut extensions = Vec::new();
   let mut all = false;
   for index in 0..list.length() {
-    let item = array_item(scope, list, index)?;
-    let text = js_string(scope, item)?;
+    let item = yuzuko_core::op::get_index(scope, list.into(), index)?;
+    let text = yuzuko_core::to_string(scope, item)?;
     if text == "*" {
       all = true;
       continue;
@@ -446,13 +411,13 @@ fn read_label(
   object: v8::Local<v8::Object>,
   name: &str,
 ) -> Result<Option<String>, OpError> {
-  let Some(value) = get_field(scope, object, name)? else {
+  let Some(value) = yuzuko_core::dictionary_member(scope, object, name)? else {
     return Ok(None);
   };
   if !value.is_string() {
     return Err(OpError::type_(format!("{name} must be a string.")));
   }
-  let text = js_string(scope, value)?;
+  let text = yuzuko_core::to_string(scope, value)?;
   if !labels::valid_label(&text) {
     return Err(OpError::type_(format!("{name} must be text.")));
   }

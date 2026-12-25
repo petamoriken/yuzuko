@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use yuzuko_core::call_method;
 use yuzuko_core::define_data;
+use yuzuko_core::op::trace_slot;
 use yuzuko_core::op::{Js, OpError, host_ref, traced, traced_local};
 use yuzuko_macros::op;
 use yuzuko_winter::{
@@ -23,7 +24,7 @@ use yuzuko_winter::{
 use super::common::{
   self, clamp_unsigned_short, dictionary_member, invalid_state, mark_handled,
   promise_slot, reject_slot, resolve_slot, resolved_promise, resolver_pair,
-  trace_slot, uint8_array, unacceptable_buffer,
+  uint8_array, unacceptable_buffer,
 };
 use crate::abort::{self, AbortSignal};
 use crate::net::websocket::{parse_url, protocol_list};
@@ -36,10 +37,6 @@ const SETTLED: u8 = 3;
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
-struct Live {
-  object: v8::Global<v8::Object>,
-}
-
 struct Prepared {
   abort: Option<v8::Global<v8::Value>>,
   signal: Option<v8::Global<v8::Object>>,
@@ -51,7 +48,7 @@ enum Pending {
 }
 
 thread_local! {
-  static LIVE: RefCell<Vec<(u64, Live)>> = const { RefCell::new(Vec::new()) };
+  static LIVE: common::LiveObjects = const { common::LiveObjects::new() };
   static PREPARED: RefCell<Vec<(u64, Prepared)>> =
     const { RefCell::new(Vec::new()) };
 }
@@ -151,14 +148,7 @@ impl WebSocketStream {
     *self.opened_promise.borrow_mut() = Some(traced(scope, opened_promise));
     *self.closed.borrow_mut() = Some(traced(scope, closed));
     *self.closed_promise.borrow_mut() = Some(traced(scope, closed_promise));
-    LIVE.with(|slot| {
-      slot.borrow_mut().push((
-        self.id,
-        Live {
-          object: v8::Global::new(scope, object),
-        },
-      ));
-    });
+    LIVE.with(|live| live.insert(scope, self.id, object, ()));
     let prepared = take_prepared(self.id);
     if let Some(reason) = prepared.as_ref().and_then(|item| item.abort.as_ref())
     {
@@ -307,7 +297,7 @@ pub(crate) fn install(scope: &mut v8::PinScope) {
 
 pub(crate) fn clear() {
   PREPARED.with(|slot| slot.borrow_mut().clear());
-  LIVE.with(|slot| slot.borrow_mut().clear());
+  LIVE.with(|live| live.clear());
 }
 
 struct StreamOptions {
@@ -963,13 +953,7 @@ fn live_object<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   id: u64,
 ) -> Option<v8::Local<'s, v8::Object>> {
-  LIVE.with(|slot| {
-    slot
-      .borrow()
-      .iter()
-      .find(|(stored, _)| *stored == id)
-      .map(|(_, live)| v8::Local::new(scope, &live.object))
-  })
+  LIVE.with(|live| live.object(scope, id))
 }
 
 fn slot_local<'s>(

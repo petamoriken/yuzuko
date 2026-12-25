@@ -7,6 +7,7 @@
 
 use std::cell::{Cell, RefCell};
 
+use yuzuko_core::SequenceIterator;
 use yuzuko_core::op::{FromV8, Js, OpError, host_ref, traced, traced_local};
 use yuzuko_macros::op;
 
@@ -367,15 +368,6 @@ fn window_view(
   Some(traced(scope, global))
 }
 
-fn trace_optional(
-  visitor: &mut v8::cppgc::Visitor,
-  slot: &RefCell<Option<v8::TracedReference<v8::Object>>>,
-) {
-  if let Ok(slot) = slot.try_borrow() {
-    visitor.trace(&*slot);
-  }
-}
-
 fn trace_list(
   visitor: &mut v8::cppgc::Visitor,
   slot: &RefCell<Vec<v8::TracedReference<v8::Object>>>,
@@ -421,7 +413,7 @@ pub struct UIEvent {
 unsafe impl v8::cppgc::GarbageCollected for UIEvent {
   fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
     v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-    trace_optional(visitor, &self.view);
+    yuzuko_core::op::trace_slot(&self.view, visitor);
   }
 
   fn get_name(&self) -> &'static std::ffi::CStr {
@@ -493,7 +485,7 @@ impl UIEvent {
     scope: &mut v8::PinScope,
     args: &v8::FunctionCallbackArguments,
   ) -> Result<(), OpError> {
-    let type_name = util::try_string(scope, args.get(0))?;
+    let type_name = yuzuko_core::to_string(scope, args.get(0))?;
     let bubbles = flag_arg(scope, args, 1);
     let cancelable = flag_arg(scope, args, 2);
     let view = view_arg(scope, args, 3)?;
@@ -516,7 +508,7 @@ pub struct FocusEvent {
 unsafe impl v8::cppgc::GarbageCollected for FocusEvent {
   fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
     v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-    trace_optional(visitor, &self.related);
+    yuzuko_core::op::trace_slot(&self.related, visitor);
   }
 
   fn get_name(&self) -> &'static std::ffi::CStr {
@@ -574,7 +566,7 @@ pub struct MouseEvent {
 unsafe impl v8::cppgc::GarbageCollected for MouseEvent {
   fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
     v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-    trace_optional(visitor, &self.related);
+    yuzuko_core::op::trace_slot(&self.related, visitor);
   }
 
   fn get_name(&self) -> &'static std::ffi::CStr {
@@ -754,7 +746,7 @@ impl MouseEvent {
     scope: &mut v8::PinScope,
     args: &v8::FunctionCallbackArguments,
   ) -> Result<(), OpError> {
-    let type_name = util::try_string(scope, args.get(0))?;
+    let type_name = yuzuko_core::to_string(scope, args.get(0))?;
     let bubbles = flag_arg(scope, args, 1);
     let cancelable = flag_arg(scope, args, 2);
     let view = view_arg(scope, args, 3)?;
@@ -874,7 +866,7 @@ pub struct DragEvent {
 unsafe impl v8::cppgc::GarbageCollected for DragEvent {
   fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
     v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-    trace_optional(visitor, &self.data_transfer);
+    yuzuko_core::op::trace_slot(&self.data_transfer, visitor);
   }
 
   fn get_name(&self) -> &'static std::ffi::CStr {
@@ -1070,7 +1062,7 @@ impl KeyboardEvent {
     scope: &mut v8::PinScope,
     args: &v8::FunctionCallbackArguments,
   ) -> Result<(), OpError> {
-    let type_name = util::try_string(scope, args.get(0))?;
+    let type_name = yuzuko_core::to_string(scope, args.get(0))?;
     let bubbles = flag_arg(scope, args, 1);
     let cancelable = flag_arg(scope, args, 2);
     let view = view_arg(scope, args, 3)?;
@@ -1146,7 +1138,7 @@ impl CompositionEvent {
     scope: &mut v8::PinScope,
     args: &v8::FunctionCallbackArguments,
   ) -> Result<(), OpError> {
-    let type_name = util::try_string(scope, args.get(0))?;
+    let type_name = yuzuko_core::to_string(scope, args.get(0))?;
     let bubbles = flag_arg(scope, args, 1);
     let cancelable = flag_arg(scope, args, 2);
     let view = view_arg(scope, args, 3)?;
@@ -2373,38 +2365,13 @@ fn read_touch_sequence(
       "The provided value cannot be converted to a sequence.",
     ));
   };
-  let symbol = v8::Symbol::get_iterator(scope);
-  let method = get_keyed(scope, iterable, symbol.into())?;
-  let Ok(method) = v8::Local::<v8::Function>::try_from(method) else {
-    return Err(OpError::type_(
-      "The provided value cannot be converted to a sequence.",
-    ));
-  };
-  let iterator = invoke(scope, method, iterable.into(), &[])?;
-  let Ok(iterator) = v8::Local::<v8::Object>::try_from(iterator) else {
-    return Err(OpError::type_(
-      "The provided value cannot be converted to a sequence.",
-    ));
-  };
+  let iterator = SequenceIterator::open(
+    scope,
+    iterable,
+    "The provided value cannot be converted to a sequence.",
+  )?;
   let mut touches = Vec::new();
-  loop {
-    let next = get_property(scope, iterator, "next")?;
-    let Ok(next) = v8::Local::<v8::Function>::try_from(next) else {
-      return Err(OpError::type_(
-        "The provided value cannot be converted to a sequence.",
-      ));
-    };
-    let step = invoke(scope, next, iterator.into(), &[])?;
-    let Ok(step) = v8::Local::<v8::Object>::try_from(step) else {
-      return Err(OpError::type_(
-        "The provided value cannot be converted to a sequence.",
-      ));
-    };
-    let done = get_property(scope, step, "done")?;
-    if done.boolean_value(scope) {
-      return Ok(touches);
-    }
-    let item = get_property(scope, step, "value")?;
+  while let Some(item) = iterator.next(scope)? {
     let Ok(object) = v8::Local::<v8::Object>::try_from(item) else {
       return Err(OpError::type_("The provided value is not of type 'Touch'."));
     };
@@ -2413,6 +2380,7 @@ fn read_touch_sequence(
     }
     touches.push(traced(scope, object));
   }
+  Ok(touches)
 }
 
 fn get_property<'s>(
@@ -2421,65 +2389,7 @@ fn get_property<'s>(
   name: &str,
 ) -> Result<v8::Local<'s, v8::Value>, OpError> {
   let key = key(scope, name);
-  get_keyed(scope, object, key.into())
-}
-
-fn get_keyed<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  object: v8::Local<'_, v8::Object>,
-  key: v8::Local<'_, v8::Value>,
-) -> Result<v8::Local<'s, v8::Value>, OpError> {
-  let captured = {
-    v8::tc_scope!(let tc, scope);
-    let object = yuzuko_core::op::root(tc, object);
-    let key = yuzuko_core::op::root(tc, key);
-    match object.get(tc, key) {
-      Some(value) => Ok(v8::Global::new(tc, value)),
-      None => {
-        let exception =
-          tc.exception().unwrap_or_else(|| v8::undefined(tc).into());
-        Err(v8::Global::new(tc, exception))
-      }
-    }
-  };
-  match captured {
-    Ok(value) => Ok(v8::Local::new(scope, value)),
-    Err(exception) => {
-      Err(OpError::thrown(scope, v8::Local::new(scope, exception)))
-    }
-  }
-}
-
-fn invoke<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  function: v8::Local<'_, v8::Function>,
-  receiver: v8::Local<'_, v8::Value>,
-  args: &[v8::Local<'_, v8::Value>],
-) -> Result<v8::Local<'s, v8::Value>, OpError> {
-  let captured = {
-    v8::tc_scope!(let tc, scope);
-    let function = yuzuko_core::op::root(tc, function);
-    let receiver = yuzuko_core::op::root(tc, receiver);
-    let args: Vec<v8::Local<v8::Value>> = args
-      .iter()
-      .copied()
-      .map(|arg| yuzuko_core::op::root(tc, arg))
-      .collect();
-    match function.call(tc, receiver, &args) {
-      Some(value) => Ok(v8::Global::new(tc, value)),
-      None => {
-        let exception =
-          tc.exception().unwrap_or_else(|| v8::undefined(tc).into());
-        Err(v8::Global::new(tc, exception))
-      }
-    }
-  };
-  match captured {
-    Ok(value) => Ok(v8::Local::new(scope, value)),
-    Err(exception) => {
-      Err(OpError::thrown(scope, v8::Local::new(scope, exception)))
-    }
-  }
+  yuzuko_core::get_property(scope, object, key.into())
 }
 
 fn touch_list_count(
@@ -2596,7 +2506,8 @@ fn flag_arg(
   args: &v8::FunctionCallbackArguments,
   index: i32,
 ) -> bool {
-  present_arg(args, index).is_some_and(|value| value.boolean_value(scope))
+  crate::util::present_arg(args, index)
+    .is_some_and(|value| value.boolean_value(scope))
 }
 
 fn double_arg(
@@ -2604,7 +2515,7 @@ fn double_arg(
   args: &v8::FunctionCallbackArguments,
   index: i32,
 ) -> Result<f64, OpError> {
-  let Some(value) = present_arg(args, index) else {
+  let Some(value) = crate::util::present_arg(args, index) else {
     return Ok(0.0);
   };
   f64::from_v8(scope, value)
@@ -2631,25 +2542,10 @@ fn string_arg(
   args: &v8::FunctionCallbackArguments,
   index: i32,
 ) -> Result<String, OpError> {
-  let Some(value) = present_arg(args, index) else {
+  let Some(value) = crate::util::present_arg(args, index) else {
     return Ok(String::new());
   };
-  util::try_string(scope, value)
-}
-
-fn present_arg<'s>(
-  args: &v8::FunctionCallbackArguments<'s>,
-  index: i32,
-) -> Option<v8::Local<'s, v8::Value>> {
-  if index < 0 || index >= args.length() {
-    return None;
-  }
-  let value = args.get(index);
-  if value.is_undefined() {
-    None
-  } else {
-    Some(value)
-  }
+  yuzuko_core::to_string(scope, value)
 }
 
 fn view_arg<'s>(
@@ -2657,7 +2553,7 @@ fn view_arg<'s>(
   args: &v8::FunctionCallbackArguments<'_>,
   index: i32,
 ) -> Result<Option<v8::Local<'s, v8::Object>>, OpError> {
-  let Some(value) = present_arg(args, index) else {
+  let Some(value) = crate::util::present_arg(args, index) else {
     return Ok(None);
   };
   if value.is_null() {
@@ -2681,7 +2577,7 @@ fn related_arg<'s>(
   args: &v8::FunctionCallbackArguments<'_>,
   index: i32,
 ) -> Result<Option<v8::Local<'s, v8::Object>>, OpError> {
-  let Some(value) = present_arg(args, index) else {
+  let Some(value) = crate::util::present_arg(args, index) else {
     return Ok(None);
   };
   if value.is_null() {

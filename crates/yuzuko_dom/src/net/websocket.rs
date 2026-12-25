@@ -32,12 +32,8 @@ const CLOSED: i32 = 3;
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
-struct Live {
-  object: v8::Global<v8::Object>,
-}
-
 thread_local! {
-  static LIVE: RefCell<Vec<(u64, Live)>> = const { RefCell::new(Vec::new()) };
+  static LIVE: common::LiveObjects = const { common::LiveObjects::new() };
 }
 
 #[repr(C)]
@@ -116,14 +112,7 @@ impl WebSocket {
 
   #[construct_hook]
   fn finish(&self, scope: &mut v8::PinScope, object: v8::Local<v8::Object>) {
-    LIVE.with(|slot| {
-      slot.borrow_mut().push((
-        self.id,
-        Live {
-          object: v8::Global::new(scope, object),
-        },
-      ));
-    });
+    LIVE.with(|live| live.insert(scope, self.id, object, ()));
     if let Some(connection) = self.connection.borrow().clone() {
       arm(self.id, connection.notes);
     }
@@ -360,7 +349,7 @@ pub(crate) fn install(scope: &mut v8::PinScope) {
 
 pub(crate) fn clear() {
   abort_all();
-  LIVE.with(|slot| slot.borrow_mut().clear());
+  LIVE.with(|live| live.clear());
 }
 
 fn arm(id: u64, notes: NoteQueue) {
@@ -438,7 +427,7 @@ fn pump(scope: &mut v8::PinScope, id: u64) {
 
 /// A closed socket dispatches nothing more, so the realm stops holding it.
 fn forget(id: u64) {
-  LIVE.with(|slot| slot.borrow_mut().retain(|(stored, _)| *stored != id));
+  LIVE.with(|live| live.remove(id));
 }
 
 fn dispatch_message(
@@ -476,13 +465,7 @@ fn live_object<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   id: u64,
 ) -> Option<v8::Local<'s, v8::Object>> {
-  LIVE.with(|slot| {
-    slot
-      .borrow()
-      .iter()
-      .find(|(stored, _)| *stored == id)
-      .map(|(_, live)| v8::Local::new(scope, &live.object))
-  })
+  LIVE.with(|live| live.object(scope, id))
 }
 
 pub(crate) fn parse_url(input: &str) -> Result<url::Url, OpError> {

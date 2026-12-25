@@ -7,6 +7,7 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 
+use yuzuko_core::SequenceIterator;
 use yuzuko_core::op::Js;
 use yuzuko_core::op::OpError;
 use yuzuko_core::op::OpException;
@@ -1048,7 +1049,7 @@ impl MessageEvent {
     scope: &mut v8::PinScope,
     args: &v8::FunctionCallbackArguments,
   ) -> Result<(), OpError> {
-    let type_name = crate::util::try_string(scope, args.get(0))?;
+    let type_name = yuzuko_core::to_string(scope, args.get(0))?;
     let bubbles = message_flag(scope, args, 1);
     let cancelable = message_flag(scope, args, 2);
     let data = message_data(scope, args, 3)?;
@@ -1582,27 +1583,13 @@ fn port_array(
   traced(scope, object)
 }
 
-fn message_present<'s>(
-  args: &v8::FunctionCallbackArguments<'s>,
-  index: i32,
-) -> Option<v8::Local<'s, v8::Value>> {
-  if index < 0 || index >= args.length() {
-    return None;
-  }
-  let value = args.get(index);
-  if value.is_undefined() {
-    None
-  } else {
-    Some(value)
-  }
-}
-
 fn message_flag(
   scope: &mut v8::PinScope,
   args: &v8::FunctionCallbackArguments,
   index: i32,
 ) -> bool {
-  message_present(args, index).is_some_and(|value| value.boolean_value(scope))
+  crate::util::present_arg(args, index)
+    .is_some_and(|value| value.boolean_value(scope))
 }
 
 fn message_data<'s>(
@@ -1610,7 +1597,7 @@ fn message_data<'s>(
   args: &v8::FunctionCallbackArguments<'_>,
   index: i32,
 ) -> Result<v8::Local<'s, v8::Value>, OpError> {
-  match message_present(args, index) {
+  match crate::util::present_arg(args, index) {
     None => Ok(v8::null(scope).into()),
     Some(value) => Ok(yuzuko_core::op::root(scope, value)),
   }
@@ -1621,7 +1608,7 @@ fn message_text(
   args: &v8::FunctionCallbackArguments,
   index: i32,
 ) -> Result<String, OpError> {
-  let Some(value) = message_present(args, index) else {
+  let Some(value) = crate::util::present_arg(args, index) else {
     return Ok(String::new());
   };
   usv_string(scope, value)
@@ -1632,7 +1619,7 @@ fn message_source<'s>(
   args: &v8::FunctionCallbackArguments<'_>,
   index: i32,
 ) -> Result<Option<v8::Local<'s, v8::Object>>, OpError> {
-  let Some(value) = message_present(args, index) else {
+  let Some(value) = crate::util::present_arg(args, index) else {
     return Ok(None);
   };
   if value.is_null() {
@@ -1667,37 +1654,14 @@ fn port_sequence(
   args: &v8::FunctionCallbackArguments,
   index: i32,
 ) -> Result<Vec<v8::Global<v8::Object>>, OpError> {
-  let Some(value) = message_present(args, index) else {
+  let Some(value) = crate::util::present_arg(args, index) else {
     return Ok(Vec::new());
   };
-  let object = port_to_object(scope, value)?;
-  let symbol = v8::Symbol::get_iterator(scope);
-  let method = port_get(scope, object, symbol.into())?;
-  if method.is_null_or_undefined() {
-    return Err(OpError::type_("The ports list is not iterable"));
-  }
-  let Ok(method) = v8::Local::<v8::Function>::try_from(method) else {
-    return Err(OpError::type_("@@iterator is not callable"));
-  };
-  let iterator = port_call(scope, method, object.into(), &[])?;
-  let Ok(iterator) = v8::Local::<v8::Object>::try_from(iterator) else {
-    return Err(OpError::type_("The ports list is not iterable"));
-  };
+  let object = yuzuko_core::to_object(scope, value)?;
+  let iterator =
+    SequenceIterator::open(scope, object, "The ports list is not iterable")?;
   let mut ports = Vec::new();
-  loop {
-    let next = port_get_name(scope, iterator, "next")?;
-    let Ok(next) = v8::Local::<v8::Function>::try_from(next) else {
-      return Err(OpError::type_("The ports list is not iterable"));
-    };
-    let step = port_call(scope, next, iterator.into(), &[])?;
-    let Ok(step) = v8::Local::<v8::Object>::try_from(step) else {
-      return Err(OpError::type_("The ports list is not iterable"));
-    };
-    let done = port_get_name(scope, step, "done")?;
-    if done.boolean_value(scope) {
-      return Ok(ports);
-    }
-    let item = port_get_name(scope, step, "value")?;
+  while let Some(item) = iterator.next(scope)? {
     let Ok(item) = v8::Local::<v8::Object>::try_from(item) else {
       return Err(OpError::type_("A message port is required"));
     };
@@ -1709,95 +1673,7 @@ fn port_sequence(
     }
     ports.push(v8::Global::new(scope, item));
   }
-}
-
-enum PortGrab<T> {
-  Value(T),
-  Thrown(v8::Global<v8::Value>),
-  Missing,
-}
-
-fn port_to_object<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  value: v8::Local<v8::Value>,
-) -> Result<v8::Local<'s, v8::Object>, OpError> {
-  let captured = {
-    v8::tc_scope!(let tc, scope);
-    match value.to_object(tc) {
-      Some(object) => PortGrab::Value(v8::Global::new(tc, object)),
-      None => match tc.exception() {
-        Some(exception) => PortGrab::Thrown(v8::Global::new(tc, exception)),
-        None => PortGrab::Missing,
-      },
-    }
-  };
-  match captured {
-    PortGrab::Value(object) => Ok(v8::Local::new(scope, object)),
-    PortGrab::Thrown(exception) => {
-      Err(OpError::thrown(scope, v8::Local::new(scope, exception)))
-    }
-    PortGrab::Missing => Err(OpError::type_("The ports list is not iterable")),
-  }
-}
-
-fn port_get_name<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  object: v8::Local<v8::Object>,
-  name: &str,
-) -> Result<v8::Local<'s, v8::Value>, OpError> {
-  let Some(key) = v8::String::new(scope, name) else {
-    return Err(OpError::type_("The ports list is not iterable"));
-  };
-  port_get(scope, object, key.into())
-}
-
-fn port_get<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  object: v8::Local<v8::Object>,
-  key: v8::Local<v8::Value>,
-) -> Result<v8::Local<'s, v8::Value>, OpError> {
-  let captured = {
-    v8::tc_scope!(let tc, scope);
-    match object.get(tc, key) {
-      Some(value) => PortGrab::Value(v8::Global::new(tc, value)),
-      None => match tc.exception() {
-        Some(exception) => PortGrab::Thrown(v8::Global::new(tc, exception)),
-        None => PortGrab::Missing,
-      },
-    }
-  };
-  match captured {
-    PortGrab::Value(value) => Ok(v8::Local::new(scope, value)),
-    PortGrab::Thrown(exception) => {
-      Err(OpError::thrown(scope, v8::Local::new(scope, exception)))
-    }
-    PortGrab::Missing => Err(OpError::type_("The ports list is not iterable")),
-  }
-}
-
-fn port_call<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  function: v8::Local<v8::Function>,
-  receiver: v8::Local<v8::Value>,
-  call_args: &[v8::Local<v8::Value>],
-) -> Result<v8::Local<'s, v8::Value>, OpError> {
-  let captured = {
-    v8::tc_scope!(let tc, scope);
-    match function.call(tc, receiver, call_args) {
-      Some(value) => PortGrab::Value(v8::Global::new(tc, value)),
-      None => match tc.exception() {
-        Some(exception) => PortGrab::Thrown(v8::Global::new(tc, exception)),
-        None => PortGrab::Missing,
-      },
-    }
-  };
-  match captured {
-    PortGrab::Value(value) => Ok(v8::Local::new(scope, value)),
-    PortGrab::Thrown(exception) => {
-      Err(OpError::thrown(scope, v8::Local::new(scope, exception)))
-    }
-    PortGrab::Missing => Err(OpError::type_("The ports list is not iterable")),
-  }
+  Ok(ports)
 }
 
 fn port_array_from_init(

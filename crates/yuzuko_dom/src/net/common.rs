@@ -2,7 +2,6 @@
 
 use std::sync::{Arc, Mutex};
 
-#[cfg(feature = "socket")]
 use std::cell::RefCell;
 
 #[cfg(feature = "socket")]
@@ -37,6 +36,62 @@ pub(super) fn dispatch_simple(
   let object = unsafe { yuzuko_core::op::wrap_instance(scope, event) };
   define_is_trusted(scope, object);
   let _ = target::dispatch(scope, target, object);
+}
+
+/// Objects of one network class that a background connection keeps alive.
+///
+/// The realm owns the registry. `T` is the state a wake needs beside the
+/// object.
+pub(super) struct LiveObjects<T = ()>(RefCell<Vec<LiveObject<T>>>);
+
+struct LiveObject<T> {
+  id: u64,
+  object: v8::Global<v8::Object>,
+  state: T,
+}
+
+impl<T: Clone> LiveObjects<T> {
+  pub(super) const fn new() -> Self {
+    Self(RefCell::new(Vec::new()))
+  }
+
+  pub(super) fn insert(
+    &self,
+    scope: &mut v8::PinScope,
+    id: u64,
+    object: v8::Local<v8::Object>,
+    state: T,
+  ) {
+    let object = v8::Global::new(scope, object);
+    self.0.borrow_mut().push(LiveObject { id, object, state });
+  }
+
+  pub(super) fn object<'s>(
+    &self,
+    scope: &mut v8::PinScope<'s, '_>,
+    id: u64,
+  ) -> Option<v8::Local<'s, v8::Object>> {
+    let live = self.0.borrow();
+    let live = live.iter().find(|live| live.id == id)?;
+    Some(v8::Local::new(scope, &live.object))
+  }
+
+  #[cfg(feature = "fetch")]
+  pub(super) fn state(&self, id: u64) -> Option<T> {
+    let live = self.0.borrow();
+    live
+      .iter()
+      .find(|live| live.id == id)
+      .map(|live| live.state.clone())
+  }
+
+  pub(super) fn remove(&self, id: u64) {
+    self.0.borrow_mut().retain(|live| live.id != id);
+  }
+
+  pub(super) fn clear(&self) {
+    self.0.borrow_mut().clear();
+  }
 }
 
 pub(super) fn define_constant(
@@ -140,7 +195,7 @@ pub(super) fn reject_slot(
   let Some(reference) = slot.borrow_mut().take() else {
     return;
   };
-  reject_moved(scope, reference, value);
+  yuzuko_core::op::reject_traced(scope, reference, value);
 }
 
 #[cfg(feature = "socket")]
@@ -159,21 +214,6 @@ pub(super) fn resolve_moved(
 }
 
 #[cfg(feature = "socket")]
-pub(super) fn reject_moved(
-  scope: &mut v8::PinScope,
-  reference: v8::TracedReference<v8::PromiseResolver>,
-  value: v8::Local<v8::Value>,
-) {
-  let Some(resolver) = traced_local(scope, &reference) else {
-    return;
-  };
-  let resolver = yuzuko_core::op::root(scope, resolver);
-  let value = yuzuko_core::op::root(scope, value);
-  v8::tc_scope!(let scope, scope);
-  resolver.reject(scope, value);
-}
-
-#[cfg(feature = "socket")]
 pub(super) fn mark_handled(
   scope: &mut v8::PinScope,
   slot: &RefCell<Option<v8::TracedReference<v8::Promise>>>,
@@ -184,16 +224,6 @@ pub(super) fn mark_handled(
     .and_then(|reference| traced_local(scope, reference))
   {
     promise.mark_as_handled();
-  }
-}
-
-#[cfg(feature = "socket")]
-pub(super) fn trace_slot<T>(
-  slot: &RefCell<Option<v8::TracedReference<T>>>,
-  visitor: &mut v8::cppgc::Visitor,
-) {
-  if let Ok(slot) = slot.try_borrow() {
-    visitor.trace(&*slot);
   }
 }
 

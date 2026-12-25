@@ -12,7 +12,7 @@ use yuzuko_winter::buffer_source;
 use crate::classes::{
   COLOR_MATRIX, COLOR_PRIMARIES, COLOR_TRANSFER, VideoFrame, closed_frame,
   color_bool, color_enum, detach_transfer_list, dictionary, enforce_u64,
-  idl_string, long_long, member,
+  long_long, member,
 };
 use crate::video::layout::{
   FormatClass, FrameColor, FrameData, LayoutError, PixelFormat, PlaneLayoutIn,
@@ -613,13 +613,15 @@ fn copy_options(
   let color_space = match member(scope, object, "colorSpace")? {
     None => None,
     Some(value) => Some(
-      ColorSpace::from_name(&idl_string(scope, value)?)
+      ColorSpace::from_name(&yuzuko_core::to_string(scope, value)?)
         .ok_or_else(|| OpError::type_("colorSpace is invalid"))?,
     ),
   };
   let format = match member(scope, object, "format")? {
     None => None,
-    Some(value) => Some(require_format(&idl_string(scope, value)?)?),
+    Some(value) => {
+      Some(require_format(&yuzuko_core::to_string(scope, value)?)?)
+    }
   };
   Ok(CopyOptions {
     rect: optional_rect(scope, object, "rect")?,
@@ -648,7 +650,7 @@ fn pixel_format(
   let Some(value) = member(scope, object, "format")? else {
     return Err(OpError::type_("format is required"));
   };
-  require_format(&idl_string(scope, value)?)
+  require_format(&yuzuko_core::to_string(scope, value)?)
 }
 
 fn require_format(name: &str) -> Result<PixelFormat, OpError> {
@@ -796,7 +798,7 @@ fn alpha_discard(
   let Some(value) = member(scope, object, "alpha")? else {
     return Ok(false);
   };
-  match idl_string(scope, value)?.as_str() {
+  match yuzuko_core::to_string(scope, value)?.as_str() {
     "keep" => Ok(false),
     "discard" => Ok(true),
     _ => Err(OpError::type_("alpha is invalid")),

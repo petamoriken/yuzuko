@@ -389,29 +389,21 @@ pub(crate) fn color_enum(
   let Some(value) = color_member(scope, object, name)? else {
     return Ok(None);
   };
-  let captured = {
-    v8::tc_scope!(let tc, scope);
-    match value.to_string(tc) {
-      Some(text) => Ok(text.to_rust_string_lossy(tc)),
-      None => {
-        let exception =
-          tc.exception().unwrap_or_else(|| v8::undefined(tc).into());
-        Err(v8::Global::new(tc, exception))
-      }
-    }
-  };
-  let text = match captured {
-    Ok(text) => text,
-    Err(exception) => {
-      let exception = v8::Local::new(scope, exception);
-      return Err(OpError::thrown(scope, exception));
-    }
-  };
+  let text = yuzuko_core::to_string(scope, value)?;
   if allowed.iter().any(|item| *item == text) {
     Ok(Some(text))
   } else {
     Err(OpError::type_(format!("The {name} is invalid")))
   }
+}
+
+fn color_member<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  object: v8::Local<'_, v8::Object>,
+  name: &str,
+) -> Result<Option<v8::Local<'s, v8::Value>>, OpError> {
+  let value = yuzuko_core::dictionary_member(scope, object, name)?;
+  Ok(value.filter(|value| !value.is_null()))
 }
 
 pub(crate) fn color_bool(
@@ -423,33 +415,6 @@ pub(crate) fn color_bool(
     return Ok(None);
   };
   Ok(Some(value.boolean_value(scope)))
-}
-
-fn color_member<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  object: v8::Local<'_, v8::Object>,
-  name: &str,
-) -> Result<Option<v8::Local<'s, v8::Value>>, OpError> {
-  let captured = {
-    v8::tc_scope!(let tc, scope);
-    match object.get(tc, v8::String::new(tc, name).unwrap().into()) {
-      Some(value) if value.is_null() || value.is_undefined() => Ok(None),
-      Some(value) => Ok(Some(v8::Global::new(tc, value))),
-      None => {
-        let exception =
-          tc.exception().unwrap_or_else(|| v8::undefined(tc).into());
-        Err(v8::Global::new(tc, exception))
-      }
-    }
-  };
-  match captured {
-    Ok(Some(value)) => Ok(Some(v8::Local::new(scope, value))),
-    Ok(None) => Ok(None),
-    Err(exception) => {
-      let exception = v8::Local::new(scope, exception);
-      Err(OpError::thrown(scope, exception))
-    }
-  }
 }
 
 fn put_color_string(
@@ -2734,7 +2699,7 @@ fn required_string(
   let Some(value) = member(scope, object, name)? else {
     return Err(OpError::type_(format!("{name} is required")));
   };
-  idl_string(scope, value)
+  yuzuko_core::to_string(scope, value)
 }
 
 fn required_function<'s>(
@@ -2863,18 +2828,11 @@ pub(crate) fn long_long(
     .ok_or_else(|| OpError::type_("The timestamp is out of range"))
 }
 
-pub(crate) fn idl_string(
-  scope: &mut v8::PinScope,
-  value: v8::Local<v8::Value>,
-) -> Result<String, OpError> {
-  yuzuko_core::op::FromV8::from_v8(scope, value)
-}
-
 fn acceleration_hint(
   scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
 ) -> Result<String, OpError> {
-  let text = idl_string(scope, value)?;
+  let text = yuzuko_core::to_string(scope, value)?;
   match text.as_str() {
     "no-preference" | "prefer-hardware" | "prefer-software" => Ok(text),
     _ => Err(OpError::type_("hardwareAcceleration is not supported")),

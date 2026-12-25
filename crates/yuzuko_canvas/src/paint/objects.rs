@@ -5,6 +5,7 @@
 use std::cell::RefCell;
 
 use kurbo::BezPath;
+use yuzuko_core::SequenceIterator;
 use yuzuko_core::op::OpError;
 use yuzuko_macros::op;
 
@@ -572,33 +573,23 @@ fn radius_sequence(
   scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
 ) -> Result<Option<Vec<(f64, f64)>>, OpError> {
-  let Some(iterate) = iterator_method(scope, value)? else {
+  let Ok(object) = v8::Local::<v8::Object>::try_from(value) else {
     return Ok(None);
   };
-  let object = v8::Local::<v8::Object>::try_from(value)
-    .map_err(|_| OpError::type_("roundRect radius is invalid"))?;
-  let produced = js_call(scope, iterate, object.into(), &[])?;
-  let iterator = v8::Local::<v8::Object>::try_from(produced)
-    .map_err(|_| OpError::type_("The iterator is not an object"))?;
-  let next_key = v8::String::new(scope, "next").unwrap();
-  let done_key = v8::String::new(scope, "done").unwrap();
-  let value_key = v8::String::new(scope, "value").unwrap();
+  let Some(iterate) = yuzuko_core::iterator_method(scope, object)? else {
+    return Ok(None);
+  };
+  let iterator = SequenceIterator::from_method(
+    scope,
+    object,
+    iterate,
+    "The roundRect radii are not iterable",
+  )?;
   let mut values = Vec::new();
   // A fifth value is already out of range. Do not pull an infinite iterator.
-  for _ in 0..5 {
-    let next_value = js_get(scope, iterator, next_key.into())?;
-    let next =
-      v8::Local::<v8::Function>::try_from(next_value).map_err(|_| {
-        OpError::type_("The iterator next method is not callable")
-      })?;
-    let step_value = js_call(scope, next, iterator.into(), &[])?;
-    let step = v8::Local::<v8::Object>::try_from(step_value)
-      .map_err(|_| OpError::type_("The iterator result is not an object"))?;
-    let done = js_get(scope, step, done_key.into())?;
-    if done.boolean_value(scope) {
-      return Ok(Some(values));
-    }
-    let item = js_get(scope, step, value_key.into())?;
+  while values.len() < 5
+    && let Some(item) = iterator.next(scope)?
+  {
     values.push(radius_pair(scope, item)?);
   }
   Ok(Some(values))
@@ -632,7 +623,7 @@ fn dictionary_component(
   name: &str,
 ) -> Result<f64, OpError> {
   let key = v8::String::new(scope, name).unwrap();
-  let value = js_get(scope, object, key.into())?;
+  let value = yuzuko_core::get_property(scope, object, key.into())?;
   if value.is_undefined() {
     Ok(0.0)
   } else {
@@ -655,78 +646,6 @@ fn normalize_radii(values: &[(f64, f64)]) -> Result<Option<[f64; 8]>, OpError> {
     }
   }
   Ok(Some(expand_radii(values)))
-}
-
-fn iterator_method<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  value: v8::Local<v8::Value>,
-) -> Result<Option<v8::Local<'s, v8::Function>>, OpError> {
-  if !value.is_object() {
-    return Ok(None);
-  }
-  let object = v8::Local::<v8::Object>::try_from(value)
-    .map_err(|_| OpError::type_("roundRect radius is invalid"))?;
-  let symbol = v8::Symbol::get_iterator(scope);
-  let method = js_get(scope, object, symbol.into())?;
-  if method.is_null() || method.is_undefined() {
-    return Ok(None);
-  }
-  v8::Local::<v8::Function>::try_from(method)
-    .map(Some)
-    .map_err(|_| OpError::type_("@@iterator is not callable"))
-}
-
-fn js_get<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  object: v8::Local<v8::Object>,
-  key: v8::Local<v8::Value>,
-) -> Result<v8::Local<'s, v8::Value>, OpError> {
-  let object = v8::Global::new(scope, object);
-  let key = v8::Global::new(scope, key);
-  let captured = {
-    v8::tc_scope!(let tc, scope);
-    let object = v8::Local::new(tc, &object);
-    let key = v8::Local::new(tc, &key);
-    match object.get(tc, key) {
-      Some(value) => Ok(v8::Global::new(tc, value)),
-      None => Err(yuzuko_core::op::caught_exception(tc)),
-    }
-  };
-  match captured {
-    Ok(value) => Ok(v8::Local::new(scope, value)),
-    Err(exception) => Err(OpError::Thrown(Box::new(exception))),
-  }
-}
-
-fn js_call<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  function: v8::Local<v8::Function>,
-  receiver: v8::Local<v8::Value>,
-  args: &[v8::Local<v8::Value>],
-) -> Result<v8::Local<'s, v8::Value>, OpError> {
-  let function = v8::Global::new(scope, function);
-  let receiver = v8::Global::new(scope, receiver);
-  let args = args
-    .iter()
-    .map(|value| v8::Global::new(scope, *value))
-    .collect::<Vec<_>>();
-  let captured = {
-    v8::tc_scope!(let tc, scope);
-    let function = v8::Local::new(tc, &function);
-    let receiver = v8::Local::new(tc, &receiver);
-    let args = args
-      .iter()
-      .map(|value| v8::Local::new(tc, value))
-      .collect::<Vec<_>>();
-    match function.call(tc, receiver, &args) {
-      Some(value) => Ok(v8::Global::new(tc, value)),
-      None => Err(yuzuko_core::op::caught_exception(tc)),
-    }
-  };
-  match captured {
-    Ok(value) => Ok(v8::Local::new(scope, value)),
-    Err(exception) => Err(OpError::Thrown(Box::new(exception))),
-  }
 }
 
 fn expand_radii(values: &[(f64, f64)]) -> [f64; 8] {

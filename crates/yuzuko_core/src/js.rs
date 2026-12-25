@@ -341,6 +341,28 @@ fn host_function_failed(name: &str, failure: InstallFailure) -> bool {
   }
 }
 
+/// `object[key]` with `[[Get]]`. An exception from a getter or a proxy trap
+/// is returned, not left pending.
+pub fn get_property<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  object: v8::Local<'_, v8::Object>,
+  key: v8::Local<'_, v8::Value>,
+) -> Result<v8::Local<'s, v8::Value>, crate::op::OpError> {
+  let object = crate::op::root(scope, object);
+  let key = crate::op::root(scope, key);
+  let captured = {
+    v8::tc_scope!(let tc, scope);
+    match object.get(tc, key) {
+      Some(value) => Ok(v8::Global::new(tc, value)),
+      None => Err(match tc.exception() {
+        Some(thrown) => crate::op::OpError::thrown(tc, thrown),
+        None => crate::op::OpError::type_("The provided value is not readable"),
+      }),
+    }
+  };
+  captured.map(|value| v8::Local::new(scope, value))
+}
+
 /// Own or inherited dictionary member. `undefined` is absent.
 ///
 /// A throwing getter is returned. WebIDL does not treat that as a missing member.
@@ -350,24 +372,40 @@ pub fn dictionary_member<'s>(
   object: v8::Local<'_, v8::Object>,
   name: &str,
 ) -> Result<Option<v8::Local<'s, v8::Value>>, crate::op::OpError> {
-  let object = crate::op::root(scope, object);
+  let Some(key) = v8::String::new(scope, name) else {
+    return Err(crate::op::OpError::type_(
+      "The provided value is not readable",
+    ));
+  };
+  let value = get_property(scope, object, key.into())?;
+  Ok((!value.is_undefined()).then_some(value))
+}
+
+/// `ToObject(value)`. The exception for `null` and `undefined` is returned.
+pub fn to_object<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  value: v8::Local<'_, v8::Value>,
+) -> Result<v8::Local<'s, v8::Object>, crate::op::OpError> {
   let captured = {
     v8::tc_scope!(let tc, scope);
-    let Some(key) = v8::String::new(tc, name) else {
-      return Err(crate::op::OpError::type_(
-        "The provided value is not readable",
-      ));
-    };
-    match object.get(tc, key.into()) {
-      Some(value) if value.is_undefined() => Ok(None),
-      Some(value) => Ok(Some(v8::Global::new(tc, value))),
-      None => Err(match tc.exception() {
-        Some(thrown) => crate::op::OpError::thrown(tc, thrown),
-        None => crate::op::OpError::type_("The provided value is not readable"),
-      }),
+    match value.to_object(tc) {
+      Some(object) => Ok(v8::Global::new(tc, object)),
+      None => Err(crate::op::caught_exception(tc)),
     }
   };
-  captured.map(|value| value.map(|value| v8::Local::new(scope, value)))
+  match captured {
+    Ok(object) => Ok(v8::Local::new(scope, object)),
+    Err(exception) => Err(crate::op::rethrow_exception(scope, exception)),
+  }
+}
+
+/// WebIDL `ToString`. A thrown `toString` is returned.
+#[inline]
+pub fn to_string(
+  scope: &mut v8::PinScope,
+  value: v8::Local<v8::Value>,
+) -> Result<String, crate::op::OpError> {
+  crate::op::FromV8::from_v8(scope, value)
 }
 
 /// WebIDL `ToNumber`. `null` is `+0`. A thrown `valueOf` is returned.

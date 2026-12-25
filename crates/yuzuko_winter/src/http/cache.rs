@@ -1214,7 +1214,7 @@ fn dict_bool(
   object: v8::Local<v8::Object>,
   name: &str,
 ) -> Result<bool, OpError> {
-  match dict_get(scope, object, name)? {
+  match yuzuko_core::dictionary_member(scope, object, name)? {
     Some(value) => Ok(value.boolean_value(scope)),
     None => Ok(false),
   }
@@ -1225,7 +1225,7 @@ fn dict_string(
   object: v8::Local<v8::Object>,
   name: &str,
 ) -> Result<Option<String>, OpError> {
-  let Some(value) = dict_get(scope, object, name)? else {
+  let Some(value) = yuzuko_core::dictionary_member(scope, object, name)? else {
     return Ok(None);
   };
   let text = {
@@ -1237,33 +1237,6 @@ fn dict_string(
   };
   match text {
     Ok(text) => Ok(Some(text)),
-    Err(Some(thrown)) => Err(OpError::Thrown(Box::new(thrown))),
-    Err(None) => Err(OpError::type_("The property access failed")),
-  }
-}
-
-fn dict_get<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  object: v8::Local<v8::Object>,
-  name: &str,
-) -> Result<Option<v8::Local<'s, v8::Value>>, OpError> {
-  let found = {
-    v8::tc_scope!(let tc, scope);
-    let key = v8::String::new(tc, name).unwrap();
-    match object.get(tc, key.into()) {
-      Some(value) => Ok(v8::Global::new(tc, value)),
-      None => Err(tc.exception().map(|thrown| v8::Global::new(tc, thrown))),
-    }
-  };
-  match found {
-    Ok(value) => {
-      let value = v8::Local::new(scope, &value);
-      if value.is_undefined() {
-        Ok(None)
-      } else {
-        Ok(Some(value))
-      }
-    }
     Err(Some(thrown)) => Err(OpError::Thrown(Box::new(thrown))),
     Err(None) => Err(OpError::type_("The property access failed")),
   }

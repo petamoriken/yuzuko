@@ -1027,7 +1027,7 @@ pub(crate) fn vertex_attrib_iv(
   }
   let mut bits = [0u32; 4];
   for (at, slot) in bits.iter_mut().enumerate() {
-    let item = index_value(scope, object, at as u32)?;
+    let item = yuzuko_core::op::get_index(scope, object, at as u32)?;
     *slot = if signed {
       i32::from_v8(scope, item)? as u32
     } else {
@@ -3039,7 +3039,8 @@ fn read_i32_list(
   };
   let mut values = Vec::with_capacity(length);
   for index in 0..length {
-    let Ok(item) = index_value(scope, object, index as u32) else {
+    let Ok(item) = yuzuko_core::op::get_index(scope, object, index as u32)
+    else {
       return Err(());
     };
     let Ok(number) = i32::from_v8(scope, item) else {
@@ -4968,7 +4969,7 @@ fn read_i32_values(
   let length = sequence_length(scope, object)?;
   let mut values = Vec::with_capacity(length);
   for index in 0..length {
-    let item = index_value(scope, object, index as u32)?;
+    let item = yuzuko_core::op::get_index(scope, object, index as u32)?;
     values.push(i32::from_v8(scope, item)?);
   }
   Ok(values)
@@ -4991,7 +4992,7 @@ fn read_numbered(
   let length = sequence_length(scope, object)?;
   let mut values = Vec::with_capacity(length);
   for index in 0..length {
-    let item = index_value(scope, object, index as u32)?;
+    let item = yuzuko_core::op::get_index(scope, object, index as u32)?;
     values.push(f64::from_v8(scope, item)? as f32);
   }
   Ok(values)
@@ -5014,7 +5015,7 @@ fn read_u32_list(
   let length = sequence_length(scope, object)?;
   let mut values = Vec::with_capacity(length);
   for index in 0..length {
-    let item = index_value(scope, object, index as u32)?;
+    let item = yuzuko_core::op::get_index(scope, object, index as u32)?;
     values.push(u32::from_v8(scope, item)?);
   }
   Ok(values)
@@ -5029,7 +5030,7 @@ fn read_string_sequence(
   let length = sequence_length(scope, object)?;
   let mut values = Vec::with_capacity(length);
   for index in 0..length {
-    let item = index_value(scope, object, index as u32)?;
+    let item = yuzuko_core::op::get_index(scope, object, index as u32)?;
     values.push(String::from_v8(scope, item)?);
   }
   Ok(values)
@@ -5041,53 +5042,12 @@ fn sequence_length(
 ) -> Result<usize, OpError> {
   let key = v8::String::new(scope, "length")
     .ok_or_else(|| OpError::type_("The sequence is not readable"))?;
-  let length = property(scope, object, key.into())?;
+  let length = yuzuko_core::get_property(scope, object, key.into())?;
   let length = f64::from_v8(scope, length)?;
   if !length.is_finite() || !(0.0..=1_048_576.0).contains(&length) {
     return Err(OpError::type_("The sequence is too large"));
   }
   Ok(length.trunc() as usize)
-}
-
-fn property<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  object: v8::Local<v8::Object>,
-  key: v8::Local<v8::Value>,
-) -> Result<v8::Local<'s, v8::Value>, OpError> {
-  let object = yuzuko_core::op::root(scope, object);
-  let captured = {
-    v8::tc_scope!(let tc, scope);
-    match object.get(tc, key) {
-      Some(value) => Ok(v8::Global::new(tc, value)),
-      None => Err(match tc.exception() {
-        Some(thrown) => OpError::thrown(tc, thrown),
-        None => OpError::type_("The value is not readable"),
-      }),
-    }
-  };
-  captured.map(|value| v8::Local::new(scope, &value))
-}
-
-fn index_value<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  object: v8::Local<v8::Object>,
-  index: u32,
-) -> Result<v8::Local<'s, v8::Value>, OpError> {
-  let object = yuzuko_core::op::root(scope, object);
-  let captured = {
-    v8::tc_scope!(let tc, scope);
-    match object.get_index(tc, index) {
-      Some(value) => Ok(v8::Global::new(tc, value)),
-      None => match tc.exception() {
-        Some(thrown) => Err(OpError::thrown(tc, thrown)),
-        None => {
-          let missing: v8::Local<v8::Value> = v8::undefined(tc).into();
-          Ok(v8::Global::new(tc, missing))
-        }
-      },
-    }
-  };
-  captured.map(|value| v8::Local::new(scope, &value))
 }
 
 fn js_value(scope: &mut v8::PinScope, value: v8::Local<v8::Value>) -> Js {

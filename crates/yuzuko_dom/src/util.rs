@@ -1,7 +1,5 @@
 //! Small conversions shared by the DOM classes.
 
-use yuzuko_core::op::OpError;
-
 pub(crate) fn key<'s>(
   scope: &v8::PinScope<'s, '_>,
   text: &str,
@@ -14,31 +12,6 @@ pub(crate) fn string_or_empty(
   value: v8::Local<v8::Value>,
 ) -> String {
   yuzuko_core::rust_string_or(scope, value, "")
-}
-
-/// `ToString`, rethrowing the JavaScript exception unchanged.
-pub(crate) fn try_string(
-  scope: &mut v8::PinScope,
-  value: v8::Local<v8::Value>,
-) -> Result<String, OpError> {
-  let captured = {
-    v8::tc_scope!(let tc, scope);
-    match value.to_string(tc) {
-      Some(text) => Ok(text.to_rust_string_lossy(tc)),
-      None => {
-        let exception =
-          tc.exception().unwrap_or_else(|| v8::undefined(tc).into());
-        Err(v8::Global::new(tc, exception))
-      }
-    }
-  };
-  match captured {
-    Ok(text) => Ok(text),
-    Err(exception) => {
-      let exception = v8::Local::new(scope, exception);
-      Err(OpError::thrown(scope, exception))
-    }
-  }
 }
 
 pub(crate) fn is_global(
@@ -124,4 +97,16 @@ pub(crate) fn init_arg<'s>(
   } else {
     Some(value)
   }
+}
+
+/// Argument `index`. An omitted argument and `undefined` are absent.
+pub(crate) fn present_arg<'s>(
+  args: &v8::FunctionCallbackArguments<'s>,
+  index: i32,
+) -> Option<v8::Local<'s, v8::Value>> {
+  if index < 0 || index >= args.length() {
+    return None;
+  }
+  let value = args.get(index);
+  (!value.is_undefined()).then_some(value)
 }
