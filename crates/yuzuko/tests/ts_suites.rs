@@ -269,7 +269,7 @@ fn wake_lock_state() -> &'static str {
   feature = "fetch"
 ))]
 fn webidl_convert() {
-  simple("host/webidl_convert_test.ts", 6);
+  simple("host/webidl_convert_test.ts", 7);
 }
 
 #[test]

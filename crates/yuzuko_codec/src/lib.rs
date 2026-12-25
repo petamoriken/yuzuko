@@ -4,6 +4,7 @@
 mod audio;
 mod classes;
 mod clone;
+mod decoder;
 mod demuxer;
 mod error;
 mod image_decoder;

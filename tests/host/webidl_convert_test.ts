@@ -311,3 +311,46 @@ Yuzuko.test("WebGPU sizes are EnforceRange", async () => {
   buffer.destroy();
   device.destroy();
 });
+
+Yuzuko.test("sequence conversion reads next once and rethrows", () => {
+  let reads = 0;
+  let left = 3;
+  const parts: Iterable<string> = {
+    [Symbol.iterator](): Iterator<string> {
+      return {
+        get next(): () => IteratorResult<string> {
+          reads++;
+          return () => {
+            left--;
+            return left < 0
+              ? { done: true, value: undefined }
+              : { done: false, value: "a" };
+          };
+        },
+      };
+    },
+  };
+  // @ts-expect-error An iterable converts to a sequence.
+  const blob = new Blob(parts);
+  assert(blob.size === 3, "parts");
+  assert(reads === 1, `next was read ${reads} times`);
+
+  const thrown = new Error("next threw");
+  const failing: Iterable<string> = {
+    [Symbol.iterator](): Iterator<string> {
+      return {
+        next(): IteratorResult<string> {
+          throw thrown;
+        },
+      };
+    },
+  };
+  let caught: unknown;
+  try {
+    // @ts-expect-error An iterable converts to a sequence.
+    new Blob(failing);
+  } catch (error) {
+    caught = error;
+  }
+  assert(caught === thrown, "next exception");
+});

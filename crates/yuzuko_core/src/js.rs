@@ -1105,6 +1105,7 @@ pub(crate) fn type_exception<'s>(
 }
 
 /// `uint8_array` as a plain value.
+#[cfg(any(feature = "http", feature = "udp", feature = "child"))]
 #[inline]
 pub(crate) fn uint8_array_value<'s>(
   scope: &mut v8::PinScope<'s, '_>,
@@ -1114,6 +1115,7 @@ pub(crate) fn uint8_array_value<'s>(
 }
 
 /// `string_primitive`, or a `TypeError` with `message`.
+#[cfg(any(feature = "ffi", feature = "child"))]
 pub(crate) fn require_string_primitive(
   scope: &v8::PinScope,
   value: v8::Local<v8::Value>,
