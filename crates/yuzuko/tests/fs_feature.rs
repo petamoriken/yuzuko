@@ -49,6 +49,7 @@ fn a_file_object_from_a_path() {
   );
 }
 
+#[cfg(feature = "fs")]
 #[test]
 fn fs_feature_installs_the_file_system() {
   assert_eq!(
