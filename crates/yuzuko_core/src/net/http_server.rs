@@ -788,33 +788,6 @@ fn is_identity(value: &str) -> bool {
   saw
 }
 
-fn is_token(value: &str) -> bool {
-  !value.is_empty()
-    && value.bytes().all(|byte| {
-      matches!(
-        byte,
-        b'0'..=b'9'
-          | b'A'..=b'Z'
-          | b'a'..=b'z'
-          | b'!'
-          | b'#'
-          | b'$'
-          | b'%'
-          | b'&'
-          | b'\''
-          | b'*'
-          | b'+'
-          | b'-'
-          | b'.'
-          | b'^'
-          | b'_'
-          | b'`'
-          | b'|'
-          | b'~'
-      )
-    })
-}
-
 fn response_headers(
   scope: &mut v8::PinScope,
   headers: Option<v8::Local<v8::Value>>,
@@ -839,7 +812,7 @@ fn response_headers(
   let mut content_type = default_type.to_owned();
   let mut extra = Vec::new();
   for name in names {
-    if !is_token(&name) {
+    if !super::http_tunnel::is_token(&name) {
       return Err(OpError::type_(HEADER_NAME));
     }
     let field = header_field(scope, object, &name)?;

@@ -195,7 +195,7 @@ fn one_digit(text: &str) -> Option<u8> {
   }
 }
 
-fn two_digits(text: &str) -> Option<u8> {
+pub(crate) fn two_digits(text: &str) -> Option<u8> {
   let bytes = text.as_bytes();
   if bytes.len() == 2 && bytes.iter().all(u8::is_ascii_digit) {
     text.parse().ok()

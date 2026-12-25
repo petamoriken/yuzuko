@@ -11,9 +11,7 @@ use std::cell::{Cell, RefCell};
 use yuzuko_core::op::{Js, OpError, host_ref, traced};
 use yuzuko_core::rust_string;
 use yuzuko_image::rav1d::Av1Picture;
-use yuzuko_image::{
-  ImageDecodeError, PixelError, Raster, decode_frames, orient,
-};
+use yuzuko_image::{ImageDecodeError, Raster, decode_frames, orient};
 use yuzuko_macros::op;
 use yuzuko_winter::buffer_source;
 
@@ -122,7 +120,7 @@ impl ImageDecoder {
     args: &v8::FunctionCallbackArguments,
   ) -> Result<Self, OpError> {
     let init = dictionary(scope, args.get(0))?;
-    let mime = required_string(scope, init, "type")?;
+    let mime = crate::classes::required_string(scope, init, "type")?;
     let Some(data) = member(scope, init, "data")? else {
       return Err(OpError::type_("data is required"));
     };
@@ -921,8 +919,8 @@ fn track_from_frames(
     } else {
       None
     };
-    let raster =
-      orient(frame.raster, frame.orientation).map_err(pixel_message)?;
+    let raster = orient(frame.raster, frame.orientation)
+      .map_err(yuzuko_image::pixel_message)?;
     frames.push(SequenceFrame {
       raster,
       yuv,
@@ -975,14 +973,6 @@ fn decode_message(error: ImageDecodeError) -> String {
   .to_string()
 }
 
-fn pixel_message(error: PixelError) -> String {
-  match error {
-    PixelError::TooLarge => "The image is too large",
-    PixelError::Empty => "The source image could not be decoded",
-  }
-  .to_string()
-}
-
 fn scale_sequence(
   sequence: &mut Sequence,
   width: Option<u32>,
@@ -999,7 +989,7 @@ fn scale_sequence(
       height,
       yuzuko_image::ResizeQuality::Triangle,
     )
-    .map_err(pixel_message)?;
+    .map_err(yuzuko_image::pixel_message)?;
   }
   Ok(())
 }
@@ -1546,15 +1536,4 @@ fn member<'s>(
   name: &str,
 ) -> Result<Option<v8::Local<'s, v8::Value>>, OpError> {
   yuzuko_core::dictionary_member(scope, object, name)
-}
-
-fn required_string(
-  scope: &mut v8::PinScope,
-  object: v8::Local<v8::Object>,
-  name: &str,
-) -> Result<String, OpError> {
-  let Some(value) = member(scope, object, name)? else {
-    return Err(OpError::type_(format!("{name} is required")));
-  };
-  yuzuko_core::to_string(scope, value)
 }

@@ -301,7 +301,7 @@ fn item_path(item: &VectorItem) -> Option<&BezPath> {
   }
 }
 
-fn item_clips(item: &VectorItem) -> &[VectorClip] {
+pub fn item_clips(item: &VectorItem) -> &[VectorClip] {
   match item {
     VectorItem::Fill { clips, .. }
     | VectorItem::Stroke { clips, .. }

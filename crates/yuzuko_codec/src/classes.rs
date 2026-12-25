@@ -1482,7 +1482,7 @@ fn chunk_parts(
   })
 }
 
-fn chunk_duration(
+pub(crate) fn chunk_duration(
   scope: &mut v8::PinScope,
   object: v8::Local<v8::Object>,
 ) -> Result<Option<f64>, OpError> {
@@ -1685,7 +1685,7 @@ fn transfer_contains(
   })
 }
 
-fn required_string(
+pub(crate) fn required_string(
   scope: &mut v8::PinScope,
   object: v8::Local<v8::Object>,
   name: &str,
@@ -1708,7 +1708,7 @@ fn required_function<'s>(
     .map_err(|_| OpError::type_(format!("{name} is not a function")))
 }
 
-fn required_u32(
+pub(crate) fn required_u32(
   scope: &mut v8::PinScope,
   object: v8::Local<v8::Object>,
   name: &str,
@@ -1934,7 +1934,7 @@ fn reject_support(scope: &mut v8::PinScope, error: OpError) -> Js {
   Js::new(scope, promise)
 }
 
-fn support_error<'s>(
+pub(crate) fn support_error<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   error: OpError,
 ) -> v8::Local<'s, v8::Value> {

@@ -187,9 +187,9 @@ fn parse_string(codec: &str) -> Option<CodecString> {
   if parts.len() != 3 && parts.len() != 4 && parts.len() != 8 {
     return None;
   }
-  let profile = two_digits(parts[0])?;
-  let level = two_digits(parts[1])?;
-  let bit_depth = two_digits(parts[2])?;
+  let profile = super::av1::two_digits(parts[0])?;
+  let level = super::av1::two_digits(parts[1])?;
+  let bit_depth = super::av1::two_digits(parts[2])?;
   if profile > 3 || !known_level(level) {
     return None;
   }
@@ -199,20 +199,20 @@ fn parse_string(codec: &str) -> Option<CodecString> {
   let chroma = if parts.len() == 3 {
     None
   } else {
-    let chroma = two_digits(parts[3])?;
+    let chroma = super::av1::two_digits(parts[3])?;
     if chroma > 3 {
       return None;
     }
     Some(chroma)
   };
   if parts.len() == 8 {
-    if two_digits(parts[4]).is_none()
-      || two_digits(parts[5]).is_none()
-      || two_digits(parts[6]).is_none()
+    if super::av1::two_digits(parts[4]).is_none()
+      || super::av1::two_digits(parts[5]).is_none()
+      || super::av1::two_digits(parts[6]).is_none()
     {
       return None;
     }
-    let range = two_digits(parts[7])?;
+    let range = super::av1::two_digits(parts[7])?;
     if range > 1 {
       return None;
     }
@@ -386,15 +386,6 @@ fn parse_vpcc(bytes: &[u8]) -> Option<Vpcc> {
     bit_depth,
     chroma,
   })
-}
-
-fn two_digits(text: &str) -> Option<u8> {
-  let bytes = text.as_bytes();
-  if bytes.len() == 2 && bytes.iter().all(u8::is_ascii_digit) {
-    text.parse().ok()
-  } else {
-    None
-  }
 }
 
 /// `color_range` from a key or intra uncompressed header. RGB is full

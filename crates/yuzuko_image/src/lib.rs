@@ -14,6 +14,7 @@ use std::sync::Once;
 
 pub use bitmap::ImageBitmap;
 pub use clone::{read_raster, write_raster};
+pub use create_image_bitmap::pixel_message;
 pub use data::ImageData;
 pub use frame_lookup::{FramePixels, frame_pixels, install_frame_lookup};
 pub use raster::color::{convert_color_space, convert_encoded, convert_rgba8};
@@ -29,7 +30,7 @@ pub use raster::{
 pub use vector::{
   SvgDecodeError, VectorBrush, VectorClip, VectorExtend, VectorItem,
   VectorPicture, VectorRule, VectorStop, VectorStroke, install_svg_hooks,
-  looks_like_svg,
+  item_clips, looks_like_svg,
 };
 pub use yuv::{Matrix, Yuv, yuv_to_rgb};
 

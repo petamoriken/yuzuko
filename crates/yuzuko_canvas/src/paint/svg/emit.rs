@@ -52,7 +52,7 @@ pub(crate) fn record(
     if alpha <= 0.0 && opts.shade.is_plain() {
       continue;
     }
-    let clips = command_clips(&opts, item_clips(item));
+    let clips = command_clips(&opts, yuzuko_image::item_clips(item));
     match item {
       VectorItem::Fill {
         path,
@@ -217,14 +217,6 @@ fn item_alpha(item: &VectorItem) -> f32 {
     VectorItem::Fill { alpha, .. }
     | VectorItem::Stroke { alpha, .. }
     | VectorItem::Image { alpha, .. } => *alpha,
-  }
-}
-
-fn item_clips(item: &VectorItem) -> &[yuzuko_image::VectorClip] {
-  match item {
-    VectorItem::Fill { clips, .. }
-    | VectorItem::Stroke { clips, .. }
-    | VectorItem::Image { clips, .. } => clips,
   }
 }
 

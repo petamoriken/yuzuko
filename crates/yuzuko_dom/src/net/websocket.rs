@@ -14,7 +14,7 @@ use yuzuko_winter::{
   WebSocketConnection as Connection, WebSocketNote as Note,
   WebSocketNoteQueue as NoteQueue, abort_web_sockets as abort_all,
   array_buffer, blob_source, buffer_source, connect_web_socket as connect,
-  entry_origin, is_bad_port, new_blob, valid_protocol,
+  is_bad_port, new_blob, valid_protocol,
 };
 
 use super::common::{
@@ -92,7 +92,7 @@ impl WebSocket {
       socket_init(scope, args.get(1))?
     };
     let bad_port = url.port_or_known_default().is_some_and(is_bad_port);
-    let origin = entry_origin();
+    let origin = yuzuko_core::entry_origin();
     let connection = if bad_port {
       Connection::failed()
     } else {

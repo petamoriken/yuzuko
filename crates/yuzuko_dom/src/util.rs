@@ -110,3 +110,12 @@ pub(crate) fn present_arg<'s>(
   let value = args.get(index);
   (!value.is_undefined()).then_some(value)
 }
+
+/// `ToBoolean` of argument `index`. An omitted argument is `false`.
+pub(crate) fn flag_arg(
+  scope: &mut v8::PinScope,
+  args: &v8::FunctionCallbackArguments,
+  index: i32,
+) -> bool {
+  present_arg(args, index).is_some_and(|value| value.boolean_value(scope))
+}

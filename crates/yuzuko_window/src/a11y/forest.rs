@@ -182,7 +182,7 @@ pub(super) fn note_viewport(
   window.title = title;
   window.css_width = finite_or_zero(css_width);
   window.css_height = finite_or_zero(css_height);
-  window.scale = sane_scale(scale);
+  window.scale = crate::native::positive_scale(scale);
 }
 
 pub(super) fn note_size(id: u64, css_width: f64, css_height: f64, scale: f64) {
@@ -192,7 +192,7 @@ pub(super) fn note_size(id: u64, css_width: f64, css_height: f64, scale: f64) {
   };
   window.css_width = finite_or_zero(css_width);
   window.css_height = finite_or_zero(css_height);
-  window.scale = sane_scale(scale);
+  window.scale = crate::native::positive_scale(scale);
 }
 
 pub(super) fn note_title(id: u64, title: String) {
@@ -1451,16 +1451,8 @@ fn finite_or_zero(value: f64) -> f64 {
   if value.is_finite() { value } else { 0.0 }
 }
 
-fn sane_scale(scale: f64) -> f64 {
-  if scale.is_finite() && scale > 0.0 {
-    scale
-  } else {
-    1.0
-  }
-}
-
 fn phys(css: f64, scale: f64) -> f64 {
-  let value = finite_or_zero(css) * sane_scale(scale);
+  let value = finite_or_zero(css) * crate::native::positive_scale(scale);
   if value.is_finite() { value } else { 0.0 }
 }
 

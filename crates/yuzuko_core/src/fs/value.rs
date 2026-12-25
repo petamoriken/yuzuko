@@ -476,28 +476,53 @@ pub(super) fn info_value<'s>(
   info: &Info,
 ) -> Result<v8::Local<'s, v8::Value>, FsError> {
   let object = v8::Object::new(scope);
-  set_bool(scope, object, "isFile", info.is_file);
-  set_bool(scope, object, "isDirectory", info.is_directory);
-  set_bool(scope, object, "isSymlink", info.is_symlink);
-  set_f64(scope, object, "size", info.size as f64);
+  crate::js::define_data_bool(scope, object, "isFile", info.is_file);
+  crate::js::define_data_bool(scope, object, "isDirectory", info.is_directory);
+  crate::js::define_data_bool(scope, object, "isSymlink", info.is_symlink);
+  crate::js::define_data_number(scope, object, "size", info.size as f64);
   let mtime = time_value(scope, info.mtime);
   let atime = time_value(scope, info.atime);
   let birthtime = time_value(scope, info.birthtime);
   define_data(scope, object, "mtime", mtime);
   define_data(scope, object, "atime", atime);
   define_data(scope, object, "birthtime", birthtime);
-  set_f64(scope, object, "mode", f64::from(info.unix.mode));
-  set_f64(scope, object, "dev", info.unix.dev as f64);
-  set_f64(scope, object, "ino", info.unix.ino as f64);
-  set_f64(scope, object, "nlink", info.unix.nlink as f64);
-  set_f64(scope, object, "uid", f64::from(info.unix.uid));
-  set_f64(scope, object, "gid", f64::from(info.unix.gid));
-  set_f64(scope, object, "blksize", info.unix.blksize as f64);
-  set_f64(scope, object, "blocks", info.unix.blocks as f64);
-  set_bool(scope, object, "isBlockDevice", info.unix.is_block_device);
-  set_bool(scope, object, "isCharDevice", info.unix.is_char_device);
-  set_bool(scope, object, "isFifo", info.unix.is_fifo);
-  set_bool(scope, object, "isSocket", info.unix.is_socket);
+  crate::js::define_data_number(
+    scope,
+    object,
+    "mode",
+    f64::from(info.unix.mode),
+  );
+  crate::js::define_data_number(scope, object, "dev", info.unix.dev as f64);
+  crate::js::define_data_number(scope, object, "ino", info.unix.ino as f64);
+  crate::js::define_data_number(scope, object, "nlink", info.unix.nlink as f64);
+  crate::js::define_data_number(scope, object, "uid", f64::from(info.unix.uid));
+  crate::js::define_data_number(scope, object, "gid", f64::from(info.unix.gid));
+  crate::js::define_data_number(
+    scope,
+    object,
+    "blksize",
+    info.unix.blksize as f64,
+  );
+  crate::js::define_data_number(
+    scope,
+    object,
+    "blocks",
+    info.unix.blocks as f64,
+  );
+  crate::js::define_data_bool(
+    scope,
+    object,
+    "isBlockDevice",
+    info.unix.is_block_device,
+  );
+  crate::js::define_data_bool(
+    scope,
+    object,
+    "isCharDevice",
+    info.unix.is_char_device,
+  );
+  crate::js::define_data_bool(scope, object, "isFifo", info.unix.is_fifo);
+  crate::js::define_data_bool(scope, object, "isSocket", info.unix.is_socket);
   crate::js::freeze(scope, object);
   Ok(object.into())
 }
@@ -510,9 +535,14 @@ pub(super) fn entries_value<'s>(
   for (index, entry) in entries.iter().enumerate() {
     let object = v8::Object::new(scope);
     set_string(scope, object, "name", &entry.name)?;
-    set_bool(scope, object, "isFile", entry.is_file);
-    set_bool(scope, object, "isDirectory", entry.is_directory);
-    set_bool(scope, object, "isSymlink", entry.is_symlink);
+    crate::js::define_data_bool(scope, object, "isFile", entry.is_file);
+    crate::js::define_data_bool(
+      scope,
+      object,
+      "isDirectory",
+      entry.is_directory,
+    );
+    crate::js::define_data_bool(scope, object, "isSymlink", entry.is_symlink);
     crate::js::freeze(scope, object);
     crate::js::define_element(scope, array.into(), index as u32, object.into());
   }
@@ -680,24 +710,6 @@ fn time_value<'s>(
     Some(date) => date.into(),
     None => v8::null(scope).into(),
   }
-}
-
-fn set_bool(
-  scope: &mut v8::PinScope,
-  object: v8::Local<v8::Object>,
-  name: &str,
-  value: bool,
-) {
-  define_data(scope, object, name, v8::Boolean::new(scope, value).into());
-}
-
-fn set_f64(
-  scope: &mut v8::PinScope,
-  object: v8::Local<v8::Object>,
-  name: &str,
-  value: f64,
-) {
-  define_data(scope, object, name, v8::Number::new(scope, value).into());
 }
 
 fn set_string(

@@ -486,8 +486,8 @@ impl UIEvent {
     args: &v8::FunctionCallbackArguments,
   ) -> Result<(), OpError> {
     let type_name = yuzuko_core::to_string(scope, args.get(0))?;
-    let bubbles = flag_arg(scope, args, 1);
-    let cancelable = flag_arg(scope, args, 2);
+    let bubbles = crate::util::flag_arg(scope, args, 1);
+    let cancelable = crate::util::flag_arg(scope, args, 2);
     let view = view_arg(scope, args, 3)?;
     let detail = long_arg(scope, args, 4)?;
     if !self.base.init_type(type_name, bubbles, cancelable) {
@@ -747,18 +747,18 @@ impl MouseEvent {
     args: &v8::FunctionCallbackArguments,
   ) -> Result<(), OpError> {
     let type_name = yuzuko_core::to_string(scope, args.get(0))?;
-    let bubbles = flag_arg(scope, args, 1);
-    let cancelable = flag_arg(scope, args, 2);
+    let bubbles = crate::util::flag_arg(scope, args, 1);
+    let cancelable = crate::util::flag_arg(scope, args, 2);
     let view = view_arg(scope, args, 3)?;
     let detail = long_arg(scope, args, 4)?;
     let screen_x = double_arg(scope, args, 5)?;
     let screen_y = double_arg(scope, args, 6)?;
     let client_x = double_arg(scope, args, 7)?;
     let client_y = double_arg(scope, args, 8)?;
-    let ctrl = flag_arg(scope, args, 9);
-    let alt = flag_arg(scope, args, 10);
-    let shift = flag_arg(scope, args, 11);
-    let meta = flag_arg(scope, args, 12);
+    let ctrl = crate::util::flag_arg(scope, args, 9);
+    let alt = crate::util::flag_arg(scope, args, 10);
+    let shift = crate::util::flag_arg(scope, args, 11);
+    let meta = crate::util::flag_arg(scope, args, 12);
     let button = long_arg(scope, args, 13)?;
     let related = related_arg(scope, args, 14)?;
     if !self.base.base.init_type(type_name, bubbles, cancelable) {
@@ -1063,15 +1063,15 @@ impl KeyboardEvent {
     args: &v8::FunctionCallbackArguments,
   ) -> Result<(), OpError> {
     let type_name = yuzuko_core::to_string(scope, args.get(0))?;
-    let bubbles = flag_arg(scope, args, 1);
-    let cancelable = flag_arg(scope, args, 2);
+    let bubbles = crate::util::flag_arg(scope, args, 1);
+    let cancelable = crate::util::flag_arg(scope, args, 2);
     let view = view_arg(scope, args, 3)?;
     let key = string_arg(scope, args, 4)?;
     let location = unsigned_arg(scope, args, 5)?;
-    let ctrl = flag_arg(scope, args, 6);
-    let alt = flag_arg(scope, args, 7);
-    let shift = flag_arg(scope, args, 8);
-    let meta = flag_arg(scope, args, 9);
+    let ctrl = crate::util::flag_arg(scope, args, 6);
+    let alt = crate::util::flag_arg(scope, args, 7);
+    let shift = crate::util::flag_arg(scope, args, 8);
+    let meta = crate::util::flag_arg(scope, args, 9);
     if !self.base.base.init_type(type_name, bubbles, cancelable) {
       return Ok(());
     }
@@ -1139,8 +1139,8 @@ impl CompositionEvent {
     args: &v8::FunctionCallbackArguments,
   ) -> Result<(), OpError> {
     let type_name = yuzuko_core::to_string(scope, args.get(0))?;
-    let bubbles = flag_arg(scope, args, 1);
-    let cancelable = flag_arg(scope, args, 2);
+    let bubbles = crate::util::flag_arg(scope, args, 1);
+    let cancelable = crate::util::flag_arg(scope, args, 2);
     let view = view_arg(scope, args, 3)?;
     let data = string_arg(scope, args, 4)?;
     if !self.base.base.init_type(type_name, bubbles, cancelable) {
@@ -2499,15 +2499,6 @@ fn install_touch_list_indices(scope: &mut v8::PinScope) {
       .enumerator(touch_list_enumerate)
       .flags(v8::PropertyHandlerFlags::HAS_NO_SIDE_EFFECT),
   );
-}
-
-fn flag_arg(
-  scope: &mut v8::PinScope,
-  args: &v8::FunctionCallbackArguments,
-  index: i32,
-) -> bool {
-  crate::util::present_arg(args, index)
-    .is_some_and(|value| value.boolean_value(scope))
 }
 
 fn double_arg(

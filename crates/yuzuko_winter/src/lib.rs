@@ -45,8 +45,8 @@ pub use http::sse::{SseError, SseItem, SseParser};
 pub use http::websocket::{
   AddressSpace, Command as WebSocketCommand, Connection as WebSocketConnection,
   Note as WebSocketNote, NoteQueue as WebSocketNoteQueue, PullGate,
-  abort_all as abort_web_sockets, connect as connect_web_socket, entry_origin,
-  is_bad_port, valid_protocol,
+  abort_all as abort_web_sockets, connect as connect_web_socket, is_bad_port,
+  valid_protocol,
 };
 #[cfg(feature = "socket")]
 pub use http::webtransport::{

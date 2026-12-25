@@ -11,8 +11,7 @@ use yuzuko_winter::buffer_source;
 
 use crate::classes::{
   COLOR_MATRIX, COLOR_PRIMARIES, COLOR_TRANSFER, VideoFrame, closed_frame,
-  color_bool, color_enum, detach_transfer_list, dictionary, enforce_u64,
-  long_long, member,
+  color_bool, color_enum, detach_transfer_list, dictionary, long_long, member,
 };
 use crate::video::layout::{
   FormatClass, FrameColor, FrameData, LayoutError, PixelFormat, PlaneLayoutIn,
@@ -177,7 +176,7 @@ pub(crate) fn copy_to(
           let _ = resolver.resolve(scope, value);
         }
         Err(error) => {
-          let rejected = exception_value(scope, error);
+          let rejected = crate::classes::support_error(scope, error);
           let _ = resolver.reject(scope, rejected);
         }
       }
@@ -269,7 +268,7 @@ fn construct_buffer(
   let coded_height = required_size(scope, object, "codedHeight")?;
   ensure_size(coded_width, coded_height)?;
   let timestamp = required_timestamp(scope, object)?;
-  let duration = enforced_duration(scope, object)?;
+  let duration = crate::classes::chunk_duration(scope, object)?;
   let color = color_of(scope, object, format)?;
   let visible = optional_rect(scope, object, "visibleRect")?;
   let visible = parse_visible(
@@ -732,8 +731,8 @@ fn display_pair(
   match (width, height) {
     (None, None) => Ok(None),
     (Some(width), Some(height)) => {
-      let width = enforce_u32(scope, width, "displayWidth")?;
-      let height = enforce_u32(scope, height, "displayHeight")?;
+      let width = crate::classes::unsigned(scope, width, "displayWidth")?;
+      let height = crate::classes::unsigned(scope, height, "displayHeight")?;
       if width == 0 || height == 0 {
         return Err(OpError::type_("displayWidth is out of range"));
       }
@@ -778,17 +777,6 @@ fn duration_member(
   };
   let number = yuzuko_core::to_number(scope, value)?;
   Ok((true, Some(yuzuko_core::modulo_u64(number) as f64)))
-}
-
-/// `VideoFrameBufferInit.duration` is `[EnforceRange] unsigned long long`.
-fn enforced_duration(
-  scope: &mut v8::PinScope,
-  object: v8::Local<v8::Object>,
-) -> Result<Option<f64>, OpError> {
-  let Some(value) = member(scope, object, "duration")? else {
-    return Ok(None);
-  };
-  Ok(Some(enforce_u64(scope, value, "duration")? as f64))
 }
 
 fn alpha_discard(
@@ -976,7 +964,7 @@ fn required_size(
   let Some(value) = member(scope, object, name)? else {
     return Err(OpError::type_(format!("{name} is required")));
   };
-  let size = enforce_u32(scope, value, name)?;
+  let size = crate::classes::unsigned(scope, value, name)?;
   if size == 0 {
     return Err(OpError::type_(format!("{name} is out of range")));
   }
@@ -991,17 +979,7 @@ fn required_enforce(
   let Some(value) = member(scope, object, name)? else {
     return Err(OpError::type_(format!("{name} is required")));
   };
-  enforce_u32(scope, value, name)
-}
-
-fn enforce_u32(
-  scope: &mut v8::PinScope,
-  value: v8::Local<v8::Value>,
-  name: &str,
-) -> Result<u32, OpError> {
-  let number = yuzuko_core::to_number(scope, value)?;
-  yuzuko_core::enforce_range_u32(number)
-    .ok_or_else(|| OpError::type_(format!("{name} is out of range")))
+  crate::classes::unsigned(scope, value, name)
 }
 
 fn finite_member(
@@ -1217,7 +1195,7 @@ fn settle(
       resolver.resolve(scope, value);
     }
     Err(error) => {
-      let rejected = exception_value(scope, error);
+      let rejected = crate::classes::support_error(scope, error);
       resolver.reject(scope, rejected);
     }
   }
@@ -1301,18 +1279,6 @@ fn dom_rect<'s>(
     );
   }
   object.into()
-}
-
-fn exception_value<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  error: OpError,
-) -> v8::Local<'s, v8::Value> {
-  yuzuko_core::exception_value(
-    scope,
-    error,
-    yuzuko_core::DomFallback::Undefined,
-    yuzuko_core::StringFailure::Undefined,
-  )
 }
 
 #[cfg(test)]

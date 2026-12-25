@@ -24,6 +24,10 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use serde_json::json;
 
+mod expectations;
+
+use expectations::*;
+
 const MARKER: &str = "YUZUKO_WEBGL_CTS ";
 
 /// `makeImageFromCanvas` builds the image a page shows beside a result. It
@@ -521,33 +525,10 @@ const ENROLLED: &[&str] = &[
   "conformance2/query/query.html",
 ];
 
-const PLATFORMS: [Platform; 3] =
-  [Platform::Linux, Platform::Macos, Platform::Windows];
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Expect {
   pass: bool,
   ignore: Note,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Note {
-  No,
-  All { reason: String },
-  Clauses(Vec<Clause>),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Clause {
-  platform: Platform,
-  reason: String,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Platform {
-  Linux,
-  Macos,
-  Windows,
 }
 
 struct CanvasEl {
@@ -1505,39 +1486,6 @@ fn page_location(key: &str) -> (String, String) {
   (href, pathname)
 }
 
-fn env_flag(name: &str) -> bool {
-  std::env::var(name).ok().is_some_and(|value| value == "1")
-}
-
-impl Platform {
-  fn host() -> Self {
-    match std::env::consts::OS {
-      "linux" => Self::Linux,
-      "macos" => Self::Macos,
-      "windows" => Self::Windows,
-      other => panic!("unsupported WebGL CTS platform {other}"),
-    }
-  }
-
-  fn as_str(self) -> &'static str {
-    match self {
-      Self::Linux => "linux",
-      Self::Macos => "macos",
-      Self::Windows => "windows",
-    }
-  }
-}
-
-fn noted_on(note: &Note, host: Platform) -> bool {
-  match note {
-    Note::No => false,
-    Note::All { .. } => true,
-    Note::Clauses(clauses) => {
-      clauses.iter().any(|clause| clause.platform == host)
-    }
-  }
-}
-
 fn merge_observation(
   previous: Option<&Expect>,
   passed: bool,
@@ -1560,55 +1508,6 @@ fn merge_observation(
       ignore: Note::No,
     }
   }
-}
-
-fn subtract_host(note: &Note, host: Platform) -> Note {
-  match note {
-    Note::No => Note::No,
-    Note::All { .. } => Note::No,
-    Note::Clauses(clauses) => {
-      let mut slots = [None, None, None];
-      for clause in clauses {
-        slots[platform_index(clause.platform)] = Some(clause.reason.clone());
-      }
-      slots[platform_index(host)] = None;
-      compact(&slots)
-    }
-  }
-}
-
-fn platform_index(platform: Platform) -> usize {
-  match platform {
-    Platform::Linux => 0,
-    Platform::Macos => 1,
-    Platform::Windows => 2,
-  }
-}
-
-fn compact(slots: &[Option<String>; 3]) -> Note {
-  let mut clauses = Vec::new();
-  for (index, slot) in slots.iter().enumerate() {
-    let Some(reason) = slot else {
-      continue;
-    };
-    clauses.push(Clause {
-      platform: PLATFORMS[index],
-      reason: reason.clone(),
-    });
-  }
-  if clauses.is_empty() {
-    return Note::No;
-  }
-  if clauses.len() == 3
-    && clauses
-      .iter()
-      .all(|clause| clause.reason == clauses[0].reason)
-  {
-    return Note::All {
-      reason: clauses[0].reason.clone(),
-    };
-  }
-  Note::Clauses(clauses)
 }
 
 /// The file name is the directory before the first slash.

@@ -18,7 +18,7 @@ use yuzuko_winter::{
   AddressSpace, PullGate, WebSocketCommand as Command,
   WebSocketConnection as Connection, WebSocketNote as Note,
   WebSocketNoteQueue as NoteQueue, buffer_source,
-  connect_web_socket as connect, entry_origin, is_bad_port,
+  connect_web_socket as connect, is_bad_port,
 };
 
 use super::common::{
@@ -116,7 +116,7 @@ impl WebSocketStream {
       let connection = connect(
         url.clone(),
         options.protocols,
-        entry_origin(),
+        yuzuko_core::entry_origin(),
         None::<AddressSpace>,
         Some(Arc::clone(&pull)),
       );

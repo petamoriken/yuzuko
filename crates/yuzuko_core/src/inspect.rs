@@ -2760,7 +2760,8 @@ fn string_index_key(key: &Key, len: usize) -> bool {
   name.parse::<usize>().is_ok_and(|index| index < len)
 }
 
-fn civil_from_days(z: i64) -> (i64, u32, u32) {
+/// Howard Hinnant's `civil_from_days`. `z` is the Unix day count.
+pub fn civil_from_days(z: i64) -> (i64, u32, u32) {
   let z = z + 719468;
   let era = if z >= 0 { z } else { z - 146096 } / 146097;
   let doe = (z - era * 146097) as u64;

@@ -74,7 +74,7 @@ pub(crate) fn next_wait() -> Option<Duration> {
     && let Some(at) = NOT_BEFORE.with(Cell::get)
     && now < at
   {
-    wait = earlier(wait, Some(at.saturating_duration_since(now)));
+    wait = yuzuko_core::earliest(wait, Some(at.saturating_duration_since(now)));
   }
   if can_run_now() {
     wait = Some(Duration::ZERO);
@@ -408,18 +408,6 @@ fn unsigned_long(
   }
   let wrapped = number.trunc().rem_euclid(4_294_967_296.0);
   Some(wrapped as u32)
-}
-
-fn earlier(
-  left: Option<Duration>,
-  right: Option<Duration>,
-) -> Option<Duration> {
-  match (left, right) {
-    (Some(left), Some(right)) => Some(left.min(right)),
-    (Some(left), None) => Some(left),
-    (None, Some(right)) => Some(right),
-    (None, None) => None,
-  }
 }
 
 fn duration_ms(ms: f64) -> Duration {

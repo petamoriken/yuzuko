@@ -116,27 +116,13 @@ pub fn rfc3339_nanos(nanos: u64) -> String {
   let nsec = nanos % 1_000_000_000;
   let days = (secs / 86_400) as i64;
   let tod = secs % 86_400;
-  let (year, month, day) = civil_from_days(days);
+  let (year, month, day) = yuzuko_core::civil_from_days(days);
   let hour = tod / 3600;
   let minute = (tod % 3600) / 60;
   let second = tod % 60;
   format!(
     "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{nsec:09}Z"
   )
-}
-
-fn civil_from_days(mut z: i64) -> (i32, u32, u32) {
-  z += 719_468;
-  let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-  let doe = (z - era * 146_097) as u64;
-  let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-  let y = yoe as i64 + era * 400;
-  let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-  let mp = (5 * doy + 2) / 153;
-  let day = doy - (153 * mp + 2) / 5 + 1;
-  let month = if mp < 10 { mp + 3 } else { mp - 9 };
-  let year = if month <= 2 { y + 1 } else { y };
-  (year as i32, month as u32, day as u32)
 }
 
 pub fn hex(bytes: &[u8]) -> String {

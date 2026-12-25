@@ -3070,10 +3070,6 @@ fn safelisted_content_type(value: &str) -> bool {
   )
 }
 
-fn is_http_whitespace(ch: char) -> bool {
-  matches!(ch, '\t' | '\n' | '\r' | ' ')
-}
-
 /// Fetch header-value normalize: strip leading and trailing HTTP whitespace,
 /// then reject NUL and HTTP newlines. Code points above U+00FF are not a
 /// `ByteString`.
@@ -3081,7 +3077,7 @@ pub(crate) fn normalize_value(value: &str) -> Result<String, OpError> {
   if value.chars().any(|ch| u32::from(ch) > 0xFF) {
     return Err(OpError::type_("The header value is invalid"));
   }
-  let value = value.trim_matches(is_http_whitespace);
+  let value = value.trim_matches(crate::text::mime::is_http_whitespace);
   if value
     .chars()
     .any(|ch| ch == '\0' || ch == '\n' || ch == '\r')

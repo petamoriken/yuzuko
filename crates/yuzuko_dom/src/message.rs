@@ -1050,8 +1050,8 @@ impl MessageEvent {
     args: &v8::FunctionCallbackArguments,
   ) -> Result<(), OpError> {
     let type_name = yuzuko_core::to_string(scope, args.get(0))?;
-    let bubbles = message_flag(scope, args, 1);
-    let cancelable = message_flag(scope, args, 2);
+    let bubbles = crate::util::flag_arg(scope, args, 1);
+    let cancelable = crate::util::flag_arg(scope, args, 2);
     let data = message_data(scope, args, 3)?;
     let origin = message_text(scope, args, 4)?;
     let last_event_id = message_text(scope, args, 5)?;
@@ -1583,15 +1583,6 @@ fn port_array(
   traced(scope, object)
 }
 
-fn message_flag(
-  scope: &mut v8::PinScope,
-  args: &v8::FunctionCallbackArguments,
-  index: i32,
-) -> bool {
-  crate::util::present_arg(args, index)
-    .is_some_and(|value| value.boolean_value(scope))
-}
-
 fn message_data<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   args: &v8::FunctionCallbackArguments<'_>,
@@ -1797,7 +1788,7 @@ fn queue_self_message(
     let _ = buffer.detach(None);
   }
   let data = v8::Global::new(scope, cloned);
-  let origin = realm_origin();
+  let origin = yuzuko_core::entry_origin();
   if !deliver {
     return Ok(());
   }
@@ -1912,14 +1903,4 @@ fn target_origin_matches(target: &str) -> Result<bool, OpError> {
     return Ok(false);
   };
   Ok(parsed.origin() == current.origin())
-}
-
-fn realm_origin() -> String {
-  let Some(entry) = yuzuko_core::entry_url() else {
-    return "null".to_string();
-  };
-  let Ok(url) = url::Url::parse(&entry) else {
-    return "null".to_string();
-  };
-  url.origin().ascii_serialization()
 }

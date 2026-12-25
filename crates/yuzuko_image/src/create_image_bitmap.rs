@@ -460,7 +460,7 @@ fn svg_message(error: SvgDecodeError) -> String {
   .to_string()
 }
 
-fn pixel_message(error: PixelError) -> String {
+pub fn pixel_message(error: PixelError) -> String {
   match error {
     PixelError::TooLarge => "The image is too large",
     PixelError::Empty => "The source image could not be decoded",

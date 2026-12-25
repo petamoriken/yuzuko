@@ -30,6 +30,13 @@ use std::process::Command;
 use serde_json::Value;
 use serde_json::json;
 
+mod expectations;
+#[path = "expectations/marks.rs"]
+mod marks;
+
+use expectations::*;
+use marks::*;
+
 const MARKER: &str = "YUZUKO_CTS_JSON ";
 
 /// Queries this cargo test runs unless `YUZUKO_CTS_FILTER` is set.
@@ -132,9 +139,6 @@ const ENROLLED: &[&str] = &[
   "webgpu:web_platform,canvas,readbackFromWebGPUCanvas:transferToImageBitmap_huge_size:*",
 ];
 
-const PLATFORMS: [Platform; 3] =
-  [Platform::Linux, Platform::Macos, Platform::Windows];
-
 /// `pass` is a CTS pass. `false` in the file is every other finished status
 /// except `skip`: `fail` and `warn`. `ignore` skips the case before it runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,29 +155,6 @@ enum Observed {
 struct Expect {
   pass: bool,
   ignore: Note,
-}
-
-/// An annotation and the hosts it covers. Every arm carries a reason.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Note {
-  No,
-  All { reason: String },
-  Clauses(Vec<Clause>),
-}
-
-/// One operating system covered by an ignore reason.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Clause {
-  platform: Platform,
-  reason: String,
-}
-
-/// Names match `std::env::consts::OS` for the supported targets.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Platform {
-  Linux,
-  Macos,
-  Windows,
 }
 
 #[test]
@@ -295,10 +276,6 @@ fn suite_name(name: &str) -> &str {
     panic!("{name}: the suite is not a file name");
   }
   suite
-}
-
-fn env_flag(name: &str) -> bool {
-  std::env::var(name).ok().is_some_and(|value| value == "1")
 }
 
 /// Entry module. `YUZUKO_CTS_OUT` is the `file:` URL of
@@ -640,43 +617,6 @@ fn mismatches_for(
   }
 }
 
-impl Platform {
-  fn host() -> Self {
-    match std::env::consts::OS {
-      "linux" => Self::Linux,
-      "macos" => Self::Macos,
-      "windows" => Self::Windows,
-      other => panic!("unsupported CTS platform {other}"),
-    }
-  }
-
-  fn as_str(self) -> &'static str {
-    match self {
-      Self::Linux => "linux",
-      Self::Macos => "macos",
-      Self::Windows => "windows",
-    }
-  }
-}
-
-fn noted_on(note: &Note, host: Platform) -> bool {
-  match note {
-    Note::No => false,
-    Note::All { .. } => true,
-    Note::Clauses(clauses) => {
-      clauses.iter().any(|clause| clause.platform == host)
-    }
-  }
-}
-
-fn platform_index(platform: Platform) -> usize {
-  match platform {
-    Platform::Linux => 0,
-    Platform::Macos => 1,
-    Platform::Windows => 2,
-  }
-}
-
 /// Record `observed` for this host. Ignores for other hosts stay.
 /// `no_ignore` drops the ignore that covered this host. A failure keeps
 /// an operating-system ignore for the hosts that did not run. An all-host
@@ -713,34 +653,6 @@ fn merge_observation(
       panic!("a skip is not a recorded result")
     }
   }
-}
-
-/// Drop the operating system that just ran. An all-host reason is one
-/// note, so dropping this host drops that note.
-fn subtract_host(note: &Note, host: Platform) -> Note {
-  match note {
-    Note::No => Note::No,
-    Note::All { .. } => Note::No,
-    Note::Clauses(clauses) => {
-      let mut slots = expand(clauses);
-      slots[platform_index(host)] = None;
-      compact(&slots)
-    }
-  }
-}
-
-fn expand(clauses: &[Clause]) -> [Option<String>; 3] {
-  let mut slots: [Option<String>; 3] = [None, None, None];
-  for clause in clauses {
-    fill(
-      &mut slots,
-      clause.platform,
-      clause.reason.clone(),
-      "",
-      "ignore",
-    );
-  }
-  slots
 }
 
 fn parse_expect(key: &str, value: Value) -> Expect {
@@ -788,145 +700,6 @@ fn parse_expect_object(
     Some(_) => panic!("{key}: pass must be false"),
   };
   Expect { pass, ignore }
-}
-
-fn parse_mark(key: &str, label: &str, value: Option<&Value>) -> Note {
-  match value {
-    None => Note::No,
-    Some(Value::String(text)) => Note::All {
-      reason: nonempty_reason(key, label, text),
-    },
-    Some(Value::Object(conditions)) => parse_conditions(key, label, conditions),
-    Some(_) => {
-      panic!("{key}: {label} must be a reason string or a condition object")
-    }
-  }
-}
-
-fn parse_conditions(
-  key: &str,
-  label: &str,
-  value: &serde_json::Map<String, Value>,
-) -> Note {
-  let mut reason = None;
-  let mut operating_systems = None;
-  for (name, entry) in value {
-    match name.as_str() {
-      "reason" => reason = Some(parse_reason_value(key, label, entry)),
-      "os" => operating_systems = Some(parse_os_list(key, label, entry)),
-      _ => panic!("{key}: {label} field must be reason or os"),
-    }
-  }
-  let Some(reason) = reason else {
-    panic!("{key}: {label} needs a reason");
-  };
-  let Some(platforms) = operating_systems else {
-    panic!("{key}: {label} needs os");
-  };
-  let mut slots: [Option<String>; 3] = [None, None, None];
-  for platform in platforms {
-    fill(&mut slots, platform, reason.clone(), key, label);
-  }
-  compact(&slots)
-}
-
-fn parse_reason_value(key: &str, label: &str, entry: &Value) -> String {
-  let Value::String(text) = entry else {
-    panic!("{key}: {label} reason must be a string");
-  };
-  nonempty_reason(key, label, text)
-}
-
-fn parse_os_list(key: &str, label: &str, entry: &Value) -> Vec<Platform> {
-  let Value::Array(items) = entry else {
-    panic!("{key}: {label} os must be an array");
-  };
-  if items.is_empty() {
-    panic!("{key}: {label} os must not be empty");
-  }
-  let mut seen = [false; 3];
-  let mut platforms = Vec::new();
-  for item in items {
-    let platform = match item.as_str() {
-      Some("linux") => Platform::Linux,
-      Some("macos") => Platform::Macos,
-      Some("windows") => Platform::Windows,
-      _ => panic!("{key}: os must be \"linux\", \"macos\", or \"windows\""),
-    };
-    let index = platform_index(platform);
-    if seen[index] {
-      panic!("{key}: {label} names {} twice", platform.as_str());
-    }
-    seen[index] = true;
-    platforms.push(platform);
-  }
-  platforms
-}
-
-fn fill(
-  slots: &mut [Option<String>; 3],
-  platform: Platform,
-  reason: String,
-  key: &str,
-  label: &str,
-) {
-  let index = platform_index(platform);
-  match &slots[index] {
-    Some(previous) if previous != &reason => {
-      panic!("{key}: {label} gives two reasons for one host");
-    }
-    Some(_) => {}
-    None => slots[index] = Some(reason),
-  }
-}
-
-fn compact(slots: &[Option<String>; 3]) -> Note {
-  if slots.iter().all(Option::is_none) {
-    return Note::No;
-  }
-  if slots.iter().all(Option::is_some)
-    && let Some(reason) = shared_slot_reason(slots)
-  {
-    return Note::All { reason };
-  }
-  let mut clauses = Vec::new();
-  for (index, slot) in slots.iter().enumerate() {
-    let Some(reason) = slot else {
-      continue;
-    };
-    clauses.push(Clause {
-      platform: PLATFORMS[index],
-      reason: reason.clone(),
-    });
-  }
-  if clauses.is_empty() {
-    Note::No
-  } else {
-    Note::Clauses(clauses)
-  }
-}
-
-fn shared_slot_reason(slots: &[Option<String>]) -> Option<String> {
-  let mut found = None;
-  for slot in slots {
-    let Some(reason) = slot else {
-      continue;
-    };
-    match &found {
-      None => found = Some(reason.clone()),
-      Some(previous) if previous == reason => {}
-      Some(_) => return None,
-    }
-  }
-  found
-}
-
-fn nonempty_reason(key: &str, label: &str, text: &str) -> String {
-  let text = text.trim();
-  if text.is_empty() {
-    panic!("{key}: {label} must not be empty");
-  }
-  text.to_string()
 }
 
 fn write_expectations(path: &Path, expectations: &BTreeMap<String, Expect>) {
@@ -978,57 +751,6 @@ fn clauses_json(clauses: &[Clause]) -> Value {
   json!({ "reason": reason, "os": os })
 }
 
-/// A condition object is written `reason`, then `os`. An expectation
-/// object is written `ignore`, then `pass`. Every other object keeps the
-/// map's order.
-fn pretty_json(value: &Value) -> String {
-  let mut out = String::new();
-  write_json(&mut out, value, 0);
-  out
-}
-
-fn write_json(out: &mut String, value: &Value, indent: usize) {
-  match value {
-    Value::Null => out.push_str("null"),
-    Value::Bool(flag) => out.push_str(if *flag { "true" } else { "false" }),
-    Value::Number(number) => out.push_str(&number.to_string()),
-    Value::String(text) => {
-      out.push_str(&serde_json::to_string(text).expect("string"));
-    }
-    Value::Array(items) if items.is_empty() => out.push_str("[]"),
-    Value::Array(items) => {
-      out.push_str("[\n");
-      for (index, item) in items.iter().enumerate() {
-        if index > 0 {
-          out.push_str(",\n");
-        }
-        push_indent(out, indent + 1);
-        write_json(out, item, indent + 1);
-      }
-      out.push('\n');
-      push_indent(out, indent);
-      out.push(']');
-    }
-    Value::Object(map) if map.is_empty() => out.push_str("{}"),
-    Value::Object(map) => {
-      let keys = object_keys(map);
-      out.push_str("{\n");
-      for (index, key) in keys.iter().enumerate() {
-        if index > 0 {
-          out.push_str(",\n");
-        }
-        push_indent(out, indent + 1);
-        out.push_str(&serde_json::to_string(key).expect("key"));
-        out.push_str(": ");
-        write_json(out, &map[key], indent + 1);
-      }
-      out.push('\n');
-      push_indent(out, indent);
-      out.push('}');
-    }
-  }
-}
-
 fn object_keys(map: &serde_json::Map<String, Value>) -> Vec<String> {
   let note = map.contains_key("reason")
     && map
@@ -1053,12 +775,6 @@ fn object_keys(map: &serde_json::Map<String, Value>) -> Vec<String> {
       .collect();
   }
   map.keys().cloned().collect()
-}
-
-fn push_indent(out: &mut String, level: usize) {
-  for _ in 0..level {
-    out.push_str("  ");
-  }
 }
 
 #[test]

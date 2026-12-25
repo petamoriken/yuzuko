@@ -724,7 +724,7 @@ fn parse_content_length(value: &str) -> Result<usize, TunnelFail> {
   Ok(number as usize)
 }
 
-fn is_token(value: &str) -> bool {
+pub(crate) fn is_token(value: &str) -> bool {
   !value.is_empty()
     && value.bytes().all(|byte| {
       matches!(

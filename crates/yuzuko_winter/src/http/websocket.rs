@@ -264,16 +264,6 @@ pub fn connect(
   Connection { notes, commands }
 }
 
-pub fn entry_origin() -> String {
-  let Some(entry) = yuzuko_core::entry_url() else {
-    return "null".to_string();
-  };
-  let Ok(url) = url::Url::parse(&entry) else {
-    return "null".to_string();
-  };
-  url.origin().ascii_serialization()
-}
-
 pub fn is_bad_port(port: u16) -> bool {
   const BAD: &[u16] = &[
     0, 1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77,

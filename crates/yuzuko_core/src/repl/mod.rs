@@ -159,7 +159,7 @@ fn wait_for_promise<'a>(
         }
         // The chunk itself is still awaiting. Sleep only until the next
         // timer or host task that might settle it.
-        let wait = earliest(
+        let wait = crate::event_loop::earliest(
           crate::event_loop::timers::next_wait(),
           host::queue().next_wait(),
         );
@@ -212,18 +212,6 @@ fn drain_ready(scope: &mut v8::PinScope) {
     if !progressed {
       break;
     }
-  }
-}
-
-fn earliest(
-  left: Option<std::time::Duration>,
-  right: Option<std::time::Duration>,
-) -> Option<std::time::Duration> {
-  match (left, right) {
-    (Some(left), Some(right)) => Some(left.min(right)),
-    (Some(left), None) => Some(left),
-    (None, Some(right)) => Some(right),
-    (None, None) => None,
   }
 }
 

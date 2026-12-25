@@ -471,6 +471,16 @@ pub fn entry_url() -> Option<String> {
   with(|state| state.entry_url.clone())
 }
 
+/// The serialized origin of the entry module. An opaque origin is `"null"`.
+pub fn entry_origin() -> String {
+  entry_url()
+    .and_then(|entry| url::Url::parse(&entry).ok())
+    .map_or_else(
+      || "null".to_string(),
+      |url| url.origin().ascii_serialization(),
+    )
+}
+
 /// `None` when this thread has not entered a realm. A unit test can parse an
 /// absolute URL without one. A relative URL then fails.
 pub fn try_entry_url() -> Option<String> {

@@ -71,6 +71,7 @@ pub use clone::{
   mark_blob_realm, read_bytes, read_text, reject_clone, set_cross_agent,
   set_structured_transfer, write_bytes, write_text,
 };
+pub use event_loop::earliest;
 pub use event_loop::idle::{
   IdleHooks, idle_frame_delay, idle_has_pending, idle_next_wait,
   next_host_delay, poll_idle_period, poll_idle_timeout, set_idle_frame_delay,
@@ -95,13 +96,13 @@ pub use globals::{
   performance_ms_at, performance_now_ms, time_origin_ms,
 };
 pub use host::{
-  agent_id, entry_dir, entry_url, is_dedicated_worker, module_generation,
-  module_reloaded, module_url, note_script_url, note_test_error,
-  reload_keeps_module, reload_targets_modules, set_dom_exception,
-  set_file_root, set_rejection_hook, try_agent_id, try_entry_url,
-  try_is_dedicated_worker,
+  agent_id, entry_dir, entry_origin, entry_url, is_dedicated_worker,
+  module_generation, module_reloaded, module_url, note_script_url,
+  note_test_error, reload_keeps_module, reload_targets_modules,
+  set_dom_exception, set_file_root, set_rejection_hook, try_agent_id,
+  try_entry_url, try_is_dedicated_worker,
 };
-pub use inspect::{InspectFields, register_inspect};
+pub use inspect::{InspectFields, civil_from_days, register_inspect};
 pub use iterate::{SequenceIterator, call_function, iterator_method};
 pub use js::{
   DomFallback, StringFailure, array_buffer, call_method, caller_module_url,

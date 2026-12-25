@@ -328,30 +328,12 @@ fn hardware_avc_session(
   )?))
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn supports_hardware_avc() -> bool {
   crate::platform::supports_avc()
 }
 
-#[cfg(target_os = "windows")]
-fn hardware_avc_session(
-  description: &[u8],
-  width: u32,
-  height: u32,
-) -> Result<VideoInner, DecodeError> {
-  Ok(VideoInner::Hardware(crate::platform::open_avc(
-    description,
-    width,
-    height,
-  )?))
-}
-
-#[cfg(target_os = "linux")]
-fn supports_hardware_avc() -> bool {
-  crate::platform::supports_avc()
-}
-
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn hardware_avc_session(
   description: &[u8],
   width: u32,

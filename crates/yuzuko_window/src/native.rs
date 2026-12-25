@@ -620,7 +620,7 @@ fn chrome_of(window: &Window) -> Option<(f64, f64)> {
   }
 }
 
-fn positive_scale(scale: f64) -> f64 {
+pub(crate) fn positive_scale(scale: f64) -> f64 {
   if scale.is_finite() && scale > 0.0 {
     scale
   } else {

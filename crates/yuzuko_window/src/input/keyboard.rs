@@ -421,7 +421,7 @@ impl Keyboard {
       values.push((code, v8::Local::<v8::Value>::from(text)));
     }
     match yuzuko_core::readonly_value_map(scope, "KeyboardLayoutMap", values) {
-      Some(map) => resolve_value(scope, map.into()),
+      Some(map) => crate::util::resolve(scope, map.into()),
       None => reject(scope, OpError::type_(NO_MAP)),
     }
   }
@@ -459,14 +459,7 @@ fn reject(scope: &mut v8::PinScope, error: OpError) -> Js {
 }
 
 fn resolve(scope: &mut v8::PinScope) -> Js {
-  resolve_value(scope, v8::undefined(scope).into())
-}
-
-fn resolve_value(scope: &mut v8::PinScope, value: v8::Local<v8::Value>) -> Js {
-  let resolver = v8::PromiseResolver::new(scope).unwrap();
-  let promise = resolver.get_promise(scope);
-  resolver.resolve(scope, value);
-  Js::new(scope, promise)
+  crate::util::resolve(scope, v8::undefined(scope).into())
 }
 
 fn exception_value<'s>(

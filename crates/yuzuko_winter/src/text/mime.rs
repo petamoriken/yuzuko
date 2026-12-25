@@ -279,7 +279,7 @@ fn trim_trailing_http_whitespace(value: &mut String) {
   }
 }
 
-fn is_http_whitespace(ch: char) -> bool {
+pub(crate) fn is_http_whitespace(ch: char) -> bool {
   matches!(ch, '\t' | '\n' | '\r' | ' ')
 }
 

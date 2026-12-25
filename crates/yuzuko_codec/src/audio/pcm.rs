@@ -20,13 +20,14 @@ pub(crate) fn construct(
   args: &v8::FunctionCallbackArguments,
 ) -> Result<BuiltAudio, OpError> {
   let object = dictionary(scope, args.get(0), "AudioDataInit")?;
-  let format = required_string(scope, object, "format")?;
+  let format = crate::classes::required_string(scope, object, "format")?;
   let Some((kind, planar)) = parse_format(&format) else {
     return Err(OpError::type_("The format is invalid"));
   };
   let rate = sample_rate(scope, object)?;
-  let frames = unsigned_member(scope, object, "numberOfFrames")?;
-  let channels = unsigned_member(scope, object, "numberOfChannels")?;
+  let frames = crate::classes::required_u32(scope, object, "numberOfFrames")?;
+  let channels =
+    crate::classes::required_u32(scope, object, "numberOfChannels")?;
   let timestamp = timestamp(scope, object)?;
   let Some(data_value) = member(scope, object, "data")? else {
     return Err(OpError::type_("data is required"));
@@ -164,28 +165,6 @@ fn timestamp(
     return Err(OpError::type_("timestamp is required"));
   };
   long_long(scope, value)
-}
-
-fn unsigned_member(
-  scope: &mut v8::PinScope,
-  object: v8::Local<v8::Object>,
-  name: &str,
-) -> Result<u32, OpError> {
-  let Some(value) = member(scope, object, name)? else {
-    return Err(OpError::type_(format!("{name} is required")));
-  };
-  unsigned(scope, value, name)
-}
-
-fn required_string(
-  scope: &mut v8::PinScope,
-  object: v8::Local<v8::Object>,
-  name: &str,
-) -> Result<String, OpError> {
-  let Some(value) = member(scope, object, name)? else {
-    return Err(OpError::type_(format!("{name} is required")));
-  };
-  yuzuko_core::to_string(scope, value)
 }
 
 fn build_error(error: BuildError) -> OpError {

@@ -1681,9 +1681,12 @@ fn pump_until(
       loop_wait(Some(remaining));
       continue;
     }
-    let Some(wait) = earliest_wait(
-      earliest_wait(queue.next_wait(), crate::event_loop::timers::next_wait()),
-      earliest_wait(
+    let Some(wait) = crate::event_loop::earliest(
+      crate::event_loop::earliest(
+        queue.next_wait(),
+        crate::event_loop::timers::next_wait(),
+      ),
+      crate::event_loop::earliest(
         interest.next_wait,
         crate::event_loop::idle::idle_next_wait(),
       ),
@@ -1799,9 +1802,12 @@ fn repl_wait() -> Option<std::time::Duration> {
   } else {
     loop_interest()
   };
-  let hint = earliest_wait(
-    earliest_wait(queue.next_wait(), crate::event_loop::timers::next_wait()),
-    earliest_wait(
+  let hint = crate::event_loop::earliest(
+    crate::event_loop::earliest(
+      queue.next_wait(),
+      crate::event_loop::timers::next_wait(),
+    ),
+    crate::event_loop::earliest(
       interest.next_wait,
       crate::event_loop::idle::idle_next_wait(),
     ),
@@ -1957,13 +1963,13 @@ pub(crate) fn pump_once(scope: &mut v8::PinScope<'_, '_>) -> bool {
     || crate::event_loop::idle::idle_has_pending()
     || worker_loop_alive()
   {
-    realm_wait(earliest_wait(
-      earliest_wait(
-        earliest_wait(
+    realm_wait(crate::event_loop::earliest(
+      crate::event_loop::earliest(
+        crate::event_loop::earliest(
           queue.next_wait(),
           crate::event_loop::timers::next_wait(),
         ),
-        earliest_wait(
+        crate::event_loop::earliest(
           interest.next_wait,
           crate::event_loop::idle::idle_next_wait(),
         ),
@@ -2020,18 +2026,6 @@ fn cap_sample_wait(
     Some(timeout) => timeout.min(sample),
     None => sample,
   })
-}
-
-fn earliest_wait(
-  left: Option<std::time::Duration>,
-  right: Option<std::time::Duration>,
-) -> Option<std::time::Duration> {
-  match (left, right) {
-    (Some(left), Some(right)) => Some(left.min(right)),
-    (Some(left), None) => Some(left),
-    (None, Some(right)) => Some(right),
-    (None, None) => None,
-  }
 }
 
 fn report_unhandled() -> Result<(), RuntimeError> {

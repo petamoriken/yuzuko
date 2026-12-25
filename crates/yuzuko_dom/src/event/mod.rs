@@ -604,8 +604,8 @@ impl CustomEvent {
     args: &v8::FunctionCallbackArguments,
   ) -> Result<(), OpError> {
     let type_name = yuzuko_core::to_string(scope, args.get(0))?;
-    let bubbles = init_flag(scope, args, 1);
-    let cancelable = init_flag(scope, args, 2);
+    let bubbles = crate::util::flag_arg(scope, args, 1);
+    let cancelable = crate::util::flag_arg(scope, args, 2);
     let detail = match crate::util::present_arg(args, 3) {
       None => None,
       Some(value) => {
@@ -619,15 +619,6 @@ impl CustomEvent {
     *self.detail.borrow_mut() = detail;
     Ok(())
   }
-}
-
-fn init_flag(
-  scope: &mut v8::PinScope,
-  args: &v8::FunctionCallbackArguments,
-  index: i32,
-) -> bool {
-  crate::util::present_arg(args, index)
-    .is_some_and(|value| value.boolean_value(scope))
 }
 
 fn custom_detail(
