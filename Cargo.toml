@@ -81,7 +81,7 @@ bytes = "1.12.1"
 rcgen = "0.14"
 sha2 = "0.11.1"
 tokio = "1.53.3"
-web-transport-quinn = { version = "0.14.1", default-features = false }
+web-transport-quinn = { version = "0.15.0", default-features = false }
 windows = "0.101"
 windows-sys = "0.101"
 yuzuko_audio = { path = "crates/yuzuko_audio" }
