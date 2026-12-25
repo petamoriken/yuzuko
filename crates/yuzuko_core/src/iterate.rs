@@ -113,3 +113,24 @@ fn member<'s>(
   let key = v8::String::new(scope, name).unwrap();
   get_property(scope, object, key.into())
 }
+
+/// Web IDL sequence conversion. `convert` runs on each item before the next
+/// one is read. `not_sequence` is the `TypeError` message.
+pub fn convert_sequence<'s, 'i, T>(
+  scope: &mut v8::PinScope<'s, 'i>,
+  value: v8::Local<v8::Value>,
+  not_sequence: &'static str,
+  mut convert: impl FnMut(
+    &mut v8::PinScope<'s, 'i>,
+    v8::Local<'s, v8::Value>,
+  ) -> Result<T, OpError>,
+) -> Result<Vec<T>, OpError> {
+  let object = v8::Local::<v8::Object>::try_from(value)
+    .map_err(|_| OpError::type_(not_sequence))?;
+  let iterator = SequenceIterator::open(scope, object, not_sequence)?;
+  let mut items = Vec::new();
+  while let Some(item) = iterator.next(scope)? {
+    items.push(convert(scope, item)?);
+  }
+  Ok(items)
+}

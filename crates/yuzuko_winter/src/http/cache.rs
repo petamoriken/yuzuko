@@ -317,8 +317,13 @@ impl Cache {
     scope: &mut v8::PinScope,
     requests: v8::Local<v8::Value>,
   ) -> Js {
-    let outcome = request_sequence(scope, requests)
-      .and_then(|values| self.add_requests(scope, &values));
+    let outcome = yuzuko_core::convert_sequence(
+      scope,
+      requests,
+      "Cache.addAll requires a sequence",
+      |_, request| Ok(request),
+    )
+    .and_then(|values| self.add_requests(scope, &values));
     match outcome {
       Ok(outcome) => outcome,
       Err(error) => reject_op(scope, error),
@@ -1380,22 +1385,6 @@ fn watch(
     return;
   };
   let _ = promise.then2(scope, fulfilled, rejected);
-}
-
-fn request_sequence<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  value: v8::Local<v8::Value>,
-) -> Result<Vec<v8::Local<'s, v8::Value>>, OpError> {
-  const NOT_SEQUENCE: &str = "Cache.addAll requires a sequence";
-  let object = v8::Local::<v8::Object>::try_from(value)
-    .map_err(|_| OpError::type_(NOT_SEQUENCE))?;
-  let iterator =
-    yuzuko_core::SequenceIterator::open(scope, object, NOT_SEQUENCE)?;
-  let mut values = Vec::new();
-  while let Some(value) = iterator.next(scope)? {
-    values.push(value);
-  }
-  Ok(values)
 }
 
 fn promise_pair(

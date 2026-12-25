@@ -7658,11 +7658,22 @@ Yuzuko.test("queue texture writes, clears, and compilation info", async () => {
       storeOp: "store",
     }],
   });
-  pass.setBlendConstant([0.1, 0.2, 0.3]);
+  pass.setBlendConstant([0.1, 0.2, 0.3, 1]);
   pass.setBlendConstant({ r: 1, g: 0, b: 0, a: 1 });
-  pass.setBlendConstant(
-    // @ts-expect-error a defaults to 1.
-    { r: 0, g: 1, b: 0 },
+  assert(
+    throwName(() => {
+      pass.setBlendConstant([0.1, 0.2, 0.3]);
+    }) === "TypeError",
+    "three channel blend",
+  );
+  assert(
+    throwName(() => {
+      pass.setBlendConstant(
+        // @ts-expect-error a is required.
+        { r: 0, g: 1, b: 0 },
+      );
+    }) === "TypeError",
+    "blend without a",
   );
   pass.setBlendConstant(
     // @ts-expect-error a typed array is a GPUColor sequence.

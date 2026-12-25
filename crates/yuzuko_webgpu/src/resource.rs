@@ -3669,27 +3669,31 @@ fn binding_layout_entries(
   object: v8::Local<v8::Object>,
   features: wgpu::Features,
 ) -> Result<(Vec<wgpu::BindGroupLayoutEntry>, bool), OpError> {
-  let list = array_of(scope, object, "entries")?;
-  let mut entries = Vec::new();
   let mut invalid = false;
-  for value in list {
-    let entry = js::object(scope, value).ok_or_else(|| {
-      OpError::type_("A bind group layout entry must be an object")
-    })?;
-    let binding = js::required_u32(scope, entry, "binding")?;
-    let visibility = js::required_u32(scope, entry, "visibility")?;
-    let Some(ty) = layout_binding_type(scope, entry, features)? else {
-      invalid = true;
-      continue;
-    };
-    entries.push(wgpu::BindGroupLayoutEntry {
-      binding,
-      visibility: wgpu::ShaderStages::from_bits_truncate(visibility),
-      ty,
-      count: None,
-    });
-  }
-  Ok((entries, invalid))
+  let entries = js::field_sequence(
+    scope,
+    object,
+    "entries",
+    "entries must be a sequence",
+    |scope, value| {
+      let entry = js::object(scope, value).ok_or_else(|| {
+        OpError::type_("A bind group layout entry must be an object")
+      })?;
+      let binding = js::required_u32(scope, entry, "binding")?;
+      let visibility = js::required_u32(scope, entry, "visibility")?;
+      let Some(ty) = layout_binding_type(scope, entry, features)? else {
+        invalid = true;
+        return Ok(None);
+      };
+      Ok(Some(wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::from_bits_truncate(visibility),
+        ty,
+        count: None,
+      }))
+    },
+  )?;
+  Ok((entries.into_iter().flatten().collect(), invalid))
 }
 
 fn layout_binding_type(
@@ -3742,22 +3746,26 @@ fn bind_entries(
   scope: &mut v8::PinScope,
   object: v8::Local<v8::Object>,
 ) -> Result<Vec<BuiltEntry>, OpError> {
-  let list = array_of(scope, object, "entries")?;
-  let mut entries = Vec::new();
-  for value in list {
-    let entry = js::object(scope, value)
-      .ok_or_else(|| OpError::type_("A bind group entry must be an object"))?;
-    let binding = js::required_u32(scope, entry, "binding")?;
-    let resource = js::get(scope, entry, "resource")?
-      .ok_or_else(|| OpError::type_("Bind group resource is required"))?;
-    let (owned, device_id) = owned_binding(scope, resource)?;
-    entries.push(BuiltEntry {
-      binding,
-      owned,
-      device_id,
-    });
-  }
-  Ok(entries)
+  js::field_sequence(
+    scope,
+    object,
+    "entries",
+    "entries must be a sequence",
+    |scope, value| {
+      let entry = js::object(scope, value).ok_or_else(|| {
+        OpError::type_("A bind group entry must be an object")
+      })?;
+      let binding = js::required_u32(scope, entry, "binding")?;
+      let resource = js::get(scope, entry, "resource")?
+        .ok_or_else(|| OpError::type_("Bind group resource is required"))?;
+      let (owned, device_id) = owned_binding(scope, resource)?;
+      Ok(BuiltEntry {
+        binding,
+        owned,
+        device_id,
+      })
+    },
+  )
 }
 
 fn owned_binding(
@@ -3827,62 +3835,58 @@ fn vertex_attributes(
   scope: &mut v8::PinScope,
   vertex: v8::Local<v8::Object>,
 ) -> Result<Vec<Option<VertexSet>>, OpError> {
-  let Some(buffers) = js::get(scope, vertex, "buffers")? else {
-    return Ok(Vec::new());
-  };
-  let Ok(array) = v8::Local::<v8::Array>::try_from(buffers) else {
-    return Err(OpError::type_("GPUVertexState.buffers must be an array"));
-  };
-  let mut sets = Vec::new();
-  for index in 0..array.length() {
-    let value = js::read_index(scope, array, index)?;
-    if value.is_null_or_undefined() {
-      sets.push(None);
-      continue;
-    }
-    let layout = js::object(scope, value).ok_or_else(|| {
-      OpError::type_("A vertex buffer layout must be an object")
-    })?;
-    let stride = js::required_u64(scope, layout, "arrayStride")?;
-    let step = match js::get(scope, layout, "stepMode")?
-      .map(|value| yuzuko_core::to_string(scope, value))
-      .transpose()?
-      .as_deref()
-    {
-      None | Some("vertex") => wgpu::VertexStepMode::Vertex,
-      Some("instance") => wgpu::VertexStepMode::Instance,
-      _ => {
-        return Err(OpError::type_("The vertex step mode is invalid"));
+  js::field_sequence(
+    scope,
+    vertex,
+    "buffers",
+    "GPUVertexState.buffers must be a sequence",
+    |scope, value| {
+      if value.is_null_or_undefined() {
+        return Ok(None);
       }
-    };
-    let mut attributes = Vec::new();
-    if let Some(list) = js::get(scope, layout, "attributes")? {
-      let array = v8::Local::<v8::Array>::try_from(list)
-        .map_err(|_| OpError::type_("Vertex attributes must be an array"))?;
-      for index in 0..array.length() {
-        let value = js::read_index(scope, array, index)?;
-        let attribute = js::object(scope, value).ok_or_else(|| {
-          OpError::type_("A vertex attribute must be an object")
-        })?;
-        let format =
-          vertex_format(&required_string(scope, attribute, "format")?)?;
-        let offset = js::required_u64(scope, attribute, "offset")?;
-        let shader_location =
-          js::required_u32(scope, attribute, "shaderLocation")?;
-        attributes.push(wgpu::VertexAttribute {
-          format,
-          offset,
-          shader_location,
-        });
-      }
-    }
-    sets.push(Some(VertexSet {
-      stride,
-      step,
-      attributes,
-    }));
-  }
-  Ok(sets)
+      let layout = js::object(scope, value).ok_or_else(|| {
+        OpError::type_("A vertex buffer layout must be an object")
+      })?;
+      let stride = js::required_u64(scope, layout, "arrayStride")?;
+      let step = match js::get(scope, layout, "stepMode")?
+        .map(|value| yuzuko_core::to_string(scope, value))
+        .transpose()?
+        .as_deref()
+      {
+        None | Some("vertex") => wgpu::VertexStepMode::Vertex,
+        Some("instance") => wgpu::VertexStepMode::Instance,
+        _ => {
+          return Err(OpError::type_("The vertex step mode is invalid"));
+        }
+      };
+      let attributes = js::field_sequence(
+        scope,
+        layout,
+        "attributes",
+        "Vertex attributes must be a sequence",
+        |scope, value| {
+          let attribute = js::object(scope, value).ok_or_else(|| {
+            OpError::type_("A vertex attribute must be an object")
+          })?;
+          let format =
+            vertex_format(&required_string(scope, attribute, "format")?)?;
+          let offset = js::required_u64(scope, attribute, "offset")?;
+          let shader_location =
+            js::required_u32(scope, attribute, "shaderLocation")?;
+          Ok(wgpu::VertexAttribute {
+            format,
+            offset,
+            shader_location,
+          })
+        },
+      )?;
+      Ok(Some(VertexSet {
+        stride,
+        step,
+        attributes,
+      }))
+    },
+  )
 }
 
 fn vertex_steps(sets: &[Option<VertexSet>]) -> Arc<[Option<VertexStep>]> {
@@ -4070,35 +4074,38 @@ fn fragment_state(
     .map(|value| yuzuko_core::to_string(scope, value))
     .transpose()?;
   let constants = pipeline_constants(scope, fragment)?;
-  let list = array_of(scope, fragment, "targets")?;
-  let mut targets = Vec::new();
-  for value in list {
-    // A hole in the array is `undefined`. That is an empty slot, same as null.
-    if value.is_null_or_undefined() {
-      targets.push(None);
-      continue;
-    }
-    let target = js::object(scope, value)
-      .ok_or_else(|| OpError::type_("A color target must be an object"))?;
-    let format = texture_format(&required_string(scope, target, "format")?)?;
-    let format = require_texture_format(features, format)?;
-    let blend = blend_state(scope, target, features)?;
-    // Truncating would drop the extra bits and wgpu would accept the mask.
-    let (write_mask, write_mask_invalid) =
-      match js::field_u32(scope, target, "writeMask")? {
-        Some(bits) => match wgpu::ColorWrites::from_bits(bits) {
-          Some(mask) => (mask, false),
-          None => (wgpu::ColorWrites::empty(), true),
-        },
-        None => (wgpu::ColorWrites::ALL, false),
-      };
-    targets.push(Some(ColorTargetOwned {
-      format,
-      blend,
-      write_mask,
-      write_mask_invalid,
-    }));
-  }
+  let targets = js::field_sequence(
+    scope,
+    fragment,
+    "targets",
+    "targets must be a sequence",
+    |scope, value| {
+      // A hole in the array is `undefined`. That is an empty slot, same as null.
+      if value.is_null_or_undefined() {
+        return Ok(None);
+      }
+      let target = js::object(scope, value)
+        .ok_or_else(|| OpError::type_("A color target must be an object"))?;
+      let format = texture_format(&required_string(scope, target, "format")?)?;
+      let format = require_texture_format(features, format)?;
+      let blend = blend_state(scope, target, features)?;
+      // Truncating would drop the extra bits and wgpu would accept the mask.
+      let (write_mask, write_mask_invalid) =
+        match js::field_u32(scope, target, "writeMask")? {
+          Some(bits) => match wgpu::ColorWrites::from_bits(bits) {
+            Some(mask) => (mask, false),
+            None => (wgpu::ColorWrites::empty(), true),
+          },
+          None => (wgpu::ColorWrites::ALL, false),
+        };
+      Ok(Some(ColorTargetOwned {
+        format,
+        blend,
+        write_mask,
+        write_mask_invalid,
+      }))
+    },
+  )?;
   Ok(Some(FragmentOwned {
     module: module.module().clone(),
     device_id: module.device_id,
@@ -5807,23 +5814,21 @@ fn view_fits_stand_in(view: &ResolvedView) -> bool {
     && view.layer_count == 1
 }
 
-fn view_format_list(
+pub(crate) fn view_format_list(
   scope: &mut v8::PinScope,
   object: v8::Local<v8::Object>,
   features: wgpu::Features,
 ) -> Result<Vec<wgpu::TextureFormat>, OpError> {
-  let Some(list) = js::get(scope, object, "viewFormats")? else {
-    return Ok(Vec::new());
-  };
-  let array = v8::Local::<v8::Array>::try_from(list)
-    .map_err(|_| OpError::type_("viewFormats must be an array"))?;
-  let mut formats = Vec::with_capacity(array.length() as usize);
-  for index in 0..array.length() {
-    let item = js::read_index(scope, array, index)?;
-    let name = yuzuko_core::to_string(scope, item)?;
-    formats.push(require_texture_format(features, texture_format(&name)?)?);
-  }
-  Ok(formats)
+  js::field_sequence(
+    scope,
+    object,
+    "viewFormats",
+    "viewFormats must be a sequence",
+    |scope, item| {
+      let name = yuzuko_core::to_string(scope, item)?;
+      require_texture_format(features, texture_format(&name)?)
+    },
+  )
 }
 
 fn explicit_layout(
@@ -5839,44 +5844,13 @@ fn explicit_layout(
   host_pipeline_layout(scope, layout).map(Some)
 }
 
-struct TextureExtent {
-  width: u32,
-  height: u32,
-  depth_or_array_layers: u32,
-}
-
 fn texture_extent(
   scope: &mut v8::PinScope,
   object: v8::Local<v8::Object>,
-) -> Result<TextureExtent, OpError> {
+) -> Result<wgpu::Extent3d, OpError> {
   let size = js::get(scope, object, "size")?
     .ok_or_else(|| OpError::type_("GPUTextureDescriptor.size is required"))?;
-  if let Ok(array) = v8::Local::<v8::Array>::try_from(size) {
-    let width = js::index_u32(scope, array, 0)?;
-    let height = if array.length() > 1 {
-      js::index_u32(scope, array, 1)?
-    } else {
-      1
-    };
-    let depth = if array.length() > 2 {
-      js::index_u32(scope, array, 2)?
-    } else {
-      1
-    };
-    return Ok(TextureExtent {
-      width,
-      height,
-      depth_or_array_layers: depth,
-    });
-  }
-  let object = js::object(scope, size)
-    .ok_or_else(|| OpError::type_("GPUTextureDescriptor.size is invalid"))?;
-  Ok(TextureExtent {
-    width: js::required_u32(scope, object, "width")?,
-    height: js::field_u32(scope, object, "height")?.unwrap_or(1),
-    depth_or_array_layers: js::field_u32(scope, object, "depthOrArrayLayers")?
-      .unwrap_or(1),
-  })
+  crate::encoder::extent_3d(scope, size, "GPUTextureDescriptor.size is invalid")
 }
 
 fn texture_dimension_name(dimension: wgpu::TextureDimension) -> &'static str {
@@ -6075,7 +6049,7 @@ fn webgpu_format_features(
 
 fn estimated_texture_bytes(
   dimension: wgpu::TextureDimension,
-  extent: &TextureExtent,
+  extent: &wgpu::Extent3d,
   format: wgpu::TextureFormat,
   mip_level_count: u32,
   sample_count: u32,
@@ -6108,7 +6082,7 @@ fn estimated_texture_bytes(
 }
 
 fn texture_invalid(
-  extent: &TextureExtent,
+  extent: &wgpu::Extent3d,
   dimension: wgpu::TextureDimension,
   format: wgpu::TextureFormat,
   usage_bits: u32,
@@ -6842,36 +6816,37 @@ fn check_compilation_hints(
   scope: &mut v8::PinScope,
   object: v8::Local<v8::Object>,
 ) -> Result<(), OpError> {
-  let Some(value) = js::try_get(scope, object, "compilationHints")? else {
-    return Ok(());
-  };
-  let value = v8::Local::new(scope, value);
-  let array = v8::Local::<v8::Array>::try_from(value)
-    .map_err(|_| OpError::type_("compilationHints must be an array"))?;
-  for index in 0..array.length() {
-    let item = js::read_index(scope, array, index)?;
-    let hint = js::object(scope, item)
-      .ok_or_else(|| OpError::type_("A compilation hint must be an object"))?;
-    let entry = js::try_get(scope, hint, "entryPoint")?.ok_or_else(|| {
-      OpError::type_("A compilation hint entryPoint is required")
-    })?;
-    let entry = v8::Local::new(scope, entry);
-    let _entry = yuzuko_core::to_string(scope, entry)?;
-    let Some(layout) = js::try_get(scope, hint, "layout")? else {
-      continue;
-    };
-    let layout = v8::Local::new(scope, layout);
-    if layout.is_null() {
-      return Err(OpError::type_("A compilation hint layout is invalid"));
-    }
-    if layout.is_string() {
-      if yuzuko_core::to_string(scope, layout)? != "auto" {
+  js::field_sequence(
+    scope,
+    object,
+    "compilationHints",
+    "compilationHints must be a sequence",
+    |scope, item| {
+      let hint = js::object(scope, item).ok_or_else(|| {
+        OpError::type_("A compilation hint must be an object")
+      })?;
+      let entry = js::try_get(scope, hint, "entryPoint")?.ok_or_else(|| {
+        OpError::type_("A compilation hint entryPoint is required")
+      })?;
+      let entry = v8::Local::new(scope, entry);
+      let _entry = yuzuko_core::to_string(scope, entry)?;
+      let Some(layout) = js::try_get(scope, hint, "layout")? else {
+        return Ok(());
+      };
+      let layout = v8::Local::new(scope, layout);
+      if layout.is_null() {
         return Err(OpError::type_("A compilation hint layout is invalid"));
       }
-    } else if host_pipeline_layout(scope, layout).is_err() {
-      return Err(OpError::type_("A compilation hint layout is invalid"));
-    }
-  }
+      if layout.is_string() {
+        if yuzuko_core::to_string(scope, layout)? != "auto" {
+          return Err(OpError::type_("A compilation hint layout is invalid"));
+        }
+      } else if host_pipeline_layout(scope, layout).is_err() {
+        return Err(OpError::type_("A compilation hint layout is invalid"));
+      }
+      Ok(())
+    },
+  )?;
   Ok(())
 }
 
@@ -6946,42 +6921,22 @@ fn constant_pairs(constants: &[(String, f64)]) -> Vec<(&str, f64)> {
     .collect()
 }
 
-fn array_of<'a>(
-  scope: &mut v8::PinScope,
-  object: v8::Local<'a, v8::Object>,
-  name: &str,
-) -> Result<Vec<v8::Local<'a, v8::Value>>, OpError> {
-  let Some(value) = js::get(scope, object, name)? else {
-    return Ok(Vec::new());
-  };
-  let array = v8::Local::<v8::Array>::try_from(value)
-    .map_err(|_| OpError::type_(format!("{name} must be an array")))?;
-  let mut values = Vec::new();
-  for index in 0..array.length() {
-    let item = js::read_index(scope, array, index)?;
-    let item: v8::Local<'a, v8::Value> = unsafe {
-      std::mem::transmute::<v8::Local<'_, v8::Value>, v8::Local<'a, v8::Value>>(
-        item,
-      )
-    };
-    values.push(item);
-  }
-  Ok(values)
-}
-
 fn layout_list(
   scope: &mut v8::PinScope,
   object: v8::Local<v8::Object>,
 ) -> Result<Vec<Option<GpuBindGroupLayout>>, OpError> {
-  let mut layouts = Vec::new();
-  for value in array_of(scope, object, "bindGroupLayouts")? {
-    if value.is_null_or_undefined() {
-      layouts.push(None);
-    } else {
-      layouts.push(Some(host_layout(scope, value)?));
-    }
-  }
-  Ok(layouts)
+  js::field_sequence(
+    scope,
+    object,
+    "bindGroupLayouts",
+    "bindGroupLayouts must be a sequence",
+    |scope, value| {
+      if value.is_null_or_undefined() {
+        return Ok(None);
+      }
+      host_layout(scope, value).map(Some)
+    },
+  )
 }
 
 fn placeholder_texture(lost: &AtomicBool) -> Result<wgpu::Texture, OpError> {

@@ -3154,7 +3154,7 @@ fn worklet_counts(
       outputs = as_u32(scope, value)?;
     }
     if let Some(value) = util::member(scope, object, "outputChannelCount")? {
-      let channels = util::read_sequence(
+      let channels = yuzuko_core::convert_sequence(
         scope,
         value,
         "outputChannelCount is not a sequence",

@@ -5039,7 +5039,7 @@ fn parse_descriptors(
   if value.is_null_or_undefined() {
     return Ok(Vec::new());
   }
-  let items = util::read_sequence(
+  let items = yuzuko_core::convert_sequence(
     scope,
     value,
     "parameterDescriptors is not iterable",

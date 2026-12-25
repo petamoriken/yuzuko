@@ -1484,11 +1484,6 @@ fn start_fetch<'s>(
       }
       spawn_http(scope, url, args)
     }
-    // `about:` is a network error for fetch. The fetch tests expect TypeError.
-    "about" => rejected(
-      scope,
-      Reject::Type("The URL scheme is not supported".to_string()),
-    ),
     // `init` converts for every scheme, so an exception it throws rejects.
     _ => {
       let input = v8::String::new(scope, url.as_str()).unwrap();
@@ -2161,6 +2156,7 @@ fn promise_http<'s>(
 fn spawn_file<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   url: url::Url,
+  signal: Option<v8::Global<v8::Object>>,
 ) -> v8::Local<'s, v8::Value> {
   let (root, path) = match file_inside_entry(&url) {
     Ok(path) => path,
@@ -2168,7 +2164,7 @@ fn spawn_file<'s>(
   };
   let href = url.to_string();
   let mime = mime_from_path(&path);
-  promise_task(scope, move || {
+  promise_task(scope, signal, move || {
     let file =
       yuzuko_core::open_fetch_file(&path, &root).map_err(op_to_reject)?;
     let meta = file
@@ -2185,7 +2181,7 @@ fn spawn_file<'s>(
 fn load_blob<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   url: &url::Url,
-  prepared: &crate::http::request::Prepared,
+  prepared: crate::http::request::Prepared,
 ) -> v8::Local<'s, v8::Value> {
   // Only `GET` reads a blob URL.
   if prepared.method != "GET" {
@@ -2208,7 +2204,7 @@ fn load_blob<'s>(
         return rejected(scope, Reject::Type("Failed to fetch".to_string()));
       }
     };
-  promise_task(scope, move || Ok(loaded))
+  promise_task(scope, prepared.signal, move || Ok(loaded))
 }
 
 /// `Err` is a network error from an unsatisfiable or unparsable `Range`.
@@ -2366,9 +2362,10 @@ fn resolve_range(
 fn spawn_data<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   url: url::Url,
+  signal: Option<v8::Global<v8::Object>>,
 ) -> v8::Local<'s, v8::Value> {
   let href = url.to_string();
-  promise_task(scope, move || {
+  promise_task(scope, signal, move || {
     let (bytes, mime) = parse_data_url(&url)?;
     Ok(Loaded::new(
       crate::blob::BlobSource::from_vec(bytes),
@@ -2444,8 +2441,25 @@ fn parse_data_url(url: &url::Url) -> Result<(Vec<u8>, String), Reject> {
     .ok_or_else(|| Reject::Type("The data URL is invalid".to_string()))
 }
 
+/// The abort reason once `signal`, a host `AbortSignal`, is aborted.
+fn aborted_reason(
+  scope: &mut v8::PinScope,
+  signal: Option<&v8::Global<v8::Object>>,
+) -> Option<Reject> {
+  let signal = v8::Local::new(scope, signal?);
+  if !yuzuko_core::brand::signal_aborted(scope, signal) {
+    return None;
+  }
+  Some(match yuzuko_core::brand::signal_reason(scope, signal) {
+    Some(reason) => Reject::Thrown(v8::Global::new(scope, reason)),
+    None => default_abort(),
+  })
+}
+
+/// Settles with the response `work` loads. An abort before that rejects.
 fn promise_task<'s>(
   scope: &mut v8::PinScope<'s, '_>,
+  signal: Option<v8::Global<v8::Object>>,
   work: impl FnOnce() -> Result<Loaded, Reject> + Send + 'static,
 ) -> v8::Local<'s, v8::Value> {
   let fetch_start = yuzuko_core::performance_now_ms();
@@ -2454,6 +2468,10 @@ fn promise_task<'s>(
   let resolver = v8::Global::new(scope, resolver);
   yuzuko_core::spawn(work, move |scope, result| {
     let resolver = v8::Local::new(scope, resolver);
+    if let Some(reason) = aborted_reason(scope, signal.as_ref()) {
+      reject_value(scope, resolver, reason);
+      return;
+    }
     match result {
       Ok(Ok(loaded)) => {
         report_loaded(scope, &loaded, fetch_start);
@@ -2514,6 +2532,9 @@ fn dispatch_prepared<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   prepared: crate::http::request::Prepared,
 ) -> v8::Local<'s, v8::Value> {
+  if let Some(reason) = aborted_reason(scope, prepared.signal.as_ref()) {
+    return rejected(scope, reason);
+  }
   let url = match resolve_url(&prepared.url) {
     Ok(url) => url,
     Err(error) => return rejected(scope, error),
@@ -2523,9 +2544,14 @@ fn dispatch_prepared<'s>(
   }
   match url.scheme() {
     "http" | "https" => spawn_prepared_http(scope, prepared, url),
-    "file" => spawn_file(scope, url),
-    "blob" => load_blob(scope, &url, &prepared),
-    "data" => spawn_data(scope, url),
+    "file" => spawn_file(scope, url, prepared.signal),
+    "blob" => load_blob(scope, &url, prepared),
+    "data" => spawn_data(scope, url, prepared.signal),
+    // `about:` is a network error for fetch. The fetch tests expect TypeError.
+    "about" => rejected(
+      scope,
+      Reject::Type("The URL scheme is not supported".to_string()),
+    ),
     _ => unsupported_scheme(scope),
   }
 }

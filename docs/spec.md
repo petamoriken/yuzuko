@@ -2133,9 +2133,11 @@ A destroyed texture, an invalid texture, or a texture from another device record
 
 #### Render pass state
 
-`GPURenderPassEncoder.setBlendConstant` records a `GPUColor`. Each render pass starts at transparent black, and a later pass does not inherit that constant. A sequence has three or four finite components, and a missing alpha is 1.
+`GPURenderPassEncoder.setBlendConstant` records a `GPUColor`. Each render pass starts at transparent black, and a later pass does not inherit that constant.
 
-A color attachment `clearValue` accepts that same sequence or dictionary. An omitted `clearValue` is transparent black. A dictionary requires finite `r`, `g`, and `b`, and `a` defaults to 1. Any other value throws `TypeError`.
+A `GPUColor` sequence has four finite components. A dictionary requires finite `r`, `g`, `b`, and `a`. Any other value throws `TypeError`.
+
+A color attachment `clearValue` accepts that same sequence or dictionary. An omitted `clearValue` is transparent black.
 
 `setStencilReference` records the stencil reference, including for draws inside a render bundle executed later in the pass. After the pass has ended, both commands record a validation error and return. Calling `end` again records a validation error and returns.
 
@@ -2173,7 +2175,9 @@ An entry that specifies no binding type, or more than one, is a validation error
 
 There is no `HTMLVideoElement`. Without that support, the binding and the import throw `NotSupportedError`.
 
-`setBindGroup` applies dynamic offsets. A null bind group with a non-empty offset list throws `TypeError`.
+`setBindGroup` applies dynamic offsets. A null bind group with a non-empty offset list throws `TypeError`. Dynamic offsets are a sequence, or a `Uint32Array` with a start and a length.
+
+A WebGPU sequence argument or member accepts any iterable. An array of `GPUExtent3D` has one to three integers, and an array of `GPUOrigin3D` has at most three. Another length throws `TypeError`. `submit` converts the whole sequence before it consumes a command buffer.
 
 #### Pipeline validation
 

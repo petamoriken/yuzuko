@@ -398,7 +398,7 @@ fn sequence(
   scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
 ) -> Result<Vec<Arc<Track>>, OpError> {
-  crate::util::read_sequence(
+  yuzuko_core::convert_sequence(
     scope,
     value,
     "The tracks are not a sequence",

@@ -598,3 +598,169 @@ Yuzuko.test("WebGPU conversions rethrow user exceptions", async () => {
   );
   device.destroy();
 });
+
+Yuzuko.test("WebGPU sequences accept any iterable", async () => {
+  /** An iterable that is not an array. */
+  const list = <T>(...items: T[]): T[] =>
+    ({ [Symbol.iterator]: () => items[Symbol.iterator]() }) as unknown as T[];
+  const assertThrows = (label: string, convert: () => unknown) => {
+    let caught: unknown;
+    try {
+      convert();
+    } catch (error) {
+      caught = error;
+    }
+    assert(caught instanceof TypeError, `${label}: ${String(caught)}`);
+  };
+
+  const adapter = await navigator.gpu.requestAdapter();
+  assert(adapter !== null, "adapter");
+  const device = await adapter.requestDevice();
+  device.pushErrorScope("validation");
+  const usage = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC
+    | GPUTextureUsage.COPY_DST;
+  const format = "rgba8unorm";
+  const texture = device.createTexture({
+    size: list(4, 2),
+    format,
+    usage,
+    viewFormats: list<GPUTextureFormat>("rgba8unorm-srgb"),
+  });
+  assert(texture.width === 4 && texture.height === 2, "size");
+
+  const layout = device.createBindGroupLayout({
+    entries: list<GPUBindGroupLayoutEntry>({
+      binding: 0,
+      visibility: GPUShaderStage.FRAGMENT,
+      buffer: { hasDynamicOffset: true },
+    }),
+  });
+  const uniform = device.createBuffer({
+    size: 512,
+    usage: GPUBufferUsage.UNIFORM,
+  });
+  const group = device.createBindGroup({
+    layout,
+    entries: list<GPUBindGroupEntry>({
+      binding: 0,
+      resource: { buffer: uniform, size: 16 },
+    }),
+  });
+  const module = device.createShaderModule({
+    code: `
+      @group(0) @binding(0) var<uniform> color: vec4f;
+      @vertex fn vs(@location(0) at: vec4f) -> @builtin(position) vec4f {
+        return at;
+      }
+      @fragment fn fs() -> @location(0) vec4f { return color; }`,
+  });
+  const pipeline = device.createRenderPipeline({
+    layout: device.createPipelineLayout({ bindGroupLayouts: list(layout) }),
+    vertex: {
+      module,
+      buffers: list<GPUVertexBufferLayout>({
+        arrayStride: 16,
+        attributes: list<GPUVertexAttribute>({
+          format: "float32x4",
+          offset: 0,
+          shaderLocation: 0,
+        }),
+      }),
+    },
+    fragment: { module, targets: list<GPUColorTargetState>({ format }) },
+  });
+  const bundles = device.createRenderBundleEncoder({
+    colorFormats: list<GPUTextureFormat>(format),
+  });
+  bundles.setPipeline(pipeline);
+  const bundle = bundles.finish();
+
+  const encoder = device.createCommandEncoder();
+  const attachment = {
+    view: texture.createView(),
+    loadOp: "clear",
+    storeOp: "store",
+  } as const;
+  const pass = encoder.beginRenderPass({
+    colorAttachments: list<GPURenderPassColorAttachment>({
+      ...attachment,
+      clearValue: list(0, 1, 0, 1),
+    }),
+  });
+  pass.setBlendConstant(list(0, 0, 0, 1));
+  pass.setBindGroup(0, group, list(256));
+  pass.setBindGroup(0, group, new Uint32Array([0, 256]), 1, 1);
+  pass.executeBundles(list(bundle));
+  assertThrows(
+    "a range needs a Uint32Array",
+    () => pass.setBindGroup(0, group, [0] as unknown as Uint32Array, 0, 1),
+  );
+  assertThrows(
+    "bundles",
+    () => pass.executeBundles({} as unknown as GPURenderBundle[]),
+  );
+  pass.end();
+
+  const readback = device.createBuffer({
+    size: 256,
+    usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+  });
+  const copy = (origin: number[], size: number[]) =>
+    encoder.copyTextureToBuffer(
+      { texture, origin },
+      { buffer: readback, bytesPerRow: 256 },
+      size,
+    );
+  copy(list(3, 1), list(1));
+  assertThrows("empty size", () => copy([], []));
+  assertThrows("long size", () => copy([], [1, 1, 1, 1]));
+  assertThrows("long origin", () => copy([0, 0, 0, 0], [1]));
+  for (const clearValue of [[0, 0, 0], { r: 0, g: 0, b: 0 }]) {
+    assertThrows(
+      "clearValue",
+      () =>
+        device.createCommandEncoder().beginRenderPass({
+          colorAttachments: [
+            { ...attachment, clearValue: clearValue as GPUColor },
+          ],
+        }),
+    );
+  }
+
+  // A rejected list does not consume the command buffer before it.
+  const commands = encoder.finish();
+  assertThrows(
+    "submit",
+    () => device.queue.submit([commands, {} as GPUCommandBuffer]),
+  );
+  device.queue.submit(list(commands));
+  const error = await device.popErrorScope();
+  assert(error === null, String(error?.message));
+  await readback.mapAsync(GPUMapMode.READ);
+  const pixel = new Uint8Array(readback.getMappedRange(0, 4));
+  assert(pixel.join() === "0,255,0,255", `pixel ${pixel.join()}`);
+  device.destroy();
+});
+
+Yuzuko.test("fetch observes its signal for every scheme", async () => {
+  const blob = URL.createObjectURL(new Blob(["a"]));
+  for (const url of ["data:,a", blob, import.meta.url]) {
+    const scheme = new URL(url).protocol;
+    const signal = AbortSignal.abort(thrown);
+    await assertRethrows(`${scheme} aborted`, () => fetch(url, { signal }));
+    await assertRethrows(
+      `${scheme} aborted Request`,
+      () => fetch(new Request(url, { signal })),
+    );
+    const controller = new AbortController();
+    const pending = fetch(url, { signal: controller.signal });
+    controller.abort(thrown);
+    await assertRethrows(`${scheme} pending`, () => pending);
+
+    const live = new AbortController();
+    const response = await fetch(url, { signal: live.signal });
+    live.abort(thrown);
+    assert((await response.text()).length > 0, `${scheme} body`);
+  }
+  URL.revokeObjectURL(blob);
+});

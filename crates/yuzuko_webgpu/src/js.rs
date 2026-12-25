@@ -180,13 +180,50 @@ pub fn required_u64(
     .ok_or_else(|| OpError::type_(format!("{name} is required")))
 }
 
-pub fn index_u32(
-  scope: &mut v8::PinScope,
-  array: v8::Local<v8::Array>,
-  index: u32,
-) -> Result<u32, OpError> {
-  let value = read_index(scope, array, index)?;
-  u32_value(scope, value)
+/// An optional `sequence<T>` member. An absent member is empty.
+pub fn field_sequence<'s, 'i, T>(
+  scope: &mut v8::PinScope<'s, 'i>,
+  object: v8::Local<v8::Object>,
+  name: &str,
+  not_sequence: &'static str,
+  convert: impl FnMut(
+    &mut v8::PinScope<'s, 'i>,
+    v8::Local<'s, v8::Value>,
+  ) -> Result<T, OpError>,
+) -> Result<Vec<T>, OpError> {
+  match yuzuko_core::dictionary_member(scope, object, name)? {
+    Some(value) => {
+      yuzuko_core::convert_sequence(scope, value, not_sequence, convert)
+    }
+    None => Ok(Vec::new()),
+  }
+}
+
+/// The sequence form of a `(sequence<T> or dictionary)` union. `None` is the
+/// dictionary form, which has no `@@iterator` method.
+pub fn union_sequence<'s, 'i, T>(
+  scope: &mut v8::PinScope<'s, 'i>,
+  object: v8::Local<v8::Object>,
+  not_sequence: &'static str,
+  mut convert: impl FnMut(
+    &mut v8::PinScope<'s, 'i>,
+    v8::Local<'s, v8::Value>,
+  ) -> Result<T, OpError>,
+) -> Result<Option<Vec<T>>, OpError> {
+  let Some(method) = yuzuko_core::iterator_method(scope, object)? else {
+    return Ok(None);
+  };
+  let iterator = yuzuko_core::SequenceIterator::from_method(
+    scope,
+    object,
+    method,
+    not_sequence,
+  )?;
+  let mut items = Vec::new();
+  while let Some(item) = iterator.next(scope)? {
+    items.push(convert(scope, item)?);
+  }
+  Ok(Some(items))
 }
 
 pub trait GetIndex {

@@ -154,27 +154,5 @@ pub fn read_f64_sequence(
     }
     return Ok(samples.into_iter().map(f64::from).collect());
   }
-  read_sequence(scope, value, NOT_SEQUENCE, finite_number)
-}
-
-/// Web IDL sequence conversion. `convert` runs on each item before the next
-/// one is read. `not_sequence` is the `TypeError` message.
-pub fn read_sequence<'s, 'i, T>(
-  scope: &mut v8::PinScope<'s, 'i>,
-  value: v8::Local<v8::Value>,
-  not_sequence: &'static str,
-  mut convert: impl FnMut(
-    &mut v8::PinScope<'s, 'i>,
-    v8::Local<'s, v8::Value>,
-  ) -> Result<T, OpError>,
-) -> Result<Vec<T>, OpError> {
-  let object = v8::Local::<v8::Object>::try_from(value)
-    .map_err(|_| OpError::type_(not_sequence))?;
-  let iterator =
-    yuzuko_core::SequenceIterator::open(scope, object, not_sequence)?;
-  let mut items = Vec::new();
-  while let Some(item) = iterator.next(scope)? {
-    items.push(convert(scope, item)?);
-  }
-  Ok(items)
+  yuzuko_core::convert_sequence(scope, value, NOT_SEQUENCE, finite_number)
 }

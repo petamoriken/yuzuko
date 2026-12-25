@@ -182,17 +182,7 @@ impl GpuCanvasContext {
       remember_size(self.id, width, height);
       return Ok(());
     }
-    let mut view_formats = Vec::new();
-    if let Some(list) = js::get(scope, object, "viewFormats")? {
-      let array = v8::Local::<v8::Array>::try_from(list)
-        .map_err(|_| OpError::type_("viewFormats must be an array"))?;
-      for index in 0..array.length() {
-        let item = js::read_index(scope, array, index)?;
-        let name = yuzuko_core::to_string(scope, item)?;
-        let format = resource::texture_format(&name)?;
-        view_formats.push(resource::require_texture_format(features, format)?);
-      }
-    }
+    let view_formats = resource::view_format_list(scope, object, features)?;
     expire_current(self.id);
     CANVASES.with(|canvases| {
       let mut canvases = canvases.borrow_mut();

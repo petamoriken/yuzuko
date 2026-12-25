@@ -103,7 +103,9 @@ pub use host::{
   try_entry_url, try_is_dedicated_worker,
 };
 pub use inspect::{InspectFields, civil_from_days, register_inspect};
-pub use iterate::{SequenceIterator, call_function, iterator_method};
+pub use iterate::{
+  SequenceIterator, call_function, convert_sequence, iterator_method,
+};
 pub use js::{
   DomFallback, StringFailure, array_buffer, call_method, caller_module_url,
   define_data, define_data_bool, define_data_number, define_data_string,

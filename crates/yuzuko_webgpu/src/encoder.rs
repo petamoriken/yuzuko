@@ -1551,8 +1551,16 @@ impl GpuRenderPass {
     scope: &mut v8::PinScope,
     bundles: v8::Local<v8::Value>,
   ) -> Result<(), OpError> {
-    let array = v8::Local::<v8::Array>::try_from(bundles)
-      .map_err(|_| OpError::type_("executeBundles requires a sequence"))?;
+    let bundles = yuzuko_core::convert_sequence(
+      scope,
+      bundles,
+      "executeBundles requires a sequence",
+      |scope, value| {
+        host_bundle(scope, value).ok_or_else(|| {
+          OpError::type_("executeBundles requires GPURenderBundle objects")
+        })
+      },
+    )?;
     let pass_device = encoder_device(self.encoder)?;
     let mut recorded = Vec::new();
     let mut pipelines = Vec::new();
@@ -1561,11 +1569,7 @@ impl GpuRenderPass {
     let mut texture_uses = Vec::new();
     let mut depth_flags = Vec::new();
     let mut stencil_flags = Vec::new();
-    for index in 0..array.length() {
-      let value = js::read_index(scope, array, index)?;
-      let bundle = host_bundle(scope, value).ok_or_else(|| {
-        OpError::type_("executeBundles requires GPURenderBundle objects")
-      })?;
+    for bundle in bundles {
       draws = draws.saturating_add(bundle.draws);
       if bundle.device_id != pass_device {
         rejected = true;
@@ -1652,7 +1656,7 @@ impl GpuRenderPass {
     scope: &mut v8::PinScope,
     color: v8::Local<v8::Value>,
   ) -> Result<(), OpError> {
-    let color = blend_color(scope, color)?;
+    let color = gpu_color(scope, color, "The blend constant is invalid")?;
     self.push(PassCommand::BlendConstant(color))
   }
 
@@ -3662,62 +3666,66 @@ fn color_targets(
 ) -> Result<Vec<Option<ColorTarget>>, OpError> {
   let value = js::get(scope, descriptor, "colorAttachments")?
     .ok_or_else(|| OpError::type_("colorAttachments is required"))?;
-  let array = v8::Local::<v8::Array>::try_from(value)
-    .map_err(|_| OpError::type_("colorAttachments must be an array"))?;
-  let mut colors = Vec::new();
-  for index in 0..array.length() {
-    let value = js::read_index(scope, array, index)?;
-    // A hole and an explicit `undefined` are an empty slot. `null` is too.
-    if value.is_null() || value.is_undefined() {
-      colors.push(None);
-      continue;
-    }
-    let attachment = js::object(scope, value)
-      .ok_or_else(|| OpError::type_("A color attachment must be an object"))?;
-    let depth_slice = js::field_u32(scope, attachment, "depthSlice")?;
-    let resolve = match js::get(scope, attachment, "resolveTarget")? {
-      Some(value) if !value.is_null_or_undefined() => {
-        Some(resource::attachment_view(scope, value)?)
+  yuzuko_core::convert_sequence(
+    scope,
+    value,
+    "colorAttachments must be a sequence",
+    |scope, value| {
+      // A hole and an explicit `undefined` are an empty slot. `null` is too.
+      if value.is_null() || value.is_undefined() {
+        return Ok(None);
       }
-      _ => None,
-    };
-    let view = js::get(scope, attachment, "view")?
-      .ok_or_else(|| OpError::type_("A color attachment view is required"))?;
-    let view = resource::attachment_view(scope, view)?;
-    let invalid =
-      view.invalid || resolve.as_ref().is_some_and(|target| target.invalid);
-    let load = js::get(scope, attachment, "loadOp")?
-      .map(|value| yuzuko_core::to_string(scope, value))
-      .transpose()?
-      .unwrap_or_else(|| "load".to_string());
-    let clear = if load == "clear" {
-      let clear_value = js::get(scope, attachment, "clearValue")?;
-      Some(clear_color(scope, clear_value)?)
-    } else {
-      None
-    };
-    let store = js::get(scope, attachment, "storeOp")?
-      .map(|value| yuzuko_core::to_string(scope, value))
-      .transpose()?
-      .as_deref()
-      != Some("discard");
-    colors.push(Some(ColorTarget {
-      view_destroyed: Arc::clone(&view.destroyed),
-      resolve_destroyed: resolve
-        .as_ref()
-        .map(|attachment| Arc::clone(&attachment.destroyed)),
-      view_device: view.device_id,
-      resolve_device: resolve.as_ref().map(|attachment| attachment.device_id),
-      view: view.view,
-      resolve: resolve.map(|attachment| attachment.view),
-      clear,
-      store,
-      depth_slice,
-      format: view.format,
-      invalid,
-    }));
-  }
-  Ok(colors)
+      let attachment = js::object(scope, value).ok_or_else(|| {
+        OpError::type_("A color attachment must be an object")
+      })?;
+      let depth_slice = js::field_u32(scope, attachment, "depthSlice")?;
+      let resolve = match js::get(scope, attachment, "resolveTarget")? {
+        Some(value) if !value.is_null_or_undefined() => {
+          Some(resource::attachment_view(scope, value)?)
+        }
+        _ => None,
+      };
+      let view = js::get(scope, attachment, "view")?
+        .ok_or_else(|| OpError::type_("A color attachment view is required"))?;
+      let view = resource::attachment_view(scope, view)?;
+      let invalid =
+        view.invalid || resolve.as_ref().is_some_and(|target| target.invalid);
+      let load = js::get(scope, attachment, "loadOp")?
+        .map(|value| yuzuko_core::to_string(scope, value))
+        .transpose()?
+        .unwrap_or_else(|| "load".to_string());
+      let clear = if load == "clear" {
+        match js::get(scope, attachment, "clearValue")? {
+          Some(value) => {
+            Some(gpu_color(scope, value, "The clear value is invalid")?)
+          }
+          None => Some(wgpu::Color::TRANSPARENT),
+        }
+      } else {
+        None
+      };
+      let store = js::get(scope, attachment, "storeOp")?
+        .map(|value| yuzuko_core::to_string(scope, value))
+        .transpose()?
+        .as_deref()
+        != Some("discard");
+      Ok(Some(ColorTarget {
+        view_destroyed: Arc::clone(&view.destroyed),
+        resolve_destroyed: resolve
+          .as_ref()
+          .map(|attachment| Arc::clone(&attachment.destroyed)),
+        view_device: view.device_id,
+        resolve_device: resolve.as_ref().map(|attachment| attachment.device_id),
+        view: view.view,
+        resolve: resolve.map(|attachment| attachment.view),
+        clear,
+        store,
+        depth_slice,
+        format: view.format,
+        invalid,
+      }))
+    },
+  )
 }
 
 fn depth_target(
@@ -4038,20 +4046,19 @@ fn bundle_color_formats(
 ) -> Result<Vec<Option<wgpu::TextureFormat>>, OpError> {
   let value = js::get(scope, descriptor, "colorFormats")?
     .ok_or_else(|| OpError::type_("colorFormats is required"))?;
-  let array = v8::Local::<v8::Array>::try_from(value)
-    .map_err(|_| OpError::type_("colorFormats must be an array"))?;
-  let mut formats = Vec::new();
-  for index in 0..array.length() {
-    let value = js::read_index(scope, array, index)?;
-    if value.is_null() {
-      formats.push(None);
-      continue;
-    }
-    let name = yuzuko_core::to_string(scope, value)?;
-    let format = resource::texture_format(&name)?;
-    formats.push(Some(resource::require_texture_format(features, format)?));
-  }
-  Ok(formats)
+  yuzuko_core::convert_sequence(
+    scope,
+    value,
+    "colorFormats must be a sequence",
+    |scope, value| {
+      if value.is_null_or_undefined() {
+        return Ok(None);
+      }
+      let name = yuzuko_core::to_string(scope, value)?;
+      let format = resource::texture_format(&name)?;
+      resource::require_texture_format(features, format).map(Some)
+    },
+  )
 }
 
 fn bundle_depth(
@@ -4081,142 +4088,33 @@ fn bundle_depth(
   }))
 }
 
-fn blend_color(
+/// `GPUColor`: four numbers, or a dictionary with every member.
+fn gpu_color(
   scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
-) -> Result<wgpu::Color, OpError> {
-  // An array is an object in V8. The sequence form is checked first.
-  let Some(object) = js::object(scope, value) else {
-    return Err(OpError::type_("The blend constant is invalid"));
-  };
-  if let Ok(array) = v8::Local::<v8::Array>::try_from(value) {
-    return sequence_color(
-      scope,
-      object,
-      array.length(),
-      "The blend constant is invalid",
-    );
-  }
-  if value.is_typed_array()
-    && let Ok(typed) = v8::Local::<v8::TypedArray>::try_from(value)
-  {
-    let length = u32::try_from(typed.length()).unwrap_or(u32::MAX);
-    return sequence_color(
-      scope,
-      object,
-      length,
-      "The blend constant is invalid",
-    );
-  }
-  Ok(wgpu::Color {
-    r: required_channel(scope, object, "r")?,
-    g: required_channel(scope, object, "g")?,
-    b: required_channel(scope, object, "b")?,
-    a: optional_channel(scope, object, "a", 1.0)?,
-  })
-}
-
-fn sequence_color(
-  scope: &mut v8::PinScope,
-  object: v8::Local<v8::Object>,
-  length: u32,
   invalid: &'static str,
 ) -> Result<wgpu::Color, OpError> {
-  if length != 3 && length != 4 {
-    return Err(OpError::type_(invalid));
+  let object =
+    js::object(scope, value).ok_or_else(|| OpError::type_(invalid))?;
+  let sequence = js::union_sequence(scope, object, invalid, |scope, value| {
+    js::finite_number(scope, value)
+  })?;
+  if let Some(channels) = sequence {
+    let [r, g, b, a] =
+      <[f64; 4]>::try_from(channels).map_err(|_| OpError::type_(invalid))?;
+    return Ok(wgpu::Color { r, g, b, a });
   }
-  Ok(wgpu::Color {
-    r: indexed_channel(scope, object, 0)?,
-    g: indexed_channel(scope, object, 1)?,
-    b: indexed_channel(scope, object, 2)?,
-    a: if length == 4 {
-      indexed_channel(scope, object, 3)?
-    } else {
-      1.0
-    },
-  })
-}
-
-fn indexed_channel(
-  scope: &mut v8::PinScope,
-  object: v8::Local<v8::Object>,
-  index: u32,
-) -> Result<f64, OpError> {
-  let value = js::read_index(scope, object, index)?;
-  js::finite_number(scope, value)
-}
-
-fn required_channel(
-  scope: &mut v8::PinScope,
-  object: v8::Local<v8::Object>,
-  name: &str,
-) -> Result<f64, OpError> {
-  let value = js::get(scope, object, name)?
-    .ok_or_else(|| OpError::type_("The blend constant is invalid"))?;
-  js::finite_number(scope, value)
-}
-
-fn optional_channel(
-  scope: &mut v8::PinScope,
-  object: v8::Local<v8::Object>,
-  name: &str,
-  default: f64,
-) -> Result<f64, OpError> {
-  match js::get(scope, object, name)? {
-    Some(value) => js::finite_number(scope, value),
-    None => Ok(default),
-  }
-}
-
-fn clear_color(
-  scope: &mut v8::PinScope,
-  value: Option<v8::Local<v8::Value>>,
-) -> Result<wgpu::Color, OpError> {
-  let Some(value) = value else {
-    return Ok(wgpu::Color::TRANSPARENT);
+  let mut channel = |name| {
+    let value =
+      js::get(scope, object, name)?.ok_or_else(|| OpError::type_(invalid))?;
+    js::finite_number(scope, value)
   };
-  // An array is an object in V8. The sequence form is checked first.
-  if let Ok(array) = v8::Local::<v8::Array>::try_from(value) {
-    let Some(object) = js::object(scope, value) else {
-      return Err(OpError::type_("The clear value is invalid"));
-    };
-    return sequence_color(
-      scope,
-      object,
-      array.length(),
-      "The clear value is invalid",
-    );
-  }
-  if value.is_typed_array()
-    && let Ok(typed) = v8::Local::<v8::TypedArray>::try_from(value)
-  {
-    let Some(object) = js::object(scope, value) else {
-      return Err(OpError::type_("The clear value is invalid"));
-    };
-    let length = u32::try_from(typed.length()).unwrap_or(u32::MAX);
-    return sequence_color(scope, object, length, "The clear value is invalid");
-  }
-  if let Some(object) = js::object(scope, value) {
-    return Ok(wgpu::Color {
-      r: color_channel(scope, object, "r", 0.0)?,
-      g: color_channel(scope, object, "g", 0.0)?,
-      b: color_channel(scope, object, "b", 0.0)?,
-      a: color_channel(scope, object, "a", 1.0)?,
-    });
-  }
-  Ok(wgpu::Color::TRANSPARENT)
-}
-
-fn color_channel(
-  scope: &mut v8::PinScope,
-  object: v8::Local<v8::Object>,
-  name: &str,
-  default: f64,
-) -> Result<f64, OpError> {
-  let Some(value) = js::get(scope, object, name)? else {
-    return Ok(default);
-  };
-  js::finite_number(scope, value)
+  // Dictionary members convert in lexicographical order.
+  let a = channel("a")?;
+  let b = channel("b")?;
+  let g = channel("g")?;
+  let r = channel("r")?;
+  Ok(wgpu::Color { r, g, b, a })
 }
 
 struct CopyTexture {
@@ -4347,22 +4245,25 @@ pub(crate) fn copy_origin(
   if origin.is_null_or_undefined() {
     return Ok(wgpu::Origin3d::ZERO);
   }
-  if let Ok(array) = v8::Local::<v8::Array>::try_from(origin) {
-    let x = js::index_u32(scope, array, 0)?;
-    let y = if array.length() > 1 {
-      js::index_u32(scope, array, 1)?
-    } else {
-      0
-    };
-    let z = if array.length() > 2 {
-      js::index_u32(scope, array, 2)?
-    } else {
-      0
-    };
-    return Ok(wgpu::Origin3d { x, y, z });
-  }
   let object = js::object(scope, origin)
     .ok_or_else(|| OpError::type_("The copy origin is invalid"))?;
+  let sequence = js::union_sequence(
+    scope,
+    object,
+    "The copy origin is invalid",
+    js::u32_value,
+  )?;
+  if let Some(axes) = sequence {
+    if axes.len() > 3 {
+      return Err(OpError::type_("The copy origin is invalid"));
+    }
+    let axis = |index: usize| axes.get(index).copied().unwrap_or(0);
+    return Ok(wgpu::Origin3d {
+      x: axis(0),
+      y: axis(1),
+      z: axis(2),
+    });
+  }
   Ok(wgpu::Origin3d {
     x: js::field_u32(scope, object, "x")?.unwrap_or(0),
     y: js::field_u32(scope, object, "y")?.unwrap_or(0),
@@ -4374,26 +4275,29 @@ pub(crate) fn copy_extent(
   scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
 ) -> Result<wgpu::Extent3d, OpError> {
-  if let Ok(array) = v8::Local::<v8::Array>::try_from(value) {
-    let width = js::index_u32(scope, array, 0)?;
-    let height = if array.length() > 1 {
-      js::index_u32(scope, array, 1)?
-    } else {
-      1
-    };
-    let depth = if array.length() > 2 {
-      js::index_u32(scope, array, 2)?
-    } else {
-      1
-    };
+  extent_3d(scope, value, "The copy size is invalid")
+}
+
+/// `GPUExtent3D`: one to three integers, or a dictionary with `width`.
+pub(crate) fn extent_3d(
+  scope: &mut v8::PinScope,
+  value: v8::Local<v8::Value>,
+  invalid: &'static str,
+) -> Result<wgpu::Extent3d, OpError> {
+  let object =
+    js::object(scope, value).ok_or_else(|| OpError::type_(invalid))?;
+  let sequence = js::union_sequence(scope, object, invalid, js::u32_value)?;
+  if let Some(axes) = sequence {
+    if !(1..=3).contains(&axes.len()) {
+      return Err(OpError::type_(invalid));
+    }
+    let axis = |index: usize| axes.get(index).copied().unwrap_or(1);
     return Ok(wgpu::Extent3d {
-      width,
-      height,
-      depth_or_array_layers: depth,
+      width: axis(0),
+      height: axis(1),
+      depth_or_array_layers: axis(2),
     });
   }
-  let object = js::object(scope, value)
-    .ok_or_else(|| OpError::type_("The copy size is invalid"))?;
   Ok(wgpu::Extent3d {
     width: js::required_u32(scope, object, "width")?,
     height: js::field_u32(scope, object, "height")?.unwrap_or(1),
@@ -4719,7 +4623,7 @@ fn bind_group(
   length: Option<u32>,
 ) -> Result<BoundGroup, OpError> {
   let offsets = match offsets {
-    Some(value) if !value.is_null_or_undefined() => {
+    Some(value) if !value.is_undefined() => {
       offset_list(scope, value, start, length)?
     }
     _ => Vec::new(),
@@ -4747,31 +4651,37 @@ fn bind_group(
   })
 }
 
+/// `sequence<GPUBufferDynamicOffset>`, or a `Uint32Array` with a range.
 fn offset_list(
   scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
   start: Option<u64>,
   length: Option<u32>,
 ) -> Result<Vec<u32>, OpError> {
-  let object = js::object(scope, value)
-    .ok_or_else(|| OpError::type_("Dynamic offsets must be a sequence"))?;
-  let total_value = js::get(scope, object, "length")?
-    .ok_or_else(|| OpError::type_("Dynamic offsets must be a sequence"))?;
-  let total =
-    yuzuko_core::modulo_u32(yuzuko_core::to_number(scope, total_value)?);
-  let start = start.unwrap_or(0);
-  if start > u64::from(total) {
+  if start.is_none() && length.is_none() {
+    return yuzuko_core::convert_sequence(
+      scope,
+      value,
+      "Dynamic offsets must be a sequence",
+      js::u32_value,
+    );
+  }
+  let (Some(start), Some(length)) = (start, length) else {
+    return Err(OpError::type_(
+      "A dynamic offset range requires a start and a length",
+    ));
+  };
+  let data = v8::Local::<v8::Uint32Array>::try_from(value).map_err(|_| {
+    OpError::type_("A dynamic offset range requires a Uint32Array")
+  })?;
+  let end = start.saturating_add(u64::from(length));
+  if end > data.length() as u64 {
     return Err(OpError::range("The dynamic offset range is out of range"));
   }
-  let start = u32::try_from(start)
-    .map_err(|_| OpError::range("The dynamic offset range is out of range"))?;
-  let length = length.unwrap_or(total.saturating_sub(start));
-  if start.saturating_add(length) > total {
-    return Err(OpError::range("The dynamic offset range is out of range"));
-  }
+  let object: v8::Local<v8::Object> = data.into();
   let mut offsets = Vec::with_capacity(length as usize);
-  for index in start..start + length {
-    let item = js::read_index(scope, object, index)?;
+  for index in start..end {
+    let item = js::read_index(scope, object, index as u32)?;
     offsets.push(js::u32_value(scope, item)?);
   }
   Ok(offsets)
@@ -4789,21 +4699,25 @@ pub fn command_buffers(
   scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
 ) -> Result<Vec<SubmittedCommand>, OpError> {
-  let array = v8::Local::<v8::Array>::try_from(value).map_err(|_| {
-    OpError::type_("submit requires a sequence of command buffers")
-  })?;
+  // Every item converts before the first command buffer is consumed.
+  let hosts = yuzuko_core::convert_sequence(
+    scope,
+    value,
+    "submit requires a sequence of command buffers",
+    |scope, value| {
+      v8::Local::<v8::Object>::try_from(value)
+        .ok()
+        .and_then(|object| unsafe {
+          yuzuko_core::op::host_ref::<GpuCommandBuffer>(scope, object)
+        })
+        .ok_or_else(|| {
+          OpError::type_("submit requires GPUCommandBuffer objects")
+        })
+    },
+  )?;
   let mut seen = Vec::<*const GpuCommandBuffer>::new();
   let mut commands = Vec::new();
-  for index in 0..array.length() {
-    let value = js::read_index(scope, array, index)?;
-    let object = v8::Local::<v8::Object>::try_from(value).map_err(|_| {
-      OpError::type_("submit requires GPUCommandBuffer objects")
-    })?;
-    let host =
-      unsafe { yuzuko_core::op::host_ref::<GpuCommandBuffer>(scope, object) }
-        .ok_or_else(|| {
-        OpError::type_("submit requires GPUCommandBuffer objects")
-      })?;
+  for host in hosts {
     let ptr = host.get() as *const GpuCommandBuffer;
     let device_id = host.get().device_id();
     if seen.contains(&ptr) {
