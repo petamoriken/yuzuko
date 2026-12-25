@@ -866,7 +866,8 @@ pub(crate) fn text_stream_from_file(
         let _ = close_stream(scope, id);
       }
       Ok(Err(_)) | Err(()) => {
-        let error = type_error(scope, "The blob could not be read");
+        let error =
+          crate::blob::not_readable(scope, "The blob could not be read");
         let _ = error_stream(scope, id, error);
       }
     },

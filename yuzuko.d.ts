@@ -6940,6 +6940,27 @@ declare namespace Yuzuko {
   function createSync(path: string | URL): FsFile;
 
   /**
+   * Returns a {@link File} for the regular file at `path` without reading it.
+   *
+   * `name` is the last component of `path`, and `type` comes from its
+   * extension. `size` and `lastModified` are the values at this call. A read
+   * of the `File` rejects with a `NotReadableError` {@link DOMException} once
+   * the file is removed, replaced, or changed. Read permission is checked by
+   * this call and not by later reads.
+   *
+   * @throws {@link TypeError} When `path` is not a string or a file URL.
+   * @throws {@link errors.NotCapable} When {@link permissions} does not grant
+   * read access to `path`.
+   * @throws {@link errors.NotFound} When nothing is at `path`.
+   * @throws {@link errors.IsADirectory} When `path` is a directory.
+   * @throws {@link errors.NotSupported} When `path` is not a regular file.
+   */
+  function file(path: string | URL): Promise<File>;
+
+  /** Synchronous {@link file}. It blocks the caller. */
+  function fileSync(path: string | URL): File;
+
+  /**
    * Reads `path` as bytes.
    *
    * @throws {@link TypeError} When `path` is not a string or a file URL.

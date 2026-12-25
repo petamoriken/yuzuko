@@ -156,6 +156,31 @@ pub(super) fn open_file(
   Ok(file)
 }
 
+/// Opens a regular file that a `File` object will name.
+pub(super) fn open_regular(path: &Path) -> Result<File, FsError> {
+  let file = match crate::user_file::open_without_blocking(path) {
+    Ok(file) => file,
+    Err(error) => {
+      // Windows refuses to open a directory. That is still `IsADirectory`.
+      if let Ok(meta) = fs::metadata(path)
+        && meta.is_dir()
+      {
+        return Err(FsError::directory());
+      }
+      return Err(FsError::io(error));
+    }
+  };
+  permit_opened(path, &file, true, false)?;
+  let meta = file.metadata().map_err(FsError::io)?;
+  if meta.is_dir() {
+    return Err(FsError::directory());
+  }
+  if !meta.is_file() {
+    return Err(FsError::not_supported("The path is not a regular file."));
+  }
+  Ok(file)
+}
+
 pub(super) fn read_bytes(path: &Path) -> Result<Vec<u8>, FsError> {
   let mut file = match File::open(path) {
     Ok(file) => file,

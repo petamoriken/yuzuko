@@ -364,15 +364,60 @@ impl std::fmt::Debug for BlobSource {
 
 #[derive(Clone)]
 enum FileSource {
+  /// Opened again by each read.
   Path(PathBuf),
-  #[cfg(feature = "fetch")]
+  /// One descriptor that every read uses.
+  #[cfg_attr(not(feature = "fetch"), allow(dead_code))]
   Opened(Arc<Mutex<std::fs::File>>),
+}
+
+/// The file as it was when the blob was made.
+#[derive(Clone, Copy)]
+pub(crate) struct Snapshot {
+  len: u64,
+  modified: Option<SystemTime>,
+  /// Which file a path named. `None` when it was not opened.
+  identity: Option<(u64, u64)>,
+}
+
+impl Snapshot {
+  pub(crate) fn new(meta: &std::fs::Metadata) -> Self {
+    Self {
+      len: meta.len(),
+      modified: meta.modified().ok(),
+      identity: None,
+    }
+  }
+
+  fn of(file: &std::fs::File) -> std::io::Result<Self> {
+    Ok(Self {
+      identity: Some(yuzuko_core::file_identity(file)?),
+      ..Self::new(&file.metadata()?)
+    })
+  }
+
+  fn check(&self, file: &std::fs::File) -> std::io::Result<()> {
+    let meta = file.metadata()?;
+    let same_file = match self.identity {
+      Some(identity) => yuzuko_core::file_identity(file)? == identity,
+      None => true,
+    };
+    if same_file
+      && meta.len() == self.len
+      && meta.modified().ok() == self.modified
+    {
+      Ok(())
+    } else {
+      Err(std::io::Error::other("the file changed"))
+    }
+  }
 }
 
 enum SourceInner {
   Chunks(Vec<bytes::Bytes>),
   File {
     source: FileSource,
+    snapshot: Snapshot,
     offset: u64,
     len: u64,
   },
@@ -394,19 +439,26 @@ impl BlobSource {
   }
 
   #[cfg_attr(not(feature = "fetch"), allow(dead_code))]
-  pub(crate) fn file(path: PathBuf, len: u64) -> Self {
-    Self::file_span(FileSource::Path(path), 0, len)
+  pub(crate) fn file(path: PathBuf, snapshot: Snapshot) -> Self {
+    Self::file_span(FileSource::Path(path), snapshot, 0, snapshot.len)
   }
 
-  #[cfg(feature = "fetch")]
-  pub(crate) fn opened(file: std::fs::File, len: u64) -> Self {
-    Self::file_span(FileSource::Opened(Arc::new(Mutex::new(file))), 0, len)
+  #[cfg_attr(not(feature = "fetch"), allow(dead_code))]
+  pub(crate) fn opened(file: std::fs::File, snapshot: Snapshot) -> Self {
+    let source = FileSource::Opened(Arc::new(Mutex::new(file)));
+    Self::file_span(source, snapshot, 0, snapshot.len)
   }
 
-  fn file_span(source: FileSource, offset: u64, len: u64) -> Self {
+  fn file_span(
+    source: FileSource,
+    snapshot: Snapshot,
+    offset: u64,
+    len: u64,
+  ) -> Self {
     Self {
       inner: Arc::new(SourceInner::File {
         source,
+        snapshot,
         offset,
         len,
       }),
@@ -462,18 +514,22 @@ impl BlobSource {
       SourceInner::Chunks(chunks) => Ok(slice_chunks(chunks, cursor, max)),
       SourceInner::File {
         source,
+        snapshot,
         offset,
         len,
       } => {
         let remain = (*len - cursor) as usize;
         let len = max.min(remain);
         match source {
-          FileSource::Path(path) => {
-            read_file(&mut std::fs::File::open(path)?, offset + cursor, len)
-          }
-          #[cfg(feature = "fetch")]
+          FileSource::Path(path) => read_file(
+            &mut yuzuko_core::open_without_blocking(path)?,
+            snapshot,
+            offset + cursor,
+            len,
+          ),
           FileSource::Opened(file) => read_file(
             &mut file.lock().unwrap_or_else(|p| p.into_inner()),
+            snapshot,
             offset + cursor,
             len,
           ),
@@ -502,9 +558,12 @@ impl BlobSource {
       return self.clone();
     }
     match &*self.inner {
-      SourceInner::File { source, offset, .. } => {
-        Self::file_span(source.clone(), offset + start, len)
-      }
+      SourceInner::File {
+        source,
+        snapshot,
+        offset,
+        ..
+      } => Self::file_span(source.clone(), *snapshot, offset + start, len),
       SourceInner::Chunks(chunks) => Self {
         inner: Arc::new(SourceInner::Chunks(slice_chunk_list(
           chunks, start, end,
@@ -580,19 +639,36 @@ fn slice_chunk_list(
 
 pub(crate) fn failure_for_read(
   _error: std::io::Error,
-  fallback: &str,
+  message: &str,
 ) -> OpError {
-  OpError::type_(fallback)
+  OpError::dom("NotReadableError", message)
+}
+
+/// The exception a promise or a stream reports for bytes that cannot be read.
+pub(crate) fn not_readable<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  message: &str,
+) -> v8::Local<'s, v8::Value> {
+  match yuzuko_core::op::new_dom_exception(scope, "NotReadableError", message) {
+    Some(error) => error.into(),
+    None => {
+      let message = v8::String::new(scope, message).unwrap();
+      v8::Exception::error(scope, message)
+    }
+  }
 }
 
 fn read_file(
   file: &mut std::fs::File,
+  snapshot: &Snapshot,
   offset: u64,
   len: usize,
 ) -> std::io::Result<bytes::Bytes> {
   file.seek(std::io::SeekFrom::Start(offset))?;
   let mut buf = vec![0u8; len];
   file.read_exact(&mut buf)?;
+  // Checked after the read, so a change that arrives during it is seen.
+  snapshot.check(file)?;
   Ok(bytes::Bytes::from(buf))
 }
 
@@ -642,9 +718,9 @@ impl Blob {
 
   /// Restore a type that was already stored. Structured clone writes the
   /// current `type` and must not parse it again.
-  fn from_stored(bytes: Vec<u8>, mime: String) -> Self {
+  fn from_stored(source: BlobSource, mime: String) -> Self {
     Self {
-      source: BlobSource::from_vec(bytes),
+      source,
       wire_type: mime.clone(),
       mime,
     }
@@ -895,20 +971,43 @@ pub fn file_from_path<'s>(
     .map(|name| name.to_string_lossy().into_owned())
     .unwrap_or_default();
   let meta = std::fs::metadata(path).ok();
-  let directory = meta.as_ref().is_some_and(|meta| meta.is_dir());
-  let len = if directory {
-    0
-  } else {
-    meta.as_ref().map(|meta| meta.len()).unwrap_or(0)
-  };
   let modified = meta.as_ref().map(modified_ms).unwrap_or_else(unix_now_ms);
-  let source = BlobSource::file(path.to_path_buf(), len);
+  let regular = meta.as_ref().filter(|meta| meta.is_file());
+  let source = match regular {
+    Some(meta) => {
+      let snapshot = yuzuko_core::open_without_blocking(path)
+        .and_then(|file| Snapshot::of(&file))
+        .unwrap_or_else(|_| Snapshot::new(meta));
+      BlobSource::file(path.to_path_buf(), snapshot)
+    }
+    None => BlobSource::from_vec(Vec::new()),
+  };
   let file = File {
     base: Blob::from_source(source, path_media_type(path)),
     name,
     last_modified: modified,
   };
   unsafe { yuzuko_core::op::wrap_instance(scope, file) }
+}
+
+/// `Yuzuko.file`: the `File` of a regular file that `path` was opened as.
+fn file_from_open<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  path: &Path,
+  opened: &std::fs::File,
+) -> std::io::Result<v8::Local<'s, v8::Object>> {
+  let name = path
+    .file_name()
+    .map(|name| name.to_string_lossy().into_owned())
+    .unwrap_or_default();
+  let modified = modified_ms(&opened.metadata()?);
+  let source = BlobSource::file(path.to_path_buf(), Snapshot::of(opened)?);
+  let file = File {
+    base: Blob::from_source(source, path_media_type(path)),
+    name,
+    last_modified: modified,
+  };
+  Ok(unsafe { yuzuko_core::op::wrap_instance(scope, file) })
 }
 
 /// Media type for a dropped path. Unknown extensions and directories are `""`.
@@ -959,6 +1058,7 @@ fn modified_ms(meta: &std::fs::Metadata) -> f64 {
 pub fn install(scope: &mut v8::PinScope) {
   Blob::install(scope);
   File::install(scope);
+  yuzuko_core::set_file_object_factory(file_from_open);
   // Survives `delete globalThis.Blob`. A worklet context never installs these.
   yuzuko_core::mark_blob_realm(scope);
 }
@@ -966,6 +1066,8 @@ pub fn install(scope: &mut v8::PinScope) {
 /// Host clone tags shared with `DOMException` (`3`).
 const TAG_BLOB: u32 = 1;
 const TAG_FILE: u32 = 2;
+
+static PARKED: yuzuko_core::Parked<BlobSource> = yuzuko_core::Parked::new();
 
 pub(crate) fn register_clone() {
   yuzuko_core::add_host_clone(write_blob_clone, read_blob_clone);
@@ -977,48 +1079,37 @@ fn write_blob_clone(
   helper: &dyn v8::ValueSerializerHelper,
 ) -> yuzuko_core::WriteResult {
   // `object` is the live host value V8 asked us to serialize.
-  let file = if let Some(file) = unsafe { host_ref::<File>(scope, object) } {
-    let name = file.get().name.clone();
-    let modified = file.get().last_modified;
-    match file.get().base.snapshot() {
-      Ok((bytes, mime)) => Some((bytes, mime, name, modified)),
-      Err(_) => {
-        yuzuko_core::reject_clone(scope);
-        return yuzuko_core::WriteResult::Failed;
-      }
-    }
-  } else {
-    None
-  };
-  if let Some((bytes, mime, name, modified)) = file {
+  if let Some(file) = unsafe { host_ref::<File>(scope, object) } {
+    let file = file.get();
     helper.write_uint32(TAG_FILE);
-    yuzuko_core::write_bytes(helper, &bytes);
-    if !yuzuko_core::write_text(helper, &mime)
-      || !yuzuko_core::write_text(helper, &name)
+    if !write_blob_parts(helper, &file.base)
+      || !yuzuko_core::write_text(helper, &file.name)
     {
       yuzuko_core::reject_clone(scope);
       return yuzuko_core::WriteResult::Failed;
     }
-    helper.write_double(modified);
+    helper.write_double(file.last_modified);
     return yuzuko_core::WriteResult::Wrote;
   }
   let Some(blob) = (unsafe { host_ref::<Blob>(scope, object) }) else {
     return yuzuko_core::WriteResult::Skip;
   };
-  let (bytes, mime) = match blob.get().snapshot() {
-    Ok(parts) => parts,
-    Err(_) => {
-      yuzuko_core::reject_clone(scope);
-      return yuzuko_core::WriteResult::Failed;
-    }
-  };
   helper.write_uint32(TAG_BLOB);
-  yuzuko_core::write_bytes(helper, &bytes);
-  if !yuzuko_core::write_text(helper, &mime) {
+  if !write_blob_parts(helper, blob.get()) {
     yuzuko_core::reject_clone(scope);
     return yuzuko_core::WriteResult::Failed;
   }
   yuzuko_core::WriteResult::Wrote
+}
+
+/// Parks the unread bytes for the reader. A blob is immutable, so the copy
+/// shares them, and a file is not read.
+fn write_blob_parts(
+  helper: &dyn v8::ValueSerializerHelper,
+  blob: &Blob,
+) -> bool {
+  helper.write_uint64(PARKED.park(blob, blob.source.clone()));
+  yuzuko_core::write_text(helper, &blob.mime)
 }
 
 fn read_blob_clone(
@@ -1037,7 +1128,7 @@ fn read_cloned_blob(
   scope: &mut v8::PinScope,
   helper: &dyn v8::ValueDeserializerHelper,
 ) -> yuzuko_core::ReadResult {
-  let Some((bytes, mime)) = read_blob_parts(helper) else {
+  let Some((source, mime)) = read_blob_parts(helper) else {
     yuzuko_core::reject_clone(scope);
     return yuzuko_core::ReadResult::Failed;
   };
@@ -1049,7 +1140,7 @@ fn read_cloned_blob(
     return yuzuko_core::ReadResult::Failed;
   }
   let object = unsafe {
-    yuzuko_core::op::wrap_instance(scope, Blob::from_stored(bytes, mime))
+    yuzuko_core::op::wrap_instance(scope, Blob::from_stored(source, mime))
   };
   yuzuko_core::ReadResult::Done(v8::Global::new(scope, object))
 }
@@ -1058,7 +1149,7 @@ fn read_cloned_file(
   scope: &mut v8::PinScope,
   helper: &dyn v8::ValueDeserializerHelper,
 ) -> yuzuko_core::ReadResult {
-  let Some((bytes, mime)) = read_blob_parts(helper) else {
+  let Some((source, mime)) = read_blob_parts(helper) else {
     yuzuko_core::reject_clone(scope);
     return yuzuko_core::ReadResult::Failed;
   };
@@ -1079,7 +1170,7 @@ fn read_cloned_file(
     yuzuko_core::op::wrap_instance(
       scope,
       File {
-        base: Blob::from_stored(bytes, mime),
+        base: Blob::from_stored(source, mime),
         name,
         last_modified,
       },
@@ -1090,10 +1181,13 @@ fn read_cloned_file(
 
 fn read_blob_parts(
   helper: &dyn v8::ValueDeserializerHelper,
-) -> Option<(Vec<u8>, String)> {
-  let bytes = yuzuko_core::read_bytes(helper)?;
+) -> Option<(BlobSource, String)> {
+  let mut id = 0;
+  if !helper.read_uint64(&mut id) {
+    return None;
+  }
   let mime = yuzuko_core::read_text(helper)?;
-  Some((bytes, mime))
+  Some((PARKED.recall(id)?, mime))
 }
 
 #[derive(Clone, Copy)]
@@ -1310,9 +1404,7 @@ fn read_off_thread(
     move |scope, resolver, result| match result {
       Ok(Ok(bytes)) => settle_read(scope, resolver, bytes, kind),
       Ok(Err(_)) | Err(()) => {
-        let message =
-          v8::String::new(scope, "The blob could not be read").unwrap();
-        let error = v8::Exception::type_error(scope, message);
+        let error = not_readable(scope, "The blob could not be read");
         resolver.reject(scope, error);
       }
     },
@@ -1545,7 +1637,9 @@ mod source_tests {
       .join(format!("yuzuko-opened-{}", std::process::id()));
     let moved = path.with_extension("moved");
     std::fs::write(&path, b"abcd").unwrap();
-    let blob = BlobSource::opened(std::fs::File::open(&path).unwrap(), 4);
+    let file = std::fs::File::open(&path).unwrap();
+    let snapshot = super::Snapshot::of(&file).unwrap();
+    let blob = BlobSource::opened(file, snapshot);
     std::fs::rename(&path, &moved).unwrap();
     std::fs::write(&path, b"1234").unwrap();
     assert_eq!(blob.slice(1, 3).read_all().unwrap(), b"bc");
@@ -1559,7 +1653,9 @@ mod source_tests {
     let path = std::env::temp_dir().join("yuzuko-blob-source-test");
     let bytes = vec![7u8; 70_000];
     std::fs::write(&path, &bytes).unwrap();
-    let source = BlobSource::file(path.clone(), bytes.len() as u64);
+    let file = std::fs::File::open(&path).unwrap();
+    let snapshot = super::Snapshot::of(&file).unwrap();
+    let source = BlobSource::file(path.clone(), snapshot);
     assert_eq!(source.size(), bytes.len() as u64);
     let first = source.read_next(0, 64 * 1024).unwrap().unwrap();
     assert_eq!(first.len(), 64 * 1024);

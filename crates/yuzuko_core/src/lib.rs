@@ -32,6 +32,7 @@ pub mod resource_timing;
 mod runtime;
 mod sys;
 pub mod telemetry;
+mod user_file;
 mod watch;
 mod webidl;
 mod worker;
@@ -139,6 +140,9 @@ pub use runtime::{
   status_of, wait_for_tasks,
 };
 pub use sys::process::{set_args, with_env};
+pub use user_file::{
+  FileObjectFn, file_identity, open_without_blocking, set_file_object_factory,
+};
 pub use watch::reach::walk_objects;
 pub use webidl::{
   install_indexed_iterator, install_readonly_string_set,

@@ -67,7 +67,8 @@ fn read_chunk(id: u64, source: BlobSource, cursor: u64) {
         }
         Ok((_, Ok(None))) => byte_stream::finish(scope, id),
         Ok((_, Err(_))) | Err(()) => {
-          let error = super::type_error(scope, "The blob could not be read");
+          let error =
+            crate::blob::not_readable(scope, "The blob could not be read");
           byte_stream::fail(scope, id, error);
         }
       }
@@ -123,7 +124,8 @@ pub(super) fn read_whole(
           resolver.resolve(scope, view.into());
         }
         Ok(Err(_)) | Err(()) => {
-          let error = super::type_error(scope, "The body could not be read");
+          let error =
+            crate::blob::not_readable(scope, "The body could not be read");
           byte_stream::fail(scope, id, error);
           resolver.reject(scope, error);
         }

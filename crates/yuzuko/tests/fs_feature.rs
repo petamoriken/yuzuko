@@ -35,6 +35,21 @@ fn types() -> String {
 
 #[cfg(feature = "fs")]
 #[test]
+fn a_file_object_from_a_path() {
+  let output = Command::new(env!("CARGO_BIN_EXE_yuzuko"))
+    .current_dir(workspace())
+    .args(["test", "-A", "tests/fs/file_test.ts"])
+    .output()
+    .expect("yuzuko runs");
+  assert!(
+    output.status.success(),
+    "{}{}",
+    String::from_utf8_lossy(&output.stdout),
+    String::from_utf8_lossy(&output.stderr)
+  );
+}
+
+#[test]
 fn fs_feature_installs_the_file_system() {
   assert_eq!(
     types(),

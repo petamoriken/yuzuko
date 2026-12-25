@@ -865,9 +865,8 @@ fn read_for_cache(
         resolver.resolve(scope, view.into());
       }
       Ok(Err(_)) | Err(()) => {
-        let message =
-          v8::String::new(scope, "The body could not be read").unwrap();
-        let error = v8::Exception::type_error(scope, message);
+        let error =
+          crate::blob::not_readable(scope, "The body could not be read");
         resolver.reject(scope, error);
       }
     },
@@ -2171,7 +2170,7 @@ fn spawn_file<'s>(
       .metadata()
       .map_err(|_| Reject::Type("The file could not be read".into()))?;
     Ok(Loaded::new(
-      crate::blob::BlobSource::opened(file, meta.len()),
+      crate::blob::BlobSource::opened(file, crate::blob::Snapshot::new(&meta)),
       mime,
       href,
     ))

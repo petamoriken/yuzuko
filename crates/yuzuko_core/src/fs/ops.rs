@@ -17,6 +17,8 @@ pub(super) fn define(scope: &mut v8::PinScope) {
   define_fn(scope, yuzuko, "openSync", 1, open_sync);
   define_fn(scope, yuzuko, "create", 1, create);
   define_fn(scope, yuzuko, "createSync", 1, create_sync);
+  define_fn(scope, yuzuko, "file", 1, file);
+  define_fn(scope, yuzuko, "fileSync", 1, file_sync);
   define_fn(scope, yuzuko, "readFile", 1, read_file);
   define_fn(scope, yuzuko, "readFileSync", 1, read_file_sync);
   define_fn(scope, yuzuko, "readTextFile", 1, read_text_file);
@@ -320,6 +322,46 @@ fn create_sync_op(
   let path = create_args(scope, args)?;
   let file = ready(scope, io::open_file(&path, OpenFlags::create_file()))?;
   Ok(New(FsFile::from_std(file)))
+}
+
+fn file_object<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  path: &std::path::Path,
+  file: &std::fs::File,
+) -> Result<v8::Local<'s, v8::Object>, super::Error> {
+  let factory =
+    crate::user_file::file_object_factory().ok_or_else(super::Error::failed)?;
+  factory(scope, path, file).map_err(super::Error::io)
+}
+
+callback!(file, file_op);
+fn file_op(
+  scope: &mut v8::PinScope,
+  args: &v8::FunctionCallbackArguments,
+) -> Result<Js, OpError> {
+  let path = read_path(scope, args)?;
+  settle!(
+    scope,
+    move || io::open_regular(&path).map(|file| (path, file)),
+    |scope, resolver, result| {
+      complete(scope, resolver, result, |scope, opened| {
+        let (path, file): (std::path::PathBuf, std::fs::File) = opened;
+        file_object(scope, &path, &file).map(Into::into)
+      })
+    }
+  )
+}
+
+callback!(file_sync, file_sync_op);
+fn file_sync_op(
+  scope: &mut v8::PinScope,
+  args: &v8::FunctionCallbackArguments,
+) -> Result<Js, OpError> {
+  let path = read_path(scope, args)?;
+  let file = ready(scope, io::open_regular(&path))?;
+  let object = file_object(scope, &path, &file);
+  let object: v8::Local<v8::Value> = ready(scope, object)?.into();
+  Ok(Js(v8::Global::new(scope, object)))
 }
 
 callback!(read_file, read_file_op);

@@ -1792,7 +1792,7 @@ The limits are 16384 pixels on the longer edge and 100 million pixels in total. 
 
 ### File-backed bodies
 
-The body of a `file:` response, and a dropped or pasted `File`, stay on disk until something reads them. A `Blob`, `FormData`, `Request`, or `Response` made from such a file does not read it when it is made. The file is read without blocking the event loop.
+The body of a `file:` response, a `File` from `Yuzuko.file`, and a dropped or pasted `File` stay on disk until something reads them. A `Blob`, `FormData`, `Request`, or `Response` made from such a file does not read it when it is made. The file is read without blocking the event loop.
 
 - `text()`, `arrayBuffer()`, `bytes()`, and the other body methods resolve after the read.
 - `stream()` and `body` read at most 65536 bytes each time the stream is pulled.
@@ -1801,12 +1801,22 @@ The body of a `file:` response, and a dropped or pasted `File`, stay on disk unt
 - `fetch`, asynchronous `XMLHttpRequest`, and `Cache.put` read the body in the background.
 - `WebSocket.send` counts the size in `bufferedAmount` at once and sends the messages in call order.
 
-A file that cannot be read rejects the method or errors the stream with `TypeError`. `FileReader` dispatches `error` with `NotReadableError`, then `loadend`. `fetch` rejects, and a `WebSocket` whose message cannot be read fails the connection.
+#### Snapshot state
+
+A file-backed `Blob` records the size and modification time of its file when it is made. A `File` from a path also records which file the path named, and a read opens the path again. The `file:` response instead reads the descriptor it keeps.
+
+A read fails when the file is gone, or when its identity, size, or modification time differs from the record. A rewrite that keeps the size and falls within the resolution of the modification time is not detected. A `Blob` of size 0 reads as empty without opening the file.
+
+#### Read failures
+
+A file that cannot be read rejects the method or errors the stream with `NotReadableError`. `FileReader` dispatches `error` with `NotReadableError`, then `loadend`. `fetch` rejects, and a `WebSocket` whose message cannot be read fails the connection.
 
 - `createImageBitmap` reads the file in the background and rejects `NotReadableError` when it cannot be read.
 - A `ClipboardItem` keeps the file unread. `getType` and `write` read it in the background and reject `NotReadableError` when it cannot be read. A `write` or `writeText` called during that read keeps its own data on the clipboard.
 
-`structuredClone`, `postMessage`, `FileReaderSync`, and synchronous `XMLHttpRequest` read the file inside the call.
+`FileReaderSync` and synchronous `XMLHttpRequest` read the file inside the call.
+
+`structuredClone` and `postMessage` do not read the bytes of a `Blob` or `File`. The copy, including one in a dedicated worker, refers to the same bytes and the same snapshot state.
 
 `http:` and `https:` follow redirects. Each hop is checked with the same permission before the next connection, and a denied hop rejects the fetch with `NotCapable`.
 
@@ -4691,6 +4701,18 @@ The functions are `open`, `create`, `readFile`, `readTextFile`, `writeFile`, `wr
 Whence must be exactly 0, 1, or 2. Any other value, including a non-finite one, throws `whence must be 0, 1, or 2.` The offset must be a finite integer.
 
 A non-finite offset throws `The seek offset must be a finite number.` A non-integer throws `The seek offset must be an integer.` A negative offset from the start throws `A seek from the start cannot be negative.` Current and end allow a negative offset. The returned position is a number and can be above 2^53.
+
+### Files as File objects
+
+`Yuzuko.file(path)` and `Yuzuko.fileSync(path)` return a `File` for a regular file without reading it. They are installed with `fs` on the main realm and in a dedicated worker. `path` is a string or a `file:` URL, as for `open`.
+
+- `name` is the last component of the path.
+- `type` comes from the extension, and is `""` when the extension is not recognized.
+- `size` and `lastModified` are the values when the `File` is made.
+
+The call requires `read` permission, and later reads of the `File` are not checked again. A relative path is resolved when the call is made, so `chdir` does not change which file is read. The `File` holds no open descriptor.
+
+A missing path throws `NotFound`, a directory throws `IsADirectory`, and any other path that is not a regular file throws `NotSupported`. A later read follows File-backed bodies.
 
 ### Standard stream handles
 

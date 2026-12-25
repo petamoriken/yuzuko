@@ -1262,7 +1262,8 @@ IME is disabled by default. `setImeAllowed` and `setCompositionCaret` are `Windo
 - `redirect: "manual"` returns the redirect response with its status and headers.
 - `Response.type` for `fetch` and `new Response()` is `"default"`.
 - A `file:` body is not read until it is pulled.
-- A file that cannot be read rejects a `Blob` or body method with `TypeError`, not `NotReadableError`.
+- A file-backed `Blob` detects a change by the identity, size, and modification time of the file. A rewrite within the resolution of the modification time that keeps the size is read.
+- A file-backed `Blob` of size 0 reads as empty without opening the file.
 - `Blob.textStream()` of a file delivers one chunk after the whole file is read.
 - A `Blob` keeps shared chunks or a file span and does not concatenate them until `text()`, `arrayBuffer()`, `bytes()`, or a blob URL snapshot.
 - `https:` negotiates HTTP/2 by ALPN and also offers HTTP/1.1.
