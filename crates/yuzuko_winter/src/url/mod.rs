@@ -224,8 +224,7 @@ impl Url {
       .as_ref()
       .and_then(|reference| traced_local(scope, reference))
     {
-      let value: v8::Local<v8::Value> = existing.into();
-      return Js(v8::Global::new(scope, value));
+      return Js::new(scope, existing);
     }
     let params = UrlSearchParams {
       pairs: RefCell::new(Vec::new()),
@@ -233,8 +232,7 @@ impl Url {
     };
     let object = unsafe { yuzuko_core::op::wrap_instance(scope, params) };
     *self.params.borrow_mut() = Some(traced(scope, object));
-    let value: v8::Local<v8::Value> = object.into();
-    Js(v8::Global::new(scope, value))
+    Js::new(scope, object)
   }
 
   #[rename("toString")]
@@ -872,6 +870,5 @@ fn iterator_object(
       },
     )
   };
-  let value: v8::Local<v8::Value> = iter.into();
-  Js(v8::Global::new(scope, value))
+  Js::new(scope, iter)
 }

@@ -81,8 +81,7 @@ impl Navigator {
   fn languages(&self, scope: &mut v8::PinScope) -> Js {
     let _ = self;
     let array = yuzuko_core::languages_array(scope);
-    let value: v8::Local<v8::Value> = array.into();
-    Js(v8::Global::new(scope, value))
+    Js::new(scope, array)
   }
 
   #[getter]

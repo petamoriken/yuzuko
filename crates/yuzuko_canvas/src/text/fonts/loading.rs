@@ -69,10 +69,10 @@ pub(super) fn ready(scope: &mut v8::PinScope) -> Js {
     let resolver = v8::PromiseResolver::new(scope).unwrap();
     let promise = resolver.get_promise(scope);
     resolver.resolve(scope, v8::undefined(scope).into());
-    return promise_js(scope, promise);
+    return Js::new(scope, promise);
   };
   let promise = v8::Local::new(scope, stored);
-  promise_js(scope, promise)
+  Js::new(scope, promise)
 }
 
 pub(super) fn check(
@@ -115,7 +115,7 @@ pub(super) fn load(
     .build(scope)
     .unwrap();
   queue_microtask(scope, callback);
-  promise_js(scope, promise)
+  Js::new(scope, promise)
 }
 
 pub(super) fn note_loading(
@@ -364,11 +364,6 @@ fn take_wait(
 ) -> Option<v8::Global<v8::PromiseResolver>> {
   let id = args.data().number_value(scope).unwrap_or(0.0).max(0.0) as u64;
   WAITING.with(|slot| slot.borrow_mut().remove(&id))
-}
-
-fn promise_js(scope: &mut v8::PinScope, promise: v8::Local<v8::Promise>) -> Js {
-  let value: v8::Local<v8::Value> = promise.into();
-  Js(v8::Global::new(scope, value))
 }
 
 fn reject_syntax(

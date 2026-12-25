@@ -8,6 +8,7 @@ use yuzuko_core::op::{
   Js, New, OpError, host_ref, new_dom_exception, traced, traced_local,
   wrap_instance,
 };
+use yuzuko_core::{define_data, define_data_number, define_data_string};
 use yuzuko_dom::EventTarget;
 use yuzuko_image::{FramePixels, Raster};
 use yuzuko_macros::op;
@@ -375,8 +376,7 @@ impl VideoColorSpace {
       v8::String::new(scope, "fullRange").unwrap().into(),
       full_range,
     );
-    let value: v8::Local<v8::Value> = object.into();
-    Js(v8::Global::new(scope, value))
+    Js::new(scope, object)
   }
 }
 
@@ -464,11 +464,7 @@ fn put_color_string(
       .into(),
     None => v8::null(scope).into(),
   };
-  let _ = object.create_data_property(
-    scope,
-    v8::String::new(scope, name).unwrap().into(),
-    js,
-  );
+  define_data(scope, object, name, js);
 }
 
 pub struct EncodedVideoChunk {
@@ -628,8 +624,8 @@ pub struct VideoDecoder {
 unsafe impl v8::cppgc::GarbageCollected for VideoDecoder {
   fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
     v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-    trace_fn(&self.output, visitor);
-    trace_fn(&self.error, visitor);
+    yuzuko_core::op::trace_slot(&self.output, visitor);
+    yuzuko_core::op::trace_slot(&self.error, visitor);
     if let Ok(flushes) = self.flushes.try_borrow() {
       for flush in flushes.iter() {
         visitor.trace(&flush.resolver);
@@ -838,8 +834,7 @@ impl VideoDecoder {
     });
     self.queue.borrow_mut().push_back(VideoControl::Flush(id));
     self.schedule(scope, this);
-    let promise: v8::Local<v8::Value> = promise.into();
-    Ok(Js(v8::Global::new(scope, promise)))
+    Ok(Js::new(scope, promise))
   }
 
   fn reset(
@@ -965,7 +960,7 @@ impl VideoDecoder {
     self.pending.borrow_mut().clear();
     if let Ok(error) = dom_value(scope, "AbortError", "The flush was aborted") {
       for wait in waits {
-        reject_resolver(scope, wait.resolver, error);
+        yuzuko_core::op::reject_traced(scope, wait.resolver, error);
       }
     }
     if queued > 0 {
@@ -1268,7 +1263,7 @@ impl VideoDecoder {
     }
     let error_local = v8::Local::new(scope, &error);
     for wait in waits {
-      reject_resolver(scope, wait.resolver, error_local);
+      yuzuko_core::op::reject_traced(scope, wait.resolver, error_local);
     }
     if queued > 0
       && let Some(this) = this
@@ -1624,8 +1619,8 @@ pub struct AudioDecoder {
 unsafe impl v8::cppgc::GarbageCollected for AudioDecoder {
   fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
     v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-    trace_fn(&self.output, visitor);
-    trace_fn(&self.error, visitor);
+    yuzuko_core::op::trace_slot(&self.output, visitor);
+    yuzuko_core::op::trace_slot(&self.error, visitor);
     if let Ok(flushes) = self.flushes.try_borrow() {
       for flush in flushes.iter() {
         visitor.trace(&flush.resolver);
@@ -1780,8 +1775,7 @@ impl AudioDecoder {
     });
     self.queue.borrow_mut().push_back(AudioControl::Flush(id));
     self.schedule(scope, this);
-    let promise: v8::Local<v8::Value> = promise.into();
-    Ok(Js(v8::Global::new(scope, promise)))
+    Ok(Js::new(scope, promise))
   }
 
   fn reset(
@@ -1928,7 +1922,7 @@ impl AudioDecoder {
     self.queue_size.set(0);
     if let Ok(error) = dom_value(scope, "AbortError", "The flush was aborted") {
       for wait in waits {
-        reject_resolver(scope, wait.resolver, error);
+        yuzuko_core::op::reject_traced(scope, wait.resolver, error);
       }
     }
     if queued > 0 {
@@ -2231,7 +2225,7 @@ impl AudioDecoder {
     }
     let error_local = v8::Local::new(scope, &error);
     for wait in waits {
-      reject_resolver(scope, wait.resolver, error_local);
+      yuzuko_core::op::reject_traced(scope, wait.resolver, error_local);
     }
     if queued > 0
       && let Some(this) = this
@@ -2896,41 +2890,32 @@ fn callback<'s>(
   traced_local(scope, reference)
 }
 
-fn trace_fn(
-  slot: &RefCell<Option<v8::TracedReference<v8::Function>>>,
-  visitor: &mut v8::cppgc::Visitor,
-) {
-  if let Ok(slot) = slot.try_borrow() {
-    visitor.trace(&*slot);
-  }
-}
-
 fn video_support_object<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   checked: &VideoChecked,
 ) -> v8::Local<'s, v8::Object> {
   let object = v8::Object::new(scope);
-  set_string(scope, object, "codec", &checked.codec);
+  define_data_string(scope, object, "codec", &checked.codec);
   if let Some(bytes) = &checked.description {
     set_bytes(scope, object, "description", bytes);
   }
   if let Some(width) = checked.width {
-    set_number(scope, object, "codedWidth", f64::from(width));
+    define_data_number(scope, object, "codedWidth", f64::from(width));
   }
   if let Some(height) = checked.height {
-    set_number(scope, object, "codedHeight", f64::from(height));
+    define_data_number(scope, object, "codedHeight", f64::from(height));
   }
   if let Some(width) = checked.display_width {
-    set_number(scope, object, "displayAspectWidth", f64::from(width));
+    define_data_number(scope, object, "displayAspectWidth", f64::from(width));
   }
   if let Some(height) = checked.display_height {
-    set_number(scope, object, "displayAspectHeight", f64::from(height));
+    define_data_number(scope, object, "displayAspectHeight", f64::from(height));
   }
   if let Some(hint) = &checked.acceleration {
-    set_string(scope, object, "hardwareAcceleration", hint);
+    define_data_string(scope, object, "hardwareAcceleration", hint);
   }
-  set_number(scope, object, "rotation", f64::from(checked.rotation));
-  set_value(
+  define_data_number(scope, object, "rotation", f64::from(checked.rotation));
+  define_data(
     scope,
     object,
     "flip",
@@ -2942,7 +2927,7 @@ fn video_support_object<'s>(
     put_color_string(scope, space, "transfer", &color.transfer);
     put_color_string(scope, space, "matrix", &color.matrix);
     put_color_bool(scope, space, "fullRange", color.full_range);
-    set_value(scope, object, "colorSpace", space.into());
+    define_data(scope, object, "colorSpace", space.into());
   }
   object
 }
@@ -2957,10 +2942,7 @@ fn put_color_bool(
     Some(flag) => v8::Boolean::new(scope, flag).into(),
     None => v8::null(scope).into(),
   };
-  let Some(key) = v8::String::new(scope, name) else {
-    return;
-  };
-  let _ = object.create_data_property(scope, key.into(), js);
+  define_data(scope, object, name, js);
 }
 
 fn audio_support_object<'s>(
@@ -2968,9 +2950,9 @@ fn audio_support_object<'s>(
   checked: &AudioChecked,
 ) -> v8::Local<'s, v8::Object> {
   let object = v8::Object::new(scope);
-  set_string(scope, object, "codec", &checked.codec);
-  set_number(scope, object, "sampleRate", f64::from(checked.rate));
-  set_number(
+  define_data_string(scope, object, "codec", &checked.codec);
+  define_data_number(scope, object, "sampleRate", f64::from(checked.rate));
+  define_data_number(
     scope,
     object,
     "numberOfChannels",
@@ -2992,8 +2974,8 @@ fn resolve_support(
   };
   let object = v8::Object::new(scope);
   let flag: v8::Local<v8::Value> = v8::Boolean::new(scope, supported).into();
-  set_value(scope, object, "supported", flag);
-  set_value(scope, object, "config", config.into());
+  define_data(scope, object, "supported", flag);
+  define_data(scope, object, "config", config.into());
   resolver.resolve(scope, object.into());
   let promise: v8::Local<v8::Value> = resolver.get_promise(scope).into();
   Js(v8::Global::new(scope, promise))
@@ -3021,28 +3003,6 @@ fn support_error<'s>(
   )
 }
 
-fn set_string(
-  scope: &mut v8::PinScope,
-  object: v8::Local<v8::Object>,
-  name: &str,
-  value: &str,
-) {
-  let Some(text) = v8::String::new(scope, value) else {
-    return;
-  };
-  set_value(scope, object, name, text.into());
-}
-
-fn set_number(
-  scope: &mut v8::PinScope,
-  object: v8::Local<v8::Object>,
-  name: &str,
-  value: f64,
-) {
-  let number: v8::Local<v8::Value> = v8::Number::new(scope, value).into();
-  set_value(scope, object, name, number);
-}
-
 fn set_bytes(
   scope: &mut v8::PinScope,
   object: v8::Local<v8::Object>,
@@ -3050,19 +3010,7 @@ fn set_bytes(
   bytes: &[u8],
 ) {
   let buffer = array_buffer(scope, bytes.to_vec());
-  set_value(scope, object, name, buffer.into());
-}
-
-fn set_value(
-  scope: &mut v8::PinScope,
-  object: v8::Local<v8::Object>,
-  name: &str,
-  value: v8::Local<v8::Value>,
-) {
-  let Some(key) = v8::String::new(scope, name) else {
-    return;
-  };
-  let _ = object.create_data_property(scope, key.into(), value);
+  define_data(scope, object, name, buffer.into());
 }
 
 struct Delivery {
@@ -3169,22 +3117,7 @@ fn rejected_promise(
   };
   let promise = resolver.get_promise(scope);
   resolver.reject(scope, error);
-  let promise: v8::Local<v8::Value> = promise.into();
-  Ok(Js(v8::Global::new(scope, promise)))
-}
-
-fn reject_resolver(
-  scope: &mut v8::PinScope,
-  reference: v8::TracedReference<v8::PromiseResolver>,
-  value: v8::Local<v8::Value>,
-) {
-  let Some(resolver) = traced_local(scope, &reference) else {
-    return;
-  };
-  let resolver = yuzuko_core::op::root(scope, resolver);
-  let value = yuzuko_core::op::root(scope, value);
-  v8::tc_scope!(let scope, scope);
-  resolver.reject(scope, value);
+  Ok(Js::new(scope, promise))
 }
 
 fn rejected_state(

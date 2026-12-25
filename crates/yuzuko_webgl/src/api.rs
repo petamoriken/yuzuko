@@ -2148,8 +2148,8 @@ pub(crate) fn get_context(
   let (width, height) = canvas.bitmap();
   let mut engine = match Engine::create(
     version,
-    host::stored_dimension(width),
-    host::stored_dimension(height),
+    yuzuko_window::stored_dimension(width),
+    yuzuko_window::stored_dimension(height),
     Attrs {
       alpha: requested.alpha,
       depth: requested.depth,
@@ -2167,8 +2167,7 @@ pub(crate) fn get_context(
   let this = v8::Local::new(scope, &this);
   let object = wrap_context(scope, version, canvas.id(), this);
   canvas.store_context(scope, kind, object);
-  let value: v8::Local<v8::Value> = object.into();
-  Ok(Js(v8::Global::new(scope, value)))
+  Ok(Js::new(scope, object))
 }
 
 fn wrap_context<'s>(

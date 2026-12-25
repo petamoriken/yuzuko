@@ -302,7 +302,7 @@ impl Vp9Session {
     surface: u32,
     width: u32,
     height: u32,
-    yuv: color::Yuv,
+    yuv: yuzuko_image::Yuv,
   ) -> Result<Raster, DecodeError> {
     copy_surface(
       api,

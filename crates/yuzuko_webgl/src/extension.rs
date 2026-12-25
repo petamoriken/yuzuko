@@ -370,7 +370,7 @@ pub(crate) fn get_extension(
     return Js::null(scope);
   }
   if let Some(object) = host::cached_extension(scope, id, name) {
-    return object_js(scope, object);
+    return Js::new(scope, object);
   }
   let enabled = host::with_engine(id, |engine| engine.enable_extension(name))
     .unwrap_or(false);
@@ -443,12 +443,7 @@ pub(crate) fn get_extension(
     _ => return Js::null(scope),
   };
   host::remember_extension(scope, id, name, object);
-  object_js(scope, object)
-}
-
-fn object_js(scope: &mut v8::PinScope, object: v8::Local<v8::Object>) -> Js {
-  let value: v8::Local<v8::Value> = object.into();
-  Js(v8::Global::new(scope, value))
+  Js::new(scope, object)
 }
 
 fn wrap<'s, T>(

@@ -436,8 +436,7 @@ impl Demuxer {
       data_number(scope, object, "codedWidth", f64::from(coded_width))?;
       data_number(scope, object, "codedHeight", f64::from(coded_height))?;
     }
-    let object: v8::Local<v8::Value> = object.into();
-    Ok(Js(v8::Global::new(scope, object)))
+    Ok(Js::new(scope, object))
   }
 
   #[length(2)]
@@ -462,8 +461,7 @@ impl Demuxer {
     let index = seek_index(scope, records, count, time, !audio)?;
     let sample = copy_sample(scope, &self.file, records, index)?;
     let chunk = wrap_chunk(scope, sample, audio)?;
-    let chunk: v8::Local<v8::Value> = chunk.into();
-    Ok(Js(v8::Global::new(scope, chunk)))
+    Ok(Js::new(scope, chunk))
   }
 
   #[length(1)]

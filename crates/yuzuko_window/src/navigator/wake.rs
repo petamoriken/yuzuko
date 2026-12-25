@@ -11,7 +11,7 @@ use yuzuko_core::op::Js;
 use yuzuko_dom::EventTarget;
 use yuzuko_macros::op;
 
-use crate::util::{js_object, reject, resolve};
+use crate::util::{reject, resolve};
 
 const INVALID_TYPE: &str = "The wake lock type is invalid";
 const REFUSED: &str = "The platform refused the screen wake lock";
@@ -63,7 +63,7 @@ pub fn instance(scope: &mut v8::PinScope) -> Js {
     });
     object
   });
-  js_object(scope, object)
+  yuzuko_core::op::Js::new(scope, object)
 }
 
 /// Drops the platform assertion when the realm goes away.

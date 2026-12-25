@@ -5,13 +5,31 @@ pub(crate) mod decode;
 
 use half::f16;
 
-pub const MAX_EDGE: u32 = 16_384;
-pub const MAX_PIXELS: u64 = 100_000_000;
+pub use yuzuko_window::within_image_limits as within_limits;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ColorSpace {
   Srgb,
   DisplayP3,
+}
+
+impl ColorSpace {
+  /// The `PredefinedColorSpace` value.
+  pub fn as_str(self) -> &'static str {
+    match self {
+      Self::Srgb => "srgb",
+      Self::DisplayP3 => "display-p3",
+    }
+  }
+
+  /// A `PredefinedColorSpace` value. The caller reports any other string.
+  pub fn from_name(name: &str) -> Option<Self> {
+    match name {
+      "srgb" => Some(Self::Srgb),
+      "display-p3" => Some(Self::DisplayP3),
+      _ => None,
+    }
+  }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,14 +68,6 @@ pub struct Crop {
 pub enum PixelError {
   TooLarge,
   Empty,
-}
-
-pub fn within_limits(width: u32, height: u32) -> bool {
-  width > 0
-    && height > 0
-    && width <= MAX_EDGE
-    && height <= MAX_EDGE
-    && u64::from(width) * u64::from(height) <= MAX_PIXELS
 }
 
 impl Raster {
@@ -772,6 +782,16 @@ fn map_alpha(raster: &mut Raster, multiply: bool) {
   }
 }
 
+/// Premultiplies tight RGBA8 in place.
+pub fn premultiply_rgba8(pixels: &mut [u8]) {
+  map_unorm8(pixels, true);
+}
+
+/// Undoes `premultiply_rgba8`. A pixel with alpha 0 becomes transparent black.
+pub fn unpremultiply_rgba8(pixels: &mut [u8]) {
+  map_unorm8(pixels, false);
+}
+
 /// Straight and premultiplied unorm8 match when alpha is 255, so those
 /// pixels stay put. A video frame is opaque and is drawn on every refresh.
 fn map_unorm8(bytes: &mut [u8], multiply: bool) {
@@ -1169,7 +1189,7 @@ mod tests {
     let error = crop_resize(
       &raster,
       None,
-      Some(MAX_EDGE + 1),
+      Some(yuzuko_window::MAX_IMAGE_EDGE + 1),
       Some(1),
       ResizeQuality::Nearest,
     );

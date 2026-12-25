@@ -2,8 +2,8 @@
 
 use std::collections::HashMap;
 
-use crate::color::ColorSpace;
 use crate::gpu::{self, Gpu};
+use yuzuko_image::ColorSpace;
 
 pub const COLOR_BUFFER_BIT: u32 = 0x00004000;
 pub const DEPTH_BUFFER_BIT: u32 = 0x00000100;
@@ -2725,7 +2725,7 @@ fn depth_attachment(
   })
 }
 
-fn mask_bits(mask: [bool; 4], alpha: bool) -> u8 {
+pub(crate) fn mask_bits(mask: [bool; 4], alpha: bool) -> u8 {
   let mut bits = 0u8;
   if mask[0] {
     bits |= 1;
@@ -2742,7 +2742,7 @@ fn mask_bits(mask: [bool; 4], alpha: bool) -> u8 {
   bits
 }
 
-fn color_writes(mask: u8) -> wgpu::ColorWrites {
+pub(crate) fn color_writes(mask: u8) -> wgpu::ColorWrites {
   let mut writes = wgpu::ColorWrites::empty();
   if mask & 1 != 0 {
     writes |= wgpu::ColorWrites::RED;

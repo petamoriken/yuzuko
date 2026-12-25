@@ -792,8 +792,7 @@ impl Blob {
   fn stream(&self, scope: &mut v8::PinScope) -> Js {
     let object = crate::stream::stream_from_source(scope, self.source.clone());
     let object = v8::Local::new(scope, &object);
-    let value: v8::Local<v8::Value> = object.into();
-    Js(v8::Global::new(scope, value))
+    Js::new(scope, object)
   }
 
   /// File API `textStream`: UTF-8, ignoring the type's charset.
@@ -808,8 +807,7 @@ impl Blob {
       crate::stream::stream_from_text(scope, &decode_utf8(&bytes))
     };
     let object = v8::Local::new(scope, &object);
-    let value: v8::Local<v8::Value> = object.into();
-    Ok(Js(v8::Global::new(scope, value)))
+    Ok(Js::new(scope, object))
   }
 }
 
@@ -850,7 +848,7 @@ impl File {
     } else {
       read_pieces(scope, Some(args.get(0)))?
     };
-    let name = try_text(scope, args.get(1))?;
+    let name = yuzuko_core::op::FromV8::from_v8(scope, args.get(1))?;
     let endings = if args.length() < 3 {
       Endings::Transparent
     } else {
@@ -1178,7 +1176,7 @@ fn read_piece(
   if let Some(bytes) = js_buffers::buffer_source(scope, value)? {
     return Ok(Piece::Source(BlobSource::from_vec(bytes)));
   }
-  Ok(Piece::Text(try_text(scope, value)?))
+  Ok(Piece::Text(yuzuko_core::op::FromV8::from_v8(scope, value)?))
 }
 
 fn assemble(pieces: Vec<Piece>, endings: Endings) -> BlobSource {
@@ -1196,23 +1194,6 @@ fn assemble(pieces: Vec<Piece>, endings: Endings) -> BlobSource {
     }
   }
   BlobSource::from_list(parts)
-}
-
-fn try_text(
-  scope: &mut v8::PinScope,
-  value: v8::Local<v8::Value>,
-) -> Result<String, OpError> {
-  let captured = {
-    v8::tc_scope!(let tc, scope);
-    match value.to_string(tc) {
-      Some(text) => Ok(text.to_rust_string_lossy(tc)),
-      None => Err(caught_exception(tc)),
-    }
-  };
-  match captured {
-    Ok(text) => Ok(text),
-    Err(exception) => Err(rethrow_exception(scope, exception)),
-  }
 }
 
 fn native_newlines(text: &str) -> String {
@@ -1259,7 +1240,7 @@ fn options_type(
   if type_value.is_undefined() {
     return Ok(String::new());
   }
-  try_text(scope, type_value)
+  yuzuko_core::op::FromV8::from_v8(scope, type_value)
 }
 
 fn file_options(
@@ -1282,7 +1263,7 @@ fn file_options(
   if modified_value.is_undefined() {
     return Ok((mime, now));
   }
-  let number = try_number(scope, modified_value)?;
+  let number: f64 = yuzuko_core::op::FromV8::from_v8(scope, modified_value)?;
   let modified = if number.is_finite() { number } else { now };
   Ok((mime, modified))
 }
@@ -1293,23 +1274,6 @@ fn unix_now_ms() -> f64 {
     .duration_since(UNIX_EPOCH)
     .map(|duration| duration.as_millis() as f64)
     .unwrap_or(0.0)
-}
-
-fn try_number(
-  scope: &mut v8::PinScope,
-  value: v8::Local<v8::Value>,
-) -> Result<f64, OpError> {
-  let captured = {
-    v8::tc_scope!(let tc, scope);
-    match value.number_value(tc) {
-      Some(number) => Ok(number),
-      None => Err(caught_exception(tc)),
-    }
-  };
-  match captured {
-    Ok(number) => Ok(number),
-    Err(exception) => Err(rethrow_exception(scope, exception)),
-  }
 }
 
 fn normalize_type(value: &str) -> String {
@@ -1510,12 +1474,12 @@ fn call_get<'s>(
     v8::tc_scope!(let tc, scope);
     match object.get(tc, property) {
       Some(value) => Ok(v8::Global::new(tc, value)),
-      None => Err(caught_exception(tc)),
+      None => Err(yuzuko_core::op::caught_exception(tc)),
     }
   };
   match captured {
     Ok(value) => Ok(v8::Local::new(scope, value)),
-    Err(exception) => Err(rethrow_exception(scope, exception)),
+    Err(exception) => Err(yuzuko_core::op::rethrow_exception(scope, exception)),
   }
 }
 
@@ -1529,30 +1493,13 @@ fn call_function<'s>(
     v8::tc_scope!(let tc, scope);
     match function.call(tc, receiver, args) {
       Some(value) => Ok(v8::Global::new(tc, value)),
-      None => Err(caught_exception(tc)),
+      None => Err(yuzuko_core::op::caught_exception(tc)),
     }
   };
   match captured {
     Ok(value) => Ok(v8::Local::new(scope, value)),
-    Err(exception) => Err(rethrow_exception(scope, exception)),
+    Err(exception) => Err(yuzuko_core::op::rethrow_exception(scope, exception)),
   }
-}
-
-fn caught_exception(
-  scope: &mut v8::PinnedRef<v8::TryCatch<v8::HandleScope>>,
-) -> v8::Global<v8::Value> {
-  let exception = scope
-    .exception()
-    .unwrap_or_else(|| v8::undefined(scope).into());
-  v8::Global::new(scope, exception)
-}
-
-fn rethrow_exception(
-  scope: &mut v8::PinScope,
-  exception: v8::Global<v8::Value>,
-) -> OpError {
-  let exception = v8::Local::new(scope, exception);
-  OpError::thrown(scope, exception)
 }
 
 fn key<'s>(

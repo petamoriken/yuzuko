@@ -152,8 +152,7 @@ fn get_context(
     return Ok(Js::null(scope));
   }
   canvas.store_context(scope, requested, object);
-  let value: v8::Local<v8::Value> = object.into();
-  Ok(Js(v8::Global::new(scope, value)))
+  Ok(Js::new(scope, object))
 }
 
 fn transferred() -> OpError {
@@ -169,8 +168,7 @@ fn existing_context(
     return None;
   }
   let object = canvas.context_object(scope)?;
-  let value: v8::Local<v8::Value> = object.into();
-  Some(Js(v8::Global::new(scope, value)))
+  Some(Js::new(scope, object))
 }
 
 /// `ImageBitmapRenderingContextSettings` has only `alpha`.
@@ -212,15 +210,11 @@ fn read_attributes(
   }
   if let Some(color_space) = dictionary(scope, object, "colorSpace")? {
     let text = color_space.to_rust_string_lossy(scope);
-    attrs.color_space = match text.as_str() {
-      "srgb" => ColorSpace::Srgb,
-      "display-p3" => ColorSpace::DisplayP3,
-      _ => {
-        return Err(OpError::type_(
-          "The provided value is not a valid enum value of type PredefinedColorSpace",
-        ));
-      }
-    };
+    attrs.color_space = ColorSpace::from_name(&text).ok_or_else(|| {
+      OpError::type_(
+        "The provided value is not a valid enum value of type PredefinedColorSpace",
+      )
+    })?;
   }
   if let Some(desynchronized) = dictionary(scope, object, "desynchronized")? {
     attrs.desynchronized = desynchronized.boolean_value(scope);
@@ -318,15 +312,30 @@ fn convert_to_blob(
           let _ = resolver.resolve(scope, blob.into());
         }
         Ok(Ok(Err(message))) => {
-          reject_with(scope, resolver, "EncodingError", &message);
+          yuzuko_core::op::reject_dom(
+            scope,
+            resolver,
+            "EncodingError",
+            &message,
+          );
         }
         Ok(Err(())) => {
           let message = "The canvas has no pixels";
-          reject_with(scope, resolver, "InvalidStateError", message);
+          yuzuko_core::op::reject_dom(
+            scope,
+            resolver,
+            "InvalidStateError",
+            message,
+          );
         }
         Err(()) => {
           let message = "The image could not be encoded";
-          reject_with(scope, resolver, "EncodingError", message);
+          yuzuko_core::op::reject_dom(
+            scope,
+            resolver,
+            "EncodingError",
+            message,
+          );
         }
       }
     });
@@ -414,8 +423,7 @@ fn transfer_to_image_bitmap(
   record::resized(id, f64::from(raster.width), f64::from(raster.height));
   let bitmap = yuzuko_image::ImageBitmap::from_raster(raster);
   let object = unsafe { yuzuko_core::op::wrap_instance(scope, bitmap) };
-  let value: v8::Local<v8::Value> = object.into();
-  Ok(Js(v8::Global::new(scope, value)))
+  Ok(Js::new(scope, object))
 }
 
 fn install_presented_bitmap(id: u64, snapshot: CanvasSnapshot) {
@@ -856,21 +864,8 @@ fn reject(scope: &mut v8::PinScope, name: &str, message: &str) -> Js {
     return Js::null(scope);
   };
   let promise = resolver.get_promise(scope);
-  reject_with(scope, resolver, name, message);
-  let promise_value: v8::Local<v8::Value> = promise.into();
-  Js(v8::Global::new(scope, promise_value))
-}
-
-fn reject_with(
-  scope: &mut v8::PinScope,
-  resolver: v8::Local<v8::PromiseResolver>,
-  name: &str,
-  message: &str,
-) {
-  if let Some(error) = yuzuko_core::op::new_dom_exception(scope, name, message)
-  {
-    let _ = resolver.reject(scope, error.into());
-  }
+  yuzuko_core::op::reject_dom(scope, resolver, name, message);
+  Js::new(scope, promise)
 }
 
 #[cfg(test)]

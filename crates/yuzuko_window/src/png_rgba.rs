@@ -16,7 +16,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
   );
   let mut reader = decoder.read_info().ok()?;
   let info = reader.info();
-  if !within_limits(info.width, info.height) {
+  if !within_image_limits(info.width, info.height) {
     return None;
   }
   let size = reader.output_buffer_size()?;
@@ -56,15 +56,17 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
   Some((rgba, width, height))
 }
 
-const MAX_EDGE: u32 = 16_384;
-const MAX_PIXELS: u64 = 100_000_000;
+/// The longest edge of an image this runtime allocates.
+pub const MAX_IMAGE_EDGE: u32 = 16_384;
+const MAX_IMAGE_PIXELS: u64 = 100_000_000;
 
-fn within_limits(width: u32, height: u32) -> bool {
+/// Whether an image of this size is neither empty nor past the limits.
+pub fn within_image_limits(width: u32, height: u32) -> bool {
   width > 0
     && height > 0
-    && width <= MAX_EDGE
-    && height <= MAX_EDGE
-    && u64::from(width) * u64::from(height) <= MAX_PIXELS
+    && width <= MAX_IMAGE_EDGE
+    && height <= MAX_IMAGE_EDGE
+    && u64::from(width) * u64::from(height) <= MAX_IMAGE_PIXELS
 }
 
 #[cfg(test)]

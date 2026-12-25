@@ -111,8 +111,7 @@ impl FormData {
       let local = v8::Local::new(scope, &value.0);
       yuzuko_core::define_element(scope, array.into(), index as u32, local);
     }
-    let value: v8::Local<v8::Value> = array.into();
-    Ok(Js(v8::Global::new(scope, value)))
+    Ok(Js::new(scope, array))
   }
 
   fn has(&self, name: String) -> bool {
@@ -156,7 +155,7 @@ impl FormData {
     for (name, part) in snapshot {
       let value = part_value(scope, &part)?;
       let value = v8::Local::new(scope, &value.0);
-      let key = v8_string(scope, &name)?;
+      let key = yuzuko_core::op::v8_string(scope, &name)?;
       let returned = {
         v8::tc_scope!(let tc, scope);
         callback.call(tc, this, &[value, key.into(), form])
@@ -224,14 +223,14 @@ impl FormIter {
     }
     let value = match entry {
       Some((name, part)) => match self.kind {
-        IterKind::Keys => v8_string(scope, &name)?.into(),
+        IterKind::Keys => yuzuko_core::op::v8_string(scope, &name)?.into(),
         IterKind::Values => {
           let value = part_value(scope, &part)?;
           v8::Local::new(scope, &value.0)
         }
         IterKind::Entries => {
           let array = v8::Array::new(scope, 2);
-          let key = v8_string(scope, &name)?;
+          let key = yuzuko_core::op::v8_string(scope, &name)?;
           let item = part_value(scope, &part)?;
           let item = v8::Local::new(scope, &item.0);
           yuzuko_core::define_element(scope, array.into(), 0, key.into());
@@ -269,8 +268,7 @@ fn iterator(
       },
     )
   };
-  let value: v8::Local<v8::Value> = iter.into();
-  Ok(Js(v8::Global::new(scope, value)))
+  Ok(Js::new(scope, iter))
 }
 
 fn pair(
@@ -287,8 +285,7 @@ fn pair(
     v8::Boolean::new(scope, done).into(),
   );
   let _ = object.create_data_property(scope, value_key.into(), value);
-  let value: v8::Local<v8::Value> = object.into();
-  Js(v8::Global::new(scope, value))
+  Js::new(scope, object)
 }
 
 fn read_part(
@@ -336,9 +333,8 @@ fn part_owned(part: &Part) -> Part {
 fn part_value(scope: &mut v8::PinScope, part: &Part) -> Result<Js, OpError> {
   match part {
     Part::Text(text) => {
-      let text = v8_string(scope, text)?;
-      let value: v8::Local<v8::Value> = text.into();
-      Ok(Js(v8::Global::new(scope, value)))
+      let text = yuzuko_core::op::v8_string(scope, text)?;
+      Ok(Js::new(scope, text))
     }
     Part::File {
       source,
@@ -351,22 +347,9 @@ fn part_value(scope: &mut v8::PinScope, part: &Part) -> Result<Js, OpError> {
           File::from_part(source.clone(), mime, filename.clone()),
         )
       };
-      let value: v8::Local<v8::Value> = file.into();
-      Ok(Js(v8::Global::new(scope, value)))
+      Ok(Js::new(scope, file))
     }
   }
-}
-
-/// A V8 string, or `RangeError` when `text` is past V8's byte limit.
-///
-/// `String::new` returns `None` in that case. Unwrapping it inside `forEach`
-/// or an iterator step aborts the process.
-fn v8_string<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  text: &str,
-) -> Result<v8::Local<'s, v8::String>, OpError> {
-  v8::String::new(scope, text)
-    .ok_or_else(|| OpError::range("Invalid string length"))
 }
 
 #[cfg_attr(not(feature = "fetch"), allow(dead_code))]

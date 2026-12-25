@@ -168,8 +168,7 @@ impl XMLHttpRequest {
     match self.inner.borrow().response_header(&name)? {
       Some(value) => {
         let text = v8::String::new(scope, &value).unwrap();
-        let local: v8::Local<v8::Value> = text.into();
-        Ok(Js(v8::Global::new(scope, local)))
+        Ok(Js::new(scope, text))
       }
       None => Ok(Js::null(scope)),
     }

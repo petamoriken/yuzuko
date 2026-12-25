@@ -6,6 +6,7 @@
 //! `v8::Symbol::for_api`.
 
 use std::cell::{Cell, RefCell};
+use yuzuko_core::{define_data, define_data_bool, define_data_string};
 
 use serde_json::{Value, json};
 
@@ -82,8 +83,8 @@ pub fn install(scope: &mut v8::PinScope) {
   ROOT.with(|slot| *slot.borrow_mut() = Some(v8::Global::new(scope, root)));
 
   let trace = v8::Object::new(scope);
-  data(scope, trace, "SpanKind", span_kind(scope).into());
-  data(scope, trace, "SpanStatusCode", span_status(scope).into());
+  define_data(scope, trace, "SpanKind", span_kind(scope).into());
+  define_data(scope, trace, "SpanStatusCode", span_status(scope).into());
   method(scope, trace, "getTracer", get_tracer);
 
   let metrics = v8::Object::new(scope);
@@ -105,11 +106,11 @@ pub fn install(scope: &mut v8::PinScope) {
   method(scope, propagation, "extract", propagation_extract);
 
   let api = v8::Object::new(scope);
-  data(scope, api, "trace", trace.into());
-  data(scope, api, "metrics", metrics.into());
-  data(scope, api, "logs", logs.into());
-  data(scope, api, "context", context.into());
-  data(scope, api, "propagation", propagation.into());
+  define_data(scope, api, "trace", trace.into());
+  define_data(scope, api, "metrics", metrics.into());
+  define_data(scope, api, "logs", logs.into());
+  define_data(scope, api, "context", context.into());
+  define_data(scope, api, "propagation", propagation.into());
   if let (Some(key), Some(version)) = (
     v8::String::new(scope, "version"),
     v8::String::new(scope, "1.10.0"),
@@ -229,7 +230,7 @@ fn span_kind<'s>(scope: &v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Object> {
     ("PRODUCER", 3),
     ("CONSUMER", 4),
   ] {
-    data(scope, object, name, v8::Integer::new(scope, value).into());
+    define_data(scope, object, name, v8::Integer::new(scope, value).into());
   }
   object
 }
@@ -237,7 +238,7 @@ fn span_kind<'s>(scope: &v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Object> {
 fn span_status<'s>(scope: &v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Object> {
   let object = v8::Object::new(scope);
   for (name, value) in [("UNSET", 0), ("OK", 1), ("ERROR", 2)] {
-    data(scope, object, name, v8::Integer::new(scope, value).into());
+    define_data(scope, object, name, v8::Integer::new(scope, value).into());
   }
   object
 }
@@ -482,20 +483,20 @@ fn span_context(
 ) {
   let span = args.this();
   let context = v8::Object::new(scope);
-  data_string(
+  define_data_string(
     scope,
     context,
     "traceId",
     &hidden_string(scope, span, SLOT_TRACE),
   );
-  data_string(
+  define_data_string(
     scope,
     context,
     "spanId",
     &hidden_string(scope, span, SLOT_SPAN),
   );
   let flags = i32::from(hidden_bool(scope, span, SLOT_SAMPLED));
-  data(
+  define_data(
     scope,
     context,
     "traceFlags",
@@ -506,7 +507,7 @@ fn span_context(
     let holder = v8::Object::new(scope);
     hide_string(scope, holder, SLOT_STATE, &state);
     method(scope, holder, "serialize", trace_state_serialize);
-    data(scope, context, "traceState", holder.into());
+    define_data(scope, context, "traceState", holder.into());
   }
   ret.set(context.into());
 }
@@ -715,7 +716,7 @@ fn span_record_exception(
     let Ok(text) = js_string(scope, exception) else {
       return;
     };
-    data_string(scope, attributes, "exception.message", &text);
+    define_data_string(scope, attributes, "exception.message", &text);
   }
   let name = v8::String::new(scope, "exception").map(Into::into);
   let Some(name) = name else {
@@ -735,7 +736,7 @@ fn copy_exception(
   if !value.boolean_value(scope) {
     return Ok(());
   }
-  data_string(scope, target, to, &js_string(scope, value)?);
+  define_data_string(scope, target, to, &js_string(scope, value)?);
   Ok(())
 }
 
@@ -1359,7 +1360,7 @@ fn context_delete_value(
     clear_trace(scope, next);
   }
   if is_registry_symbol(scope, key, true, BAGGAGE_KEY) {
-    data_string(scope, next, "baggage", "");
+    define_data_string(scope, next, "baggage", "");
   }
   ret.set(next.into());
 }
@@ -1530,10 +1531,10 @@ fn propagation_extract(
   if let Some(parsed) = parsed {
     let trace = crate::id::hex(&parsed.trace_id);
     let span = crate::id::hex(&parsed.span_id);
-    data_string(scope, next, "traceId", &trace);
-    data_string(scope, next, "spanId", &span);
-    data_bool(scope, next, "sampled", parsed.sampled);
-    data_bool(scope, next, "recording", false);
+    define_data_string(scope, next, "traceId", &trace);
+    define_data_string(scope, next, "spanId", &span);
+    define_data_bool(scope, next, "sampled", parsed.sampled);
+    define_data_bool(scope, next, "recording", false);
     let Ok(state_value) = read_carrier(scope, carrier, getter, "tracestate")
     else {
       return;
@@ -1543,7 +1544,7 @@ fn propagation_extract(
     } else {
       String::new()
     };
-    data_string(scope, next, "tracestate", &state);
+    define_data_string(scope, next, "tracestate", &state);
     let external = make_span(
       scope,
       &SpanInfo {
@@ -1559,7 +1560,7 @@ fn propagation_extract(
     map_set(scope, next, false, SPAN_KEY, external.into());
   }
   if baggage.is_string() {
-    data(scope, next, "baggage", baggage);
+    define_data(scope, next, "baggage", baggage);
     map_set(scope, next, true, BAGGAGE_KEY, baggage);
   }
   ret.set(next.into());
@@ -1629,11 +1630,11 @@ fn wrap_trace<'s>(
   } else {
     String::new()
   };
-  data_string(scope, context, "traceId", &trace);
-  data_string(scope, context, "spanId", &span);
-  data_bool(scope, context, "sampled", sampled);
-  data_bool(scope, context, "recording", recording);
-  data_string(scope, context, "tracestate", &state);
+  define_data_string(scope, context, "traceId", &trace);
+  define_data_string(scope, context, "spanId", &span);
+  define_data_bool(scope, context, "sampled", sampled);
+  define_data_bool(scope, context, "recording", recording);
+  define_data_string(scope, context, "tracestate", &state);
   let external = make_span(
     scope,
     &SpanInfo {
@@ -1680,7 +1681,7 @@ fn assign<'s>(
     copy_span_fields(scope, next, value)?;
   }
   if is_registry_symbol(scope, key, true, BAGGAGE_KEY) && value.is_string() {
-    data(scope, next, "baggage", value);
+    define_data(scope, next, "baggage", value);
   }
   Ok(next)
 }
@@ -1706,15 +1707,15 @@ fn copy_span_fields(
   if !trace.is_string() || !span.is_string() {
     return Ok(());
   }
-  data(scope, context, "traceId", trace);
-  data(scope, context, "spanId", span);
+  define_data(scope, context, "traceId", trace);
+  define_data(scope, context, "spanId", span);
   let flags = prop(scope, span_context, "traceFlags")?;
   let flags = flags.int32_value(scope).ok_or(Pending)?;
-  data_bool(scope, context, "sampled", flags & 1 == 1);
-  data_bool(scope, context, "recording", recording_of(scope, object)?);
+  define_data_bool(scope, context, "sampled", flags & 1 == 1);
+  define_data_bool(scope, context, "recording", recording_of(scope, object)?);
   let state =
     trace_state_text(scope, prop(scope, span_context, "traceState")?)?;
-  data_string(scope, context, "tracestate", &state);
+  define_data_string(scope, context, "tracestate", &state);
   Ok(())
 }
 
@@ -1731,11 +1732,11 @@ fn recording_of(
 }
 
 fn clear_trace(scope: &v8::PinScope, context: v8::Local<v8::Object>) {
-  data(scope, context, "traceId", v8::undefined(scope).into());
-  data(scope, context, "spanId", v8::undefined(scope).into());
-  data_bool(scope, context, "sampled", false);
-  data_bool(scope, context, "recording", false);
-  data_string(scope, context, "tracestate", "");
+  define_data(scope, context, "traceId", v8::undefined(scope).into());
+  define_data(scope, context, "spanId", v8::undefined(scope).into());
+  define_data_bool(scope, context, "sampled", false);
+  define_data_bool(scope, context, "recording", false);
+  define_data_string(scope, context, "tracestate", "");
 }
 
 fn create_context<'s>(
@@ -1796,17 +1797,17 @@ fn copy_public(
     let Ok(value) = prop(scope, parent, name) else {
       return;
     };
-    data(scope, child, name, value);
+    define_data(scope, child, name, value);
   }
 }
 
 fn blank_trace(scope: &v8::PinScope, context: v8::Local<v8::Object>) {
-  data(scope, context, "traceId", v8::undefined(scope).into());
-  data(scope, context, "spanId", v8::undefined(scope).into());
-  data_bool(scope, context, "sampled", false);
-  data_bool(scope, context, "recording", false);
-  data_string(scope, context, "tracestate", "");
-  data_string(scope, context, "baggage", "");
+  define_data(scope, context, "traceId", v8::undefined(scope).into());
+  define_data(scope, context, "spanId", v8::undefined(scope).into());
+  define_data_bool(scope, context, "sampled", false);
+  define_data_bool(scope, context, "recording", false);
+  define_data_string(scope, context, "tracestate", "");
+  define_data_string(scope, context, "baggage", "");
 }
 
 fn root_context<'s>(
@@ -2710,7 +2711,7 @@ fn method(
   let Some(function) = v8::Function::new(scope, callback) else {
     return;
   };
-  data(scope, object, name, function.into());
+  define_data(scope, object, name, function.into());
 }
 
 fn define_index(
@@ -2723,39 +2724,6 @@ fn define_index(
     return;
   };
   let _ = object.create_data_property(scope, key.into(), value);
-}
-
-fn data(
-  scope: &v8::PinScope,
-  object: v8::Local<v8::Object>,
-  name: &str,
-  value: v8::Local<v8::Value>,
-) {
-  let Some(key) = v8::String::new(scope, name) else {
-    return;
-  };
-  let _ = object.create_data_property(scope, key.into(), value);
-}
-
-fn data_string(
-  scope: &v8::PinScope,
-  object: v8::Local<v8::Object>,
-  name: &str,
-  value: &str,
-) {
-  let Some(text) = v8::String::new(scope, value) else {
-    return;
-  };
-  data(scope, object, name, text.into());
-}
-
-fn data_bool(
-  scope: &v8::PinScope,
-  object: v8::Local<v8::Object>,
-  name: &str,
-  value: bool,
-) {
-  data(scope, object, name, v8::Boolean::new(scope, value).into());
 }
 
 fn bare_object<'s>(scope: &v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Object> {

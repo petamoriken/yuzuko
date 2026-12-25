@@ -1026,10 +1026,7 @@ impl MessageEvent {
       .as_ref()
       .and_then(|reference| traced_local(scope, reference));
     match object {
-      Some(object) => {
-        let value: v8::Local<v8::Value> = object.into();
-        Js(v8::Global::new(scope, value))
-      }
+      Some(object) => Js::new(scope, object),
       None => Js::null(scope),
     }
   }

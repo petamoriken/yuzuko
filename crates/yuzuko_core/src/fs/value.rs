@@ -11,6 +11,7 @@ use super::error::FsError;
 use super::io::{
   self, Entry, Info, MkdirFlags, OpenFlags, RemoveFlags, TempSpec, WriteFlags,
 };
+use crate::js::define_data;
 
 const MODE_MAX: f64 = 262_143.0;
 const MODE_MESSAGE: &str = "mode must be an integer from 0 through 262143.";
@@ -482,9 +483,9 @@ pub(super) fn info_value<'s>(
   let mtime = time_value(scope, info.mtime);
   let atime = time_value(scope, info.atime);
   let birthtime = time_value(scope, info.birthtime);
-  set(scope, object, "mtime", mtime);
-  set(scope, object, "atime", atime);
-  set(scope, object, "birthtime", birthtime);
+  define_data(scope, object, "mtime", mtime);
+  define_data(scope, object, "atime", atime);
+  define_data(scope, object, "birthtime", birthtime);
   set_f64(scope, object, "mode", f64::from(info.unix.mode));
   set_f64(scope, object, "dev", info.unix.dev as f64);
   set_f64(scope, object, "ino", info.unix.ino as f64);
@@ -681,23 +682,13 @@ fn time_value<'s>(
   }
 }
 
-fn set(
-  scope: &mut v8::PinScope,
-  object: v8::Local<v8::Object>,
-  name: &str,
-  value: v8::Local<v8::Value>,
-) {
-  let key = v8::String::new(scope, name).unwrap();
-  let _ = object.create_data_property(scope, key.into(), value);
-}
-
 fn set_bool(
   scope: &mut v8::PinScope,
   object: v8::Local<v8::Object>,
   name: &str,
   value: bool,
 ) {
-  set(scope, object, name, v8::Boolean::new(scope, value).into());
+  define_data(scope, object, name, v8::Boolean::new(scope, value).into());
 }
 
 fn set_f64(
@@ -706,7 +697,7 @@ fn set_f64(
   name: &str,
   value: f64,
 ) {
-  set(scope, object, name, v8::Number::new(scope, value).into());
+  define_data(scope, object, name, v8::Number::new(scope, value).into());
 }
 
 fn set_string(

@@ -265,8 +265,7 @@ impl GpuDevice {
       OpError::dom("InvalidStateError", "The GPU device is lost")
     })?;
     let local = v8::Local::new(scope, &promise);
-    let value: v8::Local<v8::Value> = local.into();
-    Ok(Js(v8::Global::new(scope, value)))
+    Ok(Js::new(scope, local))
   }
 
   #[getter]
@@ -296,8 +295,7 @@ impl GpuDevice {
   fn queue(&self, scope: &mut v8::PinScope) -> Result<Js, OpError> {
     let object = state::queue_object(self.id)?;
     let local = v8::Local::new(scope, &object);
-    let value: v8::Local<v8::Value> = local.into();
-    Ok(Js(v8::Global::new(scope, value)))
+    Ok(Js::new(scope, local))
   }
 
   fn destroy(&self, scope: &mut v8::PinScope) -> Result<(), OpError> {
@@ -830,10 +828,7 @@ impl GpuUncapturedErrorEvent {
   #[getter]
   fn error(&self, scope: &mut v8::PinScope) -> Js {
     match yuzuko_core::op::traced_local(scope, &self.error) {
-      Some(value) => {
-        let value: v8::Local<v8::Value> = value.into();
-        Js(v8::Global::new(scope, value))
-      }
+      Some(value) => Js::new(scope, value),
       None => Js::null(scope),
     }
   }
@@ -2664,8 +2659,7 @@ fn device_member<'s>(
 
 fn object_js(scope: &mut v8::PinScope, object: &v8::Global<v8::Object>) -> Js {
   let local = v8::Local::new(scope, object);
-  let value: v8::Local<v8::Value> = local.into();
-  Js(v8::Global::new(scope, value))
+  Js::new(scope, local)
 }
 
 fn recalled_js(
@@ -2677,8 +2671,7 @@ fn recalled_js(
     let reference = borrowed.as_ref()?;
     yuzuko_core::op::traced_local(scope, reference)?
   };
-  let value: v8::Local<v8::Value> = local.into();
-  Some(Js(v8::Global::new(scope, value)))
+  Some(Js::new(scope, local))
 }
 
 fn remember_js(
@@ -2687,8 +2680,7 @@ fn remember_js(
   object: v8::Local<v8::Object>,
 ) -> Js {
   *slot.borrow_mut() = Some(yuzuko_core::op::traced(scope, object));
-  let value: v8::Local<v8::Value> = object.into();
-  Js(v8::Global::new(scope, value))
+  Js::new(scope, object)
 }
 
 fn trace_slot(

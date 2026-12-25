@@ -80,8 +80,7 @@ pub(crate) fn instance(scope: &mut v8::PinScope) -> Js {
     });
     object
   });
-  let value: v8::Local<v8::Value> = object.into();
-  Js(v8::Global::new(scope, value))
+  Js::new(scope, object)
 }
 
 /// Drops the inhibitor and the cached object when the realm shuts down.
@@ -563,8 +562,7 @@ fn reject(scope: &mut v8::PinScope, error: OpError) -> Js {
   let promise = resolver.get_promise(scope);
   let value = exception_value(scope, error);
   resolver.reject(scope, value);
-  let promise: v8::Local<v8::Value> = promise.into();
-  Js(v8::Global::new(scope, promise))
+  Js::new(scope, promise)
 }
 
 fn resolve(scope: &mut v8::PinScope) -> Js {
@@ -575,8 +573,7 @@ fn resolve_value(scope: &mut v8::PinScope, value: v8::Local<v8::Value>) -> Js {
   let resolver = v8::PromiseResolver::new(scope).unwrap();
   let promise = resolver.get_promise(scope);
   resolver.resolve(scope, value);
-  let promise: v8::Local<v8::Value> = promise.into();
-  Js(v8::Global::new(scope, promise))
+  Js::new(scope, promise)
 }
 
 fn exception_value<'s>(

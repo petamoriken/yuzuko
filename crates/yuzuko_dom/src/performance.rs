@@ -10,6 +10,7 @@ use std::cmp::Ordering;
 use std::time::Duration;
 
 use yuzuko_core::op::{Js, OpError, host_ref, traced, traced_local};
+use yuzuko_core::{define_data, define_data_number, define_data_string};
 use yuzuko_macros::op;
 
 use crate::event::report::report_error;
@@ -1641,7 +1642,7 @@ fn entry_json(
   let object = v8::Object::new(scope);
   fill_entry(scope, object, entry);
   if let Some(detail) = detail {
-    data_value(scope, object, "detail", detail);
+    define_data(scope, object, "detail", detail);
   }
   js_value(scope, object.into())
 }
@@ -1651,50 +1652,12 @@ pub(crate) fn fill_entry(
   object: v8::Local<v8::Object>,
   entry: &PerformanceEntry,
 ) {
-  data_number(scope, object, "id", entry.id as f64);
-  data_string(scope, object, "name", &entry.name);
-  data_string(scope, object, "entryType", &entry.entry_type);
-  data_number(scope, object, "startTime", entry.start_time);
-  data_number(scope, object, "duration", entry.duration);
-  data_number(scope, object, "navigationId", entry.navigation_id as f64);
-}
-
-pub(crate) fn data_number(
-  scope: &mut v8::PinScope,
-  object: v8::Local<v8::Object>,
-  name: &str,
-  value: f64,
-) {
-  let number = v8::Number::new(scope, value);
-  data_value(scope, object, name, number.into());
-}
-
-pub(crate) fn data_string(
-  scope: &mut v8::PinScope,
-  object: v8::Local<v8::Object>,
-  name: &str,
-  value: &str,
-) {
-  let text = v8::String::new(scope, value).unwrap();
-  data_value(scope, object, name, text.into());
-}
-
-pub(crate) fn data_bool(
-  scope: &mut v8::PinScope,
-  object: v8::Local<v8::Object>,
-  name: &str,
-  value: bool,
-) {
-  data_value(scope, object, name, v8::Boolean::new(scope, value).into());
-}
-
-pub(crate) fn data_value(
-  scope: &mut v8::PinScope,
-  object: v8::Local<v8::Object>,
-  name: &str,
-  value: v8::Local<v8::Value>,
-) {
-  let _ = object.create_data_property(scope, key(scope, name).into(), value);
+  define_data_number(scope, object, "id", entry.id as f64);
+  define_data_string(scope, object, "name", &entry.name);
+  define_data_string(scope, object, "entryType", &entry.entry_type);
+  define_data_number(scope, object, "startTime", entry.start_time);
+  define_data_number(scope, object, "duration", entry.duration);
+  define_data_number(scope, object, "navigationId", entry.navigation_id as f64);
 }
 
 fn duration_threshold_of(

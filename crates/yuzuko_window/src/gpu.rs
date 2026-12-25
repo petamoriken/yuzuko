@@ -122,7 +122,7 @@ pub(crate) fn cloned_parts()
 /// A debug build leaves out debug labels unless `WGPU_DEBUG` asks for them.
 /// lavapipe in Mesa 21 advertises `VK_EXT_debug_utils` without the command
 /// buffer label functions, and wgpu aborts when it records a label there.
-pub(crate) fn instance_descriptor() -> wgpu::InstanceDescriptor {
+pub fn instance_descriptor() -> wgpu::InstanceDescriptor {
   let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
   descriptor.flags = (wgpu::InstanceFlags::from_build_config()
     - wgpu::InstanceFlags::DEBUG)

@@ -27536,7 +27536,7 @@ fn arg_types(
       _ => {}
     }
   }
-  if parts.is_empty() && next_bounded(tokens, open + 1, close).is_none() {
+  if parts.is_empty() && next_in(tokens, open + 1, close).is_none() {
     return Some(Vec::new());
   }
   parts.push((part, close));
@@ -27555,30 +27555,30 @@ fn expr_type(
   layouts: &HashMap<String, String>,
 ) -> Option<String> {
   loop {
-    let at = next_bounded(tokens, start, end)?;
+    let at = next_in(tokens, start, end)?;
     if !matches!(tokens.get(at), Some(Tok::Sym('(', _))) {
       break;
     }
     let close = closing_delimiter(tokens, at, '(', ')')?;
-    if close >= end || next_bounded(tokens, close + 1, end).is_some() {
+    if close >= end || next_in(tokens, close + 1, end).is_some() {
       break;
     }
     start = at + 1;
     end = close;
   }
-  let at = next_bounded(tokens, start, end)?;
+  let at = next_in(tokens, start, end)?;
   let name = ident_text(tokens, at)?;
-  if let Some(open) = next_bounded(tokens, at + 1, end)
+  if let Some(open) = next_in(tokens, at + 1, end)
     && matches!(tokens.get(open), Some(Tok::Sym('(', _)))
     && let Some((declared, _)) = type_keys(name, layouts)
   {
     let close = closing_delimiter(tokens, open, '(', ')')?;
-    if close < end && next_bounded(tokens, close + 1, end).is_none() {
+    if close < end && next_in(tokens, close + 1, end).is_none() {
       return Some(declared);
     }
     return None;
   }
-  if next_bounded(tokens, at + 1, end).is_some() {
+  if next_in(tokens, at + 1, end).is_some() {
     return None;
   }
   lookup_declared(scopes, name, plan)
@@ -27850,16 +27850,6 @@ fn ident_text(tokens: &[Tok], index: usize) -> Option<&str> {
     Some(Tok::Ident(name, _)) => Some(name),
     _ => None,
   }
-}
-
-fn next_bounded(tokens: &[Tok], mut index: usize, end: usize) -> Option<usize> {
-  while index < end {
-    if !matches!(tokens[index], Tok::Space(_, _) | Tok::Line(_, _)) {
-      return Some(index);
-    }
-    index += 1;
-  }
-  None
 }
 
 const ARITHMETIC_CHAIN: usize = 16;

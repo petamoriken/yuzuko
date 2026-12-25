@@ -47,12 +47,6 @@ pub fn namespace<'s>(
   object
 }
 
-/// Assigns `name` with `[[Set]]`.
-///
-/// Realm initialization only: a property on `globalThis`, `Yuzuko`, or a
-/// prototype. A dictionary, `toJSON` result, iterator result, or other
-/// ordinary object created later uses `Object::create_data_property`, which
-/// does not run an accessor on `Object.prototype`.
 /// Defines element `index` of a host-made array or object as an own data
 /// property, as CreateDataProperty does.
 ///
@@ -69,6 +63,63 @@ pub fn define_element(
   target.create_data_property(scope, key.into(), value)
 }
 
+/// Defines `name` as an own data property of a host-made object, as
+/// CreateDataProperty does. An accessor on `Object.prototype` does not run.
+#[inline]
+pub fn define_data(
+  scope: &v8::PinScope,
+  object: v8::Local<v8::Object>,
+  name: &str,
+  value: v8::Local<v8::Value>,
+) {
+  let Some(key) = v8::String::new(scope, name) else {
+    return;
+  };
+  let _ = object.create_data_property(scope, key.into(), value);
+}
+
+/// `define_data` with a string. A string V8 cannot allocate is left out.
+#[inline]
+pub fn define_data_string(
+  scope: &v8::PinScope,
+  object: v8::Local<v8::Object>,
+  name: &str,
+  value: &str,
+) {
+  let Some(text) = v8::String::new(scope, value) else {
+    return;
+  };
+  define_data(scope, object, name, text.into());
+}
+
+/// `define_data` with a number.
+#[inline]
+pub fn define_data_number(
+  scope: &v8::PinScope,
+  object: v8::Local<v8::Object>,
+  name: &str,
+  value: f64,
+) {
+  define_data(scope, object, name, v8::Number::new(scope, value).into());
+}
+
+/// `define_data` with a boolean.
+#[inline]
+pub fn define_data_bool(
+  scope: &v8::PinScope,
+  object: v8::Local<v8::Object>,
+  name: &str,
+  value: bool,
+) {
+  define_data(scope, object, name, v8::Boolean::new(scope, value).into());
+}
+
+/// Assigns `name` with `[[Set]]`.
+///
+/// Realm initialization only: a property on `globalThis`, `Yuzuko`, or a
+/// prototype. A dictionary, `toJSON` result, iterator result, or other
+/// ordinary object created later uses `define_data`, which does not run an
+/// accessor on `Object.prototype`.
 #[inline]
 pub fn set_value(
   scope: &mut v8::PinScope,
@@ -1013,6 +1064,25 @@ pub(crate) fn type_exception<'s>(
   message: &str,
 ) -> v8::Local<'s, v8::Value> {
   builtin_error(scope, message, false, StringFailure::Undefined)
+}
+
+/// `uint8_array` as a plain value.
+#[inline]
+pub(crate) fn uint8_array_value<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  bytes: Vec<u8>,
+) -> Option<v8::Local<'s, v8::Value>> {
+  uint8_array(scope, bytes).map(Into::into)
+}
+
+/// `string_primitive`, or a `TypeError` with `message`.
+pub(crate) fn require_string_primitive(
+  scope: &v8::PinScope,
+  value: v8::Local<v8::Value>,
+  message: &'static str,
+) -> Result<String, crate::op::OpError> {
+  string_primitive(scope, value)
+    .ok_or_else(|| crate::op::OpError::type_(message))
 }
 
 /// Primitive string. A string object and any other value are absent.

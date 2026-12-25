@@ -12,7 +12,7 @@ use rusty_vp9::{
 use yuzuko_image::{ColorSpace, Raster, within_limits};
 
 use crate::error::DecodeError;
-use crate::video::color::{Yuv, yuv_to_rgb};
+use yuzuko_image::{Yuv, yuv_to_rgb};
 
 const CS_RGB: u32 = 7;
 

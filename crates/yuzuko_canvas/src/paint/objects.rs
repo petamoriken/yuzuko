@@ -689,7 +689,7 @@ fn js_get<'s>(
     let key = v8::Local::new(tc, &key);
     match object.get(tc, key) {
       Some(value) => Ok(v8::Global::new(tc, value)),
-      None => Err(caught(tc)),
+      None => Err(yuzuko_core::op::caught_exception(tc)),
     }
   };
   match captured {
@@ -720,22 +720,13 @@ fn js_call<'s>(
       .collect::<Vec<_>>();
     match function.call(tc, receiver, &args) {
       Some(value) => Ok(v8::Global::new(tc, value)),
-      None => Err(caught(tc)),
+      None => Err(yuzuko_core::op::caught_exception(tc)),
     }
   };
   match captured {
     Ok(value) => Ok(v8::Local::new(scope, value)),
     Err(exception) => Err(OpError::Thrown(Box::new(exception))),
   }
-}
-
-fn caught(
-  scope: &mut v8::PinnedRef<v8::TryCatch<v8::HandleScope>>,
-) -> v8::Global<v8::Value> {
-  let exception = scope
-    .exception()
-    .unwrap_or_else(|| v8::undefined(scope).into());
-  v8::Global::new(scope, exception)
 }
 
 fn expand_radii(values: &[(f64, f64)]) -> [f64; 8] {

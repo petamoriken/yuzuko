@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use yuzuko_core::call_method;
+use yuzuko_core::define_data;
 use yuzuko_core::op::{Js, OpError, host_ref, traced, traced_local};
 use yuzuko_macros::op;
 use yuzuko_winter::{
@@ -22,7 +23,7 @@ use yuzuko_winter::{
 use super::common::{
   self, clamp_unsigned_short, dictionary_member, invalid_state, mark_handled,
   promise_slot, reject_slot, resolve_slot, resolved_promise, resolver_pair,
-  set_data_property, trace_slot, uint8_array, unacceptable_buffer,
+  trace_slot, uint8_array, unacceptable_buffer,
 };
 use crate::abort::{self, AbortSignal};
 use crate::net::websocket::{parse_url, protocol_list};
@@ -285,8 +286,7 @@ impl WebSocketError {
     match self.close_code {
       Some(code) => {
         let number = v8::Integer::new_from_unsigned(scope, u32::from(code));
-        let value: v8::Local<v8::Value> = number.into();
-        Js(v8::Global::new(scope, value))
+        Js::new(scope, number)
       }
       None => Js::null(scope),
     }
@@ -547,15 +547,15 @@ fn open_streams(
   };
   stream.get().phase.set(OPEN);
   let info = v8::Object::new(scope);
-  set_data_property(scope, info, "readable", readable.into());
-  set_data_property(scope, info, "writable", writable.into());
-  set_data_property(
+  define_data(scope, info, "readable", readable.into());
+  define_data(scope, info, "writable", writable.into());
+  define_data(
     scope,
     info,
     "protocol",
     v8::String::new(scope, protocol).unwrap().into(),
   );
-  set_data_property(
+  define_data(
     scope,
     info,
     "extensions",
@@ -663,8 +663,8 @@ fn finish_connection(
   stream.get().phase.set(SETTLED);
   let info = v8::Object::new(scope);
   let number = v8::Integer::new_from_unsigned(scope, u32::from(code));
-  set_data_property(scope, info, "closeCode", number.into());
-  set_data_property(
+  define_data(scope, info, "closeCode", number.into());
+  define_data(
     scope,
     info,
     "reason",
@@ -993,7 +993,7 @@ fn set_function(
   let function = v8::Function::builder(callback)
     .data(data.into())
     .build(scope)?;
-  set_data_property(scope, object, name, function.into());
+  define_data(scope, object, name, function.into());
   Some(())
 }
 

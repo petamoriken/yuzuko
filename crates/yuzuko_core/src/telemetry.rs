@@ -4,6 +4,7 @@
 //! that crate never exports. `read_context` and `publish_context` stay here
 //! so the HTTP server can publish a server span without linking an exporter.
 
+use crate::js::{define_data_bool, define_data_string};
 use std::net::SocketAddr;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -295,40 +296,12 @@ pub fn publish_context(scope: &mut v8::PinScope, link: &TraceLink) {
   let object = v8::Object::new(scope);
   let trace = hex_encode(&link.trace_id);
   let span = hex_encode(&link.span_id);
-  data_string(scope, object, "traceId", &trace);
-  data_string(scope, object, "spanId", &span);
-  data_bool(scope, object, "sampled", link.sampled);
-  data_bool(scope, object, "recording", link.recording);
-  data_string(scope, object, "tracestate", &link.tracestate);
+  define_data_string(scope, object, "traceId", &trace);
+  define_data_string(scope, object, "spanId", &span);
+  define_data_bool(scope, object, "sampled", link.sampled);
+  define_data_bool(scope, object, "recording", link.recording);
+  define_data_string(scope, object, "tracestate", &link.tracestate);
   scope.set_continuation_preserved_embedder_data(object.into());
-}
-
-fn data_string(
-  scope: &mut v8::PinScope,
-  object: v8::Local<v8::Object>,
-  name: &str,
-  value: &str,
-) {
-  let Some(key) = v8::String::new(scope, name) else {
-    return;
-  };
-  let Some(text) = v8::String::new(scope, value) else {
-    return;
-  };
-  let _ = object.create_data_property(scope, key.into(), text.into());
-}
-
-fn data_bool(
-  scope: &mut v8::PinScope,
-  object: v8::Local<v8::Object>,
-  name: &str,
-  value: bool,
-) {
-  let Some(key) = v8::String::new(scope, name) else {
-    return;
-  };
-  let flag = v8::Boolean::new(scope, value);
-  let _ = object.create_data_property(scope, key.into(), flag.into());
 }
 
 fn string_field(

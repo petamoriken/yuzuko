@@ -5,7 +5,6 @@
 
 mod api;
 mod binding;
-mod color;
 mod compressed;
 mod constants;
 mod draw;

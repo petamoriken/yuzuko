@@ -88,8 +88,8 @@ impl GpuCanvasContext {
         width: 0,
         height: 0,
       });
-      slot.width = stored_dimension(width);
-      slot.height = stored_dimension(height);
+      slot.width = yuzuko_window::stored_dimension(width);
+      slot.height = yuzuko_window::stored_dimension(height);
     });
     Self {
       id,
@@ -160,13 +160,8 @@ impl GpuCanvasContext {
       .map(|value| js::string(scope, value))
       .transpose()?
       .unwrap_or_else(|| "srgb".to_string());
-    let color_space = match color_space.as_str() {
-      "srgb" => ColorSpace::Srgb,
-      "display-p3" => ColorSpace::DisplayP3,
-      _ => {
-        return Err(OpError::type_("The canvas color space is invalid"));
-      }
-    };
+    let color_space = ColorSpace::from_name(&color_space)
+      .ok_or_else(|| OpError::type_("The canvas color space is invalid"))?;
     require_tone_mapping(scope, object)?;
     let (width, height) = self.canvas_extent(scope)?;
     if width == 0 || height == 0 {
@@ -269,10 +264,7 @@ impl GpuCanvasContext {
       "premultiplied"
     };
     set("alphaMode", v8::String::new(scope, alpha).unwrap().into());
-    let space = match color_space {
-      ColorSpace::Srgb => "srgb",
-      ColorSpace::DisplayP3 => "display-p3",
-    };
+    let space = color_space.as_str();
     set("colorSpace", v8::String::new(scope, space).unwrap().into());
     set("viewFormats", formats.into());
     let tone = v8::Object::new(scope);
@@ -280,8 +272,7 @@ impl GpuCanvasContext {
     let mode = v8::String::new(scope, "standard").unwrap();
     let _ = tone.create_data_property(scope, mode_key.into(), mode.into());
     set("toneMapping", tone.into());
-    let value: v8::Local<v8::Value> = object.into();
-    Js(v8::Global::new(scope, value))
+    Js::new(scope, object)
   }
 
   fn unconfigure(&self) {
@@ -389,8 +380,7 @@ impl GpuCanvasContext {
         });
       }
     });
-    let value: v8::Local<v8::Value> = object.into();
-    Ok(Js(v8::Global::new(scope, value)))
+    Ok(Js::new(scope, object))
   }
 }
 
@@ -442,7 +432,10 @@ impl GpuCanvasContext {
     scope: &mut v8::PinScope,
   ) -> Result<(u32, u32), OpError> {
     let (_id, width, height) = self.canvas_bitmap(scope)?;
-    Ok((stored_dimension(width), stored_dimension(height)))
+    Ok((
+      yuzuko_window::stored_dimension(width),
+      yuzuko_window::stored_dimension(height),
+    ))
   }
 
   fn bitmap_size(
@@ -494,8 +487,7 @@ pub fn get_context(
     GpuCanvasContext::create(scope, canvas.id(), this, width, height);
   let object = unsafe { yuzuko_core::op::wrap_instance(scope, context) };
   canvas.store_context(scope, ContextKind::WebGpu, object);
-  let value: v8::Local<v8::Value> = object.into();
-  Ok(Js(v8::Global::new(scope, value)))
+  Ok(Js::new(scope, object))
 }
 
 enum StagedGpu {
@@ -722,7 +714,11 @@ pub fn expire(id: u64) {
 }
 
 pub fn resized(id: u64, width: f64, height: f64) {
-  remember_size(id, stored_dimension(width), stored_dimension(height));
+  remember_size(
+    id,
+    yuzuko_window::stored_dimension(width),
+    yuzuko_window::stored_dimension(height),
+  );
   expire_current(id);
 }
 
@@ -754,16 +750,6 @@ fn remember_size(id: u64, width: u32, height: u32) {
       slot.height = height;
     }
   });
-}
-
-/// `OffscreenCanvas` already truncated the value. A non-finite or out-of-range
-/// number has no pixels.
-fn stored_dimension(value: f64) -> u32 {
-  if value.is_finite() && value >= 0.0 && value <= f64::from(u32::MAX) {
-    value as u32
-  } else {
-    0
-  }
 }
 
 enum ImagePlan {
@@ -1142,11 +1128,8 @@ pub fn copy_external_image(
     .map(|value| js::string(scope, value))
     .transpose()?
     .unwrap_or_else(|| "srgb".to_string());
-  let color_space = match color_space.as_str() {
-    "srgb" => ColorSpace::Srgb,
-    "display-p3" => ColorSpace::DisplayP3,
-    _ => return Err(OpError::type_("The destination color space is invalid")),
-  };
+  let color_space = ColorSpace::from_name(&color_space)
+    .ok_or_else(|| OpError::type_("The destination color space is invalid"))?;
   let extent = crate::encoder::copy_extent(scope, size)?;
   let source_origin = crate::encoder::copy_origin(scope, source)?;
   let flip_y = js::get(scope, source, "flipY")?
@@ -1294,15 +1277,9 @@ pub fn import_external_texture(
     .map(|value| js::string(scope, value))
     .transpose()?
     .unwrap_or_else(|| "srgb".to_string());
-  let color_space = match color_space.as_str() {
-    "srgb" => ColorSpace::Srgb,
-    "display-p3" => ColorSpace::DisplayP3,
-    _ => {
-      return Err(OpError::type_(
-        "The external texture color space is invalid",
-      ));
-    }
-  };
+  let color_space = ColorSpace::from_name(&color_space).ok_or_else(|| {
+    OpError::type_("The external texture color space is invalid")
+  })?;
   let mut raster = match frame_pixels(scope, source) {
     FramePixels::Ready(raster) => raster,
     FramePixels::Closed => {

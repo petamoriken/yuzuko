@@ -391,8 +391,7 @@ impl Datagram {
       bound.port(),
     )
     .map_err(|_| OpError::type_(ADDRESS_READ))?;
-    let value: v8::Local<v8::Value> = object.into();
-    Ok(Js(v8::Global::new(scope, value)))
+    Ok(Js::new(scope, object))
   }
 
   fn send(
@@ -642,7 +641,7 @@ fn packet_value<'s>(
   packet: Packet,
 ) -> Result<v8::Local<'s, v8::Value>, Fail> {
   let object = v8::Object::new(scope);
-  let Some(data) = uint8_array(scope, packet.bytes) else {
+  let Some(data) = crate::js::uint8_array_value(scope, packet.bytes) else {
     return Err(Fail::Receive);
   };
   let Some(key) = v8::String::new(scope, "data") else {
@@ -661,13 +660,6 @@ fn packet_value<'s>(
   }
   crate::js::freeze(scope, object);
   Ok(object.into())
-}
-
-fn uint8_array<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  bytes: Vec<u8>,
-) -> Option<v8::Local<'s, v8::Value>> {
-  crate::js::uint8_array(scope, bytes).map(|view| view.into())
 }
 
 fn count_value<'s>(

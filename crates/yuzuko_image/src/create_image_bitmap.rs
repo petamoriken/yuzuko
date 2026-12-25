@@ -759,7 +759,7 @@ fn to_int32(
     v8::tc_scope!(let tc, scope);
     match value.int32_value(tc) {
       Some(number) => Ok(number),
-      None => Err(caught(tc)),
+      None => Err(yuzuko_core::op::caught_exception(tc)),
     }
   };
   match captured {
@@ -776,7 +776,7 @@ fn to_number(
     v8::tc_scope!(let tc, scope);
     match value.number_value(tc) {
       Some(number) => Ok(number),
-      None => Err(caught(tc)),
+      None => Err(yuzuko_core::op::caught_exception(tc)),
     }
   };
   match captured {
@@ -793,22 +793,13 @@ fn to_rust_string(
     v8::tc_scope!(let tc, scope);
     match value.to_string(tc) {
       Some(text) => Ok(text.to_rust_string_lossy(tc)),
-      None => Err(caught(tc)),
+      None => Err(yuzuko_core::op::caught_exception(tc)),
     }
   };
   match captured {
     Ok(text) => Ok(text),
     Err(exception) => Err(Reject::Thrown(rethrow(scope, exception))),
   }
-}
-
-fn caught(
-  scope: &mut v8::PinnedRef<v8::TryCatch<v8::HandleScope>>,
-) -> v8::Global<v8::Value> {
-  let exception = scope
-    .exception()
-    .unwrap_or_else(|| v8::undefined(scope).into());
-  v8::Global::new(scope, exception)
 }
 
 fn rethrow(

@@ -9,8 +9,7 @@ pub fn resolved_promise(
   let resolver = v8::PromiseResolver::new(scope).unwrap();
   resolver.resolve(scope, value);
   let promise = resolver.get_promise(scope);
-  let promise: v8::Local<v8::Value> = promise.into();
-  Js(v8::Global::new(scope, promise))
+  Js::new(scope, promise)
 }
 
 pub fn resolved_null(scope: &mut v8::PinScope) -> Js {
@@ -347,8 +346,7 @@ pub fn promise_rejected_value(
   let resolver = v8::PromiseResolver::new(scope).unwrap();
   resolver.reject(scope, error);
   let promise = resolver.get_promise(scope);
-  let promise: v8::Local<v8::Value> = promise.into();
-  Js(v8::Global::new(scope, promise))
+  Js::new(scope, promise)
 }
 
 fn exception_value<'s>(

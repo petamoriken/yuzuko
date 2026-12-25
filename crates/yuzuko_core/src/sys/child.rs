@@ -402,7 +402,8 @@ fn spawn_op<'s>(
   if args.length() < 1 {
     return Err(OpError::type_(ARITY));
   }
-  let program = string_primitive(scope, args.get(0), COMMAND_TYPE)?;
+  let program =
+    crate::js::require_string_primitive(scope, args.get(0), COMMAND_TYPE)?;
   if program.is_empty() {
     return Err(OpError::type_(COMMAND_EMPTY));
   }
@@ -875,8 +876,8 @@ fn output_value<'s>(
   let object = v8::Object::new(scope);
   let code = nullable_i32(scope, collected.code);
   let signal = nullable_i32(scope, collected.signal);
-  let stdout = bytes_value(scope, collected.stdout)?;
-  let stderr = bytes_value(scope, collected.stderr)?;
+  let stdout = crate::js::uint8_array_value(scope, collected.stdout)?;
+  let stderr = crate::js::uint8_array_value(scope, collected.stderr)?;
   set_value(scope, object, "code", code)?;
   set_value(scope, object, "signal", signal)?;
   set_value(scope, object, "stdout", stdout)?;
@@ -917,13 +918,6 @@ fn nullable_i32<'s>(
     Some(number) => v8::Integer::new(scope, number).into(),
     None => v8::null(scope).into(),
   }
-}
-
-fn bytes_value<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  bytes: Vec<u8>,
-) -> Option<v8::Local<'s, v8::Value>> {
-  crate::js::uint8_array(scope, bytes).map(|view| view.into())
 }
 
 fn stdout_slot(shared: &Shared) -> &Mutex<IoSlot<ChildStdout>> {
@@ -1205,8 +1199,7 @@ fn js_promise(
   resolver: v8::Local<v8::PromiseResolver>,
 ) -> Js {
   let promise = resolver.get_promise(scope);
-  let value: v8::Local<v8::Value> = promise.into();
-  Js(v8::Global::new(scope, value))
+  Js::new(scope, promise)
 }
 
 fn collect(
@@ -1384,7 +1377,11 @@ fn kill_child(
   signal: Option<v8::Local<v8::Value>>,
 ) -> Result<(), OpError> {
   let requested = match signal {
-    Some(value) => Some(string_primitive(scope, value, KILL_SIGNAL)?),
+    Some(value) => Some(crate::js::require_string_primitive(
+      scope,
+      value,
+      KILL_SIGNAL,
+    )?),
     None => None,
   };
   #[cfg(unix)]
@@ -1660,7 +1657,7 @@ fn read_args_field(
   let mut args = Vec::with_capacity(length as usize);
   for index in 0..length {
     let element = crate::js::array_element(scope, array, index, OPTIONS_READ)?;
-    let text = string_primitive(scope, element, ARGS)?;
+    let text = crate::js::require_string_primitive(scope, element, ARGS)?;
     if text.contains('\0') {
       return Err(OpError::type_(NUL));
     }
@@ -1683,7 +1680,7 @@ fn read_mode(
   if field.is_null_or_undefined() {
     return Ok(default);
   }
-  let text = string_primitive(scope, field, message)?;
+  let text = crate::js::require_string_primitive(scope, field, message)?;
   match text.as_str() {
     "null" => Ok(StdioMode::Null),
     "inherit" => Ok(StdioMode::Inherit),
@@ -1728,7 +1725,7 @@ fn read_env(
     if !value.is_string() {
       return Err(OpError::type_(VALUE_TYPE));
     }
-    let text = string_primitive(scope, value, VALUE_TYPE)?;
+    let text = crate::js::require_string_primitive(scope, value, VALUE_TYPE)?;
     if text.as_bytes().contains(&0) {
       return Err(OpError::type_(VALUE_NUL));
     }
@@ -1776,7 +1773,7 @@ fn parse_cwd(
     return Ok(None);
   }
   if value.is_string() {
-    let text = string_primitive(scope, value, PATH_TYPE)?;
+    let text = crate::js::require_string_primitive(scope, value, PATH_TYPE)?;
     if text.is_empty() {
       return Ok(None);
     }
@@ -1833,7 +1830,9 @@ fn own_names(
   let mut keys = Vec::with_capacity(length as usize);
   for index in 0..length {
     let value = crate::js::array_element(scope, names, index, OPTIONS_READ)?;
-    keys.push(string_primitive(scope, value, NAME_TYPE)?);
+    keys.push(crate::js::require_string_primitive(
+      scope, value, NAME_TYPE,
+    )?);
   }
   Ok(keys)
 }
@@ -1972,15 +1971,6 @@ fn read_field<'s>(
   name: &str,
 ) -> Result<Option<v8::Local<'s, v8::Value>>, OpError> {
   crate::js::read_field(scope, object, name, OPTIONS_READ)
-}
-
-fn string_primitive(
-  scope: &mut v8::PinScope,
-  value: v8::Local<v8::Value>,
-  message: &'static str,
-) -> Result<String, OpError> {
-  crate::js::string_primitive(scope, value)
-    .ok_or_else(|| OpError::type_(message))
 }
 
 use crate::js::define_function as define_fn;

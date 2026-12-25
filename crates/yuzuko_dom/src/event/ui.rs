@@ -407,8 +407,7 @@ fn event_list(
     let value: v8::Local<v8::Value> = v8::Local::new(scope, item).into();
     yuzuko_core::define_element(scope, array.into(), index as u32, value);
   }
-  let value: v8::Local<v8::Value> = array.into();
-  Js(v8::Global::new(scope, value))
+  Js::new(scope, array)
 }
 
 #[repr(C)]
@@ -1224,8 +1223,7 @@ impl InputEvent {
         let Some(value) = v8::String::new(scope, text) else {
           return Js::null(scope);
         };
-        let value: v8::Local<v8::Value> = value.into();
-        Js(v8::Global::new(scope, value))
+        Js::new(scope, value)
       }
       None => Js::null(scope),
     }
@@ -2156,10 +2154,7 @@ impl TouchList {
       traced_local(scope, reference)
     };
     match local {
-      Some(object) => {
-        let value: v8::Local<v8::Value> = object.into();
-        Js(v8::Global::new(scope, value))
-      }
+      Some(object) => Js::new(scope, object),
       None => Js::null(scope),
     }
   }
@@ -2167,20 +2162,11 @@ impl TouchList {
 
 fn install_touch_list_iterator(scope: &mut v8::PinScope) {
   let templ = TouchList::template(scope);
-  let Some(prototype) = realized_prototype(scope, templ) else {
+  let Some(prototype) = yuzuko_core::op::template_prototype(scope, templ)
+  else {
     return;
   };
   yuzuko_core::install_indexed_iterator(scope, prototype);
-}
-
-fn realized_prototype<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  templ: v8::Local<v8::FunctionTemplate>,
-) -> Option<v8::Local<'s, v8::Object>> {
-  let ctor = templ.get_function(scope)?;
-  let key = v8::String::new(scope, "prototype")?;
-  let prototype = ctor.get(scope, key.into())?;
-  v8::Local::<v8::Object>::try_from(prototype).ok()
 }
 
 #[repr(C)]
@@ -2278,10 +2264,7 @@ fn list_value(
   reference: &v8::TracedReference<v8::Object>,
 ) -> Js {
   match traced_local(scope, reference) {
-    Some(object) => {
-      let value: v8::Local<v8::Value> = object.into();
-      Js(v8::Global::new(scope, value))
-    }
+    Some(object) => Js::new(scope, object),
     None => Js::null(scope),
   }
 }

@@ -146,14 +146,14 @@ impl UrlPattern {
     };
     let Some(matched) = classify_match(scope, input, base_text.as_deref())?
     else {
-      return Ok(null_js(scope));
+      return Ok(Js::null(scope));
     };
     let result = self
       .inner
       .exec(matched)
       .map_err(|error| OpError::type_(error.to_string()))?;
     let Some(result) = result else {
-      return Ok(null_js(scope));
+      return Ok(Js::null(scope));
     };
     let recorded = input.unwrap_or_else(|| v8::Object::new(scope).into());
     let recorded_base =
@@ -321,11 +321,6 @@ fn present(
   value.filter(|value| !value.is_null_or_undefined())
 }
 
-fn null_js(scope: &mut v8::PinScope) -> Js {
-  let value: v8::Local<v8::Value> = v8::null(scope).into();
-  Js(v8::Global::new(scope, value))
-}
-
 fn is_init_object(
   scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
@@ -404,17 +399,7 @@ fn result_object(
   }
   let key = v8::String::new(scope, "inputs").unwrap();
   let _ = object.create_data_property(scope, key.into(), inputs.into());
-  let value: v8::Local<v8::Value> = object.into();
-  Ok(Js(v8::Global::new(scope, value)))
-}
-
-/// A component string. Percent-encoding can make one longer than V8 allows.
-fn component_string<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  text: &str,
-) -> Result<v8::Local<'s, v8::String>, OpError> {
-  v8::String::new(scope, text)
-    .ok_or_else(|| OpError::range("Invalid string length"))
+  Ok(Js::new(scope, object))
 }
 
 fn set_component(
@@ -424,7 +409,7 @@ fn set_component(
   component: &urlpattern::UrlPatternComponentResult,
 ) -> Result<(), OpError> {
   let record = v8::Object::new(scope);
-  let input = component_string(scope, &component.input)?;
+  let input = yuzuko_core::op::v8_string(scope, &component.input)?;
   let input_key = v8::String::new(scope, "input").unwrap();
   let _ = record.create_data_property(scope, input_key.into(), input.into());
   let groups = v8::Object::new(scope);
@@ -432,7 +417,7 @@ fn set_component(
     let key = v8::String::new(scope, name).unwrap();
     let value = match value {
       Some(value) => {
-        let text = component_string(scope, value)?;
+        let text = yuzuko_core::op::v8_string(scope, value)?;
         let value: v8::Local<v8::Value> = text.into();
         value
       }

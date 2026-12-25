@@ -68,15 +68,15 @@ struct Sequence {
 
 unsafe impl v8::cppgc::GarbageCollected for ImageDecoder {
   fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    trace_promise(&self.completed, visitor);
-    trace_promise(&self.tracks_ready, visitor);
-    trace_object(&self.tracks, visitor);
+    yuzuko_core::op::trace_slot(&self.completed, visitor);
+    yuzuko_core::op::trace_slot(&self.tracks_ready, visitor);
+    yuzuko_core::op::trace_slot(&self.tracks, visitor);
     if let Ok(tracks) = self.track_objects.try_borrow() {
       for track in tracks.iter() {
         visitor.trace(track);
       }
     }
-    trace_object(&self.self_object, visitor);
+    yuzuko_core::op::trace_slot(&self.self_object, visitor);
   }
 
   fn get_name(&self) -> &'static std::ffi::CStr {
@@ -279,8 +279,7 @@ impl ImageDecoder {
       index,
       resolver: v8::Global::new(scope, resolver),
     });
-    let promise: v8::Local<v8::Value> = promise.into();
-    Js(v8::Global::new(scope, promise))
+    Js::new(scope, promise)
   }
 
   #[static_method]
@@ -619,10 +618,7 @@ impl ImageTrackList {
       return Js::null(scope);
     }
     match track_at(scope, &self.decoder, index as u32) {
-      Some(track) => {
-        let value: v8::Local<v8::Value> = track.into();
-        Js(v8::Global::new(scope, value))
-      }
+      Some(track) => Js::new(scope, track),
       None => Js::null(scope),
     }
   }
@@ -630,10 +626,7 @@ impl ImageTrackList {
   /// The track at `index` when decoding succeeded, including a deselected one.
   fn item(&self, scope: &mut v8::PinScope, index: u32) -> Js {
     match track_at(scope, &self.decoder, index) {
-      Some(track) => {
-        let value: v8::Local<v8::Value> = track.into();
-        Js(v8::Global::new(scope, value))
-      }
+      Some(track) => Js::new(scope, track),
       None => Js::null(scope),
     }
   }
@@ -1321,10 +1314,7 @@ fn stored_promise(
     .as_ref()
     .and_then(|reference| yuzuko_core::op::traced_local(scope, reference));
   match promise {
-    Some(promise) => {
-      let value: v8::Local<v8::Value> = promise.into();
-      Js(v8::Global::new(scope, value))
-    }
+    Some(promise) => Js::new(scope, promise),
     None => Js::null(scope),
   }
 }
@@ -1338,10 +1328,7 @@ fn stored_object(
     .as_ref()
     .and_then(|reference| yuzuko_core::op::traced_local(scope, reference));
   match object {
-    Some(object) => {
-      let value: v8::Local<v8::Value> = object.into();
-      Js(v8::Global::new(scope, value))
-    }
+    Some(object) => Js::new(scope, object),
     None => Js::null(scope),
   }
 }
@@ -1570,22 +1557,4 @@ fn required_string(
     return Err(OpError::type_(format!("{name} is required")));
   };
   idl_string(scope, value)
-}
-
-fn trace_promise(
-  slot: &RefCell<Option<v8::TracedReference<v8::Promise>>>,
-  visitor: &mut v8::cppgc::Visitor,
-) {
-  if let Ok(slot) = slot.try_borrow() {
-    visitor.trace(&*slot);
-  }
-}
-
-fn trace_object(
-  slot: &RefCell<Option<v8::TracedReference<v8::Object>>>,
-  visitor: &mut v8::cppgc::Visitor,
-) {
-  if let Ok(slot) = slot.try_borrow() {
-    visitor.trace(&*slot);
-  }
 }

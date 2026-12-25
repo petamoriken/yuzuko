@@ -1651,8 +1651,7 @@ pub fn channel_view(
       channel.view = Some(v8::Global::new(scope, view));
     }
   });
-  let local: v8::Local<v8::Value> = view.into();
-  Ok(Js(v8::Global::new(scope, local)))
+  Ok(Js::new(scope, view))
 }
 
 pub fn copy_from_channel(
@@ -6412,8 +6411,18 @@ fn processor_options_object<'s>(
   processor_options: Option<&v8::Global<v8::Value>>,
 ) -> v8::Local<'s, v8::Object> {
   let object = v8::Object::new(scope);
-  set_number_prop(scope, object, "numberOfInputs", f64::from(inputs));
-  set_number_prop(scope, object, "numberOfOutputs", f64::from(outputs));
+  yuzuko_core::define_data_number(
+    scope,
+    object,
+    "numberOfInputs",
+    f64::from(inputs),
+  );
+  yuzuko_core::define_data_number(
+    scope,
+    object,
+    "numberOfOutputs",
+    f64::from(outputs),
+  );
   if let Some(channels) = output_channels {
     let list = v8::Array::new(scope, channels.len() as i32);
     for (index, count) in channels.iter().enumerate() {
@@ -6439,17 +6448,6 @@ fn processor_options_object<'s>(
     let _ = object.create_data_property(scope, key.into(), value);
   }
   object
-}
-
-fn set_number_prop(
-  scope: &mut v8::PinScope,
-  object: v8::Local<v8::Object>,
-  name: &str,
-  value: f64,
-) {
-  let key = v8::String::new(scope, name).unwrap();
-  let number = v8::Number::new(scope, value);
-  let _ = object.create_data_property(scope, key.into(), number.into());
 }
 
 fn set_pending_port(context_id: u64, port: v8::Global<v8::Object>) {

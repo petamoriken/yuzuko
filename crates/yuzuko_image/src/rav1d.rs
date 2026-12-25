@@ -34,6 +34,9 @@ use rav1d::src::lib::dav1d_send_data;
 use crate::raster::ColorSpace;
 use crate::raster::Raster;
 use crate::raster::within_limits;
+use crate::yuv::Yuv;
+use crate::yuv::expand_luma;
+use crate::yuv::yuv_to_rgb;
 
 const MAX_PICTURES: usize = 64;
 
@@ -89,20 +92,20 @@ pub struct Av1Picture {
   pub display: Raster,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Matrix {
-  Bt709,
-  Bt601,
-  Identity,
-}
-
-/// CICP from an AVIF `colr` box whose colour type is `nclx`.
+/// CICP from an AV1 sequence header, or from an AVIF `colr` box whose colour
+/// type is `nclx`.
 #[derive(Clone, Copy)]
 struct Nclx {
   primaries: u8,
   transfer: u8,
   matrix: u8,
   full_range: bool,
+}
+
+impl Nclx {
+  fn yuv(self) -> Yuv {
+    Yuv::from_cicp(self.matrix, self.full_range)
+  }
 }
 
 #[derive(Clone, Copy)]
@@ -412,7 +415,7 @@ fn video_picture(picture: &Dav1dPicture) -> Result<Frame, Av1Error> {
       plane_bytes(picture, 2, chroma_w, chroma_h, sample_bytes)?,
     )
   };
-  let (matrix, full, primaries, transfer, coefficients) = color_of(picture);
+  let color = color_of(picture);
   let display = display_raster(
     &y,
     &u,
@@ -423,8 +426,7 @@ fn video_picture(picture: &Dav1dPicture) -> Result<Frame, Av1Error> {
       chroma_x,
       chroma_y,
       bpc,
-      matrix,
-      full,
+      yuv: color.yuv(),
     },
   )?;
   Ok(Frame::Video(Av1Picture {
@@ -432,10 +434,10 @@ fn video_picture(picture: &Dav1dPicture) -> Result<Frame, Av1Error> {
     width,
     height,
     planes: vec![y, u, v],
-    primaries,
-    transfer,
-    matrix: coefficients,
-    full_range: full,
+    primaries: color.primaries,
+    transfer: color.transfer,
+    matrix: color.matrix,
+    full_range: color.full_range,
     display,
   }))
 }
@@ -496,25 +498,21 @@ fn plane_bytes(
   Ok(samples)
 }
 
-fn color_of(picture: &Dav1dPicture) -> (Matrix, bool, u8, u8, u8) {
+/// The color an AV1 sequence header signals. 2 is unspecified.
+fn color_of(picture: &Dav1dPicture) -> Nclx {
   let Some(header) = sequence(picture) else {
-    return (Matrix::Bt709, false, 2, 2, 2);
+    return Nclx {
+      primaries: 2,
+      transfer: 2,
+      matrix: 2,
+      full_range: false,
+    };
   };
-  let matrix = cicp(header.mtrx);
-  (
-    matrix_kind(matrix),
-    header.color_range != 0,
-    cicp(header.pri),
-    cicp(header.trc),
-    matrix,
-  )
-}
-
-fn matrix_kind(coefficients: u8) -> Matrix {
-  match coefficients {
-    0 => Matrix::Identity,
-    5 | 6 => Matrix::Bt601,
-    _ => Matrix::Bt709,
+  Nclx {
+    primaries: cicp(header.pri),
+    transfer: cicp(header.trc),
+    matrix: cicp(header.mtrx),
+    full_range: header.color_range != 0,
   }
 }
 
@@ -567,9 +565,8 @@ fn apply_container_color(
   picture: &mut Av1Picture,
   color: Nclx,
 ) -> Result<(), Av1Error> {
-  let next = matrix_kind(color.matrix);
-  let rebuild = next != matrix_kind(picture.matrix)
-    || picture.full_range != color.full_range;
+  let next = color.yuv();
+  let rebuild = next != Yuv::from_cicp(picture.matrix, picture.full_range);
   picture.primaries = color.primaries;
   picture.transfer = color.transfer;
   picture.matrix = color.matrix;
@@ -592,8 +589,7 @@ fn apply_container_color(
         chroma_x,
         chroma_y,
         bpc,
-        matrix: next,
-        full: color.full_range,
+        yuv: next,
       },
     )?
   };
@@ -733,8 +729,7 @@ struct DisplayLayout {
   chroma_x: usize,
   chroma_y: usize,
   bpc: c_int,
-  matrix: Matrix,
-  full: bool,
+  yuv: Yuv,
 }
 
 fn display_raster(
@@ -749,8 +744,7 @@ fn display_raster(
     chroma_x,
     chroma_y,
     bpc,
-    matrix,
-    full,
+    yuv,
   } = layout;
   let width = width as usize;
   let height = height as usize;
@@ -764,7 +758,7 @@ fn display_raster(
       let cb = read_sample(u, chroma_w, chroma_col, chroma_row, bpc)?;
       let cr = read_sample(v, chroma_w, chroma_col, chroma_row, bpc)?;
       let (red, green, blue) =
-        rgb(i32::from(luma), i32::from(cb), i32::from(cr), matrix, full);
+        yuv_to_rgb(i32::from(luma), i32::from(cb), i32::from(cr), yuv);
       let offset = (row * width + col) * 4;
       rgba[offset] = red;
       rgba[offset + 1] = green;
@@ -834,7 +828,7 @@ fn alpha_luma(
     for row in 0..y.height {
       let start = row * y.stride;
       for sample in &y.samples[start..start + y.width] {
-        samples.push(expand_luma(*sample, full));
+        samples.push(alpha_sample(*sample, full));
       }
     }
     return Ok(samples);
@@ -847,7 +841,7 @@ fn alpha_luma(
       let index = (row * width + col) * 2;
       let bytes = plane.get(index..index + 2).ok_or(Av1Error::Corrupt)?;
       let value = u16::from_le_bytes([bytes[0], bytes[1]]);
-      samples.push(expand_luma((value >> shift) as u8, full));
+      samples.push(alpha_sample((value >> shift) as u8, full));
     }
   }
   Ok(samples)
@@ -914,64 +908,12 @@ fn sequence(
   Some(unsafe { header.as_ref() })
 }
 
-fn rgb(y: i32, u: i32, v: i32, matrix: Matrix, full: bool) -> (u8, u8, u8) {
-  let d = u - 128;
-  let e = v - 128;
-  let (red, green, blue) = match (matrix, full) {
-    (Matrix::Bt709, false) => {
-      let c = y - 16;
-      (
-        (298 * c + 459 * e + 128) >> 8,
-        (298 * c - 55 * d - 136 * e + 128) >> 8,
-        (298 * c + 541 * d + 128) >> 8,
-      )
-    }
-    (Matrix::Bt709, true) => (
-      y + ((403 * e) >> 8),
-      y - ((48 * d + 120 * e) >> 8),
-      y + ((475 * d) >> 8),
-    ),
-    (Matrix::Bt601, false) => {
-      let c = y - 16;
-      (
-        (298 * c + 409 * e + 128) >> 8,
-        (298 * c - 100 * d - 208 * e + 128) >> 8,
-        (298 * c + 516 * d + 128) >> 8,
-      )
-    }
-    (Matrix::Bt601, true) => (
-      y + ((359 * e) >> 8),
-      y - ((88 * d + 183 * e) >> 8),
-      y + ((454 * d) >> 8),
-    ),
-    // AV1 identity stores G in Y, B in U, and R in V.
-    (Matrix::Identity, false) => (
-      i32::from(expand_chroma(v as u8)),
-      i32::from(expand_luma(y as u8, false)),
-      i32::from(expand_chroma(u as u8)),
-    ),
-    (Matrix::Identity, true) => (v, y, u),
-  };
-  (clamp(red), clamp(green), clamp(blue))
-}
-
-fn expand_luma(sample: u8, full: bool) -> u8 {
+fn alpha_sample(sample: u8, full: bool) -> u8 {
   if full {
-    return sample;
+    sample
+  } else {
+    expand_luma(i32::from(sample))
   }
-  let centered = i32::from(sample) - 16;
-  let scaled = centered.clamp(0, 219) * 255 + 109;
-  (scaled / 219) as u8
-}
-
-fn expand_chroma(sample: u8) -> u8 {
-  let centered = i32::from(sample) - 16;
-  let scaled = centered.clamp(0, 224) * 255 + 112;
-  (scaled / 224) as u8
-}
-
-fn clamp(value: i32) -> u8 {
-  value.clamp(0, 255) as u8
 }
 
 fn is_again(result: Dav1dResult) -> bool {
@@ -980,12 +922,13 @@ fn is_again(result: Dav1dResult) -> bool {
 
 #[cfg(test)]
 mod tests {
-  use super::Matrix;
-  use super::rgb;
+  use crate::yuv::Matrix;
+  use crate::yuv::Yuv;
+  use crate::yuv::yuv_to_rgb;
 
   #[test]
   fn limited_bt709_red_rounds_near_255() {
-    let (red, green, blue) = rgb(81, 90, 240, Matrix::Bt709, false);
+    let (red, green, blue) = yuv_to_rgb(81, 90, 240, Yuv::BT709_LIMITED);
     assert_eq!((red, green, blue), (255, 24, 0));
   }
 
@@ -1015,7 +958,15 @@ mod tests {
 
   #[test]
   fn identity_planes_are_gbr() {
-    let (red, green, blue) = rgb(255, 0, 255, Matrix::Identity, true);
+    let (red, green, blue) = yuv_to_rgb(
+      255,
+      0,
+      255,
+      Yuv {
+        matrix: Matrix::Identity,
+        limited: false,
+      },
+    );
     assert_eq!((red, green, blue), (255, 255, 0));
   }
 

@@ -104,6 +104,7 @@ pub use host::{
 pub use inspect::{InspectFields, register_inspect};
 pub use js::{
   DomFallback, StringFailure, array_buffer, call_method, caller_module_url,
+  define_data, define_data_bool, define_data_number, define_data_string,
   define_element, define_function, define_function_key, define_readonly,
   dictionary_member, enforce_range_i32, enforce_range_i64, enforce_range_u32,
   enforce_range_u64, exception_value, finite_number, float32_array,

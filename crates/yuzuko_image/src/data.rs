@@ -173,10 +173,7 @@ impl ImageData {
 
   #[getter]
   fn color_space(&self) -> String {
-    match self.color_space {
-      ColorSpace::Srgb => "srgb".to_string(),
-      ColorSpace::DisplayP3 => "display-p3".to_string(),
-    }
+    self.color_space.as_str().to_string()
   }
 
   #[getter]
@@ -403,13 +400,11 @@ fn settings_of(
     .map_err(|_| OpError::type_("ImageData settings must be an object"))?;
   let color_space = match optional_string(scope, object, "colorSpace")? {
     None => ColorSpace::Srgb,
-    Some(value) if value == "srgb" => ColorSpace::Srgb,
-    Some(value) if value == "display-p3" => ColorSpace::DisplayP3,
-    Some(_) => {
-      return Err(OpError::type_(
+    Some(value) => ColorSpace::from_name(&value).ok_or_else(|| {
+      OpError::type_(
         "The provided value is not a valid enum value of type PredefinedColorSpace",
-      ));
-    }
+      )
+    })?,
   };
   let format = match optional_string(scope, object, "pixelFormat")? {
     None => default_format,
@@ -479,12 +474,12 @@ fn to_string(
     v8::tc_scope!(let tc, scope);
     match value.to_string(tc) {
       Some(text) => Ok(text.to_rust_string_lossy(tc)),
-      None => Err(caught(tc)),
+      None => Err(yuzuko_core::op::caught_exception(tc)),
     }
   };
   match captured {
     Ok(text) => Ok(text),
-    Err(exception) => Err(rethrow(scope, exception)),
+    Err(exception) => Err(yuzuko_core::op::rethrow_exception(scope, exception)),
   }
 }
 
@@ -496,12 +491,12 @@ fn to_uint32(
     v8::tc_scope!(let tc, scope);
     match value.uint32_value(tc) {
       Some(number) => Ok(number),
-      None => Err(caught(tc)),
+      None => Err(yuzuko_core::op::caught_exception(tc)),
     }
   };
   match captured {
     Ok(number) => Ok(number),
-    Err(exception) => Err(rethrow(scope, exception)),
+    Err(exception) => Err(yuzuko_core::op::rethrow_exception(scope, exception)),
   }
 }
 
@@ -517,21 +512,4 @@ fn is_float16(scope: &mut v8::PinScope, value: v8::Local<v8::Value>) -> bool {
 
 fn invalid(message: &str) -> OpError {
   OpError::dom("InvalidStateError", message)
-}
-
-fn caught(
-  scope: &mut v8::PinnedRef<v8::TryCatch<v8::HandleScope>>,
-) -> v8::Global<v8::Value> {
-  let exception = scope
-    .exception()
-    .unwrap_or_else(|| v8::undefined(scope).into());
-  v8::Global::new(scope, exception)
-}
-
-fn rethrow(
-  scope: &mut v8::PinScope,
-  exception: v8::Global<v8::Value>,
-) -> OpError {
-  let exception = v8::Local::new(scope, exception);
-  OpError::thrown(scope, exception)
 }

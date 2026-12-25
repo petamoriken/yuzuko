@@ -80,7 +80,7 @@ pub struct Session {
   /// Prefer P010 when the bitstream is 10-bit. The picture is still unorm8.
   pub(super) ten_bit: bool,
   /// The matrix and range the latest signaled color selects.
-  pub(super) yuv: color::Yuv,
+  pub(super) yuv: yuzuko_image::Yuv,
 }
 
 pub(super) enum Elementary {
@@ -454,7 +454,7 @@ fn rgba_2d(
   subtype: &GUID,
   width: u32,
   height: u32,
-  yuv: color::Yuv,
+  yuv: yuzuko_image::Yuv,
 ) -> Result<Vec<u8>, DecodeError> {
   unsafe {
     let mut scan = null_mut();
@@ -487,7 +487,7 @@ fn rgba_linear(
   width: u32,
   height: u32,
   stride: i32,
-  yuv: color::Yuv,
+  yuv: yuzuko_image::Yuv,
 ) -> Result<Vec<u8>, DecodeError> {
   unsafe {
     let mut data = null_mut();
@@ -553,7 +553,7 @@ fn pixels_from_pointer(
   width: u32,
   height: u32,
   locked: Locked,
-  yuv: color::Yuv,
+  yuv: yuzuko_image::Yuv,
 ) -> Result<Vec<u8>, DecodeError> {
   if data.is_null()
     || locked.buffer_start.is_null()

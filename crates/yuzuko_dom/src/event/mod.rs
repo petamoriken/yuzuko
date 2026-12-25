@@ -251,8 +251,7 @@ impl Event {
   fn composed_path(&self, scope: &mut v8::PinScope) -> Js {
     if !self.dispatching.get() {
       let array = v8::Array::new(scope, 0);
-      let value: v8::Local<v8::Value> = array.into();
-      return Js(v8::Global::new(scope, value));
+      return Js::new(scope, array);
     }
     let locals: Vec<v8::Local<v8::Object>> = self
       .path
@@ -269,8 +268,7 @@ impl Event {
         (*object).into(),
       );
     }
-    let value: v8::Local<v8::Value> = array.into();
-    Js(v8::Global::new(scope, value))
+    Js::new(scope, array)
   }
 
   fn init_event(
@@ -409,10 +407,7 @@ pub(crate) fn traced_object(
     .as_ref()
     .and_then(|reference| traced_local(scope, reference));
   match local {
-    Some(object) => {
-      let value: v8::Local<v8::Value> = object.into();
-      Js(v8::Global::new(scope, value))
-    }
+    Some(object) => Js::new(scope, object),
     None => Js::null(scope),
   }
 }

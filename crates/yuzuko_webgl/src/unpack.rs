@@ -115,7 +115,7 @@ pub fn unpack_image(
       }
       out[dst..dst_end].copy_from_slice(&src[from..src_end]);
       if premultiply && bytes_per_pixel == 4 {
-        premultiply_row(&mut out[dst..dst_end]);
+        yuzuko_image::premultiply_rgba8(&mut out[dst..dst_end]);
       }
     }
   }
@@ -199,15 +199,6 @@ fn fit_vec(
 
 fn fit_index(value: u64) -> Result<usize, UnpackError> {
   usize::try_from(value).map_err(|_| UnpackError::Size)
-}
-
-fn premultiply_row(row: &mut [u8]) {
-  for pixel in row.as_chunks_mut::<4>().0 {
-    let alpha = u32::from(pixel[3]);
-    for channel in &mut pixel[..3] {
-      *channel = ((u32::from(*channel) * alpha + 127) / 255) as u8;
-    }
-  }
 }
 
 #[cfg(test)]

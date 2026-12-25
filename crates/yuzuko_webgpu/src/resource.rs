@@ -307,8 +307,7 @@ impl GpuBuffer {
       }
       None => yuzuko_core::enqueue(finish),
     }
-    let promise: v8::Local<v8::Value> = promise.into();
-    Js(v8::Global::new(scope, promise))
+    Js::new(scope, promise)
   }
 
   fn finish_pending(&self, scope: &mut v8::PinScope, generation: u64) {
@@ -573,8 +572,7 @@ impl GpuBuffer {
       buffer: v8::Global::new(scope, buffer),
       key: v8::Global::new(scope, key),
     });
-    let value: v8::Local<v8::Value> = buffer.into();
-    Ok(Js(v8::Global::new(scope, value)))
+    Ok(Js::new(scope, buffer))
   }
 
   fn unmap(&self, scope: &mut v8::PinScope) -> Result<(), OpError> {
@@ -1040,8 +1038,7 @@ impl GpuTexture {
       let value: v8::Local<v8::Value> = v8::undefined(scope).into();
       return Js(v8::Global::new(scope, value));
     };
-    let value: v8::Local<v8::Value> = text.into();
-    Js(v8::Global::new(scope, value))
+    Js::new(scope, text)
   }
 
   fn create_view(
@@ -1313,10 +1310,7 @@ impl GpuCompilationInfo {
   #[getter]
   fn messages(&self, scope: &mut v8::PinScope) -> Js {
     match yuzuko_core::op::traced_local(scope, &self.messages) {
-      Some(array) => {
-        let value: v8::Local<v8::Value> = array.into();
-        Js(v8::Global::new(scope, value))
-      }
+      Some(array) => Js::new(scope, array),
       None => Js::null(scope),
     }
   }

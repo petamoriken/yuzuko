@@ -439,8 +439,7 @@ pub(super) fn default_read(
     }
   });
   call_pull_if_needed(scope, stream);
-  let value: v8::Local<v8::Value> = promise.into();
-  Js(v8::Global::new(scope, value))
+  Js::new(scope, promise)
 }
 
 pub(super) fn acquire_byob(
@@ -1831,8 +1830,7 @@ fn queue_into(scope: &mut v8::PinScope, stream: u64) -> Js {
         .push_back(v8::Global::new(scope, resolver));
     }
   });
-  let value: v8::Local<v8::Value> = promise.into();
-  Js(v8::Global::new(scope, value))
+  Js::new(scope, promise)
 }
 
 struct ViewInfo<'s> {
@@ -2552,8 +2550,7 @@ impl ReadableStreamBYOBReader {
     match promise {
       Some(promise) => {
         let local = v8::Local::new(scope, &promise);
-        let value: v8::Local<v8::Value> = local.into();
-        Js(v8::Global::new(scope, value))
+        Js::new(scope, local)
       }
       None => resolved(scope, v8::undefined(scope).into()),
     }
@@ -2659,8 +2656,7 @@ impl ReadableByteStreamController {
   fn byob_request(&self, scope: &mut v8::PinScope) -> Js {
     if let Some(object) = ensure_byob_request(scope, self.stream) {
       let local = v8::Local::new(scope, &object);
-      let value: v8::Local<v8::Value> = local.into();
-      return Js(v8::Global::new(scope, value));
+      return Js::new(scope, local);
     }
     let value: v8::Local<v8::Value> = v8::null(scope).into();
     Js(v8::Global::new(scope, value))

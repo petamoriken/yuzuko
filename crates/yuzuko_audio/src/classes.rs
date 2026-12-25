@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
+use yuzuko_core::define_data_number;
 use yuzuko_core::op::{Js, New, OpError};
 use yuzuko_dom::EventTarget;
 use yuzuko_macros::op;
@@ -39,8 +40,7 @@ fn promise_of(
   let resolver = v8::PromiseResolver::new(scope).unwrap();
   let promise = resolver.get_promise(scope);
   settle(scope, resolver);
-  let promise: v8::Local<v8::Value> = promise.into();
-  Js(v8::Global::new(scope, promise))
+  Js::new(scope, promise)
 }
 
 fn resolve_undefined(
@@ -2207,8 +2207,7 @@ impl AudioContext {
       performance_key.into(),
       v8::Number::new(scope, performance_time).into(),
     );
-    let value: v8::Local<v8::Value> = object.into();
-    Js(v8::Global::new(scope, value))
+    Js::new(scope, object)
   }
 
   #[promise]
@@ -2306,20 +2305,6 @@ fn playback_stat(scope: &mut v8::PinScope, id: u64) -> engine::PlaybackNumbers {
   engine::playback_numbers(scope, id)
 }
 
-fn data_number(
-  scope: &mut v8::PinScope,
-  object: v8::Local<v8::Object>,
-  name: &str,
-  value: f64,
-) {
-  let key = v8::String::new(scope, name).unwrap();
-  let _ = object.create_data_property(
-    scope,
-    key.into(),
-    v8::Number::new(scope, value).into(),
-  );
-}
-
 #[op]
 impl AudioPlaybackStats {
   #[getter]
@@ -2360,19 +2345,38 @@ impl AudioPlaybackStats {
   fn to_json(&self, scope: &mut v8::PinScope) -> Js {
     let numbers = playback_stat(scope, self.context);
     let object = v8::Object::new(scope);
-    data_number(scope, object, "totalDuration", numbers.total_duration);
-    data_number(scope, object, "underrunDuration", numbers.underrun_duration);
-    data_number(
+    define_data_number(scope, object, "totalDuration", numbers.total_duration);
+    define_data_number(
+      scope,
+      object,
+      "underrunDuration",
+      numbers.underrun_duration,
+    );
+    define_data_number(
       scope,
       object,
       "underrunEvents",
       f64::from(numbers.underrun_events),
     );
-    data_number(scope, object, "minimumLatency", numbers.minimum_latency);
-    data_number(scope, object, "maximumLatency", numbers.maximum_latency);
-    data_number(scope, object, "averageLatency", numbers.average_latency);
-    let value: v8::Local<v8::Value> = object.into();
-    Js(v8::Global::new(scope, value))
+    define_data_number(
+      scope,
+      object,
+      "minimumLatency",
+      numbers.minimum_latency,
+    );
+    define_data_number(
+      scope,
+      object,
+      "maximumLatency",
+      numbers.maximum_latency,
+    );
+    define_data_number(
+      scope,
+      object,
+      "averageLatency",
+      numbers.average_latency,
+    );
+    Js::new(scope, object)
   }
 }
 

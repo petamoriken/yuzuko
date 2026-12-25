@@ -3,7 +3,9 @@
 use std::sync::Arc;
 
 use yuzuko_core::op::{Js, OpError, host_ref};
-use yuzuko_image::{ColorSpace, ImageBitmap, Raster, SampleFormat};
+use yuzuko_image::{
+  ColorSpace, ImageBitmap, Raster, SampleFormat, within_limits,
+};
 use yuzuko_window::{CanvasSnapshot, OffscreenCanvas, snapshot_canvas};
 use yuzuko_winter::buffer_source;
 
@@ -18,9 +20,6 @@ use crate::video::layout::{
   full_rect, parse_visible, raster_color, read_buffer, rgba_plane,
   visible_raster, write_copy, yuv_conversion,
 };
-
-const MAX_EDGE: u32 = 16_384;
-const MAX_PIXELS: u64 = 100_000_000;
 
 struct ImageInit {
   timestamp: Option<f64>,
@@ -241,7 +240,7 @@ pub(crate) fn visible_rect(scope: &mut v8::PinScope, frame: &VideoFrame) -> Js {
       data.visible_width,
       data.visible_height,
     ),
-    None => null_value(scope),
+    None => Js::null(scope),
   }
 }
 
@@ -254,7 +253,7 @@ pub(crate) fn coded_rect(scope: &mut v8::PinScope, frame: &VideoFrame) -> Js {
       f64::from(data.coded_width),
       f64::from(data.coded_height),
     ),
-    None => null_value(scope),
+    None => Js::null(scope),
   }
 }
 
@@ -613,11 +612,10 @@ fn copy_options(
   let object = dictionary(scope, args.get(index), "VideoFrameCopyToOptions")?;
   let color_space = match member(scope, object, "colorSpace")? {
     None => None,
-    Some(value) => match idl_string(scope, value)?.as_str() {
-      "srgb" => Some(ColorSpace::Srgb),
-      "display-p3" => Some(ColorSpace::DisplayP3),
-      _ => return Err(OpError::type_("colorSpace is invalid")),
-    },
+    Some(value) => Some(
+      ColorSpace::from_name(&idl_string(scope, value)?)
+        .ok_or_else(|| OpError::type_("colorSpace is invalid"))?,
+    ),
   };
   let format = match member(scope, object, "format")? {
     None => None,
@@ -1016,12 +1014,7 @@ fn finite_member(
 }
 
 fn ensure_size(width: u32, height: u32) -> Result<(), OpError> {
-  if width == 0
-    || height == 0
-    || width > MAX_EDGE
-    || height > MAX_EDGE
-    || u64::from(width) * u64::from(height) > MAX_PIXELS
-  {
+  if !within_limits(width, height) {
     return Err(OpError::type_("The frame is too large"));
   }
   Ok(())
@@ -1226,8 +1219,7 @@ fn settle(
       resolver.reject(scope, rejected);
     }
   }
-  let promise: v8::Local<v8::Value> = promise.into();
-  Ok(Js(v8::Global::new(scope, promise)))
+  Ok(Js::new(scope, promise))
 }
 
 fn layout_array<'s>(
@@ -1263,11 +1255,6 @@ fn rect_value(
   height: f64,
 ) -> Js {
   let value = dom_rect(scope, x, y, width, height);
-  Js(v8::Global::new(scope, value))
-}
-
-fn null_value(scope: &mut v8::PinScope) -> Js {
-  let value: v8::Local<v8::Value> = v8::null(scope).into();
   Js(v8::Global::new(scope, value))
 }
 

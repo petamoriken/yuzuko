@@ -289,8 +289,7 @@ impl Headers {
         text.into(),
       );
     }
-    let value: v8::Local<v8::Value> = array.into();
-    Js(v8::Global::new(scope, value))
+    Js::new(scope, array)
   }
 
   fn for_each(
@@ -462,8 +461,7 @@ fn header_iterator(
   let symbol = v8::Symbol::get_iterator(scope);
   let function = v8::Function::new(scope, iterate_header_self).unwrap();
   let _ = iter.create_data_property(scope, symbol.into(), function.into());
-  let value: v8::Local<v8::Value> = iter.into();
-  Js(v8::Global::new(scope, value))
+  Js::new(scope, iter)
 }
 
 fn install_headers_iterator(scope: &mut v8::PinScope) {
@@ -992,8 +990,7 @@ impl Response {
   fn clone(&self, scope: &mut v8::PinScope) -> Result<Js, OpError> {
     let cloned = self.clone_response(scope)?;
     let object = unsafe { yuzuko_core::op::wrap_instance(scope, cloned) };
-    let value: v8::Local<v8::Value> = object.into();
-    Ok(Js(v8::Global::new(scope, value)))
+    Ok(Js::new(scope, object))
   }
 
   #[getter]
@@ -1006,8 +1003,7 @@ impl Response {
     if let Some(existing) = self.stream.borrow().as_ref()
       && let Some(object) = traced_local(scope, existing)
     {
-      let value: v8::Local<v8::Value> = object.into();
-      return Js(v8::Global::new(scope, value));
+      return Js::new(scope, object);
     }
     let Some(source) = self.body.borrow_mut().take() else {
       let value: v8::Local<v8::Value> = v8::null(scope).into();
@@ -1016,8 +1012,7 @@ impl Response {
     let object = crate::stream::stream_from_source(scope, source);
     self.cache_stream(scope, object.clone());
     let local = v8::Local::new(scope, &object);
-    let value: v8::Local<v8::Value> = local.into();
-    Js(v8::Global::new(scope, value))
+    Js::new(scope, local)
   }
 
   #[getter]
@@ -1259,8 +1254,7 @@ fn text_stream_of(
     .map_err(|_| OpError::type_("The body is not a stream"))?;
   let decoded = crate::stream::text_stream_from_body(scope, object)?;
   let local = v8::Local::new(scope, &decoded);
-  let value: v8::Local<v8::Value> = local.into();
-  Ok(Js(v8::Global::new(scope, value)))
+  Ok(Js::new(scope, local))
 }
 
 pub(crate) enum CachedBody {

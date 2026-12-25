@@ -487,8 +487,7 @@ pub(super) fn queue_refresh(scope: &mut v8::PinScope, window: u64) -> Js {
     computed::refresh(window);
     resolver.resolve(scope, v8::undefined(scope).into());
   });
-  let promise: v8::Local<v8::Value> = promise.into();
-  Js(v8::Global::new(scope, promise))
+  Js::new(scope, promise)
 }
 
 fn settle_computed(

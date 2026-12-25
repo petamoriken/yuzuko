@@ -1512,8 +1512,7 @@ fn reject(scope: &mut v8::PinScope, message: &str) -> Js {
   let message = v8::String::new(scope, message).unwrap();
   let error = v8::Exception::type_error(scope, message);
   resolver.reject(scope, error);
-  let promise: v8::Local<v8::Value> = promise.into();
-  Js(v8::Global::new(scope, promise))
+  Js::new(scope, promise)
 }
 
 fn reject_op(scope: &mut v8::PinScope, error: OpError) -> Js {
@@ -1532,8 +1531,7 @@ fn reject_op(scope: &mut v8::PinScope, error: OpError) -> Js {
     let error = v8::Exception::error(scope, message);
     resolver.reject(scope, error);
   }
-  let promise: v8::Local<v8::Value> = promise.into();
-  Js(v8::Global::new(scope, promise))
+  Js::new(scope, promise)
 }
 
 #[cfg(test)]

@@ -826,12 +826,12 @@ fn dict_flag(
     v8::tc_scope!(let tc, scope);
     match object.get(tc, key(tc, name).into()) {
       Some(value) => Ok(value.boolean_value(tc)),
-      None => Err(caught(tc)),
+      None => Err(yuzuko_core::op::caught_exception(tc)),
     }
   };
   match captured {
     Ok(flag) => Ok(flag),
-    Err(exception) => Err(rethrow(scope, exception)),
+    Err(exception) => Err(yuzuko_core::op::rethrow_exception(scope, exception)),
   }
 }
 
@@ -843,12 +843,14 @@ fn dict_signal(
     v8::tc_scope!(let tc, scope);
     match object.get(tc, key(tc, "signal").into()) {
       Some(value) => Ok(v8::Global::new(tc, value)),
-      None => Err(caught(tc)),
+      None => Err(yuzuko_core::op::caught_exception(tc)),
     }
   };
   let value = match captured {
     Ok(value) => v8::Local::new(scope, value),
-    Err(exception) => return Err(rethrow(scope, exception)),
+    Err(exception) => {
+      return Err(yuzuko_core::op::rethrow_exception(scope, exception));
+    }
   };
   if value.is_undefined() {
     return Ok(None);
@@ -864,23 +866,6 @@ fn dict_signal(
     ));
   }
   Ok(Some(v8::Global::new(scope, signal)))
-}
-
-fn caught(
-  scope: &mut v8::PinnedRef<v8::TryCatch<v8::HandleScope>>,
-) -> v8::Global<v8::Value> {
-  let exception = scope
-    .exception()
-    .unwrap_or_else(|| v8::undefined(scope).into());
-  v8::Global::new(scope, exception)
-}
-
-fn rethrow(
-  scope: &mut v8::PinScope,
-  exception: v8::Global<v8::Value>,
-) -> OpError {
-  let exception = v8::Local::new(scope, exception);
-  OpError::thrown(scope, exception)
 }
 
 fn capture_flag(

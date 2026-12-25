@@ -881,8 +881,7 @@ pub(crate) fn address_value(
     addr.port(),
   )
   .map_err(|_| OpError::type_(ADDRESS_READ))?;
-  let value: v8::Local<v8::Value> = object.into();
-  Ok(Js(v8::Global::new(scope, value)))
+  Ok(Js::new(scope, object))
 }
 
 pub(crate) fn read_destination(

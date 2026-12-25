@@ -8,12 +8,12 @@
 use std::cell::RefCell;
 
 use yuzuko_core::op::{Js, OpError, traced, traced_local};
+use yuzuko_core::{
+  define_data, define_data_bool, define_data_number, define_data_string,
+};
 use yuzuko_macros::op;
 
-use crate::performance::{
-  self, PerformanceEntry, data_bool, data_number, data_string, data_value,
-  fill_entry, new_entry,
-};
+use crate::performance::{self, PerformanceEntry, fill_entry, new_entry};
 use crate::util::{self, key};
 
 const EVENT_TYPES: &[&str] = &[
@@ -214,38 +214,38 @@ impl PerformanceResourceTiming {
     object: v8::Local<v8::Object>,
   ) {
     fill_entry(scope, object, &self.base);
-    data_number(scope, object, "connectEnd", 0.0);
-    data_number(scope, object, "connectStart", 0.0);
-    data_string(scope, object, "contentType", &self.content_type);
-    data_number(scope, object, "decodedBodySize", self.decoded);
-    data_string(scope, object, "deliveryType", "");
-    data_number(scope, object, "domainLookupEnd", 0.0);
-    data_number(scope, object, "domainLookupStart", 0.0);
-    data_number(scope, object, "encodedBodySize", self.encoded);
-    data_number(scope, object, "fetchStart", self.fetch_start);
-    data_number(
+    define_data_number(scope, object, "connectEnd", 0.0);
+    define_data_number(scope, object, "connectStart", 0.0);
+    define_data_string(scope, object, "contentType", &self.content_type);
+    define_data_number(scope, object, "decodedBodySize", self.decoded);
+    define_data_string(scope, object, "deliveryType", "");
+    define_data_number(scope, object, "domainLookupEnd", 0.0);
+    define_data_number(scope, object, "domainLookupStart", 0.0);
+    define_data_number(scope, object, "encodedBodySize", self.encoded);
+    define_data_number(scope, object, "fetchStart", self.fetch_start);
+    define_data_number(
       scope,
       object,
       "finalResponseHeadersStart",
       self.response_start,
     );
-    data_number(scope, object, "firstInterimResponseStart", 0.0);
-    data_string(scope, object, "initiatorType", &self.initiator_type);
-    data_string(scope, object, "nextHopProtocol", &self.protocol);
-    data_number(scope, object, "redirectEnd", 0.0);
-    data_number(scope, object, "redirectStart", 0.0);
-    data_string(scope, object, "renderBlockingStatus", "non-blocking");
-    data_number(scope, object, "requestStart", self.fetch_start);
-    data_number(scope, object, "responseEnd", self.response_end);
-    data_number(scope, object, "responseStart", self.response_start);
-    data_number(scope, object, "responseStatus", f64::from(self.status));
-    data_number(scope, object, "secureConnectionStart", 0.0);
+    define_data_number(scope, object, "firstInterimResponseStart", 0.0);
+    define_data_string(scope, object, "initiatorType", &self.initiator_type);
+    define_data_string(scope, object, "nextHopProtocol", &self.protocol);
+    define_data_number(scope, object, "redirectEnd", 0.0);
+    define_data_number(scope, object, "redirectStart", 0.0);
+    define_data_string(scope, object, "renderBlockingStatus", "non-blocking");
+    define_data_number(scope, object, "requestStart", self.fetch_start);
+    define_data_number(scope, object, "responseEnd", self.response_end);
+    define_data_number(scope, object, "responseStart", self.response_start);
+    define_data_number(scope, object, "responseStatus", f64::from(self.status));
+    define_data_number(scope, object, "secureConnectionStart", 0.0);
     let server_timing = server_timing_local(scope, &self.server_timing);
-    data_value(scope, object, "serverTiming", server_timing);
-    data_number(scope, object, "transferSize", self.transfer);
-    data_number(scope, object, "workerCacheLookupStart", 0.0);
-    data_number(scope, object, "workerRouterEvaluationStart", 0.0);
-    data_number(scope, object, "workerStart", 0.0);
+    define_data(scope, object, "serverTiming", server_timing);
+    define_data_number(scope, object, "transferSize", self.transfer);
+    define_data_number(scope, object, "workerCacheLookupStart", 0.0);
+    define_data_number(scope, object, "workerRouterEvaluationStart", 0.0);
+    define_data_number(scope, object, "workerStart", 0.0);
   }
 }
 
@@ -321,16 +321,16 @@ impl PerformanceNavigationTiming {
   fn to_json(&self, scope: &mut v8::PinScope) -> Js {
     let object = v8::Object::new(scope);
     self.base.write_json(scope, object);
-    data_number(scope, object, "domComplete", 0.0);
-    data_number(scope, object, "domContentLoadedEventEnd", 0.0);
-    data_number(scope, object, "domContentLoadedEventStart", 0.0);
-    data_number(scope, object, "domInteractive", 0.0);
-    data_number(scope, object, "loadEventEnd", 0.0);
-    data_number(scope, object, "loadEventStart", 0.0);
-    data_number(scope, object, "redirectCount", 0.0);
-    data_string(scope, object, "type", "navigate");
-    data_number(scope, object, "unloadEventEnd", 0.0);
-    data_number(scope, object, "unloadEventStart", 0.0);
+    define_data_number(scope, object, "domComplete", 0.0);
+    define_data_number(scope, object, "domContentLoadedEventEnd", 0.0);
+    define_data_number(scope, object, "domContentLoadedEventStart", 0.0);
+    define_data_number(scope, object, "domInteractive", 0.0);
+    define_data_number(scope, object, "loadEventEnd", 0.0);
+    define_data_number(scope, object, "loadEventStart", 0.0);
+    define_data_number(scope, object, "redirectCount", 0.0);
+    define_data_string(scope, object, "type", "navigate");
+    define_data_number(scope, object, "unloadEventEnd", 0.0);
+    define_data_number(scope, object, "unloadEventStart", 0.0);
     owned_value(scope, object.into())
   }
 }
@@ -389,16 +389,16 @@ impl PerformanceEventTiming {
   fn to_json(&self, scope: &mut v8::PinScope) -> Js {
     let object = v8::Object::new(scope);
     fill_entry(scope, object, &self.base);
-    data_bool(scope, object, "cancelable", self.cancelable);
-    data_number(
+    define_data_bool(scope, object, "cancelable", self.cancelable);
+    define_data_number(
       scope,
       object,
       "interactionId",
       f64::from(self.interaction_id),
     );
-    data_number(scope, object, "processingEnd", self.processing_end);
-    data_number(scope, object, "processingStart", self.processing_start);
-    data_value(scope, object, "target", v8::null(scope).into());
+    define_data_number(scope, object, "processingEnd", self.processing_end);
+    define_data_number(scope, object, "processingStart", self.processing_start);
+    define_data(scope, object, "target", v8::null(scope).into());
     owned_value(scope, object.into())
   }
 }
@@ -434,9 +434,9 @@ impl PerformanceServerTiming {
   fn to_json(&self, scope: &mut v8::PinScope) -> Js {
     let _ = self;
     let object = v8::Object::new(scope);
-    data_string(scope, object, "description", "");
-    data_number(scope, object, "duration", 0.0);
-    data_string(scope, object, "name", "");
+    define_data_string(scope, object, "description", "");
+    define_data_number(scope, object, "duration", 0.0);
+    define_data_string(scope, object, "name", "");
     owned_value(scope, object.into())
   }
 }

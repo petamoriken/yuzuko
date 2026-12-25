@@ -14,9 +14,11 @@ use yuzuko_window::{
   rendering_is_smooth,
 };
 
-use crate::color::{self, ColorSpace};
 use crate::engine::Engine;
 use crate::host;
+use yuzuko_image::{
+  ColorSpace, convert_rgba8, premultiply_rgba8, unpremultiply_rgba8,
+};
 
 #[derive(Clone)]
 struct PresentAck {
@@ -398,14 +400,14 @@ fn prepare_presented_rgba(
   };
   if source != destination {
     if premultiplied {
-      unpremultiply(pixels);
+      unpremultiply_rgba8(pixels);
     }
-    color::convert_rgba8(pixels, source, destination);
+    convert_rgba8(pixels, source, destination);
     if premultiplied {
-      premultiply(pixels);
+      premultiply_rgba8(pixels);
     }
   } else if !premultiplied {
-    premultiply(pixels);
+    premultiply_rgba8(pixels);
   }
   let size_differs = width != target_width || height != target_height;
   let fill_smooth = fit == ObjectFit::Fill && rendering_is_smooth(rendering);
@@ -424,32 +426,6 @@ fn prepare_presented_rgba(
     pad,
   );
   (pixels, target_width, target_height)
-}
-
-fn unpremultiply(pixels: &mut [u8]) {
-  for pixel in pixels.as_chunks_mut::<4>().0 {
-    let alpha = pixel[3];
-    if alpha == 0 || alpha == 255 {
-      continue;
-    }
-    for channel in &mut pixel[..3] {
-      let value =
-        (u16::from(*channel) * 255 + u16::from(alpha) / 2) / u16::from(alpha);
-      *channel = value.min(255) as u8;
-    }
-  }
-}
-
-fn premultiply(pixels: &mut [u8]) {
-  for pixel in pixels.as_chunks_mut::<4>().0 {
-    let alpha = pixel[3];
-    if alpha == 255 {
-      continue;
-    }
-    for channel in &mut pixel[..3] {
-      *channel = ((u16::from(*channel) * u16::from(alpha) + 127) / 255) as u8;
-    }
-  }
 }
 
 fn blit_view(

@@ -631,6 +631,16 @@ impl OffscreenCanvas {
   }
 }
 
+/// A canvas dimension as pixels. `OffscreenCanvas` already truncated the
+/// value. A non-finite or out-of-range number has no pixels.
+pub fn stored_dimension(value: f64) -> u32 {
+  if value.is_finite() && value >= 0.0 && value <= f64::from(u32::MAX) {
+    value as u32
+  } else {
+    0
+  }
+}
+
 /// HTML `[EnforceRange] unsigned long long` for a canvas width or height.
 ///
 /// Finite values are truncated toward zero. A non-finite value, or a result

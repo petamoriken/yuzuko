@@ -293,8 +293,7 @@ impl FontFace {
     if let Some(promise) = self.promise.borrow().as_ref()
       && let Some(promise) = traced_local(scope, promise)
     {
-      let value: v8::Local<v8::Value> = promise.into();
-      return Js(v8::Global::new(scope, value));
+      return Js::new(scope, promise);
     }
     let resolver = v8::PromiseResolver::new(scope).unwrap();
     let promise = resolver.get_promise(scope);
@@ -303,8 +302,7 @@ impl FontFace {
     if self.status.get() == Status::Loaded {
       self.resolve(scope);
     }
-    let value: v8::Local<v8::Value> = promise.into();
-    Js(v8::Global::new(scope, value))
+    Js::new(scope, promise)
   }
 
   fn start(&self, scope: &mut v8::PinScope) -> Result<(), (String, String)> {
@@ -545,8 +543,7 @@ impl FontFaceSet {
     {
       loading::note_loading(scope, object);
     }
-    let value: v8::Local<v8::Value> = this.into();
-    Ok(Js(v8::Global::new(scope, value)))
+    Ok(Js::new(scope, this))
   }
 
   fn delete(
@@ -764,8 +761,7 @@ impl FontFaceSetLoadEvent {
         yuzuko_core::define_element(scope, array.into(), index as u32, value);
       }
     }
-    let value: v8::Local<v8::Value> = array.into();
-    Js(v8::Global::new(scope, value))
+    Js::new(scope, array)
   }
 }
 
@@ -932,8 +928,7 @@ fn font_iterator(scope: &mut v8::PinScope, kind: FaceIterKind) -> Js {
       },
     )
   };
-  let value: v8::Local<v8::Value> = iter.into();
-  Js(v8::Global::new(scope, value))
+  Js::new(scope, iter)
 }
 
 fn iterator_pair(
@@ -952,15 +947,15 @@ fn iterator_pair(
     v8::String::new(scope, "value").unwrap().into(),
     value,
   );
-  let value: v8::Local<v8::Value> = object.into();
-  Js(v8::Global::new(scope, value))
+  Js::new(scope, object)
 }
 
 fn install_font_iterators(scope: &mut v8::PinScope) {
   let iter = FontSetIter::template(scope);
   define_iterator_self(scope, iter);
   let templ = FontFaceSet::template(scope);
-  let Some(prototype) = constructor_prototype(scope, templ) else {
+  let Some(prototype) = yuzuko_core::op::template_prototype(scope, templ)
+  else {
     return;
   };
   let Some(values) =
@@ -981,7 +976,8 @@ fn define_iterator_self(
   scope: &mut v8::PinScope,
   templ: v8::Local<v8::FunctionTemplate>,
 ) {
-  let Some(prototype) = constructor_prototype(scope, templ) else {
+  let Some(prototype) = yuzuko_core::op::template_prototype(scope, templ)
+  else {
     return;
   };
   let function = v8::Function::new(scope, iterator_self).unwrap();
@@ -992,16 +988,6 @@ fn define_iterator_self(
     function.into(),
     v8::PropertyAttribute::DONT_ENUM,
   );
-}
-
-fn constructor_prototype<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  templ: v8::Local<v8::FunctionTemplate>,
-) -> Option<v8::Local<'s, v8::Object>> {
-  let ctor = templ.get_function(scope)?;
-  let key = v8::String::new(scope, "prototype")?;
-  let prototype = ctor.get(scope, key.into())?;
-  v8::Local::<v8::Object>::try_from(prototype).ok()
 }
 
 fn iterator_self(

@@ -202,8 +202,7 @@ fn write_encoded(raster: &mut Raster, index: usize, rgb: [f32; 3]) {
 fn write_encoded_channel(raster: &mut Raster, index: usize, value: f32) {
   match raster.format {
     SampleFormat::Unorm8 => {
-      let rounded = (value * 255.0).round().clamp(0.0, 255.0);
-      raster.bytes[index] = rounded as u8;
+      raster.bytes[index] = encode_unorm8(value);
     }
     SampleFormat::Float16 => {
       let offset = index * 2;
@@ -212,6 +211,33 @@ fn write_encoded_channel(raster: &mut Raster, index: usize, value: f32) {
       raster.bytes[offset + 1] = bytes[1];
     }
   }
+}
+
+/// Converts tight RGBA8 in place. Alpha is unchanged. Matching spaces and
+/// an empty slice stay as they are.
+pub fn convert_rgba8(
+  pixels: &mut [u8],
+  source: ColorSpace,
+  destination: ColorSpace,
+) {
+  if source == destination {
+    return;
+  }
+  for pixel in pixels.as_chunks_mut::<4>().0 {
+    let encoded = [
+      f32::from(pixel[0]) / 255.0,
+      f32::from(pixel[1]) / 255.0,
+      f32::from(pixel[2]) / 255.0,
+    ];
+    let converted = convert_encoded(source, destination, encoded);
+    for (channel, value) in pixel[..3].iter_mut().zip(converted) {
+      *channel = encode_unorm8(value);
+    }
+  }
+}
+
+fn encode_unorm8(value: f32) -> u8 {
+  (value * 255.0).round().clamp(0.0, 255.0) as u8
 }
 
 /// sRGB transfer and the primary matrices, in `f32`.
@@ -330,5 +356,20 @@ mod tests {
     assert!(pixel[0] > 1.0);
     assert!(pixel[1] < 0.0);
     assert!(pixel[2] < 0.0);
+  }
+
+  #[test]
+  fn display_p3_mid_color_converts_and_keeps_alpha() {
+    let mut to_srgb = [128, 64, 32, 200];
+    convert_rgba8(&mut to_srgb, ColorSpace::DisplayP3, ColorSpace::Srgb);
+    assert_eq!(to_srgb, [138, 59, 21, 200]);
+
+    let mut to_p3 = [128, 64, 32, 200];
+    convert_rgba8(&mut to_p3, ColorSpace::Srgb, ColorSpace::DisplayP3);
+    assert_eq!(to_p3, [120, 67, 39, 200]);
+
+    let mut same = [128, 64, 32, 200];
+    convert_rgba8(&mut same, ColorSpace::Srgb, ColorSpace::Srgb);
+    assert_eq!(same, [128, 64, 32, 200]);
   }
 }

@@ -2,6 +2,7 @@
 
 use std::cell::Cell;
 
+use yuzuko_core::define_data_number;
 use yuzuko_core::op::Js;
 use yuzuko_core::op::New;
 use yuzuko_core::op::OpError;
@@ -113,12 +114,11 @@ impl DomPointReadOnly {
   #[rename("toJSON")]
   fn to_json(&self, scope: &mut v8::PinScope) -> Js {
     let object = v8::Object::new(scope);
-    set_number(scope, object, "x", self.x.get());
-    set_number(scope, object, "y", self.y.get());
-    set_number(scope, object, "z", self.z.get());
-    set_number(scope, object, "w", self.w.get());
-    let value: v8::Local<v8::Value> = object.into();
-    Js(v8::Global::new(scope, value))
+    define_data_number(scope, object, "x", self.x.get());
+    define_data_number(scope, object, "y", self.y.get());
+    define_data_number(scope, object, "z", self.z.get());
+    define_data_number(scope, object, "w", self.w.get());
+    Js::new(scope, object)
   }
 
   #[length(0)]
@@ -337,16 +337,15 @@ impl DomRectReadOnly {
   #[rename("toJSON")]
   fn to_json(&self, scope: &mut v8::PinScope) -> Js {
     let object = v8::Object::new(scope);
-    set_number(scope, object, "x", self.x.get());
-    set_number(scope, object, "y", self.y.get());
-    set_number(scope, object, "width", self.width.get());
-    set_number(scope, object, "height", self.height.get());
-    set_number(scope, object, "top", self.top_edge());
-    set_number(scope, object, "right", self.right_edge());
-    set_number(scope, object, "bottom", self.bottom_edge());
-    set_number(scope, object, "left", self.left_edge());
-    let value: v8::Local<v8::Value> = object.into();
-    Js(v8::Global::new(scope, value))
+    define_data_number(scope, object, "x", self.x.get());
+    define_data_number(scope, object, "y", self.y.get());
+    define_data_number(scope, object, "width", self.width.get());
+    define_data_number(scope, object, "height", self.height.get());
+    define_data_number(scope, object, "top", self.top_edge());
+    define_data_number(scope, object, "right", self.right_edge());
+    define_data_number(scope, object, "bottom", self.bottom_edge());
+    define_data_number(scope, object, "left", self.left_edge());
+    Js::new(scope, object)
   }
 }
 
@@ -502,8 +501,7 @@ fn point_js(
     let value: v8::Local<v8::Value> = v8::undefined(scope).into();
     return Js(v8::Global::new(scope, value));
   };
-  let value: v8::Local<v8::Value> = object.into();
-  Js(v8::Global::new(scope, value))
+  Js::new(scope, object)
 }
 
 #[op(name = "DOMQuad", inspect = ["p1", "p2", "p3", "p4"])]
@@ -624,8 +622,7 @@ impl DomQuad {
       let value = v8::Local::new(scope, &point.0);
       let _ = object.create_data_property(scope, key.into(), value);
     }
-    let value: v8::Local<v8::Value> = object.into();
-    Js(v8::Global::new(scope, value))
+    Js::new(scope, object)
   }
 }
 
@@ -981,15 +978,4 @@ fn member(
     return default;
   }
   value.number_value(scope).unwrap_or(f64::NAN)
-}
-
-fn set_number(
-  scope: &mut v8::PinScope,
-  object: v8::Local<v8::Object>,
-  name: &str,
-  value: f64,
-) {
-  let key = v8::String::new(scope, name).unwrap();
-  let number = v8::Number::new(scope, value);
-  let _ = object.create_data_property(scope, key.into(), number.into());
 }

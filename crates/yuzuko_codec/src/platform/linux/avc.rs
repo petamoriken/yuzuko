@@ -318,7 +318,7 @@ impl AvcSession {
       self.coded_height,
       self.visible_rect(),
       SurfaceRead {
-        yuv: color::Yuv::BT601_LIMITED,
+        yuv: yuzuko_image::Yuv::BT601_LIMITED,
         ten_bit: false,
       },
     )

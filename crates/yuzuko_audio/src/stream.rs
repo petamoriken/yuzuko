@@ -391,8 +391,7 @@ fn track_list_value(
       return Err(OpError::type_("The track list could not be created"));
     }
   }
-  let value: v8::Local<v8::Value> = array.into();
-  Ok(Js(v8::Global::new(scope, value)))
+  Ok(Js::new(scope, array))
 }
 
 fn sequence(
@@ -482,8 +481,7 @@ impl MediaStreamTrack {
   fn clone_track(&self, scope: &mut v8::PinScope) -> Js {
     let track = self.track.clone_track();
     let object = publish_track(scope, &track);
-    let value: v8::Local<v8::Value> = object.into();
-    Js(v8::Global::new(scope, value))
+    Js::new(scope, object)
   }
 
   fn stop(&self) {
@@ -557,8 +555,7 @@ impl MediaStream {
   #[rename("clone")]
   fn clone_stream(&self, scope: &mut v8::PinScope) -> Js {
     let object = publish_stream(scope, &self.inner.clone_tracks());
-    let value: v8::Local<v8::Value> = object.into();
-    Js(v8::Global::new(scope, value))
+    Js::new(scope, object)
   }
 
   fn get_audio_tracks(&self, scope: &mut v8::PinScope) -> Result<Js, OpError> {
@@ -569,8 +566,7 @@ impl MediaStream {
     for track in self.inner.list() {
       if track.id == id {
         let object = publish_track(scope, &track);
-        let value: v8::Local<v8::Value> = object.into();
-        return Js(v8::Global::new(scope, value));
+        return Js::new(scope, object);
       }
     }
     Js::null(scope)

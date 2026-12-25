@@ -506,8 +506,7 @@ impl Window {
     let stored = self.screen_object.borrow();
     let reference = stored.as_ref()?;
     let value = traced_local(scope, reference)?;
-    let value: v8::Local<v8::Value> = value.into();
-    Some(Js(v8::Global::new(scope, value)))
+    Some(Js::new(scope, value))
   }
 
   /// Drops callbacks a re-evaluated module left on an open window.
@@ -1190,8 +1189,7 @@ fn promise(
       }
     }
   }
-  let value: v8::Local<v8::Value> = promise.into();
-  Js(v8::Global::new(scope, value))
+  Js::new(scope, promise)
 }
 
 fn closed_promise(scope: &mut v8::PinScope) -> Js {
@@ -1335,8 +1333,7 @@ impl Window {
     let Some(value) = traced_local(scope, reference) else {
       return Js::null(scope);
     };
-    let value: v8::Local<v8::Value> = value.into();
-    Js(v8::Global::new(scope, value))
+    Js::new(scope, value)
   }
 
   #[getter]
@@ -1389,8 +1386,7 @@ impl Window {
       )
     };
     *self.screen_object.borrow_mut() = Some(traced(scope, object));
-    let value: v8::Local<v8::Value> = object.into();
-    Js(v8::Global::new(scope, value))
+    Js::new(scope, object)
   }
 
   #[getter]
@@ -1630,8 +1626,7 @@ impl Window {
     }
     queries.push(list);
     drop(queries);
-    let value: v8::Local<v8::Value> = object.into();
-    Ok(Js(v8::Global::new(scope, value)))
+    Ok(Js::new(scope, object))
   }
 
   fn alert(
@@ -1683,8 +1678,7 @@ impl Window {
     {
       Some(text) => {
         let text = v8::String::new(scope, &text).unwrap();
-        let value: v8::Local<v8::Value> = text.into();
-        Ok(Js(v8::Global::new(scope, value)))
+        Ok(Js::new(scope, text))
       }
       None => Ok(Js::null(scope)),
     }
@@ -2012,8 +2006,7 @@ fn path_list(
     };
     yuzuko_core::define_element(scope, array.into(), index as u32, text.into());
   }
-  let value: v8::Local<v8::Value> = array.into();
-  Ok(Js(v8::Global::new(scope, value)))
+  Ok(Js::new(scope, array))
 }
 
 fn surface_object<'s>(
@@ -2239,8 +2232,7 @@ impl WindowSurface {
     bind_window_canvas(self.window_id, offscreen_id);
     let _ = OffscreenCanvas::template(scope);
     let wrapper = unsafe { yuzuko_core::op::wrap_instance(scope, offscreen) };
-    let value: v8::Local<v8::Value> = wrapper.into();
-    Ok(Js(v8::Global::new(scope, value)))
+    Ok(Js::new(scope, wrapper))
   }
 
   #[getter]

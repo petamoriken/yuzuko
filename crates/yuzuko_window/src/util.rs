@@ -2,15 +2,6 @@
 
 use yuzuko_core::op::{Js, OpError};
 
-/// Holds `object` as the return value of an `#[op]`.
-pub(crate) fn js_object(
-  scope: &mut v8::PinScope,
-  object: v8::Local<v8::Object>,
-) -> Js {
-  let value: v8::Local<v8::Value> = object.into();
-  Js(v8::Global::new(scope, value))
-}
-
 /// A promise already resolved with `value`.
 pub(crate) fn resolve(
   scope: &mut v8::PinScope,
@@ -19,8 +10,7 @@ pub(crate) fn resolve(
   let resolver = v8::PromiseResolver::new(scope).unwrap();
   let promise = resolver.get_promise(scope);
   resolver.resolve(scope, value);
-  let promise: v8::Local<v8::Value> = promise.into();
-  Js(v8::Global::new(scope, promise))
+  Js::new(scope, promise)
 }
 
 /// A promise already rejected with a `TypeError` when `name` is
@@ -44,8 +34,7 @@ pub(crate) fn reject(
       })
   };
   resolver.reject(scope, error);
-  let promise: v8::Local<v8::Value> = promise.into();
-  Js(v8::Global::new(scope, promise))
+  Js::new(scope, promise)
 }
 
 /// `ToString(value)`. A thrown exception is rethrown.

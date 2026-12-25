@@ -313,14 +313,6 @@ fn dispatch_canvas(
   yuzuko_dom::dispatch(scope, target, object).unwrap_or(false)
 }
 
-pub(crate) fn stored_dimension(value: f64) -> u32 {
-  if value.is_finite() && value >= 0.0 && value <= f64::from(u32::MAX) {
-    value as u32
-  } else {
-    0
-  }
-}
-
 pub(crate) fn remember(
   scope: &mut v8::PinScope,
   id: u64,
@@ -560,8 +552,8 @@ pub(crate) fn write_bytes_at(
 }
 
 fn resized(id: u64, width: f64, height: f64) {
-  let width = stored_dimension(width);
-  let height = stored_dimension(height);
+  let width = yuzuko_window::stored_dimension(width);
+  let height = yuzuko_window::stored_dimension(height);
   SLOTS.with(|slots| {
     let mut slots = slots.borrow_mut();
     let Some(slot) = slots.get_mut(&id) else {

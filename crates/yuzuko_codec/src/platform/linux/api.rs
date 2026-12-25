@@ -214,7 +214,7 @@ pub(super) fn create_buffer(
 }
 
 pub(super) struct SurfaceRead {
-  pub(super) yuv: color::Yuv,
+  pub(super) yuv: yuzuko_image::Yuv,
   pub(super) ten_bit: bool,
 }
 
@@ -356,7 +356,7 @@ pub(super) fn nv_plane(
   width: usize,
   height: usize,
   swap: bool,
-  yuv: color::Yuv,
+  yuv: yuzuko_image::Yuv,
 ) -> Option<Vec<u8>> {
   let y_stride = image.pitches[0] as usize;
   let y = bytes.get(image.offsets[0] as usize..)?;
@@ -382,7 +382,7 @@ pub(super) fn p010_plane(
   image: &VaImage,
   width: usize,
   height: usize,
-  yuv: color::Yuv,
+  yuv: yuzuko_image::Yuv,
 ) -> Option<Vec<u8>> {
   let y_stride = image.pitches[0] as usize;
   let y = bytes.get(image.offsets[0] as usize..)?;
@@ -412,7 +412,7 @@ pub(super) fn yuv_planes(
   width: usize,
   height: usize,
   swap: bool,
-  yuv: color::Yuv,
+  yuv: yuzuko_image::Yuv,
 ) -> Option<Vec<u8>> {
   let y = bytes.get(image.offsets[0] as usize..)?;
   let u = bytes.get(image.offsets[1] as usize..)?;

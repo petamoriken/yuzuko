@@ -101,7 +101,7 @@ fn shared_or_create() -> Result<&'static Gpu, String> {
 }
 
 fn create() -> Result<Gpu, String> {
-  let instance = wgpu::Instance::new(instance_descriptor());
+  let instance = wgpu::Instance::new(yuzuko_window::instance_descriptor());
   let adapter = pollster::block_on(instance.request_adapter(
     &wgpu::RequestAdapterOptions {
       power_preference: wgpu::PowerPreference::default(),
@@ -277,17 +277,6 @@ fn adapter_strings(info: &wgpu::AdapterInfo) -> (String, String) {
     "wgpu".to_string()
   };
   (vendor.to_string(), renderer)
-}
-
-/// Debug labels stay off unless `WGPU_DEBUG` asks for them. Mesa 21 lavapipe
-/// advertises `VK_EXT_debug_utils` without command-buffer label functions,
-/// and wgpu aborts when it records a label there.
-fn instance_descriptor() -> wgpu::InstanceDescriptor {
-  let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
-  descriptor.flags = (wgpu::InstanceFlags::from_build_config()
-    - wgpu::InstanceFlags::DEBUG)
-    .with_env();
-  descriptor
 }
 
 fn device_limits(adapter: &wgpu::Adapter) -> wgpu::Limits {

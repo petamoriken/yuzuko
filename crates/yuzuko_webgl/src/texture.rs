@@ -1707,11 +1707,11 @@ impl Engine {
   fn convert_copy(&self, rgba: &[u8], kind: TexelKind, format: u32) -> Vec<u8> {
     let mut rgba = rgba.to_vec();
     let destination = if matches!(kind, TexelKind::Rgba8Srgb) {
-      crate::color::ColorSpace::Srgb
+      yuzuko_image::ColorSpace::Srgb
     } else {
       self.drawing_buffer_color_space
     };
-    crate::color::convert_rgba8(
+    yuzuko_image::convert_rgba8(
       &mut rgba,
       self.drawing_buffer_color_space,
       destination,
@@ -2996,7 +2996,7 @@ fn unpack_texels(
   match kind {
     TexelKind::Rgba8 | TexelKind::Rgba8Srgb => {
       let destination = if matches!(kind, TexelKind::Rgba8Srgb) {
-        crate::color::ColorSpace::Srgb
+        yuzuko_image::ColorSpace::Srgb
       } else {
         engine.drawing_buffer_color_space
       };
@@ -3344,7 +3344,7 @@ fn unpack_rgba(
   height: u32,
   depth: u32,
   format: u32,
-  destination: crate::color::ColorSpace,
+  destination: yuzuko_image::ColorSpace,
   pixels: &[u8],
 ) -> Result<Vec<u8>, u32> {
   let bpp = bytes_per_pixel(format).ok_or(INVALID_ENUM)?;
@@ -3373,7 +3373,7 @@ fn unpack_rgba(
   let mut rgba = expand_rgba(&tight, format, count, engine.draw.premultiply)
     .ok_or(INVALID_ENUM)?;
   if engine.unpack_colorspace != 0 {
-    crate::color::convert_rgba8(
+    yuzuko_image::convert_rgba8(
       &mut rgba,
       engine.unpack_color_space,
       destination,

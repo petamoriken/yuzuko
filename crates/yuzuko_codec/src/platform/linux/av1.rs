@@ -313,12 +313,12 @@ impl Av1Session {
   }
 
   fn read(&self, api: &Api, surface: u32) -> Result<Raster, DecodeError> {
-    let yuv = self
-      .stream
-      .sequence()
-      .map_or(color::Yuv::BT709_LIMITED, |sequence| {
-        color::Yuv::from_cicp(sequence.matrix, sequence.full_range)
-      });
+    let yuv = self.stream.sequence().map_or(
+      yuzuko_image::Yuv::BT709_LIMITED,
+      |sequence| {
+        yuzuko_image::Yuv::from_cicp(sequence.matrix, sequence.full_range)
+      },
+    );
     copy_surface(
       api,
       self.display,

@@ -10,7 +10,7 @@
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
 use crate::error::DecodeError;
-use crate::video::color::Yuv;
+use yuzuko_image::Yuv;
 
 const PRIMARY_NONE: u8 = 7;
 const MAX_TILE_COLS: u32 = 64;
@@ -2165,7 +2165,7 @@ mod tests {
   use super::{Picture, Stream};
   use crate::mp4::parse;
   use crate::video::av1::config_obus;
-  use crate::video::color::Yuv;
+  use yuzuko_image::Yuv;
 
   fn hex(text: &str) -> Vec<u8> {
     (0..text.len())

@@ -33,7 +33,7 @@ use yuzuko_macros::op;
 
 use crate::TEST_INPUT;
 use crate::surface::inbox;
-use crate::util::{js_object, reject};
+use crate::util::reject;
 
 const STANDARD_BUTTONS: [Button; 17] = [
   Button::South,
@@ -1305,13 +1305,7 @@ fn frozen_objects<'s>(
 }
 
 fn js_array(scope: &mut v8::PinScope, array: v8::Local<v8::Array>) -> Js {
-  let value: v8::Local<v8::Value> = array.into();
-  Js(v8::Global::new(scope, value))
-}
-
-fn js_null(scope: &mut v8::PinScope) -> Js {
-  let value: v8::Local<v8::Value> = v8::null(scope).into();
-  Js(v8::Global::new(scope, value))
+  Js::new(scope, array)
 }
 
 fn resolve_text(scope: &mut v8::PinScope, text: &str) -> Js {
@@ -1319,8 +1313,7 @@ fn resolve_text(scope: &mut v8::PinScope, text: &str) -> Js {
   let promise = resolver.get_promise(scope);
   let text = v8::String::new(scope, text).unwrap();
   resolver.resolve(scope, text.into());
-  let promise: v8::Local<v8::Value> = promise.into();
-  Js(v8::Global::new(scope, promise))
+  Js::new(scope, promise)
 }
 
 fn pad_connected(token: u64) -> bool {
@@ -1458,8 +1451,8 @@ impl Gamepad {
       })
     });
     match actuator {
-      Some(actuator) => js_object(scope, actuator),
-      None => js_null(scope),
+      Some(actuator) => yuzuko_core::op::Js::new(scope, actuator),
+      None => Js::null(scope),
     }
   }
 
@@ -1501,8 +1494,8 @@ impl Gamepad {
       })
     });
     match pose {
-      Some(pose) => js_object(scope, pose),
-      None => js_null(scope),
+      Some(pose) => yuzuko_core::op::Js::new(scope, pose),
+      None => Js::null(scope),
     }
   }
 }
@@ -2156,7 +2149,7 @@ impl GamepadPose {
   fn orientation(&self, scope: &mut v8::PinScope) -> Js {
     match pose_sample(self.token).and_then(|pose| pose.orientation) {
       Some(values) => js_f32(scope, &values),
-      None => js_null(scope),
+      None => Js::null(scope),
     }
   }
 
@@ -2184,7 +2177,7 @@ fn pose_sample(token: u64) -> Option<sense::Pose> {
 fn js_vec3(scope: &mut v8::PinScope, values: Option<[f32; 3]>) -> Js {
   match values {
     Some(values) => js_f32(scope, &values),
-    None => js_null(scope),
+    None => Js::null(scope),
   }
 }
 
@@ -2194,11 +2187,8 @@ fn js_f32(scope: &mut v8::PinScope, values: &[f32]) -> Js {
     bytes.extend_from_slice(&value.to_le_bytes());
   }
   match yuzuko_core::float32_array(scope, bytes) {
-    Some(array) => {
-      let value: v8::Local<v8::Value> = array.into();
-      Js(v8::Global::new(scope, value))
-    }
-    None => js_null(scope),
+    Some(array) => Js::new(scope, array),
+    None => Js::null(scope),
   }
 }
 
@@ -2247,10 +2237,10 @@ impl GamepadTouch {
   #[getter]
   fn surface_dimensions(&self, scope: &mut v8::PinScope) -> Js {
     let Some(touch) = touch_at(self.token, self.index) else {
-      return js_null(scope);
+      return Js::null(scope);
     };
     if !touch.has_surface {
-      return js_null(scope);
+      return Js::null(scope);
     }
     let rect = yuzuko_dom::dom_rect_readonly(
       scope,
@@ -2259,7 +2249,7 @@ impl GamepadTouch {
       f64::from(touch.width),
       f64::from(touch.height),
     );
-    js_object(scope, rect)
+    yuzuko_core::op::Js::new(scope, rect)
   }
 }
 
@@ -2327,8 +2317,8 @@ impl GamepadEvent {
       .as_ref()
       .and_then(|reference| yuzuko_core::op::traced_local(scope, reference));
     match gamepad {
-      Some(gamepad) => js_object(scope, gamepad),
-      None => js_null(scope),
+      Some(gamepad) => yuzuko_core::op::Js::new(scope, gamepad),
+      None => Js::null(scope),
     }
   }
 }

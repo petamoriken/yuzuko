@@ -22,8 +22,7 @@ pub(crate) fn resolve(
   let resolver = v8::PromiseResolver::new(scope).unwrap();
   resolver.resolve(scope, value);
   let promise = resolver.get_promise(scope);
-  let value: v8::Local<v8::Value> = promise.into();
-  Js(v8::Global::new(scope, value))
+  Js::new(scope, promise)
 }
 
 /// A promise already rejected with `error`. A thrown value becomes a
@@ -44,8 +43,7 @@ pub(crate) fn reject(scope: &mut v8::PinScope, error: OpError) -> Js {
   };
   resolver.reject(scope, exception);
   let promise = resolver.get_promise(scope);
-  let value: v8::Local<v8::Value> = promise.into();
-  Js(v8::Global::new(scope, value))
+  Js::new(scope, promise)
 }
 
 /// An iterator result object `{ done, value }`.
@@ -66,8 +64,7 @@ pub(crate) fn iterator_result(
     v8::String::new(scope, "value").unwrap().into(),
     value,
   );
-  let value: v8::Local<v8::Value> = object.into();
-  Js(v8::Global::new(scope, value))
+  Js::new(scope, object)
 }
 
 /// Getter for a global attribute whose value is the function's data.

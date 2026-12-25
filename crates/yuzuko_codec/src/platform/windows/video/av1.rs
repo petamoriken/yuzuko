@@ -83,7 +83,7 @@ pub fn open_av1(
     elementary: Elementary::Av1,
     ten_bit,
     yuv: crate::video::av1_obu::sequence_color(obus)
-      .unwrap_or(color::Yuv::BT709_LIMITED),
+      .unwrap_or(yuzuko_image::Yuv::BT709_LIMITED),
   };
   session.bind_output()?;
   unsafe {

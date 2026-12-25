@@ -4365,7 +4365,7 @@ impl Engine {
       targets.push(Some(wgpu::ColorTargetState {
         format,
         blend,
-        write_mask: color_writes(key.mask),
+        write_mask: crate::engine::color_writes(key.mask),
       }));
     }
     let depth_compare = if key.depth_test {
@@ -7624,7 +7624,7 @@ fn draw_mask(
   let rgb = framebuffer
     && images.colors.iter().any(|color| color.is_some())
     && images.colors.iter().flatten().all(|color| !color.alpha);
-  let mut bits = mask_bits(mask, drawing_alpha || framebuffer);
+  let mut bits = crate::engine::mask_bits(mask, drawing_alpha || framebuffer);
   if rgb {
     bits &= !8u8;
   }
@@ -7641,38 +7641,4 @@ fn draw_mask(
     bits &= (1u8 << channels) - 1;
   }
   bits
-}
-
-fn mask_bits(mask: [bool; 4], alpha: bool) -> u8 {
-  let mut bits = 0u8;
-  if mask[0] {
-    bits |= 1;
-  }
-  if mask[1] {
-    bits |= 2;
-  }
-  if mask[2] {
-    bits |= 4;
-  }
-  if mask[3] || !alpha {
-    bits |= 8;
-  }
-  bits
-}
-
-fn color_writes(mask: u8) -> wgpu::ColorWrites {
-  let mut writes = wgpu::ColorWrites::empty();
-  if mask & 1 != 0 {
-    writes |= wgpu::ColorWrites::RED;
-  }
-  if mask & 2 != 0 {
-    writes |= wgpu::ColorWrites::GREEN;
-  }
-  if mask & 4 != 0 {
-    writes |= wgpu::ColorWrites::BLUE;
-  }
-  if mask & 8 != 0 {
-    writes |= wgpu::ColorWrites::ALPHA;
-  }
-  writes
 }

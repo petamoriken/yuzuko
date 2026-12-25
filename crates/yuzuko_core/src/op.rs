@@ -86,8 +86,9 @@ pub fn this_id(
   Ok(external.value() as isize as i32)
 }
 
+/// The exception a `TryCatch` holds, or `undefined` when there is none.
 #[inline]
-fn caught_exception(
+pub fn caught_exception(
   scope: &mut v8::PinnedRef<v8::TryCatch<v8::HandleScope>>,
 ) -> v8::Global<v8::Value> {
   let exception = scope
@@ -96,8 +97,9 @@ fn caught_exception(
   v8::Global::new(scope, exception)
 }
 
+/// `caught_exception`'s value as the error of an `#[op]`.
 #[inline]
-fn rethrow_exception(
+pub fn rethrow_exception(
   scope: &mut v8::PinScope,
   exception: v8::Global<v8::Value>,
 ) -> OpError {
@@ -329,6 +331,16 @@ impl ToV8 for String {
   }
 }
 
+/// `text` as a V8 string. An `#[op]` throws `RangeError` when the string is
+/// longer than V8 allows. Percent-encoding, for one, can make it that long.
+pub fn v8_string<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  text: &str,
+) -> Result<v8::Local<'s, v8::String>, OpError> {
+  v8::String::new(scope, text)
+    .ok_or_else(|| OpError::range("Invalid string length"))
+}
+
 /// `text` as a V8 string, or the `RangeError` V8 throws for a string longer
 /// than its limit. A body or URL can decode past that limit.
 pub fn string_or_range_error<'s>(
@@ -459,6 +471,15 @@ impl Js {
   pub fn null(scope: &mut v8::PinScope) -> Self {
     let null: v8::Local<v8::Value> = v8::null(scope).into();
     Self(v8::Global::new(scope, null))
+  }
+
+  /// Holds `value` as the return value of an `#[op]`.
+  #[inline]
+  pub fn new<'v>(
+    scope: &mut v8::PinScope,
+    value: impl Into<v8::Local<'v, v8::Value>>,
+  ) -> Self {
+    Self(v8::Global::new(scope, value.into()))
   }
 }
 
@@ -875,6 +896,55 @@ pub fn traced_local<'s, T>(
 ) -> Option<v8::Local<'s, T>> {
   let unit: &v8::PinScope<'s, '_, ()> = scope;
   reference.get(unit)
+}
+
+/// Traces a slot that an `#[op]` method may be borrowing.
+#[inline]
+pub fn trace_slot<T>(
+  slot: &std::cell::RefCell<Option<v8::TracedReference<T>>>,
+  visitor: &mut v8::cppgc::Visitor,
+) {
+  if let Ok(slot) = slot.try_borrow() {
+    visitor.trace(&*slot);
+  }
+}
+
+/// Rejects the traced resolver when it is still alive.
+pub fn reject_traced(
+  scope: &mut v8::PinScope,
+  reference: v8::TracedReference<v8::PromiseResolver>,
+  value: v8::Local<v8::Value>,
+) {
+  let Some(resolver) = traced_local(scope, &reference) else {
+    return;
+  };
+  let resolver = root(scope, resolver);
+  let value = root(scope, value);
+  v8::tc_scope!(let scope, scope);
+  resolver.reject(scope, value);
+}
+
+/// Rejects `resolver` with a `DOMException` named `name`.
+pub fn reject_dom(
+  scope: &mut v8::PinScope,
+  resolver: v8::Local<v8::PromiseResolver>,
+  name: &str,
+  message: &str,
+) {
+  if let Some(error) = new_dom_exception(scope, name, message) {
+    let _ = resolver.reject(scope, error.into());
+  }
+}
+
+/// The `prototype` object of the constructor `template` makes in this realm.
+pub fn template_prototype<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  template: v8::Local<v8::FunctionTemplate>,
+) -> Option<v8::Local<'s, v8::Object>> {
+  let constructor = template.get_function(scope)?;
+  let key = v8::String::new(scope, "prototype")?;
+  let prototype = constructor.get(scope, key.into())?;
+  v8::Local::<v8::Object>::try_from(prototype).ok()
 }
 
 pub fn new_dom_exception<'s>(

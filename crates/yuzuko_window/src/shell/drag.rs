@@ -10,7 +10,6 @@ use yuzuko_core::op::{FromV8, Js, OpError, host_ref, traced, traced_local};
 use yuzuko_macros::op;
 
 use super::clipboard::{self, DataTransfer};
-use crate::util::js_object;
 
 pub(crate) fn prepare(scope: &mut v8::PinScope) {
   // `GetFunction` instantiates the template. `SetHandler` after that is a V8
@@ -54,14 +53,14 @@ pub(crate) fn items_object(
   transfer: &DataTransfer,
 ) -> Js {
   if let Some(existing) = transfer.item_list_local(scope) {
-    return js_object(scope, existing);
+    return yuzuko_core::op::Js::new(scope, existing);
   }
   let list = DataTransferItemList {
     owner: traced(scope, this),
   };
   let object = unsafe { yuzuko_core::op::wrap_instance(scope, list) };
   transfer.remember_item_list(scope, object);
-  js_object(scope, object)
+  yuzuko_core::op::Js::new(scope, object)
 }
 
 pub(crate) fn files_object(
@@ -77,7 +76,7 @@ pub(crate) fn files_object(
     files: RefCell::new(stored),
   };
   let object = unsafe { yuzuko_core::op::wrap_instance(scope, list) };
-  js_object(scope, object)
+  yuzuko_core::op::Js::new(scope, object)
 }
 
 fn item_wrapper<'s>(
@@ -109,7 +108,7 @@ fn wrapper_js(
   id: u64,
 ) -> Js {
   match item_wrapper(scope, owner, id) {
-    Some(object) => js_object(scope, object),
+    Some(object) => yuzuko_core::op::Js::new(scope, object),
     None => Js::null(scope),
   }
 }
@@ -185,7 +184,7 @@ impl DataTransferItem {
       return Js::null(scope);
     };
     match transfer.get().file_of(scope, self.id) {
-      Some(object) => js_object(scope, object),
+      Some(object) => yuzuko_core::op::Js::new(scope, object),
       None => Js::null(scope),
     }
   }
@@ -507,7 +506,7 @@ impl FileList {
       traced_local(scope, reference)
     };
     match local {
-      Some(object) => js_object(scope, object),
+      Some(object) => yuzuko_core::op::Js::new(scope, object),
       None => Js::null(scope),
     }
   }

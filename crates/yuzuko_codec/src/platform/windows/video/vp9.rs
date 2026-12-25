@@ -94,7 +94,7 @@ pub fn open_vp9(
     elementary: Elementary::Vp9,
     ten_bit,
     // A key frame signals the colour. Until then it is studio BT.709.
-    yuv: color::Yuv::BT709_LIMITED,
+    yuv: yuzuko_image::Yuv::BT709_LIMITED,
   };
   session.bind_output()?;
   unsafe {

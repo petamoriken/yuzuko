@@ -69,18 +69,19 @@ pub use canvas::{
   install_canvas_hooks, install_presented_bitmap, install_webgl_hooks,
   install_webgpu_hooks, offscreen_bitmap, offscreen_canvas, present_canvas,
   present_webgl, present_webgpu, reset_canvas_bitmap, snapshot_canvas,
-  snapshot_canvas_later, stage_webgl, webgl_canvas_image, webgl_canvas_later,
-  webgl_present_request, webgl_presented, webgpu_canvas_image,
-  webgpu_canvas_later, webgpu_present_request,
+  snapshot_canvas_later, stage_webgl, stored_dimension, webgl_canvas_image,
+  webgl_canvas_later, webgl_present_request, webgl_presented,
+  webgpu_canvas_image, webgpu_canvas_later, webgpu_present_request,
 };
 pub use gpu::{
   DetachedGpu, PresentRequest, PresentTarget, create_detached_device,
   ensure as ensure_gpu, failed as gpu_failed, foreign as gpu_foreign,
-  set_uncaptured_hook, with_device, with_gpu,
+  instance_descriptor, set_uncaptured_hook, with_device, with_gpu,
 };
 pub use identity::set_app_identity;
 pub use later::Later;
 pub use native::{canvas_is_transparent, request_redraw};
+pub use png_rgba::{MAX_IMAGE_EDGE, within_image_limits};
 pub use session::headless;
 pub use surface::fit::{
   ImageRendering, ObjectFit, PresentStyle, composite, composite_pad, dest_rect,

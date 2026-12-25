@@ -17,6 +17,7 @@ use crate::RuntimeError;
 use crate::host::{
   self, DeferredImport, ModuleEntry, ModuleRecordKind, SyntheticSource,
 };
+use crate::js::define_data;
 use crate::loader::typescript::prepare_source;
 
 macro_rules! exception_text {
@@ -978,7 +979,7 @@ fn resolve_callback<'s>(
   let referrer_hash = referrer.get_identity_hash().get();
   let referrer_path = host::module_path(referrer_hash);
   let Some(referrer_path) = referrer_path else {
-    throw_type(scope, "cannot resolve an import without a referrer");
+    crate::js::throw_type(scope, "cannot resolve an import without a referrer");
     return None;
   };
   let attribute = import_type(scope, import_attributes);
@@ -1012,7 +1013,7 @@ fn source_callback<'s>(
   let spec = specifier.to_rust_string_lossy(scope);
   let referrer_hash = referrer.get_identity_hash().get();
   let Some(referrer_path) = host::module_path(referrer_hash) else {
-    throw_type(scope, "cannot resolve an import without a referrer");
+    crate::js::throw_type(scope, "cannot resolve an import without a referrer");
     return None;
   };
   let attribute = import_type(scope, import_attributes);
@@ -2819,35 +2820,23 @@ pub(crate) fn install_import_meta(
   url: &str,
 ) {
   if let Some(value) = v8::String::new(scope, url) {
-    define_import_meta_property(scope, meta, "url", value.into());
+    define_data(scope, meta, "url", value.into());
   }
   if let Ok(path) = url_to_path(url) {
     let filename = path.to_string_lossy();
     if let Some(value) = v8::String::new(scope, &filename) {
-      define_import_meta_property(scope, meta, "filename", value.into());
+      define_data(scope, meta, "filename", value.into());
     }
     if let Some(parent) = path.parent() {
       let dirname = parent.to_string_lossy();
       if let Some(value) = v8::String::new(scope, &dirname) {
-        define_import_meta_property(scope, meta, "dirname", value.into());
+        define_data(scope, meta, "dirname", value.into());
       }
     }
   }
   if let Some(resolve) = import_meta_resolve_function(scope, url) {
-    define_import_meta_property(scope, meta, "resolve", resolve.into());
+    define_data(scope, meta, "resolve", resolve.into());
   }
-}
-
-fn define_import_meta_property(
-  scope: &mut v8::PinScope,
-  meta: v8::Local<v8::Object>,
-  name: &str,
-  value: v8::Local<v8::Value>,
-) {
-  let Some(key) = v8::String::new(scope, name) else {
-    return;
-  };
-  meta.create_data_property(scope, key.into(), value);
 }
 
 fn import_meta_resolve_function<'s>(
@@ -2920,12 +2909,6 @@ fn url_to_path(specifier: &str) -> Result<PathBuf, RuntimeError> {
   url.to_file_path().map_err(|()| {
     RuntimeError::message(format!("invalid file URL {specifier}"))
   })
-}
-
-fn throw_type(scope: &mut v8::PinScope<'_, '_>, message: &str) {
-  let message = v8::String::new(scope, message).unwrap();
-  let error = v8::Exception::type_error(scope, message);
-  scope.throw_exception(error);
 }
 
 fn throw_load(scope: &mut v8::PinScope, error: &RuntimeError) {

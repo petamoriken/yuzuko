@@ -138,8 +138,7 @@ impl Request {
     if let Some(existing) = self.stream.borrow().as_ref()
       && let Some(object) = traced_local(scope, existing)
     {
-      let value: v8::Local<v8::Value> = object.into();
-      return Js(v8::Global::new(scope, value));
+      return Js::new(scope, object);
     }
     let Some(source) = self.body.borrow().clone() else {
       let value: v8::Local<v8::Value> = v8::null(scope).into();
@@ -148,8 +147,7 @@ impl Request {
     let object = crate::stream::stream_from_source(scope, source);
     self.cache_stream(scope, object.clone());
     let local = v8::Local::new(scope, &object);
-    let value: v8::Local<v8::Value> = local.into();
-    Js(v8::Global::new(scope, value))
+    Js::new(scope, local)
   }
 
   fn clone(&self, scope: &mut v8::PinScope) -> Result<Js, OpError> {
@@ -195,8 +193,7 @@ impl Request {
       self.cache_stream(scope, left);
       host.get().cache_stream(scope, right);
     }
-    let value: v8::Local<v8::Value> = object.into();
-    Ok(Js(v8::Global::new(scope, value)))
+    Ok(Js::new(scope, object))
   }
 
   #[promise]
@@ -270,8 +267,7 @@ impl Request {
       .map_err(|_| OpError::type_("The body is not a stream"))?;
     let decoded = crate::stream::text_stream_from_body(scope, object)?;
     let decoded = v8::Local::new(scope, &decoded);
-    let value: v8::Local<v8::Value> = decoded.into();
-    Ok(Js(v8::Global::new(scope, value)))
+    Ok(Js::new(scope, decoded))
   }
 
   #[promise]
@@ -956,8 +952,7 @@ fn follow_body(
       }
     }
   });
-  let value: v8::Local<v8::Value> = outer.into();
-  Js(v8::Global::new(scope, value))
+  Js::new(scope, outer)
 }
 
 fn resolve_text(scope: &mut v8::PinScope, bytes: Vec<u8>) -> Js {
@@ -973,8 +968,7 @@ fn reject_syntax(scope: &mut v8::PinScope) -> Js {
   let message = v8::String::new(scope, "The response is not JSON").unwrap();
   resolver.reject(scope, v8::Exception::syntax_error(scope, message));
   let promise = resolver.get_promise(scope);
-  let value: v8::Local<v8::Value> = promise.into();
-  Js(v8::Global::new(scope, value))
+  Js::new(scope, promise)
 }
 
 pub fn install(scope: &mut v8::PinScope) {

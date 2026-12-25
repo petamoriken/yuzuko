@@ -12,6 +12,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use yuzuko_core::call_method;
+use yuzuko_core::define_data;
 use yuzuko_core::op::{HostRef, Js, OpError, host_ref, traced, traced_local};
 use yuzuko_macros::op;
 use yuzuko_winter::{
@@ -26,8 +27,7 @@ use yuzuko_winter::{
 use super::common::{
   self, dictionary_member, invalid_state, mark_handled, promise_slot,
   reject_moved, reject_slot, resolve_moved, resolve_slot, resolved_promise,
-  resolver_pair, set_data_property, trace_slot, uint8_array,
-  unacceptable_buffer,
+  resolver_pair, trace_slot, uint8_array, unacceptable_buffer,
 };
 use crate::util::key;
 
@@ -302,7 +302,7 @@ impl WebTransport {
     } else {
       self.command(Command::OpenUni { id });
     }
-    Ok(promise_js(scope, promise))
+    Ok(Js::new(scope, promise))
   }
 }
 
@@ -361,8 +361,7 @@ impl WebTransportError {
     match self.stream_error_code {
       Some(code) => {
         let number = v8::Integer::new_from_unsigned(scope, code);
-        let value: v8::Local<v8::Value> = number.into();
-        Js(v8::Global::new(scope, value))
+        Js::new(scope, number)
       }
       None => Js::null(scope),
     }
@@ -514,8 +513,8 @@ fn on_closed(
   }
   let info = v8::Object::new(scope);
   let number = v8::Integer::new_from_unsigned(scope, code);
-  set_data_property(scope, info, "closeCode", number.into());
-  set_data_property(
+  define_data(scope, info, "closeCode", number.into());
+  define_data(
     scope,
     info,
     "reason",
@@ -630,8 +629,8 @@ fn on_outgoing(
       return;
     };
     let info = v8::Object::new(scope);
-    set_data_property(scope, info, "readable", readable.into());
-    set_data_property(scope, info, "writable", writable.into());
+    define_data(scope, info, "readable", readable.into());
+    define_data(scope, info, "writable", writable.into());
     info.into()
   } else {
     let Some(writable) = make_stream_writable(scope, session, id) else {
@@ -668,8 +667,8 @@ fn on_incoming(
       return;
     };
     let info = v8::Object::new(scope);
-    set_data_property(scope, info, "readable", readable.into());
-    set_data_property(scope, info, "writable", writable.into());
+    define_data(scope, info, "readable", readable.into());
+    define_data(scope, info, "writable", writable.into());
     let controller = {
       let Some(transport) = live_host(scope, session) else {
         return;
@@ -942,8 +941,8 @@ fn make_datagrams<'s>(
     on_datagram_abort,
   )?;
   let object = v8::Object::new(scope);
-  set_data_property(scope, object, "readable", readable.into());
-  set_data_property(scope, object, "writable", writable.into());
+  define_data(scope, object, "readable", readable.into());
+  define_data(scope, object, "writable", writable.into());
   Some(object)
 }
 
@@ -1036,7 +1035,7 @@ fn make_source<'s>(
   let source = v8::Object::new(scope);
   if init.bytes {
     let kind = v8::String::new(scope, "bytes").unwrap();
-    set_data_property(scope, source, "type", kind.into());
+    define_data(scope, source, "type", kind.into());
   }
   set_callback(scope, source, "start", start, session, stream)?;
   set_callback(scope, source, "pull", pull, session, stream)?;
@@ -1044,7 +1043,7 @@ fn make_source<'s>(
   let strategy = init.high_water.map(|high_water| {
     let strategy = v8::Object::new(scope);
     let number = v8::Number::new(scope, high_water);
-    set_data_property(scope, strategy, "highWaterMark", number.into());
+    define_data(scope, strategy, "highWaterMark", number.into());
     strategy
   });
   construct(scope, "ReadableStream", source, strategy)
@@ -1951,20 +1950,15 @@ fn set_callback(
   let function = v8::Function::builder(callback)
     .data(data.into())
     .build(scope)?;
-  set_data_property(scope, object, name, function.into());
+  define_data(scope, object, name, function.into());
   Some(())
-}
-
-fn promise_js(scope: &mut v8::PinScope, promise: v8::Local<v8::Promise>) -> Js {
-  let value: v8::Local<v8::Value> = promise.into();
-  Js(v8::Global::new(scope, value))
 }
 
 fn rejected(scope: &mut v8::PinScope, error: v8::Local<v8::Value>) -> Js {
   let (resolver, promise) = resolver_pair(scope);
   let error = yuzuko_core::op::root(scope, error);
   resolver.reject(scope, error);
-  promise_js(scope, promise)
+  Js::new(scope, promise)
 }
 
 fn object_slot(
@@ -1976,10 +1970,7 @@ fn object_slot(
     .as_ref()
     .and_then(|reference| traced_object(scope, reference))
   {
-    Some(object) => {
-      let value: v8::Local<v8::Value> = object.into();
-      Js(v8::Global::new(scope, value))
-    }
+    Some(object) => Js::new(scope, object),
     None => Js::null(scope),
   }
 }

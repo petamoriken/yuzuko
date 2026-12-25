@@ -13,7 +13,7 @@ use super::types::{
   VaSliceParameterBufferVP9,
 };
 use crate::error::DecodeError;
-use crate::video::color::Yuv;
+use yuzuko_image::Yuv;
 
 const INVALID_SURFACE: u32 = u32::MAX;
 const SEG_ALT_Q: usize = 0;
@@ -542,7 +542,7 @@ mod tests {
     AC_QLOOKUP, AC_QLOOKUP_10, Action, DC_QLOOKUP_10, INVALID_SURFACE, Refs,
     Sequence, action, split,
   };
-  use crate::video::color::Yuv;
+  use yuzuko_image::Yuv;
 
   #[test]
   fn profile0_keyframe_fills_the_picture() {

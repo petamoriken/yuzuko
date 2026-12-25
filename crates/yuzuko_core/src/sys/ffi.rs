@@ -164,8 +164,7 @@ impl Library {
   #[getter]
   fn symbols(&self, scope: &mut v8::PinScope) -> Result<Js, OpError> {
     let local = v8::Local::new(scope, &self.symbols);
-    let value: v8::Local<v8::Value> = local.into();
-    Ok(Js(v8::Global::new(scope, value)))
+    Ok(Js::new(scope, local))
   }
 
   fn close(&self, scope: &mut v8::PinScope) -> Result<(), OpError> {
@@ -209,7 +208,8 @@ fn dlopen_op<'s>(
   if args.length() < 2 {
     return Err(OpError::type_(ARITY));
   }
-  let path = string_primitive(scope, args.get(0), PATH_TYPE)?;
+  let path =
+    crate::js::require_string_primitive(scope, args.get(0), PATH_TYPE)?;
   if path.is_empty() {
     return Err(OpError::type_(PATH_EMPTY));
   }
@@ -395,7 +395,9 @@ fn own_names(
   let mut keys = Vec::with_capacity(length as usize);
   for index in 0..length {
     let value = crate::js::array_element(scope, names, index, SYMBOLS_READ)?;
-    keys.push(string_primitive(scope, value, NAME_TYPE)?);
+    keys.push(crate::js::require_string_primitive(
+      scope, value, NAME_TYPE,
+    )?);
   }
   Ok(keys)
 }
@@ -435,7 +437,7 @@ fn read_parameters(
   let mut params = [Param::I32; 4];
   for index in 0..length {
     let value = crate::js::array_element(scope, array, index, SYMBOLS_READ)?;
-    let text = string_primitive(scope, value, UNSUPPORTED)?;
+    let text = crate::js::require_string_primitive(scope, value, UNSUPPORTED)?;
     params[index as usize] =
       parse_param(&text).ok_or_else(|| OpError::type_(UNSUPPORTED))?;
   }
@@ -452,7 +454,7 @@ fn read_result(
   if field.is_null_or_undefined() {
     return Ok(Return::Void);
   }
-  let text = string_primitive(scope, field, UNSUPPORTED)?;
+  let text = crate::js::require_string_primitive(scope, field, UNSUPPORTED)?;
   parse_return(&text).ok_or_else(|| OpError::type_(UNSUPPORTED))
 }
 
@@ -677,7 +679,7 @@ fn cstring_word(
   if !value.is_string() {
     return Err(OpError::type_(STRING_TYPE));
   }
-  let text = string_primitive(scope, value, STRING_TYPE)?;
+  let text = crate::js::require_string_primitive(scope, value, STRING_TYPE)?;
   let cstring = CString::new(text).map_err(|_| OpError::type_(STRING_NUL))?;
   let pointer = cstring.as_ptr() as usize;
   strings.push(cstring);
@@ -968,15 +970,6 @@ fn read_field<'s>(
   name: &str,
 ) -> Result<Option<v8::Local<'s, v8::Value>>, OpError> {
   crate::js::read_field(scope, object, name, SYMBOLS_READ)
-}
-
-fn string_primitive(
-  scope: &mut v8::PinScope,
-  value: v8::Local<v8::Value>,
-  message: &'static str,
-) -> Result<String, OpError> {
-  crate::js::string_primitive(scope, value)
-    .ok_or_else(|| OpError::type_(message))
 }
 
 use crate::js::define_function as define_fn;

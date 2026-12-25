@@ -8,6 +8,7 @@ use tray_icon::{
   Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
 };
 use v8::cppgc::GarbageCollected;
+use yuzuko_core::define_data_number;
 use yuzuko_core::op::{Js, OpError};
 use yuzuko_dom::{Event, EventTarget, define_is_trusted, dispatch};
 use yuzuko_macros::op;
@@ -227,13 +228,22 @@ impl Tray {
     }
     let scale = screen_scale();
     let object = v8::Object::new(scope);
-    set_number(scope, object, "x", rect.position.x / scale);
-    set_number(scope, object, "y", rect.position.y / scale);
-    set_number(scope, object, "width", f64::from(rect.size.width) / scale);
-    set_number(scope, object, "height", f64::from(rect.size.height) / scale);
+    define_data_number(scope, object, "x", rect.position.x / scale);
+    define_data_number(scope, object, "y", rect.position.y / scale);
+    define_data_number(
+      scope,
+      object,
+      "width",
+      f64::from(rect.size.width) / scale,
+    );
+    define_data_number(
+      scope,
+      object,
+      "height",
+      f64::from(rect.size.height) / scale,
+    );
     yuzuko_core::freeze(scope, object);
-    let value: v8::Local<v8::Value> = object.into();
-    Js(v8::Global::new(scope, value))
+    Js::new(scope, object)
   }
 }
 
@@ -449,15 +459,4 @@ fn screen_scale() -> f64 {
     }
   }
   1.0
-}
-
-fn set_number(
-  scope: &mut v8::PinScope,
-  object: v8::Local<v8::Object>,
-  name: &str,
-  value: f64,
-) {
-  let key = v8::String::new(scope, name).unwrap();
-  let number = v8::Number::new(scope, value);
-  let _ = object.create_data_property(scope, key.into(), number.into());
 }

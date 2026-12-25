@@ -23,7 +23,7 @@ use yuzuko_dom::define_is_trusted;
 use yuzuko_macros::op;
 
 use crate::activation;
-use crate::util::{array_item, js_object, reject, resolve};
+use crate::util::{array_item, reject, resolve};
 
 const TEXT: &str = "text/plain";
 const HTML: &str = "text/html";
@@ -82,7 +82,7 @@ pub fn instance(scope: &mut v8::PinScope) -> Js {
     });
     object
   });
-  js_object(scope, object)
+  yuzuko_core::op::Js::new(scope, object)
 }
 
 pub fn dispatch_command(
@@ -616,7 +616,12 @@ fn write_later(
       };
       if WRITES.get() == sequence {
         if let Err(message) = store_parts(parts, image) {
-          reject_pending(scope, resolver, "NotAllowedError", &message);
+          yuzuko_core::op::reject_dom(
+            scope,
+            resolver,
+            "NotAllowedError",
+            &message,
+          );
           return;
         }
         announce(scope);
@@ -635,19 +640,7 @@ fn reject_unreadable(
   resolver: v8::Local<v8::PromiseResolver>,
 ) {
   let message = "The blob could not be read";
-  reject_pending(scope, resolver, "NotReadableError", message);
-}
-
-fn reject_pending(
-  scope: &mut v8::PinScope,
-  resolver: v8::Local<v8::PromiseResolver>,
-  name: &str,
-  message: &str,
-) {
-  if let Some(error) = yuzuko_core::op::new_dom_exception(scope, name, message)
-  {
-    let _ = resolver.reject(scope, error.into());
-  }
+  yuzuko_core::op::reject_dom(scope, resolver, "NotReadableError", message);
 }
 
 const URI_LIST: &str = "text/uri-list";

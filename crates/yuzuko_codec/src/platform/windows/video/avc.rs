@@ -96,7 +96,7 @@ pub fn open_avc(
     coded_height,
     elementary: Elementary::Avc(header),
     ten_bit: false,
-    yuv: color::Yuv::BT601_LIMITED,
+    yuv: yuzuko_image::Yuv::BT601_LIMITED,
   };
   session.bind_output()?;
   unsafe {

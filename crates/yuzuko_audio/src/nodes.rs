@@ -857,8 +857,7 @@ impl WaveShaperNode {
     match engine::wave_curve(self.base.id) {
       Some(values) => {
         let array = util::f32_array(scope, &values);
-        let value: v8::Local<v8::Value> = array.into();
-        Js(v8::Global::new(scope, value))
+        Js::new(scope, array)
       }
       None => Js::null(scope),
     }
@@ -1919,8 +1918,7 @@ impl MediaStreamAudioDestinationNode {
   #[getter]
   fn stream(&self, scope: &mut v8::PinScope) -> Js {
     let object = stream::publish_stream(scope, &self.stream);
-    let value: v8::Local<v8::Value> = object.into();
-    Js(v8::Global::new(scope, value))
+    Js::new(scope, object)
   }
 }
 
@@ -1989,8 +1987,7 @@ impl MediaStreamAudioSourceNode {
   #[getter]
   fn media_stream(&self, scope: &mut v8::PinScope) -> Js {
     let object = stream::publish_stream(scope, &self.stream);
-    let value: v8::Local<v8::Value> = object.into();
-    Js(v8::Global::new(scope, value))
+    Js::new(scope, object)
   }
 }
 

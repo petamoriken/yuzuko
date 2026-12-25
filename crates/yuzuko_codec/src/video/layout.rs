@@ -8,7 +8,7 @@ use yuzuko_image::{
   ColorSpace, Raster, SampleFormat, convert_encoded, unpremultiply,
 };
 
-use crate::video::color::{Yuv, yuv_to_rgb};
+use yuzuko_image::{Yuv, yuv_to_rgb};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PixelFormat {
@@ -1109,7 +1109,7 @@ pub(crate) fn rgba_plane(raster: &Raster) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::video::color::Matrix;
+  use yuzuko_image::Matrix;
 
   const FULL_601: Yuv = Yuv {
     matrix: Matrix::Bt601,

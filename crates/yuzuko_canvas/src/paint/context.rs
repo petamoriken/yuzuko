@@ -905,10 +905,7 @@ impl Context2D {
       "willReadFrequently",
       v8::Boolean::new(scope, attrs.will_read_frequently).into(),
     );
-    let space = match attrs.color_space {
-      ColorSpace::Srgb => "srgb",
-      ColorSpace::DisplayP3 => "display-p3",
-    };
+    let space = attrs.color_space.as_str();
     let format = match attrs.format {
       SampleFormat::Unorm8 => "unorm8",
       SampleFormat::Float16 => "float16",
@@ -2580,13 +2577,11 @@ fn image_settings(
   let format = dictionary_string(scope, object, "pixelFormat")?;
   let color = match color.as_deref() {
     None => None,
-    Some("srgb") => Some(ColorSpace::Srgb),
-    Some("display-p3") => Some(ColorSpace::DisplayP3),
-    Some(_) => {
-      return Err(OpError::type_(
+    Some(name) => Some(ColorSpace::from_name(name).ok_or_else(|| {
+      OpError::type_(
         "The provided value is not a valid enum value of type PredefinedColorSpace",
-      ));
-    }
+      )
+    })?),
   };
   let format = match format.as_deref() {
     None => default_format,

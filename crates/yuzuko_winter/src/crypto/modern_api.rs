@@ -4,6 +4,7 @@
 
 use super::task::{self, Task};
 use v8::Local;
+use yuzuko_core::define_data_string;
 use yuzuko_core::op::OpError;
 
 use super::CryptoKey;
@@ -831,11 +832,11 @@ pub(crate) fn akp_value<'s>(
   jwk: &AkpJwk,
 ) -> Local<'s, v8::Value> {
   let object = v8::Object::new(scope);
-  super::set_string(scope, object, "kty", "AKP");
-  super::set_string(scope, object, "alg", &jwk.alg);
-  super::set_string(scope, object, "pub", &jwk.public);
+  define_data_string(scope, object, "kty", "AKP");
+  define_data_string(scope, object, "alg", &jwk.alg);
+  define_data_string(scope, object, "pub", &jwk.public);
   if let Some(private) = &jwk.private {
-    super::set_string(scope, object, "priv", private);
+    define_data_string(scope, object, "priv", private);
   }
   let operations = v8::Array::new(scope, jwk.key_ops.len() as i32);
   for (index, usage) in jwk.key_ops.iter().enumerate() {

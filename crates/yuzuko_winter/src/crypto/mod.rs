@@ -35,6 +35,7 @@ use sha2::Digest;
 use sha2::Sha256;
 use sha2::Sha384;
 use sha2::Sha512;
+use yuzuko_core::define_data_string;
 use yuzuko_core::op::Js;
 use yuzuko_core::op::OpError;
 use yuzuko_core::op::traced;
@@ -102,8 +103,7 @@ impl CryptoKey {
     if let Some(existing) = self.algorithm_object.borrow().as_ref()
       && let Some(object) = traced_local(scope, existing)
     {
-      let value: v8::Local<v8::Value> = object.into();
-      return Js(v8::Global::new(scope, value));
+      return Js::new(scope, object);
     }
     let object = v8::Object::new(scope);
     let name = v8::String::new(scope, &self.algorithm).unwrap();
@@ -152,8 +152,7 @@ impl CryptoKey {
       );
     }
     *self.algorithm_object.borrow_mut() = Some(traced(scope, object));
-    let value: v8::Local<v8::Value> = object.into();
-    Js(v8::Global::new(scope, value))
+    Js::new(scope, object)
   }
 
   #[getter]
@@ -161,8 +160,7 @@ impl CryptoKey {
     if let Some(existing) = self.usages_object.borrow().as_ref()
       && let Some(object) = traced_local(scope, existing)
     {
-      let value: v8::Local<v8::Value> = object.into();
-      return Js(v8::Global::new(scope, value));
+      return Js::new(scope, object);
     }
     let array = v8::Array::new(scope, self.usages.len() as i32);
     for (index, usage) in self.usages.iter().enumerate() {
@@ -176,8 +174,7 @@ impl CryptoKey {
     }
     let object: v8::Local<v8::Object> = array.into();
     *self.usages_object.borrow_mut() = Some(traced(scope, object));
-    let value: v8::Local<v8::Value> = array.into();
-    Js(v8::Global::new(scope, value))
+    Js::new(scope, array)
   }
 }
 
@@ -1777,10 +1774,10 @@ fn jwk_value<'s>(
   jwk: &PublicJwk,
 ) -> v8::Local<'s, v8::Value> {
   let object = v8::Object::new(scope);
-  set_string(scope, object, "kty", "oct");
-  set_string(scope, object, "k", &jwk.k);
+  define_data_string(scope, object, "kty", "oct");
+  define_data_string(scope, object, "k", &jwk.k);
   if !jwk.alg.is_empty() {
-    set_string(scope, object, "alg", &jwk.alg);
+    define_data_string(scope, object, "alg", &jwk.alg);
   }
   let operations = v8::Array::new(scope, jwk.key_ops.len() as i32);
   for (index, usage) in jwk.key_ops.iter().enumerate() {
@@ -1798,17 +1795,6 @@ fn jwk_value<'s>(
   let key = v8::String::new(scope, "ext").unwrap();
   let _ = object.create_data_property(scope, key.into(), ext.into());
   object.into()
-}
-
-fn set_string(
-  scope: &mut v8::PinScope,
-  object: v8::Local<v8::Object>,
-  name: &str,
-  value: &str,
-) {
-  let key = v8::String::new(scope, name).unwrap();
-  let text = v8::String::new(scope, value).unwrap();
-  let _ = object.create_data_property(scope, key.into(), text.into());
 }
 
 fn sign_bytes(
@@ -3644,12 +3630,12 @@ fn ec_jwk_value<'s>(
   ext: bool,
 ) -> v8::Local<'s, v8::Value> {
   let object = v8::Object::new(scope);
-  set_string(scope, object, "kty", "EC");
-  set_string(scope, object, "crv", &jwk.crv);
-  set_string(scope, object, "x", &jwk.x);
-  set_string(scope, object, "y", &jwk.y);
+  define_data_string(scope, object, "kty", "EC");
+  define_data_string(scope, object, "crv", &jwk.crv);
+  define_data_string(scope, object, "x", &jwk.x);
+  define_data_string(scope, object, "y", &jwk.y);
   if let Some(d) = &jwk.d {
-    set_string(scope, object, "d", d);
+    define_data_string(scope, object, "d", d);
   }
   let operations = v8::Array::new(scope, key_ops.len() as i32);
   for (index, usage) in key_ops.iter().enumerate() {
@@ -3935,14 +3921,14 @@ fn okp_jwk_value<'s>(
   ext: bool,
 ) -> v8::Local<'s, v8::Value> {
   let object = v8::Object::new(scope);
-  set_string(scope, object, "kty", "OKP");
-  set_string(scope, object, "crv", &jwk.crv);
-  set_string(scope, object, "x", &jwk.x);
+  define_data_string(scope, object, "kty", "OKP");
+  define_data_string(scope, object, "crv", &jwk.crv);
+  define_data_string(scope, object, "x", &jwk.x);
   if let Some(d) = &jwk.d {
-    set_string(scope, object, "d", d);
+    define_data_string(scope, object, "d", d);
   }
   if let Some(alg) = &jwk.alg {
-    set_string(scope, object, "alg", alg);
+    define_data_string(scope, object, "alg", alg);
   }
   let operations = v8::Array::new(scope, key_ops.len() as i32);
   for (index, usage) in key_ops.iter().enumerate() {
@@ -4347,29 +4333,29 @@ fn rsa_jwk_value<'s>(
   ext: bool,
 ) -> v8::Local<'s, v8::Value> {
   let object = v8::Object::new(scope);
-  set_string(scope, object, "kty", "RSA");
-  set_string(scope, object, "n", &jwk.n);
-  set_string(scope, object, "e", &jwk.e);
+  define_data_string(scope, object, "kty", "RSA");
+  define_data_string(scope, object, "n", &jwk.n);
+  define_data_string(scope, object, "e", &jwk.e);
   if let Some(value) = &jwk.d {
-    set_string(scope, object, "d", value);
+    define_data_string(scope, object, "d", value);
   }
   if let Some(value) = &jwk.p {
-    set_string(scope, object, "p", value);
+    define_data_string(scope, object, "p", value);
   }
   if let Some(value) = &jwk.q {
-    set_string(scope, object, "q", value);
+    define_data_string(scope, object, "q", value);
   }
   if let Some(value) = &jwk.dp {
-    set_string(scope, object, "dp", value);
+    define_data_string(scope, object, "dp", value);
   }
   if let Some(value) = &jwk.dq {
-    set_string(scope, object, "dq", value);
+    define_data_string(scope, object, "dq", value);
   }
   if let Some(value) = &jwk.qi {
-    set_string(scope, object, "qi", value);
+    define_data_string(scope, object, "qi", value);
   }
   if !alg.is_empty() {
-    set_string(scope, object, "alg", alg);
+    define_data_string(scope, object, "alg", alg);
   }
   let operations = v8::Array::new(scope, key_ops.len() as i32);
   for (index, usage) in key_ops.iter().enumerate() {

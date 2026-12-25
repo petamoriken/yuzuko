@@ -4,8 +4,8 @@
 //! sticky. A foreign object sets `INVALID_OPERATION` and does not unbind.
 
 use yuzuko_core::op::{FromV8, Js, OpError};
+use yuzuko_core::{define_data_bool, define_data_string};
 
-use crate::color::ColorSpace;
 use crate::draw::{
   ActiveInfo, FixedState, IndexedParameter, MultiDraw, StencilFace,
   UniformQuery, UniformRead,
@@ -25,6 +25,7 @@ use crate::objects::{
 };
 use crate::query::QueryRead;
 use crate::texture::{CompressedGeom, PixelView, TexEncoding, TexParameter};
+use yuzuko_image::ColorSpace;
 
 const INVALID_ENUM: u32 = 0x0500;
 const INVALID_VALUE: u32 = 0x0501;
@@ -42,26 +43,26 @@ pub(crate) fn context_attributes(scope: &mut v8::PinScope, id: u64) -> Js {
     return Js::null(scope);
   };
   let object = v8::Object::new(scope);
-  data_bool(scope, object, "alpha", attrs.alpha);
-  data_bool(scope, object, "depth", attrs.depth);
-  data_bool(scope, object, "stencil", attrs.stencil);
-  data_bool(scope, object, "antialias", false);
-  data_bool(
+  define_data_bool(scope, object, "alpha", attrs.alpha);
+  define_data_bool(scope, object, "depth", attrs.depth);
+  define_data_bool(scope, object, "stencil", attrs.stencil);
+  define_data_bool(scope, object, "antialias", false);
+  define_data_bool(
     scope,
     object,
     "premultipliedAlpha",
     attrs.premultiplied_alpha,
   );
-  data_bool(
+  define_data_bool(
     scope,
     object,
     "preserveDrawingBuffer",
     attrs.preserve_drawing_buffer,
   );
-  data_str(scope, object, "powerPreference", "default");
-  data_bool(scope, object, "failIfMajorPerformanceCaveat", false);
-  data_bool(scope, object, "desynchronized", false);
-  data_bool(scope, object, "xrCompatible", false);
+  define_data_string(scope, object, "powerPreference", "default");
+  define_data_bool(scope, object, "failIfMajorPerformanceCaveat", false);
+  define_data_bool(scope, object, "desynchronized", false);
+  define_data_bool(scope, object, "xrCompatible", false);
   js_value(scope, object.into())
 }
 
@@ -1920,8 +1921,14 @@ pub(crate) fn drawing_buffer_tone_mapping(
     .unwrap_or(false);
   let mode = if extended { "extended" } else { "standard" };
   let object = v8::Object::new(scope);
-  data_str(scope, object, "mode", mode);
+  define_data_string(scope, object, "mode", mode);
   Ok(js_value(scope, object.into()))
+}
+
+fn color_space(name: &str) -> Result<ColorSpace, OpError> {
+  ColorSpace::from_name(name).ok_or_else(|| {
+    OpError::type_("The color space is not \"srgb\" or \"display-p3\"")
+  })
 }
 
 pub(crate) fn drawing_buffer_color_space(id: u64) -> String {
@@ -1935,7 +1942,7 @@ pub(crate) fn set_drawing_buffer_color_space(
   id: u64,
   value: &str,
 ) -> Result<(), OpError> {
-  let space = ColorSpace::parse(value)?;
+  let space = color_space(value)?;
   let _ = host::with_engine(id, |engine| {
     engine.set_drawing_buffer_color_space(space);
   });
@@ -1951,7 +1958,7 @@ pub(crate) fn set_unpack_color_space(
   id: u64,
   value: &str,
 ) -> Result<(), OpError> {
-  let space = ColorSpace::parse(value)?;
+  let space = color_space(value)?;
   let _ = host::with_engine(id, |engine| engine.set_unpack_color_space(space));
   Ok(())
 }
@@ -4693,10 +4700,7 @@ fn texels_from_raster(mut raster: yuzuko_image::Raster) -> CanvasTexels {
   if raster.premultiplied {
     yuzuko_image::unpremultiply(&mut raster);
   }
-  let space = match raster.color_space {
-    yuzuko_image::ColorSpace::Srgb => ColorSpace::Srgb,
-    yuzuko_image::ColorSpace::DisplayP3 => ColorSpace::DisplayP3,
-  };
+  let space = raster.color_space;
   let expected = (raster.width as usize)
     .saturating_mul(raster.height as usize)
     .saturating_mul(4);
@@ -4785,7 +4789,7 @@ fn top_first_straight(
     }
   }
   if premul {
-    unpremultiply_rgba8(bytes);
+    yuzuko_image::unpremultiply_rgba8(bytes);
   }
 }
 
@@ -4847,23 +4851,6 @@ fn flip_rows(bytes: &mut [u8], width: u32) {
   }
 }
 
-fn unpremultiply_rgba8(bytes: &mut [u8]) {
-  for pixel in bytes.as_chunks_mut::<4>().0 {
-    let alpha = pixel[3];
-    if alpha == 255 {
-      continue;
-    }
-    for channel in &mut pixel[..3] {
-      *channel = if alpha == 0 {
-        0
-      } else {
-        ((u16::from(*channel) * 255 + u16::from(alpha) / 2) / u16::from(alpha))
-          .min(255) as u8
-      };
-    }
-  }
-}
-
 fn pack_canvas_format(rgba: &[u8], format: u32) -> Option<Vec<u8>> {
   if !rgba.len().is_multiple_of(4) {
     return None;
@@ -4901,7 +4888,7 @@ fn upload_canvas(id: u64, mut upload: CanvasUpload) {
   }
   let _ = host::with_engine(id, |engine| {
     if engine.unpack_colorspace != 0 {
-      crate::color::convert_rgba8(
+      yuzuko_image::convert_rgba8(
         &mut upload.texels.bytes,
         upload.texels.space,
         engine.unpack_color_space,
@@ -5101,39 +5088,6 @@ fn index_value<'s>(
     }
   };
   captured.map(|value| v8::Local::new(scope, &value))
-}
-
-fn data_bool(
-  scope: &mut v8::PinScope,
-  object: v8::Local<v8::Object>,
-  name: &str,
-  value: bool,
-) {
-  data(scope, object, name, v8::Boolean::new(scope, value).into());
-}
-
-fn data_str(
-  scope: &mut v8::PinScope,
-  object: v8::Local<v8::Object>,
-  name: &str,
-  value: &str,
-) {
-  let Some(text) = v8::String::new(scope, value) else {
-    return;
-  };
-  data(scope, object, name, text.into());
-}
-
-fn data(
-  scope: &mut v8::PinScope,
-  object: v8::Local<v8::Object>,
-  name: &str,
-  value: v8::Local<v8::Value>,
-) {
-  let Some(key) = v8::String::new(scope, name) else {
-    return;
-  };
-  let _ = object.create_data_property(scope, key.into(), value);
 }
 
 fn js_value(scope: &mut v8::PinScope, value: v8::Local<v8::Value>) -> Js {

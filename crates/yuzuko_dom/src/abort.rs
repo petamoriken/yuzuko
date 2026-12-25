@@ -159,8 +159,7 @@ impl AbortSignal {
   ) -> Js {
     let created = AbortSignal::aborted_with(scope, reason);
     let signal = adopt(scope, created);
-    let value: v8::Local<v8::Value> = signal.into();
-    Js(v8::Global::new(scope, value))
+    Js::new(scope, signal)
   }
 
   #[static_method]
@@ -173,8 +172,7 @@ impl AbortSignal {
       milliseconds,
       &[signal.into()],
     );
-    let value: v8::Local<v8::Value> = signal.into();
-    Js(v8::Global::new(scope, value))
+    Js::new(scope, signal)
   }
 
   #[static_method]
@@ -184,8 +182,7 @@ impl AbortSignal {
   ) -> Result<Js, OpError> {
     let signal = adopt(scope, Self::fresh());
     follow_signals(scope, signal, signals)?;
-    let value: v8::Local<v8::Value> = signal.into();
-    Ok(Js(v8::Global::new(scope, value)))
+    Ok(Js::new(scope, signal))
   }
 }
 
@@ -223,10 +220,7 @@ impl AbortController {
       .as_ref()
       .and_then(|reference| traced_local(scope, reference))
     {
-      Some(signal) => {
-        let value: v8::Local<v8::Value> = signal.into();
-        Js(v8::Global::new(scope, value))
-      }
+      Some(signal) => Js::new(scope, signal),
       None => undefined(scope),
     }
   }

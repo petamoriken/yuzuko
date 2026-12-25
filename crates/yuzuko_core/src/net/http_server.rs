@@ -1265,7 +1265,9 @@ impl Request {
 
   #[getter]
   fn body(&self, scope: &mut v8::PinScope) -> Result<Js, OpError> {
-    let Some(value) = uint8_array(scope, self.shared.body.clone()) else {
+    let Some(value) =
+      crate::js::uint8_array_value(scope, self.shared.body.clone())
+    else {
       return Err(OpError::type_(REQUEST));
     };
     let value: v8::Local<v8::Value> = value;
@@ -1439,23 +1441,14 @@ fn address_value(
   };
   let port = v8::Integer::new(scope, i32::from(addr.port()));
   let _ = object.create_data_property(scope, key.into(), port.into());
-  let value: v8::Local<v8::Value> = object.into();
-  Ok(Js(v8::Global::new(scope, value)))
+  Ok(Js::new(scope, object))
 }
 
 fn string_value(scope: &mut v8::PinScope, text: &str) -> Result<Js, OpError> {
   let Some(value) = v8::String::new(scope, text) else {
     return Err(OpError::type_(REQUEST));
   };
-  let value: v8::Local<v8::Value> = value.into();
-  Ok(Js(v8::Global::new(scope, value)))
-}
-
-fn uint8_array<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  bytes: Vec<u8>,
-) -> Option<v8::Local<'s, v8::Value>> {
-  crate::js::uint8_array(scope, bytes).map(|view| view.into())
+  Ok(Js::new(scope, value))
 }
 
 fn tls_config(

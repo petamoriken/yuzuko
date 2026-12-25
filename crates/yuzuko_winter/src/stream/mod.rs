@@ -749,8 +749,7 @@ impl ReadableStream {
     }
     let reader = acquire_reader(scope, self.id)?;
     let object = unsafe { yuzuko_core::op::wrap_instance(scope, reader) };
-    let value: v8::Local<v8::Value> = object.into();
-    Ok(Js(v8::Global::new(scope, value)))
+    Ok(Js::new(scope, object))
   }
 
   #[promise]
@@ -781,8 +780,7 @@ impl ReadableStream {
     let right: v8::Local<v8::Value> = right.into();
     yuzuko_core::define_element(scope, array.into(), 0, left);
     yuzuko_core::define_element(scope, array.into(), 1, right);
-    let value: v8::Local<v8::Value> = array.into();
-    Ok(Js(v8::Global::new(scope, value)))
+    Ok(Js::new(scope, array))
   }
 }
 
@@ -1447,8 +1445,7 @@ impl ReadableStreamDefaultReader {
     match promise {
       Some(promise) => {
         let local = v8::Local::new(scope, &promise);
-        let value: v8::Local<v8::Value> = local.into();
-        Js(v8::Global::new(scope, value))
+        Js::new(scope, local)
       }
       None => resolved(scope, v8::undefined(scope).into()),
     }
@@ -1607,8 +1604,7 @@ impl WritableStream {
   fn get_writer(&self, scope: &mut v8::PinScope) -> Result<Js, OpError> {
     let writer = acquire_writer(scope, self.id)?;
     let object = unsafe { yuzuko_core::op::wrap_instance(scope, writer) };
-    let value: v8::Local<v8::Value> = object.into();
-    Ok(Js(v8::Global::new(scope, value)))
+    Ok(Js::new(scope, object))
   }
 
   #[promise]
@@ -2271,8 +2267,7 @@ fn reader_read_with_pull(
   if pull {
     pull_if_needed(scope, stream);
   }
-  let value: v8::Local<v8::Value> = promise.into();
-  Js(v8::Global::new(scope, value))
+  Js::new(scope, promise)
 }
 
 fn dequeue(stream: u64) -> Option<Chunk> {
@@ -2963,8 +2958,7 @@ fn promise_field(scope: &mut v8::PinScope, writer: u64, closed: bool) -> Js {
   match promise {
     Some(promise) => {
       let local = v8::Local::new(scope, &promise);
-      let value: v8::Local<v8::Value> = local.into();
-      Js(v8::Global::new(scope, value))
+      Js::new(scope, local)
     }
     None => resolved(scope, v8::undefined(scope).into()),
   }
@@ -3055,8 +3049,7 @@ fn write_chunk(
   } else {
     start_inflight(scope, stream, chunk, resolver, size, true);
   }
-  let value: v8::Local<v8::Value> = promise.into();
-  Js(v8::Global::new(scope, value))
+  Js::new(scope, promise)
 }
 
 fn writer_is_released(writer: u64) -> bool {
@@ -3174,8 +3167,7 @@ fn close_write(scope: &mut v8::PinScope, stream: u64) -> Js {
     resolve_ready(scope, writer);
   }
   maybe_finish_close(scope, stream);
-  let value: v8::Local<v8::Value> = promise.into();
-  Js(v8::Global::new(scope, value))
+  Js::new(scope, promise)
 }
 
 fn maybe_finish_close(scope: &mut v8::PinScope, stream: u64) {
@@ -3335,8 +3327,7 @@ fn stored_abort_promise(scope: &mut v8::PinScope, stream: u64) -> Option<Js> {
       .and_then(|state| state.abort_promise.clone())
   })?;
   let promise = v8::Local::new(scope, &promise);
-  let value: v8::Local<v8::Value> = promise.into();
-  Some(Js(v8::Global::new(scope, value)))
+  Some(Js::new(scope, promise))
 }
 
 fn abort_write(
@@ -3417,8 +3408,7 @@ fn abort_write(
       }
     });
     let promise = v8::Local::new(scope, &promise);
-    let value: v8::Local<v8::Value> = promise.into();
-    return Js(v8::Global::new(scope, value));
+    return Js::new(scope, promise);
   }
   let abort_fn = WRITES.with(|slot| {
     slot
@@ -3441,21 +3431,18 @@ fn abort_write(
     let value = v8::undefined(scope).into();
     forget_abort_promise(scope, stream);
     resolver.resolve(scope, value);
-    let value: v8::Local<v8::Value> = promise.into();
-    return Js(v8::Global::new(scope, value));
+    return Js::new(scope, promise);
   };
   match call_method(scope, &function, &[reason]) {
     Ok(value) => {
       let _pending = settle_abort_now(scope, stream, resolver, value);
-      let value: v8::Local<v8::Value> = promise.into();
-      Js(v8::Global::new(scope, value))
+      Js::new(scope, promise)
     }
     Err(error) => {
       let thrown = error_value(scope, &error);
       forget_abort_promise(scope, stream);
       reject_resolver(scope, v8::Global::new(scope, resolver), thrown);
-      let value: v8::Local<v8::Value> = promise.into();
-      Js(v8::Global::new(scope, value))
+      Js::new(scope, promise)
     }
   }
 }
@@ -3594,8 +3581,7 @@ fn defer_sink_abort(
       state.abort_promise = Some(v8::Global::new(scope, promise));
     }
   });
-  let value: v8::Local<v8::Value> = promise.into();
-  Js(v8::Global::new(scope, value))
+  Js::new(scope, promise)
 }
 
 fn abort_erroring(scope: &mut v8::PinScope, stream: u64) -> Js {
@@ -3608,8 +3594,7 @@ fn abort_erroring(scope: &mut v8::PinScope, stream: u64) -> Js {
   if let Some(resolver) = existing {
     let resolver = v8::Local::new(scope, &resolver);
     let promise = resolver.get_promise(scope);
-    let value: v8::Local<v8::Value> = promise.into();
-    return Js(v8::Global::new(scope, value));
+    return Js::new(scope, promise);
   }
   let resolver = v8::PromiseResolver::new(scope).unwrap();
   let promise = resolver.get_promise(scope);
@@ -3618,8 +3603,7 @@ fn abort_erroring(scope: &mut v8::PinScope, stream: u64) -> Js {
       state.abort_wait = Some(v8::Global::new(scope, resolver));
     }
   });
-  let value: v8::Local<v8::Value> = promise.into();
-  Js(v8::Global::new(scope, value))
+  Js::new(scope, promise)
 }
 
 fn reject_queued_writes(
@@ -6442,18 +6426,15 @@ fn watch_promise(
     slot.borrow_mut().insert(id, token);
   });
   let Some(fulfill) = bind_settle(scope, on_fulfill, id) else {
-    let value: v8::Local<v8::Value> = promise.into();
-    return Js(v8::Global::new(scope, value));
+    return Js::new(scope, promise);
   };
   let fulfill = yuzuko_core::op::root(scope, fulfill);
   let Some(reject) = bind_settle(scope, on_reject, id) else {
-    let value: v8::Local<v8::Value> = promise.into();
-    return Js(v8::Global::new(scope, value));
+    return Js::new(scope, promise);
   };
   let reject = yuzuko_core::op::root(scope, reject);
   promise.then2(scope, fulfill, reject);
-  let value: v8::Local<v8::Value> = promise.into();
-  Js(v8::Global::new(scope, value))
+  Js::new(scope, promise)
 }
 
 fn promise_from<'s>(
@@ -6731,8 +6712,7 @@ fn promise_undefined(
   let reject = v8::Function::new(scope, rethrow_reason).unwrap();
   let reject = yuzuko_core::op::root(scope, reject);
   let next = promise.then2(scope, fulfill, reject).unwrap();
-  let value: v8::Local<v8::Value> = next.into();
-  Js(v8::Global::new(scope, value))
+  Js::new(scope, next)
 }
 
 fn fulfill_undefined(
@@ -6755,8 +6735,7 @@ fn resolved(scope: &mut v8::PinScope, value: v8::Local<v8::Value>) -> Js {
   let resolver = v8::PromiseResolver::new(scope).unwrap();
   fulfill_resolver(scope, resolver, value);
   let promise = resolver.get_promise(scope);
-  let value: v8::Local<v8::Value> = promise.into();
-  Js(v8::Global::new(scope, value))
+  Js::new(scope, promise)
 }
 
 /// Fulfills `resolver` with `value`.
@@ -6807,8 +6786,7 @@ fn rejected(scope: &mut v8::PinScope, error: v8::Local<v8::Value>) -> Js {
   let resolver = v8::PromiseResolver::new(scope).unwrap();
   resolver.reject(scope, error);
   let promise = resolver.get_promise(scope);
-  let value: v8::Local<v8::Value> = promise.into();
-  Js(v8::Global::new(scope, value))
+  Js::new(scope, promise)
 }
 
 fn type_error<'s>(
@@ -7402,8 +7380,7 @@ fn pipe_with_flags<'s>(
       pipe_initial(scope, id);
     }
   }
-  let value: v8::Local<v8::Value> = promise.into();
-  Js(v8::Global::new(scope, value))
+  Js::new(scope, promise)
 }
 
 fn shutdown_ready_source(scope: &mut v8::PinScope, id: u64) -> bool {
@@ -7488,8 +7465,7 @@ fn abandon_pipe(
   reject_resolver(scope, pipe.resolver.clone(), error);
   let resolver = v8::Local::new(scope, &pipe.resolver);
   let promise = resolver.get_promise(scope);
-  let value: v8::Local<v8::Value> = promise.into();
-  Js(v8::Global::new(scope, value))
+  Js::new(scope, promise)
 }
 
 type PipeFlags<'s> = (bool, bool, bool, Option<v8::Local<'s, v8::Object>>);
@@ -8115,8 +8091,7 @@ fn cancel_for_pipe(
       match call(scope, &cancel, v8::undefined(scope).into(), &[reason]) {
         Ok(value) => {
           let promise = promise_from(scope, value);
-          let value: v8::Local<v8::Value> = promise.into();
-          Js(v8::Global::new(scope, value))
+          Js::new(scope, promise)
         }
         Err(error) => {
           let thrown = error_value(scope, &error);
@@ -8454,8 +8429,7 @@ fn iter_chain(
       gate.ongoing = v8::Global::new(scope, cont);
     }
   });
-  let value: v8::Local<v8::Value> = step.into();
-  Js(v8::Global::new(scope, value))
+  Js::new(scope, step)
 }
 
 fn iter_swallow(
@@ -8524,8 +8498,7 @@ fn iter_follow_read(
   let fulfill = iter_bind_reader(scope, iter_read_ok, reader)?;
   let reject = iter_bind_reader(scope, iter_read_err, reader)?;
   let next = promise.then2(scope, fulfill, reject).unwrap();
-  let value: v8::Local<v8::Value> = next.into();
-  Ok(Js(v8::Global::new(scope, value)))
+  Ok(Js::new(scope, next))
 }
 
 fn iter_read_ok(
@@ -8760,8 +8733,7 @@ fn promise_map(
   let reject = v8::Function::new(scope, rethrow_reason).unwrap();
   let reject = yuzuko_core::op::root(scope, reject);
   let next = promise.then2(scope, fulfill, reject).unwrap();
-  let value: v8::Local<v8::Value> = next.into();
-  Ok(Js(v8::Global::new(scope, value)))
+  Ok(Js::new(scope, next))
 }
 
 fn iter_map_fulfill(

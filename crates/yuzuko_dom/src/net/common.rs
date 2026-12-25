@@ -114,10 +114,7 @@ pub(super) fn promise_slot(
     .as_ref()
     .and_then(|reference| traced_local(scope, reference));
   match promise {
-    Some(promise) => {
-      let value: v8::Local<v8::Value> = promise.into();
-      Js(v8::Global::new(scope, value))
-    }
+    Some(promise) => Js::new(scope, promise),
     None => Js::null(scope),
   }
 }
@@ -198,16 +195,6 @@ pub(super) fn trace_slot<T>(
   if let Ok(slot) = slot.try_borrow() {
     visitor.trace(&*slot);
   }
-}
-
-#[cfg(feature = "socket")]
-pub(super) fn set_data_property(
-  scope: &mut v8::PinScope,
-  object: v8::Local<v8::Object>,
-  name: &str,
-  value: v8::Local<v8::Value>,
-) {
-  let _ = object.create_data_property(scope, key(scope, name).into(), value);
 }
 
 #[cfg(feature = "socket")]

@@ -851,7 +851,7 @@ impl DomMatrix {
     let left = self.base.value.get();
     self.base.value.set(Mat4::multiply(&left, &right));
     self.base.is_2d.set(self.base.is_2d.get() && right_2d);
-    Ok(same_object(scope, this))
+    Ok(Js::new(scope, this))
   }
 
   #[length(0)]
@@ -865,7 +865,7 @@ impl DomMatrix {
     let right = self.base.value.get();
     self.base.value.set(Mat4::multiply(&left, &right));
     self.base.is_2d.set(self.base.is_2d.get() && left_2d);
-    Ok(same_object(scope, this))
+    Ok(Js::new(scope, this))
   }
 
   #[length(0)]
@@ -880,7 +880,7 @@ impl DomMatrix {
     self.map_2d(|matrix, is_2d| {
       matrix.translate(x, y.unwrap_or(0.0), z.unwrap_or(0.0), is_2d);
     });
-    same_object(scope, this)
+    Js::new(scope, this)
   }
 
   #[length(0)]
@@ -894,7 +894,7 @@ impl DomMatrix {
     let scaled = self.scaled(x, y.unwrap_or(x), 1.0, 0.0, 0.0, 0.0);
     self.base.value.set(scaled.base.value.get());
     self.base.is_2d.set(scaled.base.is_2d.get());
-    same_object(scope, this)
+    Js::new(scope, this)
   }
 
   #[length(0)]
@@ -908,7 +908,7 @@ impl DomMatrix {
     let scaled = self.scaled(scale, scale, scale, 0.0, 0.0, 0.0);
     self.base.value.set(scaled.base.value.get());
     self.base.is_2d.set(false);
-    same_object(scope, this)
+    Js::new(scope, this)
   }
 
   #[length(0)]
@@ -921,7 +921,7 @@ impl DomMatrix {
     self.map_2d(|matrix, is_2d| {
       matrix.rotate_axis(0.0, 0.0, 1.0, angle.to_radians(), is_2d);
     });
-    same_object(scope, this)
+    Js::new(scope, this)
   }
 
   #[rename("rotateFromVectorSelf")]
@@ -933,7 +933,7 @@ impl DomMatrix {
     y: Option<f64>,
   ) -> Js {
     self.adopt(self.base.rotate_from_vector_call_impl(x, y));
-    same_object(scope, this)
+    Js::new(scope, this)
   }
 
   #[rename("rotateAxisAngleSelf")]
@@ -947,7 +947,7 @@ impl DomMatrix {
     angle: Option<f64>,
   ) -> Js {
     self.adopt(self.base.rotate_axis_angle_call_impl(x, y, z, angle));
-    same_object(scope, this)
+    Js::new(scope, this)
   }
 
   #[rename("skewXSelf")]
@@ -958,7 +958,7 @@ impl DomMatrix {
     angle: Option<f64>,
   ) -> Js {
     self.adopt(self.base.skew_x_call_impl(angle));
-    same_object(scope, this)
+    Js::new(scope, this)
   }
 
   #[rename("skewYSelf")]
@@ -969,7 +969,7 @@ impl DomMatrix {
     angle: Option<f64>,
   ) -> Js {
     self.adopt(self.base.skew_y_call_impl(angle));
-    same_object(scope, this)
+    Js::new(scope, this)
   }
 
   fn invert_self(
@@ -980,7 +980,7 @@ impl DomMatrix {
     let (value, is_2d) = inverted(self.base.value.get(), self.base.is_2d.get());
     self.base.value.set(value);
     self.base.is_2d.set(is_2d);
-    same_object(scope, this)
+    Js::new(scope, this)
   }
 
   #[rename("setMatrixValue")]
@@ -993,7 +993,7 @@ impl DomMatrix {
     let parsed = DomMatrix::from_css(&transform)?;
     self.base.value.set(parsed.base.value.get());
     self.base.is_2d.set(parsed.base.is_2d.get());
-    Ok(same_object(scope, this))
+    Ok(Js::new(scope, this))
   }
 
   #[static_method]
@@ -1171,11 +1171,6 @@ fn read_doubles(
     values.push(value);
   }
   Some(values)
-}
-
-fn same_object(scope: &mut v8::PinScope, object: v8::Local<v8::Object>) -> Js {
-  let value: v8::Local<v8::Value> = object.into();
-  Js(v8::Global::new(scope, value))
 }
 
 fn css_number(scope: &mut v8::PinScope, value: f64) -> String {
@@ -1366,8 +1361,7 @@ fn matrix_json(scope: &mut v8::PinScope, value: Mat4, is_2d: bool) -> Js {
     key.into(),
     v8::Boolean::new(scope, value.is_identity()).into(),
   );
-  let value: v8::Local<v8::Value> = object.into();
-  Js(v8::Global::new(scope, value))
+  Js::new(scope, object)
 }
 
 fn matrix_from_numbers(values: &[f64]) -> Result<DomMatrix, OpError> {
