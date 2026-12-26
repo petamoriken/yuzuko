@@ -6776,7 +6776,7 @@ When the binary reports no status, the command exits 1. An unsupported platform 
 
 `create-yuzuko` is an ES module and requires Node.js 22 or newer. It has no install script. `npm create yuzuko` runs the `create-yuzuko` command. `npm create` is an alias of `npm init`, and `npm init yuzuko` runs the same command.
 
-The command is `create-yuzuko [directory] [--template <name>]`. `--template` and `-t` select a template. The templates are `canvas-2d` (Canvas 2D), `webgl` (WebGL), and `webgpu` (WebGPU). Their files live in `templates` in the `create-yuzuko` package.
+The command is `create-yuzuko [directory] [--template <name>]`. `--template` and `-t` select a template. The templates are `2d` (Canvas 2D), `webgl` (WebGL), `webgpu` (WebGPU), `three` (Three.js), and `pixi` (PixiJS). Their files live in `templates` in the `create-yuzuko` package.
 
 ### Template prompts
 
@@ -6784,15 +6784,17 @@ When standard input is a terminal, a missing directory or template is asked for.
 
 The project-name question defaults to `yuzuko-app`. `.` means the current directory.
 
-The template question lists Canvas 2D, WebGL, and WebGPU, and starts on Canvas 2D. Arrow keys change the selection and Enter accepts it. Cancelling a question prints `Operation cancelled.` and exits 1, and writes nothing.
+The template question lists Canvas 2D, WebGL, WebGPU, Three.js, and PixiJS, and starts on Canvas 2D. Arrow keys change the selection and Enter accepts it. Cancelling a question prints `Operation cancelled.` and exits 1, and writes nothing.
 
-When the command does not ask, a missing directory is the current directory and a missing template is `canvas-2d`.
+When the command does not ask, a missing directory is the current directory and a missing template is `2d`.
 
-An unknown template name fails before anything is written and names `canvas-2d`, `webgl`, and `webgpu`. A path that is not a directory fails before anything is written. The command creates the directory when it is absent. When any file the template writes already exists, or when a parent of one of those files exists and is not a directory, the command fails before anything is written and leaves the existing file in place.
+An unknown template name fails before anything is written and names `2d`, `webgl`, `webgpu`, `three`, and `pixi`. A path that is not a directory fails before anything is written. The command creates the directory when it is absent. When any file the template writes already exists, or when a parent of one of those files exists and is not a directory, the command fails before anything is written and leaves the existing file in place.
 
 ### Template files
 
 Every template writes `package.json`, `tsconfig.json`, `main.ts`, `main_test.ts`, and `src/window.ts`. The `webgl` template also writes `src/triangle.ts`, `src/triangle.vert.glsl`, `src/triangle.frag.glsl`, and `src/shaders.d.ts`. The `webgpu` template also writes `src/triangle.ts`, `src/triangle.wgsl`, and `src/shaders.d.ts`.
+
+The `three` template also writes `src/renderer.ts` and `src/scene.ts`. The `pixi` template also writes `src/renderer.ts`, `src/stage.ts`, `src/pixi.js`, and `src/pixi.d.ts`.
 
 ### Generated project configuration
 
@@ -6805,7 +6807,7 @@ Leading and trailing `.`, `_`, and `-` are removed. A name longer than 214 chara
 - `scripts.test` is `yuzuko test`.
 - `scripts.check` is `tsc`.
 
-`devDependencies` lists `@yuzuko/cli` and `@yuzuko/types` at the `create-yuzuko` version, with a caret range, and `typescript` at `7.1.2`.
+`devDependencies` lists `@yuzuko/cli` and `@yuzuko/types` at the `create-yuzuko` version, with a caret range, and `typescript` at `7.1.2`. The `three` template also lists `three` in `dependencies` and `@types/three` in `devDependencies`, both at `0.188.0`. The `pixi` template lists `pixi.js` in `dependencies` at `8.24.0`.
 
 `tsconfig.json` sets `lib` and `module` to `ESNext`, `strict`, `noEmit`, `allowImportingTsExtensions`, and `compilerOptions.types` to `@yuzuko/types`. The `webgl` and `webgpu` templates also set `allowArbitraryExtensions`. Every template's `tsconfig.json` sets `allowUnusedLabels` and `allowUnreachableCode` to false. It enables:
 
@@ -6825,7 +6827,7 @@ Leading and trailing `.`, `_`, and `-` are removed. A name longer than 214 chara
 
 `src/window.ts` exports a `Yuzuko.Window` at 720 by 420 CSS pixels with the title `Yuzuko` and closes that window when `Escape` is pressed. `src/window.ts` does not import `main.ts`. `main.ts` imports the window from `src/window.ts`. Saving `main.ts` during `yuzuko run --watch-hmr` re-evaluates that module and leaves `src/window.ts` unevaluated, so the window stays.
 
-The `canvas-2d` template calls `getContext("2d")` on that window's surface and scales the context by `devicePixelRatio`.
+The `2d` template calls `getContext("2d")` on that window's surface and scales the context by `devicePixelRatio`.
 
 A missing 2d context throws `Error` with `The 2d context is unavailable.` It requests one animation frame with `requestAnimationFrame` on that window. That frame fills `#141820` and draws `Hello, Yuzuko!` in `#f4f0e6`.
 
@@ -6844,6 +6846,16 @@ The `webgpu` template calls `getContext("webgpu")` on that window's surface. A m
 Before the animation frame, `main.ts` requests an adapter and a device, configures the context, and calls `prepare` from `src/triangle.ts`. A missing adapter throws `Error` with `A WebGPU adapter is unavailable.` `prepare` creates the shader module and the render pipeline. `main.ts` requests one animation frame. That frame calls `paint`, which clears black and draws the white triangle.
 
 `main_test.ts` imports the window from `src/window.ts` before `prepare` and `paint` from `src/triangle.ts`. It does not import `main.ts`. It closes the window, configures an `OffscreenCanvas` of 16 by 16, and fails the `Yuzuko.test` named `paint` when that paint does not leave (0, 0) black and (8, 8) white. When `requestAdapter` returns null, that test returns without failing.
+
+### Library templates
+
+In the `three` and `pixi` templates, `src/renderer.ts` creates the library's `WebGLRenderer` on that window's surface at the window's CSS size and `devicePixelRatio`. Saving `main.ts` during `yuzuko run --watch-hmr` leaves `src/renderer.ts` unevaluated, so the renderer stays. `main.ts` requests one animation frame on that window, and that frame renders what `prepare` returned.
+
+In the `three` template, `prepare` in `src/scene.ts` returns a scene and a camera. The scene has a `#141820` background and a lit `#f4f0e6` cube.
+
+In the `pixi` template, `prepare` in `src/stage.ts` returns a container that fills `#141820` and draws `Hello, Yuzuko!` in `#f4f0e6`. `src/pixi.js` exports `node_modules/pixi.js/dist/webworker.mjs`, because the `pixi.js` entry imports CommonJS packages. `src/pixi.d.ts` gives it the types of `pixi.js`. `src/pixi.js` also sets `Ticker.system.autoStart` to false, because the main global has no `requestAnimationFrame`, and the animation frame in `main.ts` updates that ticker.
+
+`main_test.ts` closes the window and renders `prepare` with a new `WebGLRenderer` on an `OffscreenCanvas`. It does not import `main.ts` or `src/renderer.ts`. The `Yuzuko.test` named `render` fails when the corner pixel is not red 20, green 24, blue 32, alpha 255, or when the cube or the text is absent.
 
 The command prints the template title, `npm install`, `npm start`, `npm run dev`, and `npm test`. When the directory is not the current directory, it also prints `cd` for that directory.
 

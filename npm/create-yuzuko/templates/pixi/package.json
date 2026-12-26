@@ -1,0 +1,19 @@
+{
+  "name": "yuzuko-app",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "yuzuko run main.ts",
+    "dev": "yuzuko run --watch-hmr main.ts",
+    "test": "yuzuko test",
+    "check": "tsc"
+  },
+  "dependencies": {
+    "pixi.js": "8.24.0"
+  },
+  "devDependencies": {
+    "@yuzuko/cli": "0.0.0",
+    "@yuzuko/types": "0.0.0",
+    "typescript": "7.1.2"
+  }
+}

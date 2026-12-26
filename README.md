@@ -42,7 +42,7 @@ npm install -g @yuzuko/cli
 npm create yuzuko my-app
 ```
 
-The command asks for a template: Canvas 2D (`canvas-2d`), WebGL (`webgl`), or WebGPU (`webgpu`). `--template` selects one, as in `npm create yuzuko my-app -- --template webgl`. In the new project, run `npm install`, then:
+The command asks for a template: Canvas 2D (`2d`), WebGL (`webgl`), WebGPU (`webgpu`), Three.js (`three`), or PixiJS (`pixi`). `--template` selects one, as in `npm create yuzuko my-app -- --template webgl`. In the new project, run `npm install`, then:
 
 - `npm start` runs `main.ts`.
 - `npm run dev` runs it with `--watch-hmr`. Saving `main.ts` redraws in the same window.

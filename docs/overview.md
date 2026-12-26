@@ -381,7 +381,7 @@ Under `--watch-hmr`, a `Yuzuko.Window` or playing `AudioContext` created by a mo
 
 `@yuzuko/cli` requires Node.js 22 or newer and runs the executable from its `@yuzuko/cli-*` optional dependency. `@yuzuko/types` publishes the repository's `yuzuko.d.ts`.
 
-`npm create yuzuko` runs `create-yuzuko`. In a terminal, it asks for a missing project name or template (Canvas 2D, WebGL, or WebGPU). `--template` selects one without asking.
+`npm create yuzuko` runs `create-yuzuko`. In a terminal, it asks for a missing project name or template (Canvas 2D, WebGL, WebGPU, Three.js, or PixiJS). `--template` selects one without asking.
 
 Each template creates the window in `src/window.ts`, draws one frame from `main.ts` with `requestAnimationFrame`, and depends on TypeScript 7.1.2.
 

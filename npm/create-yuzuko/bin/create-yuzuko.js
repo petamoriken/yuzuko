@@ -6,14 +6,16 @@ import readline from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 export const TEMPLATES = [
-  { id: "canvas-2d", title: "Canvas 2D" },
+  { id: "2d", title: "Canvas 2D" },
   { id: "webgl", title: "WebGL" },
   { id: "webgpu", title: "WebGPU" },
+  { id: "three", title: "Three.js" },
+  { id: "pixi", title: "PixiJS" },
 ];
 
 export const DEFAULT_DIRECTORY = "yuzuko-app";
 
-const DEFAULT_TEMPLATE = "canvas-2d";
+const DEFAULT_TEMPLATE = "2d";
 
 export class PromptCancelled extends Error {
   constructor() {

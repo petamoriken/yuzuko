@@ -237,9 +237,11 @@ test("initializes the current directory or the named directory", async () => {
     const help = await run(["--help"], { cwd, version: "1.2.3" });
     assert.equal(help.code, 0);
     assert.equal(help.stdout, usage());
-    assert.match(help.stdout, /canvas-2d/);
+    assert.match(help.stdout, /^ {2}2d +Canvas 2D$/m);
     assert.match(help.stdout, /webgl/);
     assert.match(help.stdout, /webgpu/);
+    assert.match(help.stdout, /^ {2}three +Three\.js$/m);
+    assert.match(help.stdout, /^ {2}pixi +PixiJS$/m);
     assert.equal(fs.existsSync(path.join(cwd, "package.json")), false);
     const bad = await run(["--watch"], { cwd, version: "1.2.3" });
     assert.equal(bad.code, 1);
@@ -330,12 +332,12 @@ test("the published package is create-yuzuko", () => {
 test("writes the selected template", () => {
   assert.deepEqual(
     TEMPLATES.map((template) => template.id),
-    ["canvas-2d", "webgl", "webgpu"],
+    ["2d", "webgl", "webgpu", "three", "pixi"],
   );
   const directory = path.join(root, "npm/create-yuzuko/templates");
   assert.deepEqual(
     fs.readdirSync(directory).filter((name) => !name.startsWith(".")).sort(),
-    ["canvas-2d", "webgl", "webgpu"],
+    ["2d", "pixi", "three", "webgl", "webgpu"],
   );
   const webgl = projectFiles("demo", "1.2.3", "webgl");
   const webgpu = projectFiles("demo", "1.2.3", "webgpu");
@@ -444,6 +446,56 @@ test("writes the selected template", () => {
   }
 });
 
+test("writes the library templates", () => {
+  const canvas = projectFiles("demo", "1.2.3");
+  const three = projectFiles("demo", "1.2.3", "three");
+  const pixi = projectFiles("demo", "1.2.3", "pixi");
+  const shared = Object.keys(canvas);
+  assert.deepEqual(
+    Object.keys(three).sort(),
+    [...shared, "src/renderer.ts", "src/scene.ts"].sort(),
+  );
+  assert.deepEqual(
+    Object.keys(pixi).sort(),
+    [
+      ...shared,
+      "src/pixi.d.ts",
+      "src/pixi.js",
+      "src/renderer.ts",
+      "src/stage.ts",
+    ].sort(),
+  );
+  for (const files of [three, pixi]) {
+    assert.equal(files["src/window.ts"], canvas["src/window.ts"]);
+    assert.equal(files["tsconfig.json"], canvas["tsconfig.json"]);
+    // The renderer stays when a saved main.ts is evaluated again.
+    assert.doesNotMatch(files["main.ts"], /new WebGLRenderer/);
+    assert.match(files["src/renderer.ts"], /canvas: window\.surface/);
+    assert.match(files["main.ts"], /window\.requestAnimationFrame\(/);
+    assert.match(files["main_test.ts"], /Yuzuko\.test\("render"/);
+    assert.doesNotMatch(files["main_test.ts"], /src\/renderer\.ts/);
+    const manifest = JSON.parse(files["package.json"]);
+    assert.equal(manifest.devDependencies["@yuzuko/cli"], "^1.2.3");
+    assert.equal(manifest.devDependencies["@yuzuko/types"], "^1.2.3");
+    assert.deepEqual(
+      manifest.scripts,
+      JSON.parse(canvas["package.json"]).scripts,
+    );
+  }
+  const threeManifest = JSON.parse(three["package.json"]);
+  assert.deepEqual(threeManifest.dependencies, { three: "0.188.0" });
+  assert.equal(threeManifest.devDependencies["@types/three"], "0.188.0");
+  const pixiManifest = JSON.parse(pixi["package.json"]);
+  assert.deepEqual(pixiManifest.dependencies, { "pixi.js": "8.24.0" });
+  // The package entry imports CommonJS. Only the declarations may name it.
+  for (const [file, text] of Object.entries(pixi)) {
+    if (file === "src/pixi.d.ts") continue;
+    assert.doesNotMatch(text, /from "pixi\.js"/, file);
+  }
+  assert.match(pixi["src/pixi.js"], /pixi\.js\/dist\/webworker\.mjs/);
+  assert.match(pixi["src/pixi.js"], /Ticker\.system\.autoStart = false/);
+});
+
 test("selects a template from the command line", async () => {
   const cwd = temporaryDirectory();
   try {
@@ -468,7 +520,7 @@ test("selects a template from the command line", async () => {
       fs.readFileSync(path.join(cwd, "my-app", "main.ts"), "utf8"),
       /getContext\("webgl"\)/,
     );
-    const dot = await run([".", "-t", "canvas-2d"], {
+    const dot = await run([".", "-t", "2d"], {
       cwd: path.join(cwd, "my-app"),
       version: "1.2.3",
     });
