@@ -19,7 +19,7 @@ resolver = "3"
 [workspace.package]
 edition = "2024"
 license = "MIT"
-version = "0.8.0"
+version = "0.9.0"
 publish = false
 
 [workspace.dependencies]
