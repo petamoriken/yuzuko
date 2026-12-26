@@ -5683,7 +5683,7 @@ Syntax that has runtime code cannot be erased. A module that contains it fails t
 - An import alias, `import A = B.C`
 - An angle-bracket type assertion, `<T>value`
 
-`--transform-types` accepts that syntax through oxc's TypeScript transform. It is a flag of `yuzuko run`, `yuzuko test`, `yuzuko repl`, and `yuzuko package`, and `transformTypes` in `yuzuko.json` is the same setting. It covers every module of the process, including dynamic imports and dedicated workers. Only a module that contains the syntax is printed again, and an exception stack names the line and column of the printed code there. Every other module is erased in place. `import a = require("a")` and `export =` fail with and without the flag.
+`--transform-types` accepts that syntax through oxc's TypeScript transform. It is a flag of `yuzuko run`, `yuzuko test`, `yuzuko repl`, and `yuzuko package`, and `flags` in `yuzuko.json` accepts it. It covers every module of the process, including dynamic imports and dedicated workers. Only a module that contains the syntax is printed again, and an exception stack names the line and column of the printed code there. Every other module is erased in place. `import a = require("a")` and `export =` fail with and without the flag.
 
 Erasure is cached in memory for the process, keyed by path, modified time, and length. The loader does not write a `.js` file next to the source.
 
@@ -6112,9 +6112,9 @@ The policy is installed before the entry runs. When stdin is a terminal and `--n
 
 `yuzuko run`, `yuzuko test`, and `yuzuko repl` pass a flag they do not define to V8, as Node.js does. `yuzuko run --max-old-space-size=4096 game.ts` sets the old-space limit in MiB. V8 reads `-` and `_` in a name as the same character, and `--no-` turns a boolean flag off. A value follows `=`, not a space.
 
-A flag V8 does not have is an unknown flag. The flags apply to the main realm and to every dedicated worker. A flag given here wins over the V8 flags this runtime sets itself. V8 flags are not stable between V8 versions, and one can disable a feature this runtime documents.
+A flag V8 does not have is an unknown flag. The flags apply to the main realm and to every dedicated worker. A flag given here wins over `flags` in `yuzuko.json` and over the V8 flags this runtime sets itself. V8 flags are not stable between V8 versions, and one can disable a feature this runtime documents.
 
-`yuzuko --v8-options` prints the flags of this V8 build with their defaults and exits 0. `yuzuko package` rejects V8 flags, and a packaged executable passes them to the script in `Yuzuko.args`.
+`yuzuko --v8-options` prints the flags of this V8 build with their defaults and exits 0. `yuzuko package` rejects V8 flags on the command line. A packaged application takes them from `flags`, and its own arguments are all `Yuzuko.args`.
 
 ### The `--` separator
 
@@ -6587,9 +6587,11 @@ The entry is the path argument. `yuzuko package` with no path fails before anyth
 
 A command-line value wins over the file.
 
-`transformTypes: true` accepts the syntax in Transforming TypeScript syntax, the same as `--transform-types`. `yuzuko run` reads the key from the config found from the entry, and `yuzuko test` from the config found from the current directory. `yuzuko repl` does not read it. The flag also applies when the key is `false` or omitted, and no flag turns the key off.
+`flags` is an array of command-line flags, spelled as on the command line: `--transform-types` and V8 flags. `yuzuko run` reads it from the config found from the entry, and `yuzuko test` from the config found from the current directory. `yuzuko repl` does not read it. The array is applied in order and the command line after it, so a V8 flag on the command line wins. No flag turns `--transform-types` off.
 
-`yuzuko package` stores `transformTypes: true` in the manifest when the key or the flag enables it, and the launch then accepts that syntax. Otherwise the manifest omits the key, and a module in the graph that contains the syntax fails the command before anything is written. An update leaves the manifest key in place. A value that is not a boolean is an error in the config, and a packaged application whose manifest has one fails to launch.
+A permission flag in `flags` is an error that names `permissions`. Any other flag is an unknown flag, including `--watch`. Either error ends the command with status 1 before the entry runs or a bundle is written.
+
+`yuzuko package` copies `flags` into the manifest, adds `--transform-types` when the command has it, and omits the key when the array is empty. The packaged application launches with those flags. Without `--transform-types`, a module in the graph that contains the syntax in Transforming TypeScript syntax fails the command before anything is written. An update leaves the manifest key in place. A manifest whose `flags` value is not an array of strings, or has an unknown flag, fails to launch.
 
 Unknown keys are errors. There is no `exports` key. Paths are relative to the config file and must stay inside that directory.
 
@@ -6618,7 +6620,7 @@ Unknown keys are errors. There is no `exports` key. Paths are relative to the co
     "net": ["updates.example.com"],
     "env": false
   },
-  "transformTypes": false
+  "flags": ["--max-old-space-size=4096"]
 }
 ```
 
@@ -6636,7 +6638,7 @@ Unknown keys are errors. There is no `exports` key. Paths are relative to the co
 | `output.linux` | A directory path. `.deb`, `.rpm`, and `.AppImage` are not produced |
 | `macos.codesignIdentity` | Passed to `codesign`. `"-"` or omission is an ad-hoc signature, which `codesign --verify` accepts, so the `.app` opens from Finder on this Mac. A named identity that `codesign` rejects fails the command |
 | `permissions` | `read`, `write`, `net`, `env`, `run`, and `ffi`. Each value is `true`, `false`, or an array of strings. `true` allows the kind. `false` denies it. An array allows those values. An omitted name is denied when the packaged application launches. The key itself may be omitted, and the launch then allows every check. Relative paths are resolved against the bundle `app/` directory. An unknown name, or a value that cannot be stored, fails `yuzuko package` before anything is written. The object is copied into `yuzuko.bundle.json` |
-| `transformTypes` | `true` accepts `enum` and the other TypeScript syntax that erasure cannot remove. `false` when omitted |
+| `flags` | An array of `--transform-types` and V8 flags. The packaged application launches with them. Empty when omitted |
 
 An output path whose extension is `.dmg`, `.msi`, `.deb`, `.rpm`, or `.AppImage` fails the command. Those formats are not produced.
 

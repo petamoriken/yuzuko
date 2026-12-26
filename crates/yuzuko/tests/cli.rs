@@ -1617,3 +1617,20 @@ fn v8_options_lists_the_flags() {
   let stdout = text(&output.stdout);
   assert!(stdout.contains("--max-old-space-size"), "{stdout}");
 }
+
+/// V8 aborts on one 32 GiB step of external memory unless that check is off.
+/// The pages stay untouched, and a host that refuses the size throws.
+#[test]
+fn a_large_array_buffer_does_not_abort() {
+  let path = std::env::temp_dir()
+    .join(format!("yuzuko-large-buffer-{}.js", std::process::id()));
+  fs::write(
+    &path,
+    "try {\n  new ArrayBuffer(65 * 2 ** 30);\n} catch (error) {\n  \
+     if (!(error instanceof RangeError)) throw error;\n}\nconsole.log('alive');\n",
+  )
+  .unwrap();
+  let output = yuzuko(&["run", path.to_str().unwrap()]);
+  assert_eq!(text(&output.stdout), "alive\n", "{}", text(&output.stderr));
+  let _ = fs::remove_file(&path);
+}

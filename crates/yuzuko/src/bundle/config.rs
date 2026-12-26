@@ -37,8 +37,8 @@ pub struct Config {
   pub codesign_identity: Option<String>,
   /// The `permissions` object, kept so a package stores the same paths.
   pub permissions: Option<serde_json::Value>,
-  /// `transformTypes`, or `yuzuko package --transform-types`.
-  pub transform_types: bool,
+  /// Command-line flags the application always runs with.
+  pub flags: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -72,8 +72,8 @@ struct RawConfig {
   output: Option<RawOutput>,
   macos: Option<RawMacos>,
   permissions: Option<serde_json::Value>,
-  #[serde(rename = "transformTypes", default)]
-  transform_types: bool,
+  #[serde(default)]
+  flags: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -145,8 +145,7 @@ pub fn discover(start: &Path) -> Result<Option<PathBuf>, ConfigError> {
 }
 
 /// Config used by `yuzuko run` for the omitted window title, permissions, and
-/// `transformTypes`. `yuzuko test` passes the current directory and uses
-/// `transformTypes` alone.
+/// `flags`. `yuzuko test` passes the current directory and uses `flags` alone.
 ///
 /// A missing file yields `None`.
 pub fn load_for_run(entry: &Path) -> Result<Option<Config>, ConfigError> {
@@ -265,7 +264,7 @@ fn read_config(path: &Path) -> Result<Config, ConfigError> {
     output,
     codesign_identity,
     permissions,
-    transform_types: raw.transform_types,
+    flags: raw.flags,
   })
 }
 

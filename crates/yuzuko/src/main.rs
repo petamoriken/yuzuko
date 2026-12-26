@@ -71,7 +71,10 @@ fn main() -> ExitCode {
   #[cfg(feature = "fs")]
   yuzuko_core::set_process_bundle_root(&application_bundle_root(&bundle));
   set_build_standalone(true);
-  set_transform_types(bundle.transform_types);
+  if let Err(error) = apply_flags(&bundle.flags) {
+    eprintln!("{error}");
+    return ExitCode::from(1);
+  }
   yuzuko::enable_auto_update(bundle.resources);
   if let Some(value) = &bundle.permissions {
     let mut spec = PermissionSpec {
@@ -135,6 +138,7 @@ fn run_command(args: &[String]) -> Result<u8, yuzuko_core::RuntimeError> {
   let mut hot = false;
   let mut no_clear = false;
   let mut flags = Vec::new();
+  let mut runtime_flags = Vec::new();
   while index < args.len() && entry.is_none() {
     let token = args[index].as_str();
     if token == "--" {
@@ -147,11 +151,12 @@ fn run_command(args: &[String]) -> Result<u8, yuzuko_core::RuntimeError> {
         "--watch" => watch = true,
         "--watch-hmr" => hot = true,
         "--no-clear-screen" => no_clear = true,
-        "--transform-types" => set_transform_types(true),
         token => match classify_flag(token) {
           FlagStep::Flag(flag) => flags.push(flag),
           FlagStep::Bad => return Ok(2),
-          FlagStep::Other if set_v8_flag(token) => {}
+          FlagStep::Other if apply_flag(token) => {
+            runtime_flags.push(token.to_string());
+          }
           FlagStep::Other => {
             eprintln!("unknown flag {token}");
             return Ok(2);
@@ -180,7 +185,7 @@ fn run_command(args: &[String]) -> Result<u8, yuzuko_core::RuntimeError> {
     index += 1;
   }
   set_args(args[index..].to_vec());
-  if let Err(error) = install_run(&entry, &flags) {
+  if let Err(error) = install_run(&entry, &flags, &runtime_flags) {
     eprintln!("{error}");
     return Ok(1);
   }
@@ -200,6 +205,7 @@ fn test_command(args: &[String]) -> Result<u8, yuzuko_core::RuntimeError> {
   let mut filter = None;
   let mut paths = Vec::new();
   let mut flags = Vec::new();
+  let mut runtime_flags = Vec::new();
   let mut index = 0;
   while index < args.len() {
     match args[index].as_str() {
@@ -212,10 +218,6 @@ fn test_command(args: &[String]) -> Result<u8, yuzuko_core::RuntimeError> {
         filter = Some(value.clone());
         index += 1;
       }
-      "--transform-types" => {
-        set_transform_types(true);
-        index += 1;
-      }
       "--" => {
         paths.extend(args[index + 1..].iter().map(PathBuf::from));
         break;
@@ -226,7 +228,10 @@ fn test_command(args: &[String]) -> Result<u8, yuzuko_core::RuntimeError> {
           index += 1;
         }
         FlagStep::Bad => return Ok(2),
-        FlagStep::Other if set_v8_flag(flag) => index += 1,
+        FlagStep::Other if apply_flag(flag) => {
+          runtime_flags.push(flag.to_string());
+          index += 1;
+        }
         FlagStep::Other => {
           eprintln!("unknown flag {flag}");
           return Ok(2);
@@ -239,7 +244,7 @@ fn test_command(args: &[String]) -> Result<u8, yuzuko_core::RuntimeError> {
     }
   }
   set_args(Vec::new());
-  if let Err(error) = install_test(&flags) {
+  if let Err(error) = install_test(&flags, &runtime_flags) {
     eprintln!("{error}");
     return Ok(1);
   }
@@ -260,14 +265,10 @@ fn repl_command(args: &[String]) -> Result<u8, yuzuko_core::RuntimeError> {
       eprintln!("yuzuko repl");
       return Ok(2);
     }
-    if token == "--transform-types" {
-      set_transform_types(true);
-      continue;
-    }
     match classify_flag(token) {
       FlagStep::Flag(flag) => flags.push(flag),
       FlagStep::Bad => return Ok(2),
-      FlagStep::Other if set_v8_flag(token) => {}
+      FlagStep::Other if apply_flag(token) => {}
       FlagStep::Other => {
         eprintln!("yuzuko repl");
         return Ok(2);
@@ -315,14 +316,18 @@ fn application_bundle_root(bundle: &yuzuko::BundleLaunch) -> PathBuf {
   }
 }
 
-fn install_run(entry: &Path, flags: &[PermissionFlag]) -> Result<(), String> {
+fn install_run(
+  entry: &Path,
+  flags: &[PermissionFlag],
+  runtime_flags: &[String],
+) -> Result<(), String> {
   let config = load_for_run(entry).map_err(|error| error.to_string())?;
   #[cfg(feature = "window")]
   if let Some(config) = &config {
     yuzuko_window::set_default_title(&config.name);
   }
-  if config.as_ref().is_some_and(|item| item.transform_types) {
-    set_transform_types(true);
+  if let Some(config) = &config {
+    apply_config_flags(&config.flags, runtime_flags)?;
   }
   let mut spec = PermissionSpec::default();
   if let Some(value) = config.as_ref().and_then(|item| item.permissions.clone())
@@ -342,15 +347,18 @@ fn install_run(entry: &Path, flags: &[PermissionFlag]) -> Result<(), String> {
   install_permissions(&spec, &root)
 }
 
-fn install_test(flags: &[PermissionFlag]) -> Result<(), String> {
+fn install_test(
+  flags: &[PermissionFlag],
+  runtime_flags: &[String],
+) -> Result<(), String> {
   let mut spec = PermissionSpec {
     prompt: false,
     ..PermissionSpec::default()
   };
   let cwd = permission_dir()?;
   let config = load_for_run(&cwd).map_err(|error| error.to_string())?;
-  if config.is_some_and(|item| item.transform_types) {
-    set_transform_types(true);
+  if let Some(config) = &config {
+    apply_config_flags(&config.flags, runtime_flags)?;
   }
   apply_permission_flags(&mut spec, flags, &cwd)?;
   install_permissions(&spec, &cwd)
@@ -364,6 +372,45 @@ fn install_repl(flags: &[PermissionFlag]) -> Result<(), String> {
   let cwd = permission_dir()?;
   apply_permission_flags(&mut spec, flags, &cwd)?;
   install_permissions(&spec, &cwd)
+}
+
+const TRANSFORM_TYPES: &str = "--transform-types";
+
+/// Applies `--transform-types` or a V8 flag. False when it is neither.
+fn apply_flag(token: &str) -> bool {
+  if token == TRANSFORM_TYPES {
+    set_transform_types(true);
+    return true;
+  }
+  set_v8_flag(token)
+}
+
+/// Applies `flags` from `yuzuko.json` or a bundle manifest.
+fn apply_flags(flags: &[String]) -> Result<(), String> {
+  for flag in flags {
+    if parse_permission_flag(flag).is_some() {
+      return Err(format!(
+        "flags does not accept {flag}. Use permissions in yuzuko.json."
+      ));
+    }
+    if !flag.starts_with('-') || !apply_flag(flag) {
+      return Err(format!("unknown flag in flags: {flag}"));
+    }
+  }
+  Ok(())
+}
+
+/// The last value of a V8 flag wins, so the command line is applied again
+/// after the config. Parsing it applied it once to reject an unknown flag.
+fn apply_config_flags(
+  config: &[String],
+  command_line: &[String],
+) -> Result<(), String> {
+  apply_flags(config)?;
+  for flag in command_line {
+    apply_flag(flag);
+  }
+  Ok(())
 }
 
 enum FlagStep {
@@ -446,8 +493,13 @@ fn package_command(args: &[String]) -> Result<u8, yuzuko_core::RuntimeError> {
       return Ok(1);
     }
   };
-  loaded.transform_types |= transform_types;
-  set_transform_types(loaded.transform_types);
+  if transform_types {
+    loaded.flags.push(TRANSFORM_TYPES.to_string());
+  }
+  if let Err(error) = apply_flags(&loaded.flags) {
+    eprintln!("{error}");
+    return Ok(1);
+  }
   let host = if cfg!(target_os = "macos") {
     Target::Macos
   } else if cfg!(target_os = "windows") {

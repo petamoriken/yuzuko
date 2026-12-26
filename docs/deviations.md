@@ -2011,7 +2011,7 @@ A `v128` global export is `undefined` after evaluation. A JavaScript source-text
 - There is no CommonJS evaluation.
 - A dedicated worker may run a classic script and `importScripts`, and may also be `{ type: "module" }`.
 - TypeScript types are blanked in place and are not typechecked.
-- `enum` and the other TypeScript syntax with runtime code fail to load without `--transform-types` or `transformTypes` in `yuzuko.json`.
+- `enum` and the other TypeScript syntax with runtime code fail to load without `--transform-types` on the command line or in `flags` of `yuzuko.json`.
 - `.tsx` and JSX do not load.
 - A file that is not JavaScript, TypeScript, JSON, or WebAssembly is not evaluated as a script.
 - A symlink is evaluated only when the canonical target is that same kind of module.

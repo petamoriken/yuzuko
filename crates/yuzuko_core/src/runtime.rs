@@ -2142,8 +2142,10 @@ fn default_v8_flags() {
     // Source-phase `import source` for Wasm and JavaScript.
     // `import defer` is the deferred-evaluation syntax.
     // `transferToImmutable` makes the ArrayBuffer behind a bytes module.
+    // V8 aborts the process when external memory grows by more than 32 GiB
+    // in one step, so a large ArrayBuffer turns that check off.
     v8::V8::set_flags_from_string(
-      "--js-source-phase-imports --js-defer-import-eval --js-immutable-arraybuffer",
+      "--js-source-phase-imports --js-defer-import-eval --js-immutable-arraybuffer --external-memory-max-reasonable-size=0",
     );
   });
 }

@@ -213,7 +213,7 @@ fn a_package_stores_the_flag() {
     (bundle.join("yuzuko.bundle.json"), bundle.join("color"))
   };
   let manifest = fs::read_to_string(manifest).expect("manifest");
-  assert!(manifest.contains("\"transformTypes\": true"), "{manifest}");
+  assert!(manifest.contains("--transform-types"), "{manifest}");
   let launched = Command::new(exe)
     .current_dir(&dir)
     .output()
@@ -223,13 +223,13 @@ fn a_package_stores_the_flag() {
 }
 
 #[test]
-fn the_config_key_covers_run_test_and_package() {
+fn config_flags_cover_run_test_and_package() {
   let dir = scratch("config");
   let config = |value: &str| {
     write(
       &dir,
       "yuzuko.json",
-      &format!(r#"{{ "name": "Color", "transformTypes": {value} }}"#),
+      &format!(r#"{{ "name": "Color", "flags": {value} }}"#),
     );
   };
   write(&dir, "main.ts", ENUM);
@@ -244,7 +244,7 @@ fn the_config_key_covers_run_test_and_package() {
     "Color"
   };
   let package = ["package", "main.ts", "--output", name];
-  config("true");
+  config(r#"["--transform-types"]"#);
   let ran = run(&dir, &["run", "main.ts"], "");
   assert_eq!(text(&ran.stdout), "7\n", "{}", text(&ran.stderr));
   let tested = run(&dir, &["test", "enum_test.ts"], "");
@@ -262,9 +262,9 @@ fn the_config_key_covers_run_test_and_package() {
     dir.join(name).join("yuzuko.bundle.json")
   };
   let manifest = fs::read_to_string(manifest).expect("manifest");
-  assert!(manifest.contains("\"transformTypes\": true"), "{manifest}");
+  assert!(manifest.contains("--transform-types"), "{manifest}");
 
-  config("false");
+  config("[]");
   for args in [&["run", "main.ts"][..], &["test", "enum_test.ts"], &package] {
     let refused = run(&dir, args, "");
     assert_eq!(refused.status.code(), Some(1), "{args:?}");
@@ -272,9 +272,73 @@ fn the_config_key_covers_run_test_and_package() {
   let flagged = run(&dir, &["run", "--transform-types", "main.ts"], "");
   assert_eq!(text(&flagged.stdout), "7\n", "{}", text(&flagged.stderr));
 
-  config("\"yes\"");
-  let invalid = run(&dir, &["run", "main.ts"], "");
-  assert_eq!(invalid.status.code(), Some(1));
-  assert!(text(&invalid.stderr).contains("yuzuko.json"));
+  for (value, message) in [
+    ("true", "yuzuko.json"),
+    (r#"["--watch"]"#, "unknown flag in flags: --watch"),
+    (r#"["expose-gc"]"#, "unknown flag in flags: expose-gc"),
+    (r#"["-A"]"#, "flags does not accept -A. Use permissions"),
+  ] {
+    config(value);
+    for args in [&["run", "main.ts"][..], &["test", "enum_test.ts"], &package] {
+      let invalid = run(&dir, args, "");
+      let stderr = text(&invalid.stderr);
+      assert_eq!(invalid.status.code(), Some(1), "{args:?} {stderr}");
+      assert!(stderr.contains(message), "{args:?} {stderr}");
+    }
+  }
+  let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn config_flags_reach_v8_before_the_command_line() {
+  let dir = scratch("config-v8");
+  write(
+    &dir,
+    "yuzuko.json",
+    r#"{ "name": "Color", "flags": ["--expose-gc", "--stack-trace-limit=1"] }"#,
+  );
+  write(
+    &dir,
+    "main.js",
+    "const f = () => new Error('x').stack.split('\\n').length - 1;\n\
+     console.log(typeof gc, (() => f())());\n",
+  );
+  let config = run(&dir, &["run", "main.js"], "");
+  assert_eq!(
+    text(&config.stdout),
+    "function 1\n",
+    "{}",
+    text(&config.stderr)
+  );
+  let args = ["run", "--stack-trace-limit=2", "main.js"];
+  let both = run(&dir, &args, "");
+  assert_eq!(text(&both.stdout), "function 2\n", "{}", text(&both.stderr));
+
+  let name = if cfg!(target_os = "macos") {
+    "Color.app"
+  } else {
+    "Color"
+  };
+  let packaged = run(&dir, &["package", "main.js", "--output", name], "");
+  assert_eq!(
+    packaged.status.code(),
+    Some(0),
+    "{}",
+    text(&packaged.stderr)
+  );
+  let exe = if cfg!(target_os = "macos") {
+    dir.join(name).join("Contents/MacOS/color")
+  } else if cfg!(windows) {
+    dir.join(name).join("color.exe")
+  } else {
+    dir.join(name).join("color")
+  };
+  let launched = Command::new(exe).output().expect("launch");
+  assert_eq!(
+    text(&launched.stdout),
+    "function 1\n",
+    "{}",
+    text(&launched.stderr)
+  );
   let _ = fs::remove_dir_all(&dir);
 }
