@@ -29,7 +29,8 @@ if (!gl) {
       gl.clear(gl.COLOR_BUFFER_BIT);
     }
     const bytes = Yuzuko.__test.swapchainPixel(view);
-    if (bytes && bytes.length >= 4) {
+    // A present from before the draw is black. Wait for red or blue.
+    if (bytes && (bytes[0] !== 0 || bytes[2] !== 0)) {
       console.log(`swapchain ${bytes[0]},${bytes[1]},${bytes[2]},${bytes[3]}`);
       finish("presented");
       return;
@@ -38,6 +39,6 @@ if (!gl) {
       view.requestAnimationFrame(tick);
       return;
     }
-    finish("draw-failed no swapchain pixel");
+    finish(`draw-failed swapchain ${bytes}`);
   });
 }
