@@ -667,7 +667,8 @@ impl Engine {
     }
   }
 
-  /// Copies `present_color`, straight from the texture, top row first.
+  /// Copies `present_color`, straight from the texture. Row 0 is the WebGL
+  /// bottom.
   pub(crate) fn copy_present_color(&mut self) -> Option<Vec<u8>> {
     let texture = self.present_color()?;
     self.read_whole_color(texture)

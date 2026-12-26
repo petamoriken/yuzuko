@@ -134,6 +134,16 @@ fn webgl_swapchain_survives_the_drawing_buffer_clear() {
 }
 
 #[test]
+fn webgl_bottom_is_the_bottom_of_the_window() {
+  assert_twice(
+    "tests/gpu/show_present_webgl_rows.ts",
+    &[],
+    &[],
+    &["swapchain 0,0,255,255\n", "presented\n", "window-closed\n"],
+  );
+}
+
+#[test]
 fn webgl2_swapchain_survives_the_drawing_buffer_clear() {
   assert_twice(
     "tests/gpu/show_present_webgl2.ts",

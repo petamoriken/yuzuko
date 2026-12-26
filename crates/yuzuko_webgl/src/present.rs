@@ -3,6 +3,9 @@
 //! The owner thread's color texture is on the process device, so the present
 //! samples it. A worker, a color-space conversion, an alpha fix, or a fit
 //! that is not a smooth fill copies the texels first.
+//!
+//! Row 0 of the color texture is the WebGL bottom and row 0 of the window is
+//! its top, so every path turns the rows over once.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -14,6 +17,7 @@ use yuzuko_window::{
   rendering_is_smooth,
 };
 
+use crate::binding::flip_rows;
 use crate::engine::Engine;
 use crate::host;
 use yuzuko_image::{
@@ -66,7 +70,7 @@ fn lock_acks() -> std::sync::MutexGuard<'static, Vec<PresentAck>> {
 struct CachedBlit {
   device: wgpu::Device,
   format: wgpu::TextureFormat,
-  blitter: wgpu::util::TextureBlitter,
+  pipeline: wgpu::RenderPipeline,
 }
 
 pub(crate) fn present_request(id: u64) -> Option<PresentRequest> {
@@ -365,6 +369,7 @@ struct PresentedSource {
 }
 
 /// Forces opaque alpha, converts color, premultiplies, and letterboxes.
+/// The rows stay bottom first. `blit_view` turns them over.
 fn prepare_presented_rgba(
   pixels: &mut Vec<u8>,
   source: PresentedSource,
@@ -415,7 +420,10 @@ fn prepare_presented_rgba(
     let pixels = std::mem::take(pixels);
     return (pixels, width, height);
   }
-  let pixels = composite_pad(
+  // An odd letterbox margin rounds toward the window's top, so the fit reads
+  // and writes the top row first.
+  flip_rows(pixels, width);
+  let mut pixels = composite_pad(
     pixels,
     width,
     height,
@@ -425,9 +433,68 @@ fn prepare_presented_rgba(
     rendering,
     pad,
   );
+  flip_rows(&mut pixels, target_width);
   (pixels, target_width, target_height)
 }
 
+const BLIT_SHADER: &str = "
+@group(0) @binding(0) var source: texture_2d<f32>;
+
+struct Varyings {
+  @builtin(position) position: vec4f,
+  @location(0) uv: vec2f,
+}
+
+@vertex
+fn vs_main(@builtin(vertex_index) index: u32) -> Varyings {
+  let corner = vec2f(f32((index << 1u) & 2u), f32(index & 2u));
+  var out: Varyings;
+  out.position = vec4f(corner * 2.0 - 1.0, 0.0, 1.0);
+  // Clip y -1 is the bottom of the window and v 0 is the WebGL bottom.
+  out.uv = corner;
+  return out;
+}
+
+@fragment
+fn fs_main(in: Varyings) -> @location(0) vec4f {
+  let size = textureDimensions(source);
+  let texel = min(vec2u(in.uv * vec2f(size)), size - 1u);
+  return textureLoad(source, texel, 0);
+}
+";
+
+fn blit_pipeline(
+  device: &wgpu::Device,
+  format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+  let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+    label: Some("yuzuko-webgl-present"),
+    source: wgpu::ShaderSource::Wgsl(BLIT_SHADER.into()),
+  });
+  device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    label: Some("yuzuko-webgl-present"),
+    layout: None,
+    vertex: wgpu::VertexState {
+      module: &module,
+      entry_point: Some("vs_main"),
+      compilation_options: wgpu::PipelineCompilationOptions::default(),
+      buffers: &[],
+    },
+    primitive: wgpu::PrimitiveState::default(),
+    depth_stencil: None,
+    multisample: wgpu::MultisampleState::default(),
+    fragment: Some(wgpu::FragmentState {
+      module: &module,
+      entry_point: Some("fs_main"),
+      compilation_options: wgpu::PipelineCompilationOptions::default(),
+      targets: &[Some(format.into())],
+    }),
+    multiview_mask: None,
+    cache: None,
+  })
+}
+
+/// Draws the nearest texel of `source` over `target`, bottom row first.
 fn blit_view(
   device: &wgpu::Device,
   queue: &wgpu::Queue,
@@ -448,13 +515,39 @@ fn blit_view(
       *slot = Some(CachedBlit {
         device: device.clone(),
         format,
-        blitter: wgpu::util::TextureBlitter::new(device, format),
+        pipeline: blit_pipeline(device, format),
       });
     }
     let Some(cached) = slot.as_ref() else {
       return;
     };
-    cached.blitter.copy(device, &mut encoder, source, target);
+    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+      label: Some("yuzuko-webgl-present"),
+      layout: &cached.pipeline.get_bind_group_layout(0),
+      entries: &[wgpu::BindGroupEntry {
+        binding: 0,
+        resource: wgpu::BindingResource::TextureView(source),
+      }],
+    });
+    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+      label: Some("yuzuko-webgl-present"),
+      color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+        view: target,
+        depth_slice: None,
+        resolve_target: None,
+        ops: wgpu::Operations {
+          load: wgpu::LoadOp::Load,
+          store: wgpu::StoreOp::Store,
+        },
+      })],
+      depth_stencil_attachment: None,
+      timestamp_writes: None,
+      occlusion_query_set: None,
+      multiview_mask: None,
+    });
+    pass.set_pipeline(&cached.pipeline);
+    pass.set_bind_group(0, &bind_group, &[]);
+    pass.draw(0..3, 0..1);
   });
   queue.submit([encoder.finish()]);
 }
@@ -504,7 +597,8 @@ fn blit_rgba(
 
 #[cfg(test)]
 mod tests {
-  use super::{PresentedSource, prepare_presented_rgba};
+  use super::{PresentedSource, blit_view, prepare_presented_rgba};
+  use crate::engine::{Attrs, Engine};
   use yuzuko_window::{ImageRendering, ObjectFit, PresentStyle, PresentTarget};
 
   fn prepare(
@@ -539,6 +633,71 @@ mod tests {
     );
     assert_eq!(out, vec![138, 59, 21, 200]);
     assert_eq!((width, height), (1, 1));
+  }
+
+  #[test]
+  fn the_webgl_bottom_is_the_bottom_of_the_window() {
+    let mut engine = Engine::create(1, 4, 4, Attrs::default()).expect("gpu");
+    engine.clear_color(1.0, 0.0, 0.0, 1.0);
+    engine.clear(0x4000);
+    engine.scissor(0, 0, 4, 1);
+    engine.enable(0x0C11);
+    engine.clear_color(0.0, 0.0, 1.0, 1.0);
+    engine.clear(0x4000);
+    engine.flush_draws();
+    let source = engine.present_color().expect("color");
+    // The window's texture, whose row 0 is the top.
+    engine.discard_presented();
+    let window = engine.color.clone().expect("window");
+    let (device, queue, _) = engine.default_color().expect("device");
+    blit_view(
+      &device,
+      &queue,
+      &source.create_view(&wgpu::TextureViewDescriptor::default()),
+      &window.create_view(&wgpu::TextureViewDescriptor::default()),
+      window.format(),
+    );
+    let pixels = engine.copy_default_color().expect("read");
+    assert_eq!(pixels[..48], [255, 0, 0, 255].repeat(12));
+    assert_eq!(pixels[48..], [0, 0, 255, 255].repeat(4));
+  }
+
+  #[test]
+  fn an_odd_letterbox_margin_rounds_from_the_top() {
+    // Bottom first: blue is the WebGL bottom.
+    let mut pixels = [[0, 0, 255, 255], [255, 0, 0, 255]].concat();
+    let source = PresentedSource {
+      width: 1,
+      height: 2,
+      display_p3: false,
+      premultiplied: true,
+      opaque_alpha: false,
+    };
+    let style = PresentStyle {
+      fit: ObjectFit::None,
+      rendering: ImageRendering::Pixelated,
+    };
+    let top_first = [[255, 0, 0, 255], [0, 0, 255, 255]].concat();
+    let expected = yuzuko_window::composite_pad(
+      &top_first,
+      1,
+      2,
+      1,
+      5,
+      style.fit,
+      style.rendering,
+      255,
+    );
+    let (mut out, _, _) = prepare_presented_rgba(
+      &mut pixels,
+      source,
+      PresentTarget::SrgbUnorm8,
+      (1, 5),
+      style,
+      255,
+    );
+    crate::binding::flip_rows(&mut out, 1);
+    assert_eq!(out, expected);
   }
 
   #[test]

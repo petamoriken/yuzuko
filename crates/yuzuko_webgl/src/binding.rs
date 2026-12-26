@@ -4834,7 +4834,7 @@ pub(crate) fn canvas_later(id: u64) -> yuzuko_window::GpuCanvasLater {
 }
 
 /// Swaps rows so the last stored row becomes row 0.
-fn flip_rows(bytes: &mut [u8], width: u32) {
+pub(crate) fn flip_rows(bytes: &mut [u8], width: u32) {
   let row = (width as usize).saturating_mul(4);
   if row == 0 {
     return;
