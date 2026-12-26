@@ -1505,6 +1505,36 @@ fn watch_flags_exit_2() {
 }
 
 #[test]
+fn a_stopped_callback_reports_no_error() {
+  let dir = scratch("stopped-callback");
+  fs::write(dir.join("spin.js"), "setTimeout(() => { for (;;) {} });\n")
+    .unwrap();
+  let cases = [
+    "setTimeout(() => Yuzuko.exit(0));",
+    "queueMicrotask(() => Yuzuko.exit(0));",
+    "requestIdleCallback(() => Yuzuko.exit(0));",
+    r#"addEventListener("x", () => Yuzuko.exit(0));
+setTimeout(() => dispatchEvent(new Event("x")));"#,
+    r#"addEventListener("error", () => Yuzuko.exit(0));
+setTimeout(() => { throw new Error("handled"); });"#,
+    r#"const worker = new Worker(import.meta.resolve("./spin.js"), {
+  type: "module",
+});
+setTimeout(() => worker.terminate(), 500);"#,
+  ];
+  for source in cases {
+    fs::write(dir.join("main.js"), source).unwrap();
+    let limit = Duration::from_secs(30);
+    let output = run_deadline(&["run", "-A", "main.js"], &dir, &[], limit);
+    let stdout = text(&output.stdout);
+    let stderr = text(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{source}\n{stderr}");
+    assert_eq!(stdout, "", "{source}");
+    assert_eq!(stderr, "", "{source}");
+  }
+}
+
+#[test]
 fn watch_exit_ends_the_session() {
   let dir = scratch("watch-exit");
   fs::write(dir.join("main.ts"), "Yuzuko.exit(4);\n").unwrap();

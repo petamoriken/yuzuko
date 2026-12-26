@@ -68,6 +68,10 @@ pub(crate) fn clear() {
 }
 
 pub fn report_error(scope: &mut v8::PinScope, error: v8::Local<v8::Value>) {
+  // A terminated call leaves `null` behind, which is not a script error.
+  if yuzuko_core::is_stopping() {
+    return;
+  }
   let depth = REPORTING.with(|flag| flag.get());
   // One nested report covers an `onerror` handler that throws. A further
   // throw is logged so the handler cannot recurse.
@@ -83,7 +87,7 @@ pub fn report_error(scope: &mut v8::PinScope, error: v8::Local<v8::Value>) {
   event::define_is_trusted(scope, event);
   let global = scope.get_current_context().global(scope);
   let log = target::dispatch(scope, global, event).unwrap_or(true);
-  if log {
+  if log && !yuzuko_core::is_stopping() {
     console_error(scope, error);
     if yuzuko_core::is_dedicated_worker() {
       forward_worker_error(scope, error);
@@ -173,6 +177,9 @@ pub fn report_foreign_error(
   scope: &mut v8::PinScope,
   error: v8::Local<v8::Value>,
 ) {
+  if yuzuko_core::is_stopping() {
+    return;
+  }
   v8::tc_scope!(let tc, scope);
   console_error(tc, error);
   tc.reset();

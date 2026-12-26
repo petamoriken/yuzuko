@@ -526,6 +526,13 @@ pub fn agent_alive(id: u64) -> bool {
     .is_some_and(|agent| agent.alive.load(Ordering::SeqCst))
 }
 
+/// Whether the host is ending this realm's JavaScript, through `Yuzuko.exit`
+/// or `Worker.terminate`. A call that fails then has no exception to report.
+pub fn is_stopping() -> bool {
+  crate::sys::process::exit_code().is_some()
+    || (host::is_dedicated_worker() && !agent_alive(host::agent_id()))
+}
+
 pub fn keeps_alive(agent: u64) -> bool {
   let children = {
     let agents = agents();
