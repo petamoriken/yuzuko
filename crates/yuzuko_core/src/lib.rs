@@ -135,10 +135,10 @@ pub use repl::run_repl;
 pub use runtime::{
   ClassicPart, ClassicRun, ClassicSession, InternedScript, LoopInterest,
   RuntimeError, WatchMode, mark_worklet_realm, poll_task_poke,
-  retain_host_loop, run_classic_scripts, run_classic_scripts_at, run_file,
-  run_file_sandboxed, run_file_watch, run_scripts, run_tests,
-  set_build_standalone, set_loop_hooks, set_retain_host_loop, set_task_waker,
-  status_of, wait_for_tasks,
+  print_v8_options, retain_host_loop, run_classic_scripts,
+  run_classic_scripts_at, run_file, run_file_sandboxed, run_file_watch,
+  run_scripts, run_tests, set_build_standalone, set_loop_hooks,
+  set_retain_host_loop, set_task_waker, set_v8_flag, status_of, wait_for_tasks,
 };
 pub use sys::process::{set_args, with_env};
 pub use user_file::{

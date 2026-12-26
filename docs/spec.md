@@ -6091,6 +6091,7 @@ yuzuko run --watch-hmr [--no-clear-screen] <entry.js|entry.ts> [arg...]
 yuzuko test [<path>...] [--filter <substring>]
 yuzuko package <entry.js|entry.ts> [--config <file>] [--output <path>]
 yuzuko repl
+yuzuko --v8-options
 ```
 
 Permission flags, before the entry: `-A`, `--allow-all`, `--allow-read[=<path>...]` (`-R`), `--allow-write[=<path>...]` (`-W`), `--allow-net[=<host>...]` (`-N`), `--allow-env[=<name>...]` (`-E`), `--allow-run[=<command>...]`, `--allow-ffi[=<path>...]`, and the matching `--deny-*` flags. `--no-prompt` skips the question. The rules are in Permissions.
@@ -6101,11 +6102,19 @@ Permission flags, before the entry: `-A`, `--allow-all`, `--allow-read[=<path>..
 
 ### Arguments and permission flags
 
-`yuzuko run <entry> [arg...]` evaluates the entry module. Tokens after the entry become `Yuzuko.args`, including a token that starts with `-`. A token that starts with `-` before the entry is an unknown flag and the process exits 2, except `--watch`, `--watch-hmr`, `--no-clear-screen`, `--transform-types`, and the permission flags in Permissions.
+`yuzuko run <entry> [arg...]` evaluates the entry module. Tokens after the entry become `Yuzuko.args`, including a token that starts with `-`. A token that starts with `-` before the entry is `--watch`, `--watch-hmr`, `--no-clear-screen`, `--transform-types`, a permission flag in Permissions, or a V8 flag. Any other one is an unknown flag and the process exits 2.
 
 The policy is installed before the entry runs. When stdin is a terminal and `--no-prompt` is absent, a missing grant asks. Otherwise the call throws `NotCapable`.
 
-`yuzuko repl` accepts only permission flags and `--transform-types`. Any other argument prints `yuzuko repl` and exits 2. The session does not ask and does not read `yuzuko.json`.
+`yuzuko repl` accepts only permission flags, `--transform-types`, and V8 flags. Any other argument prints `yuzuko repl` and exits 2. The session does not ask and does not read `yuzuko.json`.
+
+### V8 flags
+
+`yuzuko run`, `yuzuko test`, and `yuzuko repl` pass a flag they do not define to V8, as Node.js does. `yuzuko run --max-old-space-size=4096 game.ts` sets the old-space limit in MiB. V8 reads `-` and `_` in a name as the same character, and `--no-` turns a boolean flag off. A value follows `=`, not a space.
+
+A flag V8 does not have is an unknown flag. The flags apply to the main realm and to every dedicated worker. A flag given here wins over the V8 flags this runtime sets itself. V8 flags are not stable between V8 versions, and one can disable a feature this runtime documents.
+
+`yuzuko --v8-options` prints the flags of this V8 build with their defaults and exits 0. `yuzuko package` rejects V8 flags, and a packaged executable passes them to the script in `Yuzuko.args`.
 
 ### The `--` separator
 

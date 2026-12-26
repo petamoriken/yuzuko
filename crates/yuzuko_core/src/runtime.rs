@@ -2136,14 +2136,42 @@ fn platform_handle() -> v8::SharedRef<v8::Platform> {
   PLATFORM.get().expect("platform").clone()
 }
 
-fn init_v8() {
-  V8_INIT.call_once(|| {
+fn default_v8_flags() {
+  static DEFAULTS: std::sync::Once = std::sync::Once::new();
+  DEFAULTS.call_once(|| {
     // Source-phase `import source` for Wasm and JavaScript.
     // `import defer` is the deferred-evaluation syntax.
     // `transferToImmutable` makes the ArrayBuffer behind a bytes module.
     v8::V8::set_flags_from_string(
       "--js-source-phase-imports --js-defer-import-eval --js-immutable-arraybuffer",
     );
+  });
+}
+
+/// Passes one command-line token to V8. False when V8 has no such flag.
+///
+/// Call it before the first realm: V8 freezes its flags when it initializes.
+/// The token wins over this runtime's own V8 flags.
+pub fn set_v8_flag(token: &str) -> bool {
+  // V8 answers `--help` by printing its options and exiting. A token with a
+  // NUL byte cannot reach it.
+  if token.trim_start_matches('-') == "help" || token.contains('\0') {
+    return false;
+  }
+  default_v8_flags();
+  let args = vec!["yuzuko".to_string(), token.to_string()];
+  v8::V8::set_flags_from_command_line(args).len() == 1
+}
+
+/// Prints the flags V8 accepts to standard output and exits the process.
+pub fn print_v8_options() {
+  default_v8_flags();
+  v8::V8::set_flags_from_string("--help");
+}
+
+fn init_v8() {
+  V8_INIT.call_once(|| {
+    default_v8_flags();
     // rusty_v8 links the full ICU dataset into the binary, so ECMA-402
     // `Intl` resolves locales beyond English without a separate icudtl.dat.
     let queue = TaskQueue::new();

@@ -1531,3 +1531,89 @@ fn watch_after_the_entry_is_a_script_argument() {
   assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
   assert_eq!(text(&output.stdout), "[\"--watch\"]\nTypeError\n");
 }
+
+#[test]
+fn unknown_flags_go_to_v8() {
+  let dir = std::env::temp_dir()
+    .join(format!("yuzuko-v8-flags-{}", std::process::id()));
+  let _ = fs::remove_dir_all(&dir);
+  fs::create_dir_all(&dir).unwrap();
+  let write = |name: &str, source: &str| {
+    let path = dir.join(name);
+    fs::write(&path, source).unwrap();
+    path.to_str().unwrap().to_string()
+  };
+  write("worker.js", "postMessage(typeof gc);\n");
+  let main = write(
+    "main.js",
+    "const worker = new Worker(new URL('./worker.js', import.meta.url));\n\
+     const seen = await new Promise((resolve) => { worker.onmessage = (e) => resolve(e.data); });\n\
+     worker.terminate();\n\
+     console.log(typeof gc, seen, Yuzuko.args.length);\n",
+  );
+  let plain = yuzuko(&["run", "-A", &main]);
+  assert_eq!(text(&plain.stdout), "undefined undefined 0\n");
+  for flag in ["--expose-gc", "--expose_gc"] {
+    let exposed = yuzuko(&["run", flag, "-A", &main]);
+    let stderr = text(&exposed.stderr);
+    assert_eq!(text(&exposed.stdout), "function function 0\n", "{stderr}");
+  }
+  let late = yuzuko(&["run", "-A", &main, "--expose-gc"]);
+  assert_eq!(text(&late.stdout), "undefined undefined 1\n");
+
+  let stack = write(
+    "stack.js",
+    "const f = () => new Error('x').stack.split('\\n').length;\nconsole.log((() => f())());\n",
+  );
+  let limited = yuzuko(&["run", "--stack-trace-limit=1", &stack]);
+  assert_eq!(text(&limited.stdout), "2\n", "{}", text(&limited.stderr));
+
+  // The command line wins over the flags this runtime sets.
+  let buffer = write(
+    "buffer.js",
+    "console.log(typeof ArrayBuffer.prototype.transferToImmutable);\n",
+  );
+  let on = yuzuko(&["run", &buffer]);
+  assert_eq!(text(&on.stdout), "function\n");
+  let off = yuzuko(&["run", "--no-js-immutable-arraybuffer", &buffer]);
+  assert_eq!(text(&off.stdout), "undefined\n", "{}", text(&off.stderr));
+
+  let tests = write(
+    "gc_test.js",
+    "Yuzuko.test('gc', () => { if (typeof gc !== 'function') throw 1; });\n",
+  );
+  let tested = yuzuko(&["test", "--expose-gc", &tests]);
+  assert_eq!(tested.status.code(), Some(0), "{}", text(&tested.stderr));
+  let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_flag_v8_does_not_have_exits_2() {
+  for flag in [
+    "--not-a-flag",
+    "--not-a-flag=1",
+    "--help",
+    "--stack-trace-limit",
+    "--stack-trace-limit=x",
+  ] {
+    let run = yuzuko(&["run", flag, "tests/run/hello.ts"]);
+    assert_eq!(run.status.code(), Some(2), "{flag} {}", text(&run.stdout));
+    assert!(
+      text(&run.stderr).contains(&format!("unknown flag {flag}")),
+      "{flag} {}",
+      text(&run.stderr)
+    );
+  }
+  let test = yuzuko(&["test", "--not-a-flag"]);
+  assert_eq!(test.status.code(), Some(2));
+  let package = yuzuko(&["package", "--expose-gc", "tests/run/hello.ts"]);
+  assert_eq!(package.status.code(), Some(2));
+}
+
+#[test]
+fn v8_options_lists_the_flags() {
+  let output = yuzuko(&["--v8-options"]);
+  assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+  let stdout = text(&output.stdout);
+  assert!(stdout.contains("--max-old-space-size"), "{stdout}");
+}

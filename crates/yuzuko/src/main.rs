@@ -8,9 +8,9 @@ use yuzuko::{
   permission_dir, reject_package_extension,
 };
 use yuzuko_core::{
-  PermissionSpec, WatchMode, install_permissions, run_file, run_file_sandboxed,
-  run_file_watch, run_repl, run_tests, set_args, set_build_standalone,
-  set_transform_types, status_of,
+  PermissionSpec, WatchMode, install_permissions, print_v8_options, run_file,
+  run_file_sandboxed, run_file_watch, run_repl, run_tests, set_args,
+  set_build_standalone, set_transform_types, set_v8_flag, status_of,
 };
 
 fn main() -> ExitCode {
@@ -115,6 +115,10 @@ fn dispatch(args: Vec<String>) -> Result<u8, yuzuko_core::RuntimeError> {
       usage();
       Ok(0)
     }
+    "--v8-options" => {
+      print_v8_options();
+      Ok(0)
+    }
     other => {
       eprintln!("unknown command {other}");
       usage();
@@ -147,6 +151,7 @@ fn run_command(args: &[String]) -> Result<u8, yuzuko_core::RuntimeError> {
         token => match classify_flag(token) {
           FlagStep::Flag(flag) => flags.push(flag),
           FlagStep::Bad => return Ok(2),
+          FlagStep::Other if set_v8_flag(token) => {}
           FlagStep::Other => {
             eprintln!("unknown flag {token}");
             return Ok(2);
@@ -221,6 +226,7 @@ fn test_command(args: &[String]) -> Result<u8, yuzuko_core::RuntimeError> {
           index += 1;
         }
         FlagStep::Bad => return Ok(2),
+        FlagStep::Other if set_v8_flag(flag) => index += 1,
         FlagStep::Other => {
           eprintln!("unknown flag {flag}");
           return Ok(2);
@@ -261,6 +267,7 @@ fn repl_command(args: &[String]) -> Result<u8, yuzuko_core::RuntimeError> {
     match classify_flag(token) {
       FlagStep::Flag(flag) => flags.push(flag),
       FlagStep::Bad => return Ok(2),
+      FlagStep::Other if set_v8_flag(token) => {}
       FlagStep::Other => {
         eprintln!("yuzuko repl");
         return Ok(2);
@@ -500,6 +507,7 @@ yuzuko run --watch-hmr [--no-clear-screen] <entry.ts> [arg...]
 yuzuko test [<path>...] [--filter <substring>]
 yuzuko package <entry.ts> [--config <file>] [--output <path>]
 yuzuko repl
+yuzuko --v8-options
 
 Permission flags, before the entry: -A, --allow-all,
 --allow-read[=<path>...] (-R), --allow-write[=<path>...] (-W),
@@ -508,6 +516,9 @@ Permission flags, before the entry: -A, --allow-all,
 and the matching --deny-* flags. --no-prompt skips the question.
 
 --transform-types, before the entry, accepts enum, namespace, and the other
-TypeScript syntax that type erasure cannot remove."
+TypeScript syntax that type erasure cannot remove.
+
+run, test, and repl pass any other flag to V8, such as
+--max-old-space-size=4096. yuzuko --v8-options lists them."
   );
 }

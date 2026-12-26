@@ -62,6 +62,7 @@ yuzuko run --watch-hmr [--no-clear-screen] <entry.ts> [arg...]
 yuzuko test [<path>...] [--filter <substring>]
 yuzuko package <entry.ts> [--config <file>] [--output <path>]
 yuzuko repl
+yuzuko --v8-options
 ```
 
 `yuzuko` with no command starts the same session as `yuzuko repl`. `yuzuko --help` prints the usage above.
@@ -73,6 +74,8 @@ yuzuko repl
 - `--no-clear-screen` leaves the terminal contents in place between those runs.
 
 `--transform-types` is a flag of `run`, `test`, `package`, and `repl`. `"transformTypes": true` in `yuzuko.json` is the same setting for `run`, `test`, and `package`. It accepts the TypeScript syntax that type erasure cannot remove: `enum`, `namespace`, parameter properties, import aliases, and `<T>value`. An import that names only types needs `import type` with and without the flag.
+
+`run`, `test`, and `repl` pass any other flag to V8, as Node.js does. For example, `yuzuko run --max-old-space-size=4096 main.ts` raises the heap limit. `yuzuko --v8-options` lists the flags.
 
 `yuzuko test` runs the tests registered with `Yuzuko.test`. That function exists only in this command. Discovery follows `*_test.js`, `*.test.js`, `*_test.ts`, and `*.test.ts`. `--filter` keeps tests whose names contain the substring.
 
