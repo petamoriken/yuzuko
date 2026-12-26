@@ -282,6 +282,9 @@ name = "worker"
 required-features = ["canvas", "webgpu"]
 
 [[test]]
+name = "type_erasure"
+
+[[test]]
 name = "wpt"
 required-features = ["fetch", "socket", "window", "image", "canvas", "webgpu", "webgl", "audio", "codec"]
 

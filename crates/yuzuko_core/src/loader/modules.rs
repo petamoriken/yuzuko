@@ -2402,6 +2402,10 @@ fn collect_module_graph(
       }
       Err(_) => continue,
     };
+    if strict {
+      // Syntax the packaged launch would refuse fails the package instead.
+      prepare_source(&path, &source)?;
+    }
     let edges = match graph::edges(&path, &source) {
       Ok(edges) => edges,
       Err(error) if strict => return Err(error),
@@ -3066,6 +3070,8 @@ void wasm;
 
   #[test]
   fn module_graph_includes_concrete_dynamic_imports() {
+    // The entry has an angle-bracket assertion.
+    crate::set_transform_types(true);
     let dir = scratch();
     let root = &dir.0;
     for name in [

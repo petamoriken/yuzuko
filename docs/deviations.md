@@ -122,7 +122,7 @@ When one registered observer's buffer is empty, later observers in the same task
 - The status is a plain `{ state }` object on `Yuzuko.permissions`.
 - `yuzuko run` asks on a terminal when the grant is missing and `--no-prompt` is absent.
 - `yuzuko repl` installs the same permission sandbox and does not ask, and it does not read `yuzuko.json`.
-- `yuzuko test` installs the same permission sandbox and does not ask, and it does not read `yuzuko.json`.
+- `yuzuko test` installs the same permission sandbox and does not ask, and it does not read `permissions` from `yuzuko.json`.
 - A packaged application with a `permissions` object does not ask, and an omitted name is denied.
 - A packaged application that omits the key, and a process that never installs a policy, allows every check.
 - A denied call throws `Yuzuko.errors.NotCapable`, an `Error` and not a `DOMException`.
@@ -2010,7 +2010,8 @@ A `v128` global export is `undefined` after evaluation. A JavaScript source-text
 - The application entry and its imports are ES modules.
 - There is no CommonJS evaluation.
 - A dedicated worker may run a classic script and `importScripts`, and may also be `{ type: "module" }`.
-- TypeScript is erased with oxc and is not typechecked.
+- TypeScript types are blanked in place and are not typechecked.
+- `enum` and the other TypeScript syntax with runtime code fail to load without `--transform-types` or `transformTypes` in `yuzuko.json`.
 - `.tsx` and JSX do not load.
 - A file that is not JavaScript, TypeScript, JSON, or WebAssembly is not evaluated as a script.
 - A symlink is evaluated only when the canonical target is that same kind of module.

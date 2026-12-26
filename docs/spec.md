@@ -103,7 +103,7 @@ The default Cargo features include every surface below. Build features lists the
 
 ## Product
 
-`yuzuko run game.ts` or `yuzuko run game.js` evaluates an ES module in V8. TypeScript is erased by oxc before V8 parses it. Startup does not open a window. Each `new Yuzuko.Window()` opens one native window.
+`yuzuko run game.ts` or `yuzuko run game.js` evaluates an ES module in V8. TypeScript types are erased before V8 parses it. Startup does not open a window. Each `new Yuzuko.Window()` opens one native window.
 
 Standard APIs live on `globalThis`. APIs that are in neither the web platform nor WinterTC live on `Yuzuko`. There is no global `Window` constructor and no `window` binding.
 
@@ -565,7 +565,7 @@ A timer can call `exit` while a terminal, a Windows console, or a Unix pipe is w
 
 The names are `read`, `write`, `net`, `env`, `run`, and `ffi`. A process that has not installed a policy allows every check. `yuzuko run` installs a policy before the entry runs. An unspecified name starts as `prompt`.
 
-`yuzuko repl` and `yuzuko test` install a policy, do not ask, and do not read `yuzuko.json`. An unspecified name stays `prompt`, and a missing grant throws `NotCapable`.
+`yuzuko repl` and `yuzuko test` install a policy, do not ask, and do not read `permissions` from `yuzuko.json`. An unspecified name stays `prompt`, and a missing grant throws `NotCapable`.
 
 Under `yuzuko test`:
 
@@ -5506,7 +5506,7 @@ Dropping the `Library` unloads it. The `Library` must stay reachable while a sym
 
 ## Modules
 
-Every static import, dynamic `import()`, `import defer`, `import.defer()`, `import.source()`, and entry path goes through `oxc_resolver`, then, for TypeScript, through `oxc_transformer`. The loader does not invoke `tsc` or the oxc CLI.
+Every static import, dynamic `import()`, `import defer`, `import.defer()`, `import.source()`, and entry path goes through `oxc_resolver`, then, for TypeScript, through the type erasure below. The loader does not invoke `tsc` or the oxc CLI.
 
 `import.meta.url` is the absolute `file:` URL of the source file that was resolved, including a `.ts` or `.mts` URL. A fragment on the specifier stays on that URL. `import.meta.filename` and `import.meta.dirname` omit the fragment.
 
@@ -5657,13 +5657,37 @@ JSON still requires `with { type: "json" }`. The text is parsed when the deferre
 
 A call whose graph is already loaded, with no earlier call waiting, evaluates before the call returns. The entry's static graph is read before the entry evaluates, on the realm's thread.
 
-TypeScript source (`.ts`, `.mts`) is parsed with oxc and passed through oxc's TypeScript transform before V8 compiles the module. The transform erases types, interfaces, type aliases, type-only imports and exports, assertions, `satisfies`, and generics. It also rewrites runtime TypeScript syntax that erasure cannot delete: `enum`, `namespace`, and parameter properties. JavaScript syntax is not downleveled. The JSX transform is off, and `.tsx` fails to load.
+### TypeScript erasure
 
-A type-only import is gone before V8 resolves specifiers, so its target is not fetched. Import specifiers that remain are left unchanged. oxc does not rewrite `.ts` extensions to `.js` in the output. The host resolver sees the original specifier.
+TypeScript source (`.ts`, `.mts`) is parsed with oxc, and its types are replaced with spaces before V8 compiles the module. Line terminators stay, and each other erased UTF-16 code unit becomes one space. Every remaining token keeps its line and column, so an exception stack names the position in the `.ts` file without a source map. JavaScript syntax is not downleveled. `.tsx` fails to load.
 
-Erasure is cached in memory for the process, keyed by path, modified time, and length. The loader does not write a `.js` file next to the source. oxc's codegen source map is attached to the V8 script origin, so an exception stack uses the TypeScript path and line.
+Erasure removes:
 
-Parse and transform failures reject module evaluation with the source path and span. Dynamic `import()` and workers use this same loader.
+- Type annotations, type parameters, type arguments, `as`, `satisfies`, `!`, `?` on a parameter or a class member, and a `this` parameter.
+- `interface`, `type`, every `declare` declaration, overload signatures, index signatures, and abstract members.
+- `abstract`, `implements`, `public`, `private`, `protected`, `readonly`, and `override`.
+- `import type`, `export type`, and a specifier marked `type`.
+- A namespace that contains only types.
+
+A `;` takes the place of one erased character where the next line would otherwise continue the previous one. When the type parameters or the return type of an arrow function span lines, its `(` or `)` moves to the other side of that type. No other character changes.
+
+An import without `type` stays, even when only types use it. Importing a type by name without `type` then fails to link, because the target does not export that name. `import { type A } from "./a.ts"` still loads `./a.ts`, and `import type { A } from "./a.ts"` does not. Import specifiers are left unchanged, including a `.ts` extension.
+
+### Transforming TypeScript syntax
+
+Syntax that has runtime code cannot be erased. A module that contains it fails to load with a message that names the path, line, column, and syntax, and `--transform-types`. That syntax is:
+
+- `enum` and `const enum`
+- A namespace that contains a value
+- A parameter property
+- An import alias, `import A = B.C`
+- An angle-bracket type assertion, `<T>value`
+
+`--transform-types` accepts that syntax through oxc's TypeScript transform. It is a flag of `yuzuko run`, `yuzuko test`, `yuzuko repl`, and `yuzuko package`, and `transformTypes` in `yuzuko.json` is the same setting. It covers every module of the process, including dynamic imports and dedicated workers. Only a module that contains the syntax is printed again, and an exception stack names the line and column of the printed code there. Every other module is erased in place. `import a = require("a")` and `export =` fail with and without the flag.
+
+Erasure is cached in memory for the process, keyed by path, modified time, and length. The loader does not write a `.js` file next to the source.
+
+A parse failure rejects module evaluation with the source path. Dynamic `import()` and workers use this same loader.
 
 ## Console
 
@@ -6071,15 +6095,17 @@ yuzuko repl
 
 Permission flags, before the entry: `-A`, `--allow-all`, `--allow-read[=<path>...]` (`-R`), `--allow-write[=<path>...]` (`-W`), `--allow-net[=<host>...]` (`-N`), `--allow-env[=<name>...]` (`-E`), `--allow-run[=<command>...]`, `--allow-ffi[=<path>...]`, and the matching `--deny-*` flags. `--no-prompt` skips the question. The rules are in Permissions.
 
+`--transform-types` is a flag of `run`, `test`, `package`, and `repl`. For `run` it belongs before the entry. See Transforming TypeScript syntax.
+
 `yuzuko` with no command starts the same session as `yuzuko repl`. `console.log` prints. `Yuzuko` is present. `Yuzuko.test` is absent. A session that never constructs a window opens none. `yuzuko help`, `yuzuko --help`, and `yuzuko -h` print usage and do not start a session.
 
 ### Arguments and permission flags
 
-`yuzuko run <entry> [arg...]` evaluates the entry module. Tokens after the entry become `Yuzuko.args`, including a token that starts with `-`. A token that starts with `-` before the entry is an unknown flag and the process exits 2, except `--watch`, `--watch-hmr`, `--no-clear-screen`, and the permission flags in Permissions.
+`yuzuko run <entry> [arg...]` evaluates the entry module. Tokens after the entry become `Yuzuko.args`, including a token that starts with `-`. A token that starts with `-` before the entry is an unknown flag and the process exits 2, except `--watch`, `--watch-hmr`, `--no-clear-screen`, `--transform-types`, and the permission flags in Permissions.
 
 The policy is installed before the entry runs. When stdin is a terminal and `--no-prompt` is absent, a missing grant asks. Otherwise the call throws `NotCapable`.
 
-`yuzuko repl` accepts only permission flags. Any other argument prints `yuzuko repl` and exits 2. The session does not ask and does not read `yuzuko.json`.
+`yuzuko repl` accepts only permission flags and `--transform-types`. Any other argument prints `yuzuko repl` and exits 2. The session does not ask and does not read `yuzuko.json`.
 
 ### The `--` separator
 
@@ -6141,7 +6167,7 @@ REPL chunks are not ES modules. See `docs/deviations.md`.
 
 The prompt is `> `. Each complete chunk is evaluated, its completion value is printed with the console inspector, and queued microtasks and already-due macrotasks run before the next prompt. A string completion is quoted. A timer that schedules itself again with delay 0 runs once for that chunk and does not keep the prompt waiting.
 
-`1 + 1` prints `2`. A TypeScript annotation is erased before evaluation, so `const labeled: number = 3` then `labeled` prints `3`. Top-level `await` prints the resolved value. `await import()` of a relative `.ts` file loads it the same way `yuzuko run` loads a module, from the current directory.
+`1 + 1` prints `2`. A TypeScript annotation is erased before evaluation, so `const labeled: number = 3` then `labeled` prints `3`. An `enum` is a syntax error without `--transform-types`. Top-level `await` prints the resolved value. `await import()` of a relative `.ts` file loads it the same way `yuzuko run` loads a module, from the current directory.
 
 A thrown exception is reported and the next chunk still runs. EOF on an empty line exits 0. `Yuzuko.exit` ends the session with that status, and the completion value and an exception stack are not printed. A timer can call it while the prompt is waiting, except during a Windows pipe read, which blocks until the next line. See Process.
 
@@ -6241,7 +6267,7 @@ The call forms are `(fn)` when the function has a name, `(name, fn)`, `(name, op
 
 Discovery follows `*_test.js`, `*.test.js`, `*_test.ts`, and `*.test.ts`. Each directory is visited once, including through a symlink to a directory, so a symlink cycle is not walked again. A directory that cannot be resolved is scanned without following its symlinks.
 
-The test runner loads those files through the same oxc resolver and TypeScript transform. Arguments are files or directories. `--filter` keeps tests whose names contain the substring.
+The test runner loads those files through the same oxc resolver and TypeScript erasure. Arguments are files or directories. `--filter` keeps tests whose names contain the substring.
 
 The run installs the permission policy described in Permissions and does not ask. A missing grant throws `NotCapable`.
 
@@ -6552,6 +6578,10 @@ The entry is the path argument. `yuzuko package` with no path fails before anyth
 
 A command-line value wins over the file.
 
+`transformTypes: true` accepts the syntax in Transforming TypeScript syntax, the same as `--transform-types`. `yuzuko run` reads the key from the config found from the entry, and `yuzuko test` from the config found from the current directory. `yuzuko repl` does not read it. The flag also applies when the key is `false` or omitted, and no flag turns the key off.
+
+`yuzuko package` stores `transformTypes: true` in the manifest when the key or the flag enables it, and the launch then accepts that syntax. Otherwise the manifest omits the key, and a module in the graph that contains the syntax fails the command before anything is written. An update leaves the manifest key in place. A value that is not a boolean is an error in the config, and a packaged application whose manifest has one fails to launch.
+
 Unknown keys are errors. There is no `exports` key. Paths are relative to the config file and must stay inside that directory.
 
 ```jsonc
@@ -6578,7 +6608,8 @@ Unknown keys are errors. There is no `exports` key. Paths are relative to the co
     "read": ["./assets"],
     "net": ["updates.example.com"],
     "env": false
-  }
+  },
+  "transformTypes": false
 }
 ```
 
@@ -6596,6 +6627,7 @@ Unknown keys are errors. There is no `exports` key. Paths are relative to the co
 | `output.linux` | A directory path. `.deb`, `.rpm`, and `.AppImage` are not produced |
 | `macos.codesignIdentity` | Passed to `codesign`. `"-"` or omission is an ad-hoc signature, which `codesign --verify` accepts, so the `.app` opens from Finder on this Mac. A named identity that `codesign` rejects fails the command |
 | `permissions` | `read`, `write`, `net`, `env`, `run`, and `ffi`. Each value is `true`, `false`, or an array of strings. `true` allows the kind. `false` denies it. An array allows those values. An omitted name is denied when the packaged application launches. The key itself may be omitted, and the launch then allows every check. Relative paths are resolved against the bundle `app/` directory. An unknown name, or a value that cannot be stored, fails `yuzuko package` before anything is written. The object is copied into `yuzuko.bundle.json` |
+| `transformTypes` | `true` accepts `enum` and the other TypeScript syntax that erasure cannot remove. `false` when omitted |
 
 An output path whose extension is `.dmg`, `.msi`, `.deb`, `.rpm`, or `.AppImage` fails the command. Those formats are not produced.
 
@@ -6821,6 +6853,7 @@ Leading and trailing `.`, `_`, and `-` are removed. A name longer than 214 chara
 - `noUnusedLocals`
 - `noUnusedParameters`
 - `verbatimModuleSyntax`
+- `erasableSyntaxOnly`
 - `isolatedModules`
 
 ### Template window module

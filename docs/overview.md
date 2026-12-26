@@ -56,7 +56,7 @@ The main realm has `requestIdleCallback` and `cancelIdleCallback`. The main glob
 - `"navigation"`: one entry, recorded on the first timeline read.
 - `"event"`: event timing from trusted input events.
 
-The application entry is an ES module. TypeScript is erased with oxc before V8 parses it, and the runtime does not typecheck. Classic scripts run in a dedicated worker and in the REPL.
+The application entry is an ES module. TypeScript types are replaced with spaces before V8 parses the module, so a stack trace has the positions of the `.ts` file. The runtime does not typecheck. `--transform-types`, or `transformTypes` in `yuzuko.json`, accepts `enum`, `namespace`, and parameter properties. Classic scripts run in a dedicated worker and in the REPL.
 
 The Annex B `Object.prototype.__proto__` accessor is removed before user code runs. An object literal `{ __proto__: null }` still sets the prototype.
 

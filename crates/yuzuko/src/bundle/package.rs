@@ -24,6 +24,12 @@ struct BundleFile {
   entry: String,
   #[serde(skip_serializing_if = "Option::is_none")]
   permissions: Option<serde_json::Value>,
+  #[serde(rename = "transformTypes", skip_serializing_if = "is_false")]
+  transform_types: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+  !value
 }
 
 pub struct BundleLaunch {
@@ -33,6 +39,8 @@ pub struct BundleLaunch {
   pub identifier: Option<String>,
   pub resources: PathBuf,
   pub permissions: Option<serde_json::Value>,
+  /// The application was packaged with `--transform-types`.
+  pub transform_types: bool,
 }
 
 /// When this executable is inside a package, return its entry.
@@ -62,6 +70,7 @@ fn bundle_at(resources: &Path) -> Result<BundleLaunch, &'static str> {
     identifier: manifest.identifier,
     resources: resources.to_path_buf(),
     permissions: manifest.permissions,
+    transform_types: manifest.transform_types,
   })
 }
 
@@ -619,6 +628,7 @@ fn write_manifest(
     identifier: config.identifier.clone(),
     entry: entry.to_string(),
     permissions: config.permissions.clone(),
+    transform_types: config.transform_types,
   };
   let text = serde_json::to_string_pretty(&file)
     .map_err(|error| ConfigError::new(format!("bundle manifest: {error}")))?;

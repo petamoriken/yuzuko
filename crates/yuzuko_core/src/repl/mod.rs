@@ -284,7 +284,8 @@ fn eval_string(scope: &mut v8::PinScope, source: &str) -> Option<String> {
 
 fn prepare(source: &str) -> Result<String, String> {
   let erased = typescript::erase_repl(source)?;
-  if erased.trim().is_empty() {
+  // An erased declaration leaves blanks and a semicolon.
+  if erased.trim_matches([';', ' ', '\t', '\r', '\n']).is_empty() {
     return Ok(String::new());
   }
   let source = paren_object(&erased);

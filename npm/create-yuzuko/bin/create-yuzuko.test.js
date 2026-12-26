@@ -130,6 +130,7 @@ test("writes the starter files", () => {
     noUnusedLocals: true,
     noUnusedParameters: true,
     verbatimModuleSyntax: true,
+    erasableSyntaxOnly: true,
     isolatedModules: true,
     skipLibCheck: true,
   });

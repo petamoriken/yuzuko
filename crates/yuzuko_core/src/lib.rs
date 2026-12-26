@@ -120,6 +120,7 @@ pub use js::{
 };
 pub use loader::module_source::url_of as module_source_url;
 pub use loader::modules::{canonicalize, file_url, module_graph};
+pub use loader::typescript::set_transform_types;
 pub use navigator::locale::{
   languages_array, preferred_languages, primary_language,
 };

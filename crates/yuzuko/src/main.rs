@@ -10,7 +10,7 @@ use yuzuko::{
 use yuzuko_core::{
   PermissionSpec, WatchMode, install_permissions, run_file, run_file_sandboxed,
   run_file_watch, run_repl, run_tests, set_args, set_build_standalone,
-  status_of,
+  set_transform_types, status_of,
 };
 
 fn main() -> ExitCode {
@@ -71,6 +71,7 @@ fn main() -> ExitCode {
   #[cfg(feature = "fs")]
   yuzuko_core::set_process_bundle_root(&application_bundle_root(&bundle));
   set_build_standalone(true);
+  set_transform_types(bundle.transform_types);
   yuzuko::enable_auto_update(bundle.resources);
   if let Some(value) = &bundle.permissions {
     let mut spec = PermissionSpec {
@@ -142,6 +143,7 @@ fn run_command(args: &[String]) -> Result<u8, yuzuko_core::RuntimeError> {
         "--watch" => watch = true,
         "--watch-hmr" => hot = true,
         "--no-clear-screen" => no_clear = true,
+        "--transform-types" => set_transform_types(true),
         token => match classify_flag(token) {
           FlagStep::Flag(flag) => flags.push(flag),
           FlagStep::Bad => return Ok(2),
@@ -205,6 +207,10 @@ fn test_command(args: &[String]) -> Result<u8, yuzuko_core::RuntimeError> {
         filter = Some(value.clone());
         index += 1;
       }
+      "--transform-types" => {
+        set_transform_types(true);
+        index += 1;
+      }
       "--" => {
         paths.extend(args[index + 1..].iter().map(PathBuf::from));
         break;
@@ -247,6 +253,10 @@ fn repl_command(args: &[String]) -> Result<u8, yuzuko_core::RuntimeError> {
     if !token.starts_with('-') {
       eprintln!("yuzuko repl");
       return Ok(2);
+    }
+    if token == "--transform-types" {
+      set_transform_types(true);
+      continue;
     }
     match classify_flag(token) {
       FlagStep::Flag(flag) => flags.push(flag),
@@ -304,6 +314,9 @@ fn install_run(entry: &Path, flags: &[PermissionFlag]) -> Result<(), String> {
   if let Some(config) = &config {
     yuzuko_window::set_default_title(&config.name);
   }
+  if config.as_ref().is_some_and(|item| item.transform_types) {
+    set_transform_types(true);
+  }
   let mut spec = PermissionSpec::default();
   if let Some(value) = config.as_ref().and_then(|item| item.permissions.clone())
   {
@@ -328,6 +341,10 @@ fn install_test(flags: &[PermissionFlag]) -> Result<(), String> {
     ..PermissionSpec::default()
   };
   let cwd = permission_dir()?;
+  let config = load_for_run(&cwd).map_err(|error| error.to_string())?;
+  if config.is_some_and(|item| item.transform_types) {
+    set_transform_types(true);
+  }
   apply_permission_flags(&mut spec, flags, &cwd)?;
   install_permissions(&spec, &cwd)
 }
@@ -363,6 +380,7 @@ fn package_command(args: &[String]) -> Result<u8, yuzuko_core::RuntimeError> {
   let mut entry = None;
   let mut config = None;
   let mut output = None;
+  let mut transform_types = false;
   let mut index = 0;
   while index < args.len() {
     match args[index].as_str() {
@@ -382,6 +400,10 @@ fn package_command(args: &[String]) -> Result<u8, yuzuko_core::RuntimeError> {
           return Ok(2);
         };
         output = Some(PathBuf::from(value));
+        index += 1;
+      }
+      "--transform-types" => {
+        transform_types = true;
         index += 1;
       }
       "--" => {
@@ -410,13 +432,15 @@ fn package_command(args: &[String]) -> Result<u8, yuzuko_core::RuntimeError> {
     return Ok(1);
   };
   let loaded = load_package(&entry, config.as_deref());
-  let loaded = match loaded {
+  let mut loaded = match loaded {
     Ok(config) => config,
     Err(error) => {
       eprintln!("{error}");
       return Ok(1);
     }
   };
+  loaded.transform_types |= transform_types;
+  set_transform_types(loaded.transform_types);
   let host = if cfg!(target_os = "macos") {
     Target::Macos
   } else if cfg!(target_os = "windows") {
@@ -481,6 +505,9 @@ Permission flags, before the entry: -A, --allow-all,
 --allow-read[=<path>...] (-R), --allow-write[=<path>...] (-W),
 --allow-net[=<host>...] (-N), --allow-env[=<name>...] (-E),
 --allow-run[=<command>...], --allow-ffi[=<path>...],
-and the matching --deny-* flags. --no-prompt skips the question."
+and the matching --deny-* flags. --no-prompt skips the question.
+
+--transform-types, before the entry, accepts enum, namespace, and the other
+TypeScript syntax that type erasure cannot remove."
   );
 }

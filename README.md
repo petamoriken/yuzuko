@@ -15,7 +15,7 @@ window.requestAnimationFrame(function frame() {
 });
 ```
 
-Startup opens no window. `new Yuzuko.Window()` opens one, and drawing happens on `window.surface`. TypeScript runs as written: types are erased, and the runtime does not typecheck.
+Startup opens no window. `new Yuzuko.Window()` opens one, and drawing happens on `window.surface`. TypeScript runs as written: types are erased in place, and the runtime does not typecheck. `enum` and other syntax with runtime code need `--transform-types`.
 
 Web-standard and WinterTC APIs are properties of `globalThis`. APIs that belong to this runtime are properties of `Yuzuko`.
 
@@ -71,6 +71,8 @@ yuzuko repl
 - `--watch` restarts that module in a new realm when a loaded file changes.
 - `--watch-hmr` re-evaluates a changed module and the modules that statically import it, in the same realm. A `Yuzuko.Window` or playing `AudioContext` created by a module that is not re-evaluated stays.
 - `--no-clear-screen` leaves the terminal contents in place between those runs.
+
+`--transform-types` is a flag of `run`, `test`, `package`, and `repl`. `"transformTypes": true` in `yuzuko.json` is the same setting for `run`, `test`, and `package`. It accepts the TypeScript syntax that type erasure cannot remove: `enum`, `namespace`, parameter properties, import aliases, and `<T>value`. An import that names only types needs `import type` with and without the flag.
 
 `yuzuko test` runs the tests registered with `Yuzuko.test`. That function exists only in this command. Discovery follows `*_test.js`, `*.test.js`, `*_test.ts`, and `*.test.ts`. `--filter` keeps tests whose names contain the substring.
 

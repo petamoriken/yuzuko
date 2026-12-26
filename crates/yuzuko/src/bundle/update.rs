@@ -110,6 +110,7 @@ pub(crate) struct BundleMeta {
   pub version: String,
   pub entry: String,
   pub permissions: Option<serde_json::Value>,
+  pub transform_types: bool,
 }
 
 struct PayloadFile {
@@ -913,12 +914,17 @@ pub(crate) fn read_bundle(resources: &Path) -> Result<BundleMeta, ()> {
     Some(item) if item.is_object() => Some(item.clone()),
     Some(_) => return Err(()),
   };
+  let transform_types = match value.get("transformTypes") {
+    None => false,
+    Some(item) => item.as_bool().ok_or(())?,
+  };
   Ok(BundleMeta {
     name,
     identifier,
     version,
     entry,
     permissions,
+    transform_types,
   })
 }
 
