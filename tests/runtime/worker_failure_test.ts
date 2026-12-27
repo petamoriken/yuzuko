@@ -27,3 +27,20 @@ for (
     }
   });
 }
+
+Yuzuko.test("a throw after a top-level await reaches the owner", async () => {
+  const worker = new Worker(
+    new URL("../workers/late_throw.js", import.meta.url),
+    { type: "module" },
+  );
+  const message = await new Promise<string>((resolve) => {
+    worker.onerror = (event) => {
+      event.preventDefault();
+      resolve(event.message);
+    };
+  });
+  worker.terminate();
+  if (!message.includes("late")) {
+    throw new Error(message);
+  }
+});

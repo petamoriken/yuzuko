@@ -371,8 +371,8 @@ fn deep_input() {
 }
 
 #[test]
-fn terminate_hooks() {
-  simple("runtime/terminate_hooks_test.ts", 5);
+fn worker_failure() {
+  simple("runtime/worker_failure_test.ts", 6);
 }
 
 #[test]

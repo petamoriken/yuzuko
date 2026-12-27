@@ -1134,7 +1134,8 @@ pub(crate) fn run_worker_isolate(
 }
 
 /// A module evaluation returns a promise. A top-level throw rejects that
-/// promise instead of throwing out of `evaluate`. Report the reason once.
+/// promise instead of throwing out of `evaluate`, at once or after an `await`.
+/// Report the reason once.
 fn report_rejected_module(
   scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
@@ -1142,22 +1143,17 @@ fn report_rejected_module(
   let Ok(promise) = v8::Local::<v8::Promise>::try_from(value) else {
     return;
   };
-  if promise.state() != v8::PromiseState::Rejected {
-    return;
+  if let Some(report) = v8::Function::new(scope, report_module_rejection) {
+    let _ = promise.catch(scope, report);
   }
-  promise.mark_as_handled();
-  if let Some(swallow) = v8::Function::new(scope, swallow_module_rejection) {
-    let _ = promise.catch(scope, swallow);
-  }
-  let reason = promise.result(scope);
-  report_worker_exception(scope, reason);
 }
 
-fn swallow_module_rejection(
-  _scope: &mut v8::PinScope,
-  _args: v8::FunctionCallbackArguments,
+fn report_module_rejection(
+  scope: &mut v8::PinScope,
+  args: v8::FunctionCallbackArguments,
   mut _ret: v8::ReturnValue,
 ) {
+  report_worker_exception(scope, args.get(0));
 }
 
 fn report_worker_exception(
