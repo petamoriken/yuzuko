@@ -13,6 +13,7 @@ use crate::event::report;
 use crate::event::{self, Event};
 use crate::util::{self, key};
 
+#[derive(yuzuko_macros::Trace)]
 struct Listener {
   id: u64,
   type_name: String,
@@ -26,42 +27,19 @@ struct Listener {
 
 /// The value of one `on*` attribute. The listener list is separate: removing
 /// the listener leaves this value in place until the attribute is assigned.
+#[derive(yuzuko_macros::Trace)]
 struct EventHandler {
   type_name: String,
   callback: v8::TracedReference<v8::Value>,
 }
 
+#[derive(yuzuko_macros::Collected)]
 pub struct EventTarget {
   /// Shared so an owner can tell from its GC trace whether anything
   /// listens. See [`EventTarget::listening`].
   listeners: Rc<RefCell<Vec<Listener>>>,
   handlers: RefCell<Vec<EventHandler>>,
   next_id: Cell<u64>,
-}
-
-impl yuzuko_core::trace::Trace for EventTarget {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(self, visitor);
-  }
-}
-
-unsafe impl v8::cppgc::GarbageCollected for EventTarget {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    if let Ok(listeners) = self.listeners.try_borrow() {
-      for listener in listeners.iter() {
-        visitor.trace(&listener.callback);
-      }
-    }
-    if let Ok(handlers) = self.handlers.try_borrow() {
-      for handler in handlers.iter() {
-        visitor.trace(&handler.callback);
-      }
-    }
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"EventTarget"
-  }
 }
 
 impl Default for EventTarget {

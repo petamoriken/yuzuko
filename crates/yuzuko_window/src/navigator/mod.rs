@@ -30,15 +30,8 @@ pub(crate) fn install(scope: &mut v8::PinScope) {
   global.set(scope, key.into(), navigator.into());
 }
 
+#[derive(yuzuko_macros::Collected)]
 struct Navigator;
-
-unsafe impl v8::cppgc::GarbageCollected for Navigator {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"Navigator"
-  }
-}
 
 #[op]
 impl Navigator {

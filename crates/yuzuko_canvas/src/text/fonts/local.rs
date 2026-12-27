@@ -424,20 +424,14 @@ fn extract_face(bytes: &[u8], index: u32) -> Option<Vec<u8>> {
   Some(out)
 }
 
+#[derive(yuzuko_macros::Collected)]
 struct FontData {
   postscript_name: String,
   full_name: String,
   family: String,
   style: String,
+  #[trace(skip)]
   info: FontInfo,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for FontData {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"FontData"
-  }
 }
 
 #[op]

@@ -2464,16 +2464,10 @@ fn current_byob_view<'s>(
   })
 }
 
+#[derive(yuzuko_macros::Collected)]
 pub(super) struct ReadableStreamBYOBReader {
+  #[trace(skip)]
   pub(super) id: Pin,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for ReadableStreamBYOBReader {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"ReadableStreamBYOBReader"
-  }
 }
 
 #[op(inspect = ["closed"])]
@@ -2647,16 +2641,10 @@ fn byte_controller<'s>(
   })
 }
 
+#[derive(yuzuko_macros::Collected)]
 pub(super) struct ReadableByteStreamController {
+  #[trace(skip)]
   stream: Pin,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for ReadableByteStreamController {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"ReadableByteStreamController"
-  }
 }
 
 #[op]
@@ -2710,17 +2698,11 @@ fn ensure_byob_request(
   byob_view_object(scope, stream)
 }
 
+#[derive(yuzuko_macros::Collected)]
 struct ReadableStreamBYOBRequest {
+  #[trace(skip)]
   stream: Pin,
   generation: u64,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for ReadableStreamBYOBRequest {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"ReadableStreamBYOBRequest"
-  }
 }
 
 #[op]

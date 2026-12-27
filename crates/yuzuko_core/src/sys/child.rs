@@ -231,24 +231,26 @@ enum Started {
   Thread(std::thread::JoinHandle<Result<Vec<u8>, OutputError>>),
 }
 
+#[derive(yuzuko_macros::Collected)]
 pub struct Child {
+  #[trace(skip)]
   shared: Arc<Shared>,
+  #[trace(skip)]
   pid: u32,
+  #[trace(skip)]
   id: u64,
+  #[trace(skip)]
   collects: bool,
+  #[trace(skip)]
   stdin_mode: StdioMode,
+  #[trace(skip)]
   stdout_mode: StdioMode,
+  #[trace(skip)]
   stderr_mode: StdioMode,
+  #[trace(skip)]
   output_promise: RefCell<Option<v8::Global<v8::Value>>>,
+  #[trace(skip)]
   status_promise: RefCell<Option<v8::Global<v8::Value>>>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for Child {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"Child"
-  }
 }
 
 impl Drop for Child {

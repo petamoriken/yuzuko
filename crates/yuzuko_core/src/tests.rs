@@ -288,16 +288,9 @@ fn unhandled_rejection_fails() {
   );
 }
 
+#[derive(yuzuko_macros::Collected)]
 struct Counter {
   value: std::cell::Cell<i32>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for Counter {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"Counter"
-  }
 }
 
 #[yuzuko_macros::op]
@@ -332,19 +325,10 @@ impl Counter {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 struct Child {
   base: Counter,
   extra: std::cell::Cell<i32>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for Child {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"Child"
-  }
 }
 
 #[yuzuko_macros::op(inherit = Counter)]

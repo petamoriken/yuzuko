@@ -7,7 +7,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use tray_icon::{
   Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
 };
-use v8::cppgc::GarbageCollected;
 use yuzuko_core::define_data_number;
 use yuzuko_core::op::{Js, OpError};
 use yuzuko_dom::{Event, EventTarget, define_is_trusted, dispatch};
@@ -30,20 +29,11 @@ std::thread_local! {
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct Tray {
   base: EventTarget,
   id: u64,
   open: Cell<bool>,
-}
-
-unsafe impl GarbageCollected for Tray {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"Tray"
-  }
 }
 
 #[op(inherit = EventTarget)]

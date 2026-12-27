@@ -37,6 +37,7 @@ thread_local! {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct WebSocket {
   base: EventTarget,
   id: u64,
@@ -45,17 +46,8 @@ pub struct WebSocket {
   protocol: RefCell<String>,
   buffered: Cell<u64>,
   binary_blob: Cell<bool>,
+  #[trace(skip)]
   connection: RefCell<Option<Connection>>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for WebSocket {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"WebSocket"
-  }
 }
 
 #[op(
@@ -255,21 +247,12 @@ impl WebSocket {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct CloseEvent {
   base: Event,
   clean: bool,
   code: u16,
   reason: String,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for CloseEvent {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"CloseEvent"
-  }
 }
 
 #[op(inherit = Event, inspect_after = ["wasClean", "code", "reason"])]

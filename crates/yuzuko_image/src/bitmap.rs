@@ -15,17 +15,11 @@ enum Store {
   Vector(Arc<VectorPicture>),
 }
 
+#[derive(yuzuko_macros::Collected)]
 pub struct ImageBitmap {
   detached: Cell<bool>,
+  #[trace(skip)]
   store: RefCell<Option<Store>>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for ImageBitmap {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"ImageBitmap"
-  }
 }
 
 impl ImageBitmap {

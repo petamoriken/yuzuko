@@ -15,24 +15,15 @@ use crate::raster::within_limits;
 
 const MAX_BYTES: u64 = 800_000_000;
 
+#[derive(yuzuko_macros::Collected)]
 pub struct ImageData {
   width: u32,
   height: u32,
+  #[trace(skip)]
   color_space: ColorSpace,
+  #[trace(skip)]
   format: SampleFormat,
   data: RefCell<v8::TracedReference<v8::Object>>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for ImageData {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    if let Ok(data) = self.data.try_borrow() {
-      visitor.trace(&*data);
-    }
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"ImageData"
-  }
 }
 
 impl ImageData {

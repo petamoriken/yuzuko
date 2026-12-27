@@ -31,27 +31,17 @@ struct Pending {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct FileReader {
   base: EventTarget,
   state: Cell<i32>,
   generation: Cell<u32>,
   result: RefCell<Option<v8::TracedReference<v8::Value>>>,
   error: RefCell<Option<v8::TracedReference<v8::Value>>>,
+  #[trace(skip)]
   pending: RefCell<Option<Pending>>,
   loaded: Cell<u64>,
   total: Cell<u64>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for FileReader {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-    yuzuko_core::op::trace_slot(&self.result, visitor);
-    yuzuko_core::op::trace_slot(&self.error, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"FileReader"
-  }
 }
 
 #[op(
@@ -265,15 +255,8 @@ impl FileReader {
   }
 }
 
+#[derive(yuzuko_macros::Collected)]
 pub struct FileReaderSync;
-
-unsafe impl v8::cppgc::GarbageCollected for FileReaderSync {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"FileReaderSync"
-  }
-}
 
 /// Synchronous blob reads. Present on a dedicated worker only.
 #[op(name = "FileReaderSync")]

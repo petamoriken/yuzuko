@@ -28,21 +28,11 @@ struct Entry {
   value: Part,
 }
 
+#[derive(yuzuko_macros::Collected)]
 pub struct FormData {
+  #[trace(skip)]
   entries: RefCell<Vec<Entry>>,
   wrapper: RefCell<Option<v8::TracedReference<v8::Object>>>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for FormData {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    if let Ok(wrapper) = self.wrapper.try_borrow() {
-      visitor.trace(&*wrapper);
-    }
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"FormData"
-  }
 }
 
 #[op]
@@ -187,20 +177,13 @@ enum IterKind {
   Values,
 }
 
+#[derive(yuzuko_macros::Collected)]
+#[collected(name = "FormData Iterator")]
 struct FormIter {
   form: v8::TracedReference<v8::Object>,
   index: Cell<u32>,
+  #[trace(skip)]
   kind: IterKind,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for FormIter {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    visitor.trace(&self.form);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"FormData Iterator"
-  }
 }
 
 #[op(name = "FormData Iterator")]

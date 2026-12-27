@@ -111,17 +111,11 @@ pub(crate) enum HeaderGuard {
   Response,
 }
 
+#[derive(yuzuko_macros::Collected)]
 pub struct Headers {
   pairs: RefCell<Vec<(String, String)>>,
+  #[trace(skip)]
   guard: HeaderGuard,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for Headers {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"Headers"
-  }
 }
 
 impl Headers {
@@ -380,20 +374,13 @@ enum HeaderIterKind {
   Values,
 }
 
+#[derive(yuzuko_macros::Collected)]
+#[collected(name = "Headers Iterator")]
 struct HeaderIter {
   headers: v8::TracedReference<v8::Object>,
   index: Cell<usize>,
+  #[trace(skip)]
   kind: HeaderIterKind,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for HeaderIter {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    visitor.trace(&self.headers);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"Headers Iterator"
-  }
 }
 
 #[op(name = "Headers Iterator")]
@@ -537,33 +524,21 @@ impl yuzuko_core::op::ToV8 for JsPending {
   }
 }
 
+#[derive(yuzuko_macros::Collected)]
 pub struct Response {
   status: u16,
   status_text: String,
   url: String,
   mime: String,
   redirected: bool,
+  #[trace(skip)]
   kind: &'static str,
+  #[trace(skip)]
   body: RefCell<Option<crate::blob::BlobSource>>,
   stream: RefCell<Option<v8::TracedReference<v8::Object>>>,
   stream_id: Cell<u64>,
   consumed: Cell<bool>,
   headers: RefCell<Option<v8::TracedReference<v8::Object>>>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for Response {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    if let Ok(headers) = self.headers.try_borrow() {
-      visitor.trace(&*headers);
-    }
-    if let Ok(stream) = self.stream.try_borrow() {
-      visitor.trace(&*stream);
-    }
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"Response"
-  }
 }
 
 impl Response {

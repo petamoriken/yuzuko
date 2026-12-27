@@ -381,17 +381,12 @@ fn vertex_pad() -> Option<wgpu::Buffer> {
   VERTEX_PAD.with(|slot| slot.borrow().clone())
 }
 
+#[derive(yuzuko_macros::Collected)]
+#[collected(name = "GPUCommandEncoder")]
 pub struct GpuCommandEncoder {
   id: u64,
+  #[trace(skip)]
   label: ObjectLabel,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for GpuCommandEncoder {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"GPUCommandEncoder"
-  }
 }
 
 impl Drop for GpuCommandEncoder {
@@ -1134,26 +1129,24 @@ impl GpuCommandEncoder {
   }
 }
 
+#[derive(yuzuko_macros::Collected)]
+#[collected(name = "GPUCommandBuffer")]
 pub struct GpuCommandBuffer {
+  #[trace(skip)]
   buffer: RefCell<Option<wgpu::CommandBuffer>>,
   submit_destroyed: Cell<bool>,
   invalid: Cell<bool>,
   /// Attachments from the recording. Checked at `submit`, so a texture
   /// destroyed after `finish` still rejects the buffer.
+  #[trace(skip)]
   destroyed: Vec<Arc<AtomicBool>>,
   /// Copied buffers. Checked at `submit`, so a map that starts after
   /// `finish` still rejects the buffer.
+  #[trace(skip)]
   map_in_use: Vec<Arc<AtomicBool>>,
   device_id: u64,
+  #[trace(skip)]
   label: ObjectLabel,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for GpuCommandBuffer {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"GPUCommandBuffer"
-  }
 }
 
 impl Drop for GpuCommandBuffer {
@@ -1195,18 +1188,13 @@ impl GpuCommandBuffer {
   }
 }
 
+#[derive(yuzuko_macros::Collected)]
+#[collected(name = "GPURenderPassEncoder")]
 pub struct GpuRenderPass {
   encoder: u64,
   ended: Cell<bool>,
+  #[trace(skip)]
   label: ObjectLabel,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for GpuRenderPass {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"GPURenderPassEncoder"
-  }
 }
 
 #[op(name = "GPURenderPassEncoder")]
@@ -1773,18 +1761,13 @@ impl GpuRenderPass {
   }
 }
 
+#[derive(yuzuko_macros::Collected)]
+#[collected(name = "GPUComputePassEncoder")]
 pub struct GpuComputePass {
   encoder: u64,
   ended: Cell<bool>,
+  #[trace(skip)]
   label: ObjectLabel,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for GpuComputePass {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"GPUComputePassEncoder"
-  }
 }
 
 #[op(name = "GPUComputePassEncoder")]
@@ -2046,19 +2029,14 @@ impl GpuComputePass {
   }
 }
 
+#[derive(yuzuko_macros::Collected)]
+#[collected(name = "GPURenderBundleEncoder")]
 pub struct GpuRenderBundleEncoder {
   id: u64,
   device_id: u64,
   ended: Cell<bool>,
+  #[trace(skip)]
   label: ObjectLabel,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for GpuRenderBundleEncoder {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"GPURenderBundleEncoder"
-  }
 }
 
 impl Drop for GpuRenderBundleEncoder {
@@ -2663,26 +2641,24 @@ impl GpuRenderBundleEncoder {
   }
 }
 
+#[derive(yuzuko_macros::Collected)]
+#[collected(name = "GPURenderBundle")]
 pub struct GpuRenderBundle {
+  #[trace(skip)]
   bundle: Option<wgpu::RenderBundle>,
   /// Pipelines recorded in the bundle, in order. `executeBundles` binds them
   /// on the pass before the bundle runs so a stencil reference is applied.
+  #[trace(skip)]
   pipelines: Vec<wgpu::RenderPipeline>,
   draws: u64,
   device_id: u64,
+  #[trace(skip)]
   texture_uses: Vec<resource::TextureUse>,
   /// See `BundleSlot`. Compared with the pass at `executeBundles`.
   depth_read_only: Option<bool>,
   stencil_read_only: Option<bool>,
+  #[trace(skip)]
   label: ObjectLabel,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for GpuRenderBundle {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"GPURenderBundle"
-  }
 }
 
 #[op(name = "GPURenderBundle")]

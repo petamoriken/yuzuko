@@ -50,6 +50,7 @@ enum Material {
   Bytes(Vec<u8>),
 }
 
+#[derive(yuzuko_macros::Collected)]
 pub struct CryptoKey {
   kind: String,
   extractable: bool,
@@ -60,24 +61,10 @@ pub struct CryptoKey {
   modulus_length: u32,
   public_exponent: Vec<u8>,
   usages: Vec<String>,
+  #[trace(skip)]
   material: Material,
   algorithm_object: RefCell<Option<v8::TracedReference<v8::Object>>>,
   usages_object: RefCell<Option<v8::TracedReference<v8::Object>>>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for CryptoKey {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    if let Ok(algorithm) = self.algorithm_object.try_borrow() {
-      visitor.trace(&*algorithm);
-    }
-    if let Ok(usages) = self.usages_object.try_borrow() {
-      visitor.trace(&*usages);
-    }
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"CryptoKey"
-  }
 }
 
 #[op]
@@ -318,15 +305,8 @@ fn read_optional_text(
   yuzuko_core::read_text(helper).map(Some)
 }
 
+#[derive(yuzuko_macros::Collected)]
 pub struct SubtleCrypto;
-
-unsafe impl v8::cppgc::GarbageCollected for SubtleCrypto {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"SubtleCrypto"
-  }
-}
 
 #[op]
 impl SubtleCrypto {
@@ -3309,18 +3289,9 @@ fn random_uuid() -> Result<String, OpError> {
   ))
 }
 
+#[derive(yuzuko_macros::Collected)]
 pub struct Crypto {
   subtle: v8::TracedReference<v8::Object>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for Crypto {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    visitor.trace(&self.subtle);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"Crypto"
-  }
 }
 
 #[op]

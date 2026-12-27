@@ -83,18 +83,13 @@ struct StopHandle(Arc<std::os::windows::io::OwnedHandle>);
 #[cfg(not(any(unix, windows)))]
 struct StopHandle;
 
+#[derive(yuzuko_macros::Collected)]
 pub struct FsWatcher {
   id: u64,
+  #[trace(skip)]
   shared: Arc<WatchShared>,
+  #[trace(skip)]
   isolate: ThreadId,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for FsWatcher {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"FsWatcher"
-  }
 }
 
 impl Drop for FsWatcher {

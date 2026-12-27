@@ -649,18 +649,9 @@ fn prepare_message<'s>(
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 struct WorkerGlobalScope {
   base: EventTarget,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for WorkerGlobalScope {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"WorkerGlobalScope"
-  }
 }
 
 #[op(name = "WorkerGlobalScope", inherit = EventTarget)]
@@ -672,18 +663,9 @@ impl WorkerGlobalScope {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 struct DedicatedWorkerGlobalScope {
   base: WorkerGlobalScope,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for DedicatedWorkerGlobalScope {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"DedicatedWorkerGlobalScope"
-  }
 }
 
 #[op(name = "DedicatedWorkerGlobalScope", inherit = WorkerGlobalScope)]
@@ -694,15 +676,8 @@ impl DedicatedWorkerGlobalScope {
   }
 }
 
+#[derive(yuzuko_macros::Collected)]
 struct WorkerLocation;
-
-unsafe impl v8::cppgc::GarbageCollected for WorkerLocation {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"WorkerLocation"
-  }
-}
 
 #[op(name = "WorkerLocation")]
 impl WorkerLocation {
@@ -712,15 +687,8 @@ impl WorkerLocation {
   }
 }
 
+#[derive(yuzuko_macros::Collected)]
 struct WorkerNavigator;
-
-unsafe impl v8::cppgc::GarbageCollected for WorkerNavigator {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"WorkerNavigator"
-  }
-}
 
 #[op(name = "WorkerNavigator")]
 impl WorkerNavigator {
@@ -772,19 +740,10 @@ impl WorkerNavigator {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 struct Worker {
   base: EventTarget,
   id: u64,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for Worker {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"Worker"
-  }
 }
 
 #[op(

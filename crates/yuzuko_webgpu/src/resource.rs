@@ -55,8 +55,12 @@ struct PendingMap {
   action: PendingAction,
 }
 
+#[derive(yuzuko_macros::Collected)]
+#[collected(name = "GPUBuffer")]
 pub struct GpuBuffer {
+  #[trace(skip)]
   buffer: RefCell<Option<wgpu::Buffer>>,
+  #[trace(skip)]
   lost: Arc<AtomicBool>,
   device_id: u64,
   size: u64,
@@ -64,15 +68,19 @@ pub struct GpuBuffer {
   usage: u32,
   valid: bool,
   destroyed: Cell<bool>,
+  #[trace(skip)]
   mapped: RefCell<Option<Mapped>>,
+  #[trace(skip)]
   pending: RefCell<Option<PendingMap>>,
   /// Bumped when a pending map is aborted so the later task does nothing.
   map_generation: Cell<u64>,
   /// True while `mapState` is `"pending"` or `"mapped"`. `writeBuffer` and
   /// `submit` read it at the call. Recording a copy does not.
+  #[trace(skip)]
   map_in_use: Arc<AtomicBool>,
   /// Identifies this buffer's entries in `LIVE_MAPPINGS`.
   mapping_owner: u64,
+  #[trace(skip)]
   label: ObjectLabel,
 }
 
@@ -84,14 +92,6 @@ static NEXT_TEXTURE: AtomicU64 = AtomicU64::new(1);
 
 fn next_texture_id() -> u64 {
   NEXT_TEXTURE.fetch_add(1, Ordering::Relaxed)
-}
-
-unsafe impl v8::cppgc::GarbageCollected for GpuBuffer {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"GPUBuffer"
-  }
 }
 
 impl GpuBuffer {
@@ -600,21 +600,28 @@ impl Drop for GpuBuffer {
   }
 }
 
+#[derive(yuzuko_macros::Collected)]
+#[collected(name = "GPUTexture")]
 pub struct GpuTexture {
+  #[trace(skip)]
   texture: Rc<RefCell<Option<wgpu::Texture>>>,
+  #[trace(skip)]
   destroyed: Arc<AtomicBool>,
+  #[trace(skip)]
   lost: Arc<AtomicBool>,
   device_id: u64,
   /// Stable id for usage-scope checks. See `NEXT_TEXTURE`.
   id: u64,
   width: u32,
   height: u32,
+  #[trace(skip)]
   format: wgpu::TextureFormat,
   sample_count: u32,
   /// Usage bits of the texture that was created, kept after `destroy`.
   usage: u32,
   /// Shape from the descriptor. Getters report this even when `allocated`
   /// is false and the wgpu texture is the 1×1 stand-in.
+  #[trace(skip)]
   requested_dimension: wgpu::TextureDimension,
   requested_depth: u32,
   requested_mips: u32,
@@ -623,18 +630,12 @@ pub struct GpuTexture {
   allocated: bool,
   /// `None` when the device has `core-features-and-limits`.
   /// Otherwise the content-timeline binding dimension.
+  #[trace(skip)]
   binding_view: Option<wgpu::TextureViewDimension>,
   /// False when `createTexture` recorded a validation error.
   valid: bool,
+  #[trace(skip)]
   label: ObjectLabel,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for GpuTexture {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"GPUTexture"
-  }
 }
 
 impl GpuTexture {
@@ -1055,7 +1056,10 @@ impl GpuTexture {
   }
 }
 
+#[derive(yuzuko_macros::Collected)]
+#[collected(name = "GPUTextureView")]
 pub struct GpuTextureView {
+  #[trace(skip)]
   view: RefCell<Option<wgpu::TextureView>>,
   device_id: u64,
   texture_id: u64,
@@ -1063,7 +1067,9 @@ pub struct GpuTextureView {
   mip_count: u32,
   base_layer: u32,
   layer_count: u32,
+  #[trace(skip)]
   aspect: wgpu::TextureAspect,
+  #[trace(skip)]
   format: wgpu::TextureFormat,
   /// The view dimension differs from `textureBindingViewDimension`.
   binding_mismatch: bool,
@@ -1071,18 +1077,12 @@ pub struct GpuTextureView {
   invalid: bool,
   /// Shared with the texture. A render pass that used this view fails at
   /// `submit` when the texture is destroyed, including after `finish`.
+  #[trace(skip)]
   destroyed: Arc<AtomicBool>,
   /// `GPUTexture.usage` of the texture this view was created from.
   usage: u32,
+  #[trace(skip)]
   label: ObjectLabel,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for GpuTextureView {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"GPUTextureView"
-  }
 }
 
 impl GpuTextureView {
@@ -1141,18 +1141,14 @@ impl GpuTextureView {
   }
 }
 
+#[derive(yuzuko_macros::Collected)]
+#[collected(name = "GPUSampler")]
 pub struct GpuSampler {
+  #[trace(skip)]
   sampler: wgpu::Sampler,
   device_id: u64,
+  #[trace(skip)]
   label: ObjectLabel,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for GpuSampler {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"GPUSampler"
-  }
 }
 
 impl GpuSampler {
@@ -1178,20 +1174,17 @@ impl GpuSampler {
   }
 }
 
+#[derive(yuzuko_macros::Collected)]
+#[collected(name = "GPUShaderModule")]
 pub struct GpuShaderModule {
+  #[trace(skip)]
   module: wgpu::ShaderModule,
   device_id: u64,
   /// WGSL source. Compilation spans from wgpu are UTF-8 bytes.
+  #[trace(skip)]
   source: Arc<str>,
+  #[trace(skip)]
   label: ObjectLabel,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for GpuShaderModule {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"GPUShaderModule"
-  }
 }
 
 impl GpuShaderModule {
@@ -1238,21 +1231,16 @@ fn shader_compilation_info(
 /// Installed template, not `globalThis.GPUCompilationMessage`. A later
 /// assignment to that global does not change instances from
 /// `getCompilationInfo`.
+#[derive(yuzuko_macros::Collected)]
+#[collected(name = "GPUCompilationMessage")]
 pub struct GpuCompilationMessage {
   message: String,
+  #[trace(skip)]
   kind: &'static str,
   offset: u32,
   length: u32,
   line_num: u32,
   line_pos: u32,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for GpuCompilationMessage {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"GPUCompilationMessage"
-  }
 }
 
 #[op(name = "GPUCompilationMessage")]
@@ -1291,18 +1279,10 @@ impl GpuCompilationMessage {
 
 /// Installed template, not `globalThis.GPUCompilationInfo`. `messages` is one
 /// frozen array for the life of the object.
+#[derive(yuzuko_macros::Collected)]
+#[collected(name = "GPUCompilationInfo")]
 pub struct GpuCompilationInfo {
   messages: v8::TracedReference<v8::Array>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for GpuCompilationInfo {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    visitor.trace(&self.messages);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"GPUCompilationInfo"
-  }
 }
 
 #[op(name = "GPUCompilationInfo")]
@@ -1430,27 +1410,27 @@ struct GroupSampleFacts {
   filtering: Vec<u32>,
 }
 
+#[derive(yuzuko_macros::Collected)]
+#[collected(name = "GPUBindGroupLayout")]
 pub struct GpuBindGroupLayout {
+  #[trace(skip)]
   layout: wgpu::BindGroupLayout,
   device_id: u64,
   /// Texture bindings from `createBindGroupLayout`. Empty for a layout from
   /// `getBindGroupLayout`: that layout has no recorded access, so a group
   /// that uses it is not part of the usage scope.
+  #[trace(skip)]
   texture_bindings: Vec<TextureBinding>,
+  #[trace(skip)]
   sample_facts: GroupSampleFacts,
   /// Sampled textures visible to vertex, fragment, and compute.
+  #[trace(skip)]
   sampled_stages: [u32; 3],
   /// Uniform buffers visible to vertex, fragment, and compute.
+  #[trace(skip)]
   uniform_stages: [u32; 3],
+  #[trace(skip)]
   label: ObjectLabel,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for GpuBindGroupLayout {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"GPUBindGroupLayout"
-  }
 }
 
 impl GpuBindGroupLayout {
@@ -1472,19 +1452,16 @@ impl GpuBindGroupLayout {
   }
 }
 
+#[derive(yuzuko_macros::Collected)]
+#[collected(name = "GPUBindGroup")]
 pub struct GpuBindGroup {
+  #[trace(skip)]
   group: wgpu::BindGroup,
   device_id: u64,
+  #[trace(skip)]
   texture_uses: Vec<TextureUse>,
+  #[trace(skip)]
   label: ObjectLabel,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for GpuBindGroup {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"GPUBindGroup"
-  }
 }
 
 impl GpuBindGroup {
@@ -1514,23 +1491,20 @@ impl GpuBindGroup {
   }
 }
 
+#[derive(yuzuko_macros::Collected)]
+#[collected(name = "GPUPipelineLayout")]
 pub struct GpuPipelineLayout {
+  #[trace(skip)]
   layout: wgpu::PipelineLayout,
   device_id: u64,
   /// Bytes this layout accepts. WebGPU `setImmediates` may store more, up to
   /// `maxImmediateSize`. wgpu rejects that tail while this layout is current.
   immediate_size: u32,
   /// One entry per bind group, including an empty slot.
+  #[trace(skip)]
   groups: Vec<GroupSampleFacts>,
+  #[trace(skip)]
   label: ObjectLabel,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for GpuPipelineLayout {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"GPUPipelineLayout"
-  }
 }
 
 impl GpuPipelineLayout {
@@ -1564,22 +1538,19 @@ pub struct VertexStep {
   pub instance: bool,
 }
 
+#[derive(yuzuko_macros::Collected)]
+#[collected(name = "GPURenderPipeline")]
 pub struct GpuRenderPipeline {
+  #[trace(skip)]
   pipeline: wgpu::RenderPipeline,
+  #[trace(skip)]
   steps: Arc<[Option<VertexStep>]>,
   /// `Some` for an explicit layout. `None` is an automatic layout, whose
   /// immediate size is the one wgpu derived from the shader.
   immediate_size: Option<u32>,
   device_id: u64,
+  #[trace(skip)]
   label: ObjectLabel,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for GpuRenderPipeline {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"GPURenderPipeline"
-  }
 }
 
 impl GpuRenderPipeline {
@@ -1626,21 +1597,17 @@ impl GpuRenderPipeline {
   }
 }
 
+#[derive(yuzuko_macros::Collected)]
+#[collected(name = "GPUComputePipeline")]
 pub struct GpuComputePipeline {
+  #[trace(skip)]
   pipeline: wgpu::ComputePipeline,
   /// `Some` for an explicit layout. `None` is an automatic layout, whose
   /// immediate size is the one wgpu derived from the shader.
   immediate_size: Option<u32>,
   device_id: u64,
+  #[trace(skip)]
   label: ObjectLabel,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for GpuComputePipeline {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"GPUComputePipeline"
-  }
 }
 
 impl GpuComputePipeline {
@@ -1689,11 +1656,16 @@ pub enum QueryKind {
   Timestamp,
 }
 
+#[derive(yuzuko_macros::Collected)]
+#[collected(name = "GPUQuerySet")]
 pub struct GpuQuerySet {
+  #[trace(skip)]
   set: wgpu::QuerySet,
   device_id: u64,
+  #[trace(skip)]
   kind: QueryKind,
   count: u32,
+  #[trace(skip)]
   label: ObjectLabel,
   /// False when `createQuerySet` recorded a validation error. The object is
   /// still returned.
@@ -1701,14 +1673,6 @@ pub struct GpuQuerySet {
   /// `resolveQuerySet` of a destroyed set is not recorded. wgpu's deferred
   /// resolve unwraps the set, so submit fails without calling it.
   destroyed: Cell<bool>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for GpuQuerySet {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"GPUQuerySet"
-  }
 }
 
 impl GpuQuerySet {
@@ -1769,22 +1733,20 @@ impl GpuQuerySet {
   }
 }
 
+#[derive(yuzuko_macros::Collected)]
+#[collected(name = "GPUExternalTexture")]
 pub struct GpuExternalTexture {
+  #[trace(skip)]
   external: wgpu::ExternalTexture,
   device_id: u64,
   /// The external texture stores this view's id. Dropping the view removes
   /// that id, so the plane and the view stay alive with the JavaScript object.
+  #[trace(skip)]
   _plane: wgpu::Texture,
+  #[trace(skip)]
   _view: wgpu::TextureView,
+  #[trace(skip)]
   label: ObjectLabel,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for GpuExternalTexture {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"GPUExternalTexture"
-  }
 }
 
 impl GpuExternalTexture {

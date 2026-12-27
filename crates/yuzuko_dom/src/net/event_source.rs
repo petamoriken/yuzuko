@@ -79,6 +79,7 @@ enum SourceNote {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct EventSource {
   base: EventTarget,
   id: u64,
@@ -89,17 +90,8 @@ pub struct EventSource {
   last_id: RefCell<String>,
   retry_ms: Cell<u64>,
   generation: Cell<u64>,
+  #[trace(skip)]
   closed: Arc<AtomicBool>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for EventSource {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"EventSource"
-  }
 }
 
 #[op(

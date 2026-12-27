@@ -106,16 +106,10 @@ struct Parts {
   remote: SocketAddr,
 }
 
+#[derive(yuzuko_macros::Collected)]
 pub struct TlsConn {
+  #[trace(skip)]
   shared: Arc<Shared>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for TlsConn {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"TlsConn"
-  }
 }
 
 impl Drop for TlsConn {

@@ -1326,16 +1326,9 @@ fn pad_connected(token: u64) -> bool {
   })
 }
 
+#[derive(yuzuko_macros::Collected)]
 pub struct Gamepad {
   token: u64,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for Gamepad {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"Gamepad"
-  }
 }
 
 #[op]
@@ -1500,17 +1493,10 @@ impl Gamepad {
   }
 }
 
+#[derive(yuzuko_macros::Collected)]
 pub struct GamepadButton {
   token: u64,
   index: u32,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for GamepadButton {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"GamepadButton"
-  }
 }
 
 #[op]
@@ -2016,16 +2002,9 @@ fn start_motors(
   })
 }
 
+#[derive(yuzuko_macros::Collected)]
 pub struct GamepadHapticActuator {
   token: u64,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for GamepadHapticActuator {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"GamepadHapticActuator"
-  }
 }
 
 #[op]
@@ -2092,16 +2071,9 @@ impl GamepadHapticActuator {
   }
 }
 
+#[derive(yuzuko_macros::Collected)]
 pub struct GamepadPose {
   token: u64,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for GamepadPose {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"GamepadPose"
-  }
 }
 
 #[op]
@@ -2192,17 +2164,10 @@ fn js_f32(scope: &mut v8::PinScope, values: &[f32]) -> Js {
   }
 }
 
+#[derive(yuzuko_macros::Collected)]
 pub struct GamepadTouch {
   token: u64,
   index: u32,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for GamepadTouch {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"GamepadTouch"
-  }
 }
 
 #[op]
@@ -2264,22 +2229,10 @@ fn touch_at(token: u64, index: u32) -> Option<sense::Touch> {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct GamepadEvent {
   base: Event,
   gamepad: RefCell<Option<v8::TracedReference<v8::Object>>>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for GamepadEvent {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-    if let Ok(gamepad) = self.gamepad.try_borrow() {
-      visitor.trace(&*gamepad);
-    }
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"GamepadEvent"
-  }
 }
 
 #[op(inherit = Event)]

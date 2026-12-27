@@ -30,6 +30,7 @@ thread_local! {
 
 /// One of the signal's abort algorithms. It holds its subject weakly, so that
 /// a long-lived signal keeps neither a target nor a host operation alive.
+#[derive(yuzuko_macros::Trace)]
 struct Algorithm {
   /// A `WeakRef` to the listener's target, or to a function to call.
   subject: v8::TracedReference<v8::Object>,
@@ -37,6 +38,7 @@ struct Algorithm {
   listener: Option<u64>,
 }
 
+#[derive(yuzuko_macros::Collected)]
 pub struct AbortSignal {
   pub(crate) base: EventTarget,
   aborted: Cell<bool>,
@@ -64,52 +66,6 @@ pub struct AbortSignal {
   prune_at: Cell<usize>,
   /// The host timer of `AbortSignal.timeout`, and 0 for any other signal.
   timer: Cell<i32>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for AbortSignal {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-    // Drop the `Ref` before tracing. A GC callback can abort this signal.
-    let reason = self
-      .reason
-      .try_borrow_mut()
-      .ok()
-      .and_then(|mut slot| slot.take());
-    visitor.trace(&reason);
-    if let Some(reason) = reason
-      && let Ok(mut slot) = self.reason.try_borrow_mut()
-      && slot.is_none()
-    {
-      *slot = Some(reason);
-    }
-    if let Ok(wrapper) = self.wrapper.try_borrow() {
-      visitor.trace(&*wrapper);
-    }
-    if let Ok(sources) = self.source_signals.try_borrow() {
-      for source in sources.iter() {
-        visitor.trace(source);
-      }
-    }
-    if let Ok(dependents) = self.dependent_signals.try_borrow() {
-      for dependent in dependents.iter() {
-        visitor.trace(dependent);
-      }
-    }
-    if let Ok(algorithms) = self.algorithms.try_borrow() {
-      for algorithm in algorithms.iter() {
-        visitor.trace(&algorithm.subject);
-      }
-    }
-    if let Ok(observed) = self.observed.try_borrow() {
-      for dependent in observed.iter() {
-        visitor.trace(dependent);
-      }
-    }
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"AbortSignal"
-  }
 }
 
 impl AbortSignal {
@@ -218,20 +174,9 @@ impl AbortSignal {
   }
 }
 
+#[derive(yuzuko_macros::Collected)]
 pub struct AbortController {
   signal: RefCell<Option<v8::TracedReference<v8::Object>>>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for AbortController {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    if let Ok(signal) = self.signal.try_borrow() {
-      visitor.trace(&*signal);
-    }
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"AbortController"
-  }
 }
 
 #[op(inspect = ["signal"])]

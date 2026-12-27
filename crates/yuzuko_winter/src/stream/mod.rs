@@ -503,147 +503,73 @@ pub fn clear() {
   transfer::clear();
 }
 
+#[derive(yuzuko_macros::Collected)]
 pub struct ReadableStream {
+  #[trace(skip)]
   id: Pin,
 }
 
-unsafe impl v8::cppgc::GarbageCollected for ReadableStream {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"ReadableStream"
-  }
-}
-
+#[derive(yuzuko_macros::Collected)]
 pub struct ReadableStreamDefaultReader {
+  #[trace(skip)]
   id: Pin,
 }
 
-unsafe impl v8::cppgc::GarbageCollected for ReadableStreamDefaultReader {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"ReadableStreamDefaultReader"
-  }
-}
-
+#[derive(yuzuko_macros::Collected)]
 pub struct ReadableStreamDefaultController {
+  #[trace(skip)]
   stream: Pin,
 }
 
-unsafe impl v8::cppgc::GarbageCollected for ReadableStreamDefaultController {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"ReadableStreamDefaultController"
-  }
-}
-
+#[derive(yuzuko_macros::Collected)]
 pub struct WritableStream {
+  #[trace(skip)]
   id: Pin,
 }
 
-unsafe impl v8::cppgc::GarbageCollected for WritableStream {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"WritableStream"
-  }
-}
-
+#[derive(yuzuko_macros::Collected)]
 pub struct WritableStreamDefaultWriter {
+  #[trace(skip)]
   id: Pin,
 }
 
-unsafe impl v8::cppgc::GarbageCollected for WritableStreamDefaultWriter {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"WritableStreamDefaultWriter"
-  }
-}
-
+#[derive(yuzuko_macros::Collected)]
 pub struct WritableStreamDefaultController {
+  #[trace(skip)]
   stream: Pin,
 }
 
-unsafe impl v8::cppgc::GarbageCollected for WritableStreamDefaultController {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"WritableStreamDefaultController"
-  }
-}
-
+#[derive(yuzuko_macros::Collected)]
 pub struct TransformStreamDefaultController {
+  #[trace(skip)]
   readable: Pin,
+  #[trace(skip)]
   writable: Pin,
 }
 
-unsafe impl v8::cppgc::GarbageCollected for TransformStreamDefaultController {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"TransformStreamDefaultController"
-  }
-}
-
+#[derive(yuzuko_macros::Collected)]
 pub struct TransformStream {
   readable: v8::TracedReference<v8::Object>,
   writable: v8::TracedReference<v8::Object>,
 }
 
-unsafe impl v8::cppgc::GarbageCollected for TransformStream {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    visitor.trace(&self.readable);
-    visitor.trace(&self.writable);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"TransformStream"
-  }
-}
-
+#[derive(yuzuko_macros::Collected)]
 pub struct CountQueuingStrategy {
   high_water: f64,
 }
 
-unsafe impl v8::cppgc::GarbageCollected for CountQueuingStrategy {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"CountQueuingStrategy"
-  }
-}
-
+#[derive(yuzuko_macros::Collected)]
 pub struct ByteLengthQueuingStrategy {
   high_water: f64,
 }
 
-unsafe impl v8::cppgc::GarbageCollected for ByteLengthQueuingStrategy {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"ByteLengthQueuingStrategy"
-  }
-}
-
+#[derive(yuzuko_macros::Collected)]
 pub struct TextEncoderStream {
   readable: v8::TracedReference<v8::Object>,
   writable: v8::TracedReference<v8::Object>,
 }
 
-unsafe impl v8::cppgc::GarbageCollected for TextEncoderStream {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    visitor.trace(&self.readable);
-    visitor.trace(&self.writable);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"TextEncoderStream"
-  }
-}
-
+#[derive(yuzuko_macros::Collected)]
 pub struct TextDecoderStream {
   readable: v8::TracedReference<v8::Object>,
   writable: v8::TracedReference<v8::Object>,
@@ -652,47 +578,16 @@ pub struct TextDecoderStream {
   ignore_bom: bool,
 }
 
-unsafe impl v8::cppgc::GarbageCollected for TextDecoderStream {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    visitor.trace(&self.readable);
-    visitor.trace(&self.writable);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"TextDecoderStream"
-  }
-}
-
+#[derive(yuzuko_macros::Collected)]
 pub struct CompressionStream {
   readable: v8::TracedReference<v8::Object>,
   writable: v8::TracedReference<v8::Object>,
 }
 
-unsafe impl v8::cppgc::GarbageCollected for CompressionStream {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    visitor.trace(&self.readable);
-    visitor.trace(&self.writable);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"CompressionStream"
-  }
-}
-
+#[derive(yuzuko_macros::Collected)]
 pub struct DecompressionStream {
   readable: v8::TracedReference<v8::Object>,
   writable: v8::TracedReference<v8::Object>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for DecompressionStream {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    visitor.trace(&self.readable);
-    visitor.trace(&self.writable);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"DecompressionStream"
-  }
 }
 
 #[op(inspect = ["highWaterMark", "size"])]
@@ -8528,17 +8423,11 @@ struct IterGate {
   prevent_cancel: bool,
 }
 
+#[derive(yuzuko_macros::Collected)]
 struct ReadableStreamAsyncIterator {
+  #[trace(skip)]
   reader: Pin,
   prevent_cancel: bool,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for ReadableStreamAsyncIterator {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"ReadableStreamAsyncIterator"
-  }
 }
 
 #[op]

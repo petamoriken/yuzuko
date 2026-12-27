@@ -253,19 +253,15 @@ fn port_count(
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct AudioListener {
   context: u64,
+  #[trace(skip)]
   position: [u64; 3],
+  #[trace(skip)]
   forward: [u64; 3],
+  #[trace(skip)]
   up: [u64; 3],
-}
-
-unsafe impl v8::cppgc::GarbageCollected for AudioListener {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"AudioListener"
-  }
 }
 
 pub(crate) fn install_listener(scope: &mut v8::PinScope, context: u64) {
@@ -379,19 +375,10 @@ impl AudioListener {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct DelayNode {
   pub base: AudioNode,
   delay: u64,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for DelayNode {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"DelayNode"
-  }
 }
 
 pub(crate) fn build_delay(
@@ -475,22 +462,13 @@ fn biquad_kind(name: &str) -> Result<BiquadKind, OpError> {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct BiquadFilterNode {
   pub base: AudioNode,
   frequency: u64,
   detune: u64,
   q: u64,
   gain: u64,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for BiquadFilterNode {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"BiquadFilterNode"
-  }
 }
 
 pub(crate) fn build_biquad(
@@ -619,18 +597,9 @@ fn iir_fault(error: process::IirError) -> OpError {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct IIRFilterNode {
   pub base: AudioNode,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for IIRFilterNode {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"IIRFilterNode"
-  }
 }
 
 fn coefficient_list(
@@ -792,18 +761,9 @@ fn optional_curve(
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct WaveShaperNode {
   pub base: AudioNode,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for WaveShaperNode {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"WaveShaperNode"
-  }
 }
 
 pub(crate) fn build_wave_shaper(
@@ -887,19 +847,10 @@ impl WaveShaperNode {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct StereoPannerNode {
   pub base: AudioNode,
   pan: u64,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for StereoPannerNode {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"StereoPannerNode"
-  }
 }
 
 pub(crate) fn build_stereo_panner(
@@ -975,20 +926,13 @@ fn positive_distance(value: f64) -> Result<f64, OpError> {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct PannerNode {
   pub base: AudioNode,
+  #[trace(skip)]
   position: [u64; 3],
+  #[trace(skip)]
   orientation: [u64; 3],
-}
-
-unsafe impl v8::cppgc::GarbageCollected for PannerNode {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"PannerNode"
-  }
 }
 
 pub(crate) fn build_panner(
@@ -1245,18 +1189,9 @@ fn convolver_channels(
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct ConvolverNode {
   pub base: AudioNode,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for ConvolverNode {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"ConvolverNode"
-  }
 }
 
 pub(crate) fn build_convolver(
@@ -1400,6 +1335,7 @@ fn k_rate_param(
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct DynamicsCompressorNode {
   pub base: AudioNode,
   threshold: u64,
@@ -1408,16 +1344,6 @@ pub struct DynamicsCompressorNode {
   attack: u64,
   release: u64,
   makeup: u64,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for DynamicsCompressorNode {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"DynamicsCompressorNode"
-  }
 }
 
 pub(crate) fn build_dynamics_compressor(
@@ -1545,18 +1471,9 @@ fn check_fft(size: u32) -> Result<u32, OpError> {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct AnalyserNode {
   pub base: AudioNode,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for AnalyserNode {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"AnalyserNode"
-  }
 }
 
 pub(crate) fn build_analyser(
@@ -1731,18 +1648,9 @@ impl AnalyserNode {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct ChannelMergerNode {
   pub base: AudioNode,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for ChannelMergerNode {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"ChannelMergerNode"
-  }
 }
 
 pub(crate) fn build_merger(
@@ -1789,18 +1697,9 @@ impl ChannelMergerNode {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct ChannelSplitterNode {
   pub base: AudioNode,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for ChannelSplitterNode {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"ChannelSplitterNode"
-  }
 }
 
 pub(crate) fn build_splitter(
@@ -1877,19 +1776,11 @@ pub(crate) fn build_media_stream_destination(
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct MediaStreamAudioDestinationNode {
   pub base: AudioNode,
+  #[trace(skip)]
   stream: Arc<StreamInner>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for MediaStreamAudioDestinationNode {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"MediaStreamAudioDestinationNode"
-  }
 }
 
 #[op(inherit = AudioNode)]
@@ -1942,19 +1833,11 @@ pub(crate) fn build_media_stream_source(
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct MediaStreamAudioSourceNode {
   pub base: AudioNode,
+  #[trace(skip)]
   stream: Arc<StreamInner>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for MediaStreamAudioSourceNode {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"MediaStreamAudioSourceNode"
-  }
 }
 
 #[op(inherit = AudioNode)]

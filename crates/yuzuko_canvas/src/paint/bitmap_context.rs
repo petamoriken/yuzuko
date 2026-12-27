@@ -9,21 +9,11 @@ use yuzuko_macros::op;
 use crate::paint::record::ImageBuf;
 use crate::paint::record::{self};
 
+#[derive(yuzuko_macros::Collected)]
+#[collected(name = "ImageBitmapRenderingContext")]
 pub struct BitmapContext {
   id: u64,
   canvas: RefCell<v8::TracedReference<v8::Object>>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for BitmapContext {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    if let Ok(canvas) = self.canvas.try_borrow() {
-      visitor.trace(&*canvas);
-    }
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"ImageBitmapRenderingContext"
-  }
 }
 
 impl BitmapContext {

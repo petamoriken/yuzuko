@@ -405,6 +405,7 @@ pub fn present_canvas(
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct OffscreenCanvas {
   pub base: EventTarget,
   id: u64,
@@ -413,21 +414,6 @@ pub struct OffscreenCanvas {
   kind: Cell<ContextKind>,
   detached: Cell<bool>,
   context: RefCell<Option<v8::TracedReference<v8::Object>>>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for OffscreenCanvas {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-    if let Ok(context) = self.context.try_borrow()
-      && let Some(context) = context.as_ref()
-    {
-      visitor.trace(context);
-    }
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"OffscreenCanvas"
-  }
 }
 
 impl Drop for OffscreenCanvas {

@@ -33,6 +33,7 @@ const EVENT_TYPES: &[&str] = &[
 ];
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub(crate) struct PerformanceResourceTiming {
   pub(crate) base: PerformanceEntry,
   initiator_type: String,
@@ -46,19 +47,6 @@ pub(crate) struct PerformanceResourceTiming {
   response_start: f64,
   response_end: f64,
   server_timing: RefCell<Option<v8::TracedReference<v8::Array>>>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for PerformanceResourceTiming {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-    if let Ok(server_timing) = self.server_timing.try_borrow() {
-      visitor.trace(&*server_timing);
-    }
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"PerformanceResourceTiming"
-  }
 }
 
 #[op(inherit = PerformanceEntry, inspect_after = [
@@ -250,18 +238,9 @@ impl PerformanceResourceTiming {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 struct PerformanceNavigationTiming {
   base: PerformanceResourceTiming,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for PerformanceNavigationTiming {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"PerformanceNavigationTiming"
-  }
 }
 
 #[op(inherit = PerformanceResourceTiming, inspect_after = ["type"])]
@@ -336,22 +315,13 @@ impl PerformanceNavigationTiming {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 struct PerformanceEventTiming {
   base: PerformanceEntry,
   processing_start: f64,
   processing_end: f64,
   cancelable: bool,
   interaction_id: u32,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for PerformanceEventTiming {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"PerformanceEventTiming"
-  }
 }
 
 #[op(inherit = PerformanceEntry, inspect_after = [
@@ -403,15 +373,8 @@ impl PerformanceEventTiming {
   }
 }
 
+#[derive(yuzuko_macros::Collected)]
 struct PerformanceServerTiming;
-
-unsafe impl v8::cppgc::GarbageCollected for PerformanceServerTiming {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"PerformanceServerTiming"
-  }
-}
 
 #[op(inspect = ["name", "duration", "description"])]
 impl PerformanceServerTiming {
@@ -441,15 +404,8 @@ impl PerformanceServerTiming {
   }
 }
 
+#[derive(yuzuko_macros::Collected)]
 struct EventCounts;
-
-unsafe impl v8::cppgc::GarbageCollected for EventCounts {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"EventCounts"
-  }
-}
 
 #[op]
 impl EventCounts {

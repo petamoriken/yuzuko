@@ -279,18 +279,11 @@ impl WebTransport {
   }
 }
 
+#[derive(yuzuko_macros::Collected)]
 pub struct WebTransportError {
   message: String,
   source: String,
   stream_error_code: Option<u32>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for WebTransportError {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"WebTransportError"
-  }
 }
 
 #[op]

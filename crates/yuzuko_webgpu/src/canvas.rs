@@ -55,21 +55,11 @@ std::thread_local! {
   static CANVASES: RefCell<HashMap<u64, Slot>> = RefCell::new(HashMap::new());
 }
 
+#[derive(yuzuko_macros::Collected)]
+#[collected(name = "GPUCanvasContext")]
 pub struct GpuCanvasContext {
   id: u64,
   canvas: RefCell<v8::TracedReference<v8::Object>>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for GpuCanvasContext {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    if let Ok(canvas) = self.canvas.try_borrow() {
-      visitor.trace(&*canvas);
-    }
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"GPUCanvasContext"
-  }
 }
 
 impl GpuCanvasContext {

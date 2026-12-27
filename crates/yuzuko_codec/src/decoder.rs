@@ -71,6 +71,18 @@ pub(crate) struct DecoderCore<D: Decoder> {
   close_error: RefCell<Option<StoredError>>,
 }
 
+impl<D: Decoder> yuzuko_core::trace::Trace for DecoderCore<D> {
+  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
+    trace_slot(&self.output, visitor);
+    trace_slot(&self.error, visitor);
+    if let Ok(flushes) = self.flushes.try_borrow() {
+      for flush in flushes.iter() {
+        visitor.trace(&flush.resolver);
+      }
+    }
+  }
+}
+
 impl<D: Decoder> DecoderCore<D> {
   /// `output` and `error` come from the constructor's dictionary.
   pub(crate) fn new(
@@ -91,16 +103,6 @@ impl<D: Decoder> DecoderCore<D> {
       scheduled: Cell::new(false),
       busy: Cell::new(false),
       close_error: RefCell::new(None),
-    }
-  }
-
-  pub(crate) fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    trace_slot(&self.output, visitor);
-    trace_slot(&self.error, visitor);
-    if let Ok(flushes) = self.flushes.try_borrow() {
-      for flush in flushes.iter() {
-        visitor.trace(&flush.resolver);
-      }
     }
   }
 

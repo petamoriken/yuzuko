@@ -360,16 +360,10 @@ fn recv_once(shared: &Shared, buf: &mut [u8]) -> Pace<Result<Packet, Fail>> {
   }
 }
 
+#[derive(yuzuko_macros::Collected)]
 pub struct Datagram {
+  #[trace(skip)]
   shared: Arc<Shared>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for Datagram {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"Datagram"
-  }
 }
 
 impl Drop for Datagram {

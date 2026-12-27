@@ -35,37 +35,22 @@ pub struct Prepared {
   pub blob: Option<Arc<BlobUrlLease>>,
 }
 
+#[derive(yuzuko_macros::Collected)]
 pub struct Request {
   method: String,
   url: String,
   redirect: String,
   cache: String,
   headers: RefCell<Option<v8::TracedReference<v8::Object>>>,
+  #[trace(skip)]
   body: RefCell<Option<BlobSource>>,
   stream: RefCell<Option<v8::TracedReference<v8::Object>>>,
   stream_id: Cell<u64>,
   consumed: Cell<bool>,
   mime: String,
   signal: RefCell<Option<v8::TracedReference<v8::Object>>>,
+  #[trace(skip)]
   blob: Option<Arc<BlobUrlLease>>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for Request {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    if let Ok(headers) = self.headers.try_borrow() {
-      visitor.trace(&*headers);
-    }
-    if let Ok(stream) = self.stream.try_borrow() {
-      visitor.trace(&*stream);
-    }
-    if let Ok(signal) = self.signal.try_borrow() {
-      visitor.trace(&*signal);
-    }
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"Request"
-  }
 }
 
 struct Built {

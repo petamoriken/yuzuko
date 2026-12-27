@@ -213,18 +213,11 @@ impl WebSocketStream {
   }
 }
 
+#[derive(yuzuko_macros::Collected)]
 pub struct WebSocketError {
   message: String,
   close_code: Option<u16>,
   reason: String,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for WebSocketError {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"WebSocketError"
-  }
 }
 
 #[op(name = "WebSocketError")]

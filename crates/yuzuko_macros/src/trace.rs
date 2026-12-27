@@ -1,8 +1,10 @@
 //! `#[derive(Trace)]` and `#[derive(Collected)]`.
 
 use proc_macro2::TokenStream;
-use quote::quote;
-use syn::{Data, DeriveInput, Index, LitCStr, LitStr, Member};
+use quote::{quote, quote_spanned};
+use std::ffi::CString;
+use syn::spanned::Spanned;
+use syn::{Data, DeriveInput, Index, Lit, LitCStr, Member};
 
 /// The calls that trace each field without `#[trace(skip)]`.
 fn fields(input: &DeriveInput) -> syn::Result<Vec<TokenStream>> {
@@ -34,7 +36,8 @@ fn fields(input: &DeriveInput) -> syn::Result<Vec<TokenStream>> {
       Some(ident) => Member::Named(ident.clone()),
       None => Member::Unnamed(Index::from(index)),
     };
-    calls.push(quote! {
+    // The span of the type, so that an error points at the field.
+    calls.push(quote_spanned! {field.ty.span()=>
       ::yuzuko_core::trace::Trace::trace(&self.#member, visitor);
     });
   }
@@ -60,12 +63,17 @@ pub(crate) fn derive_collected(
 ) -> syn::Result<TokenStream> {
   let name = &input.ident;
   let (generics, types, bounds) = input.generics.split_for_impl();
-  let mut reported = name.to_string();
+  let mut reported = None;
   for attribute in &input.attrs {
     if attribute.path().is_ident("collected") {
       attribute.parse_nested_meta(|meta| {
         if meta.path.is_ident("name") {
-          reported = meta.value()?.parse::<LitStr>()?.value();
+          reported = Some(match meta.value()?.parse::<Lit>()? {
+            Lit::CStr(literal) => literal.value(),
+            Lit::Str(literal) => CString::new(literal.value())
+              .map_err(|_| meta.error("name contains a NUL"))?,
+            _ => return Err(meta.error("expected a string")),
+          });
           Ok(())
         } else {
           Err(meta.error("expected `name`"))
@@ -73,8 +81,11 @@ pub(crate) fn derive_collected(
       })?;
     }
   }
-  let reported = std::ffi::CString::new(reported)
-    .map_err(|_| syn::Error::new_spanned(input, "name contains a NUL"))?;
+  let reported = match reported {
+    Some(reported) => reported,
+    None => CString::new(name.to_string())
+      .map_err(|_| syn::Error::new_spanned(input, "name contains a NUL"))?,
+  };
   let reported = LitCStr::new(&reported, name.span());
   let trace = derive_trace(input)?;
   Ok(quote! {

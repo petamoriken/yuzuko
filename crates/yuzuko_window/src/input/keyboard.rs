@@ -351,18 +351,9 @@ pub(crate) fn virtual_key(code: &str) -> Option<u16> {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 struct Keyboard {
   base: EventTarget,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for Keyboard {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"Keyboard"
-  }
 }
 
 #[op(inherit = EventTarget)]

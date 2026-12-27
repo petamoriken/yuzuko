@@ -16,16 +16,10 @@ use crate::paint::record::LiveGradient;
 use crate::paint::record::LivePattern;
 use crate::paint::record::{self};
 
+#[derive(yuzuko_macros::Collected)]
 pub struct Path2D {
+  #[trace(skip)]
   path: RefCell<BezPath>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for Path2D {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"Path2D"
-  }
 }
 
 impl Path2D {
@@ -208,16 +202,9 @@ impl Path2D {
   }
 }
 
+#[derive(yuzuko_macros::Collected)]
 pub struct CanvasGradient {
   id: u64,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for CanvasGradient {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"CanvasGradient"
-  }
 }
 
 impl Drop for CanvasGradient {
@@ -320,16 +307,9 @@ impl CanvasGradient {
   }
 }
 
+#[derive(yuzuko_macros::Collected)]
 pub struct CanvasPattern {
   id: u64,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for CanvasPattern {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"CanvasPattern"
-  }
 }
 
 impl Drop for CanvasPattern {
@@ -378,6 +358,7 @@ impl CanvasPattern {
   }
 }
 
+#[derive(yuzuko_macros::Collected)]
 pub struct TextMetrics {
   width: f64,
   actual_left: f64,
@@ -391,14 +372,6 @@ pub struct TextMetrics {
   hanging: f64,
   alphabetic: f64,
   ideographic: f64,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for TextMetrics {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"TextMetrics"
-  }
 }
 
 impl TextMetrics {

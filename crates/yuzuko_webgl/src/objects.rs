@@ -10,16 +10,9 @@ use yuzuko_core::op::{FromV8, OpError};
 use yuzuko_macros::op;
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub(crate) struct WebGLObject {
   label: RefCell<String>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for WebGLObject {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"WebGLObject"
-  }
 }
 
 impl WebGLObject {
@@ -53,21 +46,16 @@ impl WebGLObject {
 macro_rules! gl_named {
   ($($name:ident => $js:literal, $cname:literal);* $(;)?) => {$(
     #[repr(C)]
+    #[derive(yuzuko_macros::Collected)]
+    #[collected(name = $cname)]
     pub(crate) struct $name {
       base: WebGLObject,
+      #[trace(skip)]
       pub(crate) canvas: u64,
+      #[trace(skip)]
       pub(crate) key: u64,
+      #[trace(skip)]
       epoch: u64,
-    }
-
-    unsafe impl v8::cppgc::GarbageCollected for $name {
-      fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-        v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-      }
-
-      fn get_name(&self) -> &'static std::ffi::CStr {
-        $cname
-      }
     }
 
     #[op(name = $js, inherit = WebGLObject)]
@@ -98,18 +86,15 @@ macro_rules! gl_named {
 
 macro_rules! gl_plain {
   ($($name:ident => $js:literal, $cname:literal);* $(;)?) => {$(
+    #[derive(yuzuko_macros::Collected)]
+    #[collected(name = $cname)]
     pub(crate) struct $name {
+      #[trace(skip)]
       pub(crate) canvas: u64,
+      #[trace(skip)]
       pub(crate) key: u64,
+      #[trace(skip)]
       epoch: u64,
-    }
-
-    unsafe impl v8::cppgc::GarbageCollected for $name {
-      fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-      fn get_name(&self) -> &'static std::ffi::CStr {
-        $cname
-      }
     }
 
     #[op(name = $js)]
@@ -197,19 +182,10 @@ pub(crate) fn install(scope: &mut v8::PinScope) {
 /// `WebGLContextEvent`. A host loss or restore is trusted and has an empty
 /// `statusMessage`. A script constructor is untrusted.
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub(crate) struct WebGLContextEvent {
   base: yuzuko_dom::Event,
   status_message: String,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for WebGLContextEvent {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"WebGLContextEvent"
-  }
 }
 
 impl WebGLContextEvent {
@@ -270,18 +246,11 @@ fn status_message(
   }
 }
 
+#[derive(yuzuko_macros::Collected)]
 pub(crate) struct WebGLActiveInfo {
   name: String,
   size: i32,
   type_: u32,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for WebGLActiveInfo {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"WebGLActiveInfo"
-  }
 }
 
 impl WebGLActiveInfo {
@@ -309,18 +278,11 @@ impl WebGLActiveInfo {
   }
 }
 
+#[derive(yuzuko_macros::Collected)]
 pub(crate) struct WebGLShaderPrecisionFormat {
   range_min: i32,
   range_max: i32,
   precision: i32,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for WebGLShaderPrecisionFormat {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"WebGLShaderPrecisionFormat"
-  }
 }
 
 impl WebGLShaderPrecisionFormat {

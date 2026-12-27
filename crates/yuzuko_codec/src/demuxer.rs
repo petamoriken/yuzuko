@@ -370,7 +370,9 @@ impl TrackSlot {
       records: traced(scope, records),
     }
   }
+}
 
+impl yuzuko_core::trace::Trace for TrackSlot {
   fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
     visitor.trace(&self.records);
   }
@@ -381,7 +383,7 @@ enum Store {
   File(yuzuko_core::MediaFile),
 }
 
-impl Store {
+impl yuzuko_core::trace::Trace for Store {
   fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
     if let Self::Memory(file) = self {
       visitor.trace(file);
@@ -389,22 +391,11 @@ impl Store {
   }
 }
 
+#[derive(yuzuko_macros::Collected)]
 pub struct Demuxer {
   file: Store,
   video: TrackSlot,
   audio: TrackSlot,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for Demuxer {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    self.file.trace(visitor);
-    self.video.trace(visitor);
-    self.audio.trace(visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"Demuxer"
-  }
 }
 
 #[op]
@@ -520,23 +511,13 @@ fn clone_store(
   }
 }
 
+#[derive(yuzuko_macros::Collected)]
 struct ReadCursor {
   file: Store,
   records: v8::TracedReference<v8::Uint8Array>,
   audio: bool,
   index: Cell<u32>,
   end: u32,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for ReadCursor {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    self.file.trace(visitor);
-    visitor.trace(&self.records);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"ReadCursor"
-  }
 }
 
 fn ensure_cursor(scope: &mut v8::PinScope) {

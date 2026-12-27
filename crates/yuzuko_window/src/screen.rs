@@ -218,6 +218,7 @@ fn available_css(
   None
 }
 
+#[derive(yuzuko_macros::Collected)]
 pub struct Screen {
   window_id: u64,
 }
@@ -225,14 +226,6 @@ pub struct Screen {
 impl Screen {
   pub(crate) fn for_window(window_id: u64) -> Self {
     Self { window_id }
-  }
-}
-
-unsafe impl v8::cppgc::GarbageCollected for Screen {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"Screen"
   }
 }
 

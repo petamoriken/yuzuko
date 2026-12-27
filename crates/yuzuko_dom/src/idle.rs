@@ -415,17 +415,10 @@ fn duration_ms(ms: f64) -> Duration {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct IdleDeadline {
   timed_out: Cell<bool>,
   deadline_ms: f64,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for IdleDeadline {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"IdleDeadline"
-  }
 }
 
 #[op]

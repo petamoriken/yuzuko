@@ -73,36 +73,22 @@ impl Default for Descriptors {
   }
 }
 
+#[derive(yuzuko_macros::Collected)]
 struct FontFace {
   family_raw: String,
   family_css: String,
+  #[trace(skip)]
   source: Source,
   /// Sources still to try. A fetch keeps the rest here until it settles.
+  #[trace(skip)]
   pending: RefCell<Vec<src_list::Item>>,
   status: Cell<Status>,
   sfnt: RefCell<Option<Vec<u8>>>,
+  #[trace(skip)]
   descriptors: RefCell<Descriptors>,
   object: RefCell<Option<v8::TracedReference<v8::Object>>>,
   resolver: RefCell<Option<v8::TracedReference<v8::PromiseResolver>>>,
   promise: RefCell<Option<v8::TracedReference<v8::Promise>>>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for FontFace {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    if let Ok(object) = self.object.try_borrow() {
-      visitor.trace(&*object);
-    }
-    if let Ok(resolver) = self.resolver.try_borrow() {
-      visitor.trace(&*resolver);
-    }
-    if let Ok(promise) = self.promise.try_borrow() {
-      visitor.trace(&*promise);
-    }
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"FontFace"
-  }
 }
 
 /// What one font source turned out to hold.
@@ -495,18 +481,9 @@ impl FontFace {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 struct FontFaceSet {
   base: EventTarget,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for FontFaceSet {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"FontFaceSet"
-  }
 }
 
 #[op(inherit = EventTarget)]
@@ -718,24 +695,10 @@ impl FontFaceSet {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 struct FontFaceSetLoadEvent {
   base: Event,
   faces: RefCell<Vec<v8::TracedReference<v8::Value>>>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for FontFaceSetLoadEvent {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-    if let Ok(faces) = self.faces.try_borrow() {
-      for face in &*faces {
-        visitor.trace(face);
-      }
-    }
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"FontFaceSetLoadEvent"
-  }
 }
 
 #[op(inherit = Event)]
@@ -867,17 +830,12 @@ enum FaceIterKind {
   Values,
 }
 
+#[derive(yuzuko_macros::Collected)]
+#[collected(name = "FontFaceSetIterator")]
 struct FontSetIter {
   index: Cell<usize>,
+  #[trace(skip)]
   kind: FaceIterKind,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for FontSetIter {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"FontFaceSetIterator"
-  }
 }
 
 #[op]

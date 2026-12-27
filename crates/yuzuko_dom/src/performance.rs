@@ -32,18 +32,9 @@ const MODE_SINGLE: u8 = 1;
 const MODE_MULTIPLE: u8 = 2;
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct Performance {
   base: EventTarget,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for Performance {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"Performance"
-  }
 }
 
 #[op(inherit = EventTarget, inspect = ["timeOrigin"])]
@@ -194,6 +185,7 @@ impl Performance {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub(crate) struct PerformanceEntry {
   pub(crate) id: u64,
   pub(crate) navigation_id: u64,
@@ -201,14 +193,6 @@ pub(crate) struct PerformanceEntry {
   pub(crate) entry_type: String,
   pub(crate) start_time: f64,
   pub(crate) duration: f64,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for PerformanceEntry {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"PerformanceEntry"
-  }
 }
 
 #[op(inspect = [
@@ -257,22 +241,10 @@ impl PerformanceEntry {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 struct PerformanceMark {
   base: PerformanceEntry,
   detail: RefCell<Option<v8::TracedReference<v8::Value>>>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for PerformanceMark {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-    if let Ok(detail) = self.detail.try_borrow() {
-      visitor.trace(&*detail);
-    }
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"PerformanceMark"
-  }
 }
 
 #[op(inherit = PerformanceEntry, inspect_after = ["detail"])]
@@ -300,22 +272,10 @@ impl PerformanceMark {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 struct PerformanceMeasure {
   base: PerformanceEntry,
   detail: RefCell<Option<v8::TracedReference<v8::Value>>>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for PerformanceMeasure {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-    if let Ok(detail) = self.detail.try_borrow() {
-      visitor.trace(&*detail);
-    }
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"PerformanceMeasure"
-  }
 }
 
 #[op(inherit = PerformanceEntry, inspect_after = ["detail"])]
@@ -332,6 +292,7 @@ impl PerformanceMeasure {
   }
 }
 
+#[derive(yuzuko_macros::Trace)]
 struct Observed {
   object: v8::TracedReference<v8::Object>,
   name: String,
@@ -339,20 +300,9 @@ struct Observed {
   start_time: f64,
 }
 
+#[derive(yuzuko_macros::Collected)]
 struct PerformanceObserverEntryList {
   entries: Vec<Observed>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for PerformanceObserverEntryList {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    for entry in &self.entries {
-      visitor.trace(&entry.object);
-    }
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"PerformanceObserverEntryList"
-  }
 }
 
 #[op]
@@ -411,29 +361,14 @@ enum ObserverOptions {
   Multiple(Vec<String>),
 }
 
+#[derive(yuzuko_macros::Collected)]
 struct PerformanceObserver {
   callback: RefCell<Option<v8::TracedReference<v8::Function>>>,
   mode: Cell<u8>,
+  #[trace(skip)]
   options: RefCell<ObserverOptions>,
   buffer: RefCell<Vec<Observed>>,
   dropped: Cell<bool>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for PerformanceObserver {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    if let Ok(callback) = self.callback.try_borrow() {
-      visitor.trace(&*callback);
-    }
-    if let Ok(buffer) = self.buffer.try_borrow() {
-      for entry in buffer.iter() {
-        visitor.trace(&entry.object);
-      }
-    }
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"PerformanceObserver"
-  }
 }
 
 #[op]

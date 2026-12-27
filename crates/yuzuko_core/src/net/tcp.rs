@@ -556,16 +556,11 @@ fn write_once(
   Pace::Ready(Ok(io.offset))
 }
 
+#[derive(yuzuko_macros::Collected)]
+#[collected(name = "TcpListener")]
 pub struct Listener {
+  #[trace(skip)]
   shared: Arc<ListenerShared>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for Listener {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"TcpListener"
-  }
 }
 
 impl Drop for Listener {
@@ -574,16 +569,10 @@ impl Drop for Listener {
   }
 }
 
+#[derive(yuzuko_macros::Collected)]
 pub struct TcpConn {
+  #[trace(skip)]
   shared: Arc<ConnShared>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for TcpConn {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"TcpConn"
-  }
 }
 
 impl Drop for TcpConn {

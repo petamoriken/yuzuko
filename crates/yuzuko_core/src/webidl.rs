@@ -50,34 +50,18 @@ enum Iterate {
 }
 
 /// DOMString entries. The first occurrence of a string wins.
+#[derive(yuzuko_macros::Collected)]
+#[collected(name = "WebIdlSet")]
 struct StringSet {
   entries: Vec<String>,
 }
 
-unsafe impl v8::cppgc::GarbageCollected for StringSet {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"WebIdlSet"
-  }
-}
-
 /// DOMString keys and JavaScript values. The first key stays; a later value
 /// for that key replaces the earlier one.
+#[derive(yuzuko_macros::Collected)]
+#[collected(name = "WebIdlMap")]
 struct ValueMap {
   entries: Vec<(String, v8::TracedReference<v8::Value>)>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for ValueMap {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    for (_, reference) in &self.entries {
-      visitor.trace(reference);
-    }
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"WebIdlMap"
-  }
 }
 
 impl RealmCollections {

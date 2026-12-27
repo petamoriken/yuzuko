@@ -15,16 +15,11 @@ use yuzuko_macros::op;
 
 type CompiledPattern = urlpattern::UrlPattern<EcmaRegExp>;
 
+#[derive(yuzuko_macros::Collected)]
+#[collected(name = "URLPattern")]
 pub struct UrlPattern {
+  #[trace(skip)]
   inner: CompiledPattern,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for UrlPattern {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"URLPattern"
-  }
 }
 
 #[op(name = "URLPattern")]

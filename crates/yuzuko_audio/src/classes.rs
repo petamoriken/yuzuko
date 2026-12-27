@@ -15,10 +15,6 @@ use crate::engine::{
 };
 use crate::util;
 
-fn trace_event(target: &EventTarget, visitor: &mut v8::cppgc::Visitor) {
-  v8::cppgc::GarbageCollected::trace(target, visitor);
-}
-
 pub(crate) fn op_fault(fault: Fault) -> OpError {
   fault.op()
 }
@@ -304,16 +300,9 @@ fn object_js(scope: &mut v8::PinScope, object: v8::Global<v8::Object>) -> Js {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct AudioBuffer {
   id: u64,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for AudioBuffer {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"AudioBuffer"
-  }
 }
 
 impl Drop for AudioBuffer {
@@ -457,16 +446,9 @@ fn buffer_from_pcm(pcm: decode::Pcm) -> Result<u64, OpError> {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct AudioParam {
   id: u64,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for AudioParam {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"AudioParam"
-  }
 }
 
 fn to_f64(
@@ -624,19 +606,10 @@ impl AudioParam {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct AudioNode {
   pub base: EventTarget,
   pub id: u64,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for AudioNode {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    trace_event(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"AudioNode"
-  }
 }
 
 #[op(inherit = EventTarget)]
@@ -776,18 +749,9 @@ fn audio_param_id(
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct AudioDestinationNode {
   pub base: AudioNode,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for AudioDestinationNode {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"AudioDestinationNode"
-  }
 }
 
 #[op(inherit = AudioNode)]
@@ -838,18 +802,9 @@ fn make_destination(
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct AudioScheduledSourceNode {
   pub base: AudioNode,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for AudioScheduledSourceNode {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"AudioScheduledSourceNode"
-  }
 }
 
 #[op(inherit = AudioNode)]
@@ -921,19 +876,10 @@ pub(crate) fn remember(
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct GainNode {
   pub base: AudioNode,
   gain: u64,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for GainNode {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"GainNode"
-  }
 }
 
 fn build_gain(
@@ -985,19 +931,10 @@ impl GainNode {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct ConstantSourceNode {
   pub base: AudioScheduledSourceNode,
   offset: u64,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for ConstantSourceNode {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"ConstantSourceNode"
-  }
 }
 
 fn build_constant(
@@ -1058,20 +995,11 @@ impl ConstantSourceNode {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct OscillatorNode {
   pub base: AudioScheduledSourceNode,
   frequency: u64,
   detune: u64,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for OscillatorNode {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"OscillatorNode"
-  }
 }
 
 fn build_oscillator(
@@ -1217,20 +1145,11 @@ impl OscillatorNode {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct AudioBufferSourceNode {
   pub base: AudioScheduledSourceNode,
   playback_rate: u64,
   detune: u64,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for AudioBufferSourceNode {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"AudioBufferSourceNode"
-  }
 }
 
 fn build_buffer_source(
@@ -1440,16 +1359,9 @@ impl AudioBufferSourceNode {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct PeriodicWave {
   id: u64,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for PeriodicWave {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"PeriodicWave"
-  }
 }
 
 fn wave_id(
@@ -1566,19 +1478,10 @@ impl PeriodicWave {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct BaseAudioContext {
   pub base: EventTarget,
   pub id: u64,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for BaseAudioContext {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    trace_event(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"BaseAudioContext"
-  }
 }
 
 #[op(inherit = EventTarget)]
@@ -2043,18 +1946,9 @@ fn settle_decode(
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct AudioContext {
   pub base: BaseAudioContext,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for AudioContext {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"AudioContext"
-  }
 }
 
 #[op(inherit = BaseAudioContext)]
@@ -2274,16 +2168,9 @@ fn settle_sink(
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct AudioPlaybackStats {
   context: u64,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for AudioPlaybackStats {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"AudioPlaybackStats"
-  }
 }
 
 fn playback_stat(scope: &mut v8::PinScope, id: u64) -> engine::PlaybackNumbers {
@@ -2366,22 +2253,10 @@ impl AudioPlaybackStats {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct OfflineAudioCompletionEvent {
   base: yuzuko_dom::Event,
   rendered: RefCell<v8::TracedReference<v8::Object>>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for OfflineAudioCompletionEvent {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-    if let Ok(rendered) = self.rendered.try_borrow() {
-      visitor.trace(&*rendered);
-    }
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"OfflineAudioCompletionEvent"
-  }
 }
 
 fn completion_buffer<'s>(
@@ -2468,18 +2343,9 @@ pub(crate) fn settle_offline_chunk(
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct OfflineAudioContext {
   pub base: BaseAudioContext,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for OfflineAudioContext {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"OfflineAudioContext"
-  }
 }
 
 #[op(inherit = BaseAudioContext)]
@@ -2662,19 +2528,10 @@ impl OfflineAudioContext {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct AudioWorklet {
   pub base: EventTarget,
   id: u64,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for AudioWorklet {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    trace_event(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"AudioWorklet"
-  }
 }
 
 struct Job {
@@ -2996,18 +2853,9 @@ fn reject_fault(
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct AudioWorkletNode {
   pub base: AudioNode,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for AudioWorkletNode {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"AudioWorkletNode"
-  }
 }
 
 #[op(inherit = AudioNode)]

@@ -15,15 +15,8 @@ pub fn install(scope: &mut v8::PinScope) {
   TextDecoder::install(scope);
 }
 
+#[derive(yuzuko_macros::Collected)]
 pub struct TextEncoder;
-
-unsafe impl v8::cppgc::GarbageCollected for TextEncoder {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"TextEncoder"
-  }
-}
 
 #[op(inspect = ["encoding"])]
 impl TextEncoder {
@@ -104,23 +97,18 @@ impl yuzuko_core::op::ToV8 for EncodeIntoResult {
   }
 }
 
+#[derive(yuzuko_macros::Collected)]
 pub struct TextDecoder {
+  #[trace(skip)]
   encoding: &'static encoding_rs::Encoding,
   fatal: bool,
   ignore_bom: bool,
+  #[trace(skip)]
   decoder: RefCell<encoding_rs::Decoder>,
   /// Bytes the decoder pushed back before a fatal error (`read == 0`).
   pending: RefCell<Vec<u8>>,
   /// The previous `decode()` kept the decoder (`stream: true`).
   do_not_flush: Cell<bool>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for TextDecoder {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"TextDecoder"
-  }
 }
 
 #[op(inspect = ["encoding", "fatal", "ignoreBOM"])]

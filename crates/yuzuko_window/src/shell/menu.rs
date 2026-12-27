@@ -26,16 +26,10 @@ struct Item {
   submenu: Option<Vec<Item>>,
 }
 
+#[derive(yuzuko_macros::Collected)]
 struct Menu {
+  #[trace(skip)]
   items: Vec<Item>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for Menu {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"Menu"
-  }
 }
 
 #[op]

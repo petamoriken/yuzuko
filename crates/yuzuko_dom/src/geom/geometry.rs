@@ -27,19 +27,13 @@ fn js_max(left: f64, right: f64) -> f64 {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
+#[collected(name = "DOMPointReadOnly")]
 pub struct DomPointReadOnly {
   x: Cell<f64>,
   y: Cell<f64>,
   z: Cell<f64>,
   w: Cell<f64>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for DomPointReadOnly {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"DOMPointReadOnly"
-  }
 }
 
 impl DomPointReadOnly {
@@ -146,18 +140,10 @@ impl DomPointReadOnly {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
+#[collected(name = "DOMPoint")]
 pub struct DomPoint {
   base: DomPointReadOnly,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for DomPoint {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"DOMPoint"
-  }
 }
 
 #[op(
@@ -230,19 +216,13 @@ impl DomPoint {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
+#[collected(name = "DOMRectReadOnly")]
 pub struct DomRectReadOnly {
   x: Cell<f64>,
   y: Cell<f64>,
   width: Cell<f64>,
   height: Cell<f64>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for DomRectReadOnly {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"DOMRectReadOnly"
-  }
 }
 
 impl DomRectReadOnly {
@@ -350,18 +330,10 @@ impl DomRectReadOnly {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
+#[collected(name = "DOMRect")]
 pub struct DomRect {
   base: DomRectReadOnly,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for DomRect {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"DOMRect"
-  }
 }
 
 #[op(
@@ -433,24 +405,13 @@ impl DomRect {
   }
 }
 
+#[derive(yuzuko_macros::Collected)]
+#[collected(name = "DOMQuad")]
 pub struct DomQuad {
   p1: v8::TracedReference<v8::Object>,
   p2: v8::TracedReference<v8::Object>,
   p3: v8::TracedReference<v8::Object>,
   p4: v8::TracedReference<v8::Object>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for DomQuad {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    visitor.trace(&self.p1);
-    visitor.trace(&self.p2);
-    visitor.trace(&self.p3);
-    visitor.trace(&self.p4);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"DOMQuad"
-  }
 }
 
 fn traced_point(
@@ -626,15 +587,9 @@ impl DomQuad {
   }
 }
 
+#[derive(yuzuko_macros::Collected)]
+#[collected(name = "DOMRectList")]
 pub struct DomRectList;
-
-unsafe impl v8::cppgc::GarbageCollected for DomRectList {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"DOMRectList"
-  }
-}
 
 #[op(name = "DOMRectList")]
 impl DomRectList {

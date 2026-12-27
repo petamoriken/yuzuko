@@ -322,10 +322,6 @@ pub(crate) fn publish_stream<'s>(
   object
 }
 
-fn trace_event(target: &EventTarget, visitor: &mut v8::cppgc::Visitor) {
-  v8::cppgc::GarbageCollected::trace(target, visitor);
-}
-
 fn track_arc(
   scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
@@ -407,19 +403,11 @@ fn sequence(
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 struct MediaStreamTrack {
   base: EventTarget,
+  #[trace(skip)]
   track: Arc<Track>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for MediaStreamTrack {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    trace_event(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"MediaStreamTrack"
-  }
 }
 
 #[op(inherit = EventTarget)]
@@ -486,19 +474,11 @@ impl MediaStreamTrack {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 struct MediaStream {
   base: EventTarget,
+  #[trace(skip)]
   inner: Arc<StreamInner>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for MediaStream {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    trace_event(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"MediaStream"
-  }
 }
 
 #[op(inherit = EventTarget)]

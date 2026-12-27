@@ -458,18 +458,12 @@ where
 
 macro_rules! extension_object {
   ($name:ident, $cname:literal) => {
+    #[derive(yuzuko_macros::Collected)]
+    #[collected(name = $cname)]
     struct $name {
       // Constant-only extensions never read the canvas id.
       #[allow(dead_code)]
       id: u64,
-    }
-
-    unsafe impl v8::cppgc::GarbageCollected for $name {
-      fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-      fn get_name(&self) -> &'static std::ffi::CStr {
-        $cname
-      }
     }
   };
 }
@@ -731,17 +725,12 @@ impl WebglDrawBuffers {
   }
 }
 
+#[derive(yuzuko_macros::Collected)]
+#[collected(name = "WEBGL_lose_context")]
 struct WebglLoseContext {
   id: u64,
+  #[trace(skip)]
   canvas: v8::Weak<v8::Object>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for WebglLoseContext {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"WEBGL_lose_context"
-  }
 }
 
 #[op(name = "WEBGL_lose_context")]

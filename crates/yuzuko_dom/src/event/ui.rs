@@ -368,17 +368,6 @@ fn window_view(
   Some(traced(scope, global))
 }
 
-fn trace_list(
-  visitor: &mut v8::cppgc::Visitor,
-  slot: &RefCell<Vec<v8::TracedReference<v8::Object>>>,
-) {
-  if let Ok(list) = slot.try_borrow() {
-    for item in list.iter() {
-      visitor.trace(item);
-    }
-  }
-}
-
 fn event_list(
   scope: &mut v8::PinScope,
   slot: &RefCell<Vec<v8::TracedReference<v8::Object>>>,
@@ -403,22 +392,12 @@ fn event_list(
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct UIEvent {
   base: Event,
   view: RefCell<Option<v8::TracedReference<v8::Object>>>,
   detail: Cell<i32>,
   which: Cell<i32>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for UIEvent {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-    yuzuko_core::op::trace_slot(&self.view, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"UIEvent"
-  }
 }
 
 fn ui_from_args(
@@ -500,20 +479,10 @@ impl UIEvent {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct FocusEvent {
   base: UIEvent,
   related: RefCell<Option<v8::TracedReference<v8::Object>>>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for FocusEvent {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-    yuzuko_core::op::trace_slot(&self.related, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"FocusEvent"
-  }
 }
 
 #[op(inherit = UIEvent)]
@@ -557,21 +526,12 @@ struct MouseState {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct MouseEvent {
   base: UIEvent,
+  #[trace(skip)]
   state: RefCell<MouseState>,
   related: RefCell<Option<v8::TracedReference<v8::Object>>>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for MouseEvent {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-    yuzuko_core::op::trace_slot(&self.related, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"MouseEvent"
-  }
 }
 
 impl MouseEvent {
@@ -784,6 +744,7 @@ impl MouseEvent {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct WheelEvent {
   base: MouseEvent,
   delta_x: f64,
@@ -791,16 +752,6 @@ pub struct WheelEvent {
   delta_z: f64,
   delta_mode: u32,
   momentum: bool,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for WheelEvent {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"WheelEvent"
-  }
 }
 
 #[op(inherit = MouseEvent)]
@@ -858,20 +809,10 @@ impl WheelEvent {
 /// A drag event. Host file drags use [`host_drag_event`]. A constructed
 /// event does not start a drag session.
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct DragEvent {
   base: MouseEvent,
   data_transfer: RefCell<Option<v8::TracedReference<v8::Object>>>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for DragEvent {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-    yuzuko_core::op::trace_slot(&self.data_transfer, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"DragEvent"
-  }
 }
 
 #[op(inherit = MouseEvent)]
@@ -939,6 +880,7 @@ pub fn host_drag_event<'s>(
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct KeyboardEvent {
   base: UIEvent,
   key: RefCell<String>,
@@ -950,16 +892,6 @@ pub struct KeyboardEvent {
   char_code: u32,
   key_code: u32,
   which: u32,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for KeyboardEvent {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"KeyboardEvent"
-  }
 }
 
 #[op(inherit = UIEvent)]
@@ -1090,19 +1022,10 @@ impl KeyboardEvent {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct CompositionEvent {
   base: UIEvent,
   data: RefCell<String>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for CompositionEvent {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"CompositionEvent"
-  }
 }
 
 #[op(inherit = UIEvent)]
@@ -1154,21 +1077,12 @@ impl CompositionEvent {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct InputEvent {
   base: UIEvent,
   data: Option<String>,
   is_composing: Cell<bool>,
   input_type: String,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for InputEvent {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"InputEvent"
-  }
 }
 
 fn input_data(
@@ -1233,6 +1147,7 @@ impl InputEvent {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct PointerEvent {
   base: MouseEvent,
   pointer_id: i32,
@@ -1250,18 +1165,6 @@ pub struct PointerEvent {
   persistent_device_id: i32,
   coalesced: RefCell<Vec<v8::TracedReference<v8::Object>>>,
   predicted: RefCell<Vec<v8::TracedReference<v8::Object>>>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for PointerEvent {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-    trace_list(visitor, &self.coalesced);
-    trace_list(visitor, &self.predicted);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"PointerEvent"
-  }
 }
 
 impl PointerEvent {
@@ -1963,6 +1866,7 @@ pub fn dispatch_focus(
 
 /// One contact point in a `TouchEvent`.
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct Touch {
   identifier: i32,
   target: v8::TracedReference<v8::Object>,
@@ -1979,16 +1883,6 @@ pub struct Touch {
   altitude_angle: f64,
   azimuth_angle: f64,
   touch_type: String,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for Touch {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    visitor.trace(&self.target);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"Touch"
-  }
 }
 
 #[op]
@@ -2116,18 +2010,9 @@ impl Touch {
 
 /// Immutable list of `Touch` objects. `new TouchList()` throws.
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct TouchList {
   touches: RefCell<Vec<v8::TracedReference<v8::Object>>>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for TouchList {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    trace_list(visitor, &self.touches);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"TouchList"
-  }
 }
 
 #[op]
@@ -2162,25 +2047,14 @@ fn install_touch_list_iterator(scope: &mut v8::PinScope) {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct TouchEvent {
   base: UIEvent,
   touches: v8::TracedReference<v8::Object>,
   target_touches: v8::TracedReference<v8::Object>,
   changed_touches: v8::TracedReference<v8::Object>,
+  #[trace(skip)]
   modifiers: Modifiers,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for TouchEvent {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-    visitor.trace(&self.touches);
-    visitor.trace(&self.target_touches);
-    visitor.trace(&self.changed_touches);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"TouchEvent"
-  }
 }
 
 #[op(inherit = UIEvent)]

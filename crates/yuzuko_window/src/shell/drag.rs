@@ -134,19 +134,10 @@ fn file_argument<'a>(
 
 /// One entry in a `DataTransfer`. `owner` is that store.
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 struct DataTransferItem {
   owner: v8::TracedReference<v8::Object>,
   id: u64,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for DataTransferItem {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    visitor.trace(&self.owner);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"DataTransferItem"
-  }
 }
 
 #[op]
@@ -256,18 +247,9 @@ fn deliver_string(
 
 /// The live item list of one `DataTransfer`.
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 struct DataTransferItemList {
   owner: v8::TracedReference<v8::Object>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for DataTransferItemList {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    visitor.trace(&self.owner);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"DataTransferItemList"
-  }
 }
 
 #[op]
@@ -472,22 +454,9 @@ fn item_list_enumerate(
 
 /// Snapshot of the files in one `DataTransfer` read.
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 struct FileList {
   files: RefCell<Vec<v8::TracedReference<v8::Object>>>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for FileList {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    if let Ok(files) = self.files.try_borrow() {
-      for file in files.iter() {
-        visitor.trace(file);
-      }
-    }
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"FileList"
-  }
 }
 
 #[op]

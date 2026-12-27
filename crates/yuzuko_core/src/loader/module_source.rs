@@ -17,16 +17,9 @@ use crate::op::{OpError, host_ref, wrap_instance};
 
 const TAG: u32 = 23;
 
+#[derive(yuzuko_macros::Collected)]
 pub struct ModuleSource {
   url: String,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for ModuleSource {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"ModuleSource"
-  }
 }
 
 #[op]

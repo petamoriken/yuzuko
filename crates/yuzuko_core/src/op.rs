@@ -709,15 +709,9 @@ impl<T> HostRef<T> {
 /// Same alignment as every `HostObject`, so unwrapping with this type still
 /// points at the real wrapper. Only the shared `type_id` prefix is read.
 #[repr(C, align(16))]
+#[derive(yuzuko_macros::Collected)]
+#[collected(name = "Host")]
 struct Marker;
-
-unsafe impl v8::cppgc::GarbageCollected for Marker {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"Host"
-  }
-}
 
 const _: () = {
   assert!(std::mem::offset_of!(HostObject<Marker>, value) == HOST_VALUE_OFFSET);

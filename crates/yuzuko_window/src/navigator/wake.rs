@@ -102,15 +102,8 @@ fn release_hold() {
   });
 }
 
+#[derive(yuzuko_macros::Collected)]
 struct WakeLock;
-
-unsafe impl v8::cppgc::GarbageCollected for WakeLock {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"WakeLock"
-  }
-}
 
 #[op]
 impl WakeLock {
@@ -198,19 +191,10 @@ fn granted(scope: &mut v8::PinScope, epoch: u64, hold: Option<platform::Hold>) {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 struct WakeLockSentinel {
   base: EventTarget,
   released: Cell<bool>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for WakeLockSentinel {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"WakeLockSentinel"
-  }
 }
 
 #[op(inherit = EventTarget)]

@@ -17,6 +17,7 @@ use yuzuko_winter::buffer_source;
 
 use crate::classes::{VideoFrame, detach_transfer_list};
 
+#[derive(yuzuko_macros::Collected)]
 pub struct ImageDecoder {
   mime: String,
   to_srgb: bool,
@@ -31,18 +32,24 @@ pub struct ImageDecoder {
   settled: Cell<bool>,
   generation: Cell<u64>,
   bytes: RefCell<Vec<u8>>,
+  #[trace(skip)]
   album: RefCell<Option<Album>>,
   /// `-1` when no track is selected.
   selected_index: Cell<i32>,
+  #[trace(skip)]
   error_name: RefCell<Option<&'static str>>,
   error_message: RefCell<Option<String>>,
   completed: RefCell<Option<v8::TracedReference<v8::Promise>>>,
   tracks_ready: RefCell<Option<v8::TracedReference<v8::Promise>>>,
   tracks: RefCell<Option<v8::TracedReference<v8::Object>>>,
   track_objects: RefCell<Vec<v8::TracedReference<v8::Object>>>,
+  #[trace(skip)]
   completed_resolver: RefCell<Option<v8::Global<v8::PromiseResolver>>>,
+  #[trace(skip)]
   tracks_resolver: RefCell<Option<v8::Global<v8::PromiseResolver>>>,
+  #[trace(skip)]
   waiters: RefCell<Vec<Waiter>>,
+  #[trace(skip)]
   stream: RefCell<Option<v8::Global<v8::Object>>>,
   self_object: RefCell<Option<v8::TracedReference<v8::Object>>>,
 }
@@ -64,51 +71,15 @@ struct Sequence {
   repetition: f64,
 }
 
-unsafe impl v8::cppgc::GarbageCollected for ImageDecoder {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    yuzuko_core::op::trace_slot(&self.completed, visitor);
-    yuzuko_core::op::trace_slot(&self.tracks_ready, visitor);
-    yuzuko_core::op::trace_slot(&self.tracks, visitor);
-    if let Ok(tracks) = self.track_objects.try_borrow() {
-      for track in tracks.iter() {
-        visitor.trace(track);
-      }
-    }
-    yuzuko_core::op::trace_slot(&self.self_object, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"ImageDecoder"
-  }
-}
-
+#[derive(yuzuko_macros::Collected)]
 pub struct ImageTrackList {
   decoder: v8::TracedReference<v8::Object>,
 }
 
-unsafe impl v8::cppgc::GarbageCollected for ImageTrackList {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    visitor.trace(&self.decoder);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"ImageTrackList"
-  }
-}
-
+#[derive(yuzuko_macros::Collected)]
 pub struct ImageTrack {
   decoder: v8::TracedReference<v8::Object>,
   index: u32,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for ImageTrack {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    visitor.trace(&self.decoder);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"ImageTrack"
-  }
 }
 
 #[op]

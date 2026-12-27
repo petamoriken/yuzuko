@@ -382,6 +382,7 @@ fn poke_owner() {
   yuzuko_core::poke_agent(owner);
 }
 
+#[derive(yuzuko_macros::Trace)]
 struct Frame {
   id: i32,
   callback: v8::TracedReference<v8::Function>,
@@ -389,6 +390,7 @@ struct Frame {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct Window {
   pub base: EventTarget,
   id: u64,
@@ -407,6 +409,7 @@ pub struct Window {
   /// can observe a change, so an unobserved list is collected.
   queries: RefCell<Vec<crate::media::WindowList>>,
   query_prune_at: Cell<usize>,
+  #[trace(skip)]
   pointers: PointerState,
   closing: Cell<bool>,
   ime: Cell<bool>,
@@ -427,38 +430,6 @@ pub struct Window {
   max_height: Cell<Option<f64>>,
   transparent: Cell<bool>,
   positioned: Cell<bool>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for Window {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-    if let Ok(surface) = self.surface.try_borrow()
-      && let Some(surface) = surface.as_ref()
-    {
-      visitor.trace(surface);
-    }
-    if let Ok(screen) = self.screen_object.try_borrow()
-      && let Some(screen) = screen.as_ref()
-    {
-      visitor.trace(screen);
-    }
-    if let Ok(frames) = self.frames.try_borrow() {
-      for frame in frames.iter() {
-        visitor.trace(&frame.callback);
-      }
-    }
-    if let Ok(queries) = self.queries.try_borrow() {
-      for list in queries.iter() {
-        if list.observed.any() {
-          visitor.trace(&list.reference);
-        }
-      }
-    }
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"Window"
-  }
 }
 
 fn disarm_window(owner: &Option<String>) -> bool {
@@ -2020,6 +1991,7 @@ fn surface_object<'s>(
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct WindowSurface {
   pub base: EventTarget,
   canvas: OffscreenCanvas,
@@ -2030,23 +2002,6 @@ pub struct WindowSurface {
   transferred: Cell<bool>,
   #[cfg(feature = "accessibility")]
   accessible_root: RefCell<Option<v8::TracedReference<v8::Object>>>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for WindowSurface {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-    v8::cppgc::GarbageCollected::trace(&self.canvas, visitor);
-    #[cfg(feature = "accessibility")]
-    if let Ok(root) = self.accessible_root.try_borrow()
-      && let Some(root) = root.as_ref()
-    {
-      visitor.trace(root);
-    }
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"WindowSurface"
-  }
 }
 
 impl WindowSurface {

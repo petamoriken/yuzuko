@@ -83,17 +83,10 @@ fn remember(
   });
 }
 
+#[derive(yuzuko_macros::Collected)]
 pub(crate) struct ComputedAccessibleNode {
   window: u64,
   id: u64,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for ComputedAccessibleNode {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"ComputedAccessibleNode"
-  }
 }
 
 impl ComputedAccessibleNode {

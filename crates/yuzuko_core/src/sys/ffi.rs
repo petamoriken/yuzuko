@@ -137,18 +137,12 @@ impl Drop for Loaded {
   }
 }
 
+#[derive(yuzuko_macros::Collected)]
 pub struct Library {
   id: u64,
   alive: Cell<bool>,
+  #[trace(skip)]
   symbols: v8::Global<v8::Object>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for Library {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"Library"
-  }
 }
 
 impl Drop for Library {

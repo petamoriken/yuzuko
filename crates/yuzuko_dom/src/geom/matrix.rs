@@ -41,17 +41,11 @@ impl Default for Matrix {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
+#[collected(name = "DOMMatrixReadOnly")]
 pub struct DomMatrixReadOnly {
   value: Cell<Mat4>,
   is_2d: Cell<bool>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for DomMatrixReadOnly {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"DOMMatrixReadOnly"
-  }
 }
 
 impl DomMatrixReadOnly {
@@ -87,18 +81,10 @@ impl DomMatrixReadOnly {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
+#[collected(name = "DOMMatrix")]
 pub struct DomMatrix {
   base: DomMatrixReadOnly,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for DomMatrix {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"DOMMatrix"
-  }
 }
 
 impl DomMatrix {

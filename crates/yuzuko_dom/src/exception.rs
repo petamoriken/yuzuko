@@ -6,18 +6,11 @@ use yuzuko_macros::op;
 
 use crate::util::key;
 
+#[derive(yuzuko_macros::Collected)]
 pub struct DOMException {
   message: String,
   name: String,
   code: u16,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for DOMException {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"DOMException"
-  }
 }
 
 #[op(name = "DOMException")]
@@ -104,16 +97,9 @@ pub(crate) fn install(scope: &mut v8::PinScope) {
   );
 }
 
+#[derive(yuzuko_macros::Collected)]
 pub struct QuotaExceededError {
   message: String,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for QuotaExceededError {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"QuotaExceededError"
-  }
 }
 
 #[op(name = "QuotaExceededError")]

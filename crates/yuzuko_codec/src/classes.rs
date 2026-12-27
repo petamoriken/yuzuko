@@ -32,18 +32,12 @@ struct ChunkParts {
   data: ByteStore,
 }
 
+#[derive(yuzuko_macros::Collected)]
 pub struct VideoFrame {
+  #[trace(skip)]
   body: RefCell<Option<Arc<FrameData>>>,
   timestamp: Cell<f64>,
   duration: Cell<Option<f64>>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for VideoFrame {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"VideoFrame"
-  }
 }
 
 impl VideoFrame {
@@ -269,19 +263,12 @@ pub(crate) const COLOR_TRANSFER: &[&str] =
 pub(crate) const COLOR_MATRIX: &[&str] =
   &["rgb", "bt709", "bt470bg", "smpte170m", "bt2020-ncl"];
 
+#[derive(yuzuko_macros::Collected)]
 pub(crate) struct VideoColorSpace {
   primaries: Option<String>,
   transfer: Option<String>,
   matrix: Option<String>,
   full_range: Option<bool>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for VideoColorSpace {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"VideoColorSpace"
-  }
 }
 
 impl VideoColorSpace {
@@ -418,19 +405,15 @@ fn put_color_string(
 /// `EncodedVideoChunk` and `EncodedAudioChunk` have the same members.
 macro_rules! encoded_chunk {
   ($name:ident, $class:literal) => {
+    #[derive(yuzuko_macros::Collected)]
+    #[collected(name = $class)]
     pub struct $name {
       key: bool,
       timestamp: i64,
+      #[trace(skip)]
       duration: Option<f64>,
+      #[trace(skip)]
       data: ByteStore,
-    }
-
-    unsafe impl v8::cppgc::GarbageCollected for $name {
-      fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-      fn get_name(&self) -> &'static std::ffi::CStr {
-        $class
-      }
     }
 
     #[op]
@@ -518,6 +501,7 @@ pub(crate) struct QueuedVideoChunk {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct VideoDecoder {
   base: EventTarget,
   core: DecoderCore<Self>,
@@ -531,17 +515,6 @@ pub struct VideoDecoder {
   rotation: Cell<u16>,
   /// `VideoDecoderConfig.flip`, applied after `rotation`.
   flip: Cell<bool>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for VideoDecoder {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-    self.core.trace(visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"VideoDecoder"
-  }
 }
 
 /// The job that finishes opening a video decoder on its worker.
@@ -800,17 +773,11 @@ impl Decoder for VideoDecoder {
   }
 }
 
+#[derive(yuzuko_macros::Collected)]
 pub struct AudioData {
+  #[trace(skip)]
   body: RefCell<Option<crate::audio::samples::AudioSamples>>,
   timestamp: Cell<f64>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for AudioData {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"AudioData"
-  }
 }
 
 impl AudioData {
@@ -1005,20 +972,10 @@ pub(crate) enum AudioChange {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct AudioDecoder {
   base: EventTarget,
   core: DecoderCore<Self>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for AudioDecoder {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-    self.core.trace(visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"AudioDecoder"
-  }
 }
 
 #[op(inherit = EventTarget)]

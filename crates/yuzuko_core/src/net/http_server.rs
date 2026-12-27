@@ -1118,16 +1118,11 @@ fn write_some(
   Pace::Ready(Ok(()))
 }
 
+#[derive(yuzuko_macros::Collected)]
+#[collected(name = "HttpServer")]
 pub struct Server {
+  #[trace(skip)]
   shared: Arc<ServerShared>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for Server {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"HttpServer"
-  }
 }
 
 impl Drop for Server {
@@ -1136,16 +1131,11 @@ impl Drop for Server {
   }
 }
 
+#[derive(yuzuko_macros::Collected)]
+#[collected(name = "HttpRequest")]
 pub struct Request {
+  #[trace(skip)]
   shared: Arc<RequestShared>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for Request {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"HttpRequest"
-  }
 }
 
 impl Drop for Request {

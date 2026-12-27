@@ -141,27 +141,13 @@ pub(crate) fn clear() {
   });
 }
 
+#[derive(yuzuko_macros::Collected)]
 pub struct CacheStorage;
 
-unsafe impl v8::cppgc::GarbageCollected for CacheStorage {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"CacheStorage"
-  }
-}
-
+#[derive(yuzuko_macros::Collected)]
 pub struct Cache {
   name: String,
   generation: u64,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for Cache {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"Cache"
-  }
 }
 
 #[op(name = "CacheStorage")]

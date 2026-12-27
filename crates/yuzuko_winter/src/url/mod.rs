@@ -14,23 +14,12 @@ use yuzuko_macros::op;
 
 use crate::util::iterator_result;
 
+#[derive(yuzuko_macros::Collected)]
+#[collected(name = "URL")]
 pub struct Url {
+  #[trace(skip)]
   shared: Rc<RefCell<url::Url>>,
   params: RefCell<Option<v8::TracedReference<v8::Object>>>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for Url {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    if let Ok(params) = self.params.try_borrow()
-      && let Some(params) = params.as_ref()
-    {
-      visitor.trace(params);
-    }
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"URL"
-  }
 }
 
 impl Url {
@@ -248,19 +237,14 @@ impl Url {
   }
 }
 
+#[derive(yuzuko_macros::Collected)]
+#[collected(name = "URLSearchParams")]
 pub struct UrlSearchParams {
   pairs: RefCell<Vec<(String, String)>>,
   /// The query `pairs` was parsed from, when `shared` is present.
   parsed: RefCell<Option<String>>,
+  #[trace(skip)]
   shared: Option<Rc<RefCell<url::Url>>>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for UrlSearchParams {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"URLSearchParams"
-  }
 }
 
 #[op(name = "URLSearchParams")]
@@ -732,20 +716,13 @@ enum IterKind {
   Values,
 }
 
+#[derive(yuzuko_macros::Collected)]
+#[collected(name = "URLSearchParams Iterator")]
 struct SearchIter {
   target: v8::TracedReference<v8::Object>,
   index: Cell<usize>,
+  #[trace(skip)]
   kind: IterKind,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for SearchIter {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    visitor.trace(&self.target);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"URLSearchParams Iterator"
-  }
 }
 
 #[op(name = "URLSearchParams Iterator")]

@@ -17,20 +17,16 @@ use super::settle;
 use super::value;
 use crate::op::{Js, OpError};
 
+#[derive(yuzuko_macros::Collected)]
 pub struct FsFile {
+  #[trace(skip)]
   inner: Arc<Mutex<Option<File>>>,
   /// Orders reads, writes, and seeks. Those calls share a kernel offset, and
   /// `close` does not take this mutex.
+  #[trace(skip)]
   order: Arc<Mutex<()>>,
+  #[trace(skip)]
   terminal: Mutex<io::TerminalState>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for FsFile {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"FsFile"
-  }
 }
 
 impl FsFile {

@@ -37,22 +37,12 @@ impl Default for Requested {
 
 macro_rules! context_type {
   ($name:ident, $cname:literal) => {
+    #[derive(yuzuko_macros::Collected)]
+    #[collected(name = $cname)]
     pub(crate) struct $name {
       id: u64,
       canvas: RefCell<v8::TracedReference<v8::Object>>,
       lost_reported: Cell<bool>,
-    }
-
-    unsafe impl v8::cppgc::GarbageCollected for $name {
-      fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-        if let Ok(canvas) = self.canvas.try_borrow() {
-          visitor.trace(&*canvas);
-        }
-      }
-
-      fn get_name(&self) -> &'static std::ffi::CStr {
-        $cname
-      }
     }
 
     impl $name {

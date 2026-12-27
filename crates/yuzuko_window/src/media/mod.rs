@@ -869,10 +869,12 @@ impl<'a> Parser<'a> {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 struct MediaQueryList {
   base: EventTarget,
   window_id: u64,
   media: RefCell<String>,
+  #[trace(skip)]
   query: Query,
   matches: Cell<bool>,
   legacy: Rc<RefCell<Vec<v8::TracedReference<v8::Function>>>>,
@@ -922,21 +924,6 @@ impl Observed {
         .legacy
         .try_borrow()
         .map_or(true, |legacy| !legacy.is_empty())
-  }
-}
-
-unsafe impl v8::cppgc::GarbageCollected for MediaQueryList {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-    if let Ok(legacy) = self.legacy.try_borrow() {
-      for callback in legacy.iter() {
-        visitor.trace(callback);
-      }
-    }
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"MediaQueryList"
   }
 }
 
@@ -993,20 +980,11 @@ impl MediaQueryList {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 struct MediaQueryListEvent {
   base: Event,
   matches: Cell<bool>,
   media: RefCell<String>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for MediaQueryListEvent {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"MediaQueryListEvent"
-  }
 }
 
 #[op(inherit = Event)]
@@ -1042,6 +1020,14 @@ pub(crate) struct WindowList {
   pub(crate) id: u64,
   pub(crate) reference: v8::TracedReference<v8::Object>,
   pub(crate) observed: Observed,
+}
+
+impl yuzuko_core::trace::Trace for WindowList {
+  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
+    if self.observed.any() {
+      visitor.trace(&self.reference);
+    }
+  }
 }
 
 pub fn open<'s>(

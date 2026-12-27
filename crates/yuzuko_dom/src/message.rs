@@ -794,19 +794,10 @@ fn moved_port(scope: &mut v8::PinScope, old_id: u64) -> Result<u64, ()> {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct MessagePort {
   base: EventTarget,
   id: u64,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for MessagePort {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"MessagePort"
-  }
 }
 
 #[op(
@@ -945,20 +936,10 @@ impl MessagePort {
   }
 }
 
+#[derive(yuzuko_macros::Collected)]
 pub struct MessageChannel {
   port1: v8::TracedReference<v8::Object>,
   port2: v8::TracedReference<v8::Object>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for MessageChannel {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    visitor.trace(&self.port1);
-    visitor.trace(&self.port2);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"MessageChannel"
-  }
 }
 
 #[op(inspect = ["port1", "port2"])]
@@ -984,6 +965,7 @@ impl MessageChannel {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct MessageEvent {
   base: Event,
   data: RefCell<Option<v8::TracedReference<v8::Value>>>,
@@ -995,25 +977,6 @@ pub struct MessageEvent {
   /// `MessagePort` or the main realm from `initMessageEvent`.
   /// Constructed and posted events stay null.
   source: RefCell<Option<v8::TracedReference<v8::Object>>>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for MessageEvent {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-    if let Ok(ports) = self.ports.try_borrow() {
-      visitor.trace(&*ports);
-    }
-    if let Ok(data) = self.data.try_borrow() {
-      visitor.trace(&*data);
-    }
-    if let Ok(source) = self.source.try_borrow() {
-      visitor.trace(&*source);
-    }
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"MessageEvent"
-  }
 }
 
 #[op(

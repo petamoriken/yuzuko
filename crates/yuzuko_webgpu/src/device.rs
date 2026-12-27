@@ -19,18 +19,10 @@ use crate::label::ObjectLabel;
 use crate::resource::{self, GpuBuffer, GpuTexture};
 use crate::state::{self, Handle};
 
+#[derive(yuzuko_macros::Collected)]
+#[collected(name = "GPU")]
 pub struct Gpu {
   language_features: RefCell<Option<v8::TracedReference<v8::Object>>>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for Gpu {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    yuzuko_core::op::trace_slot(&self.language_features, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"GPU"
-  }
 }
 
 impl Gpu {
@@ -90,25 +82,16 @@ enum FeatureLevel {
   Compatibility,
 }
 
+#[derive(yuzuko_macros::Collected)]
+#[collected(name = "GPUAdapter")]
 pub struct GpuAdapter {
+  #[trace(skip)]
   feature_level: FeatureLevel,
   features: RefCell<Option<v8::TracedReference<v8::Object>>>,
   limits: RefCell<Option<v8::TracedReference<v8::Object>>>,
   info: RefCell<Option<v8::TracedReference<v8::Object>>>,
   /// Set after `requestDevice` resolves. A rejection leaves it clear.
   consumed: Cell<bool>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for GpuAdapter {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    yuzuko_core::op::trace_slot(&self.features, visitor);
-    yuzuko_core::op::trace_slot(&self.limits, visitor);
-    yuzuko_core::op::trace_slot(&self.info, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"GPUAdapter"
-  }
 }
 
 impl GpuAdapter {
@@ -195,20 +178,13 @@ impl GpuAdapter {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
+#[collected(name = "GPUDevice")]
 pub struct GpuDevice {
   base: EventTarget,
   id: u64,
+  #[trace(skip)]
   label: ObjectLabel,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for GpuDevice {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"GPUDevice"
-  }
 }
 
 impl GpuDevice {
@@ -492,17 +468,12 @@ impl GpuDevice {
   }
 }
 
+#[derive(yuzuko_macros::Collected)]
+#[collected(name = "GPUQueue")]
 pub struct GpuQueue {
   device_id: u64,
+  #[trace(skip)]
   label: ObjectLabel,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for GpuQueue {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"GPUQueue"
-  }
 }
 
 #[op(name = "GPUQueue")]
@@ -711,16 +682,10 @@ impl GpuQueue {
   }
 }
 
+#[derive(yuzuko_macros::Collected)]
+#[collected(name = "GPUValidationError")]
 pub struct GpuValidationError {
   message: String,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for GpuValidationError {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"GPUValidationError"
-  }
 }
 
 #[op(name = "GPUValidationError")]
@@ -736,16 +701,10 @@ impl GpuValidationError {
   }
 }
 
+#[derive(yuzuko_macros::Collected)]
+#[collected(name = "GPUOutOfMemoryError")]
 pub struct GpuOutOfMemoryError {
   message: String,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for GpuOutOfMemoryError {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"GPUOutOfMemoryError"
-  }
 }
 
 #[op(name = "GPUOutOfMemoryError")]
@@ -761,16 +720,10 @@ impl GpuOutOfMemoryError {
   }
 }
 
+#[derive(yuzuko_macros::Collected)]
+#[collected(name = "GPUInternalError")]
 pub struct GpuInternalError {
   message: String,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for GpuInternalError {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"GPUInternalError"
-  }
 }
 
 #[op(name = "GPUInternalError")]
@@ -787,20 +740,11 @@ impl GpuInternalError {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
+#[collected(name = "GPUUncapturedErrorEvent")]
 pub struct GpuUncapturedErrorEvent {
   base: Event,
   error: v8::TracedReference<v8::Object>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for GpuUncapturedErrorEvent {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-    visitor.trace(&self.error);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"GPUUncapturedErrorEvent"
-  }
 }
 
 #[op(name = "GPUUncapturedErrorEvent", inherit = Event)]

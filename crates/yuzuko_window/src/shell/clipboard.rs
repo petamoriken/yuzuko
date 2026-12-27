@@ -336,17 +336,11 @@ struct Representation {
   part: Part,
 }
 
+#[derive(yuzuko_macros::Collected)]
 struct ClipboardItem {
+  #[trace(skip)]
   parts: RefCell<Vec<Representation>>,
   style: String,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for ClipboardItem {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"ClipboardItem"
-  }
 }
 
 #[op]
@@ -440,6 +434,7 @@ impl ClipboardItem {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 struct Clipboard {
   base: EventTarget,
 }
@@ -449,16 +444,6 @@ impl Clipboard {
     Self {
       base: EventTarget::new(),
     }
-  }
-}
-
-unsafe impl v8::cppgc::GarbageCollected for Clipboard {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"Clipboard"
   }
 }
 
@@ -675,6 +660,16 @@ enum ItemBody {
   File(Option<v8::TracedReference<v8::Object>>),
 }
 
+impl yuzuko_core::trace::Trace for ItemBody {
+  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
+    match self {
+      ItemBody::File(file) => file.trace(visitor),
+      ItemBody::Text(_) => {}
+    }
+  }
+}
+
+#[derive(yuzuko_macros::Trace)]
 struct StoreItem {
   id: u64,
   type_: String,
@@ -685,6 +680,7 @@ struct StoreItem {
 ///
 /// Read/write accepts `setData`, `clearData`, and item changes. Read-only
 /// and protected ignore them. `setDragImage` is not implemented.
+#[derive(yuzuko_macros::Collected)]
 pub(crate) struct DataTransfer {
   items: RefCell<Vec<StoreItem>>,
   mode: Cell<StoreMode>,
@@ -974,33 +970,6 @@ impl DataTransfer {
   }
 }
 
-unsafe impl v8::cppgc::GarbageCollected for DataTransfer {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    if let Ok(types) = self.types.try_borrow() {
-      visitor.trace(&*types);
-    }
-    if let Ok(items) = self.items.try_borrow() {
-      for item in items.iter() {
-        if let ItemBody::File(Some(reference)) = &item.body {
-          visitor.trace(reference);
-        }
-      }
-    }
-    if let Ok(list) = self.item_list.try_borrow() {
-      visitor.trace(&*list);
-    }
-    if let Ok(wrappers) = self.wrappers.try_borrow() {
-      for (_, reference) in wrappers.iter() {
-        visitor.trace(reference);
-      }
-    }
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"DataTransfer"
-  }
-}
-
 #[op]
 impl DataTransfer {
   #[constructor]
@@ -1159,22 +1128,10 @@ fn first_uri(list: &str) -> String {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 struct ClipboardEvent {
   base: Event,
   clipboard_data: RefCell<Option<v8::TracedReference<v8::Object>>>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for ClipboardEvent {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-    if let Ok(data) = self.clipboard_data.try_borrow() {
-      visitor.trace(&*data);
-    }
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"ClipboardEvent"
-  }
 }
 
 #[op(inherit = Event)]
@@ -1397,20 +1354,12 @@ impl ChangeId {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 struct ClipboardChangeEvent {
   base: Event,
   types: RefCell<Vec<String>>,
+  #[trace(skip)]
   change_id: ChangeId,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for ClipboardChangeEvent {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"ClipboardChangeEvent"
-  }
 }
 
 #[op(inherit = Event)]

@@ -672,7 +672,9 @@ fn read_file(
   Ok(bytes::Bytes::from(buf))
 }
 
+#[derive(yuzuko_macros::Collected)]
 pub struct Blob {
+  #[trace(skip)]
   source: BlobSource,
   /// `Blob.type`. A script constructor stores the File API spelling. A
   /// response blob stores the MIME serialization.
@@ -799,14 +801,6 @@ pub fn blob_body(
   Some((blob.source.clone(), blob.wire_type.clone()))
 }
 
-unsafe impl v8::cppgc::GarbageCollected for Blob {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"Blob"
-  }
-}
-
 #[op(inspect = ["size", "type"])]
 impl Blob {
   #[constructor]
@@ -889,20 +883,11 @@ impl Blob {
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct File {
   base: Blob,
   name: String,
   last_modified: f64,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for File {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"File"
-  }
 }
 
 #[op(

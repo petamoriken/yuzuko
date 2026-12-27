@@ -9,31 +9,12 @@ use yuzuko_macros::op;
 use super::forest::{self, Author};
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub(crate) struct AccessibleNode {
   pub base: EventTarget,
   id: u64,
   parent: RefCell<Option<v8::TracedReference<v8::Object>>>,
   children: RefCell<Vec<v8::TracedReference<v8::Object>>>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for AccessibleNode {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-    if let Ok(parent) = self.parent.try_borrow()
-      && let Some(parent) = parent.as_ref()
-    {
-      visitor.trace(parent);
-    }
-    if let Ok(children) = self.children.try_borrow() {
-      for child in children.iter() {
-        visitor.trace(child);
-      }
-    }
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"AccessibleNode"
-  }
 }
 
 impl AccessibleNode {

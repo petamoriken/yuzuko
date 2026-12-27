@@ -14,26 +14,13 @@ use crate::event::dispatch_progress;
 use crate::event::target::EventTarget;
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct XMLHttpRequest {
   base: EventTarget,
+  #[trace(skip)]
   inner: RefCell<XhrState>,
   /// The object `response` returned, and the `send` it came from.
   response: RefCell<Option<(u64, v8::TracedReference<v8::Value>)>>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for XMLHttpRequest {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-    if let Ok(response) = self.response.try_borrow()
-      && let Some((_, value)) = response.as_ref()
-    {
-      visitor.trace(value);
-    }
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"XMLHttpRequest"
-  }
 }
 
 #[op(inherit = EventTarget)]

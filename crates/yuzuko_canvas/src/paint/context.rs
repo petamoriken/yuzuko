@@ -49,21 +49,11 @@ use crate::text;
 /// limit for stroked text, whose outlines are built only at paint time.
 const GLYPH_OUTLINE_EMS: f64 = 16.0;
 
+#[derive(yuzuko_macros::Collected)]
+#[collected(name = "OffscreenCanvasRenderingContext2D")]
 pub struct Context2D {
   id: u64,
   canvas: RefCell<v8::TracedReference<v8::Object>>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for Context2D {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    if let Ok(canvas) = self.canvas.try_borrow() {
-      visitor.trace(&*canvas);
-    }
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"OffscreenCanvasRenderingContext2D"
-  }
 }
 
 impl Context2D {

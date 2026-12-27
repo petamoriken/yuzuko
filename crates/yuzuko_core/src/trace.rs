@@ -58,6 +58,12 @@ impl<T: Trace> Trace for RefCell<T> {
   }
 }
 
+impl<T: Trace> Trace for std::rc::Rc<T> {
+  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
+    (**self).trace(visitor);
+  }
+}
+
 impl<T: Trace> Trace for Vec<T> {
   fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
     for value in self {
@@ -82,14 +88,15 @@ impl<K, V: Trace, S> Trace for HashMap<K, V, S> {
   }
 }
 
+/// A `Copy` value is not a handle.
+impl<T: Copy> Trace for Cell<T> {
+  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
+}
+
 macro_rules! untraced {
   ($($type:ty),* $(,)?) => {
     $(
       impl Trace for $type {
-        fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
-      }
-
-      impl Trace for Cell<$type> {
         fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
       }
     )*
@@ -98,8 +105,12 @@ macro_rules! untraced {
 
 untraced!(
   bool, char, u8, u16, u32, u64, usize, i8, i16, i32, i64, isize, f32, f64,
+  String,
 );
 
-impl Trace for String {
-  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
+impl<A: Trace, B: Trace> Trace for (A, B) {
+  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
+    self.0.trace(visitor);
+    self.1.trace(visitor);
+  }
 }

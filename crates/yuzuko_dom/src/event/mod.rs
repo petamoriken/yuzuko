@@ -13,6 +13,7 @@ use yuzuko_macros::op;
 
 use crate::util::{self, key};
 
+#[derive(yuzuko_macros::Collected)]
 pub struct Event {
   type_name: RefCell<String>,
   bubbles: Cell<bool>,
@@ -30,26 +31,6 @@ pub struct Event {
   immediate: Cell<bool>,
   dispatching: Cell<bool>,
   passive: Cell<bool>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for Event {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    if let Ok(target) = self.target.try_borrow() {
-      visitor.trace(&*target);
-    }
-    if let Ok(current) = self.current.try_borrow() {
-      visitor.trace(&*current);
-    }
-    if let Ok(path) = self.path.try_borrow() {
-      for object in path.iter() {
-        visitor.trace(object);
-      }
-    }
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"Event"
-  }
 }
 
 impl Event {
@@ -544,22 +525,10 @@ pub(crate) fn was_prevented(
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct CustomEvent {
   base: Event,
   detail: RefCell<Option<v8::TracedReference<v8::Value>>>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for CustomEvent {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-    if let Ok(detail) = self.detail.try_borrow() {
-      visitor.trace(&*detail);
-    }
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"CustomEvent"
-  }
 }
 
 #[op(inherit = Event, inspect_after = ["detail"])]
@@ -634,6 +603,7 @@ fn custom_detail(
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct ErrorEvent {
   base: Event,
   message: String,
@@ -641,19 +611,6 @@ pub struct ErrorEvent {
   lineno: f64,
   colno: f64,
   error: RefCell<Option<v8::TracedReference<v8::Value>>>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for ErrorEvent {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-    if let Ok(error) = self.error.try_borrow() {
-      visitor.trace(&*error);
-    }
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"ErrorEvent"
-  }
 }
 
 impl ErrorEvent {
@@ -804,26 +761,11 @@ pub(crate) fn error_fields(
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct PromiseRejectionEvent {
   base: Event,
   promise: RefCell<Option<v8::TracedReference<v8::Value>>>,
   reason: RefCell<Option<v8::TracedReference<v8::Value>>>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for PromiseRejectionEvent {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-    if let Ok(promise) = self.promise.try_borrow() {
-      visitor.trace(&*promise);
-    }
-    if let Ok(reason) = self.reason.try_borrow() {
-      visitor.trace(&*reason);
-    }
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"PromiseRejectionEvent"
-  }
 }
 
 impl PromiseRejectionEvent {
@@ -919,21 +861,12 @@ pub fn dispatch_custom_on_path(
 }
 
 #[repr(C)]
+#[derive(yuzuko_macros::Collected)]
 pub struct ProgressEvent {
   base: Event,
   length_computable: bool,
   loaded: f64,
   total: f64,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for ProgressEvent {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    v8::cppgc::GarbageCollected::trace(&self.base, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"ProgressEvent"
-  }
 }
 
 #[op(inherit = Event, inspect_after = ["lengthComputable", "loaded", "total"])]
