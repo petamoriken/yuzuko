@@ -52,7 +52,9 @@ pub(super) fn clear() {
 }
 
 pub(super) fn bind_set(scope: &mut v8::PinScope, set: v8::Local<v8::Object>) {
-  let resolver = v8::PromiseResolver::new(scope).unwrap();
+  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::PromiseResolver::new(scope)
+  });
   let promise = resolver.get_promise(scope);
   resolver.resolve(scope, set.into());
   BOOK.with(|slot| {
@@ -66,7 +68,9 @@ pub(super) fn bind_set(scope: &mut v8::PinScope, set: v8::Local<v8::Object>) {
 pub(super) fn ready(scope: &mut v8::PinScope) -> Js {
   let stored = BOOK.with(|slot| slot.borrow().ready.clone());
   let Some(stored) = stored else {
-    let resolver = v8::PromiseResolver::new(scope).unwrap();
+    let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
+      v8::PromiseResolver::new(scope)
+    });
     let promise = resolver.get_promise(scope);
     resolver.resolve(scope, v8::undefined(scope).into());
     return Js::new(scope, promise);
@@ -96,7 +100,9 @@ pub(super) fn load(
   font: String,
   text: Option<String>,
 ) -> Js {
-  let resolver = v8::PromiseResolver::new(scope).unwrap();
+  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::PromiseResolver::new(scope)
+  });
   let promise = resolver.get_promise(scope);
   let id = NEXT_LOAD.fetch_add(1, Ordering::Relaxed);
   LOAD_JOBS.with(|slot| {
@@ -233,7 +239,9 @@ pub(super) fn switch_to_loaded(scope: &mut v8::PinScope) {
 fn switch_to_loading(scope: &mut v8::PinScope) {
   let pending = BOOK.with(|slot| slot.borrow().ready_pending);
   if !pending {
-    let resolver = v8::PromiseResolver::new(scope).unwrap();
+    let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
+      v8::PromiseResolver::new(scope)
+    });
     let promise = resolver.get_promise(scope);
     BOOK.with(|slot| {
       let mut book = slot.borrow_mut();

@@ -465,7 +465,9 @@ fn header_iterator(
     )
   };
   let symbol = v8::Symbol::get_iterator(scope);
-  let function = v8::Function::new(scope, iterate_header_self).unwrap();
+  let function = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::Function::new(scope, iterate_header_self)
+  });
   let _ = iter.create_data_property(scope, symbol.into(), function.into());
   Js::new(scope, iter)
 }
@@ -1084,7 +1086,9 @@ impl Response {
       && self.body.borrow().is_none();
     if null_body && mime.to_ascii_lowercase().starts_with("multipart/form-data")
     {
-      let resolver = v8::PromiseResolver::new(scope).unwrap();
+      let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
+        v8::PromiseResolver::new(scope)
+      });
       let promise = resolver.get_promise(scope);
       reject_type(scope, resolver, "The multipart body is incomplete");
       return ResponsePromise(v8::Global::new(scope, promise));
@@ -1398,7 +1402,9 @@ fn follow_body(
   finish: impl FnOnce(&mut v8::PinScope, Vec<u8>, v8::Local<v8::PromiseResolver>)
   + 'static,
 ) -> ResponsePromise {
-  let resolver = v8::PromiseResolver::new(scope).unwrap();
+  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::PromiseResolver::new(scope)
+  });
   let outer = resolver.get_promise(scope);
   let stored = v8::Global::new(scope, resolver);
   crate::stream::when_stream_bytes(scope, promise, move |scope, result| {
@@ -1780,7 +1786,9 @@ fn watch_abort(
       },
     );
   });
-  let callback = v8::Function::new(scope, on_fetch_abort).unwrap();
+  let callback = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::Function::new(scope, on_fetch_abort)
+  });
   let id_value: v8::Local<v8::Value> = v8::Number::new(scope, id as f64).into();
   let bound = crate::stream::bind_function(
     scope,
@@ -2120,7 +2128,9 @@ fn promise_http<'s>(
   + 'static,
 ) -> v8::Local<'s, v8::Value> {
   let fetch_start = yuzuko_core::performance_now_ms();
-  let resolver = v8::PromiseResolver::new(scope).unwrap();
+  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::PromiseResolver::new(scope)
+  });
   let promise = resolver.get_promise(scope);
   let resolver = v8::Global::new(scope, resolver);
   yuzuko_core::spawn(work, move |scope, result| {
@@ -2483,7 +2493,9 @@ fn promise_task<'s>(
   work: impl FnOnce() -> Result<Loaded, Reject> + Send + 'static,
 ) -> v8::Local<'s, v8::Value> {
   let fetch_start = yuzuko_core::performance_now_ms();
-  let resolver = v8::PromiseResolver::new(scope).unwrap();
+  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::PromiseResolver::new(scope)
+  });
   let promise = resolver.get_promise(scope);
   let resolver = v8::Global::new(scope, resolver);
   yuzuko_core::spawn(work, move |scope, result| {
@@ -2515,7 +2527,9 @@ fn reject_consumed(
   scope: &mut v8::PinScope,
   error: OpError,
 ) -> ResponsePromise {
-  let resolver = v8::PromiseResolver::new(scope).unwrap();
+  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::PromiseResolver::new(scope)
+  });
   let promise = resolver.get_promise(scope);
   reject_op(scope, resolver, error);
   ResponsePromise(v8::Global::new(scope, promise))
@@ -2525,7 +2539,9 @@ fn settle_later(
   scope: &mut v8::PinScope,
   finish: impl FnOnce(&mut v8::PinScope, v8::Local<v8::PromiseResolver>) + 'static,
 ) -> ResponsePromise {
-  let resolver = v8::PromiseResolver::new(scope).unwrap();
+  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::PromiseResolver::new(scope)
+  });
   let promise = resolver.get_promise(scope);
   let stored = v8::Global::new(scope, resolver);
   yuzuko_core::enqueue(move |scope| {
@@ -2609,7 +2625,9 @@ fn rejected<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   error: Reject,
 ) -> v8::Local<'s, v8::Value> {
-  let resolver = v8::PromiseResolver::new(scope).unwrap();
+  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::PromiseResolver::new(scope)
+  });
   let promise = resolver.get_promise(scope);
   reject_value(scope, resolver, error);
   promise.into()

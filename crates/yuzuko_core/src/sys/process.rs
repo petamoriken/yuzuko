@@ -74,7 +74,9 @@ pub(crate) fn install(scope: &mut v8::PinScope, yuzuko: v8::Local<v8::Object>) {
   define_fn(scope, env, "set", 2, env_set);
   define_fn(scope, env, "delete", 1, env_delete);
   define_fn(scope, env, "has", 1, env_has);
-  let snapshot = v8::Function::new(scope, env_snapshot).expect("env snapshot");
+  let snapshot = crate::op::even_terminating(scope, |scope| {
+    v8::Function::new(scope, env_snapshot)
+  });
   let source = v8::String::new(scope, r#"(function(env, snapshot) {
     class EnvIterator extends Iterator {
       #entries = snapshot();

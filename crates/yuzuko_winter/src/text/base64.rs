@@ -17,7 +17,9 @@ fn set_fn(
   name: &str,
   callback: impl v8::MapFnTo<v8::FunctionCallback>,
 ) {
-  let function = v8::Function::new(scope, callback).unwrap();
+  let function = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::Function::new(scope, callback)
+  });
   let key = v8::String::new(scope, name).unwrap();
   object.set(scope, key.into(), function.into());
 }

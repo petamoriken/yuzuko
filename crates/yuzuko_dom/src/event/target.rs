@@ -959,7 +959,9 @@ fn install_window_event(
   // A JavaScript accessor, not a V8 native one: assigning to a native
   // accessor reenters its setter. `[Replaceable]` turns that assignment
   // into an own data property.
-  let getter = v8::Function::new(scope, read_window_event).expect("event");
+  let getter = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::Function::new(scope, read_window_event)
+  });
   let source = v8::String::new(
     scope,
     r#"(getter) => {

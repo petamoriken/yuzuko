@@ -15,25 +15,36 @@ use crate::surface::inbox::{
 pub fn install(scope: &mut v8::PinScope) {
   let yuzuko = yuzuko_core::namespace(scope, "Yuzuko");
   let api = v8::Object::new(scope);
-  let inject = v8::Function::new(scope, inject).expect("inject");
+  let inject = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::Function::new(scope, inject)
+  });
   let name = v8::String::new(scope, "inject").unwrap();
   api.set(scope, name.into(), inject.into());
-  let collect = v8::Function::new(scope, collect_garbage).expect("collect");
+  let collect = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::Function::new(scope, collect_garbage)
+  });
   let name = v8::String::new(scope, "collectGarbage").unwrap();
   api.set(scope, name.into(), collect.into());
-  let count = v8::Function::new(scope, media_list_count).expect("count");
+  let count = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::Function::new(scope, media_list_count)
+  });
   let name = v8::String::new(scope, "mediaListCount").unwrap();
   api.set(scope, name.into(), count.into());
-  let ports = v8::Function::new(scope, message_port_count).expect("ports");
+  let ports = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::Function::new(scope, message_port_count)
+  });
   let name = v8::String::new(scope, "messagePortCount").unwrap();
   api.set(scope, name.into(), ports.into());
   #[cfg(feature = "accessibility")]
   {
-    let nodes = v8::Function::new(scope, accessible_node_count).expect("nodes");
+    let nodes = yuzuko_core::op::even_terminating(scope, |scope| {
+      v8::Function::new(scope, accessible_node_count)
+    });
     let name = v8::String::new(scope, "accessibleNodeCount").unwrap();
     api.set(scope, name.into(), nodes.into());
-    let windows =
-      v8::Function::new(scope, accessible_window_count).expect("windows");
+    let windows = yuzuko_core::op::even_terminating(scope, |scope| {
+      v8::Function::new(scope, accessible_window_count)
+    });
     let name = v8::String::new(scope, "accessibleWindowCount").unwrap();
     api.set(scope, name.into(), windows.into());
   }
@@ -60,7 +71,9 @@ pub fn install_swapchain(scope: &mut v8::PinScope) {
       api
     }
   };
-  let read = v8::Function::new(scope, swapchain_pixel).expect("swapchain");
+  let read = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::Function::new(scope, swapchain_pixel)
+  });
   let name = v8::String::new(scope, "swapchainPixel").unwrap();
   api.set(scope, name.into(), read.into());
 }

@@ -309,7 +309,9 @@ fn install_streams(scope: &mut v8::PinScope) {
   let value = script.run(scope).expect("file streams");
   let function =
     v8::Local::<v8::Function>::try_from(value).expect("file streams");
-  let check = v8::Function::new(scope, is_fs_file).expect("file brand");
+  let check = crate::op::even_terminating(scope, |scope| {
+    v8::Function::new(scope, is_fs_file)
+  });
   let global = scope.get_current_context().global(scope);
   function
     .call(scope, global.into(), &[check.into()])

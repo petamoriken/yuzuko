@@ -1376,7 +1376,9 @@ fn watch(
 fn promise_pair(
   scope: &mut v8::PinScope,
 ) -> (v8::Global<v8::PromiseResolver>, Js) {
-  let resolver = v8::PromiseResolver::new(scope).unwrap();
+  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::PromiseResolver::new(scope)
+  });
   let promise = resolver.get_promise(scope);
   let value: v8::Local<v8::Value> = promise.into();
   (
@@ -1465,7 +1467,9 @@ fn reject_op(scope: &mut v8::PinScope, error: OpError) -> Js {
     error.throw(tc);
     tc.exception().map(|value| v8::Global::new(tc, value))
   };
-  let resolver = v8::PromiseResolver::new(scope).unwrap();
+  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::PromiseResolver::new(scope)
+  });
   let promise = resolver.get_promise(scope);
   if let Some(error) = captured {
     let error = v8::Local::new(scope, &error);

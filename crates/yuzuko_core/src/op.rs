@@ -873,6 +873,25 @@ pub fn root<'s, T>(
   unsafe { std::mem::transmute(value) }
 }
 
+/// Creates a handle that the host cannot do without.
+///
+/// `make` runs a V8 call that returns nothing while `terminate()` or
+/// `Yuzuko.exit` is ending the script. A callback cannot unwind, so this
+/// withdraws the termination for the call and asks for it again.
+#[track_caller]
+pub fn even_terminating<'s, 'i, T>(
+  scope: &mut v8::PinScope<'s, 'i>,
+  mut make: impl FnMut(&mut v8::PinScope<'s, 'i>) -> Option<v8::Local<'s, T>>,
+) -> v8::Local<'s, T> {
+  if let Some(value) = make(scope) {
+    return value;
+  }
+  scope.cancel_terminate_execution();
+  let value = make(scope);
+  scope.terminate_execution();
+  value.expect("V8 handle")
+}
+
 #[inline]
 pub fn traced<'s, T>(
   scope: &mut v8::PinScope<'s, '_>,

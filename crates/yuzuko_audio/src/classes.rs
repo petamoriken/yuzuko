@@ -33,7 +33,9 @@ fn promise_of(
   scope: &mut v8::PinScope,
   settle: impl FnOnce(&mut v8::PinScope, v8::Local<v8::PromiseResolver>),
 ) -> Js {
-  let resolver = v8::PromiseResolver::new(scope).unwrap();
+  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::PromiseResolver::new(scope)
+  });
   let promise = resolver.get_promise(scope);
   settle(scope, resolver);
   Js::new(scope, promise)

@@ -281,7 +281,9 @@ impl FontFace {
     {
       return Js::new(scope, promise);
     }
-    let resolver = v8::PromiseResolver::new(scope).unwrap();
+    let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
+      v8::PromiseResolver::new(scope)
+    });
     let promise = resolver.get_promise(scope);
     *self.resolver.borrow_mut() = Some(traced(scope, resolver));
     *self.promise.borrow_mut() = Some(traced(scope, promise));
@@ -938,7 +940,9 @@ fn define_iterator_self(
   else {
     return;
   };
-  let function = v8::Function::new(scope, iterator_self).unwrap();
+  let function = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::Function::new(scope, iterator_self)
+  });
   let symbol = v8::Symbol::get_iterator(scope);
   let _ = prototype.define_own_property(
     scope,

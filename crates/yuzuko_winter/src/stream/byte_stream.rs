@@ -425,7 +425,9 @@ pub(super) fn default_read(
       }
     }
   }
-  let resolver = v8::PromiseResolver::new(scope).unwrap();
+  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::PromiseResolver::new(scope)
+  });
   let promise = resolver.get_promise(scope);
   READERS.with(|slot| {
     if let Some(state) = slot.borrow_mut().get_mut(&reader) {
@@ -456,7 +458,9 @@ pub(super) fn acquire_byob(
   if locked {
     return Err(OpError::type_("The stream is locked"));
   }
-  let resolver = v8::PromiseResolver::new(scope).unwrap();
+  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::PromiseResolver::new(scope)
+  });
   let id = super::next_id();
   let phase = phase_of(stream);
   READERS.with(|slot| {
@@ -598,7 +602,9 @@ pub(super) fn tee(
   }
   let reader = super::acquire_reader(scope, id)?;
   let tee = super::next_id();
-  let resolver = v8::PromiseResolver::new(scope).unwrap();
+  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::PromiseResolver::new(scope)
+  });
   let promise = resolver.get_promise(scope);
   let cancel_a = tee_cancel_function(scope, tee, 0)?;
   let branch_a = empty_branch(scope, tee, 0, cancel_a)?;
@@ -688,7 +694,9 @@ fn tee_cancel_function<'s>(
   tee: u64,
   branch: u8,
 ) -> Result<v8::Local<'s, v8::Function>, OpError> {
-  let function = v8::Function::new(scope, tee_cancel_callback).unwrap();
+  let function = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::Function::new(scope, tee_cancel_callback)
+  });
   let this_arg = v8::undefined(scope).into();
   let tee_value: v8::Local<v8::Value> =
     v8::Number::new(scope, tee as f64).into();
@@ -1838,7 +1846,9 @@ fn queue_into(scope: &mut v8::PinScope, stream: u64) -> Js {
     let error = yuzuko_core::op::root(scope, error);
     return rejected(scope, error);
   };
-  let resolver = v8::PromiseResolver::new(scope).unwrap();
+  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::PromiseResolver::new(scope)
+  });
   let promise = resolver.get_promise(scope);
   let promise = yuzuko_core::op::root(scope, promise);
   let resolver = yuzuko_core::op::root(scope, resolver);

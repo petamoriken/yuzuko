@@ -1309,7 +1309,9 @@ fn js_array(scope: &mut v8::PinScope, array: v8::Local<v8::Array>) -> Js {
 }
 
 fn resolve_text(scope: &mut v8::PinScope, text: &str) -> Js {
-  let resolver = v8::PromiseResolver::new(scope).unwrap();
+  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::PromiseResolver::new(scope)
+  });
   let promise = resolver.get_promise(scope);
   let text = v8::String::new(scope, text).unwrap();
   resolver.resolve(scope, text.into());
@@ -1556,7 +1558,9 @@ fn disconnected(scope: &mut v8::PinScope) -> Js {
 fn open_promise(
   scope: &mut v8::PinScope,
 ) -> (v8::Global<v8::PromiseResolver>, Js) {
-  let resolver = v8::PromiseResolver::new(scope).unwrap();
+  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::PromiseResolver::new(scope)
+  });
   let promise = resolver.get_promise(scope);
   let resolver = v8::Global::new(scope, resolver);
   let promise: v8::Local<v8::Value> = promise.into();

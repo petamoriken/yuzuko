@@ -1118,7 +1118,9 @@ fn open_device(
   };
   let id = state::next_device_id();
   let lost = Arc::new(AtomicBool::new(false));
-  let resolver = v8::PromiseResolver::new(scope).unwrap();
+  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::PromiseResolver::new(scope)
+  });
   let queue_object = unsafe {
     yuzuko_core::op::wrap_instance(
       scope,

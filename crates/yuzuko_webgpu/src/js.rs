@@ -6,7 +6,9 @@ pub fn resolved_promise(
   scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
 ) -> Js {
-  let resolver = v8::PromiseResolver::new(scope).unwrap();
+  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::PromiseResolver::new(scope)
+  });
   resolver.resolve(scope, value);
   let promise = resolver.get_promise(scope);
   Js::new(scope, promise)
@@ -381,7 +383,9 @@ pub fn promise_rejected_value(
   scope: &mut v8::PinScope,
   error: v8::Local<v8::Value>,
 ) -> Js {
-  let resolver = v8::PromiseResolver::new(scope).unwrap();
+  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::PromiseResolver::new(scope)
+  });
   resolver.reject(scope, error);
   let promise = resolver.get_promise(scope);
   Js::new(scope, promise)

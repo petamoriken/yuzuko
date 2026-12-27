@@ -464,7 +464,9 @@ fn queue_computed(
   if window_closed(window) {
     return Err(fail(forest::Fail::Closed));
   }
-  let resolver = v8::PromiseResolver::new(scope).expect("promise");
+  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::PromiseResolver::new(scope)
+  });
   let promise = resolver.get_promise(scope);
   let resolver = v8::Global::new(scope, resolver);
   yuzuko_core::enqueue(move |scope| {
@@ -475,7 +477,9 @@ fn queue_computed(
 }
 
 pub(super) fn queue_refresh(scope: &mut v8::PinScope, window: u64) -> Js {
-  let resolver = v8::PromiseResolver::new(scope).expect("promise");
+  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::PromiseResolver::new(scope)
+  });
   let promise = resolver.get_promise(scope);
   let resolver = v8::Global::new(scope, resolver);
   yuzuko_core::enqueue(move |scope| {

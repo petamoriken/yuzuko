@@ -40,7 +40,9 @@ impl Drop for ReportingGuard {
 pub(crate) fn install(scope: &mut v8::PinScope) {
   capture_console(scope);
   let global = scope.get_current_context().global(scope);
-  let report = v8::Function::new(scope, report_error_callback).unwrap();
+  let report = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::Function::new(scope, report_error_callback)
+  });
   let _ = global.define_own_property(
     scope,
     key(scope, "reportError").into(),
@@ -57,7 +59,9 @@ pub(crate) fn install(scope: &mut v8::PinScope) {
     global,
     &["unhandledrejection", "rejectionhandled"],
   );
-  let hook = v8::Function::new(scope, rejection_callback).unwrap();
+  let hook = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::Function::new(scope, rejection_callback)
+  });
   yuzuko_core::set_rejection_hook(scope, hook);
 }
 

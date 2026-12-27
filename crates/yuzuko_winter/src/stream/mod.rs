@@ -979,7 +979,9 @@ pub(crate) fn tee_pair(
   }
   let reader = acquire_reader(scope, id)?;
   let tee = next_id();
-  let cancel_resolver = v8::PromiseResolver::new(scope).unwrap();
+  let cancel_resolver = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::PromiseResolver::new(scope)
+  });
   let cancel_promise = cancel_resolver.get_promise(scope);
   let cancel_a = tee_cancel_function(scope, tee, 0)?;
   let branch_a = empty_readable(scope, Some(cancel_a))?;
@@ -1202,7 +1204,9 @@ fn start_body_read(
   id: u64,
 ) -> Result<v8::Global<v8::Promise>, OpError> {
   let reader = acquire_reader(scope, id)?;
-  let resolver = v8::PromiseResolver::new(scope).unwrap();
+  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::PromiseResolver::new(scope)
+  });
   let promise = resolver.get_promise(scope);
   let job = next_id();
   BODY_READS.with(|slot| {
@@ -2197,7 +2201,9 @@ fn acquire_reader(
   if locked {
     return Err(OpError::type_("The stream is locked"));
   }
-  let resolver = v8::PromiseResolver::new(scope).unwrap();
+  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::PromiseResolver::new(scope)
+  });
   let id = next_id();
   let closed_state =
     READS.with(|slot| slot.borrow().get(&stream).map(|state| state.phase));
@@ -2293,7 +2299,9 @@ fn reader_read_with_pull(
     let result = read_result(scope, Some(value), false);
     return resolved(scope, result);
   }
-  let resolver = v8::PromiseResolver::new(scope).unwrap();
+  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::PromiseResolver::new(scope)
+  });
   let promise = resolver.get_promise(scope);
   READERS.with(|slot| {
     if let Some(state) = slot.borrow_mut().get_mut(&reader) {
@@ -2709,7 +2717,9 @@ fn replace_reader_closed(
   reader: u64,
   error: v8::Local<v8::Value>,
 ) {
-  let resolver = v8::PromiseResolver::new(scope).unwrap();
+  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::PromiseResolver::new(scope)
+  });
   let promise = resolver.get_promise(scope);
   let error = yuzuko_core::op::root(scope, error);
   resolver.reject(scope, error);
@@ -2843,9 +2853,13 @@ fn acquire_writer(
   let Some((phase, backpressure, error)) = snapshot else {
     return Err(OpError::type_("The stream is closed"));
   };
-  let closed_resolver = v8::PromiseResolver::new(scope).unwrap();
+  let closed_resolver = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::PromiseResolver::new(scope)
+  });
   let closed = closed_resolver.get_promise(scope);
-  let ready_resolver = v8::PromiseResolver::new(scope).unwrap();
+  let ready_resolver = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::PromiseResolver::new(scope)
+  });
   let ready = ready_resolver.get_promise(scope);
   let mut settled = false;
   let mut ready_pending = true;
@@ -2964,7 +2978,9 @@ fn reject_released_closed(
     settle_writer(scope, writer, false, Some(v8::Global::new(scope, error)));
     return;
   }
-  let resolver = v8::PromiseResolver::new(scope).unwrap();
+  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::PromiseResolver::new(scope)
+  });
   let promise = resolver.get_promise(scope);
   resolver.reject(scope, error);
   promise.mark_as_handled();
@@ -3042,7 +3058,9 @@ fn write_chunk(
       return rejected(scope, error);
     }
   }
-  let resolver = v8::PromiseResolver::new(scope).unwrap();
+  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::PromiseResolver::new(scope)
+  });
   let promise = resolver.get_promise(scope);
   let defer = WRITES.with(|slot| {
     slot
@@ -3168,7 +3186,9 @@ fn close_write(scope: &mut v8::PinScope, stream: u64) -> Js {
       return rejected(scope, error);
     }
   }
-  let resolver = v8::PromiseResolver::new(scope).unwrap();
+  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::PromiseResolver::new(scope)
+  });
   let promise = resolver.get_promise(scope);
   let writer = WRITES.with(|slot| {
     let mut states = slot.borrow_mut();
@@ -3436,7 +3456,9 @@ fn abort_write(
       })
   });
   let _ = error_write(scope, stream, reason);
-  let resolver = v8::PromiseResolver::new(scope).unwrap();
+  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::PromiseResolver::new(scope)
+  });
   let promise = resolver.get_promise(scope);
   WRITES.with(|slot| {
     if let Some(state) = slot.borrow_mut().get_mut(&stream) {
@@ -3588,7 +3610,9 @@ fn defer_sink_abort(
   stream: u64,
   reason: v8::Local<v8::Value>,
 ) -> Js {
-  let resolver = v8::PromiseResolver::new(scope).unwrap();
+  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::PromiseResolver::new(scope)
+  });
   let promise = resolver.get_promise(scope);
   WRITES.with(|slot| {
     if let Some(state) = slot.borrow_mut().get_mut(&stream) {
@@ -3612,7 +3636,9 @@ fn abort_erroring(scope: &mut v8::PinScope, stream: u64) -> Js {
     let promise = resolver.get_promise(scope);
     return Js::new(scope, promise);
   }
-  let resolver = v8::PromiseResolver::new(scope).unwrap();
+  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::PromiseResolver::new(scope)
+  });
   let promise = resolver.get_promise(scope);
   WRITES.with(|slot| {
     if let Some(state) = slot.borrow_mut().get_mut(&stream) {
@@ -4004,7 +4030,9 @@ fn ensure_pending_ready(scope: &mut v8::PinScope, writer: u64) {
   if pending {
     return;
   }
-  let resolver = v8::PromiseResolver::new(scope).unwrap();
+  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::PromiseResolver::new(scope)
+  });
   WRITERS.with(|slot| {
     if let Some(state) = slot.borrow_mut().get_mut(&writer) {
       state.ready = gc::CachedPromise::new(scope, resolver);
@@ -4024,7 +4052,9 @@ fn reject_ready(
     mark_writer_promise(scope, writer, false);
     return;
   }
-  let resolver = v8::PromiseResolver::new(scope).unwrap();
+  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::PromiseResolver::new(scope)
+  });
   let promise = resolver.get_promise(scope);
   resolver.reject(scope, error);
   promise.mark_as_handled();
@@ -4317,7 +4347,9 @@ fn set_transform_backpressure(
   writable: u64,
   backpressure: bool,
 ) {
-  let resolver = v8::PromiseResolver::new(scope).unwrap();
+  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::PromiseResolver::new(scope)
+  });
   let previous = TRANSFORMS.with(|slot| {
     let mut links = slot.borrow_mut();
     let link = links.get_mut(&writable)?;
@@ -4505,7 +4537,9 @@ fn transform_write<'s>(
 ) -> Result<v8::Local<'s, v8::Value>, OpError> {
   if transform_backpressure(writable) {
     let waiting = transform_change_promise(scope, writable);
-    let resolver = v8::PromiseResolver::new(scope).unwrap();
+    let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
+      v8::PromiseResolver::new(scope)
+    });
     let promise = resolver.get_promise(scope);
     let id = next_id();
     TRANSFORM_WAITS.with(|slot| {
@@ -4561,7 +4595,9 @@ fn guard_transform<'s>(
   writable: u64,
   value: v8::Local<v8::Value>,
 ) -> v8::Local<'s, v8::Value> {
-  let resolver = v8::PromiseResolver::new(scope).unwrap();
+  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::PromiseResolver::new(scope)
+  });
   let promise = resolver.get_promise(scope);
   let id = next_id();
   TRANSFORM_FORWARDS.with(|slot| {
@@ -4756,7 +4792,9 @@ fn transform_sink_abort(
         .and_then(|link| link.finish_promise.clone())
     })
     .unwrap_or_else(|| {
-      let resolver = v8::PromiseResolver::new(scope).unwrap();
+      let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
+        v8::PromiseResolver::new(scope)
+      });
       let promise = resolver.get_promise(scope);
       let value = v8::undefined(scope).into();
       resolver.resolve(scope, value);
@@ -4770,7 +4808,9 @@ fn begin_transform_finish(
   kind: TransformFinish,
   reason: Option<v8::Global<v8::Value>>,
 ) {
-  let resolver = v8::PromiseResolver::new(scope).unwrap();
+  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::PromiseResolver::new(scope)
+  });
   let promise = resolver.get_promise(scope);
   TRANSFORMS.with(|slot| {
     if let Some(link) = slot.borrow_mut().get_mut(&writable) {
@@ -5107,7 +5147,9 @@ fn arm_text_stream(
       state.high_water = 0.0;
     }
   });
-  let resolver = v8::PromiseResolver::new(scope).unwrap();
+  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::PromiseResolver::new(scope)
+  });
   TEXT_GATES.with(|slot| {
     slot.borrow_mut().insert(
       writable_id,
@@ -5171,7 +5213,9 @@ fn set_text_backpressure(
   if same {
     return;
   }
-  let resolver = v8::PromiseResolver::new(scope).unwrap();
+  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::PromiseResolver::new(scope)
+  });
   let previous = TEXT_GATES.with(|slot| {
     let mut gates = slot.borrow_mut();
     let gate = gates.get_mut(&writable)?;
@@ -5235,7 +5279,9 @@ fn park_text<'s>(
   chunk: v8::Local<v8::Value>,
 ) -> v8::Local<'s, v8::Value> {
   let waiting = text_change_promise(scope, writable);
-  let resolver = v8::PromiseResolver::new(scope).unwrap();
+  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::PromiseResolver::new(scope)
+  });
   let promise = resolver.get_promise(scope);
   let id = next_id();
   TRANSFORM_WAITS.with(|slot| {
@@ -6498,7 +6544,9 @@ fn promise_from<'s>(
   if let Ok(promise) = v8::Local::<v8::Promise>::try_from(value) {
     return yuzuko_core::op::root(scope, promise);
   }
-  let resolver = v8::PromiseResolver::new(scope).unwrap();
+  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::PromiseResolver::new(scope)
+  });
   resolver.resolve(scope, value);
   resolver.get_promise(scope)
 }
@@ -6786,11 +6834,17 @@ fn promise_undefined(
   value: v8::Local<v8::Value>,
 ) -> Js {
   let promise = promise_from(scope, value);
-  let fulfill = v8::Function::new(scope, fulfill_undefined).unwrap();
+  let fulfill = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::Function::new(scope, fulfill_undefined)
+  });
   let fulfill = yuzuko_core::op::root(scope, fulfill);
-  let reject = v8::Function::new(scope, rethrow_reason).unwrap();
+  let reject = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::Function::new(scope, rethrow_reason)
+  });
   let reject = yuzuko_core::op::root(scope, reject);
-  let next = promise.then2(scope, fulfill, reject).unwrap();
+  let next = yuzuko_core::op::even_terminating(scope, |scope| {
+    promise.then2(scope, fulfill, reject)
+  });
   Js::new(scope, next)
 }
 
@@ -6811,7 +6865,9 @@ fn rethrow_reason(
 }
 
 fn resolved(scope: &mut v8::PinScope, value: v8::Local<v8::Value>) -> Js {
-  let resolver = v8::PromiseResolver::new(scope).unwrap();
+  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::PromiseResolver::new(scope)
+  });
   fulfill_resolver(scope, resolver, value);
   let promise = resolver.get_promise(scope);
   Js::new(scope, promise)
@@ -6867,7 +6923,9 @@ fn arm_then_shadow(
 }
 
 fn rejected(scope: &mut v8::PinScope, error: v8::Local<v8::Value>) -> Js {
-  let resolver = v8::PromiseResolver::new(scope).unwrap();
+  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::PromiseResolver::new(scope)
+  });
   resolver.reject(scope, error);
   let promise = resolver.get_promise(scope);
   Js::new(scope, promise)
@@ -7081,7 +7139,9 @@ fn tee_cancel_function<'s>(
   tee: u64,
   branch: u8,
 ) -> Result<v8::Local<'s, v8::Function>, OpError> {
-  let function = v8::Function::new(scope, tee_cancel_callback).unwrap();
+  let function = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::Function::new(scope, tee_cancel_callback)
+  });
   let this_arg = v8::undefined(scope).into();
   let tee_value: v8::Local<v8::Value> =
     v8::Number::new(scope, tee as f64).into();
@@ -7401,7 +7461,9 @@ fn pipe_with_flags<'s>(
       return rejected(scope, thrown);
     }
   };
-  let resolver = v8::PromiseResolver::new(scope).unwrap();
+  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::PromiseResolver::new(scope)
+  });
   let promise = resolver.get_promise(scope);
   let id = next_id();
   PIPES.with(|slot| {
@@ -8497,10 +8559,16 @@ fn iter_chain(
   let prev = v8::Local::new(scope, &prev);
   let prev = yuzuko_core::op::root(scope, prev);
   let worker = yuzuko_core::op::root(scope, worker);
-  let step = prev.then2(scope, worker, worker).unwrap();
-  let swallow = v8::Function::new(scope, iter_swallow).unwrap();
+  let step = yuzuko_core::op::even_terminating(scope, |scope| {
+    prev.then2(scope, worker, worker)
+  });
+  let swallow = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::Function::new(scope, iter_swallow)
+  });
   let swallow = yuzuko_core::op::root(scope, swallow);
-  let cont = step.then2(scope, swallow, swallow).unwrap();
+  let cont = yuzuko_core::op::even_terminating(scope, |scope| {
+    step.then2(scope, swallow, swallow)
+  });
   ITERS.with(|slot| {
     if let Some(gate) = slot.borrow_mut().get_mut(&reader) {
       gate.ongoing = v8::Global::new(scope, cont);
@@ -8521,7 +8589,9 @@ fn iter_bind_reader<'s>(
   callback: impl v8::MapFnTo<v8::FunctionCallback>,
   reader: u64,
 ) -> Result<v8::Local<'s, v8::Function>, OpError> {
-  let function = v8::Function::new(scope, callback).unwrap();
+  let function = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::Function::new(scope, callback)
+  });
   let this_arg = v8::undefined(scope).into();
   let id: v8::Local<v8::Value> = v8::Number::new(scope, reader as f64).into();
   bind_function(scope, function, &[this_arg, id])
@@ -8533,7 +8603,9 @@ fn iter_bind_reason<'s>(
   reader: u64,
   reason: v8::Local<v8::Value>,
 ) -> Result<v8::Local<'s, v8::Function>, OpError> {
-  let function = v8::Function::new(scope, callback).unwrap();
+  let function = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::Function::new(scope, callback)
+  });
   let this_arg = v8::undefined(scope).into();
   let id: v8::Local<v8::Value> = v8::Number::new(scope, reader as f64).into();
   let reason = yuzuko_core::op::root(scope, reason);
@@ -8575,7 +8647,9 @@ fn iter_follow_read(
   let promise = promise_from(scope, value);
   let fulfill = iter_bind_reader(scope, iter_read_ok, reader)?;
   let reject = iter_bind_reader(scope, iter_read_err, reader)?;
-  let next = promise.then2(scope, fulfill, reject).unwrap();
+  let next = yuzuko_core::op::even_terminating(scope, |scope| {
+    promise.then2(scope, fulfill, reject)
+  });
   Ok(Js::new(scope, next))
 }
 
@@ -8706,7 +8780,9 @@ fn iter_return_now(
     v8::Local::new(scope, global)
   };
   if let Ok(promise) = v8::Local::<v8::Promise>::try_from(value) {
-    let swallow = v8::Function::new(scope, iter_swallow).unwrap();
+    let swallow = yuzuko_core::op::even_terminating(scope, |scope| {
+      v8::Function::new(scope, iter_swallow)
+    });
     let swallow = yuzuko_core::op::root(scope, swallow);
     if let Some(cont) = promise.then2(scope, swallow, swallow) {
       ITERS.with(|slot| {
@@ -8808,13 +8884,19 @@ fn promise_map(
   mapped: v8::Local<v8::Value>,
 ) -> Result<Js, OpError> {
   let promise = promise_from(scope, value);
-  let fulfill = v8::Function::new(scope, iter_map_fulfill).unwrap();
+  let fulfill = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::Function::new(scope, iter_map_fulfill)
+  });
   let this_arg = v8::undefined(scope).into();
   let mapped = yuzuko_core::op::root(scope, mapped);
   let fulfill = bind_function(scope, fulfill, &[this_arg, mapped])?;
-  let reject = v8::Function::new(scope, rethrow_reason).unwrap();
+  let reject = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::Function::new(scope, rethrow_reason)
+  });
   let reject = yuzuko_core::op::root(scope, reject);
-  let next = promise.then2(scope, fulfill, reject).unwrap();
+  let next = yuzuko_core::op::even_terminating(scope, |scope| {
+    promise.then2(scope, fulfill, reject)
+  });
   Ok(Js::new(scope, next))
 }
 

@@ -1373,7 +1373,9 @@ fn execute_test(
   let function = v8::Local::new(scope, &test.function);
   let receiver = scope.get_current_context().global(scope);
   let test_context = v8::Object::new(scope);
-  let step = v8::Function::new(scope, step_callback).expect("step function");
+  let step = crate::op::even_terminating(scope, |scope| {
+    v8::Function::new(scope, step_callback)
+  });
   let step_name = v8::String::new(scope, "step").unwrap();
   let _ =
     test_context.create_data_property(scope, step_name.into(), step.into());
@@ -2265,8 +2267,12 @@ fn teardown_realm() {
 
 fn install_wasm_async(scope: &mut v8::PinScope<'_, '_>) {
   let global = crate::js::global(scope);
-  let enter = v8::Function::new(scope, wasm_enter).expect("wasm enter");
-  let leave = v8::Function::new(scope, wasm_leave).expect("wasm leave");
+  let enter = crate::op::even_terminating(scope, |scope| {
+    v8::Function::new(scope, wasm_enter)
+  });
+  let leave = crate::op::even_terminating(scope, |scope| {
+    v8::Function::new(scope, wasm_leave)
+  });
   let enter_key = v8::String::new(scope, "__yuzukoWasmEnter").unwrap();
   let leave_key = v8::String::new(scope, "__yuzukoWasmLeave").unwrap();
   global.set(scope, enter_key.into(), enter.into());
@@ -2435,8 +2441,9 @@ fn install_namespace_instance(scope: &mut v8::PinScope<'_, '_>) {
   let Ok(webassembly) = v8::Local::<v8::Object>::try_from(value) else {
     return;
   };
-  let function = v8::Function::new(scope, namespace_instance)
-    .expect("WebAssembly.namespaceInstance");
+  let function = crate::op::even_terminating(scope, |scope| {
+    v8::Function::new(scope, namespace_instance)
+  });
   let name = v8::String::new(scope, "namespaceInstance").unwrap();
   function.set_name(name);
   webassembly.set(scope, name.into(), function.into());
@@ -3039,11 +3046,15 @@ fn console_format(
 
 fn install_test_api(scope: &mut v8::PinScope<'_, '_>) {
   let yuzuko = crate::js::namespace(scope, "Yuzuko");
-  let test = v8::Function::new(scope, register_test).expect("Yuzuko.test");
-  let ignore = v8::Function::new(scope, register_ignored_test)
-    .expect("Yuzuko.test.ignore");
-  let only =
-    v8::Function::new(scope, register_only_test).expect("Yuzuko.test.only");
+  let test = crate::op::even_terminating(scope, |scope| {
+    v8::Function::new(scope, register_test)
+  });
+  let ignore = crate::op::even_terminating(scope, |scope| {
+    v8::Function::new(scope, register_ignored_test)
+  });
+  let only = crate::op::even_terminating(scope, |scope| {
+    v8::Function::new(scope, register_only_test)
+  });
   let ignore_name = v8::String::new(scope, "ignore").unwrap();
   let only_name = v8::String::new(scope, "only").unwrap();
   test.set(scope, ignore_name.into(), ignore.into());

@@ -144,7 +144,9 @@ pub(super) fn resolver_pair<'s>(
   v8::Local<'s, v8::PromiseResolver>,
   v8::Local<'s, v8::Promise>,
 ) {
-  let resolver = v8::PromiseResolver::new(scope).unwrap();
+  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::PromiseResolver::new(scope)
+  });
   let promise = resolver.get_promise(scope);
   (resolver, promise)
 }

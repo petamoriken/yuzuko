@@ -15,7 +15,9 @@ use yuzuko_core::op::{OpError, OpException};
 
 pub(crate) fn install(scope: &mut v8::PinScope) {
   let yuzuko = crate::shell::menu::yuzuko_object(scope);
-  let function = v8::Function::new(scope, set_dialog_labels).unwrap();
+  let function = yuzuko_core::op::even_terminating(scope, |scope| {
+    v8::Function::new(scope, set_dialog_labels)
+  });
   let key = v8::String::new(scope, "setDialogLabels").unwrap();
   yuzuko.set(scope, key.into(), function.into());
 }
