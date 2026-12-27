@@ -9038,3 +9038,27 @@ Yuzuko.test("GPU waits leave the event loop running", async () => {
   await buffer.mapAsync(GPUMapMode.READ);
   device.destroy();
 });
+
+Yuzuko.test("device members keep identity and lost resolves", async () => {
+  const adapter = await navigator.gpu.requestAdapter();
+  if (adapter === null) {
+    return;
+  }
+  const device = await adapter.requestDevice();
+  type Marked = { seen?: boolean };
+  const members = () =>
+    [
+      device.queue,
+      device.features,
+      device.limits,
+      device.adapterInfo,
+      device.lost,
+    ] as unknown as Marked[];
+  members().forEach((member) => member.seen = true);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  (globalThis as { gc?: () => void }).gc?.();
+  const kept = members().map((member) => member.seen);
+  assert(kept.every(Boolean), kept.join());
+  device.destroy();
+  assert((await device.lost).reason === "destroyed", "lost resolves");
+});

@@ -116,13 +116,7 @@ pub struct LiveDevice {
   pub device: wgpu::Device,
   pub queue: wgpu::Queue,
   pub lost: Arc<AtomicBool>,
-  pub lost_promise: v8::Global<v8::Promise>,
-  pub lost_resolver: v8::Global<v8::PromiseResolver>,
   pub scopes: Vec<ErrorScope>,
-  pub queue_object: Option<v8::Global<v8::Object>>,
-  pub features_object: Option<v8::Global<v8::Object>>,
-  pub limits_object: Option<v8::Global<v8::Object>>,
-  pub adapter_info: Option<v8::Global<v8::Object>>,
   pub owner: Option<String>,
   /// Feature-level defaults, raised by own `requiredLimits` properties.
   pub reported_limits: Vec<f64>,
@@ -141,13 +135,6 @@ pub struct LiveDevice {
   /// Limits used for texture and encoder checks. Core devices keep the
   /// shared wgpu limits. A compatibility device uses its reported limits.
   pub validation_limits: wgpu::Limits,
-}
-
-#[derive(Clone, Copy)]
-pub enum CachedObject {
-  Features,
-  Limits,
-  AdapterInfo,
 }
 
 thread_local! {
@@ -269,30 +256,34 @@ pub fn backing(id: u64) -> Result<Handle, OpError> {
   Ok(handle)
 }
 
-pub fn lost_promise(id: u64) -> Option<v8::Global<v8::Promise>> {
+pub fn require_not_lost(id: u64) -> Result<(), OpError> {
   DEVICES.with(|devices| {
-    devices
-      .borrow()
-      .get(&id)
-      .map(|live| v8::Global::clone(&live.lost_promise))
+    let devices = devices.borrow();
+    let live = devices.get(&id).ok_or_else(device_lost_error)?;
+    if live.lost.load(Ordering::SeqCst) {
+      return Err(device_lost_error());
+    }
+    Ok(())
   })
 }
 
-pub fn destroy(scope: &mut v8::PinScope, id: u64) {
-  let resolver = DEVICES.with(|devices| {
-    let mut devices = devices.borrow_mut();
-    let live = devices.get_mut(&id)?;
-    if live.lost.swap(true, Ordering::SeqCst) {
-      return None;
-    }
-    Some(live.lost_resolver.clone())
+/// `lost` is the resolver of the device's `lost` promise.
+pub fn destroy(
+  scope: &mut v8::PinScope,
+  id: u64,
+  lost: v8::Local<v8::PromiseResolver>,
+) {
+  let destroyed = DEVICES.with(|devices| {
+    let devices = devices.borrow();
+    devices
+      .get(&id)
+      .is_some_and(|live| !live.lost.swap(true, Ordering::SeqCst))
   });
-  let Some(resolver) = resolver else {
+  if !destroyed {
     return;
-  };
-  let resolver = v8::Local::new(scope, &resolver);
+  }
   let info = lost_info(scope, "destroyed");
-  resolver.resolve(scope, info);
+  lost.resolve(scope, info);
 }
 
 pub fn push_scope(
@@ -549,60 +540,6 @@ fn report_synthetic(id: u64, kind: ScopeKind, message: &str) {
     };
     queue_uncaptured(kind, message.to_string());
   }
-}
-
-pub fn queue_object(id: u64) -> Result<v8::Global<v8::Object>, OpError> {
-  DEVICES.with(|devices| {
-    let devices = devices.borrow();
-    let live = devices.get(&id).ok_or_else(device_lost_error)?;
-    live
-      .queue_object
-      .clone()
-      .ok_or_else(|| OpError::dom("InvalidStateError", "The GPU queue is gone"))
-  })
-}
-
-pub fn cached_object(
-  id: u64,
-  kind: CachedObject,
-) -> Result<Option<v8::Global<v8::Object>>, OpError> {
-  DEVICES.with(|devices| {
-    let devices = devices.borrow();
-    let live = devices.get(&id).ok_or_else(device_lost_error)?;
-    if live.lost.load(Ordering::SeqCst) {
-      return Err(device_lost_error());
-    }
-    let slot = match kind {
-      CachedObject::Features => &live.features_object,
-      CachedObject::Limits => &live.limits_object,
-      CachedObject::AdapterInfo => &live.adapter_info,
-    };
-    Ok(slot.clone())
-  })
-}
-
-/// Stores `object` the first time. A later call returns the stored object.
-pub fn store_cached(
-  id: u64,
-  kind: CachedObject,
-  object: v8::Global<v8::Object>,
-) -> Result<v8::Global<v8::Object>, OpError> {
-  DEVICES.with(|devices| {
-    let mut devices = devices.borrow_mut();
-    let live = devices.get_mut(&id).ok_or_else(device_lost_error)?;
-    if live.lost.load(Ordering::SeqCst) {
-      return Err(device_lost_error());
-    }
-    let slot = match kind {
-      CachedObject::Features => &mut live.features_object,
-      CachedObject::Limits => &mut live.limits_object,
-      CachedObject::AdapterInfo => &mut live.adapter_info,
-    };
-    if slot.is_none() {
-      *slot = Some(object);
-    }
-    slot.clone().ok_or_else(device_lost_error)
-  })
 }
 
 pub fn clear() {

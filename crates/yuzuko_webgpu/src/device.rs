@@ -185,9 +185,26 @@ pub struct GpuDevice {
   id: u64,
   #[trace(skip)]
   label: ObjectLabel,
+  // The device object holds its members, so that one that refers back to
+  // the device does not keep it.
+  queue: v8::TracedReference<v8::Object>,
+  /// The `lost` promise, which is its own resolver.
+  lost: v8::TracedReference<v8::PromiseResolver>,
+  features: RefCell<Option<v8::TracedReference<v8::Object>>>,
+  limits: RefCell<Option<v8::TracedReference<v8::Object>>>,
+  adapter_info: RefCell<Option<v8::TracedReference<v8::Object>>>,
 }
 
 impl GpuDevice {
+  fn lost_resolver<'s>(
+    &self,
+    scope: &mut v8::PinScope<'s, '_>,
+  ) -> Result<v8::Local<'s, v8::PromiseResolver>, OpError> {
+    yuzuko_core::op::traced_local(scope, &self.lost).ok_or_else(|| {
+      OpError::dom("InvalidStateError", "The GPU device is lost")
+    })
+  }
+
   fn require(&self) -> Result<Handle, OpError> {
     if foreign_process_device() {
       return Err(OpError::dom(
@@ -237,16 +254,14 @@ impl GpuDevice {
 
   #[getter]
   fn lost(&self, scope: &mut v8::PinScope) -> Result<Js, OpError> {
-    let promise = state::lost_promise(self.id).ok_or_else(|| {
-      OpError::dom("InvalidStateError", "The GPU device is lost")
-    })?;
-    let local = v8::Local::new(scope, &promise);
-    Ok(Js::new(scope, local))
+    let resolver = self.lost_resolver(scope)?;
+    let promise = resolver.get_promise(scope);
+    Ok(Js::new(scope, promise))
   }
 
   #[getter]
   fn features(&self, scope: &mut v8::PinScope) -> Result<Js, OpError> {
-    device_member(scope, self.id, state::CachedObject::Features, |scope| {
+    device_member(scope, self.id, &self.features, |scope| {
       let _ = self.require()?;
       device_features_object(scope, self.id)
     })
@@ -254,7 +269,7 @@ impl GpuDevice {
 
   #[getter]
   fn limits(&self, scope: &mut v8::PinScope) -> Result<Js, OpError> {
-    device_member(scope, self.id, state::CachedObject::Limits, |scope| {
+    device_member(scope, self.id, &self.limits, |scope| {
       let _ = self.require()?;
       limits_object(scope, self.id)
     })
@@ -262,16 +277,18 @@ impl GpuDevice {
 
   #[getter]
   fn adapter_info(&self, scope: &mut v8::PinScope) -> Result<Js, OpError> {
-    device_member(scope, self.id, state::CachedObject::AdapterInfo, |scope| {
+    device_member(scope, self.id, &self.adapter_info, |scope| {
       adapter_info_object(scope)
     })
   }
 
   #[getter]
   fn queue(&self, scope: &mut v8::PinScope) -> Result<Js, OpError> {
-    let object = state::queue_object(self.id)?;
-    let local = v8::Local::new(scope, &object);
-    Ok(Js::new(scope, local))
+    let queue =
+      yuzuko_core::op::traced_local(scope, &self.queue).ok_or_else(|| {
+        OpError::dom("InvalidStateError", "The GPU queue is gone")
+      })?;
+    Ok(Js::new(scope, queue))
   }
 
   fn destroy(&self, scope: &mut v8::PinScope) -> Result<(), OpError> {
@@ -283,7 +300,8 @@ impl GpuDevice {
     }
     resource::detach_device_mappings(scope, self.id);
     release_shared_scopes(self.id);
-    state::destroy(scope, self.id);
+    let lost = self.lost_resolver(scope)?;
+    state::destroy(scope, self.id, lost);
     Ok(())
   }
 
@@ -1101,7 +1119,6 @@ fn open_device(
   let id = state::next_device_id();
   let lost = Arc::new(AtomicBool::new(false));
   let resolver = v8::PromiseResolver::new(scope).unwrap();
-  let promise = resolver.get_promise(scope);
   let queue_object = unsafe {
     yuzuko_core::op::wrap_instance(
       scope,
@@ -1117,13 +1134,7 @@ fn open_device(
       device,
       queue,
       lost,
-      lost_promise: v8::Global::new(scope, promise),
-      lost_resolver: v8::Global::new(scope, resolver),
       scopes: Vec::new(),
-      queue_object: Some(v8::Global::new(scope, queue_object)),
-      features_object: None,
-      limits_object: None,
-      adapter_info: None,
       owner: yuzuko_core::caller_module_url(scope),
       reported_limits,
       max_buffer_size,
@@ -1138,6 +1149,11 @@ fn open_device(
     base: EventTarget::new(),
     id,
     label: ObjectLabel::new(device_label),
+    queue: yuzuko_core::op::traced(scope, queue_object),
+    lost: yuzuko_core::op::traced(scope, resolver),
+    features: RefCell::new(None),
+    limits: RefCell::new(None),
+    adapter_info: RefCell::new(None),
   })
 }
 
@@ -2583,22 +2599,18 @@ fn language_features<'s>(
 fn device_member<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   id: u64,
-  kind: state::CachedObject,
+  slot: &RefCell<Option<v8::TracedReference<v8::Object>>>,
   create: impl FnOnce(
     &mut v8::PinScope<'s, '_>,
   ) -> Result<v8::Local<'s, v8::Object>, OpError>,
 ) -> Result<Js, OpError> {
-  if let Some(cached) = state::cached_object(id, kind)? {
-    return Ok(object_js(scope, &cached));
+  // A lost device reports that, even for a member it has made.
+  state::require_not_lost(id)?;
+  if let Some(cached) = recalled_js(scope, slot) {
+    return Ok(cached);
   }
   let object = create(scope)?;
-  let stored = state::store_cached(id, kind, v8::Global::new(scope, object))?;
-  Ok(object_js(scope, &stored))
-}
-
-fn object_js(scope: &mut v8::PinScope, object: &v8::Global<v8::Object>) -> Js {
-  let local = v8::Local::new(scope, object);
-  Js::new(scope, local)
+  Ok(remember_js(scope, slot, object))
 }
 
 fn recalled_js(

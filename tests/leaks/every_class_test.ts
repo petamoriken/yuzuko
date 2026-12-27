@@ -430,14 +430,7 @@ const skipped: Record<string, string> = {
 };
 
 // Rows that are still kept alive. Remove a name once it is fixed.
-const known: string[] = [
-  // The device record holds its child objects and `lost` by strong handles.
-  "GPUAdapterInfo",
-  "GPUDevice",
-  "GPUQueue",
-  "GPUSupportedFeatures",
-  "GPUSupportedLimits",
-];
+const known: string[] = [];
 
 const builtins = new Set(
   ("AggregateError Array ArrayBuffer AsyncDisposableStack AsyncIterator "
