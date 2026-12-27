@@ -1,23 +1,38 @@
 // Run with `--expose-gc`, which `ts_suites` passes.
 declare const gc: () => void;
 
-// Runs `schedule` in a task and reports whether what its callback captured is
-// collected once later tasks run.
+// Runs `schedule` a few times and reports whether what its callbacks captured
+// is collected once later tasks run. One value may stay, held by a stale
+// reference the collector found. A leak keeps every one of them.
 async function released(
   schedule: (run: () => void) => void,
 ): Promise<boolean> {
-  const ref = await new Promise<WeakRef<object>>((resolve) => {
-    const held = {};
-    schedule(() => resolve(new WeakRef(held)));
-  });
+  const refs: WeakRef<object>[] = [];
+  for (let i = 0; i < 4; i++) {
+    refs.push(await captured(schedule));
+  }
   for (let turn = 0; turn < 20; turn++) {
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
     gc();
-    if (ref.deref() === undefined) {
+    if (alive(refs) <= 1) {
       return true;
     }
   }
   return false;
+}
+
+function captured(
+  schedule: (run: () => void) => void,
+): Promise<WeakRef<object>> {
+  return new Promise((resolve) => {
+    const held = {};
+    schedule(() => resolve(new WeakRef(held)));
+  });
+}
+
+// Outside `released`, so that no suspended local holds a dereferenced value.
+function alive(refs: WeakRef<object>[]): number {
+  return refs.filter((ref) => ref.deref() !== undefined).length;
 }
 
 const schedulers: Record<string, (run: () => void) => void> = {

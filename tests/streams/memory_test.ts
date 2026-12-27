@@ -13,18 +13,35 @@ async function collected(ref: WeakRef<object>): Promise<boolean> {
   return false;
 }
 
-// Runs `create`, then makes more streams so the runtime sweeps the dead ones.
+// Runs `create` a few times, then makes more streams so the runtime sweeps the
+// dead ones. One value may stay, held by a stale reference the collector found.
+// A leak keeps every one of them.
 async function freed(create: () => Promise<object> | object): Promise<boolean> {
-  const ref = new WeakRef(await create());
-  for (let round = 0; round < 4; round++) {
+  const refs: WeakRef<object>[] = [];
+  for (let i = 0; i < 4; i++) {
+    refs.push(new WeakRef(await create()));
+  }
+  // A wrapper can be finalized some collections after it dies, so sweeps have
+  // to keep happening until the values are gone.
+  for (let round = 0; round < 12; round++) {
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
     gc();
     for (let i = 0; i < 2000; i++) {
       new ReadableStream();
     }
     gc();
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    gc();
+    if (alive(refs) <= 1) {
+      return true;
+    }
   }
-  return await collected(ref);
+  return false;
+}
+
+// Outside `freed`, so that no suspended local holds a dereferenced value.
+function alive(refs: WeakRef<object>[]): number {
+  return refs.filter((ref) => ref.deref() !== undefined).length;
 }
 
 async function sweep(): Promise<void> {
@@ -36,12 +53,17 @@ async function serve(
   run: (url: string) => Promise<void>,
 ): Promise<void> {
   const server = Yuzuko.listenHttp({ hostname: "127.0.0.1", port: 0 });
-  const answered = server.accept().then((request) => request.respond(body));
+  // Answers every request until the server closes. An aborted response may
+  // fail to send.
+  (async () => {
+    while (true) {
+      const request = await server.accept();
+      request.respond(body).catch(() => {});
+    }
+  })().catch(() => {});
   try {
     await run(`http://127.0.0.1:${server.addr.port}/`);
   } finally {
-    // An aborted response may fail to send.
-    answered.catch(() => {});
     server.close();
   }
 }
