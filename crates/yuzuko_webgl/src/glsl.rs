@@ -886,7 +886,11 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
     reject_block_instance_misuse(&extracted.tokens, input.plan)?;
   }
   // Macro expansion can nest deeper than the source text.
-  reject_deep_nesting(&emit_tokens(&extracted.tokens), MAX_NESTING)?;
+  let expanded = emit_tokens(&extracted.tokens);
+  reject_deep_nesting(&expanded, MAX_NESTING)?;
+  // The output is bounded again below. Rewrites only deepen an expression, and
+  // typing the operands of a long one takes quadratic time.
+  reject_deep_output(&expanded, MAX_OUTPUT_NESTING)?;
   let (tokens, needs_overflow) =
     expand_infinite_float_literals(extracted.tokens);
   let (tokens, overflow_ops) = if needs_overflow {

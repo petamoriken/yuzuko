@@ -49,6 +49,8 @@ Yuzuko.test("long GLSL chains are refused", () => {
     const body of [
       `void main() { ${"if (true); else ".repeat(3000)}; }`,
       `void main() { vec4 v = vec4(1); o = v${".xyzw".repeat(3000)}; }`,
+      // Refused before the rewrites, which would take a minute here.
+      `void main() { float a = 1.0; o = vec4(a${"+a".repeat(20_000)}); }`,
     ]
   ) {
     const shader = gl.createShader(gl.FRAGMENT_SHADER)!;
