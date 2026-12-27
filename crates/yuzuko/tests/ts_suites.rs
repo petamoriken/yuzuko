@@ -328,6 +328,25 @@ fn canvas_memory() {
 }
 
 #[test]
+#[cfg(all(
+  feature = "audio",
+  feature = "canvas",
+  feature = "codec",
+  feature = "fetch",
+  feature = "webgl",
+  feature = "webgpu",
+  feature = "window"
+))]
+fn every_class_is_collected() {
+  run(Suite {
+    file: "leaks/every_class_test.ts",
+    flags: &["-A", "--expose-gc"],
+    env: &[],
+    passed: 2,
+  });
+}
+
+#[test]
 fn release() {
   run(Suite {
     file: "runtime/release_test.ts",
