@@ -149,9 +149,12 @@ enum Slot {
   TransformCancel,
   Controller,
   ByobRequest,
+  ReaderClosed,
+  WriterClosed,
+  WriterReady,
 }
 
-const SLOTS: [Slot; 13] = [
+const SLOTS: [Slot; 16] = [
   Slot::Pull,
   Slot::Cancel,
   Slot::ReadSize,
@@ -165,6 +168,9 @@ const SLOTS: [Slot; 13] = [
   Slot::TransformCancel,
   Slot::Controller,
   Slot::ByobRequest,
+  Slot::ReaderClosed,
+  Slot::WriterClosed,
+  Slot::WriterReady,
 ];
 
 type Values<'s> = Vec<v8::Local<'s, v8::Value>>;
@@ -269,6 +275,20 @@ fn park(scope: &mut v8::PinScope, ids: Vec<u64>) {
       {
         push_value(scope, &mut values, id, Slot::Controller, local);
         controller.set_strong(scope, false);
+      }
+    });
+    READERS.with(|slot| {
+      if let Some(state) = slot.borrow_mut().get_mut(&id) {
+        let closed = &mut state.closed;
+        park_promise(scope, &mut values, id, Slot::ReaderClosed, closed);
+      }
+    });
+    WRITERS.with(|slot| {
+      if let Some(state) = slot.borrow_mut().get_mut(&id) {
+        let closed = &mut state.closed;
+        park_promise(scope, &mut values, id, Slot::WriterClosed, closed);
+        let ready = &mut state.ready;
+        park_promise(scope, &mut values, id, Slot::WriterReady, ready);
       }
     });
     let mut request = byte_stream::take_byob_request(id);
@@ -406,6 +426,24 @@ fn restore<'s>(
         byte_stream::restore_byob_request(id, request);
       }
     }
+    Slot::ReaderClosed => {
+      READERS.with(|readers| {
+        if let Some(state) = readers.borrow_mut().get_mut(&id) {
+          state.closed.set_strong(scope, true);
+        }
+      });
+    }
+    Slot::WriterClosed | Slot::WriterReady => {
+      WRITERS.with(|writers| {
+        if let Some(state) = writers.borrow_mut().get_mut(&id) {
+          if let Slot::WriterClosed = slot {
+            state.closed.set_strong(scope, true);
+          } else {
+            state.ready.set_strong(scope, true);
+          }
+        }
+      });
+    }
     Slot::Controller => {
       CONTROLLERS.with(|controllers| {
         if let Some(controller) = controllers.borrow_mut().get_mut(&id) {
@@ -416,35 +454,38 @@ fn restore<'s>(
   }
 }
 
-/// The one controller of a stream. The handle is weak while its stream is
-/// parked, so that the array holding it keeps it instead.
-pub(super) struct CachedController {
-  handle: Handle,
+/// A handle that is weak while its id is parked, so that the objects holding
+/// the id keep the value instead.
+pub(super) struct Cached<T> {
+  handle: Handle<T>,
 }
 
-enum Handle {
-  Strong(v8::Global<v8::Value>),
-  Weak(v8::Weak<v8::Value>),
+enum Handle<T> {
+  Strong(v8::Global<T>),
+  Weak(v8::Weak<T>),
 }
 
-impl CachedController {
-  pub(super) fn new(
-    scope: &mut v8::PinScope,
-    controller: v8::Local<v8::Value>,
-  ) -> Self {
+pub(super) type CachedController = Cached<v8::Value>;
+
+/// The `closed` or `ready` promise of a reader or writer, which is its own
+/// resolver. A reaction on it often refers back to the reader or writer.
+pub(super) type CachedPromise = Cached<v8::PromiseResolver>;
+
+impl<T> Cached<T> {
+  pub(super) fn new(scope: &mut v8::PinScope, value: v8::Local<T>) -> Self {
     Self {
-      handle: Handle::Strong(v8::Global::new(scope, controller)),
+      handle: Handle::Strong(v8::Global::new(scope, value)),
     }
   }
 
-  /// The controller, unless it was collected.
+  /// The value, unless it was collected.
   pub(super) fn local<'s>(
     &self,
     scope: &mut v8::PinScope<'s, '_>,
-  ) -> Option<v8::Local<'s, v8::Value>> {
+  ) -> Option<v8::Local<'s, T>> {
     match &self.handle {
-      Handle::Strong(controller) => Some(v8::Local::new(scope, controller)),
-      Handle::Weak(controller) => controller.to_local(scope),
+      Handle::Strong(value) => Some(v8::Local::new(scope, value)),
+      Handle::Weak(value) => value.to_local(scope),
     }
   }
 
@@ -452,14 +493,38 @@ impl CachedController {
     if strong == matches!(self.handle, Handle::Strong(_)) {
       return;
     }
-    let Some(controller) = self.local(scope) else {
+    let Some(value) = self.local(scope) else {
       return;
     };
     self.handle = if strong {
-      Handle::Strong(v8::Global::new(scope, controller))
+      Handle::Strong(v8::Global::new(scope, value))
     } else {
-      Handle::Weak(v8::Weak::new(scope, controller))
+      Handle::Weak(v8::Weak::new(scope, value))
     };
+  }
+}
+
+impl CachedPromise {
+  pub(super) fn promise<'s>(
+    &self,
+    scope: &mut v8::PinScope<'s, '_>,
+  ) -> Option<v8::Local<'s, v8::Promise>> {
+    let resolver = self.local(scope)?;
+    Some(resolver.get_promise(scope))
+  }
+}
+
+/// Moves the promise in `cached` to the objects holding `id`.
+fn park_promise<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  values: &mut Values<'s>,
+  id: u64,
+  slot: Slot,
+  cached: &mut CachedPromise,
+) {
+  if let Some(resolver) = cached.local(scope) {
+    push_value(scope, values, id, slot, resolver.into());
+    cached.set_strong(scope, false);
   }
 }
 

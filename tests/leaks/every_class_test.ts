@@ -430,7 +430,7 @@ const skipped: Record<string, string> = {
 };
 
 // Rows that are still kept alive. Remove a name once it is fixed.
-const known = [
+const known: string[] = [
   // The worklet record holds its port by a strong handle.
   "AudioWorklet",
   // The stream it feeds keeps the context.
@@ -441,11 +441,6 @@ const known = [
   "GPUQueue",
   "GPUSupportedFeatures",
   "GPUSupportedLimits",
-  // The pending `closed` promise is held by a strong handle, and here its
-  // reactions refer to the reader or writer.
-  "ReadableStreamBYOBReader",
-  "ReadableStreamDefaultReader",
-  "WritableStreamDefaultWriter",
 ];
 
 const builtins = new Set(
@@ -486,7 +481,8 @@ function refer(object: Any): void {
   const hold = (value: unknown) => {
     if (value instanceof Promise) {
       value.then(back, back);
-    } else if (typeof value === "object" && value !== null) {
+    }
+    if (typeof value === "object" && value !== null) {
       Reflect.set(value, "__owner", object);
     }
   };

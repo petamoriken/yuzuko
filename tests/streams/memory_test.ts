@@ -590,3 +590,35 @@ for (
     }
   });
 }
+
+// `closed` and `ready` move to the reader or writer while nothing but
+// JavaScript holds the stream.
+Yuzuko.test("closed and ready still settle after sweeps", async () => {
+  let source!: ReadableStreamDefaultController;
+  const reader = new ReadableStream({
+    start(controller) {
+      source = controller;
+    },
+  }).getReader();
+  let release!: () => void;
+  const writer = new WritableStream({
+    write: () => new Promise<void>((resolve) => release = resolve),
+  }).getWriter();
+  await writer.ready;
+  const written = writer.write("a");
+  const seen: unknown[] = [];
+  const settled = [
+    reader.closed.then(() => seen.push(reader)),
+    writer.ready.then(() => seen.push(writer)),
+    written.then(() => writer.close()),
+    writer.closed.then(() => seen.push(writer.closed)),
+  ];
+  await sweep();
+  await sweep();
+  source.close();
+  release();
+  await Promise.all(settled);
+  if (seen.length !== 3) {
+    throw new Error(`${seen.length} settled`);
+  }
+});

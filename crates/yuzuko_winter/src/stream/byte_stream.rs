@@ -455,7 +455,6 @@ pub(super) fn acquire_byob(
     return Err(OpError::type_("The stream is locked"));
   }
   let resolver = v8::PromiseResolver::new(scope).unwrap();
-  let promise = resolver.get_promise(scope);
   let id = super::next_id();
   let phase = phase_of(stream);
   READERS.with(|slot| {
@@ -467,8 +466,7 @@ pub(super) fn acquire_byob(
         byob: true,
         requests: VecDeque::new(),
         into_requests: VecDeque::new(),
-        closed: v8::Global::new(scope, promise),
-        closed_resolver: v8::Global::new(scope, resolver),
+        closed: super::gc::CachedPromise::new(scope, resolver),
         settled: false,
       },
     );
@@ -2173,12 +2171,13 @@ fn ensure_tee_reader(
 }
 
 fn watch_reader_closed(scope: &mut v8::PinScope, tee: u64, reader: u64) {
-  let closed = READERS
-    .with(|slot| slot.borrow().get(&reader).map(|state| state.closed.clone()));
+  let closed = READERS.with(|slot| {
+    let readers = slot.borrow();
+    readers.get(&reader).and_then(|r| r.closed.promise(scope))
+  });
   let Some(closed) = closed else {
     return;
   };
-  let closed = v8::Local::new(scope, &closed);
   let closed: v8::Local<v8::Value> = closed.into();
   let _ = watch_promise(scope, closed, Token::TeeClosed(tee));
 }
@@ -2556,13 +2555,11 @@ impl ReadableStreamBYOBReader {
   #[getter]
   fn closed(&self, scope: &mut v8::PinScope) -> Js {
     let id = self.id.get(scope);
-    let promise = READERS
-      .with(|slot| slot.borrow().get(&id).map(|reader| reader.closed.clone()));
+    let promise = READERS.with(|slot| {
+      slot.borrow().get(&id).and_then(|r| r.closed.promise(scope))
+    });
     match promise {
-      Some(promise) => {
-        let local = v8::Local::new(scope, &promise);
-        Js::new(scope, local)
-      }
+      Some(local) => Js::new(scope, local),
       None => resolved(scope, v8::undefined(scope).into()),
     }
   }

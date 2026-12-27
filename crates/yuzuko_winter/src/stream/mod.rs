@@ -77,8 +77,7 @@ struct ReaderState {
   byob: bool,
   requests: VecDeque<v8::Global<v8::PromiseResolver>>,
   into_requests: VecDeque<v8::Global<v8::PromiseResolver>>,
-  closed: v8::Global<v8::Promise>,
-  closed_resolver: v8::Global<v8::PromiseResolver>,
+  closed: gc::CachedPromise,
   settled: bool,
 }
 
@@ -195,10 +194,9 @@ struct WritableState {
 
 struct WriterState {
   stream: u64,
-  closed: v8::Global<v8::Promise>,
-  closed_resolver: v8::Global<v8::PromiseResolver>,
-  ready: v8::Global<v8::Promise>,
-  ready_resolver: Option<v8::Global<v8::PromiseResolver>>,
+  closed: gc::CachedPromise,
+  ready: gc::CachedPromise,
+  ready_pending: bool,
   settled: bool,
   released: bool,
 }
@@ -1010,15 +1008,7 @@ pub(crate) fn tee_pair(
   let kick = resolved(scope, v8::undefined(scope).into());
   let kick = js_value(scope, kick);
   let _ = watch_promise(scope, kick, Token::TeeKick(id_a));
-  if let Some(closed) = READERS.with(|slot| {
-    slot
-      .borrow()
-      .get(&reader.id.raw())
-      .map(|state| state.closed.clone())
-  }) {
-    let closed = v8::Local::new(scope, &closed);
-    let closed: v8::Local<v8::Value> = closed.into();
-    let closed = yuzuko_core::op::root(scope, closed);
+  if let Some(closed) = reader_closed_promise(scope, reader.id.raw()) {
     let _ = watch_promise(scope, closed, Token::TeeClosed(tee));
   }
   Ok((branch_a, branch_b))
@@ -1449,13 +1439,11 @@ impl ReadableStreamDefaultReader {
   #[getter]
   fn closed(&self, scope: &mut v8::PinScope) -> Js {
     let id = self.id.get(scope);
-    let promise = READERS
-      .with(|slot| slot.borrow().get(&id).map(|reader| reader.closed.clone()));
+    let promise = READERS.with(|slot| {
+      slot.borrow().get(&id).and_then(|r| r.closed.promise(scope))
+    });
     match promise {
-      Some(promise) => {
-        let local = v8::Local::new(scope, &promise);
-        Js::new(scope, local)
-      }
+      Some(local) => Js::new(scope, local),
       None => resolved(scope, v8::undefined(scope).into()),
     }
   }
@@ -2212,7 +2200,6 @@ fn acquire_reader(
     return Err(OpError::type_("The stream is locked"));
   }
   let resolver = v8::PromiseResolver::new(scope).unwrap();
-  let promise = resolver.get_promise(scope);
   let id = next_id();
   let closed_state =
     READS.with(|slot| slot.borrow().get(&stream).map(|state| state.phase));
@@ -2225,8 +2212,7 @@ fn acquire_reader(
         byob: false,
         requests: VecDeque::new(),
         into_requests: VecDeque::new(),
-        closed: v8::Global::new(scope, promise),
-        closed_resolver: v8::Global::new(scope, resolver),
+        closed: gc::CachedPromise::new(scope, resolver),
         settled: false,
       },
     );
@@ -2548,12 +2534,11 @@ fn settle_reader_closed(
       return None;
     }
     state.settled = true;
-    Some(state.closed_resolver.clone())
+    state.closed.local(scope)
   });
   let Some(resolver) = taken else {
     return;
   };
-  let resolver = v8::Local::new(scope, &resolver);
   let resolver = yuzuko_core::op::root(scope, resolver);
   if ok {
     let value = v8::undefined(scope).into();
@@ -2572,10 +2557,11 @@ fn settle_reader_closed(
 }
 
 fn mark_reader_closed(scope: &mut v8::PinScope, reader: u64) {
-  let promise = READERS
-    .with(|slot| slot.borrow().get(&reader).map(|state| state.closed.clone()));
+  let promise = READERS.with(|slot| {
+    let readers = slot.borrow();
+    readers.get(&reader).and_then(|r| r.closed.promise(scope))
+  });
   if let Some(promise) = promise {
-    let promise = v8::Local::new(scope, &promise);
     promise.mark_as_handled();
   }
 }
@@ -2721,8 +2707,7 @@ fn replace_reader_closed(
   promise.mark_as_handled();
   READERS.with(|slot| {
     if let Some(state) = slot.borrow_mut().get_mut(&reader) {
-      state.closed = v8::Global::new(scope, promise);
-      state.closed_resolver = v8::Global::new(scope, resolver);
+      state.closed = gc::CachedPromise::new(scope, resolver);
       state.settled = true;
     }
   });
@@ -2893,11 +2878,9 @@ fn acquire_writer(
       id,
       WriterState {
         stream,
-        closed: v8::Global::new(scope, closed),
-        closed_resolver: v8::Global::new(scope, closed_resolver),
-        ready: v8::Global::new(scope, ready),
-        ready_resolver: ready_pending
-          .then(|| v8::Global::new(scope, ready_resolver)),
+        closed: gc::CachedPromise::new(scope, closed_resolver),
+        ready: gc::CachedPromise::new(scope, ready_resolver),
+        ready_pending,
         settled,
         released: false,
       },
@@ -2978,27 +2961,14 @@ fn reject_released_closed(
   promise.mark_as_handled();
   WRITERS.with(|slot| {
     if let Some(state) = slot.borrow_mut().get_mut(&writer) {
-      state.closed = v8::Global::new(scope, promise);
-      state.closed_resolver = v8::Global::new(scope, resolver);
+      state.closed = gc::CachedPromise::new(scope, resolver);
     }
   });
 }
 
 fn promise_field(scope: &mut v8::PinScope, writer: u64, closed: bool) -> Js {
-  let promise = WRITERS.with(|slot| {
-    slot.borrow().get(&writer).map(|state| {
-      if closed {
-        state.closed.clone()
-      } else {
-        state.ready.clone()
-      }
-    })
-  });
-  match promise {
-    Some(promise) => {
-      let local = v8::Local::new(scope, &promise);
-      Js::new(scope, local)
-    }
+  match writer_promise(scope, writer, closed) {
+    Some(local) => Js::new(scope, local),
     None => resolved(scope, v8::undefined(scope).into()),
   }
 }
@@ -3840,12 +3810,11 @@ fn settle_writer(
       return None;
     }
     state.settled = true;
-    Some(state.closed_resolver.clone())
+    state.closed.local(scope)
   });
   let Some(resolver) = resolver else {
     return;
   };
-  let resolver = v8::Local::new(scope, &resolver);
   let resolver = yuzuko_core::op::root(scope, resolver);
   if ok {
     let value = v8::undefined(scope).into();
@@ -3865,16 +3834,12 @@ fn settle_writer(
 
 fn mark_writer_promise(scope: &mut v8::PinScope, writer: u64, closed: bool) {
   let promise = WRITERS.with(|slot| {
-    slot.borrow().get(&writer).map(|state| {
-      if closed {
-        state.closed.clone()
-      } else {
-        state.ready.clone()
-      }
+    slot.borrow().get(&writer).and_then(|state| {
+      let cached = if closed { &state.closed } else { &state.ready };
+      cached.promise(scope)
     })
   });
   if let Some(promise) = promise {
-    let promise = v8::Local::new(scope, &promise);
     promise.mark_as_handled();
   }
 }
@@ -4000,14 +3965,21 @@ fn update_ready(scope: &mut v8::PinScope, stream: u64) {
   }
 }
 
-fn resolve_ready(scope: &mut v8::PinScope, writer: u64) {
+fn take_pending_ready(
+  scope: &mut v8::PinScope,
+  writer: u64,
+) -> Option<v8::Global<v8::PromiseResolver>> {
   let resolver = WRITERS.with(|slot| {
-    slot
-      .borrow_mut()
-      .get_mut(&writer)
-      .and_then(|state| state.ready_resolver.take())
-  });
-  let Some(resolver) = resolver else {
+    let mut writers = slot.borrow_mut();
+    let state = writers.get_mut(&writer)?;
+    std::mem::take(&mut state.ready_pending)
+      .then(|| state.ready.local(scope))?
+  })?;
+  Some(v8::Global::new(scope, resolver))
+}
+
+fn resolve_ready(scope: &mut v8::PinScope, writer: u64) {
+  let Some(resolver) = take_pending_ready(scope, writer) else {
     return;
   };
   let value = v8::undefined(scope).into();
@@ -4019,17 +3991,16 @@ fn ensure_pending_ready(scope: &mut v8::PinScope, writer: u64) {
     slot
       .borrow()
       .get(&writer)
-      .is_some_and(|state| state.ready_resolver.is_some())
+      .is_some_and(|state| state.ready_pending)
   });
   if pending {
     return;
   }
   let resolver = v8::PromiseResolver::new(scope).unwrap();
-  let promise = resolver.get_promise(scope);
   WRITERS.with(|slot| {
     if let Some(state) = slot.borrow_mut().get_mut(&writer) {
-      state.ready = v8::Global::new(scope, promise);
-      state.ready_resolver = Some(v8::Global::new(scope, resolver));
+      state.ready = gc::CachedPromise::new(scope, resolver);
+      state.ready_pending = true;
     }
   });
 }
@@ -4039,12 +4010,7 @@ fn reject_ready(
   writer: u64,
   error: v8::Local<v8::Value>,
 ) {
-  let pending = WRITERS.with(|slot| {
-    slot
-      .borrow_mut()
-      .get_mut(&writer)
-      .and_then(|state| state.ready_resolver.take())
-  });
+  let pending = take_pending_ready(scope, writer);
   if let Some(resolver) = pending {
     reject_resolver(scope, resolver, error);
     mark_writer_promise(scope, writer, false);
@@ -4056,7 +4022,7 @@ fn reject_ready(
   promise.mark_as_handled();
   WRITERS.with(|slot| {
     if let Some(state) = slot.borrow_mut().get_mut(&writer) {
-      state.ready = v8::Global::new(scope, promise);
+      state.ready = gc::CachedPromise::new(scope, resolver);
     }
   });
 }
@@ -7671,10 +7637,11 @@ fn reader_closed_promise<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   reader: u64,
 ) -> Option<v8::Local<'s, v8::Value>> {
-  let promise = READERS
-    .with(|slot| slot.borrow().get(&reader).map(|state| state.closed.clone()));
-  promise.map(|promise| {
-    let local = v8::Local::new(scope, &promise);
+  let promise = READERS.with(|slot| {
+    let readers = slot.borrow();
+    readers.get(&reader).and_then(|r| r.closed.promise(scope))
+  });
+  promise.map(|local| {
     let value: v8::Local<v8::Value> = local.into();
     yuzuko_core::op::root(scope, value)
   })
@@ -7686,16 +7653,12 @@ fn writer_promise<'s>(
   closed: bool,
 ) -> Option<v8::Local<'s, v8::Value>> {
   let promise = WRITERS.with(|slot| {
-    slot.borrow().get(&writer).map(|state| {
-      if closed {
-        state.closed.clone()
-      } else {
-        state.ready.clone()
-      }
+    slot.borrow().get(&writer).and_then(|state| {
+      let cached = if closed { &state.closed } else { &state.ready };
+      cached.promise(scope)
     })
   });
-  promise.map(|promise| {
-    let local = v8::Local::new(scope, &promise);
+  promise.map(|local| {
     let value: v8::Local<v8::Value> = local.into();
     yuzuko_core::op::root(scope, value)
   })
