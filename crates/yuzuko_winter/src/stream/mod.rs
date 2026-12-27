@@ -6478,16 +6478,15 @@ fn watch_promise(
   REACTIONS.with(|slot| {
     slot.borrow_mut().insert(id, token);
   });
-  let Some(fulfill) = bind_settle(scope, 0, id) else {
+  let reactor = gc::reactor(scope, target).into();
+  let Some(fulfill) = bind_settle(scope, 0, id, reactor) else {
     return Js::new(scope, promise);
   };
   let fulfill = yuzuko_core::op::root(scope, fulfill);
-  let Some(reject) = bind_settle(scope, 1, id) else {
+  let Some(reject) = bind_settle(scope, 1, id, reactor) else {
     return Js::new(scope, promise);
   };
   let reject = yuzuko_core::op::root(scope, reject);
-  gc::react(scope, target, fulfill);
-  gc::react(scope, target, reject);
   promise.then2(scope, fulfill, reject);
   Js::new(scope, promise)
 }
@@ -6508,6 +6507,7 @@ fn bind_settle<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   settler: usize,
   id: u64,
+  this_arg: v8::Local<v8::Value>,
 ) -> Option<v8::Local<'s, v8::Function>> {
   let function = SETTLERS.with(|slot| {
     slot
@@ -6523,7 +6523,6 @@ fn bind_settle<'s>(
       .map(|bind| v8::Local::new(scope, bind))
   })?;
   let bind = yuzuko_core::op::root(scope, bind);
-  let this_arg = v8::undefined(scope).into();
   let id_value: v8::Local<v8::Value> = v8::Number::new(scope, id as f64).into();
   let bound = {
     v8::tc_scope!(let tc, scope);
@@ -6556,6 +6555,12 @@ fn settle_reaction(
   value: v8::Local<v8::Value>,
   ok: bool,
 ) {
+  // A host call that `terminate()` interrupted can swallow the termination, and
+  // a pipe then runs on in microtasks that never drain. Ask for it again.
+  if yuzuko_core::is_stopping() {
+    scope.terminate_execution();
+    return;
+  }
   let Some(id) = id_value.number_value(scope) else {
     return;
   };

@@ -689,3 +689,34 @@ Yuzuko.test("a transform write finishes once it is read", async () => {
     throw new Error(String(value));
   }
 });
+
+// Each chunk runs operations of its own, and nothing releases a stream while
+// the pipe runs, so what they leave behind must not wait for a sweep.
+Yuzuko.test("a long pipe does not grow", async () => {
+  const total = 600_000;
+  let count = 0;
+  let early = 0;
+  let late = 0;
+  await new ReadableStream({
+    pull(controller) {
+      if (count === total) {
+        controller.close();
+      } else {
+        controller.enqueue(count++);
+      }
+    },
+  }).pipeTo(
+    new WritableStream({
+      write(chunk) {
+        if (chunk === total / 6) {
+          early = Yuzuko.memoryUsage().rss;
+        } else if (chunk === total - 1) {
+          late = Yuzuko.memoryUsage().rss;
+        }
+      },
+    }),
+  );
+  if (late - early > 40_000_000) {
+    throw new Error(`grew by ${late - early} bytes`);
+  }
+});

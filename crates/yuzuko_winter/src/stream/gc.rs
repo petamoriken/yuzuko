@@ -32,10 +32,12 @@ thread_local! {
   /// The JavaScript objects holding a pin, by id.
   static WRAPPERS: RefCell<IdMap<Vec<v8::Weak<v8::Object>>>> =
     RefCell::new(IdMap::default());
-  /// The reaction functions waiting to resume an id. They hold its values as
-  /// its wrappers do, but own no pin.
-  static REACTORS: RefCell<IdMap<Vec<v8::Weak<v8::Object>>>> =
+  /// The object that the reaction functions of an id refer to. It holds the
+  /// values of the id as a wrapper does, but owns no pin.
+  static REACTORS: RefCell<IdMap<v8::Weak<v8::Object>>> =
     RefCell::new(IdMap::default());
+  /// The size of `REACTORS` at which its dead entries are next dropped.
+  static PRUNE_REACTORS: Cell<usize> = const { Cell::new(MIN_RELEASED) };
   /// The array holding the callbacks of each parked id.
   static PARKED: RefCell<IdMap<Rc<Parked>>> = RefCell::new(IdMap::default());
   static PARKED_COUNT: Cell<usize> = const { Cell::new(0) };
@@ -132,14 +134,29 @@ pub(super) fn register(
   WRAPPERS.with(|slot| slot.borrow_mut().entry(id).or_default().push(weak));
 }
 
-/// Records that `function` resumes `id` once a promise settles.
-pub(super) fn react(
-  scope: &mut v8::PinScope,
+/// The object that the reaction functions resuming `id` refer to. Each binds
+/// it as `this`, so it lasts while a promise can still settle one of them.
+pub(super) fn reactor<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
   id: u64,
-  function: v8::Local<v8::Function>,
-) {
-  let weak = v8::Weak::new(scope, v8::Local::<v8::Object>::from(function));
-  REACTORS.with(|slot| slot.borrow_mut().entry(id).or_default().push(weak));
+) -> v8::Local<'s, v8::Object> {
+  let known = REACTORS
+    .with(|slot| slot.borrow().get(&id).and_then(|weak| weak.to_local(scope)));
+  known.unwrap_or_else(|| {
+    let holder = v8::Object::new(scope);
+    let weak = v8::Weak::new(scope, holder);
+    REACTORS.with(|slot| {
+      let mut reactors = slot.borrow_mut();
+      // An operation has an id of its own, and a long pipe runs many without
+      // a sweep.
+      if reactors.len() >= PRUNE_REACTORS.get() {
+        reactors.retain(|_, weak| !weak.is_empty());
+        PRUNE_REACTORS.set((reactors.len() * 2).max(MIN_RELEASED));
+      }
+      reactors.insert(id, weak);
+    });
+    holder
+  })
 }
 
 /// The callbacks of one group of linked ids.
@@ -229,14 +246,20 @@ fn park(scope: &mut v8::PinScope, ids: Vec<u64>) {
   }) {
     return;
   }
-  let mut holders = Vec::new();
-  for map in [&WRAPPERS, &REACTORS] {
-    map.with(|slot| {
-      let map = slot.borrow();
-      let weak = ids.iter().filter_map(|id| map.get(id)).flatten();
-      holders.extend(weak.filter_map(|weak| weak.to_local(scope)));
-    });
-  }
+  let mut holders: Vec<v8::Local<v8::Object>> = WRAPPERS.with(|slot| {
+    let wrappers = slot.borrow();
+    ids
+      .iter()
+      .filter_map(|id| wrappers.get(id))
+      .flatten()
+      .filter_map(|weak| weak.to_local(scope))
+      .collect()
+  });
+  REACTORS.with(|slot| {
+    let reactors = slot.borrow();
+    let weak = ids.iter().filter_map(|id| reactors.get(id));
+    holders.extend(weak.filter_map(|weak| weak.to_local(scope)));
+  });
   let Some(key) = parked_key(scope) else {
     return;
   };
@@ -735,12 +758,12 @@ fn graph(scope: &mut v8::PinScope) -> (Graph, Vec<u64>) {
   });
   let mut holding: IdSet = held.keys().copied().collect();
   REACTORS.with(|slot| {
-    slot.borrow_mut().retain(|id, list| {
-      list.retain(|weak| weak.to_local(scope).is_some());
-      if !list.is_empty() {
+    slot.borrow_mut().retain(|id, weak| {
+      let live = weak.to_local(scope).is_some();
+      if live {
         holding.insert(*id);
       }
-      !list.is_empty()
+      live
     });
   });
   PINS.with(|pins| {
