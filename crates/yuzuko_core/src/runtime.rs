@@ -1592,6 +1592,9 @@ fn pump_until(
   done_key: &str,
 ) -> Result<(), RuntimeError> {
   loop {
+    // Each turn has its own handle scope. Values made while it runs would
+    // otherwise stay alive until the loop ends.
+    v8::scope!(let scope, scope);
     bail_if_exit()?;
     if global_string(scope, done_key).is_some() {
       return bail_if_exit();
@@ -1738,6 +1741,7 @@ pub(crate) fn pump(
 pub(crate) fn poll_repl(
   scope: &mut v8::PinScope<'_, '_>,
 ) -> Option<std::time::Duration> {
+  v8::scope!(let scope, scope);
   if exiting() {
     return Some(std::time::Duration::ZERO);
   }
@@ -1868,6 +1872,9 @@ fn due_timers_should_run(keep_alive: bool, workers: bool) -> bool {
 }
 
 pub(crate) fn pump_once(scope: &mut v8::PinScope<'_, '_>) -> bool {
+  // Each turn has its own handle scope. Values made while it runs would
+  // otherwise stay alive until the loop ends.
+  v8::scope!(let scope, scope);
   if exiting() {
     return false;
   }

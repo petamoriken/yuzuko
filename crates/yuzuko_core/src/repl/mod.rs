@@ -189,6 +189,7 @@ fn wait_for_promise<'a>(
 fn drain_ready(scope: &mut v8::PinScope) {
   let mut wave = crate::event_loop::timers::due_ids();
   loop {
+    v8::scope!(let scope, scope);
     if crate::sys::process::exit_code().is_some() {
       break;
     }

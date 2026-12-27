@@ -293,3 +293,13 @@ fn stream_memory() {
     passed: 12,
   });
 }
+
+#[test]
+fn handle_scope() {
+  run(Suite {
+    file: "runtime/handle_scope_test.ts",
+    flags: &["-A", "--expose-gc"],
+    env: &[],
+    passed: 3,
+  });
+}
