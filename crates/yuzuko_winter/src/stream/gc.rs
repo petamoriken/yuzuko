@@ -148,9 +148,10 @@ enum Slot {
   Flush,
   TransformCancel,
   Controller,
+  ByobRequest,
 }
 
-const SLOTS: [Slot; 12] = [
+const SLOTS: [Slot; 13] = [
   Slot::Pull,
   Slot::Cancel,
   Slot::ReadSize,
@@ -163,6 +164,7 @@ const SLOTS: [Slot; 12] = [
   Slot::Flush,
   Slot::TransformCancel,
   Slot::Controller,
+  Slot::ByobRequest,
 ];
 
 type Values<'s> = Vec<v8::Local<'s, v8::Value>>;
@@ -269,6 +271,8 @@ fn park(scope: &mut v8::PinScope, ids: Vec<u64>) {
         controller.set_strong(scope, false);
       }
     });
+    let mut request = byte_stream::take_byob_request(id);
+    take_value(scope, &mut values, id, Slot::ByobRequest, &mut request);
   }
   let array = v8::Array::new_with_elements(scope, &values);
   for holder in holders {
@@ -396,6 +400,11 @@ fn restore<'s>(
           }
         }
       });
+    }
+    Slot::ByobRequest => {
+      if let Some(request) = local_of(scope, value) {
+        byte_stream::restore_byob_request(id, request);
+      }
     }
     Slot::Controller => {
       CONTROLLERS.with(|controllers| {
@@ -573,6 +582,16 @@ fn graph(scope: &mut v8::PinScope) -> (Graph, Vec<u64>) {
       }
     });
   });
+  let pending_tees: IdSet = TEE_WAITS.with(|slot| {
+    slot
+      .borrow()
+      .iter()
+      .filter(|(_, promise)| {
+        v8::Local::new(scope, *promise).state() == v8::PromiseState::Pending
+      })
+      .map(|(id, _)| *id)
+      .collect()
+  });
   // A pending reaction or host job will come back to its id. A finished
   // stream ignores its `pull`, whose promise may never settle, as that of a
   // transform does not.
@@ -587,7 +606,9 @@ fn graph(scope: &mut v8::PinScope) -> (Graph, Vec<u64>) {
       graph.roots.extend(
         slot
           .borrow()
-          .values()
+          .iter()
+          .filter(|(id, _)| !pending_tees.contains(id))
+          .map(|(_, token)| token)
           .filter(|token| !matches!(token, Token::Pull(id) if finished(id)))
           .map(Token::target),
       );
@@ -690,9 +711,13 @@ fn sweep(scope: &mut v8::PinScope) {
   drop(take_unreached(&PIPES, &reached));
   drop(take_unreached(&TRANSFORM_STARTS, &reached));
   REACTIONS.with(|slot| {
-    slot
-      .borrow_mut()
-      .retain(|_, token| reached.contains(&token.target()));
+    slot.borrow_mut().retain(|id, token| {
+      let keep = reached.contains(&token.target());
+      if !keep {
+        TEE_WAITS.with(|slot| slot.borrow_mut().remove(id));
+      }
+      keep
+    });
   });
   OWNING.with(|slot| slot.borrow_mut().retain(|id| reached.contains(id)));
   byte_stream::sweep(&reached);

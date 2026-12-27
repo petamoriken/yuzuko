@@ -426,6 +426,10 @@ thread_local! {
     RefCell::new(IdMap::default());
   static REACTIONS: RefCell<IdMap< Token>> =
     RefCell::new(IdMap::default());
+  /// The promise each tee reaction waits for. A tee waits for its source for
+  /// as long as neither is used, so only a settled one is a root.
+  static TEE_WAITS: RefCell<IdMap<v8::Global<v8::Promise>>> =
+    RefCell::new(IdMap::default());
   static INFLIGHT: RefCell<IdMap< Inflight>> =
     RefCell::new(IdMap::default());
   static TEES: RefCell<IdMap< Tee>> = RefCell::new(IdMap::default());
@@ -482,6 +486,7 @@ pub fn clear() {
   WRITES.with(|slot| slot.borrow_mut().clear());
   WRITERS.with(|slot| slot.borrow_mut().clear());
   REACTIONS.with(|slot| slot.borrow_mut().clear());
+  TEE_WAITS.with(|slot| slot.borrow_mut().clear());
   INFLIGHT.with(|slot| slot.borrow_mut().clear());
   TEES.with(|slot| slot.borrow_mut().clear());
   PIPES.with(|slot| slot.borrow_mut().clear());
@@ -6582,6 +6587,10 @@ fn watch_promise(
 ) -> Js {
   let promise = promise_from(scope, value);
   let id = next_id();
+  if matches!(token, Token::TeeRead(_) | Token::TeeClosed(_)) {
+    let waited = v8::Global::new(scope, promise);
+    TEE_WAITS.with(|slot| slot.borrow_mut().insert(id, waited));
+  }
   REACTIONS.with(|slot| {
     slot.borrow_mut().insert(id, token);
   });
@@ -6665,6 +6674,7 @@ fn settle_reaction(
     return;
   };
   let token = REACTIONS.with(|slot| slot.borrow_mut().remove(&(id as u64)));
+  TEE_WAITS.with(|slot| slot.borrow_mut().remove(&(id as u64)));
   let Some(token) = token else {
     return;
   };

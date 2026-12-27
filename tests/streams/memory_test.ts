@@ -440,6 +440,72 @@ for (const [name, create] of Object.entries(cyclic)) {
   });
 }
 
+// What is left of a tee or a pending request once nothing refers to it.
+const unanswered: Record<string, () => object> = {
+  "a tee of an open stream"() {
+    const marker = {};
+    new ReadableStream({ pull: () => void marker }).tee();
+    return marker;
+  },
+  "a tee of an open byte stream"() {
+    const marker = {};
+    new ReadableStream({ type: "bytes", pull: () => void marker }).tee();
+    return marker;
+  },
+  "an unanswered byobRequest"() {
+    const marker = {};
+    let request: unknown;
+    new ReadableStream({
+      type: "bytes",
+      autoAllocateChunkSize: 16,
+      pull: (controller) => {
+        request = (controller as ReadableByteStreamController).byobRequest;
+        void [request, marker];
+      },
+    }).getReader().read();
+    return marker;
+  },
+};
+
+for (const [name, create] of Object.entries(unanswered)) {
+  Yuzuko.test(`${name} is freed`, async () => {
+    if (!await freed(create)) {
+      throw new Error("still alive");
+    }
+  });
+}
+
+Yuzuko.test("a tee and a byobRequest work after sweeps", async () => {
+  let source!: ReadableStreamDefaultController<number>;
+  const [left, right] = new ReadableStream<number>({
+    start(controller) {
+      source = controller;
+    },
+  }).tee();
+  let bytes!: ReadableByteStreamController;
+  const reader = new ReadableStream({
+    type: "bytes",
+    autoAllocateChunkSize: 16,
+    pull(controller) {
+      bytes = controller as ReadableByteStreamController;
+      void bytes.byobRequest;
+    },
+  }).getReader();
+  const first = reader.read();
+  const reads = [left.getReader().read(), right.getReader().read()];
+  await sweep();
+  source.enqueue(7);
+  const request = bytes.byobRequest!;
+  new Uint8Array(request.view!.buffer, request.view!.byteOffset)[0] = 9;
+  request.respond(1);
+  await sweep();
+  const values = (await Promise.all(reads)).map((result) => result.value);
+  const byte = (await first).value![0];
+  if (values.join() !== "7,7" || byte !== 9) {
+    throw new Error(`${values} ${byte}`);
+  }
+});
+
 // Each is used after sweeps have moved its callbacks.
 Yuzuko.test("callbacks still run after sweeps", async () => {
   const seen: string[] = [];

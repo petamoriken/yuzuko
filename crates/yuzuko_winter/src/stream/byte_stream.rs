@@ -1433,6 +1433,20 @@ fn invalidate_byob(stream: u64) {
   });
 }
 
+/// The cached `byobRequest`, which is parked with the callbacks because the
+/// source may keep it.
+pub(super) fn take_byob_request(id: u64) -> Option<v8::Global<v8::Object>> {
+  BYTES.with(|slot| slot.borrow_mut().get_mut(&id)?.byob_request.take())
+}
+
+pub(super) fn restore_byob_request(id: u64, request: v8::Global<v8::Object>) {
+  BYTES.with(|slot| {
+    if let Some(byte) = slot.borrow_mut().get_mut(&id) {
+      byte.byob_request = Some(request);
+    }
+  });
+}
+
 fn byob_view_object(
   scope: &mut v8::PinScope,
   stream: u64,
@@ -1469,6 +1483,7 @@ fn byob_view_object(
       },
     )
   };
+  super::gc::register(scope, stream, object);
   let request = v8::Global::new(scope, object);
   BYTES.with(|slot| {
     if let Some(byte) = slot.borrow_mut().get_mut(&stream)
