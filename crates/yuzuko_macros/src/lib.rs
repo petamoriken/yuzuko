@@ -19,6 +19,25 @@ use syn::ReturnType;
 use syn::Type;
 
 mod class;
+mod trace;
+
+/// Implements `yuzuko_core::trace::Trace` over every field.
+#[proc_macro_derive(Trace, attributes(trace))]
+pub fn trace_derive(input: TokenStream) -> TokenStream {
+  let input = syn::parse_macro_input!(input as syn::DeriveInput);
+  trace::derive_trace(&input)
+    .unwrap_or_else(syn::Error::into_compile_error)
+    .into()
+}
+
+/// Implements `v8::cppgc::GarbageCollected` over every field.
+#[proc_macro_derive(Collected, attributes(trace, collected))]
+pub fn collected_derive(input: TokenStream) -> TokenStream {
+  let input = syn::parse_macro_input!(input as syn::DeriveInput);
+  trace::derive_collected(&input)
+    .unwrap_or_else(syn::Error::into_compile_error)
+    .into()
+}
 
 #[proc_macro_attribute]
 pub fn op(attr: TokenStream, item: TokenStream) -> TokenStream {

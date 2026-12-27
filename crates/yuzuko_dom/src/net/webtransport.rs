@@ -13,8 +13,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use yuzuko_core::call_method;
 use yuzuko_core::define_data;
+use yuzuko_core::op::reject_traced;
 use yuzuko_core::op::{HostRef, Js, OpError, host_ref, traced, traced_local};
-use yuzuko_core::op::{reject_traced, trace_slot};
 use yuzuko_macros::op;
 use yuzuko_winter::{
   ByteWait, WebTransportCommand as Command,
@@ -39,17 +39,20 @@ const SETTLED: u8 = 3;
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
-#[derive(Default)]
+#[derive(Default, yuzuko_macros::Trace)]
 struct StreamSlot {
   read: Option<v8::TracedReference<v8::Object>>,
   write: Option<v8::TracedReference<v8::Object>>,
   write_resolver: Option<v8::TracedReference<v8::PromiseResolver>>,
   close_resolver: Option<v8::TracedReference<v8::PromiseResolver>>,
+  #[trace(skip)]
   pending: VecDeque<Vec<u8>>,
   read_ended: bool,
+  #[trace(skip)]
   read_error: Option<(Option<u32>, String)>,
 }
 
+#[derive(yuzuko_macros::Trace)]
 struct PendingOpen {
   resolver: v8::TracedReference<v8::PromiseResolver>,
   bidirectional: bool,
@@ -59,12 +62,14 @@ thread_local! {
   static LIVE: common::LiveObjects = const { common::LiveObjects::new() };
 }
 
+#[derive(yuzuko_macros::Collected)]
 pub struct WebTransport {
   id: u64,
   url: String,
   phase: Cell<u8>,
   reliability: RefCell<String>,
   congestion: String,
+  #[trace(skip)]
   connection: RefCell<Option<Connection>>,
   ready: RefCell<Option<v8::TracedReference<v8::PromiseResolver>>>,
   closed: RefCell<Option<v8::TracedReference<v8::PromiseResolver>>>,
@@ -73,6 +78,7 @@ pub struct WebTransport {
   datagrams: RefCell<Option<v8::TracedReference<v8::Object>>>,
   datagram_read: RefCell<Option<v8::TracedReference<v8::Object>>>,
   datagram_write: RefCell<Option<v8::TracedReference<v8::Object>>>,
+  #[trace(skip)]
   datagram_pending: RefCell<VecDeque<Vec<u8>>>,
   datagram_bytes: Cell<bool>,
   datagram_writes: RefCell<VecDeque<v8::TracedReference<v8::PromiseResolver>>>,
@@ -82,29 +88,6 @@ pub struct WebTransport {
   incoming_uni_controller: RefCell<Option<v8::TracedReference<v8::Object>>>,
   streams: RefCell<HashMap<u64, StreamSlot>>,
   opens: RefCell<HashMap<u64, PendingOpen>>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for WebTransport {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    trace_slot(&self.ready, visitor);
-    trace_slot(&self.closed, visitor);
-    trace_slot(&self.ready_promise, visitor);
-    trace_slot(&self.closed_promise, visitor);
-    trace_slot(&self.datagrams, visitor);
-    trace_slot(&self.datagram_read, visitor);
-    trace_slot(&self.datagram_write, visitor);
-    trace_slot(&self.incoming_bi, visitor);
-    trace_slot(&self.incoming_uni, visitor);
-    trace_slot(&self.incoming_bi_controller, visitor);
-    trace_slot(&self.incoming_uni_controller, visitor);
-    trace_writes(&self.datagram_writes, visitor);
-    trace_streams(&self.streams, visitor);
-    trace_opens(&self.opens, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"WebTransport"
-  }
 }
 
 #[op]
@@ -1967,42 +1950,6 @@ fn traced_object<'s>(
 ) -> Option<v8::Local<'s, v8::Object>> {
   traced_local(scope, reference)
     .map(|value| yuzuko_core::op::root(scope, value))
-}
-
-fn trace_writes(
-  slot: &RefCell<VecDeque<v8::TracedReference<v8::PromiseResolver>>>,
-  visitor: &mut v8::cppgc::Visitor,
-) {
-  if let Ok(queue) = slot.try_borrow() {
-    for resolver in queue.iter() {
-      visitor.trace(resolver);
-    }
-  }
-}
-
-fn trace_streams(
-  slot: &RefCell<HashMap<u64, StreamSlot>>,
-  visitor: &mut v8::cppgc::Visitor,
-) {
-  if let Ok(streams) = slot.try_borrow() {
-    for stream in streams.values() {
-      visitor.trace(&stream.read);
-      visitor.trace(&stream.write);
-      visitor.trace(&stream.write_resolver);
-      visitor.trace(&stream.close_resolver);
-    }
-  }
-}
-
-fn trace_opens(
-  slot: &RefCell<HashMap<u64, PendingOpen>>,
-  visitor: &mut v8::cppgc::Visitor,
-) {
-  if let Ok(opens) = slot.try_borrow() {
-    for open in opens.values() {
-      visitor.trace(&open.resolver);
-    }
-  }
 }
 
 fn construct<'s>(

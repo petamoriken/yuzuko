@@ -165,3 +165,4 @@ pub use worker::{
 
 #[cfg(test)]
 mod tests;
+pub mod trace;

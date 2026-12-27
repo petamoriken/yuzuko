@@ -11,7 +11,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use yuzuko_core::call_method;
 use yuzuko_core::define_data;
-use yuzuko_core::op::trace_slot;
 use yuzuko_core::op::{Js, OpError, host_ref, traced, traced_local};
 use yuzuko_macros::op;
 use yuzuko_winter::{
@@ -53,11 +52,14 @@ thread_local! {
     const { RefCell::new(Vec::new()) };
 }
 
+#[derive(yuzuko_macros::Collected)]
 pub struct WebSocketStream {
   id: u64,
   url: String,
   phase: std::cell::Cell<u8>,
+  #[trace(skip)]
   connection: RefCell<Option<Connection>>,
+  #[trace(skip)]
   pull: RefCell<Option<Arc<PullGate>>>,
   opened: RefCell<Option<v8::TracedReference<v8::PromiseResolver>>>,
   closed: RefCell<Option<v8::TracedReference<v8::PromiseResolver>>>,
@@ -67,27 +69,10 @@ pub struct WebSocketStream {
   write_controller: RefCell<Option<v8::TracedReference<v8::Object>>>,
   write_resolver: RefCell<Option<v8::TracedReference<v8::PromiseResolver>>>,
   close_resolver: RefCell<Option<v8::TracedReference<v8::PromiseResolver>>>,
+  #[trace(skip)]
   pending: RefCell<VecDeque<Pending>>,
   /// Keeps the signal's weak abort algorithm alive with this stream.
   abort_algorithm: RefCell<Option<v8::TracedReference<v8::Function>>>,
-}
-
-unsafe impl v8::cppgc::GarbageCollected for WebSocketStream {
-  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
-    trace_slot(&self.opened, visitor);
-    trace_slot(&self.closed, visitor);
-    trace_slot(&self.opened_promise, visitor);
-    trace_slot(&self.closed_promise, visitor);
-    trace_slot(&self.read_controller, visitor);
-    trace_slot(&self.write_controller, visitor);
-    trace_slot(&self.write_resolver, visitor);
-    trace_slot(&self.close_resolver, visitor);
-    trace_slot(&self.abort_algorithm, visitor);
-  }
-
-  fn get_name(&self) -> &'static std::ffi::CStr {
-    c"WebSocketStream"
-  }
 }
 
 #[op(inspect = ["closed", "opened", "url"])]

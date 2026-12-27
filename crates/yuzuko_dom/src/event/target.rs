@@ -39,6 +39,12 @@ pub struct EventTarget {
   next_id: Cell<u64>,
 }
 
+impl yuzuko_core::trace::Trace for EventTarget {
+  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
+    v8::cppgc::GarbageCollected::trace(self, visitor);
+  }
+}
+
 unsafe impl v8::cppgc::GarbageCollected for EventTarget {
   fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
     if let Ok(listeners) = self.listeners.try_borrow() {
